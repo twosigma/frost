@@ -566,9 +566,8 @@ program-loading port depends on that timing: its `dc_fifo` passes binary
 pointers through synchronizers whose first stage must meet timing.
 
 Hold `platform_top.i_rst` high for at least 20 `i_clk` cycles (five
-`i_clk_div4` cycles). The divided-clock reset passes through two flops, so
-the pulse must reach the divided-clock side of each `dc_fifo` while the
-main-clock side is held in reset.
+`i_clk_div4` cycles), so that both sides of each `dc_fifo` clock their reset
+registers while the other side is held in reset.
 
 All core clocks run through reset: keep `i_clk`, `i_clk_div4` and, with a
 separate CPU clock, `i_cpu_clk` running while system or power-on reset is
@@ -583,9 +582,11 @@ receiver, its receive FIFO and the two MMIO FIFOs connect to `platform_top`
 from outside, and `hw/rtl/frost.sv` resets them only with the external reset.
 Characters and FIFO words that are queued when a soft reset arrives, and
 characters received during it, reach the restarted program. This type-ahead is
-intentional. A read in progress when the reset arrives can still remove its
-entry. A program that needs empty queues reads the MMIO FIFOs until they are
-empty and clears the UART's through the ns16550 FCR.
+intentional. A read removes its entry only if it takes effect before the edge
+that raises `rst_core`. Any other read leaves the entry queued (see the
+[SoC guide](../hw/rtl/soc_top/README.md)). A program that needs empty queues
+reads the MMIO FIFOs until they are empty and clears the UART's through the
+ns16550 FCR.
 
 **External TAP reset.** With power-on reset inactive, `i_jtag_trst_n`
 directly resets the rising-edge TAP state and falling-edge instruction

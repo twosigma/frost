@@ -790,6 +790,7 @@ module soc_top #(
   logic
       data_memory_cached_read_enable, data_memory_cached_read_valid, data_memory_cached_write_done;
   logic mmio_read_pulse, mmio_fifo0_read_pulse, mmio_fifo1_read_pulse, mmio_uart_rx_ready_pulse;
+  logic mmio_consume_pulse, device_read_stale;
 
   // Timer registers (CLINT-style)
   logic [63:0] mtime;  // Machine time counter
@@ -808,7 +809,7 @@ module soc_top #(
   always_ff @(posedge i_clk) begin
     if (rst_core) ns_break_ack <= 1'b0;
     else if (o_uart_rx_ready || o_uart_rx_clear) ns_break_ack <= 1'b0;
-    else if (mmio_read_pulse && mmio_load_addr == Ns16550Lsr && ns_break) ns_break_ack <= 1'b1;
+    else if (mmio_consume_pulse && mmio_load_addr == Ns16550Lsr && ns_break) ns_break_ack <= 1'b1;
   end
 
   logic       ns_line_irq_pending;
@@ -1468,11 +1469,17 @@ module soc_top #(
       .i_slice_overflow(ASYNC_CPU_CLOCK ? 1'b0 : mirror_overflow_q)
   );
 
-  // div4-domain reset for the writer's engine (the external reset, resynced).
-  (* ASYNC_REG = "TRUE" *) logic [1:0] rst_div4_sync;
-  always_ff @(posedge i_clk_div4) rst_div4_sync <= {rst_div4_sync[0], i_rst};
+  // External reset for the writer's engine. It asserts without a div4 edge, so
+  // a pulse between two edges also resets both sides of the writer, and it
+  // releases on the second div4 edge after i_rst falls. The writer holds off
+  // requests and completion until then.
   logic rst_div4;
-  assign rst_div4 = rst_div4_sync[1];
+  cdc_reset_sync u_rst_div4 (
+      .i_clk(i_clk_div4),
+      .i_arst(i_rst),
+      .o_rst(rst_div4),
+      .o_rst_next()
+  );
 
   // Programming-port face: the loader owns the port whenever it is enabled;
   // the slice writer drives it otherwise.
@@ -1684,6 +1691,9 @@ module soc_top #(
   assign mmio_load_addr = local_addr[31:0];
   assign mmio_load_valid = local_state_q != 0;
   assign mmio_read_pulse = local_fire && !local_write && local_device && local_ok && !local_axil;
+  // A read the CPU abandoned at reset runs here to return its response.
+  // It must not consume input that the restarted software has yet to read.
+  assign mmio_consume_pulse = mmio_read_pulse && !device_read_stale;
   // Observe both BRAM paths independently of the mirror request.
   assign dbg_bram_store = (fast_bram_store && (|local_req_wstrb)) ||
       (staged_bram_store && (|local_wstrb));
@@ -1721,14 +1731,7 @@ module soc_top #(
     if (soc_axi_rst) begin
       local_state_q <= 0;
       local_resp_valid <= 1'b0;
-      mmio_fifo0_read_pulse <= 1'b0;
-      mmio_fifo1_read_pulse <= 1'b0;
-      mmio_uart_rx_ready_pulse <= 1'b0;
     end else begin
-      mmio_fifo0_read_pulse <= mmio_read_pulse && mmio_load_addr == Fifo0MmioAddr;
-      mmio_fifo1_read_pulse <= mmio_read_pulse && mmio_load_addr == Fifo1MmioAddr;
-      mmio_uart_rx_ready_pulse <= mmio_read_pulse && mmio_load_addr == UartRxDataMmioAddr &&
-          i_uart_rx_valid;
       if (local_valid && local_ready) begin
         local_state_q <= fast_bram_request ? 1 : 4;
         fast_bram_q   <= fast_bram_request;
@@ -3301,6 +3304,57 @@ AxilPorts
       if (!aw_debug_hold_q) aw_debug_q <= i_debug_mode;
     end
   end
+  // The CPU keeps a presented read valid through its reset and presents no
+  // other device read until its response returns. It has at most one device read
+  // in flight. Flag a reset that overtakes that read, from its presentation to
+  // its response, so mmio_consume_pulse can suppress its side effect however
+  // long the read waits behind other traffic. core_hold_soc keeps rst_core set
+  // until a CPU clock edge has sampled o_cpu_rst, the edge that also sets
+  // device_read_stale_q. The acknowledgement and the flag each cross in two
+  // stages and rst_core falls one edge later, so the flag is never late. On a
+  // common clock the two resets rise together and rst_core lasts past that edge.
+  logic device_read_open_q, device_read_stale_q, cpu_read_done_q;
+  logic [AXI_ID_BITS-1:0] device_read_id_q, cpu_read_done_id_q;
+  wire device_read_present = i_axi_arvalid && riscv_pkg::pma_device_quadrant(
+      riscv_pkg::XLEN'(i_axi_araddr)
+  );
+  wire device_read_done = cpu_read_done_q && cpu_read_done_id_q == device_read_id_q;
+  wire device_read_open = device_read_present || (device_read_open_q && !device_read_done);
+  always_ff @(posedge core_clk) begin
+    if (device_read_present) device_read_id_q <= i_axi_arid;
+    cpu_read_done_id_q <= o_axi_rid;
+    if (o_cpu_axi_rst) begin
+      cpu_read_done_q <= 1'b0;
+      device_read_open_q <= 1'b0;
+      device_read_stale_q <= 1'b0;
+    end else begin
+      cpu_read_done_q <= o_axi_rvalid && i_axi_rready;
+      device_read_open_q <= device_read_open;
+      device_read_stale_q <= (device_read_open && o_cpu_rst) ||
+          (device_read_stale_q && !device_read_done);
+    end
+  end
+`ifndef SYNTHESIS
+  // The flag follows one device read, so check that the CPU never has two.
+  logic device_read_check_q = 1'b0;
+  logic device_read_held_q;
+  always_ff @(posedge core_clk) begin
+    if (o_cpu_axi_rst) device_read_check_q <= 1'b1;
+    device_read_held_q <= device_read_present && !o_axi_arready;
+    if (device_read_check_q && !o_cpu_axi_rst && device_read_present && !device_read_held_q)
+      p_one_device_read : assert (!device_read_open_q || device_read_done);
+  end
+`endif
+  if (ASYNC_CPU_CLOCK) begin : gen_device_read_stale_cdc
+    cdc_sync stale_sync (
+        .i_clk  (i_clk),
+        .i_rst  (soc_axi_rst),
+        .i_async(device_read_stale_q),
+        .o_sync (device_read_stale)
+    );
+  end else begin : gen_device_read_stale_direct
+    assign device_read_stale = device_read_stale_q;
+  end
   if (ASYNC_CPU_CLOCK) begin : gen_memory_cdc
     axi_cdc #(
         .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
@@ -3657,10 +3711,19 @@ AxilPorts
   logic data_memory_read_enable_registered;
   always_ff @(posedge i_clk) begin
     data_memory_address_registered <= data_memory_address;
-    data_memory_read_enable_registered <= rst_core ? 1'b0 : data_memory_read_enable;
-    data_memory_byte_write_enable_registered <= rst_core ? '0 : data_memory_byte_write_enable;
-
     data_memory_write_data_registered <= data_memory_write_data;
+  end
+  // The write mask drives the MMIO FIFO pushes and the UART FIFO clears, whose
+  // FIFOs keep their contents through a core reset. Clear it on the edge that
+  // sets rst_core, not one edge later.
+  always_ff @(posedge i_clk) begin
+    if (reset_request_soc || reset_hold_soc || rst_core) begin
+      data_memory_read_enable_registered <= 1'b0;
+      data_memory_byte_write_enable_registered <= '0;
+    end else begin
+      data_memory_read_enable_registered <= data_memory_read_enable;
+      data_memory_byte_write_enable_registered <= data_memory_byte_write_enable;
+    end
   end
 
   // The local access logic already qualifies this pulse against MMIO bounds.
@@ -3791,7 +3854,11 @@ AxilPorts
        (data_memory_address_registered == riscv_pkg::PhysAddrBits'(Ns16550ThrRbr) && !ns_lcr[7]));
   always_ff @(posedge i_clk) begin
     cpu_uart_wr_data <= data_memory_write_data_registered[7:0];  // UART uses only lower byte
-    cpu_uart_wr_en   <= cpu_uart_wr_en_next;
+  end
+  // The transmit FIFO outlives a core reset, so its write strobe is reset too.
+  always_ff @(posedge i_clk) begin
+    if (reset_request_soc || reset_hold_soc || rst_core) cpu_uart_wr_en <= 1'b0;
+    else cpu_uart_wr_en <= cpu_uart_wr_en_next;
   end
 
   generate
@@ -3841,6 +3908,7 @@ AxilPorts
       ) u_hang_triage (
           .i_clk              (i_clk),
           .i_rst              (rst_core),
+          .i_rst_next         (reset_request_soc || reset_hold_soc),
           .i_commit           (commit_vld),
           .i_timer_event      (mtimecmp_write_pulse),
           .i_cread_req        (data_memory_cached_read_enable),
@@ -4062,13 +4130,23 @@ AxilPorts
 
   // Like a native RX-data read, an RBR read pops only the byte present when
   // the read captures its data. An empty read cannot pop a later arrival.
-  // With DLAB set, offset 0 selects DLL instead.
+  // With DLAB set, offset 0 selects DLL instead. The FIFOs behind these pulses
+  // keep their input through a core reset, so no pulse may rise on the edge
+  // that sets rst_core. The local AXI state above follows the fabric reset
+  // alone and returns the response of the read.
   logic ns16550_rbr_read_pulse;
   always_ff @(posedge i_clk) begin
-    if (rst_core) begin
+    if (reset_request_soc || reset_hold_soc || rst_core || soc_axi_rst) begin
+      mmio_fifo0_read_pulse <= 1'b0;
+      mmio_fifo1_read_pulse <= 1'b0;
+      mmio_uart_rx_ready_pulse <= 1'b0;
       ns16550_rbr_read_pulse <= 1'b0;
     end else begin
-      ns16550_rbr_read_pulse <= mmio_read_pulse && mmio_load_addr == Ns16550ThrRbr &&
+      mmio_fifo0_read_pulse <= mmio_consume_pulse && mmio_load_addr == Fifo0MmioAddr;
+      mmio_fifo1_read_pulse <= mmio_consume_pulse && mmio_load_addr == Fifo1MmioAddr;
+      mmio_uart_rx_ready_pulse <= mmio_consume_pulse && mmio_load_addr == UartRxDataMmioAddr &&
+          i_uart_rx_valid;
+      ns16550_rbr_read_pulse <= mmio_consume_pulse && mmio_load_addr == Ns16550ThrRbr &&
           !ns_lcr[7] && i_uart_rx_valid;
     end
   end

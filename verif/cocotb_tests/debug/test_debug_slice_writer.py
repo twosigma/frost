@@ -24,6 +24,15 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge, Timer
 
 
+async def _release(dut: Any) -> None:
+    """End both resets and check that the core side restarts two clocks later."""
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = dut.i_rst_div4.value = 0
+    for ready in (False, True):
+        await FallingEdge(dut.i_clk)
+        assert bool(dut.o_req_ready.value) == bool(dut.o_all_done.value) == ready
+
+
 async def start_mirror(dut: Any, word: int) -> None:
     """Queue one mirror and stop after the free edge that addresses its row."""
     clk = dut.i_clk_div4
@@ -38,10 +47,7 @@ async def start_mirror(dut: Any, word: int) -> None:
     Clock(dut.i_clk, 2, unit="ns").start()
     Clock(clk, 8, unit="ns").start()
     await ClockCycles(clk, 5)
-    await FallingEdge(clk)
-    dut.i_rst.value = dut.i_rst_div4.value = 0
-    await FallingEdge(dut.i_clk)
-    assert dut.o_req_ready.value
+    await _release(dut)
     dut.i_req_valid.value = 1
     await FallingEdge(dut.i_clk)
     dut.i_req_valid.value = 0
@@ -159,8 +165,7 @@ async def mirror_loader_row_restart(dut: Any) -> None:
     Clock(dut.i_clk, 2, unit="ns").start()
     Clock(dut.i_clk_div4, 8, unit="ns").start()
     await ClockCycles(dut.i_clk_div4, 5)
-    await FallingEdge(dut.i_clk_div4)
-    dut.i_rst.value = dut.i_rst_div4.value = 0
+    await _release(dut)
 
     rows = (0x01234567_89ABCDEF, 0xBAD0C0DE_DEADBEEF)
     for phase, length, half in product(range(3), (1, 4), range(2)):
@@ -206,20 +211,23 @@ async def mirror_loader_row_restart(dut: Any) -> None:
         )
 
 
-async def _reset_writer(dut: Any, phase: int) -> None:
-    """Model soc_top's two div4 reset flops and a long external reset."""
-    dut.i_rst.value = 1
-    await ClockCycles(dut.i_clk_div4, 2)
-    await FallingEdge(dut.i_clk)
-    dut.i_rst_div4.value = 1
-    await ClockCycles(dut.i_clk_div4, 6)
+async def _reset_writer(dut: Any, phase: int, clocks: int = 32) -> None:
+    """Reset both sides like soc_top's external reset and cdc_reset_sync.
+
+    i_rst_div4 rises with i_rst and falls on the second div4 edge after it.
+    """
+    await RisingEdge(dut.i_clk_div4)
     for _ in range(phase + 1):
         await FallingEdge(dut.i_clk)
+    dut.i_rst.value = dut.i_rst_div4.value = 1
+    for _ in range(clocks):
+        await FallingEdge(dut.i_clk)
+        assert not dut.o_all_done.value and not dut.o_req_ready.value
     dut.i_rst.value = 0
-    await ClockCycles(dut.i_clk_div4, 2)
-    await FallingEdge(dut.i_clk)
-    dut.i_rst_div4.value = 0
-    assert dut.o_all_done.value and dut.o_req_ready.value
+    for _ in range(2):
+        await RisingEdge(dut.i_clk_div4)
+        assert not dut.o_all_done.value and not dut.o_req_ready.value
+    await _release(dut)
     assert not (
         dut.req_count_q.value or dut.done_count_q.value or dut.done_count_core.value
     )
@@ -238,7 +246,7 @@ async def reset_slice_drain(dut: Any) -> None:
     Clock(dut.i_clk, 2, unit="ns").start()
     Clock(dut.i_clk_div4, 8, unit="ns").start()
     stages = ("stage", "fifo", "delay1", "delay2", "gray")
-    for stage, phase in product(stages, range(4)):
+    for stage, phase, clocks in product(stages, range(4), (1, 32)):
         await _reset_writer(dut, 0)
         dut.i_req_word_addr.value = base >> 2
         dut.i_req_data.value = 0x00100293
@@ -258,7 +266,7 @@ async def reset_slice_drain(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
         else:
             raise AssertionError(f"never saw {stage} before reset")
-        await _reset_writer(dut, phase)
+        await _reset_writer(dut, phase, clocks)
 
         expected = [(base + 4 * i, ((40 + i + phase) << 20) | 0x293) for i in range(8)]
         writes = []
@@ -286,7 +294,7 @@ async def reset_slice_drain(dut: Any) -> None:
         dut.i_req_valid.value = 0
         for _ in range(128):
             if dut.o_all_done.value:
-                assert writes == expected, (stage, phase, writes)
+                assert writes == expected, (stage, phase, clocks, writes)
                 assert not dut.write_delay_q.value
                 assert (
                     int(dut.done_count_core.value) == int(dut.done_count_q.value) == 8
@@ -296,12 +304,14 @@ async def reset_slice_drain(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
         else:
             raise AssertionError(
-                f"new slice did not complete after {stage}, phase {phase}"
+                f"new slice did not complete after {stage}, phase {phase}, {clocks} clocks"
             )
         await ClockCycles(dut.i_clk_div4, 3)
         monitor.cancel()
         assert writes == expected and dut.o_all_done.value
-        cocotb.log.info("reset=%s phase=%d issued=8 visible=8", stage, phase)
+        cocotb.log.info(
+            "reset=%s phase=%d clocks=%d issued=8 visible=8", stage, phase, clocks
+        )
 
 
 @cocotb.test(timeout_time=200, timeout_unit="us")
@@ -326,8 +336,7 @@ async def mixed_write_wrap(dut: Any) -> None:
     await Timer(75, unit="ps")  # No coincident edges in either direction.
     Clock(dut.i_clk_div4, 10600, unit="ps").start()
     await ClockCycles(dut.i_clk_div4, 6)
-    await FallingEdge(dut.i_clk)
-    dut.i_rst.value = dut.i_rst_div4.value = 0
+    await _release(dut)
 
     accepted = written = visible = 0
     kinds = set()

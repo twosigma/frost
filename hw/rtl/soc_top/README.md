@@ -74,7 +74,15 @@ mirror. The writer reads a 64-bit row on port A and copies the addressed
 half during that read would make the row undefined. The local port stays
 busy until all requested words are visible to fetch, then returns OKAY.
 An external reset that cancels the mirror while AXI remains live returns
-SLVERR. A core-only reset leaves the mirror running.
+SLVERR. A core-only reset leaves the mirror running. `cdc_reset_sync`
+carries the external reset to the writer's `i_clk_div4` side. It asserts
+without a divided clock edge and releases on the second one, so a reset
+shorter than the divided period restarts both sides of the writer. The
+writer accepts no request and reports no completion until its `i_clk` side
+has seen that release. A tagged store that reaches the local port after the
+reset waits until then, and returns OKAY after its words are visible to
+fetch. With `ASYNC_CPU_CLOCK=1` the local port sees the reset two `i_clk`
+edges later, so the reset also cancels a store that arrives in between.
 
 For a store that touches both words, `soc_top` requests the lower word
 first and captures the upper word's address in a hold slot.
@@ -159,6 +167,7 @@ programming port and UART use `i_clk_div4`, derived from `i_clk`.
 | Debug slice programming | A held request handshake acknowledged after the slice writer completes its BRAM writes |
 | Debug-Mode BRAM stores | A mailbox returns the store beat and byte enables to the CPU-clocked Debug Module for program-buffer readback |
 | Retirement diagnostics | Coherent snapshots of the latest PCs, IRQ status and accumulated retirement activity |
+| Device read overtaken by CPU reset | A two-flop synchronizer for the flag that suppresses the read's side effect |
 | System and fabric reset | Asynchronous pair assertion into two-stage samplers and registered domain resets, releasing only after both domains clock their reset chains and overlap handshakes |
 
 The CPU time CSR observes a delayed snapshot of the SoC timer. A snapshot
@@ -215,7 +224,32 @@ in either case.
 MSI writes that execute while `soc_cpu_rst` is asserted complete without
 posting an interrupt. Presented AXI transactions can execute after reset
 release and have device side effects, as specified by the CPU's reset-drain
-contract.
+contract. Reads of the UART and MMIO FIFO input registers are the exception,
+because those queues keep unread input through a core reset. The CPU has at
+most one device read in flight. `soc_top` follows it from presentation to
+response, and `device_read_stale` marks it when CPU reset arrives first. A
+marked read that executes after the cutoff below, even after reset release,
+returns its response without removing a UART byte or FIFO word or
+acknowledging a BREAK. With `ASYNC_CPU_CLOCK=1`, the mark reaches the SoC
+clock before `rst_core` releases.
+
+The cutoff is the `i_clk` edge that raises `rst_core`. That edge clears the
+input-read pulses, the registered write mask, the UART transmit strobe and,
+with `ENABLE_HANG_TRIAGE=1`, the hang report, and they stay clear until
+release. From the edge that raises `rst_core` until release, the SoC issues no
+new FIFO pops or pushes, UART transmit writes or FIFO clears, whatever state
+the registers powered up in. A previously registered strobe may complete on
+that edge. The UART can still transmit queued bytes and receive input during a
+core-only reset.
+
+On a common clock the cutoff is the first `i_clk` edge that samples the
+reset request. With `ASYNC_CPU_CLOCK=1` it is normally the third, and a fast
+CPU clock can enter reset before it. The mark is set after the CPU enters
+reset and then crosses to `i_clk`, so it does not bring the cutoff forward.
+An access whose strobe registers before the cutoff takes effect even if the
+CPU is already in reset. Such a read removes its byte or word although the
+CPU discards the response.
+
 The Debug Module survives `ndmreset` and SYSRESET and resets with the external reset.
 The SYSRESET register at `0x4002_F000` raises the same core reset. A write
 with both low byte strobes set and low 16 data bits `0x7777` holds a request
