@@ -182,7 +182,7 @@ To select the added cases in the existing fixtures, use
 | `dma_test_engine_axi` | Program copies over AXI4-Lite. Score every strobe and selected byte on full-line transfers and four-beat bursts with AW or W leading. Poison unused read lanes and rotate through all WRAP starts. Check CTRL, IRQ, completed lines, ACK and absence of later requests on errors at each R position, a data B or the status B. |
 | `uart_rx_backpressure` | At 16 clocks per bit, vary start phase and bit duration by ±1.75%. Check valid at the synchronized stop midpoint, false starts, bad stops and retention through a second frame. |
 | `uart_tx_min`, `uart_tx` | Decode 8N1 on the pin at one and 699 clocks per bit. Check every cycle from acceptance through the extra mark clock at the end of stop, continuous offers, ready and a reset in a low data bit. |
-| `jtag_tap` | Traverse both TMS choices in all 16 states. Check five-high reset, instruction capture and installation, all 32 opcodes, bypass latency, falling-edge TDO, pause and exactly one DR update per data scan. |
+| `jtag_tap` | Traverse both TMS choices in all 16 states. Check five-high reset, instruction capture and installation, all 32 opcodes, bypass latency, TDO after every falling edge in every state, pause and exactly one DR update per data scan. The TAP has no TDO output enable, so a pad on a shared scan chain must add one. |
 | `imsic_decode`, `imsic_decode_limits` | Compare the registered hart, level and identity before and after each edge. Sweep both byte orders and every 64-ID boundary on three harts with 191 IDs and four harts with 2047 IDs. Reject unimplemented pages, registers and out-of-range identities. |
 
 The IMSIC decoder accepts qualified word writes. Its low two address bits
@@ -2708,12 +2708,17 @@ and the final counts for all four release phases. The mixed traffic case
 also drains the queue at 255 and 256 writes to catch completion count aliasing.
 `dtm_core` checks sticky status and hard reset with outstanding requests,
 including a coincident reply and a replacement queued while the core is held.
+The first scan after power-on reset must capture `op` 0 and request nothing,
+also when the reset interrupts a failed or unanswered access. Its captured
+address and data are unspecified, although section 6.1.5 lists zero for both.
 `debug_module` checks DMI replies, cancellation of a pending write, byte
 enables across program-buffer words, attempts to clear errors while busy,
 halt priority with a prior resume acknowledgement and a full-width `ddata`
 write following a narrow read. The registered GO tests check slice completion after reactivation,
 stable targets, acknowledgement, reset and module deactivation. The first halt waits
-for slice publication. Core reset cancels commands and resumes awaiting
+for slice publication. The write that activates the module ignores
+`haltreq`, `ndmreset` and `resumereq`, and repeating it applies them.
+Core reset cancels commands and resumes awaiting
 GO acceptance. Reset and fatal stop leave an interrupted resume
 unacknowledged. The bench also drives the hart's fatal-stop input and checks the unavailable
 `dmstatus` and `haltsum0` report, a refused command with `cmderr` 4, a command
@@ -2730,7 +2735,13 @@ options on a running hart. Back-to-back `dmcontrol` writes pulse `ndmreset`
 with `haltreq` held, both while running and after an injected fault latches
 a fatal stop. The hart parks with `dpc` at `BOOT_ADDR`, both `havereset` bits
 stay set until `ackhavereset`, and the first boot store reaches BRAM exactly
-once after resume. Run `./scripts/frost.py cocotb debug_conformance_async`
+once after resume. With `haltreq` clear, a halted hart runs after `ndmreset`:
+it repeats its boot store, sets `havereset` and leaves `resumeack` clear.
+`ndmreset` cancels a resume requested in the same write, or one still waiting
+for a program-buffer word, before the hart sees GO. System reset without
+power-on reset clears a held `haltreq`, the program buffer and `data0`, and a
+DMI read started during it returns the inactive value afterwards.
+Run `./scripts/frost.py cocotb debug_conformance_async`
 to repeat the suite with independent CPU and SoC clocks.
 After the hart stores to `progbuf7`, the test compares DMI readback with what
 the hart loads and executes. A separate control checks the countdown with
@@ -2754,7 +2765,11 @@ run control, and completion of a program-buffer SYSRESET on re-park. It also
 checks precise halt and resume with a cached store, AMO or device read
 outstanding in each privilege mode. The bench extends DDR latency for a cold
 refill and delays a FIFO reply by clearing and restoring its registered valid
-bit while checking the data stays stable. Its older-load-fault case checks
+bit while checking the data stays stable. A halt request that arrives while an
+`ebreak` waits for an older store enters Debug Mode first, with `dpc` at the
+`ebreak`, and the next resume reports the breakpoint. When a device read's
+reply is held for longer, `dmstatus` polls still complete and report the hart
+running, and it halts once the reply arrives. The older-load-fault case checks
 both the return stack and the architectural state of a younger indirect call
 discarded by the trap. `debug_openocd_test` runs
 OpenOCD and GDB sessions through `remote_bitbang`, `cache_counters_openocd`

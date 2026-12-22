@@ -3260,8 +3260,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "JTAG debug control, register and memory access, stepping (including "
-            "misaligned accesses and U pointer masking), absent trigger CSRs, precise halts, "
-            "WFI halt and resume, and reset during debug operations"
+            "misaligned accesses and U pointer masking), absent trigger CSRs, precise halts "
+            "(including a pending ebreak and a stalled device read), WFI halt and resume, "
+            "and reset during debug operations"
         ),
     ),
     "debug_fence_test": CocotbRunConfig(
@@ -7730,7 +7731,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "jtag_tap": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_jtag_tap",
         hdl_toplevel_module="jtag_tap",
-        description="TAP transitions, five-high reset, IR and DR scans, bypass and falling-edge TDO",
+        description="TAP transitions, five-high reset, IR and DR scans, bypass and TDO in every state",
         required_cases=("tap_scans",),
         unit_shard="h",
     ),
@@ -7738,7 +7739,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_dtm_core",
         hdl_toplevel_module="dtm_core",
         description=(
-            "Debug transport requests, sticky status, hard reset and replacement requests"
+            "Debug transport requests, first capture after power-on reset, sticky status, "
+            "hard reset and replacement requests"
         ),
     ),
     "debug_fetch_barrier": CocotbRunConfig(
@@ -7757,7 +7759,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_debug_module",
         hdl_toplevel_module="debug_module",
         description=(
-            "DMI reset, resume acknowledgement, GO cancellation on reset and "
+            "DMI reset, activation, resume acknowledgement, GO cancellation on reset and "
             "deactivation, first halt after publication and dirty-word priority, "
             "busy errors, slice stalls and program-buffer store lanes"
         ),
@@ -7767,8 +7769,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_debug_conformance",
         hdl_toplevel_module="platform_top",
         description=(
-            "RISC-V Debug 0.13.2 JTAG transport, module status, halt before the first "
-            "boot store after reset, abstract command and program buffer checks"
+            "RISC-V Debug 0.13.2 JTAG transport, module status, system reset, halting or "
+            "running out of ndmreset, abstract command and program buffer checks"
         ),
         verilator_extra_args=(
             "--assert",
