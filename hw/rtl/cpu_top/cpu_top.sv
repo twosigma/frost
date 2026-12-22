@@ -299,14 +299,6 @@ module cpu_top #(
         base_a < base_b + size_b && base_b < base_a + size_a;
   endfunction
 
-  // The vector unit has no capability rules yet: its memory accesses would go
-  // unchecked, so an RVY build must leave it out. An elaboration-time check (a
-  // generate-scope $fatal), so every elaborator and synthesis tool refuses the
-  // configuration, not only a simulation at time zero.
-  if (riscv_pkg::RVY && VECTOR) begin : gen_rvy_vector_refused
-    $fatal(1, "cpu_top: FROST_RVY=1 cannot be built with the vector unit (VECTOR=1)");
-  end
-
   // Zyhybrid is an option of the RVY build, and is on when defined as 1.
   if (riscv_pkg::RvyHybridDefined && !riscv_pkg::RVY) begin : gen_rvy_hybrid_needs_rvy
     $fatal(1, "cpu_top: FROST_RVY_HYBRID=1 needs FROST_RVY=1");

@@ -24,7 +24,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 STEER = "+define+FROST_MOV_LOAD_STEER=1"
 STEER_MESSAGE = "FROST_RVY=1 cannot be built with FROST_MOV_LOAD_STEER=1"
-VECTOR_MESSAGE = "FROST_RVY=1 cannot be built with the vector unit"
 
 
 @pytest.mark.parametrize("makefile", ["tests", "hw/sim/native"])
@@ -36,11 +35,9 @@ VECTOR_MESSAGE = "FROST_RVY=1 cannot be built with the vector unit"
         (STEER, ""),
         ("-GVECTOR=1", ""),
         (f"+define+FROST_RVY=1 {STEER} +define+FROST_MOV_LOAD_STEER=0", ""),
-        ("-DFROST_RVY=1 -GVECTOR=1 -GVECTOR=0", ""),
         (f"+define+FROST_RVY=1 {STEER}", STEER_MESSAGE),
         ("-DFROST_RVY=1 -DFROST_MOV_LOAD_STEER=1 -Wno-fatal", STEER_MESSAGE),
-        ("+define+FROST_RVY=1 -GVECTOR=1 -Wno-fatal", VECTOR_MESSAGE),
-        ("+define+FROST_RVY -GVECTOR=1", VECTOR_MESSAGE),
+        ("+define+FROST_RVY=1 -GVECTOR=1", ""),
     ],
 )
 def test_makefiles_refuse_options_with_rvy(

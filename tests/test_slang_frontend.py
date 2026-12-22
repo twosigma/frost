@@ -96,8 +96,8 @@ def test_x3_board_view_reads_the_scalar_build() -> None:
     assert "-generic VECTOR=0 -generic VECTOR_ADVERTISE=0" in tcl
 
 
-def test_rvy_board_view_is_the_x3_view_with_rvy_and_without_vector() -> None:
-    """The X3 RVY views differ from the X3 vector view only in their defines and VECTOR.
+def test_rvy_board_view_is_the_x3_view_with_rvy() -> None:
+    """The X3 RVY views differ from the X3 vector view only in their defines.
 
     The RVY view adds FROST_RVY=1; the Zyhybrid view adds FROST_RVY_HYBRID=1.
     """
@@ -112,7 +112,7 @@ def test_rvy_board_view_is_the_x3_view_with_rvy_and_without_vector() -> None:
         "-DFROST_RVY_HYBRID=1",
     )
     for case in (rvy, hybrid):
-        assert dict(case.parameters) == {**dict(x3.parameters), "VECTOR": "0"}
+        assert case.parameters == x3.parameters
 
 
 def test_formal_read_sets_preserve_task_defines_and_parameters(tmp_path: Path) -> None:

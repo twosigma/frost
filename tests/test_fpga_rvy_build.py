@@ -152,18 +152,49 @@ def test_build_exports_the_design_and_its_bram_program(
     assert observed == [(app, purecap, rvy)]
 
 
-@pytest.mark.parametrize("board", ("vcu118", "x3"))
-def test_rvy_with_vector_is_refused(
-    board: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("hybrid", (False, True))
+def test_rvy_design_takes_the_vector_unit(
+    hybrid: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An RVY design has no vector unit, on either board."""
+    """Main hands synthesis both the VCU118 vector unit and RVY."""
+    monkeypatch.setattr(fpga_build, "__file__", str(tmp_path / "build.py"))
+    options = ["--rvy", "--rvy-hybrid"] if hybrid else ["--rvy"]
     monkeypatch.setattr(
-        sys, "argv", ["build.py", board, "--stop-after", "synth", "--rvy", "--vector"]
+        sys,
+        "argv",
+        ["build.py", "vcu118", "--stop-after", "synth", "--vector", *options],
     )
+    observed = []
+
+    def compile_firmware(
+        _root: Path, _output: Path, clock: int, app_name: str = "hello_world"
+    ) -> bool:
+        environment = fpga_build.os.environ
+        observed.append(
+            (
+                app_name,
+                clock,
+                environment["FROST_VECTOR"],
+                environment["FROST_RVY"],
+                environment.get("FROST_RVY_HYBRID"),
+            )
+        )
+        return False
+
+    monkeypatch.setattr(fpga_build, "compile_hello_world", compile_firmware)
     with pytest.raises(SystemExit) as stopped:
         fpga_build.main()
-    assert stopped.value.code == 2
-    assert "--rvy cannot be combined with --vector" in capsys.readouterr().err
+    assert stopped.value.code == 1
+    clock = fpga_build.VCU118_VECTOR_CLOCK_FREQ
+    assert observed == [("bootrom", clock, "1", "1", "1" if hybrid else None)]
+
+
+def test_rvy_synthesis_keeps_the_vector_unit() -> None:
+    """The synthesis step neither removes the unit from an RVY design nor refuses it."""
+    step_tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text(encoding="utf-8")
+    # Only --no-vector, on the X3, builds the design without the unit.
+    assert step_tcl.count("-generic VECTOR=0") == 1
+    assert "FROST_RVY=1 cannot be built with the vector unit" not in step_tcl
 
 
 def test_x3_netlist_configuration_records_rvy(
@@ -856,7 +887,6 @@ def test_build_without_hybrid_exports_no_hybrid_define(
     "options,message",
     (
         (["--rvy-hybrid"], "--rvy-hybrid needs --rvy"),
-        (["--rvy", "--rvy-hybrid", "--vector"], "--rvy-hybrid cannot be combined"),
         (
             ["--rvy", "--rvy-hybrid", "--bram-program", "purecap"],
             "does not match a Zyhybrid design",
@@ -871,7 +901,7 @@ def test_hybrid_build_refuses_wrong_combinations(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """--rvy-hybrid needs --rvy, excludes --vector and takes the integer program."""
+    """--rvy-hybrid needs --rvy and takes the integer program."""
     monkeypatch.setattr(
         sys, "argv", ["build.py", board, "--stop-after", "synth", *options]
     )

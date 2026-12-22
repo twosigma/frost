@@ -1387,15 +1387,6 @@ if {$step eq "synth"} {
             puts "X3 vector unit omitted (VECTOR=0, VECTOR_ADVERTISE=0)"
         }
     }
-    # The vector unit has no capability rules yet (cpu_top refuses RVY with
-    # VECTOR=1), so an RVY design is built without it: build.py --rvy exports
-    # FROST_VECTOR=0 on the X3 and is refused with --vector on the VCU118.
-    if {[getenv_default FROST_RVY 0] eq "1"} {
-        if {($board_name eq "x3" && $x3_vector ne "0") ||
-            ($board_name eq "vcu118" && [vcu118_vector_enabled] eq "1")} {
-            error "FROST_RVY=1 cannot be built with the vector unit (set FROST_VECTOR=0)"
-        }
-    }
     set cpu_clk_div [getenv_default FROST_CPU_CLK_DIV 1]
     if {$cpu_clk_div ne "1"} {
         lappend synth_args -generic CPU_CLK_DIV=$cpu_clk_div

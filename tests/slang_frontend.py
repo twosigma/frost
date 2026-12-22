@@ -241,15 +241,12 @@ def x3_board_cases(root: Path = ROOT) -> list[SlangCase]:
 
 
 def rvy_board_cases(root: Path = ROOT) -> list[SlangCase]:
-    """Return the X3 FROST instances of the RVY builds: no vector unit.
+    """Return the X3 FROST instances of the RVY builds, vector unit included.
 
     The RVY build defines FROST_RVY=1; the Zyhybrid build (build.py
     --rvy-hybrid) defines FROST_RVY_HYBRID=1 as well.
     """
     x3 = vector_cases(root)[0]
-    parameters = tuple(
-        (name, "0" if name == "VECTOR" else value) for name, value in x3.parameters
-    )
     return [
         replace(
             x3,
@@ -257,7 +254,6 @@ def rvy_board_cases(root: Path = ROOT) -> list[SlangCase]:
             units=tuple(
                 replace(unit, options=(*unit.options, *defines)) for unit in x3.units
             ),
-            parameters=parameters,
         )
         for variant, defines in (
             ("rvy", ("-DFROST_RVY=1",)),

@@ -4359,23 +4359,9 @@ Examples:
     os.environ["FROST_CPU_CLK_DIV"] = str(args.cpu_clock_div)
     os.environ["FROST_JOBS"] = str(args.jobs)
     vcu118_vector = board_name == "vcu118" and bool(args.vector)
-    # Zyhybrid is an extension of the RVY design, and has no vector unit
-    # either.
+    # Zyhybrid is an extension of the RVY design.
     if args.rvy_hybrid and not args.rvy:
         parser.error("--rvy-hybrid needs --rvy: Zyhybrid extends the RVY design")
-    if args.rvy_hybrid and args.vector:
-        parser.error(
-            "--rvy-hybrid cannot be combined with --vector: an RVY design has no "
-            "vector unit"
-        )
-    # The vector unit has no capability rules yet: an RVY design has none, so
-    # on x3 --rvy selects --no-vector.
-    if args.rvy and args.vector:
-        parser.error(
-            "--rvy cannot be combined with --vector: an RVY design has no vector unit"
-        )
-    if args.rvy and board_name == "x3":
-        args.vector = False
     if board_name == "vcu118":
         os.environ["FROST_MISALIGNED_HW"] = "1" if args.misaligned_hw else "0"
         os.environ["FROST_VECTOR"] = "1" if vcu118_vector else "0"

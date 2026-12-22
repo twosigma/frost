@@ -317,8 +317,12 @@ BRAM program is the integer build, the same as without RVY; the predecode
 images are still the RV64Y ones (`common.mk` with `FROST_RVY_HYBRID=1`), since
 its instruction memory holds the capability-mode fields and the core expands
 16-bit instructions again in Integer Pointer Mode. `--rvy-hybrid` is refused
-without `--rvy` and with `--vector`, and an X3 checkpoint records it
+without `--rvy`, and an X3 checkpoint records it
 (`rvy_hybrid` in the netlist configuration).
+
+The X3 RVY design includes the vector unit, as the design without RVY does, and
+the VCU118 one includes it with `--vector`. The unit checks each memory access
+against its authorising capability.
 
 The RVY design does not yet close timing at the VCU118's 200 MHz. On that
 board `--cpu-clock-hz 100000000` builds the scalar design for the MMCM's slower
