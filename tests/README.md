@@ -1133,6 +1133,11 @@ checks the saved cause, return PC and vectored target. STIP wins with STIE
 set and LCOFI wins with STIE clear. A `stimecmp` read, an STCE change and
 an `mscratch` write each keep the single-cycle interrupt refresh.
 
+It also checks that a one-cycle MTIP wakes a WFI while a younger taken BEQ
+recovers. That case zeroes the BEQ's bimodal counter and the TAGE tables
+after reset, so the BEQ predicts not taken even under random-start table
+initialization.
+
 The [raytrace test](raytrace_uart.py) checks CPU UART writes on every run.
 It expects the selected dimensions (24x12 by default or 76x44 for the full
 picture), then the numbered preview and final rows in order. Each group of
