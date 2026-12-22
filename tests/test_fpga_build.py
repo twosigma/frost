@@ -3684,6 +3684,34 @@ puts "ARGS=$synth_args"
     ]
 
 
+def test_vcu118_button_exception_selects_the_cleared_registers() -> None:
+    """Each reset pin pattern of the button exception matches a register in the top."""
+    top = (REPO_ROOT / "boards/vcu118/vcu118_frost.sv").read_text()
+    cleared = {
+        register: clear
+        for clear, register in re.findall(
+            r"or negedge (\w+)(?:\[\d+\])?\) begin\s+if \(!\S+\) (?:begin\s+)?(\w+) <= '0;",
+            top,
+        )
+    }
+    xdc = (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_text()
+    exception = xdc.split(
+        "set_false_path -from [get_ports cpu_reset] -to [get_pins -hierarchical", 1
+    )[1].split("}]", 1)[0]
+    selected = re.findall(r'NAME =~ "([^"]*)"', exception)
+    assert selected == [
+        "ddr_init_rst_sync_q_reg*/CLR",
+        "jtag_aresetn_synchronizer_reg*/CLR",
+    ]
+    registers = {name.removesuffix("_reg*/CLR") for name in selected}
+    assert registers <= cleared.keys()
+    # The button and the clock's lock drive this clear without a register.
+    assert "assign cpu_side_aresetn = cpu_clock_locked && !cpu_reset;" in top
+    assert {
+        register for register, clear in cleared.items() if clear == "cpu_side_aresetn"
+    } <= registers
+
+
 def test_x3_rejects_disabling_vector(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -3706,7 +3734,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
         ).hexdigest()
-        == "5c81fb5de68fd2d52a89cf21787dfc8654c6a55f0ad1a8777e52f8ac9017baf8"
+        == "f069c3103850f1fc948c6c947c1d2fbca5fa0e663377013188f1c90904f8c161"
     )
     assert (
         hashlib.sha256(
