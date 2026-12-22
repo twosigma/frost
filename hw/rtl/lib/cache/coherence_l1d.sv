@@ -6747,6 +6747,15 @@ module coherence_l1d #(
   logic [7:0] f_answer_check_q, f_answer_bypassed_q;
   logic [7:0] f_answer_hold_at_alloc, f_answer_hold_now;
   logic [63:0] f_answer_data_q[8];
+`ifdef FROST_RVY
+  // The other dword and tag of an answer, {tag, dword}, from its data's source.
+  logic [64:0] f_answer_cap_q[8];
+  logic [ 7:0] f_answer_bad_cap;
+  function automatic logic [64:0] f_answer_cap(input logic [1:0] dword, input logic [255:0] data,
+                                               input logic [1:0] tags);
+    f_answer_cap = {tags[dword[1]], data[64*{dword[1], !dword[0]}+:64]};
+  endfunction
+`endif
   assign f_answer_failure = fail_clear_q ? 8'd1 << fail_clear_slot_q : 8'd0;
   assign f_answer_bypass = bypass_valid ? 8'd1 << bypass_id : 8'd0;
   assign f_answer_completion = (rd_complete | f_answer_bypass) & ~f_answer_failure;
@@ -6809,6 +6818,12 @@ module coherence_l1d #(
            !(o_read_valid && o_read_id == 3'(slot) && o_read_data == f_answer_data_q[slot]) :
            (rd_valid_q[slot] &&
             !(rd_ready_q[slot] && rd_data_q[slot] == f_answer_data_q[slot])));
+`ifdef FROST_RVY
+      f_answer_bad_cap[slot] = f_answer_check_q[slot] &&
+          (f_answer_bypassed_q[slot] ?
+           ({o_read_ctag, o_read_hi} != f_answer_cap_q[slot]) :
+           (rd_valid_q[slot] && (rd_cap_q[slot] != f_answer_cap_q[slot])));
+`endif
       f_answer_bad_grant[slot] = grant_answer_slots[slot] && !(rd_kind_q[slot] == ReadLoad &&
           rd_addr_q[slot][ADDR_WIDTH-1:5] == grant_q.addr[ADDR_WIDTH-1:5] &&
           !grant_q.error && grant_q.opcode != coherence_pkg::GrantFail) ||
@@ -6846,6 +6861,9 @@ module coherence_l1d #(
           f_answer_path) == '0);
       p_answer_path_next : assert (f_answer_path_next_q == f_answer_path);
       p_answer_data : assert (f_answer_bad_data == '0);
+`ifdef FROST_RVY
+      p_answer_cap : assert (f_answer_bad_cap == '0);
+`endif
       // A grant answers only ordinary loads of its own sector, after a
       // successful grant, and no attached load outlives the installation
       // unanswered.
@@ -6872,6 +6890,13 @@ module coherence_l1d #(
       f_answer_data_q[slot] <= grant_bypass ? grant.data[64*rd_addr_q[slot][4:3]+:64] :
           grant_answer_slots[slot] ?
           grant_q.data[64*rd_addr_q[slot][4:3]+:64] : array_data[64*rd_addr_q[slot][4:3]+:64];
+`ifdef FROST_RVY
+      f_answer_cap_q[slot] <= f_answer_cap(
+          rd_addr_q[slot][4:3],
+          grant_bypass ? grant.data : grant_answer_slots[slot] ? grant_q.data : array_data,
+          grant_bypass ? grant.ctag : grant_answer_slots[slot] ? grant_q.ctag : array_ctag
+      );
+`endif
     end
   end
 `undef COHERENCE_L1D_ANSWER_CHECKS
