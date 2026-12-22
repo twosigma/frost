@@ -49,7 +49,8 @@ Cases omitted because Sail 0.16 cannot model FROST's rule:
   - Sv39 cross-page stores faulting on the second page: FROST validates both
     pages before writing and leaves mem_wmask=0; Sail 0.16 commits the lower
     page write before translating the upper page and reports a nonzero
-    mem_wmask on the trapping RVFI record.
+    mem_wmask on the trapping RVFI record. page_transitions.py replays these
+    with a separate check of each side.
   - Sv39 cross-page accesses in or into misaligned-trapping regions (low BRAM
     or device windows): Sail 0.16 splits a translated cross-page access at the
     4 KiB page boundary before checking per-region misaligned_exceptions, so

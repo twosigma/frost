@@ -120,7 +120,13 @@ def load_module(path: Path, name: str) -> Any:
     if spec is None or spec.loader is None:
         raise ValueError(f"Cannot load {path}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # dataclass reads a string annotation through sys.modules[cls.__module__],
+    # so the module is registered while its body runs.
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(name, None)
     return module
 
 
