@@ -4347,6 +4347,42 @@ package riscv_pkg;
     yspan_ok = s.ok && (s.infinite || (in_bounds && (!translation_active || valid)));
   endfunction
 
+`ifdef FROST_RVY_HYBRID
+  // The authority checks of an Integer Pointer Mode access under pointer
+  // masking (Ssnpm). The access checked is the one at the address after the
+  // ignore transformation, pm_tval of the effective address. The riscv-cheri
+  // draft says so (riscv-priv-integration.adoc, "Pointer Masking", proposed
+  // text that is not ratified): the address validity test and the bounds
+  // check against ddc are both done on the transformed address.
+  //
+  // Without translation that address is zero-extended from bit XLEN-PMLEN-1,
+  // so the masked address space ends at 2^57 or 2^48 and the byte after its
+  // last is byte 0. A range that runs past the end is within infinite bounds
+  // only, as one that runs past 2^XLEN is without masking. A range is shorter
+  // than 2^YAccLenW bytes, so it does exactly when it starts in the upper
+  // half of the masked space and ends in the lower. No memory region reaches
+  // the end (SsnpmPmlen7, SsnpmPmlen16), so such an access faults in any case,
+  // and the rule decides only between a CHERI fault and an access fault. A
+  // check of its bytes one by one would differ only for finite bounds that
+  // hold the whole masked space (formal/pointer_masking.sv). Under Sv39 the address is
+  // sign-extended, and the ends of the masked space are not canonical.
+  function automatic logic pm_bare_wraps(input logic [XLEN-1:0] first, input logic [XLEN-1:0] last,
+                                         input logic translation_active, input pm_mode_t mode);
+    pm_bare_wraps = !translation_active &&
+        (((mode == EnvcfgPmmPmlen7) && first[XLEN-8] && !last[XLEN-8]) ||
+         ((mode == EnvcfgPmmPmlen16) && first[XLEN-17] && !last[XLEN-17]));
+  endfunction
+
+  // yspan_ok for a range given by its first and last byte addresses, each
+  // after the transformation.
+  function automatic logic yspan_pm_ok(input yspan_t s, input logic [XLEN-1:0] first,
+                                       input logic [XLEN-1:0] last, input logic translation_active,
+                                       input pm_mode_t mode);
+    yspan_pm_ok = yspan_ok(s, first, last, translation_active) &&
+        (s.infinite || !pm_bare_wraps(first, last, translation_active, mode));
+  endfunction
+`endif
+
   // The same checks, data range and cache block, in the form the access
   // issuing from MEM_RS takes:
   // the authority is the base register and the effective address is its

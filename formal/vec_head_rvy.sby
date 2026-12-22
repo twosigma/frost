@@ -41,16 +41,16 @@ hierarchy -top vec_head_mmu
 script free_undefined.ys
 prep -top vec_head_mmu
 # RVY: each task's assert and cover counts after its script.
-prove: select -assert-count 67 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 78 t:$check r:FLAVOR=assert %i
 prove: select -assert-count 0 t:$check r:FLAVOR=cover %i
-prove_v256: select -assert-count 67 t:$check r:FLAVOR=assert %i
+prove_v256: select -assert-count 78 t:$check r:FLAVOR=assert %i
 prove_v256: select -assert-count 0 t:$check r:FLAVOR=cover %i
-cover: select -assert-count 67 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 78 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 12 t:$check r:FLAVOR=cover %i
-hybrid_prove: select -assert-count 67 t:$check r:FLAVOR=assert %i
+hybrid_prove: select -assert-count 80 t:$check r:FLAVOR=assert %i
 hybrid_prove: select -assert-count 0 t:$check r:FLAVOR=cover %i
-hybrid_cover: select -assert-count 67 t:$check r:FLAVOR=assert %i
-hybrid_cover: select -assert-count 12 t:$check r:FLAVOR=cover %i
+hybrid_cover: select -assert-count 80 t:$check r:FLAVOR=assert %i
+hybrid_cover: select -assert-count 16 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

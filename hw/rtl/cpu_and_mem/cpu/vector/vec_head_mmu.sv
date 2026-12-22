@@ -146,8 +146,13 @@
       it and xtval its address, ahead of alignment and page faults, or trims
       vl as other faults do. Nothing of a refused segment is accessed; xtval
       is the first byte of its first refused field, found in HM_RVY_FIELD_*.
-  Elements that are not active are not checked. Pointer masking is off in
-  RVY builds.
+  Elements that are not active are not checked. In Integer Pointer Mode the
+  addresses compared are those after pointer masking, below. A range that runs
+  past the end of the masked address space is refused by finite bounds, so a
+  span there runs as elements, each masked and checked alone, and a segment's
+  fields are masked and checked singly. If every field of such a segment is
+  allowed, its first byte is still outside every memory region, and it raises
+  the access fault. Capability Pointer Mode does not mask (csr_file).
 
   Element addresses take the Ssnpm pointer-masking transform of the data mode
   sampled with the translation state (riscv_pkg::pm_tval, sign extension under
@@ -1353,11 +1358,18 @@ module vec_head_mmu #(
       rvy_rs1_q <= (dec_rs1 == 5'd0) ? '0 : riscv_pkg::yval_t'(i_rf_read_data);
     if (rvy_decode_q) rvy_span_q <= riscv_pkg::yspan_decode(rvy_authority, is_store_q);
   end
+`ifdef FROST_RVY_HYBRID
+  assign rvy_range_ok = rvy_span_valid_q && riscv_pkg::yspan_pm_ok(
+      rvy_span_q, va_first_q, va_last_end_q, translate_q, pm_mode_q
+  );
+`else
   assign rvy_range_ok = rvy_span_valid_q && riscv_pkg::yspan_ok(
       rvy_span_q, va_first_q, va_last_end_q, translate_q
   );
+`endif
   // A group ends in the sector its first element starts, at the last byte of
-  // its last element (rvy_group_last_q, registered in HM_RUN_SPLIT).
+  // its last element (rvy_group_last_q, registered in HM_RUN_SPLIT), so it
+  // never runs past the end of the masked address space.
   assign rvy_group_range_ok = rvy_span_valid_q && riscv_pkg::yspan_ok(
       rvy_span_q, va_first_q, {va_first_q[XLEN-1:5], rvy_group_last_q}, translate_q
   );
@@ -1798,12 +1810,18 @@ module vec_head_mmu #(
 `ifdef FROST_RVY
           // A refused segment: step the registered addresses through its
           // fields to the first that fails, whose first byte is the trap
-          // value. The segment's bounds test fails only if a field's does; the
-          // last field ends the search in any case.
+          // value. The segment's bounds test fails only if a field's does,
+          // except for a segment that runs past the end of the masked address
+          // space; the last field ends the search in any case.
           HM_RVY_FIELD_ADDR: begin
             if (!midrun_mismatch_hold) begin
+`ifdef FROST_RVY_HYBRID
+              va_last_end_q <=
+                  riscv_pkg::pm_tval(va_first_q + eew_last_byte_mask, pm_mode_q, translate_q);
+`else
               va_last_end_q <= va_first_q + eew_last_byte_mask;
-              state_q       <= HM_RVY_FIELD_CHECK;
+`endif
+              state_q <= HM_RVY_FIELD_CHECK;
             end
           end
 
@@ -1819,10 +1837,22 @@ module vec_head_mmu #(
               if (!rvy_field_ok_q || (field_q == nf_q)) begin
                 fault_tval_q <= va_first_q;
                 state_q      <= HM_FAULT_ARM;
+`ifdef FROST_RVY_HYBRID
+                // Every field is allowed: the segment runs past the end of
+                // the masked address space, where there is no memory.
+                if (rvy_field_ok_q) begin
+                  fault_cause_q <= access_fault_cause;
+                  fault_tval_q  <= run_va_d;
+                end
+`endif
               end else begin
-                field_q    <= field_q + 3'd1;
+                field_q <= field_q + 3'd1;
+`ifdef FROST_RVY_HYBRID
+                va_first_q <= riscv_pkg::pm_tval(va_last_end_q + XLEN'(1), pm_mode_q, translate_q);
+`else
                 va_first_q <= va_last_end_q + XLEN'(1);
-                state_q    <= HM_RVY_FIELD_ADDR;
+`endif
+                state_q <= HM_RVY_FIELD_ADDR;
               end
             end
           end

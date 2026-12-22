@@ -138,6 +138,40 @@ HEAD_MUTATIONS = {
         "p_out_range",
         True,
     ),
+    # A segment across the end of the masked address space taken for one range.
+    "masked_wrap": (
+        "hybrid_prove",
+        "riscv_pkg::yspan_pm_ok(\n"
+        "      rvy_span_q, va_first_q, va_last_end_q, translate_q, pm_mode_q\n",
+        "riscv_pkg::yspan_ok(\n"
+        "      rvy_span_q, va_first_q, va_last_end_q, translate_q\n",
+        "p_inv_ok|p_inv_run_verdict|p_inv_field_ok",
+        False,
+    ),
+    # A segment's next field stepped to without masking its address.
+    "masked_field": (
+        "hybrid_prove",
+        "va_first_q <= riscv_pkg::pm_tval(va_last_end_q + XLEN'(1), pm_mode_q, translate_q);",
+        "va_first_q <= va_last_end_q + XLEN'(1);",
+        "p_inv_field",
+        False,
+    ),
+    # A segment with no refused field reported as refused.
+    "masked_cause": (
+        "hybrid_prove",
+        "                if (rvy_field_ok_q) begin\n",
+        "                if (1'b0) begin\n",
+        "p_fault_refused|p_fault_wrap",
+        False,
+    ),
+    # An element's address checked and used without masking.
+    "masked_element": (
+        "hybrid_prove",
+        "assign run_va_d = riscv_pkg::pm_tval(run_addr_q, pm_mode_q, translate_q);",
+        "assign run_va_d = run_addr_q;",
+        "p_inv_run_first|p_fault_wrap",
+        False,
+    ),
 }
 
 ACCESS_MUTATIONS = {

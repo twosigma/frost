@@ -40,6 +40,8 @@ from utils.packed_structs import pack_struct, unpack_struct
 
 MASK64 = (1 << 64) - 1
 CAUSE_LOAD, CAUSE_STORE = 17, 18  # ExcCodeCheriLoadFault, ExcCodeCheriStoreFault
+ACCESS_LOAD, ACCESS_STORE = 5, 7  # load and store access faults
+PM_MODES = {0: 0, 7: 2, 16: 3}  # PMLEN: senvcfg.PMM
 DDR = 0x8000_0000
 LOW_RAM = 0x2_0000
 PTR = 10  # the base register of every case; x11 holds the stride
@@ -62,7 +64,8 @@ class Authority:
             return False
         if self.base == 0 and self.top >= 1 << 64:
             return True
-        if last > MASK64 or first < self.base or last >= self.top:
+        # Past the end of the address space, or of the masked one (last < first).
+        if last > MASK64 or last < first or first < self.base or last >= self.top:
             return False
         return not translate or all(
             (v >> 38) in (0, MASK64 >> 38) for v in (first, last)
@@ -113,6 +116,17 @@ class Case:
     int_mode: bool = False
     prepare: str = ""  # "", "drain" or "admit"
     invalidate: bool = False
+    pmlen: int = 0  # pointer masking, in Integer Pointer Mode only
+
+    def masked(self, va: int) -> int:
+        """Apply the ignore transformation to one address."""
+        if not self.pmlen:
+            return va
+        width = 64 - self.pmlen
+        va &= (1 << width) - 1
+        if self.translate and va >> (width - 1):
+            va |= MASK64 & ~((1 << width) - 1)
+        return va
 
     def insn(self) -> int:
         """Encode the instruction with data v8, base x10, stride x11, index v16."""
@@ -145,6 +159,7 @@ class Expected:
     fault: tuple[int, int] | None = None
     trim: int | None = None
     refused_field: int = 0
+    unmapped: bool = False  # the fault is an access fault
     spans: int = 0  # descriptors of retired spans that run() saw
 
 
@@ -164,18 +179,24 @@ def model(c: Case, vlen: int) -> Expected:
         else:
             va = c.base + i * size * fields
         va &= MASK64
-        parts = [(va + f * size, va + f * size + size - 1) for f in range(fields)]
+        parts = [
+            (c.masked(va + f * size), c.masked(va + f * size + size - 1))
+            for f in range(fields)
+        ]
         bad = [
             f
             for f, (first, last) in enumerate(parts)
             if not c.authority.allows(first, last, c.store, c.translate)
         ]
-        if bad:
+        # Every memory of the bench is below 2^40.
+        out.unmapped = not bad and not c.translate and bool(parts[0][0] >> 40)
+        if bad or out.unmapped:
+            at = 0 if out.unmapped else bad[0]
             if c.form == "ff" and i > 0:
                 out.trim = i
             else:
-                out.fault = (i, parts[bad[0]][0] & MASK64)
-                out.refused_field = bad[0]
+                out.fault = (i, parts[at][0] & MASK64)
+                out.refused_field = at
             break
         out.accesses += [(i, f, first) for f, (first, _) in enumerate(parts)]
     return out
@@ -248,7 +269,7 @@ async def run(dut: Any, c: Case) -> Expected:
         eff_priv_u=0,
         sum=0,
         mxr=0,
-        pm_mode=0,
+        pm_mode=PM_MODES[c.pmlen],
         tlb_invalidate=0,
         walk_req_ready=1,
         walk_resp_valid=0,
@@ -377,9 +398,12 @@ async def run(dut: Any, c: Case) -> Expected:
             completion = cycle
             assert packet["exception"] == int(want.fault is not None), (c, want)
             if want.fault is not None:
-                assert packet["exc_cause"] == (
-                    CAUSE_STORE if c.store else CAUSE_LOAD
-                ), c
+                load, store = (
+                    (ACCESS_LOAD, ACCESS_STORE)
+                    if want.unmapped
+                    else (CAUSE_LOAD, CAUSE_STORE)
+                )
+                assert packet["exc_cause"] == (store if c.store else load), (c, want)
                 assert packet["value"] == want.fault[1], (c, hex(packet["value"]), want)
                 assert int(dut.o_vmem_fault_vstart_valid.value)
                 assert int(dut.o_vmem_fault_vstart.value) == want.fault[0], (c, want)
@@ -659,6 +683,73 @@ async def test_preparation(dut: Any) -> None:
                         assert want.fault is not None and want.fault[0] == length // 4
 
 
+@cocotb.test(skip=not RVY_HYBRID)
+async def test_pointer_masking(dut: Any) -> None:
+    """Each address is masked, then checked: bounds, fields and the space's end."""
+    for pmlen in (7, 16):
+        end = 1 << (64 - pmlen)
+        tag = 0xA5C3 << 48 & ~(end - 1) & MASK64
+        for form in FORMS:
+            for store in (False, True) if form != "ff" else (False,):
+                for region in (DDR + 0x40, DDR + 0xFF0, LOW_RAM):
+                    for translate in (False, True) if region >= DDR else (False,):
+                        c = Case(
+                            form,
+                            Authority(region, region + 0x200),
+                            base=tag | region,
+                            store=store,
+                            eew=0 if form == "mask" else 2,
+                            vl=64 if form == "mask" else 8,
+                            vlmul=0 if form == "mask" else 2,
+                            stride=end + 4,  # another tag for each element
+                            indices=tuple(range(0, 32, 4)),
+                            ieew=2,
+                            int_mode=True,
+                            translate=translate,
+                            pmlen=pmlen,
+                        )
+                        assert (await run(dut, c)).fault is None
+                        # The third element's last byte out of bounds.
+                        size = 1 << c.eew
+                        short = Authority(region, region + 3 * size - 1)
+                        want = await run(dut, replace(c, authority=short))
+                        if form == "ff":
+                            assert want.trim == 2
+                        else:
+                            assert want.fault == (2, region + 2 * size)
+                        # ddc around the pointer as it is.
+                        around = Authority(tag | region, (tag | region) + 0x200)
+                        want = await run(dut, replace(c, authority=around))
+                        assert want.fault == (0, region)
+        # The end of the masked space without translation: elements and fields
+        # on both sides, and one across it.
+        whole = Authority(0, end)
+        first_page, last_page = Authority(0, 4096), Authority(end - 4096, end)
+        past_end = Authority(end - 4096, end + 4096)
+        infinite = Authority(0, 1 << 64)
+        for form in ("unit", "strided", "indexed", "ff"):
+            for store in (False, True) if form != "ff" else (False,):
+                for nf in (1, 2, 3, 8):
+                    for back in range(1, 4 * nf + 4, 3):
+                        c = Case(
+                            form,
+                            whole,
+                            base=tag | (end - back),
+                            store=store,
+                            eew=2,
+                            nf=nf,
+                            vl=2,
+                            stride=4 * nf,
+                            indices=(0, 4 * nf),
+                            int_mode=True,
+                            pmlen=pmlen,
+                        )
+                        for a in (whole, first_page, last_page, past_end, infinite):
+                            want = await run(dut, replace(c, authority=a))
+                            assert want.fault is not None and not want.accesses
+                            assert want.unmapped or a != infinite
+
+
 @cocotb.test(skip=not RVY)
 async def test_random(dut: Any) -> None:
     """Compare random instructions and authorities with the model."""
@@ -738,8 +829,18 @@ async def test_random(dut: Any) -> None:
         if not c.int_mode and bounded(c.base, a) is None:
             continue
         c = replace(c, authority=a)
+        if c.int_mode and rng.random() < 0.6:
+            # The same addresses, reached through masked bits that change with
+            # the element of a strided form.
+            pmlen = rng.choice((7, 16))
+            tags = [rng.getrandbits(pmlen) << (64 - pmlen) for _ in range(2)]
+            c = replace(
+                c, pmlen=pmlen, base=c.base | tags[0], stride=c.stride + tags[1]
+            )
+            assert model(c, vlen) == model(replace(c, base=base, stride=stride), vlen)
         want = await run(dut, c)
         done += 1
+        tally["masked", str(bool(c.pmlen))] += 1
         kind = "fault" if want.fault else "trim" if want.trim is not None else "done"
         if want.fault and want.accesses:
             kind = "late fault"
@@ -748,6 +849,7 @@ async def test_random(dut: Any) -> None:
         tally[form, kind] += 1
         tally["int" if c.int_mode else "cap", kind] += 1
     dut._log.info("random cases: %s", dict(sorted(tally.items())))
+    assert not RVY_HYBRID or tally["masked", "True"] >= 300
     for form in FORMS:
         assert tally[form, "done"] >= 20 and tally[form, "fault"] >= 10, (form, tally)
         if form != "ff":

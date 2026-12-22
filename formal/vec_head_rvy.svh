@@ -16,8 +16,11 @@
 
 // RVY: vec_head_mmu's capability check, proved by induction from reset with
 // every input free (all instructions, configurations, walks, responses,
-// flushes, interrupts, preparation and reuse), except that pointer masking is
-// off, as csr_file proves for an RVY build (p_rvy_pmm_zero). f_span_q is the
+// flushes, interrupts, preparation and reuse). Pointer masking is any mode on
+// the hybrid build and off on the purecap one, as csr_file proves there
+// (p_rvy_pmm_zero). f_mask_va is the ignore transformation: every address
+// below is that of an element, a field or a byte computed from the base
+// register and then transformed on its own. f_span_q is the
 // authority as the specification names it, decoded here from the read port
 // (NULL for x0) or, in Integer Pointer Mode, from ddc.
 //
@@ -26,11 +29,15 @@
 //   descriptor's every active element (f_k is any), a run element's field, a
 //   sector group's every element and an uncached beat are each recomputed
 //   from the base register, the element and the field, and checked alone.
+// p_out_*_page: the pages of an access are those of the addresses checked,
+//   and without translation the physical addresses are those addresses.
 // p_reuse_*: page 0's check goes on, by a reuse table hit or otherwise, only
 //   for an element that passed, and page 1 takes a hit only for one.
 // p_fault_*: a CHERI fault names an active element with a refused byte range
 //   at xtval, its fields ahead of xtval are allowed, and its cause is the
-//   access's. A refused element reports nothing else.
+//   access's. A refused element reports nothing else. A segment refused only
+//   because it runs past the end of the masked address space raises the access
+//   fault at its first byte, which is in no memory region.
 // The other properties are the invariants that make these inductive.
 
 logic f_past_valid = 1'b0;
@@ -38,7 +45,11 @@ always_ff @(posedge i_clk) begin
   f_past_valid <= 1'b1;
   if (!f_past_valid) assume (i_rst);
 end
+`ifdef FROST_RVY_HYBRID
+always_comb assume (i_pm_mode != 2'b01);  // csr_file p_pm_mode_not_reserved
+`else
 always_comb assume (i_pm_mode == riscv_pkg::EnvcfgPmmOff);
+`endif
 
 // The authority.
 logic f_decode_q;
@@ -61,10 +72,21 @@ always_ff @(posedge i_clk) begin
   if (f_decode_q) f_span_q <= riscv_pkg::yspan_decode(f_acc, insn_q[5]);
 end
 
+// The ignore transformation of an effective address, written out.
+function automatic logic [XLEN-1:0] f_mask_va(input logic [XLEN-1:0] ea);
+  f_mask_va = ea;
+  if (pm_mode_q == riscv_pkg::EnvcfgPmmPmlen7) f_mask_va[63:57] = {7{translate_q && ea[56]}};
+  if (pm_mode_q == riscv_pkg::EnvcfgPmmPmlen16) f_mask_va[63:48] = {16{translate_q && ea[47]}};
+endfunction
+
 // The check of one element or field of 2**eew_log2_q bytes at an address.
 wire [XLEN-1:0] f_mask = (XLEN'(1) << eew_log2_q) - XLEN'(1);
 function automatic logic f_allows(input logic [XLEN-1:0] first, input logic [XLEN-1:0] last);
+`ifdef FROST_RVY_HYBRID
+  f_allows = riscv_pkg::yspan_pm_ok(f_span_q, first, last, translate_q, pm_mode_q);
+`else
   f_allows = riscv_pkg::yspan_ok(f_span_q, first, last, translate_q);
+`endif
 endfunction
 
 // States by what they hold. A state saved by HM_PREPARED counts as itself.
@@ -107,9 +129,40 @@ wire [15:0] f_group_end = 16'(va_first_q[4:0]) + f_mask[15:0] +
 // Any active element, and the first of the segment's bytes.
 (* anyconst *) logic [ElemIdxW-1:0] f_k;
 wire [15:0] f_k16 = 16'(f_k);
-wire [XLEN-1:0] f_field_first = run_addr_q + (XLEN'(field_q) << eew_log2_q);
-wire [XLEN-1:0] f_elem_first = rs1_q + (XLEN'(f_k) << eew_log2_q);
-wire [XLEN-1:0] f_group_first = run_addr_q + (XLEN'(f_k16 - run_elem_q) << f_group_shift);
+wire [XLEN-1:0] f_field_ea = run_addr_q + (XLEN'(field_q) << eew_log2_q);
+wire [XLEN-1:0] f_elem_ea = rs1_q + (XLEN'(f_k) << eew_log2_q);
+wire [XLEN-1:0] f_group_ea = run_addr_q + (XLEN'(f_k16 - run_elem_q) << f_group_shift);
+wire [XLEN-1:0] f_field_first = f_mask_va(f_field_ea);
+wire [XLEN-1:0] f_field_last = f_mask_va(f_field_ea + f_mask);
+wire [XLEN-1:0] f_elem_first = f_mask_va(f_elem_ea);
+wire [XLEN-1:0] f_elem_last = f_mask_va(f_elem_ea + f_mask);
+wire [XLEN-1:0] f_group_first = f_mask_va(f_group_ea);
+wire [XLEN-1:0] f_group_last = f_mask_va(f_group_ea + f_mask);
+// A run element's bytes, all fields of a segment, and any one field of it:
+// any value, chosen before reset ends and held in a register.
+(* anyseq *) logic [2:0] f_j_any;
+logic [2:0] f_j;
+always_ff @(posedge i_clk) if (!f_past_valid) f_j <= f_j_any;
+wire [XLEN-1:0] f_j_ea = run_addr_q + (XLEN'(f_j) << eew_log2_q);
+wire f_j_allowed = f_allows(f_mask_va(f_j_ea), f_mask_va(f_j_ea + f_mask));
+wire [XLEN-1:0] f_run_first = f_mask_va(run_addr_q);
+wire [XLEN-1:0] f_run_last = f_mask_va(run_addr_q + seg_last_q);
+// The element runs past the end of the masked address space.
+`ifdef FROST_RVY_HYBRID
+wire f_run_wraps = !translate_q && pm_mode_q[1] && (f_run_last < f_run_first);
+`else
+wire f_run_wraps = 1'b0;
+`endif
+
+// Past the page checks of an access without translation.
+logic f_bare_page0, f_bare_page1, f_past_page0;
+assign f_past_page0 = (f_run_held && run_q) || (f_st == HM_CHECK_P1) ||
+    (f_st == HM_PARTIAL_ARM) || (f_st == HM_PARTIAL_SETTLE) || (f_st == HM_PARTIAL_RUN) ||
+    (f_st == HM_COMMIT_ARM) || (f_st == HM_COMMIT_SETTLE) || (f_st == HM_CDB_OK && !run_q) ||
+    (f_st == HM_WAIT_RETIRE && !run_q);
+assign f_bare_page0 = f_past_page0 && !translate_q && !zero_active_q;
+assign f_bare_page1 = f_bare_page0 && has_p1_q && (f_st != HM_CHECK_P1) &&
+    (f_st != HM_PARTIAL_ARM) && (f_st != HM_PARTIAL_SETTLE) && (f_st != HM_PARTIAL_RUN);
 
 // The decode cache's widths, and the encoders' first stage: each group's
 // highest active element and an active element for the lowest.
@@ -147,7 +200,11 @@ always_comb begin
       assert ((rvy_span_q == f_span_q) &&
               (f_span_q.infinite == ((f_span_q.base == '0) && f_span_q.top[XLEN])));
     if (f_attempt && !rvy_span_valid_q && !rvy_decode_q) p_inv_decoded : assert (1'b0);
+`ifdef FROST_RVY_HYBRID
+    if (f_attempt) p_inv_pm : assert (pm_mode_q != 2'b01);
+`else
     if (f_attempt) p_inv_pm : assert (pm_mode_q == riscv_pkg::EnvcfgPmmOff);
+`endif
     // The verdict is that of the registered addresses.
     if (f_attempt && rvy_ok_q)
       p_inv_ok : assert (rvy_span_valid_q && f_allows(va_first_q, va_last_end_q));
@@ -200,9 +257,12 @@ always_comb begin
     // A span's addresses are its first and last active elements'.
     if ((f_st == HM_RVY_SPAN) || (f_st == HM_SPAN2) ||
         (f_span_held && !run_q && !zero_active_q)) begin
-      p_inv_span_first : assert (va_first_q == rs1_q + (XLEN'(first_p0_elem_q) << eew_log2_q));
+      p_inv_span_first :
+      assert (va_first_q == f_mask_va(rs1_q + (XLEN'(first_p0_elem_q) << eew_log2_q)));
       p_inv_span_last :
-      assert (va_last_end_q == rs1_q + (XLEN'(last_active_elem_q) << eew_log2_q) + f_mask);
+      assert (va_last_end_q == f_mask_va(
+          rs1_q + (XLEN'(last_active_elem_q) << eew_log2_q) + f_mask
+      ));
     end
     if (f_span_held && !run_q && !zero_active_q) p_inv_span_ok : assert (rvy_ok_q);
 
@@ -224,8 +284,8 @@ always_comb begin
       assert ((run_elem_q <= last_active_elem_q) && active_mask_q[run_elem_q[ElemIdxW-1:0]]);
     if (f_st == HM_RUN_SEEK) p_inv_run_seek : assert (run_elem_q <= last_active_elem_q);
     if ((f_st == HM_RUN_SPLIT) || ((f_st == HM_CHECK_P0 || f_run_held) && run_q)) begin
-      p_inv_run_first : assert (va_first_q == run_addr_q);
-      p_inv_run_last : assert (va_last_end_q == run_addr_q + seg_last_q);
+      p_inv_run_first : assert (va_first_q == f_run_first);
+      p_inv_run_last : assert (va_last_end_q == f_run_last);
       p_inv_run_elem : assert ((first_p0_elem_q == run_elem_q) && (field_q <= nf_q));
       p_inv_run_field :
       assert (field_off_q == {1'b0, run_addr_q[11:0]} + (13'(field_q) << eew_log2_q));
@@ -265,21 +325,25 @@ always_comb begin
       p_inv_cheri :
       assert (f_field || f_refused || (f_st == HM_RUN_TRIM) || (f_st == HM_RUN_TRIM_SETTLE) ||
               (f_st == HM_CDB_OK) || (f_st == HM_WAIT_RETIRE));
-    // The field search: the segment's bytes ahead of the field pass, the
-    // segment does not.
+    // The field search: the fields ahead of the field pass, each alone and,
+    // unless the segment runs past the end of the masked space, as one range;
+    // the segment does not.
     if (f_field) begin
       p_inv_field :
       assert (run_q && (nf_q != 3'd0) && (field_q <= nf_q) && (va_first_q == f_field_first) &&
               f_cheri && (fault_cause_q == cheri_fault_cause) && fault_vstart_en_q &&
               (fault_vstart_q == run_elem_q) && !ff_trim);
-      p_inv_field_refused : assert (!f_allows(run_addr_q, run_addr_q + seg_last_q));
-      p_inv_field_ahead : assert ((field_q == 3'd0) || f_allows(run_addr_q, va_first_q - XLEN'(1)));
-      if (f_st != HM_RVY_FIELD_ADDR)
-        p_inv_field_last : assert (va_last_end_q == va_first_q + f_mask);
+      p_inv_field_refused : assert (!f_allows(f_run_first, f_run_last));
+      p_inv_field_ahead :
+      assert ((field_q == 3'd0) || f_run_wraps || f_allows(
+          f_run_first, f_mask_va(f_field_ea - XLEN'(1))
+      ));
+      p_inv_fields_ahead : assert ((f_j >= field_q) || f_j_allowed);
+      if (f_st != HM_RVY_FIELD_ADDR) p_inv_field_last : assert (va_last_end_q == f_field_last);
       if (f_st == HM_RVY_FIELD_NEXT)
         p_inv_field_ok : assert (rvy_field_ok_q == f_allows(va_first_q, va_last_end_q));
       if ((f_st == HM_RVY_FIELD_NEXT) && (field_q == nf_q))
-        p_fault_field_found : assert (!rvy_field_ok_q);
+        p_fault_field_found : assert (!rvy_field_ok_q || f_run_wraps);
     end
     if (f_refused && f_cheri) begin
       p_fault_cause : assert (run_q && (fault_cause_q == cheri_fault_cause) && fault_vstart_en_q);
@@ -287,8 +351,12 @@ always_comb begin
       assert ((fault_vstart_q == run_elem_q) && active_mask_q[run_elem_q[ElemIdxW-1:0]] &&
               (run_elem_q <= last_active_elem_q));
       p_fault_tval : assert ((fault_tval_q == f_field_first) && (field_q <= nf_q));
-      p_fault_refused : assert (!f_allows(f_field_first, f_field_first + f_mask));
-      p_fault_first : assert ((field_q == 3'd0) || f_allows(run_addr_q, f_field_first - XLEN'(1)));
+      p_fault_refused : assert (!f_allows(f_field_first, f_field_last));
+      p_fault_first :
+      assert ((field_q == 3'd0) || f_run_wraps || f_allows(
+          f_run_first, f_mask_va(f_field_ea - XLEN'(1))
+      ));
+      p_fault_fields_ahead : assert ((f_j >= field_q) || f_j_allowed);
     end
     if (f_attempt && trim_q)
       p_inv_trim :
@@ -310,12 +378,12 @@ always_comb begin
       p_out_span_offset :
       assert (o_desc_page_offset == 12'(rs1_q + (XLEN'(o_desc_first_elem) << o_desc_eew_log2)));
       if (o_desc_active_mask[f_k] && (o_desc_first_elem <= f_k16) && (f_k16 <= o_desc_last_elem))
-        p_out_span_element : assert (f_allows(f_elem_first, f_elem_first + f_mask));
+        p_out_span_element : assert (f_allows(f_elem_first, f_elem_last));
     end
     if (o_desc_valid && o_desc_run_element) begin
       p_out_element :
       assert (f_allows(
-          f_field_first, f_field_first + f_mask
+          f_field_first, f_field_last
       ) && (o_desc_page_offset == f_field_first[11:0]) && (o_desc_first_elem == run_elem_q) &&
           (o_desc_last_elem == run_elem_q) && active_mask_q[run_elem_q[ElemIdxW-1:0]]);
     end
@@ -326,16 +394,50 @@ always_comb begin
       if ((o_desc_first_elem <= f_k16) && (f_k16 <= o_desc_last_elem))
         p_out_group_element :
         assert (f_allows(
-            f_group_first, f_group_first + f_mask
-        ) && (f_group_first[XLEN-1:5] == run_addr_q[XLEN-1:5]));
+            f_group_first, f_group_last
+        ) && (f_group_first[XLEN-1:5] == f_run_first[XLEN-1:5]));
     end
     if (o_unc_req_valid)
       p_out_uncached :
       assert (f_allows(
-          f_field_first, f_field_first + f_mask
+          f_field_first, f_field_last
       ) && (o_unc_req_addr[11:0] == f_field_first[11:0]) &&
           (o_unc_req_size == riscv_pkg::mem_size_e'(eew_log2_q)) &&
           (o_unc_req_write == is_store_q) && active_mask_q[run_elem_q[ElemIdxW-1:0]]);
+    // The pages of an access are those of the addresses checked.
+    if ((o_vmt_range_valid || o_desc_valid) && !run_q && !zero_active_q &&
+        (first_p0_elem_q <= f_k16) && (f_k16 <= last_active_elem_q))
+      p_out_span_page :
+      assert (((f_elem_first[XLEN-1:12] == va_first_q[XLEN-1:12]) ||
+               (f_elem_first[XLEN-1:12] == va_last_end_q[XLEN-1:12])) &&
+              ((f_elem_last[XLEN-1:12] == va_first_q[XLEN-1:12]) ||
+               (f_elem_last[XLEN-1:12] == va_last_end_q[XLEN-1:12])));
+    if (o_desc_valid && run_q)
+      p_out_run_page :
+      assert (f_field_first[XLEN-1:12] == (field_off_q[12] ? va_last_end_q[XLEN-1:12] :
+                                                             va_first_q[XLEN-1:12]));
+    // Without translation the physical pages are the checked addresses'.
+    if ((((f_st == HM_CHECK_P0) || f_run_held) && run_q) ||
+        (f_span_held && !run_q && !zero_active_q))
+      p_inv_split : assert (has_p1_q == (va_first_q[XLEN-1:12] != va_last_end_q[XLEN-1:12]));
+    if ((f_st == HM_WALK_REQ_P0) || (f_st == HM_WALK_WAIT_P0) || (f_st == HM_WALK_EVAL_P0) ||
+        (f_st == HM_WALK_REQ_P1) || (f_st == HM_WALK_WAIT_P1) || (f_st == HM_WALK_EVAL_P1))
+      p_inv_walk : assert (translate_q);
+    if (f_bare_page0)
+      p_inv_bare_page0 :
+      assert (riscv_pkg::pma_data_ok(
+          va_first_q
+      ) && (ppn0_q == va_first_q[12+:riscv_pkg::VmtPpnBits]));
+    if (f_bare_page1)
+      p_inv_bare_page1 :
+      assert (riscv_pkg::pma_data_ok(
+          {va_last_end_q[XLEN-1:12], 12'h000}
+      ) && (ppn1_q == va_last_end_q[12+:riscv_pkg::VmtPpnBits]));
+    if (unc_req_q && !translate_q) p_inv_unc_bare : assert (XLEN'(unc_addr_q) == f_field_first);
+    if (o_desc_valid && run_q && !translate_q)
+      p_out_bare_address : assert (XLEN'({o_desc_ppn0, o_desc_page_offset}) == f_field_first);
+    if (o_unc_req_valid && !translate_q)
+      p_out_bare_uncached : assert (XLEN'(o_unc_req_addr) == f_field_first);
     p_reuse_page1 : assert (!reuse_use[1] || rvy_ok_q);
   end
 end
@@ -354,6 +456,25 @@ always_ff @(posedge i_clk) begin
     assert (f_cheri && ((state_q == HM_RVY_FIELD_ADDR) || (state_q == HM_FAULT_ARM) ||
                         (state_q == HM_RUN_TRIM)));
 end
+
+`ifdef FROST_RVY_HYBRID
+// Every field of a refused segment is allowed: it runs past the end of the
+// masked address space, and its fault is the access fault of its first byte,
+// which no memory region holds.
+wire f_none_refused = (state_q == HM_RVY_FIELD_NEXT) && rvy_field_ok_q && (field_q == nf_q);
+always_ff @(posedge i_clk) begin
+  if (f_past_valid && !i_rst && f_none_refused)
+    p_fault_wrap_unmapped :
+    assert (!riscv_pkg::pma_data_ok(f_run_first) && !riscv_pkg::pma_store_ok(f_run_first));
+  if (f_past_valid && !i_rst && $past(
+          !i_rst && !fatal_q && !flush_q && f_none_refused && !midrun_mismatch_hold &&
+            !prepare_cancel
+      ))
+    p_fault_wrap :
+    assert ((state_q == HM_FAULT_ARM) && (fault_cause_q == access_fault_cause) &&
+            (fault_tval_q == f_run_first) && fault_vstart_en_q && (fault_vstart_q == run_elem_q));
+end
+`endif
 
 // The cases the properties speak of, without the inputs that only delay or
 // cancel an instruction.
@@ -397,6 +518,16 @@ always_ff @(posedge i_clk) begin
     c_uncached : cover (o_unc_req_valid && o_unc_req_write);
     c_reuse : cover (o_desc_valid && f_c_reuse_q);
     c_trim : cover (o_cdb_done && trim_q && f_cheri);
+`ifdef FROST_RVY_HYBRID
+    // Under pointer masking: a span whose address had set masked bits, a
+    // refused element, and segments that run past the end of the masked space
+    // with a refused field and with none.
+    c_masked_pointer :
+    cover (o_vmt_range_valid && !run_q && !zero_active_q && (va_first_q != run_addr_q));
+    c_masked_fault : cover (o_cdb_done && f_cheri && (f_run_first != run_addr_q));
+    c_wrap_field : cover (o_cdb_done && f_cheri && f_run_wraps && (field_q == 3'd1));
+    c_wrap_segment : cover (f_none_refused);
+`endif
   end
 end
 `endif
