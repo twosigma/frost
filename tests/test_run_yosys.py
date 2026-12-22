@@ -1374,6 +1374,114 @@ def test_read_verilog_element_selects(case: str, tmp_path: Path) -> None:
     )
 
 
+# Selects of the design whose index is computed from a loop variable. A size
+# cast keeps the sign of its operand, so an index cast from an int is negative
+# once its top bit is set. The select is then out of range and reads x, where
+# Verilator, which has no x, wraps the index. Yosys evaluates in four states.
+READERS = ["read_verilog", "read_slang"]
+
+
+def _evaluate_module(
+    reader: str,
+    top: str,
+    sources: Sequence[str],
+    parameters: dict[str, int],
+    children: Sequence[str],
+    commands: Sequence[str],
+) -> str:
+    """Elaborate one module of the design and return what Yosys commands print.
+
+    read_verilog reads only the given sources and leaves the module's children
+    unresolved. read_slang needs the design's sources to resolve them, and
+    makes them black boxes.
+    """
+    runner = YosysRunner(memory_images=False)
+    if reader == "read_slang":
+        files = runner.parse_filelist(runner.filelist)
+        options = [f"-I{directory}" for directory in sorted(runner.include_dirs)]
+        options += [f"-G{name}={value}" for name, value in parameters.items()]
+        options += [f"--blackboxed-module {child}" for child in children]
+        script = [" ".join(["read_slang -DSYNTHESIS --top", top, *options, *files])]
+    else:
+        files = [str(runner.root_dir / source) for source in sources]
+        script = [f"read_verilog -sv -DSYNTHESIS {' '.join(files)}"]
+        script += [f"chparam -set {n} {value} {top}" for n, value in parameters.items()]
+    script += [f"hierarchy -top {top}", f"rename -top {top}", "proc", *commands]
+    result = subprocess.run(
+        ["yosys", "-Q", "-T", "-p", "\n".join(script)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, (result.stdout + result.stderr)[-3000:]
+    return result.stdout
+
+
+@pytest.mark.synthesis
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("vlen", [128, 256, 512])
+def test_vec_engine_byte_enables(vlen: int, reader: str) -> None:
+    """A byte is written when its element is active, at every element width."""
+    count = vlen // 8
+    # All elements active, then one mask per bit of the element index. Together
+    # the results tell which element each byte follows.
+    masks = [(1 << count) - 1] + [
+        sum(1 << element for element in range(count) if element >> bit & 1)
+        for bit in range(count.bit_length() - 1)
+    ]
+    cases = [(sew, mask) for sew in range(4) for mask in masks]
+    output = _evaluate_module(
+        reader,
+        "vec_engine",
+        [
+            "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
+            "hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv",
+            "hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv",
+        ],
+        {"VLEN": vlen},
+        ["vec_vrf", "vec_int_lane", "vec_int_exec", "vec_fp_exec", "vec_crypto_exec"],
+        [
+            f"eval -set e2_sew_q 2'd{sew} -set e2_act_q {count}'h{mask:x} "
+            "-set e2_narrow_q 1'b0 -set e2_high_q 1'b0 -set e2_gbase_q 16'd0 "
+            "-show w_wbe_d vec_engine"
+            for sew, mask in cases
+        ],
+    )
+    results = re.findall(r"Eval result: \\w_wbe_d = (?:\d+'([01xz]+)|(\d+))\.", output)
+    assert len(results) == len(cases), output[-3000:]
+    for (sew, mask), (bits, number) in zip(cases, results, strict=True):
+        # Yosys prints a non-negative 32-bit value in decimal.
+        enables = (bits or f"{int(number):b}").rjust(count, "0")
+        expected = "".join(
+            str(mask >> (byte >> sew) & 1) for byte in reversed(range(count))
+        )
+        assert enables == expected, f"SEW={8 << sew}, active elements {mask:#x}"
+
+
+@pytest.mark.synthesis
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("ids", [4, 8])
+def test_axi_bridge_read_ids(ids: int, reader: str) -> None:
+    """A DMA read takes the first free line ID at or after the next in turn."""
+    output = _evaluate_module(
+        reader,
+        "axi_coherent_bridge",
+        ["hw/rtl/lib/axi/axi_coherent_bridge.sv"],
+        {"LINE_ID_BITS": ids.bit_length()},
+        [],
+        ["eval -show r_new_sub -table r_id_busy_q,r_next_sub_q axi_coherent_bridge"],
+    )
+    rows = re.findall(
+        r"^\s*\d+'([01]+)\s+\d+'([01]+)\s+\|\s+\d+'([01xz]+)\s*$", output, re.M
+    )
+    assert len(rows) == ids << ids, output[-3000:]
+    for busy, turn, chosen in rows:
+        order = [(int(turn, 2) + step) % ids for step in range(ids)]
+        free = [n for n in order if not int(busy, 2) >> n & 1]
+        expected = f"{(free or order)[0]:0{len(turn)}b}"
+        assert chosen == expected, f"busy IDs {busy}, next in turn {turn}"
+
+
 _DIM = r"\[[^\[\];]*\]"
 _SCALAR_TYPES = {"logic", "bit", "reg", "wire"}
 _VECTOR_TYPES = {"int", "integer", "byte", "shortint", "longint", "time"}
