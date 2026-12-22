@@ -686,7 +686,13 @@ module frost_hart #(
     if (WordBit == riscv_pkg::ImemSbAllowsSlot2AfterLo ||
         WordBit == riscv_pkg::ImemSbAllowsSlot2AfterHi ||
         WordBit == riscv_pkg::ImemSbSlot2StartValidLo ||
-        WordBit == riscv_pkg::ImemSbSlot2StartValidHi) begin : gen_drain
+        WordBit == riscv_pkg::ImemSbSlot2StartValidHi ||
+        WordBit == riscv_pkg::ImemSbIsControlLo ||
+        WordBit == riscv_pkg::ImemSbIsControlHi ||
+        WordBit == riscv_pkg::ImemSbCondBranchLo ||
+        WordBit == riscv_pkg::ImemSbCondBranchHi ||
+        WordBit == riscv_pkg::ImemSbSlot2StartNonctrlLo ||
+        WordBit == riscv_pkg::ImemSbSlot2StartNonctrlHi) begin : gen_drain
       assign instruction_sideband[bit_index] = fetch_sideband[provider_ctl_q[Word]][bit_index];
     end else if (WordBit == riscv_pkg::ImemSbIsCompressedLo ||
                  WordBit == riscv_pkg::ImemSbIsCompressedHi ||

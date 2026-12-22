@@ -3199,7 +3199,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rvc_predecode.sby",
         "RV64C/Zcb/Zcmop expansion and sources match every parcel, MOPs permit pairing, "
-        "and compressed direct jumps in both halves expand to legal JAL x0",
+        "compressed direct jumps expand to legal JAL x0, and both halves match the "
+        "control, branch and slot-2 start predicates",
         tasks=("bmc",),
     ),
     FormalTarget(
@@ -3849,8 +3850,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rob_link_dispatch.sby",
-        "Dispatch allocates at most one branch per bundle across all interface "
-        "configurations",
+        "Dispatch admits ready fall-through writers and gives the checkpoint to the only "
+        "branch in the bundle across all interface configurations",
         tasks=("p00", "p01", "p10", "p11"),
     ),
     FormalTarget(
@@ -4192,7 +4193,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "pd_history_twin.sby",
         "Decode packets, redirects, stack operations, history folds, training and FTQ RAM "
-        "pins match the original PD and history stages with fast-taken ITTAGE call links restored",
+        "pins match the original PD and history stages with fast-taken ITTAGE call links restored "
+        "and taken fall-through candidates discarded",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
@@ -4261,7 +4263,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "if_slot2_precompute.sby",
         "IF precomputed slot-2 TAGE coverage, lookup select, branch flag, target "
-        "candidates, PC step, and bubble/fault pairing match direct references "
+        "candidates, PC step, pairing validity and drain count match direct references "
         "across empty bypass, partial bypass, and queued packets",
         tasks=("if_slot2_precompute_bmc", "if_slot2_precompute_cover"),
     ),
@@ -7439,7 +7441,7 @@ SBY_TASKS = [
     ),
     (
         "if_slot2_precompute_bmc",
-        "Bounded IF slot-2 TAGE coverage, decode, and target-candidate check",
+        "Bounded IF slot-2 TAGE coverage, decode, target, pairing and drain check",
     ),
     (
         "if_slot2_precompute_cover",
@@ -14999,7 +15001,7 @@ PREDICTOR_ASSERTION_TASKS = {
         (
             "pd_history_twin",
             ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-            "a7749f2cc402fc492d8088e7347c9ad8c3100dbef032eadb9946b84231ce13e6",
+            "b22c6c6d15aad52714218fd517b4a42f2d9442df615edbc36a1322fbd8c7b565",
             (12, 3, 7),
         ),
         (

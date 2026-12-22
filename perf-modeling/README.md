@@ -569,6 +569,10 @@ F1 validation preserves older parcels. Refills retain predictor results and
 accept on the returning-data cycle. BRAM cache hits supply a window in one cycle; a 256-line direct cache
 services misses through the shared SoC local port.
 
+The replay ends a bundle at any slot-1 branch. The RTL can pair a
+conditional branch with its sequential successor when PD predicts it
+not taken. Use RTL measurements to assess the effect of that pairing.
+
 The replay still packs fixed eight-byte windows. It does not model the RTL's
 short window at a fetch line's last word or the following four-byte step,
 so use RTL measurements to assess the gain from odd-word entry realignment.

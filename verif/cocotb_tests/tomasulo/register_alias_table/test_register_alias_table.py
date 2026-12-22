@@ -1428,6 +1428,31 @@ async def test_rename_over_slot2_commit_same_cycle(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_checkpoint_before_slot2_rename(dut: Any) -> None:
+    """Early recovery restores a pending producer overwritten by the branch's partner."""
+    dut_if, _ = await setup_test(dut)
+    await dut_if.rename(dest_rf=0, dest_reg=5, rob_tag=3)
+    await FallingEdge(dut_if.clock)
+    dut_if.drive_checkpoint_save(checkpoint_id=0, branch_tag=4)
+    dut_if.drive_rename_2(dest_rf=0, dest_reg=5, rob_tag=5)
+    await RisingEdge(dut_if.clock)
+    await FallingEdge(dut_if.clock)
+    dut_if.clear_checkpoint_save()
+    dut_if.clear_rename_2()
+    dut_if.set_int_src1(5, 0)
+    await RisingEdge(dut_if.clock)
+    speculative = dut_if.read_int_src1()
+    assert speculative.renamed and speculative.tag == 5
+    await FallingEdge(dut_if.clock)
+    dut_if.drive_checkpoint_restore(0)
+    await RisingEdge(dut_if.clock)
+    await FallingEdge(dut_if.clock)
+    dut_if.clear_checkpoint_restore()
+    restored = dut_if.read_int_src1()
+    assert restored.renamed and restored.tag == 3
+
+
+@cocotb.test()
 async def test_checkpoint_save_for_slot2_overlays_slot1_rename(dut: Any) -> None:
     """Slot-2 branch checkpoint includes slot 1's rename and the branch's own.
 

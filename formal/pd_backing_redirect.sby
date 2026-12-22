@@ -36,8 +36,8 @@ prove_indirect: select -assert-count 9 @edge_obligations t:$check %i r:FLAVOR=as
 prove_indirect: chformal -assert -remove t:$check r:FLAVOR=assert %i @edge_obligations %d
 prove_indirect: chformal -cover -remove
 prove_indirect: select -assert-count 9 t:$check r:FLAVOR=assert %i
-~prove_indirect: select -assert-count 84 t:$check r:FLAVOR=assert %i
-~prove_indirect: select -assert-count 26 t:$check r:FLAVOR=cover %i
+~prove_indirect: select -assert-count 85 t:$check r:FLAVOR=assert %i
+~prove_indirect: select -assert-count 28 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

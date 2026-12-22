@@ -3324,7 +3324,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "JTAG debug control, register and memory access, stepping (including "
-            "misaligned accesses and U pointer masking), absent trigger CSRs, precise halts "
+            "branch pairs, misaligned accesses and U pointer masking), absent trigger CSRs, precise halts "
             "(including a pending ebreak and a stalled device read), WFI halt and resume, "
             "and reset during debug operations"
         ),
@@ -5883,7 +5883,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "dispatch": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.dispatch.test_dispatch",
         hdl_toplevel_module="dispatch",
-        description="Instruction dispatch, operand resolution, and resource stalls",
+        description="Instruction dispatch, branch pairing, operand resolution, and resource stalls",
     ),
     "branch_jump_unit": CocotbRunConfig(
         python_test_module="cocotb_tests.ex_stage.test_branch_jump_unit",
@@ -9872,14 +9872,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.if_stage.test_fetch_parcel_queue",
         hdl_toplevel_module="fetch_parcel_queue",
         description="Parcel and metadata FIFO equivalence across bypass, wrap, flush and every drain count",
-        verilator_extra_args=("--assert", "-GPREPARED_DRAIN=1"),
+        verilator_extra_args=("--assert", "-GPREPARED_DRAIN=1", "-GCTL_CONTROL=4"),
     ),
     "if_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_if_stage",
         hdl_toplevel_module="if_stage",
         description=(
             "Instruction-fetch integration with protected entries and certified predicted windows, "
-            "short sequential windows, queued direction bits, boundary faults and RAS recovery"
+            "short sequential windows, queued direction bits, conditional branch pairs, "
+            "boundary faults and RAS recovery"
         ),
         verilator_extra_args=("--assert",),
     ),
@@ -9905,7 +9906,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "pd_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
         hdl_toplevel_module="pd_stage",
-        description="Instruction predecode, illegal flags, spanning redirects, "
+        description="Instruction predecode, fall-through pairing, illegal flags, spanning redirects, "
         "backing and ITTAGE call links in both slots for native and compressed code",
     ),
     "instruction_type_decoder": CocotbRunConfig(
@@ -10085,12 +10086,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "tomasulo_wrapper_shared_link": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
         hdl_toplevel_module="tomasulo_wrapper",
-        description="CDB delivery and shared JAL link storage across ROB tag reuse",
+        description="Branch pair recovery, CDB delivery and shared JAL links across ROB tag reuse",
         extra_env=(
             ("FROST_TEST_SHARED_LINK", "1"),
             (
                 "COCOTB_TEST_FILTER",
-                "(test_cdb_exactly_once_wrap_and_reuse|test_rob_reuse_after_flush_cdb_drain)$",
+                "(test_slot1_branch_pair_recovery|test_cdb_exactly_once_wrap_and_reuse|"
+                "test_rob_reuse_after_flush_cdb_drain)$",
             ),
         ),
         verilator_extra_args=(
