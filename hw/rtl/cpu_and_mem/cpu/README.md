@@ -967,16 +967,17 @@ bit 30 for 1 GiB of DDR, bit c for a 2^c-byte window of c >= 32, which
 leaves its top 2 GiB without an alias and makes an NC or IO leaf there an
 access fault). DDR windows below 1 GiB and the 2 GiB window (including the
 VCU118 map) and custom maps disable the alias. The walker refuses an NC or
-IO leaf if any part overlaps DDR without an alias. This includes a 2 MiB or
-1 GiB superpage beginning below a relocated DDR window, since a single TLB
-entry would authorize every page in the leaf. Svnapot still installs only
-the requested 4 KiB page. Page-permission faults take precedence over
-this PMA refusal. Device mappings outside that range are unaffected. The alias
-window is not in the PMA map (an untranslated
-access or a PMA leaf there faults as before); an NC or IO leaf over it is a
+IO leaf if any part overlaps DDR without an alias or the alias window itself.
+This includes a 2 MiB or 1 GiB superpage beginning below a relocated DDR
+window, since a single TLB entry would authorize every page in the leaf.
+Svnapot still installs only the requested 4 KiB page. Page-permission faults
+take precedence over this PMA refusal. Device mappings outside those ranges
+are unaffected. The alias window is not in the PMA map: an untranslated
+access there, or a leaf of any PBMT whose own PPN is there, is an access
+fault. An NC or IO leaf over DDR that the walker moved into the window is a
 device page in the DTLB's per-entry checks and the walk-response checks, so
-the DMMU classifies the op MMIO, the load queue's PMA check accepts the window
-for MMIO entries. NC/IO loads over the DDR alias or low BRAM issue at the
+the DMMU classifies the op MMIO, and the load queue's PMA check accepts the
+window for MMIO entries. NC/IO loads over the DDR alias or low BRAM issue at the
 ROB head and bypass L0, L1D and store forwarding. IO is non-idempotent
 even when backed by RAM. The DMMU selects the IO bit with the translated
 PPN, including on a direct DTLB hit. The LQ carries that bit in the read

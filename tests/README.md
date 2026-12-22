@@ -1924,12 +1924,12 @@ loads from memory replay in the interrupt window and the physical device
 still sees one read. A separate test delays the DDR alias response by 500
 cycles. Both IRQ and debug entry must precede the NC reply and cause a
 second read on return. For IO, both must wait for retirement.
-`pbmt_alias_window_leaf_store_faults` is an expected failure: a store through
-an NC leaf whose PPN is in the DDR alias window should take cause 7, but it
-retires and issues a Device write to the window. `cpu_top` has no alias
-decode, so the bench applies the SoC's routing (bit 30 cleared) and shows the
-DDR word change. `ptw_walk_cache` holds the walker's cases for NC and IO leaves
-of all three sizes.
+`pbmt_alias_window_leaf_store_faults` checks that a store through an NC leaf
+whose own PPN is in the DDR alias window takes cause 7 with the VA in `mtval`,
+sends nothing to the window and leaves the DDR word unchanged. `cpu_top` has no
+alias decode, so the bench sees the address of any transfer to the window.
+`ptw_walk_cache` holds the walker's cases for NC and IO leaves of all three
+sizes.
 Successful local atomic cases inject interrupt and debug requests at every
 ownership phase, check a younger exception, and compare warm, fresh-sector and
 SC latency after a DMA read of a Modified sector.

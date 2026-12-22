@@ -1861,8 +1861,9 @@ package riscv_pkg;
   // cached. The walker gives such a leaf the PPN of its alias: the same DDR
   // byte with bit PbmtAliasBit set, in an otherwise unused part of the
   // physical space. The window is not part of the PMA map: an untranslated
-  // access to it, or a PMA leaf over it, is an access fault as before (none of
-  // the pma_* decodes below contain it). Only an NC or IO leaf reaches it, and
+  // access to it and a leaf whose own PPN names it are access faults (the
+  // pma_* map decodes below refuse a PMA leaf, and the walker an NC or IO
+  // one). Only the PPN the walker gives an NC or IO leaf over DDR names it, and
   // the MMUs classify that access as MMIO. NC/IO loads over the alias or low
   // BRAM issue at the ROB head and bypass caches and store forwarding. The
   // LQ passes PBMT=IO to the router as LqReadDevice. IO is non-idempotent
@@ -1894,6 +1895,11 @@ package riscv_pkg;
   localparam longint unsigned PbmtAliasCoverLimit = !PbmtAliasEnabled ? DdrBase :
       (DdrCapacityLog2Bytes <= 30) ? DdrLimit : (64'(1) << DdrCapacityLog2Bytes);
   localparam longint unsigned PbmtAliasOffset = 64'(1) << PbmtAliasBit;
+  // An NC or IO leaf may not name any address in
+  // [PbmtAliasCoverLimit, PbmtFaultLimit): DDR without an alias and, on maps
+  // with an alias, the window, which starts where DDR ends.
+  localparam longint unsigned PbmtFaultLimit =
+      PbmtAliasEnabled ? PbmtAliasCoverLimit + PbmtAliasOffset : DdrLimit;
 
   // The alias window: bit PbmtAliasBit set and the address without it inside
   // the covered DDR range (which also bounds every higher bit).
@@ -2095,14 +2101,15 @@ package riscv_pkg;
   // leaf PTE with A=1 was found: install {ppn, level, flags} for the echoed
   // vpn. PAGE/ACCESS deliver the walk's refusal to the op that asked
   // (matched by the vpn echo: the requester may have been flushed and
-  // replaced since it asked). ACCESS with nonzero PBMT carries a valid
-  // no-alias leaf: its page permissions take priority over the PMA refusal.
-  // Other refused walks have PBMT zero. DFAULT_MISALIGN never occurs here.
+  // replaced since it asked). ACCESS with nonzero PBMT carries a valid NC or
+  // IO leaf that pbmt_leaf_access_fault refuses: its page permissions take
+  // priority over the PMA refusal. Other refused walks have PBMT zero.
+  // DFAULT_MISALIGN never occurs here.
   //
   // pbmt is the leaf's PBMT field (never 3). A successful NC/IO DDR
-  // translation uses the alias PPN (pbmt_leaf_ppn); a no-alias refusal keeps
-  // the original PPN. TLB fills store the PPN and field together. PBMT
-  // occupies the most significant bits of the packed response.
+  // translation uses the alias PPN (pbmt_leaf_ppn); a refused leaf keeps the
+  // original PPN. TLB fills store the PPN and field together. PBMT occupies
+  // the most significant bits of the packed response.
   typedef struct packed {
     logic [1:0] pbmt;
     data_fault_kind_e fault_kind;
@@ -2136,13 +2143,14 @@ package riscv_pkg;
   function automatic logic pbmt_leaf_access_fault(input logic [PtePpnBits-1:0] ppn,
                                                   input logic [1:0] pbmt, input logic [1:0] level);
     // A TLB fill can serve the entire leaf. Refuse any overlap with DDR
-    // lacking an alias, even when the first page precedes relocated DDR.
+    // lacking an alias or with the alias window, even when the first page
+    // precedes relocated DDR. Only pbmt_leaf_ppn's answer names the window.
     logic [PtePpnBits-1:0] last_ppn;
     last_ppn = ppn;
     if (level == 2'd2) last_ppn[17:0] = '1;
     else if (level == 2'd1) last_ppn[8:0] = '1;
     pbmt_leaf_access_fault = (pbmt != PbmtPma) &&
-        (XLEN'({ppn, 12'h000}) < DdrLimit) &&
+        (XLEN'({ppn, 12'h000}) < PbmtFaultLimit) &&
         (XLEN'({last_ppn, 12'hfff}) >= PbmtAliasCoverLimit);
   endfunction
 

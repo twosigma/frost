@@ -7,10 +7,10 @@ bmc_resp_errors bmc_mode base resp_errors
 cover_resp_errors cover_mode base resp_errors
 bmc_wide bmc_mode wide
 cover_wide cover_mode wide
-bmc_2g bmc_mode noalias std_cover
-cover_2g cover_mode noalias std_cover
-bmc_external bmc_mode external std_cover
-cover_external cover_mode external std_cover
+bmc_2g bmc_mode noalias
+cover_2g cover_mode noalias
+bmc_external bmc_mode external
+cover_external cover_mode external
 
 [options]
 bmc_mode: mode bmc
@@ -71,20 +71,24 @@ script free_undefined.ys
 prep -top ptw
 # Every configuration builds p_line_resp_error_access, which checks only
 # with response errors enabled.
-bmc: select -assert-count 42 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 42 t:$check r:FLAVOR=assert %i
-bmc_wide: select -assert-count 42 t:$check r:FLAVOR=assert %i
-cover_wide: select -assert-count 42 t:$check r:FLAVOR=assert %i
-bmc_2g: select -assert-count 42 t:$check r:FLAVOR=assert %i
-cover_2g: select -assert-count 42 t:$check r:FLAVOR=assert %i
-bmc_external: select -assert-count 42 t:$check r:FLAVOR=assert %i
-cover_external: select -assert-count 42 t:$check r:FLAVOR=assert %i
-bmc_nopwc: select -assert-count 40 t:$check r:FLAVOR=assert %i
-bmc_replace: select -assert-count 40 t:$check r:FLAVOR=assert %i
-resp_errors: select -assert-count 42 t:$check r:FLAVOR=assert %i
-resp_errors: select -assert-count 21 t:$check r:FLAVOR=cover %i
-std_cover: select -assert-count 19 t:$check r:FLAVOR=cover %i
-wide: select -assert-count 21 t:$check r:FLAVOR=cover %i
+bmc: select -assert-count 43 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 43 t:$check r:FLAVOR=assert %i
+bmc_wide: select -assert-count 43 t:$check r:FLAVOR=assert %i
+cover_wide: select -assert-count 43 t:$check r:FLAVOR=assert %i
+bmc_2g: select -assert-count 43 t:$check r:FLAVOR=assert %i
+cover_2g: select -assert-count 43 t:$check r:FLAVOR=assert %i
+bmc_external: select -assert-count 43 t:$check r:FLAVOR=assert %i
+cover_external: select -assert-count 43 t:$check r:FLAVOR=assert %i
+bmc_nopwc: select -assert-count 41 t:$check r:FLAVOR=assert %i
+bmc_replace: select -assert-count 41 t:$check r:FLAVOR=assert %i
+resp_errors: select -assert-count 43 t:$check r:FLAVOR=assert %i
+# Maps without an alias lack its four covers and have the two no-alias faults.
+# The wide map has all six.
+std_cover: select -assert-count 21 t:$check r:FLAVOR=cover %i
+resp_errors: select -assert-count 23 t:$check r:FLAVOR=cover %i
+wide: select -assert-count 23 t:$check r:FLAVOR=cover %i
+noalias: select -assert-count 19 t:$check r:FLAVOR=cover %i
+external: select -assert-count 19 t:$check r:FLAVOR=cover %i
 bmc_mode: memory_map -keepdc
 bmc_mode: opt -keepdc
 bmc_mode: techmap

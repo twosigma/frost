@@ -3802,8 +3802,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "ptw_pbmt_alias.sby",
-        "Svpbmt alias decode on enabled maps and whole-leaf NC/IO faults at all "
-        "three Sv39 levels on default and relocated 256 MiB DDR maps",
+        "Svpbmt alias decode, and whole-leaf NC/IO faults and answers at all three "
+        "Sv39 levels, on enabled maps and on default and relocated 256 MiB DDR maps",
         tasks=(
             "bmc_small",
             "bmc_relocated",
@@ -8575,10 +8575,10 @@ SBY_TASKS = [
     ("cover_relocated", "NC/IO faults at all Sv39 leaf sizes on the relocated DDR map"),
     ("bmc_2g", "Svpbmt translation and alias refusal at a 2 GiB DDR capacity"),
     ("cover_2g", "Svpbmt no-alias faults and device-page translations at 2 GiB"),
-    ("bmc_4g", "Svpbmt alias range equivalence at a 4 GiB DDR capacity"),
-    ("bmc_8g", "Svpbmt alias range equivalence at an 8 GiB DDR capacity"),
-    ("bmc_16g", "Svpbmt alias range equivalence at a 16 GiB DDR capacity"),
-    ("bmc_32g", "Svpbmt alias range equivalence at a 32 GiB DDR capacity"),
+    ("bmc_4g", "Svpbmt alias range and NC/IO leaf answers at a 4 GiB DDR capacity"),
+    ("bmc_8g", "Svpbmt alias range and NC/IO leaf answers at an 8 GiB DDR capacity"),
+    ("bmc_16g", "Svpbmt alias range and NC/IO leaf answers at a 16 GiB DDR capacity"),
+    ("bmc_32g", "Svpbmt alias range and NC/IO leaf answers at a 32 GiB DDR capacity"),
     (
         "bmc_external",
         "Svpbmt walker response and leaf payload outside the FROST physical map",
