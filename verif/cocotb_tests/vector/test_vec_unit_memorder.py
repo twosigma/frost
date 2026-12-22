@@ -44,6 +44,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
+from cocotb_tests.rvy_pointers import rvy_pointer_operand
 from cocotb_tests.vector.memory_service import Command, Service
 from cocotb_tests.vector.test_vec_crypto_exec import execute as execute_crypto
 from cocotb_tests.vector.test_vec_engine import Model
@@ -59,6 +60,7 @@ from cocotb_tests.vector.test_vec_unit_offhead import (
     unpack_fu_complete,
 )
 from cocotb_tests.vector.vector_options import vector_option
+from config import RVY
 
 BASE = 0x8000_4000
 _LIBM = ctypes.CDLL("libm.so.6")
@@ -515,7 +517,7 @@ class Harness:
         values = {**b.state, **b.pulse_defaults, **pulses}
         for name, value in values.items():
             getattr(dut, name).value = (
-                b.rf_result if name == "i_rf_read_data" else value
+                rvy_pointer_operand(b.rf_result) if name == "i_rf_read_data" else value
             )
         await Timer(1, unit="ns")
         b.sample_rf(values)
@@ -2111,8 +2113,17 @@ async def test_masked_memory_order(dut: Any, kind: str) -> None:
             h.events,
             h.writes,
         )
+        # RVY's capability check holds the memory operation two cycles longer,
+        # by which time an integer reduction at VLEN 128 may have finished:
+        # nothing is left to block it, and only the results are checked.
+        outrun = (
+            RVY
+            and vlen == 128
+            and kind in ("vredsum", "vwredsum")
+            and not h.events.get("blocked")
+        )
         assert (
-            h.events.get("blocked_flush") == 1
+            (h.events.get("blocked_flush") == 1 or outrun)
             and h.events.get("issue") == 1
             and h.events.get("overlap")
         ), f"undecided {kind} v{target}: {h.events}"
@@ -2268,7 +2279,7 @@ class AcceptErrorHarness(Harness):
         values = {**b.state, **b.pulse_defaults, **pulses}
         for name, value in values.items():
             getattr(dut, name).value = (
-                b.rf_result if name == "i_rf_read_data" else value
+                rvy_pointer_operand(b.rf_result) if name == "i_rf_read_data" else value
             )
         await Timer(1, unit="ns")
         b.sample_rf(values)

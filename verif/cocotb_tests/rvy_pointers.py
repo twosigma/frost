@@ -15,6 +15,16 @@
 """Turn the addresses in registers into pointers for RVY capability-mode benches."""
 
 from config import RVY
+from models.rvy_cap_model import pack
+
+
+def rvy_pointer_operand(address: int) -> int:
+    """Return the base register value a bench drives for an address.
+
+    With RVY it is the Infinite capability at that address, which authorises
+    what the address alone does without RVY; without RVY it is the address.
+    """
+    return pack(address) if RVY else address
 
 
 def rvy_pointer_instructions(root_reg: int, pointer_regs: tuple[int, ...]) -> list[int]:

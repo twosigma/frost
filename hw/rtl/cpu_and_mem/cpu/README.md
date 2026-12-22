@@ -1728,6 +1728,23 @@ zero-`vstart` spans derive the first and last element directly from `vl`,
 skipping the two mask-search states while retaining registered address sums
 and page checks. Empty spans still perform no memory access.
 
+With RVY the head checks every active element's bytes against the authorising
+capability, `rs1`'s or, in Integer Pointer Mode, `ddc`, before translating or
+accessing them. It decodes the capability once per instruction into registered
+bounds. A span is checked whole, by its first and last active byte, in
+`HM_RVY_SPAN`; a refused span runs as elements, so those ahead of the first
+refused one are performed. An element, or a whole segment, is checked in
+`HM_RUN_SPLIT`, and the rest of a grouped sector separately in `HM_CHECK_P0`,
+where an element whose group is refused goes alone. The refused element raises
+a CHERI load or store access fault (cause 33 or 34) with `vstart` naming it and
+`xtval` its address, ahead of alignment and page faults; a fault-only-first
+load trims `vl` instead above element 0. Nothing of a refused segment is
+performed, and `xtval` is its first refused field's address. Elements masked
+off, ahead of `vstart` or past `vl` are not checked. A vector store clears the
+tag of each 16-byte granule it writes a byte of, and vector registers hold no
+tags. The check adds two cycles to an ordinary unmasked span whose endpoints
+the head registers at decode, one to other spans and none to an element.
+
 A completed preparation waits in `HM_PREPARED` when the backend is busy;
 an already-ready result bypasses that holding state. The head retains the last
 legal ordinary load and store decode descriptors. Their keys include the

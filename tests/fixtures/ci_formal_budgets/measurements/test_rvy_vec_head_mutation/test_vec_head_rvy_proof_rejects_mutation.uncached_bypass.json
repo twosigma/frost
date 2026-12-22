@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_vec_head_mutation.py::test_vec_head_rvy_proof_rejects_mutation[uncached_bypass]": {
+    "seconds": 52.0,
+    "source": "local-rvy-formal"
+  }
+}

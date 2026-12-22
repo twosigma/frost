@@ -220,6 +220,7 @@ rs_producer.svh
 rs_split.svh
 store_wbuf_responses.svh
 tomasulo_memory_boundary.svh
+vec_head_rvy.svh
 vec_sector_head.svh
 vec_sector_mask.svh
 vec_sector_memory.svh

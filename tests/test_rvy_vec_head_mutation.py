@@ -1,0 +1,234 @@
+# Copyright (c) 2026 John Goodacre.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""RVY: the vector head's proof must fail when any one of its checks is removed.
+
+Each mutation takes out or weakens one check of vec_head_mmu, or of the
+package function it compares with. A mutation of the head that a short trace
+exposes is checked from reset against one property alone, so the failure is
+the unit letting the access out, or naming the wrong field. The others, which
+need a second element or field, must fail the induction step at the named
+property.
+"""
+
+from collections import deque
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+from sby_config import stage_proof
+
+MUTATION_TIMEOUT_S = 900
+
+ROOT = Path(__file__).resolve().parents[1]
+HEAD = Path("hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv")
+PKG = Path("hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv")
+HEAD_PROOF = ROOT / "formal/vec_head_rvy.sby"
+ACCESS_PROOF = ROOT / "formal/rvy_access_equiv.sby"
+
+# Mutation name: (task, original text, replacement, property, whether a trace
+# from reset shows it). Either of two properties may report the induction step.
+HEAD_MUTATIONS = {
+    # A refused span goes on to commit or translate.
+    "span_check": (
+        "prove",
+        "            if (access_refused) begin\n              // Some active element fails.",
+        "            if (1'b0) begin\n              // Some active element fails.",
+        "p_out_range",
+        True,
+    ),
+    # The one-page shortcut alone skips the verdict.
+    "span_shortcut": (
+        "prove",
+        "            if (access_refused) begin\n              // Some active element fails.",
+        "            if (access_refused && !checked_span_q) begin\n"
+        "              // Some active element fails.",
+        "p_out_range",
+        True,
+    ),
+    # A refused run element goes on to translation or its access.
+    "element_check": (
+        "prove",
+        "              if (access_refused) begin\n`ifdef",
+        "              if (1'b0) begin\n`ifdef",
+        "p_out_element",
+        True,
+    ),
+    # A refused element is translated.
+    "walk_ahead": (
+        "prove",
+        "              if (access_refused) begin\n`ifdef",
+        "              if (access_refused && !translate_q) begin\n`ifdef",
+        "p_out_walk",
+        True,
+    ),
+    # A refused element outside cached memory reaches the uncached port.
+    "uncached_bypass": (
+        "prove",
+        "              if (access_refused) begin\n`ifdef",
+        "              if (access_refused && bare_cached_ok[0]) begin\n`ifdef",
+        "p_out_uncached",
+        True,
+    ),
+    # A reuse table hit stands in for the check.
+    "reuse_bypass": (
+        "prove",
+        "              if (access_refused) begin\n`ifdef",
+        "              if (access_refused && !(translate_q && reuse_take0)) begin\n`ifdef",
+        "p_reuse_page0|p_fault_ahead",
+        False,
+    ),
+    # A sector group rides on its first element's verdict.
+    "group_check": (
+        "prove",
+        "              if (!rvy_group_range_ok) sector_candidate_q <= 1'b0;",
+        "",
+        "p_out_group_element",
+        True,
+    ),
+    # A segment is checked by its first byte only.
+    "segment_check": (
+        "prove",
+        "rvy_span_q, va_first_q, va_last_end_q, translate_q\n",
+        "rvy_span_q, va_first_q, va_first_q, translate_q\n",
+        "p_out_range",
+        True,
+    ),
+    # A store is checked for R.
+    "permission": (
+        "prove",
+        "riscv_pkg::yspan_decode(rvy_authority, is_store_q);",
+        "riscv_pkg::yspan_decode(rvy_authority, 1'b0);",
+        "p_out_range",
+        True,
+    ),
+    # The verdict of the element before stands while the next is addressed.
+    "stale_verdict": (
+        "prove",
+        "`ifdef FROST_RVY\n              rvy_ok_q <= 1'b0;\n`endif\n              va_first_q <= run_va_d;",
+        "              va_first_q <= run_va_d;",
+        "p_inv_not_ok",
+        False,
+    ),
+    # The search for a segment's refused field stops at its first field.
+    "field_search": (
+        "prove",
+        "              if (!rvy_field_ok_q || (field_q == nf_q)) begin",
+        "              if (1'b1) begin",
+        "p_fault_refused",
+        False,
+    ),
+    # Integer Pointer Mode authorised by rs1.
+    "ddc_select": (
+        "hybrid_prove",
+        "i_rvy_int_mode ? i_rvy_ddc_acc : riscv_pkg::yaccess_decode(rvy_rs1_q);",
+        "riscv_pkg::yaccess_decode(rvy_rs1_q);",
+        "p_out_range",
+        True,
+    ),
+}
+
+ACCESS_MUTATIONS = {
+    # The byte at the top allowed.
+    "top": (
+        "span_range_bmc",
+        "({1'b0, last} < s.top) && !wraps;",
+        "({1'b0, last} <= s.top) && !wraps;",
+        "p_span_range",
+        True,
+    ),
+    # A range that wraps past the top of the address space allowed.
+    "wrap": (
+        "span_range_bmc",
+        "({1'b0, last} < s.top) && !wraps;",
+        "({1'b0, last} < s.top);",
+        "p_span_range",
+        True,
+    ),
+    # A range that ends past the last valid address allowed.
+    "canonical": (
+        "span_range_bmc",
+        "valid = sv39_va_canonical(first) && sv39_va_canonical(last);",
+        "valid = sv39_va_canonical(first);",
+        "p_span_range",
+        True,
+    ),
+}
+
+
+def expect_failure(
+    tmp_path: Path,
+    proof_file: Path,
+    source_file: Path,
+    mutation: tuple[str, str, str, str, bool],
+) -> None:
+    """Run one task on a staged copy with one check changed."""
+    if shutil.which("sby") is None:
+        pytest.skip("SymbiYosys is unavailable")
+    task, original, mutated, name, from_reset = mutation
+    proof = stage_proof(proof_file, ROOT, tmp_path)
+    source = tmp_path / source_file
+    text = source.read_text(encoding="utf-8")
+    assert text.count(original) == 1, f"{source_file}: mutated text changed"
+    source.write_text(text.replace(original, mutated), encoding="utf-8")
+    script = proof.read_text(encoding="utf-8")
+    if from_reset and f"{task}: mode prove\n" in script:
+        # A bounded check of the named property alone, its assumptions kept.
+        script = script.replace(f"{task}: mode prove\n", f"{task}: mode bmc\n")
+        script = script.replace(f"{task}: depth 2\n", f"{task}: depth 24\n")
+        counts = [
+            line
+            for line in script.splitlines(keepends=True)
+            if line.startswith(f"{task}: select -assert-count")
+        ]
+        assert len(counts) == 2
+        keep = (
+            f"{task}: delete t:$check r:FLAVOR=assert %i n:{name} %d\n"
+            f"{task}: select -assert-count 1 t:$check r:FLAVOR=assert %i\n"
+            f"{task}: select -assert-min 1 t:$check r:FLAVOR=assume %i\n"
+        )
+        script = script.replace("".join(counts), keep)
+    proof.write_text(script, encoding="utf-8")
+    logfile = tmp_path / "mutation.log"
+    with logfile.open("w", encoding="utf-8") as log:
+        result = subprocess.run(
+            ["sby", "-f", proof.name, task],
+            cwd=proof.parent,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            timeout=MUTATION_TIMEOUT_S,
+            check=False,
+        )
+    with logfile.open(encoding="utf-8") as log:
+        output = "".join(deque(log, maxlen=120))
+    verdict = "DONE (FAIL," if from_reset else "DONE (UNKNOWN,"
+    assert result.returncode != 0 and verdict in output, output
+    failed = [line for line in output.splitlines() if "failed assertion" in line]
+    names = name.split("|")
+    assert any(name in line for name in names for line in failed), output
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize("mutation", sorted(HEAD_MUTATIONS))
+def test_vec_head_rvy_proof_rejects_mutation(tmp_path: Path, mutation: str) -> None:
+    """The head's proof reports each missing check."""
+    expect_failure(tmp_path, HEAD_PROOF, HEAD, HEAD_MUTATIONS[mutation])
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize("mutation", sorted(ACCESS_MUTATIONS))
+def test_vec_span_proof_rejects_mutation(tmp_path: Path, mutation: str) -> None:
+    """The proof of the range check reports a weakened comparison."""
+    expect_failure(tmp_path, ACCESS_PROOF, PKG, ACCESS_MUTATIONS[mutation])

@@ -62,6 +62,7 @@ select -assert-count 8 t:$check r:FLAVOR=cover %i
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv
 vec_pair_walk_formal.sv
 free_undefined.ys
+vec_head_rvy.svh
 vec_sector_head.svh
 vec_sector_mask.svh
 vec_sector_memory.svh

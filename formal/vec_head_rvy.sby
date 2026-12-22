@@ -1,0 +1,60 @@
+[tasks]
+prove
+prove_v256
+cover
+hybrid_prove hybrid
+hybrid_cover hybrid
+
+[options]
+prove: mode prove
+prove: depth 2
+prove: timeout 400
+prove_v256: mode prove
+prove_v256: depth 2
+prove_v256: timeout 400
+cover: mode cover
+cover: depth 36
+cover: timeout 2400
+hybrid_prove: mode prove
+hybrid_prove: depth 2
+hybrid_prove: timeout 400
+hybrid_cover: mode cover
+hybrid_cover: depth 36
+hybrid_cover: timeout 3600
+
+[engines]
+smtbmc boolector
+
+[script]
+# RVY (FROST_RVY=1): vec_head_mmu lets nothing out, no page walk, VMT range,
+# descriptor or uncached beat, that its authorising capability does not allow,
+# for every instruction, configuration and environment, and names a refused
+# element as the specification does (vec_head_rvy.svh). The checks are
+# riscv_pkg::yspan_ok's, which rvy_access_equiv.sby proves equal to the Sail's.
+# The hybrid tasks add Zyhybrid, where ddc authorises in Integer Pointer Mode.
+prove: read_slang --top vec_head_mmu --single-unit -DFORMAL -DFROST_RVY=1 -DVEC_HEAD_MMU_RVY_PROOF -GVLEN=128 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv
+prove_v256: read_slang --top vec_head_mmu --single-unit -DFORMAL -DFROST_RVY=1 -DVEC_HEAD_MMU_RVY_PROOF -GVLEN=256 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv
+cover: read_slang --top vec_head_mmu --single-unit -DFORMAL -DFROST_RVY=1 -DVEC_HEAD_MMU_RVY_PROOF -DVEC_HEAD_MMU_RVY_COVER -GVLEN=128 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv
+hybrid_prove: read_slang --top vec_head_mmu --single-unit -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -DVEC_HEAD_MMU_RVY_PROOF -GVLEN=128 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv
+hybrid_cover: read_slang --top vec_head_mmu --single-unit -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -DVEC_HEAD_MMU_RVY_PROOF -DVEC_HEAD_MMU_RVY_COVER -GVLEN=128 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv
+hierarchy -top vec_head_mmu
+script free_undefined.ys
+prep -top vec_head_mmu
+# RVY: each task's assert and cover counts after its script.
+prove: select -assert-count 67 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 0 t:$check r:FLAVOR=cover %i
+prove_v256: select -assert-count 67 t:$check r:FLAVOR=assert %i
+prove_v256: select -assert-count 0 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 67 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 12 t:$check r:FLAVOR=cover %i
+hybrid_prove: select -assert-count 67 t:$check r:FLAVOR=assert %i
+hybrid_prove: select -assert-count 0 t:$check r:FLAVOR=cover %i
+hybrid_cover: select -assert-count 67 t:$check r:FLAVOR=assert %i
+hybrid_cover: select -assert-count 12 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv
+vec_head_rvy.svh
+free_undefined.ys

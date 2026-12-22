@@ -289,6 +289,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_cut", "original_prove"): 600,
     ("vec_fp_cut", "original_bmc"): 600,
     ("vec_fp_cut", "original_cover"): 600,
+    ("vec_head_rvy", "hybrid_cover"): 3600,
     ("wfi_commit_guard", "armed_prove"): 120,
     ("wfi_commit_guard", "armed_cover"): 360,
     ("wfi_commit_guard", "step_issue_prove"): 120,
@@ -3958,6 +3959,13 @@ FORMAL_TARGETS = [
         "and scalar reads of the CSRs that are not capabilities; with Zyhybrid, "
         "the stored Y bits",
         tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
+    ),
+    FormalTarget(
+        "vec_head_rvy.sby",
+        "Vector head with RVY: nothing leaves for memory or translation that the "
+        "authorising capability does not allow, on every path and for every active "
+        "element, and a refused element or segment raises exactly its CHERI fault",
+        tasks=("prove", "prove_v256", "cover", "hybrid_prove", "hybrid_cover"),
     ),
     FormalTarget(
         "debug_module_rvy.sby",
@@ -11005,6 +11013,8 @@ SBY_TASKS = [
     ),
     ("span_part_bmc", "RVY: a range that passes passes for each of its parts"),
     ("span_cover", "RVY: reach ranges at each edge of their bounds"),
+    ("prove_v256", "RVY: prove the vector head's capability check at VLEN 256"),
+    ("hybrid_prove", "RVY: prove the capability check in the Zyhybrid build"),
     ("perm", "RVY permission bit field and permission reduction equal the reference"),
     (
         "perm_hybrid",

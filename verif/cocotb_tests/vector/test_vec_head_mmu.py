@@ -20,14 +20,16 @@ import cocotb
 from cocotb.triggers import Timer
 
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
+from cocotb_tests.rvy_pointers import rvy_pointer_operand
 from cocotb_tests.vector.test_vec_vmu import edge, put
 from cocotb_tests.vector.vector_options import vector_option
+from config import VAL_W
 from utils.packed_structs import pack_struct, unpack_struct
 
 FU_COMPLETE_FIELDS = [
     ("valid", 1),
     ("tag", 5),
-    ("value", 64),
+    ("value", VAL_W),
     ("exception", 1),
     ("exc_cause", 5),
     ("fp_flags", 5),
@@ -69,7 +71,7 @@ async def test_translation_and_commit(dut: Any) -> None:
                 vl=4,
                 vtype=0x10,
                 vstart=0,
-                rf_read_data=0x00400000 + offset,
+                rf_read_data=rvy_pointer_operand(0x00400000 + offset),
                 vrf_read_data=(1 << vlen) - 1,
                 translate=1,
                 eff_priv_u=0,
@@ -530,7 +532,8 @@ async def _strided_case(
         put(dut, vrf_read_data=vregs.get(vrf_pending, 0))
         # The extra read port reads combinationally.
         await Timer(1, unit="ns")
-        put(dut, rf_read_data=regs.get(int(dut.o_rf_read_addr.value), 0))
+        read = regs.get(int(dut.o_rf_read_addr.value), 0)
+        put(dut, rf_read_data=rvy_pointer_operand(read))
         if int(dut.o_vrf_read_en.value):
             vrf_pending = int(dut.o_vrf_read_addr.value)
         if response is not None and cycle == response[0]:
@@ -1520,7 +1523,8 @@ async def _uncached_case(
         if do_flush:
             irq_flushed = True
         await Timer(1, unit="ns")
-        put(dut, rf_read_data=regs.get(int(dut.o_rf_read_addr.value), 0))
+        read = regs.get(int(dut.o_rf_read_addr.value), 0)
+        put(dut, rf_read_data=rvy_pointer_operand(read))
         if int(dut.o_vrf_read_en.value):
             vrf_pending = int(dut.o_vrf_read_addr.value)
         if walk_resp_at is not None and cycle == walk_resp_at[0]:

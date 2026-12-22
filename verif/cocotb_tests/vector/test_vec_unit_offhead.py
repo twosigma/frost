@@ -44,7 +44,9 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
+from cocotb_tests.rvy_pointers import rvy_pointer_operand
 from cocotb_tests.vector.vector_options import vector_option
+from config import VAL_W
 from utils.packed_structs import pack_struct
 
 ROB_DEPTH = 32
@@ -184,10 +186,10 @@ def make_vtype(sew: int, lmul_code: int = 0) -> int:
 
 
 def unpack_fu_complete(raw: int) -> dict[str, int]:
-    """Unpack riscv_pkg::fu_complete_t (81 bits, MSB first)."""
+    """Unpack riscv_pkg::fu_complete_t (17 + VAL_W bits, MSB first)."""
     return {
-        "valid": (raw >> 80) & 1,
-        "tag": (raw >> 75) & 0x1F,
+        "valid": (raw >> (16 + VAL_W)) & 1,
+        "tag": (raw >> (11 + VAL_W)) & 0x1F,
         "value": (raw >> 11) & MASK64,
         "exception": (raw >> 10) & 1,
         "exc_cause": (raw >> 5) & 0x1F,
@@ -321,7 +323,9 @@ class VecUnitBench:
             vals[k] = v
         for name, value in vals.items():
             getattr(dut, name).value = (
-                self.rf_result if name == "i_rf_read_data" else value
+                rvy_pointer_operand(self.rf_result)
+                if name == "i_rf_read_data"
+                else value
             )
         await Timer(1, unit="ns")
         self.sample_rf(vals)
@@ -386,7 +390,7 @@ class VecUnitBench:
 
     async def reset(self) -> None:
         """Reset vec_unit cleanly and verify idle state."""
-        assert len(self.dut.o_vtox_complete) == 81
+        assert len(self.dut.o_vtox_complete) == 17 + VAL_W
         self.set_state(
             i_rst=1,
             i_head_tag=0,

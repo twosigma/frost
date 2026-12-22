@@ -8121,7 +8121,12 @@ module cpu_ooo #(
         .o_rf_read_addr(vec_rf_read_addr),
         .i_rf_read_data(((vec_rf_read_addr == 5'd0) ||
                          (riscv_pkg::RVY && ma_extra_int_read_null)) ? '0 :
-                        ma_extra_int_read_data[XLEN-1:0]),
+                        ma_extra_int_read_data),
+`ifdef FROST_RVY_HYBRID
+        .i_rvy_int_mode(rvy_int_mode),
+        .i_rvy_ddc_acc(rvy_ddc_acc),
+        .i_rvy_ddc_settling(rvy_ddc_settling),
+`endif
         .i_translate(csr_translation_active),
         .i_eff_priv_u(csr_mmu_eff_priv_u),
         .i_sum(csr_mmu_sum),

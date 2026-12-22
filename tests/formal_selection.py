@@ -35,6 +35,8 @@ from test_probe_launch_mutations import BOUNDARY_PROOF as PROBE_BOUNDARY_PROOF
 from test_probe_launch_mutations import LQ_PROOF as PROBE_LQ_PROOF
 from test_vec_fp_options_mutations import MUTATIONS as FP_OPTIONS_MUTATIONS
 from test_rvy_cap_mutation import BOUNDS_PROOF, CAP_PROOF, CLASSIFIER_PROOF
+from test_rvy_vec_head_mutation import ACCESS_PROOF as SPAN_PROOF
+from test_rvy_vec_head_mutation import HEAD_PROOF as VEC_HEAD_RVY_PROOF
 from test_vec_head_mmu_run_hold_mutations import MUTATIONS as RUN_HOLD_MUTATIONS
 from test_vec_vmu_fwd_mutations import MUTATIONS as VMU_FWD_MUTATIONS
 from test_vec_vmu_pipe_mutations import MUTATIONS as VMU_PIPE_MUTATIONS
@@ -192,6 +194,10 @@ FIXTURE_PROOFS = {
     "tests/test_rvy_cap_mutation.py::test_classifier_proof_rejects_rvy_mutation": (
         CLASSIFIER_PROOF
     ),
+    "tests/test_rvy_vec_head_mutation.py::test_vec_head_rvy_proof_rejects_mutation": (
+        VEC_HEAD_RVY_PROOF
+    ),
+    "tests/test_rvy_vec_head_mutation.py::test_vec_span_proof_rejects_mutation": SPAN_PROOF,
 }
 TOOL_CHECK = "tests/test_run_formal.py::TestFormalVerification::test_sby_installed"
 

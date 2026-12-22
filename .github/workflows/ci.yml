@@ -903,7 +903,7 @@ jobs:
         shard:
           - name: Lint and unit benches
             lint: true
-            timeout_minutes: 70
+            timeout_minutes: 75
             tests: >-
               soc_bram_tags soc_bram_tags_split_clock
               cpu_axi_master_tag_clear axi_behavioral_memory_dense
@@ -926,6 +926,13 @@ jobs:
               line_port_axi_bridge line_port_axi_bridge_wide
               frost_cluster_memory coherent_cut ma_engine
               fetch_provider_direct data_mem_response_mux directed_traps
+          - name: Vector unit benches
+            lint: false
+            timeout_minutes: 30
+            tests: >-
+              vec_head_mmu_rvy_v128 vec_head_mmu_rvy_v256 vec_head_mmu_v256
+              vec_head_controls_v256 vec_unit_offhead_v256
+              vec_unit_memorder_v256
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
       FROST_VERILATOR_EXTRA_ARGS: +define+FROST_RVY=1
@@ -947,16 +954,16 @@ jobs:
           rm -f /tmp/frost-dev.tar.zst
 
       # Warnings are errors, as in the cocotb builds, with the internal tag
-      # table and with external tags.
+      # table and with external tags, without and with the vector unit.
       - name: Lint the RVY build
         if: ${{ matrix.shard.lint }}
         run: |
           ./scripts/frost.py --image frost-dev:latest run bash -c '
-            for tags in 0 1; do
+            for tags in 0 1; do for vector in 0 1; do
               ROOT=/workspace verilator --lint-only -Wno-UNOPTFLAT -Wno-MODDUP \
                 --top-module frost -f hw/rtl/frost.f +define+FROST_RVY=1 \
-                +define+FROST_RVY_EXTERNAL_TAGS=$tags || exit 1
-            done'
+                +define+FROST_RVY_EXTERNAL_TAGS=$tags -GVECTOR=$vector || exit 1
+            done; done'
 
       - name: Run the shard's lanes
         env:
@@ -983,7 +990,7 @@ jobs:
         shard:
           - name: Lint and unit benches
             lint: true
-            timeout_minutes: 65
+            timeout_minutes: 70
             tests: >-
               soc_bram_tags soc_bram_tags_split_clock
               cpu_axi_master_tag_clear axi_behavioral_memory_dense
@@ -1006,6 +1013,13 @@ jobs:
               line_port_axi_bridge line_port_axi_bridge_wide
               frost_cluster_memory coherent_cut ma_engine
               fetch_provider_direct data_mem_response_mux directed_traps
+          - name: Vector unit benches
+            lint: false
+            timeout_minutes: 30
+            tests: >-
+              vec_head_mmu_rvy_v128 vec_head_mmu_rvy_v256 vec_head_mmu_v256
+              vec_head_controls_v256 vec_unit_offhead_v256
+              vec_unit_memorder_v256
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
       FROST_VERILATOR_EXTRA_ARGS: +define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1
@@ -1027,16 +1041,17 @@ jobs:
           rm -f /tmp/frost-dev.tar.zst
 
       # Warnings are errors, as in the cocotb builds, with the internal tag
-      # table and with external tags.
+      # table and with external tags, without and with the vector unit.
       - name: Lint the RVY hybrid build
         if: ${{ matrix.shard.lint }}
         run: |
           ./scripts/frost.py --image frost-dev:latest run bash -c '
-            for tags in 0 1; do
+            for tags in 0 1; do for vector in 0 1; do
               ROOT=/workspace verilator --lint-only -Wno-UNOPTFLAT -Wno-MODDUP \
                 --top-module frost -f hw/rtl/frost.f +define+FROST_RVY=1 \
-                +define+FROST_RVY_HYBRID=1 +define+FROST_RVY_EXTERNAL_TAGS=$tags || exit 1
-            done'
+                +define+FROST_RVY_HYBRID=1 +define+FROST_RVY_EXTERNAL_TAGS=$tags \
+                -GVECTOR=$vector || exit 1
+            done; done'
 
       - name: Run the shard's lanes
         env:
@@ -3708,14 +3723,14 @@ jobs:
             memory_index: 81
             workers: 1
             budget_convention: measured
-            timeout_minutes: 115
+            timeout_minutes: 170
             pytest_filter: >-
               rvy and hybrid
           - shard: RVY capability core
             memory_index: 80
             workers: 1
             budget_convention: measured
-            timeout_minutes: 205
+            timeout_minutes: 335
             pytest_filter: >-
               (rvy or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary or tag_controller or reorder_buffer_csr_head)
               and not (tag_controller or hybrid or ((coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma) and not test_rvy_cap_mutation))
@@ -3792,7 +3807,7 @@ jobs:
             tests/test_vec_sector_mutations.py tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py tests/test_vec_store_walk_mutations.py \
             tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py tests/test_vec_fp_options_mutations.py \
             tests/test_vec_vmu_fwd_mutations.py tests/test_vec_vmu_pipe_mutations.py \
-            tests/test_rvy_cap_mutation.py \
+            tests/test_rvy_cap_mutation.py tests/test_rvy_vec_head_mutation.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
           python3 tests/ci_reuse.py formal-record --dir "$FROST_REUSE_DIR" \
@@ -3816,7 +3831,7 @@ jobs:
             tests/test_vec_sector_mutations.py tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py tests/test_vec_store_walk_mutations.py \
             tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py tests/test_vec_fp_options_mutations.py \
             tests/test_vec_vmu_fwd_mutations.py tests/test_vec_vmu_pipe_mutations.py \
-            tests/test_rvy_cap_mutation.py \
+            tests/test_rvy_cap_mutation.py tests/test_rvy_vec_head_mutation.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Summarize proved and reused tasks

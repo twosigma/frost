@@ -992,6 +992,36 @@
       "task": "pair_cover",
       "seconds": 7.65,
       "source": "local-vec-fp-sum-release"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "prove",
+      "seconds": 125,
+      "source": "local-rvy-formal"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "prove_v256",
+      "seconds": 142,
+      "source": "local-rvy-formal"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "cover",
+      "seconds": 796,
+      "source": "local-rvy-formal"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_prove",
+      "seconds": 109,
+      "source": "local-rvy-formal"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_cover",
+      "seconds": 1357,
+      "source": "local-rvy-formal"
     }
   ],
   "mutations": [

@@ -268,6 +268,12 @@ LOCAL_GROUPS = {
         "soc_bram_tags_split_clock",
         "tomasulo_wrapper_low_ram_caps",
     ],
+    "RVY vector head capability check, run by the RVY build jobs at VLEN 128 and 256": [
+        f"vec_head_mmu_rvy_v{vlen}" for vlen in (128, 256, 512)
+    ],
+    "RVY vector head check with an option that is off by default, run by name": [
+        f"vec_head_mmu_rvy_stride_span_v{vlen}" for vlen in (128, 256, 512)
+    ],
     "RVY directed programs, which the RVY LLVM assembles": [
         rvy_directed_lane(profile, source)
         for profile, sources in RVY_DIRECTED_PROGRAMS.items()

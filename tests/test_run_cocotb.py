@@ -6069,6 +6069,36 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256, 512)
     },
+    # RVY builds only (FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1): the head
+    # checks no capability without it.
+    **{
+        f"vec_head_mmu_rvy_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_head_mmu_rvy",
+            hdl_toplevel_module="vec_head_mmu",
+            description=(
+                "RVY: the vector head's capability check of every form against a model: "
+                "refusal at the first, a middle and the last element, inactive elements, "
+                "whole segments and their first refused field, sector groups, prepared "
+                f"spans, translation and reuse, and ddc in Integer Pointer Mode, at VLEN {vlen}"
+            ),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256, 512)
+    },
+    **{
+        f"vec_head_mmu_rvy_stride_span_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_head_mmu_rvy",
+            hdl_toplevel_module="vec_head_mmu",
+            description=(
+                "RVY: the vector head's capability check with page-local stride-8 word "
+                f"loads as one span, at VLEN {vlen}"
+            ),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GSTRIDE_SPAN=1"),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256, 512)
+    },
     "vec_vmt": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vmt",
         hdl_toplevel_module="vec_vmt",

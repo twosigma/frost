@@ -127,6 +127,28 @@
   retirement, or the element run when the page is uncached. A response error
   after retirement raises the hart's fatal error, as it does for every span.
 
+  RVY builds check every access against its authorising capability before its
+  translation: rs1's in Capability Pointer Mode, ddc in Integer Pointer Mode.
+  The capability is decoded once per instruction into registered bounds
+  (rvy_span_q), and registered addresses are compared with them into a
+  registered verdict:
+    - A span is checked whole, from its first to its last active byte, in
+      HM_RVY_SPAN, before HM_SPAN2 can commit or translate it. Bounds are one
+      interval, so the verdict holds for each active element. A refused span
+      becomes an element run, which finds the first element that fails.
+      A strided load that STRIDE_SPAN runs as a span is checked the same way:
+      the words it skips lie between its first and its last element.
+    - A run element is checked in HM_RUN_SPLIT, a segment as a whole, and
+      HM_CHECK_P0 needs the verdict before translation, the reuse table and
+      every access. The rest of a sector group needs its own verdict, made in
+      HM_CHECK_P0; without it the element goes alone.
+    - A refused element raises a CHERI load or store fault with vstart naming
+      it and xtval its address, ahead of alignment and page faults, or trims
+      vl as other faults do. Nothing of a refused segment is accessed; xtval
+      is the first byte of its first refused field, found in HM_RVY_FIELD_*.
+  Elements that are not active are not checked. Pointer masking is off in
+  RVY builds.
+
   Element addresses take the Ssnpm pointer-masking transform of the data mode
   sampled with the translation state (riscv_pkg::pm_tval, sign extension under
   Sv39 and zero extension under Bare) before translation, and a fault's xtval
@@ -189,10 +211,18 @@ module vec_head_mmu #(
     input logic [ 8:0] i_vtype,
     input logic [15:0] i_vstart,
 
-    // Integer RF extra read port (rs1)
-    output logic            o_rf_read_en,
-    output logic [     4:0] o_rf_read_addr,
-    input  logic [XLEN-1:0] i_rf_read_data,
+    // Integer RF extra read port (rs1; an RVY build reads its capability)
+    output logic                                   o_rf_read_en,
+    output logic             [                4:0] o_rf_read_addr,
+    input  logic             [riscv_pkg::ValW-1:0] i_rf_read_data,
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: Integer Pointer Mode, where ddc authorises data accesses, and
+    // ddc decoded for that check (csr_file, registered), with the cycle after
+    // ddc changes, when the decode settles.
+    input  logic                                   i_rvy_int_mode = 1'b0,
+    input  riscv_pkg::yacc_t                       i_rvy_ddc_acc = '0,
+    input  logic                                   i_rvy_ddc_settling = 1'b0,
+`endif
 
     // Shared VRF read port: request ahead of read, retain grant through capture.
     output logic            o_vrf_read_req,
@@ -359,6 +389,14 @@ module vec_head_mmu #(
     // Registered PMA evaluation of non-cached Sv39 leaves
     HM_WALK_EVAL_P0,
     HM_WALK_EVAL_P1,
+`ifdef FROST_RVY
+    // The capability check of a span, and the search for the first refused
+    // field of a refused segment: address, verdict, step
+    HM_RVY_SPAN,
+    HM_RVY_FIELD_ADDR,
+    HM_RVY_FIELD_CHECK,
+    HM_RVY_FIELD_NEXT,
+`endif
     HM_PREPARED
   } hm_state_e;
 
@@ -751,7 +789,7 @@ module vec_head_mmu #(
   // Page splitting and PMA then use the registered address pair.
   logic [XLEN-1:0] operand_base, operand_last_end, operand_byte_mask;
   logic [12:0] operand_page_bytes;
-  assign operand_base = (dec_rs1 == 5'd0) ? '0 : i_rf_read_data;
+  assign operand_base = (dec_rs1 == 5'd0) ? '0 : i_rf_read_data[XLEN-1:0];
   assign operand_byte_mask = {
     61'd0, (span_eew_q == 2'd3), (span_eew_q >= 2'd2), (span_eew_q >= 2'd1)
   };
@@ -1278,6 +1316,58 @@ module vec_head_mmu #(
       .o_frame      (reuse_frame),
       .o_slot       (reuse_slot)
   );
+  // The authorising capability refuses the span or run element whose addresses
+  // are registered (RVY builds).
+  logic access_refused;
+`ifdef FROST_RVY
+  // The capability check. HM_DECODE registers rs1's whole value; the next
+  // cycle decodes it, or takes ddc's decode in Integer Pointer Mode, into the
+  // bounds and static verdict that hold for the rest of the instruction
+  // (rvy_span_valid_q). The range compared is that of the addresses in
+  // va_first_q and va_last_end_q: a span's active bytes, a run element's or
+  // segment's bytes, or one field's in the search below.
+  riscv_pkg::yval_t  rvy_rs1_q;
+  riscv_pkg::yacc_t  rvy_authority;
+  riscv_pkg::yspan_t rvy_span_q;
+  logic rvy_decode_q, rvy_span_valid_q;
+  logic rvy_range_ok, rvy_group_range_ok;
+  // rvy_ok_q: the capability allows the span or the run element whose
+  // addresses are registered. rvy_field_ok_q: the field under search.
+  logic rvy_ok_q, rvy_field_ok_q;
+  logic [4:0] rvy_group_last_q;
+  riscv_pkg::exc_cause_t cheri_fault_cause;
+`ifdef FROST_RVY_HYBRID
+  assign rvy_authority = i_rvy_int_mode ? i_rvy_ddc_acc : riscv_pkg::yaccess_decode(rvy_rs1_q);
+`else
+  assign rvy_authority = riscv_pkg::yaccess_decode(rvy_rs1_q);
+`endif
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      rvy_decode_q <= 1'b0;
+      rvy_span_valid_q <= 1'b0;
+    end else begin
+      rvy_decode_q <= (state_q == HM_DECODE);
+      rvy_span_valid_q <= (state_q != HM_DECODE) && (rvy_decode_q || rvy_span_valid_q);
+    end
+    if (state_q == HM_DECODE)
+      rvy_rs1_q <= (dec_rs1 == 5'd0) ? '0 : riscv_pkg::yval_t'(i_rf_read_data);
+    if (rvy_decode_q) rvy_span_q <= riscv_pkg::yspan_decode(rvy_authority, is_store_q);
+  end
+  assign rvy_range_ok = rvy_span_valid_q && riscv_pkg::yspan_ok(
+      rvy_span_q, va_first_q, va_last_end_q, translate_q
+  );
+  // A group ends in the sector its first element starts, at the last byte of
+  // its last element (rvy_group_last_q, registered in HM_RUN_SPLIT).
+  assign rvy_group_range_ok = rvy_span_valid_q && riscv_pkg::yspan_ok(
+      rvy_span_q, va_first_q, {va_first_q[XLEN-1:5], rvy_group_last_q}, translate_q
+  );
+  assign cheri_fault_cause = is_store_q ?
+      riscv_pkg::ExcCodeCheriStoreFault : riscv_pkg::ExcCodeCheriLoadFault;
+  assign access_refused = !rvy_ok_q;
+`else
+  assign access_refused = 1'b0;
+`endif
+
   // After the pages of the span (or of one run element) are translated.
   hm_state_e translated_next;
 `ifdef VEC_UNIT_ADMIT_CONTRACT_PROOF
@@ -1322,6 +1412,10 @@ module vec_head_mmu #(
       p1_cached_q           <= 1'b1;
       unc_bus_hold_q        <= 1'b0;
       unc_req_q             <= 1'b0;
+`ifdef FROST_RVY
+      rvy_ok_q       <= 1'b0;
+      rvy_field_ok_q <= 1'b0;
+`endif
     end else begin
       zero_vmt_done_valid_q <= 1'b0;
       span_p1_q <= 1'b0;
@@ -1432,10 +1526,13 @@ module vec_head_mmu #(
             fault_cause_q <= riscv_pkg::ExcCauseWidth'(riscv_pkg::ExcIllegalInstr);
             fault_tval_q  <= XLEN'(insn_q);
             run_elem_q    <= 16'd0;
+`ifdef FROST_RVY
+            rvy_ok_q <= 1'b0;
+`endif
             if (!head_matches_q || i_int_take_armed) begin
               state_q <= HM_IDLE;
             end else begin
-              rs1_q              <= (dec_rs1 == 5'd0) ? '0 : i_rf_read_data;
+              rs1_q              <= (dec_rs1 == 5'd0) ? '0 : i_rf_read_data[XLEN-1:0];
               is_store_q         <= dec_is_store;
               is_whole_q         <= dec_is_whole;
               is_mask_q          <= dec_is_mask;
@@ -1484,7 +1581,11 @@ module vec_head_mmu #(
                   va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);
                   run_addr_q <= operand_base;
                   cand_p1_q <= 16'(operand_page_bytes >> span_eew_q);
+`ifdef FROST_RVY
+                  state_q <= HM_RVY_SPAN;
+`else
                   state_q <= HM_SPAN2;
+`endif
                 end else begin
                   state_q <= HM_SPAN1_ADD;
                 end
@@ -1499,7 +1600,7 @@ module vec_head_mmu #(
           HM_STRIDE_RD: state_q <= HM_STRIDE_CAP;
 
           HM_STRIDE_CAP: begin
-            stride_q <= (dec_umop == 5'd0) ? '0 : i_rf_read_data;
+            stride_q <= (dec_umop == 5'd0) ? '0 : i_rf_read_data[XLEN-1:0];
             state_q  <= HM_SPAN0;
           end
 
@@ -1511,8 +1612,12 @@ module vec_head_mmu #(
             state_q      <= HM_SPAN1;
             // Elements 0 to vl - 1 are active and the bounds are registered.
             if (stride_span_take) begin
-              run_q   <= 1'b0;
+              run_q <= 1'b0;
+`ifdef FROST_RVY
+              state_q <= HM_RVY_SPAN;
+`else
               state_q <= HM_SPAN2;
+`endif
             end
           end
 
@@ -1539,14 +1644,34 @@ module vec_head_mmu #(
             // span page maps outside cached DDR and falls back to an element run.
             run_addr_q    <= span_va_first;
             cand_p1_q     <= first_p0_elem_q + 16'(bytes_rem_p0 >> eew_log2_q);
-            state_q       <= HM_SPAN2;
+`ifdef FROST_RVY
+            state_q <= HM_RVY_SPAN;
+`else
+            state_q <= HM_SPAN2;
+`endif
           end
+
+`ifdef FROST_RVY
+          // The span's bytes, first to last active, against the bounds. The
+          // decode of a span whose addresses were registered in HM_DECODE is
+          // one cycle behind them.
+          HM_RVY_SPAN: begin
+            rvy_ok_q <= rvy_range_ok;
+            if (rvy_span_valid_q) state_q <= HM_SPAN2;
+          end
+`endif
 
           HM_SPAN2: begin
             has_p1_q       <= span_has_p1;
             p1_mask_q      <= p1_mask_d;
             p0_only_mask_q <= p0_only_mask_d;
-            if (!span_has_p1) begin
+            if (access_refused) begin
+              // Some active element fails. The run completes those ahead of
+              // it and faults on it; it starts at the first active element,
+              // as for a span with an uncached page.
+              run_q   <= 1'b1;
+              state_q <= HM_RUN_SEEK;
+            end else if (!span_has_p1) begin
               has_p0_only_elems_q <= 1'b0;
               // A checked ordinary Bare span in one cached page can take
               // its PMA verdict alongside the registered-address split check.
@@ -1614,7 +1739,19 @@ module vec_head_mmu #(
               // The element this page check reports as vstart if it faults;
               // it is read only with fault_vstart_en_q.
               fault_vstart_q <= first_p0_elem_q;
-              if (!translate_q) begin
+`ifdef FROST_RVY
+              // An element whose sector group is not allowed whole goes alone.
+              if (!rvy_group_range_ok) sector_candidate_q <= 1'b0;
+`endif
+              if (access_refused) begin
+`ifdef FROST_RVY
+                fault_cause_q <= cheri_fault_cause;
+                fault_tval_q <= va_first_q;
+                fault_vstart_en_q <= 1'b1;
+                state_q           <= ff_trim ? HM_RUN_TRIM :
+                                     (nf_q != 3'd0) ? HM_RVY_FIELD_ADDR : HM_FAULT_ARM;
+`endif
+              end else if (!translate_q) begin
                 ppn0_q <= check_va[0][12+:riscv_pkg::VmtPpnBits];
                 if (bare_cached_ok[0]) begin
                   p0_cached_q <= 1'b1;
@@ -1657,6 +1794,39 @@ module vec_head_mmu #(
               end
             end
           end
+
+`ifdef FROST_RVY
+          // A refused segment: step the registered addresses through its
+          // fields to the first that fails, whose first byte is the trap
+          // value. The segment's bounds test fails only if a field's does; the
+          // last field ends the search in any case.
+          HM_RVY_FIELD_ADDR: begin
+            if (!midrun_mismatch_hold) begin
+              va_last_end_q <= va_first_q + eew_last_byte_mask;
+              state_q       <= HM_RVY_FIELD_CHECK;
+            end
+          end
+
+          HM_RVY_FIELD_CHECK: begin
+            if (!midrun_mismatch_hold) begin
+              rvy_field_ok_q <= rvy_range_ok;
+              state_q        <= HM_RVY_FIELD_NEXT;
+            end
+          end
+
+          HM_RVY_FIELD_NEXT: begin
+            if (!midrun_mismatch_hold) begin
+              if (!rvy_field_ok_q || (field_q == nf_q)) begin
+                fault_tval_q <= va_first_q;
+                state_q      <= HM_FAULT_ARM;
+              end else begin
+                field_q    <= field_q + 3'd1;
+                va_first_q <= va_last_end_q + XLEN'(1);
+                state_q    <= HM_RVY_FIELD_ADDR;
+              end
+            end
+          end
+`endif
 
           HM_WALK_REQ_P0: begin
             if (i_tlb_invalidate) begin
@@ -2016,6 +2186,9 @@ module vec_head_mmu #(
               run_sector_q <= 1'b0;
               run_stride2_q <= 1'b0;
               field_q <= '0;
+`ifdef FROST_RVY
+              rvy_ok_q <= 1'b0;
+`endif
               va_first_q <= run_va_d;
               va_last_end_q <= run_va_last_d;
               first_p0_elem_q <= run_elem_q;
@@ -2033,6 +2206,13 @@ module vec_head_mmu #(
                                      (sector_stride2 ? 2'd3 : eew_log2_q));
               has_p1_q <= span_has_p1;
               p1_tval_q <= {va_last_end_q[XLEN-1:12], 12'h000};
+`ifdef FROST_RVY
+              // The element's bytes, all fields of a segment, against the
+              // bounds, and where its sector group would end.
+              rvy_ok_q <= rvy_range_ok;
+              rvy_group_last_q <= run_addr_q[4:0] + eew_last_byte_mask[4:0] +
+                  (5'(sector_last_q - run_elem_q) << (sector_stride2 ? 2'd3 : eew_log2_q));
+`endif
               state_q <= HM_CHECK_P0;
             end
           end
@@ -2517,6 +2697,18 @@ module vec_head_mmu #(
                                    active_mask_q[run_elem_q[ElemIdxW-1:0]]));
       assert (!(o_unc_req_valid && o_desc_valid));
       assert (!o_vrf_write_en || (!is_store_q && shield_q));
+`ifdef FROST_RVY
+      // Nothing leaves for memory, translation or the VMT without the
+      // capability's verdict on the addresses it was formed from. The bounds
+      // are decoded before a range is compared, from a settled ddc.
+      assert (rvy_ok_q || !((o_vmt_range_valid && !zero_active_q) || o_desc_valid ||
+                            o_unc_req_valid || o_walk_req_valid));
+      assert ((state_q != HM_RUN_SPLIT) || rvy_span_valid_q);
+`ifdef FROST_RVY_HYBRID
+      // Debug Mode entry and DRET change ddc with a full flush.
+      assert (!(rvy_decode_q && i_rvy_int_mode && i_rvy_ddc_settling && !i_flush_all));
+`endif
+`endif
       assert (!(((state_q == HM_WALK_EVAL_P0) && (walk_class[0] == WK_CACHED)) ||
                 ((state_q == HM_WALK_EVAL_P1) && (walk_class[1] == WK_CACHED))));
       // Head fault flag matches the synchronous fault states for this head and
@@ -2549,6 +2741,7 @@ module vec_head_mmu #(
 
 `ifdef FORMAL
 `ifndef VEC_HEAD_MMU_DECODE_CACHE_PROOF
+`ifndef VEC_HEAD_MMU_RVY_PROOF
   // The run-hold proof leaves the shared read grant free with every other
   // input; its cover task and the other component tasks assume it.
 `ifndef VEC_HEAD_MMU_RUN_HOLD_PROOF
@@ -2566,6 +2759,7 @@ module vec_head_mmu #(
     assume (!i_prepare_enable && !i_span_admit && !i_older_vec_store_busy);
     assume (!i_vcfg_commit_valid && !i_vl_trim_pending && !i_flush_en);
   end
+`endif
 `endif
 `endif
 `endif
@@ -5146,6 +5340,10 @@ module vec_head_mmu #(
 
 `ifdef VEC_SECTOR_PROOF
   `include "vec_sector_head.svh"
+`endif
+
+`ifdef VEC_HEAD_MMU_RVY_PROOF
+  `include "vec_head_rvy.svh"
 `endif
 
 endmodule : vec_head_mmu
