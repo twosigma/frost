@@ -151,7 +151,29 @@ gather reads and checks release through the last capture. The
 `vec_unit_offhead_v*` tests run an eight-register store followed by a masked
 store and a scalar extraction at each supported VLEN.
 
+## Lane return ownership
+
+Each lane has its own shared H/S/D conversion, miscellaneous, estimate and
+divide/sqrt units. A fixed result carries its accepted width through the
+pipeline. The selector keeps 16 reservation slots. Counting the input and
+output registers gives four clocks for misc, eight for FP-to-integer, ten
+for integer-to-FP, eleven for FP-to-FP, nine for native F/D arithmetic,
+seventeen for native H and eighteen for widening arithmetic. Iterative requests
+report zero fixed latency and run exclusively. The standalone lane allows
+either operand to be already wide. In the executor B always needs conversion
+on a widening FMA, while A may already be wide. A single invalid bit follows
+the converted operands through the seven F/D stages.
+
 ## Crypto groups
+
+`vec_ghash_shared` uses three 64-bit carry-less multipliers. It shares the
+low product with raw `vclmul` and `vclmulh`. GHASH and GMUL reverse the bits
+of each byte before and after the field operation. The raw operations skip
+both reversals and the polynomial fold. Separate valid bits track the two
+uses through prep, three product registers and the output register.
+`vec_aes_group` stores the selected substitution and transform, with the
+top four forward S-box inputs taken from the key for KF1 and KF2.
+Its four stages plus one alignment register match the five-stage paths.
 
 The production VRF samples a group before that edge's writes. Two cycles
 later `vec_crypto_exec` selects the operand slices, then five arithmetic

@@ -133,7 +133,10 @@ one of three units:
 - [`fp_div_unit`](../../ex_stage/fpu/fp_div_unit.sv): FDIV.S and FDIV.D, radix 16
   (four quotient bits per cycle against fifteen precomputed multiples of the
   divisor), 12 cycles single and 19 double for normal operands.
-- `fp_engine`, for everything else, as below.
+- `fp_engine` with `ENABLE_FMA_DIV=0` for the remaining operations. This
+  specialization omits the DSP multiplier and radix-4 divider. Square root,
+  fast operations, conversion, rounding and packing retain their state codes.
+  The default engine keeps the full datapath for `PIPELINE=0`.
 
 The divider and the engine share one tag register, the kill and the completion
 on slot 4. FP_RS uses `DIVIDE_ISSUE_GATE` with `FP_ENGINE_GATE` to hold back

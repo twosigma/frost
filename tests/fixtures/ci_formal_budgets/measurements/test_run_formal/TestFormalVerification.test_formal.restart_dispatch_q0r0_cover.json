@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[restart_dispatch_q0r0_cover]": {
+    "seconds": 27.299,
+    "source": "local-fp-area-b5b259d6c5f2"
+  }
+}
