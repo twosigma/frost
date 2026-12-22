@@ -48,6 +48,595 @@ proc check_vector_floorplan {} {
     }
 }
 
+# build.py --split-cluster-slr1: vcu118_cluster_slr1.xdc places the cluster
+# memory in SLR1 and holds the two ends of each coherence_link in different SLRs.
+
+# The links that a split build must contain. Only the misaligned-access engine
+# and the vector unit use the line client, so synthesis can remove its links
+# without them. link_events carries the L2 fill and prefetch-fill events, which
+# the core counts even without the profiling counters.
+proc cluster_split_links {} {
+    set links {
+        link_d link_c link_r link_w link_fatal_in link_dma_req
+        link_p link_g link_u link_wa link_fatal_out link_dma_resp link_events
+        link_down_req link_down_resp
+    }
+    if {[getenv_default FROST_MISALIGNED_HW 1] ne "0" || [vcu118_vector_enabled]} {
+        lappend links link_line_d link_line_c link_line_g link_line_u
+    }
+    return $links
+}
+
+# The path of cpu_top, which holds the hart, the links and the cluster memory.
+proc cluster_split_cpu {} {
+    set cluster [get_cells -quiet -hierarchical -filter {NAME =~ "u_frost_subsystem/*/cluster_memory" && !IS_PRIMITIVE}]
+    if {[llength $cluster] != 1} {
+        error "Expected one cluster memory, found [llength $cluster]"
+    }
+    return [file dirname [get_property NAME $cluster]]
+}
+
+# The link that holds a cell, "cluster" for the other SLR1 logic, or an empty string.
+proc cluster_split_owner {cpu cell} {
+    if {[string first $cpu/ $cell] != 0} {return ""}
+    set path [string range $cell [string length $cpu/] end]
+    if {[regexp {^(?:cluster_memory/)?(link_[a-z_]+)/} $path -> link]} {return $link}
+    if {[string match cluster_memory/* $path] && ![string match cluster_memory/memory_fabric/* $path]} {
+        return cluster
+    }
+    return ""
+}
+
+# The SLR a link's packets leave and the SLR they arrive in, as
+# vcu118_cluster_slr1.xdc places the two ends.
+proc cluster_split_direction {link} {
+    if {$link in {link_d link_c link_r link_w link_line_d link_line_c
+        link_fatal_in link_dma_req link_down_resp}} {
+        return {SLR2 SLR1}
+    }
+    return {SLR1 SLR2}
+}
+
+# The bits of link_events' payload: the 18 of cache_instance_perf_events_t and
+# the 27 of cache_write_perf_events_t in cache_perf_pkg.sv, as cpu_top.sv
+# connects them.
+proc cluster_split_event_widths {} {
+    return 45
+}
+
+# The coherence_link generate variant of each link, matching cpu_top.sv and
+# frost_cluster_memory.sv.
+proc cluster_split_link_kind {link} {
+    if {$link eq "link_p"} {return credit_one}
+    if {$link eq "link_w"} {return mirror}
+    if {$link in {link_d link_c link_line_d link_line_c link_dma_req link_down_req}} {
+        return credit
+    }
+    if {$link in {link_r link_g link_u link_line_g link_line_u link_wa
+        link_fatal_in link_fatal_out link_events link_dma_resp link_down_resp}} {
+        return always
+    }
+    return ""
+}
+
+# Whether an explicit generate path (named scopes with anonymous genblk entries
+# removed, plus an optional loop block and its index) can hold bit index of
+# signal in a link of the given kind at FROST_MEMORY_LINK_STAGES. Flattened
+# names omit scopes. A payload index counts bits, so its stage depends on the
+# link's width.
+proc cluster_split_scope_holds {kind scopes loop loop_index signal index} {
+    set stages [getenv_default FROST_MEMORY_LINK_STAGES 0]
+    if {$stages <= 0} {return 0}
+    if {$kind eq "always" && $signal eq "return"} {return 0}
+    if {$signal ne "payload" && $index >= $stages} {return 0}
+    if {$kind eq "credit_one"} {
+        if {$loop eq "gen_return"} {
+            return [expr {$scopes in {{} gen_credit_one} && $signal eq "return" &&
+                $loop_index >= 1 && $loop_index < $stages && $index == $loop_index}]
+        }
+        if {$loop eq "gen_middle"} {
+            return [expr {$scopes in {{} gen_credit_one gen_stages {gen_credit_one gen_stages}} &&
+                $signal in {valid payload} && $loop_index >= 1 && $loop_index + 1 < $stages &&
+                ($signal eq "payload" || $index == $loop_index)}]
+        }
+        if {$loop ne ""} {return 0}
+        if {"gen_one_stage" in $scopes} {
+            return [expr {$scopes in {gen_one_stage {gen_credit_one gen_one_stage}} &&
+                $stages == 1 && $signal in {valid payload} &&
+                ($signal eq "payload" || $index == 0)}]
+        }
+        if {"gen_stages" in $scopes} {
+            return [expr {$scopes in {gen_stages {gen_credit_one gen_stages}} &&
+                $stages >= 2 && $signal in {valid payload}}]
+        }
+        return [expr {$scopes in {{} gen_credit_one}}]
+    }
+    set top [dict get {always gen_always credit gen_credit mirror gen_mirror} $kind]
+    if {$scopes ni [list {} $top]} {return 0}
+    if {$loop eq "gen_stage"} {
+        if {$loop_index < 1 || $loop_index >= $stages} {return 0}
+        return [expr {$signal eq "payload" || $index == $loop_index}]
+    }
+    return [expr {$loop eq ""}]
+}
+
+# Whether the suffix after a stage register's closing bracket is empty or
+# composed solely of replica suffixes (_rep or _replica variants).
+proc cluster_split_replica_suffix {suffix} {
+    return [regexp {^(?:_rep(?:lica)?[_0-9]*)*$} $suffix]
+}
+
+# Parse a cell as a link stage register: {link signal index base suffix}, or an
+# empty list for any other cell. base ends at the closing bracket of the stage
+# register itself and suffix is everything after it, so grouping, duplicate
+# detection and replica checks share one boundary. A cell in another block or in
+# a generate scope or loop that cannot hold it for its link kind and stage count
+# is rejected; flattened names remain accepted. A name that adds a suffix to a
+# stage register's name stays in that stage's group so copies are checked.
+proc cluster_split_parse_stage {cpu cell} {
+    set link [cluster_split_owner $cpu $cell]
+    set kind [cluster_split_link_kind $link]
+    set parent [expr {[string match link_down_* $link] ? "$cpu/cluster_memory" : $cpu}]
+    set scopes_pat {((?:(?:gen_always|gen_credit_one|gen_credit|gen_mirror|gen_one_stage|gen_stages|genblk[0-9]+)\.)*)}
+    set loops_pat {(?:(gen_stage|gen_middle|gen_return)\[([0-9]+)\]\.)?}
+    set reg_pat {(valid|return|payload)_q_reg\[([0-9]+)\]}
+    set tail [file tail $cell]
+    if {$kind eq "" || [file dirname $cell] ne "$parent/$link" ||
+        ![regexp "^($scopes_pat$loops_pat$reg_pat)(.*)\$" $tail -> base_tail scope_prefix loop loop_index signal index suffix] ||
+        ![regexp {^(?:0|[1-9][0-9]*)$} $index] ||
+        ($loop ne "" && ![regexp {^(?:0|[1-9][0-9]*)$} $loop_index])} {
+        return {}
+    }
+    set scopes [lsearch -all -inline -not -glob [split [string trimright $scope_prefix .] .] genblk*]
+    if {![cluster_split_scope_holds $kind $scopes $loop $loop_index $signal $index] ||
+        ![string match FD* [get_property REF_NAME [get_cells $cell]]]} {
+        return {}
+    }
+    return [list $link $signal $index "[file dirname $cell]/$base_tail" $suffix]
+}
+
+# The stage register a cell is, as {link signal index}, or an empty list for any
+# other cell. A payload index counts bits, not stages.
+proc link_stage_register {cpu cell} {
+    return [lrange [cluster_split_parse_stage $cpu $cell] 0 2]
+}
+
+# Whether a stage register's name is its own or that of a replica, to which
+# synthesis adds _rep and physical optimization _replica. Anchors at the first
+# stage register token so a trailing _q_reg[n] inside a suffix cannot pass.
+proc cluster_split_replica_name {cell} {
+    if {![regexp {(?:^|\.)(?:valid|return|payload)_q_reg\[[0-9]+\](.*)$} [file tail $cell] -> suffix]} {
+        return 0
+    }
+    return [cluster_split_replica_suffix $suffix]
+}
+
+# Every link's stage registers: {link signal index} to the cells, copies
+# included. Copies of a register keep its name, so two names for one stage mean
+# that the netlist does not read as the checks expect, and they stop.
+proc cluster_split_stage_registers {cpu} {
+    set registers [dict create]
+    set names [dict create]
+    foreach cell [get_cells -quiet -hierarchical -filter "REF_NAME =~ FD* && (NAME =~ $cpu/link_* || NAME =~ $cpu/cluster_memory/link_*)"] {
+        set name [get_property NAME $cell]
+        set parsed [cluster_split_parse_stage $cpu $name]
+        if {![llength $parsed]} {continue}
+        lassign $parsed link signal index copied
+        set stage [list $link $signal $index]
+        if {[dict exists $names $stage] && [dict get $names $stage] ne $copied} {
+            error "$link has two registers for one stage in the cluster floorplan:\
+                [dict get $names $stage] and $copied"
+        }
+        dict set names $stage $copied
+        dict lappend registers $stage $name
+    }
+    return $registers
+}
+
+# link_events packs bit b of stage s at payload index s * width + b. Its top bit
+# is the L2 fill event, which the core always counts, so the highest index
+# belongs to the last stage and gives the width. Zero unless that is a width of
+# the event vector, since the indexes that synthesis leaves do not show it, and
+# unless every register in a loop block is at the stage that the block names.
+proc cluster_split_event_width {registers} {
+    set top -1
+    set named {}
+    dict for {stage cells} $registers {
+        lassign $stage link signal index
+        if {$link ne "link_events" || $signal ne "payload"} {continue}
+        set top [expr {max($top, $index)}]
+        foreach cell $cells {
+            if {[regexp {(gen_(?:stage|middle))\[([0-9]+)\]\.} [file tail $cell] -> loop_name loop]} {
+                lappend named $index $loop_name $loop
+            }
+        }
+    }
+    if {$top < 0} {return 0}
+    set has_trusted_top 0
+    foreach cell [dict get $registers [list link_events payload $top]] {
+        if {[cluster_split_replica_name $cell]} {set has_trusted_top 1; break}
+    }
+    if {!$has_trusted_top} {return 0}
+    set stages [getenv_default FROST_MEMORY_LINK_STAGES 0]
+    if {$stages <= 0 || ($top + 1) % $stages} {return 0}
+    set width [expr {($top + 1) / $stages}]
+    if {$width ni [cluster_split_event_widths]} {return 0}
+    foreach {index loop_name loop} $named {
+        scan $index %d idx_num
+        scan $loop %d loop_num
+        if {$loop_name ne "gen_stage" || $loop_num < 1 || $loop_num >= $stages ||
+            $idx_num / $width != $loop_num} {return 0}
+    }
+    return $width
+}
+
+# True if link_events contains a payload flip-flop directly in link_events
+# whose name carries an explicit coherence_link generate token (or is unlooped)
+# and fails strict cluster_split_parse_stage validation, so impossible branches,
+# signed indices and repeated or misplaced loops cannot be dropped before
+# cluster_split_event_width runs. Unlooped, flattened and unrelated sub-block
+# names remain legal.
+proc cluster_split_bad_event_payload {cpu} {
+    set link_gen {^(?:gen_(?:always|credit_one|credit|mirror|one_stage|stages|stage|middle|return|wires|invalid)(?:\[.*)?|genblk[0-9]*(?:\[.*)?)$}
+    foreach cell [get_cells -quiet -hierarchical -filter "REF_NAME =~ FD* && NAME =~ $cpu/link_events/*payload_q_reg*"] {
+        set name [get_property NAME $cell]
+        if {[file dirname $name] ne "$cpu/link_events"} {continue}
+        set tail [file tail $name]
+        set pos [string first {payload_q_reg[} $tail]
+        if {$pos < 0} {continue}
+        if {$pos == 0} {
+            set candidate 1
+        } else {
+            set prefix [string range $tail 0 [expr {$pos - 1}]]
+            if {[string index $prefix end] ne "."} {continue}
+            set first [lindex [split $prefix .] 0]
+            set candidate [regexp $link_gen $first]
+        }
+        if {$candidate && ![llength [cluster_split_parse_stage $cpu $name]]} {
+            return 1
+        }
+    }
+    return 0
+}
+
+# Synthesis can fold away the event link's valid registers, whose input is tied
+# high. Only a base or recognized replica valid stage register shows that it
+# did not.
+proc cluster_split_events_folded {registers} {
+    dict for {stage cells} $registers {
+        if {[lrange $stage 0 1] ne {link_events valid}} {continue}
+        foreach cell $cells {
+            if {[cluster_split_replica_name $cell]} {return 0}
+        }
+    }
+    return 1
+}
+
+# Whether stage register `to` is in the second stage of the lane whose first
+# stage is `from`: the step that crosses the boundary. A valid bit's stages are
+# one index apart, and a payload bit's the payload's width, so the first stage
+# holds the indexes below that.
+proc cluster_split_first_step {from to width} {
+    if {![llength $from]} {return 0}
+    lassign $from link signal index
+    return [expr {$index < $width && $to eq [list $link $signal [expr {$index + $width}]]}]
+}
+
+# The pin that drives a register's data input.
+proc cluster_split_data_driver {cell} {
+    set data [get_pins -quiet -of_objects [get_cells $cell] -filter {REF_PIN_NAME == D}]
+    return [get_pins -quiet -leaf -of_objects [get_nets -quiet -of_objects $data] -filter {DIRECTION == OUT}]
+}
+
+# The net on a register's data input, by the one name that it has across the
+# hierarchy. It tells apart registers that no cell drives.
+proc cluster_split_data_net {cell} {
+    set data [get_pins -quiet -of_objects [get_cells $cell] -filter {REF_PIN_NAME == D}]
+    set net [get_nets -quiet -of_objects $data]
+    return [expr {[llength $net] ? [get_property PARENT $net] : "no net on $cell"}]
+}
+
+# Whether an event payload register on the sending side of the floorplan feeds
+# the next stage of its lane on the receiving side.
+proc cluster_split_event_payload_crosses {cpu} {
+    if {[cluster_split_bad_event_payload $cpu]} {return 0}
+    set registers [cluster_split_stage_registers $cpu]
+    set width [cluster_split_event_width $registers]
+    set sides [string map {SLR1 pblock_cluster_slr1 SLR2 pblock_links_slr2} \
+        [cluster_split_direction link_events]]
+    dict for {stage cells} $registers {
+        if {[lrange $stage 0 1] ne {link_events payload}} {continue}
+        foreach cell $cells {
+            set driver [cluster_split_data_driver $cell]
+            if {[llength $driver] != 1} {continue}
+            set source [get_property PARENT_CELL $driver]
+            if {[cluster_split_first_step [link_stage_register $cpu $source] $stage $width] &&
+                [cluster_split_replica_name $source] && [cluster_split_replica_name $cell] &&
+                $sides eq [list [get_pblocks -quiet -of_objects [get_cells $source]] \
+                    [get_pblocks -quiet -of_objects [get_cells $cell]]]} {
+                return 1
+            }
+        }
+    }
+    return 0
+}
+
+# Before placement starts, reject registers that vcu118_cluster_slr1.xdc missed
+# and stages that synthesis merged into shift registers.
+proc check_cluster_floorplan {} {
+    set cpu [cluster_split_cpu]
+    set blocks [get_pblocks -quiet -of_objects [get_cells $cpu/cluster_memory]]
+    if {"pblock_cluster_slr1" ni $blocks} {error "Incorrect cluster memory floorplan: '$blocks'"}
+    set blocks [get_pblocks -quiet -of_objects [get_cells $cpu/cluster_memory/memory_fabric]]
+    if {"pblock_slr2" ni $blocks || "pblock_cluster_slr1" in $blocks} {
+        error "Incorrect memory fabric floorplan: '$blocks'"
+    }
+    set regions [dict create]
+    foreach register [get_cells -quiet -hierarchical -filter "(REF_NAME =~ FD* || REF_NAME =~ SRL*) && (NAME =~ $cpu/link_* || NAME =~ $cpu/cluster_memory/link_*)"] {
+        set name [get_property NAME $register]
+        if {[string match SRL* [get_property REF_NAME $register]]} {
+            error "Link stages were merged into the shift register $name"
+        }
+        set block [get_pblocks -quiet -of_objects $register]
+        if {$block ni {pblock_cluster_slr1 pblock_links_slr2}} {
+            error "Link register $name has no side in the cluster floorplan: '$block'"
+        }
+        set kind [expr {[string match *payload_q_reg* $name] ? "payload" : "control"}]
+        dict set regions [cluster_split_owner $cpu $name] $kind $block 1
+    }
+    # link_fatal_in has no payload, and synthesis can merge the payloads of two
+    # links that send the same data. Every link has control registers, except
+    # that synthesis can fold away the tied-high valid bits of link_events. Its
+    # payload must then span the two SLRs and cross from its first stage into the
+    # second.
+    set stage_registers [cluster_split_stage_registers $cpu]
+    foreach link [cluster_split_links] {
+        foreach kind {control payload} {
+            set sides($kind) 0
+            if {[dict exists $regions $link $kind]} {
+                set sides($kind) [dict size [dict get $regions $link $kind]]
+            }
+        }
+        set folded [expr {$link eq "link_events" && [cluster_split_events_folded $stage_registers]}]
+        if {!$folded && $sides(control) != 2} {
+            error "$link needs control registers in both SLRs of the cluster floorplan"
+        }
+        if {$sides(payload) != 2 && ($folded || $sides(payload) != 0)} {
+            error "$link needs payload registers in both SLRs of the cluster floorplan"
+        }
+        if {$folded && ![cluster_split_event_payload_crosses $cpu]} {
+            error "$link needs a registered payload crossing into its next stage in the cluster floorplan"
+        }
+    }
+}
+
+# Names of the nets with cells in more than one SLR. A net that crosses
+# hierarchy has one segment per level; PARENT names the driver's segment.
+proc slr_crossing_nets {} {
+    set regions [dict create]
+    foreach slr [get_slrs] {
+        set cells [get_cells -quiet -of_objects [get_clock_regions -of_objects $slr]]
+        if {![llength $cells]} {continue}
+        set nets [get_nets -quiet -of_objects $cells -filter {TYPE != POWER && TYPE != GROUND && TYPE != GLOBAL_CLOCK}]
+        if {![llength $nets]} {continue}
+        foreach name [lsort -unique [get_property PARENT $nets]] {dict incr regions $name}
+    }
+    set crossing {}
+    dict for {name count} $regions {
+        if {$count > 1} {lappend crossing $name}
+    }
+    return $crossing
+}
+
+# The next valid or credit-return register of a link can take its data from one
+# LUT, which adds the reset or the probe link's hold. Both the source and every
+# load must be a base stage register or a recognized replica, the source must be
+# the stage before the loads, and the LUT may drive nothing but their data
+# inputs in its own SLR. Returns those registers, or an empty list otherwise.
+proc link_receive_lut {cpu link source cell slr} {
+    if {![string match LUT* [get_property REF_NAME [get_cells $cell]]]} {return {}}
+    set src_parsed [cluster_split_parse_stage $cpu $source]
+    if {![llength $src_parsed]} {return {}}
+    lassign $src_parsed owner signal index _ src_suffix
+    if {$owner ne $link || $signal ni {valid return} ||
+        ![cluster_split_replica_suffix $src_suffix]} {return {}}
+    set next [list $link $signal [expr {$index + 1}]]
+    set output [get_nets -of_objects [get_pins -of_objects [get_cells $cell] -filter {DIRECTION == OUT}]]
+    set registers {}
+    foreach load [get_pins -quiet -leaf -of_objects $output -filter {DIRECTION == IN}] {
+        set sink [get_property PARENT_CELL $load]
+        set parsed [cluster_split_parse_stage $cpu $sink]
+        if {[get_property REF_PIN_NAME $load] ne "D" || ![llength $parsed] ||
+            [lrange $parsed 0 2] ne $next ||
+            ![cluster_split_replica_suffix [lindex $parsed 4]] ||
+            [get_slrs -of_objects $load] ne $slr} {return {}}
+        lappend registers $sink
+    }
+    return $registers
+}
+
+# Vivado names a reset leaf register rst_leaf_q_reg[n] inside g_rst_leaves, and
+# a replica of it adds _rep or _replica. A LUT or any other cell with a similar
+# name is not a leaf.
+proc reset_leaf_register {cell} {
+    return [expr {[string match FD* [get_property REF_NAME [get_cells $cell]]] &&
+        [regexp {(?:^|[./])g_rst_leaves\.(?:g_load\.|g_set\.)?rst_leaf_q_reg\[[0-9]+\](?:_rep(?:lica)?(?:__?[0-9]+)?)*$} $cell]}]
+}
+
+# Whether every pin takes the look-ahead reset into a reset leaf register.
+proc reset_leaf_inputs {pins} {
+    foreach pin $pins {
+        if {[get_property REF_PIN_NAME $pin] ni {D S R PRE CLR} ||
+            ![reset_leaf_register [get_property PARENT_CELL $pin]]} {return 0}
+    }
+    return [llength $pins]
+}
+
+# After placement, read every net that crosses an SLR boundary. A net of the
+# cluster memory or its links must leave a register and enter registers, so no
+# logic shares the crossing's clock period, and a link's net must enter their
+# data inputs. Every link must also carry its valid bit across, in the link's
+# direction, from the first stage into every register of the next, or its
+# payload where synthesis folded the tied-high valid bits of link_events away.
+# Replicas of the sending register must take the same data as it. This finds
+# stages that synthesis merged into shift registers and logic that moved across
+# a stage. Resets, global buffers, the vector unit's split and other nets are
+# counted but do not fail.
+proc check_cluster_crossings {} {
+    set cpu [cluster_split_cpu]
+    set registers [cluster_split_stage_registers $cpu]
+    set event_width [expr {[cluster_split_bad_event_payload $cpu] ? 0 : [cluster_split_event_width $registers]}]
+    set events_folded [cluster_split_events_folded $registers]
+    array set count {registered 0 receive_lut 0 transmit_site 0 receive_site 0 reset 0 global 0 vector 0 other 0}
+    # The stage registers that take their data across their link's boundary.
+    array set crossed {}
+    array set lut_return_sources {}
+    set failures {}
+    foreach name [slr_crossing_nets] {
+        set net [get_nets $name]
+        set driver [get_pins -quiet -leaf -of_objects $net -filter {DIRECTION == OUT}]
+        if {[llength $driver] != 1} {
+            # A device port drives the net, or the crossing has no single source.
+            set source ""
+            set source_slr ""
+            set source_reference ""
+        } else {
+            set source [get_property PARENT_CELL $driver]
+            set source_slr [get_slrs -of_objects $driver]
+            set source_reference [get_property REF_NAME [get_cells $source]]
+        }
+        # Global routing carries a clock or a high-fanout reset to every SLR.
+        if {[string match BUFG* $source_reference]} {
+            incr count(global)
+            continue
+        }
+        # The loads on the other side of the boundary, and their cells.
+        set loads {}
+        set sinks {}
+        foreach load [get_pins -quiet -leaf -of_objects $net -filter {DIRECTION == IN}] {
+            set slr [get_slrs -of_objects $load]
+            if {$slr ne $source_slr} {
+                lappend loads $load
+                dict set sinks [get_property PARENT_CELL $load] $slr
+            }
+        }
+        set cells [list $source {*}[dict keys $sinks]]
+        set owners [lmap cell $cells {cluster_split_owner $cpu $cell}]
+        if {![llength [lsearch -all -inline -not -exact $owners ""]]} {
+            if {[lsearch -glob $cells *gen_vector_unit.u_vec_unit/*] >= 0} {
+                incr count(vector)
+            } else {
+                incr count(other)
+            }
+            continue
+        }
+        # Reset leaves drive both ends of a link, and the leaves load a
+        # look-ahead reset that comes from logic.
+        if {($source ne "" && [reset_leaf_register $source]) || [reset_leaf_inputs $loads]} {
+            incr count(reset)
+            continue
+        }
+        if {$source eq "" || ![dict size $sinks]} {
+            lappend failures "$name has no single driver"
+            continue
+        }
+        if {![string match FD* $source_reference]} {
+            lappend failures "$name leaves $source_reference $source"
+            continue
+        }
+        set link [lindex $owners 0]
+        set from [link_stage_register $cpu $source]
+        set failure ""
+        set luts 0
+        set sites 0
+        # The registers this net brings data into, each with its SLR.
+        set arrivals {}
+        foreach load $loads {
+            set sink [get_property PARENT_CELL $load]
+            set reference [get_property REF_NAME [get_cells $sink]]
+            set slr [dict get $sinks $sink]
+            if {[string match FD* $reference]} {
+                # A link's crossing is data, not an enable or a reset.
+                if {[get_property REF_PIN_NAME $load] ne "D" &&
+                    ([string match link_* $link] || [string match link_* [cluster_split_owner $cpu $sink]])} {
+                    set failure "$name enters $reference $load"
+                    break
+                }
+                incr sites [string match LAGUNA_* [get_property LOC [get_cells $sink]]]
+                lappend arrivals $sink $slr
+            } elseif {[string match link_* $link] &&
+                [llength [set fed [link_receive_lut $cpu $link $source $sink $slr]]]} {
+                # The LUT feeds only the next stage's data inputs.
+                incr luts
+                foreach register $fed {lappend arrivals $register $slr}
+            } else {
+                set failure "$name enters $reference $sink"
+                break
+            }
+        }
+        if {$failure ne ""} {
+            lappend failures $failure
+            continue
+        }
+        incr count([expr {$luts ? "receive_lut" : "registered"}])
+        if {$luts && [lindex $from 1] eq "return"} {
+            set lut_return_sources($from) 1
+        }
+        incr count(transmit_site) [string match LAGUNA_* [get_property LOC [get_cells $source]]]
+        incr count(receive_site) [expr {$sites == [llength $loads]}]
+        set width [expr {[lindex $from 1] eq "payload" ? $event_width : 1}]
+        foreach {register slr} $arrivals {
+            if {[list $source_slr $slr] eq [cluster_split_direction $link] &&
+                [cluster_split_first_step $from [link_stage_register $cpu $register] $width]} {
+                set crossed($register) 1
+            }
+        }
+    }
+    foreach link [cluster_split_links] {
+        set signal [expr {$link eq "link_events" && $events_folded ? "payload" : "valid"}]
+        set width [expr {$signal eq "payload" ? $event_width : 1}]
+        # A stage that data crosses into takes it in every one of its registers,
+        # and the copies of the sending register all hold the same data.
+        set stages 0
+        dict for {stage cells} $registers {
+            if {[lrange $stage 0 1] ne [list $link $signal]} {continue}
+            set missed [lmap cell $cells {if {[info exists crossed($cell)]} continue; set cell}]
+            if {[llength $missed] == [llength $cells]} {continue}
+            foreach cell $missed {
+                lappend failures "$link has no registered $signal crossing into $cell"
+            }
+            set sending [dict get $registers [list $link $signal [expr {[lindex $stage 2] - $width}]]]
+            if {[llength [lsort -unique [lmap cell $sending {cluster_split_data_net $cell}]]] > 1} {
+                lappend failures "$link sends $signal from copies with different data: [join $sending {, }]"
+            }
+            # Require a base name or recognized replica on both sides before
+            # counting this stage as positive crossing evidence.
+            set trusted_rx [lmap cell $cells {
+                if {[info exists crossed($cell)] && [cluster_split_replica_name $cell]} {set cell} else continue
+            }]
+            set trusted_tx [lmap cell $sending {
+                if {[cluster_split_replica_name $cell]} {set cell} else continue
+            }]
+            if {[llength $trusted_rx] && [llength $trusted_tx]} {incr stages}
+        }
+        if {!$stages} {lappend failures "$link has no registered $signal crossing"}
+    }
+    foreach from [lsort [array names lut_return_sources]] {
+        set sending [dict get $registers $from]
+        if {[llength [lsort -unique [lmap cell $sending {cluster_split_data_net $cell}]]] > 1} {
+            lappend failures "[lindex $from 0] sends return from copies with different data: [join $sending {, }]"
+        }
+    }
+    puts "FROST_SLR_CROSSING cluster registered=$count(registered) receive_lut=$count(receive_lut)\
+        transmit_registers=$count(transmit_site) receive_registers=$count(receive_site)\
+        reset=$count(reset) failures=[llength $failures]"
+    puts "FROST_SLR_CROSSING report_only global=$count(global) vector=$count(vector) other=$count(other)"
+    foreach failure [lrange $failures 0 19] {puts "FROST_SLR_CROSSING failure: $failure"}
+    if {[llength $failures]} {
+        error "[llength $failures] cluster SLR crossing failure(s), first: [lindex $failures 0]"
+    }
+}
+
 # Incremental placement carries its reference's negative WNS target into saved
 # checkpoints. Remove that history before later optimization, without changing
 # the placed/routed design or the original checkpoint bound to the timing gate.
@@ -195,6 +784,32 @@ proc vcu118_vector_enabled {} {
         error "FROST_VECTOR must be 0 or 1 (got '$vector')"
     }
     return $vector
+}
+
+# build.py --memory-link-stages and --split-cluster-slr1. Every other board
+# builds the links as wires, so a stray setting must not reach its netlist.
+# Every step refuses a combination its board cannot build.
+proc memory_link_stages {board_name} {
+    set stages [getenv_default FROST_MEMORY_LINK_STAGES 0]
+    if {$stages ni {0 1 2 3}} {
+        error "FROST_MEMORY_LINK_STAGES must be 0, 1, 2 or 3 (got '$stages')"
+    }
+    set split [getenv_default FROST_SPLIT_CLUSTER_SLR1 0]
+    if {$split ni {0 1}} {
+        error "FROST_SPLIT_CLUSTER_SLR1 must be 0 or 1 (got '$split')"
+    }
+    if {$board_name ne "vcu118" && ($stages ne "0" || $split ne "0")} {
+        error "FROST_MEMORY_LINK_STAGES and FROST_SPLIT_CLUSTER_SLR1 are only supported for vcu118"
+    }
+    if {$split eq "1" && $stages < 2} {
+        error "FROST_SPLIT_CLUSTER_SLR1 needs FROST_MEMORY_LINK_STAGES 2 or 3"
+    }
+    return $stages
+}
+
+proc cluster_split_enabled {board_name} {
+    memory_link_stages $board_name
+    return [getenv_default FROST_SPLIT_CLUSTER_SLR1 0]
 }
 
 # build.py --debug-ila: gather every MARK_DEBUG net (the FROST_DEBUG_FETCH_ILA
@@ -376,6 +991,7 @@ set fpga_part_number [dict get $board_build_config part_number]
 set board_has_ddr [dict get $board_build_config has_ddr]
 set board_has_gty [dict get $board_build_config has_gty]
 set top_level_module_name ${board_name}_frost
+memory_link_stages $board_name
 
 set number_of_parallel_jobs [getenv_default FROST_JOBS 12]
 if {![string is integer -strict $number_of_parallel_jobs] || $number_of_parallel_jobs < 1} {
@@ -432,6 +1048,7 @@ source [file join $script_directory nic_recovery.tcl]
 set rtl_file_list [file join $board_specific_directory ${board_name}_frost.f]
 set constraints_file [file join $board_specific_directory constr/${board_name}.xdc]
 set vector_constraints_file [file join $board_specific_directory constr/${board_name}_vector.xdc]
+set cluster_constraints_file [file join $board_specific_directory constr/${board_name}_cluster_slr1.xdc]
 if {$argc >= 6} {
     set software_mem_directory [file normalize [lindex $argv 5]]
 } else {
@@ -701,6 +1318,17 @@ if {$step eq "synth"} {
             puts "VCU118 vector unit included (CPU_CLK_HZ=162500000, VECTOR=1, VLEN=$vector_vlen, VECTOR_ADVERTISE=1)"
         }
     }
+    set link_stages [memory_link_stages $board_name]
+    if {$link_stages ne "0"} {
+        lappend synth_args -generic MEMORY_LINK_STAGES=$link_stages
+        puts "Cluster memory links use $link_stages register stage(s) (generic MEMORY_LINK_STAGES)"
+    }
+    if {[cluster_split_enabled $board_name]} {
+        # Payload stages have no reset or enable, so by default synthesis maps
+        # chains of three or more into shift-register LUTs. A link's chain can
+        # include one plain register at each end. Keep all of it as registers.
+        lappend synth_args -shreg_min_size [expr {$link_stages + 3}]
+    }
     # A name used before its declaration becomes an implicit net. Verilator
     # binds the later declaration, but inside a generate block Vivado gives the
     # use its own net, so either the use or the declaration is left undriven.
@@ -765,6 +1393,10 @@ if {$step eq "synth"} {
             read_xdc $vector_constraints_file
         }
         check_vector_floorplan
+        if {[cluster_split_enabled $board_name]} {
+            read_xdc $cluster_constraints_file
+            check_cluster_floorplan
+        }
     }
 
     # build.py --debug-ila: the synthesis step defined the fetch ILA;
@@ -809,6 +1441,10 @@ if {$step eq "synth"} {
             read_xdc $vector_constraints_file
         }
         check_vector_floorplan
+        if {[cluster_split_enabled $board_name]} {
+            read_xdc $cluster_constraints_file
+            check_cluster_floorplan
+        }
     }
 
     # Optional UG904 CELL_BLOAT_FACTOR for wire-dense hierarchies. Enable with
@@ -893,6 +1529,10 @@ if {$step eq "synth"} {
     if {$board_name eq "x3"} {
         source [file join $script_directory x3_post_place_gate.tcl]
         frost_x3_post_place_gate::write $work_directory
+    }
+    # The checkpoint and reports above remain for diagnosis if this fails.
+    if {$board_name eq "vcu118" && [cluster_split_enabled $board_name]} {
+        check_cluster_crossings
     }
 
     puts "** DONE — place_design complete with directive: $directive"
