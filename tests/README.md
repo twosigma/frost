@@ -1059,7 +1059,9 @@ vector stores at VLEN 128 across direct, buffered, and direct scalar store
 drains in succession. It observes the older scalar store's route and the
 vector descriptor's admission, then checks that dependent scalar loads
 see the vector data, the untouched tail word, and a younger scalar
-overwrite. Loads after the fence check the drained contents again. It also
+overwrite. Loads after the fence check the drained contents again. The same
+target runs the vector memory-region checks at the end of low BRAM and on
+Svpbmt BRAM pages, listed in the table below. It also
 follows the older store's own drain: its write reaching the L1D, the L1D's
 store count showing it in flight, then the count and the L1D's pending-store
 flag clearing and the write buffer reporting empty. The store queue folds the
@@ -1214,6 +1216,11 @@ Run the memory-region checks with `./scripts/frost.py cocotb <target>`.
 | --- | --- |
 | `cpu_top_writethrough` | Sv39 NC and IO stores to write-through BRAM retire before the error response. SW checks SLVERR. S-mode SD checks both SLVERR and DECERR. The hart must latch the store's physical address and stop without retrying the store, retiring the fence or issuing the following load. |
 | `cpu_top_writethrough` | IO loads at PAs `0x18003` and `0x18006` each issue one Device read with the original byte or halfword size and `ARCACHE=0000`. |
+| `cpu_top_writethrough` | Fetch at the end of executable low BRAM, Bare and Sv39: a compressed parcel at `0x1fffe` and a word at `0x1fffc` execute, while a word split across `0x20000` and sequential fetch past it raise cause 1 with `mtval=0x20000`. |
+| `cpu_top_writethrough` | AMOADD.D and LR.D work on the last doubleword below `0x40000` and raise causes 7 and 5 at `0x40000`. A misaligned LW raises cause 4 at `0x3fffe` and cause 5 at `0x40001`. No faulting access reaches the bus. |
+| `cpu_top_writethrough` | Expected failures: a Svpbmt NC byte load and NC or IO byte stores to low BRAM go out with cacheable `AxCACHE` (`1110` for the load, which is also widened to 8 bytes, and `0110` for the stores). |
+| `cpu_top_vector_store_routes` | VLE64 and VSE64 that run past `0x40000` complete elements 0 and 1 and fault element 2 with cause 5 or 7, `vstart=2` and `mtval=0x40000`. |
+| `cpu_top_vector_store_routes` | Expected failures: e32 vector loads and stores to Svpbmt NC or IO low BRAM go out with cacheable `AxCACHE`, and loads are widened to 8 bytes. |
 | `ddr_dma_reset` | Two fenced S-mode loads through an Sv39 NC or IO alias must reach the coherent home separately. The first fills a cold line in L2 way 0. The second hits that line without another DDR read. |
 | `platform_asic_bram` | With the ASIC SRAM macros and the default platform RAM size, loads at `0x1fff8` and `0x20000` must both return OKAY before the terminating ECALL. |
 | `platform_no_cached_tier` | At `0x80000000`, LD (including after an SD to that address) and LR.W fault locally with cause 5. AMOADD.W faults locally with cause 7. VLE64 faults on DECERR with cause 5. Each trap must report the faulting PC and the DDR address in `mtval`. |

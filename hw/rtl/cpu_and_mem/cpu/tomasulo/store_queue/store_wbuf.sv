@@ -781,10 +781,12 @@ module store_wbuf #(
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
-  logic sim_armed_q;
-  always_ff @(posedge i_clk) sim_armed_q <= i_rst_n;
+  // Random start leaves registers and resets arbitrary, and a clock edge can
+  // come before reset: check only after reset has been sampled.
+  logic sim_reset_seen_q = 1'b0;
+  always_ff @(posedge i_clk) if (!i_rst_n) sim_reset_seen_q <= 1'b1;
   always @(posedge i_clk)
-    if (sim_armed_q === 1'b1 && i_rst_n) begin
+    if (sim_reset_seen_q && i_rst_n) begin
       if (pass)
         p_pass_alone :
         assert (o_empty && !dr_en_q && inflight_q == 2'd0)
