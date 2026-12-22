@@ -1180,9 +1180,43 @@ if {$step eq "synth"} {
     if {$current_verilog_defines eq ""} {
         set current_verilog_defines [list]
     }
+    # The vector FP read schedule is a numeric option. An explicit empty
+    # setting must fail before the Verilog preprocessor runs.
+    set rolling 0
+    if {[info exists ::env(FROST_VEC_FP_ROLLING)]} {
+        set rolling $::env(FROST_VEC_FP_ROLLING)
+    }
+    if {$rolling ni {0 1}} {
+        error "FROST_VEC_FP_ROLLING requires an explicit 0 or 1"
+    }
+    set rolling_define FROST_VEC_FP_ROLLING=$rolling
+    foreach existing_define $current_verilog_defines {
+        if {[regexp {^FROST_VEC_FP_ROLLING($|=)} $existing_define] &&
+            $existing_define ne $rolling_define} {
+            error "Conflicting or invalid FROST_VEC_FP_ROLLING definition"
+        }
+    }
+    if {[lsearch -exact $current_verilog_defines $rolling_define] < 0} {
+        lappend current_verilog_defines $rolling_define
+    }
     foreach define_name {FROST_XILINX_PRIMS FROST_VIVADO_SYNTH} {
         if {[lsearch -exact $current_verilog_defines $define_name] < 0} {
             lappend current_verilog_defines $define_name
+        }
+    }
+    # Apply the same package options to every compilation unit.
+    foreach name {FROST_ZFBFMIN FROST_VECTOR_ZVFBFMIN FROST_VECTOR_ZVFBFWMA
+                  FROST_VECTOR_BF16_ROLLING FROST_VECTOR_ZVFH} {
+        if {![info exists ::env($name)]} {continue}
+        set value $::env($name)
+        if {$value ni {0 1}} {error "$name must be 0 or 1"}
+        foreach old $current_verilog_defines {
+            if {[lindex [split $old =] 0] eq $name && $old ne "$name=$value"} {
+                error "Conflicting definition of $name"
+            }
+        }
+        if {[lsearch -exact $current_verilog_defines "$name=$value"] < 0} {
+            lappend current_verilog_defines "$name=$value"
         }
     }
     if {$board_has_ddr} {
@@ -1324,6 +1358,9 @@ if {$step eq "synth"} {
     }
     if {$board_name eq "x3"} {
         source [file join $board_specific_directory constr/cpu_clock_boundary.tcl]
+    }
+    if {$board_name eq "vcu118"} {
+        source [file join $board_specific_directory constr/vcu118_cdc.tcl]
     }
     if {$board_name in {x3 vcu118}} {
         frost_ddr::check $board_name link

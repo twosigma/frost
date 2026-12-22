@@ -25,8 +25,8 @@ read -sv cache_perf_pkg.sv
 read -sv coherence_pkg.sv
 read -formal -sv coherence_request_endpoint.sv
 read -sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
-safety: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D WRITE_OVERLAP_PROOF -D L1D_BOUNDARY_WITNESS coherence_read_payload.sv coherence_l1d.sv
-reach: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D WRITE_OVERLAP_PROOF -D L1D_BOUNDARY_WITNESS -D L1D_RETIRE_COVER coherence_read_payload.sv coherence_l1d.sv
+safety: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D WRITE_OVERLAP_PROOF -D L1D_BOUNDARY_WITNESS coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+reach: read -formal -sv -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D WRITE_OVERLAP_PROOF -D L1D_BOUNDARY_WITNESS -D L1D_RETIRE_COVER coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 read -sv coherence_store_buffer.sv
 read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
 one: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 -set STORE_RECORDS 4 -set STREAM_COUNT 1 -set ZERO_LINE 0 -set FULL_LINE 0 -set WRITE_OVERLAP 1 coherence_l1d
@@ -49,6 +49,7 @@ setundef -anyseq
 opt_clean
 
 [files]
+coherence_l1d_boundary.svh
 ../hw/rtl/lib/cache/coherence_l2_index.svh
 ../hw/rtl/lib/cache/coherence_read_stream.sv
 ../hw/rtl/lib/ram/sdp_block_ram.sv
@@ -59,6 +60,7 @@ opt_clean
 ../hw/rtl/lib/cache/coherence_array.sv
 ../hw/rtl/lib/cache/coherence_request_endpoint.sv
 ../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
 ../hw/rtl/lib/cache/coherence_l1d.sv
 ../hw/rtl/lib/cache/coherence_read_owners.sv
 ../hw/rtl/lib/cache/coherence_miss_credit.sv
@@ -69,4 +71,3 @@ opt_clean
 ../hw/rtl/lib/cache/cache_perf_pkg.sv
 ../hw/rtl/lib/cache/coherence_store_buffer.sv
 free_undefined.ys
-coherence_l1d_boundary.svh

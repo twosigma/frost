@@ -54,6 +54,13 @@ LOCAL_GROUPS = {
     "Hardware timer soak requires at least 589,824 x 8,192 clocks per boot": [
         "tick_torture"
     ],
+    "Two explicit vector FP schedule configurations and injected lane/read faults": [
+        "vec_fp_random",
+        "vec_fp_roll_stall",
+        "vec_fp_refill_identity",
+        "vec_fp_roll_unit",
+        "vec_fp_transcript_v256",
+    ],
     "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",
         "platform_fetch_tier_span",
@@ -135,6 +142,53 @@ LOCAL_GROUPS = {
             state stride uncached_grant uncached vsetvl vstart_irq vstart_reload
             vtype_handoff""".split()
         for width in (128, 512)
+    ],
+    "Optional BF16 qualification profiles": [
+        "bf16_legacy_vec_fp_lane",
+        "bf16_legacy_vec_fd_fma",
+        "bf16_legacy_vec_fp_exec_v256",
+        "bf16_legacy_vec_fp_exec_reg_v256",
+        "bf16_legacy_vec_fp_overlap_v256",
+        "bf16_legacy_vec_fp_overlap_reg_v256",
+        "bf16_legacy_vec_fp_contexts",
+        "bf16_legacy_vec_fp_vmu_v256",
+        "bf16_legacy_vec_engine_split_v256",
+        "bf16_legacy_vec_unit_memorder_v256",
+        "bf16_legacy_vec_vrf",
+        "bf16_legacy_vec_vrf_read_arbiter",
+        "bf16_legacy_vec_fp_test_v256",
+        "bf16_legacy_vec_csr_order_test_v256",
+        "bf16_legacy_vec_alloc_fault_test_v256",
+        "bf16_legacy_vec_vstart_reload_test_v256",
+        "bf16_legacy_vec_vstart_irq_test_v256",
+        "bf16_legacy_vec_dot_fp_v256",
+        "bf16_legacy_vec_perf_bench_shapes_v256",
+        "bf16_convert_equiv",
+        "bf16_scalar_equiv",
+        "vec_bf16_mac",
+        "vec_bf16_widths",
+        "vec_bf16_vmu_v256",
+        "vec_bf16_stream_rolling_v256",
+        "vec_bf16_stream_unreg_v256",
+        *(f"vec_bf16_stream_v{width}" for width in (128, 256, 512)),
+        *(
+            f"vec_bf16_test{suffix}_v256"
+            for suffix in (
+                "",
+                "_rolling",
+                "_off",
+                "_absent",
+                "_scalar",
+                "_convert",
+                "_minima",
+                "_nohalf",
+                "_convert_nohalf",
+                "_default_half",
+                "_convert_default_half",
+                "_novector",
+                "_disabled_novector",
+            )
+        ),
     ],
     "Draft packed dot instructions at VLEN 128 and 512": [
         "vec_dot4_v128",
@@ -799,6 +853,8 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_linux_stress.py::test_stress_vector_first_use_restore",
         # The local pytest wrapper covers the three named manual cpu-pmap builds.
         "tests/test_pmap.py::test_cpu_top_pmap",
+        # Probe page filter mutations, run by name against the filter proofs.
+        "tests/test_coherence_l1d_page_filter_mutations.py::test_page_filter_rejects_planted_bug",
     }
     assert {node.partition("[")[0] for node in nodes - explicit} == cli.keys() | local
 

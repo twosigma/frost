@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_sscofpmf_prove_vector]": {
+    "seconds": 10,
+    "source": "local-vector-pmu"
+  }
+}

@@ -503,6 +503,9 @@ always_comb begin
              gold.return_valid_q, gold.return_remaining_q, gold.u_contexts.valid_q} ==
             {dut.state, dut.tag_count_q, dut.tag_head_q, dut.tag_tail_q,
              dut.return_valid_q, dut.return_remaining_q, dut.u_contexts.valid_q});
+    // These callers leave read-ahead disabled. Its controls stay clear from
+    // reset, so every register boundary takes the original address stages.
+    assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q);
     if (!gold.o_idle) assert (gold.o_raddr == dut.o_raddr);
     if (gold.o_idle)
       assert (gold.o_ready && !gold.o_we && !gold.o_flags_valid &&

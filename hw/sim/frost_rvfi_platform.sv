@@ -56,8 +56,7 @@ module frost_rvfi_platform #(
     parameter int unsigned L1D_NUM_MSHR = 8,
     parameter int unsigned L2_NUM_MSHR = 4,
     parameter int unsigned L2_NUM_WB = 4,
-    // Compatibility parameters; the home has no read waiter or prefetch queue.
-    parameter int unsigned L2_NUM_WAITERS = 2,
+    // Compatibility parameters; the home has no prefetch queue.
     parameter int unsigned L2_PREFETCH = 1,
     parameter int unsigned L2_PREFETCH_DISTANCE = 8,
     parameter int unsigned L2_PREFETCH_INFLIGHT = 4,
@@ -1033,7 +1032,6 @@ module frost_rvfi_platform #(
 
   cpu_ooo #(
       .CMO_HOME(ENABLE_CACHED_TIER != 0),
-      .MEM_BYTE_ADDR_WIDTH(MemByteAddrWidth),
       .VARIABLE_UNCACHED(1'b1),
       .MMIO_ADDR(MmioAddr),
       .CACHED_BASE(64'(CACHED_BASE)),
@@ -2588,6 +2586,7 @@ module frost_rvfi_platform #(
         .i_imem_sync_done(slice_all_done && !slice_req_valid),
         .o_fence_done(fence_i_sync_done),
         .o_l1i_perf_events(cache_hierarchy_perf_events.l1i),
+        .o_l1d_probe_filter_events(),
         .o_l1d_perf_events(cache_hierarchy_perf_events.l1d),
         .o_fatal(hart_fatal),
         .o_fatal_addr()

@@ -5737,8 +5737,8 @@ async def run_until_complete(
             and _read_bool(coremark_if_check_alloc_sig)
         ):
             # ROB allocation pops a bundle; slot 2 dispatches if is_real is
-            # set. It follows slot 1 sequentially because a slot-1 branch
-            # ends the bundle, so read slot 2 only near the traced function.
+            # set. Slot 2 is always the sequential successor, even after
+            # a branch. Read it only near the traced function.
             # Compare compressed parcels after rvc_expand. This assumes
             # CoreMark takes no fetch faults and dispatches the word at its PC.
             slot1_pc = _read_int(id_pc_sig)
@@ -7022,6 +7022,13 @@ async def test_real_program(dut: Any) -> None:
             check_string_shard(
                 uart_monitor.get_output(), os.environ["FROST_STRING_SHARD"]
             )
+        elif app_name == "vec_util_matrix":
+            from vector_pmu import check_output as check_utilization
+
+            rows_checked = check_utilization(
+                uart_monitor.get_output(), os.environ.get("FROST_VEC_UTIL_PAGE", "")
+            )
+            cocotb.log.info("Checked %d vector utilization rows", rows_checked)
         elif app_name == "vec_perf_bench":
             from vector_perf import check_output
 

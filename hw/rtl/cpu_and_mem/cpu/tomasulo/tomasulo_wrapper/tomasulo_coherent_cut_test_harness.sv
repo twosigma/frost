@@ -575,6 +575,7 @@ module tomasulo_coherent_cut_test_harness #(
       .i_u_valid(i_cache_u_valid),
       .o_u_ready(o_cache_u_ready),
       .i_u(i_cache_u),
+      .o_probe_filter_events(),
       .o_perf_events(),
       .o_fatal(o_cache_fatal),
       .o_fatal_addr()

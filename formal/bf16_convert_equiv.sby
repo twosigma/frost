@@ -1,0 +1,39 @@
+[tasks]
+bmc1 bmc11 main top_bf16_convert_equiv
+bmc bmc16 main top_bf16_convert_equiv
+prove prove12 main top_bf16_convert_equiv
+cover cover20 main top_bf16_convert_equiv
+
+[options]
+bmc11: mode bmc
+bmc11: depth 1
+bmc16: mode bmc
+bmc16: depth 16
+prove12: mode prove
+prove12: depth 12
+cover20: mode cover
+cover20: depth 20
+timeout 2400
+
+[engines]
+bmc11: smtbmc boolector
+bmc16: abc dc2; bmc3 -c
+prove12: smtbmc boolector
+cover20: smtbmc boolector
+
+[script]
+main: read_slang --single-unit --top bf16_convert_equiv -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv bf16_spec.sv bf16_convert_equiv.sv
+top_bf16_convert_equiv: hierarchy -top bf16_convert_equiv
+script free_undefined.ys
+top_bf16_convert_equiv: prep -top bf16_convert_equiv -flatten
+select -assert-count 8 t:$check r:FLAVOR=assert %i
+select -assert-count 6 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
+bf16_spec.sv
+bf16_convert_equiv.sv
+free_undefined.ys

@@ -27,7 +27,11 @@ class CacheInitMonitor:
     """Count active reset-walk edges at the L2 and observe incoming traffic."""
 
     def __init__(self, platform: Any, clock: Any) -> None:
-        """Start sampling before the array sees the first reset under test."""
+        """Start monitoring L2 reset initialization.
+
+        Start before assertion or during held reset, with at least one asserted
+        sample before release.
+        """
         cluster = platform.cpu.cluster_memory
         home = cluster.gen_coherent_tier.home
         self.array = home.array

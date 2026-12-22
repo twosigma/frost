@@ -22,8 +22,8 @@
 // Divide and reciprocal estimates reserve it while an accepted element enters
 // the iterative unit.
 // kind: 0 FMA, 1 miscellaneous, 2 divide/sqrt, 3 FP-to-integer,
-// 4 integer-to-FP, 5 FP-to-FP, 6 reciprocal estimate. Widening arithmetic
-// converts each narrow operand exactly before launching the wider FMA.
+// 4 integer-to-FP, 5 FP-to-FP, 6 reciprocal estimate, 7 BF16 conversion.
+// FP16 and FP32 widening arithmetic converts each narrow operand exactly before launching the wider FMA.
 // VectorZvfh enables half arithmetic, estimates and integer conversion.
 // FP16/FP32 conversions (Zvfhmin) are always present. FP32 and FP64 arithmetic share the scalar F/D pipeline;
 // FP16 retains its separate arithmetic pipeline. o_ready_next is o_ready
@@ -49,6 +49,7 @@ module vec_fp_lane #(
     input logic [63:0] i_a,
     i_b,
     i_c,
+    output logic o_pmu_normalize,
     output logic o_ready,
     o_ready_next,
     o_valid,
@@ -110,6 +111,7 @@ module vec_fp_lane #(
       3: unit_depth = 5'd6;
       4: unit_depth = 5'd8;
       5: unit_depth = 5'd9;
+      7: unit_depth = riscv_pkg::VectorZvfbfmin ? 5'd7 : 5'd0;
       default: unit_depth = '0;
     endcase
   endfunction
@@ -413,6 +415,7 @@ module vec_fp_lane #(
       .i_fmt(entry_dw_q),
       .i_a(entry_a_q),
       .i_rsqrt(entry_op_q[0]),
+      .o_pmu_normalize(o_pmu_normalize),
       .o_ready(estimate_idle),
       .o_ready_next(estimate_next),
       .i_rm(entry_rm_q),
@@ -478,6 +481,27 @@ module vec_fp_lane #(
   end
   assign fma_c = wide_valid_q[8] ? wide_c_q[8] : entry_c_q;
 
+  logic bf_valid;
+  logic [31:0] bf_result;
+  logic [4:0] bf_flags;
+  if (riscv_pkg::VectorZvfbfmin) begin : g_bf16
+    bf16_convert u_convert (
+        .i_clk(i_clk),
+        .i_rst(i_rst),
+        .i_valid(accept && entry_kind_q == 7),
+        .i_narrow(entry_op_q[0]),
+        .i_rm(entry_rm_q),
+        .i_data(entry_a_q[31:0]),
+        .o_valid(bf_valid),
+        .o_result(bf_result),
+        .o_flags(bf_flags)
+    );
+  end else begin : g_no_bf16
+    assign bf_valid  = 1'b0;
+    assign bf_result = '0;
+    assign bf_flags  = '0;
+  end
+
   logic result_valid;
   logic [63:0] result;
   logic [4:0] flags;
@@ -521,6 +545,11 @@ module vec_fp_lane #(
         result = estimate_r;
         flags = estimate_f;
       end
+      7: begin
+        result_valid = bf_valid;
+        result = {32'd0, bf_result};
+        flags = bf_flags;
+      end
       default: ;
     endcase
     if (!select_valid_q[0] && result_kind != 2 && result_kind != 6) result_valid = 1'b0;
@@ -532,9 +561,9 @@ module vec_fp_lane #(
     o_flags  <= flags;
   end
 `ifndef SYNTHESIS
-  // o_ready_next predicts o_ready after a non-reset edge when the operation
-  // controls hold, from the first reset (registers start arbitrary in
-  // random-start simulation).
+  // Checks start at the first reset: registers are arbitrary before it in
+  // random-start simulation. o_ready_next predicts o_ready after a non-reset
+  // edge when the operation controls hold.
   logic sim_reset_seen_q = 1'b0;
   logic ready_next_q, reset_edge_q;
   logic [8:0] controls_q;
@@ -553,7 +582,7 @@ module vec_fp_lane #(
     end
   end
   always_ff @(posedge i_clk) begin
-    if (!i_rst) begin
+    if (sim_reset_seen_q && !i_rst) begin
       if (accept && accept_depth != 0 && accept_depth < 5'(MetaDepth))
         assert (!select_valid_q[$clog2(MetaDepth)'(accept_depth)]);
       if (select_valid_q[0]) assert (result_valid);

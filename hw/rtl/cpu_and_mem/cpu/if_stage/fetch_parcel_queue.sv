@@ -46,7 +46,8 @@ module fetch_parcel_queue #(
     parameter int unsigned CTL_RAW_LOW = 0,
     parameter int unsigned CTL_FAULT = 2,
     parameter int unsigned CTL_ALLOWS_SLOT2 = 3,
-    parameter int unsigned CTL_SLOT2_START = 3
+    parameter int unsigned CTL_SLOT2_START = 3,
+    parameter int unsigned CTL_CONTROL = 3
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -67,9 +68,9 @@ module fetch_parcel_queue #(
     output logic [3:0] o_count_ge,
     output logic [3:0][PARCEL_WIDTH-1:0] o_view_parcels,
     output logic [3:0] o_view_last,
-    // {compressed from raw bits, fault, allows slot 2, slot-2 start}.
-    output logic [3:0][3:0] o_view_ctl,
-    output logic [3:0][3:0] o_head_ctl,
+    // {control flow, compressed from raw bits, fault, allows slot 2, non-control slot-2 start}.
+    output logic [3:0][4:0] o_view_ctl,
+    output logic [3:0][4:0] o_head_ctl,
     output logic [1:0] o_ring_last,
     output logic o_count_eq1,
     output logic o_count_ge2,
@@ -96,7 +97,7 @@ module fetch_parcel_queue #(
   (* max_fanout = 24 *) logic [3:0] q_low_oh_q;
   logic [3:0][BankRows:0] bank_cnt_q;
   (* max_fanout = 64 *) logic [3:0] bank_free_q;
-  logic [3:0][4:0] head_ctl_q;
+  logic [3:0][5:0] head_ctl_q;
   logic [META_DEPTH:0] meta_count_hot_q;
   logic [MetaPtrBits-1:0] meta_head_q, meta_tail_q;
   logic [MetaBankBits-1:0] meta_head_even_idx_q;
@@ -120,8 +121,9 @@ module fetch_parcel_queue #(
     meta_count_q |= MetaCountBits'(n) & {MetaCountBits{meta_count_hot_q[n]}};
   end
 
-  function automatic logic [4:0] project_ctl(input logic [EntryBits-1:0] entry);
+  function automatic logic [5:0] project_ctl(input logic [EntryBits-1:0] entry);
     project_ctl = {
+      entry[CTL_CONTROL],
       entry[CTL_RAW_LOW+:2] != 2'b11,
       entry[CTL_FAULT],
       entry[CTL_ALLOWS_SLOT2],
@@ -186,11 +188,11 @@ module fetch_parcel_queue #(
   end
 
   logic [EntryBits-1:0] bank_rd[4];
-  logic [4:0] bank_ctl_next_row[4];
+  logic [5:0] bank_ctl_next_row[4];
   logic [EntryBits-1:0] ring_view[4];
-  logic [4:0] old_ctl[8];
-  logic [4:0] incoming_ctl[4];
-  logic [3:0][3:0] unshifted_ctl;
+  logic [5:0] old_ctl[8];
+  logic [5:0] incoming_ctl[4];
+  logic [3:0][4:0] unshifted_ctl;
   logic [3:0] push_is_last;
   logic [3:0] bank_we;
   logic [EntryBits-1:0] bank_wdata[4];
@@ -208,14 +210,14 @@ module fetch_parcel_queue #(
   end
   for (genvar k = 0; k < 4; k++) begin : gen_view
     logic [1:0] src_bank, push_idx, push_parcel_idx;
-    logic [3:0] bypass_ctl;
-    logic [4:0] raw_ctl;
+    logic [4:0] bypass_ctl;
+    logic [5:0] raw_ctl;
     assign raw_ctl = project_ctl({1'b0, i_push_parcels[k]});
-    assign unshifted_ctl[k] = raw_ctl[4:1];
+    assign unshifted_ctl[k] = raw_ctl[5:1];
     assign src_bank = head_q[1:0] + 2'(k);
     assign ring_view[k] = bank_rd[src_bank];
-    assign old_ctl[k] = head_ctl_q[k] & {5{q_thermo_q[k]}};
-    assign old_ctl[k+4] = bank_ctl_next_row[src_bank] & {5{q_thermo_q[k+4]}};
+    assign old_ctl[k] = head_ctl_q[k] & {6{q_thermo_q[k]}};
+    assign old_ctl[k+4] = bank_ctl_next_row[src_bank] & {6{q_thermo_q[k+4]}};
     assign push_is_last[k] = push_count == 3'(k + 1);
     assign incoming_ctl[k] = project_ctl(
         {push_is_last[k], i_push_parcels[2'(2'(k)+{1'b0, i_push_shift})]}
@@ -230,8 +232,8 @@ module fetch_parcel_queue #(
         ring_view[k][PARCEL_WIDTH-1:0] : i_push_parcels[push_parcel_idx];
     assign o_view_last[k] = count_ge_q[k] ? head_ctl_q[k][0] : push_is_last[push_idx];
     assign bypass_ctl = unshifted_ctl[push_parcel_idx];
-    assign o_head_ctl[k] = head_ctl_q[k][4:1] & {4{q_thermo_q[k]}};
-    assign o_view_ctl[k] = q_thermo_q[k] ? head_ctl_q[k][4:1] : bypass_ctl;
+    assign o_head_ctl[k] = head_ctl_q[k][5:1] & {5{q_thermo_q[k]}};
+    assign o_view_ctl[k] = q_thermo_q[k] ? head_ctl_q[k][5:1] : bypass_ctl;
   end
   assign o_ring_last = {head_ctl_q[1][0] && q_thermo_q[1], head_ctl_q[0][0] && q_thermo_q[0]};
 
@@ -281,7 +283,7 @@ module fetch_parcel_queue #(
   (* keep = "true" *) logic [MetadataUpdateBits-1:0] metadata_p[5];
   (* keep = "true" *) logic [MetadataUpdateBits-1:0] metadata_retired[5];
   logic [UpdateBits-1:0] candidates[6][5];
-  logic [4:0] ctl_suffix[5][4];
+  logic [5:0] ctl_suffix[5][4];
   logic [3:0][RowBits-1:0] rd_by_pop[5], wr_by_push[5];
   logic [PtrBits-1:0] head_by_pop[5], tail_by_push[5];
   logic [3:0] old_last_valid;
@@ -304,13 +306,13 @@ module fetch_parcel_queue #(
     end
     for (genvar k = 0; k < 4; k++) begin : gen_suffix
       localparam int Index = p + k;
-      logic [4:0] appended;
+      logic [5:0] appended;
       always_comb begin
         appended = '0;
         for (int a = 0; a < 4; a++) begin
           if (Index >= a) begin
-            if (Index - a == 0) appended |= incoming_ctl[a] & {5{!q_thermo_q[0]}};
-            else appended |= incoming_ctl[a] & {5{q_thermo_q[Index-a-1] && !q_thermo_q[Index-a]}};
+            if (Index - a == 0) appended |= incoming_ctl[a] & {6{!q_thermo_q[0]}};
+            else appended |= incoming_ctl[a] & {6{q_thermo_q[Index-a-1] && !q_thermo_q[Index-a]}};
           end
         end
       end
@@ -486,13 +488,13 @@ module fetch_parcel_queue #(
 
   // Non-marker controls depend only on the drain. Share them between the
   // two arrival shapes instead of routing them through both kept records.
-  localparam int HeadDataBits = 4 * 4;
+  localparam int HeadDataBits = 4 * 5;
   logic [HeadDataBits-1:0] head_data_by_pop[5];
   (* keep = "true" *) logic [HeadDataBits-1:0] head_data_np, head_data_p;
   logic [HeadDataBits-1:0] head_data_next;
   for (genvar p = 0; p <= 4; p++) begin : gen_head_data
     for (genvar k = 0; k < 4; k++) begin : gen_slot
-      assign head_data_by_pop[p][4*k+:4] = ctl_suffix[p][k][4:1];
+      assign head_data_by_pop[p][5*k+:5] = ctl_suffix[p][k][5:1];
     end
   end
   always_comb begin
@@ -546,10 +548,10 @@ module fetch_parcel_queue #(
   assign bank_free_next = update_d.bank_free;
   logic [PtrBits-1:0] head_next, tail_next;
   logic [3:0][RowBits-1:0] rd_row_next, wr_row_next;
-  logic [3:0][4:0] head_ctl_next;
+  logic [3:0][5:0] head_ctl_next;
   assign {head_next, rd_row_next} = position_next;
   for (genvar k = 0; k < 4; k++) begin : gen_head_next
-    assign head_ctl_next[k] = {head_data_next[4*k+:4], update_d.head_last[k]};
+    assign head_ctl_next[k] = {head_data_next[5*k+:5], update_d.head_last[k]};
   end
   assign tail_next = !i_push_valid ? tail_q :
       (i_push_taken && PREPARED_DRAIN ? tail_by_push[arrival_count[1]] :

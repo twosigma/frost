@@ -41,6 +41,31 @@ module rvc_predecode_equiv;
   wire [riscv_pkg::ImemSidebandWidth-1:0] sideband = riscv_pkg::imem_make_sideband(word);
   wire [22:0] extra_lo = sideband[riscv_pkg::ImemSbRvcExtraLoLsb+:23];
   wire [22:0] extra_hi = sideband[riscv_pkg::ImemSbRvcExtraHiLsb+:23];
+  // Check both positions independently against the parcel decode used for
+  // branch validation. The two disjoint start classes must also reconstruct
+  // ordinary slot-2 eligibility, including reserved branch conditions.
+  for (genvar h = 0; h < 2; h++) begin : gen_pair_class
+    wire [15:0] hw = word[16*h+:16];
+    wire compressed = hw[1:0] != 2'b11;
+    wire control = compressed ? (riscv_pkg::imem_indirect_parcel(
+        hw
+    ) || (hw[1:0] == 2'b01 && hw[15] && (hw[14] || hw[13]))) :
+        (hw[6:4] == 3'b110 && hw[3:2] != 2'b10);
+    wire branch = compressed ? (hw[1:0] == 2'b01 && (hw[15:13] == 3'b110 || hw[15:13] == 3'b111)) :
+        (hw[6:0] == riscv_pkg::OPC_BRANCH && hw[14:12] != 3'd2 && hw[14:12] != 3'd3);
+    wire start = sideband[riscv_pkg::ImemSbSlot2StartValidLo+h];
+    wire nonctrl = sideband[riscv_pkg::ImemSbSlot2StartNonctrlLo+h];
+    always_comb begin
+      assert (sideband[riscv_pkg::ImemSbIsControlLo+h] == control);
+      assert (sideband[riscv_pkg::ImemSbCondBranchLo+h] == branch);
+      assert (nonctrl == (start && !control));
+      assert (start == (control || nonctrl));
+      assert (sideband[riscv_pkg::ImemSbAllowsSlot2AfterLo+h] ==
+              (!control && (compressed || !riscv_pkg::imem_native_serialize(
+          hw
+      ))));
+    end
+  end
   always_comb begin
     if (sideband[riscv_pkg::ImemSbIsCompressedLo] && extra_lo[6:0] == riscv_pkg::OPC_JAL)
       assert (!extra_lo[22] && extra_lo[11:7] == 0);

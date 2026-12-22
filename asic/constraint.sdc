@@ -205,8 +205,9 @@ bound_crossing {jtag_tck jtag_tck_io} $cpu_clocks
 # Only the asynchronous controls of the release chains are exempt.
 # Count pins per chain so even a partial match fails at synthesis. Use the
 # RTL scopes, independent of generated register names and library pins.
-# The MAC uses two stages. Each CPU reset pair uses three so its early
-# output has two synchronization stages. Keep paths to the CPU leaves timed.
+# The MAC uses two stages. Each power-on preset uses two stages, and each
+# CPU reset pair uses five stages followed by two-stage per-domain samplers.
+# Keep paths to the CPU leaves timed.
 set reset_chains {}
 set mac_cdc soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc
 foreach domain {u_tx_reset u_rx_reset} {
@@ -214,10 +215,12 @@ foreach domain {u_tx_reset u_rx_reset} {
     lappend reset_chains $mac_cdc.$domain.$chain 2
   }
 }
+lappend reset_chains soc.gen_soc_power_on.preset 2
 if {$cpu_boundary} {
-  foreach pair {fabric_reset core_reset debug_reset} {
+  lappend reset_chains soc.gen_cpu_power_on.preset 2
+  foreach pair {fabric_reset debug_reset sysreset_reset ndmreset_reset} {
     foreach chain {reset_a reset_b peer_a peer_b} {
-      lappend reset_chains soc.gen_clock_resets.$pair.$chain 3
+      lappend reset_chains soc.gen_clock_resets.$pair.$chain 5
     }
   }
 }

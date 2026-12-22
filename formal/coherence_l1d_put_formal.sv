@@ -230,7 +230,9 @@ module coherence_l1d_put_formal #(
       ((dut.probe_capture && p.opcode != coherence_pkg::CheckSC) ||
        (dut.probe_valid_q && !r_valid));
   wire respond = lookup && dut.operation_q == ProbeOp;
-  logic matched, owner, copied, reply_valid;
+  // Follow the canceled Lookup separately from its response. A stopped
+  // controller can hold the phase after R accepts the filter answer.
+  logic matched, owner, copied, reply_valid, filtered, canceled;
   logic [255:0] snapshot, reply;
   always_ff @(posedge i_clk) begin
     if (rst) begin
@@ -240,6 +242,8 @@ module coherence_l1d_put_formal #(
       copied <= 0;
       reply <= 0;
       reply_valid <= 0;
+      filtered <= 0;
+      canceled <= 0;
     end else begin
       if (start) begin
         matched <= hit;
@@ -251,7 +255,10 @@ module coherence_l1d_put_formal #(
         copied <= matched;
         reply  <= matched ? snapshot : dut.array_data;
       end
-      if (dut.probe_reply_start) reply_valid <= 1;
+      if (dut.active) canceled <= dut.pf_take;
+      if (dut.pf_take) filtered <= 1;
+      else if (r_ready) filtered <= 0;
+      if (dut.probe_reply_start || dut.pf_take) reply_valid <= 1;
       else if (r_ready) reply_valid <= 0;
     end
   end
@@ -408,11 +415,19 @@ module coherence_l1d_put_formal #(
       if ((dut.operation_q == ProbeOp &&
            (dut.phase_q == Lookup || dut.phase_q == LookupWait || dut.phase_q == Update)) ||
           dut.phase_q == ProbeAbsorb || dut.phase_q == ProbeReply)
-        p_busy : assert (dut.probe_valid_q);
+        p_busy : assert (canceled ? !dut.probe_valid_q : dut.probe_valid_q);
+      p_filter_phase :
+      assert (dut.pf_skip_q == canceled && (!canceled || (dut.phase_q == Lookup &&
+          dut.operation_q == ProbeOp && !dut.array_req_valid && !matched)));
+      p_filter_reply :
+      assert (dut.pf_reply_q == filtered && (!filtered || (r_valid && !dut.probe_valid_q &&
+          r.opcode == coherence_pkg::ProbeAck && r.state == coherence_pkg::Invalid &&
+          !r.data_valid && !r.absorbed && r.data == 0)));
       p_r_valid : assert (r_valid == reply_valid);
       if (r_valid || reply_valid) begin
         p_r : assert (r.data == reply && r.absorbed == copied);
-        p_owner : assert (dut.phase_q == Idle && dut.probe_valid_q);
+        p_owner :
+        assert (filtered ? !dut.probe_valid_q : (dut.phase_q == Idle && dut.probe_valid_q));
       end
       if ($past(!rst && r_valid && !r_ready)) p_r_hold : assert (r_valid && $stable(r));
       if ($past(rst)) begin

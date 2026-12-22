@@ -183,7 +183,9 @@ class SocCpuBus:
         dut.i_axi_wlast.value = 1
         dut.i_axi_awid.value = 3
         dut.i_axi_arid.value = 5
-        for _ in range(4):
+        # The power-on preset releases on the second edge and the core reset on
+        # the third. The register slices raise READY one edge later.
+        for _ in range(6):
             await RisingEdge(dut.i_clk)
         assert int(dut.o_soc_rst.value) == 0
 

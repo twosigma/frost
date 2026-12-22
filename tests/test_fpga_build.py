@@ -8810,6 +8810,7 @@ def test_step_timeout_signal_kills_launcher_group_and_exits_nonzero(
             True,
             "MAX_DELAY 2.4824 FROM_N=1 TO_N=1 FROM=cpu_clk TO=soc_clk",
         ),
+        ("bad_async_pair_pres", False, "expected 80 async reset pair PRE pins"),
         ("zero_req_toggle_pin", False, "req_toggle_q_reg/C"),
         ("many_req_toggle_pin", False, "req_toggle_q_reg/C"),
         ("zero_req_seen_pin", False, "req_seen_q_reg/C"),
@@ -8943,10 +8944,23 @@ for {set i 0} {$i < $resp_data_n} {incr i} { add_flop "$dtm/resp_data_q_reg\[$i\
 set resp_op_n [expr {$case_name eq "common_clock_with_resp_op" ? 2 : ($case_name eq "many_resp_op" ? 3 : 0)}]
 for {set i 0} {$i < $resp_op_n} {incr i} { add_flop "$dtm/resp_op_q_reg\[$i\]" cpu_clk }
 
-if {$case_name in {async_cpu_boundary zero_async_ar_valid many_async_ar_valid}} {
+if {$case_name in {async_cpu_boundary bad_async_pair_pres zero_async_ar_valid many_async_ar_valid}} {
     add_cell "sub/frost/soc/gen_memory_cdc/u_fifo" LUT6
     add_flop "sub/frost/soc/rst_core_reg" soc_clk
     add_flop "sub/frost/soc/rst_core_reg_replica" soc_clk
+    if {$case_name in {async_cpu_boundary bad_async_pair_pres}} {
+        set skip_one [expr {$case_name eq "bad_async_pair_pres"}]
+        foreach pair {fabric_reset debug_reset sysreset_reset ndmreset_reset} {
+            foreach chain {reset_a reset_b peer_a peer_b} {
+                for {set s 0} {$s < 5} {incr s} {
+                    if {$skip_one} { set skip_one 0; continue }
+                    set cname "sub/frost/soc/gen_clock_resets.$pair/$chain/chain_q_reg\[$s\]"
+                    add_cell $cname FDPE
+                    add_pin "$cname/PRE" $cname PRE ""
+                }
+            }
+        }
+    }
     if {$case_name ne "zero_async_ar_valid"} {
         add_flop "sub/frost/cpu/cluster_memory/memory_fabric/master/ar_valid_q_reg" cpu_clk
     }
@@ -9080,8 +9094,13 @@ source $target_tcl
                 f"TO={dtm}/{dst}_reg/D"
             ) in result.stdout
         assert "MAX_DELAY 4.6545 FROM_N=41 TO_N=1" in result.stdout
-        assert "FALSE_PATH -hold -from cpu_dtm_tck -to cpu_clk" in result.stdout
-        assert "FALSE_PATH -hold -from cpu_clk -to cpu_dtm_tck" in result.stdout
+        assert "FALSE_PATH -hold" not in result.stdout
+        if case == "async_cpu_boundary":
+            assert "FALSE_PATH -to " in result.stdout
+            assert (
+                "gen_clock_resets.fabric_reset/reset_a/chain_q_reg[0]/PRE"
+                in result.stdout
+            )
     else:
         assert result.returncode != 0, (case, result.stdout, result.stderr)
         assert expected_substr in (result.stdout + result.stderr)

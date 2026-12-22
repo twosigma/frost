@@ -786,6 +786,111 @@ async def test_absent_trigger_program_buffer(dut: Any) -> None:
 
 @cocotb.test()
 @takes_last_edge
+async def test_branch_fallthrough_recovery(dut: Any) -> None:
+    """Observe actual two-wide allocations, retirement, trap precision and debugger stops."""
+    dm = await _halt_for_trigger_probe(dut)
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    data = 0x1F000
+    handler = 0x1E800
+    await dm.write_mem(handler, 4, INSN_EBREAK)
+    await dm.write_csr(CSR_MTVEC, handler)
+    await dm.write_gpr(10, data)
+    await dm.write_gpr(11, 0x35)
+
+    async def observe(pc: int, successor: int) -> tuple[bool, list[int]]:
+        paired = False
+        retired: list[int] = []
+        running = False
+        for _ in range(10000):
+            await RisingEdge(cpu_clock(dut))
+            await ReadOnly()
+            running |= not int(cpu.csr_debug_mode.value)
+            if not running:
+                continue
+            first = unpack_rob_alloc_req(int(cpu.rob_alloc_req.value))
+            if first["alloc_valid"] and first["pc"] == pc:
+                second = unpack_rob_alloc_req(int(cpu.rob_alloc_req_2.value))
+                assert first["is_branch"] and not first["is_jal"]
+                if second["alloc_valid"]:
+                    assert not first["predicted_taken"] and not second["is_branch"]
+                    assert second["pc"] == successor
+                    paired = True
+            if int(cpu.dbg_rob_commit_reg_valid.value):
+                retired.append(int(cpu.dbg_rob_commit_reg_pc.value))
+            if int(cpu.dbg_rob_commit_2_reg_valid.value):
+                retired.append(int(cpu.dbg_rob_commit_2_reg_pc.value))
+            if int(cpu.csr_debug_mode.value):
+                return paired, retired
+        raise AssertionError(f"no debug re-entry at {pc:#x}")
+
+    # BEQ x8, zero, +8 or C.BEQZ x8, +8. Fill to the common target with
+    # C.NOPs. A dependent read there checks the restored mapping on a miss.
+    for index, (kind, length, partner, width) in enumerate(
+        (
+            ("alu", 2, 0x0485, 2),  # C.ADDI x9, 1
+            ("load", 4, 0x6104, 2),  # C.LD x9, 0(x10)
+            ("store", 2, store(11, 10, 8), 4),
+            ("alu", 4, addi(9, 9, 1), 4),
+            ("trap", 4, 0, 2),  # C.UNIMP
+            ("step", 4, store(11, 10, 8), 4),
+        )
+    ):
+        pc = 0x1E100 + 16 * index
+        successor = pc + length
+        branch = 0xC401 if length == 2 else 0x0004_0463
+        pair = branch | (partner << (8 * length))
+        for offset in range(length + width, 8, 2):
+            pair |= 1 << (offset * 8)
+        await dm.write_mem(pc, 8, pair, fence=False)
+        await dm.write_mem(pc + 8, 8, addi(12, 9, 1) | (INSN_EBREAK << 32))
+        await dm.set_step(kind == "step")
+
+        # Predictor memories can start randomized. Train with real fall-through
+        # outcomes until a paired dispatch is observed, then change direction.
+        for taken in (False, True):
+            for _ in range(8):
+                await dm.write_mem(data, 8, 0x42, fence=False)
+                await dm.write_gpr(8, 0 if taken else 1)
+                await dm.write_gpr(9, 0x10)
+                await dm.write_dpc(pc)
+                trap_before = await dm.read_csr(CSR_MEPC)
+                observer = cocotb.start_soon(observe(pc, successor))
+                await dm.resume(wait_halted=True)
+                paired, retired = await observer
+                trap = kind == "trap" and not taken
+                executed = not (trap or taken or kind == "step")
+                assert retired.count(pc) == 1 and retired.count(successor) == int(
+                    executed
+                ), (kind, taken, retired)
+                value = (
+                    {"alu": 0x11, "load": 0x42}.get(kind, 0x10) if executed else 0x10
+                )
+                assert await dm.read_gpr(9) == value
+                assert await dm.read_mem(data, 8) == (
+                    0x35 if executed and kind == "store" else 0x42
+                )
+                if kind == "step":
+                    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_STEP
+                    assert await dm.read_dpc() == (pc + 8 if taken else successor)
+                else:
+                    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_EBREAK
+                    assert await dm.read_dpc() == (handler if trap else pc + 12)
+                    if trap:
+                        assert await dm.read_csr(CSR_MCAUSE) == 2
+                    else:
+                        assert await dm.read_gpr(12) == value + 1
+                assert await dm.read_csr(CSR_MEPC) == (
+                    successor if trap else trap_before
+                )
+                if paired:
+                    break
+                assert not taken, f"missing predicted-NT pair at {pc:#x}"
+            else:
+                raise AssertionError(f"no paired dispatch at {pc:#x}")
+
+
+@cocotb.test()
+@takes_last_edge
 async def test_absent_trigger_step(dut: Any) -> None:
     """Step to the probe, then take its illegal-instruction trap before halting."""
     dm = await _halt_for_trigger_probe(dut)
@@ -1950,3 +2055,129 @@ async def test_halt_precise_with_outstanding_memory(dut: Any) -> None:
         for prv in (3, 1, 0):
             await _run_case(kind, prv, slot)
             slot += 1
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_haltreq_before_pending_ebreak(dut: Any) -> None:
+    """A halt request beats an ebreak that waits for a store; the ebreak hits on resume.
+
+    With dcsr.ebreakm set, both entries save the ebreak's address: the first
+    reports haltreq, the second reports ebreak. No breakpoint is lost.
+    """
+    dm = await _park(dut)
+    ddr_model = dut.cpu_and_memory_subsystem.soc.gen_behavioral_ddr.ddr_model
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    clock = cpu_clock(dut)
+    addr, value = 0x8023_0000, 0xDEAD_BEEF_C001_D00D
+    await dm.write_mem(CODE, 8, store(6, 5, 8) | (INSN_EBREAK << 32))
+    await dm.write_dcsr(DCSR_EBREAKM | 3)
+    await dm.write_dpc(CODE)
+    await dm.write_gpr(5, addr)
+    await dm.write_gpr(6, value)
+
+    async def observe() -> tuple[int, int]:
+        """Count the cycles each cause waits for the store, up to Debug Mode."""
+        ebreak = both = 0
+        running = False
+        for _ in range(8000):
+            await FallingEdge(clock)
+            if int(cpu.csr_debug_mode.value):
+                if running:
+                    return ebreak, both
+                continue
+            running = True
+            if int(cpu.trap_pending.value) and not int(cpu.sq_committed_empty.value):
+                assert int(cpu.rob_trap_cause.value) == 3  # breakpoint
+                assert int(cpu.rob_trap_pc.value) == CODE + 4
+                ebreak += 1
+                both += int(cpu.i_dbg_haltreq.value)
+        raise AssertionError("the hart did not re-enter Debug Mode")
+
+    latency = int(ddr_model.latency.value)
+    ddr_model.latency.value = 2400
+    try:
+        watcher = cocotb.start_soon(observe())
+        await dm.resume()
+        await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ)
+        ebreak, both = await watcher
+    finally:
+        ddr_model.latency.value = latency
+    cocotb.log.info("ebreak waited %d cycles, %d with haltreq", ebreak, both)
+    assert ebreak > both >= 64
+    await dm.wait_status(DMSTATUS_ALLHALTED)
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    first = _cause(await dm.read_dcsr()), await dm.read_dpc()
+    assert first == (DCSR_CAUSE_HALTREQ, CODE + 4)
+    assert await dm.read_mem(addr, 8) == value
+
+    assert await _resume_to_halt(dut, dm, 3) == []
+    second = _cause(await dm.read_dcsr()), await dm.read_dpc()
+    assert second == (DCSR_CAUSE_EBREAK, CODE + 4)
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_halt_waits_for_stalled_device_read(dut: Any) -> None:
+    """The hart reports running until a stalled device read returns, then halts.
+
+    The read may have side effects, so the halt neither abandons nor repeats
+    it. DMI accesses still complete while it is outstanding.
+    """
+    dm = await _park(dut)
+    soc = dut.cpu_and_memory_subsystem.soc
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    clock = cpu_clock(dut)
+    fifo0_addr, first_fifo, second_fifo = 0x4000_0008, 0x1010_0001, 0x2020_0002
+    await dm.write_mem(CODE, 8, load(6, 5, 4) | (JUMP_HERE << 32))
+    await dm.write_mem(fifo0_addr, 4, first_fifo, fence=False)
+    await dm.write_mem(fifo0_addr, 4, second_fifo, fence=False)
+    await dm.write_dpc(CODE)
+    await dm.write_gpr(5, fifo0_addr)
+    await dm.write_gpr(6, 0)
+
+    reads = held = 0
+
+    async def observe() -> None:
+        """Clear the first reply's valid bit, then count reads and held cycles."""
+        nonlocal reads, held
+        while True:
+            await FallingEdge(clock)
+            reads += int(
+                bool(int(soc.mmio_read_pulse.value))
+                and int(soc.mmio_load_addr.value) == fifo0_addr
+            )
+            if held:
+                held += int(not int(soc.local_resp_valid.value))
+            elif reads and int(soc.local_resp_valid.value):
+                assert int(soc.local_resp_data.value) & 0xFFFF_FFFF == first_fifo
+                soc.local_resp_valid.value = 0
+                held = 1
+
+    watcher = cocotb.start_soon(observe())
+    await dm.resume()
+    assert held and reads == 1
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ)
+    for _ in range(6):
+        status = await dm.dmstatus()
+        assert int(cpu.i_dbg_haltreq.value) and int(cpu.device_read_shield_q.value)
+        assert status & DMSTATUS_ALLRUNNING
+        assert not status & (DMSTATUS_ALLHALTED | DMSTATUS_ALLUNAVAIL)
+    await FallingEdge(clock)
+    assert int(soc.local_resp_ready.value)
+    soc.local_resp_valid.value = 1
+    waited = held
+    for delay in range(1, 65):
+        await FallingEdge(clock)
+        if int(cpu.csr_debug_mode.value):
+            break
+    else:
+        raise AssertionError("no halt after the device read returned")
+    cocotb.log.info("reply held %d cycles, halt %d cycles later", waited, delay)
+    await dm.wait_status(DMSTATUS_ALLHALTED)
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    entry = _cause(await dm.read_dcsr()), await dm.read_dpc()
+    assert entry == (DCSR_CAUSE_HALTREQ, CODE + 4)
+    assert await dm.read_gpr(6) == first_fifo and reads == 1
+    watcher.cancel()
+    assert await dm.read_mem(fifo0_addr, 4) == second_fifo

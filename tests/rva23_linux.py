@@ -43,6 +43,17 @@ COMPILERS = ("gcc", "clang")
 MATRIX: tuple[tuple[str, str, str], ...] = tuple(
     product(COMPILERS, ("O2", "O3"), ("static", "pie"))
 )
+LAUNCHER = "frost_rva23_launch"
+FIXTURE = "libstatefixture.so"
+MISSING = "negative/missing"
+# Everything the two suites build to run on a guest. The exec payloads and the
+# state cells share the compiler-cell names. No default Linux image holds any.
+GUEST_ARTIFACTS: tuple[str, ...] = (
+    LAUNCHER,
+    FIXTURE,
+    MISSING,
+    *("-".join(combo) for combo in MATRIX),
+)
 LOADERS = {
     "musl": "/lib/ld-musl-riscv64.so.1",
     "glibc": "/lib/ld-linux-riscv64-lp64d.so.1",
@@ -76,6 +87,11 @@ BITS = {
     33: [49],
 }
 SECOND = {10: 3, 11: 4, 12: 2, 13: 1, 14: 5}
+# The pinned kernel's default policy denies these U-mode operations, so their
+# rows end in SIGILL at the denied instruction: direct cycle and instret reads
+# (row 8), a direct HPM counter read (row 9) and cbo.inval (row 17, which runs
+# cbo.clean and cbo.flush first).
+DENIED = (8, 9, 17)
 
 
 def digest(file: Path) -> str:
@@ -335,7 +351,7 @@ def build(
             if form != "object":
                 assert re.search(r"^\s+TLS\s+0x", info, re.M), f"{name} missing TLS"
         for needed in re.findall(r"Shared library: \[([^]]+)\]", info):
-            if state and needed == "libstatefixture.so":
+            if state and needed == FIXTURE:
                 continue
             manifest["libraries"][needed] = digest(resolve(root, needed))
         return dict(
@@ -345,7 +361,7 @@ def build(
             **counts,
         )
 
-    launcher = "frost_rva23_launch"
+    launcher = LAUNCHER
     run(
         gcc,
         sysflag,
@@ -360,7 +376,7 @@ def build(
     manifest["launcher"] = inspect(launcher, "static", "scalar")
     if state:
         manifest.update(version=2, suite=suite)
-        fixture = "libstatefixture.so"
+        fixture = FIXTURE
         (out / "fixture.c").write_text("int state_ready(void) { return 1; }\n")
         run(
             gcc,
@@ -480,12 +496,14 @@ def build(
         )
         base_va = min(lo for lo, _ in image.regions)
         entry.update(
-            objects=objects, sites=[image.pc[f"site_{i}"] - base_va for i in range(34)]
+            objects=objects,
+            sites=[image.pc[f"site_{i}"] - base_va for i in range(34)],
+            inval=image.pc["site_inval"] - base_va,
         )
         manifest["artifacts"][name] = entry
     # Replace the interpreter only in a disposable copy. Its exec must fail
     # before any instruction in the payload can run.
-    bad = out / "negative/missing"
+    bad = out / MISSING
     bad.parent.mkdir()
     data = (out / "gcc-O2-pie").read_bytes()
     assert data.count(loader.encode() + b"\0") == 1
@@ -586,6 +604,31 @@ def checksum() -> int:
     return total & q0.MASK
 
 
+def at_object_offset(maps: str, binary: str, address: int, offset: int) -> bool:
+    """Require the address to be the instruction at this offset in the loaded binary.
+
+    The probe reports its saved PC relative to ``__ehdr_start``, which is where the
+    mapping of the binary's file offset 0 begins, so the instruction's absolute
+    address is that mapping's start plus the offset. It must also lie in an
+    executable mapping of the same file.
+    """
+    mappings = []
+    for line in maps.splitlines():
+        fields = line.split()
+        if len(fields) > 5 and fields[5].endswith("/" + binary):
+            low, high = (int(part, 16) for part in fields[0].split("-"))
+            mappings.append(
+                (low, high, fields[1], int(fields[2], 16), tuple(fields[3:6]))
+            )
+    heads = [mapping for mapping in mappings if mapping[3] == 0]
+    if len(heads) != 1 or address != heads[0][0] + offset:
+        return False
+    return any(
+        low <= address < high and "x" in perms and file == heads[0][4]
+        for low, high, perms, _, file in mappings
+    )
+
+
 def validate_child(row: dict[str, Any], entry: dict[str, Any], form: str) -> None:
     """Require an actual child, its object-relative site, untouched bytes and result."""
     i = row["id"]
@@ -604,10 +647,24 @@ def validate_child(row: dict[str, Any], entry: dict[str, Any], form: str) -> Non
         ), "denial canaries"
         kind = "unavailable syscall" if row["error"] == 38 else "policy denied"
         raise AssertionError(f"{i} {kind} errno={row['error']}")
-    assert row["signal"] == 0, (
-        f"{i} unexpected signal {row['signal']} pc={row['fault_pc']} code={row['code']} addr={row['address']}"
-    )
-    assert row["code"] == row["address"] == row["fault_pc"] == 0, "unreported signal"
+    if i in DENIED:
+        where = entry["inval"] if i == 17 else entry["sites"][i]
+        assert (row["signal"], row["code"], row["fault_pc"]) == (4, 1, where), (
+            f"{i} expected policy denial at pc={where}, got signal {row['signal']} "
+            f"code={row['code']} pc={row['fault_pc']}"
+        )
+        assert at_object_offset(maps, row["binary"], row["address"], where), (
+            f"{i} denial address {row['address']:#x} is not offset {where:#x} "
+            "of the loaded binary"
+        )
+    else:
+        assert row["signal"] == 0, (
+            f"{i} unexpected signal {row['signal']} pc={row['fault_pc']} "
+            f"code={row['code']} addr={row['address']}"
+        )
+        assert row["code"] == row["address"] == row["fault_pc"] == 0, (
+            "unreported signal"
+        )
     if i == 34:
         assert row["checksum"] == checksum(), "C checksum"
         return
@@ -620,13 +677,9 @@ def validate_child(row: dict[str, Any], entry: dict[str, Any], form: str) -> Non
     if i == 33:
         assert row["other"] == 1 << 62 and (row["policy"] >> 24) & 127 == 16, "PMLEN"
     got = struct.unpack("<129Q", bytes.fromhex(row["results"]))
-    want = q0.results(trial)
-    if i == 8:
-        assert all(got[:3]), "counter reads"
-    elif i == 9:
-        assert got[1] >= got[0], "HPM reads"
-    else:
-        assert got[: len(want)] == want, f"{i} result"
+    # Rows 8 and 9 trap before their first store; row 17 stores before cbo.inval.
+    want = () if i in (8, 9) else q0.results(trial)
+    assert got[: len(want)] == want, f"{i} result"
     assert set(got[len(want) :]) == {POISON}, f"{i} canary"
     assert row["blocks"] == q0.memory(trial).hex(), f"{i} memory"
 
@@ -714,8 +767,12 @@ def verify(manifest: Path, records: Path) -> dict[str, Any]:
             name: dict(
                 emitted=8,
                 advertised=True,
-                policy="allowed",
-                executed=8,
+                policy="cbo.inval denied"
+                if i == 17
+                else "denied"
+                if i in DENIED
+                else "allowed",
+                executed=0 if i in (8, 9) else 8,
                 semantic_companion="separate"
                 if i in (8, 9, 10, 11, 12, 14, 16, 17, 19, 21, 25, 32, 33)
                 else "checked",
@@ -742,12 +799,30 @@ if __name__ == "__main__":
     )
     checker.add_argument("--manifest", type=Path, required=True)
     checker.add_argument("--records", type=Path, required=True)
+    checker.add_argument(
+        "--single-boot",
+        action="store_true",
+        help="check one rva23_u_state hardware boot instead of an emulator pair",
+    )
+    checker.add_argument("--nonce", help="contents of the bundle's pair file")
     args = parser.parse_args()
+    if args.action == "verify":
+        if args.single_boot and args.suite != "rva23_u_state":
+            parser.error("--single-boot applies to --suite rva23_u_state")
+        if args.nonce and not args.single_boot:
+            parser.error("--nonce needs --single-boot")
     if args.action == "build":
         build(args.out.resolve(), args.libc, args.prefix, args.sysroot, args.suite)
-    elif args.suite == "rva23_u_state":
+    elif args.suite == "rva23_u_exec":
+        print(json.dumps(verify(args.manifest, args.records), indent=2))
+    elif args.single_boot:
+        from rva23_qemu import verify_single_boot
+
+        report = verify_single_boot(
+            args.manifest.resolve(), args.records.resolve(), args.nonce
+        )
+        print(json.dumps(report, indent=2))
+    else:
         from rva23_qemu import verify_pair
 
         verify_pair(args.manifest.resolve(), args.records.resolve())
-    else:
-        print(json.dumps(verify(args.manifest, args.records), indent=2))
