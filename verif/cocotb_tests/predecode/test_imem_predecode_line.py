@@ -136,6 +136,7 @@ def _assert_pc_bundle_bits(word: int, sideband: int) -> None:
 
 async def _check_line(dut: Any, words: list[int]) -> None:
     """Drive one line and compare every word's sideband value to the model."""
+    assert len(dut.o_sideband) == WORDS_PER_LINE * SIDEBAND_WIDTH
     assert len(words) == WORDS_PER_LINE
     line = 0
     for i, word in enumerate(words):

@@ -907,6 +907,54 @@ async def test_stall_holds_pd_to_id_outputs(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_branch_fallthrough_direction(dut: Any) -> None:
+    """Both direction sources qualify the younger instruction before ID, even on a hold."""
+    await _setup_test(dut)
+    branch = _pack_b(imm=8, rs2=0, rs1=8, funct3=0, opcode=OPC_BRANCH)
+    for compressed in (False, True):
+        raw = _pack_compressed_branch(imm=8) if compressed else branch & 0xFFFF
+        for tagged in (False, True):
+            for taken in (False, True):
+                _drive_if_packet(
+                    dut,
+                    {
+                        "program_counter": BASE_PC,
+                        "raw_parcel": raw,
+                        "sel_nop": False,
+                        "sel_compressed": compressed,
+                        "effective_instr": branch,
+                        "tage_valid": tagged,
+                        "tage_taken": taken if tagged else not taken,
+                        "bp_dir_taken": not taken if tagged else taken,
+                    },
+                )
+                _drive_if_packet(
+                    dut,
+                    {
+                        "program_counter": BASE_PC + (2 if compressed else 4),
+                        "sel_nop": False,
+                        "raw_parcel": 0x0513,
+                        "effective_instr": 0x0010_0513,
+                    },
+                    slot2=True,
+                )
+                await _advance_cycle(dut)
+                assert bool(dut.o_pd_redirect.value) == taken
+                assert int(dut.o_q_cf.value) == 1
+                assert int(dut.o_q_pred_taken.value) & 1 == taken
+                partner = _read_pd_packet(dut, slot2=True)
+                assert bool(partner["inject_nop"]) == taken
+                if not taken:
+                    assert partner["instruction"] == 0x0010_0513
+                _clear_inputs(dut)
+                _drive_pipeline_ctrl(dut, {"stall": True})
+                await _advance_cycle(dut)
+                assert _read_pd_packet(dut, slot2=True) == partner
+                _drive_pipeline_ctrl(dut, {})
+                await _advance_cycle(dut)
+
+
+@cocotb.test()
 async def test_direction_predicted_branch_masks_wrong_path_candidate_across_stall(
     dut: Any,
 ) -> None:

@@ -95,8 +95,9 @@ for (genvar engine = 0; engine < 2; engine++) begin : gen_route_ack_packet
           ack.addr==foundation.home.engine_addr[engine] &&
           ack.tid==foundation.home.engine_tid[engine]);
 end
+// A probe page filter answer (pf_reply_q) keeps its captured probe in probe_q.
 always_ff @(posedge i_clk)
-  if (!rst && hart.probe_valid_q)
+  if (!rst && (hart.probe_valid_q || hart.pf_reply_q))
     p_route_captured_probe_owner : assert ((|engine_probe_owner) || (|fill_probe_owner));
 if (LINK_STAGES != 0) begin : gen_sc_linked_put
   logic [1:0][LINK_STAGES-1:0] linked_reply_owners;

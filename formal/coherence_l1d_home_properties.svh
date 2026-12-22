@@ -345,16 +345,28 @@ for (genvar engine = 0; engine < 2; engine++) begin : gen_route_ack_packet
           ack.addr==foundation.home.engine_addr[engine] &&
           ack.tid==foundation.home.engine_tid[engine]);
 end
+// A probe page filter answer (pf_reply_q) keeps its captured probe in probe_q.
 always_ff @(posedge i_clk)
-  if (!rst && hart.probe_valid_q)
+  if (!rst && (hart.probe_valid_q || hart.pf_reply_q))
     p_route_captured_probe_owner : assert ((|engine_probe_owner) || (|fill_probe_owner));
 always_ff @(posedge i_clk)
   if (!rst) begin
-    if (hart.probe_valid_q && hart.probe_q.tid < 3)
+    if ((hart.probe_valid_q || hart.pf_reply_q) && hart.probe_q.tid < 3)
       p_route_probe_owner : assert (|engine_probe_owner);
-    if (l1d_r_valid) begin
+    // R carries a held probe's reply or a probe page filter answer (pf_reply_q),
+    // which holds no probe: a clean ProbeAck to a snapshot or read, whose first
+    // cycle is the Lookup that skips the array (pf_fast_q).
+    if (l1d_r_valid || hart.pf_reply_q || (hart.active && hart.pf_skip_q))
       p_route_reply_identity :
-      assert(hart.probe_valid_q && reply.tid==hart.probe_q.tid && reply.addr==hart.probe_q.addr);
+      assert(l1d_r_valid && (hart.probe_valid_q != hart.pf_reply_q) &&
+          reply.tid==hart.probe_q.tid && reply.addr==hart.probe_q.addr &&
+          (!hart.pf_reply_q || (reply.opcode==coherence_pkg::ProbeAck &&
+           reply.state==coherence_pkg::Invalid && !reply.data_valid && !reply.absorbed &&
+           (hart.probe_q.opcode==coherence_pkg::ProbeSnapshot ||
+            hart.probe_q.opcode==coherence_pkg::ProbeRead))) &&
+          (!hart.pf_skip_q || (hart.pf_reply_q && hart.phase_q==L1dLookup &&
+           hart.operation_q==L1dProbeOp)));
+    if (l1d_r_valid) begin
       p_route_reply_opcode :
       assert((hart.probe_q.opcode==coherence_pkg::CheckSC &&
           reply.opcode==coherence_pkg::CheckAck) || (hart.probe_q.opcode!=coherence_pkg::CheckSC
@@ -381,7 +393,9 @@ always_ff @(posedge i_clk)
         (ep_demand[0].opcode==coherence_pkg::Atomic ||
             ep_demand[0].opcode==coherence_pkg::StoreConditional) &&
         hart.acquisition_q.addr=={hart.atomic_addr_q[31:5],5'b0});
-    if (hart.active && hart.operation_q==L1dProbeOp &&
+    // The probe page filter's Lookup cycle, with its answer on R, is no lookup.
+    if (hart.active && hart.operation_q==L1dProbeOp && !(hart.pf_fast_q && hart.pf_reply_q &&
+        !hart.probe_valid_q && hart.phase_q==L1dLookup) &&
         (hart.phase_q==L1dLookup || hart.phase_q==L1dLookupWait || hart.phase_q==L1dUpdate ||
             hart.phase_q==L1dProbeAbsorb || hart.phase_q==L1dProbeReply))
       p_route_probe_operation :
@@ -455,7 +469,7 @@ always_ff @(posedge i_clk)
     p_route_reply_format :
     assert(reply.hart==0 && reply.epoch==0 && reply.put_epoch==0 && !reply.error &&
         reply.addr[4:0]==0);
-    if (hart.probe_valid_q)
+    if (hart.probe_valid_q || hart.pf_reply_q)
       p_route_captured_probe_format :
       assert (hart.probe_q.epoch == 0 && hart.probe_q.addr[4:0] == 0);
   end

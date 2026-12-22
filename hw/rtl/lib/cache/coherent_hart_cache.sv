@@ -165,6 +165,7 @@ module coherent_hart_cache #(
 `endif
     output cache_perf_pkg::cache_instance_perf_events_t o_l1i_perf_events,
     output cache_perf_pkg::cache_instance_perf_events_t o_l1d_perf_events,
+    output cache_perf_pkg::l1d_probe_filter_perf_events_t o_l1d_probe_filter_events,
     output logic o_fatal,
     output logic [ADDR_WIDTH-1:0] o_fatal_addr
 );
@@ -407,6 +408,7 @@ module coherent_hart_cache #(
       .o_maint_view(o_maint_view),
 `endif
       .o_perf_events(o_l1d_perf_events),
+      .o_probe_filter_events(o_l1d_probe_filter_events),
       .o_fatal(l1d_fatal),
       .o_fatal_addr(l1d_fatal_addr)
   );

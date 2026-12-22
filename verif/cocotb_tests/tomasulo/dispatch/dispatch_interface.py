@@ -861,9 +861,17 @@ _FP_STORE_OPS: frozenset[int] = frozenset({STORE_FP})
 # Zfhmin, Zfa and Zimop (RV64 with F and D).
 FLI_S = _INSTR_OPS["FLI_S"]
 MOP = _INSTR_OPS["MOP"]
-_ZFHMIN_FP_DEST = frozenset(
+_FP_MIN_DEST = frozenset(
     _INSTR_OPS[name]
-    for name in ("FCVT_S_H", "FCVT_H_S", "FCVT_D_H", "FCVT_H_D", "FMV_H_X")
+    for name in (
+        "FCVT_S_H",
+        "FCVT_H_S",
+        "FCVT_D_H",
+        "FCVT_H_D",
+        "FMV_H_X",
+        "FCVT_S_BF16",
+        "FCVT_BF16_S",
+    )
 )
 _ZFA_FP_DEST = frozenset(
     _INSTR_OPS[name]
@@ -876,16 +884,14 @@ _ZFA_INT_DEST = frozenset(
     _INSTR_OPS[name] for name in ("FCVTMOD_W_D", "FLEQ_S", "FLTQ_S", "FLEQ_D", "FLTQ_D")
 )
 _FLI_OPS = frozenset({_INSTR_OPS["FLI_S"], _INSTR_OPS["FLI_D"], _INSTR_OPS["FLI_H"]})
-_FP_EXT_COMPUTE = (
-    _ZFHMIN_FP_DEST | _ZFA_FP_DEST | _ZFA_INT_DEST | {_INSTR_OPS["FMV_X_H"]}
-)
+_FP_EXT_COMPUTE = _FP_MIN_DEST | _ZFA_FP_DEST | _ZFA_INT_DEST | {_INSTR_OPS["FMV_X_H"]}
 _FP_EXT_TWO_SOURCES = frozenset(
     _INSTR_OPS[name]
     for name in (
         "FMINM_S", "FMAXM_S", "FMINM_D", "FMAXM_D", "FLEQ_S", "FLTQ_S", "FLEQ_D", "FLTQ_D",
     )
 )  # fmt: skip
-_HAS_FP_DEST_OPS = _HAS_FP_DEST_OPS | _ZFHMIN_FP_DEST | _ZFA_FP_DEST
+_HAS_FP_DEST_OPS = _HAS_FP_DEST_OPS | _FP_MIN_DEST | _ZFA_FP_DEST
 _HAS_INT_DEST_OPS = _HAS_INT_DEST_OPS | _ZFA_INT_DEST | {_INSTR_OPS["FMV_X_H"], MOP}
 _USES_FP_RS1_OPS = _USES_FP_RS1_OPS | (
     _FP_EXT_COMPUTE - _FLI_OPS - {_INSTR_OPS["FMV_H_X"]}

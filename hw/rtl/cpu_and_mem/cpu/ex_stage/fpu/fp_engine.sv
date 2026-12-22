@@ -18,7 +18,8 @@
   F/D floating-point engine with iterative arithmetic and dedicated fast paths,
   plus the Zfhmin half-precision conversions and moves and the Zfa operations
   (FLI, FMINM/FMAXM, FLEQ/FLTQ, FROUND/FROUNDNX, FCVTMOD.W.D). One operation
-  runs at a time.
+  runs at a time. Optional Zfbfmin uses a separate converter under the
+  same start, kill and completion protocol.
 
   Moves, comparisons, min/max, FCLASS and sign injection finish after capture
   and decode. Integer-to-FP conversions register magnitude, count leading zeros
@@ -693,7 +694,8 @@ module fp_engine #(
     ST_DONE,
     ST_I2F_NORM,    // align the registered integer magnitude
     ST_I2F_ROUND,   // round and pack the normalized integer
-    ST_F2I_LSHIFT   // FCVTMOD.W.D: shift R left by sh_cnt (exponent above 63)
+    ST_F2I_LSHIFT,  // FCVTMOD.W.D: shift R left by sh_cnt (exponent above 63)
+    ST_BF16
   } state_e;
 
   typedef enum logic [1:0] {
@@ -748,6 +750,38 @@ module fp_engine #(
   assign o_done   = (state_q == ST_DONE);
   assign o_result = res_q;
   assign o_flags  = flags_q;
+
+  logic bf_op, bf_done;
+  logic [63:0] bf_result;
+  logic [4:0] bf_flags;
+  if (riscv_pkg::Zfbfmin) begin : g_bf16
+    logic narrow, narrow_q;
+    logic [31:0] data, result;
+    assign narrow = i_op == riscv_pkg::FCVT_BF16_S;
+    assign bf_op = narrow || i_op == riscv_pkg::FCVT_S_BF16;
+    assign data = narrow ? ((&i_src1[63:32]) ? i_src1[31:0] : 32'h7fc00000) :
+        ((&i_src1[63:16]) ? {16'd0, i_src1[15:0]} : 32'h00007fc0);
+    always_ff @(posedge i_clk) begin
+      if (i_start && o_idle) narrow_q <= narrow;
+    end
+    bf16_convert u_convert (
+        .i_clk(i_clk),
+        .i_rst(!i_rst_n || (i_kill && !o_idle)),
+        .i_valid(i_start && o_idle && bf_op),
+        .i_narrow(narrow),
+        .i_rm(i_rm),
+        .i_data(data),
+        .o_valid(bf_done),
+        .o_result(result),
+        .o_flags(bf_flags)
+    );
+    assign bf_result = narrow_q ? {48'hffffffffffff, result[15:0]} : {32'hffffffff, result};
+  end else begin : g_no_bf16
+    assign bf_op = 1'b0;
+    assign bf_done = 1'b0;
+    assign bf_result = '0;
+    assign bf_flags = '0;
+  end
 
   // F2I: the integer range's top exponent. FROUND: one below the fraction
   // width, so f2i_over_q marks an operand that is already integral.
@@ -1559,7 +1593,8 @@ module fp_engine #(
       fp_sign, fp_expf, fp_frac, dec_q.dst_d, dec_q.dst_h
   ) : int_res;
 
-  assign res_d = (state_q == ST_DEC1 && is_fast_op) ? fast_res :
+  assign res_d = (riscv_pkg::Zfbfmin && state_q == ST_BF16 && bf_done) ? bf_result :
+      (state_q == ST_DEC1 && is_fast_op) ? fast_res :
       (state_q == ST_I2F_ROUND) ? fast_i2f_res : (!res_load ? res_q : res_calc);
 
   // ===========================================================================
@@ -1834,8 +1869,15 @@ module fp_engine #(
       ST_IDLE: begin
         // Make the idle self-loop explicit so late issue readiness selects
         // the next state without feeding the shared enable for iterative states.
-        if (i_start) state_d = ST_DEC1;
+        if (i_start) state_d = bf_op ? ST_BF16 : ST_DEC1;
         else state_d = ST_IDLE;
+      end
+
+      ST_BF16: begin
+        if (bf_done) begin
+          flags_d = riscv_pkg::fp_flags_t'(bf_flags);
+          state_d = ST_DONE;
+        end
       end
 
       ST_DEC1: begin

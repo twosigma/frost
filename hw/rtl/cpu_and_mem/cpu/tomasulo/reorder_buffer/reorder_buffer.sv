@@ -50,9 +50,8 @@ module reorder_buffer #(
     // disable the check through tests/Makefile.
     parameter bit DrainWindowCheck = 1'b1,
     // Share one allocation link bank per value RAM. Its write port follows
-    // slot 1's branch flag, so slot 2 must not allocate while slot 1 carries a
-    // branch. cpu_ooo enables this; its dispatch blocks slot 2 behind a slot-1
-    // branch. The default per-slot banks accept any allocation pair.
+    // slot 1's branch flag. A slot-2 link write requires that flag clear,
+    // as guaranteed by cpu_ooo. The per-slot banks accept any allocation pair.
     parameter bit SharedLinkBank = 1'b0,
     // 1: the vector CSRs exist (vstart, vxsat, vxrm, vcsr, vl, vtype, vlenb)
     // and are illegal while mstatus.VS is Off.
@@ -1581,8 +1580,7 @@ module reorder_buffer #(
   end else begin : g_value_shared_link
     // The shared-bank variant selects a link for branches and zero otherwise.
     // It keeps the same LVT staging and drain rule. Its single link write port
-    // follows slot 1's branch flag, so slot 2 must not allocate behind a slot-1
-    // branch.
+    // follows slot 1's branch flag. A non-branch partner only updates the LVT.
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
         .DATA_WIDTH (FLEN),
@@ -3541,15 +3539,15 @@ module reorder_buffer #(
   end : g_drain_window_check
 
   // The shared link bank has one write port, which follows slot 1's branch
-  // flag (rob_link_value_ram's one-branch-allocation rule). Slot 2 must not be
-  // accepted while slot 1 carries a branch, whether or not slot 1 is accepted.
+  // flag regardless of slot 1's enable. Only a branch needs the port.
   if (SharedLinkBank) begin : g_shared_link_bank_check
     always @(posedge i_clk) begin
-      if (dbg_mask_seen_reset && i_rst_n && alloc_en_2 && i_alloc_req.is_branch) begin
+      if (dbg_mask_seen_reset && i_rst_n && alloc_en_2 && i_alloc_req_2.is_branch &&
+          i_alloc_req.is_branch) begin
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("Reorder Buffer: slot-2 allocation at entry %0d behind a slot-1 branch", tail_idx_2);
+        $error("Reorder Buffer: slot-2 link at entry %0d conflicts with slot 1", tail_idx_2);
       end
     end
   end : g_shared_link_bank_check

@@ -597,7 +597,12 @@
     "dma_cdc_reset_seeded": 151,
     "x3_ecc_consumer": 31,
     "x3_nic_gty_supervisor": 30,
-    "vcu118_nic_gty_supervisor": 31
+    "vcu118_nic_gty_supervisor": 31,
+    "coherence_l1d_probe_filter": 130,
+    "coherence_l1d_probe_filter_endpoints": 141,
+    "coherence_l1d_probe_filter_observe": 128,
+    "coherence_l1d_probe_filter_off": 138,
+    "coherence_l1d_probe_filter_saturation": 135
   },
   "stress_calibration": {
     "main_commit": "e9bd5360348560292f9471ec8bd0d485394edb83",
@@ -1471,6 +1476,21 @@
         "l0_cached_store_aliases": 5166456832
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "b37a2c4231c082beda1fcba1c59ea32effd6c35b",
+      "description": "Clean BRAM builds of the five coherence_l1d_probe_filter benches on the base_commit tree plus the probe page filter, with two compiler jobs and one simulation thread. Each wall time includes container startup, make clean, compilation and the bench, with line, branch, cover-point and toggle coverage.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/cache/test_coherence_l1d_probe_filter.py": "17848f61d577813a952398447f2240f326bc5e54f92e0e3fe14389363a9785d3"
+      },
+      "measured_seconds": {
+        "coherence_l1d_probe_filter": 58.69,
+        "coherence_l1d_probe_filter_endpoints": 64.02,
+        "coherence_l1d_probe_filter_observe": 58.06,
+        "coherence_l1d_probe_filter_off": 62.67,
+        "coherence_l1d_probe_filter_saturation": 61.3
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1568,7 +1588,7 @@
     "Unit Tests F": 9361,
     "Unit Tests G": 9574,
     "Unit Tests H": 9355,
-    "Unit Tests I": 5673
+    "Unit Tests I": 6226
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",

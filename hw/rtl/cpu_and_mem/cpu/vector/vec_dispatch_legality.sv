@@ -29,7 +29,7 @@
   allocation, on a checkpoint restore (which comes with a queue flush) or by
   becoming unknown. So while o_ready is set and the vtype is known, o_illegal
   is the legality of the head under the current vtype and, for packed
-  dots, the sampled restart index. The local proof uses the sampled index.
+  dots and BF16, the sampled restart index. The local proof uses the sampled index.
   cpu_ooo checks the live value at allocation. An instruction of the vector
   arithmetic opcode other than a configuration instruction therefore takes
   one more cycle at the queue head, as does OP-VE. This covers the arithmetic
@@ -105,7 +105,14 @@ module vec_dispatch_legality #(
       assert (o_restart_ok == riscv_pkg::vector_restart_ok(i_head_insn));
       p_registered_legality_current :
       assert (o_illegal == riscv_pkg::vector_arith_illegal(
-          i_vtype, i_head_insn, VLEN, 0, riscv_pkg::vector_dot4(i_head_insn) ? f_start_q : 16'd0
+          i_vtype,
+          i_head_insn,
+          VLEN,
+          0,
+          (riscv_pkg::vector_dot4(
+              i_head_insn
+          ) || riscv_pkg::vector_bf16(
+              i_head_insn)) ? f_start_q : 16'd0
       ));
     end
     if (f_past_valid) begin

@@ -34,10 +34,9 @@
  * address and link when slot 1 carries a branch, enabled or not, and slot 2's
  * otherwise, so the late allocation enables reach only the write enable.
  *
- * The one-branch-allocation rule: slot 2 never allocates while slot 1 carries
- * a branch (!(i_alloc_enable[1] && i_alloc_branch[0])). cpu_ooo's dispatch
- * produces it: slot 2 never fires behind a slot-1 branch, which
- * rob_link_dispatch.sby proves (p_no_slot2_behind_branch), and the requests
+ * A slot-2 link write requires slot 1's branch flag clear even when slot
+ * 1 is disabled. A non-branch in slot 2 uses CodeZero and needs no link.
+ * rob_link_dispatch.sby proves the rule at dispatch, and the requests
  * reach the ROB with their valids only cleared. With this rule, reads match
  * the 4-port RAM cycle for cycle, including stale, duplicate-tag and
  * drain-cycle CDB writes.
@@ -273,15 +272,15 @@ module rob_link_value_ram #(
   end
 
   // The one-branch-allocation rule: the link bank's port follows slot 1's
-  // branch flag, so slot 2 must not allocate while that flag is set.
+  // branch flag, so slot 2 must not write a link while that flag is set.
   always @(posedge i_clk) begin
     if (i_check_enable && !$isunknown(
-            {i_alloc_enable[1], i_alloc_branch[0]}
-        ) && i_alloc_enable[1] && i_alloc_branch[0]) begin
+            {link_write_slot2, i_alloc_branch[0]}
+        ) && link_write_slot2 && i_alloc_branch[0]) begin
 `ifdef FROST_SIM_ASSERTIONS
       assert (1'b0) else
 `endif
-      $error("rob_link_value_ram: slot 2 allocates behind a slot-1 branch");
+      $error("rob_link_value_ram: slot 2 writes a link behind a slot-1 branch");
     end
   end
 `endif

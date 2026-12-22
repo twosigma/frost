@@ -14,32 +14,58 @@
  *    limitations under the License.
  */
 
-// Extend a registered copy of cdc_reset_pair's source reset until the
-// destination has sampled it. The pair already holds the destination
-// through three source edges. If the destination clock stops after its
-// local chain clears, the source could otherwise release on its own.
-//
-// Return the missing acknowledgement through two source flops. Clear
-// both while the registered reset is low so a late return cannot start
-// another reset. The pair holds its request through at least three source
-// edges, enough to fill both flops after the registered copy rises.
+// Extend a registered source reset until the destination clock has sampled
+// both the source and destination resets asserted together, even if the two
+// clocks stop in turn. Each rising edge of i_src_rst flips a source-domain
+// request toggle; the destination acknowledges that exact toggle only once
+// it samples both resets asserted together. Using a toggle avoids stale
+// overlap from an earlier reset and eliminates late-clear re-assertions
+// during release, while never deadlocking when the source releases first.
+// Power-on resets clear every flop asynchronously so four-state simulation
+// never propagates X into the reset register.
 module cdc_reset_hold (
     input  logic i_src_clk,
     input  logic i_dst_clk,
     input  logic i_src_rst,
+    input  logic i_dst_rst,
+    input  logic i_por_src,
+    input  logic i_por_dst,
     output logic o_hold
 );
-  logic seen;
-  cdc_sync observe (
-      .i_clk  (i_dst_clk),
-      .i_rst  (1'b0),
-      .i_async(i_src_rst),
-      .o_sync (seen)
-  );
-  cdc_sync acknowledge (
-      .i_clk  (i_src_clk),
-      .i_rst  (!i_src_rst),
-      .i_async(!seen),
-      .o_sync (o_hold)
-  );
+  /* verilator lint_off PROCASSINIT */
+  logic src_rst_prev_q = 1'b0;
+  logic req_toggle_q = 1'b0;
+  (* ASYNC_REG = "TRUE" *) logic [1:0] ack_sync_q = 2'b00;
+  (* ASYNC_REG = "TRUE" *) logic [1:0] observe_q = 2'b00;
+  (* ASYNC_REG = "TRUE" *) logic [1:0] req_sync_q = 2'b00;
+  logic ack_toggle_q = 1'b0;
+  /* verilator lint_on PROCASSINIT */
+
+  always_ff @(posedge i_src_clk or posedge i_por_src) begin
+    if (i_por_src) begin
+      src_rst_prev_q <= 1'b0;
+      req_toggle_q   <= 1'b0;
+      ack_sync_q     <= 2'b00;
+    end else begin
+      src_rst_prev_q <= i_src_rst;
+      if (i_src_rst && !src_rst_prev_q) req_toggle_q <= ~req_toggle_q;
+      ack_sync_q <= {ack_sync_q[0], ack_toggle_q};
+    end
+  end
+
+  always_ff @(posedge i_dst_clk or posedge i_por_dst) begin
+    if (i_por_dst) begin
+      observe_q    <= 2'b00;
+      req_sync_q   <= 2'b00;
+      ack_toggle_q <= 1'b0;
+    end else begin
+      observe_q  <= {observe_q[0], i_src_rst};
+      req_sync_q <= {req_sync_q[0], req_toggle_q};
+      if ((req_sync_q[1] != ack_toggle_q) && observe_q[1] && i_dst_rst) begin
+        ack_toggle_q <= req_sync_q[1];
+      end
+    end
+  end
+
+  assign o_hold = req_toggle_q ^ ack_sync_q[1];
 endmodule : cdc_reset_hold

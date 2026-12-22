@@ -1,0 +1,314 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+module bf16_off_equiv #(
+    parameter bit REGISTERED = 1
+) (
+    input logic i_clk,
+    i_rst,
+    offer,
+    i_prepare,
+    i_overlap,
+    cbo,
+    start,
+    kill,
+    fetch,
+    input logic [31:0] i_insn,
+    i_rw_mask,
+    i_wr_mask,
+    input logic [8:0] vtype,
+    input logic [15:0] i_vl,
+    i_vstart,
+    input logic [63:0] i_scalar,
+    b,
+    c,
+    input logic [2:0] i_frm,
+    input logic [3:0][255:0] i_rdata,
+    input logic i_next_a,
+    i_next_b,
+    input logic [31:0] i_next_a_rw_mask,
+    i_next_a_wr_mask,
+    i_next_b_rw_mask,
+    i_next_b_wr_mask
+);
+  import riscv_pkg::*;
+  logic past_valid = 0;
+  instr_op_e op, original_op;
+  logic bad, original_bad, geometry_bad, original_geometry_bad;
+  logic [1:0] i_sew;
+  assign i_sew = vtype[4:3];
+  instr_decoder #(
+      .VECTOR(1)
+  ) id (
+      .i_instr(instr_t'(i_insn)),
+      .i_cbo_inval_flush(cbo),
+      .o_instr_op(op),
+      .o_illegal(bad)
+  );
+  baseline_instr_decoder #(
+      .VECTOR(1)
+  ) old_id (
+      .i_instr(instr_t'(i_insn)),
+      .i_cbo_inval_flush(cbo),
+      .o_instr_op(original_op),
+      .o_illegal(original_bad)
+  );
+  vec_arith_legality geometry (
+      .i_vtype(vtype),
+      .i_insn(i_insn),
+      .i_vl(i_vl),
+      .i_vstart(i_vstart),
+      .o_illegal(geometry_bad)
+  );
+  baseline_vec_arith_legality old_geometry (
+      .i_vtype(vtype),
+      .i_insn(i_insn),
+      .i_vl(i_vl),
+      .i_vstart(i_vstart),
+      .o_illegal(original_geometry_bad)
+  );
+
+  wire new_vector = VectorZvfbfmin && ((i_insn & 32'hfc0ff07f) == 32'h48069057 ||
+      (i_insn & 32'hfc0ff07f) == 32'h480e9057 ||
+      (Zfbfmin && VectorZvfbfwma && (i_insn & 32'hfc00307f) == 32'hec001057));
+  wire new_scalar = Zfbfmin && ((i_insn & 32'hfff0007f) == 32'h40600053 ||
+      (i_insn & 32'hfff0007f) == 32'h44800053) && i_insn[14:12] != 5 && i_insn[14:12] != 6;
+  from_id_to_ex_t packet;
+  always_comb begin
+    packet = '0;
+    packet.insn_bits = i_insn;
+    packet.instruction_operation = op;
+    packet.is_illegal_instruction = bad;
+    packet.is_fetch_fault = fetch;
+    if (!past_valid) assume (i_rst);
+    if (offer || i_prepare || start) assume (!(new_vector || new_scalar));
+    if (!new_vector && !new_scalar) begin
+      assert (bad == original_bad);
+      if (!bad || !Zfbfmin) assert (op == original_op);
+      assert (vector_fp_ok(i_insn) == baseline_rules::vector_fp_ok(i_insn));
+      assert (geometry_bad == original_geometry_bad);
+      assert (vector_arith_illegal(
+          vtype, i_insn, 256, i_vl, i_vstart
+      ) == baseline_rules::vector_arith_illegal(
+          vtype, i_insn, 256, i_vl, i_vstart
+      ));
+      assert (vector_restart_ok(i_insn) == baseline_rules::vector_restart_ok(i_insn));
+      assert (vector_exception_checks(
+          packet, 1
+      ) == baseline_rules::vector_exception_checks(
+          packet, 1
+      ));
+    end
+  end
+
+  typedef struct packed {
+    logic ready;
+    logic [31:0] wr, rw;
+    logic idle, pulse;
+    logic [4:0] flags;
+    logic [3:0][4:0] raddr;
+    logic we;
+    logic [4:0] addr;
+    logic [255:0] data;
+    logic [31:0] be;
+  } signals_t;
+  signals_t left, right;
+  wire i_valid = offer && left.ready;
+  baseline_vec_fp_exec #(
+      .VRF_REG_DATA(REGISTERED),
+      .REGISTERED_HAZARD(REGISTERED)
+  ) gold (
+      .o_ready(left.ready),
+      .o_wr_mask(left.wr),
+      .o_rw_mask(left.rw),
+      .o_idle(left.idle),
+      .o_flags_valid(left.pulse),
+      .o_flags(left.flags),
+      .o_raddr(left.raddr),
+      .o_we(left.we),
+      .o_waddr(left.addr),
+      .o_wdata(left.data),
+      .o_wbe(left.be),
+      .*
+  );
+  vec_fp_exec #(
+      .VRF_REG_DATA(REGISTERED),
+      .REGISTERED_HAZARD(REGISTERED)
+  ) dut (
+      .o_ready(right.ready),
+      .o_wr_mask(right.wr),
+      .o_rw_mask(right.rw),
+      .o_idle(right.idle),
+      .o_flags_valid(right.pulse),
+      .o_flags(right.flags),
+      .o_raddr(right.raddr),
+      .o_we(right.we),
+      .o_waddr(right.addr),
+      .o_wdata(right.data),
+      .o_wbe(right.be),
+      // The reference predates the performance counter outputs.
+      .o_pmu_fp(),
+      .o_pmu_refill(),
+      .o_pmu_conflict(),
+      .*
+  );
+  logic [1:0] idle, done;
+  logic [1:0][63:0] results;
+  logic [1:0][ 4:0] flags;
+  baseline_fp_engine old_engine (
+      .i_clk(i_clk),
+      .i_rst_n(!i_rst),
+      .i_start(start && !original_bad),
+      .i_op(original_op),
+      .i_rm(i_frm),
+      .i_src1(i_scalar),
+      .i_src2(b),
+      .i_src3(c),
+      .i_fli_index(i_insn[19:15]),
+      .i_kill(kill),
+      .o_idle(idle[0]),
+      .o_done(done[0]),
+      .o_result(results[0]),
+      .o_flags(flags[0])
+  );
+  fp_engine engine (
+      .i_clk(i_clk),
+      .i_rst_n(!i_rst),
+      .i_start(start && !bad),
+      .i_op(op),
+      .i_rm(i_frm),
+      .i_src1(i_scalar),
+      .i_src2(b),
+      .i_src3(c),
+      .i_fli_index(i_insn[19:15]),
+      .i_kill(kill),
+      .o_idle(idle[1]),
+      .o_done(done[1]),
+      .o_result(results[1]),
+      .o_flags(flags[1])
+  );
+
+  always_ff @(posedge i_clk) begin
+    past_valid <= 1;
+    if (past_valid) begin
+      assert (idle[0] == idle[1] && done[0] == done[1]);
+      if (done[0]) assert ({results[0], flags[0]} == {results[1], flags[1]});
+      assert ({left.ready,left.wr,left.rw,left.idle,left.pulse,left.we} ==
+              {right.ready,right.wr,right.rw,right.idle,right.pulse,right.we});
+      if (left.pulse) assert (left.flags == right.flags);
+      if (left.we) begin
+        assert (left.addr == right.addr && left.be == right.be);
+        for (int i = 0; i < 32; i++)
+        if (left.be[i]) assert (left.data[8*i+:8] == right.data[8*i+:8]);
+      end
+      assert (gold.state == dut.state && gold.stream_step == dut.stream_step);
+      assert (gold.tag_count_q == dut.tag_count_q && gold.tag_head_q == dut.tag_head_q &&
+              gold.tag_tail_q == dut.tag_tail_q && gold.context_done == dut.context_done);
+      assert (gold.lane_launch == dut.lane_launch && gold.lane_returns == dut.lane_returns);
+      assert (!dut.bf_roll_request && !dut.bf_roll_take && !dut.u_lane.bf_valid);
+      if (gold.state != 0) assert (left.raddr == right.raddr);
+      if (gold.state == 15 || gold.state == 10) begin
+        assert (gold.lane_readies == dut.lane_readies);
+        assert (gold.lane_readies_next == dut.lane_readies_next);
+        assert (gold.lane_latency == dut.lane_latency && !dut.expand_q && dut.lane_kind_q != 7);
+        assert ({gold.aw,gold.bw,gold.dw,gold.lane_kind_q,gold.lane_op_q,gold.lane_rm_q} ==
+                {dut.lane_aw,dut.lane_bw,dut.dw,dut.lane_kind_q,dut.lane_op_q,dut.lane_rm_q});
+      end
+      for (int l = 0; l < 2; l++) begin
+        if (gold.lane_launch[l] && gold.stream_q)
+          assert ({gold.stream_a_q[l],gold.stream_b_q[l],gold.stream_c_q[l]} ==
+                  {dut.stream_a[l],dut.stream_b[l],dut.stream_c_q[l]});
+        if (gold.lane_returns[l])
+          assert ({gold.lane_results[l],gold.lane_exceptions[l]} ==
+                  {dut.lane_results[l],dut.lane_exceptions[l]});
+      end
+      if (gold.lane_launch[0] && !gold.stream_q)
+        assert ({gold.lane_a, gold.lane_b, gold.lane_c} == {dut.lane_a, dut.lane_b, dut.lane_c});
+      cover (i_prepare && i_valid && !bad);
+      cover (left.we && left.pulse);
+      cover (done[0] && !i_rst);
+      cover (i_rst && gold.tag_count_q != 0);
+      if (!VectorZvfbfmin) cover (i_valid && i_insn == 32'h4a2e90d7 && bad);
+    end
+  end
+endmodule
+
+// Existential witnesses only. Keep both implementations and the original
+// checks together in bf16_off_equiv. Bounded checks and induction use that
+// module directly with every primary input free.
+module bf16_off_cover #(
+    parameter bit REGISTERED = 1
+) (
+    input logic i_clk,
+    restart,
+    scalar,
+    reserved
+);
+  // A signaling NaN in VFMIN raises NV. A following independent broadcast
+  // can keep writing through the cycle that reports the older flags.
+  logic [4:0] cycle = 0;
+  always_ff @(posedge i_clk) cycle <= cycle + 1'b1;
+  // Start with a reset prefix so the write and flag pulse can coincide
+  // in the cover window. Later, allow a fresh start with a scalar move
+  // or a disabled conversion, or reset an outstanding vector operation.
+  wire i_rst = cycle < 10 || (cycle >= 17 && restart);
+  logic [1:0] choice;
+  logic [31:0] insn;
+  always_comb begin
+    choice = 0;
+    if (cycle > 10 && cycle < 18) choice = 1;
+    if (cycle >= 18) begin
+      if (scalar) choice = 2;
+      else if (reserved && !riscv_pkg::VectorZvfbfmin) choice = 3;
+    end
+    case (choice)
+      0: insn = 32'h122190d7;  // vfmin.vv v1, v2, v3
+      1: insn = 32'h5e005257;  // vfmv.v.f v4, f0
+      2: insn = 32'he00080d3;  // fmv.x.w x1, f1
+      default: insn = 32'h4a2e90d7;  // reserved without vector BF16 conversion
+    endcase
+  end
+  bf16_off_equiv #(
+      .REGISTERED(REGISTERED)
+  ) comparison (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .offer(choice != 2),
+      .i_prepare(choice != 2),
+      .i_overlap(1'b1),
+      .cbo(1'b0),
+      .start(choice == 2),
+      .kill(1'b0),
+      .fetch(1'b0),
+      .i_insn(insn),
+      .i_rw_mask(choice == 1 ? 32'h30 : 32'he),
+      .i_wr_mask(choice == 1 ? 32'h30 : 32'h2),
+      .vtype(choice == 1 ? 9'h11 : 9'h10),
+      .i_vl(choice == 1 ? 16'd16 : 16'd2),
+      .i_vstart('0),
+      .i_scalar('1),
+      .b('0),
+      .c('0),
+      .i_frm('0),
+      .i_rdata({32{32'h7f800001}}),
+      .i_next_a(choice == 0),
+      .i_next_b(1'b0),
+      .i_next_a_rw_mask(32'h30),
+      .i_next_a_wr_mask(32'h30),
+      .i_next_b_rw_mask('0),
+      .i_next_b_wr_mask('0)
+  );
+endmodule

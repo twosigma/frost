@@ -36,6 +36,7 @@
 `define GRANT_OWNER_PROOF
 `define GRANT_LINE_PROOF
 `include "coherence_read_payload.sv"
+`include "coherence_l1d_page_filter.sv"
 `include "coherence_l1d.sv"
 `undef FORMAL
 `define SYNTHESIS

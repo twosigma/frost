@@ -904,35 +904,53 @@ async def test_slot2_different_rs_ignores_unrelated_full_for_2(dut: Any) -> None
 
 
 @cocotb.test()
-async def test_slot1_branch_blocks_slot2_bundle(dut: Any) -> None:
-    """Slot 1 control flow should terminate the bundle before slot 2 fires."""
+async def test_slot1_branch_pair_admission(dut: Any) -> None:
+    """A sequential conditional owns the only checkpoint and both slots fire together."""
     dut_if = await _setup(dut)
-
     dut_if.drive_checkpoint(available=True, alloc_id=3)
+    dut_if.drive_rob_alloc_resp(alloc_ready=1, alloc_tag=31)
+    dut_if.drive_rob_alloc_resp_2(alloc_ready=1, alloc_tag=0)
     dut_if.drive_instruction(
-        valid=True,
-        rs1_addr=1,
-        rs2_addr=2,
         instruction_operation=BEQ,
-        instruction=_make_instr(
-            opcode=OPC_BRANCH,
-            source_reg_1=1,
-            source_reg_2=2,
-        ),
+        instruction=OPC_BRANCH,
+        ras_checkpoint_top=0x1234,
     )
-    dut_if.drive_instruction_2(
-        valid=True,
-        instruction_operation=ADD,
-        instruction=_make_instr(dest_reg=5, opcode=OPC_OP),
-    )
-    await dut_if.step()
+    for op, opcode in ((ADD, OPC_OP), (LOAD, OPC_LOAD), (STORE, OPC_STORE)):
+        dut_if.drive_instruction_2(
+            instruction_operation=op,
+            instruction=_make_instr(dest_reg=5, opcode=opcode),
+            ras_checkpoint_top=0x5678,
+        )
+        await dut_if.step()
+        assert not dut_if.stall and dut_if.checkpoint_save
+        assert not dut_if.checkpoint_save_for_slot2
+        assert dut_if.checkpoint_branch_tag == 31 and dut_if.checkpoint_id == 3
+        assert dut_if.ras_top_out == 0x1234
+        assert dut_if.read_rob_alloc_req()["alloc_valid"]
+        assert dut_if.read_rob_alloc_req_2()["alloc_valid"]
+        assert not dut_if.rat_alloc_valid
+        assert dut_if.rat_alloc_valid_2 == (op != STORE)
+        if op != STORE:
+            assert dut_if.rat_alloc_dest_reg_2 == 5 and dut_if.rat_alloc_rob_tag_2 == 0
 
-    assert dut_if.stall, "Slot-1 branch with valid slot 2 should stall the bundle"
-    assert dut_if.read_rob_alloc_req()["alloc_valid"] == 0
-    assert dut_if.read_rob_alloc_req_2()["alloc_valid"] == 0
-    assert not dut_if.checkpoint_save
-    assert dut_if.read_int_rs_dispatch()["valid"] == 0
-    assert dut_if.read_int_rs_dispatch_2()["valid"] == 0
+    for first, taken, second in (
+        (BEQ, 1, ADD),
+        (JAL, 0, ADD),
+        (JALR, 0, ADD),
+        (BEQ, 0, BEQ),
+        (BEQ, 0, JAL),
+        (BEQ, 0, JALR),
+        (BEQ, 0, FENCE),
+        (BEQ, 0, CSR_REG),
+        (BEQ, 0, AMOADD),
+    ):
+        dut_if.drive_instruction(instruction_operation=first, btb_predicted_taken=taken)
+        dut_if.drive_instruction_2(instruction_operation=second)
+        await dut_if.step()
+        assert dut_if.stall, (first, taken, second)
+        assert not dut_if.read_rob_alloc_req()["alloc_valid"]
+        assert not dut_if.read_rob_alloc_req_2()["alloc_valid"]
+        assert not dut_if.checkpoint_save
 
 
 @cocotb.test()
@@ -2220,6 +2238,8 @@ async def test_extension_unused_sources_are_ready(dut: Any) -> None:
             (name, "f", False, RS_FP)
             for name in (
                 "FCVT_S_H",
+                "FCVT_S_BF16",
+                "FCVT_BF16_S",
                 "FCVT_D_H",
                 "FCVT_H_S",
                 "FCVT_H_D",

@@ -775,6 +775,7 @@ module dispatch #(
   end else begin : gen_local_restart
     assign restart_forbidden = ((slot1_is_varith && !(VECTOR && ((op == riscv_pkg::VARITH_C) ||
               riscv_pkg::vector_dot4(i_from_id_to_ex.insn_bits) ||
+              riscv_pkg::vector_bf16(i_from_id_to_ex.insn_bits) ||
               ((i_from_id_to_ex.insn_bits[31:27] == 5'b00110) &&
                (i_from_id_to_ex.insn_bits[13:12] == 2'b10)))) &&
             !(i_from_id_to_ex.insn_bits[14:12] == 3'b011 &&
@@ -831,6 +832,15 @@ module dispatch #(
   assign sq_full_for_slot2 = need_sq ? i_sq_full_for_2 : i_sq_full;
 
   (* max_fanout = 64 *)logic bundle_fire_ok;  // Whole bundle fires (slot-1 + optional slot-2)
+  // ID's prediction includes the PD direction override. Only a sequential
+  // conditional can share the single checkpoint and link port with a non-branch.
+  logic branch_pair_block;
+  assign branch_pair_block = is_branch_flag &&
+      (!riscv_pkg::PairBranchFallthrough || predicted_taken || is_jal_flag || is_jalr_flag ||
+       is_branch_flag_2 || i_from_id_to_ex_2.is_csr_instruction || i_from_id_to_ex_2.is_fence ||
+       i_from_id_to_ex_2.is_fence_i || i_from_id_to_ex_2.is_amo_instruction ||
+       i_from_id_to_ex_2.is_mret || i_from_id_to_ex_2.is_wfi);
+
   logic slot2_only_block;
 
   always_comb begin
@@ -849,7 +859,7 @@ module dispatch #(
     // that slot 1 could dispatch. Slot-1 stalls are counted above.
     o_status.slot2_present = i_valid_2 && !i_flush;
     o_status.slot2_fp_serialized = i_valid_2 && !i_flush && slot2_fp_compute_serialized;
-    o_status.slot2_block_s1_branch = slot2_only_block && is_branch_flag;
+    o_status.slot2_block_s1_branch = slot2_only_block && branch_pair_block;
     o_status.slot2_block_rob_full2 = slot2_only_block && i_rob_full_for_2;
     o_status.slot2_block_rs_full2 = slot2_only_block && rs_full_for_slot2;
     o_status.slot2_block_lsq_full2 = slot2_only_block && ((need_lq_2 && lq_full_for_slot2) ||
@@ -900,13 +910,13 @@ module dispatch #(
       !(need_checkpoint && !i_checkpoint_available);
   assign dispatch_common_ready = dispatch_valid && dispatch_resources_ready;
   assign slot1_can_fire = dispatch_common_ready && !rs_full;
-  // A slot-1 branch or jump ends the bundle. Slot 2 requires slot 1 to fire
+  // Slot 2 requires an eligible pair, slot 1 to fire,
   // and enough space for both slots in each shared resource.
   //
   // A producer already done does not block slot 2: repair channels 4 and 5
   // wake its sources the cycle after dispatch, as channels 1-3 do for slot 1.
 
-  assign slot2_resources_ok = !is_branch_flag &&  // slot-1 not a branch
+  assign slot2_resources_ok = !branch_pair_block &&
       !i_rob_full_for_2 &&
       !rs_full_for_slot2 &&
       !(need_lq_2 && lq_full_for_slot2) &&
@@ -939,7 +949,7 @@ module dispatch #(
   assign slot2_rs_blocks[1] = (slot2_rs_needs[3] && i_mul_rs_full) ||
       (slot2_rs_needs[4] && i_mem_rs_full_for_2) || (slot2_rs_needs[5] && i_mem_rs_full);
   assign slot2_other_block = slot2_present_for_admission &&
-      (is_branch_flag || i_rob_full_for_2 || (need_lq_2 && lq_full_for_slot2) ||
+      (branch_pair_block || i_rob_full_for_2 || (need_lq_2 && lq_full_for_slot2) ||
        (need_sq_2 && sq_full_for_slot2) || (need_checkpoint_2 && !i_checkpoint_available));
   assign slot2_bundle_ok = !(|slot2_rs_blocks) && !slot2_other_block;
   assign bundle_resources_ready = dispatch_resources_ready && !rs_full && slot2_bundle_ok;
@@ -1025,13 +1035,14 @@ module dispatch #(
                                               f_vl, f_start));
     end
   end
-  // Whole moves, packed dots and carry-less multiply have
+  // Whole moves, packed dots, BF16 and carry-less multiply have
   // element restart. Crypto groups check alignment at the head. Scalar
   // extraction (vmv.x.s, vfmv.f.s) ignores vstart. Population/first-set require zero.
   always_comb begin
     f_vstart_forbidden = 1'b0;
     if (slot1_is_varith && op != riscv_pkg::VARITH_C) begin
-      f_vstart_forbidden = !riscv_pkg::vector_dot4(i_from_id_to_ex.insn_bits);
+      f_vstart_forbidden = !riscv_pkg::vector_dot4(i_from_id_to_ex.insn_bits) &&
+          !riscv_pkg::vector_bf16(i_from_id_to_ex.insn_bits);
       case ({
         i_from_id_to_ex.insn_bits[31:26], i_from_id_to_ex.insn_bits[14:12]
       })
@@ -1648,7 +1659,7 @@ module dispatch #(
     // Vector arithmetic uses its registered legality (VECTOR) or its queued
     // LMUL class, and vill; VTOX uses vill, and VTOF (vfmv.f.s) the
     // arithmetic legality. Arithmetic other than whole-register moves,
-    // packed dots, carry-less multiply and element groups requires zero vstart.
+    // packed dots, BF16, carry-less multiply and element groups requires zero vstart.
     // The same restriction applies to vcpop.m and vfirst.m.
     if (QUEUED_RESTART_CHECK) begin
       o_rob_alloc_req.vec_illegal =
@@ -2025,8 +2036,8 @@ module dispatch #(
   // ===========================================================================
   // Checkpoint Management
   // ===========================================================================
-  // The checkpoint pool has one save port. A slot-1 branch blocks slot 2,
-  // so at most one branch saves per cycle. A slot-2 branch saves its own
+  // The checkpoint pool has one save port. A slot-1 branch saves the
+  // pre-bundle map even when slot 2 writes. A slot-2 branch saves its own
   // ROB tag and IF-time RAS state, with slot 1's rename overlaid in the RAT
   // snapshot so recovery preserves that allocation.
 
@@ -2284,11 +2295,27 @@ module dispatch #(
   // cpu_ooo enables the ROB's shared link bank. Dispatch's branch gate
   // supplies its single-branch allocation contract in every state.
   always_comb begin
-    p_no_slot2_behind_branch :
-    assert (!(o_rob_alloc_req_2.alloc_valid && o_rob_alloc_req.is_branch));
+    if (riscv_pkg::PairBranchFallthrough && slot1_can_fire && is_branch_flag &&
+        !predicted_taken && !is_jal_flag && !is_jalr_flag && slot2_present_for_admission &&
+        has_dest_2 && !is_branch_flag_2 && !i_from_id_to_ex_2.is_csr_instruction &&
+        !i_from_id_to_ex_2.is_fence && !i_from_id_to_ex_2.is_fence_i &&
+        !i_from_id_to_ex_2.is_amo_instruction && !i_from_id_to_ex_2.is_mret &&
+        !i_from_id_to_ex_2.is_wfi && !i_rob_full_for_2 && !rs_full_for_slot2 &&
+        !(need_lq_2 && lq_full_for_slot2) && !(need_sq_2 && sq_full_for_slot2)) begin
+      p_nt_writer_pair_admitted :
+      assert (o_rob_alloc_req.alloc_valid && o_rob_alloc_req_2.alloc_valid &&
+              o_rat_alloc_valid_2 && o_checkpoint_save && !o_checkpoint_save_for_slot2);
+    end
+    p_slot1_branch_owns_pair :
+    assert (!(o_rob_alloc_req_2.alloc_valid && o_rob_alloc_req.is_branch) ||
+            (o_rob_alloc_req.alloc_valid && !o_rob_alloc_req.predicted_taken &&
+             !is_jal_flag && !is_jalr_flag && !o_rob_alloc_req_2.is_branch &&
+             o_checkpoint_save && !o_checkpoint_save_for_slot2 && !o_checkpoint_slot2_candidate &&
+             (o_checkpoint_branch_tag == i_rob_alloc_resp.alloc_tag) &&
+             (o_rat_alloc_valid_2 == o_rob_alloc_req_2.dest_valid)));
     p_single_branch_alloc :
-    assert (!(o_rob_alloc_req.alloc_valid && o_rob_alloc_req.is_branch &&
-              o_rob_alloc_req_2.alloc_valid && o_rob_alloc_req_2.is_branch));
+    assert (!(o_rob_alloc_req.is_branch && o_rob_alloc_req_2.alloc_valid &&
+              o_rob_alloc_req_2.is_branch));
   end
 `endif
 

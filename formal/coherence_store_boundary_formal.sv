@@ -1479,6 +1479,7 @@ module coherence_store_boundary_formal #(
       .i_u_valid(home_u_valid),
       .o_u_ready(l1_u_ready),
       .i_u(release_message),
+      .o_probe_filter_events(),
       .o_perf_events(l1_perf_events),
 `ifdef LOCAL_ATOMIC_DEPENDENCY
       .o_formal_local(local_owner),

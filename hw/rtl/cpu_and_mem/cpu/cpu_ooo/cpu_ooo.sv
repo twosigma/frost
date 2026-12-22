@@ -85,6 +85,8 @@ module cpu_ooo #(
     // if_stage F1_OWNER_BYPASS: retire an owed F1 window on its registered
     // single-provider owner (frost_hart frost_fetch_owner).
     parameter bit F1_OWNER_BYPASS = 1'b0,
+    // Read ahead within eligible multi-register vector FP instructions.
+    parameter bit VEC_FP_ROLLING = vec_pkg::FpRolling,
     // The walker's line port carries the L1s' 32-byte lines.
     localparam int unsigned WalkLineBytes = 32
 ) (
@@ -1855,11 +1857,13 @@ module cpu_ooo #(
             decoded_packet_next_2.instruction.opcode, decoded_packet_next_2.instruction.funct3);
       end
       // An unpredicted JALR in either slot. While it is queued it counts as
-      // pending for the control-flow serialization stall.
+      // pending for the control-flow serialization stall. Reserved 0x8002
+      // (C.JR with rs1 = x0) also sets the JALR flag, but it traps.
       assign input_indirect =
-          (decoded_packet.is_jump_and_link_register && !decoded_packet.btb_predicted_taken) ||
+          (decoded_packet.is_jump_and_link_register && !decoded_packet.is_illegal_instruction &&
+           !decoded_packet.btb_predicted_taken) ||
           (decoded_packet_2.is_real && decoded_packet_2.is_jump_and_link_register &&
-           !decoded_packet_2.btb_predicted_taken);
+           !decoded_packet_2.is_illegal_instruction && !decoded_packet_2.btb_predicted_taken);
 
       // Check the same complete buses that drive the split shadow select.
       localparam int unsigned ShadowWidth = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 3;
@@ -2940,7 +2944,7 @@ module cpu_ooo #(
       .MEM_RESPONSE_ERRORS(VARIABLE_UNCACHED),
       .SPLIT_RS_DISPATCH(1'b1),
       .ENABLE_DISPATCH_DONE_REPAIR(1'b1),
-      // u_dispatch never fires slot 2 behind a slot-1 branch
+      // u_dispatch never fires a slot-2 branch behind a slot-1 branch
       // (slot2_resources_ok), and the requests below reach the ROB with only
       // alloc_valid cleared, so the ROB value RAMs can share one link bank.
       .ROB_SHARED_LINK_BANK(1'b1),
@@ -5249,8 +5253,10 @@ module cpu_ooo #(
   // Cache refill events for the HPM counters, registered here so that the
   // route from the L1I and the home to the counters ends at a flop. csr_file
   // inhibits counting until a selector write, so the flops need no reset.
+  logic [15:0] vec_pmu_pulse_q, hpm_vec_pmu_q;
   logic hpm_l1i_refill_q, hpm_l2_demand_miss_q, hpm_l2_prefetch_miss_q;
   always_ff @(posedge i_clk) begin
+    hpm_vec_pmu_q <= rst_leaf[RstLeafCsrFile] ? 16'd0 : vec_pmu_pulse_q;
     hpm_l1i_refill_q <= i_cache_perf_events.hierarchy.l1i.fill;
     hpm_l2_demand_miss_q <= i_cache_perf_events.hierarchy.l2.fill;
     hpm_l2_prefetch_miss_q <= i_cache_perf_events.hierarchy.l2.fill_prefetch;
@@ -5285,6 +5291,7 @@ module cpu_ooo #(
       .i_l1i_refill(hpm_l1i_refill_q),
       .i_l2_demand_miss(hpm_l2_demand_miss_q),
       .i_l2_prefetch_miss(hpm_l2_prefetch_miss_q),
+      .i_vec_pmu_pulse(hpm_vec_pmu_q),
       .i_hpm_perf_event(hpm_perf_event_q),
       .o_hpm_perf_event_select(hpm_perf_event_select),
       .i_l1d_miss(i_cache_perf_events.hierarchy.l1d.miss),
@@ -7128,6 +7135,11 @@ module cpu_ooo #(
   // Vector unit (VECTOR): the vtype tracker for dispatch and the unit that
   // takes vector arithmetic at retirement
   // ===========================================================================
+  // F, D and Zfhmin are built in. Reject inconsistent product settings
+  // here so standalone decoder fixtures can still exercise disabled words.
+  if (!riscv_pkg::Bf16ConfigValid || (riscv_pkg::VectorZvfbfmin && !VECTOR)) begin : gen_bad_bf16
+    $fatal(1, "Invalid BF16 switches or missing vector, conversion or MAC prerequisites");
+  end
   if (VECTOR) begin : gen_vector_unit
     if (DECODED_QUEUE_DEPTH == 0) begin : gen_vector_needs_queue
       initial $fatal(1, "cpu_ooo: VECTOR needs the decoded queue (DECODED_QUEUE_DEPTH > 0)");
@@ -7214,6 +7226,7 @@ module cpu_ooo #(
     );
     assign vec_vtype_valid = vec_tracker_valid && vec_arith_ready;
     vec_unit #(
+        .FP_ROLLING    (VECTOR && VLEN == 256 && VEC_FP_ROLLING),
         .VLEN          (VLEN),
         .CACHED_TIER_EN(CACHED_TIER_EN)
     ) u_vec_unit (
@@ -7317,6 +7330,7 @@ module cpu_ooo #(
         .o_vmu_fatal_addr(vec_vmu_fatal_addr),
         .o_commit_hold(vec_queue_commit_hold),
         .o_csr_pending(vec_csr_pending),
+        .o_vec_pmu_pulse_q(vec_pmu_pulse_q),
         .o_idle(vec_idle)
     );
     // A vector load or store takes a VMT entry when it dispatches (slot 1
@@ -7429,7 +7443,8 @@ module cpu_ooo #(
           p_vec_arith_legality_registered :
           assert (vec_arith_illegal == riscv_pkg::vector_arith_illegal(
               vec_vtype_spec, 32'(from_id_to_ex.instruction), VLEN, 0,
-              riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ? vec_start_spec : 16'd0
+              (riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ||
+               riscv_pkg::vector_bf16(32'(from_id_to_ex.instruction))) ? vec_start_spec : 16'd0
           ));
         end
       end
@@ -7482,7 +7497,8 @@ module cpu_ooo #(
         {5'd12,3'b010,5'd8,7'h57};
     wire fv80_arith = riscv_pkg::vector_arith_illegal(
         vec_vtype_spec,32'(from_id_to_ex.instruction),VLEN,0,
-        riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ? vec_start_spec : 16'd0);
+        (riscv_pkg::vector_dot4(32'(from_id_to_ex.instruction)) ||
+               riscv_pkg::vector_bf16(32'(from_id_to_ex.instruction))) ? vec_start_spec : 16'd0);
     wire fv80_bad = (fv80_cls[0] && vec_vtype_spec[8]) ||
         (fv80_cls[1] && fv80_arith) || (fv80_cls[2] && vec_vstart_nonzero);
     wire fv80_head = decoded_queue_valid && (vec_alloc_is_varith || vec_alloc_is_vtox);
@@ -7606,6 +7622,7 @@ module cpu_ooo #(
     assign vec_vmu_fatal = 1'b0;
     assign vec_vmu_fatal_addr = '0;
     assign vec_queue_commit_hold = 1'b0;
+    assign vec_pmu_pulse_q = '0;
     assign vec_idle = 1'b1;
     assign vec_csr_pending = '0;
     assign vec_vstart_nonzero = 1'b0;

@@ -1,0 +1,5 @@
+{
+  "local-vector-pmu": {
+    "description": "Serial formal runner wall times in the pinned development image, including setup, rounded up to whole seconds. The observer and the two vector CSR tasks use unbounded induction."
+  }
+}

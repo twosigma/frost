@@ -45,6 +45,10 @@ module vec_int_exec #(
     i_vstart,
     input logic [63:0] i_scalar,
     input logic [1:0] i_vxrm,
+    output logic o_pmu_mul,
+    output logic o_pmu_dot,
+    output logic o_pmu_integer,
+    output logic o_pmu_iter,
     output logic o_stream_ready,
     output logic o_final_read,
     output logic o_finishing,
@@ -639,6 +643,21 @@ module vec_int_exec #(
       red_be_q[i] <= red_be_q[i-1];
     end
   end
+
+  // act_q follows ex_q. Keep the operation tag beside it even when the
+  // next instruction is already reading. A reduction has no gm_valid tag.
+  logic pmu_dot_q, pmu_red_q;
+  always_ff @(posedge i_clk) begin
+    pmu_dot_q <= ex_q.mul_op[3];
+    pmu_red_q <= !i_rst && red_read_q[1];
+  end
+  assign o_pmu_mul = gm_valid_q[0] && (|act_q);
+  assign o_pmu_dot = gm_valid_q[0] && pmu_dot_q && (|act_q[1:0]);
+  // These non-product operations share the integer event with the group
+  // pipeline. One active reduction input, mask word or serial element.
+  assign o_pmu_integer = (pmu_red_q && (|act_q)) || state == ML_WRITE ||
+      (state == LAUNCH && write_element_q);
+  assign o_pmu_iter = state >= ADDRESS && state <= ADVANCE;
 
   assign o_idle = (state == IDLE) && !we_q;
   assign o_we = we_q;

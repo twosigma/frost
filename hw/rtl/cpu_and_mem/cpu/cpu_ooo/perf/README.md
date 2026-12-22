@@ -28,6 +28,8 @@ from memory. The refill events take the `fill` and `fill_prefetch` fields of
 `fill_prefetch` at bit 16. Three instances and the 27-bit L2 write bundle
 form an 81-bit hierarchy. With the fetch-stall flag the CPU bus is 82 bits.
 Privilege filtering uses the mode when the CSR logic samples these pulses.
+With `VECTOR=1` the [vector events](../../../../../../docs/vector-pmu.md)
+at `0x020..0x02f` are available on every HPM counter independently of profiling.
 With `PERF_COUNTERS=1`, every HPM counter also accepts `0x100 + index`
 for events in
 [`PerfHpmEventSelectable`](#profiling-events-on-the-hpm-counters).
@@ -187,7 +189,9 @@ bundle counts in 1 but in none of 7–16; it lands in 35–39 instead.
 
 Counters 20–22 inspect slot 1 only and are one-hot: each cycle counts at most
 one instruction, choosing ID over PD and, within a stage, indirect over JAL
-over branch. They only observe; nothing gates prediction on them.
+over branch. Reserved compressed parcels and fetch faults trap, so they count
+in none of the three. The counters only observe; nothing gates prediction on
+them.
 
 ### Top level 23–41: 2-wide width funnel
 
@@ -204,9 +208,9 @@ same-cycle alignment with other counters shifts.
 |-----|------|------|-----------------|
 | 23 | `IF_DELIVER1` | event | IF handed PD a real slot-1 instruction (once per accepted handoff) |
 | 24 | `IF_DELIVER2` | event | That handoff also carried a real slot-2 instruction (a subset of 23) |
-| 25 | `IF_S2KILL_S1_NATIVE_CTRL` | event | 1-wide handoff: slot 1 is native 32-bit control flow (branch, JAL, JALR), which ends the bundle |
+| 25 | `IF_S2KILL_S1_NATIVE_CTRL` | event | 1-wide handoff: slot 1 is native 32-bit control flow (branch, JAL, JALR) |
 | 26 | `IF_S2KILL_S1_NATIVE_SERIALIZE` | event | 1-wide handoff: slot 1 is a native serializing instruction (SYSTEM except Zimop, MISC-MEM, or AMO), which never leads a pair |
-| 27 | `IF_S2KILL_S1_CTRL` | event | 1-wide handoff: slot 1 is compressed control flow, which ends the bundle |
+| 27 | `IF_S2KILL_S1_CTRL` | event | 1-wide handoff: slot 1 is compressed control flow |
 | 28 | `IF_S2KILL_S2_CLASS` | event | 1-wide handoff: the slot-2 candidate is a class excluded from slot 2 (native SYSTEM except Zimop, MISC-MEM, AMO, FP compute or vector) |
 | 29 | `IF_S2KILL_WINDOW_LIMIT` | event | 1-wide handoff: fewer parcels are available in `fetch_parcel_queue` (including empty/partial bypass) than needed for slot 2 |
 | 30 | `IF_S2KILL_TRANSIENT` | event | 1-wide handoff: a fetch fault on slot 1 or slot 2 kept slot 2 out |
@@ -214,7 +218,7 @@ same-cycle alignment with other counters shifts.
 | 32 | `DISPATCH_FIRE_2` | event | Slot 2 dispatched (`rob_alloc_req_2.alloc_valid`): one per instruction dispatched through slot 2 |
 | 33 | `DISPATCH_SLOT2_PRESENT` | cycle | A real slot-2 instruction is at the dispatch input |
 | 34 | `DISPATCH_SLOT2_FP_SERIALIZED` | cycle | A slot-2 instruction targets the FP RS (an FP compute operation); these never dispatch in slot 2 |
-| 35 | `DISPATCH_SLOT2_BLOCK_S1_BRANCH` | cycle | Slot 2 alone holds the bundle: slot 1 is a branch or jump |
+| 35 | `DISPATCH_SLOT2_BLOCK_S1_BRANCH` | cycle | Slot 2 alone holds the bundle because the control-flow pairing rule rejects it |
 | 36 | `DISPATCH_SLOT2_BLOCK_ROB_FULL2` | cycle | Slot 2 alone holds the bundle: no ROB room for two |
 | 37 | `DISPATCH_SLOT2_BLOCK_RS_FULL2` | cycle | Slot 2 alone holds the bundle: slot 2's RS room check failed |
 | 38 | `DISPATCH_SLOT2_BLOCK_LSQ_FULL2` | cycle | Slot 2 alone holds the bundle: slot 2's LQ or SQ room check failed |

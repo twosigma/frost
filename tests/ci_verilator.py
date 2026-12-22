@@ -475,7 +475,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_csr_order_test_v256] or "
                 "[vec_crypto_irq_test_v128_sha512] or [vec_crypto_irq_test_v128_aes_sha256] or "
                 "[vec_crypto_irq_test_v256_sha512] or [vec_crypto_irq_test_v256_aes_sha256] or "
-                "[vec_arch_test_ or [vec_perf_bench_ or [vec_string_)"
+                "[vec_arch_test_ or [vec_perf_bench_ or [vec_util_matrix] or [vec_string_)"
             ),
         },
         {
@@ -716,6 +716,16 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "coverage": [],
                 "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
                 "pytest_filter": "[vec_perf_bench_v",
+            },
+        },
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Real Programs (Vector programs, utilization)",
+                "workers": 1,
+                "coverage": [],
+                "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                "pytest_filter": "[vec_util_matrix]",
             },
         },
         *(
