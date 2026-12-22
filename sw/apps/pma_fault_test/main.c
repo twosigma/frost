@@ -25,6 +25,8 @@
  *   and atomics, but no fetch.
  *   MMIO [0x4000_0000, 0x4003_1000), APLIC [0x4400_0000, 0x4440_0000)
  *   and IMSIC [0x4800_0000, 0x4820_0000) support loads and stores.
+ * Offsets inside those windows that name no register do not fault: loads
+ * return zero and stores change nothing.
  *
  * The M-mode handler records the first trap and returns to the continuation
  * in mscratch. An ecall after each data-access trigger records cause 11 if
@@ -33,6 +35,8 @@
 
 #include <stdint.h>
 
+#include "dma_engine.h"
+#include "imsic.h"
 #include "trap.h"
 
 #ifndef FROST_DDR_CAPACITY_LOG2_BYTES
@@ -144,13 +148,50 @@ static volatile uint64_t g_ddr_word __attribute__((section(".ddr_data")));
 #define NS16550_SCR 0x4000101Cul
 
 /* Unserved device-quadrant addresses the N loads probe: just past the MMIO
- * window, on both sides of the APLIC, and the top of the quadrant. */
+ * window, on both sides of the APLIC and of the IMSIC, and the top of the
+ * quadrant. */
 static const unsigned long k_unserved_loads[] = {
     0x40031000ul,
     0x43FFFFFCul,
     0x44400000ul,
+    0x47FFFFFCul,
+    0x48200000ul,
     0x7FFFFFFCul,
 };
+
+/* Offsets inside the served windows with no register behind them: past the DMA
+ * engine's registers, in an APLIC page outside both domains, and at offset 0
+ * of the IMSIC page after hart 0's (another hart's message file, if there is
+ * one; those read zero too). */
+static const unsigned long k_reserved_loads[] = {
+    0x40020100ul,
+    0x44010000ul,
+    0x48001000ul,
+};
+
+/* A case that must not fault ends on the ecall after its trigger. */
+static int report_no_fault(const char *name, unsigned long want_epc)
+{
+    int ok = (g_cause == 11u) && (g_epc == want_epc);
+    uart_puts(ok ? "[PASS] " : "[FAIL] ");
+    uart_puts(name);
+    uart_puts(" cause=");
+    uart_hex(g_cause);
+    uart_puts(" epc=");
+    uart_hex(g_epc);
+    uart_puts("\r\n");
+    return ok;
+}
+
+/* Poll hart 0's machine interrupt file until an identity is pending. */
+static unsigned long wait_pending(unsigned int id)
+{
+    for (int i = 0; i < 1000; i++) {
+        if (imsic_read(0, IMSIC_EIP0) & (1ul << id))
+            return 1u;
+    }
+    return 0u;
+}
 
 int main(void)
 {
@@ -388,6 +429,64 @@ int main(void)
 
     RUN_CASE("2: sw   zero, 1(%1)", "r"(unserved));
     all_ok &= report3("N7 misaligned-unserved-sw", 7u, pc, unserved + 1);
+
+    /* O1: reserved offsets read zero without a trap. */
+    for (unsigned i = 0; i < sizeof(k_reserved_loads) / sizeof(k_reserved_loads[0]); i++) {
+        volatile unsigned long got = ~0ul;
+        RUN_CASE("mv   t1, %1\n"
+                 "lw   t2, 0(t1)\n" SREG " t2, 0(%2)",
+                 "r"(k_reserved_loads[i]),
+                 "r"(&got));
+        all_ok &= report_no_fault("O1 reserved-lw", pc);
+        all_ok &= check_value("O1 reserved-lw-zero", got, 0u);
+    }
+
+    /* O2: without address bit 8, these two stores would reach the DMA engine's
+     * CTRL and PATTERN registers. The value sets neither START nor ABORT. */
+    volatile uint32_t *const dma_pattern = dma_engine_reg(DMA_ENGINE_PATTERN);
+    *dma_pattern = 0x13579BDFu;
+    *scr = 0x5Au;
+    RUN_CASE("mv   t1, %1\n"
+             "li   t2, 0xECA86420\n"
+             "sw   t2, 0(t1)\n"
+             "sw   t2, 0x18(t1)",
+             "r"(0x40020100ul));
+    all_ok &= report_no_fault("O2 reserved-sw-dma", pc);
+    all_ok &= check_value("O2 dma-pattern-unchanged", *dma_pattern, 0x13579BDFu);
+    all_ok &= check_value("O2 scr-unchanged", *scr, 0x5Au);
+
+    /* O3: without address bit 16, this store would set the root APLIC
+     * domain's IE and DM bits. */
+    volatile uint32_t *const domaincfg = (volatile uint32_t *) 0x44000000ul;
+    uint32_t domaincfg_before = *domaincfg;
+    *domaincfg = 0x104u;
+    all_ok &= check_value("O3 domaincfg-ie-before", domaincfg_before & 0x100u, 0u);
+    all_ok &= check_value("O3 domaincfg-ie-writable", *domaincfg & 0x100u, 0x100u);
+    *domaincfg = domaincfg_before;
+    RUN_CASE("mv   t1, %1\n"
+             "li   t2, 0x104\n"
+             "sw   t2, 0(t1)",
+             "r"(0x44010000ul));
+    all_ok &= report_no_fault("O3 reserved-sw-aplic", pc);
+    all_ok &= check_value("O3 domaincfg-unchanged", *domaincfg, domaincfg_before);
+
+    /* O4: identity 5 stored to a reserved word of the IMSIC page after hart
+     * 0's (word offsets other than 0 and 4 are reserved for any hart count)
+     * sets nothing in hart 0's file. The later identity 6, sent the same way,
+     * bounds the wait. */
+    imsic_write(0, IMSIC_EIP0, 0ul);
+    imsic_send(0, 0, 5u);
+    all_ok &= check_value("O4 imsic-id5-arrives", wait_pending(5u), 1u);
+    imsic_write(0, IMSIC_EIP0, 0ul);
+    RUN_CASE("mv   t1, %1\n"
+             "li   t2, 5\n"
+             "sw   t2, 0(t1)",
+             "r"(0x48001008ul));
+    all_ok &= report_no_fault("O4 reserved-sw-imsic", pc);
+    imsic_send(0, 0, 6u);
+    all_ok &= check_value("O4 imsic-id6-arrives", wait_pending(6u), 1u);
+    all_ok &= check_value("O4 imsic-id5-clear", imsic_read(0, IMSIC_EIP0) & (1ul << 5), 0u);
+    imsic_write(0, IMSIC_EIP0, 0ul);
 
     uart_puts(all_ok ? "\r\n<<PASS>>\r\n" : "\r\n<<FAIL>>\r\n");
     for (;;) {

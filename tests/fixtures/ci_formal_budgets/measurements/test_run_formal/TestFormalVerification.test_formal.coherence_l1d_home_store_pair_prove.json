@@ -1,7 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_store_pair_prove]": {
-    "seconds": 302.027,
-    "peak_bytes": 1315184640,
-    "source": "local-l1d-home-proof-split"
+    "seconds": 437,
+    "source": "local-l1d-restored-proofs",
+    "observations": [
+      {
+        "seconds": 302.027,
+        "peak_bytes": 1315184640,
+        "source": "local-l1d-home-proof-split"
+      }
+    ]
   }
 }
