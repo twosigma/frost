@@ -786,6 +786,111 @@ async def test_absent_trigger_program_buffer(dut: Any) -> None:
 
 @cocotb.test()
 @takes_last_edge
+async def test_branch_fallthrough_recovery(dut: Any) -> None:
+    """Observe actual two-wide allocations, retirement, trap precision and debugger stops."""
+    dm = await _halt_for_trigger_probe(dut)
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    data = 0x1F000
+    handler = 0x1E800
+    await dm.write_mem(handler, 4, INSN_EBREAK)
+    await dm.write_csr(CSR_MTVEC, handler)
+    await dm.write_gpr(10, data)
+    await dm.write_gpr(11, 0x35)
+
+    async def observe(pc: int, successor: int) -> tuple[bool, list[int]]:
+        paired = False
+        retired: list[int] = []
+        running = False
+        for _ in range(10000):
+            await RisingEdge(cpu_clock(dut))
+            await ReadOnly()
+            running |= not int(cpu.csr_debug_mode.value)
+            if not running:
+                continue
+            first = unpack_rob_alloc_req(int(cpu.rob_alloc_req.value))
+            if first["alloc_valid"] and first["pc"] == pc:
+                second = unpack_rob_alloc_req(int(cpu.rob_alloc_req_2.value))
+                assert first["is_branch"] and not first["is_jal"]
+                if second["alloc_valid"]:
+                    assert not first["predicted_taken"] and not second["is_branch"]
+                    assert second["pc"] == successor
+                    paired = True
+            if int(cpu.dbg_rob_commit_reg_valid.value):
+                retired.append(int(cpu.dbg_rob_commit_reg_pc.value))
+            if int(cpu.dbg_rob_commit_2_reg_valid.value):
+                retired.append(int(cpu.dbg_rob_commit_2_reg_pc.value))
+            if int(cpu.csr_debug_mode.value):
+                return paired, retired
+        raise AssertionError(f"no debug re-entry at {pc:#x}")
+
+    # BEQ x8, zero, +8 or C.BEQZ x8, +8. Fill to the common target with
+    # C.NOPs. A dependent read there checks the restored mapping on a miss.
+    for index, (kind, length, partner, width) in enumerate(
+        (
+            ("alu", 2, 0x0485, 2),  # C.ADDI x9, 1
+            ("load", 4, 0x6104, 2),  # C.LD x9, 0(x10)
+            ("store", 2, store(11, 10, 8), 4),
+            ("alu", 4, addi(9, 9, 1), 4),
+            ("trap", 4, 0, 2),  # C.UNIMP
+            ("step", 4, store(11, 10, 8), 4),
+        )
+    ):
+        pc = 0x1E100 + 16 * index
+        successor = pc + length
+        branch = 0xC401 if length == 2 else 0x0004_0463
+        pair = branch | (partner << (8 * length))
+        for offset in range(length + width, 8, 2):
+            pair |= 1 << (offset * 8)
+        await dm.write_mem(pc, 8, pair, fence=False)
+        await dm.write_mem(pc + 8, 8, addi(12, 9, 1) | (INSN_EBREAK << 32))
+        await dm.set_step(kind == "step")
+
+        # Predictor memories can start randomized. Train with real fall-through
+        # outcomes until a paired dispatch is observed, then change direction.
+        for taken in (False, True):
+            for _ in range(8):
+                await dm.write_mem(data, 8, 0x42, fence=False)
+                await dm.write_gpr(8, 0 if taken else 1)
+                await dm.write_gpr(9, 0x10)
+                await dm.write_dpc(pc)
+                trap_before = await dm.read_csr(CSR_MEPC)
+                observer = cocotb.start_soon(observe(pc, successor))
+                await dm.resume(wait_halted=True)
+                paired, retired = await observer
+                trap = kind == "trap" and not taken
+                executed = not (trap or taken or kind == "step")
+                assert retired.count(pc) == 1 and retired.count(successor) == int(
+                    executed
+                ), (kind, taken, retired)
+                value = (
+                    {"alu": 0x11, "load": 0x42}.get(kind, 0x10) if executed else 0x10
+                )
+                assert await dm.read_gpr(9) == value
+                assert await dm.read_mem(data, 8) == (
+                    0x35 if executed and kind == "store" else 0x42
+                )
+                if kind == "step":
+                    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_STEP
+                    assert await dm.read_dpc() == (pc + 8 if taken else successor)
+                else:
+                    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_EBREAK
+                    assert await dm.read_dpc() == (handler if trap else pc + 12)
+                    if trap:
+                        assert await dm.read_csr(CSR_MCAUSE) == 2
+                    else:
+                        assert await dm.read_gpr(12) == value + 1
+                assert await dm.read_csr(CSR_MEPC) == (
+                    successor if trap else trap_before
+                )
+                if paired:
+                    break
+                assert not taken, f"missing predicted-NT pair at {pc:#x}"
+            else:
+                raise AssertionError(f"no paired dispatch at {pc:#x}")
+
+
+@cocotb.test()
+@takes_last_edge
 async def test_absent_trigger_step(dut: Any) -> None:
     """Step to the probe, then take its illegal-instruction trap before halting."""
     dm = await _halt_for_trigger_probe(dut)

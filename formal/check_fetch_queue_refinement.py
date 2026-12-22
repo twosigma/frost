@@ -36,12 +36,13 @@ TASK = ROOT / "sim_build/fetch_queue_refinement"
 REFERENCE = "2c162d85ef7d04c591f8a1238ab6e58685209bc7"
 QUEUE = "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv"
 IF = "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv"
-# Keep fetch suppression in both sides while comparing queue encodings.
-FETCH_SUPPRESSION_REFERENCE = "6304d913bd2a41b7ed9268432f7e81ec2f125de2"
-SHORT_WINDOW_REFERENCE = "0ada53f595328d074d83c487d42dd1b1cb53c904"
+# Combine the scalar queue consumer with the registered F1 owner interface.
+FRONTEND_REFERENCE = "9173f2a991a928cea75acc8d52ee9eb2a6076874"
+SCALAR_DRAIN_REFERENCE = "0ada53f595328d074d83c487d42dd1b1cb53c904"
 REFERENCE_BY_PATH = {
-    IF: SHORT_WINDOW_REFERENCE,
-    "hw/rtl/cpu_top/frost_hart.sv": FETCH_SUPPRESSION_REFERENCE,
+    IF: FRONTEND_REFERENCE,
+    "hw/rtl/cpu_top/frost_hart.sv": FRONTEND_REFERENCE,
+    "hw/rtl/cpu_top/frost_fetch_owner.sv": FRONTEND_REFERENCE,
 }
 sys.path.insert(0, str(ROOT / "tests"))
 from test_yosys_equivalence import (  # noqa: E402
@@ -61,18 +62,72 @@ def git_source(path):
         ["git", "show", f"{reference}:{path}"], cwd=ROOT
     ).decode()
     if path == IF:
-        # The pre-redesign IF already includes short fetch windows. Compose
-        # only the later trap-held next-line output gate; no state changes.
+        scalar = subprocess.check_output(
+            ["git", "show", f"{SCALAR_DRAIN_REFERENCE}:{IF}"], cwd=ROOT
+        ).decode()
+        # Keep the reference scalar queue instance and full-parcel drain.
+        # The registered window certificate governs availability on both sides.
+        for begin, end in (
+            ("  logic [2:0] q_pop_count;", "  // Derive drain availability"),
+            ("  parcel_t view0,", "  wire _unused_if ="),
+        ):
+            source = (
+                source[: source.index(begin)]
+                + scalar[scalar.index(begin) : scalar.index(end)]
+                + source[source.index(end) :]
+            )
+        # Both consumers take arbitrary memory predecode bits. rvc_predecode
+        # checks the encoding separately against the raw parcel decode.
+        a = source.index("  // Reuse predecoded hw_is_indirect")
+        b = source.index("  // Walk instruction boundaries", a)
+        source = (
+            source[:a]
+            + """  logic [3:0] cond_branch;
+  for (genvar h = 0; h < 4; h++) begin : gen_classes
+    localparam int Base = (h / 2) * riscv_pkg::ImemSidebandWidth + h % 2;
+    assign hw_is_control[h] = i_instr_sideband[Base+riscv_pkg::ImemSbIsControlLo];
+    assign cond_branch[h] = i_instr_sideband[Base+riscv_pkg::ImemSbCondBranchLo];
+  end
+"""
+            + source[b:]
+        )
+        source = source.replace("ImemSbSlot2StartValid", "ImemSbSlot2StartNonctrl")
+        source = re.sub(r"\bslot2_start_valid\b", "slot2_start_nonctrl", source)
         edits = [
-            ("  immu #(\n", "  logic immu_line_after_ok;\n  immu #(\n"),
             (
-                ".o_line_after_ok(o_fetch_line_after_ok)",
-                ".o_line_after_ok(immu_line_after_ok)",
+                "(f1_src_btb_comp ? btb_ctrl_comp : btb_ctrl_nat)",
+                "hw_is_control[f1_btb_pos]",
             ),
             (
-                "  assign o_fetch_pa_hold = 1'b0;",
-                "  assign o_fetch_line_after_ok = immu_line_after_ok && !i_fetch_trap_hold;\n"
-                "  assign o_fetch_pa_hold = 1'b0;",
+                "res.allows_slot2_after = p_allows_s2;",
+                "res.allows_slot2_after = p_allows_s2 || "
+                "(riscv_pkg::PairBranchFallthrough && cond_branch[p_hw_idx] && "
+                "!(f1_req_q.btb_taken && f1_req_q.btb_pos == p_hw_idx));",
+            ),
+            (
+                "s2_have_bytes && !s2_fault && s2_p.slot2_start_nonctrl;",
+                "s2_have_bytes && !s2_fault && (s2_p.slot2_start_nonctrl || s2_p.is_control) && "
+                "!(s1_p.is_control && s2_p.is_control);",
+            ),
+            (
+                "o_tage_lookup_hist = s2_valid_raw ?",
+                "o_tage_lookup_hist = s2_valid_raw && !s1_p.is_control ?",
+            ),
+            (
+                "kill_class               = !s1_fault && s1_p.allows_slot2_after",
+                "kill_class = !s1_fault && !s1_p.is_control && s1_p.allows_slot2_after",
+            ),
+            (
+                "kill_window_limit = !s1_fault && s1_p.allows_slot2_after",
+                "kill_window_limit = !s1_fault && !s1_p.is_control && s1_p.allows_slot2_after",
+            ),
+            (
+                "kill_transient = s1_fault || (s1_p.allows_slot2_after",
+                "kill_transient = s1_fault || (!s1_p.is_control && s1_p.allows_slot2_after",
+            ),
+            (
+                "!s2_p.slot2_start_nonctrl;",
+                "!(s2_p.slot2_start_nonctrl || s2_p.is_control);",
             ),
         ]
         for before, after in edits:
@@ -139,7 +194,7 @@ def elaborate(
             ),
             "head_refill": (
                 "old_ctl[Index] | appended",
-                "old_ctl[Index] ^ 5'b00010 | appended",
+                "old_ctl[Index] ^ 6'b000010 | appended",
             ),
             "metadata": ("(STOP_META_THRESH - Arrives)", "STOP_META_THRESH"),
             "bank_cancel": (
@@ -309,7 +364,9 @@ def probe(module, state, net, alias, next_state=False):
     return alias
 
 
-def relation(gold, gate, states, prefix, parcel_width, fault, allows, start, rawlow):
+def relation(
+    gold, gate, states, prefix, parcel_width, fault, allows, start, rawlow, control
+):
     """Return SV for complete current/next queue representation relations."""
     rel = {"q": [], "d": []}
     for when in rel:
@@ -387,8 +444,8 @@ def relation(gold, gate, states, prefix, parcel_width, fault, allows, start, raw
         r += [f"{mc} >= (" + " + ".join(marker_terms) + ")"]
         for k in range(4):
             value = f"{arr}[4'({head} + 4'd{k})]"
-            projection = f"{{({value}[{rawlow}+:2] != 2'b11), {value}[{fault}], {value}[{allows}], {value}[{start}], {value}[{parcel_width}]}}"
-            r += [f"({cnt} <= {k}) || ({ctl}[{k * 5}+:5] == {projection})"]
+            projection = f"{{{value}[{control}], ({value}[{rawlow}+:2] != 2'b11), {value}[{fault}], {value}[{allows}], {value}[{start}], {value}[{parcel_width}]}}"
+            r += [f"({cnt} <= {k}) || ({ctl}[{k * 6}+:6] == {projection})"]
         rel[when] = (declarations, "(" + ") &&\n(".join(r) + ")")
     return rel
 
@@ -520,7 +577,18 @@ def prove(
         sorted(set(states[0]) - set(paired)),
         sorted(set(states[1]) - set(paired.values())),
     ]
-    rel = relation(gold, gate, states, prefix, width, fault, allows, start, rawlow)
+    rel = relation(
+        gold,
+        gate,
+        states,
+        prefix,
+        width,
+        fault,
+        allows,
+        start,
+        rawlow,
+        73 if actual or integrated else 3,
+    )
     if integrated:
         for when in ("q", "d"):
             nxt = when == "d"
@@ -703,9 +771,7 @@ endmodule
             path: REFERENCE_BY_PATH.get(path, REFERENCE)
             for path in ([QUEUE, IF] if actual or integrated else [QUEUE])
         },
-        reference_if_suppression=FETCH_SUPPRESSION_REFERENCE
-        if actual or integrated
-        else None,
+        reference_scalar_drain=SCALAR_DRAIN_REFERENCE if actual or integrated else None,
         paired_state_bits=len(paired),
         related_gold_bits=len(free[0]),
         related_gate_bits=len(free[1]),
