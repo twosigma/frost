@@ -780,7 +780,6 @@ module h2_dispatch #(
       .MISALIGNED_HW(1'b1),
       .XLEN(riscv_pkg::XLEN),
       .CMO_HOME(1'b1),
-      .MEM_BYTE_ADDR_WIDTH(riscv_pkg::LowBramAddrBits),
       .VARIABLE_UNCACHED(1'b1),
       .MMIO_ADDR(riscv_pkg::MmioWindowAddr),
       .CACHED_BASE(riscv_pkg::DdrBase),

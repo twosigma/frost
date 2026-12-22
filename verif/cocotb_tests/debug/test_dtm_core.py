@@ -65,6 +65,8 @@ class DebugModuleModel:
             await FallingEdge(dut.i_clk)
             self._cycle += 1
             dut.i_dmi_resp_valid.value = 0
+            if int(dut.i_power_on_rst.value):
+                self._answers.clear()  # this reset also reaches the module
             if int(dut.o_dmi_cancel.value):
                 assert not int(dut.o_dmi_req_valid.value)
                 self.cancelled += len(self._answers)
@@ -188,6 +190,9 @@ async def _setup(dut: Any) -> tuple[Bscan, DebugModuleModel]:
     jtag = Bscan(dut)
     model = DebugModuleModel(dut)
     await jtag.idle(4)
+    # Before its first reset edge, random core-side state can look like a
+    # request. Count only what follows the release.
+    model.requests.clear()
     dut.i_power_on_rst.value = 0
     dut.i_tck_power_on_rst.value = 0
     await jtag.idle(4)
@@ -203,6 +208,69 @@ async def _wait_answered(jtag: Bscan, model: DebugModuleModel, count: int) -> No
     raise AssertionError(
         f"{len(model.requests)} requests, busy {int(jtag.dut.busy.value)}"
     )
+
+
+@cocotb.test()
+@cocotb.parametrize(before=("failed", "busy"))
+async def test_first_capture_after_power_on(dut: Any, before: str) -> None:
+    """The first dmi scan after power-on reset captures op 0 and requests nothing.
+
+    Keep this test first in the file: its first scan then sees the power-up
+    state, which a random start randomizes. The second reset interrupts a
+    sticky failure or a request in flight. The captured address and data are
+    logged but not checked: §6.1.5 lists zero for both, but dtm_core leaves
+    them unspecified until a request completes.
+    """
+    jtag, model = await _setup(dut)
+
+    async def first_scan(when: str) -> None:
+        count = len(model.requests)
+        captured = await jtag.capture_shift(OP_NOP, DMI_WIDTH, dmi=True)
+        await jtag.update(dmi=True)
+        await jtag.idle(40)
+        cocotb.log.info(
+            "%s: op=%d address=%#x data=%#x",
+            when,
+            captured & 3,
+            captured >> 34,
+            (captured >> 2) & 0xFFFF_FFFF,
+        )
+        assert captured & 3 == STATUS_OK
+        assert _dmistat(await jtag.dtmcs()) == 0
+        assert len(model.requests) == count, "a nop scan reached the module"
+
+    await first_scan("power-on")
+    await jtag.dmi(OP_WRITE, 0x15, 0x1234_5678)
+    assert await jtag.result() == (STATUS_OK, 0)
+    await jtag.dmi(OP_READ, 0x15)
+    assert await jtag.result() == (STATUS_OK, 0x1234_5678)
+    if before == "failed":
+        model.resp_op = STATUS_FAILED
+    else:
+        model.latency = 10_000
+    await jtag.dmi(OP_READ, 0x2A)
+    if before == "failed":
+        await _wait_answered(jtag, model, 3)
+    else:
+        await jtag.idle(8)
+        assert len(model.requests) == 3 and int(dut.busy.value)
+    # Without a reset, the next capture reports the earlier access.
+    expected = STATUS_FAILED if before == "failed" else STATUS_BUSY
+    assert (await jtag.dmi(OP_NOP))[0] == expected
+    assert _dmistat(await jtag.dtmcs()) == expected
+
+    dut.i_power_on_rst.value = 1
+    dut.i_tck_power_on_rst.value = 1
+    model.resp_op = STATUS_OK
+    model.latency = 2
+    await jtag.idle(4)
+    dut.i_power_on_rst.value = 0
+    dut.i_tck_power_on_rst.value = 0
+    await jtag.idle(4)
+    await first_scan(f"reset after {before}")
+    await jtag.dmi(OP_READ, 0x15)
+    assert await jtag.result() == (STATUS_OK, 0x1234_5678)
+    assert model.requests[3:] == [(OP_READ, 0x15, 0)]
 
 
 @cocotb.test()
