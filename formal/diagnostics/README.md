@@ -14,9 +14,9 @@ allows a matching identity with a stale address and can fail
 an input guarantee identifies a caller obligation. Check the actual producer
 before treating it as a hardware failure.
 
-These tasks are local because several deliberately ask for excluded traces
-or challenge assertions outside their contract. The wider data searches also
-lack CI runtime measurements. They keep the normal solver exit status. An
+The local files mix positive witnesses, deliberately excluded traces and
+checks outside a caller's contract. They keep the normal solver exit status.
+The [in-contract CI cases](../README.md#in-contract-witnesses) run separately. An
 unreached cover is evidence only within its bound unless a constraint or
 fixed connection excludes the event outright. A cover by itself establishes
 no safety result. Run the matching safety task separately.
@@ -56,15 +56,82 @@ the same v8 goal for 36 cycles with eager service, a different store page
 and no competing readers. They leave the initial byte and response data
 free and keep all 36 route checks. They test this one schedule only.
 
-For `fp_owners`, `owner_cover` checks all five conflict and recovery goals.
-`fixed_inputs_cover` isolates the four direct exclusions from the computed
-tail mask. `gather_cover` checks for service beside an FP write.
-
 `LOCAL_FORMAL_TARGETS` in [the runner](../../tests/test_run_formal.py) lists
 the local files and tasks. They share the runner's define checks and artifact
 validation with [the main suite](../README.md). They are excluded from
 pytest parametrization, CI result reuse, the default CLI run and a bare
 `--task` filter. Use `--list-targets` to see both lists.
+
+## Input contracts and measured bounds
+
+The FP queue model excludes v0 dependencies, head reads, flushes and response
+errors. These four goals make `fixed_inputs_cover` a negative control.
+`owner_cover` also asks for a conflict beyond the first register. Four
+32-bit elements fill one 128-bit register, so clearing its bit leaves no
+later register. The search timed out during step 12. The independent
+gather witness keeps these restrictions.
+
+In `array_lane:nolane_cover`, the held pair was reached at step 13 but
+`DATA_BYTE=-1` disables the comparison. The enabled local searches choose
+a symbolic byte. CI checks block RAM lanes 0 and 31 separately, UltraRAM
+lane 5 and hit-port lane 0.
+
+Four BMCs remove a caller guarantee. The early bridge releases
+`a_home_grant_address` and fails `p_grant_address` at step 4. The two PD
+tasks release `a_slot1_rs2` and `a_slot2_rs2` respectively. The load queue
+releases `a_preissue_candidate_tag`. In the earlier pre-#1116 runs on
+#1111, those last three stopped during model preparation (`ERROR (count)`,
+exit code 16, before solving): Yosys counted 84, 100 and 257 assertions
+against script pins of 82, 98 and 252, taking 0.895677495 s / 88,162,304 B,
+3.255331323 s / 186,359,808 B and 13.460361059 s / 475,545,600 B. On #1112,
+#1116 updated those pins to 84/26, 100/34 and 258/44 assertions/covers
+(including `p_sq_exclude_disjoint_byte` added in #1112). All three repaired
+scripts complete preparation and produce Boolector counterexamples at step 2
+(`FAIL (assertion)`, exit code 2): `pd_stage.p_slot1_bits24_20_match_instruction`
+for `backing_bmc`,
+`pd_id_slot2_redirect_formal.u_pd_stage.p_formal_slot2_dir_redirect_is_its_branch`
+and `pd_id_slot2_redirect_formal.u_pd_stage.p_slot2_early_rs2_matches_instruction`
+for `pd_source_bmc`, and
+`load_queue._witness_.check_assert_load_queue_sv_1621_22631` for
+`lq_identity:bmc`.
+
+The free VMU overwrite cover exhausts steps 0 through 15 without either
+goal. The depth-24 cover reaches the query for step 22 before the external
+limit. ABC last reports frame 13 in the depth-24 safety run. Both results
+remain open. Step 24 of the directed program is outside both search
+bounds.
+
+The table records direct SBY wall seconds and container `memory.peak` in
+bytes, one task per pinned container on 2026-12-21. The step is the last
+reached cover or the failing assertion. A dash means no trace. The
+external limits are 119.5 seconds for in-contract tasks, 75 seconds for
+the earlier negative-control runs, and 180 seconds for the three #1116
+runs. The CI budget records use separate complete pytest invocations.
+
+| Local task | Kind | Depth | Result | Step | Seconds | Peak bytes |
+| --- | --- | ---: | --- | ---: | ---: | ---: |
+| `fp_owners:owner_cover` | Excluded | 20 | Timeout | - | 75.031499478 | 599,982,080 |
+| `fp_owners:fixed_inputs_cover` | Excluded | 20 | FAIL (unreached) | - | 31.217567958 | 606,121,984 |
+| `fp_owners:gather_cover` | In contract | 20 | PASS | 14 | 47.389949751 | 640,888,832 |
+| `vmu_data:byte_cover` | In contract | 16 | PASS | 13 | 22.751052627 | 519,049,216 |
+| `vmu_data:wide_byte_cover` | In contract | 15 | PASS | 13 | 68.181183846 | 1,566,666,752 |
+| `vmu_data:denied_cover` | In contract | 18 | PASS | 7 | 5.129697563 | 134,615,040 |
+| `vmu_data:overwrite_cover` | In contract | 16 | FAIL (unreached) | - | 37.996429927 | 726,949,888 |
+| `vmu_data:overwrite_long_cover` | In contract | 24 | Timeout | - | 119.525327147 | 1,742,544,896 |
+| `vmu_data:route_long_bmc` | In contract | 24 | Timeout | - | 119.589531565 | 981,823,488 |
+| `vmu_data:overwrite_program_cover` | In contract | 36 | PASS | 24 | 11.297708039 | 292,904,960 |
+| `vmu_data:overwrite_program_bmc` | In contract | 36 | PASS | - | 14.316501756 | 292,499,456 |
+| `vmu_data:error_wait_cover` | In contract | 18 | PASS | 10 | 7.571685948 | 201,916,416 |
+| `array_lane:nolane_cover` | Excluded | 30 | FAIL (unreached) | 13 | 21.777562637 | 561,713,152 |
+| `array_lane:bram_cover` | In contract | 30 | PASS | 13 | 13.017434245 | 403,800,064 |
+| `array_lane:uram_cover` | In contract | 40 | PASS | 21 | 30.719096636 | 707,096,576 |
+| `array_lane:hit_port_cover` | In contract | 30 | PASS | 13 | 13.905844783 | 404,320,256 |
+| `pd_operands:backing_bmc` | Premise removed (#1116) | 10 | FAIL (assertion) | 2 | 2.115045572 | 88,379,392 |
+| `pd_operands:pd_source_bmc` | Premise removed (#1116) | 8 | FAIL (assertion) | 2 | 5.153170017 | 190,521,344 |
+| `bridge_address:bmc` | Premise removed | 12 | FAIL (assertion) | 4 | 0.493401966 | 40,632,320 |
+| `bridge_address:reuse_cover` | In contract | 20 | PASS | 9 | 0.705825727 | 42,278,912 |
+| `bridge_address:dma_write_cover` | In contract | 20 | PASS | 2 | 0.444886187 | 37,011,456 |
+| `lq_identity:bmc` | Premise removed (#1116) | 12 | FAIL (assertion) | 2 | 26.219405399 | 482,672,640 |
 
 ## Recovery and fetch
 

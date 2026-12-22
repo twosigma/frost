@@ -2233,6 +2233,38 @@ this launch. The 16-entry cases take 89 and 63 seconds with peaks of
 90-second SBY limits. Every internal limit exceeds 2.2 times its measurement;
 exact per-case durations and peaks are recorded in the CI budget fixture.
 
+## In-contract witnesses
+
+The Harness reachability shard runs the following cases from reset. Each
+cover asks whether the check can fire under its input contract. Safety
+comes from the paired BMC or induction. The bridge searches have 180-second
+limits and the other cases have 600-second limits.
+
+| CI target and task | Depth | Safety companion | Witness |
+| --- | ---: | --- | --- |
+| `bridge_requests:reuse_cover` | 20 | `coherence_control:coh_reader_prove` | An early grant reuses a released identity at a different address. The home must return the current address. |
+| `bridge_requests:dma_write_cover` | 20 | `coherence_control:coh_ingress_prove` | The source-2 DMA bridge accepts a write. |
+| `fp_store_gather:gather_cover` | 20 | `vec_fp_mem_overlap:queue_bmc` | A store promoted from the second descriptor gathers a register during an FP write. The queue cutpoints and all 12 assertions apply. |
+| `array_held_hit:bram_cover`, `bram31_cover` | 30 | `coherence_array_equiv:coh_array_equiv_data0_bmc`, `coh_array_equiv_data31_bmc` | A block RAM hit holds response data for byte 0 or 31 across a stall. |
+| `array_held_hit:uram_cover` | 40 | `coherence_array_equiv:coh_array_equiv_uram_data5_bmc` | The held UltraRAM response compares byte 5. |
+| `array_held_hit:hit_port_cover` | 30 | `coherence_array_equiv:coh_array_equiv_port_data0_bmc` | The held response compares byte 0 with the extra hit port enabled. |
+| `vmu_forwarding:byte_cover`, `wide_byte_cover` | 16, 15 | `vec_vmu_ctx:route_bmc`, `route_v512_bmc` | A store accepted before the load data arrives sends a changed, nonzero byte at VLEN 128 or 512. |
+| `vmu_forwarding:denied_cover`, `error_wait_cover` | 18 | `vec_vmu_ctx:ctx_grant_bmc`, `err_bmc` | A denied read gets service for the same register, or a load fails while its dependent store waits. |
+| `vmu_forwarding:overwrite_program_cover` | 36 | `vmu_forwarding:overwrite_program_bmc` | Load 1 overwrites load 0's byte and store 2 sends load 1's value. |
+
+In the one-way array cases, the last accepted update must be a partial
+write with different values for the compared byte and its neighbor. The
+held hit must return distinct bytes from that row with comparison enabled.
+The [local lane searches](diagnostics/README.md) let the solver choose a
+trace-constant lane. CI fixes the lane to match each data proof.
+
+The VMU routing covers check the store trigger and the delivered byte
+separately. The overwrite pair checks one schedule with two full aligned
+loads to v8 and a store to another page. Service is eager and other readers
+are idle. The initial byte and response data are free. The BMC checks all
+36 route assertions over frames 0 through 35. Its result does not extend
+the unrestricted routing bound.
+
 ## Two kinds of target
 
 Property targets check a module's own assertions, usually with `bmc` from

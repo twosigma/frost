@@ -1,0 +1,23 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[array_held_hit_hit_port_cover]": {
+    "seconds": 22.335607924,
+    "sby_elapsed_whole_seconds": 20,
+    "memory_peak_bytes": 419049472,
+    "source": "local-in-contract-witnesses-post1167",
+    "memory_source": "local-in-contract-witnesses-post1167",
+    "observations": [
+      {
+        "seconds": 14.292805144,
+        "sby_seconds": 13.511042922,
+        "memory_peak_bytes": 413138944,
+        "source": "local-in-contract-witnesses"
+      },
+      {
+        "seconds": 22.335607924,
+        "sby_elapsed_whole_seconds": 20,
+        "memory_peak_bytes": 419049472,
+        "source": "local-in-contract-witnesses-post1167"
+      }
+    ]
+  }
+}
