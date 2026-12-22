@@ -1937,6 +1937,9 @@ and each `--seed-sweep` worker also seed DDR unless the job explicitly supplies
 `FROST_DDR_MODEL_SEED`. In that case DDR stays pinned and the string makes
 the list of sweep seeds repeatable. Replay with the printed seed and the same
 job environment. IRQ sweeps build the program with each worker's own budget.
+If `FROST_DDR_MODEL_SEED` is set and no cocotb seed is, the runner also derives
+`RANDOM_SEED` from it, so cocotb seeds Python's `random` from the job's seed
+and not from the time. The named fixed sequences do not depend on it.
 
 The following unit targets include directed operand cases alongside their
 random traffic. Run a target normally for both, or select the new functions
@@ -6059,7 +6062,7 @@ settings to the tool directly, as in
 | `FROST_COCOTB_MEM_CONFIG` | Application memory tier (`bram` default, or `ddr`) |
 | `EXTRA_CFLAGS` | Additional firmware compiler flags. `scripts/frost.py` forwards them to the container. |
 | `FROST_RANDOM_START_SEED` | Seed string enabling random register and memory power-up state; each run prints the string and Verilator seed |
-| `FROST_DDR_MODEL_SEED` | Draws latency (1 to 160 cycles), jitter and reorder for whole-SoC and direct DDR simulations. Selects independent DDR channel phases and AXI streams. The runner prints the effective settings including pinned terms. It also seeds the cocotb AXI traffic, response timing, and reordering. Cache harnesses keep their compiled timing triple. |
+| `FROST_DDR_MODEL_SEED` | Draws latency (1 to 160 cycles), jitter and reorder for whole-SoC and direct DDR simulations. Selects independent DDR channel phases and AXI streams. The runner prints the effective settings including pinned terms. It also seeds the cocotb AXI traffic, response timing, and reordering, and cocotb itself unless `COCOTB_RANDOM_SEED` or `RANDOM_SEED` is set. Cache harnesses keep their compiled timing triple. |
 | `FROST_DDR_STRESS` | Defaults to 1 with a DDR seed, 0 otherwise. Enables next-edge and consecutive responses. The IRQ and archived vector comparisons retain compatibility timing. |
 | `FROST_DDR_MAX_STALL` | Maximum consecutive injected stalls on each of AR, AW and W independently (0..65535, default 3 in stress mode, otherwise 0). A full queue can still block requests. |
 | `FROST_DDR_{RD,WR,AR,AW,W}_SEED` | Override individual service or READY phases with values from 1 to 65535. |
