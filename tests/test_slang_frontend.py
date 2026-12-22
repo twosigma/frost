@@ -49,10 +49,12 @@ def test_vector_views_cover_build_and_simulation_settings() -> None:
     x3, vcu118, *simulations = slang.vector_cases()
     board = (slang.ROOT / "boards/x3/x3_frost.sv").read_text()
     registry = (slang.ROOT / "tests/test_run_cocotb.py").read_text()
-    board_vlen = re.search(r"\.VLEN\((\d+)\)", board)
+    board_vlen = re.search(r"\bparameter\s+int\s+unsigned\s+VLEN\s*=\s*(\d+)", board)
     assert board_vlen is not None
-    assert ".VECTOR(1'b1)" in board
-    assert ".VECTOR_ADVERTISE(1'b1)" in board
+    assert re.search(r"\bparameter\s+bit\s+VECTOR\s*=\s*1'b1\b", board)
+    assert re.search(r"\bparameter\s+bit\s+VECTOR_ADVERTISE\s*=\s*VECTOR\b", board)
+    for name in ("VECTOR", "VLEN", "VECTOR_ADVERTISE"):
+        assert f".{name}({name})" in board
     assert dict(x3.parameters)["VLEN"] == board_vlen[1]
     for hardware in (x3, vcu118):
         assert hardware.name.startswith("synthesis/")
@@ -71,6 +73,27 @@ def test_vector_views_cover_build_and_simulation_settings() -> None:
     for case in (x3, vcu118, *simulations):
         assert case.top == "frost"
         assert dict(case.parameters)["VECTOR"] == "1"
+
+
+def test_x3_board_view_reads_the_scalar_build() -> None:
+    """The scalar view reads the X3 board top with the --no-vector generics."""
+    (case,) = slang.x3_board_cases()
+    assert case.name == "synthesis/xilinx/scalar-x3/x3_frost"
+    assert case.top == "x3_frost"
+    assert dict(case.parameters) == {"VECTOR": "0", "VECTOR_ADVERTISE": "0"}
+    (unit,) = case.units
+    assert {"-DSYNTHESIS", "-DFROST_XILINX_PRIMS"} <= set(unit.options)
+    assert str(slang.ROOT / "boards/x3/x3_frost.sv") in unit.sources
+    board = (slang.ROOT / "boards/x3/x3_frost.sv").read_text()
+    # The wrapper fixes the rest of the X3 configuration.
+    for setting in (
+        ".ENABLE_CACHED_TIER(1)",
+        ".USE_BEHAVIORAL_DDR(0)",
+        ".MISALIGNED_HW(1'b1)",
+    ):
+        assert setting in board
+    tcl = (slang.ROOT / "fpga/build/build_step.tcl").read_text()
+    assert "-generic VECTOR=0 -generic VECTOR_ADVERTISE=0" in tcl
 
 
 def test_formal_read_sets_preserve_task_defines_and_parameters(tmp_path: Path) -> None:

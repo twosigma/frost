@@ -1280,6 +1280,16 @@ if {$step eq "synth"} {
         if {$normal_fetch_lines ne "256"} {
             lappend synth_args -generic NORMAL_FETCH_LINES=$normal_fetch_lines
         }
+        # build.py --no-vector exports FROST_VECTOR=0. The board top includes
+        # the vector unit by default.
+        set x3_vector [getenv_default FROST_VECTOR 1]
+        if {$x3_vector ni {0 1}} {
+            error "FROST_VECTOR must be 0 or 1 (got '$x3_vector')"
+        }
+        if {$x3_vector eq "0"} {
+            lappend synth_args -generic VECTOR=0 -generic VECTOR_ADVERTISE=0
+            puts "X3 vector unit omitted (VECTOR=0, VECTOR_ADVERTISE=0)"
+        }
     }
     set cpu_clk_div [getenv_default FROST_CPU_CLK_DIV 1]
     if {$cpu_clk_div ne "1"} {
