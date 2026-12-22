@@ -4496,9 +4496,7 @@ def test_vcu118_cluster_floorplan_matches_the_links(
         timeout=10,
     )
     assert kind_query.returncode == 0, kind_query.stderr
-    assert kind_query.stdout.split("\n")[:-1] == [
-        kinds[link] for link in sorted(kinds)
-    ]
+    assert kind_query.stdout.split("\n")[:-1] == [kinds[link] for link in sorted(kinds)]
 
     xdc = (REPO_ROOT / "boards/vcu118/constr/vcu118_cluster_slr1.xdc").read_text()
     for region, expected in into.items():
