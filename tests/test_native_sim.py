@@ -4330,10 +4330,11 @@ def _load_boot_runner(name: str) -> Any:
 
 @pytest.mark.parametrize("name", ["flash_boot", "uboot_boot"])
 def test_boot_runners_build_the_design_of_each_profile(name: str) -> None:
-    """The boot runners' designs: integer, purecap, and Zyhybrid with integer images.
+    """The boot runners' designs: integer, purecap, and Zyhybrid.
 
     --hybrid adds both RVY defines and nothing else, so the integer chain runs
-    unchanged on the hybrid design; it cannot be combined with --purecap.
+    unchanged on the hybrid design. uboot_boot.py also takes it with --purecap,
+    for the purecap OpenSBI and U-Boot built for the same design.
     """
     runner = _load_boot_runner(name)
 
@@ -4349,8 +4350,10 @@ def test_boot_runners_build_the_design_of_each_profile(name: str) -> None:
         "+define+FROST_RVY_HYBRID=1",
     ]
     source = (NATIVE_DIR / f"{name}.py").read_text(encoding="utf-8")
-    assert "builds = parser.add_mutually_exclusive_group()" in source
-    assert 'builds.add_argument(\n        "--hybrid"' in source
+    exclusive = "builds = parser.add_mutually_exclusive_group()" in source
+    assert exclusive == (name == "flash_boot")
+    if name == "uboot_boot":
+        assert defines(True, True) == defines(False, True)
 
 
 @pytest.mark.skipif(shutil.which("dtc") is None, reason="dtc is not installed")

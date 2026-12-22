@@ -737,7 +737,10 @@ def test_purecap_firmware_tree_follows_the_cpu_clock() -> None:
     """The purecap firmware's tree is the committed one at the rated clock only."""
     purecap_mk = (REPO_ROOT / "sw/uboot/purecap.mk").read_text()
     assert "FPGA_CPU_CLK_FREQ ?= 200000000" in purecap_mk
-    assert "ifeq ($(strip $(FPGA_CPU_CLK_FREQ)),200000000)" in purecap_mk
+    assert (
+        "ifeq ($(DTS_VARIANT) $(strip $(FPGA_CPU_CLK_FREQ)),purecap 200000000)"
+        in purecap_mk
+    )
     assert "--cpu-clock-hz $(strip $(FPGA_CPU_CLK_FREQ))" in purecap_mk
 
 

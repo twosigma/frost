@@ -121,6 +121,7 @@ fpga/site.env
 # VCU118 boot firmware sources and device tree output.
 /sw/uboot/build/
 /sw/uboot/build-purecap/
+/sw/uboot/build-purecap-hybrid/
 /sw/apps/rvy_directed/build/
 /sw/apps/rvy_hybrid_stress/build/
 /boards/vcu118/frost.dtb

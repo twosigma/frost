@@ -28,6 +28,12 @@
 # patches-purecap/ (a hart without Zyhybrid, and "go" for bare-metal
 # applications) and the two FROST drivers.
 #
+# FROST_PURECAP_HYBRID=1 builds the same firmware for the Zyhybrid design
+# (FROST_RVY_HYBRID=1), in build-purecap-hybrid: OpenSBI and U-Boot are entered
+# in integer pointer mode and switch to capability pointer mode themselves, and
+# U-Boot starts an integer kernel. That design resets in integer pointer mode
+# and its boot ROM and FSBL are the integer ones, so "firmware" leaves them out.
+#
 # UBOOT_CONFIG_FRAGMENT names an optional file of CONFIG_ lines that replace
 # the same symbols of the defconfig, for a simulation image that runs a boot
 # command without a console: configs/frost_purecap_go_sim.config starts the
@@ -49,7 +55,20 @@ UBOOT_PURECAP_REV  := 067d43784ced4768825fd5b40e2ea98a11608341
 OPENSBI_PURECAP_REPO := https://github.com/Capabilities-Limited/cheri-alliance-opensbi.git
 OPENSBI_PURECAP_REV  := 03d9696f100369e8aca2eef65b24d137d3e43ab9
 
+FROST_PURECAP_HYBRID ?= 0
+ifeq ($(FROST_PURECAP_HYBRID),1)
+BUILD_DIR ?= $(CURDIR)/build-purecap-hybrid
+OPENSBI_PURECAP_ARCH := $(FROST_PURECAP_ARCH)_zyhybrid
+UBOOT_HYBRID_FRAGMENT := configs/frost_purecap_hybrid.config
+DTS_VARIANT := hybrid-linux
+else ifeq ($(FROST_PURECAP_HYBRID),0)
 BUILD_DIR ?= $(CURDIR)/build-purecap
+OPENSBI_PURECAP_ARCH := $(FROST_PURECAP_ARCH)
+UBOOT_HYBRID_FRAGMENT :=
+DTS_VARIANT := purecap
+else
+$(error FROST_PURECAP_HYBRID must be 0 or 1)
+endif
 JOBS ?= 8
 UBOOT_SOURCE   := $(BUILD_DIR)/u-boot-source
 UBOOT_OUTPUT   := $(BUILD_DIR)/u-boot-out
@@ -59,6 +78,7 @@ UBOOT_PATCHES  := $(sort $(wildcard patches-purecap/*.patch))
 OPENSBI_PATCHES := $(sort $(wildcard patches-purecap-opensbi/*.patch))
 UBOOT_DEFCONFIG := frost_vcu118_purecap_defconfig
 UBOOT_CONFIG_FRAGMENT ?=
+UBOOT_FRAGMENTS := $(strip $(UBOOT_HYBRID_FRAGMENT) $(UBOOT_CONFIG_FRAGMENT))
 
 LLVM_BIN := $(FROST_RVY_LLVM)/bin
 PURECAP_APP_ARGS := FROST_PURECAP=1 FROST_RVY_LLVM="$(FROST_RVY_LLVM)"
@@ -98,7 +118,7 @@ $(OPENSBI_SOURCE)/.frost-source: $(OPENSBI_PATCHES) purecap.mk
 	touch "$@"
 
 $(BUILD_DIR)/u-boot.bin: $(UBOOT_SOURCE)/.frost-source frost_net10g_uboot.c frost_spi.c \
-		configs/$(UBOOT_DEFCONFIG) $(UBOOT_CONFIG_FRAGMENT) Makefile purecap.mk check_config.py
+		configs/$(UBOOT_DEFCONFIG) $(UBOOT_FRAGMENTS) Makefile purecap.mk check_config.py
 	cp frost_net10g_uboot.c "$(UBOOT_SOURCE)/drivers/net/frost_net10g.c"
 	cp frost_spi.c "$(UBOOT_SOURCE)/drivers/spi/frost_spi.c"
 	@if ! grep -q CONFIG_FROST_NET10G "$(UBOOT_SOURCE)/drivers/net/Makefile"; then \
@@ -109,11 +129,11 @@ $(BUILD_DIR)/u-boot.bin: $(UBOOT_SOURCE)/.frost-source frost_net10g_uboot.c fros
 		printf '\nobj-$$(CONFIG_FROST_SPI) += frost_spi.o\n' >> "$(UBOOT_SOURCE)/drivers/spi/Makefile"; \
 		printf '\nconfig FROST_SPI\n\tbool "FROST SPI controller"\n\tdepends on DM_SPI\n' >> "$(UBOOT_SOURCE)/drivers/spi/Kconfig"; \
 	fi
-	@# The defconfig, with the fragment's symbols replacing its own.
-	@if [ -n "$(UBOOT_CONFIG_FRAGMENT)" ]; then \
-		symbols=$$(sed -n 's/^\(# \)\{0,1\}\(CONFIG_[A-Za-z0-9_]*\).*/\2/p' "$(UBOOT_CONFIG_FRAGMENT)" | paste -sd'|'); \
+	@# The defconfig, with the fragments' symbols replacing its own.
+	@if [ -n "$(UBOOT_FRAGMENTS)" ]; then \
+		symbols=$$(sed -n 's/^\(# \)\{0,1\}\(CONFIG_[A-Za-z0-9_]*\).*/\2/p' $(UBOOT_FRAGMENTS) | paste -sd'|'); \
 		grep -v -E "^(# )?($$symbols)[= ]" configs/$(UBOOT_DEFCONFIG) > "$(BUILD_DIR)/frost_defconfig"; \
-		cat "$(UBOOT_CONFIG_FRAGMENT)" >> "$(BUILD_DIR)/frost_defconfig"; \
+		cat $(UBOOT_FRAGMENTS) >> "$(BUILD_DIR)/frost_defconfig"; \
 	else \
 		cp configs/$(UBOOT_DEFCONFIG) "$(BUILD_DIR)/frost_defconfig"; \
 	fi
@@ -121,10 +141,12 @@ $(BUILD_DIR)/u-boot.bin: $(UBOOT_SOURCE)/.frost-source frost_net10g_uboot.c fros
 	$(UBOOT_MAKE) $(UBOOT_DEFCONFIG)
 	python3 check_config.py "$(BUILD_DIR)/frost_defconfig" "$(UBOOT_OUTPUT)/.config"
 	$(UBOOT_MAKE) -j$(JOBS)
+ifneq ($(FROST_PURECAP_HYBRID),1)
 	@# The hart has capability pointer mode only: no mode switch may be left.
 	@if "$(LLVM_BIN)/llvm-objdump" -d "$(UBOOT_OUTPUT)/u-boot" | grep -E '\sy(modesw[yi]|moder|modew)\s'; then \
 		echo "u-boot contains a Zyhybrid instruction" >&2; exit 1; \
 	fi
+endif
 	cp "$(UBOOT_OUTPUT)/u-boot" "$(BUILD_DIR)/u-boot.elf"
 	cp "$(UBOOT_OUTPUT)/u-boot.bin" "$@"
 
@@ -138,7 +160,7 @@ $(BUILD_DIR)/fw_jump.bin: $(OPENSBI_SOURCE)/.frost-source ../../linux/opensbi_fr
 		../../linux/opensbi_build.py purecap.mk
 	python3 ../../linux/opensbi_build.py --out "$(OPENSBI_OUTPUT)" --jobs $(JOBS) \
 	  --source "$(OPENSBI_SOURCE)" --llvm "$(FROST_RVY_LLVM)" \
-	  --isa $(FROST_PURECAP_ARCH) --abi $(FROST_PURECAP_ABI) --no-frost-patch
+	  --isa $(OPENSBI_PURECAP_ARCH) --abi $(FROST_PURECAP_ABI) --no-frost-patch
 	cp "$(OPENSBI_OUTPUT)/platform/generic/firmware/fw_jump.elf" "$(BUILD_DIR)/fw_jump.elf"
 	cp "$(OPENSBI_OUTPUT)/platform/generic/firmware/fw_jump.bin" "$@"
 
@@ -155,23 +177,25 @@ $(shell mkdir -p "$(BUILD_DIR)" && { echo "$(strip $(FPGA_CPU_CLK_FREQ))" | \
 endif
 
 dtb: $(BUILD_DIR)/frost.dtb
-ifeq ($(strip $(FPGA_CPU_CLK_FREQ)),200000000)
+ifeq ($(DTS_VARIANT) $(strip $(FPGA_CPU_CLK_FREQ)),purecap 200000000)
 $(BUILD_DIR)/frost.dtb: ../../boards/vcu118/dts/frost_vcu118_purecap.dts ../../boards/vcu118/dts/frost_vcu118.dts $(DTB_CLOCK_STAMP)
 	mkdir -p "$(BUILD_DIR)"
 	dtc -I dts -O dtb -o "$@" "$<"
 else
 $(BUILD_DIR)/frost.dtb: ../../boards/vcu118/dts/gen_device_tree.py ../../boards/vcu118/dts/frost_vcu118.dts $(DTB_CLOCK_STAMP)
 	mkdir -p "$(BUILD_DIR)"
-	python3 ../../boards/vcu118/dts/gen_device_tree.py --variant purecap \
-	  --cpu-clock-hz $(strip $(FPGA_CPU_CLK_FREQ)) -o "$(BUILD_DIR)/frost_vcu118_purecap_clocked.dts"
-	dtc -I dts -O dtb -o "$@" "$(BUILD_DIR)/frost_vcu118_purecap_clocked.dts"
+	python3 ../../boards/vcu118/dts/gen_device_tree.py --variant $(DTS_VARIANT) \
+	  --cpu-clock-hz $(strip $(FPGA_CPU_CLK_FREQ)) -o "$(BUILD_DIR)/frost_vcu118_clocked.dts"
+	dtc -I dts -O dtb -o "$@" "$(BUILD_DIR)/frost_vcu118_clocked.dts"
 endif
 
 firmware: all opensbi dtb
+ifneq ($(FROST_PURECAP_HYBRID),1)
 	$(MAKE) -C ../apps/bootrom $(PURECAP_APP_ARGS)
 	cp ../apps/bootrom/sw.bin "$(BUILD_DIR)/bootrom.bin"
 	$(MAKE) -C ../apps/fsbl $(PURECAP_APP_ARGS)
 	cp ../apps/fsbl/sw.bin "$(BUILD_DIR)/fsbl.bin"
+endif
 
 # The fetched sources stay; only what was built goes.
 clean:
@@ -179,4 +203,4 @@ clean:
 	$(RM) "$(BUILD_DIR)/u-boot.bin" "$(BUILD_DIR)/u-boot.elf" "$(BUILD_DIR)/fw_jump.bin" \
 	  "$(BUILD_DIR)/fw_jump.elf" "$(BUILD_DIR)/frost.dtb" "$(BUILD_DIR)/frost_defconfig" \
 	  "$(BUILD_DIR)/bootrom.bin" "$(BUILD_DIR)/fsbl.bin" "$(DTB_CLOCK_STAMP)" \
-	  "$(BUILD_DIR)/frost_vcu118_purecap_clocked.dts"
+	  "$(BUILD_DIR)/frost_vcu118_clocked.dts"

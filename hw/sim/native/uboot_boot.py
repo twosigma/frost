@@ -36,7 +36,9 @@ Two settings make the run fit simulation and both are set here:
 (assembled with the RVY LLVM) and builds the design with FROST_RVY=1.
 --hybrid keeps the integer stub and images and builds the Zyhybrid design
 (FROST_RVY=1 and FROST_RVY_HYBRID=1), which leaves reset in Integer Pointer
-Mode; the run prints the SHA-256 of both images. --app
+Mode; the run prints the SHA-256 of both images. --purecap --hybrid boots the
+purecap images of FROST_PURECAP_HYBRID=1 on the Zyhybrid design: the stub is the
+integer one, and OpenSBI switches to Capability Pointer Mode itself. --app
 preloads one more image in the slot after the tree (the packer's initramfs
 slot) for a U-Boot built with a boot command that copies it to its load
 address and starts it with go; --app-build NAME builds sw/apps/NAME of this
@@ -98,10 +100,10 @@ def run(command: list[str], **kwargs: object) -> None:
 def design_defines(purecap: bool, hybrid: bool) -> str:
     """Return the Verilator arguments of the design the run boots."""
     design = f"-GCLK_FREQ_HZ={SIM_CLK_HZ}"
-    if purecap:
-        design += " +define+FROST_RVY=1"
-    elif hybrid:
+    if hybrid:
         design += " +define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1"
+    elif purecap:
+        design += " +define+FROST_RVY=1"
     return design
 
 
@@ -251,12 +253,14 @@ def main(argv: list[str] | None = None) -> int:
         help="build sw/apps/NAME as a go application (needs --purecap) and preload it",
     )
     parser.add_argument("--out", required=True, help="output directory")
-    builds = parser.add_mutually_exclusive_group()
-    builds.add_argument(
-        "--purecap", action="store_true", help="RVY design, purecap stub"
+    parser.add_argument(
+        "--purecap", action="store_true", help="RVY design, purecap images and stub"
     )
-    builds.add_argument(
-        "--hybrid", action="store_true", help="Zyhybrid design, integer stub"
+    parser.add_argument(
+        "--hybrid",
+        action="store_true",
+        help="Zyhybrid design, integer stub; with --purecap, the purecap images "
+        "built with FROST_PURECAP_HYBRID=1",
     )
     parser.add_argument("--llvm", help="RVY LLVM install prefix (with --purecap)")
     parser.add_argument(
@@ -289,9 +293,10 @@ def main(argv: list[str] | None = None) -> int:
         )
     app = Path(args.app) if args.app else None
     if args.app_build:
-        if not args.purecap:
+        if not args.purecap or args.hybrid:
             sys.exit(
-                "uboot_boot.py: --app-build builds a purecap application: give --purecap"
+                "uboot_boot.py: --app-build builds an application for the purecap "
+                "design: give --purecap, without --hybrid"
             )
         app = build_app(args.app_build, out, rvy_llvm(args.llvm), args.cross)
     if app is not None:
@@ -321,10 +326,12 @@ def main(argv: list[str] | None = None) -> int:
         "--model",
         "FROST U-Boot boot lane" + (" (purecap)" if args.purecap else ""),
     ]
+    if args.purecap and args.hybrid:
+        pack.append("--rvy-hybrid")
     if app is not None:
         pack += ["--initrd", str(app)]
     run(pack)
-    if args.purecap:
+    if args.purecap and not args.hybrid:
         write_purecap_shim(out, rvy_llvm(args.llvm))
     run([sys.executable, str(DWORD_MEM), str(out / "sw.mem"), str(out / "sw64.mem")])
     for name in ("frost.dtb", "sw.mem", "sw_ddr.mem"):
