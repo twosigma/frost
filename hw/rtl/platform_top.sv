@@ -518,7 +518,7 @@ module platform_top #(
       .MEMORY_LINK_STAGES(MEMORY_LINK_STAGES),
       .ENABLE_COHERENCE(ENABLE_CACHED_TIER != 0),
       .RESET_NEXT(1'b1),
-      .RESET_ASYNC(ASYNC_CPU_CLOCK)
+      .RESET_ASYNC(1'b0)
   ) cpu (
       .i_clk(cpu_clk),
       .i_rst(cpu_rst),

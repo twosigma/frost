@@ -170,8 +170,10 @@ module nic_engine #(
   // ---- reset controller and register bridge ------------------------------------------------
   logic reset_req, stop_dma, soft_rst, reset_busy, front_idle, wide_mode, rx_csum_en;
   logic core_rst_next;
-  (* keep = "true", equivalent_register_removal = "no", max_fanout = 64 *)logic rst_q;
-  (* keep = "true", equivalent_register_removal = "no", max_fanout = 128 *)logic nic_rst_q;
+  /* verilator lint_off PROCASSINIT */
+  (* keep = "true", equivalent_register_removal = "no", max_fanout = 64 *)logic rst_q = 1'b1;
+  (* keep = "true", equivalent_register_removal = "no", max_fanout = 128 *)logic nic_rst_q = 1'b1;
+  /* verilator lint_on PROCASSINIT */
   logic reg_wr_en, reg_wr64_en;
   logic [11:0] reg_wr_offset, reg_rd_offset;
   logic [31:0] reg_wr_data;

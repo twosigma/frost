@@ -19,7 +19,9 @@
 // not clocked its synchronous state through reset. Assertion is asynchronous.
 // o_a_rst_next and o_b_rst_next rise with o_a_rst and o_b_rst and fall one edge
 // of their own clock earlier (see cdc_reset_sync's o_rst_next).
-module cdc_reset_pair (
+module cdc_reset_pair #(
+    parameter int unsigned STAGES = 3
+) (
     input  logic i_arst,
     input  logic i_a_clk,
     input  logic i_b_clk,
@@ -28,7 +30,7 @@ module cdc_reset_pair (
     output logic o_a_rst_next,
     output logic o_b_rst_next
 );
-  localparam int unsigned Stages = 3;
+  localparam int unsigned Stages = STAGES;
   logic a_reset, b_reset;
   cdc_reset_sync #(
       .STAGES(Stages)
@@ -48,7 +50,7 @@ module cdc_reset_pair (
   );
   // Each peer chain asserts asynchronously through the other clock's
   // reset flop. It cannot start shifting until that clock has run, then
-  // still needs all three local edges. This covers the local chain too
+  // still needs all STAGES local edges. This covers the local chain too
   // and leaves a single flop driving each reset and its early tap.
   cdc_reset_sync #(
       .STAGES(Stages)
