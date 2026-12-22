@@ -699,3 +699,17 @@ an exact first-word illegal instruction. The guest needs tracefs and a matching
 loader and library set. A paired emulator receipt covers only that staged root.
 Deployed roots require independent discovery and execution evidence. The
 default build and the version 1 execution bundle keep their original interface.
+
+Hardware has no `v=false` switch, so a hardware root is checked one boot at a
+time. The bundle directory needs a file named `pair` holding exactly 32
+lower-case hexadecimal digits with no trailing newline; the launcher exits with
+status 2 on anything else. Run
+`./frost_rva23_launch --suite rva23_u_state --manifest ./build.json` there and
+check the saved output with `verify --suite rva23_u_state --single-boot
+--nonce DIGITS`. The checker requires all five stages of each of the eight
+compiler cells, the loader trials and the timebase from the guest's device
+tree. Its V-off control is the policy stage, whose child has V clear in its
+`AT_HWCAP` and traps on its first vector word while `hwprobe` and the
+launcher's own `AT_HWCAP` keep V. The disabled-tagging check runs only under
+the emulator. The guest's C library and loader must be the build sysroot's
+files, since the checker compares their hashes.

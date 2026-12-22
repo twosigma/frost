@@ -327,8 +327,16 @@ def frame(record: list[str]) -> None:
     )
 
 
-def cell(row: dict[str, Any], entry: dict[str, Any], libraries: set[str]) -> None:
-    """Require a live mapping and exact PC, result, process and trace evidence."""
+def cell(
+    row: dict[str, Any],
+    entry: dict[str, Any],
+    libraries: set[str],
+    timebase: int = 10000000,
+) -> None:
+    """Require a live mapping and exact PC, result, process and trace evidence.
+
+    ``timebase`` is the rate of the guest's time CSR, 10 MHz on ``virt``.
+    """
     pid = row["pid"]
     assert row["status"] == row["signal"] == row["errno"] == row["timeout"] == 0
     assert (
@@ -384,7 +392,7 @@ def cell(row: dict[str, Any], entry: dict[str, Any], libraries: set[str]) -> Non
     assert row["release"] - row["start"] <= 180000 and row["end"] - row["release"] <= (
         180000 if row["stage"] == "active" else 25000
     )
-    assert ticks[-1] - ticks[2] <= 250000000, "first-use timeout"
+    assert ticks[-1] - ticks[2] <= 25 * timebase, "first-use timeout"
     if row["stage"] in ("default", "inherit"):
         assert row["previous"] == (26 if row["stage"] == "inherit" else 2)
     else:
@@ -395,11 +403,13 @@ def cell(row: dict[str, Any], entry: dict[str, Any], libraries: set[str]) -> Non
     low, ns, high = row["mono"]
     assert ticks[0] < low <= high <= ticks[1] and ns > 0, "trace clock"
 
-    # The virt timebase is 10 MHz. Ftrace prints microseconds.
+    # Convert ticks to nanoseconds. Ftrace prints microseconds.
     def within(match: re.Match[str], start: int, end: int) -> bool:
         value = int(match[1]) * 10**9 + int(match[2].ljust(9, "0"))
         return (
-            ns + (start - high) * 100 - 1000 <= value <= ns + (end - low) * 100 + 1000
+            ns + (start - high) * 10**9 // timebase - 1000
+            <= value
+            <= ns + (end - low) * 10**9 // timebase + 1000
         )
 
     timestamp = r"(\d+)\.(\d+):"
@@ -484,7 +494,12 @@ def cell(row: dict[str, Any], entry: dict[str, Any], libraries: set[str]) -> Non
 
 
 def transcript(raw: bytes, manifest: Path, lock: dict[str, Any]) -> None:
-    """Require exactly one discovery, ordered matrix and terminal per boot."""
+    """Require exactly one discovery, ordered matrix and terminal per boot.
+
+    A ``deployed`` lock is one hardware boot with V enabled. Its V-off evidence
+    is the per-process policy cell, so it has no ``disabled`` row and takes the
+    timebase from its own discovery record.
+    """
     data, audit = bundle(manifest)
     rows = [json.loads(s) for s in raw.splitlines()]
     for n, r in enumerate(rows):
@@ -501,7 +516,18 @@ def transcript(raw: bytes, manifest: Path, lock: dict[str, Any]) -> None:
     )
     d = rows[0]["platform"]
     assert d["version"] == 2 and d["manifest"] == digest(manifest)
-    assert bytes.fromhex(d["timebase"]) == (10000000).to_bytes(4, "big")
+    deployed = lock["mode"] == "deployed"
+    timebase = 10000000
+    if deployed:
+        timebase = int.from_bytes(bytes.fromhex(d["timebase"]), "big")
+        assert len(bytes.fromhex(d["timebase"])) == 4 and 10**6 <= timebase <= 10**9, (
+            "timebase"
+        )
+        assert all(r["stage"] != "disabled" for r in rows), "emulator-only row"
+        assert d["hwcap"] & (1 << 21), "launcher HWCAP"
+        assert d["root"] and d["firmware"] and d["vector_control"] >= 0, "provenance"
+    else:
+        assert bytes.fromhex(d["timebase"]) == timebase.to_bytes(4, "big")
     assert d["hart"] == 0 and d["online"] == 1 and d["launcher"] == data["launcher"]
     assert bytes.fromhex(d["kernel"]).decode() == kernel.KERNEL_RELEASE
     assert (
@@ -512,7 +538,7 @@ def transcript(raw: bytes, manifest: Path, lock: dict[str, Any]) -> None:
         d[k]["rc"] == d[k]["errno"] == 0 for k in ("all", "pinned")
     )
     pairs = d["all"]["pairs"]
-    on = lock["mode"] == "qemu-on"
+    on = deployed or lock["mode"] == "qemu-on"
     assert (
         pairs[8] == [-1, 0]
         and pairs[0][1] & 1
@@ -530,6 +556,7 @@ def transcript(raw: bytes, manifest: Path, lock: dict[str, Any]) -> None:
     assert {"CONFIG_RISCV_ISA_V=y", "CONFIG_RISCV_ISA_SUPM=y"} <= set(d["config"])
     if on:
         assert bytes.fromhex(d["tag_policy"]).strip() == b"0"
+    if on and not deployed:
         denied = rows.pop(1)
         assert (
             denied["stage"],
@@ -572,7 +599,26 @@ def transcript(raw: bytes, manifest: Path, lock: dict[str, Any]) -> None:
             r,
             audit["artifacts"][r["cell"]],
             set(audit["libraries"].values()) | {data["fixture"]},
+            timebase,
         )
+
+
+def verify_single_boot(
+    manifest: Path, records: Path, nonce: str | None = None
+) -> dict[str, Any]:
+    """Check one hardware boot, whose V-off control is the per-process policy cell.
+
+    ``nonce`` is the 32 hex digits of the bundle's ``pair`` file, which the
+    launcher stamps into the run of every record.
+    """
+    raw = records.read_bytes()
+    lines = raw.splitlines()
+    assert lines, "no records"
+    run = json.loads(lines[0])["run"]
+    assert re.fullmatch("[0-9a-f]{32}-deployed", run), "run"
+    assert nonce is None or run == nonce + "-deployed", "nonce"
+    transcript(raw, manifest, dict(mode="deployed", run=run))
+    return dict(suite="rva23_u_state", run=run, records=len(lines))
 
 
 def verify_pair(manifest: Path, records: Path) -> None:

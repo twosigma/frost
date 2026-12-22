@@ -27,8 +27,13 @@ TOPS = (
     "h5_vector_memory",
     "h6_vector_execute",
     "h7_bus",
+    "h8_fetch_pc",
+    "h9_l1d",
 )
 PERIOD = {1: "3.103030303", 2: "6.206060606"}
+# The focused cuts: the fetch tier with its PC, and the L1D with its request
+# router. They sit outside the paired comparison matrix.
+FOCUSED = (8, 9)
 
 
 def require(condition, detail):
@@ -105,12 +110,14 @@ class Case:
         require(all(type(v) is bool for v in asdict(f).values()), "capability")
         h = self.h
         require(
-            h in range(1, 8) and self.div in PERIOD and self.ddr in (30, 31), "header"
+            h in range(1, len(TOPS)) and self.div in PERIOD and self.ddr in (30, 31),
+            "header",
         )
         require(h == 7 or not (self.split or self.dual or self.por), "bus branch")
         require((h == 1 or not self.trap) and (h == 3 or not self.strict), "fetch cut")
         require(
-            self.width in (128, 256, 512) and (h != 1 or self.width == 256), "width"
+            self.width in (128, 256, 512) and (h not in (1, 8, 9) or self.width == 256),
+            "width",
         )
         require(
             self.misses in (1, 2, 3, 4, 8)
@@ -125,13 +132,13 @@ class Case:
         require(self.prefetch == 3, "three data identities")
         require((self.fill is None) == (self.cross is None), "fill and crossing")
         for key, supported, choices in (
-            ("keys", f.has_keys and h != 6, (1, 2)),
+            ("keys", f.has_keys and h not in (6, 9), (1, 2)),
             ("fill", f.has_vector and h in (4, 5, 7), (0, 3, 6)),
             ("cross", f.has_vector and h in (4, 5, 7), (0, 1)),
-            ("any_free", f.has_vector and h != 1, (0, 1)),
-            ("pairing", f.has_pairing, (0, 1)),
-            ("probe", f.has_filter and h in (3, 4, 7), (0, 1, 2)),
-            ("overlap", f.has_overlap and h in (3, 4, 7), (0,)),
+            ("any_free", f.has_vector and h not in (1, 8, 9), (0, 1)),
+            ("pairing", f.has_pairing and h != 9, (0, 1)),
+            ("probe", f.has_filter and h in (3, 4, 7, 9), (0, 1, 2)),
+            ("overlap", f.has_overlap and h in (3, 4, 7, 9), (0,)),
         ):
             value = getattr(self, key)
             require(
@@ -152,19 +159,19 @@ class Case:
             return default if value is None else value
 
         h = self.h
-        cache = h in (3, 4, 7)
+        cache = h in (3, 4, 7, 9)
         agent = h in (4, 5, 7)
         return dict(
-            keys="na" if h == 6 else (self.keys or (2 if f.has_keys else 1)),
+            keys="na" if h in (6, 9) else (self.keys or (2 if f.has_keys else 1)),
             fill=option("fill", f.has_vector, agent, 6),
             cross=option("cross", f.has_vector, agent, 1),
-            any_free=option("any_free", f.has_vector, h != 1, 1),
+            any_free=option("any_free", f.has_vector, h not in (1, 8, 9), 1),
             sideband=86 if f.has_pairing else 80,
-            pairing=option("pairing", f.has_pairing, h not in (1, 6), 1),
+            pairing=option("pairing", f.has_pairing, h not in (1, 6, 9), 1),
             probe=option("probe", f.has_filter, cache, 2),
             overlap=option("overlap", f.has_overlap, cache, 1),
             reset_hold=int(self.split and f.has_reset_hold) if h == 7 else "na",
-            exclusion=int(f.has_exclusion) if h not in (1, 6) else "na",
+            exclusion=int(f.has_exclusion) if h not in (1, 6, 8, 9) else "na",
             frequency=self.frequency if h == 7 else "na",
         )
 
@@ -176,7 +183,10 @@ class Case:
             "FROST_VIVADO_SYNTH",
             f"FROST_DDR_CAPACITY_LOG2_BYTES={self.ddr}",
         ]
-        params = {"KEYS": eff["keys"]} if self.h == 1 else {"V_BITS": self.width}
+        if self.h == 1:
+            params = {"KEYS": eff["keys"]}
+        else:
+            params = {} if self.h in FOCUSED else {"V_BITS": self.width}
         for enabled, flag in (
             (self.split, "SPLIT_CPU"),
             (self.dual, "DUAL_NIC"),
@@ -184,6 +194,7 @@ class Case:
             (self.trap, "TRAP"),
             (self.h == 1 and f.has_pairing, "R2"),
             (self.h in (1, 2, 5) and f.has_keys, "HAS_FETCH_PAGE_KEYS"),
+            (self.h == 9 and self.overlap == 0, "SERIAL_WRITE"),
         ):
             if enabled:
                 defines.append("OOC_" + flag)
@@ -229,7 +240,8 @@ class Case:
                 ".SIM_FAST_MAINT(SIM_FAST_MAINT)",
                 "l1d",
                 "WRITE_OVERLAP",
-                self.overlap,
+                # h9 instantiates the L1D in its own template.
+                None if self.h == 9 else self.overlap,
             ),
         ):
             if file == name and value is not None:
@@ -261,19 +273,24 @@ def matrix():
                 yield Case(7, div, split=split, dual=dual, por=por)
 
 
+def focused():
+    """Return the focused cuts, preview rate first like the matrix."""
+    return [Case(h, div) for div in (2, 1) for h in FOCUSED]
+
+
 def controls(case, features):
     """Cross independent controls only where that consumer exists."""
     axes = {}
     h = case.h
-    if features.has_keys and h != 6:
+    if features.has_keys and h not in (6, 9):
         axes["keys"] = (None, 1, 2)
-    if features.has_vector and h != 1:
+    if features.has_vector and h not in (1, 8, 9):
         axes["any_free"] = (None, 0, 1)
-    if features.has_pairing:
+    if features.has_pairing and h != 9:
         axes["pairing"] = (0, 1)
-    if features.has_filter and h in (3, 4, 7):
+    if features.has_filter and h in (3, 4, 7, 9):
         axes["probe"] = (None, 0, 1, 2)
-    if features.has_overlap and h in (3, 4, 7):
+    if features.has_overlap and h in (3, 4, 7, 9):
         axes["overlap"] = (None, 0)
     if h == 6:
         axes["cached_tier"] = (0, 1)
@@ -292,7 +309,10 @@ def comparisons(case):
 
     Roles are externally resolved source identities. Settings describe caller
     requests, so the implicit mode and its explicit equivalent remain distinct.
+    The focused cuts have no paired roles.
     """
+    if case.h in FOCUSED:
+        return
     cache = case.h in (3, 4, 7)
     agent = case.h in (4, 5, 7)
     chain = (
