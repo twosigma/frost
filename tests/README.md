@@ -487,6 +487,8 @@ The pinned kernel's default user-access policy denies direct `rdcycle` and
 `rdinstret` reads, direct `hpmcounter3` reads and `cbo.inval`. The `Zicntr`,
 `Zihpm` and `Zicbom` rows therefore have to raise `SIGILL` at that instruction
 with memory untouched; the `Zicbom` row runs `cbo.clean` and `cbo.flush` first.
+The reported fault address has to be the instruction's offset from where the
+binary's file offset 0 is mapped.
 The report marks those requirements denied, and the bare-metal suite runs the
 instructions from U-mode with access granted. Missing advertisement, any other
 denial, unexpected signals or missing loader evidence leave Linux qualification

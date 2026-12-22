@@ -43,6 +43,17 @@ COMPILERS = ("gcc", "clang")
 MATRIX: tuple[tuple[str, str, str], ...] = tuple(
     product(COMPILERS, ("O2", "O3"), ("static", "pie"))
 )
+LAUNCHER = "frost_rva23_launch"
+FIXTURE = "libstatefixture.so"
+MISSING = "negative/missing"
+# Everything the two suites build to run on a guest. The exec payloads and the
+# state cells share the compiler-cell names. No default Linux image holds any.
+GUEST_ARTIFACTS: tuple[str, ...] = (
+    LAUNCHER,
+    FIXTURE,
+    MISSING,
+    *("-".join(combo) for combo in MATRIX),
+)
 LOADERS = {
     "musl": "/lib/ld-musl-riscv64.so.1",
     "glibc": "/lib/ld-linux-riscv64-lp64d.so.1",
@@ -340,7 +351,7 @@ def build(
             if form != "object":
                 assert re.search(r"^\s+TLS\s+0x", info, re.M), f"{name} missing TLS"
         for needed in re.findall(r"Shared library: \[([^]]+)\]", info):
-            if state and needed == "libstatefixture.so":
+            if state and needed == FIXTURE:
                 continue
             manifest["libraries"][needed] = digest(resolve(root, needed))
         return dict(
@@ -350,7 +361,7 @@ def build(
             **counts,
         )
 
-    launcher = "frost_rva23_launch"
+    launcher = LAUNCHER
     run(
         gcc,
         sysflag,
@@ -365,7 +376,7 @@ def build(
     manifest["launcher"] = inspect(launcher, "static", "scalar")
     if state:
         manifest.update(version=2, suite=suite)
-        fixture = "libstatefixture.so"
+        fixture = FIXTURE
         (out / "fixture.c").write_text("int state_ready(void) { return 1; }\n")
         run(
             gcc,
@@ -492,7 +503,7 @@ def build(
         manifest["artifacts"][name] = entry
     # Replace the interpreter only in a disposable copy. Its exec must fail
     # before any instruction in the payload can run.
-    bad = out / "negative/missing"
+    bad = out / MISSING
     bad.parent.mkdir()
     data = (out / "gcc-O2-pie").read_bytes()
     assert data.count(loader.encode() + b"\0") == 1
@@ -593,15 +604,29 @@ def checksum() -> int:
     return total & q0.MASK
 
 
-def mapped_executable(maps: str, binary: str, address: int) -> bool:
-    """Find the address in an executable mapping of the named binary."""
+def at_object_offset(maps: str, binary: str, address: int, offset: int) -> bool:
+    """Require the address to be the instruction at this offset in the loaded binary.
+
+    The probe reports its saved PC relative to ``__ehdr_start``, which is where the
+    mapping of the binary's file offset 0 begins, so the instruction's absolute
+    address is that mapping's start plus the offset. It must also lie in an
+    executable mapping of the same file.
+    """
+    mappings = []
     for line in maps.splitlines():
         fields = line.split()
-        if len(fields) > 5 and "x" in fields[1] and fields[5].endswith("/" + binary):
+        if len(fields) > 5 and fields[5].endswith("/" + binary):
             low, high = (int(part, 16) for part in fields[0].split("-"))
-            if low <= address < high:
-                return True
-    return False
+            mappings.append(
+                (low, high, fields[1], int(fields[2], 16), tuple(fields[3:6]))
+            )
+    heads = [mapping for mapping in mappings if mapping[3] == 0]
+    if len(heads) != 1 or address != heads[0][0] + offset:
+        return False
+    return any(
+        low <= address < high and "x" in perms and file == heads[0][4]
+        for low, high, perms, _, file in mappings
+    )
 
 
 def validate_child(row: dict[str, Any], entry: dict[str, Any], form: str) -> None:
@@ -628,9 +653,10 @@ def validate_child(row: dict[str, Any], entry: dict[str, Any], form: str) -> Non
             f"{i} expected policy denial at pc={where}, got signal {row['signal']} "
             f"code={row['code']} pc={row['fault_pc']}"
         )
-        assert mapped_executable(maps, row["binary"], row["address"]) and (
-            (row["address"] - row["fault_pc"]) % 4096 == 0
-        ), f"{i} denial address"
+        assert at_object_offset(maps, row["binary"], row["address"], where), (
+            f"{i} denial address {row['address']:#x} is not offset {where:#x} "
+            "of the loaded binary"
+        )
     else:
         assert row["signal"] == 0, (
             f"{i} unexpected signal {row['signal']} pc={row['fault_pc']} "

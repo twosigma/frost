@@ -701,7 +701,9 @@ Deployed roots require independent discovery and execution evidence. The
 default build and the version 1 execution bundle keep their original interface.
 
 Hardware has no `v=false` switch, so a hardware root is checked one boot at a
-time. Write 32 hex digits to a file named `pair` in the bundle directory, run
+time. The bundle directory needs a file named `pair` holding exactly 32
+lower-case hexadecimal digits with no trailing newline; the launcher exits with
+status 2 on anything else. Run
 `./frost_rva23_launch --suite rva23_u_state --manifest ./build.json` there and
 check the saved output with `verify --suite rva23_u_state --single-boot
 --nonce DIGITS`. The checker requires all five stages of each of the eight

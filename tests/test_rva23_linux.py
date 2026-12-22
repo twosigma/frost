@@ -248,7 +248,7 @@ def fixture_records(root: Path) -> tuple[Path, list[dict[str, Any]]]:
             sha256=sha, sites=list(range(34)), inval=INVAL, objects=objects
         )
         maps = (
-            f"{BASE:x}-{BASE + 0x1000:x} r-xp 00000000 00:03 1 /rva23/{name}\n"
+            f"{BASE:x}-{BASE + 0x3000:x} r-xp 00000000 00:03 1 /rva23/{name}\n"
             f"{BASE * 4:x}-{BASE * 4 + 0x1000:x} r-xp 00000000 00:03 2 /lib/libc.so\n"
         )
         rows.append(dict(kind="artifact", version=1, binary=name, digest=sha))
@@ -357,6 +357,10 @@ def test_guest_transcript(tmp_path: Path) -> None:
         (17, dict(signal=0, code=0, address=0, fault_pc=0), "17 expected policy"),
         (8, dict(address=BASE * 4 + 8), "8 denial address"),
         (9, dict(address=BASE + 10), "9 denial address"),
+        # The same binary's executable mapping, one and two pages further on.
+        (8, dict(address=BASE + 8 + 0x1000), "8 denial address"),
+        (9, dict(address=BASE + 9 + 0x2000), "9 denial address"),
+        (17, dict(address=BASE + INVAL + 0x1000), "17 denial address"),
         (8, dict(results="00" * (129 * 8)), "8 canary"),
         (17, dict(results="a5" * (129 * 8)), "17 result"),
         (9, dict(blocks="00" * 192), "9 memory"),
@@ -373,6 +377,57 @@ def test_denial_rows(
     linux.validate_child(child, entry, "static")
     with pytest.raises(AssertionError, match=match):
         linux.validate_child(dict(child, **change), entry, "static")
+
+
+@pytest.mark.parametrize(
+    "maps,address,offset,accepted",
+    [
+        # A static binary and a PIE as the pinned kernel maps them.
+        (("10000-15000 r-xp 00000000", "15000-17000 rw-p 00004000"), 0x10870, 0x870, 1),
+        (("10000-15000 r-xp 00000000", "15000-17000 rw-p 00004000"), 0x11870, 0x870, 0),
+        (
+            (
+                "2ab5da3000-2ab5da6000 r-xp 00000000",
+                "2ab5da6000-2ab5da7000 r--p 00003000",
+            ),
+            0x2AB5DA491C,
+            0x191C,
+            1,
+        ),
+        # Headers mapped apart from the code: the base is still file offset 0.
+        (
+            ("10000-11000 r--p 00000000", "11000-13000 r-xp 00001000"),
+            0x11870,
+            0x1870,
+            1,
+        ),
+        (
+            ("10000-11000 r--p 00000000", "11000-13000 r-xp 00001000"),
+            0x12870,
+            0x1870,
+            0,
+        ),
+        # Not executable, no file offset 0, or two candidates for it.
+        (("10000-15000 r--p 00000000",), 0x10870, 0x870, 0),
+        (("10000-15000 r-xp 00001000",), 0x10870, 0x870, 0),
+        (("10000-15000 r-xp 00000000", "30000-31000 r--p 00000000"), 0x10870, 0x870, 0),
+    ],
+)
+def test_denial_address(
+    maps: tuple[str, ...], address: int, offset: int, accepted: int
+) -> None:
+    """The faulting address is the load base plus the object offset, nothing else."""
+    text = "".join(f"{line} 00:03 1 /rva23/exec/cell\n" for line in maps)
+    assert linux.at_object_offset(text, "cell", address, offset) == bool(accepted)
+
+
+def test_denial_address_needs_the_same_file() -> None:
+    """A second file with the binary's name cannot supply the faulting address."""
+    text = (
+        "10000-15000 r--p 00000000 00:03 1 /rva23/exec/cell\n"
+        "20000-25000 r-xp 00001000 00:03 2 /tmp/cell\n"
+    )
+    assert not linux.at_object_offset(text, "cell", 0x20870, 0x10870)
 
 
 @pytest.mark.parametrize(
