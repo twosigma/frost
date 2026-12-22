@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_parcel_delivery_cover]": {
+    "seconds": 14.81,
+    "source": "local-fetch-sideband-delivery",
+    "memory_peak_bytes": 518848512
+  }
+}

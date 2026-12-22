@@ -6016,6 +6016,20 @@ Use `--shard` to select another formal job.
 '
 ```
 
+The [fetch sideband delivery checks](../formal/README.md#fetch-sideband-delivery)
+run in the two **Frontend and fetch** shards. Shard 1 checks direct storage.
+Shard 2 checks the hart and parcel paths. The three commands below run
+all five safety and cover pairs. The storage and hart checks use induction.
+The queue and PD checks use the same six frames for safety and cover.
+`test_fetch_sideband_delivery` guards the paired models, property counts,
+array sizes and cuts at the storage and translation boundaries.
+
+```bash
+./scripts/frost.py formal --target fetch_sideband_store
+./scripts/frost.py formal --target fetch_sideband_delivery
+./scripts/frost.py formal --target fetch_parcel_delivery
+```
+
 The default runner timeout is 40 minutes; per-task SBY and runner overrides
 live in `formal/*.sby`, `tests/test_run_formal.py`, and
 `tests/fixtures/ci_formal_budgets/`, and current shard assignments and job
@@ -6446,7 +6460,9 @@ DDR-only pulse between clock edges and checks reset in both domains.
 `platform_dma_reset_async_hw_init` runs the same cases with the hardware
 L2 set walk. `frost_reset_release` checks the reset synchronizers and their
 consumer edges, then runs a cached load from BRAM firmware. Its L2 monitor
-starts at the synchronized platform reset assertion and checks one walk.
+starts after the startup reset pipeline settles (five divided-clock rising
+edges), while the platform and L2 array are still in reset, and checks one
+complete initialization walk.
 The `frost_reset_release_hw_init` variant checks all 8,192 L2 sets and
 covers the load reaching the home during the walk. Both benches arm RTL
 assertions while L2 is still in reset, immediately before releasing the DDR

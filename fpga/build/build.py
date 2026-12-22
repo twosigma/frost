@@ -67,8 +67,10 @@ from build_reports import (  # noqa: E402
 )
 from riscv_toolchain import default_riscv_prefix  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
+    VCU118_MEMORY_LINK_STAGES,
     VCU118_NETLIST_CONFIG_NAME,
     VCU118_SCALAR_CLOCK_FREQ,
+    VCU118_SPLIT_MIN_LINK_STAGES,
     VCU118_VECTOR_CLOCK_FREQ,
     read_vcu118_netlist_config,
     write_vcu118_bitstream_metadata,
@@ -3143,6 +3145,8 @@ def run_step(
             misaligned_hw=os.environ["FROST_MISALIGNED_HW"] == "1",
             perf_counters=int(os.environ.get("FROST_PERF_COUNTERS", "0")),
             ddr_capacity_log2_bytes=int(os.environ["FROST_DDR_CAPACITY_LOG2_BYTES"]),
+            memory_link_stages=int(os.environ.get("FROST_MEMORY_LINK_STAGES", "0")),
+            split_cluster_slr1=os.environ.get("FROST_SPLIT_CLUSTER_SLR1") == "1",
         )
     if consumed_lineage is None and not finish_stage(
         main_work, board_name, step, checkpoint_name, work_dir, parent_identity
@@ -3808,6 +3812,24 @@ Examples:
         f"(default: {VCU118_VECTOR_VLEN})",
     )
     parser.add_argument(
+        "--memory-link-stages",
+        type=int,
+        choices=VCU118_MEMORY_LINK_STAGES,
+        default=None,
+        help="vcu118 only: register stages on the links between the hart, the "
+        "cluster memory and its AXI fabric at synthesis (default: 0, direct). "
+        "On resume, omit to inherit or specify the checkpoint setting.",
+    )
+    parser.add_argument(
+        "--split-cluster-slr1",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="vcu118 only: place the coherent home, L2 and DMA ingress in SLR1 "
+        "and check every SLR crossing after placement (default: off). Needs "
+        f"--memory-link-stages {VCU118_SPLIT_MIN_LINK_STAGES} or more. "
+        "On resume, omit to inherit or specify the checkpoint setting.",
+    )
+    parser.add_argument(
         "--physopt-directive",
         choices=PHYS_OPT_DIRECTIVES,
         default="AggressiveExplore",
@@ -3869,9 +3891,23 @@ Examples:
                 )
         if "perf_counters" in netlist_cfg:
             args.perf_counters = bool(netlist_cfg["perf_counters"])
+        link_stages = netlist_cfg.get("memory_link_stages", 0)
+        if args.memory_link_stages not in (None, link_stages):
+            parser.error(
+                f"--memory-link-stages {args.memory_link_stages} conflicts with the "
+                f"synthesized VCU118 checkpoint, which has {link_stages}"
+            )
+        split_cluster = netlist_cfg.get("split_cluster_slr1", False)
+        if args.split_cluster_slr1 not in (None, split_cluster):
+            parser.error(
+                "--split-cluster-slr1 setting conflicts with the synthesized VCU118 "
+                "checkpoint"
+            )
         args.vector = netlist_cfg["vector"]
         args.vlen = netlist_cfg["vlen"] or None
         args.misaligned_hw = netlist_cfg["misaligned_hw"]
+        args.memory_link_stages = link_stages
+        args.split_cluster_slr1 = split_cluster
     if args.misaligned_hw is None:
         args.misaligned_hw = True
     if args.cpu_clock_div != 1 and board_name != "x3":
@@ -3895,6 +3931,18 @@ Examples:
         parser.error("--vlen is only supported for vcu118")
     else:
         vcu118_vlen = VCU118_VECTOR_VLEN
+    memory_link_stages = args.memory_link_stages or 0
+    if board_name != "vcu118" and memory_link_stages:
+        parser.error("--memory-link-stages is only supported for vcu118")
+    if board_name != "vcu118" and args.split_cluster_slr1:
+        parser.error("--split-cluster-slr1 is only supported for vcu118")
+    if args.split_cluster_slr1 and memory_link_stages < VCU118_SPLIT_MIN_LINK_STAGES:
+        parser.error(
+            "--split-cluster-slr1 needs --memory-link-stages "
+            f"{VCU118_SPLIT_MIN_LINK_STAGES} or more"
+        )
+    os.environ["FROST_MEMORY_LINK_STAGES"] = str(memory_link_stages)
+    os.environ["FROST_SPLIT_CLUSTER_SLR1"] = "1" if args.split_cluster_slr1 else "0"
     if args.debug_ila and board_name != "x3":
         parser.error(f"{X3_DEBUG_ILA_OPTION} is only supported for x3")
     start_idx = start_steps.index(args.start_at)
@@ -4085,6 +4133,16 @@ Examples:
             "# Note: --vector takes effect at synthesis and selects the SLR1 "
             "floorplan on opt/place and vector routing/phys-opt settings; "
             "match the checkpoint's synthesis option"
+        )
+    if memory_link_stages:
+        print(
+            f"# Cluster memory links: {memory_link_stages} register stage(s) "
+            "(MEMORY_LINK_STAGES generic)"
+        )
+    if args.split_cluster_slr1:
+        print(
+            "# Cluster memory in SLR1; hart, memory fabric, SoC and DDR controller "
+            "in SLR2"
         )
     print(f"# UltraScale: {'Yes' if is_ultrascale else 'No'}")
     directives_summary = [

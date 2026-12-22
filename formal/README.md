@@ -2721,6 +2721,9 @@ state accounting, source snapshots, and negative-control counterexamples under
 | `early_redirect_completion` | The issue recovery and flush controllers issue a frontend flush for an accepted early redirect. At the next edge the backend flush carries the same ROB tag or an older full flush supersedes it. Induction permits arbitrary issue, commit and reset inputs. The staged JAL inputs are free too. Covers reach ordinary branch, JALR and early JAL completion, an older head commit, trap, xRET, native fence and translation recovery. |
 | `wfi_commit_guard` | When the interrupt resume PC selects its WFI arm, the generating head was a legal, non-discarded WFI and the saved PC is its successor (PC+4). The generating head also passed the ROB slot-one retirement gate unless a drain, early-recovery, early-flush, coherent-retire or fatal-stop hold intentionally preserved the waiting WFI. An interrupt hold after a WFI retirement preserves its successor PC. A WFI behind a retiring store can still seed during the drain. Covers reach both cases. A pending take holds back new atomics. The guard checks admitted heads and coherent ownership independently. The resume proof checks the store-side shield across a clear or commit-releasing boundary with no parked read pending. An admitted atomic without a prior commit keeps `device_read_shield_q` and stays unheld while an interrupt drains or arms. The armed tasks below also check parked reads, inherited shields and bounded progress. Covers reach the drain-wait-to-armed gap with an uncached precise store pending (`c_wfi_precise_gap`) and an admitted atomic acquiring the store-side device shield without a parked device read under an interrupt (`c_wfi_admitted_store_shield_under_irq`). The resume proof runs at depth 6 and replaces the blanket idle-other-causes assumption with surrounding CSR serialization, trap/xRET head ownership and WFI completion contracts. It retains the real hold registers and leaves commit recovery and full flush free. Covers reach a selected WFI arm, a WFI preserved by the drain, early-recovery and early-flush holds with slot one unready (the coherent-retire and fatal-stop holds have no dedicated cover), CSR commits, illegal WFI, step hold, and a WFI head during recovery/full flush. The retirement proof tracks a reference window from accepted redirects and flush requests, including the early redirect cycle before the backend flush. A valid WFI at the head cannot retire while that window is closed; its covers reach an otherwise ready WFI during an early redirect, commit recovery, early backend flush and full flush. A blocked wait retains a sampled wake until retirement is permitted or a full flush discards it. A cover reaches retirement on that saved wake after an early backend flush. |
 | `rob_wfi_head_ready` | Either allocation slot completes a WFI in the ROB. A valid nonexceptional WFI head is stored-ready under the ROB's held-result contract and disjoint WFI and control-flow classes. The covers reach a slot-one WFI waiting for an interrupt and a slot-two WFI at the head after a mispredicted JAL with the ROB's commit-recovery flush input active. |
+| `fetch_sideband_store` | Induction on an arbitrary row of the 64-row cached and 256-row normal-memory fetch arrays. Both cover tasks reach a fill, a hit and a two-word read across a line boundary. |
+| `fetch_sideband_delivery` | Induction through both providers and the hart mux to [IF acceptance](#fetch-sideband-delivery). The low port uses either direct storage or two strict uncached slots. Covers include short, split and faulted replies. |
+| `fetch_parcel_delivery` | Six-frame BMC and cover on the same CPU model. Check the accepted window, queue controls and both registered PD packets. Exercise direct, queued and mixed delivery, faults, stalls, legal slot-2 jumps and a conditional branch paired with its successor. |
 | `fetch_error_ownership` | Both provider modes keep demanded faults through stalls, unresolved reloads and same-address response redirects. A resolved reload drops errors outside its candidate lines, and invalidation clears both records. Covers for each parity reach a matching translation after a gap with the error still present. The reference checks full physical identities and assumes only reset and the line-port response protocol. Legacy mode has 12 enabled assertions and eight covers. Its retained-cell census also counts five disabled direct-mode checks, for 17 assertion cells. Direct mode has 23 enabled assertions and 17 covers, including an independent full fault-record oracle, xRET hint preservation across intervening non-xRET retargets and spending on xRET retargets, borrowed-engine failures, five `borrow_demand` / xRET-hint covers (borrow activation, owned error responses per borrowed engine, hint spent on an xRET redirect after an intervening retarget, and `borrow_demand` after an intervening retarget), and live faults surviving unrelated responses of the same physical parity. Its census also counts eight disabled legacy checks, for 31 assertion cells. Sampled tags use explicit full-line widths, and checked ownership of the held physical window makes retention inductive. Each proof and cover task has a 600-second allowance and runs in the parallel `test-formal` matrix. |
 | `fetch_shadow_capture` | The pair tasks check that every outstanding line fill belongs to its provider, including speculative requests. The DDR fetch buffer's eviction shadows hold the same pending tags and payloads as a capture on the slot-write enable, and a per-word slot install writes what a whole-slot install would. Default, one-entry, and no victim store. Grouped direct-cache writes match whole-line captures, including invalid entries after their first write and coincident clears or errors; `prove_direct` runs at depth 7, and both shadow and direct capture references track fills outstanding at invalidation independently of `fill_discard_q`. In the four-entry direct configuration, hit comparisons match complete stored tags under the asserted valid-entry index invariant, and bank-0 wrap indexing matches independent line reads under the IMMU same-line word-pair contract (`immu.sv` `p_word1_same_page`) and an inductive held-pair invariant. Pair tasks check cached, direct and strict uncached 8-byte providers with response errors enabled. They leave translation validity, faults, PC movement, retarget and invalidate free; each published window must retain the owed virtual and physical pair, resolved validity and translation faults, with only current-request bus errors and real data entries supplying its fault and byte availability. Invalidation expires the saved translation, and a retargeted held window cannot publish even at the same VA. Covers reach unresolved accepted steering, replacement of a ready physical window at the same VA, an invalidated page fault followed by a clean translation, bus-error retries before and after fault publication, and subsequent clean publication. The required-width bit is captured and selected with the same virtual/physical pair. Short line-end windows may omit word 1 only when that bit is clear. The published word-1 certificate matches resident payload or an owned fault; a complete request cannot publish clean word 0 without that certificate. Covers include complete boundary replies, word-1 faults, partial replies and same-VA width changes. The pair tasks assume the IMMU preserves page offsets even while invalid and gives both words the same page outside a page crossing, as checked by `immu_page_offset`; a held-pair invariant keeps full windows within one fetch line. All tasks assume an initial reset and fill responses that match outstanding requests |
 | `if_direction_payload` | Depth-8 BMC and unbounded PDR retain the non-NOP direction equivalence check through both `stall_capture_reg` instances. Independent expected data checks the raw captures and replay even when both copies could fail together. A flush is required on the first cycle. Depth-8 covers require release and immediate recapture with different data, a flush during a hold and a flush on stall entry. |
@@ -4008,7 +4011,10 @@ checkpoint and a matching owner tag fail at frame 7.
 
 The one-frame `rvc_predecode:bmc` check isolates sideband generation.
 For either half of any 32-bit word, `imem_make_sideband` marks every
-compressed JAL expansion legal and sets `rd` to x0.
+compressed JAL expansion legal and sets `rd` to x0. The
+[delivery checks](#fetch-sideband-delivery) follow the data and metadata
+through storage and selection to IF and PD. The raw CPU diagnostic keeps
+its symbolic pins and checks every restore.
 
 | Tasks | Scope |
 | --- | --- |
@@ -4025,7 +4031,63 @@ response, even for a short window. Using this check in an end-to-end
 proof requires verifying that assumption across provider storage, word
 selection, splits and stalls. IF must also deliver each compressed
 parcel to PD with its own expansion and illegal bit.
-Both ID equivalence modes compare the raw jump flags.
+Both ID equivalence modes still compare the original raw jump flags.
+
+### Fetch sideband delivery
+
+A clean word carries the complete `riscv_pkg::imem_make_sideband` result
+for its own 32 bits. Three targets check this contract at successive points.
+
+1. `fetch_sideband_store` watches an arbitrary constant row. A reference
+   record captures the response data and recomputes all eight sidebands
+   on a successful fill. Induction checks validity, stored pairs and bank
+   reads, including bank 0 reading the next row when word 0 is odd.
+   `prove` checks 64 rows and `prove_direct` checks 256.
+2. `fetch_sideband_delivery` leaves direct bank outputs and validity free
+   at the storage boundary. It proves that each word IF requires, with its
+   metadata, comes from one valid source, the provider registered as that
+   word's owner. Each provider's reply is checked against its own storage:
+   word 1 when it is ready, and word 0 when the provider leads the request
+   it holds. The owner of word 0 leads whenever the owner is split or its
+   request is not, so the storage result then applies to the selected pair.
+   One case stays open. A single owner can hold a split request that it
+   does not lead, and the proof does not show word 0 right if IF accepts
+   that reply. The model reaches that accept when one page changes memory
+   tier between two lookups. `prove` uses two direct ports.
+   `prove_pair_uncached` checks the two 8-byte low-port slots against
+   their own fill records. Both configurations keep the provider request,
+   hold, retarget and fault logic, the fetch owner, the hart selectors and
+   the real IF accept logic. Translation lookup results, memory service and
+   selected back-end outputs are free. Both induction targets assume only
+   initial reset.
+3. `fetch_parcel_delivery` reads the CPU with the F1 owner bypass that
+   `frost_hart` turns on. It assumes initial reset and the same word
+   qualifications at normal or collapsed IF acceptance. It checks push
+   width, flushes, parcel length, pair eligibility and slot selection.
+   Pair eligibility is checked against the predecode of the delivered
+   parcels. A non-control, non-serializing instruction can lead a pair.
+   A conditional branch can lead its sequential successor, but not when
+   its parcel carries a taken fast prediction, and that successor is never
+   control flow. At PD it compares each live clean packet with the saved
+   queue view, including the raw parcel, native instruction or compressed
+   expansion, and illegal bit. The CPU retains the early recovery and
+   fault-hold logic. Safety and cover both run for six frames. The result
+   through PD is bounded. These checks make no claim about checkpoint
+   ownership.
+
+[The shared predicate](fetch_window_contract.svh) uses the effective IF
+width, including promotion of a predicted short window. An effective
+word-0 fault ends the obligation. Otherwise word 0 must match. A short
+window or span tail uses only that word. A full window also requires
+word 1 ready and, unless word 1 faults, a matching second sideband.
+A split reply requires word 1 ready even when IF uses only word 0.
+
+The local `w3_fetch_contract` diagnostic still assumes matching metadata
+for both words on every accept. It constrains unused and faulting data
+and omits the full-window readiness check. Its premise is therefore
+different from the qualified one proved at IF acceptance. That proof keeps
+the limit above: it does not show word 0 right for a split reply from a
+single owner that does not lead the request.
 
 ### Peripherals
 
