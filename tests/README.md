@@ -1807,6 +1807,23 @@ and preserve installed bytes through accepted and absorbed dirty evictions.
 `coherence_local_atomics` and `coherence_local_atomics_8` keep an unrelated
 same-set grant uninstalled during local ownership, with three and eight
 endpoints and one and four ways respectively.
+
+`coherence_l1d_probe_filter` acts as the home of an L1D with the probe page
+filter active (PROBE_FILTER 2). Once the defer mode is on, snapshots and victim
+recalls to untouched pages answer on the cycle after capture, and scalar hits
+keep their full rate beside a snapshot stream. Dirty sectors, a live GetS, a
+waiting store record, a live put slot, a colliding bucket, an LR reservation,
+line maintenance and an AMO acquisition each take the full path with the exact
+reply, and a ProbeInvalidate of an absent page runs the same cut with the defer
+mode on and off. A Python reference of the bucket counts, saturation and defer
+register predicts every would-skip, skipped and forced pulse.
+`coherence_l1d_probe_filter_observe` and `coherence_l1d_probe_filter_off` run
+the same cases with PROBE_FILTER 1 and 0 as the timing reference,
+`coherence_l1d_probe_filter_endpoints` runs them with four request endpoints,
+so load misses occupy nonzero endpoints, and
+`coherence_l1d_probe_filter_saturation` uses 2-bit counts, so a bucket of four
+sectors stays forced until every L1D sector is invalid.
+
 The cluster bench holds all eight CPU read identities occupied during dirty
 DMA reads and writes. Its invalidation case delays cut completion and checks
 response rotation and byte-write preservation.
@@ -2364,7 +2381,8 @@ prepared-drain interface, independently varies the unused arrival and drain
 cases, and checks raw control projections and masking of empty head entries.
 The registered formal target also checks the default scalar-drain interface
 with `bmc_raw` and `cover_raw`. The `if_stage` bench covers the same queue
-integrated with fetch validation and instruction pairing. It checks delayed
+integrated with fetch validation and instruction pairing. It checks conditional
+branch pairs in both instruction widths, history selection across windows, delayed
 spanning predictions, recovery after short and certified false hits, and
 redirects while a split instruction awaits its upper half.
 
@@ -2783,7 +2801,10 @@ bit while checking the data stays stable. A halt request that arrives while an
 reply is held for longer, `dmstatus` polls still complete and report the hart
 running, and it halts once the reply arrives. The older-load-fault case checks
 both the return stack and the architectural state of a younger indirect call
-discarded by the trap. `debug_openocd_test` runs
+discarded by the trap. The branch fall-through test watches both ROB allocation
+and retirement ports for paired arithmetic, load, store and illegal instructions.
+It checks both outcomes and steps a branch with a younger store.
+`debug_openocd_test` runs
 OpenOCD and GDB sessions through `remote_bitbang`, `cache_counters_openocd`
 reads the cache profiling counters that way with `fpga/debug/cache_counters.py`,
 and `hw_debug_check_openocd` runs the debug-port check and confirmation
@@ -7355,7 +7376,9 @@ allowance uses the same floor. `cpu_top_debug_vector` has clean standard runs
 only (its peak is the sampled container cgroup `memory.current`, which
 includes page cache), so its 469-second allowance stays provisional until a
 full coverage run replaces it. The ordinary and toggle plans each total
-5,673 seconds including setup and coverage uploads.
+6,226 seconds including setup and coverage uploads. The five probe page
+filter benches share this job. Each reserves 2 GB, so up to three of them
+can run together after the larger builds.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |

@@ -3260,7 +3260,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "JTAG debug control, register and memory access, stepping (including "
-            "misaligned accesses and U pointer masking), absent trigger CSRs, precise halts "
+            "branch pairs, misaligned accesses and U pointer masking), absent trigger CSRs, precise halts "
             "(including a pending ebreak and a stalled device read), WFI halt and resume, "
             "and reset during debug operations"
         ),
@@ -5704,7 +5704,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "dispatch": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.dispatch.test_dispatch",
         hdl_toplevel_module="dispatch",
-        description="Instruction dispatch, operand resolution, and resource stalls",
+        description="Instruction dispatch, branch pairing, operand resolution, and resource stalls",
     ),
     "branch_jump_unit": CocotbRunConfig(
         python_test_module="cocotb_tests.ex_stage.test_branch_jump_unit",
@@ -6631,6 +6631,64 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_coherence_l1d",
         hdl_toplevel_module="coherence_l1d",
         description="Buffered stores, masked hits, merged-hit counts across read ID reuse, fast load bursts beside confidence-gated store-miss deferral and full resident store buffers, lookup under store pressure, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
+    ),
+    "coherence_l1d_probe_filter": CocotbRunConfig(
+        verilator_extra_args=("--assert", "-GCACHE_BYTES=512", "-GPROBE_FILTER=2"),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_probe_filter",
+        hdl_toplevel_module="coherence_l1d",
+        unit_shard="i",
+        extra_env=(("PROBE_FILTER_MODE", "2"),),
+        description=(
+            "Probe page filter: next-cycle answers to snapshots and victim recalls of absent pages, "
+            "scalar hits beside them, and the full path for dirty sectors, live fills, waiting store "
+            "records, bucket collisions, reservations, maintenance, atomics and invalidation cuts"
+        ),
+    ),
+    "coherence_l1d_probe_filter_observe": CocotbRunConfig(
+        verilator_extra_args=("--assert", "-GCACHE_BYTES=512", "-GPROBE_FILTER=1"),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_probe_filter",
+        hdl_toplevel_module="coherence_l1d",
+        unit_shard="i",
+        extra_env=(("PROBE_FILTER_MODE", "1"),),
+        description="Probe page filter observation mode: the same probes count would-skip and forced events with full-path replies and timing",
+    ),
+    "coherence_l1d_probe_filter_off": CocotbRunConfig(
+        verilator_extra_args=("--assert", "-GCACHE_BYTES=512", "-GPROBE_FILTER=0"),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_probe_filter",
+        hdl_toplevel_module="coherence_l1d",
+        unit_shard="i",
+        extra_env=(("PROBE_FILTER_MODE", "0"),),
+        description="Probe page filter removed: the same probes, hits and cuts with no filter events, as the latency reference",
+    ),
+    "coherence_l1d_probe_filter_endpoints": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_BYTES=512",
+            "-GMISSES=4",
+            "-GPROBE_FILTER=2",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_probe_filter",
+        hdl_toplevel_module="coherence_l1d",
+        unit_shard="i",
+        extra_env=(("PROBE_FILTER_MODE", "2"),),
+        description="Probe page filter with four request endpoints: load misses and borrowed store acquisitions on nonzero endpoints keep their pages on the full path",
+    ),
+    "coherence_l1d_probe_filter_saturation": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_BYTES=512",
+            "-GPROBE_FILTER=2",
+            "-GPROBE_FILTER_COUNT_BITS=2",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_probe_filter",
+        hdl_toplevel_module="coherence_l1d",
+        unit_shard="i",
+        extra_env=(
+            ("PROBE_FILTER_MODE", "2"),
+            ("PROBE_FILTER_COUNT_BITS", "2"),
+            ("COCOTB_TEST_FILTER", "saturated_bucket_waits_for_an_empty_cache$"),
+        ),
+        description="Probe page filter with 2-bit bucket counts: a saturated bucket stays forced until every L1D sector is invalid",
     ),
     "coherence_local_atomics": CocotbRunConfig(
         verilator_extra_args=(
@@ -9693,14 +9751,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.if_stage.test_fetch_parcel_queue",
         hdl_toplevel_module="fetch_parcel_queue",
         description="Parcel and metadata FIFO equivalence across bypass, wrap, flush and every drain count",
-        verilator_extra_args=("--assert", "-GPREPARED_DRAIN=1"),
+        verilator_extra_args=("--assert", "-GPREPARED_DRAIN=1", "-GCTL_CONTROL=4"),
     ),
     "if_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_if_stage",
         hdl_toplevel_module="if_stage",
         description=(
             "Instruction-fetch integration with protected entries and certified predicted windows, "
-            "short sequential windows, queued direction bits, boundary faults and RAS recovery"
+            "short sequential windows, queued direction bits, conditional branch pairs, "
+            "boundary faults and RAS recovery"
         ),
         verilator_extra_args=("--assert",),
     ),
@@ -9726,7 +9785,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "pd_stage": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
         hdl_toplevel_module="pd_stage",
-        description="Instruction predecode, illegal flags, spanning redirects, "
+        description="Instruction predecode, fall-through pairing, illegal flags, spanning redirects, "
         "backing and ITTAGE call links in both slots for native and compressed code",
     ),
     "instruction_type_decoder": CocotbRunConfig(
@@ -9906,12 +9965,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "tomasulo_wrapper_shared_link": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
         hdl_toplevel_module="tomasulo_wrapper",
-        description="CDB delivery and shared JAL link storage across ROB tag reuse",
+        description="Branch pair recovery, CDB delivery and shared JAL links across ROB tag reuse",
         extra_env=(
             ("FROST_TEST_SHARED_LINK", "1"),
             (
                 "COCOTB_TEST_FILTER",
-                "(test_cdb_exactly_once_wrap_and_reuse|test_rob_reuse_after_flush_cdb_drain)$",
+                "(test_slot1_branch_pair_recovery|test_cdb_exactly_once_wrap_and_reuse|"
+                "test_rob_reuse_after_flush_cdb_drain)$",
             ),
         ),
         verilator_extra_args=(

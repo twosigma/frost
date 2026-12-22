@@ -179,9 +179,8 @@ module pd_stage #(
   // ===========================================================================
   // Slot-2: Instruction Selection and Source Extraction
   // ===========================================================================
-  // Driven from i_from_if_to_pd_2. A slot-1 branch ends its bundle in the
-  // aligner, so a slot-1 redirect's packet never has a valid slot 2, and a
-  // slot-2 redirect's slot 1 is not control flow.
+  // IF can supply a non-control fall-through after a conditional branch.
+  // The direction candidate below kills it on the packet capture edge.
 
   // The aligner selects among expanded slot-2 candidates. sel_compressed
   // must agree with raw_parcel[1:0] != 2'b11.
@@ -201,10 +200,6 @@ module pd_stage #(
        (i_from_if_to_pd.rvc_extra_predecoded[6] && i_from_if_to_pd.rvc_extra_predecoded[4]));
   assign pd_older_illegal = pd_slot1_traps_rvc && !i_from_if_to_pd.sel_nop &&
                             !i_from_if_to_pd.fetch_fault;
-  // i_from_if_to_pd.sel_nop implies i_from_if_to_pd_2.sel_nop, so slot 2's
-  // bubble flag already covers a slot-1 bubble.
-  assign pd_slot2_nop = i_from_if_to_pd_2.sel_nop ||
-                        (pd_slot1_traps_rvc && !i_from_if_to_pd.fetch_fault);
   assign pd_slot2_predictable = !pd_older_illegal && !i_from_if_to_pd_2.decomp_illegal;
 
   logic [31:0] instruction_non_nop_2;
@@ -703,6 +698,11 @@ module pd_stage #(
   assign o_cond_branch[1] = pd_cond_branch_2;
   assign pd_taken_candidate = pd_cond_branch &&
       (i_from_if_to_pd.tage_valid ? i_from_if_to_pd.tage_taken : i_from_if_to_pd.bp_dir_taken);
+  // A taken BTB entry ends the IF bundle. For a sequential candidate
+  // the tagged or bimodal taken decision discards slot 2, including across
+  // stalls, before ID can mark the instruction real.
+  assign pd_slot2_nop = i_from_if_to_pd_2.sel_nop || pd_taken_candidate ||
+                        (pd_slot1_traps_rvc && !i_from_if_to_pd.fetch_fault);
   assign pd_not_taken_candidate = pd_cond_branch && i_from_if_to_pd.tage_valid &&
                                   !i_from_if_to_pd.tage_taken;
   assign pd_taken_candidate_2 = pd_cond_branch_2 && i_from_if_to_pd_2.tage_valid &&
@@ -1981,6 +1981,17 @@ module pd_stage #(
 
   logic [1:0][XLEN-1:0] formal_itt_slot_target_q;
   always_ff @(posedge i_clk) begin
+    if (formal_past_valid && $past(!i_pipeline_ctrl.reset && !i_pipeline_ctrl.flush &&
+                                  !i_pipeline_ctrl.stall && !pd_redirect_r && pd_cond_branch &&
+                                  !i_from_if_to_pd.sel_nop && !i_from_if_to_pd.fetch_fault &&
+                                  !i_from_if_to_pd_2.sel_nop &&
+                                  !i_from_if_to_pd_2.fetch_fault)) begin
+      p_branch_pair_follows_direction :
+      assert (o_from_pd_to_id_2.inject_nop == $past(pd_final_taken_reference) &&
+              o_q_cf == 2'b01 && o_q_pred_taken[0] == $past(pd_final_taken_reference));
+      c_branch_pair_drop : cover (o_from_pd_to_id_2.inject_nop);
+      c_branch_pair_keep : cover (!o_from_pd_to_id_2.inject_nop);
+    end
     formal_past_valid <= 1'b1;
     if (!formal_past_valid) assume (i_pipeline_ctrl.reset);
     assume (!i_backing_hit[1] ||
@@ -1992,7 +2003,8 @@ module pd_stage #(
         i_from_if_to_pd.raw_parcel
     ) : riscv_pkg::imem_native_control(
         i_from_if_to_pd.effective_instr[6:0]
-    )));
+    )) || (pd_cond_branch && !i_from_if_to_pd.btb_predicted_taken &&
+           !pd_cond_branch_2 && !pd_slot2_jump));
     assume (i_from_if_to_pd_2.sel_nop || !i_from_if_to_pd.fetch_fault ||
             i_from_if_to_pd_2.fetch_fault);
     if (!i_pipeline_ctrl.stall) begin

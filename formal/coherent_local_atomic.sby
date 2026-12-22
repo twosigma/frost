@@ -53,7 +53,7 @@ read -sv coherence_request_endpoint.sv
 read -sv coherence_put_endpoint.sv
 read -sv coherence_store_buffer.sv
 read -sv coherence_array.sv
-read -sv -D LOCAL_ATOMIC_DEPENDENCY coherence_l1d.sv
+read -sv -D LOCAL_ATOMIC_DEPENDENCY coherence_l1d_page_filter.sv coherence_l1d.sv
 read -sv fu_cdb_adapter.sv cdb_arbiter.sv
 read -formal -sv -D LOCAL_ATOMIC_DEPENDENCY -noautowire coherence_store_boundary_formal.sv coherent_local_atomic_formal.sv
 amo: chparam -set MODE 1 coherent_local_atomic_formal
@@ -118,6 +118,7 @@ coherence_store_boundary_formal.sv
 ../hw/rtl/lib/cache/coherence_put_endpoint.sv
 ../hw/rtl/lib/cache/coherence_store_buffer.sv
 ../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
 ../hw/rtl/lib/cache/coherence_l1d.sv
 ../hw/rtl/lib/cache/coherence_types.svh
 free_undefined.ys

@@ -312,6 +312,8 @@ module register_alias_table (
 
   // Snapshot entries are {valid, alloc_epoch, tag}, INT below FP.
   //
+  // A slot-1 conditional saves the live map before both writes. Its younger
+  // partner can rename the same register as an older, unretired producer.
   // A slot-2 branch needs the state after slot 1 but before its own rename.
   // Overlay slot 1's same-cycle tag and post-allocation epoch if it has a
   // destination. The active RAT still holds the state before these writes.
@@ -992,6 +994,23 @@ module register_alias_table (
 
   always @(posedge i_clk) begin
     if (i_rst_n) begin
+      // The younger destination changes in the active RAT at this edge,
+      // but the branch saves its exact pre-edge mapping, even if unrenamed.
+      if (ckpt_rat_wr_en && !i_checkpoint_save_for_slot2 && i_alloc_valid_2) begin
+        p_slot1_snapshot_before_partner :
+        assert (i_alloc_dest_rf_2 ?
+                ckpt_rat_wr_data[IntRatSnapshotWidth+
+                    i_alloc_dest_reg_2*RatEntryWidth+:RatEntryWidth] == {
+                  fp_rat_valid[i_alloc_dest_reg_2],
+                  i_rob_entry_epoch[fp_rat_tag[i_alloc_dest_reg_2]],
+                  fp_rat_tag[i_alloc_dest_reg_2]
+                } : ckpt_rat_wr_data[i_alloc_dest_reg_2*RatEntryWidth+:RatEntryWidth] == {
+                  int_rat_valid[i_alloc_dest_reg_2],
+                  i_rob_entry_epoch[int_rat_tag[i_alloc_dest_reg_2]],
+                  int_rat_tag[i_alloc_dest_reg_2]
+                });
+      end
+
       // INT RAT x0 is never valid (hardwired zero invariant)
       p_x0_never_valid : assert (!int_rat_valid[0]);
       p_ckpts_x0_never_valid : assert (f_ckpts_x0_clear);
