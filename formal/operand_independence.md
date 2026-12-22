@@ -260,6 +260,12 @@ requires this difference, including VCLMUL/H, VAESKF1/2 and VGHSH.
 The empty-length cover first completes a nonempty operation with differing
 captured operands, then completes the empty operation without a write.
 
+In each copy the proof also shows that exactly one of the AES, SHA-2, GHASH
+and carry-less units holds each launched slot, at every clock from the unit's
+input to the write port. The units take five clocks, longer than the
+induction window. A check at the write port alone would admit unreachable
+start states in which a unit returns a result for an empty slot.
+
 At VLEN 128, 256 and 512, a streaming witness issues a legal SEW32 producer
 first after reset and accepts a legal SEW32 consumer on stream-ready. Both
 start at zero with the same LMUL, and the consumer's vector VS2 names the

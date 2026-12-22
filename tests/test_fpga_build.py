@@ -52,15 +52,16 @@ fpga_build: Any = _load_fpga_build()
 
 
 @pytest.fixture(autouse=True)
-def restore_ddr_capacity() -> Iterator[None]:
+def restore_board_environment() -> Iterator[None]:
     """Keep build.py's board selection from leaking into later application tests."""
-    name = "FROST_DDR_CAPACITY_LOG2_BYTES"
-    original = os.environ.get(name)
+    names = ("FROST_DDR_CAPACITY_LOG2_BYTES", "FROST_VECTOR")
+    originals = {name: os.environ.get(name) for name in names}
     yield
-    if original is None:
-        os.environ.pop(name, None)
-    else:
-        os.environ[name] = original
+    for name, original in originals.items():
+        if original is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = original
 
 
 def _write_probe_outputs(work_dir: Path, prefix: str, wns: float = -0.1) -> None:
@@ -3135,6 +3136,101 @@ def test_vector_length_option_rejections(
 
 
 @pytest.mark.parametrize(
+    "argv,message",
+    [
+        (["x3", "--memory-link-stages", "1"], "only supported for vcu118"),
+        (["x3", "--memory-link-stages", "2"], "only supported for vcu118"),
+        (["x3", "--split-cluster-slr1"], "only supported for vcu118"),
+        (
+            ["x3", "--memory-link-stages", "2", "--split-cluster-slr1"],
+            "only supported for vcu118",
+        ),
+        (["vcu118", "--split-cluster-slr1"], "needs --memory-link-stages 2 or more"),
+        (
+            ["vcu118", "--memory-link-stages", "1", "--split-cluster-slr1"],
+            "needs --memory-link-stages 2 or more",
+        ),
+        (["vcu118", "--memory-link-stages", "4"], "invalid choice"),
+    ],
+)
+def test_memory_link_option_rejections(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    message: str,
+) -> None:
+    """X3 keeps direct links, and the split needs a register on each side."""
+    monkeypatch.setattr(sys, "argv", ["build.py", *argv])
+    monkeypatch.setattr(
+        fpga_build, "run_step", lambda *a, **kw: pytest.fail("step ran")
+    )
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "options,selected,recorded",
+    [
+        ([], ("0", "0"), {}),
+        (["--memory-link-stages", "1"], ("1", "0"), {"memory_link_stages": 1}),
+        (
+            ["--memory-link-stages", "2", "--split-cluster-slr1"],
+            ("2", "1"),
+            {"memory_link_stages": 2, "split_cluster_slr1": True},
+        ),
+    ],
+)
+def test_vcu118_memory_link_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    selected: tuple[str, str],
+    recorded: dict[str, Any],
+) -> None:
+    """The link options reach synthesis and the netlist record, and resumes inherit them."""
+    monkeypatch.setenv("FROST_MEMORY_LINK_STAGES", "3")
+    monkeypatch.setenv("FROST_SPLIT_CLUSTER_SLR1", "1")
+    monkeypatch.setattr(fpga_build, "compile_hello_world", lambda *args, **kwargs: True)
+    monkeypatch.setitem(
+        sys.modules, "extract_timing_and_util_summary", timing_util_summary
+    )
+    steps: list[str] = []
+
+    def run_vivado(command: list[str], work: Path) -> int:
+        assert (
+            os.environ["FROST_MEMORY_LINK_STAGES"],
+            os.environ["FROST_SPLIT_CLUSTER_SLR1"],
+        ) == selected
+        prefix = fpga_build.STEP_REPORT_PREFIX[["synth", "opt"][len(steps)]]
+        steps.append(prefix)
+        (work / f"{prefix}.dcp").write_text(prefix)
+        _write_stage_utilization(work, prefix, 42)
+        return 0
+
+    monkeypatch.setattr(fpga_build, "run_vivado_step", run_vivado)
+    base = ["build.py", "vcu118", "--build-dir", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", [*base, "--stop-after", "synth", *options])
+    fpga_build.main()
+    record = json.loads((tmp_path / "work/vcu118_netlist_config.json").read_text())
+    assert {
+        name: value
+        for name, value in record.items()
+        if name in ("memory_link_stages", "split_cluster_slr1")
+    } == recorded
+    monkeypatch.setattr(
+        sys, "argv", [*base, "--start-at", "opt", "--stop-after", "opt"]
+    )
+    fpga_build.main()
+    assert len(steps) == 2
+    banners = capsys.readouterr().out
+    assert banners.count("Cluster memory links:") == (2 if selected[0] != "0" else 0)
+    assert banners.count("Cluster memory in SLR1") == (2 if selected[1] == "1" else 0)
+
+
+@pytest.mark.parametrize(
     "options,inherited,expected,expected_clock",
     [
         ([], "1", ("0", "1"), 200_000_000),
@@ -3212,6 +3308,26 @@ def test_vcu118_vector_selection(
         ({"misaligned_hw": False}, ["--misaligned-hw"], "setting conflicts"),
         ({"vlen": 128}, [], "scalar metadata"),
         ({"vector": 1}, [], "non-boolean vector"),
+        ({}, ["--memory-link-stages", "2"], "--memory-link-stages 2 conflicts"),
+        ({}, ["--split-cluster-slr1"], "setting conflicts"),
+        (
+            {"memory_link_stages": 2},
+            ["--memory-link-stages", "0"],
+            "--memory-link-stages 0 conflicts",
+        ),
+        (
+            {"memory_link_stages": 2, "split_cluster_slr1": True},
+            ["--no-split-cluster-slr1"],
+            "setting conflicts",
+        ),
+        ({"memory_link_stages": 4}, [], "memory_link_stages must be in"),
+        ({"memory_link_stages": True}, [], "memory_link_stages must be in"),
+        (
+            {"memory_link_stages": 2, "split_cluster_slr1": 1},
+            [],
+            "split_cluster_slr1 must be a boolean",
+        ),
+        ({"split_cluster_slr1": True}, [], "needs memory_link_stages of 2 or more"),
     ],
 )
 def test_vcu118_resume_checks_synthesis_options(
@@ -3526,6 +3642,48 @@ source {REPO_ROOT / "fpga/build/build_step.tcl"}
         assert "-retime" in calls_text
 
 
+def _run_synthesis_arguments(
+    tmp_path: Path, board: str, options: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run the synthesis step's Tcl up to its synth_design call and print the inputs."""
+    tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
+    env_proc = tcl.index("proc getenv_default {name default_value} {")
+    env_end = tcl.index("\nproc frost_insert_fetch_", env_proc)
+    xdc_start = tcl.index("    read_xdc $constraints_file")
+    xdc_end = tcl.index("    set_property top ", xdc_start)
+    synth_start = tcl.index("    set synth_args [list")
+    synth_end = tcl.index("    set_msg_config -id {Synth 8-11241}", synth_start)
+    harness = tmp_path / "synth_args.tcl"
+    harness.write_text(
+        f"""
+set board_name {board}
+set top_level_module_name {board}_frost
+set fpga_part_number part0
+set directive AlternateRoutability
+set retiming 0
+set constraints_file boards/{board}/constr/{board}.xdc
+set vector_constraints_file boards/{board}/constr/{board}_vector.xdc
+set read_xdc_files [list]
+proc read_xdc {{path}} {{ lappend ::read_xdc_files $path }}
+{tcl[env_proc:env_end]}
+{tcl[xdc_start:xdc_end]}
+{tcl[synth_start:synth_end]}
+puts "XDC=$read_xdc_files"
+puts "ARGS=$synth_args"
+"""
+    )
+    env = {
+        key: value for key, value in os.environ.items() if not key.startswith("FROST_")
+    }
+    return subprocess.run(
+        ["tclsh", str(harness)],
+        env=env | options,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+
 @pytest.mark.parametrize(
     "board,misaligned,vector,vlen,generics,expect_vector_xdc",
     [
@@ -3579,8 +3737,10 @@ source {REPO_ROOT / "fpga/build/build_step.tcl"}
             True,
         ),
         ("vcu118", "1", "invalid", None, None, False),
-        ("x3", "0", "0", None, (), False),
-        ("x3", "invalid", "invalid", None, (), False),
+        ("x3", None, "1", None, (), False),
+        ("x3", "0", "0", None, ("VECTOR=0", "VECTOR_ADVERTISE=0"), False),
+        ("x3", "invalid", None, None, (), False),
+        ("x3", "invalid", "invalid", None, None, False),
     ],
 )
 @pytest.mark.parametrize("normal_fetch_lines", (256, 512))
@@ -3595,58 +3755,14 @@ def test_synthesis_vector_generics(
     normal_fetch_lines: int,
 ) -> None:
     """Evaluate the Tcl that selects generics and constraints for top-level synthesis."""
-    tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
-    env_proc = tcl.index("proc getenv_default {name default_value} {")
-    env_end = tcl.index("\nproc frost_insert_fetch_", env_proc)
-    xdc_start = tcl.index("    read_xdc $constraints_file")
-    xdc_end = tcl.index("    set_property top ", xdc_start)
-    synth_start = tcl.index("    set synth_args [list")
-    synth_end = tcl.index("    set_msg_config -id {Synth 8-11241}", synth_start)
-    harness = tmp_path / "synth_args.tcl"
-    harness.write_text(
-        f"""
-set board_name {board}
-set top_level_module_name {board}_frost
-set fpga_part_number part0
-set directive AlternateRoutability
-set retiming 0
-set constraints_file boards/{board}/constr/{board}.xdc
-set vector_constraints_file boards/{board}/constr/{board}_vector.xdc
-set read_xdc_files [list]
-proc read_xdc {{path}} {{ lappend ::read_xdc_files $path }}
-{tcl[env_proc:env_end]}
-{tcl[xdc_start:xdc_end]}
-{tcl[synth_start:synth_end]}
-puts "XDC=$read_xdc_files"
-puts "ARGS=$synth_args"
-"""
-    )
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key
-        not in (
-            "FROST_CPU_CLK_DIV",
-            "FROST_PERF_COUNTERS",
-            "FROST_MISALIGNED_HW",
-            "FROST_VECTOR",
-            "FROST_VLEN",
-        )
-    }
+    options = {"FROST_NORMAL_FETCH_LINES": str(normal_fetch_lines)}
     if misaligned is not None:
-        env["FROST_MISALIGNED_HW"] = misaligned
+        options["FROST_MISALIGNED_HW"] = misaligned
     if vector is not None:
-        env["FROST_VECTOR"] = vector
+        options["FROST_VECTOR"] = vector
     if vlen is not None:
-        env["FROST_VLEN"] = vlen
-    env["FROST_NORMAL_FETCH_LINES"] = str(normal_fetch_lines)
-    result = subprocess.run(
-        ["tclsh", str(harness)],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
+        options["FROST_VLEN"] = vlen
+    result = _run_synthesis_arguments(tmp_path, board, options)
     if generics is None:
         assert result.returncode != 0
         expected_err = (
@@ -3684,15 +3800,930 @@ puts "ARGS=$synth_args"
     ]
 
 
-def test_x3_rejects_disabling_vector(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "board,stages,split,arguments,error",
+    [
+        ("vcu118", "1", "0", ["-generic", "MEMORY_LINK_STAGES=1"], ""),
+        (
+            "vcu118",
+            "2",
+            "1",
+            ["-generic", "MEMORY_LINK_STAGES=2", "-shreg_min_size", "5"],
+            "",
+        ),
+        (
+            "vcu118",
+            "3",
+            "1",
+            ["-generic", "MEMORY_LINK_STAGES=3", "-shreg_min_size", "6"],
+            "",
+        ),
+        ("vcu118", "1", "1", None, "needs FROST_MEMORY_LINK_STAGES 2 or 3"),
+        ("vcu118", "4", "0", None, "FROST_MEMORY_LINK_STAGES must be 0, 1, 2 or 3"),
+        ("vcu118", "2", "yes", None, "FROST_SPLIT_CLUSTER_SLR1 must be 0 or 1"),
+        ("x3", "0", "0", [], ""),
+        ("x3", "2", "0", None, "only supported for vcu118"),
+        ("x3", "0", "1", None, "only supported for vcu118"),
+    ],
+)
+def test_synthesis_memory_link_arguments(
+    tmp_path: Path,
+    board: str,
+    stages: str,
+    split: str,
+    arguments: list[str] | None,
+    error: str,
 ) -> None:
-    """The X3 board top always includes the vector unit."""
-    monkeypatch.setattr(sys, "argv", ["build.py", "x3", "--no-vector"])
-    with pytest.raises(SystemExit) as stopped:
-        fpga_build.main()
-    assert stopped.value.code == 2
-    assert "--no-vector is only supported for vcu118" in capsys.readouterr().err
+    """The step script refuses stray X3 settings and keeps split stages as registers."""
+    result = _run_synthesis_arguments(
+        tmp_path,
+        board,
+        {
+            # Each board's default: X3 includes the vector unit, VCU118 omits it.
+            "FROST_VECTOR": "1" if board == "x3" else "0",
+            "FROST_MEMORY_LINK_STAGES": stages,
+            "FROST_SPLIT_CLUSTER_SLR1": split,
+        },
+    )
+    if arguments is None:
+        assert result.returncode != 0
+        assert error in result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    # The link registers do not exist yet, so synthesis reads no split floorplan.
+    assert f"XDC=boards/{board}/constr/{board}.xdc" in lines
+    default = f"-top {board}_frost -part part0 -directive AlternateRoutability"
+    assert f"ARGS={' '.join([default, *arguments])}" in lines
+
+
+def _step_script_steps() -> list[str]:
+    """Return the steps that the step script dispatches on, from its branches."""
+    tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
+    branches = re.findall(r"^(?:if|\} elseif) \{.*\$step.*\} \{$", tcl, re.M)
+    steps = re.findall(r'"(\w+)\*?"', "\n".join(branches))
+    assert len(steps) >= 11, steps
+    return steps
+
+
+@pytest.mark.parametrize("step", _step_script_steps())
+@pytest.mark.parametrize(
+    "board,stages,split,error",
+    [
+        ("x3", "2", "1", "only supported for vcu118"),
+        ("vcu118", "1", "1", "needs FROST_MEMORY_LINK_STAGES 2 or 3"),
+    ],
+)
+def test_step_script_refuses_link_settings(
+    tmp_path: Path, board: str, step: str, stages: str, split: str, error: str
+) -> None:
+    """A direct call of any step refuses link settings that the board cannot build."""
+    result = _run_step_script(tmp_path, board, step, stages, split)
+    assert result.returncode != 0
+    assert error in result.stderr
+    # Vivado's commands do not exist here, so none was reached.
+    assert "invalid command name" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "board,step,stages,split",
+    [
+        ("x3", "place", "0", "0"),
+        ("vcu118", "route", "1", "0"),
+        ("vcu118", "route", "2", "1"),
+    ],
+)
+def test_step_script_accepts_link_settings(
+    tmp_path: Path, board: str, step: str, stages: str, split: str
+) -> None:
+    """Settings the board can build reach the step's first Vivado command."""
+    result = _run_step_script(tmp_path, board, step, stages, split)
+    assert 'invalid command name "open_checkpoint"' in result.stderr
+
+
+def _run_step_script(
+    tmp_path: Path, board: str, step: str, stages: str, split: str
+) -> subprocess.CompletedProcess[str]:
+    """Call build_step.tcl as Vivado would, under tclsh, with the link settings."""
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("FROST_")
+    }
+    environment.update(FROST_MEMORY_LINK_STAGES=stages, FROST_SPLIT_CLUSTER_SLR1=split)
+    return subprocess.run(
+        [
+            "tclsh",
+            str(REPO_ROOT / "fpga/build/build_step.tcl"),
+            board,
+            step,
+            "Default",
+            str(tmp_path / "checkpoint.dcp"),
+            "0",
+        ],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+
+@pytest.fixture(scope="module")
+def cluster_check_procedures(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Extract the cluster floorplan and crossing checks from the step script."""
+    tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
+    procedures = tmp_path_factory.mktemp("cluster") / "checks.tcl"
+    text = ""
+    for first, last in (
+        ("getenv_default", "vcu118_vector_enabled"),
+        ("cluster_split_links", "check_cluster_crossings"),
+    ):
+        start = tcl.index(f"proc {first} {{")
+        text += tcl[start : tcl.index("\n}\n", tcl.index(f"proc {last} {{")) + 3]
+    procedures.write_text(text)
+    return procedures
+
+
+@pytest.mark.parametrize(
+    "stages,case,expected,error",
+    [
+        (2, "registered", "registered=50 receive_lut=13", ""),
+        (3, "registered", "registered=50 receive_lut=13", ""),
+        (2, "boundary_registers", "transmit_registers=63 receive_registers=50", ""),
+        (2, "merged_payload", "registered=48 receive_lut=13", ""),
+        # Global buffers and the vector unit's own crossings never fail.
+        (2, "buffered_reset", "report_only global=1 vector=0", ""),
+        (2, "vector", "report_only global=0 vector=2", ""),
+        # Reset leaf replicas are reset leaves.
+        (2, "replicated_leaf", "reset=22", ""),
+        # Synthesis can fold the event link's tied-high valid bits away.
+        (2, "events_folded", "registered=49 receive_lut=13", ""),
+        (3, "events_folded", "registered=49 receive_lut=13", ""),
+        # Stage register replicas take the data of the register they copy.
+        (2, "replicated_stage", "registered=50 receive_lut=13", ""),
+        (3, "replicated_stage", "registered=50 receive_lut=13", ""),
+        (2, "replicated_event_stage", "registered=49 receive_lut=13", ""),
+        # The whole 45-bit event vector at the RTL's width, and only its fill
+        # event bit, which is all that a build without the counters might keep.
+        (2, "events_full_width", "registered=92 receive_lut=13", ""),
+        (3, "events_full_width", "registered=92 receive_lut=13", ""),
+        (2, "fill_event_only", "registered=48 receive_lut=13", ""),
+        (3, "fill_event_only", "registered=48 receive_lut=13", ""),
+        (2, "shift_register", "", "merged into the shift register"),
+        (2, "payload_logic", "", "link_g/payload_0 enters LUT2"),
+        (3, "payload_logic", "", "link_g/payload_4 enters LUT3"),
+        (2, "unregistered", "", "cluster_memory/alias_drain leaves LUT2"),
+        (2, "shared_reset_logic", "", "link_d/valid_0 enters LUT2"),
+        (2, "missing_link", "", "link_wa needs control registers in both SLRs"),
+        (2, "unassigned_register", "", "link_c/skid_q_reg has no side"),
+        (2, "moved_register", "", "link_wa has no registered valid crossing"),
+        (2, "moved_logic", "", "link_d/valid_1_next leaves LUT2"),
+        # A receive LUT and the register it drives share an SLR.
+        (2, "receive_lut_split", "", "link_d/valid_0 enters LUT2"),
+        # A link's crossing enters data inputs, and the receive LUT drives only
+        # the next stage's data input.
+        (2, "counter_enable", "", "link_d/valid_0 enters LUT2"),
+        (2, "credit_gate", "", "link_d/credits enters LUT2"),
+        (2, "enable_instead_of_data", "", "gen_stage[1].valid_q_reg[1]/CE"),
+        (2, "payload_gate", "", "link_c/payload_1 enters LUT2"),
+        (2, "enable_beside_data", "", "link_c/count_q_reg[0]/CE"),
+        (
+            2,
+            "link_bit_into_cluster_enable",
+            "",
+            "gen_coherent_tier.home/state_q_reg/CE",
+        ),
+        (2, "cluster_bit_into_link_enable", "", "link_c/valid_q_reg[0]/CE"),
+        (2, "lut_drives_stage_enable", "", "link_d/valid_0 enters LUT2"),
+        (2, "hop_into_counter", "", "link_c has no registered valid crossing"),
+        (2, "lut_shared_between_links", "", "link_d/valid_0 enters LUT2"),
+        (3, "skipped_stage", "", "link_d/valid_0 enters LUT2"),
+        (2, "events_valid_broken", "", "link_events has no registered valid crossing"),
+        (
+            2,
+            "events_folded_no_hop",
+            "",
+            "link_events has no registered payload crossing",
+        ),
+        (2, "missing_events", "", "link_events needs payload registers in both SLRs"),
+        (
+            2,
+            "events_valid_one_side",
+            "",
+            "link_events needs control registers in both SLRs",
+        ),
+        # Only a link's own registers carry its valid bit: not one in another
+        # block, nor a replica while the register it copies loads other data.
+        (2, "extra_monitor_load", "", "link_d/valid_0 enters LUT2"),
+        (2, "monitor_only", "", "link_d/valid_0 enters LUT2"),
+        (2, "nested_monitor", "", "link_d/valid_0 enters LUT2"),
+        (2, "replica_only", "", "link_d has no registered valid crossing into "),
+        (2, "sender_replica_only", "", "link_c sends valid from copies with different"),
+        # Copies take data from one net, whether or not a cell drives it.
+        (2, "sender_copy_of_constant", "", "link_c sends valid from copies with"),
+        (2, "sender_copies_without_data", "", "link_c sends valid from copies with"),
+        # A name with an unfamiliar suffix is a copy too, but only a replica may
+        # take data from the receive LUT.
+        (
+            2,
+            "receiver_copy_suffix",
+            "",
+            "link_c has no registered valid crossing into ",
+        ),
+        (3, "monitor_named_as_a_copy", "", "link_d/valid_0 enters LUT2"),
+        (2, "monitor_nested_reg_suffix", "", "link_d/valid_0 enters LUT2"),
+        (2, "monitor_nested_reg_replica_suffix", "", "link_d/valid_0 enters LUT2"),
+        # A loop block holds only the signal and the stage that it is named for,
+        # only in a link kind, credit mode and stage count where that block
+        # exists, and two names for one stage stop the checks.
+        (3, "monitor_in_stage_block", "", "link_d/valid_0 enters LUT2"),
+        (3, "monitor_in_return_block", "", "link_d/valid_0 enters LUT2"),
+        (3, "monitor_in_kind_block", "", "link_d has two registers for one stage"),
+        (2, "sole_receiver_gen_middle", "", "link_d/valid_0 enters LUT2"),
+        (2, "sole_receiver_gen_one_stage", "", "link_d/valid_0 enters LUT2"),
+        # A lone unrecognized suffix cannot serve as crossing evidence, while a
+        # recognized replica can.
+        (2, "sole_direct_monitor", "", "link_c has no registered valid crossing"),
+        (2, "sole_direct_replica1", "registered=50 receive_lut=13", ""),
+        (2, "sole_direct_replica_1", "registered=50 receive_lut=13", ""),
+        # KIND 0 links have no return channel, and a receive LUT requires a
+        # base or recognized replica sender as well as matching copy data nets.
+        (2, "kind0_return_lut", "", "link_events/aux0 enters LUT2"),
+        (2, "kind0_bare_return_lut", "", "link_events/aux0 enters LUT2"),
+        (2, "sole_return_sender_monitor", "", "link_d/return_0 enters LUT2"),
+        (
+            2,
+            "sole_return_sender_nested_replica",
+            "",
+            "link_d/return_0 enters LUT2",
+        ),
+        (
+            2,
+            "return_sender_copy_mismatch",
+            "",
+            "link_d sends return from copies with different data",
+        ),
+        # A crossing starts in the first stage, not in whichever stage is left.
+        (3, "valid_without_first_stage", "", "link_c has no registered valid crossing"),
+        # The crossing runs in the link's direction.
+        (3, "reverse_valid", "", "link_c has no registered valid crossing"),
+        (2, "reversed_events", "", "link_events has no registered payload crossing"),
+        # A folded event link's payload crosses from the first stage of a lane
+        # into the next, on the sending and receiving sides.
+        (2, "same_stage_event", "", "link_events needs a registered payload crossing"),
+        (3, "skipped_event_stage", "", "link_events needs a registered payload"),
+        (3, "disconnected_event_stage", "", "link_events needs a registered payload"),
+        (2, "swapped_event_sides", "", "link_events needs a registered payload"),
+        (3, "pruned_event_stage", "", "link_events needs a registered payload"),
+        (3, "fill_event_without_first_stage", "", "link_events needs a registered"),
+        (
+            3,
+            "events_missing_start_gen_one_stage",
+            "",
+            "link_events needs a registered",
+        ),
+        (
+            3,
+            "events_missing_start_gen_stage0",
+            "",
+            "link_events has no registered valid crossing",
+        ),
+        (
+            3,
+            "events_missing_start_gen_middle0",
+            "",
+            "link_events needs a registered",
+        ),
+        (
+            3,
+            "events_missing_start_monitor_valid",
+            "",
+            "link_events needs a registered",
+        ),
+        # One malformed explicit loop or an untrusted top-index monitor beside
+        # 44 valid lanes must still fail both floorplan and placed checks.
+        (3, "event_bit45_gen_stage0", "", "link_events needs a registered payload"),
+        (3, "event_bit45_gen_stage2", "", "link_events needs a registered payload"),
+        (3, "event_bit45_gen_stage3", "", "link_events needs a registered payload"),
+        (3, "event_bit45_gen_middle1", "", "link_events needs a registered payload"),
+        (
+            3,
+            "event_bit45_gen_stage0_after_floorplan",
+            "",
+            "link_events has no registered payload crossing",
+        ),
+        (3, "event_bit45_gen_stage_neg1", "", "link_events needs a registered payload"),
+        (
+            3,
+            "event_bit45_gen_stage_neg1_after_floorplan",
+            "",
+            "link_events has no registered payload crossing",
+        ),
+        (
+            3,
+            "event_bit45_always_stage_neg1",
+            "",
+            "link_events needs a registered payload",
+        ),
+        (
+            3,
+            "event_bit45_always_stage_neg1_after_floorplan",
+            "",
+            "link_events has no registered payload crossing",
+        ),
+        (3, "event_bit45_stage0_genblk1", "", "link_events needs a registered payload"),
+        (
+            3,
+            "event_bit45_stage0_genblk1_after_floorplan",
+            "",
+            "link_events has no registered payload crossing",
+        ),
+        (3, "event_bit45_stage1_stage3", "", "link_events needs a registered payload"),
+        (
+            3,
+            "event_bit45_stage1_stage3_after_floorplan",
+            "",
+            "link_events has no registered payload crossing",
+        ),
+        (3, "event_bit45_gen_wires", "", "link_events needs a registered payload"),
+        (
+            3,
+            "event_bit45_gen_wires_after_floorplan",
+            "",
+            "link_events has no registered payload crossing",
+        ),
+        (3, "event_bit45_gen_invalid", "", "link_events needs a registered payload"),
+        (
+            3,
+            "event_bit45_gen_invalid_after_floorplan",
+            "",
+            "link_events has no registered payload crossing",
+        ),
+        (3, "event_bit45_monitor_dot", "registered=92 receive_lut=13", ""),
+        (3, "event_bit45_monitor_slash", "registered=92 receive_lut=13", ""),
+        (2, "event_top_monitor_only", "", "link_events needs a registered payload"),
+        (3, "event_top_monitor_only", "", "link_events needs a registered payload"),
+        (
+            2,
+            "event_top_nested_replica_only",
+            "",
+            "link_events needs a registered payload",
+        ),
+        (2, "event_top_replica_only", "registered=92 receive_lut=13", ""),
+        # The width is the RTL's, not what the surviving indexes suggest, and a
+        # stage block's registers are at its stage.
+        (2, "truncated_event_stages", "", "link_events needs a registered payload"),
+        (2, "wider_event_stage", "", "link_events needs a registered payload"),
+        (2, "events_narrower_than_the_rtl", "", "link_events needs a registered"),
+        # Only the link's own valid registers show that they were not folded.
+        (2, "same_stage_event_beside_control", "", "link_events needs a registered"),
+        (
+            2,
+            "same_stage_event_after_floorplan",
+            "",
+            "link_events has no registered payload crossing",
+        ),
+        (
+            3,
+            "skipped_event_stage_after_floorplan",
+            "",
+            "link_events has no registered payload crossing",
+        ),
+        # A name does not make a cell a reset leaf, and the look-ahead reset
+        # feeds only reset leaves.
+        (2, "named_reset_logic", "", "cluster_memory/alias_drain leaves LUT2"),
+        (2, "named_reset_sink", "", "cluster_memory/alias_drain leaves LUT2"),
+        (2, "named_reset_register", "", "cluster_memory/alias_drain enters LUT2"),
+        (2, "leaf_named_logic", "", "cluster_memory/alias_drain leaves LUT2"),
+        (2, "reset_into_register", "", "rst_mem leaves LUT2"),
+        (2, "reset_into_leaf_enable", "", "rst_mem leaves LUT2"),
+        (2, "reset_into_logic", "", "rst_mem leaves LUT2"),
+    ],
+)
+def test_vcu118_cluster_split_checks(
+    cluster_check_procedures: Path, stages: int, case: str, expected: str, error: str
+) -> None:
+    """Apply the real constraints to a model netlist and check its SLR crossings."""
+    result = _run_cluster_model(cluster_check_procedures, stages, case, {})
+    output = result.stdout + result.stderr
+    assert (result.returncode == 0) == (not error), output
+    assert expected in result.stdout
+    assert error in output
+    if not error:
+        assert "failures=0" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "options,required",
+    [
+        ({"FROST_MISALIGNED_HW": "0", "FROST_VECTOR": "0"}, False),
+        ({"FROST_MISALIGNED_HW": "1", "FROST_VECTOR": "0"}, True),
+        ({"FROST_MISALIGNED_HW": "0", "FROST_VECTOR": "1"}, True),
+    ],
+)
+def test_vcu118_cluster_split_line_client_links(
+    cluster_check_procedures: Path, options: dict[str, str], required: bool
+) -> None:
+    """The line client's links are required only by the units that use them."""
+    result = _run_cluster_model(cluster_check_procedures, 2, "no_line_client", options)
+    output = result.stdout + result.stderr
+    assert (result.returncode != 0) == required, output
+    if required:
+        assert "link_line_d needs control registers in both SLRs" in output
+    else:
+        assert "failures=0" in result.stdout
+
+
+def test_vcu118_cluster_split_always_needs_the_event_link(
+    cluster_check_procedures: Path,
+) -> None:
+    """The L2 events cross even without the line client."""
+    options = {"FROST_MISALIGNED_HW": "0", "FROST_VECTOR": "0"}
+    result = _run_cluster_model(cluster_check_procedures, 2, "missing_events", options)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "link_events needs payload registers in both SLRs" in result.stderr
+
+
+def _run_cluster_model(
+    procedures: Path, stages: int, case: str, options: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Run one case of the cluster netlist model with the given build options."""
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("FROST_")
+    }
+    return subprocess.run(
+        [
+            "tclsh",
+            str(REPO_ROOT / "tests/fixtures/vcu118/cluster_split_model.tcl"),
+            str(procedures),
+            str(REPO_ROOT / "boards/vcu118/constr/vcu118_cluster_slr1.xdc"),
+            str(stages),
+            case,
+        ],
+        env=environment | options,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_vcu118_cluster_stage_register_names(
+    cluster_check_procedures: Path, tmp_path: Path
+) -> None:
+    """Stage registers match each link's kind, credit mode and configured stage count."""
+    link_rtl = (REPO_ROOT / "hw/rtl/lib/cache/coherence_link.sv").read_text()
+    synthesized = link_rtl.split("`ifdef COHERENCE_LINK_PROOF")[0]
+    blocks = set(re.findall(r"begin : (gen_\w+)", synthesized)) - {
+        "gen_invalid",
+        "gen_wires",
+    }
+    assert blocks == {
+        "gen_always",
+        "gen_credit_one",
+        "gen_credit",
+        "gen_mirror",
+        "gen_one_stage",
+        "gen_stages",
+        "gen_stage",
+        "gen_middle",
+        "gen_return",
+    }
+    # Verify per-kind loop signal assignments directly against coherence_link.sv.
+    sections = {
+        "always": synthesized.split("begin : gen_always", 1)[1].split(
+            "end else if (KIND == 1 && CREDITS == 1)", 1
+        )[0],
+        "credit_one": synthesized.split("begin : gen_credit_one", 1)[1].split(
+            "end else if (KIND == 1)", 1
+        )[0],
+        "credit": synthesized.split("begin : gen_credit\n", 1)[1].split(
+            "end else begin : gen_mirror", 1
+        )[0],
+        "mirror": synthesized.split("begin : gen_mirror", 1)[1],
+    }
+    loop_signals: dict[str, dict[str, set[str]]] = {}
+    for kind, text in sections.items():
+        found: dict[str, set[str]] = {}
+        for _, name, body in re.findall(
+            r"^( *)for \(genvar [^\n]*begin : (gen_\w+)\n(.*?)^\1end$",
+            text,
+            re.MULTILINE | re.DOTALL,
+        ):
+            found[name] = set(re.findall(r"\b(\w+)_q(?:\[[^\]]*\])?\s*<=", body))
+        loop_signals[kind] = found
+    assert loop_signals == {
+        "always": {"gen_stage": {"valid", "payload"}},
+        "credit_one": {
+            "gen_return": {"return"},
+            "gen_middle": {"valid", "payload"},
+        },
+        "credit": {"gen_stage": {"valid", "return", "payload"}},
+        "mirror": {"gen_stage": {"valid", "return", "payload", "seq_stage"}},
+    }
+
+    cases: list[tuple[int, str, str]] = [
+        # Flattened and valid scoped names at depth 3.
+        (3, "link_d/valid_q_reg[0]", "link_d valid 0"),
+        (3, "link_d/gen_credit.valid_q_reg[1]", "link_d valid 1"),
+        (3, "link_d/gen_credit.gen_stage[2].valid_q_reg[2]_replica", "link_d valid 2"),
+        (
+            3,
+            "link_d/genblk2.genblk1.gen_credit.return_q_reg[1]_rep__0",
+            "link_d return 1",
+        ),
+        # Unrecognized suffixes remain grouped as copies.
+        (3, "link_d/valid_q_reg[1]_replica1", "link_d valid 1"),
+        (3, "link_d/gen_credit.valid_q_reg[1]_monitor", "link_d valid 1"),
+        (
+            3,
+            "link_d/gen_stage[1].valid_q_reg[1]_monitor_q_reg[0]",
+            "link_d valid 1",
+        ),
+        # Flattened names on KIND 0 events and depth-3 stage loop.
+        (3, "link_events/gen_always.payload_q_reg[61]", "link_events payload 61"),
+        (3, "link_events/gen_stage[2].payload_q_reg[89]", "link_events payload 89"),
+        (
+            3,
+            "cluster_memory/link_down_req/gen_credit.valid_q_reg[1]",
+            "link_down_req valid 1",
+        ),
+        # Valid KIND 2 mirror and one-credit link_p scopes by stage count.
+        (2, "link_w/gen_mirror.gen_stage[1].valid_q_reg[1]", "link_w valid 1"),
+        (
+            2,
+            "link_p/gen_credit_one.gen_stages.valid_q_reg[1]",
+            "link_p valid 1",
+        ),
+        (
+            2,
+            "link_p/gen_credit_one.gen_return[1].return_q_reg[1]",
+            "link_p return 1",
+        ),
+        (
+            3,
+            "link_p/gen_credit_one.gen_stages.gen_middle[1].valid_q_reg[1]",
+            "link_p valid 1",
+        ),
+        (1, "link_p/gen_credit_one.gen_one_stage.valid_q_reg[0]", "link_p valid 0"),
+        # Wrong kind/mode/depth scopes and out-of-range loops must be rejected.
+        (0, "link_d/valid_q_reg[0]", ""),
+        (1, "link_p/gen_credit_one.gen_one_stage.valid_q_reg[1]", ""),
+        (1, "link_p/gen_credit_one.gen_stages.valid_q_reg[0]", ""),
+        (2, "link_d/gen_always.valid_q_reg[1]", ""),
+        (2, "link_d/gen_mirror.valid_q_reg[1]", ""),
+        (2, "link_d/gen_credit_one.valid_q_reg[1]", ""),
+        (2, "link_d/gen_one_stage.valid_q_reg[1]", ""),
+        (2, "link_d/gen_stages.valid_q_reg[1]", ""),
+        (2, "link_d/gen_middle[1].valid_q_reg[1]", ""),
+        (2, "link_d/gen_return[1].return_q_reg[1]", ""),
+        (2, "link_d/gen_stage[0].valid_q_reg[0]", ""),
+        (2, "link_d/gen_stage[2].valid_q_reg[2]", ""),
+        (2, "link_d/gen_stage[2].valid_q_reg[1]", ""),
+        (2, "link_d/gen_credit.gen_credit.valid_q_reg[1]", ""),
+        (2, "link_w/gen_credit.valid_q_reg[1]", ""),
+        (2, "link_events/gen_credit.valid_q_reg[1]", ""),
+        (2, "link_events/gen_always.return_q_reg[1]", ""),
+        (2, "link_events/gen_stage[1].return_q_reg[1]", ""),
+        (2, "link_events/return_q_reg[0]", ""),
+        (2, "link_r/return_q_reg[0]", ""),
+        (3, "link_events/gen_one_stage.valid_q_reg[0]", ""),
+        (3, "link_events/gen_one_stage.valid_q_reg[1]", ""),
+        (3, "link_events/gen_stage[0].valid_q_reg[0]", ""),
+        (3, "link_events/gen_middle[0].valid_q_reg[0]", ""),
+        (2, "link_p/gen_one_stage.valid_q_reg[0]", ""),
+        (2, "link_p/gen_middle[1].valid_q_reg[1]", ""),
+        (2, "link_p/gen_stage[1].valid_q_reg[1]", ""),
+        (2, "link_p/gen_stages.gen_return[1].return_q_reg[1]", ""),
+        (3, "link_p/gen_middle[2].valid_q_reg[2]", ""),
+        (3, "link_p/gen_middle[1].return_q_reg[1]", ""),
+        # Non-link scopes, other signals, and LUTs are rejected.
+        (2, "link_d/monitor.valid_q_reg[1]", ""),
+        (2, "link_d/monitor/valid_q_reg[1]", ""),
+        (2, "link_d/gen_credit.monitor.valid_q_reg[1]", ""),
+        (2, "cluster_memory/link_d/valid_q_reg[1]", ""),
+        (2, "link_down_req/valid_q_reg[1]", ""),
+        (2, "link_d/seq_stage_q_reg[1]", ""),
+        (2, "link_d/valid_q_reg[1]_i_1", ""),
+        (2, "link_d/valid_q_reg[01]", ""),
+    ]
+    replicas = {
+        "valid_q_reg[1]": 1,
+        "valid_q_reg[1]_rep": 1,
+        "valid_q_reg[1]_rep__0": 1,
+        "valid_q_reg[1]_replica": 1,
+        "valid_q_reg[1]_replica_2": 1,
+        "valid_q_reg[1]_replica1": 1,
+        "valid_q_reg[1]_monitor": 0,
+        "valid_q_reg[1]_inv": 0,
+        "valid_q_reg[1]_monitor_q_reg[0]": 0,
+        "valid_q_reg[1]_monitor_q_reg[0]_replica1": 0,
+        "cpu/link_d/gen_stage[1].valid_q_reg[1]_monitor_q_reg[0]": 0,
+        "cpu/link_d/gen_stage[1].valid_q_reg[1]_monitor_q_reg[0]_replica1": 0,
+    }
+    harness = tmp_path / "names.tcl"
+    harness.write_text(
+        "proc get_cells {name} {return $name}\n"
+        "proc get_property {property cell} {\n"
+        "    return [expr {[string match *_i_1 $cell] ? {LUT2} : {FDRE}}]\n"
+        "}\n"
+        f"source {{{cluster_check_procedures}}}\n"
+        "foreach {depth name} $argv {\n"
+        "    set env(FROST_MEMORY_LINK_STAGES) $depth\n"
+        "    puts [link_stage_register cpu cpu/$name]\n"
+        "}\n"
+        f"foreach name {{{' '.join(f'{{{name}}}' for name in replicas)}}} {{\n"
+        "    puts [cluster_split_replica_name $name]\n"
+        "}\n"
+    )
+    args = [item for depth, name, _ in cases for item in (str(depth), name)]
+    result = subprocess.run(
+        ["tclsh", str(harness), *args],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split("\n")[:-1] == (
+        [expected for _, _, expected in cases]
+        + [str(value) for value in replicas.values()]
+    )
+
+
+def test_vcu118_cluster_floorplan_matches_the_links(
+    cluster_check_procedures: Path,
+) -> None:
+    """The split constraints and check name each link, kind, register and reset leaf in the RTL."""
+    into: dict[str, set[str]] = {"slr1": set(), "slr2": set()}
+    kinds: dict[str, str] = {}
+    for name in ("cpu_top", "frost_cluster_memory"):
+        rtl = (REPO_ROOT / f"hw/rtl/cpu_top/{name}.sv").read_text()
+        links = re.findall(
+            r"\bcoherence_link #\((.*?)\n  \) link_(\w+) \((.*?)\n  \);", rtl, re.DOTALL
+        )
+        assert len(links) == rtl.count("coherence_link #(")
+        for params, link, ports in links:
+            assert link not in into["slr1"] | into["slr2"]
+            if name == "cpu_top":
+                # The cluster memory's own signals start with cm_.
+                to_cluster = ".o_valid(cm_" in ports
+                assert to_cluster != (
+                    ".i_valid(cm_" in ports or ".i_payload({cm_" in ports
+                )
+            else:
+                # The memory fabric's side of the down links starts with f_.
+                to_cluster = ".i_valid(f_" in ports
+                assert to_cluster != (".o_valid(f_" in ports)
+            into["slr1" if to_cluster else "slr2"].add(link)
+            kind_match = re.search(r"\.KIND\s*\((\d+)\)", params)
+            credits_match = re.search(r"\.CREDITS\s*\((\d+)\)", params)
+            assert kind_match is not None
+            kind_num = int(kind_match[1])
+            if kind_num == 0:
+                kinds[f"link_{link}"] = "always"
+            elif kind_num == 2:
+                kinds[f"link_{link}"] = "mirror"
+            elif credits_match and int(credits_match[1]) == 1:
+                kinds[f"link_{link}"] = "credit_one"
+            else:
+                kinds[f"link_{link}"] = "credit"
+
+    kind_query = subprocess.run(
+        ["tclsh"],
+        input=(
+            f"source {{{cluster_check_procedures}}}\n"
+            + "\n".join(
+                f"puts [cluster_split_link_kind {link}]" for link in sorted(kinds)
+            )
+            + "\n"
+        ),
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert kind_query.returncode == 0, kind_query.stderr
+    assert kind_query.stdout.split("\n")[:-1] == [kinds[link] for link in sorted(kinds)]
+
+    xdc = (REPO_ROOT / "boards/vcu118/constr/vcu118_cluster_slr1.xdc").read_text()
+    for region, expected in into.items():
+        named = re.search(rf"^set into_{region} \{{.*/link_\((\S+)\)/", xdc, re.M)
+        assert named is not None
+        assert sorted(named[1].split("|")) == sorted(expected)
+    tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
+    required = tcl.split("proc cluster_split_links {} {", 1)[1].split("return", 1)[0]
+    assert sorted(re.findall(r"link_(\w+)", required)) == sorted(
+        into["slr1"] | into["slr2"]
+    )
+    # The crossing check takes each link's direction from the same split.
+    toward = tcl.split("proc cluster_split_direction {link} {", 1)[1]
+    toward = toward.split("return {SLR2 SLR1}", 1)[0]
+    assert sorted(re.findall(r"link_(\w+)", toward)) == sorted(into["slr1"])
+    # The check takes the event payload's width from its highest bit, which is
+    # the L2 fill event: the first field of the first struct that link_events
+    # carries. The width must be the RTL's: the bits of the two structs.
+    cpu_top = (REPO_ROOT / "hw/rtl/cpu_top/cpu_top.sv").read_text()
+    assert ".i_payload({cm_l2_perf_events, cm_l2_write_perf_events})," in cpu_top
+    assert (
+        ".WIDTH ($bits(cm_l2_perf_events) + $bits(cm_l2_write_perf_events))," in cpu_top
+    )
+    perf = (REPO_ROOT / "hw/rtl/lib/cache/cache_perf_pkg.sv").read_text()
+    constants = dict(re.findall(r"localparam int unsigned (\w+) = (\d+);", perf))
+    widths = {}
+    for struct in ("cache_instance_perf_events_t", "cache_write_perf_events_t"):
+        body = perf.split(f"}} {struct};")[0].rsplit("struct packed", 1)[1]
+        names = []
+        widths[struct] = 0
+        for range_, declared in re.findall(
+            r"^\s*logic\b(?:\s*\[(\w+)-1:0\])?\s*([\w\s,]+);", body, re.MULTILINE
+        ):
+            signals = [signal.strip() for signal in declared.split(",")]
+            widths[struct] += int(constants.get(range_, range_ or 1)) * len(signals)
+            names += signals
+        if struct == "cache_instance_perf_events_t":
+            assert names[0] == "fill"
+    assert widths == {
+        "cache_instance_perf_events_t": 18,
+        "cache_write_perf_events_t": 27,
+    }
+    declared_width = re.search(
+        r"proc cluster_split_event_widths \{\} \{\n    return (\d+)\n\}", tcl
+    )
+    assert declared_width and int(declared_width[1]) == sum(widths.values())
+
+    # Every register of a synthesized link is in exactly one assignment pattern.
+    link_rtl = (REPO_ROOT / "hw/rtl/lib/cache/coherence_link.sv").read_text()
+    conditional = re.compile(
+        r"`if(?:n?def)\b(?:(?!`if(?:n?def)\b).)*?`endif", re.DOTALL
+    )
+    while conditional.search(link_rtl):
+        link_rtl = conditional.sub("", link_rtl)
+    registers = set(re.findall(r"\b(\w+_q)(?:\[[^\]]*\])?\s*<=", link_rtl))
+    assert {"valid_q", "payload_q", "return_q", "credits_q"} <= registers
+    patterns = [
+        re.search(rf"^set {name} \{{(.*)\}}$", xdc, re.M)
+        for name in ("sending", "receiving", "payload")
+    ]
+    staged = {"valid_q", "return_q", "seq_stage_q", "payload_q"}
+    for register in registers:
+        for index in (0, 1, 2) if register in staged else (0,):
+            cell = f"{register}_reg[{index}]"
+            matches = [p for p in patterns if p and re.fullmatch(p[1], cell)]
+            assert len(matches) == 1, cell
+
+    # The memory fabric keeps its reset leaf when the cluster memory moves.
+    leaves: dict[str, int] = {}
+    cluster_rtl = (REPO_ROOT / "hw/rtl/cpu_top/frost_cluster_memory.sv").read_text()
+    for leaf, base, offset in re.findall(
+        r"localparam int unsigned (RstLeaf\w+)\s*= (?:(RstLeaf\w+) \+ )?(\d+);",
+        cluster_rtl,
+    ):
+        leaves[leaf] = leaves.get(base, 0) + int(offset)
+    assert re.search(
+        r"\) memory_fabric \(\s*\.i_clk,\s*\.i_rst\(rst_leaf\[RstLeafFabric\]\)",
+        cluster_rtl,
+    )
+    assert rf"rst_leaf_q_reg\[{leaves['RstLeafFabric']}\]" in xdc
+
+
+def test_vcu118_button_exception_selects_the_cleared_registers() -> None:
+    """Each reset pin pattern of the button exception matches a register in the top."""
+    top = (REPO_ROOT / "boards/vcu118/vcu118_frost.sv").read_text()
+    cleared = {
+        register: clear
+        for clear, register in re.findall(
+            r"or negedge (\w+)(?:\[\d+\])?\) begin\s+if \(!\S+\) (?:begin\s+)?(\w+) <= '0;",
+            top,
+        )
+    }
+    xdc = (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_text()
+    exception = xdc.split(
+        "set_false_path -from [get_ports cpu_reset] -to [get_pins -hierarchical", 1
+    )[1].split("}]", 1)[0]
+    selected = re.findall(r'NAME =~ "([^"]*)"', exception)
+    assert selected == [
+        "ddr_init_rst_sync_q_reg*/CLR",
+        "jtag_aresetn_synchronizer_reg*/CLR",
+    ]
+    registers = {name.removesuffix("_reg*/CLR") for name in selected}
+    assert registers <= cleared.keys()
+    # The button and the clock's lock drive this clear without a register.
+    assert "assign cpu_side_aresetn = cpu_clock_locked && !cpu_reset;" in top
+    assert {
+        register for register, clear in cleared.items() if clear == "cpu_side_aresetn"
+    } <= registers
+
+
+@pytest.mark.parametrize(
+    "options, expected",
+    [([], "1"), (["--vector"], "1"), (["--no-vector"], "0")],
+)
+def test_x3_vector_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    expected: str,
+) -> None:
+    """X3 synthesizes the vector unit unless --no-vector omits it."""
+    # An inherited value never decides it.
+    monkeypatch.setenv("FROST_VECTOR", "0" if expected == "1" else "1")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build.py",
+            "x3",
+            "--build-dir",
+            str(tmp_path),
+            "--stop-after",
+            "synth",
+            *options,
+        ],
+    )
+    monkeypatch.setattr(fpga_build, "compile_hello_world", lambda *_a, **_k: True)
+    monkeypatch.setitem(
+        sys.modules, "extract_timing_and_util_summary", timing_util_summary
+    )
+    seen = []
+
+    def check_synthesis(*args: Any, **kwargs: Any) -> tuple[bool, float, str]:
+        assert args[1:3] == ("x3", "synth")
+        seen.append(os.environ["FROST_VECTOR"])
+        return True, 0.0, "post_synth"
+
+    monkeypatch.setattr(fpga_build, "run_step", check_synthesis)
+    fpga_build.main()
+    assert seen == [expected]
+    banner = "Vector unit omitted (--no-vector)" in capsys.readouterr().out
+    assert banner is (expected == "0")
+
+
+@pytest.mark.parametrize("stage", ["opt", None], ids=["stage", "final-image"])
+@pytest.mark.parametrize(
+    "recorded, options, diagnostic",
+    [
+        (False, [], "the checkpoint omits the vector unit; pass --no-vector"),
+        (False, ["--vector"], "the checkpoint omits the vector unit"),
+        (True, ["--no-vector"], "the checkpoint includes the vector unit"),
+    ],
+)
+def test_x3_resume_rejects_a_different_vector_setting(
+    x3_final_resume: Path,
+    published_x3_image: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stage: str | None,
+    recorded: bool,
+    options: list[str],
+    diagnostic: str,
+) -> None:
+    """A default X3 resume rejects a scalar checkpoint, and the reverse."""
+    work = x3_final_resume
+    stamp = work / fpga_build.X3_NETLIST_CONFIG_NAME
+    record = json.loads(stamp.read_text())
+    record["vector"] = recorded
+    stamp.write_text(json.dumps(record))
+    # The stage records match this checkpoint, so only the setting rejects it.
+    _qualify_chain(work, "x3", "place")
+    argv = sys.argv.copy()
+    if stage:
+        argv[-1:] = [stage]
+    monkeypatch.setattr(sys, "argv", [*argv, *options])
+    _assert_resume_rejection_preserves_files(
+        work, published_x3_image, diagnostic, monkeypatch, capsys
+    )
+
+
+@pytest.mark.parametrize(
+    "recorded, options",
+    [(True, []), (True, ["--vector"]), (False, ["--no-vector"])],
+)
+def test_x3_resume_continues_with_the_recorded_vector_setting(
+    x3_final_resume: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: bool,
+    options: list[str],
+) -> None:
+    """A resume that states the checkpoint's vector setting reaches Vivado."""
+    work = x3_final_resume
+    stamp = work / fpga_build.X3_NETLIST_CONFIG_NAME
+    record = json.loads(stamp.read_text())
+    record["vector"] = recorded
+    stamp.write_text(json.dumps(record))
+    _qualify_chain(work, "x3", "place")
+    monkeypatch.setenv("FROST_VECTOR", "0" if recorded else "1")
+    calls = []
+
+    def run(command: list[str], worker: Path) -> int:
+        calls.append(command)
+        assert os.environ["FROST_VECTOR"] == ("1" if recorded else "0")
+        _image_reports(worker)
+        (worker / "x3_frost.bit").write_bytes(b"image")
+        return 0
+
+    monkeypatch.setattr(fpga_build, "run_vivado_step", run)
+    monkeypatch.setattr(sys, "argv", [*sys.argv, *options])
+    fpga_build.main()
+    assert len(calls) == 1
+    assert json.loads(stamp.read_text()) == record
 
 
 def test_vcu118_default_build_inputs(
@@ -3706,7 +4737,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
         ).hexdigest()
-        == "5c81fb5de68fd2d52a89cf21787dfc8654c6a55f0ad1a8777e52f8ac9017baf8"
+        == "f069c3103850f1fc948c6c947c1d2fbca5fa0e663377013188f1c90904f8c161"
     )
     assert (
         hashlib.sha256(
@@ -3726,6 +4757,8 @@ def test_vcu118_default_build_inputs(
     assert "parameter bit MISALIGNED_HW = 1'b1" in top_sv
     assert "parameter bit VECTOR = 1'b0" in top_sv
     assert "parameter bit VECTOR_ADVERTISE = 1'b0" in top_sv
+    assert "parameter int unsigned MEMORY_LINK_STAGES = 0" in top_sv
+    assert ".MEMORY_LINK_STAGES(MEMORY_LINK_STAGES)" in top_sv
 
     clock_sv = (REPO_ROOT / "boards/vcu118/vcu118_clock.sv").read_text()
     assert "parameter int unsigned CPU_CLK_HZ = 200_000_000" in clock_sv
@@ -3748,6 +4781,8 @@ def test_vcu118_default_build_inputs(
     # Default build.py vcu118 sets FROST_VECTOR=0, compiles bootrom at 200 MHz,
     # and passes zero extra generics or extra XDC files to synthesis.
     monkeypatch.setenv("FROST_VECTOR", "1")
+    monkeypatch.setenv("FROST_MEMORY_LINK_STAGES", "2")
+    monkeypatch.setenv("FROST_SPLIT_CLUSTER_SLR1", "1")
     monkeypatch.setattr(
         sys,
         "argv",
@@ -3773,6 +4808,8 @@ def test_vcu118_default_build_inputs(
             "FROST_MISALIGNED_HW",
             "FROST_PERF_COUNTERS",
             "FROST_DDR_CAPACITY_LOG2_BYTES",
+            "FROST_MEMORY_LINK_STAGES",
+            "FROST_SPLIT_CLUSTER_SLR1",
         ):
             synth_env[key] = os.environ[key]
         return True, 0.0, "post_synth"
@@ -3785,6 +4822,8 @@ def test_vcu118_default_build_inputs(
         "FROST_MISALIGNED_HW": "1",
         "FROST_PERF_COUNTERS": "0",
         "FROST_DDR_CAPACITY_LOG2_BYTES": "31",
+        "FROST_MEMORY_LINK_STAGES": "0",
+        "FROST_SPLIT_CLUSTER_SLR1": "0",
     }
 
 
@@ -6123,6 +7162,7 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     monkeypatch.setenv("FROST_CPU_CLK_DIV", divider)
     monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "30")
     monkeypatch.setenv("FROST_NORMAL_FETCH_LINES", str(normal_fetch_lines))
+    monkeypatch.setenv("FROST_VECTOR", "1")
     source, dest = tmp_path / "source", tmp_path / "dest"
     source.mkdir()
     dest.mkdir()
@@ -6133,6 +7173,7 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     assert json.loads(stamp.read_text()) == {
         "schema": "x3_netlist_config_v5",
         "perf_counters": int(perf_counters),
+        "vector": True,
         "debug_ila": False,
         "normal_fetch_lines": normal_fetch_lines,
         "cpu_base_clock_hz": 322265625,
@@ -6159,6 +7200,43 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     assert not fpga_build.require_x3_netlist_configuration(
         dest, int(divider), 30, 768 - normal_fetch_lines
     )
+
+
+@pytest.mark.parametrize("vector", ("0", "1"))
+def test_x3_netlist_records_the_vector_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vector: str
+) -> None:
+    """Synthesis records the vector setting, and only a vector build is a reference."""
+    monkeypatch.setenv("FROST_VECTOR", vector)
+    monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "30")
+    monkeypatch.delenv("FROST_CPU_CLK_DIV", raising=False)
+    monkeypatch.delenv("FROST_PERF_COUNTERS", raising=False)
+    monkeypatch.delenv("FROST_DEBUG_ILA", raising=False)
+    monkeypatch.delenv("FROST_NORMAL_FETCH_LINES", raising=False)
+    source, dest = tmp_path / "source", tmp_path / "dest"
+    source.mkdir()
+    dest.mkdir()
+    (source / "post_synth.dcp").write_bytes(b"synthesized netlist")
+    _write_stage_utilization(source, "post_synth", 42)
+    fpga_build.copy_results_to_main_work(source, dest, "post_synth.dcp", "post_synth")
+    stamp = dest / fpga_build.X3_NETLIST_CONFIG_NAME
+    record = json.loads(stamp.read_text())
+    assert record["vector"] is (vector == "1")
+    matching = vector == "1"
+    assert fpga_build.require_x3_netlist_configuration(dest, 1, 30, vector=matching)
+    assert not fpga_build.require_x3_netlist_configuration(
+        dest, 1, 30, vector=not matching
+    )
+    assert fpga_build.is_reference_x3_netlist(dest) is matching
+
+    # A record without the key is from a build that included the unit.
+    del record["vector"]
+    stamp.write_text(json.dumps(record))
+    assert fpga_build.require_x3_netlist_configuration(dest, 1, 30)
+    assert fpga_build.is_reference_x3_netlist(dest)
+    stamp.write_text(json.dumps({**record, "vector": 1}))
+    assert not fpga_build.require_x3_netlist_configuration(dest, 1, 30)
+    assert not fpga_build.is_reference_x3_netlist(dest)
 
 
 @pytest.mark.parametrize("board", ("x3", "vcu118"))
@@ -6707,6 +7785,7 @@ def test_single_core_performance_flag_is_not_an_option(
         ({"ddr_capacity_log2_bytes": 36}, False),
         ({"debug_ila": True}, False),
         ({"perf_counters": 1}, False),
+        ({"vector": False}, False),
         ({"schema": "x3_netlist_config_v1"}, False),
         (None, False),
     ],
@@ -6771,6 +7850,7 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
             "cpu_base_clock_hz",
             "cpu_clock_div",
             "ddr_capacity_log2_bytes",
+            "vector",
         )
     )
     if not incompatible_configuration:

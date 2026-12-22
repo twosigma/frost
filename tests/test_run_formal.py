@@ -113,6 +113,19 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_return", "consumer_prove"): 180,
     ("coherence_l1d_return", "cover"): 600,
     ("coherence_l1d_return", "cover_serial"): 600,
+    ("array_held_hit", "bram_cover"): 600,
+    ("array_held_hit", "bram31_cover"): 600,
+    ("array_held_hit", "uram_cover"): 600,
+    ("array_held_hit", "hit_port_cover"): 600,
+    ("bridge_requests", "reuse_cover"): 180,
+    ("bridge_requests", "dma_write_cover"): 180,
+    ("fp_store_gather", "gather_cover"): 600,
+    ("vmu_forwarding", "byte_cover"): 600,
+    ("vmu_forwarding", "wide_byte_cover"): 600,
+    ("vmu_forwarding", "denied_cover"): 600,
+    ("vmu_forwarding", "error_wait_cover"): 600,
+    ("vmu_forwarding", "overwrite_program_cover"): 600,
+    ("vmu_forwarding", "overwrite_program_bmc"): 600,
     ("sdp_dist_ram", "prove"): 60,
     ("sdp_dist_ram", "cover"): 60,
     ("sdp_dist_ram", "ram_min_prove"): 60,
@@ -629,6 +642,16 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("backing_btb", "prove_four_way"): 240,
     ("backing_btb", "size_select"): 60,
     ("backing_btb", "size_select_four_way"): 60,
+    ("fetch_sideband_store", "prove"): 120,
+    ("fetch_sideband_store", "cover"): 120,
+    ("fetch_sideband_store", "prove_direct"): 120,
+    ("fetch_sideband_store", "cover_direct"): 120,
+    ("fetch_sideband_delivery", "prove"): 180,
+    ("fetch_sideband_delivery", "cover"): 180,
+    ("fetch_sideband_delivery", "prove_pair_uncached"): 180,
+    ("fetch_sideband_delivery", "cover_pair_uncached"): 180,
+    ("fetch_parcel_delivery", "bmc"): 180,
+    ("fetch_parcel_delivery", "cover"): 180,
     ("fetch_parcel_queue", "bmc"): 5220,
     ("fetch_parcel_queue", "cover"): 120,
     ("fetch_parcel_queue", "bmc_raw"): 6480,
@@ -1388,6 +1411,33 @@ FORMAL_TARGETS = [
         "coherence_l1d_return.sby",
         "L1D read returns with arbitrary reset payloads and qualified router and load queue uses",
         tasks=("prove", "prove_serial", "cover", "cover_serial", "consumer_prove"),
+    ),
+    FormalTarget(
+        "array_held_hit.sby",
+        "Held partial-write hits in the one-way array data comparison lanes",
+        tasks=("bram_cover", "bram31_cover", "uram_cover", "hit_port_cover"),
+    ),
+    FormalTarget(
+        "bridge_requests.sby",
+        "Early grant identity reuse and DMA writes under the bridge input contract",
+        tasks=("reuse_cover", "dma_write_cover"),
+    ),
+    FormalTarget(
+        "fp_store_gather.sby",
+        "A promoted vector store gathers during an FP write",
+        tasks=("gather_cover",),
+    ),
+    FormalTarget(
+        "vmu_forwarding.sby",
+        "Changed store bytes, read grants, response errors and the aligned overwrite program",
+        tasks=(
+            "byte_cover",
+            "wide_byte_cover",
+            "denied_cover",
+            "error_wait_cover",
+            "overwrite_program_cover",
+            "overwrite_program_bmc",
+        ),
     ),
     FormalTarget(
         "coherence_l1d_local_overlap.sby",
@@ -2884,6 +2934,27 @@ FORMAL_TARGETS = [
         "ROB registered empty status equals the pointers after allocation, "
         "retirement, recovery and wrap",
         tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "fetch_sideband_store.sby",
+        "Both direct fetch arrays preserve raw data and generated sideband together "
+        "from a successful fill through a valid bank read",
+        tasks=("prove", "cover", "prove_direct", "cover_direct"),
+    ),
+    FormalTarget(
+        "fetch_sideband_delivery.sby",
+        "In both hart configurations each required clean IF word and its sideband match "
+        "the output of that word's registered provider; a clean ready word 1, and a "
+        "clean word 0 from a leading provider, also match that provider's bank or strict "
+        "uncached slot; the storage match is not proved for word 0 of a split reply from "
+        "a single owner that does not lead the request",
+        tasks=("prove", "cover", "prove_pair_uncached", "cover_pair_uncached"),
+    ),
+    FormalTarget(
+        "fetch_parcel_delivery.sby",
+        "Normal and collapsed IF accepts through queued and bypassed parcels to both PD "
+        "packets, including compressed expansion and illegal status",
+        tasks=("bmc", "cover"),
     ),
     FormalTarget(
         "fetch_error_ownership.sby",
@@ -8991,6 +9062,7 @@ SBY_TASKS = [
     ("gather_cover", "A promoted store gathers a register beside an FP write."),
     ("nolane_cover", "A data comparison in the metadata-only configuration."),
     ("bram_cover", "Held hit after a masked block RAM write."),
+    ("bram31_cover", "Held hit comparing byte 31 after a masked block RAM write."),
     ("uram_cover", "Held hit after a masked UltraRAM write."),
     ("hit_port_cover", "Held hit after a masked write with the extra hit port."),
     ("backing_bmc", "Backing redirect with a free slot-one source slice."),
@@ -12225,6 +12297,106 @@ def test_local_safety_companions() -> None:
             assert witness.options["vcd_sim"] == "on"
 
 
+def test_in_contract_diagnostic_models() -> None:
+    """Keep the CI cases on their diagnostic models and premise probes local."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    diagnostics = directory / "diagnostics"
+    local = {t.name: t.tasks for t in LOCAL_FORMAL_TARGETS}
+    local_only = {
+        "array_lane": {"nolane_cover"},
+        "bridge_address": {"bmc"},
+        "fp_owners": {"owner_cover", "fixed_inputs_cover"},
+        "lq_identity": {"bmc"},
+        "pd_operands": {"backing_bmc", "pd_source_bmc"},
+        "vmu_data": {"overwrite_cover", "overwrite_long_cover", "route_long_bmc"},
+    }
+    for name, probes in local_only.items():
+        assert probes <= set(local[name])
+
+    for target, diagnostic in (
+        ("bridge_requests", "bridge_address"),
+        ("fp_store_gather", "fp_owners"),
+        ("vmu_forwarding", "vmu_data"),
+    ):
+        ci = sby_config.source(directory / f"{target}.sby")
+        original = sby_config.source(diagnostics / f"{diagnostic}.sby")
+        assert not local_only[diagnostic].intersection(ci.tasks)
+        for task in ci.tasks:
+            cfg = ci.task(task)
+            reference = original.task(task)
+            assert cfg.options == reference.options
+            assert cfg.engines == reference.engines
+            assert {k: (directory / v).resolve() for k, v in cfg.files.items()} == {
+                k: (diagnostics / v).resolve() for k, v in reference.files.items()
+            }
+            commands = cfg.commands(directory)
+            assert commands == reference.commands(diagnostics)
+            assert all(
+                cmd[:3] == ["chformal", "-cover", "-remove"]
+                for cmd in commands
+                if cmd[0] == "chformal"
+            )
+
+
+def test_vector_witness_inputs() -> None:
+    """Only passive observers may differ from the BMC through model preparation."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    observers = {
+        "-DVEC_FP_OWNER_WITNESS",
+        "-DVEC_VMU_DATA_WITNESS",
+        "-DVEC_VMU_OVERWRITE_WITNESS",
+        "-DVEC_VMU_LONG_WITNESS",
+    }
+    for target, task, companion, bmc in (
+        ("fp_store_gather", "gather_cover", "vec_fp_mem_overlap", "queue_bmc"),
+        ("vmu_forwarding", "byte_cover", "vec_vmu_ctx", "route_bmc"),
+        ("vmu_forwarding", "wide_byte_cover", "vec_vmu_ctx", "route_v512_bmc"),
+        ("vmu_forwarding", "denied_cover", "vec_vmu_ctx", "ctx_grant_bmc"),
+        ("vmu_forwarding", "error_wait_cover", "vec_vmu_ctx", "err_bmc"),
+        (
+            "vmu_forwarding",
+            "overwrite_program_cover",
+            "vmu_forwarding",
+            "overwrite_program_bmc",
+        ),
+    ):
+        witness = sby_config.source(directory / f"{target}.sby").task(task)
+        safety = sby_config.source(directory / f"{companion}.sby").task(bmc)
+        assert witness.files == safety.files
+        assert witness.options["depth"] == safety.options["depth"]
+        commands = witness.commands(directory)
+        commands[0] = [word for word in commands[0] if word not in observers]
+        end = next(i for i, cmd in enumerate(commands) if cmd[0] == "prep") + 1
+        assert commands[:end] == safety.commands(directory)[:end], task
+
+
+def test_held_hit_data_lanes() -> None:
+    """Match each held hit to the fixed lane and port choices of its data BMC."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    array = sby_config.source(directory / "coherence_array_equiv.sby")
+    held = sby_config.source(directory / "array_held_hit.sby")
+    for task, bmc in (
+        ("bram_cover", "coh_array_equiv_data0_bmc"),
+        ("bram31_cover", "coh_array_equiv_data31_bmc"),
+        ("uram_cover", "coh_array_equiv_uram_data5_bmc"),
+        ("hit_port_cover", "coh_array_equiv_port_data0_bmc"),
+    ):
+        witness, safety = held.task(task), array.task(bmc)
+        assert witness.files == safety.files
+        assert witness.options["depth"] == safety.options["depth"]
+        assert "skip" not in witness.options
+        commands = witness.commands(directory)
+        assert [c for c in commands if c[0] == "chparam"] == [
+            c for c in safety.commands(directory) if c[0] == "chparam"
+        ]
+        assert all("COHERENCE_ARRAY_SYMBOLIC_LANE" not in " ".join(c) for c in commands)
+        assert all(
+            cmd[:3] == ["chformal", "-cover", "-remove"]
+            for cmd in commands
+            if cmd[0] == "chformal"
+        )
+
+
 def test_dma_hold_diagnostic() -> None:
     """Only the goal, query window and replay lowering differ from the free model."""
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
@@ -12379,6 +12551,100 @@ def test_dot_and_wrap_check_counts(
         assert f"select -assert-count {count} t:$check r:FLAVOR={flavor} %i" in script
     if target == "rob_wrap":
         assert ("-GSuccessors=1" in script[0].split()) == (task == "successor_bmc")
+
+
+@pytest.mark.parametrize(
+    ("name", "check", "witness", "assertions", "assumptions", "covers"),
+    [
+        ("fetch_sideband_store", "prove", "cover", 3, 1, 3),
+        ("fetch_sideband_store", "prove_direct", "cover_direct", 3, 1, 3),
+        ("fetch_sideband_delivery", "prove", "cover", 24, 1, 6),
+        (
+            "fetch_sideband_delivery",
+            "prove_pair_uncached",
+            "cover_pair_uncached",
+            26,
+            1,
+            6,
+        ),
+        ("fetch_parcel_delivery", "bmc", "cover", 9, 2, 9),
+    ],
+)
+def test_fetch_sideband_delivery(
+    name: str, check: str, witness: str, assertions: int, assumptions: int, covers: int
+) -> None:
+    """Match covers to safety and protect the storage, hart and parcel boundaries."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    source = sby_config.source(directory / f"{name}.sby")
+    safety, reach = source.task(check), source.task(witness)
+    target = next(t for t in FORMAL_TARGETS if t.name == name)
+    assert set(target.tasks) == set(source.tasks)
+    for task, cfg in ((check, safety), (witness, reach)):
+        assert not registered_task_config_gaps(name, task, cfg, directory)
+        check_formal_input_contract(name, task, directory, cfg)
+    assert safety.options["mode"] == check.split("_")[0]
+    assert reach.options["mode"] == "cover"
+    assert "skip" not in safety.options and "skip" not in reach.options
+    assert safety.files == reach.files and safety.engines == reach.engines
+    commands = safety.commands(directory)
+    assert commands == reach.commands(directory)
+    for flavor, count in (
+        ("assert", assertions),
+        ("assume", assumptions),
+        ("cover", covers),
+    ):
+        assert [
+            "select",
+            "-assert-count",
+            str(count),
+            "t:$check",
+            f"r:FLAVOR={flavor}",
+            "%i",
+        ] in commands
+    if name == "fetch_sideband_store":
+        assert (
+            safety.files["fetch_accepted.svh"]
+            == "fetch_store_reference/fetch_accepted.svh"
+        )
+        rows = "256" if check == "prove_direct" else "64"
+        assert any(f"-set VICTIM_LINES {rows} " in " ".join(cmd) for cmd in commands)
+        assert ["select", "-assert-count", "1", "t:$anyconst"] in commands
+        return
+
+    assert safety.files["fetch_window_contract.svh"] == "fetch_window_contract.svh"
+    reader = commands[0]
+    kept = {"if_stage", "fetch_parcel_queue", "pd_stage"}
+    cuts = [cmd[1:] for cmd in commands if cmd[0] == "cutpoint"]
+    if name == "fetch_sideband_delivery":
+        kept |= {"cpu_ooo", "fetch_provider", "immu", "fetch_pc_decoupled"}
+        kept.add("frost_fetch_owner")
+        cached = check == "prove"
+        assert f"-GCACHE_NORMAL_MEMORY={int(cached)}" in reader
+        banks = ["cached_fetch"] + (["uncached_fetch"] if cached else [])
+        assert cuts == [
+            ["-blackbox"],
+            [
+                "w:cpu_inst.if_stage_inst.u_immu.res0",
+                "w:cpu_inst.if_stage_inst.u_immu.res1",
+            ],
+            *[
+                [
+                    f"w:{bank}.{wire}"
+                    for wire in ("direct_bank_data", "direct_bank_sb", "vs_valid_q")
+                ]
+                for bank in banks
+            ],
+        ]
+    else:
+        kept |= {
+            "early_misprediction_recovery",
+            "misprediction_flush_controller",
+            "ooo_pipeline_control",
+        }
+        assert cuts == [["-blackbox"]]
+        assert safety.options["depth"] == reach.options["depth"] == "6"
+        assert "-GF1_OWNER_BYPASS=1" in reader
+    assert all(f"{module}.sv" in reader and module not in reader for module in kept)
 
 
 def test_scan_witness_geometry() -> None:
@@ -12767,6 +13033,14 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
         "vec_int_exec_mask": ["bmc", "cover"],
+        "fetch_sideband_store": ["prove", "cover", "prove_direct", "cover_direct"],
+        "fetch_sideband_delivery": [
+            "prove",
+            "cover",
+            "prove_pair_uncached",
+            "cover_pair_uncached",
+        ],
+        "fetch_parcel_delivery": ["bmc", "cover"],
         "fetch_error_ownership": ["prove", "cover", "prove_direct", "cover_direct"],
         "fetch_owner_hold": ["bmc", "prove", "cover"],
         "predictor_fetch_contract": [
@@ -13218,6 +13492,19 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "fv118_fv118_cover",
         "nic_dma_equal_equal_cover",
         "vec_vmt_wrap_vmt_bmc",
+        "array_held_hit_bram_cover",
+        "array_held_hit_bram31_cover",
+        "array_held_hit_uram_cover",
+        "array_held_hit_hit_port_cover",
+        "bridge_requests_reuse_cover",
+        "bridge_requests_dma_write_cover",
+        "fp_store_gather_gather_cover",
+        "vmu_forwarding_byte_cover",
+        "vmu_forwarding_wide_byte_cover",
+        "vmu_forwarding_denied_cover",
+        "vmu_forwarding_error_wait_cover",
+        "vmu_forwarding_overwrite_program_cover",
+        "vmu_forwarding_overwrite_program_bmc",
     ):
         assert (
             f"tests/test_run_formal.py::TestFormalVerification::test_formal[{case}]"

@@ -90,7 +90,11 @@ function automatic logic [31:0] ind_rd_mask(input logic [31:0] insn, input logic
       (c_has_vs1 ? ind_aligned_mask(insn[19:15], lm) : 32'd0) | {31'd0, c_carry && msk};
 endfunction
 
-wire  [ 6:0] ind_crypto_desc = {!split && (!carry || !masked), carry, wide, broadcast, 1'b0, lmul};
+// Stream eligibility of the queued descriptors. The harness issues from
+// vstart 0 with a nonzero vl, so only the mask and a split group decide
+// it, and both instructions of the pair share it.
+wire         ind_streamable = !split && (!carry || !masked);
+wire  [ 6:0] ind_crypto_desc = {ind_streamable, carry, wide, broadcast, 1'b0, lmul};
 wire  [15:0] ind_step = carry ? 16'd1 : split ? 16'd2 : 16'd4;
 wire  [15:0] ind_last_idx = vl - ind_step;
 wire  [ 7:0] ind_n_reads = carry ? 8'(vl) : split ? 8'(vl >> 1) : 8'(vl >> 2);
@@ -248,7 +252,9 @@ always_comb begin
       for (int i = 0; i < 10; i++) assert (viq.tail_wr_q[i] == 32'd0);
     end else begin
       assert (viq.crypto_vd_q[0] == 5'd16);
-      assert (viq.crypto_left_q[0] == (cycle <= 8'd15 ? 4'(8'd16 - cycle) : 4'd0));
+      // An instruction that cannot stream starts no countdown.
+      assert (viq.crypto_left_q[0] ==
+              (ind_streamable && cycle <= 8'd15 ? 4'(8'd16 - cycle) : 4'd0));
       if (issued == 2'd1) begin
         assert (viq.crypto_left_q[1] == 4'd0);
         if (!idle) begin

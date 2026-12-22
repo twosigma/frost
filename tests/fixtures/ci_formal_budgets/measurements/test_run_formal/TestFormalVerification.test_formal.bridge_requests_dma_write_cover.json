@@ -1,0 +1,23 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[bridge_requests_dma_write_cover]": {
+    "seconds": 4.133636475,
+    "sby_elapsed_whole_seconds": 2,
+    "memory_peak_bytes": 268603392,
+    "source": "local-in-contract-witnesses-post1167",
+    "memory_source": "local-in-contract-witnesses-post1167",
+    "observations": [
+      {
+        "seconds": 3.094189249,
+        "sby_seconds": 2.288749955,
+        "memory_peak_bytes": 263610368,
+        "source": "local-in-contract-witnesses"
+      },
+      {
+        "seconds": 4.133636475,
+        "sby_elapsed_whole_seconds": 2,
+        "memory_peak_bytes": 268603392,
+        "source": "local-in-contract-witnesses-post1167"
+      }
+    ]
+  }
+}

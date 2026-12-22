@@ -698,8 +698,7 @@ set_false_path -through [get_pins u_clock_gen/u_mmcm/LOCKED] -to $boot_pins
 # Limit the external button exception to the asynchronous reset chains.
 # MMCM RST has no timing check. Keep synchronous reset consumers visible.
 set_false_path -from [get_ports cpu_reset] -to [get_pins -hierarchical -filter {
-    NAME =~ "rst_sync_q_reg*/CLR" || NAME =~ "jtag_aresetn_synchronizer_reg*/CLR" ||
-    NAME =~ "gen_real_ddr.ddr_init_rst_sync_q_reg*/CLR"}]
+    NAME =~ "ddr_init_rst_sync_q_reg*/CLR" || NAME =~ "jtag_aresetn_synchronizer_reg*/CLR"}]
 # Asynchronous UART peer and static indicators / PHY reset.
 set_false_path -from [get_ports i_uart_rx] -to [get_pins -hierarchical -filter {NAME =~ "*/uart_input_sync_reg[0]/D"}]
 set_false_path -to [get_ports {gpio_led[*] o_uart_tx o_phy_rst_n}]

@@ -9,6 +9,12 @@
   "measurement_kind": "Maximum historical or fresh pinned-container duration, including proof setup; explicitly recorded interrupted-attempt floors are retained; pytest case time for mutations",
   "tasks": [
     {
+      "target": "fp_store_gather",
+      "task": "gather_cover",
+      "seconds": 69.545922646,
+      "source": "local-in-contract-witnesses-post1167"
+    },
+    {
       "target": "fv118",
       "task": "fv118_cover",
       "seconds": 117,
@@ -139,6 +145,42 @@
       "seconds": 286,
       "reference_seconds": 286,
       "rerun_seconds": 144.57
+    },
+    {
+      "target": "vmu_forwarding",
+      "task": "byte_cover",
+      "seconds": 31.913984489,
+      "source": "local-in-contract-witnesses-post1167"
+    },
+    {
+      "target": "vmu_forwarding",
+      "task": "wide_byte_cover",
+      "seconds": 79.298765766,
+      "source": "local-in-contract-witnesses-post1167"
+    },
+    {
+      "target": "vmu_forwarding",
+      "task": "denied_cover",
+      "seconds": 7.894384772,
+      "source": "local-in-contract-witnesses-post1167"
+    },
+    {
+      "target": "vmu_forwarding",
+      "task": "error_wait_cover",
+      "seconds": 11.177079631,
+      "source": "local-in-contract-witnesses-post1167"
+    },
+    {
+      "target": "vmu_forwarding",
+      "task": "overwrite_program_cover",
+      "seconds": 15.606313277,
+      "source": "local-in-contract-witnesses-post1167"
+    },
+    {
+      "target": "vmu_forwarding",
+      "task": "overwrite_program_bmc",
+      "seconds": 18.485134244,
+      "source": "local-in-contract-witnesses-post1167"
     },
     {
       "target": "wfi_commit_guard",

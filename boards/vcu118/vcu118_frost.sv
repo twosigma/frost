@@ -36,7 +36,10 @@ module vcu118_frost #(
     // Vector register length in bits with VECTOR (build.py --vlen: 128, 256 or 512).
     parameter int unsigned VLEN = 256,
     parameter bit VECTOR_ADVERTISE = 1'b0,
-    parameter int unsigned L2_NUM_WB = 4
+    parameter int unsigned L2_NUM_WB = 4,
+    // Register stages on the channels around the cluster memory
+    // (build.py --memory-link-stages: 0 to 3); 0 connects them directly.
+    parameter int unsigned MEMORY_LINK_STAGES = 0
 ) (
     // Differential system clock SYSCLK1_300 (G31 / F31, Bank 47 in SLR1)
     input logic sysclk1_300_p,
@@ -301,6 +304,7 @@ module vcu118_frost #(
       .L1I_CACHE_BYTES   (L1I_CACHE_BYTES),
       .L2_CACHE_BYTES    (L2_CACHE_BYTES),
       .L2_NUM_WB         (L2_NUM_WB),
+      .MEMORY_LINK_STAGES(MEMORY_LINK_STAGES),
       .PERF_COUNTERS     (PERF_COUNTERS),
       .MISALIGNED_HW     (MISALIGNED_HW && (ENABLE_CACHED_TIER != 0)),
       .VECTOR            (VECTOR),

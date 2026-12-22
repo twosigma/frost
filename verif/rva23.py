@@ -27,6 +27,7 @@ import re
 import subprocess
 import sys
 from copy import deepcopy
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -112,6 +113,68 @@ def sv_integer(text: str) -> int:
         return int(text)
     _, literal = text.split("'", 1)
     return int(literal[1:], {"b": 2, "d": 10, "h": 16}[literal[0]])
+
+
+@cache
+def sv_parsers(root: Path) -> Any:
+    """Load load_software, whose SystemVerilog parameter parsers are reused here."""
+    return load_module(root / "fpga/load_software/load_software.py", "rva23_loader")
+
+
+def sv_value(root: Path, expression: str, defaults: dict[str, str]) -> int:
+    """Resolve a literal, or a chain of parameter names that ends in one."""
+    followed: set[str] = set()
+    while expression in defaults:
+        if expression in followed:
+            raise ValueError(f"parameter defaults form a cycle at {expression!r}")
+        followed.add(expression)
+        expression = defaults[expression]
+    unresolved = f"cannot resolve {expression!r} to a number"
+    # A name without a header default stays unresolved, even one such as _256.
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", expression):
+        raise ValueError(unresolved)
+    try:
+        return int(sv_parsers(root)._parse_sv_int(expression))
+    except ValueError:
+        raise ValueError(unresolved) from None
+
+
+def wrapper_value(source: str, parameter: str, root: Path = ROOT) -> int | None:
+    """Return the number a board top passes its subsystem as ``.parameter(...)``.
+
+    None means the ``xilinx_frost_subsystem`` instance does not bind the
+    parameter. A binding must be a literal, or the name of a parameter in the
+    top's header whose default resolves to one; anything else raises ValueError.
+    Comments are ignored.
+    """
+    parsers = sv_parsers(root)
+    text = parsers._strip_sv_comments(source)
+    instances = list(re.finditer(r"\bxilinx_frost_subsystem\s*#\s*\(", text))
+    if len(instances) != 1:
+        raise ValueError(
+            f"expected one xilinx_frost_subsystem instance, found {len(instances)}"
+        )
+    block, _ = parsers._extract_balanced_parens(text, instances[0].end() - 1)
+    bindings = parsers._parse_sv_named_params(block)
+    if parameter not in bindings:
+        return None
+    modules = re.findall(r"\bmodule\s+(\w+)\s*#", text[: instances[0].start()])
+    defaults = (
+        parsers._parse_sv_module_param_defaults(text, modules[-1]) if modules else {}
+    )
+    return sv_value(root, bindings[parameter], defaults)
+
+
+def subsystem_default(root: Path, parameter: str) -> int | None:
+    """Return the value a board top gets for a parameter it does not bind."""
+    parsers = sv_parsers(root)
+    text = (root / "boards/xilinx_frost_subsystem.sv").read_text()
+    defaults = parsers._parse_sv_module_param_defaults(
+        parsers._strip_sv_comments(text), "xilinx_frost_subsystem"
+    )
+    if parameter not in defaults:
+        return None
+    return sv_value(root, defaults[parameter], defaults)
 
 
 def load_module(path: Path, name: str) -> Any:
@@ -462,15 +525,14 @@ def check(root: Path = ROOT) -> list[str]:
         equal(f"target {field}", build[field], expected)
     source = (root / build["source"]).read_text()
     for parameter, value in build["parameters"].items():
-        match = re.search(rf"\.{parameter}\((?:1'b)?(\d+)\)", source)
-        if parameter == "ENABLE_CACHED_TIER" and match is None:
-            # X3 inherits platform_top's enabled cached tier.
-            inherited = (root / "hw/rtl/platform_top.sv").read_text()
-            match = re.search(
-                r"parameter\s+int\s+unsigned\s+ENABLE_CACHED_TIER\s*=\s*([01])",
-                inherited,
-            )
-        equal(f"default X3 {parameter}", int(match[1]) if match else None, value)
+        try:
+            actual = wrapper_value(source, parameter, root)
+            if actual is None and parameter == "ENABLE_CACHED_TIER":
+                actual = subsystem_default(root, parameter)
+        except ValueError as error:
+            errors.append(f"default X3 {parameter}: {error}")
+            continue
+        equal(f"default X3 {parameter}", actual, value)
     package = (root / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv").read_text()
     address_map = (root / "fpga/build/x3_ddr_bd.tcl").read_text()
     aperture = re.search(
