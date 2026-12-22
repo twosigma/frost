@@ -1,0 +1,5 @@
+{
+  "local-fp-area-8240602482f9": {
+    "description": "Passing single-worker pytest call durations in the pinned frost image during qualification through 8240602482f9653d3cc78ad37b855db4265c5e02. Independent invocations shared an eight-CPU container. Each entry is a local observation, excluding setup and teardown."
+  }
+}

@@ -19,6 +19,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.handle import Force, Release
 from cocotb.triggers import FallingEdge, ReadOnly
 
 from cocotb_tests.test_helpers import DUTInterface
@@ -40,8 +41,8 @@ from encoders.instruction_encode import (
 
 def _program(recover: bool, *, refill: bool) -> tuple[list[int], int]:
     """Return the program and the index of the long-latency instruction."""
-    # The direction table survives reset. Use different branch PCs for the
-    # refill program so the FP test cannot train its branches.
+    # Offset the refill program so its PCs stay distinct from the FP test.
+    # Recovery runs also force both direction predictors low across random start.
     words = [0x13] * 16 if refill else []
     # Enable FS and convert 4 to double. Leave time for both to retire.
     words += [
@@ -96,97 +97,111 @@ async def test_cdb_oldest_fp_add_progress(dut: Any, recover: bool) -> None:
     generations = [0] * 32
     winners: set[tuple[int, int]] = set()
     sources = 0
-    for cycle in range(2048):
-        index = (int(dut.o_pc.value) - start) // 4
-        cpu.instruction = words[index] if 0 <= index < len(words) else 0x13
-        await ReadOnly()
-        commits = [
-            int(sig.value)
-            for lane, sig in enumerate((dut.o_debug_commit_pc, dut.o_debug_commit_2_pc))
-            if int(dut.o_debug_commit_valid.value) & (1 << lane)
-        ]
-        if sqrt_pc - 4 in commits:
-            head = int(b.o_head_tag.value)
-        if head is not None and not retired:
-            if sqrt_pc not in commits:
-                assert int(b.o_head_tag.value) == head
-            assert not b.i_flush_all.value
-            count = int(b.o_rob_count.value)
-            peak = max(peak, count)
-            if b.i_early_recovery_flush.value:
-                branch = int(b.i_early_recovery_tag.value)
-                distance = (branch - head) % 32
-                assert 0 < distance < count
-                discarded = [
-                    (head + offset) % 32 for offset in range(distance + 1, count)
-                ]
-                dut._log.info(
-                    "cycle=%d branch=%d discarded=%s",
-                    cycle,
-                    branch,
-                    [(tag, generations[tag]) for tag in discarded],
+    front = dut.device_under_test.if_stage_inst
+    if recover:
+        front.dir_taken_f0.value = Force(0)
+        front.f1_tage_cov.value = Force(0)
+    try:
+        for cycle in range(2048):
+            index = (int(dut.o_pc.value) - start) // 4
+            cpu.instruction = words[index] if 0 <= index < len(words) else 0x13
+            await ReadOnly()
+            commits = [
+                int(sig.value)
+                for lane, sig in enumerate(
+                    (dut.o_debug_commit_pc, dut.o_debug_commit_2_pc)
                 )
-                for tag in discarded:
-                    generations[tag] += 1
-                recoveries += 1
-            raw = int(b.cdb_arb_in_4.value)
-            req = unpack_fu_complete(raw)
-            grant = int(b.o_cdb_grant.value)
-            sources |= grant
-            if held is not None and granted is None:
-                assert raw == held
-            if req["valid"]:
-                assert granted is None and req["tag"] == head
-                assert req["value"] == 0x4000_0000_0000_0000 and not req["exception"]
-                if held is None:
-                    first_request = cycle
-                held = raw
-                others = [
-                    unpack_fu_complete(int(getattr(b, f"cdb_arb_in_{slot}").value))
-                    for slot in range(8)
-                    if slot != 4
-                ]
-                busy = sum(packet["valid"] for packet in others) >= 2
-                assert bool(grant & (1 << 4)) == (not busy)
-                if busy:
-                    assert grant.bit_count() == 2
-                    lost += 1
-                    loss_flushes += int(b.i_early_recovery_flush.value)
-                    for bus in (b.cdb_bus_comb, b.cdb_bus_2_comb):
-                        winner = unpack_cdb_broadcast(int(bus.value))
-                        assert winner.valid and winner.tag != head
-                        key = (winner.tag, generations[winner.tag])
-                        assert key not in winners
-                        winners.add(key)
-                else:
-                    granted = cycle
-        # Only the square root uses slot 4 after the conversion retires.
-        # Continue checking through the final retirement, including tag reuse.
-        matches = []
-        for bus in (b.cdb_bus, b.cdb_bus_2):
-            packet = unpack_cdb_broadcast(int(bus.value))
-            if head is not None and packet.valid and packet.fu_type == 4:
-                matches.append(int(bus.value))
-        if granted is not None and cycle == granted + 1:
-            assert held is not None and matches == [(held << 3) | 4]
-            deliveries += 1
+                if int(dut.o_debug_commit_valid.value) & (1 << lane)
+            ]
+            if sqrt_pc - 4 in commits:
+                head = int(b.o_head_tag.value)
+            if head is not None and not retired:
+                if sqrt_pc not in commits:
+                    assert int(b.o_head_tag.value) == head
+                assert not b.i_flush_all.value
+                count = int(b.o_rob_count.value)
+                peak = max(peak, count)
+                if b.i_early_recovery_flush.value:
+                    branch = int(b.i_early_recovery_tag.value)
+                    distance = (branch - head) % 32
+                    assert 0 < distance < count
+                    discarded = [
+                        (head + offset) % 32 for offset in range(distance + 1, count)
+                    ]
+                    dut._log.info(
+                        "cycle=%d branch=%d discarded=%s",
+                        cycle,
+                        branch,
+                        [(tag, generations[tag]) for tag in discarded],
+                    )
+                    for tag in discarded:
+                        generations[tag] += 1
+                    recoveries += 1
+                raw = int(b.cdb_arb_in_4.value)
+                req = unpack_fu_complete(raw)
+                grant = int(b.o_cdb_grant.value)
+                sources |= grant
+                if held is not None and granted is None:
+                    assert raw == held
+                if req["valid"]:
+                    assert granted is None and req["tag"] == head
+                    assert (
+                        req["value"] == 0x4000_0000_0000_0000 and not req["exception"]
+                    )
+                    if held is None:
+                        first_request = cycle
+                    held = raw
+                    others = [
+                        unpack_fu_complete(int(getattr(b, f"cdb_arb_in_{slot}").value))
+                        for slot in range(8)
+                        if slot != 4
+                    ]
+                    busy = sum(packet["valid"] for packet in others) >= 2
+                    assert bool(grant & (1 << 4)) == (not busy)
+                    if busy:
+                        assert grant.bit_count() == 2
+                        lost += 1
+                        loss_flushes += int(b.i_early_recovery_flush.value)
+                        for bus in (b.cdb_bus_comb, b.cdb_bus_2_comb):
+                            winner = unpack_cdb_broadcast(int(bus.value))
+                            assert winner.valid and winner.tag != head
+                            key = (winner.tag, generations[winner.tag])
+                            assert key not in winners
+                            winners.add(key)
+                    else:
+                        granted = cycle
+            # Only the square root uses slot 4 after the conversion retires.
+            # Continue checking through the final retirement, including tag reuse.
+            matches = []
+            for bus in (b.cdb_bus, b.cdb_bus_2):
+                packet = unpack_cdb_broadcast(int(bus.value))
+                if head is not None and packet.valid and packet.fu_type == 4:
+                    matches.append(int(bus.value))
+            if granted is not None and cycle == granted + 1:
+                assert held is not None and matches == [(held << 3) | 4]
+                deliveries += 1
+            else:
+                assert not matches
+            if sqrt_pc in commits:
+                assert deliveries == 1
+                dut._log.info(
+                    "head=%d first=%d grant=%d retire=%d",
+                    head,
+                    first_request,
+                    granted,
+                    cycle,
+                )
+                retired += 1
+            if last_pc in commits:
+                break
+            await FallingEdge(dut.i_clk)
         else:
-            assert not matches
-        if sqrt_pc in commits:
-            assert deliveries == 1
-            dut._log.info(
-                "head=%d first=%d grant=%d retire=%d",
-                head,
-                first_request,
-                granted,
-                cycle,
-            )
-            retired += 1
-        if last_pc in commits:
-            break
-        await FallingEdge(dut.i_clk)
-    else:
-        raise AssertionError("Younger traffic did not drain")
+            raise AssertionError("Younger traffic did not drain")
+    finally:
+        if recover:
+            await FallingEdge(dut.i_clk)
+            front.dir_taken_f0.value = Release()
+            front.f1_tage_cov.value = Release()
     dut._log.info(
         "recoveries=%d lost=%d peak=%d sources=%#x retired=%d",
         recoveries,
@@ -225,66 +240,78 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
     passed: set[int] = set()
     rows: set[int] = set()
     dual = recoveries = 0
-    for cycle in range(2048):
-        index = (int(dut.o_pc.value) - start) // 4
-        cpu.instruction = words[index] if 0 <= index < len(words) else 0x13
-        await ReadOnly()
-        ready = int(rs.entry_ready.value)
-        if selected is not None:
-            packet = unpack_rs_issue(int(rs.o_issue.value))
-            matches = packet["valid"] and packet["rob_tag"] == tag
-            assert matches == (cycle == selected + 1)
-            if int(b.o_head_tag.value) == tag:
-                await FallingEdge(dut.i_clk)
-                continue
-            assert not b.i_flush_all.value
-            assert head_cycle is not None and dual > 0 and len(rows) < len(passed)
-            assert len(passed) <= 31 and dual <= 15
-            assert selected - head_cycle == len(passed) - dual
-            dut._log.info(
-                "recoveries=%d row=%d tag=%d ready=%d head=%d selected=%d delivered=%d "
-                "younger issues=%d dual losses=%d distinct lower rows=%d",
-                recoveries,
-                last,
-                tag,
-                ready_cycle,
-                head_cycle,
-                selected,
-                selected + 1,
-                len(passed),
-                dual,
-                len(rows),
-            )
-            return
-        if tag is None:
-            recoveries += int(b.i_early_recovery_flush.value)
-            if ready == (1 << (last + 1)) - 1:
-                assert recoveries == (2 if recover else 0), f"{recoveries=}, {recover=}"
-                tag = int(rs.rs_rob_tag[last].value)
-                ready_cycle = cycle
-        if tag is not None:
-            assert ready & (1 << last) and int(rs.rs_rob_tag[last].value) == tag
-            assert not rs.i_flush_all.value and not rs.i_flush_en.value
-            if int(b.o_head_tag.value) == tag:
-                if head_cycle is None:
-                    head_cycle = cycle
-                # From here retirement cannot recycle even one younger tag.
-                assert rs.issue_fire.value
-                first = int(rs.issue_idx.value)
-                if first == last:
-                    selected = cycle
+    front = dut.device_under_test.if_stage_inst
+    if recover:
+        front.dir_taken_f0.value = Force(0)
+        front.f1_tage_cov.value = Force(0)
+    try:
+        for cycle in range(2048):
+            index = (int(dut.o_pc.value) - start) // 4
+            cpu.instruction = words[index] if 0 <= index < len(words) else 0x13
+            await ReadOnly()
+            ready = int(rs.entry_ready.value)
+            if selected is not None:
+                packet = unpack_rs_issue(int(rs.o_issue.value))
+                matches = packet["valid"] and packet["rob_tag"] == tag
+                assert matches == (cycle == selected + 1)
+                if int(b.o_head_tag.value) == tag:
+                    await FallingEdge(dut.i_clk)
+                    continue
+                assert not b.i_flush_all.value
+                assert head_cycle is not None and dual > 0 and len(rows) < len(passed)
+                assert len(passed) <= 31 and dual <= 15
+                assert selected - head_cycle == len(passed) - dual
+                dut._log.info(
+                    "recoveries=%d row=%d tag=%d ready=%d head=%d selected=%d delivered=%d "
+                    "younger issues=%d dual losses=%d distinct lower rows=%d",
+                    recoveries,
+                    last,
+                    tag,
+                    ready_cycle,
+                    head_cycle,
+                    selected,
+                    selected + 1,
+                    len(passed),
+                    dual,
+                    len(rows),
+                )
+                return
+            if tag is None:
+                recoveries += int(b.i_early_recovery_flush.value)
+                if ready == (1 << (last + 1)) - 1:
+                    assert recoveries == (2 if recover else 0), (
+                        f"{recoveries=}, {recover=}"
+                    )
+                    tag = int(rs.rs_rob_tag[last].value)
+                    ready_cycle = cycle
+            if tag is not None:
+                assert ready & (1 << last) and int(rs.rs_rob_tag[last].value) == tag
+                assert not rs.i_flush_all.value and not rs.i_flush_en.value
+                if int(b.o_head_tag.value) == tag:
+                    if head_cycle is None:
+                        head_cycle = cycle
+                    # From here retirement cannot recycle even one younger tag.
+                    assert rs.issue_fire.value
+                    first = int(rs.issue_idx.value)
+                    if first == last:
+                        selected = cycle
+                    else:
+                        winners = [first]
+                        if rs.issue_fire_2.value:
+                            winners.append(int(rs.issue_idx_2.value))
+                            dual += 1
+                        for row in winners:
+                            other = int(rs.rs_rob_tag[row].value)
+                            assert row < last and other != tag and other not in passed
+                            passed.add(other)
+                            rows.add(row)
                 else:
-                    winners = [first]
-                    if rs.issue_fire_2.value:
-                        winners.append(int(rs.issue_idx_2.value))
-                        dual += 1
-                    for row in winners:
-                        other = int(rs.rs_rob_tag[row].value)
-                        assert row < last and other != tag and other not in passed
-                        passed.add(other)
-                        rows.add(row)
-            else:
-                assert head_cycle is None
-                assert not rs.issue_fire.value or int(rs.issue_idx.value) != last
-        await FallingEdge(dut.i_clk)
-    raise AssertionError("Last INT row did not reach the head and issue")
+                    assert head_cycle is None
+                    assert not rs.issue_fire.value or int(rs.issue_idx.value) != last
+            await FallingEdge(dut.i_clk)
+        raise AssertionError("Last INT row did not reach the head and issue")
+    finally:
+        if recover:
+            await FallingEdge(dut.i_clk)
+            front.dir_taken_f0.value = Release()
+            front.f1_tage_cov.value = Release()

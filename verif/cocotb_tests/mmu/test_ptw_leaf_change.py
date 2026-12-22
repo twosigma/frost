@@ -19,6 +19,7 @@ import os
 from typing import Any
 
 import cocotb
+from cocotb.handle import Force, Release
 from cocotb.triggers import Timer
 from cocotb_tests.integration.test_cpu_top import System
 
@@ -395,7 +396,7 @@ def install_programs(
         s_prog.append(encode_jalr(RA, A3, 0))
         s_prog += load_imm64(A3, VA_CROSS0 + 0xFFE)
 
-    # Gate 63-bit divu chain on warmup completion; s_code_va is fresh per run so BTB/TAGE stay cold.
+    # Gate 63-bit divu chain on warmup completion; run_one_case forces prediction off/not-taken.
     s_prog += load_imm64(T5, divisor)
     s_prog += load_imm64(S1, quotient)
     s_prog += load_imm64(T0, dividend)
@@ -411,7 +412,7 @@ def install_programs(
 
     branch_point_idx = len(s_prog)
     branch_pc = s_code_va + branch_point_idx * 4
-    s_prog.append(ENCODE_NOP)  # beq T0, X0, L (forward, cold predictor -> not-taken)
+    s_prog.append(ENCODE_NOP)  # beq T0, X0, L (forward, forced not-taken)
 
     if scenario == "cross":
         s_prog.append(encode_jalr(X0, A3, 0))
@@ -749,11 +750,17 @@ async def run_one_case(
 
     await s.reset()
     dut.i_imem_sync_done.value = 1
+    # i_disable_branch_prediction suppresses BTBs/ITTAGE only; force both
+    # direction predictors low so random-start tables cannot steer the BEQ.
+    dut.i_disable_branch_prediction.value = 1
+    front = cpu.if_stage_inst
     s.before_edge = before_edge
     armed = True
 
     done = False
     try:
+        front.dir_taken_f0.value = Force(0)
+        front.f1_tage_cov.value = Force(0)
         for _ in range(timeout_cycles):
             await s.step()
             # Rewrite newly queued AXI read due cycles cleanly right after step().
@@ -780,6 +787,8 @@ async def run_one_case(
                 done = True
                 break
     finally:
+        front.dir_taken_f0.value = Release()
+        front.f1_tage_cov.value = Release()
         dut.i_imem_sync_done.value = 1
 
     assert done, (

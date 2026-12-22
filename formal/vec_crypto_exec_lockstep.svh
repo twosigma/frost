@@ -1,0 +1,274 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+// verilog_syntax: parse-as-module-body
+
+// Standalone one-frame lockstep induction proving gold_vec_crypto_exec ==
+// vec_crypto_exec (KIND == 6, VRF_REG_DATA == 1) at VLEN = 128, 256, 512.
+// Discharges the u_crypto_exec executor-boundary abstraction in engine*_prove:
+// - Drives independent i_rdata on gold vs dut before age 2, proving
+//   u_crypto_exec never samples registered VRF data earlier than two cycles
+//   after instruction acceptance.
+// - Proves cycle-by-cycle equality of all 8 u_crypto_exec outputs (o_idle,
+//   o_stream_ready, o_final_read, o_we every cycle; o_raddr whenever !o_idle;
+//   o_waddr/o_wbe/o_wdata whenever o_we) plus idle-output invariants
+//   (o_idle -> !o_stream_ready && !o_final_read && !o_we).
+// - Discharges u_aes via vec_aes_group_equiv and u_ghash/u_clmul+delay via
+//   vec_ghash_karatsuba_equiv after asserting exact launch pin equality and
+//   mutual exclusion; unmodified u_sha shares completed payloads under
+//   checked launch pin equality.
+
+// ---------------------------------------------------------------------------
+// 1. Leaf & combinational congruence contract wires (connect -nomap in .sby)
+// ---------------------------------------------------------------------------
+wire cr_aes_ret_eq = gold.av && dut.av;
+wire cr_sha_ret_eq = gold.sv && dut.sv;
+wire cr_gh_ret_eq = gold.gv && dut.gv;
+wire cr_cl_ret_eq = gold.carry_delay_valid_q && dut.cv5;
+
+(* keep *) wire [127:0] cr_aes_gold = eng_aes_val;
+(* keep *) wire [127:0] cr_aes_dut = cr_aes_ret_eq ? eng_aes_val : eng_aes_other;
+(* keep *) wire [255:0] cr_sha_gold = eng_sha_val;
+(* keep *) wire [255:0] cr_sha_dut = cr_sha_ret_eq ? eng_sha_val : eng_sha_other;
+(* keep *) wire [127:0] cr_gh_gold = eng_gh_val;
+(* keep *) wire [127:0] cr_gh_dut = cr_gh_ret_eq ? eng_gh_val : eng_gh_other;
+(* keep *) wire [63:0] cr_cl_gold = eng_cl_val;
+(* keep *) wire [63:0] cr_cl_dut = cr_cl_ret_eq ? eng_cl_val : eng_cl_other;
+
+wire cr_grp_eq = gold.read_valid_q[1] && dut.read_valid_q[1];
+(* keep *) wire [2:0][127:0] cr_grp_gold = eng_cr_grp_val;
+(* keep *) wire [2:0][127:0] cr_grp_dut = cr_grp_eq ? eng_cr_grp_val : eng_cr_grp_other;
+
+// ---------------------------------------------------------------------------
+// 2. One-frame lockstep and leaf/boundary assertions
+// ---------------------------------------------------------------------------
+wire [1:0] cst = gold.state;
+wire [4:0] g_aes_v = {
+  gold.aes_valid_q,
+  gold.u_aes.o_valid,
+  gold.u_aes.s2_valid,
+  gold.u_aes.s1_valid,
+  gold.u_aes.s0_valid
+};
+wire [4:0] d_aes_v = {
+  dut.aes_valid_q, dut.u_aes.o_valid, dut.u_aes.s2_valid, dut.u_aes.s1_valid, dut.u_aes.s0_valid
+};
+wire [4:0] g_sha_v = {
+  gold.u_sha.o_valid,
+  gold.u_sha.s3_valid,
+  gold.u_sha.s2_valid,
+  gold.u_sha.s1_valid,
+  gold.u_sha.s0_valid
+};
+wire [4:0] d_sha_v = {
+  dut.u_sha.o_valid, dut.u_sha.s3_valid, dut.u_sha.s2_valid, dut.u_sha.s1_valid, dut.u_sha.s0_valid
+};
+wire [4:0] g_gh_v = {
+  gold.u_ghash.o_valid,
+  gold.u_ghash.lane_valid,
+  gold.u_ghash.u_ll.s1_valid,
+  gold.u_ghash.u_ll.s0_valid,
+  gold.u_ghash.s0_valid
+};
+wire [4:0] d_gh_v = {dut.u_ghash.o_valid, dut.u_ghash.g_valid_q};
+wire [4:0] g_cl_v = {
+  gold.carry_delay_valid_q,
+  gold.carry_valid_q,
+  gold.u_clmul.o_valid,
+  gold.u_clmul.s1_valid,
+  gold.u_clmul.s0_valid
+};
+wire [4:0] d_cl_v = {dut.u_ghash.o_carry_valid, dut.u_ghash.c_valid_q};
+
+always_comb begin
+  if (seen) begin
+    // Age-2 registered VRF sampling invariants (matches engine_prove contract).
+    assert (crypto_age_q <= 2'd2);
+    if (!gold.o_idle && crypto_age_q == 2'd0)
+      assert (gold.read_valid_q == 2'd0 && gold.valid_q == 6'd0 &&
+              gold.split_q == 2'd0 && !gold.write_valid_q);
+    if (!gold.o_idle && crypto_age_q == 2'd1)
+      assert (!gold.read_valid_q[1] && gold.valid_q == 6'd0 &&
+              gold.split_q == 2'd0 && !gold.write_valid_q);
+
+    assert (cst <= 2'd2);
+    assert ({gold.state, gold.last_q, gold.read_valid_q, gold.valid_q,
+             gold.aes_valid_q, gold.split_q, gold.write_valid_q} ==
+            {dut.state, dut.last_q, dut.read_valid_q, dut.valid_q,
+             dut.aes_valid_q, dut.split_q, dut.write_valid_q});
+    assert (g_aes_v == d_aes_v);
+    assert (g_sha_v == d_sha_v);
+    assert (g_gh_v == d_gh_v);
+    assert (g_cl_v == d_cl_v);
+    for (int k = 0; k < 5; k++) begin
+      assert ($onehot0({g_aes_v[k], g_sha_v[k], g_gh_v[k], g_cl_v[k]}));
+      assert ((g_aes_v[k] || g_sha_v[k] || g_gh_v[k] || g_cl_v[k]) == gold.valid_q[k+1]);
+    end
+
+    // Executor boundary output obligations discharged for engine_prove.
+    assert ({gold.o_idle, gold.o_stream_ready, gold.o_final_read, gold.o_we} ==
+            {dut.o_idle, dut.o_stream_ready, dut.o_final_read, dut.o_we});
+    if (gold.o_idle) assert (!gold.o_stream_ready && !gold.o_final_read && !gold.o_we);
+    if (!gold.o_idle) assert (gold.o_raddr == dut.o_raddr);
+
+    if (cst == 2'd0) begin
+      assert (gold.last_q[8:0] == 9'd0);
+      assert (gold.read_valid_q == 2'd0 && gold.valid_q == 6'd0 &&
+              gold.split_q == 2'd0 && !gold.write_valid_q);
+    end else begin
+      assert (riscv_pkg::vector_crypto_ok(gold.insn_q));
+      assert ({gold.insn_q, gold.sew_q, gold.idx_q, gold.last_idx_q, gold.scalar_q,
+               gold.first_q, gold.pause_q, gold.final_q, gold.raddr_q} ==
+              {dut.insn_q, dut.sew_q, dut.idx_q, dut.last_idx_q, dut.scalar_q,
+               dut.first_q, dut.pause_q, dut.final_q, dut.raddr_q});
+      if (!gold.split_group) assert (gold.split_q == 2'd0);
+      if (cst == 2'd1) begin
+        assert (gold.last_q == 11'd0);
+      end else begin
+        assert ($onehot(gold.last_q));
+        if (!gold.split_group) assert (gold.last_q[10:9] == 2'd0);
+        if (gold.read_valid_q[0]) assert (gold.last_q[0]);
+        if (gold.read_valid_q[1]) assert (|gold.last_q[1:0]);
+        for (int k = 0; k < 6; k++) begin
+          if (gold.valid_q[k]) assert ((gold.last_q & ((11'd1 << (k + 3)) - 11'd1)) != 0);
+        end
+        if (gold.split_q[0]) assert (|gold.last_q[8:0]);
+        if (gold.split_q[1]) assert (|gold.last_q[9:0]);
+        if (gold.write_valid_q) assert (gold.split_group ? (|gold.last_q) : (|gold.last_q[8:0]));
+      end
+
+      if (gold.read_valid_q[0]) begin
+        assert ({gold.read0_q, gold.scalar_pipe_q[0]} == {dut.read0_q, dut.scalar_pipe_q[0]});
+        assert (gold.read0_q.dest.carry == gold.clmul);
+        if (!gold.clmul) assert (!gold.read0_q.masked);
+        assert (gold.read0_q.dest.wide == (!gold.clmul && gold.sew_q == 2'd3));
+        assert (gold.read0_q.dest.split == gold.split_group);
+        if (gold.split_group) assert (gold.read0_q.sha);
+        if (!gold.split_group) assert (!gold.read0_q.high_half);
+        if (gold.read0_q.first) assert (!gold.read_valid_q[1]);
+        assert (!(gold.read0_q.dest.carry && gold.read0_q.ghash));
+        assert (!(gold.read0_q.dest.carry && gold.read0_q.sha));
+        assert (!(gold.read0_q.ghash && gold.read0_q.sha));
+        assert (gold.read0_q.aes_op <= vec_pkg::VA_KF2);
+        if (!gold.read0_q.dest.carry && !gold.read0_q.dest.wide) begin
+          assert (gold.bypass_q[0] == dut.bypass_q[0]);
+          for (int p = 0; p < 3; p++) begin
+            if (gold.bypass_q[0][p][0]) assert (gold.prev_q == dut.prev_q);
+            if (gold.bypass_q[0][p][1])
+              assert (gold.write_valid_q && gold.o_wdata[127:0] == dut.o_wdata[127:0]);
+            if (gold.bypass_q[0][p][2]) assert (gold.valid_q[5] && gold.active_q[5]);
+          end
+        end
+      end
+      if (gold.read_valid_q[1]) begin
+        assert ({gold.read1_q, gold.scalar_pipe_q[1]} == {dut.read1_q, dut.scalar_pipe_q[1]});
+        assert (gold.read1_q.dest.carry == gold.clmul);
+        if (!gold.clmul) assert (!gold.read1_q.masked);
+        assert (gold.read1_q.dest.wide == (!gold.clmul && gold.sew_q == 2'd3));
+        assert (gold.read1_q.dest.split == gold.split_group);
+        if (gold.split_group) assert (gold.read1_q.sha);
+        if (!gold.split_group) assert (!gold.read1_q.high_half);
+        assert (!(gold.read1_q.dest.carry && gold.read1_q.ghash));
+        assert (!(gold.read1_q.dest.carry && gold.read1_q.sha));
+        assert (!(gold.read1_q.ghash && gold.read1_q.sha));
+        assert (gold.read1_q.aes_op <= vec_pkg::VA_KF2);
+        if (!gold.read1_q.dest.carry && !gold.read1_q.dest.wide) begin
+          assert (gold.bypass_q[1] == dut.bypass_q[1]);
+          for (int p = 0; p < 3; p++) begin
+            if (gold.bypass_q[1][p][0]) assert (gold.older_q == dut.older_q);
+            if (gold.bypass_q[1][p][1]) assert (gold.prev_q == dut.prev_q);
+            if (gold.bypass_q[1][p][2])
+              assert (gold.write_valid_q && gold.o_wdata[127:0] == dut.o_wdata[127:0]);
+          end
+        end
+      end
+      if (gold.first_q) assert (gold.read_valid_q == 2'd0);
+      if (!gold.first_q &&
+          !(gold.read_valid_q[0] && gold.read0_q.first) &&
+          !(gold.read_valid_q[1] && gold.read1_q.first)) begin
+        assert ({gold.mask_q, gold.key_q} == {dut.mask_q, dut.key_q});
+      end
+      if (gold.split_group) assert (gold.sha);
+      if (gold.split_group && cst == 2'd1 && gold.idx_q[1]) begin
+        if (gold.pause_q)
+          assert (gold.read_valid_q[0] && !gold.read0_q.high_half);
+          else assert (gold.read_valid_q[1] && !gold.read1_q.high_half);
+      end
+      if ((gold.read_valid_q[0] && gold.read0_q.high_half) ||
+          (gold.read_valid_q[1] && gold.read1_q.high_half)) begin
+        assert (gold.low_q == dut.low_q);
+      end
+      if (gold.valid_q[0]) begin
+        assert ({gold.op_q, gold.a_q, gold.b_q, gold.d_q, gold.active_q[0], gold.tag_q[0]} ==
+                {dut.op_q, dut.a_q, dut.b_q, dut.d_q, dut.active_q[0], dut.tag_q[0]});
+        if (!gold.clmul) assert (gold.active_q[0]);
+        assert (gold.tag_q[0][0] == gold.split_group);
+        if (gold.split_group) assert (gold.op_q.sha);
+        assert (!(gold.op_q.dest.carry && gold.op_q.ghash));
+        assert (!(gold.op_q.dest.carry && gold.op_q.sha));
+        assert (!(gold.op_q.ghash && gold.op_q.sha));
+        assert (gold.op_q.aes_op <= vec_pkg::VA_KF2);
+      end
+      for (int k = 1; k < 6; k++) begin
+        if (gold.valid_q[k]) begin
+          assert ({gold.active_q[k], gold.tag_q[k]} == {dut.active_q[k], dut.tag_q[k]});
+          if (!gold.clmul) assert (gold.active_q[k]);
+          assert (gold.tag_q[k][0] == gold.split_group);
+          if (gold.split_group) assert (g_sha_v[k-1]);
+        end
+      end
+      if (gold.aes_valid_q) assert (gold.aes_q == dut.aes_q);
+      if (gold.split_q[0]) begin
+        assert ({gold.split_data_q, gold.split_addr_q} == {dut.split_data_q, dut.split_addr_q});
+      end
+      if (gold.split_q[1]) begin
+        assert ({gold.split_delay_q, gold.split_delay_addr_q} ==
+                {dut.split_delay_q, dut.split_delay_addr_q});
+      end
+      if (gold.write_valid_q) begin
+        assert ({gold.write_q.addr, gold.o_wdata, gold.o_wbe} ==
+                {dut.write_q.addr, dut.o_wdata, dut.o_wbe});
+        if (!gold.split_group) assert (gold.write_q.lane == dut.write_q.lane);
+      end
+    end
+
+    // Leaf launch pin checks (vec_aes_group_equiv & vec_ghash_karatsuba_equiv).
+    assert (gold.u_aes.i_valid == dut.u_aes.i_valid);
+    if (gold.u_aes.i_valid) begin
+      assert (gold.u_aes.i_op <= vec_pkg::VA_KF2);
+      assert ({gold.u_aes.i_op, gold.u_aes.i_rnd, gold.u_aes.i_state, gold.u_aes.i_key} ==
+              {dut.u_aes.i_op, dut.u_aes.i_rnd, dut.u_aes.i_state, dut.u_aes.i_key});
+    end
+    assert (gold.u_sha.i_valid == dut.u_sha.i_valid);
+    if (gold.u_sha.i_valid) begin
+      assert ({gold.u_sha.i_op, gold.u_sha.i_sew64, gold.u_sha.i_vd, gold.u_sha.i_vs2,
+               gold.u_sha.i_vs1} ==
+              {dut.u_sha.i_op, dut.u_sha.i_sew64, dut.u_sha.i_vd, dut.u_sha.i_vs2,
+               dut.u_sha.i_vs1});
+    end
+    assert (gold.u_ghash.i_valid == dut.u_ghash.i_valid);
+    assert (gold.u_clmul.i_valid == dut.u_ghash.i_carry);
+    assert (!(gold.u_ghash.i_valid && gold.u_clmul.i_valid));
+    if (gold.u_ghash.i_valid) begin
+      assert ({gold.u_ghash.i_gmul, gold.u_ghash.i_vd, gold.u_ghash.i_vs2, gold.u_ghash.i_vs1} ==
+              {dut.u_ghash.i_gmul, dut.u_ghash.i_vd, dut.u_ghash.i_vs2, dut.u_ghash.i_vs1});
+    end
+    if (gold.u_clmul.i_valid) begin
+      assert ({gold.u_clmul.i_high, gold.u_clmul.i_a, gold.u_clmul.i_b} ==
+              {dut.u_ghash.i_high, dut.u_ghash.i_a, dut.u_ghash.i_b});
+    end
+  end
+end

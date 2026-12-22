@@ -18,6 +18,8 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -187,6 +189,10 @@ def test_literal_profile(compiler: str, tmp_path: Path) -> None:
                 linux.scan("0: c22022f3 csrrs x5,0xc22,x0", scalar=True)
 
 
+BASE = 0x10000
+INVAL = 100
+
+
 def fixture_records(root: Path) -> tuple[Path, list[dict[str, Any]]]:
     """Supply deterministic compiler cells and one successful guest transcript."""
     q = linux.q0
@@ -239,29 +245,34 @@ def fixture_records(root: Path) -> tuple[Path, list[dict[str, Any]]]:
             doc["objects"][obj] = dict(sha256=linux.digest(root / obj))
         sha = linux.digest(root / name)
         doc["artifacts"][name] = dict(
-            sha256=sha, sites=list(range(34)), objects=objects
+            sha256=sha, sites=list(range(34)), inval=INVAL, objects=objects
+        )
+        maps = (
+            f"{BASE:x}-{BASE + 0x3000:x} r-xp 00000000 00:03 1 /rva23/{name}\n"
+            f"{BASE * 4:x}-{BASE * 4 + 0x1000:x} r-xp 00000000 00:03 2 /lib/libc.so\n"
         )
         rows.append(dict(kind="artifact", version=1, binary=name, digest=sha))
         for i in range(35):
             t = q.Trial(i)
-            v = {8: (1, 2, 3), 9: (1, 2), 34: ()}.get(i)
-            if v is None:
-                v = q.results(t)
+            v = () if i in (8, 9, 34) else q.results(t)
+            where = INVAL if i == 17 else i
+            denial = (
+                dict(signal=4, code=1, address=BASE + where, fault_pc=where)
+                if i in linux.DENIED
+                else dict(signal=0, code=0, address=0, fault_pc=0)
+            )
             rows.append(
                 dict(
                     kind="child",
                     version=1,
                     binary=name,
                     id=i,
-                    maps=(name + " r-x libc.so").encode().hex(),
+                    maps=maps.encode().hex(),
                     libraries=[[b"libc.so".hex(), "123"]] if combo[2] == "pie" else [],
                     status=0,
                     bytes=1344,
                     checksum=linux.checksum(),
-                    signal=0,
-                    code=0,
-                    address=0,
-                    fault_pc=0,
+                    **denial,
                     error=0,
                     site=i,
                     raw=q.SITES[i],
@@ -290,7 +301,13 @@ def test_guest_transcript(tmp_path: Path) -> None:
         record_file.write_text("".join(json.dumps(row) + "\n" for row in rows))
         return linux.verify(manifest, record_file)
 
-    assert verify()["rows"] == 272
+    report = verify()
+    assert report["rows"] == 272
+    by_requirement = report["by_requirement"]
+    assert by_requirement["Zicntr"]["policy"] == "denied"
+    assert by_requirement["Zihpm"]["executed"] == 0
+    assert by_requirement["Zicbom"]["policy"] == "cbo.inval denied"
+    assert by_requirement["Zicboz"]["policy"] == "allowed"
     denied = deepcopy(rows[36])
     denied.update(error=1, results="a5" * (129 * 8), blocks=linux.q0.INITIAL.hex())
     with pytest.raises(AssertionError, match="33 policy denied errno=1"):
@@ -316,10 +333,101 @@ def test_guest_transcript(tmp_path: Path) -> None:
         with pytest.raises(AssertionError, match=match):
             verify()
         rows[index][key] = saved
+    row = rows.pop(40)
+    with pytest.raises(AssertionError, match="missing results"):
+        verify()
+    rows.insert(40, row)
+    negative = rows.pop(1)
+    with pytest.raises(AssertionError, match="missing interpreter"):
+        verify()
+    rows.insert(1, negative)
     clang = tmp_path / "clang-O2-static.payload.o"
     clang.write_bytes((tmp_path / "gcc-O2-static.payload.o").read_bytes())
     with pytest.raises(AssertionError, match="compiler object"):
         verify()
+
+
+@pytest.mark.parametrize(
+    "row,change,match",
+    [
+        (8, dict(signal=0, code=0, address=0, fault_pc=0), "8 expected policy denial"),
+        (9, dict(signal=11), "9 expected policy denial"),
+        (9, dict(code=2), "9 expected policy denial"),
+        (17, dict(fault_pc=17), "17 expected policy denial"),
+        (17, dict(signal=0, code=0, address=0, fault_pc=0), "17 expected policy"),
+        (8, dict(address=BASE * 4 + 8), "8 denial address"),
+        (9, dict(address=BASE + 10), "9 denial address"),
+        # The same binary's executable mapping, one and two pages further on.
+        (8, dict(address=BASE + 8 + 0x1000), "8 denial address"),
+        (9, dict(address=BASE + 9 + 0x2000), "9 denial address"),
+        (17, dict(address=BASE + INVAL + 0x1000), "17 denial address"),
+        (8, dict(results="00" * (129 * 8)), "8 canary"),
+        (17, dict(results="a5" * (129 * 8)), "17 result"),
+        (9, dict(blocks="00" * 192), "9 memory"),
+    ],
+)
+def test_denial_rows(
+    tmp_path: Path, row: int, change: dict[str, Any], match: str
+) -> None:
+    """A policy row must trap at its own instruction with memory untouched."""
+    _, rows = fixture_records(tmp_path)
+    name = "-".join(linux.MATRIX[0])
+    child = next(r for r in rows if r.get("binary") == name and r.get("id") == row)
+    entry = dict(sites=list(range(34)), inval=INVAL)
+    linux.validate_child(child, entry, "static")
+    with pytest.raises(AssertionError, match=match):
+        linux.validate_child(dict(child, **change), entry, "static")
+
+
+@pytest.mark.parametrize(
+    "maps,address,offset,accepted",
+    [
+        # A static binary and a PIE as the pinned kernel maps them.
+        (("10000-15000 r-xp 00000000", "15000-17000 rw-p 00004000"), 0x10870, 0x870, 1),
+        (("10000-15000 r-xp 00000000", "15000-17000 rw-p 00004000"), 0x11870, 0x870, 0),
+        (
+            (
+                "2ab5da3000-2ab5da6000 r-xp 00000000",
+                "2ab5da6000-2ab5da7000 r--p 00003000",
+            ),
+            0x2AB5DA491C,
+            0x191C,
+            1,
+        ),
+        # Headers mapped apart from the code: the base is still file offset 0.
+        (
+            ("10000-11000 r--p 00000000", "11000-13000 r-xp 00001000"),
+            0x11870,
+            0x1870,
+            1,
+        ),
+        (
+            ("10000-11000 r--p 00000000", "11000-13000 r-xp 00001000"),
+            0x12870,
+            0x1870,
+            0,
+        ),
+        # Not executable, no file offset 0, or two candidates for it.
+        (("10000-15000 r--p 00000000",), 0x10870, 0x870, 0),
+        (("10000-15000 r-xp 00001000",), 0x10870, 0x870, 0),
+        (("10000-15000 r-xp 00000000", "30000-31000 r--p 00000000"), 0x10870, 0x870, 0),
+    ],
+)
+def test_denial_address(
+    maps: tuple[str, ...], address: int, offset: int, accepted: int
+) -> None:
+    """The faulting address is the load base plus the object offset, nothing else."""
+    text = "".join(f"{line} 00:03 1 /rva23/exec/cell\n" for line in maps)
+    assert linux.at_object_offset(text, "cell", address, offset) == bool(accepted)
+
+
+def test_denial_address_needs_the_same_file() -> None:
+    """A second file with the binary's name cannot supply the faulting address."""
+    text = (
+        "10000-15000 r--p 00000000 00:03 1 /rva23/exec/cell\n"
+        "20000-25000 r-xp 00001000 00:03 2 /tmp/cell\n"
+    )
+    assert not linux.at_object_offset(text, "cell", 0x20870, 0x10870)
 
 
 @pytest.mark.parametrize(
@@ -431,3 +539,298 @@ def test_first_word_denial(stage: str) -> None:
             )
     with pytest.raises(AssertionError):
         qemu.cell(row, dict(entry, first=0x1224), {identity})
+
+
+IDENTITY = "f" * 64
+NONCE = "0123456789abcdef" * 2
+TIMEBASE = 100000000
+ENTRY = dict(sha256=IDENTITY, first=0x1220)
+
+
+def stage_row(name: str, stage: str, pid: int, payload: str) -> dict[str, Any]:
+    """Return a finished child whose one mapping holds the first vector word."""
+    pie = name.endswith("-pie")
+    mapping = "21000-23000 r-xp 00001000" if pie else "1000-3000 r-xp 00000000"
+    return dict(
+        stage=stage,
+        cell=name,
+        pid=pid,
+        elf=IDENTITY,
+        exe=IDENTITY,
+        start=1,
+        release=2,
+        end=3,
+        signal=0,
+        errno=0,
+        status=0,
+        timeout=0,
+        libraries=[["loader", IDENTITY]] if pie else [],
+        ticks=[1, 0, 0, 0, 2, 0, 0, 0],
+        maps=f"{mapping} 00:01 1 /rva23/{name}\n".encode().hex(),
+        payload=payload.encode().hex(),
+        bytes=len(payload),
+    )
+
+
+def site(name: str) -> int:
+    """Give the address of the first vector word in ``stage_row``'s mapping."""
+    return 0x21220 if name.endswith("-pie") else 0x1220
+
+
+def policy_row(
+    name: str, pid: int, hwcap: int = 0, control: int = 1, ran: bool = False
+) -> dict[str, Any]:
+    """Return a V-off exec whose first vector word raises SIGILL."""
+    pc = site(name)
+    outcome = "16 32 7 0 0 0 0" if ran else f"0 0 0 4 1 {pc} {pc}"
+    data = "00" if ran else "a5"
+    payload = (
+        f"pre {pid} {hwcap} {control} {pc}\n"
+        f"first {outcome} {0x00807557} " + data * 1024 + "\n"
+    )
+    return stage_row(name, "policy", pid, payload)
+
+
+def boot_records(qemu: Any) -> list[dict[str, Any]]:
+    """Return the launcher's records for one deployed boot, without ``seq``."""
+    pairs = [[3, 1], [4, 1 << 49 | 4], [16, 0], [6, 64], [12, 64], [15, 64]]
+    pairs += [[9, 0], [10, 0], [-1, 0], [0, 0], [1, 0], [2, 0]]
+    platform: dict[str, Any] = dict(
+        version=2,
+        timebase=TIMEBASE.to_bytes(4, "big").hex(),
+        hwcap=1 << 21,
+        root="01",
+        firmware="02",
+        vector_control=2,
+        hart=0,
+        online=1,
+        launcher="e" * 64,
+        kernel=linux.debian_kernel.KERNEL_RELEASE.encode().hex(),
+        mask_bytes=128,
+        all=dict(rc=0, errno=0, bytes=0, pairs=pairs),
+        pinned=dict(rc=0, errno=0, bytes=128, pairs=deepcopy(pairs)),
+        vector_policy=b"1\n".hex(),
+        tag_policy=b"0\n".hex(),
+        extensions=b"i\0v\0".hex(),
+        config=["CONFIG_RISCV_ISA_V=y", "CONFIG_RISCV_ISA_SUPM=y"],
+    )
+    rows: list[dict[str, Any]] = [dict(stage="discovery", platform=platform)]
+    pid = 100
+    for name in qemu.CELLS:
+        for stage in ("active", "policy", "fresh", "default", "inherit"):
+            pid += 1
+            rows.append(
+                policy_row(name, pid)
+                if stage == "policy"
+                else dict(stage=stage, cell=name, pid=pid)
+            )
+    for name in qemu.CELLS[1::2]:
+        missing = (
+            "Error loading shared library libstatefixture.so: "
+            f"No such file or directory (needed by /{name})\n"
+        )
+        attempts = [
+            [
+                kind,
+                7,
+                127 << 8 if kind else 0,
+                *((4, 2, 0) if kind == 1 else (0, 0, 1)),
+                missing.encode().hex() if kind == 2 else "",
+            ]
+            for kind in (0, 1, 0, 0, 2, 0, 0)
+        ]
+        rows.append(dict(stage="loader", cell=name, attempts=attempts))
+    rows.append(dict(stage="terminal", failed=0))
+    return rows
+
+
+def check_boot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    edit: Callable[[list[dict[str, Any]]], object],
+    mode: str = "deployed",
+    nonce: str = NONCE,
+) -> dict[str, Any]:
+    """Verify an edited boot, running the real cell check on the V-off cells."""
+    import rva23_qemu as qemu
+
+    audit = dict(
+        artifacts={name: ENTRY for name in qemu.CELLS},
+        libraries={"libc.so": IDENTITY},
+    )
+    data = dict(libc="musl", fixture=IDENTITY, launcher="e" * 64)
+    monkeypatch.setattr(qemu, "bundle", lambda manifest: (data, audit))
+    real_cell = qemu.cell
+
+    def cell(
+        row: dict[str, Any], entry: Any, libraries: set[str], timebase: int
+    ) -> None:
+        assert timebase == TIMEBASE
+        if row["stage"] == "policy":
+            real_cell(row, entry, libraries, timebase)
+
+    monkeypatch.setattr(qemu, "cell", cell)
+    manifest = tmp_path / "build.json"
+    manifest.write_text("{}")
+    rows = boot_records(qemu)
+    rows[0]["platform"]["manifest"] = linux.digest(manifest)
+    edit(rows)
+    records = tmp_path / "state.jsonl"
+    records.write_text(
+        "".join(
+            json.dumps(
+                dict(
+                    row,
+                    seq=seq,
+                    mode=mode,
+                    run=f"{NONCE}-{mode}",
+                    manifest=linux.digest(manifest),
+                )
+            )
+            + "\n"
+            for seq, row in enumerate(rows)
+        )
+    )
+    return qemu.verify_single_boot(manifest, records, nonce)
+
+
+def test_single_boot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One V-on boot passes with its 46 records and no emulator-only row."""
+    report = check_boot(tmp_path, monkeypatch, lambda rows: None)
+    assert report == dict(suite="rva23_u_state", run=NONCE + "-deployed", records=46)
+
+
+def replace(rows: list[dict[str, Any]], **changes: Any) -> None:
+    """Rebuild the first V-off cell, whose record follows its active one."""
+    rows[2] = policy_row(rows[2]["cell"], rows[2]["pid"], **changes)
+
+
+def platform(rows: list[dict[str, Any]], **changes: Any) -> None:
+    """Change the discovery record's platform fields."""
+    rows[0]["platform"].update(changes)
+
+
+def no_hwprobe_v(rows: list[dict[str, Any]]) -> None:
+    """Take V out of both hwprobe answers."""
+    for key in ("all", "pinned"):
+        rows[0]["platform"][key]["pairs"][1][1] &= ~4
+
+
+def emulator_control(rows: list[dict[str, Any]]) -> None:
+    """Add the row that only the emulator's V-on leg prints."""
+    rows.insert(1, dict(stage="disabled", rc=-1, errno=22, mode_after=0))
+
+
+@pytest.mark.parametrize(
+    "edit,match",
+    [
+        (lambda rows: replace(rows, hwcap=1 << 21), None),
+        (lambda rows: replace(rows, control=2), None),
+        (lambda rows: replace(rows, ran=True), None),
+        (lambda rows: rows.pop(2), None),
+        (lambda rows: rows.pop(1), None),
+        (lambda rows: rows.pop(-2), None),
+        (lambda rows: rows.insert(2, dict(rows[2])), None),
+        (lambda rows: rows.pop(), None),
+        (lambda rows: rows[-1].update(failed=1), None),
+        (lambda rows: platform(rows, hwcap=0), "launcher HWCAP"),
+        (lambda rows: platform(rows, timebase="00000000"), "timebase"),
+        (lambda rows: platform(rows, root=None), "provenance"),
+        (lambda rows: platform(rows, tag_policy=b"1".hex()), None),
+        (no_hwprobe_v, None),
+        (emulator_control, "emulator-only row"),
+    ],
+    ids=[
+        "child-hwcap-has-v",
+        "child-control-not-off",
+        "child-ran-vector",
+        "no-policy-record",
+        "no-state-record",
+        "no-loader-record",
+        "two-policy-records",
+        "no-terminal",
+        "failed-terminal",
+        "launcher-hwcap-lacks-v",
+        "no-timebase",
+        "no-root",
+        "tagging-disabled",
+        "hwprobe-lacks-v",
+        "emulator-control-row",
+    ],
+)
+def test_single_boot_rejects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    edit: Callable[[list[dict[str, Any]]], object],
+    match: str | None,
+) -> None:
+    """A missing or wrong V-off control, or a missing record, fails the boot."""
+    with pytest.raises(AssertionError, match=match):
+        check_boot(tmp_path, monkeypatch, edit)
+
+
+def test_single_boot_binds_the_boot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Records of another boot, or of an emulator leg, do not count."""
+    with pytest.raises(AssertionError, match="nonce"):
+        check_boot(tmp_path, monkeypatch, lambda rows: None, nonce="0" * 32)
+    with pytest.raises(AssertionError, match="run"):
+        check_boot(tmp_path, monkeypatch, lambda rows: None, mode="qemu-on")
+
+
+def test_first_use_window_scales_with_timebase() -> None:
+    """The trace window and the first-use limit follow the guest's timebase."""
+    import rva23_qemu as qemu
+
+    name = "gcc-O2-static"
+    pc = site(name)
+    payload = (
+        f"pre 8 {1 << 21} 2 {pc}\n"
+        f"first 16 32 7 0 0 {pc} {pc} {0x00807557} " + "00" * 1024 + "\n"
+    )
+    # The trap is 10 ms after the clock pair at TIMEBASE, 100 ms at 10 MHz.
+    trace = (
+        "# entries-in-buffer/entries-written: 1/1\n"
+        " a-8 [000] 5.010001: riscv_v_first_use_handler <-do_trap_insn_illegal\n"
+    )
+    row = stage_row(name, "fresh", 8, payload)
+    row.update(
+        ticks=[1, 30, 200, 300, 1000100, 1000200, 1000300, 1000400],
+        mono=[10, 5000000000, 20],
+        previous=0,
+        trace=trace.encode().hex(),
+    )
+    qemu.cell(row, ENTRY, set(), TIMEBASE)
+    with pytest.raises(AssertionError, match="first use"):
+        qemu.cell(row, ENTRY, set())
+    late = dict(row, ticks=[*row["ticks"][:-1], 200 + 25 * TIMEBASE + 1])
+    with pytest.raises(AssertionError, match="first-use timeout"):
+        qemu.cell(late, ENTRY, set(), TIMEBASE)
+
+
+@pytest.mark.parametrize(
+    "arguments,message",
+    [
+        (["--suite", "rva23_u_exec", "--single-boot"], "--single-boot applies to"),
+        (["--suite", "rva23_u_state", "--nonce", NONCE], "--nonce needs"),
+    ],
+)
+def test_single_boot_options(arguments: list[str], message: str) -> None:
+    """The single-boot options name only the state suite."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(linux.ROOT / "tests/rva23_linux.py"),
+            "verify",
+            "--manifest",
+            "build.json",
+            "--records",
+            "run.jsonl",
+            *arguments,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 2 and message in result.stderr, result.stderr

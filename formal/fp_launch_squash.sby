@@ -35,18 +35,18 @@ flatten
 select -set tile_muls t:$mul c:*u_sig_mul* %i
 select -assert-count 8 @tile_muls
 delete @tile_muls
-connect -nounset -set b_tile_operands[105:53] u_base.u_engine.u_sig_mul.operand_a
-connect -nounset -set b_tile_operands[52:0] u_base.u_engine.u_sig_mul.operand_b
-connect -set \u_base.u_engine.u_sig_mul.gen_a_tiles[0].gen_b_tiles[0].tiled_partial_product b_tile_products[61:0]
-connect -set \u_base.u_engine.u_sig_mul.gen_a_tiles[0].gen_b_tiles[1].tiled_partial_product b_tile_products[123:62]
-connect -set \u_base.u_engine.u_sig_mul.gen_a_tiles[1].gen_b_tiles[0].tiled_partial_product b_tile_products[185:124]
-connect -set \u_base.u_engine.u_sig_mul.gen_a_tiles[1].gen_b_tiles[1].tiled_partial_product b_tile_products[247:186]
-connect -nounset -set c_tile_operands[105:53] u_cand.u_engine.u_sig_mul.operand_a
-connect -nounset -set c_tile_operands[52:0] u_cand.u_engine.u_sig_mul.operand_b
-connect -set \u_cand.u_engine.u_sig_mul.gen_a_tiles[0].gen_b_tiles[0].tiled_partial_product c_tile_products[61:0]
-connect -set \u_cand.u_engine.u_sig_mul.gen_a_tiles[0].gen_b_tiles[1].tiled_partial_product c_tile_products[123:62]
-connect -set \u_cand.u_engine.u_sig_mul.gen_a_tiles[1].gen_b_tiles[0].tiled_partial_product c_tile_products[185:124]
-connect -set \u_cand.u_engine.u_sig_mul.gen_a_tiles[1].gen_b_tiles[1].tiled_partial_product c_tile_products[247:186]
+connect -nounset -set b_tile_operands[105:53] u_base.u_engine.g_fma_div.u_sig_mul.operand_a
+connect -nounset -set b_tile_operands[52:0] u_base.u_engine.g_fma_div.u_sig_mul.operand_b
+connect -set \u_base.u_engine.g_fma_div.u_sig_mul.gen_a_tiles[0].gen_b_tiles[0].tiled_partial_product b_tile_products[61:0]
+connect -set \u_base.u_engine.g_fma_div.u_sig_mul.gen_a_tiles[0].gen_b_tiles[1].tiled_partial_product b_tile_products[123:62]
+connect -set \u_base.u_engine.g_fma_div.u_sig_mul.gen_a_tiles[1].gen_b_tiles[0].tiled_partial_product b_tile_products[185:124]
+connect -set \u_base.u_engine.g_fma_div.u_sig_mul.gen_a_tiles[1].gen_b_tiles[1].tiled_partial_product b_tile_products[247:186]
+connect -nounset -set c_tile_operands[105:53] u_cand.u_engine.g_fma_div.u_sig_mul.operand_a
+connect -nounset -set c_tile_operands[52:0] u_cand.u_engine.g_fma_div.u_sig_mul.operand_b
+connect -set \u_cand.u_engine.g_fma_div.u_sig_mul.gen_a_tiles[0].gen_b_tiles[0].tiled_partial_product c_tile_products[61:0]
+connect -set \u_cand.u_engine.g_fma_div.u_sig_mul.gen_a_tiles[0].gen_b_tiles[1].tiled_partial_product c_tile_products[123:62]
+connect -set \u_cand.u_engine.g_fma_div.u_sig_mul.gen_a_tiles[1].gen_b_tiles[0].tiled_partial_product c_tile_products[185:124]
+connect -set \u_cand.u_engine.g_fma_div.u_sig_mul.gen_a_tiles[1].gen_b_tiles[1].tiled_partial_product c_tile_products[247:186]
 connect -nounset -set b_state u_base.u_engine.state_q
 connect -nounset -set b_tag u_base.tag_q
 connect -nounset -set b_payload[274:211] u_base.u_engine.fli_q
@@ -63,7 +63,7 @@ connect -nounset -set b_dec1[30:17] u_base.u_engine.eb_q
 connect -nounset -set b_dec1[16:3] u_base.u_engine.ec_q
 connect -nounset -set b_dec1[2:2] u_base.u_engine.f2i_over_q
 connect -nounset -set b_dec1[1:1] u_base.u_engine.f2i_edge_q
-connect -nounset -set b_dec1[0:0] u_base.u_engine.int_zero_q
+connect -nounset -set b_dec1[0:0] 1'0
 connect -nounset -set b_dp[410:298] u_base.u_engine.r_q
 connect -nounset -set b_dp[297:185] u_base.u_engine.x_q
 connect -nounset -set b_dp[184:129] u_base.u_engine.q_q
@@ -87,26 +87,26 @@ connect -nounset -set b_dp[74:74] u_base.u_engine.inexact_q
 connect -nounset -set b_dp[73:73] u_base.u_engine.round_up_q
 connect -nounset -set b_dp[72:72] u_base.u_engine.oor_q
 connect -nounset -set b_dp[71:71] u_base.u_engine.zero_res_q
-connect -nounset -set b_dp[70:70] u_base.u_engine.mag_lt_q
-connect -nounset -set b_dp[69:69] u_base.u_engine.mag_eq_q
+connect -nounset -set b_dp[70:70] 1'0
+connect -nounset -set b_dp[69:69] 1'0
 connect -nounset -set b_dp[68:5] u_base.u_engine.res_q
 connect -nounset -set b_dp[4:0] u_base.u_engine.flags_q
 connect -nounset -set b_i2f[133:70] u_base.u_engine.fast_i2f_abs_q
 connect -nounset -set b_i2f[69:64] u_base.u_engine.fast_i2f_lz_q
 connect -nounset -set b_i2f[63:0] u_base.u_engine.fast_i2f_norm_q
-connect -nounset -set b_terms[127:0] \u_base.u_engine.u_sig_mul.pipe_terms[0]
-connect -nounset -set b_terms[255:128] \u_base.u_engine.u_sig_mul.pipe_terms[1]
-connect -nounset -set b_terms[383:256] \u_base.u_engine.u_sig_mul.pipe_terms[2]
-connect -nounset -set b_terms[511:384] \u_base.u_engine.u_sig_mul.pipe_terms[3]
-connect -nounset -set b_sums[127:0] \u_base.u_engine.u_sig_mul.pipe_terms[4]
-connect -nounset -set b_sums[255:128] \u_base.u_engine.u_sig_mul.pipe_terms[5]
+connect -nounset -set b_terms[127:0] \u_base.u_engine.g_fma_div.u_sig_mul.pipe_terms[0]
+connect -nounset -set b_terms[255:128] \u_base.u_engine.g_fma_div.u_sig_mul.pipe_terms[1]
+connect -nounset -set b_terms[383:256] \u_base.u_engine.g_fma_div.u_sig_mul.pipe_terms[2]
+connect -nounset -set b_terms[511:384] \u_base.u_engine.g_fma_div.u_sig_mul.pipe_terms[3]
+connect -nounset -set b_sums[127:0] \u_base.u_engine.g_fma_div.u_sig_mul.pipe_terms[4]
+connect -nounset -set b_sums[255:128] \u_base.u_engine.g_fma_div.u_sig_mul.pipe_terms[5]
 connect -nounset -set b_product u_base.u_engine.mul_prod
-connect -nounset -set b_valid_pipe u_base.u_engine.u_sig_mul.valid_pipe
+connect -nounset -set b_valid_pipe u_base.u_engine.g_fma_div.u_sig_mul.valid_pipe
 connect -nounset -set b_mul[105:53] u_base.u_engine.mul_a_q
 connect -nounset -set b_mul[52:0] u_base.u_engine.mul_b_q
 connect -nounset -set b_div[163:110] u_base.u_engine.div_rem_q
-connect -nounset -set b_div[109:56] u_base.u_engine.div_d1_q
-connect -nounset -set b_div[55:0] u_base.u_engine.div_d3_q
+connect -nounset -set b_div[109:56] u_base.u_engine.g_fma_div.div_d1_q
+connect -nounset -set b_div[55:0] u_base.u_engine.g_fma_div.div_d3_q
 connect -nounset -set c_state u_cand.u_engine.state_q
 connect -nounset -set c_tag u_cand.tag_q
 connect -nounset -set c_squash u_cand.squash_q
@@ -124,7 +124,7 @@ connect -nounset -set c_dec1[30:17] u_cand.u_engine.eb_q
 connect -nounset -set c_dec1[16:3] u_cand.u_engine.ec_q
 connect -nounset -set c_dec1[2:2] u_cand.u_engine.f2i_over_q
 connect -nounset -set c_dec1[1:1] u_cand.u_engine.f2i_edge_q
-connect -nounset -set c_dec1[0:0] u_cand.u_engine.int_zero_q
+connect -nounset -set c_dec1[0:0] 1'0
 connect -nounset -set c_dp[410:298] u_cand.u_engine.r_q
 connect -nounset -set c_dp[297:185] u_cand.u_engine.x_q
 connect -nounset -set c_dp[184:129] u_cand.u_engine.q_q
@@ -148,26 +148,26 @@ connect -nounset -set c_dp[74:74] u_cand.u_engine.inexact_q
 connect -nounset -set c_dp[73:73] u_cand.u_engine.round_up_q
 connect -nounset -set c_dp[72:72] u_cand.u_engine.oor_q
 connect -nounset -set c_dp[71:71] u_cand.u_engine.zero_res_q
-connect -nounset -set c_dp[70:70] u_cand.u_engine.mag_lt_q
-connect -nounset -set c_dp[69:69] u_cand.u_engine.mag_eq_q
+connect -nounset -set c_dp[70:70] 1'0
+connect -nounset -set c_dp[69:69] 1'0
 connect -nounset -set c_dp[68:5] u_cand.u_engine.res_q
 connect -nounset -set c_dp[4:0] u_cand.u_engine.flags_q
 connect -nounset -set c_i2f[133:70] u_cand.u_engine.fast_i2f_abs_q
 connect -nounset -set c_i2f[69:64] u_cand.u_engine.fast_i2f_lz_q
 connect -nounset -set c_i2f[63:0] u_cand.u_engine.fast_i2f_norm_q
-connect -nounset -set c_terms[127:0] \u_cand.u_engine.u_sig_mul.pipe_terms[0]
-connect -nounset -set c_terms[255:128] \u_cand.u_engine.u_sig_mul.pipe_terms[1]
-connect -nounset -set c_terms[383:256] \u_cand.u_engine.u_sig_mul.pipe_terms[2]
-connect -nounset -set c_terms[511:384] \u_cand.u_engine.u_sig_mul.pipe_terms[3]
-connect -nounset -set c_sums[127:0] \u_cand.u_engine.u_sig_mul.pipe_terms[4]
-connect -nounset -set c_sums[255:128] \u_cand.u_engine.u_sig_mul.pipe_terms[5]
+connect -nounset -set c_terms[127:0] \u_cand.u_engine.g_fma_div.u_sig_mul.pipe_terms[0]
+connect -nounset -set c_terms[255:128] \u_cand.u_engine.g_fma_div.u_sig_mul.pipe_terms[1]
+connect -nounset -set c_terms[383:256] \u_cand.u_engine.g_fma_div.u_sig_mul.pipe_terms[2]
+connect -nounset -set c_terms[511:384] \u_cand.u_engine.g_fma_div.u_sig_mul.pipe_terms[3]
+connect -nounset -set c_sums[127:0] \u_cand.u_engine.g_fma_div.u_sig_mul.pipe_terms[4]
+connect -nounset -set c_sums[255:128] \u_cand.u_engine.g_fma_div.u_sig_mul.pipe_terms[5]
 connect -nounset -set c_product u_cand.u_engine.mul_prod
-connect -nounset -set c_valid_pipe u_cand.u_engine.u_sig_mul.valid_pipe
+connect -nounset -set c_valid_pipe u_cand.u_engine.g_fma_div.u_sig_mul.valid_pipe
 connect -nounset -set c_mul[105:53] u_cand.u_engine.mul_a_q
 connect -nounset -set c_mul[52:0] u_cand.u_engine.mul_b_q
 connect -nounset -set c_div[163:110] u_cand.u_engine.div_rem_q
-connect -nounset -set c_div[109:56] u_cand.u_engine.div_d1_q
-connect -nounset -set c_div[55:0] u_cand.u_engine.div_d3_q
+connect -nounset -set c_div[109:56] u_cand.u_engine.g_fma_div.div_d1_q
+connect -nounset -set c_div[55:0] u_cand.u_engine.g_fma_div.div_d3_q
 prep -top fp_launch_squash_miter
 # Fails on any undriven wire, so every probe must be connected.
 check -assert

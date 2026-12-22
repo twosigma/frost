@@ -104,33 +104,31 @@ export PLACE_PINS_ARGS = -exclude top:* -exclude bottom:*
 # The initial placement target is its lower bound plus a tenth of the
 # remaining room and 0.01. Whitespace gives routes room around the SRAM macros.
 export PLACE_DENSITY_LB_ADDON = 0.10
-# Skip the repairs after global routing, which take hours: with 4 threads,
-# repairing slew and capacitance over the routed wires took 82 minutes, the
-# timing repair 49 more, and they raised global routing's peak memory from
-# 15.6 to 21.1 GB. The repairs after clock tree synthesis still run.
-export SKIP_INCREMENTAL_REPAIR = 1
+# Move each clock-domain synchroniser's stages together after global
+# placement, so that wire delay does not eat into their settling time.
+export POST_GLOBAL_PLACE_TCL = $(DESIGN_DIR)/place_synchronizers.tcl
+# Repair after global routing, over its wires: buffer and resize for slew and
+# capacitance, then fix setup and hold timing. Without these repairs, the
+# routed design had over 4,000 slew and capacitance violations and failed hold.
+# With 4 threads they add over two hours to global routing and raise its peak
+# memory from 15.6 to 21.1 GB.
+export SKIP_INCREMENTAL_REPAIR = 0
+# Hold repair, here and at clock tree synthesis, keeps this margin in ns at
+# each endpoint, so that extracted parasitics do not turn it into a violation.
+export HOLD_SLACK_MARGIN = 0.02
 # Skip the antenna repair after global routing. It has nothing to repair
 # here: the platform has no antenna diode cell, and it finds no violation.
 # The placement check that follows it builds a grid of the core's placement
 # sites, which raised global routing's peak memory by 4.5 GB.
 export SKIP_ANTENNA_REPAIR = 1
-# Skip antenna repair after detailed routing too: inserting diodes would
-# invalidate the saved pin access before the repair's detailed_route call.
-# detail_route.tcl still checks the antennas of the final routes and writes
-# reports/.../drt_antennas.log outside the repair block.
+# Skip antenna repair after detailed routing too: the platform has no diode
+# cell to insert. detail_route.tcl still checks the antennas of the final
+# routes and writes reports/.../drt_antennas.log.
 export SKIP_ANTENNA_REPAIR_POST_DRT = 1
-# DETAILED_ROUTE_ARGS replaces detail_route.tcl's default arguments:
-# -droute_end_iter 64 -verbose 1 -drc_report_iter_step 5. The script still
-# adds -output_drc and -output_maze. The -no_pin_access option reuses the
-# access points saved in global routing's database. From pin_access to each
-# detailed_route call, cells and placement must stay unchanged: keep
-# SKIP_INCREMENTAL_REPAIR, SKIP_ANTENNA_REPAIR, and
-# SKIP_ANTENNA_REPAIR_POST_DRT at 1, and RECOVER_POWER at its default 0.
-# With the 256 KiB L2 and 4 threads, this cut detailed routing's CPU time
-# from 24,280 to 18,282 seconds (25%), with byte-identical routed DEF and
-# no DRC or antenna violations.
-export DETAILED_ROUTE_ARGS = -droute_end_iter 64 -verbose 1 \
-  -drc_report_iter_step 5 -no_pin_access
+# Detailed routing keeps detail_route.tcl's default arguments, which include
+# its own pin access. Do not add -no_pin_access: the repairs after global
+# routing add and move cells after global routing's pin access, which leaves
+# its saved access points stale.
 
 # Global placement without the I/O diverged at OpenROAD's default of 1.05
 # for the density penalty's largest growth per iteration: near iteration 470
@@ -139,6 +137,13 @@ export DETAILED_ROUTE_ARGS = -droute_end_iter 64 -verbose 1 \
 # iterations. ORFS passes these arguments to both global placement steps.
 # asic/orfs.py stops the flow if a placement diverges anyway.
 export GLOBAL_PLACEMENT_ARGS = -max_phi_coef 1.03
+
+# PDN generation drops a via that it cannot fit and carries on, which can
+# leave a strap unconnected. Fail the floorplan stage on any dropped via.
+.PHONY: frost-check-pdn
+frost-complete-floorplan: frost-check-pdn
+frost-check-pdn:
+	@$(PYTHON_EXE) $(FROST_ROOT)/asic/orfs.py check-pdn $(LOG_DIR)/2_4_floorplan_pdn.log
 
 # orfs.py orders each of these goals after all the ORFS goals for its
 # stage, including do-gds on a resume. Neither a log nor a GDS proves that

@@ -40,7 +40,6 @@ module cpu_ooo #(
     // Zicbom CMOs of cached DDR go to the hierarchy (store_queue CMO_HOME).
     parameter bit CMO_HOME = 1'b0,
     parameter int unsigned XLEN = riscv_pkg::XLEN,
-    parameter int unsigned MEM_BYTE_ADDR_WIDTH = 16,
     parameter bit VARIABLE_UNCACHED = 1'b0,
     // MMIO register window base, by default the PMA's (riscv_pkg).
     parameter int unsigned MMIO_ADDR = riscv_pkg::MmioWindowAddr,
@@ -1970,6 +1969,14 @@ module cpu_ooo #(
       end
 `ifndef SYNTHESIS
       always_ff @(posedge i_clk) begin
+        if (reset_seen_q && !rst_self) begin
+          assert (producer_vec_exc_next == riscv_pkg::vector_restart_forbidden(
+              decoded_packet_next, VECTOR));
+          assert (producer_vec_exc_next_go == riscv_pkg::vector_restart_forbidden(
+              decoded_packet_next_go, VECTOR));
+          assert (producer_vec_exc_next_hold == riscv_pkg::vector_restart_forbidden(
+              decoded_packet_next_hold, VECTOR));
+        end
         if (reset_seen_q && !rst_self && queue_valid) begin
           p_queue_exception_classes_exact :
           assert (queue_vec_exc == riscv_pkg::vector_restart_forbidden(queue_packet, VECTOR));

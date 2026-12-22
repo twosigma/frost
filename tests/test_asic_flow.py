@@ -2797,6 +2797,7 @@ def test_summary_removes_elapsed_if_target_is_now_incomplete(fake_docker: Path) 
         ("asic/config.mk", 0),
         ("asic/sram_power.tcl", 1),
         ("asic/check_power_grid.tcl", 1),
+        ("asic/place_synchronizers.tcl", 2),
         ("asic/clock_slack.tcl", 6),
     ],
 )
@@ -2815,6 +2816,7 @@ def test_resume_detects_input_changes(
         "asic/macro_placement.tcl",
         "asic/sram_power.tcl",
         "asic/check_power_grid.tcl",
+        "asic/place_synchronizers.tcl",
         "asic/clock_slack.tcl",
         "tests/test_run_yosys.py",
     ):
@@ -3120,3 +3122,354 @@ def test_abc_delay_target_is_in_picoseconds(
     flag, value = result.stdout.split()
     assert flag == "-D"
     assert float(value) == pytest.approx(1000 * (period or orfs.default_clock_period()))
+
+
+_PDN_VIA_WARNING = (
+    "[WARNING PDN-0195] Removing 5 via(s) between metal4 and metal7 at"
+    " (3713.0100 um, 8268.0600 um) for VSS"
+)
+
+
+@pytest.mark.parametrize(
+    ("log", "status", "error"),
+    [
+        ("[INFO PDN-0001] Inserting grid: grid\n", 0, ""),
+        (f"[INFO PDN-0001] grid\n{_PDN_VIA_WARNING}\n", 1, "removed vias"),
+        ("[WARNING PDN-0110] Removing 2 vias due to overlaps.\n", 1, "removed vias"),
+        ("", 1, "is empty"),
+        (None, 1, "No such file"),
+    ],
+    ids=["clean", "removed", "removed-plural", "empty", "missing"],
+)
+def test_check_pdn_fails_on_any_removed_via(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    log: str | None,
+    status: int,
+    error: str,
+) -> None:
+    """PDN generation carries on after dropping a via; check-pdn does not."""
+    path = tmp_path / "2_4_floorplan_pdn.log"
+    if log is not None:
+        path.write_text(log)
+    assert orfs.main(["check-pdn", str(path)]) == status
+    assert error in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("warning", ["", _PDN_VIA_WARNING], ids=["clean", "removed"])
+def test_floorplan_stage_completes_only_without_removed_vias(
+    tmp_path: Path, warning: str
+) -> None:
+    """config.mk runs check-pdn before it records the floorplan stage."""
+    (tmp_path / "sources.mk").touch()
+    (tmp_path / "2_4_floorplan_pdn.log").write_text(f"[INFO PDN-0001]\n{warning}\n")
+    makefile = tmp_path / "Makefile"
+    makefile.write_text(
+        f"DESIGN_CONFIG = {ASIC_DIRECTORY}/config.mk\n"
+        f"WORK_HOME = {tmp_path}\n"
+        f"LOG_DIR = {tmp_path}\n"
+        f"PYTHON_EXE = {sys.executable}\n"
+        "include $(DESIGN_CONFIG)\n"
+        "floorplan:\n\t@true\n"
+    )
+    result = subprocess.run(
+        ["make", "-f", str(makefile), "floorplan", "frost-complete-floorplan"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) == (not warning), result.stderr
+    assert (tmp_path / ".frost-complete-floorplan").exists() == (not warning)
+
+
+def test_config_repairs_and_places_synchronizers(tmp_path: Path) -> None:
+    """The flow repairs after global routing and runs the placement step."""
+    (tmp_path / "sources.mk").touch()
+    config = ASIC_DIRECTORY / "config.mk"
+    values = subprocess.check_output(
+        [
+            "make",
+            "--no-print-directory",
+            "-f",
+            str(config),
+            "-f",
+            "-",
+            f"DESIGN_CONFIG={config}",
+            f"DESIGN_DIR={ASIC_DIRECTORY}",
+            f"WORK_HOME={tmp_path}",
+            "show",
+        ],
+        input=(
+            "show:\n\t@echo '$(POST_GLOBAL_PLACE_TCL)|$(SKIP_INCREMENTAL_REPAIR)"
+            "|$(HOLD_SLACK_MARGIN)'\n"
+        ),
+        text=True,
+        timeout=30,
+    )
+    hook, skip_repair, hold_margin = values.strip().split("|")
+    assert Path(hook) == ASIC_DIRECTORY / "place_synchronizers.tcl"
+    assert Path(hook).is_file()
+    assert skip_repair == "0"
+    assert float(hold_margin) > 0
+
+
+def test_summary_reports_final_electrical_checks_and_ir_drop(tmp_path: Path) -> None:
+    """The final slew and capacitance counts and worst IR drop are listed."""
+    _write_synthesized_build(tmp_path, "3.103", target="finish")
+    logs = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="logs")
+    logs.mkdir(parents=True, exist_ok=True)
+    drop = "finish__design_powergrid__drop__worst__net:{}__corner:{}"
+    (logs / "6_report.json").write_text(
+        json.dumps(
+            {
+                "finish__timing__drv__max_slew": 339,
+                "finish__timing__drv__max_cap": 4350,
+                drop.format("VDD", "default"): 0.0876779,
+                drop.format("VSS", "fast"): 0.05,
+                drop.format("VSS", "default"): 0.110918,
+            }
+        )
+    )
+    summary = orfs.summary_markdown(tmp_path, "")
+    assert "## Final electrical checks and IR drop" in summary
+    assert "| Maximum-slew violations | 339 |" in summary
+    assert "| Maximum-capacitance violations | 4,350 |" in summary
+    assert "| Worst IR drop on VDD (mV) | 87.7 |" in summary
+    assert "| Worst IR drop on VSS (mV) | 110.9 |" in summary
+
+    (logs / "6_report.json").unlink()
+    summary = orfs.summary_markdown(tmp_path, "")
+    section = summary.split("## Final electrical checks and IR drop")[1]
+    assert section.split("##")[0].strip() == "The final report has not run."
+
+
+_L1D = "cpu.hart.gen_coherent_tier.hart_cache.l1d.array"
+_L1I = "cpu.hart.gen_coherent_tier.hart_cache.l1i"
+_HOME = "cpu.cluster_memory.gen_coherent_tier.home.array"
+_NIC = "soc.gen_cached_tier.gen_nic_mac_10g.nic_mac"
+_IMEM = "soc.instruction_memory"
+# The SRAM macros that macro_placement.tcl expects, as (the part of the name
+# that it selects them by, how many, the macro).
+_SRAM_GROUPS = (
+    (f"{_HOME}.gen_single.data_array", 8, "sram_1w1r_4096x64_m8"),
+    (f"{_HOME}.gen_tag_ultra.tags", 4, "sram_1w1r_1024x18"),
+    ("soc.data_memory", 8, "sram_2rw_4096x64_m8"),
+    (f"{_L1D}.gen_data_bank[0].data_array", 16, "sram_1w1r_1024x64_m8"),
+    (f"{_L1D}.gen_tag_block.gen_way[0].tags", 4, "sram_1w1r_1024x20"),
+    (f"{_L1D}.gen_hit_port.gen_copy[0].tags", 4, "sram_1w1r_1024x20"),
+    (f"{_L1I}.gen_data_banks.gen_bank[0].data_bank", 16, "sram_1w1r_128x64_m8"),
+    (f"{_NIC}.u_cdc.u_rx_fifo.storage", 16, "sram_1w1r_512x68"),
+    (f"{_NIC}.u_mac.mac_rx.g_memory_lane[0].u_packet_memory", 8, "sram_1w1r_4096x8"),
+    (f"{_NIC}.u_mac.mac_tx.u_frame_memory", 1, "sram_1w1r_4096x64_m8"),
+    (f"{_NIC}.u_cdc.u_tx_fifo.storage", 1, "sram_1w1r_512x68"),
+    *(
+        (f"{_IMEM}.u_{parity}_{bank}", 2, macro)
+        for parity in ("even", "odd")
+        for bank, macro in (
+            ("cold", "sram_1w1r_8192x28"),
+            ("frontend_hot", "sram_1w1r_8192x4"),
+            ("compressed", "sram_1w1r_8192x4"),
+        )
+    ),
+)
+
+
+def _short_strap_overlaps(
+    script_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, float, float]]:
+    """Return (edge, its height in um, overlap in um) where vias would be short.
+
+    Run script_root's asic/macro_placement.tcl on the core that OpenROAD builds
+    from CORE_AREA, which is made of whole sites and rows. The pinned
+    platform's grid (grid_strategy-M1-M4-M7.tcl) runs 1.4 um metal7 straps of
+    alternating supplies every 15 um, the first 2 um above the core's lower
+    edge. A macro grid's 2 um halo stops the metal4 straps under them about
+    2.1 um from the macro, so a strap across that line meets them over only
+    part of its width. By this measure the edge that lost its vias in a build
+    overlapped 0.11 um, and edges that kept them 0.71 um or more.
+    """
+    import test_asic_macro_placement as placement
+
+    config = (ASIC_DIRECTORY / "config.mk").read_text()
+    match = re.search(r"export CORE_AREA = ([0-9. ]+)", config)
+    assert match
+    x0, y0, x1, y1 = (float(value) for value in match[1].split())
+    x0, y0 = math.ceil(x0 / 0.19) * 0.19, math.ceil(y0 / 1.4) * 1.4
+    x1 = x0 + math.floor((x1 - x0) / 0.19) * 0.19
+    y1 = y0 + math.floor((y1 - y0) / 1.4) * 1.4
+    root = tmp_path / "root"
+    (root / "asic").mkdir(parents=True)
+    (root / "asic/config.mk").write_text(
+        f"export CORE_AREA = {x0:.3f} {y0:.3f} {x1:.3f} {y1:.3f}\n"
+    )
+    (root / "asic/sram").symlink_to(ASIC_DIRECTORY / "sram")
+    (root / "asic/macro_placement.tcl").symlink_to(
+        script_root / "asic/macro_placement.tcl"
+    )
+    monkeypatch.setattr(placement, "ROOT", root)
+    inventory = [
+        (f"{name}.u_sram.gen_macros.gen_row[0].gen_column[{index}].u_macro", macro)
+        for name, count, macro in _SRAM_GROUPS
+        for index in range(count)
+    ]
+    result, sizes = placement._run_placement(inventory, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    boxes = placement._placed_boxes(result, sizes)
+    assert len(boxes) == len(inventory)
+
+    first, pitch, half = round(y0 * 1000) + 2000, 15000, 700
+    short = set()
+    for _, bottom, _, top in boxes:
+        for edge, height, cut in (
+            ("top", top, top + 2100),
+            ("bottom", bottom, bottom - 2100),
+        ):
+            below = first + (cut - first) // pitch * pitch
+            for centre in (below, below + pitch):
+                low, high = centre - half, centre + half
+                if low < cut < high:
+                    overlap = high - cut if edge == "top" else cut - low
+                    if overlap < 500:
+                        short.add((edge, height / 1000, overlap / 1000))
+    return sorted(short)
+
+
+def test_macro_edges_leave_no_short_power_strap_overlap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A macro edge near a metal7 strap leaves room for the strap's vias."""
+    assert orfs.ORFS_IMAGE.endswith(
+        "@sha256:6da005d1c3447799f7401215174196c75ba9ec7e28417624d0c20225f85d594c"
+    ), "ORFS_IMAGE changed: recheck the platform's metal7 straps and macro halo"
+    overlaps = _short_strap_overlaps(orfs.REPOSITORY_ROOT, tmp_path, monkeypatch)
+    assert overlaps == []
+
+
+# Stand-ins for place_synchronizers.tcl's netlist access.
+_SYNC_NETLIST_PROCS = """
+proc frost_sync_candidates {} {
+    set candidates {}
+    foreach id [lsort -integer [array names ::name]] {
+        if { [frost_sync_candidate $::name($id)] } { lappend candidates $id }
+    }
+    return $candidates
+}
+proc frost_sync_name { id } { return $::name($id) }
+proc frost_sync_is_register { id } { return $::register($id) }
+proc frost_sync_is_gate { id } { return [expr { !$::register($id) }] }
+proc frost_sync_drivers { id } {
+    set drivers {}
+    foreach other [lsort -integer [array names ::sinks]] {
+        if { $id in $::sinks($other) } { lappend drivers $other }
+    }
+    return $drivers
+}
+proc frost_sync_sinks { id } { return $::sinks($id) }
+proc frost_sync_location { id } { return $::location($id) }
+proc frost_sync_move { id location } { set ::location($id) $location }
+proc frost_sync_microns { distance } { return $distance }
+"""
+
+
+def _run_place_synchronizers(
+    netlist: list[tuple[str, bool, int, list[str]]], tmp_path: Path
+) -> tuple[subprocess.CompletedProcess[str], dict[str, int]]:
+    """Run frost_place_synchronizers on (name, is a register, x, sinks) rows.
+
+    A sink is another row's name or "port". Return Tcl's result and each
+    instance's final x.
+    """
+    ids = {name: index for index, (name, *_) in enumerate(netlist)}
+    script = f"source {{{ASIC_DIRECTORY / 'place_synchronizers.tcl'}}}\n"
+    script += _SYNC_NETLIST_PROCS
+    for name, register, x, sinks in netlist:
+        index = ids[name]
+        targets = " ".join(str(ids.get(sink, sink)) for sink in sinks)
+        script += (
+            f"set name({index}) {{{name}}}\n"
+            f"set register({index}) {int(register)}\n"
+            f"set location({index}) {{{x} 0}}\n"
+            f"set sinks({index}) {{{targets}}}\n"
+        )
+    script += "frost_place_synchronizers\n"
+    script += 'foreach id [array names location] {puts "AT $id $location($id)"}\n'
+    harness = tmp_path / "synchronizers.tcl"
+    harness.write_text(script)
+    result = subprocess.run(
+        ["tclsh", str(harness)], capture_output=True, text=True, check=False
+    )
+    at = {
+        netlist[int(ident)][0]: int(x)
+        for line in result.stdout.splitlines()
+        if line.startswith("AT ")
+        for _, ident, x, _ in [line.split()]
+    }
+    return result, at
+
+
+def test_place_synchronizers_moves_each_chain_to_its_last_stage(
+    tmp_path: Path,
+) -> None:
+    """Chains move with their private gates; look-alikes and shared gates stay."""
+    # Names as OpenDB spells them, with the brackets escaped.
+    gray0 = r"cdc.sync.stage_q\[0\]\[0\]$_SDFF_PP0_"
+    gray1 = r"cdc.sync.stage_q\[1\]\[0\]$_SDFF_PP0_"
+    chain0 = r"rst.chain_q\[0\]$_DFF_PP1_"
+    chain1 = r"rst.chain_q\[1\]$_DFF_PP1_"
+    tie = r"rst.chain_q\[0\]$_DFF_PP1__921"
+    pair1 = r"dtm.req_sync1$_SDFF_PP0_"
+    pair2 = r"dtm.req_sync2$_SDFF_PP0_"
+    lane1 = r"bus.ack_sync1\[3\]$_DFF_P_"
+    lane2 = r"bus.ack_sync2\[3\]$_DFF_P_"
+    vector0 = r"x.data_sync_q\[0\]$_DFF_P_"
+    vector1 = r"x.data_sync_q\[1\]$_DFF_P_"
+    data0 = r"writer.stage_q\[0\]$_DFF_P_"
+    data1 = r"writer.stage_q\[1\]$_DFF_P_"
+    netlist: list[tuple[str, bool, int, list[str]]] = [
+        ("source", True, 1, ["encode"]),
+        ("encode", False, 2, [gray0]),
+        (gray0, True, 10, ["gate"]),
+        ("gate", False, 20, [gray1]),
+        (gray1, True, 30, ["load"]),
+        ("load", False, 40, ["port"]),
+        (tie, False, 50, [chain0]),
+        (chain0, True, 60, [chain1]),
+        ("shared", False, 70, [chain1, "load"]),
+        (chain1, True, 80, ["port"]),
+        (pair1, True, 90, [pair2]),
+        (pair2, True, 100, ["port"]),
+        (lane1, True, 110, [lane2]),
+        (lane2, True, 120, ["port"]),
+        (vector0, True, 130, [vector1]),
+        (vector1, True, 140, ["port"]),
+        (data0, True, 150, ["port"]),
+        (data1, True, 160, ["port"]),
+    ]
+    result, at = _run_place_synchronizers(netlist, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    moved = {
+        30: ["encode", gray0, "gate", gray1],
+        80: [tie, chain0, chain1],
+        100: [pair1, pair2],
+        120: [lane1, lane2],
+        140: [vector0, vector1],
+    }
+    expected = {name: x for name, _, x, _ in netlist}
+    expected.update({name: x for x, names in moved.items() for name in names})
+    assert at == expected
+    assert "left writer.stage_q alone" in result.stdout
+    assert (
+        "moved 5 chains (10 flip-flops, 3 gates) to their last stages,"
+        " from up to 20.0 um away"
+    ) in result.stdout
+
+
+def test_place_synchronizers_fails_without_a_chain(tmp_path: Path) -> None:
+    """A netlist whose names no longer match must not pass silently."""
+    netlist: list[tuple[str, bool, int, list[str]]] = [
+        (r"writer.stage_q\[0\]$_DFF_P_", True, 1, ["port"]),
+        (r"writer.stage_q\[1\]$_DFF_P_", True, 2, ["port"]),
+    ]
+    result, _ = _run_place_synchronizers(netlist, tmp_path)
+    assert result.returncode != 0
+    assert "found no synchroniser chain" in result.stderr

@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_crypto_bypass_v128_bmc]": {
+    "seconds": 95.148,
+    "source": "local-fp-area-induction",
+    "memory_peak_bytes": 1415401472
+  }
+}

@@ -1,0 +1,250 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+module vec_ghash_karatsuba_equiv_formal #(
+    parameter bit COVER_MODE = 0
+) (
+    input logic i_clk,
+    i_rst,
+    i_valid,
+    input logic i_high,
+    i_carry,
+    i_gmul,
+    input logic [63:0] i_a,
+    i_b,
+    input logic [127:0] ll,
+    lh,
+    hl,
+    hh,
+    other_ll,
+    other_mid,
+    other_hh,
+    input logic [127:0] i_vd,
+    i_vs1,
+    i_vs2
+);
+  // Only the cover task selects operands. The top bits exercise
+  // product bit 126, and a zero multiplier witnesses a zero group.
+  if (COVER_MODE) begin : g_examples
+    always @(posedge i_clk) begin
+      assume (i_a == 64'h8000000000000000 && i_b == 64'h8000000000000000);
+      assume (i_vs2 == 0 && i_vd == 0 && i_vs1 == 0);
+    end
+  end
+  logic seen = 0, killed = 0;
+  logic [2:0] due, filled = 0;
+  logic [191:0] r, y;
+  logic v, rv;
+  // The full product and the selected half are unconditional ports.
+  gold_vec_clmul_lane gold (
+      .i_clk,
+      .i_rst,
+      .i_valid,
+      .i_high,
+      .i_a,
+      .i_b,
+      .o_valid  (rv),
+      .o_product(r[127:0]),
+      .o_result (r[191:128])
+  );
+  vec_clmul_lane dut (
+      .i_clk,
+      .i_rst,
+      .i_valid,
+      .i_high,
+      .i_a,
+      .i_b,
+      .o_valid  (v),
+      .o_product(y[127:0]),
+      .o_result (y[191:128])
+  );
+  wire group = i_valid && !i_carry;
+  wire carry = i_valid && i_carry;
+  logic cv, cv5, gv, ref_gv;
+  logic [127:0] gr, ref_gr;
+  logic [63:0] cr, raw, d1, d2;
+  logic [1:0] eq;
+  logic [4:0] groups, carries, high, gmul;
+  gold_vec_ghash_group original (
+      .i_clk,
+      .i_rst,
+      .i_valid (group),
+      .i_gmul,
+      .i_vd,
+      .i_vs2,
+      .i_vs1,
+      .o_valid (ref_gv),
+      .o_result(ref_gr)
+  );
+  gold_vec_clmul_lane separate (
+      .i_clk,
+      .i_rst,
+      .i_valid  (carry),
+      .i_high,
+      .i_a,
+      .i_b,
+      .o_valid  (cv),
+      .o_result (raw),
+      .o_product()
+  );
+  vec_ghash_shared shared (
+      .i_clk,
+      .i_rst,
+      .i_valid(group),
+      .i_gmul,
+      .i_vd,
+      .i_vs2,
+      .i_vs1,
+      .i_carry(carry),
+      .i_high,
+      .i_a,
+      .i_b,
+      .o_valid(gv),
+      .o_result(gr),
+      .o_carry_valid(cv5),
+      .o_carry(cr)
+  );
+  // Prove both concrete lanes implement the carryless polynomial on
+  // arbitrary inputs, including bubbles. Each byte row accumulates eight
+  // shifted copies. The XOR of all rows is the product. Registration
+  // and the choice of half are checked separately from the group cut.
+  if (!COVER_MODE) begin : g_rows
+    function automatic logic [127:0] row(input logic [63:0] a, input logic [7:0] b,
+                                         input int offset);
+      row = 0;
+      for (int j = 0; j < 8; j++) if (b[j]) row = row ^ (128'(a) << (offset + j));
+    endfunction
+    logic [127:0] product;
+    always_comb begin
+      product = 0;
+      for (int k = 0; k < 8; k++) product = product ^ gold.s1_part[k];
+    end
+    // A product coefficient is an XOR of single-bit products. Check
+    // distributivity for every pair of one-bit terms. XOR over all
+    // offsets and rows gives middle = ll ^ lh ^ hl ^ hh.
+    wire [1:0] u = i_a[1:0];
+    wire [1:0] vbit = i_b[1:0];
+    always @(posedge i_clk) begin
+      assert (((^u) & (^vbit)) == ((u[0]&vbit[0]) ^ (u[0]&vbit[1]) ^
+                                    (u[1]&vbit[0]) ^ (u[1]&vbit[1])));
+      if (seen) begin
+        assert ({gold.s0_a, gold.s0_b, gold.s0_high} == $past({i_a, i_b, i_high}));
+        assert ({dut.s0_a, dut.s0_b, dut.s0_high} == $past({i_a, i_b, i_high}));
+        if (filled[1]) assert (gold.s1_high == $past(gold.s0_high));
+        if (&filled) begin
+          assert (r[127:0] == $past(product));
+          assert (r[191:128] == $past(gold.s1_high ? product[127:64] : product[63:0]));
+        end
+      end
+    end
+    for (genvar g = 0; g < 8; g++) begin : g_byte
+      wire [127:0] ref_part = row(gold.s0_a, gold.s0_b[8*g+:8], 8 * g);
+      always @(posedge i_clk)
+        if (seen && filled[1]) begin
+          assert (gold.s1_part[g] == $past(ref_part));
+          assert (gold.s1_part[g] == (128'(dut.s1_part[g]) << (8 * g)));
+        end
+    end
+    // A three-register lane samples these pins at group age one.
+    // Bind only the product ports at age four. Keep the actual carry
+    // path, including its selection and delay, and both reduction cones.
+    wire [3:0][63:0] a = {
+      original.u_hh.i_a, original.u_hl.i_a, original.u_lh.i_a, original.u_ll.i_a
+    };
+    wire [3:0][63:0] b = {
+      original.u_hh.i_b, original.u_hl.i_b, original.u_lh.i_b, original.u_ll.i_b
+    };
+    wire matched = a[0] == a[1] && a[2] == a[3] && b[0] == b[2] && b[1] == b[3] &&
+        shared.u_mid.i_a == (a[0] ^ a[3]) && shared.u_mid.i_b == (b[0] ^ b[3]) &&
+        {shared.u_ll.i_a,shared.u_ll.i_b} == {a[0],b[0]} &&
+        {shared.u_hh.i_a,shared.u_hh.i_b} == {a[3],b[3]};
+    logic [2:0] aligned;
+    wire [127:0] carry_product = shared.u_ll.product;
+    (* keep *) wire [127:0] low = aligned[2] ? ll : other_ll;
+    (* keep *) wire [127:0] mid = aligned[2] ? ll ^ lh ^ hl ^ hh : other_mid;
+    (* keep *) wire [127:0] upper = aligned[2] ? hh : other_hh;
+    always @(posedge i_clk) begin
+      aligned <= {aligned[1:0], matched};
+      if (seen) begin
+        if (groups[0]) assert (matched);
+        assert ((groups[3:1] & ~aligned) == 0);
+      end
+      if (!seen) assert (filled == 0);
+      if (seen) begin
+        assert (filled[0] && (!filled[2] || filled[1]));
+        assert ((due & ~filled) == 0);
+        assert ({gold.s1_valid, gold.s0_valid} == due[1:0]);
+        assert ({dut.s1_valid, dut.s0_valid} == due[1:0]);
+        assert ({original.lane_valid,original.u_ll.s1_valid,original.u_ll.s0_valid,
+                 original.s0_valid} == groups[3:0]);
+        assert ({eq[0], cv, separate.s1_valid, separate.s0_valid} == carries[3:0]);
+        assert ({gold.s0_a, gold.s0_b, gold.s0_high} == {dut.s0_a, dut.s0_b, dut.s0_high});
+        if (filled[1]) assert (gold.s1_high == dut.s1_high);
+        if (carries[0])
+          assert ({separate.s0_a,separate.s0_b,separate.s0_high} ==
+                  {shared.s0_s[63:0],shared.s0_h[63:0],shared.s0_high});
+        if (carries[1]) assert (separate.s1_high == shared.u_ll.s0_high);
+        if (carries[2])
+          assert (raw == (shared.u_ll.s1_high ? carry_product[127:64] : carry_product[63:0]));
+        if (carries[3]) assert (d1 == shared.selected);
+      end
+    end
+    for (genvar g = 0; g < 8; g++) begin : g_carry
+      always @(posedge i_clk)
+        if (seen && carries[1])
+          assert (separate.s1_part[g] == (128'(shared.u_ll.part[g]) << (8 * g)));
+    end
+  end
+
+  always @(posedge i_clk) begin
+    eq <= i_rst ? '0 : {eq[0], cv};
+    d1 <= raw;
+    d2 <= d1;
+    groups <= i_rst ? '0 : {groups[3:0], group};
+    carries <= i_rst ? '0 : {carries[3:0], carry};
+    high <= {high[3:0], i_high};
+    gmul <= {gmul[3:0], i_gmul};
+    if (seen) begin
+      assert (groups[3:0] == shared.g_valid_q && carries[3:0] == shared.c_valid_q);
+      assert (ref_gv == groups[4] && gv == ref_gv);
+      assert (eq[1] == carries[4] && cv5 == eq[1]);
+      if (groups[3]) assert (original.full == shared.full);
+      if (ref_gv) assert (gr == ref_gr);
+      if (eq[1]) assert (cr == d2);
+      cover (gv && gmul[4] && carries[3]);
+      cover (cv5 && high[4] && groups[3]);
+      cover (cv5 && !high[4]);
+      cover (gv && !gmul[4] && gr == 0);
+      cover (v && y[126]);
+      for (int k = 0; k < 5; k++) cover (i_rst && (groups[k] || carries[k]));
+    end
+  end
+
+  always @(posedge i_clk) begin
+    if (!seen) assume (i_rst);
+    seen <= 1;
+    filled <= {filled[1:0], 1'b1};
+    due <= i_rst ? '0 : {due[1:0], i_valid};
+    if (seen) begin
+      assert (rv == due[2] && v == rv);
+      if (rv || &filled) assert (y == r);
+      if (i_rst && |due) killed <= 1;
+      cover (killed && v);
+      cover (&due && v);
+      cover (!i_valid && !v && due[0]);
+    end
+  end
+endmodule
