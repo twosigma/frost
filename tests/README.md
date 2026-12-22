@@ -7578,18 +7578,25 @@ The planner refuses an expression or shell variable in the workflow definition
 of these jobs, the shared simulator builder, or any of their local actions
 (including `sim-reuse` and `sim-record`) if it can differ between two runs with
 one key. An expression can use constants of the repository and the event, keyed
-properties of the matrix row, and workflow-defined variables. `RUN_VALUES`
-scopes every other value — such as `github.sha`, `strategy.job-index`, bare
-`matrix`, naming-only matrix fields omitted from keys (`matrix.artifact_index`),
-or step outputs — to one `(job or action, step, field)`. These scoped entries
-choose steps, name artifacts or cache entries, fetch digest-checked images or
-simulators, pass each job's own matrix output, or wire the reuse actions
-themselves. Seed fallbacks (`steps.reuse.outputs.seed || format(...)` and the
-shared vector `campaign_seed` fallback) are permitted only in the verified seed
-fields of simulation steps preceded by the `sim-reuse` step (or `test-rvv`'s
-job environment). `RUN_STATEMENTS` likewise scopes the permitted shell
-run-variable statements to their exact `(job or action, step)`. A job reuses
-and records nothing if GitHub gave it another matrix row than the planner.
+properties of the matrix row (excluding wildcard filters such as `matrix.*`),
+and workflow-defined variables (excluding run variables and wildcard `env.*`).
+`RUN_VALUES` scopes every other value — such as `github.sha`,
+`strategy.job-index`, bare `matrix`, naming-only matrix fields omitted from keys
+(`matrix.artifact_index`), workflow/composite-action `inputs.*`, or step
+outputs — to one `(job or action, step, field)`. `sim-reuse`'s `key`, `run`, and
+`seed` outputs are additionally pinned to their exact `steps.select`/`steps.decide`
+expressions. These scoped entries choose steps, name artifacts or cache entries,
+fetch digest-checked images or simulators, pass each job's own matrix output, or
+wire the reuse actions themselves. Seed fallbacks (`steps.reuse.outputs.seed ||
+format(...)`, optionally guarded by a keyed matrix condition around the
+parenthesized fallback, and the shared vector `campaign_seed` fallback) are
+validated structurally over the entire expression and permitted only in the
+verified seed fields of simulation steps preceded by an unconditional
+`sim-reuse` step (or `test-rvv`'s job environment). Duplicate step identities are
+refused across all steps in a job or action (including manual-only steps).
+`RUN_STATEMENTS` likewise scopes the permitted shell run-variable statements to
+their exact `(job or action, step)`. A job reuses and records nothing if GitHub
+gave it another matrix row than the planner.
 
 Before a job simulates, it deletes every other tracked file from its checkout.
 The job that builds the shared simulators does the same. Code that opens, lists
@@ -7639,9 +7646,13 @@ list of the newest 100 CI runs, which has the result of every attempt of a job,
 including one that was cancelled, ran out of time or lost its runner. The
 GraphQL query uses a 45-second timeout (leaving headroom inside the two-minute
 generated-vector lookup step) and fails closed on GraphQL `errors` (even with
-exit status 0), duplicate workflow run or attempt IDs, unrecognized attempt
-statuses, truncated attempt lists, or missing required timestamps. A job that
-finds a record asks for the attempts of its own name in the pushes to `main`.
+exit status 0), duplicate workflow run or attempt IDs (across all runs),
+unrecognized attempt statuses, truncated attempt lists, missing or invalid
+timestamps, or impossible completed intervals (`completedAt < startedAt`).
+Attempt start and end times are parsed into exact UTC chronological instants
+before comparing whether a failed attempt ended at or after the recorded pass
+began. A job that finds a record asks for the attempts of its own name in the
+pushes to `main`.
 It is skipped only if
 
 - the list has every run from the one that began the block of ten through the
@@ -7684,11 +7695,13 @@ A marked push may change Markdown, text, figures and recorded data in `docs/`,
 those. Every other job names its own test files, and no other file names one of
 these. They import modules by name, define all their tests themselves, and use
 no mark that selects a job. A test, base class, decorator or fixture from
-another module is refused, and `host_test` resolves imported modules and
-re-exports at the commit so that imported fixtures (including `autouse`
-fixtures) and imported `@pytest.mark.parametrize` or `@pytest.fixture(params=)`
-inputs that can carry `pytest` marks are refused while ordinary host helper
-imports remain allowed. This static check is paired with explicit test-file
+another module is refused, and `host_test` resolves imported modules,
+re-exports, post-import mutations, star re-exports, fixture factory calls, local
+mixin classes, and enclosing `conftest.py` files at the checked commit so that
+imported or conftest-provided fixtures (including `autouse` fixtures) and
+imported `@pytest.mark.parametrize` or `@pytest.fixture(params=)` inputs that
+can carry non-host `pytest` marks are refused while ordinary host helper imports
+and local host-only marks remain allowed. This static check is paired with explicit test-file
 lists in the synthesis jobs and actual pytest collection checks
 (`test_host_tests_have_no_mark_of_another_job` and
 `test_synthesis_jobs_select_each_test_once`). A push without the marker adds a

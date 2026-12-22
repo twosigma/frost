@@ -1168,6 +1168,13 @@ def damaged_answers() -> dict[str, str]:
     dup_run_a = main_run(59, "completed")
     dup_run_b = main_run(60, "completed")
     dup_run_b["databaseId"] = dup_run_a["databaseId"]
+    inverted = main_run(59, "completed")
+    inverted["checkSuite"]["checkRuns"]["nodes"][0]["startedAt"] = (
+        "2026-12-21T10:02:00Z"
+    )
+    inverted["checkSuite"]["checkRuns"]["nodes"][0]["completedAt"] = (
+        "2026-12-21T10:00:00Z"
+    )
     lists = {
         "none": [],
         "twice": [main_run(59, None), main_run(59, None)],
@@ -1176,6 +1183,7 @@ def damaged_answers() -> dict[str, str]:
         "cross-run duplicate attempt id": [cross_a, cross_b],
         "unrecognized status": [bad_status],
         "completed without completedAt": [missing_end],
+        "completed before started": [inverted],
         "in_progress without startedAt": [missing_start],
         "more attempts": [more],
         "short": [short],
@@ -1222,6 +1230,19 @@ def test_recognized_waiting_statuses_are_accepted(
         assert attempt.waiting and not attempt.passed
     with pytest.raises(ValueError, match="unrecognized"):
         ci_main_runs.Attempt(1, "UNKNOWN", None, "", None)
+    # Fractional UTC timestamps compare chronologically rather than lexicographically.
+    assert ci_main_runs.parse_timestamp(
+        "2026-12-21T10:01:00.100Z"
+    ) > ci_main_runs.parse_timestamp("2026-12-21T10:01:00Z")
+    assert ci_main_runs.parse_timestamp(
+        "2026-12-21T10:01:00.000Z"
+    ) == ci_main_runs.parse_timestamp("2026-12-21T10:01:00Z")
+    assert ci_main_runs.parse_timestamp(
+        "2026-12-21T10:01:00.000000001Z"
+    ) > ci_main_runs.parse_timestamp("2026-12-21T10:01:00Z")
+    assert ci_main_runs.parse_timestamp(
+        "2026-12-21T10:01:00.1Z"
+    ) > ci_main_runs.parse_timestamp("2026-12-21T10:01:00.099Z")
 
 
 @pytest.mark.parametrize("fault", damaged_answers())

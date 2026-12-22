@@ -569,13 +569,18 @@ PLACES = ("if", "env", "job env", "run", "strategy", "runner", "builder", "actio
 EXPRESSIONS = {
     "matrix.shard.name": True,
     "startsWith(matrix.shard.name, 'Unit vars.X') && '360' || 240": True,
-    "github.event_name == 'push' && !inputs.arch_ddr": True,
+    # Workflow and composite-action inputs are scoped explicitly in RUN_VALUES.
+    "github.event_name == 'push' && !inputs.arch_ddr": False,
+    "inputs.attempt": False,
+    "fromJSON(inputs.matrix).artifact_index": False,
     # Seed fallbacks are scoped to verified simulation seed fields, never arbitrary places.
     "steps.reuse.outputs.seed || format('{0}-{1}', github.run_id, 2)": False,
-    # Unkeyed naming-only matrix fields and bare matrix are scoped explicitly.
+    # Unkeyed naming-only matrix fields, bare matrix, and wildcard filters are refused.
     "matrix.artifact_index": False,
     "matrix['artifact_index']": False,
     "toJSON(matrix)": False,
+    "toJSON(matrix.*)": False,
+    "toJSON(env.*)": False,
     # A repository setting, or a property of the machine or the person.
     "vars.FROST_EXTRA": False,
     "secrets.TOKEN": False,
@@ -1292,7 +1297,7 @@ SELECTION: dict[str, Any] = {"context": {"block": 1}, "attempt": 99}
 
 def listed(*attempts: ci_main_runs.Attempt, **changes: Any) -> dict[int, Any]:
     """Return a list of runs with one attempt each, and with the asking job."""
-    own = ci_main_runs.Attempt(99, "IN_PROGRESS", None, "99", None)
+    own = ci_main_runs.Attempt(99, "IN_PROGRESS", None, "2026-12-21T12:00:00Z", None)
     return {
         number: ci_main_runs.Run(
             **{
@@ -1312,7 +1317,11 @@ def listed(*attempts: ci_main_runs.Attempt, **changes: Any) -> dict[int, Any]:
 def ended(name: int, start: int, end: int, conclusion: str) -> ci_main_runs.Attempt:
     """Return an attempt that ran between two times."""
     return ci_main_runs.Attempt(
-        name, "COMPLETED", conclusion, f"{start:02}", f"{end:02}"
+        name,
+        "COMPLETED",
+        conclusion,
+        f"2026-12-21T10:{start:02d}:00Z",
+        f"2026-12-21T10:{end:02d}:00Z",
     )
 
 
@@ -1335,7 +1344,11 @@ def test_every_order_of_three_attempts() -> None:
                     elif start < now:
                         attempts.append(
                             ci_main_runs.Attempt(
-                                number, "IN_PROGRESS", None, f"{start:02}", None
+                                number,
+                                "IN_PROGRESS",
+                                None,
+                                f"2026-12-21T10:{start:02d}:00Z",
+                                None,
                             )
                         )
                 running = [a for a in attempts if a.completed is None]
@@ -2787,6 +2800,47 @@ def test_scoped_expression_and_action_mutations_are_refused(
                 FROST_DDR_MODEL_SEED="${{ toJSON(matrix) }}"
             ),
         ),
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                FROST_DDR_MODEL_SEED="${{ toJSON(matrix.*) }}"
+            ),
+        ),
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                FROST_DDR_MODEL_SEED="${{ toJSON(env.*) }}"
+            ),
+        ),
+        # Enclosing conjunction must not force the fallback when the keyed seed is nonempty.
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                FROST_DDR_MODEL_SEED="${{ false && steps.reuse.outputs.seed || format('{0}', github.run_id) }}"
+            ),
+        ),
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                FROST_DDR_MODEL_SEED="${{ false && (steps.reuse.outputs.seed || format('{0}', github.run_id)) || format('{0}', github.run_id) }}"
+            ),
+        ),
+        # Duplicate step identity in a manual-only step is still refused.
+        (
+            "test-verilator",
+            lambda js: js["test-verilator"]["steps"].append(
+                {
+                    **copy.deepcopy(
+                        next(
+                            s
+                            for s in js["test-verilator"]["steps"]
+                            if s.get("id") == "reuse"
+                        )
+                    ),
+                    "if": "${{ github.event_name == 'workflow_dispatch' }}",
+                }
+            ),
+        ),
         # env.ARCHIVE = strategy.job-index is permitted only in test-rvv's results step.
         (
             "test-verilator",
@@ -2886,6 +2940,26 @@ def test_scoped_expression_and_action_mutations_are_refused(
         (
             ".github/actions/sim-reuse/action.yml",
             lambda d: d["outputs"]["seed"].__setitem__("value", "${{ github.run_id }}"),
+        ),
+        (
+            ".github/actions/sim-reuse/action.yml",
+            lambda d: d["outputs"]["seed"].__setitem__(
+                "value", "${{ inputs.attempt }}"
+            ),
+        ),
+        (
+            ".github/actions/sim-reuse/action.yml",
+            lambda d: d["outputs"]["seed"].__setitem__(
+                "value", "${{ fromJSON(inputs.matrix).artifact_index }}"
+            ),
+        ),
+        (
+            ".github/actions/sim-models/action.yml",
+            lambda d: (
+                d["runs"]["steps"][0]
+                .setdefault("env", {})
+                .update(SEED="${{ inputs.selection }}")
+            ),
         ),
         (
             ".github/actions/sim-record/action.yml",
@@ -3032,6 +3106,50 @@ def test_ambiguous_or_errored_github_responses_force_simulation(
                 }
             }
         ),
+        "fractional_later_failure_within_same_second": json.dumps(
+            {
+                "data": {
+                    "resource": {
+                        "runs": {
+                            "nodes": [
+                                own,
+                                run_node(
+                                    102,
+                                    {
+                                        "databaseId": 302,
+                                        "status": "COMPLETED",
+                                        "conclusion": "FAILURE",
+                                        "startedAt": "2026-12-21T00:10:00.020Z",
+                                        "completedAt": "2026-12-21T00:10:00.100Z",
+                                    },
+                                ),
+                                run_node(101),
+                                passed,
+                            ]
+                        }
+                    }
+                }
+            }
+        ),
+        "inverted_completed_interval": json.dumps(
+            {
+                "data": {
+                    "resource": {
+                        "runs": {
+                            "nodes": [
+                                own,
+                                run_node(
+                                    102,
+                                    att(302, conclusion="FAILURE", start=30, end=20),
+                                ),
+                                run_node(101),
+                                passed,
+                            ]
+                        }
+                    }
+                }
+            }
+        ),
     }
     monkeypatch.setattr(reuse, "canary", lambda *_: False)
     for label, body in cases.items():
@@ -3086,6 +3204,39 @@ def test_ambiguous_or_errored_github_responses_force_simulation(
             lambda: ci_main_runs.workflow_runs(JOB, timeout_root),
         )
     assert decision.run and "timed out" in decision.reason
+
+    # Defense-in-depth in superseded(): direct calls with inverted intervals or
+    # duplicate attempt IDs across PR and push runs also fail closed.
+    direct_base = {r.number: r for r in map(ci_main_runs.parse_run, control)}
+    pr_dup = {
+        **direct_base,
+        102: ci_main_runs.Run(
+            5102, 102, False, "c" * 40, False, direct_base[100].attempts
+        ),
+    }
+    assert "more than once" in reuse.superseded(record, selection, pr_dup)
+    inverted_direct = {
+        **direct_base,
+        102: ci_main_runs.Run(
+            5102,
+            102,
+            True,
+            "c" * 40,
+            False,
+            (
+                ci_main_runs.Attempt(
+                    302,
+                    "COMPLETED",
+                    "FAILURE",
+                    "2026-12-21T00:30:00Z",
+                    "2026-12-21T00:05:00Z",
+                ),
+            ),
+        ),
+    }
+    assert "ended before it started" in reuse.superseded(
+        record, selection, inverted_direct
+    )
 
 
 @pytest.mark.parametrize("name", reuse.JOBS)

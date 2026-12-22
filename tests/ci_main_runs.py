@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import datetime
+from decimal import Decimal
 import json
 import os
 import re
@@ -77,7 +78,7 @@ VALID_CONCLUSIONS = frozenset(
         "TIMED_OUT",
     }
 )
-TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
+TIMESTAMP = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?Z")
 QUERY = """
 query($url: URI!, $job: String!, $runs: Int!, $attempts: Int!) {
   resource(url: $url) {
@@ -157,12 +158,27 @@ class Run:
     attempts: tuple[Attempt, ...]
 
 
+def parse_timestamp(value: Any) -> tuple[datetime, Decimal]:
+    """Parse an ISO-8601 UTC timestamp into an exact chronological key.
+
+    Separates whole seconds (validated by datetime.fromisoformat) from any
+    fractional seconds (as exact Decimal) so comparisons never suffer from
+    string-order mismatches between '.' and 'Z' or sub-microsecond truncation.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"invalid timestamp: {value!r}")
+    match = TIMESTAMP.fullmatch(value)
+    if match is None:
+        raise ValueError(f"invalid timestamp: {value!r}")
+    whole = datetime.fromisoformat(match.group(1) + "+00:00")
+    fraction = Decimal(f"0.{match.group(2)}") if match.group(2) else Decimal(0)
+    return whole, fraction
+
+
 def valid_timestamp(value: Any) -> bool:
     """Return whether a value is a well-formed ISO-8601 UTC timestamp."""
-    if not isinstance(value, str) or not TIMESTAMP.fullmatch(value):
-        return False
     try:
-        datetime.fromisoformat(value[:-1] + "+00:00")
+        parse_timestamp(value)
     except ValueError:
         return False
     return True
@@ -189,8 +205,15 @@ def parse_attempt(item: Any) -> Attempt:
     if status == "COMPLETED":
         if not isinstance(conclusion, str) or conclusion not in VALID_CONCLUSIONS:
             raise ValueError(f"invalid completed conclusion: {conclusion!r}")
-        if not valid_timestamp(started) or not valid_timestamp(completed):
-            raise ValueError(f"completed attempt {attempt_id} lacks valid timestamps")
+        try:
+            started_ts = parse_timestamp(started)
+            completed_ts = parse_timestamp(completed)
+        except ValueError as error:
+            raise ValueError(
+                f"completed attempt {attempt_id} lacks valid timestamps"
+            ) from error
+        if completed_ts < started_ts:
+            raise ValueError(f"completed attempt {attempt_id} ended before it started")
     else:
         if conclusion is not None or completed is not None:
             raise ValueError(

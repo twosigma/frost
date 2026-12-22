@@ -79,6 +79,7 @@ from ci_main_runs import (
     Run,
     RunListError,
     covers,
+    parse_timestamp,
     workflow_runs,
 )
 from ci_reuse import (
@@ -245,7 +246,7 @@ CONSTANTS = {
     "null",
     "true",
 }
-CONSTANT_PREFIXES = ("env.", "inputs.", "matrix.")
+CONSTANT_PREFIXES = ("env.", "matrix.")
 # Matrix properties omitted by keyed_row() because they only name uploads.
 # Bare matrix (which includes them) and these properties are allowed only where
 # RUN_VALUES lists them for a specific job, step and field.
@@ -324,7 +325,10 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
     """
     values: dict[tuple[str, str, str], set[str]] = {
         ("workflow", "", "env.FROST_REUSE_COMMIT"): {"github.sha"},
-        ("workflow", "", "env.FROST_REUSE_FORCE"): {"github.event.head_commit.message"},
+        ("workflow", "", "env.FROST_REUSE_FORCE"): {
+            "github.event.head_commit.message",
+            "inputs.reprove",
+        },
         ("workflow", "", "env.FROST_REUSE_NO_RTL"): {
             "github.event.head_commit.message"
         },
@@ -342,6 +346,11 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         ("test-pa-width", "", "strategy.matrix"): {
             "needs.build-docker.outputs.pa_width_matrix"
         },
+        ("test-pa-width", "", "strategy.max-parallel"): {"inputs.pa_width_sweep"},
+        ("test-arch-compliance", "", "timeout-minutes"): {
+            "inputs.arch_ddr",
+            "inputs.arch_zvk",
+        },
         ("test-rvv", "", "strategy.matrix"): {"needs.build-docker.outputs.rvv_matrix"},
         ("build-sim-models", "", "strategy.matrix"): {
             "needs.build-docker.outputs.sim_matrix"
@@ -350,6 +359,11 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             "needs.build-docker.outputs.sim_matrix",
             "needs.build-docker.result",
         },
+        (
+            "build-sim-models",
+            "actions/upload-artifact@v7.0.2",
+            "with.retention-days",
+        ): {"inputs.campaign", "inputs.toggle_coverage"},
         (
             "build-sim-models",
             "Keep only the files that the simulator builds see",
@@ -382,6 +396,16 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             "steps.model-cache-key.outputs.key"
         },
         # Job-specific upload/calibration/packaging fields.
+        (
+            "test-verilator",
+            SEEDED_STEPS["test-verilator"][0],
+            "env.FROST_COVERAGE_TOGGLE",
+        ): {"inputs.toggle_coverage"},
+        (
+            "test-verilator",
+            SEEDED_STEPS["test-verilator"][0],
+            "env.FROST_STARTUP_TIMEOUT_SEC",
+        ): {"inputs.toggle_coverage"},
         ("test-verilator", "Upload calibration evidence", "with.if-no-files-found"): {
             "job.status"
         },
@@ -438,7 +462,12 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             "steps.results.outputs.sha256"
         },
         # Local composite actions, including sim-reuse and sim-record.
+        (".github/actions/submodules", "fetch", "env.PATHS"): {"inputs.paths"},
+        (".github/actions/submodules", "fetch", "env.RECURSIVE"): {"inputs.recursive"},
         (".github/actions/sim-models", "receive", "env.GH_TOKEN"): {"github.token"},
+        (".github/actions/sim-models", "receive", "env.SELECTION"): {
+            "inputs.selection"
+        },
         (".github/actions/sim-reuse", "", "outputs.key.value"): {
             "steps.select.outputs.key"
         },
@@ -448,6 +477,9 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         (".github/actions/sim-reuse", "", "outputs.seed.value"): {
             "steps.select.outputs.seed"
         },
+        (".github/actions/sim-reuse", "select", "env.PLAN"): {"inputs.plan"},
+        (".github/actions/sim-reuse", "select", "env.LABEL"): {"inputs.label"},
+        (".github/actions/sim-reuse", "select", "env.MATRIX"): {"inputs.matrix"},
         (".github/actions/sim-reuse", "state", "if"): {"steps.select.outputs.key"},
         (".github/actions/sim-reuse", "state", "with.key"): {
             "steps.select.outputs.prefix"
@@ -465,10 +497,16 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         (".github/actions/sim-reuse", "evidence", "with.restore-keys"): {
             "steps.select.outputs.evidence"
         },
+        (".github/actions/sim-reuse", "decide", "env.PLAN"): {"inputs.plan"},
+        (".github/actions/sim-reuse", "decide", "env.LABEL"): {"inputs.label"},
+        (".github/actions/sim-reuse", "decide", "env.MATRIX"): {"inputs.matrix"},
+        (".github/actions/sim-reuse", "decide", "env.NAME"): {"inputs.name"},
+        (".github/actions/sim-reuse", "decide", "env.ATTEMPT"): {"inputs.attempt"},
         (".github/actions/sim-reuse", "decide", "env.GH_TOKEN"): {"github.token"},
         (".github/actions/sim-reuse", "decide", "env.MATCHED"): {
             "steps.state.outputs.cache-matched-key"
         },
+        (".github/actions/sim-record", "record", "env.STATUS"): {"inputs.status"},
         (".github/actions/sim-record", "save-evidence", "if"): {
             "steps.record.outputs.evidence"
         },
@@ -545,9 +583,10 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
     }
     for job in JOBS:
         values[(job, "", "if")] = (
-            {"needs.build-docker.result"}
+            {"needs.build-docker.result", "inputs.toggle_coverage"}
             if job == "test-rvv"
             else {"needs.build-docker.result", "needs.gate.outputs.full"}
+            | ({"inputs.toggle_coverage"} if job == "test-verilator" else set())
         )
         values[(job, "reuse", "with.attempt")] = {"job.check_run_id"}
         values[(job, "reuse", "with.matrix")] = {"matrix"}
@@ -580,13 +619,27 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
 # simulation does: each selects steps, names an artifact/cache entry, fetches a
 # digest-checked image or simulator, or belongs to the reuse mechanism itself.
 RUN_VALUES: dict[tuple[str, str, str], set[str]] = _scoped_run_values()
+# Exact output expressions pinned on the sim-reuse action so varying caller
+# inputs (e.g. inputs.attempt or inputs.matrix) cannot reach outputs.seed.
+PINNED_ACTION_OUTPUTS: dict[str, dict[str, str]] = {
+    ".github/actions/sim-reuse": {
+        "key": "${{ steps.select.outputs.key }}",
+        "run": "${{ steps.decide.outputs.run }}",
+        "seed": "${{ steps.select.outputs.seed }}",
+    },
+}
 # Seeds from the key. A run without keys uses the format(...) after ||.
+_FALLBACK_ARGS = r"(?:'(?:[^']|'')*'|[\w.-]+|, )+"
 STEP_SEED = re.compile(
-    r"steps\.reuse\.outputs\.seed \|\| format\(((?:'[^']*'|[\w.-]+|, )+)\)"
+    rf"steps\.reuse\.outputs\.seed \|\| format\(({_FALLBACK_ARGS})\)"
+)
+GUARDED_STEP_SEED = re.compile(
+    rf"(?P<guard>.+?)\s*&&\s*\(\s*(?P<seed>{STEP_SEED.pattern})\s*\)"
+    r"\s*\|\|\s*'(?:[^']|'')*'"
 )
 CAMPAIGN_SEED = re.compile(
-    r"fromJSON\(needs\.build-docker\.outputs\.sim_keys\)\.campaign_seed"
-    r" \|\| format\(((?:'[^']*'|[\w.-]+|, )+)\)"
+    rf"fromJSON\(needs\.build-docker\.outputs\.sim_keys\)\.campaign_seed"
+    rf" \|\| format\(({_FALLBACK_ARGS})\)"
 )
 # A step that no push runs.
 MANUAL = re.compile(r"github\.event_name == 'workflow_dispatch'(?: && [^|]+)?")
@@ -1051,29 +1104,78 @@ def known_value(name: str, allowed: Collection[str] | None) -> bool:
         # A variable that names the run would pass on its value.
         if name.removeprefix("env.") in RUN_VARIABLES:
             return False
+        # Wildcard object filters (e.g. matrix.* or env.*) can reach unkeyed fields.
+        if "*" in name.split("."):
+            return name in allowed
         # Naming-only matrix fields omitted from keyed_row() need explicit scope.
         if name in UNKEYED_MATRIX or name.startswith(UNKEYED_MATRIX_PREFIXES):
             return name in allowed
         return True
     if allowed is None:
-        return name == "matrix" or name in RUN_CONTEXTS or name.startswith(RUN_PREFIXES)
+        return (
+            name == "matrix"
+            or name in RUN_CONTEXTS
+            or name.startswith(RUN_PREFIXES)
+            or name.startswith("inputs.")
+        )
     return name in allowed
 
 
-def _strip_seed(expression: str, seed_kind: str) -> str:
-    """Replace an allowed keyed-seed fallback after validating its fallback args."""
-    pattern = {"step": STEP_SEED, "campaign": CAMPAIGN_SEED}.get(seed_kind)
-    if pattern is None:
-        return expression
+def _balanced_parens(code: str) -> bool:
+    """Return whether parentheses are balanced without ever going negative."""
+    depth = 0
+    for ch in code:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
 
-    def check_fallback(match: re.Match[str]) -> str:
-        fallback = re.sub(r"'(?:[^']|'')*'", "''", match.group(1))
-        for name, call in IDENTIFIER.findall(fallback):
-            if call or not known_value(name, ("github.run_id", "strategy.job-index")):
-                raise ReuseKeyError(f"no key holds {name} in {expression.strip()}")
-        return "true"
 
-    return pattern.sub(check_fallback, expression)
+def _check_seed_fallback_args(args: str, expression: str) -> None:
+    """Validate format(...) arguments inside a keyed-seed fallback."""
+    fallback = re.sub(r"'(?:[^']|'')*'", "''", args)
+    for name, call in IDENTIFIER.findall(fallback):
+        if call or not known_value(name, ("github.run_id", "strategy.job-index")):
+            raise ReuseKeyError(f"no key holds {name} in {expression}")
+
+
+def _validate_seed_expression(expression: str, seed_kind: str) -> bool:
+    """Structurally validate a complete keyed-seed expression.
+
+    Returns True when the whole expression is an allowed keyed-seed form where
+    a nonempty keyed seed prevents the run-dependent fallback (raising
+    ReuseKeyError if its guard or fallback args are unkeyed), or False when
+    the caller must check the expression normally without seed exceptions.
+    """
+    stripped = expression.strip()
+    if seed_kind == "campaign":
+        match = CAMPAIGN_SEED.fullmatch(stripped)
+        if match is None:
+            return False
+        _check_seed_fallback_args(match.group(1), stripped)
+        return True
+    if seed_kind == "step":
+        match = STEP_SEED.fullmatch(stripped)
+        if match is not None:
+            _check_seed_fallback_args(match.group(1), stripped)
+            return True
+        guarded = GUARDED_STEP_SEED.fullmatch(stripped)
+        if guarded is not None:
+            guard_expr = guarded.group("guard").strip()
+            guard_code = re.sub(r"'(?:[^']|'')*'", "''", guard_expr)
+            if not _balanced_parens(guard_code) or "||" in guard_code:
+                return False
+            for name, call in IDENTIFIER.findall(guard_code):
+                if not (name in FUNCTIONS if call else known_value(name, ())):
+                    raise ReuseKeyError(f"no key holds {name} in {stripped}")
+            seed_match = STEP_SEED.fullmatch(guarded.group("seed"))
+            assert seed_match is not None
+            _check_seed_fallback_args(seed_match.group(1), stripped)
+            return True
+    return False
 
 
 def check_expressions(
@@ -1082,12 +1184,14 @@ def check_expressions(
     """Refuse a workflow text whose expressions use a value outside the key.
 
     allowed lists the run's own values that the text can use, or is None for a
-    text that can use all of them. seed_kind permits only the verified seed
-    fallback for a real seed field ("step" or "campaign").
+    text that can use all of them. seed_kind permits only the verified complete
+    seed fallback form for a real seed field ("step" or "campaign").
     """
+    whole_seed = bool(seed_kind) and EXPRESSION.fullmatch(text.strip()) is not None
     for expression in EXPRESSION.findall(text) + CONDITION.findall(text):
-        stripped = _strip_seed(expression, seed_kind)
-        code = re.sub(r"'(?:[^']|'')*'", "''", stripped)
+        if whole_seed and _validate_seed_expression(expression, seed_kind):
+            continue
+        code = re.sub(r"'(?:[^']|'')*'", "''", expression)
         for name, call in IDENTIFIER.findall(code):
             if not (name in FUNCTIONS if call else known_value(name, allowed)):
                 raise ReuseKeyError(f"no key holds {name} in {expression.strip()}")
@@ -1121,21 +1225,34 @@ def step_identity(step: Mapping[str, Any]) -> str:
 def check_fields(owner: str, definition: Mapping[str, Any]) -> None:
     """Refuse a job, action or shared workflow where an unkeyed value has an effect."""
     outer = {name: value for name, value in definition.items() if name != "steps"}
+    all_steps = definition.get("steps", [])
+    seen_steps: set[str] = set()
+    for step in all_steps:
+        where = step_identity(step)
+        if "run" in step and "uses" in step:
+            raise ReuseKeyError(f"step {where} in {owner} has both run and uses")
+        if where != "<step>":
+            if where in seen_steps:
+                raise ReuseKeyError(f"duplicate step identity {where} in {owner}")
+            seen_steps.add(where)
+    if owner in PINNED_ACTION_OUTPUTS and isinstance(
+        definition.get("outputs"), Mapping
+    ):
+        outputs = definition["outputs"]
+        for output_name, expected in PINNED_ACTION_OUTPUTS[owner].items():
+            entry = outputs.get(output_name)
+            if (
+                not isinstance(entry, Mapping)
+                or str(entry.get("value", "")).strip() != expected
+            ):
+                raise ReuseKeyError(f"{owner} output {output_name} must be {expected}")
     steps = [
         step
-        for step in definition.get("steps", [])
+        for step in all_steps
         if not MANUAL.fullmatch(str(step.get("if", "")).strip("${} "))
     ]
-    seen_steps: set[str] = set()
     has_reuse_step = False
     for where, part in [("", outer), *((step_identity(s), s) for s in steps)]:
-        if where:
-            if "run" in part and "uses" in part:
-                raise ReuseKeyError(f"step {where} in {owner} has both run and uses")
-            if where != "<step>":
-                if where in seen_steps:
-                    raise ReuseKeyError(f"duplicate step identity {where} in {owner}")
-                seen_steps.add(where)
         for name, text in workflow_fields(part):
             allowed = RUN_VALUES.get((owner, where, name), ())
             seed_kind = SEED_FIELDS.get((owner, where, name), "")
@@ -1677,33 +1794,50 @@ def superseded(
         return "GitHub does not list every run since the block began"
     if len({run.id for run in runs.values()}) != len(runs):
         return "GitHub lists a CI run ID more than once"
+    all_attempt_ids: set[int] = set()
     attempts: dict[int, Attempt] = {}
     own_run: int | None = None
     for run in runs.values():
-        if not run.push:
-            continue
         for attempt in run.attempts:
-            if attempt.id in attempts:
+            if attempt.id in all_attempt_ids:
                 return "GitHub lists a job attempt more than once"
+            all_attempt_ids.add(attempt.id)
             if attempt.status not in VALID_STATUSES:
                 return "GitHub lists an unrecognized job status"
+            if not run.push:
+                continue
             attempts[attempt.id] = attempt
             if attempt.id == selection["attempt"]:
                 own_run = run.number
     own = attempts.pop(selection["attempt"], None)
     if own is None or own.status != "IN_PROGRESS" or own_run is None:
         return "GitHub does not list this job as running"
+    try:
+        parse_timestamp(own.started)
+    except ValueError:
+        return "GitHub lists an invalid job timestamp"
     if own_run < selection["context"]["block"]:
         return "GitHub does not list every run since the block began"
     recorded = attempts.get(record["attempt"])
     if recorded is None or not recorded.passed or not recorded.started:
         return "GitHub does not list the job that recorded the pass as passed"
+    try:
+        recorded_started = parse_timestamp(recorded.started)
+    except ValueError:
+        return "GitHub lists an invalid job timestamp"
     for attempt in attempts.values():
         if attempt.waiting:
             continue
         if attempt.completed is None:
             return "another attempt of the job has not ended"
-        if attempt.completed >= recorded.started and not attempt.passed:
+        try:
+            attempt_started = parse_timestamp(attempt.started)
+            attempt_completed = parse_timestamp(attempt.completed)
+        except ValueError:
+            return "GitHub lists an invalid job timestamp"
+        if attempt_completed < attempt_started:
+            return "GitHub lists a job that ended before it started"
+        if attempt_completed >= recorded_started and not attempt.passed:
             return "a later attempt of the job did not pass"
     return ""
 
