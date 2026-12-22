@@ -52,7 +52,8 @@ runs:
 
     # The record holds the digest of each file, so evidence of another
     # attempt, or a part of it, makes the job run.
-    - if: steps.select.outputs.evidence != '' && steps.state.outputs.cache-matched-key != ''
+    - id: evidence
+      if: steps.select.outputs.evidence != '' && steps.state.outputs.cache-matched-key != ''
       continue-on-error: true
       uses: actions/cache/restore@v6.1.0
       with:

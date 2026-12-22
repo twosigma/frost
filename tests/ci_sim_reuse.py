@@ -73,7 +73,14 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from ci_main_runs import Attempt, Run, RunListError, covers, workflow_runs
+from ci_main_runs import (
+    VALID_STATUSES,
+    Attempt,
+    Run,
+    RunListError,
+    covers,
+    workflow_runs,
+)
 from ci_reuse import (
     ModuleSource,
     ReuseKeyError,
@@ -235,11 +242,15 @@ CONSTANTS = {
     "github.repository",
     "github.server_url",
     "github.workspace",
-    "matrix",
     "null",
     "true",
 }
 CONSTANT_PREFIXES = ("env.", "inputs.", "matrix.")
+# Matrix properties omitted by keyed_row() because they only name uploads.
+# Bare matrix (which includes them) and these properties are allowed only where
+# RUN_VALUES lists them for a specific job, step and field.
+UNKEYED_MATRIX = frozenset({"matrix.artifact_index"})
+UNKEYED_MATRIX_PREFIXES = tuple(f"{name}." for name in UNKEYED_MATRIX)
 # These differ between runs, or depend on what the run did before. Only the
 # jobs whose results enter by value can use them anywhere.
 RUN_CONTEXTS = {
@@ -250,64 +261,338 @@ RUN_CONTEXTS = {
     "github.token",
 }
 RUN_PREFIXES = ("job.", "needs.", "steps.", "strategy.")
-# The fields of a keyed job and of its local actions that can use such a value.
-# None of them changes what a simulation does: it chooses the steps, names an
-# artifact or a cache entry, fetches the image or a simulator that is checked
-# against a digest, or is an input of the reuse itself.
-RUN_VALUES: dict[str, set[str]] = {
-    "env.ARCHIVE": {"strategy.job-index"},
-    "env.ARTIFACT_ID": {"steps.upload.outputs.artifact-id"},
-    "env.CACHE_HIT": {"steps.model-cache.outputs.cache-hit"},
-    "env.CACHE_KEY": {"steps.model-cache-key.outputs.key"},
-    "env.DIGEST": {"steps.upload.outputs.artifact-digest"},
-    "env.EXPECTED": {"steps.results.outputs.sha256"},
-    "env.GH_TOKEN": {"github.token"},
-    "env.IMAGE_SHA256": {"needs.build-docker.outputs.image_sha256"},
-    "env.OUTCOME": {"steps.programs.outcome"},
-    "env.PLAN": {"needs.build-docker.outputs.sim_keys"},
-    "env.RUN": {"steps.reuse.outputs.run"},
-    "env.TOOLS_ID": {"needs.build-docker.outputs.tools_id"},
-    "if": {
-        "needs.build-docker.outputs.sim_matrix",
-        "needs.build-docker.result",
-        "needs.gate.outputs.full",
-        "steps.build-or-restore.outputs.restored",
-        "steps.model-cache.outputs.cache-hit",
-        "steps.results.outcome",
-        "steps.reuse.outputs.key",
-        "steps.reuse.outputs.run",
-    },
-    "strategy.matrix": {
-        "needs.build-docker.outputs.pa_width_matrix",
-        "needs.build-docker.outputs.rvv_matrix",
-        "needs.build-docker.outputs.sim_matrix",
-        "needs.build-docker.outputs.verilator_matrix",
-    },
-    "with.attempt": {"job.check_run_id"},
-    "with.if-no-files-found": {"job.status"},
-    "with.key": {"steps.model-cache-key.outputs.key"},
-    "with.label": {"strategy.job-index"},
-    "with.name": {"github.sha", "strategy.job-index"},
-    "with.path": {"steps.results.outputs.archive"},
-    "with.plan": {"needs.build-docker.outputs.sim_keys"},
-    "with.selection": {
-        "needs.build-docker.outputs.sim_consumers",
-        "strategy.job-index",
-    },
-    "with.sha256": {"steps.results.outputs.sha256"},
-    "with.status": {"job.status"},
+# Simulation jobs whose matrix labels and model selections use job-index.
+INDEXED_JOBS = (
+    "test-arch-compliance",
+    "test-riscv-tests",
+    "test-riscv-benchmarks",
+    "test-riscv-torture",
+)
+# The simulation step name of each job that derives seeds from steps.reuse.
+SEEDED_STEPS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "test-verilator": (
+        "Run Cocotb ${{ matrix.shard.name }} with Verilator (${{ matrix.mem_config }})",
+        (
+            "env.FROST_DDR_MODEL_SEED",
+            "env.FROST_RANDOM_START_SEED",
+            "env.FROST_STARTUP_SEED_BASE",
+        ),
+    ),
+    "test-pa-width": (
+        "Run aperture checks",
+        (
+            "env.FROST_DDR_MODEL_SEED",
+            "env.FROST_RANDOM_START_SEED",
+            "env.FROST_STARTUP_SEED_BASE",
+        ),
+    ),
+    "test-arch-compliance": (
+        "Run arch compliance tests (${{ matrix.extensions }} / ${{ matrix.mem_config }}${{ matrix.shard && format(' / {0}', matrix.shard) || '' }})",
+        ("env.FROST_DDR_MODEL_SEED", "env.FROST_RANDOM_START_SEED"),
+    ),
+    "test-riscv-tests": (
+        "Run riscv-tests ISA suites (${{ matrix.label || matrix.suites }} / ${{ matrix.mem_config }} / ${{ matrix.env }})",
+        ("env.FROST_DDR_MODEL_SEED", "env.FROST_RANDOM_START_SEED"),
+    ),
+    "test-riscv-benchmarks": (
+        "Run riscv-tests benchmarks (${{ matrix.benchmarks }} / ${{ matrix.mem_config }})",
+        ("env.FROST_DDR_MODEL_SEED", "env.FROST_RANDOM_START_SEED"),
+    ),
+    "test-riscv-torture": (
+        "Run riscv-torture tests (${{ matrix.mem_config }}${{ matrix.paged && ' / paged' || '' }})",
+        ("env.FROST_DDR_MODEL_SEED", "env.FROST_RANDOM_START_SEED"),
+    ),
 }
-# A seed from the key. A run without keys uses the text after ||.
-KEY_SEED = re.compile(
-    r"(?:steps\.reuse\.outputs\.seed"
-    r"|fromJSON\(needs\.build-docker\.outputs\.sim_keys\)\.campaign_seed)"
-    r" \|\| format\((?:'[^']*'|[\w.-]+|, )+\)"
+# Exact (owner, step, field) locations allowed to use a keyed seed fallback.
+# "step" requires an unconditional preceding sim-reuse step (id: reuse).
+# "campaign" is the shared RVV campaign seed from build-docker.outputs.sim_keys.
+SEED_FIELDS: dict[tuple[str, str, str], str] = {
+    **{
+        (job, step, field): "step"
+        for job, (step, fields) in SEEDED_STEPS.items()
+        for field in fields
+    },
+    ("test-rvv", "", "env.FROST_DDR_MODEL_SEED"): "campaign",
+}
+
+
+def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
+    """Build the exact (owner, step, field) -> allowed values map.
+
+    owner is a job name, a local action directory, or "workflow".
+    step is "" for top-level job/action/workflow fields, or the step identity.
+    """
+    values: dict[tuple[str, str, str], set[str]] = {
+        ("workflow", "", "env.FROST_REUSE_COMMIT"): {"github.sha"},
+        ("workflow", "", "env.FROST_REUSE_FORCE"): {"github.event.head_commit.message"},
+        ("workflow", "", "env.FROST_REUSE_NO_RTL"): {
+            "github.event.head_commit.message"
+        },
+        ("workflow", "", "env.FROST_REUSE_RUN_URL"): {
+            "github.run_attempt",
+            "github.run_id",
+        },
+        ("workflow", "", "env.FROST_SIM_REUSE_FORCE"): {
+            "github.event.head_commit.message"
+        },
+        # Each matrix-driven job may read only its own matrix output.
+        ("test-verilator", "", "strategy.matrix"): {
+            "needs.build-docker.outputs.verilator_matrix"
+        },
+        ("test-pa-width", "", "strategy.matrix"): {
+            "needs.build-docker.outputs.pa_width_matrix"
+        },
+        ("test-rvv", "", "strategy.matrix"): {"needs.build-docker.outputs.rvv_matrix"},
+        ("build-sim-models", "", "strategy.matrix"): {
+            "needs.build-docker.outputs.sim_matrix"
+        },
+        ("build-sim-models", "", "if"): {
+            "needs.build-docker.outputs.sim_matrix",
+            "needs.build-docker.result",
+        },
+        (
+            "build-sim-models",
+            "Keep only the files that the simulator builds see",
+            "env.PLAN",
+        ): {"needs.build-docker.outputs.sim_keys"},
+        ("build-sim-models", "Download Docker image", "env.GH_TOKEN"): {"github.token"},
+        ("build-sim-models", "Download Docker image", "env.IMAGE_SHA256"): {
+            "needs.build-docker.outputs.image_sha256"
+        },
+        ("build-sim-models", "model-cache-key", "env.TOOLS_ID"): {
+            "needs.build-docker.outputs.tools_id"
+        },
+        ("build-sim-models", "model-cache", "with.key"): {
+            "steps.model-cache-key.outputs.key"
+        },
+        ("build-sim-models", "build-or-restore", "env.CACHE_HIT"): {
+            "steps.model-cache.outputs.cache-hit"
+        },
+        ("build-sim-models", "build-or-restore", "env.CACHE_KEY"): {
+            "steps.model-cache-key.outputs.key"
+        },
+        ("build-sim-models", "build-or-restore", "env.TOOLS_ID"): {
+            "needs.build-docker.outputs.tools_id"
+        },
+        ("build-sim-models", "Save Verilator model cache", "if"): {
+            "steps.build-or-restore.outputs.restored",
+            "steps.model-cache.outputs.cache-hit",
+        },
+        ("build-sim-models", "Save Verilator model cache", "with.key"): {
+            "steps.model-cache-key.outputs.key"
+        },
+        # Job-specific upload/calibration/packaging fields.
+        ("test-verilator", "Upload calibration evidence", "with.if-no-files-found"): {
+            "job.status"
+        },
+        ("test-verilator", "Upload calibration evidence", "with.name"): {"github.sha"},
+        ("test-verilator", "Upload the job's coverage", "with.name"): {
+            "matrix.artifact_index"
+        },
+        ("test-pa-width", "Save aperture results", "with.name"): {"strategy.job-index"},
+        ("test-pa-width", "Upload the job's coverage", "with.name"): {
+            "strategy.job-index"
+        },
+        ("test-arch-compliance", "Upload architecture outcomes", "with.name"): {
+            "strategy.job-index"
+        },
+        ("test-arch-compliance", "Upload the job's coverage", "with.name"): {
+            "strategy.job-index"
+        },
+        ("test-riscv-tests", "Upload architecture outcomes", "with.name"): {
+            "strategy.job-index"
+        },
+        ("test-riscv-tests", "Upload the job's coverage", "with.name"): {
+            "strategy.job-index"
+        },
+        ("test-riscv-torture", "Upload the job's coverage", "with.name"): {
+            "strategy.job-index"
+        },
+        ("test-testrig-vector", "Download Docker image", "env.GH_TOKEN"): {
+            "github.token"
+        },
+        ("test-testrig-vector", "Download Docker image", "env.IMAGE_SHA256"): {
+            "needs.build-docker.outputs.image_sha256"
+        },
+        (
+            "test-testrig-vector",
+            "Upload TestRIG counterexamples and logs",
+            "with.if-no-files-found",
+        ): {"job.status"},
+        ("test-rvv", "Summarize the shard", "env.OUTCOME"): {"steps.programs.outcome"},
+        ("test-rvv", "results", "env.ARCHIVE"): {"strategy.job-index"},
+        ("test-rvv", "results", "env.OUTCOME"): {"steps.programs.outcome"},
+        ("test-rvv", "results", "env.RUN"): {"steps.reuse.outputs.run"},
+        ("test-rvv", "upload", "if"): {"steps.results.outcome"},
+        ("test-rvv", "upload", "with.path"): {"steps.results.outputs.archive"},
+        ("test-rvv", "upload", "with.sha256"): {"steps.results.outputs.sha256"},
+        (
+            "test-rvv",
+            "Require the uploaded shard and its digest",
+            "env.ARTIFACT_ID",
+        ): {"steps.upload.outputs.artifact-id"},
+        ("test-rvv", "Require the uploaded shard and its digest", "env.DIGEST"): {
+            "steps.upload.outputs.artifact-digest"
+        },
+        ("test-rvv", "Require the uploaded shard and its digest", "env.EXPECTED"): {
+            "steps.results.outputs.sha256"
+        },
+        # Local composite actions, including sim-reuse and sim-record.
+        (".github/actions/sim-models", "receive", "env.GH_TOKEN"): {"github.token"},
+        (".github/actions/sim-reuse", "", "outputs.key.value"): {
+            "steps.select.outputs.key"
+        },
+        (".github/actions/sim-reuse", "", "outputs.run.value"): {
+            "steps.decide.outputs.run"
+        },
+        (".github/actions/sim-reuse", "", "outputs.seed.value"): {
+            "steps.select.outputs.seed"
+        },
+        (".github/actions/sim-reuse", "state", "if"): {"steps.select.outputs.key"},
+        (".github/actions/sim-reuse", "state", "with.key"): {
+            "steps.select.outputs.prefix"
+        },
+        (".github/actions/sim-reuse", "state", "with.restore-keys"): {
+            "steps.select.outputs.prefix"
+        },
+        (".github/actions/sim-reuse", "evidence", "if"): {
+            "steps.select.outputs.evidence",
+            "steps.state.outputs.cache-matched-key",
+        },
+        (".github/actions/sim-reuse", "evidence", "with.key"): {
+            "steps.select.outputs.evidence"
+        },
+        (".github/actions/sim-reuse", "evidence", "with.restore-keys"): {
+            "steps.select.outputs.evidence"
+        },
+        (".github/actions/sim-reuse", "decide", "env.GH_TOKEN"): {"github.token"},
+        (".github/actions/sim-reuse", "decide", "env.MATCHED"): {
+            "steps.state.outputs.cache-matched-key"
+        },
+        (".github/actions/sim-record", "save-evidence", "if"): {
+            "steps.record.outputs.evidence"
+        },
+        (".github/actions/sim-record", "save-evidence", "with.key"): {
+            "steps.record.outputs.evidence"
+        },
+        (".github/actions/sim-record", "evidence", "if"): {
+            "steps.record.outputs.evidence"
+        },
+        (".github/actions/sim-record", "evidence", "with.key"): {
+            "steps.record.outputs.evidence"
+        },
+        (".github/actions/sim-record", "save-state", "if"): {
+            "steps.evidence.outputs.cache-hit",
+            "steps.record.outputs.evidence",
+            "steps.record.outputs.pass",
+        },
+        (".github/actions/sim-record", "save-state", "with.key"): {
+            "steps.record.outputs.pass"
+        },
+    }
+    skip_steps: dict[str, tuple[str, ...]] = {
+        "test-verilator": (
+            "Fetch the submodules this job builds against",
+            "Download Docker image",
+            SEEDED_STEPS["test-verilator"][0],
+            "Merge the job's coverage",
+        ),
+        "test-pa-width": (
+            "Download Docker image",
+            SEEDED_STEPS["test-pa-width"][0],
+            "Merge the job's coverage",
+        ),
+        "test-arch-compliance": (
+            "Fetch the submodules this job builds against",
+            "Download Docker image",
+            SEEDED_STEPS["test-arch-compliance"][0],
+            "Merge the job's coverage",
+        ),
+        "test-riscv-tests": (
+            "Fetch the submodules this job builds against",
+            "Download Docker image",
+            SEEDED_STEPS["test-riscv-tests"][0],
+            "Merge the job's coverage",
+        ),
+        "test-riscv-benchmarks": (
+            "Fetch the submodules this job builds against",
+            "Download Docker image",
+            SEEDED_STEPS["test-riscv-benchmarks"][0],
+        ),
+        "test-riscv-torture": (
+            "Fetch the submodules this job builds against",
+            "Download Docker image",
+            SEEDED_STEPS["test-riscv-torture"][0],
+            "Merge the job's coverage",
+        ),
+        "test-testrig-vector": (
+            "Download Docker image",
+            "Compare seeded and directed vector traces",
+            "Compare vector segment traces",
+            "Compare vector extension traces",
+            "Check detection of an incorrect vector result",
+            "Check detection of an incorrect segment result",
+            "Check detection of an incorrect extension result",
+            "Verify vector TestRIG logs",
+            "Upload TestRIG counterexamples and logs",
+        ),
+        "test-rvv": (
+            "Fetch the ISA test environment",
+            "actions/download-artifact@v8.0.2",
+            "programs",
+            "Summarize the shard",
+        ),
+    }
+    for job in JOBS:
+        values[(job, "", "if")] = (
+            {"needs.build-docker.result"}
+            if job == "test-rvv"
+            else {"needs.build-docker.result", "needs.gate.outputs.full"}
+        )
+        values[(job, "reuse", "with.attempt")] = {"job.check_run_id"}
+        values[(job, "reuse", "with.matrix")] = {"matrix"}
+        values[(job, "reuse", "with.plan")] = {"needs.build-docker.outputs.sim_keys"}
+        if job in INDEXED_JOBS:
+            values[(job, "reuse", "with.label")] = {"strategy.job-index"}
+        values[(job, "Fetch the simulators selected for this job", "if")] = {
+            "steps.reuse.outputs.run"
+        }
+        values[
+            (job, "Fetch the simulators selected for this job", "with.selection")
+        ] = {"needs.build-docker.outputs.sim_consumers"} | (
+            {"strategy.job-index"} if job in INDEXED_JOBS else set()
+        )
+        values[(job, "Load Docker image", "if")] = {"steps.reuse.outputs.run"}
+        values[(job, "Record the result for later pushes", "if")] = {
+            "steps.reuse.outputs.key",
+            "steps.reuse.outputs.run",
+        }
+        values[(job, "Record the result for later pushes", "with.status")] = {
+            "job.status"
+        }
+        for step in skip_steps[job]:
+            values[(job, step, "if")] = {"steps.reuse.outputs.run"}
+    return values
+
+
+# The (owner, step, field) entries of a keyed job, local action or shared
+# workflow that can read a value outside the key. None changes what a reused
+# simulation does: each selects steps, names an artifact/cache entry, fetches a
+# digest-checked image or simulator, or belongs to the reuse mechanism itself.
+RUN_VALUES: dict[tuple[str, str, str], set[str]] = _scoped_run_values()
+# Seeds from the key. A run without keys uses the format(...) after ||.
+STEP_SEED = re.compile(
+    r"steps\.reuse\.outputs\.seed \|\| format\(((?:'[^']*'|[\w.-]+|, )+)\)"
+)
+CAMPAIGN_SEED = re.compile(
+    r"fromJSON\(needs\.build-docker\.outputs\.sim_keys\)\.campaign_seed"
+    r" \|\| format\(((?:'[^']*'|[\w.-]+|, )+)\)"
 )
 # A step that no push runs.
 MANUAL = re.compile(r"github\.event_name == 'workflow_dispatch'(?: && [^|]+)?")
 # The same rule for the variables that the runner gives to a shell step. The
-# first group is the same in every run. The statements name the simulators of
-# the run and the commit of a calibration trace, which is never reused.
+# first group is the same in every run. RUN_STATEMENTS scopes each permitted
+# run-variable statement to its exact (owner, step).
 RUN_ENVIRONMENT = re.compile(
     r"\b(?:(?:ACTIONS|GITHUB|RUNNER)_[A-Z_]+|FROST_(?:SIM_)?REUSE_[A-Z_]+)\b"
 )
@@ -319,13 +604,22 @@ CONSTANT_ENVIRONMENT = {
     "GITHUB_STEP_SUMMARY",
     "RUNNER_TEMP",
 }
-RUN_STATEMENTS = (
-    'export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"',
-    'export FROST_GIT_COMMIT="$GITHUB_SHA"',
-    '--rtl-commit "$GITHUB_SHA"',
-)
-# The actions that look for a pass and record one.
-REUSE_ACTIONS = (".github/actions/sim-reuse/", ".github/actions/sim-record/")
+RUN_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("build-sim-models", "build-or-restore"): (
+        'export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"',
+    ),
+    (".github/actions/sim-models", "receive"): (
+        'export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"',
+    ),
+    (".github/actions/sim-reuse", "decide"): ('--force "$FROST_SIM_REUSE_FORCE"',),
+    ("test-verilator", SEEDED_STEPS["test-verilator"][0]): (
+        'export FROST_GIT_COMMIT="$GITHUB_SHA"',
+    ),
+    (
+        "test-verilator",
+        "Check the calibration trace against the performance model",
+    ): ('--rtl-commit "$GITHUB_SHA"',),
+}
 FUNCTIONS = {
     "always",
     "cancelled",
@@ -752,21 +1046,48 @@ def known_value(name: str, allowed: Collection[str] | None) -> bool:
     if name in CONSTANTS:
         return True
     if name.startswith(CONSTANT_PREFIXES):
+        if allowed is None:
+            return True
         # A variable that names the run would pass on its value.
-        return allowed is None or name.removeprefix("env.") not in RUN_VARIABLES
+        if name.removeprefix("env.") in RUN_VARIABLES:
+            return False
+        # Naming-only matrix fields omitted from keyed_row() need explicit scope.
+        if name in UNKEYED_MATRIX or name.startswith(UNKEYED_MATRIX_PREFIXES):
+            return name in allowed
+        return True
     if allowed is None:
-        return name in RUN_CONTEXTS or name.startswith(RUN_PREFIXES)
+        return name == "matrix" or name in RUN_CONTEXTS or name.startswith(RUN_PREFIXES)
     return name in allowed
 
 
-def check_expressions(text: str, allowed: Collection[str] | None = ()) -> None:
+def _strip_seed(expression: str, seed_kind: str) -> str:
+    """Replace an allowed keyed-seed fallback after validating its fallback args."""
+    pattern = {"step": STEP_SEED, "campaign": CAMPAIGN_SEED}.get(seed_kind)
+    if pattern is None:
+        return expression
+
+    def check_fallback(match: re.Match[str]) -> str:
+        fallback = re.sub(r"'(?:[^']|'')*'", "''", match.group(1))
+        for name, call in IDENTIFIER.findall(fallback):
+            if call or not known_value(name, ("github.run_id", "strategy.job-index")):
+                raise ReuseKeyError(f"no key holds {name} in {expression.strip()}")
+        return "true"
+
+    return pattern.sub(check_fallback, expression)
+
+
+def check_expressions(
+    text: str, allowed: Collection[str] | None = (), *, seed_kind: str = ""
+) -> None:
     """Refuse a workflow text whose expressions use a value outside the key.
 
     allowed lists the run's own values that the text can use, or is None for a
-    text that can use all of them.
+    text that can use all of them. seed_kind permits only the verified seed
+    fallback for a real seed field ("step" or "campaign").
     """
     for expression in EXPRESSION.findall(text) + CONDITION.findall(text):
-        code = re.sub(r"'(?:[^']|'')*'", "''", KEY_SEED.sub("true", expression))
+        stripped = _strip_seed(expression, seed_kind)
+        code = re.sub(r"'(?:[^']|'')*'", "''", stripped)
         for name, call in IDENTIFIER.findall(code):
             if not (name in FUNCTIONS if call else known_value(name, allowed)):
                 raise ReuseKeyError(f"no key holds {name} in {expression.strip()}")
@@ -789,25 +1110,65 @@ def workflow_fields(
         yield ".".join(path), str(value)
 
 
-def check_fields(definition: Mapping[str, Any]) -> None:
-    """Refuse a job or an action in which a value outside the key has an effect."""
+def step_identity(step: Mapping[str, Any]) -> str:
+    """Return the stable identity of a workflow or composite-action step."""
+    for field in ("id", "name", "uses"):
+        if value := step.get(field):
+            return str(value)
+    return "<step>"
+
+
+def check_fields(owner: str, definition: Mapping[str, Any]) -> None:
+    """Refuse a job, action or shared workflow where an unkeyed value has an effect."""
     outer = {name: value for name, value in definition.items() if name != "steps"}
     steps = [
         step
         for step in definition.get("steps", [])
         if not MANUAL.fullmatch(str(step.get("if", "")).strip("${} "))
     ]
-    for name, text in [f for part in (outer, *steps) for f in workflow_fields(part)]:
-        variable = name.removeprefix("env.")
-        allowed = None if variable in RUN_VARIABLES else RUN_VALUES.get(name, ())
-        if name == "if" and "${{" not in text:
-            text = f"${{{{ {text} }}}}"
-        check_expressions(text, allowed)
-        if name == "run":
-            for statement in RUN_STATEMENTS:
-                text = text.replace(statement, "")
-            if found := set(RUN_ENVIRONMENT.findall(text)) - CONSTANT_ENVIRONMENT:
-                raise ReuseKeyError(f"no key holds {min(found)} in a step")
+    seen_steps: set[str] = set()
+    has_reuse_step = False
+    for where, part in [("", outer), *((step_identity(s), s) for s in steps)]:
+        if where:
+            if "run" in part and "uses" in part:
+                raise ReuseKeyError(f"step {where} in {owner} has both run and uses")
+            if where != "<step>":
+                if where in seen_steps:
+                    raise ReuseKeyError(f"duplicate step identity {where} in {owner}")
+                seen_steps.add(where)
+        for name, text in workflow_fields(part):
+            allowed = RUN_VALUES.get((owner, where, name), ())
+            seed_kind = SEED_FIELDS.get((owner, where, name), "")
+            if seed_kind == "step" and not has_reuse_step:
+                seed_kind = ""
+            if (
+                where == "reuse"
+                and name.startswith("with.")
+                and part.get("uses") != "./.github/actions/sim-reuse"
+            ):
+                allowed = ()
+            if (
+                where
+                and name == "with.name"
+                and any(u in allowed for u in UNKEYED_MATRIX)
+                and not str(part.get("uses", "")).startswith("actions/upload-artifact@")
+            ):
+                allowed = ()
+            if name == "if" and "${{" not in text:
+                text = f"${{{{ {text} }}}}"
+            check_expressions(text, allowed, seed_kind=seed_kind)
+            if name == "run":
+                for statement in RUN_STATEMENTS.get((owner, where), ()):
+                    text = text.replace(statement, "")
+                if found := set(RUN_ENVIRONMENT.findall(text)) - CONSTANT_ENVIRONMENT:
+                    raise ReuseKeyError(f"no key holds {min(found)} in a step")
+        if (
+            where == "reuse"
+            and part.get("id") == "reuse"
+            and part.get("uses") == "./.github/actions/sim-reuse"
+            and "if" not in part
+        ):
+            has_reuse_step = True
 
 
 @dataclasses.dataclass(frozen=True)
@@ -946,7 +1307,7 @@ class KeyMaker:
                 check_expressions(text, None)
                 continue
             # The key has no matrix, but its expression chooses the rows.
-            check_fields(self.workflow["jobs"][name])
+            check_fields(name, self.workflow["jobs"][name])
             actions.update(LOCAL_ACTION.findall(text))
             scripts |= self.checkout.paths(text)
         prefixes = tuple(f"{name}/" for name in actions)
@@ -954,12 +1315,22 @@ class KeyMaker:
             if path.startswith(prefixes):
                 text = self.checkout.text(path)
                 scripts |= self.checkout.paths(text)
-                if path.startswith(REUSE_ACTIONS):
-                    check_expressions(text, None)
-                elif path.endswith((".yml", ".yaml")):
+                if path.endswith((".yml", ".yaml")):
                     action = yaml.safe_load(text)
-                    check_fields({**action["runs"], "inputs": action.get("inputs")})
-        check_fields(self.definition(job)["shared"])
+                    if not isinstance(action, Mapping) or not isinstance(
+                        action.get("runs"), Mapping
+                    ):
+                        raise ReuseKeyError(f"malformed action definition {path}")
+                    owner = PurePosixPath(path).parent.as_posix()
+                    check_fields(
+                        owner,
+                        {
+                            **action["runs"],
+                            "inputs": action.get("inputs"),
+                            "outputs": action.get("outputs"),
+                        },
+                    )
+        check_fields("workflow", self.definition(job)["shared"])
         roots = sorted(p for p in scripts if p.endswith(".py"))
         self._views[job] = {
             "roots": [p for p in roots if not p.startswith(NOT_LOADED)],
@@ -1304,17 +1675,28 @@ def superseded(
     """
     if not covers(runs, selection["context"]["block"]):
         return "GitHub does not list every run since the block began"
-    attempts: dict[int, Attempt] = {
-        attempt.id: attempt
-        for run in runs.values()
-        if run.push
-        for attempt in run.attempts
-    }
+    if len({run.id for run in runs.values()}) != len(runs):
+        return "GitHub lists a CI run ID more than once"
+    attempts: dict[int, Attempt] = {}
+    own_run: int | None = None
+    for run in runs.values():
+        if not run.push:
+            continue
+        for attempt in run.attempts:
+            if attempt.id in attempts:
+                return "GitHub lists a job attempt more than once"
+            if attempt.status not in VALID_STATUSES:
+                return "GitHub lists an unrecognized job status"
+            attempts[attempt.id] = attempt
+            if attempt.id == selection["attempt"]:
+                own_run = run.number
     own = attempts.pop(selection["attempt"], None)
-    if own is None or own.status != "IN_PROGRESS":
+    if own is None or own.status != "IN_PROGRESS" or own_run is None:
         return "GitHub does not list this job as running"
+    if own_run < selection["context"]["block"]:
+        return "GitHub does not list every run since the block began"
     recorded = attempts.get(record["attempt"])
-    if recorded is None or not recorded.passed:
+    if recorded is None or not recorded.passed or not recorded.started:
         return "GitHub does not list the job that recorded the pass as passed"
     for attempt in attempts.values():
         if attempt.waiting:

@@ -21,7 +21,8 @@ runs:
 
     # The files that a reused job uploads again. The pass is recorded only if
     # they are found in the cache.
-    - if: steps.record.outputs.evidence != ''
+    - id: save-evidence
+      if: steps.record.outputs.evidence != ''
       continue-on-error: true
       uses: actions/cache/save@v6.1.0
       with:
@@ -37,7 +38,8 @@ runs:
         key: ${{ steps.record.outputs.evidence }}
         lookup-only: true
 
-    - if: >-
+    - id: save-state
+      if: >-
         steps.record.outputs.pass != '' &&
         (steps.record.outputs.evidence == '' || steps.evidence.outputs.cache-hit == 'true')
       continue-on-error: true

@@ -117,7 +117,7 @@ FILES = {
     ".github/actions/proofs/action.yml": "runs: {}\n",
     ".github/actions/sim-models/action.yml": "runs: {}\n",
     ".github/workflows/ci.yml": json.dumps(WORKFLOW),
-    ".github/actions/sim-reuse/action.yml": "run: tests/ci_sim_reuse.py\n",
+    ".github/actions/sim-reuse/action.yml": "runs: {steps: [{run: tests/ci_sim_reuse.py}]}\n",
     ".gitignore": "/.ci-sim-reuse/\n/coverage-job/\n__pycache__/\n",
     "Dockerfile": "FROM scratch\n",
     "README.md": "# FROST\n",
@@ -570,7 +570,12 @@ EXPRESSIONS = {
     "matrix.shard.name": True,
     "startsWith(matrix.shard.name, 'Unit vars.X') && '360' || 240": True,
     "github.event_name == 'push' && !inputs.arch_ddr": True,
-    "steps.reuse.outputs.seed || format('{0}-{1}', github.run_id, 2)": True,
+    # Seed fallbacks are scoped to verified simulation seed fields, never arbitrary places.
+    "steps.reuse.outputs.seed || format('{0}-{1}', github.run_id, 2)": False,
+    # Unkeyed naming-only matrix fields and bare matrix are scoped explicitly.
+    "matrix.artifact_index": False,
+    "matrix['artifact_index']": False,
+    "toJSON(matrix)": False,
     # A repository setting, or a property of the machine or the person.
     "vars.FROST_EXTRA": False,
     "secrets.TOKEN": False,
@@ -662,8 +667,12 @@ def test_jobs_with_keyed_results_can_use_the_run(repository: Path, field: str) -
         ("SEED=${GITHUB_SHA:0:8} make", "GITHUB_SHA"),
         ("echo $RUNNER_NAME", "RUNNER_NAME"),
         ("echo $FROST_REUSE_COMMIT", "FROST_REUSE_COMMIT"),
+        # A statement permitted for build-sim-models/build-or-restore is refused elsewhere.
+        (
+            reuse.RUN_STATEMENTS[("build-sim-models", "build-or-restore")][0],
+            "GITHUB_RUN_ID",
+        ),
         ("echo $GITHUB_JOB >> $GITHUB_STEP_SUMMARY", ""),
-        (reuse.RUN_STATEMENTS[0], ""),
     ],
 )
 def test_step_does_not_read_the_run_from_its_environment(
@@ -676,6 +685,12 @@ def test_step_does_not_read_the_run_from_its_environment(
             keys.view("test-verilator")
     else:
         assert keys.view("test-verilator")
+    # The scoped build-sim-models statement is accepted only in its exact step.
+    allowed_stmt = reuse.RUN_STATEMENTS[("build-sim-models", "build-or-restore")][0]
+    scoped = views(
+        repository, "build-sim-models", {"id": "build-or-restore", "run": allowed_stmt}
+    )
+    assert scoped.view("test-verilator")
 
 
 def test_step_that_no_push_runs_can_use_any_value(repository: Path) -> None:
@@ -2696,29 +2711,381 @@ def test_every_allowed_run_value_is_used(
     push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An entry that no field needs would let a later mistake pass."""
+    """An entry that no scoped field needs would let a later mistake pass."""
     used = set()
 
     class Watched(set[str]):
-        """The values of one field, which note what the workflow uses."""
+        """The values of one (owner, step, field), which note what the workflow uses."""
 
-        field = ""
+        location: tuple[str, str, str] = ("", "", "")
 
         def __contains__(self, value: object) -> bool:
             if found := super().__contains__(value):
-                used.add((self.field, value))
+                used.add((*self.location, value))
             return found
 
     allowed = {}
-    for field, values in reuse.RUN_VALUES.items():
-        allowed[field] = Watched(values)
-        allowed[field].field = field
-    listed = {(field, value) for field in allowed for value in list(allowed[field])}
+    for location, values in reuse.RUN_VALUES.items():
+        allowed[location] = Watched(values)
+        allowed[location].location = location
+    listed = {
+        (*location, value) for location in allowed for value in list(allowed[location])
+    }
     monkeypatch.setattr(reuse, "RUN_VALUES", allowed)
     keys = reuse.KeyMaker(push[0].checkout, push[0].workflow, CONTEXT, {})
     for job in (*reuse.JOBS, reuse.BUILDER):
         assert keys.view(job)
     assert used == listed
+    # UNKEYED_MATRIX must match the exact matrix fields omitted by keyed_row().
+    omitted = {
+        f"matrix.{field}"
+        for job in push[1]
+        if job.matrix is not None
+        for field in set(job.matrix) - set(job.row)
+    }
+    assert omitted == reuse.UNKEYED_MATRIX
+
+
+def test_scoped_expression_and_action_mutations_are_refused(
+    push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unkeyed matrix fields, out-of-scope RUN_VALUES, seed fallbacks and reuse actions fail."""
+    import yaml  # type: ignore[import-untyped]
+
+    checkout, base_workflow = push[0].checkout, push[0].workflow
+
+    def cocotb_step(jobs: dict[str, Any]) -> dict[str, Any]:
+        return next(
+            step
+            for step in jobs["test-verilator"]["steps"]
+            if step.get("name", "").startswith("Run Cocotb")
+        )
+
+    def rvv_programs(jobs: dict[str, Any]) -> dict[str, Any]:
+        return next(
+            step for step in jobs["test-rvv"]["steps"] if step.get("id") == "programs"
+        )
+
+    mutations: list[tuple[str, Callable[[dict[str, Any]], object]]] = [
+        # Naming-only matrix property (omitted by keyed_row) and bare matrix in seed.
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                FROST_DDR_MODEL_SEED="${{ matrix.artifact_index }}"
+            ),
+        ),
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                FROST_DDR_MODEL_SEED="${{ matrix['artifact_index'] }}"
+            ),
+        ),
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                FROST_DDR_MODEL_SEED="${{ toJSON(matrix) }}"
+            ),
+        ),
+        # env.ARCHIVE = strategy.job-index is permitted only in test-rvv's results step.
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                ARCHIVE="${{ strategy.job-index }}"
+            ),
+        ),
+        (
+            "test-rvv",
+            lambda js: rvv_programs(js)["env"].update(
+                ARCHIVE="${{ strategy.job-index }}"
+            ),
+        ),
+        # Seed fallback is refused in builder flags, non-seed Cocotb env, missing reuse step,
+        # and when its fallback format() references vars or unkeyed matrix fields.
+        (
+            reuse.BUILDER,
+            lambda js: (
+                js[reuse.BUILDER]["steps"][5]
+                .setdefault("env", {})
+                .update(
+                    CXXFLAGS="${{ steps.reuse.outputs.seed || format('-D={0}', github.run_id) }}"
+                )
+            ),
+        ),
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                CXXFLAGS="${{ steps.reuse.outputs.seed || format('-D={0}', github.run_id) }}"
+            ),
+        ),
+        (
+            "test-verilator",
+            lambda js: js["test-verilator"]["steps"].pop(1),
+        ),
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                FROST_DDR_MODEL_SEED="${{ steps.reuse.outputs.seed || format('{0}', vars.LEAK) }}"
+            ),
+        ),
+        (
+            "test-verilator",
+            lambda js: cocotb_step(js)["env"].update(
+                FROST_DDR_MODEL_SEED="${{ steps.reuse.outputs.seed || format('{0}', matrix.artifact_index) }}"
+            ),
+        ),
+        # Each matrix-driven job may only read its own matrix output.
+        (
+            reuse.BUILDER,
+            lambda js: js[reuse.BUILDER]["strategy"].update(
+                matrix="${{ fromJSON(needs.build-docker.outputs.pa_width_matrix) }}"
+            ),
+        ),
+        (
+            "test-verilator",
+            lambda js: js["test-verilator"]["strategy"].update(
+                matrix="${{ fromJSON(needs.build-docker.outputs.rvv_matrix) }}"
+            ),
+        ),
+    ]
+    for job_name, mutate in mutations:
+        changed = copy.deepcopy(dict(base_workflow))
+        mutate(changed["jobs"])
+        keys = reuse.KeyMaker(checkout, changed, CONTEXT, {})
+        with pytest.raises(ci_reuse.ReuseKeyError):
+            keys.view(job_name)
+
+    # Local composite actions (sim-models, sim-reuse, sim-record) are checked strictly.
+    action_mutations: list[tuple[str, Callable[[dict[str, Any]], object]]] = [
+        (
+            ".github/actions/sim-models/action.yml",
+            lambda d: (
+                d["runs"]["steps"][0]
+                .setdefault("env", {})
+                .update(
+                    FROST_RANDOM_START_SEED="${{ steps.reuse.outputs.seed || format('{0}', github.run_id) }}"
+                )
+            ),
+        ),
+        (
+            ".github/actions/sim-reuse/action.yml",
+            lambda d: d["runs"]["steps"][0].__setitem__(
+                "run",
+                d["runs"]["steps"][0]["run"]
+                + '\necho "seed=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"',
+            ),
+        ),
+        (
+            ".github/actions/sim-reuse/action.yml",
+            lambda d: (
+                d["runs"]["steps"][0]
+                .setdefault("env", {})
+                .update(SEED="${{ github.run_id }}")
+            ),
+        ),
+        (
+            ".github/actions/sim-reuse/action.yml",
+            lambda d: d["outputs"]["seed"].__setitem__("value", "${{ github.run_id }}"),
+        ),
+        (
+            ".github/actions/sim-record/action.yml",
+            lambda d: d["runs"]["steps"][0].__setitem__(
+                "run", d["runs"]["steps"][0]["run"] + '\necho "$GITHUB_RUN_ID"'
+            ),
+        ),
+    ]
+    original_text = checkout.text
+    for action_path, mutate in action_mutations:
+        parsed = yaml.safe_load(original_text(action_path))
+        mutate(parsed)
+        mutated_yaml = yaml.safe_dump(parsed)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                checkout,
+                "text",
+                lambda f, p=action_path, body=mutated_yaml: (
+                    body if f == p else original_text(f)
+                ),
+            )
+            keys = reuse.KeyMaker(checkout, base_workflow, CONTEXT, {})
+            with pytest.raises(ci_reuse.ReuseKeyError):
+                keys.view("test-verilator")
+
+
+def test_ambiguous_or_errored_github_responses_force_simulation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Contradictory attempts, bad statuses, GraphQL errors and duplicate run IDs refuse reuse."""
+    record: dict[str, Any] = {
+        "schema": reuse.SCHEMA,
+        "test": NAME,
+        "key": "k",
+        "entry": "sim-pass-v3-k-1-1",
+        "attempt": 201,
+        "origin": {
+            "run_url": "https://example.invalid/1",
+            "commit": "1" * 40,
+            "ref": "main",
+        },
+        "evidence": {},
+    }
+    selection: dict[str, Any] = {
+        "test": NAME,
+        "key": "k",
+        "commit": "2" * 40,
+        "context": {"block": 100},
+        "attempt": 401,
+        "evidence": [],
+    }
+
+    def att(
+        aid: int,
+        status: str = "COMPLETED",
+        conclusion: str | None = "SUCCESS",
+        start: int | None = 10,
+        end: int | None = 20,
+    ) -> dict[str, Any]:
+        def ts(minute: int | None) -> str | None:
+            return f"2026-12-21T00:{minute:02d}:00Z" if minute is not None else None
+
+        return {
+            "databaseId": aid,
+            "status": status,
+            "conclusion": conclusion,
+            "startedAt": ts(start),
+            "completedAt": ts(end),
+        }
+
+    def run_node(
+        num: int, *atts: dict[str, Any], db_id: int | None = None
+    ) -> dict[str, Any]:
+        return {
+            "databaseId": db_id if db_id is not None else 5000 + num,
+            "runNumber": num,
+            "event": "push",
+            "checkSuite": {
+                "commit": {"oid": f"{num:040x}", "message": "Ordinary"},
+                "checkRuns": {"totalCount": len(atts), "nodes": list(atts)},
+            },
+        }
+
+    own = run_node(103, att(401, "IN_PROGRESS", None, 45, None))
+    passed = run_node(100, att(201, start=10, end=20))
+    control = [own, run_node(102), run_node(101), passed]
+
+    cases = {
+        "graphql_errors_rc0": json.dumps(
+            {
+                "data": {"resource": {"runs": {"nodes": control}}},
+                "errors": [{"message": "partial data"}],
+            }
+        ),
+        "contradictory_duplicate_attempt": json.dumps(
+            {
+                "data": {
+                    "resource": {
+                        "runs": {
+                            "nodes": [
+                                own,
+                                run_node(
+                                    102,
+                                    att(302, conclusion="FAILURE", start=25, end=30),
+                                    att(302, conclusion="SUCCESS", start=25, end=30),
+                                ),
+                                run_node(101),
+                                passed,
+                            ]
+                        }
+                    }
+                }
+            }
+        ),
+        "unrecognized_status": json.dumps(
+            {
+                "data": {
+                    "resource": {
+                        "runs": {
+                            "nodes": [
+                                own,
+                                run_node(102, att(302, "UNKNOWN", None, 25, None)),
+                                run_node(101),
+                                passed,
+                            ]
+                        }
+                    }
+                }
+            }
+        ),
+        "duplicate_run_database_id": json.dumps(
+            {
+                "data": {
+                    "resource": {
+                        "runs": {
+                            "nodes": [
+                                own,
+                                run_node(102, db_id=5100),
+                                run_node(101),
+                                passed,
+                            ]
+                        }
+                    }
+                }
+            }
+        ),
+    }
+    monkeypatch.setattr(reuse, "canary", lambda *_: False)
+    for label, body in cases.items():
+        case_root = tmp_path / label
+        case_root.mkdir()
+        reuse.write_record(case_root, record)
+        (case_root / "answer.json").write_text(body)
+        gh = case_root / "gh"
+        gh.write_text(f'#!/bin/sh\ncat "{case_root / "answer.json"}"\n')
+        gh.chmod(0o755)
+        with monkeypatch.context() as patch:
+            patch.setenv("PATH", f"{case_root}:{os.environ['PATH']}")
+
+            def fetch(root_dir: Path = case_root) -> dict[int, ci_main_runs.Run]:
+                return ci_main_runs.workflow_runs(JOB, root_dir)
+
+            decision = reuse.decide(
+                case_root,
+                selection,
+                str(record["entry"]),
+                False,
+                fetch,
+            )
+        assert decision.run, label
+
+    # Subprocess timeout also falls back to simulating and stays well below the
+    # shortest sim-reuse step timeout in CI.
+    step_timeouts = [
+        int(step["timeout-minutes"]) * 60
+        for job in CI_JOBS.values()
+        for step in job.get("steps", [])
+        if step.get("uses") == "./.github/actions/sim-reuse"
+        and "timeout-minutes" in step
+    ]
+    assert step_timeouts and ci_main_runs.QUERY_TIMEOUT <= min(step_timeouts) - 60
+    timeout_root = tmp_path / "timeout"
+    timeout_root.mkdir()
+    reuse.write_record(timeout_root, record)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            ci_main_runs.subprocess,
+            "run",
+            lambda *a, **kw: (_ for _ in ()).throw(
+                subprocess.TimeoutExpired(["gh", "api"], ci_main_runs.QUERY_TIMEOUT)
+            ),
+        )
+        decision = reuse.decide(
+            timeout_root,
+            selection,
+            record["entry"],
+            False,
+            lambda: ci_main_runs.workflow_runs(JOB, timeout_root),
+        )
+    assert decision.run and "timed out" in decision.reason
 
 
 @pytest.mark.parametrize("name", reuse.JOBS)

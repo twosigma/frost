@@ -1044,17 +1044,48 @@ def test_count_that_is_not_the_newest(
 
 @pytest.mark.parametrize("began", [60, 61])
 def test_run_that_is_older_than_the_block(tmp_path: Path, began: int) -> None:
-    """A waiting run can start after a newer one, or be started again.
+    """A waiting run can start after a newer one without having ended before.
 
-    The newer run knows this one, but its block has a pass of a later commit.
+    The newer run did not record this one as ended, and a block that a newer
+    run began cannot cover this earlier run.
     """
-    ended = list(range(40, 62))
+    ended = [number for number in range(40, 62) if number != 60]
     saved = saved_count(10, 61, blocks=[52, began], ended=ended)
     runs = main_runs(r61=main_run(61, "completed"))
     passed, outputs = count_main_run(tmp_path, saved, False, False, runs)
     assert passed
     expected = outputs_of(11, 60) if began == 60 else outputs_of(0, 60, "900")
     assert outputs == expected
+
+
+def test_stale_window_before_block_start_disables_reuse(tmp_path: Path) -> None:
+    """A returned list ending before the block start and omitting this run fails closed."""
+    stale_nodes = [main_run(number, "completed") for number in range(51, 39, -1)]
+    parsed = {
+        run.number: run
+        for run in (ci_main_runs.parse_run(node) for node in stale_nodes)
+    }
+    assert not ci_main_runs.covers(parsed, 52)
+    assert not ci_main_runs.covers(parsed, 52, 60)
+    saved = saved_count(10, 59, blocks=[42, 52], ended=list(range(40, 60)))
+    assert ci_main_runs.interruption(saved, parsed, 60, False)
+    passed, outputs = count_main_run(tmp_path, saved, False, False, stale_nodes)
+    assert not passed and not outputs
+
+
+def test_evicted_rerun_does_not_advance_newer_count(tmp_path: Path) -> None:
+    """A rerun whose exact count entry was evicted never advances a newer count."""
+    nodes = main_runs(r60=main_run(60, "completed"), r61=main_run(61, "completed"))
+    parsed = {
+        run.number: run for run in (ci_main_runs.parse_run(node) for node in nodes)
+    }
+    saved = saved_count(22, 61, blocks=[42, 52], ended=list(range(40, 62)))
+    assert "already counted" in ci_main_runs.interruption(saved, parsed, 60, False)
+    restarted = ci_main_runs.next_count(saved, parsed, "900", 60)
+    assert restarted["count"] == 0 and restarted["lifetime"] == "900"
+    assert restarted["blocks"] == [60]
+    passed, outputs = count_main_run(tmp_path, saved, False, False, nodes)
+    assert not passed and not outputs
 
 
 @pytest.mark.parametrize("marked", [False, True])
@@ -1114,9 +1145,38 @@ def damaged_answers() -> dict[str, str]:
     more["checkSuite"]["checkRuns"]["totalCount"] = 2
     short = main_run(59, "completed")
     del short["checkSuite"]["checkRuns"]["nodes"][0]["conclusion"]
+    dup_attempt = main_run(59, "completed")
+    other_attempt = {
+        **dup_attempt["checkSuite"]["checkRuns"]["nodes"][0],
+        "conclusion": "FAILURE",
+    }
+    dup_attempt["checkSuite"]["checkRuns"]["nodes"].append(other_attempt)
+    dup_attempt["checkSuite"]["checkRuns"]["totalCount"] = 2
+    cross_a = main_run(59, "completed")
+    cross_b = main_run(60, "completed")
+    cross_b["checkSuite"]["checkRuns"]["nodes"][0]["databaseId"] = cross_a[
+        "checkSuite"
+    ]["checkRuns"]["nodes"][0]["databaseId"]
+    bad_status = main_run(59, "completed")
+    bad_status["checkSuite"]["checkRuns"]["nodes"][0].update(
+        status="UNKNOWN", conclusion=None, completedAt=None
+    )
+    missing_end = main_run(59, "completed")
+    missing_end["checkSuite"]["checkRuns"]["nodes"][0]["completedAt"] = None
+    missing_start = main_run(59, "in_progress")
+    missing_start["checkSuite"]["checkRuns"]["nodes"][0]["startedAt"] = None
+    dup_run_a = main_run(59, "completed")
+    dup_run_b = main_run(60, "completed")
+    dup_run_b["databaseId"] = dup_run_a["databaseId"]
     lists = {
         "none": [],
         "twice": [main_run(59, None), main_run(59, None)],
+        "duplicate run id": [dup_run_a, dup_run_b],
+        "duplicate attempt id": [dup_attempt],
+        "cross-run duplicate attempt id": [cross_a, cross_b],
+        "unrecognized status": [bad_status],
+        "completed without completedAt": [missing_end],
+        "in_progress without startedAt": [missing_start],
         "more attempts": [more],
         "short": [short],
         "no suite": [{**main_run(59, None), "checkSuite": None}],
@@ -1128,12 +1188,40 @@ def damaged_answers() -> dict[str, str]:
     }
     return {
         **found,
+        "partial errors with rc 0": json.dumps(
+            {
+                "data": {"resource": {"runs": {"nodes": [main_run(59, "completed")]}}},
+                "errors": [{"message": "partial data"}],
+            }
+        ),
         "empty": "",
         "text": "502",
         "list": "[]",
         "no workflow": '{"data": {"resource": null}}',
         "error": '{"errors": [{"type": "RATE_LIMITED"}]}',
     }
+
+
+def test_recognized_waiting_statuses_are_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every documented queued/waiting status parses as waiting and not passed."""
+    nodes = [
+        main_run(60 + idx, status.lower())
+        for idx, status in enumerate(sorted(ci_main_runs.WAITING_STATUSES))
+    ]
+    answered(
+        tmp_path,
+        monkeypatch,
+        json.dumps({"data": {"resource": {"runs": {"nodes": nodes}}}}),
+    )
+    parsed = ci_main_runs.workflow_runs("Select jobs")
+    assert len(parsed) == len(ci_main_runs.WAITING_STATUSES)
+    for run in parsed.values():
+        (attempt,) = run.attempts
+        assert attempt.waiting and not attempt.passed
+    with pytest.raises(ValueError, match="unrecognized"):
+        ci_main_runs.Attempt(1, "UNKNOWN", None, "", None)
 
 
 @pytest.mark.parametrize("fault", damaged_answers())

@@ -38,8 +38,10 @@ which ends all reuse. A rerun keeps the count that its run saved.
 from __future__ import annotations
 
 import dataclasses
+from datetime import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -54,6 +56,28 @@ WORKFLOW = "https://github.com/{owner}/{repo}/actions/workflows/ci.yml"
 LISTED = 100
 # GitHub refuses to repeat a run more than 50 times.
 ATTEMPTS = 60
+# Stay well below the 2-minute sim-reuse step budget so a slow query falls
+# back cleanly to simulating instead of timing out the step.
+QUERY_TIMEOUT = 45
+# Recognized GitHub GraphQL CheckStatusState and CheckConclusionState values.
+WAITING_STATUSES = frozenset({"QUEUED", "WAITING", "PENDING", "REQUESTED"})
+ACTIVE_STATUSES = frozenset({"IN_PROGRESS"})
+COMPLETED_STATUSES = frozenset({"COMPLETED"})
+VALID_STATUSES = WAITING_STATUSES | ACTIVE_STATUSES | COMPLETED_STATUSES
+VALID_CONCLUSIONS = frozenset(
+    {
+        "ACTION_REQUIRED",
+        "CANCELLED",
+        "FAILURE",
+        "NEUTRAL",
+        "SKIPPED",
+        "STALE",
+        "STARTUP_FAILURE",
+        "SUCCESS",
+        "TIMED_OUT",
+    }
+)
+TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
 QUERY = """
 query($url: URI!, $job: String!, $runs: Int!, $attempts: Int!) {
   resource(url: $url) {
@@ -104,10 +128,15 @@ class Attempt:
     started: str
     completed: str | None
 
+    def __post_init__(self) -> None:
+        """Fail closed if an unrecognized status is constructed."""
+        if self.status not in VALID_STATUSES:
+            raise ValueError(f"unrecognized attempt status: {self.status!r}")
+
     @property
     def waiting(self) -> bool:
         """Return whether no machine has started the job."""
-        return self.status not in ("IN_PROGRESS", "COMPLETED")
+        return self.status in WAITING_STATUSES
 
     @property
     def passed(self) -> bool:
@@ -128,28 +157,97 @@ class Run:
     attempts: tuple[Attempt, ...]
 
 
-def parse_run(node: Mapping[str, Any]) -> Run:
-    """Read a run from GitHub's answer."""
-    suite = node["checkSuite"]
-    listed = suite["checkRuns"]
-    if listed["totalCount"] != len(listed["nodes"]):
-        raise ValueError(f"run {node['runNumber']} has more attempts than listed")
-    return Run(
-        id=int(node["databaseId"]),
-        number=int(node["runNumber"]),
-        push=node["event"] == "push",
-        commit=str(suite["commit"]["oid"]),
-        marked=MARKER in suite["commit"]["message"].lower(),
-        attempts=tuple(
-            Attempt(
-                id=int(attempt["databaseId"]),
-                status=str(attempt["status"]),
-                conclusion=attempt["conclusion"],
-                started=attempt["startedAt"] or "",
-                completed=attempt["completedAt"],
+def valid_timestamp(value: Any) -> bool:
+    """Return whether a value is a well-formed ISO-8601 UTC timestamp."""
+    if not isinstance(value, str) or not TIMESTAMP.fullmatch(value):
+        return False
+    try:
+        datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError:
+        return False
+    return True
+
+
+def _positive_int(value: Any, name: str) -> int:
+    """Require a strictly positive integer (excluding booleans)."""
+    if type(value) is not int or value <= 0:
+        raise ValueError(f"invalid {name}: {value!r}")
+    return value
+
+
+def parse_attempt(item: Any) -> Attempt:
+    """Read and validate one check-run attempt from GitHub's GraphQL answer."""
+    if not isinstance(item, Mapping):
+        raise ValueError("attempt entry is not an object")
+    attempt_id = _positive_int(item["databaseId"], "attempt databaseId")
+    status = item["status"]
+    if not isinstance(status, str) or status not in VALID_STATUSES:
+        raise ValueError(f"unrecognized attempt status: {status!r}")
+    conclusion = item["conclusion"]
+    started = item["startedAt"]
+    completed = item["completedAt"]
+    if status == "COMPLETED":
+        if not isinstance(conclusion, str) or conclusion not in VALID_CONCLUSIONS:
+            raise ValueError(f"invalid completed conclusion: {conclusion!r}")
+        if not valid_timestamp(started) or not valid_timestamp(completed):
+            raise ValueError(f"completed attempt {attempt_id} lacks valid timestamps")
+    else:
+        if conclusion is not None or completed is not None:
+            raise ValueError(
+                f"non-completed attempt {attempt_id} has conclusion or completedAt"
             )
-            for attempt in listed["nodes"]
-        ),
+        if status == "IN_PROGRESS":
+            if not valid_timestamp(started):
+                raise ValueError(
+                    f"in-progress attempt {attempt_id} lacks valid startedAt"
+                )
+        elif started is not None and not valid_timestamp(started):
+            raise ValueError(f"waiting attempt {attempt_id} has invalid startedAt")
+    return Attempt(
+        id=attempt_id,
+        status=status,
+        conclusion=conclusion,
+        started=started or "",
+        completed=completed,
+    )
+
+
+def parse_run(node: Mapping[str, Any]) -> Run:
+    """Read a run from GitHub's answer, validating identity and attempts."""
+    if not isinstance(node, Mapping):
+        raise ValueError("run entry is not an object")
+    run_id = _positive_int(node["databaseId"], "run databaseId")
+    run_number = _positive_int(node["runNumber"], "runNumber")
+    event = node["event"]
+    if not isinstance(event, str) or not event:
+        raise ValueError(f"run {run_number} lacks a valid event")
+    suite = node["checkSuite"]
+    if not isinstance(suite, Mapping):
+        raise ValueError(f"run {run_number} lacks checkSuite")
+    commit = suite["commit"]
+    if not isinstance(commit, Mapping):
+        raise ValueError(f"run {run_number} lacks commit")
+    oid = commit["oid"]
+    message = commit["message"]
+    if not isinstance(oid, str) or not oid or not isinstance(message, str):
+        raise ValueError(f"run {run_number} lacks valid commit metadata")
+    listed = suite["checkRuns"]
+    if not isinstance(listed, Mapping):
+        raise ValueError(f"run {run_number} lacks checkRuns")
+    total = listed["totalCount"]
+    items = listed["nodes"]
+    if type(total) is not int or not isinstance(items, list) or total != len(items):
+        raise ValueError(f"run {run_number} has more attempts than listed")
+    attempts = tuple(parse_attempt(item) for item in items)
+    if len({attempt.id for attempt in attempts}) != len(attempts):
+        raise ValueError(f"run {run_number} lists an attempt ID more than once")
+    return Run(
+        id=run_id,
+        number=run_number,
+        push=event == "push",
+        commit=oid,
+        marked=MARKER in message.lower(),
+        attempts=attempts,
     )
 
 
@@ -171,11 +269,18 @@ def workflow_runs(job: str, root: Path = ROOT) -> dict[int, Run]:
             cwd=root,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=QUERY_TIMEOUT,
         )
         if result.returncode:
             raise ValueError(result.stderr.strip() or "gh failed")
-        nodes = json.loads(result.stdout)["data"]["resource"]["runs"]["nodes"]
+        payload = json.loads(result.stdout)
+        if not isinstance(payload, dict):
+            raise ValueError("unexpected GraphQL response")
+        if "errors" in payload and payload["errors"] not in (None, []):
+            raise ValueError(f"GraphQL errors: {payload['errors']}")
+        nodes = payload["data"]["resource"]["runs"]["nodes"]
+        if not isinstance(nodes, list):
+            raise ValueError("missing runs list")
         runs = [parse_run(node) for node in nodes]
     except (
         OSError,
@@ -188,16 +293,24 @@ def workflow_runs(job: str, root: Path = ROOT) -> dict[int, Run]:
         raise RunListError(f"GitHub does not list the CI runs: {error}") from error
     if not runs or len({run.number for run in runs}) != len(runs):
         raise RunListError("GitHub lists no CI runs, or one of them twice")
+    if len({run.id for run in runs}) != len(runs):
+        raise RunListError("GitHub lists a CI run ID more than once")
+    attempt_ids = [attempt.id for run in runs for attempt in run.attempts]
+    if len(set(attempt_ids)) != len(attempt_ids):
+        raise RunListError("GitHub lists a job attempt more than once")
     return {run.number: run for run in runs}
 
 
-def covers(runs: Mapping[int, Run], first: int) -> bool:
-    """Return whether a list has every run from the first one to the newest.
+def covers(runs: Mapping[int, Run], first: int, last: int | None = None) -> bool:
+    """Return whether a list has every run from first through last (or the newest).
 
-    Run numbers have no gaps, so a missing one is a run that was deleted or
-    that is older than the list.
+    Run numbers have no gaps, so a missing one is a run that was deleted, is
+    older than the list, or has not appeared in it yet.
     """
-    return bool(runs) and set(range(first, max(runs) + 1)) <= runs.keys()
+    if not runs:
+        return False
+    end = max(runs) if last is None else max(max(runs), last)
+    return first <= end and set(range(first, end + 1)) <= runs.keys()
 
 
 # ---------------------------------------------------------------------------
@@ -263,14 +376,19 @@ def interruption(
     The numbers of two runs do not tell which one counted first, because a
     waiting run or a rerun can start after a newer run ended. No run uses a
     block that a newer run began, so a list that starts at the block's first
-    run has every run with the block's passes.
+    run has every run with the block's passes. A rerun whose exact count entry
+    was evicted must not advance a newer count.
     """
     first = block_start(saved, marked)
+    if number not in runs:
+        return f"GitHub does not list run {number}"
     if number < first:
         return f"run {first}, which began the block, is newer than this run"
-    if not covers(runs, first):
+    if not covers(runs, first, number):
         return f"GitHub does not list every run since {first}, which began the block"
-    if missing := counted(runs) - {*saved["ended"], number}:
+    if not marked and (number in saved["ended"] or number in counted(runs)):
+        return f"run {number} was already counted"
+    if missing := counted(runs) - set(saved["ended"]):
         return f"it does not know run {min(missing)}"
     return ""
 
@@ -279,6 +397,8 @@ def next_count(
     saved: Mapping[str, Any] | None, runs: Mapping[int, Run], run: str, number: int
 ) -> dict[str, Any]:
     """Return the count of a run that is not marked."""
+    if saved is not None and interruption(saved, runs, number, False):
+        saved = None
     ended = sorted({*counted(runs), number})
     if saved is None:
         # The first run of a count names it.
@@ -304,6 +424,16 @@ def main() -> int:
     saved = read_count(COUNT, os.environ["MATCHED"])
     if saved is None or saved["run"] != run:
         runs = workflow_runs(COUNTING_JOB)
+        if number not in runs:
+            raise RunListError(f"GitHub does not list run {number}")
+        if run.isdigit() and runs[number].id != int(run):
+            raise RunListError(f"GitHub lists another ID for run {number}")
+        if not marked and (
+            number in counted(runs)
+            or (saved is not None and number in saved["ended"])
+            or os.environ.get("GITHUB_RUN_ATTEMPT", "1") != "1"
+        ):
+            raise RunListError(f"the saved count for rerun {number} is missing")
         if saved and (reason := interruption(saved, runs, number, marked)):
             print(f"The count is not the newest: {reason}")
             saved = None

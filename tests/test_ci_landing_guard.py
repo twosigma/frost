@@ -408,6 +408,119 @@ def test_test_of_another_job_cannot_be_imported(main: Main) -> None:
     assert main.check() == 1
 
 
+@pytest.mark.parametrize(
+    "source,allowed",
+    [
+        # Direct imported pytest.param list with non-host mark.
+        (
+            "import pytest\nfrom tests.foreign_cases import CASES\n"
+            "@pytest.mark.parametrize('value', CASES)\n"
+            "def test_local(value):\n    assert value == 1\n",
+            False,
+        ),
+        # Re-exported parameter list via intermediate helper module.
+        (
+            "import pytest\nfrom tests.reexport import CASES\n"
+            "@pytest.mark.parametrize('value', CASES)\n"
+            "def test_local(value):\n    assert value == 1\n",
+            False,
+        ),
+        # Imported and re-exported pytest fixture parametrized with non-host marks.
+        (
+            "from tests.reexport import specimen\n"
+            "def test_local(specimen):\n    assert specimen == 1\n",
+            False,
+        ),
+        # Autouse imported fixture applies marks even without a parameter name.
+        (
+            "from tests.reexport import auto_specimen\n"
+            "def test_local():\n    assert True\n",
+            False,
+        ),
+        # Dotted module attribute, local wrapping, local fixture params, and factory fixture.
+        (
+            "import pytest\nimport tests.reexport\n"
+            "@pytest.mark.parametrize('value', tests.reexport.CASES)\n"
+            "def test_local(value):\n    assert value == 1\n",
+            False,
+        ),
+        (
+            "import pytest\nfrom tests.reexport import CASES\n"
+            "LOCAL = list(CASES)\n"
+            "@pytest.mark.parametrize('value', LOCAL)\n"
+            "def test_local(value):\n    assert value == 1\n",
+            False,
+        ),
+        (
+            "import pytest\nfrom tests.reexport import CASES\n"
+            "@pytest.fixture(params=CASES)\ndef val(request):\n    return request.param\n"
+            "def test_local(val):\n    assert val == 1\n",
+            False,
+        ),
+        (
+            "import pytest\nfrom tests.foreign_cases import foreign_mark\n"
+            "@pytest.mark.parametrize('v', [pytest.param(1, marks=foreign_mark)])\n"
+            "def test_local(v):\n    assert v == 1\n",
+            False,
+        ),
+        (
+            "from tests.reexport import built_fixture\n"
+            "def test_local():\n    assert True\n",
+            False,
+        ),
+        # Positive controls: ordinary harmless imported helper and pure data params.
+        (
+            "from tests.foreign_cases import CASES\n"
+            "def test_local():\n    assert len(CASES) == 1\n",
+            True,
+        ),
+        (
+            "import pytest\nfrom tests.harmless import ITEMS, add_one\n"
+            "@pytest.mark.parametrize('value', ITEMS)\n"
+            "def test_local(value):\n    assert add_one(value) > 1\n",
+            True,
+        ),
+    ],
+)
+def test_imported_parametrization_and_fixture_marks(
+    main: Main, source: str, allowed: bool
+) -> None:
+    """Imported marked parameters and fixtures are refused; harmless helpers pass."""
+    main.commit(
+        "Add helper modules",
+        {
+            "tests/__init__.py": "",
+            "tests/foreign_cases.py": (
+                "import pytest\n"
+                "CASES = [pytest.param(1, marks=pytest.mark.synthesis)]\n"
+                "@pytest.fixture(params=CASES)\n"
+                "def specimen(request):\n    return request.param\n"
+                "@pytest.fixture(autouse=True, params=CASES)\n"
+                "def auto_specimen(request):\n    return request.param\n"
+                "def make_fix():\n"
+                "    return pytest.fixture(params=CASES)(lambda request: request.param)\n"
+                "built_fixture = make_fix()\n"
+                "foreign_mark = pytest.mark.synthesis\n"
+            ),
+            "tests/reexport.py": (
+                "from tests.foreign_cases import (\n"
+                "    CASES as CASES,\n"
+                "    auto_specimen as auto_specimen,\n"
+                "    built_fixture as built_fixture,\n"
+                "    specimen as specimen,\n"
+                ")\n"
+            ),
+            "tests/harmless.py": (
+                "ITEMS = (1, 2, 3)\ndef add_one(x: int) -> int:\n    return x + 1\n"
+            ),
+        },
+    )
+    main.push()
+    main.commit(MARKED, {"tests/test_host.py": source})
+    assert guard.host_test(main.root, "tests/test_host.py", "HEAD") is allowed
+    assert main.check() == (0 if allowed else 1)
+
+
 def test_host_test_is_named_nowhere_else(main: Main) -> None:
     """Another file could import it or select it for a job of its own."""
     main.commit("Use the test", {"scripts/run.sh": "pytest tests/test_host.py\n"})
@@ -714,6 +827,26 @@ def test_missing_tool_stops_the_check(
     monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.raises(guard.GuardError):
         guard.pushes(tmp_path)
+    with pytest.raises(guard.GuardError):
+        guard.started(tmp_path)
+
+
+def test_ambiguous_run_list_and_graphql_errors_stop_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Duplicate workflow run database IDs and GraphQL errors with rc 0 fail closed."""
+    dup_a = run_node(100, "a" * 40)
+    dup_b = {**run_node(101, "b" * 40), "databaseId": dup_a["databaseId"]}
+    fake_tool(tmp_path, monkeypatch, "[]", listed_runs(dup_a, dup_b))
+    with pytest.raises(guard.GuardError):
+        guard.started(tmp_path)
+    partial_error = json.dumps(
+        {
+            "data": {"resource": {"runs": {"nodes": [run_node(100, "a" * 40)]}}},
+            "errors": [{"message": "partial data"}],
+        }
+    )
+    fake_tool(tmp_path, monkeypatch, "[]", partial_error)
     with pytest.raises(guard.GuardError):
         guard.started(tmp_path)
 

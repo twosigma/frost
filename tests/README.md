@@ -7506,20 +7506,25 @@ one; a missed input is bounded three ways:
   the marker, and removes the marker.
 - **Every tenth `main` run.** The gate job counts pushes to `main` in the
   Actions cache, except those marked [`[no-rtl]`](#landing-without-rtl). A
-  rerun keeps its count. The cache can return an older count, so
-  `tests/ci_main_runs.py` compares the restored one with GitHub's list of the
-  newest 100 CI runs. The count continues only if GitHub lists every run since
-  the one that began the block of ten, the count knows each of them whose gate
-  ended, and this run is not older than the block. If one of these fails, or
-  after a successful lookup with no match, a lifetime starts at count 0. That
-  run proves everything and saves fresh passes for run 1 once the gate confirms
-  the count was saved. If the lookup fails, GitHub does not list the runs, or
-  the gate cannot verify the count, the gate still succeeds and each job reports
-  that it proves every check without reading or writing markers. Within a
-  lifetime, a `main` run reuses only markers from its own block of ten counts
-  written at or before its count. The first run of each block reuses nothing.
-  Unfinished checks stay due, so a stale pass can be reported by at most nine
-  consecutive counted runs.
+  rerun whose own count entry is still in the cache keeps its count. The cache
+  can return an older count, so `tests/ci_main_runs.py` compares the restored
+  one with GitHub's list of the newest 100 CI runs. The query rejects GraphQL
+  errors, duplicate run or attempt IDs, unrecognized attempt statuses, and
+  missing required timestamps. The count continues only if GitHub lists the
+  current run and every run since the one that began the block of ten, the
+  count knows each of them whose gate ended, this run has not already been
+  counted, and this run is not older than the block. If a rerun's own count
+  entry was evicted, the step fails closed so that reuse is disabled for that
+  rerun without advancing or overwriting a newer run's count. If another
+  continuity check fails, or after a successful lookup with no match, a
+  lifetime starts at count 0. That run proves everything and saves fresh passes
+  for run 1 once the gate confirms the count was saved. If the lookup fails,
+  GitHub does not list the runs (including the current run), or the gate cannot
+  verify the count, the gate still succeeds and each job reports that it proves
+  every check without reading or writing markers. Within a lifetime, a `main`
+  run reuses only markers from its own block of ten counts written at or before
+  its count. The first run of each block reuses nothing. Unfinished checks stay
+  due, so a stale pass can be reported by at most nine consecutive counted runs.
 - **Forcing.** Start a full manual CI run on a branch with `reprove`
   set, or push to `main` a head commit that contains `[reprove]` (a pull
   request's commits do not carry it to the run). Changing `SALT` in
@@ -7569,15 +7574,22 @@ and manual runs simulate everything.
 - the identity of the tool image, the run that began the current block of ten
   counted `main` runs, a schema version and a salt constant.
 
-The planner refuses an expression in the workflow definition of these jobs or
-in their actions if it can differ between two runs with one key. An expression
-can use constants of the repository and the event, the matrix row and the
-variables that the workflow defines. `RUN_VALUES` lists every other value, such
-as `github.sha` or the output of a step, with the fields that can use it. These
-fields choose a step, name an artifact or a cache entry, fetch the image or a
-simulator that is checked against a digest, or belong to the reuse itself. The
-matrix expressions are checked as well. A job reuses and records nothing if
-GitHub gave it another matrix row than the planner.
+The planner refuses an expression or shell variable in the workflow definition
+of these jobs, the shared simulator builder, or any of their local actions
+(including `sim-reuse` and `sim-record`) if it can differ between two runs with
+one key. An expression can use constants of the repository and the event, keyed
+properties of the matrix row, and workflow-defined variables. `RUN_VALUES`
+scopes every other value — such as `github.sha`, `strategy.job-index`, bare
+`matrix`, naming-only matrix fields omitted from keys (`matrix.artifact_index`),
+or step outputs — to one `(job or action, step, field)`. These scoped entries
+choose steps, name artifacts or cache entries, fetch digest-checked images or
+simulators, pass each job's own matrix output, or wire the reuse actions
+themselves. Seed fallbacks (`steps.reuse.outputs.seed || format(...)` and the
+shared vector `campaign_seed` fallback) are permitted only in the verified seed
+fields of simulation steps preceded by the `sim-reuse` step (or `test-rvv`'s
+job environment). `RUN_STATEMENTS` likewise scopes the permitted shell
+run-variable statements to their exact `(job or action, step)`. A job reuses
+and records nothing if GitHub gave it another matrix row than the planner.
 
 Before a job simulates, it deletes every other tracked file from its checkout.
 The job that builds the shared simulators does the same. Code that opens, lists
@@ -7624,20 +7636,28 @@ A job that simulated saves a record of its pass in the Actions cache if
 
 The record only describes the pass. Whether it counts follows from GitHub's
 list of the newest 100 CI runs, which has the result of every attempt of a job,
-including one that was cancelled, ran out of time or lost its runner. A job that
-finds a record asks for the attempts of its own name in the pushes to `main`. It
-is skipped only if
+including one that was cancelled, ran out of time or lost its runner. The
+GraphQL query uses a 45-second timeout (leaving headroom inside the two-minute
+generated-vector lookup step) and fails closed on GraphQL `errors` (even with
+exit status 0), duplicate workflow run or attempt IDs, unrecognized attempt
+statuses, truncated attempt lists, or missing required timestamps. A job that
+finds a record asks for the attempts of its own name in the pushes to `main`.
+It is skipped only if
 
-- the list has every run since the one that began the block of ten;
-- the list shows this job as running, and the job that recorded the pass as
-  passed to its last step;
+- the list has every run from the one that began the block of ten through the
+  newest listed run, with the block start present in the returned interval;
+- the list shows this job as running (in a run at or after the block start),
+  and the job that recorded the pass as passed to its last step;
 - every attempt that ended after that job had begun passed too, whatever its key
   was;
-- no other attempt is running. One that waits for a runner does not count.
+- no other attempt is running. Recognized unstarted statuses (`QUEUED`,
+  `WAITING`, `PENDING`, `REQUESTED`) do not count; any unrecognized status
+  forces simulation.
 
-Otherwise it simulates. It also does so if GitHub does not answer. The order in
-which jobs save records does not matter, and a lost or old cache entry cannot
-bring back a pass that a later attempt ended. A skipped job saves nothing.
+Otherwise it simulates. It also does so if GitHub does not answer or times out.
+The order in which jobs save records does not matter, and a lost or old cache
+entry cannot bring back a pass that a later attempt ended. A skipped job saves
+nothing.
 
 Inputs that the key misses, such as a change of the hosted runner, are bounded
 as they are for proofs. The first run of each block of ten simulates everything
@@ -7663,8 +7683,15 @@ A marked push may change Markdown, text, figures and recorded data in `docs/`,
 `HOST_TESTS` in `tests/ci_landing_guard.py` lists. Only the Fast Python job runs
 those. Every other job names its own test files, and no other file names one of
 these. They import modules by name, define all their tests themselves, and use
-no mark that selects a job. A test, base class or mark from another module is
-refused, because it could carry such a mark. A push without the marker adds a
+no mark that selects a job. A test, base class, decorator or fixture from
+another module is refused, and `host_test` resolves imported modules and
+re-exports at the commit so that imported fixtures (including `autouse`
+fixtures) and imported `@pytest.mark.parametrize` or `@pytest.fixture(params=)`
+inputs that can carry `pytest` marks are refused while ordinary host helper
+imports remain allowed. This static check is paired with explicit test-file
+lists in the synthesis jobs and actual pytest collection checks
+(`test_host_tests_have_no_mark_of_another_job` and
+`test_synthesis_jobs_select_each_test_once`). A push without the marker adds a
 file to the list, or takes it off if another file starts to use it.
 
 The `check-no-rtl` job fails the run if the push changes anything else. It
