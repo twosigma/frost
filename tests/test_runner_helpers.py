@@ -1992,3 +1992,25 @@ def test_app_uses_effective_simulator_memory(monkeypatch: pytest.MonkeyPatch) ->
         assert "SIM_MEM_SIZE_BYTES" not in os.environ
     finally:
         runner.restore_environment()
+
+
+def test_application_snapshot_leaves_out_documentation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A simulation gets every file beside its program except Markdown."""
+    application = tmp_path / "sw/apps/hello_world"
+    (application / "build").mkdir(parents=True)
+    for name in ("README.md", "hello_world.c", "sw.mem"):
+        (application / name).write_text(name)
+    monkeypatch.setenv("FROST_COCOTB_LOCK_DIR", str(tmp_path / "locks"))
+    monkeypatch.setenv("FROST_COCOTB_WORK_DIR", str(tmp_path / "work"))
+    runner = test_run_cocotb.CocotbRunner(
+        "cocotb_tests.test_real_program", "frost", "hello_world"
+    )
+    runner.repository_root_directory = tmp_path
+    monkeypatch.setattr(runner, "_compile_app", lambda: True)
+
+    assert runner._compile_app_isolated()
+    snapshot = tmp_path / "work/apps/hello_world"
+    assert {path.name for path in snapshot.iterdir()} == {"hello_world.c", "sw.mem"}
+    assert runner._get_program_memory_file() == "apps/hello_world/sw.mem"

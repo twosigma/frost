@@ -11404,7 +11404,8 @@ class CocotbRunner:
                     shutil.rmtree(dst_dir)
                 dst_dir.mkdir(parents=True, exist_ok=True)
                 for entry in src_dir.iterdir():
-                    if entry.is_file():
+                    # No build or simulation reads the documentation.
+                    if entry.is_file() and entry.suffix != ".md":
                         shutil.copy2(entry, dst_dir / entry.name)
                 self._app_snapshot_dir = dst_dir
                 return True
