@@ -36,9 +36,9 @@ arr: hierarchy -check -top coherence_array
 ctrl: read -sv cache_perf_pkg.sv coherence_pkg.sv
 ctrl: read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
 ctrl: read -sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv
-overlap_l1d_prove: read -formal -sv -D WRITE_OVERLAP_PROOF coherence_read_payload.sv coherence_l1d.sv
-overlap_l1d_cover: read -formal -sv -D WRITE_OVERLAP_PROOF -D WRITE_OVERLAP_TRACE coherence_read_payload.sv coherence_l1d.sv
-overlap_trace_bmc: read -formal -sv -D WRITE_OVERLAP_PROOF -D WRITE_OVERLAP_TRACE coherence_read_payload.sv coherence_l1d.sv
+overlap_l1d_prove: read -formal -sv -D WRITE_OVERLAP_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+overlap_l1d_cover: read -formal -sv -D WRITE_OVERLAP_PROOF -D WRITE_OVERLAP_TRACE coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+overlap_trace_bmc: read -formal -sv -D WRITE_OVERLAP_PROOF -D WRITE_OVERLAP_TRACE coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 ctrl: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 -set STORE_RECORDS 4 -set WRITE_OVERLAP 1 coherence_l1d
 ctrl: hierarchy -check -top coherence_l1d
 script free_undefined.ys
@@ -74,6 +74,7 @@ opt_clean
 ../hw/rtl/lib/cache/coherence_array.sv
 ../hw/rtl/lib/cache/coherence_request_endpoint.sv
 ../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
 ../hw/rtl/lib/cache/coherence_l1d.sv
 ../hw/rtl/lib/cache/coherence_read_owners.sv
 ../hw/rtl/lib/cache/coherence_miss_credit.sv

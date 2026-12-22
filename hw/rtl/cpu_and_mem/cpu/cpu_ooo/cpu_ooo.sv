@@ -2942,7 +2942,7 @@ module cpu_ooo #(
       .MEM_RESPONSE_ERRORS(VARIABLE_UNCACHED),
       .SPLIT_RS_DISPATCH(1'b1),
       .ENABLE_DISPATCH_DONE_REPAIR(1'b1),
-      // u_dispatch never fires slot 2 behind a slot-1 branch
+      // u_dispatch never fires a slot-2 branch behind a slot-1 branch
       // (slot2_resources_ok), and the requests below reach the ROB with only
       // alloc_valid cleared, so the ROB value RAMs can share one link bank.
       .ROB_SHARED_LINK_BANK(1'b1),

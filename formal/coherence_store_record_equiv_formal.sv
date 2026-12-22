@@ -510,6 +510,7 @@ module coherence_l1d_record_equiv_formal #(
       .i_u_valid(i_u_valid),
       .o_u_ready(u_ready4),
       .i_u(i_u),
+      .o_probe_filter_events(),
       .o_perf_events(perf4),
       .o_fatal(fatal4),
       .o_fatal_addr(fatal_addr4)
@@ -608,6 +609,7 @@ module coherence_l1d_record_equiv_formal #(
       .i_u_valid(i_u_valid),
       .o_u_ready(u_ready8),
       .i_u(i_u),
+      .o_probe_filter_events(),
       .o_perf_events(perf8),
       .o_fatal(fatal8),
       .o_fatal_addr(fatal_addr8)

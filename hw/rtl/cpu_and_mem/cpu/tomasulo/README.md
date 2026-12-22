@@ -261,9 +261,10 @@ instruction traps and its result never retires.
 
 The 64-bit fetch aligner delivers one or two instructions per cycle,
 compressed or full size, including pairs that straddle two fetch words. It
-drops slot 2 when slot 1 is control flow or serializing, when slot 2 is
-serializing, an FP compute op or a vector instruction, or when slot 2 does not fit in the fetch
-window.
+can pair a conditional branch in slot 1 with a non-control instruction on
+the sequential path. PD discards that partner if it predicts taken. Jumps
+end a bundle. Neither slot may be serializing, and slot 2 must have all its
+parcels available and cannot be an FP compute op or a vector instruction.
 
 Dispatch fires the pair as a unit after checking that every target structure
 has room for both, so slot 2 never allocates alone. Slot 2 has its own RAT
@@ -278,9 +279,9 @@ stays idle because slot 2 never carries an FP compute op). One cycle
 later the wrapper checks the ROB and, if the producer is done, wakes the RS
 entry with its value.
 
-The checkpoint pool saves at most one checkpoint per cycle. That is enough
-because control flow in slot 1 ends the pair; when slot 2 is the branch, its
-snapshot includes slot 1's rename. See [dispatch](dispatch/README.md) for the
+Each bundle contains at most one branch or jump. Its checkpoint excludes
+slot 2's rename when the branch is in slot 1 and includes slot 1's rename
+when the branch is in slot 2. See [dispatch](dispatch/README.md) for the
 bundle rules.
 
 ### 2-wide commit

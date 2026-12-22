@@ -47,6 +47,7 @@ hw/rtl/lib/cache/coherence_home.sv: read_arbiter.i_rst
 hw/rtl/lib/cache/coherence_home.sv: rst_leaf
 hw/rtl/lib/cache/coherence_home_array.sv: plru_we
 hw/rtl/lib/cache/coherence_home_array.sv: tag_we[way]
+hw/rtl/lib/cache/coherence_l1d_page_filter.sv: shadow_init
 hw/rtl/lib/cache/line_port_axi_bridge.sv: if (i_axi_rst)
 hw/rtl/lib/cache/line_port_axi_bridge.sv: if (i_rst)
 hw/rtl/lib/cache/line_port_axi_bridge.sv: o_axi_arvalid

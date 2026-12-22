@@ -456,7 +456,7 @@ async def test_slot2_jal_does_not_create_unresolved_branch_stall(dut: Any) -> No
 async def test_slot1_branch_class_ignores_a_waiting_slot2_jal(dut: Any) -> None:
     """A slot-1 branch's save is unresolved while a JAL waits in slot 2.
 
-    Slot 2 cannot dispatch behind a slot-1 branch, but its request still
+    A JAL cannot dispatch behind a slot-1 branch, but its request still
     carries the JAL's class; slot 1's class must decide.
     """
     await _setup_test(dut)

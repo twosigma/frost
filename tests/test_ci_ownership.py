@@ -806,6 +806,8 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_linux_stress.py::test_stress_vector_first_use_restore",
         # The local pytest wrapper covers the three named manual cpu-pmap builds.
         "tests/test_pmap.py::test_cpu_top_pmap",
+        # Probe page filter mutations, run by name against the filter proofs.
+        "tests/test_coherence_l1d_page_filter_mutations.py::test_page_filter_rejects_planted_bug",
     }
     assert {node.partition("[")[0] for node in nodes - explicit} == cli.keys() | local
 

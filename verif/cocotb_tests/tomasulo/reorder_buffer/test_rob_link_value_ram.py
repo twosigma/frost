@@ -45,8 +45,12 @@ async def test_allocation_overrides_and_reused_addresses(dut: Any) -> None:
             [cycle, 0] if initializing else [rng.randrange(depth) for _ in range(2)]
         )
         branches = [0, 0] if initializing else [rng.randrange(2) for _ in range(2)]
-        if branches[0]:
+        if branches[0] and branches[1]:
             enables[1] = 0
+        if not initializing and cycle % 16 == 0:
+            # A branch owns the link bank while its partner selects zero.
+            enables = [1, 1]
+            branches = [1, 0]
         links = [rng.getrandbits(link_width) for _ in range(2)]
         cdb_enables = [0, 0] if initializing else [rng.randrange(2) for _ in range(2)]
         # Frequently collide with live and staged allocations and the other CDB.

@@ -37,6 +37,7 @@ from check_fetch_queue_refinement import (  # noqa: E402
 )
 
 HART = "hw/rtl/cpu_top/frost_hart.sv"
+OWNER = "hw/rtl/cpu_top/frost_fetch_owner.sv"
 
 
 def prove(mutation=False):
@@ -53,13 +54,29 @@ def prove(mutation=False):
     modules = []
     for kind in ("gold", "gate"):
         source = git_source(HART) if kind == "gold" else (ROOT / HART).read_text()
+        owner = git_source(OWNER) if kind == "gold" else (ROOT / OWNER).read_text()
+        if kind == "gold":
+            # Use one two-word selector for payload, validation and drain.
+            # Keep the owner's hold, reload and bypass logic inside the proof.
+            source = source.replace("  logic [1:0] provider_ctl_q, provider_btb_q;", "")
+            for net in ("provider_btb_q", "provider_ctl_q"):
+                source = source.replace(f".o_{net}({net}),", "")
+                source = source.replace(net + "[", "provider_q[")
+                assert net not in source
+                owner = "".join(
+                    line for line in owner.splitlines(keepends=True) if net not in line
+                )
         if mutation and kind == "gate":
-            needle = "provider_btb_q <= fetch_pa0_is_cached;"
-            assert source.count(needle) == 1
-            source = source.replace(needle, "provider_btb_q <= !fetch_pa0_is_cached;")
+            needle = "provider_ctl_q <= i_provider_sel;"
+            assert owner.count(needle) == 1
+            owner = owner.replace(needle, "provider_ctl_q <= ~i_provider_sel;")
         path = work / f"{kind}.sv"
         path.write_text(source)
-        sources = [str(path) if Path(s) == ROOT / HART else s for s in unit.sources]
+        owner_path = work / f"{kind}_owner.sv"
+        owner_path.write_text(owner)
+        replacements = {ROOT / HART: str(path), ROOT / OWNER: str(owner_path)}
+        sources = [replacements.get(Path(s), s) for s in unit.sources]
+        assert all(sources.count(p) == 1 for p in replacements.values())
         argfile = work / f"{kind}.f"
         argfile.write_text(
             shlex.join(
@@ -83,6 +100,7 @@ def prove(mutation=False):
                 f"read_slang -f {argfile}",
                 "hierarchy -check -top frost_hart",
                 "proc -norom",
+                "flatten frost_hart/c:u_fetch_owner",
                 "expose -evert frost_hart/c:*",
                 "hierarchy -top frost_hart",
                 "flatten",
@@ -106,7 +124,7 @@ def prove(mutation=False):
         sorted(set(states[1]) - set(paired.values())),
     ]
     assert not free[0], free[0]
-    assert len(free[1]) == 2, free[1]
+    assert len(free[1]) == 4, free[1]
     for nxt, suffix in ((False, "q"), (True, "d")):
         probe(gold, states[0], "provider_q", f"selector_{suffix}", nxt)
         for net in ("provider_ctl_q", "provider_btb_q"):
@@ -196,7 +214,7 @@ def prove(mutation=False):
         reference=REFERENCE_BY_PATH[HART],
         source_sha256={
             kind: hashlib.sha256((work / f"{kind}.sv").read_bytes()).hexdigest()
-            for kind in ("gold", "gate")
+            for kind in ("gold", "gate", "gold_owner", "gate_owner")
         },
         proved=not mutation,
         mutation_caught=mutation,

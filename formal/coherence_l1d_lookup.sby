@@ -17,7 +17,7 @@ read -sv cache_perf_pkg.sv
 read -sv coherence_pkg.sv
 read -sv coherence_request_endpoint.sv
 read -sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
-read -formal -sv -D LOOKUP_SELECT_PROOF coherence_read_payload.sv coherence_l1d.sv
+read -formal -sv -D LOOKUP_SELECT_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 read -sv coherence_store_buffer.sv
 read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
 single: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d
@@ -26,10 +26,10 @@ stream: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -s
 # The reads defer elaboration, so the submodule instances exist only after
 # hierarchy. Their outputs then become free inputs: the store buffer, the
 # request and put endpoints, the read selection, flags, owners and payload,
-# the grant selection, the miss credit, the read stream and the array. No
-# other module instance may remain.
+# the grant selection, the miss credit, the read stream, the array and the
+# probe page filter. No other module instance may remain.
 hierarchy -top coherence_l1d
-delete t:*coherence_read_flags* t:*coherence_read_payload* t:*coherence_read_stream* t:*coherence_store_buffer* t:*coherence_request_endpoint* t:*coherence_grant_select* t:*coherence_read_owners* t:*coherence_miss_credit* t:*coherence_put_endpoint* t:*coherence_read_select* t:*coherence_array*
+delete t:*coherence_read_flags* t:*coherence_read_payload* t:*coherence_read_stream* t:*coherence_store_buffer* t:*coherence_request_endpoint* t:*coherence_grant_select* t:*coherence_read_owners* t:*coherence_miss_credit* t:*coherence_put_endpoint* t:*coherence_read_select* t:*coherence_array* t:*coherence_l1d_page_filter*
 select -assert-none coherence_l1d/t:$paramod* coherence_l1d/t:\\*
 hierarchy -top coherence_l1d
 script free_undefined.ys
@@ -66,6 +66,7 @@ opt_clean
 ../hw/rtl/lib/cache/coherence_array.sv
 ../hw/rtl/lib/cache/coherence_request_endpoint.sv
 ../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
 ../hw/rtl/lib/cache/coherence_l1d.sv
 ../hw/rtl/lib/cache/coherence_read_owners.sv
 ../hw/rtl/lib/cache/coherence_miss_credit.sv
