@@ -4229,7 +4229,10 @@ def _check_no_rva23_in_default_images(external: Path, scripts: list[Path]) -> No
     assert re.findall(r'^BR2_ROOTFS_OVERLAY="([^"]*)"$', config, re.M) == [
         "$(BR2_EXTERNAL_FROST_PATH)/" + DEFAULT_OVERLAY
     ], "another overlay needs its files listed here"
-    assert "BR2_ROOTFS_POST_BUILD_SCRIPT" not in config, "a script can install files"
+    hooks = "POST_BUILD_SCRIPT|POST_FAKEROOT_SCRIPT|SKELETON_CUSTOM"
+    assert not re.search(rf"^BR2_ROOTFS_(?:{hooks})", config, re.M), (
+        "a script or skeleton can install unlisted files"
+    )
 
 
 def test_default_images_leave_out_the_rva23_suites() -> None:
@@ -4292,4 +4295,29 @@ def test_default_image_guard_rejects_install_commands(
         f"define EXTRA_INSTALL_TARGET_CMDS\n\t{command}\nendef\n"
     )
     with pytest.raises(AssertionError):
+        _check_no_rva23_in_default_images(external, [])
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        'BR2_ROOTFS_POST_BUILD_SCRIPT="/elsewhere/install.sh"',
+        'BR2_ROOTFS_POST_FAKEROOT_SCRIPT="/elsewhere/install.sh"',
+        "BR2_ROOTFS_SKELETON_CUSTOM=y",
+        'BR2_ROOTFS_OVERLAY="/elsewhere/overlay"',
+    ],
+)
+def test_default_image_guard_rejects_other_install_routes(
+    tmp_path: Path, setting: str
+) -> None:
+    """Another hook, skeleton or overlay could install files nothing lists."""
+    external = tmp_path / "external"
+    shutil.copytree(
+        REPO_ROOT / "linux" / "buildroot-external",
+        external,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    defconfig = external / "configs" / "frost_rv64_defconfig"
+    defconfig.write_text(defconfig.read_text() + setting + "\n")
+    with pytest.raises(AssertionError, match="unlisted files|listed here"):
         _check_no_rva23_in_default_images(external, [])
