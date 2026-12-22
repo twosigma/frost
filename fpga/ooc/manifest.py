@@ -1356,6 +1356,10 @@ def projections(case, action):
     # could choose one still revalidates. flow.tcl uses 2 without it.
     if case["build"]["threads"] != BUILD["threads"]:
         values["threads"] = case["build"]["threads"]
+    # Record has_vector_events only when present, so format-2 stages sealed
+    # before vector event counters existed still revalidate byte for byte.
+    if not f.has_vector_events:
+        values.pop("has_vector_events", None)
     scalars = [
         f"{k} {int(v) if type(v) is bool else 'default' if v is None else v}"
         for k, v in values.items()
