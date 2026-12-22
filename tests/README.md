@@ -4224,8 +4224,8 @@ runs N consecutive slices in three vector jobs per slice. The first
 zero-based slice is `(main_run * N) % 20`, wrapping after slice 19. The
 gate counts main pushes that start, except those marked
 [`[no-rtl]`](#landing-without-rtl), keeps the count on a rerun and
-restarts at zero if its cached count is lost. If the gate supplies no
-count, the workflow uses its run number.
+restarts at zero if its cached count is lost or may be out of date. If the
+gate supplies no count, the workflow uses its run number.
 
 Adding the `run-ci` label to a pull request runs the PR number modulo 20
 as its slice. Regular manual CI uses the workflow run number modulo 20
@@ -7506,18 +7506,20 @@ one; a missed input is bounded three ways:
   the marker, and removes the marker.
 - **Every tenth `main` run.** The gate job counts pushes to `main` in the
   Actions cache, except those marked [`[no-rtl]`](#landing-without-rtl). A
-  rerun keeps its count. The saved count names its run. If GitHub lists a later
-  counted run that started and left no count, the saved one is out of date. A
-  successful lookup with no match, or with a count that is out of date,
-  starts a new lifetime at count 0. That run proves everything and saves
-  fresh passes for run 1 once the gate confirms the count was saved. If the
-  lookup fails, GitHub does not list the runs, or the gate cannot verify the
-  count, the gate still succeeds
-  and each job reports that it proves every check without reading or writing
-  markers. Within a lifetime, a `main` run reuses only markers from its own
-  block of ten counts written at or before its count. The first run of each
-  block reuses nothing. Unfinished checks stay due, so a stale pass can be
-  reported by at most nine consecutive `main` runs.
+  rerun keeps its count. The cache can return an older count, so
+  `tests/ci_main_runs.py` compares the restored one with GitHub's list of the
+  newest 100 CI runs. The count continues only if GitHub lists every run since
+  the one that began the block of ten, the count knows each of them whose gate
+  ended, and this run is not older than the block. If one of these fails, or
+  after a successful lookup with no match, a lifetime starts at count 0. That
+  run proves everything and saves fresh passes for run 1 once the gate confirms
+  the count was saved. If the lookup fails, GitHub does not list the runs, or
+  the gate cannot verify the count, the gate still succeeds and each job reports
+  that it proves every check without reading or writing markers. Within a
+  lifetime, a `main` run reuses only markers from its own block of ten counts
+  written at or before its count. The first run of each block reuses nothing.
+  Unfinished checks stay due, so a stale pass can be reported by at most nine
+  consecutive counted runs.
 - **Forcing.** Start a full manual CI run on a branch with `reprove`
   set, or push to `main` a head commit that contains `[reprove]` (a pull
   request's commits do not carry it to the run). Changing `SALT` in
@@ -7551,25 +7553,37 @@ and manual runs simulate everything.
 `tests/ci_sim_reuse.py` gives each job a key, a SHA-256 over:
 
 - the mode and contents of every tracked file that the job can see, and the
-  commit of every submodule;
-- the registry entry and the scheduling budgets of each test that the job runs
-  or that its scripts look up, its matrix row and its Verilator settings;
-- `tests/test_run_cocotb.py` without the statements that only list tests;
-- the workflow's definitions of the job and of every job that it needs, and the
-  settings that all jobs share;
+  commit of every submodule. The runner `tests/test_run_cocotb.py` and the two
+  files of time budgets enter only with their modes and the parts named below;
+- the registry entry and the scheduling budgets of each test that the job
+  collects or that its scripts look up;
+- the parameters, id and marks of each collected test, and whether it skips
+  itself;
+- the runner without the statements that only spell out tests;
+- the job's matrix row and its Verilator settings;
+- the workflow's definitions of the job and of every job that it needs, except
+  for their matrices, and the settings that all jobs share;
 - the environment variables that can change a simulation, which are the ones
   that `scripts/frost.py` passes to the image and those of the compilers and of
   Python;
-- the identity of the tool image, the current block of ten counted `main` runs,
-  a schema version and a salt constant.
+- the identity of the tool image, the run that began the current block of ten
+  counted `main` runs, a schema version and a salt constant.
 
-The planner refuses a workflow expression in these jobs that uses any other
-value, such as a repository variable.
+The planner refuses an expression in the workflow definition of these jobs or
+in their actions if it can differ between two runs with one key. An expression
+can use constants of the repository and the event, the matrix row and the
+variables that the workflow defines. `RUN_VALUES` lists every other value, such
+as `github.sha` or the output of a step, with the fields that can use it. These
+fields choose a step, name an artifact or a cache entry, fetch the image or a
+simulator that is checked against a digest, or belong to the reuse itself. The
+matrix expressions are checked as well. A job reuses and records nothing if
+GitHub gave it another matrix row than the planner.
 
 Before a job simulates, it deletes every other tracked file from its checkout.
-The job that builds the shared simulators does the same. A file outside the key
-can then not be read, listed or found by an import, and an added one either
-changes the key or is not there. These files stay:
+The job that builds the shared simulators does the same. Code that opens, lists
+or imports files can then not reach a file outside the key. Git's own directory
+names every tracked file and holds its contents, so the key does not cover a
+simulation that asks Git for them. These files stay:
 
 - `hw/` and `asic/sram/`, the HDL in `boards/`, the shared software,
   `tests/Makefile`, the fixtures, `Dockerfile` and most other files that are
@@ -7580,8 +7594,8 @@ changes the key or is not there. These files stay:
 - the Python files that its workflow steps, Makefiles and benches import or
   name, and those that these files import or name in turn;
 - all of a directory such as `fpga/` if one of those Python files is in it;
-- the runner and the two files of time budgets, which stay whole although only
-  the parts that the job uses enter its key.
+- the runner and the two files of time budgets. They stay whole, so for these
+  three files the key depends on the rules that pick the parts that a job uses.
 
 A job that needs a file that these rules miss fails, because the file is not
 there. Name the file in the code that uses it, or extend the rules. The jobs of
@@ -7597,26 +7611,41 @@ the coverage report and the campaign check cover every job. The logs of the
 vector TestRIG jobs are not part of a pass, so a skipped one uploads none. Its
 summary links to the run that simulated it.
 
-The newest record of a key in the Actions cache decides whether it has a pass:
+A job that simulated saves a record of its pass in the Actions cache if
 
-- A job records its start before it simulates and its result at the end. If it
-  fails, is cancelled, runs out of time or loses its runner, the newest record
-  is not a pass, and the next push simulates.
-- A job that repeats a known pass must find its start in the cache before it
-  simulates, or it fails.
-- A job records a pass only if its checkout, submodules and environment match
-  its key at the end, it left each file that it uploads, those files are in the
-  cache, and no other attempt with its key has started since.
-- Every counted `main` run renews the records of the passes that it reuses. A
-  pass that the run before did not record or renew is not used, because that
-  run may have failed without a record.
+- its checkout matches its key after the last download and again at the end:
+  every file has its contents, mode and type, nothing was added to the index or
+  the working tree, and each submodule that was fetched is there with its commit
+  and unchanged files. Only files that a `.gitignore` names, the job's outputs
+  and those of a compiler can be added. A change that is undone between the two
+  checks is not seen;
+- its environment matches its key;
+- it left each file that it uploads, and those files are in the cache.
+
+The record only describes the pass. Whether it counts follows from GitHub's
+list of the newest 100 CI runs, which has the result of every attempt of a job,
+including one that was cancelled, ran out of time or lost its runner. A job that
+finds a record asks for the attempts of its own name in the pushes to `main`. It
+is skipped only if
+
+- the list has every run since the one that began the block of ten;
+- the list shows this job as running, and the job that recorded the pass as
+  passed to its last step;
+- every attempt that ended after that job had begun passed too, whatever its key
+  was;
+- no other attempt is running. One that waits for a runner does not count.
+
+Otherwise it simulates. It also does so if GitHub does not answer. The order in
+which jobs save records does not matter, and a lost or old cache entry cannot
+bring back a pass that a later attempt ended. A skipped job saves nothing.
 
 Inputs that the key misses, such as a change of the hosted runner, are bounded
 as they are for proofs. The first run of each block of ten simulates everything
-with other seeds, so at most nine later counted runs can use a stale pass. In
-every run, one job in 20 is simulated although its pass is valid, chosen by a
-hash of its name and the commit. If it fails, the job names the run in which it
-had passed. A head commit message that contains `[resim]` runs every simulation,
+with other seeds, so at most nine later counted runs can use a stale pass.
+Marked runs can use it until the second run of the next block. In every run,
+about one job in 20 is simulated although its pass is valid, chosen by a hash of
+its name and the commit. If it fails, the job names the run in which it had
+passed. A head commit message that contains `[resim]` runs every simulation,
 `[reprove]` also runs every proof and synthesis check, and rerunning a job runs
 its simulation. Changing `SALT` in `tests/ci_sim_reuse.py` changes every key.
 
@@ -7652,10 +7681,15 @@ list of pushes.
 The marker does not select jobs. A marked push has the same jobs as any other
 push, and each of them decides from its inputs what it reuses. The run is
 outside the count of `main` runs. It uses the proof markers of the last ten
-counts, and the simulation results of the last block whose first run has
-finished. It saves no proof markers and renews no simulation results, because a
-counted run could be repeating the same check at the same time. A canary proof
-that fails there fails the run and leaves the marker for the counted runs.
+counts and the simulation results of the current block of ten. If the newest
+count is 10, 20 and so on, it uses the simulation results of the block before,
+because the run with that count may be simulating everything. This lasts until
+the next counted run, even if the run with that count has ended. It reuses
+nothing if the count may be out of date. A marked run saves neither a count nor
+proof markers, because a counted run could be repeating the same check at the
+same time. It records the simulations that it runs. While one of them runs, and
+after it failed, no run reuses an older pass of that job. A canary proof that
+fails there fails the run and leaves the marker for the counted runs.
 
 ### Job order and setup cost
 

@@ -18,6 +18,7 @@
 import argparse
 from collections import Counter, defaultdict
 from collections.abc import Iterator
+from dataclasses import astuple, dataclass
 import json
 from pathlib import Path
 from typing import Any
@@ -52,12 +53,26 @@ def shard_filter(shard: dict, tier: str) -> str:
     return f"({base}) or ({extra})" if extra else base
 
 
-def registry_tests(row: dict) -> list[str]:
-    """Apply the shard's pytest expressions to the registry's collected cases."""
+@dataclass(frozen=True)
+class Case:
+    """A test that pytest collects for a Cocotb row."""
+
+    name: str
+    # The node id, the parameters, and each mark's name and arguments. The marks
+    # of the test function and of its class are in the runner's code.
+    node: str
+    values: tuple[Any, ...]
+    marks: tuple[Any, ...]
+    # The test is collected, but skips itself in the row's memory tier.
+    skipped: bool
+
+
+def collected_cases(row: dict) -> list[Case]:
+    """Apply the row's pytest expressions to the registry, in collection order."""
     tier, shard = row["mem_config"], row["shard"]
     mark = Expression.compile(shard["pytest_mark"])
     keyword = Expression.compile(shard_filter(shard, tier))
-    names = []
+    cases = []
     for params, node in (
         (REAL_PROGRAM_TEST_PARAMS, "TestRealPrograms::test_real_program"),
         (UNIT_TEST_PARAMS, "TestUnitTests::test_unit"),
@@ -65,21 +80,31 @@ def registry_tests(row: dict) -> list[str]:
         for param in params:
             name = str(param.values[0])
             marks = {"cocotb", "slow", *(m.name for m in param.marks)}
-            nodeid = f"tests/test_run_cocotb.py::{node}[{name}]".casefold()
+            nodeid = f"tests/test_run_cocotb.py::{node}[{param.id}]"
+            text = nodeid.casefold()
 
             def matches_mark(k: str, /, **kwargs: str | int | bool | None) -> bool:
                 return not kwargs and k in marks
 
             def matches_name(k: str, /, **kwargs: str | int | bool | None) -> bool:
-                return not kwargs and k.casefold() in nodeid
+                return not kwargs and k.casefold() in text
 
-            if (
-                mark.evaluate(matches_mark)
-                and keyword.evaluate(matches_name)
-                and not (tier == "ddr" and name in DDR_TIER_EXCLUDE)
-            ):
-                names.append(name)
-    return names
+            if mark.evaluate(matches_mark) and keyword.evaluate(matches_name):
+                cases.append(
+                    Case(
+                        name,
+                        nodeid,
+                        tuple(param.values),
+                        tuple((m.name, m.args, dict(m.kwargs)) for m in param.marks),
+                        tier == "ddr" and name in DDR_TIER_EXCLUDE,
+                    )
+                )
+    return cases
+
+
+def registry_tests(row: dict) -> list[str]:
+    """Return the tests that a Cocotb row runs."""
+    return [case.name for case in collected_cases(row) if not case.skipped]
 
 
 def config_for(test: CocotbRunConfig, env: dict[str, str]) -> dict[str, str]:
@@ -276,17 +301,17 @@ def calibration_row(row: dict) -> bool:
 
 def reuse_rows(
     jobs: dict[str, Any], vectors: list[dict]
-) -> Iterator[tuple[str, str, dict, list[str]]]:
-    """List the rows of a push that can reuse a pass, with their registry tests."""
+) -> Iterator[tuple[str, str, dict]]:
+    """List the rows of a push that can reuse a pass.
+
+    Each one is the job's whole matrix row, which the job checks.
+    """
     for row in expand_matrix(job_matrix(coverage_only=False)):
         if not calibration_row(row):
             label = f"{row['mem_config']}/{row['shard']['name']}"
-            # The artifact name does not change what the job simulates.
-            selected = {k: v for k, v in row.items() if k != "artifact_index"}
-            yield "test-verilator", label, selected, registry_tests(row)
+            yield "test-verilator", label, row
     for row in aperture_matrix()["include"]:
-        label = f"{row['capacity_gib']}/{row['shard']['name']}"
-        yield "test-pa-width", label, row, row["tests"]
+        yield "test-pa-width", f"{row['capacity_gib']}/{row['shard']['name']}", row
     for job in (
         "test-arch-compliance",
         "test-riscv-tests",
@@ -294,33 +319,57 @@ def reuse_rows(
         "test-riscv-torture",
     ):
         for index, row in enumerate(expand_matrix(jobs[job]["strategy"]["matrix"])):
-            yield job, str(index), row, []
+            yield job, str(index), row
     for row in expand_matrix(jobs["test-testrig-vector"]["strategy"]["matrix"]):
-        yield "test-testrig-vector", f"{row['vlen']}/{row['shard']}", row, []
-    for index, row in enumerate(vectors):
-        # The report finds each shard's archive by its index.
-        label = f"{row['vlen']}-{row['mode']}-{row['part']}"
-        yield "test-rvv", label, {**row, "index": index}, []
+        yield "test-testrig-vector", f"{row['vlen']}/{row['shard']}", row
+    for row in vectors:
+        yield "test-rvv", f"{row['vlen']}-{row['mode']}-{row['part']}", row
+
+
+def keyed_row(job: str, row: dict, index: int) -> dict:
+    """Return the part of a matrix row that enters its key."""
+    if job == "test-verilator":
+        # The artifact name does not change what the job simulates.
+        return {k: v for k, v in row.items() if k != "artifact_index"}
+    # The report finds each vector shard's archive by its index.
+    return {**row, "index": index} if job == "test-rvv" else row
 
 
 def reuse_jobs(jobs: dict[str, Any], vectors: list[dict]) -> list[SimulationJob]:
     """Describe the jobs of a push that can reuse a pass."""
     builds = {(job, label): cases for job, label, cases in cocotb_jobs(jobs)}
-    return [
-        SimulationJob(
-            job,
-            label,
-            row,
-            builds.get((job, label), []),
-            {name: TEST_REGISTRY[name] for name in tests},
-            frozenset(
-                app_build_directory_name(app)
-                for name in tests
-                if (app := TEST_REGISTRY[name].app_name)
-            ),
+    positions: Counter[str] = Counter()
+    found = []
+    for job, label, row in reuse_rows(jobs, vectors):
+        # The aperture rows start the runner for each of their tests. Pytest
+        # collects the tests of the Cocotb rows.
+        cases = collected_cases(row) if job == "test-verilator" else []
+        tests = [case.name for case in cases if not case.skipped]
+        if job == "test-pa-width":
+            tests = row["tests"]
+        found.append(
+            SimulationJob(
+                job,
+                label,
+                keyed_row(job, row, positions[job]),
+                builds.get((job, label), []),
+                {name: TEST_REGISTRY[name] for name in tests},
+                frozenset(
+                    app_build_directory_name(app)
+                    for name in tests
+                    if (app := TEST_REGISTRY[name].app_name)
+                ),
+                collected=tuple(astuple(case) for case in cases),
+                skipped={
+                    case.name: TEST_REGISTRY[case.name]
+                    for case in cases
+                    if case.skipped
+                },
+                matrix=row,
+            )
         )
-        for job, label, row, tests in reuse_rows(jobs, vectors)
-    ]
+        positions[job] += 1
+    return found
 
 
 def push_vectors() -> list[dict]:
@@ -371,8 +420,8 @@ if __name__ == "__main__":
         help="Reuse main's passes",
     )
     parser.add_argument("--tools-id", default="")
-    parser.add_argument("--main-run", default="")
     parser.add_argument("--main-lifetime", default="")
+    parser.add_argument("--main-block", default="")
     args = parser.parse_args()
     pa_width_sweep = (
         args.full == "true"
@@ -396,9 +445,9 @@ if __name__ == "__main__":
         # The jobs of a pull request see the same files as those of main.
         context = push_context(
             *(
-                (args.tools_id, args.main_run, args.main_lifetime)
+                (args.tools_id, args.main_lifetime, args.main_block)
                 if reuse
-                else ("none", "0", "none")
+                else ("none", "none", "0")
             )
         )
         keys = reuse_plan(parse_vectors(args.vectors), context, reuse)

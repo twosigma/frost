@@ -20,3 +20,8 @@ runs:
         if [ "$GITHUB_JOB" != test-rvv ]; then
           echo "FROST_SIM_MODELS=1" >> "$GITHUB_ENV"
         fi
+
+    # Every keyed job uses this action last before it simulates, so its
+    # checkout is complete here (tests/ci_sim_reuse.py).
+    - shell: bash
+      run: python3 tests/ci_sim_reuse.py begin

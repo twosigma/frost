@@ -1,9 +1,6 @@
 name: Record a simulation result
-description: Save how a simulation job ended for later pushes to main with the same key
+description: Save the pass of a simulation job for later pushes to main with the same key
 inputs:
-  key:
-    description: The job's key (key of sim-reuse)
-    required: true
   status:
     description: The job's status
     required: true
@@ -11,8 +8,9 @@ runs:
   using: composite
   steps:
     # It checks the checkout, the submodules, the environment and the files
-    # that a pass must leave. A result that cannot be recorded does not change
-    # the job's status.
+    # that a pass must leave. A pass that cannot be recorded does not change
+    # the job's status. The job can fail after this action. A later push reuses
+    # the pass only if GitHub lists the whole job as passed.
     - id: record
       if: always()
       shell: bash
@@ -21,16 +19,9 @@ runs:
         STATUS: ${{ inputs.status }}
       run: python3 tests/ci_sim_reuse.py record --status "$STATUS"
 
-    - if: always() && steps.record.outputs.failed != ''
-      continue-on-error: true
-      uses: actions/cache/save@v6.1.0
-      with:
-        path: .ci-sim-reuse/state
-        key: ${{ steps.record.outputs.failed }}
-
     # The files that a reused job uploads again. The pass is recorded only if
     # they are found in the cache.
-    - if: always() && steps.record.outputs.evidence != ''
+    - if: steps.record.outputs.evidence != ''
       continue-on-error: true
       uses: actions/cache/save@v6.1.0
       with:
@@ -38,7 +29,7 @@ runs:
         key: ${{ steps.record.outputs.evidence }}
 
     - id: evidence
-      if: always() && steps.record.outputs.evidence != ''
+      if: steps.record.outputs.evidence != ''
       continue-on-error: true
       uses: actions/cache/restore@v6.1.0
       with:
@@ -46,24 +37,11 @@ runs:
         key: ${{ steps.record.outputs.evidence }}
         lookup-only: true
 
-    # Another run can simulate the same key at the same time. If its attempt
-    # started or failed after this one started, that attempt decides.
-    - id: newest
-      if: always() && steps.record.outputs.passed != ''
-      continue-on-error: true
-      uses: actions/cache/restore@v6.1.0
-      with:
-        path: .ci-sim-reuse/state
-        key: sim-state-v2-${{ inputs.key }}-newest
-        restore-keys: sim-state-v2-${{ inputs.key }}-
-        lookup-only: true
-
     - if: >-
-        always() && steps.record.outputs.passed != '' &&
-        steps.newest.outputs.cache-matched-key == steps.record.outputs.started &&
+        steps.record.outputs.pass != '' &&
         (steps.record.outputs.evidence == '' || steps.evidence.outputs.cache-hit == 'true')
       continue-on-error: true
       uses: actions/cache/save@v6.1.0
       with:
         path: .ci-sim-reuse/state
-        key: ${{ steps.record.outputs.passed }}
+        key: ${{ steps.record.outputs.pass }}

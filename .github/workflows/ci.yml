@@ -149,14 +149,16 @@ jobs:
       (!inputs.toggle_coverage && !inputs.integer_corners &&
       inputs.campaign != 'complete' && inputs.slice == '') }}
     runs-on: ubuntu-26.04
-    # The count of main runs is compared with the list of runs.
+    # The count of main runs is compared with GitHub's list of runs and jobs.
     permissions:
       contents: read
       actions: read
+      checks: read
     outputs:
       full: ${{ steps.select.outputs.full }}
       main_run: ${{ steps.count.outputs.main_run }}
       main_lifetime: ${{ steps.count.outputs.main_lifetime }}
+      main_block: ${{ steps.count.outputs.main_block }}
       no_rtl: ${{ steps.select.outputs.no_rtl }}
       # A clean miss starts a new lifetime. Run 0 proves everything and can
       # save markers for run 1. A failed lookup or an unconfirmed count
@@ -192,10 +194,16 @@ jobs:
       # Pushes to main are counted in the Actions cache. A run on main
       # reuses only pass markers written in its own block of ten counts
       # (tests/README.md#reusing-formal-and-synthesis-results). A rerun of
-      # the run keeps its count; a lost count starts again at 0. These steps
-      # cannot fail the gate: a count that cannot be kept turns reuse off.
-      # A [no-rtl] push runs beside the counted runs. It reads the newest
-      # count without adding to it, and saves neither a count nor markers.
+      # the run keeps its count. A count that may not be the newest starts
+      # again at 0. These steps cannot fail the gate: a count that cannot be
+      # kept turns reuse off. A [no-rtl] push runs beside the counted runs. It
+      # reads the newest count without adding to it, and saves neither a count
+      # nor markers.
+      - name: Checkout repository
+        continue-on-error: true
+        if: github.event_name == 'push'
+        uses: actions/checkout@v7.0.1
+
       - name: Restore the count of main runs
         continue-on-error: true
         id: restore-count
@@ -206,74 +214,15 @@ jobs:
           key: main-run-count-${{ github.run_id }}
           restore-keys: main-run-count-
 
+      # It compares the restored count with GitHub's list of runs.
       - name: Count this main run
         continue-on-error: true
         id: count
         if: github.event_name == 'push'
         env:
-          RERUN: ${{ steps.restore-count.outputs.cache-hit }}
+          MATCHED: ${{ steps.restore-count.outputs.cache-matched-key }}
           GH_TOKEN: ${{ github.token }}
-          # Prints every counted run that left no count after the one with the
-          # given number. A run whose gate has not ended can save its count
-          # yet. A run that waits, or was replaced while it waited, has no
-          # jobs.
-          UNCOUNTED: |
-            import json, os, subprocess, sys
-
-            def api(path):
-                path = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/{path}"
-                command = ["gh", "api", f"{path}per_page=100"]
-                answer = subprocess.run(command, check=True, stdout=subprocess.PIPE)
-                return json.loads(answer.stdout)
-
-            saved, this = int(sys.argv[1]), int(os.environ["GITHUB_RUN_NUMBER"])
-            runs = api("workflows/ci.yml/runs?branch=main&event=push&")["workflow_runs"]
-            if len(runs) == 100 and all(run["run_number"] > saved for run in runs):
-                print("more than 100 runs")
-            for run in runs:
-                marked = "[no-rtl]" in run["head_commit"]["message"].lower()
-                if saved < run["run_number"] < this and not marked:
-                    found = api(f"runs/{run['id']}/jobs?")
-                    counting = any(
-                        job["name"] == "Select jobs" and job["status"] != "completed"
-                        for job in found["jobs"]
-                    )
-                    if found["total_count"] and not counting:
-                        print("run", run["id"])
-        run: |
-          # The file holds the count, its lifetime and the number of the run
-          # that saved it. The lifetime is the run that started the count,
-          # which changes when a lost count starts again.
-          read -r previous lifetime number 2>/dev/null < .ci-main-runs/count || true
-          for value in "$previous" "$lifetime" "$number"; do
-            case "$value" in "" | *[!0-9]*) previous="" ;; esac
-          done
-          if [ -n "$previous" ] && [ "$RERUN" != true ]; then
-            # An older count returns if a run could not save its own.
-            uncounted=$(python3 -c "$UNCOUNTED" "$number")
-            if [ -n "$uncounted" ]; then
-              echo "The count is not the newest: $uncounted"
-              previous=""
-            fi
-          fi
-          if [ "$FROST_REUSE_NO_RTL" = true ]; then
-            if [ -z "$previous" ]; then
-              echo "There is no count to read, so this run reuses nothing"
-              exit 0
-            fi
-            count=$previous
-          elif [ -z "$previous" ]; then
-            count=0 lifetime=$GITHUB_RUN_ID
-          elif [ "$RERUN" = true ]; then
-            count=$previous
-          else
-            count=$((previous + 1))
-          fi
-          mkdir -p .ci-main-runs
-          echo "$count $lifetime $GITHUB_RUN_NUMBER" > .ci-main-runs/count
-          echo "main_run=$count" >> "$GITHUB_OUTPUT"
-          echo "main_lifetime=$lifetime" >> "$GITHUB_OUTPUT"
-          echo "Main run $count of the count started by run $lifetime"
+        run: python3 tests/ci_main_runs.py
 
       - name: Save the count of main runs
         continue-on-error: true
@@ -307,9 +256,11 @@ jobs:
     runs-on: ubuntu-26.04
     needs: gate
     if: ${{ needs.gate.outputs.no_rtl == 'true' }}
-    # The guard reads the pushes to main.
+    # The guard reads the pushes to main and the runs that they started.
     permissions:
       contents: read
+      actions: read
+      checks: read
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -439,8 +390,8 @@ jobs:
           # job sees. Only a counted push reuses passes.
           REUSE: ${{ github.event_name == 'push' && needs.gate.outputs.reuse == 'true' }}
           TOOLS_ID: ${{ steps.identity.outputs.tools_id }}
-          MAIN_RUN: ${{ needs.gate.outputs.main_run }}
           MAIN_LIFETIME: ${{ needs.gate.outputs.main_lifetime }}
+          MAIN_BLOCK: ${{ needs.gate.outputs.main_block }}
         # Import the planner's Python dependencies from this exact export.
         # The builder never needs to load the image into the Docker daemon.
         run: |
@@ -448,7 +399,7 @@ jobs:
             tests/ci_sim_plan.py --image-root /workspace \
             --full "$FULL" --toggle "$TOGGLE" --event "$EVENT" --vectors "$VECTORS" \
             --pa-width-sweep "$PA_WIDTH_SWEEP" --reuse "$REUSE" --tools-id "$TOOLS_ID" \
-            --main-run "$MAIN_RUN" --main-lifetime "$MAIN_LIFETIME" >> "$GITHUB_OUTPUT"
+            --main-block "$MAIN_BLOCK" --main-lifetime "$MAIN_LIFETIME" >> "$GITHUB_OUTPUT"
 
       - name: Compute expected formal selections from the budget inventory
         id: formal
@@ -586,6 +537,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, build-sim-models, gate]
     if: >-
@@ -619,6 +571,9 @@ jobs:
         with:
           plan: ${{ needs.build-docker.outputs.sim_keys }}
           label: ${{ matrix.mem_config }}/${{ matrix.shard.name }}
+          matrix: ${{ toJSON(matrix) }}
+          name: Cocotb ${{ matrix.shard.name }} (Verilator / ${{ matrix.mem_config }})
+          attempt: ${{ job.check_run_id }}
 
       - name: Fetch the submodules this job builds against
         if: matrix.shard.submodules && steps.reuse.outputs.run != 'false'
@@ -762,7 +717,6 @@ jobs:
         if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
         uses: ./.github/actions/sim-record
         with:
-          key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
 
   # Regular CI runs the boundary rows. Manual sweeps add three program
@@ -772,6 +726,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -795,6 +750,9 @@ jobs:
         with:
           plan: ${{ needs.build-docker.outputs.sim_keys }}
           label: ${{ matrix.capacity_gib }}/${{ matrix.shard.name }}
+          matrix: ${{ toJSON(matrix) }}
+          name: Physical address aperture (${{ matrix.capacity_gib }} GiB / ${{ matrix.shard.name }})
+          attempt: ${{ job.check_run_id }}
 
       - name: Download Docker image
         if: steps.reuse.outputs.run != 'false'
@@ -852,10 +810,13 @@ jobs:
 
       - name: Merge the job's coverage
         if: ${{ !cancelled() && steps.reuse.outputs.run != 'false' && contains(matrix.shard.coverage, matrix.capacity_gib) }}
+        # A later push can upload the file from another position in the matrix.
+        env:
+          COVERAGE_NAME: aperture ${{ matrix.shard.name }} ${{ matrix.capacity_gib }}
         run: |
+          name=$(printf '%s' "$COVERAGE_NAME" | tr -cs 'A-Za-z0-9' '_')
           ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/coverage_report.py merge tests/coverage --require-runs \
-            --output coverage-job/pa-${{ strategy.job-index }}.dat
+            python3 tests/coverage_report.py merge tests/coverage --require-runs --output "coverage-job/$name.dat"
 
       - name: Upload the job's coverage
         if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.capacity_gib) }}
@@ -871,7 +832,6 @@ jobs:
         if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
         uses: ./.github/actions/sim-record
         with:
-          key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
 
   # Standalone Ethernet uses the shared image but has no CPU/software dependencies.
@@ -943,6 +903,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     # Add the budgets for both optional steps when they share a DDR row.
     timeout-minutes: ${{ matrix.timeout_minutes || (github.event_name == 'workflow_dispatch' && inputs.arch_ddr && matrix.fd_ddr_shard != '' && ((inputs.arch_zvk && matrix.zvk_vlen && 360) || 315)) || (inputs.arch_zvk && matrix.zvk_vlen && 165) || 120 }}
@@ -989,6 +950,9 @@ jobs:
         with:
           plan: ${{ needs.build-docker.outputs.sim_keys }}
           label: ${{ strategy.job-index }}
+          matrix: ${{ toJSON(matrix) }}
+          name: Arch Tests (${{ matrix.extensions }} / ${{ matrix.mem_config }}${{ matrix.shard && format(' / {0}', matrix.shard) || '' }})
+          attempt: ${{ job.check_run_id }}
 
       - name: Fetch the submodules this job builds against
         if: steps.reuse.outputs.run != 'false'
@@ -1091,7 +1055,6 @@ jobs:
         if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
         uses: ./.github/actions/sim-record
         with:
-          key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
 
   # riscv-tests: p runs physically without a kernel; v runs user suites on DDR
@@ -1102,6 +1065,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -1137,6 +1101,9 @@ jobs:
         with:
           plan: ${{ needs.build-docker.outputs.sim_keys }}
           label: ${{ strategy.job-index }}
+          matrix: ${{ toJSON(matrix) }}
+          name: riscv-tests (${{ matrix.label || matrix.suites }} / ${{ matrix.mem_config }} / ${{ matrix.env }})
+          attempt: ${{ job.check_run_id }}
 
       - name: Fetch the submodules this job builds against
         if: steps.reuse.outputs.run != 'false'
@@ -1213,7 +1180,6 @@ jobs:
         if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
         uses: ./.github/actions/sim-record
         with:
-          key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
 
   # riscv-tests benchmarks by memory tier, on one Verilator build per job; mm,
@@ -1225,6 +1191,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -1253,6 +1220,9 @@ jobs:
         with:
           plan: ${{ needs.build-docker.outputs.sim_keys }}
           label: ${{ strategy.job-index }}
+          matrix: ${{ toJSON(matrix) }}
+          name: riscv-tests Benchmarks (${{ matrix.benchmarks }} / ${{ matrix.mem_config }})
+          attempt: ${{ job.check_run_id }}
 
       - name: Fetch the submodules this job builds against
         if: steps.reuse.outputs.run != 'false'
@@ -1296,7 +1266,6 @@ jobs:
         if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
         uses: ./.github/actions/sim-record
         with:
-          key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
 
   # Compare RV64 torture with Spike in both tiers. The DDR-only paged run
@@ -1306,6 +1275,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -1331,6 +1301,9 @@ jobs:
         with:
           plan: ${{ needs.build-docker.outputs.sim_keys }}
           label: ${{ strategy.job-index }}
+          matrix: ${{ toJSON(matrix) }}
+          name: riscv-torture Tests (${{ matrix.mem_config }}${{ matrix.paged && ' / paged' || '' }})
+          attempt: ${{ job.check_run_id }}
 
       - name: Fetch the submodules this job builds against
         if: steps.reuse.outputs.run != 'false'
@@ -1393,7 +1366,6 @@ jobs:
         if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
         uses: ./.github/actions/sim-record
         with:
-          key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
 
   # TestRIG: QuickCheckVEngine runs instruction sequences on the Sail RISC-V
@@ -1543,6 +1515,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: >-
@@ -1572,6 +1545,9 @@ jobs:
         with:
           plan: ${{ needs.build-docker.outputs.sim_keys }}
           label: ${{ matrix.vlen }}/${{ matrix.shard }}
+          matrix: ${{ toJSON(matrix) }}
+          name: TestRIG (FROST vs Sail / VLEN ${{ matrix.vlen }} / ${{ matrix.shard }})
+          attempt: ${{ job.check_run_id }}
 
       - name: Download Docker image
         if: steps.reuse.outputs.run != 'false'
@@ -1790,7 +1766,6 @@ jobs:
         if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
         uses: ./.github/actions/sim-record
         with:
-          key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
 
   # Merge the coverage that the simulating jobs uploaded into one report
@@ -3586,6 +3561,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && !inputs.toggle_coverage }}
@@ -3610,6 +3586,9 @@ jobs:
         with:
           plan: ${{ needs.build-docker.outputs.sim_keys }}
           label: ${{ matrix.vlen }}-${{ matrix.mode }}-${{ matrix.part }}
+          matrix: ${{ toJSON(matrix) }}
+          name: Generated vectors (${{ matrix.vlen }}, ${{ matrix.mode }} ${{ matrix.part }})
+          attempt: ${{ job.check_run_id }}
       - name: Fetch the ISA test environment
         if: steps.reuse.outputs.run != 'false'
         timeout-minutes: 5
@@ -3741,7 +3720,6 @@ jobs:
         if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
         uses: ./.github/actions/sim-record
         with:
-          key: ${{ steps.reuse.outputs.key }}
           status: ${{ job.status }}
 
   rvv-campaign-report:

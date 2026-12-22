@@ -14,15 +14,19 @@
 
 """Check the keys, records and decisions that let a push reuse a simulation.
 
-Most tests use a small repository with one program and one bench, and a model
-of the Actions cache. The tests of the workflow and of a push's keys use this
-checkout.
+Most tests use a small repository with one program and one bench, and models
+of the Actions cache and of GitHub's list of runs. The tests of the workflow
+and of a push's keys use this checkout.
 """
 
 from __future__ import annotations
 
 import ast
+import copy
 import dataclasses
+import fnmatch
+import functools
+import itertools
 import json
 import os
 import re
@@ -35,6 +39,7 @@ from typing import Any
 
 import pytest
 
+import ci_main_runs
 import ci_reuse
 import ci_sim_plan
 import ci_sim_reuse as reuse
@@ -47,13 +52,7 @@ from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig
 ROOT = Path(__file__).resolve().parents[1]
 CI = workflow()
 CI_JOBS = CI["jobs"]
-CONTEXT: dict[str, Any] = {
-    "tools": "image-1",
-    "lifetime": "5",
-    "block": 2,
-    "count": 21,
-    "marked": False,
-}
+CONTEXT: dict[str, Any] = {"tools": "image-1", "lifetime": "5", "block": 1}
 
 # ---------------------------------------------------------------------------
 # A small repository with one simulation job
@@ -68,6 +67,7 @@ TEST_REGISTRY = {"cpu": 1}
 TEST_REGISTRY["other"] = 2
 for _width in (1, 2):
     TEST_REGISTRY[f"wide_{_width}"] = _width
+UNIT_TEST_PARAMS = [f"{name} test" for name in TEST_REGISTRY]
 
 
 def run(name):
@@ -153,9 +153,10 @@ FILES = {
     "verif/models/bus.py": "",
 }
 # The runner host imports these from the checkout.
-MODULES = ("ci_reuse.py", "ci_sim_models.py", "ci_sim_reuse.py")
+MODULES = ("ci_main_runs.py", "ci_reuse.py", "ci_sim_models.py", "ci_sim_reuse.py")
 SUBMODULE = "linux/opensbi"
 NAME = "test-verilator/bram/CPU"
+JOB = "Cocotb CPU (Verilator / bram)"
 EVIDENCE = "coverage-job/cpu.dat"
 
 
@@ -375,19 +376,22 @@ def test_file_of_another_tree_brings_that_tree(repository: Path) -> None:
     assert {"fpga/debug/probe.py", "fpga/build/step.tcl"} <= seen(repository)
 
 
-def test_key_changes_with_a_file_mode_and_a_submodule_commit(
-    repository: Path,
-) -> None:
-    """Neither shows in the contents of a tracked file."""
-    keys = {key(repository)}
-    (repository / "sw/apps/hello/main.c").chmod(0o755)
+@pytest.mark.parametrize("path", ["sw/apps/hello/main.c", *sorted(reuse.BY_VALUE)])
+def test_key_changes_with_a_file_mode(repository: Path, path: str) -> None:
+    """The mode does not show in the contents, or in the values of a file."""
+    before = key(repository)
+    (repository / path).chmod(0o755)
     commit(repository)
-    keys.add(key(repository))
+    assert key(repository) != before
+
+
+def test_key_changes_with_a_submodule_commit(repository: Path) -> None:
+    """A submodule has no contents in the checkout that names its commit."""
+    before = key(repository)
     entry = f"160000,{'2' * 40},{SUBMODULE}"
     git(repository, "update-index", "--cacheinfo", entry)
     git(repository, "commit", "-q", "-m", "submodule")
-    keys.add(key(repository))
-    assert len(keys) == 3
+    assert key(repository) != before
 
 
 @pytest.mark.parametrize(
@@ -401,6 +405,8 @@ def test_key_changes_with_a_file_mode_and_a_submodule_commit(
         ("tests/test_run_cocotb.py", "in (1, 2)", "in (1, 2, 3)", False),
         # Other code can use the name that this loop leaves behind.
         ("tests/test_run_cocotb.py", "_width", "width", True),
+        # This code gives each test its id and its marks.
+        ("tests/test_run_cocotb.py", "{name} test", "{name}", True),
         ("tests/fixtures/ci_unit_budgets.json", '"cpu": 10,', '"cpu": 11,', True),
         ("tests/fixtures/ci_unit_budgets.json", '"cpu": 100,', '"cpu": 101,', True),
         ("tests/fixtures/ci_unit_budgets.json", '"cpu": 1000', '"cpu": 1001', True),
@@ -443,8 +449,6 @@ def test_key_changes_with_each_value(
     assert key(repository) == keys[0]
     for name, value in (("tools", "image-2"), ("lifetime", "6"), ("block", 3)):
         keys.append(key(repository, {**CONTEXT, name: value}))
-    # The count only tells which records are recent.
-    assert key(repository, {**CONTEXT, "count": 22}) == keys[0]
     job = simulation(repository)
     config = job.tests["cpu"]
     changes: list[dict[str, Any]] = [
@@ -457,6 +461,12 @@ def test_key_changes_with_each_value(
         {"tests": {"cpu": config, "second": config}},
         {"tests": {"second": config, "cpu": config}},
         {"applications": frozenset({"hello", "other"})},
+        # What pytest collects: a test, its id, its marks and whether it skips.
+        {"collected": (("cpu", "id", ("cpu",), (), False),)},
+        {"collected": (("cpu", "other", ("cpu",), (), False),)},
+        {"collected": (("cpu", "id", ("cpu",), (("skip", (), {}),), False),)},
+        {"collected": (("cpu", "id", ("cpu",), (), True),)},
+        {"skipped": {"cpu": config}},
     ]
     for change in changes:
         keys.append(key(repository, **change))
@@ -540,65 +550,144 @@ def test_registry_statement(statement: str, listing: bool) -> None:
     assert reuse.registry_statement(ast.parse(statement).body[0]) is listing
 
 
-def test_push_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A push uses the passes of its block, or of the last finished first run."""
-
-    def block(count: str) -> int:
-        context = reuse.push_context("image-1", count, "5")
-        assert context["tools"] == "image-1" and context["lifetime"] == "5"
-        assert context["count"] == int(count)
-        return int(context["block"])
-
-    period = ci_reuse.FULL_RUN_PERIOD
-    monkeypatch.delenv("FROST_REUSE_NO_RTL", raising=False)
-    assert [block(str(n)) for n in (0, period - 1, period, period + 1)] == [0, 0, 1, 1]
-    # The run with the newest count may still be the only one of its block.
-    monkeypatch.setenv("FROST_REUSE_NO_RTL", "true")
-    assert [block(str(n)) for n in (0, period - 1, period, period + 1)] == [0, 0, 0, 1]
-    for arguments in (("", "1", "5"), ("image-1", "", "5"), ("image-1", "1", "")):
+def test_push_context() -> None:
+    """The keys name the image, the count and the first run of the block."""
+    assert reuse.push_context("image-1", "5", "1") == CONTEXT
+    for arguments in (("", "5", "1"), ("image-1", "", "1"), ("image-1", "5", "")):
         with pytest.raises(ci_reuse.ReuseKeyError):
             reuse.push_context(*arguments)
     with pytest.raises(ci_reuse.ReuseKeyError):
-        reuse.push_context("image-1", "-1", "5")
+        reuse.push_context("image-1", "5", "-1")
+
+
+# ---------------------------------------------------------------------------
+# The expressions of the workflow
+# ---------------------------------------------------------------------------
+
+PLACES = ("if", "env", "job env", "run", "strategy", "runner", "builder", "action")
+# Whether a job can use a value anywhere, because its key holds the value.
+EXPRESSIONS = {
+    "matrix.shard.name": True,
+    "startsWith(matrix.shard.name, 'Unit vars.X') && '360' || 240": True,
+    "github.event_name == 'push' && !inputs.arch_ddr": True,
+    "steps.reuse.outputs.seed || format('{0}-{1}', github.run_id, 2)": True,
+    # A repository setting, or a property of the machine or the person.
+    "vars.FROST_EXTRA": False,
+    "secrets.TOKEN": False,
+    "github.actor": False,
+    "github.event.sender.login": False,
+    "runner.name": False,
+    "hashFiles('tests/*.py')": False,
+    "matrix.shard.workers || vars.WORKERS": False,
+    "fromJSON(vars.TEST_MATRIX)": False,
+    # These name the run, or depend on its other steps and jobs.
+    "github.run_id": False,
+    "github.run_attempt": False,
+    "github.sha": False,
+    "github.event.head_commit.message": False,
+    "job.check_run_id": False,
+    "strategy.job-index": False,
+    "steps.probe.outputs.value": False,
+    "needs.gate.outputs.main_run": False,
+    "env.FROST_REUSE_COMMIT": False,
+    "github.run_id || steps.reuse.outputs.seed": False,
+    "steps.reuse.outputs.seed || github.run_id": False,
+    "format('{0}', github.run_id)": False,
+}
+
+
+def place_expression(root: Path, place: str, expression: str) -> dict[str, Any]:
+    """Return a workflow that uses an expression in a part of the test job."""
+    text: dict[str, Any] = json.loads(FILES[".github/workflows/ci.yml"])
+    job, builder = text["jobs"]["test-verilator"], text["jobs"]["build-sim-models"]
+    value = f"a ${{{{ {expression} }}}}"
+    step = {"run": "x", "shell": "bash", "env": {"SEED": value}}
+    if place == "if":
+        job["steps"] = [*job["steps"], {"run": "x", "if": expression}]
+    elif place == "env":
+        job["steps"] = [*job["steps"], step]
+    elif place == "job env":
+        job["env"] = {"SEED": value}
+    elif place == "run":
+        job["steps"] = [*job["steps"], {"run": f"x {value}"}]
+    elif place == "strategy":
+        job["strategy"]["matrix"] = value
+    elif place == "runner":
+        job["runs-on"] = value
+    elif place == "builder":
+        builder["steps"] = [*builder["steps"], step]
+    else:
+        path = root / ".github/actions/sim-models/action.yml"
+        path.write_text(json.dumps({"runs": {"steps": [step]}}))
+    return text
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_workflow_uses_only_keyed_values(repository: Path, place: str) -> None:
+    """Any other value could change a job without changing its key."""
+    checkout = reuse.Checkout(repository)
+    for expression, keyed in EXPRESSIONS.items():
+        text = place_expression(repository, place, expression)
+        keys = reuse.KeyMaker(checkout, text, CONTEXT, {})
+        if keyed:
+            assert keys.view("test-verilator")
+        else:
+            with pytest.raises(ci_reuse.ReuseKeyError, match="no key holds"):
+                keys.view("test-verilator")
+
+
+def views(root: Path, job: str, *steps: dict[str, Any]) -> reuse.KeyMaker:
+    """Return the keys of a workflow in which a job has more steps."""
+    text = json.loads(FILES[".github/workflows/ci.yml"])
+    text["jobs"][job]["steps"] += steps
+    return reuse.KeyMaker(reuse.Checkout(root), text, CONTEXT, {})
+
+
+@pytest.mark.parametrize("field", ["env", "run"])
+def test_jobs_with_keyed_results_can_use_the_run(repository: Path, field: str) -> None:
+    """The gate and the image's job pass on the count, the rows and the image."""
+    for expression, keyed in (("github.run_id", True), ("vars.IMAGE", False)):
+        keys = views(repository, "gate", {field: f"${{{{ {expression} }}}}"})
+        if keyed:
+            assert keys.view("test-verilator")
+        else:
+            with pytest.raises(ci_reuse.ReuseKeyError, match="vars.IMAGE"):
+                keys.view("test-verilator")
 
 
 @pytest.mark.parametrize(
-    "expression,keyed",
+    "command,name",
     [
-        ("matrix.shard.name", True),
-        ("startsWith(matrix.shard.name, 'Unit vars.X') && '360' || 240", True),
-        ("fromJSON(needs.build-docker.outputs.sim_consumers)[github.job]", True),
-        ("github.event_name == 'push' && !inputs.arch_ddr", True),
-        ("vars.FROST_EXTRA", False),
-        ("secrets.TOKEN", False),
-        ("github.actor", False),
-        ("github.event.sender.login", False),
-        ("runner.name", False),
-        ("hashFiles('tests/*.py')", False),
-        ("matrix.shard.workers || vars.WORKERS", False),
+        ("echo $GITHUB_RUN_ID", "GITHUB_RUN_ID"),
+        ("SEED=${GITHUB_SHA:0:8} make", "GITHUB_SHA"),
+        ("echo $RUNNER_NAME", "RUNNER_NAME"),
+        ("echo $FROST_REUSE_COMMIT", "FROST_REUSE_COMMIT"),
+        ("echo $GITHUB_JOB >> $GITHUB_STEP_SUMMARY", ""),
+        (reuse.RUN_STATEMENTS[0], ""),
     ],
 )
-def test_workflow_uses_only_keyed_values(
-    repository: Path, expression: str, keyed: bool
+def test_step_does_not_read_the_run_from_its_environment(
+    repository: Path, command: str, name: str
 ) -> None:
-    """A repository variable could change a job without changing its key."""
-    path = repository / ".github/workflows/ci.yml"
-    for place in ("if", "env", "action"):
-        text = json.loads(FILES[".github/workflows/ci.yml"])
-        action = "run: tests/ci_sim_reuse.py\n"
-        if place == "if":
-            text["jobs"]["test-verilator"]["steps"][2]["if"] = expression
-        elif place == "env":
-            text["jobs"]["build-docker"]["env"] = {"X": f"a ${{{{ {expression} }}}}"}
-        else:
-            action += f"env: ${{{{ {expression} }}}}\n"
-        path.write_text(json.dumps(text))
-        edit(repository, ".github/actions/sim-reuse/action.yml", action)
-        if keyed:
-            assert key(repository)
-        else:
-            with pytest.raises(ci_reuse.ReuseKeyError, match="no key holds"):
-                key(repository)
+    """The runner gives every step the values that the expressions cannot use."""
+    keys = views(repository, "test-verilator", {"run": command})
+    if name:
+        with pytest.raises(ci_reuse.ReuseKeyError, match=f"no key holds {name}"):
+            keys.view("test-verilator")
+    else:
+        assert keys.view("test-verilator")
+
+
+def test_step_that_no_push_runs_can_use_any_value(repository: Path) -> None:
+    """Its condition must require a manual run, whatever else it says."""
+    step = {"run": "x ${{ github.sha }}"}
+    manual = "github.event_name == 'workflow_dispatch' && inputs.all"
+    assert views(repository, "test-verilator", {**step, "if": manual}).view(
+        "test-verilator"
+    )
+    keys = views(repository, "test-verilator", {**step, "if": f"{manual} || always()"})
+    with pytest.raises(ci_reuse.ReuseKeyError, match="github.sha"):
+        keys.view("test-verilator")
 
 
 # ---------------------------------------------------------------------------
@@ -616,6 +705,18 @@ class Cache:
         # Which saves are lost, and whether a restore stops halfway.
         self.lost = re.compile("(?!)")
         self.broken = False
+        self.github = GitHub(directory)
+        self.plans: dict[tuple[str, bool], dict[str, Any]] = {}
+
+    def plan(self, main: Path, reuse_on: bool) -> dict[str, Any]:
+        """Return a copy of what the build-docker job plans for a commit."""
+        chosen = (git(main, "rev-parse", "HEAD"), reuse_on)
+        if chosen not in self.plans:
+            fresh = ["test-verilator/bram/Fresh"]
+            self.plans[chosen] = reuse.main_plan(
+                maker(main), [simulation(main)], fresh, reuse_on
+            )
+        return copy.deepcopy(self.plans[chosen])
 
     def save(self, name: str, path: Path) -> None:
         """Save a directory. A failure is only a warning, as in actions/cache."""
@@ -639,6 +740,91 @@ class Cache:
         return {"cache-hit": hit, "cache-matched-key": found[-1]}
 
 
+@functools.cache
+def action_steps(action: str) -> list[dict[str, Any]]:
+    """Return the steps of a local action."""
+    text = workflow(ROOT / ".github/actions" / action / "action.yml")
+    steps: list[dict[str, Any]] = text["runs"]["steps"]
+    return steps
+
+
+class GitHub:
+    """GitHub's list of runs with every attempt of the test job.
+
+    Its gh command prints the list, or fails during an outage.
+    """
+
+    def __init__(self, directory: Path) -> None:
+        """Start without runs."""
+        self.directory = directory / "bin"
+        self.directory.mkdir()
+        self.runs: dict[int, dict[str, Any]] = {}
+        self.time = 0
+        self.outage = False
+        tool = self.directory / "gh"
+        tool.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$0.call"\ncat "$0.json"\n')
+        tool.chmod(0o755)
+
+    def now(self) -> str:
+        """Return a time that is later than every earlier one."""
+        self.time += 1
+        return f"2026-01-01T{self.time // 60:02}:{self.time % 60:02}:00Z"
+
+    def run(self, number: int, message: str = "Add", event: str = "push") -> None:
+        """List a run, and those before it. Run numbers have no gaps."""
+        for each in range(1, number + 1):
+            self.runs.setdefault(
+                each,
+                {
+                    "databaseId": 5000 + each,
+                    "runNumber": each,
+                    "event": event,
+                    "message": message,
+                    "attempts": {},
+                },
+            )
+
+    def attempt(self, number: int, status: str = "IN_PROGRESS") -> int:
+        """List another attempt of the job in a run and return GitHub's number."""
+        name = 9001 + sum(len(run["attempts"]) for run in self.runs.values())
+        self.runs[number]["attempts"][name] = {
+            "databaseId": name,
+            "status": status,
+            "conclusion": None,
+            "startedAt": self.now(),
+            "completedAt": None,
+        }
+        return name
+
+    def end(self, name: int, conclusion: str) -> None:
+        """End an attempt."""
+        for run in self.runs.values():
+            if attempt := run["attempts"].get(name):
+                attempt["status"], attempt["conclusion"] = "COMPLETED", conclusion
+                attempt["completedAt"] = self.now()
+
+    def nodes(self) -> list[dict[str, Any]]:
+        """Return the newest runs as GitHub's answer lists them."""
+        found = []
+        for run in sorted(self.runs.values(), key=lambda r: -r["runNumber"]):
+            attempts = list(run["attempts"].values())
+            suite = {
+                "commit": {"oid": "1" * 40, "message": run["message"]},
+                "checkRuns": {"totalCount": len(attempts), "nodes": attempts},
+            }
+            fields = {k: v for k, v in run.items() if k not in ("message", "attempts")}
+            found.append({**fields, "checkSuite": suite})
+        return found[: ci_main_runs.LISTED]
+
+    def answer(self) -> None:
+        """Let the gh command print the list as it is at this time."""
+        path = self.directory / "gh.json"
+        path.unlink(missing_ok=True)
+        if not self.outage:
+            answer = {"data": {"resource": {"runs": {"nodes": self.nodes()}}}}
+            path.write_text(json.dumps(answer))
+
+
 class Job:
     """One attempt of the test job on a machine of its own."""
 
@@ -647,7 +833,6 @@ class Job:
         main: Path,
         cache: Cache,
         run: int,
-        count: int = 21,
         attempt: int = 1,
         marked: bool = False,
         force: bool = False,
@@ -656,20 +841,21 @@ class Job:
     ) -> None:
         """Check out main and plan the job as the run's build-docker job does."""
         self.cache = cache
+        self.github = cache.github
+        self.number = run
         self.root = cache.directory / f"machine-{run}-{attempt}" / "checkout"
         shutil.copytree(main, self.root)
         self.failed = False
         self.output = ""
-        context = {**CONTEXT, "count": count, "marked": marked}
-        job = simulation(self.root)
-        planner = maker(self.root, context)
-        fresh = ["test-verilator/bram/Fresh"]
-        self.plan = reuse.main_plan(planner, [job], fresh, reuse_on)
+        self.github.run(run - 1)
+        self.github.run(run, "Explain it [no-rtl]" if marked else "Add")
+        self.row = dict(simulation(main).row)
+        self.plan = cache.plan(main, reuse_on)
         self.environment = {
-            "PATH": os.environ["PATH"],
+            "PATH": f"{self.github.directory}:{os.environ['PATH']}",
             "PYTHONDONTWRITEBYTECODE": "1",
             "GITHUB_JOB": "test-verilator",
-            "GITHUB_RUN_ID": str(run),
+            "GITHUB_RUN_ID": str(5000 + run),
             "GITHUB_RUN_ATTEMPT": str(attempt),
             "GITHUB_OUTPUT": str(self.root.parent / "output"),
             "GITHUB_STEP_SUMMARY": str(self.root.parent / "summary"),
@@ -687,10 +873,12 @@ class Job:
             kind, _, name = match[0].partition(".")
             if kind == "inputs":
                 return repr(self.inputs[name])
+            if kind == "github":
+                return repr({"token": "secret"}[name])
             step, _, output = name.partition(".outputs.")
             return repr(self.outputs.get(step, {}).get(output, ""))
 
-        code = re.sub(r"\b(?:steps|inputs)\.[\w.-]+", look, text)
+        code = re.sub(r"\b(?:steps|inputs|github)\.[\w.-]+", look, text)
         for old, new in (("&&", "and"), ("||", "or"), ("always()", "True")):
             code = code.replace(old, new)
         return eval(" ".join(code.split()), {"__builtins__": {}})
@@ -701,13 +889,26 @@ class Job:
             return text
         return re.sub(r"\$\{\{ (.*?) \}\}", lambda m: str(self.value(m[1])), text)
 
-    def action(self, name: str, **inputs: str) -> dict[str, str]:
+    def shell(self, step: Mapping[str, Any]) -> int:
+        """Run a shell step of an action and return its status."""
+        assert step["shell"] == "bash"
+        variables = {k: self.fill(v) for k, v in step.get("env", {}).items()}
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+            cwd=self.root,
+            env={**self.environment, **variables},
+            capture_output=True,
+            text=True,
+        )
+        self.output += result.stdout + result.stderr
+        return result.returncode
+
+    def action(self, action: str, /, **inputs: str) -> dict[str, str]:
         """Run every step of an action and return its shell steps' outputs."""
-        path = ROOT / ".github/actions" / name / "action.yml"
         self.inputs = inputs
         self.outputs: dict[str, dict[str, str]] = {}
         output = Path(self.environment["GITHUB_OUTPUT"])
-        for step in workflow(path)["runs"]["steps"]:
+        for step in action_steps(action):
             if not self.value(step.get("if", "True")):
                 continue
             if "uses" in step:
@@ -720,42 +921,73 @@ class Job:
                 found = self.cache.restore(values, self.root / values["path"])
                 self.outputs[step.get("id", "")] = found
                 continue
-            assert step["shell"] == "bash"
             output.write_text("")
-            variables = {k: self.fill(v) for k, v in step.get("env", {}).items()}
-            result = subprocess.run(
-                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
-                cwd=self.root,
-                env={**self.environment, **variables},
-                capture_output=True,
-                text=True,
-            )
-            self.output += result.stdout + result.stderr
+            status = self.shell(step)
             lines = output.read_text().splitlines()
             self.outputs[step.get("id", "")] = dict(ln.split("=", 1) for ln in lines)
-            if result.returncode and not step.get("continue-on-error"):
+            if status and not step.get("continue-on-error"):
                 self.failed = True
                 break
         return {k: v for found in self.outputs.values() for k, v in found.items()}
 
-    def start(self, label: str = "bram/CPU") -> bool:
-        """Look for an earlier pass and return whether the job simulates."""
-        self.found = self.action("sim-reuse", plan=json.dumps(self.plan), label=label)
-        return self.found["run"] == "true" and not self.failed
+    def start(
+        self,
+        label: str = "bram/CPU",
+        matrix: Mapping[str, Any] | None = None,
+        fetch: Callable[[Path], object] = lambda root: None,
+    ) -> bool:
+        """Look for an earlier pass and return whether the job simulates.
 
-    def finish(self, status: str = "success") -> dict[str, str]:
+        A job that simulates fetches its submodules and its simulators first.
+        """
+        self.name = self.github.attempt(self.number)
+        self.github.answer()
+        self.found = self.action(
+            "sim-reuse",
+            plan=json.dumps(self.plan),
+            label=label,
+            matrix=json.dumps(self.row if matrix is None else matrix),
+            name=JOB,
+            attempt=str(self.name),
+        )
+        if self.failed or self.found["run"] == "false":
+            self.end("FAILURE" if self.failed else "SUCCESS")
+            return False
+        fetch(self.root)
+        # The last step after the simulators are there.
+        self.shell(action_steps("sim-models")[-1])
+        return True
+
+    def record(self, status: str = "success") -> None:
         """Leave the files of a simulation and record how it ended."""
         if status == "success" and not (self.root / EVIDENCE).exists():
             (self.root / EVIDENCE).parent.mkdir()
-            (self.root / EVIDENCE).write_text(f"{self.environment['GITHUB_RUN_ID']}\n")
-        return self.action("sim-record", key=self.found["key"], status=status)
+            (self.root / EVIDENCE).write_text(f"{self.number}\n")
+        if self.found["key"]:
+            self.action("sim-record", status=status)
+
+    def end(self, conclusion: str) -> None:
+        """Let GitHub list the job with its conclusion."""
+        self.github.end(self.name, conclusion)
+
+    def finish(self, status: str = "success") -> None:
+        """Record how the job ended, and end it."""
+        self.record(status)
+        self.end(status.upper())
 
     def passes(self) -> Job:
         """Simulate and record a pass."""
         assert self.start(), self.output
         self.finish()
-        assert self.cache.names[-1].endswith("-passed"), self.output
+        assert self.cache.names[-1] == self.entry(), self.output
         return self
+
+    def entry(self) -> str:
+        """Return the name of the cache entry of this attempt's pass."""
+        run, attempt = (
+            self.environment[f"GITHUB_RUN_{name}"] for name in ("ID", "ATTEMPT")
+        )
+        return f"{reuse.prefix(self.found['key'])}{run}-{attempt}"
 
 
 @pytest.fixture
@@ -779,21 +1011,21 @@ def main(repository: Path) -> Path:
 
 
 def test_pass_is_reused_by_every_later_run(main: Path, cache: Cache) -> None:
-    """Each run renews the record and uploads the first run's files again."""
-    first = Job(main, cache, run=100, count=21).passes()
+    """Each job uploads the first run's files again and records nothing."""
+    first = Job(main, cache, run=1).passes()
     assert "no earlier run" in first.output
+    saved = list(cache.names)
+    assert len(saved) == 2
     edit(main, "README.md", "# Changed\n")
     pick(main)
-    for run in range(1, 5):
-        job = Job(main, cache, run=100 + run, count=21 + run)
+    for run in range(2, 6):
+        job = Job(main, cache, run=run, marked=run == 4)
         assert not job.start() and not job.failed
-        assert (job.root / EVIDENCE).read_text() == "100\n"
-        assert "https://example.invalid/runs/100" in job.output
-        assert cache.names[-1].endswith(f"-{100 + run}-1-renewed")
+        assert (job.root / EVIDENCE).read_text() == "1\n"
+        assert "https://example.invalid/runs/1" in job.output
         assert job.found["seed"] == first.found["seed"]
         assert job.found["key"] == first.found["key"]
-    # The evidence is saved once.
-    assert sum(name.startswith("sim-evidence-") for name in cache.names) == 1
+    assert cache.names == saved
 
 
 @pytest.mark.parametrize(
@@ -815,17 +1047,19 @@ def test_changed_input_runs_the_job_again(
     """A pass stands for the files that the job saw, and for no others."""
     Job(main, cache, run=1).passes()
     edit(main, path, text)
-    assert Job(pick(main), cache, run=2, count=22).start() is run
+    assert Job(pick(main), cache, run=2).start() is run
 
 
 @pytest.mark.parametrize("name", ["COCOTB_RANDOM_SEED", "PYTEST_ADDOPTS", "WAVES"])
 def test_environment_enters_the_key(main: Path, cache: Cache, name: str) -> None:
     """The wrapper passes these variables of the runner to the image."""
     Job(main, cache, run=1).passes()
-    assert Job(main, cache, run=2, count=22, variables={name: "1"}).start()
+    job = Job(main, cache, run=2, variables={name: "1"})
+    assert job.start()
+    job.finish()
     # The variables that name a run do not, and others do not reach the image.
     others = {"RUNNER_NAME": "b", "FROST_SIM_SCOPE": "3"}
-    assert not Job(main, cache, run=3, count=22, variables=others).start()
+    assert not Job(main, cache, run=3, variables=others).start()
 
 
 # ---------------------------------------------------------------------------
@@ -834,117 +1068,137 @@ def test_environment_enters_the_key(main: Path, cache: Cache, name: str) -> None
 
 
 @pytest.mark.parametrize("status", ["failure", "cancelled", None])
-@pytest.mark.parametrize("cause", ["canary", "forced"])
+@pytest.mark.parametrize("cause", ["canary", "forced", "rerun"])
 def test_repeated_simulation_replaces_the_pass(
     main: Path, cache: Cache, status: str | None, cause: str
 ) -> None:
-    """A pass ends when its simulation starts again, also if nothing more is saved.
+    """A pass ends when its simulation is repeated and does not pass again.
 
-    None stands for a job whose machine is gone, like after a hard timeout.
+    None stands for a job whose machine is gone, like after a hard timeout. It
+    runs no further step, but GitHub ends it.
     """
     Job(main, cache, run=1).passes()
+    saved = list(cache.names)
     pick(main, chosen=cause == "canary")
-    job = Job(main, cache, run=2, count=22, force=cause == "forced")
-    assert job.start() and cause in job.output
+    if cause == "rerun":
+        job = Job(main, cache, run=1, attempt=2)
+    else:
+        job = Job(main, cache, run=2, force=cause == "forced")
+    assert job.start() and ("canary" if cause == "canary" else "forced") in job.output
     if status:
         job.finish(status)
+    else:
+        job.end("FAILURE")
+    assert cache.names == saved
     found = "::error::" in job.output and "https://example.invalid/runs/1" in job.output
     assert found == (status == "failure")
-    after = Job(pick(main), cache, run=3, count=23)
+    after = Job(pick(main), cache, run=3)
     assert after.start() and "did not pass" in after.output
-    after.finish()
-    assert not Job(main, cache, run=4, count=24).start()
 
 
-def test_failure_without_a_known_pass_is_recorded(main: Path, cache: Cache) -> None:
+def test_failure_without_a_known_pass(main: Path, cache: Cache) -> None:
     """The next run simulates, and its pass counts."""
     job = Job(main, cache, run=1)
     assert job.start()
     job.finish("failure")
-    assert "::error::" not in job.output and cache.names[-1].endswith("-failed")
-    Job(main, cache, run=2, count=22).passes()
-    assert not Job(main, cache, run=3, count=23).start()
+    assert "::error::" not in job.output and not cache.names
+    Job(main, cache, run=2).passes()
+    assert not Job(main, cache, run=3).start()
 
 
 @pytest.mark.parametrize("status", ["failure", None])
-def test_run_without_the_cache_ends_every_pass(
-    main: Path, cache: Cache, status: str | None
+@pytest.mark.parametrize("run,attempt", [(2, 1), (1, 2)])
+def test_attempt_during_a_cache_outage_counts(
+    main: Path, cache: Cache, status: str | None, run: int, attempt: int
 ) -> None:
-    """The next run does not know how the job ended, so it needs a renewed pass."""
+    """It finds no pass and leaves no trace in the cache."""
     Job(main, cache, run=1).passes()
     names, cache.names, cache.lost = cache.names, [], re.compile("")
-    job = Job(main, cache, run=2, count=22)
-    assert job.start()
+    job = Job(main, cache, run=run, attempt=attempt)
+    assert job.start() and "no earlier run" in job.output
     if status:
         job.finish(status)
+    else:
+        job.end("FAILURE")
     assert not cache.names
     cache.names, cache.lost = names, re.compile("(?!)")
-    after = Job(main, cache, run=3, count=23)
-    assert after.start() and "did not renew" in after.output
+    after = Job(main, cache, run=3)
+    assert after.start() and "did not pass" in after.output
 
 
-def test_evicted_failure_does_not_bring_back_a_pass(main: Path, cache: Cache) -> None:
-    """The order in which GitHub drops entries does not matter."""
+def test_evicted_pass_does_not_bring_back_an_older_one(
+    main: Path, cache: Cache
+) -> None:
+    """A failure after a pass ends it, whatever entries GitHub drops later."""
     Job(main, cache, run=1).passes()
-    job = Job(main, cache, run=2, count=22, force=True)
+    first = list(cache.names)
+    job = Job(main, cache, run=2, force=True)
     assert job.start()
     job.finish("failure")
-    cache.names = [name for name in cache.names if "-1-1" in name]
-    assert Job(main, cache, run=3, count=23).start()
+    Job(main, cache, run=3).passes()
+    assert not Job(main, cache, run=4).start()
+    cache.names = first
+    after = Job(main, cache, run=5)
+    assert after.start() and "did not pass" in after.output
 
 
-def test_run_that_skips_the_job_ends_its_pass(main: Path, cache: Cache) -> None:
-    """A record that no run renewed can hide an attempt that left none."""
-    Job(main, cache, run=1, count=21).passes()
-    assert Job(main, cache, run=3, count=23).start()
+@pytest.mark.parametrize("conclusion", ["FAILURE", "CANCELLED", "TIMED_OUT"])
+def test_job_that_fails_after_its_record(
+    main: Path, cache: Cache, conclusion: str
+) -> None:
+    """A last step can fail, or a person can cancel the job while it saves."""
+    job = Job(main, cache, run=1)
+    assert job.start()
+    job.record()
+    assert cache.names[-1] == job.entry()
+    job.end(conclusion)
+    after = Job(main, cache, run=2)
+    assert after.start() and "recorded the pass as passed" in after.output
 
 
-@pytest.mark.parametrize("lost", ["-passed", "sim-evidence"])
+def test_record_of_a_job_that_has_not_ended(main: Path, cache: Cache) -> None:
+    """The pass counts when GitHub lists the whole job as passed."""
+    job = Job(main, cache, run=1)
+    assert job.start()
+    job.record()
+    after = Job(main, cache, run=2, marked=True)
+    assert after.start() and "recorded the pass as passed" in after.output
+    job.end("SUCCESS")
+    after.finish()
+    assert not Job(main, cache, run=3).start()
+
+
+def test_run_without_the_job_does_not_count(main: Path, cache: Cache) -> None:
+    """A run can be cancelled before the job starts, or fail to build its image."""
+    Job(main, cache, run=1).passes()
+    cache.github.run(3)
+    # GitHub already gives a waiting job a start time.
+    cache.github.attempt(3, "QUEUED")
+    assert not Job(main, cache, run=4).start()
+
+
+@pytest.mark.parametrize("lost", ["sim-pass", "sim-evidence"])
 def test_pass_that_is_not_saved_is_not_reused(
     main: Path, cache: Cache, lost: str
 ) -> None:
-    """The record of the start stays the newest one."""
+    """A record without its evidence would never be complete."""
     cache.lost = re.compile(lost)
     job = Job(main, cache, run=1)
     assert job.start()
     job.finish()
-    assert cache.names[-1].endswith("-started")
+    assert not any(name.startswith("sim-pass-") for name in cache.names)
     cache.lost = re.compile("(?!)")
-    assert Job(main, cache, run=2, count=22).start()
+    after = Job(main, cache, run=2)
+    assert after.start() and "no earlier run" in after.output
 
 
 def test_interrupted_restore_runs_the_job(main: Path, cache: Cache) -> None:
     """A restore that stops can leave a whole record, but names no entry."""
     Job(main, cache, run=1).passes()
     cache.broken = True
-    job = Job(main, cache, run=2, count=22)
+    job = Job(main, cache, run=2)
     assert job.start() and "no earlier run" in job.output
     assert not (job.root / EVIDENCE).exists()
-
-
-@pytest.mark.parametrize(
-    "options",
-    [
-        {"run": 2, "count": 22, "force": True},
-        {"run": 2, "count": 21, "force": True, "marked": True},
-        # GitHub repeats a job with the count of its run.
-        {"run": 1, "count": 21, "attempt": 2},
-    ],
-)
-def test_repeated_simulation_needs_its_record(
-    main: Path, cache: Cache, options: dict[str, Any]
-) -> None:
-    """A push that comes later would not notice that this simulation failed."""
-    Job(main, cache, run=1).passes()
-    cache.lost = re.compile("-started")
-    job = Job(main, cache, **options)
-    assert not job.start()
-    assert job.failed and "could not be recorded" in job.output
-    cache.lost = re.compile("(?!)")
-    shutil.rmtree(job.root.parent)
-    job = Job(main, cache, **options)
-    assert job.start() and not job.failed
-    assert Job(main, cache, run=4, count=22, marked=True).start()
 
 
 # ---------------------------------------------------------------------------
@@ -952,59 +1206,212 @@ def test_repeated_simulation_needs_its_record(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("marked", [False, True])
-def test_push_reuses_recent_passes_only(main: Path, cache: Cache, marked: bool) -> None:
-    """A marked push has the newest counted run's count and can overtake it."""
-    Job(main, cache, run=1, count=21).passes()
-    names = list(cache.names)
-    for count, run in ((20, True), (21, False), (22, False), (23, True)):
-        job = Job(main, cache, run=10 + count, count=count, marked=marked)
-        assert job.start() is run, count
-        # A marked push renews nothing, because the counted run may have
-        # started the simulation again.
-        ends = {name.rpartition("-")[2] for name in cache.names[len(names) :]}
-        assert ends == ({"started"} if run else set() if marked else {"renewed"})
-        cache.names = list(names)
+@pytest.mark.parametrize("first", ["reused", "repeated"])
+def test_reused_job_does_not_renew_the_pass(
+    main: Path, cache: Cache, first: str
+) -> None:
+    """A repeated simulation beside it decides, whichever job starts first."""
+    Job(main, cache, run=1).passes()
+    reused = Job(main, cache, run=2)
+    repeated = Job(main, cache, run=3, marked=True, force=True)
+    if first == "reused":
+        assert not reused.start() and repeated.start()
+    else:
+        assert repeated.start()
+        # The other result is not known yet, so this job simulates as well.
+        assert reused.start() and "has not ended" in reused.output
+        reused.finish()
+    repeated.finish("failure")
+    after = Job(main, cache, run=4)
+    assert after.start() and "did not pass" in after.output
 
 
 @pytest.mark.parametrize("first", ["counted", "marked"])
-@pytest.mark.parametrize("ends", ["failure", None])
-def test_later_attempt_decides(
-    main: Path, cache: Cache, first: str, ends: str | None
-) -> None:
-    """A pass does not count if another attempt started or failed after its start."""
-    counted = Job(main, cache, run=1, count=21)
-    marked = Job(main, cache, run=2, count=21, marked=True)
+@pytest.mark.parametrize("ends", ["failure", "lost", "running"])
+def test_later_attempt_decides(main: Path, cache: Cache, first: str, ends: str) -> None:
+    """A pass does not count if another attempt began later and did not pass."""
+    counted = Job(main, cache, run=1)
+    marked = Job(main, cache, run=2, marked=True)
     early, late = (counted, marked) if first == "counted" else (marked, counted)
     assert early.start() and late.start()
     early.finish()
-    states = [name for name in cache.names if name.startswith("sim-state-")]
-    assert len(states) == 2 and all(name.endswith("-started") for name in states)
-    if ends:
-        late.finish(ends)
-    assert Job(main, cache, run=3, count=22).start()
+    if ends == "failure":
+        late.finish("failure")
+    elif ends == "lost":
+        late.end("CANCELLED")
+    after = Job(main, cache, run=3)
+    assert after.start()
+    assert ("has not ended" if ends == "running" else "did not pass") in after.output
 
 
-@pytest.mark.parametrize("order", ["late fails last", "late fails first"])
+@pytest.mark.parametrize("order", ["fails last", "fails first", "fails in between"])
 def test_failure_beside_a_pass_decides(main: Path, cache: Cache, order: str) -> None:
     """The later attempt passes, but the earlier one fails."""
-    early = Job(main, cache, run=1, count=21)
-    late = Job(main, cache, run=2, count=21, marked=True)
+    early = Job(main, cache, run=1)
+    late = Job(main, cache, run=2, marked=True)
     assert early.start() and late.start()
-    jobs: list[tuple[Job, str]] = [(late, "success"), (early, "failure")]
-    for job, status in jobs if order == "late fails last" else jobs[::-1]:
-        job.finish(status)
-    assert Job(main, cache, run=3, count=22).start()
+    if order == "fails first":
+        early.finish("failure")
+    late.record()
+    if order == "fails in between":
+        early.finish("failure")
+    late.end("SUCCESS")
+    if order == "fails last":
+        early.finish("failure")
+    after = Job(main, cache, run=3)
+    assert after.start() and "did not pass" in after.output
 
 
 def test_later_of_two_passes_is_reused(main: Path, cache: Cache) -> None:
     """Both attempts passed, so the next counted run does not simulate."""
-    early = Job(main, cache, run=1, count=21)
-    late = Job(main, cache, run=2, count=21, marked=True)
+    early = Job(main, cache, run=1)
+    late = Job(main, cache, run=2, marked=True)
     assert early.start() and late.start()
     early.finish()
     late.finish()
-    assert not Job(main, cache, run=3, count=22).start()
+    assert not Job(main, cache, run=3).start()
+
+
+SELECTION: dict[str, Any] = {"context": {"block": 1}, "attempt": 99}
+
+
+def listed(*attempts: ci_main_runs.Attempt, **changes: Any) -> dict[int, Any]:
+    """Return a list of runs with one attempt each, and with the asking job."""
+    own = ci_main_runs.Attempt(99, "IN_PROGRESS", None, "99", None)
+    return {
+        number: ci_main_runs.Run(
+            **{
+                "id": number,
+                "number": number,
+                "push": True,
+                "commit": "",
+                "marked": False,
+                "attempts": (attempt,),
+                **changes,
+            }
+        )
+        for number, attempt in enumerate((*attempts, own), start=1)
+    }
+
+
+def ended(name: int, start: int, end: int, conclusion: str) -> ci_main_runs.Attempt:
+    """Return an attempt that ran between two times."""
+    return ci_main_runs.Attempt(
+        name, "COMPLETED", conclusion, f"{start:02}", f"{end:02}"
+    )
+
+
+def test_every_order_of_three_attempts() -> None:
+    """A pass counts only if nothing runs and nothing failed after its start.
+
+    The jobs start and end in every order, and the question comes after each
+    step. The cache can hold the record of any of them that passed.
+    """
+    asked = 0
+    for order in sorted(set(itertools.permutations([1, 1, 2, 2, 3, 3]))):
+        times = {n: [t for t, m in enumerate(order) if m == n] for n in (1, 2, 3)}
+        for results in itertools.product(("SUCCESS", "FAILURE"), repeat=3):
+            for now in range(1, 7):
+                attempts = []
+                for number, result in enumerate(results, start=1):
+                    start, end = times[number]
+                    if end < now:
+                        attempts.append(ended(number, start, end, result))
+                    elif start < now:
+                        attempts.append(
+                            ci_main_runs.Attempt(
+                                number, "IN_PROGRESS", None, f"{start:02}", None
+                            )
+                        )
+                running = [a for a in attempts if a.completed is None]
+                for record in (a for a in attempts if a.passed):
+                    failed = [
+                        a
+                        for a in attempts
+                        if a.conclusion == "FAILURE"
+                        and times[a.id][1] > times[record.id][0]
+                    ]
+                    reason = reuse.superseded(
+                        {"attempt": record.id}, SELECTION, listed(*attempts)
+                    )
+                    assert bool(reason) == bool(running or failed), (order, results)
+                    asked += 1
+                    # In particular, the attempt that ended last has passed.
+                    if not reason:
+                        last = max(attempts, key=lambda a: times[a.id][1])
+                        assert last.passed
+    assert asked > 1000
+
+
+PASS = ended(1, 10, 20, "SUCCESS")
+
+
+@pytest.mark.parametrize(
+    "runs,reason",
+    [
+        (listed(PASS), ""),
+        # A rerun of other jobs lists the job again with its old times.
+        (listed(PASS, ended(2, 10, 20, "SUCCESS")), ""),
+        (listed(PASS, ended(2, 1, 9, "FAILURE")), ""),
+        # The times have no fractions of a second.
+        (listed(PASS, ended(2, 1, 10, "FAILURE")), "later attempt"),
+        (listed(PASS, ended(2, 12, 15, "CANCELLED")), "later attempt"),
+        (listed(PASS, ended(2, 12, 15, "SKIPPED")), "later attempt"),
+        (listed(ended(1, 10, 20, "FAILURE")), "as passed"),
+        (listed(ended(2, 10, 20, "SUCCESS")), "as passed"),
+        (listed(), "as passed"),
+        # A pull request or a manual run does not test main.
+        (listed(PASS, push=False), "as running"),
+        ({k: v for k, v in listed(PASS).items() if k != 2}, "as running"),
+        ({k: v for k, v in listed(PASS, PASS).items() if k != 2}, "every run"),
+        ({k: v for k, v in listed(PASS, PASS).items() if k != 1}, "every run"),
+        ({}, "every run"),
+    ],
+)
+def test_pass_that_github_does_not_confirm(
+    runs: dict[int, ci_main_runs.Run], reason: str
+) -> None:
+    """The list must be complete and must show both jobs as they are."""
+    found = reuse.superseded({"attempt": 1}, SELECTION, runs)
+    assert reason in found and bool(found) is bool(reason)
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        ("outage", "does not list the CI runs"),
+        ("deleted", "every run since the block began"),
+        ("long", "every run since the block began"),
+        ("number", "this job as running"),
+    ],
+)
+def test_job_simulates_without_a_complete_list(
+    main: Path, cache: Cache, fault: str, reason: str
+) -> None:
+    """GitHub can fail to answer, and it lists only the newest runs."""
+    Job(main, cache, run=1).passes()
+    job = Job(main, cache, run=ci_main_runs.LISTED + 1 if fault == "long" else 3)
+    if fault == "outage":
+        cache.github.outage = True
+    elif fault == "deleted":
+        del cache.github.runs[2]
+    elif fault == "number":
+        # A job of another name, or an answer from before the job started.
+        cache.github.attempt = lambda number, status="": 0  # type: ignore[method-assign]
+    assert job.start() and reason in job.output and not job.failed
+
+
+def test_only_a_job_that_would_be_reused_asks_github(main: Path, cache: Cache) -> None:
+    """A repository can make 1,000 of these requests in an hour."""
+    call = cache.github.directory / "gh.call"
+    Job(main, cache, run=1).passes()
+    job = Job(main, cache, run=2, force=True)
+    assert job.start()
+    job.finish()
+    assert not call.exists()
+    assert not Job(main, cache, run=3).start()
+    asked = call.read_text().splitlines()
+    assert f"job={JOB}" in asked and f"url={ci_main_runs.WORKFLOW}" in asked
 
 
 # ---------------------------------------------------------------------------
@@ -1037,14 +1444,10 @@ ORIGIN = {"run_url": "https://example.invalid", "commit": "1" * 40, "ref": "main
         change_record(test="test-verilator/bram/Other"),
         change_record(key="0" * 64),
         change_record(entry="other"),
-        change_record(lifetime="6"),
-        change_record(count=20),
-        change_record(count=23),
-        change_record(count=None),
-        change_record(count=True),
-        change_record(status="failed"),
-        change_record(status="started"),
-        change_record(status=None),
+        change_record(attempt=None),
+        change_record(attempt=0),
+        change_record(attempt="9001"),
+        change_record(attempt=True),
         change_record(origin=None),
         change_record(origin={}),
         change_record(origin={**ORIGIN, "commit": ""}),
@@ -1065,7 +1468,7 @@ def test_unusable_record_runs_the_job(
     """A missing, damaged, incomplete or foreign record replaces no simulation."""
     Job(main, cache, run=1).passes()
     damage(cache.directory / cache.names[-1])
-    job = Job(main, cache, run=2, count=22)
+    job = Job(main, cache, run=2)
     assert job.start()
     # Nothing of the refused pass is left for the job to upload.
     assert not (job.root / EVIDENCE).exists()
@@ -1088,7 +1491,7 @@ def test_damaged_evidence_runs_the_job(main: Path, cache: Cache, damage: str) ->
         elif damage == "link":
             (file.parent / "copy").write_text(text)
             file.symlink_to("copy")
-    job = Job(main, cache, run=2, count=22)
+    job = Job(main, cache, run=2)
     assert job.start() and not (job.root / EVIDENCE).exists()
     # The simulation did pass before, which a failure of this one contradicts.
     job.finish("failure")
@@ -1107,9 +1510,9 @@ def test_pass_needs_its_evidence(main: Path, cache: Cache, fault: str) -> None:
         (directory / ("b.dat" if fault == "two" else "notes")).write_text("2\n")
     elif fault == "link":
         (directory / "cpu.dat").symlink_to(job.root / "Dockerfile")
-    job.action("sim-record", key=job.found["key"], status="success")
+    job.action("sim-record", status="success")
     assert "::warning::" in job.output and "exactly one" in job.output
-    assert not job.failed and cache.names[-1].endswith("-started")
+    assert not job.failed and not cache.names
 
 
 def test_every_job_names_the_evidence_it_uploads() -> None:
@@ -1147,53 +1550,129 @@ def keep_times(path: Path, text: str) -> None:
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
 
 
-@pytest.mark.parametrize(
-    "change,reason",
-    [
-        (
-            lambda root: keep_times(root / "hw/rtl/cpu.sv", "module cpx; endmodule\n"),
-            "first hw/rtl/cpu.sv",
-        ),
-        (
-            lambda root: keep_times(root / "tests/helper.py", "VALUE = 2\n"),
-            "first tests/helper.py",
-        ),
-        (lambda root: (root / "tests/helper.py").chmod(0o755), "tests/helper.py"),
-        (lambda root: (root / "hw/rtl/cpu.sv").unlink(), "first hw/rtl/cpu.sv"),
-        (lambda root: (root / "tests/helper.py").unlink(), "helper.py"),
-        # A file that the job did not have when it started.
-        (lambda root: (root / "README.md").write_text("x"), "first README.md"),
-        (lambda root: git(root, "checkout", "--", "docs"), "first docs/guide.txt"),
-        (lambda root: commit(root), "another commit"),
-        (lambda root: (root / SUBMODULE).mkdir(exist_ok=True), ""),
-        (
-            lambda root: (root / SUBMODULE / "file").write_text("x"),
-            f"first {SUBMODULE}",
-        ),
-    ],
-)
+def replace(path: Path) -> None:
+    """Put an empty directory in the place of a file."""
+    path.unlink()
+    path.mkdir()
+
+
+def write(root: Path, path: str, stage: bool = False) -> None:
+    """Add a file, and add it to the index."""
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text("added\n")
+    if stage:
+        git(root, "add", "-f", path)
+
+
+def link(root: Path) -> None:
+    """Put a link to the same contents in the place of a file."""
+    (root / "hw/rtl/cpu.sv").rename(root / "cpu.o")
+    (root / "hw/rtl/cpu.sv").symlink_to("../../cpu.o")
+
+
+def hide(root: Path) -> None:
+    """Add a file that the settings of the machine leave out of Git's lists."""
+    write(root, "hw/rtl/new.sv")
+    (root / ".git/info/exclude").write_text("*.sv\n")
+
+
+def write_outputs(root: Path) -> None:
+    """Write files that a job leaves in its checkout."""
+    for path in (
+        "architecture.jsonl",
+        "rvv-v128-0.zip",
+        "rvv-results/logs/shard.log",
+        ".ci-cocotb-w0/sim_build/top.txt",
+        "sw/apps/hello/main.o",
+        "sw/apps/hello/main.d",
+        "sw/apps/hello/hello.elf",
+        "tests/__pycache__/helper.pyc",
+    ):
+        write(root, path)
+
+
+# What a simulation can do to its checkout, and what the record then says.
+CHANGES: dict[str, tuple[Callable[[Path], object], str]] = {
+    "contents": (
+        lambda root: keep_times(root / "hw/rtl/cpu.sv", "module cpx; endmodule\n"),
+        "first hw/rtl/cpu.sv",
+    ),
+    "script": (
+        lambda root: keep_times(root / "tests/helper.py", "VALUE = 2\n"),
+        "first tests/helper.py",
+    ),
+    "mode": (lambda root: (root / "tests/helper.py").chmod(0o755), "tests/helper.py"),
+    "runner's mode": (
+        lambda root: (root / reuse.RUNNER).chmod(0o755),
+        f"first {reuse.RUNNER}",
+    ),
+    "deleted": (lambda root: (root / "hw/rtl/cpu.sv").unlink(), "first hw/rtl/cpu.sv"),
+    "deleted script": (lambda root: (root / "tests/helper.py").unlink(), "helper.py"),
+    # An empty directory stands only for a submodule that nobody fetched.
+    "directory": (lambda root: replace(root / "hw/rtl/cpu.sv"), "first hw/rtl/cpu.sv"),
+    "link": (link, "first hw/rtl/cpu.sv"),
+    # Files that the job did not have when it started.
+    "restored": (lambda root: (root / "README.md").write_text("x"), "first README.md"),
+    "checked out": (
+        lambda root: git(root, "checkout", "--", "docs"),
+        "first docs/guide.txt",
+    ),
+    "added": (lambda root: write(root, "hw/rtl/new.sv"), "first hw/rtl/new.sv"),
+    "staged": (lambda root: write(root, "hw/rtl/new.sv", True), "first hw/rtl/new.sv"),
+    "staged output": (
+        lambda root: write(root, "architecture.jsonl", True),
+        "first architecture.jsonl",
+    ),
+    "hidden": (hide, "first hw/rtl/new.sv"),
+    "removed from the index": (
+        lambda root: git(root, "rm", "-q", "--cached", "hw/rtl/cpu.sv"),
+        "first hw/rtl/cpu.sv",
+    ),
+    "commit": (lambda root: commit(root), "another commit"),
+    "submodule's directory": (lambda root: (root / SUBMODULE).mkdir(exist_ok=True), ""),
+    "file in it": (lambda root: write(root, f"{SUBMODULE}/x"), f"first {SUBMODULE}"),
+    "outputs": (write_outputs, ""),
+}
+
+
+@pytest.mark.parametrize("change", CHANGES)
 def test_changed_checkout_records_no_pass(
-    main: Path, cache: Cache, change: Callable[[Path], object], reason: str
+    main: Path, cache: Cache, change: str
 ) -> None:
-    """The contents and modes are compared, not the times of the files."""
+    """The contents, the types and the modes are compared, not the times."""
     job = Job(main, cache, run=1)
     assert job.start()
-    change(job.root)
+    edit_checkout, reason = CHANGES[change]
+    edit_checkout(job.root)
     job.finish()
     assert ("::warning::" in job.output) is bool(reason) and reason in job.output
-    assert cache.names[-1].endswith("-started" if reason else "-passed")
+    assert bool(cache.names) is not bool(reason)
     assert not job.failed
+
+
+def test_checkout_is_compared_before_the_simulation_too(
+    main: Path, cache: Cache
+) -> None:
+    """A step before the simulation could change a file and restore it later."""
+    job = Job(main, cache, run=1)
+    path = job.root / "tests/helper.py"
+    assert job.start(fetch=lambda root: keep_times(path, "VALUE = 2\n"))
+    assert "cannot record a pass" in job.output and "tests/helper.py" in job.output
+    path.write_text("VALUE = 1\n")
+    job.finish()
+    assert "was not checked before it simulated" in job.output
+    assert not job.failed and not cache.names
 
 
 def test_forced_rerun_checks_its_checkout_too(main: Path, cache: Cache) -> None:
     """A pass that is known does not stand for a changed checkout."""
     Job(main, cache, run=1).passes()
-    job = Job(main, cache, run=2, count=22, force=True)
+    saved = list(cache.names)
+    job = Job(main, cache, run=2, force=True)
     assert job.start()
     keep_times(job.root / "tests/helper.py", "VALUE = 2\n")
     job.finish()
-    assert "first tests/helper.py" in job.output
-    assert Job(main, cache, run=3, count=23).start()
+    assert "first tests/helper.py" in job.output and cache.names == saved
 
 
 def test_changed_environment_records_no_pass(main: Path, cache: Cache) -> None:
@@ -1203,71 +1682,163 @@ def test_changed_environment_records_no_pass(main: Path, cache: Cache) -> None:
     job.environment |= {"FROST_SIM_MODELS": "1", "FROST_SIM_SCOPE": "1:sha256"}
     job.environment["COCOTB_TEST_FILTER"] = "one"
     job.finish()
-    assert "environment changed" in job.output
-    assert cache.names[-1].endswith("-started")
+    assert "environment differs" in job.output and not cache.names
 
 
-@pytest.mark.parametrize(
-    "fault", ["none", "absent", "contents", "commit", "nested", "deleted"]
-)
-def test_submodule_is_compared_with_its_commit(tmp_path: Path, fault: str) -> None:
-    """The superproject's own status does not show an edit that keeps the times."""
-    outer, inner = tmp_path / "outer", tmp_path / "outer/module"
-    nested = inner / "env"
-    for path in (nested, inner, outer):
-        path.mkdir(parents=True, exist_ok=True)
-        git(path, "init", "-q")
-        (path / "file.c").write_text("int a;\n")
-        git(path, "-c", "advice.addEmbeddedRepo=false", "add", "-A")
-        commit(path)
-    if fault == "absent":
-        shutil.rmtree(inner)
-        inner.mkdir()
-    elif fault == "contents":
-        keep_times(inner / "file.c", "int b;\n")
-    elif fault == "nested":
-        keep_times(nested / "file.c", "int b;\n")
-    elif fault == "commit":
-        commit(inner)
-    elif fault == "deleted":
-        (inner / "file.c").unlink()
+def library(path: Path) -> Path:
+    """Create a repository with a source file and a submodule of its own."""
+    for root in (path / "env", path):
+        root.mkdir(parents=True, exist_ok=True)
+        git(root, "init", "-q")
+        (root / "file.c").write_text("int a;\n")
+        git(root, "-c", "advice.addEmbeddedRepo=false", "add", "-A")
+        commit(root)
+    return path
+
+
+def empty(path: Path) -> None:
+    """Leave what Git leaves for a submodule that nobody fetched."""
+    shutil.rmtree(path)
+    path.mkdir()
+
+
+# What a job can do to a submodule that it fetched, and whether its pass counts.
+SUBMODULE_CHANGES: dict[str, tuple[Callable[[Path], object], bool]] = {
+    "none": (lambda path: None, True),
+    "built": (lambda path: write(path, "build/file.o"), True),
+    "built inside": (lambda path: write(path, "env/file.a"), True),
+    "contents": (lambda path: keep_times(path / "file.c", "int b;\n"), False),
+    "contents inside": (
+        lambda path: keep_times(path / "env/file.c", "int b;\n"),
+        False,
+    ),
+    "commit": (lambda path: commit(path), False),
+    "deleted file": (lambda path: (path / "file.c").unlink(), False),
+    "file to directory": (lambda path: replace(path / "file.c"), False),
+    "added": (lambda path: write(path, "new.c"), False),
+    "staged": (lambda path: write(path, "new.c", True), False),
+    "staged object": (lambda path: write(path, "new.o", True), False),
+    "staged inside": (lambda path: write(path / "env", "new.c", True), False),
+    "emptied": (empty, False),
+    "emptied inside": (lambda path: empty(path / "env"), False),
+    "removed": (lambda path: shutil.rmtree(path), False),
+    "without its repository": (lambda path: shutil.rmtree(path / ".git"), False),
+}
+
+
+@pytest.mark.parametrize("change", SUBMODULE_CHANGES)
+def test_changed_submodule_records_no_pass(
+    main: Path, cache: Cache, tmp_path: Path, change: str
+) -> None:
+    """A submodule that was fetched must still be there, whole and unchanged."""
+    source = library(tmp_path / "library")
+    entry = f"160000,{git(source, 'rev-parse', 'HEAD')},{SUBMODULE}"
+    git(main, "update-index", "--cacheinfo", entry)
+    git(main, "commit", "-q", "-m", "submodule")
+
+    def fetch(root: Path) -> None:
+        shutil.rmtree(root / SUBMODULE, ignore_errors=True)
+        shutil.copytree(source, root / SUBMODULE)
+
+    job = Job(pick(main), cache, run=1)
+    assert job.start(fetch=fetch)
+    assert "::warning::" not in job.output, job.output
+    edit_submodule, recorded = SUBMODULE_CHANGES[change]
+    edit_submodule(job.root / SUBMODULE)
+    job.finish()
+    assert bool(cache.names) is recorded
+    assert recorded or f"first {SUBMODULE}" in job.output
+
+
+def test_submodules_of_a_checkout(tmp_path: Path) -> None:
+    """The selection names each submodule that was there, also inside another."""
+    outer = library(tmp_path / "outer")
     checkout = reuse.Checkout(outer)
-    assert checkout.entries["module"].startswith("160000 ")
-    # A build can leave files beside the sources.
-    if fault != "absent":
-        (inner / "file.o").write_text("")
-    expected = [] if fault in ("none", "absent") else ["module"]
-    assert checkout.altered(checkout.entries) == expected
+    assert checkout.submodules() == ["env"] and not checkout.altered(checkout.entries)
+    assert checkout.entries["env"].startswith("160000 ")
+    deep = tmp_path / "deep"
+    git(tmp_path, "init", "-q", str(deep))
+    shutil.copytree(outer, deep / "module")
+    git(deep, "-c", "advice.addEmbeddedRepo=false", "add", "-A")
+    commit(deep)
+    names = reuse.Checkout(deep).submodules()
+    assert names == ["module", "module/env"]
+    empty(deep / "module/env")
+    for fetched, altered in (((), []), (names, ["module"])):
+        checkout = reuse.Checkout(deep, fetched)
+        assert checkout.altered(checkout.entries) == altered
+
+
+def test_listed_outputs_are_the_ones_of_the_workflow() -> None:
+    """Each upload of a job is named by a .gitignore or by OUTPUTS, not by both."""
+    uploads = {"rvv-v128-0.zip", "rvv-results/results.jsonl", ".ci-cocotb-w0-1/x"}
+    for job in reuse.JOBS:
+        for step in CI_JOBS[job]["steps"]:
+            if step.get("uses", "").startswith("actions/upload-artifact@"):
+                for path in step["with"]["path"].split("\n"):
+                    path = re.sub(r"\$\{\{.*?\}\}", "x", path)
+                    uploads |= {f"{path}x" if path.endswith("/") else path} - {""}
+    assert len(uploads) > 7
+    result = subprocess.run(
+        ["git", "-C", str(ROOT), "check-ignore", "--stdin"],
+        input="\n".join(uploads),
+        capture_output=True,
+        text=True,
+    )
+    ignored = set(result.stdout.splitlines())
+    used = set()
+    for path in uploads:
+        listed = {o for o in reuse.OUTPUTS if fnmatch.fnmatchcase(path, o)}
+        assert (path in ignored) is not bool(listed), path
+        used |= listed
+    assert used == set(reuse.OUTPUTS)
 
 
 def test_planner_and_job_must_agree(main: Path, cache: Cache) -> None:
     """A job on another commit, or with other files, cannot use the plan."""
-    for change in ("commit", "file"):
-        job = Job(main, cache, run=1 if change == "commit" else 2)
+    for run, change in enumerate(("commit", "file"), start=1):
+        job = Job(main, cache, run=run)
         if change == "commit":
             commit(job.root)
         else:
             job.plan["jobs"]["test-verilator"]["roots"].append("asic/orfs.py")
-        with pytest.raises(KeyError):
-            job.start()
+        assert not job.start()
         assert job.failed and "ReuseKeyError" in job.output
+
+
+def test_job_with_another_matrix_row_reuses_nothing(main: Path, cache: Cache) -> None:
+    """The planner and GitHub each expand the matrix, and could differ."""
+    Job(main, cache, run=1).passes()
+    saved = list(cache.names)
+    job = Job(main, cache, run=2)
+    assert job.start(matrix={**job.row, "workers": 5})
+    assert "::warning::" in job.output and job.found["key"] == job.found["seed"] == ""
+    # Its files are not known either, so it keeps them all.
+    assert (job.root / "README.md").exists()
+    job.finish()
+    assert cache.names == saved
+    # GitHub writes numbers its own way.
+    same = {**job.row, "workers": 4.0}
+    assert not Job(main, cache, run=3).start(matrix=same)
 
 
 def test_actions_without_a_key(main: Path, cache: Cache) -> None:
     """Without reuse a job sees the same files, except the calibration row."""
     job = Job(main, cache, run=1, reuse_on=False)
     assert job.start() and job.found["key"] == job.found["seed"] == ""
-    assert not (job.root / "README.md").exists() and not cache.names
+    assert not (job.root / "README.md").exists()
     fresh = Job(main, cache, run=2)
     assert fresh.start("bram/Fresh") and fresh.found["key"] == ""
-    assert (fresh.root / "README.md").exists() and not cache.names
+    assert (fresh.root / "README.md").exists()
     manual = Job(main, cache, run=3)
     manual.plan = {"planned": False, "enabled": False}
     assert manual.start() and (manual.root / "README.md").exists()
+    for each in (job, fresh, manual):
+        each.finish()
+        assert not each.failed and "::warning::" not in each.output
+    assert not cache.names
     unknown = Job(main, cache, run=4)
-    with pytest.raises(KeyError):
-        unknown.start("bram/Unknown")
-    assert unknown.failed
+    assert not unknown.start("bram/Unknown") and unknown.failed
 
 
 def test_builder_sees_a_part_of_every_job(main: Path, cache: Cache) -> None:
@@ -1304,12 +1875,12 @@ def plan() -> dict[str, Any]:
     vectors = json.dumps({"include": ci_sim_plan.push_vectors()})
     command = [sys.executable, "tests/ci_sim_plan.py", "--full", "true"]
     command += ["--event", "push", "--vectors", vectors, "--image-root", "/workspace"]
-    command += ["--reuse", "true", "--tools-id", CONTEXT["tools"], "--main-run", "21"]
+    command += ["--reuse", "true", "--tools-id", CONTEXT["tools"]]
     command += ["--main-lifetime", CONTEXT["lifetime"]]
+    command += ["--main-block", str(CONTEXT["block"])]
     result = subprocess.run(
         command,
         cwd=ROOT,
-        env={k: v for k, v in os.environ.items() if k != "FROST_REUSE_NO_RTL"},
         check=True,
         capture_output=True,
         text=True,
@@ -1380,13 +1951,183 @@ def test_job_computes_the_planned_keys(plan: dict[str, Any]) -> None:
     checkout = reuse.Checkout(ROOT)
     keys = set()
     for job in reuse.JOBS:
-        rows = [row for row in plan["jobs"][job]["rows"].items() if row[1]]
-        keys |= {row["key"] for _, row in rows}
+        planned = plan["jobs"][job]["rows"]
+        rows = [
+            (row_label(job, index, row), row)
+            for index, row in enumerate(matrix_rows(job))
+        ]
+        rows = [(label, row) for label, row in rows if planned[label]]
+        keys |= {planned[label]["key"] for label, _ in rows}
         # The rows of a job differ in their benches and applications.
-        for label, _ in rows[:: max(len(rows) // 6, 1)]:
-            row = reuse.planned_row(plan, job, label)
+        for label, matrix in rows[:: max(len(rows) // 6, 1)]:
+            row = reuse.planned_row(plan, job, label, json.dumps(matrix))
             assert reuse.files_key(row["values"], checkout.files(row)) == row["key"]
     assert len(keys) == sum(len(plan["jobs"][j]["rows"]) for j in reuse.JOBS) - 1
+
+
+def test_keys_are_the_same_in_another_process(
+    plan: dict[str, Any],
+    push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
+) -> None:
+    """The order of a set, or an address in a text, would change every key."""
+    keys, jobs = push
+    for job in jobs[::7]:
+        assert keys.key(job) == plan["jobs"][job.job]["rows"][job.label]["key"]
+
+
+@pytest.mark.parametrize("job", reuse.JOBS)
+def test_job_checks_its_whole_matrix_row(plan: dict[str, Any], job: str) -> None:
+    """A field that the label does not show could still change the simulation."""
+    checked = 0
+    for index, row in enumerate(matrix_rows(job)):
+        label = row_label(job, index, row)
+        if not plan["jobs"][job]["rows"][label]:
+            continue
+        assert reuse.planned_row(plan, job, label, json.dumps(row))
+        changes = [{**row, name: "other"} for name in row]
+        changes.append({**row, "added": 1})
+        changes += [{k: v for k, v in row.items() if k != name} for name in row]
+        for changed in changes:
+            assert not reuse.planned_row(plan, job, label, json.dumps(changed))
+        checked += 1
+    assert checked == sum(map(bool, plan["jobs"][job]["rows"].values()))
+
+
+ROSTER = """
+import json, sys
+import pytest
+from _pytest.mark import KeywordMatcher, MarkMatcher
+from _pytest.mark.expression import Expression
+
+class Rows:
+    def pytest_collection_modifyitems(self, items):
+        rows = json.loads(sys.argv[1])
+        matchers = [
+            (item, MarkMatcher.from_markers(item.iter_markers()),
+             KeywordMatcher.from_item(item))
+            for item in items
+        ]
+        found = [
+            [item.nodeid for item, marks, words in matchers
+             if Expression.compile(mark).evaluate(marks) and keyword.evaluate(words)]
+            for mark, text in rows for keyword in [Expression.compile(text)]
+        ]
+        marks = {i.nodeid: sorted(m.name for m in i.iter_markers()) for i in items}
+        print("ROWS=" + json.dumps([found, marks]))
+
+options = ["--collect-only", "-q", "-p", "no:cacheprovider"]
+sys.exit(pytest.main(["tests/test_run_cocotb.py", *options], plugins=[Rows()]))
+"""
+
+
+def test_keyed_tests_are_the_ones_that_pytest_collects() -> None:
+    """The keys hold the tests of a row as pytest's own rules select them."""
+    # The other rows select programs for block RAM like those for DDR.
+    rows = [
+        row
+        for row in matrix_rows("test-verilator")
+        if row["mem_config"] == "ddr" or "cocotb_unit" in row["shard"]["pytest_mark"]
+    ]
+    selectors = [
+        (
+            row["shard"]["pytest_mark"],
+            ci_sim_plan.shard_filter(row["shard"], row["mem_config"]),
+        )
+        for row in rows
+    ]
+    result = subprocess.run(
+        [sys.executable, "-c", ROSTER, json.dumps(selectors)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+    (line,) = (n for n in result.stdout.splitlines() if n.startswith("ROWS="))
+    collected, marks = json.loads(line.removeprefix("ROWS="))
+    skipped = 0
+    for row, nodes in zip(rows, collected, strict=True):
+        cases = ci_sim_plan.collected_cases(row)
+        assert [case.node for case in cases] == nodes, row["shard"]["name"]
+        for case in cases:
+            own = [name for name, _, _ in case.marks]
+            assert marks[case.node] == sorted(["cocotb", "parametrize", "slow", *own])
+        skipped += any(case.skipped for case in cases)
+    assert skipped > 1
+
+
+def planned_job(
+    jobs: list[reuse.SimulationJob], label: str
+) -> tuple[reuse.SimulationJob, dict[str, Any]]:
+    """Return a Cocotb row's job and its matrix row."""
+    (job,) = (j for j in jobs if j.name == f"test-verilator/{label}")
+    assert job.matrix is not None
+    return job, dict(job.matrix)
+
+
+def collect_again(job: reuse.SimulationJob, row: dict[str, Any]) -> Any:
+    """Plan a row's tests again after a change of the runner's lists."""
+    cases = ci_sim_plan.collected_cases(row)
+    return dataclasses.replace(
+        job,
+        collected=tuple(map(dataclasses.astuple, cases)),
+        skipped={c.name: TEST_REGISTRY[c.name] for c in cases if c.skipped},
+    )
+
+
+INTERRUPTS = "ddr/Real Programs (Interrupts)"
+
+
+@pytest.mark.parametrize("change", ["skip", "condition", "id", "order"])
+def test_key_holds_the_marks_and_ids_of_the_collected_tests(
+    push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """A mark can skip a test although the runner's code is the same."""
+    keys, jobs = push
+    job, row = planned_job(jobs, INTERRUPTS)
+    assert collect_again(job, row) == job and len(job.collected) > 1
+    chosen = [case[0] for case in job.collected]
+    params = []
+    for param in ci_sim_plan.REAL_PROGRAM_TEST_PARAMS:
+        if param.values[0] == chosen[0]:
+            marks, name = list(param.marks), param.id
+            if change == "skip":
+                marks.append(pytest.mark.skip(reason="test"))
+            elif change == "condition":
+                marks.append(pytest.mark.skipif(False, reason="test"))
+            elif change == "id":
+                name = f"{name}_renamed"
+            param = pytest.param(*param.values, marks=marks, id=name)
+        params.append(param)
+    if change == "order":
+        params.reverse()
+    monkeypatch.setattr(ci_sim_plan, "REAL_PROGRAM_TEST_PARAMS", params)
+    assert keys.key(collect_again(job, row)) != keys.key(job)
+
+
+def test_key_holds_the_tests_that_skip_themselves(
+    push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Six DDR rows collect programs that only run in block RAM."""
+    keys, jobs = push
+    rows = [job for job in jobs if job.skipped]
+    assert len(rows) == 6 and all(j.label.startswith("ddr/") for j in rows)
+    for job in rows:
+        assert not job.skipped.keys() & job.tests.keys()
+        names = [case[0] for case in job.collected]
+        assert sorted(names) == sorted({*job.tests, *job.skipped})
+        # The entry of such a test has a part in the row's schedule.
+        name, config = next(iter(job.skipped.items()))
+        longer = dataclasses.replace(config, app_name=f"{config.app_name}x")
+        changed = dataclasses.replace(job, skipped={**job.skipped, name: longer})
+        assert keys.key(changed) != keys.key(job)
+    job, row = planned_job(jobs, INTERRUPTS)
+    fewer = ci_sim_plan.DDR_TIER_EXCLUDE - set(job.skipped)
+    monkeypatch.setattr(ci_sim_plan, "DDR_TIER_EXCLUDE", fewer)
+    after = collect_again(job, row)
+    assert not after.skipped and keys.key(after) != keys.key(job)
 
 
 def test_seeds_come_from_the_keys(
@@ -1674,7 +2415,11 @@ def test_runner_code_leaves_out_only_test_lists() -> None:
     assert len(kept) + len(dropped) == len(ast.parse(source).body)
     assert {type(node) for node in dropped} <= {ast.Assign, ast.AnnAssign, ast.For}
     names = set().union(*map(ci_reuse.ModuleSource.names, dropped))
-    assert names == reuse.REGISTRY_NAMES
+    assert names == reuse.TEST_LISTS
+    # The code that gives each test its id and its marks stays.
+    derived = reuse.REGISTRY_NAMES - reuse.TEST_LISTS
+    assert len(derived) == 4
+    assert derived <= set().union(*map(ci_reuse.ModuleSource.names, kept))
     for node in dropped:
         calls = {
             call.func.id
@@ -1752,10 +2497,7 @@ def test_reused_job_publishes_only_its_evidence(name: str) -> None:
         "${{ always() && steps.reuse.outputs.run == 'true' && "
         "steps.reuse.outputs.key != '' }}"
     )
-    assert record["with"] == {
-        "key": "${{ steps.reuse.outputs.key }}",
-        "status": "${{ job.status }}",
-    }
+    assert record["with"] == {"status": "${{ job.status }}"}
     rows = matrix_rows(name)
     if name == "test-rvv":
         rows = [{**row, "index": index} for index, row in enumerate(rows)]
@@ -1851,8 +2593,9 @@ def test_only_a_counted_push_plans_reuse() -> None:
         "${{ github.event_name == 'push' && needs.gate.outputs.reuse == 'true' }}"
     )
     assert step["env"]["TOOLS_ID"] == "${{ steps.identity.outputs.tools_id }}"
-    assert step["env"]["MAIN_RUN"] == "${{ needs.gate.outputs.main_run }}"
-    assert step["env"]["MAIN_LIFETIME"] == "${{ needs.gate.outputs.main_lifetime }}"
+    for name in ("main_lifetime", "main_block"):
+        assert step["env"][name.upper()] == f"${{{{ needs.gate.outputs.{name} }}}}"
+        assert f"${name.upper()}" in step["run"]
 
 
 def test_builder_keeps_only_the_keyed_files() -> None:
@@ -1864,29 +2607,189 @@ def test_builder_keeps_only_the_keyed_files() -> None:
     assert any("cache-key" in step.get("run", "") for step in steps)
 
 
-def test_cache_entries_have_the_names_and_paths_of_the_records() -> None:
+def github_name(job: str, row: dict[str, Any]) -> str:
+    """Evaluate the name under which GitHub lists the job of a matrix row."""
+
+    def value(match: re.Match[str]) -> str:
+        def look(name: re.Match[str]) -> str:
+            found: Any = row
+            for part in name[1].split("."):
+                found = found.get(part, "")
+            return repr(found)
+
+        code = re.sub(r"matrix\.([\w.]+)", look, match[1])
+        code = re.sub(r"format\(('[^']*'), ", r"\1.format(", code)
+        code = code.replace("&&", "and").replace("||", "or")
+        return str(eval(code, {"__builtins__": {}}))
+
+    return re.sub(r"\$\{\{ (.*?) \}\}", value, CI_JOBS[job]["name"])
+
+
+def test_jobs_ask_for_their_own_attempts() -> None:
+    """GitHub finds the attempts of a job by the job's whole name."""
+    names = [job["name"] for name, job in CI_JOBS.items() if name not in reuse.JOBS]
+    for job in reuse.JOBS:
+        given = CI_JOBS[job]["steps"][1]["with"]
+        assert given.pop("label")
+        assert given == {
+            "plan": "${{ needs.build-docker.outputs.sim_keys }}",
+            "matrix": "${{ toJSON(matrix) }}",
+            "name": CI_JOBS[job]["name"],
+            "attempt": "${{ job.check_run_id }}",
+        }
+        names += [github_name(job, row) for row in matrix_rows(job)]
+    # Attempts of two rows with one name could not be told apart.
+    assert len(set(names)) == len(names) > 200
+    assert "Arch Tests (F D / bram / 1/3)" in names
+    assert "Arch Tests (I B C / bram)" in names
+    assert not any("$" in name for name in names[-100:])
+
+
+def test_jobs_can_read_the_list_of_runs() -> None:
+    """A called workflow does not start if a job asks for more than its caller."""
+    needed = {"contents": "read", "actions": "read", "checks": "read"}
+    for name in ("gate", "check-no-rtl", *reuse.JOBS):
+        assert CI_JOBS[name]["permissions"] == needed, name
+    callers = 0
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        text = workflow(path)
+        for job in text["jobs"].values():
+            if job.get("uses") == "./.github/workflows/ci.yml":
+                granted = job.get("permissions", text.get("permissions"))
+                for called in CI_JOBS.values():
+                    asked = called.get("permissions", CI["permissions"])
+                    assert asked.items() <= granted.items(), path
+                callers += 1
+    assert callers
+
+
+@pytest.mark.parametrize("name", reuse.JOBS)
+def test_checkout_is_checked_between_the_downloads_and_the_simulation(
+    name: str,
+) -> None:
+    """The check needs the submodules that a job fetches."""
+    steps = CI_JOBS[name]["steps"]
+    uses = [step.get("uses", "") for step in steps]
+    simulators = uses.index("./.github/actions/sim-models")
+    downloads = [
+        index
+        for index, step in enumerate(steps)
+        if uses[index].startswith(("actions/download-artifact@", "actions/checkout@"))
+        or uses[index] == "./.github/actions/submodules"
+        or "ci_transfers.py" in step.get("run", "")
+        or "docker load" in step.get("run", "")
+    ]
+    assert len(downloads) > 1 and max(downloads) < simulators
+    commands = [
+        index
+        for index, step in enumerate(steps)
+        if "frost-dev:latest" in step.get("run", "")
+        and MANUAL_ONLY not in conjuncts(step.get("if", ""))
+    ]
+    assert simulators < min(commands)
+    assert steps[simulators]["if"] == NOT_REUSED
+    last = action_steps("sim-models")[-1]
+    assert last["run"] == "python3 tests/ci_sim_reuse.py begin" and "if" not in last
+
+
+def test_every_allowed_run_value_is_used(
+    push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An entry that no field needs would let a later mistake pass."""
+    used = set()
+
+    class Watched(set[str]):
+        """The values of one field, which note what the workflow uses."""
+
+        field = ""
+
+        def __contains__(self, value: object) -> bool:
+            if found := super().__contains__(value):
+                used.add((self.field, value))
+            return found
+
+    allowed = {}
+    for field, values in reuse.RUN_VALUES.items():
+        allowed[field] = Watched(values)
+        allowed[field].field = field
+    listed = {(field, value) for field in allowed for value in list(allowed[field])}
+    monkeypatch.setattr(reuse, "RUN_VALUES", allowed)
+    keys = reuse.KeyMaker(push[0].checkout, push[0].workflow, CONTEXT, {})
+    for job in (*reuse.JOBS, reuse.BUILDER):
+        assert keys.view(job)
+    assert used == listed
+
+
+@pytest.mark.parametrize("name", reuse.JOBS)
+def test_run_value_in_a_job_of_this_workflow_is_refused(
+    push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]], name: str
+) -> None:
+    """No step, setting or matrix can use the run without a change of the key."""
+    seed = {"FROST_STARTUP_SEED_BASE": "${{ github.run_id }}"}
+    steps = CI_JOBS[name]["steps"]
+    places: list[Callable[[dict[str, Any]], object]] = [
+        lambda jobs: jobs[name].setdefault("env", {}).update(seed),
+        lambda jobs: jobs[reuse.BUILDER].setdefault("env", {}).update(seed),
+        lambda jobs: jobs[name]["strategy"].update(
+            matrix="${{ fromJSON(vars.TEST_MATRIX) }}"
+        ),
+        lambda jobs: jobs[name].update({"runs-on": "${{ vars.MACHINE }}"}),
+    ]
+    simulating = [
+        index
+        for index, step in enumerate(steps)
+        if NOT_REUSED in conjuncts(step.get("if", "")) and "run" in step
+    ]
+    assert simulating
+    for index in simulating:
+        places.append(
+            lambda jobs, index=index: (  # type: ignore[misc]
+                jobs[name]["steps"][index].setdefault("env", {}).update(seed)
+            )
+        )
+        places.append(
+            lambda jobs, index=index: jobs[name]["steps"][index].update(  # type: ignore[misc]
+                run="FROST_STARTUP_SEED_BASE=$GITHUB_RUN_ID make"
+            )
+        )
+    for place in places:
+        changed = copy.deepcopy(dict(push[0].workflow))
+        place(changed["jobs"])
+        keys = reuse.KeyMaker(push[0].checkout, changed, CONTEXT, {})
+        with pytest.raises(ci_reuse.ReuseKeyError, match="no key holds"):
+            keys.view(name)
+
+
+def test_cache_steps_use_the_entries_that_the_code_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Entries of another path or version would not be found."""
-    state, evidence = str(reuse.STATE), str(reuse.EVIDENCE)
-    prefix = f"sim-state-v{reuse.SCHEMA}-"
-    assert reuse.prefix("k") == f"{prefix}k-"
-    names: dict[str, set[str]] = {state: set(), evidence: set()}
+    monkeypatch.setenv("GITHUB_RUN_ID", "70")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    for kind in ("pass", "evidence"):
+        assert reuse.cache_entry("k", kind) == f"{reuse.prefix('k', kind)}70-2"
+    assert not reuse.prefix("k").startswith(reuse.prefix("k", "evidence"))
+    entries = []
     for name in ("sim-reuse", "sim-record"):
-        path = ROOT / f".github/actions/{name}/action.yml"
-        for step in workflow(path)["runs"]["steps"]:
-            if "uses" not in step:
-                continue
-            # Neither a failed restore nor a failed save changes the job's result.
-            assert step["continue-on-error"] is True
-            names[step["with"]["path"]].add(step["with"]["key"])
-    literal = {name for found in names.values() for name in found if "sim-" in name}
-    assert literal == {
-        f"{prefix}${{{{ inputs.key }}}}-newest",
-        f"sim-evidence-v{reuse.SCHEMA}-${{{{ steps.select.outputs.key }}}}-newest",
-    }
+        for step in action_steps(name):
+            if "uses" in step:
+                # Neither a failed restore nor a failed save fails the job.
+                assert step["continue-on-error"] is True
+                kind = step["uses"].partition("@")[0].rpartition("/")[2]
+                entries.append((kind, step["with"]["path"], step["with"]["key"]))
+    state, evidence = str(reuse.STATE), str(reuse.EVIDENCE)
+    assert entries == [
+        ("restore", state, "${{ steps.select.outputs.prefix }}newest"),
+        ("restore", evidence, "${{ steps.select.outputs.evidence }}newest"),
+        ("save", evidence, "${{ steps.record.outputs.evidence }}"),
+        ("restore", evidence, "${{ steps.record.outputs.evidence }}"),
+        ("save", state, "${{ steps.record.outputs.pass }}"),
+    ]
 
 
-def test_records_are_saved_after_a_failure() -> None:
-    """The action's own steps also run after a failure or a cancellation."""
-    action = workflow(ROOT / ".github/actions/sim-record/action.yml")
-    for step in action["runs"]["steps"]:
-        assert "always()" in conjuncts(step["if"])
+def test_failure_of_a_known_pass_is_reported() -> None:
+    """The step that reports it also runs after a failure or a cancellation."""
+    first, *others = action_steps("sim-record")
+    assert conjuncts(first["if"]) == ["always()"]
+    assert all("always()" not in step["if"] for step in others)

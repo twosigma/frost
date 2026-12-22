@@ -599,7 +599,11 @@ def test_workflow_guards_marked_pushes() -> None:
     assert gate["outputs"]["no_rtl"] == "${{ steps.select.outputs.no_rtl }}"
     assert job["needs"] == "gate"
     assert job["if"] == "${{ needs.gate.outputs.no_rtl == 'true' }}"
-    assert job["permissions"] == {"contents": "read"}
+    assert job["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "checks": "read",
+    }
     checkout, step = job["steps"]
     # The last push that ran can be any number of commits back.
     assert checkout["with"] == {"fetch-depth": 0}

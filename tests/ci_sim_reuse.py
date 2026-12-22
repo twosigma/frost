@@ -18,28 +18,39 @@
 
 A push to main skips a hosted simulation job if the job passed before with the
 same key. The key is a SHA-256 over the mode and contents of every tracked
-file that the job can see, the submodule commits, the job's registry entries,
-matrix row, workflow definition, build settings and environment, and the tool
-image's identity. The job's random seeds come from the key, so a job with the
-same key runs the same simulation.
+file that the job can see, the submodule commits, the job's registry entries
+and collected tests, matrix row, workflow definition, build settings and
+environment, and the tool image's identity. The job's random seeds come from
+the key, so a job with the same key runs the same simulation.
 
-A job that simulates first deletes every other tracked file from its checkout,
-and so does the job that builds the shared simulators. A file outside the key
-can then not be read, listed or found by an import. The rules below only
-choose what to keep: a file that they miss makes the job fail and does not
-hide a change. The runner and the two budget files stay whole, although only
-the parts that a job uses enter its key.
+A job that simulates first deletes every other tracked file from its working
+tree, and so does the job that builds the shared simulators. Code that opens,
+lists or imports files then cannot reach a file outside the key. The rules
+below only choose what to keep: a file that they miss makes the job fail and
+does not hide a change. The directory .git names every tracked file and holds
+its contents, so code that asks Git is outside this argument. The runner and
+the two budget files stay whole, although their contents enter a key only where
+a job uses them.
 
-A job records its attempt before it simulates and its pass at the end. The
-pass counts only while no other attempt started or failed after it and every
-later main run renewed it. A job that was cancelled, ran out of time or could
-not save its result therefore leaves nothing that a later push can reuse.
+The planner refuses a workflow expression that can differ between two runs with
+one key, unless RUN_VALUES lists its use. A job compares the matrix row that
+GitHub gave it with the planned one. It compares its checkout with the key
+before the simulation and at the end. A file that is changed in between and
+then restored goes unnoticed.
 
-What the key still misses, such as a change of the hosted runner, is bounded
-as in ci_reuse.py. The key holds the block of FULL_RUN_PERIOD main runs, so the
-first run of each block simulates everything with fresh seeds. In each run one
-job in CANARY_PERIOD is simulated again, and a commit message can force them
-all.
+The cache only describes passes. GitHub's list of runs (ci_main_runs.py) tells
+whether one counts: the job that recorded it must have ended with success, and
+so must every attempt of the same job on main that ended after that job began.
+An attempt that is running, or a list that is incomplete or missing, makes the
+job simulate. An attempt that failed, was cancelled, ran out of time or lost its
+machine therefore ends the pass, whatever the cache holds.
+
+What the key misses, such as a change of the hosted runner, is bounded as in
+ci_reuse.py. The key names the block of FULL_RUN_PERIOD main runs, so the first
+run of each block simulates everything with fresh seeds. A run that is marked
+[no-rtl] uses the block before while the newest count is one that began a block.
+In each run one job in CANARY_PERIOD is simulated again, and a commit message
+can force them all.
 
 CI runs these commands on the runner host with the standard library.
 tests/README.md describes the CI side.
@@ -58,12 +69,12 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ci_main_runs import Attempt, Run, RunListError, covers, workflow_runs
 from ci_reuse import (
-    FULL_RUN_PERIOD,
     ModuleSource,
     ReuseKeyError,
     canary,
@@ -71,15 +82,14 @@ from ci_reuse import (
     describe_origin,
     digest,
     environment_origin,
-    no_rtl_push,
     write_output,
 )
 from ci_sim_models import CACHE_COMPILER_ENV_VARS, CACHE_FULL_TREES
 
 # Bump SCHEMA when the meaning of a key or a record changes. Bump SALT to make
 # every key new, for example after a change to an input the key leaves out.
-SCHEMA = 2
-SALT = "2026-12-21"
+SCHEMA = 3
+SALT = "2026-12-22"
 
 ROOT = Path(__file__).resolve().parents[1]
 # What this job looked up, and the two directories that CI caches for a key.
@@ -135,8 +145,8 @@ OTHER_FILES = (
     "tests/sby_dump.sby",
 )
 HDL_SUFFIXES = {".sv", ".svh", ".v", ".vh", ".vlt", ".f"}
-# Files whose relevant parts enter by value: the runner without its registry,
-# and the budgets of the job's own tests.
+# Files whose relevant parts enter by value, besides their modes: the runner
+# without its lists of tests, and the budgets of the job's own tests.
 UNIT_BUDGETS = "tests/fixtures/ci_unit_budgets.json"
 PROGRAM_BUDGETS = "tests/fixtures/ci_real_program_budgets.json"
 BY_VALUE = {RUNNER, UNIT_BUDGETS, PROGRAM_BUDGETS}
@@ -147,21 +157,25 @@ OWN_TESTS_ONLY = {
     "tests/conftest.py",
     "tests/random_start_sweep.py",
 }
-# The runner's names that list the tests or assign them to jobs.
-REGISTRY_NAMES = frozenset(
+# The runner's names that spell out tests. A key holds what a job uses of them:
+# the entries of its tests, and the id, marks and skip of each collected one.
+TEST_LISTS = frozenset(
     {
         "DDR_TIER_EXCLUDE",
-        "REAL_PROGRAM_TESTS",
-        "REAL_PROGRAM_TEST_PARAMS",
         "TEST_REGISTRY",
-        "UNIT_TESTS",
         "UNIT_TESTS_IN_JOB_B",
         "UNIT_TESTS_IN_JOB_C",
         "UNIT_TESTS_IN_JOB_D",
         "UNIT_TESTS_IN_JOB_E",
-        "UNIT_TEST_PARAMS",
     }
 )
+# These and the names derived from them give a file access to any entry.
+REGISTRY_NAMES = TEST_LISTS | {
+    "REAL_PROGRAM_TESTS",
+    "REAL_PROGRAM_TEST_PARAMS",
+    "UNIT_TESTS",
+    "UNIT_TEST_PARAMS",
+}
 
 # Where the simulation jobs' Python code imports modules from.
 IMPORT_ROOTS = (
@@ -202,16 +216,15 @@ LOCAL_ACTION = re.compile(r"\./(\.github/actions/[A-Za-z0-9_-]+)")
 MODULE_NAME = re.compile(r"[A-Za-z_]\w*(?:\.\w+)*")
 PATH_NAME = re.compile(r"[\w.+/-]*\w\.\w+")
 
-# What the expressions of a keyed workflow definition can use. A key holds the
-# matrix row, the definitions of the needed jobs and their environment. The
-# listed properties of the run only name it or choose which jobs run.
+# What the expressions of a keyed workflow definition can use. These values are
+# the same in every push to main, or are part of the key: a job checks its
+# whole matrix row, and the variables of env are defined in the workflow.
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 CONDITION = re.compile(r"^[ \t-]*if:[ \t]*(?![|>]-?\s*$)(.+)$", re.MULTILINE)
 IDENTIFIER = re.compile(r"(?<![\w.\])-])([A-Za-z_][\w-]*(?:\.[\w*-]+)*)(\s*\()?")
-KEYED_CONTEXTS = {"env", "inputs", "job", "matrix", "needs", "steps", "strategy"}
-RUN_CONTEXTS = {
+CONSTANTS = {
+    "false",
     "github.event.action",
-    "github.event.head_commit.message",
     "github.event.label.name",
     "github.event.pull_request.labels.*.name",
     "github.event.pull_request.number",
@@ -220,13 +233,99 @@ RUN_CONTEXTS = {
     "github.ref",
     "github.ref_name",
     "github.repository",
+    "github.server_url",
+    "github.workspace",
+    "matrix",
+    "null",
+    "true",
+}
+CONSTANT_PREFIXES = ("env.", "inputs.", "matrix.")
+# These differ between runs, or depend on what the run did before. Only the
+# jobs whose results enter by value can use them anywhere.
+RUN_CONTEXTS = {
+    "github.event.head_commit.message",
     "github.run_attempt",
     "github.run_id",
-    "github.server_url",
     "github.sha",
     "github.token",
-    "github.workspace",
 }
+RUN_PREFIXES = ("job.", "needs.", "steps.", "strategy.")
+# The fields of a keyed job and of its local actions that can use such a value.
+# None of them changes what a simulation does: it chooses the steps, names an
+# artifact or a cache entry, fetches the image or a simulator that is checked
+# against a digest, or is an input of the reuse itself.
+RUN_VALUES: dict[str, set[str]] = {
+    "env.ARCHIVE": {"strategy.job-index"},
+    "env.ARTIFACT_ID": {"steps.upload.outputs.artifact-id"},
+    "env.CACHE_HIT": {"steps.model-cache.outputs.cache-hit"},
+    "env.CACHE_KEY": {"steps.model-cache-key.outputs.key"},
+    "env.DIGEST": {"steps.upload.outputs.artifact-digest"},
+    "env.EXPECTED": {"steps.results.outputs.sha256"},
+    "env.GH_TOKEN": {"github.token"},
+    "env.IMAGE_SHA256": {"needs.build-docker.outputs.image_sha256"},
+    "env.OUTCOME": {"steps.programs.outcome"},
+    "env.PLAN": {"needs.build-docker.outputs.sim_keys"},
+    "env.RUN": {"steps.reuse.outputs.run"},
+    "env.TOOLS_ID": {"needs.build-docker.outputs.tools_id"},
+    "if": {
+        "needs.build-docker.outputs.sim_matrix",
+        "needs.build-docker.result",
+        "needs.gate.outputs.full",
+        "steps.build-or-restore.outputs.restored",
+        "steps.model-cache.outputs.cache-hit",
+        "steps.results.outcome",
+        "steps.reuse.outputs.key",
+        "steps.reuse.outputs.run",
+    },
+    "strategy.matrix": {
+        "needs.build-docker.outputs.pa_width_matrix",
+        "needs.build-docker.outputs.rvv_matrix",
+        "needs.build-docker.outputs.sim_matrix",
+        "needs.build-docker.outputs.verilator_matrix",
+    },
+    "with.attempt": {"job.check_run_id"},
+    "with.if-no-files-found": {"job.status"},
+    "with.key": {"steps.model-cache-key.outputs.key"},
+    "with.label": {"strategy.job-index"},
+    "with.name": {"github.sha", "strategy.job-index"},
+    "with.path": {"steps.results.outputs.archive"},
+    "with.plan": {"needs.build-docker.outputs.sim_keys"},
+    "with.selection": {
+        "needs.build-docker.outputs.sim_consumers",
+        "strategy.job-index",
+    },
+    "with.sha256": {"steps.results.outputs.sha256"},
+    "with.status": {"job.status"},
+}
+# A seed from the key. A run without keys uses the text after ||.
+KEY_SEED = re.compile(
+    r"(?:steps\.reuse\.outputs\.seed"
+    r"|fromJSON\(needs\.build-docker\.outputs\.sim_keys\)\.campaign_seed)"
+    r" \|\| format\((?:'[^']*'|[\w.-]+|, )+\)"
+)
+# A step that no push runs.
+MANUAL = re.compile(r"github\.event_name == 'workflow_dispatch'(?: && [^|]+)?")
+# The same rule for the variables that the runner gives to a shell step. The
+# first group is the same in every run. The statements name the simulators of
+# the run and the commit of a calibration trace, which is never reused.
+RUN_ENVIRONMENT = re.compile(
+    r"\b(?:(?:ACTIONS|GITHUB|RUNNER)_[A-Z_]+|FROST_(?:SIM_)?REUSE_[A-Z_]+)\b"
+)
+CONSTANT_ENVIRONMENT = {
+    "GITHUB_ENV",
+    "GITHUB_EVENT_NAME",
+    "GITHUB_JOB",
+    "GITHUB_OUTPUT",
+    "GITHUB_STEP_SUMMARY",
+    "RUNNER_TEMP",
+}
+RUN_STATEMENTS = (
+    'export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"',
+    'export FROST_GIT_COMMIT="$GITHUB_SHA"',
+    '--rtl-commit "$GITHUB_SHA"',
+)
+# The actions that look for a pass and record one.
+REUSE_ACTIONS = (".github/actions/sim-reuse/", ".github/actions/sim-record/")
 FUNCTIONS = {
     "always",
     "cancelled",
@@ -259,22 +358,19 @@ RUN_VARIABLES = {
     "FROST_SIM_SCOPE",
 }
 
-# The states of an attempt. The status in GitHub's words for a job that passed
-# is "success"; every other one is a failure here.
-STARTED = "started"
-FAILED = "failed"
-PASSED = "passed"
-RECORD_FIELDS = {
-    "count",
-    "entry",
-    "evidence",
-    "key",
-    "lifetime",
-    "origin",
-    "schema",
-    "status",
-    "test",
-}
+RECORD_FIELDS = {"attempt", "entry", "evidence", "key", "origin", "schema", "test"}
+
+# Where a simulation job leaves files that no .gitignore names.
+OUTPUTS = (
+    ".ci-cocotb-*",
+    "architecture.jsonl",
+    "coverage-job/*",
+    "rvv-results/*",
+    "rvv-v*.zip",
+)
+# What a compiler writes beside its sources, also in a submodule.
+BUILT_SUFFIXES = {".a", ".d", ".elf", ".map", ".o"}
+SUBMODULE = "160000 "
 
 
 def static_input(path: str) -> bool:
@@ -305,8 +401,11 @@ def git(root: Path, *arguments: str) -> str:
 class Checkout:
     """The files tracked by a checkout's HEAD commit."""
 
-    def __init__(self, root: Path) -> None:
-        """Read each file's mode and blob, or a submodule's commit, from HEAD."""
+    def __init__(self, root: Path, fetched: Iterable[str] = ()) -> None:
+        """Read each file's mode and blob, or a submodule's commit, from HEAD.
+
+        fetched lists the submodules that an earlier look at the checkout found.
+        """
         self.root = root.resolve()
         self.commit = git(self.root, "rev-parse", "HEAD").strip()
         self.entries: dict[str, str] = {}
@@ -325,9 +424,10 @@ class Checkout:
                     self.applications.setdefault(parts[2], []).append(path)
             elif static_input(path):
                 self.static.add(path)
-            if entry.startswith("160000"):
+            if entry.startswith(SUBMODULE):
                 self.static.add(path)
             self.by_name.setdefault(parts[-1], set()).add(path)
+        self.fetched = {*fetched, *self.present()}
         self._named: dict[str, set[str]] = {}
         self._references: dict[str, set[str]] = {}
 
@@ -404,11 +504,10 @@ class Checkout:
         text = self.text(path)
         tree = ast.parse(runner_code(text) if path == RUNNER else text)
         directory = PurePosixPath(path).parent.as_posix()
-        documentation = {
-            id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)
-        }
+        nodes = list(ast.walk(tree))
+        documentation = {id(n.value) for n in nodes if isinstance(n, ast.Expr)}
         found = set()
-        for node in ast.walk(tree):
+        for node in nodes:
             names: list[str] = []
             if isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]
@@ -496,8 +595,34 @@ class Checkout:
                     break
         return len(removed)
 
+    def present(self) -> list[str]:
+        """Return the submodules that have a checkout."""
+        return [
+            path
+            for path, entry in self.entries.items()
+            if entry.startswith(SUBMODULE) and (self.root / path / ".git").exists()
+        ]
+
+    def submodule(self, path: str) -> Checkout:
+        """Return the checkout of a submodule."""
+        start = f"{path}/"
+        inside = [name for name in self.fetched if name.startswith(start)]
+        return Checkout(self.root / path, [n.removeprefix(start) for n in inside])
+
+    def submodules(self) -> list[str]:
+        """Return the submodules that have a checkout, with those inside them."""
+        found = []
+        for path in self.present():
+            found.append(path)
+            found += [f"{path}/{name}" for name in self.submodule(path).submodules()]
+        return found
+
     def state(self, path: str) -> str:
-        """Return a path's mode and contents in the working tree, like entries."""
+        """Return a path's mode and contents in the working tree, like entries.
+
+        Git leaves an empty directory for a submodule that nobody fetched. Only
+        a submodule can be one, and only if it never had a checkout.
+        """
         file = self.root / path
         if file.is_symlink():
             return f"120000 {blob(os.readlink(file).encode())}"
@@ -506,22 +631,51 @@ class Checkout:
             return f"{mode} {blob(file.read_bytes())}"
         if not file.is_dir():
             return "nothing"
-        if not any(file.iterdir()):
-            # A submodule that this job did not fetch.
-            return self.entries[path]
-        if not (file / ".git").exists():
+        entry = self.entries.get(path, "")
+        if not entry.startswith(SUBMODULE):
             return "a directory"
-        inner = Checkout(file)
-        if altered := inner.altered(inner.entries):
+        if not (file / ".git").exists():
+            empty = path not in self.fetched and not any(file.iterdir())
+            return entry if empty else "a directory"
+        inner = self.submodule(path)
+        if altered := inner.altered(inner.entries, outputs=()):
             return f"a submodule with a different {altered[0]}"
-        return f"160000 {inner.commit}"
+        return f"{SUBMODULE}{inner.commit}"
 
-    def altered(self, files: Mapping[str, str]) -> list[str]:
+    def added(self, outputs: Iterable[str]) -> set[str]:
+        """Return the paths where the index or the working tree adds to HEAD.
+
+        The index must list exactly HEAD's files. A file that is not tracked
+        must be named by a .gitignore or be the output of a job or a compiler.
+        """
+        index = {}
+        listing = git(self.root, "ls-files", "--stage", "-z")
+        for line in listing.split("\0")[:-1]:
+            description, _, path = line.partition("\t")
+            mode, identity, stage = description.split()
+            index[path] = f"{mode} {identity}" if stage == "0" else "a conflict"
+        found = {
+            path
+            for path in index.keys() | self.entries.keys()
+            if index.get(path) != self.entries.get(path)
+        }
+        # The settings of the machine could hide a file. Only .gitignore can.
+        ignored = "--exclude-per-directory=.gitignore"
+        listing = git(self.root, "ls-files", "--others", ignored, "-z")
+        for path in listing.split("\0")[:-1]:
+            built = PurePosixPath(path).suffix in BUILT_SUFFIXES
+            if not built and not any(fnmatch.fnmatchcase(path, o) for o in outputs):
+                found.add(path)
+        return found
+
+    def altered(
+        self, files: Mapping[str, str], outputs: Iterable[str] = OUTPUTS
+    ) -> list[str]:
         """Return the paths that differ from a checkout with only these files.
 
         It compares contents, because an edit can keep a file's times.
         """
-        return sorted(
+        differ = {
             path
             for path, entry in self.entries.items()
             if (
@@ -529,7 +683,8 @@ class Checkout:
                 if path in files
                 else os.path.lexists(self.root / path)
             )
-        )
+        }
+        return sorted(differ | self.added(outputs))
 
 
 def registry_statement(node: ast.stmt) -> bool:
@@ -539,7 +694,7 @@ def registry_statement(node: ast.stmt) -> bool:
     is private, so that no later code uses it.
     """
     if not isinstance(node, ast.For):
-        return bool(ModuleSource.names(node) & REGISTRY_NAMES)
+        return bool(ModuleSource.names(node) & TEST_LISTS)
     bound = {
         child.id
         for child in ast.walk(node)
@@ -581,7 +736,7 @@ def registry_lookups(statement: ast.stmt) -> set[str]:
 
 
 def runner_code(source: str) -> str:
-    """Return the runner's statements except those that only list tests."""
+    """Return the runner's statements except those that only spell out tests."""
     lines = source.splitlines()
     kept = []
     for node in ast.parse(source).body:
@@ -592,22 +747,67 @@ def runner_code(source: str) -> str:
     return "\n".join(kept)
 
 
-def check_expressions(text: str) -> None:
-    """Refuse a workflow text whose expressions use a value outside the key."""
-    expressions = EXPRESSION.findall(text) + CONDITION.findall(text)
-    for expression in expressions:
-        code = re.sub(r"'(?:[^']|'')*'", "''", expression)
+def known_value(name: str, allowed: Collection[str] | None) -> bool:
+    """Return whether an expression can use a value."""
+    if name in CONSTANTS:
+        return True
+    if name.startswith(CONSTANT_PREFIXES):
+        # A variable that names the run would pass on its value.
+        return allowed is None or name.removeprefix("env.") not in RUN_VARIABLES
+    if allowed is None:
+        return name in RUN_CONTEXTS or name.startswith(RUN_PREFIXES)
+    return name in allowed
+
+
+def check_expressions(text: str, allowed: Collection[str] | None = ()) -> None:
+    """Refuse a workflow text whose expressions use a value outside the key.
+
+    allowed lists the run's own values that the text can use, or is None for a
+    text that can use all of them.
+    """
+    for expression in EXPRESSION.findall(text) + CONDITION.findall(text):
+        code = re.sub(r"'(?:[^']|'')*'", "''", KEY_SEED.sub("true", expression))
         for name, call in IDENTIFIER.findall(code):
-            if call:
-                known = name in FUNCTIONS
-            else:
-                known = (
-                    name.partition(".")[0] in KEYED_CONTEXTS
-                    or name in RUN_CONTEXTS
-                    or name in ("true", "false", "null")
-                )
-            if not known:
+            if not (name in FUNCTIONS if call else known_value(name, allowed)):
                 raise ReuseKeyError(f"no key holds {name} in {expression.strip()}")
+
+
+def workflow_fields(
+    value: Any, path: tuple[str, ...] = ()
+) -> Iterator[tuple[str, str]]:
+    """Return the name and the text of each field of a job, an action or a step.
+
+    The name leaves out the position in a list, like that of a step.
+    """
+    if isinstance(value, Mapping):
+        for name, item in value.items():
+            yield from workflow_fields(item, (*path, str(name)))
+    elif isinstance(value, list):
+        for item in value:
+            yield from workflow_fields(item, path)
+    else:
+        yield ".".join(path), str(value)
+
+
+def check_fields(definition: Mapping[str, Any]) -> None:
+    """Refuse a job or an action in which a value outside the key has an effect."""
+    outer = {name: value for name, value in definition.items() if name != "steps"}
+    steps = [
+        step
+        for step in definition.get("steps", [])
+        if not MANUAL.fullmatch(str(step.get("if", "")).strip("${} "))
+    ]
+    for name, text in [f for part in (outer, *steps) for f in workflow_fields(part)]:
+        variable = name.removeprefix("env.")
+        allowed = None if variable in RUN_VARIABLES else RUN_VALUES.get(name, ())
+        if name == "if" and "${{" not in text:
+            text = f"${{{{ {text} }}}}"
+        check_expressions(text, allowed)
+        if name == "run":
+            for statement in RUN_STATEMENTS:
+                text = text.replace(statement, "")
+            if found := set(RUN_ENVIRONMENT.findall(text)) - CONSTANT_ENVIRONMENT:
+                raise ReuseKeyError(f"no key holds {min(found)} in a step")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -622,6 +822,13 @@ class SimulationJob:
     # and the directories in sw/apps that build their programs.
     tests: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     applications: frozenset[str] = frozenset()
+    # Everything that pytest collects for the row: each test's parameters, id,
+    # marks and whether it skips. The entries of those that skip.
+    collected: tuple[Any, ...] = ()
+    skipped: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+    # The row as GitHub evaluates it, if the key leaves out a part of it or
+    # adds to it.
+    matrix: Mapping[str, Any] | None = None
 
     @property
     def name(self) -> str:
@@ -649,25 +856,28 @@ def required_evidence(job: str, row: Mapping[str, Any]) -> list[str]:
     return patterns + (["coverage-job/*.dat"] if covered else [])
 
 
-def push_context(tools_id: str, main_run: str, lifetime: str) -> dict[str, Any]:
-    """Return the tool image and the place of a push among the main runs.
+def push_context(tools_id: str, lifetime: str, block: str) -> dict[str, Any]:
+    """Return the tool image and the block of main runs that share passes.
 
-    A [no-rtl] push has the newest run's count, and that run may not have
-    finished. The first run of a block may still be simulating, so for its
-    count such a push uses the block before.
+    ci_main_runs.py names a block by the number of the run that began it.
     """
-    if not tools_id or not lifetime or not main_run.isdigit():
+    if not tools_id or not lifetime or not block.isdigit():
         raise ReuseKeyError("no tool image identity or main run count given")
-    count = int(main_run)
-    marked = no_rtl_push()
-    block = (max(count - 1, 0) if marked else count) // FULL_RUN_PERIOD
-    return {
-        "tools": tools_id,
-        "lifetime": lifetime,
-        "block": block,
-        "count": count,
-        "marked": marked,
-    }
+    return {"tools": tools_id, "lifetime": lifetime, "block": int(block)}
+
+
+def row_digest(row: Mapping[str, Any]) -> str:
+    """Identify a matrix row. GitHub writes a whole number without a fraction."""
+
+    def plain(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {name: plain(item) for name, item in value.items()}
+        if isinstance(value, list):
+            return [plain(item) for item in value]
+        whole = isinstance(value, float) and value.is_integer()
+        return int(value) if whole else value
+
+    return canonical_digest(plain(row))[:16]
 
 
 class KeyMaker:
@@ -695,7 +905,10 @@ class KeyMaker:
         self._definitions: dict[str, dict[str, Any]] = {}
 
     def definition(self, job: str) -> dict[str, Any]:
-        """Return the workflow text of a job and the jobs it needs, less its matrix."""
+        """Return the workflow text of a job and the jobs it needs.
+
+        It leaves out the matrix, because the key holds the job's row.
+        """
         if job not in self._definitions:
             jobs = self.workflow["jobs"]
             needed: dict[str, Any] = {}
@@ -716,28 +929,37 @@ class KeyMaker:
         return self._definitions[job]
 
     def view(self, job: str) -> dict[str, list[str]]:
-        """Return the scripts and local actions that a job's definition names."""
+        """Return the scripts and local actions that a job's definition names.
+
+        It refuses a definition with an effect that no key holds.
+        """
         if job in self._views:
             return self._views[job]
+        # Only the planner reads YAML. The commands on the runner do not.
+        import yaml  # type: ignore[import-untyped]
+
         scripts: set[str] = set()
         actions: set[str] = set()
         for name, definition in self.definition(job)["jobs"].items():
-            for step in definition.get("steps", []):
-                check_expressions(f"${{{{ {step.get('if', '')} }}}}")
-            check_expressions(f"${{{{ {definition.get('if', '')} }}}}")
             text = "\n".join(strings(definition))
-            check_expressions(text)
             if name in BY_RESULT:
+                check_expressions(text, None)
                 continue
+            # The key has no matrix, but its expression chooses the rows.
+            check_fields(self.workflow["jobs"][name])
             actions.update(LOCAL_ACTION.findall(text))
             scripts |= self.checkout.paths(text)
         prefixes = tuple(f"{name}/" for name in actions)
         for path in self.checkout.entries:
             if path.startswith(prefixes):
                 text = self.checkout.text(path)
-                check_expressions(text)
                 scripts |= self.checkout.paths(text)
-        check_expressions("\n".join(strings(self.definition(job)["shared"])))
+                if path.startswith(REUSE_ACTIONS):
+                    check_expressions(text, None)
+                elif path.endswith((".yml", ".yaml")):
+                    action = yaml.safe_load(text)
+                    check_fields({**action["runs"], "inputs": action.get("inputs")})
+        check_fields(self.definition(job)["shared"])
         roots = sorted(p for p in scripts if p.endswith(".py"))
         self._views[job] = {
             "roots": [p for p in roots if not p.startswith(NOT_LOADED)],
@@ -768,7 +990,7 @@ class KeyMaker:
     def selected(self, job: SimulationJob) -> tuple[dict[str, Any], dict[str, Any]]:
         """Return the registry entries a row uses and what the row's job sees.
 
-        A job that is not planned from the registry can still run one of its
+        A job that is not planned from the registry can also run one of its
         entries, like TestRIG.
         """
         tests = dict(job.tests)
@@ -821,11 +1043,19 @@ class KeyMaker:
     def values(self, job: SimulationJob, tests: Mapping[str, Any]) -> str:
         """Return the digest of a job's inputs besides its files and its row."""
         # Registry entries and TestRIG settings hold absolute checkout paths.
-        cases = json.dumps([job.settings, self.entries(tests)], sort_keys=True)
-        context = {k: self.context[k] for k in ("tools", "lifetime", "block")}
+        cases = json.dumps(
+            [
+                job.settings,
+                self.entries(tests),
+                job.collected,
+                self.entries(job.skipped),
+            ],
+            sort_keys=True,
+            default=repr,
+        )
         return canonical_digest(
             {
-                **context,
+                **self.context,
                 "job": job.job,
                 "definition": json.dumps(self.definition(job.job), sort_keys=True),
                 "cases": cases.replace(f"{self.checkout.root}/", "<root>/"),
@@ -843,6 +1073,7 @@ class KeyMaker:
         entry = {
             "key": files_key(values, view["files"]),
             "values": values,
+            "matrix": row_digest(job.row if job.matrix is None else job.matrix),
             "evidence": evidence,
             "benches": view["benches"],
             "applications": view["applications"],
@@ -882,9 +1113,13 @@ def strings(value: Any) -> list[str]:
 def files_key(values: str, files: Mapping[str, str]) -> str:
     """Return the key of a job from the digest of its values and its files.
 
-    The values already hold what the job uses of the files in BY_VALUE.
+    The values already hold what the job uses of the files in BY_VALUE, so only
+    the modes of these enter here.
     """
-    keyed = {path: entry for path, entry in files.items() if path not in BY_VALUE}
+    keyed = {
+        path: entry.partition(" ")[0] if path in BY_VALUE else entry
+        for path, entry in files.items()
+    }
     return canonical_digest([SCHEMA, SALT, values, keyed])
 
 
@@ -960,14 +1195,15 @@ def job_key(planned: str, environment: Mapping[str, str]) -> str:
     return canonical_digest([planned, dict(environment)])
 
 
-def prefix(key: str) -> str:
+def prefix(key: str, kind: str = "pass") -> str:
     """Return the start of the names of a key's cache entries."""
-    return f"sim-state-v{SCHEMA}-{key}-"
+    return f"sim-{kind}-v{SCHEMA}-{key}-"
 
 
-def attempt() -> str:
-    """Name this attempt of this run."""
-    return f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+def cache_entry(key: str, kind: str = "pass") -> str:
+    """Return the name of the cache entry that this attempt of this run saves."""
+    run, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
+    return f"{prefix(key, kind)}{run}-{attempt}"
 
 
 def read_json(path: Path) -> Any:
@@ -993,23 +1229,8 @@ def write_record(root: Path, record: Mapping[str, Any]) -> None:
     (root / STATE / "record.json").write_text(text + "\n")
 
 
-def new_record(selection: Mapping[str, Any], status: str, entry: str) -> dict[str, Any]:
-    """Describe this attempt."""
-    return {
-        "schema": SCHEMA,
-        "test": selection["test"],
-        "key": selection["key"],
-        "entry": entry,
-        "status": status,
-        "count": selection["context"]["count"],
-        "lifetime": selection["context"]["lifetime"],
-        "origin": environment_origin(),
-        "evidence": {},
-    }
-
-
 def named_origin(origin: Any) -> bool:
-    """Return whether a record names the run and the commit that passed."""
+    """Return whether a record describes the run and the commit that passed."""
     return (
         isinstance(origin, dict)
         and origin.keys() == {"run_url", "commit", "ref"}
@@ -1045,16 +1266,13 @@ def wrong_evidence(evidence: Any, required: Iterable[str], saved: Path) -> str:
 
 
 def refusal(record: Any, matched: str, selection: Mapping[str, Any]) -> str:
-    """Return why a key's newest record does not show a pass, or nothing.
+    """Return why the cache has no usable record of a pass, or nothing.
 
     CI passes the name of the entry that it restored, which is empty if there
-    was none or the restore failed. Every counted main run renews the records
-    of the passes it reuses, so an older record says nothing about the run
-    before this one. That run may have failed without saving a record.
+    was none or the restore failed.
     """
-    context = selection["context"]
     if not matched:
-        return "no earlier run recorded a result for its key"
+        return "no earlier run recorded a pass with its key"
     if not isinstance(record, dict) or record.keys() != RECORD_FIELDS:
         return "the record is incomplete"
     expected = {
@@ -1062,47 +1280,74 @@ def refusal(record: Any, matched: str, selection: Mapping[str, Any]) -> str:
         "test": selection["test"],
         "key": selection["key"],
         "entry": matched,
-        "lifetime": context["lifetime"],
     }
     if any(record[field] != value for field, value in expected.items()):
         return "the record belongs to another entry"
-    if record["status"] != PASSED:
-        return "the last attempt with its key did not pass"
-    recent = (context["count"] - 1, context["count"])
-    if type(record["count"]) is not int or record["count"] not in recent:
-        return "the main run before this one did not renew the pass"
-    if not named_origin(record["origin"]):
-        return "the record does not name the run that passed"
+    if type(record["attempt"]) is not int or not named_origin(record["origin"]):
+        return "the record does not name the job that passed"
+    return ""
+
+
+def superseded(
+    record: Mapping[str, Any], selection: Mapping[str, Any], runs: Mapping[int, Run]
+) -> str:
+    """Return why a recorded pass may not be the job's last result, or nothing.
+
+    runs is GitHub's list with every attempt of this job. No run that is older
+    than the first one of the block has the key, so the list must reach back to
+    that one. It must show this job as running, which proves that it is current
+    and that it has the job under this name.
+
+    An attempt that ended before the recorded one began is older. All others
+    must have passed, whatever their key was. A job that waits for a machine
+    has not decided anything.
+    """
+    if not covers(runs, selection["context"]["block"]):
+        return "GitHub does not list every run since the block began"
+    attempts: dict[int, Attempt] = {
+        attempt.id: attempt
+        for run in runs.values()
+        if run.push
+        for attempt in run.attempts
+    }
+    own = attempts.pop(selection["attempt"], None)
+    if own is None or own.status != "IN_PROGRESS":
+        return "GitHub does not list this job as running"
+    recorded = attempts.get(record["attempt"])
+    if recorded is None or not recorded.passed:
+        return "GitHub does not list the job that recorded the pass as passed"
+    for attempt in attempts.values():
+        if attempt.waiting:
+            continue
+        if attempt.completed is None:
+            return "another attempt of the job has not ended"
+        if attempt.completed >= recorded.started and not attempt.passed:
+            return "a later attempt of the job did not pass"
     return ""
 
 
 @dataclasses.dataclass(frozen=True)
 class Decision:
-    """What a job does."""
+    """What a job does, and why. For a reused job, the reason is the pass."""
 
     run: bool
     reason: str
-    # The cache entry to save before the job continues, and whether a job that
-    # cannot save it must stop.
-    entry: str = ""
-    required: bool = False
 
 
 def decide(
-    root: Path, selection: Mapping[str, Any], matched: str, forced: bool
+    root: Path,
+    selection: Mapping[str, Any],
+    matched: str,
+    forced: bool,
+    listed: Callable[[], Mapping[int, Run]],
 ) -> Decision:
-    """Decide whether a job with a key runs, and write its new record.
+    """Decide whether a job with a key runs.
 
     A reused job puts the evidence of the earlier pass where the upload steps
-    expect it. A job that runs although a pass is known must first replace
-    that record, because a later push would reuse the pass if this simulation
-    failed and could not save that either.
-
-    A counted run renews the record of a pass that it reuses. A [no-rtl] push
-    does not, because the counted run beside it may have started the same
-    simulation again.
+    expect it. It records nothing, so it cannot hide what another job recorded.
+    listed asks GitHub for the attempts of the job. Only a job that would
+    otherwise be reused needs them.
     """
-    context = selection["context"]
     record = read_json(root / STATE / "record.json")
     known = ""
     reason = refusal(record, matched, selection)
@@ -1115,20 +1360,18 @@ def decide(
         else:
             saved = root / EVIDENCE
             reason = wrong_evidence(record["evidence"], selection["evidence"], saved)
-    start = prefix(selection["key"]) + attempt()
+    if not reason:
+        try:
+            reason = superseded(record, selection, listed())
+        except RunListError as error:
+            reason = str(error)
     if reason:
         shutil.rmtree(root / EVIDENCE, ignore_errors=True)
-        entry = f"{start}-{STARTED}"
-        write_record(root, new_record(selection, STARTED, entry))
-        (root / SELECTION).write_text(json.dumps({**selection, "known": known}) + "\n")
-        return Decision(True, reason, entry, bool(known))
+        write_selection(root, {**selection, "known": known})
+        return Decision(True, reason)
     for path in record["evidence"]:
         copy(root / EVIDENCE / path, root / path)
-    if context["marked"]:
-        return Decision(False, known)
-    entry = f"{start}-renewed"
-    write_record(root, {**record, "entry": entry, "count": context["count"]})
-    return Decision(False, known, entry)
+    return Decision(False, known)
 
 
 def prune(root: Path, plan: Mapping[str, Any], view: Mapping[str, Any]) -> Checkout:
@@ -1144,27 +1387,30 @@ def prune(root: Path, plan: Mapping[str, Any], view: Mapping[str, Any]) -> Check
     return checkout
 
 
-def verify(root: Path, selection: Mapping[str, Any]) -> None:
-    """Check that a job ran in the checkout and environment of its key.
+def verify(root: Path, selection: Mapping[str, Any]) -> list[str]:
+    """Check that a job has the checkout and the environment of its key.
 
-    It raises ReuseKeyError if not.
+    It returns the submodules that have a checkout, and raises ReuseKeyError if
+    anything differs. The selection names those that an earlier check found.
     """
     try:
-        checkout = Checkout(root)
+        checkout = Checkout(root, selection.get("submodules", ()))
         if checkout.commit != selection["commit"]:
             raise ReuseKeyError("the checkout has another commit")
         files = checkout.files(selection)
         altered = checkout.altered(files)
+        submodules = checkout.submodules()
     except OSError as error:
         raise ReuseKeyError(f"a file of its key is gone: {error}") from error
     if altered:
         raise ReuseKeyError(
-            f"{len(altered)} tracked paths changed during the job, first {altered[0]}"
+            f"{len(altered)} paths differ from its key, first {altered[0]}"
         )
     if files_key(selection["values"], files) != selection["planned"]:
         raise ReuseKeyError("its files give another key")
     if behaviour(os.environ) != selection["environment"]:
-        raise ReuseKeyError("its environment changed during the job")
+        raise ReuseKeyError("its environment differs from its key")
+    return submodules
 
 
 def collect_evidence(root: Path, required: Iterable[str]) -> dict[str, str]:
@@ -1192,17 +1438,29 @@ def collect_evidence(root: Path, required: Iterable[str]) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
-def planned_row(plan: Mapping[str, Any], job: str, label: str) -> dict[str, Any]:
+def write_selection(root: Path, selection: Mapping[str, Any]) -> None:
+    """Save what a job that simulates looked up, for its later steps."""
+    (root / SELECTION).parent.mkdir(exist_ok=True)
+    (root / SELECTION).write_text(json.dumps(selection) + "\n")
+
+
+def planned_row(
+    plan: Mapping[str, Any], job: str, label: str, matrix: str
+) -> dict[str, Any]:
     """Return what a row's job sees and its planned key.
 
-    It is empty if the row always runs in a whole checkout. A row that the
-    planner does not list fails the job.
+    It is empty if the row always runs in a whole checkout, or if GitHub gave
+    the job another matrix row than the planner. A label that the planner does
+    not list fails the job.
     """
     if not plan["planned"]:
         return {}
     family = plan["jobs"][job]
     row = family["rows"][label]
     if not row:
+        return {}
+    if row_digest(json.loads(matrix)) != row["matrix"]:
+        print(f"::warning::The matrix row of {job}/{label} is not the planned one")
         return {}
     return {
         **{name: row[name] for name in ("key", "values", "evidence")},
@@ -1213,7 +1471,7 @@ def planned_row(plan: Mapping[str, Any], job: str, label: str) -> dict[str, Any]
 def command_select(arguments: argparse.Namespace) -> int:
     """Print the key, the seed and the cache entries that a job looks up."""
     plan = json.loads(arguments.plan)
-    row = planned_row(plan, arguments.job, arguments.label)
+    row = planned_row(plan, arguments.job, arguments.label, arguments.matrix)
     key = seed = ""
     if row and plan["enabled"]:
         key = job_key(row["key"], behaviour(os.environ))
@@ -1221,18 +1479,20 @@ def command_select(arguments: argparse.Namespace) -> int:
     write_output("key", key)
     write_output("seed", seed)
     write_output("prefix", prefix(key) if key else "")
-    write_output("evidence", "true" if key and row["evidence"] else "false")
+    evidence = key and row["evidence"]
+    write_output("evidence", prefix(key, "evidence") if evidence else "")
     return 0
 
 
 def command_decide(arguments: argparse.Namespace) -> int:
     """Decide whether a job runs, and delete the files that it does not see."""
     plan = json.loads(arguments.plan)
-    row = planned_row(plan, arguments.job, arguments.label)
+    row = planned_row(plan, arguments.job, arguments.label, arguments.matrix)
     name = f"{arguments.job}/{arguments.label}"
     decision = Decision(True, "it does not reuse passes in this run")
     if row and plan["enabled"]:
         environment = behaviour(os.environ)
+        number = arguments.attempt
         selection = {
             "test": name,
             "key": job_key(row["key"], environment),
@@ -1240,11 +1500,18 @@ def command_decide(arguments: argparse.Namespace) -> int:
             "commit": plan["commit"],
             "context": plan["context"],
             "environment": environment,
+            "attempt": int(number) if number.isdigit() else 0,
             **{k: v for k, v in row.items() if k != "key"},
         }
         # A person who reruns a job asks for its simulation.
         forced = arguments.force == "true" or os.environ["GITHUB_RUN_ATTEMPT"] != "1"
-        decision = decide(ROOT, selection, arguments.matched, forced)
+        decision = decide(
+            ROOT,
+            selection,
+            arguments.matched,
+            forced,
+            lambda: workflow_runs(arguments.name, ROOT),
+        )
     if row and decision.run:
         prune(ROOT, plan, row)
     text = (
@@ -1257,8 +1524,6 @@ def command_decide(arguments: argparse.Namespace) -> int:
         with open(summary, "a") as stream:
             stream.write(text + "\n")
     write_output("run", "true" if decision.run else "false")
-    write_output("entry", decision.entry)
-    write_output("required", "true" if decision.required else "false")
     return 0
 
 
@@ -1270,21 +1535,32 @@ def command_prune(arguments: argparse.Namespace) -> int:
     return 0
 
 
-def command_record(arguments: argparse.Namespace) -> int:
-    """Record how a job ended. A refused record does not fail the job.
+def command_begin(_arguments: argparse.Namespace) -> int:
+    """Check a job's checkout after its last download, before it simulates.
 
-    The record of the attempt's start stays the newest one if the job passed
-    but cannot be recorded. The entry names tell CI what to save.
+    A job without a key has nothing to check. A checkout that differs does not
+    stop the job, but then its pass is not recorded.
+    """
+    if (selection := read_json(ROOT / SELECTION)) is None:
+        return 0
+    try:
+        submodules = verify(ROOT, selection)
+    except ReuseKeyError as error:
+        print(f"::warning::{selection['test']} cannot record a pass: {error}")
+        return 0
+    write_selection(ROOT, {**selection, "submodules": submodules})
+    return 0
+
+
+def command_record(arguments: argparse.Namespace) -> int:
+    """Record a pass. A refused record does not fail the job.
+
+    Any other end needs no record, because GitHub lists it.
     """
     selection = json.loads((ROOT / SELECTION).read_text())
     name, known = selection["test"], selection["known"]
-    start = prefix(selection["key"]) + attempt()
     shutil.rmtree(ROOT / STATE, ignore_errors=True)
-    write_output("started", f"{start}-{STARTED}")
     if arguments.status != "success":
-        entry = f"{start}-{FAILED}"
-        write_record(ROOT, new_record(selection, FAILED, entry))
-        write_output("failed", entry)
         if known and arguments.status == "failure":
             print(
                 f"::error::{name} failed although the same simulation passed in "
@@ -1293,18 +1569,27 @@ def command_record(arguments: argparse.Namespace) -> int:
             )
         return 0
     try:
+        if "submodules" not in selection:
+            raise ReuseKeyError("its checkout was not checked before it simulated")
         verify(ROOT, selection)
-        record = new_record(selection, PASSED, f"{start}-{PASSED}")
-        if not named_origin(record["origin"]):
-            raise ReuseKeyError("the environment does not name the run")
+        record = {
+            "schema": SCHEMA,
+            "test": name,
+            "key": selection["key"],
+            "entry": cache_entry(selection["key"]),
+            "attempt": selection["attempt"],
+            "origin": environment_origin(),
+        }
+        if not record["attempt"] or not named_origin(record["origin"]):
+            raise ReuseKeyError("the environment does not name the job and its run")
         record["evidence"] = collect_evidence(ROOT, selection["evidence"])
     except ReuseKeyError as error:
         print(f"::warning::{name} passed but records nothing: {error}")
         return 0
     write_record(ROOT, record)
-    write_output("passed", record["entry"])
+    write_output("pass", record["entry"])
     if record["evidence"]:
-        write_output("evidence", record["entry"].replace("-state-", "-evidence-", 1))
+        write_output("evidence", cache_entry(selection["key"], "evidence"))
     print(f"{name} can record its pass")
     return 0
 
@@ -1322,14 +1607,25 @@ def main(argv: Iterable[str] | None = None) -> int:
         command.add_argument("--plan", required=True, help="the planner's sim_keys")
         if name != "prune":
             command.add_argument("--job", required=True)
-            command.add_argument("--label", required=True, help="the job's matrix row")
+            command.add_argument("--label", required=True, help="the planner's row")
+            command.add_argument(
+                "--matrix", required=True, help="GitHub's row, as JSON"
+            )
         if name == "decide":
             command.add_argument(
                 "--matched", required=True, help="the restored cache entry, or nothing"
             )
             command.add_argument("--force", choices=["true", "false"], required=True)
+            command.add_argument(
+                "--name", required=True, help="the job's name in GitHub's list"
+            )
+            command.add_argument(
+                "--attempt", required=True, help="GitHub's number of this attempt"
+            )
         command.set_defaults(handler=handler)
-    record = commands.add_parser("record", help="record how a job ended")
+    begin = commands.add_parser("begin", help="check a job before it simulates")
+    begin.set_defaults(handler=command_begin)
+    record = commands.add_parser("record", help="record a pass")
     record.add_argument(
         "--status", choices=["success", "failure", "cancelled"], required=True
     )
