@@ -749,3 +749,75 @@ def test_vcu118_vector_checkpoint_constraint_reload(
     if step == "opt":
         assert commands[transformed + 1] == "check_ddr vcu118 opt"
         assert commands[transformed + 2] == "check_nic vcu118 opt"
+
+
+@pytest.mark.parametrize("step", ("opt", "place"))
+@pytest.mark.parametrize("frost_vector", ("0", "1"))
+def test_vcu118_cluster_split_reloads_and_checks(
+    tmp_path: Path, step: str, frost_vector: str
+) -> None:
+    """Split builds add the cluster floorplan last and check crossings after placement."""
+    # The checks themselves run on a netlist model in test_fpga_build.py.
+    source = (
+        HOOK_MODEL.replace(
+            "open_checkpoint - close_design - read_checkpoint - set_param -",
+            "read_xdc - opt_design - open_checkpoint - close_design - read_checkpoint - set_param -",
+        )
+        .replace(
+            "set argv [list x3 place ExtraNetDelay_high fresh_input.dcp 0]",
+            f"set argv [list vcu118 {step} Explore checkpoint.dcp 0]",
+        )
+        .replace(
+            "source $::env(HOOK_SOURCE)",
+            """rename proc original_proc
+original_proc proc {name arguments body} {
+    if {$name in {check_cluster_floorplan check_cluster_crossings}} {set body [list trace $name]}
+    uplevel 1 [list original_proc $name $arguments $body]
+}
+source $::env(HOOK_SOURCE)""",
+        )
+    )
+    script = tmp_path / "hook.tcl"
+    script.write_text(source)
+    trace = tmp_path / "trace.txt"
+    trace.touch()
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("FROST_")
+    }
+    environment.update(
+        FROST_VECTOR=frost_vector,
+        FROST_MEMORY_LINK_STAGES="2",
+        FROST_SPLIT_CLUSTER_SLR1="1",
+        HOOK_TRACE=str(trace),
+        HOOK_SOURCE=str(REPO_ROOT / "fpga/build/build_step.tcl"),
+    )
+    result = subprocess.run(
+        ["tclsh", str(script)],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = trace.read_text().splitlines()
+    reloads = [command for command in commands if command.startswith("read_xdc ")]
+    expected = ["vcu118.xdc", "vcu118_cluster_slr1.xdc"]
+    if frost_vector == "1":
+        expected.insert(1, "vcu118_vector.xdc")
+    assert [Path(command.split()[-1]).name for command in reloads] == expected
+    checked = commands.index("check_cluster_floorplan")
+    transformed = next(
+        i for i, command in enumerate(commands) if command.startswith(f"{step}_design ")
+    )
+    assert commands.index(reloads[-1]) < checked < transformed
+    if step == "place":
+        saved = next(
+            i
+            for i, command in enumerate(commands)
+            if command.startswith("write_checkpoint ")
+        )
+        assert transformed < saved < commands.index("check_cluster_crossings")
+        assert commands[-1] == "check_cluster_crossings"
+    else:
+        assert "check_cluster_crossings" not in commands

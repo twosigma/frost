@@ -161,6 +161,7 @@ class DmaPath:
         }
         if LINK_STAGES:
             s["credit"] = int(self.link.gen_credit.credits_q.value)
+            s["link_stages"] = int(self.link.gen_credit.valid_q.value)
         return s
 
     async def arm(self, case: str) -> int:
@@ -274,10 +275,14 @@ class DmaPath:
             assert first["offer"] and first["ready"] and first["offer_id"] == 8
             assert bool(first["ingress_accept"]) == (LINK_STAGES == 0)
             if LINK_STAGES:
+                # The request took a credit and is in the link's first stage.
                 assert (
-                    edges[0][1]["link_valid"]
+                    edges[0][1]["link_stages"] & 1
                     and edges[0][1]["credit"] == first["credit"] - 1
                 )
+                if LINK_STAGES == 1:
+                    # The only stage also drives the link's output.
+                    assert edges[0][1]["link_valid"]
             else:
                 assert edges[0][1]["occupied"] & (1 << 8)
         elif case in ("read_due", "write_due"):
@@ -310,6 +315,7 @@ class DmaPath:
                     )
                 ), (n, post)
                 assert not post["response"] and not post["link_valid"]
+                assert not post.get("link_stages")
             if pre["cpu"] and not pre["bridge"]:
                 assert not (pre["offer"] and pre["ready"])
         if LINK_STAGES:
