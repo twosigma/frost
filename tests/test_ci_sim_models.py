@@ -305,7 +305,14 @@ def test_planner_cli_outputs_valid_github_step_outputs(
         timeout=60,
     )
     outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
-    assert set(outputs) == {"pa_width_matrix", "sim_matrix", "sim_consumers"}
+    assert set(outputs) == {
+        "pa_width_matrix",
+        "sim_matrix",
+        "sim_consumers",
+        "sim_keys",
+    }
+    # Only a push to main asks for keys.
+    assert json.loads(outputs["sim_keys"]) == {"enabled": False}
     pa_matrix = json.loads(outputs["pa_width_matrix"])
     assert pa_matrix == aperture_matrix(
         sweep=full == "true"
@@ -893,8 +900,8 @@ def test_verilator_random_start_includes_unit_shards() -> None:
     env = workflow_environment(yaml.safe_load(WORKFLOW.read_text()))
     assert env["FROST_RANDOM_START"] == "1"
     assert env["FROST_RANDOM_START_SEED"] == (
-        "${{ github.run_id }}-${{ github.job }}-"
-        "${{ matrix.mem_config }}-${{ matrix.shard.name }}"
+        "${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}-{3}', github.run_id, "
+        "github.job, matrix.mem_config, matrix.shard.name) }}"
     )
 
 

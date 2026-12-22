@@ -240,7 +240,9 @@ def test_jobs_fetch_only_the_submodules_they_build_against() -> None:
         if fetch is None and name != "test-pa-width":
             continue
         if name == "test-verilator":
-            assert fetch and fetch["if"] == "matrix.shard.submodules"
+            assert fetch and fetch["if"] == (
+                "matrix.shard.submodules && steps.reuse.outputs.run != 'false'"
+            )
             assert fetch["with"] == {"paths": "${{ matrix.shard.submodules }}"}
         elif fetch:
             assert _fetched(fetch) <= known, (name, _fetched(fetch) - known)

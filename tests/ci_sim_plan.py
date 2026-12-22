@@ -20,12 +20,15 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 import json
 from pathlib import Path
+from typing import Any
 
 from _pytest.mark.expression import Expression
 
-from ci_matrix import expand_matrix, workflow_jobs
+from ci_matrix import expand_matrix, workflow, workflow_jobs
 from ci_sim_models import group, settings
+from ci_sim_reuse import Checkout, KeyMaker, SimulationJob, main_plan, push_context
 from ci_verilator import aperture_matrix, job_matrix
+from rvv_ci import SLICES, matrix as rvv_matrix
 from suite_guard import X3_VECTOR_ARGS
 from test_run_cocotb import (
     DDR_TIER_EXCLUDE,
@@ -33,6 +36,7 @@ from test_run_cocotb import (
     TEST_REGISTRY,
     UNIT_TEST_PARAMS,
     CocotbRunConfig,
+    app_build_directory_name,
 )
 from test_testrig import (
     DEFAULT_DDR_CAPACITY_LOG2_BYTES,
@@ -265,6 +269,81 @@ def plan(
     return matrix, consumers
 
 
+def calibration_row(row: dict) -> bool:
+    """Return whether a Cocotb row captures the calibration trace of its commit."""
+    return row["mem_config"] == "bram" and "calibration_test" in row["shard"]
+
+
+def reuse_rows(
+    jobs: dict[str, Any], vectors: list[dict]
+) -> Iterator[tuple[str, str, dict, list[str]]]:
+    """List the rows of a push that can reuse a pass, with their registry tests."""
+    for row in expand_matrix(job_matrix(coverage_only=False)):
+        if not calibration_row(row):
+            label = f"{row['mem_config']}/{row['shard']['name']}"
+            # The artifact name does not change what the job simulates.
+            selected = {k: v for k, v in row.items() if k != "artifact_index"}
+            yield "test-verilator", label, selected, registry_tests(row)
+    for row in aperture_matrix()["include"]:
+        label = f"{row['capacity_gib']}/{row['shard']['name']}"
+        yield "test-pa-width", label, row, row["tests"]
+    for job in (
+        "test-arch-compliance",
+        "test-riscv-tests",
+        "test-riscv-benchmarks",
+        "test-riscv-torture",
+    ):
+        for index, row in enumerate(expand_matrix(jobs[job]["strategy"]["matrix"])):
+            yield job, str(index), row, []
+    for row in expand_matrix(jobs["test-testrig-vector"]["strategy"]["matrix"]):
+        yield "test-testrig-vector", f"{row['vlen']}/{row['shard']}", row, []
+    for index, row in enumerate(vectors):
+        # The report finds each shard's archive by its index.
+        label = f"{row['vlen']}-{row['mode']}-{row['part']}"
+        yield "test-rvv", label, {**row, "index": index}, []
+
+
+def reuse_jobs(jobs: dict[str, Any], vectors: list[dict]) -> list[SimulationJob]:
+    """Describe the jobs of a push that can reuse a pass."""
+    builds = {(job, label): cases for job, label, cases in cocotb_jobs(jobs)}
+    return [
+        SimulationJob(
+            job,
+            label,
+            row,
+            builds.get((job, label), []),
+            {name: TEST_REGISTRY[name] for name in tests},
+            frozenset(
+                app_build_directory_name(app)
+                for name in tests
+                if (app := TEST_REGISTRY[name].app_name)
+            ),
+        )
+        for job, label, row, tests in reuse_rows(jobs, vectors)
+    ]
+
+
+def push_vectors() -> list[dict]:
+    """Return the vector shards of a push."""
+    return rvv_matrix("rotation", 0, "", SLICES)
+
+
+def key_maker(checkout: Checkout, context: dict[str, Any]) -> KeyMaker:
+    """Read the checkout's workflow for the keys of a push."""
+    return KeyMaker(checkout, workflow(), context)
+
+
+def reuse_plan(vectors: list[dict], context: dict[str, Any]) -> dict[str, Any]:
+    """Return the keys and seeds of a push whose jobs can reuse passes."""
+    maker = key_maker(Checkout(Path(__file__).resolve().parents[1]), context)
+    fresh = [
+        f"test-verilator/{row['mem_config']}/{row['shard']['name']}"
+        for row in expand_matrix(job_matrix(coverage_only=False))
+        if calibration_row(row)
+    ]
+    return main_plan(maker, reuse_jobs(maker.workflow["jobs"], vectors), fresh)
+
+
 def parse_vectors(value: str) -> list[dict]:
     """Decode the rvv_ci matrix JSON, or treat an empty skipped output as none."""
     if not value.strip():
@@ -282,6 +361,15 @@ if __name__ == "__main__":
     parser.add_argument(
         "--image-root", type=Path, help="Checkout path in the build image"
     )
+    parser.add_argument(
+        "--reuse",
+        choices=["true", "false"],
+        default="false",
+        help="Reuse main's passes",
+    )
+    parser.add_argument("--tools-id", default="")
+    parser.add_argument("--main-run", default="")
+    parser.add_argument("--main-lifetime", default="")
     args = parser.parse_args()
     pa_width_sweep = (
         args.full == "true"
@@ -297,9 +385,16 @@ if __name__ == "__main__":
         pa_width_sweep=pa_width_sweep,
         image_root=args.image_root,
     )
+    keys: dict[str, Any] = {"enabled": False}
+    if args.reuse == "true":
+        if args.event != "push" or args.full != "true":
+            parser.error("--reuse applies only to a push that runs the full set")
+        context = push_context(args.tools_id, args.main_run, args.main_lifetime)
+        keys = reuse_plan(parse_vectors(args.vectors), context)
     for name, value in (
         ("pa_width_matrix", aperture_matrix(sweep=pa_width_sweep)),
         ("sim_matrix", {"include": matrix} if matrix else {}),
         ("sim_consumers", consumers),
+        ("sim_keys", keys),
     ):
         print(f"{name}=" + json.dumps(value, separators=(",", ":")))

@@ -695,7 +695,9 @@ The `--vector-ext` option replays eight directed RVA23 vector extension traces:
 
 On main pushes and pull requests labelled `run-ci`, CI runs three vector
 TestRIG shards (`core`, `segment` and `ext`) at each of VLEN 128, 256 and 512,
-sharing one prebuilt simulator per vector length. The `core` shard replays
+sharing one prebuilt simulator per vector length. On `main`, a shard with
+unchanged inputs [reuses its last pass](../../tests/README.md#reusing-simulation-results).
+The `core` shard replays
 12 generated traces of 20 operation groups from seed 42, the source-width
 traces and the directed
 state, fractional LMUL, FP, cached DDR, uncached region, integer comparison, widening and

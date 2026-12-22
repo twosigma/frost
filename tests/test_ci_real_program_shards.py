@@ -251,7 +251,7 @@ def test_vector_crypto_seed_runtime_ci_coverage(
     (run_step,) = (
         step for step in job["steps"] if "PYTEST_MARK" in step.get("env", {})
     )
-    assert "if" not in run_step
+    assert run_step["if"] == "steps.reuse.outputs.run != 'false'"
     assert (
         'pytest tests/test_run_cocotb.py -m "$PYTEST_MARK" -k "$PYTEST_FILTER"'
         in " ".join(run_step["run"].split())

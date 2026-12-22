@@ -47,6 +47,12 @@ class Capsys:
         yield
 
 
+@pytest.fixture(autouse=True)
+def unmarked_push(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test the rules of counted runs, also when a [no-rtl] push runs the tests."""
+    monkeypatch.delenv("FROST_REUSE_NO_RTL", raising=False)
+
+
 # ---------------------------------------------------------------------------
 # Every formal task and the synthesis check have complete keys
 # ---------------------------------------------------------------------------
@@ -747,6 +753,144 @@ def test_main_runs_reuse_only_markers_of_their_block(
         ci_reuse.Reuse(ROOT, "formal")
 
 
+@pytest.mark.parametrize(
+    "written,now,action",
+    [
+        ("20", "20", "reuse"),  # written by the run whose count it has
+        ("19", "20", "reuse"),  # the first run of a block may not be finished
+        ("11", "20", "reuse"),  # the oldest of the last ten counts
+        ("10", "20", "prove"),
+        ("14", "25", "prove"),
+        ("0", "0", "reuse"),
+        ("21", "20", "prove"),  # a count that went back
+        ("19", "20@2", "prove"),  # another lifetime
+        ("", "20", "prove"),  # a marker from outside main
+    ],
+)
+def test_no_rtl_push_reuses_markers_of_the_last_ten_counts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    written: str,
+    now: str,
+    action: str,
+) -> None:
+    """A push beside the counted runs does not depend on the block of its count."""
+    monkeypatch.setenv("FROST_REUSE_DIR", str(tmp_path))
+    monkeypatch.delenv("FROST_REUSE_FORCE", raising=False)
+    monkeypatch.delenv("FROST_REUSE_CANARY_SEED", raising=False)
+    monkeypatch.setenv("FROST_REUSE_MAIN_RUN", written)
+    monkeypatch.setenv("FROST_REUSE_MAIN_LIFETIME", "1")
+    ci_reuse.Reuse(ROOT, "formal").store.record_pass("t_bmc", "k", {})
+    now, _, lifetime = now.partition("@")
+    monkeypatch.setenv("FROST_REUSE_MAIN_RUN", now)
+    monkeypatch.setenv("FROST_REUSE_MAIN_LIFETIME", lifetime or "1")
+    monkeypatch.setenv("FROST_REUSE_NO_RTL", "true")
+    assert ci_reuse.Reuse(ROOT, "formal").decide("t_bmc", "k").action == action
+    assert ci_reuse.Reuse(ROOT, "formal").decide("t_bmc", "other").action == "prove"
+    assert not ci_reuse.full_run_reason()
+    monkeypatch.setenv("FROST_REUSE_CANARY_SEED", canary_seed("t_bmc"))
+    if action == "reuse":
+        assert ci_reuse.Reuse(ROOT, "formal").decide("t_bmc", "k").action == "canary"
+    monkeypatch.setenv("FROST_REUSE_FORCE", "true")
+    assert ci_reuse.Reuse(ROOT, "formal").decide("t_bmc", "k").action == "prove"
+
+
+def canary_seed(test_id: str) -> str:
+    """Return a seed that picks a check as a canary."""
+    return next(
+        str(seed) for seed in range(1000) if ci_reuse.canary(test_id, str(seed))
+    )
+
+
+@pytest.mark.parametrize(
+    "saved,rerun,marked,expected",
+    [
+        ("7 5", False, False, "8 5"),
+        ("7 5", True, False, "7 5"),  # a rerun keeps its count
+        ("", False, False, "0 900"),  # a lost count starts a lifetime
+        ("7", False, False, "0 900"),
+        ("x 5", False, False, "0 900"),
+        ("7 5", False, True, "7 5"),  # a [no-rtl] push reads the newest count
+        ("", False, True, ""),
+        ("7", False, True, ""),
+        ("x 5", False, True, ""),
+    ],
+)
+def test_count_of_main_runs(
+    tmp_path: Path, saved: str, rerun: bool, marked: bool, expected: str
+) -> None:
+    """Run the gate's shell on a restored, lost or damaged count."""
+    gate = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
+        "gate"
+    ]
+    (step,) = (s for s in gate["steps"] if s.get("id") == "count")
+    if saved:
+        (tmp_path / ".ci-main-runs").mkdir()
+        (tmp_path / ".ci-main-runs/count").write_text(saved + "\n")
+    output = tmp_path / "output"
+    output.write_text("")
+    environment = {
+        **os.environ,
+        "RERUN": str(rerun).lower(),
+        "FROST_REUSE_NO_RTL": str(marked).lower(),
+        "GITHUB_RUN_ID": "900",
+        "GITHUB_OUTPUT": str(output),
+    }
+    # These are the options that GitHub gives a step without a shell.
+    subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=environment, check=True
+    )
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    names = ("main_run", "main_lifetime")
+    if expected:
+        assert outputs == dict(zip(names, expected.split(), strict=True))
+        assert (tmp_path / ".ci-main-runs/count").read_text() == expected + "\n"
+    else:
+        assert not outputs
+
+
+@pytest.mark.parametrize(
+    "event,restored,counted,saved,marked,count,reuse",
+    [
+        ("push", True, True, True, False, "8", True),
+        ("push", True, True, False, False, "8", False),  # the count was not saved
+        ("push", False, True, True, False, "0", False),  # the lookup failed
+        ("push", True, False, True, False, "", False),
+        ("push", True, True, False, True, "7", True),  # a marked push saves none
+        ("push", True, True, False, True, "", False),  # and needs one to read
+        ("push", False, True, False, True, "7", False),
+        ("pull_request", False, False, False, False, "", True),
+        ("workflow_dispatch", False, False, False, False, "", True),
+    ],
+)
+def test_reuse_needs_a_count_that_is_kept(
+    event: str,
+    restored: bool,
+    counted: bool,
+    saved: bool,
+    marked: bool,
+    count: str,
+    reuse: bool,
+) -> None:
+    """Evaluate the gate's reuse output for each state of the count."""
+    gate = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
+        "gate"
+    ]
+    values = {
+        "github.event_name": event,
+        "steps.restore-count.outcome": "success" if restored else "failure",
+        "steps.count.outcome": "success" if counted else "failure",
+        "steps.check-count.outputs.cache-hit": "true" if saved else "",
+        "steps.select.outputs.no_rtl": str(marked).lower(),
+        "steps.count.outputs.main_run": count,
+    }
+    expression = gate["outputs"]["reuse"].strip().removeprefix("${{").removesuffix("}}")
+    for name, value in values.items():
+        expression = expression.replace(name, repr(value))
+    expression = expression.replace("&&", "and").replace("||", "or")
+    assert bool(eval(" ".join(expression.split()), {"__builtins__": {}})) is reuse
+
+
 # ---------------------------------------------------------------------------
 # The formal and synthesis hooks
 # ---------------------------------------------------------------------------
@@ -1271,6 +1415,15 @@ def test_reuse_off_when_the_count_could_not_be_kept(
         for step in jobs[name]["steps"]:
             if "pass markers" in step["name"]:
                 assert "env.FROST_REUSE_DIR != ''" in step["if"]
+                # A [no-rtl] push reads markers that another run may be saving.
+                saves = step["uses"].startswith("actions/cache/save@")
+                assert ("env.FROST_REUSE_NO_RTL != 'true'" in step["if"]) == saves
+    (save_count,) = (
+        step
+        for step in jobs["gate"]["steps"]
+        if step.get("uses", "").startswith("actions/cache/save@")
+    )
+    assert "env.FROST_REUSE_NO_RTL != 'true'" in save_count["if"]
     for step in jobs["gate"]["steps"]:
         assert step.get("id") == "select" or step.get("continue-on-error") is True
     monkeypatch.setenv("FROST_REUSE_DIR", "")

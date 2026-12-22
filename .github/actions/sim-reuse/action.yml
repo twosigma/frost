@@ -1,0 +1,51 @@
+name: Look for an earlier pass
+description: Decide whether a push to main can reuse an earlier pass of this simulation job
+inputs:
+  plan:
+    description: Keys and seeds of the run's simulation jobs (sim_keys of build-docker)
+    required: true
+  label:
+    description: The job's matrix row, as tests/ci_sim_plan.py names it
+    required: true
+outputs:
+  run:
+    description: false if the job's checks passed before with the same inputs
+    value: ${{ steps.decide.outputs.run }}
+  key:
+    description: The job's key, or nothing if this run does not reuse passes
+    value: ${{ steps.select.outputs.key }}
+  seed:
+    description: The seed that the key gives the job, or nothing
+    value: ${{ steps.select.outputs.seed }}
+runs:
+  using: composite
+  steps:
+    - id: select
+      shell: bash
+      env:
+        PLAN: ${{ inputs.plan }}
+        LABEL: ${{ inputs.label }}
+      run: >-
+        python3 tests/ci_sim_reuse.py select
+        --plan "$PLAN" --job "$GITHUB_JOB" --label "$LABEL"
+
+    # The newest result with this key decides, whether it passed or failed.
+    # Without one, for example after a failed restore, the job runs.
+    - if: steps.select.outputs.key != ''
+      continue-on-error: true
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: .ci-sim-reuse/pass
+        key: sim-result-v1-${{ steps.select.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: sim-result-v1-${{ steps.select.outputs.key }}-
+
+    - id: decide
+      shell: bash
+      env:
+        PLAN: ${{ inputs.plan }}
+        LABEL: ${{ inputs.label }}
+      run: >-
+        python3 tests/ci_sim_reuse.py decide
+        --plan "$PLAN" --job "$GITHUB_JOB" --label "$LABEL"
+        --commit "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT"
+        --force "$FROST_SIM_REUSE_FORCE"

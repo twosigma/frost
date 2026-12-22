@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -38,6 +39,8 @@ import rvv_simulator
 import test_riscv_vector_tests as suite
 
 ROOT = Path(__file__).resolve().parents[1]
+# A step that a reused pass skips has this in its condition.
+NOT_REUSED = " && steps.reuse.outputs.run != 'false'"
 
 
 def test_testrig_vector_matrix_and_replay_arguments() -> None:
@@ -56,7 +59,7 @@ def test_testrig_vector_matrix_and_replay_arguments() -> None:
         for step in job["steps"]
         if step.get("name") == "Compare seeded and directed vector traces"
     )
-    assert replay["if"] == "matrix.shard == 'core'"
+    assert replay["if"] == f"matrix.shard == 'core'{NOT_REUSED}"
     command = shlex.split(replay["run"].replace("\\\n", ""))
     assert command[command.index("--kill-after=10s") + 1] == "55m", (
         "Vector TestRIG replay needs the registered budget"
@@ -73,7 +76,7 @@ def test_testrig_vector_matrix_and_replay_arguments() -> None:
         for step in job["steps"]
         if step.get("name") == "Compare vector segment traces"
     )
-    assert seg_replay["if"] == "matrix.shard == 'segment'"
+    assert seg_replay["if"] == f"matrix.shard == 'segment'{NOT_REUSED}"
     seg_command = shlex.split(seg_replay["run"].replace("\\\n", ""))
     assert seg_command[seg_command.index("--kill-after=10s") + 1] == "30m"
     seg_args = seg_command[seg_command.index("tests/test_testrig.py") + 1 :]
@@ -86,7 +89,7 @@ def test_testrig_vector_matrix_and_replay_arguments() -> None:
         for step in job["steps"]
         if step.get("name") == "Compare vector extension traces"
     )
-    assert ext_replay["if"] == "matrix.shard == 'ext'"
+    assert ext_replay["if"] == f"matrix.shard == 'ext'{NOT_REUSED}"
     ext_command = shlex.split(ext_replay["run"].replace("\\\n", ""))
     assert ext_command[ext_command.index("--kill-after=10s") + 1] == "16m"
     ext_args = ext_command[ext_command.index("tests/test_testrig.py") + 1 :]
@@ -99,7 +102,9 @@ def test_testrig_vector_matrix_and_replay_arguments() -> None:
         for step in job["steps"]
         if step.get("name") == "Check detection of an incorrect vector result"
     )
-    assert control["if"] == "matrix.vlen == 128 && matrix.shard == 'core'"
+    assert control["if"] == (
+        f"matrix.vlen == 128 && matrix.shard == 'core'{NOT_REUSED}"
+    )
     assert control["timeout-minutes"] == 50, (
         "Vector controls need the registered budget"
     )
@@ -108,7 +113,9 @@ def test_testrig_vector_matrix_and_replay_arguments() -> None:
         for step in job["steps"]
         if step.get("name") == "Check detection of an incorrect segment result"
     )
-    assert seg_control["if"] == "matrix.vlen == 128 && matrix.shard == 'segment'"
+    assert seg_control["if"] == (
+        f"matrix.vlen == 128 && matrix.shard == 'segment'{NOT_REUSED}"
+    )
     assert seg_control["timeout-minutes"] == 15
     seg_calls = [
         shlex.split(line)[1:]
@@ -138,7 +145,9 @@ def test_testrig_vector_matrix_and_replay_arguments() -> None:
         for step in job["steps"]
         if step.get("name") == "Check detection of an incorrect extension result"
     )
-    assert ext_control["if"] == "matrix.vlen == 128 && matrix.shard == 'ext'"
+    assert ext_control["if"] == (
+        f"matrix.vlen == 128 && matrix.shard == 'ext'{NOT_REUSED}"
+    )
     assert ext_control["timeout-minutes"] == 11
     ext_calls = [
         shlex.split(line)[1:]
@@ -398,17 +407,17 @@ def test_vector_workflow(tmp_path: Path) -> None:
     assert int(default) == ci.SLICES == 20
     run = next(s for s in job["steps"] if s.get("name") == "Run vector programs")
     setup = [s["timeout-minutes"] for s in job["steps"][: job["steps"].index(run)]]
-    assert setup == [5, 5, 15, 15, 5]
+    assert setup == [5, 2, 5, 15, 15, 5]
     setup_minutes = sum(setup)
     assert ci.FORM_PLANS == {
-        128: ci.ShardPlan(4, 92, 145),
-        256: ci.ShardPlan(7, 92, 145),
-        512: ci.ShardPlan(13, 96, 149),
+        128: ci.ShardPlan(4, 92, 147),
+        256: ci.ShardPlan(7, 92, 147),
+        512: ci.ShardPlan(13, 96, 151),
     }
     assert ci.COMPLETE_PLANS == {
-        128: ci.ShardPlan(7, 297, 350),
-        256: ci.ShardPlan(11, 296, 349),
-        512: ci.ShardPlan(26, 304, 357),
+        128: ci.ShardPlan(7, 297, 352),
+        256: ci.ShardPlan(11, 296, 351),
+        512: ci.ShardPlan(26, 304, 359),
     }
     for event, campaign, part, count, per_run, mode, parts in [
         ("push", "rotation", "", "0", default, "forms", []),
@@ -473,7 +482,7 @@ def test_vector_workflow(tmp_path: Path) -> None:
                 assert job_minutes == plan.job_minutes
             else:
                 assert "step_minutes" not in row and "job_minutes" not in row
-                step_minutes, job_minutes = 100, 150
+                step_minutes, job_minutes = 100, 152
                 assert ci.SLICE_SECONDS < step_minutes * 60
             assert job_minutes == setup_minutes + step_minutes + 5
             assert job_minutes <= 360
@@ -485,9 +494,15 @@ def test_vector_workflow(tmp_path: Path) -> None:
     }
 
     assert run["timeout-minutes"] == "${{ matrix.step_minutes || 100 }}"
-    assert job["timeout-minutes"] == "${{ matrix.job_minutes || 150 }}"
-    summarize, freeze, upload, verify = job["steps"][job["steps"].index(run) + 1 :]
-    assert summarize["if"] == freeze["if"] == verify["if"] == "${{ !cancelled() }}"
+    assert job["timeout-minutes"] == "${{ matrix.job_minutes || 152 }}"
+    summarize, freeze, upload, verify, record = job["steps"][
+        job["steps"].index(run) + 1 :
+    ]
+    assert summarize["if"] == f"${{{{ !cancelled(){NOT_REUSED} }}}}"
+    # A reused shard publishes the archive of its earlier pass.
+    assert freeze["if"] == verify["if"] == "${{ !cancelled() }}"
+    assert record["uses"] == "./.github/actions/sim-record"
+    assert record["with"]["evidence"] == freeze["env"]["ARCHIVE"]
     assert all(not step.get("continue-on-error") for step in job["steps"])
     assert (
         sum("tests/rvv_ci.py run" in step.get("run", "") for step in job["steps"]) == 1
@@ -812,7 +827,14 @@ def ci_job_scopes() -> list[
     ]
 
 
-@pytest.mark.parametrize(("event", "inputs", "labels", "expected"), ci_job_scopes())
+# A push whose head commit message contains the marker.
+MARKED_PUSH = "push [no-rtl]"
+
+
+@pytest.mark.parametrize(
+    ("event", "inputs", "labels", "expected"),
+    [*ci_job_scopes(), (MARKED_PUSH, {}, (), REGULAR_CI)],
+)
 def test_ci_job_scope(
     tmp_path: Path,
     event: str,
@@ -824,12 +846,16 @@ def test_ci_job_scope(
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]
     assert set(jobs) == RECURRING_CI.union(
-        *(selected for _, _, _, selected in ci_job_scopes())
+        {"check-no-rtl"}, *(selected for _, _, _, selected in ci_job_scopes())
     )
+    marked = event == MARKED_PUSH
+    event = event.split()[0]
     if expected == REGULAR_CI and event in ("push", "pull_request"):
         expected = RECURRING_CI
         if event == "push":
             expected = expected | {"rvv-campaign-report"}
+        if marked:
+            expected = expected | {"check-no-rtl"}
     needs = {}
     for name, job in jobs.items():
         deps = job.get("needs", [])
@@ -843,6 +869,7 @@ def test_ci_job_scope(
             "run-ci" in labels
         ).lower(),
         "needs.gate.outputs.full": "",
+        "needs.gate.outputs.no_rtl": "",
         "needs.build-docker.outputs.verilator_matrix": "",
         "needs.build-docker.outputs.sim_matrix": "",
     }
@@ -891,12 +918,23 @@ def test_ci_job_scope(
             subprocess.run(
                 ["bash", "-eu", "-c", step["run"]],
                 check=True,
-                env={**os.environ, **env, "GITHUB_OUTPUT": str(output)},
+                env={
+                    **os.environ,
+                    **env,
+                    "FROST_REUSE_NO_RTL": str(marked).lower(),
+                    "GITHUB_OUTPUT": str(output),
+                },
             )
-            assert jobs[name]["outputs"]["full"] == "${{ steps.select.outputs.full }}"
-            context["needs.gate.outputs.full"] = dict(
+            outputs = dict(
                 line.split("=", 1) for line in output.read_text().splitlines()
-            )["full"]
+            )
+            assert set(outputs) == {"full", "no_rtl"}
+            for key, value in outputs.items():
+                assert (
+                    jobs[name]["outputs"][key]
+                    == f"${{{{ steps.select.outputs.{key} }}}}"
+                )
+                context[f"needs.gate.outputs.{key}"] = value
         if runs and name == "build-docker":
             steps = {s.get("id"): s for s in jobs[name]["steps"]}
             assert job_condition(steps["models"]["env"]["PA_WIDTH_SWEEP"], context) == (
@@ -1531,6 +1569,7 @@ def test_integer_corner_workflow_packages_verified_results(tmp_path: Path) -> No
         "PART": "averaging-subtract",
         "OUTCOME": "success",
         "ARCHIVE": archive.name,
+        "RUN": "true",
         "GITHUB_OUTPUT": str(github_output),
     }
     for command in (record_manifest, steps["results"]):
@@ -1556,11 +1595,27 @@ def test_integer_corner_workflow_packages_verified_results(tmp_path: Path) -> No
             for name in ci.RESULT_FILES
         }
 
+    # A reused shard has no results, only the archive of its earlier pass.
+    shutil.rmtree(results)
+    published = github_output.read_text()
+    github_output.write_text("")
+    subprocess.run(
+        ["bash", "-eu", "-c", steps["results"]],
+        cwd=tmp_path,
+        env={**env, "OUTCOME": "skipped", "RUN": "false"},
+        check=True,
+    )
+    assert github_output.read_text() == published
+
 
 def test_upload_requires_id_and_digest() -> None:
-    """Execute the final workflow gate, including absent and mismatched outputs."""
+    """Execute the workflow's check, including absent and mismatched outputs."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    verify = workflow["jobs"]["test-rvv"]["steps"][-1]["run"]
+    (verify,) = (
+        step["run"]
+        for step in workflow["jobs"]["test-rvv"]["steps"]
+        if step.get("name") == "Require the uploaded shard and its digest"
+    )
     for expected, digest, identifier, ok in (
         ("a" * 64, "a" * 64, "9", True),
         ("a" * 64, "b" * 64, "9", False),

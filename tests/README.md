@@ -3002,8 +3002,8 @@ Each seed comes from `random.Random(f"{base}:startup:{index}")`, with a draw
 from 1 through 2**31 - 1. The base is `FROST_RANDOM_START_SEED`, or
 `frost-startup` when that variable is absent. CI preserves the job's base in
 `FROST_STARTUP_SEED_BASE`, including for registry tests that pin their own
-program seed. CI runs therefore rotate their seed sets, and local runs
-repeat them. Logs print the base, index and
+program seed. CI therefore rotates the seed sets with the seeds of its jobs,
+and local runs repeat them. Logs print the base, index and
 Verilator seed, and a failing run prints its exact command for the image.
 `FROST_STARTUP_SEEDS=201` selects the full sweep in the same CI check.
 An explicit count from 1 through 201 sets a 1,800-second estimate budget,
@@ -4109,8 +4109,9 @@ version and working source tree against the build manifest. The tree SHA-256
 covers relative paths and file contents under `hw`, including uncommitted
 edits. It skips Markdown and the native Makefile's generated
 `hw/sim/native/sim_build` directory. All RTL file lists, modules and
-included headers for this model are under `hw/rtl`. The manifest also lists individual hashes for the native
-Makefile, `main.cpp`, `coremark_report.h`, `frost_native.vlt`, the DPI glue in
+included headers for this model are under `hw/rtl`. The manifest also lists
+individual hashes for the native Makefile, `main.cpp`,
+`coremark_report.h`, `frost_native.vlt`, the DPI glue in
 `hw/sim/sim_assertions.cpp`, and `hw/sim/fix_verilator_mtask_ids.py`. These
 supply the build recipe, C++ harness, CoreMark report parser, signal visibility,
 assertion control, and multithreaded mtask ID normalization. Build and
@@ -4142,9 +4143,10 @@ Generated programs must print the pass marker after their last check.
 
 #### Generated vector programs in CI
 
-Every started main push runs all 1,995 one-per-form programs, 665 at each
-VLEN. Its 24 vector jobs share a pool of 20 runners and require at least
-two waves.
+A main push covers all 1,995 one-per-form programs, 665 at each VLEN. Its
+24 vector jobs share a pool of 20 runners and require at least two waves. A
+shard whose inputs are unchanged [reuses its last pass](#reusing-simulation-results)
+and uploads that pass's archive for the campaign check.
 
 Main and complete runs assign the longest program to the lightest shard
 first. The wall-time profile needs at least one measurement at the
@@ -4154,9 +4156,9 @@ line naming the program on standard error.
 
 | Main VLEN | Jobs | Inner deadline (min) | Step limit (min) | Job limit (min) |
 | ---: | ---: | ---: | ---: | ---: |
-| 128 | 4 | 92 | 95 | 145 |
-| 256 | 7 | 92 | 95 | 145 |
-| 512 | 13 | 96 | 99 | 149 |
+| 128 | 4 | 92 | 95 | 147 |
+| 256 | 7 | 92 | 95 | 147 |
+| 512 | 13 | 96 | 99 | 151 |
 
 To refresh the main profile, download the vector artifacts from the
 calibration runs and verify their published SHA-256, revision, native
@@ -4182,8 +4184,8 @@ whose modeled inner time stays below 54 minutes at each width. Each width's
 inner deadline is 1.8 times its longest modeled inner time, rounded up to
 a whole minute.
 The vector step gets three additional minutes for container startup and
-saving partial results. The job limit is the vector step limit plus 45
-minutes for the five setup steps (5, 5, 15, 15 and 5 minutes) and five
+saving partial results. The job limit is the vector step limit plus 47
+minutes for the six setup steps (5, 2, 5, 15, 15 and 5 minutes) and five
 minutes for the summary and artifact upload. Actual times depend on the
 runner and DDR seed.
 
@@ -4192,9 +4194,9 @@ at least three waves on 20 runners.
 
 | Complete VLEN | Jobs | Inner deadline (min) | Step limit (min) | Job limit (min) |
 | ---: | ---: | ---: | ---: | ---: |
-| 128 | 7 | 297 | 300 | 350 |
-| 256 | 11 | 296 | 299 | 349 |
-| 512 | 26 | 304 | 307 | 357 |
+| 128 | 7 | 297 | 300 | 352 |
+| 256 | 11 | 296 | 299 | 351 |
+| 512 | 26 | 304 | 307 | 359 |
 
 The complete profile weights each measured program by its process wall time.
 Each width uses its largest measured model build. Guest preparation uses
@@ -4220,7 +4222,8 @@ A stale time can unbalance the shards. See the
 selects the full one-per-form layout above. A value N from 1 through 19
 runs N consecutive slices in three vector jobs per slice. The first
 zero-based slice is `(main_run * N) % 20`, wrapping after slice 19. The
-gate counts main pushes that start, keeps the count on a rerun and
+gate counts main pushes that start, except those marked
+[`[no-rtl]`](#landing-without-rtl), keeps the count on a rerun and
 restarts at zero if its cached count is lost. If the gate supplies no
 count, the workflow uses its run number.
 
@@ -4292,8 +4295,8 @@ fails the job. Each program has a
 20,000,000-cycle limit and a 7,200-second process timeout. Main and
 complete runs use the limits in their tables above. Slice replays,
 rotations and crypto shards have a 90-minute inner deadline, a 100-minute
-step and a 150-minute job limit. Integer-corner shards have a 60-minute
-step and a 110-minute job limit. Each job reserves time to publish partial
+step and a 152-minute job limit. Integer-corner shards have a 60-minute
+step and a 112-minute job limit. Each job reserves time to publish partial
 results.
 
 For one-per-form, slice and complete-campaign runs, the shard summary gives
@@ -6091,6 +6094,7 @@ settings to the tool directly, as in
 | `FROST_REUSE_FORCE` | `true` or `1` runs every task and refreshes its marker |
 | `FROST_REUSE_MAIN_RUN` | The count of `main` runs; markers are reused only within a block of ten counts, and not in its first run |
 | `FROST_REUSE_MAIN_LIFETIME` | The run that started the count of `main` runs; markers of another lifetime are not reused |
+| `FROST_REUSE_NO_RTL` | `true` for a push marked [`[no-rtl]`](#landing-without-rtl); it reuses markers of the last ten counts |
 | `FROST_REUSE_CANARY_SEED` | Run number (on `main`, the count of `main` runs) that selects the canary tasks |
 | `FROST_REUSE_REPORT` | File that collects one JSON line per task: proved, reused, canary, failed |
 | `FROST_NIC_MAC_CLOCKS` | Overrides the whole-SoC program or TestRIG default. `1` starts both NIC MAC clocks. `0` holds the clocks and clock-OK inputs low. The program bench fails on NIC register access in this mode. TestRIG uses harness RAM for device accesses and has the NIC port tied off. The ISA, torture and TestRIG runners default to `0`. |
@@ -6637,8 +6641,9 @@ runs behind a six-runner gate, with a separate two-runner weekly queue; setup,
 image cleanup and recording also fit inside those gates, bounding total usage at eight.
 Its outer main queue preserves an active run and the latest waiting run, and
 pull requests cancel earlier runs on the same label. Main CI and ASIC also retain
-one running and one waiting main run. `./scripts/frost.py check` runs the Lint
-and Fast Python Tests jobs locally.
+one running and one waiting main run. A push that is marked
+[`[no-rtl]`](#landing-without-rtl) runs beside them in its own group.
+`./scripts/frost.py check` runs the Lint and Fast Python Tests jobs locally.
 
 The AXI Checker Four-State job runs on Ubuntu in regular CI. It installs
 `iverilog` (which supplies `iverilog` and `vvp`) and `python3-pytest`.
@@ -6772,6 +6777,9 @@ initramfs validation logic with fixtures.
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 44 jobs into a report |
 
+On `main`, the simulation jobs other than scalar TestRIG, Ethernet and the
+native runner also [reuse](#reusing-simulation-results) earlier passes.
+
 The software aperture tests also have registry entries for 2, 4, 8, 16,
 and 32 GiB, available through `./scripts/frost.py cocotb <test_name>`.
 The AXI bridge unit tests cover all eight power-of-two capacities in CI.
@@ -6831,7 +6839,9 @@ state and, where applicable, DDR model timing. The workflow sets
 `FROST_DDR_MODEL_SEED` and `FROST_RANDOM_START_SEED` from the run ID, the
 job, and its matrix index. The ordinary Cocotb jobs use the memory tier and
 shard name in place of the index, so reordering the matrix preserves each
-job's draws.
+job's draws. On `main`, a job that can [reuse a pass](#reusing-simulation-results)
+takes both seeds from its key. They change with its inputs and with each block
+of ten counted runs.
 Registry entries can pin these settings; the vector performance comparisons
 use the archived benchmark configuration described above.
 A failing test's output names both draws, and rerunning the job repeats
@@ -6844,7 +6854,8 @@ once per configured reset sequence; random power-up adds no simulation runs.
 
 Unit Tests A through I use one power-up seed per shard with the startup
 sweep disabled. For example, to replay a Unit Tests A run, set both seeds
-to `<run-id>-test-verilator-bram-Unit Tests A` and set
+to `<run-id>-test-verilator-bram-Unit Tests A`, or for a run on `main` to the
+seed in the job's log, and set
 `FROST_VERILATOR_THREADS`, `FROST_COVERAGE`, and `FROST_COVERAGE_TOGGLE` to
 `1`. The separate physical address aperture unit checks keep ordinary power-up.
 
@@ -7493,7 +7504,8 @@ one; a missed input is bounded three ways:
   of `main` runs). A canary that fails fails its job, names the run that wrote
   the marker, and removes the marker.
 - **Every tenth `main` run.** The gate job counts pushes to `main` in the
-  Actions cache. A rerun keeps its count. A successful lookup with no match
+  Actions cache, except those marked [`[no-rtl]`](#landing-without-rtl). A
+  rerun keeps its count. A successful lookup with no match
   starts a new lifetime at count 0. That run proves everything and saves
   fresh passes for run 1 once the gate confirms the count was saved. If the
   lookup fails or the gate cannot verify the count, the gate still succeeds
@@ -7523,12 +7535,99 @@ and says when the run proves everything again.
 The formal and synthesis jobs check out the repository without submodules and
 set `FROST_SKIP_SUBMODULE_INIT=1`; none of their inputs is in a submodule.
 
+### Reusing simulation results
+
+On `main`, a simulation job is skipped if it passed before with the same
+inputs. This covers the Cocotb, aperture, architecture, riscv-tests, benchmark,
+torture, vector TestRIG and generated vector jobs. The BRAM job of the CoreMark
+shard always runs, because it captures the calibration trace of its commit, and
+so does scalar TestRIG, which draws other sequences in every run. Pull requests
+and manual runs simulate everything.
+
+`tests/ci_sim_reuse.py` gives each job a key, a SHA-256 over:
+
+- every file in `hw/` and `asic/sram/` and the HDL in `boards/`, so a change to
+  any RTL file runs all of these jobs;
+- the job's programs, which are the directories in `sw/apps` that its tests
+  build and those that their files name;
+- the shared software, `tests/Makefile`, the fixtures, `Dockerfile` and every
+  other tracked file that is neither Python nor Markdown, except those that
+  `static_input` leaves out because no simulation job reads them;
+- the commit of every submodule;
+- the registry entry and the scheduling budgets of each of its tests, its
+  matrix row, its Verilator settings, and `tests/test_run_cocotb.py` without
+  the statements that only list tests;
+- the definitions of the job and of the simulator builds in the workflow, the
+  workflow's environment, and the local actions that the job uses;
+- the identity of the tool image, the current block of ten counted `main` runs,
+  a schema version and a salt constant.
+
+A job reads few of the tracked Python files, so they do not enter the key. A
+job that passes finds out from the access times of its checkout which files it
+read, and records the Python files among them. A later job with the same key
+runs if one of those files differs. An added file cannot be in the record. The
+key therefore names every module that Python or pytest could load without being
+told to, such as a `conftest.py`, or that could hide another one.
+
+A job that passes gives a warning and records nothing if it read a file outside
+its key, if a tracked file was written while it ran, or if the runner keeps no
+access times. A file that these rules miss then costs a simulation, and does
+not hide a change. `git status` and `git diff` read all of a fresh checkout, so
+none of these jobs should run them.
+
+The job's seeds come from its key. A job with the same key repeats the same
+memory timing, power-up state and cocotb random values. The shards of the
+generated vector campaign share one seed, which their report compares.
+
+A skipped job downloads neither the image nor the simulators. It uploads the
+coverage, the reports and the vector archive of the pass that it stands for, so
+the coverage report and the campaign check cover every job. Its summary links
+to the run that simulated it.
+
+The last result of a key counts. A job that fails, times out or is cancelled
+replaces an earlier pass, and the next push runs it. Inputs that the key and
+the record miss are bounded as they are for proofs. The first run of each block
+of ten simulates everything with other seeds, so at most nine later counted
+runs can use a stale pass. In every run, one job in 20 is simulated although
+its pass is valid, chosen by a hash of its name and the commit. If it fails, the
+job names the run in which it had passed. A head commit message that contains
+`[resim]` runs every simulation, `[reprove]` also runs every proof and
+synthesis check, and rerunning a job runs its simulation. Changing `SALT` in
+`tests/ci_sim_reuse.py` changes every key.
+
+### Landing without RTL
+
+Pushes to `main` share one concurrency group. A push waits for the run in
+progress and takes the place of a waiting one. Pushes whose head commit message
+contains `[no-rtl]` share a group of their own. Such a push waits only for
+another marked one, and the waiting run of an RTL change keeps its place.
+
+A marked push may change Markdown, `docs/`, the documentation and results in
+`perf-modeling/`, and test files that only the Fast Python job runs. The
+`check-no-rtl` job fails the run if anything else changed since the last landing
+without the marker. This includes earlier marked landings, because their runs
+may never have started. `tests/ci_landing_guard.py` has the rules. Check a
+branch before it lands with
+
+```bash
+python3 tests/ci_landing_guard.py --before origin/main --head HEAD
+```
+
+The marker does not select jobs. A marked push has the same jobs as any other
+push, and each of them decides from its inputs what it reuses. The run is
+outside the count of `main` runs. It uses the proof markers of the last ten
+counts, and the simulation results of the last block whose first run has
+finished. It saves no proof markers, because a counted run could be saving
+others at the same time. A canary proof that fails there fails the run and
+leaves the marker for the counted runs.
+
 ### Job order and setup cost
 
 Each job that runs in the image checks out the repository and loads the image
 before it does its work, which took about 160 seconds in the 140 Real Programs
 jobs of main run 48467437493. The gate job skips the image. A formal job
-can skip download and load when it reuses its whole selection. Synthesis
+can skip download and load when it reuses its whole selection, and a
+simulation job skips them when it reuses its pass. Synthesis
 jobs load the image before pytest checks the pass markers. Two changes
 reduce image setup time.
 
