@@ -414,7 +414,9 @@ errors on buffered cached stores stop the CPU with a sticky fatal indication.
 Scalar reads of physical devices and Svpbmt IO pages wait for committed
 stores to drain. The interrupt and debug shield stays up from before
 acceptance through retirement, so a UART RX pop or an APLIC claim happens
-exactly once. NC memory loads remain replayable. See the
+exactly once. NC memory loads remain replayable. Every data access through
+an NC or IO page leaves the core with Device attributes and its own byte
+address and size, over low BRAM as over DDR. See the
 [load queue guide](cpu_and_mem/cpu/tomasulo/load_queue/README.md).
 
 ## Debug

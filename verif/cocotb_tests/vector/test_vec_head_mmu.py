@@ -1183,6 +1183,61 @@ async def test_run_interrupt_boundaries(dut: Any) -> None:
     )
 
 
+def _uncached_fields(
+    insn: int,
+    *,
+    regs: dict[int, int],
+    vl: int,
+    vstart: int,
+    eew: int,
+    mask: int,
+    indices: list[int] | None,
+    translate: int,
+    pm_mode: int,
+    page_map: dict[int, dict[str, int]] | None,
+    vlenb: int,
+) -> list[tuple[int, int]]:
+    """Return (physical address, PBMT bit) of each uncached field, in beat order.
+
+    Elements run in order, and the fields of a segment in field order. Each
+    field's virtual address picks its leaf. The leaf's level gives the frame and
+    its PBMT field gives the bit; Bare addresses have no type. A field with no
+    type in cached DDR goes to the VMU instead. Faults are not modeled: no beat
+    follows a faulting field, so a case's beats are a prefix of the list.
+    """
+    mop = (insn >> 26) & 3
+    umop = (insn >> 20) & 0x1F
+    nf = ((insn >> 29) & 7) + 1
+    if mop == 0 and umop == 0x08:  # Whole registers: nf counts registers.
+        vl, nf = nf * vlenb // eew, 1
+    elif mop == 0 and umop == 0x0B:  # vlm.v and vsm.v transfer vl bits.
+        vl = (vl + 7) // 8
+    base = regs.get((insn >> 15) & 0x1F, 0)
+    fields = []
+    for i in range(vstart, vl):
+        if not (insn >> 25) & 1 and not (mask >> i) & 1:
+            continue
+        if mop == 0:
+            offset = i * nf * eew
+        elif mop == 2:
+            offset = i * regs.get((insn >> 20) & 0x1F, 0)
+        else:
+            assert indices is not None
+            offset = indices[i]
+        for f in range(nf):
+            va = _pm_transform((base + offset + f * eew) & M64, pm_mode, translate)
+            pa, pbmt = va, 0
+            if translate:
+                vpn = (va >> 12) & VPN_MASK
+                leaf = (page_map or {}).get(vpn, {"ppn": _ppn_of(vpn)})
+                pa = (_frame({"ppn": 0} | leaf, vpn) << 12) | (va & 0xFFF)
+                pbmt = int(leaf.get("pbmt", 0) != 0)
+            # riscv_pkg::pma_cached_ok with the default 1 GiB of DDR.
+            if pbmt or not 0x8000_0000 <= pa < 0xC000_0000:
+                fields.append((pa, pbmt))
+    return fields
+
+
 async def _uncached_case(
     dut: Any,
     *,
@@ -1296,6 +1351,20 @@ async def _uncached_case(
         for elem in range(vstart, vl)
         if ((insn >> 25) & 1) or ((mask_bits >> elem) & 1)
     ]
+    # Indexed forms move SEW data; the others move their own EEW.
+    unc_fields = _uncached_fields(
+        insn,
+        regs=regs,
+        vl=vl,
+        vstart=vstart,
+        eew=1 << (sew_code if mop & 1 else eew_log2),
+        mask=mask_bits,
+        indices=indices,
+        translate=translate,
+        pm_mode=pm_mode,
+        page_map=page_map,
+        vlenb=vlen // 8,
+    )
     walk_resp_at: tuple[int, int] | None = None
     vmu_done_at: int | None = None
     unc_resp_at: tuple[int, int, int] | None = None
@@ -1451,7 +1520,18 @@ async def _uncached_case(
             size = int(dut.o_unc_req_size.value)
             wdata = int(dut.o_unc_req_wdata.value)
             wstrb = int(dut.o_unc_req_wstrb.value)
+            pbmt = int(dut.o_unc_req_pbmt.value)
             assert write == store
+            # The beat must be the next expected field: its address, and the bit
+            # of the leaf that translated the field's virtual address. Two pages
+            # can map one frame, so the address alone does not give the bit.
+            assert beat_idx < len(unc_fields), (beat_idx, hex(addr))
+            assert (addr, pbmt) == unc_fields[beat_idx], (
+                beat_idx,
+                hex(addr),
+                pbmt,
+                unc_fields[beat_idx],
+            )
             unc_beats.append(
                 {
                     "addr": addr,
@@ -1459,6 +1539,7 @@ async def _uncached_case(
                     "size": size,
                     "wdata": wdata,
                     "wstrb": wstrb,
+                    "pbmt": pbmt,
                 }
             )
             rdata = 0 if write else (read_fn(addr, beat_idx) if read_fn else 0)
@@ -1905,6 +1986,88 @@ async def test_checked_stride_to_svpbmt_io(dut: Any) -> None:
         reg, byte = divmod(i * 4, len(dut.i_vrf_read_data) // 8)
         assert wr["addr"] == 8 + reg and wr["be"] == 0xF << byte
         assert (wr["data"] >> (8 * byte)) & 0xFFFFFFFF == 0xC0010000 + (i - 4) * 8
+
+
+@cocotb.test()
+async def test_segment_beats_follow_their_page_type(dut: Any) -> None:
+    """Give each field of a page-crossing segment the type of its own page."""
+    # vlseg3e32.v and vsseg3e32.v. Field 0 of segment 0 ends one low BRAM page.
+    # Its other fields and all of segment 1 are on the next page, which has a
+    # different type.
+    for store, opcode in ((0, 0x07), (1, 0x27)):
+        insn = (2 << 29) | (1 << 25) | (10 << 15) | (6 << 12) | (8 << 7) | opcode
+        for first, second in ((0, 1), (1, 0), (0, 2), (2, 0), (1, 2)):
+            res = await _uncached_case(
+                dut,
+                insn=insn,
+                base=0x400FFC,
+                vl=2,
+                eew_log2=2,
+                store=store,
+                translate=1,
+                page_map={
+                    0x400: {"ppn": 0x00018, "pbmt": first},
+                    0x401: {"ppn": 0x0001A, "pbmt": second},
+                },
+            )
+            where = (store, first, second)
+            assert res["exc"] is None and res["freed"], (where, res["exc"])
+            assert [(b["addr"], b["size"], b["pbmt"]) for b in res["unc_beats"]] == [
+                (0x18FFC, 2, int(first != 0)),
+                *((0x1A000 + 4 * i, 2, int(second != 0)) for i in range(5)),
+            ], where
+
+
+@cocotb.test()
+async def test_shared_frame_pages_keep_their_own_type(dut: Any) -> None:
+    """Give each field its own page's type when two pages map one frame."""
+    # vlseg3e32.v and vsseg3e32.v. Field 0 of segment 0 ends a PMA page, and the
+    # other five fields are on the next page, which is NC. Both pages map frame
+    # 0x18, so a beat's physical page does not give its type.
+    for store, opcode in ((0, 0x07), (1, 0x27)):
+        insn = (2 << 29) | (1 << 25) | (10 << 15) | (6 << 12) | (8 << 7) | opcode
+        res = await _uncached_case(
+            dut,
+            insn=insn,
+            base=0x400FFC,
+            vl=2,
+            eew_log2=2,
+            store=store,
+            translate=1,
+            page_map={0x400: {"ppn": 0x00018}, 0x401: {"ppn": 0x00018, "pbmt": 1}},
+        )
+        assert res["exc"] is None and res["freed"], (store, res["exc"])
+        assert [(b["addr"], b["pbmt"]) for b in res["unc_beats"]] == [
+            (0x18FFC, 0),
+            *((0x18000 + 4 * i, 1) for i in range(5)),
+        ], store
+
+
+@cocotb.test()
+async def test_superpage_beats_take_the_leaf_type(dut: Any) -> None:
+    """Type a beat by its superpage leaf, at an offset into the superpage."""
+    # vle32.v and vse32.v of one word, 0x18000 bytes into a 2 MiB and then a
+    # 1 GiB leaf with frame 0, so the beat's frame is not the leaf's. The leaf
+    # is NC, then PMA as the control.
+    for store, opcode in ((0, 0x07), (1, 0x27)):
+        insn = (1 << 25) | (10 << 15) | (6 << 12) | (8 << 7) | opcode
+        for level, base in ((1, 0x418000), (2, 0x40018000)):
+            for pbmt in (1, 0):
+                res = await _uncached_case(
+                    dut,
+                    insn=insn,
+                    base=base,
+                    vl=1,
+                    eew_log2=2,
+                    store=store,
+                    translate=1,
+                    page_map={base >> 12: {"ppn": 0, "level": level, "pbmt": pbmt}},
+                )
+                where = (store, level, pbmt)
+                assert res["exc"] is None and res["freed"], (where, res["exc"])
+                assert [(b["addr"], b["pbmt"]) for b in res["unc_beats"]] == [
+                    (0x18000, pbmt)
+                ], where
 
 
 @cocotb.test()

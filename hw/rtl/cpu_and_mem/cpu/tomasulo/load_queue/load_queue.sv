@@ -186,6 +186,9 @@ module load_queue #(
     // The launching load is an LR or an AMO: the cached tier gives it a line
     // request of its own, never one shared with other loads of the line.
     output logic                                                     o_mem_read_no_merge,
+    // The launching load reads a device, the DDR alias, or an NC or IO page
+    // of low BRAM, so its uncached transfer carries Device attributes.
+    output logic                                                     o_mem_read_is_mmio,
     // Aligned MemDataBits beat identified by the configured physical address
     // bits above bit 2 (hw/rtl/README.md, "Data-tier bus contract");
     // consumers extract by addr[2:0].
@@ -2531,11 +2534,13 @@ module load_queue #(
       !coherent_address_fault && !i_flush_all && !i_flush_en;
   assign o_coherent_arm_tag = sq_check_rob_tag_q;
   // Only PBMT=IO changes the replay policy for RAM. The shared MMIO bit
-  // keeps both NC and IO uncached and head-only. The IO bit travels with
-  // the request metadata and never gates issue, cache lookup or forwarding.
+  // keeps both NC and IO uncached and head-only, and leaves with the request
+  // to select its transfer attributes. The IO bit travels with the request
+  // metadata and never gates issue, cache lookup or forwarding.
   assign o_coherent_read_kind = sq_check_pbmt_io_q ? riscv_pkg::LqReadDevice :
       sq_check_is_amo_q ? riscv_pkg::LqReadAmo :
       sq_check_is_lr_q ? riscv_pkg::LqReadLr : riscv_pkg::LqReadLoad;
+  assign o_mem_read_is_mmio = sq_check_is_mmio_q;
   assign o_coherent_read_tag = sq_check_rob_tag_q;
   assign o_coherent_write_tag = lq_rob_tag[amo_entry_idx];
 

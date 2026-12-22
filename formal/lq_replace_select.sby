@@ -28,7 +28,7 @@ script free_undefined.ys
 select -assert-count 3 load_queue/u_l0_cache load_queue/u_lq_data load_queue/u_lq_amo_rs2
 delete load_queue/u_l0_cache load_queue/u_lq_data load_queue/u_lq_amo_rs2
 # Drop output port status while preserving any internal fanout.
-select -assert-count 62 load_queue/o:*
+select -assert-count 63 load_queue/o:*
 delete -port load_queue/o:*
 setundef -undriven -anyseq
 opt -keepdc

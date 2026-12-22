@@ -1033,6 +1033,7 @@ module coherence_store_boundary_formal #(
   riscv_pkg::mem_size_e lq_mem_read_size;
   logic [riscv_pkg::CachedLoadSlotBits-1:0] lq_mem_read_id;
   logic lq_mem_read_no_merge;
+  logic lq_mem_read_is_mmio;
   logic lq_fu_complete_staged;
   logic lq_amo_mem_write_en;
   logic [riscv_pkg::XLEN-1:0] lq_amo_mem_write_addr;
@@ -1157,6 +1158,7 @@ module coherence_store_boundary_formal #(
       .o_mem_read_size(lq_mem_read_size),
       .o_mem_read_id(lq_mem_read_id),
       .o_mem_read_no_merge(lq_mem_read_no_merge),
+      .o_mem_read_is_mmio(lq_mem_read_is_mmio),
       .i_mem_read_data(rt_lq_mem_read_data),
       .i_mem_read_valid(rt_lq_mem_read_valid),
       .i_mem_read_error(rt_lq_mem_read_error),
@@ -1261,6 +1263,7 @@ module coherence_store_boundary_formal #(
   logic rt_mmio_uart_rx_ready_pulse;
   logic rt_sq_mem_write_error;
   logic rt_amo_mem_write_error;
+  logic rt_lq_mem_request_is_mmio;
   logic rt_device_request_pending;
   data_mem_request_router rt (
       .i_coherent_read_kind(lq_coherent_read_kind),
@@ -1303,6 +1306,7 @@ module coherence_store_boundary_formal #(
       .i_lq_mem_read_id(lq_mem_read_id),
       .i_lq_mem_read_no_merge(lq_mem_read_no_merge),
       .i_lq_mem_read_size(lq_mem_read_size),
+      .i_lq_mem_read_is_mmio(lq_mem_read_is_mmio),
       .i_sq_committed_empty(sq_committed_empty),
       .i_data_mem_rd_data('0),
       .i_cached_read_data(l1_read_data),
@@ -1351,6 +1355,7 @@ module coherence_store_boundary_formal #(
       .o_amo_mem_write_done(rt_amo_mem_write_done),
       .o_amo_mem_write_error(rt_amo_mem_write_error),
       .o_lq_mem_request_valid(rt_lq_mem_request_valid),
+      .o_lq_mem_request_is_mmio(rt_lq_mem_request_is_mmio),
       .o_device_request_pending(rt_device_request_pending),
       .o_lq_mem_read_data(rt_lq_mem_read_data),
       .o_lq_mem_read_valid(rt_lq_mem_read_valid),

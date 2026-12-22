@@ -14986,7 +14986,7 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv data_mem_request_router.sv",
         ),
-        registers=16,
+        registers=17,
         clock="i_clk",
         gold_only_free=15,
         gate_only_free=15,
@@ -20478,6 +20478,7 @@ def test_rs_payload_twin_assertion_groups(
             "lq_mem_read_size",
             "lq_mem_read_id",
             "lq_mem_read_no_merge",
+            "lq_mem_read_is_mmio",
         ],
         "o_amo_mem_write_en_a": [
             "amo_mem_write_addr",
@@ -20488,7 +20489,7 @@ def test_rs_payload_twin_assertion_groups(
     }
     cmo = {"cmo_valid": "", "cmo_kind": "o_cmo_valid_a", "cmo_addr": "o_cmo_valid_a"}
     counts = {
-        "bmc": 152,
+        "bmc": 153,
         "bmc_cdb": 1,
         "bmc_cdb_2": 1,
         "bmc_commit": 1,
@@ -20560,7 +20561,7 @@ def test_rs_payload_twin_assertion_groups(
         "opt_clean",
         "setundef -zero -init",
         "select -assert-count 126 t:$check r:FLAVOR=assume %i",
-        "select -assert-count 175 t:$check r:FLAVOR=assert %i",
+        "select -assert-count 176 t:$check r:FLAVOR=assert %i",
         "select -set packets c:p_twin_cdb c:p_twin_cdb_2 c:p_twin_commit_comb c:p_twin_commit_comb_2",
         "select -set operands c:p_twin_operand_*",
         "select -set cmo c:p_twin_cmo_*",
@@ -20627,8 +20628,8 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "223c126072b1c07eb27cdcbf03addda62e539760552886df1dde2eab479f454f",
-            "rs_payload_twin_formal.sv": "58cea377b269b76eff9ff3dbdfe37273f83d25c6a5b31105b093a5a71b5ed672",
+            "rs_payload_twin.sby": "a8087e9e53b3b6a1ae1f98d584200101acd3193790d92909ee0838a3691b54b3",
+            "rs_payload_twin_formal.sv": "7b9c7cbb15ceafc2f9663399717abfc189ba4f79ca2c3fe8a057c32b2892bf8f",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (
@@ -20727,7 +20728,7 @@ def test_rs_payload_twin_assertion_groups(
         assert re.findall(
             r"\bc_twin_cmo_request\s*:\s*cover\s*\(([^;]+)\)\s*;", body
         ) == ["o_cmo_valid_a && o_cmo_valid_b"]
-        assert len(re.findall(r"\bassert\s*\(", body)) == 175
+        assert len(re.findall(r"\bassert\s*\(", body)) == 176
         block = re.search(
             r"\balways_comb\s+begin\b(.*?)\bend\s+endmodule\s*:\s*rs_payload_twin_formal\s*\Z",
             body,
@@ -20736,7 +20737,7 @@ def test_rs_payload_twin_assertion_groups(
         assert block is not None
         statements = block[1].strip().split(";")
         assert statements.pop() == ""
-        assert len(statements) == len(expected) == sum(counts.values()) == 175
+        assert len(statements) == len(expected) == sum(counts.values()) == 176
         comparison = re.compile(
             r"(?:if\s*\(\s*([\w.]+)\s*\)\s*)?(?:(\w+)\s*:\s*)?"
             r"assert\s*\(\s*([\w.]+)\s*==\s*([\w.]+)\s*\)"

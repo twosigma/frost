@@ -123,6 +123,7 @@ module vec_unit_admit_formal #(
       .o_unc_req_write(),
       .o_unc_req_addr(),
       .o_unc_req_size(),
+      .o_unc_req_pbmt(),
       .o_unc_req_wdata(),
       .o_unc_req_wstrb(),
       .o_vtox_complete(),

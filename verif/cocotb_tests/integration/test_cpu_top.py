@@ -46,6 +46,7 @@ M_SEED = (5, 0x110, 0x220)
 S_SEED = (6, 0x330, 0x440)
 Trap = tuple[int, int, int]
 WRITE_RESPONSE_DELAY = 43
+BRAM_END = 0x40000  # end of the low BRAM data window
 
 
 def addi(rd: int, rs: int, imm: int) -> int:
@@ -293,7 +294,11 @@ class System:
             self.effects.append((self.cycle, addr, scalar))
             self.write_masks.append(strb)
             status = self.error_status if addr in self.error_writes else 0
-            if status == 0 and (cache != 0 or addr in self.device_registers):
+            # Low BRAM is memory even for the Device writes of an NC or IO page.
+            # Any other Device write keeps its data only at a listed register.
+            if status == 0 and (
+                cache != 0 or addr < BRAM_END or addr in self.device_registers
+            ):
                 for n in range(64):
                     if (strb >> n) & 1:
                         self.memory[(addr & ~63) + n] = (value >> (8 * n)) & 255

@@ -490,6 +490,8 @@ module rs_payload_twin_formal #(
   logic [riscv_pkg::CachedLoadSlotBits-1:0] o_lq_mem_read_id_b;
   logic o_lq_mem_read_no_merge_a;
   logic o_lq_mem_read_no_merge_b;
+  logic o_lq_mem_read_is_mmio_a;
+  logic o_lq_mem_read_is_mmio_b;
   logic o_lq_full_a;
   logic o_lq_full_b;
   logic o_lq_full_for_2_a;
@@ -874,6 +876,7 @@ module rs_payload_twin_formal #(
       .o_lq_mem_read_size(o_lq_mem_read_size_a),
       .o_lq_mem_read_id(o_lq_mem_read_id_a),
       .o_lq_mem_read_no_merge(o_lq_mem_read_no_merge_a),
+      .o_lq_mem_read_is_mmio(o_lq_mem_read_is_mmio_a),
       .i_lq_mem_read_data(i_lq_mem_read_data),
       .i_lq_mem_read_valid(i_lq_mem_read_valid),
       .i_lq_mem_read_error(i_lq_mem_read_error),
@@ -1252,6 +1255,7 @@ module rs_payload_twin_formal #(
       .o_lq_mem_read_size(o_lq_mem_read_size_b),
       .o_lq_mem_read_id(o_lq_mem_read_id_b),
       .o_lq_mem_read_no_merge(o_lq_mem_read_no_merge_b),
+      .o_lq_mem_read_is_mmio(o_lq_mem_read_is_mmio_b),
       .i_lq_mem_read_data(i_lq_mem_read_data),
       .i_lq_mem_read_valid(i_lq_mem_read_valid),
       .i_lq_mem_read_error(i_lq_mem_read_error),
@@ -1468,6 +1472,7 @@ module rs_payload_twin_formal #(
     if (o_lq_mem_read_en_a) assert (o_lq_mem_read_size_a == o_lq_mem_read_size_b);
     if (o_lq_mem_read_en_a) assert (o_lq_mem_read_id_a == o_lq_mem_read_id_b);
     if (o_lq_mem_read_en_a) assert (o_lq_mem_read_no_merge_a == o_lq_mem_read_no_merge_b);
+    if (o_lq_mem_read_en_a) assert (o_lq_mem_read_is_mmio_a == o_lq_mem_read_is_mmio_b);
     assert (o_lq_full_a == o_lq_full_b);
     assert (o_lq_full_for_2_a == o_lq_full_for_2_b);
     assert (o_lq_empty_a == o_lq_empty_b);

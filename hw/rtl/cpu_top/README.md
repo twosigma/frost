@@ -152,10 +152,10 @@ Every transaction has AxLEN=0, AxBURST=INCR, AxLOCK=0, and WLAST/RLAST=1. A wrap
 | --- | --- | --- | --- |
 | Shared writeback cache fills/writebacks | `1111` | 0 | One L2 line |
 | Uncached Normal data | `0010` | 0 | Original access size |
-| Device data, including scalar Svpbmt IO loads over RAM | `0000` | 0 | Original access size |
+| Device data, and every scalar or vector data access through an Svpbmt NC or IO mapping of memory | `0000` | 0 | Original access size |
 | Uncached instruction memory | `0010` | 1 | 8 bytes |
-| Optional Normal read-cache data fill | AR `1110` | 0 | Aligned 8 bytes |
-| Optional Normal write-through store | AW `0110` | 0 | Original access size |
+| Optional Normal read-cache data fill, except through an NC or IO mapping | AR `1110` | 0 | Aligned 8 bytes |
+| Optional Normal write-through store, except through an NC or IO mapping | AW `0110` | 0 | Original access size |
 | Optional Normal instruction-cache fill | AR `1110` | 1 | Aligned 32 bytes |
 
 The cache is a unified physical memory domain below its private levels: a downstream cache fill can serve instruction, data, walker, or coherent-agent requests. Its AXI transactions use the configured `AXI_MEMORY_PROT` (default `011`, privileged and Non-secure). This is the tile's bus security domain, **not** a reflection of the current RISC-V privilege mode. The CPU's MMUs enforce RISC-V permissions before cache access. An external security firewall must trust that domain; translating AxPROT into the hart's current privilege would mislabel outstanding walks and writebacks. Uncached instruction requests set bit 2 on that domain value.
@@ -220,7 +220,7 @@ The [memory error response tests](../../../tests/README.md#cpu-memory-error-resp
 check rejected store-conditionals, vector element faults and the physical
 sector address reported for a failed split store.
 
-External reads and writes complete only on their R or B response. Backpressure has no fixed deadline. A request is presented once and is never retried automatically; holding a response does not repeat a device side effect. Device reads and precise uncached stores execute at the ROB head behind the interrupt/debug shield. Scalar Svpbmt IO loads have the same protection over low BRAM and the DDR alias. NC memory loads can replay on return from an interrupt or debug halt. Successful uncached store-conditionals and AMOs wait for B before retiring, including when Normal read caching is enabled. Failed store-conditionals perform no write. With write-through enabled, plain scalar stores to eligible low BRAM can retire before B, including through Svpbmt NC and IO mappings. The store queue retains ownership until the response.
+External reads and writes complete only on their R or B response. Backpressure has no fixed deadline. A request is presented once and is never retried automatically; holding a response does not repeat a device side effect. Device reads and precise uncached stores execute at the ROB head behind the interrupt/debug shield. Scalar Svpbmt IO loads have the same protection over low BRAM and the DDR alias. NC memory loads carry Device attributes too, but can replay on return from an interrupt or debug halt: the attributes name the transfer class, not the replay policy. Successful uncached store-conditionals and AMOs wait for B before retiring, including when Normal read caching is enabled. Failed store-conditionals perform no write. With write-through enabled, plain scalar stores to eligible low BRAM can retire before B, including through Svpbmt NC and IO mappings. The store queue retains ownership until the response.
 
 Misaligned loads, stores and atomics trap in the CPU before issuing an AXI
 request, including before firmware installs `mtvec`. The standalone interface
@@ -276,7 +276,7 @@ their own local copies. Retirement and data-side request suppression keep
 their direct fatal controls, so the extra frontend cycle cannot retire an
 instruction or launch a new data-side request after fatal stop.
 
-The same fatal contract applies to a failed B response for a retired write-through store, including a store through an Svpbmt NC or IO mapping of low BRAM. Its adapter ownership is retained, later requests are blocked, and fences cannot complete past the failure. SC/AMO and writes to physical Device regions remain precise and do not use this buffered-store error path. Retirement and new data-side requests stop on the cycle after the failure, from the latched flag. Fetch delivery, frontend admission, and provider window suppression follow their local fatal registers one cycle later, together with the internal execution hold; any intervening execution result cannot retire.
+The same fatal contract applies to a failed B response for a store that retired before it: a write-through store, or a store through an Svpbmt NC or IO mapping of eligible low BRAM, which carries Device attributes. Its adapter ownership is retained, later requests are blocked, and fences cannot complete past the failure. SC/AMO and writes to physical Device regions remain precise and do not use this buffered-store error path. Retirement and new data-side requests stop on the cycle after the failure, from the latched flag. Fetch delivery, frontend admission, and provider window suppression follow their local fatal registers one cycle later, together with the internal execution hold; any intervening execution result cannot retire.
 
 Fences cannot pass an uncached store waiting for B. The request router drains older committed stores before a device read. FENCE.I waits for committed-store installation, invalidates L1I and the fetch buffers, and discards old fetch responses before refetch. Instruction refills and page-table reads probe L1D through the home, including dirty resident and evicted data. `i_imem_sync_done` must be high before fence completion; it reports completion of earlier instruction-copy writes outside the home. It may lag by a cycle, because the fence samples it at least two cycles after the last older store response. It defaults high for fabrics whose store responses already guarantee instruction visibility. Ordinary FENCE orders accesses; it is not a flush of all dirty L2 data to external memory. Agents accessing cached memory must use the coherent ingress below. A noncoherent agent cannot assume that an ordinary fence makes private dirty data visible on AXI.
 
@@ -290,9 +290,11 @@ on those pages bypass L0 and remain precise. Reads retain their original
 address and size. The default slice ends at `0x17fff`, so `0x18000` is
 cacheable. If `FROST_CPU_DEBUG_BASE` is `0x17fe0`, both pages from `0x17000`
 through `0x18fff` bypass L0. Svpbmt NC and IO loads bypass L0 even over
-Normal memory. The scalar IO read kind selects Device AXI attributes and
-preserves the translated byte address and access size. Peripheral read
-strobes still depend on the physical address.
+Normal memory. Every scalar or vector load and store through an NC or IO
+mapping leaves with Device AXI attributes and its own translated byte
+address and access size, as an access to a physical device does. Whether a
+store can retire before B depends on its physical region, not on the page
+type. Peripheral read strobes depend on the physical address.
 
 `L0_CACHE_DEPTH` defaults to 512 entries (4 KiB) with this option and 128 entries (1 KiB) otherwise. An explicit override selects either profile's capacity. Ordinary stores remain narrow write-through transactions. They update matching L0 bytes. A full-dword store can allocate an entry, but a partial store cannot allocate unknown bytes. A read that overlaps a newer store may complete to its original load but cannot reinstall stale L0 data.
 

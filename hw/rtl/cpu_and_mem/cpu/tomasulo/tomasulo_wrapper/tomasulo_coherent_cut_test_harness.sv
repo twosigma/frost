@@ -332,6 +332,7 @@ module tomasulo_coherent_cut_test_harness #(
     output riscv_pkg::mem_size_e o_lq_mem_read_size,
     output logic [riscv_pkg::CachedLoadSlotBits-1:0] o_lq_mem_read_id,
     output logic o_lq_mem_read_no_merge,
+    output logic o_lq_mem_read_is_mmio,
     input logic [riscv_pkg::MemDataBits-1:0] i_lq_mem_read_data,
     input logic i_lq_mem_read_valid,
     input logic i_lq_mem_read_error = 1'b0,

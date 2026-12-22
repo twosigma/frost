@@ -444,7 +444,7 @@ record an observation for DMA coherence, which can make the load replay.
 | Tier | Addresses | Response | In flight |
 |------|-----------|----------|-----------|
 | Normal outside the DDR cache | Configured PMA region (FROST low BRAM) | Optional L0 hit, otherwise variable AXI R latency | One external read until response consumed |
-| NC memory | Svpbmt NC over low BRAM or the DDR alias | Uncached AXI R response after ROB-head issue, replayable on interruption | One external read until response consumed |
+| NC memory | Svpbmt NC over low BRAM or the DDR alias | Uncached AXI R response with Device attributes after ROB-head issue, replayable on interruption | One external read until response consumed |
 | Device | Configured PMA device regions and Svpbmt IO loads over low BRAM or the DDR alias | Variable AXI R latency after head/shield admission | One, and it blocks every other handoff |
 | Cached (DDR) | `CACHED_BASE`, `CACHED_SIZE_BYTES` | Variable: an L1D hit after a few cycles, a miss after a fill round trip | Up to eight (`riscv_pkg::CachedLoadSlots`), answered in any order |
 
@@ -458,7 +458,9 @@ the `fast_*` registers); each cached load holds a `cs_*` slot whose id travels
 with the request (`o_mem_read_id`) and the response (`i_mem_read_is_cached`,
 `i_mem_read_id`). The coherent L1D also receives the request kind, size and
 ROB tag. The kind distinguishes ordinary loads, LRs and AMOs. The fourth
-encoding, `LqReadDevice`, tells the router to protect a PBMT=IO load. The
+encoding, `LqReadDevice`, tells the router to protect a PBMT=IO load. A
+separate bit, `o_mem_read_is_mmio`, marks every load the DMMU classified as
+MMIO, NC included, so its transfer carries Device attributes. The
 walker redirects IO over DDR to its uncached alias or faults. A simulation
 check in `cpu_ooo` rejects this kind on a valid L1D read. A launch
 copies the load's attributes into its tracker or slot, so the response
@@ -496,8 +498,10 @@ the same address update or stored entry into `sq_check_pbmt_io_q`. This
 bit only selects the read kind, leaving the cache hit path unchanged.
 
 The router recognizes physical devices by address and PBMT=IO by
-`LqReadDevice`. It holds the kind with the address even if the live port
-changes. Only physical device addresses generate peripheral read strobes.
+`LqReadDevice`. It holds the kind and the MMIO bit with the address even if
+the live port changes. The MMIO bit gives an NC or IO read of low BRAM its
+Device attributes and does not park the request. Only physical device
+addresses generate peripheral read strobes.
 NC memory reads use the ordinary load kind. They can be accepted live
 without waiting for unrelated committed stores and can replay after an
 interrupt or debug halt. Cached and ordinary low-BRAM loads also retain

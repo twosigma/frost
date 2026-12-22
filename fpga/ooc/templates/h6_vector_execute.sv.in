@@ -79,6 +79,9 @@ module h6_vector_execute #(
     output logic o_unc_req_write,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_unc_req_addr,
     output riscv_pkg::mem_size_e o_unc_req_size,
+`ifdef OOC_HAS_UNCACHED_PBMT
+    output logic o_unc_req_pbmt,
+`endif
     output logic [riscv_pkg::MemDataBits-1:0] o_unc_req_wdata,
     output logic [riscv_pkg::MemStrbBits-1:0] o_unc_req_wstrb,
     input logic i_unc_resp_valid,
@@ -205,6 +208,10 @@ module h6_vector_execute #(
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_unc_req_addr_q;
   riscv_pkg::mem_size_e o_unc_req_size_d;
   (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::mem_size_e o_unc_req_size_q;
+`ifdef OOC_HAS_UNCACHED_PBMT
+  logic o_unc_req_pbmt_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_unc_req_pbmt_q;
+`endif
   logic [riscv_pkg::MemDataBits-1:0] o_unc_req_wdata_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemDataBits-1:0] o_unc_req_wdata_q;
   logic [riscv_pkg::MemStrbBits-1:0] o_unc_req_wstrb_d;
@@ -325,6 +332,9 @@ module h6_vector_execute #(
     o_unc_req_write_q <= o_unc_req_write_d;
     o_unc_req_addr_q <= o_unc_req_addr_d;
     o_unc_req_size_q <= o_unc_req_size_d;
+`ifdef OOC_HAS_UNCACHED_PBMT
+    o_unc_req_pbmt_q <= o_unc_req_pbmt_d;
+`endif
     o_unc_req_wdata_q <= o_unc_req_wdata_d;
     o_unc_req_wstrb_q <= o_unc_req_wstrb_d;
     i_unc_resp_valid_q <= i_unc_resp_valid;
@@ -375,6 +385,9 @@ module h6_vector_execute #(
   assign o_unc_req_write = o_unc_req_write_q;
   assign o_unc_req_addr = o_unc_req_addr_q;
   assign o_unc_req_size = o_unc_req_size_q;
+`ifdef OOC_HAS_UNCACHED_PBMT
+  assign o_unc_req_pbmt = o_unc_req_pbmt_q;
+`endif
   assign o_unc_req_wdata = o_unc_req_wdata_q;
   assign o_unc_req_wstrb = o_unc_req_wstrb_q;
   assign o_vtox_complete = o_vtox_complete_q;
@@ -479,6 +492,9 @@ module h6_vector_execute #(
       .o_unc_req_write(o_unc_req_write_d),
       .o_unc_req_addr(o_unc_req_addr_d),
       .o_unc_req_size(o_unc_req_size_d),
+`ifdef OOC_HAS_UNCACHED_PBMT
+      .o_unc_req_pbmt(o_unc_req_pbmt_d),
+`endif
       .o_unc_req_wdata(o_unc_req_wdata_d),
       .o_unc_req_wstrb(o_unc_req_wstrb_d),
       .i_unc_resp_valid(i_unc_resp_valid_q),

@@ -21,8 +21,10 @@
 // the router's responsibility. A store completes only after its B response.
 // CACHE_NORMAL_MEMORY permits aligned dword read fills for eligible Normal
 // memory. Device/debug reads and all writes retain their original size.
-// The buffered flag distinguishes retired stores from precise SC/AMO writes;
-// only a retired store's late failure is fatal. No transaction is retried.
+// The device inputs mark physical devices, the DDR alias and Svpbmt NC and
+// IO accesses to Normal memory. The buffered flag distinguishes retired
+// stores, of either class, from precise SC/AMO writes; only a retired
+// store's late failure is fatal. No transaction is retried.
 module cpu_uncached_adapter #(
     parameter bit CACHE_NORMAL_MEMORY = 1'b0,
     parameter int unsigned ADDR_WIDTH = 40,
@@ -140,7 +142,8 @@ module cpu_uncached_adapter #(
   assign o_req_addr = request_write ? write_addr_q[request_head] : read_axi_addr;
   assign o_req_size = request_write ? {1'b0, write_size_q[request_head]} : read_axi_size;
   // Device Non-bufferable, Normal Non-cacheable Non-bufferable, or Normal
-  // Write-through Read-allocate. Attributes follow PMA/policy, never AXI ID.
+  // Write-through Read-allocate. Attributes follow PMA, page type and policy,
+  // never AXI ID.
   wire [3:0] read_axi_cache = read_device_q ? 4'b0000 : read_writethrough ? 4'b1110 : 4'b0010;
   wire [3:0] write_axi_cache = write_device_q[request_head] ? 4'b0000 :
       write_writethrough ? 4'b0110 : 4'b0010;

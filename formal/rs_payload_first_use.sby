@@ -84,7 +84,7 @@ opt_clean
 setundef -zero -init
 # As in rs_payload_twin, each wrapper has seven station-copy equalities.
 select -assert-count 126 t:$check r:FLAVOR=assume %i
-select -assert-count 175 t:$check r:FLAVOR=assert %i
+select -assert-count 176 t:$check r:FLAVOR=assert %i
 chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_use_* %d
 select -assert-count 9 t:$check r:FLAVOR=cover %i
 # The second commit packet is checked at depth six. The other packet

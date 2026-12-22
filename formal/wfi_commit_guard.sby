@@ -53,7 +53,7 @@ cutpoint -blackbox
 # and its next-state logic, including the transition through HM_IDLE.
 armed: select -assert-count 1 w:gen_vector_unit.u_vec_unit.u_head_mmu.shield_q
 armed: select -set vec_state w:gen_vector_unit.u_vec_unit.u_head_mmu.*_q w:gen_vector_unit.u_vec_unit.u_head_mmu.shield_q %d
-armed: select -assert-count 124 @vec_state
+armed: select -assert-count 127 @vec_state
 armed: cutpoint @vec_state
 # Remove unrelated CPU outputs and synthesis keep attributes from the cone.
 armed: delete -output w:*

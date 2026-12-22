@@ -50,10 +50,51 @@ def test_primary_shells(receiver):
             overrides += len(inst["parameters"])
             instances += 1
     assert (ports, instances) == (
-        1133 + 4 * int(f.has_keys) + int(f.has_vector_events),
+        1133
+        + 4 * int(f.has_keys)
+        + int(f.has_vector_events)
+        + 3 * int(f.has_uncached_pbmt),
         11,
     )
     assert overrides == 211 + int(f.has_keys) + 6 * int(f.has_vector)
+
+
+def test_uncached_attribute_ports(receiver):
+    """Render a receiver with and without the uncached attribute ports."""
+    f, modules = receiver
+    banks = {
+        2: ("o_uncached_write_pbmt",),
+        5: ("o_uncached_write_pbmt",),
+        6: ("o_unc_req_pbmt",),
+        9: ("i_lq_mem_read_is_mmio", "o_lq_mem_request_is_mmio"),
+    }
+    without = dict(modules)
+    for module, name, default in (
+        ("cpu_ooo", "o_uncached_write_pbmt", ""),
+        ("vec_unit", "o_unc_req_pbmt", ""),
+        ("data_mem_request_router", "i_lq_mem_read_is_mmio", " = 1'b0"),
+        ("data_mem_request_router", "o_lq_mem_request_is_mmio", ""),
+    ):
+        path, header = without[module]
+        direction = "input" if name.startswith("i_") else "output"
+        declaration = f"{direction} logic {name}{default}, "
+        assert header.count(declaration) == int(f.has_uncached_pbmt)
+        without[module] = (path, header.replace(declaration, ""))
+    for h, names in banks.items():
+        shells = {}
+        for present, headers in ((f.has_uncached_pbmt, modules), (False, without)):
+            caps = replace(f, has_uncached_pbmt=present)
+            _, samples, _, _, _ = mf.render(Case(h), caps, headers)
+            assert all((name in samples) == present for name in names)
+            shells[present] = (len(samples), mf.expected_counts(Case(h), caps))
+        if f.has_uncached_pbmt:
+            (sampled, counts), (old_sampled, old_counts) = shells[True], shells[False]
+            assert sampled == old_sampled + len(names)
+            inputs = sum(name.startswith("i_") for name in names)
+            added = (inputs, len(names) - inputs)
+            assert counts == tuple(
+                old + new for old, new in zip(old_counts, added * 2, strict=True)
+            )
 
 
 def test_packed_samplers(receiver):

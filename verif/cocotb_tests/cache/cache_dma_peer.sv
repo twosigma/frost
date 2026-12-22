@@ -281,6 +281,7 @@ module cache_dma_peer (
       .o_mem_addr_valid(),
       .o_mem_read_size(),
       .o_mem_read_no_merge(),
+      .o_mem_read_is_mmio(),
       .o_fu_complete_bus_error(),
       .o_fu_complete_staged(),
       .o_fu_complete_tag_next(),

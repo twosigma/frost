@@ -38,6 +38,9 @@ module h9_l1d (
     input logic [riscv_pkg::CachedLoadSlotBits-1:0] i_lq_mem_read_id,
     input logic i_lq_mem_read_no_merge,
     input riscv_pkg::mem_size_e i_lq_mem_read_size,
+`ifdef OOC_HAS_UNCACHED_PBMT
+    input logic i_lq_mem_read_is_mmio,
+`endif
     input logic i_sq_committed_empty,
     input logic [riscv_pkg::MemDataBits-1:0] i_data_mem_rd_data,
     output logic o_cached_read_held,
@@ -70,6 +73,9 @@ module h9_l1d (
     output logic o_amo_mem_write_done,
     output logic o_amo_mem_write_error,
     output logic o_lq_mem_request_valid,
+`ifdef OOC_HAS_UNCACHED_PBMT
+    output logic o_lq_mem_request_is_mmio,
+`endif
     output logic o_device_request_pending,
     input logic i_device_start_hold,
     output logic [riscv_pkg::MemDataBits-1:0] o_lq_mem_read_data,
@@ -172,6 +178,9 @@ module h9_l1d (
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::CachedLoadSlotBits-1:0] i_lq_mem_read_id_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_lq_mem_read_no_merge_q;
   (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::mem_size_e i_lq_mem_read_size_q;
+`ifdef OOC_HAS_UNCACHED_PBMT
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_lq_mem_read_is_mmio_q;
+`endif
   (* dont_touch = "true", shreg_extract = "no" *) logic i_sq_committed_empty_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemDataBits-1:0] i_data_mem_rd_data_q;
   logic o_cached_read_held_d;
@@ -227,6 +236,10 @@ module h9_l1d (
   (* dont_touch = "true", shreg_extract = "no" *) logic o_amo_mem_write_error_q;
   logic o_lq_mem_request_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_lq_mem_request_valid_q;
+`ifdef OOC_HAS_UNCACHED_PBMT
+  logic o_lq_mem_request_is_mmio_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_lq_mem_request_is_mmio_q;
+`endif
   logic o_device_request_pending_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_device_request_pending_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_device_start_hold_q;
@@ -370,6 +383,9 @@ module h9_l1d (
     i_lq_mem_read_id_q <= i_lq_mem_read_id;
     i_lq_mem_read_no_merge_q <= i_lq_mem_read_no_merge;
     i_lq_mem_read_size_q <= i_lq_mem_read_size;
+`ifdef OOC_HAS_UNCACHED_PBMT
+    i_lq_mem_read_is_mmio_q <= i_lq_mem_read_is_mmio;
+`endif
     i_sq_committed_empty_q <= i_sq_committed_empty;
     i_data_mem_rd_data_q <= i_data_mem_rd_data;
     o_cached_read_held_q <= o_cached_read_held_d;
@@ -402,6 +418,9 @@ module h9_l1d (
     o_amo_mem_write_done_q <= o_amo_mem_write_done_d;
     o_amo_mem_write_error_q <= o_amo_mem_write_error_d;
     o_lq_mem_request_valid_q <= o_lq_mem_request_valid_d;
+`ifdef OOC_HAS_UNCACHED_PBMT
+    o_lq_mem_request_is_mmio_q <= o_lq_mem_request_is_mmio_d;
+`endif
     o_device_request_pending_q <= o_device_request_pending_d;
     i_device_start_hold_q <= i_device_start_hold;
     o_lq_mem_read_data_q <= o_lq_mem_read_data_d;
@@ -496,6 +515,9 @@ module h9_l1d (
   assign o_amo_mem_write_done = o_amo_mem_write_done_q;
   assign o_amo_mem_write_error = o_amo_mem_write_error_q;
   assign o_lq_mem_request_valid = o_lq_mem_request_valid_q;
+`ifdef OOC_HAS_UNCACHED_PBMT
+  assign o_lq_mem_request_is_mmio = o_lq_mem_request_is_mmio_q;
+`endif
   assign o_device_request_pending = o_device_request_pending_q;
   assign o_lq_mem_read_data = o_lq_mem_read_data_q;
   assign o_lq_mem_read_valid = o_lq_mem_read_valid_q;
@@ -600,6 +622,9 @@ module h9_l1d (
       .i_lq_mem_read_id(i_lq_mem_read_id_q),
       .i_lq_mem_read_no_merge(i_lq_mem_read_no_merge_q),
       .i_lq_mem_read_size(i_lq_mem_read_size_q),
+`ifdef OOC_HAS_UNCACHED_PBMT
+      .i_lq_mem_read_is_mmio(i_lq_mem_read_is_mmio_q),
+`endif
       .i_sq_committed_empty(i_sq_committed_empty_q),
       .i_data_mem_rd_data(i_data_mem_rd_data_q),
       .i_cached_read_data(cached_read_data),
@@ -648,6 +673,9 @@ module h9_l1d (
       .o_amo_mem_write_done(o_amo_mem_write_done_d),
       .o_amo_mem_write_error(o_amo_mem_write_error_d),
       .o_lq_mem_request_valid(o_lq_mem_request_valid_d),
+`ifdef OOC_HAS_UNCACHED_PBMT
+      .o_lq_mem_request_is_mmio(o_lq_mem_request_is_mmio_d),
+`endif
       .o_device_request_pending(o_device_request_pending_d),
       .i_device_start_hold(i_device_start_hold_q),
       .o_lq_mem_read_data(o_lq_mem_read_data_d),

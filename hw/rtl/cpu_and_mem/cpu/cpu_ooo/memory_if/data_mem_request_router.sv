@@ -119,6 +119,10 @@ module data_mem_request_router #(
     // The load is an LR or an AMO (the adapter never shares its line request).
     input logic i_lq_mem_read_no_merge,
     input riscv_pkg::mem_size_e i_lq_mem_read_size = riscv_pkg::MEM_SIZE_DOUBLE,
+    // The load reads a device, the DDR alias, or an NC or IO page of low
+    // BRAM. The bit only selects transfer attributes; parking follows the
+    // address and the read kind.
+    input logic i_lq_mem_read_is_mmio = 1'b0,
     // Registered SQ status, high only when no committed-but-unwritten store
     // remains. Same-cycle raw commits already clear it pessimistically. Do not
     // pipeline it again, or a stale-high cycle can release a device read.
@@ -195,6 +199,9 @@ module data_mem_request_router #(
     // The request register's valid bit, fed back into the LQ's bus-busy gate.
     // It stays high through the accept cycle.
     output logic                                     o_lq_mem_request_valid,
+    // The MMIO bit of the read that o_data_mem_addr describes: the held
+    // request's, or the live one's while the register is empty.
+    output logic                                     o_lq_mem_request_is_mmio,
     // High while a device or PBMT=IO request is held and allowed to start.
     // cpu_ooo raises its device-read interrupt shield from it.
     output logic                                     o_device_request_pending,
@@ -274,6 +281,7 @@ module data_mem_request_router #(
   logic                 [   riscv_pkg::CachedLoadSlotBits-1:0] lq_mem_request_id;
   logic                 [   riscv_pkg::CachedLoadSlotBits-1:0] lq_mem_request_id_eff;
   logic                                                        lq_mem_request_no_merge;
+  logic                                                        lq_mem_request_is_mmio;
   logic                 [                                 1:0] coherent_kind_q;
   logic                 [riscv_pkg::ReorderBufferTagWidth-1:0] coherent_tag_q;
   riscv_pkg::mem_size_e                                        lq_mem_request_size;
@@ -301,6 +309,10 @@ module data_mem_request_router #(
   assign lq_mem_request_id_eff = lq_mem_request_valid ? lq_mem_request_id : i_lq_mem_read_id;
   assign lq_mem_request_no_merge_eff =
       lq_mem_request_valid ? lq_mem_request_no_merge : i_lq_mem_read_no_merge;
+  // A held NC load uses the ordinary load kind, so this bit alone keeps its
+  // Device attributes.
+  assign o_lq_mem_request_is_mmio =
+      lq_mem_request_valid ? lq_mem_request_is_mmio : i_lq_mem_read_is_mmio;
   logic amo_cached_write_launch;
   if (1'b1) begin : gen_coherent_metadata
     always_ff @(posedge i_clk) begin
@@ -596,14 +608,15 @@ module data_mem_request_router #(
     end
   end
 
-  // Sample address, slot ID and no-merge bit while empty. A blocked or staged
-  // request is captured on its handoff edge, then held while valid. Data after
-  // a live accept or cancellation is unused.
+  // Sample address, slot ID, no-merge bit, MMIO bit and size while empty. A
+  // blocked or staged request is captured on its handoff edge, then held while
+  // valid. Data after a live accept or cancellation is unused.
   always_ff @(posedge i_clk) begin
     if (!lq_mem_request_valid) begin
       lq_mem_request_addr <= lq_mem_read_addr;
       lq_mem_request_id <= i_lq_mem_read_id;
       lq_mem_request_no_merge <= i_lq_mem_read_no_merge;
+      lq_mem_request_is_mmio <= i_lq_mem_read_is_mmio;
       lq_mem_request_size <= i_lq_mem_read_size;
     end
   end
@@ -753,6 +766,16 @@ module data_mem_request_router #(
       f_io_hold_seen <= 1'b1;
   end
 
+  // Witness an NC load of low BRAM held behind a busy write port. Its kind is
+  // the ordinary load's, so only the held MMIO bit marks it.
+  wire f_nc_memory_pending = lq_mem_request_valid && lq_mem_request_is_mmio &&
+      coherent_kind_q == riscv_pkg::LqReadLoad && lq_mem_request_addr == XLEN'(4);
+  logic f_nc_hold_seen;
+  always @(posedge i_clk) begin
+    if (i_rst || i_flush_all || lq_mem_read_accepted) f_nc_hold_seen <= 1'b0;
+    else if (f_nc_memory_pending && write_port_busy) f_nc_hold_seen <= 1'b1;
+  end
+
   // The LQ must not launch a second read while the request register is valid;
   // its bus-busy gate includes this bit and all write-port terms.
   always_comb begin
@@ -862,10 +885,14 @@ module data_mem_request_router #(
         p_blocked_request_remains_pending : assert (lq_mem_request_valid);
         p_blocked_request_addr_stable : assert (lq_mem_request_addr == $past(lq_mem_request_addr));
         p_blocked_request_kind_stable : assert (coherent_kind_q == $past(coherent_kind_q));
+        p_blocked_request_mmio_stable :
+        assert (o_lq_mem_request_is_mmio == $past(o_lq_mem_request_is_mmio));
       end
       if ($past(!lq_mem_request_valid)) begin
         p_empty_hold_shadows_live_addr : assert (lq_mem_request_addr == $past(lq_mem_read_addr));
         p_empty_hold_shadows_live_kind : assert (coherent_kind_q == $past(i_coherent_read_kind));
+        p_empty_hold_shadows_live_mmio :
+        assert (lq_mem_request_is_mmio == $past(i_lq_mem_read_is_mmio));
       end
       if ($past(
               !i_flush_all && !lq_mem_request_valid && lq_mem_read_en &&
@@ -990,6 +1017,9 @@ module data_mem_request_router #(
       cover_io_alias_accept :
       cover (lq_pending_read_accepted && coherent_kind_q == riscv_pkg::LqReadDevice &&
              riscv_pkg::pma_pbmt_alias_ok(lq_mem_request_addr) && !o_mmio_read_pulse);
+      cover_nc_low_bram_accept_after_write :
+      cover (f_nc_hold_seen && f_nc_memory_pending && lq_pending_read_accepted &&
+             o_lq_mem_request_is_mmio && !o_mmio_read_pulse);
       cover_write_and_drain_park :
       cover (lq_mem_request_valid && lq_pending_physical_device &&
              !i_sq_committed_empty && write_port_busy);

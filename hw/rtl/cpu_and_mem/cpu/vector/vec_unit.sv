@@ -141,6 +141,8 @@ module vec_unit #(
     output logic                                                 o_unc_req_write,
     output logic                    [          PhysAddrBits-1:0] o_unc_req_addr,
     output riscv_pkg::mem_size_e                                 o_unc_req_size,
+    // The beat's page is mapped NC or IO (vec_head_mmu)
+    output logic                                                 o_unc_req_pbmt,
     output logic                    [riscv_pkg::MemDataBits-1:0] o_unc_req_wdata,
     output logic                    [riscv_pkg::MemStrbBits-1:0] o_unc_req_wstrb,
     input  logic                                                 i_unc_resp_valid = 1'b0,
@@ -1750,6 +1752,7 @@ module vec_unit #(
       .o_unc_req_write          (o_unc_req_write),
       .o_unc_req_addr           (o_unc_req_addr),
       .o_unc_req_size           (o_unc_req_size),
+      .o_unc_req_pbmt           (o_unc_req_pbmt),
       .o_unc_req_wdata          (o_unc_req_wdata),
       .o_unc_req_wstrb          (o_unc_req_wstrb),
       .i_unc_resp_valid         (i_unc_resp_valid),

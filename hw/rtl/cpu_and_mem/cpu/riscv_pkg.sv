@@ -1711,7 +1711,8 @@ package riscv_pkg;
 
   // LQ request kind. The first three encodings match coherence_l1d. The
   // fourth carries PBMT=IO to the router on uncached requests. NC memory
-  // uses LqReadLoad. The router recognizes physical devices by address.
+  // uses LqReadLoad. The router recognizes physical devices by address. The
+  // LQ's MMIO bit, not the kind, gives an NC read its Device attributes.
   localparam bit [1:0] LqReadLoad = 2'd0;
   localparam bit [1:0] LqReadLr = 2'd1;
   localparam bit [1:0] LqReadAmo = 2'd2;
@@ -1870,7 +1871,9 @@ package riscv_pkg;
   // even over RAM, so the router parks it until committed stores drain and
   // the interrupt/debug shield is up. NC memory can issue live and replay.
   // Alias stores retire after their bus response; NC/IO low-BRAM stores are
-  // buffered and can retire before it. Device registers use the full device
+  // buffered and can retire before it. Every NC/IO data access leaves the
+  // core with Device attributes and its own byte address and size, over low
+  // BRAM as over the alias. Device registers use the full device
   // mechanism regardless of PBMT. The load queue's PMA check accepts the alias
   // for MMIO entries. soc_top turns an alias access into one single-beat transfer
   // of the real DDR address through the coherent DMA port, so it is coherent

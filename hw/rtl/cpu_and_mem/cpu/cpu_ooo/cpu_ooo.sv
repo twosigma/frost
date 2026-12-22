@@ -300,6 +300,10 @@ module cpu_ooo #(
     output logic [riscv_pkg::MemStrbBits-1:0] o_uncached_write_byte_en,
     output riscv_pkg::mem_size_e o_uncached_write_size,
     output logic o_uncached_write_buffered,
+    // The write targets a device, the DDR alias, or an NC or IO page of low
+    // BRAM, so it carries Device attributes. Low-BRAM addresses need the bit;
+    // the others are Device by address. Valid with a write strobe.
+    output logic o_uncached_write_pbmt,
     input logic i_uncached_write_done = 1'b0,
     input logic [1:0] i_uncached_write_status = 2'b00,
     input logic i_uncached_write_inflight = 1'b0,
@@ -1357,6 +1361,7 @@ module cpu_ooo #(
   logic vec_unc_req_valid, vec_unc_req_write;
   logic [riscv_pkg::PhysAddrBits-1:0] vec_unc_req_addr;
   riscv_pkg::mem_size_e vec_unc_req_size;
+  logic vec_unc_req_pbmt;
   logic [riscv_pkg::MemDataBits-1:0] vec_unc_req_wdata;
   logic [riscv_pkg::MemStrbBits-1:0] vec_unc_req_wstrb;
   logic vec_unc_resp_valid, vec_unc_resp_error;
@@ -2747,7 +2752,9 @@ module cpu_ooo #(
   logic [riscv_pkg::CachedLoadSlotBits-1:0] lq_mem_read_id;
   logic [riscv_pkg::CachedLoadSlotBits-1:0] lq_mem_read_launch_id;
   logic lq_mem_read_no_merge;
+  logic lq_mem_read_is_mmio;
   logic lq_mem_request_valid;
+  logic lq_mem_request_is_mmio;
   logic cached_read_held;
   logic lq_device_request_pending;
   logic router_data_mem_read_enable;
@@ -3393,6 +3400,7 @@ module cpu_ooo #(
       .o_lq_mem_read_size(lq_mem_read_size),
       .o_lq_mem_read_id(lq_mem_read_launch_id),
       .o_lq_mem_read_no_merge(lq_mem_read_no_merge),
+      .o_lq_mem_read_is_mmio(lq_mem_read_is_mmio),
       .i_lq_mem_read_data(lq_mem_read_data),
       .i_lq_mem_read_valid(lq_mem_read_valid),
       .i_lq_mem_read_error(lq_mem_read_error),
@@ -4713,6 +4721,7 @@ module cpu_ooo #(
       .i_lq_mem_read_id(lq_mem_read_launch_id),
       .i_lq_mem_read_no_merge(lq_mem_read_no_merge),
       .i_lq_mem_read_size(lq_mem_read_size),
+      .i_lq_mem_read_is_mmio(lq_mem_read_is_mmio),
       .i_sq_committed_empty(sq_committed_empty),
       .i_data_mem_rd_data(i_data_mem_rd_data),
       .i_cached_read_data(i_cached_read_data),
@@ -4761,6 +4770,7 @@ module cpu_ooo #(
       .o_amo_mem_write_done(amo_mem_write_done),
       .o_amo_mem_write_error(amo_mem_write_error),
       .o_lq_mem_request_valid(lq_mem_request_valid),
+      .o_lq_mem_request_is_mmio(lq_mem_request_is_mmio),
       .o_device_request_pending(lq_device_request_pending),
       .i_device_start_hold(device_start_hold),
       .o_lq_mem_read_data(lq_mem_read_data),
@@ -4770,11 +4780,35 @@ module cpu_ooo #(
       .o_lq_mem_read_id(lq_mem_read_id)
   );
 
-  // Scalar IO reads always park in the router before acceptance. Use the
-  // held kind with its address, so an unrelated live LQ kind cannot change
-  // the AXI attributes of a vector read on the shared port.
+  // Every NC or IO read carries Device attributes, also over low BRAM, whose
+  // address alone would select a widened write-through read. A vector beat
+  // takes its class from the vector request, so an unrelated live LQ load
+  // cannot change it. A scalar read uses the router's MMIO bit, held or live
+  // with its address; IO reads always park, so their kind is the held one.
   assign o_uncached_read_device = !riscv_pkg::pma_memory_ok(o_uncached_addr) ||
-      (lq_mem_request_valid && o_coherent_read_kind == riscv_pkg::LqReadDevice);
+      (vec_unc_req_valid ? vec_unc_req_pbmt :
+       (lq_mem_request_is_mmio ||
+        (lq_mem_request_valid && o_coherent_read_kind == riscv_pkg::LqReadDevice)));
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  // The attribute bits travel beside the router's launch enables. Check that
+  // an NC, IO or device load launches as Device, and that an AMO write never
+  // takes the SQ's stale MMIO bit.
+  always @(posedge i_clk) begin
+    if (reset_seen_q && !rst_self) begin
+      if (router_uncached_read_enable &&
+          (lq_mem_request_is_mmio || o_coherent_read_kind == riscv_pkg::LqReadDevice)) begin
+        assert (o_uncached_read_device)
+        else $error("cpu_ooo: scalar NC, IO or device read launched without Device attributes");
+      end
+      if (amo_mem_write_en && (|router_uncached_write_byte_en)) begin
+        assert (!o_uncached_write_pbmt)
+        else $error("cpu_ooo: uncached AMO write launched with the PBMT bit set");
+      end
+    end
+  end
+`endif
+`endif
 
   // Share the uncached data port with head-executed vector uncached elements
   // when VECTOR=1. Cached-tier requests (o_data_mem_cached_* and, in
@@ -4895,6 +4929,10 @@ module cpu_ooo #(
     assign o_uncached_write_size = vec_unc_write_launch ?
         vec_unc_req_size : router_uncached_write_size;
     assign o_uncached_write_buffered = vec_unc_write_launch ? 1'b0 : router_uncached_write_buffered;
+    // The SQ reloads its MMIO bit every cycle, so the bit is stale while an
+    // AMO write owns the port. An AMO never targets an NC or IO page.
+    assign o_uncached_write_pbmt = vec_unc_write_launch ? vec_unc_req_pbmt :
+        (sq_mem_write_is_mmio && !amo_mem_write_en);
     assign o_mmio_read_pulse = router_mmio_read_pulse ||
         (!VARIABLE_UNCACHED && vec_unc_read_launch && vec_unc_is_dev);
     assign o_mmio_load_addr = (!VARIABLE_UNCACHED && vec_unc_read_launch && vec_unc_is_dev) ?
@@ -4928,11 +4966,15 @@ module cpu_ooo #(
                   (i_uncached_read_request_ready && !i_uncached_write_inflight) :
                   router_cached_read_ready)
           else $error("cpu_ooo: vector uncached read launched while port not ready");
+          assert (o_uncached_read_device == (!vec_unc_is_mem || vec_unc_req_pbmt))
+          else $error("cpu_ooo: vector uncached read lost its page's attributes");
         end
         if (vec_unc_write_launch) begin
           assert (!VARIABLE_UNCACHED ||
                   (i_uncached_read_request_ready && !i_uncached_write_inflight))
           else $error("cpu_ooo: vector uncached write launched while uncached port busy");
+          assert (o_uncached_write_pbmt == vec_unc_req_pbmt)
+          else $error("cpu_ooo: vector uncached write lost its page's attributes");
         end
       end
     end
@@ -4961,6 +5003,7 @@ module cpu_ooo #(
     assign o_uncached_write_byte_en = router_uncached_write_byte_en;
     assign o_uncached_write_size = router_uncached_write_size;
     assign o_uncached_write_buffered = router_uncached_write_buffered;
+    assign o_uncached_write_pbmt = sq_mem_write_is_mmio && !amo_mem_write_en;
     assign o_mmio_read_pulse = router_mmio_read_pulse;
     assign o_mmio_load_addr = router_mmio_load_addr;
     assign o_mmio_load_valid = router_mmio_load_valid;
@@ -7310,6 +7353,7 @@ module cpu_ooo #(
         .o_unc_req_write(vec_unc_req_write),
         .o_unc_req_addr(vec_unc_req_addr),
         .o_unc_req_size(vec_unc_req_size),
+        .o_unc_req_pbmt(vec_unc_req_pbmt),
         .o_unc_req_wdata(vec_unc_req_wdata),
         .o_unc_req_wstrb(vec_unc_req_wstrb),
         .i_unc_resp_valid(vec_unc_resp_valid),
@@ -7617,6 +7661,7 @@ module cpu_ooo #(
     assign vec_unc_req_write = 1'b0;
     assign vec_unc_req_addr = '0;
     assign vec_unc_req_size = riscv_pkg::MEM_SIZE_BYTE;
+    assign vec_unc_req_pbmt = 1'b0;
     assign vec_unc_req_wdata = '0;
     assign vec_unc_req_wstrb = '0;
     assign vec_vmu_fatal = 1'b0;
