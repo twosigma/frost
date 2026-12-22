@@ -467,7 +467,8 @@ To place the program in cached DDR as well, select the stage with
 `--board vcu118` for a VCU118 vector image. The runner adds vector-unit
 stages and uses the vector build's CPU clock. Name the stages to run because
 the default includes `vec_mem_test`, whose NC DDR checks require the X3
-alias. For example, run
+alias, and `vec_dot4_q4_bench`, which fails unless `VLEN` is 256. For
+example, run
 `./fpga/hw_regression.py --board vcu118 --vector hello_world vec_state_test`.
 Run the CoreMark-PRO sweep directly with
 `./fpga/sweep_coremark_pro.py --board vcu118 -v0 --loader-extra=--vector`.
