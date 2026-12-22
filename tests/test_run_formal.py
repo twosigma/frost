@@ -3898,7 +3898,9 @@ FORMAL_TARGETS = [
         "of every cache-block operation's 64-byte block equals a transcription of "
         "the Sail's ext_data_get_addr with the specification's invalid-address rule, "
         "and so does its issue form relative to the authority's address, which also "
-        "equals the decode-then-compare form for every authority value",
+        "equals the decode-then-compare form for every authority value; a range up to "
+        "512 bytes checked by its first and last byte equals it too, and passes for "
+        "each of its parts",
         tasks=(
             "access_data_bmc",
             "access_cbo_bmc",
@@ -3908,6 +3910,9 @@ FORMAL_TARGETS = [
             "rel_old_data_bmc",
             "rel_old_cbo_bmc",
             "rel_cover",
+            "span_range_bmc",
+            "span_part_bmc",
+            "span_cover",
         ),
     ),
     FormalTarget(
@@ -10994,6 +10999,12 @@ SBY_TASKS = [
         "RVY: the issue-form cache-block check equals the decoded-bounds check",
     ),
     ("rel_cover", "RVY: reach issue-form accesses carried across the bounds' window"),
+    (
+        "span_range_bmc",
+        "RVY: the check of a range by its first and last byte equals the Sail's",
+    ),
+    ("span_part_bmc", "RVY: a range that passes passes for each of its parts"),
+    ("span_cover", "RVY: reach ranges at each edge of their bounds"),
     ("perm", "RVY permission bit field and permission reduction equal the reference"),
     (
         "perm_hybrid",

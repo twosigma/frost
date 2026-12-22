@@ -7,6 +7,9 @@ rel_cbo_bmc rel
 rel_old_data_bmc rel
 rel_old_cbo_bmc rel
 rel_cover rel
+span_range_bmc span
+span_part_bmc span
+span_cover span
 
 [options]
 access_data_bmc: mode bmc
@@ -17,6 +20,9 @@ rel_cbo_bmc: mode bmc
 rel_old_data_bmc: mode bmc
 rel_old_cbo_bmc: mode bmc
 rel_cover: mode cover
+span_range_bmc: mode bmc
+span_part_bmc: mode bmc
+span_cover: mode cover
 depth 1
 
 [engines]
@@ -37,6 +43,10 @@ rel_cbo_bmc: read_slang --top rvy_access_equiv --single-unit -DFORMAL -DFROST_RV
 rel_old_data_bmc: read_slang --top rvy_access_equiv --single-unit -DFORMAL -DFROST_RVY=1 -DRVY_ACCESS_DATA_ONLY -DRVY_ACCESS_CBO_ONLY -DRVY_ACCESS_REL_OLD_DATA riscv_pkg.sv rvy_cap_reference.sv rvy_access_equiv.sv
 rel_old_cbo_bmc: read_slang --top rvy_access_equiv --single-unit -DFORMAL -DFROST_RVY=1 -DRVY_ACCESS_DATA_ONLY -DRVY_ACCESS_CBO_ONLY -DRVY_ACCESS_REL_OLD_CBO riscv_pkg.sv rvy_cap_reference.sv rvy_access_equiv.sv
 rel_cover: read_slang --top rvy_access_equiv --single-unit -DFORMAL -DFROST_RVY=1 -DRVY_ACCESS_DATA_ONLY -DRVY_ACCESS_CBO_ONLY -DRVY_ACCESS_REL_DATA -DRVY_ACCESS_REL_CBO -DRVY_ACCESS_REL_COVER riscv_pkg.sv rvy_cap_reference.sv rvy_access_equiv.sv
+# The registered-address form (riscv_pkg::yspan_ok) of a range up to 512 bytes, and of its parts.
+span_range_bmc: read_slang --top rvy_access_equiv --single-unit -DFORMAL -DFROST_RVY=1 -DRVY_ACCESS_DATA_ONLY -DRVY_ACCESS_CBO_ONLY -DRVY_ACCESS_SPAN_RANGE riscv_pkg.sv rvy_cap_reference.sv rvy_access_equiv.sv
+span_part_bmc: read_slang --top rvy_access_equiv --single-unit -DFORMAL -DFROST_RVY=1 -DRVY_ACCESS_DATA_ONLY -DRVY_ACCESS_CBO_ONLY -DRVY_ACCESS_SPAN_PART riscv_pkg.sv rvy_cap_reference.sv rvy_access_equiv.sv
+span_cover: read_slang --top rvy_access_equiv --single-unit -DFORMAL -DFROST_RVY=1 -DRVY_ACCESS_DATA_ONLY -DRVY_ACCESS_CBO_ONLY -DRVY_ACCESS_SPAN_RANGE riscv_pkg.sv rvy_cap_reference.sv rvy_access_equiv.sv
 hierarchy -top rvy_access_equiv
 script free_undefined.ys
 prep -top rvy_access_equiv
@@ -53,6 +63,10 @@ rel_old_data_bmc: select -assert-count 1 t:$check r:FLAVOR=assert %i
 rel_old_cbo_bmc: select -assert-count 1 t:$check r:FLAVOR=assert %i
 rel_cover: select -assert-count 2 t:$check r:FLAVOR=assert %i
 rel_cover: select -assert-count 11 t:$check r:FLAVOR=cover %i
+span_range_bmc: select -assert-count 1 t:$check r:FLAVOR=assert %i
+span_part_bmc: select -assert-count 1 t:$check r:FLAVOR=assert %i
+span_cover: select -assert-count 1 t:$check r:FLAVOR=assert %i
+span_cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

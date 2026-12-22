@@ -45,6 +45,14 @@
 //    rel_old_cbo_bmc): it equals yaccess_range_ok and yaccess_block_ok of
 //    yaccess_decode for every authority value, its derived fields free
 //    (drv_x), so with no register-value invariant.
+//
+// The registered-address form, riscv_pkg::yspan_ok of yspan_decode, for a
+// range of 1 to 512 bytes (span_len) from eff to its last byte:
+//  * p_span_range (task span_range_bmc): it equals the same reference for a
+//    read (R) or a write (W) of the whole range;
+//  * p_span_part (task span_part_bmc): a range it passes passes for every
+//    part of it, for any decoded authority, so a span's one check stands for
+//    each of its elements.
 module rvy_access_equiv (
     input logic [                63:0] addr,
     input logic [                63:0] meta,
@@ -56,7 +64,10 @@ module rvy_access_equiv (
     input logic                        whole,
     input logic                        translation,
     input logic [                11:0] off,
-    input logic [riscv_pkg::YDrvW-1:0] drv_x
+    input logic [riscv_pkg::YDrvW-1:0] drv_x,
+    input logic [                11:0] span_len,
+    input logic [                11:0] part_first,
+    input logic [                11:0] part_last
 );
   // The reference: Sail ext_data_get_addr's condition, at address a with
   // width w, any_byte selecting anyByteInCapBounds alone.
@@ -64,7 +75,7 @@ module rvy_access_equiv (
     ref_canonical = (va == {{25{va[38]}}, va[38:0]});
   endfunction
   function automatic logic ref_ok(input logic [63:0] cap_addr, input logic [63:0] cap_meta,
-                                  input logic cap_tag, input logic [63:0] a, input logic [7:0] w,
+                                  input logic cap_tag, input logic [63:0] a, input logic [11:0] w,
                                   input logic r_needed, input logic w_needed, input logic any_byte,
                                   input logic va_checked);
     rvy_cap_reference::ref_bounds_t b;
@@ -105,9 +116,9 @@ module rvy_access_equiv (
   assign data_ok = riscv_pkg::yaccess_ok(
       auth, eff, riscv_pkg::YAccLenW'(len), need_r, need_w, translation
   );
-  assign data_ref = ref_ok(addr, meta, tag, eff, 8'(len), need_r, need_w, 1'b0, translation);
+  assign data_ref = ref_ok(addr, meta, tag, eff, 12'(len), need_r, need_w, 1'b0, translation);
   assign cbo_ok = riscv_pkg::yaccess_block_ok(c, eff, need_r, whole, translation);
-  assign cbo_ref = ref_ok(addr, meta, tag, block, 8'd64, need_r, 1'b1, !whole, translation);
+  assign cbo_ref = ref_ok(addr, meta, tag, block, 12'd64, need_r, 1'b1, !whole, translation);
 
   logic len_legal;
   assign len_legal = (len == 5'd1) || (len == 5'd2) || (len == 5'd4) || (len == 5'd8) ||
@@ -127,12 +138,14 @@ module rvy_access_equiv (
       auth, off, len, need_r, need_w, 1'b0, whole, translation
   );
   assign rel_data_ref = ref_ok(
-      addr, meta, tag, rel_eff, 8'(len), need_r, need_w, 1'b0, translation
+      addr, meta, tag, rel_eff, 12'(len), need_r, need_w, 1'b0, translation
   );
   assign rel_cbo_ok = riscv_pkg::yaccess_rel_ok(
       auth, off, len, need_r, need_w, 1'b1, whole, translation
   );
-  assign rel_cbo_ref = ref_ok(addr, meta, tag, rel_block, 8'd64, need_r, 1'b1, !whole, translation);
+  assign rel_cbo_ref = ref_ok(
+      addr, meta, tag, rel_block, 12'd64, need_r, 1'b1, !whole, translation
+  );
   assign rel_free_data = riscv_pkg::yaccess_rel_ok(
       auth_free, off, len, need_r, need_w, 1'b0, whole, translation
   );
@@ -144,7 +157,36 @@ module rvy_access_equiv (
   );
   assign old_free_cbo = riscv_pkg::yaccess_block_ok(c_free, rel_eff, need_r, whole, translation);
 
+  // The registered-address form (yspan_ok).
+  logic span_legal, span_pass, span_ref, part_pass;
+  logic [63:0] span_last;
+  riscv_pkg::yspan_t span;
+  assign span_legal = (span_len != '0) && (span_len <= 12'd512);
+  assign span_last = eff + 64'(span_len) - 64'd1;
+  assign span = riscv_pkg::yspan_decode(c, need_w);
+  assign span_pass = riscv_pkg::yspan_ok(span, eff, span_last, translation);
+  assign span_ref = ref_ok(addr, meta, tag, eff, span_len, !need_w, need_w, 1'b0, translation);
+  assign part_pass = riscv_pkg::yspan_ok(
+      span, eff + 64'(part_first), eff + 64'(part_last), translation
+  );
+
   always_comb begin
+`ifdef RVY_ACCESS_SPAN_RANGE
+    if (span_legal) begin
+      p_span_range : assert (span_pass == span_ref);
+    end
+    c_span_ok : cover (span_legal && span_pass && !span.infinite && translation);
+    c_span_last_byte :
+    cover (span_legal && !span_pass && (span_len == 12'd256) && riscv_pkg::yspan_ok(
+        span, eff, span_last - 64'd1, translation
+    ));
+    c_span_at_top : cover (span_legal && span_pass && !span.infinite && (span_last == '1));
+`endif
+`ifdef RVY_ACCESS_SPAN_PART
+    if (span_legal && span_pass && (part_first <= part_last) && (part_last < span_len)) begin
+      p_span_part : assert (part_pass);
+    end
+`endif
 `ifndef RVY_ACCESS_CBO_ONLY
     if (len_legal) begin
       p_data_access : assert (data_ok == data_ref);

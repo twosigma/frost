@@ -4316,6 +4316,37 @@ package riscv_pkg;
                                   need_write, translation_active);
   endfunction
 
+  // The data check for a client that holds the first and last byte of a range
+  // in registers and checks many of them against one authority (the vector
+  // unit's memory head). yspan_decode keeps what one kind of access needs of
+  // yaccess_decode: the selected bounds, and the static verdict with the
+  // access's permission. yspan_ok compares the two addresses with the bounds
+  // and needs no end adder. A range is shorter than 2^YAccLenW bytes, so it
+  // wraps past 2^XLEN exactly when it starts in the upper half of the address
+  // space and ends in the lower. It equals yaccess_range_ok, and the reference
+  // from the Sail, for every range up to 512 bytes, and a range it passes
+  // passes for each part of it (formal/rvy_access_equiv.sv, p_span_*).
+  typedef struct packed {
+    logic [XLEN:0]   top;
+    logic [XLEN-1:0] base;
+    logic            ok;
+    logic infinite;
+  } yspan_t;
+  function automatic yspan_t yspan_decode(input yacc_t c, input logic is_write);
+    yspan_decode.top = c.top;
+    yspan_decode.base = c.base;
+    yspan_decode.ok = c.ok && (is_write ? c.w : c.r);
+    yspan_decode.infinite = c.infinite;
+  endfunction
+  function automatic logic yspan_ok(input yspan_t s, input logic [XLEN-1:0] first,
+                                    input logic [XLEN-1:0] last, input logic translation_active);
+    logic in_bounds, wraps, valid;
+    wraps = first[XLEN-1] && !last[XLEN-1];
+    in_bounds = (first >= s.base) && ({1'b0, last} < s.top) && !wraps;
+    valid = sv39_va_canonical(first) && sv39_va_canonical(last);
+    yspan_ok = s.ok && (s.infinite || (in_bounds && (!translation_active || valid)));
+  endfunction
+
   // The same checks, data range and cache block, in the form the access
   // issuing from MEM_RS takes:
   // the authority is the base register and the effective address is its
