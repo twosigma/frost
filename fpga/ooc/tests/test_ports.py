@@ -372,6 +372,202 @@ oq::levels 0 1
         assert key in output
 
 
+# A flat netlist behind the Vivado queries, so the reset audits resolve cells,
+# pins and drivers by their mapped names. A net is named by its driving pin.
+NETLIST = r"""
+foreach lib {queries boundary gray levels reset} {source $here/$lib.tcl}
+set oq::install 0
+set oq::soc platform/soc
+set timed {}
+set limits {}
+proc oq::timed {id src dst a b limit} {lappend ::timed [list $dst $a $b $limit]}
+proc oq::limit {src dst limit} {lappend ::limits [list $src $dst]}
+proc cell {name type {clock {}}} {
+    set ::type($name) $type
+    set ::clock($name) $clock
+    set ::async($name) [expr {$clock ne {}}]
+}
+proc wire {from to} {set ::driver($to) $from}
+proc flops {base count clock {type FDCE}} {
+    for {set i 0} {$i < $count} {incr i} {
+        cell ${base}_reg\[$i\] $type $clock
+        if {$i} {wire ${base}_reg\[[expr {$i-1}]\]/Q ${base}_reg\[$i\]/D}
+    }
+}
+proc option {words key} {
+    set i [lsearch -exact $words $key]
+    return [expr {$i < 0 ? {} : [lindex $words [expr {$i+1}]]}]
+}
+proc get_cells {args} {
+    set pins [option $args -of_objects]
+    if {[llength $pins]} {return [lmap pin $pins {file dirname $pin}]}
+    return [lsearch -all -inline -regexp [array names ::type] [option $args -regexp]]
+}
+proc get_nets {args} {
+    return [lmap pin [option $args -of_objects] {
+        expr {[info exists ::driver($pin)] ? $::driver($pin) : $pin}
+    }]
+}
+proc get_pins {args} {
+    set filter [option $args -filter]
+    set from [option $args -of_objects]
+    switch $filter {
+        {DIRECTION == OUT} {return $from}
+        {DIRECTION == IN} {
+            return [lmap pin [array names ::driver] {
+                if {$::driver($pin) ni $from} {continue}
+                set pin
+            }]
+        }
+    }
+    return [lmap cell $from {string cat $cell / [lindex $filter end]}]
+}
+proc get_clocks {args} {
+    set pin [option $args -of_objects]
+    return [expr {$pin eq {} ? [lindex $args end] : $::clock([file dirname $pin])}]
+}
+proc get_property {key object} {
+    switch $key {
+        NAME {return $object}
+        REF_NAME {return $::type($object)}
+        ASYNC_REG {return $::async($object)}
+        REF_PIN_NAME {return [file tail $object]}
+        PERIOD {return 3.0}
+        default {error $key}
+    }
+}
+proc all_fanout {args} {return use/D}
+"""
+
+
+def test_reset_hold_synchronizers(tmp_path):
+    """Resolve all twelve packed hold synchronizers and reject a broken one."""
+    output = run_tcl(
+        tmp_path,
+        NETLIST
+        + r"""
+set gen platform/soc/gen_clock_resets.
+proc build {} {
+    foreach name {type clock async driver} {array unset ::$name}
+    foreach {hold a b} {
+        fabric_hold_a sys core core_hold_soc sys core
+        fabric_hold_b core sys core_hold_cpu core sys
+    } {
+        foreach {bank clock} [list observe_q $b req_sync_q $b ack_sync_q $a] {
+            flops $::gen$hold/$bank 2 $clock
+        }
+    }
+}
+proc audit {} {
+    set ::timed {}
+    oq::resetHolds {platform/soc/gen_clock_resets[./]} 2.4
+}
+proc rejects {pattern} {
+    if {![catch audit problem] || ![string match $pattern $problem]} {
+        error "expected $pattern got $problem"
+    }
+}
+build
+audit
+foreach row $timed {puts [join $row " "]}
+# The generic level helper expects a nested cdc_sync and finds no such cell.
+if {![catch {oq::level ${gen}fabric_hold_a/observe 0 1 sys core 2.4} problem] ||
+    ![string match "missing cell*" $problem]} {error $problem}
+foreach bank [lmap name [array names type {*\[0\]}] {string range $name 0 end-7}] {
+    set first ${bank}_reg\[0\]
+    set second ${bank}_reg\[1\]
+    set async($second) 0
+    rejects "ASYNC_REG *"
+    build
+    set clock($first) [expr {$clock($first) eq "sys" ? "core" : "sys"}]
+    rejects "wrong clock *"
+    build
+    wire $first/Q tap/I0
+    rejects "* successor membership differs*"
+    build
+    cell lut LUT2
+    wire lut/O $second/D
+    rejects "driver *"
+    build
+    unset type($second)
+    rejects "missing cell*"
+    build
+    cell ${bank}_reg\[2\] FDCE $clock($first)
+    rejects "* membership differs*"
+    build
+}
+audit
+""",
+    ).splitlines()
+    expected = []
+    for hold, a, b in (
+        ("fabric_hold_a", "sys", "core"),
+        ("core_hold_soc", "sys", "core"),
+        ("fabric_hold_b", "core", "sys"),
+        ("core_hold_cpu", "core", "sys"),
+    ):
+        for bank, launch, capture in (
+            ("observe_q", a, b),
+            ("req_sync_q", a, b),
+            ("ack_sync_q", b, a),
+        ):
+            path = f"platform/soc/gen_clock_resets.{hold}/{bank}_reg"
+            expected += [
+                f"{path}[0]/D {launch} {capture} 2.4",
+                f"{path}[1]/D {capture} {capture} -",
+            ]
+    assert output == expected
+
+
+@pytest.mark.parametrize(
+    "split,counts",
+    [
+        (0, {"sys": 3, "prog": 2, "tck": 2}),
+        (1, {"core": 3, "sys": 2, "prog": 2, "tck": 2}),
+    ],
+)
+def test_power_on_sinks(tmp_path, split, counts):
+    """Bound every power-on sink, including the first core stage in both clock modes."""
+    output = run_tcl(
+        tmp_path,
+        NETLIST
+        + r"""
+set split SPLIT
+set cpu [expr {$split ? "core" : "sys"}]
+set main platform/soc/gen_power_on_reset.u_power_on_
+cell gnd GND
+cell i_power_on_rst_q_reg FDPE free
+set first ${main}core/stage_q_reg\[0\]\[0\]
+set second ${main}core/stage_q_reg\[1\]\[0\]
+cell $first FDRE $cpu
+cell $second FDRE $cpu
+wire i_power_on_rst_q_reg/Q $first/D
+wire $first/Q $second/D
+set chains [list ${main}div4 prog ${main}tck tck platform/soc/gen_soc_power_on.preset sys]
+if {$split} {lappend chains platform/soc/gen_cpu_power_on.preset core}
+foreach {base domain} $chains {
+    flops $base/chain_q 2 $domain FDPE
+    wire gnd/G $base/chain_q_reg\[0\]/D
+    foreach i {0 1} {wire i_power_on_rst_q_reg/Q $base/chain_q_reg\[$i\]/PRE}
+}
+oq::powerOn [dict create split $split has_reset_hold 1]
+set bounded [lmap row $limits {lindex $row 1}]
+oq::same "power-on loads" $bounded [lmap pin [array names driver] {
+    if {$driver($pin) ne "i_power_on_rst_q_reg/Q"} {continue}
+    set pin
+}]
+foreach row $timed {
+    lassign $row pin from to limit
+    if {$pin in $bounded} {puts "$to $pin"}
+}
+""".replace("SPLIT", str(split)),
+    ).splitlines()
+    sinks = [line.split(maxsplit=1) for line in output]
+    assert Counter(clock for clock, _ in sinks) == counts
+    first = "platform/soc/gen_power_on_reset.u_power_on_core/stage_q_reg[0][0]/D"
+    assert ["core" if split else "sys", first] in sinks
+
+
 def test_restricted_queries(tmp_path):
     """Reject empty selectors and duplicates even when the endpoint count agrees."""
     run_tcl(

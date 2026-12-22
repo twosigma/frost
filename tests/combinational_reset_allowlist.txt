@@ -85,7 +85,6 @@ hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_bready
 hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_rready
 # Gate DDR WVALID for a receiver not reset by the same signal.
 hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_wvalid
-hw/rtl/soc_top/soc_top.sv: core_reset.i_arst
 hw/rtl/soc_top/soc_top.sv: dma_bridge.i_rst
 hw/rtl/soc_top/soc_top.sv: fabric_reset_request
 hw/rtl/soc_top/soc_top.sv: imsic_write

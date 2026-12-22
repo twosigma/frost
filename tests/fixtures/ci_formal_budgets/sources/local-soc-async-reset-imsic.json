@@ -1,0 +1,13 @@
+{
+  "local-soc-async-reset-imsic": {
+    "description": "Pinned image, one task per container. Elapsed seconds include container startup. Peak bytes are cgroup memory.peak at exit.",
+    "task_wall_seconds": {
+      "soc_async_reset_imsic_bmc": 3.099,
+      "soc_async_reset_imsic_cover": 0.792
+    },
+    "task_memory_peak_bytes": {
+      "soc_async_reset_imsic_bmc": 50679808,
+      "soc_async_reset_imsic_cover": 36208640
+    }
+  }
+}

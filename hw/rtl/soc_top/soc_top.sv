@@ -405,60 +405,13 @@ module soc_top #(
   (* max_fanout = 256 *)logic soc_cpu_rst;
   logic soc_axi_rst;
   logic debug_cpu_rst, debug_soc_rst;
-  logic reset_request_soc, reset_hold_soc, power_on_rst_soc;
-  (* max_fanout = 256 *)logic rst_core;
+  logic reset_request_soc, reset_hold_soc, power_on_rst_soc, power_on_rst_cpu;
+  /* verilator lint_off PROCASSINIT */
+  (* max_fanout = 256 *)logic rst_core = 1'b1;
+  /* verilator lint_on PROCASSINIT */
   // Each domain's reset is built here from the requests that cover it.
   wire  fabric_reset_request = (USE_BEHAVIORAL_DDR != 0) ? i_rst : i_ddr_axi_rst;
-  if (ASYNC_CPU_CLOCK) begin : gen_clock_resets
-    cdc_reset_pair fabric_reset (
-        .i_arst(fabric_reset_request),
-        .i_a_clk(i_clk),
-        .i_b_clk(core_clk),
-        .o_a_rst(soc_axi_rst),
-        .o_b_rst(o_cpu_axi_rst),
-        .o_a_rst_next(),
-        .o_b_rst_next()
-    );
-    // Include the fabric's paired CPU reset in the request so it holds
-    // CPU owners throughout transport reset, even if the clocks stop.
-    // One core-clock chain now drives both the DMA bridge reset and the
-    // preceding tap that asynchronously sets the distributed CPU leaves.
-    cdc_reset_pair core_reset (
-        .i_arst(i_rst || dbg_ndmreset || sysreset_q || o_cpu_axi_rst),
-        .i_a_clk(i_clk),
-        .i_b_clk(core_clk),
-        .o_a_rst(reset_request_soc),
-        .o_b_rst(o_cpu_rst),
-        .o_a_rst_next(),
-        .o_b_rst_next(o_cpu_rst_next)
-    );
-    // The SoC copy asserts one edge later. Keep it asserted until the
-    // CPU has sampled that copy, even if the clocks stop in turn.
-    cdc_reset_hold core_hold (
-        .i_src_clk(i_clk),
-        .i_dst_clk(core_clk),
-        .i_src_rst(rst_core),
-        .o_hold(reset_hold_soc)
-    );
-    cdc_reset_pair debug_reset (
-        .i_arst(i_rst),
-        .i_a_clk(i_clk),
-        .i_b_clk(core_clk),
-        .o_a_rst(debug_soc_rst),
-        .o_b_rst(debug_cpu_rst),
-        .o_a_rst_next(),
-        .o_b_rst_next()
-    );
-  end else begin : gen_common_clock_resets
-    assign soc_axi_rst = fabric_reset_request;
-    assign o_cpu_axi_rst = soc_axi_rst;
-    assign o_cpu_rst = soc_cpu_rst;
-    assign reset_request_soc = i_rst || dbg_ndmreset || sysreset_q || fabric_reset_request;
-    assign reset_hold_soc = 1'b0;
-    assign debug_cpu_rst = i_rst;
-    assign debug_soc_rst = i_rst;
-  end
-  if (ASYNC_CPU_CLOCK && POWER_ON_RESET_ENABLE != 0) begin : gen_soc_power_on
+  if (POWER_ON_RESET_ENABLE != 0) begin : gen_soc_power_on
     cdc_reset_sync preset (
         .i_clk(i_clk),
         .i_arst(i_power_on_rst),
@@ -467,6 +420,188 @@ module soc_top #(
     );
   end else begin : gen_no_soc_power_on
     assign power_on_rst_soc = 1'b0;
+  end
+  if (ASYNC_CPU_CLOCK && (POWER_ON_RESET_ENABLE != 0)) begin : gen_cpu_power_on
+    cdc_reset_sync preset (
+        .i_clk(core_clk),
+        .i_arst(i_power_on_rst),
+        .o_rst(power_on_rst_cpu),
+        .o_rst_next()
+    );
+  end else begin : gen_no_cpu_power_on
+    assign power_on_rst_cpu = 1'b0;
+  end
+  if (ASYNC_CPU_CLOCK) begin : gen_clock_resets
+    // Each asynchronous reset pair takes a single glitch-free source register
+    // or primary input; five stages guarantee overlap across the two-stage
+    // synchronous domain samplers and symmetric cdc_reset_hold handshakes.
+    localparam int unsigned AsyncPairStages = 5;
+    logic fab_soc_async, fab_cpu_async;
+    logic dbg_soc_async, dbg_cpu_async;
+    logic sys_soc_async, sys_cpu_async;
+    logic ndm_soc_async, ndm_cpu_async;
+    cdc_reset_pair #(
+        .STAGES(AsyncPairStages)
+    ) fabric_reset (
+        .i_arst(fabric_reset_request),
+        .i_a_clk(i_clk),
+        .i_b_clk(core_clk),
+        .o_a_rst(fab_soc_async),
+        .o_b_rst(fab_cpu_async),
+        .o_a_rst_next(),
+        .o_b_rst_next()
+    );
+    cdc_reset_pair #(
+        .STAGES(AsyncPairStages)
+    ) debug_reset (
+        .i_arst(i_rst),
+        .i_a_clk(i_clk),
+        .i_b_clk(core_clk),
+        .o_a_rst(dbg_soc_async),
+        .o_b_rst(dbg_cpu_async),
+        .o_a_rst_next(),
+        .o_b_rst_next()
+    );
+    cdc_reset_pair #(
+        .STAGES(AsyncPairStages)
+    ) sysreset_reset (
+        .i_arst(sysreset_q),
+        .i_a_clk(i_clk),
+        .i_b_clk(core_clk),
+        .o_a_rst(sys_soc_async),
+        .o_b_rst(sys_cpu_async),
+        .o_a_rst_next(),
+        .o_b_rst_next()
+    );
+    cdc_reset_pair #(
+        .STAGES(AsyncPairStages)
+    ) ndmreset_reset (
+        .i_arst(dbg_ndmreset),
+        .i_a_clk(i_clk),
+        .i_b_clk(core_clk),
+        .o_a_rst(ndm_soc_async),
+        .o_b_rst(ndm_cpu_async),
+        .o_a_rst_next(),
+        .o_b_rst_next()
+    );
+
+    // Synchronize each async-asserted pair output individually before combining
+    // into synchronous domain reset registers (no LUT before stage-0 D).
+    /* verilator lint_off PROCASSINIT */
+    (* ASYNC_REG = "TRUE" *) logic [1:0] fab_soc_sync_q = 2'b11;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] dbg_soc_sync_q = 2'b11;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] sys_soc_sync_q = 2'b00;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] ndm_soc_sync_q = 2'b00;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] fab_cpu_sync_q = 2'b11;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] dbg_cpu_sync_q = 2'b11;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] sys_cpu_sync_q = 2'b00;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] ndm_cpu_sync_q = 2'b00;
+    logic soc_axi_rst_q = 1'b1;
+    logic cpu_axi_rst_q = 1'b1;
+    (* max_fanout = 256 *) logic cpu_rst_q = 1'b1;
+    /* verilator lint_on PROCASSINIT */
+    always_ff @(posedge i_clk or posedge power_on_rst_soc) begin
+      if (power_on_rst_soc) begin
+        fab_soc_sync_q <= 2'b11;
+        dbg_soc_sync_q <= 2'b11;
+        sys_soc_sync_q <= 2'b00;
+        ndm_soc_sync_q <= 2'b00;
+      end else begin
+        fab_soc_sync_q <= {fab_soc_sync_q[0], fab_soc_async};
+        dbg_soc_sync_q <= {dbg_soc_sync_q[0], dbg_soc_async};
+        sys_soc_sync_q <= {sys_soc_sync_q[0], sys_soc_async};
+        ndm_soc_sync_q <= {ndm_soc_sync_q[0], ndm_soc_async};
+      end
+    end
+    always_ff @(posedge core_clk or posedge power_on_rst_cpu) begin
+      if (power_on_rst_cpu) begin
+        fab_cpu_sync_q <= 2'b11;
+        dbg_cpu_sync_q <= 2'b11;
+        sys_cpu_sync_q <= 2'b00;
+        ndm_cpu_sync_q <= 2'b00;
+      end else begin
+        fab_cpu_sync_q <= {fab_cpu_sync_q[0], fab_cpu_async};
+        dbg_cpu_sync_q <= {dbg_cpu_sync_q[0], dbg_cpu_async};
+        sys_cpu_sync_q <= {sys_cpu_sync_q[0], sys_cpu_async};
+        ndm_cpu_sync_q <= {ndm_cpu_sync_q[0], ndm_cpu_async};
+      end
+    end
+
+    logic fabric_hold_soc, fabric_hold_cpu, reset_hold_cpu;
+    cdc_reset_hold fabric_hold_a (
+        .i_src_clk(i_clk),
+        .i_dst_clk(core_clk),
+        .i_src_rst(soc_axi_rst_q),
+        .i_dst_rst(cpu_axi_rst_q),
+        .i_por_src(power_on_rst_soc),
+        .i_por_dst(power_on_rst_cpu),
+        .o_hold(fabric_hold_soc)
+    );
+    cdc_reset_hold fabric_hold_b (
+        .i_src_clk(core_clk),
+        .i_dst_clk(i_clk),
+        .i_src_rst(cpu_axi_rst_q),
+        .i_dst_rst(soc_axi_rst_q),
+        .i_por_src(power_on_rst_cpu),
+        .i_por_dst(power_on_rst_soc),
+        .o_hold(fabric_hold_cpu)
+    );
+    always_ff @(posedge i_clk or posedge power_on_rst_soc) begin
+      if (power_on_rst_soc) soc_axi_rst_q <= 1'b1;
+      else soc_axi_rst_q <= fab_soc_sync_q[1] || fabric_hold_soc;
+    end
+    always_ff @(posedge core_clk or posedge power_on_rst_cpu) begin
+      if (power_on_rst_cpu) cpu_axi_rst_q <= 1'b1;
+      else cpu_axi_rst_q <= fab_cpu_sync_q[1] || fabric_hold_cpu;
+    end
+    assign soc_axi_rst   = soc_axi_rst_q;
+    assign o_cpu_axi_rst = cpu_axi_rst_q;
+
+    // Hold each registered core reset until the peer clock samples both high.
+    cdc_reset_hold core_hold_soc (
+        .i_src_clk(i_clk),
+        .i_dst_clk(core_clk),
+        .i_src_rst(rst_core),
+        .i_dst_rst(cpu_rst_q),
+        .i_por_src(power_on_rst_soc),
+        .i_por_dst(power_on_rst_cpu),
+        .o_hold(reset_hold_soc)
+    );
+    cdc_reset_hold core_hold_cpu (
+        .i_src_clk(core_clk),
+        .i_dst_clk(i_clk),
+        .i_src_rst(cpu_rst_q),
+        .i_dst_rst(rst_core),
+        .i_por_src(power_on_rst_cpu),
+        .i_por_dst(power_on_rst_soc),
+        .o_hold(reset_hold_cpu)
+    );
+    // Include the local fabric reset's full next-state (including fabric_hold_*)
+    // so an overlapping DDR pulse can never let owner resets release while the
+    // AXI fabric remains held in reset.
+    assign reset_request_soc =
+        dbg_soc_sync_q[1] || fab_soc_sync_q[1] || fabric_hold_soc ||
+        sys_soc_sync_q[1] || ndm_soc_sync_q[1];
+    logic cpu_rst_req_next;
+    assign cpu_rst_req_next =
+        dbg_cpu_sync_q[1] || fab_cpu_sync_q[1] || fabric_hold_cpu ||
+        sys_cpu_sync_q[1] || ndm_cpu_sync_q[1] || reset_hold_cpu;
+    always_ff @(posedge core_clk or posedge power_on_rst_cpu) begin
+      if (power_on_rst_cpu) cpu_rst_q <= 1'b1;
+      else cpu_rst_q <= cpu_rst_req_next;
+    end
+    assign o_cpu_rst = cpu_rst_q;
+    assign o_cpu_rst_next = cpu_rst_req_next;
+    assign debug_soc_rst = dbg_soc_sync_q[1];
+    assign debug_cpu_rst = dbg_cpu_sync_q[1];
+  end else begin : gen_common_clock_resets
+    assign soc_axi_rst = fabric_reset_request;
+    assign o_cpu_axi_rst = soc_axi_rst;
+    assign o_cpu_rst = soc_cpu_rst;
+    assign reset_request_soc = i_rst || dbg_ndmreset || sysreset_q || fabric_reset_request;
+    assign reset_hold_soc = 1'b0;
+    assign debug_cpu_rst = i_rst;
+    assign debug_soc_rst = i_rst;
   end
   // Preset the SoC and NIC copies before the first edge. Runtime
   // requests still take effect together on the next SoC edge.
@@ -715,9 +850,12 @@ module soc_top #(
   // Capture window selects on the same edge as the MMIO write address.
   logic aplic_sel_q, imsic_sel_q, memerr_sel_q;
   always_ff @(posedge i_clk) begin
-    imsic_sel_q <= riscv_pkg::pma_device_quadrant(
-        riscv_pkg::XLEN'(data_memory_address)
-    ) && (data_memory_address[31:21] == ImsicWindowSel);
+    if (ASYNC_CPU_CLOCK && soc_cpu_rst) begin
+      imsic_sel_q <= 1'b0;
+    end else begin
+      imsic_sel_q <= riscv_pkg::pma_device_quadrant(riscv_pkg::XLEN'(data_memory_address)) &&
+          (data_memory_address[31:21] == ImsicWindowSel);
+    end
     aplic_sel_q <= riscv_pkg::pma_device_quadrant(
         riscv_pkg::XLEN'(data_memory_address)
     ) && (data_memory_address[31:22] == AplicWindowSel);

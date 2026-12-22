@@ -32,6 +32,7 @@ async def _boot(
     words: list[int],
     initial: dict[int, int],
     *,
+    soc_clock: Clock | None = None,
     cpu_clock: Clock | None = None,
     ddr_line_bytes: int = 64,
 ) -> AxiSlaveMemory:
@@ -55,6 +56,7 @@ async def _boot(
     ram = await _start_dma(
         dut,
         dut.i_cpu_clk,
+        clock=soc_clock,
         cpu_clock=cpu_clock,
         image=image,
         reset_ddr=True,
@@ -66,8 +68,8 @@ async def _boot(
         "SoC and CPU resets must be asserted during boot"
     )
     # With independent clocks, the CPU fabric reset holds the core reset pair.
-    # Budget both three-plus-three-edge releases and the SoC output register.
-    max_reset_cycles = 16
+    # Budget five-plus-five-edge pair releases, two-stage samplers and output registers.
+    max_reset_cycles = 24
     for cycle in range(1, max_reset_cycles + 1):
         await FallingEdge(dut.i_clk)
         if not (int(dut.o_soc_rst.value) or int(dut.cpu_rst.value)):

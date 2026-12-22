@@ -684,7 +684,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="hello_world",
         include_in_pytest=False,
-        description="Power-on reset, stopped peers and staged fabric and CPU release",
+        description="Power-on reset, stopped peers and registered CPU reset edges",
         extra_env=(("FROST_CPU_PERIOD_PS", "7000"),),
         verilator_extra_args=("-GENABLE_CACHED_TIER=0", "-GMISALIGNED_HW=0"),
     ),
@@ -9557,11 +9557,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("FROST_FULL_VISIBILITY", "1"),),
     ),
     "pmu_accounting": CocotbRunConfig(
-        python_test_module="cocotb_tests.cpu_ooo.perf.test_pmu_accounting",
+        python_test_module=(
+            "cocotb_tests.cpu_ooo.perf.test_pmu_accounting,"
+            "cocotb_tests.integration.test_cpu_top_pred_fence"
+        ),
         hdl_toplevel_module="cpu_top",
-        description="PMU selector changes, cache maintenance and two-edge reset snapshots",
+        description=(
+            "PMU selector changes, cache maintenance, two-edge reset snapshots and "
+            "indirect-jump counting and serialization for legal, reserved and faulted jumps"
+        ),
         verilator_extra_args=(
             "--assert",
+            str(
+                REPOSITORY_ROOT
+                / "verif/cocotb_tests/integration/cpu_top_pred_fence.vlt"
+            ),
             "-GPERF_COUNTERS=1",
             "-GENABLE_COHERENCE=1",
             "-GMEMORY_LINK_STAGES=2",
