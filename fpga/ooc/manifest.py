@@ -712,6 +712,7 @@ def associations(c, f, modules, text, defines):
         sum(len(v["ports"]) for v in result.values())
         == (0, 122, 192, 92, 88, 339, 99, 201, 214, 184)[c.h]
         + (2 if f.has_keys and c.h in (2, 5) else 0)
+        + (1 if f.has_filter and c.h == 9 else 0)
         + (1 if f.has_vector_events and c.h == 6 else 0),
         "direct ports",
     )
