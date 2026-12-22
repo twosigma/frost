@@ -50,8 +50,12 @@ module vec_fp_forward #(
     if (i_return) data_q[i_return_id][i_return_beat] <= i_data;
   end
 `ifndef SYNTHESIS
+  // Checks start at the first reset: the inputs are arbitrary before it in
+  // random-start simulation.
+  logic sim_reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) begin
-    if (!i_rst) begin
+    if (i_rst) sim_reset_seen_q <= 1'b1;
+    if (sim_reset_seen_q && !i_rst) begin
       if (i_return) begin
         assert (int'(i_return_beat) < Beats);
         assert (!(i_allocate && i_allocate_id == i_return_id));
