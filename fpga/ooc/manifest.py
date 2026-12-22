@@ -331,9 +331,9 @@ def local(root, name):
     return path
 
 
-def bare(text, gap=""):
-    """Strip comments, putting gap where each one stood."""
-    return re.sub(r"/\*.*?\*/|//[^\n]*", gap, text, flags=re.S)
+def bare(text):
+    """Strip comments without joining adjacent tokens."""
+    return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
 
 
 def headers(files):
@@ -730,58 +730,112 @@ def render(c, f, modules):
     )
 
 
+# Comments, strings and the text that lex() refuses, matched in one pass so that a
+# quote in a comment opens no string and a comment mark in a string is only text.
+# Refused are a quote that opens no complete string, as in macro quotes and strings
+# in three quotes, a comment without an end, and a backslash that does not end its
+# line, as in an escaped identifier.
+LEXEME = re.compile(
+    r"(?P<comment>//[^\n]*|/\*[\s\S]*?\*/)"
+    r'|(?P<string>"(?!"")(?:\\[\s\S]|[^"\\\n])*")'
+    r'|(?P<other>\x60?"|/\*|\\(?!\n))'
+)
+# A comment like this makes synthesis skip the code that follows it.
+SYNTHESIS_OFF = re.compile(
+    r"(?:translate_|(?:synthesis|synopsys|pragma|xilinx)[\s_]+)off\b|^\W*off\W*$",
+    re.I,
+)
 # A conditional or macro directive. The identifier is whole: endif$x is a use
 # of another macro.
 DIRECTIVE = re.compile(
-    r"\x60(ifdef|ifndef|elsif|define|undef|else|endif)(?![A-Za-z0-9_$])"
+    r"\x60(ifdef|ifndef|elsif|define|undef|undefineall|else|endif)(?![A-Za-z0-9_$])"
 )
 # The macro a directive names: a simple identifier on the same line, ended by
 # blank space, by a definition's arguments or by the end of the text.
 MACRO_NAME = re.compile(r"[ \t]+([A-Za-z_][A-Za-z0-9_$]*)(?![^\s(])", re.ASCII)
 # The rest of a line with nothing on it.
 BLANK = re.compile(r"[ \t\r\f\v]*$", re.M)
-# What follows a macro's name: the rest of its line and any continued lines.
-MACRO_BODY = re.compile(r"(?:[^\n\\]|\\[\s\S])*")
+# What follows a macro's name in its definition: formal arguments, which may span
+# lines, then the rest of the line and any continued lines.
+DEFINITION = re.compile(r"(?:\([^()]*\)|(?!\())(?:[^\n\\]|\\\n)*")
 
 
-def directive(text, found):
+def unread(text, start):
+    """Say which text cannot be read: the rest of its line from start."""
+    end = text.find("\n", start)
+    return f"unsupported {text[start : len(text) if end < 0 else end].rstrip()}"
+
+
+def lex(text):
+    """Copy a source without its comments, and again for the directive search.
+
+    The first copy has a space for each comment, or a newline for one that spans
+    lines. The second matches it position for position, with strings overwritten.
+    A definition runs past a comment that spans lines and past a // comment that
+    ends in a backslash, so the second has a space for the one and a backslash for
+    the other.
+    """
+    code, masked, end = [], [], 0
+    for found in LEXEME.finditer(text):
+        kind, lexeme = found.lastgroup, found[0]
+        require(
+            kind != "other"
+            and not (kind == "comment" and SYNTHESIS_OFF.search(lexeme)),
+            unread(text, found.start()),
+        )
+        plain = text[end : found.start()]
+        end = found.end()
+        if kind == "comment":
+            code += plain, "\n" if "\n" in lexeme else " "
+            masked += plain, "\\" if lexeme.endswith("\\") else " "
+        else:
+            code += plain, lexeme
+            masked += plain, "#" * len(lexeme)
+    return "".join(code) + text[end:], "".join(masked) + text[end:]
+
+
+def directive(code, masked, found):
     """Return the macro a directive names, if it takes one, and where it ends.
 
-    A name read short could select another branch, so it must be a whole simple
-    identifier. Only a definition's arguments and body may follow on the line.
+    found is a match in the masked copy that lex() made. A name read short could
+    select another branch, so it must be a whole simple identifier. Only a
+    definition's arguments and body may follow on the line, without a directive,
+    which would take effect where the macro is used.
     """
     command, end, name = found[1], found.end(), None
-    refusal = f"unsupported {text[found.start() :].partition(chr(10))[0].rstrip()}"
+    refusal = unread(code, found.start())
+    require(command != "undefineall", refusal)
     if command not in ("else", "endif"):
-        operand = MACRO_NAME.match(text, end)
+        operand = MACRO_NAME.match(code, end)
         require(operand, refusal)
         name, end = operand[1], operand.end()
     if command == "define":
-        return name, MACRO_BODY.match(text, end).end()
-    require(BLANK.match(text, end), refusal)
+        definition = DEFINITION.match(masked, end)
+        require(definition and not DIRECTIVE.search(definition[0]), refusal)
+        return name, definition.end()
+    require(BLANK.match(code, end), refusal)
     return name, end
 
 
 def synthesis_view(text, defines, hidden=()):
-    """Keep what synthesis reads of a comment-free source's conditionals.
+    """Keep what synthesis reads of a source, without its comments.
 
     SYNTHESIS, the view's defines and the source's own defines select the
     branches. Headers are not read, so a conditional on a name in hidden, the
-    macros that headers define, is refused. So are a directive that directive()
-    cannot read and an else or elsif after a conditional's else.
+    macros that headers define or undefine, is refused. So are text that lex() or
+    directive() cannot read and an else or elsif after a conditional's else.
     """
+    code, masked = lex(text)
     macros = {"SYNTHESIS", *(item.split("=", 1)[0] for item in defines)}
     # A frame per open conditional: whether the text around it is read, whether
     # one of its arms has been taken and whether its else has been seen.
     output, frames, position, live = [], [], 0, True
-    for found in DIRECTIVE.finditer(text):
-        if found.start() < position:
-            continue  # part of a macro's body
+    for found in DIRECTIVE.finditer(masked):
         if live:
-            output.append(text[position : found.start()])
+            output.append(code[position : found.start()])
         output.append(" ")
         command = found[1]
-        name, position = directive(text, found)
+        name, position = directive(code, masked, found)
         if command in ("define", "undef"):
             if live:
                 (macros.add if command == "define" else macros.discard)(name)
@@ -803,8 +857,22 @@ def synthesis_view(text, defines, hidden=()):
             frames[-1] = [outer, taken or chosen, command == "else"]
             live = outer and chosen
     require(not frames, "unterminated conditional")
-    output.append(text[position:])
+    output.append(code[position:])
     return "".join(output)
+
+
+def opaque(code):
+    """Spell each string by the digest of its text.
+
+    The wiring checks then read nothing in one as code, and equal ones stay
+    equal.
+    """
+    return LEXEME.sub(
+        lambda m: (
+            f'"{digest(m[0].encode())[:16]}"' if m.lastgroup == "string" else m[0]
+        ),
+        code,
+    )
 
 
 def statements(text):
@@ -859,21 +927,21 @@ def glue(root, c, text, defines):
     either must be carried into the template before the view stages. Only the
     statements, parameters and connections listed here are compared, in the
     branches of the sources' conditionals that the view's defines select.
+    Nothing in a comment or a string counts as one of them.
     """
     if c.h not in FOCUSED:
         return
-    # A comment parts the text around it, so each one leaves a space.
     header_macros = set()
     for path in (root / "hw/rtl").rglob("*.svh"):
-        header = bare(path.read_text(), " ")
+        code, masked = lex(path.read_text())
         header_macros.update(
-            directive(header, found)[0]
-            for found in DIRECTIVE.finditer(header)
-            if found[1] == "define"
+            directive(code, masked, found)[0]
+            for found in DIRECTIVE.finditer(masked)
+            if found[1] in ("define", "undef", "undefineall")
         )
     sources = {
-        name: synthesis_view(
-            bare(local(root, name).read_text(), " "), defines, header_macros
+        name: opaque(
+            synthesis_view(local(root, name).read_text(), defines, header_macros)
         )
         for name in (HART, CPU, FROST, PLATFORM, CPU_TOP, HART_CACHE)
     }
@@ -897,7 +965,7 @@ def glue(root, c, text, defines):
                 match(given.keys() == expected.keys(), f"{instance} parameter list")
     if c.h != 8:
         return
-    hart, view = renamed(sources[HART]), bare(text)
+    hart, view = renamed(sources[HART]), opaque(lex(text)[0])
     first, last = HART_BLOCK
     blocks = []
     for body in (hart, view):

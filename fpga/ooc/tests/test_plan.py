@@ -15,6 +15,7 @@
 """Case membership, immutable staging, capability and external edit controls."""
 
 from dataclasses import asdict, replace
+from functools import cache
 from types import SimpleNamespace
 
 import pytest
@@ -387,6 +388,14 @@ def test_focused_stage(tmp_path, h):
             ".NORMAL_FETCH_LINES(64),",
         ),
         (8, mf.HART, ".F1_OWNER_BYPASS(1'b1)", ".F1_OWNER_BYPASS(1'b0)"),
+        # A string that quotes the statement does not stand in for it.
+        (
+            8,
+            mf.CPU,
+            "assign o_pipeline_stall = 1'b0;",
+            "assign o_pipeline_stall = stall_q;\n"
+            '  localparam string Hint = "assign o_pipeline_stall = 1\'b0;";',
+        ),
         (8, mf.CPU, ".F1_OWNER_BYPASS(F1_OWNER_BYPASS)", ".F1_OWNER_BYPASS(1'b0)"),
         (8, mf.CPU, ".i_instr_valid,", ".i_instr_valid(instr_valid_q),"),
         (9, mf.FROST, ".L2_WAYS(L2_WAYS),", ".L2_WAYS(8),"),
@@ -423,12 +432,18 @@ def test_focused_wiring_follows_sources(tmp_path, h, name, old, new):
 GUARDED_HEADER = "hw/rtl/lib/cache/coherence_types.svh"
 
 
-def copy_guarded_sources(root, h):
-    """Copy the sources and header that the drift check reads, and pass it once."""
+@cache
+def focused_view(h):
+    """Render a focused view once for all the tests that check it for drift."""
     f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
     c = Case(h)
     text, _, _, defines, _ = mf.render(c, f, modules)
-    view = mf.preprocess(text, defines)
+    return c, mf.preprocess(text, defines), defines
+
+
+def copy_guarded_sources(root, h):
+    """Copy the sources and header that the drift check reads, and pass it once."""
+    c, view, defines = focused_view(h)
     sources = (mf.HART, mf.CPU, mf.FROST, mf.PLATFORM, mf.CPU_TOP, mf.HART_CACHE)
     for source in (*sources, GUARDED_HEADER):
         path = root / source
@@ -531,6 +546,33 @@ OVERRIDE = ".MISSES(L1D_MISSES),"
             f"`ifdef SYNTHESIS\n{OVERRIDE}\n`else\n.MISSES(1),\n`endif\n`endif",
             None,
         ),
+        # A definition runs past a comment that spans lines, a // comment that
+        # ends in a backslash and formal arguments split over lines.
+        (f"`define SPARE /* one\ntwo */ {OVERRIDE}", "differs"),
+        (f"`define SPARE // one \\\n{OVERRIDE}", "differs"),
+        (f"`define SPARE(a,\n b) {OVERRIDE}", "differs"),
+        (f"`define SPARE /* one\ntwo */\n{OVERRIDE}", None),
+        (f'`define SPARE "// /*"\n{OVERRIDE}', None),
+        # Tools differ on a directive in a definition that they skip.
+        (f"`ifdef FORMAL\n`define SPARE `endif\n`endif\n{OVERRIDE}", "unsupported"),
+        # Synthesis skips the code between these comments.
+        (
+            f"// synthesis translate_off\n{OVERRIDE}\n// synthesis translate_on",
+            "unsupported",
+        ),
+        (f"/* pragma translate_off */\n{OVERRIDE}", "unsupported"),
+        (f"// synthesis off\n{OVERRIDE}\n// synthesis on", "unsupported"),
+        (f"// off\n{OVERRIDE}\n// on", "unsupported"),
+        (f"// off the read path\n{OVERRIDE}", None),
+        # Text that tools read differently or reject.
+        (f"`ifdef /* one\ntwo */ SYNTHESIS\n{OVERRIDE}\n`endif", "unsupported"),
+        (f"`define SPARE(a = (1),\n b) {OVERRIDE}", "unsupported"),
+        (f"`define SPARE a \\\\\n{OVERRIDE}", "unsupported"),
+        (f"`define SPARE a \\ \n{OVERRIDE}", "unsupported"),
+        (f'`define SPARE `"a`"\n{OVERRIDE}', "unsupported"),
+        (f"{OVERRIDE}\n/* open", "unsupported"),
+        # A directive that is not evaluated.
+        (f"`undefineall\n{OVERRIDE}", "unsupported"),
     ],
 )
 def test_focused_drift_reads_synthesis_view(tmp_path, replacement, refusal):
@@ -557,6 +599,17 @@ def test_focused_drift_reads_synthesis_view(tmp_path, replacement, refusal):
         # A header whose definition cannot be read stops the view.
         ("`define \\OTHER", "`ifndef OTHER", "unsupported"),
         ("`define OTHER.x", "`ifndef OTHER", "unsupported"),
+        ('localparam string Hint = "abc;', "`ifndef OTHER", "unsupported"),
+        ("`define OTHER(a", "`ifndef OTHER", "unsupported"),
+        # A header may also take a definition away, or make one through a macro.
+        ("`undef OTHER", "`ifndef OTHER", "unsupported"),
+        ("`undefineall", "`ifndef OTHER", "unsupported"),
+        ("`define SPARE `define OTHER", "`ifndef OTHER", "unsupported"),
+        # A definition in a string is none; a quote in a comment hides none.
+        ('localparam string Hint = "`define OTHER 1";', "`ifndef OTHER", None),
+        ('localparam string Hint = "`define \\\\OTHER";', "`ifndef OTHER", None),
+        ('// "\n`define OTHER', "`ifndef OTHER", "unsupported"),
+        ('/* " */ `define OTHER', "`ifndef OTHER", "unsupported"),
     ],
 )
 def test_focused_drift_reads_header_names(tmp_path, definition, condition, refusal):
@@ -568,6 +621,55 @@ def test_focused_drift_reads_header_names(tmp_path, definition, condition, refus
     body = path.read_text()
     assert body.count(OVERRIDE) == 1
     path.write_text(body.replace(OVERRIDE, f"{condition}\n{OVERRIDE}\n`endif"))
+    if refusal is None:
+        mf.glue(tmp_path, c, view, defines)
+        return
+    with pytest.raises(ValueError, match=refusal):
+        mf.glue(tmp_path, c, view, defines)
+
+
+@pytest.mark.parametrize(
+    "declaration,name,refusal",
+    [
+        # A string defines nothing, whatever it holds.
+        ('localparam string Hint = "`define/**/LOCAL 1";', "LOCAL", "differs"),
+        (
+            'localparam string Hint = "`define LOCAL$SWITCH 1";',
+            "LOCAL$SWITCH",
+            "differs",
+        ),
+        (r'localparam string Hint = "a \" `define LOCAL 1\"";', "LOCAL", "differs"),
+        ('localparam string Hint = "/* `define LOCAL 1 */";', "LOCAL", "differs"),
+        ('localparam string Hint = "a \\\n`define LOCAL 1";', "LOCAL", "differs"),
+        # What follows a string is read. A backtick does not extend one.
+        (r'localparam string Hint = "a\\"; `define LOCAL 1', "LOCAL", None),
+        ('localparam string Hint = "//"; `define LOCAL 1', "LOCAL", None),
+        ('localparam string Hint = "/*";\n`define LOCAL 1\n// */', "LOCAL", None),
+        ('localparam string Hint = "a `"; `define LOCAL 1\n// "', "LOCAL", None),
+        # A quote in a comment opens no string.
+        ('// "\n`define LOCAL 1', "LOCAL", None),
+        ('/* " */\n`define LOCAL 1', "LOCAL", None),
+        ("// `define LOCAL 1", "LOCAL", "differs"),
+        ("/*\n`define LOCAL 1\n*/", "LOCAL", "differs"),
+        # A directive in a definition takes effect where the macro is used.
+        ("`define SPARE `undef SYNTHESIS\n`SPARE", "SYNTHESIS", "unsupported"),
+        ("`define SPARE `define LOCAL 1\n`SPARE", "LOCAL", "unsupported"),
+        # Text that cannot be read, or that tools read differently.
+        ('localparam string Hint = "abc;', "LOCAL", "unsupported"),
+        ('localparam string Hint = """a""";', "LOCAL", "unsupported"),
+        ("wire \\a`endif ;", "LOCAL", "unsupported"),
+    ],
+)
+def test_focused_drift_reads_strings_and_comments(tmp_path, declaration, name, refusal):
+    """A directive counts only where synthesis reads one."""
+    c, view, defines = copy_guarded_sources(tmp_path, 9)
+    path = tmp_path / mf.HART_CACHE
+    body = path.read_text()
+    instance = "coherence_l1d #("
+    assert body.count(instance) == body.count(OVERRIDE) == 1
+    body = body.replace(instance, f"{declaration}\n  {instance}")
+    switched = f"`ifdef {name}\n{OVERRIDE}\n`else\n.MISSES(1),\n`endif"
+    path.write_text(body.replace(OVERRIDE, switched))
     if refusal is None:
         mf.glue(tmp_path, c, view, defines)
         return

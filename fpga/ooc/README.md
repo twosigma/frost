@@ -78,10 +78,7 @@ Both templates repeat wiring and parameter values that `frost_hart` and
 `cpu_ooo` state inline. `lint` and `plan` check these against the sources and
 stop with `differs from its source` until the template is updated. The
 sources' conditionals are read as the view's synthesis reads them, with
-`SYNTHESIS` and the view's defines set. The check refuses a conditional on a
-macro that a header defines, a macro name that is not a simple identifier,
-text after a conditional directive or `undef` on its line, and an `else` or
-`elsif` after a conditional's `else`.
+`SYNTHESIS` and the view's defines set.
 
 * h8: the fetch selection block and assignments in `frost_hart`, its two
   provider instances, the signals `frost_hart` and `cpu_ooo` wire to
@@ -92,6 +89,23 @@ text after a conditional directive or `undef` on its line, and an `else` or
 
 Nothing else is compared. In particular, the signal path from the router's
 ports to the L1D's is not, so review the h9 template when that wiring changes.
+
+Comments and strings are read as such, so a directive or statement written
+inside one does not count. Macros are not expanded, definitions in other `.sv`
+files are not seen, and the headers under `hw/rtl` are only searched for the
+macros they define or undefine. The check also stops at text that it cannot
+read reliably, in the sources and in those headers:
+
+* a conditional on one of those header macros, and `undefineall`
+* a macro name that is not a simple identifier, text after a conditional
+  directive or `undef` on its line, and an `else` or `elsif` after a
+  conditional's `else`
+* a directive inside a definition, and parentheses inside its formal arguments
+* a `translate_off`, `synthesis_off` or `synthesis off` comment, since synthesis
+  skips the code after it
+* an unterminated string or block comment, a string in three quotes, macro
+  quotes, and a backslash outside a comment or string that does not end its
+  line, as in an escaped identifier
 
 `fetch_pc_paths.tcl` reports how `u_immu/key_va_q[14:12]` reaches the PC
 register and the registers loaded beside it, with logic levels and timing
