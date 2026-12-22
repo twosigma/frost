@@ -95,8 +95,11 @@ response stability rules of `fvtri_cpu`. The recovery parent uses 12 frames
 and the fetch check uses nine. Only the parent and fetch checks
 also require each accepted 64-bit instruction window to carry the sideband
 generated from its two words. This covers normal and collapsed IF accepts.
-`rvc_predecode:bmc` checks the generator. Delivery from each memory provider
-through selection, banking and stalls remains a separate obligation.
+The [fetch delivery checks](../README.md#fetch-sideband-delivery) use
+`rvc_predecode`'s generator contract on the clean words IF needs. They
+allow unused and faulting metadata to vary and require word 1 ready for a
+full window with a clean first word. The two-word diagnostic assumption
+does not express that readiness requirement.
 An illegal compressed parcel can still reach ID. In particular, `16'h8002`
 can keep a raw JALR bit while the branch class is killed. `c_reserved`
 observes this distinction. The unconstrained `fv080_bmc` case remains

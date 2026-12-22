@@ -2,6 +2,7 @@
 # Reference designs and RAM models are proof sources.
 */
 !l0_store_reference/
+!fetch_store_reference/
 !predictor_reference/
 !bf16_reference/
 !standalone/
