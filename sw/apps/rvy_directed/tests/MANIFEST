@@ -69,6 +69,9 @@ tests/hybrid/h_jalr_mode.S           hybrid
 tests/hybrid/h_modesw.S              hybrid
 tests/hybrid/h_modesw_pair.S         hybrid
 tests/hybrid/h_pairsoak.S            hybrid
+tests/hybrid/h_pm_ddc.S              hybrid  RULED
+tests/hybrid/h_pm_end.S              hybrid  RULED
+tests/hybrid/h_pm_modesw.S           hybrid  RULED
 tests/hybrid/h_pte_int.S             hybrid
 tests/hybrid/h_reset.S               hybrid
 tests/hybrid/h_rvc_hints.S           hybrid
@@ -117,4 +120,6 @@ tests/vector/vec_unit_v128.S         purecap
 tests/vector/h_vec_ddc.S             hybrid
 tests/vector/h_vec_misaligned.S      hybrid  RULED
 tests/vector/h_vec_modesw.S          hybrid
+tests/vector/h_vec_pm.S              hybrid  RULED
+tests/vector/h_vec_pm_end.S          hybrid  RULED
 tests/vector/h_vec_seg.S             hybrid  RULED

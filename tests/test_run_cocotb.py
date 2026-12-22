@@ -11816,6 +11816,9 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/hybrid/h_modesw.S",
         "tests/hybrid/h_modesw_pair.S",
         "tests/hybrid/h_pairsoak.S",
+        "tests/hybrid/h_pm_ddc.S",
+        "tests/hybrid/h_pm_end.S",
+        "tests/hybrid/h_pm_modesw.S",
         "tests/hybrid/h_pte_int.S",
         "tests/hybrid/h_reset.S",
         "tests/hybrid/h_rvc_hints.S",
@@ -11836,6 +11839,8 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/vector/h_vec_ddc.S",
         "tests/vector/h_vec_misaligned.S",
         "tests/vector/h_vec_modesw.S",
+        "tests/vector/h_vec_pm.S",
+        "tests/vector/h_vec_pm_end.S",
         "tests/vector/h_vec_seg.S",
     ),
     "rvy0": (

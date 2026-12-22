@@ -1,0 +1,157 @@
+h_vec_pm: vector accesses through tagged pointers
+  PASS: vlenb
+  FAIL: PMLEN 7: vle64.v, exact bounds: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: PMLEN 7: vle64.v, exact bounds: vstart
+  FAIL: PMLEN 7: vle64.v, exact bounds: data got=0000000000000000 exp=0000000000000020
+  PASS: PMLEN 7: vle64.v, element 3 out: cause
+  FAIL: PMLEN 7: vle64.v, element 3 out: tval got=5400000080100000 exp=0000000080100018
+  PASS: PMLEN 7: vle64.v, element 3 out: mepc
+  FAIL: PMLEN 7: vle64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  FAIL: PMLEN 7: vle64.v, element 3 out: data got=0000000000000000 exp=0000000000000020
+  PASS: PMLEN 7: vl1re64.v, element 3 out: cause
+  FAIL: PMLEN 7: vl1re64.v, element 3 out: tval got=5400000080100000 exp=0000000080100018
+  PASS: PMLEN 7: vl1re64.v, element 3 out: mepc
+  FAIL: PMLEN 7: vl1re64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  FAIL: PMLEN 7: vlse64.v, a tag per element: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: PMLEN 7: vlse64.v, a tag per element: vstart
+  FAIL: PMLEN 7: vlse64.v, a tag per element: data got=0000000000000000 exp=0000000000000020
+  PASS: PMLEN 7: vlse64.v, element 3 out: cause
+  FAIL: PMLEN 7: vlse64.v, element 3 out: tval got=5400000080100000 exp=0000000080100018
+  PASS: PMLEN 7: vlse64.v, element 3 out: mepc
+  FAIL: PMLEN 7: vlse64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  FAIL: PMLEN 7: vluxei64.v, a tag per element: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: PMLEN 7: vluxei64.v, a tag per element: vstart
+  FAIL: PMLEN 7: vluxei64.v, a tag per element: data got=0000000000000000 exp=0000000000000020
+  PASS: PMLEN 7: vluxei64.v, element 3 out: cause
+  FAIL: PMLEN 7: vluxei64.v, element 3 out: tval got=5400000080100000 exp=0000000080100018
+  PASS: PMLEN 7: vluxei64.v, element 3 out: mepc
+  FAIL: PMLEN 7: vluxei64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  PASS: PMLEN 7: vluxei64.v from x0, element 3 out: cause
+  FAIL: PMLEN 7: vluxei64.v from x0, element 3 out: tval got=5400000080100000 exp=0000000080100018
+  PASS: PMLEN 7: vluxei64.v from x0, element 3 out: mepc
+  FAIL: PMLEN 7: vluxei64.v from x0, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  PASS: PMLEN 7: vlseg2e64.v, segment 1 field 1 out: cause
+  FAIL: PMLEN 7: vlseg2e64.v, segment 1 field 1 out: tval got=5400000080100000 exp=0000000080100018
+  PASS: PMLEN 7: vlseg2e64.v, segment 1 field 1 out: mepc
+  FAIL: PMLEN 7: vlseg2e64.v, segment 1 field 1 out: vstart got=0000000000000000 exp=0000000000000001
+  FAIL: PMLEN 7: vlseg2e64.v, exact bounds: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: PMLEN 7: vlseg2e64.v, exact bounds: vstart
+  FAIL: PMLEN 7: vlseg2e64.v, exact bounds: field 1 got=eeeeeeeeeeeeeeee exp=6c655e575049423b
+  FAIL: PMLEN 7: vle64ff.v, element 3 out: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: PMLEN 7: vle64ff.v, element 3 out: vstart
+  FAIL: PMLEN 7: vle64ff.v, element 3 out: vl got=0000000000000004 exp=0000000000000003
+  FAIL: PMLEN 7: vle64.v, element 3 out and masked off: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: PMLEN 7: vle64.v, element 3 out and masked off: vstart
+  PASS: PMLEN 7: vse64.v, element 3 out: cause
+  FAIL: PMLEN 7: vse64.v, element 3 out: tval got=5400000080101000 exp=0000000080101018
+  PASS: PMLEN 7: vse64.v, element 3 out: mepc
+  FAIL: PMLEN 7: vse64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  FAIL: PMLEN 7: vse64.v, element 3 out: memory got=0000000000000000 exp=0000000000000040
+  PASS: PMLEN 7: vsse64.v, element 3 out: cause
+  FAIL: PMLEN 7: vsse64.v, element 3 out: tval got=5400000080101000 exp=0000000080101018
+  PASS: PMLEN 7: vsse64.v, element 3 out: mepc
+  FAIL: PMLEN 7: vsse64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  PASS: PMLEN 7: vsseg2e64.v, segment 1 field 1 out: cause
+  FAIL: PMLEN 7: vsseg2e64.v, segment 1 field 1 out: tval got=5400000080101000 exp=0000000080101018
+  PASS: PMLEN 7: vsseg2e64.v, segment 1 field 1 out: mepc
+  FAIL: PMLEN 7: vsseg2e64.v, segment 1 field 1 out: vstart got=0000000000000000 exp=0000000000000001
+  FAIL: PMLEN 7: vse64.v, exact bounds: no trap got=0000000000000022 exp=ffffffffffffffff
+  PASS: PMLEN 7: vse64.v, exact bounds: vstart
+  FAIL: PMLEN 7: vse64.v, exact bounds: memory got=0000000000000000 exp=0000000000000040
+  PASS: PMLEN 7: low RAM: vle32.v, element 5 out: cause
+  FAIL: PMLEN 7: low RAM: vle32.v, element 5 out: tval got=5400000000018020 exp=0000000000018034
+  PASS: PMLEN 7: low RAM: vle32.v, element 5 out: mepc
+  FAIL: PMLEN 7: low RAM: vle32.v, element 5 out: vstart got=0000000000000000 exp=0000000000000005
+  PASS: PMLEN 7: low RAM: vse32.v, element 5 out: cause
+  FAIL: PMLEN 7: low RAM: vse32.v, element 5 out: tval got=5400000000018020 exp=0000000000018034
+  PASS: PMLEN 7: low RAM: vse32.v, element 5 out: mepc
+  FAIL: PMLEN 7: low RAM: vse32.v, element 5 out: vstart got=0000000000000000 exp=0000000000000005
+  FAIL: PMLEN 7: vle64.v, ddc around the tagged address: cause got=0000000000000005 exp=0000000000000021
+  FAIL: PMLEN 7: vle64.v, ddc around the tagged address: tval got=5400000080100000 exp=0000000080100000
+  PASS: PMLEN 7: vle64.v, ddc around the tagged address: mepc
+  PASS: PMLEN 7: vle64.v, ddc around the tagged address: vstart
+  PASS: PMLEN 7: vle64.v, masking off: cause
+  PASS: PMLEN 7: vle64.v, masking off: tval
+  PASS: PMLEN 7: vle64.v, masking off: mepc
+  PASS: PMLEN 7: vle64.v, masking off: vstart
+  PASS: PMLEN 7: capability mode, tagged: cause
+  PASS: PMLEN 7: capability mode, tagged: tval
+  FAIL: PMLEN 7: capability mode, tagged: mepc got=0000000000000ec4 exp=0000000000000ecc
+  FAIL: PMLEN 16: vle64.v, exact bounds: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: PMLEN 16: vle64.v, exact bounds: vstart
+  FAIL: PMLEN 16: vle64.v, exact bounds: data got=0000000000000000 exp=0000000000000020
+  PASS: PMLEN 16: vle64.v, element 3 out: cause
+  FAIL: PMLEN 16: vle64.v, element 3 out: tval got=a5c3000080100000 exp=0000000080100018
+  PASS: PMLEN 16: vle64.v, element 3 out: mepc
+  FAIL: PMLEN 16: vle64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  FAIL: PMLEN 16: vle64.v, element 3 out: data got=0000000000000000 exp=0000000000000020
+  PASS: PMLEN 16: vl1re64.v, element 3 out: cause
+  FAIL: PMLEN 16: vl1re64.v, element 3 out: tval got=a5c3000080100000 exp=0000000080100018
+  PASS: PMLEN 16: vl1re64.v, element 3 out: mepc
+  FAIL: PMLEN 16: vl1re64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  FAIL: PMLEN 16: vlse64.v, a tag per element: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: PMLEN 16: vlse64.v, a tag per element: vstart
+  FAIL: PMLEN 16: vlse64.v, a tag per element: data got=0000000000000000 exp=0000000000000020
+  PASS: PMLEN 16: vlse64.v, element 3 out: cause
+  FAIL: PMLEN 16: vlse64.v, element 3 out: tval got=a5c3000080100000 exp=0000000080100018
+  PASS: PMLEN 16: vlse64.v, element 3 out: mepc
+  FAIL: PMLEN 16: vlse64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  FAIL: PMLEN 16: vluxei64.v, a tag per element: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: PMLEN 16: vluxei64.v, a tag per element: vstart
+  FAIL: PMLEN 16: vluxei64.v, a tag per element: data got=0000000000000000 exp=0000000000000020
+  PASS: PMLEN 16: vluxei64.v, element 3 out: cause
+  FAIL: PMLEN 16: vluxei64.v, element 3 out: tval got=a5c3000080100000 exp=0000000080100018
+  PASS: PMLEN 16: vluxei64.v, element 3 out: mepc
+  FAIL: PMLEN 16: vluxei64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  PASS: PMLEN 16: vluxei64.v from x0, element 3 out: cause
+  FAIL: PMLEN 16: vluxei64.v from x0, element 3 out: tval got=a5c3000080100000 exp=0000000080100018
+  PASS: PMLEN 16: vluxei64.v from x0, element 3 out: mepc
+  FAIL: PMLEN 16: vluxei64.v from x0, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  PASS: PMLEN 16: vlseg2e64.v, segment 1 field 1 out: cause
+  FAIL: PMLEN 16: vlseg2e64.v, segment 1 field 1 out: tval got=a5c3000080100000 exp=0000000080100018
+  PASS: PMLEN 16: vlseg2e64.v, segment 1 field 1 out: mepc
+  FAIL: PMLEN 16: vlseg2e64.v, segment 1 field 1 out: vstart got=0000000000000000 exp=0000000000000001
+  FAIL: PMLEN 16: vlseg2e64.v, exact bounds: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: PMLEN 16: vlseg2e64.v, exact bounds: vstart
+  FAIL: PMLEN 16: vlseg2e64.v, exact bounds: field 1 got=eeeeeeeeeeeeeeee exp=6c655e575049423b
+  FAIL: PMLEN 16: vle64ff.v, element 3 out: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: PMLEN 16: vle64ff.v, element 3 out: vstart
+  FAIL: PMLEN 16: vle64ff.v, element 3 out: vl got=0000000000000004 exp=0000000000000003
+  FAIL: PMLEN 16: vle64.v, element 3 out and masked off: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: PMLEN 16: vle64.v, element 3 out and masked off: vstart
+  PASS: PMLEN 16: vse64.v, element 3 out: cause
+  FAIL: PMLEN 16: vse64.v, element 3 out: tval got=a5c3000080101000 exp=0000000080101018
+  PASS: PMLEN 16: vse64.v, element 3 out: mepc
+  FAIL: PMLEN 16: vse64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  FAIL: PMLEN 16: vse64.v, element 3 out: memory got=0000000000000000 exp=0000000000000040
+  PASS: PMLEN 16: vsse64.v, element 3 out: cause
+  FAIL: PMLEN 16: vsse64.v, element 3 out: tval got=a5c3000080101000 exp=0000000080101018
+  PASS: PMLEN 16: vsse64.v, element 3 out: mepc
+  FAIL: PMLEN 16: vsse64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  PASS: PMLEN 16: vsseg2e64.v, segment 1 field 1 out: cause
+  FAIL: PMLEN 16: vsseg2e64.v, segment 1 field 1 out: tval got=a5c3000080101000 exp=0000000080101018
+  PASS: PMLEN 16: vsseg2e64.v, segment 1 field 1 out: mepc
+  FAIL: PMLEN 16: vsseg2e64.v, segment 1 field 1 out: vstart got=0000000000000000 exp=0000000000000001
+  FAIL: PMLEN 16: vse64.v, exact bounds: no trap got=0000000000000022 exp=ffffffffffffffff
+  PASS: PMLEN 16: vse64.v, exact bounds: vstart
+  FAIL: PMLEN 16: vse64.v, exact bounds: memory got=0000000000000000 exp=0000000000000040
+  PASS: PMLEN 16: low RAM: vle32.v, element 5 out: cause
+  FAIL: PMLEN 16: low RAM: vle32.v, element 5 out: tval got=a5c3000000018020 exp=0000000000018034
+  PASS: PMLEN 16: low RAM: vle32.v, element 5 out: mepc
+  FAIL: PMLEN 16: low RAM: vle32.v, element 5 out: vstart got=0000000000000000 exp=0000000000000005
+  PASS: PMLEN 16: low RAM: vse32.v, element 5 out: cause
+  FAIL: PMLEN 16: low RAM: vse32.v, element 5 out: tval got=a5c3000000018020 exp=0000000000018034
+  PASS: PMLEN 16: low RAM: vse32.v, element 5 out: mepc
+  FAIL: PMLEN 16: low RAM: vse32.v, element 5 out: vstart got=0000000000000000 exp=0000000000000005
+  FAIL: PMLEN 16: vle64.v, ddc around the tagged address: cause got=0000000000000005 exp=0000000000000021
+  FAIL: PMLEN 16: vle64.v, ddc around the tagged address: tval got=a5c3000080100000 exp=0000000080100000
+  PASS: PMLEN 16: vle64.v, ddc around the tagged address: mepc
+  PASS: PMLEN 16: vle64.v, ddc around the tagged address: vstart
+  PASS: PMLEN 16: vle64.v, masking off: cause
+  PASS: PMLEN 16: vle64.v, masking off: tval
+  PASS: PMLEN 16: vle64.v, masking off: mepc
+  PASS: PMLEN 16: vle64.v, masking off: vstart
+  PASS: PMLEN 16: capability mode, tagged: cause
+  PASS: PMLEN 16: capability mode, tagged: tval
+  FAIL: PMLEN 16: capability mode, tagged: mepc got=0000000000001d74 exp=0000000000001d7c
+<<FAIL>>

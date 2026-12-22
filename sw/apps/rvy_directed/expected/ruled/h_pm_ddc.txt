@@ -1,0 +1,20 @@
+Copyright (c) 2026 John Goodacre.
+
+h_pm_ddc (hybrid): ruled expectation for FROST, written by hand
+
+The ruling: senvcfg.PMM masks data accesses made in integer pointer mode at
+effective privilege U, with PMLEN 7 or 16, as it does on FROST built without
+RVY. The address is transformed first: the masked bits become the sign
+extension of the highest bit kept under Sv39, and zeros without translation.
+ddc is then checked at the transformed address, and that address is the trap
+value. In capability pointer mode nothing is masked, whatever PMM holds.
+The riscv-cheri draft proposes the same (riscv-priv-integration.adoc, "Pointer
+Masking"; that text is not ratified).
+
+The reference model has no pointer masking in a build with CHERI: PMM reads
+zero there and no address is transformed. There is therefore no model result
+to compare with. Every expected value in the program is written by hand from
+the Pointer Masking extension and the riscv-cheri specification, and the
+ruled console is one PASS line for each of its checks.
+expected/hybrid/h_pm_ddc.console is the model's run, which fails the checks
+that need masking.

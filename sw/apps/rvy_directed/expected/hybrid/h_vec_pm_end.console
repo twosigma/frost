@@ -1,0 +1,191 @@
+h_vec_pm_end: vector accesses at the end of the masked space
+  PASS: vlenb
+  PASS: Bare, 2^57: vle64.v, whole space: cause
+  PASS: Bare, 2^57: vle64.v, whole space: tval
+  PASS: Bare, 2^57: vle64.v, whole space: mepc
+  PASS: Bare, 2^57: vle64.v, whole space: vstart
+  PASS: Bare, 2^57: vle64.v, first page: cause
+  PASS: Bare, 2^57: vle64.v, first page: tval
+  PASS: Bare, 2^57: vle64.v, first page: mepc
+  PASS: Bare, 2^57: vle64.v, first page: vstart
+  PASS: Bare, 2^57: vse64.v, whole space: cause
+  PASS: Bare, 2^57: vse64.v, whole space: tval
+  PASS: Bare, 2^57: vse64.v, whole space: mepc
+  PASS: Bare, 2^57: vse64.v, whole space: vstart
+  FAIL: Bare, 2^57: vle64.v from element 2, first page: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, 2^57: vle64.v from element 2, first page: vstart got=0000000000000002 exp=0000000000000000
+  FAIL: Bare, 2^57: vle64.v from element 2: data got=0000000000000000 exp=0004013703f021f3
+  PASS: Bare, 2^57: vle64.v from element 2, last page: cause
+  FAIL: Bare, 2^57: vle64.v from element 2, last page: tval got=0200000000000000 exp=0000000000000000
+  PASS: Bare, 2^57: vle64.v from element 2, last page: mepc
+  PASS: Bare, 2^57: vle64.v from element 2, last page: vstart
+  FAIL: Bare, 2^57: vlseg2e64.v, field 1 out: cause got=0000000000000005 exp=0000000000000021
+  FAIL: Bare, 2^57: vlseg2e64.v, field 1 out: tval got=01fffffffffffff8 exp=0000000000000000
+  PASS: Bare, 2^57: vlseg2e64.v, field 1 out: mepc
+  PASS: Bare, 2^57: vlseg2e64.v, field 1 out: vstart
+  FAIL: Bare, 2^57: vlseg2e64.v, field 1 out, ddc past the end: cause got=0000000000000005 exp=0000000000000021
+  FAIL: Bare, 2^57: vlseg2e64.v, field 1 out, ddc past the end: tval got=01fffffffffffff8 exp=0000000000000000
+  PASS: Bare, 2^57: vlseg2e64.v, field 1 out, ddc past the end: mepc
+  PASS: Bare, 2^57: vlseg2e64.v, field 1 out, ddc past the end: vstart
+  FAIL: Bare, 2^57: vsseg2e64.v, field 1 out, ddc past the end: cause got=0000000000000007 exp=0000000000000022
+  FAIL: Bare, 2^57: vsseg2e64.v, field 1 out, ddc past the end: tval got=01fffffffffffff8 exp=0000000000000000
+  PASS: Bare, 2^57: vsseg2e64.v, field 1 out, ddc past the end: mepc
+  PASS: Bare, 2^57: vsseg2e64.v, field 1 out, ddc past the end: vstart
+  PASS: Bare, 2^57: vlseg2e64.v, field 0 out: cause
+  PASS: Bare, 2^57: vlseg2e64.v, field 0 out: tval
+  PASS: Bare, 2^57: vlseg2e64.v, field 0 out: mepc
+  PASS: Bare, 2^57: vlseg2e64.v, field 0 out: vstart
+  PASS: Bare, 2^57: vlseg2e64.v, no field out: cause
+  PASS: Bare, 2^57: vlseg2e64.v, no field out: tval
+  PASS: Bare, 2^57: vlseg2e64.v, no field out: mepc
+  PASS: Bare, 2^57: vlseg2e64.v, no field out: vstart
+  PASS: Bare, 2^57: vsseg2e64.v, no field out: cause
+  PASS: Bare, 2^57: vsseg2e64.v, no field out: tval
+  PASS: Bare, 2^57: vsseg2e64.v, no field out: mepc
+  PASS: Bare, 2^57: vsseg2e64.v, no field out: vstart
+  PASS: Bare, 2^57: vlseg2e64.v, infinite ddc: cause
+  PASS: Bare, 2^57: vlseg2e64.v, infinite ddc: tval
+  PASS: Bare, 2^57: vlseg2e64.v, infinite ddc: mepc
+  PASS: Bare, 2^57: vlseg2e64.v, infinite ddc: vstart
+  FAIL: Bare, 2^57: vlseg4e64.v, field 2 out: cause got=0000000000000005 exp=0000000000000021
+  FAIL: Bare, 2^57: vlseg4e64.v, field 2 out: tval got=01fffffffffffff0 exp=0000000000000000
+  PASS: Bare, 2^57: vlseg4e64.v, field 2 out: mepc
+  PASS: Bare, 2^57: vlseg4e64.v, field 2 out: vstart
+  PASS: Bare, 2^57: vle64.v, element across the end: cause
+  PASS: Bare, 2^57: vle64.v, element across the end: tval
+  PASS: Bare, 2^57: vle64.v, element across the end: mepc
+  PASS: Bare, 2^57: vle64.v, element across the end: vstart
+  FAIL: Bare, 2^57: vlse64.v, element across the end, ddc past it: cause got=0000000000000005 exp=0000000000000021
+  PASS: Bare, 2^57: vlse64.v, element across the end, ddc past it: tval
+  PASS: Bare, 2^57: vlse64.v, element across the end, ddc past it: mepc
+  PASS: Bare, 2^57: vlse64.v, element across the end, ddc past it: vstart
+  PASS: Bare, 2^48: vle64.v, whole space: cause
+  PASS: Bare, 2^48: vle64.v, whole space: tval
+  PASS: Bare, 2^48: vle64.v, whole space: mepc
+  PASS: Bare, 2^48: vle64.v, whole space: vstart
+  PASS: Bare, 2^48: vle64.v, first page: cause
+  PASS: Bare, 2^48: vle64.v, first page: tval
+  PASS: Bare, 2^48: vle64.v, first page: mepc
+  PASS: Bare, 2^48: vle64.v, first page: vstart
+  PASS: Bare, 2^48: vse64.v, whole space: cause
+  PASS: Bare, 2^48: vse64.v, whole space: tval
+  PASS: Bare, 2^48: vse64.v, whole space: mepc
+  PASS: Bare, 2^48: vse64.v, whole space: vstart
+  FAIL: Bare, 2^48: vle64.v from element 2, first page: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, 2^48: vle64.v from element 2, first page: vstart got=0000000000000002 exp=0000000000000000
+  FAIL: Bare, 2^48: vle64.v from element 2: data got=0000000000000000 exp=0004013703f021f3
+  PASS: Bare, 2^48: vle64.v from element 2, last page: cause
+  FAIL: Bare, 2^48: vle64.v from element 2, last page: tval got=0001000000000000 exp=0000000000000000
+  PASS: Bare, 2^48: vle64.v from element 2, last page: mepc
+  PASS: Bare, 2^48: vle64.v from element 2, last page: vstart
+  FAIL: Bare, 2^48: vlseg2e64.v, field 1 out: cause got=0000000000000005 exp=0000000000000021
+  FAIL: Bare, 2^48: vlseg2e64.v, field 1 out: tval got=0000fffffffffff8 exp=0000000000000000
+  PASS: Bare, 2^48: vlseg2e64.v, field 1 out: mepc
+  PASS: Bare, 2^48: vlseg2e64.v, field 1 out: vstart
+  FAIL: Bare, 2^48: vlseg2e64.v, field 1 out, ddc past the end: cause got=0000000000000005 exp=0000000000000021
+  FAIL: Bare, 2^48: vlseg2e64.v, field 1 out, ddc past the end: tval got=0000fffffffffff8 exp=0000000000000000
+  PASS: Bare, 2^48: vlseg2e64.v, field 1 out, ddc past the end: mepc
+  PASS: Bare, 2^48: vlseg2e64.v, field 1 out, ddc past the end: vstart
+  FAIL: Bare, 2^48: vsseg2e64.v, field 1 out, ddc past the end: cause got=0000000000000007 exp=0000000000000022
+  FAIL: Bare, 2^48: vsseg2e64.v, field 1 out, ddc past the end: tval got=0000fffffffffff8 exp=0000000000000000
+  PASS: Bare, 2^48: vsseg2e64.v, field 1 out, ddc past the end: mepc
+  PASS: Bare, 2^48: vsseg2e64.v, field 1 out, ddc past the end: vstart
+  PASS: Bare, 2^48: vlseg2e64.v, field 0 out: cause
+  PASS: Bare, 2^48: vlseg2e64.v, field 0 out: tval
+  PASS: Bare, 2^48: vlseg2e64.v, field 0 out: mepc
+  PASS: Bare, 2^48: vlseg2e64.v, field 0 out: vstart
+  PASS: Bare, 2^48: vlseg2e64.v, no field out: cause
+  PASS: Bare, 2^48: vlseg2e64.v, no field out: tval
+  PASS: Bare, 2^48: vlseg2e64.v, no field out: mepc
+  PASS: Bare, 2^48: vlseg2e64.v, no field out: vstart
+  PASS: Bare, 2^48: vsseg2e64.v, no field out: cause
+  PASS: Bare, 2^48: vsseg2e64.v, no field out: tval
+  PASS: Bare, 2^48: vsseg2e64.v, no field out: mepc
+  PASS: Bare, 2^48: vsseg2e64.v, no field out: vstart
+  PASS: Bare, 2^48: vlseg2e64.v, infinite ddc: cause
+  PASS: Bare, 2^48: vlseg2e64.v, infinite ddc: tval
+  PASS: Bare, 2^48: vlseg2e64.v, infinite ddc: mepc
+  PASS: Bare, 2^48: vlseg2e64.v, infinite ddc: vstart
+  FAIL: Bare, 2^48: vlseg4e64.v, field 2 out: cause got=0000000000000005 exp=0000000000000021
+  FAIL: Bare, 2^48: vlseg4e64.v, field 2 out: tval got=0000fffffffffff0 exp=0000000000000000
+  PASS: Bare, 2^48: vlseg4e64.v, field 2 out: mepc
+  PASS: Bare, 2^48: vlseg4e64.v, field 2 out: vstart
+  PASS: Bare, 2^48: vle64.v, element across the end: cause
+  PASS: Bare, 2^48: vle64.v, element across the end: tval
+  PASS: Bare, 2^48: vle64.v, element across the end: mepc
+  PASS: Bare, 2^48: vle64.v, element across the end: vstart
+  FAIL: Bare, 2^48: vlse64.v, element across the end, ddc past it: cause got=0000000000000005 exp=0000000000000021
+  PASS: Bare, 2^48: vlse64.v, element across the end, ddc past it: tval
+  PASS: Bare, 2^48: vlse64.v, element across the end, ddc past it: mepc
+  PASS: Bare, 2^48: vlse64.v, element across the end, ddc past it: vstart
+  FAIL: Sv39, PMLEN 7: vle64.v, two pages: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: Sv39, PMLEN 7: vle64.v, two pages: vstart
+  FAIL: Sv39, PMLEN 7: vle64.v, two pages: data got=0000000000000000 exp=0000000000000020
+  PASS: Sv39, PMLEN 7: vle64.v, element 3 out: cause
+  FAIL: Sv39, PMLEN 7: vle64.v, element 3 out: tval got=55ffffffc0100ff0 exp=ffffffffc0101008
+  PASS: Sv39, PMLEN 7: vle64.v, element 3 out: mepc
+  FAIL: Sv39, PMLEN 7: vle64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  PASS: Sv39, PMLEN 7: vse64.v, element 3 out: cause
+  FAIL: Sv39, PMLEN 7: vse64.v, element 3 out: tval got=55ffffffc0100ff0 exp=ffffffffc0101008
+  PASS: Sv39, PMLEN 7: vse64.v, element 3 out: mepc
+  FAIL: Sv39, PMLEN 7: vse64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  PASS: Sv39, PMLEN 7: vlseg4e64.v, field 3 out: cause
+  FAIL: Sv39, PMLEN 7: vlseg4e64.v, field 3 out: tval got=55ffffffc0100ff0 exp=ffffffffc0101008
+  PASS: Sv39, PMLEN 7: vlseg4e64.v, field 3 out: mepc
+  PASS: Sv39, PMLEN 7: vlseg4e64.v, field 3 out: vstart
+  PASS: Sv39, PMLEN 7: vlse64.v, element 3 out: cause
+  FAIL: Sv39, PMLEN 7: vlse64.v, element 3 out: tval got=55ffffffc0100ff0 exp=ffffffffc0101008
+  PASS: Sv39, PMLEN 7: vlse64.v, element 3 out: mepc
+  FAIL: Sv39, PMLEN 7: vlse64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  PASS: Sv39, PMLEN 7: vle64.v, ddc around the low half: cause
+  FAIL: Sv39, PMLEN 7: vle64.v, ddc around the low half: tval got=55ffffffc0100ff0 exp=ffffffffc0100ff0
+  PASS: Sv39, PMLEN 7: vle64.v, ddc around the low half: mepc
+  PASS: Sv39, PMLEN 7: vle64.v, ddc around the low half: vstart
+  PASS: Sv39, PMLEN 7: vle64.v, element 1 at address 0: cause
+  FAIL: Sv39, PMLEN 7: vle64.v, element 1 at address 0: tval got=5600000000000000 exp=0000000000000000
+  PASS: Sv39, PMLEN 7: vle64.v, element 1 at address 0: mepc
+  PASS: Sv39, PMLEN 7: vle64.v, element 1 at address 0: vstart
+  PASS: Sv39, PMLEN 7: vlseg2e64.v across the end, field 0 out: cause
+  FAIL: Sv39, PMLEN 7: vlseg2e64.v across the end, field 0 out: tval got=55fffffffffffff8 exp=fffffffffffffff8
+  PASS: Sv39, PMLEN 7: vlseg2e64.v across the end, field 0 out: mepc
+  PASS: Sv39, PMLEN 7: vlseg2e64.v across the end, field 0 out: vstart
+  PASS: Sv39, PMLEN 7: vlseg2e64.v across the end, field 1 out: cause
+  FAIL: Sv39, PMLEN 7: vlseg2e64.v across the end, field 1 out: tval got=55fffffffffffff8 exp=0000000000000000
+  PASS: Sv39, PMLEN 7: vlseg2e64.v across the end, field 1 out: mepc
+  PASS: Sv39, PMLEN 7: vlseg2e64.v across the end, field 1 out: vstart
+  FAIL: Sv39, PMLEN 16: vle64.v, two pages: no trap got=0000000000000021 exp=ffffffffffffffff
+  PASS: Sv39, PMLEN 16: vle64.v, two pages: vstart
+  FAIL: Sv39, PMLEN 16: vle64.v, two pages: data got=0000000000000000 exp=0000000000000020
+  PASS: Sv39, PMLEN 16: vle64.v, element 3 out: cause
+  FAIL: Sv39, PMLEN 16: vle64.v, element 3 out: tval got=25c3ffffc0100ff0 exp=ffffffffc0101008
+  PASS: Sv39, PMLEN 16: vle64.v, element 3 out: mepc
+  FAIL: Sv39, PMLEN 16: vle64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  PASS: Sv39, PMLEN 16: vse64.v, element 3 out: cause
+  FAIL: Sv39, PMLEN 16: vse64.v, element 3 out: tval got=25c3ffffc0100ff0 exp=ffffffffc0101008
+  PASS: Sv39, PMLEN 16: vse64.v, element 3 out: mepc
+  FAIL: Sv39, PMLEN 16: vse64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  PASS: Sv39, PMLEN 16: vlseg4e64.v, field 3 out: cause
+  FAIL: Sv39, PMLEN 16: vlseg4e64.v, field 3 out: tval got=25c3ffffc0100ff0 exp=ffffffffc0101008
+  PASS: Sv39, PMLEN 16: vlseg4e64.v, field 3 out: mepc
+  PASS: Sv39, PMLEN 16: vlseg4e64.v, field 3 out: vstart
+  PASS: Sv39, PMLEN 16: vlse64.v, element 3 out: cause
+  FAIL: Sv39, PMLEN 16: vlse64.v, element 3 out: tval got=25c3ffffc0100ff0 exp=ffffffffc0101008
+  PASS: Sv39, PMLEN 16: vlse64.v, element 3 out: mepc
+  FAIL: Sv39, PMLEN 16: vlse64.v, element 3 out: vstart got=0000000000000000 exp=0000000000000003
+  PASS: Sv39, PMLEN 16: vle64.v, ddc around the low half: cause
+  FAIL: Sv39, PMLEN 16: vle64.v, ddc around the low half: tval got=25c3ffffc0100ff0 exp=ffffffffc0100ff0
+  PASS: Sv39, PMLEN 16: vle64.v, ddc around the low half: mepc
+  PASS: Sv39, PMLEN 16: vle64.v, ddc around the low half: vstart
+  PASS: Sv39, PMLEN 16: vle64.v, element 1 at address 0: cause
+  FAIL: Sv39, PMLEN 16: vle64.v, element 1 at address 0: tval got=25c4000000000000 exp=0000000000000000
+  PASS: Sv39, PMLEN 16: vle64.v, element 1 at address 0: mepc
+  PASS: Sv39, PMLEN 16: vle64.v, element 1 at address 0: vstart
+  PASS: Sv39, PMLEN 16: vlseg2e64.v across the end, field 0 out: cause
+  FAIL: Sv39, PMLEN 16: vlseg2e64.v across the end, field 0 out: tval got=25c3fffffffffff8 exp=fffffffffffffff8
+  PASS: Sv39, PMLEN 16: vlseg2e64.v across the end, field 0 out: mepc
+  PASS: Sv39, PMLEN 16: vlseg2e64.v across the end, field 0 out: vstart
+  PASS: Sv39, PMLEN 16: vlseg2e64.v across the end, field 1 out: cause
+  FAIL: Sv39, PMLEN 16: vlseg2e64.v across the end, field 1 out: tval got=25c3fffffffffff8 exp=0000000000000000
+  PASS: Sv39, PMLEN 16: vlseg2e64.v across the end, field 1 out: mepc
+  PASS: Sv39, PMLEN 16: vlseg2e64.v across the end, field 1 out: vstart
+<<FAIL>>

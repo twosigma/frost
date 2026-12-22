@@ -1,0 +1,26 @@
+Copyright (c) 2026 John Goodacre.
+
+h_pm_end (hybrid): ruled expectation for FROST, written by hand
+
+The ruling: senvcfg.PMM masks data accesses made in integer pointer mode at
+effective privilege U, with PMLEN 7 or 16, as it does on FROST built without
+RVY. The address is transformed first: the masked bits become the sign
+extension of the highest bit kept under Sv39, and zeros without translation.
+ddc is then checked at the transformed address, and that address is the trap
+value. In capability pointer mode nothing is masked, whatever PMM holds.
+The riscv-cheri draft proposes the same (riscv-priv-integration.adoc, "Pointer
+Masking"; that text is not ratified).
+
+An access without translation that runs past the end of the masked address
+space (2^57 or 2^48 bytes) is inside infinite bounds only, as one that runs
+past 2^64 is without masking: the access that starts at the last bytes raises
+the CHERI fault under any finite ddc, also one that reaches past the end.
+Nothing depends on this but the cause, since no memory is there.
+
+The reference model has no pointer masking in a build with CHERI: PMM reads
+zero there and no address is transformed. There is therefore no model result
+to compare with. Every expected value in the program is written by hand from
+the Pointer Masking extension and the riscv-cheri specification, and the
+ruled console is one PASS line for each of its checks.
+expected/hybrid/h_pm_end.console is the model's run, which fails the checks
+that need masking.
