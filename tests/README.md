@@ -1673,6 +1673,19 @@ when it switches from disabled or dispatch to L1I access. With L1I idle,
 both the early and later counter reads must stay at zero. The control
 inhibits HPM3 across the switch and checks that the next L1I access counts.
 
+`pmu_accounting` also runs the
+[compressed indirect-jump checks](../verif/cocotb_tests/integration/test_cpu_top_pred_fence.py)
+from executable memory. After two aligned C.NOPs, slot 1 sees reserved
+`0x8002`, which expands to a JALR but must trap. The test checks the
+illegal-instruction trap, the serialization request and that the live
+`PRED_FENCE_INDIRECT` counter does not change. The counter measures cycles, so
+the legal C.JR control puts an untaken branch in ID while C.JR is in PD. ID
+has priority, leaving one cycle to count C.JR before the target reports
+success. Two more cases hold `0x8002` or a legal C.JR in either slot of the
+decoded queue behind an unresolved branch. Only the legal jump may stall the
+front end. The last case fetches a JALR whose upper half faults and checks
+that it traps without being counted.
+
 `coherence_l1d` holds a probe reply across a grant and checks single grant
 application, ordered read errors and installation of the following store.
 Its probe service case supplies P after the home bytes are ready. It checks
@@ -6289,14 +6302,14 @@ debug write address while the second mirror word is stalled. After a reset
 cancels that word, the bench checks the error response and watches through
 a fresh mirror to ensure the cancelled word never reaches instruction memory.
 `frost_async_reset` checks paired system reset with a stopped CPU or SoC
-clock, CPU state through the fabric and core releases, and power-on reset
-with a stopped SoC clock. Both targets check that
+clock, the CPU edges on which the registered fabric and core resets assert
+and release, and power-on reset with a stopped SoC clock. Both targets check that
 cold reset waits for a delayed CPU clock while programming clocks continue.
 
 `dma_cdc_reset` starts with a pending alias read and checks the first SoC
 edge, all five FIFO reset pairs and both sides of each channel. It also
 stops the SoC clock during `ndmreset` with a partial write and a stalled
-read. The CPU stops after two or three release edges. Both clocks must
+read. The CPU stops after four or five release edges. Both clocks must
 sample both pins high before either releases. Reusing the IDs must return
 only fresh data and responses. `dma_cdc_reset_seeded` runs the first-edge
 case with random startup state and no deposits. The bench parks the
@@ -6380,7 +6393,8 @@ compilation took 134 seconds for X3 and 91 seconds for VCU118. Run them with
 DDR reset with common and independent CPU clocks. Both entries enable RTL
 assertions. They pulse fabric reset with the SoC clock stopped and repeat
 the request during release. With a common clock the five output
-controls isolate immediately. The bench scores both sampler stages and
+controls isolate immediately. With independent clocks both CPU resets
+assert by the third CPU edge. The bench scores both sampler stages and
 distribution on each returning edge. For a single settled pulse the raw
 mask drops after edge 5, distribution after edge 8, the bridge after
 edge 9 and the CPU after edge 10.
@@ -6390,7 +6404,8 @@ BRAM firmware with the external DDR transport active. Each interrupts a
 pending coherent read or write with a core-only reset lasting one SoC
 clock. The common-clock test also straddles a single edge with a 2 ps
 pulse. The independent-clock test pulses reset for one simulation tick
-entirely between edges. Both check the bridge and ingress reset edges,
+entirely between edges, and requires each reset it raises on the third
+edge of that reset's clock. Both check the bridge and ingress reset edges,
 compare all CPU reset leaves with the SoC's CPU reset, reuse the read and
 write IDs after release, and check the copied byte and the returned credits.
 The independent-clock bench also interrupts a live read or write with a
@@ -6446,15 +6461,16 @@ to repeat the load.
 
 The [original queued-read trace](fixtures/memory_cdc_late_alias_core_reset_trace.txt)
 shows how the boot fetch once blocked the cold fill. The queued read and
-store pulse CPU reset after pushing the request into the crossing. They
-briefly pause the SoC clock to let the CPU's local release chain advance
-so both synchronized resets clear before the request leaves its FIFO.
-The SoC clears the abort before starting the alias. The read test requires
-a DDR fill and its `0xa5` data while ID 32 is stale. The master must discard
-the old alias reply before issuing the reboot fetch. The new hart must
-repeat the page walk and receive `0xa5` from the resident line within
-4,096 CPU cycles. The test checks both coherent reads and the single DDR
-line fill.
+store pulse CPU reset after pushing the request into the crossing, with
+the SoC clock paused. When it restarts, the request reaches the slave
+while both core resets are held. The SoC would abort an alias that starts
+then, so the test holds the slave's local port busy until the resets
+release. The SoC clears the abort before starting the alias. The read test
+requires a DDR fill and its `0xa5` data while ID 32 is stale. The master
+must discard the old alias reply before issuing the reboot fetch. The new
+hart must repeat the page walk and receive `0xa5` from the resident line
+within 4,096 CPU cycles. The test checks both coherent reads and the
+single DDR line fill.
 
 The stalled-AR cases hold DDR ARREADY low with an older speculative cold
 read in the SoC's AR skid buffer and the alias queued behind it in the

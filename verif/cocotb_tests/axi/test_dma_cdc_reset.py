@@ -200,7 +200,7 @@ async def dma_cdc_first_soc_edge(dut: Any) -> None:
 
 
 @cocotb.test(timeout_time=100, timeout_unit="us")
-@cocotb.parametrize(cpu_edges=[2, 3])
+@cocotb.parametrize(cpu_edges=[4, 5])
 async def dma_cdc_swap_stopped_clocks(dut: Any, cpu_edges: int) -> None:
     """Pause the CPU before or at local release while the SoC is still stopped."""
     bus = Crossing(dut)
@@ -243,17 +243,26 @@ async def dma_cdc_swap_stopped_clocks(dut: Any, cpu_edges: int) -> None:
     await ClockCycles(dut.i_cpu_clk, cpu_edges)
     await FallingEdge(dut.i_cpu_clk)
     bus.cpu.stop()
-    assert int(dut.gen_clock_resets.core_reset.b_reset.value) == int(cpu_edges < 3)
+    assert int(dut.gen_clock_resets.ndmreset_reset.b_reset.value) == int(cpu_edges < 5)
     assert bus.pins() == (0, 1)
 
-    # Run past the release of the unregistered pair. A fixed delay cannot
-    # substitute for a CPU edge while the registered SoC pin is high.
+    # Wait for the two-stage sampler and registered rst_core to assert (up to 4 SoC edges),
+    # then run past the unregistered pair release. A fixed delay cannot substitute
+    # for a CPU edge while the registered SoC pin is held by core_hold_soc.
     bus.soc.start(start_high=False)
+    for _ in range(4):
+        await FallingEdge(dut.i_clk)
+        if bus.pins() == (1, 1):
+            break
+    else:
+        raise AssertionError(
+            f"rst_core did not assert within 4 SoC edges: {bus.pins()}"
+        )
     for _ in range(12):
         await FallingEdge(dut.i_clk)
         assert bus.pins() == (1, 1)
-    assert int(dut.reset_request_soc.value) == int(cpu_edges < 3)
-    assert bus.overlap == [11, 0]
+    assert int(dut.reset_request_soc.value) == int(cpu_edges < 5)
+    assert bus.overlap[0] >= 11 and bus.overlap[1] == 0, bus.overlap
     bus.memory.requests.clear()
     for side in bus.beats:
         for beats in side.values():
@@ -292,3 +301,99 @@ async def dma_cdc_swap_stopped_clocks(dut: Any, cpu_edges: int) -> None:
             )
             for i in range(16)
         ]
+
+
+@cocotb.test(timeout_time=100, timeout_unit="us")
+async def test_ndmreset_and_sysreset_simultaneous_opposite_edges(dut: Any) -> None:
+    """Assert sysreset_q and dbg_ndmreset on opposite phases and recover cleanly."""
+    bus = Crossing(dut)
+    await bus.start()
+    jtag = JtagDriver(dut)
+    jtag.clk = dut.i_cpu_clk
+    await jtag.reset()
+    await jtag.reset()
+    dtm = Dtm(jtag)
+    await dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    bus.overlap = [0, 0]
+    await FallingEdge(dut.i_clk)
+    dut.sysreset_q.value = 1
+    await FallingEdge(dut.i_cpu_clk)
+    dut.dbg_ndmreset.value = 1
+    for _ in range(10):
+        await RisingEdge(dut.i_clk)
+        if bus.pins() == (1, 1):
+            break
+    else:
+        raise AssertionError(
+            "Simultaneous sysreset/ndmreset did not assert both domains"
+        )
+    await ClockCycles(dut.i_clk, 8)
+    await FallingEdge(dut.i_clk)
+    dut.sysreset_q.value = 0
+    await FallingEdge(dut.i_cpu_clk)
+    dut.dbg_ndmreset.value = 0
+    await bus.release()
+    data = bytes(range(32, 64))
+    bus.memory.write_bytes(READ, data)
+    assert await bus.dma.read_burst(0, 2, READ, 1) == data
+
+
+@cocotb.test(timeout_time=100, timeout_unit="us")
+async def test_asymmetric_slow_cpu_release_no_deadlock(dut: Any) -> None:
+    """Fast SoC releasing before slow CPU still releases CPU in bounded edges."""
+    bus = Crossing(dut)
+    bus.soc = Clock(dut.i_clk, 4, unit="ns")
+    bus.cpu = Clock(dut.i_cpu_clk, 20, unit="ns")
+    await bus.start()
+    bus.overlap = [0, 0]
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 1
+    await ClockCycles(dut.i_cpu_clk, 3)
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    saw_soc_released_first = False
+    for _ in range(40):
+        await RisingEdge(dut.i_clk)
+        src, dst = bus.pins()
+        if src == 0 and dst == 1:
+            saw_soc_released_first = True
+            break
+        if src == 0 and dst == 0:
+            break
+    if saw_soc_released_first:
+        for edge in range(1, 13):
+            await RisingEdge(dut.i_cpu_clk)
+            await Timer(1, unit="ps")
+            if bus.pins() == (0, 0):
+                break
+        else:
+            raise AssertionError("CPU reset deadlocked after SoC released first")
+    else:
+        await bus.release()
+    data = bytes(range(64, 96))
+    bus.memory.write_bytes(READ, data)
+    assert await bus.dma.read_burst(0, 4, READ, 1) == data
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+async def test_por_outlives_i_rst_no_x_or_hang(dut: Any) -> None:
+    """Hold i_power_on_rst high past i_rst deassertion and verify clean recovery."""
+    bus = Crossing(dut)
+    await bus.start()
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 1
+    dut.i_power_on_rst.value = 1
+    await ClockCycles(dut.i_clk, 6)
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    await ClockCycles(dut.i_clk, 8)
+    assert bus.pins() == (1, 1)
+    assert not int(dut.reset_hold_soc.value)
+    assert not int(dut.gen_clock_resets.reset_hold_cpu.value)
+    await FallingEdge(dut.i_clk)
+    dut.i_power_on_rst.value = 0
+    bus.overlap = [0, 0]
+    await bus.release()
+    data = bytes(range(96, 128))
+    bus.memory.write_bytes(READ, data)
+    assert await bus.dma.read_burst(0, 7, READ, 1) == data
