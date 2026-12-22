@@ -258,11 +258,22 @@ for (genvar engine = 0; engine < 2; engine++) begin : gen_route_probe
 end
 always_ff @(posedge i_clk)
   if (!rst) begin
-    if (hart.probe_valid_q)
+    // A probe page filter answer (pf_reply_q) keeps its captured probe in probe_q.
+    if (hart.probe_valid_q || hart.pf_reply_q)
       p_route_probe_owner : assert ((|engine_probe_owner) || (|captured_fill_owner));
-    if (l1d_r_valid) begin
+    // R carries a held probe's reply or a probe page filter answer (pf_reply_q),
+    // which holds no probe: a clean ProbeAck to a snapshot or read, whose first
+    // cycle is the Lookup (1) of a probe (3) that skips the array (pf_fast_q).
+    if (l1d_r_valid || hart.pf_reply_q || (hart.active && hart.pf_skip_q))
       p_route_reply_identity :
-      assert(hart.probe_valid_q && reply.tid==hart.probe_q.tid && reply.addr==hart.probe_q.addr);
+      assert(l1d_r_valid && (hart.probe_valid_q != hart.pf_reply_q) &&
+          reply.tid==hart.probe_q.tid && reply.addr==hart.probe_q.addr &&
+          (!hart.pf_reply_q || (reply.opcode==coherence_pkg::ProbeAck &&
+           reply.state==coherence_pkg::Invalid && !reply.data_valid && !reply.absorbed &&
+           (hart.probe_q.opcode==coherence_pkg::ProbeSnapshot ||
+            hart.probe_q.opcode==coherence_pkg::ProbeRead))) &&
+          (!hart.pf_skip_q || (hart.pf_reply_q && hart.phase_q==1 && hart.operation_q==3)));
+    if (l1d_r_valid) begin
       p_route_reply_opcode :
       assert((hart.probe_q.opcode==coherence_pkg::CheckSC && reply.opcode==
           coherence_pkg::CheckAck) || (hart.probe_q.opcode!=coherence_pkg::CheckSC &&
@@ -287,7 +298,9 @@ always_ff @(posedge i_clk)
         (ep_demand[0].opcode==coherence_pkg::Atomic || ep_demand[0].opcode==
             coherence_pkg::StoreConditional) &&
         hart.acquisition_q.addr=={hart.atomic_addr_q[31:5],5'b0});
-    if (hart.active && hart.operation_q==3 &&
+    // The probe page filter's Lookup cycle, with its answer on R, is no lookup.
+    if (hart.active && hart.operation_q==3 && !(hart.pf_fast_q && hart.pf_reply_q &&
+        !hart.probe_valid_q && hart.phase_q==1) &&
         (hart.phase_q==1 || hart.phase_q==2 || hart.phase_q==5 || hart.phase_q==7 ||
             hart.phase_q==8))
       p_route_probe_operation :
@@ -362,7 +375,7 @@ always_ff @(posedge i_clk)
     p_route_reply_format :
     assert(reply.hart==0 && reply.epoch==0 && reply.put_epoch==0 && !reply.error &&
         reply.addr[4:0]==0);
-    if (hart.probe_valid_q)
+    if (hart.probe_valid_q || hart.pf_reply_q)
       p_route_captured_probe_format :
       assert (hart.probe_q.epoch == 0 && hart.probe_q.addr[4:0] == 0);
   end

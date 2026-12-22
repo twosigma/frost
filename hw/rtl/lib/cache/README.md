@@ -16,6 +16,7 @@ benches compose these modules independently of the CPU hierarchy.
 | `coherent_hart_cache.sv` | CPU private L1D and L1I, instruction and walker bridges, and maintenance arbitration |
 | `coherence_cmo_agent.sv` | Sends a Zicbom operation to each home line in a 64-byte block and signals completion after the final release |
 | `coherence_l1d.sv` | MSI data cache with probes, tagged reads and eight ordered store records |
+| `coherence_l1d_page_filter.sv` | Counting page filter that answers snapshots and victim recalls for absent pages without an array lookup |
 | `coherence_home.sv` | Shared L2 home with sector ordering, dirty-data merge, configurable fills, lookup-only Prefetch service and streaming DMA placement |
 | `coherence_dma_ingress.sv` | Independent request lifetimes, read responses at grant and write responses after release, for the SoC's DMA port and a hart's line client |
 | `frost_cache.sv` | Generic line cache, used by the CPU L1I and the component hierarchy benches |
@@ -31,7 +32,7 @@ benches compose these modules independently of the CPU hierarchy.
 | `coherence_prefetch_pause.sv` | Holds new prefetch requests while DMA is offered or outstanding and for seven idle cycles after |
 | `line_port_axi_bridge.sv` | Line port to single-beat AXI4 master; line ids become AXI ids, and each response carries the error bit of its RRESP or BRESP. The NIC's DMA master is one |
 | [`axi_behavioral_memory.sv`](../../../sim/axi_behavioral_memory.sv) | Simulation-only DDR model: concurrent transactions, latency and jitter settings, optional out-of-order completion, and injected error responses |
-| `cache_perf_pkg.sv` | Per-cache performance events: access, hit, miss, writeback, refill and identified-prefetch pulses, the L1D hit path's hits, hit-under-miss, the outstanding-miss count, and two stall classes; and the L2's write costs: write misses that fetch their line, and writes that wait for a read of their line |
+| `cache_perf_pkg.sv` | Per-cache access, hit, miss, writeback, refill and identified-prefetch pulses. L1D tracks hit-path hits, hit-under-miss, outstanding misses, two stall classes and would-skip, skipped and forced probes. L2 tracks write misses that fetch their line and writes that wait for a read of their line. |
 | `*_test_harness.sv` | cocotb tops: line-cache hierarchy + bridge + memory (with a bench-paced hold on the bridge), arbiter + bridge + memory, and coherence endpoint, cluster, prefetch and reader harnesses |
 
 ## Line protocol
@@ -907,10 +908,13 @@ with the request identity and opcode. A partial final byte is included.
 SC acceptance requires
 endpoint 0 to be idle and excludes a selected grant. Grant processing and
 SC acceptance are mutually exclusive. Probe capture and service own local arbitration through R
-acceptance. Invalidation admission starts on P capture and keeps the captured
+acceptance. A probe page filter answer owns it only in its Lookup cycle.
+Invalidation admission starts on P capture and keeps the captured
 address until the CPU accepts admission. Ready grants, writes and maintenance request one local selection
 edge after R acceptance. An eligible read requests a turn after three completed
-probe replies. Grants and atomic writes take priority within that turn. A waiting data read
+probe replies. A filter answer that R accepts after its Lookup cycle while another
+probe waits on P gives the same turn, so a held P and a slow R cannot pass over
+ready local work. A stopped controller gives no turn. Grants and atomic writes take priority within that turn. A waiting data read
 can use the turn between hit-store installations. A selected local operation
 completes its array service before P is accepted. A local Modified atomic holds
 service from lookup through write installation and a registered release edge.
@@ -1346,7 +1350,9 @@ combines every completed input before the masked update or result becomes
 eligible; a write-ack handshake that completes the service selects last
 among the inputs of the DMA merge's enable. Error replies preserve dirty ownership. Probe replies have
 separate ownership from CPU reads, pending stores and PutM presentation.
-A pending probe reply prevents local grant selection until R acceptance.
+A pending probe reply prevents local grant selection until R acceptance,
+except for a probe page filter answer. After its Lookup cycle, Idle can select
+local work while R waits, unless another probe waits on P.
 Grant application requires the private request endpoint to accept the grant.
 ReadOnceIF, ReadOncePTW and DMARead use ProbeSnapshot. It returns the
 installed sector and grants the reader no data-cache permission. A resident
@@ -1368,7 +1374,9 @@ home takes two clocks to read them and one to freeze them for PutM
 when the writeback slot is ready.
 A ProbeRead of M merges dirty bytes and leaves S. ProbeInvalidate leaves I
 after the CPU cut. CheckSC returns the selected reservation result.
-An ordinary probe starts its tag request on P capture when the array is ready.
+An ordinary probe starts its tag request on P capture when the array is ready,
+unless the probe page filter's defer mode moves a snapshot or read probe's
+request to Lookup.
 Its reply forms on the edge that applies its state update, or on the lookup
 edge when no state changes, once the required cut is done. A state-only array
 update needs no data-write wait. A held R preserves its payload and prevents
@@ -1380,6 +1388,61 @@ CheckSC samples the reservation after capture.
 Probe lookups read private data only for an M hit. A clean read probe leaves
 the tag and bytes untouched. The first snapshot of an M version, a downgrade
 from M and an invalidation of a resident copy update only the tag.
+
+### Probe page filter
+
+`coherence_l1d_page_filter` lets the L1D answer a ProbeSnapshot, or a
+ProbeRead that recalls a victim (reason Replace, which a `cbo.clean` recall
+also uses), for an absent 4 KiB page without an array lookup. Up to 256 buckets, one
+per set for smaller L1Ds, each count the valid tags of the pages that hash
+to them. The hash folds the page number by XOR,
+so each aligned block of as many pages as buckets takes every bucket once,
+though not in page order (with 256 buckets, pages 255 and 256 take buckets
+255 and 1). The counts follow the array's
+tag write port. A shadow holds each way's validity and bucket, one block RAM
+per way. The tag write reads its set. The next stage takes the replaced
+way's entry, forwarded when the previous edge wrote that way, writes the new
+entry, increments the new bucket and decrements the old. Increments and
+decrements accumulate in two arrays modulo `2**PROBE_FILTER_COUNT_BITS`
+(eight bits by default, which count one fully resident page's 128 sectors
+exactly), so a count is their difference. An increment that would reach the
+modulus sets the bucket's sticky saturation bit, which clears only on reset
+or when no tag is valid, no tag write is in flight and nothing is live. A
+bucket is clear when its count is zero, it has not saturated, no registered
+tag write to it is in flight, and no request endpoint, store record or
+write-back slot holds a sector of a page in it. The L1D asks only from Idle,
+which never updates a tag, so no write on the tag port shares the answer's
+cycle.
+
+The filter's answer reaches only flip-flop inputs. The P ready signal,
+the capture condition and the hit path see no new logic. Defer mode is a register that
+the previous snapshot or read probe's answer sets. A snapshot or victim
+recall captured in defer mode whose bucket is clear is answered by the
+filter. R is valid on the next cycle with ProbeAck, Invalid and no data.
+The controller makes no array request, and the probe never holds off the
+hit path. In defer mode a snapshot or read probe does not launch its lookup at
+capture, so one whose bucket is not clear launches from Lookup a cycle later,
+as a probe captured while the array is busy does. Atomics, an LR
+reservation, maintenance, an owed `cbo.zero` twin and a cut in progress keep
+every probe on the full path. ProbeInvalidate always takes it, with the CPU
+cut that clears L0 entries and reservations. CheckSC takes the full path
+and checks the reservation without starting a cut. Only ordinary Lookup
+requests are suppressed on a fast reply. Idle launches and all three
+write successors still use the array request handshake. A stalled fast
+reply holds every R bit and blocks new probes and write overlap. Independent
+local work can resume after its Lookup cycle. If a stop freezes Lookup,
+the request stays canceled until the controller advances, even if R has
+already accepted the answer.
+
+`PROBE_FILTER` selects the mode, by default from the `FROST_L1D_PROBE_FILTER`
+macro (2). Mode 0 removes the filter. Mode 1 counts what the filter would
+answer without changing any reply or timing. Mode 2 answers. An L1D with one
+set builds no filter. `o_probe_filter_events` pulses `would_skip` for a
+captured probe the filter clears, `skipped` for one it answers and `forced`
+for a captured snapshot or read probe that takes the lookup.
+`coherent_hart_cache` passes them out as `o_l1d_probe_filter_events`, which
+no hardware performance counter selects yet. Simulation prints the totals at
+the end of a run.
 
 Every M sector has a resident L2 merge destination, or a fill that blocks
 its line until the destination is installed. Clean S and L0 copies

@@ -104,6 +104,17 @@ package cache_perf_pkg;
     logic write_read_waiting;
   } cache_write_perf_events_t;
 
+  // L1D probe page filter events (pulses; see the cache README, Probe page
+  // filter). would_skip: a captured ProbeSnapshot or victim-recall ProbeRead
+  // whose page the filter clears, in the observing and the active mode;
+  // skipped: one the filter answers (active mode); forced: a captured
+  // ProbeSnapshot or ProbeRead that takes the array lookup.
+  typedef struct packed {
+    logic would_skip;
+    logic skipped;
+    logic forced;
+  } l1d_probe_filter_perf_events_t;
+
   typedef struct packed {
     cache_instance_perf_events_t l1i;
     cache_instance_perf_events_t l1d;
