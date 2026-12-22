@@ -3343,7 +3343,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "lq_sq_commit_window.sby",
         "Cached loads that probe, launch or forward around a store's registered commit "
-        "return the bytes program order gives them",
+        "return the bytes program order gives them, checked on a symbolic byte of the "
+        "first two dwords of one sector",
         tasks=(
             "bmc",
             "bmc_warm",

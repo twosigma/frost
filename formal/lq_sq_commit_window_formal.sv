@@ -19,19 +19,21 @@
 //
 // The ROB head passes a retiring store one cycle before the queues receive its
 // registered commit. Cached loads may probe, launch and take their verdict in
-// any cycle around that window. The program is two stores and two loads in one
-// 32-byte sector, with free sizes, offsets and data. The loads follow the
-// stores, or the first load precedes them and warms the L0. Dispatch and store
-// issue are fixed. Load issue, retirement (one or two operations) and every
-// memory latency are free. Each load must return the bytes that program order
-// gives it, checked through one symbolic byte.
+// any cycle around that window. The program is two stores and two loads in the
+// first two dwords of one 32-byte sector, with free sizes, dword, offsets and
+// data. The loads follow the stores, or the first load precedes them and warms
+// the L0. Dispatch and store issue are fixed. Load issue, retirement (one or two
+// operations) and every memory latency are free. Each load must return the bytes
+// that program order gives it, checked through one byte of the two dwords. The
+// dword and the byte lane are symbolic.
 //
 // The L1D is a model. A write is pushed into one of two store records, which
-// holds its words until it reaches memory in a later, free cycle. A read
-// samples the byte in any cycle from its launch to its response, from memory
-// or from a live record, and every other returned byte is unconstrained. The
-// model answers any launch the load queue makes, so the load queue's own holds
-// and fill rules must keep a stale byte out of the results and the L0.
+// holds its words until it reaches memory in a later, free cycle. A read of the
+// checked dword samples the byte in any cycle from its launch to its response,
+// from memory or from a live record, and every other returned byte is
+// unconstrained. The model answers any launch the load queue makes, so the load
+// queue's own holds and fill rules must keep a stale byte out of the results and
+// the L0.
 module lq_sq_commit_window_formal #(
     // 0: stores drain through the write buffer. 1: the direct L1D route.
     parameter bit DIRECT = 1'b0,
@@ -66,8 +68,9 @@ module lq_sq_commit_window_formal #(
   // ===========================================================================
   (* anyconst *) logic [3:0][2:0] any_offset;
   (* anyconst *) logic [3:0][1:0] op_size;
-  (* anyconst *) logic [3:0] op_other_dword;
+  (* anyconst *) logic [3:0] op_dword;
   (* anyconst *) logic [63:0] store_a_value, store_b_value;
+  (* anyconst *) logic watch_dword;
   (* anyconst *) logic [2:0] watch_lane;
   (* anyconst *) logic [7:0] initial_byte;
 
@@ -77,7 +80,7 @@ module lq_sq_commit_window_formal #(
     // Natural alignment.
     assign op_offset[op] = any_offset[op] & ~(3'((4'd1 << op_size[op]) - 4'd1));
     wire [7:0] strobe = riscv_pkg::mem_strobe_for(op_size[op], op_offset[op]);
-    assign op_covers[op] = !op_other_dword[op] && strobe[watch_lane];
+    assign op_covers[op] = op_dword[op] == watch_dword && strobe[watch_lane];
   end
   wire [2:0] store_a_byte = watch_lane - op_offset[StoreA];
   wire [2:0] store_b_byte = watch_lane - op_offset[StoreB];
@@ -166,7 +169,7 @@ module lq_sq_commit_window_formal #(
   // The look-ahead tag precedes the address packet by one cycle.
   wire [TagW-1:0] pick_tag = TagW'(FIRST_TAG) + TagW'(pick);
   wire [TagW-1:0] issue_tag = TagW'(FIRST_TAG) + TagW'(issue_q);
-  wire [XLEN-1:0] issue_addr = Sector | XLEN'({op_other_dword[issue_q], op_offset[issue_q]});
+  wire [XLEN-1:0] issue_addr = Sector | XLEN'({op_dword[issue_q], op_offset[issue_q]});
   riscv_pkg::lq_addr_update_t load_address;
   riscv_pkg::sq_addr_update_t store_address;
   riscv_pkg::sq_data_update_t store_data;
@@ -402,7 +405,7 @@ module lq_sq_commit_window_formal #(
   logic [1:0] owed_q;
   wire [3:0] dword_words = {2'b0, |write_strb[7:4], |write_strb[3:0]};
   wire [7:0] push_words = {4'b0, write_addr[3] ? dword_words << 2 : dword_words};
-  wire push_byte = write_en && !write_addr[3] && write_strb[watch_lane];
+  wire push_byte = write_en && write_addr[3] == watch_dword && write_strb[watch_lane];
   wire [7:0] push_value = write_data[watch_lane*8+:8];
   // A record cannot drain before it is visible to the holds.
   wire record_drain = record_valid_q[0] && offer_drain;
@@ -461,6 +464,7 @@ module lq_sq_commit_window_formal #(
   logic [SlotW-1:0] read_id;
   logic [Slots-1:0] read_live_q;
   logic [Slots-1:0][7:0] read_byte_q;
+  // The slot's read is of the dword that is not checked.
   logic [Slots-1:0] read_other_q;
   wire [7:0] newest_record_byte = record_byte_valid_q[1] ? record_byte_q[1] : record_byte_q[0];
   wire [7:0] sampled_byte = sample_record && |record_byte_valid_q ? newest_record_byte :
@@ -476,7 +480,7 @@ module lq_sq_commit_window_formal #(
       if (rst) read_live_q[slot] <= 1'b0;
       else if (read_en && read_id == SlotW'(slot)) read_live_q[slot] <= 1'b1;
       else if (response_valid && response_slot == SlotW'(slot)) read_live_q[slot] <= 1'b0;
-      if (read_en && read_id == SlotW'(slot)) read_other_q[slot] <= read_addr[3];
+      if (read_en && read_id == SlotW'(slot)) read_other_q[slot] <= read_addr[3] != watch_dword;
       if ((read_en && read_id == SlotW'(slot)) || sample_again[slot])
         read_byte_q[slot] <= sampled_byte;
     end
@@ -682,7 +686,9 @@ module lq_sq_commit_window_formal #(
       op_covers[Watched];
   logic [SlotW-1:0] probe_slot_q;
   // A read of the first load, launched beside a store's commit and kept, until
-  // its response. The store covers another byte of its dword.
+  // its response. The store covers the checked byte, and the load reads another
+  // byte of its dword. The flag records a push of the checked byte in that
+  // interval.
   logic kept_live_q, kept_pushed_q, kept_returned_q;
   logic [SlotW-1:0] kept_slot_q;
   wire kept_response = kept_live_q && response_valid && response_slot == kept_slot_q;
@@ -703,12 +709,12 @@ module lq_sq_commit_window_formal #(
       kept_returned_q <= 1'b0;
     end else begin
       if (read_kept && commit_cycle_q && watched_q && op_covers[StoreA] && !op_covers[LoadA] &&
-          !op_other_dword[LoadA]) begin
+          op_dword[LoadA] == watch_dword) begin
         kept_live_q   <= 1'b1;
         kept_slot_q   <= probe_slot_q;
-        kept_pushed_q <= write_en;
+        kept_pushed_q <= push_byte;
       end else if (kept_response) kept_live_q <= 1'b0;
-      else if (kept_live_q && write_en) kept_pushed_q <= 1'b1;
+      else if (kept_live_q && push_byte) kept_pushed_q <= 1'b1;
       if (kept_response && kept_pushed_q) kept_returned_q <= 1'b1;
     end
     if (!rst) begin
@@ -732,8 +738,8 @@ module lq_sq_commit_window_formal #(
       if (!rst)
         c_probe_on_second_commit : cover (check_valid && !commit_q && commit_2_q && watched_checks);
   end else begin : gen_after_stores
-    // The store reaches the L1D while the kept read is in flight, and the
-    // second load then returns the stored byte.
+    // The stored byte reaches the L1D while the kept read is in flight, and the
+    // second load then returns it.
     always_ff @(posedge i_clk)
       if (!rst)
         c_kept_read_across_drain :
