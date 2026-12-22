@@ -145,7 +145,15 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
     output logic o_hp_ready,
     output logic o_hp_hit,
     output logic [63:0] o_hp_dword,
-    output logic [63:0] o_hp_data
+    output logic [63:0] o_hp_data,
+    // The tag RAM's writes, for a structure that mirrors tag validity (the
+    // L1D probe page filter): the reset walk, which clears every way of
+    // o_tag_init_set, the simulation bulk clear, and each update (one way).
+    // They write the RAM only out of reset; the receiver shares i_rst.
+    output logic o_tag_init,
+    output logic [SetBits-1:0] o_tag_init_set,
+    output logic o_tag_init_bulk,
+    output logic o_tag_update
 );
 `ifndef SYNTHESIS
 `ifdef FORMAL
@@ -292,6 +300,9 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
   wire [SetBits-1:0] update_set = i_update_addr[OffsetBits+:SetBits];
   wire write_offer = i_update_valid && phase_q == Idle;
   assign o_init_done = phase_q != Init;
+  assign o_tag_init = phase_q == Init;
+  assign o_tag_init_set = init_set_q;
+  assign o_tag_init_bulk = init_bulk_clear;
   // Compare both hit-port stages before the write offer arrives. Leave
   // readiness independent of a same-set hit when there is no offer.
   (* keep = "true" *)wire ready_without_offer;
@@ -300,6 +311,7 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
   assign ready_with_offer = ready_without_offer && !(Overlap && hp_inflight);
   assign o_update_ready = ready_with_offer || (ready_without_offer && !i_update_valid);
   assign update_fire = i_update_valid && o_update_ready;
+  assign o_tag_update = update_fire;
   wire [ADDR_WIDTH-1:0] request_addr = Overlap && i_req_launch ? i_launch_addr : i_req_addr;
   wire locked_set = i_req_addr[OffsetBits+:SetBits] == write_set_q;
   assign o_req_ready = phase_q == Idle && !i_update_valid &&

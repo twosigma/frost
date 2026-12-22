@@ -301,6 +301,9 @@ resetful packet writer, two reference endpoints and a selector check the
 capture, lifetime and every W offer, including the first cycle of a stall.
 A probe saves the matched generation before the reply copies it. The
 comparison follows that copy through R independently of slot retirement.
+A separate check tracks a filter answer and its canceled lookup through
+independent R acceptance and controller stops. The lookup stays canceled
+until the controller advances, even when the stop input pulses.
 Invalid reset payloads may differ until their first write.
 
 The depth-180 `cover` and `cover_withdraw` tasks drive stores to both sectors,
@@ -428,7 +431,7 @@ shadow-tag and insert-lookup checks), `coh_l1d_stream_read_status_prove`
 (read-status, read-turn, grant-attribute, snapshot-owner and atomic-identity
 checks, using the `coh_l1d_stream_path_slots_prove` hit-path slot lemma), and
 `coh_l1d_stream_snapshot_hold_prove` (independent snapshot probe-reply image
-and hold checks) partition the unbounded stream assertions. All four
+and hold checks) partition the unbounded stream assertions. The control proof uses three-step induction. All four
 `line_client_link` BMCs (`line_link0_bmc`, `line_link1_bmc`,
 `line_link1_four_bmc`, and `line_link1_eight_bmc`) preserve undefined bits with
 `memory_map -keepdc` and `opt -keepdc`. The L1D, store-boundary,
@@ -1769,11 +1772,16 @@ upstream ownership, snapshot and `coh_l1d_stream_path_slots_prove` hit-path
 slot lemmas), `coh_l1d_stream_snapshot_hold_prove` (2 snapshot probe-reply
 image and hold assertions, 5 minutes, independent PDR with no lemma
 assumptions), and `coh_l1d_stream_prove` (138 remaining control assertions,
-66 minutes, PDR). `coh_l1d_stream_path_slots_prove` (5 minutes, 4-step
+66 minutes, three-step Boolector induction with 17 additional control
+invariants). `coh_l1d_stream_path_slots_prove` (5 minutes, 4-step
 word-level Boolector induction) proves the 22 `PATH_SLOTS_PROOF` hit-path slot
 unownedness and exclusion lemmas on the full-array eight-endpoint stream model
 (matching `coh_l1d_stream_owned_prove`, with no cutpoints), assuming only the
 45 lemmas from `coh_l1d_stream_owned_prove`.
+The stream branch of `coherence_l1d_boundary.svh` checks
+reply and lookup ownership, legal phase and operation pairs, and the
+acquisition and write state of endpoint zero. The helpers introduce no
+additional assumptions. Separate count checks protect both assertion sets.
 `coh_l1d_stream_snapshot_prove` uses 8-step induction to prove snapshot
 invariants, including absorbed-PutM ownership, on the same stream model. It
 uses the read ownership, array-progress and hit-path load-kind lemmas from
@@ -2303,11 +2311,11 @@ unrestricted `equiv_simple` and `equiv_status -assert`.
 `UNDEFINED_OPENING_TWINS` is empty.
 
 The L1D twin names the internal combinational terms of
-`coherence_read_flags.sv` in both forms after naming the free cells.
-This compares the retained ready bits before completion and response
-masking, even when those terms have no RTL signal names. Each form
-requires a nonempty wire selection and excludes free cells from this
-second naming pass. The register, free-cell and comparison point checks
+`coherence_l1d_page_filter.sv` and `coherence_read_flags.sv` in both
+forms after naming the free cells. This compares internal filter logic
+and the retained ready bits before completion and response masking, even
+when those terms have no RTL signal names. Each selection must contain
+wires and exclude free cells in both forms. The register, free-cell and comparison point checks
 still apply to the complete L1D.
 
 For `coherence_l1d_twin`, keep `!ep_borrowed_done_next[ep]` as the outer `if`
@@ -3758,7 +3766,7 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherence_control` (`coh_arbiter*`) | Captured payloads equal the selected input at each valid presentation. Selection matches circular priority at three, eight and twenty-four inputs, including held-valid (`HOLD_VALID=1`) and idle pass-through (`BYPASS_IDLE=1`) modes; `coh_arbiter_result_prove` checks eight inputs with held-valid and idle pass-through together, with companion depth-20 covers (`coh_arbiter_cover`, `coh_arbiter24_cover`, `coh_arbiter_held_cover`, `coh_arbiter_bypass_cover`). Assumes initial reset and held input payloads until acceptance |
 | `coherence_prefetch_agent` | Unbounded ownership proofs at 32- and 64-byte line sizes with the default three data identities and the instruction identity, plus one- and two-identity data tables beside it and a four-identity data table without it. Checks D and C stability, address and identity matching, Error completion, pause behavior, each table's identity bounds against its endpoints, free-slot admission against an occupancy count, no two live identities on one line, and identity retention until U. Successor detection and page-offset prediction are checked against full-width addition. Only initial reset is assumed; G/U inputs, training, room, pause and backpressure are arbitrary. Composed arbiters assert their producer hold contracts. Covers through 40 cycles reach four live identities, errors, dropped duplicates from both tables, release and reset. Fill semantics and full-home progress are checked by the integration benches |
 | `coherence_link` | A link between the hart and the cluster memory. With no stages every output equals its input. Always-taken, one-credit and mirrored links at one and two stages, unbounded: the k-th message the receiver takes is the k-th the sender handed over, with its payload (an arbitrary k); an always-taken message appears exactly `STAGES` cycles after the sender's handshake; a mirrored sender's handshake follows the receiver's by exactly `STAGES` cycles, on the payload taken, and no copy is taken twice; the one-credit link holds at most one message. Credit links with three and five credits check the same order and payload and the credit count to 28 frames. Assumes initial reset, a sender that holds each offer until its handshake, and an always-taken link's receiver taking each message. Covers deliver four messages |
-| `coherence_sc_wa` | Composed unbounded proof (`sc_wa_s0_prove` through `sc_wa_s3_prove`, depth-2 k-induction with zero assumptions) discharging the standalone `coherence_l1d` environment assumption that a StoreConditional receiving `GrantM` (`!error`) has no live same-sector `wb_live` slot, across `LINK_STAGES = 0, 1, 2, 3` (covering `gen_wires`, `gen_one_stage`, `gen_stages`, and `gen_middle` in `coherence_link`, with `WITHDRAW_ABSORBED_W = (LINK_STAGES != 0)`). Instantiates production `coherence_l1d` (`L1D_MISSES = 1`), production `coherence_home` (with its real `coherence_home_array`, `coherence_home_engine`, `coherence_home_completions`, `coherence_seat_select`, PutM/PutAck FSM, FillRecall/FillInstall FSM, writeback slot, forward path, and arbiters), a legal DMA requester, a free-latency memory responder, and all eight real `coherence_link` channels. In production `coherence_home`, `put_live[put] = put_busy_q[put] && !array_token_onehot[RESULTS+FILLS+put]` excludes self-blocking only on a put's own `PutDecision` lookup; on every engine decision `array_token_onehot[RESULTS+FILLS+put]` is zero (proven by `p_engine_put_token_excl`), so same-sector engine decisions remain blocked by `put_blocks` until `PutAck` hands `WA` to `o_wa`, and `p_inv_sc_no_put_busy` proves no same-sector put is busy while a StoreConditional `GrantM` is produced or in flight. This proof applies to the one-endpoint configuration. The eight-endpoint combined-feature exclusion is proved separately by `coherence_l1d_home` for direct links and `coherence_l1d_link` for one through three register stages, using production shared D/C links. Also asserts no fatal errors and that every always-taken link receiver (`WA`, `G`, `U`, `R`) takes every valid packet. Matching cover tasks (`sc_wa_s0_cover` through `sc_wa_s3_cover`, depth 200, `vcd_sim on`, primary-input-only `COVER_MODE = 1` with zero assumptions) reach all 14 witnesses: StoreConditional `GrantM` and `GrantFail`, ordinary and absorbed `PutM` writeback acknowledgements, same-sector ordinary and absorbed `WA` before StoreConditional `GrantM`, other-sector `wb_live` beside StoreConditional `GrantM`, dirty `ProbeSnapshot` replies before StoreConditional `GrantM`, a same-sector put holding `array_token` (`!put_live`) while SC is live at home, an SC engine decision blocked by `put_blocks`, a StoreConditional `GrantM` on the cycle a different-sector put holds `array_token`, a dirty-victim `FillRecall` before StoreConditional `GrantM`, and two additional store-conditional writeback-exclusion witnesses. `sc_wa_general_bmc` (depth 56) and `sc_wa_general_cover` (depth 56, `skip 45`) provide bounded depth-56 two-endpoint, four-way, two-fill evidence checking the same exclusion property under unconstrained general read, LR/AMO, store, maintenance, memory, and DMA traffic without `COVER_MODE` scheduling (per-task limits live in `formal/coherence_sc_wa.sby`), with 8 covers witnessing SC `GrantM` alongside LR/AMO, maintenance, multi-endpoint full-line hints, and backpressure. This bounded two-endpoint check supplements the single-endpoint unbounded induction (`sc_wa_s0_prove`–`sc_wa_s3_prove`) and does not unboundedly discharge the standalone `coherence_l1d` contract for larger `L1D_MISSES=3/8` geometries beyond depth 56 |
+| `coherence_sc_wa` | Composed unbounded proof (`sc_wa_s0_prove` through `sc_wa_s3_prove`, depth-2 k-induction with zero assumptions) discharging the standalone `coherence_l1d` environment assumption that a StoreConditional receiving `GrantM` (`!error`) has no live same-sector `wb_live` slot, across `LINK_STAGES = 0, 1, 2, 3` (covering `gen_wires`, `gen_one_stage`, `gen_stages`, and `gen_middle` in `coherence_link`, with `WITHDRAW_ABSORBED_W = (LINK_STAGES != 0)`). Instantiates production `coherence_l1d` (`L1D_MISSES = 1`), production `coherence_home` (with its real `coherence_home_array`, `coherence_home_engine`, `coherence_home_completions`, `coherence_seat_select`, PutM/PutAck FSM, FillRecall/FillInstall FSM, writeback slot, forward path, and arbiters), a legal DMA requester, a free-latency memory responder, and all eight real `coherence_link` channels. The proof tasks read the RTL with `PAGE_FILTER_PROOF`: the L1D probe page filter's own invariants join the induction, and `gen_filter_ref` ties the filter's reference copy of the tag RAM to the array's tags in every set the reset walk has passed, so the filter's answers to snapshots and victim recalls stay inside the proven inclusion. In production `coherence_home`, `put_live[put] = put_busy_q[put] && !array_token_onehot[RESULTS+FILLS+put]` excludes self-blocking only on a put's own `PutDecision` lookup; on every engine decision `array_token_onehot[RESULTS+FILLS+put]` is zero (proven by `p_engine_put_token_excl`), so same-sector engine decisions remain blocked by `put_blocks` until `PutAck` hands `WA` to `o_wa`, and `p_inv_sc_no_put_busy` proves no same-sector put is busy while a StoreConditional `GrantM` is produced or in flight. This proof applies to the one-endpoint configuration. The eight-endpoint combined-feature exclusion is proved separately by `coherence_l1d_home` for direct links and `coherence_l1d_link` for one through three register stages, using production shared D/C links. Also asserts no fatal errors and that every always-taken link receiver (`WA`, `G`, `U`, `R`) takes every valid packet. Matching cover tasks (`sc_wa_s0_cover` through `sc_wa_s3_cover`, depth 200, `vcd_sim on`, primary-input-only `COVER_MODE = 1` with zero assumptions) reach all 14 witnesses: StoreConditional `GrantM` and `GrantFail`, ordinary and absorbed `PutM` writeback acknowledgements, same-sector ordinary and absorbed `WA` before StoreConditional `GrantM`, other-sector `wb_live` beside StoreConditional `GrantM`, dirty `ProbeSnapshot` replies before StoreConditional `GrantM`, a same-sector put holding `array_token` (`!put_live`) while SC is live at home, an SC engine decision blocked by `put_blocks`, a StoreConditional `GrantM` on the cycle a different-sector put holds `array_token`, a dirty-victim `FillRecall` before StoreConditional `GrantM`, and two additional store-conditional writeback-exclusion witnesses. `sc_wa_general_bmc` (depth 56) and `sc_wa_general_cover` (depth 56, `skip 45`) provide bounded depth-56 two-endpoint, four-way, two-fill evidence checking the same exclusion property under unconstrained general read, LR/AMO, store, maintenance, memory, and DMA traffic without `COVER_MODE` scheduling (per-task limits live in `formal/coherence_sc_wa.sby`), with 8 covers witnessing SC `GrantM` alongside LR/AMO, maintenance, multi-endpoint full-line hints, and backpressure. This bounded two-endpoint check supplements the single-endpoint unbounded induction (`sc_wa_s0_prove`–`sc_wa_s3_prove`) and does not unboundedly discharge the standalone `coherence_l1d` contract for larger `L1D_MISSES=3/8` geometries beyond depth 56 |
 | `coherence_prefetch_pause` | An independent bitmap of eight DMA identities and a seven-cycle activity history check the admission pause. Assumes responses name live identities and admissions use free identities or simultaneous release. Covers reach eight outstanding lines, simultaneous identity reuse and return to idle |
 | `coherence_endpoints` | Unbounded held-payload, identity lifetime, completion ordering, keyed cancellation, and fatal-data retention properties for the request, home, PutM, and queue endpoints. Assumes initial reset, held service results under backpressure, and masked ordinary W selection after absorption. Cover tasks reach ordinary completion and absorbed cancellation. `layout32` and `layout56` check channel layout and active slot-1 put release to depth 10 alongside `layout32_cover` and `layout56_cover` (`c_put1_active_release`), and `put_slot1_prove`/`put_slot1_cover` prove and witness slot 1 directly. The wide home task uses 56-bit addresses and 16 fill identities. `home_late_prove` and `home_late_cover` repeat the home endpoint proof and cover with `D_DATA_LATE=1`, checking the late write-data capture enables and late-data assertion alongside the endpoint's existing safety properties. The pending-mask tasks prove equality with an admission-clear reference and an empty mask in Idle and SendU at both address widths, assuming only an initial reset. Their cover reaches release after an absorption. The request phase tasks compare encoded and local phase updates against an independent encoded reference under arbitrary binary inputs after initial reset. Equality includes all outputs during invalid and reset cycles, payload registers and phase occupancy. They prove one-hot occupancy for data slots 0 and 7 and PTW slot 0 at 32/56 bits, excluding internal state corruption, and cover a complete request lifecycle. These are endpoint safety proofs, not a proof of a cache coherence sequencer or arbitration progress |
 | `coherence_control` (`coh_c_payload_prove`, `coh_c_payload_wide_prove`) | At 50 and 74 bits, arbitrary masks give the OR of the selected packets outside reset. Independent checks compare each one-hot result with its complete input and require zero for idle. The matching `coherence_control_cover` tasks reach idle with all input bits set and isolate each source against zero neighbors. |
@@ -4114,8 +4122,10 @@ the search. A positive cover alone does not prove a safety property.
 | `tomasulo_memory_boundary` | The concrete wrapper with the coherent memory settings, a 512-entry deferred L0, real SQ and buffer, and the LQ's registered indices. The cut line holds through the cut. The LQ supplies both fill terms without the standalone cache assumption. Replies need outstanding owners, including dropped slots. Zero and pass replies can wait. Translation and CSR flush are free. A successful non-PMA walk response must place the entire 4 KiB, 2 MiB or 1 GiB leaf outside cached DDR. The PTW uses an uncached alias or faults on overlap. Allocation keeps the ROB's one-serializing-class contract, as the dedicated commit-bus target does through the ROB's own assumptions. Commit-time recovery arrives the cycle after a mispredicted branch retires, with the partial flush, as the controller raises it. The BMC keeps all wrapper, buffer and cache assertions, omits the per-frame assumption query and checks frames 0-4. At depth 11 the integrated BMC checks 18 buffer, cache-boundary and index assertions over frames 0-10, including the single-completion check at frame 9. [First legal buffered FENCE](#first-legal-buffered-fence) establishes step 12 as the earliest legal retirement of a watched plain FENCE under the buffer cover's input ties. Four cover tasks separate forwarding and delayed zero, fence drain, L0, and recovery. They drop the assertions and keep the cones of the goals and assumptions. |
 | `coherence_l1d_boundary` | Single-endpoint CPU-side triggers, with the original protocol assumptions. The accepted SC plus simultaneous ordinary store is a negative control, also isolated in `cover_sc_pressure`. LocalCheck, ID reuse, delayed local SC write and checked probe are separate goals. This checks the consumer's scope only. |
 | `coherence_l1d_cut_wait` | A single invalidating probe and a competing read, with both cut latencies free. Check owner and payload retention and keep the original bounded probe-age assertion. Cover release after exceeding both partner deadlines. |
+| `coherence_l1d_filter_overlap` | Local joint jobs check real initialization, owner and tag shadows, page-filter decisions, write retirement, successor selection, stop and reset across production L1D geometries. For the active and observation modes, the base case and induction each check four slot assertions. The first index is free. The others check the written, prior and queried slots. Induction uses the conclusion indices throughout its window. The slot to owner and ticket to holder maps bound the population of each unsaturated bucket by its count. |
+| `coherence_l1d_page_filter` | The L1D probe page filter. On a four-set, two-way filter with four buckets of two-bit counts, k-induction proves that a clear query has no valid tag and no live entry in its bucket, that no decrement underflows, that the block RAM read with forwarding returns the replaced way's entry and that saturation clears only when the filter is empty; a cover reaches a clear query with valid tags, saturation and its clearing. On the two-set, one-way L1D with its own environment assumptions, a depth-30 BMC, which has a 3,600 s budget, checks that filter answers come only from snapshots and ProbeReads with reason Replace, reply on the next cycle with ProbeAck and Invalid while the array sees no request, and leave ProbeInvalidate's cut intact; that after a reply accepted while local work is ready, local work gets an Idle selection P does not hold, or is already in the controller, before another such reply, including a filter reply that R accepts late while the next probe waits; and that a stopped controller gives no turn. Covers reach an accepted filter answer and a late one with a probe waiting. `tests/test_coherence_l1d_page_filter_mutations.py` removes the pending-write, saturation and decrement guards, admits ProbeInvalidate or any ProbeRead, lets the filter's Lookup cycle request the array, drops the turn after a late filter reply and lets a stopped controller give a turn, and requires each to fail. |
 | `coherent_hart_cache_publication` | Production caches with both DMA requesters. Check and witness all four symbolic RSW values on the finite schedule, including a PTW access-fault exit. Require IF, line and walk completion by frame 199 on that schedule. Trace four records, accepted DMA and the fence separately, and search through frame 239 for late responses. `bmc_free_channels` uses the free driver and retains the original four-record assertion even if early service may drain a record. |
-| `coherence_sc_wa_overlap` | Extend the unscripted general SC check to 80 frames. For each slot track a waiting SC with same-sector ownership during an active DMA transaction and a stalled DMA or memory link, then an ordinary or absorbed acknowledgement and GrantM on the same attempt. Require a blocked home put decision for ordinary writes. |
+| `coherence_sc_wa_overlap` | The public `bmc` task uses two-step induction with no assumptions. It excludes engine decisions on fill tokens 2–3 and put tokens 4–7 and tracks each SC through the probe, acknowledgement, engine result and buffered grant to endpoint zero. The unrestricted cover search runs to depth 272. Each slot must witness both an ordinary and an absorbed acknowledgement followed by GrantM on the same SC attempt. Both paths require a waiting SC with same-sector ownership while DMA is active and a DMA or memory link stalls. Ordinary writes also require a blocked home put decision. |
 | `rs_payload_first_use` | Keep both sets of assumptions, common zero start, FMA abstraction and all 175 comparisons. Cover the two CDB lanes, commit, SC, reservation and FP and memory issue at depth five. Include the second commit at depth six and test a divergent idle memory payload followed by valid issue. |
 
 The publication driver can also suppress its own post-fence traffic.
@@ -4412,11 +4422,13 @@ results free and asks only for a matching retirement.
    inside `[options]`, `[engines]` or `[script]`; section headers, `[tasks]`
    lines, `[files]` entries and `[file <name>.ys]` bodies take none.
    `[options]` keys and values (`OPTION_SPECS`) and `[engines]` entries
-   (`ENGINE_FORMS`) are closed lists in `tests/sby_config.py`: `mode` must be
+   (`ENGINE_FORMS` and `JOINT_SLOT_ENGINES`) are closed lists in
+   `tests/sby_config.py`. The `mode` must be
    `bmc`, `prove` or `cover` matching the registered task's mode, `skip` is
    allowed only for pinned cover tasks, and `[files]` accepts
-   only `.sv`, `.v`, `.svh`, `.vh` and pinned `.ys` files, with one source path
-   and a unique destination basename per entry.
+   only `.sv`, `.v`, `.svh`, `.vh`, pinned `.ys` files and the two exact
+   joint slot assertion files, `joint_slot_base.smtc` and `joint_slot_step.smtc`, with
+   one source path and a unique destination basename per entry.
    The registration test also checks engine coverage independently of those
    exact forms. It reads every `.sby` recursively under `formal/` and uses
    SymbiYosys to resolve every task, including task/group tags, negated tags,
@@ -4459,15 +4471,19 @@ results free and asks only for a matching retirement.
    refused, as are BTORMC `--stop-first` and `--kind` overrides. The only
    batched `-t` forms allowed in prove mode are `0:5:5` and, with
    `--noincr`, `0:3:3`, `0:5:5` and `0:8:8`. Each starts at frame zero.
-   A prove task must retain both base case and induction. The runner accepts
-   `--basecase` only for BMC, where it is redundant, and refuses `--induction`
-   in every repository mode. Downstream `-g` is pinned to
+   A prove task
+   must retain both base case and induction. The filtered joint proofs
+   pair `--basecase` with `--induction` at depth two. Each half reads its
+   own pinned assertion file with downstream `--smtc`. The runner checks
+   both solver results and the exact assertion text. Outside this pair,
+   `--basecase` is accepted only for BMC, where it is redundant, and
+   `--induction` and downstream `--smtc` are refused. Downstream `-g` is pinned to
    `csr_file:vector_presat_bmc`, which must produce a 20-frame witness.
 
    The coverage allowlists were checked against the container's installed
    SBY option readers, engine adapters and `yosys-smtbmc --help`, `yosys-abc` command help and
-   `btormc --help`. The separate `ENGINE_FORMS` syntax restrictions still
-   apply to registered configurations.
+   `btormc --help`. The separate `ENGINE_FORMS` and `JOINT_SLOT_ENGINES`
+   syntax restrictions still apply to registered configurations.
 
    | Engine argument | Why it preserves checking |
    | --- | --- |
@@ -4482,7 +4498,8 @@ results free and asks only for a matching retirement.
    | smtbmc `--progress`; downstream `--noprogress` | Changes progress display |
    | smtbmc `--keep-going` (engine or downstream) | Continues checking after a failure |
    | smtbmc/btor `--seed <integer>` or `--seed=<integer>` | Changes search order without changing queries |
-   | smtbmc `--basecase` in BMC only | Repeats the mode's existing choice of base-case checking |
+   | smtbmc `--basecase` in BMC | Repeats the mode's choice of base-case checking |
+   | Paired smtbmc `--basecase` and `--induction` with `--smtc` for filtered joint proofs | Checks all design assertions plus four slot assertions in both phases |
    | smtbmc `--` | Introduces downstream arguments, each checked against its own allowlist |
    | downstream smtbmc `--noincr` | Restarts the solver for each query without removing queries |
    | downstream smtbmc `--noinfo` | Omits diagnostic property details |

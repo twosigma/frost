@@ -508,6 +508,7 @@ module coherent_hart_cache_formal #(
 `endif
       .o_fence_done(fence_done),
       .o_l1i_perf_events(),
+      .o_l1d_probe_filter_events(),
       .o_l1d_perf_events(),
       .o_fatal(),
       .o_fatal_addr()

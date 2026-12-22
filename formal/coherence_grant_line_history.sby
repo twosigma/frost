@@ -14,7 +14,7 @@ smtbmc boolector
 read -sv coherence_read_stream.sv cache_perf_pkg.sv coherence_pkg.sv
 read -formal -sv coherence_request_endpoint.sv
 read -sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
-read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF -D GRANT_LINE_HISTORY coherence_read_payload.sv coherence_l1d.sv
+read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF -D GRANT_LINE_HISTORY coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 read -sv -D GRANT_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D GRANT_LINE_PROOF coherence_store_buffer.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
 # Stream prefetching, cbo.zero writes and full-line stores together, with
 # eight request endpoints. Every input, including i_write_zero, i_write_more
@@ -50,6 +50,7 @@ coherence_l1d_line_properties.svh
 ../hw/rtl/lib/cache/coherence_array.sv
 ../hw/rtl/lib/cache/coherence_request_endpoint.sv
 ../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
 ../hw/rtl/lib/cache/coherence_l1d.sv
 ../hw/rtl/lib/cache/coherence_read_owners.sv
 ../hw/rtl/lib/cache/coherence_miss_credit.sv

@@ -17,6 +17,12 @@
 `include "coherence_types.svh"
 `include "coherence_l2_index.svh"
 
+// The probe page filter's default mode (see PROBE_FILTER below); a build can
+// define it, for example to 1 to measure the observation mode.
+`ifndef FROST_L1D_PROBE_FILTER
+`define FROST_L1D_PROBE_FILTER 2
+`endif
+
 // Eight CPU read slots and ordered store records share request endpoints.
 // Endpoint 0 serves the head store, LR, SC and AMOs. Nonzero endpoints serve
 // ordinary load misses and optional speculative GetS requests. Up to
@@ -65,6 +71,16 @@ module coherence_l1d #(
     parameter int unsigned PATH_CONF_BITS = 6,
     // One independent lookup can start before a masked write retires.
     parameter bit WRITE_OVERLAP = 1'b1,
+    // Probe page filter (see the cache README, Probe page filter): 0 removes
+    // it; 1 observes, counting the probes it would answer without changing
+    // any reply or timing; 2 answers a ProbeSnapshot or a victim-recall
+    // ProbeRead to a page with no L1D presence on the next cycle, without an
+    // array lookup and without holding off the hit path.
+    parameter int unsigned PROBE_FILTER = `FROST_L1D_PROBE_FILTER,
+    // Width of a filter bucket's count; a count that would reach
+    // 2**PROBE_FILTER_COUNT_BITS saturates the bucket. Eight bits count one
+    // fully resident 4 KiB page (128 sectors) exactly.
+    parameter int unsigned PROBE_FILTER_COUNT_BITS = 8,
     localparam int unsigned StoreIdxBits = $clog2(STORE_RECORDS),
     localparam int unsigned StoreCountBits = $clog2(STORE_RECORDS + 1),
     localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
@@ -182,6 +198,8 @@ module coherence_l1d #(
     output logic o_u_ready,
     input logic [ADDR_WIDTH+14:0] i_u,
     output cache_perf_pkg::cache_instance_perf_events_t o_perf_events,
+    // Probe page filter events (zero with PROBE_FILTER 0).
+    output cache_perf_pkg::l1d_probe_filter_perf_events_t o_probe_filter_events,
 `ifdef LOCAL_ATOMIC_DEPENDENCY
     output wire o_formal_local,
     output wire [3:0] o_formal_phase,
@@ -416,6 +434,16 @@ module coherence_l1d #(
   logic probe_snapshot, probe_dirty, probe_tag_write, victim_dirty;
   logic [1:0] probe_state;
   logic local_ready, local_turn_q, probe_priority;
+  // Probe page filter: the defer mode, the filter's answer at capture and
+  // its Lookup cycle, and a ProbeSnapshot or ProbeRead on P.
+  logic pf_defer_q, pf_take, pf_skip_q, pf_fast_q, pf_read_opcode;
+  // The reply on R is the filter's. Accepted in the filter's Lookup cycle,
+  // it gives local work its turn, as a full probe's reply does. Accepted
+  // later, it gives the turn only if a waiting probe holds the Idle
+  // selection in that cycle; otherwise local work can take Idle then.
+  logic pf_reply_q;
+  logic arr_tag_init, arr_tag_init_bulk, arr_tag_update;
+  logic [SetBits-1:0] arr_tag_init_set;
   logic [1:0] read_probe_count_q;
   logic [ADDR_WIDTH-1:0] array_request_addr;
   coh_p_t probe_in, probe_q;
@@ -1675,7 +1703,10 @@ module coherence_l1d #(
   assign probe_capture = i_p_valid && o_p_ready;
   // In Idle, the direct address port requires an idle array and no token.
   // update_ready gives exactly that without a grant-dependent set compare.
-  assign probe_launch = probe_capture && probe_in.opcode != coherence_pkg::CheckSC && update_ready;
+  // In the filter's defer mode a snapshot or read launches from Lookup a
+  // cycle later, unless the filter answered it (pf_fast_q).
+  assign probe_launch = probe_capture && probe_in.opcode != coherence_pkg::CheckSC &&
+      update_ready && !(pf_defer_q && pf_read_opcode);
   // A grant launches its lookup from Idle under the Idle priority that
   // accepts it, when it installs (no failure) and the array is ready.
   assign grant_launch = GRANT_LAUNCH && grant_valid && idle_grant_accept && !grant_failure &&
@@ -1736,7 +1767,7 @@ module coherence_l1d #(
   end
   always_ff @(posedge i_clk) begin
     if (i_rst) o_r_valid <= 1'b0;
-    else if (probe_reply_start) o_r_valid <= 1'b1;
+    else if (probe_reply_start || pf_take) o_r_valid <= 1'b1;
     else if (o_r_valid && i_r_ready) o_r_valid <= 1'b0;
   end
   // Prepare the offer and resident cut in parallel with the Idle decode.
@@ -3580,6 +3611,11 @@ module coherence_l1d #(
   logic f_go_init_done;
   logic [ADDR_WIDTH-1:0] f_go_hp2_addr;
 `endif
+  // Skip a fast Lookup. Include Idle launches and all three write successors.
+  logic array_req_valid;
+  assign array_req_valid =
+      (active && ((phase_q == Lookup && !pf_skip_q) || next_store_q || next_read_q)) ||
+      probe_launch || grant_launch || overlap_grant;
   coherence_array #(
       .ADDR_WIDTH(ADDR_WIDTH),
       .LINE_BYTES(32),
@@ -3593,8 +3629,7 @@ module coherence_l1d #(
       .i_clk(i_clk),
       .i_rst(i_rst),
       .o_init_done(),
-      .i_req_valid((active && (phase_q == Lookup || next_store_q || next_read_q)) ||
-          probe_launch || grant_launch || overlap_grant),
+      .i_req_valid(array_req_valid),
       .o_req_ready(array_ready),
       .i_req_addr(Overlap ? registered_addr : array_request_addr),
       .i_req_launch(Overlap && phase_q == Idle),
@@ -3671,8 +3706,184 @@ module coherence_l1d #(
       .o_hp_ready(path_ready),
       .o_hp_hit(path_hit),
       .o_hp_dword(path_dword),
-      .o_hp_data(path_data)
+      .o_hp_data(path_data),
+      .o_tag_init(arr_tag_init),
+      .o_tag_init_set(arr_tag_init_set),
+      .o_tag_init_bulk(arr_tag_init_bulk),
+      .o_tag_update(arr_tag_update)
   );
+
+  // Probe page filter (see the cache README, Probe page filter). The filter
+  // mirrors tag validity from the array's tag writes and compares the live
+  // request endpoints, store records and write-back slots with the probe's
+  // page. A ProbeSnapshot, or a ProbeRead recalling a victim, whose page the
+  // filter clears is answered at capture: ProbeAck, Invalid, no data, with
+  // no array lookup, and probe_valid_q stays clear, so the hit path keeps
+  // running. Atomics, LR reservations, maintenance, owed twins and cuts take
+  // the full path, as do ProbeInvalidate and CheckSC. The filter's answer
+  // reaches only flip-flop inputs. The Idle launch of a snapshot or read is
+  // skipped only in defer mode, a register the previous such probe's answer
+  // sets, so o_p_ready and the launch see no new logic but that bit; a
+  // deferred probe the filter does not clear launches from Lookup a cycle
+  // later, as one captured while the array is busy does.
+  // A single-set geometry has no page bits to hash; it keeps the full path.
+  localparam bit ProbeFilter = PROBE_FILTER != 0 && Sets >= 2;
+  localparam bit ProbeFilterActive = PROBE_FILTER >= 2;
+  localparam int unsigned FilterBucketBits = SetBits < 8 ? SetBits : 8;
+  localparam int unsigned FilterEntries = MISSES + STORE_RECORDS + 2;
+  logic pf_clear, pf_eligible, pf_verdict;
+  logic [FilterEntries-1:0] pf_live;
+  logic [FilterEntries-1:0][ADDR_WIDTH-13:0] pf_live_page;
+  for (genvar ep = 0; ep < MISSES; ep++) begin : gen_pf_endpoint
+    assign pf_live[ep] = live[ep];
+    if (ep == 0) begin : gen_zero
+      assign pf_live_page[ep] = acquisition_q.addr[ADDR_WIDTH-1:12];
+    end else begin : gen_load
+      assign pf_live_page[ep] = ld_line_q[ep][ADDR_WIDTH-6:7];
+    end
+  end
+  for (genvar record = 0; record < STORE_RECORDS; record++) begin : gen_pf_record
+    assign pf_live[MISSES+record] = store_valid[record];
+    assign pf_live_page[MISSES+record] = store_addr[record][ADDR_WIDTH-1:12];
+  end
+  for (genvar slot = 0; slot < 2; slot++) begin : gen_pf_put
+    assign pf_live[MISSES+STORE_RECORDS+slot] = wb_live[slot];
+    assign pf_live_page[MISSES+STORE_RECORDS+slot] = wb_addr[slot][ADDR_WIDTH-1:12];
+  end
+  if (ProbeFilter) begin : gen_page_filter
+    // Vivado synthesizes the filter as its own block, so its logic stays out
+    // of the controller's cones.
+`ifdef FROST_VIVADO_SYNTH
+    (* keep_hierarchy = "yes" *)
+`endif
+    coherence_l1d_page_filter #(
+        .ADDR_WIDTH(ADDR_WIDTH),
+        .SETS(Sets),
+        .WAYS(WAYS),
+        .OFFSET_BITS(5),
+        .BUCKET_BITS(FilterBucketBits),
+        .COUNT_BITS(PROBE_FILTER_COUNT_BITS),
+        .ENTRIES(FilterEntries),
+        .SIM_FAST_INIT(SIM_FAST_MAINT)
+    ) filter (
+        .i_clk(i_clk),
+        .i_rst(i_rst),
+        .i_init(arr_tag_init),
+        .i_init_bulk(arr_tag_init_bulk),
+        .i_init_set(arr_tag_init_set),
+        .i_tag_write(arr_tag_update),
+        .i_tag_way(way_q),
+        .i_tag_addr(update_addr_q),
+        .i_tag_valid(state_q != coherence_pkg::Invalid),
+        .i_live(pf_live),
+        .i_live_page(pf_live_page),
+        .i_query_addr(probe_in.addr),
+        .o_query_clear(pf_clear),
+        .o_ready()
+    );
+  end else begin : gen_no_page_filter
+    assign pf_clear = 1'b0;
+  end
+  assign pf_read_opcode = probe_in.opcode == coherence_pkg::ProbeSnapshot ||
+      probe_in.opcode == coherence_pkg::ProbeRead;
+  assign pf_eligible = ProbeFilter && active &&
+      (probe_in.opcode == coherence_pkg::ProbeSnapshot ||
+       (probe_in.opcode == coherence_pkg::ProbeRead &&
+        probe_in.reason == coherence_pkg::Replace)) &&
+      !atomic_q && !atomic_write_q && !maint_q && !i_maint_valid && !i_reservation_valid &&
+      !twin_owed && !store_twin_pending && cut_phase_q == CutIdle;
+  // A stop freezes Lookup. Keep its cancellation until the controller
+  // advances, even if R has already accepted the reply.
+  assign pf_fast_q = pf_skip_q && pf_reply_q;
+  assign pf_verdict = pf_eligible && pf_clear;
+  assign pf_take = ProbeFilterActive && probe_capture && pf_defer_q && pf_verdict;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      pf_defer_q <= 1'b0;
+      pf_skip_q  <= 1'b0;
+      pf_reply_q <= 1'b0;
+    end else begin
+      if (active) pf_skip_q <= pf_take;
+      if (pf_take) pf_reply_q <= 1'b1;
+      else if (o_r_valid && i_r_ready) pf_reply_q <= 1'b0;
+      if (probe_capture && pf_read_opcode) pf_defer_q <= ProbeFilterActive && pf_verdict;
+    end
+  end
+  assign o_probe_filter_events.would_skip = probe_capture && pf_verdict;
+  assign o_probe_filter_events.skipped = pf_take;
+  assign o_probe_filter_events.forced = ProbeFilter && probe_capture && pf_read_opcode && !pf_take;
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  if (ProbeFilter) begin : gen_pf_report
+    longint unsigned pf_would_skip_count, pf_skipped_count, pf_forced_count;
+    always @(posedge i_clk)
+      if (i_rst) begin
+        pf_would_skip_count <= 0;
+        pf_skipped_count <= 0;
+        pf_forced_count <= 0;
+      end else begin
+        pf_would_skip_count <= pf_would_skip_count + longint'(o_probe_filter_events.would_skip);
+        pf_skipped_count <= pf_skipped_count + longint'(o_probe_filter_events.skipped);
+        pf_forced_count <= pf_forced_count + longint'(o_probe_filter_events.forced);
+      end
+    final
+      if (pf_would_skip_count + pf_forced_count != 0)
+        $display("L1D probe filter: would_skip=%0d skipped=%0d forced=%0d",
+                 pf_would_skip_count, pf_skipped_count, pf_forced_count);
+  end
+`endif
+`endif
+`ifdef PROBE_FILTER_PROOF
+  // A filter answer replies to a snapshot or victim-recall read only, never
+  // owns the controller, and leaves the cut untouched.
+  always @(posedge i_clk)
+    if (!i_rst && pf_take) begin
+      p_pf_opcode : assert (probe_in.opcode == coherence_pkg::ProbeSnapshot ||
+          (probe_in.opcode == coherence_pkg::ProbeRead &&
+           probe_in.reason == coherence_pkg::Replace));
+      p_pf_no_cut : assert (!o_cut_hold && !o_cut_admit_valid && cut_phase_q == CutIdle);
+      p_pf_no_launch : assert (!probe_launch && !o_r_valid && !probe_valid_q && !arr_tag_update);
+      p_pf_no_match : assert (!wb_match);
+    end
+  // A ProbeInvalidate always takes the full path and its cut.
+  always @(posedge i_clk)
+    if (!i_rst && probe_capture && probe_in.opcode == coherence_pkg::ProbeInvalidate)
+      p_pf_invalidate_cut : assert (!pf_take && o_cut_hold && o_cut_admit_valid);
+  // The answer is the next cycle's reply, and the array sees no request then.
+  always @(posedge i_clk)
+    if (!i_rst && $past(!i_rst && pf_take)) begin
+      p_pf_reply : assert (o_r_valid && pf_reply_q && pf_fast_q && !probe_valid_q &&
+          phase_q == Lookup && reply_q.opcode == coherence_pkg::ProbeAck &&
+          reply_q.state == coherence_pkg::Invalid && !reply_q.data_valid);
+      p_pf_no_lookup : assert (!array_req_valid);
+    end
+  // Fairness: after a reply accepted while local work is ready, local work
+  // gets an Idle selection that P does not hold, or is already running in the
+  // controller, before another such reply is accepted. This covers a filter
+  // reply that R accepts after its Lookup cycle while the next probe waits.
+  logic f_pf_open, f_pf_busy, f_pf_owed, f_pf_passed_q;
+  assign f_pf_open = active && phase_q == Idle && !probe_valid_q && !probe_priority;
+  assign f_pf_busy = active && phase_q != Idle && operation_q != ProbeOp;
+  assign f_pf_owed = active && o_r_valid && i_r_ready && local_ready && !f_pf_open && !f_pf_busy;
+  always @(posedge i_clk)
+    if (i_rst) f_pf_passed_q <= 1'b0;
+    else if (!active || f_pf_open || f_pf_busy) f_pf_passed_q <= 1'b0;
+    else if (f_pf_owed) f_pf_passed_q <= 1'b1;
+  always @(posedge i_clk)
+    if (!i_rst && f_pf_owed) p_pf_turn : assert (!f_pf_passed_q);
+  // A stopped controller gives no turn: a stop can freeze the filter's
+  // Lookup cycle, and its reply must not then start a turn outside Idle.
+  always @(posedge i_clk)
+    if (!i_rst && $past(!i_rst && !active)) p_pf_stop_turn : assert (!local_turn_q);
+  always @(posedge i_clk)
+    if (!i_rst) begin
+      c_pf_take : cover (pf_take);
+      c_pf_reply_accept : cover (pf_reply_q && o_r_valid && i_r_ready);
+      // A filter reply accepted after its Lookup cycle while P waits.
+      c_pf_late_turn : cover (pf_reply_q && !pf_fast_q && o_r_valid && i_r_ready &&
+          phase_q == Idle && probe_priority && local_ready);
+    end
+`endif
 
   // Each read slot captures from one local source selection. Controller
   // answers take priority over the hit path, which takes priority over a
@@ -4541,7 +4752,9 @@ module coherence_l1d #(
     if (active) begin
       case (phase_q)
         Idle, Acquire: phase_base = Idle;
-        Lookup: if (array_ready) phase_base = LookupWait;
+        Lookup:
+        if (pf_skip_q) phase_base = Idle;
+        else if (array_ready) phase_base = LookupWait;
         LookupWait:
         if (array_valid) begin
           case (operation_q)
@@ -4824,7 +5037,8 @@ module coherence_l1d #(
         sc_checked_q <= 1'b0;
       end
       if (i_p_valid && o_p_ready) begin
-        probe_valid_q <= 1'b1;
+        // A probe the filter answers never owns the controller.
+        if (!pf_take) probe_valid_q <= 1'b1;
         probe_q <= probe_in;
       end
       if (!rd_candidate || read_lookup)
@@ -4833,7 +5047,13 @@ module coherence_l1d #(
         read_probe_count_q <= read_probe_count_q + 1'b1;
       if (phase_q == Idle && !probe_valid_q) local_turn_q <= 1'b0;
       if (o_r_valid && i_r_ready) begin
-        local_turn_q <= local_ready;
+        // Ready local work takes the next Idle selection ahead of P when the
+        // reply's cycle did not offer it: a full probe holds the controller
+        // until its reply, the filter's Lookup cycle returns to Idle, and a
+        // later filter reply finds a waiting probe holding Idle. A stopped
+        // controller gives no turn: its phase no longer advances.
+        local_turn_q <= active && local_ready &&
+            (!pf_reply_q || pf_fast_q || (phase_q == Idle && probe_priority));
         probe_valid_q <= 1'b0;
         if (probe_q.opcode == coherence_pkg::ProbeInvalidate) o_cut_release <= 1'b1;
       end
@@ -4874,6 +5094,8 @@ module coherence_l1d #(
               reply_q.tid <= probe_in.tid;
               reply_q.epoch <= probe_in.epoch;
               reply_q.addr <= probe_in.addr;
+              // The filter's reply: ProbeAck, Invalid, no data (all zero).
+              if (pf_take) reply_q.put_epoch <= probe_in.epoch;
               probe_absorbed_q <= wb_match;
               probe_put_q <= wb_match_slot;
             end else if (probe_valid_q && !o_r_valid) begin
@@ -4935,7 +5157,9 @@ module coherence_l1d #(
             end
           end
 `ifndef FROST_XILINX_PRIMS
-          Lookup: if (array_ready) phase_q <= LookupWait;
+          Lookup:
+          if (pf_skip_q) phase_q <= Idle;
+          else if (array_ready) phase_q <= LookupWait;
 `endif
           LookupWait:
           if (array_valid) begin
@@ -5689,9 +5913,13 @@ module coherence_l1d #(
             reply_q.data_valid && !reply_q.absorbed);
         p_snapshot_credit_data : assert (reply_q.data == image_q);
       end
+      // A filtered snapshot holds R without owning the controller.
       if (active && o_r_valid && probe_snapshot)
         p_snapshot_hold :
-        assert (probe_valid_q && !o_p_ready && !store_pop && !o_cut_hold && phase_q == Idle);
+        assert (!o_p_ready && (pf_reply_q ?
+            (!probe_valid_q && reply_q.opcode == coherence_pkg::ProbeAck &&
+             reply_q.state == coherence_pkg::Invalid && !reply_q.data_valid && !reply_q.absorbed) :
+            (probe_valid_q && !store_pop && !o_cut_hold && phase_q == Idle)));
       if (active && phase_q == LookupWait && array_valid &&
           (operation_q == GrantOp || operation_q == TwinOp) &&
           !array_hit && array_state == coherence_pkg::Modified)
@@ -6354,8 +6582,7 @@ module coherence_l1d #(
 `ifdef FORMAL
 `ifdef STORE_BANK_PROOF
   always_ff @(posedge i_clk) if (!i_rst) begin
-    if (array_ready && ((active && (phase_q == Lookup || next_store_q || next_read_q)) ||
-        probe_launch || grant_launch || overlap_grant)) begin
+    if (array_ready && array_req_valid) begin
       p_store_no_bank_exact : assert (array_no_bank ==
           (((next_store_q || (phase_q == Lookup && operation_q == StoreOp)) &&
             !store_zero[store_head_index] && !store_twin[store_head_index]) ||
@@ -7448,8 +7675,10 @@ module coherence_l1d #(
       if ($past(active && probe_valid_q && grant_read_turn_q && !prefetch_cancel))
         assert (grant_read_turn_q);
       if (active) p_bounded_probe_age : assert (f_probe_age < 32);
-      if (local_turn_q) assert (phase_q == Idle && !probe_valid_q && !o_r_valid);
-      if ($past(o_r_valid && i_r_ready)) assert (local_turn_q == $past(local_ready));
+      if (local_turn_q) assert (phase_q == Idle && !probe_valid_q && !o_r_valid && $past(active));
+      if ($past(o_r_valid && i_r_ready))
+        assert (local_turn_q == $past(active && local_ready &&
+            (!pf_reply_q || pf_fast_q || (phase_q == Idle && probe_priority))));
       if ($past(local_turn_q)) assert (!local_turn_q);
       if ($past(grant_read_yield && active && phase_q == Idle &&
           !probe_valid_q && !probe_priority)) begin
@@ -7545,7 +7774,9 @@ module coherence_l1d #(
 `ifdef L1D_BOUNDARY_WITNESS
   `include "coherence_l1d_boundary.svh"
 `endif
-`ifdef L1D_CUT_WAIT
+`ifdef FILTER_OVERLAP_PROOF
+  assign f_bound_cut = 1'b0;
+`elsif L1D_CUT_WAIT
   assign f_bound_cut = 1'b0;
   `include "coherence_l1d_cut_wait.svh"
 `else
@@ -8716,5 +8947,8 @@ end
     end
   end
 `endif
+`endif
+`ifdef FILTER_OVERLAP_PROOF
+  `include "coherence_l1d_filter_overlap.svh"
 `endif
 endmodule

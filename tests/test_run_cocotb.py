@@ -6631,6 +6631,64 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_l1d",
         description="Buffered stores, masked hits, merged-hit counts across read ID reuse, fast load bursts beside confidence-gated store-miss deferral and full resident store buffers, lookup under store pressure, read turns, grants, snapshot versions, credited eviction, frozen writebacks and W selection after absorption",
     ),
+    "coherence_l1d_probe_filter": CocotbRunConfig(
+        verilator_extra_args=("--assert", "-GCACHE_BYTES=512", "-GPROBE_FILTER=2"),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_probe_filter",
+        hdl_toplevel_module="coherence_l1d",
+        unit_shard="i",
+        extra_env=(("PROBE_FILTER_MODE", "2"),),
+        description=(
+            "Probe page filter: next-cycle answers to snapshots and victim recalls of absent pages, "
+            "scalar hits beside them, and the full path for dirty sectors, live fills, waiting store "
+            "records, bucket collisions, reservations, maintenance, atomics and invalidation cuts"
+        ),
+    ),
+    "coherence_l1d_probe_filter_observe": CocotbRunConfig(
+        verilator_extra_args=("--assert", "-GCACHE_BYTES=512", "-GPROBE_FILTER=1"),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_probe_filter",
+        hdl_toplevel_module="coherence_l1d",
+        unit_shard="i",
+        extra_env=(("PROBE_FILTER_MODE", "1"),),
+        description="Probe page filter observation mode: the same probes count would-skip and forced events with full-path replies and timing",
+    ),
+    "coherence_l1d_probe_filter_off": CocotbRunConfig(
+        verilator_extra_args=("--assert", "-GCACHE_BYTES=512", "-GPROBE_FILTER=0"),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_probe_filter",
+        hdl_toplevel_module="coherence_l1d",
+        unit_shard="i",
+        extra_env=(("PROBE_FILTER_MODE", "0"),),
+        description="Probe page filter removed: the same probes, hits and cuts with no filter events, as the latency reference",
+    ),
+    "coherence_l1d_probe_filter_endpoints": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_BYTES=512",
+            "-GMISSES=4",
+            "-GPROBE_FILTER=2",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_probe_filter",
+        hdl_toplevel_module="coherence_l1d",
+        unit_shard="i",
+        extra_env=(("PROBE_FILTER_MODE", "2"),),
+        description="Probe page filter with four request endpoints: load misses and borrowed store acquisitions on nonzero endpoints keep their pages on the full path",
+    ),
+    "coherence_l1d_probe_filter_saturation": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_BYTES=512",
+            "-GPROBE_FILTER=2",
+            "-GPROBE_FILTER_COUNT_BITS=2",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_probe_filter",
+        hdl_toplevel_module="coherence_l1d",
+        unit_shard="i",
+        extra_env=(
+            ("PROBE_FILTER_MODE", "2"),
+            ("PROBE_FILTER_COUNT_BITS", "2"),
+            ("COCOTB_TEST_FILTER", "saturated_bucket_waits_for_an_empty_cache$"),
+        ),
+        description="Probe page filter with 2-bit bucket counts: a saturated bucket stays forced until every L1D sector is invalid",
+    ),
     "coherence_local_atomics": CocotbRunConfig(
         verilator_extra_args=(
             "--assert",

@@ -973,6 +973,7 @@ module frost_hart #(
         .o_fence_done(fence_i_sync_done),
         .o_l1i_perf_events(o_l1i_perf_events),
         .o_l1d_perf_events(o_l1d_perf_events),
+        .o_l1d_probe_filter_events(),
         .o_fatal(hart_cache_fatal),
         .o_fatal_addr(hart_cache_fatal_addr)
     );

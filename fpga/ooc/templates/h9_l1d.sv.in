@@ -759,6 +759,7 @@ module h9_l1d (
       .o_u_ready(o_u_ready_d),
       .i_u(i_u_q),
       .o_perf_events(o_perf_events_d),
+      .o_probe_filter_events(),
       .o_fatal(o_fatal_d),
       .o_fatal_addr(o_fatal_addr_d)
   );

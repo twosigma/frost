@@ -21,7 +21,7 @@ read -sv -D SYNTHESIS cache_perf_pkg.sv coherence_pkg.sv
 read -sv -D SYNTHESIS coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv
 read -sv -D SYNTHESIS coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv
 read -sv -D SYNTHESIS coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv
-read -sv -D SYNTHESIS coherence_store_buffer.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv coherence_l1d.sv
+read -sv -D SYNTHESIS coherence_store_buffer.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 read -formal -sv coherence_l1d_progress_formal.sv
 cover: chparam -set COVER_PROFILE 1 coherence_l1d_progress_formal
 hierarchy -top coherence_l1d_progress_formal
@@ -102,6 +102,7 @@ check -assert
 ../hw/rtl/lib/cache/coherence_array.sv
 ../hw/rtl/lib/cache/coherence_request_endpoint.sv
 ../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
 ../hw/rtl/lib/cache/coherence_l1d.sv
 ../hw/rtl/lib/cache/coherence_read_owners.sv
 ../hw/rtl/lib/cache/coherence_miss_credit.sv

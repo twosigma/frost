@@ -28,9 +28,9 @@ read -sv coherence_pkg.sv
 read -sv coherence_request_endpoint.sv
 read -sv coherence_put_endpoint.sv coherence_miss_credit.sv coherence_grant_select.sv
 read -sv coherence_read_owners.sv coherence_read_flags.sv coherence_read_select.sv
-f40path: read -formal -sv -D FV040_PATH -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
-f40single: read -formal -sv -D FV040_SINGLE -D STORE_DATA_PROOF -D LOCAL_ATOMIC_PROOF coherence_read_payload.sv coherence_l1d.sv
-f40stream: read -formal -sv -D FV040_STREAM -D READ_ANSWER_PROOF coherence_read_payload.sv coherence_l1d.sv
+f40path: read -formal -sv -D FV040_PATH -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+f40single: read -formal -sv -D FV040_SINGLE -D STORE_DATA_PROOF -D LOCAL_ATOMIC_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+f40stream: read -formal -sv -D FV040_STREAM -D READ_ANSWER_PROOF coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
 
 read -sv coherence_store_buffer.sv
 read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
@@ -69,6 +69,7 @@ opt_clean
 ../hw/rtl/lib/cache/coherence_array.sv
 ../hw/rtl/lib/cache/coherence_request_endpoint.sv
 ../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
 ../hw/rtl/lib/cache/coherence_l1d.sv
 ../hw/rtl/lib/cache/coherence_read_owners.sv
 ../hw/rtl/lib/cache/coherence_miss_credit.sv
