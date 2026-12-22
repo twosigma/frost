@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: John Goodacre <220166060+goodacre-manchester@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:39:05 +0000
+Subject: [PATCH] riscv: cheri: start an integer kernel in integer pointer mode
+
+Without BOOT_LINUX_KERNEL_IN_CAP_PTR_MODE the kernel is meant to start in
+integer pointer mode, but U-Boot jumps to it through a copy of the
+capability it took from pcc after its own switch to capability pointer
+mode, so an integer kernel is entered in capability pointer mode, which it
+cannot run in. stvec is left in that mode as well.
+
+Set the mode of the entry capability explicitly in both cases. For an
+integer kernel also leave stvec, sepc and ddc as they are out of reset:
+the root capability, in integer pointer mode for the first two. The kernel
+writes only the address of stvec and sepc, so it keeps whatever pointer
+mode and permissions it finds there. Clear senvcfg.Y, because the kernel
+does not preserve the capabilities of a user program.
+
+Nothing changes for a hart without Zyhybrid.
+---
+ arch/riscv/include/asm/csr.h |  7 +++++++
+ arch/riscv/lib/bootm.c       | 38 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 45 insertions(+)
+
+diff --git a/arch/riscv/include/asm/csr.h b/arch/riscv/include/asm/csr.h
+index addfde67..73e34f15 100644
+--- a/arch/riscv/include/asm/csr.h
++++ b/arch/riscv/include/asm/csr.h
+@@ -55,6 +55,9 @@
+ #define SR_SD		_AC(0x8000000000000000, UL) /* FS/XS dirty */
+ #endif
+
++/* senvcfg: RVY instructions and CSRs enabled in U-mode (Zyhybrid) */
++#define SENVCFG_Y	_AC(0x00000200, UL)
++
+ /* SATP flags */
+ #ifndef CONFIG_RISCV_PRIV_1_9
+ #ifndef CONFIG_64BIT
+@@ -115,10 +118,14 @@
+ #define CSR_CYCLE		0xc00
+ #define CSR_TIME		0xc01
+ #define CSR_INSTRET		0xc02
++#ifdef __riscv_zyhybrid
++#define CSR_DDC			0x03f
++#endif
+ #define CSR_SSTATUS		0x100
+ #define CSR_SIE			0x104
+ #define CSR_STVEC		0x105
+ #define CSR_SCOUNTEREN		0x106
++#define CSR_SENVCFG		0x10a
+ #define CSR_SSCRATCH		0x140
+ #define CSR_SEPC		0x141
+ #define CSR_SCAUSE		0x142
+diff --git a/arch/riscv/lib/bootm.c b/arch/riscv/lib/bootm.c
+index 75b5ae5f..0272c37a 100644
+--- a/arch/riscv/lib/bootm.c
++++ b/arch/riscv/lib/bootm.c
+@@ -75,6 +75,37 @@ static void boot_prep_linux(struct bootm_headers *images)
+ 	}
+ }
+
++#if defined(__CHERI__) && defined(__riscv_zyhybrid)
++/**
++ * boot_prep_int_ptr_mode() - Leave the state an integer kernel expects
++ *
++ * A kernel started in integer pointer mode does not know about capabilities.
++ * It writes stvec and sepc as integers, which replaces the address of the
++ * capability in the register and keeps the rest, pointer mode included, and
++ * every load and store it makes is authorised by ddc. Give all three what a
++ * hart that has just left reset has: the root capability, in integer pointer
++ * mode where it grants execution. The jump to the kernel installs the same in
++ * pcc.
++ *
++ * The kernel saves and restores only the integer part of the registers of a
++ * user program, so user mode must not use capabilities: clear senvcfg.Y.
++ */
++static void boot_prep_int_ptr_mode(void)
++{
++	void *root = cheri_infinite_cap_get();
++	void *code = cheri_execution_mode_set(root, RISCV_CHERI_INT_PTR_EXE_MODE);
++
++	cap_csr_write(CSR_STVEC, (uintptr_t)code);
++	cap_csr_write(CSR_SEPC, (uintptr_t)code);
++	if (!CONFIG_IS_ENABLED(RISCV_SMODE)) {
++		cap_csr_write(CSR_MTVEC, (uintptr_t)code);
++		cap_csr_write(CSR_MEPC, (uintptr_t)code);
++	}
++	cap_csr_write(CSR_DDC, (uintptr_t)cheri_perms_and(root, CHERI_PERM_DATA));
++	csr_clear(CSR_SENVCFG, SENVCFG_Y);
++}
++#endif
++
+ static void boot_jump_linux(struct bootm_headers *images, int flag)
+ {
+ 	void (*kernel)(ulong hart, void *dtb);
+@@ -86,8 +117,11 @@ static void boot_jump_linux(struct bootm_headers *images, int flag)
+ #ifdef __CHERI__
+ 	void *kernel_ptr = cheri_build_infinite_cap(images->ep);
+
++	/* The root capability comes from pcc and has U-Boot's mode: set either. */
+ 	if (IS_ENABLED(CONFIG_BOOT_LINUX_KERNEL_IN_CAP_PTR_MODE))
+ 		kernel_ptr = cheri_execution_mode_set(kernel_ptr, RISCV_CHERI_CAP_PTR_EXE_MODE);
++	else
++		kernel_ptr = cheri_execution_mode_set(kernel_ptr, RISCV_CHERI_INT_PTR_EXE_MODE);
+
+ 	kernel = (void (*)(ulong, void *))kernel_ptr;
+ #else /* !__CHERI__ */
+@@ -102,6 +136,10 @@ static void boot_jump_linux(struct bootm_headers *images, int flag)
+ 	announce_and_cleanup(fake);
+
+ 	if (!fake) {
++#if defined(__CHERI__) && defined(__riscv_zyhybrid)
++		if (!IS_ENABLED(CONFIG_BOOT_LINUX_KERNEL_IN_CAP_PTR_MODE))
++			boot_prep_int_ptr_mode();
++#endif
+ 		if (CONFIG_IS_ENABLED(OF_LIBFDT) && images->ft_len) {
+ #ifdef CONFIG_SMP
+ 			ret = smp_call_function((uintptr_t)kernel,
+--
+2.43.0
