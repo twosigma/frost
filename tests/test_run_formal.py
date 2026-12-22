@@ -3246,6 +3246,12 @@ FORMAL_TARGETS = [
         tasks=("bmc", "cover", "prove", "prove_slot2_veto_redundant"),
     ),
     FormalTarget(
+        "flush_rat_bridge.sby",
+        "Early and commit recovery restore the owning checkpoint and free "
+        "the same live slots as the RAT sequence model",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
         "mispredict_capture.sby",
         "Recovery payload, pulse copies, frontend flush and registered fetch flush "
         "match their references",
@@ -4382,6 +4388,12 @@ FORMAL_TARGETS = [
         "ittage_training.sby",
         "Indirect prediction holds the captured lookup; each table uses the retiring lookup's "
         "bank and index, forwards a colliding write, and repairs an unowned provider",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "tage_history_owners.sby",
+        "Predecode and dispatch select one FTQ owner at most, and index writes "
+        "cannot alias early recovery or either registered retirement",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -12455,6 +12467,8 @@ def test_dma_hold_diagnostic() -> None:
         ("dmmu_bypass", "bmc", "cover", 8),
         ("rob_wrap", "bmc", "cover", 34),
         ("rob_wrap", "successor_bmc", "successor_cover", 45),
+        ("flush_rat_bridge", "bmc", "cover", 8),
+        ("tage_history_owners", "prove", "cover", 6),
         ("vec_dot_lane", "prove", "cover", 10),
         ("vec_dot_exec", "bmc", "cover", 25),
         ("vec_head_mmu_pm", "pm_unaligned_fault_bmc", "pm_unaligned_fault_cover", 34),
@@ -12645,6 +12659,62 @@ def test_fetch_sideband_delivery(
         assert safety.options["depth"] == reach.options["depth"] == "6"
         assert "-GF1_OWNER_BYPASS=1" in reader
     assert all(f"{module}.sv" in reader and module not in reader for module in kept)
+
+
+def test_flush_rat_bridge_connections() -> None:
+    """Keep the controller-to-RAT paths direct in the core and its formal bridge."""
+    root = Path(__file__).resolve().parents[1]
+    cpu = root / "hw/rtl/cpu_and_mem/cpu"
+    core = cpu / "cpu_ooo/cpu_ooo.sv"
+    wrapper = cpu / "tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv"
+    harness = root / FORMAL_DIR / "flush_rat_bridge_formal.sv"
+
+    def pins(path: Path, instance: str) -> dict[str, str]:
+        text = _SV_COMMENT_OR_STRING_RE.sub("", path.read_text())
+        match = re.search(rf"\b{instance}\s*\((.*?)\);", text, re.S)
+        assert match, instance
+        return dict(re.findall(r"\.(\w+)\((\w+)\)", re.sub(r"\s+", "", match[1])))
+
+    control = pins(core, "misprediction_flush_controller_inst")
+    tomasulo = pins(core, "u_tomasulo")
+    rat = pins(wrapper, "u_rat")
+    bridge_control = pins(harness, "controller")
+    bridge_rat = pins(harness, "rat")
+    for signal in (
+        "flush_all",
+        "checkpoint_restore",
+        "checkpoint_restore_id",
+        "checkpoint_restore_reclaim_all",
+        "checkpoint_free",
+        "checkpoint_free_id",
+        "checkpoint_free_2",
+        "checkpoint_free_id_2",
+        "checkpoint_flush_free_mask",
+    ):
+        src, dst = f"o_{signal}", f"i_{signal}"
+        assert control[src] == tomasulo[dst] == signal
+        assert bridge_control[src] == bridge_rat[dst]
+        assert rat[dst] == ("full_flush_all" if signal == "flush_all" else dst)
+    assert "assignfull_flush_all=i_flush_all;" in "".join(harness_tokens(wrapper))
+
+
+def test_tage_history_owner_assertions_match_rtl() -> None:
+    """Compare the four simulation predicates and their clock and enable guards."""
+    root = Path(__file__).resolve().parents[1]
+    rtl = root / "hw/rtl/cpu_and_mem/cpu/cpu_ooo/branch_recovery/tage_history.sv"
+    harness = root / FORMAL_DIR / "tage_history_owners_formal.sv"
+
+    def checks(path: Path) -> str:
+        code = "".join(harness_tokens(path))
+        first = code.index("p_early_read_after_index_write:")
+        last = code.index("p_alloc_one_entry_owner:", first)
+        start = code.rindex("always@(posedgei_clk)begin", 0, first)
+        return code[start : code.index(";", last) + 1]
+
+    # The harness drives reset on the first edge, so started is the
+    # simulation block's reset_seen_q. All data comes from the instance.
+    expected = checks(rtl).replace("reset_seen_q&&!i_rst", "started&&!rst")
+    assert checks(harness).replace("dut.", "") == expected
 
 
 def test_scan_witness_geometry() -> None:
@@ -13002,6 +13072,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ],
         "rob_wrap": ["bmc", "cover", "successor_bmc", "successor_cover"],
         "flush_controller_contract": ["prove", "cover"],
+        "flush_rat_bridge": ["bmc", "cover"],
+        "tage_history_owners": ["prove", "cover"],
         "vec_dot_lane": ["prove", "cover"],
         "vec_dot_exec": ["bmc", "cover"],
         "l2tlb_scan": ["prove", "cover"],
@@ -13451,6 +13523,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ("coherence_l1d_overlap", "Coherence L1D stream proofs"),
         ("rob_wrap", "Tomasulo and ROB 2"),
         ("flush_controller_contract", "Harness reachability"),
+        ("flush_rat_bridge", "Tomasulo and ROB"),
+        ("tage_history_owners", "Frontend and fetch 2"),
         ("vec_dot_lane", "Vector 1d"),
         ("vec_dot_exec", "Vector 1d"),
         ("l2tlb_scan", "Memory management and interrupts"),

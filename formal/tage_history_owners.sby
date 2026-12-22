@@ -1,0 +1,36 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+depth 6
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --top tage_history_owners_formal --single-unit -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv rvc_decompressor.sv pd_target_high_precompute.sv pd_stage.sv dispatch.sv branch_dispatch_formal.sv tage_history.sv tage_history_owners_formal.sv
+hierarchy -top tage_history_owners_formal
+script free_undefined.ys
+prep -top tage_history_owners_formal -flatten
+select -assert-count 1 c:p_early_read_after_index_write t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:p_commit_read_after_index_write t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:p_pd_one_entry_owner t:$check %i r:FLAVOR=assert %i
+select -assert-count 1 c:p_alloc_one_entry_owner t:$check %i r:FLAVOR=assert %i
+select -assert-count 8 t:$check r:FLAVOR=assert %i
+select -assert-count 12 t:$check r:FLAVOR=cover %i
+select -assert-none t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/c_extension/rvc_decompressor.sv
+../hw/rtl/cpu_and_mem/cpu/pd_stage/pd_target_high_precompute.sv
+../hw/rtl/cpu_and_mem/cpu/pd_stage/pd_stage.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/dispatch/dispatch.sv
+branch_dispatch_formal.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/branch_recovery/tage_history.sv
+tage_history_owners_formal.sv
+free_undefined.ys

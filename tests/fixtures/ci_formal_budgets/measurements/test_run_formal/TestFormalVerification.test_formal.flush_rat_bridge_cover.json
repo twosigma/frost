@@ -1,0 +1,21 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[flush_rat_bridge_cover]": {
+    "seconds": 9.027904185,
+    "memory_peak_bytes": 345911296,
+    "source": "local-branch-recovery",
+    "memory_source": "local-branch-recovery-post1171",
+    "observations": [
+      {
+        "seconds": 9.027904185,
+        "source": "local-branch-recovery",
+        "memory_peak_bytes": 333914112
+      },
+      {
+        "seconds": 7.87197436,
+        "sby_elapsed_whole_seconds": 5,
+        "memory_peak_bytes": 345911296,
+        "source": "local-branch-recovery-post1171"
+      }
+    ]
+  }
+}
