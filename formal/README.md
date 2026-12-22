@@ -3048,13 +3048,13 @@ cleanup can discard logic that feeds only unobserved outputs. The two
 ABC checks map the logic to gates. The three BTOR searches keep word-level
 operations and hide internal wire names before cleanup. This prevents
 partly unused buses from aliasing live inputs in the witness map during
-Yosys replay. All six tasks check that 63 assumptions remain after
-preparation. The runner and SBY enforce the same limits.
+Yosys replay. After preparation `bmc` checks that 63 assumptions remain and
+the abstract tasks check for 64. The runner and SBY enforce the same limits.
 
 | Task | Depth | Assertions | Covers | Allowance (s) |
 | --- | ---: | ---: | ---: | ---: |
 | `bmc` | 4 | 796 | 21 | 2,400 |
-| `wbuf_bmc` | 12 | 11 | 0 | 6,000 |
+| `wbuf_bmc` | 12 | 13 | 0 | 6,000 |
 | `drain_bmc` | 16 | 2 | 0 | 2,400 |
 | `wbuf_cover` | 12 | 0 | 3 | 3,600 |
 | `wbuf_cover_l0` | 14 | 0 | 2 | 3,300 |
@@ -3131,7 +3131,9 @@ from the full coherent `cpu_ooo` configuration in several ways.
   that starts done (JAL, FENCE, FENCE.I, WFI or MRET). The
   `tomasulo_wrapper_wbuf` simulation exercises commit-time fence drains.
   Early recovery follows a partial flush outside head-commit recovery.
-  The router can acknowledge only outstanding writes.
+  No store dispatches in the cycle after a partial flush, when the SQ
+  rebuilds its tail; the core's front end is empty then. The router can
+  acknowledge only outstanding writes.
 
 `wbuf_bmc` checks 13 assertions from reset through frame 11. The proof
 tracks one symbolic cached byte, comparing the latest value leaving the SQ
