@@ -2980,6 +2980,12 @@ FROST_RANDOM_START_SEED=1 ./scripts/frost.py cocotb hello_world
 FROST_RANDOM_START_SEED=1 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world
 ```
 
+A unit bench that drives its top's ports sees this state directly. Drive every
+input, idle ones included: an undriven input holds a random value, or zero if
+its port declares a default, which Verilator does not apply at the top level.
+Until reset has been clocked, outputs may reflect random state too, so check
+and record them only after the first edge with reset asserted.
+
 The mode uses `--x-initial unique`, `--x-assign unique`, `--x-initial-edge`,
 and Verilator's seeded random reset. Initial edges let an asynchronous reset
 that starts asserted trigger its consumers while their clock is stopped.
