@@ -31,6 +31,17 @@ package vec_pkg;
   localparam bit FpRolling = 1'b0;
 `endif
 
+  // The same literal check selects FP and packed dot port sharing.
+`ifdef FROST_DOT_FP_PAIR
+  localparam bit DotFpPairValue0Bit = 1'b0;
+  localparam bit DotFpPairValue1Bit = 1'b1;
+  `define FROST_DOT_FP_PAIR_LITERAL(x) DotFpPairValue``x``Bit
+  localparam bit DotFpPair = `FROST_DOT_FP_PAIR_LITERAL(`FROST_DOT_FP_PAIR);
+  `undef FROST_DOT_FP_PAIR_LITERAL
+`else
+  localparam bit DotFpPair = 1'b0;
+`endif
+
   // Element width: SEW = 8 << sew.
   typedef enum logic [1:0] {
     SEW8  = 2'd0,

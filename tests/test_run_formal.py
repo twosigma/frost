@@ -168,6 +168,24 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_roll_unit", "original_prove"): 3600,
     ("vec_fp_roll_unit", "original_bmc"): 7200,
     ("vec_fp_roll_unit", "original_cover"): 7200,
+    ("vec_fp_pair_queue", "prove"): 600,
+    ("vec_fp_pair_queue", "registered_prove"): 600,
+    ("vec_fp_pair_queue", "cover"): 600,
+    ("vec_fp_pair_queue", "registered_cover"): 600,
+    ("vec_int_slot", "prove"): 1200,
+    ("vec_int_slot", "cover"): 1200,
+    ("vec_fp_pair", "convert_bmc"): 3600,
+    ("vec_fp_pair", "accumulate_bmc"): 3600,
+    ("vec_fp_pair", "widen_bmc"): 3600,
+    ("vec_fp_pair", "rolling_bmc"): 3600,
+    ("vec_fp_pair", "convert_cover"): 3600,
+    ("vec_fp_pair", "accumulate_cover"): 3600,
+    ("vec_fp_pair", "widen_cover"): 3600,
+    ("vec_pair_walk", "bmc"): 7200,
+    ("vec_pair_walk", "accumulate_bmc"): 7200,
+    ("vec_pair_walk", "widen_bmc"): 7200,
+    ("vec_pair_walk", "convert_bmc"): 7200,
+    ("vec_pair_walk", "cover"): 7200,
     ("vec_fp_handoff", "prove"): 600,
     ("vec_fp_handoff", "bmc"): 600,
     ("vec_fp_handoff", "cover"): 600,
@@ -1279,6 +1297,34 @@ LOCAL_FORMAL_TARGETS.extend(
                 "original_bmc",
                 "original_cover",
             ),
+        ),
+        FormalTarget(
+            "vec_fp_pair_queue.sby",
+            "Deferred FP register writes keep their order, data, count and once-only delivery",
+            tasks=("prove", "registered_prove", "cover", "registered_cover"),
+        ),
+        FormalTarget(
+            "vec_int_slot.sby",
+            "Every packed dot operand read is announced a clock ahead and uses no other response",
+            tasks=("prove", "cover"),
+        ),
+        FormalTarget(
+            "vec_fp_pair.sby",
+            "FP reads wait for grants, and withheld writes keep masks, order and completion",
+            tasks=(
+                "convert_bmc",
+                "accumulate_bmc",
+                "widen_bmc",
+                "rolling_bmc",
+                "convert_cover",
+                "accumulate_cover",
+                "widen_cover",
+            ),
+        ),
+        FormalTarget(
+            "vec_pair_walk.sby",
+            "Issue, port ownership and reservations while packed dots and FP share the register file",
+            tasks=("bmc", "accumulate_bmc", "widen_bmc", "convert_bmc", "cover"),
         ),
         FormalTarget(
             "vec_fp_handoff.sby",
@@ -5431,6 +5477,15 @@ SBY_TASKS = [
     ("ram_xlen_cover", "Reach 32x64 distributed RAM readback"),
     ("single_bmc", "Single-precision FP group walk"),
     ("wide_half_bmc", "Widening half-precision FP group walk"),
+    ("convert_bmc", "Conversion sharing register ports with a packed dot"),
+    ("convert_cover", "Conversion with delayed reads and writes"),
+    ("accumulate_bmc", "Fused accumulation sharing register ports with a packed dot"),
+    ("accumulate_cover", "Fused accumulation with delayed reads and writes"),
+    ("widen_bmc", "Widening product sharing register ports with a packed dot"),
+    ("widen_cover", "Widening product with delayed reads and writes"),
+    ("rolling_bmc", "Port sharing with FP read-ahead compiled in"),
+    ("registered_prove", "Induction with a registered output"),
+    ("registered_cover", "Reachability with a registered output"),
     ("wide_single_bmc", "Widening single-precision FP group walk"),
     ("original_single_bmc", "Original single-precision FP group walk"),
     ("original_wide_half_bmc", "Original widening half-precision FP group walk"),
@@ -29894,11 +29949,11 @@ def test_vector_memory_measured_allowances() -> None:
             for cmd in readers[key].parsed(root / "formal")
         )
     }
-    # Every task of the connected read-ahead checks reads the units.
+    # Every task of these connected FP checks reads the units.
     connected = {
         (target.name, task)
         for target in LOCAL_FORMAL_TARGETS
-        if target.name in {"vec_fp_roll_unit", "vec_fp_roll_csr"}
+        if target.name in {"vec_fp_roll_unit", "vec_fp_roll_csr", "vec_pair_walk"}
         for task in target.tasks
     }
     assert local_readers == connected | {

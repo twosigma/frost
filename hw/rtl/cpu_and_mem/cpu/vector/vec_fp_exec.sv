@@ -32,6 +32,10 @@
 // prepared register pattern one register at a time. The accumulated flags
 // leave in one registered pulse after the last element, sent only if one is
 // set, and o_idle stays low until that pulse has left.
+// With DOT_PAIR an instruction accepted with i_pair shares the register file
+// ports with a packed dot in vec_int_exec. It holds PRE or READ until the
+// engine grants the read clock, and writes whole registers from
+// vec_fp_pair_queue on the clocks the engine grants.
 module vec_fp_exec #(
     parameter int unsigned VLEN = 256,
     parameter bit VRF_REG_DATA = 1'b0,
@@ -44,6 +48,7 @@ module vec_fp_exec #(
     // Standalone users connect the VRF directly. An engine supplies the
     // selected physical rows and ownership from its shared read mux.
     parameter bit EXTERNAL_READ_MUX = 1'b0,
+    parameter bit DOT_PAIR = 1'b0,
     localparam int unsigned Bytes = VLEN / 8,
     localparam int unsigned ByteBits = $clog2(Bytes),
     localparam int unsigned MaskBits = $clog2(VLEN)
@@ -80,6 +85,15 @@ module vec_fp_exec #(
     input logic [3:0][VLEN-1:0] i_rdata,
     input logic [3:0][4:0] i_selected_addr = '0,
     input logic i_selected_fp = 1'b0,
+    // With i_valid, this instruction shares its ports with a packed dot.
+    // A read grant is registered: o_raddr is sampled on the edge that ends
+    // the granted clock. A write grant says port 0 has no other writer.
+    input logic i_pair = 1'b0,
+    input logic i_rd_grant = 1'b1,
+    input logic i_wr_grant = 1'b1,
+    output logic o_rd_req_next,
+    // Registered: the sharing instruction needs no further read grant.
+    output logic o_rd_done,
 `ifdef FROST_VEC_FP_TEST
     // Verification adapter. Only reduce ready and its matching prediction.
     input logic [LANES-1:0] i_block_next = '0,
@@ -123,6 +137,15 @@ module vec_fp_exec #(
   // One widest register supplies 8, 4 or 2 pairs. Decode PRE from the
   // accepted descriptor because aw and dw update on that same edge.
   localparam bit Rolling = FP_ROLLING && VLEN == 256 && LANES == 2 && VRF_REG_DATA;
+  localparam bit Pair = DOT_PAIR && VLEN == 256 && LANES == 2 && VRF_REG_DATA &&
+      EXTERNAL_READ_MUX && REGISTERED_HAZARD;
+  // The accepted instruction shares its ports. Each of its four words waits
+  // for one read grant, and each destination register for one write grant.
+  logic dot_pair_q, dot_pair_d, pair_rd_done_q, pair_wait, pair_take;
+  logic [1:0] pair_word_q;
+  logic pair_q_valid, pair_q_pop;
+  logic [4:0] pair_waddr_q;
+  logic [VLEN-1:0] pair_q_data;
   logic overlap_saved_q, roll_shape, roll_eligible, roll_q, roll_d;
   logic [1:0] widest_d;
   logic [15:0] last_element, last_group, pair_count;
@@ -278,9 +301,9 @@ module vec_fp_exec #(
     order_ok_q   <= i_rst || stream_launch || lane_latency == 0 || lane_latency >= remaining_next;
   end
   assign stream_result = tag_count_q != 0 && (|lane_returns);
-  assign o_waddr = stream_we_q ? stream_waddr_q : serial_waddr_q;
-  assign o_wdata = stream_we_q ? stream_wdata_q : serial_wdata_q;
-  assign o_wbe = stream_we_q ? stream_wbe_q : serial_wbe_q;
+  assign o_waddr = dot_pair_q ? pair_waddr_q : stream_we_q ? stream_waddr_q : serial_waddr_q;
+  assign o_wdata = dot_pair_q ? pair_q_data : stream_we_q ? stream_wdata_q : serial_wdata_q;
+  assign o_wbe = dot_pair_q ? '1 : stream_we_q ? stream_wbe_q : serial_wbe_q;
   logic [4:0] flags_q, acc_flags_q;
   logic [5:0] f6;
   logic [4:0] vd, vs1, vs2;
@@ -481,7 +504,7 @@ module vec_fp_exec #(
         bf_roll_installed_q <= 1'b0;
       end else begin
         if (state == PRE)
-          bf_roll_q <= bf_d && stream_q && first_snapshot_q && vl_q > 8 &&
+          bf_roll_q <= !dot_pair_q && bf_d && stream_q && first_snapshot_q && vl_q > 8 &&
               vec_pkg::vector_fp_overlap(
               insn_q
           ) && !(|forward_sources_q) && !prefetch_candidate;
@@ -520,7 +543,10 @@ module vec_fp_exec #(
                                 (broadcast_enqueue && broadcast_last)));
   assign serial_finish = !stream_q && (reduction_finish || (state == ADDRESS && idx_done_q));
   assign reserve_serial = state == FORMAT && write_q;
-  assign reserve_write = stream_launch || broadcast_enqueue || reserve_serial;
+  // A sharing instruction reserves each packed register write once, with the
+  // launch of its last beat, and releases it when port 0 takes the write.
+  assign reserve_write = (stream_launch && (!dot_pair_q || group_end)) || broadcast_enqueue ||
+      reserve_serial;
   assign context_flags_valid = return_valid_q || serial_finish;
   assign context_flags = return_valid_q ? return_flags_q : acc_flags_q;
   vec_fp_contexts #(
@@ -553,7 +579,7 @@ module vec_fp_exec #(
       .o_rw_mask(o_rw_mask),
       .i_reserve(reserve_write),
       .i_reserve_id(context_q),
-      .i_write(o_we),
+      .i_write(dot_pair_q ? pair_q_pop : o_we),
       .i_write_id(stream_we_q ? stream_context_q :
           broadcast_grant ? broadcast_context_q : context_q),
       .i_finish(producer_finish),
@@ -790,7 +816,68 @@ module vec_fp_exec #(
   end
 
   assign o_idle = idle_port_q && !context_busy && !o_flags_valid;
-  assign o_we   = stream_we_q || broadcast_grant || serial_we_q;
+  // For a sharing instruction this is a request. i_wr_grant makes it a write.
+  assign o_we   = dot_pair_q ? pair_q_valid : (stream_we_q || broadcast_grant || serial_we_q);
+
+  // PRE and READ present o_raddr. A sharing instruction repeats either state
+  // until the engine grants the clock. Both states leave o_raddr unchanged,
+  // and PRE reloads only values derived from the accepted descriptor.
+  if (Pair) begin : g_dot_pair
+    logic rd_state;
+    assign rd_state = state == PRE || state == READ;
+    assign dot_pair_d = accept_instruction ? i_pair : dot_pair_q;
+    assign pair_wait = dot_pair_q && rd_state && !i_rd_grant;
+    assign pair_take = dot_pair_q && rd_state && i_rd_grant;
+    assign o_rd_req_next = dot_pair_d && (state_d == PRE || state_d == READ);
+    assign o_rd_done = !dot_pair_q || pair_rd_done_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        dot_pair_q <= 1'b0;
+        pair_rd_done_q <= 1'b0;
+        pair_word_q <= '0;
+      end else begin
+        dot_pair_q <= dot_pair_d;
+        if (accept_instruction) begin
+          pair_rd_done_q <= 1'b0;
+          pair_word_q <= '0;
+        end else if (pair_take) begin
+          pair_rd_done_q <= pair_word_q == 2'd3;
+          pair_word_q <= pair_word_q + 2'd1;
+        end
+      end
+      if (accept_instruction) pair_waddr_q <= i_insn[11:7];
+      else if (pair_q_pop) pair_waddr_q <= pair_waddr_q + 5'd1;
+    end
+    vec_fp_pair_queue u_pair_queue (
+        .i_clk(i_clk),
+        .i_rst(i_rst),
+        .i_clear(accept_instruction && i_pair),
+        .i_beat(dot_pair_q && return_valid_q),
+        .i_beat_reg(return_byte_q[6:5]),
+        .i_beat_bank(return_byte_q[4:3]),
+        .i_beat_data(packed_result[63:0]),
+        .i_grant(dot_pair_q && i_wr_grant),
+        .o_valid(pair_q_valid),
+        .o_data(pair_q_data),
+        .o_pop(pair_q_pop)
+    );
+  end else begin : g_no_dot_pair
+    assign dot_pair_q = 1'b0;
+    assign dot_pair_d = 1'b0;
+    assign pair_wait = 1'b0;
+    assign pair_take = 1'b0;
+    assign pair_rd_done_q = 1'b0;
+    assign pair_word_q = '0;
+    assign pair_waddr_q = '0;
+    assign pair_q_valid = 1'b0;
+    assign pair_q_data = '0;
+    assign pair_q_pop = 1'b0;
+    assign o_rd_req_next = 1'b0;
+    assign o_rd_done = 1'b1;
+    logic unused;
+    assign unused = &{1'b0, i_pair, i_rd_grant, i_wr_grant, dot_pair_d, pair_take, pair_rd_done_q,
+                      pair_word_q};
+  end
 
   always_comb begin
     state_d = state;
@@ -799,7 +886,7 @@ module vec_fp_exec #(
     end else begin
       case (state)
         IDLE: ;
-        PRE: state_d = VRF_REG_DATA ? PRE2 : SNAP;
+        PRE: if (!pair_wait) state_d = VRF_REG_DATA ? PRE2 : SNAP;
         PRE2: state_d = SNAP;
         SNAP: state_d = broadcast_q ? BCAST_FORMAT : first_snapshot_q ? EXTRACT : ADDRESS;
         ADDRESS: begin
@@ -807,7 +894,7 @@ module vec_fp_exec #(
             state_d = IDLE;
           end else state_d = READ;
         end
-        READ: state_d = VRF_REG_DATA ? READ2 : CAPTURE;
+        READ: if (!pair_wait) state_d = VRF_REG_DATA ? READ2 : CAPTURE;
         READ2: state_d = CAPTURE;
         CAPTURE: state_d = EXTRACT;
         EXTRACT: begin
@@ -919,7 +1006,8 @@ module vec_fp_exec #(
       6'(vs2) + (6'(last_group[2:0]) >> (dw_d - aw_d)) < 32 &&
       (scalar_form_d || conversion_d ||
        6'(vs1) + (6'(last_group[2:0]) >> (dw_d - bw_d)) < 32);
-  assign roll_eligible = Rolling && rows_fit && first_snapshot_q && overlap_saved_q && roll_shape &&
+  assign roll_eligible = Rolling && !dot_pair_q && rows_fit && first_snapshot_q &&
+      overlap_saved_q && roll_shape &&
       !forwardable_q[context_q] && forward_sources_q == 0 && last_group != 0 && last_group < 8;
   assign roll_more = group_q < last_group_q;
   assign roll_short = last_pair_q == 1;
@@ -1093,7 +1181,7 @@ module vec_fp_exec #(
       return_remaining_q <= '0;
     end else begin
       return_valid_q <= stream_result;
-      stream_we_q <= return_valid_q;
+      stream_we_q <= return_valid_q && !dot_pair_q;
       if (broadcast_grant) broadcast_pending_q <= 1'b0;
       if (broadcast_enqueue) broadcast_pending_q <= 1'b1;
       if (stream_launch) return_remaining_q <= lane_latency;
@@ -1459,7 +1547,8 @@ module vec_fp_exec #(
         assert (tag_count_q != 0);
       end
       if (o_idle)
-        assert (tag_count_q == 0 && !return_valid_q && !stream_we_q && !broadcast_pending_q);
+        assert (tag_count_q == 0 && !return_valid_q && !stream_we_q && !broadcast_pending_q &&
+                !pair_q_valid);
       if (stream_launch) assert (idx_q < limit_q && (|stream_active_q));
       if ($past(fast_accept && !i_rst)) begin
         assert (lane_kind_q == lane_kind && lane_op_q == lane_op && lane_rm_q == lane_rm);
@@ -1526,9 +1615,9 @@ module vec_fp_exec #(
       if (roll_q) assert (slice_word_q == {3 * (VLEN / 32) {expected_word_q}});
       assert (slice_load == {3 * (VLEN / 32) {capture || roll_swap}});
       assert ((due_q & {3{stream_step && current_match}}) == {3{roll_swap}});
-      if (Rolling && state == SNAP) assert (data_fp_q && data_rows_q[3] == 0);
-      if (Rolling && state == CAPTURE) begin
-        assert (data_fp_q && data_rows_q == raddr_q);
+      if ((Rolling || Pair) && state == SNAP) assert (data_fp_q && data_rows_q[3] == 0);
+      if ((Rolling || Pair) && state == CAPTURE) begin
+        p_capture_rows : assert (data_fp_q && data_rows_q == raddr_q);
       end
       if (ordered_sum_q && (state == WAIT_RESULT || state == LAUNCH))
         assert (!roll_q && !request_next && !roll_swap);
@@ -1574,6 +1663,50 @@ module vec_fp_exec #(
             (slide_op && ((!f6[0] && idx_q == 0) || (f6[0] && idx_q + 1 == vl_q)))));
       assert (feedback_q == ordered_feedback &&
               feedback_active_q == (ordered_feedback && active_q));
+    end
+  end
+  // A sharing instruction is a full, unmasked stream with a 32-bit
+  // destination. It takes one read grant per word and writes four whole
+  // registers. Every capture uses the response to a granted read.
+  if (Pair) begin : g_check_dot_pair
+    logic taken_q, taken_d1_q;
+    // A row that an earlier word of this instruction has yet to write.
+    // pair_waddr_q names the first unwritten register.
+    logic row_unwritten;
+    always_comb begin
+      row_unwritten = 1'b0;
+      for (int k = 0; k < 4; k++) begin
+        if (k >= int'(5'(pair_waddr_q - vd)) && k < int'(pair_word_q) &&
+            (raddr_q[0] == vd + 5'(k) || raddr_q[2] == vd + 5'(k) ||
+             (!scalar_form && !conversion && raddr_q[1] == vd + 5'(k))))
+          row_unwritten = 1'b1;
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      taken_q <= !i_rst && pair_take;
+      taken_d1_q <= !i_rst && taken_q;
+      if (sim_reset_seen_q && !i_rst) begin
+        if (accept_instruction && i_pair) assert (o_idle && incoming_stream && !prefetch_ready);
+        if (dot_pair_q) begin
+          p_pair_exclusive :
+          assert (!roll_q && !bf_roll_q && !bf_roll_request && !prefetch_candidate &&
+                  !broadcast_q && stream_q);
+          p_pair_source :
+          assert (first_snapshot_q && forward_sources_q == 0 && !forwardable_q[context_q]);
+          if (state != IDLE && state != PRE)
+            p_pair_shape : assert (dw == 2 && vl_q == 16'd32 && insn_q[25]);
+          if (pair_take) p_pair_word : assert (pair_word_q == (state == READ ? idx_q[4:3] : 2'd0));
+          if (state == CAPTURE || (state == SNAP && first_snapshot_q))
+            p_pair_provenance : assert (taken_d1_q);
+          if (pair_rd_done_q) p_pair_read_done : assert (state != PRE && state != READ);
+          if (pair_take) p_pair_rows : assert (!row_unwritten);
+          if (return_valid_q)
+            p_pair_beat :
+            assert (return_dw_q == 2 && (&return_active_q) && return_byte_q[2:0] == 0 &&
+                    return_byte_q[15:7] == 0 && return_context_q == context_q);
+          p_pair_writer : assert (!stream_we_q && !serial_we_q && !broadcast_pending_q);
+        end
+      end
     end
   end
 `endif

@@ -42,6 +42,9 @@ module vec_unit #(
     // 0 keeps one command in vec_vmu at a time (comparison configuration)
     parameter  bit          VMU_CONCURRENT = 1'b1,
     parameter  bit          FP_ROLLING     = vec_pkg::FpRolling,
+    // Issue an eligible FP instruction beside a live packed dot
+    parameter  bit          DOT_FP_PAIR    = vec_pkg::DotFpPair,
+    localparam bit          Pair           = DOT_FP_PAIR && VLEN == 256 && riscv_pkg::VectorDot4,
     localparam int unsigned XLEN           = riscv_pkg::XLEN,
     localparam int unsigned TagW           = riscv_pkg::ReorderBufferTagWidth,
     localparam int unsigned VmtIdxW        = $clog2(riscv_pkg::VmtDepth),
@@ -726,6 +729,8 @@ module vec_unit #(
   logic eng_idle, eng_grp_ready, eng_fp_ready;
   logic eng_int_stream_ready, eng_int_final_read, eng_int_finishing;
   logic eng_crypto_stream_ready, eng_crypto_final_read;
+  logic aux_idle, fp_idle, crypto_idle, seq_empty, group_empty, no_compare, pair_fp_ready;
+  logic eng_pair_rd_done, eng_pair_starved;
   logic [31:0] eng_wr_mask, eng_rd_mask;
 
   // The memory unit's live commands own registers: a load's destination
@@ -819,6 +824,11 @@ module vec_unit #(
   stream_t push_stream, next_stream, active_stream_q;
   logic [$bits(push_stream)-1:0] viq_stream_q[Depth];
   logic [31:0] viq_src_mask_q[Depth];
+  // Forms that can share the arithmetic ports: the packed dot, the three FP
+  // forms that can join it, and the group forms that can follow it while the
+  // FP instruction drains.
+  typedef struct packed {logic dot, cvt, fma, scale, grp;} pair_class_t;
+  pair_class_t push_pair;
 
   always_comb begin
     logic [31:0] insn;
@@ -828,7 +838,7 @@ module vec_unit #(
     logic [ 4:0] unused_rounding;
     logic [ 5:0] f6;
     logic [ 2:0] f3;
-    logic mul, red;
+    logic mul, red, eligible, full32;
     logic [15:0] beats_m1;
     {insn, unused_scalar, vl, vtype, start, unused_rounding} = cpush_entry_q;
     f6 = insn[31:26];
@@ -844,6 +854,22 @@ module vec_unit #(
     push_stream.vd = insn[11:7];
     push_stream.single = beats_m1 == 0;
     push_stream.long_run = beats_m1 >= 16'(MulDrain + VLEN / 64 - 1);
+    // Every sharing form is unmasked and starts at zero. All but the byte
+    // AND, the byte shift and the FP16 product run at e32, m4, vl 32.
+    eligible = Pair && insn[6:0] == riscv_pkg::OPC_OP_V && insn[25] && !vtype[8] && start == 0 &&
+        !riscv_pkg::vector_bf16(insn);
+    full32 = vtype[5:0] == 6'b010_010 && vl == 32;
+    push_pair.dot = eligible && push_class == 3'b001 && full32 && f3 == 6 &&
+        (f6 == 6'h2c || f6 == 6'h2e) && push_stream.valid && push_stream.mul &&
+        push_stream.mac && !push_stream.wide && push_stream.long_run;
+    push_pair.cvt = eligible && push_class == 3'b010 && full32 && f3 == 1 && f6 == 6'h12 &&
+        insn[19:15] == 5'd3;
+    push_pair.fma = eligible && push_class == 3'b010 && full32 && f3 == 1 && f6 == 6'h2c;
+    push_pair.scale = eligible && push_class == 3'b010 && vtype[5:0] == 6'b001_001 && vl == 32 &&
+        f3 == 5 && f6 == 6'h38;
+    push_pair.grp = eligible && push_class == 3'b000 &&
+        ((vtype[5:0] == 6'b000_010 && vl == 128 && f3 == 3 && (f6 == 6'h09 || f6 == 6'h29)) ||
+         (full32 && f3 == 4 && f6 == 6'h17 && insn[24:20] == 0));
   end
 
   typedef struct packed {
@@ -894,7 +920,7 @@ module vec_unit #(
     end
     if (i_rst) active_stream_q <= '0;
     else if (pop_int_exec) active_stream_q <= next_stream;
-    else if (eng_idle) active_stream_q <= '0;
+    else if (Pair ? aux_idle : eng_idle) active_stream_q <= '0;
   end
   // Keep the mask comparison independent of late FP readiness. Only
   // the final veto depends on this head actually leaving the queue.
@@ -968,7 +994,7 @@ module vec_unit #(
       if (pop_crypto_exec) begin
         crypto_owner_q <= crypto_next;
         crypto_slot_q  <= crypto_slot_q + 1'b1;
-      end else if (eng_idle) crypto_owner_q <= '0;
+      end else if (Pair ? crypto_idle : eng_idle) crypto_owner_q <= '0;
       for (int i = 0; i < 4; i++) begin
         if (pop_crypto_exec && crypto_slot_q == 2'(i)) begin
           crypto_vd_q[i]   <= e_insn[11:7];
@@ -983,6 +1009,70 @@ module vec_unit #(
         crypto_owner_q.lmul == crypto_next.lmul &&
         !(|crypto_conflict) &&
         !(crypto_next.key && |(viq_src_mask_q[head_q] & (non_grp_wr_mask_q | tail_wr)));
+  end
+
+  // Port sharing. A full unmasked dot that started in an empty engine, or that
+  // replaced such a dot, owns the integer executor (dot_owned_q). One disjoint
+  // FP instruction may join it. pair_fp_q lasts from the next clock until the
+  // FP instruction has drained. Meanwhile only disjoint dots and group forms
+  // issue, each on a registered verdict for a stationary head.
+  logic aux_res_valid_q, dot_owned_q, pair_fp_q, allow_join_q, allow_peer_q;
+  logic join_fp, solo_fp_pop, peer_int, peer_group, local_stream, fp_prepare, head_fp_pair;
+  logic [31:0] pair_rw_q, pair_wr_q, int_rw, int_wr, join_hit, peer_hit;
+  pair_class_t head_pair;
+  assign head_fp_pair = head_pair.cvt || head_pair.fma || head_pair.scale;
+  // The integer executor's reservations, with their own lifetime: an FP issue
+  // neither clears nor extends them.
+  assign int_rw = tail_wr | (aux_res_valid_q ? non_grp_rw_mask_q : 32'd0);
+  assign int_wr = tail_wr | (aux_res_valid_q ? non_grp_wr_mask_q : 32'd0);
+  assign join_hit = (e_rw_mask & int_wr) | (e_wr_mask & int_rw);
+  assign peer_hit = (e_rw_mask & pair_wr_q) | (e_wr_mask & pair_rw_q);
+  if (Pair) begin : gen_pair
+    pair_class_t viq_pair_q[Depth];
+    logic stable_head;
+    assign head_pair   = viq_pair_q[head_q];
+    assign stable_head = count_q != '0 && !pop;
+    always_ff @(posedge i_clk) begin
+      if (push) viq_pair_q[tail_q] <= push_pair;
+      if (join_fp) begin
+        pair_rw_q <= e_rw_mask;
+        pair_wr_q <= e_wr_mask;
+      end
+      if (i_rst) begin
+        aux_res_valid_q <= 1'b0;
+        dot_owned_q <= 1'b0;
+        pair_fp_q <= 1'b0;
+        allow_join_q <= 1'b0;
+        allow_peer_q <= 1'b0;
+      end else begin
+        if (pop_int_exec || pop_crypto_exec) aux_res_valid_q <= 1'b1;
+        else if (aux_idle && crypto_idle) aux_res_valid_q <= 1'b0;
+        if (pop_int_exec)
+          dot_owned_q <= head_pair.dot &&
+              (dot_owned_q || (aux_idle && crypto_idle && tail_wr == '0));
+        else if (pop_crypto_exec || aux_idle) dot_owned_q <= 1'b0;
+        pair_fp_q <= join_fp || (pair_fp_q && !fp_idle);
+        // A pop invalidates both verdicts, including when an arriving
+        // instruction replaces the last entry.
+        allow_join_q <= stable_head && head_fp_pair && dot_owned_q && !pair_fp_q && join_hit == '0;
+        // A group reads the shared ports, so it waits for the last FP read.
+        // A register that waits too long for port 0 stops further issue.
+        allow_peer_q <= stable_head && pair_fp_q && peer_hit == '0 && !eng_pair_starved &&
+            (head_pair.dot || (head_pair.grp && eng_pair_rd_done));
+      end
+    end
+  end else begin : gen_no_pair
+    assign head_pair = '0;
+    assign aux_res_valid_q = 1'b0;
+    assign dot_owned_q = 1'b0;
+    assign pair_fp_q = 1'b0;
+    assign allow_join_q = 1'b0;
+    assign allow_peer_q = 1'b0;
+    assign pair_rw_q = '0;
+    assign pair_wr_q = '0;
+    logic unused;
+    assign unused = &{1'b0, push_pair, fp_idle, eng_pair_rd_done, eng_pair_starved, join_hit,
+                      peer_hit};
   end
 
   // Queued instructions run beside an active VMU transfer unless they read
@@ -1006,16 +1096,25 @@ module vec_unit #(
   logic group_memory_ready;
   assign group_memory_ready = !vmem_desc_valid_q ||
       (waiting_group_clear_q && !vmem_tail_valid_q && !head_desc_reserved);
+  assign local_stream = eng_int_finishing || (eng_int_stream_ready && stream_clear_q);
+  assign peer_group = Pair && pair_fp_q && allow_peer_q && head_pair.grp && seq_empty &&
+      no_compare && aux_idle && crypto_idle;
+  assign peer_int = Pair && pair_fp_q && allow_peer_q && head_pair.dot && group_empty &&
+      crypto_idle && (aux_idle || (dot_owned_q && local_stream));
   assign pop_grp = (count_q != '0) && group_memory_ready && !vmu_hazard_q &&
-      !issued_non_grp_q && e_is_grp_alu && eng_grp_ready;
+      !issued_non_grp_q && e_is_grp_alu && ((!pair_fp_q && eng_grp_ready) || peer_group);
   assign pop_non_grp_base = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
       !issued_non_grp_q;
   assign pop_int_exec = pop_non_grp_base && e_is_extra &&
-      (eng_idle || eng_int_finishing || (eng_int_stream_ready && stream_clear_q));
+      ((!pair_fp_q && (eng_idle || local_stream)) || peer_int);
   assign fp_candidate = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
-      !issued_non_grp_q && e_is_fp;
-  assign pop_fp_exec = fp_candidate && eng_fp_ready;
-  assign pop_crypto_exec = pop_non_grp_base && e_is_crypto &&
+      !issued_non_grp_q && e_is_fp && !pair_fp_q;
+  assign fp_prepare = fp_candidate && (!Pair || (aux_idle && crypto_idle && group_empty));
+  assign solo_fp_pop = fp_candidate && eng_fp_ready;
+  assign join_fp = Pair && fp_candidate && head_fp_pair && allow_join_q && dot_owned_q &&
+      !aux_idle && pair_fp_ready;
+  assign pop_fp_exec = solo_fp_pop || join_fp;
+  assign pop_crypto_exec = pop_non_grp_base && e_is_crypto && !pair_fp_q &&
       (eng_idle || (eng_crypto_stream_ready && crypto_clear_q));
   assign pop_non_grp = pop_int_exec || pop_fp_exec || pop_crypto_exec;
   assign pop = pop_grp || pop_non_grp;
@@ -1024,12 +1123,17 @@ module vec_unit #(
   // an empty queue or a just-vacated singleton uses the arriving masks.
   logic load_head_masks, head_from_push, fp_head_from_push;
   assign load_head_masks = pop || (push && count_q == 0);
-  assign head_from_push = push && (count_q == 0 || count_q == 1);
-  // Only an FP issue can advance the head with a live or newly allocated
-  // FP owner. Every other issue requires fp_idle. Keep the integer group's
-  // last-read hazard out of the FP conflict registers. An empty-queue push
-  // must still update them while an earlier FP instruction drains.
-  assign fp_head_from_push = push && (count_q == 0 || (count_q == 1 && pop_fp_exec));
+  assign head_from_push  = push && (count_q == 0 || count_q == 1);
+  // Unless an FP owner shares the ports, only an FP issue can advance the head
+  // with a live or newly allocated FP owner. Every other issue requires
+  // fp_idle. Keep the integer group's last-read hazard out of the FP conflict
+  // registers. An empty-queue push must still update them while an earlier FP
+  // instruction drains. An FP owner that shares the ports holds the query at
+  // its own masks until it has drained, because the head advances beneath it.
+  logic [31:0] fp_query_rw, fp_query_wr;
+  assign fp_head_from_push = !pair_fp_q && push && (count_q == 0 || (count_q == 1 && solo_fp_pop));
+  assign fp_query_rw = pair_fp_q ? pair_rw_q : e_rw_mask;
+  assign fp_query_wr = pair_fp_q ? pair_wr_q : e_wr_mask;
   always_ff @(posedge i_clk) begin
     if (load_head_masks) begin
       head_rw_mask_q <= head_from_push ? (push_rd_mask | push_wr_mask) :
@@ -1046,17 +1150,19 @@ module vec_unit #(
       viq_rw_mask_q[tail_q]    <= push_rd_mask | push_wr_mask;
       viq_wr_mask_q[tail_q]    <= push_wr_mask;
     end
-    if (pop_non_grp) begin
+    // With port sharing an FP issue leaves the integer reservations alone.
+    // The contexts in the FP executor reserve its own registers.
+    if (pop_int_exec || pop_crypto_exec || (!Pair && pop_fp_exec)) begin
       non_grp_wr_mask_q <= pop_fp_exec ? 32'd0 : e_wr_mask;
       non_grp_rw_mask_q <= pop_fp_exec ? 32'd0 : e_rw_mask;
-      // Independent FP instructions can share the executor. Retain every
-      // outstanding CSR effect until it drains, including its final flags.
-      active_csr_q <= viq_csr_q[head_q] | (eng_idle ? 2'b00 : active_csr_q);
     end else if (crypto_read_done || (stream_read_done && !active_stream_q.mac)) begin
       // Retain a MAC owner's combined reservation until replacement
       // or completion. Other streams can release their sources early.
       non_grp_rw_mask_q <= non_grp_wr_mask_q;
     end
+    // Independent instructions can share an executor or its ports. Retain
+    // every outstanding CSR effect until it drains, including final flags.
+    if (pop_non_grp) active_csr_q <= viq_csr_q[head_q] | (eng_idle ? 2'b00 : active_csr_q);
     if (i_rst) begin
       viq_valid_q      <= '0;
       head_q           <= '0;
@@ -1100,8 +1206,10 @@ module vec_unit #(
   // until replacement or idle. Older stream writes remain in tail_wr.
   // The VIQ orders its own entries, including old destination reads.
   logic [31:0] arith_res_rd, arith_res_wr;
-  assign arith_res_wr = eng_wr_mask | tail_wr | (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0);
-  assign arith_res_rd = eng_rd_mask | tail_wr | (non_grp_busy_q ? non_grp_rw_mask_q : 32'd0);
+  assign arith_res_wr = eng_wr_mask |
+      (Pair ? int_wr : (tail_wr | (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0)));
+  assign arith_res_rd = eng_rd_mask |
+      (Pair ? int_rw : (tail_wr | (non_grp_busy_q ? non_grp_rw_mask_q : 32'd0)));
   // Memory checks these registered reservations before accepting a command.
   // Hold acceptance for one cycle after any issue, until the new arithmetic
   // reservations have reached these registers.
@@ -1126,6 +1234,7 @@ module vec_unit #(
 
   vec_engine #(
       .FP_ROLLING           (FP_ROLLING && VLEN == 256),
+      .DOT_FP_PAIR          (Pair),
       .VLEN                 (VLEN),
       .SPLIT_ISSUE          (1'b1),
       .FP_PREDECODED_OVERLAP(1'b1),
@@ -1136,9 +1245,20 @@ module vec_unit #(
       .i_valid              (pop_grp),
       .i_int_valid          (pop_int_exec),
       .i_fp_valid           (pop_fp_exec),
-      .i_fp_prepare         (fp_candidate),
+      .i_fp_prepare         (fp_prepare),
       .i_fp_overlap         (viq_fp_overlap_q[head_q]),
       .i_crypto_valid       (pop_crypto_exec),
+      .i_fp_join            (join_fp),
+      .i_pair_fp            (pair_fp_q),
+      .o_aux_idle           (aux_idle),
+      .o_fp_idle            (fp_idle),
+      .o_crypto_idle        (crypto_idle),
+      .o_seq_empty          (seq_empty),
+      .o_group_empty        (group_empty),
+      .o_no_compare         (no_compare),
+      .o_pair_fp_ready      (pair_fp_ready),
+      .o_pair_rd_done       (eng_pair_rd_done),
+      .o_pair_starved       (eng_pair_starved),
       .o_pmu_beats          (pmu_beats),
       .o_pmu_busy           (pmu_busy),
       .o_pmu_cmp            (pmu_cmp),
@@ -1154,12 +1274,12 @@ module vec_unit #(
       .o_crypto_stream_ready(eng_crypto_stream_ready),
       .o_crypto_final_read  (eng_crypto_final_read),
       .o_fp_ready           (eng_fp_ready),
-      .i_fp_rw_mask         (e_rw_mask),
-      .i_fp_wr_mask         (e_wr_mask),
+      .i_fp_rw_mask         (fp_query_rw),
+      .i_fp_wr_mask         (fp_query_wr),
       .i_fp_next_a          (fp_head_from_push),
       .i_fp_next_a_rw_mask  (push_rd_mask | push_wr_mask),
       .i_fp_next_a_wr_mask  (push_wr_mask),
-      .i_fp_next_b          (pop_fp_exec),
+      .i_fp_next_b          (solo_fp_pop),
       .i_fp_next_b_rw_mask  (viq_rw_mask_q[following_head]),
       .i_fp_next_b_wr_mask  (viq_wr_mask_q[following_head]),
       .o_wr_mask            (eng_wr_mask),
@@ -2007,10 +2127,14 @@ module vec_unit #(
     pmu_rob_live_q <= !i_rst && !i_rob_empty;
     pmu_queued_q <= count_q != 0;
     pmu_memory_q <= vmu_hazard || (vmem_desc_valid_q && !(e_is_grp_alu && group_memory_ready));
+    // While an FP instruction shares the ports, the context query holds that
+    // instruction's own registers, so pmu_fp_conflict only reports that it is
+    // live. The head waits for a result only if peer_hit finds an overlap.
     pmu_raw_q <= (e_is_extra && eng_int_stream_ready && active_stream_q.valid &&
                   next_stream.valid && !stream_clear_q) ||
         (e_is_crypto && eng_crypto_stream_ready && crypto_owner_q.valid &&
-         crypto_next.valid && !crypto_clear_q) || (e_is_fp && pmu_fp_conflict);
+         crypto_next.valid && !crypto_clear_q) ||
+        (e_is_fp && pmu_fp_conflict && (!pair_fp_q || peer_hit != '0));
     pmu_port_q <= issued_non_grp_q || (e_is_grp_alu && pmu_cmp) ||
         (|(pmu_busy & ~{e_class, e_is_grp_alu}));
     pmu_denied_q <= |({vmu_xr_req, vhead_vrf_read_req, ov_port4_req} & ~port4_grant);
@@ -2160,7 +2284,7 @@ module vec_unit #(
       else $error("vec_unit: product and reduction scheduled for the same write edge");
       assert ($onehot0({pop_grp, pop_int_exec, pop_fp_exec, pop_crypto_exec}))
       else $error("vec_unit: multiple engine issue pulses active at once");
-      assert (u_engine.fp_idle ||
+      assert (pair_fp_q || u_engine.fp_idle ||
               (pop == pop_fp_exec && (load_head_masks && head_from_push) == fp_head_from_push))
       else $error("vec_unit: FP conflict query missed a head change with the FP unit busy");
       assert (backend_push_d1_q || backend_vload_d1_q ||
@@ -2211,6 +2335,45 @@ module vec_unit #(
       assert (!(desc_launch_valid && vmem_tail_valid_q && !vmu_accept));
       assert (!head_desc_reserved || !vmem_tail_valid_q);
       assert (!desc_launch_valid || !desc_launch_free_vmt || head_desc_reserved);
+    end
+  end
+  if (Pair) begin : gen_check_pair
+    logic joined_q;
+    logic [31:0] joined_rw_q, joined_wr_q;
+    always_ff @(posedge i_clk) begin
+      joined_q <= !i_rst && join_fp;
+      joined_rw_q <= non_grp_rw_mask_q;
+      joined_wr_q <= non_grp_wr_mask_q;
+      if (x_reset_seen_q && !i_rst) begin
+        if (pair_fp_q) begin
+          p_pair_no_fp_issue :
+          assert (!pop_fp_exec && !fp_prepare && !fp_head_from_push && !pop_crypto_exec);
+          p_pair_query :
+          assert (u_engine.i_fp_rw_mask == pair_rw_q && u_engine.i_fp_wr_mask == pair_wr_q);
+          p_pair_peer :
+          assert (!pop || (allow_peer_q && peer_hit == '0 &&
+                  ((pop_grp && peer_group) || (pop_int_exec && peer_int))));
+          p_pair_owner : assert (aux_idle || (dot_owned_q && aux_res_valid_q));
+          p_pair_flags : assert (fp_idle || o_csr_pending[1]);
+          p_pair_no_sat : assert (!o_vxsat_set && !u_engine.u_fp_exec.fast_accept);
+          if (!aux_idle)
+            p_pair_disjoint : assert ((int_wr & pair_rw_q) == '0 && (int_rw & pair_wr_q) == '0);
+          if (pop_grp) p_pair_group_after_read : assert (eng_pair_rd_done);
+        end
+        if (join_fp) begin
+          p_join_state :
+          assert (fp_idle && u_engine.fp_ready && !aux_idle && aux_res_valid_q && dot_owned_q &&
+                  crypto_idle && group_empty && head_fp_pair && join_hit == '0);
+          p_join_alone : assert (!solo_fp_pop && !fp_head_from_push && !fp_prepare);
+        end
+        // The clock that admits an FP instruction keeps every reservation of
+        // the dot it joins. The dot releases nothing before it is replaced.
+        if (joined_q)
+          p_join_keeps_reservation :
+          assert (non_grp_wr_mask_q == joined_wr_q && non_grp_rw_mask_q == joined_rw_q);
+        p_fp_write_reserved : assert (!u_engine.fp_we || arith_res_wr[u_engine.fp_waddr]);
+        p_pop_memory_clear : assert (!pop || !vmu_hazard_q);
+      end
     end
   end
 `endif

@@ -1,0 +1,50 @@
+[tasks]
+convert_bmc bmc_mode shape0
+accumulate_bmc bmc_mode shape1
+widen_bmc bmc_mode shape2
+rolling_bmc bmc_mode rolled
+convert_cover cover_mode wait0
+accumulate_cover cover_mode wait1
+widen_cover cover_mode wait2
+
+[options]
+bmc_mode: mode bmc
+cover_mode: mode cover
+vcd_sim on
+convert_bmc: depth 76
+accumulate_bmc: depth 76
+widen_bmc: depth 84
+rolling_bmc: depth 76
+convert_cover: depth 92
+accumulate_cover: depth 92
+widen_cover: depth 102
+timeout 3600
+
+[engines]
+btor btormc
+
+[script]
+shape0: read_slang --top vec_fp_pair_formal -GSHAPE=0 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+wait0: read_slang --top vec_fp_pair_formal -GSHAPE=0 -GWriteStalls=24 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+shape1: read_slang --top vec_fp_pair_formal -GSHAPE=1 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+wait1: read_slang --top vec_fp_pair_formal -GSHAPE=1 -GWriteStalls=24 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+shape2: read_slang --top vec_fp_pair_formal -GSHAPE=2 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+wait2: read_slang --top vec_fp_pair_formal -GSHAPE=2 -GWriteStalls=24 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+rolled: read_slang --top vec_fp_pair_formal -GSHAPE=1 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+hierarchy -top vec_fp_pair_formal
+script free_undefined.ys
+prep -top vec_fp_pair_formal -flatten
+memory_map -keepdc
+opt -fast -keepdc
+select -assert-min 2 t:$check r:FLAVOR=assume %i
+select -assert-count 8 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_pair_queue.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+vec_fp_pair_formal.sv
+free_undefined.ys

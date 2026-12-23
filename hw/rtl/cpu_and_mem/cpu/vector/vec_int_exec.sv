@@ -52,6 +52,7 @@ module vec_int_exec #(
     output logic o_stream_ready,
     output logic o_final_read,
     output logic o_finishing,
+    output logic o_rd_slot_next,
     output logic o_idle,
     o_sat,
     output logic [3:0][4:0] o_raddr,
@@ -348,6 +349,13 @@ module vec_int_exec #(
       ((state == GM_LAUNCH || state == GR_FEED) && rd_beat_q == rd_last_q);
   assign o_finishing = (state == IDLE) && we_q;
   assign accept = i_valid && (STREAM_ISSUE || o_idle);
+  // A product stream consumes the register file only for lane 0. The rows of
+  // beat zero are sampled on the edge that ends PRE, and later rows on the
+  // edge that ends the clock reading their lane 0. Announce each such clock
+  // one clock early, so the engine can register the owner of the read ports.
+  // The announcement is exact for a product stream that starts at element 0.
+  // Every other operation needs exclusive ports.
+  assign o_rd_slot_next = accept || (rd_mul && (&rd_beat_q[LaneBits-1:0]) && !rd_last);
 
   vec_pkg::mul_op_e   mul_op;
   vec_pkg::mask_op_e  mask_op;
@@ -897,9 +905,22 @@ module vec_int_exec #(
 `ifndef SYNTHESIS
 `ifndef FORMAL
   logic ie_reset_seen_q = 1'b0;
+  logic rd_slot_q, rd_slot_d1_q, rd_slot_d2_q;
+  always_ff @(posedge i_clk) begin
+    rd_slot_q    <= !i_rst && o_rd_slot_next;
+    rd_slot_d1_q <= !i_rst && rd_slot_q;
+    rd_slot_d2_q <= !i_rst && rd_slot_d1_q;
+  end
   always @(posedge i_clk) begin
     if (i_rst) ie_reset_seen_q <= 1'b1;
     if (ie_reset_seen_q && !i_rst) begin
+      // Every sample that a stream at element 0 consumes was announced.
+      if (ex_q.start == 0 && ((gm_read_q[1] && ex_q.lane == '0) ||
+                              ((gm_read_q[1] || red_read_q[1]) && ex_q.first))) begin
+        p_slot_covers_consume :
+        assert (rd_slot_d2_q)
+        else $error("vec_int_exec: consumed register file data without a read slot");
+      end
       if (state == LAUNCH && mask_op_sel)
         assert (mask_scan || iota || id_op)
         else $error("vec_int_exec: unexpected mask_op_sel in LAUNCH");

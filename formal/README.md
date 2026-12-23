@@ -384,6 +384,28 @@ ownership and CSR exclusion are checked properties. The witnesses show
 reachability under these interfaces and do not certify a complete CPU
 instruction stream or numerical FP results.
 
+### Packed dots beside FP
+
+CI does not run these local targets. They compile the vector executors with
+`DOT_PAIR` or `DOT_FP_PAIR` set. For example,
+`./scripts/frost.py formal --target vec_fp_pair` runs every task of the third
+one.
+
+| Target | Tasks and depths | Scope |
+| --- | --- | --- |
+| `vec_fp_pair_queue` | `prove` and `registered_prove` 12, `cover` and `registered_cover` 30 | A four-entry reference queue checks order, data, count and once-only delivery under any grants, with a combinational and a registered output. |
+| `vec_int_slot` | `prove` 7, `cover` 46 | `vec_int_exec` runs two packed dots of arbitrary spacing. Responses are arbitrary in every clock without an announced read. The proof checks the announcement, the spacing of reads and the operands sent to the multiplier. |
+| `vec_fp_pair` | `convert_bmc`, `accumulate_bmc` and `rolling_bmc` 76, `widen_bmc` 84, `convert_cover` and `accumulate_cover` 92, `widen_cover` 102 | `vec_fp_exec` runs one sharing instruction from reset to idle. A read request can be refused, but not twice in a row. Writes can be withheld for eight clocks in total in the bounded tasks and for 24 in the covers. Each register row holds a fixed pattern. One fixed value stands for a row that the instruction has overwritten, an unused port and a clock that answers no grant. The checks cover the captured operands, one write per register with all its bytes, pending masks, flags and completion. The covers reach a queue of three and an in-place conversion. `rolling_bmc` enables read-ahead for other instructions. |
+| `vec_pair_walk` | `bmc` 24, `accumulate_bmc`, `widen_bmc` and `convert_bmc` 58, `cover` 90 | One program of six instructions with free register groups goes through `vec_unit`, `vec_engine` and the executors. The first is a packed dot, the second an FP instruction that can join it, and the rest any sharing forms. The program has no memory operation, flush, fault or nonzero `vstart`. Register reads and lane results are zero, so data are not checked. The simulation checks of those four modules are the properties. The checks of other modules, such as `vec_fp_contexts`, are not compiled. `bmc` leaves the FP form and the commit stalls free. The other bounded tasks fix the form and commit without stalls. |
+
+The first two targets prove small blocks by induction. The last two are
+bounded and hold only to the stated depth, for one instruction and for one
+program from reset. Every target checks a single copy of the design. None
+compares sharing with the exclusive schedule, and none proves the port
+arbitration of `vec_engine` or the admission rules of `vec_unit` by
+induction. `vec_dot_fp_pair` checks numerical results, flushes, traps and
+restarts in simulation.
+
 ### Local reachability diagnostics
 
 Select one of the following targets explicitly, for example

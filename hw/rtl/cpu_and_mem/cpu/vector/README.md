@@ -271,6 +271,61 @@ release source-only registers after the last read. Draining destinations
 remain protected. Loads, store gathers and vector-to-scalar reads observe
 the outstanding destination reservations. Retired work survives a flush.
 
+## Packed dots beside FP
+
+The numeric build option `FROST_DOT_FP_PAIR` defaults to `0`. Set it to `1`
+to let one FP instruction execute beside packed dots at VLEN 256. The
+register file keeps its five reads and two writes, and the FP executor uses
+the ports in clocks the integer side leaves free. The cocotb runner and the
+FPGA build accept only an explicit `0` or `1`.
+
+These unmasked forms share the ports when they start at zero and fill their
+register groups:
+
+| Role | Instructions |
+| --- | --- |
+| Dot | `vdot4a.vx`, `vdot4aus.vx` at e32, m4 |
+| FP | `vfcvt.f.x.v`, `vfmacc.vv` at e32, m4 and `vfwmul.vf` at e16, m2 |
+| Group | `vand.vi`, `vsra.vi` at e8, m4 and `vmv.v.x` at e32, m4 |
+
+An FP instruction joins a running dot when it neither reads nor writes a
+register that the outstanding dots write, and writes none that they read.
+Until it has drained, the arithmetic queue issues only dots and group forms
+with no register in conflict with it. A group form reads through the same
+ports, so it also waits until the integer executor is idle and the FP
+instruction has sampled its last operand. All other arithmetic waits for the
+FP instruction to drain. Each decision for the queue head is registered, and
+a pop clears it. Loads and stores follow the same rules as without sharing:
+they start after all older arithmetic has issued, when no register is in
+conflict.
+
+A dot needs one operand read for every four beats. `vec_int_exec` announces
+each read a clock ahead on `o_rd_slot_next`. The FP executor requests the
+ports with `o_rd_req_next`, and `vec_engine` gives it a clock only when no
+integer read is announced. It holds its address until it has the clock. The
+integer side never waits. Read-ahead within an instruction is off for an FP
+instruction that shares the ports.
+
+The integer executor and the group pipeline also keep write port 0. A sharing
+FP instruction collects each result register in `vec_fp_pair_queue`, which
+writes it whole in a clock when neither of them writes. An instruction writes
+at most four registers and the queue holds four, so it never applies
+backpressure. The FP context releases a register with the actual write.
+
+Once a register has waited 32 clocks, `vec_unit` grants issue to no more dots
+or group forms until it is written. The grant is a register, so an
+instruction that received it one clock earlier can still issue. After that
+the FP register waits only for the writes of instructions that have issued.
+The limit does not apply to loads and stores.
+
+Register results, FP flags and `vxsat` match the exclusive schedule. The gain
+depends on the program: a dot followed by an independent FP instruction runs
+faster, and other sequences keep their timing. `vec_dot_fp_pair` and
+`vec_dot_fp_serial` compare both settings with an in-order reference. The
+[formal notes](../../../../../formal/README.md#packed-dots-beside-fp) list the
+proofs and their limits. These benches and proofs run on request and not in
+CI.
+
 ## Optional bfloat16 operations
 
 These numeric compilation switches apply to the entire RTL build. The minima

@@ -1208,7 +1208,7 @@ if {$step eq "synth"} {
     }
     # Apply the same package options to every compilation unit.
     foreach name {FROST_ZFBFMIN FROST_VECTOR_ZVFBFMIN FROST_VECTOR_ZVFBFWMA
-                  FROST_VECTOR_BF16_ROLLING FROST_VECTOR_ZVFH} {
+                  FROST_VECTOR_BF16_ROLLING FROST_VECTOR_ZVFH FROST_DOT_FP_PAIR} {
         if {![info exists ::env($name)]} {continue}
         set value $::env($name)
         if {$value ni {0 1}} {error "$name must be 0 or 1"}

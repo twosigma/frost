@@ -87,6 +87,8 @@ module cpu_ooo #(
     parameter bit F1_OWNER_BYPASS = 1'b0,
     // Read ahead within eligible multi-register vector FP instructions.
     parameter bit VEC_FP_ROLLING = vec_pkg::FpRolling,
+    // Issue an eligible vector FP instruction beside a live packed dot.
+    parameter bit VEC_DOT_FP_PAIR = vec_pkg::DotFpPair,
     // The walker's line port carries the L1s' 32-byte lines.
     localparam int unsigned WalkLineBytes = 32
 ) (
@@ -7270,6 +7272,7 @@ module cpu_ooo #(
     assign vec_vtype_valid = vec_tracker_valid && vec_arith_ready;
     vec_unit #(
         .FP_ROLLING    (VECTOR && VLEN == 256 && VEC_FP_ROLLING),
+        .DOT_FP_PAIR   (VECTOR && VLEN == 256 && VEC_DOT_FP_PAIR),
         .VLEN          (VLEN),
         .CACHED_TIER_EN(CACHED_TIER_EN)
     ) u_vec_unit (

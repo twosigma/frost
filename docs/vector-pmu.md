@@ -33,10 +33,12 @@ A stalled queue is nonempty with no dequeue on that edge. Within 029–02b
 the priority is memory, port, then dependency. These are observed conditions.
 For example a denied early reservation need not delay a read. They are
 neither exhaustive nor exclusive of other events. An older instruction can
-be producing results while a younger one waits. 02e measures actual writes
-and generally occurs at a different stage from the useful pulses. Do not
-subtract it from the sum of the issue and return events. Multiple reasons
-for 02f on the same edge produce one pulse.
+be producing results while a younger one waits. An FP instruction that waits
+behind one sharing its ports with packed dots counts in 029 only when their
+registers conflict. 02e measures actual writes and generally occurs at a
+different stage from the useful pulses. Do not subtract it from the sum of
+the issue and return events. Multiple reasons for 02f on the same edge
+produce one pulse.
 
 ## Sampling and utilization
 

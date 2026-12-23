@@ -45,8 +45,8 @@ ARITH_PROPERTIES = (
 MUTATIONS = {
     # Group-engine sources are left out of the read reservation.
     "group_sources": (
-        "assign arith_res_rd = eng_rd_mask | tail_wr | (non_grp_busy_q ? non_grp_rw_mask_q : 32'd0);",
-        "assign arith_res_rd = tail_wr | (non_grp_busy_q ? non_grp_rw_mask_q : 32'd0);",
+        "assign arith_res_rd = eng_rd_mask |",
+        "assign arith_res_rd =",
     ),
     # An auxiliary instruction releases its registers on the edge after its
     # issue pulse, before its executor finishes.

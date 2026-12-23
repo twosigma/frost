@@ -37,7 +37,10 @@
   sequences FP16/32/64 arithmetic, conversions and reductions. vec_crypto_exec
   gathers registered element groups for AES, SHA-2 and GHASH, and handles Zvbc
   carry-less multiplication. These auxiliary executors take exclusive ownership
-  of engine VRF ports while busy. Split issue can replace an integer or crypto
+  of engine VRF ports while busy, unless DOT_FP_PAIR lets a full unmasked FP
+  instruction share them. That instruction reads on clocks when a packed dot
+  samples no operand, and writes whole registers on clocks when neither the dot
+  nor the group pipeline writes. Split issue can replace an integer or crypto
   stream on its final VRF read. The caller checks the next descriptor's
   sources and retains older destination reservations through writeback. o_unsupported pulses for unrecognized
   encodings.
@@ -69,6 +72,8 @@ module vec_engine #(
     // i_fp_next_*; see vec_fp_contexts.
     parameter  bit          FP_REGISTERED_HAZARD  = 1'b0,
     parameter  bit          FP_ROLLING            = vec_pkg::FpRolling,
+    // Share the arithmetic ports between one FP instruction and packed dots.
+    parameter  bit          DOT_FP_PAIR           = vec_pkg::DotFpPair,
     localparam int unsigned Lanes                 = VLEN / 64,
     localparam int unsigned Bytes                 = VLEN / 8,
     localparam int unsigned ByteBits              = $clog2(Bytes)
@@ -81,6 +86,19 @@ module vec_engine #(
     input  logic             i_fp_prepare = 1'b0,
     input  logic             i_fp_overlap = 1'b0,
     input  logic             i_crypto_valid = 1'b0,
+    // i_fp_join marks an i_fp_valid that shares the ports. i_pair_fp stays
+    // high from the next clock until that instruction has drained.
+    input  logic             i_fp_join = 1'b0,
+    input  logic             i_pair_fp = 1'b0,
+    output logic             o_aux_idle,
+    output logic             o_fp_idle,
+    output logic             o_crypto_idle,
+    output logic             o_seq_empty,
+    output logic             o_group_empty,
+    output logic             o_no_compare,
+    output logic             o_pair_fp_ready,
+    output logic             o_pair_rd_done,
+    output logic             o_pair_starved,
     output logic [      5:1] o_pmu_beats,
     output logic [      3:0] o_pmu_busy,
     output logic             o_pmu_cmp,
@@ -172,7 +190,7 @@ module vec_engine #(
   logic [4:0] aux_waddr, int_waddr;
   logic [VLEN-1:0] aux_wdata, int_wdata;
   logic [Bytes-1:0] aux_wbe, int_wbe;
-  logic int_we, d_extra;
+  logic int_we, d_extra, aux_rd_slot_next;
   assign d_extra = riscv_pkg::vector_int_exec_ok(i_insn);
   vec_int_exec #(
       .VLEN(VLEN),
@@ -191,6 +209,7 @@ module vec_engine #(
       .o_stream_ready(o_int_stream_ready),
       .o_final_read(o_int_final_read),
       .o_finishing(o_int_finishing),
+      .o_rd_slot_next(aux_rd_slot_next),
       .o_pmu_integer(pmu_integer),
       .o_pmu_mul(o_pmu_beats[2]),
       .o_pmu_dot(o_pmu_beats[3]),
@@ -214,9 +233,14 @@ module vec_engine #(
   // Only the production split caller supplies registered hazard lookahead.
   localparam bit Rolling = FP_ROLLING && VLEN == 256 && SPLIT_ISSUE &&
       FP_PREDECODED_OVERLAP && FP_REGISTERED_HAZARD;
+  localparam bit Pair = DOT_FP_PAIR && VLEN == 256 && riscv_pkg::VectorDot4 && SPLIT_ISSUE &&
+      FP_PREDECODED_OVERLAP && FP_REGISTERED_HAZARD;
   logic fp_read_selected;
+  // Owners of read ports 0..3 and of write port 0.
+  logic fp_rd_sel, fp_wr_sel, fp_rd_grant, fp_wr_grant, fp_rd_req_next;
   vec_fp_exec #(
       .FP_ROLLING(Rolling),
+      .DOT_PAIR(Pair),
       .EXTERNAL_READ_MUX(1'b1),
       .VLEN(VLEN),
       .VRF_REG_DATA(1'b1),
@@ -254,6 +278,11 @@ module vec_engine #(
       .o_raddr(fp_raddr),
       .i_selected_addr(rf_raddr[3:0]),
       .i_selected_fp(fp_read_selected),
+      .i_pair(i_fp_join),
+      .i_rd_grant(fp_rd_grant),
+      .i_wr_grant(fp_wr_grant),
+      .o_rd_req_next(fp_rd_req_next),
+      .o_rd_done(o_pair_rd_done),
       .i_rdata(rf_rdata_q),
       .o_we(fp_we),
       .o_waddr(fp_waddr),
@@ -289,16 +318,48 @@ module vec_engine #(
       .o_wdata(crypto_wdata),
       .o_wbe(crypto_wbe)
   );
+  if (Pair) begin : gen_pair_ports
+    // One flop owns read ports 0..3 for a sharing FP instruction. It names FP
+    // only when FP asks for the clock and the integer executor samples no
+    // operand in it. Any other clock belongs to the integer side, which never
+    // waits. The integer side also keeps write port 0 whenever it writes.
+    logic fp_rd_grant_q;
+    // Clocks for which a complete FP register has waited for port 0.
+    logic [5:0] starve_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        fp_rd_grant_q <= 1'b0;
+        starve_q <= '0;
+      end else begin
+        fp_rd_grant_q <= fp_rd_req_next && !aux_rd_slot_next;
+        if (!(i_pair_fp && fp_we && !fp_wr_grant)) starve_q <= '0;
+        else if (!starve_q[5]) starve_q <= starve_q + 6'd1;
+      end
+    end
+    assign fp_rd_grant = fp_rd_grant_q;
+    assign fp_wr_grant = !(aux_we || int_we);
+    assign fp_rd_sel = i_pair_fp ? fp_rd_grant_q : !fp_idle;
+    assign fp_wr_sel = i_pair_fp ? fp_wr_grant : !fp_idle;
+    assign o_pair_starved = starve_q[5];
+  end else begin : gen_exclusive_ports
+    assign fp_rd_grant = 1'b1;
+    assign fp_wr_grant = 1'b1;
+    assign fp_rd_sel = !fp_idle;
+    assign fp_wr_sel = !fp_idle;
+    assign o_pair_starved = 1'b0;
+    logic unused;
+    assign unused = &{1'b0, aux_rd_slot_next, fp_rd_req_next};
+  end
   // Echo ownership and the actual post-arbitration rows to the FP reader.
-  assign fp_read_selected = crypto_idle && !fp_idle;
+  assign fp_read_selected = crypto_idle && fp_rd_sel;
   assign rf_raddr[3:0] = !crypto_idle ? crypto_raddr :
-      !fp_idle ? fp_raddr : aux_idle ? int_raddr : aux_raddr;
-  assign rf_we[0] = !crypto_idle ? crypto_we : !fp_idle ? fp_we : aux_idle ? int_we : aux_we;
+      fp_rd_sel ? fp_raddr : aux_idle ? int_raddr : aux_raddr;
+  assign rf_we[0] = !crypto_idle ? crypto_we : fp_wr_sel ? fp_we : aux_idle ? int_we : aux_we;
   assign rf_waddr[0] = !crypto_idle ? crypto_waddr :
-      !fp_idle ? fp_waddr : aux_idle ? int_waddr : aux_waddr;
+      fp_wr_sel ? fp_waddr : aux_idle ? int_waddr : aux_waddr;
   assign rf_wdata[0] = !crypto_idle ? crypto_wdata :
-      !fp_idle ? fp_wdata : aux_idle ? int_wdata : aux_wdata;
-  assign rf_wbe[0] = !crypto_idle ? crypto_wbe : !fp_idle ? fp_wbe : aux_idle ? int_wbe : aux_wbe;
+      fp_wr_sel ? fp_wdata : aux_idle ? int_wdata : aux_wdata;
+  assign rf_wbe[0] = !crypto_idle ? crypto_wbe : fp_wr_sel ? fp_wbe : aux_idle ? int_wbe : aux_wbe;
 
   // --------------------------------------------------------------------------
   // Pipelined group-ALU sequencer (Stage R): pre-decoded on seq_accept
@@ -619,6 +680,15 @@ module vec_engine #(
   assign o_pmu_iter = pmu_iter || pmu_refill;
   assign o_pmu_concurrent = &rf_we;
 
+  assign o_aux_idle = aux_idle;
+  assign o_fp_idle = fp_idle;
+  assign o_crypto_idle = crypto_idle;
+  assign o_seq_empty = !seq_valid_q;
+  assign o_group_empty = !seq_valid_q && !grp_pipe_busy;
+  assign o_no_compare = !cmp_in_flight && !(w_valid_q && w_mask_dest_q) && !mwr_pending_q;
+  // An idle FP executor with registered hazards accepts any instruction.
+  assign o_pair_fp_ready = Pair && fp_idle && crypto_idle && o_group_empty;
+
   assign o_fp_ready = !seq_valid_q && !grp_pipe_busy && aux_idle && crypto_idle && fp_ready;
   assign o_idle = !seq_valid_q && !grp_pipe_busy && aux_idle && fp_idle && crypto_idle;
   // A valid compare already blocks replacement via cmp_in_flight. Check
@@ -920,7 +990,8 @@ module vec_engine #(
 `ifndef SYNTHESIS
 `ifndef FORMAL
   // Register file port 0 and the read ports belong to whichever executor is
-  // busy, so at most one may be.
+  // busy, so at most one may be. The exception is an FP instruction that
+  // shares them with either the integer executor or the group pipeline.
   logic [31:0] exp_tail_wr_mask;
   always_comb begin
     exp_tail_wr_mask = 32'd0;
@@ -934,7 +1005,9 @@ module vec_engine #(
   always @(posedge i_clk) begin
     if (i_rst) eng_reset_seen_q <= 1'b1;
     if (eng_reset_seen_q && !i_rst) begin
-      assert ($onehot0({seq_valid_q || grp_pipe_busy, !aux_idle, !fp_idle, !crypto_idle}))
+      assert ($onehot0(
+          {seq_valid_q || grp_pipe_busy, !aux_idle, !fp_idle, !crypto_idle}
+      ) || (Pair && i_pair_fp && crypto_idle && !fp_idle && (aux_idle || o_group_empty)))
       else
         $error(
             "vec_engine: executors busy at once: group %0b, integer %0b, FP %0b, crypto %0b",
@@ -978,6 +1051,41 @@ module vec_engine #(
             seq_g_q,
             seq_last_g_q
         );
+    end
+  end
+  if (Pair) begin : gen_check_pair
+    // The integer executor samples its rows on the edge that ends this clock.
+    logic aux_slot_q;
+    always_ff @(posedge i_clk) begin
+      aux_slot_q <= !i_rst && aux_rd_slot_next;
+      if (eng_reset_seen_q && !i_rst) begin
+        p_pair_idle_ready : assert ((!fp_idle || fp_ready) && (!i_fp_valid || fp_ready));
+        p_pair_admission :
+        assert (!i_pair_fp ||
+                (crypto_idle && o_no_compare && !i_fp_valid && !i_fp_prepare && !i_crypto_valid));
+        p_pair_join : assert (!i_fp_join || (i_fp_valid && o_pair_fp_ready));
+        p_pair_level : assert (!(i_pair_fp && !fp_idle) || u_fp_exec.dot_pair_q);
+        p_pair_one_writer : assert ($onehot0({crypto_we, aux_we, int_we}));
+        // One owner reads in each clock, and each consumer gets its own rows.
+        p_pair_read_clash : assert (!(fp_rd_grant && aux_slot_q));
+        if (aux_slot_q && i_pair_fp) p_pair_aux_rows : assert (rf_raddr[3:0] == aux_raddr);
+        if (fp_rd_grant) p_pair_fp_rows : assert (i_pair_fp && rf_raddr[3:0] == fp_raddr);
+        if (fp_read_selected) p_pair_echo_rows : assert (rf_raddr[3:0] == fp_raddr);
+        if (seq_valid_q && i_pair_fp) p_pair_group_read : assert (o_pair_rd_done);
+        // Neither integer writer is displaced or altered. Case equality checks
+        // the routing alone: in four-state simulation the data can hold bytes
+        // that no instruction has written, such as the tail after a short vl.
+        if (aux_we)
+          p_pair_aux_write :
+          assert (rf_we[0] && {rf_waddr[0], rf_wbe[0], rf_wdata[0]} ===
+                  {aux_waddr, aux_wbe, aux_wdata});
+        if (int_we)
+          p_pair_group_write :
+          assert (rf_we[0] && {rf_waddr[0], rf_wbe[0], rf_wdata[0]} ===
+                  {int_waddr, int_wbe, int_wdata});
+        if (rf_we[0] && |rf_wbe[0] && rf_we[1] && |rf_wbe[1])
+          p_pair_distinct_writes : assert (rf_waddr[0] != rf_waddr[1]);
+      end
     end
   end
 `endif
