@@ -305,7 +305,18 @@ def test_planner_cli_outputs_valid_github_step_outputs(
         timeout=60,
     )
     outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
-    assert set(outputs) == {"pa_width_matrix", "sim_matrix", "sim_consumers"}
+    assert set(outputs) == {
+        "pa_width_matrix",
+        "sim_matrix",
+        "sim_consumers",
+        "sim_keys",
+    }
+    # Every job of a push or a pull request keeps only the files that it needs.
+    # Reuse of passes needs further arguments.
+    keys = json.loads(outputs["sim_keys"])
+    planned = full == "true" and event in ("push", "pull_request")
+    assert (keys["planned"], keys["enabled"]) == (planned, False)
+    assert ("jobs" in keys) == planned
     pa_matrix = json.loads(outputs["pa_width_matrix"])
     assert pa_matrix == aperture_matrix(
         sweep=full == "true"
@@ -893,8 +904,8 @@ def test_verilator_random_start_includes_unit_shards() -> None:
     env = workflow_environment(yaml.safe_load(WORKFLOW.read_text()))
     assert env["FROST_RANDOM_START"] == "1"
     assert env["FROST_RANDOM_START_SEED"] == (
-        "${{ github.run_id }}-${{ github.job }}-"
-        "${{ matrix.mem_config }}-${{ matrix.shard.name }}"
+        "${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}-{3}', github.run_id, "
+        "github.job, matrix.mem_config, matrix.shard.name) }}"
     )
 
 
@@ -1440,6 +1451,7 @@ def _make_mini_repo(tmp_path: Path) -> Path:
         ("tests/rvv_simulator.py", "# rvv sim\n"),
         ("tests/test_riscv_vector_tests.py", "# rvv tests\n"),
         ("docs/unrelated.md", "# docs\n"),
+        ("hw/README.md", "# RTL\n"),
     ):
         target = repo / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1482,7 +1494,9 @@ def test_bundle_cache_key_changes_on_every_verilator_build_input(
         "sim-k1", bundle, tools_id, env=base_env, root=repo
     )
     # Unrelated doc changes and cocotb DDR seed changes keep the same cache key.
+    # So does a checkout without its documentation.
     (repo / "docs/unrelated.md").write_text("# edited docs\n")
+    (repo / "hw/README.md").unlink()
     assert (
         models.bundle_cache_key(
             "sim-k1",

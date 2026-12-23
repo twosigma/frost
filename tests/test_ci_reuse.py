@@ -29,6 +29,7 @@ from collections.abc import Iterator
 import pytest
 import yaml  # type: ignore[import-untyped]
 
+import ci_main_runs
 import ci_reuse
 import sby_config
 import test_run_formal
@@ -45,6 +46,12 @@ class Capsys:
     def disabled(self) -> Iterator[None]:
         """Do nothing."""
         yield
+
+
+@pytest.fixture(autouse=True)
+def unmarked_push(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test the rules of counted runs, also when a [no-rtl] push runs the tests."""
+    monkeypatch.delenv("FROST_REUSE_NO_RTL", raising=False)
 
 
 # ---------------------------------------------------------------------------
@@ -747,6 +754,565 @@ def test_main_runs_reuse_only_markers_of_their_block(
         ci_reuse.Reuse(ROOT, "formal")
 
 
+@pytest.mark.parametrize(
+    "written,now,action",
+    [
+        ("20", "20", "reuse"),  # written by the run whose count it has
+        ("19", "20", "reuse"),  # the first run of a block may not be finished
+        ("11", "20", "reuse"),  # the oldest of the last ten counts
+        ("10", "20", "prove"),
+        ("14", "25", "prove"),
+        ("0", "0", "reuse"),
+        ("21", "20", "prove"),  # a count that went back
+        ("19", "20@2", "prove"),  # another lifetime
+        ("", "20", "prove"),  # a marker from outside main
+    ],
+)
+def test_no_rtl_push_reuses_markers_of_the_last_ten_counts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    written: str,
+    now: str,
+    action: str,
+) -> None:
+    """A push beside the counted runs does not depend on the block of its count."""
+    monkeypatch.setenv("FROST_REUSE_DIR", str(tmp_path))
+    monkeypatch.delenv("FROST_REUSE_FORCE", raising=False)
+    monkeypatch.delenv("FROST_REUSE_CANARY_SEED", raising=False)
+    monkeypatch.setenv("FROST_REUSE_MAIN_RUN", written)
+    monkeypatch.setenv("FROST_REUSE_MAIN_LIFETIME", "1")
+    ci_reuse.Reuse(ROOT, "formal").store.record_pass("t_bmc", "k", {})
+    now, _, lifetime = now.partition("@")
+    monkeypatch.setenv("FROST_REUSE_MAIN_RUN", now)
+    monkeypatch.setenv("FROST_REUSE_MAIN_LIFETIME", lifetime or "1")
+    monkeypatch.setenv("FROST_REUSE_NO_RTL", "true")
+    assert ci_reuse.Reuse(ROOT, "formal").decide("t_bmc", "k").action == action
+    assert ci_reuse.Reuse(ROOT, "formal").decide("t_bmc", "other").action == "prove"
+    assert not ci_reuse.full_run_reason()
+    monkeypatch.setenv("FROST_REUSE_CANARY_SEED", canary_seed("t_bmc"))
+    if action == "reuse":
+        assert ci_reuse.Reuse(ROOT, "formal").decide("t_bmc", "k").action == "canary"
+    monkeypatch.setenv("FROST_REUSE_FORCE", "true")
+    assert ci_reuse.Reuse(ROOT, "formal").decide("t_bmc", "k").action == "prove"
+
+
+def canary_seed(test_id: str) -> str:
+    """Return a seed that picks a check as a canary."""
+    return next(
+        str(seed) for seed in range(1000) if ci_reuse.canary(test_id, str(seed))
+    )
+
+
+def saved_count(count: int, number: int, /, **changes: Any) -> dict[str, Any]:
+    """Return the count that a run saved, in a block that began with run 52."""
+    fields = {
+        "count": count,
+        "lifetime": "5",
+        "run": str(800 + number),
+        "blocks": [42, 52],
+        "ended": list(range(40, number + 1)),
+    }
+    return {**fields, **changes}
+
+
+def count_main_run(
+    directory: Path,
+    saved: Any,
+    rerun: bool,
+    marked: bool,
+    runs: list[dict[str, Any]],
+    failing: bool = False,
+    matched: str | None = None,
+) -> tuple[bool, dict[str, str]]:
+    """Run the gate's step in run 900, which has the number 60.
+
+    The cache restores the saved count under the name of its entry, or under
+    the matched name. Return whether the step passed, and its outputs.
+    """
+    gate = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
+        "gate"
+    ]
+    (step,) = (s for s in gate["steps"] if s.get("id") == "count")
+    # The count tells the gate from the run's other jobs by its name.
+    assert gate["name"] == ci_main_runs.COUNTING_JOB
+    if saved:
+        (directory / ".ci-main-runs").mkdir()
+        text = saved if isinstance(saved, str) else json.dumps(saved)
+        (directory / ".ci-main-runs/count").write_text(text + "\n")
+    if matched is None:
+        name = saved["run"] if isinstance(saved, dict) and "run" in saved else "859"
+        matched = f"main-run-count-{'900' if rerun else name}" if saved else ""
+    answer = {"data": {"resource": {"runs": {"nodes": runs[: ci_main_runs.LISTED]}}}}
+    (directory / "answer.json").write_text(json.dumps(answer))
+    (directory / "bin").mkdir()
+    tool = directory / "bin/gh"
+    tool.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$@" > {directory}/asked\n'
+        f"cat {directory}/{'missing' if failing else 'answer'}.json\n"
+    )
+    tool.chmod(0o755)
+    (directory / "tests").symlink_to(ROOT / "tests")
+    output = directory / "output"
+    output.write_text("")
+    environment = {
+        **os.environ,
+        "PATH": f"{directory}/bin:{os.environ['PATH']}",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "MATCHED": matched,
+        "FROST_REUSE_NO_RTL": str(marked).lower(),
+        "GITHUB_RUN_ID": "900",
+        "GITHUB_RUN_NUMBER": "60",
+        "GITHUB_OUTPUT": str(output),
+    }
+    # These are the options that GitHub gives a step without a shell.
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=directory, env=environment
+    )
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    return result.returncode == 0, outputs
+
+
+def main_run(
+    number: int, gate: str | None, message: str = "Add", event: str = "push"
+) -> dict[str, Any]:
+    """Describe a run as GitHub lists it, with the status of its gate.
+
+    None stands for a run without jobs: it waits, or a later push replaced it.
+    """
+    attempt = {
+        "databaseId": 7000 + number,
+        "status": str(gate).upper(),
+        "conclusion": "SUCCESS" if gate == "completed" else None,
+        "startedAt": "2026-01-01T00:00:00Z",
+        "completedAt": "2026-01-01T00:01:00Z" if gate == "completed" else None,
+    }
+    attempts = [attempt] if gate else []
+    suite = {
+        "commit": {"oid": "1" * 40, "message": message},
+        "checkRuns": {"totalCount": len(attempts), "nodes": attempts},
+    }
+    return {
+        "databaseId": 900 if number == 60 else 800 + number,
+        "runNumber": number,
+        "event": event,
+        "checkSuite": suite,
+    }
+
+
+def main_runs(first: int = 40, **changes: dict[str, Any] | None) -> list[Any]:
+    """List runs up to number 60, whose gate runs. A change is named like r57."""
+    found = {number: main_run(number, "completed") for number in range(first, 60)}
+    found[60] = main_run(60, "in_progress")
+    for name, run in changes.items():
+        number = int(name.removeprefix("r"))
+        found.pop(number, None)
+        if run:
+            found[number] = run
+    return [found[number] for number in sorted(found, reverse=True)]
+
+
+def outputs_of(count: int, block: int, lifetime: str = "5") -> dict[str, str]:
+    """Return what the gate passes on."""
+    values = {"main_run": count, "main_lifetime": lifetime, "main_block": block}
+    return {name: str(value) for name, value in values.items()}
+
+
+@pytest.mark.parametrize(
+    "saved,rerun,marked,expected",
+    [
+        (saved_count(7, 59), False, False, outputs_of(8, 52)),
+        # A rerun keeps the count that its run saved.
+        (saved_count(8, 60, run="900"), True, False, outputs_of(8, 52)),
+        (saved_count(10, 60, run="900"), True, False, outputs_of(10, 52)),
+        # The first of every ten counts begins a block.
+        (saved_count(8, 59), False, False, outputs_of(9, 52)),
+        (saved_count(9, 59), False, False, outputs_of(10, 60)),
+        (saved_count(19, 59), False, False, outputs_of(20, 60)),
+        # A lost count starts a lifetime, and so does one of an older format.
+        ("", False, False, outputs_of(0, 60, "900")),
+        ("7 5 59", False, False, outputs_of(0, 60, "900")),
+        ("{", False, False, outputs_of(0, 60, "900")),
+        ("[]", False, False, outputs_of(0, 60, "900")),
+        (saved_count(7, 59, count="7"), False, False, outputs_of(0, 60, "900")),
+        (saved_count(7, 59, count=True), False, False, outputs_of(0, 60, "900")),
+        (saved_count(7, 59, lifetime=5), False, False, outputs_of(0, 60, "900")),
+        (saved_count(7, 59, blocks=[]), False, False, outputs_of(0, 60, "900")),
+        (saved_count(7, 59, ended=["1"]), False, False, outputs_of(0, 60, "900")),
+        (saved_count(7, 59, more=1), False, False, outputs_of(0, 60, "900")),
+        # A [no-rtl] push reads the newest count.
+        (saved_count(7, 59), False, True, outputs_of(7, 52)),
+        # The run that began this block may still simulate everything.
+        (saved_count(10, 59, blocks=[49, 59]), False, True, outputs_of(10, 49)),
+        (saved_count(11, 59, blocks=[49, 58]), False, True, outputs_of(11, 58)),
+        # There is no block before the first one.
+        (saved_count(0, 59, blocks=[59]), False, True, outputs_of(0, 59)),
+        ("", False, True, {}),
+        ("7 5 59", False, True, {}),
+        (saved_count(7, 59, count=None), False, True, {}),
+    ],
+)
+def test_count_of_main_runs(
+    tmp_path: Path, saved: Any, rerun: bool, marked: bool, expected: dict[str, str]
+) -> None:
+    """Run the gate's step on a restored, lost or damaged count."""
+    passed, outputs = count_main_run(tmp_path, saved, rerun, marked, main_runs())
+    assert passed and outputs == expected
+    if expected and not marked:
+        kept = json.loads((tmp_path / ".ci-main-runs/count").read_text())
+        assert kept["run"] == "900" and str(kept["count"]) == outputs["main_run"]
+        assert str(kept["blocks"][-1]) == outputs["main_block"] or rerun
+        assert set(range(40, 61)) <= set(kept["ended"])
+
+
+def test_count_goes_on_over_the_blocks(tmp_path: Path) -> None:
+    """Each block has its ten counts, and a marked push never begins one."""
+    runs: dict[int, Any] = {}
+    saved = None
+    blocks: dict[int, list[int]] = {}
+    for number in range(1, 45):
+        runs[number] = ci_main_runs.parse_run(main_run(number, "in_progress"))
+        if saved:
+            assert not ci_main_runs.interruption(saved, runs, number, False)
+        saved = ci_main_runs.next_count(saved, runs, str(800 + number), number)
+        blocks.setdefault(ci_main_runs.block_start(saved, False), []).append(number)
+        beside = ci_main_runs.block_start(saved, True)
+        # A marked push uses a block whose first run has ended, except at first.
+        assert beside < number or number == 1
+        runs[number] = ci_main_runs.parse_run(main_run(number, "completed"))
+        runs = {n: run for n, run in runs.items() if n > number - 30}
+    assert {first: len(members) for first, members in blocks.items()} == {
+        1: 10,
+        11: 10,
+        21: 10,
+        31: 10,
+        41: 4,
+    }
+
+
+@pytest.mark.parametrize("matched", ["", "main-run-count-858", "main-run-count-"])
+@pytest.mark.parametrize("marked", [False, True])
+def test_count_needs_the_name_of_its_entry(
+    tmp_path: Path, matched: str, marked: bool
+) -> None:
+    """A restore that failed can leave a whole file, but names no entry."""
+    passed, outputs = count_main_run(
+        tmp_path, saved_count(7, 59), False, marked, main_runs(), matched=matched
+    )
+    assert passed and outputs == ({} if marked else outputs_of(0, 60, "900"))
+
+
+@pytest.mark.parametrize(
+    "changes,first,lost",
+    [
+        ({}, 40, False),
+        ({}, 52, False),
+        # The saved count is that of run 56, so it does not know run 57.
+        ({"r57": main_run(57, "completed")}, 40, True),
+        ({"r57": None}, 40, True),
+        # It waits for the runs before it, or a later push replaced it.
+        ({"r57": main_run(57, None)}, 40, False),
+        # It has not simulated anything, and it can save its count yet.
+        ({"r57": main_run(57, "queued")}, 40, False),
+        ({"r57": main_run(57, "in_progress")}, 40, False),
+        # These do not count.
+        ({"r57": main_run(57, "completed", "Explain it [No-RTL]")}, 40, False),
+        ({"r57": main_run(57, "completed", event="pull_request")}, 40, False),
+        # A newer run whose gate ended first counted without this one.
+        ({"r61": main_run(61, "completed")}, 40, True),
+        ({"r61": main_run(61, "in_progress")}, 40, False),
+        ({"r61": main_run(61, None)}, 40, False),
+        # The list ends before the run that began the block.
+        ({}, 53, True),
+        ({"r52": None}, 40, True),
+    ],
+)
+@pytest.mark.parametrize("marked", [False, True])
+def test_count_that_is_not_the_newest(
+    tmp_path: Path, changes: dict[str, Any], first: int, lost: bool, marked: bool
+) -> None:
+    """The cache returns an older count if a run could not save its own."""
+    waiting = {f"r{number}": main_run(number, None) for number in (57, 58, 59)}
+    runs = main_runs(first, **{**waiting, **changes})
+    saved = saved_count(7, 56)
+    passed, outputs = count_main_run(tmp_path, saved, False, marked, runs)
+    assert passed
+    if lost:
+        assert outputs == ({} if marked else outputs_of(0, 60, "900"))
+    else:
+        assert outputs == outputs_of(7 if marked else 8, 52)
+
+
+@pytest.mark.parametrize("began", [60, 61])
+def test_run_that_is_older_than_the_block(tmp_path: Path, began: int) -> None:
+    """A waiting run can start after a newer one without having ended before.
+
+    The newer run did not record this one as ended, and a block that a newer
+    run began cannot cover this earlier run.
+    """
+    ended = [number for number in range(40, 62) if number != 60]
+    saved = saved_count(10, 61, blocks=[52, began], ended=ended)
+    runs = main_runs(r61=main_run(61, "completed"))
+    passed, outputs = count_main_run(tmp_path, saved, False, False, runs)
+    assert passed
+    expected = outputs_of(11, 60) if began == 60 else outputs_of(0, 60, "900")
+    assert outputs == expected
+
+
+def test_stale_window_before_block_start_disables_reuse(tmp_path: Path) -> None:
+    """A returned list ending before the block start and omitting this run fails closed."""
+    stale_nodes = [main_run(number, "completed") for number in range(51, 39, -1)]
+    parsed = {
+        run.number: run
+        for run in (ci_main_runs.parse_run(node) for node in stale_nodes)
+    }
+    assert not ci_main_runs.covers(parsed, 52)
+    assert not ci_main_runs.covers(parsed, 52, 60)
+    saved = saved_count(10, 59, blocks=[42, 52], ended=list(range(40, 60)))
+    assert ci_main_runs.interruption(saved, parsed, 60, False)
+    passed, outputs = count_main_run(tmp_path, saved, False, False, stale_nodes)
+    assert not passed and not outputs
+
+
+def test_evicted_rerun_does_not_advance_newer_count(tmp_path: Path) -> None:
+    """A rerun whose exact count entry was evicted never advances a newer count."""
+    nodes = main_runs(r60=main_run(60, "completed"), r61=main_run(61, "completed"))
+    parsed = {
+        run.number: run for run in (ci_main_runs.parse_run(node) for node in nodes)
+    }
+    saved = saved_count(22, 61, blocks=[42, 52], ended=list(range(40, 62)))
+    assert "already counted" in ci_main_runs.interruption(saved, parsed, 60, False)
+    restarted = ci_main_runs.next_count(saved, parsed, "900", 60)
+    assert restarted["count"] == 0 and restarted["lifetime"] == "900"
+    assert restarted["blocks"] == [60]
+    passed, outputs = count_main_run(tmp_path, saved, False, False, nodes)
+    assert not passed and not outputs
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_count_needs_the_list_of_runs(tmp_path: Path, marked: bool) -> None:
+    """The step fails if GitHub does not answer, which turns reuse off."""
+    passed, outputs = count_main_run(
+        tmp_path, saved_count(7, 59), False, marked, main_runs(), failing=True
+    )
+    assert not passed and not outputs
+
+
+def test_rerun_keeps_its_count_without_github(tmp_path: Path) -> None:
+    """The list could not be compared with the count of an older run."""
+    saved = saved_count(8, 60, run="900")
+    passed, outputs = count_main_run(tmp_path, saved, True, False, [], failing=True)
+    assert passed and outputs == outputs_of(8, 52)
+    assert not (tmp_path / "asked").exists()
+
+
+def answered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    """Let a gh command print an answer."""
+    (tmp_path / "answer.json").write_text(answer)
+    tool = tmp_path / "gh"
+    tool.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$@" > {tmp_path}/asked\n'
+        f"cat {tmp_path}/answer.json\n"
+    )
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+
+def test_list_of_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One request returns the newest runs with every attempt of a job."""
+    nodes = [main_run(60, "in_progress"), main_run(59, "completed", "a\n[NO-RTL]")]
+    again = {**nodes[1]["checkSuite"]["checkRuns"]["nodes"][0], "databaseId": 1}
+    again["conclusion"] = "CANCELLED"
+    nodes[1]["checkSuite"]["checkRuns"]["nodes"].append(again)
+    nodes[1]["checkSuite"]["checkRuns"]["totalCount"] = 2
+    answer = {"data": {"resource": {"runs": {"nodes": nodes}}}}
+    answered(tmp_path, monkeypatch, json.dumps(answer))
+    runs = ci_main_runs.workflow_runs("Lint (a / b)")
+    assert list(runs) == [60, 59]
+    newest, older = runs.values()
+    assert newest.push and not newest.marked and older.marked
+    assert (newest.id, newest.commit) == (900, "1" * 40)
+    (own,) = newest.attempts
+    assert not own.passed and not own.waiting and own.completed is None
+    assert [attempt.passed for attempt in older.attempts] == [True, False]
+    asked = (tmp_path / "asked").read_text()
+    assert "job=Lint (a / b)\n" in asked and "checkType: ALL" in asked
+    assert "orderBy: {field: CREATED_AT, direction: DESC}" in asked
+
+
+def damaged_answers() -> dict[str, str]:
+    """Return answers of GitHub that do not list the runs."""
+    more = main_run(59, "completed")
+    more["checkSuite"]["checkRuns"]["totalCount"] = 2
+    short = main_run(59, "completed")
+    del short["checkSuite"]["checkRuns"]["nodes"][0]["conclusion"]
+    dup_attempt = main_run(59, "completed")
+    other_attempt = {
+        **dup_attempt["checkSuite"]["checkRuns"]["nodes"][0],
+        "conclusion": "FAILURE",
+    }
+    dup_attempt["checkSuite"]["checkRuns"]["nodes"].append(other_attempt)
+    dup_attempt["checkSuite"]["checkRuns"]["totalCount"] = 2
+    cross_a = main_run(59, "completed")
+    cross_b = main_run(60, "completed")
+    cross_b["checkSuite"]["checkRuns"]["nodes"][0]["databaseId"] = cross_a[
+        "checkSuite"
+    ]["checkRuns"]["nodes"][0]["databaseId"]
+    bad_status = main_run(59, "completed")
+    bad_status["checkSuite"]["checkRuns"]["nodes"][0].update(
+        status="UNKNOWN", conclusion=None, completedAt=None
+    )
+    missing_end = main_run(59, "completed")
+    missing_end["checkSuite"]["checkRuns"]["nodes"][0]["completedAt"] = None
+    missing_start = main_run(59, "in_progress")
+    missing_start["checkSuite"]["checkRuns"]["nodes"][0]["startedAt"] = None
+    dup_run_a = main_run(59, "completed")
+    dup_run_b = main_run(60, "completed")
+    dup_run_b["databaseId"] = dup_run_a["databaseId"]
+    inverted = main_run(59, "completed")
+    inverted["checkSuite"]["checkRuns"]["nodes"][0]["startedAt"] = (
+        "2026-12-21T10:02:00Z"
+    )
+    inverted["checkSuite"]["checkRuns"]["nodes"][0]["completedAt"] = (
+        "2026-12-21T10:00:00Z"
+    )
+    non_ascii_frac = main_run(59, "completed")
+    non_ascii_frac["checkSuite"]["checkRuns"]["nodes"][0]["completedAt"] = (
+        "2026-12-21T10:01:00.\u0661\u0660Z"
+    )
+    lists = {
+        "none": [],
+        "twice": [main_run(59, None), main_run(59, None)],
+        "duplicate run id": [dup_run_a, dup_run_b],
+        "duplicate attempt id": [dup_attempt],
+        "cross-run duplicate attempt id": [cross_a, cross_b],
+        "unrecognized status": [bad_status],
+        "completed without completedAt": [missing_end],
+        "completed before started": [inverted],
+        "non-ASCII fractional digits": [non_ascii_frac],
+        "in_progress without startedAt": [missing_start],
+        "more attempts": [more],
+        "short": [short],
+        "no suite": [{**main_run(59, None), "checkSuite": None}],
+        "null": [None],
+    }
+    found = {
+        name: json.dumps({"data": {"resource": {"runs": {"nodes": nodes}}}})
+        for name, nodes in lists.items()
+    }
+    return {
+        **found,
+        "partial errors with rc 0": json.dumps(
+            {
+                "data": {"resource": {"runs": {"nodes": [main_run(59, "completed")]}}},
+                "errors": [{"message": "partial data"}],
+            }
+        ),
+        "empty": "",
+        "text": "502",
+        "list": "[]",
+        "no workflow": '{"data": {"resource": null}}',
+        "error": '{"errors": [{"type": "RATE_LIMITED"}]}',
+    }
+
+
+def test_recognized_waiting_statuses_are_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every documented queued/waiting status parses as waiting and not passed."""
+    nodes = [
+        main_run(60 + idx, status.lower())
+        for idx, status in enumerate(sorted(ci_main_runs.WAITING_STATUSES))
+    ]
+    answered(
+        tmp_path,
+        monkeypatch,
+        json.dumps({"data": {"resource": {"runs": {"nodes": nodes}}}}),
+    )
+    parsed = ci_main_runs.workflow_runs("Select jobs")
+    assert len(parsed) == len(ci_main_runs.WAITING_STATUSES)
+    for run in parsed.values():
+        (attempt,) = run.attempts
+        assert attempt.waiting and not attempt.passed
+    with pytest.raises(ValueError, match="unrecognized"):
+        ci_main_runs.Attempt(1, "UNKNOWN", None, "", None)
+    # Fractional UTC timestamps compare chronologically rather than lexicographically.
+    assert ci_main_runs.parse_timestamp(
+        "2026-12-21T10:01:00.100Z"
+    ) > ci_main_runs.parse_timestamp("2026-12-21T10:01:00Z")
+    assert ci_main_runs.parse_timestamp(
+        "2026-12-21T10:01:00.000Z"
+    ) == ci_main_runs.parse_timestamp("2026-12-21T10:01:00Z")
+    assert ci_main_runs.parse_timestamp(
+        "2026-12-21T10:01:00.000000001Z"
+    ) > ci_main_runs.parse_timestamp("2026-12-21T10:01:00Z")
+    assert ci_main_runs.parse_timestamp(
+        "2026-12-21T10:01:00.1Z"
+    ) > ci_main_runs.parse_timestamp("2026-12-21T10:01:00.099Z")
+    assert not ci_main_runs.valid_timestamp("2026-12-21T10:01:00.\u0661\u0660Z")
+    assert not ci_main_runs.valid_timestamp("2026-12-21T24:00:00Z")
+
+
+@pytest.mark.parametrize("fault", damaged_answers())
+def test_answer_without_a_list_of_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """A part of the list must not look like the whole."""
+    answered(tmp_path, monkeypatch, damaged_answers()[fault])
+    with pytest.raises(ci_main_runs.RunListError):
+        ci_main_runs.workflow_runs("Select jobs")
+
+
+def test_list_of_runs_needs_the_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runner image could lose the GitHub command."""
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(ci_main_runs.RunListError):
+        ci_main_runs.workflow_runs("Select jobs")
+
+
+@pytest.mark.parametrize(
+    "event,restored,counted,saved,marked,count,reuse",
+    [
+        ("push", True, True, True, False, "8", True),
+        ("push", True, True, False, False, "8", False),  # the count was not saved
+        ("push", False, True, True, False, "0", False),  # the lookup failed
+        ("push", True, False, True, False, "", False),
+        ("push", True, True, False, True, "7", True),  # a marked push saves none
+        ("push", True, True, False, True, "", False),  # and needs one to read
+        ("push", False, True, False, True, "7", False),
+        ("pull_request", False, False, False, False, "", True),
+        ("workflow_dispatch", False, False, False, False, "", True),
+    ],
+)
+def test_reuse_needs_a_count_that_is_kept(
+    event: str,
+    restored: bool,
+    counted: bool,
+    saved: bool,
+    marked: bool,
+    count: str,
+    reuse: bool,
+) -> None:
+    """Evaluate the gate's reuse output for each state of the count."""
+    gate = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
+        "gate"
+    ]
+    values = {
+        "github.event_name": event,
+        "steps.restore-count.outcome": "success" if restored else "failure",
+        "steps.count.outcome": "success" if counted else "failure",
+        "steps.check-count.outputs.cache-hit": "true" if saved else "",
+        "steps.select.outputs.no_rtl": str(marked).lower(),
+        "steps.count.outputs.main_run": count,
+    }
+    expression = gate["outputs"]["reuse"].strip().removeprefix("${{").removesuffix("}}")
+    for name, value in values.items():
+        expression = expression.replace(name, repr(value))
+    expression = expression.replace("&&", "and").replace("||", "or")
+    assert bool(eval(" ".join(expression.split()), {"__builtins__": {}})) is reuse
+
+
 # ---------------------------------------------------------------------------
 # The formal and synthesis hooks
 # ---------------------------------------------------------------------------
@@ -1271,6 +1837,15 @@ def test_reuse_off_when_the_count_could_not_be_kept(
         for step in jobs[name]["steps"]:
             if "pass markers" in step["name"]:
                 assert "env.FROST_REUSE_DIR != ''" in step["if"]
+                # A [no-rtl] push reads markers that another run may be saving.
+                saves = step["uses"].startswith("actions/cache/save@")
+                assert ("env.FROST_REUSE_NO_RTL != 'true'" in step["if"]) == saves
+    (save_count,) = (
+        step
+        for step in jobs["gate"]["steps"]
+        if step.get("uses", "").startswith("actions/cache/save@")
+    )
+    assert "env.FROST_REUSE_NO_RTL != 'true'" in save_count["if"]
     for step in jobs["gate"]["steps"]:
         assert step.get("id") == "select" or step.get("continue-on-error") is True
     monkeypatch.setenv("FROST_REUSE_DIR", "")

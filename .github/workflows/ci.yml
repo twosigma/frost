@@ -98,7 +98,9 @@ permissions:
 # request keeps one run: adding run-ci again cancels the run an earlier
 # labelling started. The ASIC flow in asic.yml follows the same rule. Adding a
 # label other than run-ci starts a run in a group of its own, so it does not
-# cancel the pull request's run. Each vector replay, integer corner run
+# cancel the pull request's run. A push whose head commit message contains
+# [no-rtl] also has its own group, so it neither waits for the other main runs
+# nor cancels a waiting one. Each vector replay, integer corner run
 # or complete campaign has its own group so it can finish alongside a main
 # run. Toggle coverage and manual aperture sweeps have separate groups per ref.
 concurrency:
@@ -106,6 +108,8 @@ concurrency:
     ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{
     github.event.action == 'labeled' &&
     github.event.label.name != 'run-ci' && '-label' || '' }}${{
+    github.event_name == 'push' &&
+    contains(github.event.head_commit.message, '[no-rtl]') && '-no-rtl' || '' }}${{
     github.event_name == 'workflow_dispatch' && inputs.toggle_coverage && '-toggle' || '' }}${{
     (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !inputs.toggle_coverage &&
     (inputs.campaign == 'complete' || inputs.slice != '' || inputs.integer_corners)
@@ -128,6 +132,12 @@ env:
   FROST_REUSE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
   FROST_REUSE_COMMIT: ${{ github.sha }}
   FROST_REUSE_REF: ${{ github.ref_name }}
+  # A push whose head commit message contains [no-rtl] changes only
+  # documentation and host tests (tests/README.md#landing-without-rtl).
+  FROST_REUSE_NO_RTL: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[no-rtl]') }}
+  # [reprove] also runs every simulation again. [resim] runs only the
+  # simulations again (tests/README.md#reusing-simulation-results).
+  FROST_SIM_REUSE_FORCE: ${{ contains(github.event.head_commit.message, '[reprove]') || contains(github.event.head_commit.message, '[resim]') }}
 
 jobs:
   # Toggle coverage and standalone vector runs go directly to the shared image.
@@ -139,18 +149,27 @@ jobs:
       (!inputs.toggle_coverage && !inputs.integer_corners &&
       inputs.campaign != 'complete' && inputs.slice == '') }}
     runs-on: ubuntu-26.04
+    # The count of main runs is compared with GitHub's list of runs and jobs.
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     outputs:
       full: ${{ steps.select.outputs.full }}
       main_run: ${{ steps.count.outputs.main_run }}
       main_lifetime: ${{ steps.count.outputs.main_lifetime }}
+      main_block: ${{ steps.count.outputs.main_block }}
+      no_rtl: ${{ steps.select.outputs.no_rtl }}
       # A clean miss starts a new lifetime. Run 0 proves everything and can
       # save markers for run 1. A failed lookup or an unconfirmed count
-      # disables both reading and writing markers.
+      # disables both reading and writing markers. A [no-rtl] push saves no
+      # count and needs one to read.
       reuse: >-
         ${{ github.event_name != 'push' || (
         steps.restore-count.outcome == 'success' &&
         steps.count.outcome == 'success' &&
-        steps.check-count.outputs.cache-hit == 'true') }}
+        (steps.check-count.outputs.cache-hit == 'true' ||
+        (steps.select.outputs.no_rtl == 'true' && steps.count.outputs.main_run != ''))) }}
     steps:
       - name: Decide whether the full set of jobs runs
         id: select
@@ -170,12 +189,21 @@ jobs:
             full=false
           fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "no_rtl=$FROST_REUSE_NO_RTL" >> "$GITHUB_OUTPUT"
 
       # Pushes to main are counted in the Actions cache. A run on main
       # reuses only pass markers written in its own block of ten counts
       # (tests/README.md#reusing-formal-and-synthesis-results). A rerun of
-      # the run keeps its count; a lost count starts again at 0. These steps
-      # cannot fail the gate: a count that cannot be kept turns reuse off.
+      # the run keeps its count. A count that may not be the newest starts
+      # again at 0. These steps cannot fail the gate: a count that cannot be
+      # kept turns reuse off. A [no-rtl] push runs beside the counted runs. It
+      # reads the newest count without adding to it, and saves neither a count
+      # nor markers.
+      - name: Checkout repository
+        continue-on-error: true
+        if: github.event_name == 'push'
+        uses: actions/checkout@v7.0.1
+
       - name: Restore the count of main runs
         continue-on-error: true
         id: restore-count
@@ -186,29 +214,22 @@ jobs:
           key: main-run-count-${{ github.run_id }}
           restore-keys: main-run-count-
 
+      # It compares the restored count with GitHub's list of runs.
       - name: Count this main run
         continue-on-error: true
         id: count
         if: github.event_name == 'push'
         env:
-          RERUN: ${{ steps.restore-count.outputs.cache-hit }}
-        run: |
-          # The file holds the count and its lifetime: the run that started
-          # the count, which changes when a lost count starts again.
-          read -r previous lifetime 2>/dev/null < .ci-main-runs/count || true
-          case "$previous:$lifetime" in
-            :* | *: | *[!0-9]*:* | *:*[!0-9]*) count=0 lifetime=$GITHUB_RUN_ID ;;
-            *) if [ "$RERUN" = true ]; then count=$previous; else count=$((previous + 1)); fi ;;
-          esac
-          mkdir -p .ci-main-runs
-          echo "$count $lifetime" > .ci-main-runs/count
-          echo "main_run=$count" >> "$GITHUB_OUTPUT"
-          echo "main_lifetime=$lifetime" >> "$GITHUB_OUTPUT"
-          echo "Main run $count of the count started by run $lifetime"
+          MATCHED: ${{ steps.restore-count.outputs.cache-matched-key }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tests/ci_main_runs.py
 
       - name: Save the count of main runs
         continue-on-error: true
-        if: github.event_name == 'push' && steps.restore-count.outputs.cache-hit != 'true'
+        if: >-
+          ${{ github.event_name == 'push' && env.FROST_REUSE_NO_RTL != 'true' &&
+          steps.count.outcome == 'success' &&
+          steps.restore-count.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6.1.0
         with:
           path: .ci-main-runs
@@ -224,6 +245,34 @@ jobs:
           path: .ci-main-runs
           key: main-run-count-${{ github.run_id }}
           lookup-only: true
+
+  # A push whose head commit message contains [no-rtl] changes only
+  # documentation and host tests (tests/README.md#landing-without-rtl). This
+  # job fails the run if any commit since the last push without the marker
+  # changed another file. The other jobs do not wait for it: they choose what
+  # to reuse by content and not by the marker.
+  check-no-rtl:
+    name: Check the [no-rtl] landing
+    runs-on: ubuntu-26.04
+    needs: gate
+    if: ${{ needs.gate.outputs.no_rtl == 'true' }}
+    # The guard reads the pushes to main and the runs that they started.
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Require that no protected file changed
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tests/ci_landing_guard.py --before "$BEFORE" --head "$GITHUB_SHA"
 
   # Shared image for containerized jobs.
   build-docker:
@@ -244,6 +293,7 @@ jobs:
       pa_width_matrix: ${{ steps.models.outputs.pa_width_matrix }}
       sim_matrix: ${{ steps.models.outputs.sim_matrix }}
       sim_consumers: ${{ steps.models.outputs.sim_consumers }}
+      sim_keys: ${{ steps.models.outputs.sim_keys }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -336,13 +386,20 @@ jobs:
           PA_WIDTH_SWEEP: ${{ github.event_name == 'workflow_dispatch' && inputs.pa_width_sweep && needs.gate.outputs.full == 'true' }}
           EVENT: ${{ github.event_name }}
           VECTORS: ${{ steps.rvv.outputs.matrix }}
+          # On a push or pull request, also list the files that each simulation
+          # job sees. Only a counted push reuses passes.
+          REUSE: ${{ github.event_name == 'push' && needs.gate.outputs.reuse == 'true' }}
+          TOOLS_ID: ${{ steps.identity.outputs.tools_id }}
+          MAIN_LIFETIME: ${{ needs.gate.outputs.main_lifetime }}
+          MAIN_BLOCK: ${{ needs.gate.outputs.main_block }}
         # Import the planner's Python dependencies from this exact export.
         # The builder never needs to load the image into the Docker daemon.
         run: |
           python3 -I -S tests/ci_plan_python.py /tmp/frost-dev.tar \
             tests/ci_sim_plan.py --image-root /workspace \
             --full "$FULL" --toggle "$TOGGLE" --event "$EVENT" --vectors "$VECTORS" \
-            --pa-width-sweep "$PA_WIDTH_SWEEP" >> "$GITHUB_OUTPUT"
+            --pa-width-sweep "$PA_WIDTH_SWEEP" --reuse "$REUSE" --tools-id "$TOOLS_ID" \
+            --main-block "$MAIN_BLOCK" --main-lifetime "$MAIN_LIFETIME" >> "$GITHUB_OUTPUT"
 
       - name: Compute expected formal selections from the budget inventory
         id: formal
@@ -386,6 +443,11 @@ jobs:
       matrix: ${{ fromJSON(needs.build-docker.outputs.sim_matrix) }}
     steps:
       - uses: actions/checkout@v7.0.1
+      # The keys of the simulation jobs hold these files.
+      - name: Keep only the files that the simulator builds see
+        env:
+          PLAN: ${{ needs.build-docker.outputs.sim_keys }}
+        run: python3 tests/ci_sim_reuse.py prune --plan "$PLAN"
       - name: Download Docker image
         timeout-minutes: 12
         env:
@@ -475,6 +537,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, build-sim-models, gate]
     if: >-
@@ -502,42 +565,57 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
+      - name: Look for an earlier pass with the same inputs
+        id: reuse
+        uses: ./.github/actions/sim-reuse
+        with:
+          plan: ${{ needs.build-docker.outputs.sim_keys }}
+          label: ${{ matrix.mem_config }}/${{ matrix.shard.name }}
+          matrix: ${{ toJSON(matrix) }}
+          name: Cocotb ${{ matrix.shard.name }} (Verilator / ${{ matrix.mem_config }})
+          attempt: ${{ job.check_run_id }}
+
       - name: Fetch the submodules this job builds against
-        if: matrix.shard.submodules
+        if: matrix.shard.submodules && steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/submodules
         with:
           paths: ${{ matrix.shard.submodules }}
 
       - name: Download Docker image
+        if: steps.reuse.outputs.run != 'false'
         uses: actions/download-artifact@v8.0.2
         with:
           name: frost-docker-image
           path: /tmp
 
       - name: Load Docker image
+        if: steps.reuse.outputs.run != 'false'
         run: |
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
           rm -f /tmp/frost-dev.tar.zst
 
       - name: Fetch the simulators selected for this job
+        if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][format('{0}/{1}', matrix.mem_config, matrix.shard.name)]) }}
 
       - name: Run Cocotb ${{ matrix.shard.name }} with Verilator (${{ matrix.mem_config }})
+        if: steps.reuse.outputs.run != 'false'
         env:
           FROST_COCOTB_MEM_CONFIG: ${{ matrix.mem_config }}
           FROST_REQUIRE_OPENOCD: "1"
           # Seed DDR timing and power-up by tier and shard so reruns replay
-          # both draws even if the matrix is reordered (tests/README.md).
-          FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ matrix.mem_config }}-${{ matrix.shard.name }}
+          # both draws even if the matrix is reordered (tests/README.md). On
+          # main the seed comes from the job's key, which names both as well.
+          FROST_DDR_MODEL_SEED: ${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.mem_config, matrix.shard.name) }}
           FROST_RANDOM_START: "1"
-          FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ matrix.mem_config }}-${{ matrix.shard.name }}
+          FROST_RANDOM_START_SEED: ${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.mem_config, matrix.shard.name) }}
           # Unit benches use the seeded draw without the program startup sweep.
           FROST_STARTUP_SWEEP: ${{ !startsWith(matrix.shard.name, 'Unit Tests') && '1' || '0' }}
           FROST_STARTUP_SEEDS: ${{ matrix.shard.startup_seeds[matrix.mem_config] || '' }}
-          FROST_STARTUP_SEED_BASE: ${{ github.run_id }}-${{ github.job }}-${{ matrix.mem_config }}-${{ matrix.shard.name }}
+          FROST_STARTUP_SEED_BASE: ${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.mem_config, matrix.shard.name) }}
           # A shard's coverage field lists the memory tiers in which it
           # collects line and branch coverage and the cover points. The unit
           # benches also collect toggle coverage (tests/README.md#coverage).
@@ -617,7 +695,7 @@ jobs:
           if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
 
       - name: Merge the job's coverage
-        if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.mem_config) }}
+        if: ${{ !cancelled() && steps.reuse.outputs.run != 'false' && contains(matrix.shard.coverage, matrix.mem_config) }}
         env:
           COVERAGE_NAME: cocotb ${{ matrix.shard.name }} ${{ matrix.mem_config }}
         run: |
@@ -635,6 +713,12 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+      - name: Record the result for later pushes
+        if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
+        uses: ./.github/actions/sim-record
+        with:
+          status: ${{ job.status }}
+
   # Regular CI runs the boundary rows. Manual sweeps add three program
   # shards and one local DMA engine build per intermediate capacity.
   test-pa-width:
@@ -642,6 +726,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -659,24 +744,38 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
+      - name: Look for an earlier pass with the same inputs
+        id: reuse
+        uses: ./.github/actions/sim-reuse
+        with:
+          plan: ${{ needs.build-docker.outputs.sim_keys }}
+          label: ${{ matrix.capacity_gib }}/${{ matrix.shard.name }}
+          matrix: ${{ toJSON(matrix) }}
+          name: Physical address aperture (${{ matrix.capacity_gib }} GiB / ${{ matrix.shard.name }})
+          attempt: ${{ job.check_run_id }}
+
       - name: Download Docker image
+        if: steps.reuse.outputs.run != 'false'
         uses: actions/download-artifact@v8.0.2
         with:
           name: frost-docker-image
           path: /tmp
 
       - name: Load Docker image
+        if: steps.reuse.outputs.run != 'false'
         run: |
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
           rm -f /tmp/frost-dev.tar.zst
 
       - name: Fetch the simulators selected for this job
+        if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][format('{0}/{1}', matrix.capacity_gib, matrix.shard.name)]) }}
 
       - name: Run aperture checks
+        if: steps.reuse.outputs.run != 'false'
         env:
           PA_TESTS: ${{ join(matrix.tests, ' ') }}
           PA_WORKERS: ${{ matrix.shard.workers || 4 }}
@@ -685,10 +784,10 @@ jobs:
           SIM_FAST_MAINT: ${{ matrix.capacity_gib == 1 && matrix.shard.name == 'Bare access' && '0' || '1' }}
           FROST_COVERAGE: ${{ contains(matrix.shard.coverage, matrix.capacity_gib) && '1' || '0' }}
           FROST_VERILATOR_THREADS: "1"
-          FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+          FROST_DDR_MODEL_SEED: ${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) }}
           FROST_STARTUP_SWEEP: ${{ matrix.shard.name != 'Unit boundaries' && '1' || '0' }}
-          FROST_STARTUP_SEED_BASE: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
-          FROST_RANDOM_START_SEED: ${{ matrix.shard.name != 'Unit boundaries' && format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) || '' }}
+          FROST_STARTUP_SEED_BASE: ${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) }}
+          FROST_RANDOM_START_SEED: ${{ matrix.shard.name != 'Unit boundaries' && (steps.reuse.outputs.seed || format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index)) || '' }}
         run: |
           read -r -a tests <<< "$PA_TESTS"
           (( ${#tests[@]} > 0 ))
@@ -710,11 +809,14 @@ jobs:
           retention-days: 3
 
       - name: Merge the job's coverage
-        if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.capacity_gib) }}
+        if: ${{ !cancelled() && steps.reuse.outputs.run != 'false' && contains(matrix.shard.coverage, matrix.capacity_gib) }}
+        # A later push can upload the file from another position in the matrix.
+        env:
+          COVERAGE_NAME: aperture ${{ matrix.shard.name }} ${{ matrix.capacity_gib }}
         run: |
+          name=$(printf '%s' "$COVERAGE_NAME" | tr -cs 'A-Za-z0-9' '_')
           ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/coverage_report.py merge tests/coverage --require-runs \
-            --output coverage-job/pa-${{ strategy.job-index }}.dat
+            python3 tests/coverage_report.py merge tests/coverage --require-runs --output "coverage-job/$name.dat"
 
       - name: Upload the job's coverage
         if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.capacity_gib) }}
@@ -725,6 +827,12 @@ jobs:
           retention-days: 3
           if-no-files-found: error
           overwrite: true
+
+      - name: Record the result for later pushes
+        if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
+        uses: ./.github/actions/sim-record
+        with:
+          status: ${{ job.status }}
 
   # Standalone Ethernet uses the shared image but has no CPU/software dependencies.
   test-net10g:
@@ -795,6 +903,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     # Add the budgets for both optional steps when they share a DDR row.
     timeout-minutes: ${{ matrix.timeout_minutes || (github.event_name == 'workflow_dispatch' && inputs.arch_ddr && matrix.fd_ddr_shard != '' && ((inputs.arch_zvk && matrix.zvk_vlen && 360) || 315)) || (inputs.arch_zvk && matrix.zvk_vlen && 165) || 120 }}
@@ -828,8 +937,6 @@ jobs:
     # must not fetch the rest.
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
-      FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
-      FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
       FROST_COVERAGE: ${{ matrix.coverage }}
       FROST_VERILATOR_THREADS: "1"
       FROST_ARCH_SIM_TIMEOUT_SEC: "1200"
@@ -837,18 +944,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
+      - name: Look for an earlier pass with the same inputs
+        id: reuse
+        uses: ./.github/actions/sim-reuse
+        with:
+          plan: ${{ needs.build-docker.outputs.sim_keys }}
+          label: ${{ strategy.job-index }}
+          matrix: ${{ toJSON(matrix) }}
+          name: Arch Tests (${{ matrix.extensions }} / ${{ matrix.mem_config }}${{ matrix.shard && format(' / {0}', matrix.shard) || '' }})
+          attempt: ${{ job.check_run_id }}
+
       - name: Fetch the submodules this job builds against
+        if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/submodules
         with:
           paths: sw/apps/arch_test/riscv-arch-test
 
       - name: Download Docker image
+        if: steps.reuse.outputs.run != 'false'
         uses: actions/download-artifact@v8.0.2
         with:
           name: frost-docker-image
           path: /tmp
 
       - name: Load Docker image
+        if: steps.reuse.outputs.run != 'false'
         run: |
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
@@ -871,11 +991,16 @@ jobs:
               --vlen ${{ matrix.zvk_vlen }} --mem-config ${{ matrix.mem_config }}'
 
       - name: Fetch the simulators selected for this job
+        if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][strategy.job-index]) }}
 
       - name: Run arch compliance tests (${{ matrix.extensions }} / ${{ matrix.mem_config }}${{ matrix.shard && format(' / {0}', matrix.shard) || '' }})
+        if: steps.reuse.outputs.run != 'false'
+        env:
+          FROST_DDR_MODEL_SEED: ${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) }}
+          FROST_RANDOM_START_SEED: ${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) }}
         run: |
           docker run --rm -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS -e FROST_ARCH_SIM_TIMEOUT_SEC \
             -v ${{ github.workspace }}:/workspace frost-dev:latest \
@@ -899,13 +1024,15 @@ jobs:
         timeout-minutes: 195
         env:
           FROST_ARCH_SIM_TIMEOUT_SEC: "3600"
+          FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+          FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
         run: |
           docker run --rm -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS -e FROST_ARCH_SIM_TIMEOUT_SEC \
             -v ${{ github.workspace }}:/workspace frost-dev:latest \
             python3 tests/test_arch_compliance.py --mem-config ddr --fd-ddr-shard ${{ matrix.fd_ddr_shard }}
 
       - name: Merge the job's coverage
-        if: ${{ !cancelled() && matrix.coverage == 1 }}
+        if: ${{ !cancelled() && steps.reuse.outputs.run != 'false' && matrix.coverage == 1 }}
         env:
           COVERAGE_NAME: arch ${{ matrix.extensions }} ${{ matrix.mem_config }}
         run: |
@@ -924,6 +1051,12 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+      - name: Record the result for later pushes
+        if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
+        uses: ./.github/actions/sim-record
+        with:
+          status: ${{ job.status }}
+
   # riscv-tests: p runs physically without a kernel; v runs user suites on DDR
   # under env_v's Sv39 supervisor, with delegated page faults and Svade A/D handling.
   # Each job runs a group of suites on one Verilator build.
@@ -932,6 +1065,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -961,32 +1095,47 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
+      - name: Look for an earlier pass with the same inputs
+        id: reuse
+        uses: ./.github/actions/sim-reuse
+        with:
+          plan: ${{ needs.build-docker.outputs.sim_keys }}
+          label: ${{ strategy.job-index }}
+          matrix: ${{ toJSON(matrix) }}
+          name: riscv-tests (${{ matrix.label || matrix.suites }} / ${{ matrix.mem_config }} / ${{ matrix.env }})
+          attempt: ${{ job.check_run_id }}
+
       - name: Fetch the submodules this job builds against
+        if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/submodules
         with:
           recursive: sw/apps/riscv_tests/riscv-tests
 
       - name: Download Docker image
+        if: steps.reuse.outputs.run != 'false'
         uses: actions/download-artifact@v8.0.2
         with:
           name: frost-docker-image
           path: /tmp
 
       - name: Load Docker image
+        if: steps.reuse.outputs.run != 'false'
         run: |
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
           rm -f /tmp/frost-dev.tar.zst
 
       - name: Fetch the simulators selected for this job
+        if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][strategy.job-index]) }}
 
       - name: Run riscv-tests ISA suites (${{ matrix.label || matrix.suites }} / ${{ matrix.mem_config }} / ${{ matrix.env }})
+        if: steps.reuse.outputs.run != 'false'
         env:
-          FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
-          FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+          FROST_DDR_MODEL_SEED: ${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) }}
+          FROST_RANDOM_START_SEED: ${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) }}
           # Line and branch coverage and the cover points (tests/README.md#coverage).
           FROST_COVERAGE: ${{ matrix.coverage }}
           FROST_VERILATOR_THREADS: "1"
@@ -1008,7 +1157,7 @@ jobs:
           overwrite: true
 
       - name: Merge the job's coverage
-        if: ${{ !cancelled() && matrix.coverage == 1 }}
+        if: ${{ !cancelled() && steps.reuse.outputs.run != 'false' && matrix.coverage == 1 }}
         env:
           COVERAGE_NAME: riscv tests ${{ matrix.suites }} ${{ matrix.mem_config }} ${{ matrix.env }}
         run: |
@@ -1027,6 +1176,12 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+      - name: Record the result for later pushes
+        if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
+        uses: ./.github/actions/sim-record
+        with:
+          status: ${{ job.status }}
+
   # riscv-tests benchmarks by memory tier, on one Verilator build per job; mm,
   # the longest, runs on its own. The job limits are 1.8 times the slowest
   # measured job, rounded up, and stay above the per-simulation limits in
@@ -1036,6 +1191,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -1058,38 +1214,59 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
+      - name: Look for an earlier pass with the same inputs
+        id: reuse
+        uses: ./.github/actions/sim-reuse
+        with:
+          plan: ${{ needs.build-docker.outputs.sim_keys }}
+          label: ${{ strategy.job-index }}
+          matrix: ${{ toJSON(matrix) }}
+          name: riscv-tests Benchmarks (${{ matrix.benchmarks }} / ${{ matrix.mem_config }})
+          attempt: ${{ job.check_run_id }}
+
       - name: Fetch the submodules this job builds against
+        if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/submodules
         with:
           recursive: sw/apps/riscv_tests/riscv-tests
 
       - name: Download Docker image
+        if: steps.reuse.outputs.run != 'false'
         uses: actions/download-artifact@v8.0.2
         with:
           name: frost-docker-image
           path: /tmp
 
       - name: Load Docker image
+        if: steps.reuse.outputs.run != 'false'
         run: |
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
           rm -f /tmp/frost-dev.tar.zst
 
       - name: Fetch the simulators selected for this job
+        if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][strategy.job-index]) }}
 
       - name: Run riscv-tests benchmarks (${{ matrix.benchmarks }} / ${{ matrix.mem_config }})
+        if: steps.reuse.outputs.run != 'false'
         env:
-          FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
-          FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+          FROST_DDR_MODEL_SEED: ${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) }}
+          FROST_RANDOM_START_SEED: ${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) }}
           FROST_VERILATOR_THREADS: "1"
         run: |
           docker run --rm -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_VERILATOR_THREADS \
             -v ${{ github.workspace }}:/workspace frost-dev:latest \
             python3 tests/test_riscv_tests.py --benchmarks ${{ matrix.benchmarks }} \
               --mem-config ${{ matrix.mem_config }}
+
+      - name: Record the result for later pushes
+        if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
+        uses: ./.github/actions/sim-record
+        with:
+          status: ${{ job.status }}
 
   # Compare RV64 torture with Spike in both tiers. The DDR-only paged run
   # probes a nonidentity Sv39 alias in S-mode before the test body.
@@ -1098,6 +1275,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
@@ -1117,32 +1295,47 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
+      - name: Look for an earlier pass with the same inputs
+        id: reuse
+        uses: ./.github/actions/sim-reuse
+        with:
+          plan: ${{ needs.build-docker.outputs.sim_keys }}
+          label: ${{ strategy.job-index }}
+          matrix: ${{ toJSON(matrix) }}
+          name: riscv-torture Tests (${{ matrix.mem_config }}${{ matrix.paged && ' / paged' || '' }})
+          attempt: ${{ job.check_run_id }}
+
       - name: Fetch the submodules this job builds against
+        if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/submodules
         with:
           recursive: sw/apps/riscv_tests/riscv-tests
 
       - name: Download Docker image
+        if: steps.reuse.outputs.run != 'false'
         uses: actions/download-artifact@v8.0.2
         with:
           name: frost-docker-image
           path: /tmp
 
       - name: Load Docker image
+        if: steps.reuse.outputs.run != 'false'
         run: |
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
           rm -f /tmp/frost-dev.tar.zst
 
       - name: Fetch the simulators selected for this job
+        if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][strategy.job-index]) }}
 
       - name: Run riscv-torture tests (${{ matrix.mem_config }}${{ matrix.paged && ' / paged' || '' }})
+        if: steps.reuse.outputs.run != 'false'
         env:
-          FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
-          FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+          FROST_DDR_MODEL_SEED: ${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) }}
+          FROST_RANDOM_START_SEED: ${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) }}
           # Line and branch coverage and the cover points (tests/README.md#coverage).
           FROST_COVERAGE: ${{ matrix.coverage }}
           FROST_VERILATOR_THREADS: "1"
@@ -1153,7 +1346,7 @@ jobs:
               --mem-config ${{ matrix.mem_config }} ${{ matrix.paged && '--paged' || '' }}
 
       - name: Merge the job's coverage
-        if: ${{ !cancelled() && matrix.coverage == 1 }}
+        if: ${{ !cancelled() && steps.reuse.outputs.run != 'false' && matrix.coverage == 1 }}
         run: |
           docker run --rm -e FROST_SKIP_SUBMODULE_INIT -v ${{ github.workspace }}:/workspace frost-dev:latest \
             python3 tests/coverage_report.py merge tests/coverage --require-runs \
@@ -1168,6 +1361,12 @@ jobs:
           retention-days: 3
           if-no-files-found: error
           overwrite: true
+
+      - name: Record the result for later pushes
+        if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
+        uses: ./.github/actions/sim-record
+        with:
+          status: ${{ job.status }}
 
   # TestRIG: QuickCheckVEngine runs instruction sequences on the Sail RISC-V
   # model and on the simulated SoC and compares every retired instruction
@@ -1324,6 +1523,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: >-
@@ -1347,25 +1547,38 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
+      - name: Look for an earlier pass with the same inputs
+        id: reuse
+        uses: ./.github/actions/sim-reuse
+        with:
+          plan: ${{ needs.build-docker.outputs.sim_keys }}
+          label: ${{ matrix.vlen }}/${{ matrix.shard }}
+          matrix: ${{ toJSON(matrix) }}
+          name: TestRIG (FROST vs Sail / VLEN ${{ matrix.vlen }} / ${{ matrix.shard }})
+          attempt: ${{ job.check_run_id }}
+
       - name: Download Docker image
+        if: steps.reuse.outputs.run != 'false'
         timeout-minutes: 12
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE_SHA256: ${{ needs.build-docker.outputs.image_sha256 }}
         run: python3 tests/ci_transfers.py image
       - name: Load Docker image
+        if: steps.reuse.outputs.run != 'false'
         run: |
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
           rm -f /tmp/frost-dev.tar.zst
 
       - name: Fetch the simulators selected for this job
+        if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][format('{0}/{1}', matrix.vlen, matrix.shard)]) }}
 
       - name: Compare seeded and directed vector traces
-        if: matrix.shard == 'core'
+        if: matrix.shard == 'core' && steps.reuse.outputs.run != 'false'
         run: |
           ./scripts/frost.py --image frost-dev:latest run make -C tests clean
           ./scripts/frost.py --image frost-dev:latest run \
@@ -1376,7 +1589,7 @@ jobs:
               --response-timeout 600 --no-shrink
 
       - name: Compare vector segment traces
-        if: matrix.shard == 'segment'
+        if: matrix.shard == 'segment' && steps.reuse.outputs.run != 'false'
         run: |
           ./scripts/frost.py --image frost-dev:latest run make -C tests clean
           ./scripts/frost.py --image frost-dev:latest run \
@@ -1386,7 +1599,7 @@ jobs:
               --response-timeout 600 --no-shrink
 
       - name: Compare vector extension traces
-        if: matrix.shard == 'ext'
+        if: matrix.shard == 'ext' && steps.reuse.outputs.run != 'false'
         run: |
           ./scripts/frost.py --image frost-dev:latest run make -C tests clean
           ./scripts/frost.py --image frost-dev:latest run \
@@ -1396,7 +1609,7 @@ jobs:
               --response-timeout 600 --no-shrink
 
       - name: Check detection of an incorrect vector result
-        if: matrix.vlen == 128 && matrix.shard == 'core'
+        if: matrix.vlen == 128 && matrix.shard == 'core' && steps.reuse.outputs.run != 'false'
         timeout-minutes: 50
         run: |
           check_vector_result() {
@@ -1467,7 +1680,7 @@ jobs:
             'order=18 insn=0x43402557 rd=x10' '0x20020020 != 0x20020021'
 
       - name: Check detection of an incorrect segment result
-        if: matrix.vlen == 128 && matrix.shard == 'segment'
+        if: matrix.vlen == 128 && matrix.shard == 'segment' && steps.reuse.outputs.run != 'false'
         timeout-minutes: 15
         run: |
           check_segment_result() {
@@ -1499,7 +1712,7 @@ jobs:
             --vector-segments
 
       - name: Check detection of an incorrect extension result
-        if: matrix.vlen == 128 && matrix.shard == 'ext'
+        if: matrix.vlen == 128 && matrix.shard == 'ext' && steps.reuse.outputs.run != 'false'
         timeout-minutes: 11
         run: |
           check_ext_result() {
@@ -1540,13 +1753,14 @@ jobs:
             'order=27 insn=0x42802557 rd=x10' '0x3c01 != 0x3c00'
 
       - name: Verify vector TestRIG logs
+        if: steps.reuse.outputs.run != 'false'
         run: |
           for file in engine.log frost.log frost.xml sail.log; do
             test -s "tests/testrig_logs/$file"
           done
 
       - name: Upload TestRIG counterexamples and logs
-        if: always()
+        if: ${{ always() && steps.reuse.outputs.run != 'false' }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: testrig-vector-results-${{ matrix.vlen }}-${{ matrix.shard }}
@@ -1555,6 +1769,12 @@ jobs:
           path: |
             tests/testrig_failures/
             tests/testrig_logs/
+
+      - name: Record the result for later pushes
+        if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
+        uses: ./.github/actions/sim-record
+        with:
+          status: ${{ job.status }}
 
   # Merge the coverage that the simulating jobs uploaded into one report
   # (tests/README.md#coverage): the merged data, lcov line and branch coverage,
@@ -1727,10 +1947,15 @@ jobs:
           [[ "$tools_id" =~ ^image-[0-9a-f]{64}$ ]]
           test "$tools_id" = "$FROST_REUSE_TOOLS_ID"
 
+      # These are all files with synthesis tests. Only test-python collects the
+      # whole directory, so no test of another file can reach this job.
       - name: Run synthesis tests
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
-            pytest tests/ -m synthesis -k "$PYTEST_FILTER" -v --durations=0
+            pytest tests/test_asic_flow.py tests/test_coherence_endpoint_build.py \
+            tests/test_cpu_debug_map.py tests/test_run_yosys.py \
+            tests/test_yosys_equivalence.py tests/test_yosys_slang_equiv.py \
+            -m synthesis -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Verify generic frontend logs
         if: matrix.shard == 'Generic and checks'
@@ -1761,7 +1986,7 @@ jobs:
             --title "Synthesis targets ($SHARD)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Save the pass markers
-        if: always() && env.FROST_REUSE_DIR != ''
+        if: always() && env.FROST_REUSE_DIR != '' && env.FROST_REUSE_NO_RTL != 'true'
         uses: actions/cache/save@v6.1.0
         with:
           path: .ci-reuse
@@ -1858,7 +2083,7 @@ jobs:
             --title "Synthesis targets" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Save the pass markers
-        if: always() && env.FROST_REUSE_DIR != ''
+        if: always() && env.FROST_REUSE_DIR != '' && env.FROST_REUSE_NO_RTL != 'true'
         uses: actions/cache/save@v6.1.0
         with:
           path: .ci-reuse
@@ -2965,7 +3190,7 @@ jobs:
           retention-days: 14
 
       - name: Save the pass markers
-        if: always() && env.FROST_REUSE_DIR != '' && steps.plan.outputs.need_image != 'false'
+        if: always() && env.FROST_REUSE_DIR != '' && env.FROST_REUSE_NO_RTL != 'true' && steps.plan.outputs.need_image != 'false'
         uses: actions/cache/save@v6.1.0
         with:
           path: .ci-reuse
@@ -3369,45 +3594,62 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
     runs-on: ubuntu-26.04
     needs: [build-docker, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && !inputs.toggle_coverage }}
-    timeout-minutes: ${{ matrix.job_minutes || 150 }}
+    timeout-minutes: ${{ matrix.job_minutes || 152 }}
     strategy:
       fail-fast: false
       max-parallel: ${{ github.event_name == 'push' && 7 || 256 }}
       matrix: ${{ fromJSON(needs.build-docker.outputs.rvv_matrix) }}
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
-      FROST_DDR_MODEL_SEED: rvv-${{ github.run_id }}
+      # The report compares the seeds, so all shards share one.
+      FROST_DDR_MODEL_SEED: ${{ fromJSON(needs.build-docker.outputs.sim_keys).campaign_seed || format('rvv-{0}', github.run_id) }}
       CORNER_TESTS: ${{ matrix.tests }}
       NUMBER_OF_CPU_CORES: "4"
     steps:
       - uses: actions/checkout@v7.0.1
         timeout-minutes: 5
+      - name: Look for an earlier pass with the same inputs
+        id: reuse
+        timeout-minutes: 2
+        uses: ./.github/actions/sim-reuse
+        with:
+          plan: ${{ needs.build-docker.outputs.sim_keys }}
+          label: ${{ matrix.vlen }}-${{ matrix.mode }}-${{ matrix.part }}
+          matrix: ${{ toJSON(matrix) }}
+          name: Generated vectors (${{ matrix.vlen }}, ${{ matrix.mode }} ${{ matrix.part }})
+          attempt: ${{ job.check_run_id }}
       - name: Fetch the ISA test environment
+        if: steps.reuse.outputs.run != 'false'
         timeout-minutes: 5
         uses: ./.github/actions/submodules
         with:
           recursive: sw/apps/riscv_tests/riscv-tests
       - uses: actions/download-artifact@v8.0.2
+        if: steps.reuse.outputs.run != 'false'
         timeout-minutes: 15
         with:
           name: frost-docker-image
           path: /tmp
       - name: Load Docker image
+        if: steps.reuse.outputs.run != 'false'
         timeout-minutes: 15
         run: |
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
           rm -f /tmp/frost-dev.tar.zst
       - name: Fetch the simulators selected for this job
+        if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         timeout-minutes: 5
         with:
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][matrix.vlen]) }}
       - name: Run vector programs
         id: programs
+        if: steps.reuse.outputs.run != 'false'
         timeout-minutes: ${{ matrix.step_minutes || 100 }}
         env:
           VLEN: ${{ matrix.vlen }}
@@ -3455,7 +3697,7 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/rvv_ci.py run "$VLEN" "$MODE" "$PART" "${args[@]}"
       - name: Summarize the shard
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.reuse.outputs.run != 'false' }}
         env:
           OUTCOME: ${{ steps.programs.outcome }}
         run: |
@@ -3477,8 +3719,15 @@ jobs:
           PART: ${{ matrix.part }}
           OUTCOME: ${{ steps.programs.outcome }}
           ARCHIVE: rvv-v${{ matrix.vlen }}-${{ strategy.job-index }}.zip
+          RUN: ${{ steps.reuse.outputs.run }}
         run: |
-          digest=$(python3 tests/rvv_ci.py package "$VLEN" "$MODE" "$PART" "$OUTCOME" "$ARCHIVE")
+          if [ "$RUN" = false ]; then
+            # The reused pass left its archive here.
+            digest=$(sha256sum "$ARCHIVE")
+            digest=${digest%% *}
+          else
+            digest=$(python3 tests/rvv_ci.py package "$VLEN" "$MODE" "$PART" "$OUTCOME" "$ARCHIVE")
+          fi
           echo "sha256=$digest" >> "$GITHUB_OUTPUT"
           echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
       - name: Upload the shard results
@@ -3500,6 +3749,11 @@ jobs:
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
           [[ "$DIGEST" == "$EXPECTED" ]]
+      - name: Record the result for later pushes
+        if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
+        uses: ./.github/actions/sim-record
+        with:
+          status: ${{ job.status }}
 
   rvv-campaign-report:
     name: Verify vector campaign results
@@ -3529,7 +3783,7 @@ jobs:
       - name: Verify and merge the complete selection
         env:
           FROST_SKIP_SUBMODULE_INIT: "1"
-          FROST_DDR_MODEL_SEED: rvv-${{ github.run_id }}
+          FROST_DDR_MODEL_SEED: ${{ fromJSON(needs.build-docker.outputs.sim_keys).campaign_seed || format('rvv-{0}', github.run_id) }}
           FROST_RVV_IMAGE_ID: ${{ needs.build-docker.outputs.tools_id }}
           FROST_RVV_RUN_URL: ${{ env.FROST_REUSE_RUN_URL }}
           SHARD_STATUS: ${{ needs.test-rvv.result }}

@@ -518,7 +518,14 @@ def run_startup_sweep(
             key: value
             for key, value in env.items()
             if key.startswith(("COCOTB_", "FROST_", "DDR_MODEL_"))
-            or key in ("PYTHONPATH", "PYGPI_PYTHON_BIN", "GPI_USERS", "TOPLEVEL_LANG")
+            or key
+            in (
+                "PYTHONPATH",
+                "PYGPI_PYTHON_BIN",
+                "GPI_USERS",
+                "RANDOM_SEED",
+                "TOPLEVEL_LANG",
+            )
         }
         command = (
             "cd "
