@@ -394,6 +394,18 @@ module coherence_home_control_harness #(
     home.completions.buffer_index_q[1],
     home.completions.buffer_index_q[0]
   };
+  // A tag RAM entry as {state, address bits 31:6}. A 32-byte line's tag is
+  // those bits; a 64-byte line's leaves out bit 6, which its row gives back.
+  localparam int unsigned W4Entry  = LINE_BYTES == 64 ? 27 : 28;
+  // The UltraRAM packs entries in whole nine-bit write lanes.
+  localparam int unsigned W4Stride = ((W4Entry + 8) / 9) * 9;
+  function automatic logic [27:0] f_w4_line(input logic [W4Entry-1:0] raw, input logic row);
+    logic [31:0] address;
+    address = 32'({raw[W4Entry-3:0], row}) << $clog2(LINE_BYTES);
+    if (LINE_BYTES == 64) address[6] = home.array.l2_set(address);
+    f_w4_line = {raw[W4Entry-1-:2], address[31:6]};
+  endfunction
+  wire [25:0] f_w4_query = home.array.o_query_addr[31:6];
   logic [3:0][1:0][27:0] f_w4_ram;
   logic [3:0][27:0] f_w4_rdata, f_w4_tagsq;
   logic [3:0][27:0] f_w4_ultra_rd0, f_w4_ultra_rd1;
@@ -408,16 +420,28 @@ module coherence_home_control_harness #(
       home.array.gen_tag_ultra.tags.read_group_pipe[0]
     };
     for (genvar w = 0; w < 4; w++) begin : gen_w4_ram
-      assign f_w4_ram[w][0] =
-          home.array.gen_tag_ultra.tags.gen_bank[w/2].gen_hardware_storage.memory[0][(w%2)*36+:28];
-      assign f_w4_ram[w][1] =
-          home.array.gen_tag_ultra.tags.gen_bank[w/2].gen_hardware_storage.memory[1][(w%2)*36+:28];
-      assign f_w4_ultra_rd0[w] =
-          home.array.gen_tag_ultra.tags.gen_bank[w/2].gen_hardware_storage.rd_pipe[0][(w%2)*36+:28];
-      assign f_w4_ultra_rd1[w] =
-          home.array.gen_tag_ultra.tags.gen_bank[w/2].gen_hardware_storage.rd_pipe[1][(w%2)*36+:28];
-      assign f_w4_rdata[w] = home.array.tag_rdata[w];
-      assign f_w4_tagsq[w] = home.array.tags_q[w];
+      assign f_w4_ram[w][0] = f_w4_line(
+          home.array.gen_tag_ultra.tags.gen_bank[
+              w/2].gen_hardware_storage.memory[0][(w%2)*W4Stride+:W4Entry],
+          1'b0
+      );
+      assign f_w4_ram[w][1] = f_w4_line(
+          home.array.gen_tag_ultra.tags.gen_bank[
+              w/2].gen_hardware_storage.memory[1][(w%2)*W4Stride+:W4Entry],
+          1'b1
+      );
+      assign f_w4_ultra_rd0[w] = f_w4_line(
+          home.array.gen_tag_ultra.tags.gen_bank[
+              w/2].gen_hardware_storage.rd_pipe[0][(w%2)*W4Stride+:W4Entry],
+          home.array.set_q
+      );
+      assign f_w4_ultra_rd1[w] = f_w4_line(
+          home.array.gen_tag_ultra.tags.gen_bank[
+              w/2].gen_hardware_storage.rd_pipe[1][(w%2)*W4Stride+:W4Entry],
+          home.array.set_q
+      );
+      assign f_w4_rdata[w] = f_w4_line(home.array.tag_rdata[w], home.array.set_q);
+      assign f_w4_tagsq[w] = f_w4_line(home.array.tags_q[w], home.array.set_q);
     end
   end else begin : gen_w4_ram_block
     assign f_w4_ultra_rv  = '0;
@@ -425,10 +449,14 @@ module coherence_home_control_harness #(
     assign f_w4_ultra_rd0 = '0;
     assign f_w4_ultra_rd1 = '0;
     for (genvar w = 0; w < 4; w++) begin : gen_w4_ram
-      assign f_w4_ram[w][0] = home.array.gen_tag_block.gen_way[w].tags.o_f_ram[0+:28];
-      assign f_w4_ram[w][1] = home.array.gen_tag_block.gen_way[w].tags.o_f_ram[28+:28];
-      assign f_w4_rdata[w]  = home.array.tag_rdata[w];
-      assign f_w4_tagsq[w]  = home.array.tags_q[w];
+      assign f_w4_ram[w][0] = f_w4_line(
+          home.array.gen_tag_block.gen_way[w].tags.o_f_ram[0+:W4Entry], 1'b0
+      );
+      assign f_w4_ram[w][1] = f_w4_line(
+          home.array.gen_tag_block.gen_way[w].tags.o_f_ram[W4Entry+:W4Entry], 1'b1
+      );
+      assign f_w4_rdata[w] = f_w4_line(home.array.tag_rdata[w], home.array.set_q);
+      assign f_w4_tagsq[w] = f_w4_line(home.array.tags_q[w], home.array.set_q);
     end
   end
   coh_d_t f_w4_slot_req[3];
@@ -470,7 +498,7 @@ module coherence_home_control_harness #(
       if (home.array.phase_q == W4ArrInit) begin
         for (int s = 0; s < 2; s++) begin
           if (s < int'(home.array.init_set_q)) begin
-            for (int w = 0; w < 4; w++) assert (f_w4_ram[w][s] == '0);
+            for (int w = 0; w < 4; w++) assert (f_w4_ram[w][s] == f_w4_line('0, 1'(s)));
           end
         end
       end else begin
@@ -514,11 +542,11 @@ module coherence_home_control_harness #(
         assert (home.array.l2_set(home.array.o_resp_addr) == home.array.set_q);
         if (home.array.o_resp_hit) begin
           assert (f_w4_ram[home.array.o_resp_way][home.array.set_q][27:26] != 2'b0);
-          assert (f_w4_ram[home.array.o_resp_way][home.array.set_q][25:0] == home.array.tag_q);
+          assert (f_w4_ram[home.array.o_resp_way][home.array.set_q][25:0] == f_w4_query);
         end else begin
           for (int w = 0; w < 4; w++)
           assert (!(f_w4_ram[w][home.array.set_q][27:26] != 2'b0 &&
-                      f_w4_ram[w][home.array.set_q][25:0] == home.array.tag_q));
+                      f_w4_ram[w][home.array.set_q][25:0] == f_w4_query));
         end
       end
       for (int engine = 0; engine < 2; engine++) begin
@@ -656,11 +684,92 @@ module coherence_home_control_harness #(
           )][25:0] == home.fill_addr_q[fill][31:6]);
           if (home.array.phase_q == W4ArrReply && home.array.set_q == home.array.l2_set(
                   home.fill_addr_q[fill]
-              ) && home.array.tag_q == home.fill_addr_q[fill][31:6]) begin
+              ) && f_w4_query == home.fill_addr_q[fill][31:6]) begin
             assert (home.array.o_resp_hit && home.array.o_resp_way == home.fill_way_q[fill]);
           end
         end
       end
+    end
+  end
+  // One request outstanding per line. A line's tags and bytes may pair wrongly
+  // below the home if a read of it passes its write-back, whose answer may be
+  // an error, so no request leaves for a line that has one outstanding: reads
+  // and writes, in both orders. The monitor holds each identity from its
+  // acceptance until its answer, and a refused write's until reset. The named
+  // facts under it are proved with it.
+  localparam int unsigned LineLow = $clog2(LINE_BYTES);
+  logic [31:0] f_line_busy_q, f_line_refused_q;
+  logic [31:0][31:LineLow] f_line_addr_q;
+  wire [4:0] f_line_id = home.o_mem_req_id;
+  wire [31:LineLow] f_line_req = home.o_mem_req_addr[31:LineLow];
+  logic f_line_free, f_line_slots, f_line_writes, f_line_owner, f_line_held, f_line_absent;
+  always_comb begin
+    f_line_free = 1'b1;
+    f_line_slots = 1'b1;
+    f_line_writes = 1'b1;
+    f_line_owner = 1'b1;
+    f_line_absent = 1'b1;
+    f_line_held = f_line_busy_q == (home.f_memory_pending_q | f_line_refused_q) &&
+        (home.f_memory_pending_q & f_line_refused_q) == '0 &&
+        (f_line_refused_q & ~32'h0003_0000) == '0;
+    for (int id = 0; id < 32; id++)
+    if (f_line_busy_q[id] && f_line_addr_q[id] == f_line_req) f_line_free = 1'b0;
+    for (int wb = 0; wb < 2; wb++) begin
+      // A write-back slot, from its reservation to its good answer, and a
+      // fill whose read is wanted, presented or outstanding.
+      for (int fill = 0; fill < FILLS; fill++)
+      if (home.wb_valid_q[wb] && home.fill_phase_q[fill] != W4FillFree &&
+          !home.fill_cmo_q[fill] && !home.fill_done_q[fill] &&
+          home.wb_addr_q[wb][31:LineLow] == home.fill_addr_q[fill][31:LineLow])
+        f_line_slots = 1'b0;
+      if (f_line_id == 5'(16 + wb) && home.wb_addr_q[wb][31:LineLow] != f_line_req)
+        f_line_owner = 1'b0;
+      if (f_line_busy_q[16+wb] && home.wb_addr_q[wb][31:LineLow] != f_line_addr_q[16+wb])
+        f_line_held = 1'b0;
+      if (f_line_refused_q[16+wb] &&
+          !(home.wb_valid_q[wb] && home.wb_frozen_q[wb] && home.wb_sent_q[wb]))
+        f_line_held = 1'b0;
+    end
+    if ((&home.wb_valid_q) && home.wb_addr_q[0][31:LineLow] == home.wb_addr_q[1][31:LineLow])
+      f_line_writes = 1'b0;
+    for (int fill = 0; fill < FILLS; fill++) begin
+      // A failed recall stops the home a cycle later. Until then the line its
+      // fill reads is still in no way, as in the phases before.
+      if (home.fill_phase_q[fill] == 4'd9 && !home.fill_cmo_q[fill])
+        for (int w = 0; w < 4; w++)
+        if (f_w4_ram[w][home.array.l2_set(
+                home.fill_addr_q[fill]
+            )][27:26] != 2'b0 && f_w4_ram[w][home.array.l2_set(
+                home.fill_addr_q[fill]
+            )][25:0] == home.fill_addr_q[fill][31:6])
+          f_line_absent = 1'b0;
+      if (f_line_id == 5'(fill) && home.fill_addr_q[fill][31:LineLow] != f_line_req)
+        f_line_owner = 1'b0;
+      if (f_line_busy_q[fill] && home.fill_addr_q[fill][31:LineLow] != f_line_addr_q[fill])
+        f_line_held = 1'b0;
+    end
+  end
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_line_busy_q <= '0;
+      f_line_refused_q <= '0;
+    end else begin
+      if (home.o_mem_req_valid && i_mem_ready) begin
+        f_line_busy_q[f_line_id] <= 1'b1;
+        f_line_addr_q[f_line_id] <= f_line_req;
+      end
+      if (i_mem_valid) begin
+        f_line_busy_q[i_mem_id] <= i_mem_id[4] && i_mem_error;
+        if (i_mem_id[4] && i_mem_error) f_line_refused_q[i_mem_id] <= 1'b1;
+      end
+      if (home.o_mem_req_valid) begin
+        p_line_one_request : assert (f_line_free);
+        p_line_request_owner : assert (f_line_owner);
+      end
+      p_line_write_read : assert (f_line_slots);
+      p_line_write_write : assert (f_line_writes);
+      p_line_identity_held : assert (f_line_held);
+      p_line_absent : assert (f_line_absent);
     end
   end
 `endif

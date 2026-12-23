@@ -9643,6 +9643,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "frost_cluster_memory": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.cache.test_frost_cluster_memory,"
+            "cocotb_tests.cache.test_cluster_write_back_error,"
             "cocotb_tests.cache.test_streaming_way_zero"
         ),
         hdl_toplevel_module="frost_cluster_memory",
@@ -9665,7 +9666,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Production frost_cluster_memory fast D path, late write data across "
             "hart/DMA/line-client transitions, alias drain, DMA at fatal stop, G/U routing, "
             "four-source C arbitration and payloads, "
-            "prefetcher training, split Device writes with delayed responses, and streaming DMA progress under rotating way-zero hits"
+            "prefetcher training, split Device writes with delayed responses, a refused write-back's fatal stop, and streaming DMA progress under rotating way-zero hits"
         ),
     ),
     "cpu_axi_master": CocotbRunConfig(

@@ -715,6 +715,41 @@ module frost_cluster_memory #(
         .o_fatal_addr(tag_fatal_addr),
         .o_perf_events()
     );
+`ifndef SYNTHESIS
+    // One request outstanding per line at the controller's home port. The
+    // controller records a write-back's tags before memory answers it, so a
+    // read of the line that passed a write-back whose answer is an error
+    // would return the new tags with the old bytes, ahead of that error; and
+    // memory may reorder a read and a write of one line. The controller has no
+    // check of its own: the home never sends a second request for a line
+    // (proved in formal/coherence_home.sby, p_line_one_request). Every
+    // simulation of an RVY build with these tags checks it here.
+    localparam int unsigned LineLow = $clog2(L2_LINE_BYTES);
+    logic [2**DdrAxiIdBits-1:0] line_busy_q;
+    logic [riscv_pkg::PhysAddrBits-1:LineLow] line_addr_q[2**DdrAxiIdBits];
+    logic line_taken;
+    always_comb begin
+      line_taken = 1'b0;
+      for (int id = 0; id < 2 ** DdrAxiIdBits; id++)
+      if (line_busy_q[id] && line_addr_q[id] == down_req_addr[riscv_pkg::PhysAddrBits-1:LineLow])
+        line_taken = 1'b1;
+    end
+    always_ff @(posedge i_clk) begin
+      if (i_rst) line_busy_q <= '0;
+      else begin
+        if (down_req_valid && down_req_ready) begin
+          line_busy_q[down_req_id] <= 1'b1;
+          line_addr_q[down_req_id] <= down_req_addr[riscv_pkg::PhysAddrBits-1:LineLow];
+          if (sim_reset_seen_q)
+            p_one_request_per_line : assert (!line_taken && !line_busy_q[down_req_id]);
+        end
+        // A write that memory refused holds its line until a reset: the
+        // controller keeps its tags and memory its old bytes.
+        if (down_resp_valid)
+          line_busy_q[down_resp_id] <= down_resp_error && down_resp_id[DdrAxiIdBits-1];
+      end
+    end
+`endif
     assign o_cache_fatal = home_fatal || tag_fatal;
     assign o_cache_fatal_addr = home_fatal ? home_fatal_addr : tag_fatal_addr;
   end else begin : gen_no_tag_controller

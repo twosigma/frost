@@ -985,6 +985,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home", "coh_home_control4_ultra_fast_bmc"): 1560,
     ("coherence_home", "coh_home_control4_ultra_fast_prove"): 1800,
     ("coherence_home", "coh_home_control4_ultra_fast_cover"): 2100,
+    ("coherence_home", "coh_home_line64_prove"): 3600,
     ("coherence_home", "coh_home_control_fast_d_bmc"): 3420,
     ("coherence_home", "coh_home_control_ultra_fast_d_bmc"): 1500,
     ("coherence_home", "coh_home_control64_fast_d_bmc"): 3600,
@@ -2935,6 +2936,7 @@ FORMAL_TARGETS = [
             "coh_home_control4_ultra_fast_bmc",
             "coh_home_control4_ultra_fast_prove",
             "coh_home_control4_ultra_fast_cover",
+            "coh_home_line64_prove",
             "coh_home_control_fast_d_bmc",
             "coh_home_control_ultra_fast_d_bmc",
             "coh_home_control64_fast_d_bmc",
@@ -11451,6 +11453,10 @@ SBY_TASKS = [
         "Unbounded four-way UltraRAM coherence home control induction with direct tag launch.",
     ),
     (
+        "coh_home_line64_prove",
+        "Unbounded four-way UltraRAM home control with 64-byte lines: one request per line.",
+    ),
+    (
         "coh_home_control4_ultra_fast_cover",
         "Reachability of four-way UltraRAM coherence home direct-tag-launch paths.",
     ),
@@ -15022,6 +15028,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "coh_home_control4_ultra_cover",
             "coh_home_control4_ultra_fast_prove",
             "coh_home_control4_ultra_fast_cover",
+            "coh_home_line64_prove",
         ],
         "coherence_l1d": [
             f"coh_l1d_control_{group}_bmc"

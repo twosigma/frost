@@ -173,7 +173,7 @@ repos:
             hw/sim/native/(flash_boot|uboot_boot)\.py|
             sw/apps/rvy_directed/compare_console\.py|
             verif/cocotb_tests/axi/test_soc_bram_tags\.py|
-            verif/cocotb_tests/cache/(frost_tag_model|tag_controller_watch|test_frost_tag_controller)\.py|
+            verif/cocotb_tests/cache/(frost_tag_model|test_cluster_write_back_error|tag_controller_watch|test_frost_tag_controller)\.py|
             verif/cocotb_tests/mmu/cap_device_watch\.py|
             verif/cocotb_tests/debug/test_debug_rvy\.py|
             verif/cocotb_tests/spi_flash_model\.py|

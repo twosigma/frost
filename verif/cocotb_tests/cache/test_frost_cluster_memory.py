@@ -31,6 +31,7 @@ from config import RVY
 CTAG_BITS = 2 if RVY else 0
 
 GET_S = 0
+GET_M = 1
 DMA_READ = 7
 DMA_WRITE = 8
 GRANT_S = 0
@@ -63,13 +64,17 @@ class ClusterMemoryBench:
         self.probe_delay = 1
         self.memory: dict[int, int] = {}
         self.requests: dict[int, Demand] = {}
-        self.image: dict[int, int] = {}
+        # A sector's expected bytes; None leaves them unchecked.
+        self.image: dict[int, int | None] = {}
         self.dma_live: dict[int, tuple[int, int | None]] = {}
         self.axi_reads: list[tuple[int, int]] = []
         self.axi_writes: list[tuple[int, int]] = []
         self.write_trace: list[WriteEdge] = []
         self._r_queue: list[tuple[int, int, int]] = []
-        self._b_queue: list[tuple[int, int]] = []
+        self._b_queue: list[tuple[int, int, int]] = []
+        # Lines whose writes the memory refuses, keeping its bytes, with SLVERR.
+        self.refused_writes: set[int] = set()
+        self.fatal_expected = False
         self._aw_pending: deque[tuple[int, int]] = deque()
         self._w_pending: deque[tuple[int, int]] = deque()
         self._r_replies: list[tuple[int, int]] = []
@@ -215,7 +220,7 @@ class ClusterMemoryBench:
             if self.get(f"i_{client}_c_valid") and self.get(f"o_{client}_c_ready"):
                 c = unpack(self.get(f"i_{client}_c"), (9, 6, self.p, 2, 1))
                 req = self.requests[c[0]]
-                req.complete(c, req.opcode == DMA_WRITE)
+                req.complete(c, req.opcode in (GET_M, DMA_WRITE))
             for channel in ("g", "u"):
                 if not self.get(f"o_{client}_{channel}_valid"):
                     continue
@@ -245,17 +250,18 @@ class ClusterMemoryBench:
             if updated is not None:
                 self.image[address] = updated
             else:
-                assert self.get("o_coherent_resp_rdata") == self.image.get(
-                    address, self.expected_sector(address)
-                )
+                expected = self.image.get(address, self.expected_sector(address))
+                assert expected in (None, self.get("o_coherent_resp_rdata"))
         if self.get("i_coherent_req_valid") and self.get("o_coherent_req_ready"):
             rid = self.get("i_coherent_req_id")
             addr = self.get("i_coherent_req_addr")
             assert rid not in self.dma_live
             updated = None
             if self.get("i_coherent_req_write"):
+                current = self.image.get(addr, self.expected_sector(addr))
+                assert current is not None
                 updated = merge_sector(
-                    self.image.get(addr, self.expected_sector(addr)),
+                    current,
                     self.get("i_coherent_req_wdata"),
                     self.get("i_coherent_req_wstrb"),
                 )
@@ -327,7 +333,7 @@ class ClusterMemoryBench:
                 i_axi_rlast=int(r_item is not None),
                 i_axi_bvalid=int(b_item is not None),
                 i_axi_bid=b_item[1] if b_item else 0,
-                i_axi_bresp=0,
+                i_axi_bresp=b_item[2] if b_item else 0,
                 i_coherent_r_valid=int(reply is not None),
                 i_coherent_r=reply[1] if reply else 0,
                 i_coherent_c_valid=int(hart_c is not None),
@@ -384,9 +390,13 @@ class ClusterMemoryBench:
                         cur = (cur & ~(0xFF << shift)) | (
                             (wdata >> shift & 0xFF) << shift
                         )
-                self.memory[awaddr] = cur
+                refused = awaddr in self.refused_writes
+                if not refused:
+                    self.memory[awaddr] = cur
                 self.axi_writes.append((self.cycle, awaddr))
-                self._b_queue.append((self.cycle + self.axi_write_delay, awid))
+                self._b_queue.append(
+                    (self.cycle + self.axi_write_delay, awid, 2 if refused else 0)
+                )
 
             if self.get("o_coherent_p_valid") and self.get("i_coherent_p_ready"):
                 p_fields = unpack(
@@ -477,7 +487,7 @@ class ClusterMemoryBench:
 
             await self.set(i_clk=1)
             await self.set(i_clk=0)
-            assert not self.get("o_cache_fatal")
+            assert self.fatal_expected or not self.get("o_cache_fatal")
             self.cycle += 1
 
     async def hart_gets(
