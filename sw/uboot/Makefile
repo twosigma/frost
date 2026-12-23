@@ -30,6 +30,7 @@ VLEN ?=
 
 ifeq ($(VECTOR),1)
 VCU118_CLK_ARG := FPGA_CPU_CLK_FREQ=162500000
+$(if $(filter-out 162500000,$(FPGA_CPU_CLK_FREQ) $(FROST_CPU_CLK_HZ)),$(error VECTOR=1 flash firmware is for the 162500000 Hz build only))
 ifneq ($(or $(VLEN),256),256)
 $(error VLEN=$(VLEN) is not supported for flash builds; flash supports only default VLEN 256 (non-default VLENs are supported over JTAG loading only))
 endif
