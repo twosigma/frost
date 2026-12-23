@@ -1,0 +1,53 @@
+vec_u: vector accesses from U-mode
+  PASS: vlenb
+  PASS: U, no translation: vle32.v in bounds: no trap
+  PASS: U, no translation: vle32.v in bounds: vstart
+  PASS: U, no translation: vle32.v past the bounds: cause
+  PASS: U, no translation: vle32.v past the bounds: tval
+  PASS: U, no translation: vle32.v past the bounds: mepc
+  PASS: U, no translation: vle32.v past the bounds: vstart
+  PASS: U, no translation: vlse32.v past the bounds: cause
+  PASS: U, no translation: vlse32.v past the bounds: tval
+  PASS: U, no translation: vlse32.v past the bounds: mepc
+  PASS: U, no translation: vlse32.v past the bounds: vstart
+  PASS: U, no translation: vse32.v past the bounds: cause
+  PASS: U, no translation: vse32.v past the bounds: tval
+  PASS: U, no translation: vse32.v past the bounds: mepc
+  PASS: U, no translation: vse32.v past the bounds: vstart
+  PASS: U, no translation: vse32.v: element 4 is stored
+  PASS: U, no translation: vle32.v, no tag: cause
+  PASS: U, no translation: vle32.v, no tag: tval
+  PASS: U, no translation: vle32.v, no tag: mepc
+  PASS: U, no translation: vle32.v, no tag: vstart
+  PASS: U, Sv39: vle32.v in bounds: no trap
+  PASS: U, Sv39: vle32.v in bounds: vstart
+  PASS: U, Sv39: vle32.v past the bounds: cause
+  PASS: U, Sv39: vle32.v past the bounds: tval
+  PASS: U, Sv39: vle32.v past the bounds: mepc
+  PASS: U, Sv39: vle32.v past the bounds: vstart
+  PASS: U, Sv39: vlse32.v past the bounds: cause
+  PASS: U, Sv39: vlse32.v past the bounds: tval
+  PASS: U, Sv39: vlse32.v past the bounds: mepc
+  PASS: U, Sv39: vlse32.v past the bounds: vstart
+  PASS: U, Sv39: vse32.v past the bounds: cause
+  PASS: U, Sv39: vse32.v past the bounds: tval
+  PASS: U, Sv39: vse32.v past the bounds: mepc
+  PASS: U, Sv39: vse32.v past the bounds: vstart
+  PASS: U, Sv39: vse32.v: element 4 is stored
+  PASS: U, Sv39: vle32.v, no tag: cause
+  PASS: U, Sv39: vle32.v, no tag: tval
+  PASS: U, Sv39: vle32.v, no tag: mepc
+  PASS: U, Sv39: vle32.v, no tag: vstart
+  PASS: U, Sv39: vle32.v, supervisor page: cause
+  PASS: U, Sv39: vle32.v, supervisor page: tval
+  PASS: U, Sv39: vle32.v, supervisor page: mepc
+  PASS: U, Sv39: vle32.v, supervisor page: vstart
+  PASS: U, Sv39: vse32.v, supervisor page: cause
+  PASS: U, Sv39: vse32.v, supervisor page: tval
+  PASS: U, Sv39: vse32.v, supervisor page: mepc
+  PASS: U, Sv39: vse32.v, supervisor page: vstart
+  PASS: U, Sv39: vle32.v, supervisor page, no tag: cause
+  PASS: U, Sv39: vle32.v, supervisor page, no tag: tval
+  PASS: U, Sv39: vle32.v, supervisor page, no tag: mepc
+  PASS: U, Sv39: vle32.v, supervisor page, no tag: vstart
+<<PASS>>
