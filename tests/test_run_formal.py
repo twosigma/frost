@@ -19670,6 +19670,75 @@ def test_coherence_sc_wa_contract() -> None:
     assert "abc" not in gen_cov["[script]"]
 
 
+def _check_sc_wa_overlap_cover_wrapper_port_only(text: str) -> None:
+    """Require a cover wrapper that only drives the input ports of its model.
+
+    It holds one instance of the model, connected by name, and no assume,
+    restrict, bind, force, release, deassign, macro, directive or escaped name.
+    Its only hierarchical names are two handshakes of the model,
+    <instance>.ordinary_store_ok and <instance>.sc_fire, and they appear only
+    inside an if condition with no assignment, ++, -- or call.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "wrapper.sv"
+        path.write_text(text, encoding="ascii")
+        # harness_tokens keeps pragma-like comments, which can split a name.
+        tokens = [t for t in harness_tokens(path) if not t.startswith(("//", "/*"))]
+    keywords = {"assume", "restrict", "bind", "force", "release", "deassign"}
+    banned = sorted(keywords.intersection(tokens))
+    assert not banned, f"the wrapper uses {banned}"
+    # A macro could hide any of this, and an escaped name can spell it.
+    assert not any(t.startswith(("`", "\\")) for t in tokens), "macro or escaped name"
+
+    def closing(opening: int) -> int:
+        depth = 0
+        for index in range(opening, len(tokens)):
+            depth += {"(": 1, ")": -1}.get(tokens[index], 0)
+            if not depth:
+                return index
+        raise AssertionError("unbalanced parentheses")
+
+    model = "coherence_sc_wa_general_formal"
+    assert tokens.count(model) == 1, "the wrapper needs one instance of the model"
+    at = tokens.index(model)
+    instance = tokens[at + 1]
+    assert instance != "#" and tokens[at + 2] == "(", (
+        "the instance takes no parameters or range"
+    )
+    end = closing(at + 2)
+    assert tokens[end + 1] == ";", "the statement has a second instance"
+    pin = at + 3
+    while pin < end:
+        assert tokens[pin] == "." and tokens[pin + 2] == "(", (
+            f"connect every port by name, found {tokens[pin]}"
+        )
+        pin = closing(pin + 2) + 2  # past the ")" and the "," or the last ")"
+
+    conditions = [
+        range(index + 2, closing(index + 1))
+        for index, token in enumerate(tokens)
+        if token == "if" and tokens[index + 1] == "("
+    ]
+    assignments = "= += -= *= /= %= &= |= ^= <<= >>= <<<= >>>= ++ --".split()
+    for dot, token in enumerate(tokens):
+        if token != "." or tokens[dot - 1] in ("(", ","):
+            continue  # a connection by name
+        stop = dot
+        while tokens[stop] == ".":
+            stop += 2
+        name = "".join(tokens[dot - 1 : stop])
+        assert name in (f"{instance}.ordinary_store_ok", f"{instance}.sc_fire"), (
+            f"the wrapper reaches into the model: {name}"
+        )
+        condition = next((c for c in conditions if dot in c), None)
+        assert condition is not None, f"{name} is used outside an if condition"
+        assert not any(
+            tokens[i] in assignments
+            or (tokens[i] == "(" and re.match(r"[A-Za-z_$]", tokens[i - 1]))
+            for i in condition
+        ), f"the condition that reads {name} may write it"
+
+
 def test_coherence_sc_wa_overlap_contract() -> None:
     """Check the complete induction model and the four port-driven witnesses."""
     target = "coherence_sc_wa_overlap"
@@ -19708,10 +19777,152 @@ def test_coherence_sc_wa_overlap_contract() -> None:
                 in script
             )
         assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in script
-    # The wrapper may read the model's nets, but writing one could reach a goal
-    # that the proved model cannot.
-    text = (Path(FORMAL_DIR) / f"{wrapper}.sv").read_text(encoding="utf-8")
-    assert not re.search(r"\bdut\.[\w.\[\]]+\s*<?=(?!=)|\b(?:force|bind)\b", text)
+    # The wrapper only drives the model's inputs, so every witness is a trace of
+    # the model that bmc proves. It adds no assumption either.
+    path = Path(__file__).resolve().parents[1] / FORMAL_DIR / f"{wrapper}.sv"
+    _check_sc_wa_overlap_cover_wrapper_port_only(path.read_text(encoding="ascii"))
+
+
+@pytest.mark.parametrize(
+    "old, new, reason",
+    [
+        pytest.param("endmodule", f"{line}\nendmodule", reason, id=name)
+        for name, line, reason in (
+            (
+                "write",
+                "assign dut.sc_ep0_grantm = 1'b1;",
+                "reaches into the model: dut.sc_ep0_grantm",
+            ),
+            (
+                "spaced-dot",
+                "assign dut . sc_ep0_grantm = 1'b1;",
+                "reaches into the model: dut.sc_ep0_grantm",
+            ),
+            (
+                "concatenated-write",
+                "assign {dut.sc_ep0_grantm} = 1'b1;",
+                "reaches into the model: dut.sc_ep0_grantm",
+            ),
+            (
+                "commented-dot",
+                "assign dut /* pragma */ .sc_ep0_grantm = 1'b1;",
+                "reaches into the model: dut.sc_ep0_grantm",
+            ),
+            (
+                "escaped-name",
+                "assign \\dut .sc_ep0_grantm = 1'b1;",
+                "macro or escaped name",
+            ),
+            (
+                "upward-name",
+                "assign coherence_sc_wa_overlap_cover.dut.sc_fire = 1'b1;",
+                "reaches into the model: coherence_sc_wa_overlap_cover.dut.sc_fire",
+            ),
+            (
+                "write-read-net",
+                "assign dut.ordinary_store_ok = 1'b1;",
+                "dut.ordinary_store_ok is used outside an if condition",
+            ),
+            (
+                "concatenated-write-read-net",
+                "assign {a, dut.sc_fire} = 2'b11;",
+                "dut.sc_fire is used outside an if condition",
+            ),
+            (
+                "gate-drives-read-net",
+                "buf (dut.sc_fire, 1'b1);",
+                "dut.sc_fire is used outside an if condition",
+            ),
+            (
+                "assignment-in-condition",
+                "always_comb if ((dut.sc_fire = 1'b1)) a = 1'b0;",
+                "the condition that reads dut.sc_fire may write it",
+            ),
+            (
+                "call-in-condition",
+                "always_comb if (f(dut.sc_fire)) a = 1'b0;",
+                "the condition that reads dut.sc_fire may write it",
+            ),
+            ("assume", "always_comb assume (i_delay != 3'd0);", "'assume'"),
+            (
+                "restrict",
+                "restrict property (@(posedge i_clk) i_delay != 3'd0);",
+                "'restrict'",
+            ),
+            ("force", "initial force dut.sc_ep0_grantm = 1'b1;", "'force'"),
+            ("release", "initial release dut.sc_ep0_grantm;", "'release'"),
+            ("deassign", "initial deassign chosen_q;", "'deassign'"),
+            ("bind", "bind coherence_sc_wa_general_formal probe p (.*);", "'bind'"),
+            ("directive", '`include "probe.svh"', "macro or escaped name"),
+            (
+                "second-instance",
+                "coherence_sc_wa_general_formal other (.i_clk(i_clk));",
+                "one instance of the model",
+            ),
+        )
+    ]
+    + [
+        pytest.param(old, new, reason, id=name)
+        for name, old, new, reason in (
+            (
+                "parameter-override",
+                "coherence_sc_wa_general_formal dut (",
+                "coherence_sc_wa_general_formal #(.ADDR_BITS(10)) dut (",
+                "takes no parameters",
+            ),
+            ("positional", ".i_clk(i_clk),", "i_clk,", "found i_clk"),
+            ("wildcard", ".i_clk(i_clk),", ".*,", r"found \.\*"),
+            ("implicit", ".i_clk(i_clk),", ".i_clk,", r"found \."),
+        )
+    ],
+)
+def test_coherence_sc_wa_overlap_wrapper_guard_rejects(
+    old: str, new: str, reason: str
+) -> None:
+    """Each way of leaving the port-only contract fails the wrapper check."""
+    path = (
+        Path(__file__).resolve().parents[1]
+        / FORMAL_DIR
+        / "coherence_sc_wa_overlap_cover.sv"
+    )
+    text = path.read_text(encoding="ascii")
+    assert text.count(old) == 1
+    with pytest.raises(AssertionError, match=reason):
+        _check_sc_wa_overlap_cover_wrapper_port_only(text.replace(old, new))
+
+
+def test_coherence_sc_wa_overlap_wrapper_guard_follows_instance_name() -> None:
+    """A renamed instance passes, and the same rules apply to its new name."""
+    path = (
+        Path(__file__).resolve().parents[1]
+        / FORMAL_DIR
+        / "coherence_sc_wa_overlap_cover.sv"
+    )
+    text = path.read_text(encoding="ascii")
+    renamed = text.replace(" dut (", " u_wrap (").replace("dut.", "u_wrap.")
+    assert renamed.count("u_wrap") == 3
+    _check_sc_wa_overlap_cover_wrapper_port_only(renamed)
+    for line, reason in (
+        ("assign u_wrap.sc_ep0_grantm = 1'b1;", r"model: u_wrap\.sc_ep0_grantm"),
+        ("wire x = u_wrap.other_sig;", r"model: u_wrap\.other_sig"),
+        ("assign u_wrap.sc_fire = 1'b1;", r"u_wrap\.sc_fire is used outside"),
+    ):
+        mutated = renamed.replace("endmodule", f"{line}\nendmodule")
+        with pytest.raises(AssertionError, match=reason):
+            _check_sc_wa_overlap_cover_wrapper_port_only(mutated)
+
+
+def test_coherence_sc_wa_overlap_wrapper_guard_rejects_bare_force() -> None:
+    """A force outside a procedural block does not parse, so it cannot pass."""
+    path = (
+        Path(__file__).resolve().parents[1]
+        / FORMAL_DIR
+        / "coherence_sc_wa_overlap_cover.sv"
+    )
+    text = path.read_text(encoding="ascii")
+    bare = "force dut.sc_ep0_grantm = 1'b1;\nendmodule"
+    with pytest.raises(sby_config.ConfigError, match="cannot parse"):
+        _check_sc_wa_overlap_cover_wrapper_port_only(text.replace("endmodule", bare))
 
 
 def test_coherence_l1d_filter_overlap_memory_passes() -> None:
