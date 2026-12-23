@@ -26,7 +26,7 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
-from .variants import FOCUSED, PERIOD, Case, Features, require
+from .variants import FOCUSED, OPTIONS, PERIOD, Case, Features, require
 
 HERE = Path(__file__).resolve().parent
 NARROW = [
@@ -75,6 +75,7 @@ BUILD = dict(
 THREADS = range(1, 9)
 
 
+VEC_PKG = "hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv"
 HART = "hw/rtl/cpu_top/frost_hart.sv"
 CPU = "hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv"
 FROST = "hw/rtl/frost.sv"
@@ -362,14 +363,15 @@ def normalized_case(case, staged):
     """Copy an older case with has_deep_ras added, for the schema and projections.
 
     A format-2 case written before has_deep_ras existed has exactly the other
-    capabilities and means eight return-stack entries, so the staged package must
-    declare that many. Every other case is returned as it is. Only the copy
-    gains the field: the case ID, approval and receipt are checked against the
-    record as written.
+    capabilities, with or without those of the h6 options, and means eight
+    return-stack entries, so the staged package must declare that many. Every
+    other case is returned as it is. Only the copy gains the field: the case ID,
+    approval and receipt are checked against the record as written.
     """
     capabilities = case.get("capabilities") if isinstance(case, dict) else None
     older = asdict(Features()).keys() - {"has_deep_ras"}
-    if not isinstance(capabilities, dict) or capabilities.keys() != older:
+    options = {"has_rolling", "has_dot_pair", "has_bf16"}
+    if not isinstance(capabilities, dict) or capabilities.keys() | options != older:
         return case
     require(
         return_stack_depth(local(staged, NARROW[0]).read_text()) == 8,
@@ -474,6 +476,12 @@ def capabilities(root):
             re.search(r"\bparameter\b[^,]*\b" + key + r"\s*=", modules[module][1])
         )
 
+    def reads(package, *options):
+        # A macro that no source reads would leave the option silently off.
+        names = [macro for option in options for macro in OPTIONS[option]]
+        text = bare(files[package])
+        return all(re.search(rf"`ifdef\s+{name}\b", text) for name in names)
+
     f = Features(
         param("immu", "FETCH_PAGE_KEYS"),
         param("vec_vmu", "ANY_FREE"),
@@ -486,6 +494,9 @@ def capabilities(root):
         and ".i_sq_exclude_enable(lq_wbuf_empty)" in body("tomasulo_wrapper"),
         "o_vec_pmu_pulse_q" in modules["vec_unit"][1],
         "o_uncached_write_pbmt" in modules["cpu_ooo"][1],
+        reads(VEC_PKG, "rolling"),
+        reads(VEC_PKG, "dot_pair"),
+        reads(NARROW[0], "bf16", "bf16_rolling"),
     )
     for owner in ("platform_top", "cpu_top", "frost_cluster_memory"):
         require(param(owner, "L2_VECTOR_PREFETCH_INFLIGHT") == f.has_vector, owner)
@@ -1115,6 +1126,15 @@ def owner_checks(c, f, plan):
         checks["vec_unit"] = dict(VLEN=c.width, CACHED_TIER_EN=c.cached_tier)
         if f.has_vector:
             checks["vec_vmu"] = dict(ANY_FREE=eff["any_free"])
+    # A requested option must take effect in the executor, not just set a macro.
+    executor = dict(Rolling=c.rolling, Pair=c.dot_pair, Bf16Rolling=c.bf16_rolling)
+    if c.bf16 is not None:
+        executor["riscv_pkg::Bf16ConfigValid"] = 1
+        executor["riscv_pkg::VectorZvfbfmin"] = int(c.bf16 > 0)
+        executor["riscv_pkg::Bf16Mac"] = int(c.bf16 == 2)
+    executor = {name: value for name, value in executor.items() if value is not None}
+    if executor:
+        checks["vec_fp_exec"] = executor
     if c.h in (1, 3, 4, 7, 8):
         checks["fetch_provider"] = {
             "LINE_BYTES == (CACHED_PROVIDER ? 32 : "
@@ -1380,8 +1400,11 @@ def projections(case, action):
         and case["period"] == PERIOD[c.div],
         "case projection",
     )
+    # Stages sealed before the h6 options existed lack these fields.
+    later = dict.fromkeys(OPTIONS)
+    later.update(has_rolling=False, has_dot_pair=False, has_bf16=False)
     require(
-        asdict(c) == case["shape"] and asdict(f) == case["capabilities"],
+        asdict(c) | asdict(f) == later | case["shape"] | case["capabilities"],
         "missing fields",
     )
     require(
@@ -1414,6 +1437,10 @@ def projections(case, action):
     # sealed before they existed still revalidate byte for byte.
     for name in ("has_vector_events", "has_uncached_pbmt"):
         if not values[name]:
+            del values[name]
+    # For the same reason, name an h6 option only when the case requests it.
+    for name in later:
+        if name not in OPTIONS or values[name] is None:
             del values[name]
     scalars = [
         f"{k} {int(v) if type(v) is bool else 'default' if v is None else v}"
@@ -1728,13 +1755,14 @@ def validate_schema(kind, data):
             for item in value:
                 visit(schema["items"], item, field)
         if "properties" in schema:
+            children = schema["properties"]
             require(
-                value.keys() == set(schema["required"])
+                set(schema["required"]) <= value.keys() <= children.keys()
                 and not schema["additionalProperties"],
                 field,
             )
-            for name, child in schema["properties"].items():
-                visit(child, value[name], field + "." + name)
+            for name in value:
+                visit(children[name], value[name], field + "." + name)
         if "minProperties" in schema or "minLength" in schema:
             require(
                 len(value) >= schema.get("minProperties", schema.get("minLength")),

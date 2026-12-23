@@ -160,6 +160,35 @@
             null,
             0
           ]
+        },
+        "rolling": {
+          "enum": [
+            null,
+            0,
+            1
+          ]
+        },
+        "dot_pair": {
+          "enum": [
+            null,
+            0,
+            1
+          ]
+        },
+        "bf16": {
+          "enum": [
+            null,
+            0,
+            1,
+            2
+          ]
+        },
+        "bf16_rolling": {
+          "enum": [
+            null,
+            0,
+            1
+          ]
         }
       },
       "required": [
@@ -217,6 +246,15 @@
           "type": "boolean"
         },
         "has_uncached_pbmt": {
+          "type": "boolean"
+        },
+        "has_rolling": {
+          "type": "boolean"
+        },
+        "has_dot_pair": {
+          "type": "boolean"
+        },
+        "has_bf16": {
           "type": "boolean"
         }
       },

@@ -17,7 +17,6 @@
 import argparse
 import re
 import shutil
-from dataclasses import asdict
 from pathlib import Path
 
 from . import manifest as mf
@@ -689,8 +688,7 @@ def main():
         left, trial = sides[0][1], sides[-1][1]
         require(
             (left["side"], trial["side"]) == ("parent", "candidate")
-            and asdict(key[1]) == left["shape"]
-            and asdict(key[2]) == trial["shape"],
+            and key[1:] == (Case(**left["shape"]), Case(**trial["shape"])),
             "planned sides",
         )
         if key in required:
