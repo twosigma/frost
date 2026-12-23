@@ -5787,6 +5787,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256, 512)
     },
+    # The unit bench with FROST_VEC_FAST_TURN's parameter set
+    **{
+        f"vec_vmu_fast_turn_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_vmu",
+            hdl_toplevel_module="vec_vmu",
+            description=(
+                "VMU programs with contexts that take the next command in their done "
+                f"cycle, against in-order execution at VLEN {vlen}; CLI-only"
+            ),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GFAST_TURN=1"),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256, 512)
+    },
     "vec_engine_v256": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_engine",
         hdl_toplevel_module="vec_engine",
@@ -11666,6 +11680,7 @@ class CocotbRunner:
         for name in (
             "FROST_VEC_FP_ROLLING",
             "FROST_DOT_FP_PAIR",
+            "FROST_VEC_FAST_TURN",
             "FROST_VEC_EARLY_LOAD",
             "FROST_VEC_STRIDE_SPAN",
         ):

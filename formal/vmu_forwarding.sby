@@ -31,11 +31,11 @@ overwrite_program_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTH
 hierarchy -top vec_vmu_ctx_formal
 script free_undefined.ys
 prep -top vec_vmu_ctx_formal -flatten
-overwrite_program_bmc: select -assert-count 36 t:$check r:FLAVOR=assert %i
+overwrite_program_bmc: select -assert-count 38 t:$check r:FLAVOR=assert %i
 overwrite_program_bmc: select -assert-none t:$check r:FLAVOR=cover %i
-route: select -assert-count 36 t:$check r:FLAVOR=assert %i
-denied_cover: select -assert-count 31 t:$check r:FLAVOR=assert %i
-error_wait_cover: select -assert-count 35 t:$check r:FLAVOR=assert %i
+route: select -assert-count 38 t:$check r:FLAVOR=assert %i
+denied_cover: select -assert-count 33 t:$check r:FLAVOR=assert %i
+error_wait_cover: select -assert-count 37 t:$check r:FLAVOR=assert %i
 route: select -assert-count 2 t:$check r:FLAVOR=cover %i
 control: select -assert-count 1 t:$check r:FLAVOR=cover %i
 

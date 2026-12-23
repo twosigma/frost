@@ -473,6 +473,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_vmu_ctx", "route_v512_bmc"): 3600,
     ("vec_vmu_ctx", "err_bmc"): 4200,
     ("vec_vmu_ctx", "err_cover"): 300,
+    ("vec_vmu_ctx", "ctx_fast_bmc"): 3900,
+    ("vec_vmu_ctx", "ctx_fast_cover"): 900,
+    ("vec_vmu_ctx", "err_fast_bmc"): 4200,
     ("vec_vmu_ctx", "early_bmc"): 4200,
     ("vec_vmu_ctx", "early_cover"): 1200,
     ("vec_vmu_fwd_idle", "prove"): 300,
@@ -3610,7 +3613,7 @@ FORMAL_TARGETS = [
         "and memory order between live commands, load-to-store forwarding checked from "
         "the interface, watched-byte load and forwarded-store routing, response "
         "errors, and held register writes with EARLY_LOAD, at VLEN 128 and 512 under "
-        "arbitrary response order",
+        "arbitrary response order; the fast tasks check FAST_TURN at VLEN 128",
         tasks=(
             "ctx_bmc",
             "ctx_grant_bmc",
@@ -3621,9 +3624,10 @@ FORMAL_TARGETS = [
             "route_v512_bmc",
             "err_bmc",
             "err_cover",
+            "ctx_fast_cover",
             "early_cover",
         ),
-        local_tasks=("early_bmc",),
+        local_tasks=("ctx_fast_bmc", "err_fast_bmc", "early_bmc"),
     ),
     FormalTarget(
         "vec_vmu_fwd_idle.sby",
@@ -9124,6 +9128,18 @@ SBY_TASKS = [
     (
         "err_cover",
         "Memory unit response errors beside a forwarded store and in the record.",
+    ),
+    (
+        "ctx_fast_bmc",
+        "Memory unit contexts and record with FAST_TURN, 18 frames.",
+    ),
+    (
+        "ctx_fast_cover",
+        "Memory unit reachability with FAST_TURN, 40 frames.",
+    ),
+    (
+        "err_fast_bmc",
+        "Memory unit response errors with FAST_TURN, 18 frames.",
     ),
     (
         "early_prove",
@@ -30467,7 +30483,7 @@ def test_vector_memory_measured_allowances() -> None:
             ("bf16_owners_v256", "ports"),
         )
         for mode in ("bmc", "prove", "cover")
-    }
+    } | {("vec_vmu_ctx", "ctx_fast_bmc"), ("vec_vmu_ctx", "err_fast_bmc")}
     for key in local_readers:
         assert 0 < int(readers[key].options["timeout"]) <= formal_task_timeout_s(*key)
     readers = {key: cfg for key, cfg in readers.items() if key in registered}

@@ -38,6 +38,7 @@ FP_SWITCHES = {
     "FROST_VECTOR_ZVFH": 1,
     "FROST_VEC_EARLY_LOAD": 0,
     "FROST_VEC_STRIDE_SPAN": 0,
+    "FROST_VEC_FAST_TURN": 0,
 }
 
 # Report prefix in the main work directory.

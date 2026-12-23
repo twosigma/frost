@@ -5221,6 +5221,28 @@ for the following read. A control masks every inexact input.
 CI runs VLEN 256. The [ordering and writer
 audit](../docs/vector-retirement.md) explains which effects require a wait.
 
+### Vector memory context turnaround
+
+The build option `FROST_VEC_FAST_TURN=1` lets the vector memory unit
+[free a load's registers and reuse a context one cycle sooner](../hw/rtl/cpu_and_mem/cpu/vector/README.md#faster-memory-context-turnaround).
+The default is zero, and the runner accepts only an explicit zero or one. CI
+runs the default. These selectors cover the option at VLEN 128, 256 and 512:
+
+* `vec_vmu_fast_turn_v*` set the module parameter and run every test of the
+  memory unit's bench.
+* `vec_unit_memorder_v*`, `vec_unit_offhead_v*`, `vec_fp_vmu_v*` and the
+  programs take the build option. For example, run
+  `FROST_VEC_FAST_TURN=1 ./scripts/frost.py cocotb vec_unit_memorder_v256`.
+
+Three tests read the setting from the design and check in which cycle a waiting
+instruction starts. `memory_hazards` does so for an FP instruction behind a
+single load. `test_load_drains_with_store` lets a load and a store finish in
+the same cycle, so the load completes after the store. With the option on, the
+waiting add must still issue in the cycle after the load's last register write.
+`test_load_reuses_released_register` puts a second load of the same register
+behind that load. With the option on, it must start while the first load has
+yet to complete.
+
 ### Vector profile checks
 
 The `test-verilator` CI matrix runs `vec_arch_test_v128` and

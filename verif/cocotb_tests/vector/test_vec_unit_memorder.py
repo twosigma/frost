@@ -1268,6 +1268,136 @@ async def test_loads_share_the_memory_unit(dut: Any) -> None:
     assert events.get("two_memory_commands", 0) > 0, events
 
 
+class DrainTogetherHarness(Harness):
+    """Finish a store in the cycle of the last register write of a load beside it.
+
+    An older store keeps the posted-store record busy, so this one stays in its
+    context. Both contexts then drain on the same edge and complete one after
+    the other, the store first.
+    """
+
+    def __init__(
+        self, dut: Any, mem: dict[int, int], record: set[int], store: set[int]
+    ) -> None:
+        """Take the sectors of the store in the record and of the other one."""
+        super().__init__(dut, random.Random(0xFA57), mem)
+        self.response_delay = 0
+        self.record = record
+        self.store = store
+        self.address: dict[int, int] = {}
+        self.last_beat = False
+        self.last_write: int | None = None
+        self.issued: int | None = None
+        # The first command after the last write: its cycle and the live contexts
+        self.accepted: tuple[int, int] | None = None
+
+    def accept(self, req: tuple[int, int, int, int, int] | None) -> None:
+        """Remember the sector of each outstanding identity."""
+        super().accept(req)
+        if req is not None:
+            self.address[req[0]] = req[1]
+
+    def respond(self) -> dict[str, int]:
+        """Hold the older store's replies, and the other one's last until it is due."""
+        hold = self.record if self.issued is None else set()
+        left = [p for p in self.pending if self.address[p["id"]] in self.store]
+        if len(left) == 1 and not self.last_beat:
+            hold = hold | self.store
+        for reply in self.pending:
+            if self.address[reply["id"]] not in hold:
+                self.pending.remove(reply)
+                return {
+                    "i_lc_resp_valid": 1,
+                    "i_lc_resp_id": reply["id"],
+                    "i_lc_resp_data": reply["data"],
+                }
+        return {}
+
+    def observe(self) -> None:
+        """Find the load's last beat and write, and the issue that waits for it."""
+        u = self.dut.u_vmu
+        if self.last_beat:
+            assert int(self.dut.vmu_xw_en.value)
+            self.last_write = self.cycle
+        elif self.last_write is not None and self.issued is None:
+            if int(self.dut.pop.value):
+                self.issued = self.cycle
+            if self.accepted is None and int(self.dut.vmu_accept.value):
+                self.accepted = self.cycle, int(u.ctx_live_q.value)
+        loads = int(u.buf_valid_q.value) & ~int(u.buf_store_q.value)
+        self.last_beat = (
+            int(u.ctx_live_q.value) == 3
+            and bool(int(u.rec_valid_q.value))
+            and bool(int(u.wb_last_beat.value))
+            and loads.bit_count() == 1
+        )
+        self.note("contexts_drain_together", int(u.ctx_drained.value) == 3)
+
+
+async def load_beside_store(dut: Any, program: list[Op]) -> DrainTogetherHarness:
+    """Run program behind a load of v6 that drains together with a store."""
+    vlen = len(dut.u_engine.o_xr_data)
+    first, second = BASE + 4096, BASE + 4352
+    offsets = range(0, stride(vlen), 32)
+    Clock(dut.i_clk, 10, unit="ns").start()
+    h = DrainTogetherHarness(
+        dut,
+        initial_memory(random.Random(0xFA58)),
+        {first + b for b in offsets},
+        {second + b for b in offsets},
+    )
+    await h.bench.reset()
+    await h.run(
+        [
+            Op("vmv", vd=2, scalar=0x1111),
+            Op("vmv", vd=4, scalar=0x2222),
+            Op("vse", vd=2, addr=first),
+            Op("vse", vd=4, addr=second),
+            Op("vle", vd=6, addr=BASE),
+            *program,
+        ]
+    )
+    check_memory(h, h.ref)
+    assert h.events.get("contexts_drain_together", 0) == 1, h.events
+    return h
+
+
+@cocotb.test()
+async def test_load_reuses_released_register(dut: Any) -> None:
+    """A load may start before an older load of the same register completes."""
+    h = await load_beside_store(
+        dut,
+        [
+            Op("vle", vd=6, addr=BASE + 256),
+            Op("vadd", vd=8, vs2=6, scalar=5),
+            Op("vse", vd=8, addr=BASE + 4608),
+        ],
+    )
+    # With FAST_TURN the second load takes the store's context in its done
+    # cycle, while the first load is still live in context 1. Without it, the
+    # second load starts only after both contexts have left the live state.
+    assert h.last_write is not None and h.accepted is not None
+    cycle, live = h.accepted
+    if vector_option(dut, "FAST_TURN"):
+        assert (cycle - h.last_write, live) == (2, 0b10), (h.last_write, h.accepted)
+    else:
+        assert cycle - h.last_write > 2 and live == 0, (h.last_write, h.accepted)
+
+
+@cocotb.test()
+async def test_load_drains_with_store(dut: Any) -> None:
+    """A load beside a store that completes first frees its registers on time."""
+    h = await load_beside_store(
+        dut,
+        [Op("vadd", vd=8, vs2=6, scalar=5), Op("vse", vd=8, addr=BASE + 4608)],
+    )
+    # Without FAST_TURN the add waits for the load's completion, which here
+    # follows the store's. With it, the add issues right after the last write.
+    assert h.last_write is not None and h.issued is not None
+    wait = 1 if vector_option(dut, "FAST_TURN") else 3
+    assert h.issued - h.last_write == wait, (h.last_write, h.issued)
+
+
 @cocotb.test()
 @cocotb.parametrize(lmul=[1, 2])
 async def test_early_load_write_order(dut: Any, lmul: int) -> None:

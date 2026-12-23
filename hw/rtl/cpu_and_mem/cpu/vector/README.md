@@ -150,6 +150,30 @@ keeps request order. Responses select the saved destination, byte mask
 and context by ID, including when a later sector finishes first. Clearing
 `ANY_FREE` selects strict rotation.
 
+# Faster memory context turnaround
+
+The numeric build option `FROST_VEC_FAST_TURN` defaults to `0`. Set it to `1`
+to save a cycle at two points when a memory instruction finishes:
+
+* A load frees its registers in the cycle of its last register write. By
+  default it frees them one cycle later. An instruction that waits for the
+  loaded data therefore issues one cycle sooner. When both contexts finish in
+  the same cycle, one of them completes a cycle after the other. A load that
+  has to wait for this no longer keeps its registers.
+* A context takes its next command in the cycle in which it reports its
+  completion. By default it takes the command one cycle later.
+
+The register file is written at the end of the cycle, so a reader in the next
+cycle sees the new data. Memory requests still leave in program order, and
+instructions that depend on each other still wait for each other. Independent
+instructions may complete in a different order than without the option. A
+command that must run alone still waits until the unit is idle.
+
+`vec_vmu` has a parameter of its own, `FAST_TURN`, which `vec_unit` sets. The
+cocotb runner and the FPGA build accept only an explicit `0` or `1`. The
+[test notes](../../../../../tests/README.md#vector-memory-context-turnaround)
+list the benches for both settings.
+
 # Early retired loads
 
 The numeric build option `FROST_VEC_EARLY_LOAD` defaults to `0`. By default a
@@ -161,8 +185,9 @@ read memory at once and to delay only its register write:
   Older arithmetic issues past a waiting descriptor and does not wait for the
   registers of a younger load. Younger arithmetic waits as before.
 * The load may enter `vec_vmu` beside an older load into the same registers.
-  Its data wait in the sector buffers until the older load has completed, all
-  older arithmetic has issued and none of it reserves the load's registers.
+  Its data wait in the sector buffers until the older load has freed its
+  registers, all older arithmetic has issued and none of it reserves the
+  load's registers.
 * Stores, and loads that run at the ROB head, keep the default order.
 
 `vec_vmu` has a parameter of its own, `EARLY_LOAD`, which `vec_unit` sets.
