@@ -1093,8 +1093,10 @@ with coherent cached memory and 64-byte L2 lines. The first checks the
 data in every vector lane across a page boundary, then exercises prefetch
 aging and rearming. The second streams up to the last DDR line and checks
 accepted AXI reads and responses. The third checks that coherent DMA,
-scalar doubleword and byte stores, and cache block maintenance preserve the
-expected data while L2 prefetch and L1D write overlap are active.
+scalar doubleword and byte stores, loads of other lines, and cache block
+maintenance preserve the expected data while L2 prefetch and L1D write
+overlap are active. DMA keeps writing until the program reaches its flag
+poll, which comes after every store.
 
 | Peripheral test | What it checks |
 | --- | --- |
