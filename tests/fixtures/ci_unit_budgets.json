@@ -288,6 +288,7 @@
     "if_fetch_provider": 30,
     "if_fetch_provider_direct": 30,
     "if_stage": 39,
+    "if_stage_btb_512": 105,
     "imem_predecode_capacity": 25,
     "imem_predecode_fast_replica": 25,
     "imem_predecode_line": 26,

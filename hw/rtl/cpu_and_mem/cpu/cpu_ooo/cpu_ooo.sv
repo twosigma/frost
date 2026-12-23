@@ -26,6 +26,11 @@
  * this file.
  */
 
+// A build selects the 512-entry fast BTB with -DFROST_FAST_BTB_INDEX_BITS=9
+// (FAST_BTB_INDEX_BITS).
+`ifndef FROST_FAST_BTB_INDEX_BITS
+`define FROST_FAST_BTB_INDEX_BITS 8
+`endif
 // A simulation build selects CBO_INVAL_AS_FLUSH with
 // -DFROST_CBO_INVAL_AS_FLUSH=1 (cbo.inval then always executes as cbo.flush).
 `ifndef FROST_CBO_INVAL_AS_FLUSH
@@ -84,6 +89,9 @@ module cpu_ooo #(
     parameter bit MISALIGNED_HW = 1'b0,
     // Zicbom: execute cbo.inval as cbo.flush at every privilege (csr_file).
     parameter bit CBO_INVAL_AS_FLUSH = 1'(`FROST_CBO_INVAL_AS_FLUSH),
+    // Index width of the fast BTB (if_stage): 8 gives 256 entries. 9 gives 512
+    // and is experimental: it has not been qualified for timing or hardware.
+    parameter int unsigned FAST_BTB_INDEX_BITS = `FROST_FAST_BTB_INDEX_BITS,
     // A second port can update Normal RAM while the hart is running.
     parameter bit NORMAL_MEMORY_WRITER = 1'b0,
     // if_stage F1_OWNER_BYPASS: retire an owed F1 window on its registered
@@ -1056,6 +1064,7 @@ module cpu_ooo #(
   if_stage #(
       .XLEN(XLEN),
       .USE_EXTERNAL_TAGE_FOLD(1'b1),
+      .FAST_BTB_INDEX_BITS(FAST_BTB_INDEX_BITS),
       .F1_OWNER_BYPASS(F1_OWNER_BYPASS)
   ) if_stage_inst (
       .i_clk,

@@ -30,7 +30,8 @@ module if_fetch_provider_tb #(
     parameter int unsigned LINE_ID_BITS = 4,
     parameter int unsigned VICTIM_LINES = 6,
     parameter bit DIRECT_LOOKUP = 1'b0,
-    parameter bit CACHED_PROVIDER = 1'b1
+    parameter bit CACHED_PROVIDER = 1'b1,
+    parameter int unsigned FAST_BTB_INDEX_BITS = 8
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -211,7 +212,8 @@ module if_fetch_provider_tb #(
   };
 
   if_stage #(
-      .XLEN(XLEN)
+      .XLEN(XLEN),
+      .FAST_BTB_INDEX_BITS(FAST_BTB_INDEX_BITS)
   ) u_if (
       .i_clk,
       .i_boot_addr,

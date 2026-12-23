@@ -252,7 +252,7 @@ and fetch cycles while computing the lower-priority PC arms independently.
 
 | Structure | Size | Predicts | Trained by |
 |-----------|------|----------|------------|
-| Fast BTB (`fetch_btb_2w`) | 256 entries, direct-mapped in two 128-entry even/odd word banks, 2-bit counters | First taken branch, JAL, or JALR across both adjacent words `W` and `W+1` of a 64-bit fetch window; typed as a call, return, or swap | Mispredicted conditional branches, JALs, and JALRs; correctly predicted conditional branches at commit (registered one cycle) |
+| Fast BTB (`fetch_btb_2w`) | 256 entries by default, direct-mapped in two 128-entry even/odd word banks, 2-bit counters; 512 entries as a [build option](#fast-btb-size) | First taken branch, JAL, or JALR across both adjacent words `W` and `W+1` of a 64-bit fetch window; typed as a call, return, or swap | Mispredicted conditional branches, JALs, and JALRs; correctly predicted conditional branches at commit (registered one cycle) |
 | Backing BTB (`backing_btb`) | 1024 entries, two-way set-associative | Target of a JAL or JALR in any of the window's four halfwords that the fast BTB did not predict taken, through a PD redirect | Mispredicted JALs and JALRs at recovery. Each live qualifying backing hit in PD requests a refresh of replacement state |
 | Return address stack (`return_address_stack`) | 16 entries (`RasDepth`) | Target of a fast-BTB hit typed as a return (`jalr x0, 0(ra)`, `c.jr ra`) or coroutine swap (`jalr t0, 0(ra)`), and of a backing BTB redirect for one | Speculative F0 calls/returns (registered one cycle); restored uniformly from EX recovery, unstalled PD redirects, or F1 resteers/span-tail faults |
 | Bimodal direction predictor (`fetch_dir_4b`) | 1024 2-bit counters in four halfword banks | Direction of slot-1 conditional branches without a taken BTB prediction or a tagged match (looked up for all four halfwords in F0 and carried with each parcel) | Each conditional branch at commit |
@@ -278,12 +278,13 @@ odd (`PC[2]=1`) word banks of 128 entries each so a single F0 lookup inspects
 both adjacent words `W` and `W+1` in parallel without separate slot-2 BTB
 copies. Tags include `PC[1]`, so lower and upper halfwords never alias. Hits in
 `W` require `tag_hw >= o_pc[1]`; hits in `W+1` are suppressed when `W+1` wraps
-into the next tag block. Word `W` has priority over `W+1` when both predict
-taken. A predicted-taken 32-bit branch starting in the upper halfword of `W+1`
-(position 3) flags `o_is_span`. F0 steps to `W+2` for the upper halfword and
-steers to the target when the tail request launches or F1 accepts its
-collapsed response. Other taken hits steer `o_pc` on their F0 launch edge
-with zero fetch bubble. F1 truncates parcels after the predicted branch.
+into the next tag block, which covers as many words as the table has entries.
+Word `W` has priority over `W+1` when both predict taken. A predicted-taken
+32-bit branch starting in the upper halfword of `W+1` (position 3) flags
+`o_is_span`. F0 steps to `W+2` for the upper halfword and steers to the target
+when the tail request launches or F1 accepts its collapsed response. Other taken
+hits steer `o_pc` on their F0 launch edge with zero fetch bubble. F1 truncates
+parcels after the predicted branch.
 A JAL that misses both the fast BTB and the backing BTB mispredicts once;
 recovery trains both tables so its next execution hits. With `EarlyJalRecovery`
 set, a mispredicted JAL stages at allocation. It can launch early recovery
@@ -296,6 +297,30 @@ taken fast-BTB hit against the fetched window's real instruction boundaries,
 compressed/native size, control-flow opcode class, and fetch faults, cancelling
 any stale hit on an interior halfword or non-control instruction and resteering
 fetch sequentially.
+
+#### Fast BTB size
+
+`FAST_BTB_INDEX_BITS` on `cpu_ooo` and `if_stage` sets the number of fast BTB
+entries. A build selects it with `-DFROST_FAST_BTB_INDEX_BITS=<width>`.
+
+| | 8 (default) | 9 |
+|---|---|---|
+| Entries | 256 | 512 |
+| Rows in each of the two banks | 128 | 256 |
+| Row index | `PC[9:3]` | `PC[10:3]` |
+| Tag | `PC[63:10]` and `PC[1]` | `PC[63:11]` and `PC[1]` |
+| Distance between words that share an entry | 1 KiB | 2 KiB |
+
+The even bank takes its row index from a register beside the PC, which holds the
+row of `W+1` when the window starts at an odd word. `fetch_pc_decoupled` loads
+that register from the low bits of the direction predictor's 8-bit even index,
+so neither size needs another adder. `if_stage` rejects other widths. Two
+branches in one word share an entry at either size, because only the tag tells
+their halfwords apart. The backing BTB, the return stack and the direction and
+indirect predictors do not depend on this parameter.
+
+The 512-entry size is experimental. It has not been qualified for timing or on
+hardware.
 
 #### Fast-lookup training, flushes, and safety guards
 

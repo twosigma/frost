@@ -1,0 +1,5 @@
+{
+  "local-fast-btb-size": {
+    "description": "Pytest call duration of one successful run in the frost:verilator-5.054 container (image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78) on 2026-12-22 atop #1176, without result reuse. Simulation builds ran in the same container."
+  }
+}
