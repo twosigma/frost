@@ -19,6 +19,10 @@
       {
         "seconds": 206.961,
         "source": "local-wrapper-deferred-l0"
+      },
+      {
+        "seconds": 353,
+        "source": "local-sq-commit-window-post1185"
       }
     ]
   }

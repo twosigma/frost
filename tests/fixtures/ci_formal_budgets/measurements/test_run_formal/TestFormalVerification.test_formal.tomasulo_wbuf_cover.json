@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wbuf_cover]": {
+    "seconds": 339,
+    "source": "local-sq-commit-window-post1185",
+    "memory_peak_bytes": 1873180672,
+    "memory_source": "local-sq-commit-window-peaks"
+  }
+}

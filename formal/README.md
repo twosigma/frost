@@ -3073,12 +3073,14 @@ cleanup can discard logic that feeds only unobserved outputs. The two
 ABC checks map the logic to gates. The three BTOR searches keep word-level
 operations and hide internal wire names before cleanup. This prevents
 partly unused buses from aliasing live inputs in the witness map during
-Yosys replay. After preparation `bmc` checks that 63 assumptions remain and
-the abstract tasks check for 64. The runner and SBY enforce the same limits.
+Yosys replay. After preparation `bmc` and `cover` check that 63 assumptions
+remain and the abstract tasks check for 64. The runner and SBY enforce the
+same limits.
 
 | Task | Depth | Assertions | Covers | Allowance (s) |
 | --- | ---: | ---: | ---: | ---: |
 | `bmc` | 4 | 796 | 21 | 2,400 |
+| `cover` | 4 | 0 | 9 | 2,400 |
 | `wbuf_bmc` | 12 | 13 | 0 | 6,000 |
 | `drain_bmc` | 16 | 2 | 0 | 2,400 |
 | `wbuf_cover` | 12 | 0 | 3 | 3,600 |
@@ -3139,7 +3141,14 @@ The scalar wrapper runs with translation off. These bounded checks differ
 from the full coherent `cpu_ooo` configuration in several ways.
 
 - `bmc` checks the wrapper and station assertions to depth 4 with the default
-  128-entry L0. The other tasks abstract arithmetic units and use eight L0
+  128-entry L0. It skips the solver's separate query on whether the
+  assumptions can hold together. At step 3 that query has taken 13 seconds in
+  one version of the design and 1,400 seconds in another. `cover` answers the
+  question on the same build. Each of its nine goals needs a trace that
+  satisfies every assumption through step 3. They are a commit, a commit to
+  the FP register file, three commits to the tracked integer register, a
+  completion beside a dispatch, two flushes and a checkpoint restore.
+- The other tasks abstract arithmetic units and use eight L0
   entries. The LQ, SQ and buffer still hash `PA[5:3] ^ PA[8:6]`, but the L0
   uses one RAM bank. The 512-entry configuration uses eight banks and folds
   in `PA[14:12]`. All eight entries in the small cache share one block

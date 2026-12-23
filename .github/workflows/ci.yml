@@ -3278,6 +3278,29 @@ jobs:
               or test_formal[vec_head_mmu_uncached_seg_bmc]
               or test_formal[vec_unit_prepare_admit_cover]
               or test_queue_overlap_rejects_planted_bug[newest_entry_checked_access]
+          - shard: Load and store queues 2
+            memory_index: 25
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[load_queue_amo_
+              or test_formal[lq_
+              or test_formal[mmio_
+              or test_formal[sc_head_query_bmc]
+              or test_formal[sq_
+              or test_formal[store_completion_
+              or test_formal[store_queue_
+              or test_formal[store_wbuf_claim_
+              or test_formal[store_wbuf_cover]
+              or test_formal[store_wbuf_scan_
+              or test_formal[tomasulo_wbuf_bmc]
+              or test_formal[tomasulo_wbuf_cover]
+              or test_formal[tomasulo_wbuf_drain_bmc]
+              or test_formal[tomasulo_wbuf_fill_
+              or test_formal[tomasulo_wbuf_wbuf_cover]
+              or test_formal[tomasulo_wbuf_wbuf_cover_
+              or test_lq_port1_amo_mutations
           - shard: Frontend and fetch
             memory_index: 23
             workers: 2
@@ -3330,28 +3353,6 @@ jobs:
             pytest_filter: >-
               test_formal[coherence_l1d_coh_l1d_answer_bmc]
               or test_formal[coherence_l1d_coh_l1d_multi_data3_bmc]
-          - shard: Load and store queues 2
-            memory_index: 25
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[load_queue_amo_
-              or test_formal[lq_
-              or test_formal[mmio_
-              or test_formal[sc_head_query_bmc]
-              or test_formal[sq_
-              or test_formal[store_completion_
-              or test_formal[store_queue_
-              or test_formal[store_wbuf_claim_
-              or test_formal[store_wbuf_cover]
-              or test_formal[store_wbuf_scan_
-              or test_formal[tomasulo_wbuf_bmc]
-              or test_formal[tomasulo_wbuf_drain_bmc]
-              or test_formal[tomasulo_wbuf_fill_
-              or test_formal[tomasulo_wbuf_wbuf_cover]
-              or test_formal[tomasulo_wbuf_wbuf_cover_
-              or test_lq_port1_amo_mutations
           - shard: Coherence system serial 2
             memory_index: 51
             workers: 1

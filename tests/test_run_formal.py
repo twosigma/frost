@@ -4896,6 +4896,7 @@ FORMAL_TARGETS = [
         "store/load ordering through the buffer, L0 coherence and drain under the L1D credit",
         tasks=(
             "bmc",
+            "cover",
             "wbuf_bmc",
             "drain_bmc",
             "wbuf_cover",
