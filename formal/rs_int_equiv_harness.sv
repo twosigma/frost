@@ -95,6 +95,7 @@ module rs_int_equiv_harness (
   wire [0:0] g_o_pre_issue_needs_lq, c_o_pre_issue_needs_lq;
   wire [0:0] g_o_empty, c_o_empty;
   wire [4:0] g_o_count, c_o_count;
+  wire [0:0] g_o_has_fp_store, c_o_has_fp_store;
   wire [0:0] g_o_head_query_in_rs, c_o_head_query_in_rs;
   wire [0:0] g_o_head_query_rs_ready, c_o_head_query_rs_ready;
   wire [0:0] g_o_head_query_in_stage2, c_o_head_query_in_stage2;
@@ -590,6 +591,7 @@ module rs_int_equiv_harness (
       .o_pre_issue_needs_lq(g_o_pre_issue_needs_lq),
       .o_empty(g_o_empty),
       .o_count(g_o_count),
+      .o_has_fp_store(g_o_has_fp_store),
       .o_head_query_in_rs(g_o_head_query_in_rs),
       .o_head_query_rs_ready(g_o_head_query_rs_ready),
       .o_head_query_in_stage2(g_o_head_query_in_stage2),
@@ -691,6 +693,7 @@ module rs_int_equiv_harness (
       .o_pre_issue_needs_lq(c_o_pre_issue_needs_lq),
       .o_empty(c_o_empty),
       .o_count(c_o_count),
+      .o_has_fp_store(c_o_has_fp_store),
       .o_head_query_in_rs(c_o_head_query_in_rs),
       .o_head_query_rs_ready(c_o_head_query_rs_ready),
       .o_head_query_in_stage2(c_o_head_query_in_stage2),
@@ -784,6 +787,7 @@ module rs_int_equiv_harness (
       p_o_pre_issue_needs_lq : assert (g_o_pre_issue_needs_lq == c_o_pre_issue_needs_lq);
       p_o_empty : assert (g_o_empty == c_o_empty);
       p_o_count : assert (g_o_count == c_o_count);
+      p_o_has_fp_store : assert (g_o_has_fp_store == c_o_has_fp_store);
       p_o_head_query_in_rs : assert (g_o_head_query_in_rs == c_o_head_query_in_rs);
       p_o_head_query_rs_ready : assert (g_o_head_query_rs_ready == c_o_head_query_rs_ready);
       p_o_head_query_in_stage2 : assert (g_o_head_query_in_stage2 == c_o_head_query_in_stage2);

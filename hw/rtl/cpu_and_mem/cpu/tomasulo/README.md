@@ -236,7 +236,8 @@ uses the LQ or SQ. Both are complete at ROB allocation, and the serializer
 performs their store drain and any required instruction synchronization.
 SFENCE.VMA and `sinval.vma` use MEM_RS to deliver their operands to the ROB.
 FP activity overlapping at least two resident MEM_RS entries uses normal CDB
-wakeup, including the 16-cycle reopening delay. Stations select the lowest-index ready
+wakeup, including the 16-cycle reopening delay. With `MEM_RS_FP_STORE_SCOPE=1`
+in the wrapper, one of those entries must be an FP store. Stations select the lowest-index ready
 entry; MEM_RS enables `ONEHOT_INDEX_ISSUE=1` to export one-hot pre-issue
 candidates to the LQ (see the wrapper's
 [memory issue selection](tomasulo_wrapper/README.md#memory-issue-selection)).

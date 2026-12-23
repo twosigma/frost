@@ -2964,6 +2964,9 @@ package riscv_pkg;
   localparam int unsigned IntRsIssue2Window = 8;
   localparam int unsigned MulRsDepth = 4;  // Multiply/divide operations
   localparam int unsigned MemRsDepth = 8;  // Load/store operations
+  // 1: FP work closes the integer back-to-back guard only while MEM_RS holds
+  // an FP store. 0: it closes the guard whenever MEM_RS holds two operations.
+  localparam bit MemRsFpStoreScope = 1'b0;
   localparam int unsigned FpRsDepth = 6;  // Every FP compute operation (3 sources)
   // Dispatch done-repair: register copies of the six repair requests, one per
   // station that captures repaired values (INT_RS, MUL_RS, MEM_RS), so each

@@ -63,6 +63,7 @@ module rs_raw_pretag_equiv #(
       .i_cdb_2(merged_1),
       .i_b2b_lane_valid(b2b_lane_valid),
       .i_b2b_lane_tag(b2b_lane_tag),
+      .o_has_fp_store(),
       .i_pre_issue_raw_valid({
         enable && early_load.valid && !early_load.exception, registered_1.valid, registered_0.valid
       }),

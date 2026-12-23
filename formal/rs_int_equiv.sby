@@ -60,7 +60,7 @@ read_verilog -sv riscv_pkg.sv
 read_verilog -formal -sv rs_int_equiv_harness.sv
 hierarchy -check -top rs_int_equiv_harness
 script free_undefined.ys
-select -assert-count 160 t:$check r:FLAVOR=assert %i
+select -assert-count 161 t:$check r:FLAVOR=assert %i
 select -assert-count 7 t:$check r:FLAVOR=assume %i
 select -assert-count 15 t:$check r:FLAVOR=cover %i
 select -clear

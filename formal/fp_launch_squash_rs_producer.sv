@@ -129,6 +129,7 @@ module fp_launch_squash_rs_producer (
       .o_head_query_in_rs         (),
       .o_head_query_rs_ready      (),
       .o_head_query_in_stage2     (),
+      .o_has_fp_store             (),
       .o_perf_two_ready_one_issued()
   );
 

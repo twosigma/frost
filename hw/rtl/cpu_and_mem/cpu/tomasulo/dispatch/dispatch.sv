@@ -1128,6 +1128,18 @@ module dispatch #(
     p_checkpoint_admission_reference_formal :
     assert (o_checkpoint_save == ((f_admit_bundle && need_checkpoint) ||
                                   (f_admit_slot2 && need_checkpoint_2)));
+    // MEM_RS takes an operation only with a row free for it, in the cycle the
+    // operation enters the ROB, and under the tag the ROB gives it. The ROB
+    // therefore bounds the operations dispatched behind a waiting one.
+    p_mem_rs_alloc :
+    assert (!o_mem_rs_dispatch.valid ||
+            (o_rob_alloc_req.alloc_valid && !i_mem_rs_full &&
+             o_mem_rs_dispatch.rob_tag == i_rob_alloc_resp.alloc_tag));
+    p_mem_rs_alloc_2 :
+    assert (!o_mem_rs_dispatch_2.valid ||
+            (o_rob_alloc_req_2.alloc_valid &&
+             !(o_mem_rs_dispatch.valid ? i_mem_rs_full_for_2 : i_mem_rs_full) &&
+             o_mem_rs_dispatch_2.rob_tag == i_rob_alloc_resp_2.alloc_tag));
     // The load and store queues allocate from these packets and assume that
     // no allocation arrives while their registered full flags are set (slot
     // 1), or the for-2 flag when slot 1 also allocates (slot 2). Each queue

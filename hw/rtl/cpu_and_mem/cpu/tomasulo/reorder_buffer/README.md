@@ -439,9 +439,12 @@ retirement slots against the model in order, including PCs and results,
 and compares the live entries and pointers after a partial flush.
 The `reorder_buffer` formal
 target checks pointer and occupancy invariants, allocation into free entries,
-retirement, serializer invariants, and FENCE-class event timing, and smaller
-`rob_*` targets check restructured control and storage against reference
-equations.
+retirement, serializer invariants, and FENCE-class event timing. The
+`rob_occupancy` target proves by induction that the buffer never holds more
+than its 32 entries. For any live entry, at most 31 allocations are accepted
+behind it before it retires or a flush.
+Smaller `rob_*` targets check restructured control and storage against
+reference equations.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.

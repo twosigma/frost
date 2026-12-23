@@ -88,6 +88,7 @@ module gold (
     input wire [0:0] i_flush_all,
     output wire [0:0] o_empty,
     output wire [4:0] o_count,
+    output wire [0:0] o_has_fp_store,
     input wire [4:0] i_head_query_tag,
     output wire [0:0] o_head_query_in_rs,
     output wire [0:0] o_head_query_rs_ready,
@@ -220,6 +221,7 @@ module gold (
       .f_stage_hint(f_stage_hint)
   );
   assign o_b2b_lane_admitted = o_b2b_lane_valid;
+  assign o_has_fp_store = 1'b0;
 endmodule
 
 module gate (
@@ -292,6 +294,7 @@ module gate (
     input wire [0:0] i_flush_all,
     output wire [0:0] o_empty,
     output wire [4:0] o_count,
+    output wire [0:0] o_has_fp_store,
     input wire [4:0] i_head_query_tag,
     output wire [0:0] o_head_query_in_rs,
     output wire [0:0] o_head_query_rs_ready,

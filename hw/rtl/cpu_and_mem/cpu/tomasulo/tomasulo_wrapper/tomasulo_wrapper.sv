@@ -59,6 +59,9 @@ module tomasulo_wrapper #(
     // producer.
     parameter bit MEM_B2B_WAKEUP = 1'b1,
     parameter bit MUL_B2B_WAKEUP = 1'b1,
+    // FP work closes the back-to-back guard only while MEM_RS holds an FP
+    // store. When disabled, two resident memory operations of any kind do.
+    parameter bit MEM_RS_FP_STORE_SCOPE = riscv_pkg::MemRsFpStoreScope,
     parameter bit PREPARE_LOAD_WHILE_BUSY = riscv_pkg::PrepareLoadWhileBusy,
     // Cached loads read memory during the store-queue probe (load_queue
     // PROBE_LAUNCH).
@@ -3152,6 +3155,7 @@ module tomasulo_wrapper #(
   // Earlier integer operands can reorder memory issues around FP stores.
   // Use CDB wakeup when FP work or results overlap at least two resident
   // memory operations. The registered station count excludes stage 2.
+  // MEM_RS_FP_STORE_SCOPE also requires one of them to be an FP store.
   // Early lane exports stay live; only their admission changes. Reopen
   // after sixteen consecutive cycles without this overlap.
   (* max_fanout = 32 *) logic int_b2b_allow_q;
@@ -3159,10 +3163,12 @@ module tomasulo_wrapper #(
   // A staged packet remains outstanding even when backpressure suppresses
   // the issue pulse. Use the station's registered valid directly.
   logic fp_rs_issue_staged;
+  logic mem_rs_has_fp_store;
   wire fp_all_idle = o_fp_rs_empty && !fp_rs_issue_staged &&
       !fp_busy && !fp_pipe_active &&
       !fp_adapter_result_pending && !fp_pipe_adapter_result_pending;
-  wire fp_mem_contention = !fp_all_idle && (o_mem_rs_count >= 2);
+  wire fp_mem_contention = !fp_all_idle && (o_mem_rs_count >= 2) &&
+      (!MEM_RS_FP_STORE_SCOPE || mem_rs_has_fp_store);
   wire int_b2b_allow_next = !fp_mem_contention && (&b2b_quiet_count_q);
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
@@ -3385,6 +3391,7 @@ module tomasulo_wrapper #(
       // Status
       .o_empty(o_rs_empty),
       .o_count(o_rs_count),
+      .o_has_fp_store(),
 
       // Head-wait diagnostic (only the INT_RS drives real counters)
       .i_head_query_tag           (head_tag),
@@ -3503,6 +3510,7 @@ module tomasulo_wrapper #(
       .i_flush_all(speculative_flush_all),
       .o_empty(o_mul_rs_empty),
       .o_count(o_mul_rs_count),
+      .o_has_fp_store(),
       .i_head_query_tag(head_tag),
       .o_head_query_in_rs(),
       .o_head_query_rs_ready(),
@@ -3742,7 +3750,9 @@ module tomasulo_wrapper #(
       // Wake from INT_RS's stage-2 registers and capture the ALU results.
       .B2B_WAKEUP(MemB2b),
       .B2B_REGISTER_ADMISSION(1'b1),
-      .B2B_EXTERNAL_LANES(1'b1)
+      .B2B_EXTERNAL_LANES(1'b1),
+      // Report resident FP stores to the back-to-back guard.
+      .TRACK_FP_STORE(MEM_RS_FP_STORE_SCOPE)
   ) u_mem_rs (
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
@@ -3815,6 +3825,7 @@ module tomasulo_wrapper #(
       .i_flush_all(speculative_flush_all),
       .o_empty(o_mem_rs_empty),
       .o_count(o_mem_rs_count),
+      .o_has_fp_store(mem_rs_has_fp_store),
       .i_head_query_tag(head_tag),
       .o_head_query_in_rs(),
       .o_head_query_rs_ready(),
@@ -4144,6 +4155,7 @@ module tomasulo_wrapper #(
       .i_flush_all                (speculative_flush_all),
       .o_empty                    (fp_rs_empty_raw),
       .o_count                    (fp_rs_count_raw),
+      .o_has_fp_store             (),
       .i_head_query_tag           (head_tag),
       .o_head_query_in_rs         (),
       .o_head_query_rs_ready      (),
@@ -7515,6 +7527,9 @@ module tomasulo_wrapper #(
 
 `ifdef RS_SPLIT_HISTORY
   `include "rs_producer.svh"
+`endif
+`ifdef MEM_RS_GUARD_PROOF
+  `include "rs_mem_guard.svh"
 `endif
 
 

@@ -162,6 +162,11 @@ module reservation_station #(
     // both lanes on o_b2b_lane_valid and o_b2b_lane_tag, one per station
     // that wakes from them.
     parameter int unsigned B2B_LANE_EXPORTS = 0,
+    // MEM_RS only: one bit per entry marks an FP store (is_fp_mem with
+    // mem_needs_sq). Every allocation writes the bit, and o_has_fp_store is
+    // set while a valid entry carries it. When disabled, the station has no
+    // such bits and o_has_fp_store is zero.
+    parameter bit TRACK_FP_STORE = 1'b0,
     // formal/reservation_station.sby uses free inputs and assumes dispatch
     // requirements. formal/tomasulo_wrapper.sby sets this to 0: its real
     // routing, capacity and flush logic must satisfy those requirements.
@@ -327,6 +332,9 @@ module reservation_station #(
     // =========================================================================
     output logic                       o_empty,
     output logic [$clog2(DEPTH+1)-1:0] o_count,
+    // TRACK_FP_STORE: a resident entry is an FP store. Like o_count, it leaves
+    // out a packet held in stage2.
+    output logic                       o_has_fp_store,
 
     // =========================================================================
     // Head-wait diagnostic observation (combinational, for perf counters)
@@ -4182,6 +4190,30 @@ module reservation_station #(
            (issue_fire && int'(issue_idx) == entry));
     end
     rs_valid_next = rs_valid_hold & ~(rs_valid_clearable & rs_valid_issue_clear);
+  end
+
+  // --- Resident FP stores (TRACK_FP_STORE) ---
+  // The write targets repeat rs_valid_alloc, so the class lands in the row
+  // that becomes valid. A flush allocates no row; the write is off then, so a
+  // surviving row keeps its class.
+  if (TRACK_FP_STORE) begin : gen_fp_store_track
+    logic [DEPTH-1:0] fp_store_q;
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) fp_store_q <= '0;
+      else if (!i_flush_all && !i_flush_en) begin
+        for (int entry = 0; entry < DEPTH; entry++) begin
+          if (PREPARE_ISSUE_CONTROLS ? (dispatch_fire && coherent_alloc1_target[entry]) :
+              (dispatch_fire && int'(free_idx) == entry))
+            fp_store_q[entry] <= dispatch_is_fp_mem && dispatch_mem_needs_sq;
+          if (PREPARE_ISSUE_CONTROLS ? (dispatch_fire_2 && coherent_alloc2_target[entry]) :
+              (dispatch_fire_2 && int'(alloc_idx_2) == entry))
+            fp_store_q[entry] <= dispatch_is_fp_mem_2 && dispatch_mem_needs_sq_2;
+        end
+      end
+    end
+    assign o_has_fp_store = |(rs_valid & fp_store_q);
+  end else begin : gen_no_fp_store_track
+    assign o_has_fp_store = 1'b0;
   end
 `ifndef SYNTHESIS
   // The prioritized form rs_valid_next replaces.
