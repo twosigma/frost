@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_atomic_bmc]": {
-    "seconds": 1671.0,
-    "source": "local-ci-formal-splits"
+    "seconds": 2513.423,
+    "source": "ci-50661477473",
+    "memory_peak_bytes": 1877325824,
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 1671.0,
+        "source": "local-ci-formal-splits"
+      }
+    ]
   }
 }

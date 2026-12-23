@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[wfi_commit_guard_armed_prove]": {
     "seconds": 40,
     "source": "local-wfi-armed",
-    "memory_peak_bytes": 580096000
+    "memory_peak_bytes": 701530932,
+    "memory_source": "ci-51040281951"
   }
 }

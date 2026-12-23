@@ -1,7 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rvc_predecode_bmc]": {
-    "seconds": 2,
-    "source": "local-formal-reachability",
+    "seconds": 2.084,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 1655582720,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 1.5,

@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rat_checkpoint_restore_cover]": {
-    "seconds": 482.95,
-    "source": "ci-46749865194"
+    "seconds": 661.21,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 12151116596,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 482.95,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_sector_prove_control_stride]": {
     "seconds": 871.59,
     "source": "local-vector-sectors",
+    "memory_peak_bytes": 1091882599,
+    "memory_source": "ci-50307577876",
     "previous_measurements": [
       {
         "seconds": 639,

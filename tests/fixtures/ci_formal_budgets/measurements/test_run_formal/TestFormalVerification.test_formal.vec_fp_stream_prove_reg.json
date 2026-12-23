@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_stream_prove_reg]": {
-    "seconds": 41.723,
-    "source": "local-vector-fp"
+    "seconds": 46.02,
+    "source": "ci-50661477473",
+    "memory_peak_bytes": 7631711437,
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 41.723,
+        "source": "local-vector-fp"
+      }
+    ]
   }
 }

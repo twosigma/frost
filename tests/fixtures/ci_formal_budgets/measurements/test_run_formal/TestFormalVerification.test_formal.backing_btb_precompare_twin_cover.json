@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[backing_btb_precompare_twin_cover]": {
-    "seconds": 2.4,
-    "source": "ci-46807564232"
+    "seconds": 2.72,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 3278553908,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 2.4,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

@@ -1,12 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_reservation_prove]": {
-    "seconds": 4.16,
-    "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 406315008,
+    "seconds": 4.77,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 583294976,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 3.33,
         "source": "ci-46749865194"
+      },
+      {
+        "seconds": 4.16,
+        "source": "recorded-merged-fetch-cache"
       }
     ]
   }

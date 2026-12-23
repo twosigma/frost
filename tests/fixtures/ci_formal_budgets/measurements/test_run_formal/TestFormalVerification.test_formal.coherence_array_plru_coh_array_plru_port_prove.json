@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_plru_coh_array_plru_port_prove]": {
     "seconds": 13.04,
-    "source": "local-insertion-sampling"
+    "source": "local-insertion-sampling",
+    "memory_peak_bytes": 1110058189,
+    "memory_source": "ci-50307577876"
   }
 }

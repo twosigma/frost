@@ -1,8 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_cover_four]": {
-    "seconds": 497.0,
-    "peak_bytes": 3438219264,
-    "source": "local-eight-record-peak-refresh",
+    "seconds": 542.327,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 7908436378,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 320.81,
@@ -17,6 +18,11 @@
         "seconds": 320.81,
         "source": "ci-46098319719",
         "parallel_workers": 4
+      },
+      {
+        "seconds": 497.0,
+        "peak_bytes": 3438219264,
+        "source": "local-eight-record-peak-refresh"
       }
     ]
   }

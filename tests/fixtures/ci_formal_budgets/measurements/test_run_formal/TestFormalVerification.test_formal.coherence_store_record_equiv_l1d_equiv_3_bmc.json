@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_record_equiv_l1d_equiv_3_bmc]": {
     "seconds": 113.0,
-    "source": "local-ci-formal-splits"
+    "source": "local-ci-formal-splits",
+    "memory_peak_bytes": 5776719872,
+    "memory_source": "ci-51040281951"
   }
 }

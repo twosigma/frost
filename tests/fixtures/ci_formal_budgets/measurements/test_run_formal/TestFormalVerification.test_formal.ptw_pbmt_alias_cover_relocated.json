@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[ptw_pbmt_alias_cover_relocated]": {
-    "seconds": 0.665,
-    "source": "local-ptw-pbmt-alias-relocated"
+    "seconds": 1.287,
+    "source": "ci-50661477473",
+    "memory_peak_bytes": 1460638925,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 0.665,
+        "source": "local-ptw-pbmt-alias-relocated"
+      }
+    ]
   }
 }

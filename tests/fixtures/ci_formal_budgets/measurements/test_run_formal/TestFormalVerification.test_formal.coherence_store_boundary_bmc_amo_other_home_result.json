@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_amo_other_home_result]": {
-    "seconds": 494.05,
-    "source": "local-amo-home-completion-split"
+    "seconds": 516.557,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 1392144794,
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 494.05,
+        "source": "local-amo-home-completion-split"
+      }
+    ]
   }
 }

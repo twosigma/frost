@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_commit_bus_cover]": {
     "seconds": 177.5,
     "source": "local-issue-repair",
+    "memory_peak_bytes": 1794332672,
+    "memory_source": "local-solo-container-peaks",
     "observations": [
       {
         "seconds": 89.0,

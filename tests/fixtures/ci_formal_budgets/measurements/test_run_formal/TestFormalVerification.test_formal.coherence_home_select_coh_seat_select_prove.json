@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_select_coh_seat_select_prove]": {
-    "seconds": 1.34,
-    "source": "ci-46098319719"
+    "seconds": 1.729,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 5776719872,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 1.34,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

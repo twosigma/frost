@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_int_exec_mask_cover]": {
     "seconds": 81.0,
     "source": "local-vector-merged",
+    "memory_peak_bytes": 448050381,
+    "memory_source": "ci-50307577876",
     "previous_measurements": [
       {
         "seconds": 75,

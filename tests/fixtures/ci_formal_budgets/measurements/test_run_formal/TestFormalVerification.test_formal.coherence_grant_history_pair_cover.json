@@ -1,8 +1,10 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_pair_cover]": {
-    "seconds": 62.17,
-    "source": "local-grant-history-mem-store-stream",
+    "seconds": 101.046,
+    "source": "ci-51040281951",
     "memory_peak_bytes": 1038086144,
+    "memory_source": "local-grant-history-mem-store-stream",
+    "parallel_workers": 3,
     "observations": [
       {
         "seconds": 58,
@@ -12,6 +14,10 @@
       {
         "seconds": 151,
         "source": "recorded-local-grant-histories"
+      },
+      {
+        "seconds": 62.17,
+        "source": "local-grant-history-mem-store-stream"
       }
     ]
   }

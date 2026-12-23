@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_stage2_payload_equiv_int_cover]": {
-    "seconds": 24.12,
-    "source": "ci-46098319719"
+    "seconds": 35.972,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1945166644,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 24.12,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

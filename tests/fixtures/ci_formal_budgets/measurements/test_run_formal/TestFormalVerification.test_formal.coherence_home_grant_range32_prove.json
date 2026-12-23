@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_range32_prove]": {
     "seconds": 19,
-    "source": "recorded-local-grant-histories"
+    "source": "recorded-local-grant-histories",
+    "memory_peak_bytes": 2269768090,
+    "memory_source": "ci-50453837634"
   }
 }

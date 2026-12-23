@@ -1,8 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_admission_overlap_cover]": {
-    "seconds": 60.867,
-    "source": "local-vector-head-decode",
+    "seconds": 62.939,
+    "source": "ci-50661477473",
     "memory_peak_bytes": 7814586368,
-    "memory_source": "local-vector-head-decode"
+    "memory_source": "local-vector-head-decode",
+    "observations": [
+      {
+        "seconds": 60.867,
+        "source": "local-vector-head-decode"
+      }
+    ]
   }
 }

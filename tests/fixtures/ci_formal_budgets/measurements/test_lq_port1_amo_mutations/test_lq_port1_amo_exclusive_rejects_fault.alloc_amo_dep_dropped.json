@@ -1,8 +1,14 @@
 {
   "tests/test_lq_port1_amo_mutations.py::test_lq_port1_amo_exclusive_rejects_fault[alloc_amo_dep_dropped]": {
-    "seconds": 8.79,
-    "source": "ci-46098319719",
-    "memory_peak_bytes": 1323835392,
-    "memory_source": "ci-48579603996"
+    "seconds": 11.505,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 2358636544,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 8.79,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

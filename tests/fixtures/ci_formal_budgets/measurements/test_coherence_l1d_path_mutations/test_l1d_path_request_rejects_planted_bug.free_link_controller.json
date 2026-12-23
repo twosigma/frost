@@ -2,7 +2,7 @@
   "tests/test_coherence_l1d_path_mutations.py::test_l1d_path_request_rejects_planted_bug[free_link_controller]": {
     "seconds": 118,
     "source": "local-l1d-path-facts",
-    "memory_peak_bytes": 1279901287,
-    "memory_source": "ci-48579603996"
+    "memory_peak_bytes": 1427238912,
+    "memory_source": "ci-50307577876"
   }
 }

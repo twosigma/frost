@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_pm_pm_span_bmc]": {
-    "seconds": 456.0,
-    "source": "local-pointer-masking"
+    "seconds": 478.983,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 2661912986,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 456.0,
+        "source": "local-pointer-masking"
+      }
+    ]
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_fast_d_bmc]": {
     "seconds": 1061.3,
-    "source": "local-home-fast-d-port"
+    "source": "local-home-fast-d-port",
+    "memory_peak_bytes": 6996899431,
+    "memory_source": "ci-50661477473"
   }
 }

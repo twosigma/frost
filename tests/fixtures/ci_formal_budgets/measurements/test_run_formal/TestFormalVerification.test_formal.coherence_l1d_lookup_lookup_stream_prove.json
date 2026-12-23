@@ -2,13 +2,14 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_lookup_lookup_stream_prove]": {
     "seconds": 19.43,
     "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 255991808,
+    "memory_peak_bytes": 3959196877,
     "observations": [
       {
         "seconds": 10.46,
         "source": "ci-46098319719"
       }
     ],
-    "peak_bytes": 263983104
+    "peak_bytes": 263983104,
+    "memory_source": "ci-50897768355"
   }
 }

@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_leaf_ieee_equiv_scalar32_cover]": {
     "seconds": 71.147,
     "source": "local-fp-area-induction",
-    "memory_peak_bytes": 295383040,
+    "memory_peak_bytes": 390775194,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 47.744,

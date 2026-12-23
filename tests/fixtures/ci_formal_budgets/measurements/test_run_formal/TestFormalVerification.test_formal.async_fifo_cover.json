@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[async_fifo_cover]": {
-    "seconds": 1.24,
-    "source": "ci-46098319719"
+    "seconds": 4.064,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 2433618740,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 1.24,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

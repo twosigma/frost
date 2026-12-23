@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[data_mem_request_router_bmc_var_uncached]": {
     "seconds": 10,
-    "source": "local-proof-additions"
+    "source": "local-proof-additions",
+    "memory_peak_bytes": 1945166644,
+    "memory_source": "ci-50661477473"
   }
 }

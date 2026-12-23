@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_walk_order_prove]": {
-    "seconds": 1,
-    "source": "local-cache-sequencers"
+    "seconds": 1.25,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 956723610,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 1,
+        "source": "local-cache-sequencers"
+      }
+    ]
   }
 }

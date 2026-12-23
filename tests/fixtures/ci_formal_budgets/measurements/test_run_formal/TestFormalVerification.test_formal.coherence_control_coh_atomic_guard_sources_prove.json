@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_atomic_guard_sources_prove]": {
     "seconds": 4.4,
-    "source": "local-issue-repair"
+    "source": "local-issue-repair",
+    "memory_peak_bytes": 8163173991,
+    "memory_source": "ci-50453837634"
   }
 }

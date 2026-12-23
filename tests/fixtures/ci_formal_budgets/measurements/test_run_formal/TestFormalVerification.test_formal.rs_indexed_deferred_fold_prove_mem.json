@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_indexed_deferred_fold_prove_mem]": {
-    "seconds": 25.18,
-    "source": "ci-46098319719"
+    "seconds": 25.611,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1655582720,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 25.18,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_cover]": {
     "seconds": 60.08,
-    "source": "local-dispatch-repair"
+    "source": "local-dispatch-repair",
+    "memory_peak_bytes": 5549579060,
+    "memory_source": "ci-50897768355"
   }
 }

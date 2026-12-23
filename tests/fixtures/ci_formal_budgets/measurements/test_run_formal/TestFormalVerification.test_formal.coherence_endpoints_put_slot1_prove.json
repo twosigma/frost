@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_endpoints_put_slot1_prove]": {
-    "seconds": 3.65,
-    "source": "ci-46807564232"
+    "seconds": 4.174,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 8163173991,
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 3.65,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

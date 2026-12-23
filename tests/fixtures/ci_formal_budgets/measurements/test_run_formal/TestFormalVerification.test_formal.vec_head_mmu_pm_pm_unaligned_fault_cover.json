@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_pm_pm_unaligned_fault_cover]": {
     "seconds": 9.696318773,
     "source": "local-pointer-masking",
-    "memory_peak_bytes": 171687936
+    "memory_peak_bytes": 2017166132,
+    "memory_source": "ci-50897768355"
   }
 }

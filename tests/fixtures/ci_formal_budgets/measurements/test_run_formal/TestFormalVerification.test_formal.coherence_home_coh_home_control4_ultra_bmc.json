@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_ultra_bmc]": {
-    "seconds": 366.36,
-    "source": "ci-46807564232"
+    "seconds": 425.053,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 2021293261,
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 366.36,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

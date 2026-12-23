@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_delivery_bmc]": {
     "seconds": 2899.37,
     "source": "recorded-local",
+    "memory_peak_bytes": 7631711437,
+    "memory_source": "ci-50453837634",
     "peak_bytes": 7161982976
   }
 }

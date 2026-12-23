@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_mask_bit_equiv_v256_cover]": {
     "seconds": 22.141,
-    "source": "local-fp-area-b5b259d6c5f2"
+    "source": "local-fp-area-b5b259d6c5f2",
+    "memory_peak_bytes": 372239156,
+    "memory_source": "ci-50897768355"
   }
 }

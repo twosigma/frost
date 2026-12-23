@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result_no_forward_prove]": {
     "seconds": 25,
     "source": "local-load-store-regression",
+    "memory_peak_bytes": 788655719,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 7.79,

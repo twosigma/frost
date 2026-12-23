@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_amo_other_fatal]": {
     "seconds": 3708.24,
     "peak_bytes": 2134839296,
-    "source": "local-r3-merge-refresh"
+    "source": "local-r3-merge-refresh",
+    "memory_peak_bytes": 2236444672,
+    "memory_source": "ci-51040281951"
   }
 }

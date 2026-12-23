@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_twin_home_twin_addr40]": {
     "seconds": 272.17,
-    "source": "ci-46749865194"
+    "source": "ci-46749865194",
+    "memory_peak_bytes": 12151116596,
+    "memory_source": "ci-50661477473"
   }
 }

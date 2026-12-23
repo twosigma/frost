@@ -1,15 +1,18 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_bmc_deep]": {
-    "seconds": 6943,
-    "source": "local-l0-index-write-buffer",
+    "seconds": 4882.635,
+    "source": "local-write-buffer-drain-timing",
+    "memory_peak_bytes": 550462669,
+    "memory_source": "ci-51040281951",
     "observations": [
-      {
-        "seconds": 4882.635,
-        "source": "local-write-buffer-drain-timing"
-      },
       {
         "seconds": 3824.386,
         "source": "local-integrated-l0-buffer"
+      },
+      {
+        "seconds": 6943,
+        "source": "local-l0-index-write-buffer",
+        "superseded": "Measured with the default ABC bmc3 solver before the check used AIG rewriting and CaDiCaL."
       }
     ]
   }

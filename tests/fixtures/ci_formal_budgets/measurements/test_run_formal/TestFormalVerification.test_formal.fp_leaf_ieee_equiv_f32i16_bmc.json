@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_leaf_ieee_equiv_f32i16_bmc]": {
     "seconds": 33.365,
-    "source": "local-fp-area-b5b259d6c5f2"
+    "source": "local-fp-area-b5b259d6c5f2",
+    "memory_peak_bytes": 709037261,
+    "memory_source": "ci-50897768355"
   }
 }

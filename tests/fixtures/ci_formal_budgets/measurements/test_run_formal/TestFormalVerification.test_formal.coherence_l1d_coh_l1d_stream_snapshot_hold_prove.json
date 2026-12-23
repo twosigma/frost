@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_snapshot_hold_prove]": {
-    "seconds": 98.254,
-    "peak_bytes": 957927424,
-    "source": "local-l1d-stream-data-split"
+    "seconds": 100.391,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 1040131277,
+    "memory_source": "ci-50897768355",
+    "observations": [
+      {
+        "seconds": 98.254,
+        "peak_bytes": 957927424,
+        "source": "local-l1d-stream-data-split"
+      }
+    ]
   }
 }

@@ -1,24 +1,34 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_snapshot_prove]": {
-    "seconds": 4068,
-    "source": "local-grant-line-64-snapshot",
+    "seconds": 699.138,
+    "source": "ci-50661477473",
+    "memory_peak_bytes": 1594644480,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 868,
-        "source": "local-grant-line-path-lemmas"
+        "source": "local-grant-line-path-lemmas",
+        "superseded": "Measured before the induction queries were batched and the separately proved facts were assumed."
       },
       {
         "seconds": 2951.65,
-        "source": "ci-48847619461"
+        "source": "ci-48847619461",
+        "superseded": "Measured before the induction queries were batched and the separately proved facts were assumed."
       },
       {
         "seconds": 3675,
-        "source": "local-grant-line-shared-host"
+        "source": "local-grant-line-shared-host",
+        "superseded": "Measured before the induction queries were batched and the separately proved facts were assumed."
       },
       {
         "seconds": 557.0,
         "peak_bytes": 1010499584,
         "source": "local-eight-record-grant-port"
+      },
+      {
+        "seconds": 4068,
+        "source": "local-grant-line-64-snapshot",
+        "superseded": "Measured before the induction queries were batched and the separately proved facts were assumed."
       }
     ]
   }

@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_prefetch_cover]": {
     "seconds": 72,
     "source": "recorded-local-grant",
+    "memory_peak_bytes": 957183181,
+    "memory_source": "local-solo-container-peaks",
     "observations": [
       {
         "seconds": 58.6,

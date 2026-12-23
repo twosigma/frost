@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_pair]": {
     "seconds": 18.49,
     "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 254611456,
+    "memory_peak_bytes": 376830362,
+    "memory_source": "ci-50453837634",
     "observations": [
       {
         "seconds": 12.0,

@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_cover]": {
     "seconds": 154.0,
     "source": "local-vector-sectors",
+    "memory_peak_bytes": 1246816666,
+    "memory_source": "ci-50307577876",
     "previous_measurements": [
       {
         "seconds": 82.97,

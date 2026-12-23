@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_run_hold_cover]": {
     "seconds": 1003.63,
     "source": "local-vector-sectors",
+    "memory_peak_bytes": 2661912986,
+    "memory_source": "ci-51040281951",
     "previous_measurements": [
       {
         "seconds": 188.36,

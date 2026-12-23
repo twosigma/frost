@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[cdb_live_value_restore_cover]": {
     "seconds": 4,
-    "source": "local-backend-helpers"
+    "source": "local-backend-helpers",
+    "memory_peak_bytes": 956723610,
+    "memory_source": "ci-51040281951"
   }
 }

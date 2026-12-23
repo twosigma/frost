@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_slot2_reuse_cover]": {
     "seconds": 149.868,
     "source": "local-vector-fp-owner-admission",
+    "memory_peak_bytes": 7598149223,
+    "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 85.94,

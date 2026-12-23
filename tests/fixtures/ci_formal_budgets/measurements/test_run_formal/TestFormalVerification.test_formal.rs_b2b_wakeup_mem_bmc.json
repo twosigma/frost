@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_b2b_wakeup_mem_bmc]": {
-    "seconds": 9.65,
-    "source": "ci-46807564232"
+    "seconds": 13.45,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1945166644,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 9.65,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

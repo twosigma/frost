@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[restart_dispatch_q0r0_bmc]": {
-    "seconds": 6.834,
-    "source": "local-fp-area-b5b259d6c5f2"
+    "seconds": 10.595,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 375298458,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 6.834,
+        "source": "local-fp-area-b5b259d6c5f2"
+      }
+    ]
   }
 }

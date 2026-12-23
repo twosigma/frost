@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_probe_kept_other_value]": {
     "seconds": 6126.652,
-    "source": "local-control-partitions"
+    "source": "local-control-partitions",
+    "memory_peak_bytes": 1932537447,
+    "memory_source": "ci-50307577876"
   }
 }

@@ -13422,12 +13422,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     shard_workers = {shard["shard"]: shard.get("workers", 1) for shard in shards}
     assert all(0 < limit <= 360 * 60 for limit in shard_timeouts_s.values())
     assert all(1 <= w <= 4 for w in shard_workers.values())
-    assert shard_workers["Coherence L1D home premises"] <= 2
-    assert shard_timeouts_s["Vector 1a"] <= 330 * 60
     retire_limits = sby_timeouts["rob_retire_successor"]
     assert retire_limits == {"bmc": 3600, "cover": 300}
     assert formal_task_timeout_s("rob_retire_successor", "bmc") == retire_limits["bmc"]
     selected_by_shard: dict[str, list[str]] = {name: [] for name in filters}
+    owner: dict[str, str] = {}
     task_budgets = {node: formal_case_budget(node) for node in nodes}
     for node in nodes:
 
@@ -13442,223 +13441,88 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             if expression.evaluate(matches_keyword)
         ]
         assert len(matches) == 1, (node, matches)
-        shard_name = matches[0]
-        if node.startswith("tests/test_predictor_mutations.py::"):
-            assert shard_name.startswith("Frontend and fetch"), node
-        if node.startswith("tests/test_fp_forward_wake_mutations.py::"):
-            assert shard_name == "Floating-point", node
-        if node.startswith("tests/test_vec_head_mmu_run_hold_mutations.py::"):
-            assert shard_name.startswith("Vector"), node
-        if node.startswith("tests/test_vec_head_mmu_lemma_mutations.py::"):
-            assert shard_name.startswith("Vector"), node
-        if node.startswith("tests/test_vec_head_mmu_reuse_mutations.py::"):
-            assert shard_name.startswith("Vector"), node
-        if node.startswith("tests/test_lq_port1_amo_mutations.py::"):
-            assert shard_name == "Load queue", node
-        if node.startswith("tests/test_coherence_l1d_path_mutations.py::"):
-            assert shard_name == "Coherence L1D 3c", node
-        if node.startswith("tests/test_coherence_l1d_lemma_mutations.py::"):
-            assert shard_name == "Coherence L1D stream proofs", node
-        if node.startswith("tests/test_coherence_l1d_progress_mutations.py::"):
-            assert shard_name == "Coherence L1D 3c", node
-        if node.startswith("tests/test_vec_scalar_boundary_mutations.py::"):
-            assert shard_name.startswith("Vector"), node
-        if node.startswith("tests/test_vec_vmt_mutations.py::"):
-            assert shard_name.startswith("Core blocks and equivalence"), node
-        if node.startswith("tests/test_vec_vrf_read_arbiter_mutations.py::"):
-            assert shard_name.startswith("Vector"), node
-        if node.startswith("tests/test_vec_head_prepare_mutations.py::"):
-            assert shard_name.startswith("Vector"), node
-        if node.startswith(
-            (
-                "tests/test_vec_store_walk_mutations.py::",
-                "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_",
-            )
-        ):
-            assert shard_name == "Vector 1a", node
-        if node.startswith("tests/test_vec_unit_prepare_mutations.py::"):
-            assert shard_name.startswith("Vector"), node
-        if node.startswith("tests/test_vec_sector_mutations.py::"):
-            assert shard_name == "Vector sector runs", node
-        if node.startswith("tests/test_vec_vmu_mutations.py::"):
-            assert shard_name.startswith("Vector"), node
-        if node.startswith("tests/test_vec_fp_mem_overlap_mutations.py::"):
-            assert shard_name.startswith("Vector"), node
-        if node.startswith("tests/test_vec_mem_admit_mutations.py::"):
-            assert shard_name == "Other tasks", node
-        if node.startswith(
-            (
-                "tests/test_vec_vmu_fwd_mutations.py::",
-                "tests/test_vec_vmu_pipe_mutations.py::",
-            )
-        ):
-            assert shard_name == "Vector 1b", node
-        selected_by_shard[shard_name].append(node)
-    l1d_prefix = (
-        "tests/test_run_formal.py::TestFormalVerification::"
-        "test_formal[coherence_l1d_coh_l1d_"
-    )
-    assert selected_by_shard["Coherence L1D streaming 1"] == [
-        f"{l1d_prefix}multi_store_acq_bmc]"
-    ]
-    assert {
-        f"{l1d_prefix}rd_match_stream_prove]",
-        f"{l1d_prefix}store_grant_bmc]",
-    } <= set(selected_by_shard["Coherence L1D streaming 7"])
-    assert (
-        f"{l1d_prefix}multi_read_bmc]"
-        in selected_by_shard["Store boundary streaming 5"]
-    )
-    grant_line_prefix = (
-        "tests/test_run_formal.py::TestFormalVerification::"
-        "test_formal[coherence_l1d_grant_line_"
-    )
-    grant_line = {node for node in nodes if node.startswith(grant_line_prefix)}
-    grant_line_a = {
-        f"{grant_line_prefix}{task}]" for task in ("snapshot_prove", "zero_cover")
-    }
-    grant_line_proof = f"{grant_line_prefix}prove]"
-    assert set(selected_by_shard["Coherence L1D grant line A"]) == grant_line_a
-    assert set(selected_by_shard["Coherence L1D grant line B"]) == (
-        grant_line - grant_line_a - {grant_line_proof}
-    )
-    assert selected_by_shard["Coherence L1D 64-byte grant proof"] == [grant_line_proof]
-    home_prefix = (
-        "tests/test_run_formal.py::TestFormalVerification::"
-        "test_formal[coherence_l1d_home_"
-    )
-    home_tasks = (*L1D_HOME_PARTITIONS, *L1D_HOME_ZERO_LEMMAS)
-    home_proofs = {f"{home_prefix}{task}]" for task in home_tasks}
-    assert set(selected_by_shard["Coherence L1D home theorem"]) == home_proofs
-    assert set(selected_by_shard["Coherence L1D home premises"]) == {
-        node
-        for node in nodes
-        if node.startswith(home_prefix) and node not in home_proofs
-    }
-    for pair in (
-        "nic_tx_beat_merge",
-        "nic_reset_split_equiv",
-        "x3_ecc_consumer",
-        "soc_fabric_reset",
-        "eth10g_stop_fault",
-        "nic_rx_progress",
-        "x3_nic_gty_supervisor",
-        "vcu118_nic_gty_supervisor",
-        "nic_tx_hold",
-        "cdb_live_value_restore",
-        "fp_pipe_lzc",
-        "issue_lane_tag_bit",
-        "decode_targets",
-        "if_direction_payload",
-        "cache_walk_order",
+        owner[node] = matches[0]
+        selected_by_shard[matches[0]].append(node)
+    case_prefix = "tests/test_run_formal.py::TestFormalVerification::test_formal["
+    # Each of these targets keeps its safety checks in one job with the covers
+    # that show their cases can occur.
+    for target_name in (
+        "array_held_hit",
+        "bridge_requests",
         "cache_dma_locks",
+        "cache_walk_order",
+        "cdb_live_value_restore",
+        "coherence_l1d_local_overlap",
+        "coherence_l1d_overlap",
+        "coherence_l1d_put",
+        "coherence_l1d_return",
+        "data_mem_response_mux",
+        "decode_targets",
+        "eth10g_stop_fault",
+        "fetch_owner_hold",
+        "flush_controller_contract",
+        "flush_rat_bridge",
+        "fp_pipe_lzc",
+        "if_direction_payload",
+        "imsic_priority",
+        "issue_lane_tag_bit",
         "issue_valid_pins",
+        "l2tlb_scan",
+        "lq_l0_store_update",
+        "lq_state_pins",
+        "lq_units",
         "mmio_read_pins",
+        "nic_reset_split_equiv",
+        "nic_rx_progress",
+        "nic_tx_beat_merge",
+        "nic_tx_hold",
         "rob_serializer",
+        "rob_wrap",
+        "sdp_dist_ram",
+        "soc_fabric_reset",
+        "stimecmp_irq_window",
+        "store_wbuf_claim",
+        "tage_history_owners",
+        "trap_unit",
+        "vcu118_nic_gty_supervisor",
+        "vec_dot_exec",
+        "vec_dot_lane",
+        "vec_head_mmu_pm",
+        "vec_hold_reuse",
+        "vec_sector",
+        "vec_vmt_wrap",
+        "vmu_forwarding",
+        "x3_ecc_consumer",
+        "x3_nic_gty_supervisor",
     ):
-        for task in ("prove", "cover"):
-            assert any(
-                node.endswith(f"[{pair}_{task}]")
-                for node in selected_by_shard["Other tasks"]
-            ), (pair, task)
-    for task in required["imsic_priority"]:
-        assert any(
-            node.endswith(f"[imsic_priority_{task}]")
-            for node in selected_by_shard["Memory management and interrupts"]
-        ), task
-    for task in required["sdp_dist_ram"]:
-        assert any(
-            node.endswith(f"[sdp_dist_ram_{task}]")
-            for node in selected_by_shard["Other tasks"]
-        ), task
-    for task in required["fetch_owner_hold"]:
-        assert any(
-            node.endswith(f"[fetch_owner_hold_{task}]")
-            for node in selected_by_shard["Other tasks"]
-        ), task
-    for task in required["lq_units"]:
-        assert any(
-            node.endswith(f"[lq_units_{task}]")
-            for node in selected_by_shard["Load queue"]
-        ), task
-    for target_name, owner in (
-        ("coherence_l1d_return", "Coherence L1D 4b"),
-        ("coherence_l1d_local_overlap", "Coherence L1D stream proofs"),
-        ("coherence_l1d_put", "Coherence L1D streaming 6"),
-        ("coherence_l1d_put_home", "Coherence L1D streaming 6"),
-        ("coherence_l1d_overlap", "Coherence L1D stream proofs"),
-        ("rob_wrap", "Tomasulo and ROB 2"),
-        ("flush_controller_contract", "Harness reachability"),
-        ("flush_rat_bridge", "Tomasulo and ROB"),
-        ("tage_history_owners", "Frontend and fetch 2"),
-        ("vec_dot_lane", "Vector 1d"),
-        ("vec_dot_exec", "Vector 1d"),
-        ("l2tlb_scan", "Memory management and interrupts"),
-        ("trap_unit", "Other tasks"),
-        ("lq_l0_store_update", "Load queue"),
-        ("data_mem_response_mux", "Other tasks"),
-        ("vec_sector", "Vector sector runs"),
-        ("lq_state_pins", "Load queue"),
-        ("lq_sector_holders", "Load queue"),
-        ("stimecmp_irq_window", "Memory management and interrupts"),
-        ("if_direction_payload", "Other tasks"),
-    ):
-        for name in required[target_name]:
-            assert any(
-                node.endswith(f"[{target_name}_{name}]")
-                for node in selected_by_shard[owner]
-            ), (target_name, name)
-    for group, owner in (("pm_span", "Vector 2a"), ("pm_unaligned_fault", "Vector 1d")):
-        for mode in ("bmc", "cover"):
-            case = f"vec_head_mmu_pm_{group}_{mode}"
-            assert any(
-                node.endswith(f"[{case}]") for node in selected_by_shard[owner]
-            ), case
-    # Keep the bounded safety checks on the same shard as their witnesses.
-    # Pin the existing reachability cases and their neighboring safety job.
-    # A blanket exclusion for BMC names would lose the VMT wrap check.
-    for case in (
-        "store_wbuf_claim_claim_bmc_d8",
-        "store_wbuf_claim_claim_cover_d8",
-        "store_wbuf_claim_claim_cover",
-        "vec_int_exec_mask_pair_pair_cover",
-        "vec_hold_reuse_vhold_lq_cover",
-        "vec_hold_reuse_vhold_sq_bmc_d11",
-        "vec_hold_reuse_vhold_sq_cursor_bmc_d11",
-        "vec_hold_reuse_vhold_sq_cover_d11",
-        "vec_hold_reuse_vhold_sq_cursor_cover_d11",
-        "vec_hold_reuse_vhold_sq_cover",
-        "vec_hold_reuse_vhold_sq_cursor_cover",
-        "fv118_fv118_cover",
-        "nic_dma_equal_equal_cover",
-        "vec_vmt_wrap_vmt_bmc",
-        "array_held_hit_bram_cover",
-        "array_held_hit_bram31_cover",
-        "array_held_hit_uram_cover",
-        "array_held_hit_hit_port_cover",
-        "bridge_requests_reuse_cover",
-        "bridge_requests_dma_write_cover",
-        "fp_store_gather_gather_cover",
-        "vmu_forwarding_byte_cover",
-        "vmu_forwarding_wide_byte_cover",
-        "vmu_forwarding_denied_cover",
-        "vmu_forwarding_error_wait_cover",
-        "vmu_forwarding_overwrite_program_cover",
-        "vmu_forwarding_overwrite_program_bmc",
-    ):
-        assert (
-            f"tests/test_run_formal.py::TestFormalVerification::test_formal[{case}]"
-            in selected_by_shard["Harness reachability"]
-        ), case
+        target = next(t for t in FORMAL_TARGETS if t.name == target_name)
+        assert len(target.tasks) > 1, target_name
+        owners = {owner[f"{case_prefix}{target_name}_{task}]"] for task in target.tasks}
+        assert len(owners) == 1, (target_name, owners)
+    # The sector mutation plants a bug that the vec_sector invariants must
+    # catch, so it runs in the job of the vec_sector tasks.
+    sector_job = owner[f"{case_prefix}vec_sector_prove_lemmas_ff]"]
+    sector_mutations = {
+        node: owner[node]
+        for node in nodes
+        if node.startswith("tests/test_vec_sector_mutations.py::")
+    }
+    assert set(sector_mutations.values()) == {sector_job}, sector_mutations
+    # The store acquisition check needs a whole job, and the three-stage joint
+    # proof runs without a second worker.
+    l1d_prefix = f"{case_prefix}coherence_l1d_"
+    acquisition = f"{l1d_prefix}coh_l1d_multi_store_acq_bmc]"
+    assert selected_by_shard[owner[acquisition]] == [acquisition]
+    assert shard_workers[owner[f"{l1d_prefix}link_s3_prove]"]] == 1
     assert all(selected_by_shard.values()), {
         name for name, items in selected_by_shard.items() if not items
     }
-    # GitHub stops a job at 360 minutes. A Coherence L1D job with several
-    # tasks keeps its timeout at or below 330 minutes, so a slower measurement
-    # can raise it without splitting the family again. A job with one task
-    # follows that task's own allowance.
+    # GitHub stops a job at 360 minutes. A job that has a Coherence L1D task
+    # among several keeps its timeout at or below 330 minutes, so a slower
+    # measurement can raise it without splitting the family again. A job with
+    # one task follows that task's own allowance.
     for name, cases in selected_by_shard.items():
-        if name.startswith("Coherence L1D") and len(cases) > 1:
+        if len(cases) > 1 and any("coherence_l1d" in node for node in cases):
             assert shard_timeouts_s[name] <= 330 * 60, name
     fixture = load_formal_budgets(root / "tests/fixtures/ci_formal_budgets")
     check_formal_shard_budgets(
@@ -20625,66 +20489,49 @@ def test_home_twin_snapshot_budget() -> None:
 
 
 def test_home_shard_budget() -> None:
-    """Check the three home selections and their task allowances."""
+    """Check that one job selects each home task and holds its full allowance."""
     from _pytest.mark.expression import Expression
 
     root = Path(__file__).resolve().parents[1]
     workflow = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())
     shards = workflow["jobs"]["test-formal"]["strategy"]["matrix"]["include"]
+    filters = [(shard, Expression.compile(shard["pytest_filter"])) for shard in shards]
     home = next(target for target in FORMAL_TARGETS if target.name == "coherence_home")
-    all_selected: list[tuple[str, str]] = []
-    companions = {
+    for target_name, task in (
+        *((home.name, task) for task in home.tasks),
         ("coherence_link", "link_credit2_bmc"),
         ("coherence_snapshot", "coh_snapshot_free_bmc"),
         ("coherence_snapshot", "coh_snapshot_free_cover"),
         ("coherence_store_bank", "coh_store_bank_multi_cover"),
         ("coherent_local_atomic", "sc_cover"),
-    }
-    home_counts = {
-        "Coherence home": 17,
-        "Coherence home overflow": 17,
-        "Coherence home fast D": 5,
-    }
-    for shard_name, home_count in home_counts.items():
-        shard = next(row for row in shards if row["shard"] == shard_name)
-        expression = Expression.compile(shard["pytest_filter"])
-        selected = []
-        for target in FORMAL_TARGETS:
-            for task in target.tasks:
-                node = (
-                    "tests/test_run_formal.py::TestFormalVerification::"
-                    f"test_formal[{target.name}_{task}]"
-                )
+    ):
+        node = (
+            "tests/test_run_formal.py::TestFormalVerification::"
+            f"test_formal[{target_name}_{task}]"
+        )
 
-                def matches_keyword(
-                    keyword: str, /, **kwargs: str | int | bool | None
-                ) -> bool:
-                    assert not kwargs
-                    return keyword.casefold() in node.casefold()
+        def matches_keyword(keyword: str, /, **kwargs: str | int | bool | None) -> bool:
+            assert not kwargs
+            return keyword.casefold() in node.casefold()
 
-                if expression.evaluate(matches_keyword):
-                    selected.append((target.name, task))
-        extra = {pair for pair in selected if pair[0] != home.name}
-        assert extra == (companions if shard_name == "Coherence home" else set())
-        assert len(selected) == home_count + len(extra)
-        all_selected.extend(pair for pair in selected if pair[0] == home.name)
-        for target_name, task in selected:
-            options = {
-                key: value
-                for key, value in (
-                    line.split(None, 1)
-                    for line in formal_task_config(target_name, task)["[options]"]
-                )
-            }
-            limit = formal_task_timeout_s(target_name, task)
-            sby_limit = int(options.get("timeout", str(limit)))
-            if (target_name, task) in SBY_TASK_TIMEOUT_OVERRIDES_S:
-                assert sby_limit == limit, task
-            assert (
-                min(sby_limit, limit) + FORMAL_SHARD_SETUP_S
-                <= shard["timeout_minutes"] * 60
+        (shard,) = [
+            row for row, expression in filters if expression.evaluate(matches_keyword)
+        ]
+        options = {
+            key: value
+            for key, value in (
+                line.split(None, 1)
+                for line in formal_task_config(target_name, task)["[options]"]
             )
-    assert sorted(all_selected) == sorted((home.name, task) for task in home.tasks)
+        }
+        limit = formal_task_timeout_s(target_name, task)
+        sby_limit = int(options.get("timeout", str(limit)))
+        if (target_name, task) in SBY_TASK_TIMEOUT_OVERRIDES_S:
+            assert sby_limit == limit, task
+        assert (
+            min(sby_limit, limit) + FORMAL_SHARD_SETUP_S
+            <= shard["timeout_minutes"] * 60
+        )
 
 
 def l1d_task_config(task: str) -> dict[str, list[str]]:

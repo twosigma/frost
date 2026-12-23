@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_hold_rows_vhold_sq_cursor_bmc_cover]": {
     "seconds": 21,
-    "source": "local-proof-additions"
+    "source": "local-proof-additions",
+    "memory_peak_bytes": 931474228,
+    "memory_source": "ci-50307577876"
   }
 }

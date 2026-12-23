@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_lmul_legality_equiv_bmc]": {
     "seconds": 14.921,
     "source": "local-vector-retirement",
+    "memory_peak_bytes": 376474420,
+    "memory_source": "ci-51040281951",
     "previous_measurements": [
       {
         "seconds": 12.0,

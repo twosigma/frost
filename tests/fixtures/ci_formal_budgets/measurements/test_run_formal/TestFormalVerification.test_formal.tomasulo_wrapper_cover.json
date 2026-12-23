@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_cover]": {
     "seconds": 243.08,
     "source": "local-admission-cover-partitions",
+    "memory_peak_bytes": 2529461863,
+    "memory_source": "ci-50453837634",
     "observations": [
       {
         "seconds": 238.0,

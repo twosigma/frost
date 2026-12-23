@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_prove_port1_amo]": {
     "seconds": 74.35,
     "source": "ci-46098319719",
+    "memory_peak_bytes": 2358636544,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 72.52,

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_serial_cover]": {
     "seconds": 69,
-    "source": "local-home-serial"
+    "source": "local-home-serial",
+    "memory_peak_bytes": 2269768090,
+    "memory_source": "ci-50453837634"
   }
 }

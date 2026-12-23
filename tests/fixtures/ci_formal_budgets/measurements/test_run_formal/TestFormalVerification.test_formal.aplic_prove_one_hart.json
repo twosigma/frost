@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[aplic_prove_one_hart]": {
-    "seconds": 2.08,
-    "source": "ci-46807564232"
+    "seconds": 2.3,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 957183181,
+    "memory_source": "local-solo-container-peaks",
+    "observations": [
+      {
+        "seconds": 2.08,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

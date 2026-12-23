@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_hold_rows_vhold_sq_cursor_bmc]": {
     "seconds": 552.0,
     "source": "local-vector-merged",
+    "memory_peak_bytes": 931474228,
+    "memory_source": "ci-50307577876",
     "previous_measurements": [
       {
         "seconds": 273.1,

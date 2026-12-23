@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_twin_dmmu_twin]": {
     "seconds": 196.883,
     "source": "local-cache-translation-twins",
+    "memory_peak_bytes": 12151116596,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 314.63,

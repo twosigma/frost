@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[trap_unit_cover_d20]": {
     "seconds": 8.429,
     "source": "local-coverage-witnesses",
-    "memory_peak_bytes": 329732096
+    "memory_peak_bytes": 1641615360,
+    "memory_source": "ci-51040281951"
   }
 }

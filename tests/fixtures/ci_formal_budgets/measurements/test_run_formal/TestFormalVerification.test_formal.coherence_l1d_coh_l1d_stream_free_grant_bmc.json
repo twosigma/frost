@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_stream_free_grant_bmc]": {
-    "seconds": 1336.0,
-    "source": "local-ci-formal-splits"
+    "seconds": 1499.096,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 2051832218,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 1336.0,
+        "source": "local-ci-formal-splits"
+      }
+    ]
   }
 }

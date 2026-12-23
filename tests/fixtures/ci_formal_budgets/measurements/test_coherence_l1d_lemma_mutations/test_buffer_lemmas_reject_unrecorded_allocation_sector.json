@@ -2,6 +2,8 @@
   "tests/test_coherence_l1d_lemma_mutations.py::test_buffer_lemmas_reject_unrecorded_allocation_sector": {
     "seconds": 67.85,
     "peak_bytes": 711122944,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "memory_peak_bytes": 1040131277,
+    "memory_source": "ci-50897768355"
   }
 }

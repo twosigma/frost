@@ -2,6 +2,8 @@
   "tests/test_vec_store_walk_mutations.py::test_store_walk_rejects_planted_bug[posted_ack]": {
     "seconds": 80.473,
     "source": "local-store-walk-bindings",
+    "memory_peak_bytes": 2288087860,
+    "memory_source": "ci-50453837634",
     "observations": [
       {
         "seconds": 80.473,

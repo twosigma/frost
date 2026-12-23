@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_uncached_bmc]": {
     "seconds": 495.0,
     "source": "local-vector-sectors",
+    "memory_peak_bytes": 1006943028,
+    "memory_source": "ci-50453837634",
     "previous_measurements": [
       {
         "seconds": 192.08,

@@ -3,6 +3,8 @@
     "seconds": 116.706,
     "peak_bytes": 1594978304,
     "source": "local-l1d-home-proof-split",
+    "memory_peak_bytes": 1647477146,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 129,

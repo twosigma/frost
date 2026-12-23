@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[line_port_axi_bridge_cover_64g]": {
-    "seconds": 1.66,
-    "source": "ci-46098319719"
+    "seconds": 2.192,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1945166644,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 1.66,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

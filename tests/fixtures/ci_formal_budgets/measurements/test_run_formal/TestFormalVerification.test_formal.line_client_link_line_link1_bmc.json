@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[line_client_link_line_link1_bmc]": {
     "seconds": 695.19,
-    "source": "ci-46749865194"
+    "source": "ci-46749865194",
+    "memory_peak_bytes": 515305472,
+    "memory_source": "ci-50307577876"
   }
 }

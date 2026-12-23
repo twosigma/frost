@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_sc_acquire_prove_prims]": {
     "seconds": 10.281026873,
     "peak_bytes": 325255168,
-    "source": "local-l1d-sc-acquire"
+    "source": "local-l1d-sc-acquire",
+    "memory_peak_bytes": 2298347111,
+    "memory_source": "ci-51040281951"
   }
 }

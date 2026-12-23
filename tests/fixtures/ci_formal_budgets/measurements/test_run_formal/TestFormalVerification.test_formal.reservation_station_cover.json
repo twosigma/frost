@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[reservation_station_cover]": {
-    "seconds": 29.3,
-    "source": "ci-46807564232"
+    "seconds": 32.274,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 596253082,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 29.3,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

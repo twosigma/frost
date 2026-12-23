@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_group_group512_cover]": {
     "seconds": 334,
-    "source": "recorded-local"
+    "source": "recorded-local",
+    "memory_peak_bytes": 2288975463,
+    "memory_source": "ci-50897768355"
   }
 }

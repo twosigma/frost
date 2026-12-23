@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_prove_ids2047_cases]": {
     "seconds": 174.44,
-    "source": "local-current-main"
+    "source": "local-current-main",
+    "memory_peak_bytes": 13306559693,
+    "memory_source": "ci-51040281951"
   }
 }

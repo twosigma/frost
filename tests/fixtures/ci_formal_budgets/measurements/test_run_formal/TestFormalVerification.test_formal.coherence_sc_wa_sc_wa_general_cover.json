@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_general_cover]": {
     "seconds": 601.15,
     "source": "recorded-local",
+    "memory_peak_bytes": 3806889575,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 431.0,

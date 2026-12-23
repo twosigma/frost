@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[dma_fault_dma_fault_bmc]": {
     "seconds": 149,
     "source": "local-formal-history",
-    "memory_peak_bytes": 3683753984
+    "memory_peak_bytes": 4461336986,
+    "memory_source": "ci-50453837634"
   }
 }

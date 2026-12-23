@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_completions_coh_completions_fast_partition_prove]": {
     "seconds": 192.94,
-    "source": "ci-46749865194"
+    "source": "ci-46749865194",
+    "memory_peak_bytes": 5776719872,
+    "memory_source": "ci-51040281951"
   }
 }

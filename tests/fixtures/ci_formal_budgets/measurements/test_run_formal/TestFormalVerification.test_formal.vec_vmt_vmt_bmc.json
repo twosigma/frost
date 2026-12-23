@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmt_vmt_bmc]": {
     "seconds": 196.0,
     "source": "local-vector-admission",
+    "memory_peak_bytes": 458746676,
+    "memory_source": "ci-50661477473",
     "previous_measurements": [
       {
         "seconds": 87.95,

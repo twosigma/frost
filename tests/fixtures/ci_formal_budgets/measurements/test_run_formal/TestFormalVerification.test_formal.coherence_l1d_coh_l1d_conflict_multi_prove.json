@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_conflict_multi_prove]": {
     "seconds": 32.79,
     "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 255541248,
+    "memory_peak_bytes": 383723930,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 11.92,

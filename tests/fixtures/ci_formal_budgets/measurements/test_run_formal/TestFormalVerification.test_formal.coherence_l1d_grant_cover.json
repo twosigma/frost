@@ -1,12 +1,18 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_cover]": {
-    "seconds": 266,
-    "source": "recorded-local-grant",
+    "seconds": 292.747,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 17112151655,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 231.0,
         "source": "local-eight-record-grant-refresh",
         "peak_bytes": 2371289088
+      },
+      {
+        "seconds": 266,
+        "source": "recorded-local-grant"
       }
     ]
   }

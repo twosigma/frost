@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_lane_lane_cover]": {
-    "seconds": 5,
-    "source": "recorded-local"
+    "seconds": 14.025,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 487186023,
+    "memory_source": "ci-50897768355",
+    "observations": [
+      {
+        "seconds": 5,
+        "source": "recorded-local"
+      }
+    ]
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_hold_reuse_vhold_sq_cover]": {
     "seconds": 13,
-    "source": "local-formal-reachability"
+    "source": "local-formal-reachability",
+    "memory_peak_bytes": 1486595687,
+    "memory_source": "ci-50661477473"
   }
 }

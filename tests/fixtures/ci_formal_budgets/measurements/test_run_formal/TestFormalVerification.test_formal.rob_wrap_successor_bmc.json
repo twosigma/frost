@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_wrap_successor_bmc]": {
     "seconds": 42.90471,
     "source": "local-dot-rob",
-    "memory_peak_bytes": 423845888
+    "memory_peak_bytes": 2084466279,
+    "memory_source": "ci-51040281951"
   }
 }

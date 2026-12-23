@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_fast_d_order_coh_home_fast_d_order_fast_bmc]": {
     "seconds": 1035.44,
-    "source": "local-home-fast-d-followups"
+    "source": "local-home-fast-d-followups",
+    "memory_peak_bytes": 1108242432,
+    "memory_source": "ci-50307577876"
   }
 }

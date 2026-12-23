@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_sq_exclusion_cover]": {
     "seconds": 9.522,
     "source": "local-aligned-integer-loads",
+    "memory_peak_bytes": 1452154880,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 8.19,

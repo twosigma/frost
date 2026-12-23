@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[cpu_axi_payload_cover]": {
-    "seconds": 3.91,
-    "source": "ci-46098319719"
+    "seconds": 4.58,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 375456154,
+    "memory_source": "ci-50897768355",
+    "observations": [
+      {
+        "seconds": 3.91,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

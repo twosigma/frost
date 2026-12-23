@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[nic_tx_beat_merge_cover]": {
     "seconds": 3,
-    "source": "local-nic-stream-reset"
+    "source": "local-nic-stream-reset",
+    "memory_peak_bytes": 2397938893,
+    "memory_source": "ci-51040281951"
   }
 }

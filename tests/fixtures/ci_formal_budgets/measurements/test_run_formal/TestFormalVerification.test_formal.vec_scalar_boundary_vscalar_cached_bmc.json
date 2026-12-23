@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_scalar_boundary_vscalar_cached_bmc]": {
     "seconds": 47.0,
     "source": "local-vector-admission",
+    "memory_peak_bytes": 3368873165,
+    "memory_source": "ci-50453837634",
     "previous_measurements": [
       {
         "seconds": 27.0,

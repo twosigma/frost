@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_divide_gate_fp_gate_cover]": {
     "seconds": 4.28,
     "source": "local-vector-fp-forwarding-retained",
+    "memory_peak_bytes": 1945166644,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 3.17,

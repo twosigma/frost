@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_owner_hold_cover]": {
-    "seconds": 1.42,
-    "source": "local-fetch-owner-hold"
+    "seconds": 1.619,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 2397938893,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 1.42,
+        "source": "local-fetch-owner-hold"
+      }
+    ]
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_ultra_cover]": {
     "seconds": 566.9,
-    "source": "local-current-main"
+    "source": "local-current-main",
+    "memory_peak_bytes": 2026186343,
+    "memory_source": "ci-50897768355"
   }
 }

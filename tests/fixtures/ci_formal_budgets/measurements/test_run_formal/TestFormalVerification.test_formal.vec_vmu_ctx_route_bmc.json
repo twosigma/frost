@@ -2,8 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_ctx_route_bmc]": {
     "seconds": 1653.53,
     "source": "local-vector-sectors",
-    "memory_peak_bytes": 1175551591,
-    "memory_source": "ci-48579603996",
+    "memory_peak_bytes": 1396452148,
+    "memory_source": "ci-50453837634",
     "previous_measurements": [
       {
         "seconds": 378.59,

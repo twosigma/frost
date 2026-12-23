@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_mmio_bmc]": {
     "seconds": 10.56,
-    "source": "ci-46807564232"
+    "source": "ci-46807564232",
+    "memory_peak_bytes": 374690202,
+    "memory_source": "ci-51040281951"
   }
 }

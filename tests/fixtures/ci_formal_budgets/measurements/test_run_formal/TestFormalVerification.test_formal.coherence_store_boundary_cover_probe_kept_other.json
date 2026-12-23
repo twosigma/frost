@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_cover_probe_kept_other]": {
     "seconds": 1020.0,
     "peak_bytes": 5700677632,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "memory_peak_bytes": 6441561703,
+    "memory_source": "ci-51040281951"
   }
 }

@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[line_align_bmc]": {
-    "seconds": 11.12,
-    "source": "ci-46098319719"
+    "seconds": 11.683,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1655582720,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 11.12,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

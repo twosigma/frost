@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zkt_scalar_mul_full_prove]": {
-    "seconds": 31,
-    "source": "recorded-local"
+    "seconds": 34.774,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 439201383,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 31,
+        "source": "recorded-local"
+      }
+    ]
   }
 }

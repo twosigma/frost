@@ -3,8 +3,8 @@
     "seconds": 18.0,
     "peak_bytes": 274624512,
     "source": "local-eight-record-peak-refresh",
-    "memory_peak_bytes": 310276096,
-    "memory_source": "local-wfi-atomic-covers",
+    "memory_peak_bytes": 428523111,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 7.25,

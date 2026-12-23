@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tage_copy_convergence_bmc_unequal]": {
-    "seconds": 1.89,
-    "source": "ci-46749865194"
+    "seconds": 2.164,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 1944693556,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 1.89,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

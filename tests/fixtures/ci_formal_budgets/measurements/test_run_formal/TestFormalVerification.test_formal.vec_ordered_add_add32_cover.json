@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_ordered_add_add32_cover]": {
     "seconds": 11.893,
-    "source": "local-vector-fp"
+    "source": "local-vector-fp",
+    "memory_peak_bytes": 1030034228,
+    "memory_source": "ci-50661477473"
   }
 }

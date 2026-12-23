@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_equiv_coh_array_equiv_uram_bmc]": {
-    "seconds": 513.92,
-    "source": "ci-46807564232"
+    "seconds": 618.183,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 2418953012,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 513.92,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

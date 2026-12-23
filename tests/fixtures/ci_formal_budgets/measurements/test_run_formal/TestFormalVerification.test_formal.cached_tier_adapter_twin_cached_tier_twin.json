@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[cached_tier_adapter_twin_cached_tier_twin]": {
-    "seconds": 3.77,
-    "source": "ci-46807564232"
+    "seconds": 4.243,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 1794332672,
+    "memory_source": "local-solo-container-peaks",
+    "observations": [
+      {
+        "seconds": 3.77,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[nic_dma_equal_equal_cover]": {
     "seconds": 253,
-    "source": "local-formal-reachability"
+    "source": "local-formal-reachability",
+    "memory_peak_bytes": 1787231847,
+    "memory_source": "ci-51040281951"
   }
 }

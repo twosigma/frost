@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_engine_area_equiv_shim11_prove]": {
     "seconds": 288.695,
     "source": "local-fp-area-induction",
-    "memory_peak_bytes": 312049664
+    "memory_peak_bytes": 563344180,
+    "memory_source": "ci-50897768355"
   }
 }

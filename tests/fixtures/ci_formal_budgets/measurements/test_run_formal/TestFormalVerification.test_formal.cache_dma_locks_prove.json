@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_dma_locks_prove]": {
     "seconds": 7,
-    "source": "local-cache-sequencers"
+    "source": "local-cache-sequencers",
+    "memory_peak_bytes": 956723610,
+    "memory_source": "ci-51040281951"
   }
 }

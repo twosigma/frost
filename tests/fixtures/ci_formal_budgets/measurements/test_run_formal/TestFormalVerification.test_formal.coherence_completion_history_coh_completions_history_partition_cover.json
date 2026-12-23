@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_completion_history_coh_completions_history_partition_cover]": {
     "seconds": 28,
     "source": "local-formal-history",
-    "memory_peak_bytes": 244813824
+    "memory_peak_bytes": 4824889344,
+    "memory_source": "ci-50453837634"
   }
 }

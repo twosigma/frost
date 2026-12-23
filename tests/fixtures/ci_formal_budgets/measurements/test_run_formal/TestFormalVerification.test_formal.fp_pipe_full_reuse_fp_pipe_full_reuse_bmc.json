@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_pipe_full_reuse_fp_pipe_full_reuse_bmc]": {
     "seconds": 14,
     "source": "local-formal-history",
-    "memory_peak_bytes": 215506944
+    "memory_peak_bytes": 4824889344,
+    "memory_source": "ci-50453837634"
   }
 }

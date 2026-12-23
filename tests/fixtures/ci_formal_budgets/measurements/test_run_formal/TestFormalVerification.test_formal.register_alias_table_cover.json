@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[register_alias_table_cover]": {
     "seconds": 64.71,
-    "source": "ci-46098319719"
+    "source": "ci-46098319719",
+    "memory_peak_bytes": 1655582720,
+    "memory_source": "ci-50661477473"
   }
 }

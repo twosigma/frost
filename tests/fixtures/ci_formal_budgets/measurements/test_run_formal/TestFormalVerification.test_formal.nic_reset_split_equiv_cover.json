@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[nic_reset_split_equiv_cover]": {
     "seconds": 4,
     "source": "local-nic-stream-reset",
+    "memory_peak_bytes": 2433618740,
+    "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 1.04,

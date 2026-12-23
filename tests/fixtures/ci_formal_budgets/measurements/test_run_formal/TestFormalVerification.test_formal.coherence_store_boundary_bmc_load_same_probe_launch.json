@@ -3,6 +3,8 @@
     "seconds": 3887.31,
     "peak_bytes": 1471520768,
     "source": "local-r3-merge-refresh",
+    "memory_peak_bytes": 2616266752,
+    "memory_source": "ci-50453837634",
     "observations": [
       {
         "seconds": 1628.87,

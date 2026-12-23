@@ -1,14 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_read_capture_coh_idle_select_stream_prove]": {
-    "seconds": 18.82,
-    "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 255430656,
+    "seconds": 33.756,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 5776719872,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 9.88,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 18.82,
+        "source": "recorded-merged-fetch-cache",
+        "peak_bytes": 287735808
       }
-    ],
-    "peak_bytes": 287735808
+    ]
   }
 }

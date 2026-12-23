@@ -2,6 +2,13 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_rd_match_multi_stream_prove]": {
     "seconds": 58.42,
     "source": "local-l1d-stream-premises",
-    "memory_peak_bytes": 389644288
+    "memory_peak_bytes": 618740532,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 234.777,
+        "source": "ci-50307577876"
+      }
+    ]
   }
 }

@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_cover_ids2047]": {
-    "seconds": 160.19,
-    "source": "local-current-main"
+    "seconds": 168.727,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 13306559693,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 160.19,
+        "source": "local-current-main"
+      }
+    ]
   }
 }

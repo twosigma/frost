@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[decoded_bundle_queue_twin_dbq_twin]": {
-    "seconds": 1.38,
-    "source": "ci-46749865194"
+    "seconds": 1.684,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 3278553908,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 1.38,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

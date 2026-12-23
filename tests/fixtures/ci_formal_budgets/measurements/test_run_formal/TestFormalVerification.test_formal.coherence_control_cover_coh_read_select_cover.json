@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_cover_coh_read_select_cover]": {
     "seconds": 11,
     "source": "local-formal-history",
-    "memory_peak_bytes": 57643008
+    "memory_peak_bytes": 4824889344,
+    "memory_source": "ci-50453837634"
   }
 }

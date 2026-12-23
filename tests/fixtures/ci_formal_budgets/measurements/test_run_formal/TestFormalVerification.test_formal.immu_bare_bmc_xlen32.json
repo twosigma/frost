@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[immu_bare_bmc_xlen32]": {
-    "seconds": 5.25,
-    "source": "ci-46807564232"
+    "seconds": 5.254,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 1465383322,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 5.25,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

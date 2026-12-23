@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_array_prove]": {
-    "seconds": 62.0,
-    "peak_bytes": 430968832,
-    "source": "local-eight-record-grant-port"
+    "seconds": 89.747,
+    "source": "ci-50661477473",
+    "memory_peak_bytes": 2006104884,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 62.0,
+        "peak_bytes": 430968832,
+        "source": "local-eight-record-grant-port"
+      }
+    ]
   }
 }

@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vtype_tracker_cover]": {
     "seconds": 6.0,
     "source": "local-vector-merged",
+    "memory_peak_bytes": 376199578,
+    "memory_source": "ci-51040281951",
     "previous_measurements": [
       {
         "seconds": 5.104,

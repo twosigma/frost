@@ -2,7 +2,7 @@
   "ci-50307577876": {
     "url": "https://github.com/twosigma/frost/actions/runs/50307577876/job/155383666753",
     "commit": "4ca7e672e7dc83ddf4ad9660a1b3a5e1f602814b",
-    "description": "Successful one-stage joint proof on PR #1003, recorded in the formal-memory-46 artifact. The task wall duration includes a single worker (max_overlap=1). This is a historical runtime and memory receipt from before the restoration.",
+    "description": "Successful one-stage joint proof on PR #1003, recorded in the formal-memory-46 artifact. The task wall duration includes a single worker (max_overlap=1). This is a historical runtime and memory receipt from before the restoration. Other records with this source are passing tasks at 4ca7e672e from the run's formal-memory artifacts, with the wall seconds from pytest setup through teardown. A time measured beside other tasks carries their overlap as parallel_workers. Memory peaks come only from artifacts in which no tasks overlapped and are the exact container peak or its upper bound, plus 10%.",
     "artifact": "formal-memory-46/formal-memory-records.jsonl",
     "record": {
       "exact": false,

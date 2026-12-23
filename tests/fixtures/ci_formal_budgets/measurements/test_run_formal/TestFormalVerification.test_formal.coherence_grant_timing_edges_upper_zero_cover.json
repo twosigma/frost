@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_timing_edges_upper_zero_cover]": {
     "seconds": 70,
     "source": "local-formal-history",
-    "memory_peak_bytes": 803835904
+    "memory_peak_bytes": 5111914087,
+    "memory_source": "ci-51040281951"
   }
 }

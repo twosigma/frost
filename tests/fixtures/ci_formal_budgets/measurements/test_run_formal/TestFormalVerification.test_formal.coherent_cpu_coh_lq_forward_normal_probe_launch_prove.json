@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_forward_normal_probe_launch_prove]": {
     "seconds": 381.0,
     "peak_bytes": 511291392,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "memory_peak_bytes": 1940444775,
+    "memory_source": "ci-50307577876"
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_owner_hold_bmc]": {
     "seconds": 4.65,
-    "source": "local-fetch-owner-hold"
+    "source": "local-fetch-owner-hold",
+    "memory_peak_bytes": 2397938893,
+    "memory_source": "ci-51040281951"
   }
 }

@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_engine_op_class_prove]": {
     "seconds": 4.454,
     "source": "local-vector-fp-owner-admission",
+    "memory_peak_bytes": 375636378,
+    "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 1.1,

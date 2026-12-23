@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_general_bmc]": {
     "seconds": 3322.0,
     "source": "local-store-credit-wait-pair",
+    "memory_peak_bytes": 3806889575,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 1776.0,

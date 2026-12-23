@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_stream_cover]": {
     "seconds": 17.58,
     "source": "local-vector-fp-forwarding-retained",
+    "memory_peak_bytes": 7631711437,
+    "memory_source": "ci-50453837634",
     "observations": [
       {
         "seconds": 17.578,

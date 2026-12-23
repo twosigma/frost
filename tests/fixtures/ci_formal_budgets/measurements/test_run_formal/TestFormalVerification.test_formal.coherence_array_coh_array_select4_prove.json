@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_coh_array_select4_prove]": {
-    "seconds": 2.84,
-    "source": "ci-46749865194"
+    "seconds": 3.167,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 1110058189,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 2.84,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

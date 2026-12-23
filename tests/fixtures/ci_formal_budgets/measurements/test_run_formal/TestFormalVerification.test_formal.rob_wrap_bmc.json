@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_wrap_bmc]": {
     "seconds": 17.792,
     "source": "local-coverage-witnesses",
-    "memory_peak_bytes": 387547136,
+    "memory_peak_bytes": 2084466279,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 15.562006,

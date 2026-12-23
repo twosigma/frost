@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_cover]": {
     "seconds": 349,
     "source": "local-grant-line-path-lemmas",
+    "memory_peak_bytes": 4958678631,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 153.39,

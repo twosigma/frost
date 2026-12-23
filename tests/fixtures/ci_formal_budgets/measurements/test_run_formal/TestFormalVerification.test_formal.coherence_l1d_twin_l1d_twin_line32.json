@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_twin_l1d_twin_line32]": {
     "seconds": 218.349,
     "source": "local-cache-translation-twins",
+    "memory_peak_bytes": 12151116596,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 168,

@@ -2,7 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[soc_fabric_reset_cover]": {
     "seconds": 5.296,
     "source": "local-soc-fabric-reset",
-    "memory_peak_bytes": 278958080,
-    "memory_source": "local-soc-fabric-reset"
+    "memory_peak_bytes": 2397938893,
+    "memory_source": "ci-51040281951"
   }
 }

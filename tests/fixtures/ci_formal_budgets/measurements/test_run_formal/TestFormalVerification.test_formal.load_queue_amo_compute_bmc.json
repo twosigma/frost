@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_amo_compute_bmc]": {
     "seconds": 117,
     "source": "local-load-store-regression",
+    "memory_peak_bytes": 2358636544,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 73.28,

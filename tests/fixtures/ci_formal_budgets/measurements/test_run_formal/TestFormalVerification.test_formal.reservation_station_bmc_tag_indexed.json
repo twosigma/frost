@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[reservation_station_bmc_tag_indexed]": {
-    "seconds": 259.72,
-    "source": "ci-46098319719"
+    "seconds": 379.849,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 680039220,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 259.72,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

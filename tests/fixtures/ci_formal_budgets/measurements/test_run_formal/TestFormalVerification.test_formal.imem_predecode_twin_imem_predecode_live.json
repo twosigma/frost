@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[imem_predecode_twin_imem_predecode_live]": {
-    "seconds": 1.44,
-    "source": "ci-46749865194"
+    "seconds": 1.682,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 458746676,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 1.44,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

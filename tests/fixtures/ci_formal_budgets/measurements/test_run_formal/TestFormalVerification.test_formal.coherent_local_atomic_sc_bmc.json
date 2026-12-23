@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_local_atomic_sc_bmc]": {
     "seconds": 1258.0,
     "source": "local-eight-record-budget-refresh",
+    "memory_peak_bytes": 2084466279,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 1579.0,

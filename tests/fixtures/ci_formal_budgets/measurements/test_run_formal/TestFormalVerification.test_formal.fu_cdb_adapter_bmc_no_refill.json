@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fu_cdb_adapter_bmc_no_refill]": {
-    "seconds": 2.2,
-    "source": "ci-46807564232"
+    "seconds": 2.719,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1945166644,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 2.2,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

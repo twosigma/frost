@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[aplic_msi_prove_locked]": {
-    "seconds": 3.0,
-    "source": "ci-46807564232"
+    "seconds": 3.228,
+    "source": "ci-50661477473",
+    "memory_peak_bytes": 3879533364,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 3.0,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

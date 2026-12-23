@@ -2,6 +2,8 @@
   "tests/test_vec_sector_mutations.py::test_vec_sector_rejects_response_class_mutation": {
     "seconds": 31.29,
     "source": "local-vector-sectors",
+    "memory_peak_bytes": 1863502644,
+    "memory_source": "ci-51040281951",
     "previous_measurements": [
       {
         "seconds": 31.29,

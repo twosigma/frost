@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[reservation_station_twin_rs_twin_indexed]": {
     "seconds": 88.29,
-    "source": "ci-46749865194"
+    "source": "ci-46749865194",
+    "memory_peak_bytes": 3278553908,
+    "memory_source": "ci-50661477473"
   }
 }

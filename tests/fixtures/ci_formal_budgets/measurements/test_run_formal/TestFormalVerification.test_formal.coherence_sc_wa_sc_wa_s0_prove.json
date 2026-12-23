@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_s0_prove]": {
     "seconds": 179.0,
     "peak_bytes": 592023552,
-    "source": "local-eight-record-grant-refresh"
+    "source": "local-eight-record-grant-refresh",
+    "memory_peak_bytes": 617578087,
+    "memory_source": "ci-50897768355"
   }
 }

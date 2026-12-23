@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_payload_twin_bmc_cdb]": {
     "seconds": 1945.4,
     "source": "local-issue-repair",
+    "memory_peak_bytes": 3532340839,
+    "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 1718.09,

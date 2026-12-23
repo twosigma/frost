@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_targets]": {
     "seconds": 24.82,
     "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 388071424,
+    "memory_peak_bytes": 5549579060,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 20.02,

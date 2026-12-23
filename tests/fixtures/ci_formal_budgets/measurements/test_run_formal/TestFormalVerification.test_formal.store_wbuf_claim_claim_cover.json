@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_claim_claim_cover]": {
     "seconds": 11,
-    "source": "local-formal-reachability"
+    "source": "local-formal-reachability",
+    "memory_peak_bytes": 459255808,
+    "memory_source": "ci-50897768355"
   }
 }

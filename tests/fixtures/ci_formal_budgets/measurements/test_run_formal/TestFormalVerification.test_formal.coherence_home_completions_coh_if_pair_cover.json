@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_completions_coh_if_pair_cover]": {
-    "seconds": 8.42,
-    "source": "ci-46749865194"
+    "seconds": 9.665,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 5776719872,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 8.42,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

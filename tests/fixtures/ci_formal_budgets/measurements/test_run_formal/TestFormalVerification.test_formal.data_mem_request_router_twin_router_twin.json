@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[data_mem_request_router_twin_router_twin]": {
-    "seconds": 1.34,
-    "source": "ci-46749865194"
+    "seconds": 1.755,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 1794332672,
+    "memory_source": "local-solo-container-peaks",
+    "observations": [
+      {
+        "seconds": 1.34,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

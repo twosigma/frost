@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_inputs_prove]": {
     "seconds": 29.134,
     "source": "local-store-walk-bindings",
+    "memory_peak_bytes": 1171289293,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 27.702,

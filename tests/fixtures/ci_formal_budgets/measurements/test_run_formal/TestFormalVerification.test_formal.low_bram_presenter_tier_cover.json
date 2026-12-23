@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[low_bram_presenter_tier_cover]": {
-    "seconds": 1,
-    "source": "local-sby-additions"
+    "seconds": 1.615,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1655582720,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 1,
+        "source": "local-sby-additions"
+      }
+    ]
   }
 }

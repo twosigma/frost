@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_ordered_more_xprop_bmc]": {
     "seconds": 298.367,
-    "source": "local-fp-area-b5b259d6c5f2"
+    "source": "local-fp-area-b5b259d6c5f2",
+    "memory_peak_bytes": 5588795802,
+    "memory_source": "ci-50897768355"
   }
 }

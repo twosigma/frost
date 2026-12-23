@@ -1,7 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wbuf_bmc]": {
-    "seconds": 206.961,
-    "source": "local-wrapper-deferred-l0",
+    "seconds": 620.16,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 1978363904,
+    "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 89.112,
@@ -13,6 +15,10 @@
         "sby_seconds": 200,
         "sby_cpu_seconds": 210,
         "source": "local-write-buffer-output-pruning"
+      },
+      {
+        "seconds": 206.961,
+        "source": "local-wrapper-deferred-l0"
       }
     ]
   }

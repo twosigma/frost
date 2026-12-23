@@ -2,8 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[nic_diag_cover]": {
     "seconds": 33.118,
     "source": "local-nic-rx-progress",
-    "memory_peak_bytes": 467243008,
-    "memory_source": "local-nic-rx-progress",
+    "memory_peak_bytes": 2433618740,
+    "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 6.29,

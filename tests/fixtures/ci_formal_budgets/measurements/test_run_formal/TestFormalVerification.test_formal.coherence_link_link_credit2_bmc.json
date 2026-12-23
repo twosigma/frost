@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_link_link_credit2_bmc]": {
-    "seconds": 165.31,
-    "source": "ci-46807564232"
+    "seconds": 214.193,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 451510682,
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 165.31,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

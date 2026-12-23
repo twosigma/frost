@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[l0_store_boundary_twin_boundary_twin]": {
     "seconds": 8,
     "source": "local-load-store-regression",
-    "memory_peak_bytes": 255627264,
+    "memory_peak_bytes": 1794332672,
+    "memory_source": "local-solo-container-peaks",
     "observations": [
       {
         "seconds": 1.68,

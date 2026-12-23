@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_mul_div_equiv_w8_cover]": {
     "seconds": 155.777,
     "source": "local-fp-area-b5b259d6c5f2",
+    "memory_peak_bytes": 6634599629,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 155.777,
@@ -12,7 +14,6 @@
         "source": "local-fp-area-induction",
         "memory_peak_bytes": 1174921216
       }
-    ],
-    "memory_peak_bytes": 1174921216
+    ]
   }
 }

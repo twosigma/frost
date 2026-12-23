@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_conf1_stores_bmc]": {
     "seconds": 1860.3,
-    "source": "local-b79-pmiss32-r4"
+    "source": "local-b79-pmiss32-r4",
+    "memory_peak_bytes": 4237192397,
+    "memory_source": "ci-51040281951"
   }
 }

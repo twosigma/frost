@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_withdraw_full_stores_bmc]": {
-    "seconds": 1944.0,
-    "peak_bytes": 909541376,
-    "source": "local-eight-record-peak-refresh"
+    "seconds": 2512.381,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 7927697818,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 1944.0,
+        "peak_bytes": 909541376,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

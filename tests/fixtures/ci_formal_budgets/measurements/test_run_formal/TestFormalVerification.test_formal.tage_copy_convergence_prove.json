@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tage_copy_convergence_prove]": {
-    "seconds": 3.23,
-    "source": "ci-46749865194"
+    "seconds": 3.426,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 3278553908,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 3.23,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

@@ -1,8 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_caller128_r0_prove]": {
-    "seconds": 206.585,
-    "source": "local-fp-area-fp-chain",
-    "parallel_workers": 2,
-    "memory_peak_bytes": 755453952
+    "seconds": 225.805,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 879587738,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 206.585,
+        "source": "local-fp-area-fp-chain",
+        "parallel_workers": 2
+      }
+    ]
   }
 }

@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_line_history_line32_scalar_cover]": {
-    "seconds": 42,
-    "source": "local-formal-history",
-    "memory_peak_bytes": 341901312
+    "seconds": 60.24,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 686793114,
+    "memory_source": "ci-50307577876",
+    "parallel_workers": 2,
+    "observations": [
+      {
+        "seconds": 42,
+        "source": "local-formal-history"
+      }
+    ]
   }
 }

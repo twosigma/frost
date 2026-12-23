@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_progress_progress_cover]": {
     "seconds": 37,
-    "source": "local-l1d-progress"
+    "source": "local-l1d-progress",
+    "memory_peak_bytes": 1403665613,
+    "memory_source": "ci-51040281951"
   }
 }

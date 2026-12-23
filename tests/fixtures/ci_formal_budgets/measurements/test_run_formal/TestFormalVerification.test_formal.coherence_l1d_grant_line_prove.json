@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_prove]": {
     "seconds": 1497.852,
     "source": "local-grant-line-proof-budget",
+    "memory_peak_bytes": 1212691252,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 1214.904,

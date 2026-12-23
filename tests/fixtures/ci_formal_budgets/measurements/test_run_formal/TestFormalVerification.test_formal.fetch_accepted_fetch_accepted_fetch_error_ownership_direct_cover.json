@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_accepted_fetch_accepted_fetch_error_ownership_direct_cover]": {
-    "seconds": 160,
-    "source": "local-formal-history",
-    "memory_peak_bytes": 724373504
+    "seconds": 639.12,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 4824889344,
+    "memory_source": "ci-50453837634",
+    "parallel_workers": 2,
+    "observations": [
+      {
+        "seconds": 160,
+        "source": "local-formal-history"
+      }
+    ]
   }
 }

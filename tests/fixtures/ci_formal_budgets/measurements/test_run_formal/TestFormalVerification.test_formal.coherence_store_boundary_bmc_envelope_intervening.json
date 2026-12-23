@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_envelope_intervening]": {
     "seconds": 501.0,
     "source": "local-eight-record-budget-refresh",
+    "memory_peak_bytes": 7908436378,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 391.0,

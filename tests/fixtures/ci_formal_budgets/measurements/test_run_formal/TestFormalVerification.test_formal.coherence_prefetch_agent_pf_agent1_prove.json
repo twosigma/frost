@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_prefetch_agent_pf_agent1_prove]": {
-    "seconds": 20.29,
-    "source": "ci-46098319719"
+    "seconds": 30.119,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 634766951,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 20.29,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

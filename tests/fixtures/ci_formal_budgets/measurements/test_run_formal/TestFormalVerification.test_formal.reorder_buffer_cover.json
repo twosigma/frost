@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[reorder_buffer_cover]": {
     "seconds": 229.0,
     "source": "local-vector-merged",
+    "memory_peak_bytes": 1655582720,
+    "memory_source": "ci-50661477473",
     "previous_measurements": [
       {
         "seconds": 39.82,

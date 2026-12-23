@@ -2,7 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zkt_scalar_alu_prove]": {
     "seconds": 8,
     "source": "recorded-local",
-    "memory_peak_bytes": 340321485,
-    "memory_source": "ci-48579603996"
+    "memory_peak_bytes": 376537498,
+    "memory_source": "ci-50307577876"
   }
 }

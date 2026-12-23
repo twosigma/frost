@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_caller256_r0_cover]": {
     "seconds": 311.594,
-    "source": "local-fp-area-8240602482f9"
+    "source": "local-fp-area-8240602482f9",
+    "memory_peak_bytes": 1812891239,
+    "memory_source": "ci-51040281951"
   }
 }

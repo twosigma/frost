@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_completions_coh_completions_partition_cover]": {
-    "seconds": 10.88,
-    "source": "ci-46749865194"
+    "seconds": 11.025,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 5776719872,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 10.88,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fv118_fv118_cover]": {
     "seconds": 117,
-    "source": "local-formal-reachability"
+    "source": "local-formal-reachability",
+    "memory_peak_bytes": 1486595687,
+    "memory_source": "ci-50661477473"
   }
 }

@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_arbiter_bypass_cover]": {
-    "seconds": 1.52,
-    "source": "local-sby-additions"
+    "seconds": 2.711,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 8163173991,
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 1.52,
+        "source": "local-sby-additions"
+      }
+    ]
   }
 }

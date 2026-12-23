@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[sync_dist_ram_fifo_bmc]": {
     "seconds": 24.06,
-    "source": "ci-46098319719"
+    "source": "ci-46098319719",
+    "memory_peak_bytes": 2433618740,
+    "memory_source": "ci-50307577876"
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_scalar_boundary_vscalar_two_nc_cover]": {
     "seconds": 39.0,
-    "source": "local-vector-admission"
+    "source": "local-vector-admission",
+    "memory_peak_bytes": 3368873165,
+    "memory_source": "ci-50453837634"
   }
 }

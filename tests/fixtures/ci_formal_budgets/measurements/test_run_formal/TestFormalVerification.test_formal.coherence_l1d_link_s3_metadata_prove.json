@@ -2,7 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s3_metadata_prove]": {
     "seconds": 113,
     "source": "local-l1d-links",
-    "memory_peak_bytes": 931478733,
-    "memory_source": "ci-48579603996"
+    "memory_peak_bytes": 1083912192,
+    "memory_source": "ci-50453837634"
   }
 }

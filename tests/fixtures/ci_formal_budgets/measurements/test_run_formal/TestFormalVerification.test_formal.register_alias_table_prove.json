@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[register_alias_table_prove]": {
     "seconds": 81.87,
-    "source": "local-sby-additions"
+    "source": "local-sby-additions",
+    "memory_peak_bytes": 1655582720,
+    "memory_source": "ci-50661477473"
   }
 }

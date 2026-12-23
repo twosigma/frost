@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vrf_read_arbiter_port4_bmc_v256]": {
     "seconds": 132.0,
     "source": "local-vector-admission",
+    "memory_peak_bytes": 3113180365,
+    "memory_source": "ci-50897768355",
     "previous_measurements": [
       {
         "seconds": 61.68,

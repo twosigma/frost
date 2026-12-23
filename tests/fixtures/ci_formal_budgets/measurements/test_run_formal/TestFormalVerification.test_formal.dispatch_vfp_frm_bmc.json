@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[dispatch_vfp_frm_bmc]": {
     "seconds": 10.492,
-    "source": "local-fp-area-b5b259d6c5f2"
+    "source": "local-fp-area-b5b259d6c5f2",
+    "memory_peak_bytes": 1130198221,
+    "memory_source": "ci-51040281951"
   }
 }

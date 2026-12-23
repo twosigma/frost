@@ -2,8 +2,8 @@
   "tests/test_probe_launch_mutations.py::test_probe_sampled_one_cycle_late_rejected": {
     "seconds": 248.19,
     "source": "local-probe-launch-4f8c9daa0",
-    "memory_peak_bytes": 1873279796,
-    "memory_source": "ci-48579603996",
+    "memory_peak_bytes": 4754867815,
+    "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 128.76,

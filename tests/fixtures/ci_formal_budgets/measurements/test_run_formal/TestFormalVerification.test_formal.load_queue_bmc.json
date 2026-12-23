@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc]": {
     "seconds": 1402.268,
     "source": "local-aligned-integer-loads",
+    "memory_peak_bytes": 1688108647,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 558.05,

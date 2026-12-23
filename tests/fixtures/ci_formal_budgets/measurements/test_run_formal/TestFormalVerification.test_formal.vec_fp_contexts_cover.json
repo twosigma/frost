@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_contexts_cover]": {
     "seconds": 6.334,
-    "source": "local-vector-fp"
+    "source": "local-vector-fp",
+    "memory_peak_bytes": 374852404,
+    "memory_source": "ci-50453837634"
   }
 }

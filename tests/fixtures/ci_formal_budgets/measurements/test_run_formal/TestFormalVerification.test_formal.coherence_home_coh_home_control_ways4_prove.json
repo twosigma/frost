@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control_ways4_prove]": {
     "seconds": 197.89,
-    "source": "local-current-main-649"
+    "source": "local-current-main-649",
+    "memory_peak_bytes": 2026186343,
+    "memory_source": "ci-50897768355"
   }
 }

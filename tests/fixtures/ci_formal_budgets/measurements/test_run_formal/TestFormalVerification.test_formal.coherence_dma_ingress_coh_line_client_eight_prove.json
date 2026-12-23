@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_dma_ingress_coh_line_client_eight_prove]": {
     "seconds": 458.28,
-    "source": "ci-46749865194"
+    "source": "ci-46749865194",
+    "memory_peak_bytes": 1525352858,
+    "memory_source": "ci-51040281951"
   }
 }
