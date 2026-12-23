@@ -724,6 +724,7 @@ def test_cache_sequence_owners(toggle: bool) -> None:
             (
                 "vector_read_l2_prefetch_training_and_age_rearm",
                 "vector_prefetch_ddr_top_aperture_clamp",
+                "vector_prefetch_stream_ends_with_cached_memory",
                 "combo_prefetch_dma_l0store_write_overlap_race",
             ),
         ),
