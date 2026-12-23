@@ -18,6 +18,7 @@ from collections import Counter
 from collections.abc import Mapping
 from functools import lru_cache
 import importlib.util
+from itertools import product
 from pathlib import Path
 import random
 from typing import Any, NamedTuple
@@ -3474,6 +3475,59 @@ async def test_bimodal_dir_predictor_updates_and_exposes_bp_dir_taken(
     s1_nt = _read_packet(dut, slot2=False)
     assert s1_nt["program_counter"] == BASE_PC
     assert s1_nt["bp_dir_taken"] is False
+
+
+@cocotb.test()
+async def test_slot2_bimodal_bit_comes_from_its_own_halfword(dut: Any) -> None:
+    """Slot 2 carries the bimodal bit of its own PC, and only with SLOT2_BIMODAL set.
+
+    The three other halfwords of the window are trained the other way. The pair
+    is read while it bypasses the empty queue under a stall, and from the queue.
+    """
+    fallback = bool(int(dut.SLOT2_BIMODAL.value))
+    await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)
+    idx_mask = (1 << len(dut.i_dir_update_idx)) - 1
+    for compressed, branch, taken in product(
+        (False, True), (BRANCH_INSTR, COMPRESSED_BEQZ), (True, False)
+    ):
+        first = COMPRESSED_NOP if compressed else ADD_INSTR_A
+        slot2_pc = BASE_PC + (2 if compressed else 4)
+        parcels = [first & 0xFFFF] if compressed else [first & 0xFFFF, first >> 16]
+        parcels.append(branch & 0xFFFF)
+        if branch == BRANCH_INSTR:
+            parcels.append(branch >> 16)
+        parcels += [COMPRESSED_NOP] * (4 - len(parcels))
+        mem = _SimpleFetchMem(
+            {
+                BASE_PC: _word(lo=parcels[0], hi=parcels[1]),
+                BASE_PC + 4: _word(lo=parcels[2], hi=parcels[3]),
+            }
+        )
+        _drive_window(dut, word0=NOP_INSTR, valid=0)
+        dut.i_dir_update_valid.value = 1
+        for pc in range(BASE_PC, BASE_PC + 8, 2):
+            dut.i_dir_update_idx.value = (pc >> 1) & idx_mask
+            dut.i_dir_update_taken.value = taken == (pc == slot2_pc)
+            for _ in range(4):
+                await _step(dut)
+        dut.i_dir_update_valid.value = 0
+
+        await _redirect_fence(dut, BASE_PC)
+        await _launch_and_present(dut, mem)
+        _drive_pipeline_ctrl(dut, {"stall": 1})
+        for queued in (False, True):
+            await _settle()
+            label = (compressed, branch, taken, queued)
+            assert bool(dut.f1_push_valid.value) != queued, label
+            _check_fetch_slots(dut, (BASE_PC, first), (slot2_pc, branch))
+            slot1 = _read_packet(dut)
+            slot2 = _read_packet(dut, slot2=True)
+            assert slot2["is_cond_branch"], label
+            assert slot2["bp_dir_idx"] == (slot2_pc >> 1) & idx_mask, label
+            assert slot2["bp_dir_taken"] == (fallback and taken), label
+            assert slot1["bp_dir_taken"] != taken, label
+            await _step(dut)
+            _drive_window(dut, word0=ADD_INSTR_A, valid=0)
 
 
 @cocotb.test()

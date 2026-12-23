@@ -16,8 +16,11 @@
 
 // The two elaborations have independent state and the same fetch and retirement inputs.
 // The reference has no cold return redirect, so COLD_RETURN applies to the candidate.
+// SLOT2_BIMODAL sets the candidate's PD parameter, which the reference lacks. It also
+// adds slot 2's bimodal bit to the base direction, on both sides.
 module pd_history_twin_side #(
-    parameter bit COLD_RETURN = 1'b0
+    parameter bit COLD_RETURN = 1'b0,
+    parameter bit SLOT2_BIMODAL = 1'b0
 ) (
     input logic i_clk,
     input pd_history_twin_pkg::inputs_t i,
@@ -37,7 +40,8 @@ module pd_history_twin_side #(
   pd_stage
 `ifndef PREDICTOR_TWIN_REFERENCE
   #(
-      .COLD_RETURN(COLD_RETURN)
+      .COLD_RETURN  (COLD_RETURN),
+      .SLOT2_BIMODAL(SLOT2_BIMODAL)
   )
 `endif
   pd (
@@ -107,7 +111,7 @@ module pd_history_twin_side #(
   wire accept = !i.pipeline_ctrl.stall && !i.pipeline_ctrl.flush && !o.pd_redirect;
   wire [1:0] bank = {i.from_if_to_pd_2.program_counter[2], i.from_if_to_pd.program_counter[2]};
   wire [1:0] base_taken = {
-    i.from_if_to_pd_2.btb_predicted_taken,
+    i.from_if_to_pd_2.btb_predicted_taken || (SLOT2_BIMODAL && i.from_if_to_pd_2.bp_dir_taken),
     i.from_if_to_pd.btb_predicted_taken || i.from_if_to_pd.bp_dir_taken
   };
   riscv_pkg::tage_lookup_t train_lookup;

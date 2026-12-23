@@ -3278,6 +3278,50 @@ jobs:
               or test_formal[vec_head_mmu_uncached_seg_bmc]
               or test_formal[vec_unit_prepare_admit_cover]
               or test_queue_overlap_rejects_planted_bug[newest_entry_checked_access]
+          - shard: Frontend and fetch
+            memory_index: 23
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[backing_
+              or test_formal[branch_
+              or test_formal[btb_
+              or test_formal[decode_
+              or test_formal[decoded_
+              or test_formal[early_redirect_
+              or test_formal[fetch_accepted_
+              or test_formal[fetch_error_
+              or test_formal[fetch_owner_
+              or test_formal[fetch_parcel_
+              or test_formal[fetch_shadow_capture_cover]
+              or test_formal[fetch_shadow_capture_cover_
+              or test_formal[fetch_shadow_capture_prove]
+              or test_formal[fetch_shadow_capture_prove_pair]
+              or test_formal[fetch_shadow_capture_prove_pair_
+              or test_formal[fetch_shadow_capture_prove_victim0]
+              or test_formal[fetch_shadow_capture_prove_victim1]
+              or test_formal[fetch_sideband_
+              or test_formal[id_
+              or test_formal[if_direction_
+              or test_formal[if_fault_
+              or test_formal[if_prediction_
+              or test_formal[if_slot2_precompute_if_slot2_bimodal_
+              or test_formal[if_slot2_precompute_if_slot2_halfword_
+              or test_formal[if_slot2_precompute_if_slot2_precompute_cover]
+              or test_formal[imem_predecode_twin_imem_predecode_live]
+              or test_formal[instr_
+              or test_formal[ittage_
+              or test_formal[line_align_
+              or test_formal[low_
+              or test_formal[mispredict_
+              or test_formal[pc_
+              or test_formal[pd_
+              or test_formal[predictor_
+              or test_formal[ras_
+              or test_formal[rvc_predecode_bmc]
+              or test_formal[tage_
+              or test_predictor_mutations
           - shard: Coherence L1D serial 13
             memory_index: 46
             workers: 1
@@ -3324,49 +3368,6 @@ jobs:
               test_formal[coherence_l1d_coh_l1d_multi_data1_bmc]
               or test_formal[coherence_l1d_coh_l1d_stream_free_grant_bmc]
               or test_formal[coherence_l1d_grant_line_prove]
-          - shard: Frontend and fetch
-            memory_index: 23
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[backing_
-              or test_formal[branch_
-              or test_formal[btb_
-              or test_formal[decode_
-              or test_formal[decoded_
-              or test_formal[early_redirect_
-              or test_formal[fetch_accepted_
-              or test_formal[fetch_error_
-              or test_formal[fetch_owner_
-              or test_formal[fetch_parcel_
-              or test_formal[fetch_shadow_capture_cover]
-              or test_formal[fetch_shadow_capture_cover_
-              or test_formal[fetch_shadow_capture_prove]
-              or test_formal[fetch_shadow_capture_prove_pair]
-              or test_formal[fetch_shadow_capture_prove_pair_
-              or test_formal[fetch_shadow_capture_prove_victim0]
-              or test_formal[fetch_shadow_capture_prove_victim1]
-              or test_formal[fetch_sideband_
-              or test_formal[id_
-              or test_formal[if_direction_
-              or test_formal[if_fault_
-              or test_formal[if_prediction_
-              or test_formal[if_slot2_precompute_if_slot2_halfword_
-              or test_formal[if_slot2_precompute_if_slot2_precompute_cover]
-              or test_formal[imem_predecode_twin_imem_predecode_live]
-              or test_formal[instr_
-              or test_formal[ittage_
-              or test_formal[line_align_
-              or test_formal[low_
-              or test_formal[mispredict_
-              or test_formal[pc_
-              or test_formal[pd_
-              or test_formal[predictor_
-              or test_formal[ras_
-              or test_formal[rvc_predecode_bmc]
-              or test_formal[tage_
-              or test_predictor_mutations
           - shard: Coherence L1D serial 12
             memory_index: 45
             workers: 1

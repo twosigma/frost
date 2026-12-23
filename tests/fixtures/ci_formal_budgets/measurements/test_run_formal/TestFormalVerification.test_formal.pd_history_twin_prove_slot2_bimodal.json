@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[pd_history_twin_prove_slot2_bimodal]": {
+    "seconds": 59.67,
+    "source": "local-slot2-bimodal",
+    "memory_peak_bytes": 274740020,
+    "memory_source": "local-slot2-bimodal-peaks"
+  }
+}

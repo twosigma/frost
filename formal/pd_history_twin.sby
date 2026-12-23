@@ -1,9 +1,12 @@
 [tasks]
-bmc
-prove
+bmc plain
+bmc_slot2_bimodal bmc bimodal
+prove plain
 prove_cold_return prove cold
-cover
+prove_slot2_bimodal prove bimodal
+cover plain
 cover_cold_return cover cold
+cover_slot2_bimodal cover bimodal
 
 [options]
 bmc: mode bmc
@@ -17,23 +20,26 @@ cover: depth 7
 smtbmc boolector
 
 [script]
-read_slang --top pd_history_twin_side --single-unit -DSYNTHESIS -DPREDICTOR_TWIN_REFERENCE riscv_pkg.original.sv predictor_twin_fold_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.original.sv pd_target_high_precompute.original.sv pd_redirect_next.original.sv pd_stage.original.sv tage_history.original.sv sdp_dist_ram.sv pd_history_twin_side.sv
+~bimodal: read_slang --top pd_history_twin_side --single-unit -DSYNTHESIS -DPREDICTOR_TWIN_REFERENCE riscv_pkg.original.sv predictor_twin_fold_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.original.sv pd_target_high_precompute.original.sv pd_redirect_next.original.sv pd_stage.original.sv tage_history.original.sv sdp_dist_ram.sv pd_history_twin_side.sv
+bimodal: read_slang --top pd_history_twin_side --single-unit -DSYNTHESIS -DPREDICTOR_TWIN_REFERENCE -GSLOT2_BIMODAL=1 riscv_pkg.original.sv predictor_twin_fold_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.original.sv pd_target_high_precompute.original.sv pd_redirect_next.original.sv pd_stage.original.sv tage_history.original.sv sdp_dist_ram.sv pd_history_twin_side.sv
 hierarchy -top pd_history_twin_side
 script free_undefined.ys
 prep -top pd_history_twin_side -flatten
 select -assert-none t:$assume t:$check r:FLAVOR=assume %i
 design -stash reference
 design -reset
-~cold: read_slang --top pd_history_twin_side --single-unit -DSYNTHESIS riscv_pkg.sv predictor_twin_fold_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.sv pd_target_high_precompute.sv pd_redirect_next.sv pd_stage.sv tage_history.sv sdp_dist_ram.sv pd_history_twin_side.sv
+plain: read_slang --top pd_history_twin_side --single-unit -DSYNTHESIS riscv_pkg.sv predictor_twin_fold_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.sv pd_target_high_precompute.sv pd_redirect_next.sv pd_stage.sv tage_history.sv sdp_dist_ram.sv pd_history_twin_side.sv
 cold: read_slang --top pd_history_twin_side --single-unit -DSYNTHESIS -GCOLD_RETURN=1 riscv_pkg.sv predictor_twin_fold_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.sv pd_target_high_precompute.sv pd_redirect_next.sv pd_stage.sv tage_history.sv sdp_dist_ram.sv pd_history_twin_side.sv
+bimodal: read_slang --top pd_history_twin_side --single-unit -DSYNTHESIS -GSLOT2_BIMODAL=1 riscv_pkg.sv predictor_twin_fold_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.sv pd_target_high_precompute.sv pd_redirect_next.sv pd_stage.sv tage_history.sv sdp_dist_ram.sv pd_history_twin_side.sv
 hierarchy -top pd_history_twin_side
 script free_undefined.ys
 prep -top pd_history_twin_side -flatten
 select -assert-none t:$assume t:$check r:FLAVOR=assume %i
 design -stash candidate
 design -reset
-~cold: read_slang --top pd_history_twin --single-unit -DSYNTHESIS riscv_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.original.sv predictor_fetch_contract.sv pd_history_twin.sv
+plain: read_slang --top pd_history_twin --single-unit -DSYNTHESIS riscv_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.original.sv predictor_fetch_contract.sv pd_history_twin.sv
 cold: read_slang --top pd_history_twin --single-unit -DSYNTHESIS -GCOLD_RETURN=1 riscv_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.original.sv predictor_fetch_contract.sv pd_history_twin.sv
+bimodal: read_slang --top pd_history_twin --single-unit -DSYNTHESIS -GSLOT2_BIMODAL=1 riscv_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.original.sv predictor_fetch_contract.sv pd_history_twin.sv
 design -copy-from reference -as pd_history_reference pd_history_twin_side
 design -copy-from candidate -as pd_history_candidate pd_history_twin_side
 hierarchy -check -top pd_history_twin
@@ -53,10 +59,12 @@ select -set fetch_covers c:fetch_inputs.c_* t:$check %i r:FLAVOR=cover %i
 select -assert-count 3 @fetch_covers
 chformal -cover -remove @fetch_covers
 select -assert-count 67 t:$check r:FLAVOR=assert %i
-~cold: select -assert-count 21 t:$check r:FLAVOR=assume %i
-~cold: select -assert-count 6 t:$check r:FLAVOR=cover %i
+plain: select -assert-count 21 t:$check r:FLAVOR=assume %i
+plain: select -assert-count 6 t:$check r:FLAVOR=cover %i
 cold: select -assert-count 22 t:$check r:FLAVOR=assume %i
 cold: select -assert-count 7 t:$check r:FLAVOR=cover %i
+bimodal: select -assert-count 22 t:$check r:FLAVOR=assume %i
+bimodal: select -assert-count 7 t:$check r:FLAVOR=cover %i
 bmc: chformal -cover -remove
 prove: chformal -cover -remove
 cover: chformal -assert -remove

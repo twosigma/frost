@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[pd_id_slot2_redirect_pd_id_slot2_bimodal_bmc]": {
+    "seconds": 94.47,
+    "source": "local-slot2-bimodal",
+    "memory_peak_bytes": 382540186,
+    "memory_source": "local-slot2-bimodal-peaks"
+  }
+}

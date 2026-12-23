@@ -16,6 +16,7 @@
 
 from collections.abc import Mapping
 import importlib.util
+from itertools import product
 from pathlib import Path
 from typing import Any
 
@@ -316,6 +317,11 @@ async def _setup_test(dut: Any) -> None:
     await FallingEdge(dut.i_clk)
     _drive_pipeline_ctrl(dut, {})
     await _settle()
+
+
+def _slot2_bimodal(dut: Any) -> bool:
+    """Return whether this build lets slot 2 fall back on its bimodal bit."""
+    return bool(int(dut.SLOT2_BIMODAL.value))
 
 
 def _assert_nop_slot(packet: Mapping[str, int | bool]) -> None:
@@ -1923,6 +1929,7 @@ async def test_slot2_tage_redirect_taken_and_veto_native_and_compressed(
 ) -> None:
     """Slot-2 tagged direction predictions upgrade not-taken and veto taken branches."""
     await _setup_test(dut)
+    fallback = _slot2_bimodal(dut)
     pc = 0x8000_0400
     addi = _pack_i(imm=1, rs1=1, funct3=0, rd=1, opcode=OPC_OP_IMM)
     native_br = _pack_b(imm=48, rs2=2, rs1=1, funct3=0, opcode=OPC_BRANCH)
@@ -2015,6 +2022,7 @@ async def test_slot2_tage_redirect_taken_and_veto_native_and_compressed(
             0,
         ),
         # No TAGE hit (tage_valid=False): bimodal bp_dir_taken=True must NOT redirect slot 2
+        # in the default build. It does with SLOT2_BIMODAL set.
         (
             pc + 4,
             native_br & 0xFFFF,
@@ -2024,9 +2032,9 @@ async def test_slot2_tage_redirect_taken_and_veto_native_and_compressed(
             False,
             True,
             True,
-            False,
-            False,
-            0,
+            fallback,
+            fallback,
+            pc + 4 + 48 if fallback else 0,
         ),
     ]
 
@@ -2307,6 +2315,146 @@ async def test_slot2_tage_bubble_fault_and_slot1_jal_priority(dut: Any) -> None:
     redirect, taken, target, slot2 = await _backing_redirect(dut)
     assert redirect and not slot2 and taken
     assert target == (pc + 24) & MASK_XLEN
+
+
+@cocotb.test()
+async def test_slot2_direction_for_every_predictor_combination(dut: Any) -> None:
+    """A tag hit decides slot 2 alone; without one the BTB or the bimodal bit can take it.
+
+    Only a build with SLOT2_BIMODAL set reads the bimodal bit. PD redirects for
+    slot 2 when the final direction differs from the BTB's, and the history
+    output carries the final direction.
+    """
+    await _setup_test(dut)
+    fallback = _slot2_bimodal(dut)
+    pc = 0x8000_0400
+    pc2 = pc + 4
+    addi = _pack_i(imm=1, rs1=1, funct3=0, rd=1, opcode=OPC_OP_IMM)
+    for compressed, imm in product((False, True), (48, -32)):
+        if compressed:
+            raw = _pack_compressed_branch(imm=imm)
+            branch = _pack_b(imm=imm, rs2=0, rs1=8, funct3=0, opcode=OPC_BRANCH)
+        else:
+            branch = _pack_b(imm=imm, rs2=2, rs1=1, funct3=0, opcode=OPC_BRANCH)
+            raw = branch & 0xFFFF
+        for fast, hit, tagged, bimodal in product((False, True), repeat=4):
+            label = (compressed, imm, fast, hit, tagged, bimodal)
+            taken = tagged if hit else fast or (fallback and bimodal)
+            _drive_if_packet(dut, _packet(pc, addi))
+            _drive_if_packet(
+                dut,
+                _packet(
+                    pc2,
+                    branch,
+                    raw_parcel=raw,
+                    sel_compressed=compressed,
+                    btb_predicted_taken=fast,
+                    btb_predicted_target=(pc2 + imm) & MASK_XLEN if fast else 0,
+                    bp_dir_taken=bimodal,
+                    tage_valid=hit,
+                    tage_taken=tagged,
+                ),
+                slot2=True,
+            )
+            await _settle()
+            assert bool(int(dut.o_pred_taken.value) & 2) == taken, label
+            await _advance_cycle(dut)
+            assert int(dut.o_q_cond_branch.value) == 0b10, label
+            assert bool(int(dut.o_q_pred_taken.value) & 2) == taken, label
+            assert bool(dut.o_pd_redirect.value) == (taken != fast), label
+            if taken != fast:
+                target = pc2 + imm if taken else pc2 + (2 if compressed else 4)
+                assert dut.o_pd_redirect_slot2.value, label
+                assert bool(dut.o_pd_redirect_taken.value) == taken, label
+                assert int(dut.o_pd_redirect_target.value) == target & MASK_XLEN, label
+                assert not dut.o_pd_redirect_ras_push.value, label
+                assert not dut.o_pd_redirect_ras_pop.value, label
+                assert not dut.o_pd_backing_refresh.value, label
+            _clear_inputs(dut)
+            await _advance_cycle(dut)
+            assert not dut.o_pd_redirect.value, label
+
+
+@cocotb.test()
+async def test_slot2_bimodal_bit_needs_a_live_branch_in_slot2(dut: Any) -> None:
+    """A slot-2 bimodal bit does nothing for a bubble, a fault, or another instruction.
+
+    A slot-1 redirect also comes before it.
+    """
+    await _setup_test(dut)
+    pc = 0x8000_0C00
+    addi = _pack_i(imm=1, rs1=1, funct3=0, rd=1, opcode=OPC_OP_IMM)
+    branch = _pack_b(imm=64, rs2=2, rs1=1, funct3=0, opcode=OPC_BRANCH)
+    jal = _pack_jal(imm=0x80, rd=0)
+    second = _packet(pc + 4, branch, bp_dir_taken=True)
+    for packet in (
+        {**second, "sel_nop": True},
+        {**second, "fetch_fault": True},
+        {**second, "bp_dir_taken": False},
+        _packet(pc + 4, addi, bp_dir_taken=True),
+        _packet(pc + 4, jal, bp_dir_taken=True),
+    ):
+        _drive_if_packet(dut, _packet(pc, addi))
+        _drive_if_packet(dut, packet, slot2=True)
+        redirect, _, _, _ = await _backing_redirect(dut)
+        assert not redirect, packet
+
+    # Fetch does not pair two control instructions. The older one still wins.
+    for first, backing, target in (
+        (_packet(pc, jal), 0, 0x8000_2240),
+        (_packet(pc, branch, tage_valid=True, tage_taken=True), None, pc + 64),
+    ):
+        _drive_if_packet(dut, first)
+        _drive_if_packet(dut, second, slot2=True)
+        _drive_backing(dut, backing, target=target)
+        assert await _backing_redirect(dut) == (True, True, target, False), first
+
+
+@cocotb.test()
+async def test_slot2_bimodal_redirect_across_stall_and_flush(dut: Any) -> None:
+    """A slot-2 bimodal redirect holds through a stall, fires once, and dies in a flush."""
+    await _setup_test(dut)
+    fallback = _slot2_bimodal(dut)
+    pc = 0x8000_0800
+    addi = _pack_i(imm=1, rs1=1, funct3=0, rd=1, opcode=OPC_OP_IMM)
+    branch = _pack_b(imm=40, rs2=2, rs1=1, funct3=0, opcode=OPC_BRANCH)
+    other = _pack_b(imm=-20, rs2=2, rs1=1, funct3=0, opcode=OPC_BRANCH)
+
+    def drive(base: int, instruction: int, **fields: bool) -> None:
+        _drive_if_packet(dut, _packet(base, addi))
+        _drive_if_packet(dut, _packet(base + 4, instruction, **fields), slot2=True)
+
+    drive(pc, branch, bp_dir_taken=True)
+    await _advance_cycle(dut)
+    _drive_pipeline_ctrl(dut, {"stall": True})
+    drive(pc + 8, other, tage_valid=True, bp_dir_taken=True)
+    for cycle in range(4):
+        assert bool(dut.o_pd_redirect.value) == fallback, cycle
+        if fallback:
+            assert dut.o_pd_redirect_slot2.value and dut.o_pd_redirect_taken.value
+            assert int(dut.o_pd_redirect_target.value) == pc + 4 + 40, cycle
+        await _advance_cycle(dut)
+    # On release the redirect discards the packet that IF presents beside it.
+    _drive_pipeline_ctrl(dut, {})
+    drive(pc + 8, other, bp_dir_taken=True)
+    await _advance_cycle(dut)
+    assert _read_pd_packet(dut, slot2=True)["inject_nop"] == fallback
+    assert not dut.o_pd_redirect.value
+    _clear_inputs(dut)
+    await _advance_cycle(dut)
+
+    for stall in (False, True):
+        drive(pc, branch, bp_dir_taken=True)
+        if stall:
+            # The flush also clears a redirect that a stall holds.
+            await _advance_cycle(dut)
+            assert bool(dut.o_pd_redirect.value) == fallback
+        _drive_pipeline_ctrl(dut, {"flush": True, "stall": stall})
+        await _advance_cycle(dut)
+        assert not dut.o_pd_redirect.value, stall
+        _clear_inputs(dut)
+        await _advance_cycle(dut)
+        assert not dut.o_pd_redirect.value, stall
 
 
 @cocotb.test()

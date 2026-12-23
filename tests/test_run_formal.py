@@ -726,6 +726,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_shadow_capture", "cover_pair_direct"): 180,
     ("fetch_shadow_capture", "prove_pair_uncached"): 60,
     ("fetch_shadow_capture", "cover_pair_uncached"): 60,
+    ("if_slot2_precompute", "if_slot2_precompute_bmc"): 3600,
     ("if_prediction_walk_past", "bmc"): 1920,
     ("if_prediction_walk_past", "prove_queue_source"): 1200,
     ("if_prediction_walk_past", "continuity"): 1620,
@@ -4560,8 +4561,18 @@ FORMAL_TARGETS = [
         "pins match the original PD and history stages with fast-taken ITTAGE call links restored "
         "and taken fall-through candidates discarded. With cold return redirects enabled they "
         "match on traces that exclude every cold-return pattern, including one in the data of "
-        "a slot-2 bubble",
-        tasks=("bmc", "prove", "prove_cold_return", "cover", "cover_cold_return"),
+        "a slot-2 bubble. With the slot-2 bimodal fallback on they match on every packet except "
+        "a slot-2 branch that only its bimodal bit predicts taken",
+        tasks=(
+            "bmc",
+            "bmc_slot2_bimodal",
+            "prove",
+            "prove_cold_return",
+            "prove_slot2_bimodal",
+            "cover",
+            "cover_cold_return",
+            "cover_slot2_bimodal",
+        ),
     ),
     FormalTarget(
         "tage_predictor_twin.sby",
@@ -4645,7 +4656,8 @@ FORMAL_TARGETS = [
         "Composed PD and ID stages dispatch slot 2's effective prediction and "
         "target equal to PD's slot-2 redirect while leaving slot 1 untouched, without and "
         "with the vector floating-point decode. A cold return in either slot is "
-        "dispatched predicted taken to the stack top",
+        "dispatched predicted taken to the stack top. With the slot-2 bimodal fallback on, a "
+        "branch without a tag hit redirects on its bimodal bit",
         tasks=(
             "pd_id_slot2_bmc",
             "pd_id_slot2_cover",
@@ -4653,6 +4665,8 @@ FORMAL_TARGETS = [
             "pd_id_slot2_vector_cover",
             "pd_id_cold_return_bmc",
             "pd_id_cold_return_cover",
+            "pd_id_slot2_bimodal_bmc",
+            "pd_id_slot2_bimodal_cover",
         ),
     ),
     FormalTarget(
@@ -4660,12 +4674,16 @@ FORMAL_TARGETS = [
         "IF precomputed slot-2 TAGE coverage, lookup select, branch flag, target "
         "candidates, PC step, pairing validity and drain count match direct references "
         "across empty bypass, partial bypass, and queued packets. With the halfword key on, both "
-        "slots' tagged coverage, lookups and directions match the halfword each slot starts in",
+        "slots' tagged coverage, lookups and directions match the halfword each slot starts in. "
+        "Slot 2's bimodal bit is its own halfword's with the slot-2 bimodal fallback on, and zero "
+        "with it off",
         tasks=(
             "if_slot2_precompute_bmc",
             "if_slot2_precompute_cover",
             "if_slot2_halfword_bmc",
             "if_slot2_halfword_cover",
+            "if_slot2_bimodal_bmc",
+            "if_slot2_bimodal_cover",
         ),
     ),
     FormalTarget(
@@ -8020,6 +8038,14 @@ SBY_TASKS = [
         "Reachability of a dispatched cold return redirect in each slot",
     ),
     (
+        "pd_id_slot2_bimodal_bmc",
+        "Bounded PD and ID composition check with the slot-2 bimodal fallback on",
+    ),
+    (
+        "pd_id_slot2_bimodal_cover",
+        "Reachability of a slot-2 redirect on the bimodal bit and of its veto by a tag hit",
+    ),
+    (
         "if_slot2_precompute_bmc",
         "Bounded IF slot-2 TAGE coverage, decode, target, pairing and drain check",
     ),
@@ -8054,6 +8080,26 @@ SBY_TASKS = [
     (
         "tage_start_cover",
         "Reachability of tagged lookups for every start, word and queue source",
+    ),
+    (
+        "if_slot2_bimodal_bmc",
+        "Bounded IF slot-2 check with its bimodal bit sent to PD",
+    ),
+    (
+        "if_slot2_bimodal_cover",
+        "Reachability of a slot-2 branch with its bimodal bit set, and the slot-2 packets",
+    ),
+    (
+        "bmc_slot2_bimodal",
+        "Bounded comparison with the slot-2 bimodal fallback on, without the branches it redirects",
+    ),
+    (
+        "prove_slot2_bimodal",
+        "Unbounded comparison with the slot-2 bimodal fallback on, without the branches it redirects",
+    ),
+    (
+        "cover_slot2_bimodal",
+        "Reachability of a tagged slot-2 branch with its bimodal bit set, and the comparison events",
     ),
     ("coh_rs_payload4_prove", "Coherent payload storage equality at four entries."),
     ("coh_rs_payload8_prove", "Coherent payload storage equality at eight entries."),
@@ -12519,11 +12565,13 @@ def test_predictor_twins_use_the_core_connections() -> None:
         core_name = pin(core_hist, bus)
         assert pin(twin_hist, bus) == name
         expected = "{" + ",".join(expr(core, f"{core_name}[{s}]") for s in (1, 0)) + "}"
+        # The twin takes the core's package switch as a parameter.
+        expected = expected.replace("riscv_pkg::Slot2BimodalFallback", "SLOT2_BIMODAL")
         assert expr(twin, name).replace("i.", "") == expected
 
 
 def test_fetch_contract_selects_its_mutation_cases() -> None:
-    """Editing the shared monitor selects the IF case and both PD cases."""
+    """Editing the shared monitor selects the IF case and the history twin's PD cases."""
     from formal_selection import FIXTURE_PROOFS, ROOT, affected_nodes
 
     prefix = "tests/test_predictor_mutations.py::test_predictor_rejects_difference"
@@ -12533,6 +12581,7 @@ def test_fetch_contract_selects_its_mutation_cases() -> None:
         f"{prefix}[fetch_slot2_branch]",
         f"{prefix}[direction_history]",
         f"{prefix}[pd_indirect_class]",
+        f"{prefix}[slot2_bimodal_gate]",
     }
     unknown = f"{prefix}[unmapped]"
     with pytest.raises(ValueError, match="No proof mapping"):
@@ -14500,7 +14549,8 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         "not converted: plain opt after its setundef",
         {
             "if_slot2_precompute_bmc if_slot2_precompute_cover "
-            "if_slot2_halfword_bmc if_slot2_halfword_cover": ["opt"],
+            "if_slot2_halfword_bmc if_slot2_halfword_cover "
+            "if_slot2_bimodal_bmc if_slot2_bimodal_cover": ["opt"],
         },
     ),
     "imem_predecode_twin": (
@@ -15872,7 +15922,7 @@ PREDICTOR_ASSERTION_TASKS = {
         (
             "pd_history_twin",
             ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-            "7cb3df7fde49775df236860a9b950d21d9d490fff6bf5ab6c005a022f2b78a02",
+            "a4e9e4f062c5758e402e04a71c6c60820d186343cf885bd7ac1083d2ffeda35e",
             (12, 3, 7),
         ),
         (
@@ -15908,10 +15958,23 @@ PREDICTOR_ASSERTION_TASKS |= {
 PREDICTOR_ASSERTION_TASKS |= {
     ("pd_history_twin", task): (
         ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-        "cb926cb4d37ec47c4b11f8afbe8793d3dde456e8e40bb3e6ac649347c2a9d948",
+        "2a9a222bdc21df7541cfdb713ece71ed279c9d9804fd715d5abb02c4863a54cc",
         depth,
     )
     for task, depth in (("prove_cold_return", 3), ("cover_cold_return", 7))
+}
+# The candidate runs with the slot-2 bimodal fallback on here.
+PREDICTOR_ASSERTION_TASKS |= {
+    ("pd_history_twin", task): (
+        ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
+        "a11955c60674b19009c5116a2adfe92e4ffb9ccbddfc5981b6d40674e9e87d64",
+        depth,
+    )
+    for task, depth in (
+        ("bmc_slot2_bimodal", 12),
+        ("prove_slot2_bimodal", 3),
+        ("cover_slot2_bimodal", 7),
+    )
 }
 
 
@@ -15924,7 +15987,11 @@ def check_predictor_assertion_task(
 ) -> None:
     """Require the registered checks and the projection for this assertion task."""
     sources, expected, depth = PREDICTOR_ASSERTION_TASKS[target, task]
-    mode = task.removesuffix("_halfword_key").removesuffix("_cold_return")
+    mode = (
+        task.removesuffix("_halfword_key")
+        .removesuffix("_cold_return")
+        .removesuffix("_slot2_bimodal")
+    )
     projection = (
         "chformal -assert -remove" if mode == "cover" else "chformal -cover -remove"
     )

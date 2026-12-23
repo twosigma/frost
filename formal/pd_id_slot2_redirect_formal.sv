@@ -33,12 +33,15 @@
  * VECTOR selects id_stage's decode: 0 for the default build, 1 to add the
  * vector floating-point decode. COLD_RETURN lets PD redirect a return that
  * neither BTB predicted. Such a redirect pops the stack, and ID dispatches its
- * slot predicted taken to the packet's stack top.
+ * slot predicted taken to the packet's stack top. SLOT2_BIMODAL lets PD
+ * redirect a slot-2 conditional branch on its bimodal bit and adds PD's checks
+ * of that rule.
  */
 module pd_id_slot2_redirect_formal #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter bit VECTOR = 1'b0,
-    parameter bit COLD_RETURN = 1'b0
+    parameter bit COLD_RETURN = 1'b0,
+    parameter bit SLOT2_BIMODAL = 1'b0
 ) (
     input logic i_clk,
     input riscv_pkg::pipeline_ctrl_t i_pipeline_ctrl,
@@ -84,8 +87,9 @@ module pd_id_slot2_redirect_formal #(
   logic                      [     1:0] pd_cond_branch;
 
   pd_stage #(
-      .XLEN       (XLEN),
-      .COLD_RETURN(COLD_RETURN)
+      .XLEN         (XLEN),
+      .COLD_RETURN  (COLD_RETURN),
+      .SLOT2_BIMODAL(SLOT2_BIMODAL)
   ) u_pd_stage (
       .i_clk,
       .i_pipeline_ctrl,

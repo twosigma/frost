@@ -1,0 +1,5 @@
+{
+  "local-slot2-bimodal": {
+    "description": "Passing pytest call times of the seven slot-2 bimodal proof tasks and three mutation cases, based on 9c463af974e474f33547880e92f5c64880f5c36c, in the pinned frost image. ci_parallel.py formal ran them once with two workers while other builds loaded the 64-thread host. The container had no four-CPU limit, so the records leave out parallel_workers and the plan adds the two-worker factor. Times exclude setup and teardown."
+  }
+}
