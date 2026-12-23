@@ -1140,6 +1140,7 @@ unretired PC, including NOPs, determines the exact interrupt `mepc`.
 |---|---|
 | `ittage_predictor` | Indirect target allocation, provider confidence, usefulness across a target replacement, lookup capture and convergence of independently initialized table copies. |
 | `bpred_probe` | Checks the retired count and at most 32 mispredictions per 256-call phase. Reports slot-2, jump-table and correlated-branch results. |
+| `tage_predictor`, `tage_predictor_halfword_key` | Tagged direction allocation, provider and usefulness counters, forwarding between back-to-back trainings and table copies. Random rows and 6,000 random clocks of lookups and trainings are compared with a scalar predictor ([`scalar_tage.py`](../verif/cocotb_tests/scalar_tage.py)) that looks up one instruction at a time, for all four halfwords of a window. The second key sets `HALFWORD_KEY`, which gives the halfwords of a word separate entries. |
 | `mispen_probe` | Requires all 30 UART rows, positive cycle and instruction counts, and more conditional misses in the varying run than in the predictable run. |
 | `pd_itt_slot2` | Checks that a slot-1 branch veto keeps its fall-through when a killed slot-2 JALR has a trained target. The callee checks its return address and call count. |
 | `bpred_trap_pair_test` | Checks fetch pairing, PD redirect suppression, and exact trap/return state across `ebreak`, `c.ebreak`, `ecall`, `xret`, trapping `wfi`, and reserved compressed and 32-bit encodings in both slots and both orders under primary BTB, backing BTB, ITTAGE and TAGE hits. |
@@ -2430,14 +2431,16 @@ holdoff, and require the next two-slot bundle to dispatch exactly once.
 
 Run `./scripts/frost.py cocotb <key>` to select one of these app-free
 front-end benches. Unit Tests H runs the two standalone modules. Unit
-Tests B runs the three stage benches, and Unit Tests F runs `if_stage_btb_512`.
+Tests B runs the three stage benches, Unit Tests F runs `if_stage_btb_512`, and
+Unit Tests I runs `if_stage_halfword_key`.
 
 | Key | Checks |
 | --- | --- |
 | `fetch_dir_4b` | Compares the four predictions before and after commit training with a banked saturating-counter model. One-hot predictions distinguish the two word orders, including the last row wrapping to row zero. A fixed-seed stream mixes collisions with unrelated writes. |
 | `instruction_type_decoder` | Checks all 32,768 opcode, funct3 and funct5 combinations against a raw class table. Additional cases vary atomic ordering and rs2, CSR address and immediate, privileged encodings and return-stack hints. |
 | `id_stage` | Checks the load width carried in funct3 and legality in both slots. Reserved LOAD/111 retains its raw unsigned and load flags but cannot allocate a load queue entry. Both access and page faults check the fault address and prediction match at address wrap. |
-| `if_stage` | Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. |
+| `if_stage` | Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. Over 12,000 random clocks of memory waits, stalls, redirects, faults and training, the tagged lookup of every delivered instruction equals a scalar predictor's lookup of its own PC, with the history and tables of the clock that fetched its window. The case requires each start, bank, window word and queue source in both slots, lookups that do not cover their word, allocation after a miss, and entries lost before training. |
+| `if_stage_halfword_key` | Runs the `if_stage` cases with `TAGE_HALFWORD_KEY=1`, where each halfword of a word has its own tagged entries. |
 | `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. |
 
 The fast BTB cases of `if_stage` fill every entry, find which words share one,
@@ -6051,6 +6054,8 @@ than running the complete workflow inventory.
 See the [formal guide](../formal/README.md) for the targets, what each one
 proves, and its assumptions. The `tage_predictor_twin` and `ittage_predictor_twin`
 targets compare every prediction and RAM port with the original predictors.
+The `*_halfword_key` tasks compare the upper halfword's results as well, with
+the direction predictor's `HALFWORD_KEY` set.
 The `pd_history_twin` target compares PD and history together across the register
 boundary, including both decode packets and all training outputs. When
 ITTAGE overrides a fast-taken call, the original PD omits the stack push.
@@ -6125,8 +6130,11 @@ owned indirect provider's read-stage update, removes redirect from the backing
 BTB held-read validity clear, corrupts the lookup direction-history fold, and
 flips the registered PD indirect-eligibility flag. The fetch case inverts the
 branch flag on the served second slot and requires the packet checker to
-identify that flag. Each anchor must match exactly once, and each case requires
-a counterexample at a named assertion and a saved solver trace.
+identify that flag. Three cases break the direction predictor's halfword key in
+the fetch stage: slot 2 takes the lower halfword's match, a table that missed
+keeps the word's tag, and the key is applied twice. Each anchor must match
+exactly once, and each case requires a counterexample at a named assertion and
+a saved solver trace.
 
 In formal CI, `test_fp_forward_wake_mutations.py` injects isolated
 RTL faults into private staged copies of the proofs for John Goodacre's
@@ -7599,8 +7607,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 583 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 21 in F, six in G, 41 in H and 12 in I. A includes `debug_conformance`,
+The nine jobs run 585 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 21 in F, six in G, 41 in H and 14 in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -7713,12 +7721,13 @@ full coverage measurements only.
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 
-Unit Tests I runs twelve benches with three workers. Under the 11.5 GB memory
+Unit Tests I runs fourteen benches with three workers. Under the 11.5 GB memory
 budget, the three large benches in the table below each reserve 10.5 GB or
-10.0 GB and run alone. Eight are small: `bram_ownership`, `x3_nic_gty_mac`,
-`vcu118_nic_gty_mac` and the five probe page filter benches. Their allowances
-come from full coverage runs. Each reserves 2.0 GB to 2.6 GB, so up to three
-of them can run together after the larger builds. For the first bench in the
+10.0 GB and run alone. Ten are small: `bram_ownership`, `x3_nic_gty_mac`,
+`vcu118_nic_gty_mac`, `if_stage_halfword_key`, `tage_predictor_halfword_key`
+and the five probe page filter benches. Their allowances come from full
+coverage runs. Each reserves 1.6 GB to 2.6 GB, so up to three of them can run
+together after the larger builds. For the first bench in the
 table, clean BRAM runs without coverage took 176.51 seconds with default
 initialization and 173.88 seconds with random start, peaking at 5.61 GB of
 cgroup memory; its 2,302-second allowance uses the measured full coverage
@@ -7729,10 +7738,14 @@ allowance uses the same floor. `cpu_top_debug_vector` has clean standard runs
 only (its peak is the sampled container cgroup `memory.current`, which
 includes page cache), so its 469-second allowance stays provisional until a
 full coverage run replaces it. The ordinary and toggle plans each total
-8,474 seconds including setup and coverage uploads. The twelfth bench,
-`cpu_top_mov_load_steer`, reserves the 8.1 GB `cpu_top` estimate, so one small
+8,474 seconds including setup and coverage uploads. The remaining
+bench, `cpu_top_mov_load_steer`, reserves the 8.1 GB `cpu_top` estimate, so one small
 bench can run beside it. Its 1,347-second allowance is 2.2 times its clean full
 coverage run.
+
+The peaks of `if_stage_halfword_key` and `tage_predictor_halfword_key` in the
+table are the largest sampled sums of resident memory over each bench's
+processes, with full coverage.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -7743,6 +7756,8 @@ coverage run.
 | `x3_nic_gty_mac` | — | 47.16 | 1.98 | 104 | 2.2 |
 | `vcu118_nic_gty_mac` | — | 47.31 | 1.97 | 105 | 2.2 |
 | `bram_ownership` | — | 66.36 | 2.17 | 146 | 2.6 |
+| `if_stage_halfword_key` | 47.37 | 81.80 | 1.75 | 180 | 2.0 |
+| `tage_predictor_halfword_key` | 27.87 | 34.83 | 1.30 | 77 | 1.6 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

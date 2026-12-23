@@ -1,12 +1,18 @@
 [tasks]
 if_slot2_precompute_bmc
 if_slot2_precompute_cover
+if_slot2_halfword_bmc halfword
+if_slot2_halfword_cover halfword
 
 [options]
 if_slot2_precompute_bmc: mode bmc
 if_slot2_precompute_bmc: depth 8
 if_slot2_precompute_cover: mode cover
 if_slot2_precompute_cover: depth 8
+if_slot2_halfword_bmc: mode bmc
+if_slot2_halfword_bmc: depth 8
+if_slot2_halfword_cover: mode cover
+if_slot2_halfword_cover: depth 8
 
 [engines]
 smtbmc boolector
@@ -17,6 +23,7 @@ read_verilog -D SYNTHESIS -sv sdp_dist_ram.sv
 read_verilog -D SYNTHESIS -sv fetch_parcel_queue.sv
 read_verilog -D SYNTHESIS -sv fetch_pc_decoupled.sv
 read_verilog -formal -D SYNTHESIS -D IF_SLOT2_PRECOMPUTE_FORMAL -sv if_stage.sv
+halfword: chparam -set TAGE_HALFWORD_KEY 1 if_stage
 hierarchy -top if_stage
 delete t:fetch_btb_2w t:fetch_dir_4b t:return_address_stack t:immu t:backing_btb t:tage_predictor t:ittage_predictor
 script free_undefined.ys
@@ -27,6 +34,12 @@ opt
 prep -flatten -top if_stage
 if_slot2_precompute_bmc: select -assert-count 20 t:$check r:FLAVOR=assert %i
 if_slot2_precompute_cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
+halfword: select -assert-count 24 t:$check r:FLAVOR=assert %i
+halfword: select -assert-count 13 t:$check r:FLAVOR=cover %i
+# TAGE_HALFWORD_KEY changes only the tagged lookups. The default task checks
+# the other assertions for both settings.
+if_slot2_halfword_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*f_if_slot1_tage_* c:*f_if_slot2_tage_* %u %d
+if_slot2_halfword_bmc: select -assert-count 8 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

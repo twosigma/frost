@@ -734,6 +734,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("if_prediction_walk_past", "width_cover"): 180,
     ("predictor_fetch_contract", "bmc"): 240,
     ("if_prediction_walk_past", "protect_cover"): 120,
+    ("if_prediction_walk_past", "tage_start_prove"): 300,
+    ("if_prediction_walk_past", "tage_start_cover"): 300,
     ("predictor_fetch_contract", "cover"): 180,
     ("predictor_fetch_contract", "cover_backing"): 1260,
     ("predictor_fetch_contract", "prove_addresses"): 120,
@@ -4541,8 +4543,17 @@ FORMAL_TARGETS = [
     FormalTarget(
         "tage_predictor_twin.sby",
         "Both direction banks, captured lookup, and every table RAM pin match "
-        "the original direction predictor with the index folded outside the predictor",
-        tasks=("bmc", "prove", "cover"),
+        "the original direction predictor with the index folded outside the predictor. With the "
+        "halfword key on, the upper-halfword results also match an original predictor whose "
+        "captured tags have bit 0 flipped",
+        tasks=(
+            "bmc",
+            "bmc_halfword_key",
+            "prove",
+            "prove_halfword_key",
+            "cover",
+            "cover_halfword_key",
+        ),
     ),
     FormalTarget(
         "ittage_predictor_twin.sby",
@@ -4613,8 +4624,14 @@ FORMAL_TARGETS = [
         "if_slot2_precompute.sby",
         "IF precomputed slot-2 TAGE coverage, lookup select, branch flag, target "
         "candidates, PC step, pairing validity and drain count match direct references "
-        "across empty bypass, partial bypass, and queued packets",
-        tasks=("if_slot2_precompute_bmc", "if_slot2_precompute_cover"),
+        "across empty bypass, partial bypass, and queued packets. With the halfword key on, both "
+        "slots' tagged coverage, lookups and directions match the halfword each slot starts in",
+        tasks=(
+            "if_slot2_precompute_bmc",
+            "if_slot2_precompute_cover",
+            "if_slot2_halfword_bmc",
+            "if_slot2_halfword_cover",
+        ),
     ),
     FormalTarget(
         "immu_page_offset.sby",
@@ -4673,7 +4690,8 @@ FORMAL_TARGETS = [
         "if_prediction_walk_past.sby",
         "Decoupled fetch stage enforces response width, F1 short-window geometry and resteer "
         "page-cross exactness, false-BTB resteer, slot-2 ordering, drain-availability exactness and emitted PC continuity; "
-        "covers interior-halfword false-BTB resteer, real slot-2 packets, an indirect hit after a reserved compressed parcel, and a hit across the target-address region",
+        "covers interior-halfword false-BTB resteer, real slot-2 packets, an indirect hit after a reserved compressed parcel, and a hit across the target-address region. "
+        "With the halfword key on, both slots carry the tagged lookup of the word and halfword they start in",
         tasks=(
             "bmc",
             "prove_queue_source",
@@ -4682,6 +4700,8 @@ FORMAL_TARGETS = [
             "width_prove",
             "width_cover",
             "protect_cover",
+            "tage_start_prove",
+            "tage_start_cover",
         ),
     ),
     FormalTarget(
@@ -7928,6 +7948,34 @@ SBY_TASKS = [
     (
         "if_slot2_precompute_cover",
         "Reachability of live and stall-replayed slot-2 TAGE-covered packets",
+    ),
+    (
+        "if_slot2_halfword_bmc",
+        "Bounded check of both slots' tagged coverage, lookup and direction with the halfword key on",
+    ),
+    (
+        "if_slot2_halfword_cover",
+        "Reachability of upper-halfword starts in both slots from the bypasses and the queue",
+    ),
+    (
+        "bmc_halfword_key",
+        "Bounded comparison with the halfword key on, both halfwords of every table",
+    ),
+    (
+        "prove_halfword_key",
+        "Unbounded comparison with the halfword key on, both halfwords of every table",
+    ),
+    (
+        "cover_halfword_key",
+        "Reachability of halfwords with different hits and directions, and the comparison events",
+    ),
+    (
+        "tage_start_prove",
+        "Unbounded ownership of each slot's tagged lookup by its start word and halfword",
+    ),
+    (
+        "tage_start_cover",
+        "Reachability of tagged lookups for every start, word and queue source",
     ),
     ("coh_rs_payload4_prove", "Coherent payload storage equality at four entries."),
     ("coh_rs_payload8_prove", "Coherent payload storage equality at eight entries."),
@@ -13474,6 +13522,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "width_prove",
             "width_cover",
             "protect_cover",
+            "tage_start_prove",
+            "tage_start_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "cdb_live_value_restore": ["prove", "cover"],
@@ -14371,7 +14421,8 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "if_slot2_precompute": (
         "not converted: plain opt after its setundef",
         {
-            "if_slot2_precompute_bmc if_slot2_precompute_cover": ["opt"],
+            "if_slot2_precompute_bmc if_slot2_precompute_cover "
+            "if_slot2_halfword_bmc if_slot2_halfword_cover": ["opt"],
         },
     ),
     "imem_predecode_twin": (
@@ -15749,17 +15800,30 @@ PREDICTOR_ASSERTION_TASKS = {
         (
             "tage_predictor_twin",
             ("predictor_table_twin.sv",),
-            "f2ea5071b8098c7c6598927c705b0f9a0418ecb12e2aca8188fe2b5f12a4418b",
+            "93e10ffda309c7f1f18a6c2beea7d458fd329404843eecee6be68f99d96c4f7e",
             (5, 2, 5),
         ),
         (
             "ittage_predictor_twin",
             ("predictor_table_twin.sv",),
-            "a2f9520e9c188a50ebcab346bb6b9e1f812f939080ac37b1fd437d1acaf7d0f6",
+            "bfd93bd773c620f482ad5df6a3bafe77432a91c673a8066aaae1e8c69492c5a5",
             (5, 2, 5),
         ),
     )
     for task, depth in zip(("bmc", "prove", "cover"), depths, strict=True)
+}
+# The candidate runs with the halfword key on here.
+PREDICTOR_ASSERTION_TASKS |= {
+    ("tage_predictor_twin", task): (
+        ("predictor_table_twin.sv",),
+        "7fbe4ed9a9d1cc208cc7388ecc0d03eb8e098f78ab6262d1569d977245503376",
+        depth,
+    )
+    for task, depth in (
+        ("bmc_halfword_key", 5),
+        ("prove_halfword_key", 2),
+        ("cover_halfword_key", 5),
+    )
 }
 
 
@@ -15772,10 +15836,11 @@ def check_predictor_assertion_task(
 ) -> None:
     """Require the registered checks and the projection for this assertion task."""
     sources, expected, depth = PREDICTOR_ASSERTION_TASKS[target, task]
+    mode = task.removesuffix("_halfword_key")
     projection = (
-        "chformal -assert -remove" if task == "cover" else "chformal -cover -remove"
+        "chformal -assert -remove" if mode == "cover" else "chformal -cover -remove"
     )
-    if cfg.options != {"mode": task, "depth": str(depth)} or cfg.engines != [
+    if cfg.options != {"mode": mode, "depth": str(depth)} or cfg.engines != [
         ["smtbmc", "boolector"]
     ]:
         raise sby_config.ConfigError(

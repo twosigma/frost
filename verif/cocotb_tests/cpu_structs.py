@@ -61,6 +61,9 @@ TAGE_LOOKUP_FIELDS = [
     ("alt_tagged_taken", 1),
 ]
 
+# tage_match_t
+TAGE_MATCH_FIELDS = TAGE_LOOKUP_FIELDS[2 * TAGE_TABLES :]
+
 # from_if_to_pd_t
 IF_TO_PD_FIELDS = [
     ("program_counter", XLEN),

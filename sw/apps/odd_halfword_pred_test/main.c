@@ -18,7 +18,8 @@
  * Directed test for odd-halfword slot-1 fast-BTB predictions, non-crossing
  * pending-prediction handoffs to odd targets, cache-line- and page-spanning
  * 32-bit branches/calls (including a faulting second page and RAS integrity),
- * and overlapping 32-bit instructions across odd BTB entries.
+ * overlapping 32-bit instructions across odd BTB entries, and two compressed
+ * branches with opposite outcomes in one word.
  */
 
 #include <stddef.h>
@@ -31,6 +32,8 @@ extern uint64_t ohp_case1a_loop(uint64_t iters);
 extern uint64_t ohp_case1b_loop(uint64_t iters);
 extern uint64_t ohp_case2_loop(uint64_t iters);
 extern uint64_t ohp_case3a_line_end(uint64_t iters);
+extern uint64_t ohp_case5a_loop(uint64_t iters);
+extern uint64_t ohp_case5b_loop(uint64_t iters);
 
 extern uint64_t ohp_case4a_train(uint64_t a0, uint64_t a1, uint64_t a2);
 extern uint64_t
@@ -55,6 +58,10 @@ extern char ohp_case2_bne[];
 extern char ohp_case3a_base[];
 extern char ohp_case3a_call[];
 extern char ohp_case3a_bne[];
+extern char ohp_case5a_head[];
+extern char ohp_case5a_pair[];
+extern char ohp_case5b_head[];
+extern char ohp_case5b_pair[];
 extern char ohp_page_caller[];
 extern char ohp_page0[];
 extern char ohp_page0_span_jal[];
@@ -356,7 +363,9 @@ static int check_pinned_layout(void)
              ((uintptr_t) ohp_case4b_train - (uintptr_t) ohp_case4b_overlap == 0x0au) &&
              ((uintptr_t) ohp_case4c_train - (uintptr_t) ohp_case4c_overlap == 0x0cu) &&
              ((uintptr_t) ohp_page0_span_jal - (uintptr_t) ohp_page0 == 0xffeu) &&
-             ((uintptr_t) ohp_page0_end - (uintptr_t) ohp_page0 == 0x1000u);
+             ((uintptr_t) ohp_page0_end - (uintptr_t) ohp_page0 == 0x1000u) &&
+             ((uintptr_t) ohp_case5a_pair - (uintptr_t) ohp_case5a_head == 0x08u) &&
+             ((uintptr_t) ohp_case5b_pair - (uintptr_t) ohp_case5b_head == 0x0cu);
     uart_printf("%s pinned alignment layout check\n", ok ? "[PASS]" : "[FAIL]");
     return ok;
 }
@@ -411,6 +420,22 @@ int main(void)
                                ohp_case4c_train,
                                ohp_case4c_overlap,
                                0xffffffffa0190055ull);
+    /* Without TageHalfwordKey the two branches share their tagged entries, so
+     * one of them can mispredict whenever their outcomes differ. */
+    all_ok &= run_loop_case("5a opposite compressed branches in an even word",
+                            ohp_case5a_loop,
+                            64u,
+                            (64ull << 16) | 1296ull,
+                            176u,
+                            64u,
+                            464u);
+    all_ok &= run_loop_case("5b opposite compressed branches in an odd word",
+                            ohp_case5b_loop,
+                            64u,
+                            (64ull << 16) | 1296ull,
+                            176u,
+                            64u,
+                            528u);
 
     uart_puts(all_ok ? "<<PASS>>\n" : "<<FAIL>>\n");
     for (;;) {

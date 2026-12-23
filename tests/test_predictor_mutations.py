@@ -37,6 +37,7 @@ class Mutation:
     original: str
     changed: str
     assertions: tuple[str, ...]
+    task: str = "bmc"
 
 
 MUTATIONS = {
@@ -94,6 +95,35 @@ MUTATIONS = {
             "p_write_data",
         ),
     ),
+    "halfword_precompute": Mutation(
+        "if_slot2_precompute",
+        "if_stage.sv",
+        # Slot 2 must use its own halfword's match, not the lower halfword's.
+        "s2_tage_pv_p2[1][s2_tage_half_p2] :\n      s2_tage_pv_p2[0][s2_tage_half_p2];",
+        "s2_tage_pv_p2[1][0] :\n      s2_tage_pv_p2[0][0];",
+        ("f_if_slot2_tage_valid_exact",),
+        task="if_slot2_halfword_bmc",
+    ),
+    "halfword_miss_tag": Mutation(
+        "if_slot2_precompute",
+        "if_stage.sv",
+        # A table that missed also needs the halfword's key, for allocation.
+        "result.tag[t] = word.tag[t] ^ riscv_pkg::TageTagBits'(half);",
+        "result.tag[t] = word.tag[t] ^\n"
+        "          riscv_pkg::TageTagBits'(half && word.hit[half][t]);",
+        ("f_if_slot1_tage_lookup_exact", "f_if_slot2_tage_lookup_exact"),
+        task="if_slot2_halfword_bmc",
+    ),
+    "halfword_double_key": Mutation(
+        "if_slot2_precompute",
+        "if_stage.sv",
+        # A key applied twice cancels and leaves the lower halfword's tag.
+        "result.tag[t] = word.tag[t] ^ riscv_pkg::TageTagBits'(half);",
+        "result.tag[t] = word.tag[t] ^ riscv_pkg::TageTagBits'(half) ^\n"
+        "          riscv_pkg::TageTagBits'(half);",
+        ("f_if_slot1_tage_lookup_exact", "f_if_slot2_tage_lookup_exact"),
+        task="if_slot2_halfword_bmc",
+    ),
 }
 
 
@@ -117,7 +147,7 @@ def test_predictor_rejects_difference(tmp_path: Path, case: str) -> None:
     logfile = tmp_path / "sby.log"
     with logfile.open("w", encoding="utf-8") as log:
         result = subprocess.run(
-            ["sby", "-f", "-d", str(run), proof.name, "bmc"],
+            ["sby", "-f", "-d", str(run), proof.name, mutation.task],
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,

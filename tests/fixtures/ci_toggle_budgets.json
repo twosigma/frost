@@ -508,9 +508,10 @@
         "ci_unit_budgets.json#/local_measurements/33",
         "ci_unit_budgets.json#/local_measurements/34",
         "ci_unit_budgets.json#/local_measurements/35",
-        "ci_unit_budgets.json#/local_measurements/36"
+        "ci_unit_budgets.json#/local_measurements/36",
+        "ci_unit_budgets.json#/local_measurements/37"
       ],
-      "projection_note": "The two large benches measured in ci_unit_budgets.json#/local_measurements/25 and #/local_measurements/32 have allowances from those clean runs and the cpu_top_vector_store_routes coverage floor. The cpu_top_debug_vector allowance uses the clean standard run in ci_unit_budgets.json#/local_measurements/31. The cpu_top_mov_load_steer allowance uses the full coverage run in ci_unit_budgets.json#/local_measurements/34. Each of these four reserves more than half the memory budget, so they run one after the other. The other eight benches have full coverage runs in ci_unit_budgets.json#/local_measurements/33, #/local_measurements/35 and #/local_measurements/36, and up to three of them run together."
+      "projection_note": "The two large benches measured in ci_unit_budgets.json#/local_measurements/25 and #/local_measurements/32 have allowances from those clean runs and the cpu_top_vector_store_routes coverage floor. The cpu_top_debug_vector allowance uses the clean standard run in ci_unit_budgets.json#/local_measurements/31. The cpu_top_mov_load_steer allowance uses the full coverage run in ci_unit_budgets.json#/local_measurements/34. Each of these four reserves more than half the memory budget, so they run one after the other. The other ten benches have full coverage runs in ci_unit_budgets.json#/local_measurements/33, #/local_measurements/35, #/local_measurements/36 and #/local_measurements/37, and up to three of them run together."
     },
     "Real Programs (Vector programs, CSR ordering)": {
       "observed_seconds": 0,

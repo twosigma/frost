@@ -421,6 +421,21 @@ above its provider whose entry is not useful, and when every candidate is
 useful each counts down, which ages out entries that stop being useful (a
 periodic halving of every counter changed no workload by more than 0.04
 mispredictions per 1,000 instructions in the trace model, so there is none).
+
+A tag stands for a word, so two branches that start in the two halfwords of
+one word share entries. Fetched together, they look up with the same history,
+and each trains the other's counter: when they go opposite ways, both keep
+mispredicting. `riscv_pkg::TageHalfwordKey` gives each halfword its own
+entries. An instruction that starts in the upper halfword, including a 32-bit
+one that ends in the next word, looks up and trains with bit 0 of every
+table's tag inverted. The switch is 0, so both halfwords use the word's tag.
+With it set, the predictor compares each entry it reads with both tags and
+returns two results per word. `if_stage` carries both with the window, in 14
+more bits, and uses the one of the halfword where an instruction starts. The
+lookup it saves for the branch holds the inverted tag in every table, matching
+or not, so commit trains and allocates that halfword's entries without knowing
+the halfword. Both halfwords use the same index, so they compete for one row
+in each table.
 The path history: every taken control-flow instruction shifts bits [3:2] of
 its target into a 64-bit history, which the indirect target predictor
 hashes. `tage_history` pushes the target bits the cycle after
@@ -2473,6 +2488,7 @@ The fast-lookup training contract is pinned per mechanism:
 | Fault suppression and fault-packet veto | `if_fault_ras_veto` formal proof (`bmc`, `cover`, `prove`, and `prove_slot2_veto_redundant` proving intact `if_stage` never pairs a faulting slot 2, clears `btb_predicted_taken` on fetch faults, vetoes F0 spanning RAS ops on word-0 faults, and restores RAS on spanning second-word faults), `if_stage` unit bench, and `odd_halfword_pred_test` |
 | Invalidation events and four-cycle hold | `btb_invalidate_hold` formal proof, `if_stage` unit bench (`test_btb_invalidate_four_cycle_hold`), `btb_mode_alias_test` (bare/Sv39 switch), `smc_predict_test` (`FENCE.I`), `debug_progbuf_btb_test` (Debug Mode), and `fast_btb_contract_test` (`SFENCE.VMA` and `satp` writes, with the retired-PC check `next_pc_expected_q` and reach assertions) |
 | Backing BTB no-clear-all vetoes | `pd_backing_redirect` formal proof (`prove_indirect`), `pd_stage` bench (non-jump, illegal, fault, bubble, and size-mismatch vetoes in both slots), live `p_pd_redirect_registered_veto_exact` and `p_pd_redirect_target_boundary_exact` in `pd_stage`, and `fast_btb_contract_test` |
+| Halfword key of the tagged direction predictor (`TageHalfwordKey`) | `tage_predictor_twin` (`*_halfword_key` tasks: both halfwords' matches), `if_prediction_walk_past` (`tage_start_prove`: each slot's lookup belongs to its start) and `if_slot2_precompute` (`if_slot2_halfword_bmc`: the precomputed slot-2 selection), the `tage_predictor` and `if_stage` benches against a scalar predictor with the switch off and on (`*_halfword_key`), and the opposite branch pairs of `odd_halfword_pred_test` |
 | ITTAGE overrides of taken fast hits | `pd_backing_redirect` proves the push and pop controls in both slots. `pd_history_twin` checks the replayed link. `cpu_top_boundary` checks the restored stack on a call and a plain jump and the matching RET prediction. |
 
 Most front-end modules and `cpu_ooo` glue submodules have their own cocotb

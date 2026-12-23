@@ -2261,6 +2261,11 @@ package riscv_pkg;
   localparam int unsigned TageHist4Bits = 128;
   localparam int unsigned TageIndexBits = 9;
   localparam int unsigned TageTagBits = 10;
+  // Give the two halfwords of a word separate direction entries. An
+  // instruction that starts in the upper halfword looks up and trains with
+  // bit 0 of each table's tag inverted. Off: every instruction of the word
+  // uses the word's tags, so two compressed branches in it share entries.
+  localparam bit TageHalfwordKey = 1'b0;
   localparam int unsigned TagePathBits = 2;
   // The predictor hashes word-address bits [TageLookupHiBit:2] of the lookup
   // PC: the index's two slices end there and the tag's begins at bit 2.
@@ -2294,6 +2299,17 @@ package riscv_pkg;
     logic alt_tagged_taken;
   } tage_lookup_t;
   localparam int unsigned TageLookupBits = TageTables * (TageIndexBits + TageTagBits + 1) + 3;
+
+  // The fields of a tagged lookup that depend on the compared tags, for a
+  // word's upper halfword. Its indices are the word's, and its tags differ
+  // from the word's in bit 0 only.
+  typedef struct packed {
+    logic [TageTables-1:0] hit;
+    logic taken;
+    logic alt_tagged;
+    logic alt_tagged_taken;
+  } tage_match_t;
+  localparam int unsigned TageMatchBits = TageTables + 3;
 
   // One bank's registered indirect-target lookup: each table's index and tag
   // and whether it matched. Saved with a JALR to train the same entries at
