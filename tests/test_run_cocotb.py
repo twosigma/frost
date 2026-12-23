@@ -11654,6 +11654,8 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/purecap/svyrg_base.S",
         "tests/purecap/tagrt.S",
         "tests/purecap/tagsoak.S",
+        "tests/purecap/capsoak.S",
+        "tests/purecap/capsoak_sv39.S",
         "tests/purecap/cbo.S",
         "tests/purecap/misaligned.S",
     ),
@@ -11706,6 +11708,27 @@ RVY_DIRECTED_TAG_LANES: dict[str, CocotbRunConfig] = {
             ("FROST_TAG_EXTERNAL_MIN", "tagged_writes=1,tagged_reads=1"),
         ),
     ),
+    # The random-access soaks run against a model in M-mode and under Sv39.
+    # The small caches keep their DDR window's lines on the move. A run counts
+    # only if tags went to memory and came back (a tag line was started and
+    # then answered an access), and if a write-back held back a request for its
+    # own line until memory answered the write: a request that passed it could
+    # pair the line's old bytes with new tags.
+    **{
+        f"tests/purecap/{program}.S": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            rerun_after_reset=False,
+            verilator_extra_args=RVY_DIRECTED_TAG_ARGS,
+            extra_env=(
+                ("COCOTB_MAX_CYCLES", "3000000"),
+                ("FROST_TAG_CONTROLLER_WATCH", "1"),
+                ("FROST_TAG_CONTROLLER_MIN", "new_clear=1,cache_hit=1,held_wb=1"),
+                ("FROST_TAG_EXTERNAL_MIN", "tagged_writes=1,tagged_reads=1"),
+            ),
+        )
+        for program in ("capsoak", "capsoak_sv39")
+    },
 }
 
 

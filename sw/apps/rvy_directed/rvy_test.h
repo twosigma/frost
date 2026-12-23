@@ -64,6 +64,9 @@
 // second level at DDR_PT + 0x1000. FROST's page-table walker reads PTEs
 // from cached DDR only, so they are not in low RAM.
 #define DDR_PT 0x80300000
+// The window of capsoak.S and capsoak_sv39.S (their model and log are at
+// DDR_SCRATCH2 + 0x8000).
+#define CAPSOAK_DDR 0x80040000
 
 // CSR numbers (the assembler does not know every RVY name).
 #define CSR_DDC 0x03f

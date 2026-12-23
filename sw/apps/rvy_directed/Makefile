@@ -28,9 +28,10 @@
 #                      through a switch to capability pointer mode
 #
 # Each program is one assembly source with its own _start (rvy_test.h); no C
-# runtime. All three profiles are assembled by the RVY LLVM, which is also an
-# ordinary RV64 assembler; the images are made by GNU objcopy as in
-# purecap.mk. Outputs go to build/<profile>/<program>/ under the names every
+# runtime. A C file of the program's name beside it, if there is one, holds
+# functions the program calls. All three profiles are assembled by the RVY
+# LLVM, which is also an ordinary RV64 assembler; the images are made by GNU
+# objcopy as in purecap.mk. Outputs go to build/<profile>/<program>/ under the names every
 # FROST application has (sw.elf, sw.mem, sw64.mem, sw_ddr.mem, sw.bin,
 # sw.txt, sw.S), and the last program built is also copied to this directory,
 # where a lane looks for an application's images.
@@ -94,6 +95,7 @@ OBJDUMP := $(FROST_RVY_LLVM)/bin/llvm-objdump
 
 NAME := $(basename $(notdir $(TEST)))
 OUT  := build/$(PROFILE)/$(NAME)
+CSRC := $(wildcard $(basename $(TEST)).c)
 
 # No compressed instruction is emitted unless a program writes one: the
 # 16-bit forms under test are given by encoding.
@@ -105,6 +107,7 @@ ASFLAGS := -march=$(ARCH) -mabi=$(ABI) -mno-relax $(PDEF) -I. -nostdlib -static 
 # rebuilds the program.
 RVY_DIRECTED_ASFLAGS ?=
 ASFLAGS += $(RVY_DIRECTED_ASFLAGS)
+CFLAGS := -O2 -Wall -Wextra -Werror -mcmodel=medany -fno-jump-tables
 LDFLAGS := -nostdlib -static -fuse-ld=lld -Wl,--build-id=none -T link_rvy_directed.ld
 
 IMAGES := sw.elf sw.mem sw64.mem sw_ddr.mem sw.bin sw.txt sw.S
@@ -116,11 +119,12 @@ $(OUT)/asflags: FORCE
 	@mkdir -p $(OUT)
 	@echo '$(ASFLAGS)' | cmp -s - $@ || echo '$(ASFLAGS)' > $@
 
-# Programs may include shared code from tests/*/*.inc.
-$(OUT)/sw.elf: $(TEST) rvy_test.h $(wildcard tests/*/*.inc) link_rvy_directed.ld Makefile $(OUT)/asflags
+# Programs may include shared code from tests/*/*.inc and tests/*/*.c.
+$(OUT)/sw.elf: $(TEST) rvy_test.h $(wildcard tests/*/*.inc tests/*/*.c) link_rvy_directed.ld Makefile $(OUT)/asflags
 	@mkdir -p $(OUT)
 	$(CC) $(ASFLAGS) -c -o $(OUT)/test.o $(TEST)
-	$(CC) $(ASFLAGS) $(LDFLAGS) -o $@ $(OUT)/test.o
+	$(if $(CSRC),$(CC) $(ASFLAGS) $(CFLAGS) -c -o $(OUT)/test_c.o $(CSRC))
+	$(CC) $(ASFLAGS) $(LDFLAGS) -o $@ $(OUT)/test.o $(if $(CSRC),$(OUT)/test_c.o)
 
 $(OUT)/sw.mem: $(OUT)/sw.elf
 	$(OBJCOPY) -O verilog --verilog-data-width 4 '$<' '$@'

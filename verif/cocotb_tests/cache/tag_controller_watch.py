@@ -30,7 +30,15 @@ must be in the build. The watch counts the pulses of its o_perf_events:
     written     a tag line written to memory
     folded      an all-clear tag line folded into its root bit
 
-and fails on its o_fatal. FROST_TAG_CONTROLLER_MIN gives minima as
+and, from the home above the controller, the write-backs that alone held back a
+request for their own line while memory had not answered them, for each of its
+two write-back slots. (The fill that evicted the line holds such a request too,
+until it has installed; those do not count.)
+
+    held_wb             write-backs with at least one such request
+    held_wb0, held_wb1  the same by slot (the home takes the lowest free one)
+
+It fails on the controller's o_fatal. FROST_TAG_CONTROLLER_MIN gives minima as
 "name=count,..." (for example "fetched=1,written=1,folded=1").
 
 External tag setup (FROST_RVY_EXTERNAL_TAGS=1 in FROST_VERILATOR_EXTRA_ARGS):
@@ -51,6 +59,8 @@ CONTROLLER = (
 )
 DDR_MODEL = "cpu_and_memory_subsystem.soc.gen_behavioral_ddr.ddr_model"
 EVENTS = ("root_clear", "cache_hit", "fetched", "new_clear", "written", "folded")
+HELD = ("held_wb0", "held_wb1")
+HELD_ANY = "held_wb"
 
 
 def _handle(dut: Any, path: str) -> Any:
@@ -105,15 +115,26 @@ class TagControllerWatch:
             self.events = controller.o_perf_events
             self.fatal = controller.o_fatal
             self.fatal_addr = controller.o_fatal_addr
+            home = (
+                dut.cpu_and_memory_subsystem.cpu.cluster_memory.gen_coherent_tier.home
+            )
+            self.response = home.array_response
+            self.from_engine = home.decision_engine
+            self.slot_match = home.wb_block_q
+            self.fill_blocks = home.fill_blocks
+            self.slot_sent = home.wb_sent_q
             self.minima = _minima(os.environ.get("FROST_TAG_CONTROLLER_MIN", ""))
             self.path = CONTROLLER
         self.counts: Counter[str] = Counter()
         self.fatal_seen: int | None = None
+        # Write-back slots whose present write has already been counted.
+        self.held = 0
 
     def clear(self) -> None:
         """Start the counts of a new run."""
         self.counts.clear()
         self.fatal_seen = None
+        self.held = 0
 
     async def run(self) -> None:
         """Sample every cycle of the controller's (or the model's) clock."""
@@ -133,12 +154,30 @@ class TagControllerWatch:
                 for bit, name in enumerate(EVENTS):
                     if events >> bit & 1:
                         self.counts[name] += 1
+            sent = int(self.slot_sent.value)
+            self.held &= sent
+            if sent & ~self.held and int(self.response.value):
+                # The address comparison itself, not the home's use of it.
+                match = sent & ~self.held & int(self.slot_match.value)
+                if (
+                    match
+                    and int(self.from_engine.value)
+                    and not int(self.fill_blocks.value)
+                ):
+                    self.held |= match
+                    for slot, name in enumerate(HELD):
+                        self.counts[name] += match >> slot & 1
+                        self.counts[HELD_ANY] += match >> slot & 1
             if self.fatal_seen is None and int(self.fatal.value):
                 self.fatal_seen = int(self.fatal_addr.value)
 
     def verify(self, log: Any, run_number: int) -> None:
         """Log this run's counts and check them against the minima."""
-        names = ("tagged_writes", "tagged_reads") if self.external else EVENTS
+        names = (
+            ("tagged_writes", "tagged_reads")
+            if self.external
+            else (*EVENTS, HELD_ANY, *HELD)
+        )
         setup = "external" if self.external else "internal"
         summary = " ".join(f"{name}={self.counts[name]}" for name in names)
         log.info(

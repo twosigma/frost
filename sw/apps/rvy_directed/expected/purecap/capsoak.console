@@ -1,0 +1,4 @@
+capsoak: random accesses against a model
+  PASS: DDR window
+  PASS: DDR: evicted lines read back at once
+<<PASS>>

@@ -175,7 +175,11 @@ def test_tag_round_trip_minima_name_watch_events() -> None:
     for config in RVY_DIRECTED_TAG_LANES.values():
         env = dict(config.extra_env)
         assert env["FROST_TAG_CONTROLLER_WATCH"] == "1"
-        assert set(watch._minima(env["FROST_TAG_CONTROLLER_MIN"])) <= set(watch.EVENTS)
+        assert set(watch._minima(env["FROST_TAG_CONTROLLER_MIN"])) <= {
+            *watch.EVENTS,
+            watch.HELD_ANY,
+            *watch.HELD,
+        }
         assert set(watch._minima(env["FROST_TAG_EXTERNAL_MIN"])) <= {
             "tagged_writes",
             "tagged_reads",

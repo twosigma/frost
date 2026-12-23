@@ -5,8 +5,8 @@
 # Profiles: rvy0 (no RVY), purecap, hybrid, and hybridcap (a purecap program
 # on the hybrid build, entered through a switch to capability pointer mode;
 # the three purecap programs that check purecap-only state are left out, as
-# are the tag round-trip programs tagrt and tagsoak, which test memory, not
-# the pointer mode).
+# are the tag round-trip programs tagrt and tagsoak and the random-access
+# programs capsoak and capsoak_sv39, which test memory, not the pointer mode).
 # Every program is referenced on Sail profiles with Zicbom, Zicboz and
 # misaligned accesses supported, as FROST implements them. The RVY profiles
 # (purecap, hybrid, hybridcap) also set extensions.Zicbom.inval_as_flush (a
@@ -89,5 +89,7 @@ tests/purecap/svyrg_base.S           purecap,hybridcap
 tests/hybrid/h_svyrg_int.S           hybrid
 tests/purecap/tagrt.S                purecap
 tests/purecap/tagsoak.S              purecap
+tests/purecap/capsoak.S              purecap
+tests/purecap/capsoak_sv39.S         purecap
 tests/purecap/cbo.S                  purecap
 tests/purecap/misaligned.S           purecap

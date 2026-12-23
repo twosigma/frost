@@ -193,6 +193,7 @@ repos:
             sw/apps/riscv_tests/riscv_test\.h|
             sw/apps/riscv_tests/env_v/.*|
             sw/apps/pa_width_test/pa_width_test\.c|
+            sw/apps/rvy_directed/tests/purecap/capsoak(_sv39)?\.c|
             sw/apps/pa_vm_fetch_test/main\.c|
             sw/apps/pa_dma_test/main\.c|
             sw/apps/pa_nic_mmio_test/main\.c|
