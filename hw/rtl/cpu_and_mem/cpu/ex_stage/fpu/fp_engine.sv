@@ -764,6 +764,8 @@ module fp_engine #(
     always_ff @(posedge i_clk) begin
       if (i_start && o_idle) narrow_q <= narrow;
     end
+    // The converter has no flush input. A kill also resets it, so the result
+    // of a killed conversion cannot complete the next one.
     bf16_convert u_convert (
         .i_clk(i_clk),
         .i_rst(!i_rst_n || (i_kill && !o_idle)),
@@ -1878,6 +1880,8 @@ module fp_engine #(
           flags_d = riscv_pkg::fp_flags_t'(bf_flags);
           state_d = ST_DONE;
         end
+        // Without Zfbfmin this state is unused, so leave it as the default does.
+        if (!riscv_pkg::Zfbfmin) state_d = ST_IDLE;
       end
 
       ST_DEC1: begin
