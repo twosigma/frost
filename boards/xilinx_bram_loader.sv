@@ -1,0 +1,273 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+// Writes low-BRAM images over JTAG without reprogramming the FPGA. Images for
+// the cached region go through the board's separate DDR JTAG master.
+//
+// The CPU and the loader share the BRAM. The first offered write puts the CPU
+// in reset, and a gate between the two AXI cores holds that write until the
+// CPU has been seen in reset for DRAIN_CYCLES. The wait lets bus stores that
+// were accepted before the reset finish. Only the loader's release command
+// ends that reset, so the CPU never runs a partial image.
+//
+// The bridge, the BRAM controller and the programming port share the CPU/4
+// clock. PG174 rates the bridge for clocks up to 200 MHz; the CPU clock is
+// faster. The board reset can assert while CPU/4 is stopped. It clears the
+// loader reset, the gate and the memory strobes without a clock edge, so a
+// write interrupted by the stop cannot reach the BRAM when the clock returns.
+module xilinx_bram_loader #(
+    parameter int unsigned DRAIN_CYCLES = 1024
+) (
+    input logic i_clk_div4,
+    input logic i_rst_n,     // Active-low board reset, asserted asynchronously
+    input logic i_core_rst,  // SoC reset, registered on the CPU clock
+
+    // Active-low CPU resets: the startup delay and the image load
+    output logic o_programming_rst_n,
+    output logic o_image_load_rst_n,
+
+    // BRAM programming port
+    output logic        o_mem_en,
+    output logic [ 3:0] o_mem_we,
+    output logic [17:0] o_mem_addr,
+    output logic [31:0] o_mem_wrdata
+);
+  // AXI4-Lite from the JTAG-to-AXI bridge. The write address and data
+  // handshakes pass through the gate and have one set of names on each side.
+  logic [31:0] axi_write_address;
+  logic [ 2:0] axi_write_protection;
+  logic        bridge_awvalid;
+  logic        bridge_awready;
+  logic        controller_awvalid;
+  logic        controller_awready;
+  logic [31:0] axi_write_data;
+  logic [ 3:0] axi_write_strobe;  // Byte-level write enables
+  logic        bridge_wvalid;
+  logic        bridge_wready;
+  logic        controller_wvalid;
+  logic        controller_wready;
+  logic [ 1:0] axi_write_response;
+  logic        axi_write_response_valid;
+  logic        axi_write_response_ready;
+  logic [31:0] axi_read_address;
+  logic [ 2:0] axi_read_protection;
+  logic        axi_read_address_valid;
+  logic        axi_read_address_ready;
+  logic [31:0] axi_read_data;
+  logic [ 1:0] axi_read_response;
+  logic        axi_read_data_valid;
+  logic        axi_read_data_ready;
+
+  // The 512 KiB window is twice the memory: the lower half is the image, and
+  // the upper half takes the loader's commands and never reaches the memory.
+  logic        controller_mem_en;
+  logic [ 3:0] controller_mem_we;
+  logic [18:0] controller_mem_addr;
+
+  // On X3 the board reset combines CPU clock lock (GTY or MMCM) with DDR
+  // readiness. Assert without a clock edge and release on the second one.
+  /* verilator lint_off SYNCASYNCNET */
+  (* ASYNC_REG = "TRUE" *)logic [ 1:0] rst_n_div4_sync = '0;
+  /* verilator lint_on SYNCASYNCNET */
+  always_ff @(posedge i_clk_div4 or negedge i_rst_n) begin
+    if (!i_rst_n) rst_n_div4_sync <= '0;
+    else rst_n_div4_sync <= {rst_n_div4_sync[0], 1'b1};
+  end
+  logic rst_n_div4;
+  assign rst_n_div4 = rst_n_div4_sync[1];
+
+  // Hold the loader and CPU in reset briefly after the board-level reset
+  // releases so clocks are stable before any BRAM write or instruction fetch.
+  // The two AXI cores sample this level as an ordinary synchronous reset.
+  /* verilator lint_off SYNCASYNCNET */
+  logic [15:0] programming_reset_counter = '0;
+  logic        programming_reset_n = 1'b0;
+  /* verilator lint_on SYNCASYNCNET */
+  always_ff @(posedge i_clk_div4 or negedge rst_n_div4) begin
+    if (!rst_n_div4) begin
+      programming_reset_counter <= '0;
+      programming_reset_n <= 1'b0;
+    end else if (!programming_reset_n) begin
+      programming_reset_counter <= programming_reset_counter + 1'b1;
+      if (&programming_reset_counter) begin
+        programming_reset_n <= 1'b1;
+      end
+    end
+  end
+  assign o_programming_rst_n = programming_reset_n;
+
+  // A write is active from its first offer to its response. Until its first
+  // clock in reset the bridge can still show an offer from before the reset.
+  logic aw_taken_q = 1'b0;
+  logic w_taken_q = 1'b0;
+  logic write_active;
+  assign write_active = programming_reset_n &&
+      (bridge_awvalid || bridge_wvalid || aw_taken_q || w_taken_q);
+
+  // Hold the CPU while JTAG writes the image. The first write offered starts
+  // the hold. Only a write of LoadCompleteKey to LoadCommandAddress, the
+  // window's last word, ends it, and the loader sends that after the last image
+  // word. The gate closes after the key's response, and the CPU leaves reset on
+  // the next clock if no other write has been offered. There is no timeout and
+  // a board reset does not end the hold, so a load that stalls or fails leaves
+  // the CPU in reset until this or a later load sends the release key, or the
+  // FPGA is configured again. FPGA configuration starts without a hold, so the
+  // built-in image runs without a loader. The address and key must match
+  // fpga/load_software/file_to_bram.tcl.
+  localparam logic [18:0] LoadCommandAddress = 19'h7_FFFC;
+  localparam logic [31:0] LoadCompleteKey = 32'h444F_4E45;  // "DONE"
+  logic gate_open = 1'b0;
+  logic image_load_reset_n = 1'b1;
+  logic release_q = 1'b0;  // The hold's latest write was the key
+  always_ff @(posedge i_clk_div4) begin
+    if (write_active) image_load_reset_n <= 1'b0;
+    else if (release_q && !gate_open) image_load_reset_n <= 1'b1;
+  end
+  assign o_image_load_rst_n = image_load_reset_n;
+
+  // Count consecutive clocks with the CPU held by the image load and seen in
+  // reset. The count starts over with each hold.
+  localparam int unsigned DrainBits = $clog2(DRAIN_CYCLES + 1);
+  logic                 core_rst_s;
+  logic [DrainBits-1:0] drain_count = '0;
+  logic                 drained;
+  cdc_sync core_rst_sync (
+      .i_clk  (i_clk_div4),
+      .i_rst  (1'b0),
+      .i_async(i_core_rst),
+      .o_sync (core_rst_s)
+  );
+  assign drained = drain_count == DrainBits'(DRAIN_CYCLES);
+
+  // Pass one write at a time. The gate closes only between writes, so neither
+  // AXI core sees an offer withdrawn.
+  always_ff @(posedge i_clk_div4 or negedge programming_reset_n) begin
+    if (!programming_reset_n) begin
+      drain_count <= '0;
+      gate_open   <= 1'b0;
+      aw_taken_q  <= 1'b0;
+      w_taken_q   <= 1'b0;
+      release_q   <= 1'b0;
+    end else begin
+      if (image_load_reset_n || !core_rst_s) drain_count <= '0;
+      else if (!drained) drain_count <= drain_count + 1'b1;
+      gate_open <= !image_load_reset_n && core_rst_s && drained &&
+          (write_active || !release_q);
+      if (image_load_reset_n) begin
+        release_q <= 1'b0;
+      end else if (controller_mem_en && (|controller_mem_we) && gate_open) begin
+        release_q <= (&controller_mem_we) && controller_mem_addr == LoadCommandAddress &&
+            o_mem_wrdata == LoadCompleteKey;
+      end
+      if (axi_write_response_valid && axi_write_response_ready) begin
+        aw_taken_q <= 1'b0;
+        w_taken_q  <= 1'b0;
+      end else begin
+        if (controller_awvalid && controller_awready) aw_taken_q <= 1'b1;
+        if (controller_wvalid && controller_wready) w_taken_q <= 1'b1;
+      end
+    end
+  end
+  assign controller_awvalid = bridge_awvalid && gate_open && !aw_taken_q;
+  assign bridge_awready     = controller_awready && gate_open && !aw_taken_q;
+  assign controller_wvalid  = bridge_wvalid && gate_open && !w_taken_q;
+  assign bridge_wready      = controller_wready && gate_open && !w_taken_q;
+
+  // Mask the port as well. The controller's strobes are registers that keep
+  // their value while the clock is stopped. Commands never reach the memory.
+  assign o_mem_en           = controller_mem_en && gate_open && !controller_mem_addr[18];
+  assign o_mem_we           = controller_mem_we & {4{gate_open && !controller_mem_addr[18]}};
+  assign o_mem_addr         = controller_mem_addr[17:0];
+
+  // JTAG-to-AXI bridge IP: turns JTAG commands into AXI transactions.
+  jtag_axi_0 jtag_to_axi_bridge (
+      .aclk(i_clk_div4),
+      .aresetn(programming_reset_n),
+      // AXI master write address channel
+      .m_axi_awaddr(axi_write_address),
+      .m_axi_awprot(axi_write_protection),
+      .m_axi_awvalid(bridge_awvalid),
+      .m_axi_awready(bridge_awready),
+      // AXI master write data channel
+      .m_axi_wdata(axi_write_data),
+      .m_axi_wstrb(axi_write_strobe),
+      .m_axi_wvalid(bridge_wvalid),
+      .m_axi_wready(bridge_wready),
+      // AXI master write response channel
+      .m_axi_bresp(axi_write_response),
+      .m_axi_bvalid(axi_write_response_valid),
+      .m_axi_bready(axi_write_response_ready),
+      // AXI master read address channel
+      .m_axi_araddr(axi_read_address),
+      .m_axi_arprot(axi_read_protection),
+      .m_axi_arvalid(axi_read_address_valid),
+      .m_axi_arready(axi_read_address_ready),
+      // AXI master read data channel
+      .m_axi_rdata(axi_read_data),
+      .m_axi_rresp(axi_read_response),
+      .m_axi_rvalid(axi_read_data_valid),
+      .m_axi_rready(axi_read_data_ready)
+  );
+
+  // The BRAM controller's slave addresses have the width of its BRAM address.
+  localparam int unsigned BramCtrlAddrMsb = $bits(controller_mem_addr) - 1;
+
+  // AXI-to-BRAM controller IP: turns AXI transactions into BRAM port accesses,
+  // giving JTAG memory-mapped write access to instruction memory.
+  axi_bram_ctrl_0 axi_to_bram_controller (
+      .s_axi_aclk   (i_clk_div4),
+      .s_axi_aresetn(programming_reset_n),
+      // AXI slave write address channel
+      .s_axi_awaddr (axi_write_address[BramCtrlAddrMsb:0]),
+      .s_axi_awprot (axi_write_protection),
+      .s_axi_awvalid(controller_awvalid),
+      .s_axi_awready(controller_awready),
+      // AXI slave write data channel
+      .s_axi_wdata  (axi_write_data),
+      .s_axi_wstrb  (axi_write_strobe),
+      .s_axi_wvalid (controller_wvalid),
+      .s_axi_wready (controller_wready),
+      // AXI slave write response channel
+      .s_axi_bresp  (axi_write_response),
+      .s_axi_bvalid (axi_write_response_valid),
+      .s_axi_bready (axi_write_response_ready),
+      // AXI slave read address channel
+      .s_axi_araddr (axi_read_address[BramCtrlAddrMsb:0]),
+      .s_axi_arprot (axi_read_protection),
+      .s_axi_arvalid(axi_read_address_valid),
+      .s_axi_arready(axi_read_address_ready),
+      // AXI slave read data channel
+      .s_axi_rdata  (axi_read_data),
+      .s_axi_rresp  (axi_read_response),
+      .s_axi_rvalid (axi_read_data_valid),
+      .s_axi_rready (axi_read_data_ready),
+      // BRAM port for instruction memory access
+      .bram_clk_a   (  /*not connected*/),
+      .bram_en_a    (controller_mem_en),
+      .bram_we_a    (controller_mem_we),
+      .bram_addr_a  (controller_mem_addr),
+      .bram_wrdata_a(o_mem_wrdata),
+      // TODO: support JTAG reads of instruction memory as well as writes.
+      .bram_rddata_a('0)                                     // Reads return zero
+  );
+
+`ifndef SYNTHESIS
+  // The CPU must be in reset whenever the loader writes its memory.
+  always @(posedge i_clk_div4) begin
+    if (o_mem_en && (|o_mem_we)) assert (i_core_rst);
+  end
+`endif
+endmodule : xilinx_bram_loader

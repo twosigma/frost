@@ -42,9 +42,10 @@
  * The channel's own user clocks are TXOUTCLK undivided: o_clk itself at
  * CPU_CLK_DIV 1, a third BUFG_GT otherwise.
  *
- * o_locked falls without a clock edge when the supervisor sees TX reset done
- * fall, so the CPU side is held in reset even while o_clk is stopped, and
- * rises two o_clk edges after the supervisor sees it rise again.
+ * o_locked falls without a clock edge, on the free-running edge that clears
+ * the buffers or that sees TX reset done fall. A clock stop therefore holds
+ * the CPU side in reset before either clock can return. o_locked rises two
+ * o_clk edges after the supervisor accepts both conditions again.
  */
 module x3_cpu_clock_gty #(
     parameter int unsigned CPU_CLK_DIV = 1,
@@ -85,7 +86,9 @@ module x3_cpu_clock_gty #(
   // lock on the free-running clock (the core's DRP clock), so this register
   // is a glitch-free clear from that domain.
   logic userclk_clear_q = 1'b1;
-  always_ff @(posedge i_freerun_clk) userclk_clear_q <= !(tx_prgdiv_done && cpll_lock);
+  logic userclk_clear_next;
+  assign userclk_clear_next = !(tx_prgdiv_done && cpll_lock);
+  always_ff @(posedge i_freerun_clk) userclk_clear_q <= userclk_clear_next;
 
   if (DriveCpuClocks) begin : gen_cpu_clocks
     BUFG_GT cpu_clock_buffer (
@@ -190,8 +193,9 @@ module x3_cpu_clock_gty #(
   );
 
   // WAIT accepts done only after seeing it low since the last request,
-  // rejecting stale completion. RUN marks clocks ready. RESET holds
-  // reset-all for PULSE_CYCLES; release starts the helper's sequence.
+  // rejecting stale completion. RUN marks clocks ready while the buffers run.
+  // RESET holds reset-all for PULSE_CYCLES; release starts the helper's
+  // sequence.
   typedef enum logic [1:0] {
     S_WAIT,
     S_RUN,
@@ -206,7 +210,7 @@ module x3_cpu_clock_gty #(
         if (!tx_done_fr) seen_low_q <= 1'b1;
         if (tx_done_fr && seen_low_q) begin
           state_q    <= S_RUN;
-          clock_ok_q <= 1'b1;
+          clock_ok_q <= !userclk_clear_next;
         end else if (!power_good_fr) begin
           timer_q <= '0;
         end else if (timer_q == TimerBits'(StartTimeoutCycles)) begin
@@ -218,6 +222,7 @@ module x3_cpu_clock_gty #(
         end
       end
       S_RUN: begin
+        clock_ok_q <= !userclk_clear_next;
         if (!tx_done_fr) begin
           state_q     <= S_RESET;
           timer_q     <= '0;

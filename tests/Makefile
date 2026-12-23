@@ -743,22 +743,24 @@ else ifeq ($(TOPLEVEL),x3_frost)
 # Unused SPI and secondary Ethernet outputs on the common subsystem.
 COMPILE_ARGS := -Wno-PINMISSING \
     $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+    $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
+    $(ROOT)/hw/rtl/lib/cdc/cdc_reset_sync.sv \
     $(ROOT)/boards/x3/x3_ddr_init.sv \
     $(ROOT)/boards/x3/x3_ecc_reader.sv \
+    $(ROOT)/boards/xilinx_bram_loader.sv \
     $(ROOT)/tests/fixtures/jtag_write_model.sv \
     $(ROOT)/tests/fixtures/x3/BUFGCE_DIV.sv \
-    $(ROOT)/tests/fixtures/x3/ddr_subsys_wrapper.sv
+    $(ROOT)/tests/fixtures/x3/axi_bram_ctrl_0.sv \
+    $(ROOT)/tests/fixtures/x3/ddr_subsys_wrapper.sv \
+    $(ROOT)/tests/fixtures/x3/jtag_axi_0.sv
 VERILOG_SOURCES := $(X3_CONE)
 ifneq ($(filter -DFROST_X3_NIC_GTY,$(FROST_VERILATOR_EXTRA_ARGS)),)
 VERILOG_SOURCES += $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
-    $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
     $(ROOT)/verif/cocotb_tests/nic/vcu118_nic_gty_wiz.sv \
     $(ROOT)/boards/x3/x3_nic_gty.sv
 endif
 ifneq ($(filter -DFROST_BOARD_CLOCKS,$(FROST_VERILATOR_EXTRA_ARGS)),)
-VERILOG_SOURCES += $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
-    $(ROOT)/hw/rtl/lib/cdc/cdc_reset_sync.sv \
-    $(ROOT)/verif/cocotb_tests/x3_cpu_clock_gty_wiz.sv \
+VERILOG_SOURCES += $(ROOT)/verif/cocotb_tests/x3_cpu_clock_gty_wiz.sv \
     $(ROOT)/boards/x3/x3_cpu_clock_gty.sv
 endif
 else ifeq ($(TOPLEVEL),vcu118_frost)
@@ -773,6 +775,7 @@ VERILOG_SOURCES := $(VCU118_CONE)
 ifneq ($(filter -DFROST_VCU118_NIC_GTY,$(FROST_VERILATOR_EXTRA_ARGS)),)
 VERILOG_SOURCES += $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
     $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
+    $(ROOT)/hw/rtl/lib/cdc/cdc_reset_sync.sv \
     $(ROOT)/tests/fixtures/x3/BUFGCE_DIV.sv \
     $(ROOT)/verif/cocotb_tests/nic/vcu118_nic_gty_wiz.sv \
     $(ROOT)/boards/vcu118/vcu118_nic_gty.sv
@@ -793,6 +796,7 @@ else ifneq ($(filter x3_nic_gty_supervisor vcu118_nic_gty_supervisor,$(TOPLEVEL)
 GT_BOARD := $(firstword $(subst _, ,$(TOPLEVEL)))
 COMPILE_ARGS := $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
     $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
+    $(ROOT)/hw/rtl/lib/cdc/cdc_reset_sync.sv \
     $(ROOT)/boards/$(GT_BOARD)/$(GT_BOARD)_nic_gty.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),x3_ecc_consumer)
@@ -1187,7 +1191,8 @@ $(VCU118_CONE): $(ROOT)/boards/vcu118/vcu118_frost.sv $(ROOT)/boards/vcu118/vcu1
 
 # Retain both X3 clock selections, the reset logic and all three AXI ports.
 # Shorten the sweep and poll interval, and scale the GTY supervisor timers
-# for the clock tests. Bind a copy of the programming reset flops to the stub.
+# for the clock tests. Bind the BRAM loader to the subsystem stub with a
+# shorter wait for CPU stores.
 $(X3_CONE): $(ROOT)/boards/x3/x3_frost.sv $(ROOT)/boards/x3/x3_cpu_clock_gty.sv $(ROOT)/boards/x3/x3_nic_gty.sv $(ROOT)/boards/xilinx_frost_subsystem.sv | $(SIM_BUILD)
 	sed -e 's/\.BEATS_PER_BURST(1)/.BEATS_PER_BURST(1), .REGION_BYTES(256)/' \
 	    -e '/x3_cpu_clock_gty #(/a\`ifdef FROST_BOARD_CLOCKS\n      .MS_CYCLES(8), .START_TIMEOUT_MS(3), .PULSE_CYCLES(5),\n`endif' \
@@ -1199,10 +1204,7 @@ $(X3_CONE): $(ROOT)/boards/x3/x3_frost.sv $(ROOT)/boards/x3/x3_cpu_clock_gty.sv 
 	echo '`endif' >> $@
 	sed '/^);/q' $(lastword $^) >> $@
 	echo 'endmodule' >> $@
-	echo 'module programming_reset_probe(input logic i_clk_div4, i_rst_n);' >> $@
-	sed -n '/rst_n_div4_sync = /,/^  end$$/p' $(lastword $^) >> $@
-	echo 'endmodule' >> $@
-	echo 'bind xilinx_frost_subsystem programming_reset_probe programming (.i_clk_div4, .i_rst_n);' >> $@
+	echo 'bind xilinx_frost_subsystem xilinx_bram_loader #(.DRAIN_CYCLES(16)) programming (.i_clk_div4, .i_rst_n, .i_core_rst(o_ecc_consumer_rst));' >> $@
 
 # Exercise EarlyJalrRecovery=0 with EarlyJalRecovery=1 on unmodified RTL sources.
 $(EARLY_JALR_OFF_PKG): $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv | $(SIM_BUILD)

@@ -164,16 +164,16 @@ module nic_gty_supervisor_formal (
   end
 
   // The five most recent eligible samples must all be high. A PCS
-  // command keeps both clocks eligible. RUN takes three RX edges to reach
-  // the signal pin, but a direct loss of RX done takes just one.
+  // command keeps both clocks eligible. RUN and RX done each take five RX
+  // edges to raise the signal pin. A loss of either takes three to clear it.
   logic [4:0] tx_history = 0, rx_history = 0;
-  logic [2:0] permit = 0;
-  logic raw_done = 0, expected_cdr = 0, expected_done = 0;
+  logic [4:0] permit = 0, raw_done = 0;
+  logic expected_cdr = 0, expected_done = 0;
   always_ff @(posedge clk) begin
     tx_history <= {tx_history[3:0], s.tx_active && outstanding != Full};
     rx_history <= {rx_history[3:0], s.rx_active && (running || outstanding == Pcs)};
-    permit <= {permit[1:0], running};
-    raw_done <= rx_done;
+    permit <= {permit[3:0], running};
+    raw_done <= {raw_done[3:0], rx_done};
     expected_cdr <= s.rx;
     expected_done <= s.rx && s.tx;
 
@@ -184,7 +184,7 @@ module nic_gty_supervisor_formal (
     p_tx : assert (tx_ok == &tx_history);
     p_rx : assert (rx_ok == &rx_history);
     p_status : assert ({cdr, done} == {expected_cdr, expected_done});
-    p_signal : assert (signal_ok == (permit[2] && raw_done));
+    p_signal : assert (signal_ok == ((&permit[4:2]) && (&raw_done[4:2])));
     p_suppressed : assert (!(signal_ok && (full || datapath || pcs)));
   end
 

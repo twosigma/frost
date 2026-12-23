@@ -141,7 +141,7 @@ async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
         assert int(dut.o_totals.value) == EVENT_TOTALS
         await _hard_reset(dut)
         assert bit(dut.req) and bit(dut.gen) and not bit(dut.clk_ok)
-        assert int(far.o_domain_rst.value) and bit(dut.applied_gen)
+        assert int(far.o_isolate.value) and bit(dut.applied_gen)
         assert not bit(dut.applied_valid), "stale acknowledgement while clock stopped"
         assert not bit(dut.in_reset) and not bit(dut.o_ready)
 
@@ -164,19 +164,18 @@ async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
                 ok.value = 1
             req, gen = bit(dut.req), bit(dut.gen)
             valid, applied = bit(dut.applied_valid), bit(dut.applied_gen)
-            rst = int(far.o_domain_rst.value)
+            rst = int(far.o_isolate.value)
             if core <= 3 or (not req and dropped is None) or core == 80:
                 dut._log.info(
                     f"{domain} {phase} c{core} m{mac} ok={bit(dut.clk_ok)} "
                     f"req/gen={req}/{gen} valid/gen={valid}/{applied} "
-                    f"in_reset={bit(dut.in_reset)} rst={rst} ready={bit(dut.o_ready)}"
+                    f"in_reset={bit(dut.in_reset)} isolate={rst} ready={bit(dut.o_ready)}"
                 )
             assert gen and (dropped is None or not req)
             assert int(dut.o_totals.value) == 0, "counter jumped on clock return"
             assert not int(dut.m_axis_rx_tvalid.value), "old RX word"
-            # The stalled TX output register clears on its first local edge.
-            if domain != "tx" or mac:
-                assert not int(dut.o_mac_tx_tvalid.value), "old TX word"
+            # Isolation hides the stalled TX output until its reset clears it.
+            assert not int(dut.o_mac_tx_tvalid.value), "old TX word"
             if mac and valid and applied and fresh is None:
                 assert mac >= 8
                 fresh = mac
@@ -191,7 +190,7 @@ async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
             ready = bit(dut.o_ready)
             if ready:
                 assert fresh is not None and not rst and not bit(dut.in_reset)
-        assert mac >= 32 and bit(dut.clk_ok) and not int(far.o_domain_rst.value)
+        assert mac >= 32 and bit(dut.clk_ok) and not int(far.o_isolate.value)
         assert ready and fresh is not None and dropped is not None and dropped >= fresh
         await _check_recovery(dut)
 

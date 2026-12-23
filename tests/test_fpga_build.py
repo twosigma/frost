@@ -4737,7 +4737,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
         ).hexdigest()
-        == "f069c3103850f1fc948c6c947c1d2fbca5fa0e663377013188f1c90904f8c161"
+        == "5b394325ba4231eb1eb522ac33b8a2a36f0db6a4ecf1c2d9d80a5fd0e0603598"
     )
     assert (
         hashlib.sha256(
@@ -9636,7 +9636,7 @@ def test_nic_recovery_launch_groups(board: str) -> None:
             assert sum(widths[name] for name in paths) == count
     if board == "x3":
         linked = (REPO_ROOT / "boards/x3/constr/x3_cdc.tcl").read_text()
-        first = 2 * (10 + 6 + 14) + 10 * 8 + 43 + sum(widths.values()) + 2
+        first = 2 * (10 + 6 + 14) + 10 * 8 + 42 + sum(widths.values()) + 2
         timed = first - 2 + 44 + 48 + 64 + 16
         assert f'"NIC first stages" $stages {first}' in linked
         assert f'"timed NIC first stages and mailbox bits" $paths {timed}' in linked

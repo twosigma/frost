@@ -68,12 +68,12 @@ proc x3_check_nic {cpu_clk_div} {
     x3_require_count "$sync first stage" $bits 1
   }
   # Exclude the tied-off PHY status bits. The live total includes 60 pointer
-  # bits, 80 event bits, 61 clocked controls and the two raw GT levels.
-  x3_require_count "NIC first stages" $stages 203
+  # bits, 80 event bits, 60 clocked controls and the two raw GT levels.
+  x3_require_count "NIC first stages" $stages 202
   set capture [get_pins -of_objects [filter $mail {NAME =~ "*/o_dst_data_reg*"}] -filter {REF_PIN_NAME == D}]
-  # The 201 clocked stages and 172 mailbox bits have timed paths.
+  # The 200 clocked stages and 172 mailbox bits have timed paths.
   set paths [get_timing_paths -from $clocks -to [concat $stages $capture] -max_paths 400 -nworst 1]
-  x3_require_count "timed NIC first stages and mailbox bits" $paths 373
+  x3_require_count "timed NIC first stages and mailbox bits" $paths 372
   foreach path $paths {
     if {[get_property REQUIREMENT $path] != 3.0 || ![string is double -strict [get_property SLACK $path]]} {
       error "X3 CDC missing 3 ns bound on [get_property ENDPOINT_PIN $path]"
@@ -81,6 +81,18 @@ proc x3_check_nic {cpu_clk_div} {
   }
   set presets [get_pins -hierarchical -filter {NAME =~ "*/chain_q_reg*/PRE"}]
   x3_require_count "MAC reset presets" [filter $presets {NAME =~ "*nic_mac/u_cdc/*"}] 8
+  # Receive reset done and permission each preset two flops. Permission is
+  # launched on the free-running clock, the last one collected above.
+  set inhibits [filter $presets {NAME =~ "nic_transceiver/u_supervisor/*"}]
+  x3_require_count "NIC receive inhibit presets" $inhibits 4
+  set permits [filter $inhibits {NAME =~ "*/u_rx_permit_inhibit/*"}]
+  set paths [get_timing_paths -from [lindex $clocks end] -to $permits -max_paths 4 -nworst 1]
+  x3_require_count "timed NIC permission presets" $paths 2
+  foreach path $paths {
+    if {[get_property REQUIREMENT $path] != 3.0 || ![string is double -strict [get_property SLACK $path]]} {
+      error "X3 CDC missing 3 ns bound on [get_property ENDPOINT_PIN $path]"
+    }
+  }
   # The MMCM variants omit u_locked_reset but keep u_userclk_active.
   x3_require_count "CPU GT reset presets" [filter $presets {NAME =~ "*cpu_clock_source/*"}] \
       [expr {$cpu_clk_div <= 2 ? 4 : 2}]

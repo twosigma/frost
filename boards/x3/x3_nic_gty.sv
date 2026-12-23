@@ -406,18 +406,31 @@ module x3_nic_gty_supervisor #(
   assign o_gt_reset_done = gt_reset_done_q;
 
   // ---- signal-OK in the receive clock domain -------------------------------------------------
-  // The helper's RX reset done falls without a clock edge when its reset
-  // starts, so an unrequested RX reset also clears signal-OK on the next
-  // receive clock edge.
-  logic sig_permit_rx;
-  cdc_sync u_permit_sync (
-      .i_clk  (i_rx_clk),
-      .i_rst  (1'b0),
-      .i_async(sig_permit_q),
-      .o_sync (sig_permit_rx)
+  // The helper drops RX reset done without a clock edge when its reset starts,
+  // and a stopped receive clock misses a short loss of either level. Capture
+  // each loss asynchronously and hold it until the receive clock has sampled it.
+  // Signal-OK is a receive clock register. It falls on the third edge after a
+  // loss and rises on the fifth edge after both levels return.
+  logic done_inhibit, permit_inhibit;
+  cdc_reset_sync u_rx_done_inhibit (
+      .i_clk     (i_rx_clk),
+      .i_arst    (!i_rx_done),
+      .o_rst     (done_inhibit),
+      .o_rst_next()
   );
+  cdc_reset_sync u_rx_permit_inhibit (
+      .i_clk     (i_rx_clk),
+      .i_arst    (!sig_permit_q),
+      .o_rst     (permit_inhibit),
+      .o_rst_next()
+  );
+  (* ASYNC_REG = "TRUE" *) logic [1:0] done_inhibit_q = '1, permit_inhibit_q = '1;
   logic rx_signal_ok_q = 1'b0;
-  always_ff @(posedge i_rx_clk) rx_signal_ok_q <= sig_permit_rx && i_rx_done;
+  always_ff @(posedge i_rx_clk) begin
+    done_inhibit_q   <= {done_inhibit_q[0], done_inhibit};
+    permit_inhibit_q <= {permit_inhibit_q[0], permit_inhibit};
+    rx_signal_ok_q   <= !done_inhibit_q[1] && !permit_inhibit_q[1];
+  end
   assign o_rx_signal_ok = rx_signal_ok_q;
 endmodule : x3_nic_gty_supervisor
 

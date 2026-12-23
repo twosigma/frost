@@ -161,169 +161,25 @@ module xilinx_frost_subsystem #(
     input  logic [1:0] i_ddr_status = 2'b11
 );
 
-  // AXI4-Lite interface signals between JTAG-to-AXI bridge and AXI-to-BRAM controller.
-  // Used for programming the low-BRAM image via JTAG without reprogramming the FPGA;
-  // cached-region DDR images are loaded through the board's separate DDR JTAG master.
-  logic [31:0] axi_write_address;
-  logic [ 2:0] axi_write_protection;
-  logic        axi_write_address_valid;
-  logic        axi_write_address_ready;
-  logic [31:0] axi_write_data;
-  logic [ 3:0] axi_write_strobe;  // Byte-level write enables
-  logic        axi_write_data_valid;
-  logic        axi_write_data_ready;
-  logic [ 1:0] axi_write_response;
-  logic        axi_write_response_valid;
-  logic        axi_write_response_ready;
-  logic [31:0] axi_read_address;
-  logic [ 2:0] axi_read_protection;
-  logic        axi_read_address_valid;
-  logic        axi_read_address_ready;
-  logic [31:0] axi_read_data;
-  logic [ 1:0] axi_read_response;
-  logic        axi_read_data_valid;
-  logic        axi_read_data_ready;
-
-  // BRAM interface signals for low-BRAM image programming. The 512 KiB window
-  // is twice the memory: the lower half is the image, and the upper half takes
-  // the loader's commands and never reaches the memory.
-  logic        instruction_memory_enable;
-  logic [ 3:0] instruction_memory_write_enable;
-  logic [18:0] instruction_memory_address;
+  // Low-BRAM image programming over JTAG, with the startup and image-load
+  // resets it holds the CPU in.
+  logic        programming_reset_n;
+  logic        image_load_reset_n;
+  logic        instruction_memory_program_enable;
+  logic [ 3:0] instruction_memory_program_write_enable;
+  logic [17:0] instruction_memory_address;
   logic [31:0] instruction_memory_write_data;
-
-  // Synchronize the board reset into the programming clock domain. On X3 it
-  // combines CPU clock lock (GTY or MMCM) with DDR readiness.
-  (* ASYNC_REG = "TRUE" *)logic [ 1:0] rst_n_div4_sync = '0;
-  always_ff @(posedge i_clk_div4) rst_n_div4_sync <= {rst_n_div4_sync[0], i_rst_n};
-  logic rst_n_div4;
-  assign rst_n_div4 = rst_n_div4_sync[1];
-
-  // Hold the programming IP and CPU in reset briefly after the board-level reset
-  // releases so clocks are stable before any BRAM write or instruction fetch.
-  logic [15:0] programming_reset_counter = '0;
-  logic        programming_reset_n = 1'b0;
-  always_ff @(posedge i_clk_div4) begin
-    if (!rst_n_div4) begin
-      programming_reset_counter <= '0;
-      programming_reset_n <= 1'b0;
-    end else if (!programming_reset_n) begin
-      programming_reset_counter <= programming_reset_counter + 1'b1;
-      if (&programming_reset_counter) begin
-        programming_reset_n <= 1'b1;
-      end
-    end
-  end
-
-  logic       programming_port_write;
-  logic       instruction_memory_program_enable;
-  logic [3:0] instruction_memory_program_write_enable;
-  assign programming_port_write = rst_n_div4 & programming_reset_n &
-                                  instruction_memory_enable &
-                                  (|instruction_memory_write_enable);
-  assign instruction_memory_program_enable = rst_n_div4 & programming_reset_n &
-                                             instruction_memory_enable &
-                                             !instruction_memory_address[18];
-  assign instruction_memory_program_write_enable =
-      instruction_memory_write_enable &
-      {4{rst_n_div4 & programming_reset_n & !instruction_memory_address[18]}};
-
-  // JTAG-to-AXI bridge IP: turns JTAG commands into AXI transactions.
-  // Runs on the divided clock, like the BRAM controller and programming port
-  // it drives. PG174 rates the core for clocks up to 200 MHz; the CPU clock
-  // is faster.
-  jtag_axi_0 jtag_to_axi_bridge (
-      .aclk(i_clk_div4),
-      .aresetn(rst_n_div4 & programming_reset_n),
-      // AXI master write address channel
-      .m_axi_awaddr(axi_write_address),
-      .m_axi_awprot(axi_write_protection),
-      .m_axi_awvalid(axi_write_address_valid),
-      .m_axi_awready(axi_write_address_ready),
-      // AXI master write data channel
-      .m_axi_wdata(axi_write_data),
-      .m_axi_wstrb(axi_write_strobe),
-      .m_axi_wvalid(axi_write_data_valid),
-      .m_axi_wready(axi_write_data_ready),
-      // AXI master write response channel
-      .m_axi_bresp(axi_write_response),
-      .m_axi_bvalid(axi_write_response_valid),
-      .m_axi_bready(axi_write_response_ready),
-      // AXI master read address channel
-      .m_axi_araddr(axi_read_address),
-      .m_axi_arprot(axi_read_protection),
-      .m_axi_arvalid(axi_read_address_valid),
-      .m_axi_arready(axi_read_address_ready),
-      // AXI master read data channel
-      .m_axi_rdata(axi_read_data),
-      .m_axi_rresp(axi_read_response),
-      .m_axi_rvalid(axi_read_data_valid),
-      .m_axi_rready(axi_read_data_ready)
+  xilinx_bram_loader bram_loader (
+      .i_clk_div4,
+      .i_rst_n,
+      .i_core_rst(o_ecc_consumer_rst),
+      .o_programming_rst_n(programming_reset_n),
+      .o_image_load_rst_n(image_load_reset_n),
+      .o_mem_en(instruction_memory_program_enable),
+      .o_mem_we(instruction_memory_program_write_enable),
+      .o_mem_addr(instruction_memory_address),
+      .o_mem_wrdata(instruction_memory_write_data)
   );
-
-  // The BRAM controller's slave addresses have the width of its BRAM address.
-  localparam int unsigned BramCtrlAddrMsb = $bits(instruction_memory_address) - 1;
-
-  // AXI-to-BRAM controller IP: turns AXI transactions into BRAM port accesses,
-  // giving JTAG memory-mapped write access to instruction memory.
-  axi_bram_ctrl_0 axi_to_bram_controller (
-      .s_axi_aclk   (i_clk_div4),
-      .s_axi_aresetn(rst_n_div4 & programming_reset_n),
-      // AXI slave write address channel
-      .s_axi_awaddr (axi_write_address[BramCtrlAddrMsb:0]),
-      .s_axi_awprot (axi_write_protection),
-      .s_axi_awvalid(axi_write_address_valid),
-      .s_axi_awready(axi_write_address_ready),
-      // AXI slave write data channel
-      .s_axi_wdata  (axi_write_data),
-      .s_axi_wstrb  (axi_write_strobe),
-      .s_axi_wvalid (axi_write_data_valid),
-      .s_axi_wready (axi_write_data_ready),
-      // AXI slave write response channel
-      .s_axi_bresp  (axi_write_response),
-      .s_axi_bvalid (axi_write_response_valid),
-      .s_axi_bready (axi_write_response_ready),
-      // AXI slave read address channel
-      .s_axi_araddr (axi_read_address[BramCtrlAddrMsb:0]),
-      .s_axi_arprot (axi_read_protection),
-      .s_axi_arvalid(axi_read_address_valid),
-      .s_axi_arready(axi_read_address_ready),
-      // AXI slave read data channel
-      .s_axi_rdata  (axi_read_data),
-      .s_axi_rresp  (axi_read_response),
-      .s_axi_rvalid (axi_read_data_valid),
-      .s_axi_rready (axi_read_data_ready),
-      // BRAM port for instruction memory access
-      .bram_clk_a   (  /*not connected*/),
-      .bram_en_a    (instruction_memory_enable),
-      .bram_we_a    (instruction_memory_write_enable),
-      .bram_addr_a  (instruction_memory_address),
-      .bram_wrdata_a(instruction_memory_write_data),
-      // The JTAG AXI master, BRAM controller and programming port A share
-      // i_clk_div4, so the programming path stays in one clock domain.
-      // TODO: support JTAG reads of instruction memory as well as writes.
-      .bram_rddata_a('0)                                     // Reads return zero
-  );
-
-  // Hold the CPU in reset while JTAG writes the image. Any write in the
-  // programming window starts the hold. Only a write of LoadCompleteKey to
-  // LoadCommandAddress, the window's last word, ends it, and the loader sends
-  // that after the last image word. There is no timeout and a board reset does
-  // not end the hold, so a load that stalls or fails leaves the CPU in reset
-  // until this or a later load sends the release key, or the FPGA is
-  // configured again. FPGA configuration starts without a hold, so the
-  // built-in image runs without a loader. The address and key must match
-  // fpga/load_software/file_to_bram.tcl.
-  localparam logic [18:0] LoadCommandAddress = 19'h7_FFFC;
-  localparam logic [31:0] LoadCompleteKey = 32'h444F_4E45;  // "DONE"
-  logic image_load_complete;
-  assign image_load_complete = (&instruction_memory_write_enable) &&
-                               (instruction_memory_address == LoadCommandAddress) &&
-                               (instruction_memory_write_data == LoadCompleteKey);
-  logic image_load_reset_n = 1'b1;
-  always_ff @(posedge i_clk_div4)
-    if (programming_port_write)
-      image_load_reset_n <= image_load_complete;
 
   // RISC-V debug transport: the DTM's dtmcs and dmi registers
   // hang off the FPGA's own TAP through two BSCANE2 USER chains, USER3 for
@@ -408,7 +264,7 @@ module xilinx_frost_subsystem #(
       .i_ddr_axi_rst_n,
       .i_instr_mem_en(instruction_memory_program_enable),
       .i_instr_mem_we(instruction_memory_program_write_enable),
-      .i_instr_mem_addr({14'd0, instruction_memory_address[17:0]}),  // Zero-extend to 32 bits
+      .i_instr_mem_addr({14'd0, instruction_memory_address}),  // Zero-extend to 32 bits
       .i_instr_mem_wrdata(instruction_memory_write_data),
       .o_uart_tx,
       .i_uart_rx,

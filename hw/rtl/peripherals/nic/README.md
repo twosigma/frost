@@ -35,7 +35,7 @@ driver ([`frost_net10g`](../../../../linux/frost-net10g/README.md)) follows.
 | `nic_core_reset_ctrl.sv` | core | Core-domain RESET drain and reset pulse sequencer, emitting a single-cycle `o_mac_restart` pulse |
 | `nic_mac_reset_ctrl.sv` | core | Per-domain reset generation handshake for a MAC block's TX and RX clock domains |
 | `nic_reset_ctrl.sv` | core | Structural composition of `nic_core_reset_ctrl` and `nic_mac_reset_ctrl` |
-| `nic_domain_reset.sv` | MAC (one per domain) | Applies the domain reset and acknowledges the generation |
+| `nic_domain_reset.sv` | MAC (one per domain) | Isolates the domain, applies its registered reset and acknowledges the generation |
 | `nic_reset_test_harness.sv` | bench | Controller, two domains, two `async_fifo`s, and a `cdc_gray_count` across three clocks |
 
 The crossing primitives live in `hw/rtl/lib/cdc` (`cdc_sync`,
@@ -190,15 +190,19 @@ X3). Each MAC domain's reset comes from a handshake:
 - `nic_core_reset_ctrl` runs the core drain and reset pulse and emits a
   one-cycle `o_mac_restart` pulse; `nic_mac_reset_ctrl` inside `nic_mac_cdc`
   raises a request with a generation bit per MAC domain.
-- `nic_domain_reset` asserts the domain's reset through `cdc_reset_sync`
-  without waiting for a clock edge, so a domain whose clock is absent still
-  sits in reset. Once its own clock has held the reset for at least
-  `HOLD_CYCLES` (8) cycles, it answers with the generation it applied; an
-  `applied_valid` bit distinguishes the generation's reset value from an
-  answer. Subsystem reset asynchronously clears the acknowledgement's
-  valid bit, even if the MAC clock is stopped. The clear releases on the
-  synchronized local reset. Reusing a generation therefore requires a
-  fresh acknowledgement even when clock-OK arrives before the first edge.
+- `nic_domain_reset` captures the request and the subsystem reset through
+  `cdc_reset_sync` without waiting for a clock edge. It samples both levels
+  on its own clock and drives the domain's reset from a register, so the MAC
+  logic sees an ordinary synchronous reset. `o_isolate` rises with the
+  captured levels, up to four clocks earlier, and blocks TX transfers until
+  the registered reset ends. A domain whose clock is absent stays isolated.
+  Once its own clock has held the reset for at least `HOLD_CYCLES` (8)
+  cycles, it answers with the generation it applied; an `applied_valid` bit
+  distinguishes the generation's reset value from an answer. Subsystem reset
+  asynchronously clears the acknowledgement's valid bit, even if the MAC
+  clock is stopped, and keeps it clear until that clock has sampled the
+  reset. Reusing a generation therefore requires a fresh acknowledgement
+  even when clock-OK arrives before the first edge.
 - After the controller drops the request, the reset stays asserted for at
   least another `HOLD_CYCLES` domain clocks, with no gap in between. A gap
   would let the core side see the domain out of reset and report it READY
@@ -867,7 +871,7 @@ final scan.
 | Cocotb target | Coverage |
 | --- | --- |
 | `async_fifo`, `cdc_gray_count` | Clock crossings, ordering, reset, and event counts |
-| `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, and absent or lost clocks |
+| `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, absent or lost clocks, and isolation until the registered domain reset ends |
 | `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals, silent RX expiry with core parked, interrupted PAUSE recovery and tagged traffic after reset |
 | `nic_dma_front` | Tagged responses, aperture errors, drain, same-line ordering and lock bypass. Checks that either continuously eligible engine fires within 57G cycles after gaining priority when the port accepts whatever is offered at least once every G cycles (1 ≤ G ≤ 64) |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |

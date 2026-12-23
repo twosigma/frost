@@ -110,9 +110,8 @@ class Link:
         ref.value = 0
         for pin, ps in ((clock, period), (self.tx, 6100), (self.rx, 6290)):
             await Timer(3, unit="ps")
-            Clock(pin, ps, "ps", impl="gpi", set_action=Immediate).start(
-                start_high=False
-            )
+            self.rx_clock = Clock(pin, ps, "ps", impl="gpi", set_action=Immediate)
+            self.rx_clock.start(start_high=False)
         # Allow the unreset pin synchronizers to flush and any spurious
         # startup drain to return to power-up before enabling the helper.
         await Timer((MS + 8) * FREE_PS, unit="ps")
@@ -210,8 +209,9 @@ class Link:
         await self.transmit([block & MASK, block >> 64], wire)
         await FallingEdge(self.free)
         self.wiz.rxresetdone_out.value = self.wiz.gtwiz_reset_rx_done_out.value = 1
-        # Two synchronization stages and one decision edge. After that
-        # the third RX edge (two sync, one output) must carry this header.
+        # Two synchronization stages and one decision edge. After that the
+        # fifth RX edge (two to release the inhibit, two to sample it, one
+        # output) must carry this header.
         run = int(get_sim_time("ps")) + FREE_PS * 5 // 2
         ok = run + (MS + 1) * FREE_PS
         self.expected["rx"].append((ok, 1))
@@ -219,13 +219,33 @@ class Link:
             self.expected["tx"].append((ok, 1))
         await _after(run)
         assert int(self.core.i_nic_phy_status.value) == 0b01110
-        for _ in range(2):
+        for _ in range(4):
             await RisingEdge(self.rx)
             await ReadOnly()
             assert not self.core.i_nic_rx_signal_ok.value
         await self.receive(wire, block & MASK, True)
         await self.receive(wire, block >> 64, True)
         await _after(ok)
+        assert self.edges == self.expected
+
+    async def loss_while_stopped(self) -> None:
+        """Lose completion briefly with RX stopped and require the loss on its return."""
+        await FallingEdge(self.rx)
+        self.rx_clock.stop()
+        # The supervisor samples on rising edges, so it misses this pulse.
+        await FallingEdge(self.free)
+        self.wiz.gtwiz_reset_rx_done_out.value = 0
+        await Timer(100, unit="ps")
+        self.wiz.gtwiz_reset_rx_done_out.value = 1
+        await ClockCycles(self.free, 8)
+        assert self.core.i_nic_rx_signal_ok.value, "signal OK moved without an RX clock"
+        self.rx_clock.start(start_high=False)
+        seen = []
+        for _ in range(6):
+            await RisingEdge(self.rx)
+            await ReadOnly()
+            seen.append(int(self.core.i_nic_rx_signal_ok.value))
+        assert seen == [1, 1, 0, 0, 1, 1], seen
         assert self.edges == self.expected
 
     async def reset(self, *, both: bool) -> None:
@@ -270,7 +290,7 @@ class Link:
 
 @cocotb.test(timeout_time=10, timeout_unit="ms")
 async def raw_loopback_and_relock(dut: Any) -> None:
-    """Check external and near-end loopback, held reset and first post-reset block."""
+    """Check both loopbacks, held reset, the first block and loss with RX stopped."""
     link = Link(dut)
     await link.start()
     await link.relock(both=True, marker=0x80123456789ABCDE)
@@ -280,6 +300,8 @@ async def raw_loopback_and_relock(dut: Any) -> None:
     await link.traffic(enabled=True, mode=2)
     await link.reset(both=True)
     await link.relock(both=True, marker=0xBEEF76543210FEDC)
+    await link.traffic(enabled=True, mode=0)
+    await link.loss_while_stopped()
     await link.traffic(enabled=True, mode=0)
     assert link.edges == link.expected
     dut._log.info("GTY pin transitions (ps, value) %s", link.edges)

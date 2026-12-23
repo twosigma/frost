@@ -26,7 +26,8 @@ and instruction miss streams.
 
 | Module | Role |
 |--------|------|
-| `xilinx_frost_subsystem.sv` | CPU and BRAM, JTAG software loader, BSCAN debug, startup timer and image-load reset |
+| `xilinx_frost_subsystem.sv` | CPU and BRAM, BSCAN debug, combined CPU reset |
+| `xilinx_bram_loader.sv` | JTAG writes to low BRAM, startup timer and image-load reset |
 | `x3/x3_frost.sv` | Board clocks, DDR and NIC integration, reset sequencing |
 | `x3/x3_ddr_init.sv` | Initializes the exposed DDR region with valid ECC |
 | `x3/x3_ecc_reader.sv` | Polls the DDR4 controller's ECC registers for FROST's memory error unit |
@@ -205,8 +206,15 @@ unless the load failed before parking it or after writing the first word.
 With a loader that sends no release key, an FPGA image that has the command word
 keeps the CPU in reset.
 
+The CPU and the BRAM loader share the BRAM. The first write offered over JTAG
+puts the CPU in reset, then waits until the CPU has been in reset for 1,024
+CPU/4 clocks so that stores already on the bus can finish. After that one
+write passes at a time.
+
 The synchronized board reset clears a 16-bit startup timer and holds the
-BRAM programming port in reset. The CPU waits for the startup timer and the
+BRAM programming port in reset. It also blocks the port's write strobes
+without a clock edge, so a write interrupted by a clock stop cannot reach the
+BRAM when the clocks return. The CPU waits for the startup timer and the
 image load, and `frost` synchronizes reset into both clock domains. The timer
 counts CPU/4 edges, so reset cannot end while the clocks are stopped. The
 [SoC](../hw/rtl/soc_top/README.md) needs its clocks to run through reset.

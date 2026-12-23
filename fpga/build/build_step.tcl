@@ -1088,7 +1088,7 @@ if {$step eq "synth"} {
     ] [get_ips jtag_axi_0]
 
     # The 512 KiB window holds the 256 KiB low BRAM and, in its upper half, the
-    # loader's command word (boards/xilinx_frost_subsystem.sv).
+    # loader's command word (boards/xilinx_bram_loader.sv).
     create_ip -name axi_bram_ctrl -vendor xilinx.com -library ip -version 4.1 -module_name axi_bram_ctrl_0
     set_property -dict [list \
         CONFIG.PROTOCOL {AXI4LITE} \

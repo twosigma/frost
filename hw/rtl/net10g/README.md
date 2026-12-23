@@ -194,7 +194,7 @@ If TX stops there is no elapsed-time or wire response guarantee.
 
 | Crossing in `eth10g_rx_recovery` | Direction | Behavior |
 | --- | --- | --- |
-| `fault_sync` | RX to TX, two stages | RX reset captures Local Fault. TX restart fills both stages with Local Fault. |
+| `fault_sync` | RX to TX, two stages | RX reset captures Local Fault. Only one fault bit changes per RX clock. A switch between Local Fault and Remote Fault sets both for a clock, so TX never sees a healthy status in between. TX restart fills both stages with Local Fault. |
 | `startup_request` | TX to RX, two stages | Hold low through 12 new completion pulses, then wait for a low reply before requesting high. RX reset clears the reply. |
 | `startup_reply` | RX to TX, three stages | Refill with ones on every restart. Require a returned low followed by a fresh high. |
 

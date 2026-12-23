@@ -9484,7 +9484,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.test_x3_frost_reset",
             hdl_toplevel_module="x3_frost",
             description=f"X3 divider {div} clock restart, repeated UI reset, stalled AXI, "
-            "calibration and ECC polling",
+            "BRAM loader writes, calibration and ECC polling",
             verilator_extra_args=(
                 "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
                 "--assert",
@@ -12498,6 +12498,7 @@ def test_x3_nic_gty_supervisor_guard(
     sources = [
         REPOSITORY_ROOT / "hw/rtl/peripherals/nic/nic_pkg.sv",
         REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_sync.sv",
+        REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_reset_sync.sv",
         rtl,
     ]
     module = "x3_nic_gty_supervisor"

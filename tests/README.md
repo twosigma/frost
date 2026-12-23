@@ -6541,8 +6541,15 @@ at all four CPU/4 phases.
 `x3_frost_reset_div3` and `x3_frost_reset_div4` select the MMCM. They stop
 and restart clocks with pending writes and ECC reads, check the resets
 and AXI offers at the interconnect, and test recalibration. The X3 peer
-shortens the poll interval to 16 cycles. A passive copy of the subsystem's
-programming reset flops checks the first uninterrupted reset interval.
+shortens the poll interval to 16 cycles. It binds the production BRAM
+loader, with models of its two generated AXI cores and a 16-clock wait for
+CPU stores. The bench checks the first uninterrupted reset interval, offers
+write address and data in either order with stalls, and offers writes around
+the release command. It stalls that command and cuts it off with a board
+reset, after which the CPU stays held unless it had already left reset. It
+also stops the clocks with half a write accepted or a write strobe high. A
+write may reach the BRAM only after the CPU has been held for the full wait,
+and an interrupted write never does.
 Both boards require 20 good CPU clocks after the last sampled calibration
 drop. X3 also checks at least 16 overlapping CPU/4 reset edges, including
 after a second UI reset with both CPU clocks running. It checks loss of a
@@ -6566,13 +6573,14 @@ Run one configuration with `./scripts/frost.py cocotb <key>`.
   SW5 with the reference running or stopped. It checks DDR reset and
   rejects a deliberate swap of the two CPU clock counts.
 * `x3_cpu_clock_gty_div1` and `x3_cpu_clock_gty_div2` drive the wizard
-  through both calibration orders, two timeouts, stale completion and loss
-  of completion with TXOUTCLK stopped and running. The fixture scales the
-  timeout to 24 supervisor cycles and reset-all to five. It offsets the
-  two TX pulses per supervisor cycle from the sampling edges. The test
-  checks both user-clock enables, the clock ratios, lock on the second
-  qualified CPU edge and the exact reset intervals. Its negative control
-  shortens a recorded reset pulse by one cycle.
+  through both calibration orders, two timeouts, stale completion, loss
+  of completion with TXOUTCLK stopped and running, and loss of the
+  calibrated lock alone. The fixture scales the timeout to 24 supervisor
+  cycles and reset-all to five. It offsets the two TX pulses per supervisor
+  cycle from the sampling edges. The test checks both user-clock enables,
+  the clock ratios, lock on the second qualified CPU edge, its loss on the
+  edge that stops the buffers and the exact reset intervals. Its negative
+  control shortens a recorded reset pulse by one cycle.
 
 These fixtures check digital wiring and sequencing. The acquisition times,
 clock phases and generated IP responses are simulation choices. Run
@@ -6734,7 +6742,9 @@ production timer values.
   in a stream of 64b/66b sync headers and payloads. The test checks both
   registers, walking bits, continuous validity, loopback encoding, clock
   permission edges, PHY reset and the first block with signal permission
-  after each recovery. The cable injects slip because the wrappers expose
+  after each recovery. It also drops RX completion briefly while the
+  recovered clock is stopped and requires signal permission to fall when
+  that clock returns. The cable injects slip because the wrappers expose
   raw data. The soft PCS handles block alignment.
 
 Use `./scripts/frost.py pytest -k test_x3_nic_gty_supervisor_guard` for

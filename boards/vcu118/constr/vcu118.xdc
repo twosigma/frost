@@ -410,7 +410,12 @@ set_max_delay -datapath_only 3.0 -from $nic_rx_clk -to [filter $nic_levels {
     NAME =~ "*/u_pause_ev_mbx/sync_request/*" || NAME =~ "*/u_rx_limit/sync_acknowledge/*" ||
     NAME =~ "*/u_mac_rx_mbx/sync_acknowledge/*"}]
 set_max_delay -datapath_only 3.0 -from $freerun_clk -to [filter $nic_levels {
-    NAME =~ "*/u_permit_sync/*" || NAME =~ "*/u_clk_ok_sync/*" || NAME =~ "*nic/u_phy_status_sync/*"}]
+    NAME =~ "*/u_clk_ok_sync/*" || NAME =~ "*nic/u_phy_status_sync/*"}]
+# Loss of receive permission presets a chain on the RX clock. Bound that
+# launch only. The helper launches RX reset done on the RX clock, so the
+# u_rx_done_inhibit presets and both releases stay timed.
+set_max_delay -datapath_only 3.0 -from $freerun_clk -to [get_pins -hierarchical -filter {
+    NAME =~ "u_nic_gty/u_supervisor/u_rx_permit_inhibit/chain_q_reg*/PRE"}]
 # Only QPLL0LOCK and GTPOWERGOOD lack a launch clock. RXRESETDONE is bit 0.
 set_false_path -to [filter $nic_levels {
     NAME =~ "*/u_gt_sync/stage_q_reg[0][1]/D" || NAME =~ "*/u_gt_sync/stage_q_reg[0][2]/D"}]
