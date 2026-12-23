@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_cover_depth6]": {
     "seconds": 177.0,
     "peak_bytes": 2388189184,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "memory_peak_bytes": 9497223578,
+    "memory_source": "ci-50453837634"
   }
 }

@@ -4878,8 +4878,6 @@ addition is in flight at a time, fed by the previous active element's rounded
 result. They complement the arithmetic reference cases; the lane and adder
 abstraction does not replace their rounding, exception or initiation interval
 checks. The six streaming tasks have 1,320 seconds of total allowances.
-They share the 315-minute `Vector floating-point` CI job with other FP
-checks. The job reserves 600 seconds for setup.
 `vec_fd_fma` compares the shared F/D adapter with SoftFloat across mixed
 formats, rounding modes, exceptional values, bubbles and reset. Its 1,160
 directed cases cover negated zero products, signaling NaNs in ignored operands,
@@ -5971,22 +5969,21 @@ formal guide).
 Each CI target and task pair is a separate pytest case. Select
 `LOCAL_FORMAL_TARGETS` or a CI target's extra `local_tasks` with `--target`.
 For example, `./scripts/frost.py formal --target coherence_l1d_overlap`
-runs all six tasks. The Coherence L1D stream proofs job runs
-`overlap_array_prove`, `overlap_l1d_prove` and `overlap_array_cover`.
-That job also runs both proofs and both covers for
+runs all six tasks. CI runs `overlap_array_prove`, `overlap_l1d_prove` and
+`overlap_array_cover`. It also runs both proofs and both covers for
 `coherence_l1d_local_overlap`, which checks write completion and owner
 handoffs with independent update readiness in one-way and four-way caches.
 
 `./scripts/frost.py formal --target coherence_l1d_sc_acquire` runs the
-single-endpoint read checks in the Coherence L1D 2a job. `prove` and
+single-endpoint read checks. `prove` and
 `prove_prims` check the portable and Xilinx LUT phase decoders by induction.
 `cover` and `cover_prims` exercise the SC.D collision and retry for LW and
 LR.W, a load ahead of queued AMO or maintenance, and each credit stall.
 The [formal guide](../formal/README.md#ci-task-budgets) describes the
 assumptions and witness traffic.
 
-The Vector 1d job runs the 25-frame `vec_dot_exec` BMC and cover for
-packed byte dot products at VLEN 256. Tomasulo and ROB 2 runs both
+CI runs the 25-frame `vec_dot_exec` BMC and cover for
+packed byte dot products at VLEN 256, and both
 `rob_wrap` pairs. The 34-frame pair checks two reclaimed tags. The
 45-frame `successor_bmc` and `successor_cover` pair follows twelve
 redirected instructions through CDB completion and retirement, including
@@ -6030,7 +6027,7 @@ tag issue, ROB tag reallocation, and busy-input transitions. Each case requires
 a counterexample at its target assertion and a saved solver trace, with a
 360-second runner allowance.
 
-In the Vector 1a job, `vec_unit_prepare` checks the same six store-to-walk
+In formal CI, `vec_unit_prepare` checks the same six store-to-walk
 assertions through 75 frames for a cached unit-stride, uncached unit-stride,
 or cached masked strided second load. Each scenario has a BMC, a matching
 bound cover and an unbound binding certificate: `store_walk_bmc`,
@@ -6048,10 +6045,10 @@ omitting the VMU from the store summary, and dropping the posted-store busy
 report before acknowledgement. ABC must report failure and save `trace.aiw`;
 SMT must fail `p_walk_after_vector_ack` and save a VCD trace. Fast checks require
 complete certificate coverage and identical models and depths for each
-bound BMC/cover pair. The same job runs the six `vec_head_admission` and
+bound BMC/cover pair. CI also runs the six `vec_head_admission` and
 `vec_issue_admission` tasks.
 
-In the Vector 1b job, `test_vec_vmu_fwd_mutations.py`
+In formal CI, `test_vec_vmu_fwd_mutations.py`
 plants each bug of the vector memory unit's load-to-store forwarding design in
 a private staged copy of the RTL or proof code and runs the one task of
 `vec_vmu_ctx`, `vec_vmu_fwd_idle`, `vec_fp_mem_overlap` or `vec_unit_prepare`
@@ -6065,7 +6062,7 @@ trace; assertions that report the same defect earlier are removed from that
 run, and two cases fix a copy loop or a two-register copy so their deeper
 witnesses stay fast.
 
-In the Vector 1b job, `test_vec_vmu_pipe_mutations.py` plants fifteen pipeline
+In formal CI, `test_vec_vmu_pipe_mutations.py` plants fifteen pipeline
 and streaming-gather bugs in private staged copies of `vec_vmu.sv` and runs
 `vec_vmu:bmc` or `vec_vmu_ctx` (`ctx_bmc`, `route_bmc`, `err_bmc`) to verify
 that each fails its named assertion with a saved solver trace: stage A or M
@@ -6154,9 +6151,9 @@ Use `--shard` to select another formal job.
 '
 ```
 
-The [fetch sideband delivery checks](../formal/README.md#fetch-sideband-delivery)
-run in the two **Frontend and fetch** shards. Shard 1 checks direct storage.
-Shard 2 checks the hart and parcel paths. The three commands below run
+CI runs the
+[fetch sideband delivery checks](../formal/README.md#fetch-sideband-delivery).
+The three commands below run
 all five safety and cover pairs. The storage and hart checks use induction.
 The queue and PD checks use the same six frames for safety and cover.
 `test_fetch_sideband_delivery` guards the paired models, property counts,
@@ -6224,30 +6221,20 @@ a recorded peak or with a peak above the budget run alone.
 Parallel shards require a recorded peak for every task and enough time
 for both task and job margins after adjusting for contention. Each job
 allows at least 2.2 times its planned wall time within the 360-minute cap.
-Coherence L1D jobs with multiple tasks have a 330-minute cap. The store
-acquisition BMC runs alone in `Coherence L1D streaming 1` with a 360-minute limit.
-The depth-20 store-buffer task runs alone.
+A job with a Coherence L1D task among several has a 330-minute cap. Cases
+whose own limits leave no room for a second worker run in the one-worker jobs
+named `serial`. The [formal guide](../formal/README.md#ci-task-budgets)
+describes how the cases are assigned and where a new case goes.
+`test_parallel_formal_jobs_follow_their_memory_plan` replays every parallel
+job through the workers' queue and compares it with the budget plan.
+
+The store acquisition BMC fills a whole job with a 360-minute limit.
 The three-stage L1D link joint proof (`coherence_l1d_link_s3_prove`) runs
-alone in `Coherence L1D 7a` with a 7,800-second task limit and a 165-minute
-job allowance. Its 18 peer proofs run across the two-worker
-`Coherence L1D 7b` and `Coherence L1D 8a` jobs (eight and ten, respectively),
-with 330- and 320-minute allowances. The one-stage joint proof has a
+in a one-worker job with a 7,800-second task limit, and its 18 peer proofs run
+in two-worker jobs. The one-stage joint proof has a
 4,500-second task limit, and the home store-pair proof has a 1,200-second
 task limit. The task costs include the restored local completions and
-the largest applicable historical completed observations. The singleton
-job can record a fresh solo memory peak or lifetime upper bound for the
-three-stage joint proof.
-
-The load-queue jobs use three single-worker shards. `Load queue configurations`
-runs the core-configuration proof pair, its cover, and the BMC with deferred L0
-store writes. The other two shards split the remaining checks.
-`Load queue overflow` runs `load_queue_bmc_cut` and `Load queue` runs
-`lq_tag_order_bmc`.
-
-Two single-worker jobs share the six `tomasulo_wbuf` tasks. `Write buffer
-wrapper` runs the concrete check and both abstract bounded checks.
-`Write buffer wrapper covers` runs the ordering, L0 and drain searches.
-Each job budgets its own setup and the sum of its three measured runtimes.
+the largest applicable historical completed observations.
 
 Each formal queue passes `--memory-records` to write a JSON line with the
 peak memory for each freshly passed task. The queue report determines
@@ -6285,8 +6272,6 @@ groups at their original depths. `test_formal_control_partitions.py`
 checks their actual elaborated assertion unions against the original models,
 including identical assumptions and covers. See the formal guide for the
 per-group measurements and budgets.
-The busy-port-disabled AMO group runs in `Load queue overflow`, and the queue
-group runs in `Load queue`.
 
 The formal budget fixture stores one named JSON record per file so independent
 task additions merge with ordinary Git. Add a file under
@@ -6313,6 +6298,10 @@ completed measurement so the policy check preserves the earlier margin.
 Refresh every slower completed case before sizing its job. Compute the job
 cost from those per-case maxima plus the setup allowance; an older fixture
 sum does not cover slower measurements that have not yet been recorded.
+A completed run that took longer than the case's limit divided by 2.2 cannot
+set `seconds` until the limit is raised. Keep it in `observations` and size the
+job with it. Add a run only if the proof still has the engines, options and
+script that it ran with. Added source files do not matter.
 An observation measured before an optimization that made the task much faster
 may carry a `superseded` reason; it stays in the history but no longer sets
 `seconds`, which is the largest measurement that is not superseded.
@@ -7057,7 +7046,7 @@ initramfs validation logic with fixtures.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Jobs group independent tasks, sometimes across subsystems, and appear longest first by estimated duration. The 150 jobs use 129 single-worker, 20 two-worker and one three-worker queue. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 76 jobs use 34 two-worker and 42 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 44 jobs into a report |
@@ -8233,10 +8222,9 @@ first by measured or estimated hosted duration.
 durations, using the rounded-up median when several runs are sampled.
 The three BRAM fetch jobs, BRAM Vector programs, Vector strings and Unit
 Tests F, G, H and I use projected durations until measured separately.
-Formal jobs use the cold task plan including setup, rounded up to whole seconds.
-A job with the same selection and worker count as the reference matrix uses
-the larger of that value and its reference duration. The `estimated` entries
-record the calculation. Equal estimates follow the reference matrix order.
+Formal jobs use the task plan including setup, rounded up to whole seconds,
+until hosted runs measure them. The `estimated` entries record each plan.
+Equal estimates follow `memory_index`.
 These estimates determine job order and do not set deadlines.
 Refresh both the file and the formal matrix order when durations change.
 The formal shard's `memory_index` stays with it. The ordinary Cocotb

@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_cover_coh_read_flags_cover]": {
-    "seconds": 1,
-    "source": "local-formal-history",
-    "memory_peak_bytes": 36581376
+    "seconds": 1.545,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 4824889344,
+    "memory_source": "ci-50453837634",
+    "parallel_workers": 2,
+    "observations": [
+      {
+        "seconds": 1,
+        "source": "local-formal-history"
+      }
+    ]
   }
 }

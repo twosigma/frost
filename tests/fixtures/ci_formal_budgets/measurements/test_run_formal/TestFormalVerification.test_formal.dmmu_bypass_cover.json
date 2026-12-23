@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_bypass_cover]": {
     "seconds": 17.967,
     "source": "local-coverage-witnesses",
-    "memory_peak_bytes": 329068544,
+    "memory_peak_bytes": 374712730,
+    "memory_source": "ci-51040281951",
     "previous_measurements": [
       {
         "seconds": 14.35,

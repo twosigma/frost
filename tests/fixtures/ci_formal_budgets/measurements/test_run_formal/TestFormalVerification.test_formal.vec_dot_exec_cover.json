@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_dot_exec_cover]": {
     "seconds": 8.167873,
     "source": "local-dot-rob",
-    "memory_peak_bytes": 331845632
+    "memory_peak_bytes": 2017166132,
+    "memory_source": "ci-50897768355"
   }
 }

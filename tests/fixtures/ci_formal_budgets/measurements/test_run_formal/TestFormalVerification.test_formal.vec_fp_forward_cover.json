@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_forward_cover]": {
-    "seconds": 1.58,
-    "source": "local-vector-fp-forward"
+    "seconds": 1.645,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 374852404,
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 1.58,
+        "source": "local-vector-fp-forward"
+      }
+    ]
   }
 }

@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_zero_index_zero_index_invariants]": {
-    "seconds": 49.79,
-    "peak_bytes": 264495104,
-    "source": "local-eight-record-peak-refresh"
+    "seconds": 57.854,
+    "source": "ci-50661477473",
+    "memory_peak_bytes": 4305114317,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 49.79,
+        "peak_bytes": 264495104,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

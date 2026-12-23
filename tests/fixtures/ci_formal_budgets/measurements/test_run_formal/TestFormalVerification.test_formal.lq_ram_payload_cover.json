@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_ram_payload_cover]": {
     "seconds": 31.012,
     "source": "local-aligned-integer-loads",
+    "memory_peak_bytes": 664539956,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 12.04,

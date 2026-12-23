@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_ghash_karatsuba_equiv_prove]": {
     "seconds": 160.063,
     "source": "local-fp-area-induction",
-    "memory_peak_bytes": 269991936
+    "memory_peak_bytes": 374793831,
+    "memory_source": "ci-51040281951"
   }
 }

@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_home_cover_free_pressure]": {
     "seconds": 1717,
     "source": "local-proof-additions",
+    "memory_peak_bytes": 12668566733,
+    "memory_source": "ci-51040281951",
     "peak_bytes": 6254047232
   }
 }

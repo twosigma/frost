@@ -1,8 +1,10 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_pending_bmc]": {
-    "seconds": 130,
-    "source": "local-grant-history-mem",
+    "seconds": 163.393,
+    "source": "ci-50897768355",
     "memory_peak_bytes": 3615064064,
+    "memory_source": "local-grant-history-mem",
+    "parallel_workers": 3,
     "observations": [
       {
         "seconds": 443,
@@ -12,6 +14,10 @@
         "seconds": 118.74,
         "source": "local-grant-history-mem-store-stream",
         "memory_peak_bytes": 3613442048
+      },
+      {
+        "seconds": 130,
+        "source": "local-grant-history-mem"
       }
     ]
   }

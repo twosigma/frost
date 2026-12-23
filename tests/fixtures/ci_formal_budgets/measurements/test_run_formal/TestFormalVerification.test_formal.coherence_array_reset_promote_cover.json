@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_reset_promote_cover]": {
     "seconds": 17.59,
-    "source": "local-insertion-sampling"
+    "source": "local-insertion-sampling",
+    "memory_peak_bytes": 2418953012,
+    "memory_source": "ci-50307577876"
   }
 }

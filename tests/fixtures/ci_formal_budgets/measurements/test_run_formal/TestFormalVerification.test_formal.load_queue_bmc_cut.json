@@ -1,6 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_cut]": {
-    "seconds": 1181,
-    "source": "local-l0-index-write-buffer"
+    "seconds": 371.823,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 1726482842,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 1181,
+        "source": "local-l0-index-write-buffer",
+        "superseded": "Measured with SMTBMC and Boolector before the check moved to ABC with CaDiCaL on mapped logic."
+      }
+    ]
   }
 }

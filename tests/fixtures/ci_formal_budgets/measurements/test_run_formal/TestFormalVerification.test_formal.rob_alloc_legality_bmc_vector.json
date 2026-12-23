@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_alloc_legality_bmc_vector]": {
     "seconds": 6,
-    "source": "local-decoded-exceptions"
+    "source": "local-decoded-exceptions",
+    "memory_peak_bytes": 1272579687,
+    "memory_source": "ci-51040281951"
   }
 }

@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_prepare_bounds_prove_v256]": {
     "seconds": 16.0,
     "source": "local-vector-sectors",
+    "memory_peak_bytes": 931474228,
+    "memory_source": "ci-50307577876",
     "previous_measurements": [
       {
         "seconds": 16.0,

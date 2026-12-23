@@ -2,7 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[eth10g_stop_fault_cover]": {
     "seconds": 32.931,
     "source": "local-nic-rx-progress",
-    "memory_peak_bytes": 279142400,
-    "memory_source": "local-nic-rx-progress"
+    "memory_peak_bytes": 2397938893,
+    "memory_source": "ci-51040281951"
   }
 }

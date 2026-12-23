@@ -1,8 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_selector_prove]": {
-    "seconds": 5.56,
-    "source": "ci-46749865194",
-    "memory_peak_bytes": 349747200,
-    "memory_source": "ci-48579603996"
+    "seconds": 6.079,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 1940444775,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 5.56,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

@@ -3,6 +3,8 @@
     "seconds": 926,
     "cpu_seconds": 923,
     "source": "local-deferred-l0-and-axi",
+    "memory_peak_bytes": 1705063220,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 781,

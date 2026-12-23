@@ -1,10 +1,16 @@
 {
   "tests/test_coherence_l1d_progress_mutations.py::test_l1d_progress_rejects_planted_bug[borrowed_grant]": {
-    "seconds": 280,
-    "source": "local-l1d-progress",
+    "seconds": 377.885,
+    "source": "ci-50661477473",
+    "memory_peak_bytes": 6527014913,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 265,
+        "source": "local-l1d-progress"
+      },
+      {
+        "seconds": 280,
         "source": "local-l1d-progress"
       }
     ]

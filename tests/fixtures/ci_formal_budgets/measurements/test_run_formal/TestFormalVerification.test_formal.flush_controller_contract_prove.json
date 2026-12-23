@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[flush_controller_contract_prove]": {
     "seconds": 4.838,
     "source": "local-recovery-reachability",
-    "memory_peak_bytes": 332976128
+    "memory_peak_bytes": 459255808,
+    "memory_source": "ci-50897768355"
   }
 }

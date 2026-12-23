@@ -1,8 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_matrix_w4_l64_s2_bmc]": {
-    "seconds": 267,
-    "source": "local-grant-history-mem",
+    "seconds": 279.934,
+    "source": "ci-50453837634",
     "memory_peak_bytes": 10751193088,
+    "memory_source": "local-grant-history-mem",
     "observations": [
       {
         "seconds": 342,
@@ -12,6 +13,10 @@
         "seconds": 240.44,
         "source": "local-grant-history-mem-store-stream",
         "memory_peak_bytes": 11502903296
+      },
+      {
+        "seconds": 267,
+        "source": "local-grant-history-mem"
       }
     ]
   }

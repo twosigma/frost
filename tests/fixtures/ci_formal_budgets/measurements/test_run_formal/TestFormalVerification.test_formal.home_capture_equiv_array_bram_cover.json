@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[home_capture_equiv_array_bram_cover]": {
-    "seconds": 2.24,
-    "source": "ci-46098319719"
+    "seconds": 2.641,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1655582720,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 2.24,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

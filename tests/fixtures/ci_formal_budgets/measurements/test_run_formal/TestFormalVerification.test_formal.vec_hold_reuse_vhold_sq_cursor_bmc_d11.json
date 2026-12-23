@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_hold_reuse_vhold_sq_cursor_bmc_d11]": {
-    "seconds": 113.818,
-    "source": "local-coverage-witnesses",
-    "memory_peak_bytes": 269266944
+    "seconds": 118.877,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 1428964557,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 113.818,
+        "source": "local-coverage-witnesses"
+      }
+    ]
   }
 }

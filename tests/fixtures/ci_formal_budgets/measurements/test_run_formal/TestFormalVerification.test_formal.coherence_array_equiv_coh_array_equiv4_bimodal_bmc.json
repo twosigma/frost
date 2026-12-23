@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_equiv_coh_array_equiv4_bimodal_bmc]": {
     "seconds": 785.13,
-    "source": "local-insertion-sampling"
+    "source": "local-insertion-sampling",
+    "memory_peak_bytes": 594311168,
+    "memory_source": "ci-50453837634"
   }
 }

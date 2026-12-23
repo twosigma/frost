@@ -3,6 +3,8 @@
     "seconds": 764.0,
     "peak_bytes": 1594621952,
     "source": "local-eight-record-grant-port",
+    "memory_peak_bytes": 4958678631,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 682,
@@ -11,6 +13,10 @@
       {
         "seconds": 406.43,
         "source": "ci-48847619461"
+      },
+      {
+        "seconds": 1379.26,
+        "source": "ci-50661477473"
       }
     ]
   }

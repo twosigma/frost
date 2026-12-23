@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[ptw_cover_external]": {
     "seconds": 20.92,
-    "source": "ci-46749865194"
+    "source": "ci-46749865194",
+    "memory_peak_bytes": 938034381,
+    "memory_source": "ci-51040281951"
   }
 }

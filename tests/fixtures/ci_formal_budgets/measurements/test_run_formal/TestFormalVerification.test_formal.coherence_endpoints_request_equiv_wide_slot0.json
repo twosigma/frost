@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_endpoints_request_equiv_wide_slot0]": {
-    "seconds": 77.01,
-    "source": "ci-46098319719"
+    "seconds": 82.683,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 8163173991,
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 77.01,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

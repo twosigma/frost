@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_cover]": {
     "seconds": 1612.34,
     "source": "local-fp-forward-wake-cover-init",
+    "memory_peak_bytes": 7608331879,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 453.0,

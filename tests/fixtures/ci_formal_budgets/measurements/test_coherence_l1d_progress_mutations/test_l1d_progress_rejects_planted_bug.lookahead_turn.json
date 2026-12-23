@@ -1,6 +1,14 @@
 {
   "tests/test_coherence_l1d_progress_mutations.py::test_l1d_progress_rejects_planted_bug[lookahead_turn]": {
-    "seconds": 75,
-    "source": "local-l1d-progress"
+    "seconds": 95.594,
+    "source": "ci-50661477473",
+    "memory_peak_bytes": 2036769997,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 75,
+        "source": "local-l1d-progress"
+      }
+    ]
   }
 }

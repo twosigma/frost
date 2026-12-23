@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_link_value_ram_prove_oh]": {
-    "seconds": 24.43,
-    "source": "ci-46098319719"
+    "seconds": 26.067,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1945166644,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 24.43,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

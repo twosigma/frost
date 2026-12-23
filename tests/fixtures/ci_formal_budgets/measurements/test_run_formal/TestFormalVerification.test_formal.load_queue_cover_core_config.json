@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_core_config]": {
     "seconds": 925,
     "peak_bytes": 1202663424,
-    "source": "local-l0-index-write-buffer"
+    "source": "local-l0-index-write-buffer",
+    "memory_peak_bytes": 2108580250,
+    "memory_source": "ci-50897768355"
   }
 }

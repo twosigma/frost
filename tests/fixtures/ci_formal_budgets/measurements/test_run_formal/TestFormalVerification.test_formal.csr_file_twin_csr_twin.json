@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_file_twin_csr_twin]": {
-    "seconds": 7.97,
-    "source": "ci-46807564232"
+    "seconds": 9.257,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 1794332672,
+    "memory_source": "local-solo-container-peaks",
+    "observations": [
+      {
+        "seconds": 7.97,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

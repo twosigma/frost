@@ -1,7 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vrf_read_arbiter_port4_cover_v128]": {
-    "seconds": 3.0,
-    "source": "local-vector-merged",
+    "seconds": 3.497,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 997075764,
+    "memory_source": "ci-50307577876",
     "previous_measurements": [
       {
         "seconds": 1.93,
@@ -12,15 +14,15 @@
         "source": "local-vector-admission"
       }
     ],
-    "parallel_workers": 4,
     "observations": [
-      {
-        "seconds": 3.0,
-        "source": "local-vector-merged"
-      },
       {
         "seconds": 1.26,
         "source": "local-parallel-4cpu",
+        "parallel_workers": 4
+      },
+      {
+        "seconds": 3.0,
+        "source": "local-vector-merged",
         "parallel_workers": 4
       }
     ]

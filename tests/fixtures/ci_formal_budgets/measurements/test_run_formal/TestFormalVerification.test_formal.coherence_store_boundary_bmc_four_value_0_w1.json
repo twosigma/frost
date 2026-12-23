@@ -1,7 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_four_value_0_w1]": {
-    "seconds": 3220.29,
-    "peak_bytes": 1413914624,
-    "source": "local-r3-merge-refresh"
+    "seconds": 1389.426,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 2163368346,
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 3220.29,
+        "peak_bytes": 1413914624,
+        "source": "local-r3-merge-refresh",
+        "superseded": "Measured with eight store records before the check modeled four."
+      }
+    ]
   }
 }

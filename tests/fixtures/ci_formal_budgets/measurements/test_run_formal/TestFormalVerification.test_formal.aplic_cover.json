@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[aplic_cover]": {
-    "seconds": 3.41,
-    "source": "ci-46807564232"
+    "seconds": 3.454,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 957183181,
+    "memory_source": "local-solo-container-peaks",
+    "observations": [
+      {
+        "seconds": 3.41,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

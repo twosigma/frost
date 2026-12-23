@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_lq_prematch_onehot_prove]": {
     "seconds": 66.09,
-    "source": "local-issue-repair"
+    "source": "local-issue-repair",
+    "memory_peak_bytes": 788655719,
+    "memory_source": "ci-51040281951"
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_coh_home_control4_ultra_prove]": {
     "seconds": 433,
-    "source": "local-proof-additions"
+    "source": "local-proof-additions",
+    "memory_peak_bytes": 6996899431,
+    "memory_source": "ci-50661477473"
   }
 }

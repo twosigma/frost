@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_int_equiv_prove]": {
     "seconds": 559,
-    "source": "local-complete-reader"
+    "source": "local-complete-reader",
+    "memory_peak_bytes": 2288975463,
+    "memory_source": "ci-50897768355"
   }
 }

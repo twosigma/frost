@@ -1,8 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_no_prepare_busy_queue]": {
-    "seconds": 609.0,
-    "peak_bytes": 1465061376,
-    "source": "local-lq-busy-queue-cadical",
+    "seconds": 617.375,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 1705058714,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 904.02,
@@ -23,6 +24,11 @@
       {
         "seconds": 658.45,
         "source": "local-load-queue-busy-recheck"
+      },
+      {
+        "seconds": 609.0,
+        "peak_bytes": 1465061376,
+        "source": "local-lq-busy-queue-cadical"
       }
     ]
   }

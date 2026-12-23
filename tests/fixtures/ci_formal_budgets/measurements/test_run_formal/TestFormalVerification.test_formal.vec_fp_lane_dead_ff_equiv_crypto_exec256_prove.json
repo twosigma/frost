@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_crypto_exec256_prove]": {
-    "seconds": 7.959,
-    "source": "local-fp-area-engine-comp",
-    "memory_peak_bytes": 337195008
+    "seconds": 8.764,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 1941170176,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 7.959,
+        "source": "local-fp-area-engine-comp"
+      }
+    ]
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_endpoints_home_late_prove]": {
     "seconds": 10.86,
-    "source": "local-home-fast-d-followups"
+    "source": "local-home-fast-d-followups",
+    "memory_peak_bytes": 8163173991,
+    "memory_source": "ci-50453837634"
   }
 }

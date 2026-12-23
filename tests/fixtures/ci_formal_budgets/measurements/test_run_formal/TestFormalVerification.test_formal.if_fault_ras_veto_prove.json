@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_fault_ras_veto_prove]": {
     "seconds": 35.13,
     "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 254869504,
+    "memory_peak_bytes": 1272579687,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 5.78,

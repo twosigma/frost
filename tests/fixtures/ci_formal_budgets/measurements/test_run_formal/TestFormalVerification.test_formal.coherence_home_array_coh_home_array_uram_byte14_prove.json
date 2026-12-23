@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_array_coh_home_array_uram_byte14_prove]": {
-    "seconds": 7.59,
-    "source": "ci-46098319719"
+    "seconds": 9.466,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 5776719872,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 7.59,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

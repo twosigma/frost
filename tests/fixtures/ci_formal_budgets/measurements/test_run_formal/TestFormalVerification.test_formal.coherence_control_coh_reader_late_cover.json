@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_reader_late_cover]": {
-    "seconds": 1,
-    "source": "local-sby-additions"
+    "seconds": 1.959,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 8163173991,
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 1,
+        "source": "local-sby-additions"
+      }
+    ]
   }
 }

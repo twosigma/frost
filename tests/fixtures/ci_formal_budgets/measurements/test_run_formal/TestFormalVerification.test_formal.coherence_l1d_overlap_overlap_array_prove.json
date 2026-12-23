@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_overlap_overlap_array_prove]": {
     "seconds": 9.501,
-    "source": "local-l1d-overlap-proofs"
+    "source": "local-l1d-overlap-proofs",
+    "memory_peak_bytes": 933154816,
+    "memory_source": "ci-50897768355"
   }
 }

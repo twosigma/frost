@@ -137,7 +137,9 @@ def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
     rows = formal["strategy"]["matrix"]["include"]
     indices = {row["shard"]: row["memory_index"] for row in rows}
     assert len(set(indices.values())) == len(rows)
-    assert indices["Coherence L1D 5a"] == 0
+    assert indices["Coherence L1D 1"] == 0
+    assert indices["Other tasks"] == 33
+    assert indices["Coherence L1D serial 1"] == 34
     assert any(
         step.get("with", {}).get("name") == "formal-memory-${{ matrix.memory_index }}"
         for step in formal["steps"]
@@ -199,32 +201,73 @@ def test_physical_map_units_use_the_budgeted_bram_jobs(toggle: bool) -> None:
     assert owners == expected
 
 
-def test_l1d_5a_can_run_any_pair_under_the_memory_budget() -> None:
-    """Exercise both workers with the real selection and the scheduler's peak data."""
+def test_parallel_formal_jobs_follow_their_memory_plan() -> None:
+    """Replay every parallel job through the worker's own queue.
+
+    The planner behind the job budgets and the queue the workers share are
+    separate code. With the planned durations, both must finish at the same
+    time, overlapping tasks must fit the memory budget, and a task above the
+    budget must run alone.
+    """
+    from decimal import Decimal
+
     from _pytest.mark.expression import Expression
 
     import ci_formal
+    import ci_parallel
+    from ci_parallel_worker import select_next_task
 
+    budget = ci_formal.FORMAL_MEMORY_BUDGET_BYTES
+    records = ci_formal.load_formal_budgets()["measurements"]
+    estimates = ci_parallel._formal_duration_estimates()
+    peaks: dict[str, int | None] = {**ci_parallel._formal_memory_peaks()}
     shards = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
-    row = next(s for s in shards if s["shard"] == "Coherence L1D 5a")
-    assert row["workers"] == 2
-    expression = Expression.compile(row["pytest_filter"])
-    peaks = []
-    for node, record in ci_formal.load_formal_budgets()["measurements"].items():
-
-        def matches(keyword: str, /, **kwargs: str | int | bool | None) -> bool:
-            return not kwargs and keyword.casefold() in node.casefold()
-
-        if expression.evaluate(matches):
-            peaks.append(ci_formal.recorded_memory_peak_bytes(record))
-    assert len(peaks) == 5
-    # Sum the two largest without applying the cap. Otherwise an unpairable
-    # task could be counted as a safe, exclusive run.
-    maximum, missing = ci_formal.worst_case_concurrent_memory_bytes(
-        peaks, row["workers"]
-    )
-    assert missing == 0
-    assert maximum <= ci_formal.FORMAL_MEMORY_BUDGET_BYTES
+    parallel = [shard for shard in shards if shard["workers"] > 1]
+    assert parallel
+    for shard in parallel:
+        name, workers = shard["shard"], shard["workers"]
+        expression = Expression.compile(shard["pytest_filter"])
+        tasks = {}
+        for node, record in records.items():
+            if not expression.evaluate(
+                lambda word, /, **kw: not kw and word.casefold() in node.casefold()
+            ):
+                continue
+            peak = peaks[node]
+            assert peak is not None, (name, node)
+            serial = Decimal(str(record["seconds"]))
+            alone = peak > budget or record.get("parallel_workers", 1) >= workers
+            factor = 1 if alone else ci_formal.PARALLEL_CONTENTION_FACTOR[workers]
+            tasks[node] = (serial, serial * factor, peak, node)
+        pending = ci_parallel._order_longest_first(list(tasks), estimates)
+        running: dict[str, dict[str, Any]] = {}
+        now = Decimal(0)
+        while pending or running:
+            while pending and len(running) < workers:
+                action, index = select_next_task(pending, running, peaks, budget)
+                if action != "run":
+                    break
+                assert index is not None
+                serial, slowed, peak, node = tasks[pending.pop(index)]
+                # With nothing left that fits beside it, a task runs alone.
+                alone = not running and all(
+                    peak + tasks[other][2] > budget for other in pending
+                )
+                running[node] = {
+                    "memory_bytes": peak,
+                    "exclusive": peak > budget,
+                    "end": now + (serial if alone else slowed),
+                }
+                assert len(running) == 1 or (
+                    sum(entry["memory_bytes"] for entry in running.values()) <= budget
+                ), (name, sorted(running))
+            now = min(entry["end"] for entry in running.values())
+            running = {
+                node: entry for node, entry in running.items() if entry["end"] > now
+            }
+        assert now == ci_formal.memory_parallel_plan_seconds(
+            list(tasks.values()), workers, budget
+        ), name
 
 
 def test_jobs_fetch_only_the_submodules_they_build_against() -> None:

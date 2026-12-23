@@ -1,8 +1,10 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_history_withdraw_s2_cover]": {
-    "seconds": 73,
-    "source": "local-grant-history-mem",
+    "seconds": 142.985,
+    "source": "ci-51040281951",
     "memory_peak_bytes": 1112399872,
+    "memory_source": "local-grant-history-mem",
+    "parallel_workers": 3,
     "observations": [
       {
         "seconds": 298,
@@ -12,6 +14,10 @@
         "seconds": 72.28,
         "source": "local-grant-history-mem-store-stream",
         "memory_peak_bytes": 1239314432
+      },
+      {
+        "seconds": 73,
+        "source": "local-grant-history-mem"
       }
     ]
   }

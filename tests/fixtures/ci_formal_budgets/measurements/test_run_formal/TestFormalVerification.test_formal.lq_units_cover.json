@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_units_cover]": {
     "seconds": 18,
-    "source": "local-lq-units"
+    "source": "local-lq-units",
+    "memory_peak_bytes": 445612852,
+    "memory_source": "ci-51040281951"
   }
 }

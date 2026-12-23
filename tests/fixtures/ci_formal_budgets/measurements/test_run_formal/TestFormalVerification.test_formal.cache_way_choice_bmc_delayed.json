@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_way_choice_bmc_delayed]": {
-    "seconds": 3.42,
-    "source": "ci-46098319719"
+    "seconds": 4.309,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1272579687,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 3.42,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

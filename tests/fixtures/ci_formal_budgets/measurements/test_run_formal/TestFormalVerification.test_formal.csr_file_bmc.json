@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_file_bmc]": {
-    "seconds": 2705.52,
-    "source": "ci-46749865194"
+    "seconds": 3278.062,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 6729996698,
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 2705.52,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

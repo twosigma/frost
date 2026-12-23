@@ -1,7 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_prove_32]": {
-    "seconds": 340,
-    "source": "local-grant-line-shared-host",
+    "seconds": 492.798,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 2006104884,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 219,
@@ -15,6 +17,10 @@
         "seconds": 312.0,
         "peak_bytes": 656732160,
         "source": "local-eight-record-grant-port"
+      },
+      {
+        "seconds": 340,
+        "source": "local-grant-line-shared-host"
       }
     ]
   }

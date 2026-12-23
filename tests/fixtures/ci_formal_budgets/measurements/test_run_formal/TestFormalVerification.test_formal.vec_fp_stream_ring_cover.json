@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_stream_ring_cover]": {
     "seconds": 34.634,
-    "source": "local-vector-fp"
+    "source": "local-vector-fp",
+    "memory_peak_bytes": 7631711437,
+    "memory_source": "ci-50453837634"
   }
 }

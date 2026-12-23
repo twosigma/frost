@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_no_prepare_busy_amo]": {
     "seconds": 434.82,
     "source": "local-load-queue-busy-committed",
+    "memory_peak_bytes": 1705063220,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 359.05,

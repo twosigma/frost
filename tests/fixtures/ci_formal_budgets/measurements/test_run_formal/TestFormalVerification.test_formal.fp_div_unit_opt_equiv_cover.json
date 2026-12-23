@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_div_unit_opt_equiv_cover]": {
     "seconds": 36.101,
-    "source": "local-fp-area-b5b259d6c5f2"
+    "source": "local-fp-area-b5b259d6c5f2",
+    "memory_peak_bytes": 390802228,
+    "memory_source": "ci-50897768355"
   }
 }

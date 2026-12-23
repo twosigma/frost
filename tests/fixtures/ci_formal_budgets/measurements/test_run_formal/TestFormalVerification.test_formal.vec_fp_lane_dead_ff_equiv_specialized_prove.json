@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_specialized_prove]": {
     "seconds": 34.883,
     "source": "local-fp-area-induction",
-    "memory_peak_bytes": 393420800
+    "memory_peak_bytes": 488821556,
+    "memory_source": "ci-51040281951"
   }
 }

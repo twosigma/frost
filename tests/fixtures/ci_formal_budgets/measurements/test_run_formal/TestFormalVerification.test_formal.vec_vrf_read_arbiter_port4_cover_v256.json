@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vrf_read_arbiter_port4_cover_v256]": {
     "seconds": 6.0,
     "source": "local-vector-merged",
+    "memory_peak_bytes": 3113180365,
+    "memory_source": "ci-50897768355",
     "previous_measurements": [
       {
         "seconds": 3.5,

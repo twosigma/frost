@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_b2b_admission16_prove16]": {
     "seconds": 40,
     "source": "local-formal-history",
-    "memory_peak_bytes": 407908352
+    "memory_peak_bytes": 4824889344,
+    "memory_source": "ci-50453837634"
   }
 }

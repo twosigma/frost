@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_progress_coh_progress_prove]": {
     "seconds": 4.79,
-    "source": "ci-46807564232"
+    "source": "ci-46807564232",
+    "memory_peak_bytes": 2418953012,
+    "memory_source": "ci-50307577876"
   }
 }

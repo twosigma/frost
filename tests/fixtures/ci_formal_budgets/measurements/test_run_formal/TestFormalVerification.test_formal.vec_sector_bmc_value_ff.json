@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_sector_bmc_value_ff]": {
     "seconds": 65.71,
     "source": "local-vector-sectors",
+    "memory_peak_bytes": 1141286503,
+    "memory_source": "ci-50453837634",
     "previous_measurements": [
       {
         "seconds": 58,
@@ -12,7 +14,6 @@
         "source": "local-vector-sectors"
       }
     ],
-    "memory_peak_bytes": 1019904000,
     "observations": [
       {
         "seconds": 35.104450516,

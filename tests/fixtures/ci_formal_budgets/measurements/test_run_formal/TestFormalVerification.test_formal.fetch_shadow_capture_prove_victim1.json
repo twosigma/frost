@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_shadow_capture_prove_victim1]": {
     "seconds": 138.982,
-    "source": "local-complete-fetch-windows"
+    "source": "local-complete-fetch-windows",
+    "memory_peak_bytes": 376330240,
+    "memory_source": "ci-50307577876"
   }
 }

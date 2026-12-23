@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_prematch_cofactors_pick4_prove]": {
     "seconds": 53,
     "source": "local-load-store-regression",
+    "memory_peak_bytes": 1452154880,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 17.33,

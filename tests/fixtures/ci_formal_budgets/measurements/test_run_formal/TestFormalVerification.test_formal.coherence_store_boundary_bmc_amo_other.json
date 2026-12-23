@@ -2,8 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_amo_other]": {
     "seconds": 6599.562,
     "source": "local-store-boundary-issue-windows",
-    "memory_peak_bytes": 1321483469,
-    "memory_source": "local-store-boundary-issue-windows",
+    "memory_peak_bytes": 1409531904,
+    "memory_source": "ci-50453837634",
     "observations": [
       {
         "seconds": 3022.98,
@@ -21,6 +21,11 @@
         "seconds": 6538.43,
         "peak_bytes": 1220341760,
         "source": "local-r3-merge-refresh"
+      },
+      {
+        "seconds": 7762.506,
+        "source": "ci-50897768355",
+        "parallel_workers": 2
       }
     ]
   }

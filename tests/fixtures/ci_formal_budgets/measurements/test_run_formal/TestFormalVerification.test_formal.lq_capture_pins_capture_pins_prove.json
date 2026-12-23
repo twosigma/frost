@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_pins_capture_pins_prove]": {
     "seconds": 8,
     "source": "local-load-store-regression",
+    "memory_peak_bytes": 1447342900,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 1.35,

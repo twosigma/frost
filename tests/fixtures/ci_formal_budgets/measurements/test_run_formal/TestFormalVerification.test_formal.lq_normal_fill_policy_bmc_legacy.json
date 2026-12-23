@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_normal_fill_policy_bmc_legacy]": {
     "seconds": 29,
     "source": "local-load-store-regression",
+    "memory_peak_bytes": 1453087540,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 10.73,

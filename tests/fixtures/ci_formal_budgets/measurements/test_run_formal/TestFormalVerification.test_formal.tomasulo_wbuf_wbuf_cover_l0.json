@@ -20,6 +20,8 @@
         "seconds": 740.338,
         "source": "local-wrapper-deferred-l0"
       }
-    ]
+    ],
+    "memory_peak_bytes": 3668121600,
+    "memory_source": "ci-50453837634"
   }
 }

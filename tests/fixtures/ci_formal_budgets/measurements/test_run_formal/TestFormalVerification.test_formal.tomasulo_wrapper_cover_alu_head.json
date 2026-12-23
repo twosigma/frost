@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_cover_alu_head]": {
     "seconds": 246.53,
-    "source": "local-vector-merged-alu-covers"
+    "source": "local-vector-merged-alu-covers",
+    "memory_peak_bytes": 9497223578,
+    "memory_source": "ci-50453837634"
   }
 }

@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_ppn_equiv_cover]": {
     "seconds": 230.0,
     "source": "recorded-fetch-pc-validation",
-    "memory_peak_bytes": 2558046208,
+    "memory_peak_bytes": 2967482778,
+    "memory_source": "ci-50453837634",
     "as_run_allowance_seconds": 900,
     "run": "merge-formal-014",
     "observations": [

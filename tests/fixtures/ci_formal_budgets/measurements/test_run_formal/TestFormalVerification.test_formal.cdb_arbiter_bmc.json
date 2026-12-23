@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[cdb_arbiter_bmc]": {
-    "seconds": 6.01,
-    "source": "ci-46098319719"
+    "seconds": 6.215,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1945166644,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 6.01,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

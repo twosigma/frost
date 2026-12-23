@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_stride_fault_e0_bmc]": {
     "seconds": 268.0,
     "source": "local-vector-sectors",
+    "memory_peak_bytes": 2661912986,
+    "memory_source": "ci-51040281951",
     "previous_measurements": [
       {
         "seconds": 12.51,

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_byte_prove]": {
     "seconds": 34,
-    "source": "local-formal-reachability"
+    "source": "local-formal-reachability",
+    "memory_peak_bytes": 374861415,
+    "memory_source": "ci-50453837634"
   }
 }

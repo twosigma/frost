@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_reset_promote_bmc]": {
-    "seconds": 81.77,
-    "source": "local-insertion-sampling"
+    "seconds": 110.0,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 2418953012,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 81.77,
+        "source": "local-insertion-sampling"
+      }
+    ]
   }
 }

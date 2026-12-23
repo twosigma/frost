@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_range64_prove]": {
     "seconds": 51,
     "source": "local-l1d-home-merged",
+    "memory_peak_bytes": 2269768090,
+    "memory_source": "ci-50453837634",
     "peak_bytes": 552689664,
     "observations": [
       {

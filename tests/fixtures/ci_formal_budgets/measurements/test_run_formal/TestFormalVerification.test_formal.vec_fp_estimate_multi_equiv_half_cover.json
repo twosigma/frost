@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_estimate_multi_equiv_half_cover]": {
     "seconds": 5.239,
-    "source": "local-fp-area-b5b259d6c5f2"
+    "source": "local-fp-area-b5b259d6c5f2",
+    "memory_peak_bytes": 1864624538,
+    "memory_source": "ci-50897768355"
   }
 }

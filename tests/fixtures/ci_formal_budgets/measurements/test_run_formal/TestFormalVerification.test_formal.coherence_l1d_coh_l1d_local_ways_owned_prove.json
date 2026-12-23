@@ -3,6 +3,8 @@
     "seconds": 331.837,
     "peak_bytes": 1707143168,
     "source": "local-l1d-owned-writes",
+    "memory_peak_bytes": 6729996698,
+    "memory_source": "ci-50453837634",
     "observations": [
       {
         "seconds": 212.0,

@@ -3,8 +3,8 @@
     "seconds": 3329,
     "sby_seconds": 3327,
     "source": "local-l1d-restored-proofs",
-    "memory_peak_bytes": 1677921485,
-    "memory_source": "ci-48579603996",
+    "memory_peak_bytes": 1799595213,
+    "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 1288,

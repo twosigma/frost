@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_plru_coh_array_plru_bimodal_cover]": {
-    "seconds": 12.94,
-    "source": "ci-46098319719"
+    "seconds": 15.221,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 1110058189,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 12.94,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tage_predictor_twin_cover]": {
-    "seconds": 2.67,
-    "source": "ci-46749865194"
+    "seconds": 3.113,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 1944693556,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 2.67,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_timing_pair_alt_w1_l32_s0_bmc]": {
-    "seconds": 194,
-    "source": "local-formal-history",
-    "memory_peak_bytes": 7312388096
+    "seconds": 213.495,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 8721404314,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 194,
+        "source": "local-formal-history"
+      }
+    ]
   }
 }

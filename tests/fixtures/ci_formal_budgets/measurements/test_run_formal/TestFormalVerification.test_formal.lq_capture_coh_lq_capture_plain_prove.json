@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_coh_lq_capture_plain_prove]": {
     "seconds": 26,
     "source": "local-load-store-regression",
+    "memory_peak_bytes": 1445121639,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 9.17,

@@ -1,0 +1,5 @@
+{
+  "local-solo-container-peaks": {
+    "description": "Passing tasks run one after another in one fresh container (image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78, 13.75 GiB limit) at e2e30a53d on 2026-12-23 with tests/ci_parallel.py formal --workers 1 --memory-records and no result reuse. Each peak is the task's exact container memory.peak or, after a larger earlier task, that container's peak as an upper bound, plus 10%. These replace hosted container marks above 12 GB on tasks whose own hosted samples all stayed below 2 GB."
+  }
+}

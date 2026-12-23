@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[l2tlb_scan_prove]": {
     "seconds": 8.335,
     "source": "local-coverage-witnesses",
-    "memory_peak_bytes": 327049216
+    "memory_peak_bytes": 1460638925,
+    "memory_source": "ci-51040281951"
   }
 }

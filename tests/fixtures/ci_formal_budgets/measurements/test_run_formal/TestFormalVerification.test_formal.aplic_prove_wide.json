@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[aplic_prove_wide]": {
     "seconds": 70.11,
-    "source": "ci-46807564232"
+    "source": "ci-46807564232",
+    "memory_peak_bytes": 13306559693,
+    "memory_source": "ci-51040281951"
   }
 }

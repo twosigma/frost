@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_timing_pair_busy_bmc]": {
     "seconds": 197,
     "source": "local-formal-history",
-    "memory_peak_bytes": 4095504384
+    "memory_peak_bytes": 5136447079,
+    "memory_source": "ci-50897768355"
   }
 }

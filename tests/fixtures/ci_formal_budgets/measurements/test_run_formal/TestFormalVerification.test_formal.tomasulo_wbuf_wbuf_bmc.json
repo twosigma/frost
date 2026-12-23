@@ -5,6 +5,8 @@
     "sby_seconds": 2281,
     "sby_cpu_seconds": 2484,
     "source": "local-write-buffer-output-pruning",
+    "memory_peak_bytes": 8877329613,
+    "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 684.412,

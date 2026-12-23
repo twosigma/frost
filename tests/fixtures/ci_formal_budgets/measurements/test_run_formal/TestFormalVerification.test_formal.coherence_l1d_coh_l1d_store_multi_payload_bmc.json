@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_store_multi_payload_bmc]": {
     "seconds": 1899.155,
     "source": "ci-50661477473-coherence",
+    "memory_peak_bytes": 1714236621,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 894.0,

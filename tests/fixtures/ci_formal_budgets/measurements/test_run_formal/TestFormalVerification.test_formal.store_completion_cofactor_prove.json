@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[store_completion_cofactor_prove]": {
     "seconds": 9.1,
     "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 255270912,
+    "memory_peak_bytes": 1945166644,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 4.51,

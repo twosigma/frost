@@ -1,16 +1,25 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_bmc]": {
-    "seconds": 6731.0,
-    "source": "local-store-credit-wait-pair",
+    "seconds": 366.717,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 1064398439,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 2827.4,
-        "source": "ci-46749865194"
+        "source": "ci-46749865194",
+        "superseded": "Measured on the earlier store buffer, before the check assumed the separately proved read-match fact."
       },
       {
         "seconds": 2827.4,
         "source": "ci-46749865194",
-        "peak_bytes": 716541952
+        "peak_bytes": 716541952,
+        "superseded": "Measured on the earlier store buffer, before the check assumed the separately proved read-match fact."
+      },
+      {
+        "seconds": 6731.0,
+        "source": "local-store-credit-wait-pair",
+        "superseded": "Measured on the earlier store buffer, before the check assumed the separately proved read-match fact."
       }
     ]
   }

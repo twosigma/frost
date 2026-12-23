@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_cover_backing]": {
     "seconds": 388.71,
     "source": "recorded-local",
+    "memory_peak_bytes": 5549579060,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 330.92,

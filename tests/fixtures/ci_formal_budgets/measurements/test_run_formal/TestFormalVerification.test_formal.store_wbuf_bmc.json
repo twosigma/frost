@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_bmc]": {
     "seconds": 1053,
     "source": "local-load-store-regression",
+    "memory_peak_bytes": 914388992,
+    "memory_source": "ci-50453837634",
     "observations": [
       {
         "seconds": 540.999,

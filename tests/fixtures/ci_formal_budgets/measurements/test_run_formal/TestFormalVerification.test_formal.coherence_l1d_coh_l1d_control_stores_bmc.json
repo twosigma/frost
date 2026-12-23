@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_control_stores_bmc]": {
     "seconds": 3340.621,
     "source": "local-control-partitions",
+    "memory_peak_bytes": 7276544001,
+    "memory_source": "ci-50453837634",
     "queue_paused_seconds": 454.986,
     "peak_bytes": 537128960
   }

@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_prefetch_pause_pf_pause_prove]": {
-    "seconds": 3.62,
-    "source": "ci-46098319719"
+    "seconds": 4.41,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 376316724,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 3.62,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

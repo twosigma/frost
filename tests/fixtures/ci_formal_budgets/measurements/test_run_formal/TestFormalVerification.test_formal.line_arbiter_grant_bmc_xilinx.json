@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[line_arbiter_grant_bmc_xilinx]": {
-    "seconds": 1.0,
-    "source": "ci-46098319719"
+    "seconds": 1.381,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1272579687,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 1.0,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

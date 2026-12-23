@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_sc_class_offset_cover]": {
     "seconds": 4.83,
-    "source": "local-current"
+    "source": "local-current",
+    "memory_peak_bytes": 1940444775,
+    "memory_source": "ci-50307577876"
   }
 }

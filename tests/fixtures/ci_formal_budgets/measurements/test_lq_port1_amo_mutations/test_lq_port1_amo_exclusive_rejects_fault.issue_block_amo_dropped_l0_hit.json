@@ -1,13 +1,19 @@
 {
   "tests/test_lq_port1_amo_mutations.py::test_lq_port1_amo_exclusive_rejects_fault[issue_block_amo_dropped_l0_hit]": {
-    "seconds": 17.02,
-    "source": "ci-48847619461",
+    "seconds": 18.326,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 2358636544,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 15.46,
         "source": "ci-46098319719",
         "memory_peak_bytes": 1323835392,
         "memory_source": "ci-48579603996"
+      },
+      {
+        "seconds": 17.02,
+        "source": "ci-48847619461"
       }
     ]
   }

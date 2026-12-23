@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_int_mask_vstart_bmc]": {
     "seconds": 67.513,
-    "source": "local-fp-area-b5b259d6c5f2"
+    "source": "local-fp-area-b5b259d6c5f2",
+    "memory_peak_bytes": 1130198221,
+    "memory_source": "ci-51040281951"
   }
 }

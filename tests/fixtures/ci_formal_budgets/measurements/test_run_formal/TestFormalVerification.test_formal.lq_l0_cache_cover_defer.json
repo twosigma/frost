@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_cache_cover_defer]": {
     "seconds": 10.121,
     "source": "local-integrated-l0-buffer",
+    "memory_peak_bytes": 2358636544,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 8,

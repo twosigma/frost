@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[wfi_commit_guard_step_issue_prove]": {
     "seconds": 14,
     "source": "local-wfi-step-issue",
-    "memory_peak_bytes": 439603200
+    "memory_peak_bytes": 668518400,
+    "memory_source": "ci-51040281951"
   }
 }

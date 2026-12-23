@@ -1,7 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_engine_op_class_cover]": {
-    "seconds": 2.12,
-    "source": "local-vector-fp-forwarding-retained",
+    "seconds": 3.874,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 375636378,
+    "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 1.15,

@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_coh_array4_port_bmc]": {
-    "seconds": 3985.86,
-    "source": "ci-46749865194"
+    "seconds": 5226.099,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 485325210,
+    "memory_source": "ci-50897768355",
+    "observations": [
+      {
+        "seconds": 3985.86,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

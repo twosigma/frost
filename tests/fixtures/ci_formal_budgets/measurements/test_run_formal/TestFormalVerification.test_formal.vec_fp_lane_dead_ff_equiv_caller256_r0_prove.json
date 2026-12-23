@@ -3,6 +3,7 @@
     "seconds": 319.918,
     "source": "local-fp-area-fp-chain",
     "parallel_workers": 2,
-    "memory_peak_bytes": 763375616
+    "memory_peak_bytes": 881480090,
+    "memory_source": "ci-51040281951"
   }
 }

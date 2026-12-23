@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_bank_coh_store_bank_multi_prove]": {
     "seconds": 107.1,
-    "source": "recorded-local-fetch-cache-overlap"
+    "source": "recorded-local-fetch-cache-overlap",
+    "memory_peak_bytes": 12668566733,
+    "memory_source": "ci-51040281951"
   }
 }

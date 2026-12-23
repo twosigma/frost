@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_cache_bmc_256]": {
-    "seconds": 146.8,
-    "source": "ci-46098319719"
+    "seconds": 196.934,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 1705063220,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 146.8,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

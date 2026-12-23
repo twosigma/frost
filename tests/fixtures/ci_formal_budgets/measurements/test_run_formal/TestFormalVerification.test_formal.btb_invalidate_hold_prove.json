@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[btb_invalidate_hold_prove]": {
     "seconds": 7.2,
     "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 255242240,
+    "memory_peak_bytes": 2433618740,
+    "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 1.62,

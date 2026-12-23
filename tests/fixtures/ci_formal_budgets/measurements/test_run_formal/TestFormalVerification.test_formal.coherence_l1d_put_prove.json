@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_put_prove]": {
     "seconds": 22.53,
     "peak_bytes": 337530880,
-    "source": "local-l1d-put"
+    "source": "local-l1d-put",
+    "memory_peak_bytes": 2311179060,
+    "memory_source": "ci-51040281951"
   }
 }

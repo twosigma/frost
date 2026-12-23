@@ -1,8 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[soc_async_reset_imsic_cover]": {
-    "seconds": 0.792,
-    "source": "local-soc-async-reset-imsic",
-    "memory_peak_bytes": 36208640,
-    "memory_source": "local-soc-async-reset-imsic"
+    "seconds": 1.105,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 3879533364,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 0.792,
+        "source": "local-soc-async-reset-imsic"
+      }
+    ]
   }
 }

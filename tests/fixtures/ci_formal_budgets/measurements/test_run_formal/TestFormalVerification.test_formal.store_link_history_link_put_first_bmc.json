@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[store_link_history_link_put_first_bmc]": {
     "seconds": 175,
     "source": "local-formal-history",
-    "memory_peak_bytes": 4022611968
+    "memory_peak_bytes": 4823641293,
+    "memory_source": "ci-50453837634"
   }
 }

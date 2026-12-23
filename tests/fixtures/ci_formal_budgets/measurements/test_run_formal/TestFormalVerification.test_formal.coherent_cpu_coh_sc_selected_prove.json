@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_sc_selected_prove]": {
-    "seconds": 2.19,
-    "source": "ci-46749865194"
+    "seconds": 2.604,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 1940444775,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 2.19,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

@@ -24,6 +24,10 @@
         "seconds": 1021.23,
         "source": "ci-49495519208-vector-prepare",
         "kind": "timeout_lower_bound"
+      },
+      {
+        "seconds": 1700.351,
+        "source": "ci-50897768355"
       }
     ],
     "previous_measurements": [

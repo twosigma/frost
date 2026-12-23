@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_replay_history_f071_local_cover]": {
-    "seconds": 41,
-    "source": "local-formal-history",
-    "memory_peak_bytes": 316542976
+    "seconds": 290.242,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 4824889344,
+    "memory_source": "ci-50453837634",
+    "parallel_workers": 2,
+    "observations": [
+      {
+        "seconds": 41,
+        "source": "local-formal-history"
+      }
+    ]
   }
 }

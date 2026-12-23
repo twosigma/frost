@@ -1,8 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_issue_admission_cover]": {
-    "seconds": 8,
-    "source": "local-vector-issue-admission",
+    "seconds": 11.856,
+    "source": "ci-50661477473",
     "memory_peak_bytes": 6385729536,
-    "memory_source": "local-vector-issue-admission"
+    "memory_source": "local-vector-issue-admission",
+    "observations": [
+      {
+        "seconds": 8,
+        "source": "local-vector-issue-admission"
+      }
+    ]
   }
 }

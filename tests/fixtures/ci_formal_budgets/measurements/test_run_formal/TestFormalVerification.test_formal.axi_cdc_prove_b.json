@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[axi_cdc_prove_b]": {
-    "seconds": 1.35,
-    "source": "ci-46098319719"
+    "seconds": 2.673,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 2433618740,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 1.35,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

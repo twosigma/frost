@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_link_link_one1_prove]": {
-    "seconds": 5.22,
-    "source": "ci-46807564232"
+    "seconds": 7.965,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 489150464,
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 5.22,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_local_overlap_prove_four_way]": {
     "seconds": 21.764,
     "peak_bytes": 389267456,
-    "source": "local-l1d-retirement"
+    "source": "local-l1d-retirement",
+    "memory_peak_bytes": 930532557,
+    "memory_source": "ci-50897768355"
   }
 }

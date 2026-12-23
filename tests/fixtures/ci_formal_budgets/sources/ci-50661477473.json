@@ -1,0 +1,7 @@
+{
+  "ci-50661477473": {
+    "measurement": "Wall seconds from pytest setup through teardown and container memory peaks in bytes.",
+    "url": "https://github.com/twosigma/frost/actions/runs/50661477473",
+    "description": "Passing formal tasks at 1ed4acec5 from the run's formal-memory artifacts. A time measured beside other tasks carries their overlap as parallel_workers. Memory peaks come only from artifacts in which no tasks overlapped and are the exact container peak or its upper bound, plus 10%."
+  }
+}

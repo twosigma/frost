@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_sc_wa_sc_wa_s3_prove]": {
     "seconds": 362.06,
     "source": "recorded-local-fetch-cache-overlap",
+    "memory_peak_bytes": 684089754,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 175.24,

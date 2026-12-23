@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_equiv_coh_array_equiv4_uram_cover]": {
     "seconds": 458.06,
-    "source": "local-current-main"
+    "source": "local-current-main",
+    "memory_peak_bytes": 5134685389,
+    "memory_source": "ci-50897768355"
   }
 }

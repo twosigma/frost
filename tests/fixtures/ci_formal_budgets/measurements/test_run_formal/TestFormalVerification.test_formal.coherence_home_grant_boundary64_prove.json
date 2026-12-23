@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_grant_boundary64_prove]": {
     "seconds": 456.0,
     "source": "recorded-fetch-pc-validation",
-    "memory_peak_bytes": 912777216,
+    "memory_peak_bytes": 2269768090,
+    "memory_source": "ci-50453837634",
     "as_run_allowance_seconds": 1200,
     "run": "merge-formal-012",
     "observations": [

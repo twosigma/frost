@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[mul_completion_tag_cover]": {
-    "seconds": 1.12,
-    "source": "ci-46098319719"
+    "seconds": 1.614,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1945166644,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 1.12,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_rd_match_multi_prove]": {
-    "seconds": 42.0,
-    "peak_bytes": 296296448,
-    "source": "local-eight-record-peak-refresh"
+    "seconds": 44.855,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 479089460,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 42.0,
+        "peak_bytes": 296296448,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

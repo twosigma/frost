@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_lookup_lookup8_xilinx_prove]": {
     "seconds": 10.165,
     "source": "local-integrated-l0-buffer",
+    "memory_peak_bytes": 1445121639,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 5.21,

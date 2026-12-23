@@ -3,6 +3,8 @@
     "seconds": 30.4,
     "peak_bytes": 265076736,
     "source": "local-eight-record-peak-refresh",
+    "memory_peak_bytes": 919300096,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 10.71,

@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[home_forward_next_equiv_bmc]": {
-    "seconds": 0.98,
-    "source": "ci-46098319719"
+    "seconds": 1.421,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1655582720,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 0.98,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

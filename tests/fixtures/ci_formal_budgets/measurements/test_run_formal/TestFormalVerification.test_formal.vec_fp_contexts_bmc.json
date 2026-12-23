@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_contexts_bmc]": {
     "seconds": 50.311,
     "source": "local-vector-fp-owner-admission",
+    "memory_peak_bytes": 374852404,
+    "memory_source": "ci-50453837634",
     "observations": [
       {
         "seconds": 36.06,

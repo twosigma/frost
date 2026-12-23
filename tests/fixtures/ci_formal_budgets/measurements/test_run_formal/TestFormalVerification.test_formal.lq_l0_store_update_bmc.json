@@ -1,12 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_store_update_bmc]": {
-    "seconds": 256.826925609,
-    "source": "local-store-and-sector-models",
-    "memory_peak_bytes": 291717120,
+    "seconds": 270.12,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 2358636544,
+    "memory_source": "ci-50661477473",
     "previous_measurements": [
       {
         "seconds": 201.406,
         "source": "local-l0-cached-store-update"
+      }
+    ],
+    "observations": [
+      {
+        "seconds": 256.826925609,
+        "source": "local-store-and-sector-models"
       }
     ]
   }

@@ -1,18 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_engine512_cover]": {
-    "seconds": 1243.396,
-    "source": "local-fp-area-8240602482f9",
+    "seconds": 660.329,
+    "source": "local-fp-area-induction",
+    "memory_peak_bytes": 9158803456,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 1243.396,
-        "source": "local-fp-area-8240602482f9"
-      },
-      {
-        "seconds": 660.329,
-        "source": "local-fp-area-induction",
-        "memory_peak_bytes": 8996659200
+        "source": "local-fp-area-8240602482f9",
+        "superseded": "Measured before the netlist was optimized after memory mapping."
       }
-    ],
-    "memory_peak_bytes": 8996659200
+    ]
   }
 }

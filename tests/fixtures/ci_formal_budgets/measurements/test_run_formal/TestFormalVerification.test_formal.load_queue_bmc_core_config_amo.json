@@ -2,8 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_core_config_amo]": {
     "seconds": 731.881,
     "source": "local-aligned-integer-loads",
-    "memory_peak_bytes": 1527853056,
-    "memory_source": "local-lq-core-config-partitions",
+    "memory_peak_bytes": 1834418996,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 291.386,

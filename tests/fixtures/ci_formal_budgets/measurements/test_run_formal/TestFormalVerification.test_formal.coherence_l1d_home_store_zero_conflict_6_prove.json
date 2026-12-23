@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_home_store_zero_conflict_6_prove]": {
-    "seconds": 84.745,
-    "peak_bytes": 1304203264,
-    "source": "local-l1d-home-proof-split"
+    "seconds": 95.892,
+    "source": "ci-51040281951",
+    "parallel_workers": 2,
+    "observations": [
+      {
+        "seconds": 84.745,
+        "peak_bytes": 1304203264,
+        "source": "local-l1d-home-proof-split"
+      }
+    ]
   }
 }

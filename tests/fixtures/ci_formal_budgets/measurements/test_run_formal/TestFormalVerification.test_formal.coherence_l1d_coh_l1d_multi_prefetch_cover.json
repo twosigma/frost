@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_prefetch_cover]": {
-    "seconds": 329.9,
-    "source": "local-l1d-prefetch-reachability"
+    "seconds": 394.321,
+    "source": "ci-50661477473",
+    "memory_peak_bytes": 7927697818,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 329.9,
+        "source": "local-l1d-prefetch-reachability"
+      }
+    ]
   }
 }

@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_amo_other_home_state]": {
     "seconds": 494.9,
     "source": "local-dispatch-repair",
+    "memory_peak_bytes": 6949712282,
+    "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 329.61,
@@ -12,8 +14,6 @@
         "peak_bytes": 1185918976,
         "source": "local-eight-record-peak-refresh"
       }
-    ],
-    "memory_peak_bytes": 1274976666,
-    "memory_source": "ci-48579603996"
+    ]
   }
 }

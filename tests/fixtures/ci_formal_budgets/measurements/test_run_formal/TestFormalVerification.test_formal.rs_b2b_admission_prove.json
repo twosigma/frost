@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_b2b_admission_prove]": {
     "seconds": 14.83,
-    "source": "local-issue-repair"
+    "source": "local-issue-repair",
+    "memory_peak_bytes": 1945166644,
+    "memory_source": "ci-50661477473"
   }
 }

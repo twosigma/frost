@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_sector_holders_cover]": {
     "seconds": 50.136,
     "source": "local-recovery-reachability",
-    "memory_peak_bytes": 635252736
+    "memory_peak_bytes": 1452154880,
+    "memory_source": "ci-51040281951"
   }
 }

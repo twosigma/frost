@@ -1,8 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_link_s2_queue_prove]": {
-    "seconds": 260,
-    "source": "local-l1d-links",
-    "memory_peak_bytes": 1653420032,
-    "memory_source": "ci-48579603996"
+    "seconds": 361.625,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 1815135028,
+    "memory_source": "ci-50307577876",
+    "parallel_workers": 2,
+    "observations": [
+      {
+        "seconds": 260,
+        "source": "local-l1d-links"
+      }
+    ]
   }
 }

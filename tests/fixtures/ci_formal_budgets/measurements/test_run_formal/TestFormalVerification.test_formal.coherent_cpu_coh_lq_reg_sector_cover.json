@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_lq_reg_sector_cover]": {
     "seconds": 143,
     "source": "local-proof-additions",
+    "memory_peak_bytes": 1940444775,
+    "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 118.0,

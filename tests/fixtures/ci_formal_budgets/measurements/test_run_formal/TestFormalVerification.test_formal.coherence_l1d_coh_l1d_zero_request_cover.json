@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_request_cover]": {
     "seconds": 129.0,
     "peak_bytes": 2843525120,
-    "source": "local-l1d-zero-schedule"
+    "source": "local-l1d-zero-schedule",
+    "memory_peak_bytes": 3290732544,
+    "memory_source": "ci-50453837634"
   }
 }

@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_engine_area_equiv_shim00_cover]": {
     "seconds": 21.983,
     "source": "local-fp-area-induction",
-    "memory_peak_bytes": 174350336,
+    "memory_peak_bytes": 424810496,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 16.836,

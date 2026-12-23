@@ -1,8 +1,9 @@
 {
   "tests/test_coherence_l1d_path_mutations.py::test_l1d_path_request_rejects_planted_bug[kind_home_prove]": {
-    "seconds": 46.765,
-    "peak_bytes": 1341898752,
-    "source": "local-l1d-home-proof-split",
+    "seconds": 50.939,
+    "source": "ci-50661477473",
+    "memory_peak_bytes": 1403665613,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 61,
@@ -10,6 +11,11 @@
         "memory_peak_bytes": 1016539956,
         "memory_source": "ci-48579603996",
         "run": "original-joint-theorem"
+      },
+      {
+        "seconds": 46.765,
+        "peak_bytes": 1341898752,
+        "source": "local-l1d-home-proof-split"
       }
     ]
   }

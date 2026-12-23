@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[backing_btb_twin_bmc]": {
-    "seconds": 6.56,
-    "source": "ci-46807564232"
+    "seconds": 6.845,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 3278553908,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 6.56,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

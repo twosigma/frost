@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_sscofpmf_prove_vector_perf_off]": {
     "seconds": 9,
-    "source": "local-vector-pmu"
+    "source": "local-vector-pmu",
+    "memory_peak_bytes": 1272579687,
+    "memory_source": "ci-51040281951"
   }
 }

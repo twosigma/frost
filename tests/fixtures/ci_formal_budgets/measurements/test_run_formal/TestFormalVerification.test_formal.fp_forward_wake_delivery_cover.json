@@ -1,15 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_delivery_cover]": {
-    "seconds": 274.512,
-    "source": "local-vector-fp-owner-admission",
+    "seconds": 295.868,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 7631711437,
+    "memory_source": "ci-50453837634",
     "observations": [
       {
         "seconds": 36.83,
         "source": "ci-46749865194"
-      },
-      {
-        "seconds": 274.512,
-        "source": "local-vector-fp-owner-admission"
       },
       {
         "seconds": 105.77,
@@ -19,6 +17,10 @@
         "seconds": 134.0,
         "peak_bytes": 1379094528,
         "source": "local-eight-record-peak-refresh"
+      },
+      {
+        "seconds": 274.512,
+        "source": "local-vector-fp-owner-admission"
       }
     ]
   }

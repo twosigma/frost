@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_crypto128_prove]": {
     "seconds": 16.0,
     "source": "local-vector-merged",
+    "memory_peak_bytes": 1857956250,
+    "memory_source": "ci-50453837634",
     "previous_measurements": [
       {
         "seconds": 13,

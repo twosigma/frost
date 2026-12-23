@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_intervening_other_flow_w0c]": {
     "seconds": 5210.0,
-    "source": "local-ci-formal-splits"
+    "source": "local-ci-formal-splits",
+    "memory_peak_bytes": 1582537933,
+    "memory_source": "ci-50453837634"
   }
 }

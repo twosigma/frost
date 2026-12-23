@@ -1,9 +1,9 @@
 {
   "tests/test_vec_fp_mem_overlap_mutations.py::test_queue_overlap_rejects_planted_bug[newest_entry_checked_access]": {
-    "seconds": 93.64,
-    "source": "local-vector-sectors",
-    "memory_peak_bytes": 720368845,
-    "memory_source": "ci-48579603996",
+    "seconds": 125.884,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 7631711437,
+    "memory_source": "ci-50453837634",
     "previous_measurements": [
       {
         "seconds": 62.05,
@@ -17,6 +17,12 @@
         "seconds": 77.42,
         "source": "local-vector-sectors"
       },
+      {
+        "seconds": 93.64,
+        "source": "local-vector-sectors"
+      }
+    ],
+    "observations": [
       {
         "seconds": 93.64,
         "source": "local-vector-sectors"

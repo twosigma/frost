@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_fast_d_order_coh_home_fast_d_order_cover]": {
     "seconds": 79.25,
-    "source": "local-home-fast-d-followups"
+    "source": "local-home-fast-d-followups",
+    "memory_peak_bytes": 1110058189,
+    "memory_source": "ci-50307577876"
   }
 }

@@ -2,7 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_read_capture_coh_array_reply4_uram_prove]": {
     "seconds": 10.87,
     "source": "recorded-merged-fetch-cache",
-    "memory_peak_bytes": 356794368,
+    "memory_peak_bytes": 5776719872,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 5.06,

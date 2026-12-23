@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_shim_pipe_cover]": {
     "seconds": 13.916,
     "source": "local-vector-fp-owner-admission",
+    "memory_peak_bytes": 7608331879,
+    "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 7.53,

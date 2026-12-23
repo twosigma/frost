@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_stage2_payload_equiv_mem_prove]": {
-    "seconds": 8.17,
-    "source": "ci-46098319719"
+    "seconds": 10.925,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 1945166644,
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 8.17,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

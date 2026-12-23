@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_file_vector_bmc]": {
     "seconds": 227.989,
     "source": "local-formal-solver-choices",
+    "memory_peak_bytes": 2017166132,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 5473,

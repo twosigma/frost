@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_store_acq_bmc]": {
     "seconds": 9211.577,
     "source": "ci-50661477473-coherence",
+    "memory_peak_bytes": 1342664295,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 6708.0,

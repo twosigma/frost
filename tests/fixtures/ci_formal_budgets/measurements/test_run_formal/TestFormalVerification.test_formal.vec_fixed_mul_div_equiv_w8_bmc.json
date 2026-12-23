@@ -2,6 +2,7 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_mul_div_equiv_w8_bmc]": {
     "seconds": 968.871,
     "source": "local-fp-area-induction",
-    "memory_peak_bytes": 5886070784
+    "memory_peak_bytes": 6634599629,
+    "memory_source": "ci-50897768355"
   }
 }

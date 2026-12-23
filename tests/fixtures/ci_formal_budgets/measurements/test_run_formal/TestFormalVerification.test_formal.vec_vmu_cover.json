@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_cover]": {
     "seconds": 131.771,
     "source": "local-vector-sectors",
+    "memory_peak_bytes": 1039162573,
+    "memory_source": "ci-51040281951",
     "previous_measurements": [
       {
         "seconds": 82.0,

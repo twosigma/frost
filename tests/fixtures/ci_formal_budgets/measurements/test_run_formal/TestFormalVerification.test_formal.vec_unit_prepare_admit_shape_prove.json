@@ -2,8 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_admit_shape_prove]": {
     "seconds": 568.438,
     "source": "local-vector-prepare-ci-budgets",
-    "memory_peak_bytes": 1106739200,
-    "memory_source": "local-vector-prepare-ci-budgets",
+    "memory_peak_bytes": 1167815476,
+    "memory_source": "ci-50453837634",
     "observations": [
       {
         "seconds": 167.922,
@@ -26,6 +26,10 @@
         "seconds": 361.09,
         "source": "ci-49905458299-vector-prepare",
         "kind": "timeout_lower_bound"
+      },
+      {
+        "seconds": 1073.758,
+        "source": "ci-50897768355"
       }
     ],
     "previous_measurements": [

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_crypto_bypass_v256_cover]": {
     "seconds": 1096.498,
-    "source": "local-fp-area-8240602482f9"
+    "source": "local-fp-area-8240602482f9",
+    "memory_peak_bytes": 6539869389,
+    "memory_source": "ci-50897768355"
   }
 }

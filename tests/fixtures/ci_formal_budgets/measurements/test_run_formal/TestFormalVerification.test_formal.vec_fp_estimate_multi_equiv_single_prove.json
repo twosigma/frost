@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_estimate_multi_equiv_single_prove]": {
-    "seconds": 3.076,
-    "source": "local-fp-area-b5b259d6c5f2"
+    "seconds": 3.315,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 374491956,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 3.076,
+        "source": "local-fp-area-b5b259d6c5f2"
+      }
+    ]
   }
 }

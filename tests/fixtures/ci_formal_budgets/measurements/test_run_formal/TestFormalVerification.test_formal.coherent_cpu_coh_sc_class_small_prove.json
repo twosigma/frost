@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_sc_class_small_prove]": {
-    "seconds": 2.22,
-    "source": "ci-46749865194"
+    "seconds": 2.724,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 1940444775,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 2.22,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

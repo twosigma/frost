@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_probe_launch_depth14]": {
     "seconds": 608,
     "peak_bytes": 953348096,
-    "source": "local-l0-index-write-buffer"
+    "source": "local-l0-index-write-buffer",
+    "memory_peak_bytes": 2358636544,
+    "memory_source": "ci-50661477473"
   }
 }

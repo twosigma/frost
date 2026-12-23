@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_local_cover]": {
     "seconds": 481.58,
     "source": "recorded-local-fetch-cache-overlap",
+    "memory_peak_bytes": 3959196877,
+    "memory_source": "ci-50897768355",
     "observations": [
       {
         "seconds": 280.61,

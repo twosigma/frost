@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_stall_stall_cover]": {
-    "seconds": 199,
-    "source": "local-formal-history",
-    "memory_peak_bytes": 1662750720
+    "seconds": 392.113,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 1988979098,
+    "memory_source": "ci-50453837634",
+    "parallel_workers": 2,
+    "observations": [
+      {
+        "seconds": 199,
+        "source": "local-formal-history"
+      }
+    ]
   }
 }

@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_f2i_multi_equiv_cover]": {
     "seconds": 12.888,
-    "source": "local-fp-area-b5b259d6c5f2"
+    "source": "local-fp-area-b5b259d6c5f2",
+    "memory_peak_bytes": 359731610,
+    "memory_source": "ci-51040281951"
   }
 }

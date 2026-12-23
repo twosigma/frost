@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_pipe_lzc_prove]": {
-    "seconds": 3,
-    "source": "local-fp-pipe-lzc"
+    "seconds": 3.211,
+    "source": "ci-51040281951",
+    "memory_peak_bytes": 956723610,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 3,
+        "source": "local-fp-pipe-lzc"
+      }
+    ]
   }
 }

@@ -2,6 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_vtox_move256_prove]": {
     "seconds": 8,
     "source": "recorded-local",
+    "memory_peak_bytes": 2288975463,
+    "memory_source": "ci-50897768355",
     "previous_measurements": [
       {
         "seconds": 3.0,

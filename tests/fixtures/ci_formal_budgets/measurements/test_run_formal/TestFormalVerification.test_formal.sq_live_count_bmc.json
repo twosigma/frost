@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_live_count_bmc]": {
-    "seconds": 2.6,
-    "source": "ci-46807564232"
+    "seconds": 3.476,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 956723610,
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 2.6,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

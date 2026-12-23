@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[axi_coherent_bridge_prove]": {
-    "seconds": 152.93,
-    "source": "ci-46807564232"
+    "seconds": 165.701,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 3959196877,
+    "memory_source": "ci-50897768355",
+    "observations": [
+      {
+        "seconds": 152.93,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

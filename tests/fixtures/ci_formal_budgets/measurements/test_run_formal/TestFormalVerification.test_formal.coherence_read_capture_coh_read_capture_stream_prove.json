@@ -1,12 +1,18 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_read_capture_coh_read_capture_stream_prove]": {
-    "seconds": 31.0,
-    "peak_bytes": 286638080,
-    "source": "local-eight-record-peak-refresh",
+    "seconds": 39.389,
+    "source": "ci-50307577876",
+    "memory_peak_bytes": 5776719872,
+    "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 13.29,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 31.0,
+        "peak_bytes": 286638080,
+        "source": "local-eight-record-peak-refresh"
       }
     ]
   }

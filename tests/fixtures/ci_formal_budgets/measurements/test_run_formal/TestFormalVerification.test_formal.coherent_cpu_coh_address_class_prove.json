@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_cpu_coh_address_class_prove]": {
-    "seconds": 10.65,
-    "source": "ci-46749865194"
+    "seconds": 11.225,
+    "source": "ci-50897768355",
+    "memory_peak_bytes": 1940444775,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 10.65,
+        "source": "ci-46749865194"
+      }
+    ]
   }
 }

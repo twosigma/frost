@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_forwarding_unit_tree_equiv]": {
-    "seconds": 7.54,
-    "source": "ci-46807564232"
+    "seconds": 9.37,
+    "source": "ci-50453837634",
+    "memory_peak_bytes": 2433618740,
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 7.54,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }
