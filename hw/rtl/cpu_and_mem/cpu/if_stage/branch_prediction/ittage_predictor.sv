@@ -52,8 +52,10 @@
  * takes the new value. The write:
  *   - The provider's entry, if its tag still matches: a correct target raises
  *     its confidence and sets its usefulness; a wrong one lowers the
- *     confidence, or replaces the target once the confidence is zero. If the
- *     tag has changed, both copies receive the current training row.
+ *     confidence, or replaces the target once the confidence is zero. The
+ *     replacement keeps the entry's usefulness, or clears it when
+ *     IttageReplaceClearsUseful is set. If the tag has changed, both copies
+ *     receive the current training row.
  *   - A mispredicted JALR allocates its target with zero confidence in the
  *     shortest table above the provider whose entry is not useful and does
  *     not hold the JALR; each useful entry passed before it loses its
@@ -69,7 +71,10 @@ module ittage_predictor #(
     parameter int unsigned TAG_BITS = riscv_pkg::IttTagBits,
     parameter int unsigned TARGET_BITS = riscv_pkg::PhysAddrBits,
     // The hashes read word-address bits [LOOKUP_HI:2].
-    parameter int unsigned LOOKUP_HI = riscv_pkg::TageLookupHiBit
+    parameter int unsigned LOOKUP_HI = riscv_pkg::TageLookupHiBit,
+    // Clear usefulness when a wrong target at zero confidence replaces the
+    // provider's target: the new target has not been useful yet.
+    parameter bit IttageReplaceClearsUseful = 1'b0
 ) (
     input logic i_clk,
 
@@ -331,6 +336,7 @@ module ittage_predictor #(
             r_updated.conf = r_entry.conf - 2'd1;
           end else begin
             r_updated.target = i_train_target;
+            if (IttageReplaceClearsUseful) r_updated.useful = 1'b0;
           end
         end
       end else if (read_alloc[t]) begin
@@ -403,9 +409,30 @@ module ittage_predictor #(
   for (genvar t = 0; t < Tables; t++) begin : gen_training_check
     logic   higher_hit;
     entry_t f_cur_s;
+    entry_t f_provider_write;
+    logic   f_clearable_replacement;
     if (t == Tables - 1) assign higher_hit = 1'b0;
     else assign higher_hit = |train_lookup_q.hit[Tables-1:t+1];
     assign f_cur_s = cur[t];
+    // The owned provider's next entry, from the row it read. A correct target
+    // raises the confidence and sets usefulness. A wrong one lowers the
+    // confidence, or at zero replaces the target, which clears usefulness only
+    // with IttageReplaceClearsUseful. Valid and tag never change.
+    always_comb begin
+      f_provider_write = f_cur_s;
+      if (f_cur_s.target == train_target_q) begin
+        f_provider_write.conf   = (f_cur_s.conf == 2'd3) ? 2'd3 : f_cur_s.conf + 2'd1;
+        f_provider_write.useful = 1'b1;
+      end else if (f_cur_s.conf != 2'd0) begin
+        f_provider_write.conf = f_cur_s.conf - 2'd1;
+      end else begin
+        f_provider_write.target = train_target_q;
+        f_provider_write.useful = f_cur_s.useful && !IttageReplaceClearsUseful;
+      end
+    end
+    // A useful entry, wrong at zero confidence, whose target this write replaces.
+    assign f_clearable_replacement = provider[t] && owned[t] && !correct_q[t] &&
+        (f_cur_s.conf == 2'd0) && f_cur_s.useful && write_any[t];
     always_ff @(posedge i_clk) begin
       if (f_past_valid && $past(i_train_valid)) begin
         p_saved_lookup : assert (train_lookup_q == $past(i_train_lookup));
@@ -420,7 +447,9 @@ module ittage_predictor #(
         assert (correct_q[t] == (f_cur_s.target == train_target_q));
         if (train_lookup_q.hit[t] && !higher_hit) begin
           p_provider_is_written : assert (write_any[t]);
-          if (!owned[t]) begin
+          if (owned[t]) begin
+            p_owned_provider_write : assert (write_entry[t] == f_provider_write);
+          end else begin
             p_unowned_provider_preserves_training_row : assert (write_entry[t] == cur[t]);
           end
         end
@@ -432,6 +461,22 @@ module ittage_predictor #(
         end
         cover (train_lookup_q.hit[t] && !higher_hit && !owned[t] && write_any[t]);
         cover (alloc[t] && write_any[t]);
+        cover (f_clearable_replacement);
+      end
+    end
+    if (IttageReplaceClearsUseful) begin : gen_cleared_entry_reuse
+      // The very next training, for another JALR, allocates the entry whose
+      // usefulness the replacement cleared.
+      always_ff @(posedge i_clk) begin
+        if (f_past_valid && $past(i_train_valid)) begin
+          cover (alloc[t] && $past(
+              f_clearable_replacement
+          ) && write_bank == $past(
+              write_bank
+          ) && write_index[t] == $past(
+              write_index[t]
+          ));
+        end
       end
     end
   end

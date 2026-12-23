@@ -439,6 +439,10 @@ target bits `[PhysAddrBits-1:1]`. For a redirect, PD clears bit 0 and takes
 the upper bits from the JALR's own PC, including when the second slot starts
 in the next virtual address region. The entry also holds a 2-bit confidence
 and a usefulness bit, and the longest-history match provides the target.
+When the provider's target is wrong its confidence drops, and at zero
+confidence the new target replaces it; the entry then keeps its usefulness
+unless the predictor's `IttageReplaceClearsUseful` parameter, off by default,
+is set.
 PD redirects a non-return JALR on an ITTAGE hit unless a taken fast-BTB
 prediction has matching target bits `[PhysAddrBits-1:1]`. PD compares those
 bits in chunks and reduces the registered equality results. At execution,
