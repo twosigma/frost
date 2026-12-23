@@ -5277,6 +5277,56 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         for vlen in (128, 256, 512)
     },
     **{
+        f"vec_fp_{bench}_sum_v{vlen}": CocotbRunConfig(
+            python_test_module=f"cocotb_tests.vector.test_vec_fp_{bench}",
+            hdl_toplevel_module="vec_fp_exec",
+            description=f"{text}, sums in their own unit, at VLEN {vlen}",
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-GVRF_REG_DATA=1",
+                *overlap_args,
+                "-GSUM_UNIT=1",
+            ),
+            include_in_pytest=False,
+        )
+        for bench, text, overlap_args in (
+            ("exec", "FP instruction families", ()),
+            (
+                "overlap",
+                "Overlapping FP instructions",
+                ("-GPREDECODED_OVERLAP=1", "-GREGISTERED_HAZARD=1"),
+            ),
+        )
+        for vlen in (128, 256, 512)
+    },
+    **{
+        f"vec_fp_vmu_sum_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_fp_vmu",
+            hdl_toplevel_module="vec_unit",
+            description=f"FP/VMU hazards and ordered FP flags with a sum unit at VLEN {vlen}",
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-DFROST_VEC_SUM_UNIT=1",
+            ),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256, 512)
+    },
+    "vec_dot_fp_pair_sum": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_dot_fp_pair",
+        hdl_toplevel_module="vec_unit",
+        description="Packed dots sharing register file ports, with a sum unit",
+        verilator_extra_args=(
+            "--assert",
+            "-GVLEN=256",
+            "-GDOT_FP_PAIR=1",
+            "-DFROST_VEC_SUM_UNIT=1",
+        ),
+        include_in_pytest=False,
+    ),
+    **{
         f"vec_fp_vmu_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_fp_vmu",
             hdl_toplevel_module="vec_unit",
@@ -11780,6 +11830,7 @@ class CocotbRunner:
             "FROST_VEC_FAST_TURN",
             "FROST_VEC_EARLY_LOAD",
             "FROST_VEC_STRIDE_SPAN",
+            "FROST_VEC_SUM_UNIT",
         ):
             values = [os.environ[name]] if name in os.environ else []
             for arg in arguments.split():
