@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[ittage_training_prove_clears_useful]": {
+    "seconds": 1.49,
+    "source": "local-ittage-clears-useful"
+  }
+}
