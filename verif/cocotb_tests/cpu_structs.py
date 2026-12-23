@@ -313,6 +313,8 @@ CORRECT_BRANCH_COMMIT_FIELDS = [
     ("branch_target", XLEN),
     ("branch_taken", 1),
     ("is_branch", 1),
+    ("is_call", 1),
+    ("is_return", 1),
     ("is_jal", 1),
     ("is_jalr", 1),
     ("is_compressed", 1),

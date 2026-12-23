@@ -50,7 +50,9 @@ module if_stage #(
     parameter int unsigned FETCH_LINE_BYTES = 32,
     // Retire an owed F1 window on its registered single-provider owner's
     // reply (i_instr_f1_bypass). Zero ignores that input.
-    parameter bit F1_OWNER_BYPASS = 1'b0
+    parameter bit F1_OWNER_BYPASS = 1'b0,
+    // Correct returns install their fast-BTB entry at commit.
+    parameter bit COLD_RETURN = riscv_pkg::ColdReturnRedirect
 ) (
     input logic i_clk,
     input logic [riscv_pkg::XLEN-1:0] i_boot_addr = '0,
@@ -448,6 +450,8 @@ module if_stage #(
   logic btb_update_call_q;
   logic btb_update_return_q;
   logic btb_update_jump_q;
+  // The update installs a correct return: a jump update without a recovery.
+  logic btb_install_only_q;
   logic btb_early_update_active_q;
   (* max_fanout = 48 *) logic [XLEN-1:0] btb_early_update_pc_q;
   logic btb_early_update_taken_q;
@@ -474,6 +478,8 @@ module if_stage #(
     btb_update_call_q        <= i_from_ex_comb.btb_update_call;
     btb_update_return_q      <= i_from_ex_comb.btb_update_return;
     btb_update_jump_q        <= i_from_ex_comb.btb_update_jump;
+    btb_install_only_q <= COLD_RETURN && i_from_ex_comb.btb_update_jump &&
+                          !i_from_ex_comb.branch_taken;
     btb_early_update_pc_q    <= i_btb_early_update_pc;
     btb_early_update_taken_q <= i_btb_early_update_taken;
     btb_late_update_pc_q     <= i_btb_late_update_pc;
@@ -630,6 +636,7 @@ module if_stage #(
       .i_early_update_taken(btb_early_update_taken_q),
       .i_late_update_pc(btb_late_update_pc_q),
       .i_late_update_taken(btb_late_update_taken_q),
+      .i_late_update_keep_count(btb_install_only_q),
       .i_invalidate_all(btb_invalidate_active)
   );
 
@@ -660,9 +667,10 @@ module if_stage #(
   // Width selection is speculative performance state. It never certifies
   // response bytes: F1 still requires the provider's word-1 certificate.
   // Remember conditional fall-through recovery until a predicted call/return
-  // changes the local flow. Correct jumps do not train the fast-BTB counter;
-  // a strong jump therefore records repeated recovery, while a strong
-  // conditional records direction confidence.
+  // changes the local flow. Correct jumps do not strengthen the fast-BTB
+  // counter, and the install of a correct return keeps it; a strong jump
+  // therefore records repeated recovery, while a strong conditional records
+  // direction confidence.
   logic path_recovery_q;
   logic call_recovery_q;
   logic return_recovery_q;
@@ -1359,7 +1367,10 @@ module if_stage #(
       .o_win_compressed(backing_win_comp_live),
       .o_win_return(backing_win_ret_live),
       .o_win_target(backing_win_target_live),
-      .i_update(i_from_ex_comb.btb_update && i_from_ex_comb.btb_update_jump && !i_debug_mode),
+      // Only a recovery trains this table. The install of a correct return
+      // must not keep renewing the return's entry here.
+      .i_update(i_from_ex_comb.btb_update && i_from_ex_comb.btb_update_jump &&
+                (!COLD_RETURN || i_from_ex_comb.branch_taken) && !i_debug_mode),
       .i_update_pc(i_from_ex_comb.btb_update_pc),
       .i_update_target(i_from_ex_comb.btb_update_target),
       .i_update_compressed(i_from_ex_comb.btb_update_compressed),

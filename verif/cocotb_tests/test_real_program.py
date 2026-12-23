@@ -1460,6 +1460,9 @@ class FefuzzActivity:
             ),
             0,
         )
+        # Only a build with ColdReturnRedirect set redirects these in PD.
+        if int(self.pd.COLD_RETURN.value):
+            self.counts["cold_return"] = 0
 
     def sample(self) -> None:
         """Sample the transaction consumed at this CPU edge, once per acceptance."""
@@ -1483,6 +1486,10 @@ class FefuzzActivity:
                 self.counts["indirect"] += 1
             elif int(self.pd.o_pd_backing_refresh.value):
                 self.counts["backing"] += 1
+            elif int(self.pd.pd_bc_redirect_r.value) or int(
+                self.pd.pd_bc_redirect_2_r.value
+            ):
+                self.counts["cold_return"] += 1
             elif int(self.pd.pd_dir_redirect_1_r.value):
                 self.counts["direction_slot1"] += 1
             elif int(self.pd.pd_dir_redirect_2_r.value):

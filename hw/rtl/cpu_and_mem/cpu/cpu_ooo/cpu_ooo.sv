@@ -1201,8 +1201,9 @@ module cpu_ooo #(
   // Stage 2: Pre-Decode (PD)
   // ===========================================================================
 
-  // PD may use a backing BTB or ITTAGE hit. The external disable and Debug
-  // Mode mask both; PD can still redirect on bimodal or tagged direction
+  // PD may use a backing BTB or ITTAGE hit, or send a return that neither BTB
+  // knows to the return stack's top. The external disable and Debug Mode mask
+  // all three; PD can still redirect on bimodal or tagged direction
   // predictions. The serializing CSRs that also disable prediction need no
   // term: each stalls PD, which captures nothing in a stalled cycle.
   logic pd_jump_predict_ok;
@@ -1225,6 +1226,7 @@ module cpu_ooo #(
       .i_backing_slot2_target_by_size(if_backing_slot2_target_by_size),
       .i_itt_hit(if_itt_hit & {2{pd_jump_predict_ok}}),
       .i_itt_target(if_itt_target),
+      .i_jump_predict_ok(pd_jump_predict_ok),
       .o_pd_redirect(pd_redirect),
       .o_pd_redirect_taken(pd_redirect_taken),
       .o_pd_redirect_target(pd_redirect_target),

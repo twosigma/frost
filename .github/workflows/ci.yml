@@ -3324,14 +3324,6 @@ jobs:
               test_formal[coherence_l1d_coh_l1d_multi_data1_bmc]
               or test_formal[coherence_l1d_coh_l1d_stream_free_grant_bmc]
               or test_formal[coherence_l1d_grant_line_prove]
-          - shard: Coherence L1D serial 12
-            memory_index: 45
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: >-
-              test_formal[coherence_l1d_coh_l1d_multi_data0_bmc]
-              or test_formal[coherence_l1d_coh_l1d_multi_read_bmc]
           - shard: Frontend and fetch
             memory_index: 23
             workers: 2
@@ -3375,6 +3367,14 @@ jobs:
               or test_formal[rvc_predecode_bmc]
               or test_formal[tage_
               or test_predictor_mutations
+          - shard: Coherence L1D serial 12
+            memory_index: 45
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: >-
+              test_formal[coherence_l1d_coh_l1d_multi_data0_bmc]
+              or test_formal[coherence_l1d_coh_l1d_multi_read_bmc]
           - shard: Coherence L1D serial 16
             memory_index: 49
             workers: 1

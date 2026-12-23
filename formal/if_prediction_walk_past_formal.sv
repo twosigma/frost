@@ -814,6 +814,7 @@ module fetch_btb_2w #(
     input  logic                      i_early_update_taken,
     input  logic [          XLEN-1:0] i_late_update_pc,
     input  logic                      i_late_update_taken,
+    input  logic                      i_late_update_keep_count,
     input  logic                      i_invalidate_all
 );
   (* anyseq *) logic f_taken, f_comp, f_call, f_ret, f_tgt_cached, f_w0, f_w1;

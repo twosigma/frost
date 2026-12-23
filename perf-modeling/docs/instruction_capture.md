@@ -27,7 +27,8 @@ to its latest preceding architectural writer; writes to x0 create no edge.
 Branches carry the recorded F0 decision and target, any PD redirect and its
 decision/target, and whether execution must correct the final prediction.
 PD redirects distinguish direction (TAGE/bimodal selection), backing BTB/RAS,
-and ITTAGE. Their annotations follow the ID register and the decoded queue's
+ITTAGE, and a cold return, which takes the return stack's top without a BTB
+entry. Their annotations follow the ID register and the decoded queue's
 accepted bundle order, including held producers and empty bypass, before
 allocation assigns ROB tags. Matching only by PC is insufficient when several
 iterations of the same branch are in flight. Both producer and allocation

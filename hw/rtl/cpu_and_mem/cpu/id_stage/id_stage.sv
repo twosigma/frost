@@ -32,9 +32,9 @@ module id_stage #(
     input riscv_pkg::from_pd_to_id_t i_from_pd_to_id,
     // Direction override from PD registers, shared with IF: the new
     // direction and, when taken, the target. It applies to slot 1, or to
-    // slot 2 when i_pd_redirect_slot2 is set (a slot-2 tagged branch override
-    // or backing BTB prediction). Apply it here to keep target arithmetic out
-    // of PD's packet register.
+    // slot 2 when i_pd_redirect_slot2 is set (a slot-2 tagged branch
+    // override, backing BTB or indirect target prediction, or cold return).
+    // Apply it here to keep target arithmetic out of PD's packet register.
     input logic i_pd_redirect,
     input logic i_pd_redirect_taken,
     input logic [XLEN-1:0] i_pd_redirect_target,

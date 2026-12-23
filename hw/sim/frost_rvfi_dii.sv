@@ -36,9 +36,9 @@
       head (dispatch gives every instruction one ROB entry, in order);
     - PD redirect: the target and one past the PD branch, found by its PC in
       the current layout.
-  frost_rvfi_platform disables fast-BTB steering and masks backing-BTB and
-  ITTAGE hits in PD. Bimodal and tagged direction predictions can still
-  redirect through PD, updating the layout as above. Fetch follows the
+  frost_rvfi_platform disables fast-BTB steering and masks backing-BTB hits,
+  ITTAGE hits and cold returns in PD. Bimodal and tagged direction predictions
+  can still redirect through PD, updating the layout as above. Fetch follows the
   current layout between redirects. Responses take one cycle and are computed
   from the layout current when they are presented, so a response presented
   after a redirect can only belong to the new path, and IF discards one whose

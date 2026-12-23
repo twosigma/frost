@@ -4538,8 +4538,10 @@ FORMAL_TARGETS = [
         "pd_history_twin.sby",
         "Decode packets, redirects, stack operations, history folds, training and FTQ RAM "
         "pins match the original PD and history stages with fast-taken ITTAGE call links restored "
-        "and taken fall-through candidates discarded",
-        tasks=("bmc", "prove", "cover"),
+        "and taken fall-through candidates discarded. With cold return redirects enabled they "
+        "match on traces that exclude every cold-return pattern, including one in the data of "
+        "a slot-2 bubble",
+        tasks=("bmc", "prove", "prove_cold_return", "cover", "cover_cold_return"),
     ),
     FormalTarget(
         "tage_predictor_twin.sby",
@@ -4599,8 +4601,17 @@ FORMAL_TARGETS = [
         "indirect eligibility, targets, call pushes, non-call stack preservation and reserved traps. "
         "Each redirect has sources in only one slot. Redirects from aligned inputs "
         "are aligned, indirect targets select a taken "
-        "JALR, and taken direction redirects select the decoded branch target",
-        tasks=("bmc", "cover", "prove_indirect"),
+        "JALR, and taken direction redirects select the decoded branch target. With cold return "
+        "redirects enabled, the same checks hold, and a cold return is live, permitted, without "
+        "a backing hit, and pops to the stack top",
+        tasks=(
+            "bmc",
+            "bmc_cold_return",
+            "cover",
+            "cover_cold_return",
+            "prove_indirect",
+            "prove_cold_return",
+        ),
     ),
     FormalTarget(
         "pd_redirect_next_equiv.sby",
@@ -4613,12 +4624,15 @@ FORMAL_TARGETS = [
         "pd_id_slot2_redirect.sby",
         "Composed PD and ID stages dispatch slot 2's effective prediction and "
         "target equal to PD's slot-2 redirect while leaving slot 1 untouched, without and "
-        "with the vector floating-point decode",
+        "with the vector floating-point decode. A cold return in either slot is "
+        "dispatched predicted taken to the stack top",
         tasks=(
             "pd_id_slot2_bmc",
             "pd_id_slot2_cover",
             "pd_id_slot2_vector_bmc",
             "pd_id_slot2_vector_cover",
+            "pd_id_cold_return_bmc",
+            "pd_id_cold_return_cover",
         ),
     ),
     FormalTarget(
@@ -6765,6 +6779,16 @@ SBY_TASKS = [
         "prove_indirect",
         "Unbounded pre-decode indirect target, eligibility and trap isolation.",
     ),
+    ("bmc_cold_return", "Bounded predecode redirect checks with cold returns"),
+    (
+        "cover_cold_return",
+        "Reach cold return redirects and the packets that block them, or the comparison "
+        "without cold returns.",
+    ),
+    (
+        "prove_cold_return",
+        "Unbounded cold return rules, or the comparison without cold returns.",
+    ),
     (
         "delivery_bmc",
         "Check delivery or recovery of a pipelined result through the registered CDB.",
@@ -7942,6 +7966,14 @@ SBY_TASKS = [
         "pd_id_slot2_vector_cover",
         "Reachability of slot-2 taken overrides, not-taken vetoes, and stall holds with the "
         "vector floating-point decode",
+    ),
+    (
+        "pd_id_cold_return_bmc",
+        "Bounded PD and ID composition check with cold return redirects",
+    ),
+    (
+        "pd_id_cold_return_cover",
+        "Reachability of a dispatched cold return redirect in each slot",
     ),
     (
         "if_slot2_precompute_bmc",
@@ -15796,7 +15828,7 @@ PREDICTOR_ASSERTION_TASKS = {
         (
             "pd_history_twin",
             ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-            "b22c6c6d15aad52714218fd517b4a42f2d9442df615edbc36a1322fbd8c7b565",
+            "7cb3df7fde49775df236860a9b950d21d9d490fff6bf5ab6c005a022f2b78a02",
             (12, 3, 7),
         ),
         (
@@ -15827,6 +15859,16 @@ PREDICTOR_ASSERTION_TASKS |= {
         ("cover_halfword_key", 5),
     )
 }
+# The candidate runs with cold return redirects here. An unbounded proof needs
+# no bounded task beside it.
+PREDICTOR_ASSERTION_TASKS |= {
+    ("pd_history_twin", task): (
+        ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
+        "cb926cb4d37ec47c4b11f8afbe8793d3dde456e8e40bb3e6ac649347c2a9d948",
+        depth,
+    )
+    for task, depth in (("prove_cold_return", 3), ("cover_cold_return", 7))
+}
 
 
 def check_predictor_assertion_task(
@@ -15838,7 +15880,7 @@ def check_predictor_assertion_task(
 ) -> None:
     """Require the registered checks and the projection for this assertion task."""
     sources, expected, depth = PREDICTOR_ASSERTION_TASKS[target, task]
-    mode = task.removesuffix("_halfword_key")
+    mode = task.removesuffix("_halfword_key").removesuffix("_cold_return")
     projection = (
         "chformal -assert -remove" if mode == "cover" else "chformal -cover -remove"
     )
