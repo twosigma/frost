@@ -229,13 +229,16 @@ class Link:
         assert self.edges == self.expected
 
     async def loss_while_stopped(self) -> None:
-        """Lose completion briefly with RX stopped and require the loss on its return."""
+        """Lose completion briefly with RX stopped. Require clock OK to fall at once."""
         await FallingEdge(self.rx)
         self.rx_clock.stop()
         # The supervisor samples on rising edges, so it misses this pulse.
         await FallingEdge(self.free)
+        lost = int(get_sim_time("ps"))
+        self.expected["rx"].append((lost, 0))
         self.wiz.gtwiz_reset_rx_done_out.value = 0
         await Timer(100, unit="ps")
+        assert not self.pins["rx"].value, "clock OK waited for a clock edge"
         self.wiz.gtwiz_reset_rx_done_out.value = 1
         await ClockCycles(self.free, 8)
         assert self.core.i_nic_rx_signal_ok.value, "signal OK moved without an RX clock"
@@ -246,6 +249,11 @@ class Link:
             await ReadOnly()
             seen.append(int(self.core.i_nic_rx_signal_ok.value))
         assert seen == [1, 1, 0, 0, 1, 1], seen
+        assert self.edges == self.expected
+        # Two edges release the captured loss. Then the whole stretch runs.
+        ok = lost + FREE_PS // 2 + (MS + 2) * FREE_PS
+        self.expected["rx"].append((ok, 1))
+        await _after(ok)
         assert self.edges == self.expected
 
     async def reset(self, *, both: bool) -> None:

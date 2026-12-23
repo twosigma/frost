@@ -19,9 +19,15 @@
 //
 // The CPU and the loader share the BRAM. The first offered write puts the CPU
 // in reset, and a gate between the two AXI cores holds that write until the
-// CPU has been seen in reset for DRAIN_CYCLES. The wait lets bus stores that
-// were accepted before the reset finish. Only the loader's release command
+// CPU clock domain has handed the BRAM over. Only the loader's release command
 // ends that reset, so the CPU never runs a partial image.
+//
+// The CPU issues nothing new in reset, but bus writes it issued earlier still
+// finish. A BRAM store can wait behind a DDR write for as long as the DDR
+// withholds AWREADY or WREADY, so no fixed delay covers it. The handover
+// therefore needs the CPU in reset and no DDR write address or data waiting,
+// both for DRAIN_CYCLES CPU clocks in a row. Everything else on the way to the
+// BRAM finishes within that time. If the DDR never accepts, the write waits.
 //
 // The bridge, the BRAM controller and the programming port share the CPU/4
 // clock. PG174 rates the bridge for clocks up to 200 MHz; the CPU clock is
@@ -31,9 +37,11 @@
 module xilinx_bram_loader #(
     parameter int unsigned DRAIN_CYCLES = 1024
 ) (
+    input logic i_clk,               // CPU clock
     input logic i_clk_div4,
-    input logic i_rst_n,     // Active-low board reset, asserted asynchronously
-    input logic i_core_rst,  // SoC reset, registered on the CPU clock
+    input logic i_rst_n,             // Active-low board reset, asserted asynchronously
+    input logic i_core_rst,          // SoC reset, registered on the CPU clock
+    input logic i_ddr_write_waiting, // The CPU's DDR port offers AWVALID or WVALID
 
     // Active-low CPU resets: the startup delay and the image load
     output logic o_programming_rst_n,
@@ -138,33 +146,56 @@ module xilinx_bram_loader #(
   end
   assign o_image_load_rst_n = image_load_reset_n;
 
-  // Count consecutive clocks with the CPU held by the image load and seen in
-  // reset. The count starts over with each hold.
+  // Hand the BRAM over once per hold. The loader asks on CPU/4 and the CPU
+  // clock domain answers. The request drops with the hold, and the next one
+  // waits until the previous grant has gone, so a grant is never reused.
+  // CPU/4 comes from the CPU clock. All three crossings are timed.
   localparam int unsigned DrainBits = $clog2(DRAIN_CYCLES + 1);
-  logic                 core_rst_s;
-  logic [DrainBits-1:0] drain_count = '0;
-  logic                 drained;
-  cdc_sync core_rst_sync (
+  logic own_request = 1'b0, own_grant = 1'b0;
+  logic own_request_s, own_grant_s, ddr_write_waiting_s;
+  logic [DrainBits-1:0] quiet_count = '0;
+  cdc_sync own_request_sync (
+      .i_clk  (i_clk),
+      .i_rst  (1'b0),
+      .i_async(own_request),
+      .o_sync (own_request_s)
+  );
+  cdc_sync own_grant_sync (
       .i_clk  (i_clk_div4),
       .i_rst  (1'b0),
-      .i_async(i_core_rst),
-      .o_sync (core_rst_s)
+      .i_async(own_grant),
+      .o_sync (own_grant_s)
   );
-  assign drained = drain_count == DrainBits'(DRAIN_CYCLES);
+  // The board can mask the DDR valids without a clock edge.
+  cdc_sync ddr_write_waiting_sync (
+      .i_clk  (i_clk),
+      .i_rst  (1'b0),
+      .i_async(i_ddr_write_waiting),
+      .o_sync (ddr_write_waiting_s)
+  );
+  always_ff @(posedge i_clk) begin
+    if (!own_request_s || !i_core_rst || ddr_write_waiting_s) begin
+      quiet_count <= '0;
+      own_grant   <= 1'b0;
+    end else if (quiet_count != DrainBits'(DRAIN_CYCLES)) begin
+      quiet_count <= quiet_count + 1'b1;
+    end else begin
+      own_grant <= 1'b1;
+    end
+  end
 
   // Pass one write at a time. The gate closes only between writes, so neither
   // AXI core sees an offer withdrawn.
   always_ff @(posedge i_clk_div4 or negedge programming_reset_n) begin
     if (!programming_reset_n) begin
-      drain_count <= '0;
+      own_request <= 1'b0;
       gate_open   <= 1'b0;
       aw_taken_q  <= 1'b0;
       w_taken_q   <= 1'b0;
       release_q   <= 1'b0;
     end else begin
-      if (image_load_reset_n || !core_rst_s) drain_count <= '0;
-      else if (!drained) drain_count <= drain_count + 1'b1;
-      gate_open <= !image_load_reset_n && core_rst_s && drained &&
+      own_request <= !image_load_reset_n && (own_request || !own_grant_s);
+      gate_open <= !image_load_reset_n && own_request && own_grant_s &&
           (write_active || !release_q);
       if (image_load_reset_n) begin
         release_q <= 1'b0;

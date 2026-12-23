@@ -4186,7 +4186,9 @@ Fourteen assertions check the three reset pins, applied loopback, both clock
 permissions, status and signal suppression. Signal OK must follow receive
 completion and permission with the delays of the inhibit synchronizers: it
 falls on the third RX edge after a loss and rises on the fifth after a
-return. Eighteen witnesses include two PCS
+return. RX clock-OK must be low whenever RX reset done is low, and stay low
+until the captured loss is released and the whole stretch has run. Eighteen
+witnesses include two PCS
 pulses followed by a datapath pulse and another PCS attempt, PHY reset
 preempting the last settle edge, and PLL loss competing with a due datapath
 retry in RUN. In a stalled RX wait, PLL loss or timeout escalates to full

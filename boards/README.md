@@ -207,9 +207,11 @@ With a loader that sends no release key, an FPGA image that has the command word
 keeps the CPU in reset.
 
 The CPU and the BRAM loader share the BRAM. The first write offered over JTAG
-puts the CPU in reset, then waits until the CPU has been in reset for 1,024
-CPU/4 clocks so that stores already on the bus can finish. After that one
-write passes at a time.
+puts the CPU in reset, then waits for the CPU clock domain to hand the BRAM
+over. A CPU store already on the bus can be stuck behind a DDR write, so the
+handover needs the CPU in reset and no DDR write address or data waiting, both
+for 1,024 CPU clocks in a row. While the DDR accepts nothing, the load waits.
+Each image load needs a new handover. After it, one write passes at a time.
 
 The synchronized board reset clears a 16-bit startup timer and holds the
 BRAM programming port in reset. It also blocks the port's write strobes

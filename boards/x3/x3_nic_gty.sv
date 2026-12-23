@@ -62,7 +62,8 @@
  *
  * Clock-OK requires an active user-clock helper with no reset pending for
  * that direction. Stretch each low interval by one millisecond for the core
- * synchronizers. Signal-OK requires synchronized RUN permission and RX reset
+ * synchronizers. A loss of RX reset done drops RX clock-OK without waiting for
+ * a clock edge. Signal-OK requires synchronized RUN permission and RX reset
  * done. PCS resets preserve RX READY; datapath resets drop it every
  * LOCK_RETRIES_PER_RX_RESET retries (about once a second at default settings).
  */
@@ -375,6 +376,21 @@ module x3_nic_gty_supervisor #(
   logic [StretchBits-1:0] tx_stretch_q = StretchBits'(StretchCycles);
   logic [StretchBits-1:0] rx_stretch_q = StretchBits'(StretchCycles);
   logic tx_clk_ok_q = 1'b0, rx_clk_ok_q = 1'b0;
+  // The helper can drop RX reset done for less than one free-running clock,
+  // with the receive clock stopped. The receive pipeline then resumes with
+  // words from before the loss. Capture every loss and drop RX clock-OK
+  // without a clock edge. The NIC empties its receive FIFO before a word
+  // written after the loss can leave it, and accepts receive data again only
+  // after a new reset handshake.
+  /* verilator lint_off SYNCASYNCNET */
+  logic rx_lost;
+  /* verilator lint_on SYNCASYNCNET */
+  cdc_reset_sync u_rx_lost (
+      .i_clk     (i_clk),
+      .i_arst    (!i_rx_done),
+      .o_rst     (rx_lost),
+      .o_rst_next()
+  );
   always_ff @(posedge i_clk) begin
     if (!(tx_active && tx_permit_q)) begin
       tx_stretch_q <= StretchBits'(StretchCycles);
@@ -384,14 +400,15 @@ module x3_nic_gty_supervisor #(
     end else begin
       tx_clk_ok_q <= 1'b1;
     end
-    if (!(rx_active && rx_permit_q)) begin
+    if (rx_lost || !(rx_active && rx_permit_q)) begin
       rx_stretch_q <= StretchBits'(StretchCycles);
-      rx_clk_ok_q  <= 1'b0;
     end else if (rx_stretch_q != '0) begin
       rx_stretch_q <= rx_stretch_q - 1'b1;
-    end else begin
-      rx_clk_ok_q <= 1'b1;
     end
+  end
+  always_ff @(posedge i_clk or posedge rx_lost) begin
+    if (rx_lost) rx_clk_ok_q <= 1'b0;
+    else rx_clk_ok_q <= rx_active && rx_permit_q && rx_stretch_q == '0;
   end
   assign o_tx_clk_ok = tx_clk_ok_q;
   assign o_rx_clk_ok = rx_clk_ok_q;

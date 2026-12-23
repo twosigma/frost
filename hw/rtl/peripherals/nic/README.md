@@ -119,7 +119,12 @@ transceiver, wrapped by `boards/x3/x3_nic_gty.sv`:
 
 The supervisor's clock-OK means its user clock is running and no reset that
 stops that clock is pending (an RX PCS reset leaves it up); every low
-interval lasts at least 1 ms, so the NIC's synchronizers see it.
+interval lasts at least 1 ms, so the NIC's synchronizers see it. Any drop of
+the RX reset done takes RX clock-OK down without waiting for a clock edge,
+even one too short for the supervisor to sample. When a stopped receive clock
+returns, the MAC can still finish a frame it held before the loss. The core
+side of the receive FIFO is in reset by the time such a word could arrive, and
+READY returns only after a new reset handshake.
 RX_SIGNAL_OK means the transceiver's RX reset is done and no loopback change
 or reset is in progress; it drops before any reset that can stop the RX
 clock.
@@ -193,9 +198,10 @@ X3). Each MAC domain's reset comes from a handshake:
 - `nic_domain_reset` captures the request and the subsystem reset through
   `cdc_reset_sync` without waiting for a clock edge. It samples both levels
   on its own clock and drives the domain's reset from a register, so the MAC
-  logic sees an ordinary synchronous reset. `o_isolate` rises with the
-  captured levels, up to four clocks earlier, and blocks TX transfers until
-  the registered reset ends. A domain whose clock is absent stays isolated.
+  logic sees an ordinary synchronous reset. `o_isolate` rises one clock
+  earlier and blocks TX transfers until the reset ends. It also comes from
+  registers on that clock, so the TX FIFO and the MAC's frame buffer always
+  agree on whether a beat was taken.
   Once its own clock has held the reset for at least `HOLD_CYCLES` (8)
   cycles, it answers with the generation it applied; an `applied_valid` bit
   distinguishes the generation's reset value from an answer. Subsystem reset
@@ -871,7 +877,7 @@ final scan.
 | Cocotb target | Coverage |
 | --- | --- |
 | `async_fifo`, `cdc_gray_count` | Clock crossings, ordering, reset, and event counts |
-| `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, absent or lost clocks, and isolation until the registered domain reset ends |
+| `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, absent or lost clocks, and isolation that leads the registered domain reset by one clock and moves only on clock edges |
 | `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals, silent RX expiry with core parked, interrupted PAUSE recovery, tagged traffic after reset, and link fault switches that never read as healthy |
 | `nic_dma_front` | Tagged responses, aperture errors, drain, same-line ordering and lock bypass. Checks that either continuously eligible engine fires within 57G cycles after gaining priority when the port accepts whatever is offered at least once every G cycles (1 ≤ G ≤ 64) |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
@@ -886,6 +892,7 @@ final scan.
 | `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery from mid-frame signal loss at all GMII rates |
 | `nic_top_gmii_diag` | Diagnostic register offsets, event counts, PHY payload transfer and reset |
 | `vcu118_eth1g` | PHY pad bootstrap, PCS reset order, lock and clock-enable combinations, GMII symbols and link interruption at all three rates |
+| `x3_nic_gty_mac`, `vcu118_nic_gty_mac` | Each board's supervisor with the 10G MAC: a brief receive loss with the clock stopped at every point of a frame or with a full receive FIFO, for gaps shorter and longer than the clock watch, and TX handoffs across resets |
 | `x3_nic_gty`, `vcu118_nic_gty` | Raw register and bit order, bit slip, loopback control, reset pulses, clock permission and first block on recovery |
 | `vcu118_phy_mdio` | Management framing, receive-counter clearing, missing-PHY rejection and held transfers |
 | `nic_engine` | Core-clock AXI4-Stream MAC model, every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, TX ring restart and resume with an open chain, PARAM lifetime, IPv4 header consistency, TX descriptor error accounting, external-MAC carrier, TX abort and READY loss at the last merge transfer, descriptor retries, status retries across ring wrap, separate error counts and a stalled TX prefix on read failure |

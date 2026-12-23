@@ -27,7 +27,8 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, RisingEdge, Timer
+from cocotb.triggers import FallingEdge, RisingEdge, Timer, ValueChange
+from cocotb.utils import get_sim_time
 
 CORE_PS = 3334
 TX_PS = 6206
@@ -209,7 +210,6 @@ async def test_absent_clock_does_not_block_reset(dut: Any) -> None:
     clocks = await _setup(dut, tx_clk=True, rx_clk=False)
     await _wait_for(dut, lambda: _ready(dut)[0] == 1, "tx ready")
     assert _ready(dut)[1] == 0
-    assert int(dut.o_rx_isolate.value) == 1, "an absent-clock domain must stay isolated"
     dut.i_reset_req.value = 1
     await FallingEdge(dut.i_clk)
     dut.i_reset_req.value = 0
@@ -240,10 +240,8 @@ async def test_clock_loss_in_operation_restarts_generation(dut: Any) -> None:
     await _core(dut, 3)
     assert _ready(dut)[0] == 0
     assert int(dut.o_tx_req.value) == 1 and int(dut.o_tx_gen.value) != gen_before
-    assert int(dut.o_tx_isolate.value) == 1, (
-        "the request must isolate the domain without a clock"
-    )
     await _core(dut, 50)
+    assert not int(dut.o_tx_isolate.value), "isolation moved without a clock"
     assert _ready(dut)[0] == 0, "ready without a clock"
     clocks.start(tx=True)
     await _core(dut, 4)
@@ -254,47 +252,83 @@ async def test_clock_loss_in_operation_restarts_generation(dut: Any) -> None:
     assert int(dut.o_tx_applied.value) == int(dut.o_tx_gen.value)
 
 
+async def _check_moves(clk: Any, signal: Any, moves: list[int]) -> None:
+    """Require each change of a signal to coincide with a rising edge of its clock."""
+    edge = -1
+
+    async def edges() -> None:
+        nonlocal edge
+        while True:
+            await RisingEdge(clk)
+            edge = int(get_sim_time("ps"))
+
+    cocotb.start_soon(edges())
+    while True:
+        await ValueChange(signal)
+        now = int(get_sim_time("ps"))
+        assert now == edge, f"{signal._name} moved {now - edge} ps after its clock edge"
+        moves.append(now)
+
+
 @cocotb.test()
-@cocotb.parametrize(domain=("tx", "rx"), stopped=(False, True))
-async def test_isolation_covers_registered_reset(
-    dut: Any, domain: str, stopped: bool
+@cocotb.parametrize(
+    domain=("tx", "rx"), cause=("core", "request"), stopped=(False, True)
+)
+async def test_isolation_leads_registered_reset(
+    dut: Any, domain: str, cause: str, stopped: bool
 ) -> None:
-    """Isolate from a one-clock core reset without a gap until the registered reset ends."""
+    """Sweep a reset across the MAC clock. Isolation leads by one clock and moves only on edges."""
     clocks = await _setup(dut)
     clk = getattr(dut, f"i_{domain}_clk")
+    clk_ok = getattr(dut, f"i_{domain}_clk_ok")
     rst = getattr(dut, f"o_{domain}_domain_rst")
     isolate = getattr(dut, f"o_{domain}_isolate")
-    # The core clock drifts against the MAC clock, so each pass places the
-    # pulse at another point in the MAC period.
-    for wait in range(8):
+    period = TX_PS if domain == "tx" else RX_PS
+    await _wait_for(dut, lambda: _ready(dut) == (1, 1), "ready")
+    moves: list[int] = []
+    for signal in (rst, isolate):
+        cocotb.start_soon(_check_moves(clk, signal, moves))
+    # Cover the whole MAC period, with a point just before and just after an edge.
+    offsets = [1, *range(period // 16, period, period // 16), period - 1]
+    for offset in offsets:
         await _wait_for(dut, lambda: _ready(dut) == (1, 1), "ready")
         assert not int(rst.value) and not int(isolate.value)
-        await _core(dut, wait)
+        await RisingEdge(clk)
         if stopped:
             clocks.stop(**{domain: True})
-        dut.i_rst.value = 1
-        await Timer(1, unit="ps")
-        assert int(isolate.value), "isolation waited for a clock"
-        await FallingEdge(dut.i_clk)
-        dut.i_rst.value = 0
+        await Timer(offset, unit="ps")
+        if cause == "core":
+            dut.i_rst.value = 1
+            await Timer(CORE_PS, unit="ps")
+            dut.i_rst.value = 0
+        else:
+            # The controller raises the request on its next clock edge.
+            clk_ok.value = 0
+            await _core(dut, 2)
+            clk_ok.value = 1
         if stopped:
             await _core(dut, 20)
-            assert int(isolate.value)
-            assert not int(rst.value), "the registered reset moved without a clock"
+            assert not int(isolate.value) and not int(rst.value)
             clocks.start(**{domain: True})
-        rose = None
-        for edge in range(1, 64):
+        isolated = 0
+        for _ in range(64):
             await RisingEdge(clk)
             await Timer(1, unit="ps")
             if int(rst.value):
-                rose = rose or edge
-            elif rose:
                 break
-            assert int(isolate.value), "isolation fell before the registered reset"
+            isolated = isolated + 1 if int(isolate.value) else 0
+        else:
+            raise AssertionError("the registered reset did not start")
+        assert int(isolate.value) and isolated == 1, "isolation must lead by one clock"
+        for _ in range(64):
+            await RisingEdge(clk)
+            await Timer(1, unit="ps")
+            assert int(isolate.value) == int(rst.value), "isolation must end with reset"
+            if not int(rst.value):
+                break
         else:
             raise AssertionError("the registered reset did not end")
-        assert not int(isolate.value)
-        assert rose is not None and rose <= 5, "the registered reset rose late"
+    assert len(moves) >= 4 * len(offsets)
 
 
 @cocotb.test()

@@ -6542,14 +6542,21 @@ at all four CPU/4 phases.
 and restart clocks with pending writes and ECC reads, check the resets
 and AXI offers at the interconnect, and test recalibration. The X3 peer
 shortens the poll interval to 16 cycles. It binds the production BRAM
-loader, with models of its two generated AXI cores and a 16-clock wait for
-CPU stores. The bench checks the first uninterrupted reset interval, offers
+loader, with models of its two generated AXI cores and a quiet time of 16 CPU
+clocks. The bench checks the first uninterrupted reset interval, offers
 write address and data in either order with stalls, and offers writes around
 the release command. It stalls that command and cuts it off with a board
 reset, after which the CPU stays held unless it had already left reset. It
 also stops the clocks with half a write accepted or a write strobe high. A
-write may reach the BRAM only after the CPU has been held for the full wait,
-and an interrupted write never does.
+write may reach the BRAM only after the CPU has been held for the full quiet
+time, and an interrupted write never does.
+`bram_ownership` connects the loader, at its default quiet time, to `soc_top`
+and the CPU's AXI master. It holds a CPU store to low BRAM behind a cache
+writeback whose DDR address, data or both stall for 4,500 or 9,000 CPU clocks,
+then writes the same row over JTAG. The store must land first, the JTAG data
+must remain, and a second image load must wait again. The hold command must be
+answered only after such a store has landed. With a DDR that never accepts,
+nothing is written.
 Both boards require 20 good CPU clocks after the last sampled calibration
 drop. X3 also checks at least 16 overlapping CPU/4 reset edges, including
 after a second UI reset with both CPU clocks running. It checks loss of a
@@ -6736,6 +6743,16 @@ production timer values.
 * `x3_nic_gty_supervisor` and `vcu118_nic_gty_supervisor` use short timers
   to move synchronized block lock across the first and tenth retry and
   collide RX-only completion with a one-sample or persistent PLL loss.
+* `x3_nic_gty_mac` and `vcu118_nic_gty_mac` connect the production
+  supervisors to the 10G MAC in raw loopback. They stop the receive clock at
+  each point of a frame, drop RX reset done for 100 ps and resume after gaps
+  shorter and longer than the clock watch. Words written to the receive FIFO
+  after the loss must not reach the core, including a frame end held in the
+  pipeline and a beat waiting for a full FIFO. The next frame must arrive
+  intact. They also restart the MAC before, during and after the last beat of
+  a transmitted frame. Every TX valid, ready, buffer write and flag must change
+  on a TX clock edge, and the FIFO, the MAC and its frame buffer must agree on
+  every beat.
 * `x3_nic_gty` and `vcu118_nic_gty` connect the production supervisors
   and raw registers to the wizard ports. A digital cable returns sampled
   TX words under an independent RX clock. It drops one bit then 63 bits
@@ -6743,8 +6760,9 @@ production timer values.
   registers, walking bits, continuous validity, loopback encoding, clock
   permission edges, PHY reset and the first block with signal permission
   after each recovery. It also drops RX completion briefly while the
-  recovered clock is stopped and requires signal permission to fall when
-  that clock returns. The cable injects slip because the wrappers expose
+  recovered clock is stopped. RX clock-OK must fall at once and stay low
+  for the whole stretch, and signal permission must fall when that clock
+  returns. The cable injects slip because the wrappers expose
   raw data. The soft PCS handles block alignment.
 
 Use `./scripts/frost.py pytest -k test_x3_nic_gty_supervisor_guard` for
@@ -7491,8 +7509,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 580 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 21 in F, six in G, 41 in H and nine in I. A includes `debug_conformance`,
+The nine jobs run 583 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 21 in F, six in G, 41 in H and 12 in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -7605,24 +7623,26 @@ full coverage measurements only.
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 
-Unit Tests I runs `x3_wave1_combo`, `cpu_top_debug_vector` and
-`l0_cached_store_aliases` with three workers. Under the 11.5 GB memory budget,
-each reserves 10.5 GB or 10.0 GB and runs alone. For `x3_wave1_combo`, clean
-BRAM runs without coverage took 176.51 seconds with default initialization and
-173.88 seconds with random start, peaking at 5.61 GB of cgroup memory; its
-2,302-second allowance uses the measured full coverage cost of
-`cpu_top_vector_store_routes` as a floor. The same runs of
+Unit Tests I runs twelve benches with three workers. Under the 11.5 GB memory
+budget, the three large benches in the table below each reserve 10.5 GB or
+10.0 GB and run alone. Eight are small: `bram_ownership`, `x3_nic_gty_mac`,
+`vcu118_nic_gty_mac` and the five probe page filter benches. Their allowances
+come from full coverage runs. Each reserves 2.0 GB to 2.6 GB, so up to three
+of them can run together after the larger builds. For the first bench in the
+table, clean BRAM runs without coverage took 176.51 seconds with default
+initialization and 173.88 seconds with random start, peaking at 5.61 GB of
+cgroup memory; its 2,302-second allowance uses the measured full coverage
+cost of `cpu_top_vector_store_routes` as a floor. The same runs of
 `l0_cached_store_aliases` took 308.00 seconds with default initialization and
 300.00 seconds with random start, peaking at 5.17 GB; its 2,302-second
 allowance uses the same floor. `cpu_top_debug_vector` has clean standard runs
 only (its peak is the sampled container cgroup `memory.current`, which
 includes page cache), so its 469-second allowance stays provisional until a
 full coverage run replaces it. The ordinary and toggle plans each total
-8,474 seconds including setup and coverage uploads. The five probe page
-filter benches share this job. Each reserves 2 GB, so up to three of them
-can run together after the larger builds. `cpu_top_mov_load_steer` reserves
-the 8.1 GB `cpu_top` estimate, so one filter bench can run beside it. Its
-1,347-second allowance is 2.2 times its clean full coverage run.
+8,474 seconds including setup and coverage uploads. The twelfth bench,
+`cpu_top_mov_load_steer`, reserves the 8.1 GB `cpu_top` estimate, so one small
+bench can run beside it. Its 1,347-second allowance is 2.2 times its clean full
+coverage run.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -7630,6 +7650,9 @@ the 8.1 GB `cpu_top` estimate, so one filter bench can run beside it. Its
 | `cpu_top_debug_vector` | 212.86 | — | 9.16 | 469 | 10.0 |
 | `l0_cached_store_aliases` | 308.00 | — | 5.17 | 2,302 | 10.0 |
 | `cpu_top_mov_load_steer` | 236.35 | 612.18 | — | 1,347 | 8.1 |
+| `x3_nic_gty_mac` | — | 47.16 | 1.98 | 104 | 2.2 |
+| `vcu118_nic_gty_mac` | — | 47.31 | 1.97 | 105 | 2.2 |
+| `bram_ownership` | — | 66.36 | 2.17 | 146 | 2.6 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

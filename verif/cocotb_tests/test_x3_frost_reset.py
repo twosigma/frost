@@ -526,7 +526,7 @@ async def test_reader_recalibration(dut: Any) -> None:
     await _reader_recalibration(dut, True)
 
 
-DRAIN = 16  # Set where tests/Makefile binds the loader
+DRAIN = 16  # CPU clocks, set where tests/Makefile binds the loader
 COMMAND = 0x7_FFFC  # The BRAM window's last word
 RELEASE = 0x444F4E45
 
@@ -578,7 +578,9 @@ class _Loader:
             await self.b.align(0)
             self.held = self.held + 1 if self.p.i_core_rst.value else 0
             if self.p.o_mem_en.value:
-                assert self.held > DRAIN, f"BRAM write {self.held} clocks into reset"
+                assert 4 * self.held > DRAIN, (
+                    f"BRAM write {self.held} CPU/4 clocks into reset"
+                )
                 assert int(self.p.o_mem_we.value) == 15
                 self.writes.append(
                     (int(self.p.o_mem_addr.value), int(self.p.o_mem_wrdata.value))

@@ -490,11 +490,14 @@ set_max_delay -datapath_only 3.0 -from $nic_rx_clk -to [filter $nic_levels {
     NAME =~ "*/u_mac_rx_mbx/sync_acknowledge/*"}]
 set_max_delay -datapath_only 3.0 -from $nic_freerun_clk -to [filter $nic_levels {
     NAME =~ "*/u_clk_ok_sync/*" || NAME =~ "*/u_phy_status_sync/*"}]
-# Loss of receive permission presets a chain on the RX clock. Bound that
-# launch only. The helper launches RX reset done on the RX clock, so the
-# u_rx_done_inhibit presets and both releases stay timed.
+# Loss of receive permission presets a chain on the RX clock, and loss of RX
+# reset done presets one on the free-running clock. Bound those launches only.
+# The helper launches RX reset done on the RX clock, so the
+# u_rx_done_inhibit presets and all three releases stay timed.
 set_max_delay -datapath_only 3.0 -from $nic_freerun_clk -to [get_pins -hierarchical -filter {
     NAME =~ "nic_transceiver/u_supervisor/u_rx_permit_inhibit/chain_q_reg*/PRE"}]
+set_max_delay -datapath_only 3.0 -from $nic_rx_clk -to [get_pins -hierarchical -filter {
+    NAME =~ "nic_transceiver/u_supervisor/u_rx_lost/chain_q_reg*/PRE"}]
 # QPLL0LOCK and GTPOWERGOOD have no fabric launch clock. RXRESETDONE
 # (bit 0) is clocked and remains under the RX bound above.
 set_false_path -to [filter $nic_levels {

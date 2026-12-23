@@ -59,10 +59,10 @@
  * response to a new request with the same id, so the bridge accepts no
  * request until every transaction it accepted before the reset has completed
  * (held beats taken, response received); i_axi_rst discards them instead. An
- * image load relies on their promptness as well: nothing orders the JTAG
- * loader's DDR writes after the bridge's, so each write the bridge accepted
- * before the reset must land before the loader's first DDR write, at least
- * one JTAG-AXI transaction after the loader's write that raised the reset.
+ * image load relies on their promptness as well. The BRAM loader answers its
+ * first write only after the DDR has taken the held beats, but nothing orders
+ * the JTAG loader's DDR writes after the writes it took, so those must land
+ * before the loader's first DDR write.
  *
  * BASE_ADDR is subtracted from the line address so the AXI side sees a
  * zero-based region offset: in simulation the behavioral DDR indexes from 0,

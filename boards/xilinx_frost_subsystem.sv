@@ -170,9 +170,11 @@ module xilinx_frost_subsystem #(
   logic [17:0] instruction_memory_address;
   logic [31:0] instruction_memory_write_data;
   xilinx_bram_loader bram_loader (
+      .i_clk,
       .i_clk_div4,
       .i_rst_n,
       .i_core_rst(o_ecc_consumer_rst),
+      .i_ddr_write_waiting(o_ddr_axi_awvalid || o_ddr_axi_wvalid),
       .o_programming_rst_n(programming_reset_n),
       .o_image_load_rst_n(image_load_reset_n),
       .o_mem_en(instruction_memory_program_enable),

@@ -136,13 +136,14 @@ async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
         await _queue_words(dut, tag=0x10, count=8)
         await FallingEdge(clk)
         clock.stop()
+        stalled = int(dut.o_mac_tx_tdata.value)
         ok.value = 0
         await ClockCycles(dut.i_clk, 8, FallingEdge)
         assert bit(dut.req) and not bit(dut.gen)
         assert int(dut.o_totals.value) == EVENT_TOTALS
         await _hard_reset(dut)
         assert bit(dut.req) and bit(dut.gen) and not bit(dut.clk_ok)
-        assert int(far.o_isolate.value) and bit(dut.applied_gen)
+        assert bit(dut.applied_gen)
         assert not bit(dut.applied_valid), "stale acknowledgement while clock stopped"
         assert not bit(dut.in_reset) and not bit(dut.o_ready)
 
@@ -155,7 +156,7 @@ async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
         core_edge, mac_edge = RisingEdge(dut.i_clk), RisingEdge(clk)
         core = mac = 0
         dropped = released = fresh = None
-        ready = 0
+        ready = isolated = 0
         while core < 80:
             edge = await First(core_edge, mac_edge)
             core += int(edge is core_edge)
@@ -175,8 +176,13 @@ async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
             assert gen and (dropped is None or not req)
             assert int(dut.o_totals.value) == 0, "counter jumped on clock return"
             assert not int(dut.m_axis_rx_tvalid.value), "old RX word"
-            # Isolation hides the stalled TX output until its reset clears it.
-            assert not int(dut.o_mac_tx_tvalid.value), "old TX word"
+            # Isolation rises on the second edge of the returning clock. Until
+            # then the stalled TX output may only hold the word it stopped on.
+            isolated |= rst
+            assert isolated or mac < 2, "isolation late on clock return"
+            if int(dut.o_mac_tx_tvalid.value):
+                assert domain == "tx" and not isolated, "old TX word"
+                assert int(dut.o_mac_tx_tdata.value) == stalled, "TX word changed"
             if mac and valid and applied and fresh is None:
                 assert mac >= 8
                 fresh = mac
@@ -185,7 +191,7 @@ async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
                 dropped = mac
             if not int(far.req_arst.value) and released is None:
                 released = mac
-            if not rst:
+            if isolated and not rst:
                 assert released is not None and mac - released >= 8
             assert not ready or bit(dut.o_ready)
             ready = bit(dut.o_ready)

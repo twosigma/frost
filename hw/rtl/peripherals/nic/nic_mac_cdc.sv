@@ -297,8 +297,10 @@ module nic_mac_cdc #(
     else if (f_valid && f_ready) tx_rd_first_q <= f_code[3];
   end
 
-  // The core half of the TX FIFO resets with the request. Do not hand the MAC
-  // an old word, or one read past the cleared pointer, before tx_rst applies.
+  // The core half of the TX FIFO resets with the request. A word read past the
+  // cleared pointer needs at least four TX clocks to get here: two to
+  // synchronize the pointer and two to read. tx_isolate rises within three.
+  // It comes from TX registers, so the FIFO and the MAC agree on each beat.
   assign o_mac_tx_tvalid      = t_valid && !tx_isolate;
   assign t_ready              = i_mac_tx_tready && !tx_isolate;
   assign o_mac_tx_tdata       = t_word[63:0];

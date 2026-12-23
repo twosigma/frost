@@ -26,15 +26,16 @@
  * It stays high through the request and for HOLD_CYCLES clocks after its
  * synchronized release.
  *
- * o_isolate rises with the captured levels, up to four clocks before
- * o_domain_rst, and falls with it. Use it to stop handoffs during those
- * clocks, not as a synchronous reset.
+ * o_isolate rises one clock before o_domain_rst and falls with it. It is a
+ * function of registers on this clock, so it never changes just before an
+ * edge and every flop that samples a handoff sees the same decision. Use it to
+ * stop handoffs in the clock before the reset.
  *
  * After HOLD_CYCLES with the request high, report its generation through
  * o_applied_gen and o_applied_valid. Valid stays low from core reset until
  * the first application, so an initial matching generation cannot falsely
- * acknowledge a request. Without a clock, isolation stays high and no new
- * generation is acknowledged.
+ * acknowledge a request. Without a clock, the captured levels wait for its
+ * return and no new generation is acknowledged.
  *
  * Core reset invalidates the acknowledgement even with no local clock.
  * The generation and counters clear once the local clock samples the reset.
@@ -136,7 +137,7 @@ module nic_domain_reset #(
     domain_rst_q <= core_rst || req_rst || (release_cnt_q != '0);
   end
   assign o_domain_rst = domain_rst_q;
-  assign o_isolate = core_hold || req_arst || domain_rst_q;
+  assign o_isolate = core_rst || req_rst || domain_rst_q;
 
   // The level reported back crosses into the core domain from its own flop,
   // apart from the reset's fanout. An absent clock leaves it stale, which the

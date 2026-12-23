@@ -4737,7 +4737,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
         ).hexdigest()
-        == "5b394325ba4231eb1eb522ac33b8a2a36f0db6a4ecf1c2d9d80a5fd0e0603598"
+        == "c0c388010a5cbc76ee7277e9322b80ec02ed62f1b48b724ecfff06032c62454a"
     )
     assert (
         hashlib.sha256(
@@ -9640,6 +9640,16 @@ def test_nic_recovery_launch_groups(board: str) -> None:
         timed = first - 2 + 44 + 48 + 64 + 16
         assert f'"NIC first stages" $stages {first}' in linked
         assert f'"timed NIC first stages and mailbox bits" $paths {timed}' in linked
+        # Each asynchronously set chain in the supervisor has two preset pins.
+        wrapper = (REPO_ROOT / "boards/x3/x3_nic_gty.sv").read_text()
+        supervisor = wrapper[: wrapper.index("endmodule")]
+        chains = re.findall(r"^  cdc_reset_sync (\w+) \(", supervisor, re.MULTILINE)
+        assert sorted(chains) == [
+            "u_rx_done_inhibit",
+            "u_rx_lost",
+            "u_rx_permit_inhibit",
+        ]
+        assert f'"NIC receive inhibit presets" $inhibits {2 * len(chains)}' in linked
 
 
 @pytest.mark.parametrize(
