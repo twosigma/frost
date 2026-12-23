@@ -1608,8 +1608,11 @@ def test_packer_rejects_invalid_vlen_combinations(
 @pytest.mark.parametrize(
     "argv, expected",
     [
-        (["--board", "x3", "--rvy-hybrid"], "scalar VCU118"),
-        (["--board", "vcu118", "--vector", "--rvy-hybrid"], "scalar VCU118"),
+        (["--board", "x3", "--rvy-hybrid"], "is a VCU118 build"),
+        (
+            ["--board", "vcu118", "--vector", "--clk", "125000000"],
+            "requires a CPU clock of 162500000 Hz",
+        ),
         (
             ["--board", "vcu118", "--rvy-hybrid", "--mem-size", "0x80000000"],
             "below the capability tag table",
@@ -1645,6 +1648,38 @@ def test_packer_hybrid_tree_matches_the_board_generator() -> None:
     assert f'riscv,isa = "{isa}";' in dts
     assert set(packer.rvy_hybrid_extensions()) == set(extensions)
     assert not {"ssnpm", "v", "svpbmt"} & set(extensions)
+
+
+def test_packer_hybrid_vector_tree_has_both_extension_sets() -> None:
+    """--rvy-hybrid --vector advertises the vector build's and the hybrid's names."""
+    packer = _load_module(SBI_PACKER)
+    scalar = set(packer.ISA_EXTENSIONS)
+    vector = set(packer.X3_ISA_EXTENSIONS)
+    memory = ["--mem-size", str(packer.VCU118_RVY_MEM_LIMIT)]
+    command = ["--firmware", "fw", "--payload", "img", "--board", "vcu118"]
+    command += ["--vector", "--rvy-hybrid", *memory]
+    assert packer.parse_args(command).clk == 162_500_000
+    for clock in (100_000_000, 125_000_000, 150_000_000):
+        args = packer.parse_args([*command, "--clk", str(clock)])
+        dts = packer.gen_dts(
+            clk_hz=args.clk,
+            initrd_range=None,
+            bootargs="",
+            model="hybrid vector",
+            board="vcu118",
+            vector=args.vector,
+            rvy_hybrid=args.rvy_hybrid,
+        )
+        listed = re.search(r"riscv,isa-extensions = ([^;]+);", dts)
+        assert listed is not None
+        names = re.findall(r'"([^"]+)"', listed[1])
+        assert len(names) == len(set(names))
+        hybrid = set(packer.rvy_hybrid_extensions())
+        assert set(names) == vector | (hybrid - scalar)
+        # The only pointer-masking extension the hart has is Ssnpm.
+        masking = {"smmpm", "smnpm", "ssnpm", "sspm", "supm"}
+        assert set(names) & masking == hybrid & masking <= {"ssnpm"}
+        assert f"timebase-frequency = <{clock}>;" in dts
 
 
 def test_packer_places_extra_images(tmp_path: Path) -> None:

@@ -65,6 +65,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "fpga/common"))
 from bf16 import EXTENSIONS as BF16_EXTENSIONS, Profile as Bf16Profile  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
     VCU118_CPU_CLOCK_HZ_CHOICES,
+    VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES,
     fdt_cpu_isa_info as fdt_cpu_isa_info,
     fdt_node_enabled,
     fdt_nodes,
@@ -374,11 +375,14 @@ def dtb_address(text: str) -> int:
     return address
 
 
-def rvy_hybrid_extensions() -> tuple[str, ...]:
+def rvy_hybrid_extensions(
+    extensions: Sequence[str] = ISA_EXTENSIONS,
+) -> tuple[str, ...]:
     """Return the extensions of the VCU118 hybrid build, base extensions first.
 
-    boards/vcu118/dts/gen_device_tree.py describes how that build differs from
-    the integer one.
+    ``extensions`` are those of the integer build with the same vector unit or
+    without one. boards/vcu118/dts/gen_device_tree.py describes how the hybrid
+    build differs from the integer one.
     """
     path = Path(__file__).resolve().parents[4] / "boards/vcu118/dts/gen_device_tree.py"
     spec = importlib.util.spec_from_file_location("gen_device_tree", path)
@@ -387,10 +391,10 @@ def rvy_hybrid_extensions() -> tuple[str, ...]:
     trees = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = trees
     spec.loader.exec_module(trees)
-    (extensions,) = trees.variant_extension_lines(
-        [list(ISA_EXTENSIONS)], trees.VARIANTS["hybrid-linux"]
+    (hybrid,) = trees.variant_extension_lines(
+        [list(extensions)], trees.VARIANTS["hybrid-linux"]
     )
-    return tuple(extensions)
+    return tuple(hybrid)
 
 
 def extra_image(text: str) -> tuple[Path, int]:
@@ -476,7 +480,7 @@ def gen_dts(
         "rv64" + "".join(isa_extensions[:base]) + "_" + "_".join(isa_extensions[base:])
     )
     if rvy_hybrid:
-        isa_extensions = rvy_hybrid_extensions()
+        isa_extensions = rvy_hybrid_extensions(isa_extensions)
         letters = "".join(ext for ext in isa_extensions[1:] if len(ext) == 1)
         names = [ext for ext in isa_extensions if len(ext) > 1]
         isa_string = "_".join([ISA_BASE + letters, *names])
@@ -1387,8 +1391,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             parser.error("x3 vector length is fixed at 256 bits")
     args.vlen = 256 if args.vlen is None else args.vlen
     if args.rvy_hybrid:
-        if args.board != "vcu118" or args.vector:
-            parser.error("--rvy-hybrid is a scalar VCU118 build")
+        if args.board != "vcu118":
+            parser.error("--rvy-hybrid is a VCU118 build")
         if args.dtb:
             parser.error("--rvy-hybrid generates the device tree; drop --dtb")
         if args.mem_size > VCU118_RVY_MEM_LIMIT:
@@ -1397,7 +1401,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                 f"--mem-size at most 0x{VCU118_RVY_MEM_LIMIT:x}"
             )
     if args.board == "vcu118":
-        clocks = (VCU118_VECTOR_CLK_HZ,) if args.vector else VCU118_CPU_CLOCK_HZ_CHOICES
+        clocks = VCU118_CPU_CLOCK_HZ_CHOICES
+        if args.vector:
+            # A slower clock needs an RVY build (build.py --cpu-clock-hz).
+            clocks = (
+                VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES
+                if args.rvy_hybrid
+                else (VCU118_VECTOR_CLK_HZ,)
+            )
         if args.clk is None:
             args.clk = clocks[-1]
         elif args.clk not in clocks and not args.simulation:

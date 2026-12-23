@@ -32,7 +32,7 @@ Run natively; see ``fpga/README.md`` and ``--help`` for commands and tuning.
 """
 
 import argparse
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -79,6 +79,7 @@ from vcu118_metadata import (  # noqa: E402
     VCU118_CPU_CLOCK_HZ_CHOICES,
     VCU118_MEMORY_LINK_STAGES,
     VCU118_NETLIST_CONFIG_NAME,
+    VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES,
     VCU118_SCALAR_CLOCK_FREQ,
     VCU118_SPLIT_MIN_LINK_STAGES,
     VCU118_VECTOR_CLOCK_FREQ,
@@ -416,8 +417,9 @@ CPU_CLOCK_DIV_CHOICES = (1, 2, 3, 4)
 # design that does not close timing there (the RVY design) can be built for a
 # slower setting with --cpu-clock-hz. The choices (VCU118_CPU_CLOCK_HZ_CHOICES
 # in vcu118_metadata.py) are the MMCM settings at or below the rated clock other
-# than the vector build's fixed VCU118_VECTOR_CLOCK_FREQ, which --cpu-clock-hz
-# does not change.
+# than those of the vector build, whose clock is VCU118_VECTOR_CLOCK_FREQ. With
+# RVY the vector build can also take a slower setting
+# (VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES); without it that clock is fixed.
 # build.py exports a slower clock as FROST_VCU118_CPU_CLK_HZ, which
 # build_step.tcl passes to synthesis as CPU_CLK_HZ and vcu118_ddr_bd.tcl gives
 # the block design's CPU clock port; at the rated clock the variable is unset
@@ -427,17 +429,21 @@ VCU118_CPU_CLOCK_ENV = "FROST_VCU118_CPU_CLK_HZ"
 
 
 def resolve_vcu118_cpu_clock(
-    requested: int | None, rated: int, environment: Mapping[str, str]
+    requested: int | None,
+    rated: int,
+    environment: Mapping[str, str],
+    choices: Sequence[int] = VCU118_CPU_CLOCK_HZ_CHOICES,
 ) -> int:
     """Return the VCU118 CPU clock for ``--cpu-clock-hz``.
 
     ``requested`` is the option (None: the rated clock, the scalar build's
-    200 MHz or the vector build's fixed clock). An inherited
+    200 MHz or the vector build's clock) and ``choices`` the clocks the design
+    can be built for. An inherited
     FROST_VCU118_CPU_CLK_HZ that names a different clock is refused, not
     overridden, because it names a different netlist.
     """
     clock = rated if requested is None else requested
-    if clock != rated and clock not in VCU118_CPU_CLOCK_HZ_CHOICES:
+    if clock != rated and clock not in choices:
         raise ValueError(f"unsupported VCU118 CPU clock: {clock} Hz")
     inherited = environment.get(VCU118_CPU_CLOCK_ENV, "")
     if inherited and inherited != str(clock):
@@ -3461,11 +3467,13 @@ def run_step(
             main_work,
             vector=vector,
             vlen=int(os.environ["FROST_VLEN"]),
-            cpu_clock_hz=VCU118_VECTOR_CLOCK_FREQ
-            if vector
-            else int(
+            cpu_clock_hz=int(
                 os.environ.get(VCU118_CPU_CLOCK_ENV)
-                or BOARD_CONFIG[board_name]["clock_freq"]
+                or (
+                    VCU118_VECTOR_CLOCK_FREQ
+                    if vector
+                    else BOARD_CONFIG[board_name]["clock_freq"]
+                )
             ),
             misaligned_hw=os.environ["FROST_MISALIGNED_HW"] == "1",
             perf_counters=int(os.environ.get("FROST_PERF_COUNTERS", "0")),
@@ -4140,13 +4148,17 @@ Examples:
     parser.add_argument(
         "--cpu-clock-hz",
         type=int,
-        choices=VCU118_CPU_CLOCK_HZ_CHOICES,
+        choices=sorted(
+            {*VCU118_CPU_CLOCK_HZ_CHOICES, *VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES}
+        ),
         default=None,
         metavar="HZ",
         help="VCU118 CPU clock, one of "
         + ", ".join(str(hz) for hz in VCU118_CPU_CLOCK_HZ_CHOICES)
-        + " (default: the rated 200000000; not with --vector, whose clock is "
-        "fixed). It sets the board MMCM and the boot ROM's clock. When running "
+        + " (default: the rated 200000000), or with --rvy --vector one of "
+        + ", ".join(str(hz) for hz in VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES)
+        + f" (default: {VCU118_VECTOR_CLOCK_FREQ}; fixed without --rvy). "
+        "It sets the board MMCM and the boot ROM's clock. When running "
         "the board, set FROST_CPU_CLK_HZ to it.",
     )
     parser.add_argument(
@@ -4177,7 +4189,8 @@ Examples:
         help="Include the vector unit (default VLEN 256 unless --vlen selects "
         "another, misa.V advertised) at synthesis "
         "(default: on for x3, off for vcu118). On vcu118 this places the unit in "
-        "SLR1 and selects the 162500000 Hz CPU clock. --no-vector builds x3 "
+        "SLR1 and selects the 162500000 Hz CPU clock (with --rvy, "
+        "--cpu-clock-hz can select a slower one). --no-vector builds x3 "
         "without the unit; resume with the checkpoint's choice",
     )
     parser.add_argument(
@@ -4339,14 +4352,13 @@ Examples:
                 f"cannot resume VCU118: {error}. "
                 "Use the checkpoint's configuration or restart synthesis."
             )
-        if not netlist_cfg["vector"]:
-            if args.cpu_clock_hz not in (None, netlist_cfg["cpu_clock_hz"]):
-                parser.error(
-                    f"--cpu-clock-hz {args.cpu_clock_hz} conflicts with the "
-                    "synthesized VCU118 checkpoint, which has "
-                    f"{netlist_cfg['cpu_clock_hz']}"
-                )
-            args.cpu_clock_hz = netlist_cfg["cpu_clock_hz"]
+        if args.cpu_clock_hz not in (None, netlist_cfg["cpu_clock_hz"]):
+            parser.error(
+                f"--cpu-clock-hz {args.cpu_clock_hz} conflicts with the "
+                "synthesized VCU118 checkpoint, which has "
+                f"{netlist_cfg['cpu_clock_hz']}"
+            )
+        args.cpu_clock_hz = netlist_cfg["cpu_clock_hz"]
         args.vector = netlist_cfg["vector"]
         args.vlen = netlist_cfg["vlen"] or None
         args.misaligned_hw = netlist_cfg["misaligned_hw"]
@@ -4500,10 +4512,16 @@ Examples:
     if args.cpu_clock_hz is not None and board_name != "vcu118":
         parser.error("--cpu-clock-hz is only supported for vcu118")
     if board_name == "vcu118":
-        if vcu118_vector and args.cpu_clock_hz is not None:
+        # A checkpoint's clock is its record's, checked when it was synthesized.
+        if (
+            vcu118_vector
+            and args.cpu_clock_hz is not None
+            and args.start_at == "synth"
+            and not args.rvy
+        ):
             parser.error(
                 "--cpu-clock-hz is for the scalar build; the vector build's CPU "
-                f"clock is fixed at {VCU118_VECTOR_CLOCK_FREQ} Hz"
+                f"clock is fixed at {VCU118_VECTOR_CLOCK_FREQ} Hz without --rvy"
             )
         # The CLI, or the netlist record it starts from, is authoritative: at
         # the rated clock the variable is unset, so synthesis, the block design
@@ -4513,7 +4531,12 @@ Examples:
         )
         try:
             vcu118_clock_freq = resolve_vcu118_cpu_clock(
-                args.cpu_clock_hz, vcu118_rated_freq, os.environ
+                args.cpu_clock_hz,
+                vcu118_rated_freq,
+                os.environ,
+                VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES
+                if vcu118_vector
+                else VCU118_CPU_CLOCK_HZ_CHOICES,
             )
         except ValueError as error:
             parser.error(str(error))
@@ -4687,7 +4710,7 @@ Examples:
         print(
             f"# Vector unit included (VLEN {vcu118_vlen}, misa.V advertised, "
             f"SLR1 pblock); load software with --vector{vlen_hint} or "
-            f"FROST_CPU_CLK_HZ={VCU118_VECTOR_CLOCK_FREQ}"
+            f"FROST_CPU_CLK_HZ={clock_freq}"
         )
     if vcu118_vector and "synth" not in steps_to_run:
         print(

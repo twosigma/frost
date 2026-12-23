@@ -40,7 +40,8 @@ vector. A scalar design that does not close timing at 200 MHz can be built with
 the board is then run with `FROST_CPU_CLK_HZ=100000000`, which the loader
 passes to the application build, and the purecap firmware is built with
 `FPGA_CPU_CLK_FREQ=100000000`, which also sets the device tree's clocks
-(`dts/gen_device_tree.py --cpu-clock-hz`). The vector build's clock is fixed.
+(`dts/gen_device_tree.py --cpu-clock-hz`). The vector build's clock is fixed
+without RVY; with `--rvy` the option also takes 100, 125 or 150 MHz.
 The DDR controller uses its independent reference input. The optional GTY
 CPU clock wrapper is outside the active board file list.
 The networking build generates the GTY and SGMII PCS/PMA cores.

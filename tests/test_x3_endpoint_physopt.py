@@ -386,6 +386,7 @@ def test_x3_final_clocks(
     [
         "passing",
         "vector",
+        "vector_slow_clock",
         "slow_clock",
         "wrong_slow_clock",
         "coverage_gaps",
@@ -404,6 +405,7 @@ def test_vcu118_final_coverage_warnings(tmp_path: Path, case: str) -> None:
     passed = case in {
         "passing",
         "vector",
+        "vector_slow_clock",
         "slow_clock",
         "wrong_slow_clock",
         "coverage_gaps",
@@ -472,7 +474,11 @@ def _run_final_step(
             f"nic_1g_mac/u_cdc/g_events[{i}].u_count/sync_gray"
             for i in (0, 1, 2, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20)
         ]
-        period = {"vector": "6.153", "slow_clock": "9.999"}.get(case, "5.000")
+        period = {
+            "vector": "6.153",
+            "slow_clock": "9.999",
+            "vector_slow_clock": "7.999",
+        }.get(case, "5.000")
     for i, dest in enumerate(crossings, 3):
         if case in ("omitted", "coverage_gaps") and i == 4:
             continue
@@ -494,8 +500,12 @@ def _run_final_step(
         MODEL_PERIOD="4.000" if case in ("wrong_clock", "coverage_gaps") else period,
         MODEL_TCK_PERIOD=str(tck_period),
         FROST_CPU_CLK_DIV=str(divider),
-        FROST_VECTOR=str(int(case == "vector")),
-        FROST_VCU118_CPU_CLK_HZ="100000000" if "slow_clock" in case else "",
+        FROST_VECTOR=str(int(case.startswith("vector"))),
+        FROST_VCU118_CPU_CLK_HZ="125000000"
+        if case == "vector_slow_clock"
+        else "100000000"
+        if "slow_clock" in case
+        else "",
         FROST_DEBUG_ILA=str(
             int(case in {"debug_probes", "missing_debug_probes", "missing_fetch_core"})
         ),

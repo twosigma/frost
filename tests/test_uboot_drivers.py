@@ -209,8 +209,8 @@ def test_spi_select_speed_mode_and_timeout(tmp_path: Path) -> None:
         f'#include "{ROOT / "sw/lib/include/flash_boot.h"}"\n'
         r"""
 int main(void) {
- const u32 hz[]={100000000,162500000,200000000,240000000,250000000,280000000};
- const u32 min_div[]={6,7,8,9,10,11};
+ const u32 hz[]={100000000,125000000,150000000,162500000,200000000,240000000,250000000,280000000};
+ const u32 min_div[]={6,6,7,7,8,9,10,11};
  for (unsigned i=0; i<sizeof(hz)/sizeof(hz[0]); ++i) {
   assert(flash_spi_min_div(hz[i])==min_div[i]);
   assert(frost_spi_min_div(hz[i])==min_div[i]);

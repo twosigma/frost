@@ -329,8 +329,13 @@ board `--cpu-clock-hz 100000000` builds the scalar design for the MMCM's slower
 setting (the board top's `CPU_CLK_HZ`, the block design's CPU and JTAG clock
 rates, and the boot ROM's UART and timer constants); run the board with
 `FROST_CPU_CLK_HZ=100000000`. The netlist record and the bitstream metadata name
-the clock, and a build started from a checkpoint keeps it. The option is refused
-with `--vector`, whose 162.5 MHz clock is fixed.
+the clock, and a build started from a checkpoint keeps it. With `--vector` the
+clock is 162.5 MHz; an RVY build with the vector unit can also take 100, 125 or
+150 MHz (`--rvy --vector --cpu-clock-hz 125000000`), each an exact setting of the
+MMCM. Without `--rvy` the option is refused with `--vector`.
+The loader and `hw_regression.py` use the recorded clock of the image whose
+metadata they read, as they do its vector length, and refuse a different
+`FROST_CPU_CLK_HZ`.
 An RVY build, or one at a clock other than the rated one, does not update the
 utilization table in the root README.
 

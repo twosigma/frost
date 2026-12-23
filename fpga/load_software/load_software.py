@@ -50,6 +50,7 @@ from hw_defaults import CPU_ECC_READER_BOARDS  # noqa: E402
 from hw_target import add_target_args, select_target, validate_target_args  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
     VCU118_CPU_CLOCK_HZ_CHOICES,
+    VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES,
     VCU118_DEFAULT_VECTOR_VLEN,
     Vcu118Target,
     read_vcu118_bitstream_metadata,
@@ -260,7 +261,8 @@ VCU118_VECTOR_CLOCK_FREQ = VCU118_VECTOR_CLK_HZ
 # build (FPGA_CPU_CLK_FREQ: UART divisor, timer constants, the Linux device
 # tree) matches the programmed bitstream. A scalar VCU118 bitstream built
 # with build.py --cpu-clock-hz runs at one of that option's clocks (the same
-# list); the vector build's clock is VCU118_VECTOR_CLOCK_FREQ.
+# list); the vector build's clock is VCU118_VECTOR_CLOCK_FREQ, or with RVY one
+# of VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES.
 CPU_CLK_ENV = "FROST_CPU_CLK_HZ"
 DEBUG_UNSUPPORTED = {
     "linux_boot": "Linux kernel debugging is not available in this extension.",
@@ -304,10 +306,15 @@ def board_clock_freq(
     environment: Mapping[str, str] = os.environ,
     *,
     vector: bool = False,
+    recorded: int | None = None,
 ) -> tuple[int, bool]:
-    """Return the board's CPU clock in Hz and whether FROST_CPU_CLK_HZ set it."""
+    """Return the board's CPU clock in Hz and whether FROST_CPU_CLK_HZ set it.
+
+    ``recorded`` is the clock in the bitstream's metadata, when that is known:
+    it is the design's, and a different FROST_CPU_CLK_HZ is refused.
+    """
     vcu118_vector = board == "vcu118" and bool(vector)
-    rated = (
+    rated = recorded or (
         VCU118_VECTOR_CLOCK_FREQ
         if vcu118_vector
         else int(BOARD_CONFIG[board]["clock_freq"])
@@ -323,10 +330,18 @@ def board_clock_freq(
         ) from exc
     if override <= 0:
         raise ValueError(f"{CPU_CLK_ENV} must be positive, got {override}")
+    if recorded is not None and override != recorded:
+        raise ValueError(
+            f"{CPU_CLK_ENV}={override} does not match the recorded bitstream's CPU "
+            f"clock of {recorded} Hz; unset it"
+        )
     if board == "vcu118":
-        if vector and override != rated:
+        if vector and override not in VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES:
             raise ValueError(
-                f"VCU118 vector builds use a fixed CPU clock of {rated} Hz; unset {CPU_CLK_ENV}"
+                f"VCU118 vector builds use a fixed CPU clock of {rated} Hz; unset "
+                f"{CPU_CLK_ENV}, or for an RVY build set it to the build's "
+                "--cpu-clock-hz: one of "
+                + ", ".join(str(hz) for hz in VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES)
             )
         if not vector and override not in VCU118_CPU_CLOCK_HZ_CHOICES:
             raise ValueError(
@@ -1608,13 +1623,17 @@ def main() -> None:
             hw_server_url=args.hw_server_url,
         ).read()
 
+    recorded_clock: int | None = None
+
     def check_vcu118_image(target: str | None) -> int | None:
         """Check the selected image profile and return its vector width."""
+        nonlocal recorded_clock
         try:
             vcu118_meta = read_profile(target)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         if vcu118_meta is not None:
+            recorded_clock = int(vcu118_meta["cpu_clock_hz"])
             if vcu118_meta["vector"]:
                 if args.vector is False:
                     parser.error(
@@ -1733,12 +1752,15 @@ def main() -> None:
     board_config = BOARD_CONFIG[args.board]
     try:
         clock_freq, clock_overridden = board_clock_freq(
-            args.board, vector=vcu118_vector
+            args.board, vector=vcu118_vector, recorded=recorded_clock
         )
+        rated_clock, _ = board_clock_freq(args.board, {}, vector=vcu118_vector)
     except ValueError as error:
         parser.error(str(error))
     if clock_overridden:
         print(f"CPU clock override: {CPU_CLK_ENV}={clock_freq} Hz")
+    elif clock_freq != rated_clock:
+        print(f"CPU clock of the recorded bitstream: {clock_freq} Hz")
     coremark_iterations = board_config["coremark_iterations"]
     if args.software_app == "coremark":
         if os.environ.get("COREMARK_SEED_SET", "performance") not in CRCS:

@@ -1392,16 +1392,17 @@ if {$step eq "synth"} {
         lappend synth_args -generic CPU_CLK_DIV=$cpu_clk_div
         puts "CPU clock divider $cpu_clk_div (generic CPU_CLK_DIV)"
     }
-    # build.py --cpu-clock-hz exports FROST_VCU118_CPU_CLK_HZ for a scalar
-    # VCU118 CPU clock below the rated one and leaves it unset otherwise; the
+    # build.py --cpu-clock-hz exports FROST_VCU118_CPU_CLK_HZ for a VCU118 CPU
+    # clock below the build's rated one and leaves it unset otherwise; the
     # board top takes it as CPU_CLK_HZ, which sets the MMCM and the UART and
-    # timer rates. The vector build sets its own fixed CPU_CLK_HZ below.
+    # timer rates. Without it the vector build sets its own CPU_CLK_HZ below,
+    # the only one it has without RVY.
     set vcu118_cpu_clk_hz [getenv_default FROST_VCU118_CPU_CLK_HZ ""]
     if {$vcu118_cpu_clk_hz ne ""} {
         if {$board_name ne "vcu118" || ![string is integer -strict $vcu118_cpu_clk_hz]} {
             error "FROST_VCU118_CPU_CLK_HZ is a VCU118 clock in Hz (got '$vcu118_cpu_clk_hz' for $board_name)"
         }
-        if {[vcu118_vector_enabled] eq "1"} {
+        if {[vcu118_vector_enabled] eq "1" && [getenv_default FROST_RVY 0] ne "1"} {
             error "FROST_VCU118_CPU_CLK_HZ is for the scalar build; the vector build's CPU clock is fixed"
         }
         lappend synth_args -generic CPU_CLK_HZ=$vcu118_cpu_clk_hz
@@ -1427,7 +1428,12 @@ if {$step eq "synth"} {
             lappend synth_args -generic MISALIGNED_HW=0
         }
         if {[vcu118_vector_enabled] eq "1"} {
-            lappend synth_args -generic CPU_CLK_HZ=162500000 -generic VECTOR=1 -generic VECTOR_ADVERTISE=1
+            set vector_clk_hz $vcu118_cpu_clk_hz
+            if {$vector_clk_hz eq ""} {
+                set vector_clk_hz 162500000
+                lappend synth_args -generic CPU_CLK_HZ=162500000
+            }
+            lappend synth_args -generic VECTOR=1 -generic VECTOR_ADVERTISE=1
             # build.py --vlen exports FROST_VLEN; the board top's default is 256.
             set vector_vlen [getenv_default FROST_VLEN 256]
             if {$vector_vlen ni {128 256 512}} {
@@ -1436,7 +1442,7 @@ if {$step eq "synth"} {
             if {$vector_vlen != 256} {
                 lappend synth_args -generic VLEN=$vector_vlen
             }
-            puts "VCU118 vector unit included (CPU_CLK_HZ=162500000, VECTOR=1, VLEN=$vector_vlen, VECTOR_ADVERTISE=1)"
+            puts "VCU118 vector unit included (CPU_CLK_HZ=$vector_clk_hz, VECTOR=1, VLEN=$vector_vlen, VECTOR_ADVERTISE=1)"
         }
     }
     set link_stages [memory_link_stages $board_name]

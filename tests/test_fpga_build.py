@@ -3307,6 +3307,18 @@ def test_vcu118_vector_selection(
     [
         ([], 200_000_000, None),
         (["--cpu-clock-hz", "100000000"], 100_000_000, "100000000"),
+        (["--vector"], 162_500_000, None),
+        (["--rvy", "--vector"], 162_500_000, None),
+        (
+            ["--rvy", "--vector", "--cpu-clock-hz", "125000000"],
+            125_000_000,
+            "125000000",
+        ),
+        (
+            ["--rvy", "--rvy-hybrid", "--vector", "--cpu-clock-hz", "100000000"],
+            100_000_000,
+            "100000000",
+        ),
     ],
 )
 def test_vcu118_records_the_clock_it_built(
@@ -3318,6 +3330,10 @@ def test_vcu118_records_the_clock_it_built(
     exported: str | None,
 ) -> None:
     """The netlist record, a resume and the bitstream metadata have one clock."""
+    # main() sets the design's variables: have them restored for later tests.
+    for name in ("FROST_RVY", "FROST_RVY_HYBRID", "FROST_PURECAP"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     monkeypatch.setenv("FROST_VCU118_CPU_CLK_HZ", "")
     monkeypatch.setattr(fpga_build, "compile_hello_world", lambda *args, **kwargs: True)
     monkeypatch.setitem(
@@ -3348,6 +3364,8 @@ def test_vcu118_records_the_clock_it_built(
     assert record["cpu_clock_hz"] == clock
 
     # A later start names no clock: it follows the netlist's.
+    for name in ("FROST_RVY", "FROST_RVY_HYBRID", "FROST_PURECAP"):
+        monkeypatch.delenv(name, raising=False)
     _qualify_chain(work, "vcu118", "post_second_route_physopt", final=True)
     monkeypatch.setenv("FROST_VCU118_CPU_CLK_HZ", "")
     monkeypatch.setattr(sys, "argv", [*base, "--start-at", "bitstream"])
@@ -3356,7 +3374,7 @@ def test_vcu118_records_the_clock_it_built(
     metadata = json.loads((work / "vcu118_frost.bit.json").read_text())
     assert metadata["cpu_clock_hz"] == clock
 
-    other = 300_000_000 - clock
+    other = 200_000_000 if clock == 100_000_000 else 100_000_000
     monkeypatch.setattr(
         sys, "argv", [*base, "--start-at", "opt", "--cpu-clock-hz", str(other)]
     )

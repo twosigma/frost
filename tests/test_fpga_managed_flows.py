@@ -3701,7 +3701,7 @@ def vcu118_project(tmp_path: Path) -> Path:
     return fake_root
 
 
-def _write_vcu118_image(work: Path, width: int) -> Path:
+def _write_vcu118_image(work: Path, width: int, clock: int | None = None) -> Path:
     """Publish an image and the same metadata the build generates."""
     vcu118_meta = load_module("vcu118_metadata_test", "fpga/common/vcu118_metadata.py")
     work.mkdir(parents=True, exist_ok=True)
@@ -3711,9 +3711,54 @@ def _write_vcu118_image(work: Path, width: int) -> Path:
         image,
         vector=bool(width),
         vlen=width,
-        cpu_clock_hz=loader.VCU118_VECTOR_CLOCK_FREQ if width else loader.VCU118_CLK_HZ,
+        cpu_clock_hz=clock
+        or (loader.VCU118_VECTOR_CLOCK_FREQ if width else loader.VCU118_CLK_HZ),
     )
     return image
+
+
+@pytest.mark.parametrize(
+    "width,clock",
+    [(256, 162_500_000), (256, 125_000_000), (256, 100_000_000), (0, 100_000_000)],
+)
+def test_vcu118_software_takes_the_recorded_clock(
+    vcu118_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    width: int,
+    clock: int,
+) -> None:
+    """The image's clock is used without FROST_CPU_CLK_HZ, and no other is accepted."""
+    _write_vcu118_image(vcu118_project / "fpga/build/vcu118/work", width, clock)
+    (vcu118_project / "sw/apps/hello_world").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(loader, "PROJECT_ROOT", vcu118_project)
+    monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+    monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
+    clocks: list[int] = []
+
+    def compile_app(_app: str, _dir: Path, clock_freq: int, *_: Any, **__: Any) -> bool:
+        clocks.append(clock_freq)
+        return True
+
+    monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
+    options = ["--vector"] if width else []
+    argv = ["load", "vcu118", "hello_world", *options, "--build-only"]
+    monkeypatch.setattr(sys, "argv", argv)
+    for value in (None, str(clock)):
+        if value is None:
+            monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
+        else:
+            monkeypatch.setenv("FROST_CPU_CLK_HZ", value)
+        loader.main()
+    assert clocks == [clock, clock]
+    capsys.readouterr()
+    other = 150_000_000 if width else 200_000_000
+    monkeypatch.setenv("FROST_CPU_CLK_HZ", str(other))
+    with pytest.raises(SystemExit) as rejected:
+        loader.main()
+    assert rejected.value.code == 2
+    assert f"recorded bitstream's CPU clock of {clock} Hz" in capsys.readouterr().err
+    assert clocks == [clock, clock]
 
 
 @pytest.mark.parametrize("change", ["replace", "remove"])

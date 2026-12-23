@@ -4195,6 +4195,14 @@ def _main() -> int:
                     f"--vlen {args.vlen} does not match recorded VCU118 bitstream "
                     f"VLEN {vcu118_meta['vlen']}"
                 )
+            # The stages and the loader they run take the design's clock.
+            recorded = int(vcu118_meta["cpu_clock_hz"])
+            try:
+                board_clock_freq(board, vector=vcu118_vector, recorded=recorded)
+            except ValueError as error:
+                parser.error(str(error))
+            if recorded != board_clock_freq(board, {}, vector=vcu118_vector)[0]:
+                os.environ[CPU_CLK_ENV] = str(recorded)
     if args.vec_advertise and args.vlen is None and "vec_state_test" in selected:
         try:
             board_vlen, _ = board_vector_config(

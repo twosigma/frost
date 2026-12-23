@@ -33,6 +33,14 @@ VCU118_SCALAR_CLOCK_FREQ = 200_000_000
 # slower MMCM setting.
 VCU118_CPU_CLOCK_HZ_CHOICES = (100_000_000, VCU118_SCALAR_CLOCK_FREQ)
 VCU118_VECTOR_CLOCK_FREQ = 162_500_000
+# The clocks of an RVY build with the vector unit: the vector build's own and
+# the slower MMCM settings. Without RVY the vector build has only its own.
+VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES = (
+    100_000_000,
+    125_000_000,
+    150_000_000,
+    VCU118_VECTOR_CLOCK_FREQ,
+)
 # Register stages on the cluster-memory links. The SLR1 cluster-memory floorplan
 # needs one register on each side of the SLR boundary.
 VCU118_MEMORY_LINK_STAGES = (0, 1, 2, 3)
@@ -119,7 +127,9 @@ def validate_vcu118_metadata(
     elif vlen != 0:
         raise ValueError(f"VCU118 scalar metadata must have vlen=0, got {vlen}")
     clock = data.get("cpu_clock_hz")
-    clocks = (VCU118_VECTOR_CLOCK_FREQ,) if vector else VCU118_CPU_CLOCK_HZ_CHOICES
+    clocks = (
+        VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES if vector else VCU118_CPU_CLOCK_HZ_CHOICES
+    )
     if type(clock) is not int or clock not in clocks:
         raise ValueError(f"VCU118 metadata has invalid cpu_clock_hz {clock!r}")
     if schema == VCU118_NETLIST_SCHEMA or "misaligned_hw" in data:
