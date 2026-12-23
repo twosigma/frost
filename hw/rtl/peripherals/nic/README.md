@@ -872,7 +872,7 @@ final scan.
 | --- | --- |
 | `async_fifo`, `cdc_gray_count` | Clock crossings, ordering, reset, and event counts |
 | `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, absent or lost clocks, and isolation until the registered domain reset ends |
-| `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals, silent RX expiry with core parked, interrupted PAUSE recovery and tagged traffic after reset |
+| `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals, silent RX expiry with core parked, interrupted PAUSE recovery, tagged traffic after reset, and link fault switches that never read as healthy |
 | `nic_dma_front` | Tagged responses, aperture errors, drain, same-line ordering and lock bypass. Checks that either continuously eligible engine fires within 57G cycles after gaining priority when the port accepts whatever is offered at least once every G cycles (1 ≤ G ≤ 64) |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
 | `nic_desc_fetch` | Two-slot prefetch, posting during a read, both descriptor layouts, wrap, retries and invalidation with a stale return |

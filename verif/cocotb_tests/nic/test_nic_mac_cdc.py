@@ -14,6 +14,7 @@
 
 """MAC reset generation reuse through the actual clock-OK synchronizers."""
 
+import random
 from typing import Any
 
 import cocotb
@@ -193,6 +194,44 @@ async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
         assert mac >= 32 and bit(dut.clk_ok) and not int(far.o_isolate.value)
         assert ready and fresh is not None and dropped is not None and dropped >= fresh
         await _check_recovery(dut)
+
+
+@cocotb.test(timeout_time=20, timeout_unit="us")
+async def fault_status_changes_one_bit(dut: Any) -> None:
+    """Switch between link faults without a healthy value or two bits changing at once."""
+    for signal in dut:
+        if signal._name.startswith(("i_", "s_axis_")):
+            signal.value = 0
+    dut.m_axis_rx_tready.value = 0
+    dut.i_tx_clk_ok.value = dut.i_rx_clk_ok.value = 1
+    for pin, period in (
+        (dut.i_clk, CORE_PS),
+        (dut.i_tx_clk, MAC_PS),
+        (dut.i_rx_clk, 6210),
+    ):
+        Clock(pin, period, unit="ps").start(start_high=False)
+    await _hard_reset(dut)
+    rng = random.Random(13)
+    fault = clear = 0  # Bit 0 is Local Fault, bit 1 Remote Fault.
+    bits = int(dut.rx_status_q.value) >> 2 & 3
+    assert bits == 0
+    switches = set()
+    for _ in range(600):
+        await FallingEdge(dut.i_rx_clk)
+        last, fault = fault, rng.choice((fault, 0, 1, 2))
+        dut.i_rx_local_fault.value = fault & 1
+        dut.i_rx_remote_fault.value = fault >> 1
+        await RisingEdge(dut.i_rx_clk)
+        await Timer(1, unit="ps")
+        old, bits = bits, int(dut.rx_status_q.value) >> 2 & 3
+        assert old ^ bits != 3, "both fault bits changed on one clock"
+        assert bits & fault == fault, "a present fault is missing"
+        clear = 0 if fault else clear + 1
+        assert clear < 2 or bits == 0, "a fault outlived its hold"
+        if last and fault and last != fault and old == last:
+            assert bits == 3
+            switches.add((last, fault))
+    assert switches == {(1, 2), (2, 1)}
 
 
 async def _start_pause(dut: Any) -> tuple[Clock, Clock, Clock]:

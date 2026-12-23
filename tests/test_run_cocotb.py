@@ -8517,7 +8517,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_mac_cdc": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_mac_cdc",
         hdl_toplevel_module="nic_mac_cdc",
-        description="Clock progress, stopped RX PAUSE expiry, mailbox cancellation and FIFO recovery",
+        description="Clock progress, stopped RX PAUSE expiry, mailbox cancellation, FIFO recovery "
+        "and link fault switches",
     ),
     "nic_reset": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_reset",
