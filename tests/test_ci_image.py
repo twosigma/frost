@@ -102,7 +102,10 @@ def _assert_tar_consumer(
     ]
     if retry:
         assert not downloads and compressed and artifact_name == "frost-docker-image"
-        assert job["permissions"] == {"contents": "read", "actions": "read"}
+        # A job that can reuse a pass also reads how its earlier attempts ended.
+        reuse = any(s.get("uses") == "./.github/actions/sim-reuse" for s in steps)
+        checks = {"checks": "read"} if reuse else {}
+        assert job["permissions"] == {"contents": "read", "actions": "read", **checks}
         downloads = [
             s for s in steps if s.get("run") == "python3 tests/ci_transfers.py image"
         ]
@@ -170,7 +173,7 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
     for name, job in ci["jobs"].items():
         if name in ("gate", "build-docker"):
             continue
-        if name == "test-axi-four-state":
+        if name in ("check-no-rtl", "test-axi-four-state"):
             assert "container" not in job and "services" not in job
             for step in job["steps"]:
                 commands = f"{step.get('run', '')}\n{step.get('uses', '')}".lower()
