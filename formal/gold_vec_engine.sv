@@ -667,7 +667,9 @@ module gold_vec_engine #(
   logic [Bytes-1:0] w_wbe_d, wide_be;
   logic [VLEN-1:0] w_act_sh_d;
   always_comb begin
-    for (int b = 0; b < Bytes; b++) wide_be[b] = e2_act_q[ByteBits'(b>>e2_sew_q)];
+    // Keep the byte index unsigned. A size cast keeps its operand's sign, so
+    // for 8-bit elements an int would index the upper bytes with negatives.
+    for (int unsigned b = 0; b < Bytes; b++) wide_be[b] = e2_act_q[ByteBits'(b>>e2_sew_q)];
     // Every pair of wide bytes maps to one packed byte. The other
     // destination half is undisturbed, including on an in-place shift.
     w_wbe_d = wide_be;

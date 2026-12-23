@@ -52,7 +52,10 @@ def file_sha256(path: Path) -> str:
 
 
 def native_source_identity(env: dict[str, str]) -> dict[str, object]:
-    """Fingerprint working sources, including uncommitted file lists and headers."""
+    """Fingerprint working sources, including uncommitted file lists and headers.
+
+    Markdown is not a source, so an edit to it keeps earlier results valid.
+    """
     hw = ROOT / "hw"
     files = {}
 
@@ -63,7 +66,7 @@ def native_source_identity(env: dict[str, str]) -> dict[str, object]:
                 continue
             if path.is_dir():
                 visit(path)
-            else:
+            elif path.suffix != ".md":
                 files[path.relative_to(hw).as_posix()] = file_sha256(path)
 
     visit(hw)

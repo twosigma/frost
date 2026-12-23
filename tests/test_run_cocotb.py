@@ -180,6 +180,7 @@ def coverage_file(label: str) -> Path:
 # and the draw, and setting the same seed repeats it. A parameter a test pins,
 # in its registry entry, in FROST_VERILATOR_EXTRA_ARGS, or with the
 # DDR_MODEL_LATENCY variable, keeps the pinned value.
+# The seed also draws cocotb's, unless COCOTB_RANDOM_SEED or RANDOM_SEED is set.
 DDR_MODEL_SEED_VARIABLE = "FROST_DDR_MODEL_SEED"
 RANDOM_START_SEED_VARIABLE = "FROST_RANDOM_START_SEED"
 # FROST_CALIBRATION_TEST limits the performance model's calibration capture
@@ -391,6 +392,12 @@ SOC_AXIL_ASYNC_CASES = (
     "debug_gap_bresp_during_core_reset",
     "debug_store_aw_before_w_no_reset",
     "debug_store_aw_before_w_core_reset_async",
+    "core_reset_input_reads",
+    "core_reset_held_reads",
+    "core_reset_output_writes",
+    "sysreset_keeps_input",
+    "cold_start_strobes",
+    "short_reset_slice_writer",
 )
 
 # Explicit builds keep the base regression configurations unchanged.
@@ -7990,7 +7997,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "debug_slice_writer": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_slice_writer",
         hdl_toplevel_module="debug_slice_writer",
-        description="Mirror capture, loader collisions, FIFO wrap, completion crossing and reset during drain",
+        description="Mirror capture, loader collisions, FIFO wrap, completion crossing and one-clock and long resets during drain",
         verilator_extra_args=("--assert",),
     ),
     "debug_module": CocotbRunConfig(
@@ -8021,7 +8028,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_hang_triage",
         hdl_toplevel_module="hang_triage",
         description=(
-            "Hang snapshots start on console silence without colliding with CPU output"
+            "Hang snapshots start on console silence without colliding with CPU output "
+            "and stop on the edge that raises reset"
         ),
         verilator_extra_args=("-GQUIET_CYCLES=40", "-GREEMIT_CYCLES=100"),
     ),
@@ -8983,7 +8991,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "SoC register mapping, timer alias rollover, empty FIFO reads, CPU backpressure, "
             "debug gap-write BRESP across core reset, alias recovery after an accepted-transfer "
-            "reset, narrow MMIO stores and tagged BRAM mirrors across AW stalls and reset"
+            "reset, narrow MMIO stores, tagged BRAM mirrors across AW stalls and reset, and "
+            "UART and FIFO strobes at each core-reset edge"
         ),
         verilator_extra_args=("-GENABLE_CACHED_TIER=1", "-GUSE_BEHAVIORAL_DDR=0"),
     ),
@@ -8994,7 +9003,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="soc_top",
             description=(
                 "AXI4-Lite registers, debug gap-write BRESP across core reset and "
-                "accepted alias-transfer reset recovery across the asynchronous CPU memory boundary, narrow MMIO stores and tagged BRAM mirrors across AW stalls and reset"
+                "accepted alias-transfer reset recovery across the asynchronous CPU memory boundary, narrow MMIO stores, tagged BRAM mirrors across AW stalls and reset, "
+                "and UART and FIFO strobes at each core-reset edge"
             ),
             verilator_extra_args=(
                 "-GENABLE_CACHED_TIER=1",
@@ -9009,9 +9019,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "soc_axil_no_cached_tier": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_soc_axil",
         hdl_toplevel_module="soc_top",
-        description="NIC-access guard with the cached tier disabled",
-        verilator_extra_args=("-GENABLE_CACHED_TIER=0", "-GUSE_BEHAVIORAL_DDR=0"),
-        extra_env=(("COCOTB_TEST_FILTER", "nic_access_guard$"),),
+        required_cases=("nic_access_guard", "core_reset_triage_report"),
+        description=(
+            "NIC-access guard with the cached tier disabled, and a hang report "
+            "interrupted by core reset on each edge"
+        ),
+        verilator_extra_args=(
+            "-GENABLE_CACHED_TIER=0",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "-GENABLE_HANG_TRIAGE=1",
+            "-GHANG_TRIAGE_QUIET_CYCLES=200",
+        ),
+        extra_env=(
+            ("COCOTB_TEST_FILTER", "(nic_access_guard|core_reset_triage_report)$"),
+            ("FROST_SOC_AXIL_HANG_TRIAGE", "1"),
+        ),
     ),
     "soc_ext_plugins": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_soc_ext_plugins",
@@ -11733,7 +11755,8 @@ class CocotbRunner:
                     shutil.rmtree(dst_dir)
                 dst_dir.mkdir(parents=True, exist_ok=True)
                 for entry in src_dir.iterdir():
-                    if entry.is_file():
+                    # No build or simulation reads the documentation.
+                    if entry.is_file() and entry.suffix != ".md":
                         shutil.copy2(entry, dst_dir / entry.name)
                 self._app_snapshot_dir = dst_dir
                 return True
@@ -11793,6 +11816,15 @@ class CocotbRunner:
                 f"Random start from {RANDOM_START_SEED_VARIABLE}={seed}: "
                 f"Verilator seed={verilator_seed}",
                 flush=True,
+            )
+
+        # cocotb would seed itself from the time. It reads RANDOM_SEED only
+        # without COCOTB_RANDOM_SEED, which also moves the benches with fixed
+        # default sequences (byte_coverage.py) off those defaults.
+        seed = os.environ.get(DDR_MODEL_SEED_VARIABLE, "").strip()
+        if seed and "COCOTB_RANDOM_SEED" not in environment_variables:
+            environment_variables.setdefault(
+                "RANDOM_SEED", str(random.Random(f"{seed}:cocotb").randrange(1, 2**31))
             )
 
         environment_variables["SIM"] = "verilator"

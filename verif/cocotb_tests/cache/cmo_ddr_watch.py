@@ -21,6 +21,8 @@ and each independent AW, W and B transfer on the DDR clock. Require the
 last successful B before CMO done and before the fenced window closes.
 With CBO_PAGES_CHECK_DDR the separate 0xCB0D marker follows the round's
 extra eviction reads. Check every final write in that round's physical pages.
+The last of those markers stays in sscratch, so after clear() read no marker
+until reset has reached the hart.
 """
 
 from collections import deque
@@ -203,6 +205,8 @@ class CmoDdrWatch:
         self.home_request: tuple[int, int] | None = None
         self.home_grant = False
         self.done = False
+        # sscratch keeps the last run's marker until reset reaches the hart.
+        self.reset_seen = False
 
     def _check_complete(self, now: int) -> None:
         assert self.current is not None
@@ -429,6 +433,9 @@ class CmoDdrWatch:
         while True:
             await RisingEdge(clock)
             if int(cache.i_rst.value):
+                self.reset_seen = True
+                continue
+            if not self.reset_seen:
                 continue
             mark = int(ss.value)
             if mark != self.marker:

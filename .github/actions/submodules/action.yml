@@ -12,7 +12,8 @@ inputs:
 runs:
   using: composite
   steps:
-    - shell: bash
+    - id: fetch
+      shell: bash
       env:
         PATHS: ${{ inputs.paths }}
         RECURSIVE: ${{ inputs.recursive }}

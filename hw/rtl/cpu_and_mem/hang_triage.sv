@@ -57,6 +57,9 @@
  *
  * A console write restarts the quiet timer and clears the
  * PC range and histogram. The event counters run from reset.
+ *
+ * The UART transmit FIFO keeps its contents through i_rst. The edge that
+ * raises i_rst ends a print and launches no byte.
  */
 module hang_triage #(
     parameter logic [31:0] QUIET_CYCLES  = 32'd900_000_000,  // ~2.8 s at 322 MHz
@@ -64,6 +67,8 @@ module hang_triage #(
 ) (
     input logic i_clk,
     input logic i_rst,
+    // The value i_rst takes at the next edge.
+    input logic i_rst_next,
 
     input logic        i_commit,
     input logic        i_timer_event,
@@ -271,7 +276,7 @@ module hang_triage #(
   end
 
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (i_rst || i_rst_next) begin
       em_state   <= EM_IDLE;
       pcnt       <= 4'd0;
       fld        <= 4'd0;

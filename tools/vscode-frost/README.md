@@ -99,7 +99,9 @@ placement:
 CoreMark-PRO workloads also ask for validation (`-v1`) or performance (`-v0`)
 mode. The loader's own restrictions on apps, boards, and layouts still apply.
 Cancelling waits for the loader to exit and the image reset to settle before
-another operation can start.
+another operation can start. A load that is cancelled or fails part way leaves
+the CPU and its debug module in reset, unless the FPGA image has only the release
+timer. Load again before Attach.
 
 ## Serial console
 
@@ -145,11 +147,14 @@ not debugged. FreeRTOS programs support CPU and source debugging, without
 task views. Timings from debug builds of benchmarks are not valid scores; use
 **FROST: Load Software** for measurements.
 
-After a load, the debug module stays in reset until the image-load reset
-releases, and a debugger access during that time can be lost. Managed loads
-wait for it before starting OpenOCD: 1916 ms at 322.265625 MHz, 3582 ms at
-half rate. After loading an image some other way, wait
-`ceil(4 * 2^27 * 1000 / CPU_clock_Hz) + 250` ms before Attach.
+The debug module stays in reset during a load, and a debugger access during
+that time can be lost. The loader's last write ends the reset. An FPGA image
+that lacks the loader's [command word](../../boards/README.md#jtag-based-software-loading)
+ends it on a timer instead. The extension cannot tell which kind is running, so
+managed loads wait for that timer before starting OpenOCD. The wait is
+`ceil(4 * 2^27 * 1000 / CPU_clock_Hz) + 250` ms, about two seconds on a standard
+X3 build. After loading such an image some other way, wait as long before
+Attach.
 
 The first stop depends on the built image:
 

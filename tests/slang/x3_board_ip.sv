@@ -46,7 +46,7 @@ endmodule
 (* blackbox *) module axi_bram_ctrl_0 (
     input  wire        s_axi_aclk,
     input  wire        s_axi_aresetn,
-    input  wire [17:0] s_axi_awaddr,
+    input  wire [18:0] s_axi_awaddr,
     input  wire [ 2:0] s_axi_awprot,
     input  wire        s_axi_awvalid,
     output wire        s_axi_awready,
@@ -57,7 +57,7 @@ endmodule
     output wire [ 1:0] s_axi_bresp,
     output wire        s_axi_bvalid,
     input  wire        s_axi_bready,
-    input  wire [17:0] s_axi_araddr,
+    input  wire [18:0] s_axi_araddr,
     input  wire [ 2:0] s_axi_arprot,
     input  wire        s_axi_arvalid,
     output wire        s_axi_arready,
@@ -69,7 +69,7 @@ endmodule
     output wire        bram_clk_a,
     output wire        bram_en_a,
     output wire [ 3:0] bram_we_a,
-    output wire [17:0] bram_addr_a,
+    output wire [18:0] bram_addr_a,
     output wire [31:0] bram_wrdata_a,
     input  wire [31:0] bram_rddata_a
 );

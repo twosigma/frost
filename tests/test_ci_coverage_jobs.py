@@ -94,10 +94,16 @@ def test_coverage_is_selected_by_the_matrix(toggle: bool) -> None:
         )
         assert "--require-runs" in steps["Merge the job's coverage"]["run"]
         assert steps[UPLOAD_STEP]["with"]["if-no-files-found"] == "error"
-        for step in (steps["Merge the job's coverage"], steps[UPLOAD_STEP]):
-            assert step["if"] == f"${{{{ !cancelled() && {coverage_condition} }}}}", (
-                name
-            )
+        # A reused job uploads the data that its earlier pass merged.
+        reuses = any(step.get("id") == "reuse" for step in job["steps"])
+        merging = "steps.reuse.outputs.run != 'false' && " if reuses else ""
+        for step, reused in (
+            (steps["Merge the job's coverage"], merging),
+            (steps[UPLOAD_STEP], ""),
+        ):
+            assert step["if"] == (
+                f"${{{{ !cancelled() && {reused}{coverage_condition} }}}}"
+            ), name
     assert len(set(cocotb_files)) == len(cocotb_files), (
         "Merged filenames must be unique"
     )

@@ -14,6 +14,9 @@
 
 """Exercise local registers and Debug-Mode BRAM stores through the SoC AXI port."""
 
+from collections.abc import Awaitable, Callable
+from functools import partial
+from itertools import product
 from math import ceil
 import os
 from typing import Any
@@ -1637,6 +1640,585 @@ async def debug_store_aw_before_w_core_reset_sync(dut: Any) -> None:
 async def debug_store_aw_before_w_core_reset_async(dut: Any) -> None:
     """Asynchronous-clock control: AW-tagged user keeps mirror coherent across core reset."""
     await _run_debug_store_aw_before_w(dut, pulse_core_reset=True)
+
+
+READ_STROBES = ("o_fifo0_rd_en", "o_fifo1_rd_en", "o_uart_rx_ready")
+WRITE_STROBES = (
+    "o_fifo0_wr_en",
+    "o_fifo1_wr_en",
+    "o_uart_wr_en",
+    "o_uart_rx_clear",
+    "o_uart_tx_clear",
+)
+INPUT_READS = (
+    (0x4000_0008, "o_fifo0_rd_en"),
+    (0x4000_000C, "o_fifo1_rd_en"),
+    (0x4000_0004, "o_uart_rx_ready"),
+    (0x4000_1000, "o_uart_rx_ready"),
+)
+
+
+class DeviceQueues:
+    """Model the UART and MMIO FIFOs, which a core reset does not clear."""
+
+    def __init__(self, dut: Any) -> None:
+        """Start with empty input queues."""
+        self.dut = dut
+        self.input: dict[str, list[int]] = {name: [] for name in READ_STROBES}
+        self.events: list[tuple[str, int]] = []
+        self.cycle = self.fire = self.reset_rise = self.reset_fall = 0
+        self.fire_in_cpu_reset = False
+
+    def load(self, strobe: str, words: list[int]) -> None:
+        """Replace one input queue and forget earlier strobes."""
+        self.input[strobe][:] = words
+        self.events.clear()
+        self.drive()
+
+    def drive(self) -> None:
+        """Present the head of each input queue."""
+        fifo0, fifo1, uart = self.input.values()
+        self.dut.i_fifo0_empty.value = int(not fifo0)
+        self.dut.i_fifo0_rd_data.value = fifo0[0] if fifo0 else 0
+        self.dut.i_fifo1_empty.value = int(not fifo1)
+        self.dut.i_fifo1_rd_data.value = fifo1[0] if fifo1 else 0
+        self.dut.i_uart_rx_valid.value = int(bool(uart))
+        self.dut.i_uart_rx_data.value = uart[0] if uart else 0
+
+    async def run(self) -> None:
+        """Pop on each read strobe, and allow no strobe during core reset."""
+        dut = self.dut
+        in_reset = int(dut.rst_core.value)
+        while True:
+            await RisingEdge(dut.i_clk)
+            self.cycle += 1
+            was_reset, in_reset = in_reset, int(dut.rst_core.value)
+            if in_reset and not was_reset:
+                self.reset_rise = self.cycle
+            elif was_reset and not in_reset:
+                self.reset_fall = self.cycle
+            if int(dut.local_fire.value):
+                self.fire = self.cycle
+                self.fire_in_cpu_reset = bool(dut.o_cpu_rst.value)
+            active = [
+                name
+                for name in READ_STROBES + WRITE_STROBES
+                if int(getattr(dut, name).value)
+            ]
+            assert not (in_reset and active), f"{active} during core reset"
+            for name in active:
+                value = (
+                    int(getattr(dut, name[:-2] + "data").value)
+                    if name.endswith("_wr_en")
+                    else 0
+                )
+                self.events.append((name, value))
+                if self.input.get(name):
+                    self.input[name].pop(0)
+            if active:
+                await Timer(1, unit="ps")
+                self.drive()
+
+
+class CpuPort:
+    """Hold requests until accepted and drain replies, like a CPU in reset."""
+
+    def __init__(self, b: Bench) -> None:
+        """Start with no request on the bus."""
+        self.b = b
+        self.beats: dict[str, list[dict[str, int]]] = {"ar": [], "aw": [], "w": []}
+        self.replies: list[tuple[int, int]] = []
+
+    def read(self, addr: int, size: int = 2, ident: int = 32) -> None:
+        """Queue one read address."""
+        self.beats["ar"].append(
+            {"axi_arid": ident, "axi_araddr": addr, "axi_arsize": size}
+        )
+
+    def write(self, addr: int, data: int, size: int = 2, ident: int = 32) -> None:
+        """Queue one write address and its data beat."""
+        lane = addr & (self.b.bus_bytes - 1)
+        self.beats["aw"].append(
+            {"axi_awid": ident, "axi_awaddr": addr, "axi_awsize": size}
+        )
+        self.beats["w"].append(
+            {
+                "axi_wdata": data << (8 * lane),
+                "axi_wstrb": ((1 << (1 << size)) - 1) << lane,
+            }
+        )
+
+    async def step(self) -> None:
+        """Advance one CPU clock and take whatever each channel transfers."""
+        inputs = {"axi_rready": 1, "axi_bready": 1}
+        for channel, beats in self.beats.items():
+            inputs[f"axi_{channel}valid"] = int(bool(beats))
+            if beats:
+                inputs.update(beats[0])
+        sample = await self.b.step(**inputs)
+        for channel, beats in self.beats.items():
+            if beats and sample[channel + "ready"]:
+                beats.pop(0)
+        for channel in ("r", "b"):
+            if sample[channel + "valid"]:
+                self.replies.append((sample[channel + "id"], sample[channel + "resp"]))
+
+    async def finish(self, replies: list[int], *tasks: Any, settle: int = 8) -> None:
+        """Collect OKAY for these IDs in any order and pass through a core reset."""
+        dut, b = self.b.dut, self.b
+        seen = [False, False]
+        for _ in range(b.soc_steps(400)):
+            await self.step()
+            # The CPU issues nothing else until its own reset has come and gone.
+            resets = [int(dut.rst_core.value), int(dut.o_cpu_rst.value)]
+            seen = [old or bool(level) for old, level in zip(seen, resets)]
+            if (
+                all(seen)
+                and not any(resets)
+                and len(self.replies) >= len(replies)
+                and all(task.done() for task in tasks)
+            ):
+                break
+        else:
+            raise AssertionError("Old requests did not drain after core reset")
+        for task in tasks:
+            await task
+        for _ in range(b.soc_steps(settle)):
+            await self.step()
+        assert sorted(self.replies) == [(ident, 0) for ident in sorted(replies)]
+        self.replies.clear()
+        await b.step(axi_rready=0, axi_bready=0)
+
+
+async def _reach_edges(
+    b: Bench,
+    edges: tuple[int, ...],
+    slope: int,
+    attempt: Callable[[int], Awaitable[int]],
+) -> int:
+    """Move an access across a reset edge until it lands on each listed edge.
+
+    ``attempt`` takes a delay in SoC clocks and returns where the access
+    landed. ``slope`` is the direction that a longer delay moves it. With
+    independent clocks the landing varies by an edge, so a near miss keeps
+    its delay and idle CPU clocks change the phase. Return the last delay.
+    """
+    delay = 4
+    for edge in edges:
+        for retry in range(40):
+            for _ in range(retry % 7):
+                await b.step()
+            landed = await attempt(delay)
+            if landed == edge:
+                break
+            if abs(edge - landed) > 1 or retry % 8 == 0:
+                delay = max(delay + slope * (edge - landed), 0)
+        else:
+            raise AssertionError(f"No access landed on edge {edge}")
+    return delay
+
+
+async def _pulse_core_reset(dut: Any, delay: int, width: int) -> None:
+    """Reset the core, but not the fabric, for a number of SoC clocks."""
+    for _ in range(delay + 1):
+        await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 1
+    for _ in range(width):
+        await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+
+
+@cocotb.test()
+async def core_reset_input_reads(dut: Any) -> None:
+    """Keep unread input queued when core reset lands on any edge of a read."""
+    b = Bench(dut)
+    await b.reset()
+    queues, port = DeviceQueues(dut), CpuPort(b)
+    monitor = cocotb.start_soon(queues.run())
+    words = [0x31, 0x32, 0x33]
+    taken: set[tuple[int, bool]] = set()
+
+    async def overtake(addr: int, strobe: str, width: int, delay: int) -> int:
+        """Reset during a read, then read again as the next program."""
+        queues.load(strobe, words)
+        port.read(addr)
+        reset = cocotb.start_soon(_pulse_core_reset(dut, delay, width))
+        await port.finish([32], reset)
+        # The pop register loads on the edge that ends the access. It loads
+        # only before the edge that raises rst_core, whichever clock enters
+        # reset first.
+        pops = len(queues.events)
+        assert pops == int(queues.fire < queues.reset_rise - 1)
+        assert queues.input[strobe] == words[pops:]
+        taken.add((pops, queues.fire_in_cpu_reset))
+        landed = queues.fire - queues.reset_rise
+        assert await b.read(addr) == words[pops]
+        assert queues.input[strobe] == words[pops + 1 :]
+        return landed
+
+    try:
+        for (addr, strobe), width in product(INPUT_READS, (1, 4)):
+            taken.clear()
+            # Edge 0 is the first cycle with rst_core high.
+            await _reach_edges(
+                b, (-8, -3, -2, -1, 0), -1, partial(overtake, addr, strobe, width)
+            )
+            assert {pops for pops, _ in taken} == {0, 1}
+            # A fast CPU clock enters reset before rst_core rises. A read that
+            # executes in between takes its word, and the CPU drops the reply.
+            assert ((1, True) in taken) == (b.cpu_period == 1300)
+    finally:
+        monitor.cancel()
+
+
+@cocotb.test()
+async def core_reset_held_reads(dut: Any) -> None:
+    """Keep unread input when a read waits out a core reset."""
+    b = Bench(dut)
+    await b.reset()
+    queues, port = DeviceQueues(dut), CpuPort(b)
+    monitor = cocotb.start_soon(queues.run())
+    line_status = 0x4000_1014
+
+    async def serve_ddr(delay: int) -> None:
+        """Accept the read ahead in the queue after a delay, then answer it."""
+        for _ in range(delay + 1):
+            await FallingEdge(dut.i_clk)
+        assert int(dut.o_ddr_axi_arvalid.value)
+        ident = int(dut.o_ddr_axi_arid.value)
+        dut.i_ddr_axi_arready.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_ddr_axi_arready.value = 0
+        dut.i_ddr_axi_rid.value = ident
+        dut.i_ddr_axi_rlast.value = 1
+        dut.i_ddr_axi_rvalid.value = 1
+        while True:
+            await RisingEdge(dut.i_clk)
+            if int(dut.o_ddr_axi_rready.value):
+                break
+        await FallingEdge(dut.i_clk)
+        dut.i_ddr_axi_rvalid.value = 0
+
+    async def abandon(
+        addr: int, delay: int, width: int = 4, pause: int = 0, settle: int = 8
+    ) -> None:
+        """Reset the core around the release of a read blocked behind DDR."""
+        dut.i_ddr_axi_arready.value = 0
+        port.read(0x8000_0000, size=6, ident=3)
+        port.read(addr)
+        for _ in range(b.soc_steps(12)):
+            await port.step()
+        fired = queues.fire
+        reset = cocotb.start_soon(_pulse_core_reset(dut, 5, width))
+        ddr = cocotb.start_soon(serve_ddr(delay))
+        if pause:
+            await Timer(pause * b.soc_period, unit="ps")
+        await port.finish([3, 32], reset, ddr, settle=settle)
+        assert queues.fire > fired
+
+    async def hold_fifo_read(width: int, pause: int, delay: int) -> int:
+        """Abandon a FIFO read, then read again as the next program."""
+        words = [0x41, 0x42, 0x43]
+        queues.load("o_fifo0_rd_en", words)
+        # The next read follows the old reply at once and must take its word.
+        await abandon(0x4000_0008, delay, width, pause, settle=0)
+        pops, fire = len(queues.events), queues.fire
+        assert pops == int(fire < queues.reset_rise - 1)
+        assert await b.read(0x4000_0008) == words[pops]
+        assert queues.input["o_fifo0_rd_en"] == words[pops + 1 :]
+        # The monitor has sampled the end of reset by the time this read ends.
+        return fire - queues.reset_fall
+
+    try:
+        # Edge 0 is the first cycle with rst_core low again. A CPU clock that
+        # stops until the reset pulse has passed enters reset at the last
+        # moment, which leaves the least time to mark the read.
+        for pause, width in product((20, 0) if b.cpu_period else (0,), (1, 4)):
+            waits = 12 + await _reach_edges(
+                b, (-2, -1, 0, 1, 2, 3), 1, partial(hold_fifo_read, width, pause)
+            )
+        for addr, strobe in INPUT_READS:
+            queues.load(strobe, [0x51, 0x52])
+            await abandon(addr, waits)
+            assert not queues.events and queues.fire > queues.reset_fall
+            assert await b.read(addr) == 0x51
+            assert queues.input[strobe] == [0x52]
+        # Reading LSR acknowledges a queued BREAK. The old read must not.
+        queues.load("o_uart_rx_ready", [0])
+        dut.i_uart_rx_break.value = 1
+        await abandon(line_status, waits)
+        assert not queues.events and queues.fire > queues.reset_fall
+        assert await b.read(line_status) & 0x18 == 0x18
+        assert await b.read(line_status) & 0x18 == 0
+        dut.i_uart_rx_break.value = 0
+    finally:
+        monitor.cancel()
+
+
+@cocotb.test()
+async def core_reset_output_writes(dut: Any) -> None:
+    """Drop late output strobes when core reset lands on any edge of a write."""
+    b = Bench(dut)
+    await b.reset()
+    queues, port = DeviceQueues(dut), CpuPort(b)
+    monitor = cocotb.start_soon(queues.run())
+    sent: set[bool] = set()
+
+    async def overtake(addr: int, strobes: list[str], latency: int, delay: int) -> int:
+        """Reset during a write, then write again as the next program."""
+        queues.events.clear()
+        port.write(addr, 7)
+        # Reset outlasts the access, which must not run after release here.
+        reset = cocotb.start_soon(_pulse_core_reset(dut, delay, 16))
+        await port.finish([32], reset)
+        before = queues.fire + latency < queues.reset_rise
+        assert [name for name, _ in queues.events] == strobes * int(before)
+        sent.add(before)
+        landed = queues.fire - queues.reset_rise
+        queues.events.clear()
+        await b.write(addr, 7)
+        assert [name for name, _ in queues.events] == strobes
+        assert all(
+            value == 7 for name, value in queues.events if name.endswith("_wr_en")
+        )
+        return landed
+
+    # The value 7 also enables and clears both UART FIFOs through FCR.
+    clears = ["o_uart_rx_clear", "o_uart_tx_clear"]
+    try:
+        for addr, strobes, latency in (
+            (0x4000_0000, ["o_uart_wr_en"], 2),
+            (0x4000_1000, ["o_uart_wr_en"], 2),
+            (0x4000_0008, ["o_fifo0_wr_en"], 1),
+            (0x4000_000C, ["o_fifo1_wr_en"], 1),
+            (0x4000_1008, clears, 1),
+        ):
+            sent.clear()
+            await _reach_edges(
+                b,
+                (-8, -4, -3, -2, -1, 0),
+                -1,
+                partial(overtake, addr, strobes, latency),
+            )
+            assert sent == {False, True}
+    finally:
+        monitor.cancel()
+
+
+@cocotb.test(
+    timeout_time=1,
+    timeout_unit="ms",
+    skip=not os.environ.get("FROST_SOC_AXIL_HANG_TRIAGE"),
+)
+async def core_reset_triage_report(dut: Any) -> None:
+    """Send no byte of a hang report after the edge that raises core reset."""
+    b = Bench(dut)
+    await b.reset()
+    queues = DeviceQueues(dut)
+    monitor = cocotb.start_soon(queues.run())
+    report = b"\n!!HANG c=00000000"
+    dut.i_uart_tx_ready.value = 1
+
+    async def interrupt(delay: int) -> int:
+        """Reset this many clocks into a report and return its first clock."""
+        await RisingEdge(dut.gen_hang_triage.u_hang_triage.o_active)
+        start = queues.cycle
+        reset = cocotb.start_soon(_pulse_core_reset(dut, delay, 4))
+        await RisingEdge(dut.rst_core)
+        await FallingEdge(dut.rst_core)
+        await reset
+        return start
+
+    try:
+        # The console is quiet, so a report starts after each reset. It loads
+        # a byte on every second edge. Reset on each edge of its first bytes.
+        for delay in range(24):
+            queues.events.clear()
+            start = await _run_with_soc_clock(b, interrupt(delay))
+            sent = bytes(value for _, value in queues.events)
+            assert {name for name, _ in queues.events} <= {"o_uart_wr_en"}
+            # A byte loaded before the edge that raises rst_core completes.
+            assert sent == report[: (queues.reset_rise - start - 1) // 2], delay
+    finally:
+        monitor.cancel()
+
+
+@cocotb.test()
+async def sysreset_keeps_input(dut: Any) -> None:
+    """Send the byte before SYSRESET and keep input for the next program."""
+    b = Bench(dut)
+    await b.reset()
+    queues, port = DeviceQueues(dut), CpuPort(b)
+    monitor = cocotb.start_soon(queues.run())
+    try:
+        for strobe, words in zip(READ_STROBES, ([1, 2], [3, 4], [5, 6, 7])):
+            queues.load(strobe, words)
+        await b.write(0x4000_0000, 0x5A)
+        rise = queues.reset_rise
+        port.write(0x4002_F000, 0x7777, size=1)
+        for _ in range(b.soc_steps(100)):
+            await port.step()
+            if queues.reset_rise != rise:
+                break
+        else:
+            raise AssertionError("SYSRESET did not reset the core")
+        await port.finish([32])
+        assert queues.events == [("o_uart_wr_en", 0x5A)]
+        for addr, strobe in INPUT_READS:
+            word = queues.input[strobe][0]
+            queues.events.clear()
+            assert await b.read(addr) == word
+            assert [name for name, _ in queues.events] == [strobe]
+        assert queues.input == dict(zip(READ_STROBES, ([2], [4], [7])))
+    finally:
+        monitor.cancel()
+
+
+@cocotb.test()
+async def cold_start_strobes(dut: Any) -> None:
+    """Clear every strobe on the first clock edge in reset, however it powered up."""
+    resets = {"i_rst", "i_ddr_axi_rst", "i_power_on_rst"}
+    for signal in dut:
+        if signal._name.startswith("i_"):
+            signal.value = Immediate(int(signal._name in resets))
+    await Timer(1, unit="ns")
+    for addr in (0x4000_0000, 0x4000_1000, 0x4000_0008, 0x4000_000C, 0x4000_1008):
+        assert int(dut.rst_core.value), "power-on reset presets rst_core"
+        # The worst state: every strobe set and a store waiting in the pipeline.
+        for name, value in (
+            ("data_memory_address_registered", addr),
+            ("data_memory_byte_write_enable_registered", 0xFF),
+            ("ns_lcr", 0),
+            ("cpu_uart_wr_en", 1),
+            ("mmio_fifo0_read_pulse", 1),
+            ("mmio_fifo1_read_pulse", 1),
+            ("mmio_uart_rx_ready_pulse", 1),
+            ("ns16550_rbr_read_pulse", 1),
+        ):
+            getattr(dut, name).value = Immediate(value)
+        await Timer(1, unit="ns")
+        assert int(dut.o_uart_wr_en.value) and int(dut.o_fifo0_rd_en.value)
+        for _ in range(4):
+            dut.i_clk.value = dut.i_cpu_clk.value = 1
+            await Timer(1, unit="ns")
+            active = [
+                name
+                for name in READ_STROBES + WRITE_STROBES
+                if int(getattr(dut, name).value)
+            ]
+            assert not active, f"{active} after a reset edge at {addr:#x}"
+            dut.i_clk.value = dut.i_cpu_clk.value = 0
+            await Timer(1, unit="ns")
+
+
+@cocotb.test()
+async def short_reset_slice_writer(dut: Any) -> None:
+    """Mirror a store queued across a one-clock external reset before its OKAY."""
+    b = Bench(dut)
+    tasks = [cocotb.start_soon(_drive_div4(dut))]
+    port, writer = CpuPort(b), dut.u_slice_writer
+    addr = 0x1E040
+    data = cycle = accepted = reset_end = 0
+    mirrored: list[int] = []
+
+    async def watch_store() -> None:
+        """Note the clocks that accept the store and end the writer's reset."""
+        nonlocal cycle, accepted, reset_end
+        while True:
+            await RisingEdge(dut.i_clk)
+            cycle += 1
+            if int(dut.debug_soc_rst.value):
+                reset_end = cycle + 1
+            if int(dut.local_valid.value) and int(dut.local_ready.value):
+                if int(dut.local_req_write.value):
+                    accepted = cycle
+
+    async def watch_mirror() -> None:
+        """Record each word written to the instruction copy."""
+        while True:
+            await FallingEdge(dut.i_clk_div4)
+            if int(writer.o_imem_we.value):
+                assert int(writer.o_port_a_byte_addr.value) == addr
+                mirrored.append(int(writer.o_port_a_data.value))
+
+    async def pulse(phase: int, delay: int) -> None:
+        """Reset for one clock, and let the DDR write go after a delay."""
+        await RisingEdge(dut.i_clk_div4)
+        for _ in range(phase + 1):
+            await FallingEdge(dut.i_clk)
+        for clock in range(max(delay, 4) + 5):
+            dut.i_rst.value = int(clock == 4)
+            dut.i_ddr_axi_awready.value = int(clock == delay)
+            dut.i_ddr_axi_wready.value = int(clock == delay)
+            await FallingEdge(dut.i_clk)
+        dut.i_ddr_axi_bid.value = 3
+        dut.i_ddr_axi_bvalid.value = 1
+        while True:
+            await RisingEdge(dut.i_clk)
+            if int(dut.o_ddr_axi_bready.value):
+                break
+        await FallingEdge(dut.i_clk)
+        dut.i_ddr_axi_bvalid.value = 0
+
+    def counts() -> tuple[int, int]:
+        return int(writer.req_count_q.value), int(writer.done_count_q.value)
+
+    async def store(phase: int, delay: int) -> int:
+        """Queue a store behind a DDR write and release it around the reset."""
+        nonlocal data
+        data += 1
+        # One store since the last reset, so a count that outlives this reset
+        # equals the count of the queued store.
+        assert counts() == (1, 1)
+        port.write(0x8000_0000, 0, size=6, ident=3)
+        port.write(addr, data)
+        for _ in range(b.soc_steps(12)):
+            await port.step()
+        mirrored.clear()
+        reset = cocotb.start_soon(pulse(phase, delay))
+        for _ in range(b.soc_steps(200)):
+            await port.step()
+            if (32, 0) in port.replies:
+                assert mirrored == [data], (
+                    f"OKAY with {mirrored} in the instruction copy: phase {phase}, "
+                    f"store {accepted - reset_end} clocks after the reset"
+                )
+            if (
+                reset.done()
+                and len(port.replies) == 2
+                and not int(dut.rst_core.value)
+                and not int(dut.o_cpu_rst.value)
+            ):
+                break
+        else:
+            raise AssertionError("The queued store did not finish")
+        await reset
+        # The reset cancels a store that the local port already holds.
+        landed = accepted - reset_end
+        cancelled = landed < 0
+        assert sorted(port.replies) == [(3, 0), (32, 2 if cancelled else 0)]
+        assert mirrored == ([] if cancelled else [data])
+        port.replies.clear()
+        await b.step(axi_rready=0, axi_bready=0)
+        if cancelled:
+            await b.write(addr, data, debug_mode=1)
+        assert await b.read(addr) == data
+        assert await b.read(addr, prot=4) == data
+        return landed
+
+    try:
+        await _reset_with_writer(b)
+        tasks += [cocotb.start_soon(watch()) for watch in (watch_store, watch_mirror)]
+        await b.write(addr, data, debug_mode=1)
+        # Edge 0 is the first clock after the writer's core side leaves reset.
+        # On a common clock the writer can take ten more clocks to restart.
+        edges = tuple(range(-4, 4 if b.cpu_period else 12))
+        for phase in range(4):
+            await _reach_edges(b, edges, 1, partial(store, phase))
+    finally:
+        b.set_debug_mode(0)
+        for task in tasks:
+            task.cancel()
 
 
 @cocotb.test(skip=bool(os.environ.get("FROST_SOC_AXIL_CPU_PERIOD_PS")))
