@@ -449,6 +449,7 @@
     "test_memerr_decerr_rd_preserved_retry": 510,
     "timer_compare_steps_3": 720,
     "tomasulo_b2b_wakeup": 28,
+    "tomasulo_b2b_wakeup_fp_cooldown_short": 28,
     "tomasulo_b2b_wakeup_fp_store_scope": 28,
     "tomasulo_cl_product_wakeup": 28,
     "tomasulo_coherence": 154,
@@ -1676,7 +1677,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9780,
+    "Unit Tests A": 9801,
     "Unit Tests B": 9781,
     "Unit Tests C": 9794,
     "Unit Tests D": 9648,

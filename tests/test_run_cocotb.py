@@ -10381,8 +10381,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Back-to-back issue of ALU operations, loads, stores and multiplies "
             "on INT_RS's two ALU stage-2 lanes, with held producers, partial flushes, "
             "CDB fallback and live wakeup as FP and memory contention returns, "
-            "tag reuse across recovery, index-order memory issue under SQ pressure and "
-            "an FP store that reuses a squashed store's tags through its memory write"
+            "tag reuse across recovery, index-order memory issue under SQ pressure, "
+            "an FP store that reuses a squashed store's tags through its memory write "
+            "and the bounded wait of a ready FP store as the guard closes and reopens"
         ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
@@ -10397,6 +10398,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=(
             "-GENABLE_DISPATCH_DONE_REPAIR=1",
             "-GMEM_RS_FP_STORE_SCOPE=1",
+        ),
+    ),
+    "tomasulo_b2b_wakeup_fp_cooldown_short": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_b2b_wakeup",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description=(
+            "Back-to-back issue with the FP-store guard reopening after 4 quiet "
+            "cycles instead of 16, across live wakeups, renewed overlap, partial "
+            "flushes and younger loads that pass a ready FP store"
+        ),
+        verilator_extra_args=(
+            "-GENABLE_DISPATCH_DONE_REPAIR=1",
+            "-GMEM_RS_FP_STORE_SCOPE=1",
+            "-GMEM_RS_FP_COOLDOWN_SHORT=1",
         ),
     ),
     "tomasulo_coherence": CocotbRunConfig(

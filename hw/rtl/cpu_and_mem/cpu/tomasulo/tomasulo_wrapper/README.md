@@ -58,6 +58,7 @@ adapter wiring.
 | `MEM_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MEM_RS wakes from INT_RS's stage-2 registers: a load or store can issue in the cycle after the ALU operation that computes its address base or store data |
 | `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MUL_RS wakes from INT_RS's stage-2 registers: a multiply can issue in the cycle after the ALU operations it reads |
 | `MEM_RS_FP_STORE_SCOPE` | 0 (`riscv_pkg::MemRsFpStoreScope`) | 1: FP work closes the admission guard only while MEM_RS holds at least two operations and one of them is an FP store. 0: any two operations close it |
+| `MEM_RS_FP_COOLDOWN_SHORT` | 0 (`riscv_pkg::MemRsFpCooldownShort`) | 1: the admission guard reopens after 4 consecutive cycles without the overlap that closes it. 0: after 16 |
 | `CL_PRODUCT_WAKEUP` | 0; 1 in `cpu_ooo` | With `EARLY_LOAD_WAKEUP`, INT_RS can wake a consumer of a carry-less product a cycle before the product's registered broadcast ([early carry-less products](#early-carry-less-products)) |
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
@@ -651,12 +652,13 @@ either result adapter is active. With `MEM_RS_FP_STORE_SCOPE=1`, one of the
 rows must also hold an FP store. The
 registered MEM_RS count excludes its stage-2 packet. This overlap clears
 the saturating quiet counter and closes the registered admission bit.
-Admission reopens after 16 consecutive cycles without the overlap: FP may
-remain active when fewer than two MEM_RS rows are occupied.
+Admission reopens after 16 consecutive cycles without the overlap, or after 4
+with `MEM_RS_FP_COOLDOWN_SHORT=1`: FP may remain active when fewer than two
+MEM_RS rows are occupied. A new overlap restarts the whole interval.
 Reset starts with admission enabled, so integer-only work does not
 wait through an initial idle interval. The `tomasulo_b2b_wakeup` regression
-checks the two-row threshold, CDB delivery while admission is closed, all
-16 quiet cycles with FP either active or idle, and
+checks the two-row threshold, CDB delivery while admission is closed, every
+quiet cycle with FP either active or idle, and
 consecutive dependent issue after admission reopens. INT_RS registers
 admitted-valid copies alongside raw producer validity using the next guard.
 The stations compare source tags against those copies, so the separate
@@ -667,7 +669,10 @@ qualified by the reference guard.
 
 The guard does not change a station's fixed priority among ready entries.
 Blocking an early ALU lane delays that wakeup to the CDB broadcast, so it can
-change which entry is ready and therefore which one issues first. The
+change which entry is ready and therefore which one issues first. The quiet
+interval keeps short gaps between FP operations from changing that order. It is
+a performance choice and does not bound how long a store waits: younger loads
+can pass a ready store at any interval, until the ROB is full. The
 `rs_mem_progress` proof leaves the guard free and bounds the wait of a memory
 operation whose operands are both resident, through its selection into the
 issue stage. The `cdb_fp_progress` proof covers only the presentation of an FP
@@ -680,7 +685,10 @@ or competing vector results, so it does not bound the latency of an FP
 operation.
 
 `rs_mem_guard` checks the overlap, the quiet counter and lane admission
-against this description with the parameter at 0 and at 1.
+against this description with `MEM_RS_FP_STORE_SCOPE` at 0 and at 1.
+`rs_mem_cooldown` repeats those checks with the 4-cycle interval. It also
+proves the `rs_mem_progress` bounds for a ready FP store in the wrapper, with
+the real guard, lanes and station parameters, at both intervals.
 
 In simulation the wrapper checks, for every ROB tag, that each consumer of a
 producer, in any of the three stations, takes the same word, that the
@@ -740,10 +748,11 @@ top-level and cache counter blocks. See the
   result of a producer port 0 holds, and partial flushes in the cycle a
   consumer would issue. It also checks CDB wakeup while FP work overlaps
   two resident MEM_RS rows, activity after FP_RS empties, and reopening
-  after 16 quiet cycles when FP drains or memory occupancy falls below two.
-  With a live ADD on edge 16, the test restores the second memory row on
-  edge 15, 16 or 17 and checks that the dependent XOR issues once with the
-  right operand and broadcasts one correct result.
+  after the quiet interval when FP drains or memory occupancy falls below two.
+  With a live ADD on the reopening edge, the test restores the second memory
+  row one edge earlier, on that edge or one edge later, and checks that the
+  dependent XOR issues once with the right operand and broadcasts one correct
+  result.
   Its memory-order case fills the SQ, reuses a low MEM row behind older
   waiting loads, runs a partial flush, and checks that ready loads still issue
   in index order.
@@ -760,8 +769,14 @@ top-level and cache counter blocks. See the
   must be selected within the `rs_mem_progress` bounds, hold through a blocked
   port, issue with its own data and write memory once. Every memory operation
   in the case must issue exactly once.
+  The last guard case keeps a ready FP store in row 7 behind ready loads, some
+  of them woken on an admitted lane, while FP additions close the guard and it
+  reopens several times. The store must be selected within the
+  `rs_mem_progress` bounds and write memory once. A second run holds the quiet
+  counter full, so that the guard reopens at once, and checks the same bounds.
   `tomasulo_b2b_wakeup_fp_store_scope` runs all of these cases with
-  `MEM_RS_FP_STORE_SCOPE=1`.
+  `MEM_RS_FP_STORE_SCOPE=1`, and `tomasulo_b2b_wakeup_fp_cooldown_short` with
+  `MEM_RS_FP_COOLDOWN_SHORT=1` as well.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
   They sweep partial flushes across a store-to-load forward, check its
   tag, address and value, and verify that DMA invalidation leaves a reused

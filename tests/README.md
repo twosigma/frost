@@ -7637,7 +7637,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 588 benches, with 247 in A, 197 in B, 25 in C,
+The nine jobs run 589 benches, with 248 in A, 197 in B, 25 in C,
 19 in D, 15 in E, 21 in F, six in G, 41 in H and 17 in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
@@ -7694,7 +7694,7 @@ using the latest standard and coverage measurements for that bench.
 Clean standard and full coverage runs of `uart_rx_backpressure` took
 11.62 and 15.72 seconds. The same runs of `debug_slice_writer` took 13.15
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
-The plan for A totals 9,780 seconds.
+The plan for A totals 9,801 seconds.
 
 Unit Tests H runs 41 benches with three workers. Under the 11.5 GB memory
 budget, `cpu_top_vector_store_routes` and `l0_cached_store_vector` each
