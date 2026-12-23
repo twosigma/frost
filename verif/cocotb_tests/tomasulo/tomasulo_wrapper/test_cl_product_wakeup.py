@@ -43,8 +43,9 @@ from .test_tomasulo_wrapper import (
 from .tomasulo_interface import TomasuloInterface
 
 CARRYLESS = ("CLMUL", "CLMULH", "CLMULR")
-# Cycles from a carry-less multiply's issue to its consumer's.
-EARLY, REGISTERED = 4, 5
+# Cycles from a carry-less multiply's issue to its grant, to a consumer woken by
+# the grant and to one woken by the registered broadcast.
+GRANT, EARLY, REGISTERED = 3, 4, 5
 A, B = 0x8000_0000_0000_0003, 0xC3A5_0F1E_2D4B_6978
 C, D = 0x0000_0001_0000_0101, 0x9E37_79B9_7F4A_7C15
 WORD = evaluate({"p": Op("CLMUL", A, B)}, "p")
@@ -312,14 +313,13 @@ async def test_flush_around_the_grant(dut: Any) -> None:
                 iface, dut, None, (cycle, kind)
             )
             context = (cycle, kind, issues, early, broadcasts)
-            # The grant is in cycle 3; a flush in or before it stops the packet
-            # unless only the consumer is killed.
+            # A flush in the grant cycle drops the product as it is offered,
+            # and its consumer with it. An earlier one leaves nothing to offer.
+            assert early == int(kind == "consumer" or cycle >= GRANT), context
             if cycle <= EARLY:
                 assert not broadcasts, context
             if cycle < EARLY:
                 assert not issues, context
-            if kind != "consumer" and cycle < EARLY:
-                assert early == 0, context
             assert len(issues) <= 1 and len(broadcasts) <= 1, context
             if broadcasts:
                 assert broadcasts == [(WORD + 7) & MASK], context
@@ -334,11 +334,12 @@ async def test_flush_behind_the_consumer_keeps_the_pair(dut: Any) -> None:
             iface, dut, None, (cycle, "younger")
         )
         context = (cycle, issues, early, broadcasts, behind)
-        assert len(issues) == 1, context
-        assert EARLY <= issues[0][0] <= REGISTERED + 1, context
+        # INT_RS selects nothing in the cut's own cycle. The consumer keeps a
+        # product offered then and issues a cycle later.
+        issue_at = REGISTERED if cycle == GRANT else EARLY
+        assert [at for at, _ in issues] == [issue_at], context
         assert broadcasts == [(WORD + 7) & MASK], context
-        # Only a cut in the grant cycle stops the early packet.
-        assert early == int(cycle != EARLY - 1), context
+        assert early == 1, context
         if cycle <= EARLY:
             assert not [seen for seen in behind if seen[1] == "broadcast"], context
         if cycle < EARLY:
@@ -349,9 +350,9 @@ async def test_flush_behind_the_consumer_keeps_the_pair(dut: Any) -> None:
 async def test_stalled_consumer_keeps_the_product(dut: Any) -> None:
     """A consumer that cannot issue keeps the value and issues once.
 
-    With the INT units busy the early packet is still offered and the resident
-    row stores it. Under a backend recovery hold in the grant cycle nothing is
-    offered, and the row stores the registered broadcast instead.
+    The early packet is offered with the INT units busy and under a backend
+    recovery hold alike, and the resident row stores it. The consumer issues as
+    soon as the stall ends.
     """
     iface = await split_setup(dut)
     for kind, first, last in (
@@ -369,13 +370,61 @@ async def test_stalled_consumer_keeps_the_product(dut: Any) -> None:
             iface, dut, stall=(kind, first, last)
         )
         context = (kind, first, last, issues, early, broadcasts)
-        assert len(issues) == 1, context
-        cycle = issues[0][0]
-        assert not first <= cycle <= last, context
-        assert EARLY <= cycle <= max(last + 2, REGISTERED), context
+        # A stall in the grant cycle also delays the station's selection.
+        issue_at = last + (2 if first <= GRANT else 1)
+        assert [at for at, _ in issues] == [issue_at], context
         assert broadcasts == [(WORD + 7) & MASK], context
-        held_grant = kind == "hold" and first <= EARLY - 1 <= last
-        assert early == int(not held_grant), context
+        assert early == 1, context
+
+
+@cocotb.test()
+async def test_product_behind_a_dropped_one_is_early(dut: Any) -> None:
+    """A dropped product leaves lane 0 idle, so the next one is early as well.
+
+    The younger product issues first. A cut between the two in its grant cycle
+    drops it with its reader, and the older one is granted a cycle later.
+    """
+    iface = await split_setup(dut)
+    for station in (RS_INT, RS_MUL):
+        iface.set_fu_ready(station, True)
+    iface.set_commit_hold(True)
+    older = await iface.dispatch(make_int_req(rd=4))
+    survivor = await iface.dispatch(make_int_req(rd=5))
+    younger = await iface.dispatch(make_int_req(rd=6))
+    killed = await iface.dispatch(make_int_req(rd=7))
+    for reader, source in ((survivor, older), (killed, younger)):
+        drive_reader(iface, reader, source)
+        await iface.step()
+    drive_clmul(iface, younger, C, D)
+    await iface.step()
+    drive_clmul(iface, older)
+    issued: dict[int, int] = {}
+    issues: list[tuple[int, int, int]] = []
+    broadcasts: list[tuple[int, int]] = []
+    early: list[int] = []
+    for cycle in range(20):
+        if younger in issued and cycle == issued[younger] + GRANT:
+            iface.drive_flush_en(survivor)
+        await Timer(1, unit="ps")
+        multiply = iface.read_rs_issue_for(RS_MUL)
+        if multiply["valid"]:
+            issued[multiply["rob_tag"]] = cycle
+        if int(dut.int_cl_injected.value):
+            early.append(cycle)
+        issues += [
+            (cycle, issue["rob_tag"], issue["src1_value"])
+            for _, issue in int_issues(iface)
+        ]
+        broadcasts += [(packet.tag, packet.value) for packet in broadcasts_now(dut)]
+        await iface.step()
+        iface.clear_rs_dispatch()
+        iface.clear_flush_en()
+    context = (issued, early, issues, broadcasts)
+    assert issued[older] == issued[younger] + 1, context
+    grant = issued[younger] + GRANT
+    assert early == [grant, grant + 1], context
+    assert issues == [(grant + 2, survivor, WORD)], context
+    assert broadcasts == [(older, WORD), (survivor, (WORD + 7) & MASK)], context
 
 
 def drive_load(iface: Any, tag: int, address: int) -> None:

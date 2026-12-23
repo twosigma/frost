@@ -580,8 +580,7 @@ The product uses INT_RS's lane 1, and only when
 
 - neither registered lane is valid,
 - a cycle earlier the LQ neither held nor took a load result, so none is
-  staged,
-- no flush, early recovery or backend hold is active, and
+  staged, and
 - the registered FP admission guard of
   [back-to-back issue](#back-to-back-integer-issue) is open. It closes after FP
   activity overlaps at least two occupied MEM_RS rows and reopens after 16
@@ -601,24 +600,30 @@ This is safe because:
   unless a flush kills it. The early packet is that grant, with the same tag
   and value.
 - The registered broadcast follows on lane 0. A source that took the early
-  packet is ready by then, and the duplicate has no effect. An early packet
-  never follows another, because the first one's broadcast occupies lane 0.
+  packet is ready by then, and the duplicate has no effect. No early packet
+  comes right after a granted one, because that one's broadcast occupies
+  lane 0. One can come right after a product that a flush dropped.
 - Dispatch does not see the early packet (`DISPATCH_CDB_2_VIEW`). A source
   dispatched in the grant cycle is written unready, so it can use the next
   registered broadcast without an extra deferred-capture cycle. Actual issue
   still depends on priority and port availability.
-- In a recovery cycle nothing is offered, so a product that the flush drops
-  never marks a source ready.
+- The offer is built from registers and ignores recovery. Only a flush in the
+  grant cycle can drop an offered product. INT_RS selects no entry for stage 2
+  in that cycle, and every row that reads the product is younger than it, so
+  the same flush removes those rows. In any other recovery cycle the product is
+  a real completion, and a surviving row keeps its value until it can issue.
 
 An early wakeup can change which ready entry INT_RS selects in the next cycle,
 so a program's issue order can differ from the registered schedule.
 
-`cl_product_wakeup` proves the packet, tag and lane rules, and that dispatch's
-view of lane 1 omits the product, in the portable and Xilinx forms with every
-other unit's outputs free. `rs_dispatch_defer` proves the station's match and
-deferral equations on that view. The `tomasulo_cl_product_wakeup` simulation
-checks issue cycles and operands end to end, and simulation asserts that each
-early packet is granted.
+`cl_product_wakeup` proves the packet, tag, lane and drop rules, and that
+dispatch's view of lane 1 omits the product, in the portable and Xilinx forms
+with every other unit's outputs free. It also checks that flush, recovery and
+hold inputs reach the offer only through registers. `rs_dispatch_defer` proves
+the station's match and deferral equations on dispatch's view. The
+`tomasulo_cl_product_wakeup` simulation checks issue cycles and operands end to
+end, and simulation asserts that each early packet is granted unless a flush
+drops it.
 
 ## Back-to-back integer issue
 
@@ -722,8 +727,9 @@ top-level and cache counter blocks. See the
   through retirement wraparound. `tomasulo_cl_product_wakeup` covers early
   carry-less products: each operation on both sources and both ports, a
   dependent chain, integer multiplies and MUL_RS consumers on the registered
-  schedule, occupied lanes, consecutive products, dispatch in and around the
-  grant cycle, flushes in every cycle from issue past the broadcast, and random
+  schedule, occupied lanes, consecutive products, a product right behind one that
+  a flush drops, dispatch in and around the grant cycle, stalls and recovery
+  holds, flushes in every cycle from issue past the broadcast, and random
   programs checked against a reference. `tomasulo_b2b_wakeup` covers back-to-back
   integer issue: a five-operation chain on consecutive cycles, port 0 woken
   by producers on either port, port 1 issuing the entry beside port 0's lane

@@ -2096,8 +2096,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "cl_product_wakeup.sby",
-        "INT_RS's early carry-less product is the completion granted in that cycle, "
-        "and its tag, issue valids and dispatch view agree in both cell forms.",
+        "INT_RS's early carry-less product is the completion granted in that cycle "
+        "unless a flush drops it, and its tag, issue valids and dispatch view agree "
+        "in both cell forms.",
         tasks=("prove", "cover", "portable_prove", "portable_cover"),
     ),
     FormalTarget(

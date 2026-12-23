@@ -3667,9 +3667,14 @@ module tomasulo_wrapper #(
   // A carry-less product wakes INT_RS in the cycle the arbiter grants it. MUL
   // always wins a CDB lane, so a product in the shim's last stage is a real
   // completion unless a flush drops it. It uses lane 1 only while neither
-  // registered lane nor a staged load does, and only outside recovery. Its
-  // registered broadcast follows on lane 0 and then has no effect on a source
-  // that already captured the value.
+  // registered lane nor a staged load does. Its registered broadcast follows
+  // on lane 0 and then has no effect on a source that already captured the
+  // value.
+  //
+  // Like the early load, the offer is built from registers and ignores
+  // recovery. Only a flush in this cycle can drop the product. INT_RS then
+  // selects nothing and removes every row that reads the product, since those
+  // rows are younger.
   logic int_cl_offer, int_cl_injected;
   if (ClWakeup) begin : gen_cl_wakeup
     // The issue tags' lane-1 registers hold the product's tag when the LQ
@@ -3677,13 +3682,11 @@ module tomasulo_wrapper #(
     logic int_cl_tag_prepared_q;
     always_ff @(posedge i_clk)
       int_cl_tag_prepared_q <= !lq_fu_complete_tag_fire && !lq_fu_complete_staged;
-    wire recovering = speculative_flush_all || speculative_flush_en ||
-        i_early_recovery_flush || i_early_recovery_en || i_backend_recovery_hold;
     // The registered FP and memory overlap gate closes this wakeup together
     // with the ALU ones.
     wire int_cl_admit = int_b2b_allow_q;
     assign int_cl_offer = mul_shim_out.valid && mul_shim_is_cl && int_cl_tag_prepared_q &&
-        int_cl_admit && !recovering;
+        int_cl_admit;
     wire lanes_idle = !cdb_bus_int_rs_valid && !cdb_bus_2_int_rs_valid;
     assign int_cl_injected = int_cl_offer && lanes_idle;
     // Registered occupancy alone selects the payload; the offer reaches valid.
@@ -3702,16 +3705,23 @@ module tomasulo_wrapper #(
     // the CDB arbiter and registers, and these lanes; every other unit's
     // outputs are free, and so are flushes, holds and competing completions.
     logic f_past_valid = 1'b0;
-    logic f_injected_q = 1'b0;
+    logic f_granted_q = 1'b0;
+    logic f_dropped_q = 1'b0;
     logic f_no_load_q = 1'b0;
     logic f_seen_q = 1'b0;
     riscv_pkg::fu_complete_t f_product_q;
+    (* anyseq *) logic [riscv_pkg::ReorderBufferTagWidth-1:0] f_reader_tag;
+    wire f_reader = is_younger(f_reader_tag, mul_shim_out.tag, head_tag);
     wire f_product = mul_shim_out.valid && mul_shim_is_cl;
+    wire f_product_flushed = is_younger(mul_shim_out.tag, i_flush_tag, head_tag);
+    wire f_reader_flushed = is_younger(f_reader_tag, i_flush_tag, head_tag);
+    wire f_dropped = speculative_flush_all || (speculative_flush_en && f_product_flushed);
     wire f_recovery = i_flush_all || i_flush_en || i_flush_after_head_commit ||
         i_early_recovery_flush || i_early_recovery_en || i_backend_recovery_hold;
     always_ff @(posedge i_clk) begin
       f_past_valid <= 1'b1;
-      f_injected_q <= i_rst_n && int_cl_injected;
+      f_granted_q  <= i_rst_n && int_cl_injected && !f_dropped;
+      f_dropped_q  <= i_rst_n && int_cl_injected && f_dropped;
       f_no_load_q  <= !lq_fu_complete_tag_fire && !lq_fu_complete_staged;
       f_product_q  <= mul_shim_out;
       f_seen_q     <= i_rst_n && (f_seen_q || int_cl_injected);
@@ -3719,24 +3729,31 @@ module tomasulo_wrapper #(
     always_comb begin
       if (!f_past_valid) assume (!i_rst_n);
       if (f_past_valid && i_rst_n) begin
-        // The early packet is the completion the arbiter grants in this cycle.
-        if (int_cl_injected) begin
+        // The early packet is the completion the arbiter grants in this cycle
+        // unless a flush drops it.
+        if (int_cl_injected && !f_dropped) begin
           p_granted :
           assert (o_cdb_grant[riscv_pkg::FU_MUL] && !mul_adapter_result_pending &&
                   cdb_bus_comb.valid && cdb_bus_comb.fu_type == riscv_pkg::FU_MUL &&
                   cdb_bus_comb.tag == mul_shim_out.tag &&
                   cdb_bus_comb.value == mul_shim_out.value && !cdb_bus_comb.exception);
+        end
+        // That flush also covers every younger reader of the product.
+        if (int_cl_injected && f_dropped) begin
+          p_dropped : assert (!mul_adapter_to_arbiter.valid || !cdb_bus_comb.valid);
+          p_readers_dropped : assert (!f_reader || speculative_flush_all || f_reader_flushed);
+        end
+        if (int_cl_injected) begin
           p_lane_packet :
           assert (int_rs_cdb_1.valid && int_rs_cdb_1.tag == mul_shim_out.tag &&
                   int_rs_cdb_1.value == mul_shim_out.value && !int_rs_cdb_1.exception);
           p_issue_tag : assert (int_rs_issue_cdb_2_tag == mul_shim_out.tag);
           p_issue_tag_banks :
           assert (int_rs_issue_cdb_2_tag_bank == {IntRsTagBanks{mul_shim_out.tag}});
-          p_no_recovery : assert (!f_recovery && int_b2b_allow_q);
         end
-        // Its registered broadcast follows on lane 0, so an early packet never
-        // follows another.
-        if (f_injected_q) begin
+        // The registered broadcast of a granted product follows on lane 0, so
+        // no early packet comes right after it.
+        if (f_granted_q) begin
           p_broadcast_follows :
           assert (cdb_bus_int_rs_valid && cdb_bus_int_rs_tag == f_product_q.tag &&
                   cdb_bus_int_rs_restored_value == f_product_q.value[riscv_pkg::XLEN-1:0]);
@@ -3755,21 +3772,24 @@ module tomasulo_wrapper #(
         p_issue_valids :
         assert (int_issue_wakeup_0.valid == int_rs_cdb_0.valid &&
                 int_issue_wakeup_1.valid == int_rs_cdb_1.valid);
-        // Every granted carry-less product with idle lanes takes the lane.
+        // Every carry-less product with idle lanes takes the lane while the
+        // admission guard is open, in recovery too.
         p_taken_when_free :
-        assert (int_cl_injected == (f_product && f_no_load_q && !f_recovery &&
-                !cdb_bus_int_rs_valid && !cdb_bus_2_int_rs_valid && int_cl_admit));
+        assert (int_cl_injected == (f_product && f_no_load_q && !cdb_bus_int_rs_valid &&
+                !cdb_bus_2_int_rs_valid && int_b2b_allow_q));
 
         c_injected : cover (int_cl_injected);
         c_injected_wrapped_tag : cover (int_cl_injected && mul_shim_out.tag == '0);
-        c_second_product_refused : cover (f_injected_q && f_product);
+        c_second_product_refused : cover (f_granted_q && f_product);
         c_product_beside_broadcasts :
         cover (f_product && cdb_bus_int_rs_valid && cdb_bus_2_int_rs_valid && int_rs_cdb_1.valid);
         c_load_takes_lane_1 :
         cover (f_product && cdb_bus_int_rs_valid && int_rs_early_load_injected);
         c_staged_load_refuses : cover (f_product && !f_no_load_q && !cdb_bus_int_rs_valid);
-        c_recovery_refuses :
-        cover (f_product && f_no_load_q && f_recovery && !cdb_bus_int_rs_valid);
+        c_taken_in_recovery : cover (int_cl_injected && f_recovery && !f_dropped);
+        c_dropped_with_a_reader :
+        cover (int_cl_injected && f_dropped && f_reader && !speculative_flush_all);
+        c_taken_behind_a_dropped_product : cover (f_dropped_q && int_cl_injected);
         c_other_multiply_refused :
         cover (mul_shim_out.valid && !mul_shim_is_cl && f_no_load_q && !cdb_bus_int_rs_valid);
         c_idle_then_injected_again : cover (int_cl_injected && f_seen_q);
@@ -3884,14 +3904,18 @@ module tomasulo_wrapper #(
   end
 
 `ifndef FORMAL
-  // An early product is the one the arbiter grants in this cycle, and the tag
-  // the issue compares hold is that product's tag. formal/cl_product_wakeup.sby
-  // proves the same rules with the wakeup enabled.
+  // An early product is the one the arbiter grants in this cycle unless a
+  // flush drops it, and the tag the issue compares hold is that product's tag.
+  // formal/cl_product_wakeup.sby proves the same rules with the wakeup enabled.
+  wire early_product_flushed = is_younger(mul_shim_out.tag, i_flush_tag, head_tag);
+  wire early_product_dropped = speculative_flush_all ||
+      (speculative_flush_en && early_product_flushed);
   always @(posedge i_clk) begin
     if (i_rst_n && sc_check_armed && int_cl_injected) begin
       p_early_product_is_granted :
-      assert (cdb_bus_comb.valid && cdb_bus_comb.tag == mul_shim_out.tag &&
-              cdb_bus_comb.value == mul_shim_out.value && !cdb_bus_comb.exception);
+      assert (early_product_dropped ||
+              (cdb_bus_comb.valid && cdb_bus_comb.tag == mul_shim_out.tag &&
+               cdb_bus_comb.value == mul_shim_out.value && !cdb_bus_comb.exception));
       p_early_product_tag_prepared : assert (int_rs_issue_cdb_2_tag == mul_shim_out.tag);
       p_early_product_beside_no_load : assert (!lq_fu_complete_staged);
     end
