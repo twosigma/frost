@@ -1,0 +1,5 @@
+{
+  "local-ittage-clears-useful": {
+    "description": "Successful pinned-container pytest JUnit testcase wall seconds, rounded upward to hundredths, for the ITTAGE training proof tasks that set IttageReplaceClearsUseful (shared host)."
+  }
+}

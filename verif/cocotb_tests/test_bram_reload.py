@@ -15,10 +15,11 @@
 """Check JTAG-style BRAM programming independently of readmemh initialization.
 
 Boot the initial image, overwrite its head with illegal zero words and require
-no boot, then reload the full image and require the UART banner. Port-A writes
-match file_to_bram.tcl: ascending 32-bit words on i_clk_div4, 64-word batches,
-and word-zero reset rearm between batches. This covers instruction rows,
-predecode regeneration, and half-row steering into 64-bit data BRAM.
+no boot, then reload the full image and require the UART banner. The reload
+writes 32-bit words on i_clk_div4 in file_to_bram.tcl's order: a parked first
+word, the other words ascending, and the real first word last. This covers
+instruction rows, predecode regeneration, and half-row steering into 64-bit
+data BRAM.
 """
 
 from __future__ import annotations
@@ -30,7 +31,11 @@ from typing import Any
 import cocotb
 from cocotb.triggers import ClockCycles, RisingEdge, Timer
 
-from cocotb_tests.bram_programmer import program_bram_image, read_bram_image
+from cocotb_tests.bram_programmer import (
+    loader_order,
+    program_bram_image,
+    read_bram_image,
+)
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
     RESET_CYCLES,
@@ -119,7 +124,7 @@ async def test_bram_reload(dut: Any) -> None:
     # --- Phase 2: reload the full original image; boot again ---
     uart_monitor.clear()
     await _hold_reset(dut)
-    await program_bram_image(dut, image)
+    await program_bram_image(dut, loader_order(image))
     dut.i_rst_n.value = 1
 
     booted = await _wait_for_banner(

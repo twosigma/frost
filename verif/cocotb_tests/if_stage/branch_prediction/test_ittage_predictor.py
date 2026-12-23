@@ -210,6 +210,59 @@ async def test_confidence_then_replace(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_replaced_target_usefulness(dut: Any) -> None:
+    """A replaced target keeps usefulness unless IttageReplaceClearsUseful is set.
+
+    The next training is a mispredicted JALR with a different tag whose
+    allocation looks at the replaced entry's row first. With the parameter set
+    it takes that row. Without it, it only clears the row's usefulness and
+    allocates in table 2.
+    """
+    clears_useful = int(dut.IttageReplaceClearsUseful.value)
+    dut._log.info("IttageReplaceClearsUseful=%d", clears_useful)
+    await _start(dut)
+    hist = 0x0000_1357_9BDF_2468
+    word = _word(PC_A)
+    _clear_rows(dut, word, hist)
+    keys = _keys(word, hist)
+    storage = [dut.gen_bank[word & 1].gen_table[t].u_train_copy for t in (0, 1)]
+
+    def row(t: int) -> tuple[int, int, int, int, int]:
+        """Return (valid, tag, target, conf, useful) of table t + 1's row."""
+        value = int(storage[t].ram[keys[t][0]].value)
+        return (
+            value >> (3 + TARGET_BITS + TAG_BITS),
+            (value >> (3 + TARGET_BITS)) & TAG_MASK,
+            (value >> 3) & ((1 << TARGET_BITS) - 1),
+            (value >> 1) & 3,
+            value & 1,
+        )
+
+    old_target, new_target, other_target = 0x0100, 0x0200, 0x0300
+    _hit, _t, lookup = await _lookup(dut, PC_A, hist)
+    await _train(dut, PC_A, lookup, old_target, 1)  # allocate in table 1
+    _hit, _t, lookup = await _lookup(dut, PC_A, hist)
+    assert _unpack_hits(lookup) == (1, 0, 0)
+    await _train(dut, PC_A, lookup, old_target, 0)  # conf 1, useful
+    await _train(dut, PC_A, lookup, new_target, 0)  # wrong at conf 1
+    assert row(0) == (1, keys[0][1], old_target, 0, 1), row(0)
+    await _train(dut, PC_A, lookup, new_target, 0)  # wrong at conf 0: replace
+    useful = 0 if clears_useful else 1
+    assert row(0) == (1, keys[0][1], new_target, 0, useful), row(0)
+
+    # A mispredicted JALR with another tag for the same table 1 row.
+    other_tag = keys[0][1] ^ 1
+    other = [(keys[0][0], other_tag), keys[1], keys[2]]
+    await _train(dut, PC_A, _pack_lookup(other, (0, 0, 0)), other_target, 1)
+    if clears_useful:
+        assert row(0) == (1, other_tag, other_target, 0, 0), row(0)
+        assert row(1)[0] == 0, row(1)
+    else:
+        assert row(0) == (1, keys[0][1], new_target, 0, 0), row(0)
+        assert row(1) == (1, keys[1][1], other_target, 0, 0), row(1)
+
+
+@cocotb.test()
 async def test_allocates_above_provider(dut: Any) -> None:
     """A mispredicted JALR whose provider is table 1 allocates in table 2, which then provides."""
     await _start(dut)

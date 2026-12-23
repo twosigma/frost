@@ -3758,6 +3758,7 @@ module frost_rvfi_platform #(
       ) u_hang_triage (
           .i_clk              (i_clk),
           .i_rst              (rst_core),
+          .i_rst_next         (rst_core_next),
           .i_commit           (commit_vld),
           .i_timer_event      (mtimecmp_write_pulse),
           .i_cread_req        (data_memory_cached_read_enable),

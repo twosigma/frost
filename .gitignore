@@ -130,6 +130,9 @@ ci-reuse-*
 # Reused-model startup check logs and completion records.
 /tests/startup_sweep/
 
+# Selection, result and evidence of simulation reuse (tests/ci_sim_reuse.py)
+/.ci-sim-reuse/
+
 # Per-run simulation executables and their build manifests.
 /.ci-sim-models/
 /sim-model-export/

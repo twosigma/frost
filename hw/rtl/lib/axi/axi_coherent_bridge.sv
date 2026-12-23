@@ -266,7 +266,7 @@ module axi_coherent_bridge #(
                                                      input logic [SubIdBits-1:0] start);
     next_free = start;
     for (int k = int'(NumSubIds) - 1; k >= 0; k--) begin
-      if (!busy[SubIdBits'(int'(start)+k)]) next_free = SubIdBits'(int'(start) + k);
+      if (!busy[start+SubIdBits'(k)]) next_free = start + SubIdBits'(k);
     end
   endfunction
 

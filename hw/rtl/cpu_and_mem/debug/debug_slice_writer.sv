@@ -41,6 +41,13 @@
  * imem_predecode's port-A stage so the word is visible to fetch. soc_top
  * arbitrates requests: the debug module can wait, but a refused store snoop
  * becomes a sticky command error.
+ *
+ * Reset both sides together. i_rst can last one clock if i_rst_div4 is high
+ * when i_rst falls and a div4 edge releases it. The core side then leaves
+ * reset first, and the old completion count and FIFO read pointer can cross
+ * back to it. The writer accepts no request and reports no completion until
+ * two clocks after i_rst_div4 falls. By then both sides have reset and both
+ * synchronizers hold the cleared values.
  */
 module debug_slice_writer #(
     parameter int unsigned MEM_BYTE_ADDR_WIDTH = 18,
@@ -98,8 +105,14 @@ module debug_slice_writer #(
   logic stage_valid_q;
   logic [ReqBits-1:0] stage_q;
   logic accept;
+  // Hold off requests and completion until the core sees i_rst_div4 low.
+  (* ASYNC_REG = "TRUE" *) logic [1:0] restart_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) restart_q <= 2'b11;
+    else restart_q <= {restart_q[0], i_rst_div4};
+  end
   // Requests come from the SoC bus, which i_rst does not cover.
-  assign o_req_ready = !i_rst && (!stage_valid_q || fifo_ready);
+  assign o_req_ready = !i_rst && !restart_q[1] && (!stage_valid_q || fifo_ready);
   assign accept = i_req_valid && o_req_ready;
   always_ff @(posedge i_clk) begin
     if (i_rst) stage_valid_q <= 1'b0;
@@ -262,7 +275,7 @@ module debug_slice_writer #(
       done_count_core[i] = done_count_core[i+1] ^ done_gray_sync2[i];
     end
   end
-  assign o_all_done = (req_count_q == done_count_core);
+  assign o_all_done = !restart_q[1] && (req_count_q == done_count_core);
 
 `ifndef SYNTHESIS
   // The comparison is unnecessary when the bound covers every count distance.

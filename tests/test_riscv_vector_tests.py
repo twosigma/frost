@@ -1731,6 +1731,8 @@ def test_prebuilt_simulator_identity(
         with pytest.raises(ValueError, match="sources"):
             model.use_native(artifact)
         path.write_bytes(original)
+    (hw / "rtl/README.md").write_text("Documentation is not a source")
+    model.use_native(artifact)
     clean_binary = model.binary
     original = rtl.read_bytes()
     rtl.write_bytes(original + b"changed")

@@ -19,8 +19,8 @@ from typing import Any
 
 from cocotb.triggers import RisingEdge
 
-# Match file_to_bram.tcl's 64-word batches and word-zero reset rearm.
-BATCH_LIMIT = 64
+# jal x0, 0: file_to_bram.tcl keeps it at the reset entry during a load.
+PARKED_WORD = 0x0000006F
 
 
 def read_bram_image(path: Path) -> list[tuple[int, int]]:
@@ -38,6 +38,17 @@ def read_bram_image(path: Path) -> list[tuple[int, int]]:
             words.append((word_index * 4, int(token, 16)))
             word_index += 1
     return words
+
+
+def loader_order(words: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Order the writes of an image like file_to_bram.tcl.
+
+    The first word is parked before the others are written and replaced after
+    them. The board wrapper consumes the loader's hold and release commands, so
+    they never reach the programming port.
+    """
+    (address, first_word), *rest = words
+    return [(address, PARKED_WORD), *rest, (address, first_word)]
 
 
 async def _port_a_write(dut: Any, byte_address: int, word: int) -> None:
@@ -59,16 +70,8 @@ async def _port_a_idle(dut: Any) -> None:
 
 
 async def program_bram_image(dut: Any, words: list[tuple[int, int]]) -> None:
-    """Stream an image through the programming port exactly like file2bram."""
-    first = words[0] if words else None
+    """Write words in order through the programming port. The caller holds reset."""
     await RisingEdge(dut.i_clk_div4)
-    in_batch = 0
     for byte_address, word in words:
         await _port_a_write(dut, byte_address, word)
-        in_batch += 1
-        if in_batch >= BATCH_LIMIT and first is not None:
-            # The tcl rearms the board's image-load reset one-shot by
-            # rewriting the first word between batches.
-            await _port_a_write(dut, first[0], first[1])
-            in_batch = 0
     await _port_a_idle(dut)

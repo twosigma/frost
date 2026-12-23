@@ -909,8 +909,8 @@ test('manual serial commands reach the console without acquiring JTAG', async t 
 });
 
 test('image-reset hold times cover the half-rate and full-rate X3 board clocks', () => {
-    // xilinx_frost_subsystem.sv uses a 27-bit inactivity counter on
-    // CPU/4, plus the extension's 250 ms reset-synchronization margin.
+    // An FPGA image without the loader's command word counts 2^27 CPU/4
+    // cycles. The extension adds a 250 ms reset-synchronization margin.
     assert.equal(imageResetDelayMs(161132812), 3582);
     assert.equal(imageResetDelayMs(322265625), 1916);
     for (const invalid of [0, -161132812, Number.NaN, 1]) {

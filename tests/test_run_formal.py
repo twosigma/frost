@@ -4387,8 +4387,10 @@ FORMAL_TARGETS = [
     FormalTarget(
         "ittage_training.sby",
         "Indirect prediction holds the captured lookup; each table uses the retiring lookup's "
-        "bank and index, forwards a colliding write, and repairs an unowned provider",
-        tasks=("prove", "cover"),
+        "bank and index, forwards a colliding write, updates an owned provider's confidence, "
+        "usefulness and target, and repairs an unowned provider; a replaced target keeps "
+        "usefulness, or clears it with IttageReplaceClearsUseful",
+        tasks=("prove", "cover", "prove_clears_useful", "cover_clears_useful"),
     ),
     FormalTarget(
         "tage_history_owners.sby",
@@ -9347,6 +9349,14 @@ SBY_TASKS = [
     ("cover_four_way", "Cover property reachability with four ways"),
     ("bmc_unequal", "Bounded check starting from unequal table copies"),
     ("cover_unequal", "Cover scenarios starting from unequal table copies"),
+    (
+        "prove_clears_useful",
+        "Unbounded ITTAGE training checks with replacement clearing usefulness",
+    ),
+    (
+        "cover_clears_useful",
+        "ITTAGE training covers, including reuse of an entry replacement cleared",
+    ),
     (
         "size_select",
         "Slot-2 fields per slot-1 size equal the single reduction, any state.",
@@ -15180,7 +15190,7 @@ TWIN_COMPARISONS = {
     ),
     ("fp_engine_twin", "fp_engine_twin"): TwinComparison(
         primitive_points=43,
-        all_points=7779,
+        all_points=7850,
         top="fp_engine",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
@@ -15194,13 +15204,13 @@ TWIN_COMPARISONS = {
         ),
         registers=60,
         clock="i_clk",
-        gold_only_free=766,
-        gate_only_free=766,
+        gold_only_free=768,
+        gate_only_free=768,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("fp_engine_twin", "fp_engine_slim_twin"): TwinComparison(
         primitive_points=43,
-        all_points=4058,
+        all_points=4129,
         top="fp_engine",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
@@ -15214,8 +15224,8 @@ TWIN_COMPARISONS = {
         ),
         registers=42,
         clock="i_clk",
-        gold_only_free=449,
-        gate_only_free=449,
+        gold_only_free=451,
+        gate_only_free=451,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("store_queue_twin", "sq_twin"): TwinComparison(

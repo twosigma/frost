@@ -248,6 +248,11 @@ def _run_step(job: dict, name: str, condition: str | None = None) -> dict[str, A
     return step
 
 
+# A push skips these steps only for a pass with the same key
+# (tests/test_ci_sim_reuse.py).
+NOT_REUSED = "steps.reuse.outputs.run != 'false'"
+
+
 def _assert_workflow_routes(jobs: dict[str, Any]) -> None:
     """Count a producer only when its matrix reaches the intended command."""
     build = jobs["build-docker"]
@@ -309,11 +314,13 @@ def _assert_workflow_routes(jobs: dict[str, Any]) -> None:
     assert planner["env"]["EVENT"] == "${{ github.event_name }}"
     assert "tests/ci_sim_plan.py --image-root /workspace" in planner["run"]
     assert '--full "$FULL" --toggle "$TOGGLE" --event "$EVENT"' in planner["run"]
-    assert '--pa-width-sweep "$PA_WIDTH_SWEEP" >> "$GITHUB_OUTPUT"' in planner["run"]
+    assert '--pa-width-sweep "$PA_WIDTH_SWEEP" --reuse "$REUSE"' in planner["run"]
+    assert planner["run"].rstrip().endswith('"$MAIN_LIFETIME" >> "$GITHUB_OUTPUT"')
 
     ordinary = _run_step(
         jobs["test-verilator"],
         "Run Cocotb ${{ matrix.shard.name }} with Verilator (${{ matrix.mem_config }})",
+        NOT_REUSED,
     )
     assert ordinary["env"]["FROST_COCOTB_MEM_CONFIG"] == "${{ matrix.mem_config }}"
     assert ordinary["env"]["PYTEST_MARK"] == "${{ matrix.shard.pytest_mark }}"
@@ -330,7 +337,7 @@ def _assert_workflow_routes(jobs: dict[str, Any]) -> None:
 
     pa = jobs["test-pa-width"]
     assert pa["timeout-minutes"] == "${{ matrix.shard.timeout_minutes || 360 }}"
-    run = _run_step(pa, "Run aperture checks")
+    run = _run_step(pa, "Run aperture checks", NOT_REUSED)
     assert run["env"]["FROST_COCOTB_MEM_CONFIG"] == "bram"
     assert run["env"]["PA_TESTS"] == "${{ join(matrix.tests, ' ') }}"
     assert run["env"]["PA_WORKERS"] == "${{ matrix.shard.workers || 4 }}"
@@ -1116,7 +1123,7 @@ def test_extended_cocotb_job() -> None:
     for period in (1300, 3000):
         cfg = TEST_REGISTRY[f"soc_axil_async_{period}"]
         assert dict(cfg.extra_env)["FROST_SOC_AXIL_CPU_PERIOD_PS"] == str(period)
-        assert len(cfg.required_cases) == 21
+        assert len(cfg.required_cases) == 27
 
 
 @pytest.mark.parametrize(

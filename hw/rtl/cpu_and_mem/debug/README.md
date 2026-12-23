@@ -31,6 +31,15 @@ to cover the instruction memory pipeline. Its Gray code crosses back to
 the request clock through two registers. The bounds above exclude that
 delay, FIFO crossing, earlier requests and cancellation by reset.
 
+`i_rst_div4` must release on a divided-clock edge. `i_rst` can last one
+request clock if `i_rst_div4` is high when `i_rst` falls. The request side
+then leaves reset first, so the completion count and FIFO read pointer from
+before the reset can cross back to it. With `ASYNC_CPU_CLOCK=1`, `soc_top`
+synchronizes the request side's reset, and the divided side can leave reset
+first. In either order, `o_req_ready` and `o_all_done` stay low until two
+request-clock edges have sampled both resets low, when both synchronizers
+hold the cleared values.
+
 The external programming interface on `platform_top` and `frost` can run
 independently of debug traffic. The Xilinx board wrapper additionally
 asserts image-load reset on a programming write. The `debug_fence_test`
@@ -38,4 +47,5 @@ bench uses the independent interface, holds the port busy during a JTAG
 program-buffer patch, then alternates loader writes to a different row
 with free slots. It checks both patched instructions after FENCE.I.
 `debug_slice_writer` unit tests check the exact write, pop and completion
-timing and byte updates to a held mirror.
+timing, byte updates to a held mirror and the restart after one-clock and
+long resets.

@@ -28,6 +28,7 @@ from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 CLOCK_PERIOD_NS = 10
 QUIET_CYCLES = 40  # -GQUIET_CYCLES in the registry entry
 INPUTS = (
+    "i_rst_next",
     "i_commit",
     "i_timer_event",
     "i_cread_req",
@@ -116,3 +117,24 @@ async def test_takeover_never_shares_an_edge_with_a_cpu_byte(dut: Any) -> None:
             assert not busy, "the takeover shared an edge with a CPU byte"
         active_prev = active
     assert takeovers > 0, "the random pattern never let the block take over"
+
+
+@cocotb.test()
+async def test_reset_edge_launches_no_byte(dut: Any) -> None:
+    """The edge that raises i_rst ends the print, wherever the print has reached."""
+    await _start(dut)
+    for delay in range(20):
+        for _ in range(QUIET_CYCLES + 10):
+            await FallingEdge(dut.i_clk)
+            if int(dut.o_active.value):
+                break
+        else:
+            raise AssertionError("the block never took over the console")
+        for _ in range(delay):
+            await FallingEdge(dut.i_clk)
+        # i_rst takes the value of i_rst_next one edge later, as in soc_top.
+        for level in (1, 0):
+            dut.i_rst_next.value = level
+            await FallingEdge(dut.i_clk)
+            assert not int(dut.o_wr_en.value) and not int(dut.o_active.value), delay
+            dut.i_rst.value = level

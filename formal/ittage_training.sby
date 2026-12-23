@@ -1,28 +1,33 @@
 [tasks]
-prove
-cover
+prove prove_mode keeps_useful
+cover cover_mode keeps_useful
+prove_clears_useful prove_mode clears_useful
+cover_clears_useful cover_mode clears_useful
 
 [options]
-prove: mode prove
-prove: depth 3
-cover: mode cover
-cover: depth 4
+prove_mode: mode prove
+prove_mode: depth 3
+cover_mode: mode cover
+cover_mode: depth 4
 
 [engines]
 smtbmc boolector
 
 [script]
-read_slang --top ittage_predictor --single-unit -DSYNTHESIS -DITTAGE_TRAINING_PROOF riscv_pkg.sv sdp_dist_ram.sv ittage_predictor.sv
+keeps_useful: read_slang --top ittage_predictor --single-unit -DSYNTHESIS -DITTAGE_TRAINING_PROOF riscv_pkg.sv sdp_dist_ram.sv ittage_predictor.sv
+clears_useful: read_slang --top ittage_predictor --single-unit -DSYNTHESIS -DITTAGE_TRAINING_PROOF -GIttageReplaceClearsUseful=1 riscv_pkg.sv sdp_dist_ram.sv ittage_predictor.sv
 hierarchy -top ittage_predictor
 script free_undefined.ys
 # Power-up contents are independent, including in the lookup and training copies.
 delete t:$meminit t:$meminit_v2
 prep -top ittage_predictor -flatten
 select -assert-count 12 t:$mem_v2
-prove: chformal -cover -remove
-cover: chformal -assert -remove
-prove: select -assert-count 32 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+prove_mode: chformal -cover -remove
+cover_mode: chformal -assert -remove
+prove_mode: select -assert-count 35 t:$check r:FLAVOR=assert %i
+# With clears_useful, one more cover per table: the next training reuses the entry.
+cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
+cover_clears_useful: select -assert-count 12 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

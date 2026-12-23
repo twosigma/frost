@@ -1,0 +1,80 @@
+name: Look for an earlier pass
+description: Decide whether a simulation job can reuse an earlier pass, and keep only the files in its key
+inputs:
+  plan:
+    description: What each simulation job of the run sees, with its key (sim_keys of build-docker)
+    required: true
+  label:
+    description: The job's matrix row, as tests/ci_sim_plan.py names it
+    required: true
+  matrix:
+    description: The job's whole matrix row, as JSON
+    required: true
+  name:
+    description: The name under which GitHub lists the job
+    required: true
+  attempt:
+    description: The number under which GitHub lists this attempt of the job
+    required: true
+outputs:
+  run:
+    description: false if the job's checks passed before with the same inputs
+    value: ${{ steps.decide.outputs.run }}
+  key:
+    description: The job's key, or nothing if this run does not reuse passes
+    value: ${{ steps.select.outputs.key }}
+  seed:
+    description: The seed that the key gives the job, or nothing
+    value: ${{ steps.select.outputs.seed }}
+runs:
+  using: composite
+  steps:
+    - id: select
+      shell: bash
+      env:
+        PLAN: ${{ inputs.plan }}
+        LABEL: ${{ inputs.label }}
+        MATRIX: ${{ inputs.matrix }}
+      run: >-
+        python3 tests/ci_sim_reuse.py select
+        --plan "$PLAN" --job "$GITHUB_JOB" --label "$LABEL" --matrix "$MATRIX"
+
+    # No entry has the exact name, so the cache returns the newest one with the
+    # prefix. After a failed restore there is no matched name, and the job runs.
+    - id: state
+      if: steps.select.outputs.key != ''
+      continue-on-error: true
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: .ci-sim-reuse/state
+        key: ${{ steps.select.outputs.prefix }}newest
+        restore-keys: ${{ steps.select.outputs.prefix }}
+
+    # The record holds the digest of each file, so evidence of another
+    # attempt, or a part of it, makes the job run.
+    - id: evidence
+      if: steps.select.outputs.evidence != '' && steps.state.outputs.cache-matched-key != ''
+      continue-on-error: true
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: .ci-sim-reuse/evidence
+        key: ${{ steps.select.outputs.evidence }}newest
+        restore-keys: ${{ steps.select.outputs.evidence }}
+
+    # The cache does not tell whether a later attempt failed. Before the job
+    # reuses a pass, it asks GitHub how every attempt of the job on main ended.
+    - id: decide
+      shell: bash
+      env:
+        PLAN: ${{ inputs.plan }}
+        LABEL: ${{ inputs.label }}
+        MATRIX: ${{ inputs.matrix }}
+        NAME: ${{ inputs.name }}
+        ATTEMPT: ${{ inputs.attempt }}
+        MATCHED: ${{ steps.state.outputs.cache-matched-key }}
+        GH_TOKEN: ${{ github.token }}
+      run: >-
+        python3 tests/ci_sim_reuse.py decide
+        --plan "$PLAN" --job "$GITHUB_JOB" --label "$LABEL" --matrix "$MATRIX"
+        --name "$NAME" --attempt "$ATTEMPT"
+        --matched "$MATCHED" --force "$FROST_SIM_REUSE_FORCE"

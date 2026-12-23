@@ -565,13 +565,13 @@ floating-point registers it uses. Program images supply the
 instruction and data memories independently of reset.
 
 `platform_top.i_power_on_rst` is an asynchronous power-on request, separate
-from system reset. Assert both before the first clock edges and keep the
-selected CPU clock running during reset (`i_cpu_clk` when `ASYNC_CPU_CLOCK=1`,
-otherwise `i_clk`). With independent clocks, power-on reset asynchronously
-sets the SoC and NIC reset registers so the DMA crossing starts in reset
-even if a request is pending at power-up. The preset releases through a
-two-stage SoC synchronizer. Keep system reset asserted through power-on
-reset so both ends of the crossing reset together.
+from system reset. Assert both before the first clock edges and keep `i_clk`,
+`i_clk_div4` and, with `ASYNC_CPU_CLOCK=1`, `i_cpu_clk` running during reset
+(see the [SoC guide](soc_top/README.md)). With independent clocks, power-on
+reset asynchronously sets the SoC and NIC reset registers so the DMA crossing
+starts in reset even if a request is pending at power-up. The preset releases
+through a two-stage SoC synchronizer. Keep system reset asserted through
+power-on reset so both ends of the crossing reset together.
 The core synchronizes the power-on request before synchronously resetting
 the debug transport handshake and the debug module's pending DMI request.
 These survive system reset. TCK reset asserts asynchronously, releases after
