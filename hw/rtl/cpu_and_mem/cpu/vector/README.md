@@ -73,11 +73,12 @@ the write drains, and keeps its final exception pulse visible before idle.
 The numeric build option `FROST_VEC_FP_ROLLING` defaults to `0`. Set it to
 `1` to read ahead within one instruction. The production engine also
 requires split issue, predecoded overlap, registered hazards, two lanes,
-VLEN 256 and registered VRF data. The register file keeps its five reads
-and two writes. A nonempty stream must start at element zero. This applies to
-FP16 and FP32 `vfadd`, `vfmul`, `vfmacc`, `vfwmul`, `vfwmacc` and
-FP16 to FP32 `vfwcvt.f.f.v` when overlap is allowed, the widest operand
-spans multiple registers and neither side uses forwarding. The executor
+VLEN 256 and registered VRF data. Elaboration of `cpu_ooo` fails if the
+option is set without the vector unit or at another VLEN. The register file
+keeps its five reads and two writes. A nonempty stream must start at element
+zero. This applies to FP16 and FP32 `vfadd`, `vfmul`, `vfmacc`, `vfwmul`,
+`vfwmacc` and FP16 to FP32 `vfwcvt.f.f.v` when overlap is allowed, the widest
+operand spans multiple registers and neither side uses forwarding. The executor
 keeps the entire mask and uses absolute element offsets. The penultimate
 pair step saves the last pair and replaces the operand snapshot. A masked
 pair can step without launching either lane. A stall holds the pair and
@@ -281,7 +282,8 @@ The numeric build option `FROST_DOT_FP_PAIR` defaults to `0`. Set it to `1`
 to let one FP instruction execute beside packed dots at VLEN 256. The
 register file keeps its five reads and two writes, and the FP executor uses
 the ports in clocks the integer side leaves free. The cocotb runner and the
-FPGA build accept only an explicit `0` or `1`.
+FPGA build accept only an explicit `0` or `1`. Elaboration of `cpu_ooo` fails
+if the option is set without the vector unit, packed dots or VLEN 256.
 
 These unmasked forms share the ports when they start at zero and fill their
 register groups:
@@ -340,8 +342,11 @@ can be used independently. FROST already provides F and half-width transfers.
 | `FROST_ZFBFMIN` | 0 | `fcvt.s.bf16` and `fcvt.bf16.s` through the scalar FP engine |
 | `FROST_VECTOR_ZVFBFMIN` | 0 | `vfwcvtbf16.f.f.v` and `vfncvtbf16.f.f.w` with VECTOR |
 | `FROST_VECTOR_ZVFBFWMA` | 0 | `vfwmaccbf16.vv` and `vfwmaccbf16.vf` with both minima |
-| `FROST_VECTOR_BF16_ROLLING` | 0 | Look ahead one register group with Zvfbfmin |
+| `FROST_VECTOR_BF16_ROLLING` | 0 | Look ahead one register group with Zvfbfmin at VLEN 256 |
 | `FROST_VECTOR_ZVFH` | 1 | Binary16 arithmetic and FLI.H, independent of BF16 and Zvfhmin |
+
+Elaboration of `cpu_ooo` fails if a switch is not `0` or `1`, or if a
+prerequisite in the table is missing.
 
 Use e16 with mf4, mf2, m1, m2 or m4. Both MACs accumulate into old FP32
 vd with a single rounding. Neither narrow source may overlap vd. A conversion

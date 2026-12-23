@@ -4771,6 +4771,9 @@ Four explicit cocotb selectors check within-instruction FP read-ahead at
 VLEN 256. Run each once with `FROST_VEC_FP_ROLLING=0` and again with
 `FROST_VEC_FP_ROLLING=1`. The default is zero. The runner rejects empty,
 bare, conflicting and nonnumeric settings before invoking Verilator.
+`test_vec_fp_rolling.py` checks those rejections. It also elaborates `cpu_ooo`
+with read-ahead, port sharing and BF16 read-ahead set on cores that have no
+hardware for them, and requires one error for each option.
 
 * `vec_fp_random` checks SoftFloat results, write strobes, return ownership,
   mask and tail preservation, launch dates and completion flags. It sweeps
