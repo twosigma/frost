@@ -305,6 +305,15 @@ set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
 set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
     -from [get_cells -hierarchical -filter {NAME =~ "*/u_dtm/ack_toggle_q_reg"}] \
     -to [get_pins -hierarchical -filter {NAME =~ "*/u_dtm/ack_sync1_reg/D"}]
+# The cancel level and its echo cross like the toggles above.
+set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
+    -from [get_cells -hierarchical -filter {NAME =~ "*/u_dtm/cancel_q_reg*"}] \
+    -to [get_pins -hierarchical -filter {NAME =~ "*/u_dtm/cancel_sync1_reg/D"}]
+set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
+    -from [get_cells -hierarchical -filter {NAME =~ "*/u_dtm/cancel_sync2_reg*"}] \
+    -to [get_pins -hierarchical -filter {NAME =~ "*/u_dtm/cancel_ack_sync1_reg/D"}]
+# The PCS samples its static loopback control from the CPU/4 domain.
+set_max_delay -datapath_only 3.0 -from [get_cells {u_eth1g/u_ctrl_div4_sync/stage_q_reg[1][*]}] -to $pcs_clk
 set_max_delay -datapath_only [expr {1.5 * $fast_period}] -from [get_cells -hierarchical -filter {
     IS_SEQUENTIAL && (NAME =~ "*/u_dtm/req_op_q_reg*" || NAME =~ "*/u_dtm/req_addr_q_reg*" ||
                       NAME =~ "*/u_dtm/req_data_q_reg*")}] -to $core_clk
