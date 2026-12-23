@@ -9167,6 +9167,32 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_PREFETCH=0",
         ),
     ),
+    "cpu_top_vec_capability_traps": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_capability_traps",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "Zyhybrid, VLEN 256: a strided access that runs past ddc's bounds with "
+            "a timer interrupt between its elements, and in Debug Mode"
+        ),
+        required_cases=(
+            "interrupt_between_elements_then_capability_fault",
+            "capability_fault_in_debug_mode",
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GSIM_FAST_MAINT=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=4096",
+            "-GL2_PREFETCH=0",
+        ),
+        include_in_pytest=False,
+    ),
     "cpu_top_debug_vector": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_vector",
         hdl_toplevel_module="cpu_top",

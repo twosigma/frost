@@ -67,6 +67,7 @@
     "vec_head_mmu_v256": 15,
     "vec_head_controls_v256": 16,
     "vec_unit_offhead_v256": 36,
-    "vec_unit_memorder_v256": 15
+    "vec_unit_memorder_v256": 15,
+    "cpu_top_vec_capability_traps": 300
   }
 }

@@ -274,6 +274,9 @@ LOCAL_GROUPS = {
     "RVY vector head check with an option that is off by default, run by name": [
         f"vec_head_mmu_rvy_stride_span_v{vlen}" for vlen in (128, 256, 512)
     ],
+    "RVY vector capability faults beside interrupts and in Debug Mode, run by the hybrid RVY build job": [
+        "cpu_top_vec_capability_traps"
+    ],
     "RVY directed programs, which the RVY LLVM assembles": [
         rvy_directed_lane(profile, source)
         for profile, sources in RVY_DIRECTED_PROGRAMS.items()
