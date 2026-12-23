@@ -291,6 +291,7 @@ PLAIN_NAMES = frozenset(
             byteorder executable maxsize platform stdlib_module_names version_info
         """,
         "textwrap": "dedent indent",
+        "tomllib": "TOMLDecodeError loads",
         "typing": "NamedTuple NewType Protocol TYPE_CHECKING TypeVar cast",
         "urllib.parse": "quote",
         "yaml": "safe_load",
@@ -306,8 +307,8 @@ PLAIN_ATTRIBUTES = frozenset(
     """
     __name__ add append appendleft args as_posix bit_count bit_length capitalize
     casefold center clear copy count cwd decode default_factory deleter
-    denominator difference difference_update discard elements encode end endswith
-    exists expandtabs extend extendleft filename find findall finditer flags
+    denominator difference difference_update digest discard elements encode end
+    endswith exists expandtabs extend extendleft filename find findall finditer flags
     format from_bytes fromhex fromkeys fullmatch get getter glob group groupdict
     groups hex hexdigest index insert intersection intersection_update
     is_absolute is_dir is_file is_integer isalnum isalpha isascii isdecimal
@@ -417,8 +418,26 @@ STORING = frozenset({"dataclasses.field", "logging.getLogger", "pytest.param"})
 DATA = (ast.Constant, ast.Dict, ast.JoinedStr, ast.List, ast.Tuple)
 # The one attribute of another package that a bench replaces.
 PATCHED = "cocotb.handle.HierarchyObject.__getattr__"
-# The functions that import a module by its name.
-IMPORTERS = ("builtins.__import__", "importlib.__import__", "importlib.import_module")
+# The name of pytest, or of the package in which it keeps its modules, in a text.
+PYTEST_WORD = re.compile(r"(?<!\w)_?pytest(?!\w)")
+# The methods of texts and containers. A plain function may give one such a text,
+# whatever object it gets.
+TEXT_METHODS = frozenset(
+    """
+    add append appendleft count difference difference_update discard endswith
+    extend extendleft find format get index insert intersection
+    intersection_update isdisjoint issubset issuperset join lstrip partition pop
+    remove removeprefix removesuffix replace rfind rindex rpartition rsplit rstrip
+    setdefault split startswith strip symmetric_difference union update
+    """.split()
+)
+# The special methods that can take the place of such a method or get its text.
+ACCESS_METHODS = frozenset(
+    """
+    __contains__ __delitem__ __eq__ __getattr__ __getattribute__ __getitem__
+    __missing__ __setitem__
+    """.split()
+)
 # The two functions in the tests that load a file by its path. A function must
 # match one of them. BASE is the directory, ROOT or PERF_MODELING.
 LOADERS = (
@@ -820,9 +839,23 @@ def _elements(node: ast.expr) -> list[ast.expr]:
     return []
 
 
-def _is_pytest(name: object) -> bool:
-    """Return whether a text is the name of pytest or of a module in it."""
-    return isinstance(name, str) and name.partition(".")[0] in {"pytest", "_pytest"}
+def _is_pytest(name: str) -> bool:
+    """Return whether a name is that of pytest or of a module in it."""
+    return name.partition(".")[0] in {"pytest", "_pytest"}
+
+
+def _has_pytest(node: ast.AST) -> bool:
+    """Return whether code is a text with the name of pytest in it."""
+    text = node.value if isinstance(node, ast.Constant) else None
+    if isinstance(text, bytes):
+        text = text.decode("latin-1")
+    return isinstance(text, str) and PYTEST_WORD.search(text) is not None
+
+
+def _mark_name(name: str) -> str:
+    """Return what follows pytest.mark. in a name, or nothing."""
+    parts = name.split(".", 2)
+    return parts[2] if parts[:2] == ["pytest", "mark"] and len(parts) > 2 else ""
 
 
 def _names(target: ast.AST) -> Iterator[str]:
@@ -832,10 +865,19 @@ def _names(target: ast.AST) -> Iterator[str]:
             yield node.id
 
 
+def _identifiers(node: ast.AST) -> Iterator[str]:
+    """Yield the names that stand in a node itself, and not in its parts."""
+    for _, value in () if isinstance(node, ast.Constant) else ast.iter_fields(node):
+        for each in value if isinstance(value, list) else [value]:
+            if isinstance(each, str):
+                yield each
+
+
 # The rules work on the names that code uses. Source finds where each name can
 # come from by the scope rules of Python (section 4.2.2 of its reference). It
 # does not follow the order of execution: a name stands for everything that is
-# ever bound to it.
+# ever bound to it. It does not know how Python changes private names in a
+# class, so parsed refuses those.
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -915,11 +957,18 @@ class Source:
         self.attributes: set[str] = set()
         # Whether an import statement anywhere in the file loads pytest.
         self.imports_pytest = False
-        # The functions that get the name of such a module as a text.
-        self.named_pytest: list[tuple[Scope, ast.expr]] = []
+        # The calls and class statements with the name of pytest in a text between
+        # their parentheses, and whether each is outside of all others.
+        self.named_pytest: dict[tuple[Scope, ast.Call | ast.ClassDef], bool] = {}
+        # Those whose parentheses _visit is in.
+        self._calls: list[tuple[Scope, ast.Call | ast.ClassDef]] = []
+        # The names of outer scopes that a function binds, and which are global.
+        self._outer: dict[tuple[Scope, str], bool] = {}
         additions: list[tuple[Scope, str, list[ast.expr]]] = []
         for statement in self.tree.body:
             self._visit(statement, self.scope, additions)
+        for scope, name in self._outer:
+            self._share(scope, name)
         # What a list gets later counts like what it starts with.
         for scope, name, values in additions:
             for owner in scope.owners(name):
@@ -938,6 +987,38 @@ class Source:
         named = [name for name in bases if name.startswith(COLLECTED)]
         return {*reach(named, lambda name: bases.get(name, []))}
 
+    @functools.cached_property
+    def private(self) -> str:
+        """Return where a class first has a private name, such as __load.
+
+        In class Late, Python reads that name as _Late__load. Other code and pytest
+        can use it under this name, which the text of the file does not show.
+        """
+        for node, scope in self.scopes.items():
+            around = [each.kind for each in scope.outside()]
+            # The outermost classes contain all others.
+            if around[0] == "class" and around.count("class") == 1:
+                for part in ast.walk(node):
+                    for name in _identifiers(part):
+                        if name.startswith("__") and not name.endswith("__"):
+                            line = getattr(part, "lineno", "?")
+                            return f"line {line}: a class has the private name {name}"
+        return ""
+
+    @functools.cached_property
+    def nodes(self) -> dict[Scope, ast.AST]:
+        """Return the code that each scope belongs to."""
+        return {scope: node for node, scope in self.scopes.items()}
+
+    @functools.cached_property
+    def arguments(self) -> set[str]:
+        """Return the names that calls give their arguments."""
+        return {
+            node.arg
+            for node in ast.walk(self.tree)
+            if isinstance(node, ast.keyword) and node.arg
+        }
+
     def _open(self, node: ast.AST, kind: str, parent: Scope) -> Scope:
         """Start the scope of a class, function or comprehension."""
         self.scopes[node] = Scope(kind, parent)
@@ -949,6 +1030,27 @@ class Source:
         """Record that a name gets a value."""
         scope.sites.setdefault(name, []).append(Site(kind, node, scope, origin))
 
+    def _share(self, scope: Scope, name: str) -> None:
+        """Add the values that a function gives a name to the scope that owns it."""
+        values = [
+            site
+            for site in scope.sites[name]
+            if not isinstance(site.node, (ast.Global, ast.Nonlocal))
+        ]
+        if self._outer[scope, name]:
+            # The module itself may have no value for the name, or a builtin.
+            if values:
+                self.scope.sites.setdefault(name, []).extend(values)
+            return
+        for owner in scope.outside():
+            if (
+                owner.kind == "function"
+                and (owner, name) not in self._outer
+                and name in owner.sites
+            ):
+                owner.sites[name] += values
+                return
+
     def _visit(self, node: ast.AST, scope: Scope, additions: list[Any]) -> None:
         """Record the names that a node binds, and those of its parts."""
         part: ast.AST
@@ -956,11 +1058,16 @@ class Source:
             if not isinstance(node, ast.Lambda):
                 kind = "class" if isinstance(node, ast.ClassDef) else "def"
                 self._bind(scope, node.name, kind, node)
-            for part in (*_outer_parts(node), *_annotations(node)):
-                self._visit(part, scope, additions)
+                for part in node.type_params:
+                    self._visit(part, scope, additions)
             if isinstance(node, ast.ClassDef):
+                for part in node.decorator_list:
+                    self._visit(part, scope, additions)
+                self._given(node, [*node.bases, *node.keywords], scope, additions)
                 inner = self._open(node, "class", scope)
             else:
+                for part in (*_outer_parts(node), *_annotations(node)):
+                    self._visit(part, scope, additions)
                 inner = self._open(node, "function", scope)
                 for argument in _arguments(node.args):
                     self._bind(inner, argument.arg, "parameter", argument)
@@ -983,15 +1090,31 @@ class Source:
             return
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
             self.attributes.add(node.attr)
-        if isinstance(node, ast.Call):
-            values = [*node.args, *(each.value for each in node.keywords)]
-            if any(isinstance(e, ast.Constant) and _is_pytest(e.value) for e in values):
-                self.named_pytest.append((scope, node.func))
+        if self._calls and _has_pytest(node):
+            for call in self._calls:
+                self.named_pytest[call] = call is self._calls[0]
         self._bindings(node, scope)
         if scope.kind != "function" and (added := _added(node)) is not None:
             additions.append((scope, *added))
+        if isinstance(node, ast.Call):
+            self._visit(node.func, scope, additions)
+            self._given(node, [*node.args, *node.keywords], scope, additions)
+            return
         for part in ast.iter_child_nodes(node):
             self._visit(part, scope, additions)
+
+    def _given(
+        self,
+        node: ast.Call | ast.ClassDef,
+        parts: list[ast.expr | ast.keyword],
+        scope: Scope,
+        additions: list[Any],
+    ) -> None:
+        """Visit what stands between the parentheses of a call or class statement."""
+        self._calls.append((scope, node))
+        for part in parts:
+            self._visit(part, scope, additions)
+        self._calls.pop()
 
     def _bindings(self, node: ast.AST, scope: Scope) -> None:
         """Record the names that a simple statement or expression binds."""
@@ -1017,8 +1140,10 @@ class Source:
                 else:
                     parts.append((target, node.value))
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            kind = "declared" if node.value is None else "value"
-            self._bind(scope, node.target.id, kind, node.value or node)
+            # Without a value, a name in parentheses does not belong to this scope.
+            if node.value or node.simple:
+                kind = "value" if node.value else "declared"
+                self._bind(scope, node.target.id, kind, node.value or node)
         elif isinstance(node, ast.NamedExpr):
             # The name belongs to the scope around the comprehensions.
             owner = next(e for e in scope.outside() if e.kind != "comprehension")
@@ -1041,6 +1166,7 @@ class Source:
             self._bind(scope, node.name, "other", node)
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
             for name in node.names:
+                self._outer[scope, name] = isinstance(node, ast.Global)
                 self._bind(scope, name, "other", node)
         elif isinstance(node, ast.Delete):
             parts += [(target, node) for target in node.targets]
@@ -1060,8 +1186,8 @@ class Source:
 
 def _is_pytest_decorator(node: ast.expr) -> bool:
     """Return whether a decorator is pytest.<name>, other than a hook."""
-    name = _dotted(_function(node))
-    return name.startswith("pytest.") and name != "pytest.hookimpl"
+    outer, _, name = _dotted(_function(node)).partition(".")
+    return outer == "pytest" and name not in {"", "hookimpl"}
 
 
 def _fixture_name(node: ast.AST) -> str | None:
@@ -1217,9 +1343,10 @@ def own_tests(tree: ast.Module) -> bool:
     """
     source = Source(tree)
     for scope in source.scopes.values():
-        for site in scope.sites.get("pytest", []):
-            if site.kind != "import" or site.origin:
-                return False
+        if "pytest" in scope.sites:
+            for site in scope.sites["pytest"]:
+                if site.kind != "import" or site.origin:
+                    return False
     bound: list[str] = []
     for scope in filter(_runs_on_import, source.scopes.values()):
         for name, sites in scope.sites.items():
@@ -1257,7 +1384,7 @@ def own_tests(tree: ast.Module) -> bool:
                     return False
             elif node.name in HOST_FORBIDDEN:
                 return False
-            if node.name.startswith("pytest"):
+            if node.name[:6] == "pytest":
                 return False
     if _requested_fixtures(tree) is None:
         return False
@@ -1427,6 +1554,8 @@ def parsed(data: bytes) -> Source:
             source = parsed_files()[data] = Source(data)
         except (SyntaxError, ValueError, MemoryError) as error:
             raise RuleError(f"cannot be parsed: {error}") from error
+    if source.private:
+        raise RuleError(source.private)
     return source
 
 
@@ -1622,7 +1751,7 @@ class Names(Tree):
         """Return everything that a name can stand for, given Scope.owners."""
         key = (path, owners, name, attributes, calls)
         if key not in self.known:
-            # In a class, a name with two leading underscores means another one.
+            # Python itself gives names such as __class__ and __loader__ a value.
             if name.startswith("__") and name not in {*SPECIAL_NAMES, *FILE_NAMES}:
                 raise RuleError(f"uses the name {name}")
             found: list[Meaning] = []
@@ -1979,6 +2108,8 @@ class Plain:
     )
     # The attributes that it uses on values.
     attributes: set[str] = dataclasses.field(default_factory=set)
+    # Whether a function in it has an import statement.
+    imports: bool = False
 
 
 class PlainReader:
@@ -2028,6 +2159,7 @@ class PlainReader:
                 self._visit(part, scope)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             # Loading checks what a function imports when it runs.
+            self.found.imports = True
             if scope.kind != "function" or node.names[0].name == "*":
                 self._refuse(node, "an import outside a function is not plain")
         elif isinstance(node, PLAIN_NODES):
@@ -2206,7 +2338,7 @@ class PlainCode(Names):
         self.attributes: dict[Code | Use, set[str]] = {}
         self.types: set[tuple[Code, bool]] = set()
 
-    def problem(self, code: Code) -> str:
+    def problem(self, code: Code | Use) -> str:
         """Explain why code is not plain, or return an empty string.
 
         Code is plain if its own text is, and all code that it names is. That
@@ -2294,7 +2426,8 @@ class PlainCode(Names):
             if kind not in {*VALUES, "def", "class", "declared", "deleted"}:
                 raise RuleError(f"uses {use.name}, which is not plain")
             if self.is_collected(found):
-                raise RuleError(f"uses {use.name}, which pytest collects")
+                reason = "which pytest collects"
+                raise RuleError(f"uses {use.name}, {reason}")
             if self.is_hook(found):
                 raise RuleError(f"uses the hook {found.name}")
             # The first rebinds a name of a module. The second may move a file,
@@ -2507,10 +2640,10 @@ class Commit(PlainCode):
         self, name: Meaning, use: str, found: Stored, problem: str
     ) -> list[tuple[Code, str]]:
         """Read what a name in a value stands for."""
-        if isinstance(name, External) and name.name.startswith("pytest.mark."):
-            if name.name.count(".") > 2:
+        if isinstance(name, External) and (mark := _mark_name(name.name)):
+            if "." in mark:
                 raise RuleError(problem)
-            found.marks.add(name.name.rpartition(".")[2])
+            found.marks.add(mark)
             found.foreign |= use != "marks"
             return []
         if isinstance(name, Binding):
@@ -2535,13 +2668,13 @@ class Commit(PlainCode):
         if "**" in keywords or any(isinstance(e, ast.Starred) for e in node.args):
             raise RuleError(problem)
         values = [code.part(each) for each in (*node.args, *keywords.values())]
-        if name.startswith("pytest.mark.") and name.count(".") == 2:
+        if (mark := _mark_name(name)) and "." not in mark:
             # A mark that is called with one function marks the function.
             if len(values) == len(node.args) == 1 and not isinstance(
                 node.args[0], DATA
             ):
                 raise RuleError(f"may mark {ast.unparse(node.args[0])}")
-            found.marks.add(name.rpartition(".")[2])
+            found.marks.add(mark)
             found.foreign |= use != "marks"
             return [(each, "kept") for each in values]
         if name == "builtins.getattr" and len(values) == len(node.args) == 2:
@@ -2675,8 +2808,8 @@ class Commit(PlainCode):
             return False
         node = found.site.node
         function = node.func if isinstance(node, ast.Call) else node
-        name = self.dotted(found.code.part(function))
-        return not found.attributes and bool(re.fullmatch(r"pytest\.mark\.\w+", name))
+        mark = _mark_name(self.dotted(found.code.part(function)))
+        return not found.attributes and mark.isidentifier()
 
     def is_wrapper(self, found: Meaning, called: bool) -> bool:
         """Return whether a decorator only defines and returns a function.
@@ -2749,25 +2882,20 @@ class Commit(PlainCode):
 
         return reach(sorted(files), step)
 
-    def uses_pytest(self, path: str) -> bool:
+    def uses_pytest(self, path: str, files: Iterable[str] = ()) -> bool:
         """Return whether a file loads pytest anywhere, also in code that never runs.
 
-        It can do so by an import statement, or by giving the name to a function
-        that imports it.
+        It can do so by an import statement, or by a call that gets the name in a
+        text. The files are all that are loaded together with this one. Without
+        them, only the file itself and what it loads count.
         """
         source = self.source(path)
-        if source.imports_pytest:
+        try:
+            if source.named_pytest:
+                Calls(self, files or self.loaded_by([path])).check(path)
+        except RuleError:
             return True
-        for scope, function in source.named_pytest:
-            try:
-                names = self.stands_for(Code(path, scope, function))
-                found = [each for name in names for each in self.objects(name)]
-            except RuleError:
-                # An unknown function could load it too.
-                return True
-            if any(External(name) in found for name in IMPORTERS):
-                return True
-        return False
+        return source.imports_pytest
 
     def check_sources(self, path: str, sources: Iterable[str]) -> None:
         """Refuse parameters from another file that has to do with pytest.
@@ -2775,11 +2903,11 @@ class Commit(PlainCode):
         Neither that file nor a file that it loads may load pytest anywhere.
         """
         for source in sorted({*sources} - {path}):
-            for each in self.loaded_by([source]):
-                if self.uses_pytest(each):
-                    raise RuleError(
-                        f"{path} takes data from {source}: {each} uses pytest"
-                    )
+            files = self.loaded_by([source])
+            for each in files:
+                if self.uses_pytest(each, files):
+                    reason = f"{each} uses pytest"
+                    raise RuleError(f"{path} takes data from {source}: {reason}")
 
     def check_fixtures(
         self, path: str, requested: set[str], beside: set[str], own: set[str]
@@ -2889,6 +3017,8 @@ class Loading:
         self.files: set[str] = set()
         # The files whose data goes to the tests of a host test as parameters.
         self.sources: set[str] = set()
+        # The classes that it defines.
+        self.classes: set[ast.AST] = set()
         # The names of a host test that were checked.
         self.brought: set[tuple[tuple[Scope, ...], str]] = set()
         self._block(self.source.tree.body, self.source.scope)
@@ -3011,6 +3141,7 @@ class Loading:
         """Check what defining a class runs."""
         self._bound(code, node.name)
         self._inner_imports(code)
+        self.classes.add(node)
         # Each part of a test class counts by itself, because a decorator or a
         # statement in it could change the class or a test.
         test = self.host and node.name in self.source.test_classes
@@ -3040,7 +3171,7 @@ class Loading:
         values = [] if call is None else [*call.args, *_keywords(call).values()]
         if name == "pytest.fixture":
             self._fixture(code, call)
-        elif name.startswith("pytest.mark."):
+        elif _mark_name(name):
             self._mark(code, call)
         elif found and all(self.commit.is_mark(each) for each in found) and not call:
             pass
@@ -3086,6 +3217,10 @@ class Loading:
         others = [each for key, each in values.items() if key not in {"params", "ids"}]
         if not all(isinstance(each, ast.Constant) for each in others):
             raise RuleError("computes the arguments of pytest.fixture")
+        name = getattr(values.get("name"), "value", None)
+        if name is not None and not isinstance(name, str):
+            # pytest keeps such a name as it is, so "1" is another fixture than 1.
+            raise RuleError(f"gives a fixture the name {name!r}, which is no text")
 
     def _assignment(self, code: Code, node: ast.Assign | ast.AnnAssign) -> None:
         """Check an assignment to names, or a plain assignment."""
@@ -3145,6 +3280,235 @@ class Loading:
                 self._store(map(code.part, values))
                 return
         raise RuleError(problem)
+
+
+class Calls:
+    """Check the calls that get the name of pytest in a text.
+
+    Such a call counts like an import of pytest, also in code that never runs,
+    unless it is clear that it loads nothing. The files are loaded together, and
+    Loading made sure that each name in them has only the values that Source finds.
+    """
+
+    def __init__(self, commit: Commit, files: Iterable[str]) -> None:
+        """Start without any known code."""
+        self.commit = commit
+        self.files = {*files}
+        # What is_closed returned.
+        self.closed: dict[Code | Use, bool] = {}
+
+    def _is_checked_class(self, found: Meaning) -> bool:
+        """Return whether a name stands for a class that Loading checked.
+
+        It has no metaclass, so using the class in an annotation runs no code. A
+        decorator other than dataclass could give the name to something else.
+        """
+        return (
+            isinstance(found, Binding)
+            and not found.attributes
+            and found.path in self.files
+            and found.site.node in self.commit.loads[found.path].classes
+            and all(
+                self.commit.dotted(found.code.part(_function(each)))
+                == "dataclasses.dataclass"
+                and not getattr(each, "args", ())
+                for each in getattr(found.site.node, "decorator_list", ())
+            )
+        )
+
+    def _annotated(self, code: Code) -> Iterator[Use]:
+        """Yield the names in annotations that have to stand for closed code.
+
+        Python and decorators such as dataclass use the objects in annotations, and
+        that can run code of their classes. While files are loaded, all objects come
+        from plain code. A function that has not run yet can make others.
+        """
+        outside = {*code.scope.outside()}
+        plain = self.commit.source(code.path).plain[code.node]
+        for scope, annotation in plain.annotations:
+            parts: list[ast.AST] = [annotation]
+            for part in parts:
+                base, attributes = _split(part)
+                if not isinstance(base, ast.Name):
+                    parts += ast.iter_child_nodes(base)
+                    continue
+                owners = scope.owners(base.id)
+                if not outside.isdisjoint(owners) and not all(
+                    isinstance(each, External) or self._is_checked_class(each)
+                    for each in self.commit.stands_for(code.part(part, scope))
+                ):
+                    yield Use(code.path, owners, base.id, attributes, "type")
+
+    def is_closed(self, code: Code) -> bool:
+        """Return whether code is plain, stands in the files and imports nothing.
+
+        The same holds for all code that it can run.
+        """
+        users: dict[Code | Use, list[Code | Use]] = {}
+        # What is not closed by itself.
+        failed: list[Code | Use] = []
+
+        def step(each: Code | Use) -> list[Code | Use]:
+            if each in self.closed or self.commit.problem(each):
+                if not self.closed.get(each, False):
+                    failed.append(each)
+                return []
+            needs = [*self.commit.needs[each]]
+            if isinstance(each, Code):
+                needs += self._annotated(each)
+                known = not self.commit.source(each.path).plain[each.node].imports
+            else:
+                values = self.commit.lookup(
+                    each.path, each.owners, each.name, each.attributes
+                )
+                known = all(
+                    value.path in self.files
+                    for value in values
+                    if isinstance(value, Binding)
+                )
+            if not known:
+                failed.append(each)
+            for part in needs:
+                users.setdefault(part, []).append(each)
+            return needs
+
+        if code not in self.closed:
+            self.closed.update(dict.fromkeys(reach([code], step), True))
+            # What relies on code that is not closed is not closed either.
+            open_code = reach(failed, lambda each: users.get(each, []))
+            self.closed.update(dict.fromkeys(open_code, False))
+        return self.closed[code]
+
+    def _around(self, code: Code) -> Iterator[Code]:
+        """Yield the functions, classes and comprehensions around code, outer first."""
+        nodes = self.commit.source(code.path).nodes
+        *inner, _ = code.scope.outside()
+        for scope in reversed(inner):
+            yield code.part(nodes[scope], scope.parent)
+
+    def is_in_closed(self, code: Code) -> bool:
+        """Return whether code is part of closed code that is in no other class.
+
+        A method can use everything that its class inherits.
+        """
+        for each in self._around(code):
+            if self.is_closed(each):
+                return True
+            if isinstance(each.node, ast.ClassDef):
+                return False
+        return False
+
+    def is_usual(self, code: Code) -> bool:
+        """Return whether the names in code have only the values that Source finds.
+
+        In the body of a class, a metaclass could give them others. Plain code has
+        none, and Loading refuses one in the classes that it checks.
+        """
+        around = [*self._around(code)]
+        return (
+            code.scope.kind != "class"
+            or around[-1].node in self.commit.loads[code.path].classes
+            or not all(map(self.commit.problem, around))
+        )
+
+    def called(self, calls: Iterable[Code]) -> set[str]:
+        """Return the methods that calls can run, and "" for functions and classes.
+
+        Refuse a class statement, and a call if names do not show everything that
+        it can run. They do not show a parameter, an item of a list or the result
+        of another call.
+        """
+        ends: dict[Use | Meaning, str] = {}
+        users: dict[Use | Meaning, list[Use | Meaning]] = {}
+        # Declarations and del statements, which give a name no value.
+        empty: set[Use | Meaning] = set()
+
+        def name(code: Code) -> Use | External:
+            """Return the name in the code, or the type of a text, with attributes."""
+            base, attributes = _split(code.node)
+            if isinstance(base, ast.Constant):
+                kind = type(base.value).__name__
+                return External(".".join(("builtins", kind, *attributes)))
+            if not isinstance(base, ast.Name):
+                raise RuleError(f"calls {ast.unparse(code.node)}")
+            owners = code.scope.owners(base.id)
+            return Use(code.path, owners, base.id, attributes, "call")
+
+        def step(each: Use | Meaning) -> Iterable[Use | Meaning]:
+            """Return what a name gets its values from."""
+            parts: Iterable[Use | Meaning] = ()
+            if isinstance(each, Use):
+                parts = self.commit.lookup(
+                    each.path, each.owners, each.name, each.attributes
+                )
+            elif not isinstance(each, Binding):
+                ends[each] = ""
+            elif each.attributes:
+                ends[each] = each.attributes[-1]
+            elif each.site.kind in {"class", "def"}:
+                ends[each] = ""
+            elif each.site.kind in {"declared", "deleted"}:
+                empty.add(each)
+            elif each.site.kind not in {"shared", "value"}:
+                raise RuleError(f"calls {each.name}")
+            elif isinstance(each.site.node, ast.Lambda):
+                ends[each] = ""
+            else:
+                parts = [name(each.code)]
+            for part in parts:
+                users.setdefault(part, []).append(each)
+            return parts
+
+        functions = [each.part(getattr(each.node, "func", each.node)) for each in calls]
+        found = {*reach(map(name, functions), step)} - empty
+        # Names that get their values only from each other show nothing.
+        if found.difference(reach(ends, lambda each: users.get(each, []))):
+            raise RuleError("calls a name without a value")
+        return {*ends.values()}
+
+    def methods(self, calls: dict[Code, bool]) -> set[str]:
+        """Return the methods that calls run, if it is clear that they load nothing.
+
+        That is so if names show everything that a call can run and the call is
+        closed. Closed code may also call a method of texts and containers on any
+        object, with closed arguments. Refuse every other call. Only a call outside
+        of all others needs this check, because all code in closed code is closed.
+        """
+
+        def arguments(call: Code) -> list[Code]:
+            """Return the values between the parentheses of a call."""
+            named = [each.value for each in getattr(call.node, "keywords", ())]
+            values = [*getattr(call.node, "args", ()), *named]
+            return [call.part(each) for each in values]
+
+        found = self.called(calls)
+        outer = [each for each, is_outer in calls.items() if is_outer]
+        others = [each for each in outer if not self.is_closed(each)]
+        if not (
+            all(map(self.is_usual, outer))
+            and self.called(others) <= TEXT_METHODS
+            and all(map(self.is_in_closed, others))
+            and all(self.is_closed(part) for each in others for part in arguments(each))
+        ):
+            raise RuleError("may load a module")
+        return found - {""}
+
+    def check(self, path: str) -> None:
+        """Refuse a file with a call that could load pytest."""
+        source = self.commit.source(path)
+        # Loading does not check what a file does as the main program.
+        if "*" in source.scope.sites:
+            raise RuleError("imports every name")
+        calls = {
+            Code(path, scope, node): outer
+            for (scope, node), outer in source.named_pytest.items()
+        }
+        methods = self.methods(calls)
+        # No object of these files may have a method of its own with such a name.
+        names = methods | ACCESS_METHODS if methods else methods
+        for each in map(self.commit.source, self.files):
+            if names & each.attributes or names & each.arguments:
+                raise RuleError("may call another method")
 
 
 class Hook:
@@ -3406,7 +3770,8 @@ def check_configuration(tree: Tree, path: str) -> None:
                 if "pytest11" in f"{text} {data}":
                     raise RuleError("names the entry point pytest11")
                 if name.endswith(".toml"):
-                    tool = data.get("tool", {}).get("pytest", {})
+                    tool = data.get("tool", {})
+                    tool = tool.get("pytest", {})
                     options = {k: v for k, v in tool.items() if k != "ini_options"}
                     for each in (data.get("pytest", {}), tool.get("ini_options", {})):
                         _check_options(each, tree)

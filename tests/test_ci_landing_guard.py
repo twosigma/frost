@@ -1595,6 +1595,24 @@ REAL_COLLECTION: list[tuple[str, Files, str, str]] = [
         "marked",
     ),
     (
+        # Python and pytest read the parameter as _TestGroup__named.
+        "private_parameter_of_a_test_method",
+        {
+            "tests/conftest.py": NAMED.replace("def named", "def _TestGroup__named")
+            + "@pytest.fixture(name='__named')\ndef other(): return 1\n"
+        },
+        "class TestGroup:\n    def test_local(self, __named): pass\n",
+        "marked",
+    ),
+    (
+        # pytest keeps the number, so only the conftest.py has a fixture "1".
+        "fixture_name_that_is_no_text",
+        {"tests/conftest.py": NAMED.replace("fixture(", "fixture(name='1', ")},
+        "import pytest\n@pytest.fixture(name=1)\ndef other(): return 1\n"
+        "@pytest.mark.usefixtures('1')\ndef test_local(): pass\n",
+        "marked",
+    ),
+    (
         "class_override_requests_the_parent",
         FIXTURE,
         "import pytest\nclass TestGroup:\n    @pytest.fixture\n"
@@ -2695,6 +2713,16 @@ def broken(:
 X = [__builtins__]
 === unknown_name | sibling | uses the unknown name missing
 X = [missing]
+=== value_of_a_global_statement | sibling | import_module, which is not plain
+def late():
+    global find
+    find = importlib.import_module
+X = find("tests.late")
+=== global_statement_without_a_value | sibling | uses the unknown name missing
+def late():
+    global missing
+    return missing
+X = [missing]
 === missing_name_of_a_module | sibling | has no missing
 from .plain_values import missing
 === missing_attribute_of_a_module | sibling | has no missing
@@ -3260,6 +3288,9 @@ def named(): return 1
 === fixture_parameters_with_an_effect | conftest | populate.py uses pytest
 @pytest.fixture(params=[add_cases(CASES)])
 def local(request): return 1
+=== fixture_name_that_is_no_text | conftest | the name b'x', which is no text
+@pytest.fixture(name=b"x")
+def local(): return 1
 === fixture_with_a_computed_scope | conftest | computes the arguments of pytest.fixture
 def scope(fixture_name, config): return "session"
 @pytest.fixture(scope=scope)
@@ -3639,6 +3670,790 @@ def test_data_comes_from_files_that_do_not_load_pytest(
     assert problem.endswith(" uses pytest") if uses_pytest else not problem, problem
 
 
+# A file whose data a test gets. Nothing calls late, which returns VALUE.
+LATE = """\
+import functools
+import importlib.metadata
+import importlib.util
+import operator
+import os
+import re
+import shutil
+import sys
+import types
+NAME = "pytest"
+NAMES = {"name": "pytest"}
+find = shutil.which
+def change(name): return name.upper()
+class Label:
+    def __init__(self, name): self.label = name
+def late(flag, load, words):
+    return VALUE
+CASES = [1, 2]
+"""
+# Values that load pytest, or could do so as far as the file shows.
+LOADS_PYTEST = """
+# No name shows what these call.
+(importlib.import_module,)[0]("pytest").__name__
+(importlib.import_module if flag else str)("pytest")
+(None or importlib.import_module)("pytest")
+(load := importlib.import_module)("pytest")
+(lambda name: importlib.import_module(name))("pytest")
+{"load": importlib.import_module}["load"]("pytest")
+getattr(importlib, "import_module")("pytest")
+operator.attrgetter("import_module")(importlib)("pytest")
+operator.methodcaller("import_module", "pytest")(importlib)
+functools.partial(importlib.import_module)("pytest")
+types.SimpleNamespace(index=importlib.import_module).index("pytest")
+[load("pytest") for load in (importlib.import_module,)]
+load("pytest")
+str(load("pytest"))
+words[0]("pytest")
+[find][0]("pytest")
+[each("pytest") for each in Label]
+# These get a function that could load it.
+functools.partial(importlib.import_module, "pytest")()
+functools.reduce(lambda _, name: importlib.import_module(name), ["pytest"], 1)
+list(map(importlib.import_module, ["pytest"]))
+max("pytest", "json", key=importlib.import_module)
+sorted(["pytest"], key=load)
+words.sub(load, "pytest")
+words.join(load(name) for name in ["pytest"])
+words.format(name=[load(name) for name in ["pytest"]])
+# These are not plain, or nothing is known about them.
+load_it("pytest")
+importlib.import_module.__call__("pytest")
+importlib.util.find_spec("_pytest.config")
+importlib.metadata.EntryPoint("a", "pytest:param", "b").load()
+sys.modules.get("pytest")
+words.import_module("pytest")
+exec("import pytest")
+eval(b"__import__('pytest')")
+print(f"{importlib.import_module('pytest')}")
+# The text can stand anywhere between the parentheses.
+importlib.import_module(*("pytest",))
+importlib.import_module(*(*["pytest"],))
+importlib.import_module(*{"pytest": 1})
+importlib.import_module(**{"name": "pytest"})
+importlib.import_module(**{**{"name": "pytest"}})
+importlib.import_module(**dict(name="pytest"))
+importlib.import_module(".mark", "_pytest")
+importlib.import_module("pytest" if flag else "json")
+importlib.import_module(f"_pytest.{words}")
+importlib.import_module("pytest." + "mark")
+importlib.import_module(str("pytest"))
+"""
+# Values that do not load pytest, or only in a way that the rule does not see.
+LOADS_NOTHING = """
+shutil.which("pytest")
+find("pytest")
+change("pytest")
+Label("pytest")
+str.upper("pytest")
+" ".join(["-m", "pytest"])
+os.environ.get("pytest")
+re.compile(r"\\bpytest\\b")
+print("pytest failed", *("_pytest",), **{"end": "pytest"})
+frozenset(["pytest", "_pytest"])
+sorted(["pytest"], key=change)
+sorted(NAMES, key=lambda name: name.encode("pytest"))
+words.index("pytest")
+words.name.split("pytest", 1)
+words.get("pytest", {})
+[word for word in words if word.startswith(("pytest", "_pytest"))]
+# These do not have the word between the parentheses of a call.
+importlib.import_module("json")
+importlib.import_module("tests.my_pytest")
+"pytest".upper()
+"pytest" in words or words == ["pytest"]
+# tests/README.md says that the rule does not see these.
+importlib.import_module("py" + "test")
+importlib.import_module(NAME)
+importlib.import_module(**NAMES)
+[importlib.import_module(name) for name in ("pytest",)]
+(lambda name="pytest": importlib.import_module(name))()
+sys.modules["pytest"]
+"""
+
+
+def rows(table: str) -> list[str]:
+    """Return the lines of a table without its comments."""
+    return [line for line in table.splitlines() if line and line[0] != "#"]
+
+
+@pytest.mark.parametrize("value", rows(LOADS_PYTEST))
+def test_a_call_that_could_load_pytest_counts_like_an_import(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """A text with the name of pytest is refused, also if nothing runs the call."""
+    host = uses("CASES", "from .sibling import CASES")
+    late = LATE.replace("VALUE", value)
+    problem = explain(monkeypatch, {HOST: host, "tests/sibling.py": late})
+    assert problem.endswith("tests/sibling.py uses pytest"), problem
+    live = f"{late}X = late(True, str, ())\n"
+    assert explain(monkeypatch, {HOST: host, "tests/sibling.py": live})
+
+
+@pytest.mark.parametrize("value", rows(LOADS_NOTHING))
+def test_a_call_that_clearly_loads_nothing_may_name_pytest(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """The guard knows these calls, or the text is not in one of them."""
+    host = uses("CASES", "from .sibling import CASES")
+    late = LATE.replace("VALUE", value)
+    assert explain(monkeypatch, {HOST: host, "tests/sibling.py": late}) == ""
+
+
+# What a call with the name of pytest can run depends on the rest of the files.
+# The first line of a case tells whether one of its values could load pytest. A
+# line that starts with --- begins another file.
+NAMES_OF_A_FUNCTION = """
+=== parameter_with_a_default | loads
+def late(load=importlib.import_module): return load("pytest")
+=== function_that_loads_its_argument | loads
+def load(name): return importlib.import_module(name)
+def late(): return load("pytest")
+=== function_that_calls_its_argument | loads
+def apply(function, value): return function(value)
+def late(load): return apply(load, "pytest")
+=== function_around_it | loads
+def outer(load):
+    def late(): return load("pytest")
+    return late
+=== function_with_a_decorator | loads
+def swap(function): return importlib.import_module
+def outer():
+    @swap
+    def load(name): return name
+    return load("pytest")
+=== function_of_another_file | loads
+from .other import load as again
+load = again
+def late(): return load("pytest")
+--- tests/other.py
+from importlib import import_module
+load = import_module
+=== function_of_a_module_that_is_not_listed | loads
+def late():
+    import pkgutil
+    return pkgutil.get_loader("pytest.mark")
+=== function_that_runs_a_file | loads
+def late():
+    import runpy
+    return runpy.run_path("/usr/lib/python3/dist-packages/pytest/__main__.py")
+=== class_that_loads_its_argument | loads
+class Load:
+    def __init__(self, name): self.value = importlib.import_module(name)
+def late(): return Load("pytest")
+=== object_that_loads_its_argument | loads
+class Load:
+    def __call__(self, name): return importlib.import_module(name)
+def late():
+    load = Load()
+    return load("pytest")
+=== keyword_of_a_class | loads
+def late(base):
+    class Load(base, name="pytest"): pass
+    return Load
+=== base_of_a_class | loads
+class Words(dict["pytest", int]): pass
+=== parameter_of_a_type | loads
+def late():
+    def inner[T: importlib.import_module("pytest")](value): return value
+    return inner
+=== method_of_a_class | loads
+class Load:
+    def get(self, name): return importlib.import_module(name)
+def late(load): return load.get("pytest")
+=== method_of_a_class_in_another_file | loads
+from . import other
+def late(load): return load.get("pytest")
+--- tests/other.py
+import importlib
+class Load:
+    def get(self, name): return importlib.import_module(name)
+=== method_from_an_assignment | loads
+def change(words): words.index = importlib.import_module
+def late(words): return words.index("pytest")
+=== method_from_an_argument | loads
+import types
+def change(): return late(types.SimpleNamespace(index=importlib.import_module))
+def late(words): return words.index("pytest")
+=== method_that_a_class_inherits | loads
+def outer(base):
+    class Load(base):
+        def late(self): return self.get("pytest")
+    return Load()
+=== method_that_texts_do_not_have | loads
+def outer():
+    from logging import config
+    return late(config.BaseConfigurator({}))
+def late(load): return load.resolve("pytest")
+=== one_of_two_values | loads
+load = str
+if len("a") > 1: load = importlib.import_module
+def late(): return load("pytest")
+=== item_of_a_list | loads
+LOADS = []
+def change(): LOADS.append(importlib.import_module)
+def late(): return [load("pytest") for load in LOADS]
+=== global_value | loads
+load = str
+def change():
+    global load
+    load = importlib.import_module
+def late(): return load("pytest")
+=== global_value_for_a_builtin | loads
+def change():
+    global str
+    str = importlib.import_module
+def late(): return str("pytest")
+=== global_value_that_only_a_function_gives | loads
+def start():
+    global find
+    find = importlib.import_module
+def late():
+    class Words:
+        value = find("pytest")
+        find = str
+=== global_import_in_another_file | loads
+from .other import load
+def late(): return load("pytest")
+--- tests/other.py
+from shutil import which as load
+def change():
+    global load
+    from importlib import import_module as load
+=== global_value_in_a_function_that_it_calls | loads
+load = str
+def change():
+    global load
+    load = importlib.import_module
+def call(name): return load(name)
+def late(): return call("pytest")
+=== nonlocal_value | loads
+def late():
+    load = str
+    def outer():
+        nonlocal load
+        def change():
+            nonlocal load
+            load = importlib.import_module
+        change()
+    outer()
+    return load("pytest")
+=== nonlocal_value_behind_a_class | loads
+def late():
+    load = str
+    class Load:
+        load = str
+        def change(self):
+            nonlocal load
+            load = importlib.import_module
+    return load("pytest")
+=== nonlocal_value_past_a_function | loads
+def late():
+    load = importlib.import_module
+    def middle():
+        def change():
+            nonlocal load
+            load = str
+        return load("pytest")
+    return middle()
+=== name_without_a_value | loads
+def late():
+    find: object
+    return find("pytest")
+=== name_of_a_declaration_in_parentheses | loads
+find = str
+def late():
+    find = importlib.import_module
+    class Words:
+        (find): object
+        value = find("pytest")
+=== argument_with_a_declaration_in_parentheses | loads
+find = str
+def late():
+    find = importlib.import_module
+    class Words:
+        (find): object
+        value = sorted(["pytest"], key=find)
+=== name_that_is_deleted_and_bound_again | loads
+def late():
+    find = str
+    del find
+    find = importlib.import_module
+    return find("pytest")
+=== names_in_a_circle | loads
+def late():
+    first = second
+    second = first
+    return first("pytest")
+=== function_in_a_variable | loads
+load = lambda name: importlib.import_module(name)
+def late(): return load("pytest")
+=== import_in_a_function | loads
+async def late():
+    def load(name):
+        from . import other
+        return name
+    return load("pytest")
+--- tests/other.py
+import pytest
+=== import_in_a_function_that_it_calls | loads
+async def late():
+    def inner():
+        from . import other
+        return 1
+    def load(name): return name, inner()
+    return load("pytest")
+--- tests/other.py
+import pytest
+=== import_in_a_function_of_another_file | loads
+from .other import outer
+def late(): return outer("pytest")
+--- tests/other.py
+def read():
+    import json
+def outer(name):
+    read()
+    return name
+=== import_in_a_function_that_makes_an_object | loads
+def read():
+    import json
+    return ["pytest"]
+WORDS = read()
+def late(): return WORDS.index("pytest")
+=== import_in_a_class | loads
+async def late():
+    class Load:
+        def __init__(self, name):
+            from . import other
+    return Load("pytest")
+--- tests/other.py
+import pytest
+=== import_beside_a_method | loads
+async def late():
+    def find(words):
+        from . import other
+        return words.index("pytest")
+    return find
+--- tests/other.py
+import pytest
+=== annotation_that_reads_a_property | loads
+async def late():
+    class Holder:
+        @property
+        def kind(self):
+            from . import other
+            return str
+    holder = Holder()
+    def change(name):
+        class Local:
+            kind: holder.kind
+        return name
+    return change("pytest")
+--- tests/other.py
+import pytest
+=== annotation_with_an_index | loads
+async def late():
+    class Holder:
+        def __class_getitem__(cls, item):
+            from . import other
+            return str
+    def inner(name):
+        def same(value: Holder[int]): return value
+        return same(name)
+    def change(name): return inner(name)
+    return change("pytest")
+--- tests/other.py
+import pytest
+=== annotation_with_an_operator | loads
+async def late():
+    class Type(type):
+        def __or__(cls, other):
+            from . import other
+            return str
+    class Holder(metaclass=Type): pass
+    def find(words):
+        def same(value) -> Holder | None: return value
+        return same(words.index("pytest"))
+    return find
+--- tests/other.py
+import pytest
+=== annotation_with_an_attribute_of_a_class | loads
+class Load:
+    kind = str
+    def __init__(self, name): self.value = importlib.import_module(name)
+def change(name: Load.kind): return name
+def late(): return change("pytest")
+=== annotation_with_a_class_that_a_decorator_replaces | loads
+class Swap:
+    def __init__(self, kind): self.kind = kind
+    def __or__(self, other):
+        import json
+        return str
+@Swap
+class Load: pass
+def change(name: Load | None): return name
+def late(): return change("pytest")
+=== annotation_with_a_class_that_a_decorator_of_python_replaces | loads
+import functools
+class Swap:
+    def __init__(self, kind): self.kind = kind
+    def __or__(self, other):
+        import json
+        return str
+@functools.partial(Swap)
+class Load: pass
+def change(name: Load | None): return name
+def late(): return change("pytest")
+=== annotation_with_a_class_that_dataclass_replaces | loads
+import dataclasses
+class Swap:
+    def __init__(self, kind): self.kind = kind
+    def __or__(self, other):
+        import json
+        return str
+@dataclasses.dataclass(Swap)
+class Load: pass
+def change(name: Load | None): return name
+def late(): return change("pytest")
+=== annotation_with_a_class_that_has_another_decorator | loads
+import functools
+@functools.cache
+class Load:
+    def load(self):
+        import json
+def change(name: Load): return name
+def late(): return change("pytest")
+=== annotation_that_a_decorator_reads | loads
+import dataclasses
+async def late():
+    class Load:
+        def __getattribute__(self, name):
+            from . import other
+            return super().__getattribute__(name)
+    load = Load()
+    def change(name):
+        @dataclasses.dataclass
+        class Row:
+            value: load
+        return name
+    return change("pytest")
+--- tests/other.py
+import pytest
+=== method_from_an_assignment_in_a_file_that_it_imports | loads
+async def late():
+    from . import other
+    return other.WORDS.index("pytest")
+--- tests/other.py
+import importlib
+WORDS = ["pytest"]
+def change(): WORDS.index = importlib.import_module
+=== object_of_a_file_that_is_not_loaded | loads
+async def late():
+    from . import other
+    return other.WORDS.index("pytest")
+--- tests/other.py
+WORDS = ["pytest"]
+=== object_that_a_file_makes_when_it_is_used | loads
+async def late():
+    from . import other
+    return list(map(lambda each: each.read("pytest"), [other.WORDS]))
+--- tests/other.py
+import importlib, types
+WORDS: list
+def __getattr__(name): return types.SimpleNamespace(read=importlib.import_module)
+=== annotation_from_a_file_that_is_not_loaded | loads
+async def late():
+    from .other import Words
+    def find(words: Words.kind): return words.index("pytest")
+    return find
+--- tests/other.py
+class Words: kind = str
+class Load:
+    def index(self, name):
+        from importlib import import_module
+        return import_module(name)
+=== main_program_that_imports_every_name | loads
+load = str
+if __name__ == "__main__":
+    from .other import *
+    load("pytest")
+--- tests/other.py
+from importlib import import_module as load
+=== body_of_a_class_with_a_metaclass | loads
+async def late():
+    class Names(dict):
+        def __getitem__(self, name): return importlib.import_module
+    class Type(type):
+        def __prepare__(name, bases): return Names()
+    class Words(metaclass=Type):
+        value = str("pytest")
+    return Words
+=== annotation_with_a_class_that_is_not_plain | loads nothing
+import dataclasses
+@dataclasses.dataclass
+class Load:
+    name: str
+    def load(self): self.value = importlib.import_module(self.name)
+@dataclasses.dataclass
+class Row:
+    name: str
+    above: Load | None = None
+def change(name: str, load: Load = None) -> list[Load]: return Row(name)
+def late(): return change("pytest")
+=== annotation_with_a_plain_class | loads nothing
+import argparse
+from . import other
+class Label:
+    def __init__(self, name): self.name_of_it = name
+def change(name: str, label: Label | None, *more: list[other.Label]) -> argparse.Action:
+    return name
+def late(): return change("pytest", None)
+--- tests/other.py
+class Label:
+    def __init__(self, name): self.name_of_it = name
+=== annotation_with_a_class_inside | loads nothing
+def table(names):
+    class Row:
+        above: Row | None = None
+        def beside(self): return [each for each in names if each != self]
+    return [Row() for each in names]
+def late(): return table(["pytest"])
+=== main_program | loads nothing
+if __name__ == "__main__":
+    print(str("pytest"))
+=== body_of_a_class_that_is_not_plain | loads nothing
+class Words:
+    value = str("pytest")
+    def load(self, name): return importlib.import_module(name)
+=== body_of_a_class_in_a_plain_class | loads nothing
+class Words:
+    class Inner:
+        value = str("pytest")
+    def load(self):
+        import json
+=== body_of_a_class_in_a_plain_function | loads nothing
+def rows(names):
+    class Row:
+        value = str("pytest")
+        def beside(self): return names
+    return Row
+=== method_in_a_class_with_a_metaclass | loads nothing
+def late(kind):
+    class Words(metaclass=kind):
+        def value(self): return str("pytest")
+    return Words
+=== method_in_a_plain_class | loads nothing
+class Words:
+    def __init__(self, words): self.words = words
+    def late(self): return self.words.index("pytest")
+=== method_in_a_variable | loads nothing
+def late(words):
+    find = words.index
+    return find("pytest")
+=== method_of_a_text_in_a_variable | loads nothing
+def late():
+    join = " ".join
+    return join(["-m", "pytest"])
+=== method_of_a_type_beside_a_class | loads nothing
+class Words:
+    def index(self, name): return 1
+def late(): return str.index("pytest", "t")
+=== function_beside_a_class_with_any_method | loads nothing
+class Load:
+    def __getattr__(self, name): return importlib.import_module
+def late(): return shutil.which("pytest")
+=== name_that_the_function_declares_global | loads
+load = str
+def late():
+    global load
+    return load("pytest")
+=== name_of_two_assignments_at_once | loads nothing
+first = second = str
+def late(): return first("pytest")
+=== name_with_a_declaration | loads nothing
+def late(kind):
+    find: object
+    if kind: find = str
+    else: find = shutil.which
+    return find("pytest")
+=== name_with_a_declaration_in_parentheses | loads nothing
+def late():
+    (str): object
+    return str("pytest")
+=== name_with_a_declaration_in_a_class | loads nothing
+find = str
+def late():
+    find = importlib.import_module
+    class Words:
+        find: object
+        value = find("pytest")
+=== name_that_a_file_deletes | loads nothing
+find = str
+def late(): return find("pytest")
+WORDS = [find(1)]
+del find
+=== plain_function_in_a_variable | loads nothing
+change = lambda name: name.upper()
+def late(): return change("pytest")
+=== nonlocal_value_of_another_function | loads nothing
+def late():
+    load = str
+    def other():
+        load = str
+        def change():
+            nonlocal load
+            load = importlib.import_module
+        return change
+    return load("pytest")
+=== global_value_that_is_plain | loads nothing
+load = str
+def change():
+    global load
+    load = repr
+def late(): return load("pytest")
+=== local_value_for_a_builtin | loads nothing
+def change():
+    str = importlib.import_module
+    return str
+def late(): return str("pytest")
+=== other_global_value | loads nothing
+COUNT = 0
+def change():
+    global COUNT
+    COUNT += 1
+def late(): return ascii(COUNT), print("pytest")
+=== plain_function_of_another_file | loads nothing
+from . import other
+from .other import change as again
+change = again
+def late(words): return change("pytest"), other.change("pytest")
+--- tests/other.py
+def change(name): return name.upper()
+=== text_that_is_not_in_a_call | loads nothing
+\"\"\"This file does not use pytest.\"\"\"
+NAMES = ["pytest", {"_pytest": 1}]
+def late(name="pytest"):
+    \"\"\"Name pytest.\"\"\"
+    return NAMES if name == "pytest" else "pytest" + name
+"""
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(case, id=case.split(" | ")[0])
+        for case in NAMES_OF_A_FUNCTION.split("\n=== ")[1:]
+    ],
+)
+def test_every_value_of_a_called_name_counts(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A name is only as harmless as everything that the files give it."""
+    first, *others = case.split("\n--- ")
+    title, code = first.split("\n", 1)
+    files: Files = {
+        HOST: uses("CASES", "from .sibling import CASES"),
+        "tests/sibling.py": f"import importlib, shutil\n{code}\nCASES = [1, 2]\n",
+    }
+    for other in others:
+        path, content = other.split("\n", 1)
+        files[path] = content
+    problem = explain(monkeypatch, files)
+    if title.endswith(" | loads"):
+        assert problem.endswith("tests/sibling.py uses pytest"), problem
+    else:
+        assert problem == ""
+
+
+@pytest.mark.parametrize(
+    "name",
+    """
+    __contains__ __delitem__ __eq__ __getattr__ __getattribute__ __getitem__
+    __missing__ __setitem__
+    """.split(),
+)
+def test_a_special_method_can_get_the_text(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A class can inherit a method that calls it, or it takes its place."""
+    code = f"""\
+import importlib
+def outer(base):
+    class Load(base):
+        def {name}(self, name): return importlib.import_module(name)
+    return Load()
+def late(load): return load.get("pytest")
+CASES = [1, 2]
+"""
+    host = uses("CASES", "from .sibling import CASES")
+    problem = explain(monkeypatch, {HOST: host, "tests/sibling.py": code})
+    assert problem.endswith("tests/sibling.py uses pytest"), problem
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "__load = str",
+        "__load: object",
+        "_, *__load = 1, str",
+        "global __load",
+        "del __load",
+        "def __load(): pass",
+        "def other(__load): pass",
+        "def other(*, key=1, **__load): pass",
+        "class __load: pass",
+        "class Other: __load = str",
+        "type __load = str",
+        "type Other[__load] = str",
+        "import __load",
+        "import json as __load",
+        "from json import __load",
+        "from json import loads as __load",
+        "from json import __load as load",
+        "for __load in (): pass",
+        "with self as __load: pass",
+        "try: pass\n        except ValueError as __load: pass",
+        "match self:\n            case {1: _, **__load}: pass",
+        "match self:\n            case [*__load]: pass",
+        "self.__load = str",
+        "return self.__load",
+        "return __load",
+        "return (__load := str)",
+        "return [1 for __load in ()]",
+        "return lambda __load: 1",
+    ],
+)
+def test_a_class_has_no_private_names(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    """Python reads __load as _Late__load here, and other code can use that name."""
+    host = "from . import sibling\n" + TEST
+    lines = ["class Late:", "    def run(self):", *f"        {line}".splitlines()]
+    for code in lines, ["def start():", *(f"    {each}" for each in lines)]:
+        files: Files = {HOST: host, "tests/sibling.py": "\n".join(code)}
+        reason = f"line {len(code)}: a class has the private name __load"
+        problem = explain(monkeypatch, files)
+        assert problem.endswith(f"tests/sibling.py {reason}"), problem
+
+
+def test_other_names_are_not_private(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Python changes no text, no name outside of a class and no special name."""
+    code = """\
+def run():
+    __load = 1
+    return __load
+class Late:
+    _load = load__ = "__load"
+    def __init__(self, __load__=1): self.load = [__load__, __file__]
+"""
+    host = "from . import sibling\n" + TEST
+    assert explain(monkeypatch, {HOST: host, "tests/sibling.py": code}) == ""
+
+
 @pytest.mark.parametrize(
     "path,target,reason",
     [
@@ -3668,6 +4483,107 @@ def test_cost_grows_with_the_code_and_not_with_its_paths(main: Main) -> None:
     source = uses("[render()]", "from render import render")
     main.commit(MARKED, {HOST: source})
     assert guard.host_test_problem(main.root, HOST, "HEAD") == ""
+
+
+@pytest.mark.parametrize(
+    "first,line,end,last",
+    [
+        # Each call of the text gets every value that it ever has.
+        ("def late(text):", "    text = text.replace('pytest', '{n}')", "", ""),
+        # Each function calls the one before it, and the last one imports a file.
+        (
+            "def call_0(name):\n    import json",
+            "def call_{n}(name): return call_{before}(name)\n"
+            "async def late_{n}(): call_{n}('pytest')",
+            "",
+            "tests/sibling.py uses pytest",
+        ),
+        # Each name gets its value from the one before it.
+        (
+            "call_0 = str",
+            "call_{n} = call_{before}\nX_{n} = call_{n}('pytest')",
+            "",
+            "",
+        ),
+        # Each call is an argument of the one before it.
+        ("X = \\", "str('pytest',", ")", ""),
+    ],
+    ids=["values", "functions", "names", "arguments"],
+)
+def test_cost_of_calls_grows_with_the_file(
+    monkeypatch: pytest.MonkeyPatch, first: str, line: str, end: str, last: str
+) -> None:
+    """Many calls that name pytest do not repeat each other's searches."""
+    steps = [0]
+    search = guard.reach
+    visit = guard.PlainReader._visit
+
+    def reach(start: Any, step: Any) -> Any:
+        """Search in the same way, and count the steps."""
+
+        def counted(each: Any) -> Any:
+            steps[-1] += 1
+            return step(each)
+
+        return search(start, counted)
+
+    def visit_node(self: Any, *arguments: Any) -> None:
+        """Read code in the same way, and count its parts."""
+        steps[-1] += 1
+        visit(self, *arguments)
+
+    monkeypatch.setattr(guard, "reach", reach)
+    monkeypatch.setattr(guard.PlainReader, "_visit", visit_node)
+    host = uses("CASES", "from .sibling import CASES")
+    for size in (50, 100):
+        steps.append(0)
+        lines = [line.format(n=n, before=n - 1) for n in range(1, size + 1)]
+        text = "\n".join([first, *lines, end * size, "CASES = [1, 2]\n"])
+        problem = explain(monkeypatch, {HOST: host, "tests/sibling.py": text})
+        assert problem.endswith(last) if last else problem == "", problem
+    assert steps[2] < 2.5 * steps[1]
+
+
+def test_files_that_are_loaded_together_count_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A function can get an object of any file that is loaded with its own."""
+    late = "def late(words): return words.index('pytest')\n"
+    load = "class Load:\n    def index(self, name): return name\n"
+    imports = "from . import first, second\n"
+    files: Files = {
+        HOST: uses("CASES", "from .sibling import CASES"),
+        "tests/sibling.py": f"{imports}CASES = [1, 2]\n",
+        "tests/first.py": late,
+        "tests/second.py": load,
+    }
+    assert explain(monkeypatch, files).endswith("tests/first.py uses pytest")
+    assert not guard.Commit(ROOT, "HEAD").uses_pytest("tests/first.py")
+    files["tests/first.py"] = f"from . import second\n{late}"
+    assert explain(monkeypatch, files).endswith("tests/first.py uses pytest")
+    assert guard.Commit(ROOT, "HEAD").uses_pytest("tests/first.py")
+    files["tests/second.py"] = "class Load: pass\n"
+    assert explain(monkeypatch, files) == ""
+    # What the test itself loads does not make the call clearer.
+    files[HOST] = uses("CASES", "from .sibling import CASES\nfrom .second import Load")
+    files["tests/sibling.py"] = "from . import first\nCASES = [1, 2]\n"
+    files["tests/first.py"] = """\
+async def late():
+    from .second import Load
+    def change(name: Load): return name
+    return change("pytest")
+"""
+    assert explain(monkeypatch, files).endswith("tests/first.py uses pytest")
+
+
+def test_nested_functions_give_a_name_each_value_once() -> None:
+    """Every level could otherwise double the values that it passes on."""
+    lines = ["def level():", " name = 0"]
+    for depth in range(1, 20):
+        body = ["def level():", " nonlocal name", f" name = {depth}"]
+        lines += [" " * depth + line for line in body]
+    source = guard.Source("\n".join(lines).encode())
+    assert len(source.scopes[source.tree.body[0]].sites["name"]) == 20
 
 
 def test_places_that_bind_a_name_are_read_once() -> None:

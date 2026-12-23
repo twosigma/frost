@@ -7721,12 +7721,13 @@ top of `tests/ci_landing_guard.py`.
   name.
 - **The files that count.** These are the test file, each `conftest.py` above
   it, every file that one of these imports while it loads, and the `__init__.py`
-  files above all of them. Imports inside plain functions and classes count too.
-  So do files that the functions in `LOADERS` or `importlib.import_module` load
-  by a literal name. An absolute import stands for every file and package of the
-  repository that its name could mean, because `sys.path` is not known. So does
-  a relative import from a package without `__init__.py`, because Python merges
-  all directories with the name of such a package. All other imports must be in
+  files above all of them. Imports inside plain functions and classes count too,
+  unless these are part of a function that is not plain. So do files that the
+  functions in `LOADERS` or `importlib.import_module` load by a literal name. An
+  absolute import stands for every file and package of the repository that its
+  name could mean, because `sys.path` is not known. So does a relative import
+  from a package without `__init__.py`, because Python merges all directories
+  with the name of such a package. All other imports must be in
   `STANDARD_MODULES` or `PACKAGE_MODULES`. A module inside a package needs its
   own entry, because it could be a program, such as `unittest.__main__`. From an
   installed package a file may also import classes and the names that these
@@ -7781,14 +7782,49 @@ top of `tests/ci_landing_guard.py`.
   only from classes of the repository and from `BASES`. A name with two leading
   underscores must be in `SPECIAL_NAMES`, or in `INSTANCE_NAMES` for a method of
   a class that is not plain. The one other such binding is `__test__ = False`.
-  So no class has `__set_name__` or `__init_subclass__`, for example.
+  So no class has `__set_name__` or `__init_subclass__`, for example. A class
+  may also not have a private name such as `__load`, not even in code that never
+  runs. In a class `Late`, Python reads that name as `_Late__load`, and pytest
+  and other code can use it under that name.
 - **Parameters.** All marks in the parameters of a test, and in those of each
-  fixture that it gets, must be in `HOST_MARKS`. If the code of another file
-  computes the data in them, neither that file nor a file that it loads may
-  import pytest anywhere, even in code that never runs. A call that gives its
-  name to `importlib.import_module` or `__import__`, or to a function that the
-  check does not know, counts like an import statement. The `ids` are plain, and
-  a function may compute them only if all the parameters are plain.
+  fixture that it gets, must be in `HOST_MARKS`. The `ids` are plain, and a
+  function may compute them only if all the parameters are plain. If the code of
+  another file computes the data in them, neither that file nor a file that it
+  loads may import pytest anywhere, even in code that never runs.
+- **The name of pytest in a text.** In those files, a call counts like an import
+  of pytest if the word `pytest` or `_pytest` stands in a text or in bytes
+  between its parentheses, at any depth. So does a class statement. Only two
+  kinds of calls are exempt, because they clearly load nothing. A part of a
+  plain call counts as plain here. The first kind is a plain call of a function
+  or class of the repository, of a name in `PLAIN_NAMES`, as in
+  `shutil.which("pytest")` or `str.index("pytest", "t")`, or of a method of a
+  text, as in `" ".join(["-m", "pytest"])`. The second kind calls a method of
+  another object that has a name, as in `words.index("pytest")`. Such a call is
+  plain too, or its method is in `TEXT_METHODS`, its arguments are plain and it
+  stands in a plain function, class or comprehension, but not in a class that is
+  not plain. No class in those files may then define the name of the method or a
+  name in `ACCESS_METHODS`, no assignment may set such an attribute and no call
+  may have such a named argument.
+- **What an exempt call relies on.** For both kinds, the plain code and all code
+  that it names must be in those files and have no import statement. That
+  includes names of the repository in annotations. The only exception is a name
+  that a `class` statement gives while the file loads, such as `Load` in
+  `value: Load | None`. Such a class may have no decorator except
+  `dataclasses.dataclass`, under an imported name and without positional
+  arguments. For the first kind, the files must show every value that the called
+  name can have, and a call of each must be exempt. So a call is not exempt if a
+  parameter, an item of a list, an expression such as `a or b` or the result of
+  another call gives the function that it runs. The same goes for a name that
+  the function around the call declares as `global` or `nonlocal`. A metaclass
+  can give the names in the body of a class other values. So a call directly in
+  such a body is exempt only if the class is plain or loading the file defines
+  it. No call is exempt in a file whose main program imports names with `*`.
+- **What this rule does not see.** It reads only the text in the call. It does
+  not see a name that code puts together, such as `"py" + "test"`, or one that a
+  variable or a default holds or a function returns. Other syntax that can run a
+  method, such as `sys.modules["pytest"]`, is not a call. The rule does not know
+  which other packages import pytest. Plain code counts as it stands in the
+  file: the rule does not follow what other code passes to it or changes in it.
 - **Fixtures.** The check follows every fixture that a test, `usefixtures` or
   another fixture requests, and every one with `autouse`. For a test, a fixture
   of its file replaces one of a `conftest.py` if it is defined directly in the
@@ -7797,8 +7833,10 @@ top of `tests/ci_landing_guard.py`.
   counts as well, because a fixture can reach the one that it replaces through
   others. If one `parametrize` sets some parameters itself and passes others to
   fixtures, fixtures with the names of the first ones count too, because some
-  versions of pytest follow them. An unknown fixture fails the check. The test
-  file may not take a fixture or a `unittest` test case from another file.
+  versions of pytest follow them. An unknown fixture fails the check. Apart from
+  `params` and `ids`, the arguments of `pytest.fixture` are constants. A `name`
+  is a text, because `1` and `"1"` are two names for pytest. The test file may
+  not take a fixture or a `unittest` test case from another file.
 - **Hooks.** A `conftest.py` may define `pytest_configure(config)` to register
   marks, and `pytest_collection_modifyitems(items)` to read the names and the
   parameters of the tests. Each has exactly this one parameter, without a
