@@ -30,7 +30,9 @@ lifetime, at or before its own count. The first run of each block reuses
 nothing, and a check it did not finish stays due in the next runs: a stale
 pass is reported by at most nine consecutive main runs.
 In every run one check in CANARY_PERIOD is proved again, and a forced run
-proves everything.
+proves everything. A push marked [no-rtl] runs beside the counted runs. It
+reuses the markers of the last FULL_RUN_PERIOD counts and saves none, because
+its copy of a job's markers can be older than the one a counted run saves.
 
 The module uses only the standard library: CI runs it on the runner host,
 before the image is downloaded, and in the image. tests/README.md describes
@@ -55,8 +57,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-import sby_config
 
 # Bump SCHEMA when the meaning of a key or a marker changes. Bump SALT to make
 # every key new, for example after a change to an input the key leaves out.
@@ -252,6 +252,10 @@ class FormalRegistry:
 
     def __init__(self, root: Path) -> None:
         """Read the registry and the runner's source."""
+        # Simulation jobs load this module too. They must not read a file that
+        # only the formal keys need, or a change to it would run them again.
+        import sby_config
+
         module = ModuleSource(root / "tests/test_run_formal.py")
         try:
             self.define_inputs = sby_config.read_define_inputs(root)
@@ -304,6 +308,8 @@ def formal_task_key(
     repository. Model checks, witness replays and projection checks also key
     their helpers and any production sources read outside the SBY file list.
     """
+    import sby_config
+
     if not tools_id:
         raise ReuseKeyError("no tool image identity given")
     registry = registry or FormalRegistry(root)
@@ -497,21 +503,36 @@ def main_run() -> tuple[int, str] | None:
     return int(count), os.environ.get("FROST_REUSE_MAIN_LIFETIME", "")
 
 
-def reusable_on_main(marker: dict[str, Any], now: tuple[int, str]) -> bool:
+def no_rtl_push() -> bool:
+    """Return whether this run is for a push marked [no-rtl].
+
+    It runs beside the counted main runs and has the newest run's count.
+    """
+    return os.environ.get("FROST_REUSE_NO_RTL", "") == "true"
+
+
+def reusable_on_main(
+    marker: dict[str, Any], now: tuple[int, str], no_rtl: bool = False
+) -> bool:
     """Return whether a main run may reuse a marker.
 
     Only a marker of the same count lifetime, written in the same block of
-    FULL_RUN_PERIOD counts and not after the current count.
+    FULL_RUN_PERIOD counts and not after the current count. For a [no-rtl]
+    push the last FULL_RUN_PERIOD counts take the block's place, since the
+    first run of a block may still be proving everything.
     """
     written = marker.get("main_run")
     count, lifetime = now
-    return (
-        isinstance(written, int)
-        and bool(lifetime)
-        and marker.get("lifetime") == lifetime
-        and written <= count
-        and written // FULL_RUN_PERIOD == count // FULL_RUN_PERIOD
-    )
+    if (
+        not isinstance(written, int)
+        or not lifetime
+        or marker.get("lifetime") != lifetime
+        or written > count
+    ):
+        return False
+    if no_rtl:
+        return count - written < FULL_RUN_PERIOD
+    return written // FULL_RUN_PERIOD == count // FULL_RUN_PERIOD
 
 
 def full_run_reason() -> str:
@@ -519,7 +540,7 @@ def full_run_reason() -> str:
     if os.environ.get("FROST_REUSE_FORCE", "") in ("1", "true"):
         return "a full run is forced"
     count = os.environ.get("FROST_REUSE_MAIN_RUN", "")
-    if count.isdigit() and int(count) % FULL_RUN_PERIOD == 0:
+    if count.isdigit() and int(count) % FULL_RUN_PERIOD == 0 and not no_rtl_push():
         return (
             f"main run {count} starts a new block of {FULL_RUN_PERIOD} runs, so "
             "no earlier marker is reused"
@@ -608,6 +629,7 @@ class Reuse:
         self.tools_id = os.environ.get("FROST_REUSE_TOOLS_ID", "")
         # A forced run, and the first run of each block, reuse nothing.
         self.forced = bool(full_run_reason())
+        self.no_rtl = no_rtl_push()
         self.seed = os.environ.get("FROST_REUSE_CANARY_SEED", "")
         report = os.environ.get("FROST_REUSE_REPORT", "")
         self.report_path = (root / report) if report else None
@@ -636,7 +658,7 @@ class Reuse:
         if (
             marker is None
             or self.forced
-            or (main is not None and not reusable_on_main(marker, main))
+            or (main is not None and not reusable_on_main(marker, main, self.no_rtl))
         ):
             return Decision("prove", marker)
         if canary(test_id, self.seed):

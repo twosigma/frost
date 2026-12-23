@@ -1116,6 +1116,26 @@ class WfiBench:
         self.takes.clear()
         self.entries.clear()
 
+    def predict_not_taken(self, pc: int) -> None:
+        """Make the bimodal and TAGE predictors say not taken for pc.
+
+        Disabling branch prediction suppresses only the BTBs and ITTAGE; PD
+        still redirects on these two direction predictors. Reset leaves their
+        RAMs alone, and random start fills them. PC[10:1] selects the bimodal
+        counter. TAGE also hashes history into its index, so empty its tables.
+        """
+        front = self.core.if_stage_inst
+        bimodal = front.u_fetch_dir_4b.gen_bank[(pc >> 1) & 3]
+        row = (pc >> 3) & 0xFF
+        bimodal.u_pred_ram.ram[row].value = 0
+        bimodal.u_upd_ram.ram[row].value = 0
+        for bank in range(2):
+            for table in range(4):
+                tage = front.u_tage_predictor.gen_bank[bank].gen_table[table]
+                for ram in (tage.u_lookup_copy.ram, tage.u_train_copy.ram):
+                    for entry in range(len(ram)):
+                        ram[entry].value = 0
+
     async def enter_wfi(self, mstatus: int) -> None:
         """Write mepc and mstatus, MRET, and feed a WFI at the MRET target."""
         from encoders.instruction_encode import CSRAddress
@@ -1140,12 +1160,20 @@ class WfiBench:
         self.dut.i_interrupts_reg.value = 0b010
 
 
-async def _timer_wfi(dut: Any, *, mie: bool) -> WfiBench:
-    """Return to M at WFI_AT with MTIE set and MIE restored from MPIE."""
+async def _timer_wfi(
+    dut: Any, *, mie: bool, not_taken_pc: int | None = None
+) -> WfiBench:
+    """Return to M at WFI_AT with MTIE set and MIE restored from MPIE.
+
+    A branch at not_taken_pc is predicted not taken. The predictors are set
+    right after reset, before fetch can read them for that branch.
+    """
     from encoders.instruction_encode import CSRAddress
 
     bench = WfiBench(dut)
     await bench.reset()
+    if not_taken_pc is not None:
+        bench.predict_not_taken(not_taken_pc)
     await bench.write_csr(CSRAddress.MTVEC, 1, M_VECTOR)
     await bench.write_csr(CSRAddress.MIE, 2, 1 << 7)
     await bench.enter_wfi((3 << 11) | (int(mie) << 7))
@@ -1199,10 +1227,13 @@ async def test_second_wfi_after_wake_keeps_its_pc(dut: Any) -> None:
 
 @cocotb.test(timeout_time=10, timeout_unit="us")
 async def test_wfi_wake_survives_branch_recovery(dut: Any) -> None:
-    """A single MTIP sample must wake WFI even if a younger BEQ recovers."""
+    """A single MTIP sample must wake WFI even if a younger BEQ recovers.
+
+    The BEQ is always taken, so it recovers only if predicted not taken.
+    """
     from encoders.op_tables import BRANCHES
 
-    bench = await _timer_wfi(dut, mie=False)
+    bench = await _timer_wfi(dut, mie=False, not_taken_pc=WFI_AT + 4)
     core = bench.core
     rob = core.u_tomasulo.u_rob
     await bench.feed(BRANCHES["beq"](0, 0, 8))

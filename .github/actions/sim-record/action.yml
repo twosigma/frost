@@ -1,0 +1,49 @@
+name: Record a simulation result
+description: Save the pass of a simulation job for later pushes to main with the same key
+inputs:
+  status:
+    description: The job's status
+    required: true
+runs:
+  using: composite
+  steps:
+    # It checks the checkout, the submodules, the environment and the files
+    # that a pass must leave. A pass that cannot be recorded does not change
+    # the job's status. The job can fail after this action. A later push reuses
+    # the pass only if GitHub lists the whole job as passed.
+    - id: record
+      if: always()
+      shell: bash
+      continue-on-error: true
+      env:
+        STATUS: ${{ inputs.status }}
+      run: python3 tests/ci_sim_reuse.py record --status "$STATUS"
+
+    # The files that a reused job uploads again. The pass is recorded only if
+    # they are found in the cache.
+    - id: save-evidence
+      if: steps.record.outputs.evidence != ''
+      continue-on-error: true
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: .ci-sim-reuse/evidence
+        key: ${{ steps.record.outputs.evidence }}
+
+    - id: evidence
+      if: steps.record.outputs.evidence != ''
+      continue-on-error: true
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: .ci-sim-reuse/evidence
+        key: ${{ steps.record.outputs.evidence }}
+        lookup-only: true
+
+    - id: save-state
+      if: >-
+        steps.record.outputs.pass != '' &&
+        (steps.record.outputs.evidence == '' || steps.evidence.outputs.cache-hit == 'true')
+      continue-on-error: true
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: .ci-sim-reuse/state
+        key: ${{ steps.record.outputs.pass }}

@@ -556,7 +556,7 @@ def verilator_cache_inputs(
                 if entry.name in _CACHE_SKIP_DIRS:
                     continue
                 walk(entry, suffix_filter=suffix_filter)
-            elif entry.is_file():
+            elif entry.is_file() and entry.suffix != ".md":
                 if suffix_filter is None or entry.suffix in suffix_filter:
                     files.add(entry.resolve())
 

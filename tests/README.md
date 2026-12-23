@@ -1093,8 +1093,10 @@ with coherent cached memory and 64-byte L2 lines. The first checks the
 data in every vector lane across a page boundary, then exercises prefetch
 aging and rearming. The second streams up to the last DDR line and checks
 accepted AXI reads and responses. The third checks that coherent DMA,
-scalar doubleword and byte stores, and cache block maintenance preserve the
-expected data while L2 prefetch and L1D write overlap are active.
+scalar doubleword and byte stores, loads of other lines, and cache block
+maintenance preserve the expected data while L2 prefetch and L1D write
+overlap are active. DMA keeps writing until the program reaches its flag
+poll, which comes after every store.
 
 | Peripheral test | What it checks |
 | --- | --- |
@@ -1132,6 +1134,11 @@ M and S mode. It checks when the registered comparison raises STIP, then
 checks the saved cause, return PC and vectored target. STIP wins with STIE
 set and LCOFI wins with STIE clear. A `stimecmp` read, an STCE change and
 an `mscratch` write each keep the single-cycle interrupt refresh.
+
+It also checks that a one-cycle MTIP wakes a WFI while a younger taken BEQ
+recovers. That case zeroes the BEQ's bimodal counter and the TAGE tables
+after reset, so the BEQ predicts not taken even under random-start table
+initialization.
 
 The [raytrace test](raytrace_uart.py) checks CPU UART writes on every run.
 It expects the selected dimensions (24x12 by default or 76x44 for the full
@@ -2001,6 +2008,9 @@ and each `--seed-sweep` worker also seed DDR unless the job explicitly supplies
 `FROST_DDR_MODEL_SEED`. In that case DDR stays pinned and the string makes
 the list of sweep seeds repeatable. Replay with the printed seed and the same
 job environment. IRQ sweeps build the program with each worker's own budget.
+If `FROST_DDR_MODEL_SEED` is set and no cocotb seed is, the runner also derives
+`RANDOM_SEED` from it, so cocotb seeds Python's `random` from the job's seed
+and not from the time. The named fixed sequences do not depend on it.
 
 The following unit targets include directed operand cases alongside their
 random traffic. Run a target normally for both, or select the new functions
@@ -3109,8 +3119,8 @@ Each seed comes from `random.Random(f"{base}:startup:{index}")`, with a draw
 from 1 through 2**31 - 1. The base is `FROST_RANDOM_START_SEED`, or
 `frost-startup` when that variable is absent. CI preserves the job's base in
 `FROST_STARTUP_SEED_BASE`, including for registry tests that pin their own
-program seed. CI runs therefore rotate their seed sets, and local runs
-repeat them. Logs print the base, index and
+program seed. CI therefore rotates the seed sets with the seeds of its jobs,
+and local runs repeat them. Logs print the base, index and
 Verilator seed, and a failing run prints its exact command for the image.
 `FROST_STARTUP_SEEDS=201` selects the full sweep in the same CI check.
 An explicit count from 1 through 201 sets a 1,800-second estimate budget,
@@ -4225,10 +4235,11 @@ execute permission, and use the same RTL revision and model settings.
 The prebuilt check verifies the executable's SHA-256, model settings, Verilator
 version and working source tree against the build manifest. The tree SHA-256
 covers relative paths and file contents under `hw`, including uncommitted
-edits. It skips the native Makefile's generated `hw/sim/native/sim_build`
-directory. All RTL file lists, modules and included headers for this model
-are under `hw/rtl`. The manifest also lists individual hashes for the native
-Makefile, `main.cpp`, `coremark_report.h`, `frost_native.vlt`, the DPI glue in
+edits. It skips Markdown and the native Makefile's generated
+`hw/sim/native/sim_build` directory. All RTL file lists, modules and
+included headers for this model are under `hw/rtl`. The manifest also lists
+individual hashes for the native Makefile, `main.cpp`,
+`coremark_report.h`, `frost_native.vlt`, the DPI glue in
 `hw/sim/sim_assertions.cpp`, and `hw/sim/fix_verilator_mtask_ids.py`. These
 supply the build recipe, C++ harness, CoreMark report parser, signal visibility,
 assertion control, and multithreaded mtask ID normalization. Build and
@@ -4260,9 +4271,10 @@ Generated programs must print the pass marker after their last check.
 
 #### Generated vector programs in CI
 
-Every started main push runs all 1,995 one-per-form programs, 665 at each
-VLEN. Its 24 vector jobs share a pool of 20 runners and require at least
-two waves.
+A main push covers all 1,995 one-per-form programs, 665 at each VLEN. Its
+24 vector jobs share a pool of 20 runners and require at least two waves. A
+shard whose inputs are unchanged [reuses its last pass](#reusing-simulation-results)
+and uploads that pass's archive for the campaign check.
 
 Main and complete runs assign the longest program to the lightest shard
 first. The wall-time profile needs at least one measurement at the
@@ -4272,9 +4284,9 @@ line naming the program on standard error.
 
 | Main VLEN | Jobs | Inner deadline (min) | Step limit (min) | Job limit (min) |
 | ---: | ---: | ---: | ---: | ---: |
-| 128 | 4 | 92 | 95 | 145 |
-| 256 | 7 | 92 | 95 | 145 |
-| 512 | 13 | 96 | 99 | 149 |
+| 128 | 4 | 92 | 95 | 147 |
+| 256 | 7 | 92 | 95 | 147 |
+| 512 | 13 | 96 | 99 | 151 |
 
 To refresh the main profile, download the vector artifacts from the
 calibration runs and verify their published SHA-256, revision, native
@@ -4300,8 +4312,8 @@ whose modeled inner time stays below 54 minutes at each width. Each width's
 inner deadline is 1.8 times its longest modeled inner time, rounded up to
 a whole minute.
 The vector step gets three additional minutes for container startup and
-saving partial results. The job limit is the vector step limit plus 45
-minutes for the five setup steps (5, 5, 15, 15 and 5 minutes) and five
+saving partial results. The job limit is the vector step limit plus 47
+minutes for the six setup steps (5, 2, 5, 15, 15 and 5 minutes) and five
 minutes for the summary and artifact upload. Actual times depend on the
 runner and DDR seed.
 
@@ -4310,9 +4322,9 @@ at least three waves on 20 runners.
 
 | Complete VLEN | Jobs | Inner deadline (min) | Step limit (min) | Job limit (min) |
 | ---: | ---: | ---: | ---: | ---: |
-| 128 | 7 | 297 | 300 | 350 |
-| 256 | 11 | 296 | 299 | 349 |
-| 512 | 26 | 304 | 307 | 357 |
+| 128 | 7 | 297 | 300 | 352 |
+| 256 | 11 | 296 | 299 | 351 |
+| 512 | 26 | 304 | 307 | 359 |
 
 The complete profile weights each measured program by its process wall time.
 Each width uses its largest measured model build. Guest preparation uses
@@ -4338,9 +4350,10 @@ A stale time can unbalance the shards. See the
 selects the full one-per-form layout above. A value N from 1 through 19
 runs N consecutive slices in three vector jobs per slice. The first
 zero-based slice is `(main_run * N) % 20`, wrapping after slice 19. The
-gate counts main pushes that start, keeps the count on a rerun and
-restarts at zero if its cached count is lost. If the gate supplies no
-count, the workflow uses its run number.
+gate counts main pushes that start, except those marked
+[`[no-rtl]`](#landing-without-rtl), keeps the count on a rerun and
+restarts at zero if its cached count is lost or may be out of date. If the
+gate supplies no count, the workflow uses its run number.
 
 Adding the `run-ci` label to a pull request runs the PR number modulo 20
 as its slice. Regular manual CI uses the workflow run number modulo 20
@@ -4410,8 +4423,8 @@ fails the job. Each program has a
 20,000,000-cycle limit and a 7,200-second process timeout. Main and
 complete runs use the limits in their tables above. Slice replays,
 rotations and crypto shards have a 90-minute inner deadline, a 100-minute
-step and a 150-minute job limit. Integer-corner shards have a 60-minute
-step and a 110-minute job limit. Each job reserves time to publish partial
+step and a 152-minute job limit. Integer-corner shards have a 60-minute
+step and a 112-minute job limit. Each job reserves time to publish partial
 results.
 
 For one-per-form, slice and complete-campaign runs, the shard summary gives
@@ -6257,7 +6270,7 @@ settings to the tool directly, as in
 | `FROST_COCOTB_MEM_CONFIG` | Application memory tier (`bram` default, or `ddr`) |
 | `EXTRA_CFLAGS` | Additional firmware compiler flags. `scripts/frost.py` forwards them to the container. |
 | `FROST_RANDOM_START_SEED` | Seed string enabling random register and memory power-up state; each run prints the string and Verilator seed |
-| `FROST_DDR_MODEL_SEED` | Draws latency (1 to 160 cycles), jitter and reorder for whole-SoC and direct DDR simulations. Selects independent DDR channel phases and AXI streams. The runner prints the effective settings including pinned terms. It also seeds the cocotb AXI traffic, response timing, and reordering. Cache harnesses keep their compiled timing triple. |
+| `FROST_DDR_MODEL_SEED` | Draws latency (1 to 160 cycles), jitter and reorder for whole-SoC and direct DDR simulations. Selects independent DDR channel phases and AXI streams. The runner prints the effective settings including pinned terms. It also seeds the cocotb AXI traffic, response timing, and reordering, and cocotb itself unless `COCOTB_RANDOM_SEED` or `RANDOM_SEED` is set. Cache harnesses keep their compiled timing triple. |
 | `FROST_DDR_STRESS` | Defaults to 1 with a DDR seed, 0 otherwise. Enables next-edge and consecutive responses. The IRQ and archived vector comparisons retain compatibility timing. |
 | `FROST_DDR_MAX_STALL` | Maximum consecutive injected stalls on each of AR, AW and W independently (0..65535, default 3 in stress mode, otherwise 0). A full queue can still block requests. |
 | `FROST_DDR_{RD,WR,AR,AW,W}_SEED` | Override individual service or READY phases with values from 1 to 65535. |
@@ -6286,6 +6299,7 @@ settings to the tool directly, as in
 | `FROST_REUSE_FORCE` | `true` or `1` runs every task and refreshes its marker |
 | `FROST_REUSE_MAIN_RUN` | The count of `main` runs; markers are reused only within a block of ten counts, and not in its first run |
 | `FROST_REUSE_MAIN_LIFETIME` | The run that started the count of `main` runs; markers of another lifetime are not reused |
+| `FROST_REUSE_NO_RTL` | `true` for a push marked [`[no-rtl]`](#landing-without-rtl); it reuses markers of the last ten counts |
 | `FROST_REUSE_CANARY_SEED` | Run number (on `main`, the count of `main` runs) that selects the canary tasks |
 | `FROST_REUSE_REPORT` | File that collects one JSON line per task: proved, reused, canary, failed |
 | `FROST_NIC_MAC_CLOCKS` | Overrides the whole-SoC program or TestRIG default. `1` starts both NIC MAC clocks. `0` holds the clocks and clock-OK inputs low. The program bench fails on NIC register access in this mode. TestRIG uses harness RAM for device accesses and has the NIC port tied off. The ISA, torture and TestRIG runners default to `0`. |
@@ -6837,8 +6851,10 @@ runs behind a six-runner gate, with a separate two-runner weekly queue; setup,
 image cleanup and recording also fit inside those gates, bounding total usage at eight.
 Its outer main queue preserves an active run and the latest waiting run, and
 pull requests cancel earlier runs on the same label. Main CI and ASIC also retain
-one running and one waiting main run. `./scripts/frost.py check` runs the Lint
-and Fast Python Tests jobs locally.
+one running and one waiting main run. In CI, a push that is marked
+[`[no-rtl]`](#landing-without-rtl) runs beside them in a group of its own. The
+ASIC flow and the equivalence workflow queue its commit like any other.
+`./scripts/frost.py check` runs the Lint and Fast Python Tests jobs locally.
 
 The AXI Checker Four-State job runs on Ubuntu in regular CI. It installs
 `iverilog` (which supplies `iverilog` and `vvp`) and `python3-pytest`.
@@ -6972,6 +6988,9 @@ initramfs validation logic with fixtures.
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 44 jobs into a report |
 
+On `main`, the simulation jobs other than scalar TestRIG, Ethernet and the
+native runner also [reuse](#reusing-simulation-results) earlier passes.
+
 The software aperture tests also have registry entries for 2, 4, 8, 16,
 and 32 GiB, available through `./scripts/frost.py cocotb <test_name>`.
 The AXI bridge unit tests cover all eight power-of-two capacities in CI.
@@ -7031,7 +7050,9 @@ state and, where applicable, DDR model timing. The workflow sets
 `FROST_DDR_MODEL_SEED` and `FROST_RANDOM_START_SEED` from the run ID, the
 job, and its matrix index. The ordinary Cocotb jobs use the memory tier and
 shard name in place of the index, so reordering the matrix preserves each
-job's draws.
+job's draws. On `main`, a job that can [reuse a pass](#reusing-simulation-results)
+takes both seeds from its key. They change with its inputs and with each block
+of ten counted runs.
 Registry entries can pin these settings; the vector performance comparisons
 use the archived benchmark configuration described above.
 A failing test's output names both draws, and rerunning the job repeats
@@ -7044,7 +7065,8 @@ once per configured reset sequence; random power-up adds no simulation runs.
 
 Unit Tests A through I use one power-up seed per shard with the startup
 sweep disabled. For example, to replay a Unit Tests A run, set both seeds
-to `<run-id>-test-verilator-bram-Unit Tests A` and set
+to `<run-id>-test-verilator-bram-Unit Tests A`, or for a run on `main` to the
+seed in the job's log, and set
 `FROST_VERILATOR_THREADS`, `FROST_COVERAGE`, and `FROST_COVERAGE_TOGGLE` to
 `1`. The separate physical address aperture unit checks keep ordinary power-up.
 
@@ -7695,15 +7717,26 @@ one; a missed input is bounded three ways:
   of `main` runs). A canary that fails fails its job, names the run that wrote
   the marker, and removes the marker.
 - **Every tenth `main` run.** The gate job counts pushes to `main` in the
-  Actions cache. A rerun keeps its count. A successful lookup with no match
-  starts a new lifetime at count 0. That run proves everything and saves
-  fresh passes for run 1 once the gate confirms the count was saved. If the
-  lookup fails or the gate cannot verify the count, the gate still succeeds
-  and each job reports that it proves every check without reading or writing
-  markers. Within a lifetime, a `main` run reuses only markers from its own
-  block of ten counts written at or before its count. The first run of each
-  block reuses nothing. Unfinished checks stay due, so a stale pass can be
-  reported by at most nine consecutive `main` runs.
+  Actions cache, except those marked [`[no-rtl]`](#landing-without-rtl). A
+  rerun whose own count entry is still in the cache keeps its count. The cache
+  can return an older count, so `tests/ci_main_runs.py` compares the restored
+  one with GitHub's list of the newest 100 CI runs. The query rejects GraphQL
+  errors, duplicate run or attempt IDs, unrecognized attempt statuses, and
+  missing required timestamps. The count continues only if GitHub lists the
+  current run and every run since the one that began the block of ten, the
+  count knows each of them whose gate ended, this run has not already been
+  counted, and this run is not older than the block. If a rerun's own count
+  entry was evicted, the step fails closed so that reuse is disabled for that
+  rerun without advancing or overwriting a newer run's count. If another
+  continuity check fails, or after a successful lookup with no match, a
+  lifetime starts at count 0. That run proves everything and saves fresh passes
+  for run 1 once the gate confirms the count was saved. If the lookup fails,
+  GitHub does not list the runs (including the current run), or the gate cannot
+  verify the count, the gate still succeeds and each job reports that it proves
+  every check without reading or writing markers. Within a lifetime, a `main`
+  run reuses only markers from its own block of ten counts written at or before
+  its count. The first run of each block reuses nothing. Unfinished checks stay
+  due, so a stale pass can be reported by at most nine consecutive counted runs.
 - **Forcing.** Start a full manual CI run on a branch with `reprove`
   set, or push to `main` a head commit that contains `[reprove]` (a pull
   request's commits do not carry it to the run). Changing `SALT` in
@@ -7725,12 +7758,364 @@ and says when the run proves everything again.
 The formal and synthesis jobs check out the repository without submodules and
 set `FROST_SKIP_SUBMODULE_INIT=1`; none of their inputs is in a submodule.
 
+### Reusing simulation results
+
+On `main`, a simulation job is skipped if it passed before with the same
+inputs. This covers the Cocotb, aperture, architecture, riscv-tests, benchmark,
+torture, vector TestRIG and generated vector jobs. The BRAM job of the CoreMark
+shard always runs, because it captures the calibration trace of its commit, and
+so does scalar TestRIG, which draws other sequences in every run. Pull requests
+and manual runs simulate everything.
+
+`tests/ci_sim_reuse.py` gives each job a key, a SHA-256 over:
+
+- the mode and contents of every tracked file that the job can see, and the
+  commit of every submodule. The runner `tests/test_run_cocotb.py` and the two
+  files of time budgets enter only with their modes and the parts named below;
+- the registry entry and the scheduling budgets of each test that the job
+  collects or that its scripts look up;
+- the parameters, id and marks of each collected test, and whether it skips
+  itself;
+- the runner without the statements that only spell out tests;
+- the job's matrix row and its Verilator settings;
+- the workflow's definitions of the job and of every job that it needs, except
+  for their matrices, and the settings that all jobs share;
+- the environment variables that can change a simulation, which are the ones
+  that `scripts/frost.py` passes to the image and those of the compilers and of
+  Python;
+- the identity of the tool image, the run that began the current block of ten
+  counted `main` runs, a schema version and a salt constant.
+
+The planner refuses an expression or shell variable in the workflow definition
+of these jobs, the shared simulator builder, or any of their local actions
+(including `sim-reuse` and `sim-record`) if it can differ between two runs with
+one key. Interpolations (`${{ ... }}`) are scanned with single-quote awareness
+(so quoted `}}` inside string literals cannot end a scan early, and unclosed or
+nested `${{` templates fail closed), and forbidden context lookups (such as
+unkeyed matrix properties, run variables, and wildcard filters) match
+case-insensitively to mirror GitHub Actions' context lookup rules. An expression
+can use constants of the repository and the event, keyed properties of the
+matrix row (excluding wildcard filters such as `matrix.*`), and workflow-defined
+variables (excluding run variables and wildcard `env.*`). `RUN_VALUES` scopes
+every other value — such as `github.sha`, `strategy.job-index`, bare `matrix`,
+naming-only matrix fields omitted from keys (`matrix.artifact_index`),
+workflow/composite-action `inputs.*`, or step outputs — to one `(job or action,
+step, field)`. `sim-reuse` must define its `outputs` map with `key`, `run`, and
+`seed` pinned to their exact `steps.select`/`steps.decide` expressions. These
+scoped entries choose steps, name artifacts or cache entries, fetch
+digest-checked images or simulators, pass each job's own matrix output, or wire
+the reuse actions themselves. Seed fallbacks (`steps.reuse.outputs.seed ||
+format(...)`, optionally guarded by a keyed matrix condition around the
+parenthesized fallback, and the shared vector `campaign_seed` fallback) are
+validated structurally over a single complete `${{ ... }}` interpolation and
+permitted only in the verified seed fields of simulation steps preceded by an
+unconditional `sim-reuse` step (or `test-rvv`'s job environment). Duplicate step
+identities are refused across all steps in a job or action (including
+manual-only steps), and step `if:` fields validate interpolation syntax
+(refusing unclosed, nested, or mixed expression/text templates) before
+filtering manual-only steps. `RUN_STATEMENTS` likewise scopes the permitted shell
+run-variable statements to their exact `(job or action, step)`. A job reuses and
+records nothing if GitHub gave it another matrix row than the planner.
+
+Before a job simulates, it deletes every other tracked file from its checkout.
+The job that builds the shared simulators does the same. Code that opens, lists
+or imports files can then not reach a file outside the key. Git's own directory
+names every tracked file and holds its contents, so the key does not cover a
+simulation that asks Git for them. These files stay:
+
+- `hw/` and `asic/sram/`, the HDL in `boards/`, the shared software,
+  `tests/Makefile`, the fixtures, `Dockerfile` and most other files that are
+  neither Python nor Markdown, so a change to any RTL file runs all of these
+  jobs;
+- the directories in `sw/apps` that its tests build and those that their files
+  name;
+- the Python files that its workflow steps, Makefiles and benches import or
+  name, and those that these files import or name in turn;
+- all of a directory such as `fpga/` if one of those Python files is in it;
+- the runner and the two files of time budgets. They stay whole, so for these
+  three files the key depends on the rules that pick the parts that a job uses.
+
+A job that needs a file that these rules miss fails, because the file is not
+there. Name the file in the code that uses it, or extend the rules. The jobs of
+a pull request delete the same files, so the failure shows before the landing.
+
+The job's seeds come from its key. A job with the same key repeats the same
+memory timing, power-up state and cocotb random values. The shards of the
+generated vector campaign share one seed, which their report compares.
+
+A skipped job downloads neither the image nor the simulators. It uploads the
+coverage, the reports and the vector archive of the pass that it stands for, so
+the coverage report and the campaign check cover every job. The logs of the
+vector TestRIG jobs are not part of a pass, so a skipped one uploads none. Its
+summary links to the run that simulated it.
+
+A job that simulated saves a record of its pass in the Actions cache if
+
+- its checkout matches its key after the last download and again at the end:
+  every file has its contents, mode and type, nothing was added to the index or
+  the working tree, and each submodule that was fetched is there with its commit
+  and unchanged files. Only files that a `.gitignore` names, the job's outputs
+  and those of a compiler can be added. A change that is undone between the two
+  checks is not seen;
+- its environment matches its key;
+- it left each file that it uploads, and those files are in the cache.
+
+The record only describes the pass. Whether it counts follows from GitHub's
+list of the newest 100 CI runs, which has the result of every attempt of a job,
+including one that was cancelled, ran out of time or lost its runner. The
+GraphQL query uses a 45-second timeout (leaving headroom inside the two-minute
+generated-vector lookup step) and fails closed on GraphQL `errors` (even with
+exit status 0), duplicate workflow run or attempt IDs (across all runs),
+unrecognized attempt statuses, truncated attempt lists, missing or invalid
+timestamps, or impossible completed intervals (`completedAt < startedAt`).
+Attempt start and end times are parsed into exact UTC chronological instants
+before comparing whether a failed attempt ended at or after the recorded pass
+began. A job that finds a record asks for the attempts of its own name in the
+pushes to `main`.
+It is skipped only if
+
+- the list has every run from the one that began the block of ten through the
+  newest listed run, with the block start present in the returned interval;
+- the list shows this job as running (in a run at or after the block start),
+  and the job that recorded the pass as passed to its last step;
+- every attempt that ended at or after that job had begun passed too, whatever
+  its key was;
+- no other attempt is running. Recognized unstarted statuses (`QUEUED`,
+  `WAITING`, `PENDING`, `REQUESTED`) do not count; any unrecognized status
+  forces simulation.
+
+Otherwise it simulates. It also does so if GitHub does not answer or times out.
+The order in which jobs save records does not matter, and a lost or old cache
+entry cannot bring back a pass that a later attempt ended. A skipped job saves
+nothing.
+
+Inputs that the key misses, such as a change of the hosted runner, are bounded
+as they are for proofs. The first run of each block of ten simulates everything
+with other seeds, so at most nine later counted runs can use a stale pass.
+Marked runs can use it until the second run of the next block. In every run,
+about one job in 20 is simulated although its pass is valid, chosen by a hash of
+its name and the commit. If it fails, the job names the run in which it had
+passed. A head commit message that contains `[resim]` runs every simulation,
+`[reprove]` also runs every proof and synthesis check, and rerunning a job runs
+its simulation. Changing `SALT` in `tests/ci_sim_reuse.py` changes every key.
+
+### Landing without RTL
+
+In the `CI` workflow, pushes to `main` share one concurrency group. A push waits
+for the run in progress and takes the place of a waiting one. Pushes whose head
+commit message contains `[no-rtl]` share a group of their own. Such a push waits
+only for another marked one, and the waiting run of an RTL change keeps its
+place. The ASIC flow and the frontend equivalence workflow run after `CI` in
+groups of their own, which make no difference between marked and other pushes.
+
+A marked push may change Markdown, text, figures and recorded data in `docs/`,
+`perf-modeling/docs/` and `perf-modeling/results/`, and the test files that
+`HOST_TESTS` in `tests/ci_landing_guard.py` lists. Only the Fast Python job runs
+those. Every other job names its own test files, and no other file names one of
+these.
+
+Such a test must not have a mark that another job selects. A mark can come from
+any code that runs while pytest loads the file and collects its tests. The check
+therefore reads all of that code, both in the commit before the change and in
+the one after it. It allows only what this list describes and refuses everything
+else, also syntax that it does not know. The constants that it names are at the
+top of `tests/ci_landing_guard.py`.
+
+- **The test file.** It imports pytest only as `import pytest`, uses it only as
+  `pytest.<name>`, and uses only the marks in `HOST_MARKS`. Only `def` and
+  `class` define tests in it: no assignment, `from` import or other statement
+  binds a name that starts with `test`, `Test` or `pytest`, and no function is
+  called `pytest_*`. Its tests and fixtures have only `pytest` decorators, and a
+  fixture has just one. Its classes inherit only from each other and from
+  builtins, and only a `class` statement may bind the name of a base class. A
+  test class and the classes that it inherits from define no special methods.
+  The file does not build code, load code or look attributes up by a computed
+  name.
+- **The files that count.** These are the test file, each `conftest.py` above
+  it, every file that one of these imports while it loads, and the `__init__.py`
+  files above all of them. Imports inside plain functions and classes count too,
+  unless these are part of a function that is not plain. So do files that the
+  functions in `LOADERS` or `importlib.import_module` load by a literal name. An
+  absolute import stands for every file and package of the repository that its
+  name could mean, because `sys.path` is not known. So does a relative import
+  from a package without `__init__.py`, because Python merges all directories
+  with the name of such a package. All other imports must be in
+  `STANDARD_MODULES` or `PACKAGE_MODULES`. A module inside a package needs its
+  own entry, because it could be a program, such as `unittest.__main__`. From an
+  installed package a file may also import classes and the names that these
+  rules know. The repository must not contain compiled Python, the metadata of
+  an installed package, or a file with a name in `RESERVED`, which Python could
+  load instead of its own module. Each file that counts is a regular file in
+  UTF-8. No `.gitattributes` may set `filter`, `ident` or
+  `working-tree-encoding`, because Git then checks out another text than the
+  commit has.
+- **Statements.** A file may import names, but not with `*`. It may define
+  functions, classes and types, assign to names, add to a list that it made with
+  a literal or a comprehension, and add or remove directories of the repository
+  in `sys.path`. It may set one attribute of another package, `PATCHED`.
+  Conditions, loops, `with`, `try` and `match` need plain code in their headers;
+  a condition may also compare with `is` or look into `sys.path`. Everything
+  else must be plain code as a whole. A block under
+  `if __name__ == "__main__":` without `else` does not run then and does not
+  count.
+- **Plain code** computes data. Each name in it stands for plain code of the
+  repository or for a name in `PLAIN_NAMES`. Each attribute that it uses is in
+  `PLAIN_ATTRIBUTES` or `SPECIAL_NAMES`, or only classes of the repository have
+  it. A function or class counts with everything in it, so it does not matter
+  which of its methods, properties, defaults or decorators run. Plain code may
+  not name a test of the test file, a test class or a class that a test class
+  inherits from, because pytest reads more from these than their marks. It may
+  not name a hook of a `conftest.py` either, because attributes of a hook change
+  how pytest calls it. Apart from the calls that this list names, loading a file
+  calls only plain code.
+- **Text that has an effect.** With some arguments, functions of Python write a
+  file, run a text as code or set an attribute that only a text names. Plain
+  code may use these functions only in the ways that `PLAIN_USES` lists. It
+  calls `replace` and `copy` only with the arguments that texts and containers
+  take, because the methods of a path move and copy files. It sets no attribute
+  called `name`, because `dataclasses` makes code from the name of a field. It
+  uses `__init__` only as `super().__init__` in an `__init__` method without a
+  decorator. The bases of a plain class are `class` statements or names of
+  Python. A plain enumeration has a member with a constant, no `_ignore_` and no
+  base class of the repository, because Python makes a new class when code calls
+  an enumeration without members.
+- **Stored values.** Marks, parameters with marks, functions, classes and
+  modules are not plain. A file may give them names, put them in new lists,
+  tuples and dictionaries, and pass them to a mark or to a function in
+  `STORING`, which only keep them. It may not pass them to plain code.
+- **Definitions.** Decorators, defaults, annotations and base classes run when
+  Python defines a function or class, or when something reads them. A decorator
+  is plain together with its function, or it is a mark, `pytest.fixture`, a name
+  in `DECORATORS`, or a function that only defines and returns functions, which
+  may have `functools.wraps` with one name as a decorator. In a test class each
+  part counts by itself, so the first kind is not enough for a decorator of the
+  class. A default is plain or stored. An annotation is plain, a name, or a
+  combination of types. A class that is not plain has no keywords and inherits
+  only from classes of the repository and from `BASES`. A name with two leading
+  underscores must be in `SPECIAL_NAMES`, or in `INSTANCE_NAMES` for a method of
+  a class that is not plain. The one other such binding is `__test__ = False`.
+  So no class has `__set_name__` or `__init_subclass__`, for example. A class
+  may also not have a private name such as `__load`, not even in code that never
+  runs. In a class `Late`, Python reads that name as `_Late__load`, and pytest
+  and other code can use it under that name.
+- **Parameters.** All marks in the parameters of a test, and in those of each
+  fixture that it gets, must be in `HOST_MARKS`. The `ids` are plain, and a
+  function may compute them only if all the parameters are plain. If the code of
+  another file computes the data in them, neither that file nor a file that it
+  loads may import pytest anywhere, even in code that never runs.
+- **The name of pytest in a text.** In those files, a call counts like an import
+  of pytest if the word `pytest` or `_pytest` stands in a text or in bytes
+  between its parentheses, at any depth. So does a class statement. Only two
+  kinds of calls are exempt, because they clearly load nothing. A part of a
+  plain call counts as plain here. The first kind is a plain call of a function
+  or class of the repository, of a name in `PLAIN_NAMES`, as in
+  `shutil.which("pytest")` or `str.index("pytest", "t")`, or of a method of a
+  text, as in `" ".join(["-m", "pytest"])`. The second kind calls a method of
+  another object that has a name, as in `words.index("pytest")`. Such a call is
+  plain too, or its method is in `TEXT_METHODS`, its arguments are plain and it
+  stands in a plain function, class or comprehension, but not in a class that is
+  not plain. No class in those files may then define the name of the method or a
+  name in `ACCESS_METHODS`, no assignment may set such an attribute and no call
+  may have such a named argument.
+- **What an exempt call relies on.** For both kinds, the plain code and all code
+  that it names must be in those files and have no import statement. That
+  includes names of the repository in annotations. The only exception is a name
+  that a `class` statement gives while the file loads, such as `Load` in
+  `value: Load | None`. Such a class may have no decorator except
+  `dataclasses.dataclass`, under an imported name and without positional
+  arguments. For the first kind, the files must show every value that the called
+  name can have, and a call of each must be exempt. So a call is not exempt if a
+  parameter, an item of a list, an expression such as `a or b` or the result of
+  another call gives the function that it runs. The same goes for a name that
+  the function around the call declares as `global` or `nonlocal`. A metaclass
+  can give the names in the body of a class other values. So a call directly in
+  such a body is exempt only if the class is plain or loading the file defines
+  it. No call is exempt in a file whose main program imports names with `*`.
+- **What this rule does not see.** It reads only the text in the call. It does
+  not see a name that code puts together, such as `"py" + "test"`, or one that a
+  variable or a default holds or a function returns. Other syntax that can run a
+  method, such as `sys.modules["pytest"]`, is not a call. The rule does not know
+  which other packages import pytest. Plain code counts as it stands in the
+  file: the rule does not follow what other code passes to it or changes in it.
+- **Fixtures.** The check follows every fixture that a test, `usefixtures` or
+  another fixture requests, and every one with `autouse`. For a test, a fixture
+  of its file replaces one of a `conftest.py` if it is defined directly in the
+  module or class, nothing else there binds its name, and no other class
+  inherits from the class. For another fixture, the one of the `conftest.py`
+  counts as well, because a fixture can reach the one that it replaces through
+  others. If one `parametrize` sets some parameters itself and passes others to
+  fixtures, fixtures with the names of the first ones count too, because some
+  versions of pytest follow them. An unknown fixture fails the check. Apart from
+  `params` and `ids`, the arguments of `pytest.fixture` are constants. A `name`
+  is a text, because `1` and `"1"` are two names for pytest. The test file may
+  not take a fixture or a `unittest` test case from another file.
+- **Hooks.** A `conftest.py` may define `pytest_configure(config)` to register
+  marks, and `pytest_collection_modifyitems(items)` to read the names and the
+  parameters of the tests. Each has exactly this one parameter, without a
+  default, because pytest does not always pass a value for another kind. Its
+  only decorator is `pytest.hookimpl`, with constants for `tryfirst` and
+  `trylast`. Only a run with `FROST_STARTUP_SWEEP=1` may call other code from
+  the second one. A `conftest.py` may not set `collect_ignore` or
+  `collect_ignore_glob`, because pytest calls a method of each value in them.
+- **Configuration.** The seven files that pytest 9 can read in the directories
+  above the test may set only `PYTEST_OPTIONS`, or an empty `usefixtures` or
+  `required_plugins`. None of them and no `setup.py` there may name `pytest11`,
+  the entry point of plugins. `pythonpath` may name only directories of the
+  repository. The words of `addopts` must match `ADDOPTS`, apart from
+  `-p no:cacheprovider`.
+
+In these rules a name stands for every value that the file ever gives it,
+whatever the order, so the check also refuses some harmless files. The failed
+job prints the reason. The check covers a run that gives pytest the test file by
+its name. If pytest collects the whole directory, it also loads the other test
+files and the `conftest.py` files next to them. A marked push cannot change
+those, apart from other listed tests, and the check does not read them for this
+one.
+
+This static check is paired with explicit test-file lists in the synthesis jobs
+and actual pytest collection checks
+(`test_host_tests_have_no_mark_of_another_job` and
+`test_synthesis_jobs_select_each_test_once`). A push without the marker adds a
+file to the list, or takes it off if another file starts to use it.
+
+The `check-no-rtl` job fails the run if the push changes anything else. It
+starts at the last push without the marker for which GitHub lists a CI run.
+A marked run may never have started, and a push can start no run at all, for
+example because a commit message contains `[skip ci]`, because a workflow made
+the push with the repository's own token, or because CI was disabled. The
+messages do not decide this. The job passes over every push that GitHub's list
+of runs lacks, and GitHub's list of pushes tells where each of these began.
+Every commit since then counts, on merged branches too, even if a later commit
+takes its change back. The job fails if either list is missing, does not reach
+far enough or is ambiguous. A listed run can be one that waits or that a later
+unmarked push replaced. Check a branch before it lands with
+
+```bash
+python3 tests/ci_landing_guard.py --before origin/main --head HEAD
+```
+
+This needs the `gh` command with access to GitHub.
+
+The marker does not select jobs. A marked push has the same jobs as any other
+push, and each of them decides from its inputs what it reuses. The run is
+outside the count of `main` runs. It uses the proof markers of the last ten
+counts and the simulation results of the current block of ten. If the newest
+count is 10, 20 and so on, it uses the simulation results of the block before,
+because the run with that count may be simulating everything. This lasts until
+the next counted run, even if the run with that count has ended. It reuses
+nothing if the count may be out of date. A marked run saves neither a count nor
+proof markers, because a counted run could be repeating the same check at the
+same time. It records the simulations that it runs. While one of them runs, and
+after it failed, no run reuses an older pass of that job. A canary proof that
+fails there fails the run and leaves the marker for the counted runs.
+
 ### Job order and setup cost
 
 Each job that runs in the image checks out the repository and loads the image
 before it does its work, which took about 160 seconds in the 140 Real Programs
 jobs of main run 48467437493. The gate job skips the image. A formal job
-can skip download and load when it reuses its whole selection. Synthesis
+can skip download and load when it reuses its whole selection, and a
+simulation job skips them when it reuses its pass. Synthesis
 jobs load the image before pytest checks the pass markers. Two changes
 reduce image setup time.
 

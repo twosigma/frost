@@ -769,7 +769,10 @@ def test_xilinx_partition_gaps_are_found(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_synthesis_jobs_select_each_test_once() -> None:
-    """CI's synthesis jobs together run each synthesis test exactly once."""
+    """CI's synthesis jobs together run each synthesis test exactly once.
+
+    They name the files with such tests, so that no other file can add one.
+    """
     import yaml  # type: ignore[import-untyped]
     from _pytest.mark.expression import Expression
 
@@ -789,10 +792,13 @@ def test_synthesis_jobs_select_each_test_once() -> None:
     job = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())["jobs"][
         "test-synthesis"
     ]
-    assert any(
-        '-m synthesis -k "$PYTEST_FILTER"' in step.get("run", "")
+    (command,) = (
+        step["run"].replace("\\\n", " ").split()
         for step in job["steps"]
+        if '-m synthesis -k "$PYTEST_FILTER"' in step.get("run", "")
     )
+    files = [word for word in command if word.startswith("tests")]
+    assert files == sorted({node.partition("::")[0] for node in nodes})
     shards = job["strategy"]["matrix"]["include"]
 
     def selects(shard: dict[str, str], node: str) -> bool:

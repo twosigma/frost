@@ -140,6 +140,72 @@ def test_marker_alone_cannot_claim_same_line_write() -> None:
             watch.pair(1, OFFSET, int.from_bytes(IMAGE, "little"), ALL, 3)
 
 
+class _Signal:
+    """A simulator signal that the test sets directly."""
+
+    def __init__(self, value: int = 0, width: int = 1) -> None:
+        self.value = value
+        self.width = width
+
+    def __len__(self) -> int:
+        return self.width
+
+
+class _Edge:
+    """One clock edge: suspend the watcher until the test resumes it."""
+
+    def __await__(self) -> Any:
+        yield
+
+
+def test_marker_left_by_the_last_run_is_ignored_until_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next run is cleared while reset has yet to reach the hart."""
+    monkeypatch.setenv("EXTRA_CFLAGS", "-DCBO_PAGES_CHECK_DDR")
+    monkeypatch.setattr(watch_module, "RisingEdge", lambda clock: _Edge())
+    monkeypatch.setattr(watch_module, "get_sim_time", lambda: 0)
+    sscratch, reset = _Signal(), _Signal()
+    # The handles that run_cpu reads. Everything but the two above stays idle.
+    cache = SimpleNamespace(
+        i_rst=reset,
+        i_cmo_valid=_Signal(),
+        o_cmo_ready=_Signal(),
+        o_cmo_done=_Signal(),
+    )
+    home = SimpleNamespace(array_response=_Signal(), o_mem_req_valid=_Signal())
+    cluster = SimpleNamespace(
+        i_coherent_d=_Signal(width=344),
+        i_coherent_d_valid=_Signal(),
+        gen_coherent_tier=SimpleNamespace(home=home),
+    )
+    csr_file = SimpleNamespace(sscratch=sscratch)
+    hart = SimpleNamespace(
+        cpu_inst=SimpleNamespace(csr_file_inst=csr_file),
+        gen_coherent_tier=SimpleNamespace(hart_cache=cache),
+    )
+    cpu = SimpleNamespace(hart=hart, cluster_memory=cluster)
+    dut = SimpleNamespace(cpu_and_memory_subsystem=SimpleNamespace(cpu=cpu))
+    watch = watch_module.CmoDdrWatch(dut, "cbo_zero_pages")
+    observer = watch.run_cpu(None)
+    observer.send(None)
+
+    def edge(in_reset: int, marker: int) -> None:
+        reset.value, sscratch.value = in_reset, marker
+        observer.send(None)
+
+    edge(1, 0)
+    edge(0, 0)
+    watch.clear()
+    # The last run's final loop still holds its last image marker.
+    edge(0, (0xCB0D << 48) | (len(watch.images) - 1))
+    edge(1, 0)
+    edge(0, 0)
+    first = watch.plan[0]
+    edge(0, (0xCB0C << 48) | (first.expectation << 38) | first.line)
+    assert watch.current == first
+
+
 def test_prior_same_line_b_is_not_the_required_response() -> None:
     """An old response at the right address cannot pay for a new transaction."""
     watch = _watch()

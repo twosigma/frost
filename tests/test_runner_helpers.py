@@ -995,6 +995,28 @@ def test_ddr_model_seed_draws_repeatable_timing(
     assert f"FROST_DDR_MODEL_SEED={seed}: " in capsys.readouterr().out
 
 
+def test_ddr_model_seed_also_seeds_cocotb(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A job's seed fixes cocotb's random values, unless one is chosen for them."""
+    for name in ("FROST_DDR_MODEL_SEED", "COCOTB_RANDOM_SEED", "RANDOM_SEED"):
+        monkeypatch.delenv(name, raising=False)
+    runner = test_run_cocotb.CocotbRunner(
+        python_test_module="unused", hdl_toplevel_module="dtm_core"
+    )
+    assert "RANDOM_SEED" not in runner.setup_environment()
+    monkeypatch.setenv("FROST_DDR_MODEL_SEED", "job-123")
+    seed = runner.setup_environment()["RANDOM_SEED"]
+    assert 1 <= int(seed) < 2**31
+    assert runner.setup_environment()["RANDOM_SEED"] == seed
+    monkeypatch.setenv("FROST_DDR_MODEL_SEED", "job-456")
+    assert runner.setup_environment()["RANDOM_SEED"] != seed
+    monkeypatch.setenv("RANDOM_SEED", "73")
+    assert runner.setup_environment()["RANDOM_SEED"] == "73"
+    monkeypatch.delenv("RANDOM_SEED")
+    # Benches that draw their sequences from COCOTB_RANDOM_SEED keep its value.
+    monkeypatch.setenv("COCOTB_RANDOM_SEED", "73")
+    assert "RANDOM_SEED" not in runner.setup_environment()
+
+
 def test_ddr_model_seed_keeps_pinned_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1970,3 +1992,25 @@ def test_app_uses_effective_simulator_memory(monkeypatch: pytest.MonkeyPatch) ->
         assert "SIM_MEM_SIZE_BYTES" not in os.environ
     finally:
         runner.restore_environment()
+
+
+def test_application_snapshot_leaves_out_documentation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A simulation gets every file beside its program except Markdown."""
+    application = tmp_path / "sw/apps/hello_world"
+    (application / "build").mkdir(parents=True)
+    for name in ("README.md", "hello_world.c", "sw.mem"):
+        (application / name).write_text(name)
+    monkeypatch.setenv("FROST_COCOTB_LOCK_DIR", str(tmp_path / "locks"))
+    monkeypatch.setenv("FROST_COCOTB_WORK_DIR", str(tmp_path / "work"))
+    runner = test_run_cocotb.CocotbRunner(
+        "cocotb_tests.test_real_program", "frost", "hello_world"
+    )
+    runner.repository_root_directory = tmp_path
+    monkeypatch.setattr(runner, "_compile_app", lambda: True)
+
+    assert runner._compile_app_isolated()
+    snapshot = tmp_path / "work/apps/hello_world"
+    assert {path.name for path in snapshot.iterdir()} == {"hello_world.c", "sw.mem"}
+    assert runner._get_program_memory_file() == "apps/hello_world/sw.mem"
