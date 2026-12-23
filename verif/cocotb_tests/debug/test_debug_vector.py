@@ -1060,6 +1060,7 @@ async def reset_trial(dut: Any, early_replies: int) -> dict[str, int]:
     s.read_delay = lambda addr: 4000 if addr >= DDR else 9
     vmu = bench.unit.u_vmu
     await bench.start()
+    await s.start_with_memory()  # the misses must reach the bus
     peak = 0
     for _ in range(3000):
         outstanding = bin(int(vmu.buf_valid_q.value)).count("1")

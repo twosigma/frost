@@ -137,6 +137,7 @@ async def _timer_trial(
         STVEC,
     )
     await s.reset()
+    await s.start_with_memory()
     cpu = dut.hart.cpu_inst
     file = cpu.csr_file_inst
     unit = cpu.gen_vector_unit.u_vec_unit
@@ -412,6 +413,7 @@ async def _assist_trial(dut: Any, mode: str) -> None:
     s.program([*setup, *pair, *_report(22)])
     s.program([enc_mret()], MTVEC)
     await s.reset()
+    await s.start_with_memory()
     cpu = dut.hart.cpu_inst
     unit = cpu.gen_vector_unit.u_vec_unit
     engine = cpu.gen_misaligned.engine

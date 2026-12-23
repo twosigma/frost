@@ -171,6 +171,7 @@ async def single_step_vector_store_before_uncached_amo(dut: Any) -> None:
     b.program([*write_csr(0x7B0, 3), DRET], RESUME)
     b.program([enc_vse32(8, 4), AMOADD, load(7, 4, 0, 3), SPIN], pc)
     await b.reset(haltreq=True)
+    await b.start_with_memory()
     await b.reach(lambda: bool(dut.o_dbg_parked.value), "halt on reset")
     dut.i_dbg_haltreq.value = 0
     await b.resume(setup)
