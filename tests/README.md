@@ -56,7 +56,10 @@ updates the instruction copy. Its common-clock
 `timer_alias_atomic_rollover` case holds R and B over low-word carries,
 compares loads with the value at read capture, counts timer write pulses
 and checks half writes at carry and a high/low/high retry. Both `soc_axil` and
-`soc_axil_no_cached_tier` check the NIC-access guard. The
+`soc_axil_no_cached_tier` check the NIC-access guard.
+`soc_axil_no_cached_tier` also builds the hang report
+(`ENABLE_HANG_TRIAGE=1`), and `core_reset_triage_report` resets the core on
+each edge of its first bytes and checks which bytes reach the UART. The
 `axi_register_slice` and `axil_register_slice` benches check full-rate
 streaming, stalls and reset clearing across all five channels, and
 `soc_ext_plugins` and `soc_ext_axil_bram` exercise `EXT_DMA_PORTS`,
@@ -69,6 +72,25 @@ stores across the CLINT and native aliases, tick and compare timing, and
 narrow stores to the local, memory-error, DMA and NIC registers. The
 common-clock rollover case also clocks the debug writer through reset so
 earlier mirror completions cannot leak into the timer test.
+
+The same targets cover the UART and MMIO FIFOs, which keep their contents
+through a core reset. `core_reset_input_reads` and `core_reset_output_writes`
+move the reset one SoC clock at a time across UART, RBR, FCR and FIFO
+accesses. They require quiet strobes during core reset and intact unread
+input after it. A strobe that registers before the edge that raises
+`rst_core` must complete. With a 1300 ps CPU clock this includes a read that
+executes after the CPU has entered reset. `core_reset_held_reads` blocks a
+read behind a DDR address, releases it in each cycle around the end of
+reset, and checks that only a read issued after reset takes the input or
+acknowledges a BREAK. With separate clocks it repeats this with the CPU
+clock stopped during the reset pulse.
+`sysreset_keeps_input` checks type-ahead across SYSRESET.
+`cold_start_strobes` sets every strobe register before the first clock edge.
+`short_reset_slice_writer` pulses the external reset for one clock at each
+phase of the divided clock with a tagged store queued behind a DDR write. It
+releases the store on each clock around the reset, and on a common clock until
+the slice writer has restarted. A store cancelled by the reset must return
+SLVERR. Any other must reach the instruction copy before its OKAY.
 
 The standalone `axil_checker` bench drives the AXI4-Lite checker directly.
 Its five legal traces cover independent AW and W acceptance, B and R
@@ -2783,10 +2805,12 @@ Its fetch-provider composition checks cached windows and old responses arriving
 on or after the invalidation edge.
 `debug_slice_writer` interrupts each mirror phase with one or four loader
 cycles. It checks that each half of a BRAM row reaches the instruction copy
-once and leaves the data copy alone. It resets the writer with a request
-staged, queued, in either cycle of the completion delay or crossing back in
-Gray code. Each case checks both copies of eight new program-buffer words
-and the final counts for all four release phases. The mixed traffic case
+once and leaves the data copy alone. It resets the writer for one clock and
+for 32 clocks with a request staged, queued, in either cycle of the completion
+delay or crossing back in Gray code. Requests and completion must wait until
+the divided side has left reset. Each case checks both copies of eight new
+program-buffer words and the final counts for all four release phases. The
+mixed traffic case
 also drains the queue at 255 and 256 writes to catch completion count aliasing.
 `dtm_core` checks sticky status and hard reset with outstanding requests,
 including a coincident reply and a replacement queued while the core is held.
@@ -7331,7 +7355,7 @@ program shard. Each plan must use less than 80% of its job timeout.
 | `compressed`, `directed_atomics`, `tomasulo_wrapper_sc_checker` | Check compressed retirement, LR/SC and the filtered SC success flow. |
 | `coherence_cluster_vector_retry`, `coherence_cluster_vector_retry_link1` | Exercise line-client retries with zero and one link stage. |
 | `cpu_top_pmap_32`, `cpu_top_pmap_55`, `cpu_top_pmap_56` | Check generic address maps with 18, 4 and 3 executed tests, respectively. |
-| `soc_async_reset`, `soc_axil_async_1300`, `soc_axil_async_3000`, `hello_world_period` | Check reset, 21 AXI4-Lite cases at each clock period and the greeting timer interval. |
+| `soc_async_reset`, `soc_axil_async_1300`, `soc_axil_async_3000`, `hello_world_period` | Check reset, 27 AXI4-Lite cases at each clock period and the greeting timer interval. |
 | `vec_smoke_v128`, `vec_zvbb_v128` | Check vector configuration and bit manipulation at VLEN 128. |
 | `rv64ssvnapot_ddr`, `vm_retry_test` | Check independent DDR signatures for the pinned Svnapot test and translation retries. |
 

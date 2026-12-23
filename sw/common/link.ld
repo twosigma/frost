@@ -25,8 +25,9 @@
  *       .ddr_heap:             everything else, to the configured usable end
  *
  * Hardware coupling:
- *   - 256KiB low region must match MEM_SIZE_BYTES (hw/rtl/frost.sv) and the
- *     axi_bram_ctrl MEM_DEPTH in fpga/build/build_step.tcl (65536 words).
+ *   - 256KiB low region must match MEM_SIZE_BYTES (hw/rtl/frost.sv) and
+ *     bram_words in fpga/load_software/file_to_bram.tcl (65536 words), half of
+ *     the axi_bram_ctrl MEM_DEPTH in fpga/build/build_step.tcl.
  *   - ROM must end below 0x20000, the code region the instruction copy holds
  *     (riscv_pkg::LowBramCodeAddrBits).
  *   - The DEBUG slice must match riscv_pkg::DebugSliceBase/DebugSliceBytes;

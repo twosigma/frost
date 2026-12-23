@@ -184,10 +184,12 @@ module xilinx_frost_subsystem #(
   logic        axi_read_data_valid;
   logic        axi_read_data_ready;
 
-  // BRAM interface signals for low-BRAM image programming.
+  // BRAM interface signals for low-BRAM image programming. The 512 KiB window
+  // is twice the memory: the lower half is the image, and the upper half takes
+  // the loader's commands and never reaches the memory.
   logic        instruction_memory_enable;
   logic [ 3:0] instruction_memory_write_enable;
-  logic [17:0] instruction_memory_address;
+  logic [18:0] instruction_memory_address;
   logic [31:0] instruction_memory_write_data;
 
   // Synchronize the board reset into the programming clock domain. On X3 it
@@ -213,12 +215,18 @@ module xilinx_frost_subsystem #(
     end
   end
 
+  logic       programming_port_write;
   logic       instruction_memory_program_enable;
   logic [3:0] instruction_memory_program_write_enable;
+  assign programming_port_write = rst_n_div4 & programming_reset_n &
+                                  instruction_memory_enable &
+                                  (|instruction_memory_write_enable);
   assign instruction_memory_program_enable = rst_n_div4 & programming_reset_n &
-                                             instruction_memory_enable;
+                                             instruction_memory_enable &
+                                             !instruction_memory_address[18];
   assign instruction_memory_program_write_enable =
-      instruction_memory_write_enable & {4{rst_n_div4 & programming_reset_n}};
+      instruction_memory_write_enable &
+      {4{rst_n_div4 & programming_reset_n & !instruction_memory_address[18]}};
 
   // JTAG-to-AXI bridge IP: turns JTAG commands into AXI transactions.
   // Runs on the divided clock, like the BRAM controller and programming port
@@ -297,20 +305,25 @@ module xilinx_frost_subsystem #(
       .bram_rddata_a('0)                                     // Reads return zero
   );
 
-  // Hold the CPU while JTAG writes the image. Each write restarts the 27-bit
-  // counter at 1; reset releases only after it reaches its maximum with no
-  // further writes, preventing execution of a partially loaded image.
+  // Hold the CPU in reset while JTAG writes the image. Any write in the
+  // programming window starts the hold. Only a write of LoadCompleteKey to
+  // LoadCommandAddress, the window's last word, ends it, and the loader sends
+  // that after the last image word. There is no timeout and a board reset does
+  // not end the hold, so a load that stalls or fails leaves the CPU in reset
+  // until this or a later load sends the release key, or the FPGA is
+  // configured again. FPGA configuration starts without a hold, so the
+  // built-in image runs without a loader. The address and key must match
+  // fpga/load_software/file_to_bram.tcl.
+  localparam logic [18:0] LoadCommandAddress = 19'h7_FFFC;
+  localparam logic [31:0] LoadCompleteKey = 32'h444F_4E45;  // "DONE"
+  logic image_load_complete;
+  assign image_load_complete = (&instruction_memory_write_enable) &&
+                               (instruction_memory_address == LoadCommandAddress) &&
+                               (instruction_memory_write_data == LoadCompleteKey);
   logic image_load_reset_n = 1'b1;
-  logic [26:0] image_load_counter = '0;
   always_ff @(posedge i_clk_div4)
-    if (instruction_memory_program_enable && (|instruction_memory_program_write_enable)) begin
-      image_load_reset_n <= 1'b0;
-      image_load_counter <= 1;
-    end else if (image_load_counter > '0 && image_load_counter < '1) begin
-      image_load_counter <= image_load_counter + 1;
-    end else if (image_load_counter == '1) begin
-      image_load_reset_n <= 1'b1;
-    end
+    if (programming_port_write)
+      image_load_reset_n <= image_load_complete;
 
   // RISC-V debug transport: the DTM's dtmcs and dmi registers
   // hang off the FPGA's own TAP through two BSCANE2 USER chains, USER3 for
@@ -395,7 +408,7 @@ module xilinx_frost_subsystem #(
       .i_ddr_axi_rst_n,
       .i_instr_mem_en(instruction_memory_program_enable),
       .i_instr_mem_we(instruction_memory_program_write_enable),
-      .i_instr_mem_addr({14'd0, instruction_memory_address}),  // Zero-extend to 32 bits
+      .i_instr_mem_addr({14'd0, instruction_memory_address[17:0]}),  // Zero-extend to 32 bits
       .i_instr_mem_wrdata(instruction_memory_write_data),
       .o_uart_tx,
       .i_uart_rx,

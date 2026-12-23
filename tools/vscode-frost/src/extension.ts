@@ -286,7 +286,9 @@ class Controller {
                     } finally {
                         // A failed loader may have written BRAM. Stop it before
                         // the full reset wait, and keep this operation active so
-                        // a later Attach cannot send DMI while the DM is reset.
+                        // a later Attach cannot send DMI before a reset timer
+                        // expires. An FPGA image with the loader's command word
+                        // keeps the DM in reset until a later load completes.
                         await this.hardware.stop(loader);
                         await this.serial.afterJtag();
                         progress('Waiting for image-load reset to release');

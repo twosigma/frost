@@ -1123,7 +1123,7 @@ def test_extended_cocotb_job() -> None:
     for period in (1300, 3000):
         cfg = TEST_REGISTRY[f"soc_axil_async_{period}"]
         assert dict(cfg.extra_env)["FROST_SOC_AXIL_CPU_PERIOD_PS"] == str(period)
-        assert len(cfg.required_cases) == 21
+        assert len(cfg.required_cases) == 27
 
 
 @pytest.mark.parametrize(
