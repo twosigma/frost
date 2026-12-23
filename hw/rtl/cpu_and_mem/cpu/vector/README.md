@@ -325,9 +325,28 @@ the FP register waits only for the writes of instructions that have issued.
 The limit does not apply to loads and stores.
 
 Register results, FP flags and `vxsat` match the exclusive schedule. The gain
-depends on the program: a dot followed by an independent FP instruction runs
-faster, and other sequences keep their timing. `vec_dot_fp_pair` and
-`vec_dot_fp_serial` compare both settings with an in-order reference. The
+depends on the program. A dot followed by an independent FP instruction runs
+faster if that instruction arrives early. A joined instruction keeps the next
+FP instruction out until it has drained, while two FP instructions that run by
+themselves can overlap. An e32, m4 dot accepts a join in 25 successive clocks.
+The table gives the change in the issue clock of the next FP instruction, from
+a join in the first of these clocks to a join in the last. Negative numbers are
+gains.
+
+| Joined instruction | Next FP instruction reads its result | Next FP instruction is independent |
+| --- | --- | --- |
+| `vfcvt.f.x.v` | -22 to +2 | -11 to +13 |
+| `vfmacc.vv` | -22 to +2 | -12 to +12 |
+| `vfwmul.vf` | -23 to +1 | -4 to +20 |
+| `vfmacc.vv`, read-ahead enabled | -10 to +14 | 0 to +24 |
+| `vfwmul.vf`, read-ahead enabled | -8 to +16 | +11 to +35 |
+
+A joined instruction does not read ahead, so enabling both options makes a late
+join more expensive. Other sequences keep their timing.
+
+`vec_dot_fp_pair` and `vec_dot_fp_serial` compare both settings with an in-order
+reference and pin the clocks behind the table. `vec_dot_fp_all` runs the same
+programs with read-ahead and the BF16 operations enabled as well. The
 [formal notes](../../../../../formal/README.md#packed-dots-beside-fp) list the
 proofs and their limits. These benches and proofs run on request and not in
 CI.
