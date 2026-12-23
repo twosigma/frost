@@ -3070,8 +3070,9 @@ FORMAL_TARGETS = [
         "store_wbuf.sby",
         "Post-commit write buffer: no lost store, per-byte drain order, exact forwarding, "
         "absorption-cycle matching, pending coverage, delayed in-order completions, "
-        "SQ cursor priority and the L1D credit contract",
-        tasks=("bmc", "bmc_deep", "cover"),
+        "SQ cursor priority and the L1D credit contract; the load verdict and L0 fill veto "
+        "from any state",
+        tasks=("bmc", "bmc_deep", "cover", "scan_bmc", "scan_cover"),
     ),
     FormalTarget(
         "sq_next_same.sby",
@@ -4738,6 +4739,12 @@ FORMAL_TARGETS = [
             "wbuf_cover_l0",
             "wbuf_cover_drain",
         ),
+    ),
+    FormalTarget(
+        "tomasulo_wbuf_fill.sby",
+        "A cached read launched beside a write-buffer entry of its dword never fills the L0, "
+        "through drain, completion and reuse of the entry",
+        tasks=("prove", "bmc", "cover"),
     ),
     FormalTarget(
         "coherence_home_engine_twin.sby",
@@ -9368,6 +9375,8 @@ SBY_TASKS = [
     ),
     ("bmc_32x32", "Line alignment with 32-byte lines and 32 data bytes."),
     ("cover", "Search for reachable cover scenarios"),
+    ("scan_bmc", "Check the write buffer's load verdict and fill veto from any state"),
+    ("scan_cover", "Reach the write buffer's load verdict and fill veto scenarios"),
     (
         "load_lanes_cover",
         "Reach alternating data and both sign boundaries at each aligned lane",
@@ -13350,7 +13359,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for mode in ("prove", "cover")
         ],
         "rob_serializer": ["prove", "cover"],
-        "store_wbuf": ["bmc", "bmc_deep", "cover"],
+        "store_wbuf": ["bmc", "bmc_deep", "cover", "scan_bmc", "scan_cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
             "prove_soc",

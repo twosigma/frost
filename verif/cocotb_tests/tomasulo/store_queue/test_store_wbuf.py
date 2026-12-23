@@ -20,9 +20,10 @@ with variable latency, and a load checker probes the buffer during the stream.
 The reference gathers only into the open tail and predicts each registered
 drain, including byte masks, last beats, credits and completion ownership.
 It tracks repeated same-sector byte writes that extend the gather window.
-It checks the youngest conflicting entry and capture-edge hazards, the full
-serial pass-through tuple and error, and both final byte images. A separate
-test forces a waiting SQ cursor to override gathering and load priority.
+It checks the youngest entry holding a requested byte and capture-edge
+hazards, the fill veto for the whole dword in every cycle, the full serial
+pass-through tuple and error, and both final byte images. A separate test
+forces a waiting SQ cursor to override gathering and load priority.
 
 The byte-reuse test checks that repeated byte stores extend gathering only
 within one sector between fences.
@@ -133,7 +134,8 @@ class Model:
         if current:
             stats["overlap"] += 1
         for e in reversed(self.entries):
-            if not any(word + i in e.image for i in range(8)):
+            if not any(a in e.image for a in range(addr, addr + (1 << size))):
+                stats["beside"] += any(word + i in e.image for i in range(8))
                 continue
             if e.zero or any(a not in e.image for a in range(addr, addr + (1 << size))):
                 stats["zero_wait" if e.zero else "partial"] += 1
@@ -143,6 +145,14 @@ class Model:
             )
             return 1, int(not current), data, False
         return int(current), 0, 0, False
+
+    def fill_veto(self, addr: int, absorb: Write | None) -> bool:
+        """Tell whether an entry or this cycle's write holds a byte of the dword."""
+        word = addr & ~7
+        if absorb is not None:
+            if (addr ^ absorb.addr) & ~(63 if absorb.zero else 7) == 0:
+                return True
+        return any(word + i in e.image for e in self.entries for i in range(8))
 
     def step(
         self,
@@ -294,6 +304,7 @@ async def run_stream(
     writes: deque[PendingWrite] = deque()
     absorb_done = False
     check_prev = None
+    staged: int | None = None  # the check address, held between captures
     issued = 0
     cycle = 0
     idle_cycles = 0
@@ -378,15 +389,27 @@ async def run_stream(
                 )
             dut.i_check_addr.value = addr
             dut.i_check_size.value = size
+            staged = addr
             match, can, data, probe_wait = m.probe(addr, size, absorb, stats)
-            if not match:
-                for a in range(addr & ~7, (addr & ~7) + 8):
-                    assert m.latest.get(a) == m.mem.get(a)
+            check_prev = (addr, size, match, can, data)
+            # Memory holds the bytes of a load that finds no match, and with
+            # the veto low it holds the whole beat an L0 fill would install.
+            veto = m.fill_veto(addr, absorb)
+            word = addr & ~7
+            for a in range(word, word + 8):
+                if veto and (match or not addr <= a < addr + (1 << size)):
+                    continue
+                assert m.latest.get(a) == m.mem.get(a)
                 assert not any(
-                    w.owner and (w.packet.addr ^ addr) < (64 if w.packet.zero else 8)
+                    w.owner
+                    and (
+                        w.packet.addr <= a < w.packet.addr + 64
+                        if w.packet.zero
+                        else w.packet.addr == word
+                        and w.packet.byte_en >> (a - word) & 1
+                    )
                     for w in writes
                 )
-            check_prev = (addr, size, match, can, data)
 
         dut.i_sq_write_en.value = int(sq_write is not None)
         if sq_write:
@@ -415,6 +438,12 @@ async def run_stream(
         assert int(dut.o_empty.value) == empty
         assert int(dut.o_sq_store_pending.value) == pending
         assert int(dut.o_sq_store_ready.value) == credit
+        # The stage can hold its load for many cycles before it launches, so
+        # the veto must follow the buffer with and without a capture.
+        if staged is not None:
+            veto = m.fill_veto(staged, absorb)
+            assert int(dut.o_fill_veto.value) == veto, (cycle, hex(staged))
+            stats["veto_held"] += int(veto and not do_check)
         assert int(dut.o_sq_write_done.value) == (
             absorb_done or bool(done and done.owner is None)
         )
@@ -680,6 +709,8 @@ async def test_pass_through(dut: Any) -> None:
         "zero_wait",
         "partial",
         "overlap",
+        "beside",
+        "veto_held",
     ):
         assert s[name], s
 

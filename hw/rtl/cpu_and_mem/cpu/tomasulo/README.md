@@ -72,9 +72,11 @@ the older store addresses are known and neither the SQ nor the write buffer
 reports a conflict. It discards a conflicting read and uses forwarded data
 or checks again. If the SQ reports a match, the SQ result takes precedence.
 Otherwise the youngest buffered match can forward if it is a plain write
-that covers every byte. A partial or disjoint same-dword match, a buffered
-zero of the block or an overlapping store entering the buffer can require
-a retry. See the [store queue](store_queue/README.md#store-to-load-forwarding)
+that covers every byte. A partial overlap in the SQ or the buffer, a buffered
+zero of the block or an overlapping store entering the buffer can require a
+retry. A load of other bytes of a buffered dword can hit the L0 or read
+memory without filling it. See the
+[store queue](store_queue/README.md#store-to-load-forwarding)
 for the forwarding rules and the
 [load queue](load_queue/README.md#launch-during-the-probe) for the verdict.
 

@@ -311,19 +311,22 @@ Only buffered intervals use the following absorption and drain rules.
   empty, and committed-empty, and with it every fence, trap, SC, AMO, LR,
   Zicbom, device and vector ordering rule, also waits for the buffer.
 - **Loads.** The buffer answers the LQ's `sq_check` beside the SQ, registered:
-  a plain entry holding any byte of the load's dword, or a zero entry of its
-  block, conflicts; the newest conflicting entry forwards when it is plain and
+  a plain entry holding one of the load's bytes, or a zero entry of its block,
+  conflicts; the newest conflicting entry forwards when it is plain and
   covers the load's bytes, otherwise the load waits. A check captured while
   an overlapping store is absorbed also reports a match, without forwarding;
   the load checks again after that store becomes a buffer entry. This closes
   the capture-cycle gap before the deferred L0 invalidation. The SQ's result wins
-  when it matches, since its stores are younger. A dword conflict, rather than
-  byte overlap, keeps a load of other bytes of a buffered dword from reading
-  the L1D's stale dword and refilling the L0 with it. Both the empty-SQ
-  and per-load probe shortcuts require an empty buffer. A store is visible to
-  loads in the SQ until the cycle after its write. The buffer holds the store
-  from that cycle until the L1D's done, after which the L1D's sector record
-  holds the sector.
+  when it matches, since its stores are younger. A load of other bytes of a
+  buffered dword can hit the L0 or read the L1D, whose beat can hold the
+  dword's old bytes. `o_fill_veto` keeps that beat out of the L0: it is high
+  in every cycle in which an entry holds, or the buffer absorbs, any byte of
+  the checked dword (for a zero, its block), and the LQ records it with the
+  read's launch. An entry vetoes until the L1D's done, after its drain wrote
+  the L0. Both the empty-SQ and per-load probe shortcuts require an empty
+  buffer. A store is visible to loads in the SQ until the cycle after its
+  write. The buffer holds the store from that cycle until the L1D's done,
+  after which the L1D's sector record holds the sector.
 
 Store order is program order between entries. Within one sector entry, the
 dwords drain back to back with `o_coherent_next_same`, normally into one L1D
@@ -394,9 +397,15 @@ and checks forwarding until a late final completion.
 23 assertions and 11 covers within depth 24. The assertions include matching
 a load in the absorption cycle. The environment assumes the SQ credit contract
 and permits the oldest outstanding beat to complete after any delay. It
-excludes pass-through writes. The `tomasulo_wrapper_wbuf` bench checks
-forwarding and drain ordering with the real SQ, LQ and ROB, including
-pass-through SC and MMIO stores.
+excludes pass-through writes. Its `scan_bmc` task compares the load verdict, the
+forwarded bytes and `o_fill_veto` with a byte-by-byte walk of the entries over
+one edge from any buffer state, and `scan_cover` reaches five scenarios.
+`formal/tomasulo_wbuf_fill.sby` runs the real LQ, L0 and buffer in the wrapper
+and proves by induction that a cached read launched beside a buffered byte of
+its dword never fills the L0, even after the entry is freed.
+The `tomasulo_wrapper_wbuf` bench checks forwarding, loads beside a buffered
+word and drain ordering with the real SQ, LQ and ROB, including pass-through
+SC and MMIO stores.
 
 The `store_queue` cocotb target covers two-wide allocation, updates,
 forwarding, pipelined drain, flushes, and SC discard. Inline formal properties

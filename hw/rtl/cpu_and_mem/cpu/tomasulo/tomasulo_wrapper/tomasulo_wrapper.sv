@@ -1776,6 +1776,28 @@ module tomasulo_wrapper #(
   logic [riscv_pkg::SqDepth-1:0] sq_exclude_live, sq_exclude_single;
   logic [riscv_pkg::SqDepth*6-1:0] sq_exclude_key;
   logic lq_mem_launch_blocked;
+  // The buffer holds or absorbs a byte of the staged load's dword: a cached
+  // read launched in this cycle must not fill the L0.
+  logic wbuf_fill_veto;
+`ifdef WBUF_FILL_VETO_PROOF
+  // formal/tomasulo_wbuf_fill.sby: the buffer's entries read at the
+  // address on the LQ's memory port. The entries hold only cached bytes
+  // because the SQ registers the write's cached flag with its address.
+  logic [1:0] f_held_beat;
+  logic f_fill_run_q = 1'b0;
+  always_ff @(posedge i_clk) f_fill_run_q <= 1'b1;
+  wire f_write_class_ok = !sq_wr_en ||
+      (sq_wr_is_cached == riscv_pkg::pma_cached_ok(sq_wr_addr));
+  always_comb begin
+    if (f_fill_run_q && i_rst_n) begin
+`ifdef WBUF_FILL_FREE_SQ
+      f_fill_write_class : assume (f_write_class_ok);
+`else
+      p_fill_write_class : assert (f_write_class_ok);
+`endif
+    end
+  end
+`endif
   logic wbuf_drain_write;
   logic [riscv_pkg::XLEN-1:0] wbuf_drain_addr;
   logic [2:0] wbuf_count;
@@ -4825,6 +4847,10 @@ module tomasulo_wrapper #(
       .i_sq_exclude_live(sq_exclude_live),
       .i_sq_exclude_single(sq_exclude_single),
       .i_sq_exclude_key(sq_exclude_key),
+      .i_wbuf_fill_veto(wbuf_fill_veto),
+`ifdef WBUF_FILL_VETO_PROOF
+      .i_f_held_beat(f_held_beat),
+`endif
       // Use the existing drain interlock for both AMO selection and launch.
       // The trap unit sees the actual drain status and can still take entry.
       .i_sq_committed_empty(sq_committed_empty_lq && !i_atomic_start_hold),
@@ -5752,6 +5778,11 @@ module tomasulo_wrapper #(
         .i_check_addr         (sq_check_addr),
         .i_check_size         (sq_check_size),
         .o_forward            (wbuf_forward),
+        .o_fill_veto          (wbuf_fill_veto),
+`ifdef WBUF_FILL_VETO_PROOF
+        .i_f_read_addr        (o_lq_mem_read_addr),
+        .o_f_held_beat        (f_held_beat),
+`endif
         .i_lq_launch_blocked  (lq_mem_launch_blocked),
         .o_empty              (wbuf_empty),
         .o_count              (wbuf_count_raw),
@@ -5804,6 +5835,7 @@ module tomasulo_wrapper #(
     assign sq_store_pending = i_coherent_store_pending;
     assign sq_forward = sq_forward_sq;
     assign wbuf_forward = '0;
+    assign wbuf_fill_veto = 1'b0;
     assign lq_wbuf_empty = 1'b1;
     assign lq_sq_empty = o_sq_empty;
     assign wbuf_drain_write = 1'b0;

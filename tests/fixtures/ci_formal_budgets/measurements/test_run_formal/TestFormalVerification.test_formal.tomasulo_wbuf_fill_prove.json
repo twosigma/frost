@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wbuf_fill_prove]": {
+    "seconds": 47,
+    "source": "local-write-buffer-fill-veto",
+    "memory_peak_bytes": 847999796,
+    "memory_source": "local-write-buffer-fill-veto-peaks"
+  }
+}
