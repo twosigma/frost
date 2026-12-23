@@ -24,9 +24,9 @@
 # Upstream OpenSBI and U-Boot have no RVY support, so both come from the RVY
 # ports at pinned commits, fetched at build time like the integer U-Boot.
 # OpenSBI gets patches-purecap-opensbi/ (the CHERI exception causes delegated
-# to S-mode, and stidc and utidc enabled below M-mode). U-Boot gets
-# patches-purecap/ (a hart without Zyhybrid, and "go" for bare-metal
-# applications) and the two FROST drivers.
+# to S-mode, stidc and utidc enabled below M-mode, and misaligned vector
+# accesses left to S-mode). U-Boot gets patches-purecap/ (a hart without
+# Zyhybrid, and "go" for bare-metal applications) and the two FROST drivers.
 #
 # FROST_PURECAP_HYBRID=1 builds the same firmware for the Zyhybrid design
 # (FROST_RVY_HYBRID=1), in build-purecap-hybrid: OpenSBI and U-Boot are entered
