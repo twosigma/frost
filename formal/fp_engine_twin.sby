@@ -35,8 +35,8 @@ slim: select -assert-count 42 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut fp_engine/w:*
 select -assert-none fp_engine/t:$dff %co:+[Q] fp_engine/w:* %i %co1 fp_engine/t:* %i
-full: select -assert-count 766 t:$anyseq
-slim: select -assert-count 449 t:$anyseq
+full: select -assert-count 768 t:$anyseq
+slim: select -assert-count 451 t:$anyseq
 rename -top gold
 design -stash gold
 design -reset
@@ -64,8 +64,8 @@ slim: select -assert-count 42 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut fp_engine/w:*
 select -assert-none fp_engine/t:$dff %co:+[Q] fp_engine/w:* %i %co1 fp_engine/t:* %i
-full: select -assert-count 766 t:$anyseq
-slim: select -assert-count 449 t:$anyseq
+full: select -assert-count 768 t:$anyseq
+slim: select -assert-count 451 t:$anyseq
 rename -top gate
 design -stash gate
 design -reset
@@ -80,18 +80,18 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-full: select -assert-count 1532 t:$anyseq
-slim: select -assert-count 898 t:$anyseq
-full: select -assert-count 766 t:$anyseq n:*_gold %i
-slim: select -assert-count 449 t:$anyseq n:*_gold %i
-full: select -assert-count 766 t:$anyseq n:*_gate %i
-slim: select -assert-count 449 t:$anyseq n:*_gate %i
+full: select -assert-count 1536 t:$anyseq
+slim: select -assert-count 902 t:$anyseq
+full: select -assert-count 768 t:$anyseq n:*_gold %i
+slim: select -assert-count 451 t:$anyseq n:*_gold %i
+full: select -assert-count 768 t:$anyseq n:*_gate %i
+slim: select -assert-count 451 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 full: select -assert-min 43 @blk
 slim: select -assert-min 43 @blk
-full: select -assert-min 7779 t:$equiv
-slim: select -assert-min 4058 t:$equiv
+full: select -assert-min 7850 t:$equiv
+slim: select -assert-min 4129 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset

@@ -19,6 +19,9 @@ from __future__ import annotations
 import configparser
 import json
 import re
+import subprocess
+import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +29,7 @@ import pytest
 import yaml  # type: ignore[import-untyped]
 
 import ci_startup_plan
+from ci_landing_guard import HOST_TESTS
 from ci_matrix import workflow_jobs
 from ci_sim_plan import registry_tests
 from ci_verilator import HOSTED_SECONDS_FILE, job_matrix
@@ -240,7 +244,9 @@ def test_jobs_fetch_only_the_submodules_they_build_against() -> None:
         if fetch is None and name != "test-pa-width":
             continue
         if name == "test-verilator":
-            assert fetch and fetch["if"] == "matrix.shard.submodules"
+            assert fetch and fetch["if"] == (
+                "matrix.shard.submodules && steps.reuse.outputs.run != 'false'"
+            )
             assert fetch["with"] == {"paths": "${{ matrix.shard.submodules }}"}
         elif fetch:
             assert _fetched(fetch) <= known, (name, _fetched(fetch) - known)
@@ -629,6 +635,54 @@ def test_startup_fixture_writer_cannot_lower_a_floor() -> None:
     kept = ci_startup_plan.merged_fixture(fixture, plans, allow_reduction=False)
     assert kept["floors"]["ordinary"]["bram"]["opensbi_smoke"] == 39
     assert kept == fixture
+
+
+def pytest_paths(command: str) -> Iterator[list[str]]:
+    """Return the test paths that each pytest command of a shell step names."""
+    for line in command.replace("\\\n", " ").splitlines():
+        words = [word.strip("'\"") for word in line.split()]
+        for start in (i for i, word in enumerate(words) if word == "pytest"):
+            paths = [Path(word.partition("::")[0]) for word in words[start + 1 :]]
+            yield [str(path) for path in paths if path.parts[:1] == ("tests",)]
+
+
+def test_jobs_name_their_test_files() -> None:
+    """Only the host test job collects a directory.
+
+    A file that a push marked [no-rtl] may change can then add a test to that
+    job alone, whatever it imports.
+    """
+    commands = 0
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for name, job in yaml.safe_load(path.read_text())["jobs"].items():
+            for step in job.get("steps", []):
+                for paths in pytest_paths(step.get("run", "")):
+                    commands += 1
+                    if name == "test-python":
+                        assert paths == ["tests"]
+                        continue
+                    assert paths, (path.name, name)
+                    assert all(Path(p).suffix == ".py" for p in paths), (name, paths)
+                    assert not HOST_TESTS & set(paths), (name, paths)
+    assert commands > 4
+    for path in sorted((ROOT / ".github/actions").rglob("*.yml")):
+        assert "pytest" not in path.read_text(), path
+
+
+def test_host_tests_have_no_mark_of_another_job() -> None:
+    """A test, a mark or a base class could come from an imported module."""
+    files = sorted(path for path in HOST_TESTS if (ROOT / path).is_file())
+    marks = "cocotb or synthesis or formal or slow"
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-m", marks]
+        + ["-p", "no:cacheprovider", *files],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == pytest.ExitCode.NO_TESTS_COLLECTED, result.stdout
+    # The host test job runs all of them.
+    assert re.search(r"no tests collected \((\d{3,}) deselected\)", result.stdout)
 
 
 if __name__ == "__main__":
