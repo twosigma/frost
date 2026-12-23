@@ -2046,7 +2046,8 @@ def _check_fd_ddr_inventory(workflow: dict[Any, Any]) -> list[str]:
     assert option["type"] == "boolean" and option["default"] is False
     job = workflow["jobs"]["test-arch-compliance"]
     (regular,) = (s for s in job["steps"] if "--extensions" in s.get("run", ""))
-    assert "if" not in regular and "--no-sim-filter" not in regular["run"]
+    assert regular["if"] == "steps.reuse.outputs.run != 'false'"
+    assert "--no-sim-filter" not in regular["run"]
     assert "--extensions ${{ matrix.extensions }}" in regular["run"]
     assert "--mem-config ${{ matrix.mem_config }}" in regular["run"]
     assert "format('--shard {0}', matrix.shard)" in regular["run"]

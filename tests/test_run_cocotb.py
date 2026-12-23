@@ -180,6 +180,7 @@ def coverage_file(label: str) -> Path:
 # and the draw, and setting the same seed repeats it. A parameter a test pins,
 # in its registry entry, in FROST_VERILATOR_EXTRA_ARGS, or with the
 # DDR_MODEL_LATENCY variable, keeps the pinned value.
+# The seed also draws cocotb's, unless COCOTB_RANDOM_SEED or RANDOM_SEED is set.
 DDR_MODEL_SEED_VARIABLE = "FROST_DDR_MODEL_SEED"
 RANDOM_START_SEED_VARIABLE = "FROST_RANDOM_START_SEED"
 # FROST_CALIBRATION_TEST limits the performance model's calibration capture
@@ -11733,7 +11734,8 @@ class CocotbRunner:
                     shutil.rmtree(dst_dir)
                 dst_dir.mkdir(parents=True, exist_ok=True)
                 for entry in src_dir.iterdir():
-                    if entry.is_file():
+                    # No build or simulation reads the documentation.
+                    if entry.is_file() and entry.suffix != ".md":
                         shutil.copy2(entry, dst_dir / entry.name)
                 self._app_snapshot_dir = dst_dir
                 return True
@@ -11793,6 +11795,15 @@ class CocotbRunner:
                 f"Random start from {RANDOM_START_SEED_VARIABLE}={seed}: "
                 f"Verilator seed={verilator_seed}",
                 flush=True,
+            )
+
+        # cocotb would seed itself from the time. It reads RANDOM_SEED only
+        # without COCOTB_RANDOM_SEED, which also moves the benches with fixed
+        # default sequences (byte_coverage.py) off those defaults.
+        seed = os.environ.get(DDR_MODEL_SEED_VARIABLE, "").strip()
+        if seed and "COCOTB_RANDOM_SEED" not in environment_variables:
+            environment_variables.setdefault(
+                "RANDOM_SEED", str(random.Random(f"{seed}:cocotb").randrange(1, 2**31))
             )
 
         environment_variables["SIM"] = "verilator"

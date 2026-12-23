@@ -34,9 +34,15 @@ COVERAGE_AXES = {
 UPLOAD_STEP = "Upload the job's coverage"
 
 
+def workflow(path: Path = WORKFLOW) -> dict[str, Any]:
+    """Read the given workflow."""
+    text: dict[str, Any] = yaml.safe_load(path.read_text())
+    return text
+
+
 def workflow_jobs(path: Path = WORKFLOW) -> dict[str, Any]:
     """Read the jobs in the given workflow."""
-    jobs: dict[str, Any] = yaml.safe_load(path.read_text())["jobs"]
+    jobs: dict[str, Any] = workflow(path)["jobs"]
     return jobs
 
 
