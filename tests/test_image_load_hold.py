@@ -30,8 +30,9 @@ ROOT = Path(__file__).resolve().parents[1]
 WRAPPER = ROOT / "boards/xilinx_frost_subsystem.sv"
 LOADER = ROOT / "boards/xilinx_bram_loader.sv"
 
-# The bridge stub offers one write for each request of the bench. Both clocks run
-# at the same rate, and the CPU system answers with its registered reset.
+# The bridge stub offers one write for each request of the bench, or a read for as
+# long as it is asked to. Both clocks run at the same rate, and the CPU system
+# answers with its registered reset.
 BENCH = """
 module jtag_axi_0 (
     input logic aclk, aresetn,
@@ -53,7 +54,8 @@ module jtag_axi_0 (
     end
   end
   assign m_axi_awvalid = awvalid, m_axi_wvalid = wvalid, m_axi_bready = 1;
-  assign m_axi_awaddr = 32'(tb.i_addr), m_axi_wdata = tb.i_data, m_axi_wstrb = tb.i_we;
+  assign m_axi_awaddr = tb.i_addr, m_axi_wdata = tb.i_data, m_axi_wstrb = tb.i_we;
+  assign m_axi_arvalid = tb.i_read, m_axi_araddr = tb.i_addr;
 endmodule
 
 module BSCANE2 #(parameter int JTAG_CHAIN = 1) (
@@ -63,10 +65,9 @@ module BSCANE2 #(parameter int JTAG_CHAIN = 1) (
 endmodule
 
 module tb (
-    input logic i_clk, i_rst_n, i_offer,
+    input logic i_clk, i_rst_n, i_offer, i_read,
     input logic [3:0] i_we,
-    input logic [18:0] i_addr,
-    input logic [31:0] i_data,
+    input logic [31:0] i_addr, i_data,
     output logic o_cpu_rst_n, o_mem_en, o_response,
     output logic [3:0] o_mem_we,
     output logic [31:0] o_mem_addr, o_mem_data
@@ -169,17 +170,26 @@ int main(int, char** argv) {
         return 0;
     }
 
+    // A read does not start a hold.
+    top.i_addr = command;
+    top.i_read = 1;
+    clock(1000, true);
+    top.i_read = 0;
     access(0xf, command, 0x484f4c44, false);
+    // No address above the image reaches the BRAM.
+    for (uint32_t bit = 18; bit < 32; ++bit) access(0xf, 0x44 | 1u << bit, 0x13, false);
     // The key releases the CPU only with all strobes, at the command address.
-    for (uint32_t bit = 2; bit < 19; ++bit) access(0xf, command ^ (1u << bit), key, false);
+    for (uint32_t bit = 2; bit < 32; ++bit) access(0xf, command ^ (1u << bit), key, false);
     for (uint32_t bit = 0; bit < 32; ++bit) access(0xf, command, key ^ (1u << bit), false);
     for (uint8_t we = 0; we < 0xf; ++we) access(we, command, key, false);
     access(0xf, command, key, true);
-    // Any write in the window starts a hold, even one without strobes.
+    // Any write starts a hold, even one without strobes or above the window.
     for (uint8_t we = 0; we < 0xf; ++we) {
         access(we, 0x3fffc, key, false);
         access(0xf, command, key, true);
     }
+    access(0xf, 0x80000000, 0x13, false);
+    access(0xf, command, key, true);
     // The port ignores commands while it is in reset.
     access(0xf, 0, 0x13, false);
     top.i_rst_n = 0;
@@ -254,8 +264,8 @@ def test_only_the_release_command_ends_the_hold(wrapper: Path, scenario: str) ->
 
     ``stall`` idles for more than 2^27 cycles, longer than the release timer of an
     FPGA image that lacks the command word.
-    ``decode`` flips each word-address bit of the command address and each key
-    bit in turn, and tries each incomplete strobe mask.
+    ``decode`` flips each word-address bit of the 32-bit command address and each
+    key bit in turn, tries each incomplete strobe mask, and writes above the image.
     """
     result = subprocess.run(
         [str(wrapper), scenario], capture_output=True, text=True, timeout=300

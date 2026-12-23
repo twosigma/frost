@@ -42,11 +42,14 @@ module jtag_axi_0 (
     input  logic        m_axi_rvalid,
     output logic        m_axi_rready
 );
-  // Cocotb holds send_aw or send_w for one clock to offer that channel.
-  logic send_aw = 1'b0, send_w = 1'b0;
+  // Cocotb holds send_aw or send_w for one clock to offer that channel, and
+  // stall_b for as long as a write response has to wait.
+  logic send_aw = 1'b0, send_w = 1'b0, stall_b = 1'b0;
   logic [31:0] address = '0, data = '0;
+  logic [3:0] strobes = '1;
   logic awvalid = 1'b0, wvalid = 1'b0;
   logic [31:0] awaddr = '0, wdata = '0;
+  logic [3:0] wstrb = '1;
   int unsigned responses = 0;
   always_ff @(posedge aclk) begin
     if (!aresetn) begin
@@ -62,17 +65,18 @@ module jtag_axi_0 (
       if (send_w) begin
         wvalid <= 1'b1;
         wdata  <= data;
+        wstrb  <= strobes;
       end
-      if (m_axi_bvalid) responses <= responses + 1;
+      if (m_axi_bvalid && m_axi_bready) responses <= responses + 1;
     end
   end
   assign m_axi_awaddr  = awaddr;
   assign m_axi_awprot  = '0;
   assign m_axi_awvalid = awvalid;
   assign m_axi_wdata   = wdata;
-  assign m_axi_wstrb   = '1;
+  assign m_axi_wstrb   = wstrb;
   assign m_axi_wvalid  = wvalid;
-  assign m_axi_bready  = 1'b1;
+  assign m_axi_bready  = !stall_b;
   assign m_axi_araddr  = '0;
   assign m_axi_arprot  = '0;
   assign m_axi_arvalid = 1'b0;

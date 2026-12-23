@@ -19,7 +19,8 @@ data or both are stalled when a JTAG write puts the CPU in reset. The loader
 must not write the BRAM until that store has landed, however long the DDR
 stalls. The loader's hold command is answered no earlier. The CPU's AXI master,
 the SoC bus, the BRAM and the loader are the shipping modules with the loader's
-default quiet time.
+default quiet time. The BRAM controller's model strobes as soon as a write
+passes the loader's gate, like the generated core.
 """
 
 from typing import Any
@@ -83,6 +84,7 @@ class Bench:
         dut.i_clk.value = dut.i_clk_div4.value = dut.i_rst_n.value = 0
         dut.i_ddr_awready.value = dut.i_ddr_wready.value = 1
         self.bridge.send_aw.value = self.bridge.send_w.value = 0
+        dut.loader.axi_to_bram_controller.early_strobe.value = 1
         await self.step(16)
         dut.i_rst_n.value = 1
         await self.step(16)

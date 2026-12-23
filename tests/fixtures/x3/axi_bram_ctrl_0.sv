@@ -16,7 +16,10 @@
 
 // Model of the AXI BRAM controller generated for xilinx_bram_loader.
 // It resets synchronously, so an accepted half or a write strobe outlives
-// a reset that arrives while the clock is stopped.
+// a reset that arrives while the clock is stopped. It accepts the two write
+// channels separately and strobes the BRAM after both. With early_strobe set
+// it keeps the generated core's order instead: it waits for both offers,
+// strobes in that clock, accepts in the next and responds in the one after.
 /* verilator lint_off SYNCASYNCNET */
 /* verilator lint_off UNUSEDSIGNAL */
 module axi_bram_ctrl_0 (
@@ -48,14 +51,18 @@ module axi_bram_ctrl_0 (
     output logic [31:0] bram_wrdata_a,
     input  logic [31:0] bram_rddata_a
 );
-  // Cocotb withholds READY on either channel.
-  logic stall_aw = 1'b0, stall_w = 1'b0;
+  // Cocotb sets early_strobe and withholds READY on either channel.
+  logic early_strobe = 1'b0, stall_aw = 1'b0, stall_w = 1'b0;
   logic aw_held = 1'b0, w_held = 1'b0, bvalid = 1'b0, strobe = 1'b0;
+  logic early, accept = 1'b0;
+  assign early = early_strobe && s_axi_awvalid && s_axi_wvalid && !accept && !bvalid &&
+      !stall_aw && !stall_w;
   logic [18:0] address = '0;
   logic [31:0] data = '0;
   logic [ 3:0] enables = '0;
   always_ff @(posedge s_axi_aclk) begin
     strobe <= 1'b0;
+    accept <= early && s_axi_aresetn;
     if (!s_axi_aresetn) begin
       aw_held <= 1'b0;
       w_held  <= 1'b0;
@@ -72,14 +79,16 @@ module axi_bram_ctrl_0 (
       end
       if (bvalid) begin
         if (s_axi_bready) {bvalid, aw_held, w_held} <= '0;
+      end else if (early_strobe) begin
+        bvalid <= accept;
       end else if (aw_held && w_held) begin
         strobe <= 1'b1;
         bvalid <= 1'b1;
       end
     end
   end
-  assign s_axi_awready = !aw_held && !stall_aw;
-  assign s_axi_wready  = !w_held && !stall_w;
+  assign s_axi_awready = early_strobe ? accept : !aw_held && !stall_aw;
+  assign s_axi_wready  = early_strobe ? accept : !w_held && !stall_w;
   assign s_axi_bresp   = '0;
   assign s_axi_bvalid  = bvalid;
   assign s_axi_arready = 1'b0;
@@ -87,8 +96,8 @@ module axi_bram_ctrl_0 (
   assign s_axi_rresp   = '0;
   assign s_axi_rvalid  = 1'b0;
   assign bram_clk_a    = s_axi_aclk;
-  assign bram_en_a     = strobe;
-  assign bram_we_a     = strobe ? enables : '0;
-  assign bram_addr_a   = address;
-  assign bram_wrdata_a = data;
+  assign bram_en_a     = strobe || early;
+  assign bram_we_a     = early ? s_axi_wstrb : strobe ? enables : '0;
+  assign bram_addr_a   = early_strobe ? s_axi_awaddr : address;
+  assign bram_wrdata_a = early_strobe ? s_axi_wdata : data;
 endmodule

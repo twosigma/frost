@@ -59,6 +59,7 @@ module xilinx_bram_loader #(
   logic [ 2:0] axi_write_protection;
   logic        bridge_awvalid;
   logic        bridge_awready;
+  logic [18:0] controller_awaddr;
   logic        controller_awvalid;
   logic        controller_awready;
   logic [31:0] axi_write_data;
@@ -79,8 +80,10 @@ module xilinx_bram_loader #(
   logic        axi_read_data_valid;
   logic        axi_read_data_ready;
 
-  // The 512 KiB window is twice the memory: the lower half is the image, and
-  // the upper half takes the loader's commands and never reaches the memory.
+  // The controller's 512 KiB window is twice the memory. The lower half is the
+  // image, and the upper half never reaches the memory. The bridge addresses
+  // 4 GiB. Every address above the image selects the upper half, so none
+  // aliases onto the memory.
   logic        controller_mem_en;
   logic [ 3:0] controller_mem_we;
   logic [18:0] controller_mem_addr;
@@ -126,20 +129,22 @@ module xilinx_bram_loader #(
       (bridge_awvalid || bridge_wvalid || aw_taken_q || w_taken_q);
 
   // Hold the CPU while JTAG writes the image. The first write offered starts
-  // the hold. Only a write of LoadCompleteKey to LoadCommandAddress, the
-  // window's last word, ends it, and the loader sends that after the last image
-  // word. The gate closes after the key's response, and the CPU leaves reset on
+  // the hold, whatever its address and strobes. Only a write of LoadCompleteKey
+  // with all four strobes to LoadCommandAddress, the window's last word, ends
+  // it, and the loader sends that after the last image word. The hold's latest
+  // completed write decides: any other write after the key cancels it. The gate
+  // closes after the key's response is accepted, and the CPU leaves reset on
   // the next clock if no other write has been offered. There is no timeout and
   // a board reset does not end the hold, so a load that stalls or fails leaves
   // the CPU in reset until this or a later load sends the release key, or the
   // FPGA is configured again. FPGA configuration starts without a hold, so the
   // built-in image runs without a loader. The address and key must match
   // fpga/load_software/file_to_bram.tcl.
-  localparam logic [18:0] LoadCommandAddress = 19'h7_FFFC;
+  localparam logic [31:0] LoadCommandAddress = 32'h0007_FFFC;
   localparam logic [31:0] LoadCompleteKey = 32'h444F_4E45;  // "DONE"
   logic gate_open = 1'b0;
   logic image_load_reset_n = 1'b1;
-  logic release_q = 1'b0;  // The hold's latest write was the key
+  logic release_q = 1'b0;  // The hold's latest completed write was the key
   always_ff @(posedge i_clk_div4) begin
     if (write_active) image_load_reset_n <= 1'b0;
     else if (release_q && !gate_open) image_load_reset_n <= 1'b1;
@@ -185,40 +190,49 @@ module xilinx_bram_loader #(
   end
 
   // Pass one write at a time. The gate closes only between writes, so neither
-  // AXI core sees an offer withdrawn.
+  // AXI core sees an offer withdrawn. The accepted address and data show whether
+  // a write is the release command, and its response puts that into effect. The
+  // BRAM strobes cannot show it: a write without byte enables has none, and the
+  // controller raises them before it accepts the write.
+  logic aw_command_q = 1'b0, w_key_q = 1'b0;
   always_ff @(posedge i_clk_div4 or negedge programming_reset_n) begin
     if (!programming_reset_n) begin
-      own_request <= 1'b0;
-      gate_open   <= 1'b0;
-      aw_taken_q  <= 1'b0;
-      w_taken_q   <= 1'b0;
-      release_q   <= 1'b0;
+      own_request  <= 1'b0;
+      gate_open    <= 1'b0;
+      aw_taken_q   <= 1'b0;
+      w_taken_q    <= 1'b0;
+      aw_command_q <= 1'b0;
+      w_key_q      <= 1'b0;
+      release_q    <= 1'b0;
     end else begin
       own_request <= !image_load_reset_n && (own_request || !own_grant_s);
       gate_open <= !image_load_reset_n && own_request && own_grant_s &&
           (write_active || !release_q);
-      if (image_load_reset_n) begin
-        release_q <= 1'b0;
-      end else if (controller_mem_en && (|controller_mem_we) && gate_open) begin
-        release_q <= (&controller_mem_we) && controller_mem_addr == LoadCommandAddress &&
-            o_mem_wrdata == LoadCompleteKey;
-      end
+      if (image_load_reset_n) release_q <= 1'b0;
       if (axi_write_response_valid && axi_write_response_ready) begin
         aw_taken_q <= 1'b0;
         w_taken_q  <= 1'b0;
+        release_q  <= aw_command_q && w_key_q;
       end else begin
-        if (controller_awvalid && controller_awready) aw_taken_q <= 1'b1;
-        if (controller_wvalid && controller_wready) w_taken_q <= 1'b1;
+        if (controller_awvalid && controller_awready) begin
+          aw_taken_q   <= 1'b1;
+          aw_command_q <= axi_write_address == LoadCommandAddress;
+        end
+        if (controller_wvalid && controller_wready) begin
+          w_taken_q <= 1'b1;
+          w_key_q   <= (&axi_write_strobe) && axi_write_data == LoadCompleteKey;
+        end
       end
     end
   end
+  assign controller_awaddr  = {|axi_write_address[31:18], axi_write_address[17:0]};
   assign controller_awvalid = bridge_awvalid && gate_open && !aw_taken_q;
   assign bridge_awready     = controller_awready && gate_open && !aw_taken_q;
   assign controller_wvalid  = bridge_wvalid && gate_open && !w_taken_q;
   assign bridge_wready      = controller_wready && gate_open && !w_taken_q;
 
-  // Mask the port as well. The controller's strobes are registers that keep
-  // their value while the clock is stopped. Commands never reach the memory.
+  // Mask the port as well, because a strobe must not outlive the gate while the
+  // clock is stopped. The window's upper half never reaches the memory.
   assign o_mem_en           = controller_mem_en && gate_open && !controller_mem_addr[18];
   assign o_mem_we           = controller_mem_we & {4{gate_open && !controller_mem_addr[18]}};
   assign o_mem_addr         = controller_mem_addr[17:0];
@@ -262,7 +276,7 @@ module xilinx_bram_loader #(
       .s_axi_aclk   (i_clk_div4),
       .s_axi_aresetn(programming_reset_n),
       // AXI slave write address channel
-      .s_axi_awaddr (axi_write_address[BramCtrlAddrMsb:0]),
+      .s_axi_awaddr (controller_awaddr),
       .s_axi_awprot (axi_write_protection),
       .s_axi_awvalid(controller_awvalid),
       .s_axi_awready(controller_awready),
@@ -292,7 +306,7 @@ module xilinx_bram_loader #(
       .bram_addr_a  (controller_mem_addr),
       .bram_wrdata_a(o_mem_wrdata),
       // TODO: support JTAG reads of instruction memory as well as writes.
-      .bram_rddata_a('0)                                     // Reads return zero
+      .bram_rddata_a('0)                                    // Reads return zero
   );
 
 `ifndef SYNTHESIS

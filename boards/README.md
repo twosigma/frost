@@ -175,16 +175,19 @@ stops before writing anything. Otherwise:
 5. It repeats the hold command, writes the first word of the BRAM image, and
    writes the release key to the command word.
 
-The BRAM window is 512 KiB. The low BRAM is its lower half, and writes to the
-upper half never reach memory. Any write in the window puts the CPU in reset,
-and only the release key at `0x7FFFC` ends that reset. It has no timeout, and a
-board reset does not end it. So a load that stalls, fails or is interrupted
-after the first command and before the release key leaves the CPU and its debug
-module in reset until this or a later load sends the release key, or the FPGA is
-configured again. A load that fails before the first write leaves the running
-program alone, and an error after the key, while the session closes, does not
-put the CPU back in reset. Configuration starts without this reset, so the image
-built into the FPGA runs without a loader.
+The BRAM window is 512 KiB, and the low BRAM is its lower half. A write to the
+upper half, or to any higher address that the 32-bit BRAM master can send, never
+reaches memory. Any write puts the CPU in reset, whatever its address and byte
+enables. Only the release key, written to `0x7FFFC` with all four byte enables,
+ends that reset, once its response has been accepted. Any later write keeps the
+CPU in reset or puts it back there, until the key is written again. The reset
+has no timeout, and a board reset does not end it. So a load that stalls, fails
+or is interrupted after the first command and before the release key leaves the
+CPU and its debug module in reset until this or a later load sends the release
+key, or the FPGA is configured again. A load that fails before the first write
+leaves the running program alone, and an error after the key, while the session
+closes, does not put the CPU back in reset. Configuration starts without this
+reset, so the image built into the FPGA runs without a loader.
 
 The loader and the FPGA image must agree on this protocol. An FPGA image without
 the command word releases the CPU 2^27 CPU/4 cycles after the last BRAM write,

@@ -6550,13 +6550,20 @@ reset, after which the CPU stays held unless it had already left reset. It
 also stops the clocks with half a write accepted or a write strobe high. A
 write may reach the BRAM only after the CPU has been held for the full quiet
 time, and an interrupted write never does.
+Three more loader cases run with both orders of the BRAM controller: strobes
+after it accepts a write, and strobes before that, as in the generated core. A
+write without byte enables directly behind the release command must keep the
+CPU held until a new command. A release command whose response stays waiting
+must hold the CPU until that response is accepted. A write above the image must
+not reach the BRAM, and the release key at an address that differs from the
+command's in any upper bit must not end the hold.
 `bram_ownership` connects the loader, at its default quiet time, to `soc_top`
 and the CPU's AXI master. It holds a CPU store to low BRAM behind a cache
 writeback whose DDR address, data or both stall for 4,500 or 9,000 CPU clocks,
 then writes the same row over JTAG. The store must land first, the JTAG data
 must remain, and a second image load must wait again. The hold command must be
 answered only after such a store has landed. With a DDR that never accepts,
-nothing is written.
+nothing is written. The BRAM controller's model uses the generated core's order.
 Both boards require 20 good CPU clocks after the last sampled calibration
 drop. X3 also checks at least 16 overlapping CPU/4 reset edges, including
 after a second UI reset with both CPU clocks running. It checks loss of a

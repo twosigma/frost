@@ -543,15 +543,21 @@ class _Loader:
         self.held = 0
         self.writes: list[tuple[int, int]] = []
 
-    async def boot(self) -> None:
-        """Boot the board and run the CPU with no image load in progress."""
+    async def boot(self, early: bool = False) -> None:
+        """Boot the board and run the CPU with no image load in progress.
+
+        With ``early`` the controller strobes the BRAM before it accepts a write,
+        as the generated core does.
+        """
         for pin in (
             self.bridge.send_aw,
             self.bridge.send_w,
+            self.bridge.stall_b,
             self.controller.stall_aw,
             self.controller.stall_w,
         ):
             pin.value = 0
+        self.controller.early_strobe.value = int(early)
         await self.b.boot()
         self.b.follow_loader = True
         assert int(self.p.DRAIN_CYCLES.value) == DRAIN
@@ -577,16 +583,14 @@ class _Loader:
         for _ in range(count):
             await self.b.align(0)
             self.held = self.held + 1 if self.p.i_core_rst.value else 0
-            if self.p.o_mem_en.value:
+            if int(self.p.o_mem_we.value):
                 assert 4 * self.held > DRAIN, (
                     f"BRAM write {self.held} CPU/4 clocks into reset"
                 )
-                assert int(self.p.o_mem_we.value) == 15
+                assert self.p.o_mem_en.value and int(self.p.o_mem_we.value) == 15
                 self.writes.append(
                     (int(self.p.o_mem_addr.value), int(self.p.o_mem_wrdata.value))
                 )
-            else:
-                assert not int(self.p.o_mem_we.value)
             await self.b.tick()
         await self.b.align(0)
 
@@ -597,14 +601,30 @@ class _Loader:
         assert self.p.o_image_load_rst_n.value and not self.p.i_core_rst.value
         assert not self.p.gate_open.value
 
-    async def offer(self, channels: str, address: int, data: int) -> None:
+    async def offer(
+        self, channels: str, address: int, data: int, strobes: int = 15
+    ) -> None:
         """Offer the write address, the write data or both, for one clock."""
         self.bridge.address.value = address
         self.bridge.data.value = data
+        self.bridge.strobes.value = strobes
         self.bridge.send_aw.value = int("A" in channels)
         self.bridge.send_w.value = int("D" in channels)
         await self.advance(1)
         self.bridge.send_aw.value = self.bridge.send_w.value = 0
+
+    async def accepted(self) -> None:
+        """Wait for the clock that accepts the offer. The next one may follow it."""
+        for _ in range(4 * DRAIN):
+            if self.bridge.m_axi_awready.value and self.bridge.m_axi_wready.value:
+                return
+            await self.advance(1)
+        raise AssertionError("the write was not accepted")
+
+    def assert_held(self) -> None:
+        """Require the CPU in reset and the BRAM still handed over."""
+        assert self.p.gate_open.value and self.p.i_core_rst.value
+        assert not self.p.o_image_load_rst_n.value
 
 
 @cocotb.test(timeout_time=60, timeout_unit="us")
@@ -671,6 +691,88 @@ async def test_release_waits_for_its_write(dut: Any, stall: str) -> None:
     await load.advance(2 * DRAIN)
     assert load.p.o_image_load_rst_n.value and not load.p.i_core_rst.value
     assert load.writes == [(0x40, 1)]
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(early=(False, True))
+async def test_release_waits_for_its_response(dut: Any, early: bool) -> None:
+    """The release command holds the CPU until its response has been accepted."""
+    load = _Loader(dut)
+    await load.boot(early)
+    await load.offer("AD", 0x40, 1)
+    await load.advance(2 * DRAIN)
+    responses = int(load.bridge.responses.value)
+    load.bridge.stall_b.value = 1
+    await load.offer("AD", COMMAND, RELEASE)
+    await load.advance(2)
+    for _ in range(4 * DRAIN):
+        assert load.bridge.m_axi_bvalid.value
+        load.assert_held()
+        await load.advance(1)
+    assert int(load.bridge.responses.value) == responses
+    load.bridge.stall_b.value = 0
+    await load.advance(1)
+    # The response is accepted. The gate closes first, then the CPU may start.
+    assert int(load.bridge.responses.value) == responses + 1
+    load.assert_held()
+    await load.advance(1)
+    assert not load.p.gate_open.value and not load.p.o_image_load_rst_n.value
+    await load.advance(1)
+    assert load.p.o_image_load_rst_n.value
+    await load.advance(2 * DRAIN)
+    assert not load.p.i_core_rst.value and load.writes == [(0x40, 1)]
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(early=(False, True), gap=(0, 1))
+async def test_write_without_strobes_cancels_release(
+    dut: Any, early: bool, gap: int
+) -> None:
+    """A write without byte enables right behind the release command keeps the hold.
+
+    It is offered ``gap`` clocks after the first clock that AXI allows, while the
+    gate is still open. The CPU then needs a new release command.
+    """
+    load = _Loader(dut)
+    await load.boot(early)
+    await load.offer("AD", 0x40, 1)
+    await load.advance(2 * DRAIN)
+    for address, data in ((COMMAND, RELEASE), (0x44, 2)):
+        responses = int(load.bridge.responses.value)
+        await load.offer("AD", COMMAND, RELEASE)
+        await load.accepted()
+        await load.advance(gap)
+        await load.offer("AD", address, data, strobes=0)
+        released = False
+        for _ in range(3 * DRAIN):
+            load.assert_held()
+            released |= bool(load.p.release_q.value)
+            await load.advance(1)
+        assert released, "the release command had not completed"
+        assert not load.p.release_q.value
+        assert int(load.bridge.responses.value) == responses + 2
+    await load.finish()
+    assert load.writes == [(0x40, 1)]
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(early=(False, True))
+async def test_addresses_above_the_image(dut: Any, early: bool) -> None:
+    """All 32 address bits count: no alias of the image or of the release command."""
+    load = _Loader(dut)
+    await load.boot(early)
+    await load.offer("AD", 0x40, 1)
+    await load.advance(2 * DRAIN)
+    responses = int(load.bridge.responses.value)
+    for bit in range(18, 32):
+        for address, data in ((0x44, bit), (COMMAND, RELEASE)):
+            await load.offer("AD", address ^ 1 << bit, data)
+            await load.advance(8)
+            load.assert_held()
+    assert int(load.bridge.responses.value) == responses + 2 * 14
+    # The command address without bit 18 is the image's last word.
+    assert load.writes == [(0x40, 1), (0x3_FFFC, RELEASE)]
+    await load.finish()
 
 
 @cocotb.test(timeout_time=60, timeout_unit="us")
