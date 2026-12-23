@@ -130,7 +130,7 @@ def test_options_match_the_board_build():
 
     macros = [macro for option in OPTIONS.values() for macro in option]
     # These have no option here. Zvfh is the one switch that is on by default.
-    other = ["FROST_VECTOR_ZVFH", "FROST_VEC_EARLY_LOAD"]
+    other = ["FROST_VECTOR_ZVFH", "FROST_VEC_EARLY_LOAD", "FROST_VEC_STRIDE_SPAN"]
     assert sorted([*macros, *other]) == sorted(FP_SWITCHES)
     for level, rolling in ((0, None), (1, None), (1, 1), (2, 0), (2, 1)):
         defines, _ = Case(6, bf16=level, bf16_rolling=rolling).flags(EVERY)

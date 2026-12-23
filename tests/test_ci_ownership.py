@@ -66,6 +66,11 @@ LOCAL_GROUPS = {
         "vec_dot_fp_serial",
         "vec_dot_fp_all",
     ],
+    "Stride-8 vector loads as one span, an option that is off by default": [
+        f"vec_{unit}_stride_span_v{width}"
+        for unit in ("head_mmu", "vmu")
+        for width in (128, 256, 512)
+    ],
     "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",
         "platform_fetch_tier_span",

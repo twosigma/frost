@@ -42,7 +42,9 @@
   or store of one element or segment field (at most two sectors), or a load
   group within one sector. i_stride2 selects the stride-8 layout: four word muxes
   compact the response before ordinary contiguous writeback. The descriptor
-  still names architectural element indices and their active mask. A cancelled
+  still names architectural element indices and their active mask. With
+  STRIDE_SPAN = 1 a retired span may use this layout as well: each of its
+  sectors then supplies 16 consecutive bytes of the register group. A cancelled
   run drops an unissued sector, drains an issued response, and inhibits further
   VRF writes; retired commands continue through i_cancel_run. The head owns
   run-sector VMT release, including faults and cancellation.
@@ -120,6 +122,8 @@ module vec_vmu #(
     parameter bit ANY_FREE = 1'b1,
     // Start a retired load beside an older one into the same registers
     parameter bit EARLY_LOAD = 1'b0,
+    // 1 accepts a stride-8 command that covers several sectors
+    parameter bit STRIDE_SPAN = 1'b0,
     localparam int unsigned NumSlots = 6,
     localparam int unsigned SlotBits = 3,
     localparam int unsigned NumCtx = 2,
@@ -421,12 +425,35 @@ module vec_vmu #(
   logic [12:0] prep_vrf_lo_d, prep_vrf_hi_d;
   logic [2:0] prep_reg_lo_d, prep_reg_hi_d;
   logic [PhysAddrBits-1:0] prep_pa_d;
-  logic [ SectorBytes-1:0] prep_byte_mask_d;
+  logic [SectorBytes-1:0] prep_byte_mask_d;
+
+  // Register bytes follow the bytes the sectors supply: 32 each, or 16
+  // compacted ones in the stride-8 layout. sector_pos and first_pos count
+  // them from the start of page 0 to the current sector and to the command's
+  // first byte. Without STRIDE_SPAN a stride-8 command has one sector, and
+  // counting 32 for it gives the same register byte.
+  logic cmd_sample;
+  logic [14:0] sector_pos;
+  logic [11:0] first_pos;
+  if (STRIDE_SPAN) begin : gen_stride_span
+    logic [11:0] first_pos_q;
+    always_ff @(posedge i_clk) begin
+      if (cmd_sample) begin
+        first_pos_q <= i_stride2 ?
+            {1'b0, i_page_offset[11:5], i_page_offset[4:3], i_page_offset[1:0]} : i_page_offset;
+      end
+    end
+    assign first_pos  = first_pos_q;
+    assign sector_pos = stride2_q ? {2'b00, cur_sec_q, 4'b0000} : {1'b0, cur_sec_q, 5'b00000};
+  end else begin : gen_no_stride_span
+    assign first_pos  = page_offset_q;
+    assign sector_pos = {1'b0, cur_sec_q, 5'b00000};
+  end
 
   assign prep_vrf_base_d = $signed(
-      {1'b0, cur_sec_q, 5'b00000}
+      sector_pos
   ) - $signed(
-      {3'b000, page_offset_q}
+      {3'b000, first_pos}
   ) + $signed(
       {2'b00, first_vrf_byte_q}
   );
@@ -781,8 +808,9 @@ module vec_vmu #(
   // acceptance controls only ownership. The accepting edge captures the
   // same descriptor as the ownership flags, including an immediate launch.
   // A checked run retains its coordinates until the next acceptance.
+  assign cmd_sample = (issue_state_q == VMU_IDLE) && (!response_sector_q || cmd_accept);
   always_ff @(posedge i_clk) begin
-    if ((issue_state_q == VMU_IDLE) && (!response_sector_q || cmd_accept)) begin
+    if (cmd_sample) begin
       ppn0_q <= i_ppn0;
       ppn1_q <= i_ppn1;
       page_offset_q    <= i_stride2 ?
@@ -1366,7 +1394,8 @@ module vec_vmu #(
     if (vmu_reset_seen_q && !i_rst) begin
       // The descriptor supports one contiguous row; its row stride is zero.
       assert (!i_cmd_valid || ((i_row_count == 16'd1) && (i_row_stride == 64'd0)));
-      assert (!cmd_accept || !i_stride2 || (i_run_sector && (i_eew_log2 == 2'd2)));
+      assert (!cmd_accept || !i_stride2 ||
+              ((STRIDE_SPAN || i_run_sector) && !i_is_store && (i_eew_log2 == 2'd2)));
       assert (!cmd_accept || !i_run_sector ||
               (!i_free_vmt_on_done && unit_empty &&
                ((!i_stride2 && i_first_elem == i_last_elem) ||

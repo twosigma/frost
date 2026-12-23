@@ -4272,18 +4272,45 @@ without assuming any of them, using an 80-frame bounded search on the staged
 proof. This guards certification of the facts the control proof consumes;
 it does not expand the fixed scenario above.
 
+### Stride-8 loads as spans
+
+`vec_head_stride_span` checks `vec_head_mmu` at VLEN 128 with `STRIDE_SPAN = 1`,
+the setting of [`FROST_VEC_STRIDE_SPAN`](../hw/rtl/cpu_and_mem/cpu/vector/README.md#stride-8-word-loads-as-spans).
+CI does not run this local target. For example,
+`./scripts/frost.py formal --target vec_head_stride_span` runs every task.
+
+| Task | Depth | Scope |
+| --- | --- | --- |
+| `span_bare_bmc`, `span_sv39_bmc` | 26 | One `vlse32.v` at LMUL 8 whose base, stride and `vl` meet the conditions for a span. It retires as one descriptor with the base address, every element and the exact sectors of its range, or reports a page fault at element 0 and loads nothing. |
+| `element_run_bmc` | 26 | The same load with any other base, stride or `vl`. Its descriptors name each element once and in order, and it publishes no valid range: an empty load publishes two invalid segments and no descriptor. |
+| `cover` | 40 | The longest span, a span at the end of a page, a translated one and a faulting one, preparation and admission before older vector work finishes, three kinds of element run and a load of no elements. |
+| `prepare_bmc`, `prepare_cover` | 40, 55 | The checks of `vec_head_prepare` with a stride-8 load at the head. They include flushes, TLB invalidations, late walk responses and an uncached page. The translation mode stays fixed. |
+| `decode_prove` | 5 | The induction of `vec_head_admission` on decoded and captured addresses, for any instruction. |
+
+The first four tasks share one harness with 17 assertions and ten covers. An
+untranslated base lies in 16 MiB of cached memory and a translated one in the
+low Sv39 half. The walker, the CDB, the store queue, older vector work, the
+memory unit and retirement answer after any number of cycles. A bounded task
+says nothing about later cycles. The harness has no flush, interrupt, pointer
+masking, uncached page or nonzero `vstart`, and its memory unit only finishes
+commands. `test_stride_span`, `test_stride_spans`, `vec_unit_memorder_v*` and
+`vec_stride_test_v*` check loaded data and most of those cases in simulation.
+
 ### Vector memory allowance audit
 
 Every CI task whose source list reads `vec_head_mmu.sv`, `vec_vmu.sv` or
 `vec_unit.sv` is recorded in `vec_memory_measurements.json`. The fast guard
 requires its allowance to be at least 2.2 times its recorded duration and
 agrees with the runner's backstop. The audit separately pins the nine local
-BF16 retirement and port tasks and checks their backstops. Only those
-partitions read the full CPU files staged for their targets. It also pins the
-two bounded checks with early retired loads, `vec_vmu_ctx:early_bmc` and
-`vec_unit_prepare:arith_early_bmc`, which CI does not run. Measurements
-retain the larger historical or fresh successful duration, plus elapsed-time floors
-from interrupted attempts. A floor is not counted as a successful proof.
+BF16 retirement and port tasks and checks their backstops. Of the BF16
+partitions, only those read the full CPU files staged for their targets. The
+local tasks of `vec_fp_roll_unit`, `vec_fp_roll_csr`, `vec_pair_walk` and
+`vec_head_stride_span` read these files too and have no CI measurement. The
+audit also pins the two bounded checks with early retired loads,
+`vec_vmu_ctx:early_bmc` and `vec_unit_prepare:arith_early_bmc`, which CI does
+not run. Measurements retain the larger historical or fresh successful
+duration, plus elapsed-time floors from interrupted attempts. A floor is not
+counted as a successful proof.
 A record restarts when its proof's encoding changes: `store_walk_bmc` and
 `store_walk_inputs_prove` record the bound BMC and its input certificate,
 and the unbound BMC's durations stay in the budget record's history.

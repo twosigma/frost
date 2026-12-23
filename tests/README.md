@@ -3673,7 +3673,8 @@ cached field faults and partial-fault descriptors, including an enabled suffix w
 For strided, indexed and segment runs, they check descriptor order (one per
 checked sector, individual cached element or segment field), index reads,
 precise faults with the faulting element's `vstart` and failing-part address, pointer
-masking and the VS-dirty report.
+masking and the VS-dirty report. `FROST_VEC_STRIDE_SPAN=1` turns some of the
+strided runs into spans, as described below.
 
 `test_unit_stride_pm_span_and_straddle`, `test_ff_trim_with_pointer_masking`,
 `test_uncached_fallback_with_pointer_masking` and `test_pm_tagged_irq_resume`
@@ -3814,6 +3815,30 @@ returns the old error, then checks the new data, one completion and one VMT
 release at retirement. The VMU and head benches cover sector mapping, masks,
 restart, odd-word gathers, permission boundaries and uncached fallbacks at
 every VLEN.
+
+The build option `FROST_VEC_STRIDE_SPAN=1` runs an unmasked stride-8 word load
+inside one page as [one span](../hw/rtl/cpu_and_mem/cpu/vector/README.md#stride-8-word-loads-as-spans).
+The default is zero, and the runner accepts only an explicit zero or one. CI
+runs the default. These selectors cover the option at VLEN 128, 256 and 512:
+
+* `vec_head_mmu_stride_span_v*` and `vec_vmu_stride_span_v*` set the module
+  parameter and run every test of the two unit benches. `test_stride_span`
+  compares descriptors, ranges and faults of loads at every word of a sector,
+  of one element to a whole register group and at the end of a page. Masks,
+  other strides, stores, a nonzero `vstart`, a halfword base, a second page and
+  a device page must keep the element run. `test_stride_spans` compares memory
+  and registers with in-order execution, with other loads and stores in flight.
+* `vec_unit_memorder_v*` and the programs take the build option. For example,
+  run `FROST_VEC_STRIDE_SPAN=1 ./scripts/frost.py cocotb vec_stride_test_v256`.
+
+The benches expect a span or a run according to the build. The cancellation
+cases of `vec_unit_memorder_v*` and the run cases of `vec_head_controls_v*`
+need a checked run, so with the option on their stride-8 loads cross a page or
+restart at element 1. `vec_head_controls_v*` takes the option as
+`FROST_VERILATOR_EXTRA_ARGS=-GSTRIDE_SPAN=1`, the parameter of its top module.
+The option also makes `stride2_i32_n64` faster than its scalar pair at VLEN
+512, and `vec_perf_bench_v512` then fails because `known_slower.json` lists
+that pair.
 
 `cpu_top_vec_ff_irq` runs the interrupt and debug cases above and a
 masked `vle32ff.v` at VLEN 256. The second
@@ -4101,7 +4126,12 @@ an AMO and LR/SC on element addresses on both sides; pointer masking under
 MPRV with MPP = U in Bare and Sv39; illegal forms; and timer interrupts during
 long element runs. Zero stride uses both `rs2=x0` and a nonzero register
 containing zero. The head MMU bench checks each active element descriptor,
-including the accesses required in the latter case.
+including the accesses required in the latter case. A last section loads
+32-bit elements eight bytes apart without a mask, from several offsets in a
+sector and at every LMUL, up to and past the end of a page, between older and
+younger stores to the same words, from low BRAM, and under Sv39 with page
+faults and a tagged pointer. It passes with either value of
+`FROST_VEC_STRIDE_SPAN`.
 
 The `vec_index_test_v128`, `vec_index_test_v256`, and `vec_index_test_v512`
 programs check indexed vector loads and stores, ordered and unordered: data

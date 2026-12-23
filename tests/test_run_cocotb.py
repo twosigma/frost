@@ -2612,7 +2612,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Strided vector loads and stores at VLEN 256: geometry, masks, precise faults and "
-            "resumption, scalar ordering, pointer masking and mid-load timer interrupts"
+            "resumption, scalar ordering, pointer masking, mid-load timer interrupts and "
+            "unmasked stride-8 word loads"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
         rerun_after_reset=False,
@@ -5764,6 +5765,28 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("--assert", "-GVLEN=512"),
     ),
+    # The unit benches with FROST_VEC_STRIDE_SPAN's parameter set
+    **{
+        f"vec_{unit}_stride_span_v{vlen}": CocotbRunConfig(
+            python_test_module=f"cocotb_tests.vector.test_vec_{unit}",
+            hdl_toplevel_module=f"vec_{unit}",
+            description=f"{text} at VLEN {vlen}; CLI-only",
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GSTRIDE_SPAN=1"),
+            include_in_pytest=False,
+        )
+        for unit, text in (
+            (
+                "head_mmu",
+                "Head vector translation with page-local stride-8 word loads as one span "
+                "and every other strided form as checked elements or sectors",
+            ),
+            (
+                "vmu",
+                "VMU programs with stride-8 loads of many sectors against in-order execution",
+            ),
+        )
+        for vlen in (128, 256, 512)
+    },
     "vec_engine_v256": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_engine",
         hdl_toplevel_module="vec_engine",
@@ -11644,6 +11667,7 @@ class CocotbRunner:
             "FROST_VEC_FP_ROLLING",
             "FROST_DOT_FP_PAIR",
             "FROST_VEC_EARLY_LOAD",
+            "FROST_VEC_STRIDE_SPAN",
         ):
             values = [os.environ[name]] if name in os.environ else []
             for arg in arguments.split():

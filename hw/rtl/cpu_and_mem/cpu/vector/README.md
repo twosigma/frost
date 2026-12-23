@@ -167,6 +167,57 @@ read memory at once and to delay only its register write:
 
 `vec_vmu` has a parameter of its own, `EARLY_LOAD`, which `vec_unit` sets.
 
+# Stride-8 word loads as spans
+
+The numeric build option `FROST_VEC_STRIDE_SPAN` defaults to `0`. Set it to
+`1` to run a stride-8 word load that stays inside one page as one span. With
+`0` such a load runs at the ROB head, one checked 32-byte sector at a time.
+The cocotb runner and the FPGA build accept only an explicit `0` or `1`.
+
+A load becomes a span when all of these hold:
+
+- It is an unmasked `vlse32.v` with one field, a nonzero `vl` and a zero
+  `vstart`.
+- `rs2` holds 8 and the base address is a multiple of 4.
+- All its bytes, from the first element to the last, lie in one 4 KiB page
+  of cached DDR.
+
+`vec_head_mmu` prepares a strided word load while older vector work drains, as
+it does a unit-stride load, when it is unmasked, has one field, a nonzero `vl`
+and a zero `vstart`. It cannot wait for the stride, which is not known before
+`rs2` has been read. It registers the first and last byte address during decode
+and compares the stride later. A strided load that fails a condition waits for
+the backend to drain and then runs element by element or sector by sector, as
+with `0`. An empty load has no run: it publishes two invalid segments and no
+descriptor, as with `0`. A load whose page turns out to be uncached falls back
+to its run after the translation.
+
+A span needs one translation and no search for active elements. It records
+its sectors in the vector memory table and retires before its data arrive. A
+younger ordinary access — including cached DDR and plain uncached Normal
+memory such as low BRAM (where `is_mmio` is 0) — can proceed once its
+comparison with those sectors shows no overlap. LR, AMO, SC, accesses
+classified as MMIO (including Svpbmt NC and IO), and accesses whose address
+or range is not yet known keep the stronger ordering and wait for every
+older live row. The element run never publishes a range, so it holds every
+younger scalar access until it retires. `vec_vmu` requests up to one sector
+per cycle. Its four word selectors compact each sector into 16 consecutive
+bytes of the register group, as they do for a checked sector.
+
+Results, page faults and access faults found before memory is read match the
+element run. Two events differ, and both follow the rules for unit-stride
+spans:
+
+- A failed memory response arrives after retirement and raises the hart's
+  fatal error. The element run reports it as a load access fault, with the
+  first active element of the failing sector in `vstart`.
+- An interrupt or debug halt is taken before the span is armed or after it
+  retires. The element run can also stop between two sectors.
+
+The [formal notes](../../../../../formal/README.md#stride-8-loads-as-spans)
+describe the proof of the head's decisions and its limits. The unit benches
+and `vec_stride_test` run with either value. CI builds only the default.
+
 # Vector register file read port 4
 
 `vec_vrf_read_arbiter` registers the highest request on each edge without
@@ -187,7 +238,8 @@ The three inputs cannot all compete indefinitely in `vec_unit`.
   from the VMU.
 - `vec_head_mmu` waits for backend idle before admitting a masked or indexed
   operation. Early preparation is restricted to unmasked unit-stride
-  operations and performs no port 4 read. Serial runs wait for the VMU to
+  operations and, with `FROST_VEC_STRIDE_SPAN=1`, unmasked single-field
+  strided word loads. It performs no port 4 read. Serial runs wait for the VMU to
   finish before advancing to the next index or field.
 - `ov_port4_req` reserves early. The scalar extraction cannot read while
   `vmu_busy_q`, `vhead_port_claim_q` or a source hazard blocks it, even

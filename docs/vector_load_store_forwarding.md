@@ -95,7 +95,10 @@ destination group when all of these hold:
   this way (`o_desc_free_vmt_on_done = !partial_launch && !run_q`), so masked,
   nonzero-`vstart`, whole-register and mask loads are producers too, after
   their serialized admission. Strided, indexed, segment, fault-only-first and
-  Case C partial launches have the flag clear and never forward.
+  Case C partial launches have the flag clear and never forward. The
+  exception is a stride-8 word load that `FROST_VEC_STRIDE_SPAN=1` runs as a
+  span. Each of its sectors writes at most the first 16 bytes of its 32-byte
+  VRF window, so the window test below can only hold a store longer.
 - **Consumer:** the presented store is a retired span
   (`i_free_vmt_on_done == 1`). Masked, nonzero-`vstart`, whole-register and
   mask stores are prepared only while the vector backend is idle
