@@ -6835,10 +6835,6 @@ async def test_real_program(dut: Any) -> None:
             if isinstance(profile_watch, rva23_order.OrderedMonitor):
                 profile_watch.start(run_number)
             profile_task = cocotb.start_soon(profile_watch.run())
-        if coverage is not None:
-            coverage.clear()
-        if cmo_watch is not None:
-            cmo_watch.clear()
         if run_number > 1:
             cocotb.log.info(f"=== Asserting reset for {RESET_CYCLES} cycles ===")
             uart_monitor.clear()
@@ -6851,7 +6847,6 @@ async def test_real_program(dut: Any) -> None:
                 dut.i_external_interrupt.value = 0
             for _ in range(RESET_CYCLES):
                 await RisingEdge(dut.i_clk)
-            dut.i_rst_n.value = 1
         else:
             dut.i_instr_mem_en.value = 0
             dut.i_rst_n.value = 0
@@ -6866,10 +6861,16 @@ async def test_real_program(dut: Any) -> None:
             uart_monitor.clear()
             if line_monitor is not None:
                 line_monitor.clear()
-            dut.i_rst_n.value = 1
 
-            if ecc_driver is not None:
-                cocotb.start_soon(ecc_driver.run())
+        # Reset takes a few cycles to reach the CPU, and the last run goes on
+        # until it does. Clear these only now, so they collect nothing from it.
+        if coverage is not None:
+            coverage.clear()
+        if cmo_watch is not None:
+            cmo_watch.clear()
+        dut.i_rst_n.value = 1
+        if run_number == 1 and ecc_driver is not None:
+            cocotb.start_soon(ecc_driver.run())
 
         if run_number == 1 and os.environ.get("FROST_MIDRESET") == "1":
             await _mid_traffic_reset(dut, uart_monitor, line_monitor)
