@@ -16,10 +16,13 @@ bmc: smtbmc boolector
 cover: btor btormc
 
 [script]
-read_slang --top coherence_sc_wa_general_formal --single-unit -DSYNTHESIS -DSC_WA_OVERLAP -DSNAPSHOT_OWNER_PROOF cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d_page_filter.sv coherence_l1d.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home_array.sv coherence_home.sv coherence_d_arbiter.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_sc_wa_general_formal.sv
-hierarchy -top coherence_sc_wa_general_formal
+bmc: read_slang --top coherence_sc_wa_general_formal --single-unit -DSYNTHESIS -DSC_WA_OVERLAP -DSNAPSHOT_OWNER_PROOF cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d_page_filter.sv coherence_l1d.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home_array.sv coherence_home.sv coherence_d_arbiter.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_sc_wa_general_formal.sv
+cover: read_slang --top coherence_sc_wa_overlap_cover --single-unit -DSYNTHESIS -DSC_WA_OVERLAP -DSNAPSHOT_OWNER_PROOF cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d_page_filter.sv coherence_l1d.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home_array.sv coherence_home.sv coherence_d_arbiter.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_sc_wa_general_formal.sv coherence_sc_wa_overlap_cover.sv
+bmc: hierarchy -top coherence_sc_wa_general_formal
+cover: hierarchy -top coherence_sc_wa_overlap_cover
 script free_undefined.ys
-prep -flatten -top coherence_sc_wa_general_formal
+bmc: prep -flatten -top coherence_sc_wa_general_formal
+cover: prep -flatten -top coherence_sc_wa_overlap_cover
 setattr -unset keep
 opt_clean -purge
 memory_map -keepdc
@@ -32,8 +35,8 @@ select -assert-none t:$check r:FLAVOR=assume %i
 select -assert-count 142 t:$check r:FLAVOR=assert %i
 select -assert-count 17 t:$check r:FLAVOR=assert %i c:*p_sc_* %d
 select -assert-count 12 t:$check r:FLAVOR=assert %i c:*p_slot_* %i
-select -assert-count 2 t:$check r:FLAVOR=assert %i c:p_gen_sc_grantm_no_wb* %i
-select -assert-count 2 t:$check r:FLAVOR=assert %i c:p_gen_engine_put_* %i
+select -assert-count 2 t:$check r:FLAVOR=assert %i c:*p_gen_sc_grantm_no_wb* %i
+select -assert-count 2 t:$check r:FLAVOR=assert %i c:*p_gen_engine_put_* %i
 select -assert-count 12 t:$check r:FLAVOR=cover %i
 chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_overlap_* %d
 select -assert-count 4 t:$check r:FLAVOR=cover %i
@@ -42,6 +45,7 @@ check -assert
 [files]
 ../hw/rtl/lib/cache/coherence_l2_index.svh
 coherence_sc_wa_general_formal.sv
+coherence_sc_wa_overlap_cover.sv
 ../hw/rtl/lib/cache/cache_perf_pkg.sv
 ../hw/rtl/lib/cache/coherence_pkg.sv
 ../hw/rtl/lib/cache/coherence_read_stream.sv
