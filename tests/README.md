@@ -2476,6 +2476,7 @@ Run the queue representation and integrated IF checks with:
 ```bash
 ./scripts/frost.py run python3 formal/check_fetch_queue_refinement.py --actual --name actual
 ./scripts/frost.py run python3 formal/check_fetch_queue_refinement.py --integrated --name integrated
+./scripts/frost.py run python3 formal/check_fetch_queue_refinement.py --integrated --fast-btb-index-bits 9 --name integrated_btb_512
 ```
 
 These relate every stored bit, check reset and an arbitrary transition for
@@ -2483,7 +2484,9 @@ each represented occupancy and ring head, and retain source snapshots and
 counterexamples under `sim_build/fetch_queue_refinement/`. Queue occupancies
 range from 0 through 16 and metadata occupancies from 0 through 8; unreachable
 overflow encodings are outside this relation. The integrated check also proves
-caller headroom and compares IF outputs and paired next state. Raw and native
+caller headroom and compares IF outputs and paired next state. It gives both
+sides one fast BTB size, 256 entries unless `--fast-btb-index-bits 9` selects
+512, and refuses to compare two different sizes. Raw and native
 frontend modes, the selected arrival-shape proof, and negative controls are
 described in `formal/README.md`. A supplied queue snapshot with the same state
 encoding can additionally be compared over all states and inputs using

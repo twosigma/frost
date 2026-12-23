@@ -39,6 +39,8 @@ IF = "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv"
 # Combine the scalar queue consumer with the registered F1 owner interface.
 FRONTEND_REFERENCE = "9173f2a991a928cea75acc8d52ee9eb2a6076874"
 SCALAR_DRAIN_REFERENCE = "0ada53f595328d074d83c487d42dd1b1cb53c904"
+# Fast BTB index widths that if_stage accepts: 256 entries, the default, and 512.
+FAST_BTB_BITS = (8, 9)
 REFERENCE_BY_PATH = {
     IF: FRONTEND_REFERENCE,
     "hw/rtl/cpu_top/frost_hart.sv": FRONTEND_REFERENCE,
@@ -55,8 +57,60 @@ from test_yosys_equivalence import (  # noqa: E402
 from slang_frontend import top_cases, UNROLL_LIMIT  # noqa: E402
 
 
-def git_source(path):
-    """Read pinned RTL, retaining independent IF fixes in both representations."""
+class GeometryError(AssertionError):
+    """A side lacks the selected fast BTB size, so no miter is built."""
+
+
+def fast_btb_geometry(module):
+    """Measure the fast BTB of an elaborated IF from its state and RAM ports."""
+    nets = module["netnames"]
+    banks = [nets[f"u_fetch_btb_2w.btb_valid[{bank}]"]["bits"] for bank in range(2)]
+    stored = {bit for bits in banks for bit in bits}
+    assert len(stored) == sum(map(len, banks)) and stored <= set(flop_bits(module))
+
+    def widths(pattern):
+        return sorted(
+            {
+                len(port["bits"])
+                for name, port in module["ports"].items()
+                if re.fullmatch(r"u_fetch_btb_2w\.gen_bank\[[01]\]\." + pattern, name)
+            }
+        )
+
+    return {
+        "valid_bits": [len(bits) for bits in banks],
+        "even_row_bits": len(nets["pc_controller_inst.pc_even_btb_idx_q"]["bits"]),
+        "ram_address_bits": widths(r"\w+\.i_(?:read|write)_address"),
+        "ram_tag_bits": widths(r"u_tag_\w+\.(?:i_write|o_read)_data"),
+    }
+
+
+def check_fast_btb_geometry(modules, btb_bits):
+    """Require both sides to hold the fast BTB that btb_bits selects."""
+    expected = {
+        "valid_bits": [1 << (btb_bits - 1)] * 2,
+        "even_row_bits": btb_bits - 1,
+        "ram_address_bits": [btb_bits - 1],
+        # PC[63:btb_bits+2] and PC[1].
+        "ram_tag_bits": [63 - btb_bits],
+    }
+    measured = {
+        kind: fast_btb_geometry(module)
+        for kind, module in zip(("gold", "gate"), modules, strict=True)
+    }
+    if any(geometry != expected for geometry in measured.values()):
+        raise GeometryError(
+            f"fast BTB geometry: expected {expected} on both sides, found {measured}"
+        )
+    return measured
+
+
+def git_source(path, btb_bits=FAST_BTB_BITS[0]):
+    """Read pinned RTL, retaining independent IF fixes in both representations.
+
+    The pinned IF fixes its fast BTB at 256 entries. btb_bits gives it the size
+    that the compared IF is built with.
+    """
     reference = REFERENCE_BY_PATH.get(path, REFERENCE)
     source = subprocess.check_output(
         ["git", "show", f"{reference}:{path}"], cwd=ROOT
@@ -129,10 +183,16 @@ def git_source(path):
                 "!s2_p.slot2_start_nonctrl;",
                 "!(s2_p.slot2_start_nonctrl || s2_p.is_control);",
             ),
+            (
+                "localparam int unsigned BtbIndexBits = 8;",
+                f"localparam int unsigned BtbIndexBits = {btb_bits};",
+            ),
         ]
         for before, after in edits:
             assert source.count(before) == 1, before
             source = source.replace(before, after)
+        # The BTB and the PC controller both take their size from that constant.
+        assert source.count(".BTB_INDEX_BITS(BtbIndexBits),") == 2
     return source
 
 
@@ -146,6 +206,7 @@ def elaborate(
     mutation=None,
     raw=False,
     native=False,
+    btb_bits=FAST_BTB_BITS[0],
 ):
     """Lower the real RTL instance to an explicit state transition."""
     source = git_source(QUEUE) if kind == "gold" else (ROOT / QUEUE).read_text()
@@ -186,7 +247,11 @@ def elaborate(
         begin = source.index("  always_comb begin\n    bound_pop = '0;")
         end = source.index("  localparam int unsigned PtrBits", begin)
         source = source[:begin] + "  assign bound_pop = i_pop_count;\n" + source[end:]
-    if mutation and kind == "gate":
+    if mutation == "btb_geometry":
+        assert integrated, "only the integrated check compares the fast BTB"
+        if kind == "gate":
+            (btb_bits,) = set(FAST_BTB_BITS) - {btb_bits}
+    elif mutation and kind == "gate":
         substitutions = {
             "thermometer": (
                 "q_thermo_q <= update_d.thermo;",
@@ -220,7 +285,9 @@ def elaborate(
     commands = []
     if actual or integrated:
         ifpath = work / f"{kind}_if.sv"
-        isource = git_source(IF) if kind == "gold" else (ROOT / IF).read_text()
+        isource = (
+            git_source(IF, btb_bits) if kind == "gold" else (ROOT / IF).read_text()
+        )
         if actual and kind == "gold":
             # Extract the real reference instance, but the standalone proof
             # below binds its original scalar counts through common inputs.
@@ -259,6 +326,7 @@ def elaborate(
                 [
                     "--top",
                     "if_stage",
+                    *([] if kind == "gold" else [f"-GFAST_BTB_INDEX_BITS={btb_bits}"]),
                     "--no-synthesis-define",
                     "--no-proc",
                     "--best-effort-hierarchy",
@@ -527,10 +595,16 @@ def prove(
     reuse=False,
     raw=False,
     native=False,
+    btb_bits=FAST_BTB_BITS[0],
 ):
     """Check reset, one-step closure and output equality with no unmatched state."""
     work = TASK / name
     work.mkdir(parents=True, exist_ok=True)
+    witness = work / "counterexample.json"
+    # A run that stops early must not leave an earlier run's proof behind.
+    for stale in ("transition.json", "miter.sv", "prove.log", "result.json"):
+        (work / stale).unlink(missing_ok=True)
+    witness.unlink(missing_ok=True)
     modules = []
     for kind in ("gold", "gate"):
         if reuse and (work / f"{kind}.json").exists():
@@ -545,9 +619,40 @@ def prove(
         else:
             modules.append(
                 elaborate(
-                    work, kind, width, meta, integrated, actual, mutation, raw, native
+                    work,
+                    kind,
+                    width,
+                    meta,
+                    integrated,
+                    actual,
+                    mutation,
+                    raw,
+                    native,
+                    btb_bits,
                 )
             )
+    geometry = None
+    if integrated:
+        # The two BTB sizes predict differently by design, and the relation has
+        # no term for an entry that only one side holds.
+        try:
+            geometry = check_fast_btb_geometry(modules, btb_bits)
+        except GeometryError as error:
+            record = dict(
+                name=name,
+                fast_btb_index_bits=btb_bits,
+                proved=False,
+                mutation_caught=mutation == "btb_geometry",
+                rejected=str(error),
+                proof_queries=0,
+                completed_queries=0,
+            )
+            (work / "result.json").write_text(json.dumps(record, indent=2) + "\n")
+            print(json.dumps(record), flush=True)
+            if mutation != "btb_geometry":
+                raise
+            return
+        assert mutation != "btb_geometry", "two fast BTB sizes were accepted"
     gold, gate = modules
     states = [flop_bits(m) for m in modules]
     paired = match_state(gold, gate, *states)
@@ -735,8 +840,6 @@ endmodule
         json.dumps({"modules": {"gold": gold, "gate": gate}})
     )
     (work / "map.abc").write_text("strash; dc2; map\n")
-    witness = work / "counterexample.json"
-    witness.unlink(missing_ok=True)
     cmds = [
         f"read_json {work / 'transition.json'}",
         f"read_slang --top refinement --single-unit {work / 'miter.sv'}",
@@ -772,6 +875,8 @@ endmodule
             for path in ([QUEUE, IF] if actual or integrated else [QUEUE])
         },
         reference_scalar_drain=SCALAR_DRAIN_REFERENCE if actual or integrated else None,
+        fast_btb_index_bits=btb_bits if actual or integrated else None,
+        fast_btb_geometry=geometry,
         paired_state_bits=len(paired),
         related_gold_bits=len(free[0]),
         related_gate_bits=len(free[1]),
@@ -834,7 +939,15 @@ if __name__ == "__main__":
             "bank_cancel",
             "arrival_wrap",
             "row_wrap",
+            "btb_geometry",
         ],
+    )
+    p.add_argument(
+        "--fast-btb-index-bits",
+        type=int,
+        choices=FAST_BTB_BITS,
+        default=FAST_BTB_BITS[0],
+        help="fast BTB size of both IFs: 8 for 256 entries, 9 for 512",
     )
     a = p.parse_args()
     prove(
@@ -847,4 +960,5 @@ if __name__ == "__main__":
         a.reuse,
         a.raw,
         a.native,
+        a.fast_btb_index_bits,
     )

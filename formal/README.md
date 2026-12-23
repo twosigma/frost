@@ -2681,6 +2681,15 @@ results. The provider check pairs every fatal-control bit and compares
 all child-boundary outputs, with only the two selector replicas related to the
 original selector. Its inverted-selector mutation must still fail.
 
+`--fast-btb-index-bits` selects the fast BTB size of both sides of the integrated
+check: 8 for 256 entries, the default, or 9 for 512. The pinned IF holds its
+index width in one constant, which the script sets to the selected value. It then
+measures the valid bits, row index and tag widths of both elaborated sides, and
+stops before building the miter if either side differs from that size. Tables of
+two sizes predict differently by design, so such a comparison could not pass.
+The `btb_geometry` mutation builds the current IF with the other size and must be
+rejected there.
+
 Before retaining the PC controller in this model, the complete integrated
 comparison passed all 273 queries in 12,164 seconds in the pinned image,
 including 12,130.87 seconds in its Yosys script. Its original 28,800-second
@@ -2707,6 +2716,10 @@ new qualifier and must produce a counterexample.
 Run `--external-tage-fold` to select the production CPU's external TAGE-fold
 setting; the default checks the IF module's internal-fold setting. Both retain
 the real PC controller and compare the inputs sent to every cut child.
+`--fast-btb-index-bits` gives both sides one fast BTB size, as above. The
+comparison passed at `8f9188a5f`. `fetch_pc_decoupled` has since taken separate
+live and collapsed spanning requests, which the reference does not connect, so
+the script stops while elaborating it.
 
 The PD/ID check is
 `check_pd_payload_equivalence.py`, which compares payload whenever its packet is
