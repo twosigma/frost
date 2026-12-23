@@ -2762,6 +2762,21 @@ def test_vec_vlen_apps_match_registered_sources() -> None:
     assert "vec_state_test" in loader.DEBUG_APPS
 
 
+def test_packed_kernel_bench_needs_vector_and_ddr() -> None:
+    """vec_dot4_q4_bench loads only where a vector unit and DDR are present.
+
+    It reads the vector length at run time, so it takes no VEC_VLEN. The Tcl
+    preflight test covers its entry in load_software.tcl.
+    """
+    app = "vec_dot4_q4_bench"
+    assert app in loader.VECTOR_UNIT_APPS
+    assert app in loader.valid_apps_for_board("x3")
+    assert app in loader.valid_apps_for_board("vcu118", vector=True)
+    assert app not in loader.valid_apps_for_board("vcu118")
+    assert app in loader.DDR_APPS
+    assert app not in loader.VEC_VLEN_APPS
+
+
 def test_board_vector_config_reads_rtl_defaults_and_variants(tmp_path: Path) -> None:
     """board_vector_config tracks X3 widths, VCU118 variants, and rejects invalid RTL."""
     # Live repository checks: X3 has a 256-bit vector unit; VCU118 matches its RTL.

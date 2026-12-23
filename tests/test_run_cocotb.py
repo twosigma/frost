@@ -2173,6 +2173,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             (256, "_disabled", 1),
         )
     },
+    # FROST_DOT_FP_PAIR selects the hardware and FROST_Q4_KERNEL the kernel.
+    "vec_dot4_q4_bench_v256": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="vec_dot4_q4_bench",
+        nic_mac_clocks=False,
+        description=(
+            "Packed 4-bit matrix-vector kernels at VLEN 256 in cached DDR: FP32 words and flags "
+            "against a scalar reference, then cycles per 512 weights; CLI-only"
+        ),
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
+        extra_env=(
+            ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+            ("COCOTB_MAX_CYCLES", "5000000"),
+        ),
+    ),
     **{
         f"vec_integer_test_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
