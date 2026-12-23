@@ -54,6 +54,7 @@ import sby_config
 import zvkt_vtox_projection
 from formal_predicates import (
     PredicateExemption,
+    _verible,
     harness_tokens,
     predicate_spans,
     resolve_predicate_sites,
@@ -19673,18 +19674,33 @@ def test_coherence_sc_wa_contract() -> None:
 def _check_sc_wa_overlap_cover_wrapper_port_only(text: str) -> None:
     """Require a cover wrapper that only drives the input ports of its model.
 
-    It holds one instance of the model, connected by name, and no assume,
-    restrict, bind, force, release, deassign, macro, directive or escaped name.
-    Its only hierarchical names are two handshakes of the model,
-    <instance>.ordinary_store_ok and <instance>.sc_fire, and they appear only
-    inside an if condition with no assignment, ++, -- or call.
+    The file is one module, which holds one instance of the model as a direct
+    item, connected by name. It has no (* outside comments (so no attribute), no
+    generate construct, and no function, task, assume, restrict, bind, force,
+    release, deassign, macro, directive or escaped name. Its only hierarchical
+    names are two handshakes of the model, <instance>.ordinary_store_ok and
+    <instance>.sc_fire, and they appear only inside an if condition with no
+    assignment, ++, -- or call.
     """
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "wrapper.sv"
         path.write_text(text, encoding="ascii")
         # harness_tokens keeps pragma-like comments, which can split a name.
         tokens = [t for t in harness_tokens(path) if not t.startswith(("//", "/*"))]
-    keywords = {"assume", "restrict", "bind", "force", "release", "deassign"}
+        tree = _verible(text, path, "--printtree")["tree"]
+    # Verible returns a whole attribute as one token. That hides its contents
+    # from the checks below, and it can sit between a function and its arguments.
+    assert not any(t.startswith("(*") for t in tokens), "the wrapper has an attribute"
+    # The same rule on the text with only the comments removed, so it does not
+    # depend on the lexer. Matching strings first keeps them.
+    code = re.sub(
+        r'("(?:\\.|[^"\\\n])*")|//[^\n]*|/\*.*?\*/',
+        lambda match: match[1] or " ",
+        text,
+        flags=re.DOTALL,
+    )
+    assert "(*" not in code, "the wrapper text has (*"
+    keywords = set("assume restrict bind force release deassign function task".split())
     banned = sorted(keywords.intersection(tokens))
     assert not banned, f"the wrapper uses {banned}"
     # A macro could hide any of this, and an escaped name can spell it.
@@ -19700,6 +19716,26 @@ def _check_sc_wa_overlap_cover_wrapper_port_only(text: str) -> None:
 
     model = "coherence_sc_wa_general_formal"
     assert tokens.count(model) == 1, "the wrapper needs one instance of the model"
+    # Nothing may gate or copy that instance: the file is one module, the
+    # instance is a direct item of it, and there is no generate construct.
+    top = [node["tag"] for node in tree["children"] if node]
+    assert top == ["kModuleDeclaration"], "the wrapper file holds one module"
+    direct = (
+        "kDescriptionList",
+        "kModuleDeclaration",
+        "kModuleItemList",
+        "kDataDeclaration",
+    )
+    pending: list[tuple[dict[str, Any], tuple[str, ...]]] = [(tree, ())]
+    paths = []
+    while pending:
+        node, above = pending.pop()
+        assert "Generate" not in node["tag"], "the wrapper has a generate construct"
+        if node.get("text") == model:
+            paths.append(above[:4])
+        below = (*above, node["tag"])
+        pending += [(child, below) for child in node.get("children", ()) if child]
+    assert paths == [direct], "the model is not a direct item of the module"
     at = tokens.index(model)
     instance = tokens[at + 1]
     assert instance != "#" and tokens[at + 2] == "(", (
@@ -19859,6 +19895,45 @@ def test_coherence_sc_wa_overlap_contract() -> None:
                 "coherence_sc_wa_general_formal other (.i_clk(i_clk));",
                 "one instance of the model",
             ),
+            (
+                "attribute-output-call",
+                "function automatic bit pace(output logic v); v = 1'b1; "
+                "return 1'b1; endfunction\n"
+                "always_comb if (pace (* marker *) (dut.sc_fire)) begin end",
+                "has an attribute",
+            ),
+            (
+                "attribute-input-call",
+                "function automatic bit pace(input logic v); return v; endfunction\n"
+                "always_comb if (pace (* marker *) (dut.sc_fire)) begin end",
+                "has an attribute",
+            ),
+            (
+                "attribute-macro",
+                "(* marker = `SC_WA_OVERLAP *) logic probe;",
+                "has an attribute",
+            ),
+            (
+                "attribute-directives",
+                "(* marker =\n`ifdef SC_WA_OVERLAP\n1\n`else\n0\n`endif\n*) logic probe;",
+                "has an attribute",
+            ),
+            (
+                "attribute-hierarchy",
+                "(* marker = dut.sc_ep0_grantm *) logic probe;",
+                "has an attribute",
+            ),
+            ("star-sensitivity", "always @(*) begin end", r"text has \(\*"),
+            (
+                "function",
+                "function automatic bit pace(input logic v); return v; endfunction",
+                r"uses \['function'\]",
+            ),
+            (
+                "task",
+                "task pace(output logic v); v = 1'b1; endtask",
+                r"uses \['task'\]",
+            ),
         )
     ]
     + [
@@ -19923,6 +19998,75 @@ def test_coherence_sc_wa_overlap_wrapper_guard_rejects_bare_force() -> None:
     bare = "force dut.sc_ep0_grantm = 1'b1;\nendmodule"
     with pytest.raises(sby_config.ConfigError, match="cannot parse"):
         _check_sc_wa_overlap_cover_wrapper_port_only(text.replace("endmodule", bare))
+
+
+@pytest.mark.parametrize(
+    "opening, closing, reason",
+    [
+        pytest.param(opening, closing, reason, id=name)
+        for name, opening, closing, reason in (
+            (
+                "generate-for",
+                "generate for (genvar g = 0; g < 2; g++) begin : gen_dup",
+                "end endgenerate",
+                "generate construct",
+            ),
+            (
+                "for",
+                "for (genvar g = 0; g < 2; g++) begin : gen_dup",
+                "end",
+                "generate construct",
+            ),
+            ("if", "if (1) begin : gen_if", "end", "generate construct"),
+            ("case", "case (1) 1:", "default: ; endcase", "generate construct"),
+            ("block", "begin : gated", "end", "not a direct item"),
+            (
+                "nested-module",
+                "module helper;",
+                "endmodule\n  helper a ();\n  helper b ();",
+                "not a direct item",
+            ),
+            (
+                "helper-module",
+                "endmodule\nmodule helper;",
+                "endmodule\nmodule top;\n  helper a ();\n  helper b ();",
+                "holds one module",
+            ),
+        )
+    ],
+)
+def test_coherence_sc_wa_overlap_wrapper_guard_rejects_enclosed_instance(
+    opening: str, closing: str, reason: str
+) -> None:
+    """Nothing may gate or copy the model instance."""
+    path = (
+        Path(__file__).resolve().parents[1]
+        / FORMAL_DIR
+        / "coherence_sc_wa_overlap_cover.sv"
+    )
+    text = path.read_text(encoding="ascii")
+    # Constants replace the two reads, so no name depends on the instance's scope.
+    text = text.replace("dut.ordinary_store_ok", "1'b0").replace("dut.sc_fire", "1'b0")
+    _check_sc_wa_overlap_cover_wrapper_port_only(text)
+    start = text.index("  coherence_sc_wa_general_formal dut (")
+    end = text.index("endmodule")
+    wrapped = f"{opening}\n{text[start:end]}{closing}\n"
+    with pytest.raises(AssertionError, match=reason):
+        _check_sc_wa_overlap_cover_wrapper_port_only(
+            text[:start] + wrapped + text[end:]
+        )
+
+
+def test_coherence_sc_wa_overlap_wrapper_guard_allows_starred_comments() -> None:
+    """The (* rule reads the code, not the comments."""
+    path = (
+        Path(__file__).resolve().parents[1]
+        / FORMAL_DIR
+        / "coherence_sc_wa_overlap_cover.sv"
+    )
+    text = path.read_text(encoding="ascii")
+    comments = "// (* not an attribute *)\n/* (* nor this *) */\nendmodule"
+    _check_sc_wa_overlap_cover_wrapper_port_only(text.replace("endmodule", comments))
 
 
 def test_coherence_l1d_filter_overlap_memory_passes() -> None:
