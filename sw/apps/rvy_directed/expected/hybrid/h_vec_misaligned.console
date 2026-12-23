@@ -1,0 +1,87 @@
+h_vec_misaligned: misaligned elements under a narrow ddc
+  PASS: vlenb
+  PASS: cached DDR: vlse32.v: cause
+  PASS: cached DDR: vlse32.v: tval
+  PASS: cached DDR: vlse32.v: mepc
+  PASS: cached DDR: vlse32.v: vstart
+  PASS: cached DDR: vsse32.v: cause
+  PASS: cached DDR: vsse32.v: tval
+  PASS: cached DDR: vsse32.v: mepc
+  PASS: cached DDR: vsse32.v: vstart
+  PASS: cached DDR: vluxei32.v: cause
+  PASS: cached DDR: vluxei32.v: tval
+  PASS: cached DDR: vluxei32.v: mepc
+  PASS: cached DDR: vluxei32.v: vstart
+  PASS: cached DDR: vsoxei32.v: cause
+  PASS: cached DDR: vsoxei32.v: tval
+  PASS: cached DDR: vsoxei32.v: mepc
+  PASS: cached DDR: vsoxei32.v: vstart
+  PASS: cached DDR: the refused element is not stored
+  PASS: cached DDR: vlse32.v, element 0 outside: cause
+  PASS: cached DDR: vlse32.v, element 0 outside: tval
+  PASS: cached DDR: vlse32.v, element 0 outside: mepc
+  PASS: cached DDR: vlse32.v, element 0 outside: vstart
+  PASS: cached DDR: vsse32.v, element 0 outside: cause
+  PASS: cached DDR: vsse32.v, element 0 outside: tval
+  PASS: cached DDR: vsse32.v, element 0 outside: mepc
+  PASS: cached DDR: vsse32.v, element 0 outside: vstart
+  PASS: cached DDR: vlseg2e32.v, field 1 outside: cause
+  PASS: cached DDR: vlseg2e32.v, field 1 outside: tval
+  PASS: cached DDR: vlseg2e32.v, field 1 outside: mepc
+  PASS: cached DDR: vlseg2e32.v, field 1 outside: vstart
+  PASS: cached DDR: vsseg2e32.v, field 1 outside: cause
+  PASS: cached DDR: vsseg2e32.v, field 1 outside: tval
+  PASS: cached DDR: vsseg2e32.v, field 1 outside: mepc
+  PASS: cached DDR: vsseg2e32.v, field 1 outside: vstart
+  PASS: cached DDR: vlsseg2e32.v, field 1 outside: cause
+  PASS: cached DDR: vlsseg2e32.v, field 1 outside: tval
+  PASS: cached DDR: vlsseg2e32.v, field 1 outside: mepc
+  PASS: cached DDR: vlsseg2e32.v, field 1 outside: vstart
+  PASS: cached DDR: vsoxseg2ei32.v, field 1 outside: cause
+  PASS: cached DDR: vsoxseg2ei32.v, field 1 outside: tval
+  PASS: cached DDR: vsoxseg2ei32.v, field 1 outside: mepc
+  PASS: cached DDR: vsoxseg2ei32.v, field 1 outside: vstart
+  PASS: cached DDR: the misaligned element is stored
+  FAIL: [FROST] low RAM: vlse32.v: cause got=0000000000000021 exp=0000000000000004
+  FAIL: [FROST] low RAM: vlse32.v: tval got=0000000000018082 exp=0000000000018042
+  PASS: [FROST] low RAM: vlse32.v: mepc
+  FAIL: [FROST] low RAM: vlse32.v: vstart got=0000000000000001 exp=0000000000000000
+  FAIL: [FROST] low RAM: vsse32.v: cause got=0000000000000022 exp=0000000000000006
+  FAIL: [FROST] low RAM: vsse32.v: tval got=0000000000018082 exp=0000000000018042
+  PASS: [FROST] low RAM: vsse32.v: mepc
+  FAIL: [FROST] low RAM: vsse32.v: vstart got=0000000000000001 exp=0000000000000000
+  FAIL: [FROST] low RAM: vluxei32.v: cause got=0000000000000021 exp=0000000000000004
+  FAIL: [FROST] low RAM: vluxei32.v: tval got=0000000000018082 exp=0000000000018042
+  PASS: [FROST] low RAM: vluxei32.v: mepc
+  FAIL: [FROST] low RAM: vluxei32.v: vstart got=0000000000000001 exp=0000000000000000
+  FAIL: [FROST] low RAM: vsoxei32.v: cause got=0000000000000022 exp=0000000000000006
+  FAIL: [FROST] low RAM: vsoxei32.v: tval got=0000000000018082 exp=0000000000018042
+  PASS: [FROST] low RAM: vsoxei32.v: mepc
+  FAIL: [FROST] low RAM: vsoxei32.v: vstart got=0000000000000001 exp=0000000000000000
+  PASS: low RAM: the refused element is not stored
+  PASS: low RAM: vlse32.v, element 0 outside: cause
+  PASS: low RAM: vlse32.v, element 0 outside: tval
+  PASS: low RAM: vlse32.v, element 0 outside: mepc
+  PASS: low RAM: vlse32.v, element 0 outside: vstart
+  PASS: low RAM: vsse32.v, element 0 outside: cause
+  PASS: low RAM: vsse32.v, element 0 outside: tval
+  PASS: low RAM: vsse32.v, element 0 outside: mepc
+  PASS: low RAM: vsse32.v, element 0 outside: vstart
+  PASS: low RAM: vlseg2e32.v, field 1 outside: cause
+  PASS: low RAM: vlseg2e32.v, field 1 outside: tval
+  PASS: low RAM: vlseg2e32.v, field 1 outside: mepc
+  PASS: low RAM: vlseg2e32.v, field 1 outside: vstart
+  PASS: low RAM: vsseg2e32.v, field 1 outside: cause
+  PASS: low RAM: vsseg2e32.v, field 1 outside: tval
+  PASS: low RAM: vsseg2e32.v, field 1 outside: mepc
+  PASS: low RAM: vsseg2e32.v, field 1 outside: vstart
+  PASS: low RAM: vlsseg2e32.v, field 1 outside: cause
+  PASS: low RAM: vlsseg2e32.v, field 1 outside: tval
+  PASS: low RAM: vlsseg2e32.v, field 1 outside: mepc
+  PASS: low RAM: vlsseg2e32.v, field 1 outside: vstart
+  PASS: low RAM: vsoxseg2ei32.v, field 1 outside: cause
+  PASS: low RAM: vsoxseg2ei32.v, field 1 outside: tval
+  PASS: low RAM: vsoxseg2ei32.v, field 1 outside: mepc
+  PASS: low RAM: vsoxseg2ei32.v, field 1 outside: vstart
+  FAIL: [FROST] low RAM: the misaligned element is not stored got=00000000ffff0000 exp=0000000000000000
+<<FAIL>>

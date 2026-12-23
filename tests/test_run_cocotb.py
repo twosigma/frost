@@ -11808,6 +11808,7 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/csr/csr_svyrg.S",
         "tests/hybrid/h_svyrg_int.S",
         "tests/vector/h_vec_ddc.S",
+        "tests/vector/h_vec_misaligned.S",
         "tests/vector/h_vec_modesw.S",
         "tests/vector/h_vec_seg.S",
     ),

@@ -115,5 +115,6 @@ tests/vector/vec_reuse.S             purecap,hybridcap
 tests/vector/vec_sweep.S             purecap,hybridcap
 tests/vector/vec_unit_v128.S         purecap
 tests/vector/h_vec_ddc.S             hybrid
+tests/vector/h_vec_misaligned.S      hybrid  RULED
 tests/vector/h_vec_modesw.S          hybrid
 tests/vector/h_vec_seg.S             hybrid  RULED
