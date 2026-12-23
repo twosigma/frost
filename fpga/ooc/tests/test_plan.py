@@ -129,8 +129,9 @@ def test_options_match_the_board_build():
     from fpga.common.bf16 import Profile
 
     macros = [macro for option in OPTIONS.values() for macro in option]
-    # Zvfh is the one switch that is on by default. It has no option here.
-    assert sorted([*macros, "FROST_VECTOR_ZVFH"]) == sorted(FP_SWITCHES)
+    # These have no option here. Zvfh is the one switch that is on by default.
+    other = ["FROST_VECTOR_ZVFH", "FROST_VEC_EARLY_LOAD"]
+    assert sorted([*macros, *other]) == sorted(FP_SWITCHES)
     for level, rolling in ((0, None), (1, None), (1, 1), (2, 0), (2, 1)):
         defines, _ = Case(6, bf16=level, bf16_rolling=rolling).flags(EVERY)
         settings = dict(
@@ -524,6 +525,20 @@ def test_focused_stage(tmp_path, h):
         assert not [port for port in plan["ports"] if "fast_read" in port]
         pbmt = int(f.has_uncached_pbmt)
         assert plan["counts"] == [n + pbmt for n in (65, 66, 1071, 4574)]
+
+
+@pytest.mark.parametrize("case", [Case(4, any_free=0), Case(7, any_free=1)])
+def test_any_free_stage(tmp_path, case):
+    """Stage an ANY_FREE view from the repository's sources.
+
+    The override attaches to the last parameter of the memory unit's
+    instance, so a parameter added after it would stop the variant.
+    """
+    f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
+    plan = mf.stage(ROOT, tmp_path, case, f, modules)
+    (unit,) = plan["edits"]
+    assert unit.endswith("/vec_unit.sv")
+    assert f".ANY_FREE({case.any_free})" in (tmp_path / unit).read_text()
 
 
 @pytest.mark.parametrize(

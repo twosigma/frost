@@ -3646,11 +3646,12 @@ Behavior:
   * X3 includes the vector unit unless --no-vector omits it. A resume must give the
     same choice as the checkpoint, and such a build does not update the README
     utilization table.
-  * These environment variables select floating-point hardware at synthesis on both
-    boards. Each is 0 or 1. FROST_VECTOR_ZVFH defaults to 1 and the others to 0:
+  * These environment variables select vector and floating-point hardware at
+    synthesis on both boards. Each is 0 or 1. FROST_VECTOR_ZVFH defaults to 1 and
+    the others to 0:
       FROST_VEC_FP_ROLLING  FROST_DOT_FP_PAIR  FROST_ZFBFMIN
       FROST_VECTOR_ZVFBFMIN  FROST_VECTOR_ZVFBFWMA  FROST_VECTOR_BF16_ROLLING
-      FROST_VECTOR_ZVFH
+      FROST_VECTOR_ZVFH  FROST_VEC_EARLY_LOAD
     Synthesis stops if the Vivado fileset defines a switch differently.
     A resume must set the same values as the checkpoint. A value that this RTL
     does not read is refused. A build with a non-default value does not update
@@ -4181,7 +4182,7 @@ Examples:
         print("# Vector unit omitted (--no-vector)")
     if fp_switches != FP_SWITCHES:
         print(
-            "# Floating-point switches: "
+            "# Vector and floating-point switches: "
             + " ".join(
                 f"{name}={value}"
                 for name, value in fp_switches.items()

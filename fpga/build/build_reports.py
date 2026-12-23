@@ -25,9 +25,9 @@ from typing import Any, TypedDict
 X3_NETLIST_CONFIG_NAME = "netlist_config.json"
 X3_BASE_CLOCK = 322265625
 
-# Numeric floating-point switches, with the values the RTL uses when they are
-# unset. build.py records each from the environment, or that default, and
-# build_step.tcl defines the same value for synthesis on both boards.
+# Numeric vector and floating-point switches, with the values the RTL uses when
+# they are unset. build.py records each from the environment, or that default,
+# and build_step.tcl defines the same value for synthesis on both boards.
 FP_SWITCHES = {
     "FROST_VEC_FP_ROLLING": 0,
     "FROST_DOT_FP_PAIR": 0,
@@ -36,6 +36,7 @@ FP_SWITCHES = {
     "FROST_VECTOR_ZVFBFWMA": 0,
     "FROST_VECTOR_BF16_ROLLING": 0,
     "FROST_VECTOR_ZVFH": 1,
+    "FROST_VEC_EARLY_LOAD": 0,
 }
 
 # Report prefix in the main work directory.
@@ -147,7 +148,7 @@ def timing_met(summary: TimingSummary) -> bool:
 
 
 def selected_fp_switches(env: Mapping[str, str]) -> dict[str, int]:
-    """Read the floating-point switches with build_step.tcl's rule for each value."""
+    """Read the switches in FP_SWITCHES with build_step.tcl's rule for each value."""
     selected = {}
     for name, default in FP_SWITCHES.items():
         value = env.get(name, str(default))
@@ -161,7 +162,9 @@ def require_fp_switches(config: Mapping[str, Any], selected: Mapping[str, int]) 
     """Reject a netlist whose recorded switches are missing or not the selected ones."""
     recorded = config.get("fp_switches")
     if recorded is None:
-        raise ValueError("the checkpoint does not record its floating-point switches")
+        raise ValueError(
+            "the checkpoint does not record its vector and floating-point switches"
+        )
     if (
         not isinstance(recorded, Mapping)
         or recorded.keys() != selected.keys()
@@ -212,7 +215,7 @@ def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
 def is_reference_x3_netlist(main_work: Path) -> bool:
     """Only a default X3 build, with the vector unit and no probes or counters.
 
-    Its floating-point switches must be recorded and have their defaults.
+    Its vector and floating-point switches must be recorded and have their defaults.
     """
     try:
         config = read_x3_netlist_config(main_work)

@@ -5730,7 +5730,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_vmu",
         description=(
             "VMU sector ordering, per-command masks and data, stalled slots, busy ID bypass, "
-            "writeback under slot reuse, overlapping split loads, restart, two-context "
+            "writeback under slot reuse, overlapping split loads, overlapping loads of "
+            "different register widths, restart, two-context "
             "programs and copies whose stores read partly "
             "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 128"
@@ -5742,7 +5743,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_vmu",
         description=(
             "VMU sector ordering, per-command masks and data, stalled slots, busy ID bypass, "
-            "writeback under slot reuse, overlapping split loads, restart, two-context "
+            "writeback under slot reuse, overlapping split loads, overlapping loads of "
+            "different register widths, restart, two-context "
             "programs and copies whose stores read partly "
             "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 256"
@@ -5754,7 +5756,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_vmu",
         description=(
             "VMU sector ordering, per-command masks and data, stalled slots, busy ID bypass, "
-            "writeback under slot reuse, overlapping split loads, restart, two-context "
+            "writeback under slot reuse, overlapping split loads, overlapping loads of "
+            "different register widths, restart, two-context "
             "programs and copies whose stores read partly "
             "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 512"
@@ -5857,7 +5860,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"FP CSR ownership across posted stores "
                 f"and a full flush, a full retired queue across flush, and a load response "
                 f"error on the edge another load is accepted, checked-sector handoff and "
-                f"retired spans and ROB/VMT slot reuse after sector cancellation, at VLEN {vlen}"
+                f"retired spans and ROB/VMT slot reuse after sector cancellation, and early "
+                f"retired loads' held register writes across a younger flush and a "
+                f"response error, at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -11635,7 +11640,11 @@ class CocotbRunner:
         ).strip()
         # Validate the original spellings before Verilator expands a bare
         # definition or applies last-definition-wins semantics.
-        for name in ("FROST_VEC_FP_ROLLING", "FROST_DOT_FP_PAIR"):
+        for name in (
+            "FROST_VEC_FP_ROLLING",
+            "FROST_DOT_FP_PAIR",
+            "FROST_VEC_EARLY_LOAD",
+        ):
             values = [os.environ[name]] if name in os.environ else []
             for arg in arguments.split():
                 for define in (

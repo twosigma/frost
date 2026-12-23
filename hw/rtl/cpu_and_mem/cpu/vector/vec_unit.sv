@@ -45,6 +45,8 @@ module vec_unit #(
     // Issue an eligible FP instruction beside a live packed dot
     parameter  bit          DOT_FP_PAIR    = vec_pkg::DotFpPair,
     localparam bit          Pair           = DOT_FP_PAIR && VLEN == 256 && riscv_pkg::VectorDot4,
+    // 1 lets a retired load read memory beside older vector arithmetic
+    parameter  bit          EARLY_LOAD     = vec_pkg::EarlyLoad,
     localparam int unsigned XLEN           = riscv_pkg::XLEN,
     localparam int unsigned TagW           = riscv_pkg::ReorderBufferTagWidth,
     localparam int unsigned VmtIdxW        = $clog2(riscv_pkg::VmtDepth),
@@ -690,6 +692,22 @@ module vec_unit #(
   logic [31:0] vmu_load_mask, vmu_store_mask;
   logic [63:0] vmu_ctx_mask;
   logic [1:0] vmu_ctx_load_kept, vmu_ctx_store_kept;
+  // Queued arithmetic that is older than the waiting descriptor and than
+  // each context's command (EARLY_LOAD). Bit 0: some remains if nothing
+  // issues on this edge. Bit 1: some remains if one instruction does.
+  logic [1:0] desc_older;
+  logic [1:0][1:0] ctx_older;
+  // Contexts whose load may not write yet: older arithmetic needs its registers
+  logic [1:0] vmu_wb_hold;
+  logic vmu_accept_ctx;
+  // No memory instruction waits, or the queue head is older than it
+  logic arith_may_issue;
+  // The waiting descriptor is a retired load: it enters without the check
+  // against arithmetic reservations (EARLY_LOAD)
+  logic desc_early;
+  // Those reservations are not complete: arithmetic issued in the last cycle,
+  // or some that is older than the descriptor is still queued
+  logic desc_wait;
   logic vmu_vmt_done_valid;
   logic [VmtIdxW-1:0] vmu_vmt_done_idx;
   logic zero_vmt_done_valid;
@@ -1088,13 +1106,15 @@ module vec_unit #(
   // on a pop, or the one pushed now when the queue empties) against the
   // memory unit's masks after this edge, the command it accepts now
   // included. It equals vmu_hazard whenever the queue holds an instruction.
+  // With EARLY_LOAD it leaves out a load that is younger than the head.
   logic vmu_hazard_q;
   logic waiting_group_clear_q;
   // The waiting descriptor already has its own register group. A disjoint
   // group may issue while the older descriptor waits for the memory unit.
   // A second descriptor or a reserved head keeps the queue in order.
+  // Arithmetic that is older than the descriptor does not wait for it.
   logic group_memory_ready;
-  assign group_memory_ready = !vmem_desc_valid_q ||
+  assign group_memory_ready = arith_may_issue ||
       (waiting_group_clear_q && !vmem_tail_valid_q && !head_desc_reserved);
   assign local_stream = eng_int_finishing || (eng_int_stream_ready && stream_clear_q);
   assign peer_group = Pair && pair_fp_q && allow_peer_q && head_pair.grp && seq_empty &&
@@ -1103,11 +1123,11 @@ module vec_unit #(
       crypto_idle && (aux_idle || (dot_owned_q && local_stream));
   assign pop_grp = (count_q != '0) && group_memory_ready && !vmu_hazard_q &&
       !issued_non_grp_q && e_is_grp_alu && ((!pair_fp_q && eng_grp_ready) || peer_group);
-  assign pop_non_grp_base = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
+  assign pop_non_grp_base = (count_q != '0) && arith_may_issue && !vmu_hazard_q &&
       !issued_non_grp_q;
   assign pop_int_exec = pop_non_grp_base && e_is_extra &&
       ((!pair_fp_q && (eng_idle || local_stream)) || peer_int);
-  assign fp_candidate = (count_q != '0) && !vmem_desc_valid_q && !vmu_hazard_q &&
+  assign fp_candidate = (count_q != '0) && arith_may_issue && !vmu_hazard_q &&
       !issued_non_grp_q && e_is_fp && !pair_fp_q;
   assign fp_prepare = fp_candidate && (!Pair || (aux_idle && crypto_idle && group_empty));
   assign solo_fp_pop = fp_candidate && eng_fp_ready;
@@ -1356,7 +1376,8 @@ module vec_unit #(
   // A prepared cached span may arm while older vector work executes once its
   // retirement handoff has an unreserved entry and all older arithmetic has
   // issued. The descriptor will recheck the executing instructions' register
-  // reservations before entering the memory unit.
+  // reservations before entering the memory unit. With EARLY_LOAD the older
+  // arithmetic may still be queued, and counts keep the two in order.
   logic span_admit_q;
   // The verdict is consumed after this edge. The last queued instruction
   // may therefore issue on the edge that grants a waiting head its credit.
@@ -1365,7 +1386,8 @@ module vec_unit #(
   always_ff @(posedge i_clk) begin
     if (i_rst) span_admit_q <= 1'b0;
     else
-      span_admit_q <= !vmem_tail_valid_d && !head_desc_reserved && viq_empty_after_issue &&
+      span_admit_q <= !vmem_tail_valid_d && !head_desc_reserved &&
+                      (EARLY_LOAD || viq_empty_after_issue) &&
                       !cpush_valid_q && !varith_commit_only && !o_vmu_fatal && !i_fatal_stop;
   end
 
@@ -1892,6 +1914,8 @@ module vec_unit #(
   // The descriptor's register group is formed as it enters the queue. Older
   // arithmetic may still be executing when it launches: a load waits while
   // its group is read or written there, a store while its group is written.
+  // With EARLY_LOAD a retired load enters the memory unit at once, and only
+  // its register write waits for older arithmetic that uses its group.
   logic [4:0] desc_first_off, desc_last_off, desc_first_r;
   logic [3:0] desc_reg_cnt;
   logic [31:0] desc_cnt_mask, desc_launch_mask, vmem_desc_mask_q;
@@ -1922,7 +1946,7 @@ module vec_unit #(
   // The memory unit takes the descriptor when it is ready for it (o_ready:
   // idle, or a free context and no conflict with its live command).
   logic vmu_accept;
-  assign vmu_cmd_valid = vmem_desc_valid_q && !desc_arith_hazard && !arith_pop_d1_q &&
+  assign vmu_cmd_valid = vmem_desc_valid_q && (desc_early || !desc_arith_hazard) && !desc_wait &&
                          !i_fatal_stop && !o_vmu_fatal &&
                          !(i_flush_all && vmem_desc_run_sector_q);
 `ifdef VEC_UNIT_ADMIT_QUEUE_PROOF
@@ -1972,7 +1996,8 @@ module vec_unit #(
     always_ff @(posedge i_clk) begin
       hz_load_q[c] <= next_overlap(load_stay, load_adv, load_push);
       hz_store_q[c] <= next_overlap(store_stay, store_adv, store_push);
-      hz_load_kept_q[c] <= !i_rst && vmu_ctx_load_kept[c];
+      // A head that is older than the load does not wait for it.
+      hz_load_kept_q[c] <= !i_rst && vmu_ctx_load_kept[c] && !ctx_older[c][pop];
       hz_store_kept_q[c] <= !i_rst && vmu_ctx_store_kept[c];
     end
   end
@@ -1992,12 +2017,90 @@ module vec_unit #(
         !vmu_accept && !vmem_tail_valid_q && count_q != '0 && !pop && !hz_stay_cmd;
   end
   always_ff @(posedge i_clk) begin
-    hz_cmd_q <= !i_rst && vmu_accept && next_overlap(hz_stay_cmd, hz_adv_cmd, hz_push_cmd);
+    // An instruction that arrives now is always younger than the command.
+    hz_cmd_q <= !i_rst && vmu_accept && next_overlap(
+        hz_stay_cmd && !desc_older[0], hz_adv_cmd && !desc_older[1], hz_push_cmd
+    );
     if (i_rst) vmu_busy_q <= 1'b0;
     else vmu_busy_q <= !(vmu_idle_next && !vmu_accept);
   end
   assign vmu_hazard_q = (|(hz_load_q & hz_load_kept_q)) ||
                        (|(hz_store_q & hz_store_kept_q)) || hz_cmd_q;
+
+  if (EARLY_LOAD) begin : gen_early_load
+    // Each count holds the vector arithmetic that is older than one memory
+    // instruction and has not issued. It is a thermometer code: bit i is set
+    // while more than i such instructions wait, so an issue shifts it right.
+    // The shift comes one edge after the issue, from arith_pop_d1_q: the
+    // issue pulse arrives late and only selects the final verdicts.
+    logic [Depth-1:0] older_desc_q, older_tail_q, older_desc, older_tail;
+    logic [Depth-1:0] older_launch, older_next;
+    logic arith_may_issue_q, desc_wait_q, desc_early_q, next_early;
+    assign older_desc = older_desc_q >> arith_pop_d1_q;
+    assign older_tail = older_tail_q >> arith_pop_d1_q;
+    assign desc_older = older_desc[1:0];
+    always_comb begin
+      // Every queued instruction is older than the one that retires now. The
+      // credit that armed it left no arithmetic on its way to the queue.
+      for (int i = 0; i < Depth; i++) older_launch[i] = count_q > ($clog2(Depth) + 1)'(i);
+      // The descriptor that heads the queue after this edge
+      if (vmu_accept && vmem_tail_valid_q) begin
+        older_next = older_tail;
+        next_early = !vmem_tail_ctrl_q.is_store && vmem_tail_ctrl_q.free_vmt;
+      end else if (!vmem_desc_valid_q || vmu_accept) begin
+        older_next = older_launch;
+        next_early = !desc_launch_is_store && desc_launch_free_vmt;
+      end else begin
+        older_next = older_desc;
+        next_early = desc_early_q;
+      end
+    end
+    assign arith_may_issue = arith_may_issue_q;
+    assign desc_wait = desc_wait_q;
+    assign desc_early = desc_early_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst || i_fatal_stop || o_vmu_fatal ||
+          (i_flush_all && vmem_desc_valid_q && vmem_desc_run_sector_q)) begin
+        arith_may_issue_q <= 1'b1;
+        desc_wait_q <= 1'b0;
+        desc_early_q <= 1'b0;
+        older_desc_q <= '0;
+        older_tail_q <= '0;
+      end else begin
+        arith_may_issue_q <= !vmem_desc_valid_d || (pop ? older_next[1] : older_next[0]);
+        desc_wait_q <= !next_early && (pop || older_next[0]);
+        desc_early_q <= next_early;
+        older_desc_q <= older_next;
+        older_tail_q <= desc_launch_valid ? older_launch : older_tail;
+      end
+    end
+    for (genvar c = 0; c < 2; c++) begin : gen_hold
+      logic [Depth-1:0] older_q, older_ctx;
+      logic take, arith_meets, hold_q;
+      assign take = vmu_accept && (vmu_accept_ctx == 1'(c));
+      assign older_ctx = older_q >> arith_pop_d1_q;
+      assign ctx_older[c] = older_ctx[1:0];
+      assign arith_meets = |(vmu_ctx_mask[32*c+:32] & (arith_res_rd_q | arith_res_wr_q));
+      assign vmu_wb_hold[c] = hold_q;
+      always_ff @(posedge i_clk) begin
+        if (i_rst) older_q <= '0;
+        else older_q <= take ? older_desc : older_ctx;
+        // The hold starts with the load and ends once. When the count clears,
+        // arith_res_*_q already shows the registers of the last older issue,
+        // and younger arithmetic never issues into a live load's registers.
+        if (i_rst) hold_q <= 1'b0;
+        else if (take) hold_q <= desc_early;
+        else if (!older_q[0] && !arith_meets) hold_q <= 1'b0;
+      end
+    end
+  end else begin : gen_ordered_load
+    assign desc_older = '0;
+    assign desc_early = 1'b0;
+    assign desc_wait = arith_pop_d1_q;
+    assign ctx_older = '0;
+    assign vmu_wb_hold = '0;
+    assign arith_may_issue = !vmem_desc_valid_q;
+  end
 
   // Empty-queue insertion retains the original launch edge. A dequeue
   // advances the second descriptor; a simultaneous enqueue refills its slot.
@@ -2050,6 +2153,7 @@ module vec_unit #(
   vec_vmu #(
       .VLEN           (VLEN),
       .CONCURRENT     (VMU_CONCURRENT),
+      .EARLY_LOAD     (EARLY_LOAD),
       .PREDECODED_MASK(1'b1)
   ) u_vmu (
       .i_clk             (i_clk),
@@ -2073,6 +2177,8 @@ module vec_unit #(
       .i_reg_mask        (vmem_desc_mask_q),
       .i_vmt_idx         (vmem_desc_vmt_idx_q),
       .i_free_vmt_on_done(vmem_desc_free_vmt_q),
+      .i_wb_hold         (vmu_wb_hold),
+      .o_accept_ctx      (vmu_accept_ctx),
       .i_seg0            (vmem_desc_seg0_q),
       .i_seg1            (vmem_desc_seg1_q),
       .o_ready           (vmu_ready),
@@ -2119,14 +2225,16 @@ module vec_unit #(
   // Vector HPM, selectors 0x20..0x2e. None of these observations feed
   // issue, arbitration, write enables, or completion. Compare the sampled
   // queue with its registered dequeue, never with the live pop. Similarly
-  // use the independent register-mask comparison for memory hazards.
+  // use the independent register-mask comparison for memory hazards. It
+  // cannot tell which side is older, so EARLY_LOAD reads the issue verdict.
   logic [14:0] pmu_sample_q;
   logic pmu_queued_q, pmu_raw_q, pmu_port_q, pmu_memory_q, pmu_denied_q;
   logic pmu_rob_live_q;
   always_ff @(posedge i_clk) begin
     pmu_rob_live_q <= !i_rst && !i_rob_empty;
     pmu_queued_q <= count_q != 0;
-    pmu_memory_q <= vmu_hazard || (vmem_desc_valid_q && !(e_is_grp_alu && group_memory_ready));
+    pmu_memory_q <= (EARLY_LOAD ? vmu_hazard_q : vmu_hazard) ||
+        (!arith_may_issue && !(e_is_grp_alu && group_memory_ready));
     // While an FP instruction shares the ports, the context query holds that
     // instruction's own registers, so pmu_fp_conflict only reports that it is
     // live. The head waits for a result only if peer_hit finds an overlap.
@@ -2199,6 +2307,19 @@ module vec_unit #(
       x_group_vstart_q <= i_vstart;
     end
   end
+  // The registers of live loads that are older than the queue head, and of
+  // those that may write now. Without EARLY_LOAD both are vmu_load_mask.
+  logic [31:0] x_older_load_mask, x_writing_load_mask;
+  always_comb begin
+    x_older_load_mask   = '0;
+    x_writing_load_mask = '0;
+    for (int c = 0; c < 2; c++) begin
+      if (u_vmu.ctx_load_report_q[c]) begin
+        if (!ctx_older[c][0]) x_older_load_mask = x_older_load_mask | vmu_ctx_mask[32*c+:32];
+        if (!vmu_wb_hold[c]) x_writing_load_mask = x_writing_load_mask | vmu_ctx_mask[32*c+:32];
+      end
+    end
+  end
   always @(posedge i_clk) begin
     if (i_rst) x_reset_seen_q <= 1'b1;
     if (x_reset_seen_q && !i_rst) begin
@@ -2265,8 +2386,13 @@ module vec_unit #(
       // The registered issue verdict and busy state match the live ones. A
       // command the memory unit accepted on the edge of a fatal response error
       // was dropped, so its registered overlap no longer matches a live owner.
-      assert ((count_q == '0) || o_vmu_fatal || (vmu_hazard_q == vmu_hazard))
+      assert ((count_q == '0) || o_vmu_fatal ||
+              (vmu_hazard_q == (|((e_rw_mask & x_older_load_mask) |
+                                  (e_wr_mask & vmu_store_mask)))))
       else $error("vec_unit: registered memory overlap verdict disagreed with the head");
+      // A retired memory instruction finds all older arithmetic in the queue.
+      assert (!desc_launch_valid || !cpush_valid_q)
+      else $error("vec_unit: a memory command launched before older arithmetic was queued");
       assert (vmu_busy_q == vmu_busy)
       else $error("vec_unit: registered memory unit busy state disagreed with its idle output");
       assert (!vmem_desc_valid_q || (vmem_desc_mask_q == u_vmu.cmd_decoded_mask))
@@ -2312,15 +2438,16 @@ module vec_unit #(
       // while the memory unit owns a load's destination group, arithmetic
       // neither reads nor writes it, and while it owns a store's source
       // group, arithmetic does not write it. Each memory-side VRF access
-      // stays outside the arithmetic reservations.
-      assert ((((arith_res_rd | arith_res_wr) & vmu_load_mask) == 32'd0) &&
+      // stays outside the arithmetic reservations. Older arithmetic may still
+      // use the registers of a load that it holds back.
+      assert ((((arith_res_rd | arith_res_wr) & x_writing_load_mask) == 32'd0) &&
               ((arith_res_wr & vmu_store_mask) == 32'd0))
       else
         $error(
             "vec_unit: arithmetic reservations rd %08x wr %08x meet memory registers %08x/%08x",
             arith_res_rd,
             arith_res_wr,
-            vmu_load_mask,
+            x_writing_load_mask,
             vmu_store_mask
         );
       assert (!vmu_xw_en || (!arith_res_rd[vmu_xw_addr] && !arith_res_wr[vmu_xw_addr]))
@@ -2388,7 +2515,9 @@ module vec_unit #(
   assign f_group_ready = count_q != 0 && !vmem_tail_valid_q && !head_desc_reserved &&
       !vmu_hazard_q && !issued_non_grp_q && e_is_grp_alu && eng_grp_ready;
   assign f_memory_ready = vmem_desc_valid_q && vmem_desc_free_vmt_q && vmu_ready &&
-      !vmem_desc_run_sector_q && !desc_arith_hazard && !i_fatal_stop && !o_vmu_fatal;
+      !vmem_desc_run_sector_q &&
+      (desc_early || (!desc_arith_hazard && !(EARLY_LOAD && arith_may_issue))) &&
+      !i_fatal_stop && !o_vmu_fatal;
   always_ff @(posedge i_clk) begin
     f_issue_past <= 1'b1;
     assume (i_rst == !f_issue_past);
@@ -2406,11 +2535,13 @@ module vec_unit #(
       p_waiting_group_masks :
       assert (!waiting_group_clear_q || (vmem_desc_valid_q && vmem_desc_free_vmt_q && f_disjoint));
       p_waiting_group_order :
-      assert (!(pop_grp && vmem_desc_valid_q) || (vmem_desc_free_vmt_q && f_disjoint &&
+      assert (!(pop_grp && vmem_desc_valid_q) || (EARLY_LOAD && arith_may_issue) ||
+          (vmem_desc_free_vmt_q && f_disjoint &&
           !vmem_tail_valid_q && !head_desc_reserved && !vmu_hazard_q));
       p_waiting_group_progress : assert (!(f_group_wait_q && f_group_ready) || pop_grp);
       p_waiting_memory_progress : assert (!(f_memory_wait_q && f_memory_ready) || vmu_accept);
-      p_empty_on_credit : assert (!span_admit_q || (count_q == 0 && !cpush_valid_q));
+      p_empty_on_credit :
+      assert (!span_admit_q || ((EARLY_LOAD || count_q == 0) && !cpush_valid_q));
       if ($past(
               !i_rst && count_q == 1 && pop && !cpush_valid_q && !varith_commit_only &&
               !vmem_tail_valid_d && !head_desc_reserved && !o_vmu_fatal && !i_fatal_stop
@@ -2424,6 +2555,110 @@ module vec_unit #(
       cover (f_group_wait_q && f_group_ready && pop_grp && vmem_desc_is_store_q && !vmu_accept);
       c_waiting_alias_blocked : cover (f_group_ready && vmem_desc_valid_q && !f_disjoint && !pop);
       c_waiting_memory_progress : cover (f_memory_wait_q && f_memory_ready && vmu_accept);
+    end
+  end
+  // With EARLY_LOAD, count the queued arithmetic older than each memory
+  // instruction from the launch, acceptance and issue pulses alone, and
+  // state the order rules on these counts. Commits are free here, so the
+  // rules cover only histories in which the queue never overflowed.
+  if (EARLY_LOAD) begin : gen_f_order
+    logic [$clog2(Depth):0] f_desc_q, f_tail_q, f_desc_n, f_tail_n, f_launch_n;
+    logic [7:0] f_ctx_q, f_ctx_n;  // four bits for each context
+    logic [Depth-1:0] f_desc_code, f_tail_code;
+    logic [2*Depth-1:0] f_ctx_code, f_ctx_older;
+    logic [1:0] f_take, f_take_q, f_take_early_q, f_early_q, f_hold_q, f_issue_q, f_may_end_q;
+    logic [1:0] f_load_q, f_store_q;
+    logic f_cmd_q, f_cmd_store_q, f_verdict, f_over_q, f_fits;
+    logic [63:0] f_mask_q;
+    logic [31:0] f_cmd_mask_q;
+    logic v_hold_contract, v_hold_early, v_hold_end;
+    assign f_take = {vmu_accept && vmu_accept_ctx, vmu_accept && !vmu_accept_ctx};
+    assign f_fits = !f_over_q && (count_q <= 4'(Depth));
+    for (genvar c = 0; c < 2; c++) begin : gen_f_ctx
+      assign f_ctx_older[Depth*c+:Depth] = gen_early_load.gen_hold[c].older_ctx;
+    end
+    always_comb begin
+      // The queue issues in order, so an issue lowers every count above zero.
+      f_desc_n = f_desc_q - 4'(pop && (f_desc_q != '0));
+      f_tail_n = f_tail_q - 4'(pop && (f_tail_q != '0));
+      f_launch_n = count_q - 4'(pop);
+      f_verdict = f_cmd_q && (|(f_cmd_mask_q & (f_cmd_store_q ? e_wr_mask : e_rw_mask)));
+      v_hold_contract = 1'b0;
+      v_hold_early = 1'b0;
+      v_hold_end = 1'b0;
+      for (int i = 0; i < Depth; i++) begin
+        f_desc_code[i] = f_desc_q > 4'(i);
+        f_tail_code[i] = f_tail_q > 4'(i);
+        for (int c = 0; c < 2; c++) f_ctx_code[Depth*c+i] = f_ctx_q[4*c+:4] > 4'(i);
+      end
+      for (int c = 0; c < 2; c++) begin
+        f_ctx_n[4*c+:4] = f_ctx_q[4*c+:4] - 4'(pop && (f_ctx_q[4*c+:4] != '0));
+        if (f_load_q[c] && (|(f_mask_q[32*c+:32] & e_rw_mask))) f_verdict = 1'b1;
+        if (f_store_q[c] && (|(f_mask_q[32*c+:32] & e_wr_mask))) f_verdict = 1'b1;
+        if (vmu_wb_hold[c] != (f_take_q[c] ? f_take_early_q[c] : (vmu_wb_hold[c] && f_hold_q[c])))
+          v_hold_contract = 1'b1;
+        if (f_early_q[c] && (f_ctx_q[4*c+:4] != '0) && !vmu_wb_hold[c]) v_hold_early = 1'b1;
+        if (f_hold_q[c] && !f_take_q[c] && !vmu_wb_hold[c] && !f_may_end_q[c]) v_hold_end = 1'b1;
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      if (vmu_accept && vmem_tail_valid_q) f_desc_q <= f_tail_n;
+      else if (!vmem_desc_valid_q || vmu_accept) f_desc_q <= f_launch_n;
+      else f_desc_q <= f_desc_n;
+      f_tail_q <= desc_launch_valid ? f_launch_n : f_tail_n;
+      f_over_q <= !i_rst && !f_fits;
+      f_take_q <= i_rst ? '0 : f_take;
+      f_hold_q <= i_rst ? '0 : vmu_wb_hold;
+      f_mask_q <= vmu_ctx_mask;
+      f_cmd_q <= !i_rst && vmu_accept && (f_desc_n == '0);
+      f_cmd_store_q <= vmem_desc_is_store_q;
+      f_cmd_mask_q <= vmem_desc_mask_q;
+      for (int c = 0; c < 2; c++) begin
+        f_ctx_q[4*c+:4] <= i_rst ? '0 : (f_take[c] ? f_desc_n : f_ctx_n[4*c+:4]);
+        f_take_early_q[c] <= desc_early;
+        f_early_q[c] <= !i_rst && (f_take[c] ? desc_early : f_early_q[c]);
+        // An older instruction that issued on the previous edge is not in
+        // the registered reservations yet.
+        f_issue_q[c] <= pop && ((f_take[c] ? f_desc_q : f_ctx_q[4*c+:4]) != '0);
+        f_may_end_q[c] <= (f_ctx_q[4*c+:4] == '0) && !f_issue_q[c] &&
+            !(|(vmu_ctx_mask[32*c+:32] & (arith_res_rd_q | arith_res_wr_q)));
+        f_load_q[c] <= !i_rst && vmu_ctx_load_kept[c] && (f_ctx_n[4*c+:4] == '0);
+        f_store_q[c] <= !i_rst && vmu_ctx_store_kept[c];
+      end
+      if (f_issue_past && !i_rst && f_fits) begin
+        p_older_counts :
+        assert ((!vmem_desc_valid_q || (gen_early_load.older_desc == f_desc_code)) &&
+                (!vmem_tail_valid_q || (gen_early_load.older_tail == f_tail_code)) &&
+                (f_ctx_older == f_ctx_code));
+        p_older_bounds :
+        assert ((!vmem_desc_valid_q || (f_desc_q <= count_q)) &&
+                (!vmem_tail_valid_q || ((f_desc_q <= f_tail_q) && (f_tail_q <= count_q))) &&
+                (f_ctx_q[3:0] <= count_q) && (f_ctx_q[7:4] <= count_q));
+        p_early_is_retired_load :
+        assert (!vmem_desc_valid_q ||
+                (desc_early == (!vmem_desc_is_store_q && vmem_desc_free_vmt_q)));
+        // Younger arithmetic passes a waiting instruction only as before, and
+        // older arithmetic never waits for it.
+        p_issue_order :
+        assert (!pop || !vmem_desc_valid_q || (f_desc_q != '0) ||
+                (pop_grp && waiting_group_clear_q && !vmem_tail_valid_q && !head_desc_reserved));
+        p_older_may_issue : assert (!vmem_desc_valid_q || (f_desc_q == '0) || arith_may_issue);
+        // A store or a serial load enters after all older arithmetic, once
+        // the registered reservations show it.
+        p_ordered_entry :
+        assert (!vmu_accept || desc_early || ((f_desc_q == '0) && !arith_pop_d1_q));
+        // The hold starts as a context takes a retired load and ends once,
+        // after the last older instruction gives up the load's registers.
+        p_hold_contract : assert (!v_hold_contract);
+        p_hold_while_older : assert (!v_hold_early);
+        p_hold_end : assert (!v_hold_end);
+        // The head waits for every live command that it meets, except a load
+        // that is younger.
+        p_issue_verdict : assert ((count_q == '0) || (vmu_hazard_q == f_verdict));
+        c_load_enters_early : cover (vmu_accept && desc_early && (f_desc_q != '0));
+        c_older_issues_beside_load : cover (pop && (|vmu_wb_hold) && (|f_ctx_q));
+        c_hold_ends_after_issue : cover (|(f_hold_q & ~f_take_q & ~vmu_wb_hold));
+      end
     end
   end
 `endif
@@ -2486,7 +2721,7 @@ module vec_unit #(
   logic [4:0] fa_vd, fa_vs, fm_vd;
   logic [31:0] fa_wr, fa_rw, fa_insn, fm_insn;
   logic [TagW-1:0] fa_tag;
-  logic fa_alloc, fa_commit, g_busy_q, a_retired_q, a_done_q, a_pending;
+  logic fa_alloc, fa_commit, g_busy_q, a_retired_q, a_done_q, a_pending, f_early_entry_q;
   assign fa_vd = 5'd8 + 5'(f_a_vd);
   assign fa_vs = 5'd8 + 5'(f_a_vs);
   assign fm_vd = 5'd8 + 5'(f_m_vd);
@@ -2568,7 +2803,9 @@ module vec_unit #(
       g_busy_q <= 1'b0;
       a_retired_q <= 1'b0;
       a_done_q <= 1'b0;
+      f_early_entry_q <= 1'b0;
     end else begin
+      if (vmu_accept && desc_arith_hazard) f_early_entry_q <= 1'b1;
       if (pop) g_busy_q <= 1'b1;
       else if (g_busy_q && f_g_done) begin
         g_busy_q <= 1'b0;
@@ -2612,6 +2849,13 @@ module vec_unit #(
         end
         c_memory_beside_arith : cover (vmu_cmd_valid && g_busy_q);
         c_arith_beside_memory : cover (pop && !vmu_idle);
+        if (EARLY_LOAD) begin
+          // Older arithmetic is queued before a retired load launches, so the
+          // load can count it. The load then reads memory beside arithmetic
+          // that uses its registers, and writes them afterwards.
+          p_older_arith_queued : assert (!desc_launch_valid || !cpush_valid_q);
+          c_early_load_writes : cover (vmu_xw_en && f_early_entry_q);
+        end
       end else if (!FStoreWalk) begin
         c_cached_then_uncached_write : cover (f_cached_write_seen_q && vhead_vrf_write_en);
         c_preparation_with_cached_load : cover (f_prepared_overlap_q && o_unc_req_valid);
@@ -3219,6 +3463,19 @@ module vec_unit #(
   wire fv100_conflict = |(vmem_desc_mask_q &
        (arith_res_wr | (vmem_desc_is_store_q ? 32'd0 : arith_res_rd)));
   wire fv100_span = vmem_desc_valid_q && vmem_desc_free_vmt_q;
+  // Live loads that are older than the queue head, and those that may write.
+  // Without EARLY_LOAD both are vmu_load_mask.
+  logic [31:0] fv100_older_loads, fv100_writing_loads;
+  always_comb begin
+    fv100_older_loads   = '0;
+    fv100_writing_loads = '0;
+    for (int c = 0; c < 2; c++) begin
+      if (u_vmu.ctx_load_report_q[c]) begin
+        if (!ctx_older[c][0]) fv100_older_loads = fv100_older_loads | vmu_ctx_mask[32*c+:32];
+        if (!vmu_wb_hold[c]) fv100_writing_loads = fv100_writing_loads | vmu_ctx_mask[32*c+:32];
+      end
+    end
+  end
   wire fv100_retire = desc_launch_valid && desc_launch_free_vmt;
   always @(posedge i_clk) begin
     if (i_rst || i_fatal_stop || o_vmu_fatal) begin
@@ -3234,7 +3491,7 @@ module vec_unit #(
       assert (!(desc_launch_valid && vmem_tail_valid_q && !vmu_accept));
       assert (!(head_desc_reserved && vmem_tail_valid_q));
       if (vmu_accept) begin
-        assert (!fv100_conflict && !u_vmu.cmd_conflict);
+        assert ((desc_early || !fv100_conflict) && !u_vmu.cmd_conflict);
         assert (vmem_desc_mask_q == u_vmu.cmd_decoded_mask);
         if (fv100_span) begin
           assert (!fv100_live[vmem_desc_vmt_idx_q]);
@@ -3245,8 +3502,8 @@ module vec_unit #(
         assert (fv100_live[vmu_vmt_done_idx] && o_vmt_done_mask[vmu_vmt_done_idx]);
         fv100_live[vmu_vmt_done_idx] <= 0;
       end
-      assert (!pop || !vmu_hazard);
-      assert (!(|((arith_res_rd | arith_res_wr) & vmu_load_mask)) &&
+      assert (!pop || !(|((e_rw_mask & fv100_older_loads) | (e_wr_mask & vmu_store_mask))));
+      assert (!(|((arith_res_rd | arith_res_wr) & fv100_writing_loads)) &&
               !(|(arith_res_wr & vmu_store_mask)));
       if (zero_vmt_done_valid)
         assert (o_vmt_done_mask[zero_vmt_done_idx] && !fv100_live[zero_vmt_done_idx]);

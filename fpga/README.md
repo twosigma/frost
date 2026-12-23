@@ -36,7 +36,7 @@ the board; restart at synthesis after changing the DDR map.
 The cache hierarchy uses one coherent hart and an S/M home.
 `netlist_config.json` uses schema `x3_netlist_config_v5`. Checkpoint reuse
 requires this schema and matching CPU clock divider and DDR capacity settings,
-and the same [floating-point switches](#floating-point-switches).
+and the same [vector and floating-point switches](#vector-and-floating-point-switches).
 
 ## Programming the FPGA
 
@@ -203,7 +203,7 @@ See the [VCU118 guide](../boards/vcu118/README.md).
 
 For X3, `--normal-fetch-lines 256` retains the default 8 KiB instruction cache for Normal memory. `--normal-fetch-lines 512` selects 16 KiB without changing the DDR L1I capacity. The capacity is recorded with the synthesized checkpoint; resumed builds must request the same value. Simulation exposes the corresponding `NORMAL_FETCH_LINES` top-level parameter.
 
-## Floating-point switches
+## Vector and floating-point switches
 
 `build.py` passes these environment variables to synthesis on both boards. Each
 must be `0` or `1`, and an unset variable has its default:
@@ -217,6 +217,7 @@ must be `0` or `1`, and an unset variable has its default:
 | `FROST_VECTOR_ZVFBFWMA` | `0` |
 | `FROST_VECTOR_BF16_ROLLING` | `0` |
 | `FROST_VECTOR_ZVFH` | `1` |
+| `FROST_VEC_EARLY_LOAD` | `0` |
 
 ```bash
 FROST_VEC_FP_ROLLING=1 ./fpga/build/build.py x3 --stop-after synth
@@ -233,7 +234,7 @@ dots.
 or its default, and stops if the Vivado fileset already holds another
 definition. The checkpoint therefore records the values synthesis compiled.
 
-The synthesized checkpoint records all seven values, in `netlist_config.json` on
+The synthesized checkpoint records every value, in `netlist_config.json` on
 X3 and `vcu118_netlist_config.json` on VCU118. A resume must set the same
 values at every step, up to the final image. If one differs, `build.py` names it
 with both values and stops before it starts Vivado or moves the current image. A
@@ -626,8 +627,8 @@ constraints back to synthesis. Rebuild from synthesis if those inputs change
 or the stage records are missing. VCU118 inherits its recorded vector mode,
 width, clock, misalignment policy, link stages and cluster floorplan.
 Conflicting options stop the build. Neither board inherits the
-[floating-point switches](#floating-point-switches): set them as they were at
-synthesis.
+[vector and floating-point switches](#vector-and-floating-point-switches): set
+them as they were at synthesis.
 `build.py --help` describes every step, option, and default.
 
 ```bash
@@ -656,7 +657,8 @@ mandatory when the VCU118 constraints define that clock and cover all endpoints.
 
 A resume checks the required input checkpoint and its ancestry before moving
 the current image. On X3 it checks the clock, DDR map, fetch capacity, vector
-setting and floating-point switches against the saved netlist configuration.
+setting, and vector and floating-point switches against the saved netlist
+configuration.
 For steps after placement, X3 verifies the placement evidence and checkpoint
 lineage. Resuming default X3 placement requires a nonnegative worst setup
 margin in the optimization timing report.

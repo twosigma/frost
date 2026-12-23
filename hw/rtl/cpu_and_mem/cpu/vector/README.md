@@ -150,6 +150,23 @@ keeps request order. Responses select the saved destination, byte mask
 and context by ID, including when a later sector finishes first. Clearing
 `ANY_FREE` selects strict rotation.
 
+# Early retired loads
+
+The numeric build option `FROST_VEC_EARLY_LOAD` defaults to `0`. By default a
+retired load starts once all older vector arithmetic has issued and none of
+it still reserves the load's registers. Set the option to `1` to let the load
+read memory at once and to delay only its register write:
+
+* Each memory instruction counts the queued arithmetic that is older than it.
+  Older arithmetic issues past a waiting descriptor and does not wait for the
+  registers of a younger load. Younger arithmetic waits as before.
+* The load may enter `vec_vmu` beside an older load into the same registers.
+  Its data wait in the sector buffers until the older load has completed, all
+  older arithmetic has issued and none of it reserves the load's registers.
+* Stores, and loads that run at the ROB head, keep the default order.
+
+`vec_vmu` has a parameter of its own, `EARLY_LOAD`, which `vec_unit` sets.
+
 # Vector register file read port 4
 
 `vec_vrf_read_arbiter` registers the highest request on each edge without

@@ -1,0 +1,18 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_ctx_early_cover]": {
+    "seconds": 446.773,
+    "source": "local-vector-early-loads-pinned",
+    "memory_peak_bytes": 910471988,
+    "memory_source": "local-vector-early-loads-pinned",
+    "observations": [
+      {
+        "seconds": 211,
+        "source": "local-vector-early-loads"
+      },
+      {
+        "seconds": 352,
+        "source": "local-vector-early-loads"
+      }
+    ]
+  }
+}
