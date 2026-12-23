@@ -90,12 +90,13 @@ address from the element index. Subsequent reads follow the original
 schedule. Ordered sums always use their original boundary reads.
 
 Admission retains the complete register masks and waits for the producer's
-final step and context permission. Separate phase registers in the enabled
-configuration qualify idle, broadcast and serial writes. They preserve
-current-edge readiness and writeback. The queue compares memory masks
-for both a held and an advancing head before selecting on issue. Only
-the advancing path takes a simultaneous push into a singleton queue.
-Issuing the current head also discards its integer stream permission.
+final step and context permission. Every configuration registers the strobe
+of a serial write in the format step that precedes it. The enabled
+configuration adds separate phase registers that qualify idle and broadcast
+writes. All of them preserve current-edge readiness and writeback. The queue
+compares memory masks for both a held and an advancing head before selecting
+on issue. Only the advancing path takes a simultaneous push into a singleton
+queue. Issuing the current head also discards its integer stream permission.
 See the [FP read and forwarding
 rules](../../../../../docs/vector_fp_forward.md) for the schedules and tests.
 
