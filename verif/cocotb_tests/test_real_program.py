@@ -1875,7 +1875,8 @@ class FastBtbContractCoverage:
         )
 
     def _btb_valid(self, pc: int) -> int:
-        return int(self.btb.btb_valid[(pc >> 2) & 1][(pc >> 3) & 0x7F].value)
+        bank = self.btb.btb_valid[(pc >> 2) & 1]
+        return int(bank[(pc >> 3) % len(bank)].value)
 
     async def run(self) -> None:
         """Sample the core each clock and count the reach events of every case."""
