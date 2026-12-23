@@ -256,6 +256,7 @@ module if_fetch_provider_tb #(
       .i_fence_i_flush(i_fence_i_flush),
       .i_fence_i_target(i_fence_i_target),
       .i_btb_invalidate(i_btb_invalidate),
+      .i_debug_mode(1'b0),
       .i_disable_branch_prediction(i_disable_branch_prediction),
       .i_fetch_trap_hold(1'b0),
       .i_dir_update_valid(1'b0),

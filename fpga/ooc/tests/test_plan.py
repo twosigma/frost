@@ -402,11 +402,11 @@ def test_return_stack_depth(depth):
         with pytest.raises(ValueError, match="return stack depth"):
             mf.return_stack_depth(comment)
     # The fetch view's totals at each depth.
-    assert mf.expected_counts(Case(8), Features()) == (63, 34, 1954, 1613)
+    assert mf.expected_counts(Case(8), Features()) == (64, 34, 1955, 1613)
     assert mf.expected_counts(Case(8), Features(has_deep_ras=True)) == (
-        63,
+        64,
         34,
-        1956,
+        1957,
         1617,
     )
     # The pointer and the count each gain a bit in every packet.

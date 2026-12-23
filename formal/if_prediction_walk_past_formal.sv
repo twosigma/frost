@@ -312,6 +312,7 @@ module if_prediction_walk_past_formal (
       .i_fence_i_flush(fence_i_flush),
       .i_fence_i_target(fence_i_target),
       .i_btb_invalidate,
+      .i_debug_mode(1'b0),
       .i_disable_branch_prediction,
       .i_fetch_trap_hold,
       .i_dir_update_valid(1'b0),

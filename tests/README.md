@@ -1143,7 +1143,7 @@ unretired PC, including NOPs, determines the exact interrupt `mepc`.
 | `tage_predictor`, `tage_predictor_halfword_key` | Tagged direction allocation, provider and usefulness counters, forwarding between back-to-back trainings and table copies. Random rows and 6,000 random clocks of lookups and trainings are compared with a scalar predictor ([`scalar_tage.py`](../verif/cocotb_tests/scalar_tage.py)) that looks up one instruction at a time, for all four halfwords of a window. The second key sets `HALFWORD_KEY`, which gives the halfwords of a word separate entries. |
 | `mispen_probe` | Requires all 30 UART rows, positive cycle and instruction counts, and more conditional misses in the varying run than in the predictable run. |
 | `pd_itt_slot2` | Checks that a slot-1 branch veto keeps its fall-through when a killed slot-2 JALR has a trained target. The callee checks its return address and call count. |
-| `bpred_trap_pair_test` | Checks fetch pairing, PD redirect suppression, and exact trap/return state across `ebreak`, `c.ebreak`, `ecall`, `xret`, trapping `wfi`, and reserved compressed and 32-bit encodings in both slots and both orders under primary BTB, backing BTB, ITTAGE and TAGE hits. |
+| `bpred_trap_pair_test` | Checks fetch pairing, PD redirect suppression, and exact trap/return state across `ebreak`, `c.ebreak`, `ecall`, `xret`, trapping `wfi`, and reserved compressed and 32-bit encodings in both slots and both orders under ITTAGE and TAGE hits. |
 | `fefuzz_1`, `fefuzz_4`, `fefuzz_7`, `fefuzz_11`, `fefuzz_13`, `fefuzz_19`, `fefuzz_22`, `fefuzz_23` | Front-end fuzzer, one generated program per seed: conditional branches, direct and indirect calls, jump tables, returns and loops in mixed encodings and alignments. The UART seed and signature must match the requested program. Each boot requires at least one accepted indirect-target hit, one fetch redirect each from direction slot 1, direction slot 2, backing BTB and indirect prediction, and one early recovery inside the generated code. Reset separates the two BRAM counts. The generator does not exercise traps, interrupts or FENCE.I, or compare restored direction history or return-stack contents. |
 
 `directed_traps` checks the first saved cause and vectored target when a
@@ -1936,7 +1936,9 @@ pending. It also checks BRAM and DDR byte lanes through resume and fences
 across stalled FIFO responses.
 `debug_progbuf_btb_test` trains the BTB with taken branches and checks that
 the `addi` instructions that replace them each retire once, even with a
-delayed instruction fill and a slice write overlapping the rewrite.
+delayed instruction fill and a slice write overlapping the rewrite. It also
+runs an indirect jump from the program buffer until ITTAGE hits on it, and
+checks that no ITTAGE or backing-BTB hit reaches PD in Debug Mode.
 The debug-module unit bench checks stalled slice requests and overlapping
 program-buffer writes. The reservation-station unit checks capacity after
 second-port issue, dual issue, simultaneous dispatch and issue, and flush.
@@ -2322,6 +2324,13 @@ bench delays a fetch reply for the sequential PC or the call target and
 checks PC selection, exactly one retirement at the correct successor and
 continued retirement. With the older prediction correct, PD must redirect
 once and the call must retire.
+
+The bench also checks the [direction history](../verif/cocotb_tests/integration/test_cpu_top_frontend.py)
+while the backing BTB clears. A program trains a jump, rewrites it and runs
+FENCE.I. PD receives the rewritten JAL in slot 2 before the clear reaches the
+old entry, with no fast-BTB hit. The JAL must shift in 0 for either value of
+bit 2 of the old target. When the old jump was a return, it must do so for
+either value of bit 2 of the top return address.
 
 `cpu_top_writethrough` checks device-read acceptance at the router. Its
 [fetch tests](../verif/cocotb_tests/test_real_program.py) drive the AXI port
@@ -6128,13 +6137,16 @@ John Goodacre's backing BTB and TAGE/ITTAGE predictor design. It corrupts the
 direction table's external folded index, reverses target correctness in the
 owned indirect provider's read-stage update, removes redirect from the backing
 BTB held-read validity clear, corrupts the lookup direction-history fold, and
-flips the registered PD indirect-eligibility flag. The fetch case inverts the
-branch flag on the served second slot and requires the packet checker to
-identify that flag. Three cases break the direction predictor's halfword key in
-the fetch stage: slot 2 takes the lower halfword's match, a table that missed
-keeps the word's tag, and the key is applied twice. Each anchor must match
-exactly once, and each case requires a counterexample at a named assertion and
-a saved solver trace.
+flips the registered PD indirect-eligibility flag. Three cases cover the
+backing BTB's clear: one takes the BTB invalidation out of the request that IF
+makes, one keeps a training stage valid through a clear, and one keeps the
+second image's write index through a clear. The fetch case inverts the branch
+flag on the served second slot and requires the packet checker to identify that
+flag. Three cases break the direction predictor's halfword key in the fetch
+stage: slot 2 takes the lower halfword's match, a table that missed keeps the
+word's tag, and the key is applied twice. Each anchor must match exactly once,
+and each case requires a counterexample at a named assertion and a saved solver
+trace.
 
 In formal CI, `test_fp_forward_wake_mutations.py` injects isolated
 RTL faults into private staged copies of the proofs for John Goodacre's

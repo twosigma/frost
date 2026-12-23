@@ -338,18 +338,21 @@ buffer are uncommitted.
 A later redirect from an older branch or jump does not clear the BTB or
 cancel an update already registered for it, so an entry trained by an
 instruction that is later flushed remains in the table. A full flush
-cancels any early recovery still waiting to fire, and clears every BTB
-entry only on the events after which the code or address space under an
-entry may differ: FENCE.I, SFENCE.VMA, a `satp` write, a trap, xRET, or
+cancels any early recovery still waiting to fire, and clears both BTBs
+only on the events after which the code or address space under an
+entry may differ: FENCE.I, SFENCE.VMA, a `satp` access, a trap, xRET, or
 Debug Mode entry that switches fetch between bare (M-mode) and Sv39
 addresses, and every take into or within Debug Mode, since a go runs
 program-buffer and abstract-command words the debug module may have
 rewritten. The clear holds for four cycles, dropping any training write
-still in flight from the old code. `mstatus` and `sstatus` writes, and
-traps or returns that stay on one side of the bare-versus-Sv39 switch
-(same-side M-to-M, S-to-S, S-and-U under one `satp`, or bare S/U-to-M),
-keep the BTB, so an entry written by a flushed instruction before such a
-flush remains live.
+still in flight from the old code. The fast BTB is empty after the first of
+them. The backing BTB clears one of its 512 sets per cycle after the last,
+and makes no predictions and takes no training until all are clear. An
+event during that time starts its clear again. `mstatus` and `sstatus`
+writes, and traps or returns that stay on one side of the bare-versus-Sv39
+switch (same-side M-to-M, S-to-S, S-and-U under one `satp`, or bare
+S/U-to-M), keep both BTBs, so an entry written by a flushed instruction
+before such a flush remains live.
 
 An entry left in the BTB by a flushed instruction can cost cycles only,
 never architectural correctness, because four guards hold:
@@ -375,21 +378,26 @@ never architectural correctness, because four guards hold:
    is set (including an upper-half 32-bit instruction whose second word faults
    across a page boundary), so PD and the return address stack take no
    prediction side effect from a faulted packet.
-4. Every architecturally fenced code or translation-space change clears every
-   BTB valid array and holds the clear for four cycles so no in-flight
-   pre-flush update can reinstall an entry from old code.
+4. Every architecturally fenced code or translation-space change clears both
+   BTBs and holds the clear for four cycles so no in-flight pre-flush update
+   can reinstall an entry from old code.
 
-The backing BTB has no clear-all input (only reset sweeps it) and can keep
-entries across redirects, traps, and fences; that is safe because PD acts
-on a backing hit only when the live, non-faulting, legally decoded
-instruction in that slot is a JAL or JALR of the same size, and branch
-resolution or commit recovery checks every jump target.
+A wrong backing BTB entry is safe too, because PD acts on a backing hit only
+when the live, non-faulting, legally decoded instruction in that slot is a
+JAL or JALR of the same size, and branch resolution or commit recovery checks
+every jump target. The indirect target predictor has no clear, so its entries
+outlive these events. PD uses one only for a JALR that is not a return, and
+branch resolution checks its target.
 
-This rule does not change the existing limitation: after code is rewritten
-without FENCE.I or a valid executable mapping is replaced without
-SFENCE.VMA, a stale taken BTB hit on a different control-flow instruction at
-the same address and size costs a misprediction recovery, while a stale hit on
-a non-control instruction is caught and resteered in F1.
+Debug Mode fetches program-buffer words that the debug module can rewrite.
+There the backing BTB neither trains nor refreshes, and PD uses no
+backing-BTB or ITTAGE hit.
+
+Code rewritten without FENCE.I, or a valid executable mapping replaced
+without SFENCE.VMA, clears neither BTB. A stale taken BTB hit on a different
+control-flow instruction at the same address and size then costs a
+misprediction recovery, while a stale hit on a non-control instruction is
+caught and resteered in F1.
 
 PD can change the direction fetch followed for a conditional branch in either
 slot, and redirects a JAL or JALR that the BTB did not predict taken when the
@@ -456,9 +464,11 @@ direction, taken or not, and each jump its predicted target's bit 2. PD forms th
 possible history bits for each slot before the fast prediction chooses between them.
 `tage_history` pushes a packet's bit when PD passes the packet to ID, from a
 register, so a lookup sees every packet PD passed up to two fetches before
-it. Not-taken branches enter the direction history, which is what loop exits and
-correlated branches need. Early recovery restores the instruction's PD-time
-direction history and shifts in the resolved conditional outcome or bit 2 of
+it. A jump fetched while the backing BTB clears shifts in 0 unless the fast
+BTB or ITTAGE predicts it. Not-taken branches enter the direction history,
+which is what loop exits and correlated branches need. Early recovery
+restores the instruction's PD-time direction history and shifts in the
+resolved conditional outcome or bit 2 of
 the resolved jump target. Each of the four folded table indices shifts in that
 same bit, using the instruction's saved direction history. A trap, xRET, FENCE-class flush or commit-time
 recovery takes the retired direction history (each retired branch's outcome
@@ -548,8 +558,13 @@ index and PC[1], with its size and whether it was trained on a return; the
 target is kept in a separate array. A miss allocates an invalid way or the
 way the set's replacement state names; a target in another `2^PhysAddrBits`-byte
 region (4 GiB at the default 1 GiB DDR aperture) invalidates the entry, as in
-the BTB. Reset clears one set per cycle, and
-the backing BTB makes no predictions until every set is clear.
+the BTB. A reset or a BTB invalidation (see
+[Fast-lookup training, flushes, and safety guards](#fast-lookup-training-flushes-and-safety-guards))
+clears one set per cycle, and the backing BTB makes no predictions until
+every set is clear. A lookup made in that time returns no hit and a zero
+size, return type and target. PD takes a jump's direction-history bit from
+the target and return type without checking the hit, so an entry the clear
+has not reached adds nothing to the history.
 
 The lookup follows the fetch PC (`o_pc`): the set of `o_pc`'s word and the set
 after it read on the edge that launches the 64-bit window. When that window
@@ -579,8 +594,9 @@ performs the restore and post-restore operation on the unstalled cycle that
 releases the redirecting bundle from PD (see [Return
 address stack recovery](#return-address-stack-recovery)). Asserting
 `i_disable_branch_prediction` suppresses fast-BTB steering and masks
-backing-BTB and ITTAGE hits in PD. Bimodal and tagged direction predictions
-can still redirect through PD. A jump the backing BTB
+backing-BTB and ITTAGE hits in PD. Debug Mode masks the same hits in PD but
+leaves fast-BTB steering on. Bimodal and tagged direction predictions
+can still redirect through PD in both cases. A jump the backing BTB
 predicts is not copied into the BTB: its correct prediction sends no update,
 so the BTB keeps the entry in that slot, and the jump costs the PD redirect
 for as long as that entry stays.
@@ -2487,7 +2503,9 @@ The fast-lookup training contract is pinned per mechanism:
 | Parcel-queue FIFO, bypass, and false-BTB resteer | `fetch_parcel_queue` formal proof (FIFO order, metadata ownership, zero-cycle empty and partial bypass, `o_stop_fetch` threshold assertion, flush clearing, and free-bank write enables under caller headroom assumptions), `if_prediction_walk_past` formal proof (interior-halfword / size / opcode / fault false-BTB resteer, slot-2 ordering, drain-availability exactness, and emitted PC continuity), `if_stage` simulation headroom assertions and unit bench, `odd_halfword_pred_test`, and `fast_btb_contract_test` |
 | Fault suppression and fault-packet veto | `if_fault_ras_veto` formal proof (`bmc`, `cover`, `prove`, and `prove_slot2_veto_redundant` proving intact `if_stage` never pairs a faulting slot 2, clears `btb_predicted_taken` on fetch faults, vetoes F0 spanning RAS ops on word-0 faults, and restores RAS on spanning second-word faults), `if_stage` unit bench, and `odd_halfword_pred_test` |
 | Invalidation events and four-cycle hold | `btb_invalidate_hold` formal proof, `if_stage` unit bench (`test_btb_invalidate_four_cycle_hold`), `btb_mode_alias_test` (bare/Sv39 switch), `smc_predict_test` (`FENCE.I`), `debug_progbuf_btb_test` (Debug Mode), and `fast_btb_contract_test` (`SFENCE.VMA` and `satp` writes, with the retired-PC check `next_pc_expected_q` and reach assertions) |
-| Backing BTB no-clear-all vetoes | `pd_backing_redirect` formal proof (`prove_indirect`), `pd_stage` bench (non-jump, illegal, fault, bubble, and size-mismatch vetoes in both slots), live `p_pd_redirect_registered_veto_exact` and `p_pd_redirect_target_boundary_exact` in `pd_stage`, and `fast_btb_contract_test` |
+| Backing BTB clear on every invalidation | `btb_invalidate_hold` formal proof (the clear request), `backing_btb` and `backing_btb_twin` formal proofs (a clear that starts at any time), `backing_btb_precompare_twin` formal proof (zero fields from every lookup during the clear), `if_stage` unit bench (every set, an invalidation during the clear and in its last cycle, a flush without one, and the fields PD receives during the clear), `cpu_top_boundary` (the direction-history bit of a jump rewritten under an old entry), and `fast_btb_contract_test` (`FENCE.I` over a rewritten jump, and a clear after each invalidation and at no other time) |
+| Backing BTB and ITTAGE in Debug Mode | `if_stage` unit bench (no training, and no refresh on either edge of Debug Mode) and `debug_progbuf_btb_test` (no hit reaches PD) |
+| Backing BTB hit vetoes | `pd_backing_redirect` formal proof (`prove_indirect`), `pd_stage` bench (non-jump, illegal, fault, bubble, and size-mismatch vetoes in both slots), and live `p_pd_redirect_registered_veto_exact` and `p_pd_redirect_target_boundary_exact` in `pd_stage` |
 | Halfword key of the tagged direction predictor (`TageHalfwordKey`) | `tage_predictor_twin` (`*_halfword_key` tasks: both halfwords' matches), `if_prediction_walk_past` (`tage_start_prove`: each slot's lookup belongs to its start) and `if_slot2_precompute` (`if_slot2_halfword_bmc`: the precomputed slot-2 selection), the `tage_predictor` and `if_stage` benches against a scalar predictor with the switch off and on (`*_halfword_key`), and the opposite branch pairs of `odd_halfword_pred_test` |
 | ITTAGE overrides of taken fast hits | `pd_backing_redirect` proves the push and pop controls in both slots. `pd_history_twin` checks the replayed link. `cpu_top_boundary` checks the restored stack on a call and a plain jump and the matching RET prediction. |
 
@@ -2505,11 +2523,12 @@ and collapsed-lead acceptance, served-word tag-mismatch resteers, F0 fast-BTB
 prediction and spanning-branch completion, interior-halfword false-BTB resteers,
 RAS call/return/restore, fetch faults and slot-2 fault deferral, PD redirect
 stall gating and trap priority, four-cycle BTB invalidation hold, and backing
-BTB window lookups. Boundary cases cover compressed jump-table entries,
-return targets followed by a jump, unpredicted native pairs, native
-instructions entered at the last halfword, and complete later-line predictions
-with word-1 faults. Provider benches vary the live width hint during a delayed
-held request and check both partial and complete publication.
+BTB window lookups, clears, and Debug Mode masks. Boundary cases cover
+compressed jump-table entries, return targets followed by a jump, unpredicted
+native pairs, native instructions entered at the last halfword, and complete
+later-line predictions with word-1 faults. Provider benches vary the live width
+hint during a delayed held request and check both partial and complete
+publication.
 Formal targets cover the decoupled parcel queue (`fetch_parcel_queue`), packet
 and predecode contracts (`predictor_fetch_contract`, `if_slot2_precompute`,
 `if_prediction_walk_past`, `if_fault_ras_veto`), RV64C predecode

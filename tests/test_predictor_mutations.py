@@ -75,6 +75,30 @@ MUTATIONS = {
         "if (i_reset || sweep_active) begin\n      held_valid_q <= 1'b0;",
         ("p_held_select", "p_registers"),
     ),
+    "backing_clear_operand": Mutation(
+        "btb_invalidate_hold",
+        "if_stage.sv",
+        "assign backing_btb_clear = i_pipeline_ctrl.reset || btb_invalidate_active;",
+        "assign backing_btb_clear = i_pipeline_ctrl.reset;",
+        ("p_if_backing_clear_follows_invalidate",),
+        task="prove",
+    ),
+    # i_reset also starts a clear while the table is training or clearing. These
+    # two keep state across it that a clear from an idle table would not show.
+    "backing_restart_b_valid": Mutation(
+        "backing_btb_twin",
+        "backing_btb.sv",
+        "b_valid      <= a_valid && !i_reset;",
+        "b_valid      <= a_valid;",
+        ("p_registers",),
+    ),
+    "backing_restart_image_index": Mutation(
+        "backing_btb_twin",
+        "backing_btb.sv",
+        "image_write_idx_q[1] <= '1;",
+        "image_write_idx_q[1] <= image_write_idx_q[1];",
+        ("p_registers",),
+    ),
     "direction_history": Mutation(
         "pd_history_twin",
         "tage_history.sv",

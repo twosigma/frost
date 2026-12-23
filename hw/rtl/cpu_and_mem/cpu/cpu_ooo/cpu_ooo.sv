@@ -1142,6 +1142,7 @@ module cpu_ooo #(
       .i_fence_i_flush(fence_i_flush),
       .i_fence_i_target(fence_i_target_pc),
       .i_btb_invalidate(btb_invalidate),
+      .i_debug_mode(csr_debug_mode),
       .i_disable_branch_prediction(disable_branch_prediction_ooo),
       .i_fetch_trap_hold(fetch_trap_hold_q),
       // Bimodal direction-predictor training (conditional branches only, see
@@ -1200,6 +1201,13 @@ module cpu_ooo #(
   // Stage 2: Pre-Decode (PD)
   // ===========================================================================
 
+  // PD may use a backing BTB or ITTAGE hit. The external disable and Debug
+  // Mode mask both; PD can still redirect on bimodal or tagged direction
+  // predictions. The serializing CSRs that also disable prediction need no
+  // term: each stalls PD, which captures nothing in a stalled cycle.
+  logic pd_jump_predict_ok;
+  assign pd_jump_predict_ok = !i_disable_branch_prediction && !csr_debug_mode;
+
   pd_stage #(
       .XLEN(XLEN)
   ) pd_stage_inst (
@@ -1209,15 +1217,13 @@ module cpu_ooo #(
       .o_from_pd_to_id(from_pd_to_id),
       .i_from_if_to_pd_2(from_if_to_pd_2),
       .o_from_pd_to_id_2(from_pd_to_id_2),
-      // The external disable masks backing BTB and ITTAGE hits in PD. PD
-      // can still redirect on bimodal or tagged direction predictions.
-      .i_backing_hit(if_backing_hit & {2{!i_disable_branch_prediction}}),
+      .i_backing_hit(if_backing_hit & {2{pd_jump_predict_ok}}),
       .i_backing_compressed(if_backing_compressed),
       .i_backing_return(if_backing_return),
       .i_backing_target(if_backing_target),
       .i_backing_slot2_return_by_size(if_backing_slot2_return_by_size),
       .i_backing_slot2_target_by_size(if_backing_slot2_target_by_size),
-      .i_itt_hit(if_itt_hit & {2{!i_disable_branch_prediction}}),
+      .i_itt_hit(if_itt_hit & {2{pd_jump_predict_ok}}),
       .i_itt_target(if_itt_target),
       .o_pd_redirect(pd_redirect),
       .o_pd_redirect_taken(pd_redirect_taken),
@@ -2711,11 +2717,11 @@ module cpu_ooo #(
   assign fence_class_quiesce = translation_csr_commit_shadow || fence_i_flush;
   assign o_fence_i_flush = fence_i_flush;
 
-  // Invalidate the BTB wherever the code or the address space under its
+  // Invalidate both BTBs wherever the code or the address space under their
   // entries may have changed, always in a full-flush cycle:
-  //   - the FENCE-class flush of a FENCE.I, an SFENCE.VMA or a satp write
+  //   - the FENCE-class flush of a FENCE.I, an SFENCE.VMA or a satp access
   //     (btb_invalidate_q). The frequent mstatus/sstatus writes (SUM/MXR
-  //     around user copies) keep the BTB. The translation CSR's commit is on
+  //     around user copies) keep both. The translation CSR's commit is on
   //     rob_commit during its shadow cycle; registering here aligns the pulse
   //     with fence_i_flush;
   //   - a trap or xRET that switched fetch between bare and Sv39 addresses
@@ -6691,6 +6697,11 @@ module cpu_ooo #(
   always_ff @(posedge i_clk) begin
     if (!rst_self && next_pc_reset_seen_q) begin
       p_btb_invalidate_with_full_flush : assert (!btb_invalidate || flush_all);
+      // PD's jump-prediction mask omits the serializing CSRs that disable
+      // prediction in IF, because PD captures nothing while one is in flight.
+      p_pd_predict_mask_exact :
+      assert (!(csr_in_flight || serializing_alloc_fire) ||
+              pipeline_ctrl.stall || pipeline_ctrl.flush);
     end
   end
 `endif
