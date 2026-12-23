@@ -157,7 +157,7 @@ programming port and UART use `i_clk_div4`, derived from `i_clk`.
 | Debug slice programming | A held request handshake acknowledged after the slice writer completes its BRAM writes |
 | Debug-Mode BRAM stores | A mailbox returns the store beat and byte enables to the CPU-clocked Debug Module for program-buffer readback |
 | Retirement diagnostics | Coherent snapshots of the latest PCs, IRQ status and accumulated retirement activity |
-| System and fabric reset | Asynchronous assertion and release only after both domains clock their reset chains |
+| System and fabric reset | Asynchronous pair assertion into two-stage samplers and registered domain resets, releasing only after both domains clock their reset chains and overlap handshakes |
 
 The CPU time CSR observes a delayed snapshot of the SoC timer. A snapshot
 contains one complete timer value, including software writes. MTIP uses the
@@ -168,27 +168,39 @@ address is constant throughout reset and execution.
 The memory FIFOs reset with the fabric. CPU-only reset leaves those FIFOs
 and the SoC slave running while the CPU master drains its requests. The
 DMA FIFOs, mux, coherent bridge, NIC and engine reset with the CPU epoch.
-With independent clocks, each reset pair asserts asynchronously. Each
-domain releases after three edges of the other clock followed by three of
-its own. The two domains can leave reset on different edges. The CPU-side
-fabric reset holds the core reset pair asserted until transport release.
-The CPU peer chain's second stage drives the asynchronous set pins of the
-CPU reset leaves. Its third stage drives `o_cpu_rst` and the DMA bridge.
-The leaves and the bridge therefore release on the same CPU edge.
+With independent clocks, four single-source five-stage `cdc_reset_pair`
+instances (`fabric_reset`, `debug_reset`, `sysreset_reset`, and
+`ndmreset_reset`) synchronize `fabric_reset_request`, `i_rst`, `sysreset_q`,
+and `dbg_ndmreset` without combinational logic on any asynchronous preset
+pin. Each pair output passes through a dedicated two-stage `ASYNC_REG`
+synchronizer before combining into registered domain resets (`rst_core`,
+`o_cpu_rst`, `soc_axi_rst`, `o_cpu_axi_rst`, and the NIC copies).
+`platform_top` instantiates `cpu_top` with `RESET_ASYNC=0`, so its reset
+copies and leaves load `o_cpu_rst_next` synchronously on `core_clk` and
+release with `o_cpu_rst`.
 
 The DMA mux, slices and SoC side of `dma_cdc` use `rst_core`, a registered
-copy of the core pair's SoC reset. The NIC takes the same request, preset
-and release hold. With independent clocks, `i_power_on_rst` presets these
-copies before the first SoC edge when power-on reset is enabled. Runtime
-requests still assert them on the next SoC edge.
+SoC-domain reset. The NIC takes the same request, preset and release hold.
+When `POWER_ON_RESET_ENABLE` is nonzero, `gen_soc_power_on` (in both
+common-clock and split-clock builds) and `gen_cpu_power_on` (in split-clock
+builds) preset these reset registers and the pair samplers before the first
+clock edge and clear the `cdc_reset_hold` stages asynchronously so four-state
+simulation never propagates `X`. Runtime requests assert asynchronously in
+the five-stage pairs and reach the registered domain resets after two-stage
+synchronization (normally the third local clock edge). FPGA synthesis
+initializes `rst_core` and the NIC reset copies to `1` even when
+`POWER_ON_RESET_ENABLE` is zero.
 
-If the SoC clock stops during `ndmreset`, the CPU can clear its local
-three-stage chain and stop before `rst_core` rises. The pair alone could
-then release its SoC output while the CPU clock remains stopped.
-`cdc_reset_hold` samples `rst_core` on the CPU clock and synchronizes the
-missing acknowledgement back to the SoC. This extends the registered
-reset until each clock has sampled both DMA reset pins high in the same
-window. It leaves the fabric reset and the CPU release chain unchanged.
+Symmetric `cdc_reset_hold` instances (`core_hold_soc`/`core_hold_cpu` and
+`fabric_hold_a`/`fabric_hold_b`) extend each registered reset until the peer
+clock has sampled both resets asserted together, even if the clocks stop in
+turn. Each instance uses a two-phase toggle handshake (`req_toggle_q` and
+`ack_toggle_q`), advancing the acknowledgement only after the peer clock has
+sampled both resets asserted, so neither an earlier peer release nor a
+back-to-back reset can deadlock or falsely reassert the source reset.
+`imsic_sel_q` clears while `soc_cpu_rst` is asserted in asynchronous mode so
+an extension of `soc_cpu_rst` past `rst_core` cannot drive an IMSIC write
+into a resetting `messages` FIFO.
 
 An alias already waiting on the coherent bridge when the CPU resets can
 complete with an aborted reply. A read in the AR FIFO or a write in the

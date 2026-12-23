@@ -1,0 +1,29 @@
+[tasks]
+reuse_cover
+dma_write_cover
+
+[options]
+mode cover
+depth 20
+timeout 180
+
+[engines]
+smtbmc boolector
+
+[script]
+read -formal -sv coherence_pkg.sv
+read -formal -sv -D BRIDGE_REQUEST_WITNESS coherence_line_bridge.sv
+reuse_cover: chparam -set EARLY_RESPONSE 1 coherence_line_bridge
+dma_write_cover: chparam -set SOURCE 2 -set PORT_CLASS 3 -set ID_BITS 4 coherence_line_bridge
+hierarchy -top coherence_line_bridge
+script free_undefined.ys
+prep -top coherence_line_bridge
+select -assert-count 24 t:$check r:FLAVOR=assert %i
+chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_witness_* %d
+select -assert-count 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_line_bridge.sv
+free_undefined.ys

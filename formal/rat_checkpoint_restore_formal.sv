@@ -255,7 +255,8 @@ module rat_checkpoint_restore_formal #(
       !(retire_2 && (head_next_seq == early_cand_seq));
 
   // Dispatch admission (dispatch.sv): blocked during flushes and recovery holds;
-  // slot-1 branch ends the bundle; checkpoint-saving bundle needs a free checkpoint.
+  // a branch with no link may carry a non-branch on the predicted fall-through.
+  // Every checkpoint-saving bundle needs a free checkpoint.
   logic slot2_present;
   logic need_ckpt_1;
   logic need_ckpt_2;
@@ -266,7 +267,8 @@ module rat_checkpoint_restore_formal #(
   logic alloc_fire;
   logic slot2_fire;
 
-  assign slot2_present = i_dispatch_slot2_req && !i_slot1_is_branch;
+  assign slot2_present = i_dispatch_slot2_req &&
+      (!i_slot1_is_branch || (!i_slot1_has_dest && !i_slot2_is_branch));
   assign need_ckpt_1 = i_slot1_is_branch;
   assign need_ckpt_2 = slot2_present && i_slot2_is_branch;
   assign ckpt_slot2_cand = need_ckpt_2;
@@ -1129,6 +1131,26 @@ module rat_checkpoint_restore_formal #(
         c_alloc_id_last :
         cover (o_checkpoint_available &&
                (o_checkpoint_alloc_id == CheckpointIdWidth'(NumCheckpoints - 1)));
+
+        // A slot-1 conditional pairs with a writer to an already renamed
+        // register. Recover immediately and see the live older tag again.
+        c_branch_pair_restores_older :
+        cover ($past(
+            i_rst_n && slot2_fire && need_ckpt_1 && dut_alloc_valid_2 &&
+                     !i_slot2_dest_rf && i_slot2_dest_reg == watch_int_reg &&
+                     arch_int_after_retire,
+            2
+        ) && $past(
+            i_rst_n && early_restore_active && o_int_src1.renamed
+        ) && $past(
+            i_early_mispredict_ckpt_id
+        ) == $past(
+            i_save_ckpt_id, 2
+        ) && o_int_src1.renamed && o_int_src1.tag == $past(
+            oracle_int_tag, 2
+        ) && o_int_src1.tag != $past(
+            o_int_src1.tag
+        ));
 
         // Reach slot-2 branch overlay save, wrong-path overwrite, and early restore of slot-1 tag.
         c_slot2_overlay_save_clobber_restore :

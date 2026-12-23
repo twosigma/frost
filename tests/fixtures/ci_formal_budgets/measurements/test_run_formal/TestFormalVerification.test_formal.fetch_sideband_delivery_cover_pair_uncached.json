@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_sideband_delivery_cover_pair_uncached]": {
+    "seconds": 53.44,
+    "source": "local-fetch-sideband-delivery",
+    "memory_peak_bytes": 737996800
+  }
+}

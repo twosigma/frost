@@ -805,6 +805,13 @@ async def test_kill_leaves_no_residue(dut: Any) -> None:
         ("FROUNDNX_D", dp(-2.5), 0, 0),
         ("FCVTMOD_W_D", dp(2.0**70 + 2.0**40), 0, 0),
     ]
+    if os.getenv("FROST_TEST_BF16"):
+        vectors.extend(
+            [
+                ("FCVT_S_BF16", box16(0x7F81), 0, 0),
+                ("FCVT_BF16_S", box(0x007F8000), 0, 0),
+            ]
+        )
     # Include every original delay, all intervening cycles through DONE on
     # the long divides and roots, and a late point after ordinary completion.
     for use_reset in (False, True):
@@ -884,3 +891,27 @@ async def test_random_kill_sweep(dut: Any) -> None:
         kills,
         dict(sorted(hits.items())),
     )
+
+
+if os.getenv("FROST_TEST_BF16"):
+
+    @cocotb.test()
+    async def bf16_boxes(dut: Any) -> None:
+        """Exercise both scalar formats, including every malformed upper bit."""
+        await setup(dut)
+        injector = Injector(dut)
+        for rm in range(5):
+            for op, width, payloads in (
+                ("FCVT_S_BF16", 16, (0x7F81, 0xFFC1, 1, 0x8000, 0x7F7F)),
+                (
+                    "FCVT_BF16_S",
+                    32,
+                    (0x7F800001, 0x007F8000, 0x007FC000, 0x7F7FFFFF, 0x3F808000),
+                ),
+            ):
+                for x in payloads:
+                    value = box16(x) if width == 16 else box(x)
+                    await injector.run(op, rm, value)
+                    for bit in range(width, 64):
+                        await injector.run(op, rm, value ^ (1 << bit))
+        _check_counters(dut, injector.count)

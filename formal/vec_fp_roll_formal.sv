@@ -1,0 +1,249 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+// Check the local transport equations with arbitrary stalls. Separately,
+// follow an independent position through eight words of each geometry.
+// Distinct per-row values cross two actual read registers. A single
+// operation never rereads a written destination word.
+module vec_fp_roll_formal #(
+    parameter bit LOCAL_CHECK = 0,
+    parameter int SHAPE = -1
+) (
+    input logic clk,
+    reset,
+    input logic [1:0] block,
+    input logic [1:0] geometry,
+    delay_choice,
+    input logic [7:0] length,
+    input logic [255:0] mask
+);
+  logic [1:0] shape;
+  logic [1:0] delay;
+  wire wide = shape[1];
+  wire [1:0] sew = shape[0] ? 2 : 1;
+  wire [1:0] dest = sew + 2'(wide);
+  wire [7:0] epw = 8'd32 >> dest;
+  wire [7:0] maximum = epw << 3;
+  wire [7:0] vl = LOCAL_CHECK ? (length <= maximum ? length : maximum) : maximum - 1;
+  wire [255:0] v0 = LOCAL_CHECK ? mask : {32{8'hf3}};
+  logic past = 0;
+  wire rst = !past || (LOCAL_CHECK && reset);
+  logic [7:0] t;
+  wire valid = !rst && t == 0;
+  wire [1:0] stalls = LOCAL_CHECK ? block :
+      ((delay == 1 && t >= 4 && t <= 5) || (delay == 2 && t == 5) ||
+       (delay == 3 && (t == 7 || (t >= 10 && t < 13)))) ? 3 : 0;
+  logic [3:0][4:0] addr;
+  logic [3:0][255:0] rf, fabric;
+  logic ready, we, idle;
+  wire [31:0] insn = {wide ? 6'h3c : 6'h2c, 1'b0, 5'd8, 5'd24, 3'd1, 5'd16, 7'h57};
+  function automatic logic [255:0] row(input logic [4:0] r);
+    return {16{11'd0, r}};
+  endfunction
+  always_ff @(posedge clk) begin
+    for (int n = 0; n < 3; n++) rf[n] <= row(addr[n]);
+    rf[3]  <= v0;
+    fabric <= rf;
+  end
+  vec_fp_exec #(
+      .VLEN(256),
+      .VRF_REG_DATA(1),
+      .PREDECODED_OVERLAP(1),
+      .REGISTERED_HAZARD(1),
+      .EXTERNAL_READ_MUX(1)
+  ) dut (
+      .i_clk(clk),
+      .i_rst(rst),
+      .i_valid(valid),
+      .i_insn(insn),
+      .i_overlap(1),
+      .i_sew(sew),
+      .i_vl(16'(vl)),
+      .i_vstart('0),
+      .i_scalar('0),
+      .i_frm(0),
+      .i_rw_mask(32'hffffff01),
+      .i_wr_mask(32'hff0000),
+      .i_selected_addr(addr),
+      .i_selected_fp(!idle),
+      .i_rdata(fabric),
+      .o_raddr(addr),
+      .i_block_next(stalls),
+      .o_we(we),
+      .o_wbe(),
+      .o_waddr(),
+      .o_wdata(),
+      .o_ready(ready),
+      .o_idle(idle),
+      .o_flags_valid(),
+      .o_flags(),
+      .o_rw_mask(),
+      .o_wr_mask()
+  );
+
+  wire step = dut.issue_q && (dut.stream_active_q == 0 || dut.stream_launch);
+  wire at_due = dut.roll_q && dut.issue_q && dut.group_q < dut.last_group_q &&
+      dut.pair_q + 1 == dut.last_pair_q;
+  wire cancel = at_due && dut.last_pair_q == 1 && !step;
+  always @(posedge clk) begin
+    past <= 1;
+    if (rst) begin
+      shape <= SHAPE < 0 ? geometry : 2'(SHAPE);
+      delay <= delay_choice;
+    end
+    if (rst) t <= 0;
+    else if (t < 200) t <= t + 1;
+    if (past) begin
+      p_step : assert (dut.stream_step == step);
+      p_issue : assert (dut.issue_q == (dut.state == 15));
+      // In an arbitrary induction state a local word or position copy
+      // could disagree with the shared decision. Prove the relation on
+      // every edge so that a missed take also holds every data slice.
+      p_due :
+      assert (dut.due_q == {3{at_due}} && dut.slice_due_q == {24{at_due}} &&
+              (!dut.roll_q || dut.slice_word_q == {24{dut.expected_word_q}}) &&
+              dut.slice_load == {24{dut.capture || dut.roll_swap}});
+      p_cancel : assert (dut.roll_cancel == cancel);
+      p_take : assert (dut.roll_swap == (at_due && step && dut.current_match));
+      p_force : assert (!dut.force_addr_q || (!dut.step_registers && !dut.roll_q));
+      if ($past(rst)) begin
+        p_reset : assert (!dut.roll_q && !dut.force_addr_q && !we && idle);
+      end else begin
+        if ($past(cancel || dut.roll_miss)) begin
+          p_abort : assert (!dut.roll_q && dut.force_addr_q && !dut.swapped_q);
+          p_invalidate :
+          assert (!dut.addr_tag_q.valid && !dut.rf_tag_q.valid && !dut.data_tag_q.valid);
+          p_keep : assert ($stable(dut.regs_q));
+        end
+        if ($past(dut.issue_q && !step)) begin
+          p_operands :
+          assert ($stable(
+              {
+                dut.idx_q,
+                dut.stream_active_q,
+                dut.stream_a_q,
+                dut.stream_b_q,
+                dut.stream_c_q,
+                dut.mask_q,
+                dut.regs_q,
+                dut.stream_offsets_q
+              }
+          ));
+          if ($past(dut.roll_q))
+            p_position : assert ($stable({dut.group_q, dut.pair_q, dut.pairs_left_q}));
+        end
+        if ($past(dut.roll_swap)) begin
+          p_saved : assert (dut.regs_q == $past(fabric[2:0]));
+        end
+        if ($past(dut.force_addr_q && step && dut.group_end && !dut.final_stream))
+          p_rebuild : assert (dut.state == 4);
+      end
+    end
+  end
+  if (LOCAL_CHECK) begin : g_local
+    always @(posedge clk) begin
+      if (past) begin
+        p_accept : assert (!valid || dut.state == 0);
+        p_phase : assert (dut.pre_q == (dut.state == 1) && dut.snap_q == (dut.state == 3));
+        p_size : assert (!dut.roll_q || dut.last_pair_q inside {1, 3, 7});
+        p_retry : assert (!dut.pre_q || !dut.force_addr_q);
+      end
+    end
+  end
+  if (!LOCAL_CHECK) begin : g_walk
+    logic [7:0] idx;
+    logic canceled;
+    wire [7:0] word_index = idx >> (5 - dest);
+    wire [7:0] src_index = idx >> (5 - sew);
+    wire [7:0] pair_index = (idx & (epw - 1)) >> 1;
+    wire [1:0] live = {idx + 1 < vl && v0[idx+1], idx < vl && v0[idx]};
+    wire [63:0] source_mask = sew == 1 ? 64'hffff : 64'hffffffff;
+    wire [63:0] dest_mask = dest == 1 ? 64'hffff : dest == 2 ? 64'hffffffff : '1;
+    always @(posedge clk) begin
+      if (rst) begin
+        idx <= 0;
+        canceled <= 0;
+      end else begin
+        if (step) idx <= idx + 2;
+        if (cancel) canceled <= 1;
+        if (valid) assert (ready);
+        if (dut.issue_q) begin
+          p_index : assert (dut.idx_q == idx && idx < vl);
+          p_active : assert (dut.stream_active_q == live);
+          p_empty : assert (live != 0 || (step && !dut.stream_launch));
+          p_mode : assert (dut.roll_q == (vec_pkg::FpRolling && !canceled));
+          for (int k = 0; k < 2; k++) begin
+            assert (dut.stream_a_q[k] == (64'(row(5'd8 + 5'(src_index))) & source_mask));
+            assert (dut.stream_b_q[k] == (64'(row(5'd24 + 5'(src_index))) & source_mask));
+            assert (dut.stream_c_q[k] == (64'(row(5'd16 + 5'(word_index))) & dest_mask));
+          end
+          if (dut.roll_q) begin
+            p_coordinates : assert (dut.group_q == word_index && dut.pair_q == pair_index);
+            p_remaining : assert (dut.pairs_left_q == (vl - idx + 1) / 2);
+            p_cross : assert (dut.roll_cross == (step && (idx + 2) % epw == 0 && idx + 2 < vl));
+            p_service : assert (!at_due || !step || dut.current_match);
+          end
+        end
+        if (dut.roll_q) begin
+          p_bound :
+          assert (dut.addr_tag_q.valid && (!dut.request_next || dut.addr_tag_q.word_idx < 7));
+          p_a : assert (addr[0] == 8 + (dut.addr_tag_q.word_idx >> wide));
+          p_b : assert (addr[1] == 24 + (dut.addr_tag_q.word_idx >> wide));
+          p_d : assert (addr[2] == 16 + dut.addr_tag_q.word_idx);
+        end
+        p_drain : assert (t < 140 || (idx == maximum && idle && !we));
+        c_q2 : cover (dest == 3 && dut.issue_q && word_index == 7);
+        c_q4 : cover (dest == 2 && dut.issue_q && word_index == 7);
+        c_q8 : cover (dest == 1 && dut.issue_q && word_index == 7);
+        c_empty : cover (step && live == 0);
+        c_tail : cover (step && live == 1 && idx + 1 == vl);
+        if (vec_pkg::FpRolling) begin
+          c_cancel : cover (cancel);
+          c_cross_wait : cover (dut.roll_q && dut.swapped_q && !step);
+          c_recovery : cover (canceled && dut.state == 7);
+        end
+      end
+    end
+  end
+endmodule
+
+// Split the two-bit delay choice on the reset edge. Each BMC trace
+// samples it exactly once, so these four walks exhaust the same inputs.
+// Keep arbitrary backpressure in the local proof and free cover choices.
+module vec_fp_roll_walk_formal #(
+    parameter int SHAPE = 0
+) (
+    input logic clk,
+    reset,
+    input logic [1:0] block,
+    input logic [1:0] geometry,
+    input logic [7:0] length,
+    input logic [255:0] mask
+);
+  for (genvar k = 0; k < 4; k++) begin : g_delay
+    vec_fp_roll_formal #(
+        .SHAPE(SHAPE)
+    ) walk (
+        .clk(clk),
+        .reset(reset),
+        .block(block),
+        .geometry(geometry),
+        .delay_choice(2'(k)),
+        .length(length),
+        .mask(mask)
+    );
+  end
+endmodule

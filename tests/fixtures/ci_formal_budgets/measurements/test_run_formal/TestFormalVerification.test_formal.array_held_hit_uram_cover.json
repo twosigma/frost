@@ -1,0 +1,23 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[array_held_hit_uram_cover]": {
+    "seconds": 39.526903082,
+    "sby_elapsed_whole_seconds": 38,
+    "memory_peak_bytes": 705482752,
+    "source": "local-in-contract-witnesses-post1167",
+    "memory_source": "local-in-contract-witnesses-post1167",
+    "observations": [
+      {
+        "seconds": 31.313408676,
+        "sby_seconds": 30.438917528,
+        "memory_peak_bytes": 698421248,
+        "source": "local-in-contract-witnesses"
+      },
+      {
+        "seconds": 39.526903082,
+        "sby_elapsed_whole_seconds": 38,
+        "memory_peak_bytes": 705482752,
+        "source": "local-in-contract-witnesses-post1167"
+      }
+    ]
+  }
+}

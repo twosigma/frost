@@ -6,7 +6,8 @@ This directory runs FROST through
 Open Cell Library. Yosys synthesizes `platform_top`; OpenROAD floorplans,
 places, builds the clock trees, and routes it; KLayout writes the GDS.
 The summary reports setup and hold at initial floorplan, global and detailed
-placement, clock tree synthesis (CTS), global routing and extraction.
+placement, clock tree synthesis (CTS), global routing and extraction, and the
+routed design's slew and capacitance violations and IR drop.
 FreePDK45 is not a manufacturable
 process, so the flow shows that the RTL maps onto standard cells and SRAM
 macros and estimates its area and timing. It does not replace a foundry flow.
@@ -136,7 +137,7 @@ dimensions for a build even when the checkout's LEFs have changed.
 | Output in `asic/build` | Contents |
 | --- | --- |
 | `build.json`, `.frost-complete-*` | Clock periods, input fingerprints, macro sizes, target, flow status and stage completion records |
-| `summary.md` | Run status and periods, synthesis and final metrics, stage and final per-clock timing, detailed router marker count, step times and process peaks, SRAMs and mocked memories |
+| `summary.md` | Run status and periods, synthesis and final metrics, stage and final per-clock timing, final slew and capacitance violations and worst IR drop on VDD and VSS, detailed router marker count, step times and process peaks, SRAMs and mocked memories |
 | `elapsed.txt` | The output of `make elapsed` for a verified, complete run |
 | `paths_<stage>.md` | The setup report of `paths` for one stage |
 | `orfs.log` | Preparation and flow output, reset on a normal run and appended on resume |
@@ -157,14 +158,16 @@ dimensions for a build even when the checkout's LEFs have changed.
 | Die size | `DIE_AREA` is 5.13 by 9.005 mm. `CORE_AREA` leaves 15 um on each side. |
 | Macro placement | [`macro_placement.tcl`](macro_placement.tcl) (`MACRO_PLACEMENT_TCL`) |
 | Pin placement | `PLACE_PINS_ARGS`: the die's left and right edges only, which pass the logic band |
-| Power grid | [`sram_power.tcl`](sram_power.tcl) adds the SRAM rules before the platform builds the grid. [`check_power_grid.tcl`](check_power_grid.tcl) checks inventory, logical supply bindings and physical connectivity. |
+| Power grid | [`sram_power.tcl`](sram_power.tcl) adds the SRAM rules before the platform builds the grid. [`check_power_grid.tcl`](check_power_grid.tcl) checks inventory, logical supply bindings and physical connectivity. The floorplan stage fails if PDN generation drops any via (`orfs.py check-pdn`). |
 | Placement density | `PLACE_DENSITY_LB_ADDON=0.10`: the initial target is the lower bound plus a tenth of the remaining room and 0.01, leaving whitespace for routing around the SRAM macros |
 | Global placement | `GLOBAL_PLACEMENT_ARGS`: `-max_phi_coef 1.03`, which lets the density penalty grow more slowly than OpenROAD's 1.05 per iteration. At 1.05 the placement of the one-hart design diverges after about 470 iterations (the wirelength grows a hundredfold, reaches OpenROAD's 5,000-iteration limit, and takes hours); at 1.03 it converges in about 1,000. `run` stops the flow when the wirelength passes 30 times its first iteration's, or when OpenROAD reports its iteration limit (`GPL-1010`) |
+| Synchroniser placement | [`place_synchronizers.tcl`](place_synchronizers.tcl) (`POST_GLOBAL_PLACE_TCL`) moves each synchroniser's stages, with the gates that drive only them, to its last stage; detailed placement spreads them over neighbouring sites |
 | Clock tree synthesis | `CTS_ARGS`: ORFS's default arguments, with the clock ports' nets as the roots ([Timing constraints](#timing-constraints)) |
-| Repairs after global routing | `SKIP_INCREMENTAL_REPAIR=1`: with 4 threads they add over two hours to global routing, 82 minutes of it repairing slew and capacitance over the routed wires and 49 the timing repair, and raise its peak memory from 15.6 to 21.1 GB. The placement resize step still repairs design violations. Explicit setup and hold repair defaults off there and on at CTS. |
+| Repairs after global routing | `SKIP_INCREMENTAL_REPAIR=0`: slew and capacitance repair over the routed wires, then setup and hold repair. With 4 threads they add over two hours to global routing and raise its peak memory from 15.6 to 21.1 GB. |
+| Hold repair margin | `HOLD_SLACK_MARGIN=0.02`: hold repair at CTS and after global routing keeps a 0.02 ns margin at each endpoint |
 | Antenna repair after global routing | `SKIP_ANTENNA_REPAIR=1`: it finds nothing to repair, and the placement check after it needs 4.5 GB of memory |
-| Antenna repair after detailed routing | `SKIP_ANTENNA_REPAIR_POST_DRT=1`: prevents diode insertion before another detailed routing call reuses pin access; the platform has no antenna diode cell, and the final antenna check still writes `reports/.../drt_antennas.log` |
-| Detailed routing | `DETAILED_ROUTE_ARGS` replaces the script's defaults with `-droute_end_iter 64 -verbose 1 -drc_report_iter_step 5 -no_pin_access`, reusing global routing's saved access points; this requires all three repair skips above to stay 1 and `RECOVER_POWER` to stay at its default 0 so cells and placement stay unchanged |
+| Antenna repair after detailed routing | `SKIP_ANTENNA_REPAIR_POST_DRT=1`: the platform has no antenna diode cell to insert, and the final antenna check still writes `reports/.../drt_antennas.log` |
+| Detailed routing | The script's default arguments, which include its own pin access. The repairs after global routing add and move cells, so the access points that global routing saved cannot be reused (`-no_pin_access`). |
 | Equivalence check | `LEC_CHECK=0`: ORFS's formal check of the final netlist against synthesis needs over 40 GB of memory on this design |
 
 [`canonicalize.tcl`](canonicalize.tcl) edits the elaborated design before
@@ -175,7 +178,7 @@ OpenROAD links all eight instances into the design.
 
 The same script maps three inferred arrays to flip-flops before ORFS
 shrinks large memories. The cached fetch buffer's `direct_data_q`
-(512 x 32) and `direct_sb_q` (512 x 80) encode the word within the line
+(512 x 32) and `direct_sb_q` (512 x 86) encode the word within the line
 in the row address. Keeping only row zero would discard seven of the
 eight words and let synthesis remove three of each L1I bank's four SRAM
 columns. The MAC's RX `packet_length` (512 x 14) keeps a separate length
@@ -422,6 +425,9 @@ macros for each way; at its left the L1I data, arranged the same way, then
 eight rows of two receive FIFO tiles, the transmit FIFO, and two rows
 of four receive packet macros; and at its right the L1D tags, a row of four
 below the hit path's copy, the L2 tags, and the transmit frame macro.
+The L2 tags and the frame macro sit two cell rows lower than the other
+spacing would put them, so that the L2 tags' top edge stays 3.6 um from a
+metal7 strap (below).
 The 5.1 mm by 8.975 mm core retains an approximately 800 um logic band.
 The script stops the flow if the core leaves
 less than 600 um for it. The transmit FIFO uses one macro; its checksum side
@@ -444,6 +450,14 @@ report's IR drop analysis would otherwise find at the end of the flow. The
 platform's grid straps each macro's supply ring through metal5 and metal6,
 and [`sram_power.tcl`](sram_power.tcl) connects OpenRAM's `vdd` and `gnd`
 pins to the grid's nets.
+
+The grid's horizontal metal7 straps, one of each supply every 30 um, run
+over the macros, but the macro grid's 2 um halo stops the metal4 straps
+below them at each macro's edge. A macro edge just under a metal7 strap
+leaves those metal4 straps too short an overlap for a via, and PDN
+generation drops the vias and continues. The floorplan stage therefore
+fails on any dropped via in its PDN log
+([`orfs.py check-pdn`](orfs.py)).
 
 ### Instances built from SRAM macros
 
@@ -481,6 +495,27 @@ The asynchronous predictor memories below exceed the
 | `ittage_predictor` lookup and training copies | 12 | 128 | 46 |
 | `tage_predictor` lookup and training copies | 16 | 512 | 16 |
 | `tage_history` early-recovery and training copies | 2 | 64 | 337 |
+
+### Cold start
+
+The macros power up with undefined contents, and reset does not clear them.
+Until a clock edge samples reset, the write controls come from flip-flops
+that hold arbitrary values: the port logic, which `frost_sram_2rw` passes to
+its macros' chip selects, write enables and byte masks, and the registers
+with which `frost_sram_1w1r` holds the writes of the L1D tags. Those edges
+can write any word of a macro. The SRAM wrappers take no reset: the RAM
+wrappers in `hw/rtl/lib/ram` that instantiate them have none to give, and a
+synchronous reset could not cancel a write that a macro captures on the
+first edge.
+
+So every memory that these macros build is initialised after reset before
+its contents are used. The caches clear their tags and replacement state
+with a sweep and refuse requests until it finishes, and they use a data
+array's read only for a line that the tags hold. The program loader writes
+the instruction and data memories before the CPU runs, and software writes
+other data before it reads it. The NIC's FIFOs and buffers read only words
+written since reset. A new user of the SRAM wrappers must follow the same
+rule.
 
 ## Timing constraints
 
@@ -616,17 +651,22 @@ flow; clock membership alone would not establish them for another design:
 4. Reset selection uses `all_registers -async_pins` and flattened RTL
    scopes under `soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc`
    and, in split mode, `soc.gen_clock_resets`. Each MAC direction has
-   two release chains of two flops each. Each CPU boundary reset pair
-   has four three-flop chains (`reset_a`, `reset_b`, `peer_a`, `peer_b`).
-   The SDC requires exactly eight NIC pins plus 36 pins in split mode.
-   The paths from the second peer stage to CPU reset leaves stay timed. A partial
-   match or hierarchy change stops synthesis. The flow preserves
-   hierarchy only on `coherence_home_engine`, outside those scopes.
+   two release chains of two flops each, `soc.gen_soc_power_on.preset` has
+   two flops, and split mode adds `soc.gen_cpu_power_on.preset` (two flops)
+   plus four single-source CPU boundary reset pairs (`fabric_reset`,
+   `debug_reset`, `sysreset_reset`, `ndmreset_reset`) with four five-flop
+   chains each (`reset_a`, `reset_b`, `peer_a`, `peer_b`).
+   The SDC requires ten pins in common-clock mode (eight NIC plus two
+   power-on preset) and 92 pins in split mode (eight NIC, four power-on
+   preset, and 80 pair pins). The synchronous paths to the CPU reset
+   leaves stay timed. A partial match or hierarchy change stops synthesis.
+   The flow preserves hierarchy only on `coherence_home_engine`, outside
+   those scopes.
 
 Changes to these cones or synthesis hierarchy must revisit those
 assumptions. The fast SDC tests check all six reference ports against
 `platform_top` and `soc_top`, and check that the reset scope still contains
-the three conditional `cdc_reset_pair` instances.
+the four conditional `cdc_reset_pair` instances.
 
 After clock tree synthesis, a copy's edges arrive with the tree's delay to
 its pin, and the paths through the ports are timed against the skew between
@@ -732,9 +772,8 @@ gives a minimum period of P - slack / f. The fmax estimate is the smallest
 1 / (P - slack / f) across the reported register paths. The expression
 1 / (period - WNS) applies only when those paths have a full core cycle.
 OpenRAM reads launch on the falling edge and reach rising-edge registers
-with half a cycle, so f is 0.5 for those core paths. CTS is the last
-explicit setup and hold repair here. The flow skips incremental repair
-after global routing.
+with half a cycle, so f is 0.5 for those core paths. Setup and hold repair
+run at CTS and again after global routing.
 
 The wrapper rejects periods outside the FIFO bounds. It marks runs
 below the limiting Liberty periods as **characterization only**
@@ -801,7 +840,8 @@ configuration.
 ## CI
 
 CI checks that the design synthesizes to Nangate45's standard cells and the
-SRAM macros and floorplans with them. On `main`, the workflow runs after the
+SRAM macros and floorplans with them, with no via dropped from the power
+grid. On `main`, the workflow runs after the
 `CI` workflow finishes (whether `CI` passed or failed, but not when it was
 cancelled) on the `CI` run's commit, so it does not compete with `CI` for
 runners. On a pull request, adding the `run-asic` label runs the job in its
@@ -890,13 +930,16 @@ stopped; runs with 43 GiB and 51 GiB of RAM and swap together completed
 them. For planning, take the whole flow to need about 50 GiB of RAM, between
 the largest peak measured and the RAM and swap with which the final report
 completed; a machine with 64 GiB has room for it. The flow also needs about
-40 GiB of disk for `asic/build`. With four threads it takes about fifteen
-hours: synthesis with floorplanning about two and a half, placement about
-two, clock tree synthesis one to one and a half, global routing about two,
-detailed routing about five and a half, and the GDS with the final report
-about one and a half. Detailed routing keeps the threads busy for most of
-its time and runs faster with more of them; synthesis runs on one thread for
-most of its time.
+40 GiB of disk for `asic/build`. With four threads, runs without the repairs
+after global routing took about fifteen hours: synthesis with floorplanning
+about two and a half, placement about two, clock tree synthesis one to one
+and a half, global routing about two, detailed routing about five and a
+half, and the GDS with the final report about one and a half. The repairs
+add over two hours to global routing and raised its peak memory by about
+5 GiB. Those runs also reused global routing's pin access in detailed
+routing, which now does its own. Detailed routing keeps the threads busy for
+most of its time and runs faster with more of them; synthesis runs on one
+thread for most of its time.
 
 Global routing's pin access step builds the detailed router's copy of the
 design, 6 GiB with the database, and keeps it while the global router adds
@@ -908,10 +951,10 @@ and its own copy of the design with its shapes, guides, and routes. The
 final report holds the database with its 4.1 million fill cells, the
 extracted parasitics, the IR drop analysis, and the layout images.
 
-Detailed routing reuses the pin access saved in the global routing database.
-On the same 256 KiB input with four threads, `-no_pin_access` cut its CPU
-time from 24,280 to 18,282 seconds, about 25%, and produced byte-identical
-routed DEF with no DRC or antenna violations.
+Detailed routing does its own pin access, since the repairs after global
+routing add and move cells. Without those repairs, reusing global routing's
+saved access points (`-no_pin_access`) cut its CPU time from 24,280 to
+18,282 seconds with four threads and gave a byte-identical routed DEF.
 
 ## The ORFS image
 
@@ -920,6 +963,8 @@ routed DEF with no DRC or antenna violations.
 It is the ORFS 26Q4 quarterly release, commit `ecb3cfdeb`, which Docker Hub
 publishes under its `git describe` tag. It contains Yosys 0.68, OpenROAD
 `c487fc70`, and KLayout 0.30.12; the frost image's Yosys 0.70 reads the same
-sources. To update the image, recheck `detail_route.tcl`'s default arguments
-and the pin access assumptions, update `ORFS_IMAGE`, `DETAILED_ROUTE_ARGS`,
-and the guard in `tests/test_asic_flow.py` as needed, and run the whole flow.
+sources. To update the image, recheck `detail_route.tcl`'s default
+arguments, the platform's power grid, the PDN warning that `check-pdn`
+matches and the netlist names that `place_synchronizers.tcl` matches, update
+`ORFS_IMAGE` and the guards in `tests/test_asic_flow.py` as needed, and run
+the whole flow.

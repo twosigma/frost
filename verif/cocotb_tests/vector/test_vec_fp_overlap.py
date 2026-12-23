@@ -435,7 +435,9 @@ class OverlapBench:
                 self.registered_head = next_head
         if self.observe:
             self.observations[-1]["state_after"] = int(dut.state.value)
-        if we and not reset:
+        # The physical RAM is reset-free. A sampled write survives even
+        # when reset discards the owner's outstanding logical operations.
+        if we:
             for byte in range(self.vlen // 8):
                 if enable >> byte & 1:
                     mask = 255 << (8 * byte)
@@ -443,7 +445,8 @@ class OverlapBench:
         dut.i_rdata.value = self.read_stage if self.registered else reads
         self.read_stage = reads
         if reset:
-            self.model.regs = self.visible.copy()
+            self.visible = self.memory.copy()
+            self.model.regs = self.memory.copy()
         elif int(dut.context_done.value):
             assert self.expected, "unowned completion"
             flags, owner = self.expected.popleft()

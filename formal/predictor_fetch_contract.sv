@@ -113,7 +113,11 @@ module predictor_fetch_contract (
           s1.raw_parcel
       ) : riscv_pkg::imem_native_control(
           s1.effective_instr[6:0]
-      )));
+      )) || (instr1[6:0] == riscv_pkg::OPC_BRANCH && instr1[14:13] != 2'b01 &&
+             !s1.btb_predicted_taken && !s2.fetch_fault &&
+             (s2.decomp_illegal || !riscv_pkg::imem_native_control(
+          instr2[6:0]
+      ))));
       p_pair_fault : assert (s2.sel_nop || !s1.fetch_fault || s2.fetch_fault);
       p_pair_bubble : assert (!s1.sel_nop || s2.sel_nop);
       p_backing_by_size :

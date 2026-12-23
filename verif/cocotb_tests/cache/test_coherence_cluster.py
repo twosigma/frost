@@ -98,23 +98,29 @@ class Cluster:
             if self.get("i_rst"):
                 self.mem.live.clear()
                 self.responses.clear()
-            if self.get("o_cut_inval_valid") and self.cut_age == self.cut_inval_delay:
-                address = self.get("o_cut_address")
-                self.cuts.append(address)
-                if self.get("i_reservation_addr") & -32 == address:
-                    await self.set(i_reservation_valid=0)
-            if self.get("o_cut_hold"):
-                # The L1D side of R: with link stages a reply may still sit in
-                # the stage while the L1D holds a cut.
-                assert not int(self.dut.l1d_r_valid.value)
-                if int(self.dut.hart.phase_q.value) == 8:
-                    self.cut_lookup_overlap += 1
-            if int(self.dut.r_valid.value) and int(self.dut.r_ready.value):
-                reply = unpack(
-                    int(self.dut.reply.value),
-                    (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1),
-                )
-                self.probe_replies.append(reply)
+            else:
+                # Ahead of the first reset edge the outputs still hold power-up
+                # values, so cuts and replies are sampled only outside reset.
+                if (
+                    self.get("o_cut_inval_valid")
+                    and self.cut_age == self.cut_inval_delay
+                ):
+                    address = self.get("o_cut_address")
+                    self.cuts.append(address)
+                    if self.get("i_reservation_addr") & -32 == address:
+                        await self.set(i_reservation_valid=0)
+                if self.get("o_cut_hold"):
+                    # The L1D side of R: with link stages a reply may still sit
+                    # in the stage while the L1D holds a cut.
+                    assert not int(self.dut.l1d_r_valid.value)
+                    if int(self.dut.hart.phase_q.value) == 8:
+                        self.cut_lookup_overlap += 1
+                if int(self.dut.r_valid.value) and int(self.dut.r_ready.value):
+                    reply = unpack(
+                        int(self.dut.reply.value),
+                        (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1),
+                    )
+                    self.probe_replies.append(reply)
             self.agent.edge(self.get)
             if not self.get("i_rst"):
                 if self.get("o_mem_req_valid") and self.get("i_mem_req_ready"):

@@ -67,8 +67,10 @@ from build_reports import (  # noqa: E402
 )
 from riscv_toolchain import default_riscv_prefix  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
+    VCU118_MEMORY_LINK_STAGES,
     VCU118_NETLIST_CONFIG_NAME,
     VCU118_SCALAR_CLOCK_FREQ,
+    VCU118_SPLIT_MIN_LINK_STAGES,
     VCU118_VECTOR_CLOCK_FREQ,
     read_vcu118_netlist_config,
     write_vcu118_bitstream_metadata,
@@ -1447,6 +1449,7 @@ def require_x3_netlist_configuration(
     ddr_capacity_log2_bytes: int,
     normal_fetch_lines: int = 256,
     perf_counters: int | None = None,
+    vector: bool = True,
 ) -> dict[str, Any] | None:
     """Return the synthesis settings if they match all requested resume options."""
     try:
@@ -1460,6 +1463,12 @@ def require_x3_netlist_configuration(
             raise ValueError("checkpoint configuration differs from the X3 build")
         if perf_counters is not None and config["perf_counters"] != perf_counters:
             raise ValueError("--perf-counters setting conflicts with the X3 checkpoint")
+        if config["vector"] != vector:
+            raise ValueError(
+                "the checkpoint includes the vector unit; omit --no-vector"
+                if config["vector"]
+                else "the checkpoint omits the vector unit; pass --no-vector"
+            )
     except (OSError, ValueError) as error:
         print(
             f"Error: cannot resume X3 netlist configuration: {error}. "
@@ -1606,12 +1615,14 @@ def copy_results_to_main_work(
     if report_prefix == "post_synth" and board == "x3":
         # Save the synthesis-time PERF_COUNTERS setting; later artifacts do not
         # record the option needed to select compatible software.
+        vector = os.environ.get("FROST_VECTOR", "1") != "0"
         perf_counters = int(os.environ.get("FROST_PERF_COUNTERS", "0") == "1")
         (main_work / X3_NETLIST_CONFIG_NAME).write_text(
             json.dumps(
                 {
                     "schema": "x3_netlist_config_v5",
                     "perf_counters": perf_counters,
+                    "vector": vector,
                     "debug_ila": os.environ.get("FROST_DEBUG_ILA") == "1",
                     "normal_fetch_lines": int(
                         os.environ.get("FROST_NORMAL_FETCH_LINES", "256")
@@ -1627,7 +1638,7 @@ def copy_results_to_main_work(
             + "\n"
         )
         print(
-            f"  Netlist options: PERF_COUNTERS={perf_counters} "
+            f"  Netlist options: PERF_COUNTERS={perf_counters} VECTOR={int(vector)} "
             f"({main_work / X3_NETLIST_CONFIG_NAME})"
         )
 
@@ -3143,6 +3154,8 @@ def run_step(
             misaligned_hw=os.environ["FROST_MISALIGNED_HW"] == "1",
             perf_counters=int(os.environ.get("FROST_PERF_COUNTERS", "0")),
             ddr_capacity_log2_bytes=int(os.environ["FROST_DDR_CAPACITY_LOG2_BYTES"]),
+            memory_link_stages=int(os.environ.get("FROST_MEMORY_LINK_STAGES", "0")),
+            split_cluster_slr1=os.environ.get("FROST_SPLIT_CLUSTER_SLR1") == "1",
         )
     if consumed_lineage is None and not finish_stage(
         main_work, board_name, step, checkpoint_name, work_dir, parent_identity
@@ -3607,6 +3620,9 @@ Behavior:
   * X3 resumes require the saved placement gate, checkpoint bindings, and
     selection reports to match. Keep these files with the checkpoints.
     A zero-probe selection requires FROST_PLACE_QUICK_ROUTE_COUNT=0 on resume.
+  * X3 includes the vector unit unless --no-vector omits it. A resume must give the
+    same choice as the checkpoint, and such a build does not update the README
+    utilization table.
   * X3 ignores --place-directive, --route-directive, and --second-route-directive.
     Use --directives for placement and --route-directives for both route stages.
     Router sweeps prefer passing setup, hold and pulse width before WNS/TNS.
@@ -3627,6 +3643,7 @@ Examples:
   ./build.py x3 --start-at place --stop-after place \\
       --directives ExtraNetDelay_low ExtraTimingOpt --num-uncertainties 4
   ./build.py x3 --stop-after synth                 # Synth only
+  ./build.py x3 --no-vector --stop-after synth     # Synth without the vector unit
   ./build.py x3 --synth-directive PerformanceOptimized  # Override the board default
   ./build.py x3 --start-at route                   # Requires post_place_physopt.dcp
   ./build.py x3 --start-at second_route            # Requires post_route_physopt.dcp
@@ -3797,7 +3814,8 @@ Examples:
         help="Include the vector unit (default VLEN 256 unless --vlen selects "
         "another, misa.V advertised) at synthesis "
         "(default: on for x3, off for vcu118). On vcu118 this places the unit in "
-        "SLR1 and selects the 162500000 Hz CPU clock; x3 always includes it",
+        "SLR1 and selects the 162500000 Hz CPU clock. --no-vector builds x3 "
+        "without the unit; resume with the checkpoint's choice",
     )
     parser.add_argument(
         "--vlen",
@@ -3806,6 +3824,24 @@ Examples:
         default=None,
         help="vcu118 --vector only: vector register length in bits "
         f"(default: {VCU118_VECTOR_VLEN})",
+    )
+    parser.add_argument(
+        "--memory-link-stages",
+        type=int,
+        choices=VCU118_MEMORY_LINK_STAGES,
+        default=None,
+        help="vcu118 only: register stages on the links between the hart, the "
+        "cluster memory and its AXI fabric at synthesis (default: 0, direct). "
+        "On resume, omit to inherit or specify the checkpoint setting.",
+    )
+    parser.add_argument(
+        "--split-cluster-slr1",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="vcu118 only: place the coherent home, L2 and DMA ingress in SLR1 "
+        "and check every SLR crossing after placement (default: off). Needs "
+        f"--memory-link-stages {VCU118_SPLIT_MIN_LINK_STAGES} or more. "
+        "On resume, omit to inherit or specify the checkpoint setting.",
     )
     parser.add_argument(
         "--physopt-directive",
@@ -3869,9 +3905,23 @@ Examples:
                 )
         if "perf_counters" in netlist_cfg:
             args.perf_counters = bool(netlist_cfg["perf_counters"])
+        link_stages = netlist_cfg.get("memory_link_stages", 0)
+        if args.memory_link_stages not in (None, link_stages):
+            parser.error(
+                f"--memory-link-stages {args.memory_link_stages} conflicts with the "
+                f"synthesized VCU118 checkpoint, which has {link_stages}"
+            )
+        split_cluster = netlist_cfg.get("split_cluster_slr1", False)
+        if args.split_cluster_slr1 not in (None, split_cluster):
+            parser.error(
+                "--split-cluster-slr1 setting conflicts with the synthesized VCU118 "
+                "checkpoint"
+            )
         args.vector = netlist_cfg["vector"]
         args.vlen = netlist_cfg["vlen"] or None
         args.misaligned_hw = netlist_cfg["misaligned_hw"]
+        args.memory_link_stages = link_stages
+        args.split_cluster_slr1 = split_cluster
     if args.misaligned_hw is None:
         args.misaligned_hw = True
     if args.cpu_clock_div != 1 and board_name != "x3":
@@ -3884,8 +3934,8 @@ Examples:
         os.environ["FROST_VECTOR"] = "1" if vcu118_vector else "0"
     elif not args.misaligned_hw:
         parser.error("--no-misaligned-hw is only supported for vcu118")
-    elif args.vector is False:
-        parser.error("--no-vector is only supported for vcu118")
+    elif board_name == "x3":
+        os.environ["FROST_VECTOR"] = "0" if args.vector is False else "1"
     if board_name == "vcu118":
         if args.vlen is not None and not vcu118_vector:
             parser.error("--vlen needs --vector")
@@ -3895,6 +3945,18 @@ Examples:
         parser.error("--vlen is only supported for vcu118")
     else:
         vcu118_vlen = VCU118_VECTOR_VLEN
+    memory_link_stages = args.memory_link_stages or 0
+    if board_name != "vcu118" and memory_link_stages:
+        parser.error("--memory-link-stages is only supported for vcu118")
+    if board_name != "vcu118" and args.split_cluster_slr1:
+        parser.error("--split-cluster-slr1 is only supported for vcu118")
+    if args.split_cluster_slr1 and memory_link_stages < VCU118_SPLIT_MIN_LINK_STAGES:
+        parser.error(
+            "--split-cluster-slr1 needs --memory-link-stages "
+            f"{VCU118_SPLIT_MIN_LINK_STAGES} or more"
+        )
+    os.environ["FROST_MEMORY_LINK_STAGES"] = str(memory_link_stages)
+    os.environ["FROST_SPLIT_CLUSTER_SLR1"] = "1" if args.split_cluster_slr1 else "0"
     if args.debug_ila and board_name != "x3":
         parser.error(f"{X3_DEBUG_ILA_OPTION} is only supported for x3")
     start_idx = start_steps.index(args.start_at)
@@ -3957,6 +4019,7 @@ Examples:
             board_ddr_log2,
             args.normal_fetch_lines,
             perf_counters=args.perf_counters,
+            vector=args.vector is not False,
         )
         if config is None:
             sys.exit(1)
@@ -4069,6 +4132,8 @@ Examples:
         )
     if functional_policy.perf_counters:
         print("# Profiling counters included (PERF_COUNTERS generic)")
+    if board_name == "x3" and args.vector is False:
+        print("# Vector unit omitted (--no-vector)")
     if os.environ["FROST_DEBUG_ILA"] == "1":
         print("# Fetch ILA: FROST_DEBUG_FETCH_ILA mirrors + one ILA on main_clock")
     if vcu118_vector:
@@ -4085,6 +4150,16 @@ Examples:
             "# Note: --vector takes effect at synthesis and selects the SLR1 "
             "floorplan on opt/place and vector routing/phys-opt settings; "
             "match the checkpoint's synthesis option"
+        )
+    if memory_link_stages:
+        print(
+            f"# Cluster memory links: {memory_link_stages} register stage(s) "
+            "(MEMORY_LINK_STAGES generic)"
+        )
+    if args.split_cluster_slr1:
+        print(
+            "# Cluster memory in SLR1; hart, memory fabric, SoC and DDR controller "
+            "in SLR2"
         )
     print(f"# UltraScale: {'Yes' if is_ultrascale else 'No'}")
     directives_summary = [

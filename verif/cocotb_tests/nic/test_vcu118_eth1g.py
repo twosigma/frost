@@ -33,6 +33,7 @@ RESET_CLOCKS = (1 << 20) + 1
 SETTLE_CLOCKS = (1 << 17) + 2
 MDC_BITS = 65  # One leading high bit before a 64-bit Clause 22 frame
 GOOD = 0x1083  # Full duplex, PHY link, synchronization and link status
+READY_EDGES = 3  # Two synchronizer stages and the flop driving clock-ready
 
 
 async def _transitions(pin: Any, changes: list[tuple[int, int]]) -> None:
@@ -78,6 +79,31 @@ class Port:
         self.nic.o_nic_1g_tx_raw_valid.value = 0
         self.nic.o_nic_1g_tx_raw_data.value = 0
         self.ready = False
+
+    def clock_ok(self) -> bool:
+        """Read the level shared by both clock-ready pins and GT reset done."""
+        n = self.nic
+        level = bool(n.i_nic_1g_tx_clk_ok.value)
+        assert bool(n.i_nic_1g_rx_clk_ok.value) == level
+        assert bool(int(n.i_nic_1g_phy_status.value) & 2) == level
+        return level
+
+    async def readiness(self, div4: Any, tx: int, rx: int, reset: int) -> None:
+        """Change the PCS levels and hold clk125_out while CPU/4 samples them."""
+        p, held = self.pcs, self.clock_ok()
+        await FallingEdge(div4)
+        p.tx_locked.value, p.rx_locked.value, p.rst_125_out.value = tx, rx, reset
+        await Timer(1, unit="ns")
+        # Raw RX lock bypasses the qualification, so software sees it at once.
+        assert bool(int(self.nic.i_nic_1g_phy_status.value) & 4) == bool(rx)
+        for _ in range(READY_EDGES - 1):
+            assert self.clock_ok() == held
+            await RisingEdge(div4)
+            await Timer(1, unit="ns")
+        assert self.clock_ok() == held
+        await RisingEdge(div4)
+        await Timer(1, unit="ns")
+        assert not p.clk125_out.value
 
     async def cycle(
         self,
@@ -177,14 +203,22 @@ async def bootstrap_and_traffic(dut: Any) -> None:
 
     # Sweep all four independent indications on both sides of completion.
     # The final combination keeps both locks and CE high across PCS release.
+    div4 = clk.o_clk_div4
+    levels: list[tuple[int, int]] = []
+    cocotb.start_soon(_transitions(n.i_nic_1g_tx_clk_ok, levels))
     for configured in (False, True):
         if configured:
             await FallingEdge(p.reset)
             await Timer(1, unit="ns")
-            assert resets == [(last_write + SETTLE_CLOCKS * DIV_NS, 0)]
-            assert n.i_nic_1g_tx_clk_ok.value and n.i_nic_1g_rx_clk_ok.value
+            finished = last_write + SETTLE_CLOCKS * DIV_NS
+            assert resets == [(finished, 0)]
+            # The next edge combines completed setup with the held levels.
+            assert not port.clock_ok() and not levels
+            await RisingEdge(div4)
+            await Timer(1, unit="ns")
+            assert port.clock_ok() and levels == [(finished + DIV_NS, 1)]
         for tx, rx, reset, ce in product((0, 1), (0, 1), (1, 0), (False, True)):
-            p.tx_locked.value, p.rx_locked.value, p.rst_125_out.value = tx, rx, reset
+            await port.readiness(div4, tx, rx, reset)
             await port.cycle(
                 0,
                 0x255,
@@ -193,6 +227,26 @@ async def bootstrap_and_traffic(dut: Any) -> None:
                 ready=False,
             )
             assert bool(p.reset.value) != configured
+
+    # Lose each source alone, then restore it. The PCS clock stays stopped.
+    for tx, rx, reset in ((0, 1, 0), (1, 0, 0), (1, 1, 1)):
+        for lost in (True, False):
+            await port.readiness(div4, *((tx, rx, reset) if lost else (1, 1, 0)))
+            assert port.clock_ok() != lost
+    # A reset of 40 ns, five PCS clocks, spans two CPU/4 edges at any phase.
+    for phase in (1, 9, 11, 19):
+        await FallingEdge(div4)
+        await Timer(phase, unit="ns")
+        start = len(levels)
+        p.rst_125_out.value = 1
+        await Timer(40, unit="ns")
+        p.rst_125_out.value = 0
+        await ClockCycles(div4, READY_EDGES + 1)
+        await Timer(1, unit="ns")
+        (fell, low), (rose, high) = levels[start:]
+        assert (low, high) == (0, 1) and rose - fell == 2 * DIV_NS
+    # Every change leaves the CPU/4 flop, never the PCS inputs.
+    assert all((when - finished) % DIV_NS == 0 for when, _ in levels)
 
     # Insert changing poison bytes between qualified bytes. Drop sync in
     # the middle of DV, including between byte enables at the slower rates.
@@ -237,13 +291,18 @@ async def bootstrap_and_traffic(dut: Any) -> None:
         assert int(p.configuration_vector_0.value) == old[0]
         assert bool(p.reset.value) == bool(ctrl & 1)
         assert dut.o_phy_rst_n.value
+        # The PCS clock runs three edges before CPU/4 takes its second.
+        held = port.clock_ok()
         p.rst_125_out.value = ctrl & 1
         for edge in range(3):
             ready = ctrl == 2 or (ctrl == 0 and edge < 2)
-            await port.cycle(0, 0, True, clock_ok=not ctrl & 1, ready=ready)
+            await port.cycle(0, 0, True, clock_ok=held, ready=ready)
             assert int(p.configuration_vector_0.value) == (
                 old[0] if edge == 0 else 0x10 | (ctrl & 2)
             )
+        await ClockCycles(div4, READY_EDGES - 1)
+        await Timer(1, unit="ns")
+        assert port.clock_ok() == (not ctrl & 1)
 
     # Interrupt a completed bootstrap entirely between management edges.
     # Repeat the pad transcript so each case starts from a live sequencer.
@@ -262,6 +321,8 @@ async def bootstrap_and_traffic(dut: Any) -> None:
         management.start(start_high=False)
         await FallingEdge(clk.o_clk_div4)
         assert not dut.o_phy_rst_n.value and p.reset.value
+        await FallingEdge(clk.o_clk_div4)
+        assert not port.clock_ok()
         await RisingEdge(dut.o_phy_rst_n)
         phy = Dp83867(SimpleNamespace(o_mdio_t=pad.T, o_mdio_o=dut.io_phy_mdio))
         await _transactions(dut, phy, 14)
@@ -274,6 +335,7 @@ async def bootstrap_and_traffic(dut: Any) -> None:
     await FallingEdge(clk.o_clk_div4)
     await FallingEdge(clk.o_clk_div4)
     assert not dut.o_phy_rst_n.value and p.reset.value
+    await FallingEdge(clk.o_clk_div4)
     # A stale PCS status is independent of clock availability until the
     # recovered-domain reset arrives.
     await port.cycle(GOOD, 0x199, False, clock_ok=False, ready=True)

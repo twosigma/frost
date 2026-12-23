@@ -1,0 +1,31 @@
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+cover: mode cover
+depth 8
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --top flush_rat_bridge_formal --single-unit -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dispatch.sv branch_dispatch_formal.sv early_misprediction_recovery.sv misprediction_flush_controller.sv register_alias_table.sv flush_rat_bridge_formal.sv
+hierarchy -top flush_rat_bridge_formal
+script free_undefined.ys
+prep -top flush_rat_bridge_formal -flatten
+select -assert-count 26 t:$check r:FLAVOR=assert %i
+select -assert-count 15 t:$check r:FLAVOR=cover %i
+select -assert-none t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/dispatch/dispatch.sv
+branch_dispatch_formal.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/branch_recovery/early_misprediction_recovery.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/branch_recovery/misprediction_flush_controller.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/register_alias_table/register_alias_table.sv
+flush_rat_bridge_formal.sv
+free_undefined.ys

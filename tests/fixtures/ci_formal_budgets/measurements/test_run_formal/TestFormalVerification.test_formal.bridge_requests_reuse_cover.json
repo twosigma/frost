@@ -1,0 +1,23 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[bridge_requests_reuse_cover]": {
+    "seconds": 6.580248289,
+    "sby_elapsed_whole_seconds": 4,
+    "memory_peak_bytes": 332120064,
+    "source": "local-in-contract-witnesses-post1167",
+    "memory_source": "local-in-contract-witnesses",
+    "observations": [
+      {
+        "seconds": 4.602736099,
+        "sby_seconds": 2.612282578,
+        "memory_peak_bytes": 332120064,
+        "source": "local-in-contract-witnesses"
+      },
+      {
+        "seconds": 6.580248289,
+        "sby_elapsed_whole_seconds": 4,
+        "memory_peak_bytes": 268615680,
+        "source": "local-in-contract-witnesses-post1167"
+      }
+    ]
+  }
+}

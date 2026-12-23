@@ -19,8 +19,9 @@ python3 -B fpga/ooc/views.py matrix
 python3 -B fpga/ooc/views.py edges
 ```
 
-The short lint command covers eight primary views at divisor 1. The full
-sweep covers 33 shapes at divisor 2 followed by the same 33 at divisor 1.
+The short lint command covers eight primary views and the two focused views
+at divisor 1. The full sweep covers 33 shapes at divisor 2 followed by the
+same 33 at divisor 1, then the focused views at both rates.
 Each comparison therefore needs 132 side builds and at least 264 native
 invocations before adding feature controls, calibration or further reopens.
 The periods are 6.206060606 ns and 3.103030303 ns respectively. Each rate
@@ -37,6 +38,8 @@ the result at another rate.
 | 5 | CPU, vector memory, modeled line reset and cluster, `--width` 128, 256 or 512 | 27 / 379 |
 | 6 | Vector execution, issue, FP and VRF, same widths, `--cached-tier` 0 or 1 | 7 / 71 |
 | 7 | Platform, interconnect, memories and peripherals, independent `--split`, `--dual` and `--por` switches | 43 / 600 per mode |
+| 8 | Fetch tier with its PC: IF, fetch owner and both fetch providers, DDR 30 or 31 | none, discovery only |
+| 9 | Data request router and L1D, DDR 30 or 31 | none, discovery only |
 
 h1 has 110 modeled PC routes and a destination-only Normal ready pin.
 The other 179 fetch references lie outside this cut. The full 290 require
@@ -50,6 +53,72 @@ come from independent input banks. With 80-bit metadata the registered
 shell has 31/40 data ports and 735/1033 bits in/out. The trap shape has
 32/39 and 736/1029. Both 86-bit variants add 12 output bits. h1 exercises
 steering. Branch pairing itself requires an enclosing consumer.
+
+## Focused views
+
+h8 and h9 cover cuts that the paired matrix does not isolate. `edges` and
+`matrix` without `--id` leave them out. They have no historical families, and
+`bind` refuses their discovery directories, so their results are diagnostic.
+
+* `--id 8` (`h8_fetch_pc`) joins the real `if_stage`, with its PC controller,
+  IMMU, branch predictors and parcel queue, to the fetch owner and both fetch
+  providers. A path from the translation key or the address space ID through
+  the providers into the PC registers stays inside one design. The
+  page-table walker, the back end and the line memories are registered banks.
+  It accepts `--keys` and `--pairing`.
+* `--id 9` (`h9_l1d`) joins the data request router to the L1D with the
+  default geometry of `frost.sv`, so a store reaches the lookup through the
+  router's strobe and address selects. The queue, atomic, load and coherence
+  sides are registered banks, and neither the core nor the L2 is built. It
+  accepts `--probe` and `--overlap`. The L1D's read ready is the router's.
+  `cpu_ooo` also holds it during a fixed-latency vector read, which cannot
+  occur with `VARIABLE_UNCACHED`.
+
+Both templates repeat wiring and parameter values that `frost_hart` and
+`cpu_ooo` state inline. `lint` and `plan` check these against the sources and
+stop with `differs from its source` until the template is updated. The
+sources' conditionals are read as the view's synthesis reads them, with
+`SYNTHESIS` and the view's defines set.
+
+* h8: the fetch selection block and assignments in `frost_hart`, its two
+  provider instances, the signals `frost_hart` and `cpu_ooo` wire to
+  `if_stage`, the parameters of `if_stage` and the F1 bypass setting, and the
+  fetch read-cache settings from `frost.sv` down to `frost_hart`.
+* h9: the request-side statements in `frost_hart` and `cpu_ooo`, and the
+  parameters of the router and the L1D through each instance from `frost.sv`.
+
+Nothing else is compared. In particular, the signal path from the router's
+ports to the L1D's is not, so review the h9 template when that wiring changes.
+
+Comments and strings are read as such, so a directive or statement written
+inside one does not count. Macros are not expanded, definitions in other `.sv`
+files are not seen, and the headers under `hw/rtl` are only searched for the
+macros they define or undefine. The check also stops at text that it cannot
+read reliably, in the sources and in those headers:
+
+* a conditional on one of those header macros, and `undefineall`
+* a macro name that is not a simple identifier, text after a conditional
+  directive or `undef` on its line, and an `else` or `elsif` after a
+  conditional's `else`
+* a directive inside a definition, and parentheses inside its formal arguments
+* a `translate_off`, `synthesis_off` or `synthesis off` comment, since synthesis
+  skips the code after it
+* an unterminated string or block comment, a string in three quotes, macro
+  quotes, and a backslash outside a comment or string that does not end its
+  line, as in an escaped identifier
+
+`fetch_pc_paths.tcl` reports how `u_immu/key_va_q[14:12]` reaches the PC
+register and the registers loaded beside it, with logic levels and timing
+margin. It reads a checkpoint of h8 or of the full design without changing
+it, and writes only the report, which must not exist yet. Run as the script
+of a batch session, it needs a `.dcp` argument and fails without one. In a Tcl
+or GUI session, or sourced by another script, it only defines
+`fetch_pc_paths::report`.
+
+```bash
+vivado -mode batch -source fpga/ooc/fetch_pc_paths.tcl \
+    -tclargs mapped.dcp report.txt
+```
 
 ## Select and freeze a receiver
 
@@ -70,16 +139,19 @@ experiments, selected recovery and subsequent landing deltas distinct.
   the previous room test. Exercise `--any-free 0|1` separately.
 * Compare `--overlap 0` with the default on each supporting cache shape.
   One miss serializes naturally. Both `--pairing 0|1` use 86-bit metadata.
-  On h3, h4 and h7 compare `--probe 0|1|2` (off, observe, answer) and the
+  On h3, h4, h7 and h9 compare `--probe 0|1|2` (off, observe, answer) and the
   untouched supported default. A missing feature is a separate state.
 * `interfaces.lock` binds normalized declarations, packages, includes,
   list order and the templates. Use `headers` to inspect a new receiver.
   Review new declarations, ties, fields and changed consumers before
   accepting a separate `--lock`. Never update the lock from a failed run.
-  h1 reads five files, h2–6 expand `cpu_top.f`, and h7 expands `frost.f`.
+  h1 reads five files, h2–6, h8 and h9 expand `cpu_top.f`, and h7 expands
+  `frost.f`.
   Preserve first occurrence and the cache include directory. The reset
   hold dependency adds one file to h7. The page filter enters through
-  `coherence_home.f` between the read stream and L1D.
+  `coherence_home.f` between the read stream and L1D. When `vec_unit`
+  has the vector event output, h6 samples it as the CPU transport
+  register does, so synthesis keeps the observer.
 * The lint stage alone uses the repository Slang frontend, Xilinx stubs,
   the additional clock declaration and elaboration checks on active owners.
   The native stage uses the actual primitives. The only source edits are
@@ -116,7 +188,9 @@ files independently and never fills partial tokens or gaps.
 ## Native workflow
 
 Use a licensed host with Vivado 2025.2 SW build 6299465. Each invocation
-uses two threads, `xcux35-vsva1365-3-e`, rebuilt hierarchy,
+uses the thread count its plan records, two unless `plan --threads N`
+(1 to 8) asked for another. Keep it equal on both sides of a comparison.
+It also uses `xcux35-vsva1365-3-e`, rebuilt hierarchy,
 AlternateRoutability and Explore. Obtain regular compute admission for
 each foreground job separately. Where a shared broker is used, reserve
 the first two slots, respect priority, poll every 15 seconds and require

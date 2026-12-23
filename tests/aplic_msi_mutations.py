@@ -127,6 +127,7 @@ def _copy_case(destination: Path, source: str) -> None:
         ROOT / DEFINE_INPUTS_PATH,
         ROOT / "tests/formal_model.cc",
         ROOT / "sw/apps/software_registry.py",
+        ROOT / "fpga/common/bf16.py",
     )
     for path in files:
         target = destination / path.relative_to(ROOT)

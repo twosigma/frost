@@ -67,6 +67,20 @@ latency. With stages, the L1D also stops presenting a put on W once a probe has
 absorbed it (`WITHDRAW_ABSORBED_W`), so no delayed copy of a cancelled put can
 reach the home.
 
+The hart and the home share one CPU clock. The staged channels are synchronous
+credit and pulse protocols: a message or a returned credit is a one-cycle pulse
+that the other side samples on the next clock edge. A link is not an
+asynchronous FIFO and cannot join two clock domains.
+
+A link that crosses an SLR boundary in a multi-die FPGA needs
+`MEMORY_LINK_STAGES` of at least 2, with the first stage register on the sending
+side and the next one on the receiving side. Each crossing then leaves a
+register and enters a register. On valid and return bits, one LUT beside the
+receiving register can add the reset or, on P, hold a waiting probe. At one
+stage the register drives the receiver's logic directly, and that logic shares
+the crossing's clock period. The [VCU118 build](../../../boards/vcu118/README.md#cluster-memory-in-slr1)
+sets the stage count and can place the two sides in different SLRs.
+
 Each stage adds one cycle to every message on a staged channel: an L2 hit
 completes 2 cycles later (D and G), an L2 miss 4 (D, G and the memory request
 and response), an instruction refill or page-table read 4 (it also probes the
@@ -103,6 +117,8 @@ snapshots of multibit inputs.
   synchronizer. Both assert asynchronously, so the local reset copies or
   leaves assert even with the CPU clock stopped. `i_rst_next` releases
   one CPU edge before `i_rst`, and the local resets release with `i_rst`.
+  `platform_top` sets `RESET_ASYNC=0` and drives `i_rst` / `i_rst_next`
+  from registered `core_clk` reset logic in `soc_top`.
 - Keep the halfword-aligned `i_boot_addr` stable through the local reset.
   The shared fetch PC and interrupt resume PC sample it on reset edges.
   The predictor lookup registers capture the corresponding address bits.

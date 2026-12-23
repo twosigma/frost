@@ -34,6 +34,7 @@ conformance bugs fixed for
 | [`mmu.py`](mmu.py) | Random Sv39 MMU, ASID, SFENCE.VMA, and Sstvala tests (see [Sv39 MMU, cache-block operations, and Sstvala](#sv39-mmu-cache-block-operations-and-sstvala)) |
 | [`cmo.py`](cmo.py) | Random Zicbom, Zicboz, Zicbop, Zawrs, device-window, and Sstvala tests (see [Sv39 MMU, cache-block operations, and Sstvala](#sv39-mmu-cache-block-operations-and-sstvala)) |
 | [`misaligned.py`](misaligned.py) | Directed misaligned load and store traces across widths, offsets, boundaries, and second-page faults (see [Misaligned loads and stores](#misaligned-loads-and-stores)) |
+| [`page_transitions.py`](page_transitions.py), [`page_transitions_oracle.py`](page_transitions_oracle.py) | Directed Sv39 page-transition traces, and their expected values, reply checks and negative controls (see [Page transitions](#page-transitions)) |
 | [`vector.py`](vector.py) | Random vector-instruction tests (see [The vector extension](#the-vector-extension)) |
 | [`vector_segments.py`](vector_segments.py) | Seeded deterministic generator for five segment memory matrix traces covering all 252 base-V segment encodings (`--vector-segments`) |
 | [`sail_frost.json`](sail_frost.json) | FROST architectural settings with the development harness memory map |
@@ -79,6 +80,8 @@ repository root:
 ./scripts/frost.py run python3 tests/test_testrig.py --zcb 50              # Zcb, Zcmop, Zimop, and Zihintntl tests
 ./scripts/frost.py run python3 tests/test_testrig.py --wfi                 # Directed WFI waits, wakes, and traps
 ./scripts/frost.py run python3 tests/test_testrig.py --misaligned          # Directed misaligned loads, stores, and second-page faults
+./scripts/frost.py run python3 tests/test_testrig.py --page-transitions    # Directed Sv39 remaps, refusals and retries
+./scripts/frost.py run python3 tests/test_testrig.py --page-transition-controls  # Their negative controls
 ./scripts/frost.py run python3 tests/test_testrig.py --sscofpmf           # deterministic counter controls
 ./scripts/frost.py run python3 tests/test_testrig.py --vector 12 \
   --vector-source-widths --vector-directed --seed 42 --vlen 128
@@ -154,7 +157,8 @@ CI runs four scalar TestRIG jobs in parallel. Each draws its own 100 sequences p
 template, 200 A-extension tests, 40 Sv39 MMU tests, 80 CMO and Sstvala
 tests, 60 scalar FP tests (`--fp-ext 60 --test-length 250`), and 50 Zcb, Zcmop,
 Zimop, and Zihintntl tests (`--zcb 50 --test-length 200`). Shard 1 also replays
-`verif/testrig/traces` and runs `--misaligned`, `--crypto 50`, `--svinval 50`,
+`verif/testrig/traces` and runs `--misaligned`, `--page-transitions`,
+`--page-transition-controls`, `--crypto 50`, `--svinval 50`,
 `--sscofpmf`, and `--wfi`; shard 3 runs the startup assertion controls
 (`tests/random_start_sweep.py --require-controls`). Each job simulates
 the SoC with its own DDR model timing (`FROST_DDR_MODEL_SEED`, see
@@ -173,6 +177,8 @@ the SoC with its own DDR model timing (`FROST_DDR_MODEL_SEED`, see
 | `--zcb` | off | Replay this many Zcb, Zcmop, Zimop, and Zihintntl tests |
 | `--fp-ext` | off | Replay this many scalar FP (F, D, Zfhmin, and Zfa) tests |
 | `--svinval` | off | Replay this many random Svinval tests (`verif/testrig/svinval.py`) instead of the templates |
+| `--page-transitions` | off | Replay the directed page-transition traces and check every reply on both sides (see [Page transitions](#page-transitions)) |
+| `--page-transition-controls` | off | Alter one reply in each page-transition control and pass only if every one is rejected as designed |
 | `--sscofpmf` | off | Replay the deterministic counter-control trace (`verif/testrig/sscofpmf/controls.S`); `--trace` overrides the trace path |
 | `--vector` | off | Replay this many random vector-instruction tests on a core built with the vector unit (see [The vector extension](#the-vector-extension)) |
 | `--vector-length` | 20 | Operation groups per generated vector trace |
@@ -343,7 +349,8 @@ assigns local counter overflow interrupt number 13 and specifies that
 
 Replay a saved counterexample directly with `--trace <file>` (or
 `--sscofpmf --trace <file>`); `--sscofpmf` cannot be combined with
-`--trace-dir`, `--misaligned`, `--atomics`, `--crypto`, `--zcb`, `--fp-ext`,
+`--trace-dir`, `--misaligned`, `--page-transitions`,
+`--page-transition-controls`, `--atomics`, `--crypto`, `--zcb`, `--fp-ext`,
 `--mmu`, `--cmo`, `--svinval`, `--vector`, `--vector-segments`, `--vector-ext`
 or `--wfi`.
 
@@ -546,14 +553,62 @@ right-aligned data. `hw/sim/frost_rvfi_dii.sv` reports the same payload on the
 engine's completion pulse, and the trace set reads back aligned dwords on both
 sides of the boundary to verify both halves in memory.
 
-Cases kept out of TestRIG because Sail 0.16 cannot model FROST's rule:
+Cases kept out of these traces because Sail 0.16 cannot model FROST's rule:
 
 | Omitted case | Reason |
 |--------------|--------|
-| Sv39 cross-page store faulting on the second page | FROST validates both pages before any write, leaving page 1 untouched and `mem_wmask = 0` on the trapping record; Sail 0.16 writes the lower page before translating the upper page and leaves a nonzero `mem_wmask` on the trapping record |
+| Sv39 cross-page store faulting on the second page | FROST validates both pages before any write, leaving page 1 untouched and `mem_wmask = 0` on the trapping record; Sail 0.16 writes the lower page before translating the upper page and leaves a nonzero `mem_wmask` on the trapping record. [`--page-transitions`](#page-transitions) replays this case for `sd` with a separate check of each side |
 | Sv39 cross-page access in or into low BRAM or a device window | Sail 0.16 splits a translated cross-page access at the 4 KiB page boundary before checking per-region `misaligned_exceptions`, so naturally aligned halves (`+0xFFF` for 2 bytes, `+0xFFE` for 4 bytes, `+0xFFC` for 8 bytes) retire on Sail instead of trapping, and an upper-page alignment trap writes the upper page base to `xtval` instead of the original virtual address |
 | Bare-mode misaligned access straddling the upper edge of DDR into unmapped space | FROST writes the upper sector base to `xtval` for the access fault; Sail 0.16 writes the starting address |
 | Bare-mode misaligned access straddling the upper edge of low BRAM or a device window into unmapped space | FROST checks the lower part first and raises address-misaligned (4/6); Sail 0.16 checks whole-range region containment first and raises access fault (5/7) |
+
+## Page transitions
+
+`--page-transitions` replays four deterministic Sv39 traces from
+[`page_transitions.py`](page_transitions.py). Each changes a translation that
+both implementations have already used, and orders the change with a fence
+before the next access that could use it:
+
+| Trace | Transition |
+|-------|------------|
+| `shared_tags` | A non-global leaf goes from frame A to B and back while ASIDs `0x001` and `0x101` share one root. Both tags read every mapping, and stores through each tag are read through the other tag and the physical address. The remaps use all four operand forms of `sfence.vma`, and of `sinval.vma` inside `sfence.w.inval` and `sfence.inval.ir`. |
+| `execute_retry` | A readable leaf loses X. Fetches at `0x00605020` raise cause 12 under both tags while loads from it still succeed. After X is restored, `sret` returns to that PC and an injected marker retires there: `0x30100a13`, where the second refused fetch carried `0x20200a13`. |
+| `gigapage_read_only` | A store to `0xc0300020` through a read-only 1 GiB leaf raises cause 15 and leaves memory unchanged. A store that another root permits is then read through the read-only leaf. A 1 GiB leaf with a misaligned PPN raises cause 13 on a load. |
+| `split_store` | An `sd` across a page boundary faults on its upper page, for all seven splits. The 3+5 split meets an invalid, a read-only and a `D=0` leaf, and the others one of the three each. After the leaf is repaired, `sret` retries the store at the same PC. |
+
+The runner checks each reply against
+[`page_transitions_oracle.py`](page_transitions_oracle.py) on its way to the
+engine: the PC, next PC, privilege and trap of every word, its instruction bits
+unless the fetch faulted, and a literal value for every labelled read. Both
+implementations must therefore match the expected values as well as each other.
+
+At a `split_store` fault, FROST has written nothing and Sail 0.16 has written
+the lower page. The runner checks each side against its own lower image. Then,
+in Sail's replies only, it clears the store fields of the trapping `sd` and
+replaces the value read back from the lower page with FROST's. The retried
+store must leave the same bytes on both sides, and those replies are not
+changed.
+
+`--page-transition-controls` replays five copies of these traces and alters one
+reply in each:
+
+| Control | Altered value | Rejected by |
+|---------|---------------|-------------|
+| `stale-tag` | FROST's read through the second tag returns the old frame | Reply check and engine |
+| `fetch-cause` | FROST's `scause` is 13 instead of 12 | Reply check and engine |
+| `refused-write` | FROST's memory holds the data of the refused store | Reply check and engine |
+| `split-frost` | FROST has Sail's lower image | Reply check |
+| `split-sail` | Sail has FROST's lower image | Reply check |
+
+The run passes only if each control changed one correct reply, that reply is
+the only one rejected, and the engine reports one mismatch for each of the
+first three controls and none for the last two. It cannot see those two,
+because it is given the replaced value.
+
+Only the first replay of a trace on each side counts. The engine replays a
+failing trace twice more to report it, and those replies cannot satisfy a check.
+Both modes write `page_transitions.json` to the log directory after every check
+has passed.
 
 ## The vector extension
 

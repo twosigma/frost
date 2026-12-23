@@ -206,6 +206,35 @@ def vector_cases(root: Path = ROOT) -> list[SlangCase]:
     ]
 
 
+# Stand-ins for the X3 top's clock primitives and Vivado-generated cores.
+X3_BOARD_STUBS = (
+    "tests/slang/x3_board_ip.sv",
+    "tests/fixtures/jtag_write_model.sv",
+    "tests/fixtures/x3/BUFGCE_DIV.sv",
+    "tests/fixtures/x3/ddr_subsys_wrapper.sv",
+    "verif/cocotb_tests/x3_cpu_clock_gty_wiz.sv",
+    "verif/cocotb_tests/nic/vcu118_nic_gty_wiz.sv",
+)
+
+
+def x3_board_cases(root: Path = ROOT) -> list[SlangCase]:
+    """Check the X3 board top as build.py --no-vector synthesizes it."""
+    entries = expand_filelist(root / "boards/x3/x3_frost.f", root)
+    options = [x for x in entries if x.startswith("-I")]
+    options += ["-DSYNTHESIS", "-DFROST_XILINX_PRIMS", "-DFROST_X3_NIC_GTY"]
+    sources = [x for x in entries if not x.startswith("-I")]
+    sources.append(str(root / PRIMITIVES.relative_to(ROOT)))
+    sources += [str(root / stub) for stub in X3_BOARD_STUBS]
+    return [
+        SlangCase(
+            "synthesis/xilinx/scalar-x3/x3_frost",
+            "x3_frost",
+            (ReadUnit(tuple(options), tuple(sources)),),
+            parameters=(("VECTOR", "0"), ("VECTOR_ADVERTISE", "0")),
+        )
+    ]
+
+
 # Additional simulation roots alongside the complete CPU/platform views.
 SIMULATION_MODULES = (
     "misprediction_flush_controller",
@@ -572,7 +601,8 @@ def check(
         raise RuntimeError(
             "yosys is missing; run through ./scripts/frost.py in the FROST image"
         )
-    cases = top_cases() + vector_cases() + simulation_module_cases() + formal_cases()
+    cases = top_cases() + vector_cases() + x3_board_cases()
+    cases += simulation_module_cases() + formal_cases()
     cases += [
         replace(c, name=c.name.replace("synthesis/", "lower/"), ast_only=False)
         for c in top_cases()

@@ -1,0 +1,779 @@
+// Coupled fetch tier and PC view. The real if_stage (PC controller, IMMU,
+// branch predictors and parcel queue), the fetch owner and both fetch
+// providers sit between registered banks, joined by the hart's fetch
+// selection logic. The fetch signals keep their frost_hart names, and the
+// glue between them is a copy of that module's.
+module h8_fetch_pc (
+    input logic i_clk,
+    input logic i_rst,
+    input logic i_fatal_error,
+    input logic i_debug_invalidate,
+    input logic i_miss_outstanding,
+    output logic o_l1i_fetch_miss_stall,
+    input logic [riscv_pkg::XLEN-1:0] i_boot_addr,
+    input logic [$bits(riscv_pkg::from_ex_comb_t)-1:0] i_from_ex_comb,
+    input logic i_btb_early_update_active,
+    input logic [riscv_pkg::XLEN-1:0] i_btb_early_update_pc,
+    input logic i_btb_early_update_taken,
+    input logic [riscv_pkg::XLEN-1:0] i_btb_late_update_pc,
+    input logic i_btb_late_update_taken,
+    input logic [$bits(riscv_pkg::pipeline_ctrl_t)-1:0] i_pipeline_ctrl,
+    input logic [$bits(riscv_pkg::trap_ctrl_t)-1:0] i_trap_ctrl,
+    input logic i_frontend_state_flush,
+    input logic i_flush_all,
+    input logic i_fence_i_flush,
+    input logic [riscv_pkg::XLEN-1:0] i_fence_i_target,
+    input logic i_btb_invalidate,
+    input logic i_disable_branch_prediction,
+    input logic i_fetch_trap_hold,
+    input logic i_dir_update_valid,
+    input logic [riscv_pkg::BpDirIdxBits-1:0] i_dir_update_idx,
+    input logic i_dir_update_taken,
+    input logic i_pd_redirect,
+    input logic i_pd_redirect_taken,
+    input logic [riscv_pkg::XLEN-1:0] i_pd_redirect_target,
+    input logic i_pd_redirect_ras_push,
+    input logic i_pd_redirect_ras_pop,
+    input logic [riscv_pkg::XLEN-1:0] i_pd_redirect_ras_link,
+    input logic i_pd_backing_refresh,
+    input logic [riscv_pkg::XLEN-1:0] i_pd_backing_refresh_pc,
+    input logic i_fetch_translation_active,
+    input logic i_fetch_priv_u,
+    input logic [riscv_pkg::AsidBits-1:0] i_fetch_asid,
+    input logic i_tlb_invalidate,
+    input logic [$bits(riscv_pkg::tlb_flush_t)-1:0] i_tlb_flush,
+    output logic o_walk_req_valid,
+    input logic i_walk_req_ready,
+    output logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn,
+    input logic i_walk_resp_valid,
+    input logic [$bits(riscv_pkg::ptw_resp_t)-1:0] i_walk_resp,
+    output logic [$bits(riscv_pkg::from_if_to_pd_t)-1:0] o_from_if_to_pd,
+    output logic [$bits(riscv_pkg::from_if_to_pd_t)-1:0] o_from_if_to_pd_2,
+    output logic [1:0] o_backing_hit,
+    output logic [1:0] o_backing_compressed,
+    output logic [1:0] o_backing_return,
+    output logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_backing_target,
+    output logic [1:0] o_backing_slot2_return_by_size,
+    output logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_backing_slot2_target_by_size,
+    output logic o_slot1_has_control_flow,
+    output logic o_slot1_is_indirect,
+    output logic [$bits(riscv_pkg::if_width_events_t)-1:0] o_width_events,
+    input logic [riscv_pkg::TageDirHistBits-1:0] i_tage_hist,
+    input logic [riscv_pkg::TageTables-1:0][riscv_pkg::TageIndexBits-1:0] i_tage_hist_fold,
+    input logic [riscv_pkg::TageHistBits-1:0] i_itt_hist,
+    input logic i_tage_train_valid,
+    input logic [$bits(riscv_pkg::tage_lookup_t)-1:0] i_tage_train_lookup,
+    input logic i_tage_train_bank,
+    input logic i_tage_train_alt_taken,
+    input logic i_tage_train_taken,
+    input logic i_tage_train_mispredicted,
+    output logic o_tage_hist_push,
+    output logic [4:1] o_tage_hist_restore_arm,
+    output logic [riscv_pkg::TagePathBits-1:0] o_tage_fetch_path_bits,
+    output logic [1:0] o_tage_slot_valid,
+    output logic [$bits(riscv_pkg::tage_lookup_t)-1:0] o_tage_slot_lookup,
+    output logic [$bits(riscv_pkg::tage_lookup_t)-1:0] o_tage_slot_lookup_2,
+    output logic [riscv_pkg::TageHistBits-1:0] o_tage_lookup_hist,
+    input logic i_itt_train_valid,
+    input logic [$bits(riscv_pkg::itt_lookup_t)-1:0] i_itt_train_lookup,
+    input logic i_itt_train_bank,
+    input logic [riscv_pkg::PhysAddrBits-2:0] i_itt_train_target,
+    input logic i_itt_train_mispredicted,
+    output logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup,
+    output logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup_2,
+    output logic [1:0] o_itt_hit,
+    output logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_itt_target,
+    input logic i_fetch_req_ready,
+    output logic o_fetch_req_valid,
+    output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_req_addr,
+    output logic o_fetch_req_id,
+    input logic i_fetch_resp_valid,
+    input logic i_fetch_resp_id,
+    input logic [32*8-1:0] i_fetch_resp_data,
+    input logic i_fetch_resp_error,
+    input logic i_iup_req_ready,
+    output logic o_iup_req_valid,
+    output logic o_iup_req_write,
+    output logic [riscv_pkg::PhysAddrBits-1:0] o_iup_req_addr,
+    output logic [32*8-1:0] o_iup_req_wdata,
+    output logic [32-1:0] o_iup_req_wstrb,
+    output logic [4-1:0] o_iup_req_id,
+    input logic i_iup_resp_valid,
+    input logic [4-1:0] i_iup_resp_id,
+    input logic [32*8-1:0] i_iup_resp_data,
+    input logic i_iup_resp_error
+);
+
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_rst_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fatal_error_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_debug_invalidate_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_miss_outstanding_q;
+  logic o_l1i_fetch_miss_stall_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_l1i_fetch_miss_stall_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_boot_addr_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::from_ex_comb_t)-1:0] i_from_ex_comb_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_btb_early_update_active_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_btb_early_update_pc_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_btb_early_update_taken_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_btb_late_update_pc_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_btb_late_update_taken_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::pipeline_ctrl_t)-1:0] i_pipeline_ctrl_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::trap_ctrl_t)-1:0] i_trap_ctrl_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_frontend_state_flush_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_flush_all_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fence_i_flush_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_fence_i_target_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_btb_invalidate_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_disable_branch_prediction_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_trap_hold_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_dir_update_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::BpDirIdxBits-1:0] i_dir_update_idx_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_dir_update_taken_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_pd_redirect_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_pd_redirect_taken_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_pd_redirect_target_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_pd_redirect_ras_push_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_pd_redirect_ras_pop_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_pd_redirect_ras_link_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_pd_backing_refresh_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_pd_backing_refresh_pc_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_translation_active_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_priv_u_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::AsidBits-1:0] i_fetch_asid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_tlb_invalidate_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::tlb_flush_t)-1:0] i_tlb_flush_q;
+  logic o_walk_req_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_walk_req_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_walk_req_ready_q;
+  logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::Sv39VpnBits-1:0] o_walk_vpn_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_walk_resp_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::ptw_resp_t)-1:0] i_walk_resp_q;
+  logic [$bits(riscv_pkg::from_if_to_pd_t)-1:0] o_from_if_to_pd_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::from_if_to_pd_t)-1:0] o_from_if_to_pd_q;
+  logic [$bits(riscv_pkg::from_if_to_pd_t)-1:0] o_from_if_to_pd_2_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::from_if_to_pd_t)-1:0] o_from_if_to_pd_2_q;
+  logic [1:0] o_backing_hit_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_backing_hit_q;
+  logic [1:0] o_backing_compressed_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_backing_compressed_q;
+  logic [1:0] o_backing_return_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_backing_return_q;
+  logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_backing_target_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_backing_target_q;
+  logic [1:0] o_backing_slot2_return_by_size_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_backing_slot2_return_by_size_q;
+  logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_backing_slot2_target_by_size_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_backing_slot2_target_by_size_q;
+  logic o_slot1_has_control_flow_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_slot1_has_control_flow_q;
+  logic o_slot1_is_indirect_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_slot1_is_indirect_q;
+  logic [$bits(riscv_pkg::if_width_events_t)-1:0] o_width_events_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::if_width_events_t)-1:0] o_width_events_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::TageDirHistBits-1:0] i_tage_hist_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::TageTables-1:0][riscv_pkg::TageIndexBits-1:0] i_tage_hist_fold_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::TageHistBits-1:0] i_itt_hist_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_tage_train_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::tage_lookup_t)-1:0] i_tage_train_lookup_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_tage_train_bank_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_tage_train_alt_taken_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_tage_train_taken_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_tage_train_mispredicted_q;
+  logic o_tage_hist_push_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_tage_hist_push_q;
+  logic [4:1] o_tage_hist_restore_arm_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [4:1] o_tage_hist_restore_arm_q;
+  logic [riscv_pkg::TagePathBits-1:0] o_tage_fetch_path_bits_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::TagePathBits-1:0] o_tage_fetch_path_bits_q;
+  logic [1:0] o_tage_slot_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_tage_slot_valid_q;
+  logic [$bits(riscv_pkg::tage_lookup_t)-1:0] o_tage_slot_lookup_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::tage_lookup_t)-1:0] o_tage_slot_lookup_q;
+  logic [$bits(riscv_pkg::tage_lookup_t)-1:0] o_tage_slot_lookup_2_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::tage_lookup_t)-1:0] o_tage_slot_lookup_2_q;
+  logic [riscv_pkg::TageHistBits-1:0] o_tage_lookup_hist_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::TageHistBits-1:0] o_tage_lookup_hist_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_itt_train_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::itt_lookup_t)-1:0] i_itt_train_lookup_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_itt_train_bank_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-2:0] i_itt_train_target_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_itt_train_mispredicted_q;
+  logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup_q;
+  logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup_2_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup_2_q;
+  logic [1:0] o_itt_hit_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_itt_hit_q;
+  logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_itt_target_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_itt_target_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_req_ready_q;
+  logic o_fetch_req_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_fetch_req_valid_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_req_addr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_req_addr_q;
+  logic o_fetch_req_id_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_fetch_req_id_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_resp_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_resp_id_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [32*8-1:0] i_fetch_resp_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_resp_error_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_iup_req_ready_q;
+  logic o_iup_req_valid_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_iup_req_valid_q;
+  logic o_iup_req_write_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_iup_req_write_q;
+  logic [riscv_pkg::PhysAddrBits-1:0] o_iup_req_addr_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-1:0] o_iup_req_addr_q;
+  logic [32*8-1:0] o_iup_req_wdata_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [32*8-1:0] o_iup_req_wdata_q;
+  logic [32-1:0] o_iup_req_wstrb_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [32-1:0] o_iup_req_wstrb_q;
+  logic [4-1:0] o_iup_req_id_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [4-1:0] o_iup_req_id_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_iup_resp_valid_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [4-1:0] i_iup_resp_id_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [32*8-1:0] i_iup_resp_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_iup_resp_error_q;
+
+  always_ff @(posedge i_clk) begin
+    i_rst_q <= i_rst;
+    i_fatal_error_q <= i_fatal_error;
+    i_debug_invalidate_q <= i_debug_invalidate;
+    i_miss_outstanding_q <= i_miss_outstanding;
+    o_l1i_fetch_miss_stall_q <= o_l1i_fetch_miss_stall_d;
+    i_boot_addr_q <= i_boot_addr;
+    i_from_ex_comb_q <= i_from_ex_comb;
+    i_btb_early_update_active_q <= i_btb_early_update_active;
+    i_btb_early_update_pc_q <= i_btb_early_update_pc;
+    i_btb_early_update_taken_q <= i_btb_early_update_taken;
+    i_btb_late_update_pc_q <= i_btb_late_update_pc;
+    i_btb_late_update_taken_q <= i_btb_late_update_taken;
+    i_pipeline_ctrl_q <= i_pipeline_ctrl;
+    i_trap_ctrl_q <= i_trap_ctrl;
+    i_frontend_state_flush_q <= i_frontend_state_flush;
+    i_flush_all_q <= i_flush_all;
+    i_fence_i_flush_q <= i_fence_i_flush;
+    i_fence_i_target_q <= i_fence_i_target;
+    i_btb_invalidate_q <= i_btb_invalidate;
+    i_disable_branch_prediction_q <= i_disable_branch_prediction;
+    i_fetch_trap_hold_q <= i_fetch_trap_hold;
+    i_dir_update_valid_q <= i_dir_update_valid;
+    i_dir_update_idx_q <= i_dir_update_idx;
+    i_dir_update_taken_q <= i_dir_update_taken;
+    i_pd_redirect_q <= i_pd_redirect;
+    i_pd_redirect_taken_q <= i_pd_redirect_taken;
+    i_pd_redirect_target_q <= i_pd_redirect_target;
+    i_pd_redirect_ras_push_q <= i_pd_redirect_ras_push;
+    i_pd_redirect_ras_pop_q <= i_pd_redirect_ras_pop;
+    i_pd_redirect_ras_link_q <= i_pd_redirect_ras_link;
+    i_pd_backing_refresh_q <= i_pd_backing_refresh;
+    i_pd_backing_refresh_pc_q <= i_pd_backing_refresh_pc;
+    i_fetch_translation_active_q <= i_fetch_translation_active;
+    i_fetch_priv_u_q <= i_fetch_priv_u;
+    i_fetch_asid_q <= i_fetch_asid;
+    i_tlb_invalidate_q <= i_tlb_invalidate;
+    i_tlb_flush_q <= i_tlb_flush;
+    o_walk_req_valid_q <= o_walk_req_valid_d;
+    i_walk_req_ready_q <= i_walk_req_ready;
+    o_walk_vpn_q <= o_walk_vpn_d;
+    i_walk_resp_valid_q <= i_walk_resp_valid;
+    i_walk_resp_q <= i_walk_resp;
+    o_from_if_to_pd_q <= o_from_if_to_pd_d;
+    o_from_if_to_pd_2_q <= o_from_if_to_pd_2_d;
+    o_backing_hit_q <= o_backing_hit_d;
+    o_backing_compressed_q <= o_backing_compressed_d;
+    o_backing_return_q <= o_backing_return_d;
+    o_backing_target_q <= o_backing_target_d;
+    o_backing_slot2_return_by_size_q <= o_backing_slot2_return_by_size_d;
+    o_backing_slot2_target_by_size_q <= o_backing_slot2_target_by_size_d;
+    o_slot1_has_control_flow_q <= o_slot1_has_control_flow_d;
+    o_slot1_is_indirect_q <= o_slot1_is_indirect_d;
+    o_width_events_q <= o_width_events_d;
+    i_tage_hist_q <= i_tage_hist;
+    i_tage_hist_fold_q <= i_tage_hist_fold;
+    i_itt_hist_q <= i_itt_hist;
+    i_tage_train_valid_q <= i_tage_train_valid;
+    i_tage_train_lookup_q <= i_tage_train_lookup;
+    i_tage_train_bank_q <= i_tage_train_bank;
+    i_tage_train_alt_taken_q <= i_tage_train_alt_taken;
+    i_tage_train_taken_q <= i_tage_train_taken;
+    i_tage_train_mispredicted_q <= i_tage_train_mispredicted;
+    o_tage_hist_push_q <= o_tage_hist_push_d;
+    o_tage_hist_restore_arm_q <= o_tage_hist_restore_arm_d;
+    o_tage_fetch_path_bits_q <= o_tage_fetch_path_bits_d;
+    o_tage_slot_valid_q <= o_tage_slot_valid_d;
+    o_tage_slot_lookup_q <= o_tage_slot_lookup_d;
+    o_tage_slot_lookup_2_q <= o_tage_slot_lookup_2_d;
+    o_tage_lookup_hist_q <= o_tage_lookup_hist_d;
+    i_itt_train_valid_q <= i_itt_train_valid;
+    i_itt_train_lookup_q <= i_itt_train_lookup;
+    i_itt_train_bank_q <= i_itt_train_bank;
+    i_itt_train_target_q <= i_itt_train_target;
+    i_itt_train_mispredicted_q <= i_itt_train_mispredicted;
+    o_itt_slot_lookup_q <= o_itt_slot_lookup_d;
+    o_itt_slot_lookup_2_q <= o_itt_slot_lookup_2_d;
+    o_itt_hit_q <= o_itt_hit_d;
+    o_itt_target_q <= o_itt_target_d;
+    i_fetch_req_ready_q <= i_fetch_req_ready;
+    o_fetch_req_valid_q <= o_fetch_req_valid_d;
+    o_fetch_req_addr_q <= o_fetch_req_addr_d;
+    o_fetch_req_id_q <= o_fetch_req_id_d;
+    i_fetch_resp_valid_q <= i_fetch_resp_valid;
+    i_fetch_resp_id_q <= i_fetch_resp_id;
+    i_fetch_resp_data_q <= i_fetch_resp_data;
+    i_fetch_resp_error_q <= i_fetch_resp_error;
+    i_iup_req_ready_q <= i_iup_req_ready;
+    o_iup_req_valid_q <= o_iup_req_valid_d;
+    o_iup_req_write_q <= o_iup_req_write_d;
+    o_iup_req_addr_q <= o_iup_req_addr_d;
+    o_iup_req_wdata_q <= o_iup_req_wdata_d;
+    o_iup_req_wstrb_q <= o_iup_req_wstrb_d;
+    o_iup_req_id_q <= o_iup_req_id_d;
+    i_iup_resp_valid_q <= i_iup_resp_valid;
+    i_iup_resp_id_q <= i_iup_resp_id;
+    i_iup_resp_data_q <= i_iup_resp_data;
+    i_iup_resp_error_q <= i_iup_resp_error;
+  end
+
+  assign o_l1i_fetch_miss_stall = o_l1i_fetch_miss_stall_q;
+  assign o_walk_req_valid = o_walk_req_valid_q;
+  assign o_walk_vpn = o_walk_vpn_q;
+  assign o_from_if_to_pd = o_from_if_to_pd_q;
+  assign o_from_if_to_pd_2 = o_from_if_to_pd_2_q;
+  assign o_backing_hit = o_backing_hit_q;
+  assign o_backing_compressed = o_backing_compressed_q;
+  assign o_backing_return = o_backing_return_q;
+  assign o_backing_target = o_backing_target_q;
+  assign o_backing_slot2_return_by_size = o_backing_slot2_return_by_size_q;
+  assign o_backing_slot2_target_by_size = o_backing_slot2_target_by_size_q;
+  assign o_slot1_has_control_flow = o_slot1_has_control_flow_q;
+  assign o_slot1_is_indirect = o_slot1_is_indirect_q;
+  assign o_width_events = o_width_events_q;
+  assign o_tage_hist_push = o_tage_hist_push_q;
+  assign o_tage_hist_restore_arm = o_tage_hist_restore_arm_q;
+  assign o_tage_fetch_path_bits = o_tage_fetch_path_bits_q;
+  assign o_tage_slot_valid = o_tage_slot_valid_q;
+  assign o_tage_slot_lookup = o_tage_slot_lookup_q;
+  assign o_tage_slot_lookup_2 = o_tage_slot_lookup_2_q;
+  assign o_tage_lookup_hist = o_tage_lookup_hist_q;
+  assign o_itt_slot_lookup = o_itt_slot_lookup_q;
+  assign o_itt_slot_lookup_2 = o_itt_slot_lookup_2_q;
+  assign o_itt_hit = o_itt_hit_q;
+  assign o_itt_target = o_itt_target_q;
+  assign o_fetch_req_valid = o_fetch_req_valid_q;
+  assign o_fetch_req_addr = o_fetch_req_addr_q;
+  assign o_fetch_req_id = o_fetch_req_id_q;
+  assign o_iup_req_valid = o_iup_req_valid_q;
+  assign o_iup_req_write = o_iup_req_write_q;
+  assign o_iup_req_addr = o_iup_req_addr_q;
+  assign o_iup_req_wdata = o_iup_req_wdata_q;
+  assign o_iup_req_wstrb = o_iup_req_wstrb_q;
+  assign o_iup_req_id = o_iup_req_id_q;
+
+  // The hart's fetch signals. Its reset, its tied-off controls and the CPU's
+  // flushes appear as the constants and boundary registers that drive them.
+  localparam bit CACHE_NORMAL_MEMORY = 1'b1;
+  localparam int unsigned NORMAL_FETCH_LINES = 256;
+  localparam int unsigned NormalFetchBytes = CACHE_NORMAL_MEMORY ? 32 : 8;
+  wire rst_self = i_rst_q;
+  wire fence_i_flush = i_fence_i_flush_q;
+  wire debug_fetch_invalidate = i_debug_invalidate_q;
+  wire pipeline_stall = 1'b0;
+  logic [riscv_pkg::XLEN-1:0] program_counter;
+  logic [63:0] instruction, bram_fetch_instr_by_parity, instruction_high;
+  logic instruction_window_high;
+  logic [riscv_pkg::ImemFetchSidebandWidth-1:0] instruction_sideband;
+  logic [7:0] instruction_pc_metadata;
+  logic instruction_bank_sel_r, instruction_valid;
+  logic instruction_f1_bypass, f1_owner_wait;
+  logic [riscv_pkg::XLEN-3:0] instruction_served_word_low, instruction_served_last_word_low;
+  logic [riscv_pkg::XLEN-3:0] instruction_served_prev_word_low;
+  logic instruction_served_prev_word_valid_low;
+  logic [riscv_pkg::XLEN-3:0] instruction_served_word_high, instruction_served_last_word_high;
+  logic [riscv_pkg::XLEN-3:0] instruction_served_prev_word_high;
+  logic instruction_served_prev_word_valid_high;
+  logic [riscv_pkg::PhysAddrBits-1:0] fetch_pa0, fetch_pa1;
+  logic fetch_pa0_is_cached;
+  assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
+  logic fetch_pa_valid, fetch_split_hint;
+  logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
+  logic fetch_line_after_ok, fetch_cached_retarget, fetch_xret_retarget;
+  logic instruction_fault0, instruction_fault0_page, instruction_fault1, instruction_fault1_page;
+  logic instruction_served_high, instruction_pc_metadata_served_high;
+  logic fetch_replay_consume, fetch_need_word1;
+  logic [1:0] provider_sel, provider_q;
+  assign provider_sel[0] = fetch_pa0_is_cached;
+  assign provider_sel[1] = riscv_pkg::fetch_word1_cached(
+      fetch_pa0_is_cached, fetch_pa1, fetch_pa_valid, fetch_fault0, fetch_fault1
+  );
+  logic [1:0] fetch_word1_ready;
+  logic [7:0] high_fetch_pc_metadata_by_parity, bram_fetch_pc_metadata_by_parity;
+  logic [3:0] high_fetch_pc_pairability_by_parity, bram_fetch_pc_pairability_by_parity;
+  logic [1:0] high_fetch_slot2_start_valid_lo_by_parity, bram_fetch_slot2_start_valid_lo_by_parity;
+  logic [15:0] fetch_pc_metadata_by_provider_parity;
+  logic [7:0] fetch_pc_pairability_by_provider_parity;
+  logic [3:0] fetch_slot2_start_valid_lo_by_provider_parity;
+  assign fetch_pc_metadata_by_provider_parity = {
+    high_fetch_pc_metadata_by_parity, bram_fetch_pc_metadata_by_parity
+  };
+  assign fetch_pc_pairability_by_provider_parity = {
+    high_fetch_pc_pairability_by_parity, bram_fetch_pc_pairability_by_parity
+  };
+  assign fetch_slot2_start_valid_lo_by_provider_parity = {
+    high_fetch_slot2_start_valid_lo_by_parity, bram_fetch_slot2_start_valid_lo_by_parity
+  };
+
+  logic [1:0][63:0] fetch_instr;
+  logic [1:0][riscv_pkg::ImemFetchSidebandWidth-1:0] fetch_sideband;
+  logic [1:0][7:0] fetch_metadata;
+  logic [1:0][3:0] fetch_pairability;
+  logic [1:0][1:0] fetch_slot2_valid;
+  logic [1:0] fetch_bank, fetch_valid;
+  // Fetch stops one edge after the tile's sticky fatal indication. Keep
+  // separate local copies for delivery and the two providers; retirement
+  // and data-side requests still use the original fatal controls.
+  (* dont_touch = "true" *) logic [2:0] fetch_fatal_q;
+  always_ff @(posedge i_clk) begin
+    if (rst_self) fetch_fatal_q <= '0;
+    else fetch_fatal_q <= {3{i_fatal_error_q}};
+  end
+  logic [1:0][riscv_pkg::XLEN-3:0] served_word, served_last, served_prev;
+  logic [1:0] served_prev_valid, served_fault0, served_fault1, served_page0, served_page1;
+  // Register the exact owner change for the reload. Distinct split words
+  // with the same owners are on different pages. Only the IMMU primary is
+  // ever split, so changing windows passes through a single owner. Bare has
+  // at most one boundary per direction. Stop F0 on the transition itself
+  // (instruction_valid needs the live owner); otherwise the registered
+  // reload would sample the following PC and discard the request F0 just
+  // launched. During the reload, suppress any held response from the
+  // previous ask. An F1 window owed by a single provider keeps that owner
+  // and retires on its reply (instruction_f1_bypass); see frost_fetch_owner.
+  logic [1:0] provider_ctl_q, provider_btb_q;
+  logic split_retarget_q;
+  frost_fetch_owner u_fetch_owner (
+      .i_clk,
+      .i_rst(rst_self),
+      .i_provider_sel(provider_sel),
+      .i_split_hint(fetch_split_hint),
+      .i_fetch_valid(fetch_valid),
+      .i_fatal(fetch_fatal_q[0]),
+      .i_f1_owner_wait(f1_owner_wait),
+      .o_provider_q(provider_q),
+      .o_provider_ctl_q(provider_ctl_q),
+      .o_provider_btb_q(provider_btb_q),
+      .o_split_retarget_q(split_retarget_q),
+      .o_instruction_valid(instruction_valid),
+      .o_f1_bypass(instruction_f1_bypass)
+  );
+  for (genvar bit_index = 0; bit_index < 64; bit_index++) begin : gen_instruction_select
+    localparam int Word = bit_index / 32;
+    if ((bit_index % 16) < 2) begin : gen_length
+      assign instruction[bit_index] = fetch_instr[provider_ctl_q[Word]][bit_index];
+    end else if ((bit_index % 16) <= 6 || (bit_index % 16) >= 13) begin : gen_opcode
+      assign instruction[bit_index] = fetch_instr[provider_btb_q[Word]][bit_index];
+    end else begin : gen_payload
+      assign instruction[bit_index] = fetch_instr[provider_q[Word]][bit_index];
+    end
+  end
+  assign instruction_high = fetch_instr[1];
+  assign instruction_window_high = provider_q[0];
+  for (
+      genvar bit_index = 0; bit_index < riscv_pkg::ImemFetchSidebandWidth; bit_index++
+  ) begin : gen_sideband_select
+    localparam int Word = bit_index / riscv_pkg::ImemSidebandWidth;
+    localparam int WordBit = bit_index % riscv_pkg::ImemSidebandWidth;
+    if (WordBit == riscv_pkg::ImemSbAllowsSlot2AfterLo ||
+        WordBit == riscv_pkg::ImemSbAllowsSlot2AfterHi ||
+        WordBit == riscv_pkg::ImemSbSlot2StartValidLo ||
+        WordBit == riscv_pkg::ImemSbSlot2StartValidHi ||
+        WordBit == riscv_pkg::ImemSbIsControlLo ||
+        WordBit == riscv_pkg::ImemSbIsControlHi ||
+        WordBit == riscv_pkg::ImemSbCondBranchLo ||
+        WordBit == riscv_pkg::ImemSbCondBranchHi ||
+        WordBit == riscv_pkg::ImemSbSlot2StartNonctrlLo ||
+        WordBit == riscv_pkg::ImemSbSlot2StartNonctrlHi) begin : gen_drain
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_ctl_q[Word]][bit_index];
+    end else if (WordBit == riscv_pkg::ImemSbIsCompressedLo ||
+                 WordBit == riscv_pkg::ImemSbIsCompressedHi ||
+                 WordBit == riscv_pkg::ImemSbIsIndirectLo ||
+                 WordBit == riscv_pkg::ImemSbIsIndirectHi) begin : gen_validation
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_btb_q[Word]][bit_index];
+    end else begin : gen_payload
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_q[Word]][bit_index];
+    end
+  end
+  assign instruction_pc_metadata = {
+    instruction_sideband[riscv_pkg::ImemSidebandWidth+riscv_pkg::ImemSbPairableNativeHi],
+    instruction_sideband[riscv_pkg::ImemSidebandWidth+riscv_pkg::ImemSbPairableCompressedHi],
+    instruction_sideband[riscv_pkg::ImemSidebandWidth+riscv_pkg::ImemSbIsCompressedHi],
+    instruction_sideband[riscv_pkg::ImemSidebandWidth+riscv_pkg::ImemSbIsCompressedLo],
+    instruction_sideband[riscv_pkg::ImemSbPairableNativeHi],
+    instruction_sideband[riscv_pkg::ImemSbPairableCompressedHi],
+    instruction_sideband[riscv_pkg::ImemSbIsCompressedHi],
+    instruction_sideband[riscv_pkg::ImemSbIsCompressedLo]
+  };
+  assign bram_fetch_instr_by_parity = fetch_bank[0] ?
+      {fetch_instr[0][31:0], fetch_instr[0][63:32]} : fetch_instr[0];
+  assign {high_fetch_pc_metadata_by_parity, bram_fetch_pc_metadata_by_parity} = fetch_metadata;
+  assign {high_fetch_pc_pairability_by_parity, bram_fetch_pc_pairability_by_parity} =
+      fetch_pairability;
+  assign {high_fetch_slot2_start_valid_lo_by_parity, bram_fetch_slot2_start_valid_lo_by_parity} =
+      fetch_slot2_valid;
+  assign instruction_bank_sel_r = fetch_bank[provider_q[0]];
+  assign instruction_pc_metadata_served_high = provider_q[0];
+  assign instruction_served_high = provider_q[0];
+  assign {instruction_served_word_high, instruction_served_word_low} = served_word;
+  assign {instruction_served_last_word_high, instruction_served_last_word_low} = served_last;
+  assign {instruction_served_prev_word_high, instruction_served_prev_word_low} = served_prev;
+  assign {instruction_served_prev_word_valid_high, instruction_served_prev_word_valid_low} =
+      served_prev_valid;
+  assign instruction_fault0 = served_fault0[provider_ctl_q[0]];
+  assign instruction_fault1 = served_fault1[provider_ctl_q[1]];
+  assign instruction_fault0_page = served_page0[provider_q[0]];
+  assign instruction_fault1_page = served_page1[provider_q[1]];
+  // The strict uncached provider handles registered retargets locally.
+  wire normal_fetch_invalidate = fence_i_flush || debug_fetch_invalidate;
+
+  if_stage #(
+      .XLEN(riscv_pkg::XLEN),
+      .USE_EXTERNAL_TAGE_FOLD(1'b1),
+      .F1_OWNER_BYPASS(1'b1)
+  ) if_stage_inst (
+      .i_clk(i_clk),
+      .i_boot_addr(i_boot_addr_q),
+      .i_from_ex_comb(i_from_ex_comb_q),
+      .i_btb_early_update_active(i_btb_early_update_active_q),
+      .i_btb_early_update_pc(i_btb_early_update_pc_q),
+      .i_btb_early_update_taken(i_btb_early_update_taken_q),
+      .i_btb_late_update_pc(i_btb_late_update_pc_q),
+      .i_btb_late_update_taken(i_btb_late_update_taken_q),
+      .i_instr(instruction),
+      .i_instr_low_by_parity(bram_fetch_instr_by_parity),
+      .i_instr_high(instruction_high),
+      .i_instr_window_high(instruction_window_high),
+      .i_instr_sideband(instruction_sideband),
+      .i_instr_pc_metadata(instruction_pc_metadata),
+      .i_instr_pc_metadata_by_provider_parity(fetch_pc_metadata_by_provider_parity),
+      .i_pc_pairability_by_provider_parity(fetch_pc_pairability_by_provider_parity),
+      .i_slot2_start_valid_lo_by_provider_parity(fetch_slot2_start_valid_lo_by_provider_parity),
+      .i_instr_pc_metadata_served_high(instruction_pc_metadata_served_high),
+      .i_instr_bank_sel_r(instruction_bank_sel_r),
+      .i_served_word_low(instruction_served_word_low),
+      .i_served_last_word_low(instruction_served_last_word_low),
+      .i_served_prev_word_low(instruction_served_prev_word_low),
+      .i_served_prev_word_valid_low(instruction_served_prev_word_valid_low),
+      .i_served_word_high(instruction_served_word_high),
+      .i_served_last_word_high(instruction_served_last_word_high),
+      .i_served_prev_word_high(instruction_served_prev_word_high),
+      .i_served_prev_word_valid_high(instruction_served_prev_word_valid_high),
+      .i_instr_word1_ready(fetch_word1_ready[provider_q[1]]),
+      .i_instr_valid(instruction_valid),
+      .i_instr_f1_bypass(instruction_f1_bypass),
+      .i_instr_fault0(instruction_fault0),
+      .i_instr_fault0_page(instruction_fault0_page),
+      .i_instr_fault1(instruction_fault1),
+      .i_instr_fault1_page(instruction_fault1_page),
+      .i_served_high(instruction_served_high),
+      .i_pipeline_ctrl(i_pipeline_ctrl_q),
+      .i_trap_ctrl(i_trap_ctrl_q),
+      .i_frontend_state_flush(i_frontend_state_flush_q),
+      .i_flush_all(i_flush_all_q),
+      .i_fence_i_flush(i_fence_i_flush_q),
+      .i_fence_i_target(i_fence_i_target_q),
+      .i_btb_invalidate(i_btb_invalidate_q),
+      .i_disable_branch_prediction(i_disable_branch_prediction_q),
+      .i_fetch_trap_hold(i_fetch_trap_hold_q),
+      .i_dir_update_valid(i_dir_update_valid_q),
+      .i_dir_update_idx(i_dir_update_idx_q),
+      .i_dir_update_taken(i_dir_update_taken_q),
+      .i_pd_redirect(i_pd_redirect_q),
+      .i_pd_redirect_taken(i_pd_redirect_taken_q),
+      .i_pd_redirect_target(i_pd_redirect_target_q),
+      .i_pd_redirect_ras_push(i_pd_redirect_ras_push_q),
+      .i_pd_redirect_ras_pop(i_pd_redirect_ras_pop_q),
+      .i_pd_redirect_ras_link(i_pd_redirect_ras_link_q),
+      .i_pd_backing_refresh(i_pd_backing_refresh_q),
+      .i_pd_backing_refresh_pc(i_pd_backing_refresh_pc_q),
+      .o_pc(program_counter),
+      .o_fetch_replay_consume(fetch_replay_consume),
+      .o_fetch_live_claim(),
+      .o_f1_owner_wait(f1_owner_wait),
+      .o_fetch_need_word1(fetch_need_word1),
+      .o_fetch_pa0(fetch_pa0),
+      .o_fetch_pa1(fetch_pa1),
+      .o_fetch_split_hint(fetch_split_hint),
+      .o_fetch_pa_valid(fetch_pa_valid),
+      .o_fetch_fault0(fetch_fault0),
+      .o_fetch_fault0_page(fetch_fault0_page),
+      .o_fetch_fault1(fetch_fault1),
+      .o_fetch_fault1_page(fetch_fault1_page),
+      .o_fetch_line_after_ok(fetch_line_after_ok),
+      .o_fetch_redirect(),
+      .o_fetch_cached_retarget(fetch_cached_retarget),
+      .o_fetch_xret_retarget(fetch_xret_retarget),
+      .o_fetch_pa_hold(),
+      .o_fetch_pa_hold_copy(),
+      .i_fetch_translation_active(i_fetch_translation_active_q),
+      .i_fetch_priv_u(i_fetch_priv_u_q),
+      .i_fetch_asid(i_fetch_asid_q),
+      .i_tlb_invalidate(i_tlb_invalidate_q),
+      .i_tlb_flush(i_tlb_flush_q),
+      .o_walk_req_valid(o_walk_req_valid_d),
+      .i_walk_req_ready(i_walk_req_ready_q),
+      .o_walk_vpn(o_walk_vpn_d),
+      .i_walk_resp_valid(i_walk_resp_valid_q),
+      .i_walk_resp(i_walk_resp_q),
+      .o_from_if_to_pd(o_from_if_to_pd_d),
+      .o_from_if_to_pd_2(o_from_if_to_pd_2_d),
+      .o_backing_hit(o_backing_hit_d),
+      .o_backing_compressed(o_backing_compressed_d),
+      .o_backing_return(o_backing_return_d),
+      .o_backing_target(o_backing_target_d),
+      .o_backing_slot2_return_by_size(o_backing_slot2_return_by_size_d),
+      .o_backing_slot2_target_by_size(o_backing_slot2_target_by_size_d),
+      .o_slot1_has_control_flow(o_slot1_has_control_flow_d),
+      .o_slot1_is_indirect(o_slot1_is_indirect_d),
+      .o_width_events(o_width_events_d),
+      .i_tage_hist(i_tage_hist_q),
+      .i_tage_hist_fold(i_tage_hist_fold_q),
+      .i_itt_hist(i_itt_hist_q),
+      .i_tage_train_valid(i_tage_train_valid_q),
+      .i_tage_train_lookup(i_tage_train_lookup_q),
+      .i_tage_train_bank(i_tage_train_bank_q),
+      .i_tage_train_alt_taken(i_tage_train_alt_taken_q),
+      .i_tage_train_taken(i_tage_train_taken_q),
+      .i_tage_train_mispredicted(i_tage_train_mispredicted_q),
+      .o_tage_hist_push(o_tage_hist_push_d),
+      .o_tage_hist_restore_arm(o_tage_hist_restore_arm_d),
+      .o_tage_fetch_path_bits(o_tage_fetch_path_bits_d),
+      .o_tage_slot_valid(o_tage_slot_valid_d),
+      .o_tage_slot_lookup(o_tage_slot_lookup_d),
+      .o_tage_slot_lookup_2(o_tage_slot_lookup_2_d),
+      .o_tage_lookup_hist(o_tage_lookup_hist_d),
+      .i_itt_train_valid(i_itt_train_valid_q),
+      .i_itt_train_lookup(i_itt_train_lookup_q),
+      .i_itt_train_bank(i_itt_train_bank_q),
+      .i_itt_train_target(i_itt_train_target_q),
+      .i_itt_train_mispredicted(i_itt_train_mispredicted_q),
+      .o_itt_slot_lookup(o_itt_slot_lookup_d),
+      .o_itt_slot_lookup_2(o_itt_slot_lookup_2_d),
+      .o_itt_hit(o_itt_hit_d),
+      .o_itt_target(o_itt_target_d)
+  );
+  fetch_provider #(
+      .LINE_BYTES(NormalFetchBytes),
+      .LINE_ID_BITS(1),
+      .VICTIM_LINES(CACHE_NORMAL_MEMORY ? NORMAL_FETCH_LINES : 0),
+      .DIRECT_LOOKUP(CACHE_NORMAL_MEMORY),
+      .ENABLE_RESPONSE_ERRORS(1'b1),
+      .PAIRED_PROVIDER(1'b1),
+      .CACHED_PROVIDER(1'b0)
+  ) uncached_fetch (
+      .i_clk(i_clk),
+      .i_rst(rst_self),
+      .i_pc(program_counter),
+      .i_pa0(fetch_pa0),
+      .i_pa1(fetch_pa1),
+      .i_pa_valid(fetch_pa_valid),
+      .i_fault0(fetch_fault0),
+      .i_fault0_page(fetch_fault0_page),
+      .i_fault1(fetch_fault1),
+      .i_fault1_page(fetch_fault1_page),
+      .i_line_after_ok(CACHE_NORMAL_MEMORY && fetch_line_after_ok),
+      .i_retarget(fetch_cached_retarget || split_retarget_q),
+      .i_xret_retarget(1'b0),
+      .i_fetch_replay_consume(fetch_replay_consume),
+      .i_need_word1(fetch_need_word1),
+      .i_pipeline_stall(pipeline_stall || fetch_fatal_q[1]),
+      .o_instr(fetch_instr[0]),
+      .o_instr_sideband(fetch_sideband[0]),
+      .o_pc_metadata_by_parity(fetch_metadata[0]),
+      .o_pc_pairability_by_parity(fetch_pairability[0]),
+      .o_slot2_start_valid_lo_by_parity(fetch_slot2_valid[0]),
+      .o_instr_bank_sel_r(fetch_bank[0]),
+      .o_served_word(served_word[0]),
+      .o_served_last_word(served_last[0]),
+      .o_served_prev_word(served_prev[0]),
+      .o_served_prev_word_valid(served_prev_valid[0]),
+      .o_served_fault0(served_fault0[0]),
+      .o_served_fault0_page(served_page0[0]),
+      .o_served_fault1(served_fault1[0]),
+      .o_served_fault1_page(served_page1[0]),
+      .o_instr_word1_ready(fetch_word1_ready[0]),
+      .o_instr_valid(fetch_valid[0]),
+      .o_instr_valid_next(),
+      .i_l1i_miss_outstanding(1'b0),
+      .o_perf_miss_stall(),
+      .o_line_req_valid(o_fetch_req_valid_d),
+      .i_line_req_ready(i_fetch_req_ready_q),
+      .o_line_req_write(),
+      .o_line_req_addr(o_fetch_req_addr_d),
+      .o_line_req_wdata(),
+      .o_line_req_wstrb(),
+      .o_line_req_id(o_fetch_req_id_d),
+      .i_line_resp_valid(i_fetch_resp_valid_q),
+      .i_line_resp_error(i_fetch_resp_error_q),
+      .i_line_resp_id(i_fetch_resp_id_q),
+      .i_line_resp_rdata(i_fetch_resp_data_q),
+      .i_invalidate(normal_fetch_invalidate)
+  );
+  fetch_provider #(
+      .LINE_BYTES(32),
+      .LINE_ID_BITS(4),
+      .VICTIM_LINES(64),
+      .DIRECT_LOOKUP(1'b1),
+      .ENABLE_RESPONSE_ERRORS(1'b1),
+      .PAIRED_PROVIDER(1'b1),
+      .CACHED_PROVIDER(1'b1)
+  ) cached_fetch (
+      .i_clk(i_clk),
+      .i_rst(rst_self),
+      .i_pc(program_counter),
+      .i_pa0(fetch_pa0),
+      .i_pa1(fetch_pa1),
+      .i_pa_valid(fetch_pa_valid),
+      .i_fault0(fetch_fault0),
+      .i_fault0_page(fetch_fault0_page),
+      .i_fault1(fetch_fault1),
+      .i_fault1_page(fetch_fault1_page),
+      .i_line_after_ok(fetch_line_after_ok),
+      .i_retarget(fetch_cached_retarget || split_retarget_q),
+      .i_xret_retarget(fetch_xret_retarget),
+      .i_fetch_replay_consume(fetch_replay_consume),
+      .i_need_word1(fetch_need_word1),
+      .i_pipeline_stall(pipeline_stall || fetch_fatal_q[2]),
+      .o_instr(fetch_instr[1]),
+      .o_instr_sideband(fetch_sideband[1]),
+      .o_pc_metadata_by_parity(fetch_metadata[1]),
+      .o_pc_pairability_by_parity(fetch_pairability[1]),
+      .o_slot2_start_valid_lo_by_parity(fetch_slot2_valid[1]),
+      .o_instr_bank_sel_r(fetch_bank[1]),
+      .o_served_word(served_word[1]),
+      .o_served_last_word(served_last[1]),
+      .o_served_prev_word(served_prev[1]),
+      .o_served_prev_word_valid(served_prev_valid[1]),
+      .o_served_fault0(served_fault0[1]),
+      .o_served_fault0_page(served_page0[1]),
+      .o_served_fault1(served_fault1[1]),
+      .o_served_fault1_page(served_page1[1]),
+      .o_instr_word1_ready(fetch_word1_ready[1]),
+      .o_instr_valid(fetch_valid[1]),
+      .o_instr_valid_next(),
+      .i_l1i_miss_outstanding(i_miss_outstanding_q),
+      .o_perf_miss_stall(o_l1i_fetch_miss_stall_d),
+      .o_line_req_valid(o_iup_req_valid_d),
+      .i_line_req_ready(i_iup_req_ready_q),
+      .o_line_req_write(o_iup_req_write_d),
+      .o_line_req_addr(o_iup_req_addr_d),
+      .o_line_req_wdata(o_iup_req_wdata_d),
+      .o_line_req_wstrb(o_iup_req_wstrb_d),
+      .o_line_req_id(o_iup_req_id_d),
+      .i_line_resp_valid(i_iup_resp_valid_q),
+      .i_line_resp_error(i_iup_resp_error_q),
+      .i_line_resp_id(i_iup_resp_id_q),
+      .i_line_resp_rdata(i_iup_resp_data_q),
+      .i_invalidate(fence_i_flush)
+  );
+
+endmodule

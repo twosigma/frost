@@ -73,9 +73,9 @@ class FullCluster(ZeroCluster):
     async def tick(self, count: int = 1) -> None:
         """Advance, checking zero ownership and counting write completions."""
         for _ in range(count):
-            if self.get("o_write_done"):
-                self.dones += 1
             if not self.get("i_rst"):
+                if self.get("o_write_done"):
+                    self.dones += 1
                 if self.get("o_agent_g_valid"):
                     self.agent_grants.append(
                         unpack(self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1))

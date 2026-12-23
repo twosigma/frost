@@ -97,7 +97,7 @@ opening the target. The CPU starts when the image-reset timer expires
 | `--expected-build-config-sha256 HASH` | With `--skip-build`, require the configuration hash reported by `--build-only` for a single-ELF application |
 | `--vlen BITS` | Override `VEC_VLEN` for vector-width applications (`128`, `256`, or `512`; `vec_state_test` also accepts `0` for scalar). With `linux_boot` on a VCU118 `--vector` image built with `build.py --vlen`, names Zvl32b up to Zvl<BITS>b in the device tree |
 | `--vec-advertise` / `--no-vec-advertise` | Override `VEC_ADVERTISE` (`1` or `0`) for `vec_state_test` |
-| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration. Vector mode selects the vector CPU clock, enables the vector-unit applications, defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. X3 always uses the vector configuration. |
+| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration. Vector mode selects the vector CPU clock, enables the vector-unit applications, defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. For X3 the loader always uses the vector configuration and has no option for an image built with `build.py x3 --no-vector`. |
 
 `--debug` and `--skip-build` apply to single-ELF applications. With
 `--build-only`, composite applications `linux_boot` and `opensbi_smoke`
@@ -172,8 +172,17 @@ to handle. The `misaligned_test` program requires the engine.
 
 ## Vector unit
 
-X3 always includes the 256-bit vector unit with `misa.V` advertised. VCU118
-leaves the vector unit off by default; `./fpga/build/build.py vcu118 --vector`
+X3 includes the 256-bit vector unit with `misa.V` advertised by default.
+`./fpga/build/build.py x3 --no-vector` synthesizes X3 without the unit
+(`VECTOR=0`, `VECTOR_ADVERTISE=0`). The setting is recorded with the
+synthesized checkpoint: a resumed build must give the same choice, so a plain
+`x3` command does not resume a `--no-vector` checkpoint. A `--no-vector` build
+does not refresh the utilization table in the top-level README. The loader and
+`hw_regression.py` have no matching option and treat every X3 image as the
+vector configuration, including the device tree they build for Linux, so use
+the default image for vector applications and Linux.
+
+VCU118 leaves the vector unit off by default; `./fpga/build/build.py vcu118 --vector`
 enables it (`VLEN=256`, `VECTOR=1`, `VECTOR_ADVERTISE=1`), places
 `gen_vector_unit.u_vec_unit` in its own SLR1 pblock (`pblock_vec_slr1`, via
 `boards/vcu118/constr/vcu118_vector.xdc`), selects the matching VCU118
@@ -187,6 +196,18 @@ supports only scalar and default `VLEN=256` images.
 See the [VCU118 guide](../boards/vcu118/README.md).
 
 For X3, `--normal-fetch-lines 256` retains the default 8 KiB instruction cache for Normal memory. `--normal-fetch-lines 512` selects 16 KiB without changing the DDR L1I capacity. The capacity is recorded with the synthesized checkpoint; resumed builds must request the same value. Simulation exposes the corresponding `NORMAL_FETCH_LINES` top-level parameter.
+
+## Cluster memory links
+
+`./fpga/build/build.py vcu118 --memory-link-stages N` (0 to 3, default 0) sets
+the register stages on the links around the cluster memory at synthesis.
+`--split-cluster-slr1` also places the cluster memory in SLR1 and checks the
+SLR crossings after placement. It needs two or more stages. X3 builds reject a
+nonzero stage count and the split. See the
+[VCU118 guide](../boards/vcu118/README.md#cluster-memory-in-slr1) and the
+[link protocol](../hw/rtl/cpu_top/README.md#hart-and-cluster-memory-links). The
+split has been checked on netlist models only. Vivado has not yet run on this
+layout.
 
 ## Profiling counters
 
@@ -556,7 +577,8 @@ After a new synthesis, resume at `opt`. Copy a build directory as a whole.
 Resumes verify the saved configuration, checkpoint hashes, Tcl scripts and
 constraints back to synthesis. Rebuild from synthesis if those inputs change
 or the stage records are missing. VCU118 inherits its recorded vector mode,
-width, clock and misalignment policy. Conflicting options stop the build.
+width, clock, misalignment policy, link stages and cluster floorplan.
+Conflicting options stop the build.
 `build.py --help` describes every step, option, and default.
 
 ```bash
@@ -771,8 +793,8 @@ for every board. This includes block-design logic synthesized with the top.
 Out-of-context IP synthesis runs finish before the script sets these rules.
 The [strict elaboration
 check](../tests/README.md#strict-systemverilog-elaboration) also checks the
-X3 and opt-in VCU118 vector configurations and simulation vector lengths 128,
-256, and 512.
+X3 and opt-in VCU118 vector configurations, the X3 board top without the vector
+unit, and simulation vector lengths 128, 256, and 512.
 
 To add a board, follow the
 [board checklist](../boards/README.md#adding-support-for-new-boards). To add an

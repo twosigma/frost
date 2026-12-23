@@ -81,6 +81,7 @@ VECTOR_SHARDS = frozenset(STRING_CI_NAMES) | frozenset(
         "Vector crypto interrupts",
         "Vector profile checks",
         "Vector programs, scalar comparisons",
+        "Vector programs, utilization",
         "Vector programs, FP software shapes VLEN128",
         "Vector programs, FP software shapes VLEN256",
         "Vector programs, FP software shapes VLEN512",
@@ -96,6 +97,7 @@ SPLIT_DEFAULT_SHARDS = frozenset(
         "Vector programs, memory and strides",
         "Vector programs",
         "Vector programs, scalar comparisons",
+        "Vector programs, utilization",
         "Vector programs, FP software shapes VLEN128",
         "Vector programs, FP software shapes VLEN256",
         "Vector programs, FP software shapes VLEN512",
@@ -287,6 +289,14 @@ def test_vector_comparisons_use_dedicated_normal_build_shards(
     assert set().union(*(shard.cases for shard in selected)) == comparisons
     if program == "vec_perf_bench_shapes":
         assert all(len(shard.cases) == 1 for shard in selected)
+
+
+def test_vector_utilization_runs_once(real_program_shards: list[ProgramShard]) -> None:
+    """Use one worker with the cached DDR model and default initialization."""
+    (shard,) = [s for s in real_program_shards if "vec_util_matrix" in s.cases]
+    assert shard.tier == "bram" and not shard.coverage
+    assert shard.name == "Vector programs, utilization"
+    assert shard.workers == 1 and shard.cases == {"vec_util_matrix"}
 
 
 def test_string_correctness_runs_every_piece_at_every_width(
@@ -514,6 +524,7 @@ def test_registered_programs_have_one_ci_shard(
         "vec_perf_bench_v128",
         "vec_perf_bench_v256",
         "vec_perf_bench_v512",
+        "vec_util_matrix",
         "walk_past_test_fetch_fuzz",
     } | {part.test_name(width) for part in STRING_SHARDS for width in (128, 256, 512)}
     assert DDR_TIER_EXCLUDE <= bram_axis_only <= set(REAL_PROGRAM_TESTS)
@@ -876,7 +887,7 @@ def test_vector_comparison_allowances_cover_measured_runs(
         f"{program}_v{width}"
         for program in ("vec_perf_bench", "vec_perf_bench_shapes")
         for width in (128, 256, 512)
-    }
+    } | {"vec_util_matrix"}
     assert measured.keys() == names
     for shard in real_program_shards:
         if shard.tier != "bram" or not shard.cases & names:

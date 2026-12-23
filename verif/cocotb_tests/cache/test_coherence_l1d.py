@@ -774,7 +774,9 @@ async def snapshot_with_home_bytes_ready(dut: Any) -> None:
         retained = first_probe == 3
         state = 3 if retained else 2
         for opcode, after, data_valid, clocks in (
-            (first_probe, state, 1, 6),
+            # The previous trial ends with a clear snapshot. Defer the
+            # next ProbeRead by one cycle before its resident lookup.
+            (first_probe, state, 1, 6 if retained else 7),
             (3, state, 0, 3),
             (1, 0, int(retained), 6 if retained else 4),
             (3, 0, 0, 3),

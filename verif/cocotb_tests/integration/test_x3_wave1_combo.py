@@ -30,6 +30,9 @@ LINE = 64
 DATA = 0x8200_0000
 COPY = 0x8300_0000
 COLD = 0x8400_0000
+# Loaded beside the racing stores, at L1D set indices that DATA's lines do
+# not use.
+RACE = 0x8500_0800
 
 
 def pattern(lines: int, salt: int = 0) -> bytes:
@@ -200,11 +203,13 @@ async def vector_prefetch_ddr_top_aperture_clamp(dut: Any) -> None:
 
 @cocotb.test()
 async def combo_prefetch_dma_l0store_write_overlap_race(dut: Any) -> None:
-    """Keep prefetched lines live across CMOs and race cached stores against coherent DMA."""
+    """Keep prefetched lines live across CMOs and race stores and loads against DMA."""
     s = Combo(dut)
     original = pattern(16)
     expected = bytearray(original)
     s.seed(DATA, original)
+    race = pattern(16, 57)
+    s.seed(RACE, race)
     split = 8 * LINE
     dma_base = DATA + split
     inval, flush = DATA + 4 * LINE, DATA + 6 * LINE
@@ -221,15 +226,25 @@ async def combo_prefetch_dma_l0store_write_overlap_race(dut: Any) -> None:
     # Give the hart a private copy of a prefetched DMA destination.
     warm = BOOT + 4 * len(body)
     body += [load(20, 10, 0, 3), FENCE]
+    # Follow each store with a load of a line nothing else accesses. Those
+    # loads give the L1D grants and lookups of their own to start behind the
+    # store writes, so write overlap does not depend on one exact timing.
+    body += literal(12, RACE)
+    race_loads: dict[int, int] = {}
     for off in range(0, split, LINE):
-        body += [store(5, 9, off, 3), load(21, 9, off + 32, 3)]
+        body += [store(5, 9, off, 3), load(21, 9, off + 32, 3), load(24, 12, off, 3)]
+        race_loads[BOOT + 4 * (len(body) - 1)] = off
         expected[off : off + 8] = VALUE.to_bytes(8, "little")
     # Separate the byte stores so the write buffer cannot combine them
     # with the dword allocations before they reach L0.
     body += [FENCE]
     for off in range(0, split, LINE):
-        body += [store(5, 9, off + 3, 0)]
+        body += [store(5, 9, off + 3, 0), load(24, 12, split + off, 3)]
+        race_loads[BOOT + 4 * (len(body) - 1)] = split + off
         expected[off + 3] = VALUE & 255
+    # The flag poll retires only once the stores above are done.
+    body += [FENCE]
+    poll = BOOT + 4 * len(body)
     # Order subsequent consumers after the last external write response.
     body += [load(14, 11, 0, 2), atomics.branch("beq", 14, 0, -4).word, FENCE]
     after = BOOT + 4 * len(body)
@@ -295,11 +310,18 @@ async def combo_prefetch_dma_l0store_write_overlap_race(dut: Any) -> None:
     assert hits["train_vector"] >= 8 and hits["pf_req_fired"] >= 4
     assert maintenance == [(13, inval), (12, flush)]  # InvalBlock, FlushBlock
     dma_active = True
-    for addr in range(dma_base, DATA + len(original), 32):
-        off = addr - DATA
-        payload = bytes(b ^ 0xA5 for b in original[off : off + 32])
-        await s.dma(addr, int.from_bytes(payload, "little"), strobe=0xFFFF_FFFF)
-        expected[off : off + 32] = payload
+    # Rewrite the destinations until the program reaches its flag poll, so the
+    # stores and loads above run against DMA traffic whatever the timing.
+    for _ in range(8):
+        for addr in range(dma_base, DATA + len(original), 32):
+            off = addr - DATA
+            payload = bytes(b ^ 0xA5 for b in original[off : off + 32])
+            await s.dma(addr, int.from_bytes(payload, "little"), strobe=0xFFFF_FFFF)
+            expected[off : off + 32] = payload
+        if s.retired[poll]:
+            break
+    else:
+        raise AssertionError("the program did not reach its flag poll during DMA")
     dma_active = False
     s.memory[FLAG] = 1
     await s.finish(16000)
@@ -314,6 +336,10 @@ async def combo_prefetch_dma_l0store_write_overlap_race(dut: Any) -> None:
         got = s.result(scalar + 4 * i, 22)
         want = int.from_bytes(expected[off : off + 8], "little")
         assert got == want, (hex(DATA + off), hex(got), hex(want))
+    for pc, off in race_loads.items():
+        got = s.result(pc, 24)
+        want = int.from_bytes(race[off : off + 8], "little")
+        assert got == want, (hex(RACE + off), hex(got), hex(want))
     await check_image(
         s, COPY, original[:split] + bytes(expected[split:]) + bytes(expected)
     )

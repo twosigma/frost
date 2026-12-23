@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import shutil
 import stat
 import struct
 import subprocess
@@ -670,17 +671,13 @@ def test_vector_device_tree_matches_board(board: str, tmp_path: Path) -> None:
         assert extensions[extensions.index("zkt") + 1] == "zvbb"
         assert extensions[extensions.index("smaia") - 1] == "zvl256b"
     top = (REPO_ROOT / f"boards/{board}/{board}_frost.sv").read_text()
-    if board == "x3":
-        assert re.search(r"\.VECTOR\(1'b1\)", top)
-        assert re.search(r"\.VECTOR_ADVERTISE\(1'b1\)", top)
-        assert re.search(r"\.VLEN\(256\)", top)
-    else:
-        assert re.search(r"\bparameter\s+bit\s+VECTOR\s*=\s*1'b0\b", top)
-        assert re.search(r"\bparameter\s+bit\s+VECTOR_ADVERTISE\s*=\s*1'b0\b", top)
-        assert re.search(r"\.VECTOR\s*\(\s*VECTOR\s*\)", top)
-        assert re.search(r"\.VECTOR_ADVERTISE\s*\(\s*VECTOR_ADVERTISE\s*\)", top)
-        assert re.search(r"\bparameter\s+int\s+unsigned\s+VLEN\s*=\s*256\b", top)
-        assert re.search(r"\.VLEN\s*\(\s*VLEN\s*\)", top)
+    default, advertise = ("1'b1", "VECTOR") if board == "x3" else ("1'b0", "1'b0")
+    assert re.search(rf"\bparameter\s+bit\s+VECTOR\s*=\s*{default}\b", top)
+    assert re.search(rf"\bparameter\s+bit\s+VECTOR_ADVERTISE\s*=\s*{advertise}\b", top)
+    assert re.search(r"\.VECTOR\s*\(\s*VECTOR\s*\)", top)
+    assert re.search(r"\.VECTOR_ADVERTISE\s*\(\s*VECTOR_ADVERTISE\s*\)", top)
+    assert re.search(r"\bparameter\s+int\s+unsigned\s+VLEN\s*=\s*256\b", top)
+    assert re.search(r"\.VLEN\s*\(\s*VLEN\s*\)", top)
     subsystem = (REPO_ROOT / "boards/xilinx_frost_subsystem.sv").read_text()
     assert ".VECTOR_ADVERTISE(VECTOR_ADVERTISE)" in subsystem
 
@@ -779,6 +776,30 @@ def test_packer_dot4_flags_with_supplied_dtb(
     packer.compile_dtb(dts, tmp_path, "dtc")
     with pytest.raises(ValueError, match="riscv,isa-extensions does not match"):
         pack("mixed", "--dtb", str(tmp_path / "frost.dtb"), "--zvdot4a8i")
+
+
+@pytest.mark.parametrize("rolling", ["0", "1"])
+def test_bf16_device_tree(monkeypatch: pytest.MonkeyPatch, rolling: str) -> None:
+    """Both ISA properties keep only released features when Zvfh is disabled."""
+    for name in ("FROST_ZFBFMIN", "FROST_VECTOR_ZVFBFMIN", "FROST_VECTOR_ZVFBFWMA"):
+        monkeypatch.setenv(name, "1")
+    monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", rolling)
+    monkeypatch.setenv("FROST_VECTOR_ZVFH", "0")
+    packer = _load_module(SBI_PACKER)
+    dts = packer.gen_dts(
+        clk_hz=162_500_000,
+        initrd_range=None,
+        bootargs="",
+        model="test",
+        board="vcu118",
+        vector=True,
+    )
+    isa = re.search(r'riscv,isa = "([^"]+)"', dts)
+    extensions = re.search(r"riscv,isa-extensions = ([^;]+);", dts)
+    assert isa is not None and extensions is not None
+    for tokens in (isa[1].split("_"), re.findall(r'"([^"]+)"', extensions[1])):
+        assert {"zfhmin", "zvfhmin"}.issubset(tokens)
+        assert {"zvfh", "zfbfmin", "zvfbfmin", "zvfbfwma"}.isdisjoint(tokens)
 
 
 @pytest.mark.parametrize("vlen", [128, 256, 512])
@@ -1725,6 +1746,17 @@ def test_sbi_pmu_maps_match_flash_tree(
             _fdt_cells(tmp_path / "frost.dtb", "/pmu", f"riscv,{property_name}")
         )
     assert tables[0] == tables[1]
+    if property_name == "raw-event-to-mhpmcounters":
+        cells = tables[0]
+        for code in range(0x20, 0x30):
+            matches = [
+                counters
+                for high, low, mask_hi, mask_lo, counters in zip(
+                    *(cells[j::5] for j in range(5)), strict=True
+                )
+                if high == 0 and mask_hi == 0xFFFFFFFF and code & mask_lo == low
+            ]
+            assert matches == ([0x7F8] if vector else [])
 
 
 @pytest.mark.parametrize("board", ["x3", "vcu118"])
@@ -4154,3 +4186,169 @@ def test_qemu_ci_requires_every_boot_marker(
         tmp_path, qemu_boot_script, changed_boot=QEMU_BOOTS[2], edit=edit
     )
     assert result.returncode != 0, result.stdout + result.stderr
+
+
+# What the default userspace installs: the overlay's files and every package
+# install destination. A file in neither list fails the guard below until it is
+# added here on purpose.
+DEFAULT_OVERLAY = "board/frost/rootfs-overlay-mmu"
+DEFAULT_OVERLAY_FILES = {
+    "etc/default/dropbear",
+    "etc/init.d/S01seedrng",
+    "etc/init.d/S45frost-net",
+    "etc/inittab",
+}
+DEFAULT_PACKAGE_FILES = {
+    "usr/bin/frost_isa_probe",
+    "usr/bin/frost_nettest",
+    "usr/bin/frost_sigprobe",
+    "usr/bin/frost_stress",
+    "usr/bin/frost_supm_probe",
+}
+
+
+def _check_no_rva23_in_default_images(external: Path, scripts: list[Path]) -> None:
+    """Refuse a suite artifact, or an unlisted file, in what a default image installs."""
+    suite = _load_script(
+        "rva23_linux",
+        REPO_ROOT / "tests" / "rva23_linux.py",
+        REPO_ROOT / "verif",
+        REPO_ROOT,
+    )
+    artifacts = suite.GUEST_ARTIFACTS
+    words = re.compile(
+        rb"(?<![\w-])(?:%s)(?![\w-])"
+        % b"|".join(re.escape(name.encode()) for name in artifacts)
+    )
+    # Only install commands, overlays and image scripts put files in a root.
+    sources = external / "package" / "frost-stress" / "src"
+    inputs = sorted(
+        path
+        for path in external.rglob("*")
+        if (path.is_symlink() or path.is_file())
+        and path.suffix not in (".md", ".pyc")
+        and not path.is_relative_to(sources)
+    )
+    for path in [*inputs, *scripts]:
+        posix = path.as_posix()
+        assert "rva23" not in path.name, path
+        for name in artifacts:
+            # The file itself, or an intermediate such as "<name>.payload.o".
+            assert not path.name.startswith(name + "."), path
+            assert posix != name and not posix.endswith("/" + name), path
+        data = (
+            os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()
+        )
+        assert b"rva23" not in data, path
+        found = words.search(data)
+        assert not found, (path, found)
+
+    overlay = external / DEFAULT_OVERLAY
+    installed = {
+        path.relative_to(overlay).as_posix()
+        for path in overlay.rglob("*")
+        if path.is_symlink() or not path.is_dir()
+    }
+    assert installed == DEFAULT_OVERLAY_FILES, installed ^ DEFAULT_OVERLAY_FILES
+    packaged = {
+        destination
+        for makefile in external.glob("package/*/*.mk")
+        for destination in re.findall(r"\$\(TARGET_DIR\)/(\S+)", makefile.read_text())
+    }
+    assert packaged == DEFAULT_PACKAGE_FILES, packaged ^ DEFAULT_PACKAGE_FILES
+    config = (external / "configs" / "frost_rv64_defconfig").read_text()
+    assert re.findall(r'^BR2_ROOTFS_OVERLAY="([^"]*)"$', config, re.M) == [
+        "$(BR2_EXTERNAL_FROST_PATH)/" + DEFAULT_OVERLAY
+    ], "another overlay needs its files listed here"
+    hooks = "POST_BUILD_SCRIPT|POST_FAKEROOT_SCRIPT|SKELETON_CUSTOM"
+    assert not re.search(rf"^BR2_ROOTFS_(?:{hooks})", config, re.M), (
+        "a script or skeleton can install unlisted files"
+    )
+
+
+def test_default_images_leave_out_the_rva23_suites() -> None:
+    """The RVA23 launcher and payloads are built on request, never packaged."""
+    external = REPO_ROOT / "linux" / "buildroot-external"
+    assert POST_IMAGE.is_relative_to(external) and POST_IMAGE.is_file()
+    _check_no_rva23_in_default_images(external, [DEBIAN_KERNEL, LINUX_BOOT_MAKEFILE])
+
+
+@pytest.mark.parametrize(
+    "placed",
+    [
+        f"{DEFAULT_OVERLAY}/usr/lib/libstatefixture.so",
+        f"{DEFAULT_OVERLAY}/usr/bin/gcc-O2-pie",
+        f"{DEFAULT_OVERLAY}/usr/bin/gcc-O2-static",
+        f"{DEFAULT_OVERLAY}/usr/bin/clang-O3-static.payload.o",
+        f"{DEFAULT_OVERLAY}/usr/bin/frost_rva23_launch",
+        f"{DEFAULT_OVERLAY}/opt/negative/missing",
+        # A renamed artifact has no telling name, but the overlay is listed.
+        f"{DEFAULT_OVERLAY}/usr/lib/libstate.so",
+    ],
+)
+def test_default_image_guard_rejects_overlay_files(tmp_path: Path, placed: str) -> None:
+    """A suite artifact dropped into a copy of the default overlay is caught."""
+    external = tmp_path / "external"
+    shutil.copytree(
+        REPO_ROOT / "linux" / "buildroot-external",
+        external,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    _check_no_rva23_in_default_images(external, [])
+    target = external / placed
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"\x7fELF")
+    with pytest.raises(AssertionError, match=re.escape(target.name)):
+        _check_no_rva23_in_default_images(external, [])
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "$(INSTALL) -D $(@D)/libstatefixture.so $(TARGET_DIR)/usr/lib/libstate.so",
+        "cp $(@D)/clang-O2-pie $(TARGET_DIR)/usr/bin/check",
+        "$(INSTALL) -D $(@D)/other $(TARGET_DIR)/usr/bin/frost_other",
+    ],
+)
+def test_default_image_guard_rejects_install_commands(
+    tmp_path: Path, command: str
+) -> None:
+    """A package that installs a suite artifact, or an unlisted file, is caught."""
+    external = tmp_path / "external"
+    shutil.copytree(
+        REPO_ROOT / "linux" / "buildroot-external",
+        external,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    package = external / "package" / "extra"
+    package.mkdir()
+    (package / "extra.mk").write_text(
+        f"define EXTRA_INSTALL_TARGET_CMDS\n\t{command}\nendef\n"
+    )
+    with pytest.raises(AssertionError):
+        _check_no_rva23_in_default_images(external, [])
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        'BR2_ROOTFS_POST_BUILD_SCRIPT="/elsewhere/install.sh"',
+        'BR2_ROOTFS_POST_FAKEROOT_SCRIPT="/elsewhere/install.sh"',
+        "BR2_ROOTFS_SKELETON_CUSTOM=y",
+        'BR2_ROOTFS_OVERLAY="/elsewhere/overlay"',
+    ],
+)
+def test_default_image_guard_rejects_other_install_routes(
+    tmp_path: Path, setting: str
+) -> None:
+    """Another hook, skeleton or overlay could install files nothing lists."""
+    external = tmp_path / "external"
+    shutil.copytree(
+        REPO_ROOT / "linux" / "buildroot-external",
+        external,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    defconfig = external / "configs" / "frost_rv64_defconfig"
+    defconfig.write_text(defconfig.read_text() + setting + "\n")
+    with pytest.raises(AssertionError, match="unlisted files|listed here"):
+        _check_no_rva23_in_default_images(external, [])

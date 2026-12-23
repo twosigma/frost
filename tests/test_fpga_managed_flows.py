@@ -2476,7 +2476,7 @@ def test_board_vector_config_reads_rtl_defaults_and_variants(tmp_path: Path) -> 
     # Live repository checks: X3 has a 256-bit vector unit; VCU118 matches its RTL.
     live_x3_vlen, live_x3_adv = loader.board_vector_config("x3")
     assert live_x3_vlen == 256
-    assert isinstance(live_x3_adv, bool)
+    assert live_x3_adv is True
     live_vcu_vlen, live_vcu_adv = loader.board_vector_config("vcu118")
     assert live_vcu_vlen in loader.SUPPORTED_VEC_STATE_VLENS
     if live_vcu_vlen == 0:
@@ -2488,6 +2488,26 @@ def test_board_vector_config_reads_rtl_defaults_and_variants(tmp_path: Path) -> 
         _write_vector_board_repo(repo, x3_vlen=width, x3_advertise=advertise)
         assert loader.board_vector_config("x3", project_root=repo) == (width, advertise)
         assert loader.board_vector_config("vcu118", project_root=repo) == (0, False)
+
+    # A top that binds its own parameters, one of them defaulting to another.
+    for vector, expected in ((1, (128, True)), (0, (0, False))):
+        repo = tmp_path / f"x3_params_{vector}"
+        _write_vector_board_repo(repo)
+        (repo / "boards/x3/x3_frost.sv").write_text(
+            "module x3_frost #(\n"
+            f"    parameter bit VECTOR = 1'b{vector},\n"
+            "    parameter int unsigned VLEN = 128,\n"
+            "    parameter bit VECTOR_ADVERTISE = VECTOR\n"
+            ") ();\n"
+            "  xilinx_frost_subsystem #(\n"
+            "      .VECTOR(VECTOR),\n"
+            "      .VLEN(VLEN),\n"
+            "      .VECTOR_ADVERTISE(VECTOR_ADVERTISE)\n"
+            "  ) subsystem ();\n"
+            "endmodule\n",
+            encoding="utf-8",
+        )
+        assert loader.board_vector_config("x3", project_root=repo) == expected
 
     # VCU118 with Verible-aligned parameter references and direct literals.
     for via_param, advertise in ((True, False), (True, True), (False, True)):

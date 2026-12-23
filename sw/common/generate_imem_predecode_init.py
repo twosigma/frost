@@ -18,8 +18,8 @@
 
 The instruction memory is split into even and odd word banks, and each bank's
 data into a 28-bit cold block-RAM image and a four-bit frontend-hot image of
-word bits ``{15, 10, 7, 6}``. Each word also has an 80-bit predecode sideband:
-twelve fetch-control predicates plus, for each halfword, the full 32-bit RVC
+word bits ``{15, 10, 7, 6}``. Each word also has an 86-bit predecode sideband:
+eighteen fetch-control predicates plus, for each halfword, the full 32-bit RVC
 expansion, its illegal flag, and an indirect-jump flag. Expansion bits
 [19:15] (rs1) are split between the source-hot lane (rs1[2:1]) and the
 rs1-rest lane. Bits [24:20] have their own lane; RVC-extra holds the rest,
@@ -57,7 +57,7 @@ OPC_STORE_FP = 0b0100111
 OPC_BRANCH = 0b1100011
 OPC_JAL = 0b1101111
 OPC_JALR = 0b1100111
-SIDEBAND_WIDTH = 80
+SIDEBAND_WIDTH = 86
 FAST_REPLICA_WIDTH = 4
 PC_METADATA_REPLICA_WIDTH = 4
 COLD_DATA_WIDTH = 28
@@ -82,6 +82,12 @@ SB_RVC_RS1_REST_LO_LSB = 26
 SB_RVC_RS1_REST_HI_LSB = 29
 SB_IS_INDIRECT_LO = 78
 SB_IS_INDIRECT_HI = 79
+SB_IS_CONTROL_LO = 80
+SB_IS_CONTROL_HI = 81
+SB_COND_BRANCH_LO = 82
+SB_COND_BRANCH_HI = 83
+SB_SLOT2_START_NONCTRL_LO = 84
+SB_SLOT2_START_NONCTRL_HI = 85
 # Sideband predicates mirrored into per-parity scalar LUTRAM overlays
 # (imem_sideband_scalar_bank); the image is ``sw_imem_<parity>_<name>.mem``.
 SCALAR_REPLICA_BITS = (
@@ -129,6 +135,13 @@ def compressed_control(parcel: int) -> bool:
     q01_control = {0b101, 0b110, 0b111}
     return (op == 0b01 and funct3 in q01_control) or (
         op == 0b10 and rs2 == 0 and rs1 != 0 and funct4 in {0b1000, 0b1001}
+    )
+
+
+def conditional_branch(parcel: int) -> bool:
+    """Identify C.BEQZ, C.BNEZ and the six defined native branch conditions."""
+    return (parcel & 0xC003) == 0xC001 or (
+        (parcel & 0x7F) == OPC_BRANCH and ((parcel >> 12) & 7) not in (2, 3)
     )
 
 
@@ -640,6 +653,18 @@ def make_sideband(word: int) -> int:
     sideband |= rvc_extra(hi) << 55
     sideband |= int(indirect_parcel(lo)) << SB_IS_INDIRECT_LO
     sideband |= int(indirect_parcel(hi)) << SB_IS_INDIRECT_HI
+    control_lo = compressed_control_lo or native_control(opcode_lo)
+    control_hi = compressed_control_hi or native_control(opcode_hi)
+    sideband |= int(control_lo) << SB_IS_CONTROL_LO
+    sideband |= int(control_hi) << SB_IS_CONTROL_HI
+    sideband |= int(conditional_branch(lo)) << SB_COND_BRANCH_LO
+    sideband |= int(conditional_branch(hi)) << SB_COND_BRANCH_HI
+    sideband |= (
+        int(slot2_start_valid_lo and not control_lo) << SB_SLOT2_START_NONCTRL_LO
+    )
+    sideband |= (
+        int(slot2_start_valid_hi and not control_hi) << SB_SLOT2_START_NONCTRL_HI
+    )
     return sideband
 
 

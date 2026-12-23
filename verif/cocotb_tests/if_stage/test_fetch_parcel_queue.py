@@ -89,14 +89,15 @@ async def test_parcels_metadata_and_backpressure(dut: Any) -> None:
                 )
                 assert bool(last & (1 << k)) == is_last, f"last {k} at {cycle}"
                 expected_ctl = (
-                    (int((data & 3) != 3) << 3)
+                    (((data >> 4) & 1) << 4)
+                    | (int((data & 3) != 3) << 3)
                     | (((data >> 2) & 1) << 2)
                     | (3 if (data >> 3) & 1 else 0)
                 )
-                assert (int(dut.o_view_ctl.value) >> (4 * k)) & 15 == expected_ctl
+                assert (int(dut.o_view_ctl.value) >> (5 * k)) & 31 == expected_ctl
             for k in range(4):
                 if k >= len(parcels):
-                    assert (int(dut.o_head_ctl.value) >> (4 * k)) & 15 == 0
+                    assert (int(dut.o_head_ctl.value) >> (5 * k)) & 31 == 0
             for k, (_, is_last) in enumerate(list(parcels)[:2]):
                 assert bool(int(dut.o_ring_last.value) & (1 << k)) == is_last
             assert int(dut.o_meta0.value) == (metadata[0] if metadata else meta)

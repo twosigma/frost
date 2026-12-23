@@ -1,0 +1,23 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vmu_forwarding_denied_cover]": {
+    "seconds": 7.894384772,
+    "sby_elapsed_whole_seconds": 6,
+    "memory_peak_bytes": 271011840,
+    "source": "local-in-contract-witnesses-post1167",
+    "memory_source": "local-in-contract-witnesses-post1167",
+    "observations": [
+      {
+        "seconds": 7.657138202,
+        "sby_seconds": 6.956181748,
+        "memory_peak_bytes": 264945664,
+        "source": "local-in-contract-witnesses"
+      },
+      {
+        "seconds": 7.894384772,
+        "sby_elapsed_whole_seconds": 6,
+        "memory_peak_bytes": 271011840,
+        "source": "local-in-contract-witnesses-post1167"
+      }
+    ]
+  }
+}

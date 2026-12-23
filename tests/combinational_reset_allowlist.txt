@@ -7,6 +7,8 @@ hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/data_mem_request_router.sv: o_mmio_load
 hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/data_mem_request_router.sv: o_mmio_read_pulse
 hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv: rst_cache_q
 hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv: rst_top_q
+# The optional BF16 converter has no separate flush, so a kill clears it through reset.
+hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv: u_convert.i_rst
 hw/rtl/cpu_and_mem/cpu/id_stage/id_stage.sv: if (i_pipeline_ctrl.reset)
 hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/perf/tomasulo_perf_counters.sv: rst_counter_q
 hw/rtl/cpu_and_mem/debug/debug_slice_writer.sv: o_req_ready
@@ -47,6 +49,7 @@ hw/rtl/lib/cache/coherence_home.sv: read_arbiter.i_rst
 hw/rtl/lib/cache/coherence_home.sv: rst_leaf
 hw/rtl/lib/cache/coherence_home_array.sv: plru_we
 hw/rtl/lib/cache/coherence_home_array.sv: tag_we[way]
+hw/rtl/lib/cache/coherence_l1d_page_filter.sv: shadow_init
 hw/rtl/lib/cache/line_port_axi_bridge.sv: if (i_axi_rst)
 hw/rtl/lib/cache/line_port_axi_bridge.sv: if (i_rst)
 hw/rtl/lib/cache/line_port_axi_bridge.sv: o_axi_arvalid
@@ -85,7 +88,6 @@ hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_bready
 hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_rready
 # Gate DDR WVALID for a receiver not reset by the same signal.
 hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_wvalid
-hw/rtl/soc_top/soc_top.sv: core_reset.i_arst
 hw/rtl/soc_top/soc_top.sv: dma_bridge.i_rst
 hw/rtl/soc_top/soc_top.sv: fabric_reset_request
 hw/rtl/soc_top/soc_top.sv: imsic_write

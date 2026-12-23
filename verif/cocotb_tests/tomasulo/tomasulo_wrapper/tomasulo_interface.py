@@ -258,10 +258,13 @@ class TomasuloInterface:
             "save_slot2": 0,
         }
         self._rob_entry_epoch_mask = 0
-        # The coherent-cut harness derives station copies from the generic inputs.
-        self._drive_station_copy_ports = (
-            getattr(dut, "_name", None) != "tomasulo_coherent_cut_test_harness"
+        cut_harness = (
+            getattr(dut, "_name", None) == "tomasulo_coherent_cut_test_harness"
         )
+        # The coherent-cut harness derives station copies from the generic inputs.
+        self._drive_station_copy_ports = not cut_harness
+        # It also ties off the CMO, vector-invalidate and mstatus.VS inputs.
+        self._drive_cmo_vector_ports = not cut_harness
         self.external_reads = True
         self._reading = False
         self.reads: dict[tuple[bool, int], ReadOwner] = {}
@@ -645,7 +648,13 @@ class TomasuloInterface:
         self._drive_alloc_candidates()
 
     def _init_inputs(self) -> None:
-        """Initialize all input signals to safe defaults."""
+        """Initialize all input signals to safe defaults.
+
+        Drive every input except the clock and reset here. Under random
+        power-up state an undriven input holds a random value; one whose port
+        declares a default reads zero, because Verilator does not apply the
+        default at the top level.
+        """
         self._reset_coherent_cache()
         if hasattr(self.dut, "i_vmt"):
             self.dut.i_vmt.value = 0
@@ -681,9 +690,15 @@ class TomasuloInterface:
         self.dut.i_sret_illegal.value = 0
         self.dut.i_sfence_illegal.value = 0
         self.dut.i_wfi_illegal.value = 0
+        self.dut.i_mireg_illegal.value = 0
+        self.dut.i_sireg_illegal.value = 0
+        self.dut.i_stopei_illegal.value = 0
+        self.dut.i_stateen_blocked.value = 0
         self.dut.i_priv_is_u.value = 0
         self.dut.i_mcounteren.value = 0x7FF
         self.dut.i_mstatus_fs_off.value = 0
+        if self._drive_cmo_vector_ports:
+            self.dut.i_mstatus_vs_off.value = 1  # mstatus.VS Off
         # Data translation off: the data MMU stays on its combinational bypass
         # paths, and the CSR translation-invalidate pulse stays low.
         self.dut.i_translation_active.value = 0
@@ -691,7 +706,9 @@ class TomasuloInterface:
         self.dut.i_mmu_mxr.value = 0
         self.dut.i_mmu_eff_priv_u.value = 0
         self.dut.i_mmu_pm_mode.value = 0
+        self.dut.i_mmu_asid.value = 0
         self.dut.i_csr_translation_flush_req.value = 0
+        self.dut.i_csr_tlb_flush_all_req.value = 0
         self.dut.i_walk_req_ready.value = 0
         self.dut.i_walk_resp_valid.value = 0
         self.dut.i_walk_resp.value = 0
@@ -843,6 +860,15 @@ class TomasuloInterface:
         self.dut.i_coherent_sc_error.value = 0
         self.dut.i_coherent_sc_write_done.value = 0
         self.dut.i_coherent_sc_write_tag.value = 0
+        self.dut.i_coherent_store_push.value = 0
+        self.dut.i_coherent_store_push_addr.value = 0
+
+        # No cache-maintenance request or vector invalidation is in flight.
+        if self._drive_cmo_vector_ports:
+            self.dut.i_cmo_ready.value = 0
+            self.dut.i_cmo_done.value = 0
+            self.dut.i_vec_inval_valid.value = 0
+            self.dut.i_vec_inval_addr.value = 0
 
         # DMA coherence handshake: idle.
         self.dut.i_coh_admit_valid.value = 0

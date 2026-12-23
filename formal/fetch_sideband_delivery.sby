@@ -1,0 +1,187 @@
+[tasks]
+prove direct safety
+cover direct reach
+prove_pair_uncached slot safety
+cover_pair_uncached slot reach
+
+[options]
+safety: mode prove
+safety: depth 2
+reach: mode cover
+reach: depth 14
+reach: vcd off
+timeout 180
+
+[engines]
+smtbmc boolector
+
+[script]
+# Preserve the real IMMU page selectors, both providers, IF, PD and the
+# fault hold in the CPU. External service and back-end results are free.
+direct: read_slang --top frost_hart --single-unit -DSYNTHESIS -DFROST_DDR_CAPACITY_LOG2_BYTES=30 --blackboxed-module coherent_hart_cache --blackboxed-module coherence_dma_ingress --blackboxed-module cpu_uncached_adapter --blackboxed-module branch_resolution --blackboxed-module coherent_atomic_guard --blackboxed-module data_mem_request_router --blackboxed-module decoded_bundle_queue --blackboxed-module dispatch --blackboxed-module early_misprediction_recovery --blackboxed-module ex_comb_synthesizer --blackboxed-module frontend_validity_tracker --blackboxed-module id_stage --blackboxed-module imsic_file --blackboxed-module l2tlb --blackboxed-module ooo_register_files --blackboxed-module ptw --blackboxed-module ras_flush_checkpoint --blackboxed-module tage_history --blackboxed-module tomasulo_wrapper --blackboxed-module vec_lmul_legality --blackboxed-module walk_request_select --blackboxed-module csr_file --blackboxed-module commit_actions --blackboxed-module trap_unit --blackboxed-module ma_engine --blackboxed-module tage_predictor --blackboxed-module ittage_predictor --blackboxed-module backing_btb --blackboxed-module return_address_stack --blackboxed-module fetch_dir_4b --blackboxed-module dtlb -GCACHE_NORMAL_MEMORY=1 cache_perf_pkg.sv coherence_pkg.sv riscv_pkg.sv ma_pkg.sv vec_pkg.sv coherent_hart_cache.sv coherence_dma_ingress.sv cpu_uncached_adapter.sv branch_resolution.sv coherent_atomic_guard.sv data_mem_request_router.sv decoded_bundle_queue.sv dispatch.sv early_misprediction_recovery.sv ex_comb_synthesizer.sv frontend_validity_tracker.sv id_stage.sv imsic_file.sv l2tlb.sv ooo_register_files.sv ptw.sv ras_flush_checkpoint.sv tage_history.sv tomasulo_wrapper.sv vec_lmul_legality.sv walk_request_select.sv csr_file.sv commit_actions.sv trap_unit.sv ma_engine.sv tage_predictor.sv ittage_predictor.sv backing_btb.sv return_address_stack.sv fetch_dir_4b.sv dtlb.sv sdp_dist_ram.sv sdp_block_ram.sv fetch_btb_2w.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv immu.sv if_stage.sv pd_target_high_precompute.sv pd_redirect_next.sv pd_stage.sv ooo_pipeline_control.sv misprediction_flush_controller.sv cpu_ooo.sv imem_predecode_line.sv fetch_provider.sv debug_fetch_barrier.sv frost_fetch_owner.sv frost_hart.sv rvc_decompressor.sv instr_decoder.sv instr_operand_classifier.sv immediate_decoder.sv instruction_type_decoder.sv branch_target_precompute.sv generic_regfile.sv vec_hold_rows.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv rob_link_value_ram.sv register_alias_table.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv divider.sv alu.sv int_alu_shim.sv cl_multiplier.sv int_muldiv_shim.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_shim.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv lq_coherence_port.sv mem_wakeup_merge.sv coherent_atomic_select.sv branch_jump_unit.sv vec_cfg_unit.sv vec_arith_legality.sv imsic_priority.sv line_align.sv perf_counter_aggregator.sv stall_capture_reg.sv store_wbuf.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d_page_filter.sv coherence_l1d.sv coherence_d_arbiter.sv coherence_line_bridge.sv coherence_cmo_agent.sv coherence_home_engine.sv frost_cache.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv fetch_sideband_delivery.sv
+slot: read_slang --top frost_hart --single-unit -DSYNTHESIS -DFROST_DDR_CAPACITY_LOG2_BYTES=30 --blackboxed-module coherent_hart_cache --blackboxed-module coherence_dma_ingress --blackboxed-module cpu_uncached_adapter --blackboxed-module branch_resolution --blackboxed-module coherent_atomic_guard --blackboxed-module data_mem_request_router --blackboxed-module decoded_bundle_queue --blackboxed-module dispatch --blackboxed-module early_misprediction_recovery --blackboxed-module ex_comb_synthesizer --blackboxed-module frontend_validity_tracker --blackboxed-module id_stage --blackboxed-module imsic_file --blackboxed-module l2tlb --blackboxed-module ooo_register_files --blackboxed-module ptw --blackboxed-module ras_flush_checkpoint --blackboxed-module tage_history --blackboxed-module tomasulo_wrapper --blackboxed-module vec_lmul_legality --blackboxed-module walk_request_select --blackboxed-module csr_file --blackboxed-module commit_actions --blackboxed-module trap_unit --blackboxed-module ma_engine --blackboxed-module tage_predictor --blackboxed-module ittage_predictor --blackboxed-module backing_btb --blackboxed-module return_address_stack --blackboxed-module fetch_dir_4b --blackboxed-module dtlb -GCACHE_NORMAL_MEMORY=0 cache_perf_pkg.sv coherence_pkg.sv riscv_pkg.sv ma_pkg.sv vec_pkg.sv coherent_hart_cache.sv coherence_dma_ingress.sv cpu_uncached_adapter.sv branch_resolution.sv coherent_atomic_guard.sv data_mem_request_router.sv decoded_bundle_queue.sv dispatch.sv early_misprediction_recovery.sv ex_comb_synthesizer.sv frontend_validity_tracker.sv id_stage.sv imsic_file.sv l2tlb.sv ooo_register_files.sv ptw.sv ras_flush_checkpoint.sv tage_history.sv tomasulo_wrapper.sv vec_lmul_legality.sv walk_request_select.sv csr_file.sv commit_actions.sv trap_unit.sv ma_engine.sv tage_predictor.sv ittage_predictor.sv backing_btb.sv return_address_stack.sv fetch_dir_4b.sv dtlb.sv sdp_dist_ram.sv sdp_block_ram.sv fetch_btb_2w.sv fetch_parcel_queue.sv fetch_pc_decoupled.sv immu.sv if_stage.sv pd_target_high_precompute.sv pd_redirect_next.sv pd_stage.sv ooo_pipeline_control.sv misprediction_flush_controller.sv cpu_ooo.sv imem_predecode_line.sv fetch_provider.sv debug_fetch_barrier.sv frost_fetch_owner.sv frost_hart.sv rvc_decompressor.sv instr_decoder.sv instr_operand_classifier.sv immediate_decoder.sv instruction_type_decoder.sv branch_target_precompute.sv generic_regfile.sv vec_hold_rows.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv rob_link_value_ram.sv register_alias_table.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv divider.sv alu.sv int_alu_shim.sv cl_multiplier.sv int_muldiv_shim.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_shim.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv lq_coherence_port.sv mem_wakeup_merge.sv coherent_atomic_select.sv branch_jump_unit.sv vec_cfg_unit.sv vec_arith_legality.sv imsic_priority.sv line_align.sv perf_counter_aggregator.sv stall_capture_reg.sv store_wbuf.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d_page_filter.sv coherence_l1d.sv coherence_d_arbiter.sv coherence_line_bridge.sv coherence_cmo_agent.sv coherence_home_engine.sv frost_cache.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv fetch_sideband_delivery.sv
+hierarchy -top frost_hart
+script free_undefined.ys
+cutpoint -blackbox
+# Free translation lookup results before capture and direct-row validity.
+# The memory proof supplies the contents of every valid row.
+select -assert-count 2 w:cpu_inst.if_stage_inst.u_immu.res0 w:cpu_inst.if_stage_inst.u_immu.res1
+cutpoint w:cpu_inst.if_stage_inst.u_immu.res0 w:cpu_inst.if_stage_inst.u_immu.res1
+select -assert-count 3 w:cached_fetch.direct_bank_data w:cached_fetch.direct_bank_sb w:cached_fetch.vs_valid_q
+cutpoint w:cached_fetch.direct_bank_data w:cached_fetch.direct_bank_sb w:cached_fetch.vs_valid_q
+direct: select -assert-count 3 w:uncached_fetch.direct_bank_data w:uncached_fetch.direct_bank_sb w:uncached_fetch.vs_valid_q
+direct: cutpoint w:uncached_fetch.direct_bank_data w:uncached_fetch.direct_bank_sb w:uncached_fetch.vs_valid_q
+delete -output w:*
+setattr -unset dont_touch *
+setattr -unset keep *
+setattr -mod -unset keep_hierarchy *
+setundef -undriven -anyseq
+opt_clean -purge
+prep -flatten -top frost_hart
+direct: select -assert-count 24 t:$check r:FLAVOR=assert %i
+slot: select -assert-count 26 t:$check r:FLAVOR=assert %i
+select -assert-count 1 t:$check r:FLAVOR=assume %i
+select -assert-count 6 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/lib/cache/coherent_hart_cache.sv
+../hw/rtl/lib/cache/coherence_dma_ingress.sv
+../hw/rtl/cpu_top/cpu_uncached_adapter.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/branch_recovery/branch_resolution.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/coherent_atomic_guard.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/data_mem_request_router.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/frontend_control/decoded_bundle_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/dispatch/dispatch.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/branch_recovery/early_misprediction_recovery.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/recovery/ex_comb_synthesizer.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/frontend_control/frontend_validity_tracker.sv
+../hw/rtl/cpu_and_mem/cpu/id_stage/id_stage.sv
+../hw/rtl/peripherals/imsic/imsic_file.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/l2tlb.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/register_files/ooo_register_files.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/branch_recovery/ras_flush_checkpoint.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/branch_recovery/tage_history.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_lmul_legality.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/walk_request_select.sv
+../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/commit/commit_actions.sv
+../hw/rtl/cpu_and_mem/cpu/control/trap_unit.sv
+../hw/rtl/cpu_and_mem/cpu/misaligned/ma_engine.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/tage_predictor.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/ittage_predictor.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/backing_btb.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/return_address_stack.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/fetch_dir_4b.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/fetch_btb_2w.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/fetch_parcel_queue.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/fetch_pc_decoupled.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/immu.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv
+../hw/rtl/cpu_and_mem/cpu/pd_stage/pd_target_high_precompute.sv
+../hw/rtl/cpu_and_mem/cpu/pd_stage/pd_redirect_next.sv
+../hw/rtl/cpu_and_mem/cpu/pd_stage/pd_stage.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/pipeline_control/ooo_pipeline_control.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/branch_recovery/misprediction_flush_controller.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv
+../hw/rtl/cpu_and_mem/imem_predecode_line.sv
+../hw/rtl/cpu_and_mem/fetch_provider.sv
+../hw/rtl/cpu_top/debug_fetch_barrier.sv
+../hw/rtl/cpu_top/frost_fetch_owner.sv
+../hw/rtl/cpu_top/frost_hart.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/c_extension/rvc_decompressor.sv
+../hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv
+../hw/rtl/cpu_and_mem/cpu/id_stage/instr_operand_classifier.sv
+../hw/rtl/cpu_and_mem/cpu/id_stage/immediate_decoder.sv
+../hw/rtl/cpu_and_mem/cpu/id_stage/instruction_type_decoder.sv
+../hw/rtl/cpu_and_mem/cpu/id_stage/branch_target_precompute.sv
+../hw/rtl/cpu_and_mem/cpu/wb_stage/generic_regfile.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram_ohread.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/sfence_operand_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_link_value_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/register_alias_table/register_alias_table.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_capacity.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_payload_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_alu_shim.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/fp_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/perf/tomasulo_perf_counters.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/store_addr/sq_early_addr_pipeline.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/commit_bus/commit_bus_pipeline.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/dispatch_routing/dispatch_rs_router.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/atomics/sc_pending_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/coherence/lq_coherence_port.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/wakeup/mem_wakeup_merge.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/coherent_atomic_select.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/branch_jump_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv
+../hw/rtl/peripherals/imsic/imsic_priority.sv
+../hw/rtl/lib/line_align.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv
+../hw/rtl/lib/stall_capture_reg.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_home_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_d_arbiter.sv
+../hw/rtl/lib/cache/coherence_line_bridge.sv
+../hw/rtl/lib/cache/coherence_cmo_agent.sv
+../hw/rtl/lib/cache/coherence_home_engine.sv
+../hw/rtl/lib/cache/frost_cache.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_l2_index.svh
+fetch_window_contract.svh
+fetch_sideband_delivery.sv
+free_undefined.ys

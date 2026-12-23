@@ -126,3 +126,36 @@ async def dot_bounds(dut: Any) -> None:
                         assert int(dut.o_illegal.value) == (
                             vl > limit or start >= limit
                         ), (f3, f6, m, vl, start)
+
+
+if os.getenv("FROST_TEST_BF16"):
+
+    @cocotb.test()
+    async def bf16_geometry(dut: Any) -> None:
+        """Factor all register triples, vtype bytes and 16-bit boundary values."""
+        from itertools import product
+        from models.bf16_ref import GROUPS, geometry
+
+        async def check(word: int, vt: int, vl: int = 1, start: int = 0) -> None:
+            dut.i_insn.value = word
+            dut.i_vtype.value = vt
+            dut.i_vl.value = vl
+            dut.i_vstart.value = start
+            await Timer(1, unit="ns")
+            expected = geometry(word, vt, vl, start) is None
+            assert int(dut.o_illegal.value) == expected, (hex(word), vt, vl, start)
+
+        for raw in (0x48069057, 0x480E9057, 0xEC001057, 0xEC005057):
+            bits = raw | 8 << 20 | 16 << 7 | (4 << 15 if raw >> 31 else 0)
+            for vt in range(512):
+                await check(bits, vt)
+            for lm, (_, _, scale) in GROUPS.items():
+                n = scale * 4
+                for vl, start in product(
+                    (*range(n + 2), 65535), (*range(n + 1), 255, 65535)
+                ):
+                    await check(bits, 8 | lm, vl, start)
+                for d, a, b, vm in product(
+                    range(32), range(32), range(32 if raw >> 31 else 1), range(2)
+                ):
+                    await check(raw | vm << 25 | a << 20 | b << 15 | d << 7, 8 | lm)

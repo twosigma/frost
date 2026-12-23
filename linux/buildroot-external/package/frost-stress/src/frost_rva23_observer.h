@@ -64,7 +64,18 @@ static void trace_set(const char *leaf, const char *value)
     char path[128];
     snprintf(path, sizeof(path), TRACE "%s", leaf);
     int fd = open(path, O_WRONLY | O_TRUNC);
-    if (fd < 0 || write(fd, value, strlen(value)) != (ssize_t) strlen(value) || close(fd))
+    if (fd < 0)
+        exit(2);
+    /* A write to set_ftrace_filter takes one word, so write the rest until
+     * the whole list is accepted. */
+    for (size_t left = strlen(value); left;) {
+        ssize_t n = write(fd, value, left);
+        if (n <= 0)
+            exit(2);
+        value += n;
+        left -= (size_t) n;
+    }
+    if (close(fd))
         exit(2);
 }
 

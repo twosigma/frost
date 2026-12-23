@@ -1,0 +1,5 @@
+{
+  "local-in-contract-witnesses-post1167": {
+    "description": "One successful pytest node per fresh frost container (image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78) on 2026-12-22 atop #1167, without result reuse. Wall seconds include collection, SBY and artifact validation. sby_elapsed_whole_seconds records SymbiYosys's reported whole-second elapsed clock (distinct from the independently timed sub-second sby_seconds recorded on 2026-12-21). Peak bytes come from the container cgroup memory.peak inside the container immediately after pytest exits."
+  }
+}

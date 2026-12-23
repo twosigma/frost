@@ -823,7 +823,7 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
 @cocotb.test()
 @takes_last_edge
 async def test_single_step_strided_load_and_store(dut: Any) -> None:
-    """Single-stepping over a strided load or store completes the whole instruction."""
+    """Step a strided load, store and FP add through the last active element."""
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)
     cocotb.start_soon(generate_divided_clock(dut))
@@ -1041,3 +1041,49 @@ async def test_single_step_strided_load_and_store(dut: Any) -> None:
     assert cause == DCSR_CAUSE_STEP, cause
     assert vstart_after == 0, vstart_after
     await check_v8_bytes("step_ld_mti", 0x71)
+
+    # 4. Cross from v8 to v9 on the last active FP32 element. Only that
+    # element signals invalid. Preserve the seeded DZ and all seven tails.
+    await fast_wr_csr(CSR_MSTATUS, (await fast_rd_csr(CSR_MSTATUS)) | (3 << 13))
+    await fast_wr_csr(0x003, 0x08)  # fcsr, RNE and sticky DZ
+    src = [0x3F800000 + (i << 20) for i in range(8)] + [0x7F800001] * 8
+    old = [0xBC000000 + i for i in range(16)]
+    for addr, image in ((vrf_buf, src), (dst_base, old)):
+        for i in range(0, 16, 2):
+            await fast_wr_m(addr + 4 * i, 8, image[i] | (image[i + 1] << 32))
+
+    def set_e32_m2(n: int) -> int:
+        return (3 << 30) | (0x11 << 20) | (n << 15) | (7 << 12) | 0x57
+
+    await dm.write_gpr(dm.S0, vrf_buf)
+    await dm.write_gpr(dm.S1, dst_base)
+    await dm.exec_progbuf(
+        [
+            set_e32_m2(16),
+            _enc_vmem(False, 1, 0, 1, 0, dm.S0, 6, 8),
+            _enc_vmem(False, 1, 0, 1, 0, dm.S1, 6, 16),
+            set_e32_m2(9),
+        ]
+    )
+    assert await fast_rd_csr(0xC20) == 9
+    vfadd_vv = (1 << 25) | (8 << 20) | (8 << 15) | (1 << 12) | (16 << 7) | 0x57
+    await fast_wr_m(code_pc, 4, vfadd_vv)
+    await dm.fence_i()
+    await fast_wr_csr(CSR_DPC, code_pc)
+    await fast_wr_csr(CSR_DCSR, dcsr_base | DCSR_STEP)
+    await dm.resume(wait_halted=True)
+    dpc = await fast_rd_csr(CSR_DPC)
+    cause = ((await fast_rd_csr(CSR_DCSR)) & DCSR_CAUSE_MASK) >> DCSR_CAUSE_SHIFT
+    assert dpc == code_pc + 4, hex(dpc)
+    assert cause == DCSR_CAUSE_STEP, cause
+    assert await fast_rd_csr(0x008) == 0
+    assert await fast_rd_csr(0x003) == 0x18
+    await fast_wr_csr(CSR_DCSR, dcsr_base & ~DCSR_STEP)
+    await dm.write_gpr(dm.S0, dump_buf)
+    await dm.exec_progbuf([set_e32_m2(16), _enc_vmem(True, 1, 0, 1, 0, dm.S0, 6, 16)])
+    expected = [v + 0x00800000 for v in src[:8]] + [0x7FC00000] + old[9:]
+    for i in range(0, 16, 2):
+        got = await fast_rd_m(dump_buf + 4 * i, 8)
+        want = expected[i] | (expected[i + 1] << 32)
+        assert got == want, ("step_fp", i, hex(got), hex(want))
+    cocotb.log.info("STEP vfadd.vv dpc=%#x cause=%d fcsr=0x18", dpc, cause)

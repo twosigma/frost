@@ -31,7 +31,6 @@ module frost_cluster_memory #(
     parameter int unsigned L2_WAYS = 4,
     parameter int unsigned L2_NUM_MSHR = 8,
     parameter int unsigned L2_NUM_WB = 4,
-    parameter int unsigned L2_NUM_WAITERS = 2,
     parameter int unsigned L2_PREFETCH = 1,
     parameter int unsigned L2_PREFETCH_DISTANCE = 8,
     parameter int unsigned L2_PREFETCH_INFLIGHT = 3,

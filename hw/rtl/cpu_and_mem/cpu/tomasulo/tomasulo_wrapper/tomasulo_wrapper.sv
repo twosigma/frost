@@ -64,8 +64,8 @@ module tomasulo_wrapper #(
     // PROBE_LAUNCH).
     parameter bit LQ_PROBE_LAUNCH = 1'b0,
     parameter int unsigned INT_RS_DEPTH = riscv_pkg::IntRsDepth,
-    // Share the ROB value RAM's link bank only when slot 2 never allocates
-    // behind a slot-1 branch, as cpu_ooo dispatch guarantees. The default
+    // Share the ROB link bank when a slot-2 branch allocation requires
+    // slot 1's branch flag clear, as cpu_ooo guarantees. The default
     // allows any pair.
     parameter bit ROB_SHARED_LINK_BANK = 1'b0,
     // Disable back-end profiling counters and return zero when 0. cpu_ooo
@@ -5664,10 +5664,19 @@ module tomasulo_wrapper #(
     assign sq_store_ready = direct_q ? i_coherent_store_ready : buffer_ready;
 
 `ifndef SYNTHESIS
+    // Random start leaves direct_q, the buffer and reset arbitrary, and a clock
+    // edge can come before reset: check the direct route only after reset has
+    // been sampled. Formal starts in reset. p_write_route holds in any state.
+`ifdef FORMAL
+    wire route_reset_seen_q = 1'b1;
+`else
+    logic route_reset_seen_q = 1'b0;
+    always_ff @(posedge i_clk) if (!i_rst_n) route_reset_seen_q <= 1'b1;
+`endif
     always_ff @(posedge i_clk) begin
       if (i_rst_n)
         p_write_route : assert (o_sq_mem_write_en == (unused_wbuf_en || (direct_q && sq_wr_en)));
-      if (i_rst_n && direct_q) begin
+      if (route_reset_seen_q && i_rst_n && direct_q) begin
         p_bypass_idle :
         assert (wbuf_empty && !unused_wbuf_en && !buffer_done && !wbuf_forward.match);
         p_bypass_ack : assert (o_sq_mem_write_en == sq_wr_en && sq_wr_done == i_sq_mem_write_done);
@@ -6965,8 +6974,9 @@ module tomasulo_wrapper #(
   //     the buffer empty with no beat outstanding, an empty buffer has
   //     written the latest value, and an unblocked buffer with credit drains
   //     after four quiet cycles, or five for a repeated byte.
-  // The router acknowledges only outstanding writes. The program uses the
-  // memory station alone (no INT, MUL or FP dispatch).
+  // The router acknowledges only outstanding writes. No store dispatches in
+  // the cycle after a partial flush. The program uses the memory station
+  // alone (no INT, MUL or FP dispatch).
   if (STORE_WBUF) begin : gen_wbuf_proof
     localparam int unsigned L0HashLsb = 3 + $clog2(L0_CACHE_DEPTH);
     (* anyconst *) logic [riscv_pkg::XLEN-1:0] f_wb_addr;
@@ -6975,6 +6985,9 @@ module tomasulo_wrapper #(
     // Environment: the byte lies in cached memory; the router acknowledges a
     // write only while one is outstanding; memory operations only.
     logic [2:0] f_wb_out_q;
+    // The SQ rebuilds its tail in the cycle after a partial flush.
+    logic f_wb_pullback_q;
+    always_ff @(posedge i_clk) f_wb_pullback_q <= i_rst_n && i_flush_en && !i_flush_all;
     always_comb begin
       assume (riscv_pkg::pma_cached_ok(f_wb_addr) &&
               f_wb_addr == riscv_pkg::canonical_paddr(f_wb_addr));
@@ -6992,6 +7005,12 @@ module tomasulo_wrapper #(
       // The core's early-recovery flush is the partial flush that is not a
       // commit-time recovery (speculative_flush_en; checked in simulation).
       assume (i_early_recovery_flush == (i_flush_en && !i_flush_after_head_commit));
+      // No store dispatches while the SQ rebuilds its tail. One allocated at
+      // the stale tail can be overwritten by a younger store, which can then
+      // inherit its commit and write ahead of an older load. The core's
+      // front end is empty in this cycle (a_no_alloc_during_pullback checks
+      // it in simulation).
+      if (f_wb_pullback_q) assume (!sq_alloc_req.valid && !sq_alloc_req_2.valid);
     end
 
     wire wb_absorb = sq_wr_en && sq_wr_is_cached && !sq_wr_sc && !sq_wr_is_mmio;

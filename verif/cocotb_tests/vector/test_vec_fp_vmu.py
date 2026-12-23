@@ -14,6 +14,7 @@
 
 """Committed FP admission against real active VMU load/store masks."""
 
+import os
 from typing import Any
 
 import cocotb
@@ -734,3 +735,104 @@ async def overlapping_fp_load_war_data_hazard(dut: Any) -> None:
     dut._log.info(
         "Overlapping FP/VMU delayed-read WAR: architectural data and read-reservation hold passed"
     )
+
+
+if os.getenv("FROST_TEST_BF16"):
+
+    @cocotb.test()
+    async def narrow_high_source(dut: Any) -> None:
+        """At vl=1 a younger one-register load must still wait for v23."""
+        start_clock_in_reset(dut, 10)
+        for whole in (True, False):
+            await _check_high_source(dut, whole=whole)
+
+    async def _check_high_source(dut: Any, *, whole: bool) -> None:
+        bench = VecUnitBench(dut)
+        await bench.reset()
+        vt = make_vtype(16, lmul_code=2)
+        bench.set_state(i_head_tag=0, i_rob_empty=0, i_vl=1, i_vtype=vt)
+        await bench.tick(
+            i_alloc=1,
+            i_alloc_tag=0,
+            i_alloc_is_varith=1,
+            i_alloc_insn=0x4B0E9457,
+            i_alloc_vtype=vt,
+        )
+        # vl1re8.v waits for backend idle before decode. To exercise a
+        # descriptor hazard as well, use vsetivli zero, 1, e16, m1 and an
+        # ordinary vle16.v. Both loads target only v23.
+        load_vt = vt if whole else make_vtype(16)
+        load_tag = 1 if whole else 2
+        if not whole:
+            await bench.tick(
+                i_alloc=1,
+                i_alloc_tag=1,
+                i_alloc_is_vcfg=1,
+                i_alloc_insn=0xC0007057 | (load_vt << 20) | (1 << 15),
+                i_alloc_vtype=vt,
+            )
+        await bench.tick(
+            i_alloc=1,
+            i_alloc_tag=load_tag,
+            i_alloc_is_vmem=1,
+            i_alloc_is_vload=1,
+            i_alloc_vmt_idx=0,
+            i_alloc_vtype=load_vt,
+            i_alloc_insn=(0x02800007 if whole else 0x02005007) | (10 << 15) | (23 << 7),
+        )
+        await bench.tick(i_commit_valid=1, i_commit_tag=0, i_head_tag=1)
+        if not whole:
+            await bench.tick(
+                i_commit_valid=1, i_commit_tag=1, i_head_tag=2, i_vcfg_commit_valid=1
+            )
+            bench.set_state(i_vtype=load_vt)
+        active = held = requested = False
+        response: list[int] = []
+        commit_at = -1
+        for cycle in range(200):
+            pulses: dict[str, int] = {}
+            if response:
+                pulses.update(
+                    i_lc_resp_valid=1, i_lc_resp_id=response.pop(0), i_lc_resp_data=0
+                )
+            if cycle == commit_at:
+                pulses.update(
+                    i_commit_valid=1,
+                    i_commit_tag=load_tag,
+                    i_head_tag=load_tag + 1,
+                    i_rob_empty=1,
+                )
+            sample = await bench.tick(**pulses)
+            fp = dut.u_engine.u_fp_exec
+            owners = int(fp.u_contexts.valid_q.value)
+            desc = int(dut.vmem_desc_valid_q.value)
+            if owners:
+                active = True
+                assert int(fp.o_rw_mask.value) == 0x00FF0F00
+                assert int(fp.o_wr_mask.value) == 0xF00
+                assert not sample["o_lc_req_valid"]
+                if whole:
+                    assert not desc
+                    held = True
+                elif desc:
+                    assert int(dut.arith_res_rd_q.value) & (1 << 23)
+                    assert not int(dut.arith_res_wr_q.value) & (1 << 23)
+                    assert int(dut.desc_arith_hazard.value)
+                    held = True
+            if desc:
+                assert int(dut.vmem_desc_mask_q.value) == 1 << 23
+            if sample["o_lc_req_valid"]:
+                assert held
+                requested = True
+                response.append(sample["o_lc_req_id"])
+            if sample["comp"]["valid"]:
+                assert (
+                    sample["comp"]["tag"] == load_tag
+                    and not sample["comp"]["exception"]
+                )
+                commit_at = cycle + 2
+            if 0 < commit_at < cycle and sample["o_idle"]:
+                break
+        else:
+            raise AssertionError("BF16 and younger load did not drain")
+        assert active and held and requested

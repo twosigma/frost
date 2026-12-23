@@ -127,6 +127,7 @@ module coherence_l1d #(
     output logic [8+8+7+3*64:0] o_maint_view,
 `endif
     output cache_perf_pkg::cache_instance_perf_events_t o_perf_events,
+    output cache_perf_pkg::l1d_probe_filter_perf_events_t o_probe_filter_events,
     output logic o_fatal,
     output logic [ADDR_WIDTH-1:0] o_fatal_addr
 );
@@ -283,6 +284,7 @@ module coherence_l1d #(
   assign o_cut_capture_address = 0;
   assign o_cut_inval_valid = 0;
   assign o_cut_release = 0;
+  assign o_probe_filter_events = '0;
   assign o_perf_events = '0;
   assign o_fatal = 0;
   assign o_fatal_addr = 0;

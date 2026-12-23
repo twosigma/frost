@@ -29,10 +29,7 @@ proc oq::chain {base clk n} {
             direct $prev $d
             set loads [get_pins -quiet -leaf -of_objects \
                 [get_nets -segments -of_objects [pin $prev Q]] -filter {DIRECTION == IN}]
-            if {$i == 2 && [string match *core_reset/peer_a $base]} {
-                need earlyTap $loads
-                if {$d ni $loads || [llength $loads] < 2} {error "lost early tap"}
-            } else {same $base.shift.$i [names $loads] [names $d]}
+            same $base.shift.$i [names $loads] [names $d]
             if {!$install} {timed $base.shift.$i $prev $d $clk $clk -}
         }
         lappend regs $f
@@ -40,6 +37,36 @@ proc oq::chain {base clk n} {
     }
     same $base [names $regs] [names [bank $base/chain_q]]
     return [list $regs $presets]
+}
+# A cdc_reset_hold synchronizer is one packed two-flop vector declared in the
+# hold itself, so it has no cdc_sync stage_q hierarchy for level to descend.
+proc oq::holdSync {base a b lim} {
+    variable install
+    set regs [vectorFD $base 2]
+    asyncFF $regs $b
+    lassign $regs first second
+    set d [single "$base first" [pin $first D]]
+    set next [single "$base second" [pin $second D]]
+    direct $first $next
+    set loads [get_pins -quiet -leaf -of_objects \
+        [get_nets -segments -of_objects [pin $first Q]] -filter {DIRECTION == IN}]
+    same "$base successor" [names $loads] [names $next]
+    need "$base local use" [all_fanout -flat -endpoints_only -from [pin $second Q]]
+    if {!$install} {
+        timed $base.first [K $a] $d $a $b $lim
+        timed $base.local $first $next $b $b -
+    }
+    return $d
+}
+proc oq::resetHolds {gen lim} {
+    foreach {h a b} {
+        fabric_hold_a sys core core_hold_soc sys core
+        fabric_hold_b core sys core_hold_cpu core sys
+    } {
+        holdSync ${gen}${h}/observe_q $a $b $lim
+        holdSync ${gen}${h}/req_sync_q $a $b $lim
+        holdSync ${gen}${h}/ack_sync_q $b $a $lim
+    }
 }
 proc oq::resetChains {cfg} {
     variable install
@@ -77,36 +104,28 @@ proc oq::resetChains {cfg} {
         countIs pairs $actual 0
         return
     }
-    if {[dict get $cfg has_reset_hold]} {
-        level ${gen}core_hold/observe 0 1 sys core $::oq::cpuLimit
-        level ${gen}core_hold/acknowledge 0 1 core sys $::oq::cpuLimit
-    }
+    if {[dict get $cfg has_reset_hold]} {resetHolds $gen $::oq::cpuLimit}
     set all {}
     set shifts 0
-    foreach pair {fabric_reset core_reset debug_reset} {
+    foreach pair {fabric_reset debug_reset sysreset_reset ndmreset_reset} {
         foreach side {reset_a reset_b peer_b peer_a} clk {sys core sys core} {
-            lassign [chain $gen$pair/$side $clk 3] r($pair,$side) p($pair,$side)
+            lassign [chain $gen$pair/$side $clk 5] r($pair,$side) p($pair,$side)
             lappend all {*}$p($pair,$side)
-            incr shifts 2
+            incr shifts 4
         }
         foreach local {reset_a reset_b} peer {peer_a peer_b} {
-            foreach pre $p($pair,$peer) {direct [lindex $r($pair,$local) 2] $pre}
+            foreach pre $p($pair,$peer) {direct [lindex $r($pair,$local) 4] $pre}
         }
     }
-    countIs pairPresets [names $all] 36
+    countIs pairPresets [names $all] 80
     same pairPresets [names $all] [names $actual]
-    if {$shifts != 24} {error "reset shifts"}
+    if {$shifts != 64} {error "reset shifts"}
 }
 proc oq::releases {split} {
     if {$split} {
-        set base {platform/soc/gen_clock_resets[./]core_reset/peer_a/chain_q}
-        set tap [reg $base 1]
-        set final [reg $base 2]
-        set pre [M reset.cpuLeafPRE]
-        q reset.early $tap $pre
-        q reset.final $final [M reset.dmaLoads]
+        any reset.leaves [M reset.cpuLeafD]
         route reset.fabricToCore reset.cpuFinal reset.debug reset.cpuRecovery reset.cpuRemoval
-        foreach pair {fabric_reset core_reset debug_reset} {
+        foreach pair {fabric_reset debug_reset sysreset_reset ndmreset_reset} {
             foreach side {reset_a reset_b peer_a peer_b} {
                 route reset.$pair.$side.assert reset.$pair.$side.release
             }
@@ -135,9 +154,13 @@ proc oq::powerOn {cfg} {
         lassign [chain $main$name $clk 2] regs pins
         dict set sinks $clk $pins
     }
-    if {[dict get $cfg split] && [dict get $cfg has_reset_hold]} {
+    if {[dict get $cfg has_reset_hold]} {
         lassign [chain [format {%s/gen_soc_power_on[./]preset} $soc] sys 2] regs pins
-        dict set sinks sys $pins
+        dict lappend sinks sys {*}$pins
+        if {[dict get $cfg split]} {
+            lassign [chain [format {%s/gen_cpu_power_on[./]preset} $soc] core 2] regs pins
+            dict lappend sinks core {*}$pins
+        }
     }
     dict for {clk pins} $sinks {
         set bound [expr {0.8*[fast free $clk]}]

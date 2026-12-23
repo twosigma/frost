@@ -35,6 +35,8 @@ repository root:
     ./scripts/frost.py run python3 tests/test_testrig.py --zcb 50
     ./scripts/frost.py run python3 tests/test_testrig.py --wfi
     ./scripts/frost.py run python3 tests/test_testrig.py --misaligned
+    ./scripts/frost.py run python3 tests/test_testrig.py --page-transitions
+    ./scripts/frost.py run python3 tests/test_testrig.py --page-transition-controls
     ./scripts/frost.py run python3 tests/test_testrig.py --sscofpmf
 
 The image provides sail_riscv_sim and QCVEngine. Counterexamples go to
@@ -72,6 +74,7 @@ from test_run_cocotb import (
 )
 
 if TYPE_CHECKING:
+    from testrig.page_transitions_oracle import Session
     from testrig.wfi import WfiStrand
 
 TESTS_DIR = Path(__file__).parent.resolve()
@@ -89,6 +92,7 @@ vector_segments = importlib.import_module("testrig.vector_segments")
 compressed_mops = importlib.import_module("testrig.compressed_mops")
 fp_ext = importlib.import_module("testrig.fp_ext")
 misaligned = importlib.import_module("testrig.misaligned")
+page_transitions_oracle = importlib.import_module("testrig.page_transitions_oracle")
 svinval = importlib.import_module("testrig.svinval")
 wfi = importlib.import_module("testrig.wfi")
 run_stats = importlib.import_module("testrig.run_stats")
@@ -473,6 +477,7 @@ class TracePlan:
     require_default_templates: bool = False
     mode_check: tuple[str, tuple[str, ...], int, list[list[Any]]] | None = None
     wfi_strands: tuple["WfiStrand", ...] = ()
+    page_session: "Session | None" = None
 
 
 def prepare_inputs(
@@ -481,6 +486,7 @@ def prepare_inputs(
     """Generate or discover replay inputs before starting implementations."""
     command: list[str] = []
     mode_check = None
+    page_session = None
     wfi_strands = ()
     vector_traces: list[Path] = []
     if arguments.trace is not None:
@@ -503,6 +509,21 @@ def prepare_inputs(
         paths_written = misaligned.write_tests(trace_dir)
         print(
             f"Wrote {len(paths_written)} directed misaligned traces to {trace_dir}",
+            flush=True,
+        )
+        command += ["-d", str(trace_dir)]
+    elif arguments.page_transitions or arguments.page_transition_controls:
+        trace_dir = work_dir / "page_transitions"
+        shutil.rmtree(trace_dir, ignore_errors=True)
+        page_session = (
+            page_transitions_oracle.control_session()
+            if arguments.page_transition_controls
+            else page_transitions_oracle.positive_session()
+        )
+        page_session.write(trace_dir)
+        print(
+            f"Wrote {len(page_session.slots)} directed page-transition traces "
+            f"to {trace_dir}",
             flush=True,
         )
         command += ["-d", str(trace_dir)]
@@ -692,7 +713,12 @@ def prepare_inputs(
                 )
                 if count is not None
             ),
-            max(1, len(paths), len(wfi_strands)),
+            max(
+                1,
+                len(paths),
+                len(wfi_strands),
+                len(page_session.slots) if page_session else 0,
+            ),
         )
         requested += len(vector_traces)
         if not directory.is_dir() or len(paths) < requested:
@@ -726,8 +752,38 @@ def prepare_inputs(
             raise ValueError(f"expected at least 1 instruction in {path}; found 0")
         instructions += count
     return TracePlan(
-        command, requested, instructions, mode_check=mode_check, wfi_strands=wfi_strands
+        command,
+        requested,
+        instructions,
+        mode_check=mode_check,
+        wfi_strands=wfi_strands,
+        page_session=page_session,
     )
+
+
+def check_page_transitions(
+    session: "Session", engine_log: Path, engine_status: int
+) -> int:
+    """Report on a page-transition session and return the run's exit status.
+
+    The engine's own status is the number of traces it rejected. A control
+    session passes when that is every control the engine can see and each
+    control was also rejected by the reply check.
+    """
+    errors = session.errors(
+        engine_log.read_text(encoding="utf-8", errors="replace"), engine_status
+    )
+    for name, sides in session.summary().items():
+        for side, counts in sides.items():
+            values = ", ".join(f"{key}={value}" for key, value in counts.items())
+            print(f"Page transitions {name} {side}: {values}")
+    for witness in session.witnesses():
+        print(witness)
+    for error in errors[:20]:
+        print(f"Page-transition check failed: {error}")
+    if session.witnesses() and not errors:
+        print(f"All {len(session.slots)} page-transition controls were rejected")
+    return 1 if errors else 0
 
 
 def comparison_counts(
@@ -832,6 +888,8 @@ def run(arguments: argparse.Namespace) -> int:
     )
     if records_log is not None:
         records_log.unlink(missing_ok=True)
+    page_summary = work_dir / "page_transitions.json"
+    page_summary.unlink(missing_ok=True)
     mode_check = plan.mode_check
     monitors: list[Any] = []
     output_thread = None
@@ -904,6 +962,9 @@ def run(arguments: argparse.Namespace) -> int:
         ]
         if arguments.vlen and not arguments.wfi:
             monitors[0].clear_vector_stores = True
+        if plan.page_session is not None:
+            for monitor in monitors:
+                monitor.observer = plan.page_session.begin
         command = [
             tool_path("QCVEngine", "FROST_QCVENGINE"),
             "-a",
@@ -977,6 +1038,7 @@ def run(arguments: argparse.Namespace) -> int:
         frost_status = stop(frost, grace=120)
         sail_status = stop(sail, grace=10)
         frost_text = frost_log.read_text(encoding="utf-8", errors="replace")
+        peers_passed = True
         try:
             if frost_status != 0:
                 raise RuntimeError(f"FROST exit {frost_status} (None means timeout)")
@@ -989,12 +1051,14 @@ def run(arguments: argparse.Namespace) -> int:
             # Exit 1 is also the expected injected-mismatch verdict in CI.
             # A failed peer must never satisfy that control.
             status = 2
+            peers_passed = False
         else:
             record_frost_build()
         if sail_status != 0:
             print(f"Sail exit {sail_status} (None means timeout)")
             print(sail_log.read_text(encoding="utf-8", errors="replace")[-2000:])
             status = 2
+            peers_passed = False
         if mode_check is not None and records_log is not None:
             mode_name, catalog, min_sample, strands = mode_check
             summary = mmu.verify_mode_rvfi(
@@ -1021,11 +1085,25 @@ def run(arguments: argparse.Namespace) -> int:
                     print(f"WFI {strand.name}: {error_message}")
                 if errors:
                     status = status or 1
+        if plan.page_session is not None and peers_passed:
+            status = check_page_transitions(plan.page_session, engine_log, status)
         traces, instructions, expected_traces, expected_instructions, error = (
             comparison_counts(monitors, plan, engine_log, arguments.tests)
         )
         if error:
             status = status or 1
+        if plan.page_session is not None and status == 0:
+            page_summary.write_text(
+                json.dumps(
+                    {
+                        "traces": plan.page_session.summary(),
+                        "controls": plan.page_session.witnesses(),
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
         if status:
             print(
                 f"TestRIG FAIL: expected at least {expected_traces} traces and "
@@ -1128,6 +1206,18 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--misaligned",
         action="store_true",
         help="replay directed misaligned load/store traces from verif/testrig/misaligned.py",
+    )
+    parser.add_argument(
+        "--page-transitions",
+        action="store_true",
+        help="replay directed Sv39 page-transition traces from "
+        "verif/testrig/page_transitions.py and check every reply on both sides",
+    )
+    parser.add_argument(
+        "--page-transition-controls",
+        action="store_true",
+        help="alter one reply in each of the page-transition controls and pass "
+        "only if every one is rejected as designed",
     )
     parser.add_argument(
         "--sscofpmf",
@@ -1285,6 +1375,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
             arguments.trace_dir,
             arguments.wfi,
             arguments.misaligned,
+            arguments.page_transitions,
+            arguments.page_transition_controls,
             arguments.sscofpmf,
             arguments.atomics,
             arguments.crypto,
@@ -1302,11 +1394,15 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         active_modes == 2 and arguments.sscofpmf and arguments.trace
     ):
         parser.error(
-            "--trace, --trace-dir, --wfi, --misaligned, --sscofpmf, --atomics, "
-            "--crypto, --zcb, --fp-ext, --svinval, --mmu, --cmo, --vector, "
-            "--vector-segments and --vector-ext are mutually exclusive (except "
-            "--sscofpmf --trace)"
+            "--trace, --trace-dir, --wfi, --misaligned, --page-transitions, "
+            "--page-transition-controls, --sscofpmf, --atomics, --crypto, --zcb, "
+            "--fp-ext, --svinval, --mmu, --cmo, --vector, --vector-segments and "
+            "--vector-ext are mutually exclusive (except --sscofpmf --trace)"
         )
+    if arguments.page_transitions or arguments.page_transition_controls:
+        # Each trace is a fixed program, and every control must be replayed.
+        arguments.no_shrink = True
+        arguments.continue_on_fail = True
     return arguments
 
 
