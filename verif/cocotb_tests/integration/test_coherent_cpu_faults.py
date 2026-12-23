@@ -1265,20 +1265,15 @@ async def pbmt_alias_control_entry(dut: Any) -> None:
             )
 
 
-class AliasWindowStoreError(AssertionError):
-    """A store through a leaf that names the DDR alias window reached DDR."""
-
-
-@cocotb.test(expect_error=AliasWindowStoreError)
+@cocotb.test()
 async def pbmt_alias_window_leaf_store_faults(dut: Any) -> None:
-    """Expect a failure while an NC leaf may name the DDR alias window itself.
+    """Fault a store through an NC leaf that names the DDR alias window itself.
 
     PPN 0xC0000 is in the window, not in the physical map, so an S-mode store
     through {NC, RW, PPN 0xC0000} must take a store access fault (cause 7, mtval
-    the VA) and leave DDR alone. Today it retires and issues a Device write to
-    0xC0000000. cpu_top has no alias decode: the SoC sends a transfer in the
-    window to DDR with bit 30 cleared, and the bench applies that here. Either
-    outcome has to account for every write of the run.
+    the VA) and send nothing to the window. cpu_top has no alias decode: the SoC
+    sends a transfer in the window to DDR with bit 30 cleared, so the write list
+    has to show that none was made. The trap reports are the only writes.
     """
     root, level1 = 0x80002000, 0x80003000
     ddr, alias, va = 0x80000000, 0xC0000000, 0x200000
@@ -1338,16 +1333,8 @@ async def pbmt_alias_window_leaf_store_faults(dut: Any) -> None:
         ddr,
         ddr_word(),
     )
-    # Checked before the bench routes anything, so a direct write is not hidden.
     assert ddr_word() == old, hex(ddr_word())
     assert not window_reads, window_reads
-    if any(address == 0x40000028 for address, _ in stored):
-        # No trap: one doubleword Device write to the window, then the marker
-        # that says the store retired, and nothing else.
-        assert stored == [(alias, new), (0x40000028, new)], stored
-        assert writes == [(alias, 3, 0), (0x40000028, 3, 0)], writes
-        word(ddr, stored[0][1])  # The SoC's alias routing.
-        raise AliasWindowStoreError(f"DDR[{ddr:#x}] {old:#x} -> {ddr_word():#x}")
     # The trap handler reports cause, PC and VA, and nothing else is written.
     reports = [0x40000010, 0x40000018, 0x40000020]
     assert stored == list(zip(reports, (7, store_pc, va))), stored

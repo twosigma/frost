@@ -143,6 +143,9 @@ module h2_dispatch #(
     output logic [riscv_pkg::MemStrbBits-1:0] o_uncached_write_byte_en,
     output riscv_pkg::mem_size_e o_uncached_write_size,
     output logic o_uncached_write_buffered,
+`ifdef OOC_HAS_UNCACHED_PBMT
+    output logic o_uncached_write_pbmt,
+`endif
     input logic i_uncached_write_done,
     input logic [1:0] i_uncached_write_status,
     input logic i_uncached_write_inflight,
@@ -404,6 +407,10 @@ module h2_dispatch #(
   (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::mem_size_e o_uncached_write_size_q;
   logic o_uncached_write_buffered_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_uncached_write_buffered_q;
+`ifdef OOC_HAS_UNCACHED_PBMT
+  logic o_uncached_write_pbmt_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_uncached_write_pbmt_q;
+`endif
   (* dont_touch = "true", shreg_extract = "no" *) logic i_uncached_write_done_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_uncached_write_status_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_uncached_write_inflight_q;
@@ -616,6 +623,9 @@ module h2_dispatch #(
     o_uncached_write_byte_en_q <= o_uncached_write_byte_en_d;
     o_uncached_write_size_q <= o_uncached_write_size_d;
     o_uncached_write_buffered_q <= o_uncached_write_buffered_d;
+`ifdef OOC_HAS_UNCACHED_PBMT
+    o_uncached_write_pbmt_q <= o_uncached_write_pbmt_d;
+`endif
     i_uncached_write_done_q <= i_uncached_write_done;
     i_uncached_write_status_q <= i_uncached_write_status;
     i_uncached_write_inflight_q <= i_uncached_write_inflight;
@@ -736,6 +746,9 @@ module h2_dispatch #(
   assign o_uncached_write_byte_en = o_uncached_write_byte_en_q;
   assign o_uncached_write_size = o_uncached_write_size_q;
   assign o_uncached_write_buffered = o_uncached_write_buffered_q;
+`ifdef OOC_HAS_UNCACHED_PBMT
+  assign o_uncached_write_pbmt = o_uncached_write_pbmt_q;
+`endif
   assign o_coh_admit_ready = o_coh_admit_ready_q;
   assign o_coh_admit_clean = o_coh_admit_clean_q;
   assign o_coh_inval_done = o_coh_inval_done_q;
@@ -938,6 +951,9 @@ module h2_dispatch #(
       .o_uncached_write_byte_en(o_uncached_write_byte_en_d),
       .o_uncached_write_size(o_uncached_write_size_d),
       .o_uncached_write_buffered(o_uncached_write_buffered_d),
+`ifdef OOC_HAS_UNCACHED_PBMT
+      .o_uncached_write_pbmt(o_uncached_write_pbmt_d),
+`endif
       .i_uncached_write_done(i_uncached_write_done_q),
       .i_uncached_write_status(i_uncached_write_status_q),
       .i_uncached_write_inflight(i_uncached_write_inflight_q),

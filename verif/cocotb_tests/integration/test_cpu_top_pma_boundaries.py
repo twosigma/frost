@@ -27,6 +27,7 @@ from typing import Any
 import cocotb
 from cocotb_tests.integration.test_coherent_cpu_faults import literal
 from cocotb_tests.integration.test_cpu_top import (
+    BRAM_END,
     System,
     addi,
     csr,
@@ -35,9 +36,8 @@ from cocotb_tests.integration.test_cpu_top import (
     trap_program,
 )
 
-# Low BRAM: data reaches 256 KiB, instruction fetch only the first 128 KiB.
+# Data reaches all 256 KiB of low BRAM, instruction fetch only the first 128 KiB.
 CODE_END = 0x20000
-BRAM_END = 0x40000
 # Page tables live in cached DDR, where the walker may read them.
 ROOT = 0x80002000
 MIDDLE = 0x80003000
@@ -200,10 +200,6 @@ DATA_VA = 0x200000
 DATA_PA = 0x18000
 
 
-class NcIoTransferError(AssertionError):
-    """An NC or IO page was accessed with the wrong AXI attributes or transfers."""
-
-
 def map_low_bram(system: System, pbmt: int) -> list[int]:
     """Map x4 (VA 0x200000) to DATA_PA with the given PBMT; use MPRV for data."""
     _put64(system, ROOT, (MIDDLE >> 2) | 1)
@@ -230,30 +226,26 @@ def data_transfers(system: System) -> list[tuple[str, int, int, int]]:
     ]
 
 
-def check_noncacheable(dut: Any, pbmt: int, transfers: list, accesses: list) -> None:
-    """Require Device, exact-size transfers for IO and uncached ones for NC.
+def check_device(dut: Any, pbmt: int, transfers: list, accesses: list) -> None:
+    """Require one Device transfer per access, with its own address and size.
 
-    accesses lists the (address, size) pairs the program makes, in order.
+    accesses lists the (address, size) pairs the program makes, in order. NC and
+    IO share the rule.
     """
     dut._log.info(
         "pbmt=%d (address, size, AxCACHE): %s",
         pbmt,
         [(kind, hex(addr), size, hex(cache)) for kind, addr, size, cache in transfers],
     )
-    if pbmt == 2:
-        if [(addr, size) for _, addr, size, _ in transfers] != accesses or any(
-            cache != 0 for *_, cache in transfers
-        ):
-            raise NcIoTransferError(transfers)
-    elif any(cache & 0xC for *_, cache in transfers):
-        raise NcIoTransferError(transfers)
+    assert [transfer[1:] for transfer in transfers] == [
+        (addr, size, 0) for addr, size in accesses
+    ], (pbmt, transfers)
 
 
 async def _scalar_pbmt_access(dut: Any, pbmt: int, write: bool) -> list:
     """Run one byte load or store of DATA_PA + 3 and return its transfers."""
     system = System(dut)
     _put(system, DATA_PA, bytes(range(0xA0, 0xC0)))
-    system.device_registers.add(DATA_PA + 3)  # keep a Device write's data too
     body = map_low_bram(system, pbmt)
     if write:
         body += [addi(5, 0, 0x5A), store(5, 4, 3, 0)]
@@ -278,17 +270,17 @@ async def _scalar_pbmt_access(dut: Any, pbmt: int, write: bool) -> list:
 
 @cocotb.test()
 async def bram_pbmt_attribute_controls(dut: Any) -> None:
-    """Show the cacheable PMA attributes and the Device attributes of an IO load."""
+    """Check the write-through attributes of a PMA page and an IO byte load."""
     assert await _scalar_pbmt_access(dut, 0, False) == [("read", DATA_PA, 3, 0xE)]
     assert await _scalar_pbmt_access(dut, 0, True) == [("write", DATA_PA + 3, 0, 0x6)]
     assert await _scalar_pbmt_access(dut, 2, False) == [("read", DATA_PA + 3, 0, 0)]
 
 
-@cocotb.test(expect_error=NcIoTransferError)
+@cocotb.test()
 @cocotb.parametrize(access=["nc_load", "nc_store", "io_store"])
-async def bram_pbmt_scalar_is_cacheable(dut: Any, access: str) -> None:
-    """Expect a failure while scalar NC accesses and IO stores stay cacheable."""
+async def bram_pbmt_scalar_is_device(dut: Any, access: str) -> None:
+    """Require Device attributes for scalar NC accesses and IO stores."""
     pbmt = 1 if access.startswith("nc") else 2
     write = access.endswith("store")
     transfers = await _scalar_pbmt_access(dut, pbmt, write)
-    check_noncacheable(dut, pbmt, transfers, [(DATA_PA + 3, 0)])
+    check_device(dut, pbmt, transfers, [(DATA_PA + 3, 0)])

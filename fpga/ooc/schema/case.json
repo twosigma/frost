@@ -212,6 +212,9 @@
         },
         "has_vector_events": {
           "type": "boolean"
+        },
+        "has_uncached_pbmt": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -222,7 +225,8 @@
         "has_overlap",
         "has_reset_hold",
         "has_exclusion",
-        "has_vector_events"
+        "has_vector_events",
+        "has_uncached_pbmt"
       ],
       "additionalProperties": false
     },

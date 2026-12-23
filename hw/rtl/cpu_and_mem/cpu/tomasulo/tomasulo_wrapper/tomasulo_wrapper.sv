@@ -655,6 +655,9 @@ module tomasulo_wrapper #(
     // The launching load is an LR or an AMO (no line request shared with
     // other loads).
     output logic                                                     o_lq_mem_read_no_merge,
+    // The launching load reads a device, the DDR alias, or an NC or IO page
+    // of low BRAM.
+    output logic                                                     o_lq_mem_read_is_mmio,
     input  logic                 [       riscv_pkg::MemDataBits-1:0] i_lq_mem_read_data,
     input  logic                                                     i_lq_mem_read_valid,
     input  logic                                                     i_lq_mem_read_error = 1'b0,
@@ -4751,6 +4754,7 @@ module tomasulo_wrapper #(
       .o_mem_read_size(o_lq_mem_read_size),
       .o_mem_read_id(o_lq_mem_read_id),
       .o_mem_read_no_merge(o_lq_mem_read_no_merge),
+      .o_mem_read_is_mmio(o_lq_mem_read_is_mmio),
       .i_mem_read_data(i_lq_mem_read_data),
       .i_mem_read_valid(i_lq_mem_read_valid),
       .i_mem_read_error(i_lq_mem_read_error),

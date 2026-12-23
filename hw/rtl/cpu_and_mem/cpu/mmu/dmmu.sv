@@ -246,9 +246,14 @@ module dmmu (
   assign tlb_vpn[0] = s1_q.va[38:12];
 
   // Walk-response bypass: resolve the held op straight from a matching
-  // response (the install lands the same edge for future ops).
+  // response (the install lands the same edge for future ops). A clean leaf
+  // resolves any op on its page. A refusal counts only once this op's own
+  // request was accepted: one read for a flushed op may predate a store that
+  // made the PTE valid (Svvptc). The walker serves one request at a time, so
+  // the next refusal after an accept answers that request.
   logic walk_resp_for_s1;
-  assign walk_resp_for_s1 = i_walk_resp_valid && s1_valid_q && (i_walk_resp.vpn == s1_q.va[38:12]);
+  assign walk_resp_for_s1 = i_walk_resp_valid && s1_valid_q && (i_walk_resp.vpn == s1_q.va[38:12])
+      && (s1_walk_asked_q || (i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE));
 
   // ---------------------------------------------------------------------------
   // 2-way, 128-set S1 4 KiB translation cache (distributed RAM)
@@ -492,7 +497,8 @@ module dmmu (
   //      through the same checks; a fault-free walk installs in the DTLB (and
   //      level-0 leaves also install in the S1 cache). A no-alias NC/IO leaf
   //      checks permissions before its PMA refusal. Other refused walks
-  //      resolve as their faults.
+  //      resolve as their faults. Every refusal needs S1's own accepted
+  //      request (walk_resp_for_s1).
   //   4. Only an otherwise permitted access can trap for misalignment.
   //      Keep the VA for the trap or the head's misaligned-access assist.
   // Otherwise the op waits in S1 and asks for a walk (o_walk_req_valid).
@@ -1061,8 +1067,9 @@ module dmmu (
   assign o_pre_needs_lq = pre_from_s1 ? !s1_q.needs_sq : (i_iss_valid && !iss_in.needs_sq);
 
   // Request a walk once for a live, canonical S1 miss with no matching
-  // response, even for a misaligned VA. Hold valid until accepted. Suppress
-  // requests during invalidate; responses are matched by VPN.
+  // response, even for a misaligned VA. Hold valid until accepted, through a
+  // refusal left by a flushed op's walk. Suppress requests during invalidate;
+  // responses are matched by VPN.
   (* keep = "true" *) logic s1_walk_eligible;
   assign s1_walk_eligible = s1_valid_q &&
       !s1_noncanonical && !walk_resp_for_s1 && !s1_walk_asked_q &&
@@ -1579,6 +1586,17 @@ module dmmu (
       end
       if (i_tlb_invalidate || i_tlb_flush.en || tlb_install || s1c_refill_valid_q || i_flush_all)
         p_no_bypass_on_update : assert (!iss_can_bypass);
+      // A refusal resolves S1 only when S1's own request was accepted. One read
+      // for a flushed op may predate a store that made the PTE valid.
+      p_refusal_needs_own_walk :
+      assert (!(walk_resp_for_s1 && (i_walk_resp.fault_kind != riscv_pkg::DFAULT_NONE)) ||
+              s1_walk_asked_q);
+      // walk_request_select takes the data VPN from o_walk_hold alone.
+      p_walk_request_holds : assert (!o_walk_req_valid || o_walk_hold);
+      // Such a refusal leaves the op in S1, still asking for its own walk.
+      c_stale_refusal_dropped :
+      cover (i_walk_resp_valid && (i_walk_resp.fault_kind != riscv_pkg::DFAULT_NONE) &&
+             o_walk_req_valid && (i_walk_resp.vpn == o_walk_vpn));
       c_lq_lookahead_without_capture :
       cover (f_pre_needs_lq_q && !s2_valid_q && s1_valid_q && $past(
           i_rst_n && i_active && i_iss_valid && !s1_valid_q && !s0_valid_q && !iss_can_bypass
@@ -1597,7 +1615,8 @@ module dmmu (
   cover property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
       s1_move && tlb_hit[0] && walk_resp_for_s1 &&
       !s1_noncanonical && !(i_trap_misaligned && s1_misaligned));
-  // A late fault from a discarded operation cannot fault a different VPN.
+  // A late fault from a discarded operation cannot fault the live one, on
+  // another page or on the same page.
   cover_stale_walk_fault_with_live_op :
   cover property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
       s1_valid_q && !s1_killed && i_walk_resp_valid && !walk_resp_for_s1 &&

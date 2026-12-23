@@ -1265,9 +1265,9 @@ Run the memory-region checks with `./scripts/frost.py cocotb <target>`.
 | `cpu_top_writethrough` | IO loads at PAs `0x18003` and `0x18006` each issue one Device read with the original byte or halfword size and `ARCACHE=0000`. |
 | `cpu_top_writethrough` | Fetch at the end of executable low BRAM, Bare and Sv39: a compressed parcel at `0x1fffe` and a word at `0x1fffc` execute, while a word split across `0x20000` and sequential fetch past it raise cause 1 with `mtval=0x20000`. |
 | `cpu_top_writethrough` | AMOADD.D and LR.D work on the last doubleword below `0x40000` and raise causes 7 and 5 at `0x40000`. A misaligned LW raises cause 4 at `0x3fffe` and cause 5 at `0x40001`. No faulting access reaches the bus. |
-| `cpu_top_writethrough` | Expected failures: a Svpbmt NC byte load and NC or IO byte stores to low BRAM go out with cacheable `AxCACHE` (`1110` for the load, which is also widened to 8 bytes, and `0110` for the stores). |
+| `cpu_top_writethrough` | A Svpbmt NC byte load and NC and IO byte stores to write-through BRAM each issue one transfer with the original byte address and size and `AxCACHE=0000`. |
 | `cpu_top_vector_store_routes` | VLE64 and VSE64 that run past `0x40000` complete elements 0 and 1 and fault element 2 with cause 5 or 7, `vstart=2` and `mtval=0x40000`. |
-| `cpu_top_vector_store_routes` | Expected failures: e32 vector loads and stores to Svpbmt NC or IO low BRAM go out with cacheable `AxCACHE`, and loads are widened to 8 bytes. |
+| `cpu_top_vector_store_routes` | e32 vector loads and stores to Svpbmt NC and IO pages of write-through BRAM issue one four-byte transfer per element, in element order, with `AxCACHE=0000`. |
 | `ddr_dma_reset` | Two fenced S-mode loads through an Sv39 NC or IO alias must reach the coherent home separately. The first fills a cold line in L2 way 0. The second hits that line without another DDR read. |
 | `platform_asic_bram` | With the ASIC SRAM macros and the default platform RAM size, loads at `0x1fff8` and `0x20000` must both return OKAY before the terminating ECALL. |
 | `platform_no_cached_tier` | At `0x80000000`, LD (including after an SD to that address) and LR.W fault locally with cause 5. AMOADD.W faults locally with cause 7. VLE64 faults on DECERR with cause 5. Each trap must report the faulting PC and the DDR address in `mtval`. |
@@ -1953,12 +1953,12 @@ loads from memory replay in the interrupt window and the physical device
 still sees one read. A separate test delays the DDR alias response by 500
 cycles. Both IRQ and debug entry must precede the NC reply and cause a
 second read on return. For IO, both must wait for retirement.
-`pbmt_alias_window_leaf_store_faults` is an expected failure: a store through
-an NC leaf whose PPN is in the DDR alias window should take cause 7, but it
-retires and issues a Device write to the window. `cpu_top` has no alias
-decode, so the bench applies the SoC's routing (bit 30 cleared) and shows the
-DDR word change. `ptw_walk_cache` holds the walker's cases for NC and IO leaves
-of all three sizes.
+`pbmt_alias_window_leaf_store_faults` checks that a store through an NC leaf
+whose own PPN is in the DDR alias window takes cause 7 with the VA in `mtval`,
+sends nothing to the window and leaves the DDR word unchanged. `cpu_top` has no
+alias decode, so the bench sees the address of any transfer to the window.
+`ptw_walk_cache` holds the walker's cases for NC and IO leaves of all three
+sizes.
 Successful local atomic cases inject interrupt and debug requests at every
 ownership phase, check a younger exception, and compare warm, fresh-sector and
 SC latency after a DMA read of a Modified sector.
@@ -2907,6 +2907,9 @@ permissions, atomic-access faults and superpage offsets.
 Warm-buffer checks cover one-cycle load/store/SC/LR/AMO routing, successive
 tags and payloads, LQ look-ahead, permission changes, invalidation and remapping.
 A partial flush overlaps a killed S1 resolution with an older bypass.
+A refusal read for a flushed operation leaves a later load or store on the
+same page waiting for its own walk, and a clean leaf read for it resolves
+that operation.
 `ptw_leaf_change` builds `cpu_top` with `PTW` and small L1/L2 caches and checks
 Sv39 wrong-path page walks whose leaf PTE is overwritten by `sd` and
 invalidated by a targeted `sfence.vma va, asid` before an architectural
@@ -3670,6 +3673,9 @@ boundaries (`vstart == last_beat_elem + 1`).
 from the last cached sector of one page to a Svpbmt IO page. It stalls the
 uncached grant and checks the two active IO words' addresses, widths, register
 bytes and order through a single completion and retirement.
+Every uncached beat's NC/IO bit (`o_unc_req_pbmt`) must match the leaf of its own
+page. `test_segment_beats_follow_their_page_type` checks it on segment loads and
+stores whose fields cross between low BRAM pages of different PBMT types.
 `test_walk_fault_cause_and_latency` checks page/access fault priority,
 load/store causes, `xtval`, `vstart`, and a single decision edge after a
 registered walker response on either page, including straddling elements and
@@ -6815,7 +6821,7 @@ all of them.
 | `lq_l0_cache` | `cover_amo_invalidation_overrides_fill` | AMO invalidation and a response fill target the same dword |
 | `lq_l0_cache` | `cover_store_update_displaces_fill` | A store update takes the RAM port from a response fill at another index |
 | `dmmu` | `cover_tlb_hit_with_walk_response` | A DTLB hit resolves an operation while a matching walker response arrives |
-| `dmmu` | `cover_stale_walk_fault_with_live_op` | A walker fault arrives while a live operation holds a different VPN |
+| `dmmu` | `cover_stale_walk_fault_with_live_op` | A walker fault arrives while a live operation holds a different VPN, or the same VPN before its own request is accepted |
 | `dmmu` | `cover_flush_on_walk_response` | Recovery kills the operation on its matching walker-response edge |
 | `ptw` | `cover_discard_on_read_accept` | A PTE read is accepted on the edge that discards its walk |
 | `ptw` | `cover_discard_on_read_response` | A PTE read response arrives on the edge that discards its walk |

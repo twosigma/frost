@@ -306,7 +306,7 @@ module frost_hart #(
   logic [63:0] uncached_read_data;
   logic [1:0] uncached_read_status, uncached_write_status;
   logic [7:0] uncached_write_strb;
-  logic uncached_write_buffered;
+  logic uncached_write_buffered, uncached_write_pbmt;
   logic coherent_store_pending;
   logic coherent_store_ready;
   logic coherent_twin_push;
@@ -566,6 +566,7 @@ module frost_hart #(
       .o_uncached_write_byte_en(uncached_write_strb),
       .o_uncached_write_size(uncached_write_size),
       .o_uncached_write_buffered(uncached_write_buffered),
+      .o_uncached_write_pbmt(uncached_write_pbmt),
       .i_uncached_write_done(uncached_write_done),
       .i_uncached_write_status(uncached_write_status),
       .i_uncached_write_inflight(uncached_write_inflight),
@@ -1171,7 +1172,7 @@ module frost_hart #(
       .i_write_addr(uncached_memory_address),
       .i_write_size(uncached_write_size),
       .i_write_buffered(uncached_write_buffered),
-      .i_write_device(!riscv_pkg::pma_memory_ok(cpu_uncached_addr_xlen)),
+      .i_write_device(!riscv_pkg::pma_memory_ok(cpu_uncached_addr_xlen) || uncached_write_pbmt),
       .i_write_data(data_memory_write_data),
       .i_write_strb(uncached_write_strb),
       .o_write_done(uncached_write_done),

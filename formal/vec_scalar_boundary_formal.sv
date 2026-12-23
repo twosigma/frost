@@ -250,6 +250,7 @@ module vec_scalar_boundary_formal #(
       .o_mem_read_size(),
       .o_mem_read_id(load_id),
       .o_mem_read_no_merge(),
+      .o_mem_read_is_mmio(),
       .i_mem_read_data(64'h1234),
       .i_mem_read_valid(load_done_q),
       .i_mem_read_error('0),

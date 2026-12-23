@@ -367,7 +367,8 @@ def test_focused_stage(tmp_path, h):
         ready = mf.connections(view, "l1d")["port", "i_read_ready"]
         assert ready == router["port", "o_cached_read_ready"]
         assert not [port for port in plan["ports"] if "fast_read" in port]
-        assert plan["counts"] == [65, 66, 1071, 4574]
+        pbmt = int(f.has_uncached_pbmt)
+        assert plan["counts"] == [n + pbmt for n in (65, 66, 1071, 4574)]
 
 
 @pytest.mark.parametrize(

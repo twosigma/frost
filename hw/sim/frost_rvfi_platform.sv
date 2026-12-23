@@ -759,7 +759,8 @@ module frost_rvfi_platform #(
   logic [riscv_pkg::MemDataBits-1:0] uncached_read_data;
   logic [1:0] uncached_read_status, uncached_write_status;
   logic [riscv_pkg::MemStrbBits-1:0] uncached_write_strb;
-  logic uncached_write_buffered, uncached_write_done, uncached_write_inflight;
+  logic uncached_write_buffered, uncached_write_pbmt;
+  logic uncached_write_done, uncached_write_inflight;
   logic uncached_fatal;
   logic unc_req_valid, unc_req_ready, unc_req_write;
   logic [riscv_pkg::PhysAddrBits-1:0] unc_req_addr;
@@ -1102,6 +1103,7 @@ module frost_rvfi_platform #(
       .o_uncached_write_byte_en(uncached_write_strb),
       .o_uncached_write_size(uncached_write_size),
       .o_uncached_write_buffered(uncached_write_buffered),
+      .o_uncached_write_pbmt(uncached_write_pbmt),
       .i_uncached_write_done(uncached_write_done),
       .i_uncached_write_status(uncached_write_status),
       .i_uncached_write_inflight(uncached_write_inflight),
@@ -2286,7 +2288,7 @@ module frost_rvfi_platform #(
       .o_write_ready(),
       .i_write_addr(uncached_memory_address),
       .i_write_size(uncached_write_size),
-      .i_write_device(!riscv_pkg::pma_memory_ok(cpu_uncached_addr_xlen)),
+      .i_write_device(!riscv_pkg::pma_memory_ok(cpu_uncached_addr_xlen) || uncached_write_pbmt),
       .i_write_buffered(uncached_write_buffered),
       .i_write_data(data_memory_write_data),
       .i_write_strb(uncached_write_strb),

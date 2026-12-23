@@ -25,7 +25,7 @@ opt_clean
 check -assert
 select -assert-none a:init t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-none i:* o:* %i
-select -assert-count 16 t:$dff
+select -assert-count 17 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut data_mem_request_router/w:*
 select -assert-none data_mem_request_router/t:$dff %co:+[Q] data_mem_request_router/w:* %i %co1 data_mem_request_router/t:* %i
@@ -49,7 +49,7 @@ opt_clean
 check -assert
 select -assert-none a:init t:$initstate t:$anyinit t:$anyconst t:$allseq t:$allconst t:$sr t:$*latch* t:$*ff* t:$dff %d
 select -assert-none i:* o:* %i
-select -assert-count 16 t:$dff
+select -assert-count 17 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut data_mem_request_router/w:*
 select -assert-none data_mem_request_router/t:$dff %co:+[Q] data_mem_request_router/w:* %i %co1 data_mem_request_router/t:* %i

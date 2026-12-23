@@ -15,9 +15,8 @@
 """Physical memory attribute boundaries for vector accesses to low BRAM.
 
 A vector run that leaves low BRAM must stop at the first element outside it,
-and vector accesses through Svpbmt NC and IO pages are judged by the AXI
-attributes they put on the bus. Needs a VECTOR=1 build with
-CACHE_NORMAL_MEMORY=1.
+and every element accessed through a Svpbmt NC or IO page must reach the bus as
+its own Device transfer. Needs a VECTOR=1 build with CACHE_NORMAL_MEMORY=1.
 """
 
 from typing import Any
@@ -25,6 +24,7 @@ from typing import Any
 import cocotb
 from cocotb_tests.integration.test_coherent_cpu_faults import literal
 from cocotb_tests.integration.test_cpu_top import (
+    BRAM_END,
     System,
     addi,
     csr,
@@ -32,18 +32,16 @@ from cocotb_tests.integration.test_cpu_top import (
     trap_program,
 )
 from cocotb_tests.integration.test_cpu_top_pma_boundaries import (
-    BRAM_END,
     CAUSE_WRITE,
     DATA_PA,
     DEVICE,
     EPC_WRITE,
     FALL_THROUGH,
     TVAL_WRITE,
-    NcIoTransferError,
     _put,
     _put64,
     _run_until,
-    check_noncacheable,
+    check_device,
     data_transfers,
     map_low_bram,
 )
@@ -67,7 +65,6 @@ async def _vector_pbmt_access(dut: Any, pbmt: int, write: bool) -> list:
     """Run one four-element e32 access of DATA_PA and return its transfers."""
     system = System(dut)
     _put(system, DATA_PA, bytes(range(0xA0, 0xC0)))
-    system.device_registers.update(range(DATA_PA, DATA_PA + 16))
     body = map_low_bram(system, pbmt) + VS_DIRTY + [VSET_E32_M1_4]
     body += [VMV_V8_5, VSE32] if write else [VLE32, VMV_X6_V8]
     body += [
@@ -92,7 +89,7 @@ async def _vector_pbmt_access(dut: Any, pbmt: int, write: bool) -> list:
 
 @cocotb.test()
 async def bram_pbmt_vector_controls(dut: Any) -> None:
-    """Show that PMA pages give cacheable vector transfers on the same path."""
+    """Check that PMA pages give write-through vector transfers on the same path."""
     loads = await _vector_pbmt_access(dut, 0, False)
     assert all(size == 3 and cache == 0xE for _, _, size, cache in loads), loads
     assert [addr for _, addr, *_ in loads] == [DATA_PA + 8 * (i // 2) for i in range(4)]
@@ -100,14 +97,14 @@ async def bram_pbmt_vector_controls(dut: Any) -> None:
     assert stores == [("write", DATA_PA + 4 * i, 2, 0x6) for i in range(4)], stores
 
 
-@cocotb.test(expect_error=NcIoTransferError)
+@cocotb.test()
 @cocotb.parametrize(access=["nc_load", "nc_store", "io_load", "io_store"])
-async def bram_pbmt_vector_is_cacheable(dut: Any, access: str) -> None:
-    """Expect a failure while vector NC and IO accesses stay cacheable."""
+async def bram_pbmt_vector_is_device(dut: Any, access: str) -> None:
+    """Require one Device transfer per vector element of an NC or IO page."""
     pbmt = 1 if access.startswith("nc") else 2
     write = access.endswith("store")
     transfers = await _vector_pbmt_access(dut, pbmt, write)
-    check_noncacheable(dut, pbmt, transfers, [(DATA_PA + 4 * i, 2) for i in range(4)])
+    check_device(dut, pbmt, transfers, [(DATA_PA + 4 * i, 2) for i in range(4)])
 
 
 @cocotb.test()

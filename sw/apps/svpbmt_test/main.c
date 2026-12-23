@@ -734,7 +734,7 @@ int main(void)
 
     /* G: the uncached alias is not in the PMA map. An untranslated access to
      * it, and a PMA (PBMT = 0) leaf over it, are access faults; only an NC or
-     * IO leaf reaches it. */
+     * IO leaf over DDR reaches it. */
     {
         unsigned long alias = FRAME(PG_IO) | PBMT_ALIAS_OFFSET;
         /* M without MPRV: untranslated. */

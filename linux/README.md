@@ -279,13 +279,15 @@ Svinval, Svpbmt and Svvptc, 64-byte
 `riscv,cbom-block-size`, `riscv,cboz-block-size` and `riscv,cbop-block-size`,
 and `mmu-type = "riscv,sv39"`. Userspace uses RV64 ELF and the LP64D
 ABI. The ISA list includes Zihintntl, Zimop, Zcb and Zcmop. Svvptc tells Linux that a PTE changed from invalid to valid becomes
-visible to the walker without `sfence.vma`, so the kernel can omit that
-synchronization for those mapping updates. Other PTE changes retain their
-existing address-translation synchronization requirements. No FROST translation
-structure retains an invalid PTE indefinitely: the TLBs install only
-fault-free walks, the walker reads page tables coherently through the L1D
-probe, and the instruction MMU expires both its fault memo and completed
-registered refusals every 64 clocks. Even a refusal copied from the memo on its expiry
+visible to the walker within a bounded time without `sfence.vma`, so the
+kernel can omit that synchronization for those mapping updates. An access
+right after the store can still take a page fault, which a retry resolves
+([Ordering page-table stores](../hw/rtl/cpu_and_mem/cpu/README.md#ordering-page-table-stores)).
+Other PTE changes retain their existing address-translation synchronization
+requirements. No FROST translation structure retains an invalid PTE
+indefinitely: the TLBs never install a PTE with V clear, the walker reads page
+tables coherently through the L1D probe, and the instruction MMU expires both
+its fault memo and completed registered refusals every 64 clocks. Even a refusal copied from the memo on its expiry
 edge is dropped within 128 clocks. Trap, xRET and FENCE-class full flushes
 also drop memo entries and verdicts, including a response on the flush edge.
 

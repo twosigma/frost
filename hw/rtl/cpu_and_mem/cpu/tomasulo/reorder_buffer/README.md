@@ -321,7 +321,9 @@ the committed stores have been installed, instruction-copy writes have
 completed, and the L1I has invalidated. Refills probe L1D through the home,
 so code fetched after the fence sees the stores before it. For SFENCE.VMA,
 `o_sfence_window` is high for exactly the same cycles, and the wrapper turns
-it into the TLB and page-table-walker invalidate.
+it into the TLB and page-table-walker invalidate. The drain and the
+invalidate together order PTE stores before later page-table walks; see
+[Ordering page-table stores](../../README.md#ordering-page-table-stores).
 
 An SFENCE.VMA also carries its rs1 and rs2 values. With `SfenceOperands` set
 (`tomasulo_wrapper` does), the MEM_RS holds the instruction until both

@@ -25,10 +25,8 @@ show that the cache removes the upper-level reads of repeated walks.
 The reference applies Svpbmt too: with PBMTE clear any nonzero PBMT field faults; with
 it set, PBMT 3 and a nonzero non-leaf PBMT fault, and an NC or IO leaf over DDR answers
 the uncached alias's PPN (riscv_pkg "Svpbmt": bit 30 for the 1 GiB DDR the
-default build uses) and the field. A leaf that names the alias window itself is
-outside the physical map and should be an access fault. The walker accepts it today,
-so those cases are expected failures. The reference has no rule for the window: it
-gives the walker's present answer, which each case checks in full before failing.
+default build uses) and the field. An NC or IO leaf that names the alias window
+itself is an access fault, answered with the leaf's field, PPN, level and permissions.
 
 And Svnapot: N (bit 63) is legal only in a level-0 leaf with PPN[3:0] = 1000
 (a 64 KiB range), which answers PPN[3:0] = VPN[3:0]; any other PTE with N set
@@ -56,6 +54,9 @@ V, R, W, X, U, G, A, D = 1, 2, 4, 8, 16, 32, 64, 128
 ROOT = 0x8010_0000
 # riscv_pkg::PbmtAliasOffset >> 12 for the default 1 GiB DDR (alias bit 30).
 ALIAS_PPN_BIT = 1 << 18
+# The window that holds those aliases. The walker refuses an NC or IO leaf that names it.
+ALIAS_BASE = DDR_BASE | (ALIAS_PPN_BIT << 12)
+ALIAS_LIMIT = ALIAS_BASE + (DDR_LIMIT - DDR_BASE)
 PBMT_NC, PBMT_IO, PBMT_RES = 1, 2, 3
 
 
@@ -141,11 +142,14 @@ class Memory:
                 perms = (perms << 1) | glob | ((e >> 5) & 1)
                 if napot:
                     ppn = (ppn & ~0xF) | (vpn & 0xF)
+                fault = DFAULT_NONE
                 if pbmt and DDR_BASE <= (ppn << 12) < DDR_LIMIT:
                     ppn |= ALIAS_PPN_BIT
+                elif pbmt and ALIAS_BASE <= (ppn << 12) < ALIAS_LIMIT:
+                    fault = DFAULT_ACCESS
                 return {
                     "pbmt": pbmt,
-                    "fault": DFAULT_NONE,
+                    "fault": fault,
                     "vpn": vpn,
                     "ppn": ppn,
                     "level": level,
@@ -287,7 +291,8 @@ class Bench:
         )
         assert got["vpn"] == vpn
         assert got["fault"] == want["fault"], (hex(vpn), got, want)
-        if want["fault"] == DFAULT_NONE:
+        # An accepted leaf, or an NC or IO leaf refused for its PPN, is in the answer.
+        if "ppn" in want:
             for key in ("pbmt", "ppn", "level", "perms"):
                 assert got[key] == want[key], (hex(vpn), key, got, want)
 
@@ -660,10 +665,6 @@ async def pbmt_encodings_faults_and_alias(dut: Any) -> None:
         assert (await b.walk((40 << 18) | (10 << 9)))["fault"] == DFAULT_PAGE
 
 
-class AliasWindowLeafError(AssertionError):
-    """The walker accepted an NC or IO leaf that names the DDR alias window itself."""
-
-
 def _map_pbmt_leaf(b: Bench, level: int, ppn: int, pbmt: int) -> int:
     """Map one NC or IO leaf of the given level under root slot 44; return its VPN."""
     leaf = pte(ppn, V | R | W | A | D, pbmt)
@@ -692,15 +693,15 @@ async def pbmt_leaf_over_ddr_answers_alias_ppn(dut: Any, pbmt: int) -> None:
     assert (got["fault"], got["pbmt"], got["ppn"]) == (DFAULT_NONE, pbmt, 0xC0001)
 
 
-@cocotb.test(expect_error=AliasWindowLeafError)
+@cocotb.test()
 @cocotb.parametrize(pbmt=[PBMT_NC, PBMT_IO], level=[0, 1, 2])
 async def pbmt_leaf_naming_alias_window_faults(dut: Any, pbmt: int, level: int) -> None:
-    """Expect a failure while the walker accepts a leaf in the DDR alias window.
+    """Refuse an NC or IO leaf of any size whose own PPN is in the DDR alias window.
 
     The window is not part of the physical map: only the walker's relocation of
-    a DDR leaf reaches it, so a leaf that names it is an access fault. The walker
-    answers DFAULT_NONE today. The default map has 1 GiB of DDR, so the window
-    is [0xC0000000, 0x100000000).
+    a DDR leaf reaches it, so a leaf that names it is an access fault. The answer
+    carries the leaf, because its page permissions take priority. The default map
+    has 1 GiB of DDR, so the window is [0xC0000000, 0x100000000).
     """
     b = Bench(dut, 84)
     b.pbmte = 1
@@ -708,14 +709,9 @@ async def pbmt_leaf_naming_alias_window_faults(dut: Any, pbmt: int, level: int) 
     ppn = (0xC0001, 0xC0200, 0xC0000)[level]
     vpn = _map_pbmt_leaf(b, level, ppn, pbmt)
     got = await b.walk(vpn)
-    assert (got["vpn"], got["pbmt"], got["ppn"]) == (vpn, pbmt, ppn), got
-    if got["fault"] == DFAULT_NONE:
-        # The reference does not model the window, so it expects today's answer
-        # here. Require all of it, level and permissions included, before
-        # calling the response the known failure.
-        b.check(got, vpn)
-        raise AliasWindowLeafError(f"level={level} pbmt={pbmt} ppn={ppn:#x}: {got}")
-    assert got["fault"] == DFAULT_ACCESS, got
+    want = (DFAULT_ACCESS, pbmt, ppn, level)
+    assert (got["fault"], got["pbmt"], got["ppn"], got["level"]) == want, got
+    b.check(got, vpn)
 
 
 @cocotb.test()

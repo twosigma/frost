@@ -40,9 +40,10 @@
  *     1000, bits 60:54, PBMT (62:61) in a non-leaf,
  *     PBMT = 3 in a leaf, and a nonzero PBMT in a leaf while menvcfg.PBMTE,
  *     sampled when the walk starts, is clear (Svpbmt).
- *   - an NC or IO leaf overlapping any cached DDR with no uncached alias
- *     (riscv_pkg "Svpbmt") => DFAULT_ACCESS with the leaf payload, so the
- *     requester checks page permissions before applying this PMA refusal.
+ *   - an NC or IO leaf overlapping any cached DDR with no uncached alias, or
+ *     the alias window itself (riscv_pkg "Svpbmt") => DFAULT_ACCESS with the
+ *     leaf payload, so the requester checks page permissions before applying
+ *     this PMA refusal.
  * A NAPOT leaf (Svnapot, 64 KiB) answers the 4 KiB page walked: its PPN[3:0]
  * is VPN[3:0], and it computes the alias below from that PPN.
  * A clean leaf answers DFAULT_NONE with {pbmt, ppn, level, RWXUDG} and echoes
@@ -503,7 +504,7 @@ module ptw #(
               if (superpage_misaligned || !pte_a) begin
                 resp_q.fault_kind <= riscv_pkg::DFAULT_PAGE;
               end else begin
-                // Keep permissions on a no-alias leaf: a page-permission
+                // Keep permissions on a refused NC or IO leaf: a page-permission
                 // fault has priority over its physical-access refusal.
                 resp_q.fault_kind <= riscv_pkg::pbmt_leaf_access_fault(
                     leaf_ppn, pte_pbmt, level_q
@@ -612,9 +613,10 @@ module ptw #(
   // Reference classification of the last PTE read.
   logic f_g_reserved, f_g_invalid, f_g_leaf, f_g_misaligned, f_g_a0;
   // Svpbmt: the leaf's PBMT field, whether the reserved encodings or a
-  // disabled extension fault it, and whether it names DDR without an alias.
+  // disabled extension fault it, whether NC or IO overlaps DDR without an
+  // alias or the alias window, and whether the leaf's own PPN is in the window.
   logic [1:0] f_g_pbmt;
-  logic f_g_pbmt_reserved, f_g_pbmt_ddr, f_g_pbmt_no_alias;
+  logic f_g_pbmt_reserved, f_g_pbmt_ddr, f_g_pbmt_refused, f_g_pbmt_window;
   logic [63:0] f_g_base, f_g_bytes;
   // Svnapot: a valid NAPOT leaf, and the PPN the walk answers for a leaf.
   logic f_g_napot;
@@ -635,8 +637,10 @@ module ptw #(
     f_g_base = {8'b0, f_g_ppn, 12'h000};
     f_g_bytes = (f_level == 2) ? 64'h4000_0000 : (f_level == 1) ? 64'h20_0000 : 64'h1000;
     f_g_pbmt_ddr = riscv_pkg::pma_cached_ok(f_g_base);
-    f_g_pbmt_no_alias = (f_g_pbmt != 2'd0) && (f_g_base < riscv_pkg::DdrLimit) &&
+    f_g_pbmt_refused = (f_g_pbmt != 2'd0) && (f_g_base < riscv_pkg::PbmtFaultLimit) &&
         (f_g_base + f_g_bytes > riscv_pkg::PbmtAliasCoverLimit);
+    // The window decode does not depend on PbmtFaultLimit.
+    f_g_pbmt_window = (f_g_pbmt != 2'd0) && riscv_pkg::pma_pbmt_alias_ok(f_g_base);
     // D (7), A (6), and U (4) are reserved in a non-leaf PTE.
     f_g_invalid = !f_pte[0] || (!f_pte[1] && f_pte[2]) ||
                   (!f_g_leaf && (f_pte[7] || f_pte[6] || f_pte[4]));
@@ -678,7 +682,7 @@ module ptw #(
         if (o_resp.fault_kind == riscv_pkg::DFAULT_NONE) begin
           p_ok_is_clean_leaf :
           assert (f_pte_seen && !f_g_reserved && !f_g_invalid && f_g_leaf &&
-                  !f_g_misaligned && !f_g_a0 && !f_g_pbmt_no_alias);
+                  !f_g_misaligned && !f_g_a0 && !f_g_pbmt_refused);
           p_ok_payload :
           assert (o_resp.level == f_level &&
                   o_resp.perm_r == f_pte[1] && o_resp.perm_w == f_pte[2] &&
@@ -703,6 +707,8 @@ module ptw #(
             ) == {8'b0, f_g_ppn, 12'h000});
           end else begin
             p_ok_ppn : assert (o_resp.ppn == f_g_ppn);
+            // Only the relocation above answers a PPN in the alias window.
+            p_ok_not_window : assert (!f_g_pbmt_window);
           end
           // Svnapot: a NAPOT answer is a level-0 translation of the walked
           // page inside the PTE's 64 KiB range.
@@ -719,13 +725,14 @@ module ptw #(
           p_page_pbmt_zero : assert (o_resp.pbmt == 2'd0);
         end
         // An access fault comes from a refused PTE address (no PTE was read
-        // for it) or from NC or IO over DDR without an alias.
+        // for it) or from NC or IO over DDR without an alias or over the alias
+        // window.
         if (o_resp.fault_kind == riscv_pkg::DFAULT_ACCESS && f_pte_seen && ($past(
                 state_q
             ) == PTW_DECODE)) begin
           p_access_pbmt_reason :
           assert (!f_g_reserved && !f_g_invalid && f_g_leaf && !f_g_misaligned && !f_g_a0 &&
-                  f_g_pbmt_no_alias);
+                  f_g_pbmt_refused);
           // The leaf payload, with the PPN after any NAPOT substitution.
           p_access_pbmt_payload :
           assert (o_resp.pbmt == f_g_pbmt && o_resp.ppn == f_g_ppn &&
@@ -735,7 +742,7 @@ module ptw #(
         end
         if (o_resp.fault_kind == riscv_pkg::DFAULT_ACCESS && o_resp.pbmt != 0)
           p_access_leaf_marker :
-          assert (f_pte_seen && f_g_pbmt_no_alias && ($past(state_q) == PTW_DECODE));
+          assert (f_pte_seen && f_g_pbmt_refused && ($past(state_q) == PTW_DECODE));
         // A reserved PBMT, or any PBMT while PBMTE was clear, never answers
         // a translation.
         if (f_pte_seen && f_g_pbmt_reserved && ($past(state_q) == PTW_DECODE))
@@ -761,7 +768,8 @@ module ptw #(
              o_resp.perm_x && !o_resp.perm_u && o_resp.perm_d);
       c_page : cover (o_resp_valid && o_resp.fault_kind == riscv_pkg::DFAULT_PAGE);
       c_access : cover (o_resp_valid && o_resp.fault_kind == riscv_pkg::DFAULT_ACCESS);
-      // Alias-return covers apply only to maps that have an alias.
+      // Only maps with an alias can answer an alias PPN or refuse a leaf that
+      // names the window.
       if (riscv_pkg::PbmtAliasEnabled) begin
         c_pbmt_nc_alias :
         cover (o_resp_valid && o_resp.fault_kind == riscv_pkg::DFAULT_NONE &&
@@ -769,6 +777,12 @@ module ptw #(
         c_pbmt_io_alias :
         cover (o_resp_valid && o_resp.fault_kind == riscv_pkg::DFAULT_NONE &&
                o_resp.pbmt == riscv_pkg::PbmtIo && f_g_pbmt_ddr && o_resp.level == 2'd1);
+        c_pbmt_nc_window_fault :
+        cover (o_resp_valid && o_resp.fault_kind == riscv_pkg::DFAULT_ACCESS &&
+               o_resp.pbmt == riscv_pkg::PbmtNc && f_g_pbmt_window);
+        c_pbmt_io_window_fault :
+        cover (o_resp_valid && o_resp.fault_kind == riscv_pkg::DFAULT_ACCESS &&
+               o_resp.pbmt == riscv_pkg::PbmtIo && f_g_pbmt_window);
       end
       c_pbmt_nc_device :
       cover (o_resp_valid && o_resp.fault_kind == riscv_pkg::DFAULT_NONE &&
@@ -789,10 +803,10 @@ module ptw #(
       if (!riscv_pkg::PbmtAliasEnabled || riscv_pkg::DdrCapacityLog2Bytes >= 32) begin
         c_pbmt_nc_no_alias_fault :
         cover (o_resp_valid && o_resp.fault_kind == riscv_pkg::DFAULT_ACCESS &&
-               o_resp.pbmt == riscv_pkg::PbmtNc && f_g_pbmt_no_alias);
+               o_resp.pbmt == riscv_pkg::PbmtNc && f_g_pbmt_refused && !f_g_pbmt_window);
         c_pbmt_io_no_alias_fault :
         cover (o_resp_valid && o_resp.fault_kind == riscv_pkg::DFAULT_ACCESS &&
-               o_resp.pbmt == riscv_pkg::PbmtIo && f_g_pbmt_no_alias);
+               o_resp.pbmt == riscv_pkg::PbmtIo && f_g_pbmt_refused && !f_g_pbmt_window);
       end
       c_pbmt_nonleaf_fault :
       cover (o_resp_valid && o_resp.fault_kind == riscv_pkg::DFAULT_PAGE && !f_g_leaf &&

@@ -908,11 +908,11 @@ go to a 32-entry fully associative superpage side array beside it
 level-masked in the same cycle as the block RAM ways, and PPNs and permissions
 in distributed RAM, read in the same compare cycle, so a superpage hit has the
 same latency as a 4 KiB hit for any page of its region. Neither array holds
-negative
-entries, so a PTE that changes from invalid to valid is seen without
-SFENCE.VMA (Svvptc). SUM and MXR stay out of the entries, so toggling them
-needs no flush. `cpu_ooo` takes `L2TLB_SETS` (0 removes both arrays; any
-other value must be a power of two, as must the way count).
+negative entries, so once the store has drained, the next walk sees a PTE
+that changed from invalid to valid without SFENCE.VMA (Svvptc). SUM and MXR
+stay out of the entries, so toggling them needs no flush. `cpu_ooo` takes
+`L2TLB_SETS` (0 removes both arrays; any other value must be a power of two of
+at least 2, as must the way count).
 
 ### Address-space IDs and SFENCE.VMA
 
@@ -972,17 +972,23 @@ bit 30 for 1 GiB of DDR, bit c for a 2^c-byte window of c >= 32, which
 leaves its top 2 GiB without an alias and makes an NC or IO leaf there an
 access fault). DDR windows below 1 GiB and the 2 GiB window (including the
 VCU118 map) and custom maps disable the alias. The walker refuses an NC or
-IO leaf if any part overlaps DDR without an alias. This includes a 2 MiB or
-1 GiB superpage beginning below a relocated DDR window, since a single TLB
-entry would authorize every page in the leaf. Svnapot still installs only
-the requested 4 KiB page. Page-permission faults take precedence over
-this PMA refusal. Device mappings outside that range are unaffected. The alias
-window is not in the PMA map (an untranslated
-access or a PMA leaf there faults as before); an NC or IO leaf over it is a
+IO leaf if any part overlaps DDR without an alias or the alias window itself.
+This includes a 2 MiB or 1 GiB superpage beginning below a relocated DDR
+window, since a single TLB entry would authorize every page in the leaf.
+Svnapot still installs only the requested 4 KiB page. Page-permission faults
+take precedence over this PMA refusal. Device mappings outside those ranges
+are unaffected. The alias window is not in the PMA map: an untranslated
+access there, or a leaf of any PBMT whose own PPN is there, is an access
+fault. An NC or IO leaf over DDR that the walker moved into the window is a
 device page in the DTLB's per-entry checks and the walk-response checks, so
-the DMMU classifies the op MMIO, the load queue's PMA check accepts the window
-for MMIO entries. NC/IO loads over the DDR alias or low BRAM issue at the
-ROB head and bypass L0, L1D and store forwarding. IO is non-idempotent
+the DMMU classifies the op MMIO, and the load queue's PMA check accepts the
+window for MMIO entries. NC/IO loads over the DDR alias or low BRAM issue at the
+ROB head and bypass L0, L1D and store forwarding. Every NC or IO data
+access, scalar or vector, leaves the core with Device attributes
+(`AxCACHE=0000`) and its own byte address and size. The physical address
+selects them for the DDR alias. Low BRAM is Normal memory by address, so
+the MMIO bit that travels with a scalar load or store, or the page class
+of a vector beat, selects them there. IO is non-idempotent
 even when backed by RAM. The DMMU selects the IO bit with the translated
 PPN, including on a direct DTLB hit. The LQ carries that bit in the read
 kind. The router parks IO loads until older committed stores drain and
@@ -994,7 +1000,8 @@ debug halt. Both scalar queues hold NC/IO accesses behind every older live vecto
 owner, including a cached backing range with a different PPN. Younger vector
 entries do not hold an older scalar access.
 
-Store completion depends on the physical region. DDR alias stores wait for
+Store completion depends on the physical region, not on the attributes or
+the page type. DDR alias stores wait for
 the bus response. With `CACHE_NORMAL_MEMORY` enabled, plain scalar NC and IO
 stores to write-through BRAM can retire before the response. A late SLVERR
 or DECERR stops the hart with a sticky fatal error at the physical address.
@@ -1038,7 +1045,12 @@ of a 1 GiB region). A walk looks both up in one registered cycle and starts
 at level 0 or level 1 on a hit, so it makes one or two dependent line reads
 instead of three. Only a valid non-leaf PTE that a walk descends through fills
 it; an invalid or faulting PTE never does (Svvptc), and the walk invalidate
-empties it. The cache is on the miss path only. The instruction MMU expires
+empties it. The cache is on the miss path only. The data MMU stores no
+refusals, and an operation takes one only from a walk it requested itself
+(`s1_walk_asked_q`). A refusal read for a flushed operation leaves a later
+operation on the same page in `S1`, still asking for its own walk, because a
+store between the two may have made the PTE valid. A clean leaf read for the
+flushed operation does resolve the later one. The instruction MMU expires
 its fault memo and completed registered refusals every 64 clocks, so wrong-path faults
 cannot retain invalid PTEs indefinitely. Full flushes drop verdicts even
 when a response arrives on the flush edge. A clean retarget captured exactly
@@ -1050,6 +1062,31 @@ not expired, preserving a first-page response that arrives on the expiry
 edge beside a warm faulting neighbor. The [RTL overview](../../README.md) lists the supported
 page sizes, and the [cache README](../../lib/cache/README.md) describes the
 walker's port into the cache hierarchy.
+
+### Ordering page-table stores
+
+Software must execute SFENCE.VMA between a store to a PTE and an access that
+needs the new value. A page-table walk is an implicit read, and the privileged
+specification does not order implicit reads with the hart's own earlier
+stores. The data and instruction MMUs request a walk for a miss without
+waiting for older stores to leave the store queue, so the walk can read the
+PTE as it was before the store. The access then uses the old translation or
+takes a page fault, and the specification allows both. SFENCE.VMA waits for
+committed stores to drain, discards any walk in flight and the TLB entries it
+names, and refetches the instructions after it, which therefore see the new
+PTE. The Svinval sequence `sfence.w.inval`, `sinval.vma`, `sfence.inval.ir`
+orders them the same way.
+
+Svvptc removes the fence for one change only: a PTE that goes from invalid to
+valid becomes visible to later walks within a bounded time. An access right
+after the store can still take a page fault, so the handler must retry it. A
+trap waits for committed stores to drain, and nothing keeps the refusal across
+it, so the first retry reads the new PTE (`asid_test` allows one fault). Every
+other translation-affecting change whose new value must be observed needs the
+fence.
+
+The vector head translator and the misaligned-access engine do wait for older
+stores before they walk. Software must not rely on that.
 
 ## Misaligned accesses
 
@@ -1753,7 +1790,8 @@ whole-register, and mask accesses whose translated span stays in cached DDR
 or when an element of a strided, indexed, segment, or fault-only-first run
 targets an uncached region, `vec_head_mmu` executes each uncached beat one at a
 time at the ROB head over the shared uncached data port after draining committed
-stores and settling the head interrupt shield. Uncached device reads never
+stores and settling the head interrupt shield. A beat to an NC or IO page
+carries Device attributes, also over low BRAM. Uncached device reads never
 speculate, and single-element device reads never replay. After a bus error on
 segment field `k > 0`, restarting a segment load may read fields `0..k-1`
 again, and restarting a segment store to a device writes those fields again.

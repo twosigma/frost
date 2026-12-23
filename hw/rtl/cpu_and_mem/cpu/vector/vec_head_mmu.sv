@@ -263,6 +263,8 @@ module vec_head_mmu #(
     output logic                                               o_unc_req_write,
     output logic                 [riscv_pkg::PhysAddrBits-1:0] o_unc_req_addr,
     output riscv_pkg::mem_size_e                               o_unc_req_size,
+    // The beat's page is mapped NC or IO: it carries Device attributes.
+    output logic                                               o_unc_req_pbmt,
     output logic                 [ riscv_pkg::MemDataBits-1:0] o_unc_req_wdata,
     output logic                 [ riscv_pkg::MemStrbBits-1:0] o_unc_req_wstrb,
     input  logic                                               i_unc_resp_valid = 1'b0,
@@ -427,6 +429,8 @@ module vec_head_mmu #(
   walk_eval_kind_e walk_eval_kind_q;
   logic [riscv_pkg::VmtPpnBits-1:0] ppn0_q, ppn1_q;
   logic p0_cached_q, p1_cached_q;
+  // An uncached page's leaf is NC or IO. Meaningful with pN_cached_q clear.
+  logic p0_pbmt_q, p1_pbmt_q;
   riscv_pkg::vmt_seg_t seg0_q, seg1_q;
 
   // Registered single-beat uncached request and read response capture
@@ -434,6 +438,7 @@ module vec_head_mmu #(
   logic unc_req_q;
   logic unc_is_store_q;
   logic [riscv_pkg::PhysAddrBits-1:0] unc_addr_q;
+  logic unc_pbmt_q;
   riscv_pkg::mem_size_e unc_size_q;
   logic [riscv_pkg::MemDataBits-1:0] unc_wdata_q;
   logic [riscv_pkg::MemStrbBits-1:0] unc_wstrb_q;
@@ -1555,6 +1560,7 @@ module vec_head_mmu #(
                     state_q           <= ff_trim ? HM_RUN_TRIM : HM_FAULT_ARM;
                   end else begin
                     p0_cached_q <= 1'b0;
+                    p0_pbmt_q   <= 1'b0;
                     state_q     <= has_p1_q ? HM_CHECK_P1 : HM_RUN_ARM;
                   end
                 end else begin
@@ -1638,6 +1644,7 @@ module vec_head_mmu #(
                   state_q <= ff_trim ? HM_RUN_TRIM : HM_FAULT_ARM;
                 end else begin
                   p0_cached_q <= 1'b0;
+                  p0_pbmt_q   <= (walk_eval_kind_q == WE_PBMT_NON_PMA);
                   state_q     <= has_p1_q ? HM_CHECK_P1 : HM_RUN_ARM;
                 end
               end else begin
@@ -1669,6 +1676,7 @@ module vec_head_mmu #(
                     state_q           <= ff_trim ? HM_RUN_TRIM : HM_FAULT_ARM;
                   end else begin
                     p1_cached_q <= 1'b0;
+                    p1_pbmt_q   <= 1'b0;
                     state_q     <= HM_RUN_ARM;
                   end
                 end else begin
@@ -1768,6 +1776,7 @@ module vec_head_mmu #(
                   state_q <= ff_trim ? HM_RUN_TRIM : HM_FAULT_ARM;
                 end else begin
                   p1_cached_q <= 1'b0;
+                  p1_pbmt_q   <= (walk_eval_kind_q == WE_PBMT_NON_PMA);
                   state_q     <= HM_RUN_ARM;
                 end
               end else begin
@@ -2133,6 +2142,7 @@ module vec_head_mmu #(
               unc_req_q      <= 1'b1;
               unc_is_store_q <= is_store_q;
               unc_addr_q     <= unc_field_pa;
+              unc_pbmt_q     <= field_off[12] ? p1_pbmt_q : p0_pbmt_q;
               unc_size_q     <= riscv_pkg::mem_size_e'(eew_log2_q);
               unc_wdata_q    <= is_store_q ? unc_store_wdata : '0;
               unc_wstrb_q    <= is_store_q ? unc_store_wstrb : '0;
@@ -2290,6 +2300,7 @@ module vec_head_mmu #(
   assign o_unc_req_valid = unc_req_q && !flush_q && !fatal_q && !i_fatal_stop;
   assign o_unc_req_write = unc_is_store_q;
   assign o_unc_req_addr = unc_addr_q;
+  assign o_unc_req_pbmt = unc_pbmt_q;
   assign o_unc_req_size = unc_size_q;
   assign o_unc_req_wdata = unc_wdata_q;
   assign o_unc_req_wstrb = unc_wstrb_q;
@@ -3644,6 +3655,9 @@ module vec_head_mmu #(
         p_unc_addr_order : assert (o_unc_req_addr == f_beat_pa(f_unc_launches));
         p_unc_kind_size :
         assert (o_unc_req_write == f_store && o_unc_req_size == riscv_pkg::MEM_SIZE_WORD);
+        // Bare mode has no leaf, so low BRAM keeps its physical attributes.
+        // The run-hold proof covers the class of translated pages.
+        p_unc_page_class : assert (!o_unc_req_pbmt);
         if (f_irq_stop) p_unc_stop_at_irq : assert (f_unc_launches < f_fields_per_elem);
         if (f_bus_err) p_unc_stop_at_bus_err : assert (f_unc_launches <= f_fields_per_elem);
       end
@@ -3749,6 +3763,10 @@ module vec_head_mmu #(
   //   5. Preparation stays private: parking in HM_PREPARED and cancellation
   //      raise no shield or fault flag, and neither applies to a started run,
   //      so the holds above cover every started run from any state.
+  //   6. A second inductive invariant (f_class_inv) follows the leaf class of
+  //      each page from its walk response, or from a Bare check, to the beat:
+  //      o_unc_req_pbmt is high exactly when the page that supplies the
+  //      beat's address is mapped NC or IO, in either page of a segment.
   function automatic logic f_is_run_hold_state(input hm_state_e st);
     case (st)
       HM_RUN_SEEK, HM_RUN_IDX, HM_RUN_IDX_CAP, HM_RUN_IDX_ADD,
@@ -3827,6 +3845,69 @@ module vec_head_mmu #(
             !(o_desc_valid || o_walk_req_valid || o_vrf_read_en));
   end
 
+  // The class of each page, NC or IO against PMA, sampled where the RTL
+  // accepts the page's answer. The beat's own class follows the same page
+  // select as its address.
+  logic [1:0] f_page_class_q;
+  logic f_unc_class_q, f_walk_accepted;
+  assign f_walk_accepted = walk_resp_match && !walk_reissue_q && !i_tlb_invalidate;
+  always_ff @(posedge i_clk) begin
+    if ((state_q == HM_CHECK_P0) && !translate_q) f_page_class_q[0] <= 1'b0;
+    else if ((state_q == HM_WALK_WAIT_P0) && f_walk_accepted)
+      f_page_class_q[0] <= (i_walk_resp.pbmt != riscv_pkg::PbmtPma);
+    if ((state_q == HM_CHECK_P1) && !translate_q) f_page_class_q[1] <= 1'b0;
+    else if ((state_q == HM_WALK_WAIT_P1) && f_walk_accepted)
+      f_page_class_q[1] <= (i_walk_resp.pbmt != riscv_pkg::PbmtPma);
+    if (state_q == HM_RUN_UNC_PRE) f_unc_class_q <= f_page_class_q[field_off_q[12]];
+  end
+
+  logic f_decoded, f_first_field, f_any_field, f_page0_done, f_page1_done;
+  logic f_seg_has_p1, f_class_inv;
+  logic [6:0] f_seg_bytes, f_bytes_left;
+  logic [13:0] f_end_off;
+  always_comb begin
+    f_decoded = (state_q != HM_IDLE) && (state_q != HM_WAIT) && (state_q != HM_DECODE) &&
+        (state_q != HM_FATAL);
+    // Both pages of the element are settled.
+    f_page1_done =
+        (state_q == HM_RUN_ARM) || (state_q == HM_RUN_SETTLE) || (state_q == HM_RUN_LAUNCH) ||
+        (state_q == HM_RUN_WAIT) || (state_q == HM_RUN_UNC_RD) || (state_q == HM_RUN_UNC_PRE) ||
+        (state_q == HM_RUN_UNC_WAIT) || (state_q == HM_RUN_UNC_WB);
+    f_page0_done = f_page1_done || (state_q == HM_CHECK_P1) || (state_q == HM_WALK_REQ_P1) ||
+        (state_q == HM_WALK_WAIT_P1) || (state_q == HM_WALK_EVAL_P1);
+    // Until the first field launches, the field offset is the element's.
+    f_first_field = run_q && (f_state_check_walk || (state_q == HM_RUN_SPLIT) ||
+                              (state_q == HM_RUN_ARM) || (state_q == HM_RUN_SETTLE));
+    f_any_field = f_first_field || (run_q && f_page1_done);
+    // Last byte of the segment, relative to the element's first page. It
+    // does not move while the fields advance.
+    f_seg_bytes = ({4'd0, nf_q} + 7'd1) << eew_log2_q;
+    f_bytes_left = ({4'd0, nf_q - field_q} + 7'd1) << eew_log2_q;
+    f_end_off = {1'b0, field_off_q} + {7'd0, f_bytes_left} - 14'd1;
+    f_seg_has_p1 = (state_q == HM_RUN_SPLIT) ? span_has_p1 : has_p1_q;
+    // verilog_format: off
+    f_class_inv =
+        (!f_decoded || (nf_q == 3'd0) || (seg_last_q == XLEN'(f_seg_bytes) - XLEN'(1))) &&
+        (!f_first_field || ((field_q == 3'd0) && !field_off_q[12])) &&
+        (!f_any_field || ((field_q <= nf_q) &&
+         ((nf_q == 3'd0) ? !field_off_q[12] :
+          ((f_end_off < 14'd4160) && ((f_end_off >= 14'd4096) == f_seg_has_p1))))) &&
+        ((state_q != HM_WALK_EVAL_P0) || (walk_eval_kind_q == WE_PAGE_FAULT) ||
+         (walk_eval_kind_q == WE_ACCESS_FAULT) ||
+         ((walk_eval_kind_q == WE_PBMT_NON_PMA) == f_page_class_q[0])) &&
+        ((state_q != HM_WALK_EVAL_P1) || (walk_eval_kind_q == WE_PAGE_FAULT) ||
+         (walk_eval_kind_q == WE_ACCESS_FAULT) ||
+         ((walk_eval_kind_q == WE_PBMT_NON_PMA) == f_page_class_q[1])) &&
+        (!f_page0_done || p0_cached_q || (p0_pbmt_q == f_page_class_q[0])) &&
+        (!f_page1_done || !has_p1_q || p1_cached_q || (p1_pbmt_q == f_page_class_q[1])) &&
+        (((state_q != HM_RUN_UNC_RD) && (state_q != HM_RUN_UNC_PRE)) ||
+         (field_off_q[12] ? (has_p1_q && !p1_cached_q) : !p0_cached_q)) &&
+        (!unc_req_q || (unc_pbmt_q == f_unc_class_q));
+    // verilog_format: on
+    p_unc_beat_page_class :
+    assert (!(f_class_inv && o_unc_req_valid) || (o_unc_req_pbmt == f_unc_class_q));
+  end
+
   logic f_past_valid = 1'b0;
   logic f_resume_ok;
   assign f_resume_ok = (state_q != HM_PREPARED) || (prepared_resume_q == HM_COMMIT_ARM) ||
@@ -3837,6 +3918,9 @@ module vec_head_mmu #(
     if (f_past_valid) begin
       if ($past(i_rst) || $past(f_run_inv)) begin
         p_run_inv_inductive : assert (f_run_inv);
+      end
+      if ($past(i_rst) || $past(f_run_inv && f_class_inv)) begin
+        p_class_inv_inductive : assert (f_class_inv);
       end
       // The hold is tested in the arm and seek branches, so the hold
       // properties cover states whose saved resume state is one of them
