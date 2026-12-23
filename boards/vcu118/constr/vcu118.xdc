@@ -272,10 +272,11 @@ set_property BITSTREAM.GENERAL.COMPRESS TRUE [current_design]
 # Preserve SmartConnect's data and pointer limits, including CPU/4 <-> DDR.
 # A clock group would override the IP constraints. Calibration uses a separate
 # two-stage synchronizer. Only its first D and the asynchronous preset inputs
-# of the two MACs' reset synchronizers need false paths here.
+# of the two MACs' receive reset synchronizers need false paths here. The
+# transmit ones are bounded below with the other NIC paths.
 set_false_path -to [get_pins -hierarchical -filter {NAME =~ "*mem_ok_synchronizer_reg[0]/D"}]
 set_false_path -to [get_pins -hierarchical -filter {NAME =~ "*/chain_q_reg*/PRE" &&
-    (NAME =~ "*nic_mac/u_cdc/*" || NAME =~ "*nic_1g_mac/u_cdc/*")}]
+    (NAME =~ "*nic_mac/u_cdc/u_rx_reset/*" || NAME =~ "*nic_1g_mac/u_cdc/u_rx_reset/*")}]
 
 set core_clk [get_clocks -of_objects [get_pins u_clock_gen/u_mmcm/CLKOUT0]]
 set div4_clk [get_clocks -of_objects [get_pins u_clock_gen/u_mmcm/CLKOUT1]]
@@ -411,14 +412,48 @@ set_max_delay -datapath_only 3.0 -from $nic_rx_clk -to [filter $nic_levels {
     NAME =~ "*/u_mac_rx_mbx/sync_acknowledge/*"}]
 set_max_delay -datapath_only 3.0 -from $freerun_clk -to [filter $nic_levels {
     NAME =~ "*/u_clk_ok_sync/*" || NAME =~ "*nic/u_phy_status_sync/*"}]
-# Loss of receive permission presets a chain on the RX clock, and loss of RX
-# reset done presets one on the free-running clock. Bound those launches only.
-# The helper launches RX reset done on the RX clock, so the
-# u_rx_done_inhibit presets and all three releases stay timed.
+# Loss of receive permission presets a chain on the RX clock. Bound that
+# launch only. The helper launches RX reset done on the RX clock, so the
+# u_rx_done_inhibit presets and all releases stay timed.
 set_max_delay -datapath_only 3.0 -from $freerun_clk -to [get_pins -hierarchical -filter {
     NAME =~ "u_nic_gty/u_supervisor/u_rx_permit_inhibit/chain_q_reg*/PRE"}]
-set_max_delay -datapath_only 3.0 -from $nic_rx_clk -to [get_pins -hierarchical -filter {
+# A loss of RX reset done must reach the core's RX clock-OK sampler within two
+# core clocks of the first word the RX clock writes after it. The loss presets
+# u_rx_lost, which clears rx_clk_ok_q, which the core samples. Vivado does not
+# time through a preset or a clear, so bound the three segments one by one:
+# 2.0, 1.0 and 1.5 ns. The middle one stays on the free-running clock, so it
+# is not datapath-only and keeps its removal check.
+set_max_delay -datapath_only 2.0 -from $nic_rx_clk -to [get_pins -hierarchical -filter {
     NAME =~ "u_nic_gty/u_supervisor/u_rx_lost/chain_q_reg*/PRE"}]
+set_max_delay 1.0 -from [get_cells -hierarchical -filter {
+    NAME =~ "u_nic_gty/u_supervisor/u_rx_lost/chain_q_reg[1]"}] -to [get_pins -hierarchical -filter {
+    NAME =~ "u_nic_gty/u_supervisor/rx_clk_ok_q_reg/CLR"}]
+set_max_delay -datapath_only 1.5 -from [get_cells -hierarchical -filter {
+    NAME =~ "u_nic_gty/u_supervisor/rx_clk_ok_q_reg"}] -to [get_pins -hierarchical -filter {
+    NAME =~ "*nic_mac/u_cdc/u_clk_ok_sync/stage_q_reg[0][1]/D"}]
+# A core reset or a reset request must reach each MAC's TX domain samplers
+# before the TX FIFO, whose write pointer it clears, can deliver a stale word,
+# which takes four TX clocks. Bound both assertion paths so that each stays
+# below one TX clock: the two presets from the core clock, then the TX clock
+# logic behind them. The TX clock segments keep their hold and removal checks.
+set_max_delay -datapath_only 3.0 -from $core_clk -to [get_pins -hierarchical -filter {
+    NAME =~ "*nic_mac/u_cdc/u_tx_reset/sync_*/chain_q_reg*/PRE" ||
+    NAME =~ "*nic_1g_mac/u_cdc/u_tx_reset/sync_*/chain_q_reg*/PRE"}]
+set_max_delay 1.0 -from [get_cells -hierarchical -filter {
+    NAME =~ "*nic_mac/u_cdc/u_tx_reset/sync_req/chain_q_reg[1]" ||
+    NAME =~ "*nic_1g_mac/u_cdc/u_tx_reset/sync_req/chain_q_reg[1]"}] -to [get_pins -hierarchical -filter {
+    NAME =~ "*nic_mac/u_cdc/u_tx_reset/req_sample_q_reg[0]/D" ||
+    NAME =~ "*nic_1g_mac/u_cdc/u_tx_reset/req_sample_q_reg[0]/D"}]
+set_max_delay 1.0 -from [get_cells -hierarchical -filter {
+    NAME =~ "*nic_mac/u_cdc/u_tx_reset/sync_core/chain_q_reg[1]" ||
+    NAME =~ "*nic_1g_mac/u_cdc/u_tx_reset/sync_core/chain_q_reg[1]"}] -to [get_pins -hierarchical -filter {
+    NAME =~ "*nic_mac/u_cdc/u_tx_reset/core_hold_q_reg*/PRE" ||
+    NAME =~ "*nic_1g_mac/u_cdc/u_tx_reset/core_hold_q_reg*/PRE"}]
+set_max_delay 1.0 -from [get_cells -hierarchical -filter {
+    NAME =~ "*nic_mac/u_cdc/u_tx_reset/core_hold_q_reg[2]" ||
+    NAME =~ "*nic_1g_mac/u_cdc/u_tx_reset/core_hold_q_reg[2]"}] -to [get_pins -hierarchical -filter {
+    NAME =~ "*nic_mac/u_cdc/u_tx_reset/core_sample_q_reg[0]/D" ||
+    NAME =~ "*nic_1g_mac/u_cdc/u_tx_reset/core_sample_q_reg[0]/D"}]
 # Only QPLL0LOCK and GTPOWERGOOD lack a launch clock. RXRESETDONE is bit 0.
 set_false_path -to [filter $nic_levels {
     NAME =~ "*/u_gt_sync/stage_q_reg[0][1]/D" || NAME =~ "*/u_gt_sync/stage_q_reg[0][2]/D"}]

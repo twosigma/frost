@@ -6749,10 +6749,12 @@ production timer values.
   shorter and longer than the clock watch. Words written to the receive FIFO
   after the loss must not reach the core, including a frame end held in the
   pipeline and a beat waiting for a full FIFO. The next frame must arrive
-  intact. They also restart the MAC before, during and after the last beat of
-  a transmitted frame. Every TX valid, ready, buffer write and flag must change
-  on a TX clock edge, and the FIFO, the MAC and its frame buffer must agree on
-  every beat.
+  intact. They also write on the first returning receive edge, with room in
+  the FIFO, while the NIC sees the clock-OK fall later than the XDC bounds on
+  that path allow. They restart the MAC before, during and after the last beat
+  of a transmitted frame. Every TX valid, ready, buffer write and flag must
+  change on a TX clock edge, and the FIFO, the MAC and its frame buffer must
+  agree on every beat.
 * `x3_nic_gty` and `vcu118_nic_gty` connect the production supervisors
   and raw registers to the wizard ports. A digital cable returns sampled
   TX words under an independent RX clock. It drops one bit then 63 bits

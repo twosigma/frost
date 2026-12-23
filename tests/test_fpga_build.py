@@ -4737,7 +4737,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
         ).hexdigest()
-        == "c0c388010a5cbc76ee7277e9322b80ec02ed62f1b48b724ecfff06032c62454a"
+        == "b126f7b38387bcadcba8ae560004b4e2b11da2246ec3f9b9b4c416042839c421"
     )
     assert (
         hashlib.sha256(
@@ -9650,6 +9650,182 @@ def test_nic_recovery_launch_groups(board: str) -> None:
             "u_rx_permit_inhibit",
         ]
         assert f'"NIC receive inhibit presets" $inhibits {2 * len(chains)}' in linked
+
+
+@pytest.mark.parametrize(
+    "case, expected_error",
+    [
+        ("valid", None),
+        ("missing_loss_chain", "expected 6 NIC receive inhibit presets"),
+        ("loose_loss_preset", "missing 2.0 ns bound on nic_transceiver"),
+        ("loose_clear", "missing 1.0 ns bound on nic_transceiver"),
+        ("loose_sample", "missing 1.5 ns bound on nic_mac"),
+        ("false_tx_preset", "expected 4 timed NIC TX reset presets, found 3"),
+        ("untimed_request", "missing 1.0 ns bound on nic_mac"),
+        ("missing_core_hold", "expected 3 NIC TX core hold presets, found 2"),
+        ("fast_core", "reach two core clocks"),
+        ("fast_tx", "reach one TX clock"),
+        ("loose_first_stage", "missing 3.0 ns bound on nic_mac/u_cdc/u_rx_fifo"),
+    ],
+)
+def test_x3_cdc_assertion_bounds(
+    tmp_path: Path, case: str, expected_error: str | None
+) -> None:
+    """x3_cdc.tcl requires every segment and keeps the other first-stage bounds."""
+    model = r"""
+set file [open boards/x3/constr/x3_cdc.tcl]
+set text [read $file]
+close $file
+proc between {from to} {
+    set a [string first $from $::text]
+    return [string range $::text $a [string first $to $::text $a]-1]
+}
+eval [between "proc x3_require_count" "proc x3_check_nic"]
+
+set sup nic_transceiver/u_supervisor
+set tx nic_mac/u_cdc/u_tx_reset
+set pins {}
+foreach i {0 1} {
+    foreach chain {u_tx_reset/sync_core u_tx_reset/sync_req u_rx_reset/sync_core
+                   u_rx_reset/sync_req} {
+        lappend pins nic_mac/u_cdc/$chain/chain_q_reg\[$i\]/PRE
+    }
+    foreach chain {u_rx_done_inhibit u_rx_permit_inhibit u_rx_lost} {
+        lappend pins $sup/$chain/chain_q_reg\[$i\]/PRE
+    }
+    lappend pins nic_mac/u_cdc/u_clk_ok_sync/stage_q_reg\[0\]\[$i\]/D
+    lappend pins $tx/req_sample_q_reg\[$i\]/D $tx/core_sample_q_reg\[$i\]/D
+}
+lappend pins $sup/rx_clk_ok_q_reg/CLR
+foreach i {0 1 2} {lappend pins $tx/core_hold_q_reg\[$i\]/PRE}
+set cells [list $sup/u_rx_lost/chain_q_reg\[0\] $sup/u_rx_lost/chain_q_reg\[1\] \
+    $sup/rx_clk_ok_q_reg $tx/sync_req/chain_q_reg\[1\] $tx/sync_core/chain_q_reg\[1\] \
+    $tx/core_hold_q_reg\[2\]]
+
+# The XDC bound of each segment, by its launch and capture.
+set segments [list \
+    permit free $sup/u_rx_permit_inhibit/* 3.0 \
+    loss rx $sup/u_rx_lost/* 2.0 \
+    clear $sup/u_rx_lost/chain_q_reg\[1\] $sup/rx_clk_ok_q_reg/CLR 1.0 \
+    sample $sup/rx_clk_ok_q_reg nic_mac/u_cdc/u_clk_ok_sync/* 1.5 \
+    preset core $tx/sync_*/PRE 3.0 \
+    request $tx/sync_req/chain_q_reg\[1\] $tx/req_sample_q_reg*/D 1.0 \
+    hold $tx/sync_core/chain_q_reg\[1\] $tx/core_hold_q_reg*/PRE 1.0 \
+    core_sample $tx/core_hold_q_reg\[2\] $tx/core_sample_q_reg*/D 1.0]
+set ::property_PERIOD(core) 3.103
+set ::property_PERIOD(tx) 6.206
+set loose {}
+switch -- $case {
+    missing_loss_chain {set pins [lsearch -all -inline -not -glob $pins */u_rx_lost/*]}
+    loose_loss_preset {set loose loss}
+    loose_clear {set loose clear}
+    loose_sample {set loose sample}
+    missing_core_hold {set pins [lsearch -all -inline -not -glob $pins */core_hold_q_reg?0?/PRE]}
+    fast_core {set ::property_PERIOD(core) 2.0}
+    fast_tx {set ::property_PERIOD(tx) 4.5}
+}
+proc matching {items condition} {
+    regexp {NAME =~ "([^"]+)"} $condition -> pattern
+    set pattern [string map {{[} {\[} {]} {\]}} $pattern]
+    return [lsearch -all -inline -glob $items $pattern]
+}
+proc filter {items condition} {return [matching $items $condition]}
+proc get_pins {args} {return [matching $::pins [lindex $args end]]}
+proc get_cells {args} {return [matching $::cells [lindex $args end]]}
+proc get_timing_paths {args} {
+    array set option $args
+    set launch [lindex $option(-from) 0]
+    set paths {}
+    foreach pin $option(-to) {
+        foreach {name from to bound} $::segments {
+            if {$launch ne $from || ![string match $to $pin]} {continue}
+            if {$::case eq "false_tx_preset" && [string match */sync_req/*0?/PRE $pin]} {
+                continue
+            }
+            set margin [expr {$::case eq "untimed_request" && $name eq "request" ? "" : 0.125}]
+            lappend paths [timing_path $pin [expr {$::loose eq $name ? 3.5 : $bound}] $margin]
+        }
+    }
+    return $paths
+}
+set clocks {core tx rx free}
+set cpu_clk_div 1
+# The first-stage loop: two clock-OK samples, one of them the end of the
+# receive loss path, and one FIFO pointer stage.
+set stage nic_mac/u_cdc/u_rx_fifo/sync_wptr/stage_q_reg\[0\]\[0\]/D
+set paths [list \
+    [timing_path nic_mac/u_cdc/u_clk_ok_sync/stage_q_reg\[0\]\[1\]/D 1.5] \
+    [timing_path nic_mac/u_cdc/u_clk_ok_sync/stage_q_reg\[0\]\[0\]/D 3.0] \
+    [timing_path $stage [expr {$case eq "loose_first_stage" ? 3.5 : 3.0}]]]
+set loop [between "  x3_require_count \"timed NIC first stages" "  set presets \[get_pins"]
+eval [string range $loop [string first "\n" $loop] end]
+eval [between "  set presets \[get_pins" "  # The MMCM variants omit"]
+"""
+    _run_timing_check(tmp_path, model, case, expected_error)
+
+
+def _xdc_commands(xdc: str, name: str) -> list[str]:
+    """Return each command that starts with name, its continuation lines joined."""
+    commands: list[str] = []
+    command, depth = "", 0
+    for line in xdc.splitlines():
+        if command or line.startswith(f"{name} "):
+            command += line + "\n"
+            depth += line.count("[") + line.count("{")
+            depth -= line.count("]") + line.count("}")
+            if not depth:
+                commands.append(command)
+                command = ""
+    return commands
+
+
+@pytest.mark.parametrize(
+    "board, core_mhz, tx_clock_ns",
+    [("x3", 322.265625, (6.206,)), ("vcu118", 280.0, (6.206, 8.0))],
+)
+def test_nic_assertion_path_bounds(
+    board: str, core_mhz: float, tx_clock_ns: tuple[float, ...]
+) -> None:
+    """The bounds on the paths through presets and clears meet their deadlines.
+
+    Vivado does not time through a preset or a clear, so the XDCs bound these
+    paths segment by segment. A receive loss must reach the core's clock-OK
+    sampler within two core clocks, and a TX reset its samplers within one TX
+    clock. Leave 1 ns of each budget for the preset and clear delays.
+    """
+    xdc = (REPO_ROOT / f"boards/{board}/constr/{board}.xdc").read_text()
+    delays = _xdc_commands(xdc, "set_max_delay")
+
+    def bound(target: str, datapath_only: bool) -> float:
+        [command] = [text for text in delays if f'{target}"' in text]
+        assert ("-datapath_only" in command) == datapath_only, target
+        if board == "vcu118" and "u_tx_reset" in target:
+            assert f'*nic_1g_mac/u_cdc/{target}"' in command
+        value = re.match(r"set_max_delay (?:-datapath_only )?([\d.]+) ", command)
+        assert value is not None
+        return float(value.group(1))
+
+    loss = (
+        bound("u_rx_lost/chain_q_reg*/PRE", True)
+        + bound("rx_clk_ok_q_reg/CLR", False)
+        + bound("u_clk_ok_sync/stage_q_reg[0][1]/D", True)
+    )
+    assert loss + 1.0 < 2 * 1000 / core_mhz
+    preset = bound("u_tx_reset/sync_*/chain_q_reg*/PRE", True)
+    request = preset + bound("u_tx_reset/req_sample_q_reg[0]/D", False)
+    core = (
+        preset
+        + bound("u_tx_reset/core_hold_q_reg*/PRE", False)
+        + bound("u_tx_reset/core_sample_q_reg[0]/D", False)
+    )
+    assert max(request, core) + 1.0 < min(tx_clock_ns)
+    # A false path would override these bounds.
+    cuts = [
+        re.findall(r'NAME =~ "([^"]*/u_cdc/[^"]*)"', text)
+        for text in _xdc_commands(xdc, "set_false_path")
+        if "chain_q_reg*/PRE" in text
+    ]
+    assert cuts and all("/u_rx_reset/" in name for names in cuts for name in names)
 
 
 @pytest.mark.parametrize(

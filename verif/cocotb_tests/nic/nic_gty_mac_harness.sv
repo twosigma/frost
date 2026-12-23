@@ -16,7 +16,8 @@
 
 // A board's transceiver supervisor and the 10G MAC, connected as on the board.
 // The transmitted raw words return on the receive clock. The test controls the
-// clocks, the receive reset-done level and the core side of the MAC.
+// clocks, the receive reset-done level and the core side of the MAC, and can
+// hold the MAC's RX clock-OK high to delay its view of a fall.
 module nic_gty_mac_harness (
     input logic i_clk,
     input logic i_free_clk,
@@ -26,6 +27,7 @@ module nic_gty_mac_harness (
     input logic i_restart,
     input logic i_tx_done,
     input logic i_rx_done,
+    input logic i_rx_clk_ok_late,
 
     input  logic        s_axis_tx_tvalid,
     output logic        s_axis_tx_tready,
@@ -123,7 +125,7 @@ module nic_gty_mac_harness (
       .i_tx_clk,
       .i_rx_clk,
       .i_tx_clk_ok(o_tx_clk_ok),
-      .i_rx_clk_ok(o_rx_clk_ok),
+      .i_rx_clk_ok(o_rx_clk_ok || i_rx_clk_ok_late),
       .o_tx_raw_data(tx_raw),
       .o_tx_raw_valid(tx_raw_valid),
       .i_rx_raw_data(rx_raw_q),

@@ -124,7 +124,8 @@ the RX reset done takes RX clock-OK down without waiting for a clock edge,
 even one too short for the supervisor to sample. When a stopped receive clock
 returns, the MAC can still finish a frame it held before the loss. The core
 side of the receive FIFO is in reset by the time such a word could arrive, and
-READY returns only after a new reset handshake.
+READY returns only after a new reset handshake. The X3 and VCU118 constraints
+bound that path so that the core samples the loss within two core clocks.
 RX_SIGNAL_OK means the transceiver's RX reset is done and no loopback change
 or reset is in progress; it drops before any reset that can stop the RX
 clock.
@@ -201,7 +202,9 @@ X3). Each MAC domain's reset comes from a handshake:
   logic sees an ordinary synchronous reset. `o_isolate` rises one clock
   earlier and blocks TX transfers until the reset ends. It also comes from
   registers on that clock, so the TX FIFO and the MAC's frame buffer always
-  agree on whether a beat was taken.
+  agree on whether a beat was taken. The X3 and VCU118 constraints bound the
+  TX domain's assertion paths below one TX clock, so a reset reaches its
+  samplers long before the TX FIFO could deliver a stale word.
   Once its own clock has held the reset for at least `HOLD_CYCLES` (8)
   cycles, it answers with the generation it applied; an `applied_valid` bit
   distinguishes the generation's reset value from an answer. Subsystem reset

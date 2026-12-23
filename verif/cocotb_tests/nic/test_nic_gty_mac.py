@@ -17,7 +17,8 @@
 The receive clock stops at each point of a frame and receive reset done drops
 for less than one free-running clock before the clock returns. The pipeline
 then resumes with words from before the loss. None of the words it writes to
-the receive FIFO may reach the core, and a later frame must arrive intact.
+the receive FIFO may reach the core, and a later frame must arrive intact. The
+core side takes a beat only while the MAC is ready, as the NIC's RX engine does.
 """
 
 from typing import Any
@@ -28,6 +29,10 @@ from cocotb.triggers import FallingEdge, First, RisingEdge, Timer, ValueChange
 from cocotb.utils import get_sim_time
 
 CORE_PS, FREE_PS, TX_PS = 3334, 6668, 6206
+X3_CORE_PS = 3104  # The X3 core clock, the shortest of the boards'.
+# More than the XDC bounds from a receive loss to the core's clock-OK sampler
+# (2.0, 1.0 and 1.5 ns) with the preset and clear delays between them.
+LOSS_PATH_PS = 5500
 SHORT, LONG = 40, 400  # Free-running clocks, against a watch of 128 clocks
 FRAME = 96
 
@@ -49,9 +54,10 @@ def _beats(tag: int, length: int = FRAME) -> list[tuple[int, int, int]]:
 class Bench:
     """Clocks, the core side of the MAC and a view of the receive FIFO's writes."""
 
-    def __init__(self, dut: Any) -> None:
+    def __init__(self, dut: Any, core_ps: int = CORE_PS) -> None:
         """Bind the harness and find the receive FIFO."""
         self.dut = dut
+        self.core_ps = core_ps
         self.cdc = dut.nic_mac.u_cdc
         self.fifo = self.cdc.u_rx_fifo
         self.received: list[tuple[int, int, int]] = []
@@ -63,13 +69,13 @@ class Bench:
     async def start(self) -> None:
         """Sequence the transceiver's reset levels and wait for the link."""
         dut = self.dut
-        for name in ("restart", "tx_done", "rx_done"):
+        for name in ("restart", "tx_done", "rx_done", "rx_clk_ok_late"):
             getattr(dut, f"i_{name}").value = 0
         for name in ("tvalid", "tdata", "tkeep", "tlast"):
             getattr(dut, f"s_axis_tx_{name}").value = 0
         dut.m_axis_rx_tready.value = 0
         dut.i_rst.value = 1
-        Clock(dut.i_clk, CORE_PS, unit="ps").start()
+        Clock(dut.i_clk, self.core_ps, unit="ps").start()
         Clock(dut.i_free_clk, FREE_PS, unit="ps").start()
         Clock(dut.i_tx_clk, TX_PS, unit="ps").start()
         await Timer(TX_PS // 3, unit="ps")
@@ -111,10 +117,11 @@ class Bench:
         dut = self.dut
         while True:
             await FallingEdge(dut.i_clk)
-            dut.m_axis_rx_tready.value = int(self.read)
+            # The RX engine aborts, and takes no beat, while the MAC is not ready.
+            dut.m_axis_rx_tready.value = int(self.read and int(dut.o_ready.value) >> 1)
             await RisingEdge(dut.i_clk)
             self.ready_low |= not int(dut.o_ready.value) & 2
-            if self.read and int(dut.m_axis_rx_tvalid.value):
+            if int(dut.m_axis_rx_tvalid.value) and int(dut.m_axis_rx_tready.value):
                 self.received.append(
                     (
                         int(dut.m_axis_rx_tdata.value),
@@ -273,6 +280,70 @@ async def test_loss_with_queued_beats(dut: Any, gap: int) -> None:
         await b.send(fresh)
         await b.core(400)
         assert b.received == fresh
+
+
+@cocotb.test(timeout_time=2, timeout_unit="ms")
+async def test_first_edge_write_after_loss(dut: Any) -> None:
+    """Write on the first returning edge, with room, while the loss arrives late.
+
+    The receive clock returns right after the loss and just before a core edge.
+    The MAC logic sees clock-OK fall LOSS_PATH_PS after the loss. No word
+    written after the loss may reach the core.
+    """
+    b = Bench(dut, core_ps=X3_CORE_PS)
+    await b.start()
+    clocks = await _frame_time(b)
+    first_edge_writes = 0
+    for stop in range(clocks - FRAME // 8 - 6, clocks + 3):
+        b.pushed.clear()
+        b.received.clear()
+        b.ready_low = False
+        beats = _beats(stop)
+        cocotb.start_soon(b.send(beats))
+        await FallingEdge(dut.i_clk)
+        for _ in range(stop):
+            await RisingEdge(dut.i_rx_clk)
+        await FallingEdge(dut.i_rx_clk)
+        b.rx_clock.stop()
+        dut.i_rx_clk_ok_late.value = 1
+        # Loss 200 ps before a core edge, the receive edge 50 ps before it.
+        # As in lose(), keep the loss between supervisor samples: a sampled
+        # one restarts the whole transceiver.
+        await FallingEdge(dut.i_free_clk)
+        sample = get_sim_time("ps") + FREE_PS // 2
+        while True:
+            await RisingEdge(dut.i_clk)
+            if abs(get_sim_time("ps") + X3_CORE_PS - 200 - sample) > 500:
+                break
+        await Timer(X3_CORE_PS - 200, unit="ps")
+        lost = int(get_sim_time("ps"))
+        dut.i_rx_done.value = 0
+        await Timer(100, unit="ps")
+        dut.i_rx_done.value = 1
+        await Timer(50, unit="ps")
+        restart = int(get_sim_time("ps"))
+        b.rx_clock.start(start_high=True)
+        await Timer(LOSS_PATH_PS - 150, unit="ps")
+        dut.i_rx_clk_ok_late.value = 0
+        await b.core(60)
+        assert b.ready_low, "READY survived the loss"
+        before = sum(time <= lost for time, _ in b.pushed)
+        after = b.pushed[before:]
+        first_edge_writes += bool(after) and after[0][0] == restart
+        assert len(b.received) <= before, (
+            f"stop {stop}: {len(b.received)} words reached the core and "
+            f"{before} were written before the loss"
+        )
+        assert b.received == beats[: len(b.received)]
+        await b.linked()
+        b.received.clear()
+        fresh = _beats(0x80 + stop)
+        await b.send(fresh)
+        await b.core(400)
+        assert b.received == fresh, "the frame after the loss is not intact"
+    dut._log.info("%d stops wrote on the first returning edge", first_edge_writes)
+    # The first edge must have written, or the checks above prove nothing.
+    assert first_edge_writes >= 4
 
 
 @cocotb.test(timeout_time=2, timeout_unit="ms")

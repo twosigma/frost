@@ -8526,7 +8526,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="nic_gty_mac_harness",
             description=(
                 f"{board.upper()} transceiver supervisor with the 10G MAC. Receive loss at each "
-                "point of a frame and with a full FIFO, and TX handoffs across resets"
+                "point of a frame, on the first returning edge and with a full FIFO, and TX "
+                "handoffs across resets"
             ),
             verilator_extra_args=(
                 *(("-DFROST_X3_NIC_GTY",) if board == "x3" else ()),
@@ -8535,6 +8536,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             required_cases=(
                 *(f"test_loss_during_a_frame/gap={gap}" for gap in (0, 1, 40, 400)),
                 *(f"test_loss_with_queued_beats/gap={gap}" for gap in (1, 40, 400)),
+                "test_first_edge_write_after_loss",
                 "test_tx_handoffs_move_on_tx_edges",
             ),
             unit_shard="i",

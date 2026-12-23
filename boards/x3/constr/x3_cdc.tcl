@@ -20,6 +20,20 @@ proc x3_require_count {name objects expected} {
   }
 }
 
+# Require $count pins, each ending one timed path from $from bound to $bound ns.
+proc x3_require_bound {name pins count from bound} {
+  x3_require_count $name $pins $count
+  set paths [get_timing_paths -from $from -to $pins -max_paths $count -nworst 1]
+  x3_require_count "timed $name" $paths $count
+  foreach path $paths {
+    if {[get_property REQUIREMENT $path] != $bound ||
+        ![string is double -strict [get_property SLACK $path]]} {
+      error "X3 CDC missing $bound ns bound on [get_property ENDPOINT_PIN $path]"
+    }
+  }
+  return $bound
+}
+
 proc x3_check_nic {cpu_clk_div} {
   set channel [get_cells -hierarchical -filter {REF_NAME == GTYE4_CHANNEL && NAME =~ nic_transceiver/*}]
   x3_require_count "NIC GTY channel" $channel 1
@@ -75,26 +89,67 @@ proc x3_check_nic {cpu_clk_div} {
   set paths [get_timing_paths -from $clocks -to [concat $stages $capture] -max_paths 400 -nworst 1]
   x3_require_count "timed NIC first stages and mailbox bits" $paths 372
   foreach path $paths {
-    if {[get_property REQUIREMENT $path] != 3.0 || ![string is double -strict [get_property SLACK $path]]} {
-      error "X3 CDC missing 3 ns bound on [get_property ENDPOINT_PIN $path]"
+    set endpoint [get_property ENDPOINT_PIN $path]
+    # The RX clock-OK sample ends the receive loss path, which is bound tighter.
+    set bound 3.0
+    if {[string match {*nic_mac/u_cdc/u_clk_ok_sync/stage_q_reg\[0\]\[1\]/D} $endpoint]} {
+      set bound 1.5
+    }
+    if {[get_property REQUIREMENT $path] != $bound || ![string is double -strict [get_property SLACK $path]]} {
+      error "X3 CDC missing $bound ns bound on $endpoint"
     }
   }
   set presets [get_pins -hierarchical -filter {NAME =~ "*/chain_q_reg*/PRE"}]
   x3_require_count "MAC reset presets" [filter $presets {NAME =~ "*nic_mac/u_cdc/*"}] 8
   # Receive reset done presets two flops on each of the receive and
   # free-running clocks, and permission presets two on the receive clock.
-  # $clocks ends with the receive and free-running clocks.
   set inhibits [filter $presets {NAME =~ "nic_transceiver/u_supervisor/*"}]
   x3_require_count "NIC receive inhibit presets" $inhibits 6
-  foreach {what chain launch} {permission u_rx_permit_inhibit end loss u_rx_lost end-1} {
-    set pins [filter $inhibits [format {NAME =~ "*/%s/*"} $chain]]
-    set paths [get_timing_paths -from [lindex $clocks $launch] -to $pins -max_paths 4 -nworst 1]
-    x3_require_count "timed NIC $what presets" $paths 2
-    foreach path $paths {
-      if {[get_property REQUIREMENT $path] != 3.0 || ![string is double -strict [get_property SLACK $path]]} {
-        error "X3 CDC missing 3 ns bound on [get_property ENDPOINT_PIN $path]"
-      }
-    }
+  lassign $clocks core tx rx freerun
+  x3_require_bound "NIC permission presets" \
+      [filter $inhibits {NAME =~ "*/u_rx_permit_inhibit/*"}] 2 $freerun 3.0
+  # A loss of receive reset done must reach the core's clock-OK sampler within
+  # two core clocks. It crosses a preset, a clear and a clock domain, and
+  # Vivado times only the three segments.
+  set chain [get_cells -hierarchical -filter {
+      NAME =~ "nic_transceiver/u_supervisor/u_rx_lost/chain_q_reg[1]"}]
+  set clock_ok [get_cells -hierarchical -filter {
+      NAME =~ "nic_transceiver/u_supervisor/rx_clk_ok_q_reg"}]
+  x3_require_count "NIC receive loss flop" $chain 1
+  x3_require_count "NIC receive clock-OK flop" $clock_ok 1
+  set loss [x3_require_bound "NIC loss presets" \
+      [filter $inhibits {NAME =~ "*/u_rx_lost/*"}] 2 $rx 2.0]
+  set loss [expr {$loss + [x3_require_bound "NIC clock-OK clear" [get_pins -hierarchical -filter {
+      NAME =~ "nic_transceiver/u_supervisor/rx_clk_ok_q_reg/CLR"}] 1 $chain 1.0]}]
+  set loss [expr {$loss + [x3_require_bound "NIC clock-OK sample" [get_pins -hierarchical -filter {
+      NAME =~ "*nic_mac/u_cdc/u_clk_ok_sync/stage_q_reg[0][1]/D"}] 1 $clock_ok 1.5]}]
+  if {$loss >= 2 * [get_property PERIOD $core]} {
+    error "X3 CDC receive loss bounds of $loss ns reach two core clocks"
+  }
+  # A core reset or a reset request must reach the TX domain's samplers within
+  # one TX clock, on both assertion paths.
+  set request [get_cells -hierarchical -filter {
+      NAME =~ "*nic_mac/u_cdc/u_tx_reset/sync_req/chain_q_reg[1]"}]
+  set reset [get_cells -hierarchical -filter {
+      NAME =~ "*nic_mac/u_cdc/u_tx_reset/sync_core/chain_q_reg[1]"}]
+  set hold [get_cells -hierarchical -filter {
+      NAME =~ "*nic_mac/u_cdc/u_tx_reset/core_hold_q_reg[2]"}]
+  x3_require_count "NIC TX request flop" $request 1
+  x3_require_count "NIC TX core reset flop" $reset 1
+  x3_require_count "NIC TX core hold flop" $hold 1
+  set preset [x3_require_bound "NIC TX reset presets" \
+      [filter $presets {NAME =~ "*nic_mac/u_cdc/u_tx_reset/sync_*"}] 4 $core 3.0]
+  set request_path [expr {$preset + [x3_require_bound "NIC TX request sample" \
+      [get_pins -hierarchical -filter {
+          NAME =~ "*nic_mac/u_cdc/u_tx_reset/req_sample_q_reg[0]/D"}] 1 $request 1.0]}]
+  set core_path [expr {$preset + [x3_require_bound "NIC TX core hold presets" \
+      [get_pins -hierarchical -filter {
+          NAME =~ "*nic_mac/u_cdc/u_tx_reset/core_hold_q_reg*/PRE"}] 3 $reset 1.0]}]
+  set core_path [expr {$core_path + [x3_require_bound "NIC TX core sample" \
+      [get_pins -hierarchical -filter {
+          NAME =~ "*nic_mac/u_cdc/u_tx_reset/core_sample_q_reg[0]/D"}] 1 $hold 1.0]}]
+  if {max($request_path, $core_path) >= [get_property PERIOD $tx]} {
+    error "X3 CDC TX reset bounds reach one TX clock"
   }
   # The MMCM variants omit u_locked_reset but keep u_userclk_active.
   x3_require_count "CPU GT reset presets" [filter $presets {NAME =~ "*cpu_clock_source/*"}] \
