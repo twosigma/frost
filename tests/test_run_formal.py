@@ -19671,12 +19671,13 @@ def test_coherence_sc_wa_contract() -> None:
 
 
 def test_coherence_sc_wa_overlap_contract() -> None:
-    """Check the complete induction model and the four unscripted witnesses."""
+    """Check the complete induction model and the four port-driven witnesses."""
     target = "coherence_sc_wa_overlap"
+    model, wrapper = "coherence_sc_wa_general_formal", f"{target}_cover"
     assert registered_task_mode("bmc") == "bmc"
-    for task, mode, depth, engine in (
-        ("bmc", "prove", "2", "smtbmc boolector"),
-        ("cover", "cover", "272", "btor btormc"),
+    for task, mode, depth, engine, top in (
+        ("bmc", "prove", "2", "smtbmc boolector", model),
+        ("cover", "cover", "272", "btor btormc", wrapper),
     ):
         config = formal_task_config(target, task)
         options = dict(line.split(None, 1) for line in config["[options]"])
@@ -19686,6 +19687,11 @@ def test_coherence_sc_wa_overlap_contract() -> None:
         if mode == "cover":
             assert options["skip"] == "70" and options["vcd_sim"] == "on"
         script = config["[script]"]
+        read = next(line.split() for line in script if line.startswith("read_slang "))
+        assert read[read.index("--top") + 1] == top and f"{model}.sv" in read
+        assert (f"{wrapper}.sv" in read) == (task == "cover")
+        assert f"hierarchy -top {top}" in script
+        assert f"prep -flatten -top {top}" in script
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
         assert "select -assert-count 142 t:$check r:FLAVOR=assert %i" in script
         assert (
@@ -19693,15 +19699,19 @@ def test_coherence_sc_wa_overlap_contract() -> None:
         )
         assert not any(line.startswith("chformal -assert") for line in script)
         for count, pattern in (
-            (2, "p_gen_engine_put_*"),
+            (2, "*p_gen_engine_put_*"),
             (12, "*p_slot_*"),
-            (2, "p_gen_sc_grantm_no_wb*"),
+            (2, "*p_gen_sc_grantm_no_wb*"),
         ):
             assert (
                 f"select -assert-count {count} t:$check r:FLAVOR=assert %i c:{pattern} %i"
                 in script
             )
         assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in script
+    # The wrapper may read the model's nets, but writing one could reach a goal
+    # that the proved model cannot.
+    text = (Path(FORMAL_DIR) / f"{wrapper}.sv").read_text(encoding="utf-8")
+    assert not re.search(r"\bdut\.[\w.\[\]]+\s*<?=(?!=)|\b(?:force|bind)\b", text)
 
 
 def test_coherence_l1d_filter_overlap_memory_passes() -> None:
