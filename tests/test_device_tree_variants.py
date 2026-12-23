@@ -111,6 +111,49 @@ def test_hybrid_linux_tree_keeps_compressed_floating_point() -> None:
     assert isa.startswith("rv64imafdcy_zfa_")
 
 
+def test_hybrid_vector_tree_adds_the_vector_build_s_extensions() -> None:
+    """The hybrid tree with V is the hybrid's changes to the integer vector tree."""
+    generator = _generator()
+    _, scalar = generator.advertised("integer")
+    _, hybrid = generator.advertised("hybrid-linux")
+    isa, vector = generator.advertised("hybrid-linux-vector")
+    base = generator.read_base((DTS_DIRECTORY / "frost_vcu118_vector.dts").read_text())
+    integer = {name for line in base.extension_lines for name in line}
+    assert {"v", "zve64d", "zvl256b"} <= integer - set(scalar)
+    assert set(scalar) <= set(hybrid) and not (set(hybrid) - set(scalar)) & integer
+    assert set(vector) == integer | (set(hybrid) - set(scalar))
+    assert len(vector) == len(set(vector))
+    source = generator.generate("hybrid-linux-vector")
+    assert '/include/ "frost_vcu118_vector.dts"' in source
+    assert f'riscv,isa = "{isa}";' in source
+    assert "0x00000000 0x7f000000>;" in source
+    clocked = generator.with_cpu_clock("hybrid-linux-vector", 125_000_000)
+    assert "/include/" not in clocked and "<162500000>" not in clocked
+    assert len(re.findall(r"(?:timebase|clock)-frequency = <125000000>;", clocked)) == 5
+
+
+@pytest.mark.skipif(shutil.which("dtc") is None, reason="dtc is not installed")
+@pytest.mark.parametrize("clock", (125_000_000, 162_500_000))
+def test_hybrid_vector_tree_compiles(clock: int, tmp_path: Path) -> None:
+    """The compiled tree is the integer vector tree but for the RVY properties."""
+    generator = _generator()
+    committed = tmp_path / "committed.dtb"
+    _compile(DTS_DIRECTORY / "frost_vcu118_vector.dts", committed)
+    source = tmp_path / "vector.dts"
+    source.write_text(generator.with_cpu_clock("hybrid-linux-vector", clock))
+    _compile(source, tmp_path / "vector.dtb")
+    old, new = _decompile(committed), _decompile(tmp_path / "vector.dtb")
+    changed = {
+        after.split("=")[0].strip()
+        for before, after in zip(old, new, strict=True)
+        if before != after
+    }
+    clocks = (
+        {"timebase-frequency", "clock-frequency"} if clock != 162_500_000 else set()
+    )
+    assert changed == RVY_PROPERTIES | clocks
+
+
 def test_svyrg_follows_one_setting_in_rvy_trees_only() -> None:
     """Svyrg is advertised by every RVY tree once its logic is merged."""
     generator = _generator()

@@ -1653,6 +1653,7 @@ def test_packer_hybrid_tree_matches_the_board_generator() -> None:
 def test_packer_hybrid_vector_tree_has_both_extension_sets() -> None:
     """--rvy-hybrid --vector advertises the vector build's and the hybrid's names."""
     packer = _load_module(SBI_PACKER)
+    trees = _load_module(REPO_ROOT / "boards/vcu118/dts/gen_device_tree.py")
     scalar = set(packer.ISA_EXTENSIONS)
     vector = set(packer.X3_ISA_EXTENSIONS)
     memory = ["--mem-size", str(packer.VCU118_RVY_MEM_LIMIT)]
@@ -1676,6 +1677,10 @@ def test_packer_hybrid_vector_tree_has_both_extension_sets() -> None:
         assert len(names) == len(set(names))
         hybrid = set(packer.rvy_hybrid_extensions())
         assert set(names) == vector | (hybrid - scalar)
+        # The purecap U-Boot's tree names the same (sw/uboot/purecap.mk).
+        isa, listed_by_board = trees.advertised("hybrid-linux-vector")
+        assert set(names) == set(listed_by_board)
+        assert f'riscv,isa = "{isa}";' in dts
         # The only pointer-masking extension the hart has is Ssnpm.
         masking = {"smmpm", "smnpm", "ssnpm", "sspm", "supm"}
         assert set(names) & masking == hybrid & masking <= {"ssnpm"}

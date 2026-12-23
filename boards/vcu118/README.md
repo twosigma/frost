@@ -376,6 +376,9 @@ with `make -C sw/uboot firmware FROST_PURECAP=1 FROST_PURECAP_HYBRID=1`. U-Boot
 then starts an integer kernel with `booti`, in integer pointer mode. The packer's
 `--extra FILE@ADDRESS` preloads a kernel and an initramfs beside U-Boot, and
 `sw/uboot/configs/frost_purecap_linux.config` builds a U-Boot that starts them.
+For a bitstream with the vector unit add `VECTOR=1`, and `FPGA_CPU_CLK_FREQ` for a
+clock other than 162.5 MHz: the device tree then names V as `linux_boot --vector`
+does.
 
 Use the serial console to interact with Linux. U-Boot provides an interactive
 console, SPI flash commands and network loading through the Ethernet NICs.

@@ -34,6 +34,10 @@
 # U-Boot starts an integer kernel. That design resets in integer pointer mode
 # and its boot ROM and FSBL are the integer ones, so "firmware" leaves them out.
 #
+# VECTOR=1 with FROST_PURECAP_HYBRID=1 is for that design with the vector unit
+# (build.py --rvy --rvy-hybrid --vector): the device tree names V, for the
+# integer kernel, and the default clock is that design's.
+#
 # UBOOT_CONFIG_FRAGMENT names an optional file of CONFIG_ lines that replace
 # the same symbols of the defconfig, for a simulation image that runs a boot
 # command without a console: configs/frost_purecap_go_sim.config starts the
@@ -68,6 +72,20 @@ UBOOT_HYBRID_FRAGMENT :=
 DTS_VARIANT := purecap
 else
 $(error FROST_PURECAP_HYBRID must be 0 or 1)
+endif
+# Only the integer kernel of the hybrid design reads V from the tree.
+VECTOR ?= 0
+ifeq ($(VECTOR),1)
+ifneq ($(FROST_PURECAP_HYBRID),1)
+$(error VECTOR=1 with FROST_PURECAP=1 needs FROST_PURECAP_HYBRID=1)
+endif
+ifneq ($(or $(VLEN),256),256)
+$(error VLEN=$(VLEN) is not supported: the device tree names VLEN 256)
+endif
+DTS_VARIANT := hybrid-linux-vector
+FPGA_CPU_CLK_FREQ ?= 162500000
+else ifneq ($(VECTOR),0)
+$(error VECTOR must be 0 or 1 (got '$(VECTOR)'))
 endif
 JOBS ?= 8
 UBOOT_SOURCE   := $(BUILD_DIR)/u-boot-source
@@ -168,12 +186,13 @@ $(BUILD_DIR)/fw_jump.bin: $(OPENSBI_SOURCE)/.frost-source ../../linux/opensbi_fr
 # rated 200 MHz it is the committed tree; a bitstream built with build.py
 # --cpu-clock-hz runs slower, and FPGA_CPU_CLK_FREQ=<Hz> on this make then
 # writes that clock's tree. The boot ROM and FSBL take the same variable. A
-# stamp holding the clock rebuilds the tree when the clock changes.
+# stamp holding the variant and the clock rebuilds the tree when one changes.
 FPGA_CPU_CLK_FREQ ?= 200000000
 DTB_CLOCK_STAMP := $(BUILD_DIR)/.frost-dtb-clock
 ifneq ($(MAKECMDGOALS),clean)
-$(shell mkdir -p "$(BUILD_DIR)" && { echo "$(strip $(FPGA_CPU_CLK_FREQ))" | \
-  cmp -s - "$(DTB_CLOCK_STAMP)" || echo "$(strip $(FPGA_CPU_CLK_FREQ))" > "$(DTB_CLOCK_STAMP)"; })
+$(shell mkdir -p "$(BUILD_DIR)" && { echo "$(DTS_VARIANT) $(strip $(FPGA_CPU_CLK_FREQ))" | \
+  cmp -s - "$(DTB_CLOCK_STAMP)" || \
+  echo "$(DTS_VARIANT) $(strip $(FPGA_CPU_CLK_FREQ))" > "$(DTB_CLOCK_STAMP)"; })
 endif
 
 dtb: $(BUILD_DIR)/frost.dtb
@@ -182,7 +201,8 @@ $(BUILD_DIR)/frost.dtb: ../../boards/vcu118/dts/frost_vcu118_purecap.dts ../../b
 	mkdir -p "$(BUILD_DIR)"
 	dtc -I dts -O dtb -o "$@" "$<"
 else
-$(BUILD_DIR)/frost.dtb: ../../boards/vcu118/dts/gen_device_tree.py ../../boards/vcu118/dts/frost_vcu118.dts $(DTB_CLOCK_STAMP)
+$(BUILD_DIR)/frost.dtb: ../../boards/vcu118/dts/gen_device_tree.py ../../boards/vcu118/dts/frost_vcu118.dts \
+		../../boards/vcu118/dts/frost_vcu118_vector.dts $(DTB_CLOCK_STAMP)
 	mkdir -p "$(BUILD_DIR)"
 	python3 ../../boards/vcu118/dts/gen_device_tree.py --variant $(DTS_VARIANT) \
 	  --cpu-clock-hz $(strip $(FPGA_CPU_CLK_FREQ)) -o "$(BUILD_DIR)/frost_vcu118_clocked.dts"
