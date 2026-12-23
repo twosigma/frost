@@ -26,9 +26,9 @@ FORMAL = ROOT / "formal"
 VECTOR = ROOT / "hw/rtl/cpu_and_mem/cpu/vector"
 
 # SHA256 over the pre-area-reduction reference originals with whitespace
-# stripped (including the same-source packed-mask fix and one-line unsigned
-# widening-index fix in gold_vec_int_exec.sv). CI can check these even in a
-# shallow checkout.
+# stripped (including the same-source packed-mask fix in gold_vec_int_exec.sv
+# and the unsigned byte-index fixes in gold_vec_int_exec.sv and
+# gold_vec_engine.sv). CI can check these even in a shallow checkout.
 ORIGINALS = {
     "fp_div_unit": "f5572a9f347d0ad50ff9d13c3d3e83d0719d284816e14b00d9c036cb3b0f3fe5",
     "fp_engine": "17b88ee2c6c457a6d49cb4bc481b04cce97e4a4a2c8f88f196c415930d5df7b0",
@@ -36,7 +36,7 @@ ORIGINALS = {
     "vec_aes_group": "9696c4582f8b447e413d6df19cf47916c91cea81ac9af08a635e2238927f4522",
     "vec_clmul_lane": "206ce1a012379b6b2edae95b57ee1880d34acddae98ede33bdb5e09b30da5efc",
     "vec_crypto_exec": "35e370fad9dd97b61390e10fde8113376b56218e23f3782534612eeb09990408",
-    "vec_engine": "d33da26bef2a0fdcc73778108501ed10b2af2bf724237baa88f3cb38166ddef5",
+    "vec_engine": "15aa4116b1920364a3c29410eb105dd095cb8c4aeb73b21279d0b73454d8c804",
     "vec_fp_exec": "5db63802e7ce57ce5bf399ccccd72a20493e9b3641beaa0875930fddaf0dee07",
     "vec_fp_lane": "e903fd44b2491cd1100138960477bf4ce5ba2da9064560b035082f58263ed8a4",
     "vec_ghash_group": "f88379f196f781527a45dce8e36a93cebfd6a25ce809451d6198f1f5b8f1c718",

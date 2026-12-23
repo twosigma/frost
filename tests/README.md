@@ -5337,6 +5337,22 @@ file or in a package that the file imports or names, or with a named type
 and packed dimensions of its own. It matches source text and is not a full
 SystemVerilog parser.
 
+`test_vec_engine_byte_enables` and `test_axi_bridge_read_ids`, also marked
+`synthesis`, evaluate two selects of the design whose index is computed from
+a loop variable. A size cast keeps the sign of its operand, so an index cast
+from an `int` is negative once its top bit is set, and the select is out of
+range and reads `x`. Verilator has no `x` and wraps the index, so simulation
+does not show the difference. Both tests elaborate the real module with
+`read_verilog` and with yosys-slang and evaluate it in Yosys, which keeps
+`x`. The first checks the vector engine's byte write enables at VLEN 128, 256
+and 512 for each element width. The second checks the line ID that a DMA
+read takes in the AXI bridge, for every set of busy IDs and every starting
+ID:
+
+```bash
+./scripts/frost.py run pytest tests/test_run_yosys.py -k "byte_enables or read_ids" -v
+```
+
 The fast check `test_vector_rtl_has_no_whole_unpacked_array_assignments`
 requires explicit element copies in the vector unit, including every
 unpacked dimension of a subarray. Native `read_verilog` rejects assignments
