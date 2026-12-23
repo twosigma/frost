@@ -1,8 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_sq_commit_window_cover_warm]": {
-    "seconds": 90,
-    "source": "local-sq-commit-window",
+    "seconds": 113,
+    "source": "local-sq-commit-window-post1185",
     "memory_peak_bytes": 1951114036,
-    "memory_source": "local-sq-commit-window-peaks"
+    "memory_source": "local-sq-commit-window-peaks",
+    "observations": [
+      {
+        "seconds": 90,
+        "source": "local-sq-commit-window"
+      }
+    ]
   }
 }

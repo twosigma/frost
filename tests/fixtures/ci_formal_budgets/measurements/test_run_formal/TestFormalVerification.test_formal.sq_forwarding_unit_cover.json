@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_forwarding_unit_cover]": {
-    "seconds": 16,
-    "source": "local-sq-commit-window",
+    "seconds": 29,
+    "source": "local-sq-commit-window-busy",
     "memory_peak_bytes": 2433618740,
     "memory_source": "ci-50307577876",
     "observations": [
@@ -12,6 +12,14 @@
       {
         "seconds": 8.627,
         "source": "ci-50453837634"
+      },
+      {
+        "seconds": 16,
+        "source": "local-sq-commit-window"
+      },
+      {
+        "seconds": 19,
+        "source": "local-sq-commit-window-post1185"
       }
     ]
   }
