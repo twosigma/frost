@@ -172,6 +172,13 @@ bound, and `formal/vec_fp_stream.sby` proves that the executor keeps one sum
 addition in flight and feeds it the previous active element's rounded result.
 `formal/vec_ordered_sum_equiv.sby` compares the shared conversion and its request
 timing with one nine-register `vec_f2f` per format.
+`formal/vec_fp_sum.sby` proves which elements and results every addition of the
+sum unit gets, for any mask, timing, rounding mode and operand value, and that
+a widening addition's operands and controls hold until its result returns.
+`formal/vec_fp_release.sby` proves that the executor reads no register for an
+instruction that has released its sources, also with read-ahead or shared
+ports, and checks within its bound that `vec_unit` lets no load write a
+register before an accepted FP instruction has read it.
 
 Retired CSR effects stay pending through every queued and active FP owner,
 including the registered exception pulse after the last owner releases its

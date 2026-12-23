@@ -173,6 +173,24 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_pair_queue", "registered_prove"): 600,
     ("vec_fp_pair_queue", "cover"): 600,
     ("vec_fp_pair_queue", "registered_cover"): 600,
+    ("vec_fp_sum", "cover"): 1800,
+    ("vec_fp_sum", "prove"): 1800,
+    ("vec_fp_sum", "counts_prove"): 1800,
+    ("vec_fp_sum", "slots_prove"): 1800,
+    ("vec_fp_sum", "bounds_prove"): 1800,
+    ("vec_fp_sum", "order_prove"): 1800,
+    ("vec_fp_sum", "data_prove"): 1800,
+    ("vec_fp_sum", "ports_prove"): 1800,
+    ("vec_fp_release", "prove"): 300,
+    ("vec_fp_release", "wire_prove"): 300,
+    ("vec_fp_release", "rolling_prove"): 300,
+    ("vec_fp_release", "pair_prove"): 300,
+    ("vec_fp_release", "bmc"): 300,
+    ("vec_fp_release", "cover"): 300,
+    ("vec_fp_release", "rolling_cover"): 300,
+    ("vec_fp_release", "pair_cover"): 300,
+    ("vec_fp_release", "memory_bmc"): 5400,
+    ("vec_fp_release", "memory_cover"): 1200,
     ("vec_int_slot", "prove"): 1200,
     ("vec_int_slot", "cover"): 1200,
     ("vec_fp_pair", "convert_bmc"): 3600,
@@ -3586,6 +3604,41 @@ FORMAL_TARGETS = [
         "Rounded FP beat identity, direct and stored operands, allocation invalidation "
         "and reset through a symbolic owner and beat",
         tasks=("bmc", "prove", "cover"),
+    ),
+    # These check the build with the FP sum unit, which CI does not run. Select
+    # them with --target; an empty tasks tuple keeps them out of the CI matrix.
+    FormalTarget(
+        "vec_fp_sum.sby",
+        "Every FP sum addition gets the next active element and the result before it",
+        tasks=(),
+        local_tasks=(
+            "cover",
+            "prove",
+            "counts_prove",
+            "slots_prove",
+            "bounds_prove",
+            "order_prove",
+            "data_prove",
+            "ports_prove",
+        ),
+    ),
+    FormalTarget(
+        "vec_fp_release.sby",
+        "With the FP sum unit, the executor reads no register for an instruction that "
+        "has released its sources, and no vector load writes one before that",
+        tasks=(),
+        local_tasks=(
+            "prove",
+            "wire_prove",
+            "rolling_prove",
+            "pair_prove",
+            "bmc",
+            "cover",
+            "rolling_cover",
+            "pair_cover",
+            "memory_bmc",
+            "memory_cover",
+        ),
     ),
     FormalTarget(
         "vec_fp_mem_overlap.sby",
@@ -10810,6 +10863,18 @@ SBY_TASKS = [
         "pair_last_bmc",
         "BF16 before an instruction that shares the read ports, bounded checks",
     ),
+    ("counts_prove", "Counts and control state induction"),
+    ("slots_prove", "Waiting beat induction"),
+    ("bounds_prove", "Waiting beat bounds induction"),
+    ("order_prove", "Taken element order induction"),
+    ("data_prove", "Operand value induction"),
+    ("ports_prove", "Port check induction"),
+    ("wire_prove", "Induction with register file data that is not registered"),
+    ("rolling_prove", "Induction with register groups read ahead"),
+    ("pair_prove", "Induction with shared register file ports"),
+    ("rolling_cover", "Reachability with register groups read ahead"),
+    ("memory_bmc", "Vector loads and stores beside FP contexts, 20 frames"),
+    ("memory_cover", "Reachability of loads and stores beside FP contexts"),
 ]
 
 # The BF16 profile matrix is local until its bounds and run budgets are established.
@@ -30830,6 +30895,8 @@ def test_vector_memory_measured_allowances() -> None:
         }
         for task in target.tasks
     }
+    # The source release proof reads them in the two tasks beside memory.
+    connected |= {("vec_fp_release", f"memory_{mode}") for mode in ("bmc", "cover")}
     # The two bounded checks with early retired loads run only when named.
     early = {
         ("vec_vmu_ctx", "early_bmc"),
