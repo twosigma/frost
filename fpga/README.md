@@ -219,6 +219,7 @@ must be `0` or `1`, and an unset variable has its default:
 | `FROST_VECTOR_ZVFH` | `1` |
 | `FROST_VEC_EARLY_LOAD` | `0` |
 | `FROST_VEC_STRIDE_SPAN` | `0` |
+| `FROST_VEC_FAST_TURN` | `0` |
 
 ```bash
 FROST_VEC_FP_ROLLING=1 ./fpga/build/build.py x3 --stop-after synth

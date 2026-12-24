@@ -439,6 +439,12 @@
     },
     {
       "target": "vec_vmu_ctx",
+      "task": "ctx_fast_cover",
+      "seconds": 199.611,
+      "source": "local-vector-fast-turn"
+    },
+    {
+      "target": "vec_vmu_ctx",
       "task": "route_bmc",
       "seconds": 1653.53,
       "reference_seconds": 1653.53,

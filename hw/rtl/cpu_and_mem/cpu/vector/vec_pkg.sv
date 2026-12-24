@@ -42,6 +42,17 @@ package vec_pkg;
   localparam bit DotFpPair = 1'b0;
 `endif
 
+  // The same literal check selects the faster turnaround of memory contexts.
+`ifdef FROST_VEC_FAST_TURN
+  localparam bit FastTurnValue0Bit = 1'b0;
+  localparam bit FastTurnValue1Bit = 1'b1;
+  `define FROST_FAST_TURN_LITERAL(x) FastTurnValue``x``Bit
+  localparam bit FastTurn = `FROST_FAST_TURN_LITERAL(`FROST_VEC_FAST_TURN);
+  `undef FROST_FAST_TURN_LITERAL
+`else
+  localparam bit FastTurn = 1'b0;
+`endif
+
   // A retired load may read memory while older vector arithmetic is queued
   // or running. The macro takes the same two literals.
 `ifdef FROST_VEC_EARLY_LOAD

@@ -214,7 +214,8 @@ off-head reads wait for an idle VMU and head-service reads for an idle
 backend.
 
 The store keeps reporting its group in `o_store_mask` from acceptance until
-capture, and the load keeps its group in `o_load_mask` until completion. The
+capture, and the load keeps its group in `o_load_mask` until completion, or
+with `FROST_VEC_FAST_TURN=1` until its last register write. The
 vector unit's hazard checks therefore keep blocking younger arithmetic that
 writes the store's sources or reads the load's destination.
 

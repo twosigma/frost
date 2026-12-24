@@ -64,7 +64,9 @@
   VRF routing of its request, and a response is routed by that record alone. A context
   completes (o_done, with its VMT index when the command frees one) on the edge
   after its last response and, for a load, after its last VRF write; at most
-  one context completes per cycle.
+  one context completes per cycle. It then spends one cycle in the done state,
+  which reports the completion, and takes its next command from the cycle after
+  that or, with FAST_TURN = 1, in the done cycle itself.
 
   With no context live, any command is accepted. A retired span
   (i_free_vmt_on_done) may also start in the free context while the other
@@ -85,8 +87,10 @@
   only after the store's last sector is queued. o_load_mask and
   o_store_mask name the registers of live loads until completion and of
   live stores until capture; o_store_busy covers a store until its last
-  acknowledgement. CONCURRENT = 0 keeps one command in the unit at a time,
-  for comparison.
+  acknowledgement. With FAST_TURN = 1 a load gives up its registers on the edge
+  its last VRF write lands on, before its context completes: a reader in the
+  next cycle sees the written data. CONCURRENT = 0 keeps one command in the
+  unit at a time, for comparison.
 
   With FORWARD = 1, a retired store may also start while a retired load whose
   destination group meets its source group is live in the other context
@@ -109,9 +113,9 @@
   With EARLY_LOAD = 1 and FORWARD = 1, a retired load may also start while an
   older retired load into some of the same registers is live in the other
   context. The younger load's data then stay in the sector buffers until the
-  older load has completed, so the two write in instruction order. The caller
-  can hold a context's writes in the same way with i_wb_hold, for instance
-  while older arithmetic still uses the registers.
+  older load has given up its registers, so the two write in instruction
+  order. The caller can hold a context's writes in the same way with
+  i_wb_hold, for instance while older arithmetic still uses the registers.
 */
 module vec_vmu #(
     parameter int unsigned VLEN = 256,
@@ -124,6 +128,9 @@ module vec_vmu #(
     parameter bit EARLY_LOAD = 1'b0,
     // 1 accepts a stride-8 command that covers several sectors
     parameter bit STRIDE_SPAN = 1'b0,
+    // Take the next command in the done cycle, and give up a load's registers
+    // with its last register write. Zero does each one cycle later.
+    parameter bit FAST_TURN = 1'b0,
     localparam int unsigned NumSlots = 6,
     localparam int unsigned SlotBits = 3,
     localparam int unsigned NumCtx = 2,
@@ -263,7 +270,8 @@ module vec_vmu #(
   logic iss_ctx_q;
 
   // Instruction contexts: live from acceptance until completion, then one
-  // cycle in the done state. Free contexts are neither.
+  // cycle in the done state. Free contexts are neither; with FAST_TURN a
+  // context in the done state is free as well.
   logic [NumCtx-1:0] ctx_live_q, ctx_done_q, ctx_issuing_q;
   logic [NumCtx-1:0] ctx_store_q, ctx_captured_q, ctx_free_vmt_q;
   logic [NumCtx-1:0] ctx_sector_q, ctx_error_q, ctx_cancel_q, ctx_cancel_now;
@@ -271,8 +279,9 @@ module vec_vmu #(
   logic [NumCtx-1:0][4:0] ctx_vd_q;
   logic [NumCtx-1:0][31:0] ctx_mask_q;
   // The group payload is stable while its context is occupied. Separate
-  // report flags expose a load's group until completion and a store's until
-  // every byte is captured; free contexts may sample a new payload.
+  // report flags expose a load's group until completion, or with FAST_TURN
+  // until its last VRF write, and a store's until every byte is captured;
+  // free contexts may sample a new payload.
   logic [NumCtx-1:0] ctx_load_report_q, ctx_store_report_q;
   logic [NumCtx-1:0][31:0] ctx_load_mask_q, ctx_store_mask_q;
   logic [NumCtx-1:0][SegW-1:0] ctx_seg0_q, ctx_seg1_q;
@@ -630,6 +639,7 @@ module vec_vmu #(
   // A context has drained once the issue datapath has left it and no
   // identity, writeback beat or registered VRF write belongs to it.
   logic [NumCtx-1:0] ctx_slot_busy, ctx_wb_busy, ctx_drained, ctx_enter_done, ctx_free;
+  logic [NumCtx-1:0] ctx_last_write;
   always_comb begin
     for (int c = 0; c < NumCtx; c++) begin
       ctx_cancel_now[c] = ctx_sector_q[c] && (ctx_cancel_q[c] || i_cancel_run);
@@ -640,16 +650,28 @@ module vec_vmu #(
       ctx_wb_busy[c] = ((wb_state_q == WB_BEAT) && (wb_ctx_q == 1'(c))) ||
                        (xw_en_q && (xw_ctx_q == 1'(c)));
       ctx_drained[c] = ctx_live_q[c] && !ctx_issuing_q[c] && !ctx_slot_busy[c] && !ctx_wb_busy[c];
-      ctx_free[c] = !ctx_live_q[c] && !ctx_done_q[c];
+      // The payload of a context in the done state is read in that cycle and
+      // replaced only at its end.
+      ctx_free[c] = !ctx_live_q[c] && (FAST_TURN || !ctx_done_q[c]);
+      // A live load with no sector left has at most its last VRF write in the
+      // write register, which lands on this edge. A sector keeps its identity
+      // through its writeback beats, so the beat term is only a safeguard.
+      ctx_last_write[c] = FAST_TURN && ctx_live_q[c] && !ctx_store_q[c] && !ctx_issuing_q[c] &&
+          !ctx_slot_busy[c] && !((wb_state_q == WB_BEAT) && (wb_ctx_q == 1'(c)));
     end
   end
   // One completion per cycle; context 0 goes first when both drain together.
   assign ctx_enter_done[0] = ctx_drained[0];
   assign ctx_enter_done[1] = ctx_drained[1] && !ctx_drained[0];
 
+  // The edge on which a live load gives up its registers.
+  logic [NumCtx-1:0] ctx_load_release;
+  assign ctx_load_release = FAST_TURN ? ctx_last_write : ctx_enter_done;
+
   // The reported masks after this edge for the contexts already live: a
-  // completing context drops both, and a store whose last sector is queued
-  // on this edge drops its store mask. A fatal stop changes neither.
+  // load that releases its registers drops its load mask, and a store that
+  // completes or whose last sector is queued on this edge drops its store
+  // mask. A fatal stop changes neither.
   logic fatal_now, capture_last;
   assign fatal_now = i_fatal_stop || resp_error_now || fatal_q;
   assign capture_last = !fatal_now && (issue_state_q == VMU_ACTIVE) &&
@@ -709,18 +731,18 @@ module vec_vmu #(
     o_load_mask_kept  = 32'd0;
     o_store_mask_kept = 32'd0;
     for (int c = 0; c < NumCtx; c++) begin
-      if (fatal_now || ctx_done_q[c] || !ctx_enter_done[c]) begin
+      if (fatal_now || ctx_done_q[c] || !ctx_load_release[c])
         o_load_mask_kept = o_load_mask_kept | ctx_load_mask_q[c];
-        if (!(capture_last && (iss_ctx_q == 1'(c))))
-          o_store_mask_kept = o_store_mask_kept | ctx_store_mask_q[c];
-      end
+      if ((fatal_now || ctx_done_q[c] || !ctx_enter_done[c]) &&
+          !(capture_last && (iss_ctx_q == 1'(c))))
+        o_store_mask_kept = o_store_mask_kept | ctx_store_mask_q[c];
     end
   end
 
   for (genvar c = 0; c < NumCtx; c++) begin : gen_ctx_ownership
     assign o_ctx_mask[32*c+:32] = ctx_mask_q[c];
     assign o_ctx_load_kept[c] = ctx_load_report_q[c] &&
-        (fatal_now || ctx_done_q[c] || !ctx_enter_done[c]);
+        (fatal_now || ctx_done_q[c] || !ctx_load_release[c]);
     assign o_ctx_store_kept[c] = ctx_store_report_q[c] &&
         (fatal_now || ctx_done_q[c] || !ctx_enter_done[c]) &&
         !(capture_last && (iss_ctx_q == 1'(c)));
@@ -783,7 +805,7 @@ module vec_vmu #(
   // A live load is always older than the presented command, and a command
   // accepted beside another was already presented the cycle before. So the
   // registered comparison names the one load that can precede it, in the
-  // other context. The wait ends as that load completes.
+  // other context. The wait ends as that load gives up its registers.
   if (EARLY_LOAD) begin : gen_load_order
     logic cmd_meets_load_q;
     logic [NumCtx-1:0] after_load_q;
@@ -1008,7 +1030,9 @@ module vec_vmu #(
           end
         end
 
-        // 4. Context completion: one cycle in the done state, then free
+        // 4. Context completion: one cycle in the done state, then free.
+        // With FAST_TURN the done cycle may already take the next command
+        // (step 5), and a load stops reporting its registers earlier.
         for (int c = 0; c < NumCtx; c++) begin
           if (ctx_done_q[c]) begin
             ctx_done_q[c] <= 1'b0;
@@ -1018,6 +1042,7 @@ module vec_vmu #(
             ctx_store_report_q[c] <= 1'b0;
             ctx_done_q[c] <= 1'b1;
           end
+          if (ctx_last_write[c]) ctx_load_report_q[c] <= 1'b0;
         end
         // The record's completion, after the contexts'. rec_busy_q is
         // rec_valid_q || rec_done_q, kept as one flop for the idle tests.
@@ -1357,8 +1382,10 @@ module vec_vmu #(
   // The reported masks as the context flags define them, and as the kept
   // masks and the accepted command predicted them a cycle earlier. A command
   // accepted on the edge of a fatal response or external stop is dropped (the
-  // unit enters VMU_FATAL), so it adds nothing to the prediction.
+  // unit enters VMU_FATAL), so it adds nothing to the prediction. With
+  // FAST_TURN a drained load no longer has to report its registers.
   logic [31:0] ref_load_mask, ref_store_mask, next_load_mask_q, next_store_mask_q;
+  logic [31:0] due_load_mask;
   always @(posedge i_clk) begin
     next_load_mask_q <= o_load_mask_kept |
         ((cmd_accept && !fatal_now && !i_is_store) ? cmd_reg_mask : 32'd0);
@@ -1367,9 +1394,13 @@ module vec_vmu #(
   end
   always_comb begin
     ref_load_mask  = 32'd0;
+    due_load_mask  = 32'd0;
     ref_store_mask = 32'd0;
     for (int c = 0; c < NumCtx; c++) begin
-      if (ctx_live_q[c] && !ctx_store_q[c]) ref_load_mask = ref_load_mask | ctx_mask_q[c];
+      if (ctx_live_q[c] && !ctx_store_q[c]) begin
+        ref_load_mask = ref_load_mask | ctx_mask_q[c];
+        if (!FAST_TURN || !ctx_drained[c]) due_load_mask = due_load_mask | ctx_mask_q[c];
+      end
       if (ctx_live_q[c] && ctx_store_q[c] && !ctx_captured_q[c])
         ref_store_mask = ref_store_mask | ctx_mask_q[c];
     end
@@ -1406,7 +1437,8 @@ module vec_vmu #(
       assert (!PREDECODED_MASK || !i_cmd_valid || (i_reg_mask == cmd_decoded_mask));
       // The reported masks follow the context flags exactly, and
       // the kept masks predict them.
-      assert ((o_load_mask == ref_load_mask) && (o_store_mask == ref_store_mask));
+      assert (((o_load_mask & ~ref_load_mask) == 32'd0) &&
+              ((due_load_mask & ~o_load_mask) == 32'd0) && (o_store_mask == ref_store_mask));
       if (!$past(i_rst)) begin
         assert ((o_load_mask == next_load_mask_q) && (o_store_mask == next_store_mask_q));
       end

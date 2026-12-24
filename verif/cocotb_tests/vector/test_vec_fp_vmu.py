@@ -121,6 +121,7 @@ async def memory_hazards(dut: Any) -> None:
     """Hold memory replies while independent FP runs and conflicting FP waits."""
     start_clock_in_reset(dut, 10)
     b = VecUnitBench(dut)
+    fast = vector_option(dut, "FAST_TURN")
     for load, relation in (
         (True, "disjoint"),
         (True, "read"),
@@ -159,6 +160,7 @@ async def memory_hazards(dut: Any) -> None:
         memory_retired = fp_retired = False
         overlap = blocked = completed_early = False
         blocked_by_store_capture = False
+        last_write = first_active = -1
         for cycle in range(500):
             pulses: dict[str, int] = {}
             if memory_cdb >= 0 and cycle == memory_cdb + 2:
@@ -196,6 +198,10 @@ async def memory_hazards(dut: Any) -> None:
             memory_active = bool(int(dut.vmu_busy_q.value))
             store_mask = int(dut.vmu_store_mask.value)
             load_mask = int(dut.vmu_load_mask.value)
+            if int(dut.vmu_xw_en.value):
+                last_write = cycle
+            if active and first_active < 0:
+                first_active = cycle
             if not load and relation == "write":
                 assert not (active and ((store_mask >> 4) & 1))
                 blocked_by_store_capture |= (
@@ -222,11 +228,15 @@ async def memory_hazards(dut: Any) -> None:
         # Posted stores release their source register mask once captured into
         # the VMU store buffer, allowing a conflicting FP write to overlap
         # while the store still awaits its line-client acknowledgement.
-        expected_overlap = relation == "disjoint" or not load
-        assert overlap == expected_overlap, f"{load=} {relation=} {overlap=}"
-        assert completed_early == expected_overlap
+        independent = relation == "disjoint" or not load
+        assert completed_early == independent
+        # A load frees its registers after its last register write. FAST_TURN
+        # frees them one cycle sooner, so an FP instruction that waited for them
+        # starts while the memory unit still completes the load.
+        assert overlap == (independent or fast), f"{load=} {relation=} {overlap=}"
         if load and relation != "disjoint":
             assert blocked
+            assert first_active - last_write == (2 if fast else 3)
         if not load and relation == "write":
             assert blocked_by_store_capture
             assert stored_bytes == b"\x00\x00\x80\x3f" * (b.vlen // 32)

@@ -1757,13 +1757,17 @@ context payloads and the empty queue entry may sample their inputs before
 admission;
 ownership and valid flags expose them on the accepting edge. A live context's
 register group stays fixed, with separate flags reporting it through load
-completion or store capture. A retired span may start in the free
+completion or store capture. The build option
+[`FROST_VEC_FAST_TURN=1`](vector/README.md#faster-memory-context-turnaround),
+off by default, drops a load's flag with its last register write and lets a
+context take its next command in the cycle in which it reports completion.
+A retired span may start in the free
 context while the other command drains, once a registered check made a cycle
 after the descriptor appears finds no conflict: its registers must not meet
 a live load's destination group, and its VMT sectors must not meet a live
 store's, or for a store a live load's. With `FROST_VEC_EARLY_LOAD=1` a
 retired load may share registers with an older one, and writes them once that
-load has completed. The descriptor captures its register
+load has freed them. The descriptor captures its register
 group mask alongside its other fields; the integrated VMU uses that mask
 directly, with an independent decoder checking the handoff in simulation.
 Standalone VMU users retain the local decoder by default. Selecting the next

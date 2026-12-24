@@ -2990,22 +2990,6 @@ jobs:
             pytest_filter: >-
               test_formal[coherence_l1d_coh_l1d_multi_prefetch_cover]
               or test_formal[coherence_l1d_coh_l1d_stream_free_bmc]
-          - shard: Coherence L1D 1
-            memory_index: 0
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: >-
-              test_formal[coherence_l1d_coh_l1d_buffer_
-              or test_formal[coherence_l1d_coh_l1d_conf1_cover]
-              or test_formal[coherence_l1d_coh_l1d_conf1_paths_bmc]
-              or test_formal[coherence_l1d_coh_l1d_conflict_
-              or test_formal[coherence_l1d_coh_l1d_control_ownership_bmc]
-              or test_formal[coherence_l1d_coh_l1d_control_probes_bmc]
-              or test_formal[coherence_l1d_coh_l1d_data2_bmc]
-              or test_formal[coherence_l1d_coh_l1d_full_cover]
-              or test_formal[coherence_l1d_coh_l1d_full_grants_bmc]
-              or test_formal[coherence_l1d_coh_l1d_withdraw_zero_bmc]
           - shard: Vector and floating-point 4
             memory_index: 32
             workers: 2
@@ -3032,6 +3016,7 @@ jobs:
               or test_formal[vec_vmu_cover]
               or test_formal[vec_vmu_cover_bmc]
               or test_formal[vec_vmu_ctx_ctx_cover]
+              or test_formal[vec_vmu_ctx_ctx_fast_cover]
               or test_formal[vec_vmu_ctx_early_cover]
               or test_formal[vec_vmu_ctx_err_cover]
               or test_formal[vec_vmu_ctx_route_bmc]
@@ -3045,6 +3030,22 @@ jobs:
               or test_formal[vmu_
               or test_formal[zkt_
               or test_formal[zvkt_
+          - shard: Coherence L1D 1
+            memory_index: 0
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: >-
+              test_formal[coherence_l1d_coh_l1d_buffer_
+              or test_formal[coherence_l1d_coh_l1d_conf1_cover]
+              or test_formal[coherence_l1d_coh_l1d_conf1_paths_bmc]
+              or test_formal[coherence_l1d_coh_l1d_conflict_
+              or test_formal[coherence_l1d_coh_l1d_control_ownership_bmc]
+              or test_formal[coherence_l1d_coh_l1d_control_probes_bmc]
+              or test_formal[coherence_l1d_coh_l1d_data2_bmc]
+              or test_formal[coherence_l1d_coh_l1d_full_cover]
+              or test_formal[coherence_l1d_coh_l1d_full_grants_bmc]
+              or test_formal[coherence_l1d_coh_l1d_withdraw_zero_bmc]
           - shard: Coherence system 3
             memory_index: 14
             workers: 2

@@ -8,6 +8,9 @@ v512_cover v512 cover
 route_v512_bmc route v512 bmc
 err_bmc err bmc
 err_cover err cover
+ctx_fast_bmc ctx bmc
+ctx_fast_cover ctx cover
+err_fast_bmc err bmc
 early_bmc early bmc
 early_cover early cover
 
@@ -24,6 +27,9 @@ v512_cover: depth 40
 route_v512_bmc: depth 15
 err_bmc: depth 18
 err_cover: depth 40
+ctx_fast_bmc: depth 18
+ctx_fast_cover: depth 40
+err_fast_bmc: depth 18
 early_bmc: depth 18
 early_cover: depth 40
 ctx_bmc: timeout 3900
@@ -35,6 +41,9 @@ v512_cover: timeout 900
 route_v512_bmc: timeout 3600
 err_bmc: timeout 4200
 err_cover: timeout 300
+ctx_fast_bmc: timeout 3900
+ctx_fast_cover: timeout 900
+err_fast_bmc: timeout 4200
 early_bmc: timeout 4200
 early_cover: timeout 1200
 
@@ -52,6 +61,9 @@ v512_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_
 route_v512_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_ROUTE_PROOF -GVLEN=512 -GNCMD=2 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 err_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_ERROR riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 err_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COVER -DVEC_VMU_CTX_ERROR riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+ctx_fast_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -GFAST_TURN=1 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+ctx_fast_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COVER -DVEC_VMU_ROUTE_PROOF -GFAST_TURN=1 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+err_fast_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_ERROR -GFAST_TURN=1 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 early_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -GEARLY_LOAD=1 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 early_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COVER -GEARLY_LOAD=1 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 hierarchy -top vec_vmu_ctx_formal
@@ -70,16 +82,19 @@ bmc: opt -keepdc
 bmc: techmap
 bmc: opt -keepdc
 bmc: setundef -undriven -anyseq
-ctx_bmc: select -assert-count 31 t:$check r:FLAVOR=assert %i
-ctx_grant_bmc: select -assert-count 31 t:$check r:FLAVOR=assert %i
-v512_bmc: select -assert-count 31 t:$check r:FLAVOR=assert %i
-ctx_cover: select -assert-count 36 t:$check r:FLAVOR=assert %i
-route: select -assert-count 36 t:$check r:FLAVOR=assert %i
-v512_cover: select -assert-count 36 t:$check r:FLAVOR=assert %i
-err: select -assert-count 35 t:$check r:FLAVOR=assert %i
-early: select -assert-count 33 t:$check r:FLAVOR=assert %i
+ctx_bmc: select -assert-count 33 t:$check r:FLAVOR=assert %i
+ctx_grant_bmc: select -assert-count 33 t:$check r:FLAVOR=assert %i
+v512_bmc: select -assert-count 33 t:$check r:FLAVOR=assert %i
+ctx_fast_bmc: select -assert-count 33 t:$check r:FLAVOR=assert %i
+ctx_cover: select -assert-count 38 t:$check r:FLAVOR=assert %i
+ctx_fast_cover: select -assert-count 38 t:$check r:FLAVOR=assert %i
+route: select -assert-count 38 t:$check r:FLAVOR=assert %i
+v512_cover: select -assert-count 38 t:$check r:FLAVOR=assert %i
+err: select -assert-count 37 t:$check r:FLAVOR=assert %i
+early: select -assert-count 35 t:$check r:FLAVOR=assert %i
 bmc: select -assert-none t:$check r:FLAVOR=cover %i
 ctx_cover: select -assert-count 28 t:$check r:FLAVOR=cover %i
+ctx_fast_cover: select -assert-count 31 t:$check r:FLAVOR=cover %i
 v512_cover: select -assert-count 8 t:$check r:FLAVOR=cover %i
 err_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
 early_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i

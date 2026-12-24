@@ -50,6 +50,8 @@ module vec_unit #(
     parameter  bit          EARLY_LOAD     = vec_pkg::EarlyLoad,
     // 1 runs a stride-8 word load inside one page as a span
     parameter  bit          STRIDE_SPAN    = vec_pkg::StrideSpan,
+    // Reuse a memory context, and free a load's registers, one cycle earlier
+    parameter  bit          FAST_TURN      = vec_pkg::FastTurn,
     localparam int unsigned XLEN           = riscv_pkg::XLEN,
     localparam int unsigned TagW           = riscv_pkg::ReorderBufferTagWidth,
     localparam int unsigned VmtIdxW        = $clog2(riscv_pkg::VmtDepth),
@@ -1965,8 +1967,9 @@ module vec_unit #(
 
   // The next head's overlap with each context is independent of retirement.
   // Sample both on the same edge, then combine their narrow verdicts. A
-  // completing context drops its hazard on that edge, without sending the
-  // retirement decision through the register-group reduction.
+  // completing context, or with FAST_TURN a load on its last register write,
+  // drops its hazard on that edge, without sending the retirement decision
+  // through the register-group reduction.
   logic [$clog2(Depth)-1:0] head_p1;
   assign head_p1 = head_q + 1'b1;
   // Choose the waiting and advanced verdicts independently. A singleton
@@ -2157,6 +2160,7 @@ module vec_unit #(
   vec_vmu #(
       .VLEN           (VLEN),
       .CONCURRENT     (VMU_CONCURRENT),
+      .FAST_TURN      (FAST_TURN),
       .EARLY_LOAD     (EARLY_LOAD),
       .STRIDE_SPAN    (STRIDE_SPAN),
       .PREDECODED_MASK(1'b1)
