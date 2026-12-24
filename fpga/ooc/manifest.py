@@ -348,6 +348,33 @@ def headers(files):
     return result
 
 
+def return_stack_depth(package):
+    """Read the depth that sizes the return-stack fields in pipeline packets."""
+    depth = re.findall(r"\bRasDepth\s*=\s*(\d+)\s*;", bare(package))
+    require(depth in (["8"], ["16"]), "return stack depth")
+    return int(depth[0])
+
+
+def normalized_case(case, staged):
+    """Copy an older case with has_deep_ras added, for the schema and projections.
+
+    A format-2 case written before has_deep_ras existed has exactly the other
+    capabilities and means eight return-stack entries, so the staged package must
+    declare that many. Every other case is returned as it is. Only the copy
+    gains the field: the case ID, approval and receipt are checked against the
+    record as written.
+    """
+    capabilities = case.get("capabilities") if isinstance(case, dict) else None
+    older = asdict(Features()).keys() - {"has_deep_ras"}
+    if not isinstance(capabilities, dict) or capabilities.keys() != older:
+        return case
+    require(
+        return_stack_depth(local(staged, NARROW[0]).read_text()) == 8,
+        "case lacks has_deep_ras but stages a 16-entry return stack",
+    )
+    return {**case, "capabilities": {**capabilities, "has_deep_ras": False}}
+
+
 def filelist(root, h):
     """Mirror the frontend order and retain all contributing lists and includes."""
     sources = []
@@ -448,6 +475,7 @@ def capabilities(root):
         param("immu", "FETCH_PAGE_KEYS"),
         param("vec_vmu", "ANY_FREE"),
         "PairBranchFallthrough" in files[NARROW[0]],
+        return_stack_depth(files[NARROW[0]]) == 16,
         param("coherence_l1d", "PROBE_FILTER"),
         param("coherence_l1d", "WRITE_OVERLAP"),
         "cdc_reset_hold" in modules,
@@ -564,6 +592,9 @@ def expected_counts(c, f):
     if f.has_pairing:
         bi += 12 * (c.h in (2, 5))
         bo += 12 * (c.h == 1)
+    if f.has_deep_ras and c.h == 8:  # one recovery packet, two IF packets
+        bi += 2
+        bo += 4
     if f.has_vector_events and c.h == 6:
         no += 1
         bo += 16
@@ -1368,6 +1399,10 @@ def projections(case, action):
         **{"effective_" + k: v for k, v in eff.items()},
         "period": PERIOD[c.div],
     }
+    # Record has_deep_ras only when set, so the scalars of a format-2 stage
+    # sealed before it existed do not change.
+    if not f.has_deep_ras:
+        del values["has_deep_ras"]
     # The default thread count records no line, so a stage sealed before plans
     # could choose one still revalidates. flow.tcl uses 2 without it.
     if case["build"]["threads"] != BUILD["threads"]:
@@ -1395,7 +1430,7 @@ def projections(case, action):
 def freeze(out, case, action, extra=(), discovery=None):
     """Write an immutable plan and print the digest for independent approval."""
     (out / "variant.json").write_bytes(canonical(case))
-    for name, values in projections(case, action).items():
+    for name, values in projections(normalized_case(case, out), action).items():
         (out / name).write_bytes(lines(values))
     names = [str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()]
     manifest = dict(
@@ -1505,7 +1540,10 @@ def inventory(out, approval, *, before=False):
     )
     case = read_json(out / "variant.json")
     require(digest(canonical(case)) == manifest["case"], "case hash")
-    validate_schema("case", case)
+    # The hashes and the case ID cover the record as written. The schema,
+    # projection and port checks read the copy.
+    current = normalized_case(case, out)
+    validate_schema("case", current)
     require(
         case["id"]
         == f"h{case['shape']['h']}-div{case['shape']['div']}-"
@@ -1545,14 +1583,14 @@ def inventory(out, approval, *, before=False):
             maps and digest(canonical(hashes(out, maps))) == manifest["map_id"],
             "map digest",
         )
-    for name, values in projections(case, manifest["action"]).items():
+    for name, values in projections(current, manifest["action"]).items():
         require(local(out, name).read_bytes() == lines(values), f"projection {name}")
     wrapper = local(out, case["plan"]["sources"][-1])
     require(digest(wrapper.read_bytes()) == case["plan"]["wrapper"], "wrapper")
     c = Case(**case["shape"])
     banks = ports(
         c,
-        Features(**case["capabilities"]),
+        Features(**current["capabilities"]),
         preprocess(wrapper.read_text(), case["plan"]["defines"]),
     )
     require(

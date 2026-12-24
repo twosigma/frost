@@ -27,7 +27,7 @@ proc oq::dispatch {cpu} {
         set group {}
         foreach ep $packet {
             if {![regexp {head_packet_q_reg\[([0-9]+)\]} [get_property NAME $ep] -> b] ||
-                $b >= 1584} {error "packet index $ep"}
+                $b >= 1588} {error "packet index $ep"}
             if {$b/128 == $g} {lappend group $ep}
         }
         any dispatch.packet.$g $group

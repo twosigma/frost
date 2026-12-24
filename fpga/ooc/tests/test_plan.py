@@ -14,6 +14,7 @@
 
 """Case membership, immutable staging, capability and external edit controls."""
 
+import re
 from dataclasses import asdict, replace
 from functools import cache
 from types import SimpleNamespace
@@ -255,6 +256,38 @@ def test_capability_and_rate_identity():
         c.effective(f)["probe"] == 2 and replace(c, probe=0).effective(f)["probe"] == 0
     )
     assert c.frequency == 322265625 and replace(c, div=2).frequency == 322265625 // 2
+
+
+@pytest.mark.parametrize("depth", [8, 16])
+def test_return_stack_depth(depth):
+    """Stack depth changes the h8 packed totals and no other view or port count."""
+    package = (ROOT / mf.NARROW[0]).read_text()
+    text, count = re.subn(r"\bRasDepth = \d+;", f"RasDepth = {depth};", package)
+    assert count == 1 and mf.return_stack_depth(text) == depth
+    other = text.replace(f"RasDepth = {depth};", "RasDepth = 32;")
+    for bad in ("", text + text, other):
+        with pytest.raises(ValueError, match="return stack depth"):
+            mf.return_stack_depth(bad)
+    # A comment that names the other depth declares nothing.
+    for comment in ("// RasDepth = 16;\n", "/* RasDepth = 16; */\n"):
+        assert mf.return_stack_depth(comment + text) == depth
+        with pytest.raises(ValueError, match="return stack depth"):
+            mf.return_stack_depth(comment)
+    # The fetch view's totals at each depth.
+    assert mf.expected_counts(Case(8), Features()) == (63, 34, 1954, 1613)
+    assert mf.expected_counts(Case(8), Features(has_deep_ras=True)) == (
+        63,
+        34,
+        1956,
+        1617,
+    )
+    # The pointer and the count each gain a bit in every packet.
+    extra = depth // 16
+    for h in range(1, 10):
+        shallow = mf.expected_counts(Case(h), Features())
+        counts = mf.expected_counts(Case(h), Features(has_deep_ras=depth == 16))
+        inputs, outputs = (2 * extra, 4 * extra) if h == 8 else (0, 0)
+        assert counts == (*shallow[:2], shallow[2] + inputs, shallow[3] + outputs)
 
 
 def test_archived_driver_rejects_unknown_bytes(tmp_path):
@@ -820,3 +853,248 @@ def test_earlier_default_stage_revalidates(tmp_path):
     (tmp_path / "receipts.json").write_bytes(mf.canonical(receipt))
     sha = mf.digest(mf.canonical(receipt))
     assert pair.sealed(tmp_path, sha, "discover") == (case, manifest, receipt)
+
+
+# A plan made before has_deep_ras records these capabilities and, for h1 and h8,
+# these scalar bytes. Its tree has an eight-entry return stack.
+CAPABILITIES_BEFORE_DEPTH = dict(
+    has_keys=True,
+    has_vector=True,
+    has_pairing=True,
+    has_filter=True,
+    has_overlap=True,
+    has_reset_hold=True,
+    has_exclusion=True,
+    has_vector_events=True,
+    has_uncached_pbmt=True,
+)
+
+H1_VARIANT_BEFORE_DEPTH = """\
+h 1
+div 1
+split 0
+dual 0
+por 0
+ddr 30
+trap 0
+strict 0
+misses 8
+beat 64
+width 256
+cached_tier 1
+prefetch 3
+keys default
+fill default
+cross default
+any_free default
+pairing default
+probe default
+overlap default
+has_keys 1
+has_vector 1
+has_pairing 1
+has_filter 1
+has_overlap 1
+has_reset_hold 1
+has_exclusion 1
+has_vector_events 1
+has_uncached_pbmt 1
+effective_keys 2
+effective_fill na
+effective_cross na
+effective_any_free na
+effective_sideband 86
+effective_pairing na
+effective_probe na
+effective_overlap na
+effective_reset_hold na
+effective_exclusion na
+effective_frequency na
+period 3.103030303
+"""
+
+VARIANT_BEFORE_DEPTH = {
+    1: H1_VARIANT_BEFORE_DEPTH,
+    8: H1_VARIANT_BEFORE_DEPTH.replace("h 1\n", "h 8\n").replace(
+        "effective_pairing na\n", "effective_pairing 1\n"
+    ),
+}
+
+
+def stage_before_depth(out, h, depth=8):
+    """Stage a view and build the case that scripts without has_deep_ras wrote."""
+    _, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
+    c = Case(h)
+    f = Features(**CAPABILITIES_BEFORE_DEPTH)
+    plan = mf.stage(ROOT, out, c, f, modules)
+    plan["images"] = []
+    package = out / mf.NARROW[0]
+    text, count = re.subn(
+        r"\bRasDepth = \d+;", f"RasDepth = {depth};", package.read_text()
+    )
+    assert count == 1
+    package.write_text(text)
+    scalars = {
+        name: plan[name]
+        for name in ("ports", "defines", "generics", "incdirs", "sources", "images")
+    }
+    scalars["action"] = ["discover"]
+    scalars["settings"] = [
+        2,
+        c.h,
+        c.top,
+        c.split,
+        c.dual,
+        c.por,
+        c.div,
+        f.has_reset_hold,
+    ]
+    for name, values in scalars.items():
+        (out / name).write_bytes(mf.lines(values))
+    (out / "variant").write_text(VARIANT_BEFORE_DEPTH[h])
+    lock = mf.HERE / "interfaces.lock"
+    (out / lock.name).write_bytes(lock.read_bytes())
+    return dict(
+        format=2,
+        top=c.top,
+        shape=asdict(c),
+        capabilities=dict(CAPABILITIES_BEFORE_DEPTH),
+        plan=plan,
+        receiver=dict(
+            revision="a" * 40,
+            tree="b" * 40,
+            parents=[],
+            inputs=mf.hashes(out, plan["sources"][:-1]),
+        ),
+        role="trial",
+        comparison="fixture",
+        side="candidate",
+        harness="a" * 64,
+        lock=mf.digest(lock.read_bytes()),
+        build=mf.BUILD,
+        effective=c.effective(f),
+        period=mf.PERIOD[c.div],
+    )
+
+
+def approve(out, case):
+    """Record a case and pin the staged files, as freeze() does."""
+    content = {k: v for k, v in case.items() if k != "id"}
+    case["id"] = f"h{case['shape']['h']}-div{case['shape']['div']}-" + mf.digest(
+        mf.canonical(content)
+    )
+    (out / "variant.json").write_bytes(mf.canonical(case))
+    names = [str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()]
+    manifest = dict(
+        format=2,
+        action="discover",
+        case=mf.digest(mf.canonical(case)),
+        files=mf.hashes(out, [name for name in names if name != "manifest.json"]),
+        discovery=None,
+        map_id=None,
+    )
+    (out / "manifest.json").write_bytes(mf.canonical(manifest))
+    return manifest, mf.digest(mf.canonical(manifest))
+
+
+def seal_discovery(out, case, approval, extra=()):
+    """Add exit records and a discovery receipt, returning its digest and record."""
+    from fpga.ooc import pair
+
+    exits = dict.fromkeys(pair.EXITS, 0)
+    (out / "exits.json").write_bytes(mf.canonical(exits))
+    (out / "DISCOVERED").touch()
+    stage = dict(clean=True, stable={"net": "0"}, summary={"cells": "0"})
+    receipt = dict(
+        format=2,
+        action="discover",
+        case=case["id"],
+        approval=approval,
+        map_id=None,
+        exits=exits,
+        stages=dict.fromkeys(pair.STAGES, stage),
+        outputs=mf.hashes(out, ["DISCOVERED", "exits.json", "manifest.json", *extra]),
+    )
+    (out / "receipts.json").write_bytes(mf.canonical(receipt))
+    return mf.digest(mf.canonical(receipt)), receipt
+
+
+@pytest.mark.parametrize("h", [1, 8])
+def test_stage_before_depth_revalidates(tmp_path, monkeypatch, h):
+    """A plan without has_deep_ras passes the inventory command and its receipt."""
+    from fpga.ooc import pair, views
+
+    case = stage_before_depth(tmp_path, h)
+    manifest, approval = approve(tmp_path, case)
+    record = (tmp_path / "variant.json").read_bytes()
+    command = ["views.py", "inventory", "--out", str(tmp_path), "--approved", approval]
+    monkeypatch.setattr("sys.argv", command)
+    views.main()
+    sha, receipt = seal_discovery(tmp_path, case, approval)
+    assert pair.sealed(tmp_path, sha, "discover") == (case, manifest, receipt)
+    assert "has_deep_ras" not in case["capabilities"]
+    assert (tmp_path / "variant.json").read_bytes() == record
+
+
+@pytest.mark.parametrize("h", [1, 8])
+def test_stage_before_depth_needs_eight_entries(tmp_path, h):
+    """A case without has_deep_ras cannot describe a 16-entry return stack."""
+    case = stage_before_depth(tmp_path, h, depth=16)
+    _, approval = approve(tmp_path, case)
+    with pytest.raises(ValueError, match="lacks has_deep_ras"):
+        mf.inventory(tmp_path, approval)
+
+
+def test_stage_before_depth_rejects_other_gaps(tmp_path):
+    """Only has_deep_ras may be absent, and the recorded counts stay checked."""
+    case = stage_before_depth(tmp_path, 8)
+    older = case["capabilities"]
+    for name in older:
+        for record in (older, {**older, "has_deep_ras": False}):
+            case["capabilities"] = {k: v for k, v in record.items() if k != name}
+            _, approval = approve(tmp_path, case)
+            with pytest.raises(ValueError, match="case.capabilities"):
+                mf.inventory(tmp_path, approval)
+    case["capabilities"] = older
+    # The fetch view's totals at 16 entries do not fit an eight-entry tree.
+    case["plan"]["counts"] = [63, 34, 1956, 1617]
+    _, approval = approve(tmp_path, case)
+    with pytest.raises(ValueError, match="shell projection"):
+        mf.inventory(tmp_path, approval)
+
+
+def test_bind_stage_before_depth(tmp_path, monkeypatch, capsys):
+    """A sealed discovery without has_deep_ras binds, and verification reads it."""
+    from fpga.ooc import pair
+    from fpga.ooc import population as pop
+
+    source = tmp_path / "discovery"
+    source.mkdir()
+    case = stage_before_depth(source, 1)
+    _, approval = approve(source, case)
+    checkpoints = [stage + ".dcp" for stage in pair.STAGES]
+    for name in checkpoints:
+        (source / name).write_bytes(b"checkpoint")
+    sha, _ = seal_discovery(source, case, approval, checkpoints)
+    maps = tmp_path / "maps"
+    for stage in pair.STAGES:
+        (maps / stage).mkdir(parents=True)
+        for name in pair.MAPS:
+            (maps / stage / f"{name}.tsv").write_text(name)
+    # The historical dictionaries and the map review are outside this test.
+    for name in ("oracle", "export", "compare", "review_map"):
+        monkeypatch.setattr(pop, name, lambda *args: None)
+    out = tmp_path / "verify-h1-div1"
+    args = SimpleNamespace(
+        discovery=source,
+        approved=sha,
+        out=out,
+        map=maps,
+        dictionary=tmp_path,
+        archive=tmp_path,
+    )
+    pair.bind(args, ROOT)
+    bound = capsys.readouterr().out.split()[-1]
+    assert mf.inventory(out, bound)[0] == case
+    for name in ("variant.json", "variant"):
+        assert (out / name).read_bytes() == (source / name).read_bytes()

@@ -49,6 +49,7 @@ class Features:
     has_keys: bool = False
     has_vector: bool = False
     has_pairing: bool = False
+    has_deep_ras: bool = False  # 16 return-stack entries, not 8
     has_filter: bool = False
     has_overlap: bool = False
     has_reset_hold: bool = False

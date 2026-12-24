@@ -12137,15 +12137,16 @@ def test_fetch_contract_selects_its_mutation_cases() -> None:
 
 
 def test_predictor_reference_sources_are_frozen() -> None:
-    """The reference side is the exact source tree before the predictor register changes."""
-    formal = Path(__file__).resolve().parents[1] / FORMAL_DIR / "predictor_reference"
+    """Each reference source is frozen and shares the core's return-stack depth."""
+    root = Path(__file__).resolve().parents[1]
+    formal = root / FORMAL_DIR / "predictor_reference"
     blobs = {
         "backing_btb.original.sv": "921c71bb493a2d40eb0fef1d4b01e84f528e365b",
         "ittage_predictor.original.sv": "734034d46cb89c457287816e80fa522351afa982",
         "pd_redirect_next.original.sv": "fc147c9b68002a4e9b24eac60c911f44665f72f0",
         "pd_stage.original.sv": "951b0b09da7021e2f90bee2849c3aaa033560827",
         "pd_target_high_precompute.original.sv": "2867ccea13165eaed9f78cc11289af9d1b00cf63",
-        "riscv_pkg.original.sv": "c57a8b22aecde88af5c7038440854363b50f766a",
+        "riscv_pkg.original.sv": "187007f8442aac7e52f0edbdde16d3bcfeb49e35",
         "rvc_decompressor.original.sv": "b0cd92a276ccc22482b921ec07ff60483bf7d9a6",
         "tage_history.original.sv": "1af737016740dd859e164fe8351d19902b92717d",
         "tage_predictor.original.sv": "4a14696c3a70f50a4946fd2bfb7d182140cc66c2",
@@ -12156,6 +12157,10 @@ def test_predictor_reference_sources_are_frozen() -> None:
         assert (
             hashlib.sha1(git_object, usedforsecurity=False).hexdigest() == expected
         ), filename
+    depth = re.compile(r"^  localparam int unsigned RasDepth = \d+;$", re.M)
+    core = (root / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv").read_text()
+    reference = (formal / "riscv_pkg.original.sv").read_text()
+    assert depth.findall(reference) == depth.findall(core) != []
 
 
 @pytest.mark.parametrize(

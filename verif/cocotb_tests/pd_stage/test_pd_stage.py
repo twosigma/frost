@@ -36,7 +36,7 @@ from utils.packed_structs import (
 
 
 CLOCK_PERIOD_NS = 10
-RAS_PTR_BITS = 3
+RAS_PTR_BITS = 4
 BP_DIR_IDX_BITS = 10
 
 NOP_INSTR = 0x00000013
@@ -355,8 +355,8 @@ async def test_native_instruction_registers_sources_and_metadata(dut: Any) -> No
             "effective_instr": instruction,
             "btb_predicted_taken": True,
             "btb_predicted_target": BASE_PC + 0x40,
-            "ras_checkpoint_tos": 5,
-            "ras_checkpoint_valid_count": 6,
+            "ras_checkpoint_tos": 13,
+            "ras_checkpoint_valid_count": 16,
             "ras_checkpoint_top": BASE_PC + 0x104,
             "bp_dir_idx": 0x155,
         },
@@ -372,8 +372,8 @@ async def test_native_instruction_registers_sources_and_metadata(dut: Any) -> No
     assert packet["illegal_instruction"] is False
     assert packet["btb_predicted_taken"] is True
     assert packet["btb_predicted_target"] == BASE_PC + 0x40
-    assert packet["ras_checkpoint_tos"] == 5
-    assert packet["ras_checkpoint_valid_count"] == 6
+    assert packet["ras_checkpoint_tos"] == 13
+    assert packet["ras_checkpoint_valid_count"] == 16
     assert packet["ras_checkpoint_top"] == BASE_PC + 0x104
     assert packet["bp_dir_idx"] == 0x155
 

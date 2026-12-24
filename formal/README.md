@@ -91,8 +91,10 @@ reach both the handoff and completion of the following result.
 
 The predictor comparisons use the `predictor_reference/` sources from commit
 `89670c4757ebcc7c2d84491b28caebd02a1ff4a8`. The reference keeps its own
-instruction definitions, decoder and target helpers. A fast test checks the
-Git blob ID of each copy without needing repository history.
+instruction definitions, decoder and target helpers. Its package differs from
+that commit only in `RasDepth`, which must equal the core's so that the packets
+on both sides have the same width. A fast test checks this and the Git blob ID
+of each copy without needing repository history.
 
 `vec_int_exec_mask` checks the production `vec_int_exec` packed mask logical
 path at VLEN 128 against the [RVV 1.0 mask logical

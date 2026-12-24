@@ -27,6 +27,7 @@ from cocotb_tests.cpu_structs import (
     FROM_EX_FIELDS,
     IF_TO_PD_FIELDS,
     PIPELINE_CTRL_FIELDS,
+    RAS_PTR_BITS,
 )
 from config import XLEN
 from utils.packed_structs import (
@@ -2207,6 +2208,70 @@ async def test_ras_pure_pop_restore_suppresses_f0_pred_and_uses_live_ckpt(
     assert s1["sel_nop"] is False and s1["program_counter"] == BASE_PC
     assert s1["ras_checkpoint_valid_count"] == 1
     assert s1["ras_checkpoint_top"] == link1
+
+
+async def _ex_ras_recovery(
+    dut: Any, checkpoint: tuple[int, int, int], *, push: int | None = None
+) -> None:
+    """Restore (pointer, count, top) from EX, then replay a call to push, or a return."""
+    tos, count, top = checkpoint
+    _drive_from_ex(
+        dut,
+        {
+            "branch_taken": 1,
+            "branch_target_address": BASE_PC,
+            "ras_misprediction": 1,
+            "ras_restore_tos": tos,
+            "ras_restore_valid_count": count,
+            "ras_restore_top": top,
+            "ras_push_after_restore": int(push is not None),
+            "ras_pop_after_restore": int(push is None),
+            "ras_push_address_after_restore": push or 0,
+        },
+    )
+    _drive_pipeline_ctrl(dut, {"flush": 1})
+    await _step(dut)
+    _drive_from_ex(dut, {})
+    _drive_pipeline_ctrl(dut, {})
+    await _step(dut)
+
+
+@cocotb.test()
+async def test_ras_tier_bits_follow_every_entry(dut: Any) -> None:
+    """Each entry keeps its own cached-region bit through a full stack and an overwrite.
+
+    Entries half the stack apart always hold addresses in different regions, so
+    a bit read or written at a truncated pointer disagrees with its entry.
+    """
+    depth = 1 << RAS_PTR_BITS
+    half = depth // 2
+    cached = [(i % half in (0, 1, 3, 6)) != (i >= half) for i in range(depth)]
+    cached.append(not cached[0])  # Overwrites the oldest entry with the other region.
+    links = [
+        (0x80000000 if c else BASE_PC) + 0x400 + 4 * i for i, c in enumerate(cached)
+    ]
+    await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)
+
+    async def check(count: int, newest: int) -> None:
+        assert _ras_state(dut) == (1, count, links[newest])
+        assert int(dut.ras_tos.value) == (newest + 1) % depth
+        assert int(dut.ras_top_is_cached.value) == cached[newest], newest
+        if count > 1:
+            assert int(dut.ras_below_cached_q.value) == cached[newest - 1], newest
+
+    checkpoint = (0, 0, 0)
+    for newest, link in enumerate(links):
+        await _ex_ras_recovery(dut, checkpoint, push=link)
+        count = min(newest + 1, depth)
+        await check(count, newest)
+        checkpoint = ((newest + 1) % depth, count, link)
+
+    for newest in range(depth - 1, 0, -1):
+        await _ex_ras_recovery(dut, checkpoint)
+        await check(newest, newest)
+        checkpoint = ((newest + 1) % depth, newest, links[newest])
+    await _ex_ras_recovery(dut, checkpoint)
+    assert _ras_state(dut)[:2] == (0, 0)
 
 
 @cocotb.test()

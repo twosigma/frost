@@ -2128,7 +2128,7 @@ package riscv_pkg;
   // These are registered at stage boundaries (pipeline registers).
 
   // RAS (Return Address Stack) constants
-  localparam int unsigned RasDepth = 8;
+  localparam int unsigned RasDepth = 16;
   localparam int unsigned RasPtrBits = $clog2(RasDepth);
 
   // Backing BTB (if_stage/branch_prediction/backing_btb.sv): entries and

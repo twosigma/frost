@@ -38,6 +38,8 @@ from .rat_model import (
     ALL_ROB_ENTRIES_VALID,
     LookupResult,
     MASK64,
+    MASK_RAS_COUNT,
+    MASK_RAS_TOS,
     MASK_TAG,
     MASK_REG,
     RATModel,
@@ -670,8 +672,8 @@ class RATInterface:
         self.dut.i_checkpoint_save.value = 1
         self.dut.i_checkpoint_id.value = checkpoint_id & 0xF
         self.dut.i_checkpoint_branch_tag.value = branch_tag & MASK_TAG
-        self.dut.i_ras_tos.value = ras_tos & 0x7
-        self.dut.i_ras_valid_count.value = ras_valid_count & 0xF
+        self.dut.i_ras_tos.value = ras_tos & MASK_RAS_TOS
+        self.dut.i_ras_valid_count.value = ras_valid_count & MASK_RAS_COUNT
         self.dut.i_ras_top.value = ras_top & MASK_XLEN
         self.dut.i_checkpoint_save_for_slot2.value = 1 if for_slot2 else 0
         self._checkpoint_save_drv = 1
@@ -680,8 +682,8 @@ class RATInterface:
         self._pending_checkpoint_save = (
             checkpoint_id & 0xF,
             branch_tag & MASK_TAG,
-            ras_tos & 0x7,
-            ras_valid_count & 0xF,
+            ras_tos & MASK_RAS_TOS,
+            ras_valid_count & MASK_RAS_COUNT,
             ras_top & MASK_XLEN,
             for_slot2,
         )

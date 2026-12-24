@@ -33,7 +33,7 @@ from utils.packed_structs import (
 
 ROB_TAG_WIDTH = 5
 CHECKPOINT_ID_WIDTH = 4
-RAS_PTR_BITS = 3
+RAS_PTR_BITS = 4
 
 
 def _pack_mispredict_commit(fields: Mapping[str, int | bool]) -> int:
@@ -160,8 +160,8 @@ async def test_early_jalr_trains_btb_and_replays_stack_operation(dut: Any) -> No
     target = 0x0000_0002_8000_0140
     dut.i_early_mispredict_branch_target.value = target
     dut.i_early_mispredict_redirect_pc.value = target
-    dut.i_restored_ras_tos.value = 6
-    dut.i_restored_ras_valid_count.value = 7
+    dut.i_restored_ras_tos.value = 14
+    dut.i_restored_ras_valid_count.value = 16
     dut.i_restored_ras_top.value = 0x0000_0001_8000_0104
 
     for compressed, pc in ((False, 0x0000_0001_FFFF_FFFC), (True, MASK_XLEN - 1)):
@@ -185,8 +185,8 @@ async def test_early_jalr_trains_btb_and_replays_stack_operation(dut: Any) -> No
                 jump=True,
             )
             assert output["ras_misprediction"]
-            assert output["ras_restore_tos"] == 6
-            assert output["ras_restore_valid_count"] == 7
+            assert output["ras_restore_tos"] == 14
+            assert output["ras_restore_valid_count"] == 16
             assert output["ras_restore_top"] == 0x0000_0001_8000_0104
             assert output["ras_pop_after_restore"] is ret
             assert output["ras_push_after_restore"] is call
@@ -456,8 +456,8 @@ async def test_commit_mispredict_return_restores_and_pops_ras(dut: Any) -> None:
     """Mispredicted returns restore RAS state and request a pop."""
     await _setup_test(dut)
 
-    dut.i_restored_ras_tos.value = 6
-    dut.i_restored_ras_valid_count.value = 7
+    dut.i_restored_ras_tos.value = 14
+    dut.i_restored_ras_valid_count.value = 16
     dut.i_restored_ras_top.value = 0x904
     _drive_mispredict_commit(
         dut,
@@ -478,8 +478,8 @@ async def test_commit_mispredict_return_restores_and_pops_ras(dut: Any) -> None:
     output = _read_from_ex(dut)
 
     assert output["ras_misprediction"]
-    assert output["ras_restore_tos"] == 6
-    assert output["ras_restore_valid_count"] == 7
+    assert output["ras_restore_tos"] == 14
+    assert output["ras_restore_valid_count"] == 16
     assert output["ras_restore_top"] == 0x904
     assert output["ras_pop_after_restore"]
     assert not output["ras_push_after_restore"]

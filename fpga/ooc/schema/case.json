@@ -198,6 +198,9 @@
         "has_pairing": {
           "type": "boolean"
         },
+        "has_deep_ras": {
+          "type": "boolean"
+        },
         "has_filter": {
           "type": "boolean"
         },
@@ -221,6 +224,7 @@
         "has_keys",
         "has_vector",
         "has_pairing",
+        "has_deep_ras",
         "has_filter",
         "has_overlap",
         "has_reset_hold",
