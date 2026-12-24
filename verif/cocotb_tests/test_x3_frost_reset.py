@@ -524,3 +524,322 @@ async def test_retained_poll(dut: Any) -> None:
 async def test_reader_recalibration(dut: Any) -> None:
     """Lose STATUS R to a controller reset and require a fresh sweep and poll."""
     await _reader_recalibration(dut, True)
+
+
+DRAIN = 16  # CPU clocks, set where tests/Makefile binds the loader
+COMMAND = 0x7_FFFC  # The BRAM window's last word
+RELEASE = 0x444F4E45
+
+
+class _Loader:
+    """Offer writes at the generated bridge and score the BRAM programming port."""
+
+    def __init__(self, dut: Any) -> None:
+        """Connect to the loader bound to the subsystem stub."""
+        self.b = X3Board(dut)
+        self.p = self.b.cpu.programming
+        self.bridge = self.p.jtag_to_axi_bridge
+        self.controller = self.p.axi_to_bram_controller
+        self.held = 0
+        self.writes: list[tuple[int, int]] = []
+
+    async def boot(self, early: bool = False) -> None:
+        """Boot the board and run the CPU with no image load in progress.
+
+        With ``early`` the controller strobes the BRAM before it accepts a write,
+        as the generated core does.
+        """
+        for pin in (
+            self.bridge.send_aw,
+            self.bridge.send_w,
+            self.bridge.stall_b,
+            self.controller.stall_aw,
+            self.controller.stall_w,
+        ):
+            pin.value = 0
+        self.controller.early_strobe.value = int(early)
+        await self.b.boot()
+        self.b.follow_loader = True
+        assert int(self.p.DRAIN_CYCLES.value) == DRAIN
+        await self.release()
+        if not self.p.o_image_load_rst_n.value:
+            # An earlier test in this simulation left the CPU held.
+            await self.finish()
+        assert self.p.o_image_load_rst_n.value and not self.p.i_core_rst.value
+
+    async def release(self) -> None:
+        """Wait for the board reset, then skip the idle part of the startup delay."""
+        for _ in range(1024):
+            if self.p.rst_n_div4.value:
+                break
+            await self.b.tick()
+        assert self.p.rst_n_div4.value and not self.p.programming_reset_n.value
+        self.p.programming_reset_counter.value = 0xFFFE
+        await self.advance(4)
+        assert self.p.programming_reset_n.value
+
+    async def advance(self, count: int) -> None:
+        """Run CPU/4 clocks and sample the BRAM port before each of their edges."""
+        for _ in range(count):
+            await self.b.align(0)
+            self.held = self.held + 1 if self.p.i_core_rst.value else 0
+            if int(self.p.o_mem_we.value):
+                assert 4 * self.held > DRAIN, (
+                    f"BRAM write {self.held} CPU/4 clocks into reset"
+                )
+                assert self.p.o_mem_en.value and int(self.p.o_mem_we.value) == 15
+                self.writes.append(
+                    (int(self.p.o_mem_addr.value), int(self.p.o_mem_wrdata.value))
+                )
+            await self.b.tick()
+        await self.b.align(0)
+
+    async def finish(self) -> None:
+        """Send the release command and require the CPU to leave reset."""
+        await self.offer("AD", COMMAND, RELEASE)
+        await self.advance(2 * DRAIN)
+        assert self.p.o_image_load_rst_n.value and not self.p.i_core_rst.value
+        assert not self.p.gate_open.value
+
+    async def offer(
+        self, channels: str, address: int, data: int, strobes: int = 15
+    ) -> None:
+        """Offer the write address, the write data or both, for one clock."""
+        self.bridge.address.value = address
+        self.bridge.data.value = data
+        self.bridge.strobes.value = strobes
+        self.bridge.send_aw.value = int("A" in channels)
+        self.bridge.send_w.value = int("D" in channels)
+        await self.advance(1)
+        self.bridge.send_aw.value = self.bridge.send_w.value = 0
+
+    async def accepted(self) -> None:
+        """Wait for the clock that accepts the offer. The next one may follow it."""
+        for _ in range(4 * DRAIN):
+            if self.bridge.m_axi_awready.value and self.bridge.m_axi_wready.value:
+                return
+            await self.advance(1)
+        raise AssertionError("the write was not accepted")
+
+    def assert_held(self) -> None:
+        """Require the CPU in reset and the BRAM still handed over."""
+        assert self.p.gate_open.value and self.p.i_core_rst.value
+        assert not self.p.o_image_load_rst_n.value
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(first=("A", "D", "AD"), stall=("", "A", "D"))
+async def test_loader_holds_cpu(dut: Any, first: str, stall: str) -> None:
+    """Reset the CPU and wait for its stores before one BRAM write, in any AXI order."""
+    load = _Loader(dut)
+    await load.boot()
+    responses = int(load.bridge.responses.value)
+    load.controller.stall_aw.value = int(stall == "A")
+    load.controller.stall_w.value = int(stall == "D")
+    await load.offer(first, 0x1234, 0xCAFE0001)
+    await load.advance(2 * DRAIN)
+    assert load.p.i_core_rst.value and load.p.gate_open.value
+    if first != "AD":
+        assert not load.writes, "half a write reached the BRAM"
+        await load.offer("D" if first == "A" else "A", 0x1234, 0xCAFE0001)
+        await load.advance(8)
+    assert bool(load.writes) == (not stall)
+    load.controller.stall_aw.value = load.controller.stall_w.value = 0
+    await load.advance(8)
+    # The CPU is still held, so the next write needs no second wait.
+    await load.offer("AD", 0x1238, 0xCAFE0002)
+    await load.advance(8)
+    assert load.writes == [(0x1234, 0xCAFE0001), (0x1238, 0xCAFE0002)]
+    assert int(load.bridge.responses.value) == responses + 2
+    assert load.p.i_core_rst.value
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(delay=range(10))
+async def test_loader_release(dut: Any, delay: int) -> None:
+    """A write offered around the release must find the CPU held or hold it afresh."""
+    load = _Loader(dut)
+    await load.boot()
+    await load.offer("AD", 0x40, 1)
+    await load.advance(2 * DRAIN)
+    assert load.writes == [(0x40, 1)]
+    await load.offer("AD", COMMAND, RELEASE)
+    await load.advance(delay)
+    await load.offer("AD", 0x44, 2)
+    await load.advance(3 * DRAIN)
+    assert load.writes == [(0x40, 1), (0x44, 2)]
+    # The last write was not the release command, so the CPU stays in reset.
+    assert not load.p.o_image_load_rst_n.value and load.p.i_core_rst.value
+    await load.finish()
+    assert load.writes == [(0x40, 1), (0x44, 2)]
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(stall=("A", "D"))
+async def test_release_waits_for_its_write(dut: Any, stall: str) -> None:
+    """A release command that the BRAM controller stalls does not end the hold early."""
+    load = _Loader(dut)
+    await load.boot()
+    await load.offer("AD", 0x40, 1)
+    await load.advance(2 * DRAIN)
+    pin = load.controller.stall_aw if stall == "A" else load.controller.stall_w
+    pin.value = 1
+    await load.offer("AD", COMMAND, RELEASE)
+    await load.advance(3 * DRAIN)
+    assert not load.p.o_image_load_rst_n.value and load.p.gate_open.value
+    pin.value = 0
+    await load.advance(2 * DRAIN)
+    assert load.p.o_image_load_rst_n.value and not load.p.i_core_rst.value
+    assert load.writes == [(0x40, 1)]
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(early=(False, True))
+async def test_release_waits_for_its_response(dut: Any, early: bool) -> None:
+    """The release command holds the CPU until its response has been accepted."""
+    load = _Loader(dut)
+    await load.boot(early)
+    await load.offer("AD", 0x40, 1)
+    await load.advance(2 * DRAIN)
+    responses = int(load.bridge.responses.value)
+    load.bridge.stall_b.value = 1
+    await load.offer("AD", COMMAND, RELEASE)
+    await load.advance(2)
+    for _ in range(4 * DRAIN):
+        assert load.bridge.m_axi_bvalid.value
+        load.assert_held()
+        await load.advance(1)
+    assert int(load.bridge.responses.value) == responses
+    load.bridge.stall_b.value = 0
+    await load.advance(1)
+    # The response is accepted. The gate closes first, then the CPU may start.
+    assert int(load.bridge.responses.value) == responses + 1
+    load.assert_held()
+    await load.advance(1)
+    assert not load.p.gate_open.value and not load.p.o_image_load_rst_n.value
+    await load.advance(1)
+    assert load.p.o_image_load_rst_n.value
+    await load.advance(2 * DRAIN)
+    assert not load.p.i_core_rst.value and load.writes == [(0x40, 1)]
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(early=(False, True), gap=(0, 1))
+async def test_write_without_strobes_cancels_release(
+    dut: Any, early: bool, gap: int
+) -> None:
+    """A write without byte enables right behind the release command keeps the hold.
+
+    It is offered ``gap`` clocks after the first clock that AXI allows, while the
+    gate is still open. The CPU then needs a new release command.
+    """
+    load = _Loader(dut)
+    await load.boot(early)
+    await load.offer("AD", 0x40, 1)
+    await load.advance(2 * DRAIN)
+    for address, data in ((COMMAND, RELEASE), (0x44, 2)):
+        responses = int(load.bridge.responses.value)
+        await load.offer("AD", COMMAND, RELEASE)
+        await load.accepted()
+        await load.advance(gap)
+        await load.offer("AD", address, data, strobes=0)
+        released = False
+        for _ in range(3 * DRAIN):
+            load.assert_held()
+            released |= bool(load.p.release_q.value)
+            await load.advance(1)
+        assert released, "the release command had not completed"
+        assert not load.p.release_q.value
+        assert int(load.bridge.responses.value) == responses + 2
+    await load.finish()
+    assert load.writes == [(0x40, 1)]
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(early=(False, True))
+async def test_addresses_above_the_image(dut: Any, early: bool) -> None:
+    """All 32 address bits count: no alias of the image or of the release command."""
+    load = _Loader(dut)
+    await load.boot(early)
+    await load.offer("AD", 0x40, 1)
+    await load.advance(2 * DRAIN)
+    responses = int(load.bridge.responses.value)
+    for bit in range(18, 32):
+        for address, data in ((0x44, bit), (COMMAND, RELEASE)):
+            await load.offer("AD", address ^ 1 << bit, data)
+            await load.advance(8)
+            load.assert_held()
+    assert int(load.bridge.responses.value) == responses + 2 * 14
+    # The command address without bit 18 is the image's last word.
+    assert load.writes == [(0x40, 1), (0x3_FFFC, RELEASE)]
+    await load.finish()
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(clocks=range(1, 7))
+async def test_release_cut_off(dut: Any, clocks: int) -> None:
+    """A board reset during the release command leaves the CPU released or held."""
+    load = _Loader(dut)
+    b, p = load.b, load.p
+    await load.boot()
+    await load.offer("AD", 0x40, 1)
+    await load.advance(2 * DRAIN)
+    await load.offer("AD", COMMAND, RELEASE)
+    await load.advance(clocks)
+    released = bool(p.o_image_load_rst_n.value)
+    assert released == (clocks > 4)
+    await b.supervisor(False)
+    await Timer(4 * PERIOD_PS, unit="ps")
+    await b.supervisor(True)
+    await load.release()
+    await load.advance(4 * DRAIN)
+    assert bool(p.o_image_load_rst_n.value) == released
+    assert bool(p.i_core_rst.value) != released
+    if not released:
+        await load.finish()
+    assert load.writes == [(0x40, 1)]
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(stage=("A", "D", "strobe"), phase=(0, 1, 2, 3))
+async def test_loader_clock_stop(dut: Any, stage: str, phase: int) -> None:
+    """A write cut off by a clock stop must not reach the BRAM when the clocks return."""
+    load = _Loader(dut)
+    b, p, controller = load.b, load.p, load.controller
+    await load.boot()
+    # Open the gate with one complete write. Then stop with one half held
+    # by the controller, or with its write strobe high.
+    await load.offer("AD", 0x40, 1)
+    await load.advance(2 * DRAIN)
+    assert load.writes == [(0x40, 1)] and p.gate_open.value
+    if stage == "strobe":
+        await load.offer("AD", 0x80, 2)
+        for _ in range(16):
+            if p.o_mem_en.value:
+                break
+            await b.tick()
+        assert p.o_mem_en.value and int(p.o_mem_we.value) == 15
+    else:
+        await load.offer(stage, 0x80, 2)
+        await load.advance(3)
+        await b.tick()
+        assert (controller.aw_held if stage == "A" else controller.w_held).value
+    await b.align(phase)
+    edges = b.edges()[:2]
+    await Timer(4 * PERIOD_PS, unit="ps")
+    await b.supervisor(False)
+    assert not p.programming_reset_n.value and not p.gate_open.value
+    assert not p.o_mem_en.value and not int(p.o_mem_we.value)
+    await Timer(4 * PERIOD_PS, unit="ps")
+    await b.supervisor(True)
+    assert b.edges()[:2] == edges
+    assert bool(controller.strobe.value) == (stage == "strobe")
+    for _ in range(64):
+        assert not p.o_mem_en.value and not int(p.o_mem_we.value)
+        await b.tick()
+    # The interrupted half must not pair with a write of the next image.
+    await load.release()
+    assert load.writes == [(0x40, 1)]
+    await load.offer("AD", 0xC0, 3)
+    await load.advance(3 * DRAIN)
+    assert load.writes == [(0x40, 1), (0xC0, 3)]

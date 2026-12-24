@@ -65,6 +65,7 @@
     "axil_register_slice": 14,
     "backing_btb": 19,
     "backing_btb_four_way": 20,
+    "bram_ownership": 146,
     "branch_jump_unit": 15,
     "branch_resolution": 15,
     "cache_dma_peer": 130,
@@ -474,6 +475,7 @@
     "vcu118_ddr_init_reset": 36,
     "vcu118_eth1g": 62,
     "vcu118_nic_gty": 65,
+    "vcu118_nic_gty_mac": 105,
     "vcu118_phy_mdio": 21,
     "vcu118_sgmii_link": 15,
     "vec_aes_group": 22,
@@ -588,6 +590,7 @@
     "x3_frost_reset_div3": 40,
     "x3_frost_reset_div4": 40,
     "x3_nic_gty": 71,
+    "x3_nic_gty_mac": 104,
     "x3_wave1_combo": 2302,
     "load_queue_l0_defer": 35,
     "lq_l0_cache_128_defer": 29,
@@ -1513,6 +1516,34 @@
         "cpu_top_mov_load_steer": 235.49
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "3e54fde8b2da1e68d6fa38a4266865eb3d54866c",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds on the base_commit tree plus the BRAM handover and NIC receive loss changes, in the configuration of the unit jobs: random start with line, branch, cover-point and toggle coverage. Eight compiler jobs, one simulation thread and the compiler cache disabled. Wall time includes make clean, compilation and all cases. Each peak is the cgroup memory.peak of a container that ran only that bench.",
+      "random_start_seed": "handover-1176",
+      "measured_seconds": {
+        "x3_nic_gty_mac": 47.16,
+        "vcu118_nic_gty_mac": 47.31
+      },
+      "container_memory_peak_bytes": {
+        "x3_nic_gty_mac": 1982164992,
+        "vcu118_nic_gty_mac": 1967083520
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "126480e790cc5e0f1ae4b73498bfe0d00f30ea4f",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds on the base_commit tree plus the BRAM handover and NIC receive loss changes, with all seven cases, in the configuration of the unit jobs: random start with line, branch, cover-point and toggle coverage. Eight compiler jobs, one simulation thread and the compiler cache disabled. Wall time includes make clean, compilation and all cases. The peak is the cgroup memory.peak of a container that ran only this bench.",
+      "random_start_seed": "handover-reset-hold",
+      "measured_seconds": {
+        "bram_ownership": 66.36
+      },
+      "container_memory_peak_bytes": {
+        "bram_ownership": 2169913344
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1929,6 +1960,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "bram_ownership_harness": {
+      "bytes": 2600000000,
+      "source": "assumed"
+    },
     "branch_jump_unit": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -2299,6 +2334,10 @@
     },
     "nic_engine": {
       "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_gty_mac_harness": {
+      "bytes": 2200000000,
       "source": "assumed"
     },
     "nic_irq": {

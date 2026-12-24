@@ -42,6 +42,8 @@ module nic_reset_test_harness #(
     output logic o_rx_ready,
     output logic o_tx_domain_rst,
     output logic o_rx_domain_rst,
+    output logic o_tx_isolate,
+    output logic o_rx_isolate,
     output logic o_tx_core_rst,
     output logic o_rx_core_rst,
     output logic o_tx_req,
@@ -106,6 +108,7 @@ module nic_reset_test_harness #(
       .i_req_async     (req[0]),
       .i_gen_async     (gen[0]),
       .o_domain_rst    (o_tx_domain_rst),
+      .o_isolate       (o_tx_isolate),
       .o_in_reset      (in_reset[0]),
       .o_applied_gen   (applied[0]),
       .o_applied_valid (applied_valid[0])
@@ -116,6 +119,7 @@ module nic_reset_test_harness #(
       .i_req_async     (req[1]),
       .i_gen_async     (gen[1]),
       .o_domain_rst    (o_rx_domain_rst),
+      .o_isolate       (o_rx_isolate),
       .o_in_reset      (in_reset[1]),
       .o_applied_gen   (applied[1]),
       .o_applied_valid (applied_valid[1])

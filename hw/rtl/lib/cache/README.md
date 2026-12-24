@@ -2519,9 +2519,10 @@ the response to a new request with the same id, so the reset moves the
 in-flight map into a second map of transactions still owed from before it,
 which only their responses clear, and the bridge accepts no request until
 that map is empty. An image load relies on those transactions completing
-promptly in another way: nothing orders the JTAG loader's DDR writes after
-the bridge's, so each write the bridge accepted before the reset must land
-before the loader's first DDR write.
+promptly in another way. The BRAM loader answers its first write only after
+the DDR has taken every beat the bridge still presented. But nothing orders
+the JTAG loader's DDR writes after the writes the DDR took, so those must
+land before the loader's first DDR write.
 
 Production `cpu_top` uses `cpu_memory_fabric` and `cpu_axi_master` to combine
 cache lines with narrow uncached data and instruction traffic.

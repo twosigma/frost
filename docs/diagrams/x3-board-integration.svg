@@ -33,8 +33,9 @@
         (RV64GCBV, VLEN 256, MISALIGNED_HW=1) and ddr_subsys_wrapper instantiation.
       boards/x3/x3_cpu_clock_gty.sv: dedicated GTY X0Y29 CPLL clock generator and
         free-running reset supervisor.
-      boards/xilinx_frost_subsystem.sv: low-BRAM JTAG-AXI and AXI-BRAM IP,
-        16-bit startup timer, image-load reset, BSCAN USER3/4, frost.
+      boards/xilinx_frost_subsystem.sv: xilinx_bram_loader, BSCAN USER3/4, frost.
+      boards/xilinx_bram_loader.sv: low-BRAM JTAG-AXI and AXI-BRAM IP, write
+        gate, 16-bit startup timer, image-load reset.
       fpga/build/x3_ddr_bd.tcl: dedicated DDR reference, DDR4/SmartConnect IP
         (NUM_SI=3: S00_AXI, S01_AXI, S02_AXI/ECC_AXI; NUM_MI=2: M00_AXI, M01_AXI),
         three clocks, separate DDR JTAG-AXI, 512-bit AXI, reset/address map.

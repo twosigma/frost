@@ -140,6 +140,7 @@ module nic_mac_cdc #(
   logic [1:0] clk_ok, in_reset, applied_gen, applied_valid;
   logic [1:0] req, gen, core_rst_dom;
   logic tx_rst, rx_rst;
+  logic tx_isolate;
   logic [1:0] pin_ok;
   logic authorized_rx, permit_tx, drain_tx, clear_rx, clear_tx;
   nic_pause_recovery u_recovery (
@@ -198,6 +199,7 @@ module nic_mac_cdc #(
       .i_req_async     (req[0]),
       .i_gen_async     (gen[0]),
       .o_domain_rst    (tx_rst),
+      .o_isolate       (tx_isolate),
       .o_in_reset      (in_reset[0]),
       .o_applied_gen   (applied_gen[0]),
       .o_applied_valid (applied_valid[0])
@@ -208,6 +210,9 @@ module nic_mac_cdc #(
       .i_req_async     (req[1]),
       .i_gen_async     (gen[1]),
       .o_domain_rst    (rx_rst),
+      // The core half of the RX FIFO stays in reset until this reset has been
+      // applied and released, so no RX word needs a separate gate.
+      .o_isolate       (),
       .o_in_reset      (in_reset[1]),
       .o_applied_gen   (applied_gen[1]),
       .o_applied_valid (applied_valid[1])
@@ -292,8 +297,12 @@ module nic_mac_cdc #(
     else if (f_valid && f_ready) tx_rd_first_q <= f_code[3];
   end
 
-  assign o_mac_tx_tvalid      = t_valid;
-  assign t_ready              = i_mac_tx_tready;
+  // The core half of the TX FIFO resets with the request. A word read past the
+  // cleared pointer needs at least four TX clocks to get here: two to
+  // synchronize the pointer and two to read. tx_isolate rises within three.
+  // It comes from TX registers, so the FIFO and the MAC agree on each beat.
+  assign o_mac_tx_tvalid      = t_valid && !tx_isolate;
+  assign t_ready              = i_mac_tx_tready && !tx_isolate;
   assign o_mac_tx_tdata       = t_word[63:0];
   assign o_mac_tx_tkeep       = 8'hFF >> (3'd7 - t_word[66:64]);
   assign o_mac_tx_tlast       = t_word[67];
@@ -586,9 +595,20 @@ module nic_mac_cdc #(
   // ---- status levels into the core domain -------------------------------------------------
   logic [4:0] rx_status_q;
   logic tx_link_ready_q;
+  // The 10G MAC reports a fault whenever its receiver is unusable, so the
+  // separately synchronized bits can look healthy only if one fault class
+  // replaces the other in a single step. Raise the new class one RX clock
+  // before dropping the old one. The 1G MAC has no remote fault.
+  logic hold_local_fault, hold_remote_fault;
+  assign hold_local_fault  = !GMII_MODE && rx_status_q[2] && i_rx_remote_fault != rx_status_q[3];
+  assign hold_remote_fault = !GMII_MODE && rx_status_q[3] && i_rx_local_fault && !rx_status_q[2];
   always_ff @(posedge i_rx_clk) begin
     rx_status_q <= {
-      i_rx_signal_ok, i_rx_remote_fault, i_rx_local_fault, i_rx_high_ber, i_rx_locked
+      i_rx_signal_ok,
+      i_rx_remote_fault || hold_remote_fault,
+      i_rx_local_fault || hold_local_fault,
+      i_rx_high_ber,
+      i_rx_locked
     };
   end
   always_ff @(posedge i_tx_clk) begin

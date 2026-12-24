@@ -8517,7 +8517,45 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_mac_cdc": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_mac_cdc",
         hdl_toplevel_module="nic_mac_cdc",
-        description="Clock progress, stopped RX PAUSE expiry, mailbox cancellation and FIFO recovery",
+        description="Clock progress, stopped RX PAUSE expiry, mailbox cancellation, FIFO recovery "
+        "and link fault switches",
+    ),
+    **{
+        f"{board}_nic_gty_mac": CocotbRunConfig(
+            python_test_module="cocotb_tests.nic.test_nic_gty_mac",
+            hdl_toplevel_module="nic_gty_mac_harness",
+            description=(
+                f"{board.upper()} transceiver supervisor with the 10G MAC. Receive loss at each "
+                "point of a frame, on the first returning edge and with a full FIFO, and TX "
+                "handoffs across resets"
+            ),
+            verilator_extra_args=(
+                *(("-DFROST_X3_NIC_GTY",) if board == "x3" else ()),
+                f"-DGTY_SUPERVISOR={board}_nic_gty_supervisor",
+            ),
+            required_cases=(
+                *(f"test_loss_during_a_frame/gap={gap}" for gap in (0, 1, 40, 400)),
+                *(f"test_loss_with_queued_beats/gap={gap}" for gap in (1, 40, 400)),
+                "test_first_edge_write_after_loss",
+                "test_tx_handoffs_move_on_tx_edges",
+            ),
+            unit_shard="i",
+        )
+        for board in ("x3", "vcu118")
+    },
+    "bram_ownership": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_bram_ownership",
+        hdl_toplevel_module="bram_ownership_harness",
+        description=(
+            "JTAG writes to low BRAM wait for a CPU store held behind a stalled DDR "
+            "write address, write data or both"
+        ),
+        required_cases=(
+            *(f"test_store_lands_before_loader_writes/stall={n}" for n in range(5)),
+            "test_hold_command_waits_for_stores",
+            "test_loader_waits_for_ddr",
+        ),
+        unit_shard="i",
     ),
     "nic_reset": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_reset",
@@ -9484,7 +9522,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.test_x3_frost_reset",
             hdl_toplevel_module="x3_frost",
             description=f"X3 divider {div} clock restart, repeated UI reset, stalled AXI, "
-            "calibration and ECC polling",
+            "BRAM loader writes, calibration and ECC polling",
             verilator_extra_args=(
                 "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
                 "--assert",
@@ -12498,6 +12536,7 @@ def test_x3_nic_gty_supervisor_guard(
     sources = [
         REPOSITORY_ROOT / "hw/rtl/peripherals/nic/nic_pkg.sv",
         REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_sync.sv",
+        REPOSITORY_ROOT / "hw/rtl/lib/cdc/cdc_reset_sync.sv",
         rtl,
     ]
     module = "x3_nic_gty_supervisor"
