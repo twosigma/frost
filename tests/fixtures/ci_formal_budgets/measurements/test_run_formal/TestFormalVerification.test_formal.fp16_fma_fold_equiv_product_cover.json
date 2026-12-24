@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp16_fma_fold_equiv_product_cover]": {
+    "seconds": 22,
+    "source": "local-fp16-shared-fma",
+    "memory_peak_bytes": 258500199,
+    "memory_source": "local-fp16-shared-fma-peaks"
+  }
+}

@@ -152,15 +152,15 @@ module bf16_mac_equiv #(
         if (dut.entry_valid_q)
           assert (dut.entry_kind_q == 0 && dut.entry_dw_q == 2 &&
               dut.entry_aw_q == (legacy[0] ? 1 : 2) && dut.entry_bw_q == dut.entry_aw_q);
-        assert (dut.wide_valid_q == legacy[9:1]);
+        // This interface offers no FP16 operation to share the pipeline.
+        assert (dut.wide_valid_q == legacy[9:1] && dut.half_valid_q == 0);
         assert (dut.select_valid_q == booked && selectors_match);
         // A widening conversion can already be in flight at the start
         // of induction. Check the exact operands where the paths join.
         if (legacy[9])
           assert (dut.fma_start && dut.fma_dw == 2 && dut.fma_op == 0 &&
-              !dut.fma_neg_prod && !dut.fma_neg_add && dut.wide_a_narrow_q[8] &&
-              dut.wide_aw_q[8] == 1 && dut.f2f_f[1][2] == 0 && dut.widen_b_flags[2] == 0 &&
-              !dut.b_nv && dut.wide_nv_q == 0 &&
+              !dut.fma_neg_prod && !dut.fma_neg_add && !dut.wide_a_nv_q &&
+              !dut.wide_b_nv_q && dut.wide_nv_q == 0 &&
               dut.fma_a == 64'h3f800000 && dut.fma_b == 64'h40000000 && dut.fma_c == 64'h3f800000);
         // No iterative unit can have an older result pending.
         assert (&dut.div_ready[3:1] && &dut.estimate_ready[3:1] && !(|dut.div_v) &&

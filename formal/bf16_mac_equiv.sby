@@ -19,8 +19,8 @@ timeout 2400
 smtbmc boolector
 
 [script]
-main: read_slang --single-unit --top bf16_mac_equiv -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv bf16_spec.sv bf16_mac_equiv.sv
-prove12: read_slang --single-unit --top bf16_mac_equiv -GINDUCTION=1 -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv bf16_spec.sv bf16_mac_equiv.sv
+main: read_slang --single-unit --top bf16_mac_equiv -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv bf16_spec.sv bf16_mac_equiv.sv
+prove12: read_slang --single-unit --top bf16_mac_equiv -GINDUCTION=1 -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv bf16_spec.sv bf16_mac_equiv.sv
 top_bf16_mac_equiv: hierarchy -top bf16_mac_equiv
 script free_undefined.ys
 top_bf16_mac_equiv: prep -top bf16_mac_equiv -flatten
@@ -37,6 +37,7 @@ select -assert-count 12 t:$check r:FLAVOR=cover %i
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f_widen.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i.sv

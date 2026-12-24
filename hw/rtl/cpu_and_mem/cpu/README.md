@@ -2003,13 +2003,14 @@ the old destination and port 3 for `v0`. These four responses pass through
 one more register before execution. [Port 4](vector/README.md#vector-register-file-read-port-4)
 serves store gather, head memory operations, scalar moves and mask reductions.
 
-`vec_fma` is the vector unit's fused multiply-add for one IEEE 754 format,
-chosen by its exponent and fraction widths (FP16, FP32 or FP64). It computes
-multiply-add, multiply and add with a single rounding in any of the five
-rounding modes and returns the fflags bits, with canonical NaNs and tininess
-detected after rounding; the sequencer forms the vector forms by choosing
-operands and signs. Its fixed latency is fourteen cycles. The unit bench checks
-it bit for bit against Berkeley SoftFloat.
+`vec_fma` is the standalone reference fused multiply-add for one IEEE 754
+format, chosen by its exponent and fraction widths (FP16, FP32 or FP64). It
+computes multiply-add, multiply and add with a single rounding in any of the
+five rounding modes and returns the fflags bits, with canonical NaNs and
+tininess detected after rounding. Its fixed latency is fourteen cycles. The unit
+bench checks it bit for bit against Berkeley SoftFloat. The vector unit computes
+all three formats in `vec_fd_fma` instead, and the sequencer forms the vector
+forms by choosing operands and signs.
 
 `vec_fp_misc` holds the same format's non-arithmetic operations: the
 comparisons behind `vmfeq`, `vmflt` and `vmfle` (with `vmfne`, `vmfgt` and
@@ -2023,7 +2024,9 @@ narrowing form: `vec_f2i` converts a format to signed or unsigned integers of
 a given width with the RISC-V saturating results, `vec_i2f` converts integers
 to a format, and `vec_f2f` converts between two formats, exactly when
 widening and with rounding (including round to odd for `vfncvt.rod.f.f`) when
-narrowing. Their latencies are five, seven and eight cycles.
+narrowing. Their latencies are five, seven and eight cycles. `vec_f2f_widen` is
+the unit the lanes and the ordered sums use for exact FP16-to-FP32 and
+FP32-to-FP64 widening. It takes one cycle.
 
 `vec_fdivsqrt` is the standalone per-format reference for `vfdiv`, `vfrdiv`
 and `vfsqrt`: after normalizing subnormal operands it runs a restoring digit
@@ -2134,14 +2137,19 @@ sums and widening sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
 steps within each source snapshot launch every four/five clocks; widening
 prepends exact conversion. See [ordered accumulation](vector/README.md).
 Each `vec_fp_lane` shares one
-seven-stage scalar `fp_fma_pipe` between FP32 and FP64 through `vec_fd_fma`,
-which boxes raw FP32 inputs and strips result boxing. FP16 retains `vec_fma`.
+seven-stage scalar `fp_fma_pipe` among FP16, FP32 and FP64 through `vec_fd_fma`,
+which boxes raw FP32 inputs and strips result boxing. FP16 fields enter at the
+FP32 positions with their own bias, and `ENABLE_FP16` adds a rounder for them
+beside the last stage. The scalar pipeline leaves it out. The lane holds operands
+of FP16 and widening arithmetic in one line of nine registers. FP16 leaves the
+line after eight and widening after nine, so both keep their latencies.
 Each physical lane has one `vec_fp_misc_multi`, `vec_fdivsqrt_multi`,
 `vec_fp_estimate_multi`, `vec_f2i_multi` and `vec_i2f_multi`. Each fixed
 pipeline accepts a new format every cycle and returns its registered format.
 Divide and estimates run exclusively for the original number of steps for
 that format. Probes for other formats retain their independent ready bits.
-The `vec_f2f` pairs still do exact widening in parallel and rounded narrowing.
+Two `vec_f2f_widen` units near the end of the operand line do exact widening of
+either operand, and the `vec_f2f` pairs do rounded narrowing.
 A widening operation carries conversion invalid through the seven F/D stages.
 Only the executor specialization can omit the already-wide B bypass. Widening
 reductions use the ordered adder. The standalone lane keeps both bypasses.

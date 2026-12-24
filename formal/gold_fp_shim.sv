@@ -442,7 +442,7 @@ module gold_fp_shim #(
     assign pipe_flags = riscv_pkg::fp_flags_t'(f_pipe_flags);
     assign pipe_valid_unused = 1'b0;
 `else
-    fp_fma_pipe u_pipe (
+    gold_fp_fma_pipe u_pipe (
         .i_clk   (i_clk),
         .i_rst_n (i_rst_n),
         .i_valid (pipe_in),

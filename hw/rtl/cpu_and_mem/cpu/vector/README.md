@@ -30,10 +30,11 @@ zero honor the rounding mode.
 `vec_ordered_sum` is the integration boundary: request valid, source width,
 accumulator width, rounding mode, source and accumulator enter; result valid,
 result bits and flags leave. Widths remain fixed from the cycle before a
-request until its completion. An exact
-nine-register `vec_f2f` conversion precedes a widening add and its NV flag
-follows the result. This gives thirteen/fourteen registers through the
-widening unit before executor state overhead. Same-width operations bypass
+request until its completion. A widening request also holds its operands and
+rounding mode that long. One `vec_f2f_widen` serves both source formats: the
+exact conversion passes through three registers, the add starts nine cycles after
+the request, and the conversion's NV flag follows the result. This gives
+thirteen/fourteen cycles through the widening unit before executor state overhead. Same-width operations bypass
 conversion. FP16 sums, the other reductions and all other arithmetic use
 `vec_fp_lane`.
 
@@ -122,6 +123,8 @@ compares the arithmetic and valid schedule with the reference `vec_fma` add
 operation over all operand encodings and legal rounding modes within its stated
 bound, and `formal/vec_fp_stream.sby` proves that the executor keeps one sum
 addition in flight and feeds it the previous active element's rounded result.
+`formal/vec_ordered_sum_equiv.sby` compares the shared conversion and its request
+timing with one nine-register `vec_f2f` per format.
 
 Retired CSR effects stay pending through every queued and active FP owner,
 including the registered exception pulse after the last owner releases its

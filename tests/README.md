@@ -4672,7 +4672,7 @@ runs all six with coverage.
 | `vec_cfg_unit_v128`, `vec_cfg_unit_v256`, `vec_cfg_unit_v512` | All three vset forms, all 256 low bytes of `vtype`, every reserved bit, all immediate AVLs and register AVL boundaries. Check `vill`, type, x0 selection, VLMAX and VL before the CSR file handles `rd=x0`. |
 | `vec_fixed_lane` | All 65,536 byte pairs in each `vxrm` mode for each binary operation at SEW 8, with both carry and borrow settings where applicable. Clips use a double-width source. Wider boundaries include every effective scaling and clipping shift, halfway neighbors, signed limits, multiply saturation and extensions. Check each full result and saturation bit four clocks after launch, including gaps in the stream. |
 | `vec_div_lane` | Signed and unsigned division and remainder at SEW 8 through 64 with extended operands. Require exactly 64 clocks even for zero divisors and signed overflow. Reset on iteration 1, 32 or 64 and immediately reuse the lane. |
-| `vec_ordered_sum` | Alternate native FP32 and FP64 with FP16-to-FP32 and FP32-to-FP64 sums. Compare every step with SoftFloat in all five rounding modes, including signed zeros, NaNs and ties. Pause between launches, feed back each observed result and check the running OR of the returned flags. The FP executor checks the final hardware flag pulse. |
+| `vec_ordered_sum` | Alternate native FP32 and FP64 with FP16-to-FP32 and FP32-to-FP64 sums. Compare every step with SoftFloat in all five rounding modes, including signed zeros, NaNs and ties. Pause between launches, feed back each observed result and check the running OR of the returned flags. Widening requests hold their operands until they return, and same-width ones change them a cycle after launch. The FP executor checks the final hardware flag pulse. |
 
 Set `FROST_VECTOR_NEGATIVE_CONTROL=1` on the same command to require a
 deliberate mismatch. The fixtures flip a reserved-type verdict, a saturation
@@ -4852,7 +4852,8 @@ The VLEN 256 seed exercises a half-precision rounding boundary in
 `vfmacc.vf`. Element 10 of v8 evaluates `0x0001 * 0xf003 + 0x0001`. With RNE
 the exact value is −8215 × 2⁻²⁴ and the nearest result is `0x9003` with NX.
 Both VLEN 256 executor runs require the reference register values and flags.
-The named `vec_fma16` case checks the same input and the exact result cycle.
+The named `vec_fma16` case checks the same input and the exact result cycle in
+the standalone FP16 core.
 
 The core program also checks OPFVF traps for FS Off, VS Off and nonzero
 `vstart`. At both zero and positive `vl`, reserved `frm` values 5 through 7
@@ -4905,8 +4906,10 @@ iterative return. All nine widening operations draw their inputs and accumulator
 at the actual operand widths, and each launches at both source widths and every
 rounding mode. The conversion sweep includes 8-bit integer operands and results.
 `vec_fma16`, `vec_fma32` and `vec_fma64` each run 60,000 general SoftFloat
-comparisons. The vector lane instantiates the FP16 core. The standalone
-FP32 and FP64 cores also serve as references for ordered addition.
+comparisons. All three cores are standalone references: no vector lane
+instantiates them, since each lane computes FP16, FP32 and FP64 in
+`vec_fd_fma`. The FP32 and FP64 cores also serve as references for ordered
+addition.
 The 15 individually named FP16 `vfmacc` cases check the result and all five
 flags against one rounding of the exact rational sum in every rounding mode.
 
@@ -5605,7 +5608,7 @@ and proof evidence retain their existing seven-day policy.
 | Widest synthesis aperture | Generic view with `FROST_DDR_CAPACITY_LOG2_BYTES=37`, matching the PA-width synthesis job |
 | Xilinx synthesis | `SYNTHESIS`, `FROST_XILINX_PRIMS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0` |
 | ASIC synthesis | `SYNTHESIS`, `FROST_SRAM_MACROS`, `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0`, `L2_CACHE_BYTES=262144`, `MEM_SIZE_BYTES=262144`, `MAC_CLOCKS_SHARED=0`, `RAW_LOOPBACK=0` |
-| Vector synthesis | `SYNTHESIS`, `VECTOR=1`, `VLEN=256`; includes FP16, FP32 and FP64 FMA instances |
+| Vector synthesis | `SYNTHESIS`, `VECTOR=1`, `VLEN=256`; includes one shared FP16, FP32 and FP64 multiply-add pipeline (`vec_fd_fma`) per vector lane |
 
 Both readers see `YOSYS`, as native `read_verilog` defines it implicitly.
 The native path uses the production sv2v conversion for the NIC and MAC;
@@ -5866,7 +5869,7 @@ For a representative local run, use a new output directory:
 
 ```bash
 ./scripts/frost.py run python3 tests/yosys_slang_equiv.py prepare \
-  --directory tests/sim_build/frontend-sample --view vector --only vec_fma
+  --directory tests/sim_build/frontend-sample --view vector --only vec_fd_fma
 ./scripts/frost.py run python3 tests/yosys_slang_equiv.py prove \
   --directory tests/sim_build/frontend-sample --view vector \
   --cases '["<id from vector/inventory.json>"]'
