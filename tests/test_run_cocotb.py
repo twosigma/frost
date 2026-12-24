@@ -10037,6 +10037,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("--assert",),
     ),
+    "if_stage_btb_512": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.test_if_stage",
+        hdl_toplevel_module="if_stage",
+        description="The if_stage cases with a 512-entry fast BTB",
+        verilator_extra_args=("--assert", "-GFAST_BTB_INDEX_BITS=9"),
+        unit_shard="f",
+    ),
     "if_fetch_provider": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_if_fetch_provider",
         hdl_toplevel_module="if_fetch_provider_tb",

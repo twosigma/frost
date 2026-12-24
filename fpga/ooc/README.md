@@ -61,11 +61,11 @@ h8 and h9 cover cuts that the paired matrix does not isolate. `edges` and
 `bind` refuses their discovery directories, so their results are diagnostic.
 
 * `--id 8` (`h8_fetch_pc`) joins the real `if_stage`, with its PC controller,
-  IMMU, branch predictors and parcel queue, to the fetch owner and both fetch
-  providers. A path from the translation key or the address space ID through
-  the providers into the PC registers stays inside one design. The
-  page-table walker, the back end and the line memories are registered banks.
-  It accepts `--keys` and `--pairing`.
+  IMMU, branch predictors (the fast BTB at its default 256 entries) and parcel
+  queue, to the fetch owner and both fetch providers. A path from the
+  translation key or the address space ID through the providers into the PC
+  registers stays inside one design. The page-table walker, the back end and the
+  line memories are registered banks. It accepts `--keys` and `--pairing`.
 * `--id 9` (`h9_l1d`) joins the data request router to the L1D with the
   default geometry of `frost.sv`, so a store reaches the lookup through the
   router's strobe and address selects. The queue, atomic, load and coherence

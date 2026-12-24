@@ -2430,7 +2430,7 @@ holdoff, and require the next two-slot bundle to dispatch exactly once.
 
 Run `./scripts/frost.py cocotb <key>` to select one of these app-free
 front-end benches. Unit Tests H runs the two standalone modules. Unit
-Tests B runs the three stage benches.
+Tests B runs the three stage benches, and Unit Tests F runs `if_stage_btb_512`.
 
 | Key | Checks |
 | --- | --- |
@@ -2439,6 +2439,15 @@ Tests B runs the three stage benches.
 | `id_stage` | Checks the load width carried in funct3 and legality in both slots. Reserved LOAD/111 retains its raw unsigned and load flags but cannot allocate a load queue entry. Both access and page faults check the fault address and prediction match at address wrap. |
 | `if_stage` | Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. |
 | `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. |
+
+The fast BTB cases of `if_stage` fill every entry, find which words share one,
+train and clear the last row of each bank, and take a spanning jump's upper half
+from the next tag block. They follow the table size, and `if_stage_btb_512` runs
+every `if_stage` case with the 512-entry table (`FAST_BTB_INDEX_BITS=9`).
+`FROST_VERILATOR_EXTRA_ARGS=-GFAST_BTB_INDEX_BITS=9` gives the coupled fetch
+benches `if_fetch_provider` and `if_fetch_provider_direct` that size, and
+`FROST_VERILATOR_EXTRA_ARGS=-DFROST_FAST_BTB_INDEX_BITS=9` gives it to a
+program.
 
 The [formal guide](../formal/README.md#fetch-and-branch-prediction)
 describes the immediate and target proofs and the separate checks on the
@@ -2467,6 +2476,7 @@ Run the queue representation and integrated IF checks with:
 ```bash
 ./scripts/frost.py run python3 formal/check_fetch_queue_refinement.py --actual --name actual
 ./scripts/frost.py run python3 formal/check_fetch_queue_refinement.py --integrated --name integrated
+./scripts/frost.py run python3 formal/check_fetch_queue_refinement.py --integrated --fast-btb-index-bits 9 --name integrated_btb_512
 ```
 
 These relate every stored bit, check reset and an arbitrary transition for
@@ -2474,7 +2484,9 @@ each represented occupancy and ring head, and retain source snapshots and
 counterexamples under `sim_build/fetch_queue_refinement/`. Queue occupancies
 range from 0 through 16 and metadata occupancies from 0 through 8; unreachable
 overflow encodings are outside this relation. The integrated check also proves
-caller headroom and compares IF outputs and paired next state. Raw and native
+caller headroom and compares IF outputs and paired next state. It gives both
+sides one fast BTB size, 256 entries unless `--fast-btb-index-bits 9` selects
+512, and refuses to compare two different sizes. Raw and native
 frontend modes, the selected arrival-shape proof, and negative controls are
 described in `formal/README.md`. A supplied queue snapshot with the same state
 encoding can additionally be compared over all states and inputs using
@@ -7469,8 +7481,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 579 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 20 in F, six in G, 41 in H and nine in I. A includes `debug_conformance`,
+The nine jobs run 580 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 21 in F, six in G, 41 in H and nine in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,

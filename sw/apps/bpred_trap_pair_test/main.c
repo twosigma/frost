@@ -237,10 +237,12 @@ static void write_primer_b(uint64_t page_pa, uint32_t primer_off, uint32_t site_
         page_pa, primer_off + 16u, enc_jal(0u, (int32_t) site_off - (int32_t) (primer_off + 16u)));
 }
 
-/* Write a direct-mapped fast-BTB evictor at (branch_off ^ 0x400) inside page_pa. */
+/* Write a direct-mapped fast-BTB evictor at (branch_off ^ 0x800) inside page_pa.
+ * Words 2 KiB apart map to one entry whether the table has 256 or 512. The two-way
+ * backing BTB has room for both jumps. */
 static uint32_t write_btb_evictor(uint64_t page_pa, uint32_t branch_off)
 {
-    uint32_t ev_off = (branch_off ^ 0x400u) & 0xFFEu;
+    uint32_t ev_off = (branch_off ^ 0x800u) & 0xFFEu;
     put32(page_pa, ev_off, enc_jal(0u, 4));
     put32(page_pa, ev_off + 4u, INSN_ECALL);
     return ev_off;
@@ -634,10 +636,10 @@ static void run_static_page_checks(void)
  *
  * Non-overlapping page regions per batch of up to 7 specs (14 halfword slots):
  *   0x000, 0x040      : ecall landing pads
- *   0x100 .. 0x24F    : Case A [spec, c.jalr]         (evictors at 0x500..0x64F)
- *   0x260 .. 0x33F    : Case B [spec, nop] self-hit   (evictors at 0x660..0x73F)
- *   0x800 .. 0x94F    : Case C/D [addi/jump, spec]    (evictors at 0xC00..0xD4F)
- *   0x980 .. 0xBEF    : ITTAGE primers A & B
+ *   0x100 .. 0x24F    : Case A [spec, c.jalr]         (evictors at 0x900..0xA4F)
+ *   0x260 .. 0x33F    : Case B [spec, nop] self-hit   (evictors at 0xA60..0xB3F)
+ *   0x400 .. 0x54F    : Case C/D [addi/jump, spec]    (evictors at 0xC00..0xD4F)
+ *   0x560 .. 0x7CF    : ITTAGE primers A & B
  */
 typedef struct {
     const char *tag;
@@ -657,9 +659,9 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
     fill_nops(PA_TRAIN, 0x0F8u, 0x350u);
     fill_nops(PA_PROBE, 0x0F8u, 0x350u);
     fill_nops(PA_UTEST, 0x0F8u, 0x350u);
-    fill_nops(PA_TRAIN, 0x7F8u, 0x960u);
-    fill_nops(PA_PROBE, 0x7F8u, 0x960u);
-    fill_nops(PA_UTEST, 0x7F8u, 0x960u);
+    fill_nops(PA_TRAIN, 0x3F8u, 0x560u);
+    fill_nops(PA_PROBE, 0x3F8u, 0x560u);
+    fill_nops(PA_UTEST, 0x3F8u, 0x560u);
 
     uint32_t ev_a[SPEC_BATCH][2];
     uint32_t ev_b[SPEC_BATCH][2];
@@ -675,7 +677,7 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
             uint32_t off_a = 0x100u + slot * 0x18u + (hi ? 2u : 0u);
             uint32_t y_off = off_a + step;
             uint32_t off_b = 0x260u + slot * 0x10u + (hi ? 2u : 0u);
-            uint32_t s1_off = 0x800u + slot * 0x18u;
+            uint32_t s1_off = 0x400u + slot * 0x18u;
             uint32_t s2_off = s1_off + (hi ? 2u : 4u);
 
             if (spec->is_compressed) {
@@ -693,8 +695,8 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
             ev_a[b][hi] = write_btb_evictor(PA_TRAIN, y_off);
 
             if (spec->test_ittage) {
-                uint32_t pa_off = 0x980u + slot * 0x14u;
-                uint32_t pb_off = 0xAA0u + slot * 0x18u;
+                uint32_t pa_off = 0x560u + slot * 0x14u;
+                uint32_t pb_off = 0x680u + slot * 0x18u;
                 write_primer_a(PA_TRAIN, pa_off, off_a);
                 write_primer_b(PA_TRAIN, pb_off, off_a);
                 write_primer_a(probe_pa, pa_off, off_a);
@@ -753,7 +755,7 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
             uint32_t slot = 2u * b + (uint32_t) hi;
             uint32_t off_a = 0x100u + slot * 0x18u + (hi ? 2u : 0u);
             uint32_t off_b = 0x260u + slot * 0x10u + (hi ? 2u : 0u);
-            uint32_t s1_off = 0x800u + slot * 0x18u;
+            uint32_t s1_off = 0x400u + slot * 0x18u;
             uint32_t s2_off = s1_off + (hi ? 2u : 4u);
 
             uint64_t epc_a = spec->traps ? (base_va + off_a) : (base_va + 0x040ul);
@@ -791,8 +793,8 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
 
             /* A3: Warm ITTAGE override on younger c.jalr -> VA_TGT_B. */
             if (spec->test_ittage) {
-                uint32_t pa_off = 0x980u + slot * 0x14u;
-                uint32_t pb_off = 0xAA0u + slot * 0x18u;
+                uint32_t pa_off = 0x560u + slot * 0x14u;
+                uint32_t pb_off = 0x680u + slot * 0x18u;
                 for (int i = 0; i < 2; i++) {
                     run_priv_probe(VA_PROBE + pa_off, VA_TGT_A, 0, PRIV_S, g_satp_train, 0, 0, 0);
                 }
@@ -874,7 +876,7 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
         uint64_t probe_pa = (spec->priv == PRIV_U) ? PA_UTEST : PA_PROBE;
         for (int hi = 0; hi <= 1; hi++) {
             uint32_t slot = 2u * b + (uint32_t) hi;
-            uint32_t s1_off = 0x800u + slot * 0x18u;
+            uint32_t s1_off = 0x400u + slot * 0x18u;
             if (hi) {
                 put16(probe_pa, s1_off, enc_c_j(12));
             } else {
@@ -893,7 +895,7 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
         g_sret_epc = base_va + 0x040ul;
         for (int hi = 0; hi <= 1; hi++) {
             uint32_t slot = 2u * b + (uint32_t) hi;
-            uint32_t s1_off = 0x800u + slot * 0x18u;
+            uint32_t s1_off = 0x400u + slot * 0x18u;
             warm_page(base_va, spec->priv, g_satp_probe);
             g_trap_count = 0;
             run_priv_probe(base_va + s1_off,

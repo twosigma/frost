@@ -431,6 +431,12 @@ def test_focused_stage(tmp_path, h):
             '  localparam string Hint = "assign o_pipeline_stall = 1\'b0;";',
         ),
         (8, mf.CPU, ".F1_OWNER_BYPASS(F1_OWNER_BYPASS)", ".F1_OWNER_BYPASS(1'b0)"),
+        (
+            8,
+            mf.CPU,
+            ".FAST_BTB_INDEX_BITS(FAST_BTB_INDEX_BITS),",
+            ".FAST_BTB_INDEX_BITS(9),",
+        ),
         (8, mf.CPU, ".i_instr_valid,", ".i_instr_valid(instr_valid_q),"),
         (9, mf.FROST, ".L2_WAYS(L2_WAYS),", ".L2_WAYS(8),"),
         (9, mf.PLATFORM, ".L1D_NUM_MSHR(L1D_NUM_MSHR),", ".L1D_NUM_MSHR(4),"),

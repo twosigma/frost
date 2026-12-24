@@ -17,7 +17,8 @@
 /*
  * Two-bank direct-mapped branch target buffer for decoupled 64-bit fetch
  * windows: 256 entries by default, split into even (PC[2]=0) and odd (PC[2]=1)
- * word banks of 128 entries each.
+ * word banks of 128 entries each. BTB_INDEX_BITS = 9 doubles both, so words
+ * 2 KiB apart share an entry instead of words 1 KiB apart.
  *
  * A single lookup inspects both adjacent words W = i_pc[XLEN-1:2] and W+1 in
  * parallel: the odd bank reads i_pc[BTB_INDEX_BITS+1:3] and the even bank
@@ -116,8 +117,8 @@ module fetch_btb_2w #(
   localparam int unsigned BankIndexBits = BTB_INDEX_BITS - 1;
   localparam int unsigned BankEntries = 1 << BankIndexBits;
   localparam int unsigned EvenDirBits = BIM_BITS - 2;
-  localparam int unsigned UpperTagBits = XLEN - BTB_INDEX_BITS - 2;  // PC[63:10] = 54b
-  localparam int unsigned TagBits = UpperTagBits + 1;  // {upper, PC[1]} = 55b
+  localparam int unsigned UpperTagBits = XLEN - BTB_INDEX_BITS - 2;  // PC[63:10] by default
+  localparam int unsigned TagBits = UpperTagBits + 1;  // {upper, PC[1]}
   localparam int unsigned TargetBits = riscv_pkg::PhysAddrBits;
   // {jump, target[TargetBits-1:1], target_even_dir_idx, target_is_cached, comp, call, ret}
   localparam int unsigned PayloadBits = (TargetBits - 1) + EvenDirBits + 5;

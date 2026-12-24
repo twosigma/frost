@@ -1262,6 +1262,208 @@ async def test_btb_invalidate_four_cycle_hold(dut: Any) -> None:
     assert int(dut.btb_taken_raw.value) == 1
 
 
+def _fast_btb_rows(dut: Any) -> int:
+    """Return the rows of each fast BTB bank, which FAST_BTB_INDEX_BITS selects."""
+    rows = len(dut.u_fetch_btb_2w.btb_valid[0])
+    assert 2 * rows == 1 << int(dut.FAST_BTB_INDEX_BITS.value)
+    return rows
+
+
+async def _look_up_fast_btb(dut: Any, pc: int) -> tuple[int, int] | None:
+    """Redirect F0 to pc and return the predicted halfword PC and target, if any."""
+    await _redirect_fence(dut, pc)
+    assert int(dut.o_pc.value) == pc
+    if not int(dut.btb_taken_raw.value):
+        return None
+    site = (pc & ~3) + 2 * int(dut.btb_taken_pos.value)
+    return site, int(dut.f0_btb_eff_target.value)
+
+
+@cocotb.test()
+@cocotb.parametrize(second_word=(False, True))
+async def test_fast_btb_holds_every_word_of_a_tag_block(
+    dut: Any, second_word: bool
+) -> None:
+    """Every word of a block as large as the fast BTB keeps its own entry.
+
+    With second_word set, each window starts one word earlier, so the other
+    bank supplies the hit through the row index registered beside the PC.
+    """
+    await _reset_dut(dut, enable_bp=True)
+    block, words = BASE_PC, 2 * _fast_btb_rows(dut)
+    last = block + 4 * (words - 1)
+    targets = {block + 4 * word: 0x8000 + 8 * word for word in range(words)}
+    # Fill both banks together, or one at a time so the word a window starts
+    # at cannot win over the word under test.
+    for banks in ((0,), (1,)) if second_word else ((0, 1),):
+        dut.i_btb_invalidate.value = 1
+        await _step(dut)
+        dut.i_btb_invalidate.value = 0
+        for _ in range(4):
+            await _step(dut)
+        sites = [site for site in targets if (site >> 2) & 1 in banks]
+        for site in sites:
+            await _train_btb(dut, pc=site, target=targets[site], repeats=1)
+        for site in sites:
+            hit = await _look_up_fast_btb(dut, site - 4 if second_word else site)
+            # The word before the block carries the previous block's tag.
+            wraps = second_word and site == block
+            assert hit == (None if wraps else (site, targets[site])), hex(site)
+        # The window at the block's last word reads row 0 for its second word.
+        # That row holds the block's first word, whose tag matches.
+        if second_word:
+            assert await _look_up_fast_btb(dut, last) == (
+                None if banks == (0,) else (last, targets[last])
+            )
+
+
+@cocotb.test()
+@cocotb.parametrize(offset=(0x000, 0x004, 0x3FA, 0x3FE))
+async def test_fast_btb_alias_distance(dut: Any, offset: int) -> None:
+    """Branches one table size apart share an entry, and half as far apart do not.
+
+    The distance is 1 KiB with 256 entries and 2 KiB with 512.
+    """
+    await _reset_dut(dut, enable_bp=True)
+    distance = 8 * _fast_btb_rows(dut)
+    first = BASE_PC + offset
+    neighbor = first + distance // 2
+    alias = first + distance
+    targets = {first: 0x8000, neighbor: 0x8010, alias: 0x8020}
+    for site in (first, neighbor):
+        await _train_btb(dut, pc=site, target=targets[site])
+    for site in (first, neighbor):
+        assert await _look_up_fast_btb(dut, site) == (site, targets[site])
+    assert await _look_up_fast_btb(dut, alias) is None
+
+    await _train_btb(dut, pc=alias, target=targets[alias])
+    for site in (neighbor, alias):
+        assert await _look_up_fast_btb(dut, site) == (site, targets[site])
+    assert await _look_up_fast_btb(dut, first) is None
+
+
+@cocotb.test()
+@cocotb.parametrize(early=(False, True), bank=(0, 1))
+async def test_fast_btb_last_row_counter(dut: Any, early: bool, bank: int) -> None:
+    """The winning update steps its own saturating counter in the last row.
+
+    The losing candidate asks for the other direction at an entry whose row
+    differs only in the top index bit. Neither entry may take the other's count.
+    """
+    await _reset_dut(dut, enable_bp=True)
+    rows = _fast_btb_rows(dut)
+    site = BASE_PC + 8 * (rows - 1) + 4 * bank
+    other = site - 4 * rows
+    hits = {site: (site, 0x8000), other: (other, 0x8010)}
+    await _train_btb(dut, pc=other, target=hits[other][1], repeats=1)
+
+    # The first update allocates a weakly taken entry. Three taken updates
+    # saturate it, so two others stop the prediction, and likewise downward.
+    for taken, predicts in (
+        (True, True),
+        (True, True),
+        (True, True),
+        (False, True),
+        (False, False),
+        (False, False),
+        (False, False),
+        (True, False),
+        (True, True),
+    ):
+        _drive_from_ex(
+            dut,
+            {
+                "btb_update": 1,
+                "btb_update_pc": site,
+                "btb_update_target": hits[site][1],
+                "btb_update_taken": int(taken),
+            },
+        )
+        dut.i_btb_early_update_active.value = int(early)
+        for path, pc, direction in (
+            ("early" if early else "late", site, taken),
+            ("late" if early else "early", other, not taken),
+        ):
+            getattr(dut, f"i_btb_{path}_update_pc").value = pc
+            getattr(dut, f"i_btb_{path}_update_taken").value = int(direction)
+        await _step(dut)
+        _drive_from_ex(dut, {})
+        dut.i_btb_early_update_active.value = 0
+        await _step(dut)
+        assert await _look_up_fast_btb(dut, site) == (hits[site] if predicts else None)
+        assert await _look_up_fast_btb(dut, other) == hits[other]
+
+
+@cocotb.test()
+@cocotb.parametrize(bank=(0, 1))
+async def test_fast_btb_last_row_clear(dut: Any, bank: int) -> None:
+    """A target in another 4 GiB region and an invalidation each clear the entry."""
+    await _reset_dut(dut, enable_bp=True)
+    site, target = BASE_PC + 8 * (_fast_btb_rows(dut) - 1) + 4 * bank, 0x8000
+    # A not-taken update leaves a strongly taken entry predicting, so only the
+    # other region explains the second miss.
+    for region in (0, 1 << 32):
+        await _train_btb(dut, pc=site, target=target)
+        await _train_btb(dut, pc=site, target=region + target, taken=False, repeats=1)
+        assert await _look_up_fast_btb(dut, site) == (
+            None if region else (site, target)
+        )
+
+    # An update of the row reaches the table on the edge that clears it.
+    await _train_btb(dut, pc=site, target=target)
+    _drive_from_ex(
+        dut,
+        {
+            "btb_update": 1,
+            "btb_update_pc": site,
+            "btb_update_target": target,
+            "btb_update_taken": 1,
+        },
+    )
+    await _step(dut)
+    _drive_from_ex(dut, {})
+    dut.i_btb_invalidate.value = 1
+    await _settle()
+    table = dut.u_fetch_btb_2w
+    assert int(table.i_update.value) and int(table.i_invalidate_all.value)
+    await _step(dut)
+    dut.i_btb_invalidate.value = 0
+    assert not any(int(valid.value) for rows in table.btb_valid for valid in rows)
+    assert await _look_up_fast_btb(dut, site) is None
+
+
+@cocotb.test()
+async def test_fast_btb_last_word_span(dut: Any) -> None:
+    """A 32-bit jump in the table's last halfword takes its tail from the next block.
+
+    A hit there on bytes that hold no jump is dropped, and fetch continues in
+    sequence.
+    """
+    window = BASE_PC + 8 * (_fast_btb_rows(dut) - 1)
+    pc, tail = window + 6, window + 8
+    await _check_delayed_span(dut, window, 0x1FA0_006F, jump=True)  # jal x0,+506
+
+    await _redirect_fence(dut, window)
+    await _launch_empty_fetch(dut, window)
+    assert int(dut.f1_src_btb_taken.value) and int(dut.f1_src_btb_is_span.value)
+    _drive_window(
+        dut,
+        word0=_word(lo=COMPRESSED_NOP, hi=ADD_INSTR_A),
+        word1=_word(lo=ADD_INSTR_A >> 16, hi=COMPRESSED_ADDIW),
+        served_pc=window,
+    )
+    await _settle()
+    assert int(dut.f1_false_btb.value) and not int(dut.f1_resteer.value)
+    _check_fetch_slots(dut, (window, COMPRESSED_NOP), (window + 2, ADD_INSTR_A))
+    assert int(dut.o_pc.value) == tail and int(dut.f0_launch.value)
+    assert int(dut.npc_sel.value) == 1 << 13
+    await _step(dut)
+    _drive_window(dut, word0=ADD_INSTR_B, word1=ADD_INSTR_C, served_pc=tail)
+    await _settle()
+    _check_fetch_slots(dut, (pc, COMPRESSED_ADDIW), (tail, ADD_INSTR_B))
+    assert not _read_packet(dut)["btb_predicted_taken"]
+
+
 @cocotb.test()
 async def test_backing_btb_window_lookup_and_slot2_by_size(dut: Any) -> None:
     """After its reset sweep, backing_btb delivers window hits and per-size slot-2 outputs."""

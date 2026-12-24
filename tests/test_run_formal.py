@@ -4616,7 +4616,11 @@ FORMAL_TARGETS = [
     FormalTarget(
         "pc_tage_events.sby",
         "Decoupled fetch PC priority, entry-policy guard, direction index, load/hold, page-end bit, history events and retarget pulses match reference",
-        tasks=("pc_tage_events_prove", "pc_tage_events_cover"),
+        tasks=(
+            "pc_tage_events_prove",
+            "pc_tage_events_btb_512_prove",
+            "pc_tage_events_cover",
+        ),
     ),
     FormalTarget(
         "btb_invalidate_hold.sby",
@@ -7853,6 +7857,10 @@ SBY_TASKS = [
         "Reachability of broadened cached weak-return and bare cross-tier PD call entry protection with free PD RAS signals",
     ),
     ("pc_tage_events_prove", "Unbounded history event equivalence"),
+    (
+        "pc_tage_events_btb_512_prove",
+        "Unbounded history event equivalence with a 512-entry fast BTB",
+    ),
     ("pc_tage_events_cover", "History event and suppression reachability"),
     (
         "pd_id_slot2_bmc",

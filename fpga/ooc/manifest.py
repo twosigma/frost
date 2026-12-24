@@ -213,7 +213,10 @@ COPIED = {
         (
             CPU,
             "if_stage_inst",
-            {**passed("XLEN", "F1_OWNER_BYPASS"), "USE_EXTERNAL_TAGE_FOLD": "1'b1"},
+            {
+                **passed("XLEN", "FAST_BTB_INDEX_BITS", "F1_OWNER_BYPASS"),
+                "USE_EXTERNAL_TAGE_FOLD": "1'b1",
+            },
         ),
     ),
     9: (

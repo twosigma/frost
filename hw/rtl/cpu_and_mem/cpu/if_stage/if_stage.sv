@@ -40,6 +40,8 @@
 module if_stage #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter bit USE_EXTERNAL_TAGE_FOLD = 1'b0,
+    // Index width of the fast BTB: 8 gives it 256 entries, 9 gives it 512.
+    parameter int unsigned FAST_BTB_INDEX_BITS = 8,
     // Fetch line size at which sequential windows realign; matches the
     // providers' FETCH_LINE_BYTES.
     parameter int unsigned FETCH_LINE_BYTES = 32,
@@ -179,12 +181,17 @@ module if_stage #(
   // Local Constants & Packed Types
   // ===========================================================================
   localparam int unsigned SbWidth = riscv_pkg::ImemSidebandWidth;
-  localparam int unsigned BtbIndexBits = 8;
   localparam int unsigned BackingIndexBits = $clog2(
       riscv_pkg::BackingBtbEntries / riscv_pkg::BackingBtbWays
   );
   localparam int unsigned BackingTargetBits = riscv_pkg::PhysAddrBits - 1;
   localparam int unsigned RasPtrBits = riscv_pkg::RasPtrBits;
+
+  // At both sizes a bank's row index fits in the even direction index, so
+  // fetch_pc_decoupled takes the even row from it without another adder.
+  if (FAST_BTB_INDEX_BITS != 8 && FAST_BTB_INDEX_BITS != 9) begin : gen_invalid_fast_btb
+    initial $fatal(1, "if_stage: FAST_BTB_INDEX_BITS must be 8 or 9");
+  end
 
   typedef struct packed {
     logic [15:0] parcel;
@@ -308,7 +315,7 @@ module if_stage #(
   logic [XLEN-1:0] pc;
   logic pc_page_cross;
   logic [riscv_pkg::TageLookupHiBit:2] pc_tage_lookup;
-  logic [BtbIndexBits-2:0] pc_even_btb_idx;
+  logic [FAST_BTB_INDEX_BITS-2:0] pc_even_btb_idx;
   logic [riscv_pkg::BpDirIdxBits-3:0] pc_even_dir_idx;
   logic [XLEN-1:0] next_pc;
   logic pc_update_en;
@@ -538,7 +545,7 @@ module if_stage #(
 
   fetch_btb_2w #(
       .XLEN(XLEN),
-      .BTB_INDEX_BITS(BtbIndexBits),
+      .BTB_INDEX_BITS(FAST_BTB_INDEX_BITS),
       .BIM_BITS(riscv_pkg::BpDirIdxBits)
   ) u_fetch_btb_2w (
       .i_clk,
@@ -870,7 +877,7 @@ module if_stage #(
 
   fetch_pc_decoupled #(
       .XLEN(XLEN),
-      .BTB_INDEX_BITS(BtbIndexBits),
+      .BTB_INDEX_BITS(FAST_BTB_INDEX_BITS),
       .BIM_BITS(riscv_pkg::BpDirIdxBits),
       .PRECOMPUTED_RESTEER_DIR(1'b1),
       .FETCH_LINE_BYTES(FETCH_LINE_BYTES)
