@@ -58,6 +58,12 @@ POST_IMAGE = (
 )
 
 
+@pytest.fixture(autouse=True)
+def default_dot4_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start each test from the default build, whatever the caller's switch says."""
+    monkeypatch.delenv("FROST_VECTOR_DOT4", raising=False)
+
+
 def test_native_and_container_linux_toolchains_match() -> None:
     """Native Buildroot downloads the same verified compiler as the image."""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text()
@@ -689,7 +695,6 @@ def test_dot4_device_tree_is_default_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, board: str, vlen: int
 ) -> None:
     """Vector trees list both dot product names; opting out removes only those two."""
-    monkeypatch.delenv("FROST_VECTOR_DOT4", raising=False)
     packer = _load_module(SBI_PACKER)
 
     def extensions(zvqdotq: bool | None) -> list[str]:
@@ -725,13 +730,8 @@ def test_dot4_device_tree_is_default_on(
 
 
 @pytest.mark.parametrize("board", ["x3", "vcu118"])
-def test_dot4_requires_vector(
-    board: str,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_dot4_requires_vector(board: str, capsys: pytest.CaptureFixture[str]) -> None:
     """Scalar trees omit the dot products, and both entry points reject a claim."""
-    monkeypatch.delenv("FROST_VECTOR_DOT4", raising=False)
     packer = _load_module(SBI_PACKER)
     scalar = packer.gen_dts(
         clk_hz=1,
@@ -788,7 +788,6 @@ def test_packer_dot4_flags_with_supplied_dtb(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A flag or FROST_VECTOR_DOT4=0 constrains the supplied hart 0 ISA properties."""
-    monkeypatch.delenv("FROST_VECTOR_DOT4", raising=False)
     packer = _load_module(SBI_PACKER)
     fw = tmp_path / "fw"
     image = tmp_path / "Image"

@@ -379,6 +379,13 @@ including `--boot-only`, reject any non-256 VLEN); non-default `--vlen` widths
 Component overrides on the packer are `--fsbl`, `--opensbi`, `--dtb`, and
 `--uboot`.
 
+The `dtb` target compiles the checked-in DTS as it is, so `FROST_VECTOR_DOT4=0`
+does not change `frost_vector.dtb`, which lists `zvqdotq` and `zvdot4a8i`. For
+an FPGA image built with that switch, remove both names from `riscv,isa` and
+`riscv,isa-extensions` in a copy of the vector DTS, compile the copy with
+`dtc -I dts -O dtb`, and pass the result to `make_flash_image.py --vector` as
+`--dtb`.
+
 Remove `--prepare-only` to program the selected VCU118 configuration flash.
 Use `--target-exact` and `--hw-server-url` to select a cable and server.
 `--boot-only` replaces `--fpga-image` when updating the four software

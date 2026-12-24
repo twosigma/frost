@@ -1231,7 +1231,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="advertise the packed byte dot products (zvqdotq and zvdot4a8i) with "
         "V (default: on unless FROST_VECTOR_DOT4=0). With --dtb, check the "
-        "supplied ISA only if a flag is given",
+        "supplied ISA if a flag is given; without one, FROST_VECTOR_DOT4=0 "
+        "rejects a tree that lists either name",
     )
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument(
