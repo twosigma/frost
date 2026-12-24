@@ -178,6 +178,7 @@ module vec_fp_exec #(
   logic [2:0] due_q;
   logic [2:0][VLEN/32-1:0] slice_due_q, slice_load;
   logic [2:0][VLEN/32-1:0][2:0] slice_word_q;
+  logic due_position, due_hold, due_step;
   logic roll_due, roll_miss, force_addr_q, swapped_q, current_match;
   logic use_b_q, rows_fit;
   logic [3:0][4:0] selected_addr, rf_rows_q, data_rows_q;
@@ -1121,7 +1122,7 @@ module vec_fp_exec #(
   assign roll_short = last_pair_q == 1;
   // The final pair leaves the old snapshot on the penultimate step. A
   // masked hole consumes a position even though it reserves no write.
-  assign roll_due = issue_q && roll_q && roll_more && pair_q == last_pair_q - 3'd1;
+  assign roll_due = issue_q && due_position;
   assign roll_swap = roll_due && stream_step && current_match;
   assign roll_miss = roll_due && stream_step && !current_match;
   assign roll_cross = roll_q && swapped_q && roll_more && pair_q == last_pair_q && stream_step;
@@ -1132,8 +1133,15 @@ module vec_fp_exec #(
   assign pair_d = pre_q || roll_cross ? '0 : pair_q + 3'(roll_q && stream_step && !final_stream);
   // Only predecode the position. Qualify the bank enables with the step
   // on the actual capture edge, so a stalled last pair can wait in place.
-  assign due_d = roll_d && state_d == STREAM && group_d < last_group_q &&
-      pair_d == last_pair_q - 3'd1;
+  // An accept, PRE and a lookahead miss never lead to this position, so the
+  // decode leaves them out. The late step joins last.
+  assign due_position = roll_q && roll_more && pair_q == last_pair_q - 3'd1;
+  assign due_hold = due_position && (issue_q ? !roll_short :
+      stream_q && (state == OPERANDS || (extract_q && operands_ready)));
+  assign due_step = roll_q && roll_more && following_idx < limit_q &&
+      (swapped_q && pair_q == last_pair_q ? roll_short && group_q + 3'd1 < last_group_q :
+       pair_q == last_pair_q - 3'd2 && (!group_end || bf_roll_installed_q) && operands_ready);
+  assign due_d = stream_step ? due_step : due_hold;
 
   // For two-pair groups request 1 at PRE2, 2 at EXTRACT and g+3 at
   // each crossing. A missed first step discards the lookahead because
