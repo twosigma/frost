@@ -822,8 +822,8 @@ def test_packer_dot4_flags_with_supplied_dtb(
     with pytest.raises(ValueError, match="does not match --zvqdotq"):
         pack("wrong-on", "--dtb", str(plain), "--zvqdotq")
 
-    def supplied(name: str, *edits: tuple[str, str]) -> str:
-        dts = default.with_suffix(".dts").read_text()
+    def supplied(name: str, *edits: tuple[str, str], base: Path = default) -> str:
+        dts = base.with_suffix(".dts").read_text()
         for old, new in edits:
             assert old in dts
             dts = dts.replace(old, new)
@@ -845,12 +845,19 @@ def test_packer_dot4_flags_with_supplied_dtb(
     with pytest.raises(ValueError, match="riscv,isa does not match"):
         pack("mixed-off", "--dtb", mixed, "--no-zvqdotq")
 
+    # A versioned name in riscv,isa alone is a claim.
+    versioned = supplied("versioned", ("_zvbc_", "_zvbc_zvdot4a8i0p7_"), base=plain)
+    with pytest.raises(ValueError, match="riscv,isa does not match --no-zvqdotq"):
+        pack("versioned-off", "--dtb", versioned, "--no-zvqdotq")
+
     # FROST_VECTOR_DOT4=0 omits both names and rejects a tree that lists them.
     monkeypatch.setenv("FROST_VECTOR_DOT4", "0")
     assert pack("switch").read_bytes() == disabled
     assert pack("switch-plain", "--dtb", str(plain)).read_bytes() == disabled
     with pytest.raises(ValueError, match="advertises disabled Zvqdotq"):
         pack("switch-claim", "--dtb", str(default))
+    with pytest.raises(ValueError, match="riscv,isa advertises disabled Zvqdotq"):
+        pack("switch-versioned", "--dtb", versioned)
     with pytest.raises(ValueError, match="contradicts FROST_VECTOR_DOT4=0"):
         packer.validate_platform_dtb(
             enabled,
@@ -862,6 +869,179 @@ def test_packer_dot4_flags_with_supplied_dtb(
             source="t",
             zvqdotq=True,
         )
+
+
+@pytest.mark.parametrize(
+    ("prop", "old", "new", "claims"),
+    [
+        # riscv,isa names may carry a version, and the first multi-letter name
+        # may follow the single letters without an underscore.
+        pytest.param(
+            "riscv,isa", "_zvbc_", "_zvbc_zvdot4a8i0p7_", True, id="versioned"
+        ),
+        pytest.param(
+            "riscv,isa", "_zvbc_", "_zvbc_zvqdotq0p1_", True, id="versioned-earlier"
+        ),
+        pytest.param(
+            "riscv,isa", "_zvbc_", "_zvbc_zvqdotq2_", True, id="major-version-only"
+        ),
+        pytest.param(
+            "riscv,isa",
+            "rv64imafdcv_",
+            "rv64imafdcvzvqdotq_",
+            True,
+            id="unseparated",
+        ),
+        pytest.param(
+            "riscv,isa",
+            "rv64imafdcv_",
+            "rv64imafdcvzvdot4a8i1p0_",
+            True,
+            id="unseparated-versioned",
+        ),
+        # Other names are not claims, whatever their versions.
+        pytest.param(
+            "riscv,isa", "_zvbc_", "_zvbc_xzvqdotq1p0_", False, id="vendor-name"
+        ),
+        pytest.param(
+            "riscv,isa", "_zvbc_", "_zvbc_zvdot4a8ix_", False, id="longer-name"
+        ),
+        pytest.param(
+            "riscv,isa",
+            "rv64imafdcv_",
+            "rv64imafdcvxzvqdotq_",
+            False,
+            id="unseparated-vendor-name",
+        ),
+        # riscv,isa-extensions takes exact names only.
+        pytest.param(
+            "riscv,isa-extensions",
+            '"zvbc",',
+            '"zvbc", "zvqdotq",',
+            True,
+            id="list-exact-earlier",
+        ),
+        pytest.param(
+            "riscv,isa-extensions",
+            '"zvbc",',
+            '"zvbc", "zvdot4a8i",',
+            True,
+            id="list-exact",
+        ),
+        pytest.param(
+            "riscv,isa-extensions",
+            '"zvbc",',
+            '"zvbc", "zvdot4a8i0p7",',
+            False,
+            id="list-versioned",
+        ),
+        pytest.param(
+            "riscv,isa-extensions",
+            '"zvbc",',
+            '"zvbc", "xzvqdotq",',
+            False,
+            id="list-vendor-name",
+        ),
+        pytest.param(
+            "riscv,isa-extensions",
+            '"zvbc",',
+            '"zvbc", "zvdot4a8ix",',
+            False,
+            id="list-longer-name",
+        ),
+    ],
+)
+def test_dot4_claim_in_one_isa_property(
+    prop: str,
+    old: str,
+    new: str,
+    claims: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each ISA property of a supplied tree is held to the claim policy by itself."""
+    packer = _load_module(SBI_PACKER)
+    plain = packer.gen_dts(
+        clk_hz=packer.X3_CLK_HZ,
+        initrd_range=None,
+        bootargs="",
+        model="t",
+        zvqdotq=False,
+    )
+    assert plain.count(old) == 1
+    edited = plain.replace(old, new)
+    # A positive flag also needs a claim in the other property.
+    other = (
+        ('"zvbc",', '"zvbc", "zvqdotq",')
+        if prop == "riscv,isa"
+        else ("_zvbc_", "_zvbc_zvqdotq_")
+    )
+    paired = edited.replace(*other)
+    assert paired != edited
+
+    def check(dts: str, zvqdotq: bool | None = None) -> None:
+        packer.validate_platform_dtb(
+            packer.compile_dtb(dts, tmp_path, "dtc"),
+            board="x3",
+            vector=True,
+            vlen=256,
+            clk_hz=packer.X3_CLK_HZ,
+            mem_limit=packer.MEM_SIZE,
+            source="t",
+            zvqdotq=zvqdotq,
+        )
+
+    check(edited)
+    if claims:
+        check(paired, True)
+        with pytest.raises(ValueError, match=f"{prop} does not match --no-zvqdotq"):
+            check(edited, False)
+    else:
+        check(edited, False)
+        with pytest.raises(ValueError, match=f"{prop} does not match --zvqdotq"):
+            check(paired, True)
+    monkeypatch.setenv("FROST_VECTOR_DOT4", "0")
+    if claims:
+        with pytest.raises(ValueError, match=f"{prop} advertises disabled Zvqdotq"):
+            check(edited)
+    else:
+        check(edited)
+
+
+@pytest.mark.parametrize(
+    ("isa", "names"),
+    [
+        pytest.param(
+            "rv64imafdcvzvqdotq_zvl256b_svpbmt",
+            ["i", "m", "a", "f", "d", "c", "v", "zvqdotq", "zvl256b", "svpbmt"],
+            id="unseparated",
+        ),
+        pytest.param(
+            "RV64I2P1M2P0A2P1F2P2D2P2C2P0V1P0_Zvl256b1p0_Zvdot4a8i0p7_XZvqdotq1",
+            ["i", "m", "a", "f", "d", "c", "v", "zvl256b", "zvdot4a8i", "xzvqdotq"],
+            id="versions",
+        ),
+        pytest.param(
+            "rv64i2_p2_zicsr2p0_sstc_zvdot4a8ix1p0",
+            ["i", "p", "zicsr", "sstc", "zvdot4a8ix"],
+            id="p-extension-and-longer-name",
+        ),
+    ],
+)
+def test_legacy_isa_string_names(tmp_path: Path, isa: str, names: list[str]) -> None:
+    """riscv,isa names lose their versions, and a z, s or x name may start one."""
+    packer = _load_module(SBI_PACKER)
+    dts = f"""/dts-v1/;
+/ {{
+    cpus {{
+        #address-cells = <1>;
+        #size-cells = <0>;
+        cpu@0 {{ device_type = "cpu"; reg = <0>; riscv,isa = "{isa}"; }};
+    }};
+}};
+"""
+    info = packer.fdt_cpu_isa_info(packer.compile_dtb(dts, tmp_path, "dtc"))
+    assert info["isa_tokens"] == names
 
 
 @pytest.mark.parametrize("rolling", ["0", "1"])

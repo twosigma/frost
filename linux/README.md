@@ -267,7 +267,10 @@ other spellings of these two flags. X3 selects V by default, and VCU118
 requires `--vector`. With a supplied `--dtb`, `--zvqdotq` requires one of the
 two names and `--no-zvqdotq` requires neither, in each ISA property present.
 Without either flag the supplied tree may list the names or omit them, except
-that `FROST_VECTOR_DOT4=0` requires neither.
+that `FROST_VECTOR_DOT4=0` requires neither. In `riscv,isa` these checks ignore
+version numbers, so `zvqdotq0p1` counts, and they take a first multi-letter name
+that follows the single letters without an underscore. A
+`riscv,isa-extensions` entry counts only when it matches exactly.
 
 The pinned kernel knows neither name, so `/proc/cpuinfo` does not list the
 dot products and `riscv_hwprobe` has no bit for them.
