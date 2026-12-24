@@ -3409,6 +3409,50 @@ jobs:
               or test_formal[rvc_predecode_bmc]
               or test_formal[tage_
               or test_predictor_mutations
+          - shard: Scheduling and commit 1
+            memory_index: 26
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[cdb_
+              or test_formal[dispatch_admission_
+              or test_formal[dispatch_exception_
+              or test_formal[dispatch_station_bypass_copies_prove]
+              or test_formal[early_backend_
+              or test_formal[flush_
+              or test_formal[fu_
+              or test_formal[issue_
+              or test_formal[mem_wakeup_merge_bmc]
+              or test_formal[rat_
+              or test_formal[register_
+              or test_formal[reorder_buffer_cover]
+              or test_formal[reservation_
+              or test_formal[rob_alloc_
+              or test_formal[rob_bypass_control_bmc]
+              or test_formal[rob_control_next_bmc]
+              or test_formal[rob_empty_
+              or test_formal[rob_link_
+              or test_formal[rob_occupancy_
+              or test_formal[rob_replay_history_f071_local_cover]
+              or test_formal[rob_retire_ready_prove]
+              or test_formal[rob_retire_stall_bmc]
+              or test_formal[rob_serializer_
+              or test_formal[rob_start_cofactor_prove]
+              or test_formal[rob_wfi_
+              or test_formal[rob_wrap_
+              or test_formal[rs_alloc_
+              or test_formal[rs_b2b_
+              or test_formal[rs_dispatch_
+              or test_formal[rs_divide_
+              or test_formal[rs_fold_delivery_rs_fold_delivery_cover]
+              or test_formal[rs_indexed_
+              or test_formal[rs_int_
+              or test_formal[rs_issue2_selector_bmc]
+              or test_formal[rs_issue_
+              or test_formal[rs_lq_
+              or test_formal[rs_mem_
+              or test_formal[tomasulo_wrapper_cover_b2b_reopen]
           - shard: Core and vector serial 2
             memory_index: 68
             workers: 1
@@ -3456,49 +3500,6 @@ jobs:
               or test_formal[tomasulo_wbuf_wbuf_cover]
               or test_formal[tomasulo_wbuf_wbuf_cover_
               or test_lq_port1_amo_mutations
-          - shard: Scheduling and commit 1
-            memory_index: 26
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[cdb_
-              or test_formal[dispatch_admission_
-              or test_formal[dispatch_exception_
-              or test_formal[dispatch_station_bypass_copies_prove]
-              or test_formal[early_backend_
-              or test_formal[flush_
-              or test_formal[fu_
-              or test_formal[issue_
-              or test_formal[mem_wakeup_merge_bmc]
-              or test_formal[rat_
-              or test_formal[register_
-              or test_formal[reorder_buffer_cover]
-              or test_formal[reservation_
-              or test_formal[rob_alloc_
-              or test_formal[rob_bypass_control_bmc]
-              or test_formal[rob_control_next_bmc]
-              or test_formal[rob_empty_
-              or test_formal[rob_link_
-              or test_formal[rob_replay_history_f071_local_cover]
-              or test_formal[rob_retire_ready_prove]
-              or test_formal[rob_retire_stall_bmc]
-              or test_formal[rob_serializer_
-              or test_formal[rob_start_cofactor_prove]
-              or test_formal[rob_wfi_
-              or test_formal[rob_wrap_
-              or test_formal[rs_alloc_
-              or test_formal[rs_b2b_
-              or test_formal[rs_dispatch_
-              or test_formal[rs_divide_
-              or test_formal[rs_fold_delivery_rs_fold_delivery_cover]
-              or test_formal[rs_indexed_
-              or test_formal[rs_int_
-              or test_formal[rs_issue2_selector_bmc]
-              or test_formal[rs_issue_
-              or test_formal[rs_lq_
-              or test_formal[rs_mem_
-              or test_formal[tomasulo_wrapper_cover_b2b_reopen]
           - shard: Payload twin and retire
             memory_index: 75
             workers: 1

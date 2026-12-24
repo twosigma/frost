@@ -1223,6 +1223,14 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_mem_broadcast", "prove"): 300,
     ("rs_mem_broadcast", "prove_prims"): 300,
     ("rs_mem_broadcast", "cover"): 90,
+    ("rs_mem_guard", "prove_broad"): 600,
+    ("rs_mem_guard", "prove_scoped"): 600,
+    ("rs_mem_guard", "cover_broad"): 600,
+    ("rs_mem_guard", "cover_scoped"): 600,
+    ("rs_mem_progress", "prove_wait"): 300,
+    ("rs_mem_progress", "prove_cycles"): 300,
+    ("rs_mem_progress", "prove_tags"): 300,
+    ("rs_mem_progress", "cover"): 300,
     ("store_completion_cofactor", "prove"): 60,
     ("store_completion_cofactor", "cover"): 180,
     ("coherent_hart_cache", "coh_hart_snapshot_bmc"): 3060,
@@ -4059,6 +4067,26 @@ FORMAL_TARGETS = [
         tasks=("prove", "prove_prims", "cover"),
     ),
     FormalTarget(
+        "rs_mem_progress.sby",
+        "A memory station row with resident operands is selected after a bounded number of "
+        "other selections for any guard, lane and port inputs, and within a bounded number of "
+        "cycles when port stalls are bounded, and the FP-store flag matches the resident FP "
+        "stores",
+        tasks=("prove_wait", "prove_cycles", "prove_tags", "cover"),
+    ),
+    FormalTarget(
+        "rs_mem_guard.sby",
+        "The back-to-back guard in tomasulo_wrapper follows its rule with the FP-store scope "
+        "off and on, and only gates lane admission",
+        tasks=("prove_broad", "prove_scoped", "cover_broad", "cover_scoped"),
+    ),
+    FormalTarget(
+        "rob_occupancy.sby",
+        "The ROB holds at most its depth. For any live entry, at most 31 allocations are "
+        "accepted behind it before it retires or a flush",
+        tasks=("prove_bound", "prove_requests", "cover"),
+    ),
+    FormalTarget(
         "rob_alloc_lvt.sby",
         "Packed ROB allocation memories match separate field memories",
         tasks=("prove",),
@@ -4192,6 +4220,12 @@ FORMAL_TARGETS = [
         "rs_divide_gate.sby",
         "The MUL and FP stations gate engine issues while pipelined operations may pass",
         tasks=("prove", "cover", "fp_gate_prove", "fp_gate_cover"),
+    ),
+    FormalTarget(
+        "cdb_fp_progress.sby",
+        "Without recovery, with the vector input to slot 6 idle and at most 62 other results "
+        "delivered, the CDB arbiter passes over an FP result at its input in at most 31 cycles",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "cdb_arbiter.sby",
@@ -5794,6 +5828,45 @@ SBY_TASKS = [
     (
         "mem_onehot_history_cover",
         "Real-RAM MEM reservation station issue at the last row, hold and reuse",
+    ),
+    (
+        "prove_wait",
+        "A memory station row with resident operands is selected after a bounded number of "
+        "other selections, for any port stalls",
+    ),
+    (
+        "prove_cycles",
+        "A memory station row with resident operands is selected within a bounded number of "
+        "cycles while port stalls are bounded",
+    ),
+    (
+        "prove_tags",
+        "The memory station's FP-store flag matches the resident FP stores by ROB tag",
+    ),
+    (
+        "prove_bound",
+        "The ROB never holds more than its depth, from the initial reset alone",
+    ),
+    (
+        "prove_requests",
+        "The ROB accepts every allocation that follows dispatch's request rules",
+    ),
+    (
+        "prove_broad",
+        "The back-to-back guard follows its rule with the FP-store scope off",
+    ),
+    (
+        "prove_scoped",
+        "The back-to-back guard follows its rule with the FP-store scope on",
+    ),
+    (
+        "cover_broad",
+        "The back-to-back guard closes on FP and memory overlap with the FP-store scope off",
+    ),
+    (
+        "cover_scoped",
+        "With the FP-store scope on, the back-to-back guard closes for an FP store and stays "
+        "open while FP work overlaps two memory operations without one",
     ),
     (
         "prove16",

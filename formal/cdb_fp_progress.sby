@@ -1,0 +1,36 @@
+# A floating-point result held at the arbiter input is passed over only when
+# both lanes go to higher priorities. With the ROB completion budget, no
+# recovery and the vector input to slot 6 idle, that happens in at most
+# ReorderBufferDepth - 1 cycles before the grant. Nothing ahead of the arbiter
+# input is covered.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 2
+prove: timeout 120
+cover: mode cover
+cover: depth 8
+cover: timeout 60
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --top cdb_fp_progress_formal --single-unit riscv_pkg.sv cdb_arbiter.sv cdb_fp_progress_formal.sv
+hierarchy -top cdb_fp_progress_formal
+script free_undefined.ys
+prove: chformal -cover -remove
+cover: chformal -assert -remove
+prep -top cdb_fp_progress_formal -flatten
+prove: select -assert-count 7 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+select -assert-count 3 t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv
+cdb_fp_progress_formal.sv
+free_undefined.ys

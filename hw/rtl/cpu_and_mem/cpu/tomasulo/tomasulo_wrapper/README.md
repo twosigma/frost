@@ -57,6 +57,7 @@ adapter wiring.
 | `INT_B2B_WAKEUP` | 1 | INT_RS [back-to-back wakeup](#back-to-back-integer-issue): while the FP admission guard permits it, a dependent ALU operation can issue on port 0 in the cycle after its producer |
 | `MEM_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MEM_RS wakes from INT_RS's stage-2 registers: a load or store can issue in the cycle after the ALU operation that computes its address base or store data |
 | `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MUL_RS wakes from INT_RS's stage-2 registers: a multiply can issue in the cycle after the ALU operations it reads |
+| `MEM_RS_FP_STORE_SCOPE` | 0 (`riscv_pkg::MemRsFpStoreScope`) | 1: FP work closes the admission guard only while MEM_RS holds at least two operations and one of them is an FP store. 0: any two operations close it |
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
 | `CACHE_NORMAL_MEMORY` | 0 | FROST enables the optional Normal read-cache/write-through policy outside the pages occupied by the debug slice |
@@ -584,7 +585,8 @@ The integer stage-2 lanes remain exported while FP work is active. The INT,
 MEM, and MUL stations use ordinary CDB wakeup when at least two MEM_RS rows
 are occupied and the FP station or its dispatch buffer, stage-2 packet
 (including one held by backpressure), engine, pipeline, result FIFO, or
-either result adapter is active. The
+either result adapter is active. With `MEM_RS_FP_STORE_SCOPE=1`, one of the
+rows must also hold an FP store. The
 registered MEM_RS count excludes its stage-2 packet. This overlap clears
 the saturating quiet counter and closes the registered admission bit.
 Admission reopens after 16 consecutive cycles without the overlap: FP may
@@ -598,6 +600,23 @@ admitted-valid copies alongside raw producer validity using the next guard.
 The stations compare source tags against those copies, so the separate
 admission register does not feed their ready selection. Assertions compare
 the admitted exports with raw validity qualified by the reference guard.
+
+The guard does not change a station's fixed priority among ready entries.
+Blocking an early ALU lane delays that wakeup to the CDB broadcast, so it can
+change which entry is ready and therefore which one issues first. The
+`rs_mem_progress` proof leaves the guard free and bounds the wait of a memory
+operation whose operands are both resident, through its selection into the
+issue stage. The `cdb_fp_progress` proof covers only the presentation of an FP
+result at the arbiter's input. It assumes the ROB completion budget, in which
+at most 62 other results are delivered during the wait, in an interval without
+recovery and with the vector input to slot 6 idle. The arbiter then passes the
+result over in at most 31 cycles before it grants a lane. The proof does not
+cover the FP pipeline, the result FIFO, the adapters, the slot-6 multiplexer
+or competing vector results, so it does not bound the latency of an FP
+operation.
+
+`rs_mem_guard` checks the overlap, the quiet counter and lane admission
+against this description with the parameter at 0 and at 1.
 
 In simulation the wrapper checks, for every ROB tag, that each consumer of a
 producer, in any of the three stations, takes the same word, that the
@@ -658,6 +677,21 @@ top-level and cache counter blocks. See the
   Its memory-order case fills the SQ, reuses a low MEM row behind older
   waiting loads, runs a partial flush, and checks that ready loads still issue
   in index order.
+  One case keeps loads and an integer store resident while an FP store
+  arrives, is flushed with its producer, and arrives again and issues, and
+  compares the guard with its rule on every edge.
+  Another case squashes an FP store and the FP addition it waits for, at each
+  cycle of that addition's latency and just after the store has captured its
+  result, and gives their ROB tags and MEM row to another pair. The surviving
+  store must stay unready until its own producer broadcasts: neither the data
+  captured earlier in that row nor a squashed result that reaches the end of
+  the FP pipeline under the reused tag may wake it. Younger loads then take
+  each row that frees below that store until the ROB is full, and the store
+  must be selected within the `rs_mem_progress` bounds, hold through a blocked
+  port, issue with its own data and write memory once. Every memory operation
+  in the case must issue exactly once.
+  `tomasulo_b2b_wakeup_fp_store_scope` runs all of these cases with
+  `MEM_RS_FP_STORE_SCOPE=1`.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
   They sweep partial flushes across a store-to-load forward, check its
   tag, address and value, and verify that DMA invalidation leaves a reused

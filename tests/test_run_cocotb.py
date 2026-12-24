@@ -10203,9 +10203,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Back-to-back issue of ALU operations, loads, stores and multiplies "
             "on INT_RS's two ALU stage-2 lanes, with held producers, partial flushes, "
             "CDB fallback and live wakeup as FP and memory contention returns, "
-            "tag reuse across recovery and index-order memory issue under SQ pressure"
+            "tag reuse across recovery, index-order memory issue under SQ pressure and "
+            "an FP store that reuses a squashed store's tags through its memory write"
         ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
+    ),
+    "tomasulo_b2b_wakeup_fp_store_scope": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_b2b_wakeup",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description=(
+            "Back-to-back issue with the guard closed by FP work only while "
+            "MEM_RS holds an FP store, across loads, integer stores, partial "
+            "flushes, tag reuse, store issue and the store's memory write"
+        ),
+        verilator_extra_args=(
+            "-GENABLE_DISPATCH_DONE_REPAIR=1",
+            "-GMEM_RS_FP_STORE_SCOPE=1",
+        ),
     ),
     "tomasulo_coherence": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_coherence",
