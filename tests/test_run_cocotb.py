@@ -417,6 +417,15 @@ _BF16_ROWS = {
     "_disabled_novector": Bf16Profile(vector=False),
 }
 _BF16_ARGS = tuple(f"-D{x}" for x in Bf16Profile("111").defines)
+# The cases that test_vec_dot_fp_pair runs in every build.
+_DOT_FP_CASES = (
+    "directed_conflicts",
+    "dependency_event",
+    "trap_behind_blocked_write",
+    "write_limit",
+    "join_times",
+    "random_programs",
+)
 
 
 def _bf16_defines(suffix: str, profile: Bf16Profile) -> tuple[str, ...]:
@@ -5197,7 +5206,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "Packed dots mixed with FP, group and memory operations against an "
                 f"in-order reference, {text}"
             ),
-            include_in_pytest=False,
+            # CI runs the shared ports. The exclusive executors are a local control.
+            include_in_pytest=pair == 1,
+            unit_shard="j" if pair else None,
+            required_cases=_DOT_FP_CASES,
             verilator_extra_args=("--assert", "-GVLEN=256", f"-GDOT_FP_PAIR={pair}"),
         )
         for name, pair, text in (
@@ -5212,7 +5224,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Packed dots mixed with FP and BF16 operations against an in-order "
             "reference, with port sharing, FP read-ahead and BF16 enabled together"
         ),
-        include_in_pytest=False,
+        unit_shard="j",
+        required_cases=(*_DOT_FP_CASES, "three_options"),
         verilator_extra_args=(
             "--assert",
             "-GVLEN=256",
@@ -11249,7 +11262,7 @@ UNIT_TESTS = [
     for name, config in TEST_REGISTRY.items()
     if config.app_name is None and config.include_in_pytest
 ]
-# CI runs the unit benches in jobs A through I.
+# CI runs the unit benches in jobs A through J.
 # A registry entry can select a job with unit_shard. The sets below assign
 # B through E for other benches, and the remaining benches run in A. The fast
 # shard check uses fixtures/ci_unit_budgets.json to keep each plan below 288
