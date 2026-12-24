@@ -26,6 +26,7 @@ from cocotb_tests.integration.memory_order import NOP
 from cocotb_tests.integration.test_cpu_top import System, addi, csr, load, store
 from encoders.instruction_encode import (
     enc_b,
+    enc_ecall,
     enc_fence_i,
     enc_i,
     enc_i_jalr,
@@ -413,3 +414,80 @@ async def _check_ittage_override(dut: Any, *, call: bool) -> None:
         assert resolved.get(tail_pc) == (link, link, False)
     else:
         assert stack == (1, outer)
+
+
+@cocotb.test()
+async def cold_return_after_ecall_uses_the_restored_stack(dut: Any) -> None:
+    """Return from a system-call stub that neither BTB has seen.
+
+    The return waits behind an ECALL whose handler makes a call of its own.
+    MRET restores the return stack, so with ColdReturnRedirect set PD sends the
+    return to its caller once, and not before the trap. The default build
+    leaves both returns to execute.
+    """
+    s = System(dut, boot=0x8000_0A00)
+    handler, helper, stub = s.boot + 0x100, s.boot + 0x180, s.boot + 0x200
+    ret = enc_i_jalr(0, 1, 0)
+    s.program(
+        [
+            0x0000_0297,  # auipc x5, 0
+            addi(6, 5, handler - s.boot),
+            csr(0, 6, 0x305),  # mtvec
+            enc_lui(12, s.device_base >> 12),
+            addi(10, 0, 0),
+            enc_j(1, stub - (s.boot + 20)),
+            store(10, 12, 0x18, 3),
+            enc_j(0, 0),
+        ]
+    )
+    s.program([addi(10, 10, 1), enc_ecall(), ret], stub)
+    s.program(
+        [
+            addi(8, 1, 0),
+            enc_j(1, helper - (handler + 4)),
+            addi(1, 8, 0),
+            csr(7, 0, 0x341, 2),  # csrr x7, mepc
+            addi(7, 7, 4),
+            csr(0, 7, 0x341),
+            enc_mret(),
+        ],
+        handler,
+    )
+    s.program([addi(10, 10, 16), ret], helper)
+    # Where each return lies, and where it goes.
+    returns = {helper + 4: handler + 8, stub + 8: s.boot + 24}
+
+    cpu = dut.hart.cpu_inst
+    front, pd, ex = cpu.if_stage_inst, cpu.pd_stage_inst, cpu.branch_resolution_inst
+    events: list[tuple[str, int, int]] = []
+    resolved: dict[int, tuple[int, bool]] = {}
+
+    def observe() -> None:
+        for name in ("trap_taken", "mret_taken"):
+            if int(getattr(cpu, name).value):
+                events.append((name, 0, 0))
+        # pd_ras_restore qualifies the redirect against stalls and flushes.
+        if int(front.pd_ras_restore.value):
+            second = int(cpu.pd_redirect_slot2.value)
+            packet = cpu.from_pd_to_id_2 if second else cpu.from_pd_to_id
+            pc = unpack_struct(PD_TO_ID_FIELDS, int(packet.value))["program_counter"]
+            events.append(("redirect", pc, int(cpu.pd_redirect_target.value)))
+            dut._log.info("cycle %d PD redirect %#x to %#x", s.cycle, *events[-1][1:])
+        if int(ex.o_is_jalr_issue.value):
+            issue = unpack_struct(RS_ISSUE_FIELDS, int(ex.i_rs_issue_int.value))
+            if issue["pc"] in returns:
+                resolved[issue["pc"]] = (
+                    int(ex.o_branch_target_resolved.value),
+                    bool(int(ex.branch_mispredicted.value)),
+                )
+
+    await s.reset()
+    s.before_edge = observe
+    assert await s.until_write(s.device_base + 0x18) == 17
+    enabled = bool(int(pd.COLD_RETURN.value))
+    redirects = [("redirect", pc, target) for pc, target in returns.items()]
+    expected = [("trap_taken", 0, 0), ("mret_taken", 0, 0)]
+    if enabled:
+        expected = [expected[0], redirects[0], expected[1], redirects[1]]
+    assert events == expected
+    assert resolved == {pc: (target, not enabled) for pc, target in returns.items()}

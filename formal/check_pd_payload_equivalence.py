@@ -35,6 +35,9 @@ TASK = ROOT / "sim_build/pd_payload_equivalence"
 REFERENCE = "2c162d85ef7d04c591f8a1238ab6e58685209bc7"
 PD = "hw/rtl/cpu_and_mem/cpu/pd_stage/pd_stage.sv"
 ID = "hw/rtl/cpu_and_mem/cpu/id_stage/id_stage.sv"
+# PD inputs that the reference does not have, and the value that each one is held
+# at. The two views share one interface, which leaves these ports out.
+LATER_PD_INPUTS = {"i_jump_predict_ok": "1'b1"}
 sys.path.insert(0, str(ROOT / "tests"))
 from slang_frontend import UNROLL_LIMIT, top_cases  # noqa: E402
 from test_yosys_equivalence import (  # noqa: E402
@@ -66,6 +69,8 @@ def wrapper(pd, decode, unmask=False):
     header, pd_ports = declarations(pd, "pd_stage")
     _, id_ports = declarations(decode, "id_stage")
     header = header.replace("module pd_stage", "module pd_payload_view", 1)
+    for name in LATER_PD_INPUTS:
+        header = re.sub(rf"\n *input logic {name},", "", header)
     extra, body, connections = (
         ["input riscv_pkg::pipeline_ctrl_t i_id_pipeline_ctrl"],
         [],
@@ -76,7 +81,7 @@ def wrapper(pd, decode, unmask=False):
             body.append(f"{kind} raw_{name};")
             connections.append(f".{name}(raw_{name})")
         else:
-            connections.append(f".{name}({name})")
+            connections.append(f".{name}({LATER_PD_INPUTS.get(name, name)})")
     body.append("pd_stage #(.XLEN(XLEN)) u_pd (" + ",".join(connections) + ");")
     masks = {
         "o_pd_redirect_taken": "raw_o_pd_redirect",

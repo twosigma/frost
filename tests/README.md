@@ -1179,9 +1179,10 @@ rendering and CoreMark's timed loop. The loop cycles must equal CoreMark's ticks
 The same module follows `hw/rtl/frost.f` and its nested filelists to check that
 inputs outside `hw/rtl/` enter the Docker context and reach their build paths.
 
-`wfi_seed_recovery` disables fast-BTB steering and masks backing-BTB and ITTAGE
-hits in PD. It holds the JAL's allocation-time recovery request (`jal_launch`)
-low so the jump recovers at commit, and holds retirement at an older WFI.
+`wfi_seed_recovery` disables fast-BTB steering and masks backing-BTB hits,
+ITTAGE hits and cold returns in PD. It holds the JAL's allocation-time recovery
+request (`jal_launch`) low so the jump recovers at commit, and holds retirement
+at an older WFI.
 The bench raises the external interrupt once the direct JAL and its
 fall-through WFI are both in the ROB. Each run must see the younger WFI at
 the valid head during commit recovery and see it flushed. The interrupt
@@ -2325,6 +2326,13 @@ checks PC selection, exactly one retirement at the correct successor and
 continued retirement. With the older prediction correct, PD must redirect
 once and the call must retire.
 
+A [return behind an ECALL](../verif/cocotb_tests/integration/test_cpu_top_frontend.py)
+runs in a system-call stub that neither BTB has seen, while the trap handler
+makes a call of its own. No PD redirect precedes the trap. In a build with
+`ColdReturnRedirect` set, PD sends the handler's inner return and then the stub's
+return to their callers, once each, and neither mispredicts. In the default build
+both resolve at execution.
+
 The bench also checks the [direction history](../verif/cocotb_tests/integration/test_cpu_top_frontend.py)
 while the backing BTB clears. A program trains a jump, rewrites it and runs
 FENCE.I. PD receives the rewritten JAL in slot 2 before the clear reaches the
@@ -2441,7 +2449,7 @@ holdoff, and require the next two-slot bundle to dispatch exactly once.
 Run `./scripts/frost.py cocotb <key>` to select one of these app-free
 front-end benches. Unit Tests H runs the two standalone modules. Unit
 Tests B runs the three stage benches, Unit Tests F runs `if_stage_btb_512`, and
-Unit Tests I runs `if_stage_halfword_key`.
+Unit Tests I runs `if_stage_halfword_key` and the two `_cold_return` variants.
 
 | Key | Checks |
 | --- | --- |
@@ -2450,7 +2458,9 @@ Unit Tests I runs `if_stage_halfword_key`.
 | `id_stage` | Checks the load width carried in funct3 and legality in both slots. Reserved LOAD/111 retains its raw unsigned and load flags but cannot allocate a load queue entry. Both access and page faults check the fault address and prediction match at address wrap. |
 | `if_stage` | Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. Over 12,000 random clocks of memory waits, stalls, redirects, faults and training, the tagged lookup of every delivered instruction equals a scalar predictor's lookup of its own PC, with the history and tables of the clock that fetched its window. The case requires each start, bank, window word and queue source in both slots, lookups that do not cover their word, allocation after a miss, and entries lost before training. |
 | `if_stage_halfword_key` | Runs the `if_stage` cases with `TAGE_HALFWORD_KEY=1`, where each halfword of a word has its own tagged entries. |
-| `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. |
+| `if_stage_cold_return` | Runs the `if_stage` cases with `COLD_RETURN=1`, where the bench trains each jump with a recovery. Over 100 visits to one return, only the first needs a PD redirect. Each visit commits a correct return. Its fast-BTB counter stays weakly taken and the backing BTB gets no entry. An install keeps the counter of an entry that predicts taken and writes any other entry weakly taken. A return to another 4 GiB region gets no entry and removes the one at its index. |
+| `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. No return without a BTB prediction redirects. |
+| `pd_stage_cold_return` | Runs the `pd_stage` cases with `COLD_RETURN=1`. A return without a BTB prediction goes to the top of slot 1's stack snapshot from either slot, in both sizes and as a coroutine swap. An empty stack, a fast prediction, a backing entry of the other size, disabled jump predictions, a bubble and a fetch fault each block it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
 
 The fast BTB cases of `if_stage` fill every entry, find which words share one,
 train and clear the last row of each bank, and take a spanning jump's upper half
@@ -2832,6 +2842,9 @@ exercise both allocation slots and a head tag that wrapped to zero.
 `ex_comb_synthesizer` checks the selected BTB update and return-stack
 operation for an early direct or indirect jump, call, return, or coroutine swap.
 It checks both instruction lengths and the full link address for a push.
+A correct return trains nothing in the default build. With `COLD_RETURN=1`, in
+`ex_comb_synthesizer_cold_return`, it installs its entry from either commit slot,
+after slot-1 training and every recovery.
 `early_misprediction_recovery` checks execute-time branch and JALR recovery as
 well as allocation-time JAL staging, launch conditions, and fallback to
 commit-time recovery. `cpu_top_early_jal_ras_flush` builds `cpu_top` with
@@ -5345,8 +5358,8 @@ RVFI-DII and compares each retired instruction's destination register, store,
 next PC, trap, and privilege mode. The `rvfi_dii` entry of the test registry
 builds the SoC with the simulation-only injection harness, and the image
 provides Sail and the engine. DII disables fast-BTB steering, masks
-backing-BTB and ITTAGE hits in PD, and omits the cached instruction
-provider. Bimodal and tagged direction predictions can still redirect through
+backing-BTB hits, ITTAGE hits and cold returns in PD, and omits the cached
+instruction provider. Bimodal and tagged direction predictions can still redirect through
 PD. These comparisons check retirement and recovery. The separate
 `rvfi_memory` cocotb entry runs the same timer alias and interrupt program as
 `clint_test` from real DDR in the fixture, with prediction enabled. It
@@ -6069,7 +6082,9 @@ The `pd_history_twin` target compares PD and history together across the registe
 boundary, including both decode packets and all training outputs. When
 ITTAGE overrides a fast-taken call, the original PD omits the stack push.
 The twin uses the reference packet to check that the corrected PD pushes
-the address just past the call.
+the address just past the call. Its `prove_cold_return` task sets the candidate's
+`COLD_RETURN` and requires the same outputs on traces that exclude every
+cold-return pattern, including one in the data of a slot-2 bubble.
 The `backing_btb_twin` target covers held and shifted reads and all five RAM interfaces.
 The `predictor_fetch_contract` target checks the real fetch stage’s packet and
 registered PC outputs. The PD comparison reads those same packet and restore
@@ -6140,13 +6155,16 @@ BTB held-read validity clear, corrupts the lookup direction-history fold, and
 flips the registered PD indirect-eligibility flag. Three cases cover the
 backing BTB's clear: one takes the BTB invalidation out of the request that IF
 makes, one keeps a training stage valid through a clear, and one keeps the
-second image's write index through a clear. The fetch case inverts the branch
-flag on the served second slot and requires the packet checker to identify that
-flag. Three cases break the direction predictor's halfword key in the fetch
-stage: slot 2 takes the lower halfword's match, a table that missed keeps the
-word's tag, and the key is applied twice. Each anchor must match exactly once,
-and each case requires a counterexample at a named assertion and a saved solver
-trace.
+second image's write index through a clear. Four cases change the cold return in
+a build with `COLD_RETURN` set: it refreshes a backing entry, it redirects while
+jump predictions are disabled, its permission stays with a packet that is
+flushed during a stall, and a backing entry of the other size does not block it.
+The fetch case inverts the branch flag on the served second slot and requires
+the packet checker to identify that flag. Three cases break the direction
+predictor's halfword key in the fetch stage: slot 2 takes the lower halfword's
+match, a table that missed keeps the word's tag, and the key is applied twice.
+Each anchor must match exactly once, and each case requires a counterexample at
+a named assertion and a saved solver trace.
 
 In formal CI, `test_fp_forward_wake_mutations.py` injects isolated
 RTL faults into private staged copies of the proofs for John Goodacre's
@@ -7619,8 +7637,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 585 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 21 in F, six in G, 41 in H and 14 in I. A includes `debug_conformance`,
+The nine jobs run 588 benches, with 247 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 21 in F, six in G, 41 in H and 17 in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -7733,12 +7751,12 @@ full coverage measurements only.
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 
-Unit Tests I runs fourteen benches with three workers. Under the 11.5 GB memory
+Unit Tests I runs seventeen benches with three workers. Under the 11.5 GB memory
 budget, the three large benches in the table below each reserve 10.5 GB or
-10.0 GB and run alone. Ten are small: `bram_ownership`, `x3_nic_gty_mac`,
-`vcu118_nic_gty_mac`, `if_stage_halfword_key`, `tage_predictor_halfword_key`
-and the five probe page filter benches. Their allowances come from full
-coverage runs. Each reserves 1.6 GB to 2.6 GB, so up to three of them can run
+10.0 GB and run alone. Thirteen are small: `bram_ownership`, `x3_nic_gty_mac`,
+`vcu118_nic_gty_mac`, `if_stage_halfword_key`, `tage_predictor_halfword_key`,
+the three `_cold_return` benches and the five probe page filter benches. Their
+allowances come from full coverage runs. Each reserves 1.6 GB to 2.6 GB, so up to three of them can run
 together after the larger builds. For the first bench in the
 table, clean BRAM runs without coverage took 176.51 seconds with default
 initialization and 173.88 seconds with random start, peaking at 5.61 GB of
@@ -7750,14 +7768,18 @@ allowance uses the same floor. `cpu_top_debug_vector` has clean standard runs
 only (its peak is the sampled container cgroup `memory.current`, which
 includes page cache), so its 469-second allowance stays provisional until a
 full coverage run replaces it. The ordinary and toggle plans each total
-8,474 seconds including setup and coverage uploads. The remaining
+8,634 seconds including setup and coverage uploads. The remaining
 bench, `cpu_top_mov_load_steer`, reserves the 8.1 GB `cpu_top` estimate, so one small
 bench can run beside it. Its 1,347-second allowance is 2.2 times its clean full
 coverage run.
 
-The peaks of `if_stage_halfword_key` and `tage_predictor_halfword_key` in the
+The peaks of the two `_halfword_key` and the three `_cold_return` benches in the
 table are the largest sampled sums of resident memory over each bench's
 processes, with full coverage.
+
+The three `COLD_RETURN=1` benches also run in I after the larger builds. Their
+times are those of one full coverage run each. The allowance of
+`ex_comb_synthesizer_cold_return` keeps the margin of a slower earlier run.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -7770,6 +7792,9 @@ processes, with full coverage.
 | `bram_ownership` | — | 66.36 | 2.17 | 146 | 2.6 |
 | `if_stage_halfword_key` | 47.37 | 81.80 | 1.75 | 180 | 2.0 |
 | `tage_predictor_halfword_key` | 27.87 | 34.83 | 1.30 | 77 | 1.6 |
+| `if_stage_cold_return` | — | 76.71 | 1.60 | 169 | 2.0 |
+| `pd_stage_cold_return` | — | 28.53 | 1.08 | 63 | 1.6 |
+| `ex_comb_synthesizer_cold_return` | — | 11.47 | 0.97 | 30 | 1.6 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

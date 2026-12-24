@@ -229,6 +229,7 @@
     "eth10g_pcs_rx": 31,
     "eth10g_pcs_tx": 23,
     "ex_comb_synthesizer": 15,
+    "ex_comb_synthesizer_cold_return": 30,
     "fence_i_pair_drain": 20,
     "fence_pair_drain": 500,
     "fetch_dir_4b": 53,
@@ -291,6 +292,7 @@
     "if_stage": 39,
     "if_stage_btb_512": 105,
     "if_stage_halfword_key": 180,
+    "if_stage_cold_return": 169,
     "imem_predecode_capacity": 25,
     "imem_predecode_fast_replica": 25,
     "imem_predecode_line": 26,
@@ -384,6 +386,7 @@
     "packed_tag_uram_22": 14,
     "packed_tag_uram_24_groups4_clear": 14,
     "pd_stage": 20,
+    "pd_stage_cold_return": 63,
     "perf_counter_aggregator": 16,
     "perf_csr_half": 25,
     "perf_held_jalr_link": 320,
@@ -1568,6 +1571,22 @@
         "tage_predictor_halfword_key": 1124818944
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "9c463af974e474f33547880e92f5c64880f5c36c",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean builds of the three COLD_RETURN=1 front-end benches on the base_commit tree plus the changes before this one and the cold return redirect, in the pinned image with four compiler jobs and one simulation thread each, on a host that other jobs also used. One run each, in the configuration of the unit jobs: random start with line, branch, cover-point and toggle coverage. The runs include one if_stage case and three pd_stage tests that a later change adds. Wall seconds include make clean, compilation and all cases. Peak bytes are the largest sampled sum of the resident memory of the bench's processes.",
+      "measured_seconds": {
+        "ex_comb_synthesizer_cold_return": 11.47,
+        "if_stage_cold_return": 76.71,
+        "pd_stage_cold_return": 28.53
+      },
+      "coverage_process_memory_peak_bytes": {
+        "ex_comb_synthesizer_cold_return": 965697536,
+        "if_stage_cold_return": 1601671168,
+        "pd_stage_cold_return": 1083650048
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1665,7 +1684,7 @@
     "Unit Tests F": 9361,
     "Unit Tests G": 9574,
     "Unit Tests H": 9355,
-    "Unit Tests I": 8474
+    "Unit Tests I": 8634
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1705,11 +1724,14 @@
     "cpu_top_misaligned_no_assist": 8500000000,
     "cpu_top_vec_ff_irq": 9000000000,
     "cpu_top_vector_store_routes": 10000000000,
+    "ex_comb_synthesizer_cold_return": 1600000000,
     "frost_cache_sequences_64": 1800000000,
     "if_stage_halfword_key": 2000000000,
+    "if_stage_cold_return": 2000000000,
     "l0_cached_store_aliases": 10000000000,
     "l0_cached_store_vector": 10000000000,
     "memory_cdc_late_alias_core_reset": 8600000000,
+    "pd_stage_cold_return": 1600000000,
     "perf_vector_and_store_accounting": 10500000000,
     "rs_reserve_one": 1700000000,
     "tage_predictor_halfword_key": 1600000000,

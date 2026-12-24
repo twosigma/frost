@@ -148,6 +148,46 @@ MUTATIONS = {
         ("f_if_slot1_tage_lookup_exact", "f_if_slot2_tage_lookup_exact"),
         task="if_slot2_halfword_bmc",
     ),
+    "pd_cold_return_refresh": Mutation(
+        "pd_backing_redirect",
+        "pd_stage.sv",
+        # A cold return refreshes a backing entry that it does not have.
+        "o_pd_backing_refresh = pd_backing_redirect_r || pd_backing_redirect_2_r;",
+        "o_pd_backing_refresh = pd_bc_redirect_r || pd_bc_redirect_2_r;",
+        ("p_pd_cold_owner_refreshes_no_entry",),
+        task="prove_cold_return",
+    ),
+    "pd_cold_return_unmasked": Mutation(
+        "pd_backing_redirect",
+        "pd_stage.sv",
+        # A cold return redirects while jump predictions are disabled.
+        "pd_cold_ok_r             <= i_jump_predict_ok && pd_ras_valid;",
+        "pd_cold_ok_r             <= pd_ras_valid;",
+        ("p_pd_cold_request_is_permitted",),
+        task="prove_cold_return",
+    ),
+    "pd_cold_return_kept_by_flush": Mutation(
+        "pd_backing_redirect",
+        "pd_stage.sv",
+        # The permission follows the packet, which a flush during a stall keeps.
+        "pd_itt_hit_r             <= 2'b00;\n"
+        "      pd_cold_ok_r             <= 1'b0;\n"
+        "    end else if (!i_pipeline_ctrl.stall) begin",
+        "pd_itt_hit_r             <= 2'b00;\n"
+        "      if (!i_pipeline_ctrl.stall) pd_cold_ok_r <= i_jump_predict_ok && pd_ras_valid;\n"
+        "    end else if (!i_pipeline_ctrl.stall) begin",
+        ("p_pd_cold_request_is_permitted",),
+        task="prove_cold_return",
+    ),
+    "pd_cold_return_over_backing_hit": Mutation(
+        "pd_backing_redirect",
+        "pd_stage.sv",
+        # A backing entry of the other size does not block a slot-1 cold return.
+        "!o_from_pd_to_id.btb_predicted_taken && !pd_backing_hit_r[0];",
+        "!o_from_pd_to_id.btb_predicted_taken;",
+        ("p_pd_cold_request_has_no_backing_hit",),
+        task="prove_cold_return",
+    ),
 }
 
 

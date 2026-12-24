@@ -15,7 +15,10 @@
  */
 
 // The two elaborations have independent state and the same fetch and retirement inputs.
-module pd_history_twin_side (
+// The reference has no cold return redirect, so COLD_RETURN applies to the candidate.
+module pd_history_twin_side #(
+    parameter bit COLD_RETURN = 1'b0
+) (
     input logic i_clk,
     input pd_history_twin_pkg::inputs_t i,
     output pd_history_twin_pkg::outputs_t o,
@@ -31,7 +34,13 @@ module pd_history_twin_side (
     !i.from_if_to_pd_2.sel_nop && !i.from_if_to_pd_2.fetch_fault,
     !i.from_if_to_pd.sel_nop && !i.from_if_to_pd.fetch_fault
   };
-  pd_stage pd (
+  pd_stage
+`ifndef PREDICTOR_TWIN_REFERENCE
+  #(
+      .COLD_RETURN(COLD_RETURN)
+  )
+`endif
+  pd (
       .i_clk,
       .i_pipeline_ctrl(i.pipeline_ctrl),
       .i_from_if_to_pd(i.from_if_to_pd),
@@ -62,6 +71,7 @@ module pd_history_twin_side (
       .o_jump(jump),
       .o_pred_taken(pred_taken)
 `else
+      .i_jump_predict_ok(1'b1),
       .o_cond_branch(),
       .o_jalr(),
       .o_itt_eligible(),

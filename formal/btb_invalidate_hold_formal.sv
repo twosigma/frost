@@ -287,6 +287,7 @@ module btb_invalidate_hold_formal #(
       .i_early_update_taken(u_if.btb_early_update_taken_q),
       .i_late_update_pc(u_if.btb_late_update_pc_q),
       .i_late_update_taken(u_if.btb_late_update_taken_q),
+      .i_late_update_keep_count(u_if.btb_install_only_q),
       .i_invalidate_all(u_if.btb_invalidate_active)
   );
 

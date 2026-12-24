@@ -171,7 +171,9 @@ def test_predicted_taken_can_span_and_never_pairs_past_branch(
     assert fe.stats["f0_taken"] == 1
 
 
-@pytest.mark.parametrize("tier", ["pd_direction", "pd_backing", "pd_ittage"])
+@pytest.mark.parametrize(
+    "tier", ["pd_direction", "pd_backing", "pd_ittage", "pd_cold_return"]
+)
 def test_pd_redirect_preserves_its_branch_and_refetches_target(tier: str) -> None:
     """PD corrects an F0 miss; the branch and all older decoded packets survive."""
     ops = program([4, 4, 4])

@@ -265,6 +265,8 @@ module misprediction_flush_controller #(
       correct_branch_commit_q.branch_target <= rob_commit_comb.branch_target;
       correct_branch_commit_q.branch_taken  <= rob_commit_comb.branch_taken;
       correct_branch_commit_q.is_branch     <= rob_commit_comb.is_branch;
+      correct_branch_commit_q.is_call       <= rob_commit_comb.is_call;
+      correct_branch_commit_q.is_return     <= rob_commit_comb.is_return;
       correct_branch_commit_q.is_jal        <= rob_commit_comb.is_jal;
       correct_branch_commit_q.is_jalr       <= rob_commit_comb.is_jalr;
       correct_branch_commit_q.is_compressed <= rob_commit_comb.is_compressed;
@@ -306,6 +308,8 @@ module misprediction_flush_controller #(
       correct_branch_commit_q_2.branch_target <= rob_commit_comb_2.branch_target;
       correct_branch_commit_q_2.branch_taken  <= rob_commit_comb_2.branch_taken;
       correct_branch_commit_q_2.is_branch     <= rob_commit_comb_2.is_branch;
+      correct_branch_commit_q_2.is_call       <= rob_commit_comb_2.is_call;
+      correct_branch_commit_q_2.is_return     <= rob_commit_comb_2.is_return;
       correct_branch_commit_q_2.is_jal        <= rob_commit_comb_2.is_jal;
       correct_branch_commit_q_2.is_jalr       <= rob_commit_comb_2.is_jalr;
       correct_branch_commit_q_2.is_compressed <= rob_commit_comb_2.is_compressed;

@@ -31,11 +31,14 @@
  * holds across pipeline stalls. Covers taken overrides (native and compressed),
  * not-taken vetoes, backing-BTB and indirect jump redirects, and stalled veto release.
  * VECTOR selects id_stage's decode: 0 for the default build, 1 to add the
- * vector floating-point decode.
+ * vector floating-point decode. COLD_RETURN lets PD redirect a return that
+ * neither BTB predicted. Such a redirect pops the stack, and ID dispatches its
+ * slot predicted taken to the packet's stack top.
  */
 module pd_id_slot2_redirect_formal #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
-    parameter bit VECTOR = 1'b0
+    parameter bit VECTOR = 1'b0,
+    parameter bit COLD_RETURN = 1'b0
 ) (
     input logic i_clk,
     input riscv_pkg::pipeline_ctrl_t i_pipeline_ctrl,
@@ -49,6 +52,7 @@ module pd_id_slot2_redirect_formal #(
     input logic [1:0][riscv_pkg::PhysAddrBits-2:0] i_backing_slot2_target_by_size,
     input logic [1:0] i_itt_hit,
     input logic [1:0][riscv_pkg::PhysAddrBits-2:0] i_itt_target,
+    input logic i_jump_predict_ok,
     input logic i_mstatus_fs_off,
     input logic i_mstatus_vs_off,
     input logic i_cbo_zero_illegal,
@@ -80,7 +84,8 @@ module pd_id_slot2_redirect_formal #(
   logic                      [     1:0] pd_cond_branch;
 
   pd_stage #(
-      .XLEN(XLEN)
+      .XLEN       (XLEN),
+      .COLD_RETURN(COLD_RETURN)
   ) u_pd_stage (
       .i_clk,
       .i_pipeline_ctrl,
@@ -96,6 +101,7 @@ module pd_id_slot2_redirect_formal #(
       .i_backing_slot2_target_by_size,
       .i_itt_hit,
       .i_itt_target,
+      .i_jump_predict_ok,
       .o_jalr                 (),
       .o_itt_eligible         (),
       .o_jump                 (),
@@ -166,6 +172,7 @@ module pd_id_slot2_redirect_formal #(
   logic            slot2_dir_redirect_now;
   logic            slot2_backing_redirect_now;
   logic            slot2_itt_redirect_now;
+  logic [     1:0] cold_return_now;
   logic [XLEN-1:0] slot2_itt_target_q;
   logic [XLEN-1:0] fallthrough_pc;
   logic            fallthrough_compressed;
@@ -173,7 +180,22 @@ module pd_id_slot2_redirect_formal #(
   assign slot1_redirect_now = pd_redirect && !pd_redirect_slot2;
   assign slot2_dir_redirect_now = slot2_redirect_now &&
                                   from_pd_to_id_2.instruction[6:0] == riscv_pkg::OPC_BRANCH;
+  // A return is a JALR with rs1 x1, a zero immediate and rd x0 or x5.
+  function automatic logic is_return(input logic [31:0] instruction);
+    is_return = (instruction[6:0] == riscv_pkg::OPC_JALR) &&
+        (instruction[31:12] == {12'd0, 5'd1, 3'b000}) &&
+        ((instruction[11:7] == 5'd0) || (instruction[11:7] == 5'd5));
+  endfunction
+  // A return that redirects without a backing entry (index 0 is slot 1). Any
+  // other JALR that does so has an indirect target.
+  assign cold_return_now[0] = COLD_RETURN && slot1_redirect_now && !pd_backing_refresh && is_return(
+      from_pd_to_id.instruction
+  );
+  assign cold_return_now[1] = COLD_RETURN && slot2_redirect_now && !pd_backing_refresh && is_return(
+      from_pd_to_id_2.instruction
+  );
   assign slot2_itt_redirect_now = slot2_redirect_now && !pd_backing_refresh &&
+                                  !cold_return_now[1] &&
                                   from_pd_to_id_2.instruction[6:0] == riscv_pkg::OPC_JALR;
   always_ff @(posedge i_clk) begin
     if (!i_pipeline_ctrl.stall)
@@ -238,7 +260,8 @@ module pd_id_slot2_redirect_formal #(
           p_redirect_has_live_second_slot :
           assert (!from_pd_to_id_2.inject_nop && !from_pd_to_id_2.fetch_fault);
           p_slot2_redirect_has_a_source :
-          assert (slot2_dir_redirect_now || slot2_backing_redirect_now || slot2_itt_redirect_now);
+          assert (slot2_dir_redirect_now || slot2_backing_redirect_now || slot2_itt_redirect_now ||
+                  cold_return_now[1]);
         end
         if (!pd_redirect_taken) begin
           p_veto_redirects_to_its_own_fallthrough :
@@ -347,6 +370,30 @@ module pd_id_slot2_redirect_formal #(
       cover_slot2_veto_after_stall :
       cover (!i_pipeline_ctrl.stall && !i_pipeline_ctrl.flush &&
              f_stalled_slot2_redirect_seen_q && slot2_dir_redirect_now && !pd_redirect_taken);
+    end
+  end
+
+  if (COLD_RETURN) begin : gen_cold_return
+    riscv_pkg::from_id_to_ex_t cold_next;
+    assign cold_next = cold_return_now[1] ? id_next_go_2 : id_next_go;
+    always_comb begin
+      if (f_past_valid && !i_pipeline_ctrl.reset && cold_return_now != 2'b00) begin
+        p_cold_return_pops_to_the_stack_top :
+        assert (pd_redirect_taken && pd_redirect_ras_pop &&
+                pd_redirect_target == from_pd_to_id.ras_checkpoint_top);
+        if (!i_pipeline_ctrl.flush) begin
+          p_id_go_cold_return_predicts_the_stack_top :
+          assert (cold_next.is_real && cold_next.btb_predicted_taken &&
+                  cold_next.btb_predicted_target == from_pd_to_id.ras_checkpoint_top);
+        end
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      if (f_past_valid && !i_pipeline_ctrl.reset && !i_pipeline_ctrl.stall &&
+          !i_pipeline_ctrl.flush) begin
+        cover_slot1_cold_return : cover (cold_return_now[0]);
+        cover_slot2_cold_return : cover (cold_return_now[1]);
+      end
     end
   end
 

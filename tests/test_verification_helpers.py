@@ -718,8 +718,9 @@ class _VectorHandle:
         return self._width
 
 
+@pytest.mark.parametrize("cold_return", [0, 1])
 def test_fefuzz_requires_each_activity_in_the_generated_code(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cold_return: int
 ) -> None:
     """Stalls, losing redirects and UART code cannot satisfy a seed's floors."""
     bench = importlib.import_module("cocotb_tests.test_real_program")
@@ -745,7 +746,11 @@ def test_fefuzz_requires_each_activity_in_the_generated_code(
         o_pd_backing_refresh=_Signal(),
         pd_dir_redirect_1_r=_Signal(),
         pd_dir_redirect_2_r=_Signal(),
+        pd_bc_redirect_r=_Signal(),
+        pd_bc_redirect_2_r=_Signal(),
+        COLD_RETURN=_Signal(),
     )
+    pd.COLD_RETURN.value = cold_return
     pc = SimpleNamespace(o_pc_update_en=_Signal(), o_npc_sel=_Signal())
     cpu = SimpleNamespace(
         pd_stage_inst=pd,
@@ -791,11 +796,15 @@ def test_fefuzz_requires_each_activity_in_the_generated_code(
     pd.pd_dir_redirect_2_r.value = 1
     activity.sample()
     pd.pd_dir_redirect_2_r.value = 0
+    pd.pd_bc_redirect_2_r.value = 1
+    if cold_return:
+        activity.sample()  # Without a refresh, no backing entry redirected.
     pd.o_pd_backing_refresh.value = 1
     activity.sample()
     pd.pd_itt_target_select_r.value = 1
     activity.sample()  # A same-slot indirect override wins over the backing hit.
-    assert list(activity.counts.values()) == [1] * 6
+    assert ("cold_return" in activity.counts) == bool(cold_return)
+    assert list(activity.counts.values()) == [1] * (6 + cold_return)
 
     output = "fefuzz seed 4 rounds 1 sig 1234 want 1234\n<<PASS>>\n"
     activity.verify(1, output)

@@ -6008,6 +6008,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "training and return-stack replay"
         ),
     ),
+    "ex_comb_synthesizer_cold_return": CocotbRunConfig(
+        python_test_module="cocotb_tests.cpu_ooo.recovery.test_ex_comb_synthesizer",
+        hdl_toplevel_module="ex_comb_synthesizer",
+        description=(
+            "The recovery and training cases with COLD_RETURN=1, where a correct "
+            "return installs its BTB entry at commit"
+        ),
+        verilator_extra_args=("-GCOLD_RETURN=1",),
+        unit_shard="i",
+    ),
     "early_misprediction_recovery": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.recovery.test_early_misprediction_recovery",
         hdl_toplevel_module="early_misprediction_recovery",
@@ -10166,6 +10176,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GTAGE_HALFWORD_KEY=1"),
         unit_shard="i",
     ),
+    "if_stage_cold_return": CocotbRunConfig(
+        python_test_module=(
+            "cocotb_tests.if_stage.test_if_stage,"
+            "cocotb_tests.if_stage.test_return_install"
+        ),
+        hdl_toplevel_module="if_stage",
+        description=(
+            "The instruction-fetch cases with COLD_RETURN=1, plus 100 visits to one "
+            "return: a single PD redirect, then weak fast-BTB hits and no backing "
+            "BTB entry. A return to another 4 GiB region leaves no fast-BTB entry"
+        ),
+        verilator_extra_args=("--assert", "-GCOLD_RETURN=1"),
+        unit_shard="i",
+    ),
     "if_fetch_provider": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_if_fetch_provider",
         hdl_toplevel_module="if_fetch_provider_tb",
@@ -10190,6 +10214,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="pd_stage",
         description="Instruction predecode, fall-through pairing, illegal flags, spanning redirects, "
         "backing and ITTAGE call links in both slots for native and compressed code",
+    ),
+    "pd_stage_cold_return": CocotbRunConfig(
+        python_test_module="cocotb_tests.pd_stage.test_pd_stage",
+        hdl_toplevel_module="pd_stage",
+        description=(
+            "The predecode cases with COLD_RETURN=1, where a return that neither BTB "
+            "predicted redirects to the return stack's top"
+        ),
+        verilator_extra_args=("--assert", "-GCOLD_RETURN=1"),
+        unit_shard="i",
     ),
     "instruction_type_decoder": CocotbRunConfig(
         python_test_module="cocotb_tests.id_stage.test_instruction_type_decoder",

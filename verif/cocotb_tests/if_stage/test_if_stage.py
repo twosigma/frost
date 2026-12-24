@@ -311,11 +311,19 @@ async def _train_btb(
     jump: bool = False,
     repeats: int = 2,
 ) -> None:
-    """Train the fast BTB (and optionally backing BTB) via EX feedback."""
+    """Train the fast BTB (and optionally backing BTB) via EX feedback.
+
+    With COLD_RETURN set, IF takes a jump update without a recovery as the
+    install of a correct return. A jump then trains here with a recovery to the
+    PC that fetch already holds.
+    """
+    recovers = jump and bool(int(dut.COLD_RETURN.value))
     for _ in range(repeats):
         _drive_from_ex(
             dut,
             {
+                "branch_taken": int(recovers),
+                "branch_target_address": int(dut.o_pc.value) if recovers else 0,
                 "btb_update": 1,
                 "btb_update_pc": pc,
                 "btb_update_target": target,

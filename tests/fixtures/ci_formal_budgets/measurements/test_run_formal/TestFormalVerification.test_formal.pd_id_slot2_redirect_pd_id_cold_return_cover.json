@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[pd_id_slot2_redirect_pd_id_cold_return_cover]": {
+    "seconds": 21.36,
+    "source": "local-pd-cold-return",
+    "memory_peak_bytes": 429175604,
+    "memory_source": "local-pd-cold-return-peaks"
+  }
+}
