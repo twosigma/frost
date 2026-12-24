@@ -1,11 +1,120 @@
 # FROST Roadmap
 
 [Prof. John Goodacre](https://github.com/goodacre-manchester) is helping to
-set the direction of this roadmap. The sections are in priority order.
+set the direction of this roadmap. [Near-term work](#near-term-work) comes
+before the [work held until RVY is integrated](#held-until-rvy-is-integrated).
+The later sections give the detail.
+
+## Current state
+
+The hardware described here is built with default feature switches. These
+include `FROST_VECTOR_ZVFH=1`, hardware misaligned access on the VCU118 and the
+RTL setting `FROST_VECTOR_DOT4=1` for the packed dot products.
+
+FROST is a single-hart, two-wide out-of-order RV64GCB core with Sv39 virtual
+memory, machine, supervisor and user modes, and the RVV 1.0 vector extension.
+The [README](README.md#supported-risc-v-extensions) lists the supported
+extensions and the [profile strings](README.md#profile-strings).
+
+The X3 has VLEN 256 and can be built without the vector unit (`--no-vector`).
+The VCU118 is scalar by default, and its `--vector` build takes VLEN 128, 256
+or 512. Vector builds include `Zvfh`, `Zvbc`, the `Zvkng` and `Zvknc`
+cryptography suites and the draft `Zvdot4a8i` integer dot products, which
+device trees do not advertise by default.
+
+Misaligned loads and stores in cached memory run in hardware. The core
+implements the `Zicbom`, `Zicbop` and `Zicboz` cache-block extensions, scalar
+`Zbc`, `Zbkb` and `Zbkc`, AIA (`Smaia`, `Ssaia`), state enables, `Sscofpmf`,
+pointer masking (`Ssnpm`, `Supm`) and `Svvptc`. The X3 supports `Svpbmt`; on
+the VCU118, NC and IO mappings of DDR fault. BF16 (`Zfbfmin`, `Zvfbfmin`,
+`Zvfbfwma`) is a build option, off by default.
+
+The SoC has a coherent 10GbE NIC, and Debian 13 boots from an NFS root. A
+[standalone C++ Verilator runner](hw/sim/native/README.md) simulates the RTL
+and has a demo container. A
+[two-hart coherence protocol model](verif/smp/model/README.md) checks the
+rules that a shared home has to keep. CI splits the formal proofs into 76 jobs
+and reuses passing simulation and proof results whose inputs are unchanged.
+
+## Near-term work
+
+### Single-hart performance, closure and profiles
+
+- Turn on the performance features that the RTL has and leaves off by default,
+  each once it passes the regression and meets the target clock.
+- Optimize floating point, vector arithmetic, vector cryptography, division
+  and branch prediction without restructuring the caches, MMU or load-store
+  path. [Single-core performance](#single-core-performance) and
+  [Linux performance](#linux-performance) list candidates.
+- Close the X3 design at its target clock. See
+  [X3 closure at the target clock](#x3-closure-at-the-target-clock).
+- Give the VCU118 an uncached DDR alias above 4 GiB, which needs a physical
+  address wider than 32 bits. It makes `Svpbmt` work over DDR and completes
+  RVB23S64 on that board. This work is in progress.
+- Qualify the [profile strings](README.md#profile-strings) on the X3, as
+  described under
+  [RVA23 profile and the vector extension](#rva23-profile-and-the-vector-extension).
+
+### ISA alignment
+
+- Advertise `Zvdot4a8i` (draft 0.7, formerly `Zvqdotq`) in device trees by
+  default and add conformance tests.
+- Turn BF16 (`Zfbfmin`, `Zvfbfmin`, `Zvfbfwma`) on by default once area and
+  timing allow.
+- Add full scalar half precision (`Zfh`).
+- Add the scalar crossbar permutations (`Zbkx`).
+- Add the Integrated Matrix Extension (IME),
+  [`Zvvm` 0.9.0](https://github.com/riscv/integrated-matrix-extension/tree/v0.9.0):
+  the `Zvvi4i32mm`, `Zvvi8i32mm`, `Zvvi16i32mm` and `Zvvbf16fp32mm` matrix
+  multiply-accumulates, the `Zvvmtls` tile loads and stores and the
+  `Zvvmttls` transposing tile loads and stores. Tiles stay in the vector
+  register file and move through the vector load/store path, so that RVY
+  capability checks apply to them.
+
+### RVY (CHERI) integration
+
+Add CHERI capabilities (RVY), following version 0.9.10.1 of the RISC-V CHERI
+specification, with a capability tag controller and a software revoker, so
+that the toolchains and Linux work for other RISC-V CHERI cores also apply to
+FROST. The design will build in three configurations:
+
+- without RVY;
+- RVY hybrid, the intended default, which runs both integer-pointer RISC-V
+  code and CHERI code;
+- RVY purecap.
+
+Shorten Verilator builds and CI so that CI covers all three. Close the design
+at its target clock, including the RVY load/store and register capability
+paths.
+
+Software for the hybrid build is expected to use the
+[profile strings](README.md#profile-strings) with `_zyhybrid_zylg` appended,
+and `-mabi=lp64d` for integer pointers or `-mabi=l64pc128d` for pure
+capabilities. This combined `-march` spelling is provisional until a named
+CHERI toolchain accepts the full strings with both ABIs. GCC 16 and Clang 23
+do not accept these extension names, so RVY software needs a CHERI toolchain.
+The hybrid build will run purecap programs as well; only the purecap build
+will be limited to them.
+
+## Held until RVY is integrated
+
+The following wait for RVY integration, so that the units they add or rewrite
+support capabilities from the start.
+
+- A second hart ([SMP](#smp)), the proposed next major architecture step after
+  RVY. It is subject to a single-hart checkpoint at which performance work,
+  cleanup, CI and closure at the target clock are complete.
+- Three-wide superscalar issue.
+- Major restructuring of the caches, MMU or load-store path.
 
 ## RVA23 profile and the vector extension
 
-Qualify RVA23U64 and the non-H requirements of RVA23S64 on the X3.
+Qualify the [profile strings](README.md#profile-strings) on the X3 with default
+feature switches: RVA23U64 for user mode, and RVB23S64 with the vector and
+other options for supervisor mode. The supervisor strings cover every RVA23S64
+requirement except `Sha`, the augmented hypervisor extension, which includes H
+and its companion requirements. FROST implements `Ssstateen`, one of those
+requirements, separately.
 Extend floating-point, vector, privilege and profile-property coverage and
 check Zkt and Zvkt through whole-core scheduling, retirement and dependent use.
 Use the [profile inventory](verif/targets/rva23_non_h.json) and the
@@ -41,23 +150,30 @@ Check the shared-memory contracts on the real X3 hierarchy.
   visibility. Extend the checks to remote instruction synchronization,
   shootdowns and inter-hart interference during two-hart bring-up.
 
-The optional work includes SM3 and SM4 for `Zvksg`, full scalar half-precision
-arithmetic for `Zfh`, and reserved-encoding and contained-trap qualification
-for `Ssstrict`. Other optional choices are `Zabha`, `Zacas`, `Ziccamoc`,
-`Zama16b`, `Zicfilp`, `Zicfiss`, `Zfbfmin`, `Zvfbfmin`, `Zvfbfwma`, `Sv48`,
+The optional work includes SM3 and SM4 for `Zvksg` and reserved-encoding and
+contained-trap qualification for `Ssstrict`;
+[ISA alignment](#isa-alignment) covers `Zfh` and BF16. Other optional choices
+are `Zabha`, `Zacas`, `Ziccamoc`, `Zama16b`, `Zicfilp`, `Zicfiss`, `Sv48`,
 `Sv57`, `Zkr`, `Svadu`, `Sdtrig`, and `Sspm`.
 
-Svpbmt: NC and IO mappings over DDR reach it through an alias region, which the VCU118's 2 GiB map lacks; the VCU118 device tree omits `svpbmt`. An internal uncached attribute that keeps the real address would remove the alias and that limitation; it is deferred.
+Svpbmt: NC and IO mappings over DDR reach it through an alias region, which
+the VCU118's 2 GiB map lacks; the VCU118 device tree omits `svpbmt`. An alias
+above 4 GiB closes that gap
+([near-term work](#single-hart-performance-closure-and-profiles)). An internal
+uncached attribute that keeps the real address would remove the alias
+altogether; it is deferred.
 
-Cached vector reads now train the L2 stream prefetcher. Improve the vector
-memory path with paired 64-byte transfers within one authorized command,
-full-line store allocation without fetching old data, and a read-only L1D
-probe filter. Keep the 32-byte fallback and preserve ordering and partial
-faults in paired transfers. Extend checked runs to overlap work across
-sector boundaries.
-The earlier [vector memory study](docs/vector_memory_next.md) describes the
-designs and their checks. Settle these interface choices before replicating
-the hart's line client.
+Cached vector reads train the L2 stream prefetcher. Improve the vector memory
+path with paired 64-byte transfers within one authorized command, full-line
+store allocation without fetching old data, and a filter at the home that skips
+L1D read probes on a proved absence (by default the L1D's own
+[probe page filter](hw/rtl/lib/cache/README.md#probe-page-filter) already
+answers eligible probes for absent pages without an array lookup).
+Keep the 32-byte fallback and preserve ordering and partial faults in paired
+transfers. Extend checked runs to overlap work across sector boundaries.
+The [vector memory study](docs/vector_memory_next.md) describes the designs
+and their checks. Settle these interface choices before replicating the hart's
+line client.
 
 Close the remaining vector losses against scalar at VLEN 128, 256 and 512
 in [`vec_perf_bench`](sw/apps/vec_perf_bench/README.md). Keep the required
@@ -92,113 +208,24 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
    each supported quantization format, including `Q4_0`, packed Q4 and
    `Q8_0`. Keep hardware, model, prompt and generation settings fixed within
    each comparison.
-2. **Add targeted integer and mixed-precision instructions.** Use the
-   profile to evaluate packed 4×8-bit integer dot products with 32-bit
-   accumulation for `Q4` and `Q8` matrix-vector inference. Add the proposed
-   instructions in the existing integer vector lanes where they improve
-   throughput at low area cost. Qualify the optional BF16 widening fused
-   multiply-add (`Zvfbfwma`) in the existing FP vector lanes for mixed-precision
-   kernels. Route all operands and results through the CPU's existing
-   coherent vector load/store path. [RISC-V integer dot-product proposal](https://github.com/riscv/riscv-isa-manual/pull/2576)
+2. **Use targeted integer and mixed-precision instructions.** With the default
+   `FROST_VECTOR_DOT4=1`, vector builds execute the draft `Zvdot4a8i` packed
+   4×8-bit integer dot products, with 32-bit accumulation, in the integer
+   vector lanes. Use the profile to measure their effect on `Q4` and `Q8`
+   matrix-vector inference. Qualify the optional BF16 widening fused
+   multiply-add (`Zvfbfwma`) in the FP vector lanes for mixed-precision
+   kernels. Route all operands and results through the CPU's coherent vector
+   load/store path.
+   [RISC-V integer dot-product proposal](https://github.com/riscv/riscv-isa-manual/pull/2576)
 3. **Balance single-core vector width against scalar SMP scaling.** Use
    measured sustained DDR bandwidth to compare a wider single-core vector
    engine with the scalar throughput gained from additional harts before
    prioritizing SMP for AI workloads. Evaluate wider execution datapaths
-   and memory beats, `VLEN=512`, and RISC-V Integrated Matrix Extension
-   (IME)-style tile loads, stores and multiply-accumulates. Keep tiles in
-   the architectural vector register file and reuse the vector multipliers
-   and memory path. Compare inference throughput per unit area to balance
-   scalar, vector/matrix and memory resources.
-
-## SMP
-
-Add a second X3 hart after single-hart RVA23 qualification, vector memory
-work and hardware misaligned-access qualification. The protocol model can
-proceed alongside them. Before changing SMP RTL, rerun the vector
-comparisons and reconcile the exception list, and freeze the requester's
-line-client IDs, masks, errors and backpressure contract. Keep the
-single-hart build cycle-identical through bring-up.
-
-Use one shared L2 and DDR interface at the
-[CPU boundary](hw/rtl/cpu_top/README.md). Put shared data, atomics, stacks,
-page tables and mailboxes in coherent DDR, and enforce one-hart ownership
-of writable BRAM. Plan for four harts by widening source, hart and transaction
-identities and resizing endpoint tables beyond the two-hart configuration.
-Include three-hart routing checks to catch assumptions about a unique peer.
-
-1. Write and check an executable protocol contract before changing RTL.
-   Model independently scheduled request, probe, reply, write-back, grant,
-   completion and release channels with finite queues. Check ownership,
-   the latest bytes, invalidation before conflicting grants, credit
-   conservation and progress under stated service assumptions.
-2. Carry hart identity through requests, reply routing, home completion
-   slots, line clients, `mhartid` and private CSRs. Check identity reuse,
-   same-number transactions from different harts and independent,
-   fair request and completion arbitration.
-3. Make the home probe every required L1D for hits, fills, atomics and
-   maintenance, including cold writes and both halves of full-line operations.
-   Accept each hart's probe replies independently and give write-back
-   acknowledgements independent return capacity, including with opposing
-   probe orders and full queues. Merge dirty data into the home before
-   granting permission. Carry peer invalidation through L0,
-   pending fills and returned loads until retirement, including replay and
-   LR/SC reservation loss.
-4. Verify two real L1Ds against the shared home in a cluster bench and bounded
-   proofs before duplicating the CPUs. Cover crossing reads, upgrades and
-   write-backs, cross-hart atomics, DMA and delayed replies with saturated
-   queues. Check returned bytes and drain through release, and compose the
-   checks with the CPU's observation and invalidation logic.
-5. Integrate two CPUs with per-hart timer compares and software interrupts,
-   APLIC and IMSIC routing, debug selection and secondary bare-metal start.
-   Keep probe and completion service available when a hart is parked or
-   halted. Check reset, private state and uncached response routing.
-6. Run two-hart bare-metal and debug tests and check RVWMO litmus outcomes
-   against a pinned model. Exercise cross-hart ordering, LR/SC and AMOs,
-   remote instruction and translation fences, DMA and simultaneous vector
-   and misaligned accesses. Run the peer-atomic cases with two independently
-   retiring harts and their L1Ds on one coherent home. Track peer ownership
-   probes, reservation invalidations and each hart's completions.
-
-   - Exercise word and doubleword acquire, release and RCsc ordering. In
-     release/acquire message passing, require the published data when the
-     reader sees the flag. Forbid both reads seeing zero in the store-buffering
-     tests, using release AMOs followed by acquire AMOs in one test and stores
-     and loads around `aqrl` AMOs in the other. Exercise both word lanes and
-     cold and resident lines.
-   - Require SC failure without a write after any peer store in the
-     reservation set, even when the peer restores the byte. Confirm both
-     stores install between LR retirement and SC selection. Test the reserved
-     address and the last byte of the set, with the first byte outside the set
-     as a control. Verify unrelated bytes by coherent readback.
-   - Require a constrained LR/SC loop to succeed while its peer reads with
-     ordinary loads or LR alone. Race two constrained increment loops and
-     require at least one success. Match installed increments to retired
-     successes and require distinct original values for successful SCs.
-
-7. Build and validate the two-hart X3 at the fixed target clock. Compare
-   direct and registered memory links, including their effect on latency.
-   Exercise cold and warm reset, debug, DMA, the NIC and recovery on the image
-   used for the performance measurements.
-8. Start the secondary through OpenSBI and test start, stop and restart.
-   Generate the device tree for both harts and boot Linux SMP through Debian
-   with concurrent work and interrupts on both CPUs.
-9. Measure reader latency, DMA throughput and queue pressure in the
-   always-probe design, then tune home capacity and arbitration. Prototype
-   filtering if exposed read-probe stalls suggest at least 5% of elapsed
-   cycles are recoverable. Use a conservative per-hart
-   indication that an L2 sector may be Modified. Skip a peer probe on a
-   resident `GetS` or LR only on a proved negative covering pending grants,
-   replacements and write-back. Keep normal probes for uncertain state and
-   retain all write-side invalidations. Require a repeatable end-to-end gain
-   of at least 3% on two relevant workloads over the tuned reference at the
-   target clock. Defer exact tag mirrors, earlier grants and direct L1D
-   transfers until measurements justify their separate ownership and
-   recovery work.
-
-Report single-hart cost and multi-hart scaling separately. Qualify the
-chosen image with at least eight hours of sustained two-hart Debian load,
-including vector, memory, network and DMA traffic and repeated recovery
-exercises.
+   and memory beats, `VLEN=512`, and the [IME](#isa-alignment) tile loads,
+   stores and multiply-accumulates. Keep tiles in the architectural vector
+   register file and reuse the vector multipliers and memory path. Compare
+   inference throughput per unit area to balance scalar, vector/matrix and
+   memory resources.
 
 ## Memory system
 
@@ -208,9 +235,7 @@ flight. Verify the sizing on the hierarchy that will use it.
 
 Alongside [Linux hit-path and streaming-load work](#linux-performance), fill
 or install both 32-byte sectors of a 64-byte line at once on the private path.
-Let ordinary L1D controller lookups overlap unrelated fills and store
-updates while preserving same-set exclusion. Recover kernel throughput on
-the following workloads.
+Recover kernel throughput on the following workloads.
 
 - Recover the slower `ddr_bench` copy and write kernels at low DDR latency,
   and the slower L2-resident `store_fill_bench` `memcpy`, without undoing the
@@ -233,7 +258,7 @@ hashing.
 
 ## Verification
 
-Next, extend the proofs and reach the uncovered schedules below.
+Extend the proofs and reach the uncovered schedules below.
 
 Measure the extra coverage from control-signal toggles across whole-SoC
 workloads using the [coverage report](tests/README.md#coverage) before
@@ -368,11 +393,13 @@ Every RTL block that instantiates Xilinx primitives under
 
 ## Single-core performance
 
-Further single-core work is paused while memory performance on the coherent
-hierarchy and margin at the target clock are restored. Qualify CoreMark
-changes with runs of at least ten seconds and passing CRCs for both official
-seed sets. Record the compiler flags, the `sw.bin` hash, and memory and cache
-settings as described in the [CoreMark README](sw/apps/coremark/README.md).
+The near-term work includes
+[single-hart performance](#single-hart-performance-closure-and-profiles).
+Items that restructure the caches, MMU or load-store path wait for RVY
+integration. Qualify CoreMark changes with runs of at least ten seconds and
+passing CRCs for both official seed sets. Record the compiler flags, the
+`sw.bin` hash, and memory and cache settings as described in the
+[CoreMark README](sw/apps/coremark/README.md).
 
 1. Branch prediction. Reduce the remaining mispredictions. On a full flush
    with no live ROB head, restore the return-address stack to its retired
@@ -414,8 +441,8 @@ settings as described in the [CoreMark README](sw/apps/coremark/README.md).
    formally verified.
 6. Queue capacity where counters show pressure. Revisit larger INT RS, ROB
    and load-queue sizes or a second memory port where those resources limit
-   workloads. Consider a third lane only if front-end and memory work leave
-   issue width as the limit.
+   workloads. Consider a third lane after RVY integration, and only if
+   front-end and memory work leave issue width as the limit.
 7. Dispatch at a nearly full reorder buffer. When a two-instruction bundle is
    present and only one reorder-buffer entry is free, neither dispatch slot
    fires, because the bundle needs two entries. Letting the older instruction
@@ -431,8 +458,8 @@ still make progress, including for loads that have not yet retired.
 
 ## Linux performance
 
-Next, reduce the costs of stores, address translation, branch prediction,
-and arithmetic in Linux workloads.
+Reduce the costs of stores, address translation, branch prediction, and
+arithmetic in Linux workloads.
 
 1. Stores. Taking ownership of a single 32-byte sector without fetching its
    64-byte home line would need per-sector L2 validity tracking. Revisit
@@ -531,15 +558,12 @@ Start with the independent grant, credit and control paths.
    credits for push and no push from registered occupancy. Select the credit
    with the push enable and update pending dwords locally at acceptance.
    Preserve merge claims, twin allocation, zero stores and atomic exclusion.
-3. Form the ROB empty decision from parallel occupancy comparisons and
-   actual allocation and retirement widths. Check it independently of the
-   broader dispatch and rename changes.
-4. Predecode vector source masks and prepare the pop and stay conflict
+3. Predecode vector source masks and prepare the pop and stay conflict
    choices for FP contexts before vector sequence completion selects the
    next queue head.
-5. Form home victim protection per engine and way, then use the late veto
+4. Form home victim protection per engine and way, then use the late veto
    only to select the matching Put entry's state and lookup action.
-6. After the store-credit change, remeasure the drain paths. Where they
+5. After the store-credit change, remeasure the drain paths. Where they
    still limit the clock, split the buffer's payload capture from its
    acceptance bookkeeping and form drain and SQ invalidation matches in
    parallel before load lookup, issue and wakeup.
@@ -587,6 +611,100 @@ Recheck the remaining control paths as the design changes.
   target clock. Check the L2 hit and miss cost and repeat the linked
   protocol and performance checks.
 
+## SMP
+
+A second X3 hart is the proposed next major step after RVY integration,
+subject to a single-hart checkpoint at which performance work, cleanup, CI and
+closure at the target clock are complete. It also follows single-hart profile
+qualification, vector memory work and hardware misaligned-access
+qualification. Before changing SMP RTL, rerun the vector comparisons and
+reconcile the exception list, and freeze the requester's line-client IDs,
+masks, errors and backpressure contract. Keep the single-hart build
+cycle-identical through bring-up.
+
+Use one shared L2 and DDR interface at the
+[CPU boundary](hw/rtl/cpu_top/README.md). Put shared data, atomics, stacks,
+page tables and mailboxes in coherent DDR, and enforce one-hart ownership
+of writable BRAM. Plan for four harts by widening source, hart and transaction
+identities and resizing endpoint tables beyond the two-hart configuration.
+Include three-hart routing checks to catch assumptions about a unique peer.
+
+1. Keep the [protocol model](verif/smp/model/README.md) ahead of the RTL.
+   It explores independently scheduled request, probe, reply, write-back,
+   grant, completion and release channels with finite queues, and checks
+   ownership, the newest bytes, invalidation before conflicting grants,
+   write-back accounting and progress under stated fairness assumptions. The
+   RTL has to provide the service that the model assumes, and its proofs have
+   to show it.
+2. Carry hart identity through requests, reply routing, home completion
+   slots, line clients, `mhartid` and private CSRs. Check identity reuse,
+   same-number transactions from different harts and independent,
+   fair request and completion arbitration.
+3. Make the home probe every required L1D for hits, fills, atomics and
+   maintenance, including cold writes and both halves of full-line operations.
+   Accept each hart's probe replies independently and give write-back
+   acknowledgements independent return capacity, including with opposing
+   probe orders and full queues. Merge dirty data into the home before
+   granting permission. Carry peer invalidation through L0,
+   pending fills and returned loads until retirement, including replay and
+   LR/SC reservation loss.
+4. Verify two real L1Ds against the shared home in a cluster bench and bounded
+   proofs before duplicating the CPUs. Cover crossing reads, upgrades and
+   write-backs, cross-hart atomics, DMA and delayed replies with saturated
+   queues. Check returned bytes and drain through release, and compose the
+   checks with the CPU's observation and invalidation logic.
+5. Integrate two CPUs with per-hart timer compares and software interrupts,
+   APLIC and IMSIC routing, debug selection and secondary bare-metal start.
+   Keep probe and completion service available when a hart is parked or
+   halted. Check reset, private state and uncached response routing.
+6. Run two-hart bare-metal and debug tests and check RVWMO litmus outcomes
+   against a pinned model. Exercise cross-hart ordering, LR/SC and AMOs,
+   remote instruction and translation fences, DMA and simultaneous vector
+   and misaligned accesses. Run the peer-atomic cases with two independently
+   retiring harts and their L1Ds on one coherent home. Track peer ownership
+   probes, reservation invalidations and each hart's completions.
+
+   - Exercise word and doubleword acquire, release and RCsc ordering. In
+     release/acquire message passing, require the published data when the
+     reader sees the flag. Forbid both reads seeing zero in the store-buffering
+     tests, using release AMOs followed by acquire AMOs in one test and stores
+     and loads around `aqrl` AMOs in the other. Exercise both word lanes and
+     cold and resident lines.
+   - Require SC failure without a write after any peer store in the
+     reservation set, even when the peer restores the byte. Confirm both
+     stores install between LR retirement and SC selection. Test the reserved
+     address and the last byte of the set, with the first byte outside the set
+     as a control. Verify unrelated bytes by coherent readback.
+   - Require a constrained LR/SC loop to succeed while its peer reads with
+     ordinary loads or LR alone. Race two constrained increment loops and
+     require at least one success. Match installed increments to retired
+     successes and require distinct original values for successful SCs.
+
+7. Build and validate the two-hart X3 at the fixed target clock. Compare
+   direct and registered memory links, including their effect on latency.
+   Exercise cold and warm reset, debug, DMA, the NIC and recovery on the image
+   used for the performance measurements.
+8. Start the secondary through OpenSBI and test start, stop and restart.
+   Generate the device tree for both harts and boot Linux SMP through Debian
+   with concurrent work and interrupts on both CPUs.
+9. Measure reader latency, DMA throughput and queue pressure in the
+   always-probe design, then tune home capacity and arbitration. Prototype
+   filtering if exposed read-probe stalls suggest at least 5% of elapsed
+   cycles are recoverable. Use a conservative per-hart
+   indication that an L2 sector may be Modified. Skip a peer probe on a
+   resident `GetS` or LR only on a proved negative covering pending grants,
+   replacements and write-back. Keep normal probes for uncertain state and
+   retain all write-side invalidations. Require a repeatable end-to-end gain
+   of at least 3% on two relevant workloads over the tuned reference at the
+   target clock. Defer exact tag mirrors, earlier grants and direct L1D
+   transfers until measurements justify their separate ownership and
+   recovery work.
+
+Report single-hart cost and multi-hart scaling separately. Qualify the
+chosen image with at least eight hours of sustained two-hart Debian load,
+including vector, memory, network and DMA traffic and repeated recovery
+exercises.
+
 ## Possible future work
 
 - Inspect a hart after a fatal memory-error stop. The stop holds commit and
@@ -604,9 +722,8 @@ Recheck the remaining control paths as the design changes.
 - Extend the network receive test beyond the default ring size so it checks descriptor wrap.
 - The second DDR4 interface on the VCU118 could have its own memory
   controller.
-- Clocking the `BSCANE2` debug transport and bounding its toggle and held DMI
-  payload crossings on the VCU118, where the debug transport remains without
-  those bounds, to match `boards/x3/constr/cpu_clock_boundary.tcl`.
+- Bound the debug transport's cancel handshake crossings on the VCU118, to
+  match `boards/x3/constr/cpu_clock_boundary.tcl`.
 - A PCIe Gen3 x4 root complex between `soc_top` and PIPE, the PHY interface
   that ASIC PCIe PHYs also use, with a small wrapper for the FPGA's
   transceivers, so that Linux finds NVMe drives and other devices with its
@@ -623,11 +740,8 @@ Recheck the remaining control paths as the design changes.
   board or bridge board with an HDMI output.
 - Routing the ASIC flow in CI again, through a hierarchical flow: large
   blocks hardened separately and placed as macros.
-- A redesign three or four instructions wide, sized first with a
-  performance model
+- A redesign three or four instructions wide, after RVY integration, sized
+  first with a performance model
 - The hypervisor (H) extension
-- CHERI capabilities (RVY), following version 0.9.10.1 of the RISC-V CHERI
-  specification, with a capability tag controller and a software
-  revoker, so that the toolchains and Linux work for other RISC-V CHERI
-  cores also apply to FROST
-- Complete scalar Zkn and Zks with Zbkx, Zknh, Zkne, Zknd, Zksh and Zksed.
+- Complete scalar Zkn and Zks with Zknh, Zkne, Zknd, Zksh and Zksed, after
+  [`Zbkx`](#isa-alignment).
