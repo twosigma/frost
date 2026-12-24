@@ -1006,6 +1006,47 @@ endif
 EFFECTIVE_VERILATOR_THREADS := 1
 BUILD_ARGS += -j$(NUMBER_OF_CPU_CORES)
 
+# C++ compiler for the Verilator model: one bare executable name or absolute
+# path without spaces or shell metacharacters, taken from FROST_SIM_CXX. Unset
+# or empty means clang++ when it is on PATH and g++ otherwise. FROST_SIM_CXX=g++
+# selects GCC. The native runner (hw/sim/native) builds with g++ and does not
+# read this variable.
+override SIM_CXX := $(strip $(value FROST_SIM_CXX))
+ifeq ($(SIM_CXX),)
+override SIM_CXX := $(if $(shell command -v clang++ 2>/dev/null),clang++,g++)
+endif
+# Cleaning and listing coverage sources need no compiler, unless make also has
+# another goal.
+ifneq ($(filter-out clean clean-local coverage-sources,$(or $(MAKECMDGOALS),sim)),)
+override SIM_CXX_VALID := $(if $(findstring ',$(SIM_CXX)),,$(shell LC_ALL=C sh -c 'case "$$1" in (""|*[!A-Za-z0-9._+/-]*|*/|*//*) exit 1 ;; (/*) ;; (*/*|-*|.*|+*) exit 1 ;; esac' _ '$(SIM_CXX)' && printf ok))
+ifneq ($(SIM_CXX_VALID),ok)
+$(error FROST_SIM_CXX must name one compiler executable or absolute path without spaces or shell characters, not "$(SIM_CXX)")
+endif
+# Ask the preprocessor which compiler this is: Clang expands __clang__ to 1.
+override SIM_CXX_PROBE := $(strip $(shell out=$$(printf '__clang__\n' | '$(SIM_CXX)' -E -P -x c++ - 2>/dev/null) && printf 'OK %s\n' "$$out"))
+ifeq ($(SIM_CXX_PROBE),OK 1)
+override SIM_CXX_IS_CLANG := 1
+else ifeq ($(SIM_CXX_PROBE),OK __clang__)
+override SIM_CXX_IS_CLANG := 0
+else
+$(error FROST_SIM_CXX=$(SIM_CXX) did not preprocess C++; name a working compiler)
+endif
+# Command-line assignments override the g++ that verilated.mk selects.
+BUILD_ARGS += CXX=$(SIM_CXX) LINK=$(SIM_CXX)
+ifeq ($(SIM_CXX_IS_CLANG),1)
+# Clang reads the precompiled header with -include-pch and a .gch suffix. It
+# also warns about the GCC-only warning options in verilated.mk, and about the
+# doubled parentheses around comparisons in Verilator's generated C++.
+BUILD_ARGS += CFG_CXXFLAGS_PCH_I=-include-pch CFG_GCH_IF_CLANG=.gch
+COMPILE_ARGS += -CFLAGS -Wno-unknown-warning-option -CFLAGS -Wno-parentheses-equality
+# Verilator builds C sources, such as the SoftFloat wrapper, as C++. Clang
+# calls that deprecated for a .c file unless the language is named.
+ifneq ($(filter %.c,$(COMPILE_ARGS)),)
+COMPILE_ARGS += -CFLAGS -xc++
+endif
+endif
+endif
+
 # Extra Verilator arguments: parallel verilation and optional waveforms.
 # -Wno-UNOPTFLAT: Verilator calls a signal circular when some of its bits or
 #   fields feed others, as in the priority trees of the load queue and the INT
