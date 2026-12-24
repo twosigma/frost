@@ -4912,7 +4912,9 @@ integer model for BF16.
 - An FP instruction arrives in each of the first 27 clocks of a dot with a
   second FP instruction behind it. The bench pins the issue clocks of both for
   each joining form, with and without a dependency between them, and logs how
-  much a join delays the second.
+  much a join delays the second. With read-ahead enabled, a multiply must not
+  join in the last ten of these clocks. With a second dot or a load in place of
+  the second FP instruction, it must join in all of them.
 - In `vec_dot_fp_all`, `vfwmul.vf`, a `vfmacc.vv` that reads ahead and a BF16
   accumulate follow one dot in each order, with and without dependencies and a
   full flush. `vfwmul.vf` or `vfmacc.vv` joins the dot when it comes first. The

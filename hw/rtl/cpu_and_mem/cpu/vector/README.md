@@ -475,20 +475,25 @@ depends on the program. A dot followed by an independent FP instruction runs
 faster if that instruction arrives early. A joined instruction keeps the next
 FP instruction out until it has drained, while two FP instructions that run by
 themselves can overlap. An e32, m4 dot accepts a join in 25 successive clocks.
-The table gives the change in the issue clock of the next FP instruction, from
-a join in the first of these clocks to a join in the last. Negative numbers are
-gains.
+With read-ahead enabled, a multiply does not join in the last ten of them if an
+FP instruction is next in the queue. The table gives the change in the issue
+clock of that next FP instruction, from a join in the first accepted clock to a
+join in the last. Negative numbers are gains.
 
 | Joined instruction | Next FP instruction reads its result | Next FP instruction is independent |
 | --- | --- | --- |
 | `vfcvt.f.x.v` | -22 to +2 | -11 to +13 |
 | `vfmacc.vv` | -22 to +2 | -12 to +12 |
 | `vfwmul.vf` | -23 to +1 | -4 to +20 |
-| `vfmacc.vv`, read-ahead enabled | -10 to +14 | 0 to +24 |
-| `vfwmul.vf`, read-ahead enabled | -8 to +16 | +11 to +35 |
+| `vfmacc.vv`, read-ahead enabled | -10 to +4 | 0 to +14 |
+| `vfwmul.vf`, read-ahead enabled | -8 to +6 | +11 to +25 |
 
-A joined instruction does not read ahead, so enabling both options makes a late
-join more expensive. Other sequences keep their timing.
+A joined instruction does not read ahead, so enabling both options makes it more
+expensive for a multiply to join. In the last ten clocks a join would always
+delay the next FP instruction by more than waiting for the dot does, so the
+multiply waits. A load or another dot issues sooner behind a join. The queue
+does not show a waiting load, so the multiply still joins unless it sees an FP
+instruction next. Conversions and other sequences keep their timing.
 
 `vec_dot_fp_pair` and `vec_dot_fp_serial` compare both settings with an in-order
 reference and pin the clocks behind the table. `vec_dot_fp_all` runs the same
