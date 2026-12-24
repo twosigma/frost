@@ -46,6 +46,29 @@ proc check_vector_floorplan {} {
     } elseif {[llength $units]} {
         error "Scalar configuration has a vector hierarchy"
     }
+    if {[rvy_vector_enabled]} {
+        set soc [get_cells -quiet -hierarchical -filter {NAME =~ "u_frost_subsystem/*/cpu_and_memory_subsystem/soc" && !IS_PRIMITIVE}]
+        if {[llength $soc] != 1} {error "Expected one SoC hierarchy, found: $soc"}
+        set mac [get_cells -quiet -hierarchical -filter {NAME =~ "u_frost_subsystem/*/cpu_and_memory_subsystem/soc/*gen_nic_mac_10g.nic_mac" && !IS_PRIMITIVE}]
+        if {[llength $mac] != 1} {error "Expected one 10G MAC hierarchy, found: $mac"}
+        set blocks [get_property NAME [get_pblocks -quiet -of_objects $mac]]
+        if {"pblock_nic_mac" ni $blocks || "pblock_soc_any" in $blocks} {
+            error "Incorrect 10G MAC floorplan for $mac: $blocks"
+        }
+        # With the MAC in its own region, Vivado holds the rest of the SoC cell by
+        # cell and reports no region for the SoC itself.
+        set held [dict create]
+        foreach name [get_property NAME [get_cells -quiet -of_objects [get_pblocks pblock_soc_any]]] {
+            dict set held $name 1
+        }
+        if {![dict exists $held $soc]} {
+            foreach name [get_property NAME [get_cells $soc/*]] {
+                if {$name ne $mac && ![dict exists $held $name]} {
+                    error "Incorrect SoC floorplan: $name is not in pblock_soc_any"
+                }
+            }
+        }
+    }
 }
 
 # build.py --split-cluster-slr1: vcu118_cluster_slr1.xdc places the cluster
@@ -786,6 +809,11 @@ proc vcu118_vector_enabled {} {
     return $vector
 }
 
+# build.py --rvy --vector on the VCU118 also takes vcu118_rvy_vector.xdc.
+proc rvy_vector_enabled {} {
+    return [expr {[vcu118_vector_enabled] eq "1" && [getenv_default FROST_RVY 0] eq "1"}]
+}
+
 # build.py --memory-link-stages and --split-cluster-slr1. Every other board
 # builds the links as wires, so a stray setting must not reach its netlist.
 # Every step refuses a combination its board cannot build.
@@ -1048,6 +1076,7 @@ source [file join $script_directory nic_recovery.tcl]
 set rtl_file_list [file join $board_specific_directory ${board_name}_frost.f]
 set constraints_file [file join $board_specific_directory constr/${board_name}.xdc]
 set vector_constraints_file [file join $board_specific_directory constr/${board_name}_vector.xdc]
+set rvy_vector_constraints_file [file join $board_specific_directory constr/${board_name}_rvy_vector.xdc]
 set cluster_constraints_file [file join $board_specific_directory constr/${board_name}_cluster_slr1.xdc]
 if {$argc >= 6} {
     set software_mem_directory [file normalize [lindex $argv 5]]
@@ -1359,6 +1388,7 @@ if {$step eq "synth"} {
     read_xdc $constraints_file
     if {$board_name eq "vcu118" && [vcu118_vector_enabled] eq "1"} {
         read_xdc $vector_constraints_file
+        if {[rvy_vector_enabled]} {read_xdc $rvy_vector_constraints_file}
     }
     set_property top $top_level_module_name [current_fileset]
 
@@ -1518,6 +1548,7 @@ if {$step eq "synth"} {
         read_xdc $constraints_file
         if {[vcu118_vector_enabled] eq "1"} {
             read_xdc $vector_constraints_file
+            if {[rvy_vector_enabled]} {read_xdc $rvy_vector_constraints_file}
         }
         check_vector_floorplan
         if {[cluster_split_enabled $board_name]} {
@@ -1566,6 +1597,7 @@ if {$step eq "synth"} {
         read_xdc $constraints_file
         if {[vcu118_vector_enabled] eq "1"} {
             read_xdc $vector_constraints_file
+            if {[rvy_vector_enabled]} {read_xdc $rvy_vector_constraints_file}
         }
         check_vector_floorplan
         if {[cluster_split_enabled $board_name]} {

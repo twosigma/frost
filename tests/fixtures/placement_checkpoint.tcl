@@ -25,7 +25,19 @@ proc checkpoint_property {property object} {
     }
 }
 proc get_property {property object} {return [checkpoint_property $property $object]}
+# The 10G MAC has its own region, so Vivado holds the SoC's other children one by
+# one and reports no region for the SoC itself.
 proc get_cells {args} {
+    set soc u_frost_subsystem/frost/cpu_and_memory_subsystem/soc
+    if {[string match "*-of_objects pblock_soc_any" $args]} {
+        if {[info exists ::env(HOOK_BAD_SOC)]} {return $soc/u_uart}
+        return [list $soc/u_uart $soc/u_dma]
+    }
+    if {[string match {*/soc/\*} $args]} {
+        return [list $soc/u_uart $soc/gen_nic_mac_10g.nic_mac $soc/u_dma]
+    }
+    if {[string match *gen_nic_mac_10g* $args]} {return $soc/gen_nic_mac_10g.nic_mac}
+    if {[string match */soc* $args]} {return $soc}
     if {[string match *gen_vector_unit* $args]} {
         if {[vcu118_vector_enabled]} {return u_frost_subsystem/gen_vector_unit.u_vec_unit}
         return {}
@@ -34,6 +46,11 @@ proc get_cells {args} {
 }
 proc get_pblocks {args} {
     if {[info exists ::env(HOOK_BAD_FLOORPLAN)]} {return pblock_slr2}
+    if {[string match */gen_nic_mac_10g.nic_mac $args]} {
+        return [expr {[info exists ::env(HOOK_BAD_MAC)] ? "pblock_soc_any" : "pblock_nic_mac"}]
+    }
+    if {[string match */soc $args]} {return {}}
+    if {$args eq "pblock_soc_any"} {return pblock_soc_any}
     return pblock_vec_slr1
 }
 proc report_timing_summary {args} {

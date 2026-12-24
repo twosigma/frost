@@ -3772,6 +3772,7 @@ set directive AlternateRoutability
 set retiming 0
 set constraints_file boards/{board}/constr/{board}.xdc
 set vector_constraints_file boards/{board}/constr/{board}_vector.xdc
+set rvy_vector_constraints_file boards/{board}/constr/{board}_rvy_vector.xdc
 set read_xdc_files [list]
 proc read_xdc {{path}} {{ lappend ::read_xdc_files $path }}
 {tcl[env_proc:env_end]}
@@ -3906,6 +3907,95 @@ def test_synthesis_vector_generics(
         "-directive",
         "AlternateRoutability",
         *(arg for value in generics for arg in ("-generic", value)),
+    ]
+
+
+@pytest.mark.parametrize(
+    "board,vector,rvy,names",
+    [
+        ("vcu118", "0", None, ["vcu118"]),
+        ("vcu118", "0", "1", ["vcu118"]),
+        ("vcu118", "1", None, ["vcu118", "vcu118_vector"]),
+        ("vcu118", "1", "0", ["vcu118", "vcu118_vector"]),
+        ("vcu118", "1", "1", ["vcu118", "vcu118_vector", "vcu118_rvy_vector"]),
+        ("x3", "1", "1", ["x3"]),
+    ],
+)
+def test_synthesis_loads_the_rvy_vector_floorplan(
+    tmp_path: Path, board: str, vector: str, rvy: str | None, names: list[str]
+) -> None:
+    """Synthesis reads the SoC floorplan last, and only for VCU118 RVY with vector."""
+    options = {"FROST_VECTOR": vector}
+    if rvy is not None:
+        options["FROST_RVY"] = rvy
+    result = _run_synthesis_arguments(tmp_path, board, options)
+    assert result.returncode == 0, result.stderr
+    files = " ".join(f"boards/{board}/constr/{name}.xdc" for name in names)
+    assert f"XDC={files}" in result.stdout.splitlines()
+
+
+@pytest.mark.parametrize("held_by_name", (True, False))
+def test_rvy_vector_floorplan_moves_the_soc(tmp_path: Path, held_by_name: bool) -> None:
+    """The SoC gets every SLR and its 10G MAC SLR2, on the first load and on a reload."""
+    xdc = REPO_ROOT / "boards/vcu118/constr/vcu118_rvy_vector.xdc"
+    # read_xdc skips Tcl control flow, so the file must have none.
+    commands = [
+        line.split()[0]
+        for line in xdc.read_text().splitlines()
+        if line and line[0] not in " #}"
+    ]
+    assert set(commands) <= {
+        "expr",
+        "set",
+        "resize_pblock",
+        "add_cells_to_pblock",
+    }
+    soc = "u_frost_subsystem/frost/cpu_and_memory_subsystem/soc"
+    mac = f"{soc}/gen_cached_tier.gen_nic_mac_10g.nic_mac"
+    members = f"{soc} {soc}/uart {mac}" if held_by_name else ""
+    script = tmp_path / "floorplan.tcl"
+    script.write_text(f"""
+set region(pblock_slr2) [list u_frost_subsystem {members}]
+proc create_pblock {{name}} {{
+    if {{[info exists ::region($name)]}} {{error "$name exists"}}
+    set ::region($name) {{}}
+    return $name
+}}
+proc get_pblocks {{args}} {{
+    set name [lindex $args end]
+    if {{[info exists ::region($name)]}} {{return $name}}
+    if {{"-quiet" ni $args}} {{error "no $name"}}
+}}
+proc resize_pblock {{name option slrs}} {{puts "RESIZE $name $slrs"}}
+proc get_cells {{args}} {{
+    set at [lsearch $args -of_objects]
+    set is_mac [string match *gen_nic_mac_10g* $args]
+    if {{$at < 0}} {{return [expr {{$is_mac ? "{mac}" : "{soc}"}}]}}
+    set pattern [expr {{$is_mac ? "*gen_nic_mac_10g.nic_mac*" : "*/cpu_and_memory_subsystem/soc*"}}]
+    lsearch -all -inline $::region([lindex $args $at+1]) $pattern
+}}
+proc remove_cells_from_pblock {{name cells}} {{
+    if {{![llength $cells]}} {{error "no cells"}}
+    set ::region($name) [lmap c $::region($name) {{expr {{$c in $cells ? [continue] : $c}}}}]
+}}
+proc add_cells_to_pblock {{name cells}} {{
+    foreach c $cells {{if {{$c ni $::region($name)}} {{lappend ::region($name) $c}}}}
+}}
+source {{{xdc}}}
+source {{{xdc}}}
+puts "SLR2 $region(pblock_slr2)"
+puts "ANY $region(pblock_soc_any)"
+puts "MAC $region(pblock_nic_mac)"
+""")
+    result = subprocess.run(
+        ["tclsh", str(script)], capture_output=True, text=True, timeout=10
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        *["RESIZE pblock_soc_any SLR0 SLR1 SLR2", "RESIZE pblock_nic_mac SLR2"] * 2,
+        "SLR2 u_frost_subsystem",
+        f"ANY {soc}",
+        f"MAC {mac}",
     ]
 
 

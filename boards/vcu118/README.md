@@ -78,7 +78,10 @@ design, and the embedded boot ROM. It applies `constr/vcu118_vector.xdc` after
 vector-unit hierarchy (`gen_vector_unit.u_vec_unit`, including its register
 file) out of `pblock_slr2` into `pblock_vec_slr1` in SLR1. For `--vector`, the
 first routing pass uses `AggressiveExplore`, followed by up to three
-improving `AggressiveExplore` physical-optimization passes after routing. The
+improving `AggressiveExplore` physical-optimization passes after routing. With
+`--rvy` as well, `constr/vcu118_rvy_vector.xdc` follows it and lets the SoC
+peripherals leave SLR2, which the capability logic would otherwise fill; the
+10G MAC stays there, beside its transceiver. The
 default VCU118 build omits the vector unit and leaves `constr/vcu118.xdc`, the
 default scalar clock configuration, and the default implementation directives
 unchanged.

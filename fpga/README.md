@@ -322,7 +322,10 @@ without `--rvy`, and an X3 checkpoint records it
 
 The X3 RVY design includes the vector unit, as the design without RVY does, and
 the VCU118 one includes it with `--vector`. The unit checks each memory access
-against its authorising capability.
+against its authorising capability. With `--vector` the VCU118 build also
+applies `boards/vcu118/constr/vcu118_rvy_vector.xdc`, which lets the SoC
+peripherals, except the 10G MAC, leave SLR2 to make room there for the
+capability logic.
 
 The RVY design does not yet close timing at the VCU118's 200 MHz. On that
 board `--cpu-clock-hz 100000000` builds the scalar design for the MMCM's slower

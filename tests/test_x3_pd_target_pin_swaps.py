@@ -752,6 +752,102 @@ def test_vcu118_vector_checkpoint_constraint_reload(
 
 
 @pytest.mark.parametrize("step", ("opt", "place"))
+@pytest.mark.parametrize(
+    "vector,rvy,split,bad,expected",
+    [
+        ("0", None, False, None, ["vcu118"]),
+        ("0", "1", False, None, ["vcu118"]),
+        ("1", None, False, None, ["vcu118", "vcu118_vector"]),
+        ("1", "0", False, None, ["vcu118", "vcu118_vector"]),
+        ("1", "1", False, None, ["vcu118", "vcu118_vector", "vcu118_rvy_vector"]),
+        (
+            "1",
+            "1",
+            True,
+            None,
+            ["vcu118", "vcu118_vector", "vcu118_rvy_vector", "vcu118_cluster_slr1"],
+        ),
+        ("1", "1", False, "SOC", None),
+        ("1", "1", False, "MAC", None),
+    ],
+)
+def test_vcu118_rvy_vector_floorplan_reload(
+    tmp_path: Path,
+    step: str,
+    vector: str,
+    rvy: str | None,
+    split: bool,
+    bad: str | None,
+    expected: list[str] | None,
+) -> None:
+    """Only an RVY build with the vector unit loads the SoC floorplan, after the vector one."""
+    source = (
+        HOOK_MODEL.replace(
+            "open_checkpoint - close_design - read_checkpoint - set_param -",
+            "read_xdc - opt_design - open_checkpoint - close_design - read_checkpoint - set_param -",
+        )
+        .replace(
+            "set argv [list x3 place ExtraNetDelay_high fresh_input.dcp 0]",
+            f"set argv [list vcu118 {step} Explore checkpoint.dcp 0]",
+        )
+        .replace(
+            "source $::env(HOOK_SOURCE)",
+            """rename proc original_proc
+original_proc proc {name arguments body} {
+    if {$name in {check_cluster_floorplan check_cluster_crossings}} {set body [list trace $name]}
+    uplevel 1 [list original_proc $name $arguments $body]
+}
+source $::env(HOOK_SOURCE)""",
+        )
+    )
+    script = tmp_path / "hook.tcl"
+    script.write_text(source)
+    trace = tmp_path / "trace.txt"
+    trace.touch()
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("FROST_")
+    }
+    environment.update(
+        FROST_VECTOR=vector,
+        HOOK_TRACE=str(trace),
+        HOOK_SOURCE=str(REPO_ROOT / "fpga/build/build_step.tcl"),
+    )
+    if rvy is not None:
+        environment["FROST_RVY"] = rvy
+    if split:
+        environment.update(FROST_MEMORY_LINK_STAGES="2", FROST_SPLIT_CLUSTER_SLR1="1")
+    if bad is not None:
+        environment[f"HOOK_BAD_{bad}"] = "1"
+    result = subprocess.run(
+        ["tclsh", str(script)],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        name = {"SOC": "SoC", "MAC": "10G MAC"}[str(bad)]
+        assert f"Incorrect {name} floorplan" in result.stderr
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = trace.read_text().splitlines()
+    loaded = [
+        Path(command.split()[-1]).stem
+        for command in commands
+        if command.startswith("read_xdc ")
+    ]
+    assert loaded == expected
+    last_load = max(
+        i for i, command in enumerate(commands) if command.startswith("read_xdc ")
+    )
+    assert last_load < next(
+        i for i, command in enumerate(commands) if command.startswith(f"{step}_design ")
+    )
+
+
+@pytest.mark.parametrize("step", ("opt", "place"))
 @pytest.mark.parametrize("frost_vector", ("0", "1"))
 def test_vcu118_cluster_split_reloads_and_checks(
     tmp_path: Path, step: str, frost_vector: str
