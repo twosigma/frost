@@ -27,6 +27,7 @@ from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
+from config import RVY
 
 HALF_PS = 1500
 DDR = 0x8000_0000
@@ -127,6 +128,9 @@ class Bench:
                 int(dut.o_resp_valid.value) and int(dut.o_resp_id.value) == STORE + 1
             ),
             "read response",
+            # An RVY build clears the BRAM's capability tags after a CPU reset
+            # and takes no request until it has.
+            200 + (400 if RVY else 0),
         )
         return int(dut.o_resp_rdata.value) >> (8 * (address % 64)) & (1 << 64) - 1
 
