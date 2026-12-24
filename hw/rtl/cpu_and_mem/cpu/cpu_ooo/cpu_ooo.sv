@@ -31,6 +31,10 @@
 `ifndef FROST_CBO_INVAL_AS_FLUSH
 `define FROST_CBO_INVAL_AS_FLUSH 0
 `endif
+// -DFROST_MOV_LOAD_STEER=1 selects MOV_LOAD_STEER in the same way.
+`ifndef FROST_MOV_LOAD_STEER
+`define FROST_MOV_LOAD_STEER 0
+`endif
 module cpu_ooo #(
     // Build this module's reset leaves (the reset-leaf block below); 0 keeps one reset net.
     parameter bit RESET_LEAVES = 1'b0,
@@ -89,6 +93,11 @@ module cpu_ooo #(
     parameter bit VEC_FP_ROLLING = vec_pkg::FpRolling,
     // Issue an eligible vector FP instruction beside a live packed dot.
     parameter bit VEC_DOT_FP_PAIR = vec_pkg::DotFpPair,
+    // Give an LD paired behind ADD rd,x0,rs2 (the expanded C.MV) on its base
+    // rd the move's source as its base (frontend_control README). Off by
+    // default. Needs every register-file read port to return the same value
+    // for a register, written or not.
+    parameter bit MOV_LOAD_STEER = 1'(`FROST_MOV_LOAD_STEER),
     // The walker's line port carries the L1s' 32-byte lines.
     localparam int unsigned WalkLineBytes = 32
 ) (
@@ -678,6 +687,7 @@ module cpu_ooo #(
   // Dispatch source fields for RAT lookups and commit-bypass compares. Queued
   // builds use same-edge shadow copies per consumer; direct builds use the
   // bundle fields. rf_bypass_src_addr packs slot-2 rs3, rs2, rs1, then slot 1.
+  // Slot 2's rs1 is dispatch_base2 in all of them.
   logic [29:0] rf_bypass_src_addr;
   logic [riscv_pkg::RegAddrWidth-1:0] rat_int_src1_addr, rat_int_src2_addr;
   logic [riscv_pkg::RegAddrWidth-1:0] rat_int_src1_addr_2, rat_int_src2_addr_2;
@@ -699,6 +709,16 @@ module cpu_ooo #(
   riscv_pkg::from_if_to_pd_t from_if_to_pd_2;
   riscv_pkg::from_pd_to_id_t from_pd_to_id_2;
   riscv_pkg::from_id_to_ex_t from_id_to_ex_2;
+
+  // Slot 2's rs1 read index: its own rs1 field, or the move's rs2 for a pair
+  // that MOV_LOAD_STEER matches. Only register reads, rename lookups and the
+  // intra-bundle check use it; every packet keeps the original instruction.
+  logic [riscv_pkg::RegAddrWidth-1:0] dispatch_base2;
+  riscv_pkg::from_id_to_ex_t rf_packet_2;
+  always_comb begin
+    rf_packet_2 = from_id_to_ex_2;
+    rf_packet_2.instruction.source_reg_1 = dispatch_base2;
+  end
 
   // Debug mirrors that the cocotb tests read.
   logic [riscv_pkg::RasPtrBits-1:0] dbg_if_ras_checkpoint_tos  /* verilator public_flat_rd */;
@@ -1295,7 +1315,7 @@ module cpu_ooo #(
       .i_bypass_p0_addr  (bypass_p0_addr_q),
       .i_bypass_p1_addr  (bypass_p1_addr_q),
       .i_from_id_to_ex  (from_id_to_ex),
-      .i_from_id_to_ex_2(from_id_to_ex_2),
+      .i_from_id_to_ex_2(rf_packet_2),
       .i_bypass_src_addr(rf_bypass_src_addr),
       .o_int_rf_dispatch_rs1_data  (int_rf_dispatch_rs1_data),
       .o_int_rf_dispatch_rs2_data  (int_rf_dispatch_rs2_data),
@@ -1550,6 +1570,42 @@ module cpu_ooo #(
     if (rst_self) copy_ld_q <= 1'b0;
     else if (!pipeline_ctrl.stall) copy_ld_q <= copy_ld_go;
   end
+
+  // MOV_LOAD_STEER also matches ADD rd,x0,rs / LD rt,offset(rd), under the
+  // same qualification, and carries the LD's read index rather than a select:
+  // copy_ld means slot 1's rs1, which is x0 here. ID's own rs1 is the index
+  // for every other bundle. A move onto itself keeps its index, so dispatch's
+  // intra-bundle check still makes the LD wait for it.
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [riscv_pkg::RegAddrWidth-1:0] base2_go, base2_q;
+  /* verilator lint_on UNUSEDSIGNAL */
+  generate
+    if (MOV_LOAD_STEER) begin : gen_mov_load_steer
+      logic steer_go;
+      assign steer_go = decoded_packet_next_go.is_real && decoded_packet_next_go_2.is_real &&
+          !from_pd_to_id.illegal_instruction && !from_pd_to_id.fetch_fault &&
+          !from_pd_to_id_2.illegal_instruction && !from_pd_to_id_2.fetch_fault &&
+          from_pd_to_id.instruction.opcode == riscv_pkg::OPC_OP &&
+          from_pd_to_id.instruction.funct3 == 3'b000 &&
+          from_pd_to_id.instruction.funct7 == '0 &&
+          from_pd_to_id.instruction.source_reg_1 == '0 &&
+          from_pd_to_id.instruction.source_reg_2 != '0 &&
+          from_pd_to_id.instruction.dest_reg != '0 &&
+          from_pd_to_id.instruction.dest_reg == from_pd_to_id_2.instruction.source_reg_1 &&
+          from_pd_to_id_2.instruction.opcode == riscv_pkg::OPC_LOAD &&
+          from_pd_to_id_2.instruction.funct3 == 3'b011 &&
+          from_pd_to_id_2.instruction.dest_reg != '0;
+      assign base2_go = steer_go ? from_pd_to_id.instruction.source_reg_2 :
+          decoded_packet_next_go_2.instruction.source_reg_1;
+      always_ff @(posedge i_clk) begin
+        if (rst_self) base2_q <= '0;
+        else if (!pipeline_ctrl.stall) base2_q <= base2_go;
+      end
+    end else begin : gen_no_mov_load_steer
+      assign base2_go = decoded_packet_next_go_2.instruction.source_reg_1;
+      assign base2_q  = decoded_packet_2.instruction.source_reg_1;
+    end
+  endgenerate
 
   // With a decoded queue, decode runs ahead of dispatch without caching
   // operand values: the register-file and RAT ports are addressed by the
@@ -1873,21 +1929,71 @@ module cpu_ooo #(
            !decoded_packet_2.is_illegal_instruction && !decoded_packet_2.btb_predicted_taken);
 
       // Check the same complete buses that drive the split shadow select.
-      localparam int unsigned ShadowWidth = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 3;
-      logic [ShadowWidth-1:0] shadow_next, shadow_next_go, shadow_next_hold;
-      assign shadow_next = {
+      localparam int unsigned SliceWidth = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 3;
+      localparam int unsigned ShadowWidth = SliceWidth + (MOV_LOAD_STEER ? 5 : 0);
+      logic [SliceWidth-1:0] slice, slice_next, slice_next_go, slice_next_hold;
+      logic [SliceWidth-1:0] slice_out, slice_out_next;
+      logic [ShadowWidth-1:0] shadow, shadow_next, shadow_next_go, shadow_next_hold;
+      logic [ShadowWidth-1:0] shadow_out, shadow_out_next;
+      logic [riscv_pkg::RegAddrWidth-1:0] queue_base2_next;
+      assign slice = {
+        copy_ld_q, producer_vec_exc, producer_s2_vec, producer_vlc, producer_ctrl_2, producer_ctrl
+      };
+      assign slice_next = {
         pipeline_ctrl.stall ? copy_ld_hold : copy_ld_go,
         producer_vec_exc_next, producer_s2_vec_next, producer_vlc_next,
         producer_ctrl_next_2, producer_ctrl_next
       };
-      assign shadow_next_go = {
+      assign slice_next_go = {
         copy_ld_go, producer_vec_exc_next_go, producer_s2_vec_next_go,
         producer_vlc_next_go, producer_ctrl_next_go_2, producer_ctrl_next_go
       };
-      assign shadow_next_hold = {
+      assign slice_next_hold = {
         copy_ld_hold, producer_vec_exc_next_hold, producer_s2_vec_next_hold,
         producer_vlc_next_hold, producer_ctrl_next_hold_2, producer_ctrl_next_hold
       };
+      assign {dispatch_copy_ld, queue_vec_exc, queue_s2_vec, queue_vlc, queue_ctrl_2, queue_ctrl} =
+          slice_out;
+      assign {queue_copy_ld_next, queue_vec_exc_next, queue_s2_vec_next, queue_vlc_next,
+              queue_ctrl_next_2, queue_ctrl_next} = slice_out_next;
+      if (MOV_LOAD_STEER) begin : gen_base2_shadow
+        // The queue splits its shadow evenly between the late stall copies.
+        // One index bit at the end of each quarter, and two at the end of the
+        // last, leaves every other bit on the copy it uses without them.
+        function automatic logic [179:0] with_base2(input logic [174:0] bits,
+                                                    input logic [4:0] base2);
+          with_base2 = {
+            base2[4:3], bits[174:132], base2[2], bits[131:88], base2[1], bits[87:44], base2[0],
+            bits[43:0]
+          };
+        endfunction
+        initial begin
+          if (SliceWidth != 175 || riscv_pkg::FetchPaHoldCopies != 4)
+            $fatal(1, "cpu_ooo: MOV_LOAD_STEER places its index for a 175-bit slice and 4 copies");
+        end
+        // As for copy_ld_hold, a stalled ID must supply zero in reset.
+        wire [4:0] base2_hold = pipeline_ctrl.reset ? 5'd0 : base2_q;
+        assign shadow = with_base2(slice, base2_q);
+        assign shadow_next = with_base2(slice_next, pipeline_ctrl.stall ? base2_hold : base2_go);
+        assign shadow_next_go = with_base2(slice_next_go, base2_go);
+        assign shadow_next_hold = with_base2(slice_next_hold, base2_hold);
+        // The same layout, read back.
+        assign {dispatch_base2[4:3], slice_out[174:132], dispatch_base2[2], slice_out[131:88],
+                dispatch_base2[1], slice_out[87:44], dispatch_base2[0], slice_out[43:0]} =
+            shadow_out;
+        assign {queue_base2_next[4:3], slice_out_next[174:132], queue_base2_next[2],
+                slice_out_next[131:88], queue_base2_next[1], slice_out_next[87:44],
+                queue_base2_next[0], slice_out_next[43:0]} = shadow_out_next;
+      end else begin : gen_no_base2_shadow
+        assign shadow = slice;
+        assign shadow_next = slice_next;
+        assign shadow_next_go = slice_next_go;
+        assign shadow_next_hold = slice_next_hold;
+        assign slice_out = shadow_out;
+        assign slice_out_next = shadow_out_next;
+        assign dispatch_base2 = queue_ctrl_2.instruction.source_reg_1;
+        assign queue_base2_next = queue_ctrl_next_2.instruction.source_reg_1;
+      end
 
       decoded_bundle_queue #(
           .DEPTH(DECODED_QUEUE_DEPTH),
@@ -1902,10 +2008,7 @@ module cpu_ooo #(
           .i_advance(!pipeline_ctrl.stall),
           .i_valid(pd_valid_q && (decoded_packet.is_real || decoded_packet_2.is_real)),
           .i_packet({decoded_packet_2, decoded_packet}),
-          .i_shadow({
-            copy_ld_q, producer_vec_exc, producer_s2_vec, producer_vlc,
-            producer_ctrl_2, producer_ctrl
-          }),
+          .i_shadow(shadow),
           .i_shadow_next(shadow_next),
           .i_shadow_next_go(shadow_next_go),
           .i_shadow_next_hold(shadow_next_hold),
@@ -1917,14 +2020,8 @@ module cpu_ooo #(
           .o_full(decoded_queue_full),
           .o_valid(queue_valid),
           .o_packet({queue_packet_2, queue_packet}),
-          .o_shadow({
-            dispatch_copy_ld, queue_vec_exc, queue_s2_vec, queue_vlc, queue_ctrl_2, queue_ctrl
-          }),
-          .o_shadow_next({
-            queue_copy_ld_next,
-            queue_vec_exc_next, queue_s2_vec_next, queue_vlc_next,
-            queue_ctrl_next_2, queue_ctrl_next
-          }),
+          .o_shadow(shadow_out),
+          .o_shadow_next(shadow_out_next),
           .o_indirect_pending(decoded_queue_indirect_pending)
       );
 `ifndef SYNTHESIS
@@ -2018,8 +2115,9 @@ module cpu_ooo #(
       end
 `endif
       // Same-edge shadow source-address copies for INT RAT, FP RAT, and bypass
-      // fanout. Each loads the shadow's next value; the original fields still
-      // address register-file RAMs and dispatch.
+      // fanout. Each loads the shadow's next value; the original fields, with
+      // dispatch_base2 for slot 2's rs1, still address register-file RAMs and
+      // dispatch.
       (* dont_touch = "true" *)logic [19:0] rat_int_src_addr_q;
       (* dont_touch = "true" *)logic [29:0] rat_fp_src_addr_q;
       (* dont_touch = "true" *)logic [29:0] rf_bypass_src_addr_q;
@@ -2027,7 +2125,7 @@ module cpu_ooo #(
       assign shadow_src_addr_next = {
         queue_ctrl_next_2.instruction.funct7[6:2],
         queue_ctrl_next_2.instruction.source_reg_2,
-        queue_ctrl_next_2.instruction.source_reg_1,
+        queue_base2_next,
         queue_ctrl_next.instruction.funct7[6:2],
         queue_ctrl_next.instruction.source_reg_2,
         queue_ctrl_next.instruction.source_reg_1
@@ -2048,7 +2146,7 @@ module cpu_ooo #(
       assign shadow_src_addr = {
         queue_ctrl_2.instruction.funct7[6:2],
         queue_ctrl_2.instruction.source_reg_2,
-        queue_ctrl_2.instruction.source_reg_1,
+        dispatch_base2,
         queue_ctrl.instruction.funct7[6:2],
         queue_ctrl.instruction.source_reg_2,
         queue_ctrl.instruction.source_reg_1
@@ -2190,6 +2288,7 @@ module cpu_ooo #(
       assign dispatch_slot1_rs_select = '0;
       assign dispatch_vec_restart_forbidden = '0;
       assign dispatch_copy_ld = copy_ld_q;
+      assign dispatch_base2 = base2_q;
       assign from_id_to_ex = decoded_packet;
       assign from_id_to_ex_2 = decoded_packet_2;
       vec_lmul_legality u_vlc (
@@ -2205,7 +2304,7 @@ module cpu_ooo #(
       assign rf_bypass_src_addr = {
         from_id_to_ex_2.instruction.funct7[6:2],
         from_id_to_ex_2.instruction.source_reg_2,
-        from_id_to_ex_2.instruction.source_reg_1,
+        dispatch_base2,
         from_id_to_ex.instruction.funct7[6:2],
         from_id_to_ex.instruction.source_reg_2,
         from_id_to_ex.instruction.source_reg_1
@@ -2354,7 +2453,7 @@ module cpu_ooo #(
   logic [riscv_pkg::RegAddrWidth-1:0] fp_src1_addr_2, fp_src2_addr_2, fp_src3_addr_2;
   /* verilator lint_on UNUSEDSIGNAL */
   // Without the decoded queue the RAT lookups take dispatch's address
-  // outputs (the bundle's own source fields).
+  // outputs (the bundle's own source fields, dispatch_base2 for slot 2's rs1).
   if (DECODED_QUEUE_DEPTH == 0) begin : gen_rat_addr_from_dispatch
     assign rat_int_src1_addr = int_src1_addr;
     assign rat_int_src2_addr = int_src2_addr;
@@ -3542,6 +3641,32 @@ module cpu_ooo #(
                from_id_to_ex_2.instruction.dest_reg != '0));
     end
   end
+  // The same check for slot 2's read index, at each of its readers. The move
+  // is recognized from the decoded operation, not the encoding compared above.
+  logic dispatch_steers_base2;
+  assign dispatch_steers_base2 = MOV_LOAD_STEER &&
+      from_id_to_ex.is_real && from_id_to_ex_2.is_real &&
+      !from_id_to_ex.is_fetch_fault && !from_id_to_ex.is_illegal_instruction &&
+      !from_id_to_ex_2.is_fetch_fault && !from_id_to_ex_2.is_illegal_instruction &&
+      from_id_to_ex.instruction_operation == riscv_pkg::ADD &&
+      from_id_to_ex.instruction.source_reg_1 == '0 &&
+      from_id_to_ex.instruction.source_reg_2 != '0 &&
+      from_id_to_ex.instruction.dest_reg != '0 &&
+      from_id_to_ex.instruction.dest_reg == from_id_to_ex_2.instruction.source_reg_1 &&
+      from_id_to_ex_2.instruction_operation == riscv_pkg::LOAD &&
+      from_id_to_ex_2.instruction.funct3 == 3'b011 &&
+      from_id_to_ex_2.instruction.dest_reg != '0;
+  always_ff @(posedge i_clk) begin
+    if (reset_seen_q && !rst_self && rob_alloc_req_2.alloc_valid) begin
+      p_base2_index_exact :
+      assert (dispatch_base2 == (dispatch_steers_base2 ? from_id_to_ex.instruction.source_reg_2 :
+                                 from_id_to_ex_2.instruction.source_reg_1) &&
+              rf_packet_2.instruction.source_reg_1 == dispatch_base2 &&
+              rf_bypass_src_addr[19:15] == dispatch_base2 &&
+              rat_int_src1_addr_2 == dispatch_base2 && rat_fp_src1_addr_2 == dispatch_base2);
+      p_base2_steer_excludes_copy_ld : assert (!(dispatch_steers_base2 && dispatch_copy_ld));
+    end
+  end
 `endif
 
   dispatch #(
@@ -3580,7 +3705,7 @@ module cpu_ooo #(
       .i_fp_rs3_addr(from_id_to_ex.instruction.funct7[6:2]),
 
       // Slot-2 source register addresses (2-wide dispatch).
-      .i_rs1_addr_2(from_id_to_ex_2.instruction.source_reg_1),
+      .i_rs1_addr_2(dispatch_base2),
       .i_rs2_addr_2(from_id_to_ex_2.instruction.source_reg_2),
       .i_fp_rs3_addr_2(from_id_to_ex_2.instruction.funct7[6:2]),
 

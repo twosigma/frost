@@ -848,6 +848,58 @@ async def test_copy_ld_pre_rename_base(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_steered_ld_reads_move_source(dut: Any) -> None:
+    """ADD x21,x0,x9 / LD x9,0(x21) with x9 on the slot-2 read index.
+
+    cpu_ooo's MOV_LOAD_STEER replaces only i_rs1_addr_2. The LD then follows
+    x9's mapping, as the move's rs2 does, and its instruction word still names
+    x21. With the move onto itself the index is the move's destination and the
+    LD waits for the move.
+    """
+    dut_if = await _setup(dut)
+    dut_if.drive_rob_alloc_resp(alloc_ready=1, alloc_tag=12, full=0)
+    dut_if.drive_rob_alloc_resp_2(alloc_ready=1, alloc_tag=13, full=0)
+    dut.i_copy_ld.value = 0
+    for source, index in ((9, 9), (21, 21)):
+        dut_if.drive_instruction(
+            valid=True,
+            rs2_addr=source,
+            instruction_operation=ADD,
+            instruction=_make_instr(dest_reg=21, opcode=OPC_OP, source_reg_2=source),
+        )
+        dut_if.drive_instruction_2(
+            valid=True,
+            rs1_addr=index,
+            instruction_operation=LOAD,
+            instruction=_make_instr(
+                dest_reg=9, opcode=OPC_LOAD, funct3=0b011, source_reg_1=21
+            ),
+        )
+        for renamed in (0, 1):
+            for drive in (dut_if.drive_int_src2, dut_if.drive_int_src1_2):
+                drive(renamed=renamed, tag=31, value=0x100004000)
+            await dut_if.step()
+            copy = dut_if.read_int_rs_dispatch()
+            load = dut_if.read_mem_rs_dispatch_2()
+            assert copy["valid"] and load["valid"]
+            assert dut_if.rat_alloc_dest_reg == 21 and dut_if.rat_alloc_dest_reg_2 == 9
+            assert copy["src2_ready"] == 1 - renamed
+            if source == 21:
+                assert not load["src1_ready"] and load["src1_tag"] == 12
+                assert int(dut.o_bypass_valid_4.value) == 1
+                assert int(dut.o_bypass_tag_4.value) == 12
+                continue
+            assert load["src1_ready"] == 1 - renamed
+            assert int(dut.o_bypass_valid_4.value) == renamed
+            if renamed:
+                assert load["src1_tag"] == copy["src2_tag"] == 31
+                assert int(dut.o_bypass_tag_4.value) == int(dut.o_bypass_tag_2.value)
+                assert int(dut.o_bypass_tag_4.value) == 31
+            else:
+                assert load["src1_value"] == copy["src2_value"] == 0x100004000
+
+
+@cocotb.test()
 async def test_slot2_same_rs_full_for_2_stalls_bundle(dut: Any) -> None:
     """Same-RS bundles should stall when the room-for-2 signal is full."""
     dut_if = await _setup(dut)
