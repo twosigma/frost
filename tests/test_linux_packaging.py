@@ -930,7 +930,7 @@ def test_packer_dot4_flags_with_supplied_dtb(
         pytest.param(
             "riscv,isa-extensions",
             '"zvbc",',
-            '"zvbc", "zvdot4a8i0p7",',
+            '"zvbc", "zvqdotq0p1",',
             False,
             id="list-versioned",
         ),
