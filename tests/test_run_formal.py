@@ -1253,6 +1253,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_mem_guard", "prove_scoped"): 600,
     ("rs_mem_guard", "cover_broad"): 600,
     ("rs_mem_guard", "cover_scoped"): 600,
+    ("rs_mem_cooldown", "prove_cooldown_broad"): 300,
+    ("rs_mem_cooldown", "prove_cooldown_scoped"): 300,
+    ("rs_mem_cooldown", "cover_cooldown"): 300,
+    ("rs_mem_cooldown", "prove_store_wait"): 300,
+    ("rs_mem_cooldown", "prove_store_wait_default"): 300,
+    ("rs_mem_cooldown", "cover_store_wait"): 300,
     ("rs_mem_progress", "prove_wait"): 300,
     ("rs_mem_progress", "prove_cycles"): 300,
     ("rs_mem_progress", "prove_tags"): 300,
@@ -4153,6 +4159,20 @@ FORMAL_TARGETS = [
         tasks=("prove_broad", "prove_scoped", "cover_broad", "cover_scoped"),
     ),
     FormalTarget(
+        "rs_mem_cooldown.sby",
+        "With the short cooldown the back-to-back guard reopens after four quiet cycles, and "
+        "with either cooldown a ready FP store in the memory station waits for a bounded number "
+        "of other selections and cycles while the guard closes and reopens",
+        tasks=(
+            "prove_cooldown_broad",
+            "prove_cooldown_scoped",
+            "cover_cooldown",
+            "prove_store_wait",
+            "prove_store_wait_default",
+            "cover_store_wait",
+        ),
+    ),
+    FormalTarget(
         "rob_occupancy.sby",
         "The ROB holds at most its depth. For any live entry, at most 31 allocations are "
         "accepted behind it before it retires or a flush",
@@ -5983,6 +6003,30 @@ SBY_TASKS = [
         "cover_scoped",
         "With the FP-store scope on, the back-to-back guard closes for an FP store and stays "
         "open while FP work overlaps two memory operations without one",
+    ),
+    (
+        "prove_cooldown_broad",
+        "The guard reopens after four quiet cycles with the FP-store scope off",
+    ),
+    (
+        "prove_cooldown_scoped",
+        "The guard reopens after four quiet cycles with the FP-store scope on",
+    ),
+    (
+        "cover_cooldown",
+        "The guard closes, restarts its four quiet cycles on a new overlap and reopens",
+    ),
+    (
+        "prove_store_wait",
+        "A ready FP store's wait is bounded in tomasulo_wrapper with the short cooldown",
+    ),
+    (
+        "prove_store_wait_default",
+        "A ready FP store's wait is bounded in tomasulo_wrapper with the default cooldown",
+    ),
+    (
+        "cover_store_wait",
+        "Loads woken after the guard reopens pass a ready FP store, which then issues",
     ),
     (
         "prove16",

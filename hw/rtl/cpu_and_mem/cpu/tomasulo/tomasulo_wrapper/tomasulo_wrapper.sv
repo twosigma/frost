@@ -65,6 +65,9 @@ module tomasulo_wrapper #(
     // FP work closes the back-to-back guard only while MEM_RS holds an FP
     // store. When disabled, two resident memory operations of any kind do.
     parameter bit MEM_RS_FP_STORE_SCOPE = riscv_pkg::MemRsFpStoreScope,
+    // The guard reopens after 4 consecutive cycles without the overlap that
+    // closes it. When disabled, after 16.
+    parameter bit MEM_RS_FP_COOLDOWN_SHORT = riscv_pkg::MemRsFpCooldownShort,
     parameter bit PREPARE_LOAD_WHILE_BUSY = riscv_pkg::PrepareLoadWhileBusy,
     // Cached loads read memory during the store-queue probe (load_queue
     // PROBE_LAUNCH).
@@ -3207,9 +3210,11 @@ module tomasulo_wrapper #(
   // memory operations. The registered station count excludes stage 2.
   // MEM_RS_FP_STORE_SCOPE also requires one of them to be an FP store.
   // Early lane exports stay live; only their admission changes. Reopen
-  // after sixteen consecutive cycles without this overlap.
+  // after 16 consecutive cycles without this overlap, or after 4 with
+  // MEM_RS_FP_COOLDOWN_SHORT: one full count of the quiet counter.
+  localparam int unsigned B2bQuietBits = MEM_RS_FP_COOLDOWN_SHORT ? 2 : 4;
   (* max_fanout = 32 *) logic int_b2b_allow_q;
-  logic [3:0] b2b_quiet_count_q;
+  logic [B2bQuietBits-1:0] b2b_quiet_count_q;
   // A staged packet remains outstanding even when backpressure suppresses
   // the issue pulse. Use the station's registered valid directly.
   logic fp_rs_issue_staged;
@@ -7772,6 +7777,9 @@ module tomasulo_wrapper #(
 `endif
 `ifdef MEM_RS_GUARD_PROOF
   `include "rs_mem_guard.svh"
+`endif
+`ifdef MEM_RS_STORE_WAIT_PROOF
+  `include "rs_mem_store_wait.svh"
 `endif
 
 

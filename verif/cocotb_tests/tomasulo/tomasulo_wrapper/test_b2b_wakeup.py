@@ -25,7 +25,9 @@ tracks full-width operands and writes through checkpoint restore and tag reuse.
 """
 
 import struct
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 from itertools import product
 from typing import Any
 
@@ -105,6 +107,11 @@ class Op:
 def fp_store_scope(dut: Any) -> bool:
     """Return whether FP work closes the guard only while MEM_RS holds an FP store."""
     return bool(int(dut.MEM_RS_FP_STORE_SCOPE.value))
+
+
+def fp_quiet_edges(dut: Any) -> int:
+    """Return how many consecutive edges without overlap reopen the guard."""
+    return 4 if int(dut.MEM_RS_FP_COOLDOWN_SHORT.value) else 16
 
 
 def evaluate(program: dict[str, Op], label: str) -> int:
@@ -552,13 +559,14 @@ async def test_fp_memory_overlap_keeps_cdb_wakeup_and_restores_early_issue(
     iface.clear_all_fu_completes()
     saw_pipeline = False
     saw_empty_station_with_active_pipeline = False
+    reopen = fp_quiet_edges(dut)
     quiet_cycles = 0
     for _ in range(40):
         await Timer(1, unit="ps")
         idle_before_edge = bool(dut.fp_all_idle.value)
         await iface.step()
         quiet_cycles = quiet_cycles + 1 if idle_before_edge else 0
-        assert bool(dut.int_b2b_allow_q.value) == (quiet_cycles >= 16), quiet_cycles
+        assert bool(dut.int_b2b_allow_q.value) == (quiet_cycles >= reopen), quiet_cycles
         active = bool(dut.fp_pipe_active.value)
         saw_pipeline |= active
         if active and bool(dut.o_fp_rs_empty.value):
@@ -566,7 +574,7 @@ async def test_fp_memory_overlap_keeps_cdb_wakeup_and_restores_early_issue(
             assert not int(dut.int_b2b_allow_q.value)
     assert saw_pipeline and saw_empty_station_with_active_pipeline
     assert int(dut.int_b2b_allow_q.value)
-    cocotb.log.info("Verified 16 idle cycles before early wakeup resumes")
+    cocotb.log.info("Verified %d idle cycles before early wakeup resumes", reopen)
 
     resumed = {
         "a": Op("ADD", -1, 0x11),
@@ -636,7 +644,7 @@ async def test_fp_guard_reopens_below_two_memory_rows(dut: Any) -> None:
         await iface.step()
         assert not bool(dut.o_fp_rs_empty.value)
         assert iface.rs_count_for(RS_MEM) == 1
-        assert bool(dut.int_b2b_allow_q.value) == (quiet_cycles >= 16)
+        assert bool(dut.int_b2b_allow_q.value) == (quiet_cycles >= fp_quiet_edges(dut))
 
 
 @cocotb.test()
@@ -648,7 +656,8 @@ async def test_fp_guard_follows_memory_operation_class(dut: Any) -> None:
     and with one that issues once its data arrives. Every edge compares the
     guard with the rule: closed after an edge on which FP work overlaps two
     memory operations, one of them an FP store when the scope is on, and open
-    again after sixteen consecutive edges without that overlap.
+    again after sixteen consecutive edges without that overlap, or four with
+    the short cooldown.
     """
     iface, _ = await setup_test(dut)
     scoped = fp_store_scope(dut)
@@ -665,7 +674,8 @@ async def test_fp_guard_follows_memory_operation_class(dut: Any) -> None:
 
     fp_stores: set[int] = set()
     issued = []
-    quiet = 16
+    reopen = fp_quiet_edges(dut)
+    quiet = reopen
     closed_edges = 0
 
     async def step(count: int = 1) -> None:
@@ -674,10 +684,10 @@ async def test_fp_guard_follows_memory_operation_class(dut: Any) -> None:
             rows = iface.rs_count_for(RS_MEM)
             overlap = rows >= 2 and (bool(fp_stores) or not scoped)
             await iface.step()
-            quiet = 0 if overlap else min(quiet + 1, 16)
+            quiet = 0 if overlap else min(quiet + 1, reopen)
             closed_edges += overlap
             assert not bool(dut.o_fp_rs_empty.value)
-            assert bool(dut.int_b2b_allow_q.value) == (quiet == 16), (rows, quiet)
+            assert bool(dut.int_b2b_allow_q.value) == (quiet == reopen), (rows, quiet)
             issue = iface.read_rs_issue_for(RS_MEM)
             if issue["valid"]:
                 issued.append((issue["rob_tag"], issue["src2_value"]))
@@ -748,10 +758,12 @@ async def test_fp_guard_follows_memory_operation_class(dut: Any) -> None:
 
 
 @cocotb.test()
-@cocotb.parametrize(renew=(15, 16, 17))
-async def test_live_integer_wake_at_fp_guard_reopen(dut: Any, renew: int) -> None:
+@cocotb.parametrize(late=(-1, 0, 1))
+async def test_live_integer_wake_at_fp_guard_reopen(dut: Any, late: int) -> None:
     """Restore the second MEM_RS row just before, on or after the reopening edge."""
     iface, _ = await setup_test(dut)
+    reopen = fp_quiet_edges(dut)
+    renew = reopen + late
     iface.set_commit_hold(True)
     iface.set_all_fu_ready()
     fp = await iface.dispatch(
@@ -788,8 +800,35 @@ async def test_live_integer_wake_at_fp_guard_reopen(dut: Any, renew: int) -> Non
             use_imm=True,
         )
 
+    # MUL issues eight edges before the reopening edge. Its six-stage result
+    # reaches the registered CDB one edge before it, putting ADD on a live lane
+    # on the reopening edge with XOR waiting.
+    chain = {
+        reopen - 9: (RS_MUL, mul, "MUL", None, 3),
+        reopen - 8: (RS_INT, producer, "ADD", mul, 7),
+        reopen - 7: (RS_INT, consumer, "XOR", producer, 0x55),
+    }
+
+    def enter_chain(edge: int) -> None:
+        if edge in chain:
+            station, tag, op, source, constant = chain[edge]
+            iface.drive_rs_dispatch(
+                station,
+                rob_tag=tag,
+                op=OPS[op],
+                src1_ready=source is None,
+                src1_tag=source or 0,
+                src1_value=EXTERNAL[1] if source is None else 0,
+                src2_ready=True,
+                src2_value=constant,
+                src3_ready=True,
+            )
+
     # The square root stays busy throughout. Only the store with independent
     # data leaves MEM_RS, starting the quiet interval with one row occupied.
+    # It leaves on edge 0. A short cooldown needs the chain before that edge,
+    # so the memory port stays closed until then.
+    iface.set_fu_ready(RS_MEM, min(chain) >= 0)
     iface.drive_rs_dispatch(
         RS_FP,
         rob_tag=fp,
@@ -804,36 +843,21 @@ async def test_live_integer_wake_at_fp_guard_reopen(dut: Any, renew: int) -> Non
         store(tag)
         await iface.step()
     iface.clear_rs_dispatch()
-    assert iface.rs_count_for(RS_MEM) == 2
-    await iface.step()
+    for edge in range(min(0, *chain), 1):
+        assert iface.rs_count_for(RS_MEM) == 2
+        iface.set_fu_ready(RS_MEM, edge == 0)
+        enter_chain(edge)
+        await iface.step()
+        iface.clear_rs_dispatch()
     assert iface.rs_count_for(RS_MEM) == 1 and not dut.int_b2b_allow_q.value
     assert int(dut.b2b_quiet_count_q.value) == 0
 
-    # MUL issues on edge 8. Its six-stage result reaches the registered CDB
-    # on edge 15, putting ADD on a live lane on edge 16 with XOR waiting.
-    chain = {
-        7: (RS_MUL, mul, "MUL", None, 3),
-        8: (RS_INT, producer, "ADD", mul, 7),
-        9: (RS_INT, consumer, "XOR", producer, 0x55),
-    }
     product = EXTERNAL[1] * 3
     value = product + 7
     issues = []
     results = []
-    for edge in range(1, 25):
-        if edge in chain:
-            station, tag, op, source, constant = chain[edge]
-            iface.drive_rs_dispatch(
-                station,
-                rob_tag=tag,
-                op=OPS[op],
-                src1_ready=source is None,
-                src1_tag=source or 0,
-                src1_value=EXTERNAL[1] if source is None else 0,
-                src2_ready=True,
-                src2_value=constant,
-                src3_ready=True,
-            )
+    for edge in range(1, reopen + 9):
+        enter_chain(edge)
         if edge == renew:
             store(second)
         await iface.step()
@@ -841,11 +865,11 @@ async def test_live_integer_wake_at_fp_guard_reopen(dut: Any, renew: int) -> Non
         assert dut.fp_busy.value
         assert iface.rs_count_for(RS_MEM) == 1 + (edge >= renew)
         # The guard samples the resident count before the edge.
-        assert bool(dut.int_b2b_allow_q.value) == (16 <= edge <= renew), edge
-        if edge == 16:
+        assert bool(dut.int_b2b_allow_q.value) == (reopen <= edge <= renew), edge
+        if edge == reopen:
             assert iface.rs_count == 1
             assert int(dut.int_b2b_lane_valid.value) & 1
-            assert bool(int(dut.int_b2b_lane_admitted.value) & 1) == (renew >= 16)
+            assert bool(int(dut.int_b2b_lane_admitted.value) & 1) == (late >= 0)
         for issue in (iface.read_rs_issue(), iface.read_int_rs_issue_2()):
             if issue["valid"]:
                 issues.append((edge, issue["rob_tag"]))
@@ -857,7 +881,7 @@ async def test_live_integer_wake_at_fp_guard_reopen(dut: Any, renew: int) -> Non
                 assert not packet.exception
                 results.append((packet.tag, packet.value))
     assert [tag for _, tag in issues] == [producer, consumer], issues
-    assert issues[0][0] == 16, issues
+    assert issues[0][0] == reopen, issues
     assert iface.rs_empty
     assert results == [(mul, product), (producer, value), (consumer, value ^ 0x55)], (
         results
@@ -989,6 +1013,33 @@ def double(value: float) -> int:
     return int.from_bytes(struct.pack(">d", value), "big")
 
 
+async def allocate_and_dispatch(
+    iface: Any,
+    tick: Callable[[], Awaitable[None]],
+    request: AllocationRequest,
+    rs_type: int,
+    op: str,
+    **operands: Any,
+) -> int:
+    """Allocate and dispatch an operation on the edge that ``tick`` takes."""
+    # The response follows the flush input, which may have just dropped.
+    await Timer(1, unit="ps")
+    ready, tag, _ = iface.read_alloc_response()
+    assert ready
+    iface.drive_alloc_request(request)
+    if request.dest_valid:
+        iface.drive_rat_rename(request.dest_rf, request.dest_reg, tag)
+    iface.drive_rs_dispatch(
+        rs_type, rob_tag=tag, op=OPS[op], src3_ready=True, **operands
+    )
+    await tick()
+    iface.record_allocated_tags(tag)
+    iface.clear_alloc_request()
+    iface.clear_rat_rename()
+    iface.clear_rs_dispatch()
+    return tag
+
+
 async def replace_squashed_fp_store(iface: Any, dut: Any, gap: int) -> tuple[int, bool]:
     """Squash an FP store and its producer ``gap`` cycles after the store enters.
 
@@ -1053,26 +1104,7 @@ async def replace_squashed_fp_store(iface: Any, dut: Any, gap: int) -> tuple[int
         if request["en"]:
             iface.drive_lq_mem_response(request["addr"] ^ pattern, dword=True)
 
-    async def enter(
-        request: AllocationRequest, rs_type: int, op: str, **operands: Any
-    ) -> int:
-        """Allocate and dispatch an operation on the same edge."""
-        # The response follows the flush input, which may have just dropped.
-        await Timer(1, unit="ps")
-        ready, tag, _ = iface.read_alloc_response()
-        assert ready
-        iface.drive_alloc_request(request)
-        if request.dest_valid:
-            iface.drive_rat_rename(request.dest_rf, request.dest_reg, tag)
-        iface.drive_rs_dispatch(
-            rs_type, rob_tag=tag, op=OPS[op], src3_ready=True, **operands
-        )
-        await tick()
-        iface.record_allocated_tags(tag)
-        iface.clear_alloc_request()
-        iface.clear_rat_rename()
-        iface.clear_rs_dispatch()
-        return tag
+    enter = partial(allocate_and_dispatch, iface, tick)
 
     async def add(left: float, right: float, source: int | None = None) -> int:
         return await enter(
@@ -1272,6 +1304,181 @@ async def test_fp_store_reusing_squashed_tags_issues_once(dut: Any) -> None:
     assert stale == [0] + [1] * 5 + [0] * 7, stale
     # The sweep reaches past the broadcast that woke the squashed store.
     assert captured == [False] * 11 + [True] * 2, captured
+
+
+@cocotb.test()
+@cocotb.parametrize(cooldown=(True, False))
+async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
+    dut: Any, cooldown: bool
+) -> None:
+    """Younger loads pass a ready FP store until the ROB is full, then it issues.
+
+    Seven older loads hold the lower rows when the store enters row 7 with its
+    data, and the memory port accepts one operation in five cycles. A ready
+    younger load takes each row that frees. Whenever the guard is open, an
+    integer addition wakes one of those loads on an admitted lane, and an FP
+    addition then closes the guard.
+
+    The store's bounds come from the ROB and the fixed issue order. The guard
+    only delays early wakeups, so the length of its quiet interval must not
+    matter to them. The second run keeps the quiet counter full, which reopens
+    the guard on the first edge without overlap, and checks the same bounds.
+    """
+    iface, _ = await setup_test(dut)
+    scoped = fp_store_scope(dut)
+    row = MEM_ROWS - 1
+    load_base, store_base, value = 0x2000, 0x3000, double(-2.75)
+    station = dut.u_mem_rs
+    reopen = fp_quiet_edges(dut)
+    quiet = reopen
+    selected: list[int] = []
+    requests: list[int] = []
+    writes: list[tuple[int, int, int]] = []
+    # The load that waits for each addition, then those a lane has woken.
+    consumers: dict[int, int] = {}
+    woken: set[int] = set()
+    store: int | None = None
+    loads = cycles = closings = early_openings = woken_first = 0
+
+    async def tick() -> None:
+        """Pace the port, check the guard and answer one cycle's requests."""
+        nonlocal quiet, cycles, closings, early_openings, woken_first
+        waiting = store is not None and store not in selected
+        cycles += waiting
+        iface.set_fu_ready(
+            RS_MEM, cycles % PORT_PERIOD == 0 if waiting else store is not None
+        )
+        if not cooldown:
+            dut.b2b_quiet_count_q.value = reopen - 1
+        await Timer(1, unit="ps")
+        overlap = (
+            not dut.fp_all_idle.value
+            and iface.rs_count_for(RS_MEM) >= 2
+            and (waiting or not scoped)
+        )
+        for lane in range(2):
+            tag = int(dut.int_b2b_lane_tag.value) >> 5 * lane & (ROB_ENTRIES - 1)
+            if int(dut.int_b2b_lane_admitted.value) >> lane & 1 and tag in consumers:
+                woken.add(consumers.pop(tag))
+        if station.issue_fire.value:
+            tag = int(station.rs_rob_tag[int(station.issue_idx.value)].value)
+            selected.append(tag)
+            woken_first += waiting and tag in woken
+            woken.discard(tag)
+        write = iface.read_sq_mem_write()
+        if write["en"]:
+            writes.append((write["addr"], write["data"], write["byte_en"]))
+        request = iface.read_lq_mem_request()
+        was_open = bool(dut.int_b2b_allow_q.value)
+        await iface.step()
+        iface.clear_sq_mem_write_done()
+        if write["en"]:
+            iface.drive_sq_mem_write_done()
+        if request["en"]:
+            requests.append(request["addr"])
+            iface.drive_lq_mem_response(request["addr"], dword=True)
+        quiet = 0 if overlap else min(quiet + 1, reopen)
+        is_open = bool(dut.int_b2b_allow_q.value)
+        assert is_open == (quiet == reopen if cooldown else quiet > 0), (cycles, quiet)
+        closings += was_open and not is_open
+        early_openings += is_open and quiet < reopen
+
+    enter = partial(allocate_and_dispatch, iface, tick)
+
+    async def load(source: int | None = None) -> int:
+        nonlocal loads
+        offset = 8 * loads
+        loads += 1
+        return await enter(
+            make_int_req(rd=4),
+            RS_MEM,
+            "LOAD",
+            src1_ready=source is None,
+            src1_tag=source or 0,
+            src1_value=load_base if source is None else 0,
+            src2_ready=True,
+            use_imm=True,
+            imm=offset,
+            mem_size=3,
+            mem_signed=False,
+        )
+
+    iface.set_all_fu_ready()
+    for _ in range(row):
+        await load()
+    store = await enter(
+        FP_STORE,
+        RS_MEM,
+        "STORE_FP",
+        src1_ready=True,
+        src1_value=store_base,
+        src2_ready=True,
+        src2_value=value,
+        use_imm=True,
+        mem_size=3,
+        mem_signed=False,
+    )
+    assert int(station.rs_rob_tag[row].value) == store
+
+    paired = False
+    while store not in selected:
+        assert cycles <= MOST_CYCLES, selected
+        is_open = bool(dut.int_b2b_allow_q.value)
+        if iface.rob_full:
+            await tick()
+        elif is_open and paired:
+            paired = False
+            await enter(
+                make_fp_req(fd=3),
+                RS_FP,
+                "FADD_D",
+                src1_ready=True,
+                src1_value=double(1.0),
+                src2_ready=True,
+                src2_value=double(2.0),
+            )
+            await tick()
+        elif iface.lq_full or iface.rs_count_for(RS_MEM) == MEM_ROWS:
+            await tick()
+        elif is_open and iface.rob_count < ROB_ENTRIES - 1:
+            paired = True
+            addition = await enter(
+                make_int_req(rd=5),
+                RS_INT,
+                "ADD",
+                src1_ready=True,
+                src1_value=load_base - row,
+                src2_ready=True,
+                src2_value=row,
+            )
+            consumers[addition] = await load(addition)
+        else:
+            await load()
+    passes = len(selected) - 1
+    dut._log.info(
+        "%d loads first, %d of them woken on a lane, in %d cycles; "
+        "guard closed %d times and opened early on %d edges",
+        passes,
+        woken_first,
+        cycles,
+        closings,
+        early_openings,
+    )
+    # Nothing younger retires before the store, so the ROB ends the loads.
+    assert iface.rob_full
+    assert cycles <= MOST_CYCLES and passes <= MOST_PASSES
+    assert closings >= 3 and woken_first >= 3
+    assert bool(early_openings) != cooldown
+
+    # The store writes memory once, and each load reads its own address once.
+    for _ in range(300):
+        if iface.rob_empty and iface.sq_empty:
+            break
+        await tick()
+    assert iface.rob_empty and iface.sq_empty and iface.lq_empty
+    assert len(selected) == loads + 1
+    assert writes == [(store_base, value, 0xFF)]
+    assert sorted(requests) == [load_base + 8 * index for index in range(loads)]
 
 
 @cocotb.test()

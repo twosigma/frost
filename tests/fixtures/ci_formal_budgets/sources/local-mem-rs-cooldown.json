@@ -1,0 +1,5 @@
+{
+  "local-mem-rs-cooldown": {
+    "description": "Separate runs of the quiet interval and store wait proofs in the pinned development image on a loaded host. Each time is the formal runner's wall time rounded up to a second. Memory is the highest container cgroup use seen while the task ran, sampled 20 times a second. The two cover tasks ran twice, and each keeps its higher figures."
+  }
+}

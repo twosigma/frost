@@ -2994,6 +2994,9 @@ package riscv_pkg;
   // 1: FP work closes the integer back-to-back guard only while MEM_RS holds
   // an FP store. 0: it closes the guard whenever MEM_RS holds two operations.
   localparam bit MemRsFpStoreScope = 1'b0;
+  // 1: that guard reopens after 4 consecutive cycles without the overlap that
+  // closes it. 0: after 16.
+  localparam bit MemRsFpCooldownShort = 1'b0;
   localparam int unsigned FpRsDepth = 6;  // Every FP compute operation (3 sources)
   // Dispatch done-repair: register copies of the six repair requests, one per
   // station that captures repaired values (INT_RS, MUL_RS, MEM_RS), so each
