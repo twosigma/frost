@@ -1973,6 +1973,7 @@
   "ptw_pbmt_alias:bmc_128g": ["design 0 read 1: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=37 riscv_pkg.sv"],
   "ptw_pbmt_alias:bmc_16g": ["design 0 read 1: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=34 riscv_pkg.sv"],
   "ptw_pbmt_alias:bmc_1g": ["design 0 read 1: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv"],
+  "ptw_pbmt_alias:bmc_2g": ["design 0 read 1: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv"],
   "ptw_pbmt_alias:bmc_32g": ["design 0 read 1: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=35 riscv_pkg.sv"],
   "ptw_pbmt_alias:bmc_4g": ["design 0 read 1: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=32 riscv_pkg.sv"],
   "ptw_pbmt_alias:bmc_64g": ["design 0 read 1: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=36 riscv_pkg.sv"],

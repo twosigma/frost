@@ -11,6 +11,17 @@ module test_ddr_width_config;
     assert (riscv_pkg::fetch_verdict(addr).bare_fault0);
   endtask
 
+  // A DDR byte's Svpbmt alias is inside the physical width, outside the PMA
+  // map and names that byte.
+  task automatic check_alias(input logic [63:0] addr);
+    logic [63:0] alias_addr;
+    alias_addr = addr | riscv_pkg::PbmtAliasOffset;
+    assert (alias_addr < (64'(1) << riscv_pkg::PhysAddrBits));
+    assert (riscv_pkg::pma_pbmt_alias_ok(alias_addr));
+    assert (riscv_pkg::pbmt_alias_real(alias_addr) == addr);
+    check_rejected(alias_addr);
+  endtask
+
   task automatic check_next_page(input logic [63:0] addr);
     logic [63:0] next_page;
     next_page = (addr & ~64'hfff) + 64'h1000;
@@ -25,8 +36,16 @@ module test_ddr_width_config;
     else $fatal(1, "DDR AXI offset width disagrees with configured capacity");
     assert (riscv_pkg::PhysAddrBits ==
             ((riscv_pkg::DdrCapacityLog2Bytes == 30) ? 32 :
+             (riscv_pkg::DdrCapacityLog2Bytes == 31) ? 33 :
              riscv_pkg::DdrCapacityLog2Bytes + 1))
-    else $fatal(1, "physical width must include the nonzero DDR base");
+    else $fatal(1, "physical width must include the DDR alias");
+    assert (riscv_pkg::PbmtAliasCoverLimit ==
+            ((riscv_pkg::DdrCapacityLog2Bytes <= 31) ? riscv_pkg::DdrLimit :
+             (64'(1) << riscv_pkg::DdrCapacityLog2Bytes)));
+    check_alias(riscv_pkg::DdrBase);
+    check_alias(riscv_pkg::PbmtAliasCoverLimit - 64);
+    assert (!riscv_pkg::pma_pbmt_alias_ok(riscv_pkg::DdrBase + riscv_pkg::PbmtAliasOffset - 8));
+    assert (!riscv_pkg::pma_pbmt_alias_ok(riscv_pkg::PbmtFaultLimit));
     assert (riscv_pkg::pma_cached_ok(riscv_pkg::DdrBase));
     assert (riscv_pkg::pma_cached_ok(riscv_pkg::DdrLimit - 64));
     assert (!riscv_pkg::pma_cached_ok(riscv_pkg::DdrBase - 64));

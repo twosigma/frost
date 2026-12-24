@@ -1726,9 +1726,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="svpbmt_test",
         nic_mac_clocks=False,
-        description="Svpbmt at 2 GiB: DDR access faults, page-permission precedence and device mappings",
+        description=(
+            "Svpbmt at 2 GiB, with the alias above 4 GiB: NC and IO pages of each size "
+            "over both ends of DDR, PMA overrides, refused leaves, page-permission "
+            "precedence and device mappings"
+        ),
         extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "31"),),
-        verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=31", "--assert"),
+        # The sparse DDR model reaches the top of the 2 GiB window.
+        verilator_extra_args=(
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",
+            "-DFROST_WIDE_DDR_TEST",
+            "--assert",
+        ),
     ),
     "svpbmt_bus_error": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -11107,7 +11116,8 @@ TEST_REGISTRY["vec_util_matrix"] = replace(
 # entry above for existing callers; all entries use the same byte-level
 # bridge test, including the last representable line and +4 GiB separation.
 for _capacity_log2 in (30, 31, 32, 33, 34, 35, 37):
-    _physical_bits = max(32, _capacity_log2 + 1)
+    # The SoC's PhysAddrBits, which also holds the Svpbmt alias of DDR.
+    _physical_bits = 33 if _capacity_log2 == 31 else max(32, _capacity_log2 + 1)
     TEST_REGISTRY[f"line_port_axi_bridge_{1 << (_capacity_log2 - 30)}g"] = (
         CocotbRunConfig(
             python_test_module="cocotb_tests.cache.test_line_port_axi_bridge",

@@ -49,8 +49,9 @@
 #define PTE_V 1ul
 #define PTE_EXEC (PTE_V | (1ul << 3) | (1ul << 6)) /* X, A */
 
-/* A physical successor can overflow even though the next virtual page
- * maps to another valid DDR line. Demand both words of the final window. */
+/* The physical successor of the final line can lie outside DDR even though the
+ * next virtual page maps to another valid DDR line. Demand both words of the
+ * final window. */
 static int translated_straddle(uintptr_t first_pa)
 {
     volatile unsigned long *root = (volatile unsigned long *) ROOT_PA;

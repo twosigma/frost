@@ -3,6 +3,7 @@ bmc_small no_alias
 bmc_relocated no_alias relocated
 cover_relocated no_alias relocated
 bmc_1g
+bmc_2g
 bmc_4g
 bmc_8g
 bmc_16g
@@ -24,6 +25,7 @@ bmc_small: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=28 riscv_pkg.sv
 # Start DDR just beyond the first 2 MiB of a 1 GiB leaf.
 relocated: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=28 -DFROST_PMA_CACHED_BASE=64'h8020_1000 riscv_pkg.sv
 bmc_1g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv
+bmc_2g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv
 bmc_4g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=32 riscv_pkg.sv
 bmc_8g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=33 riscv_pkg.sv
 bmc_16g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=34 riscv_pkg.sv

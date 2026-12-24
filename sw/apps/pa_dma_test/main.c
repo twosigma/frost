@@ -134,6 +134,8 @@ int main(void)
         failures++;
     }
     unsigned phys_bits = 64u - (unsigned) __builtin_clzl(DDR_END - 1ul);
+    if (FROST_DDR_CAPACITY_LOG2_BYTES == 31)
+        phys_bits = 33u; /* the Svpbmt alias above DDR adds a bit */
     uint64_t invalid_alias = (1ul << phys_bits) | LOW_SENTINEL;
     ctrl = run(SRC_ADDR, invalid_alias, 32u, STATUS_ADDR);
     if (!(ctrl & DMA_ENGINE_STATUS_ERROR) || (ctrl & DMA_ENGINE_STATUS_DONE) ||

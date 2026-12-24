@@ -2280,9 +2280,7 @@ def test_board_loader_configuration(board: str, capacity: int, clock: int) -> No
             loader.board_clock_freq(board, {"FROST_CPU_CLK_HZ": "250000000"})
 
 
-@pytest.mark.parametrize(
-    "app", ["memerr_readback", "svpbmt_cmo_test", "x3_ue_each_ddr_read"]
-)
+@pytest.mark.parametrize("app", ["memerr_readback", "x3_ue_each_ddr_read"])
 def test_loader_refuses_apps_requiring_x3_memory_features(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], app: str
 ) -> None:

@@ -30,7 +30,7 @@ STRADDLE_VA = 0x4000_0FFC
 SECOND_PA = 0x8100_4000
 
 
-async def _run_fetch(dut: Any, *, wider_address: bool) -> None:
+async def _run_fetch(dut: Any, *, room_for_successor: bool) -> None:
     platform = dut.cpu_and_memory_subsystem
     hart = platform.cpu.hart
     soc = platform.soc
@@ -73,12 +73,11 @@ async def _run_fetch(dut: Any, *, wider_address: bool) -> None:
                     lookahead |= bool(int(provider.i_line_after_ok.value))
                 if pc == STRADDLE_VA and int(provider.i_need_word1.value):
                     assert pa0 == 0xFFFF_FFFC and int(provider.i_pa1.value) == SECOND_PA
-                    carry = int(provider.load_line_carry.value)
-                    assert carry == int(not wider_address)
+                    # The successor line is a physical address at both sizes;
+                    # at 2 GiB it lies past DDR, and only PMA rejects it.
+                    assert not int(provider.load_line_carry.value)
                     if not demand:
-                        cocotb.log.info(
-                            "Sv39 demand %#x -> %#x carry=%d", pa0, SECOND_PA, carry
-                        )
+                        cocotb.log.info("Sv39 demand %#x -> %#x", pa0, SECOND_PA)
                     demand = True
             if (
                 demand
@@ -153,7 +152,7 @@ async def _run_fetch(dut: Any, *, wider_address: bool) -> None:
         "L2 instruction training addresses %s", [hex(a) for a in if_training]
     )
     ddr_base = 0x8000_0000
-    ddr_limit = ddr_base + (4 if wider_address else 2) * (1 << 30)
+    ddr_limit = ddr_base + (4 if room_for_successor else 2) * (1 << 30)
     for (name, addresses), count in zip(buses.items(), bare_counts, strict=True):
         expected_entry = AXI_ENTRY if name == "CPU AR" else ENTRY
         assert expected_entry in addresses[:count], f"{name} missed Bare entry"
@@ -161,7 +160,7 @@ async def _run_fetch(dut: Any, *, wider_address: bool) -> None:
             assert ddr_base <= address < ddr_limit, (
                 f"{name} outside DDR at {address:#x}"
             )
-        if wider_address:
+        if room_for_successor:
             assert SUCCESSOR in addresses[:count], (
                 f"{name} missed legal successor {SUCCESSOR:#x}"
             )
@@ -172,11 +171,11 @@ async def _run_fetch(dut: Any, *, wider_address: bool) -> None:
 
 @cocotb.test()
 async def fetch_prefetch_physical_limit_carry(dut: Any) -> None:
-    """Reject wrapped prefetch and require the translated second word despite carry."""
-    await _run_fetch(dut, wider_address=False)
+    """Reject a prefetch past 2 GiB of DDR and require the translated second word."""
+    await _run_fetch(dut, room_for_successor=False)
 
 
 @cocotb.test()
 async def fetch_prefetch_physical_limit_carry_4g(dut: Any) -> None:
     """Check both requests with room for the physical successor in DDR."""
-    await _run_fetch(dut, wider_address=True)
+    await _run_fetch(dut, room_for_successor=True)

@@ -520,7 +520,6 @@ syncs and removes a root file to check NFS recovery.
 
 Stage selection follows `--board`. The `bootrom` stage is specific to VCU118.
 `memerr_readback` requires the X3's CPU-visible ECC reader.
-`svpbmt_cmo_test` requires the DDR aliases on X3.
 The `bootrom` stage requires FSBL, OpenSBI, a device tree and U-Boot in flash.
 It requires the ROM's FSBL CRC verification, the FSBL's verified boot chain
 and handoff, then the U-Boot banner and `frost=> ` prompt, in that order.
@@ -536,9 +535,9 @@ To place the program in cached DDR as well, select the stage with
 `vec_state_test` is registered for both X3 and VCU118. Pass `--vector` with
 `--board vcu118` for a VCU118 vector image. The runner adds vector-unit
 stages, except `vec_bf16_test`, which only X3 takes, and uses the vector
-build's CPU clock. Name the stages to run because the default includes
-`vec_mem_test`, whose NC DDR checks require the X3 alias, and
-`vec_dot4_q4_bench`, which fails unless `VLEN` is 256. For example, run
+build's CPU clock. The default includes `vec_dot4_q4_bench`, which fails
+unless `VLEN` is 256, so on a 128-bit or 512-bit build name the stages to
+run, for example
 `./fpga/hw_regression.py --board vcu118 --vector hello_world vec_state_test`.
 Run the CoreMark-PRO sweep directly with
 `./fpga/sweep_coremark_pro.py --board vcu118 -v0 --loader-extra=--vector`.

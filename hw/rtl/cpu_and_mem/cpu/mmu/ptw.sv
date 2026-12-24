@@ -40,10 +40,10 @@
  *     1000, bits 60:54, PBMT (62:61) in a non-leaf,
  *     PBMT = 3 in a leaf, and a nonzero PBMT in a leaf while menvcfg.PBMTE,
  *     sampled when the walk starts, is clear (Svpbmt).
- *   - an NC or IO leaf overlapping any cached DDR with no uncached alias, or
- *     the alias window itself (riscv_pkg "Svpbmt") => DFAULT_ACCESS with the
- *     leaf payload, so the requester checks page permissions before applying
- *     this PMA refusal.
+ *   - an NC or IO leaf overlapping any cached DDR with no uncached alias, the
+ *     alias window itself or, at 2 GiB, the addresses between DDR and the
+ *     window (riscv_pkg "Svpbmt") => DFAULT_ACCESS with the leaf payload, so
+ *     the requester checks page permissions before applying this PMA refusal.
  * A NAPOT leaf (Svnapot, 64 KiB) answers the 4 KiB page walked: its PPN[3:0]
  * is VPN[3:0], and it computes the alias below from that PPN.
  * A clean leaf answers DFAULT_NONE with {pbmt, ppn, level, RWXUDG} and echoes
@@ -614,7 +614,8 @@ module ptw #(
   logic f_g_reserved, f_g_invalid, f_g_leaf, f_g_misaligned, f_g_a0;
   // Svpbmt: the leaf's PBMT field, whether the reserved encodings or a
   // disabled extension fault it, whether NC or IO overlaps DDR without an
-  // alias or the alias window, and whether the leaf's own PPN is in the window.
+  // alias or the window region [PbmtAliasCoverLimit, PbmtFaultLimit), and
+  // whether the leaf's own PPN is in the window.
   logic [1:0] f_g_pbmt;
   logic f_g_pbmt_reserved, f_g_pbmt_ddr, f_g_pbmt_refused, f_g_pbmt_window;
   logic [63:0] f_g_base, f_g_bytes;
@@ -725,8 +726,8 @@ module ptw #(
           p_page_pbmt_zero : assert (o_resp.pbmt == 2'd0);
         end
         // An access fault comes from a refused PTE address (no PTE was read
-        // for it) or from NC or IO over DDR without an alias or over the alias
-        // window.
+        // for it) or from NC or IO over DDR without an alias or over the window
+        // region [PbmtAliasCoverLimit, PbmtFaultLimit).
         if (o_resp.fault_kind == riscv_pkg::DFAULT_ACCESS && f_pte_seen && ($past(
                 state_q
             ) == PTW_DECODE)) begin

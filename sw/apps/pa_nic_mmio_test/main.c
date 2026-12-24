@@ -81,9 +81,11 @@ int main(void)
     if (FROST_DDR_CAPACITY_LOG2_BYTES >= 31 && FROST_DDR_CAPACITY_LOG2_BYTES <= 35) {
         const uint64_t low_rx = 0x80004000ul;
         /* The physical port spans one bit more than the capacity exponent
-         * because DDR starts at 2 GiB. At 2 GiB its first invalid address is
-         * also the end of the DDR aperture. A rejected write keeps both halves. */
-        const uint64_t outside_port = 1ul << (FROST_DDR_CAPACITY_LOG2_BYTES + 1);
+         * because DDR starts at 2 GiB, and two bits more at 2 GiB, where the
+         * Svpbmt alias lies above DDR. A rejected write keeps both halves. */
+        const unsigned port_bits =
+            FROST_DDR_CAPACITY_LOG2_BYTES == 31 ? 33u : FROST_DDR_CAPACITY_LOG2_BYTES + 1u;
+        const uint64_t outside_port = 1ul << port_bits;
         nic_write64(NIC_RX_BASE64, outside_port);
         nic_write64(NIC_TX_BASE64, outside_port);
         if (base_readback(NIC_RX_BASE64) != rx || base_readback(NIC_TX_BASE64) != tx) {

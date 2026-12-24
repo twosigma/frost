@@ -26,9 +26,9 @@ device trees do not advertise by default.
 Misaligned loads and stores in cached memory run in hardware. The core
 implements the `Zicbom`, `Zicbop` and `Zicboz` cache-block extensions, scalar
 `Zbc`, `Zbkb` and `Zbkc`, AIA (`Smaia`, `Ssaia`), state enables, `Sscofpmf`,
-pointer masking (`Ssnpm`, `Supm`) and `Svvptc`. The X3 supports `Svpbmt`; on
-the VCU118, NC and IO mappings of DDR fault. BF16 (`Zfbfmin`, and on vector
-builds `Zvfbfmin` and `Zvfbfwma`) is on by default, with `=0` build opt-outs.
+pointer masking (`Ssnpm`, `Supm`), `Svpbmt` (with the VCU118's uncached DDR
+alias above 4 GiB) and `Svvptc`. BF16 (`Zfbfmin`, and on vector builds
+`Zvfbfmin` and `Zvfbfwma`) is on by default, with `=0` build opt-outs.
 
 The SoC has a coherent 10GbE NIC, and Debian 13 boots from an NFS root. A
 [standalone C++ Verilator runner](hw/sim/native/README.md) simulates the RTL
@@ -49,9 +49,6 @@ and reuses passing simulation and proof results whose inputs are unchanged.
   [Linux performance](#linux-performance) list candidates.
 - Close the X3 design at its target clock. See
   [X3 closure at the target clock](#x3-closure-at-the-target-clock).
-- Give the VCU118 an uncached DDR alias above 4 GiB, which needs a physical
-  address wider than 32 bits. It makes `Svpbmt` work over DDR and completes
-  RVB23S64 on that board. This work is in progress.
 - Qualify the [profile strings](README.md#profile-strings) on the X3, as
   described under
   [RVA23 profile and the vector extension](#rva23-profile-and-the-vector-extension).
@@ -156,11 +153,9 @@ are `Zabha`, `Zacas`, `Ziccamoc`, `Zama16b`, `Zicfilp`, `Zicfiss`, `Sv48`,
 `Sv57`, `Zkr`, `Svadu`, `Sdtrig`, and `Sspm`.
 
 Svpbmt: NC and IO mappings over DDR reach it through an alias region, which
-the VCU118's 2 GiB map lacks; the VCU118 device tree omits `svpbmt`. An alias
-above 4 GiB closes that gap
-([near-term work](#single-hart-performance-closure-and-profiles)). An internal
-uncached attribute that keeps the real address would remove the alias
-altogether; it is deferred.
+takes physical addresses outside the PMA map (on the VCU118, a 33rd address
+bit). An internal uncached attribute that keeps the real address would remove
+the alias and that cost; it is deferred.
 
 Cached vector reads train the L2 stream prefetcher. Improve the vector memory
 path with paired 64-byte transfers within one authorized command, full-line

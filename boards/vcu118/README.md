@@ -81,7 +81,8 @@ vector device trees (`dts/frost_vcu118_vector.dts` and `--vector` on
 `frost_boot_image.py` and `load_software.py`) advertise V, Zvbb, Zvbc,
 Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfbfmin, Zvfbfwma, Zvfh,
 Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, Zvqdotq,
-Zvl32b, Zvl64b, Zvl128b and Zvl256b, and omit `svpbmt`.
+Zvl32b, Zvl64b, Zvl128b and Zvl256b. The scalar and vector trees both list
+`svpbmt`.
 
 ### Cluster memory in SLR1
 
@@ -173,12 +174,23 @@ controller through SmartConnect. The `ddr_ecc` stage reads the controller's
 ECC registers through a JTAG control window at region offset `0x80000000`.
 The CPU's memory error unit reports DDR AXI errors.
 
-Svpbmt NC and IO mappings of DDR raise an access fault on this 2 GiB map:
-its 32-bit physical address space has no room for an uncached DDR alias.
-The VCU118 device tree and boot image therefore omit `svpbmt`, so OpenSBI
-leaves `menvcfg.PBMTE` clear and Linux does not emit PBMT page attributes.
-Bare-metal device mappings support NC and IO attributes.
-The `svpbmt_cmo_test` application requires the DDR aliases.
+Physical addresses are 33 bits, and the 2 GiB of DDR has two views:
+
+| Physical address | View |
+|------------------|------|
+| `0x0_8000_0000` to `0x0_FFFF_FFFF` | DDR, cached |
+| `0x1_8000_0000` to `0x1_FFFF_FFFF` | The same DDR, uncached: the Svpbmt alias, at the DDR address plus 4 GiB |
+
+For an Svpbmt NC or IO page over DDR, the page-table walker returns the alias
+address, with bit 32 set. The SoC sends each access to the alias through the
+coherent DMA port at the DDR address, so both views use the same 31-bit region
+offsets and the DDR interface never sees an alias address. The alias is not in
+the PMA map. An untranslated access to it raises an access fault, and so does an
+access through a page-table leaf whose own frame is in the alias or in the
+unused range `0x1_0000_0000` to `0x1_7FFF_FFFF`. The VCU118 device trees and
+boot image list `svpbmt`, so OpenSBI sets `menvcfg.PBMTE` and Linux can use
+PBMT page attributes. Pair a DTB that lists `svpbmt` with an FPGA image built
+with this alias; an older 2 GiB image faults NC and IO mappings over DDR.
 
 The CPU performs plain misaligned loads and stores to cached DDR in hardware
 by default. Misaligned accesses to low BRAM or mapped device registers raise
@@ -283,10 +295,11 @@ and regression commands.
 ./fpga/build/build.py vcu118 --vector
 ```
 
-Repeat the programming command above before loading applications. Name the
-stages to run because `vec_mem_test` in the default list requires the X3 DDR
-alias. See [stage selection](../../fpga/README.md#hardware-regression) for the
-standalone CoreMark-PRO sweep.
+Repeat the programming command above before loading applications. On a
+128-bit or 512-bit build, name the stages to run, because `vec_dot4_q4_bench`
+in the default list needs VLEN 256. See
+[stage selection](../../fpga/README.md#hardware-regression) for the standalone
+CoreMark-PRO sweep.
 
 ```bash
 python3 fpga/load_software/load_software.py vcu118 vec_state_test --vector

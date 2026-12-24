@@ -1663,19 +1663,71 @@ package riscv_pkg;
       PmaDevice01Limit > PmaDevice2Limit ? PmaDevice01Limit : PmaDevice2Limit;
   localparam longint unsigned PmaAddressLimit =
       PmaMemoryLimit > PmaDeviceLimit ? PmaMemoryLimit : PmaDeviceLimit;
-  // At least 32 bits keeps the fixed-width ISA/debug and legacy SoC ports
-  // available; an external map can grow the physical fabric up to 56 bits.
-  localparam int unsigned PhysAddrBits = $clog2(
-      PmaAddressLimit
-  ) > 32 ? $clog2(
-      PmaAddressLimit
-  ) : 32;
   localparam bit PmaUsesFrostMap = (`FROST_PMA_LEGACY_DEVICE_STORES != 0) &&
       DdrBase == 64'h8000_0000 &&
       PmaUncachedBase == 0 && PmaUncachedBytes == 262144 && PmaUncachedExecBytes == 131072 &&
       PmaDevice0Base == 64'h4000_0000 && PmaDevice0Bytes == 64'h31000 &&
       PmaDevice1Base == 64'h4400_0000 && PmaDevice1Bytes == 64'h400000 &&
       PmaDevice2Base == 64'h4800_0000 && PmaDevice2Bytes == 64'h200000;
+
+  // ---------------------------------------------------------------------------
+  // Svpbmt: the uncached alias of DDR
+  // ---------------------------------------------------------------------------
+  // A page whose leaf PTE has PBMT = NC or IO over cached DDR must not be
+  // cached. The walker gives such a leaf the PPN of its alias: the same DDR
+  // byte with bit PbmtAliasBit set, in an otherwise unused part of the
+  // physical space. The window is not part of the PMA map: an untranslated
+  // access to it and a leaf whose own PPN names it are access faults (the
+  // pma_* map decodes below refuse a PMA leaf, and the walker an NC or IO
+  // one). Only the PPN the walker gives an NC or IO leaf over DDR names it, and
+  // the MMUs classify that access as MMIO. NC/IO loads over the alias or low
+  // BRAM issue at the ROB head and bypass caches and store forwarding. The
+  // LQ passes PBMT=IO to the router as LqReadDevice. IO is non-idempotent
+  // even over RAM, so the router parks it until committed stores drain and
+  // the interrupt/debug shield is up. NC memory can issue live and replay.
+  // Alias stores retire after their bus response; NC/IO low-BRAM stores are
+  // buffered and can retire before it. Every NC/IO data access leaves the
+  // core with Device attributes and its own byte address and size, over low
+  // BRAM as over the alias. Device registers use the full device
+  // mechanism regardless of PBMT. The load queue's PMA check accepts the alias
+  // for MMIO entries. soc_top turns an alias access into one single-beat transfer
+  // of the real DDR address through the coherent DMA port, so it is coherent
+  // with cacheable copies of the same bytes (the L1D is probed, dirty data
+  // merged) and leaves nothing in the hart's caches.
+  // The window sits in physical space that the PMA map does not use:
+  //   For 1 GiB of DDR (c = 30), bit 30 aliases the full DDR window
+  //     to [0xC000_0000, 0x1_0000_0000), within 32 bits.
+  //   For 2 GiB (c = 31), DDR ends at 4 GiB, so bit 32 aliases the full DDR
+  //     window to [0x1_8000_0000, 0x2_0000_0000), and PhysAddrBits is 33.
+  //   c >= 32 (PhysAddrBits = c + 1): bit c; DDR below 2**c aliases to
+  //     [2**c + 2**31, 2**(c+1)). The top 2 GiB of the DDR window,
+  //     [2**c, 2**c + 2**31), has no alias: the walker answers an NC or IO
+  //     leaf there with an access fault (an implementation PMA override,
+  //     norm:Svpbmt_impl_may_override_pmas). For example, a 64 GiB window
+  //     (c = 36) aliases its first 62 GiB.
+  //   For c < 30 or a map other than FROST's, NC and IO leaves over DDR raise
+  //     an access fault.
+  localparam bit PbmtAliasEnabled = PmaUsesFrostMap && DdrCapacityLog2Bytes >= 30;
+  localparam int unsigned PbmtAliasBit = (DdrCapacityLog2Bytes <= 30) ? 30 :
+      (DdrCapacityLog2Bytes == 31) ? 32 : DdrCapacityLog2Bytes;
+  // DDR addresses in [DdrBase, PbmtAliasCoverLimit) have an alias.
+  localparam longint unsigned PbmtAliasCoverLimit = !PbmtAliasEnabled ? DdrBase :
+      (DdrCapacityLog2Bytes <= 31) ? DdrLimit : (64'(1) << DdrCapacityLog2Bytes);
+  localparam longint unsigned PbmtAliasOffset = 64'(1) << PbmtAliasBit;
+  // An NC or IO leaf may not name any address in
+  // [PbmtAliasCoverLimit, PbmtFaultLimit): DDR without an alias and, on maps
+  // with an alias, the window and any unused addresses below it (c = 31).
+  localparam longint unsigned PbmtFaultLimit =
+      PbmtAliasEnabled ? PbmtAliasCoverLimit + PbmtAliasOffset : DdrLimit;
+
+  // The physical width covers the PMA map and the alias window, which ends at
+  // PbmtFaultLimit. At least 32 bits keeps the fixed-width ISA/debug and
+  // legacy SoC ports available; an external map can grow the physical fabric
+  // up to 56 bits.
+  localparam longint unsigned PhysAddrLimit =
+      PbmtFaultLimit > PmaAddressLimit ? PbmtFaultLimit : PmaAddressLimit;
+  localparam int unsigned PhysAddrBits = $clog2(PhysAddrLimit) > 32 ? $clog2(PhysAddrLimit) : 32;
+
   // Low BRAM: loads, stores and atomics reach all 2**LowBramAddrBits bytes;
   // instruction fetch reaches only the first 2**LowBramCodeAddrBits, the
   // code region the instruction memory holds (soc_top sizes it from
@@ -1865,54 +1917,8 @@ package riscv_pkg;
   endfunction
 
   // ---------------------------------------------------------------------------
-  // Svpbmt: the uncached alias of DDR
+  // Svpbmt: decoding the uncached alias of DDR (PbmtAliasBit, above)
   // ---------------------------------------------------------------------------
-  // A page whose leaf PTE has PBMT = NC or IO over cached DDR must not be
-  // cached. The walker gives such a leaf the PPN of its alias: the same DDR
-  // byte with bit PbmtAliasBit set, in an otherwise unused part of the
-  // physical space. The window is not part of the PMA map: an untranslated
-  // access to it and a leaf whose own PPN names it are access faults (the
-  // pma_* map decodes below refuse a PMA leaf, and the walker an NC or IO
-  // one). Only the PPN the walker gives an NC or IO leaf over DDR names it, and
-  // the MMUs classify that access as MMIO. NC/IO loads over the alias or low
-  // BRAM issue at the ROB head and bypass caches and store forwarding. The
-  // LQ passes PBMT=IO to the router as LqReadDevice. IO is non-idempotent
-  // even over RAM, so the router parks it until committed stores drain and
-  // the interrupt/debug shield is up. NC memory can issue live and replay.
-  // Alias stores retire after their bus response; NC/IO low-BRAM stores are
-  // buffered and can retire before it. Every NC/IO data access leaves the
-  // core with Device attributes and its own byte address and size, over low
-  // BRAM as over the alias. Device registers use the full device
-  // mechanism regardless of PBMT. The load queue's PMA check accepts the alias
-  // for MMIO entries. soc_top turns an alias access into one single-beat transfer
-  // of the real DDR address through the coherent DMA port, so it is coherent
-  // with cacheable copies of the same bytes (the L1D is probed, dirty data
-  // merged) and leaves nothing in the hart's caches.
-  // The window sits in the unused top of the physical space, so the physical
-  // width does not grow:
-  //   For 1 GiB of DDR (c = 30), bit 30 aliases the full DDR window
-  //     to [0xC000_0000, 0x1_0000_0000).
-  //   c >= 32 (PhysAddrBits = c + 1): bit c; DDR below 2**c aliases to
-  //     [2**c + 2**31, 2**(c+1)). The top 2 GiB of the DDR window,
-  //     [2**c, 2**c + 2**31), has no alias: the walker answers an NC or IO
-  //     leaf there with an access fault (an implementation PMA override,
-  //     norm:Svpbmt_impl_may_override_pmas). For example, a 64 GiB window
-  //     (c = 36) aliases its first 62 GiB.
-  //   For c < 30, c = 31 or a map other than FROST's, NC and IO leaves
-  //     over DDR raise an access fault.
-  localparam bit PbmtAliasEnabled =
-      PmaUsesFrostMap && (DdrCapacityLog2Bytes == 30 || DdrCapacityLog2Bytes >= 32);
-  localparam int unsigned PbmtAliasBit = (DdrCapacityLog2Bytes <= 30) ? 30 : DdrCapacityLog2Bytes;
-  // DDR addresses in [DdrBase, PbmtAliasCoverLimit) have an alias.
-  localparam longint unsigned PbmtAliasCoverLimit = !PbmtAliasEnabled ? DdrBase :
-      (DdrCapacityLog2Bytes <= 30) ? DdrLimit : (64'(1) << DdrCapacityLog2Bytes);
-  localparam longint unsigned PbmtAliasOffset = 64'(1) << PbmtAliasBit;
-  // An NC or IO leaf may not name any address in
-  // [PbmtAliasCoverLimit, PbmtFaultLimit): DDR without an alias and, on maps
-  // with an alias, the window, which starts where DDR ends.
-  localparam longint unsigned PbmtFaultLimit =
-      PbmtAliasEnabled ? PbmtAliasCoverLimit + PbmtAliasOffset : DdrLimit;
-
   // The alias window: bit PbmtAliasBit set and the address without it inside
   // the covered DDR range (which also bounds every higher bit).
   function automatic logic pma_pbmt_alias_ok(input logic [XLEN-1:0] addr);

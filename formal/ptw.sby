@@ -7,8 +7,8 @@ bmc_resp_errors bmc_mode base resp_errors
 cover_resp_errors cover_mode base resp_errors
 bmc_wide bmc_mode wide
 cover_wide cover_mode wide
-bmc_2g bmc_mode noalias
-cover_2g cover_mode noalias
+bmc_2g bmc_mode ddr2g std_cover
+cover_2g cover_mode ddr2g std_cover
 bmc_external bmc_mode external
 cover_external cover_mode external
 
@@ -51,8 +51,9 @@ base: read -formal -sv riscv_pkg.sv
 base: read -formal -sv ptw.sv
 wide: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=36 riscv_pkg.sv
 wide: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=36 ptw.sv
-noalias: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv
-noalias: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=31 ptw.sv
+# The 2 GiB tasks use the VCU118 window, whose alias is above 4 GiB.
+ddr2g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv
+ddr2g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=31 ptw.sv
 external: read -formal -sv -DFROST_PMA_LEGACY_DEVICE_STORES=0 riscv_pkg.sv
 external: read -formal -sv -DFROST_PMA_LEGACY_DEVICE_STORES=0 ptw.sv
 # A small walk cache (two level-1 and two root entries) reaches fills, hits,
@@ -64,7 +65,7 @@ bmc_nopwc: chparam -set PWC_L1_ENTRIES 0 -set PWC_ROOT_ENTRIES 0 ptw
 bmc_replace: chparam -set PWC_L1_ENTRIES 1 -set PWC_ROOT_ENTRIES 1 ptw
 resp_errors: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 -set ENABLE_RESPONSE_ERRORS 1 ptw
 wide: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 ptw
-noalias: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 ptw
+ddr2g: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 ptw
 external: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 ptw
 hierarchy -top ptw
 script free_undefined.ys
@@ -87,7 +88,6 @@ resp_errors: select -assert-count 43 t:$check r:FLAVOR=assert %i
 std_cover: select -assert-count 21 t:$check r:FLAVOR=cover %i
 resp_errors: select -assert-count 23 t:$check r:FLAVOR=cover %i
 wide: select -assert-count 23 t:$check r:FLAVOR=cover %i
-noalias: select -assert-count 19 t:$check r:FLAVOR=cover %i
 external: select -assert-count 19 t:$check r:FLAVOR=cover %i
 bmc_mode: memory_map -keepdc
 bmc_mode: opt -keepdc

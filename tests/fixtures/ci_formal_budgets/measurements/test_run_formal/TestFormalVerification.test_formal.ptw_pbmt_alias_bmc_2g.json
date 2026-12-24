@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[ptw_pbmt_alias_bmc_2g]": {
+    "seconds": 0.63,
+    "source": "local-ptw-pbmt-alias-2g",
+    "memory_peak_bytes": 416326452,
+    "memory_source": "local-ptw-pbmt-alias-2g"
+  }
+}
