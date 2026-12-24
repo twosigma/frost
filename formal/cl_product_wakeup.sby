@@ -3,6 +3,8 @@ prove lut
 cover lut
 portable_prove portable
 portable_cover portable
+prove_cl2 lut cl2
+cover_cl2 lut cl2
 
 [options]
 prove: mode prove
@@ -19,6 +21,13 @@ portable_cover: mode cover
 portable_cover: depth 12
 portable_cover: timeout 300
 portable_cover: vcd off
+prove_cl2: mode prove
+prove_cl2: depth 6
+prove_cl2: timeout 90
+cover_cl2: mode cover
+cover_cl2: depth 12
+cover_cl2: timeout 300
+cover_cl2: vcd off
 
 [engines]
 smtbmc boolector
@@ -32,16 +41,21 @@ lut: read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv cdb_arbiter.sv fu_
 portable: read -sv -D SYNTHESIS -D CL_PRODUCT_WAKEUP_PROOF tomasulo_wrapper.sv
 lut: read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D CL_PRODUCT_WAKEUP_PROOF tomasulo_wrapper.sv
 chparam -set CL_PRODUCT_WAKEUP 1 tomasulo_wrapper
+# Two-stage carry-less multiplies. The unit is read only so that its derived
+# type shows the depth the shim gave it, and is removed with the others below.
+cl2: read -sv cl_multiplier.sv
+cl2: chparam -set CL_TWO_STAGE 1 int_muldiv_shim
 hierarchy -top tomasulo_wrapper
 script free_undefined.ys
 portable: select -assert-none t:*LUT*
 lut: select -assert-count 1 c:*u_int_issue_valid_1 t:*LUT5* %i
+cl2: select -assert-count 1 t:*cl_multiplier*TWO_STAGE=1*1
 # Every unit but the shim's tracker, the adapters, the arbiter and the lane
 # merges is removed, and the wires it drove are free.
 delete t:commit_bus_pipeline t:dispatch_rs_router t:coherent_atomic_select t:lq_coherence_port t:sc_pending_unit
 delete t:reorder_buffer t:register_alias_table t:reservation_station t:int_alu_shim
 delete t:load_queue t:store_queue t:sq_early_addr_pipeline t:dmmu t:sdp_dist_ram t:fp_shim t:tomasulo_perf_counters
-delete t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier t:divider
+delete t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier t:$paramod*cl_multiplier* t:divider
 flatten
 setundef -undriven -anyseq
 prep -top tomasulo_wrapper
@@ -61,6 +75,7 @@ select -assert-none w:int_cl_offer %cie* @recovery %i
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/wakeup/mem_wakeup_merge.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
 free_undefined.ys

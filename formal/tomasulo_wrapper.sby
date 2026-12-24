@@ -117,7 +117,7 @@ setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:st
 # Depth-6 tasks abstract leaf arithmetic datapaths whose control outputs are
 # unused in formal mode (ALU and integer/word/carry-less multipliers) and the
 # multi-cycle FP engine/divider via FP_SHIM_ABSTRACT_PROOF.
-depth6: delete t:alu t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier
+depth6: delete t:alu t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier t:$paramod*cl_multiplier*
 depth6: setundef -undriven -anyseq
 # The three commit-bus properties (p_registered_native_fence_implies_flush,
 # p_native_fence_copy_matches_non_translation_flush and

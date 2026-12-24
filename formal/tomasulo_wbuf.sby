@@ -100,7 +100,7 @@ abstract: chparam -set L0_CACHE_DEPTH 8 tomasulo_wrapper
 hierarchy -top tomasulo_wrapper
 script free_undefined.ys
 setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
-abstract: delete t:alu t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier
+abstract: delete t:alu t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier t:$paramod*cl_multiplier*
 abstract: setundef -undriven -anyseq
 abstract: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_wbuf_* %d
 wbuf_bmc: chformal -assert -remove c:p_wbuf_drain_progress c:p_wbuf_no_early_drain

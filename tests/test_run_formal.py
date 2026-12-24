@@ -252,6 +252,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("cl_product_wakeup", "cover"): 300,
     ("cl_product_wakeup", "portable_prove"): 90,
     ("cl_product_wakeup", "portable_cover"): 300,
+    ("cl_product_wakeup", "prove_cl2"): 90,
+    ("cl_product_wakeup", "cover_cl2"): 300,
     ("issue_valid_pins", "prove"): 90,
     ("issue_valid_pins", "cover"): 90,
     ("mmio_read_pins", "prove"): 90,
@@ -545,6 +547,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zkt_scalar", "mul_direct_full_cover"): 120,
     ("zkt_products", "prove"): 60,
     ("zkt_products", "cover"): 60,
+    ("zkt_products", "prove_cl2"): 60,
+    ("zkt_products", "cover_cl2"): 60,
     ("zvkt_lane", "lane_prove"): 60,
     ("zvkt_lane", "lane_cover"): 60,
     ("zvkt_exec", "int128_prove"): 180,
@@ -1758,7 +1762,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "zkt_products.sby",
         "Full-width, word and carry-less multipliers: independent operands preserve product-valid and completion-preview cycles",
-        tasks=("prove", "cover"),
+        tasks=("prove", "cover", "prove_cl2", "cover_cl2"),
     ),
     FormalTarget(
         "zvkt_lane.sby",
@@ -2098,8 +2102,15 @@ FORMAL_TARGETS = [
         "cl_product_wakeup.sby",
         "INT_RS's early carry-less product is the completion granted in that cycle "
         "unless a flush drops it, and its tag, issue valids and dispatch view agree "
-        "in both cell forms.",
-        tasks=("prove", "cover", "portable_prove", "portable_cover"),
+        "in both cell forms and at both carry-less depths.",
+        tasks=(
+            "prove",
+            "cover",
+            "portable_prove",
+            "portable_cover",
+            "prove_cl2",
+            "cover_cl2",
+        ),
     ),
     FormalTarget(
         "issue_valid_pins.sby",
@@ -3805,8 +3816,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "cl_multiplier.sby",
-        "Carry-less result slices and three-stage valid alignment",
-        tasks=("prove", "cover"),
+        "Carry-less result slices and valid alignment with three stages and with two",
+        tasks=("prove", "cover", "prove2", "cover2"),
     ),
     FormalTarget(
         "int_muldiv_shim.sby",
@@ -3822,6 +3833,12 @@ FORMAL_TARGETS = [
             "prove_alignment_direct_fallback",
             "cover_direct",
             "cover",
+            "prove_cl2",
+            "prove_alignment_cl2",
+            "prove_direct_cl2",
+            "prove_alignment_direct_cl2",
+            "cover_cl2",
+            "cover_direct_cl2",
         ),
     ),
     FormalTarget(
@@ -9482,6 +9499,26 @@ SBY_TASKS = [
     ),
     ("prove_fallback", "Unbounded full-width fallback tracker and credits"),
     ("prove_alignment_fallback", "Unbounded full-width fallback FU alignment"),
+    ("prove2", "Unbounded proof of the two-stage carry-less multiplier"),
+    ("cover2", "Results of the two-stage carry-less multiplier"),
+    ("prove_cl2", "Unbounded proof with two-stage carry-less multiplies"),
+    ("cover_cl2", "Reachability with two-stage carry-less multiplies"),
+    (
+        "prove_alignment_cl2",
+        "Unbounded FU alignment with two-stage carry-less multiplies",
+    ),
+    (
+        "prove_direct_cl2",
+        "Unbounded direct completion control with two-stage carry-less multiplies",
+    ),
+    (
+        "prove_alignment_direct_cl2",
+        "Unbounded direct completion alignment with two-stage carry-less multiplies",
+    ),
+    (
+        "cover_direct_cl2",
+        "Direct completion reachability with two-stage carry-less multiplies",
+    ),
     (
         "prove_pre_match",
         "Unbounded equivalence of split load-queue pre-issue match registers",
@@ -13363,7 +13400,14 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "vcu118_nic_gty_supervisor": ["prove", "cover"],
         "cache_walk_order": ["prove", "cover"],
         "cache_dma_locks": ["prove", "cover"],
-        "cl_product_wakeup": ["prove", "cover", "portable_prove", "portable_cover"],
+        "cl_product_wakeup": [
+            "prove",
+            "cover",
+            "portable_prove",
+            "portable_cover",
+            "prove_cl2",
+            "cover_cl2",
+        ],
         "issue_valid_pins": ["prove", "cover"],
         "mmio_read_pins": ["prove", "cover"],
         "lq_state_pins": ["prove", "cover"],
