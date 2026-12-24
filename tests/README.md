@@ -1146,7 +1146,7 @@ unretired PC, including NOPs, determines the exact interrupt `mepc`.
 |---|---|
 | `ittage_predictor` | Indirect target allocation, provider confidence, usefulness across a target replacement, lookup capture and convergence of independently initialized table copies. |
 | `bpred_probe` | Checks the retired count and at most 32 mispredictions per 256-call phase. Reports slot-2, jump-table and correlated-branch results. |
-| `tage_predictor`, `tage_predictor_halfword_key` | Tagged direction allocation, provider and usefulness counters, forwarding between back-to-back trainings and table copies. Random rows and 6,000 random clocks of lookups and trainings are compared with a scalar predictor ([`scalar_tage.py`](../verif/cocotb_tests/scalar_tage.py)) that looks up one instruction at a time, for all four halfwords of a window. The second key sets `HALFWORD_KEY`, which gives the halfwords of a word separate entries. |
+| `tage_predictor`, `tage_predictor_halfword_key` | Tagged direction allocation, provider and usefulness counters, forwarding between back-to-back trainings and table copies. Random rows and 6,000 random clocks of lookups and trainings are compared with a scalar predictor ([`scalar_tage.py`](../verif/cocotb_tests/scalar_tage.py)) that looks up one instruction at a time, for all four halfwords of a window. The first key clears `HALFWORD_KEY`, so the halfwords of a word share entries. The second sets it, as in the core, which gives them separate entries. |
 | `mispen_probe` | Requires all 30 UART rows, positive cycle and instruction counts, and more conditional misses in the varying run than in the predictable run. |
 | `pd_itt_slot2` | Checks that a slot-1 branch veto keeps its fall-through when a killed slot-2 JALR has a trained target. The callee checks its return address and call count. |
 | `bpred_trap_pair_test` | Checks fetch pairing, PD redirect suppression, and exact trap/return state across `ebreak`, `c.ebreak`, `ecall`, `xret`, trapping `wfi`, and reserved compressed and 32-bit encodings in both slots and both orders under ITTAGE and TAGE hits. |
@@ -2336,10 +2336,10 @@ once and the call must retire.
 
 A [return behind an ECALL](../verif/cocotb_tests/integration/test_cpu_top_frontend.py)
 runs in a system-call stub that neither BTB has seen, while the trap handler
-makes a call of its own. No PD redirect precedes the trap. In a build with
-`ColdReturnRedirect` set, PD sends the handler's inner return and then the stub's
-return to their callers, once each, and neither mispredicts. In the default build
-both resolve at execution.
+makes a call of its own. No PD redirect precedes the trap. PD sends the handler's
+inner return and then the stub's return to their callers, once each, and neither
+mispredicts. In a build with `ColdReturnRedirect` cleared both resolve at
+execution.
 
 The bench also checks the [direction history](../verif/cocotb_tests/integration/test_cpu_top_frontend.py)
 while the backing BTB clears. A program trains a jump, rewrites it and runs
@@ -2465,11 +2465,11 @@ the two `_slot2_bimodal` variants.
 | `fetch_dir_4b` | Compares the four predictions before and after commit training with a banked saturating-counter model. One-hot predictions distinguish the two word orders, including the last row wrapping to row zero. A fixed-seed stream mixes collisions with unrelated writes. |
 | `instruction_type_decoder` | Checks all 32,768 opcode, funct3 and funct5 combinations against a raw class table. Additional cases vary atomic ordering and rs2, CSR address and immediate, privileged encodings and return-stack hints. |
 | `id_stage` | Checks the load width carried in funct3 and legality in both slots. Reserved LOAD/111 retains its raw unsigned and load flags but cannot allocate a load queue entry. Both access and page faults check the fault address and prediction match at address wrap. |
-| `if_stage` | Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. Over 12,000 random clocks of memory waits, stalls, redirects, faults and training, the tagged lookup of every delivered instruction equals a scalar predictor's lookup of its own PC, with the history and tables of the clock that fetched its window. The case requires each start, bank, window word and queue source in both slots, lookups that do not cover their word, allocation after a miss, and entries lost before training. For both sizes of slot 1 and of a slot-2 branch, slot 2's bimodal bit reads zero although its counter predicts taken. |
+| `if_stage` | Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. Over 12,000 random clocks of memory waits, stalls, redirects, faults and training, the tagged lookup of every delivered instruction equals a scalar predictor's lookup of its own PC, with the history and tables of the clock that fetched its window. The case requires each start, bank, window word and queue source in both slots, lookups that do not cover their word, allocation after a miss, and entries lost before training. For both sizes of slot 1 and of a slot-2 branch, slot 2's bimodal bit reads zero although its counter predicts taken. The entry clears `TAGE_HALFWORD_KEY` and `COLD_RETURN`; the two rows below each set one and take the core's setting of the other. |
 | `if_stage_halfword_key` | Runs the `if_stage` cases with `TAGE_HALFWORD_KEY=1`, where each halfword of a word has its own tagged entries. |
 | `if_stage_cold_return` | Runs the `if_stage` cases with `COLD_RETURN=1`, where the bench trains each jump with a recovery. Over 100 visits to one return, only the first needs a PD redirect. Each visit commits a correct return. Its fast-BTB counter stays weakly taken and the backing BTB gets no entry. An install keeps the counter of an entry that predicts taken and writes any other entry weakly taken. A return to another 4 GiB region gets no entry and removes the one at its index. |
 | `if_stage_slot2_bimodal` | Runs the `if_stage` cases with `SLOT2_BIMODAL=1`. Slot 2's bimodal bit follows the counter of its own halfword while the window's other three counters predict the opposite, on the empty-queue bypass and from the queue. |
-| `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. No return without a BTB prediction redirects. Every combination of fast, tagged and bimodal predictions for a slot-2 branch gives the expected final direction and redirect, in both sizes and both offset signs. In this build the bimodal bit changes nothing. |
+| `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. The entry clears `COLD_RETURN`, so no return without a BTB prediction redirects. Every combination of fast, tagged and bimodal predictions for a slot-2 branch gives the expected final direction and redirect, in both sizes and both offset signs. In this build the bimodal bit changes nothing. |
 | `pd_stage_cold_return` | Runs the `pd_stage` cases with `COLD_RETURN=1`. A return without a BTB prediction goes to the top of slot 1's stack snapshot from either slot, in both sizes and as a coroutine swap. An empty stack, a fast prediction, a backing entry of the other size, disabled jump predictions, a bubble and a fetch fault each block it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
 | `pd_stage_slot2_bimodal` | Runs the `pd_stage` cases with `SLOT2_BIMODAL=1`. A slot-2 branch without a tag hit or a taken fast prediction redirects to its target when its bimodal bit is set, and a tagged not-taken direction overrides the bit. A bubble, a fetch fault, another instruction or an older slot-1 redirect blocks it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
 
@@ -2853,9 +2853,9 @@ exercise both allocation slots and a head tag that wrapped to zero.
 `ex_comb_synthesizer` checks the selected BTB update and return-stack
 operation for an early direct or indirect jump, call, return, or coroutine swap.
 It checks both instruction lengths and the full link address for a push.
-A correct return trains nothing in the default build. With `COLD_RETURN=1`, in
-`ex_comb_synthesizer_cold_return`, it installs its entry from either commit slot,
-after slot-1 training and every recovery.
+The entry clears `COLD_RETURN`, so a correct return trains nothing. With
+`COLD_RETURN=1`, in `ex_comb_synthesizer_cold_return`, it installs its entry from
+either commit slot, after slot-1 training and every recovery.
 `early_misprediction_recovery` checks execute-time branch and JALR recovery as
 well as allocation-time JAL staging, launch conditions, and fallback to
 commit-time recovery. `cpu_top_early_jal_ras_flush` builds `cpu_top` with

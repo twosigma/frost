@@ -2252,7 +2252,7 @@ package riscv_pkg;
   // Redirect a return that neither BTB predicted to the return stack's top in
   // PD. Correctly predicted returns then also install their fast-BTB entry at
   // commit.
-  localparam bit ColdReturnRedirect = 1'b0;
+  localparam bit ColdReturnRedirect = 1'b1;
 
   // Bimodal index width; must match fetch_dir_4b.BIM_BITS.
   // Branches carry the prediction-time index through commit for training.
@@ -2275,7 +2275,7 @@ package riscv_pkg;
   // instruction that starts in the upper halfword looks up and trains with
   // bit 0 of each table's tag inverted. Off: every instruction of the word
   // uses the word's tags, so two compressed branches in it share entries.
-  localparam bit TageHalfwordKey = 1'b0;
+  localparam bit TageHalfwordKey = 1'b1;
   localparam int unsigned TagePathBits = 2;
   // The predictor hashes word-address bits [TageLookupHiBit:2] of the lookup
   // PC: the index's two slices end there and the tag's begins at bit 2.
@@ -2941,7 +2941,7 @@ package riscv_pkg;
   // Carry-less multiply depth: 0 registers the operands first and takes three
   // stages, 1 forms the partial products from the station's operands and
   // takes two. int_muldiv_shim's CL_TWO_STAGE defaults to this value.
-  localparam bit ClMulTwoStage = 1'b0;
+  localparam bit ClMulTwoStage = 1'b1;
 
   // 64-bit CTZ from byte counts, scanning from LSB to MSB; returns 0-64.
   function automatic [6:0] ctz64(input logic [63:0] val);
@@ -3000,7 +3000,7 @@ package riscv_pkg;
   localparam int unsigned MemRsDepth = 8;  // Load/store operations
   // 1: FP work closes the integer back-to-back guard only while MEM_RS holds
   // an FP store. 0: it closes the guard whenever MEM_RS holds two operations.
-  localparam bit MemRsFpStoreScope = 1'b0;
+  localparam bit MemRsFpStoreScope = 1'b1;
   // 1: that guard reopens after 4 consecutive cycles without the overlap that
   // closes it. 0: after 16.
   localparam bit MemRsFpCooldownShort = 1'b0;

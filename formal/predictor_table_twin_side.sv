@@ -33,13 +33,19 @@ module predictor_table_twin_side (
       .i_lookup_fold_index(fold),
       .o_bank0_upper(o.bank0_upper), .o_bank1_upper(o.bank1_upper),
 `else
-  tage_predictor #(.USE_EXTERNAL_FOLD_INDEX(1'b1)) dut (
+  // The original has one entry per word.
+  tage_predictor #(.USE_EXTERNAL_FOLD_INDEX(1'b1), .HALFWORD_KEY(1'b0)) dut (
       .i_lookup_fold_index(fold), .o_bank0_upper(), .o_bank1_upper(),
 `endif
       .o_lookup_word(o.lookup_word), .o_lookup_word_next(o.lookup_word_next),
       .i_train_alt_taken(i.train_alt_taken), .i_train_taken(i.train_taken),
 `else
+`ifdef PREDICTOR_TWIN_REFERENCE
   ittage_predictor dut (
+`else
+  // The original keeps a replaced entry's usefulness.
+  ittage_predictor #(.IttageReplaceClearsUseful(1'b0)) dut (
+`endif
       .o_hit(o.hit), .o_target(o.target), .i_train_target(i.train_target),
 `endif
       .i_clk, .i_lookup_word(i.lookup_word), .i_lookup_hist(i.lookup_hist),
