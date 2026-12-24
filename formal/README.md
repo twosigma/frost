@@ -3081,7 +3081,7 @@ same limits.
 | --- | ---: | ---: | ---: | ---: |
 | `bmc` | 4 | 796 | 21 | 2,400 |
 | `cover` | 4 | 0 | 9 | 2,400 |
-| `wbuf_bmc` | 12 | 13 | 0 | 6,000 |
+| `wbuf_bmc` | 12 | 13 | 0 | 10,200 |
 | `drain_bmc` | 16 | 2 | 0 | 2,400 |
 | `wbuf_cover` | 12 | 0 | 3 | 3,600 |
 | `wbuf_cover_l0` | 14 | 0 | 2 | 3,300 |
@@ -3207,8 +3207,8 @@ blocks it. A lone open plain entry must also wait for its deadline unless
 age or demand forces a drain.
 
 Both tasks use ABC `bmc3`. The deferred L0 check previously took
-1,199.563 seconds with CaDiCaL. The 6,000-second allowance also covers
-the longer 2,283.36-second forwarding run. The deeper progress check
+1,199.563 seconds with CaDiCaL. The allowance of `wbuf_bmc` is at
+least 2.2 times its slowest recorded run. The deeper progress check
 uses Glucose. The three BTOR cover searches keep word-level
 operations. For `wbuf_cover_l0`, Yosys propagates the existing
 translation-off assumption before the search.

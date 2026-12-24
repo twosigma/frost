@@ -2369,6 +2369,16 @@ jobs:
               or test_formal[coherence_sc_wa_sc_wa_s1_cover]
               or test_formal[coherence_store_boundary_bmc_intervening_other_flow_w0c]
               or test_formal[coherence_store_boundary_bmc_intervening_same_value_w0c]
+          - shard: Core and vector serial 2
+            memory_index: 68
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[csr_file_bmc_perf_off]
+              or test_formal[tomasulo_wbuf_wbuf_bmc]
+              or test_formal[vec_unit_prepare_store_walk_cover]
+              or test_formal[vec_unit_prepare_store_walk_serial_bmc]
           - shard: Coherence system 8
             memory_index: 19
             workers: 2
@@ -3480,16 +3490,6 @@ jobs:
               or test_formal[load_queue_prove_cached_slots]
               or test_formal[load_queue_prove_port1_amo]
               or test_formal[store_wbuf_bmc_deep]
-          - shard: Core and vector serial 2
-            memory_index: 68
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[csr_file_bmc_perf_off]
-              or test_formal[tomasulo_wbuf_wbuf_bmc]
-              or test_formal[vec_unit_prepare_store_walk_cover]
-              or test_formal[vec_unit_prepare_store_walk_serial_bmc]
           - shard: Memory management and interrupts
             memory_index: 28
             workers: 2

@@ -932,7 +932,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_hold_reuse", "vhold_sq_cursor_bmc_d11"): 360,
     ("vec_hold_reuse", "vhold_sq_cover_d11"): 90,
     ("vec_hold_reuse", "vhold_sq_cursor_cover_d11"): 90,
-    ("tomasulo_wbuf", "wbuf_bmc"): 6000,
+    ("tomasulo_wbuf", "wbuf_bmc"): 10200,
     ("tomasulo_wbuf", "wbuf_cover"): 3600,
     ("tomasulo_wbuf", "wbuf_cover_l0"): 3300,
     ("vec_int_exec_mask", "bmc"): 600,

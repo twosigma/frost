@@ -1,12 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wbuf_wbuf_bmc]": {
-    "seconds": 2283.359838,
-    "cpu_seconds": 2490.387179,
-    "sby_seconds": 2281,
-    "sby_cpu_seconds": 2484,
-    "source": "local-write-buffer-output-pruning",
-    "memory_peak_bytes": 8877329613,
-    "memory_source": "ci-50307577876",
+    "seconds": 4624,
+    "source": "local-sq-commit-window-wbuf",
+    "memory_peak_bytes": 11237308826,
+    "memory_source": "local-sq-commit-window-wbuf",
     "observations": [
       {
         "seconds": 684.412,
@@ -19,6 +16,17 @@
       {
         "seconds": 2409.0,
         "source": "local-l0-cached-store-update"
+      },
+      {
+        "seconds": 2283.359838,
+        "cpu_seconds": 2490.387179,
+        "sby_seconds": 2281,
+        "sby_cpu_seconds": 2484,
+        "source": "local-write-buffer-output-pruning"
+      },
+      {
+        "seconds": 4186.35,
+        "source": "ci-51251130392"
       }
     ]
   }

@@ -17,7 +17,7 @@ cover: timeout 2400
 cover: vcd off
 wbuf_bmc: mode bmc
 wbuf_bmc: depth 12
-wbuf_bmc: timeout 6000
+wbuf_bmc: timeout 10200
 wbuf_bmc: aigsmt boolector
 # Check the four-cycle gather window and the fifth cycle for a repeated byte.
 drain_bmc: mode bmc
