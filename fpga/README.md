@@ -103,7 +103,7 @@ file that has no data words or more than the low BRAM's 65,536.
 | `--expected-build-config-sha256 HASH` | With `--skip-build`, require the configuration hash reported by `--build-only` for a single-ELF application |
 | `--vlen BITS` | Override `VEC_VLEN` for vector-width applications (`128`, `256`, or `512`; `vec_state_test` also accepts `0` for scalar). With `linux_boot` on a VCU118 `--vector` image built with `build.py --vlen`, names Zvl32b up to Zvl<BITS>b in the device tree |
 | `--vec-advertise` / `--no-vec-advertise` | Override `VEC_ADVERTISE` (`1` or `0`) for `vec_state_test` |
-| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration. Vector mode selects the vector CPU clock, enables the vector-unit applications, defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. For X3 the loader always uses the vector configuration and has no option for an image built with `build.py x3 --no-vector`. |
+| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration. Vector mode selects the vector CPU clock, enables the vector-unit applications (except `vec_bf16_test`, which loads on X3 only), defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. For X3 the loader always uses the vector configuration and has no option for an image built with `build.py x3 --no-vector`. |
 
 `--debug` and `--skip-build` apply to single-ELF applications. With
 `--build-only`, composite applications `linux_boot` and `opensbi_smoke`
@@ -225,6 +225,23 @@ must be `0` or `1`, and an unset variable has its default:
 FROST_VEC_FP_ROLLING=1 ./fpga/build/build.py x3 --stop-after synth
 FROST_VEC_FP_ROLLING=1 ./fpga/build/build.py x3 --start-at opt
 ```
+
+The `vec_bf16_test` program loads on X3 only: it needs `VLEN=256`, which a
+VCU118 vector build need not select. It expects each BF16 instruction to run or
+trap according to the switches compiled into it, so pass the switches the FPGA
+image was built with in `EXTRA_CFLAGS`. Without them it expects the BF16
+instructions to trap, as on a default build. For an image with the three BF16
+extensions on and the default binary16 support, these three suffice:
+
+```bash
+EXTRA_CFLAGS="-DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1" \
+  ./fpga/load_software/load_software.py x3 vec_bf16_test
+```
+
+For an image built with `FROST_VECTOR_ZVFH=0`, add `-DFROST_VECTOR_ZVFH=0`.
+`FROST_VECTOR_BF16_ROLLING` changes nothing the program expects. With
+`--skip-build`, changing `EXTRA_CFLAGS` neither rebuilds the program nor checks
+it against these settings.
 
 The [vector unit guide](../hw/rtl/cpu_and_mem/cpu/vector/README.md) describes the
 hardware they select. `build.py` refuses a non-default value that the RTL
@@ -507,10 +524,10 @@ To place the program in cached DDR as well, select the stage with
 `./fpga/hw_regression.py --board x3 --loader-extra=--ddr vec_crypto_exec_test`.
 `vec_state_test` is registered for both X3 and VCU118. Pass `--vector` with
 `--board vcu118` for a VCU118 vector image. The runner adds vector-unit
-stages and uses the vector build's CPU clock. Name the stages to run because
-the default includes `vec_mem_test`, whose NC DDR checks require the X3
-alias, and `vec_dot4_q4_bench`, which fails unless `VLEN` is 256. For
-example, run
+stages, except `vec_bf16_test`, which only X3 takes, and uses the vector
+build's CPU clock. Name the stages to run because the default includes
+`vec_mem_test`, whose NC DDR checks require the X3 alias, and
+`vec_dot4_q4_bench`, which fails unless `VLEN` is 256. For example, run
 `./fpga/hw_regression.py --board vcu118 --vector hello_world vec_state_test`.
 Run the CoreMark-PRO sweep directly with
 `./fpga/sweep_coremark_pro.py --board vcu118 -v0 --loader-extra=--vector`.
