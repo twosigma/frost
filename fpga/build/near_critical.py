@@ -90,6 +90,9 @@ def read_path_csv(path: Path) -> Iterator[tuple[ClockPair, str]]:
             name not in rows.fieldnames for name in fields
         ):
             raise ValueError(f"{path}: expected CSV columns {', '.join(fields)}")
+        for name in fields:
+            if rows.fieldnames.count(name) > 1:
+                raise ValueError(f"{path}: duplicate CSV column {name!r}")
         for row in rows:
             if None in row or any(row[name] is None for name in fields):
                 raise ValueError(f"{path}:{rows.line_num}: incomplete path record")

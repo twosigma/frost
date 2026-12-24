@@ -143,3 +143,23 @@ def test_report_keeps_interactions_when_no_paths_match(
         "n/a",
         "2",
     )
+
+
+@pytest.mark.parametrize("field", ["start_clock", "end_clock", "slack_ns"])
+def test_report_rejects_duplicate_path_columns(tmp_path: Path, field: str) -> None:
+    """Reject ambiguous paths before DictReader can overwrite a clock or slack."""
+    paths = tmp_path / "paths.csv"
+    extra = "0.500" if field == "slack_ns" else "other"
+    paths.write_text(
+        f"start_clock,end_clock,slack_ns,{field}\ncpu,ddr,-0.250,{extra}\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, str(BUILD / "near_critical.py"), str(paths)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 2
+    assert f"duplicate CSV column {field!r}" in result.stderr
+    assert not result.stdout
