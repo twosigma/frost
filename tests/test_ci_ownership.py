@@ -744,7 +744,11 @@ def test_peripheral_unit_owners(toggle: bool) -> None:
 
 @pytest.mark.parametrize("toggle", [False, True])
 def test_dot_fp_owners(toggle: bool) -> None:
-    """Run port sharing alone and with every other FP option in one covered job."""
+    """Run port sharing alone, and with read-ahead and BF16, in one covered job.
+
+    vec_dot_fp_all adds ordinary FP read-ahead and BF16 arithmetic, with BF16
+    read-ahead set to 0.
+    """
     cases = (
         "directed_conflicts",
         "dependency_event",

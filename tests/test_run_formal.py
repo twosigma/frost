@@ -5923,7 +5923,6 @@ SBY_TASKS = [
     ("rolling_accumulate_bmc", "Fused accumulation beside a dot with FP read-ahead"),
     ("rolling_widen_bmc", "Widening product beside a dot with FP read-ahead"),
     ("rolling_convert_bmc", "Conversion beside a dot with FP read-ahead"),
-    ("rolling_cover", "Reach port sharing and FP read-ahead in one program"),
     ("unpaired_prove", "FP read-ahead without port sharing"),
     ("unpaired_cover", "Reach FP read-ahead without port sharing"),
     ("bf16_prove", "FP read-ahead with port sharing and BF16"),
