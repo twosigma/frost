@@ -1261,15 +1261,22 @@ static void test_pma_and_sv39(void)
               dump[b],
               frame_pat(4096u - 10u + b));
 
-    /* Non-canonical VA in Sv39 -> Load Page Fault with mtval = first_active_va */
+    /* Non-canonical VA in Sv39 -> Load Page Fault with mtval = first_active_va.
+     * The pointer of the purecap build has finite bounds, which cannot be
+     * decoded for an invalid address: a CHERI load fault instead. */
+#ifdef __CHERI_PURE_CAPABILITY__
+    const unsigned long invalid_va_cause = 33ul;
+#else
+    const unsigned long invalid_va_cause = CAUSE_LOAD_PAGE;
+#endif
     setvl(4, 0x10ul);
     wr_vstart(1);
     s_vle32_v8(0x0000004000000000ul, 0);
-    check(g_cause == CAUSE_LOAD_PAGE && g_tval == 0x0000004000000004ul && g_vstart_trap == 1ul,
-          "Sv39 non-canonical vle32 page fault",
+    check(g_cause == invalid_va_cause && g_tval == 0x0000004000000004ul && g_vstart_trap == 1ul,
+          "Sv39 non-canonical vle32 fault",
           g_tval,
           g_cause,
-          CAUSE_LOAD_PAGE);
+          invalid_va_cause);
     wr_vstart(0);
 
     /* Out-of-range leaf PPN (Page 6) -> Load/Store ACCESS fault (5/7), not page fault! */
