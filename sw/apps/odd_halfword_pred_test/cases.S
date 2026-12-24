@@ -27,6 +27,8 @@
  *   3b: Static 4 KiB pages for Sv39 page-end spanning call at offset +0xffe.
  *   4a: Overlapping 32-bit lui at P-2 with a compressed c.j trained at odd P.
  *   4b: Overlapping 32-bit lui at P-2 with a native 32-bit bne trained at odd P.
+ *   5a: Two compressed branches with opposite outcomes in one even word.
+ *   5b: The same pair in an odd word.
  */
 
     .option norelax
@@ -573,3 +575,55 @@ ohp_m_trap_handler:
     csrs    mstatus, t0
     mret
     .option pop
+
+/* --------------------------------------------------------------------------
+ * Cases 5a and 5b: two compressed branches in one aligned word, at +0x08 in 5a
+ * and at +0x0c in 5b. The first is taken in every fourth iteration. Otherwise
+ * it falls through to the second, which is taken in odd iterations, so in half
+ * of all iterations one word holds a not-taken and a taken branch. Fetch looks
+ * up both with the same history.
+ * -------------------------------------------------------------------------- */
+    .macro ohp_opposite_pair name, padding
+    .balign 64
+    .global \name\()_loop
+    .global \name\()_head
+    .global \name\()_pair
+    .type \name\()_loop, @function
+\name\()_loop:
+    .option push
+    .option norelax
+    .option rvc
+    c.li    a1, 0
+    c.li    t0, 0
+    .balign 64
+\name\()_head:
+    .option norvc
+    andi    a2, a1, 3
+    andi    a3, a1, 1
+    .rept \padding
+    addi    x0, x0, 0
+    .endr
+\name\()_pair:
+    .option rvc
+    c.beqz  a2, 1f
+    c.bnez  a3, 2f
+    .option norvc
+    addi    t0, t0, 64
+    jal     x0, 3f
+1:
+    addi    t0, t0, 1
+    jal     x0, 3f
+2:
+    addi    t0, t0, 8
+3:
+    addi    a1, a1, 1
+    bne     a1, a0, \name\()_head
+    .option rvc
+    slli    a1, a1, 16
+    or      a0, a1, t0
+    c.jr    ra
+    .option pop
+    .endm
+
+    ohp_opposite_pair ohp_case5a, 0
+    ohp_opposite_pair ohp_case5b, 1

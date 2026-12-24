@@ -30,10 +30,11 @@ zero honor the rounding mode.
 `vec_ordered_sum` is the integration boundary: request valid, source width,
 accumulator width, rounding mode, source and accumulator enter; result valid,
 result bits and flags leave. Widths remain fixed from the cycle before a
-request until its completion. An exact
-nine-register `vec_f2f` conversion precedes a widening add and its NV flag
-follows the result. This gives thirteen/fourteen registers through the
-widening unit before executor state overhead. Same-width operations bypass
+request until its completion. A widening request also holds its operands and
+rounding mode that long. One `vec_f2f_widen` serves both source formats: the
+exact conversion passes through three registers, the add starts nine cycles after
+the request, and the conversion's NV flag follows the result. This gives
+thirteen/fourteen cycles through the widening unit before executor state overhead. Same-width operations bypass
 conversion. FP16 sums, the other reductions and all other arithmetic use
 `vec_fp_lane`.
 
@@ -72,11 +73,12 @@ the write drains, and keeps its final exception pulse visible before idle.
 The numeric build option `FROST_VEC_FP_ROLLING` defaults to `0`. Set it to
 `1` to read ahead within one instruction. The production engine also
 requires split issue, predecoded overlap, registered hazards, two lanes,
-VLEN 256 and registered VRF data. The register file keeps its five reads
-and two writes. A nonempty stream must start at element zero. This applies to
-FP16 and FP32 `vfadd`, `vfmul`, `vfmacc`, `vfwmul`, `vfwmacc` and
-FP16 to FP32 `vfwcvt.f.f.v` when overlap is allowed, the widest operand
-spans multiple registers and neither side uses forwarding. The executor
+VLEN 256 and registered VRF data. Elaboration of `cpu_ooo` fails if the
+option is set without the vector unit or at another VLEN. The register file
+keeps its five reads and two writes. A nonempty stream must start at element
+zero. This applies to FP16 and FP32 `vfadd`, `vfmul`, `vfmacc`, `vfwmul`,
+`vfwmacc` and FP16 to FP32 `vfwcvt.f.f.v` when overlap is allowed, the widest
+operand spans multiple registers and neither side uses forwarding. The executor
 keeps the entire mask and uses absolute element offsets. The penultimate
 pair step saves the last pair and replaces the operand snapshot. A masked
 pair can step without launching either lane. A stall holds the pair and
@@ -89,12 +91,13 @@ address from the element index. Subsequent reads follow the original
 schedule. Ordered sums always use their original boundary reads.
 
 Admission retains the complete register masks and waits for the producer's
-final step and context permission. Separate phase registers in the enabled
-configuration qualify idle, broadcast and serial writes. They preserve
-current-edge readiness and writeback. The queue compares memory masks
-for both a held and an advancing head before selecting on issue. Only
-the advancing path takes a simultaneous push into a singleton queue.
-Issuing the current head also discards its integer stream permission.
+final step and context permission. Every configuration registers the strobe
+of a serial write in the format step that precedes it. The enabled
+configuration adds separate phase registers that qualify idle and broadcast
+writes. All of them preserve current-edge readiness and writeback. The queue
+compares memory masks for both a held and an advancing head before selecting
+on issue. Only the advancing path takes a simultaneous push into a singleton
+queue. Issuing the current head also discards its integer stream permission.
 See the [FP read and forwarding
 rules](../../../../../docs/vector_fp_forward.md) for the schedules and tests.
 
@@ -122,6 +125,8 @@ compares the arithmetic and valid schedule with the reference `vec_fma` add
 operation over all operand encodings and legal rounding modes within its stated
 bound, and `formal/vec_fp_stream.sby` proves that the executor keeps one sum
 addition in flight and feeds it the previous active element's rounded result.
+`formal/vec_ordered_sum_equiv.sby` compares the shared conversion and its request
+timing with one nine-register `vec_f2f` per format.
 
 Retired CSR effects stay pending through every queued and active FP owner,
 including the registered exception pulse after the last owner releases its
@@ -145,6 +150,99 @@ keeps request order. Responses select the saved destination, byte mask
 and context by ID, including when a later sector finishes first. Clearing
 `ANY_FREE` selects strict rotation.
 
+# Faster memory context turnaround
+
+The numeric build option `FROST_VEC_FAST_TURN` defaults to `0`. Set it to `1`
+to save a cycle at two points when a memory instruction finishes:
+
+* A load frees its registers in the cycle of its last register write. By
+  default it frees them one cycle later. An instruction that waits for the
+  loaded data therefore issues one cycle sooner. When both contexts finish in
+  the same cycle, one of them completes a cycle after the other. A load that
+  has to wait for this no longer keeps its registers.
+* A context takes its next command in the cycle in which it reports its
+  completion. By default it takes the command one cycle later.
+
+The register file is written at the end of the cycle, so a reader in the next
+cycle sees the new data. Memory requests still leave in program order, and
+instructions that depend on each other still wait for each other. Independent
+instructions may complete in a different order than without the option. A
+command that must run alone still waits until the unit is idle.
+
+`vec_vmu` has a parameter of its own, `FAST_TURN`, which `vec_unit` sets. The
+cocotb runner and the FPGA build accept only an explicit `0` or `1`. The
+[test notes](../../../../../tests/README.md#vector-memory-context-turnaround)
+list the benches for both settings.
+
+# Early retired loads
+
+The numeric build option `FROST_VEC_EARLY_LOAD` defaults to `0`. By default a
+retired load starts once all older vector arithmetic has issued and none of
+it still reserves the load's registers. Set the option to `1` to let the load
+read memory at once and to delay only its register write:
+
+* Each memory instruction counts the queued arithmetic that is older than it.
+  Older arithmetic issues past a waiting descriptor and does not wait for the
+  registers of a younger load. Younger arithmetic waits as before.
+* The load may enter `vec_vmu` beside an older load into the same registers.
+  Its data wait in the sector buffers until the older load has freed its
+  registers, all older arithmetic has issued and none of it reserves the
+  load's registers.
+* Stores, and loads that run at the ROB head, keep the default order.
+
+`vec_vmu` has a parameter of its own, `EARLY_LOAD`, which `vec_unit` sets.
+
+# Stride-8 word loads as spans
+
+The numeric build option `FROST_VEC_STRIDE_SPAN` defaults to `0`. Set it to
+`1` to run a stride-8 word load that stays inside one page as one span. With
+`0` such a load runs at the ROB head, one checked 32-byte sector at a time.
+The cocotb runner and the FPGA build accept only an explicit `0` or `1`.
+
+A load becomes a span when all of these hold:
+
+- It is an unmasked `vlse32.v` with one field, a nonzero `vl` and a zero
+  `vstart`.
+- `rs2` holds 8 and the base address is a multiple of 4.
+- All its bytes, from the first element to the last, lie in one 4 KiB page
+  of cached DDR.
+
+`vec_head_mmu` prepares a strided word load while older vector work drains, as
+it does a unit-stride load, when it is unmasked, has one field, a nonzero `vl`
+and a zero `vstart`. It cannot wait for the stride, which is not known before
+`rs2` has been read. It registers the first and last byte address during decode
+and compares the stride later. A strided load that fails a condition waits for
+the backend to drain and then runs element by element or sector by sector, as
+with `0`. An empty load has no run: it publishes two invalid segments and no
+descriptor, as with `0`. A load whose page turns out to be uncached falls back
+to its run after the translation.
+
+A span needs one translation and no search for active elements. It records
+its sectors in the vector memory table and retires before its data arrive. A
+younger ordinary access — including cached DDR and plain uncached Normal
+memory such as low BRAM (where `is_mmio` is 0) — can proceed once its
+comparison with those sectors shows no overlap. LR, AMO, SC, accesses
+classified as MMIO (including Svpbmt NC and IO), and accesses whose address
+or range is not yet known keep the stronger ordering and wait for every
+older live row. The element run never publishes a range, so it holds every
+younger scalar access until it retires. `vec_vmu` requests up to one sector
+per cycle. Its four word selectors compact each sector into 16 consecutive
+bytes of the register group, as they do for a checked sector.
+
+Results, page faults and access faults found before memory is read match the
+element run. Two events differ, and both follow the rules for unit-stride
+spans:
+
+- A failed memory response arrives after retirement and raises the hart's
+  fatal error. The element run reports it as a load access fault, with the
+  first active element of the failing sector in `vstart`.
+- An interrupt or debug halt is taken before the span is armed or after it
+  retires. The element run can also stop between two sectors.
+
+The [formal notes](../../../../../formal/README.md#stride-8-loads-as-spans)
+describe the proof of the head's decisions and its limits. The unit benches
+and `vec_stride_test` run with either value. CI builds only the default.
+
 # Vector register file read port 4
 
 `vec_vrf_read_arbiter` registers the highest request on each edge without
@@ -165,7 +263,8 @@ The three inputs cannot all compete indefinitely in `vec_unit`.
   from the VMU.
 - `vec_head_mmu` waits for backend idle before admitting a masked or indexed
   operation. Early preparation is restricted to unmasked unit-stride
-  operations and performs no port 4 read. Serial runs wait for the VMU to
+  operations and, with `FROST_VEC_STRIDE_SPAN=1`, unmasked single-field
+  strided word loads. It performs no port 4 read. Serial runs wait for the VMU to
   finish before advancing to the next index or field.
 - `ov_port4_req` reserves early. The scalar extraction cannot read while
   `vmu_busy_q`, `vhead_port_claim_q` or a source hazard blocks it, even
@@ -277,7 +376,8 @@ The numeric build option `FROST_DOT_FP_PAIR` defaults to `0`. Set it to `1`
 to let one FP instruction execute beside packed dots at VLEN 256. The
 register file keeps its five reads and two writes, and the FP executor uses
 the ports in clocks the integer side leaves free. The cocotb runner and the
-FPGA build accept only an explicit `0` or `1`.
+FPGA build accept only an explicit `0` or `1`. Elaboration of `cpu_ooo` fails
+if the option is set without the vector unit, packed dots or VLEN 256.
 
 These unmasked forms share the ports when they start at zero and fill their
 register groups:
@@ -319,9 +419,28 @@ the FP register waits only for the writes of instructions that have issued.
 The limit does not apply to loads and stores.
 
 Register results, FP flags and `vxsat` match the exclusive schedule. The gain
-depends on the program: a dot followed by an independent FP instruction runs
-faster, and other sequences keep their timing. `vec_dot_fp_pair` and
-`vec_dot_fp_serial` compare both settings with an in-order reference. The
+depends on the program. A dot followed by an independent FP instruction runs
+faster if that instruction arrives early. A joined instruction keeps the next
+FP instruction out until it has drained, while two FP instructions that run by
+themselves can overlap. An e32, m4 dot accepts a join in 25 successive clocks.
+The table gives the change in the issue clock of the next FP instruction, from
+a join in the first of these clocks to a join in the last. Negative numbers are
+gains.
+
+| Joined instruction | Next FP instruction reads its result | Next FP instruction is independent |
+| --- | --- | --- |
+| `vfcvt.f.x.v` | -22 to +2 | -11 to +13 |
+| `vfmacc.vv` | -22 to +2 | -12 to +12 |
+| `vfwmul.vf` | -23 to +1 | -4 to +20 |
+| `vfmacc.vv`, read-ahead enabled | -10 to +14 | 0 to +24 |
+| `vfwmul.vf`, read-ahead enabled | -8 to +16 | +11 to +35 |
+
+A joined instruction does not read ahead, so enabling both options makes a late
+join more expensive. Other sequences keep their timing.
+
+`vec_dot_fp_pair` and `vec_dot_fp_serial` compare both settings with an in-order
+reference and pin the clocks behind the table. `vec_dot_fp_all` runs the same
+programs with read-ahead and the BF16 operations enabled as well. The
 [formal notes](../../../../../formal/README.md#packed-dots-beside-fp) list the
 proofs and their limits. These benches and proofs run on request and not in
 CI.
@@ -336,8 +455,11 @@ can be used independently. FROST already provides F and half-width transfers.
 | `FROST_ZFBFMIN` | 0 | `fcvt.s.bf16` and `fcvt.bf16.s` through the scalar FP engine |
 | `FROST_VECTOR_ZVFBFMIN` | 0 | `vfwcvtbf16.f.f.v` and `vfncvtbf16.f.f.w` with VECTOR |
 | `FROST_VECTOR_ZVFBFWMA` | 0 | `vfwmaccbf16.vv` and `vfwmaccbf16.vf` with both minima |
-| `FROST_VECTOR_BF16_ROLLING` | 0 | Look ahead one register group with Zvfbfmin |
+| `FROST_VECTOR_BF16_ROLLING` | 0 | Look ahead one register group with Zvfbfmin at VLEN 256 |
 | `FROST_VECTOR_ZVFH` | 1 | Binary16 arithmetic and FLI.H, independent of BF16 and Zvfhmin |
+
+Elaboration of `cpu_ooo` fails if a switch is not `0` or `1`, or if a
+prerequisite in the table is missing.
 
 Use e16 with mf4, mf2, m1, m2 or m4. Both MACs accumulate into old FP32
 vd with a single rounding. Neither narrow source may overlap vd. A conversion

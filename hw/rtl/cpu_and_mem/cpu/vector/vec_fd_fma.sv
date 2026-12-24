@@ -14,14 +14,18 @@
  *    limitations under the License.
  */
 
-// Raw vector elements adapted to the scalar seven-stage F/D arithmetic.
-// A destination-format tag follows every accepted operation. FP32 element
-// upper bits are ignored on input; the result is zero-extended on output.
+// Vector elements adapted to the shared seven-stage multiply-add pipeline.
+// A destination-format tag follows every accepted operation. i_half selects
+// FP16, whose operands carry their fields at the FP32 positions
+// (vec_fp_format_pkg::half_fields); i_double selects FP64. Bits above an
+// FP32 or FP16 operand are ignored. The result is a raw element,
+// zero-extended. FP16 exists only with riscv_pkg::VectorZvfh.
 module vec_fd_fma (
     input logic i_clk,
     input logic i_rst,
     input logic i_valid,
     input logic i_double,
+    input logic i_half = 1'b0,
     input logic [1:0] i_op,
     input logic i_neg_prod,
     input logic i_neg_add,
@@ -38,7 +42,7 @@ module vec_fd_fma (
   riscv_pkg::instr_op_e op;
   logic [63:0] a, b, src1, src2, src3, result;
   riscv_pkg::fp_flags_t flags;
-  logic [Depth-1:0] double_q;
+  logic [Depth-1:0] double_q, half_q;
 
   always_comb begin
     case (i_op)
@@ -69,10 +73,14 @@ module vec_fd_fma (
   assign src1 = i_double ? a : {32'hffffffff, a[31:0]};
   assign src2 = i_double ? b : {32'hffffffff, b[31:0]};
   assign src3 = i_double ? i_c : {32'hffffffff, i_c[31:0]};
-  always_ff @(posedge i_clk) double_q <= {double_q[Depth-2:0], i_double};
+  always_ff @(posedge i_clk) begin
+    double_q <= {double_q[Depth-2:0], i_double};
+    half_q   <= {half_q[Depth-2:0], i_half};
+  end
 
   fp_fma_pipe #(
-      .BOXED_SOURCES(1'b1)
+      .BOXED_SOURCES(1'b1),
+      .ENABLE_FP16  (riscv_pkg::VectorZvfh)
   ) u_pipe (
       .i_clk(i_clk),
       .i_rst_n(!i_rst),
@@ -82,11 +90,13 @@ module vec_fd_fma (
       .i_src1(src1),
       .i_src2(src2),
       .i_src3(src3),
+      .i_half(i_half),
       .o_valid(o_valid),
       .o_result(result),
       .o_flags(flags)
   );
   assign o_double = double_q[Depth-1];
-  assign o_result = o_double ? result : {32'd0, result[31:0]};
-  assign o_flags  = flags;
+  assign o_result = o_double ? result :
+      {32'd0, half_q[Depth-1] ? 16'd0 : result[31:16], result[15:0]};
+  assign o_flags = flags;
 endmodule

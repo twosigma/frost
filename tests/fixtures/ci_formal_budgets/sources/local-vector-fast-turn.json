@@ -1,0 +1,5 @@
+{
+  "local-vector-fast-turn": {
+    "description": "One SBY run of the context proof's cover task with FAST_TURN=1 in the pinned CI image (Yosys 0.70, SBY 0.70) on a shared 64-core host, 2026-12-23, three formal tests at a time beside simulator builds. Seconds are the test call, including elaboration. memory_peak_bytes is the largest resident memory of the task's process tree, sampled every 0.2 s, raised by the 20% that tests/import_formal_memory.py applies to such samples."
+  }
+}

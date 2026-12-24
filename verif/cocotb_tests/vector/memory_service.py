@@ -36,6 +36,9 @@ class Command:
     written: set[int] = field(default_factory=set)
     index: int = -1
     finished: bool = False
+    # Older live loads into some of the same registers. This load writes no
+    # register until each of them has written all of its bytes.
+    after: list["Command"] = field(default_factory=list)
 
     def add(self, pa: int, regbyte: int, value: int) -> None:
         """Record the independently computed route for one active byte."""
@@ -69,8 +72,13 @@ class Service:
         self.written: set[int] = set()
         self.latency: dict[int, int] = {}
 
-    def start(self, cmd: Command, index: int) -> None:
-        """Check command admission, including a posted store awaiting its last ack."""
+    def start(self, cmd: Command, index: int, *, early: bool = False) -> None:
+        """Check command admission, including a posted store awaiting its last ack.
+
+        With early, a retired load may enter beside an older load into the same
+        registers. The older load is then listed in cmd.after. A load into other
+        registers is not, since nothing orders the two.
+        """
         assert cmd.sectors and cmd.index < 0 and index not in self.live
         assert len(self.live) < 3 and (cmd.span or not self.live)
         for prev in self.live.values():
@@ -83,7 +91,14 @@ class Service:
                     cmd.generation,
                 )
             if not prev.store and not (prev.span and cmd.span and cmd.store):
-                assert prev.registers(self.width).isdisjoint(cmd.registers(self.width))
+                if prev.registers(self.width).isdisjoint(cmd.registers(self.width)):
+                    continue
+                assert early and prev.span and cmd.span, (
+                    "register conflict",
+                    prev.generation,
+                    cmd.generation,
+                )
+                cmd.after.append(prev)
         cmd.index = index
         self.live[index] = cmd
         self.history.append(cmd)
@@ -159,8 +174,11 @@ class Service:
                 )
         cmd.returned[addr] = data
 
-    def writeback(self, reg: int, mask: int, data: int) -> None:
-        """Require exactly the register slice of one returned sector."""
+    def writeback(self, reg: int, mask: int, data: int) -> Command:
+        """Require exactly the register slice of one returned sector.
+
+        Returns the load that wrote it.
+        """
         base = reg * self.width
         matches = []
         for cmd in self.live.values():
@@ -174,11 +192,22 @@ class Service:
                 }
                 if chunk and mask == sum(1 << b for b in chunk):
                     matches.append((cmd, chunk))
-        assert len(matches) == 1, ("unexpected VRF beat", reg, hex(mask), self.live)
+        # Two loads may hold data for one register. The older one writes first.
+        matches.sort(key=lambda match: match[0].generation)
+        assert matches and all(matches[0][0] in m[0].after for m in matches[1:]), (
+            "unexpected VRF beat",
+            reg,
+            hex(mask),
+            self.live,
+        )
         cmd, chunk = matches[0]
+        for prev in cmd.after:
+            owed = {pos for lanes in prev.sectors.values() for pos, _ in lanes.values()}
+            assert owed <= prev.written, ("younger load wrote first", reg, prev, cmd)
         for b, value in chunk.items():
             assert (data >> (8 * b)) & 255 == value
             cmd.written.add(base + b)
+        return cmd
 
     def done(self, index: int, free: bool) -> Command:
         """Consume one fully serviced context exactly once."""

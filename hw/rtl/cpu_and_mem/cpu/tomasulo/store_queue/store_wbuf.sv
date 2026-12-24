@@ -39,9 +39,14 @@
  * buffer as well.
  *
  * Loads: the buffer answers the LQ's sq_check beside the SQ, registered. A
- * plain entry conflicts with a load of its dword (any byte), a zero entry
- * with every load of its block; the newest conflicting entry forwards when
- * it is plain and covers the load's bytes, otherwise the load waits.
+ * plain entry conflicts with a load when it holds one of the load's bytes, a
+ * zero entry with every load of its block; the newest conflicting entry
+ * forwards when it is plain and covers the load's bytes, otherwise the load
+ * waits. A load of other bytes of a buffered dword can hit the L0 or read the
+ * L1D, whose beat can hold old neighboring bytes. o_fill_veto reports, for the
+ * check address and without a register, that an entry or the write being
+ * absorbed holds any byte of that dword (or zeroes its block). The LQ then
+ * keeps the beat of a read launched in that cycle out of its L0.
  */
 module store_wbuf #(
     parameter int unsigned DEPTH = riscv_pkg::StoreWbufDepth,
@@ -109,6 +114,16 @@ module store_wbuf #(
     input  logic                          [riscv_pkg::XLEN-1:0] i_check_addr,
     input  riscv_pkg::mem_size_e                                i_check_size,
     output riscv_pkg::sq_forward_result_t                       o_forward,
+    // The buffer holds or absorbs a byte of the check address's dword in this
+    // cycle. It is valid whether or not the check is captured.
+    output logic                                                o_fill_veto,
+`ifdef WBUF_FILL_VETO_PROOF
+    // The address on the LQ's memory port, and the buffer's own answer to
+    // whether an entry (bit 0) or the absorbed write (bit 1) has a byte of its
+    // dword.
+    input  logic                          [riscv_pkg::XLEN-1:0] i_f_read_addr,
+    output logic                          [                1:0] o_f_held_beat,
+`endif
     // A staged load found the port busy this cycle.
     input  logic                                                i_lq_launch_blocked,
 
@@ -440,27 +455,38 @@ module store_wbuf #(
   // ===========================================================================
   // Store-to-load check
   // ===========================================================================
+  // The lanes a load reads, as in the SQ's check and the load unit.
   wire [7:0] ld_mask = riscv_pkg::mem_strobe_for(2'(i_check_size), i_check_addr[2:0]);
   wire [1:0] ld_dw = i_check_addr[4:3];
-  logic [DEPTH-1:0] conf, cover_load;
+  // One address compare per entry serves both decisions: row_dword (the entry
+  // holds any byte of the dword) and row_overlap (it holds a requested byte).
+  logic [DEPTH-1:0] row_dword, row_overlap, cover_load;
   logic [IdxW-1:0] age[DEPTH];
   always_comb begin
     for (int i = 0; i < DEPTH; i++) begin
-      logic plain_hit, zero_hit;
-      plain_hit = v_q[i] && !zero_q[i] && sec_q[i] == i_check_addr[XLEN-1:5] && |mask_q[i][ld_dw];
-      zero_hit = v_q[i] && zero_q[i] && sec_q[i][SecW-1:1] == i_check_addr[XLEN-1:6];
-      conf[i] = plain_hit || zero_hit;
-      cover_load[i] = plain_hit && (mask_q[i][ld_dw] & ld_mask) == ld_mask;
+      logic block_eq, plain_row, zero_row;
+      logic [7:0] row_mask;
+      block_eq = sec_q[i][SecW-1:1] == i_check_addr[XLEN-1:6];
+      plain_row = v_q[i] && !zero_q[i] && block_eq && sec_q[i][0] == i_check_addr[5];
+      zero_row = v_q[i] && zero_q[i] && block_eq;
+      row_mask = mask_q[i][ld_dw];
+      row_dword[i] = zero_row || (plain_row && |row_mask);
+      row_overlap[i] = zero_row || (plain_row && |(row_mask & ld_mask));
+      cover_load[i] = plain_row && (row_mask & ld_mask) == ld_mask;
       age[i] = IdxW'(i) - head_q;
     end
   end
   // The write absorbed this cycle is not an entry yet, and the SQ has
   // already released it: a load checked now that overlaps it matches
   // without forwarding and checks again (it then finds the entry).
-  wire absorb_conf = absorb && (i_sq_write_zero ?
+  wire absorb_same = absorb && (i_sq_write_zero ?
       i_sq_write_addr[XLEN-1:6] == i_check_addr[XLEN-1:6] :
-      i_sq_write_addr[XLEN-1:3] == i_check_addr[XLEN-1:3] &&
-      |(i_sq_write_byte_en & ld_mask));
+      i_sq_write_addr[XLEN-1:3] == i_check_addr[XLEN-1:3]);
+  wire absorb_conf = absorb_same && (i_sq_write_zero || |(i_sq_write_byte_en & ld_mask));
+  // An entry stays valid until the L1D's done, after its drain wrote the L0. It
+  // vetoes fills until then, since a read launched in that window can return
+  // the bytes the drain replaced.
+  assign o_fill_veto = (|row_dword) || absorb_same;
   logic found;
   logic [IdxW-1:0] win, win_age;
   always_comb begin
@@ -468,7 +494,7 @@ module store_wbuf #(
     win = '0;
     win_age = '0;
     for (int i = 0; i < DEPTH; i++)
-    if (conf[i] && (!found || age[i] >= win_age)) begin
+    if (row_overlap[i] && (!found || age[i] >= win_age)) begin
       found = 1'b1;
       win = IdxW'(i);
       win_age = age[i];
@@ -494,7 +520,103 @@ module store_wbuf #(
   // only with the buffer and the SQ's write pipeline empty.
   assign o_sq_write_done = absorb_done_q || pt_done;
 
-`ifdef FORMAL
+`ifdef WBUF_LOAD_SCAN_PROOF
+  // ===========================================================================
+  // Load verdict and fill veto (formal/store_wbuf.sby scan_bmc and scan_cover)
+  // ===========================================================================
+  // Walk the entries from the oldest to the youngest and compare byte by byte.
+  // The entries, the load and the SQ's write are free, so scan_bmc checks
+  // one edge from every buffer state. The covers start from reset.
+  logic [7:0] f_lane, f_entry, f_absorb_byte;
+  logic f_found, f_full, f_dword, f_younger, f_absorb_dword;
+  logic [IdxW-1:0] f_win;
+  always_comb begin
+    // A load reads the naturally aligned lanes that contain its address.
+    for (int b = 0; b < 8; b++)
+    f_lane[b] = (3'(b) >> 2'(i_check_size)) == (i_check_addr[2:0] >> 2'(i_check_size));
+    f_found = 1'b0;
+    f_full = 1'b0;
+    f_dword = 1'b0;
+    f_younger = 1'b0;
+    f_win = '0;
+    f_entry = '0;
+    for (int k = 0; k < DEPTH; k++) begin
+      logic [IdxW-1:0] e;
+      e = head_q + IdxW'(k);
+      for (int b = 0; b < 8; b++)
+      f_entry[b] = v_q[e] && (zero_q[e] ? sec_q[e][SecW-1:1] == i_check_addr[XLEN-1:6] :
+            sec_q[e] == i_check_addr[XLEN-1:5] && mask_q[e][i_check_addr[4:3]][b]);
+      if (|f_entry) begin
+        f_dword   = 1'b1;
+        f_younger = f_found;
+      end
+      if (|(f_entry & f_lane)) begin
+        f_found = 1'b1;
+        f_full = !zero_q[e] && (f_lane & ~f_entry) == '0;
+        f_win = e;
+        f_younger = 1'b0;
+      end
+    end
+    f_absorb_dword = i_sq_write_en && i_sq_write_is_cached && !i_sq_write_sc &&
+        !i_sq_write_is_mmio && (i_sq_write_zero ?
+        i_sq_write_addr[XLEN-1:6] == i_check_addr[XLEN-1:6] :
+        i_sq_write_addr[XLEN-1:3] == i_check_addr[XLEN-1:3]);
+    f_absorb_byte = !f_absorb_dword ? 8'h00 : i_sq_write_zero ? 8'hff : i_sq_write_byte_en;
+  end
+
+  logic f_edge_q = 1'b0;
+  logic f_reset_q = 1'b0;
+  logic f_match_q, f_can_q, f_wait_q;
+  logic f_beside_q, f_younger_q, f_absorb_beside_q;
+  logic [7:0] f_lane_q;
+  logic [63:0] f_data_q;
+  wire f_absorb_hit = |(f_absorb_byte & f_lane);
+  // Only the load's own lanes count on a forward.
+  logic f_bytes_equal;
+  always_comb begin
+    f_bytes_equal = 1'b1;
+    for (int b = 0; b < 8; b++)
+    if (f_lane_q[b] && o_forward.data[b*8+:8] != f_data_q[b*8+:8]) f_bytes_equal = 1'b0;
+  end
+  always_ff @(posedge i_clk) begin
+    f_edge_q <= 1'b1;
+    if (!i_rst_n) f_reset_q <= 1'b1;
+    f_match_q <= i_rst_n && i_check_capture_valid && (f_found || f_absorb_hit);
+    f_can_q <= i_rst_n && i_check_capture_valid && f_found && f_full && !f_absorb_hit;
+    f_wait_q <= i_rst_n && i_check_capture_valid && f_found && !f_full;
+    f_lane_q <= f_lane;
+    f_data_q <= data_q[f_win][i_check_addr[4:3]];
+    // Bytes of the dword, none of them the load's, in an entry; in an entry
+    // younger than the winner; and in the write absorbed beside the check.
+    f_beside_q <= i_rst_n && i_check_capture_valid && f_dword && !f_found && !f_absorb_dword;
+    f_younger_q <= f_younger;
+    f_absorb_beside_q <= f_absorb_dword && !f_absorb_hit;
+  end
+  always_comb begin
+    p_scan_veto : assert (o_fill_veto == (f_dword || f_absorb_dword));
+    p_scan_winner : assert (found == f_found && (!f_found || win == f_win));
+    if (f_edge_q) begin
+      p_scan_match : assert (o_forward.match == f_match_q);
+      p_scan_forward : assert (o_forward.can_forward == f_can_q);
+      p_scan_wait : assert (fwd_wait_q == f_wait_q);
+      p_scan_bytes : assert (!f_can_q || f_bytes_equal);
+    end
+    if (f_reset_q && i_rst_n) begin
+      // A load of other bytes passes an entry that has not begun to drain, and
+      // does not force it to.
+      c_scan_beside :
+      cover (f_beside_q && !o_forward.match && !fwd_wait_q && count_q == CntW'(1) &&
+             pend_q[head_q] != 4'd0 && inflight_q == 2'd0 && !drain_now);
+      c_scan_older_forward : cover (f_can_q && f_younger_q);
+      c_scan_partial_wait : cover (f_wait_q && fwd_wait_q);
+      c_scan_forward_beside_absorb : cover (f_can_q && f_absorb_beside_q);
+      // The drain has left the buffer and its done has not come back.
+      c_scan_veto_until_done :
+      cover (o_fill_veto && !f_absorb_dword && count_q == CntW'(1) &&
+             pend_q[head_q] == 4'd0 && !dr_en_q && inflight_q == 2'd1);
+    end
+  end
+`elsif FORMAL
   // ===========================================================================
   // Formal properties (formal/store_wbuf.sby)
   // ===========================================================================
@@ -777,6 +899,30 @@ module store_wbuf #(
     end
   end
 `endif
+`endif
+
+`ifdef WBUF_FILL_VETO_PROOF
+  // The reference of formal/tomasulo_wbuf_fill.sby. Read every entry
+  // and the absorbed write at the address of the read itself.
+  logic f_wbuf_run_q = 1'b0;
+  always_ff @(posedge i_clk) f_wbuf_run_q <= 1'b1;
+  logic f_entries_cached;
+  always_comb begin
+    f_entries_cached = 1'b1;
+    o_f_held_beat[0] = 1'b0;
+    o_f_held_beat[1] = i_sq_write_en && i_sq_write_is_cached && !i_sq_write_sc &&
+        !i_sq_write_is_mmio && (i_sq_write_zero ?
+        i_sq_write_addr[XLEN-1:6] == i_f_read_addr[XLEN-1:6] :
+        i_sq_write_addr[XLEN-1:3] == i_f_read_addr[XLEN-1:3]);
+    for (int e = 0; e < DEPTH; e++)
+    if (v_q[e]) begin
+      if (zero_q[e] ? sec_q[e][SecW-1:1] == i_f_read_addr[XLEN-1:6] :
+          sec_q[e] == i_f_read_addr[XLEN-1:5] && mask_q[e][i_f_read_addr[4:3]] != 8'h00)
+        o_f_held_beat[0] = 1'b1;
+      if (!riscv_pkg::pma_cached_ok({sec_q[e], 5'b0})) f_entries_cached = 1'b0;
+    end
+    if (f_wbuf_run_q && i_rst_n) p_fill_entries_cached : assert (f_entries_cached);
+  end
 `endif
 
 `ifndef SYNTHESIS

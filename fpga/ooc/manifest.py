@@ -26,7 +26,7 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
-from .variants import FOCUSED, PERIOD, Case, Features, require
+from .variants import FOCUSED, OPTIONS, PERIOD, Case, Features, require
 
 HERE = Path(__file__).resolve().parent
 NARROW = [
@@ -58,7 +58,7 @@ DATA_COUNTS = (
     (126, 158, 4661, 3377),
     (56, 41, 750, 711),
     (48, 36, 886, 830),
-    (63, 34, 1954, 1613),
+    (64, 34, 1955, 1613),
     (65, 66, 1071, 4574),
 )
 BUILD = dict(
@@ -75,6 +75,7 @@ BUILD = dict(
 THREADS = range(1, 9)
 
 
+VEC_PKG = "hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv"
 HART = "hw/rtl/cpu_top/frost_hart.sv"
 CPU = "hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv"
 FROST = "hw/rtl/frost.sv"
@@ -213,7 +214,10 @@ COPIED = {
         (
             CPU,
             "if_stage_inst",
-            {**passed("XLEN", "F1_OWNER_BYPASS"), "USE_EXTERNAL_TAGE_FOLD": "1'b1"},
+            {
+                **passed("XLEN", "FAST_BTB_INDEX_BITS", "F1_OWNER_BYPASS"),
+                "USE_EXTERNAL_TAGE_FOLD": "1'b1",
+            },
         ),
     ),
     9: (
@@ -348,6 +352,34 @@ def headers(files):
     return result
 
 
+def return_stack_depth(package):
+    """Read the depth that sizes the return-stack fields in pipeline packets."""
+    depth = re.findall(r"\bRasDepth\s*=\s*(\d+)\s*;", bare(package))
+    require(depth in (["8"], ["16"]), "return stack depth")
+    return int(depth[0])
+
+
+def normalized_case(case, staged):
+    """Copy an older case with has_deep_ras added, for the schema and projections.
+
+    A format-2 case written before has_deep_ras existed has exactly the other
+    capabilities, with or without those of the h6 options, and means eight
+    return-stack entries, so the staged package must declare that many. Every
+    other case is returned as it is. Only the copy gains the field: the case ID,
+    approval and receipt are checked against the record as written.
+    """
+    capabilities = case.get("capabilities") if isinstance(case, dict) else None
+    older = asdict(Features()).keys() - {"has_deep_ras"}
+    options = {"has_rolling", "has_dot_pair", "has_bf16"}
+    if not isinstance(capabilities, dict) or capabilities.keys() | options != older:
+        return case
+    require(
+        return_stack_depth(local(staged, NARROW[0]).read_text()) == 8,
+        "case lacks has_deep_ras but stages a 16-entry return stack",
+    )
+    return {**case, "capabilities": {**capabilities, "has_deep_ras": False}}
+
+
 def filelist(root, h):
     """Mirror the frontend order and retain all contributing lists and includes."""
     sources = []
@@ -444,10 +476,17 @@ def capabilities(root):
             re.search(r"\bparameter\b[^,]*\b" + key + r"\s*=", modules[module][1])
         )
 
+    def reads(package, *options):
+        # A macro that no source reads would leave the option silently off.
+        names = [macro for option in options for macro in OPTIONS[option]]
+        text = bare(files[package])
+        return all(re.search(rf"`ifdef\s+{name}\b", text) for name in names)
+
     f = Features(
         param("immu", "FETCH_PAGE_KEYS"),
         param("vec_vmu", "ANY_FREE"),
         "PairBranchFallthrough" in files[NARROW[0]],
+        return_stack_depth(files[NARROW[0]]) == 16,
         param("coherence_l1d", "PROBE_FILTER"),
         param("coherence_l1d", "WRITE_OVERLAP"),
         "cdc_reset_hold" in modules,
@@ -455,6 +494,9 @@ def capabilities(root):
         and ".i_sq_exclude_enable(lq_wbuf_empty)" in body("tomasulo_wrapper"),
         "o_vec_pmu_pulse_q" in modules["vec_unit"][1],
         "o_uncached_write_pbmt" in modules["cpu_ooo"][1],
+        reads(VEC_PKG, "rolling"),
+        reads(VEC_PKG, "dot_pair"),
+        reads(NARROW[0], "bf16", "bf16_rolling"),
     )
     for owner in ("platform_top", "cpu_top", "frost_cluster_memory"):
         require(param(owner, "L2_VECTOR_PREFETCH_INFLIGHT") == f.has_vector, owner)
@@ -564,6 +606,9 @@ def expected_counts(c, f):
     if f.has_pairing:
         bi += 12 * (c.h in (2, 5))
         bo += 12 * (c.h == 1)
+    if f.has_deep_ras and c.h == 8:  # one recovery packet, two IF packets
+        bi += 2
+        bo += 4
     if f.has_vector_events and c.h == 6:
         no += 1
         bo += 16
@@ -723,7 +768,7 @@ def associations(c, f, modules, text, defines):
         )
     require(
         sum(len(v["ports"]) for v in result.values())
-        == (0, 122, 192, 92, 88, 339, 99, 201, 214, 184)[c.h]
+        == (0, 122, 192, 92, 88, 339, 99, 201, 215, 184)[c.h]
         + (2 if f.has_keys and c.h in (2, 5) else 0)
         + (1 if f.has_filter and c.h == 9 else 0)
         + (1 if f.has_vector_events and c.h == 6 else 0)
@@ -1081,6 +1126,15 @@ def owner_checks(c, f, plan):
         checks["vec_unit"] = dict(VLEN=c.width, CACHED_TIER_EN=c.cached_tier)
         if f.has_vector:
             checks["vec_vmu"] = dict(ANY_FREE=eff["any_free"])
+    # A requested option must take effect in the executor, not just set a macro.
+    executor = dict(Rolling=c.rolling, Pair=c.dot_pair, Bf16Rolling=c.bf16_rolling)
+    if c.bf16 is not None:
+        executor["riscv_pkg::Bf16ConfigValid"] = 1
+        executor["riscv_pkg::VectorZvfbfmin"] = int(c.bf16 > 0)
+        executor["riscv_pkg::Bf16Mac"] = int(c.bf16 == 2)
+    executor = {name: value for name, value in executor.items() if value is not None}
+    if executor:
+        checks["vec_fp_exec"] = executor
     if c.h in (1, 3, 4, 7, 8):
         checks["fetch_provider"] = {
             "LINE_BYTES == (CACHED_PROVIDER ? 32 : "
@@ -1346,8 +1400,11 @@ def projections(case, action):
         and case["period"] == PERIOD[c.div],
         "case projection",
     )
+    # Stages sealed before the h6 options existed lack these fields.
+    later = dict.fromkeys(OPTIONS)
+    later.update(has_rolling=False, has_dot_pair=False, has_bf16=False)
     require(
-        asdict(c) == case["shape"] and asdict(f) == case["capabilities"],
+        asdict(c) | asdict(f) == later | case["shape"] | case["capabilities"],
         "missing fields",
     )
     require(
@@ -1368,6 +1425,10 @@ def projections(case, action):
         **{"effective_" + k: v for k, v in eff.items()},
         "period": PERIOD[c.div],
     }
+    # Record has_deep_ras only when set, so the scalars of a format-2 stage
+    # sealed before it existed do not change.
+    if not f.has_deep_ras:
+        del values["has_deep_ras"]
     # The default thread count records no line, so a stage sealed before plans
     # could choose one still revalidates. flow.tcl uses 2 without it.
     if case["build"]["threads"] != BUILD["threads"]:
@@ -1376,6 +1437,10 @@ def projections(case, action):
     # sealed before they existed still revalidate byte for byte.
     for name in ("has_vector_events", "has_uncached_pbmt"):
         if not values[name]:
+            del values[name]
+    # For the same reason, name an h6 option only when the case requests it.
+    for name in later:
+        if name not in OPTIONS or values[name] is None:
             del values[name]
     scalars = [
         f"{k} {int(v) if type(v) is bool else 'default' if v is None else v}"
@@ -1395,7 +1460,7 @@ def projections(case, action):
 def freeze(out, case, action, extra=(), discovery=None):
     """Write an immutable plan and print the digest for independent approval."""
     (out / "variant.json").write_bytes(canonical(case))
-    for name, values in projections(case, action).items():
+    for name, values in projections(normalized_case(case, out), action).items():
         (out / name).write_bytes(lines(values))
     names = [str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()]
     manifest = dict(
@@ -1505,7 +1570,10 @@ def inventory(out, approval, *, before=False):
     )
     case = read_json(out / "variant.json")
     require(digest(canonical(case)) == manifest["case"], "case hash")
-    validate_schema("case", case)
+    # The hashes and the case ID cover the record as written. The schema,
+    # projection and port checks read the copy.
+    current = normalized_case(case, out)
+    validate_schema("case", current)
     require(
         case["id"]
         == f"h{case['shape']['h']}-div{case['shape']['div']}-"
@@ -1545,14 +1613,14 @@ def inventory(out, approval, *, before=False):
             maps and digest(canonical(hashes(out, maps))) == manifest["map_id"],
             "map digest",
         )
-    for name, values in projections(case, manifest["action"]).items():
+    for name, values in projections(current, manifest["action"]).items():
         require(local(out, name).read_bytes() == lines(values), f"projection {name}")
     wrapper = local(out, case["plan"]["sources"][-1])
     require(digest(wrapper.read_bytes()) == case["plan"]["wrapper"], "wrapper")
     c = Case(**case["shape"])
     banks = ports(
         c,
-        Features(**case["capabilities"]),
+        Features(**current["capabilities"]),
         preprocess(wrapper.read_text(), case["plan"]["defines"]),
     )
     require(
@@ -1687,13 +1755,14 @@ def validate_schema(kind, data):
             for item in value:
                 visit(schema["items"], item, field)
         if "properties" in schema:
+            children = schema["properties"]
             require(
-                value.keys() == set(schema["required"])
+                set(schema["required"]) <= value.keys() <= children.keys()
                 and not schema["additionalProperties"],
                 field,
             )
-            for name, child in schema["properties"].items():
-                visit(child, value[name], field + "." + name)
+            for name in value:
+                visit(children[name], value[name], field + "." + name)
         if "minProperties" in schema or "minLength" in schema:
             require(
                 len(value) >= schema.get("minProperties", schema.get("minLength")),

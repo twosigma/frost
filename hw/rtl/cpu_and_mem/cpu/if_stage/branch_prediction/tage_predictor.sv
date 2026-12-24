@@ -35,6 +35,15 @@
  * cycle with i_lookup_capture set. Prediction: the next cycle compares the
  * tags and selects each bank's provider from those registers.
  *
+ * Halfword key: a word can hold two compressed branches. With HALFWORD_KEY
+ * set, an entry belongs to an instruction start instead of a word: the tag of
+ * a start in the upper halfword has bit 0 inverted in every table. Each bank
+ * compares its entries with both tags and selects a provider and an alternate
+ * for each halfword. The lookup outputs carry the word's own tags, which are
+ * the lower halfword's. The consumer inverts bit 0 when it saves the lookup
+ * of an upper start, in the tables that missed as well, so training finds and
+ * allocates the entry that the start's next lookup compares.
+ *
  * Training: a committed branch's saved lookup (bank, indices, tags, which
  * tables matched, the provider's direction, and the alternate direction it
  * would otherwise have had) arrives with the outcome and whether the final
@@ -68,7 +77,9 @@ module tage_predictor #(
     parameter int unsigned LOOKUP_HI = 2 + 2 * INDEX_BITS,
     // When set, i_lookup_fold_index supplies each table's pre-folded history
     // index instead of folding i_lookup_hist locally.
-    parameter bit USE_EXTERNAL_FOLD_INDEX = 1'b0
+    parameter bit USE_EXTERNAL_FOLD_INDEX = 1'b0,
+    // Match the two halfwords of a word separately, by tag bit 0.
+    parameter bit HALFWORD_KEY = riscv_pkg::TageHalfwordKey
 ) (
     input logic i_clk,
 
@@ -85,8 +96,12 @@ module tage_predictor #(
     output logic [HIST_BITS-1:0] o_lookup_hist,
     output riscv_pkg::tage_lookup_t o_bank0,
     output riscv_pkg::tage_lookup_t o_bank1,
+    // The matches of the word's upper halfword. Equal to the word's own
+    // matches when HALFWORD_KEY is 0.
+    output riscv_pkg::tage_match_t o_bank0_upper,
+    output riscv_pkg::tage_match_t o_bank1_upper,
 
-    // Training (commit)
+    // Training (commit). The saved tags are those of the branch's own start.
     input logic                    i_train_valid,
     input riscv_pkg::tage_lookup_t i_train_lookup,
     input logic                    i_train_bank,
@@ -258,44 +273,80 @@ module tage_predictor #(
   // ===========================================================================
   // Prediction (cycle after the lookup)
   // ===========================================================================
+  // The provider is the longest matching table and the alternate the next
+  // shorter match; with no shorter match the consumer supplies the BTB and
+  // bimodal direction as the alternate.
+  function automatic riscv_pkg::tage_match_t select_match(input logic [TABLES-1:0] hit,
+                                                          input logic [TABLES-1:0] ctr_taken);
+    riscv_pkg::tage_match_t result;
+    logic provider_found;
+    result = '0;
+    result.hit = hit;
+    provider_found = 1'b0;
+    for (int t = TABLES - 1; t >= 0; t--) begin
+      if (hit[t]) begin
+        if (!provider_found) begin
+          provider_found = 1'b1;
+          result.taken   = ctr_taken[t];
+        end else if (!result.alt_tagged) begin
+          result.alt_tagged       = 1'b1;
+          result.alt_tagged_taken = ctr_taken[t];
+        end
+      end
+    end
+    select_match = result;
+  endfunction
+
   for (genvar b = 0; b < 2; b++) begin : gen_predict
     logic [TABLES-1:0] hit;
+    // Matches of the upper halfword's tags, driven and read only with
+    // HALFWORD_KEY.
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [TABLES-1:0] hit_upper;
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [TABLES-1:0] ctr_taken;
+    riscv_pkg::tage_match_t match_word;
+    riscv_pkg::tage_match_t match_upper;
     riscv_pkg::tage_lookup_t result;
     for (genvar t = 0; t < TABLES; t++) begin : gen_hit
       entry_t entry;
       assign entry = lookup_entry_q[t][b];
-      assign hit[t] = entry.valid && (entry.tag == lookup_tag_q[t][b]);
+      if (HALFWORD_KEY) begin : gen_halfword
+        // Both halfwords' tags share every bit but bit 0.
+        logic high_bits_match;
+        assign high_bits_match = entry.valid &&
+            (entry.tag[TAG_BITS-1:1] == lookup_tag_q[t][b][TAG_BITS-1:1]);
+        assign hit[t] = high_bits_match && (entry.tag[0] == lookup_tag_q[t][b][0]);
+        assign hit_upper[t] = high_bits_match && (entry.tag[0] != lookup_tag_q[t][b][0]);
+      end else begin : gen_word
+        assign hit[t] = entry.valid && (entry.tag == lookup_tag_q[t][b]);
+      end
       assign ctr_taken[t] = entry.ctr[CtrBits-1];
     end
-    // The provider is the longest matching table and the alternate the next
-    // shorter match; with no shorter match the consumer supplies the BTB and
-    // bimodal direction as the alternate.
-    logic provider_found;
+    assign match_word = select_match(hit, ctr_taken);
+    // Without the key the upper halfword's matches are the word's own, so it
+    // takes that selection instead of running the selector again.
+    if (HALFWORD_KEY) begin : gen_upper_select
+      assign match_upper = select_match(hit_upper, ctr_taken);
+    end else begin : gen_upper_word
+      assign match_upper = match_word;
+    end
     always_comb begin
-      result = '0;
       for (int t = 0; t < TABLES; t++) begin
         result.index[t] = lookup_index_q[t][b];
         result.tag[t]   = lookup_tag_q[t][b];
       end
-      result.hit = hit;
-      provider_found = 1'b0;
-      for (int t = TABLES - 1; t >= 0; t--) begin
-        if (hit[t]) begin
-          if (!provider_found) begin
-            provider_found = 1'b1;
-            result.taken   = ctr_taken[t];
-          end else if (!result.alt_tagged) begin
-            result.alt_tagged       = 1'b1;
-            result.alt_tagged_taken = ctr_taken[t];
-          end
-        end
-      end
+      result.hit              = match_word.hit;
+      result.taken            = match_word.taken;
+      result.alt_tagged       = match_word.alt_tagged;
+      result.alt_tagged_taken = match_word.alt_tagged_taken;
     end
     if (b == 0) begin : gen_out0
-      assign o_bank0 = result;
+      assign o_bank0       = result;
+      assign o_bank0_upper = match_upper;
     end else begin : gen_out1
-      assign o_bank1 = result;
+      assign o_bank1       = result;
+      assign o_bank1_upper = match_upper;
     end
   end
 

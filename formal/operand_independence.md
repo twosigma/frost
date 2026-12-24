@@ -23,7 +23,7 @@ their own operand-independent latency requirement and are included here.
 | Target | Observations and scope |
 | --- | --- |
 | `zkt_scalar` | Both ALU shift-hint settings and their production adapter parameters, including ALU2's precomputed flush-age input; scalar multiply with production `VECTOR=1`, direct/buffered output and short/full-width MULW. Compares FU busy, FU completion valid/tag, CDB completion valid/tag and adapter pending. Full/partial flushes, tags, write hints, age hints and grants vary freely but equally. The ALU operation code is unrestricted, also covering Zicond and the other implemented ALU operations. |
-| `zkt_products` | Actual 64-bit signed-correction multiplier, 32-bit word multiplier and carry-less multiplier. Compares result-valid and completion preview between copies and against the exact pipeline delay, including resets and consecutive launches. |
+| `zkt_products` | Actual 64-bit signed-correction multiplier, 32-bit word multiplier and carry-less multiplier, the last with three stages and, in the `*_cl2` tasks, with two. Compares result-valid and completion preview between copies and against the exact pipeline delay, including resets and consecutive launches. |
 | `zvkt_lane` | All 32 integer lane operation selectors and SEW 8/16/32/64. Compares valid and proves the three-cycle pipeline delay with independent operands and merge-mask bits. |
 | `zvkt_exec` | Production integer, crypto and floating-point slide-one executors, including their arithmetic children, at VLEN 128/256/512. Compares idle/completion and the register-file write strobe; result values, register addresses and byte masks are outside this latency contract. Uses the registered VRF-read setting used by `vec_engine`. The FP slide tasks issue an instruction only while the executor is ready, as `vec_engine` does; the proved relation keeps both FP lanes and the beat FIFO idle, keeps the executor out of its lane-result and broadcast states, and tracks the slide's single instruction context in each copy. Since slides launch neither FP lane nor the ordered-sum adder, the slide cover tasks replace those units with idle stand-ins (`zvkt_fp_idle_units.sv`) that return nothing; the proofs keep the real units. |
 | `zvkt_group` | Production group sequencer, dependency masks and integer lanes, at VLEN 128/256/512. Compares idle, group-ready, pending destination register masks, VRF write strobes and unsupported indication, including overlapping group instructions. Registered VRF read responses are cut to independent unconstrained values, overapproximating all stored data. Auxiliary execution units are quiescent; their active contracts are checked separately. The proofs also keep the idle FP executor's contexts, beats and lane entries empty, so the cover tasks replace both FP lanes and the ordered-sum adder with the same idle stand-ins. |
@@ -191,6 +191,7 @@ Covers are separate bounded reachability checks.
 | `zkt_scalar` `mul_full` | 31 | 23 |
 | `zkt_scalar` `mul_direct_full` | 5 | 8 |
 | `zkt_products` | 3 | 3 |
+| `zkt_products` `*_cl2` | 1 | 1 |
 | `zvkt_lane` `lane` | 3 | 5 |
 | `zvkt_exec` `crypto128` | 9 | 57 |
 | `zvkt_exec` `crypto256` | 10 | 54 |
@@ -217,7 +218,7 @@ and runner allowances live in `formal/zkt_*.sby`, `formal/zvkt_*.sby`, and
 `tests/test_run_formal.py`, each sized to at least 2.2 times its runtime
 against `tests/fixtures/ci_formal_budgets/`.
 
-All 46 operand-independence cases run in the `test-formal` matrix of
+All 48 operand-independence cases run in the `test-formal` matrix of
 `.github/workflows/ci.yml`. Fast tests enforce unique shard selection, matching
 SBY/runner limits, and at least a 2.2-times margin against
 `tests/fixtures/ci_formal_budgets/`.

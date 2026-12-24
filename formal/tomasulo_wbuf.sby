@@ -85,7 +85,7 @@ read -sv divider.sv
 read -sv dsp_tiled_multiplier_unsigned.sv
 read -sv multiplier.sv cl_multiplier.sv
 read -sv alu.sv
-concrete: read -sv fp_engine.sv
+concrete: read -sv bf16_convert.sv fp_engine.sv
 # The FMA datapath's results are abstracted (fp_fma_pipe_equiv checks them).
 read -formal -D FP_FMA_PIPE_ABSTRACT -sv fp_pipe_lzc.sv fp_fma_pipe.sv
 concrete: read -sv fp_div_unit.sv
@@ -100,7 +100,7 @@ abstract: chparam -set L0_CACHE_DEPTH 8 tomasulo_wrapper
 hierarchy -top tomasulo_wrapper
 script free_undefined.ys
 setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
-abstract: delete t:alu t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier
+abstract: delete t:alu t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier t:$paramod*cl_multiplier*
 abstract: setundef -undriven -anyseq
 abstract: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_wbuf_* %d
 wbuf_bmc: chformal -assert -remove c:p_wbuf_drain_progress c:p_wbuf_no_early_drain
@@ -204,6 +204,7 @@ wbuf_cover_drain: select -assert-count 4 t:$check r:FLAVOR=cover %i
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv

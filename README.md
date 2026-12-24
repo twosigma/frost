@@ -296,7 +296,7 @@ through the configured VLEN.
 - Branch prediction with a 256-entry BTB, a 1024-entry two-way backing BTB
   whose jump, call and return predictions redirect fetch from predecode, a
   bimodal and a tagged global direction-history predictor, a tagged
-  path-history indirect target predictor, and an 8-entry return stack. A
+  path-history indirect target predictor, and a 16-entry return stack. A
   mispredicted conditional branch or JALR redirects fetch and
   restores the rename tables the cycle after it resolves. A mispredicted JAL
   can recover early once older branches and JALRs resolve and the recovery

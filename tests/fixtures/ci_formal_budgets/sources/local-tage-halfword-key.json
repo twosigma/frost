@@ -1,0 +1,5 @@
+{
+  "local-tage-halfword-key": {
+    "description": "Wall seconds of one pytest invocation per node on the base commit e2e30a53d plus the halfword key, with the pinned image's tools outside the container on a shared host on 2026-12-23. The nodes ran one at a time beside three other proofs, without result reuse. Times include pytest startup, preparation and trace checks."
+  }
+}

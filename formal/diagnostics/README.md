@@ -54,7 +54,7 @@ search. Its safety companion keeps the full range of routing inputs.
 The separate `overwrite_program_cover` and `overwrite_program_bmc` replay
 the same v8 goal for 36 cycles with eager service, a different store page
 and no competing readers. They leave the initial byte and response data
-free and keep all 36 route checks. They test this one schedule only.
+free and keep all 38 route checks. They test this one schedule only.
 
 `LOCAL_FORMAL_TARGETS` in [the runner](../../tests/test_run_formal.py) lists
 the local files and tasks. They share the runner's define checks and artifact

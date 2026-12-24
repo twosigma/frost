@@ -88,6 +88,7 @@ module gold (
     input wire [0:0] i_flush_all,
     output wire [0:0] o_empty,
     output wire [4:0] o_count,
+    output wire [0:0] o_has_fp_store,
     input wire [4:0] i_head_query_tag,
     output wire [0:0] o_head_query_in_rs,
     output wire [0:0] o_head_query_rs_ready,
@@ -97,6 +98,8 @@ module gold (
     input wire [531:0] i_dispatch_2,
     input wire [83:0] i_cdb,
     input wire [83:0] i_cdb_2,
+    input wire [0:0] i_dispatch_cdb_2_valid,
+    input wire [4:0] i_dispatch_cdb_2_tag,
     output wire [516:0] o_issue,
     output wire [516:0] o_issue_2,
     output wire [21792:0] f_state,
@@ -119,9 +122,10 @@ module gold (
     output wire [3:0] f_fire,
     output wire [0:0] f_stage_hint
 );
-  // The frozen implementation has no admission controls. Keep its original
-  // configuration, expose the unused default-bound controls, and observe the
-  // raw-valid alias for the additional export.
+  // The frozen implementation has no admission controls and no separate lane
+  // for dispatch. Keep its original configuration, expose the unused controls
+  // and dispatch-lane inputs, and observe the raw-valid alias for the
+  // additional export.
   gold_inner u_reference (
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
@@ -220,6 +224,7 @@ module gold (
       .f_stage_hint(f_stage_hint)
   );
   assign o_b2b_lane_admitted = o_b2b_lane_valid;
+  assign o_has_fp_store = 1'b0;
 endmodule
 
 module gate (
@@ -292,6 +297,7 @@ module gate (
     input wire [0:0] i_flush_all,
     output wire [0:0] o_empty,
     output wire [4:0] o_count,
+    output wire [0:0] o_has_fp_store,
     input wire [4:0] i_head_query_tag,
     output wire [0:0] o_head_query_in_rs,
     output wire [0:0] o_head_query_rs_ready,
@@ -301,6 +307,8 @@ module gate (
     input wire [531:0] i_dispatch_2,
     input wire [83:0] i_cdb,
     input wire [83:0] i_cdb_2,
+    input wire [0:0] i_dispatch_cdb_2_valid,
+    input wire [4:0] i_dispatch_cdb_2_tag,
     output wire [516:0] o_issue,
     output wire [516:0] o_issue_2,
     output wire [21792:0] f_state,

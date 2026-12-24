@@ -64,6 +64,17 @@ LOCAL_GROUPS = {
     "Packed dots beside FP work, with register file port sharing on and off": [
         "vec_dot_fp_pair",
         "vec_dot_fp_serial",
+        "vec_dot_fp_all",
+    ],
+    "Stride-8 vector loads as one span, an option that is off by default": [
+        f"vec_{unit}_stride_span_v{width}"
+        for unit in ("head_mmu", "vmu")
+        for width in (128, 256, 512)
+    ],
+    "Faster memory context turnaround, an option that is off by default": [
+        "vec_vmu_fast_turn_v128",
+        "vec_vmu_fast_turn_v256",
+        "vec_vmu_fast_turn_v512",
     ],
     "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",

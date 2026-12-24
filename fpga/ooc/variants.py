@@ -34,6 +34,20 @@ PERIOD = {1: "3.103030303", 2: "6.206060606"}
 # The focused cuts: the fetch tier with its PC, and the L1D with its request
 # router. They sit outside the paired comparison matrix.
 FOCUSED = (8, 9)
+# The h6 floating-point options. Each lists the RTL macros it defines, with the
+# option values that define the macro as 1. Every other value defines it as 0.
+OPTIONS = {
+    "rolling": {"FROST_VEC_FP_ROLLING": (1,)},
+    "dot_pair": {"FROST_DOT_FP_PAIR": (1,)},
+    # 1 is the vector conversions. 2 adds the multiply-accumulate, which needs
+    # all three extensions.
+    "bf16": {
+        "FROST_ZFBFMIN": (2,),
+        "FROST_VECTOR_ZVFBFMIN": (1, 2),
+        "FROST_VECTOR_ZVFBFWMA": (2,),
+    },
+    "bf16_rolling": {"FROST_VECTOR_BF16_ROLLING": (1,)},
+}
 
 
 def require(condition, detail):
@@ -49,12 +63,16 @@ class Features:
     has_keys: bool = False
     has_vector: bool = False
     has_pairing: bool = False
+    has_deep_ras: bool = False  # 16 return-stack entries, not 8
     has_filter: bool = False
     has_overlap: bool = False
     has_reset_hold: bool = False
     has_exclusion: bool = False
     has_vector_events: bool = False
     has_uncached_pbmt: bool = False
+    has_rolling: bool = False
+    has_dot_pair: bool = False
+    has_bf16: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,6 +99,10 @@ class Case:
     pairing: int | None = None
     probe: int | None = None
     overlap: int | None = None
+    rolling: int | None = None
+    dot_pair: int | None = None
+    bf16: int | None = None
+    bf16_rolling: int | None = None
 
     @property
     def top(self):
@@ -106,6 +128,7 @@ class Case:
                 "pairing",
                 "probe",
                 "overlap",
+                *OPTIONS,
             ):
                 continue
             require(type(value) is expected, name)
@@ -141,6 +164,11 @@ class Case:
             ("pairing", f.has_pairing and h != 9, (0, 1)),
             ("probe", f.has_filter and h in (3, 4, 7, 9), (0, 1, 2)),
             ("overlap", f.has_overlap and h in (3, 4, 7, 9), (0,)),
+            # Only the 256-bit executor has the rolling and pairing logic.
+            ("rolling", f.has_rolling and h == 6 and self.width == 256, (0, 1)),
+            ("dot_pair", f.has_dot_pair and h == 6 and self.width == 256, (0, 1)),
+            ("bf16", f.has_bf16 and h == 6, (0, 1, 2)),
+            ("bf16_rolling", self.bf16 in (1, 2) and self.width == 256, (0, 1)),
         ):
             value = getattr(self, key)
             require(
@@ -216,6 +244,10 @@ class Case:
                     params.update(V_FILL=self.fill, V_CROSS=self.cross)
         if self.probe is not None:
             defines.append(f"FROST_L1D_PROBE_FILTER={self.probe}")
+        for option, macros in OPTIONS.items():
+            value = getattr(self, option)
+            if value is not None:
+                defines.extend(f"{m}={int(value in on)}" for m, on in macros.items())
         return defines, params
 
     def edit(self, name, text):

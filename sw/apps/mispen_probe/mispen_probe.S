@@ -365,9 +365,9 @@ print_decimal_done:
     ret
 
 # BTB kernels: eight 4 KiB pages of NOPs. Jump btb_a<p> sits at page offset
-# 0x100 of page p, so all eight index one fast-BTB set (PC[9:2]) and one
-# backing-BTB set (PC[10:2]); jump btb_b<p> sits at 0x200 + 0x40 * p, eight
-# distinct sets.
+# 0x100 of page p, so all eight index one fast-BTB set (PC[9:2], or PC[10:2]
+# with 512 entries) and one backing-BTB set (PC[10:2]); jump btb_b<p> sits at
+# 0x200 + 0x40 * p, eight distinct sets.
     .macro BTB_PAGE p, next_a, next_b
     .balignl 4096, 0x00000013
     .fill   0x100 / 4, 4, 0x00000013

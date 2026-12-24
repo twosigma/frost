@@ -25,10 +25,12 @@
   the checks below. PD also registers early source-register fields, from
   which it reassembles slot 2's instruction, and raises the PD redirect when a
   conditional branch's final direction differs from the BTB direction IF
-  followed (tagged or bimodal in slot 1, tagged in slot 2), when the backing
-  BTB predicts a JAL or JALR in either slot that the BTB did not predict taken
-  (see that section), or when the indirect target predictor gives a JALR that
-  is not a return a target other than the one the BTB predicted.
+  followed (tagged or bimodal in slot 1; tagged in slot 2, or bimodal with
+  SLOT2_BIMODAL), when the backing BTB predicts a JAL or JALR in either slot
+  that the BTB did not predict taken (see that section), or when the indirect
+  target predictor gives a JALR that is not a return a target other than the
+  one the BTB predicted. With COLD_RETURN set, a return that neither BTB knows
+  also redirects, to the top of the return stack in its own packet.
 
   Both slots register the instruction without rewriting it to a NOP. A bubble
   (flush, PD redirect, or sel_nop) rides in inject_nop, which ID applies before
@@ -38,7 +40,12 @@
   branch, trap, xRET, and FENCE-class recovery.
 */
 module pd_stage #(
-    parameter int unsigned XLEN = riscv_pkg::XLEN
+    parameter int unsigned XLEN = riscv_pkg::XLEN,
+    // Redirect a return that neither BTB predicted to the return stack's top.
+    parameter bit COLD_RETURN = riscv_pkg::ColdReturnRedirect,
+    // A slot-2 conditional branch falls back on its bimodal bit when no tagged
+    // entry matched. Zero ignores that bit.
+    parameter bit SLOT2_BIMODAL = riscv_pkg::Slot2BimodalFallback
 ) (
     input logic i_clk,
     input riscv_pkg::pipeline_ctrl_t i_pipeline_ctrl,
@@ -46,8 +53,9 @@ module pd_stage #(
     output riscv_pkg::from_pd_to_id_t o_from_pd_to_id,
     // Slot 2 arrives expanded in effective_instr, with decomp_illegal and
     // sel_nop. PD extracts its source fields and carries invalidation in
-    // inject_nop. A backing jump, tagged branch direction, or indirect target
-    // can redirect for slot 2.
+    // inject_nop. A backing jump, a cold return, a tagged (or, with
+    // SLOT2_BIMODAL, bimodal) branch direction, or an indirect target can
+    // redirect for slot 2.
     input riscv_pkg::from_if_to_pd_t i_from_if_to_pd_2,
     output riscv_pkg::from_pd_to_id_t o_from_pd_to_id_2,
     // IF's backing BTB result for each slot (index 0 is slot 1): a hit, the
@@ -66,10 +74,14 @@ module pd_stage #(
     // bits [PhysAddrBits-1:1]; the upper bits come from the JALR's own PC.
     input logic [1:0] i_itt_hit,
     input logic [1:0][riscv_pkg::PhysAddrBits-2:0] i_itt_target,
+    // High when the backing and indirect hits above are not masked. A cold
+    // return needs it: a masked backing hit must not look like a miss.
+    input logic i_jump_predict_ok,
     // Redirect to IF, and the new direction: taken redirects to the branch
     // target, not taken to the fall-through. It fires for a conditional
     // branch whose final direction differs from the BTB direction IF
-    // followed, for a backing jump, or for a non-return indirect target.
+    // followed, for a backing jump, for a cold return, or for a non-return
+    // indirect target.
     output logic o_pd_redirect,
     output logic o_pd_redirect_taken,
     output logic [XLEN-1:0] o_pd_redirect_target,
@@ -77,12 +89,14 @@ module pd_stage #(
     output logic o_pd_redirect_slot2,
     // IF restores the pre-window stack and applies the redirecting slot's
     // operation once. Both backing and ITTAGE calls push their link.
-    // A backing return pops and a coroutine swap exchanges the stack top.
+    // A backing or cold return pops and a coroutine swap exchanges the stack
+    // top.
     output logic o_pd_redirect_ras_push,
     output logic o_pd_redirect_ras_pop,
     output logic [XLEN-1:0] o_pd_redirect_ras_link,
     // A firing backing BTB redirect, and the PC of the instruction whose
-    // entry it used, for the backing BTB's replacement state.
+    // entry it used, for the backing BTB's replacement state. A cold return
+    // uses no entry and raises no refresh.
     output logic o_pd_backing_refresh,
     output logic [XLEN-1:0] o_pd_backing_refresh_pc,
     // Each slot's conditional-branch decode, before validity qualification,
@@ -339,10 +353,10 @@ module pd_stage #(
   // A conditional branch in either slot whose final direction differs from the
   // BTB direction IF followed redirects IF instead of waiting to resolve as a
   // misprediction: to PC + offset, for either offset sign, when it is taken
-  // without a taken BTB prediction (a tagged match in either slot, or slot 1's
-  // bimodal fallback), and to the fall-through when a tagged match says not
-  // taken after a taken BTB prediction. The direction candidates are described
-  // where they are formed below.
+  // without a taken BTB prediction (a tagged match in either slot, slot 1's
+  // bimodal fallback, or slot 2's with SLOT2_BIMODAL), and to the fall-through
+  // when a tagged match says not taken after a taken BTB prediction. The
+  // direction candidates are described where they are formed below.
   //
   // A JAL or JALR in either slot that the BTB did not predict taken redirects
   // when the backing BTB hits for it with an entry of the same size: to the
@@ -667,7 +681,8 @@ module pd_stage #(
   // from the BTB, which the bimodal predictor can turn from a miss or a
   // not-taken hit into taken. A slot-2 conditional branch uses the tagged
   // predictor when one of its entries matched and keeps the BTB direction
-  // otherwise. PD redirects only when the final direction differs from the
+  // otherwise; with SLOT2_BIMODAL the bimodal predictor can turn that into
+  // taken too. PD redirects only when the final direction differs from the
   // BTB direction that IF followed:
   //   taken: the final direction is taken. It fires when the BTB did not
   //          predict taken and redirects to the branch target.
@@ -705,8 +720,9 @@ module pd_stage #(
                         (pd_slot1_traps_rvc && !i_from_if_to_pd.fetch_fault);
   assign pd_not_taken_candidate = pd_cond_branch && i_from_if_to_pd.tage_valid &&
                                   !i_from_if_to_pd.tage_taken;
-  assign pd_taken_candidate_2 = pd_cond_branch_2 && i_from_if_to_pd_2.tage_valid &&
-                                i_from_if_to_pd_2.tage_taken;
+  assign pd_taken_candidate_2 = pd_cond_branch_2 &&
+      (i_from_if_to_pd_2.tage_valid ? i_from_if_to_pd_2.tage_taken :
+                                      (SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken));
   assign pd_not_taken_candidate_2 = pd_cond_branch_2 && i_from_if_to_pd_2.tage_valid &&
                                     !i_from_if_to_pd_2.tage_taken;
 
@@ -783,8 +799,13 @@ module pd_stage #(
   assign o_jump = {pd_slot2_jump, pd_slot1_jump};
   // Form the direction-history bit for each possible fast prediction. A
   // conditional contributes its final direction. A jump contributes target
-  // bit 2 from the indirect hit, the fast target, or the backing entry.
+  // bit 2 from the indirect hit, the fast target, the backing entry, or the
+  // return stack's top for a cold return.
+  // pd_cold_pre is a cold return before its slot's liveness, assigned below
+  // from the class decode that the class registers load.
   logic [1:0] pd_backing_bit;
+  logic [1:0] pd_cold_pre;
+  logic pd_cold_slot1_live;
   logic pd_unpredicted_bit;
   logic [1:0] pd_taken, pd_veto, pd_fast_bit, pd_fast_taken, pd_itt_bit;
   logic pd_ras_valid;
@@ -802,9 +823,10 @@ module pd_stage #(
   assign pd_fast_taken = {
     i_from_if_to_pd_2.btb_predicted_taken, i_from_if_to_pd.btb_predicted_taken
   };
-  assign pd_unpredicted_bit = pd_backing_slot1_live ? pd_backing_bit[0] : pd_backing_bit[1];
+  assign pd_unpredicted_bit = (pd_backing_slot1_live || pd_cold_slot1_live) ?
+      pd_backing_bit[0] : pd_backing_bit[1];
   for (genvar s = 0; s < 2; s++) begin : gen_history_bit
-    assign pd_backing_bit[s] = i_backing_return[s] && pd_ras_valid ?
+    assign pd_backing_bit[s] = ((i_backing_return[s] && pd_ras_valid) || pd_cold_pre[s]) ?
         i_from_if_to_pd.ras_checkpoint_top[2] : i_backing_target[s][1];
     assign pd_history_if_fast[s] = o_jump[s] ?
         (pd_itt_available[s] ? pd_itt_bit[s] : pd_fast_bit[s]) : pd_taken[s] || !pd_veto[s];
@@ -834,10 +856,15 @@ module pd_stage #(
   logic pd_backing_target_return;
   logic [XLEN-1:0] pd_backing_target;
   assign pd_backing_target_select = !pd_cond_branch && (pd_slot1_jump || !pd_cond_branch_2);
-  // Both slots share the packet's stack recovery point.
-  assign pd_backing_target_return =
-      (pd_backing_slot1_owner ? i_backing_return[0] : i_backing_return[1]) &&
-      (i_from_if_to_pd.ras_checkpoint_valid_count != '0);
+  // Cold returns decoded from the whole instruction instead of the split class
+  // bits, assigned below: by class alone, then with legality and liveness.
+  logic [1:0] pd_cold_decode;
+  logic [1:0] pd_cold_reference;
+  // Both slots share the packet's stack recovery point. A cold return takes
+  // its target from the stack only.
+  assign pd_backing_target_return = (pd_backing_slot1_owner || pd_cold_reference[0]) ?
+      (pd_cold_decode[0] || (i_backing_return[0] && pd_ras_valid)) :
+      (pd_cold_decode[1] || (i_backing_return[1] && pd_ras_valid));
   assign pd_backing_target = pd_backing_target_return ? i_from_if_to_pd.ras_checkpoint_top : {
     i_from_if_to_pd.program_counter[XLEN-1:riscv_pkg::PhysAddrBits],
     pd_backing_slot1_owner ? i_backing_target[0] : i_backing_target[1],
@@ -883,6 +910,9 @@ module pd_stage #(
   logic pd_dir_taken_2_raw_r;
   logic pd_dir_not_taken_2_raw_r;
   logic [1:0] pd_backing_hit_r;
+  // The packet may take a cold return: jump predictions are allowed and its
+  // return stack holds an address.
+  logic pd_cold_ok_r;
   logic [1:0] pd_backing_compressed_r;
   logic [1:0] pd_backing_return_r;
   logic [1:0][IttTargetBits-1:0] pd_backing_target_r;
@@ -932,12 +962,30 @@ module pd_stage #(
     assign pd_itt_eligible_raw_next[s] = pd_raw_op_cf_hi[s] && pd_raw_f3_jalr_ok[s] &&
         !(pd_raw_ret_imm_lo[s] && pd_raw_ret_imm_hi[s] &&
           pd_raw_ret_rs1_ra[s] && pd_raw_ret_rd_ok[s]);
+    // A JALR that the indirect predictor does not cover is a return.
+    assign pd_cold_pre[s] = COLD_RETURN && i_jump_predict_ok && pd_ras_valid &&
+        pd_jalr_raw_next[s] && !pd_itt_eligible_raw_next[s] &&
+        !pd_fast_taken[s] && !i_backing_hit[s];
   end
+  assign pd_cold_slot1_live = pd_cold_pre[0] && pd_slot1_jump &&
+                              !i_from_if_to_pd.sel_nop && !i_from_if_to_pd.fetch_fault;
+
+`ifndef SYNTHESIS
+  for (genvar s = 0; s < 2; s++) begin : gen_cold_decode
+    assign pd_cold_decode[s] = COLD_RETURN && i_jump_predict_ok && pd_ras_valid &&
+        is_return(pd_raw_instr[s]) && !pd_fast_taken[s] && !i_backing_hit[s];
+  end
+  assign pd_cold_reference[0] = pd_cold_decode[0] && pd_slot1_jump &&
+                                !i_from_if_to_pd.sel_nop && !i_from_if_to_pd.fetch_fault;
+  assign pd_cold_reference[1] = pd_cold_decode[1] && pd_slot2_jump &&
+                                !pd_slot2_nop && !i_from_if_to_pd_2.fetch_fault;
+`endif
 
   assign pd_dir_taken_raw_next = i_from_if_to_pd.tage_valid ?
       i_from_if_to_pd.tage_taken : i_from_if_to_pd.bp_dir_taken;
   assign pd_dir_not_taken_raw_next = i_from_if_to_pd.tage_valid && !i_from_if_to_pd.tage_taken;
-  assign pd_dir_taken_2_raw_next = i_from_if_to_pd_2.tage_valid && i_from_if_to_pd_2.tage_taken;
+  assign pd_dir_taken_2_raw_next = i_from_if_to_pd_2.tage_valid ?
+      i_from_if_to_pd_2.tage_taken : (SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken);
   assign pd_dir_not_taken_2_raw_next = i_from_if_to_pd_2.tage_valid &&
                                        !i_from_if_to_pd_2.tage_taken;
 
@@ -972,7 +1020,8 @@ module pd_stage #(
   end
 
   // Redirect-enabling raw flags clear on reset or flush even during a stall,
-  // matching the original candidate registers.
+  // matching the original candidate registers. The packet payload does not, so
+  // the cold return permission belongs here.
   always_ff @(posedge i_clk) begin
     if (i_pipeline_ctrl.reset) begin
       pd_dir_taken_raw_r       <= 1'b0;
@@ -981,6 +1030,7 @@ module pd_stage #(
       pd_dir_not_taken_2_raw_r <= 1'b0;
       pd_backing_hit_r         <= 2'b00;
       pd_itt_hit_r             <= 2'b00;
+      pd_cold_ok_r             <= 1'b0;
     end else if (i_pipeline_ctrl.flush) begin
       pd_dir_taken_raw_r       <= 1'b0;
       pd_dir_not_taken_raw_r   <= 1'b0;
@@ -988,6 +1038,7 @@ module pd_stage #(
       pd_dir_not_taken_2_raw_r <= 1'b0;
       pd_backing_hit_r         <= 2'b00;
       pd_itt_hit_r             <= 2'b00;
+      pd_cold_ok_r             <= 1'b0;
     end else if (!i_pipeline_ctrl.stall) begin
       pd_dir_taken_raw_r       <= pd_dir_taken_raw_next;
       pd_dir_not_taken_raw_r   <= pd_dir_not_taken_raw_next;
@@ -995,6 +1046,7 @@ module pd_stage #(
       pd_dir_not_taken_2_raw_r <= pd_dir_not_taken_2_raw_next;
       pd_backing_hit_r         <= i_backing_hit;
       pd_itt_hit_r             <= i_itt_hit;
+      pd_cold_ok_r             <= i_jump_predict_ok && pd_ras_valid;
     end
   end
 
@@ -1038,6 +1090,8 @@ module pd_stage #(
   (* keep = "true" *) logic [1:0] pd_itt_qual_r;
   logic [1:0] pd_dir_cand_r;
   logic [1:0] pd_backing_cand_r;
+  logic [1:0] pd_cold_cand_r;
+  logic [1:0] pd_bc_cand_r;  // a backing entry or a cold return
   (* keep = "true" *) logic pd_itt_redirect_ctrl_0;
   (* keep = "true" *) logic pd_itt_redirect_ctrl_1;
   (* keep = "true" *) logic pd_non_itt_redirect_ctrl_0;
@@ -1046,6 +1100,10 @@ module pd_stage #(
   (* keep = "true" *) logic pd_itt_redirect_tgt_0;
   (* keep = "true" *) logic pd_itt_redirect_tgt_1;
   logic pd_non_itt_dir_slot2_r;
+  // A "bc" net covers a backing entry and a cold return together. Only the
+  // backing refresh separates the two.
+  logic pd_bc_redirect_r;
+  logic pd_bc_redirect_2_r;
 
   assign pd_reg_live[0] = !o_from_pd_to_id.inject_nop && !o_from_pd_to_id.fetch_fault &&
                           !o_from_pd_to_id.illegal_instruction;
@@ -1079,6 +1137,15 @@ module pd_stage #(
   assign pd_backing_cand_r[1] = pd_jump_raw_r[1] && pd_backing_hit_r[1] &&
       (pd_backing_compressed_r[1] == o_from_pd_to_id_2.is_compressed) &&
       !o_from_pd_to_id_2.btb_predicted_taken;
+  // A return that neither BTB predicted: a JALR that the indirect predictor
+  // does not cover. pd_backing_hit_r is the hit before its size check, so an
+  // entry of the other size blocks this source and the return waits for
+  // execute.
+  assign pd_cold_cand_r[0] = COLD_RETURN && pd_cold_ok_r && pd_jalr_raw_r[0] &&
+      !pd_itt_eligible_raw_r[0] && !o_from_pd_to_id.btb_predicted_taken && !pd_backing_hit_r[0];
+  assign pd_cold_cand_r[1] = COLD_RETURN && pd_cold_ok_r && pd_jalr_raw_r[1] &&
+      !pd_itt_eligible_raw_r[1] && !o_from_pd_to_id_2.btb_predicted_taken && !pd_backing_hit_r[1];
+  assign pd_bc_cand_r = pd_backing_cand_r | pd_cold_cand_r;
 
   // Registered-packet candidate views (used by checks and debug probes).
   assign pd_taken_candidate_r = pd_cond_branch_raw_r[0] && pd_dir_taken_raw_r;
@@ -1098,16 +1165,18 @@ module pd_stage #(
   assign pd_dir_redirect_2_raw_r = pd_dir_cand_r[1] && pd_reg_live[1];
   assign pd_backing_redirect_r = pd_backing_cand_r[0] && pd_reg_live[0];
   assign pd_backing_redirect_2_r = pd_backing_cand_r[1] && pd_reg_live[1];
+  assign pd_bc_redirect_r = pd_bc_cand_r[0] && pd_reg_live[0];
+  assign pd_bc_redirect_2_r = pd_bc_cand_r[1] && pd_reg_live[1];
   assign pd_itt_redirect_r = pd_itt_qual_r[0] &&
       (!pd_itt_fast_taken_r[0] || !(pd_itt_eq_g0[0] && pd_itt_eq_g1[0] && pd_itt_eq_g2[0]));
   assign pd_itt_redirect_2_r = pd_itt_qual_r[1] &&
       (!pd_itt_fast_taken_r[1] || !(pd_itt_eq_g0[1] && pd_itt_eq_g1[1] && pd_itt_eq_g2[1]));
   assign pd_non_itt_dir_slot2_r = pd_dir_redirect_2_raw_r && !pd_dir_redirect_1_r &&
-                                  !pd_backing_redirect_r;
+                                  !pd_bc_redirect_r;
   assign pd_dir_redirect_2_r = pd_non_itt_dir_slot2_r && !pd_itt_redirect_r;
   assign pd_redirect_r =
       pd_dir_redirect_1_r || pd_dir_redirect_2_raw_r ||
-      pd_backing_redirect_r || pd_backing_redirect_2_r ||
+      pd_bc_redirect_r || pd_bc_redirect_2_r ||
       pd_itt_redirect_r || pd_itt_redirect_2_r;
 
   // Dedicated output copy for o_pd_redirect.
@@ -1115,8 +1184,10 @@ module pd_stage #(
       (!pd_itt_fast_taken_r[0] || !(pd_itt_eq_g0[0] && pd_itt_eq_g1[0] && pd_itt_eq_g2[0]));
   assign pd_itt_redirect_ctrl_1 = pd_itt_qual_r[1] &&
       (!pd_itt_fast_taken_r[1] || !(pd_itt_eq_g0[1] && pd_itt_eq_g1[1] && pd_itt_eq_g2[1]));
-  assign pd_non_itt_redirect_ctrl_0 = pd_reg_live[0] && (pd_dir_cand_r[0] || pd_backing_cand_r[0]);
-  assign pd_non_itt_redirect_ctrl_1 = pd_reg_live[1] && (pd_dir_cand_r[1] || pd_backing_cand_r[1]);
+  assign pd_non_itt_redirect_ctrl_0 = pd_reg_live[0] &&
+      (pd_dir_cand_r[0] || pd_backing_cand_r[0] || pd_cold_cand_r[0]);
+  assign pd_non_itt_redirect_ctrl_1 = pd_reg_live[1] &&
+      (pd_dir_cand_r[1] || pd_backing_cand_r[1] || pd_cold_cand_r[1]);
   assign pd_redirect_out_fast = pd_itt_redirect_ctrl_0 || pd_itt_redirect_ctrl_1 ||
                                 pd_non_itt_redirect_ctrl_0 || pd_non_itt_redirect_ctrl_1;
 
@@ -1141,6 +1212,7 @@ module pd_stage #(
   logic [1:0] pd_br_target_hs;
   logic [PdTargetHighWidth-1:0] pd_br_target_high;
   logic pd_reg_ras_valid;
+  logic [1:0] pd_ras_target_r;
   logic pd_backing_use_ras;
   logic [XLEN-1:0] pd_backing_redirect_target_r;
   logic [XLEN-1:0] pd_itt_target_0_r;
@@ -1183,8 +1255,11 @@ module pd_stage #(
   );
 
   assign pd_reg_ras_valid = o_from_pd_to_id.ras_checkpoint_valid_count != '0;
-  assign pd_backing_use_ras = pd_reg_ras_valid &&
-      (pd_backing_redirect_r ? pd_backing_return_r[0] : pd_backing_return_r[1]);
+  // The stack's top replaces the entry's target for a backing return while the
+  // stack holds an address, and is the only target of a cold return.
+  assign pd_ras_target_r[0] = (pd_backing_return_r[0] && pd_reg_ras_valid) || pd_cold_cand_r[0];
+  assign pd_ras_target_r[1] = (pd_backing_return_r[1] && pd_reg_ras_valid) || pd_cold_cand_r[1];
+  assign pd_backing_use_ras = pd_bc_redirect_r ? pd_ras_target_r[0] : pd_ras_target_r[1];
   assign pd_backing_redirect_target_r = pd_backing_use_ras ? o_from_pd_to_id.ras_checkpoint_top : {
     o_from_pd_to_id.program_counter[XLEN-1:riscv_pkg::PhysAddrBits],
     pd_backing_redirect_r ? pd_backing_target_r[0] : pd_backing_target_r[1],
@@ -1198,8 +1273,8 @@ module pd_stage #(
     o_from_pd_to_id_2.program_counter[XLEN-1:riscv_pkg::PhysAddrBits], pd_itt_slot_target_r[1], 1'b0
   };
   assign pd_itt_target_select_r = pd_itt_redirect_r || pd_itt_redirect_2_r;
-  assign pd_non_itt_backing_sel_r = pd_backing_redirect_r ||
-      (!pd_dir_redirect_1_r && !pd_dir_redirect_2_raw_r && pd_backing_redirect_2_r);
+  assign pd_non_itt_backing_sel_r = pd_bc_redirect_r ||
+      (!pd_dir_redirect_1_r && !pd_dir_redirect_2_raw_r && pd_bc_redirect_2_r);
   assign pd_non_itt_target_r = pd_non_itt_backing_sel_r ?
       pd_backing_redirect_target_r : {pd_br_target_high, pd_br_target_low};
 
@@ -1210,7 +1285,7 @@ module pd_stage #(
   assign o_pd_redirect_target = pd_itt_redirect_tgt_0 ? pd_itt_target_0_r :
       pd_itt_redirect_tgt_1 ? pd_itt_target_1_r :
                               pd_non_itt_target_r;
-  assign o_pd_redirect_slot2 = pd_backing_redirect_2_r ||
+  assign o_pd_redirect_slot2 = pd_bc_redirect_2_r ||
       (pd_non_itt_dir_slot2_r && !pd_itt_redirect_r) || pd_itt_redirect_2_r;
 
   // Registered-packet history outputs for consumers acting the cycle after PD
@@ -1220,11 +1295,11 @@ module pd_stage #(
   logic pd_reg_backing_target_bit2;
   logic [1:0] pd_reg_br_dir;
   logic [1:0] pd_reg_jump_dir;
-  assign pd_reg_backing_bit[0] = (pd_backing_return_r[0] && pd_reg_ras_valid) ?
+  assign pd_reg_backing_bit[0] = pd_ras_target_r[0] ?
       o_from_pd_to_id.ras_checkpoint_top[2] : pd_backing_target_r[0][1];
-  assign pd_reg_backing_bit[1] = (pd_backing_return_r[1] && pd_reg_ras_valid) ?
+  assign pd_reg_backing_bit[1] = pd_ras_target_r[1] ?
       o_from_pd_to_id.ras_checkpoint_top[2] : pd_backing_target_r[1][1];
-  assign pd_hist_backing_slot1 = pd_backing_cand_r[0] && pd_reg_live[0];
+  assign pd_hist_backing_slot1 = pd_bc_cand_r[0] && pd_reg_live[0];
   assign pd_reg_backing_target_bit2 = pd_hist_backing_slot1 ?
       pd_reg_backing_bit[0] : pd_reg_backing_bit[1];
   assign pd_reg_br_dir[0] = pd_dir_taken_raw_r ||
@@ -1259,14 +1334,14 @@ module pd_stage #(
   // Restoring the checkpoint discards even a correct fast-BTB push when
   // ITTAGE changes the target. Replay the call once from that checkpoint.
   assign o_pd_redirect_ras_push =
-      ((pd_backing_redirect_r || pd_itt_redirect_r) && pd_registered_call) ||
-      ((pd_backing_redirect_2_r || pd_itt_redirect_2_r) && pd_registered_call_2);
-  assign o_pd_redirect_ras_pop = (pd_backing_redirect_r && pd_registered_return) ||
-                                 (pd_backing_redirect_2_r && pd_registered_return_2);
+      ((pd_bc_redirect_r || pd_itt_redirect_r) && pd_registered_call) ||
+      ((pd_bc_redirect_2_r || pd_itt_redirect_2_r) && pd_registered_call_2);
+  assign o_pd_redirect_ras_pop = (pd_bc_redirect_r && pd_registered_return) ||
+                                 (pd_bc_redirect_2_r && pd_registered_return_2);
   assign o_pd_backing_refresh = pd_backing_redirect_r || pd_backing_redirect_2_r;
   assign o_pd_backing_refresh_pc = pd_backing_redirect_r ? o_from_pd_to_id.program_counter :
                                                            o_from_pd_to_id_2.program_counter;
-  assign o_pd_redirect_ras_link = (pd_backing_redirect_2_r || pd_itt_redirect_2_r) ?
+  assign o_pd_redirect_ras_link = (pd_bc_redirect_2_r || pd_itt_redirect_2_r) ?
       o_from_pd_to_id_2.program_counter + (o_from_pd_to_id_2.is_compressed ?
           XLEN'(riscv_pkg::PcIncrementCompressed) : XLEN'(riscv_pkg::PcIncrement32bit)) :
       o_from_pd_to_id.program_counter + (o_from_pd_to_id.is_compressed ?
@@ -1474,8 +1549,9 @@ module pd_stage #(
             (pd_native_branch || pd_compressed_branch) &&
             i_from_if_to_pd.tage_valid && !i_from_if_to_pd.tage_taken;
         pd_taken_candidate_2_payload_reference_q <=
-            pd_cond_branch_2 && i_from_if_to_pd_2.tage_valid &&
-            i_from_if_to_pd_2.tage_taken;
+            pd_cond_branch_2 &&
+            (i_from_if_to_pd_2.tage_valid ? i_from_if_to_pd_2.tage_taken :
+                                            (SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken));
         pd_not_taken_candidate_2_payload_reference_q <=
             pd_cond_branch_2 && i_from_if_to_pd_2.tage_valid &&
             !i_from_if_to_pd_2.tage_taken;
@@ -1504,7 +1580,8 @@ module pd_stage #(
       (i_from_if_to_pd.btb_predicted_taken || i_from_if_to_pd.bp_dir_taken);
   assign pd_final_taken_reference_2 =
       i_from_if_to_pd_2.tage_valid ? i_from_if_to_pd_2.tage_taken :
-                                     i_from_if_to_pd_2.btb_predicted_taken;
+      (i_from_if_to_pd_2.btb_predicted_taken ||
+       (SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken));
   logic pd_backing_reference_next;
   logic pd_backing_reference_next_2;
   assign pd_backing_reference_next = pd_slot1_jump && i_backing_hit[0] &&
@@ -1535,11 +1612,12 @@ module pd_stage #(
       !i_from_if_to_pd_2.fetch_fault &&
       !pd_dir_redirect_1_reference_next &&
       !pd_backing_reference_next &&
+      !pd_cold_reference[0] &&
       !pd_itt_reference_next &&
       !pd_redirect_reference_q;
   assign pd_redirect_reference_next =
       pd_dir_redirect_1_reference_next || pd_dir_redirect_2_reference_next ||
-      ((pd_backing_reference_next || pd_backing_reference_next_2 ||
+      ((pd_backing_reference_next || pd_backing_reference_next_2 || (|pd_cold_reference) ||
         pd_itt_reference_next || pd_itt_reference_next_2) &&
        !pd_redirect_reference_q);
 
@@ -1573,7 +1651,7 @@ module pd_stage #(
         pd_dir_redirect_2_reference_q <= pd_dir_redirect_2_reference_next;
         pd_redirect_taken_reference_q <=
             pd_dir_redirect_2_reference_next ? pd_final_taken_reference_2 :
-            ((pd_backing_reference_next || pd_backing_reference_next_2 ||
+            ((pd_backing_reference_next || pd_backing_reference_next_2 || (|pd_cold_reference) ||
               pd_itt_reference_next || pd_itt_reference_next_2) ||
              pd_final_taken_reference);
         pd_redirect_reference_armed <= 1'b1;
@@ -1615,6 +1693,8 @@ module pd_stage #(
         pd_itt_target_select_r,
         pd_backing_redirect_r,
         pd_backing_redirect_2_r,
+        pd_bc_redirect_r,
+        pd_bc_redirect_2_r,
         pd_chk_instr,
         pd_chk_pc
       }
@@ -1680,22 +1760,22 @@ module pd_stage #(
       end
       // Source consistency of every redirect target (sync #20 item 7). A redirect that takes the
       // indirect target predictor's target belongs to a taken JALR; a taken redirect that is
-      // neither an indirect-target nor a backing-BTB one is a conditional branch to its decoded
-      // target; every target is halfword aligned.
+      // neither an indirect-target, a backing-BTB nor a cold-return one is a conditional branch to
+      // its decoded target; every target is halfword aligned.
       if (pd_sim_reset_seen_q && o_pd_redirect && pd_chk_redirect_known) begin
         // Backing and indirect sources may both recognize one JALR. Only one
         // slot may contribute a redirect after direction priority is applied.
         p_pd_redirect_sources_share_one_slot :
-        assert (!((pd_dir_redirect_1_r || pd_backing_redirect_r || pd_itt_redirect_r) &&
-                  (pd_dir_redirect_2_r || pd_backing_redirect_2_r || pd_itt_redirect_2_r)));
+        assert (!((pd_dir_redirect_1_r || pd_bc_redirect_r || pd_itt_redirect_r) &&
+                  (pd_dir_redirect_2_r || pd_bc_redirect_2_r || pd_itt_redirect_2_r)));
         p_pd_redirect_target_halfword_aligned :
         assert (!pd_chk_aligned_inputs || !o_pd_redirect_target[0]);
         p_pd_itt_redirect_is_a_jalr :
         assert (!pd_itt_target_select_r ||
                 (o_pd_redirect_taken && pd_chk_instr[6:0] == riscv_pkg::OPC_JALR));
         p_pd_direction_redirect_is_its_branch_target :
-        assert (!o_pd_redirect_taken || pd_itt_target_select_r || pd_backing_redirect_r ||
-                pd_backing_redirect_2_r ||
+        assert (!o_pd_redirect_taken || pd_itt_target_select_r || pd_bc_redirect_r ||
+                pd_bc_redirect_2_r ||
                 (pd_chk_instr[6:0] == riscv_pkg::OPC_BRANCH &&
                  o_pd_redirect_target == pd_chk_pc + pd_chk_imm_b));
       end
@@ -1769,6 +1849,100 @@ module pd_stage #(
         pd_backing_decoded_reference_armed <= 1'b1;
       end
     end
+  end
+
+  // Rules of a cold return, for both slots (index 0 is slot 1). This block
+  // captures the permission and the backing hits again, so no check reads the
+  // flags that form the request. Like those flags, the permission clears on
+  // reset or flush even during a stall. The hits stay with the packet.
+  if (COLD_RETURN) begin : gen_cold_checks
+    logic [1:0] cold_request;
+    logic [1:0] cold_owner;
+    logic [1:0] cold_live_return;
+    logic [1:0] cold_backing_hit_q;
+    logic cold_permission_q;
+    logic cold_checks_known;
+    assign cold_request = pd_cold_cand_r & pd_reg_live;
+    assign cold_owner = {
+      pd_bc_redirect_2_r && !pd_backing_redirect_2_r, pd_bc_redirect_r && !pd_backing_redirect_r
+    };
+    // A return that may redirect as far as its own packet can tell.
+    assign cold_live_return[0] = is_return(o_from_pd_to_id.instruction) &&
+        !o_from_pd_to_id.btb_predicted_taken && !o_from_pd_to_id.inject_nop &&
+        !o_from_pd_to_id.fetch_fault && !o_from_pd_to_id.illegal_instruction;
+    assign cold_live_return[1] = is_return(o_from_pd_to_id_2.instruction) &&
+        !o_from_pd_to_id_2.btb_predicted_taken && !o_from_pd_to_id_2.inject_nop &&
+        !o_from_pd_to_id_2.fetch_fault && !o_from_pd_to_id_2.illegal_instruction;
+`ifdef FORMAL
+    assign cold_checks_known = 1'b1;
+`else
+    assign cold_checks_known = pd_chk_redirect_known && !$isunknown(
+        {
+          cold_request,
+          cold_owner,
+          cold_live_return,
+          cold_backing_hit_q,
+          cold_permission_q,
+          pd_reg_ras_valid,
+          o_pd_redirect,
+          o_pd_redirect_ras_pop,
+          o_pd_backing_refresh,
+          o_from_pd_to_id.ras_checkpoint_top
+        }
+    );
+`endif
+    always @(posedge i_clk) begin
+      if (i_pipeline_ctrl.reset) begin
+        cold_permission_q <= 1'b0;
+      end else begin
+        if (pd_sim_reset_seen_q && cold_checks_known) begin
+          p_pd_cold_request_is_a_live_return :
+          assert ((cold_request & ~cold_live_return) == 2'b00);
+          p_pd_cold_request_has_no_backing_hit :
+          assert ((cold_request & cold_backing_hit_q) == 2'b00);
+          p_pd_cold_request_is_permitted :
+          assert (cold_request == 2'b00 || (cold_permission_q && pd_reg_ras_valid));
+          p_pd_cold_owner_pops_to_the_stack_top :
+          assert (cold_owner == 2'b00 ||
+                  (o_pd_redirect && o_pd_redirect_taken && o_pd_redirect_ras_pop &&
+                   (cold_owner == {o_pd_redirect_slot2, !o_pd_redirect_slot2}) &&
+                   (o_pd_redirect_target == o_from_pd_to_id.ras_checkpoint_top)));
+          p_pd_cold_owner_refreshes_no_entry :
+          assert (cold_owner == 2'b00 || !o_pd_backing_refresh);
+        end
+        if (i_pipeline_ctrl.flush) begin
+          cold_permission_q <= 1'b0;
+        end else if (!i_pipeline_ctrl.stall) begin
+          cold_permission_q <= i_jump_predict_ok &&
+                               (i_from_if_to_pd.ras_checkpoint_valid_count != '0);
+        end
+      end
+      if (!i_pipeline_ctrl.stall) cold_backing_hit_q <= i_backing_hit;
+    end
+`ifdef FORMAL
+    logic cold_masked_q;
+    logic cold_flushed_in_stall_q = 1'b0;
+    always @(posedge i_clk) begin
+      if (!i_pipeline_ctrl.stall) cold_masked_q <= !i_jump_predict_ok;
+      cold_flushed_in_stall_q <= !i_pipeline_ctrl.reset && i_pipeline_ctrl.flush &&
+                                 i_pipeline_ctrl.stall && cold_owner[0];
+      if (!i_pipeline_ctrl.reset && pd_reg_ras_valid) begin
+        c_cold_slot1_native :
+        cover (cold_owner[0] && !o_from_pd_to_id.is_compressed && !o_pd_redirect_ras_push);
+        c_cold_slot1_compressed : cover (cold_owner[0] && o_from_pd_to_id.is_compressed);
+        c_cold_slot1_swaps_the_stack_top : cover (cold_owner[0] && o_pd_redirect_ras_push);
+        c_cold_slot2 : cover (cold_owner[1]);
+        c_cold_held_by_a_stall : cover (cold_owner[0] && i_pipeline_ctrl.stall);
+        // Three live returns that must wait for execute: an entry of the other
+        // size, a masked prediction, and a packet flushed while it is stalled.
+        if (cold_live_return[0] && !o_pd_redirect) begin
+          c_cold_blocked_by_the_other_size : cover (cold_backing_hit_q[0] && cold_permission_q);
+          c_cold_masked : cover (!cold_backing_hit_q[0] && cold_masked_q);
+          c_cold_flushed_in_a_stall : cover (cold_flushed_in_stall_q);
+        end
+      end
+    end
+`endif
   end
 `endif
 
@@ -2109,7 +2283,7 @@ module pd_stage #(
                 (o_from_pd_to_id_2.instruction[6:0] == riscv_pkg::OPC_BRANCH) &&
                 (o_from_pd_to_id_2.instruction[14:13] != 2'b01) &&
                 !o_from_pd_to_id_2.inject_nop && !o_from_pd_to_id_2.fetch_fault &&
-                !o_from_pd_to_id.fetch_fault && !pd_dir_redirect_1_r && !pd_backing_redirect_r);
+                !o_from_pd_to_id.fetch_fault && !pd_dir_redirect_1_r && !pd_bc_redirect_r);
       end
       if (!o_from_pd_to_id.inject_nop && (o_from_pd_to_id.illegal_instruction ||
            (o_from_pd_to_id.is_compressed &&
@@ -2143,7 +2317,7 @@ module pd_stage #(
               o_from_pd_to_id.program_counter[XLEN-1:riscv_pkg::PhysAddrBits]));
       if (o_pd_redirect_slot2) begin
         p_formal_slot2_flag_is_a_slot2_redirect :
-        assert ((pd_backing_redirect_2_r || pd_dir_redirect_2_r || pd_itt_redirect_2_r) &&
+        assert ((pd_bc_redirect_2_r || pd_dir_redirect_2_r || pd_itt_redirect_2_r) &&
                 !o_from_pd_to_id_2.inject_nop);
       end
       // The registered instruction that names the stack operation is the
@@ -2159,13 +2333,13 @@ module pd_stage #(
       // A push or pop requires a redirect from its registered call or return.
       if (o_pd_redirect_ras_push) begin
         p_formal_push_is_a_redirected_call :
-        assert (((pd_backing_redirect_r || pd_itt_redirect_r) && pd_registered_call) ||
-                ((pd_backing_redirect_2_r || pd_itt_redirect_2_r) && pd_registered_call_2));
+        assert (((pd_bc_redirect_r || pd_itt_redirect_r) && pd_registered_call) ||
+                ((pd_bc_redirect_2_r || pd_itt_redirect_2_r) && pd_registered_call_2));
       end
       if (o_pd_redirect_ras_pop) begin
         p_formal_pop_is_a_redirected_return :
-        assert ((pd_backing_redirect_r && pd_registered_return) ||
-                (pd_backing_redirect_2_r && pd_registered_return_2));
+        assert ((pd_bc_redirect_r && pd_registered_return) ||
+                (pd_bc_redirect_2_r && pd_registered_return_2));
       end
       // A refresh names the redirecting slot's PC.
       if (o_pd_backing_refresh) begin
@@ -2285,7 +2459,7 @@ module pd_stage #(
         c_aligned_itt_slot1 : cover (pd_itt_target_select_r && !o_pd_redirect_slot2);
         c_aligned_itt_slot2 : cover (pd_itt_target_select_r && o_pd_redirect_slot2);
         if (o_pd_redirect_taken && !pd_itt_target_select_r &&
-            !pd_backing_redirect_r && !pd_backing_redirect_2_r) begin
+            !pd_bc_redirect_r && !pd_bc_redirect_2_r) begin
           c_taken_direction_slot1 : cover (!o_pd_redirect_slot2);
           c_taken_direction_slot2 : cover (o_pd_redirect_slot2);
         end
@@ -2298,7 +2472,7 @@ module pd_stage #(
              (o_pd_redirect_target == o_from_pd_to_id.ras_checkpoint_top));
       cover (pd_backing_redirect_2_r && o_pd_redirect_ras_pop);
       cover (pd_backing_redirect_r && i_pipeline_ctrl.stall);
-      cover (pd_redirect_r && !pd_backing_redirect_r && !pd_backing_redirect_2_r &&
+      cover (pd_redirect_r && !pd_bc_redirect_r && !pd_bc_redirect_2_r &&
              pd_redirect_reference_armed && pd_redirect_target_reference_armed);
       cover (pd_dir_redirect_2_r && o_pd_redirect_taken &&
              pd_redirect_reference_armed && pd_redirect_target_reference_armed);
@@ -2314,12 +2488,68 @@ module pd_stage #(
       cover (pd_itt_redirect_2_r && o_pd_redirect_ras_push);
     end
   end
+
+  // Slot 2's bimodal bit sets its taken flag only when no tag matched, only a
+  // tagged entry can turn a taken BTB prediction down, and a taken flag that
+  // the BTB missed redirects to the branch target.
+  if (SLOT2_BIMODAL) begin : g_slot2_bimodal
+    // The predictions of the packet that PD holds. A flush or reset drops them.
+    logic formal_slot2_loaded_q, formal_slot2_tagged_q;
+    logic formal_slot2_tag_taken_q, formal_slot2_bimodal_q;
+    logic formal_slot2_live_branch;
+    logic [XLEN-1:0] formal_slot2_branch_target;
+    assign formal_slot2_live_branch = pd_reg_live[1] &&
+        (o_from_pd_to_id_2.instruction[6:0] == riscv_pkg::OPC_BRANCH) &&
+        (o_from_pd_to_id_2.instruction[14:13] != 2'b01);
+    assign formal_slot2_branch_target = o_from_pd_to_id_2.program_counter + {
+      {(XLEN - 12) {o_from_pd_to_id_2.instruction[31]}},
+      o_from_pd_to_id_2.instruction[7],
+      o_from_pd_to_id_2.instruction[30:25],
+      o_from_pd_to_id_2.instruction[11:8],
+      1'b0
+    };
+    always_ff @(posedge i_clk) begin
+      if (i_pipeline_ctrl.reset || i_pipeline_ctrl.flush) formal_slot2_loaded_q <= 1'b0;
+      else if (!i_pipeline_ctrl.stall) formal_slot2_loaded_q <= 1'b1;
+      if (!i_pipeline_ctrl.stall) begin
+        formal_slot2_tagged_q    <= i_from_if_to_pd_2.tage_valid;
+        formal_slot2_tag_taken_q <= i_from_if_to_pd_2.tage_taken;
+        formal_slot2_bimodal_q   <= i_from_if_to_pd_2.bp_dir_taken;
+      end
+      if (formal_past_valid && !i_pipeline_ctrl.reset && formal_slot2_live_branch &&
+          !o_from_pd_to_id_2.btb_predicted_taken) begin
+        c_formal_slot2_bimodal_redirect :
+        cover (pd_dir_redirect_2_r && o_pd_redirect_taken && !formal_slot2_tagged_q);
+        c_formal_slot2_bimodal_vetoed_by_tag :
+        cover (!o_pd_redirect && formal_slot2_loaded_q && formal_slot2_tagged_q &&
+               !formal_slot2_tag_taken_q && formal_slot2_bimodal_q);
+      end
+    end
+    always_comb begin
+      if (formal_past_valid && formal_slot2_loaded_q) begin
+        p_formal_slot2_bimodal_sets_raw_taken :
+        assert (pd_dir_taken_2_raw_r ==
+                (formal_slot2_tagged_q ? formal_slot2_tag_taken_q : formal_slot2_bimodal_q));
+        p_formal_slot2_tag_is_sole_not_taken_veto :
+        assert (pd_dir_not_taken_2_raw_r ==
+                (formal_slot2_tagged_q && !formal_slot2_tag_taken_q));
+      end
+      if (formal_past_valid && !i_pipeline_ctrl.reset && formal_slot2_live_branch &&
+          !o_from_pd_to_id_2.btb_predicted_taken && pd_dir_taken_2_raw_r &&
+          !pd_dir_redirect_1_r && !pd_backing_redirect_r && !pd_itt_redirect_r) begin
+        p_formal_slot2_bimodal_redirects :
+        assert (o_pd_redirect && o_pd_redirect_slot2 && o_pd_redirect_taken &&
+                (o_pd_redirect_target == formal_slot2_branch_target));
+      end
+    end
+  end
 `endif
 
 `ifndef SYNTHESIS
 `ifdef FROST_COVERAGE
   // Cover points for simulation coverage (tests/README.md).
-  // A slot-2 conditional branch redirects to its taken target from the tagged predictor.
+  // A slot-2 conditional branch redirects to its taken target from the tagged
+  // predictor or, with SLOT2_BIMODAL, from its bimodal bit.
   cover_pd_slot2_taken_redirect :
   cover property (@(posedge i_clk) disable iff (!pd_sim_reset_seen_q || i_pipeline_ctrl.reset)
       pd_dir_redirect_2_r && o_pd_redirect_taken && !i_pipeline_ctrl.stall &&

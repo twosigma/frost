@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_dispatch_defer_bmc_lane1_view]": {
+    "seconds": 18,
+    "source": "local-early-carryless-product",
+    "memory_peak_bytes": 574075700,
+    "memory_source": "local-early-carryless-product-peaks"
+  }
+}

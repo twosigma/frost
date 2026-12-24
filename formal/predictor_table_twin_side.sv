@@ -28,9 +28,13 @@ module predictor_table_twin_side (
   end
 `ifdef PREDICTOR_TWIN_REFERENCE
   tage_predictor dut (
+`elsif PREDICTOR_TWIN_HALFWORD
+  tage_predictor #(.USE_EXTERNAL_FOLD_INDEX(1'b1), .HALFWORD_KEY(1'b1)) dut (
+      .i_lookup_fold_index(fold),
+      .o_bank0_upper(o.bank0_upper), .o_bank1_upper(o.bank1_upper),
 `else
   tage_predictor #(.USE_EXTERNAL_FOLD_INDEX(1'b1)) dut (
-      .i_lookup_fold_index(fold),
+      .i_lookup_fold_index(fold), .o_bank0_upper(), .o_bank1_upper(),
 `endif
       .o_lookup_word(o.lookup_word), .o_lookup_word_next(o.lookup_word_next),
       .i_train_alt_taken(i.train_alt_taken), .i_train_taken(i.train_taken),
@@ -44,6 +48,37 @@ module predictor_table_twin_side (
       .i_train_mispredicted(i.train_mispredicted), .o_lookup_hist(o.lookup_hist),
       .o_bank0(o.bank0), .o_bank1(o.bank1)
   );
+
+`ifdef PREDICTOR_TWIN_HALFWORD
+`ifdef PREDICTOR_TWIN_REFERENCE
+  // The original has one result per word. Look its registered entries up a
+  // second time for an instruction that starts in the upper halfword: every
+  // tag is the word's with bit 0 inverted. A provider has no longer match and
+  // an alternate has exactly one.
+  predictor_table_twin_pkg::upper_t [1:0] upper;
+  for (genvar b = 0; b < 2; b++) begin : gen_upper
+    logic [predictor_table_twin_pkg::Tables-1:0] match, taken, provides, alternates;
+    for (genvar t = 0; t < predictor_table_twin_pkg::Tables; t++) begin : gen_table
+      logic valid;
+      logic [predictor_table_twin_pkg::TagBits-1:0] row_tag, word_tag;
+      logic [2:0] counter;
+      logic [1:0] useful;
+      assign {valid, row_tag, counter, useful} = dut.lookup_entry_q[t][b];
+      assign word_tag = dut.lookup_tag_q[t][b];
+      assign match[t] = valid && ((row_tag ^ word_tag) == 1);
+      assign taken[t] = counter[2];
+      assign provides[t] = match[t] && $countones(match >> (t + 1)) == 0;
+      assign alternates[t] = match[t] && $countones(match >> (t + 1)) == 1;
+    end
+    assign upper[b].hit = match;
+    assign upper[b].taken = |(provides & taken);
+    assign upper[b].alt_tagged = $countones(match) > 1;
+    assign upper[b].alt_tagged_taken = |(alternates & taken);
+  end
+  assign o.bank0_upper = upper[0];
+  assign o.bank1_upper = upper[1];
+`endif
+`endif
 
   // Each physical read copy receives its own free row on every cycle. Observe
   // both sets of pins, even where the two copies share an enable or write data.

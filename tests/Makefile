@@ -184,7 +184,7 @@ else ifeq ($(TOPLEVEL),vec_ordered_sum)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv \
-        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_f2f_widen.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),vec_ordered_add_equiv_harness)
@@ -743,22 +743,24 @@ else ifeq ($(TOPLEVEL),x3_frost)
 # Unused SPI and secondary Ethernet outputs on the common subsystem.
 COMPILE_ARGS := -Wno-PINMISSING \
     $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+    $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
+    $(ROOT)/hw/rtl/lib/cdc/cdc_reset_sync.sv \
     $(ROOT)/boards/x3/x3_ddr_init.sv \
     $(ROOT)/boards/x3/x3_ecc_reader.sv \
+    $(ROOT)/boards/xilinx_bram_loader.sv \
     $(ROOT)/tests/fixtures/jtag_write_model.sv \
     $(ROOT)/tests/fixtures/x3/BUFGCE_DIV.sv \
-    $(ROOT)/tests/fixtures/x3/ddr_subsys_wrapper.sv
+    $(ROOT)/tests/fixtures/x3/axi_bram_ctrl_0.sv \
+    $(ROOT)/tests/fixtures/x3/ddr_subsys_wrapper.sv \
+    $(ROOT)/tests/fixtures/x3/jtag_axi_0.sv
 VERILOG_SOURCES := $(X3_CONE)
 ifneq ($(filter -DFROST_X3_NIC_GTY,$(FROST_VERILATOR_EXTRA_ARGS)),)
 VERILOG_SOURCES += $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
-    $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
     $(ROOT)/verif/cocotb_tests/nic/vcu118_nic_gty_wiz.sv \
     $(ROOT)/boards/x3/x3_nic_gty.sv
 endif
 ifneq ($(filter -DFROST_BOARD_CLOCKS,$(FROST_VERILATOR_EXTRA_ARGS)),)
-VERILOG_SOURCES += $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
-    $(ROOT)/hw/rtl/lib/cdc/cdc_reset_sync.sv \
-    $(ROOT)/verif/cocotb_tests/x3_cpu_clock_gty_wiz.sv \
+VERILOG_SOURCES += $(ROOT)/verif/cocotb_tests/x3_cpu_clock_gty_wiz.sv \
     $(ROOT)/boards/x3/x3_cpu_clock_gty.sv
 endif
 else ifeq ($(TOPLEVEL),vcu118_frost)
@@ -773,6 +775,7 @@ VERILOG_SOURCES := $(VCU118_CONE)
 ifneq ($(filter -DFROST_VCU118_NIC_GTY,$(FROST_VERILATOR_EXTRA_ARGS)),)
 VERILOG_SOURCES += $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
     $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
+    $(ROOT)/hw/rtl/lib/cdc/cdc_reset_sync.sv \
     $(ROOT)/tests/fixtures/x3/BUFGCE_DIV.sv \
     $(ROOT)/verif/cocotb_tests/nic/vcu118_nic_gty_wiz.sv \
     $(ROOT)/boards/vcu118/vcu118_nic_gty.sv
@@ -793,7 +796,25 @@ else ifneq ($(filter x3_nic_gty_supervisor vcu118_nic_gty_supervisor,$(TOPLEVEL)
 GT_BOARD := $(firstword $(subst _, ,$(TOPLEVEL)))
 COMPILE_ARGS := $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
     $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
+    $(ROOT)/hw/rtl/lib/cdc/cdc_reset_sync.sv \
     $(ROOT)/boards/$(GT_BOARD)/$(GT_BOARD)_nic_gty.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),nic_gty_mac_harness)
+# A board's transceiver supervisor with the 10G MAC. FROST_VERILATOR_EXTRA_ARGS
+# names the supervisor.
+GT_BOARD := $(if $(findstring vcu118,$(FROST_VERILATOR_EXTRA_ARGS)),vcu118,x3)
+COMPILE_ARGS := \
+        -f $(ROOT)/hw/rtl/lib/ram/ram.f \
+        -f $(ROOT)/hw/rtl/lib/cdc/cdc.f \
+        -f $(ROOT)/hw/rtl/lib/fifo/fifo.f \
+        -f $(ROOT)/hw/rtl/net10g/net10g.f \
+        $(ROOT)/hw/rtl/lib/cache/line_port_axi_bridge.sv \
+        $(ROOT)/hw/rtl/lib/axi/axil_checker.sv \
+        $(ROOT)/hw/rtl/lib/axi/axil_reg_bridge.sv \
+        -f $(ROOT)/hw/rtl/peripherals/nic/nic.f \
+        $(ROOT)/verif/cocotb_tests/nic/vcu118_nic_gty_wiz.sv \
+        $(ROOT)/boards/$(GT_BOARD)/$(GT_BOARD)_nic_gty.sv \
+        $(ROOT)/verif/cocotb_tests/nic/nic_gty_mac_harness.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),x3_ecc_consumer)
 COMPILE_ARGS := \
@@ -879,6 +900,15 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/imem_predecode_line.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/fetch_provider.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),bram_ownership_harness)
+# The CPU's AXI master, the SoC bus and the Xilinx BRAM loader
+COMPILE_ARGS := \
+        -f $(ROOT)/hw/rtl/frost.f \
+        $(ROOT)/tests/fixtures/x3/axi_bram_ctrl_0.sv \
+        $(ROOT)/tests/fixtures/x3/jtag_axi_0.sv \
+        $(ROOT)/boards/xilinx_bram_loader.sv \
+        $(ROOT)/verif/cocotb_tests/bram_ownership_harness.sv
 VERILOG_SOURCES :=
 else
 # Full chip or CPU tests - use complete RTL
@@ -1187,7 +1217,8 @@ $(VCU118_CONE): $(ROOT)/boards/vcu118/vcu118_frost.sv $(ROOT)/boards/vcu118/vcu1
 
 # Retain both X3 clock selections, the reset logic and all three AXI ports.
 # Shorten the sweep and poll interval, and scale the GTY supervisor timers
-# for the clock tests. Bind a copy of the programming reset flops to the stub.
+# for the clock tests. Bind the BRAM loader to the subsystem stub with a
+# shorter quiet time. bram_ownership_harness covers it with the real SoC bus.
 $(X3_CONE): $(ROOT)/boards/x3/x3_frost.sv $(ROOT)/boards/x3/x3_cpu_clock_gty.sv $(ROOT)/boards/x3/x3_nic_gty.sv $(ROOT)/boards/xilinx_frost_subsystem.sv | $(SIM_BUILD)
 	sed -e 's/\.BEATS_PER_BURST(1)/.BEATS_PER_BURST(1), .REGION_BYTES(256)/' \
 	    -e '/x3_cpu_clock_gty #(/a\`ifdef FROST_BOARD_CLOCKS\n      .MS_CYCLES(8), .START_TIMEOUT_MS(3), .PULSE_CYCLES(5),\n`endif' \
@@ -1199,10 +1230,7 @@ $(X3_CONE): $(ROOT)/boards/x3/x3_frost.sv $(ROOT)/boards/x3/x3_cpu_clock_gty.sv 
 	echo '`endif' >> $@
 	sed '/^);/q' $(lastword $^) >> $@
 	echo 'endmodule' >> $@
-	echo 'module programming_reset_probe(input logic i_clk_div4, i_rst_n);' >> $@
-	sed -n '/rst_n_div4_sync = /,/^  end$$/p' $(lastword $^) >> $@
-	echo 'endmodule' >> $@
-	echo 'bind xilinx_frost_subsystem programming_reset_probe programming (.i_clk_div4, .i_rst_n);' >> $@
+	echo 'bind xilinx_frost_subsystem xilinx_bram_loader #(.DRAIN_CYCLES(16)) programming (.i_clk, .i_clk_div4, .i_rst_n, .i_core_rst(o_ecc_consumer_rst), .i_ddr_write_waiting(o_ddr_axi_awvalid || o_ddr_axi_wvalid));' >> $@
 
 # Exercise EarlyJalrRecovery=0 with EarlyJalRecovery=1 on unmodified RTL sources.
 $(EARLY_JALR_OFF_PKG): $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv | $(SIM_BUILD)

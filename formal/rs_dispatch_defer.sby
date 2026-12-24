@@ -1,6 +1,7 @@
 [tasks]
 bmc
 bmc_repair
+bmc_lane1_view
 
 [options]
 mode bmc
@@ -17,12 +18,13 @@ read -sv coherent_rs_payload_store.sv
 read -formal -D SYNTHESIS -D RS_PRETAG_LOCAL_PROOF -D RS_DISPATCH_DEFER_LOCAL_PROOF -sv reservation_station.sv
 bmc: chparam -set DISPATCH_REPAIR_BYPASS 0 reservation_station
 bmc_repair: chparam -set DISPATCH_REPAIR_BYPASS 1 reservation_station
+bmc_lane1_view: chparam -set DISPATCH_REPAIR_BYPASS 0 -set DISPATCH_CDB_2_VIEW 1 reservation_station
 hierarchy -top reservation_station
 script free_undefined.ys
 prep -top reservation_station
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
-select -assert-count 7 t:$check r:FLAVOR=assert %i
+select -assert-count 8 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

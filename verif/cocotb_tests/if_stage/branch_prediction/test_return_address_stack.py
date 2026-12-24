@@ -29,7 +29,7 @@ from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 
 CLOCK_PERIOD_NS = 10
-RAS_DEPTH = 8
+RAS_DEPTH = 16
 
 
 class Checkpoint(NamedTuple):
@@ -207,7 +207,7 @@ async def test_push_onto_a_full_stack_overwrites_the_oldest_entry(dut: Any) -> N
         await _push(dut, 0x9000 + 4 * i)
     _assert_state(dut, tos=RAS_DEPTH + 1, count=RAS_DEPTH, top=0x9000 + 4 * RAS_DEPTH)
 
-    # Push 0 was overwritten by push 8, so the pops return pushes 8 down to 1.
+    # Push RAS_DEPTH overwrote push 0, so the pops return pushes RAS_DEPTH to 1.
     for i in range(RAS_DEPTH, 0, -1):
         _assert_state(dut, tos=i - (RAS_DEPTH - 1), count=i, top=0x9000 + 4 * i)
         await _pop(dut)

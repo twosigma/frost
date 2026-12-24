@@ -19,8 +19,10 @@ capture sequence at register boundaries.
 Set `FROST_VEC_FP_ROLLING=1` to enable read-ahead. The default is `0`.
 The cocotb runner and synthesis build accept only an explicit `0` or `1`
 when set. Leave the option unset to use the default. The production path
-passes the option through the CPU, unit, split engine and executor. The
-engine requires predecoded overlap and registered conflict tracking.
+passes the option through the CPU, unit, split engine and executor.
+Elaboration of the core fails if the option is set without the vector unit
+or at a VLEN other than 256. The engine requires predecoded overlap and
+registered conflict tracking.
 The option has no effect on dot capability or the five-read, two-write VRF.
 
 A destination word has eight, four or two pairs for FP16, FP32 or FP64.

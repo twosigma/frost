@@ -63,10 +63,21 @@ module backing_btb_precompare_twin (
   logic started = 1'b0;
   backing_btb_twin_pkg::pc_t prev_lookup_pc_q;
   logic prev_redirect_q;
+  // The last lookup was made during reset or the clearing walk.
+  logic prev_clearing_q;
+  // The entry it read from image 0, way 0, whatever the window outputs say.
+  typedef struct packed {
+    logic valid;
+    logic [backing_btb_twin_pkg::UpperBits-1:0] upper_bits;
+    logic halfword, compressed, is_return;
+  } tag_t;
+  tag_t prev_way0;
+  assign prev_way0 = new_state.tags[0][$bits(tag_t)-1:0];
   always @(posedge i_clk) begin
     started <= 1'b1;
     prev_lookup_pc_q <= i_lookup_pc;
     prev_redirect_q <= i.redirect;
+    prev_clearing_q <= i.reset || new_state.sweep_active;
 
     if (!started) assume (ref_state == new_state);
     assume (i.lookup_index == i_lookup_pc[backing_btb_twin_pkg::IndexBits+1:2]);
@@ -90,12 +101,19 @@ module backing_btb_precompare_twin (
       p_win_size : assert (ref_win_compressed == new_win_compressed);
       p_win_return : assert (ref_win_return == new_win_return);
       p_win_target : assert (ref_win_target == new_win_target);
+      p_win_clear :
+      assert (!prev_clearing_q ||
+              ({new_win_hit, new_win_compressed, new_win_return, new_win_target} == '0));
       c_win_hit_img0 : cover (|ref_win_hit[1:0]);
       c_win_hit_img1 : cover (|ref_win_hit[3:2]);
       c_win_last_set :
       cover ((&prev_lookup_pc_q[backing_btb_twin_pkg::IndexBits+1:2]) &&
              (|ref_win_hit[1:0]) && !(|ref_win_hit[3:2]));
       c_win_redirect_clear : cover (prev_redirect_q && (ref_win_hit == '0) && (new_win_hit == '0));
+      c_win_clear_match :
+      cover (prev_clearing_q && prev_way0.valid && prev_way0.is_return &&
+             (prev_way0.upper_bits ==
+              prev_lookup_pc_q[riscv_pkg::XLEN-1:backing_btb_twin_pkg::IndexBits+2]));
     end
   end
 endmodule

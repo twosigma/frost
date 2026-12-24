@@ -12,6 +12,8 @@ also wake operands from both of the integer station's stage-2 registers, so an
 operation can issue in the cycle after the ALU operation it depends on.
 The wrapper defers this early wakeup while FP work is active and at least
 two memory-station rows are occupied, with a 16-cycle reopening delay.
+Its `MEM_RS_FP_STORE_SCOPE` parameter also requires an FP store in one of
+those rows, and `MEM_RS_FP_COOLDOWN_SHORT` shortens the delay to 4 cycles.
 
 | Instance | Entries | Issues to |
 |----------|---------|-----------|
@@ -323,12 +325,17 @@ amount; port 0's ALU derives its own.
 
 INT_RS, MEM_RS and MUL_RS use `B2B_WAKEUP=1`. The wrapper temporarily
 clears `i_b2b_allow` while at least two MEM_RS rows are occupied and FP work
-waits, executes, or holds a result. The registered occupancy count excludes
+waits, executes, or holds a result. With the wrapper's
+`MEM_RS_FP_STORE_SCOPE=1`, one of those rows must also hold an FP store:
+`TRACK_FP_STORE=1` keeps one class bit per entry, written with the row's
+allocation, and `o_has_fp_store` is high while a valid entry has it set.
+Both the registered occupancy count and that flag exclude
 the memory stage-2 packet. Those stations then use normal CDB wakeup, avoiding early integer-derived addresses
 that reorder memory issues around FP stores. The admission input defaults to
 one and changes neither resident source capture nor the exported producer
-lanes. Early wakeup resumes after 16 consecutive cycles with either fewer
-than two MEM_RS rows occupied or the FP station (including its buffer and
+lanes. Early wakeup resumes after 16 consecutive cycles (4 with
+`MEM_RS_FP_COOLDOWN_SHORT=1` in the wrapper) with either fewer
+than two MEM_RS rows occupied, no FP store in them when the scope is on, or the FP station (including its buffer and
 any held stage-2 packet), pipeline, engine, and result adapters all idle.
 Reset starts with admission enabled. With `B2B_REGISTER_ADMISSION=1`, INT_RS
 registers a separate admitted-valid copy using `i_b2b_allow_next` and the
@@ -490,6 +497,7 @@ issued while another entry was also ready; the wrapper exports it for MEM_RS.
 | `ONEHOT_INDEX_ISSUE` | 0 | 1 on MEM | Produce a one-hot lowest-index ready winner for issue and pre-issue candidates; requires the generic single-issue selector |
 | `ISSUE2_WINDOW` | 0 (all entries) | 8 on INT | Port 1 considers only entries below this index |
 | `LANE1_ISSUE_BYPASS` | 1 | Default everywhere | CDB lane 1 feeds the same-cycle issue bypass; off, a lane-1 result wakes consumers a cycle later |
+| `DISPATCH_CDB_2_VIEW` | 0 | `CL_PRODUCT_WAKEUP` on INT | Dispatch compares its sources with `i_dispatch_cdb_2_valid` and `i_dispatch_cdb_2_tag` instead of `i_cdb_2`, so an early completion on lane 1 is neither matched nor deferred at dispatch |
 | `TAG_INDEXED_BRANCH_PAYLOAD` | 0 | 1 on INT | Branch side RAM; off, port 0 drives `pc`, `link_addr`, and `predicted_target` to zero |
 | `FWD_WAKE` | 0 | 1 on FP | Forward wake from the FP pipeline (above) |
 | `FP_ENGINE_GATE` | 0 | 1 on FP | The divide gate's class is every non-pipelined FP operation |
@@ -504,6 +512,7 @@ issued while another entry was also ready; the wrapper exports it for MEM_RS.
 | `PREISSUE_VALID_COFACTOR` | 0 | `EARLY_LOAD_WAKEUP` on MEM | One look-ahead winner per combination of CDB lane valids |
 | `PREISSUE_RAW_WAKEUP` | 0 | 1 on MEM | Eight look-ahead candidates (lane valids and the early-load token) instead of four |
 | `PREISSUE_READY_EXPORT` | 0 | `EARLY_LOAD_WAKEUP` on MEM | Export the candidate ready vectors and entry tags to the LQ |
+| `TRACK_FP_STORE` | 0 | `MEM_RS_FP_STORE_SCOPE` on MEM | Record which entries hold FP stores and drive `o_has_fp_store`; off, the output is 0 and nothing is stored |
 | `DISPATCH_STATUS_RESERVE` | 0 | Default everywhere | 0 or 1 uses exact next occupancy. At least 2 reserves that many rows against the previous count |
 | `FORMAL_STANDALONE_ENV` | 1 | 0 everywhere | Formal only. 1 (standalone target): assume the dispatch rules and the side-RAM tag rule, and enable covers. 0 (wrapper target): assert the tag rule against the real ROB instead |
 
@@ -544,6 +553,19 @@ station does:
   tags, candidate tags and selector agree on every cycle. Covers follow a
   surplus dispatch write to a free row through allocation and issue, flushes
   and dual dispatch.
+- The `rs_mem_progress` formal target follows any row of the MEM station
+  whose operands are both resident. With the admission guard, lanes, CDB,
+  issue port and flushes free, the row is selected into the issue stage after
+  at most 38 selections of other rows: 31 later instructions fit in the ROB
+  beside it, which `rob_occupancy` proves, and seven other rows can be
+  resident. If the issue port also blocks for at most four consecutive waiting
+  cycles, the row is selected within 195 cycles. A partial flush that spares
+  the row restarts both counts, and neither covers the time in the issue
+  stage. Without a limit on the ROB or the port, the target also checks
+  `o_has_fp_store` against the resident FP stores by ROB tag, and that a
+  dispatched operation is selected at most once and then accepted at most once,
+  under its own tag. `rs_mem_cooldown` proves the same bounds for a ready FP
+  store in the wrapper, with the real guard and lanes at either reopening delay.
 - `rs_int_equiv` compares every output and all stored state with the frozen
   original INT station at its full 16-row, four-bank, two-export configuration.
   The opcode/hint and lane-valid relations are assertions proved from reset,

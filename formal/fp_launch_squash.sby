@@ -17,7 +17,7 @@ cover: depth 14
 smtbmc boolector
 
 [script]
-read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv fp_launch_squash_reference.sv
+read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv fp_launch_squash_reference.sv
 on: read -sv fp_shim.sv
 off: read -sv fp_shim.sv
 cover: read -sv fp_shim.sv
@@ -182,6 +182,7 @@ select -assert-none t:$assume t:$assert t:$live t:$fair
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
 fp_launch_squash_mul_stub.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
 fp_launch_squash_reference.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/fp_shim.sv

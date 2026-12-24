@@ -65,6 +65,7 @@
     "axil_register_slice": 14,
     "backing_btb": 19,
     "backing_btb_four_way": 20,
+    "bram_ownership": 146,
     "branch_jump_unit": 15,
     "branch_resolution": 15,
     "cache_dma_peer": 130,
@@ -190,6 +191,7 @@
     "cpu_top_memory_errors": 2001,
     "cpu_top_misaligned_assist": 1221,
     "cpu_top_misaligned_no_assist": 1120,
+    "cpu_top_mov_load_steer": 1347,
     "cpu_top_strict_map": 435,
     "cpu_top_vec_ff_irq": 1440,
     "cpu_top_vector_store_routes": 2302,
@@ -227,6 +229,7 @@
     "eth10g_pcs_rx": 31,
     "eth10g_pcs_tx": 23,
     "ex_comb_synthesizer": 15,
+    "ex_comb_synthesizer_cold_return": 30,
     "fence_i_pair_drain": 20,
     "fence_pair_drain": 500,
     "fetch_dir_4b": 53,
@@ -287,6 +290,10 @@
     "if_fetch_provider": 30,
     "if_fetch_provider_direct": 30,
     "if_stage": 39,
+    "if_stage_btb_512": 105,
+    "if_stage_halfword_key": 180,
+    "if_stage_cold_return": 169,
+    "if_stage_slot2_bimodal": 149,
     "imem_predecode_capacity": 25,
     "imem_predecode_fast_replica": 25,
     "imem_predecode_line": 26,
@@ -380,6 +387,8 @@
     "packed_tag_uram_22": 14,
     "packed_tag_uram_24_groups4_clear": 14,
     "pd_stage": 20,
+    "pd_stage_cold_return": 63,
+    "pd_stage_slot2_bimodal": 76,
     "perf_counter_aggregator": 16,
     "perf_csr_half": 25,
     "perf_held_jalr_link": 320,
@@ -438,9 +447,13 @@
     "store_queue_axi": 23,
     "tage_history": 19,
     "tage_predictor": 19,
+    "tage_predictor_halfword_key": 77,
     "test_memerr_decerr_rd_preserved_retry": 510,
     "timer_compare_steps_3": 720,
     "tomasulo_b2b_wakeup": 28,
+    "tomasulo_b2b_wakeup_fp_cooldown_short": 28,
+    "tomasulo_b2b_wakeup_fp_store_scope": 28,
+    "tomasulo_cl_product_wakeup": 28,
     "tomasulo_coherence": 154,
     "tomasulo_coherence_l0_256": 153,
     "tomasulo_issue_default": 361,
@@ -470,6 +483,7 @@
     "vcu118_ddr_init_reset": 36,
     "vcu118_eth1g": 62,
     "vcu118_nic_gty": 65,
+    "vcu118_nic_gty_mac": 105,
     "vcu118_phy_mdio": 21,
     "vcu118_sgmii_link": 15,
     "vec_aes_group": 22,
@@ -584,6 +598,7 @@
     "x3_frost_reset_div3": 40,
     "x3_frost_reset_div4": 40,
     "x3_nic_gty": 71,
+    "x3_nic_gty_mac": 104,
     "x3_wave1_combo": 2302,
     "load_queue_l0_defer": 35,
     "lq_l0_cache_128_defer": 29,
@@ -1491,6 +1506,112 @@
         "coherence_l1d_probe_filter_saturation": 61.3
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "459237ace0298a3bc17f71124f880498e46aa004",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds of cpu_top_mov_load_steer on the base_commit tree plus the MOV_LOAD_STEER option, in the pinned image with four compiler jobs, one simulation thread and the compiler cache disabled. Wall seconds include make clean, compilation and all six cases. The coverage run collects line, branch, cover-point and toggle coverage, and its time sets the allowance. The standard run uses default initialization and the random-start run sets FROST_RANDOM_START_SEED. Other builds shared the host during all three runs. The summed process resident set of the coverage run peaked at 7.78 GB. No per-run container peak was taken.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/integration/test_cpu_top_mov_load_steer.py": "5b878e6ec5a9e12108593d7144aaa7b987c002cd15c4deba30db9d471b32762d"
+      },
+      "measured_seconds": {
+        "cpu_top_mov_load_steer": 612.18
+      },
+      "standard_measured_seconds": {
+        "cpu_top_mov_load_steer": 236.35
+      },
+      "random_start_measured_seconds": {
+        "cpu_top_mov_load_steer": 235.49
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "3e54fde8b2da1e68d6fa38a4266865eb3d54866c",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds on the base_commit tree plus the BRAM handover and NIC receive loss changes, in the configuration of the unit jobs: random start with line, branch, cover-point and toggle coverage. Eight compiler jobs, one simulation thread and the compiler cache disabled. Wall time includes make clean, compilation and all cases. Each peak is the cgroup memory.peak of a container that ran only that bench.",
+      "random_start_seed": "handover-1176",
+      "measured_seconds": {
+        "x3_nic_gty_mac": 47.16,
+        "vcu118_nic_gty_mac": 47.31
+      },
+      "container_memory_peak_bytes": {
+        "x3_nic_gty_mac": 1982164992,
+        "vcu118_nic_gty_mac": 1967083520
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "126480e790cc5e0f1ae4b73498bfe0d00f30ea4f",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds on the base_commit tree plus the BRAM handover and NIC receive loss changes, with all seven cases, in the configuration of the unit jobs: random start with line, branch, cover-point and toggle coverage. Eight compiler jobs, one simulation thread and the compiler cache disabled. Wall time includes make clean, compilation and all cases. The peak is the cgroup memory.peak of a container that ran only this bench.",
+      "random_start_seed": "handover-reset-hold",
+      "measured_seconds": {
+        "bram_ownership": 66.36
+      },
+      "container_memory_peak_bytes": {
+        "bram_ownership": 2169913344
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "e2e30a53d241033378e69e71584ead32757a1e63",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean builds of if_stage with TAGE_HALFWORD_KEY=1 and tage_predictor with HALFWORD_KEY=1 on the base_commit tree plus the halfword key, in the pinned image with four compiler jobs and one simulation thread each. Wall seconds include make clean, compilation and all cases. Coverage includes toggle coverage. Peak bytes are the largest sampled sum of the resident memory of the bench's processes.",
+      "measured_seconds": {
+        "if_stage_halfword_key": 81.8,
+        "tage_predictor_halfword_key": 34.83
+      },
+      "standard_measured_seconds": {
+        "if_stage_halfword_key": 47.37,
+        "tage_predictor_halfword_key": 27.87
+      },
+      "coverage_process_memory_peak_bytes": {
+        "if_stage_halfword_key": 1753411584,
+        "tage_predictor_halfword_key": 1296375808
+      },
+      "standard_process_memory_peak_bytes": {
+        "if_stage_halfword_key": 1165672448,
+        "tage_predictor_halfword_key": 1124818944
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "9c463af974e474f33547880e92f5c64880f5c36c",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean builds of the three COLD_RETURN=1 front-end benches on the base_commit tree plus the changes before this one and the cold return redirect, in the pinned image with four compiler jobs and one simulation thread each, on a host that other jobs also used. One run each, in the configuration of the unit jobs: random start with line, branch, cover-point and toggle coverage. The runs include one if_stage case and three pd_stage tests that a later change adds. Wall seconds include make clean, compilation and all cases. Peak bytes are the largest sampled sum of the resident memory of the bench's processes.",
+      "measured_seconds": {
+        "ex_comb_synthesizer_cold_return": 11.47,
+        "if_stage_cold_return": 76.71,
+        "pd_stage_cold_return": 28.53
+      },
+      "coverage_process_memory_peak_bytes": {
+        "ex_comb_synthesizer_cold_return": 965697536,
+        "if_stage_cold_return": 1601671168,
+        "pd_stage_cold_return": 1083650048
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "9c463af974e474f33547880e92f5c64880f5c36c",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean builds of the two SLOT2_BIMODAL=1 front-end benches on the base_commit tree plus the slot-2 bimodal fallback, in the pinned image with four compiler jobs and one simulation thread each. Wall seconds include make clean, compilation and all cases. Coverage includes toggle coverage. Peak bytes are the largest sampled sum of the resident memory of the bench's processes.",
+      "measured_seconds": {
+        "if_stage_slot2_bimodal": 67.31,
+        "pd_stage_slot2_bimodal": 34.3
+      },
+      "standard_measured_seconds": {
+        "if_stage_slot2_bimodal": 38.18,
+        "pd_stage_slot2_bimodal": 19.06
+      },
+      "coverage_process_memory_peak_bytes": {
+        "if_stage_slot2_bimodal": 1667833856,
+        "pd_stage_slot2_bimodal": 1172770816
+      },
+      "standard_process_memory_peak_bytes": {
+        "if_stage_slot2_bimodal": 1266139136,
+        "pd_stage_slot2_bimodal": 1185226752
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1580,7 +1701,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9743,
+    "Unit Tests A": 9801,
     "Unit Tests B": 9781,
     "Unit Tests C": 9794,
     "Unit Tests D": 9648,
@@ -1588,7 +1709,7 @@
     "Unit Tests F": 9361,
     "Unit Tests G": 9574,
     "Unit Tests H": 9355,
-    "Unit Tests I": 6226
+    "Unit Tests I": 8786
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1628,12 +1749,19 @@
     "cpu_top_misaligned_no_assist": 8500000000,
     "cpu_top_vec_ff_irq": 9000000000,
     "cpu_top_vector_store_routes": 10000000000,
+    "ex_comb_synthesizer_cold_return": 1600000000,
     "frost_cache_sequences_64": 1800000000,
+    "if_stage_halfword_key": 2000000000,
+    "if_stage_cold_return": 2000000000,
+    "if_stage_slot2_bimodal": 2000000000,
     "l0_cached_store_aliases": 10000000000,
     "l0_cached_store_vector": 10000000000,
     "memory_cdc_late_alias_core_reset": 8600000000,
+    "pd_stage_cold_return": 1600000000,
+    "pd_stage_slot2_bimodal": 1600000000,
     "perf_vector_and_store_accounting": 10500000000,
     "rs_reserve_one": 1700000000,
+    "tage_predictor_halfword_key": 1600000000,
     "tomasulo_issue_default": 3800000000,
     "tomasulo_issue_split": 3800000000,
     "vcu118_clock_100000000": 1600000000,
@@ -1905,6 +2033,10 @@
     },
     "backing_btb": {
       "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "bram_ownership_harness": {
+      "bytes": 2600000000,
       "source": "assumed"
     },
     "branch_jump_unit": {
@@ -2277,6 +2409,10 @@
     },
     "nic_engine": {
       "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_gty_mac_harness": {
+      "bytes": 2200000000,
       "source": "assumed"
     },
     "nic_irq": {

@@ -97,6 +97,7 @@ module rs_lq_prematch_equiv #(
       .o_pre_issue_sel(rs_pre_sel),
       .o_pre_issue_ready(rs_pre_ready),
       .o_pre_issue_entry_tags(rs_pre_entry_tags),
+      .o_has_fp_store(),
       .i_pre_issue_raw_valid({
         enable && early_load.valid && !early_load.exception, registered_1.valid, registered_0.valid
       }),

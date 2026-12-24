@@ -81,6 +81,8 @@ COVERAGE: dict[str, dict[str, tuple[str, ...] | None]] = {
         LQ: ("u_late_completion", "u_late_response", "u_late_allocation")
     },
     "issue_valid_pins.sby": {WRAPPER: ("u_mem_live_valid", "u_int_issue_valid_0")},
+    # Its prove task keeps the LUT form of the early carry-less product's pin.
+    "cl_product_wakeup.sby": {WRAPPER: ("u_int_issue_valid_0",)},
     "issue_lane_tag_bit.sby": {WRAPPER: ("u_tag",)},
     "mmio_read_pins.sby": {SOC: ("mmio_read_data_ff",)},
     "coherence_home_forward_pins.sby": {
@@ -560,6 +562,12 @@ PIN_FAULTS = {
         "16'haaea",
         "16'haaaa",
     ),
+    "u_int_issue_valid_1_product": (
+        "cl_product_wakeup",
+        "u_int_issue_valid_0",
+        "32'hbbfb_aaea",
+        "32'hbafb_aaea",
+    ),
     "u_tag_0": ("issue_lane_tag_bit", "u_tag", "32'hFFD800D8", "32'hFFD800D9"),
     "u_tag_1": (
         "issue_lane_tag_bit",
@@ -597,7 +605,8 @@ def test_primitive_pin_fault(tmp_path: Path, case: str) -> None:
     result = runner.run_formal(target, "prove")
     log = result.stdout + result.stderr
     assert result.returncode == 2 and "DONE (FAIL, rc=2)" in log, log[-3000:]
-    assert f"Assert failed in {name}" in log, log[-3000:]
+    top = "tomasulo_wrapper" if name == "cl_product_wakeup" else name
+    assert f"Assert failed in {top}" in log, log[-3000:]
 
 
 @pytest.mark.parametrize(

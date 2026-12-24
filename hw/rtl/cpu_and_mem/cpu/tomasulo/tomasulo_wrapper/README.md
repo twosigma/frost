@@ -57,6 +57,9 @@ adapter wiring.
 | `INT_B2B_WAKEUP` | 1 | INT_RS [back-to-back wakeup](#back-to-back-integer-issue): while the FP admission guard permits it, a dependent ALU operation can issue on port 0 in the cycle after its producer |
 | `MEM_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MEM_RS wakes from INT_RS's stage-2 registers: a load or store can issue in the cycle after the ALU operation that computes its address base or store data |
 | `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MUL_RS wakes from INT_RS's stage-2 registers: a multiply can issue in the cycle after the ALU operations it reads |
+| `MEM_RS_FP_STORE_SCOPE` | 0 (`riscv_pkg::MemRsFpStoreScope`) | 1: FP work closes the admission guard only while MEM_RS holds at least two operations and one of them is an FP store. 0: any two operations close it |
+| `MEM_RS_FP_COOLDOWN_SHORT` | 0 (`riscv_pkg::MemRsFpCooldownShort`) | 1: the admission guard reopens after 4 consecutive cycles without the overlap that closes it. 0: after 16 |
+| `CL_PRODUCT_WAKEUP` | 0; 1 in `cpu_ooo` | With `EARLY_LOAD_WAKEUP`, INT_RS can wake a consumer of a carry-less product a cycle before the product's registered broadcast ([early carry-less products](#early-carry-less-products)) |
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
 | `CACHE_NORMAL_MEMORY` | 0 | FROST enables the optional Normal read-cache/write-through policy outside the pages occupied by the debug slice |
@@ -564,6 +567,67 @@ This is safe because:
   arrives a cycle later, the source is already ready or about to receive the
   same value, so the duplicate has no effect.
 
+## Early carry-less products
+
+With `CL_PRODUCT_WAKEUP=1`, a CLMUL, CLMULH or CLMULR result wakes its INT_RS
+dependents in the cycle the CDB arbiter grants it, one cycle before the
+registered broadcast. A dependent ALU operation resident in INT_RS is then
+eligible to issue four cycles after the carry-less operation instead of five.
+With `riscv_pkg::ClMulTwoStage` set, the product and its grant come a cycle
+sooner and the distances are three and four.
+Whether it issues then depends on selection priority and port availability.
+Every other station, the ROB and the integer multiplies keep the registered
+broadcast.
+
+The product uses INT_RS's lane 1, and only when
+
+- neither registered lane is valid,
+- a cycle earlier the LQ neither held nor took a load result, so none is
+  staged, and
+- the registered FP admission guard of
+  [back-to-back issue](#back-to-back-integer-issue) is open. It closes after FP
+  activity overlaps at least two occupied MEM_RS rows and reopens after 16
+  consecutive cycles without that overlap.
+
+Otherwise its dependents wait for the registered broadcast, as they do when a
+second product completes in the cycle after an early one. The lane's issue tag
+must already be in a register. In the cycle before, the shim's
+`o_mul_next_tag` takes the place of the LQ's staged tag when the LQ holds no
+result, and a registered flag records that the LQ neither held nor took one.
+The CDB grant still passes through one gate per tag bit.
+
+This is safe because:
+
+- MUL has the highest CDB priority and `DIRECT_MUL` completions never wait in
+  the shim, so the arbiter grants a live product's request in its own cycle
+  unless a flush kills it. The early packet is that grant, with the same tag
+  and value.
+- The registered broadcast follows on lane 0. A source that took the early
+  packet is ready by then, and the duplicate has no effect. No early packet
+  comes right after a granted one, because that one's broadcast occupies
+  lane 0. One can come right after a product that a flush dropped.
+- Dispatch does not see the early packet (`DISPATCH_CDB_2_VIEW`). A source
+  dispatched in the grant cycle is written unready, so it can use the next
+  registered broadcast without an extra deferred-capture cycle. Actual issue
+  still depends on priority and port availability.
+- The offer is built from registers and ignores recovery. Only a flush in the
+  grant cycle can drop an offered product. INT_RS selects no entry for stage 2
+  in that cycle, and every row that reads the product is younger than it, so
+  the same flush removes those rows. In any other recovery cycle the product is
+  a real completion, and a surviving row keeps its value until it can issue.
+
+An early wakeup can change which ready entry INT_RS selects in the next cycle,
+so a program's issue order can differ from the registered schedule.
+
+`cl_product_wakeup` proves the packet, tag, lane and drop rules, and that
+dispatch's view of lane 1 omits the product, in the portable and Xilinx forms
+with every other unit's outputs free, and in the Xilinx form also with two-stage
+carry-less multiplies. It also checks that flush, recovery and hold inputs reach
+the offer only through registers. `rs_dispatch_defer` proves the station's match
+and deferral equations on dispatch's view. The `tomasulo_cl_product_wakeup`
+simulation checks issue cycles and operands end to end, and simulation asserts
+that each early packet is granted unless a flush drops it.
+
 ## Back-to-back integer issue
 
 With `INT_B2B_WAKEUP=1` (the default), INT_RS wakes its entries from both of
@@ -584,20 +648,47 @@ The integer stage-2 lanes remain exported while FP work is active. The INT,
 MEM, and MUL stations use ordinary CDB wakeup when at least two MEM_RS rows
 are occupied and the FP station or its dispatch buffer, stage-2 packet
 (including one held by backpressure), engine, pipeline, result FIFO, or
-either result adapter is active. The
+either result adapter is active. With `MEM_RS_FP_STORE_SCOPE=1`, one of the
+rows must also hold an FP store. The
 registered MEM_RS count excludes its stage-2 packet. This overlap clears
 the saturating quiet counter and closes the registered admission bit.
-Admission reopens after 16 consecutive cycles without the overlap: FP may
-remain active when fewer than two MEM_RS rows are occupied.
+Admission reopens after 16 consecutive cycles without the overlap, or after 4
+with `MEM_RS_FP_COOLDOWN_SHORT=1`: FP may remain active when fewer than two
+MEM_RS rows are occupied. A new overlap restarts the whole interval.
 Reset starts with admission enabled, so integer-only work does not
 wait through an initial idle interval. The `tomasulo_b2b_wakeup` regression
-checks the two-row threshold, CDB delivery while admission is closed, all
-16 quiet cycles with FP either active or idle, and
+checks the two-row threshold, CDB delivery while admission is closed, every
+quiet cycle with FP either active or idle, and
 consecutive dependent issue after admission reopens. INT_RS registers
 admitted-valid copies alongside raw producer validity using the next guard.
 The stations compare source tags against those copies, so the separate
-admission register does not feed their ready selection. Assertions compare
-the admitted exports with raw validity qualified by the reference guard.
+admission register does not feed their ready selection through the ALU lanes.
+It does gate the [early carry-less product](#early-carry-less-products) on
+INT_RS's lane 1. Assertions compare the admitted exports with raw validity
+qualified by the reference guard.
+
+The guard does not change a station's fixed priority among ready entries.
+Blocking an early ALU lane delays that wakeup to the CDB broadcast, so it can
+change which entry is ready and therefore which one issues first. The quiet
+interval keeps short gaps between FP operations from changing that order. It is
+a performance choice and does not bound how long a store waits: younger loads
+can pass a ready store at any interval, until the ROB is full. The
+`rs_mem_progress` proof leaves the guard free and bounds the wait of a memory
+operation whose operands are both resident, through its selection into the
+issue stage. The `cdb_fp_progress` proof covers only the presentation of an FP
+result at the arbiter's input. It assumes the ROB completion budget, in which
+at most 62 other results are delivered during the wait, in an interval without
+recovery and with the vector input to slot 6 idle. The arbiter then passes the
+result over in at most 31 cycles before it grants a lane. The proof does not
+cover the FP pipeline, the result FIFO, the adapters, the slot-6 multiplexer
+or competing vector results, so it does not bound the latency of an FP
+operation.
+
+`rs_mem_guard` checks the overlap, the quiet counter and lane admission
+against this description with `MEM_RS_FP_STORE_SCOPE` at 0 and at 1.
+`rs_mem_cooldown` repeats those checks with the 4-cycle interval. It also
+proves the `rs_mem_progress` bounds for a ready FP store in the wrapper, with
+the real guard, lanes and station parameters, at both intervals.
 
 In simulation the wrapper checks, for every ROB tag, that each consumer of a
 producer, in any of the three stations, takes the same word, that the
@@ -643,7 +734,13 @@ top-level and cache counter blocks. See the
   reuse and load selection on release from an SC hold.
   `tomasulo_load_wakeup` covers integer and memory wakeup, both integer issue
   ports, operand capture, lane contention, stalls, recovery, and tag reuse
-  through retirement wraparound. `tomasulo_b2b_wakeup` covers back-to-back
+  through retirement wraparound. `tomasulo_cl_product_wakeup` covers early
+  carry-less products: each operation on both sources and both ports, a
+  dependent chain, integer multiplies and MUL_RS consumers on the registered
+  schedule, occupied lanes, consecutive products, a product right behind one that
+  a flush drops, dispatch in and around the grant cycle, stalls and recovery
+  holds, flushes in every cycle from issue past the broadcast, and random
+  programs checked against a reference. `tomasulo_b2b_wakeup` covers back-to-back
   integer issue: a five-operation chain on consecutive cycles, port 0 woken
   by producers on either port, port 1 issuing the entry beside port 0's lane
   wake, loads, stores and multiplies that issue the cycle after their
@@ -651,13 +748,35 @@ top-level and cache counter blocks. See the
   result of a producer port 0 holds, and partial flushes in the cycle a
   consumer would issue. It also checks CDB wakeup while FP work overlaps
   two resident MEM_RS rows, activity after FP_RS empties, and reopening
-  after 16 quiet cycles when FP drains or memory occupancy falls below two.
-  With a live ADD on edge 16, the test restores the second memory row on
-  edge 15, 16 or 17 and checks that the dependent XOR issues once with the
-  right operand and broadcasts one correct result.
+  after the quiet interval when FP drains or memory occupancy falls below two.
+  With a live ADD on the reopening edge, the test restores the second memory
+  row one edge earlier, on that edge or one edge later, and checks that the
+  dependent XOR issues once with the right operand and broadcasts one correct
+  result.
   Its memory-order case fills the SQ, reuses a low MEM row behind older
   waiting loads, runs a partial flush, and checks that ready loads still issue
   in index order.
+  One case keeps loads and an integer store resident while an FP store
+  arrives, is flushed with its producer, and arrives again and issues, and
+  compares the guard with its rule on every edge.
+  Another case squashes an FP store and the FP addition it waits for, at each
+  cycle of that addition's latency and just after the store has captured its
+  result, and gives their ROB tags and MEM row to another pair. The surviving
+  store must stay unready until its own producer broadcasts: neither the data
+  captured earlier in that row nor a squashed result that reaches the end of
+  the FP pipeline under the reused tag may wake it. Younger loads then take
+  each row that frees below that store until the ROB is full, and the store
+  must be selected within the `rs_mem_progress` bounds, hold through a blocked
+  port, issue with its own data and write memory once. Every memory operation
+  in the case must issue exactly once.
+  The last guard case keeps a ready FP store in row 7 behind ready loads, some
+  of them woken on an admitted lane, while FP additions close the guard and it
+  reopens several times. The store must be selected within the
+  `rs_mem_progress` bounds and write memory once. A second run holds the quiet
+  counter full, so that the guard reopens at once, and checks the same bounds.
+  `tomasulo_b2b_wakeup_fp_store_scope` runs all of these cases with
+  `MEM_RS_FP_STORE_SCOPE=1`, and `tomasulo_b2b_wakeup_fp_cooldown_short` with
+  `MEM_RS_FP_COOLDOWN_SHORT=1` as well.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
   They sweep partial flushes across a store-to-load forward, check its
   tag, address and value, and verify that DMA invalidation leaves a reused

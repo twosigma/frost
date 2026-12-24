@@ -20,6 +20,7 @@ from typing import Any
 import cocotb
 from cocotb_tests.boundary import Bins
 from cocotb_tests.vector.memory_service import Command, Service
+from cocotb_tests.vector.vector_options import vector_option
 import pytest
 from cocotb.triggers import Timer
 
@@ -40,6 +41,7 @@ def put(dut: Any, **values: int) -> None:
                 getattr(dut, "i_" + name).value = 1
         for name in (
             "run_sector",
+            "wb_hold",
             "vmu_run_error",
             "vmu_run_error_upper",
             "stride2",
@@ -332,6 +334,26 @@ def command(
     }
 
 
+def stride8_load(
+    ppnbits: int, vd: int, count: int, offset: int, page: int
+) -> dict[str, int]:
+    """Describe a retired load of count words, eight bytes apart, inside one page."""
+    last = offset + 8 * (count - 1) + 3
+    assert offset % 4 == 0 and last < 4096
+    return {
+        "store": 0,
+        "vd": vd,
+        "nbytes": 4 * count,
+        "eew": 2,
+        "stride8": 1,
+        "offset": offset,
+        "ppn0": 0x83000 + page,
+        "ppn1": 0x83100 + page,
+        "seg0": seg_bits(ppnbits, 0x83000 + page, offset >> 5, last >> 5),
+        "seg1": 0,
+    }
+
+
 def signed16(value: int) -> int:
     """Read a 16-bit two's-complement signal value."""
     return value - (1 << 16) if value >> 15 else value
@@ -339,7 +361,7 @@ def signed16(value: int) -> int:
 
 def pa_of(cmd: dict[str, int], b: int) -> int:
     """Return the physical address of command byte b."""
-    linear = cmd["offset"] + b
+    linear = cmd["offset"] + (b // 4 * 8 + b % 4 if cmd.get("stride8") else b)
     page = cmd["ppn1"] if linear >= 4096 else cmd["ppn0"]
     return (page << 12) | (linear & 4095)
 
@@ -425,6 +447,7 @@ async def run_program(
         "three_live": 0,
         "store_released": 0,
         "forwarded": 0,
+        "loads_share": 0,
         "byte_range": 0,
         "stream_reads": 0,
         "three_reg_handoffs": 0,
@@ -440,12 +463,17 @@ async def run_program(
     drained = False
     overlapping: set[int] = set()
     blocked: set[int] = set()
+    # With EARLY_LOAD the caller may hold back a retired load's register
+    # writes: context -> the load and the cycle that ends its hold.
+    early = vector_option(dut, "EARLY_LOAD")
+    held: dict[int, tuple[Command, int]] = {}
     for cycle in range(20000):
         inputs: dict[str, int] = {
             "lc_req_ready": int(rng.random() < 0.7),
             "lc_resp_valid": 0,
             "xr_grant": int(rng.random() < 0.8),
             "xr_data": xr,
+            "wb_hold": sum((cycle < end) << ctx for ctx, (_, end) in held.items()),
         }
         if nxt < len(cmds) and rng.random() < 0.8:
             if cur_vmt is None:
@@ -459,6 +487,7 @@ async def run_program(
                 first_elem=c.get("first", 0),
                 last_elem=c.get("first", 0) + (c["nbytes"] >> c.get("eew", 0)) - 1,
                 eew_log2=c.get("eew", 0),
+                stride2=c.get("stride8", 0),
                 active_mask=c.get("active", (1 << vlen) - 1),
                 is_store=c["store"],
                 vd_vs3=c["vd"],
@@ -519,7 +548,11 @@ async def run_program(
             if not spans[nxt]:
                 assert not live, "a serial command started beside another"
             assert cur_vmt is not None and cur_vmt not in live
-            service.start(commands[nxt], cur_vmt)
+            service.start(commands[nxt], cur_vmt, early=early)
+            stats["loads_share"] += bool(commands[nxt].after)
+            if early and spans[nxt] and not c["store"] and rng.random() < 0.4:
+                end = cycle + rng.choice([2, 9, 40])
+                held[int(dut.o_accept_ctx.value)] = commands[nxt], end
             if split:
                 split[0].accept((*split[1], nxt))
             live[cur_vmt] = nxt
@@ -631,7 +664,8 @@ async def run_program(
             addr = int(dut.o_xw_addr.value)
             be = int(dut.o_xw_be.value)
             data = int(dut.o_xw_data.value)
-            service.writeback(addr, be, data)
+            writer = service.writeback(addr, be, data)
+            assert all(writer is not cmd or cycle >= end for cmd, end in held.values())
             for b in range(regbytes):
                 if be >> b & 1:
                     regs[addr][b] = (data >> (8 * b)) & 255
@@ -685,6 +719,7 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
         "three_live": 0,
         "store_released": 0,
         "forwarded": 0,
+        "loads_share": 0,
         "byte_range": 0,
         "stream_reads": 0,
         "three_reg_handoffs": 0,
@@ -718,6 +753,318 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
     assert totals["overlapped"] > 0 and totals["two_live"] > 0, totals
     assert totals["store_released"] > 0 and totals["posted"] > 0, totals
     assert totals["forwarded"] > 0 and totals["three_live"] > 0, totals
+    # Two live loads share registers only where the younger one can wait.
+    assert bool(totals["loads_share"]) == vector_option(dut, "EARLY_LOAD"), totals
+
+
+class DirectedLoads:
+    """Step commands one clock at a time against an in-order byte model."""
+
+    def __init__(self, dut: Any, rng: random.Random) -> None:
+        """Start with random registers and an empty memory image."""
+        self.dut = dut
+        self.rng = rng
+        self.regbytes = len(dut.i_active_mask) // 8
+        self.early = vector_option(dut, "EARLY_LOAD")
+        self.regs = [bytearray(rng.randbytes(self.regbytes)) for _ in range(32)]
+        self.want_regs = [bytearray(r) for r in self.regs]
+        self.mem: dict[int, int] = {}
+        self.want_mem: dict[int, int] = {}
+        self.service = Service(self.regbytes)
+        self.descs: list[dict[str, int]] = []
+        self.commands: list[Command] = []
+        self.log: list[tuple[str, int]] = []
+        self.context: dict[int, int] = {}
+        self.live_vmt: dict[int, int] = {}
+        self.offered_vmt: dict[int, int] = {}
+        self.xr = 0
+        self.cycle = 0
+
+    def add(self, desc: dict[str, int]) -> int:
+        """Append the next command in program order and apply it to the model."""
+        gen = len(self.commands)
+        cmd = Command(gen, bool(desc["store"]), True)
+        for b in range(desc["nbytes"]):
+            pa = pa_of(desc, b)
+            if pa not in self.mem:
+                self.mem[pa] = self.want_mem[pa] = self.rng.randrange(256)
+            reg, off = desc["vd"] + b // self.regbytes, b % self.regbytes
+            if desc["store"]:
+                self.want_mem[pa] = self.want_regs[reg][off]
+            else:
+                self.want_regs[reg][off] = self.want_mem[pa]
+            cmd.add(pa, reg * self.regbytes + off, self.want_regs[reg][off])
+        self.descs.append(desc)
+        self.commands.append(cmd)
+        return gen
+
+    async def reset(self) -> None:
+        """Reset with no command, response or backpressure."""
+        put(
+            self.dut,
+            clk=0,
+            rst=1,
+            fatal_stop=0,
+            cmd_valid=0,
+            row_stride=0,
+            row_count=1,
+            first_elem=0,
+            active_mask=(1 << (8 * self.regbytes)) - 1,
+            xr_data=0,
+            lc_req_ready=1,
+            lc_resp_valid=0,
+            lc_resp_id=2,
+            lc_resp_data=0,
+            lc_resp_error=0,
+        )
+        await edge(self.dut)
+        await edge(self.dut)
+        put(self.dut, rst=0)
+
+    async def step(self, present: int | None = None, answer: int | None = None) -> bool:
+        """Offer one command, answer one request of another, and clock once.
+
+        Returns whether the offered command was accepted.
+        """
+        dut = self.dut
+        inputs = {
+            "cmd_valid": 0,
+            "lc_req_ready": 1,
+            "lc_resp_valid": 0,
+            "xr_grant": 1,
+            "xr_data": self.xr,
+        }
+        if present is not None:
+            desc = self.descs[present]
+            if present not in self.offered_vmt:
+                self.offered_vmt[present] = next(
+                    i for i in range(4) if i not in self.live_vmt
+                )
+            inputs.update(
+                cmd_valid=1,
+                ppn0=desc["ppn0"],
+                ppn1=desc["ppn1"],
+                page_offset=desc["offset"],
+                last_elem=(desc["nbytes"] >> desc["eew"]) - 1,
+                eew_log2=desc["eew"],
+                is_store=desc["store"],
+                vd_vs3=desc["vd"],
+                vmt_idx=self.offered_vmt[present],
+                free_vmt_on_done=1,
+                seg0=desc["seg0"],
+                seg1=desc["seg1"],
+            )
+        reply = None
+        if answer is not None:
+            reply = next(
+                (
+                    rid
+                    for rid, (owner, _) in self.service.outstanding.items()
+                    if owner is self.commands[answer]
+                ),
+                None,
+            )
+        if reply is not None:
+            addr = self.service.outstanding[reply][1]
+            data = int.from_bytes(
+                bytes(self.mem.get(addr + b, 0) for b in range(32)), "little"
+            )
+            inputs.update(lc_resp_valid=1, lc_resp_id=reply, lc_resp_data=data)
+        put(dut, **inputs)
+        await Timer(1, unit="ns")
+        if int(dut.o_done.value):
+            gen = self.live_vmt.pop(int(dut.o_vmt_done_idx.value))
+            assert (
+                self.service.done(
+                    int(dut.o_vmt_done_idx.value), bool(dut.o_vmt_done_valid.value)
+                )
+                is (self.commands[gen])
+            )
+            self.log.append(("done", gen))
+        accepted = present is not None and bool(int(dut.o_ready.value))
+        if present is not None and accepted:
+            vmt = self.offered_vmt.pop(present)
+            self.service.start(self.commands[present], vmt, early=self.early)
+            self.live_vmt[vmt] = present
+            self.context[present] = int(dut.o_accept_ctx.value)
+        req = self.service.offer(dut, True, self.cycle)
+        if reply is not None:
+            self.service.response(reply, data, self.cycle)
+        if req is not None and req[2]:
+            _, addr, _, wdata, mask = req
+            for b in range(32):
+                if mask >> b & 1:
+                    self.mem[addr + b] = (wdata >> (8 * b)) & 255
+        # A read takes the register as it was before this edge's write.
+        self.xr = (
+            int.from_bytes(self.regs[int(dut.o_xr_addr.value)], "little")
+            if int(dut.o_xr_en.value)
+            else 0
+        )
+        if int(dut.o_xw_en.value):
+            reg, be, wdata = (
+                int(getattr(dut, "o_xw_" + n).value) for n in ("addr", "be", "data")
+            )
+            writer = self.service.writeback(reg, be, wdata)
+            self.log.append(("write", writer.generation))
+            for b in range(self.regbytes):
+                if be >> b & 1:
+                    self.regs[reg][b] = (wdata >> (8 * b)) & 255
+        await edge(dut)
+        self.cycle += 1
+        return accepted
+
+    async def accept(self, gen: int) -> None:
+        """Offer command gen until the unit takes it."""
+        for _ in range(100):
+            if await self.step(present=gen):
+                return
+        raise AssertionError(f"command {gen} was not accepted")
+
+    async def serve(self, gen: int, gap: int = 0) -> None:
+        """Answer every request of command gen, with gap idle clocks between them."""
+        cmd = self.commands[gen]
+        for _ in range(400):
+            if cmd.returned.keys() == cmd.sectors.keys():
+                return
+            await self.step(answer=gen)
+            for _ in range(gap):
+                await self.step()
+        raise AssertionError(f"command {gen} was not served")
+
+    async def finish(self, gen: int) -> None:
+        """Clock until command gen has completed."""
+        for _ in range(400):
+            if self.commands[gen].finished:
+                return
+            await self.step()
+        raise AssertionError(f"command {gen} did not complete")
+
+
+@cocotb.test()
+async def test_overlapping_loads_of_different_widths(dut: Any) -> None:
+    """One- and two-register loads that overlap write in program order.
+
+    The younger load is answered first. With EARLY_LOAD it enters beside the
+    older one and writes no register, not even one that the older load does not
+    use, until the older load has completed. Without it the unit takes the
+    younger load only then. The two rounds trade widths, and each context serves
+    once as the older and once as the younger load. A disjoint pair then shows
+    that no wait carries over to later loads, and a store copies the registers
+    to memory.
+    """
+    regbytes = len(dut.i_active_mask) // 8
+    ppnbits = len(dut.i_seg0) - 15
+    unit = DirectedLoads(dut, random.Random(0x5A1 + regbytes))
+    await unit.reset()
+    pages = iter(range(16))
+
+    def add(vd: int, nregs: int, eew: int, store: int = 0) -> int:
+        desc = command(regbytes, ppnbits, store, vd, nregs, 0, next(pages))
+        desc["eew"] = eew
+        return unit.add(desc)
+
+    # One register (e8) of v9, and two registers (e32) over v8 and v9.
+    narrow, wide = (9, 1, 0), (8, 2, 2)
+    contexts = set()
+    for older, younger, ahead in ((narrow, wide, None), (wide, narrow, (12, 1, 0))):
+        # A third load ahead of the older one leaves context 0 to the younger.
+        lead = None if ahead is None else add(*ahead)
+        if lead is not None:
+            await unit.accept(lead)
+        old = add(*older)
+        await unit.accept(old)
+        if lead is not None:
+            await unit.serve(lead)
+            await unit.finish(lead)
+        new = add(*younger)
+        mark = len(unit.log)
+        if unit.early:
+            await unit.accept(new)
+            contexts.add((unit.context[old], unit.context[new]))
+            # The younger load has all of its data and writes nothing.
+            await unit.serve(new)
+            for _ in range(40):
+                await unit.step()
+            assert not [e for e in unit.log[mark:] if e[0] == "write"], unit.log[mark:]
+            await unit.serve(old, gap=6)
+        else:
+            for _ in range(40):
+                assert not await unit.step(present=new), "overlapping load entered"
+            await unit.serve(old, gap=6)
+            await unit.finish(old)
+            await unit.accept(new)
+            await unit.serve(new)
+        await unit.finish(old)
+        await unit.finish(new)
+        tail = unit.log[mark:]
+        assert tail.index(("done", old)) < tail.index(("write", new)), tail
+        assert unit.regs == unit.want_regs
+    assert not unit.early or contexts == {(0, 1), (1, 0)}, contexts
+
+    # Disjoint registers: the younger load writes while the older one waits.
+    first = add(12, 1, 0)
+    second = add(14, 2, 2)
+    await unit.accept(first)
+    await unit.accept(second)
+    mark = len(unit.log)
+    await unit.serve(second)
+    await unit.finish(second)
+    assert ("write", first) not in unit.log[mark:]
+    assert ("write", second) in unit.log[mark:]
+    await unit.serve(first)
+    await unit.finish(first)
+
+    copy = add(8, 4, 0, store=1)
+    await unit.accept(copy)
+    await unit.serve(copy)
+    await unit.finish(copy)
+    for _ in range(50):
+        if int(dut.o_idle.value):
+            break
+        await unit.step()
+    assert int(dut.o_idle.value)
+    unit.service.drain(unit.commands)
+    assert unit.regs == unit.want_regs
+    assert unit.mem == unit.want_mem
+
+
+@cocotb.test()
+async def test_stride_spans(dut: Any) -> None:
+    """Stride-8 loads of many sectors match in-order execution beside other spans."""
+    if not vector_option(dut, "STRIDE_SPAN"):
+        pytest.skip("requires STRIDE_SPAN = 1")
+    vlen = len(dut.i_active_mask)
+    regbytes = vlen // 8
+    ppnbits = len(dut.i_seg0) - 15
+    rng = random.Random(0x5D8 + vlen)
+    # Every word position in a sector, one word to a whole group of eight
+    # registers, and a last word at the end of the page.
+    longest = 2 * regbytes
+    shapes = [(offset, n) for offset in range(0, 32, 4) for n in (1, 2, 5, longest)]
+    shapes += [(4096 - 8 * n + 4, n) for n in (1, 4, longest)]
+    for offset, count in shapes:
+        await run_program(dut, rng, [stride8_load(ppnbits, 8, count, offset, 0)], [1])
+    # Copies whose stores gather registers that a live stride-8 load has yet to
+    # write, between contiguous spans on shared registers and sectors.
+    forwarded = two_live = 0
+    for _ in range(24):
+        cmds = []
+        for _ in range(rng.randrange(2, 5)):
+            vd = rng.choice([8, 10, 12])
+            words = rng.randrange(1, regbytes // 2 + 1)
+            offset = rng.choice([0, 32, 96]) + 4 * rng.randrange(8)
+            cmds.append(stride8_load(ppnbits, vd, words, offset, 0))
+            offset = rng.choice([64, 256, 512]) + rng.randrange(32)
+            cmds.append(command(regbytes, ppnbits, 1, vd, 2, offset, 1))
+            if rng.random() < 0.3:
+                store = rng.randrange(2)
+                cmds.append(command(regbytes, ppnbits, store, vd, 2, 128, 0))
+        stats = await run_program(dut, rng, cmds, [1] * len(cmds))
+        forwarded += stats["forwarded"]
+        two_live += stats["two_live"]
+    cocotb.log.info("stride-8 spans: %d forwarded, %d shared", forwarded, two_live)
+    assert forwarded > 0 and two_live > 0
 
 
 @cocotb.test()
@@ -743,6 +1090,7 @@ async def test_store_gathers_bytes_of_partly_written_register(dut: Any) -> None:
         "three_live": 0,
         "store_released": 0,
         "forwarded": 0,
+        "loads_share": 0,
         "byte_range": 0,
         "stream_reads": 0,
         "three_reg_handoffs": 0,
@@ -1141,6 +1489,7 @@ async def test_store_gathers_v0_windows_below_the_register_file(dut: Any) -> Non
         "three_live": 0,
         "store_released": 0,
         "forwarded": 0,
+        "loads_share": 0,
         "byte_range": 0,
         "stream_reads": 0,
         "three_reg_handoffs": 0,

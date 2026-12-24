@@ -1448,8 +1448,8 @@ async def test_slot2_branch_checkpoint_overlay_through_wrapper(dut: Any) -> None
         make_int_req(pc=0x4200, rd=5),
         make_branch_req(pc=0x4204, rd=6, predicted_taken=True, predicted_target=0x5000),
         slot2_checkpoint_id=cp_id,
-        ras_tos=2,
-        ras_valid_count=3,
+        ras_tos=10,
+        ras_valid_count=16,
         ras_top=0x4208,
     )
     dut_if.add_rob_entry_epoch_bits(1 << tag_1)
@@ -1471,7 +1471,7 @@ async def test_slot2_branch_checkpoint_overlay_through_wrapper(dut: Any) -> None
         int(dut.o_ras_valid_count.value),
         int(dut.o_ras_top.value),
     )
-    assert restored_ras == (2, 3, 0x4208), restored_ras
+    assert restored_ras == (10, 16, 0x4208), restored_ras
     dut_if.clear_flush_en()
     dut_if.clear_checkpoint_restore()
 

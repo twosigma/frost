@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[pc_tage_events_pc_tage_events_btb_512_prove]": {
+    "seconds": 5.51,
+    "source": "local-fast-btb-size",
+    "memory_peak_bytes": 183420519,
+    "memory_source": "local-fast-btb-size-peaks"
+  }
+}

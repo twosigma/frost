@@ -1,0 +1,5 @@
+{
+  "local-mem-rs-progress": {
+    "description": "Separate runs of the memory station progress, ROB occupancy, FP result bus and back-to-back guard proofs in the pinned development image on a loaded host. Each time is the formal runner's wall time rounded up to a second. Memory is the container cgroup peak."
+  }
+}

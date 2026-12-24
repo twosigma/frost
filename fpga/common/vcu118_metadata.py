@@ -167,6 +167,7 @@ def write_vcu118_netlist_config(
     ddr_capacity_log2_bytes: int | None = None,
     memory_link_stages: int = 0,
     split_cluster_slr1: bool = False,
+    fp_switches: Mapping[str, int] | None = None,
 ) -> Path:
     """Persist the VCU118 synthesis settings used to qualify later stages."""
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -185,6 +186,8 @@ def write_vcu118_netlist_config(
         payload["memory_link_stages"] = memory_link_stages
     if split_cluster_slr1:
         payload["split_cluster_slr1"] = True
+    if fp_switches is not None:
+        payload["fp_switches"] = dict(fp_switches)
     record = validate_vcu118_metadata(
         payload, expected_schemas=(VCU118_NETLIST_SCHEMA,)
     )

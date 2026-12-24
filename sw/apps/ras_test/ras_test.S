@@ -7,6 +7,8 @@
 # return addresses have bit 31 set, so a 32-bit lw reload would sign-extend ra
 # to an out-of-map address and the return fetch would fault.
 
+    .equ RAS_DEPTH, 16              # RasDepth in riscv_pkg.sv
+
     .section .init
     .option push
     .option norelax
@@ -216,7 +218,7 @@ test_b2_fail:
     jal     ra, print_string
 
     # =========================================================================
-    # TEST B3: Nested calls - 8 levels (RAS depth limit)
+    # TEST B3: Nested calls - 16 levels (RAS depth limit)
     # =========================================================================
 test_b3_start:
     addi    s3, s3, 1
@@ -226,11 +228,11 @@ test_b3_start:
     li      t0, 0
 
     .option norvc
-    jal     ra, func_nested_8_level1
+    jal     ra, func_nested_full
     .option rvc
 
-    # Sum: 1+2+4+8+16+32+64+128 = 255
-    li      t1, 255
+    # One power of two per level: 1+2+4+...+32768 = 65535
+    li      t1, (1 << RAS_DEPTH) - 1
     bne     t0, t1, test_b3_fail
 
     addi    s1, s1, 1
@@ -244,7 +246,7 @@ test_b3_fail:
     jal     ra, print_string
     la      a0, msg_expected
     jal     ra, print_string
-    li      a0, 255
+    li      a0, (1 << RAS_DEPTH) - 1
     jal     ra, print_hex
     la      a0, msg_got
     jal     ra, print_string
@@ -254,7 +256,7 @@ test_b3_fail:
     jal     ra, print_string
 
     # =========================================================================
-    # TEST B4: Nested calls - 10 levels (exceeds RAS depth, tests overflow)
+    # TEST B4: Nested calls - 18 levels (exceeds RAS depth, tests overflow)
     # =========================================================================
 test_b4_start:
     addi    s3, s3, 1
@@ -264,11 +266,11 @@ test_b4_start:
     li      t0, 0
 
     .option norvc
-    jal     ra, func_nested_10_level1
+    jal     ra, func_nested_overflow
     .option rvc
 
-    # Sum: 1+2+4+8+16+32+64+128+256+512 = 1023
-    li      t1, 1023
+    # One power of two per level: 1+2+4+...+131072 = 262143
+    li      t1, (1 << (RAS_DEPTH + 2)) - 1
     bne     t0, t1, test_b4_fail
 
     addi    s1, s1, 1
@@ -282,7 +284,7 @@ test_b4_fail:
     jal     ra, print_string
     la      a0, msg_expected
     jal     ra, print_string
-    li      a0, 1023
+    li      a0, (1 << (RAS_DEPTH + 2)) - 1
     jal     ra, print_hex
     la      a0, msg_got
     jal     ra, print_string
@@ -293,7 +295,7 @@ test_b4_fail:
 
     # =========================================================================
     # TEST B5: Returns with an empty RAS (underflow)
-    # Every earlier call has returned. Nine returns through an ra that no call
+    # Every earlier call has returned. Returns through an ra that no call
     # pushed, one more than the RAS holds, leave it empty whatever it held;
     # a call and return after them must still land.
     # =========================================================================
@@ -303,7 +305,7 @@ test_b5_start:
     jal     ra, print_string
 
     li      t0, 0
-    li      t2, 9
+    li      t2, RAS_DEPTH + 1
 
     .option norvc
 test_b5_loop:
@@ -317,8 +319,8 @@ test_b5_back:
     jal     ra, func_increment_t0
     .option rvc
 
-    # 9 returns + 1 call
-    li      t1, 10
+    # RAS_DEPTH + 1 returns + 1 call
+    li      t1, RAS_DEPTH + 2
     bne     t0, t1, test_b5_fail
 
     addi    s1, s1, 1
@@ -332,7 +334,7 @@ test_b5_fail:
     jal     ra, print_string
     la      a0, msg_expected
     jal     ra, print_string
-    li      a0, 10
+    li      a0, RAS_DEPTH + 2
     jal     ra, print_hex
     la      a0, msg_got
     jal     ra, print_string
@@ -922,176 +924,44 @@ func_nested_4_level4:
     jalr    zero, ra, 0
     .option rvc
 
-# 8-level nesting (adds powers of 2)
-    .align 2
-func_nested_8_level1:
+# Call chains. Each level adds its own power of two, calls the next level and
+# returns, so the sum shows that every level ran once. The caller's own call is
+# the first of the chain's calls.
+    .macro CHAIN_LEVEL weight
     addi    sp, sp, -8
     sd      ra, 0(sp)
-    addi    t0, t0, 1
-    jal     ra, func_nested_8_level2
+    li      t1, \weight
+    add     t0, t0, t1
+    jal     ra, 1f
     ld      ra, 0(sp)
     addi    sp, sp, 8
     ret
-
     .align 2
-func_nested_8_level2:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 2
-    jal     ra, func_nested_8_level3
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
+1:
+    .endm
+
+# RAS_DEPTH calls: the return stack holds every return address.
+    .align 2
+func_nested_full:
+    .set    weight, 1
+    .rept   RAS_DEPTH - 1
+    CHAIN_LEVEL weight
+    .set    weight, weight * 2
+    .endr
+    li      t1, 1 << (RAS_DEPTH - 1)
+    add     t0, t0, t1
     ret
 
+# RAS_DEPTH + 2 calls: the two oldest return addresses are overwritten.
     .align 2
-func_nested_8_level3:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 4
-    jal     ra, func_nested_8_level4
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_8_level4:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 8
-    jal     ra, func_nested_8_level5
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_8_level5:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 16
-    jal     ra, func_nested_8_level6
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_8_level6:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 32
-    jal     ra, func_nested_8_level7
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_8_level7:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 64
-    jal     ra, func_nested_8_level8
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_8_level8:
-    addi    t0, t0, 128
-    ret
-
-# 10-level nesting (exceeds RAS depth of 8)
-    .align 2
-func_nested_10_level1:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 1
-    jal     ra, func_nested_10_level2
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_10_level2:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 2
-    jal     ra, func_nested_10_level3
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_10_level3:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 4
-    jal     ra, func_nested_10_level4
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_10_level4:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 8
-    jal     ra, func_nested_10_level5
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_10_level5:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 16
-    jal     ra, func_nested_10_level6
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_10_level6:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 32
-    jal     ra, func_nested_10_level7
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_10_level7:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 64
-    jal     ra, func_nested_10_level8
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_10_level8:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 128
-    jal     ra, func_nested_10_level9
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_10_level9:
-    addi    sp, sp, -8
-    sd      ra, 0(sp)
-    addi    t0, t0, 256
-    jal     ra, func_nested_10_level10
-    ld      ra, 0(sp)
-    addi    sp, sp, 8
-    ret
-
-    .align 2
-func_nested_10_level10:
-    addi    t0, t0, 512
+func_nested_overflow:
+    .set    weight, 1
+    .rept   RAS_DEPTH + 1
+    CHAIN_LEVEL weight
+    .set    weight, weight * 2
+    .endr
+    li      t1, 1 << (RAS_DEPTH + 1)
+    add     t0, t0, t1
     ret
 
 # =============================================================================
@@ -1259,9 +1129,9 @@ msg_test_b1:
 msg_test_b2:
     .string "B2: Nested 4 levels... "
 msg_test_b3:
-    .string "B3: Nested 8 levels (RAS limit)... "
+    .string "B3: Nested 16 levels (RAS limit)... "
 msg_test_b4:
-    .string "B4: Nested 10 levels (overflow)... "
+    .string "B4: Nested 18 levels (overflow)... "
 msg_test_b5:
     .string "B5: Returns with empty RAS... "
 
