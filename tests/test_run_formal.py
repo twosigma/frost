@@ -17411,6 +17411,10 @@ def test_file_writes_follow_the_installed_yosys() -> None:
         "plugin -i foo.so",
         "setenv PATH 1",
         "setenv YOSYS_MAX_THREADS 2",
+        "setenv YOSYS_MAX_THREADS YOSYS_MAX_THREADS",
+        "setenv YOSYS_MAX_THREADS one",
+        "setenv YOSYS_MAX_THREADS 1 1",
+        "setenv 1 1",
         "read paired.sv",
         "read -D FOO paired.sv",
         "read_verilog paired.sv",
@@ -17428,6 +17432,13 @@ def test_closed_language_refuses_wrappers_labels_and_semicolons(line: str) -> No
     """Wrappers, labels, semicolons and shell or interpreter escapes fail parsing."""
     with pytest.raises(sby_config.ConfigError):
         sby_config.parse_script_lines([line])
+
+
+def test_closed_language_allows_the_one_thread_limit() -> None:
+    """The thread limit parses only as this line, which keeps undefined values."""
+    (parsed,) = sby_config.parse_script_lines(["setenv YOSYS_MAX_THREADS 1"])
+    assert parsed.form.id == "setenv_one_thread"
+    assert parsed.form.is_safe
 
 
 @pytest.mark.parametrize("gate_arg", ["", " -g AND"])
