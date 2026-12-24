@@ -16,6 +16,8 @@
 
 import re
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -38,12 +40,29 @@ def no_ambient_options(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+@contextmanager
+def bench_runner(key: str) -> Iterator[CocotbRunner]:
+    """Give a bench's runner, then undo the environment settings it applied."""
+    runner = CocotbRunner.for_test(key)
+    try:
+        yield runner
+    finally:
+        runner.restore_environment()
+
+
 def defines(key: str) -> list[str]:
     """Return the Verilator definitions of the vector FP options for one run."""
-    arguments = CocotbRunner.for_test(key)._verilator_extra_args_string().split()
+    with bench_runner(key) as runner:
+        arguments = runner._verilator_extra_args_string().split()
     return sorted(
         arg for arg in arguments if arg.startswith(tuple(f"-D{n}" for n in OPTIONS))
     )
+
+
+def signature(key: str) -> str:
+    """Return the signature that tells whether one run can reuse a build."""
+    with bench_runner(key) as runner:
+        return runner._verilator_build_signature()
 
 
 @pytest.mark.parametrize("value", BAD_VALUES)
@@ -76,11 +95,11 @@ def test_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     """Either value reaches the package and gives the run its own build."""
     for key in ("vec_fp_vmu_v256", "vec_fp_exec_reg_v256", "vec_perf_bench_v128"):
         assert defines(key) == []
-        signatures = {CocotbRunner.for_test(key)._verilator_build_signature()}
+        signatures = {signature(key)}
         for value in ("0", "1"):
             monkeypatch.setenv(SWITCH, value)
             assert defines(key) == [f"-D{SWITCH}={value}"]
-            signatures.add(CocotbRunner.for_test(key)._verilator_build_signature())
+            signatures.add(signature(key))
         assert len(signatures) == 3
         monkeypatch.delenv(SWITCH)
 
