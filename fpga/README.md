@@ -35,7 +35,8 @@ the board; restart at synthesis after changing the DDR map.
 
 The cache hierarchy uses one coherent hart and an S/M home.
 `netlist_config.json` uses schema `x3_netlist_config_v5`. Checkpoint reuse
-requires this schema and matching CPU clock divider and DDR capacity settings.
+requires this schema and matching CPU clock divider and DDR capacity settings,
+and the same [floating-point switches](#floating-point-switches).
 
 ## Programming the FPGA
 
@@ -201,6 +202,44 @@ supports only scalar and default `VLEN=256` images.
 See the [VCU118 guide](../boards/vcu118/README.md).
 
 For X3, `--normal-fetch-lines 256` retains the default 8 KiB instruction cache for Normal memory. `--normal-fetch-lines 512` selects 16 KiB without changing the DDR L1I capacity. The capacity is recorded with the synthesized checkpoint; resumed builds must request the same value. Simulation exposes the corresponding `NORMAL_FETCH_LINES` top-level parameter.
+
+## Floating-point switches
+
+`build.py` passes these environment variables to synthesis on both boards. Each
+must be `0` or `1`, and an unset variable has its default:
+
+| Variable | Default |
+| --- | --- |
+| `FROST_VEC_FP_ROLLING` | `0` |
+| `FROST_DOT_FP_PAIR` | `0` |
+| `FROST_ZFBFMIN` | `0` |
+| `FROST_VECTOR_ZVFBFMIN` | `0` |
+| `FROST_VECTOR_ZVFBFWMA` | `0` |
+| `FROST_VECTOR_BF16_ROLLING` | `0` |
+| `FROST_VECTOR_ZVFH` | `1` |
+
+```bash
+FROST_VEC_FP_ROLLING=1 ./fpga/build/build.py x3 --stop-after synth
+FROST_VEC_FP_ROLLING=1 ./fpga/build/build.py x3 --start-at opt
+```
+
+The [vector unit guide](../hw/rtl/cpu_and_mem/cpu/vector/README.md) describes the
+hardware they select. `build.py` refuses a non-default value that the RTL
+packages in the checkout do not read, since synthesis would ignore it.
+`FROST_DOT_FP_PAIR=1` needs RTL that can run an FP instruction beside packed
+dots.
+
+`build_step.tcl` defines every switch for synthesis with the environment's value
+or its default, and stops if the Vivado fileset already holds another
+definition. The checkpoint therefore records the values synthesis compiled.
+
+The synthesized checkpoint records all seven values, in `netlist_config.json` on
+X3 and `vcu118_netlist_config.json` on VCU118. A resume must set the same
+values at every step, up to the final image. If one differs, `build.py` names it
+with both values and stops before it starts Vivado or moves the current image. A
+checkpoint that does not record the switches needs a new synthesis. An X3 build
+with a non-default value does not refresh the utilization table in the top-level
+README.
 
 ## Cluster memory links
 
@@ -586,7 +625,9 @@ Resumes verify the saved configuration, checkpoint hashes, Tcl scripts and
 constraints back to synthesis. Rebuild from synthesis if those inputs change
 or the stage records are missing. VCU118 inherits its recorded vector mode,
 width, clock, misalignment policy, link stages and cluster floorplan.
-Conflicting options stop the build.
+Conflicting options stop the build. Neither board inherits the
+[floating-point switches](#floating-point-switches): set them as they were at
+synthesis.
 `build.py --help` describes every step, option, and default.
 
 ```bash
@@ -614,10 +655,11 @@ missing results and every check with a nonzero count. These checks will become
 mandatory when the VCU118 constraints define that clock and cover all endpoints.
 
 A resume checks the required input checkpoint and its ancestry before moving
-the current image. On X3 it checks the clock, DDR map and fetch capacity against
-the saved netlist configuration. For steps after placement, X3 verifies the
-placement evidence and checkpoint lineage. Resuming default X3 placement
-requires a nonnegative worst setup margin in the optimization timing report.
+the current image. On X3 it checks the clock, DDR map, fetch capacity, vector
+setting and floating-point switches against the saved netlist configuration.
+For steps after placement, X3 verifies the placement evidence and checkpoint
+lineage. Resuming default X3 placement requires a nonnegative worst setup
+margin in the optimization timing report.
 
 After preflight, starting a build, including a partial run, moves the previous
 image and its companion files to `work/previous-*`. A failed run leaves the

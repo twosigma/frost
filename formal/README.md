@@ -4401,7 +4401,17 @@ results free and asks only for a matching retirement.
    listed files without a directory. Fast Python tests check active quoted
    HDL includes recursively for every configuration under `formal/`. The
    store completion cofactor runner generates its cone header from the
-   listed wrapper source. SymbiYosys gives a register without an
+   listed wrapper source. Also list and read each design module that a build
+   switch can turn on, even if the default settings leave it out. For
+   example, `fp_engine.sv` and `vec_fp_lane.sv` need `bf16_convert.sv`.
+   `tests/test_sby_modules.py` checks this for each design that a script under
+   `formal/` builds, with the headers that its files include. To leave out
+   such a module on purpose, read a stand-in with the same name, set the
+   switches in the read that holds their package so that the block is off, or
+   remove its instances with `delete t:<module>` before the design is checked.
+   `read` does not elaborate a module, so run `hierarchy` before that
+   `delete`. `--blackboxed-module` is no substitute: `read_slang` needs the
+   module that it blackboxes. SymbiYosys gives a register without an
    initial value a free starting value, and makes undefined constants and
    undriven nets free inputs, only after the whole script. Every command line
    of every task's `[script]`, every inline `[file <name>.ys]` script, and
@@ -5088,6 +5098,10 @@ products with arbitrary values, equal on both sides, that satisfy the bounds
 `product` proves for the real multipliers. `wide` and `scalar` start from an
 arbitrary state and show that each of the seven stages, given equal inputs,
 leaves the vector F/D pipeline and the scalar pipeline as they were before FP16.
+
+`fp_engine_area_equiv` and `vec_fp_lane_dead_ff_equiv` compare against
+copies from before BF16. Every read in them sets the four BF16 switches to
+0, whatever the package defaults are.
 
 These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.
 

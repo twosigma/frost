@@ -158,6 +158,7 @@ HOST_TESTS = frozenset(
         "tests/test_rva23_u_exec.py",
         "tests/test_rva23_u_mem.py",
         "tests/test_sby_includes.py",
+        "tests/test_sby_modules.py",
         "tests/test_store_completion_projection.py",
         "tests/test_suite_guard.py",
         "tests/test_uboot_drivers.py",

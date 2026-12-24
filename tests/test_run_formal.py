@@ -15322,13 +15322,14 @@ TWIN_COMPARISONS = {
         all_points=7850,
         top="fp_engine",
         gold_inputs=(
-            "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
+            "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv "
+            "bf16_convert.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 1 fp_engine",
         ),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv "
-            "dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
+            "dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 1 fp_engine",
         ),
         registers=60,
@@ -15342,13 +15343,14 @@ TWIN_COMPARISONS = {
         all_points=4129,
         top="fp_engine",
         gold_inputs=(
-            "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
+            "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv "
+            "bf16_convert.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 0 fp_engine",
         ),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv "
-            "dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
+            "dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 0 fp_engine",
         ),
         registers=42,
@@ -21031,7 +21033,7 @@ def test_rs_payload_twin_assertion_groups(
         "read -sv dsp_tiled_multiplier_unsigned.sv",
         "read -sv multiplier.sv cl_multiplier.sv",
         "read -sv alu.sv",
-        "read -sv fp_engine.sv",
+        "read -sv bf16_convert.sv fp_engine.sv",
         "read -formal -D FP_FMA_PIPE_ABSTRACT -sv fp_pipe_lzc.sv fp_fma_pipe.sv",
         "read -sv fp_div_unit.sv",
         "read -sv fp_shim.sv",
@@ -21095,6 +21097,7 @@ def test_rs_payload_twin_assertion_groups(
         "../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv",
         "../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv",
         "../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv",
+        "../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv",
         "../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv",
         "../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv",
         "../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv",
@@ -21114,7 +21117,7 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "a8087e9e53b3b6a1ae1f98d584200101acd3193790d92909ee0838a3691b54b3",
+            "rs_payload_twin.sby": "a238af511c06adaaadd6131253c3cace91ae2a51355fc6fed2fb8da1a6c8bbb9",
             "rs_payload_twin_formal.sv": "7b9c7cbb15ceafc2f9663399717abfc189ba4f79ca2c3fe8a057c32b2892bf8f",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }

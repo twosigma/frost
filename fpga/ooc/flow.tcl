@@ -36,6 +36,27 @@ proc clock_spec {cfg} {
     return $spec
 }
 
+# The h6 floating-point options, as in variants.py: each macro an option defines
+# and the option values that define it as 1.
+set fp_options {
+    rolling {FROST_VEC_FP_ROLLING 1}
+    dot_pair {FROST_DOT_FP_PAIR 1}
+    bf16 {FROST_ZFBFMIN 2 FROST_VECTOR_ZVFBFMIN {1 2} FROST_VECTOR_ZVFBFWMA 2}
+    bf16_rolling {FROST_VECTOR_BF16_ROLLING 1}
+}
+
+# List the macro definitions that the case's options call for.
+proc option_defines {cfg} {
+    set result {}
+    dict for {option macros} $::fp_options {
+        if {![dict exists $cfg $option]} {continue}
+        foreach {macro on} $macros {
+            lappend result $macro=[expr {[dict get $cfg $option] in $on}]
+        }
+    }
+    return $result
+}
+
 proc validate_case_projection {fields approval} {
     if {[llength $fields] != 8} {error "settings length"}
     lassign $fields fmt h top split dual por div has_reset_hold
@@ -55,7 +76,8 @@ proc validate_case_projection {fields approval} {
     exec python3 -B fpga/ooc/views.py inventory --out [pwd] --approved $approval
     set cfg [dict create action [lindex $actions 0] top $top]
     foreach line [rows variant] {
-        if {![regexp {^([a-z_]+) ([0-9a-z.]+)$} $line -> k v] || [dict exists $cfg $k]} {error $line}
+        if {![regexp {^([a-z][a-z0-9_]*) ([0-9a-z.]+)$} $line -> k v] ||
+            [dict exists $cfg $k]} {error $line}
         dict set cfg $k $v
     }
     foreach k {h split dual por div has_reset_hold} {
@@ -64,6 +86,10 @@ proc validate_case_projection {fields approval} {
     foreach flag {OOC_SPLIT_CPU OOC_DUAL_NIC OOC_POR} bit [list $split $dual $por] {
         if {[llength [lsearch -all -exact [rows defines] $flag]] != $bit} {error $flag}
     }
+    # Only a requested option may define one of these macros.
+    set options [lsearch -all -inline -regexp [rows defines] {^FROST_(VEC_|DOT_|ZF|VECTOR_)}]
+    if {[lsort $options] ne [lsort [option_defines $cfg]]} {error "floating-point options"}
+    if {$h != 6 && [llength $options]} {error "h6 option on other top"}
     return $cfg
 }
 
