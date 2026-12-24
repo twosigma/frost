@@ -15,7 +15,8 @@
  */
 
 module pd_history_twin #(
-    parameter bit COLD_RETURN = 1'b0
+    parameter bit COLD_RETURN   = 1'b0,
+    parameter bit SLOT2_BIMODAL = 1'b0
 ) (
     input logic i_clk,
     input pd_history_twin_pkg::inputs_t i
@@ -208,6 +209,22 @@ module pd_history_twin #(
     always @(posedge i_clk) begin
       a_no_cold_return : assume (cold_return == 2'b00);
       if (started) c_return : cover (ref_out.pd_redirect_ras_pop);
+    end
+  end
+
+  // The reference never reads slot 2's bimodal bit. A candidate with
+  // SLOT2_BIMODAL set redirects a slot-2 conditional branch that only this bit
+  // predicts taken. The switch-on tasks exclude that packet and check that
+  // nothing else differs. The cover shows that they keep the same branch with a
+  // tag hit.
+  if (SLOT2_BIMODAL) begin : gen_slot2_bimodal
+    logic bimodal_branch;
+    assign bimodal_branch = !i.from_if_to_pd_2.sel_nop && !i.from_if_to_pd_2.fetch_fault &&
+        i.from_if_to_pd_2.is_cond_branch && i.from_if_to_pd_2.bp_dir_taken &&
+        !i.from_if_to_pd_2.btb_predicted_taken;
+    always @(posedge i_clk) begin
+      a_no_untagged_bimodal : assume (!bimodal_branch || i.from_if_to_pd_2.tage_valid);
+      if (started) c_tagged_bimodal : cover (bimodal_branch && i.from_if_to_pd_2.tage_valid);
     end
   end
 endmodule

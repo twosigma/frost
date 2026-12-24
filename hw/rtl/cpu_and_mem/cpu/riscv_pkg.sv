@@ -154,6 +154,11 @@ package riscv_pkg;
   // Keep the stored sideband independent of prediction and of this switch.
   localparam bit PairBranchFallthrough = 1'b1;
 
+  // A slot-2 conditional branch with no tagged prediction is taken when the
+  // BTB or the bimodal bit of its own halfword says so, as in slot 1. Off: only
+  // the BTB decides.
+  localparam bit Slot2BimodalFallback  = 1'b0;
+
   function automatic logic imem_cond_branch(input logic [15:0] parcel);
     begin
       imem_cond_branch = ((parcel[6:0] == 7'b1100011) && (parcel[14:13] != 2'b01)) ||
@@ -2369,14 +2374,16 @@ package riscv_pkg;
     // Bimodal prediction, independent of BTB hit, consumed in PD. If no
     // tagged entry matched (tage_valid low), PD can redirect slot 1 when this
     // predicts taken without a taken BTB prediction, for either offset sign.
+    // Zero for slot 2 unless Slot2BimodalFallback is set, which gives slot 2
+    // the same rule.
     logic bp_dir_taken;
     // Prediction-time index carried to commit to train the same entry.
     logic [BpDirIdxBits-1:0] bp_dir_idx;
     // Tagged-predictor direction for this instruction, valid only when a
     // tagged entry matched. For a conditional branch in either slot it
-    // replaces the BTB direction (and, for slot 1, the bimodal direction) in
-    // PD, which then redirects IF to the branch target or the fall-through as
-    // needed. Consumed in PD.
+    // replaces the BTB direction (and the bimodal direction, where the slot has
+    // one) in PD, which then redirects IF to the branch target or the
+    // fall-through as needed. Consumed in PD.
     logic tage_valid;
     logic tage_taken;
     // The instruction bytes could not be fetched; the payload is invalid.

@@ -293,6 +293,7 @@
     "if_stage_btb_512": 105,
     "if_stage_halfword_key": 180,
     "if_stage_cold_return": 169,
+    "if_stage_slot2_bimodal": 149,
     "imem_predecode_capacity": 25,
     "imem_predecode_fast_replica": 25,
     "imem_predecode_line": 26,
@@ -387,6 +388,7 @@
     "packed_tag_uram_24_groups4_clear": 14,
     "pd_stage": 20,
     "pd_stage_cold_return": 63,
+    "pd_stage_slot2_bimodal": 76,
     "perf_counter_aggregator": 16,
     "perf_csr_half": 25,
     "perf_held_jalr_link": 320,
@@ -1588,6 +1590,28 @@
         "pd_stage_cold_return": 1083650048
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "9c463af974e474f33547880e92f5c64880f5c36c",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean builds of the two SLOT2_BIMODAL=1 front-end benches on the base_commit tree plus the slot-2 bimodal fallback, in the pinned image with four compiler jobs and one simulation thread each. Wall seconds include make clean, compilation and all cases. Coverage includes toggle coverage. Peak bytes are the largest sampled sum of the resident memory of the bench's processes.",
+      "measured_seconds": {
+        "if_stage_slot2_bimodal": 67.31,
+        "pd_stage_slot2_bimodal": 34.3
+      },
+      "standard_measured_seconds": {
+        "if_stage_slot2_bimodal": 38.18,
+        "pd_stage_slot2_bimodal": 19.06
+      },
+      "coverage_process_memory_peak_bytes": {
+        "if_stage_slot2_bimodal": 1667833856,
+        "pd_stage_slot2_bimodal": 1172770816
+      },
+      "standard_process_memory_peak_bytes": {
+        "if_stage_slot2_bimodal": 1266139136,
+        "pd_stage_slot2_bimodal": 1185226752
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1685,7 +1709,7 @@
     "Unit Tests F": 9361,
     "Unit Tests G": 9574,
     "Unit Tests H": 9355,
-    "Unit Tests I": 8634
+    "Unit Tests I": 8786
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1729,10 +1753,12 @@
     "frost_cache_sequences_64": 1800000000,
     "if_stage_halfword_key": 2000000000,
     "if_stage_cold_return": 2000000000,
+    "if_stage_slot2_bimodal": 2000000000,
     "l0_cached_store_aliases": 10000000000,
     "l0_cached_store_vector": 10000000000,
     "memory_cdc_late_alias_core_reset": 8600000000,
     "pd_stage_cold_return": 1600000000,
+    "pd_stage_slot2_bimodal": 1600000000,
     "perf_vector_and_store_accounting": 10500000000,
     "rs_reserve_one": 1700000000,
     "tage_predictor_halfword_key": 1600000000,

@@ -25,12 +25,12 @@
   the checks below. PD also registers early source-register fields, from
   which it reassembles slot 2's instruction, and raises the PD redirect when a
   conditional branch's final direction differs from the BTB direction IF
-  followed (tagged or bimodal in slot 1, tagged in slot 2), when the backing
-  BTB predicts a JAL or JALR in either slot that the BTB did not predict taken
-  (see that section), or when the indirect target predictor gives a JALR that
-  is not a return a target other than the one the BTB predicted. With
-  COLD_RETURN set, a return that neither BTB knows also redirects, to the top
-  of the return stack in its own packet.
+  followed (tagged or bimodal in slot 1; tagged in slot 2, or bimodal with
+  SLOT2_BIMODAL), when the backing BTB predicts a JAL or JALR in either slot
+  that the BTB did not predict taken (see that section), or when the indirect
+  target predictor gives a JALR that is not a return a target other than the
+  one the BTB predicted. With COLD_RETURN set, a return that neither BTB knows
+  also redirects, to the top of the return stack in its own packet.
 
   Both slots register the instruction without rewriting it to a NOP. A bubble
   (flush, PD redirect, or sel_nop) rides in inject_nop, which ID applies before
@@ -42,7 +42,10 @@
 module pd_stage #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     // Redirect a return that neither BTB predicted to the return stack's top.
-    parameter bit COLD_RETURN = riscv_pkg::ColdReturnRedirect
+    parameter bit COLD_RETURN = riscv_pkg::ColdReturnRedirect,
+    // A slot-2 conditional branch falls back on its bimodal bit when no tagged
+    // entry matched. Zero ignores that bit.
+    parameter bit SLOT2_BIMODAL = riscv_pkg::Slot2BimodalFallback
 ) (
     input logic i_clk,
     input riscv_pkg::pipeline_ctrl_t i_pipeline_ctrl,
@@ -50,8 +53,9 @@ module pd_stage #(
     output riscv_pkg::from_pd_to_id_t o_from_pd_to_id,
     // Slot 2 arrives expanded in effective_instr, with decomp_illegal and
     // sel_nop. PD extracts its source fields and carries invalidation in
-    // inject_nop. A backing jump, cold return, tagged branch direction, or
-    // indirect target can redirect for slot 2.
+    // inject_nop. A backing jump, a cold return, a tagged (or, with
+    // SLOT2_BIMODAL, bimodal) branch direction, or an indirect target can
+    // redirect for slot 2.
     input riscv_pkg::from_if_to_pd_t i_from_if_to_pd_2,
     output riscv_pkg::from_pd_to_id_t o_from_pd_to_id_2,
     // IF's backing BTB result for each slot (index 0 is slot 1): a hit, the
@@ -349,10 +353,10 @@ module pd_stage #(
   // A conditional branch in either slot whose final direction differs from the
   // BTB direction IF followed redirects IF instead of waiting to resolve as a
   // misprediction: to PC + offset, for either offset sign, when it is taken
-  // without a taken BTB prediction (a tagged match in either slot, or slot 1's
-  // bimodal fallback), and to the fall-through when a tagged match says not
-  // taken after a taken BTB prediction. The direction candidates are described
-  // where they are formed below.
+  // without a taken BTB prediction (a tagged match in either slot, slot 1's
+  // bimodal fallback, or slot 2's with SLOT2_BIMODAL), and to the fall-through
+  // when a tagged match says not taken after a taken BTB prediction. The
+  // direction candidates are described where they are formed below.
   //
   // A JAL or JALR in either slot that the BTB did not predict taken redirects
   // when the backing BTB hits for it with an entry of the same size: to the
@@ -677,7 +681,8 @@ module pd_stage #(
   // from the BTB, which the bimodal predictor can turn from a miss or a
   // not-taken hit into taken. A slot-2 conditional branch uses the tagged
   // predictor when one of its entries matched and keeps the BTB direction
-  // otherwise. PD redirects only when the final direction differs from the
+  // otherwise; with SLOT2_BIMODAL the bimodal predictor can turn that into
+  // taken too. PD redirects only when the final direction differs from the
   // BTB direction that IF followed:
   //   taken: the final direction is taken. It fires when the BTB did not
   //          predict taken and redirects to the branch target.
@@ -715,8 +720,9 @@ module pd_stage #(
                         (pd_slot1_traps_rvc && !i_from_if_to_pd.fetch_fault);
   assign pd_not_taken_candidate = pd_cond_branch && i_from_if_to_pd.tage_valid &&
                                   !i_from_if_to_pd.tage_taken;
-  assign pd_taken_candidate_2 = pd_cond_branch_2 && i_from_if_to_pd_2.tage_valid &&
-                                i_from_if_to_pd_2.tage_taken;
+  assign pd_taken_candidate_2 = pd_cond_branch_2 &&
+      (i_from_if_to_pd_2.tage_valid ? i_from_if_to_pd_2.tage_taken :
+                                      (SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken));
   assign pd_not_taken_candidate_2 = pd_cond_branch_2 && i_from_if_to_pd_2.tage_valid &&
                                     !i_from_if_to_pd_2.tage_taken;
 
@@ -978,7 +984,8 @@ module pd_stage #(
   assign pd_dir_taken_raw_next = i_from_if_to_pd.tage_valid ?
       i_from_if_to_pd.tage_taken : i_from_if_to_pd.bp_dir_taken;
   assign pd_dir_not_taken_raw_next = i_from_if_to_pd.tage_valid && !i_from_if_to_pd.tage_taken;
-  assign pd_dir_taken_2_raw_next = i_from_if_to_pd_2.tage_valid && i_from_if_to_pd_2.tage_taken;
+  assign pd_dir_taken_2_raw_next = i_from_if_to_pd_2.tage_valid ?
+      i_from_if_to_pd_2.tage_taken : (SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken);
   assign pd_dir_not_taken_2_raw_next = i_from_if_to_pd_2.tage_valid &&
                                        !i_from_if_to_pd_2.tage_taken;
 
@@ -1542,8 +1549,9 @@ module pd_stage #(
             (pd_native_branch || pd_compressed_branch) &&
             i_from_if_to_pd.tage_valid && !i_from_if_to_pd.tage_taken;
         pd_taken_candidate_2_payload_reference_q <=
-            pd_cond_branch_2 && i_from_if_to_pd_2.tage_valid &&
-            i_from_if_to_pd_2.tage_taken;
+            pd_cond_branch_2 &&
+            (i_from_if_to_pd_2.tage_valid ? i_from_if_to_pd_2.tage_taken :
+                                            (SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken));
         pd_not_taken_candidate_2_payload_reference_q <=
             pd_cond_branch_2 && i_from_if_to_pd_2.tage_valid &&
             !i_from_if_to_pd_2.tage_taken;
@@ -1572,7 +1580,8 @@ module pd_stage #(
       (i_from_if_to_pd.btb_predicted_taken || i_from_if_to_pd.bp_dir_taken);
   assign pd_final_taken_reference_2 =
       i_from_if_to_pd_2.tage_valid ? i_from_if_to_pd_2.tage_taken :
-                                     i_from_if_to_pd_2.btb_predicted_taken;
+      (i_from_if_to_pd_2.btb_predicted_taken ||
+       (SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken));
   logic pd_backing_reference_next;
   logic pd_backing_reference_next_2;
   assign pd_backing_reference_next = pd_slot1_jump && i_backing_hit[0] &&
@@ -2479,12 +2488,68 @@ module pd_stage #(
       cover (pd_itt_redirect_2_r && o_pd_redirect_ras_push);
     end
   end
+
+  // Slot 2's bimodal bit sets its taken flag only when no tag matched, only a
+  // tagged entry can turn a taken BTB prediction down, and a taken flag that
+  // the BTB missed redirects to the branch target.
+  if (SLOT2_BIMODAL) begin : g_slot2_bimodal
+    // The predictions of the packet that PD holds. A flush or reset drops them.
+    logic formal_slot2_loaded_q, formal_slot2_tagged_q;
+    logic formal_slot2_tag_taken_q, formal_slot2_bimodal_q;
+    logic formal_slot2_live_branch;
+    logic [XLEN-1:0] formal_slot2_branch_target;
+    assign formal_slot2_live_branch = pd_reg_live[1] &&
+        (o_from_pd_to_id_2.instruction[6:0] == riscv_pkg::OPC_BRANCH) &&
+        (o_from_pd_to_id_2.instruction[14:13] != 2'b01);
+    assign formal_slot2_branch_target = o_from_pd_to_id_2.program_counter + {
+      {(XLEN - 12) {o_from_pd_to_id_2.instruction[31]}},
+      o_from_pd_to_id_2.instruction[7],
+      o_from_pd_to_id_2.instruction[30:25],
+      o_from_pd_to_id_2.instruction[11:8],
+      1'b0
+    };
+    always_ff @(posedge i_clk) begin
+      if (i_pipeline_ctrl.reset || i_pipeline_ctrl.flush) formal_slot2_loaded_q <= 1'b0;
+      else if (!i_pipeline_ctrl.stall) formal_slot2_loaded_q <= 1'b1;
+      if (!i_pipeline_ctrl.stall) begin
+        formal_slot2_tagged_q    <= i_from_if_to_pd_2.tage_valid;
+        formal_slot2_tag_taken_q <= i_from_if_to_pd_2.tage_taken;
+        formal_slot2_bimodal_q   <= i_from_if_to_pd_2.bp_dir_taken;
+      end
+      if (formal_past_valid && !i_pipeline_ctrl.reset && formal_slot2_live_branch &&
+          !o_from_pd_to_id_2.btb_predicted_taken) begin
+        c_formal_slot2_bimodal_redirect :
+        cover (pd_dir_redirect_2_r && o_pd_redirect_taken && !formal_slot2_tagged_q);
+        c_formal_slot2_bimodal_vetoed_by_tag :
+        cover (!o_pd_redirect && formal_slot2_loaded_q && formal_slot2_tagged_q &&
+               !formal_slot2_tag_taken_q && formal_slot2_bimodal_q);
+      end
+    end
+    always_comb begin
+      if (formal_past_valid && formal_slot2_loaded_q) begin
+        p_formal_slot2_bimodal_sets_raw_taken :
+        assert (pd_dir_taken_2_raw_r ==
+                (formal_slot2_tagged_q ? formal_slot2_tag_taken_q : formal_slot2_bimodal_q));
+        p_formal_slot2_tag_is_sole_not_taken_veto :
+        assert (pd_dir_not_taken_2_raw_r ==
+                (formal_slot2_tagged_q && !formal_slot2_tag_taken_q));
+      end
+      if (formal_past_valid && !i_pipeline_ctrl.reset && formal_slot2_live_branch &&
+          !o_from_pd_to_id_2.btb_predicted_taken && pd_dir_taken_2_raw_r &&
+          !pd_dir_redirect_1_r && !pd_backing_redirect_r && !pd_itt_redirect_r) begin
+        p_formal_slot2_bimodal_redirects :
+        assert (o_pd_redirect && o_pd_redirect_slot2 && o_pd_redirect_taken &&
+                (o_pd_redirect_target == formal_slot2_branch_target));
+      end
+    end
+  end
 `endif
 
 `ifndef SYNTHESIS
 `ifdef FROST_COVERAGE
   // Cover points for simulation coverage (tests/README.md).
-  // A slot-2 conditional branch redirects to its taken target from the tagged predictor.
+  // A slot-2 conditional branch redirects to its taken target from the tagged
+  // predictor or, with SLOT2_BIMODAL, from its bimodal bit.
   cover_pd_slot2_taken_redirect :
   cover property (@(posedge i_clk) disable iff (!pd_sim_reset_seen_q || i_pipeline_ctrl.reset)
       pd_dir_redirect_2_r && o_pd_redirect_taken && !i_pipeline_ctrl.stall &&

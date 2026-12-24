@@ -10190,6 +10190,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GCOLD_RETURN=1"),
         unit_shard="i",
     ),
+    "if_stage_slot2_bimodal": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.test_if_stage",
+        hdl_toplevel_module="if_stage",
+        description=(
+            "The instruction-fetch cases with SLOT2_BIMODAL=1, where slot 2 carries the "
+            "bimodal bit of its own halfword"
+        ),
+        verilator_extra_args=("--assert", "-GSLOT2_BIMODAL=1"),
+        unit_shard="i",
+    ),
     "if_fetch_provider": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_if_fetch_provider",
         hdl_toplevel_module="if_fetch_provider_tb",
@@ -10223,6 +10233,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "predicted redirects to the return stack's top"
         ),
         verilator_extra_args=("--assert", "-GCOLD_RETURN=1"),
+        unit_shard="i",
+    ),
+    "pd_stage_slot2_bimodal": CocotbRunConfig(
+        python_test_module="cocotb_tests.pd_stage.test_pd_stage",
+        hdl_toplevel_module="pd_stage",
+        description=(
+            "The predecode cases with SLOT2_BIMODAL=1, where a slot-2 branch without a "
+            "tagged match redirects on its bimodal bit"
+        ),
+        verilator_extra_args=("--assert", "-GSLOT2_BIMODAL=1"),
         unit_shard="i",
     ),
     "instruction_type_decoder": CocotbRunConfig(

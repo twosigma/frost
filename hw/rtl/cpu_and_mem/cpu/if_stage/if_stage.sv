@@ -52,7 +52,9 @@ module if_stage #(
     // reply (i_instr_f1_bypass). Zero ignores that input.
     parameter bit F1_OWNER_BYPASS = 1'b0,
     // Correct returns install their fast-BTB entry at commit.
-    parameter bit COLD_RETURN = riscv_pkg::ColdReturnRedirect
+    parameter bit COLD_RETURN = riscv_pkg::ColdReturnRedirect,
+    // Send slot 2's bimodal bit to PD. Zero sends 0.
+    parameter bit SLOT2_BIMODAL = riscv_pkg::Slot2BimodalFallback
 ) (
     input logic i_clk,
     input logic [riscv_pkg::XLEN-1:0] i_boot_addr = '0,
@@ -2641,7 +2643,8 @@ module if_stage #(
     o_from_if_to_pd_2.ras_checkpoint_tos = s1_m.ras_ckpt_tos;
     o_from_if_to_pd_2.ras_checkpoint_valid_count = s1_m.ras_ckpt_cnt;
     o_from_if_to_pd_2.ras_checkpoint_top = s1_m.ras_ckpt_top;
-    o_from_if_to_pd_2.bp_dir_taken = 1'b0;
+    o_from_if_to_pd_2.bp_dir_taken =
+        SLOT2_BIMODAL && (s1_comp ? view1.bp_dir_taken : view2.bp_dir_taken);
     o_from_if_to_pd_2.bp_dir_idx = s2_pc[riscv_pkg::BpDirIdxBits:1];
     o_from_if_to_pd_2.tage_valid = s1_comp ? s2_tage_valid_p2 : s2_tage_valid_p4;
     o_from_if_to_pd_2.tage_taken = s1_comp ? s2_tage_tk_sel_p2 : s2_tage_tk_sel_p4;
@@ -3220,9 +3223,9 @@ module if_stage #(
 
 `ifdef IF_SLOT2_PRECOMPUTE_FORMAL
   // Formal model (formal/if_slot2_precompute.sby): proves that IF's precomputed
-  // slot-2 TAGE/ITTAGE lookup selection, conditional-branch flag, target
-  // candidates, PC step, bubble/fault pairing, and per-size backing outputs
-  // match direct references across empty-bypass and queued packets. With
+  // slot-2 TAGE/ITTAGE lookup selection, bimodal bit, conditional-branch flag,
+  // target candidates, PC step, bubble/fault pairing, and per-size backing
+  // outputs match direct references across empty-bypass and queued packets. With
   // TAGE_HALFWORD_KEY set it checks slot 1's tagged lookup too.
   logic f_slot2_past_valid = 1'b0;
 
@@ -3309,6 +3312,8 @@ module if_stage #(
               (o_tage_slot_valid[1] && (|o_tage_slot_lookup_2.hit) && !s2_fault));
       f_if_slot2_tage_taken_exact :
       assert (o_from_if_to_pd_2.tage_taken == o_tage_slot_lookup_2.taken);
+      f_if_slot2_bimodal_exact :
+      assert (o_from_if_to_pd_2.bp_dir_taken == (SLOT2_BIMODAL && s2_p.bp_dir_taken));
       f_if_slot2_is_cond_branch_exact :
       assert (o_from_if_to_pd_2.is_cond_branch ==
               ((o_from_if_to_pd_2.effective_instr[6:0] == riscv_pkg::OPC_BRANCH) &&
@@ -3414,6 +3419,16 @@ module if_stage #(
           s1_p.parcel
       ) && s1_m.itt_hist != s2_m.itt_hist);
       cover (!o_from_if_to_pd_2.sel_nop && i_pipeline_ctrl.stall);
+    end
+  end
+
+  if (SLOT2_BIMODAL) begin : g_slot2_bimodal
+    always_ff @(posedge i_clk) begin
+      if (f_slot2_past_valid && !i_pipeline_ctrl.reset) begin
+        c_if_slot2_bimodal_taken :
+        cover (!o_from_if_to_pd_2.sel_nop && o_from_if_to_pd.sel_compressed &&
+               o_from_if_to_pd_2.is_cond_branch && o_from_if_to_pd_2.bp_dir_taken);
+      end
     end
   end
 `endif

@@ -2449,18 +2449,21 @@ holdoff, and require the next two-slot bundle to dispatch exactly once.
 Run `./scripts/frost.py cocotb <key>` to select one of these app-free
 front-end benches. Unit Tests H runs the two standalone modules. Unit
 Tests B runs the three stage benches, Unit Tests F runs `if_stage_btb_512`, and
-Unit Tests I runs `if_stage_halfword_key` and the two `_cold_return` variants.
+Unit Tests I runs `if_stage_halfword_key`, the two `_cold_return` variants and
+the two `_slot2_bimodal` variants.
 
 | Key | Checks |
 | --- | --- |
 | `fetch_dir_4b` | Compares the four predictions before and after commit training with a banked saturating-counter model. One-hot predictions distinguish the two word orders, including the last row wrapping to row zero. A fixed-seed stream mixes collisions with unrelated writes. |
 | `instruction_type_decoder` | Checks all 32,768 opcode, funct3 and funct5 combinations against a raw class table. Additional cases vary atomic ordering and rs2, CSR address and immediate, privileged encodings and return-stack hints. |
 | `id_stage` | Checks the load width carried in funct3 and legality in both slots. Reserved LOAD/111 retains its raw unsigned and load flags but cannot allocate a load queue entry. Both access and page faults check the fault address and prediction match at address wrap. |
-| `if_stage` | Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. Over 12,000 random clocks of memory waits, stalls, redirects, faults and training, the tagged lookup of every delivered instruction equals a scalar predictor's lookup of its own PC, with the history and tables of the clock that fetched its window. The case requires each start, bank, window word and queue source in both slots, lookups that do not cover their word, allocation after a miss, and entries lost before training. |
+| `if_stage` | Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. Over 12,000 random clocks of memory waits, stalls, redirects, faults and training, the tagged lookup of every delivered instruction equals a scalar predictor's lookup of its own PC, with the history and tables of the clock that fetched its window. The case requires each start, bank, window word and queue source in both slots, lookups that do not cover their word, allocation after a miss, and entries lost before training. For both sizes of slot 1 and of a slot-2 branch, slot 2's bimodal bit reads zero although its counter predicts taken. |
 | `if_stage_halfword_key` | Runs the `if_stage` cases with `TAGE_HALFWORD_KEY=1`, where each halfword of a word has its own tagged entries. |
 | `if_stage_cold_return` | Runs the `if_stage` cases with `COLD_RETURN=1`, where the bench trains each jump with a recovery. Over 100 visits to one return, only the first needs a PD redirect. Each visit commits a correct return. Its fast-BTB counter stays weakly taken and the backing BTB gets no entry. An install keeps the counter of an entry that predicts taken and writes any other entry weakly taken. A return to another 4 GiB region gets no entry and removes the one at its index. |
-| `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. No return without a BTB prediction redirects. |
+| `if_stage_slot2_bimodal` | Runs the `if_stage` cases with `SLOT2_BIMODAL=1`. Slot 2's bimodal bit follows the counter of its own halfword while the window's other three counters predict the opposite, on the empty-queue bypass and from the queue. |
+| `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. No return without a BTB prediction redirects. Every combination of fast, tagged and bimodal predictions for a slot-2 branch gives the expected final direction and redirect, in both sizes and both offset signs. In this build the bimodal bit changes nothing. |
 | `pd_stage_cold_return` | Runs the `pd_stage` cases with `COLD_RETURN=1`. A return without a BTB prediction goes to the top of slot 1's stack snapshot from either slot, in both sizes and as a coroutine swap. An empty stack, a fast prediction, a backing entry of the other size, disabled jump predictions, a bubble and a fetch fault each block it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
+| `pd_stage_slot2_bimodal` | Runs the `pd_stage` cases with `SLOT2_BIMODAL=1`. A slot-2 branch without a tag hit or a taken fast prediction redirects to its target when its bimodal bit is set, and a tagged not-taken direction overrides the bit. A bubble, a fetch fault, another instruction or an older slot-1 redirect blocks it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
 
 The fast BTB cases of `if_stage` fill every entry, find which words share one,
 train and clear the last row of each bank, and take a spanning jump's upper half
@@ -5203,15 +5206,15 @@ waits for slot 5 while both CDB lanes are busy. A mispredicted branch between
 the two configurations kills the younger `vsetvl` in the multiply-divide shim
 across ROB wrap. The registered build gives the older configuration tag 30,
 the branch tag 31, and the younger configuration tag 0. Placement depends on
-the startup instruction count modulo 32. Fetch slot 2 bypasses the bimodal
-direction counter. TAGE can predict the branch taken after a random startup
-match or training, so the simulation masks TAGE metadata for the branch's
-fetch window. The watcher checks the tags and the fall-through prediction at
-allocation and reports `undecided` if either precondition fails. After hart
-reset, the watcher collects fresh coverage. It requires one broadcast,
-retirement and CSR update, then reuse of the discarded tag by the
-correct-path consumer. The program checks both destinations, the consumer,
-`vl`, `vtype`, `vstart` and VS Dirty.
+the startup instruction count modulo 32. Fetch slot 2 ignores the bimodal
+direction counter (`Slot2BimodalFallback` is 0). TAGE can predict the branch
+taken after a random startup match or training, so the simulation masks TAGE
+metadata for the branch's fetch window. The watcher checks the tags and the
+fall-through prediction at allocation and reports `undecided` if either
+precondition fails. After hart reset, the watcher collects fresh coverage. It
+requires one broadcast, retirement and CSR update, then reuse of the discarded
+tag by the correct-path consumer. The program checks both destinations, the
+consumer, `vl`, `vtype`, `vstart` and VS Dirty.
 
 The `vec_device_shield_test_v*` programs run one `vdivu.vv` at e8/m8 in the
 engine while six short divides queue behind it, then issue a FIFO0 push
@@ -6084,7 +6087,10 @@ ITTAGE overrides a fast-taken call, the original PD omits the stack push.
 The twin uses the reference packet to check that the corrected PD pushes
 the address just past the call. Its `prove_cold_return` task sets the candidate's
 `COLD_RETURN` and requires the same outputs on traces that exclude every
-cold-return pattern, including one in the data of a slot-2 bubble.
+cold-return pattern, including one in the data of a slot-2 bubble. Its
+`*_slot2_bimodal` tasks set the candidate's `SLOT2_BIMODAL`, exclude the slot-2
+branches that only their bimodal bit predicts taken, and require the same
+outputs for all other packets.
 The `backing_btb_twin` target covers held and shifted reads and all five RAM interfaces.
 The `predictor_fetch_contract` target checks the real fetch stage’s packet and
 registered PC outputs. The PD comparison reads those same packet and restore
@@ -6159,6 +6165,9 @@ second image's write index through a clear. Four cases change the cold return in
 a build with `COLD_RETURN` set: it refreshes a backing entry, it redirects while
 jump predictions are disabled, its permission stays with a packet that is
 flushed during a stall, and a backing entry of the other size does not block it.
+Three cases cover slot 2's bimodal fallback: PD uses the bit in the default
+build, the bit overrides a tagged not-taken direction, and IF takes it from the
+wrong halfword.
 The fetch case inverts the branch flag on the served second slot and requires
 the packet checker to identify that flag. Three cases break the direction
 predictor's halfword key in the fetch stage: slot 2 takes the lower halfword's
@@ -7050,10 +7059,10 @@ all of them.
 | `trap_unit` | `cover_wfi_wakes_without_enabled_interrupt` | A raw pending source wakes WFI while neither interrupt class is latched |
 | `imsic_file` | `cover_msi_reasserts_claimed_identity` | An MSI sets the identity that a same-cycle claim clears |
 | `imsic_file` | `cover_msi_over_eip_clear` | An MSI sets a pending bit that a same-cycle CSR write clears |
-| `pd_stage` | `cover_pd_slot2_taken_redirect` | A slot-2 tagged conditional-branch match overrides a not-taken BTB prediction to taken |
+| `pd_stage` | `cover_pd_slot2_taken_redirect` | A slot-2 conditional branch redirects to its target on a tagged match (or, with `SLOT2_BIMODAL` set, on its bimodal bit) against a not-taken BTB prediction |
 | `pd_stage` | `cover_pd_slot2_not_taken_veto` | A slot-2 tagged conditional-branch match vetoes a taken BTB prediction to the fall-through |
-| `pd_stage` | `cover_pd_slot2_redirect_held_through_stall` | A slot-2 tagged conditional-branch redirect is asserted during a front-end stall |
-| `pd_stage` | `cover_pd_slot2_candidate_lost_to_flush` | A registered slot-2 tagged conditional-branch candidate is cleared by a pipeline flush |
+| `pd_stage` | `cover_pd_slot2_redirect_held_through_stall` | A slot-2 conditional-branch direction redirect is asserted during a front-end stall |
+| `pd_stage` | `cover_pd_slot2_candidate_lost_to_flush` | A registered slot-2 conditional-branch direction candidate is cleared by a pipeline flush |
 | `backing_btb` | `cover_backing_btb_s1_slot1_hit` | A shifted lookup serves slot 1 from image 1 |
 | `backing_btb` | `cover_backing_btb_s1_slot2_hit` | A shifted lookup serves a same-word slot 2 from image 1 |
 
@@ -7637,8 +7646,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 589 benches, with 248 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 21 in F, six in G, 41 in H and 17 in I. A includes `debug_conformance`,
+The nine jobs run 591 benches, with 248 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 21 in F, six in G, 41 in H and 19 in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -7751,12 +7760,12 @@ full coverage measurements only.
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 
-Unit Tests I runs seventeen benches with three workers. Under the 11.5 GB memory
+Unit Tests I runs nineteen benches with three workers. Under the 11.5 GB memory
 budget, the three large benches in the table below each reserve 10.5 GB or
-10.0 GB and run alone. Thirteen are small: `bram_ownership`, `x3_nic_gty_mac`,
+10.0 GB and run alone. Fifteen are small: `bram_ownership`, `x3_nic_gty_mac`,
 `vcu118_nic_gty_mac`, `if_stage_halfword_key`, `tage_predictor_halfword_key`,
-the three `_cold_return` benches and the five probe page filter benches. Their
-allowances come from full coverage runs. Each reserves 1.6 GB to 2.6 GB, so up to three of them can run
+the three `_cold_return` benches, the two `_slot2_bimodal` benches and the five
+probe page filter benches. Their allowances come from full coverage runs. Each reserves 1.6 GB to 2.6 GB, so up to three of them can run
 together after the larger builds. For the first bench in the
 table, clean BRAM runs without coverage took 176.51 seconds with default
 initialization and 173.88 seconds with random start, peaking at 5.61 GB of
@@ -7768,7 +7777,7 @@ allowance uses the same floor. `cpu_top_debug_vector` has clean standard runs
 only (its peak is the sampled container cgroup `memory.current`, which
 includes page cache), so its 469-second allowance stays provisional until a
 full coverage run replaces it. The ordinary and toggle plans each total
-8,634 seconds including setup and coverage uploads. The remaining
+8,786 seconds including setup and coverage uploads. The remaining
 bench, `cpu_top_mov_load_steer`, reserves the 8.1 GB `cpu_top` estimate, so one small
 bench can run beside it. Its 1,347-second allowance is 2.2 times its clean full
 coverage run.
@@ -7780,6 +7789,10 @@ processes, with full coverage.
 The three `COLD_RETURN=1` benches also run in I after the larger builds. Their
 times are those of one full coverage run each. The allowance of
 `ex_comb_synthesizer_cold_return` keeps the margin of a slower earlier run.
+
+The two `SLOT2_BIMODAL=1` benches also run in I after the larger builds. Their
+peaks are the largest sampled sums of resident memory over each bench's
+processes, from the larger of the two runs.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -7795,6 +7808,8 @@ times are those of one full coverage run each. The allowance of
 | `if_stage_cold_return` | — | 76.71 | 1.60 | 169 | 2.0 |
 | `pd_stage_cold_return` | — | 28.53 | 1.08 | 63 | 1.6 |
 | `ex_comb_synthesizer_cold_return` | — | 11.47 | 0.97 | 30 | 1.6 |
+| `if_stage_slot2_bimodal` | 38.18 | 67.31 | 1.67 | 149 | 2.0 |
+| `pd_stage_slot2_bimodal` | 19.06 | 34.30 | 1.19 | 76 | 1.6 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the

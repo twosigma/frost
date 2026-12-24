@@ -255,7 +255,7 @@ and fetch cycles while computing the lower-priority PC arms independently.
 | Fast BTB (`fetch_btb_2w`) | 256 entries by default, direct-mapped in two 128-entry even/odd word banks, 2-bit counters; 512 entries as a [build option](#fast-btb-size) | First taken branch, JAL, or JALR across both adjacent words `W` and `W+1` of a 64-bit fetch window; typed as a call, return, or swap | Mispredicted conditional branches, JALs, and JALRs; correctly predicted conditional branches at commit (registered one cycle). With `ColdReturnRedirect` set, a correctly predicted return installs its entry at commit |
 | Backing BTB (`backing_btb`) | 1024 entries, two-way set-associative | Target of a JAL or JALR in any of the window's four halfwords that the fast BTB did not predict taken, through a PD redirect | Mispredicted JALs and JALRs at recovery. Each live qualifying backing hit in PD requests a refresh of replacement state |
 | Return address stack (`return_address_stack`) | 16 entries (`RasDepth`) | Target of a fast-BTB hit typed as a return (`jalr x0, 0(ra)`, `c.jr ra`) or coroutine swap (`jalr t0, 0(ra)`), and of a backing BTB redirect for one. With `ColdReturnRedirect` set, also of one that neither BTB predicts | Speculative F0 calls/returns (registered one cycle); restored uniformly from EX recovery, unstalled PD redirects, or F1 resteers/span-tail faults |
-| Bimodal direction predictor (`fetch_dir_4b`) | 1024 2-bit counters in four halfword banks | Direction of slot-1 conditional branches without a taken BTB prediction or a tagged match (looked up for all four halfwords in F0 and carried with each parcel) | Each conditional branch at commit |
+| Bimodal direction predictor (`fetch_dir_4b`) | 1024 2-bit counters in four halfword banks | Direction of slot-1 conditional branches without a taken BTB prediction or a tagged match, and of slot-2 ones with `Slot2BimodalFallback` set (looked up for all four halfwords in F0 and carried with each parcel) | Each conditional branch at commit |
 | Tagged direction predictor (`tage_predictor`) | Four tables of 1024 entries, hashed with 12, 24, 64 and 128 bits of direction history; 10-bit tags, 3-bit counters, 2-bit usefulness | Direction of conditional branches in either slot whose lookup matches a tag, either way (captured per window in F1 and carried in parcel-queue metadata) | Each conditional branch whose saved lookup covered its word, at commit using the saved indices |
 | Indirect target predictor (`ittage_predictor`) | Three tables of 256 entries, hashed with 8, 24 and 64 bits of path history; 11-bit tags, 2-bit confidence | Target of a non-return JALR in either slot, with a PD redirect on a hit unless a taken fast-BTB prediction matches target bits `[PhysAddrBits-1:1]` | Each non-return JALR whose saved lookup covered its word, at commit using the saved indices |
 
@@ -408,15 +408,17 @@ IF reads two direction predictors at the fetch PC and passes their
 directions along with the packet. For slot 1, a tagged direction, when the
 branch's lookup matches a tag, is used either way; otherwise the bimodal
 direction can only turn a branch without a taken BTB prediction (a miss, or
-a hit predicted not-taken) to taken. Slot 2 uses the tagged predictor only
-(it has no bimodal lookup): a tagged match can turn a slot-2 branch without a
-taken BTB prediction to taken, or veto a taken slot-2 BTB prediction. When the
-chosen direction differs from fetch's, PD
-redirects fetch to PC + offset, or for not-taken to the next instruction, at
-a cost of two bubbles, and ID gives the branch the new prediction so the
-branch unit checks the path fetch follows. Commit trains the bimodal entry
-at the carried halfword index (`PC[BpDirIdxBits:1]`), which IF forms from
-each slot's own PC and passes through the pipeline. A slot-2 branch's training waits, one deep, for a cycle
+a hit predicted not-taken) to taken. Slot 2 uses the tagged predictor only: a
+tagged match can turn a slot-2 branch without a taken BTB prediction to taken,
+or veto a taken slot-2 BTB prediction. `riscv_pkg::Slot2BimodalFallback` gives
+slot 2 the same bimodal rule as slot 1, from the bit of its own halfword. It
+is 0 by default: IF then sends a zero bit and PD ignores it. When the chosen
+direction differs from fetch's, PD redirects fetch to PC + offset, or for
+not-taken to the next instruction, at a cost of two bubbles, and ID gives the
+branch the new prediction so the branch unit checks the path fetch follows.
+Commit trains the bimodal entry at the carried halfword index
+(`PC[BpDirIdxBits:1]`), which IF forms from each slot's own PC and passes
+through the pipeline. A slot-2 branch's training waits, one deep, for a cycle
 in which slot 1 does not train; a newer one replaces it.
 
 The tagged predictor (`tage_predictor`) follows TAGE. Four tables hash the
@@ -639,7 +641,7 @@ IF pairs two instructions only when all of these hold:
   or LOAD-FP and STORE-FP with a vector width). After a non-control
   instruction it may be a branch or jump. The fast BTB, tagged direction
   predictor and backing BTB can predict control flow in slot 2. The bimodal
-  fallback covers slot 1 only.
+  fallback covers slot 1 only, unless `Slot2BimodalFallback` is set.
 - Enough parcels are available in `fetch_parcel_queue` (including zero-cycle
   empty and partial bypass from the arriving F1 window) to cover both
   instructions' halfwords. Because the queue stitches parcels across 64-bit

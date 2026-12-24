@@ -4509,7 +4509,8 @@ module cpu_ooo #(
   assign tage_slot_bank[0] = from_if_to_pd.program_counter[2];
   assign tage_slot_bank[1] = from_if_to_pd_2.program_counter[2];
   assign tage_base_taken[0] = from_if_to_pd.btb_predicted_taken || from_if_to_pd.bp_dir_taken;
-  assign tage_base_taken[1] = from_if_to_pd_2.btb_predicted_taken;
+  assign tage_base_taken[1] = from_if_to_pd_2.btb_predicted_taken ||
+                              (riscv_pkg::Slot2BimodalFallback && from_if_to_pd_2.bp_dir_taken);
 
   // Dispatch's tags and branch types, and its allocations registered.
   always_ff @(posedge i_clk) begin

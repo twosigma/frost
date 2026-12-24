@@ -1,0 +1,8 @@
+{
+  "tests/test_predictor_mutations.py::test_predictor_rejects_difference[slot2_bimodal_veto]": {
+    "seconds": 19.33,
+    "source": "local-slot2-bimodal",
+    "memory_peak_bytes": 390030951,
+    "memory_source": "local-slot2-bimodal-peaks"
+  }
+}

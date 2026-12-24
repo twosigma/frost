@@ -188,6 +188,43 @@ MUTATIONS = {
         ("p_pd_cold_request_has_no_backing_hit",),
         task="prove_cold_return",
     ),
+    "slot2_bimodal_gate": Mutation(
+        "pd_history_twin",
+        "pd_stage.sv",
+        # The default build must ignore slot 2's bimodal bit.
+        "assign pd_dir_taken_2_raw_next = i_from_if_to_pd_2.tage_valid ?\n"
+        "      i_from_if_to_pd_2.tage_taken : "
+        "(SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken);",
+        "assign pd_dir_taken_2_raw_next = i_from_if_to_pd_2.tage_valid ?\n"
+        "      i_from_if_to_pd_2.tage_taken : i_from_if_to_pd_2.bp_dir_taken;",
+        (
+            "p_pd_redirect",
+            "p_pd_redirect_slot2",
+            "p_pd_redirect_taken",
+            "p_pd_redirect_target",
+        ),
+    ),
+    "slot2_bimodal_veto": Mutation(
+        "pd_id_slot2_redirect",
+        "pd_stage.sv",
+        # A tagged not-taken prediction must beat the bimodal bit.
+        "assign pd_dir_taken_2_raw_next = i_from_if_to_pd_2.tage_valid ?\n"
+        "      i_from_if_to_pd_2.tage_taken : "
+        "(SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken);",
+        "assign pd_dir_taken_2_raw_next = i_from_if_to_pd_2.tage_taken ||\n"
+        "      (SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken);",
+        ("p_formal_slot2_bimodal_sets_raw_taken",),
+        task="pd_id_slot2_bimodal_bmc",
+    ),
+    "slot2_bimodal_select": Mutation(
+        "if_slot2_precompute",
+        "if_stage.sv",
+        # Slot 2's bit comes from the halfword after slot 1, not from a fixed one.
+        "(s1_comp ? view1.bp_dir_taken : view2.bp_dir_taken);",
+        "(s1_comp ? view2.bp_dir_taken : view1.bp_dir_taken);",
+        ("f_if_slot2_bimodal_exact",),
+        task="if_slot2_bimodal_bmc",
+    ),
 }
 
 
