@@ -80,6 +80,8 @@ module tage_copy_convergence_formal #(
       .o_lookup_hist(),
       .o_bank0(),
       .o_bank1(),
+      .o_bank0_upper(),
+      .o_bank1_upper(),
       .i_train_valid,
       .i_train_lookup,
       .i_train_bank,

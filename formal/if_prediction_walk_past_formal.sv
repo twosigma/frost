@@ -20,7 +20,9 @@
  * fetch_pc_decoupled, fetch_parcel_queue, backing_btb, and return_address_stack
  * together. Fast-BTB, direction-predictor, TAGE/ITTAGE, and IMMU lookup tables
  * are replaced by unconstrained lookup stubs below so arbitrary hits, targets,
- * and translation/fault responses are explored without array warm-up.
+ * and translation/fault responses are explored without array warm-up. With
+ * IF_TAGE_START_PROOF the TAGE stub answers every lookup of one freely chosen
+ * word alike, so the proof can follow that word's lookup into both slots.
  *
  * Instruction windows are arbitrary 64-bit fetches for both providers; their
  * predecode sidebands, provider-parity replicas, and served-window word tags
@@ -264,6 +266,9 @@ module if_prediction_walk_past_formal (
 
   if_stage #(
       .XLEN(XLEN),
+`ifdef IF_TAGE_START_PROOF
+      .TAGE_HALFWORD_KEY(1'b1),
+`endif
       .FETCH_LINE_BYTES(FetchLineBytes)
   ) u_if_stage (
       .i_clk,
@@ -962,7 +967,8 @@ module tage_predictor #(
     parameter int unsigned INDEX_BITS = riscv_pkg::TageIndexBits,
     parameter int unsigned TAG_BITS = riscv_pkg::TageTagBits,
     parameter int unsigned LOOKUP_HI = 2 + 2 * INDEX_BITS,
-    parameter bit USE_EXTERNAL_FOLD_INDEX = 1'b0
+    parameter bit USE_EXTERNAL_FOLD_INDEX = 1'b0,
+    parameter bit HALFWORD_KEY = riscv_pkg::TageHalfwordKey
 ) (
     input  logic                                                    i_clk,
     input  logic                    [  LOOKUP_HI:2]                 i_lookup_word,
@@ -974,6 +980,8 @@ module tage_predictor #(
     output logic                    [HIST_BITS-1:0]                 o_lookup_hist,
     output riscv_pkg::tage_lookup_t                                 o_bank0,
     output riscv_pkg::tage_lookup_t                                 o_bank1,
+    output riscv_pkg::tage_match_t                                  o_bank0_upper,
+    output riscv_pkg::tage_match_t                                  o_bank1_upper,
     input  logic                                                    i_train_valid,
     input  riscv_pkg::tage_lookup_t                                 i_train_lookup,
     input  logic                                                    i_train_bank,
@@ -981,14 +989,49 @@ module tage_predictor #(
     input  logic                                                    i_train_taken,
     input  logic                                                    i_train_mispredicted
 );
-  (* anyseq *)logic [  LOOKUP_HI:2] f_word;
-  (* anyseq *)logic [HIST_BITS-1:0] f_hist;
+  (* anyseq *) logic [HIST_BITS-1:0] f_hist;
   (* anyseq *) riscv_pkg::tage_lookup_t f_b0, f_b1;
+  (* anyseq *) riscv_pkg::tage_match_t f_b0_upper, f_b1_upper;
+  assign o_lookup_hist = f_hist;
+`ifdef IF_TAGE_START_PROOF
+  // One word of the program has a fixed lookup, returned each time the fetch
+  // stage looks the word up, with separate matches for its two halfwords.
+  // Every other word's lookup is free. The word and its lookup are free in the
+  // first cycle and hold those values from then on.
+  (* anyseq *) logic [LOOKUP_HI:2] f_any_word;
+  (* anyseq *) riscv_pkg::tage_lookup_t f_any;
+  (* anyseq *) riscv_pkg::tage_match_t f_any_upper;
+  logic [LOOKUP_HI:2] f_traced_word, f_held_word;
+  riscv_pkg::tage_lookup_t f_traced, f_held;
+  riscv_pkg::tage_match_t f_traced_upper, f_held_upper;
+  logic f_started = 1'b0;
+  assign f_traced_word  = f_started ? f_held_word : f_any_word;
+  assign f_traced       = f_started ? f_held : f_any;
+  assign f_traced_upper = f_started ? f_held_upper : f_any_upper;
+  always_ff @(posedge i_clk) begin
+    f_started    <= 1'b1;
+    f_held_word  <= f_traced_word;
+    f_held       <= f_traced;
+    f_held_upper <= f_traced_upper;
+  end
+  logic [LOOKUP_HI:2] f_word;
+  logic [LOOKUP_HI:2] f_even_word, f_odd_word;
+  always_ff @(posedge i_clk) if (i_lookup_capture) f_word <= i_lookup_word;
+  assign f_even_word   = f_word[2] ? f_word + 1'b1 : f_word;
+  assign f_odd_word    = f_word[2] ? f_word : f_word + 1'b1;
+  assign o_bank0       = (f_even_word == f_traced_word) ? f_traced : f_b0;
+  assign o_bank1       = (f_odd_word == f_traced_word) ? f_traced : f_b1;
+  assign o_bank0_upper = (f_even_word == f_traced_word) ? f_traced_upper : f_b0_upper;
+  assign o_bank1_upper = (f_odd_word == f_traced_word) ? f_traced_upper : f_b1_upper;
+`else
+  (* anyseq *) logic [LOOKUP_HI:2] f_word;
+  assign o_bank0       = f_b0;
+  assign o_bank1       = f_b1;
+  assign o_bank0_upper = f_b0_upper;
+  assign o_bank1_upper = f_b1_upper;
+`endif
   assign o_lookup_word = f_word;
   assign o_lookup_word_next = f_word + 1'b1;
-  assign o_lookup_hist = f_hist;
-  assign o_bank0 = f_b0;
-  assign o_bank1 = f_b1;
 endmodule : tage_predictor
 
 module ittage_predictor #(

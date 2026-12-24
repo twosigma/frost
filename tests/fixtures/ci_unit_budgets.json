@@ -290,6 +290,7 @@
     "if_fetch_provider_direct": 30,
     "if_stage": 39,
     "if_stage_btb_512": 105,
+    "if_stage_halfword_key": 180,
     "imem_predecode_capacity": 25,
     "imem_predecode_fast_replica": 25,
     "imem_predecode_line": 26,
@@ -441,6 +442,7 @@
     "store_queue_axi": 23,
     "tage_history": 19,
     "tage_predictor": 19,
+    "tage_predictor_halfword_key": 77,
     "test_memerr_decerr_rd_preserved_retry": 510,
     "timer_compare_steps_3": 720,
     "tomasulo_b2b_wakeup": 28,
@@ -1544,6 +1546,28 @@
         "bram_ownership": 2169913344
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "e2e30a53d241033378e69e71584ead32757a1e63",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean builds of if_stage with TAGE_HALFWORD_KEY=1 and tage_predictor with HALFWORD_KEY=1 on the base_commit tree plus the halfword key, in the pinned image with four compiler jobs and one simulation thread each. Wall seconds include make clean, compilation and all cases. Coverage includes toggle coverage. Peak bytes are the largest sampled sum of the resident memory of the bench's processes.",
+      "measured_seconds": {
+        "if_stage_halfword_key": 81.8,
+        "tage_predictor_halfword_key": 34.83
+      },
+      "standard_measured_seconds": {
+        "if_stage_halfword_key": 47.37,
+        "tage_predictor_halfword_key": 27.87
+      },
+      "coverage_process_memory_peak_bytes": {
+        "if_stage_halfword_key": 1753411584,
+        "tage_predictor_halfword_key": 1296375808
+      },
+      "standard_process_memory_peak_bytes": {
+        "if_stage_halfword_key": 1165672448,
+        "tage_predictor_halfword_key": 1124818944
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1682,11 +1706,13 @@
     "cpu_top_vec_ff_irq": 9000000000,
     "cpu_top_vector_store_routes": 10000000000,
     "frost_cache_sequences_64": 1800000000,
+    "if_stage_halfword_key": 2000000000,
     "l0_cached_store_aliases": 10000000000,
     "l0_cached_store_vector": 10000000000,
     "memory_cdc_late_alias_core_reset": 8600000000,
     "perf_vector_and_store_accounting": 10500000000,
     "rs_reserve_one": 1700000000,
+    "tage_predictor_halfword_key": 1600000000,
     "tomasulo_issue_default": 3800000000,
     "tomasulo_issue_split": 3800000000,
     "vcu118_clock_100000000": 1600000000,

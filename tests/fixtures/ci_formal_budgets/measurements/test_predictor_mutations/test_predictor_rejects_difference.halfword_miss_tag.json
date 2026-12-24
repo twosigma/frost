@@ -1,0 +1,8 @@
+{
+  "tests/test_predictor_mutations.py::test_predictor_rejects_difference[halfword_miss_tag]": {
+    "seconds": 35.47,
+    "source": "local-tage-halfword-key",
+    "memory_peak_bytes": 422372967,
+    "memory_source": "local-tage-halfword-key-peaks"
+  }
+}

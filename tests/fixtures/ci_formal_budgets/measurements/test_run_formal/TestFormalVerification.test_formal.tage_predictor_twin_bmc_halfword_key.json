@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tage_predictor_twin_bmc_halfword_key]": {
+    "seconds": 13.67,
+    "source": "local-tage-halfword-key",
+    "memory_peak_bytes": 253486695,
+    "memory_source": "local-tage-halfword-key-peaks"
+  }
+}

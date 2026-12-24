@@ -1240,7 +1240,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Odd-halfword slot-1 fast-BTB predictions, +4 odd-target handoffs, "
-            "line/page-end spanning calls with a faulting second page, and overlapping encodings"
+            "line/page-end spanning calls with a faulting second page, overlapping encodings, "
+            "and compressed branches of one word that go opposite ways"
         ),
     ),
     "ifread_test": CocotbRunConfig(
@@ -4676,8 +4677,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="odd_halfword_pred_test",
         nic_mac_clocks=False,
         description=(
-            "Odd-halfword slot-1 fast-BTB predictions, spanning page faults, and "
-            "overlapping encodings with randomized fetch latency"
+            "Odd-halfword slot-1 fast-BTB predictions, spanning page faults, "
+            "overlapping encodings and opposite compressed branches of one word with "
+            "randomized fetch latency"
         ),
         verilator_extra_args=("-GFETCH_VALID_FUZZ=1",),
     ),
@@ -10066,6 +10068,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="tage_predictor",
         description="Tagged branch-direction prediction, allocation, and training",
     ),
+    "tage_predictor_halfword_key": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.branch_prediction.test_tage_predictor",
+        hdl_toplevel_module="tage_predictor",
+        description=(
+            "The direction-predictor cases with HALFWORD_KEY=1, where the two halfwords of "
+            "a word own separate tagged entries"
+        ),
+        verilator_extra_args=("-GHALFWORD_KEY=1",),
+        unit_shard="i",
+    ),
     "ittage_predictor": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_ittage_predictor",
         hdl_toplevel_module="ittage_predictor",
@@ -10130,7 +10142,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Instruction-fetch integration with protected entries and certified predicted windows, "
             "short sequential windows, queued direction bits, conditional branch pairs, "
-            "boundary faults and RAS recovery"
+            "tagged lookups of every start, boundary faults and RAS recovery"
         ),
         verilator_extra_args=("--assert",),
     ),
@@ -10140,6 +10152,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="The if_stage cases with a 512-entry fast BTB",
         verilator_extra_args=("--assert", "-GFAST_BTB_INDEX_BITS=9"),
         unit_shard="f",
+    ),
+    "if_stage_halfword_key": CocotbRunConfig(
+        python_test_module="cocotb_tests.if_stage.test_if_stage",
+        hdl_toplevel_module="if_stage",
+        description=(
+            "The instruction-fetch cases with TAGE_HALFWORD_KEY=1, where each start carries "
+            "the tagged lookup of its own halfword"
+        ),
+        verilator_extra_args=("--assert", "-GTAGE_HALFWORD_KEY=1"),
+        unit_shard="i",
     ),
     "if_fetch_provider": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_if_fetch_provider",

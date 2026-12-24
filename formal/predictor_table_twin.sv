@@ -54,6 +54,18 @@ module predictor_table_twin (
     p_write_addresses : assert (ref_out.write_index == new_out.write_index);
     p_write_enables : assert (ref_out.write_enable == new_out.write_enable);
     p_write_data : assert (ref_out.write_data == new_out.write_data);
+`ifdef PREDICTOR_TWIN_HALFWORD
+    p_bank0_upper : assert (ref_out.bank0_upper == new_out.bank0_upper);
+    p_bank1_upper : assert (ref_out.bank1_upper == new_out.bank1_upper);
+    // One word holds an entry for each halfword, with opposite directions.
+    c_opposite_halves :
+    cover ((|new_out.bank0.hit) && (|new_out.bank0_upper.hit) &&
+           new_out.bank0.taken != new_out.bank0_upper.taken);
+    // Only the upper halfword has a tagged alternate, and it disagrees.
+    c_upper_alternate :
+    cover (!new_out.bank1.alt_tagged && new_out.bank1_upper.alt_tagged &&
+           new_out.bank1_upper.taken != new_out.bank1_upper.alt_tagged_taken);
+`endif
     c_provider : cover ((|ref_state.provider) && ref_state.train_valid && (|ref_out.write_enable));
     c_allocation : cover (!(|ref_state.provider) && (|ref_out.write_enable));
   end
