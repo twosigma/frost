@@ -2886,19 +2886,22 @@ write following a narrow read. The registered GO tests check slice completion af
 stable targets, acknowledgement, reset and module deactivation. The first halt waits
 for slice publication. The write that activates the module ignores
 `haltreq`, `ndmreset` and `resumereq`, and repeating it applies them.
-Core reset cancels commands and resumes awaiting
-GO acceptance. `ndmreset` cancels them on the clock after its write, with the
-core reset arriving 1, 3 or 9 clocks later, and a resume in the same write never
-raises GO. On the clock where an earlier resume completes, a write with
-`resumereq` and `ndmreset` leaves `resumeack` clear, while `ndmreset` alone or
-with `haltreq` keeps the acknowledgement. A command whose GO the hart takes on
-the `ndmreset` write runs to completion after the reset, and a take one clock
-later is cancelled. Reset and fatal stop leave an interrupted resume
-unacknowledged. The bench also drives the hart's fatal-stop input and checks the unavailable
-`dmstatus` and `haltsum0` report, a refused command with `cmderr` 4, a command
-in flight ending with busy clear, a resume in flight ending without
-acknowledgement, and a lone `resumereq` that clears the acknowledgement
-and starts nothing.
+Core reset cancels commands and resumes awaiting GO acceptance. `ndmreset`
+cancels them on the clock after its write, with the core reset arriving 1, 3 or
+9 clocks later, and a resume in the same write never raises GO. On the clock
+where an earlier resume completes, a write with `resumereq` and `ndmreset`
+leaves `resumeack` clear, while `ndmreset` alone or with `haltreq` keeps the
+acknowledgement, whether or not the earlier resume's GO was taken. A command
+whose GO the hart takes on the `ndmreset` write runs to completion after the
+reset, and a take one clock later is cancelled. Reset, fatal stop and
+deactivation leave an interrupted resume unacknowledged at every stage. A
+program that a deactivation left running returns by its own `dret` while a
+resume waits for the slice or presents GO: the resume is acknowledged, no GO
+stays pending, and a later halt is not resumed. The bench also drives the
+hart's fatal-stop input and checks the unavailable `dmstatus` and `haltsum0`
+report, a refused command with `cmderr` 4, a command in flight ending with busy
+clear, a resume in flight ending without acknowledgement, and a lone
+`resumereq` that clears the acknowledgement and starts nothing.
 `debug_conformance` checks RISC-V External Debug 0.13.2 over JTAG on
 `platform_top` with a BRAM program at `BOOT_ADDR=0x1000`. It checks the
 generic TAP's IDCODE after TAP reset, `dmihardreset` while system reset
@@ -2934,12 +2937,15 @@ further step completes. OpenOCD cannot reach the fatal
 stop in `debug_openocd_test`, whose program raises no memory error, so no
 OpenOCD run covers the unavailable state.
 `debug_test` drives the JTAG debug module directly. It checks the first park
-fetch with the programming port stalled, deactivation and core reset during
-run control, and completion of a program-buffer SYSRESET on re-park. It also
-checks precise halt and resume with a cached store, AMO or device read
-outstanding in each privilege mode. The bench extends DDR latency for a cold
-refill and delays a FIFO reply by clearing and restoring its registered valid
-bit while checking the data stays stable. A halt request that arrives while an
+fetch with the programming port stalled, deactivation and core reset during run
+control, and completion of a program-buffer SYSRESET on re-park. When a program
+that a deactivation left running returns by its own `dret` while a resume waits
+for the slice, the resume is acknowledged, no GO follows and a later halt stays
+halted. It also checks precise halt and resume with a cached store, AMO or
+device read outstanding in each privilege mode. The bench extends DDR latency
+for a cold refill and delays a FIFO reply by clearing and restoring its
+registered valid bit while checking the data stays stable.
+A halt request that arrives while an
 `ebreak` waits for an older store enters Debug Mode first, with `dpc` at the
 `ebreak`, and the next resume reports the breakpoint. When a device read's
 reply is held for longer, `dmstatus` polls still complete and report the hart
