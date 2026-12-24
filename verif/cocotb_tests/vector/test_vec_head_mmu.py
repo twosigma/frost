@@ -23,8 +23,12 @@ from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
 from cocotb_tests.rvy_pointers import rvy_pointer_operand
 from cocotb_tests.vector.test_vec_vmu import edge, put
 from cocotb_tests.vector.vector_options import vector_option
-from config import VAL_W
+from config import VAL_W, pma_cached_limit
 from utils.packed_structs import pack_struct, unpack_struct
+
+# The end of cached DDR with the default 1 GiB: the tag table of an RVY build is
+# above it.
+DDR_END = pma_cached_limit(30)
 
 FU_COMPLETE_FIELDS = [
     ("valid", 1),
@@ -1338,7 +1342,7 @@ def _uncached_fields(
                 pa = (_frame({"ppn": 0} | leaf, vpn) << 12) | (va & 0xFFF)
                 pbmt = int(leaf.get("pbmt", 0) != 0)
             # riscv_pkg::pma_cached_ok with the default 1 GiB of DDR.
-            if pbmt or not 0x8000_0000 <= pa < 0xC000_0000:
+            if pbmt or not 0x8000_0000 <= pa < DDR_END:
                 fields.append((pa, pbmt))
     return fields
 
@@ -2790,10 +2794,10 @@ async def test_unit_stride_pm_span_and_straddle(dut: Any) -> None:
                 dut,
                 "bare page 1 beyond DDR",
                 **common,
-                raw=0xBFFFFFF4,
-                exc=("access", 0xC0000000, 3),
-                descs=[(0, 2, 0xBFFFF, 0xFF4)],
-                segs=[(0xBFFFF, None)],
+                raw=DDR_END - 12,
+                exc=("access", DDR_END, 3),
+                descs=[(0, 2, (DDR_END >> 12) - 1, 0xFF4)],
+                segs=[((DDR_END >> 12) - 1, None)],
             )
             # The kept top bit is a zero here, not a sign: xtval keeps it
             # as bit 63-PMLEN with zeros above.
@@ -2843,7 +2847,7 @@ async def test_ff_trim_with_pointer_masking(dut: Any) -> None:
         res = await _uncached_case(
             dut,
             insn=VLE32FF,
-            base=_tagged(0xBFFFFFF8, pm_mode),
+            base=_tagged(DDR_END - 8, pm_mode),
             vl=4,
             eew_log2=2,
             store=0,
@@ -2852,7 +2856,10 @@ async def test_ff_trim_with_pointer_masking(dut: Any) -> None:
         )
         spans = [(d["first"], d["last"], d["ppn0"]) for d in res["cached_descs"]]
         assert res["exc"] is None and res["vl_trim"] == 2, (pm_mode, res["exc"])
-        assert spans == [(0, 1, 0xBFFFF)] and not res["unc_beats"], (pm_mode, spans)
+        assert spans == [(0, 1, (DDR_END >> 12) - 1)] and not res["unc_beats"], (
+            pm_mode,
+            spans,
+        )
         # Bare element 0: beyond DDR, and a kept top bit that zero-extends.
         for raw in (0xC0000010, sign | 0x83000100):
             res = await _uncached_case(
