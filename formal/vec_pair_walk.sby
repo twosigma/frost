@@ -4,6 +4,11 @@ accumulate_bmc bmc_mode fma
 widen_bmc bmc_mode scale
 convert_bmc bmc_mode convert
 cover cover_mode fma
+rolling_bmc bmc_mode rolled rolled_any
+rolling_accumulate_bmc bmc_mode rolled rolled_fma
+rolling_widen_bmc bmc_mode rolled rolled_scale
+rolling_convert_bmc bmc_mode rolled rolled_convert
+rolling_cover cover_mode rolled rolled_fma
 
 [options]
 bmc_mode: mode bmc
@@ -13,6 +18,11 @@ accumulate_bmc: depth 58
 widen_bmc: depth 58
 convert_bmc: depth 58
 cover: depth 90
+rolling_bmc: depth 24
+rolling_accumulate_bmc: depth 58
+rolling_widen_bmc: depth 58
+rolling_convert_bmc: depth 58
+rolling_cover: depth 90
 vcd_sim on
 timeout 7200
 
@@ -21,17 +31,25 @@ bmc_mode: abc bmc3
 cover_mode: btor btormc
 
 [script]
+# With several threads, opt_clean of Yosys 0.70 can remove write ports that are
+# in use. It did so on this design, so keep one thread.
+setenv YOSYS_MAX_THREADS 1
 any: read_slang --single-unit --top vec_pair_walk_formal -DSYNTHESIS riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
 fma: read_slang --single-unit --top vec_pair_walk_formal -GFORM=0 -GSTALLS=0 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
 scale: read_slang --single-unit --top vec_pair_walk_formal -GFORM=1 -GSTALLS=0 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
 convert: read_slang --single-unit --top vec_pair_walk_formal -GFORM=2 -GSTALLS=0 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
+rolled_any: read_slang --single-unit --top vec_pair_walk_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
+rolled_fma: read_slang --single-unit --top vec_pair_walk_formal -GFORM=0 -GSTALLS=0 -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
+rolled_scale: read_slang --single-unit --top vec_pair_walk_formal -GFORM=1 -GSTALLS=0 -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
+rolled_convert: read_slang --single-unit --top vec_pair_walk_formal -GFORM=2 -GSTALLS=0 -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
 hierarchy -top vec_pair_walk_formal
 script free_undefined.ys
 prep -top vec_pair_walk_formal -flatten
 memory_map -keepdc
 opt -keepdc -purge
 select -assert-min 60 t:$check r:FLAVOR=assert %i
-select -assert-count 7 t:$check r:FLAVOR=cover %i
+~rolled: select -assert-count 7 t:$check r:FLAVOR=cover %i
+rolled: select -assert-count 8 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

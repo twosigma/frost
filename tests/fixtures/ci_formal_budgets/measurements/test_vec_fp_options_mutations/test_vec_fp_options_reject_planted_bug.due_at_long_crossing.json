@@ -1,0 +1,7 @@
+{
+  "tests/test_vec_fp_options_mutations.py::test_vec_fp_options_reject_planted_bug[due_at_long_crossing]": {
+    "seconds": 6.98,
+    "source": "local-vec-fp-options",
+    "memory_peak_bytes": 162643968
+  }
+}

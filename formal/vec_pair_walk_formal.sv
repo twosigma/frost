@@ -335,6 +335,9 @@ module vec_pair_walk_formal #(
       c_join : cover (u.join_fp);
       c_deferred : cover (u.pair_fp_q && u.u_engine.fp_we && !u.u_engine.fp_wr_grant);
       c_released : cover (released_q && u.fp_idle);
+      if (vec_pkg::FpRolling) begin
+        c_ahead_after_join : cover (released_q && u.u_engine.u_fp_exec.roll_q);
+      end
     end
   end
 

@@ -2359,41 +2359,15 @@ jobs:
               or test_vec_vmu_fwd_rejects_planted_bug[window_ignored]
               or test_vec_vmu_fwd_rejects_planted_bug[window_kept_across_sectors]
               or test_vec_vmu_fwd_rejects_planted_bug[window_one_sided]
-          - shard: Coherence system serial 10
-            memory_index: 59
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[coherence_array_equiv_coh_array_equiv4_data17_bmc]
-              or test_formal[coherence_sc_wa_sc_wa_s1_cover]
-              or test_formal[coherence_store_boundary_bmc_intervening_other_flow_w0c]
-              or test_formal[coherence_store_boundary_bmc_intervening_same_value_w0c]
-          - shard: Coherence system 8
-            memory_index: 19
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[coherence_sc_wa_sc_wa_general_cover]
-              or test_formal[coherence_sc_wa_sc_wa_s0_
-              or test_formal[coherence_sc_wa_sc_wa_s1_prove]
-              or test_formal[coherence_sc_wa_sc_wa_s2_
-              or test_formal[coherence_sc_wa_sc_wa_s3_
-              or test_formal[coherence_snapshot_
-              or test_formal[coherence_store_bank_coh_store_bank_cover]
-              or test_formal[coherence_store_bank_coh_store_bank_multi_
-              or test_formal[coherence_store_bank_coh_store_bank_taint_prove]
-              or test_formal[coherence_store_boundary_bmc_amo_other_home_
-              or test_formal[coherence_store_boundary_bmc_four_value_0_w3]
-              or test_formal[coherence_store_boundary_bmc_four_value_2_w0]
           - shard: Vector and floating-point 3
             memory_index: 31
             workers: 2
             budget_convention: measured
             timeout_minutes: 360
             pytest_filter: >-
-              test_formal[vec_fp_lane_dead_ff_equiv_widener_
+              test_formal[vec_fp_due_
+              or test_formal[vec_fp_exclusive_
+              or test_formal[vec_fp_lane_dead_ff_equiv_widener_
               or test_formal[vec_fp_mem_overlap_bmc]
               or test_formal[vec_fp_mem_overlap_cover]
               or test_formal[vec_fp_mem_overlap_queue_cover]
@@ -2428,6 +2402,35 @@ jobs:
               or test_formal[vec_opve_
               or test_formal[vec_ordered_
               or test_vec_unit_arith_rejects_planted_bug[group_sources]
+              or test_vec_fp_options_mutations
+          - shard: Coherence system serial 10
+            memory_index: 59
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[coherence_array_equiv_coh_array_equiv4_data17_bmc]
+              or test_formal[coherence_sc_wa_sc_wa_s1_cover]
+              or test_formal[coherence_store_boundary_bmc_intervening_other_flow_w0c]
+              or test_formal[coherence_store_boundary_bmc_intervening_same_value_w0c]
+          - shard: Coherence system 8
+            memory_index: 19
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[coherence_sc_wa_sc_wa_general_cover]
+              or test_formal[coherence_sc_wa_sc_wa_s0_
+              or test_formal[coherence_sc_wa_sc_wa_s1_prove]
+              or test_formal[coherence_sc_wa_sc_wa_s2_
+              or test_formal[coherence_sc_wa_sc_wa_s3_
+              or test_formal[coherence_snapshot_
+              or test_formal[coherence_store_bank_coh_store_bank_cover]
+              or test_formal[coherence_store_bank_coh_store_bank_multi_
+              or test_formal[coherence_store_bank_coh_store_bank_taint_prove]
+              or test_formal[coherence_store_boundary_bmc_amo_other_home_
+              or test_formal[coherence_store_boundary_bmc_four_value_0_w3]
+              or test_formal[coherence_store_boundary_bmc_four_value_2_w0]
           - shard: Coherence system serial 7
             memory_index: 56
             workers: 1
@@ -2519,6 +2522,7 @@ jobs:
               or test_predictor_mutations
               or test_probe_launch_mutations
               or test_vec_fp_mem_overlap_mutations
+              or test_vec_fp_options_mutations
               or test_vec_head_mmu_lemma_mutations
               or test_vec_head_mmu_reuse_mutations
               or test_vec_head_mmu_run_hold_mutations
@@ -3611,7 +3615,7 @@ jobs:
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             tests/test_vec_sector_mutations.py tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py tests/test_vec_store_walk_mutations.py \
-            tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py \
+            tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py tests/test_vec_fp_options_mutations.py \
             tests/test_vec_vmu_fwd_mutations.py tests/test_vec_vmu_pipe_mutations.py \
             -m formal -k "$PYTEST_FILTER" --collect-only -q > ci-reuse-collected.txt \
             && status=0 || status=$?
@@ -3634,7 +3638,7 @@ jobs:
             tests/test_vec_head_mmu_reuse_mutations.py \
             tests/test_vec_scalar_boundary_mutations.py tests/test_vec_vmt_mutations.py tests/test_vec_vrf_read_arbiter_mutations.py tests/test_vec_head_prepare_mutations.py \
             tests/test_vec_sector_mutations.py tests/test_vec_vmu_mutations.py tests/test_vec_unit_prepare_mutations.py tests/test_vec_unit_csr_memory_mutations.py tests/test_vec_store_walk_mutations.py \
-            tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py \
+            tests/test_vec_mem_admit_mutations.py tests/test_vec_fp_mem_overlap_mutations.py tests/test_vec_fp_options_mutations.py \
             tests/test_vec_vmu_fwd_mutations.py tests/test_vec_vmu_pipe_mutations.py \
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 

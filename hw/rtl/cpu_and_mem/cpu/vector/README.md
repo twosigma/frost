@@ -499,8 +499,9 @@ instruction next. Conversions and other sequences keep their timing.
 reference and pin the clocks behind the table. `vec_dot_fp_all` runs the same
 programs with read-ahead and the BF16 operations enabled as well. The
 [formal notes](../../../../../formal/README.md#packed-dots-beside-fp) list the
-proofs and their limits. These benches and proofs run on request and not in
-CI.
+proofs and their limits. These benches and the proofs of the port schedule run on
+request. CI runs the proof `vec_fp_exclusive`, which shows that a joined
+instruction never reads ahead and that nothing issues beside one that does.
 
 ## Optional bfloat16 operations
 

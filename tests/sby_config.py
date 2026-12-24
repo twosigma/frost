@@ -359,6 +359,8 @@ class CommandForm:
             return len(positional) <= 1
         if self.pos_arity == "1":
             return len(positional) == 1
+        if self.pos_arity == "2":
+            return len(positional) == 2
         if self.pos_arity == "3":
             return len(positional) == 3
         if self.pos_arity == "0+":
@@ -386,6 +388,16 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
         safe_reason=FRONT_END_SAFE,
         transition="source",
         log_kind="verilog",
+    ),
+    CommandForm(
+        "setenv_one_thread",
+        "setenv",
+        pos_arity="2",
+        pos_pattern=re.compile(r"YOSYS_MAX_THREADS|1"),
+        first_pos_pattern=re.compile(r"YOSYS_MAX_THREADS"),
+        safe_reason="limits Yosys to one thread",
+        transition="passive",
+        log_kind="none",
     ),
     CommandForm(
         "read_define",

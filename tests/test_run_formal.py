@@ -205,6 +205,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_pair_walk", "widen_bmc"): 7200,
     ("vec_pair_walk", "convert_bmc"): 7200,
     ("vec_pair_walk", "cover"): 7200,
+    ("vec_pair_walk", "rolling_bmc"): 7200,
+    ("vec_pair_walk", "rolling_accumulate_bmc"): 7200,
+    ("vec_pair_walk", "rolling_widen_bmc"): 7200,
+    ("vec_pair_walk", "rolling_convert_bmc"): 7200,
+    ("vec_pair_walk", "rolling_cover"): 7200,
     ("vec_head_stride_span", "span_bare_bmc"): 900,
     ("vec_head_stride_span", "span_sv39_bmc"): 1800,
     ("vec_head_stride_span", "element_run_bmc"): 900,
@@ -541,6 +546,16 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_forward", "prove"): 300,
     ("vec_fp_contexts", "cover"): 300,
     ("vec_fp_forward", "cover"): 300,
+    ("vec_fp_exclusive", "prove"): 300,
+    ("vec_fp_exclusive", "cover"): 300,
+    ("vec_int_idle", "prove"): 300,
+    ("vec_int_idle", "cover"): 300,
+    ("vec_fp_due", "prove"): 300,
+    ("vec_fp_due", "cover"): 300,
+    ("vec_fp_due", "unpaired_prove"): 300,
+    ("vec_fp_due", "unpaired_cover"): 300,
+    ("vec_fp_due", "bf16_prove"): 300,
+    ("vec_fp_due", "bf16_cover"): 300,
     ("vec_fp_mem_overlap", "bmc"): 1800,
     ("vec_fp_mem_overlap", "cover"): 300,
     ("vec_fp_mem_overlap", "queue_bmc"): 3300,
@@ -1416,7 +1431,18 @@ LOCAL_FORMAL_TARGETS.extend(
         FormalTarget(
             "vec_pair_walk.sby",
             "Issue, port ownership and reservations while packed dots and FP share the register file",
-            tasks=("bmc", "accumulate_bmc", "widen_bmc", "convert_bmc", "cover"),
+            tasks=(
+                "bmc",
+                "accumulate_bmc",
+                "widen_bmc",
+                "convert_bmc",
+                "cover",
+                "rolling_bmc",
+                "rolling_accumulate_bmc",
+                "rolling_widen_bmc",
+                "rolling_convert_bmc",
+                "rolling_cover",
+            ),
         ),
         FormalTarget(
             "vec_fp_handoff.sby",
@@ -3592,6 +3618,31 @@ FORMAL_TARGETS = [
         "and registered conflict_q verdicts stay exact; effects remain pending "
         "across ordered flags, then release after drain and reset",
         tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_fp_exclusive.sby",
+        "An FP instruction that shares register ports with a packed dot never reads "
+        "ahead, and nothing issues beside one that does",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_int_idle.sby",
+        "The vector integer executor stays idle until it accepts an instruction and "
+        "offers a handoff only while busy",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_fp_due.sby",
+        "The registered load position of FP read-ahead matches the next state, with "
+        "port sharing, without it and with BF16",
+        tasks=(
+            "prove",
+            "cover",
+            "unpaired_prove",
+            "unpaired_cover",
+            "bf16_prove",
+            "bf16_cover",
+        ),
     ),
     FormalTarget(
         "vec_fp_contexts.sby",
@@ -5869,6 +5920,14 @@ SBY_TASKS = [
     ("widen_bmc", "Widening product sharing register ports with a packed dot"),
     ("widen_cover", "Widening product with delayed reads and writes"),
     ("rolling_bmc", "Port sharing with FP read-ahead compiled in"),
+    ("rolling_accumulate_bmc", "Fused accumulation beside a dot with FP read-ahead"),
+    ("rolling_widen_bmc", "Widening product beside a dot with FP read-ahead"),
+    ("rolling_convert_bmc", "Conversion beside a dot with FP read-ahead"),
+    ("rolling_cover", "Reach port sharing and FP read-ahead in one program"),
+    ("unpaired_prove", "FP read-ahead without port sharing"),
+    ("unpaired_cover", "Reach FP read-ahead without port sharing"),
+    ("bf16_prove", "FP read-ahead with port sharing and BF16"),
+    ("bf16_cover", "Reach FP read-ahead with port sharing and BF16"),
     ("registered_prove", "Induction with a registered output"),
     ("registered_cover", "Reachability with a registered output"),
     ("wide_single_bmc", "Widening single-precision FP group walk"),
@@ -13803,6 +13862,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "tage_history_owners": ["prove", "cover"],
         "vec_dot_lane": ["prove", "cover"],
         "vec_dot_exec": ["bmc", "cover"],
+        "vec_fp_exclusive": ["prove", "cover"],
+        "vec_int_idle": ["prove", "cover"],
         "l2tlb_scan": ["prove", "cover"],
         "trap_unit": ["bmc", "cover", "cover_d20", "prove"],
         "lq_l0_store_update": ["bmc", "cover"],
@@ -14159,8 +14220,11 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "vcu118_nic_gty_supervisor",
         "vec_dot_exec",
         "vec_dot_lane",
+        "vec_fp_due",
+        "vec_fp_exclusive",
         "vec_head_mmu_pm",
         "vec_hold_reuse",
+        "vec_int_idle",
         "vec_sector",
         "vec_vmt_wrap",
         "vmu_forwarding",
@@ -14180,6 +14244,19 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         if node.startswith("tests/test_vec_sector_mutations.py::")
     }
     assert set(sector_mutations.values()) == {sector_job}, sector_mutations
+    # The port sharing mutations plant bugs that these proofs must reject, so
+    # they run in one job with them.
+    options_job = owner[f"{case_prefix}vec_fp_exclusive_prove]"]
+    options_cases = {
+        node: owner[node]
+        for node in nodes
+        if node.startswith("tests/test_vec_fp_options_mutations.py::")
+        or any(
+            node.startswith(f"{case_prefix}{target}_")
+            for target in ("vec_fp_due", "vec_fp_exclusive", "vec_int_idle")
+        )
+    }
+    assert set(options_cases.values()) == {options_job}, options_cases
     # The store acquisition check needs a whole job, and the three-stage joint
     # proof runs without a second worker.
     l1d_prefix = f"{case_prefix}coherence_l1d_"
@@ -17332,6 +17409,8 @@ def test_file_writes_follow_the_installed_yosys() -> None:
         "exec echo hi",
         "python -c pass",
         "plugin -i foo.so",
+        "setenv PATH 1",
+        "setenv YOSYS_MAX_THREADS 2",
         "read paired.sv",
         "read -D FOO paired.sv",
         "read_verilog paired.sv",

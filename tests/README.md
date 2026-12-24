@@ -6283,6 +6283,14 @@ stages surviving a fatal stop, `o_ready` asserting while stages remain occupied,
 a streaming hand-off verdict taken from the current register instead of the next
 register, and stage G's last-capture or stage L's empty flag never set.
 
+In formal CI, `test_vec_fp_options_mutations.py` plants nine bugs in private
+staged copies of the vector RTL and runs the `prove` task of `vec_fp_exclusive`,
+`vec_int_idle` or `vec_fp_due` as a bounded check from reset. Each must fail its
+named check with a saved trace. The bugs let an instruction that joined a packed
+dot read ahead, let instructions issue beside each other that must not, report
+the integer executor idle too early, or load the FP operand registers at a wrong
+position.
+
 `test_pa_bridge_mutation.py` runs the 64 GiB proof on a private fixture for
 each AXI address channel and requires a counterexample at that channel's
 full-offset assertion. `test_probe_launch_mutations.py` runs four registered
