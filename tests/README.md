@@ -2881,7 +2881,13 @@ stable targets, acknowledgement, reset and module deactivation. The first halt w
 for slice publication. The write that activates the module ignores
 `haltreq`, `ndmreset` and `resumereq`, and repeating it applies them.
 Core reset cancels commands and resumes awaiting
-GO acceptance. Reset and fatal stop leave an interrupted resume
+GO acceptance. `ndmreset` cancels them on the clock after its write, with the
+core reset arriving 1, 3 or 9 clocks later, and a resume in the same write never
+raises GO. On the clock where an earlier resume completes, a write with
+`resumereq` and `ndmreset` leaves `resumeack` clear, while `ndmreset` alone or
+with `haltreq` keeps the acknowledgement. A command whose GO the hart takes on
+the `ndmreset` write runs to completion after the reset, and a take one clock
+later is cancelled. Reset and fatal stop leave an interrupted resume
 unacknowledged. The bench also drives the hart's fatal-stop input and checks the unavailable
 `dmstatus` and `haltsum0` report, a refused command with `cmderr` 4, a command
 in flight ending with busy clear, a resume in flight ending without
