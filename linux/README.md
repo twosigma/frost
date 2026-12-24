@@ -270,7 +270,7 @@ Without either flag the supplied tree may list the names or omit them, except
 that `FROST_VECTOR_DOT4=0` requires neither. In `riscv,isa` these checks ignore
 version numbers, so `zvqdotq0p1` counts, and they take a first multi-letter name
 that follows the single letters without an underscore. A
-`riscv,isa-extensions` entry counts only when it matches exactly.
+`riscv,isa-extensions` entry counts only as the bare name, with no version.
 
 The pinned kernel knows neither name, so `/proc/cpuinfo` does not list the
 dot products and `riscv_hwprobe` has no bit for them.

@@ -1028,7 +1028,7 @@ def test_dot4_claim_in_one_isa_property(
     ],
 )
 def test_legacy_isa_string_names(tmp_path: Path, isa: str, names: list[str]) -> None:
-    """riscv,isa names lose their versions, and a z, s or x name may start one."""
+    """riscv,isa names lose versions; a z, s or x name needs no underscore first."""
     packer = _load_module(SBI_PACKER)
     dts = f"""/dts-v1/;
 / {{

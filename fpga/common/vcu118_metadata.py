@@ -43,8 +43,8 @@ VCU118_NETLIST_SCHEMA = "vcu118_netlist_config_v1"
 _ZVL_EXT_RE = re.compile(r"^zvl(\d+)b$")
 # One name of a riscv,isa string, with the version a single letter may carry.
 _ISA_NAME_RE = re.compile(r"[zsx][^_]*|[a-z](?:\d+(?:p\d+)?)?")
-# A version is <major> or <major>p<minor>. No extension name ends in a digit, or
-# in "p" after a digit, so a trailing version is unambiguous.
+# A version is <major> or <major>p<minor>. As in Linux, trailing digits of that
+# form are a version, not part of the name.
 _ISA_VERSION_RE = re.compile(r"(?<=[a-z])\d+(?:p\d+)?$")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _FDT_MAGIC = 0xD00DFEED
