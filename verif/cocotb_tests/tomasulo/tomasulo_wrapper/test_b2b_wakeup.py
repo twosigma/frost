@@ -61,7 +61,15 @@ OPS = _parse_instr_op_enum()
 MASK = (1 << 64) - 1
 # Values of the external results; a source -k names external result k.
 EXTERNAL = {1: 0x0123_4567_89AB_CDEF, 2: 0x0F1E_2D3C_4B5A_6978, 3: 0x1F00}
-STATION = {"LOAD": RS_MEM, "STORE": RS_MEM, "MUL": RS_MUL}
+STATION = {
+    "LOAD": RS_MEM,
+    "STORE": RS_MEM,
+    "MUL": RS_MUL,
+    "MULW": RS_MUL,
+    "CLMUL": RS_MUL,
+    "CLMULH": RS_MUL,
+    "CLMULR": RS_MUL,
+}
 FP_STORE = AllocationRequest(rs_type=RS_MEM, is_fp_store=True, is_fp_instruction=True)
 PORTS = {RS_INT: "int0", RS_MEM: "mem", RS_MUL: "mul"}
 # Bounds on the wait of a ready MEM_RS entry: every other ROB entry and every
@@ -120,6 +128,15 @@ def evaluate(program: dict[str, Op], label: str) -> int:
         return (a << (b & 63)) & MASK
     if op.name == "MUL":
         return (a * b) & MASK
+    if op.name == "MULW":
+        low = (a * b) & 0xFFFF_FFFF
+        return (low | (MASK ^ 0xFFFF_FFFF)) if low >> 31 else low
+    if op.name in ("CLMUL", "CLMULH", "CLMULR"):
+        product = 0
+        for bit in range(64):
+            if b >> bit & 1:
+                product ^= a << bit
+        return product >> {"CLMUL": 0, "CLMULH": 64, "CLMULR": 63}[op.name] & MASK
     raise ValueError(op.name)
 
 

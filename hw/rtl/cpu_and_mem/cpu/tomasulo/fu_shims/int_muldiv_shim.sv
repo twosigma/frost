@@ -76,6 +76,13 @@ module int_muldiv_shim #(
     output riscv_pkg::fu_complete_t o_vcfg_fu_complete,  // -> adapter -> arbiter slot 5
     output riscv_pkg::vcfg_record_t o_vcfg_record,  // the held result's side record
 
+    // Early wakeup on carry-less products (DIRECT_MUL). o_mul_is_cl marks
+    // o_mul_fu_complete as a carry-less product while it is valid.
+    // o_mul_next_tag is the tag o_mul_fu_complete carries next cycle, if a
+    // multiply completes then. Both come from the tracker registers alone.
+    output logic                                        o_mul_is_cl,
+    output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_mul_next_tag,
+
     // Back-pressure: no MUL credit or a short-operation tracker slot collision
     output logic o_fu_busy,
 
@@ -353,6 +360,11 @@ module int_muldiv_shim #(
   assign mul_push_entry_flush_young = i_flush_en && is_younger(
       mul_trk_tag[MulPipeDepth-1], i_flush_tag, i_rob_head_tag
   );
+
+  // A short operation enters at WordMulInsert, before the stage read here, so
+  // the next completion's tag is always already in the tracker.
+  assign o_mul_is_cl = DIRECT_MUL && mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_CL;
+  assign o_mul_next_tag = mul_trk_tag[MulPipeDepth-2];
 
   if (DIRECT_MUL) begin : gen_direct_mul
     assign mul_fifo_count = '0;

@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cl_product_wakeup_prove]": {
+    "seconds": 12,
+    "source": "local-early-carryless-product",
+    "memory_peak_bytes": 351417140,
+    "memory_source": "local-early-carryless-product-peaks"
+  }
+}

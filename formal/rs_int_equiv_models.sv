@@ -98,6 +98,8 @@ module gold (
     input wire [531:0] i_dispatch_2,
     input wire [83:0] i_cdb,
     input wire [83:0] i_cdb_2,
+    input wire [0:0] i_dispatch_cdb_2_valid,
+    input wire [4:0] i_dispatch_cdb_2_tag,
     output wire [516:0] o_issue,
     output wire [516:0] o_issue_2,
     output wire [21792:0] f_state,
@@ -120,9 +122,10 @@ module gold (
     output wire [3:0] f_fire,
     output wire [0:0] f_stage_hint
 );
-  // The frozen implementation has no admission controls. Keep its original
-  // configuration, expose the unused default-bound controls, and observe the
-  // raw-valid alias for the additional export.
+  // The frozen implementation has no admission controls and no separate lane
+  // for dispatch. Keep its original configuration, expose the unused controls
+  // and dispatch-lane inputs, and observe the raw-valid alias for the
+  // additional export.
   gold_inner u_reference (
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
@@ -304,6 +307,8 @@ module gate (
     input wire [531:0] i_dispatch_2,
     input wire [83:0] i_cdb,
     input wire [83:0] i_cdb_2,
+    input wire [0:0] i_dispatch_cdb_2_valid,
+    input wire [4:0] i_dispatch_cdb_2_tag,
     output wire [516:0] o_issue,
     output wire [516:0] o_issue_2,
     output wire [21792:0] f_state,
