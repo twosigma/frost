@@ -281,9 +281,11 @@ SQ result takes precedence if it matches. If the youngest matching SQ
 store covers the load and its data is ready, the load extracts its bytes
 with its own `load_unit`. If the SQ reports no match, the youngest
 buffered match can forward when it is a plain store covering the load's
-bytes. A partial or disjoint same-dword buffer match, a matching zero
+bytes. A buffered store that holds only some of them, a matching zero
 or an overlapping store entering the buffer can require the load to
 check again. Without a match the load can use an L0 hit or read memory.
+A read of other bytes of a buffered dword can return that dword's old
+bytes, so `i_wbuf_fill_veto` at its launch keeps the beat out of the L0.
 Forwarding also needs every older store address known, because an older store
 with an unknown address could overlap the load and be newer than the store
 the SQ picked. The
@@ -662,10 +664,12 @@ launch cycle.
 
 A memory response fills its line with the whole beat, except on a full-flush
 cycle, when the response is being drained (apart from the partial-flush case
-below), or when a store or DMA write hit the line while the load was in
-flight. The Normal response tracker remembers overlapping stores through
-the response edge, including same-cycle invalidation, so an old read cannot
-replace newer L0 store data. Head-serialized operations share port 2.
+below), when a store or DMA write hit the line while the load was in flight,
+or when the write buffer held or absorbed bytes of the dword at the read's
+launch (`i_wbuf_fill_veto`). The Normal response tracker remembers
+overlapping stores through the response edge, including same-cycle
+invalidation, so an old read cannot replace newer L0 store data.
+Head-serialized operations share port 2.
 
 | Source | Granule | When |
 |--------|---------|------|

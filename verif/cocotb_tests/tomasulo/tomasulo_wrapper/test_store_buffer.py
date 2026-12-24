@@ -18,6 +18,8 @@ Hold the acknowledgement of a single cached SW. The SQ has already freed its
 entry and the cache reports no pending store, so only the buffer can supply
 the stored word or enforce ordering. Cached probe reads can return stale data.
 The memory peer checks the write port payload before accepting each drain.
+A load of the other word of the dword reads memory beside the buffered store,
+and the old beat it receives must stay out of the L0.
 """
 
 from typing import Any
@@ -46,12 +48,12 @@ CMOS = {"CBO_INVAL": 0, "CBO_CLEAN": 1, "CBO_FLUSH": 2}
 
 
 async def dispatch(
-    tb: TomasuloInterface, op: str, address: int, *, size: int = 2
+    tb: TomasuloInterface, op: str, address: int, *, size: int = 2, data: int = WORD
 ) -> int:
     """Allocate at the ROB, record expectations and present the memory dispatch packet."""
     store = op in CMOS or op in ("STORE", "SC", "CBO_ZERO")
     req = AllocationRequest(
-        pc=0x1000 if address == CACHED and store else 0x1004,
+        pc=0x1000 if address & ~7 == CACHED and store else 0x1004,
         rs_type=RS_MEM,
         is_store=store,
         is_fence=op == "FENCE",
@@ -70,8 +72,8 @@ async def dispatch(
     # The buffer emits tag zero for its drains, including cached CBO.ZERO.
     if op == "CBO_ZERO":
         tb.stores[0] = StoreWrite(address, 3, 0, buffered=True)
-    elif op == "STORE" and address == CACHED:
-        tb.stores[0] = StoreWrite(address, size, WORD, buffered=True)
+    elif op == "STORE" and address & ~7 == CACHED:
+        tb.stores[0] = StoreWrite(address, size, data, buffered=True)
     elif op == "SC":
         tb.stores[tag] = StoreWrite(address, size, WORD, sc=True)
     elif op == "STORE" and address == DEVICE:
@@ -83,7 +85,7 @@ async def dispatch(
         src1_ready=True,
         src1_value=address,
         src2_ready=True,
-        src2_value=WORD,
+        src2_value=data,
         src3_ready=True,
         use_imm=True,
         mem_needs_sq=store,
@@ -132,8 +134,45 @@ async def finish_read(tb: TomasuloInterface, tag: int, *, amo: bool) -> None:
         tb.check_reservation()
 
 
-async def buffered_store(dut: Any, *, reserve: bool = False) -> TomasuloInterface:
-    """Retire a cached word store and accept its drain, withholding only done."""
+async def absorb_store(
+    tb: TomasuloInterface, address: int, *, data: int = WORD, entries: int = 1
+) -> None:
+    """Retire a cached word store into the buffer and hold it there undrained."""
+    dut = tb.dut
+    dut.i_coherent_store_ready.value = 0
+    tag = await dispatch(tb, "STORE", address, data=data)
+    commit = await wait_for_commit(tb)
+    assert commit["tag"] == tag
+    for _ in range(32):
+        assert not dut.o_sq_mem_write_en.value
+        if tb.sq_empty and int(dut.wbuf_count.value) == entries:
+            break
+        await tb.step()
+    assert tb.rob_empty and tb.sq_empty and int(dut.wbuf_count.value) == entries
+    assert not tb.sq_committed_empty
+
+
+async def accept_drain(tb: TomasuloInterface, address: int, data: int = WORD) -> None:
+    """Grant the buffer its credit and accept one word drain without a done."""
+    dut = tb.dut
+    dut.i_coherent_store_ready.value = 1
+    for _ in range(16):
+        write = tb.read_sq_mem_write()
+        if write["en"]:
+            break
+        await tb.step()
+    lane = address & 4
+    assert write["en"] and write["addr"] == address & ~7
+    assert write["byte_en"] == 0x0F << lane
+    assert write["data"] >> (8 * lane) & 0xFFFF_FFFF == data
+    assert dut.wbuf_drain_write.value and dut.o_sq_mem_write_is_cached.value
+    assert not dut.o_coherent_write_zero.value
+    await tb.step()
+    assert tb.write_outstanding == 0 and not tb.stores
+
+
+async def start_bench(dut: Any) -> TomasuloInterface:
+    """Reset the wrapper with a modeled coherent cache and an idle CMO port."""
     Clock(dut.i_clk, 10, unit="ns").start()
     tb = TomasuloInterface(dut)
     tb.model_coherent_cache = True
@@ -141,35 +180,19 @@ async def buffered_store(dut: Any, *, reserve: bool = False) -> TomasuloInterfac
     tb.set_fu_ready(RS_MEM, True)
     dut.i_cmo_ready.value = 0
     dut.i_cmo_done.value = 0
+    return tb
+
+
+async def buffered_store(dut: Any, *, reserve: bool = False) -> TomasuloInterface:
+    """Retire a cached word store and accept its drain, withholding only done."""
+    tb = await start_bench(dut)
     if reserve:
         tag = await dispatch(tb, "LR", OTHER)
         await finish_read(tb, tag, amo=False)
         assert dut.o_coherent_reservation_valid.value
         tb.atomic = None
-
-    dut.i_coherent_store_ready.value = 0
-    tag = await dispatch(tb, "STORE", CACHED)
-    commit = await wait_for_commit(tb)
-    assert commit["tag"] == tag
-    for _ in range(32):
-        assert not dut.o_sq_mem_write_en.value
-        if tb.sq_empty and int(dut.wbuf_count.value) == 1:
-            break
-        await tb.step()
-    assert tb.rob_empty and tb.sq_empty and int(dut.wbuf_count.value) == 1
-    assert not tb.sq_committed_empty
-    dut.i_coherent_store_ready.value = 1
-    for _ in range(16):
-        write = tb.read_sq_mem_write()
-        if write["en"]:
-            break
-        await tb.step()
-    assert write["en"] and write["addr"] == CACHED
-    assert write["byte_en"] == 0x0F and write["data"] & 0xFFFF_FFFF == WORD
-    assert dut.wbuf_drain_write.value and dut.o_sq_mem_write_is_cached.value
-    assert not dut.o_coherent_write_zero.value
-    await tb.step()
-    assert tb.write_outstanding == 0 and not tb.stores
+    await absorb_store(tb, CACHED)
+    await accept_drain(tb, CACHED)
     return tb
 
 
@@ -335,3 +358,157 @@ async def test_drain_order(dut: Any, op: str) -> None:
         await tb.step()
     assert tb.rob_empty and tb.sq_empty and tb.sq_committed_empty
     assert tb.write_outstanding is None and not tb.stores
+
+
+async def run_load(
+    tb: TomasuloInterface,
+    address: int,
+    expected: int,
+    *,
+    size: int = 2,
+    beat: int | None = None,
+    vetoed: bool = False,
+    late_done: bool = False,
+    forwards: bool = False,
+) -> None:
+    """Run one load to retirement and check its source, value and L0 fill.
+
+    beat answers the read. Without one, the load takes its value from the
+    buffer if forwards is set, and from the L0 otherwise. With late_done the
+    buffer's outstanding drain completes, and its entry frees, after the read
+    launched and before the beat arrives.
+    """
+    dut = tb.dut
+    tag = await dispatch(tb, "LOAD", address, size=size)
+    replies: dict[int, int] = {}
+    matched = committed = False
+    reads = fills = 0
+    value = None
+    for cycle in range(48):
+        if late_done and cycle + 1 in replies:
+            tb.drive_sq_mem_write_done()
+        if cycle in replies:
+            answer = 0xDEAD_BEEF_DEAD_BEEF if beat is None else beat
+            slot = replies.pop(cycle)
+            tb.drive_lq_mem_response(answer, cached=True, slot=slot, dword=True)
+        await Timer(1, unit="ps")
+        request = tb.read_lq_mem_request()
+        if request["en"]:
+            # A read launched beside its probe is dropped if the buffer
+            # forwards, and its answer goes nowhere.
+            assert beat is not None or forwards, "the load must hit the L0"
+            assert request["addr"] == address
+            assert bool(dut.wbuf_fill_veto.value) == (vetoed or forwards)
+            replies[cycle + 2] = request["id"]
+            reads += 1
+        fills += int(dut.lq_l0_fill.value)
+        verdict = int(dut.sq_forward.value) >> 64
+        matched |= verdict == 3
+        assert verdict in ((0, 3) if forwards else (0,)), "the load must not wait"
+        for cdb in _read_cdb_lanes(dut):
+            if cdb.valid:
+                assert cdb.tag == tag
+                value = cdb.value
+        if tb.commit_valid:
+            commit = tb.read_commit()
+            assert commit["tag"] == tag and commit["value"] == expected, hex(
+                commit["value"]
+            )
+            committed = True
+        await tb.step()
+        tb.clear_lq_mem_response()
+        tb.clear_sq_mem_write_done()
+        if committed and not replies:
+            break
+    assert committed and value == expected and tb.rob_empty
+    assert matched == forwards and reads <= 1
+    assert reads or beat is None
+    assert fills == int(beat is not None and not vetoed)
+
+
+@cocotb.test()
+@cocotb.parametrize(half=[0, 4], drained=[False, True])
+async def test_adjacent_word(dut: Any, half: int, drained: bool) -> None:
+    """Load the other word beside a buffered SW without a stall or an L0 fill."""
+    old = 0x1122_3344_5566_7788
+    new = old & ~(0xFFFF_FFFF << (8 * half)) | WORD << (8 * half)
+    store, other = CACHED + half, CACHED + (half ^ 4)
+    neighbor = old >> (8 * (half ^ 4)) & 0xFFFF_FFFF
+    tb = await start_bench(dut)
+    await absorb_store(tb, store)
+    if drained:
+        # The drain has written the L0's port, and the entry waits for done.
+        await accept_drain(tb, store)
+    waiting = dut.gen_store_wbuf.u_wbuf.fwd_wait_q
+    # The L1D can still answer with the old beat. Its other word is current.
+    await run_load(tb, other, neighbor, beat=old, vetoed=True, late_done=drained)
+    assert not waiting.value
+    if not drained:
+        # The load finished while the entry stayed put, and no drain left.
+        assert int(dut.wbuf_count.value) == 1 and tb.stores
+        await run_load(tb, store, WORD, forwards=True)
+        assert int(dut.wbuf_count.value) == 1 and tb.stores
+        await accept_drain(tb, store)
+        tb.drive_sq_mem_write_done()
+        await tb.step()
+        tb.clear_sq_mem_write_done()
+    await tb.step()
+    assert int(dut.wbuf_count.value) == 0 and tb.sq_committed_empty
+    # The old beat never reached the L0: the stored word comes from memory,
+    # that beat fills, and both words then hit.
+    await run_load(tb, store, WORD, beat=new)
+    await run_load(tb, store, WORD)
+    await run_load(tb, other, neighbor)
+    assert tb.write_outstanding is None and not tb.stores
+
+
+@cocotb.test()
+async def test_older_entry_forwards(dut: Any) -> None:
+    """Pick the entry that holds the loaded word, not a younger one beside it."""
+    upper = 0xAABB_CCDD
+    tb = await buffered_store(dut)
+    # The first entry is sealed by its drain, so the second store of the dword
+    # opens another. The younger entry holds none of the lower word.
+    await absorb_store(tb, CACHED + 4, data=upper, entries=2)
+    await run_load(tb, CACHED, WORD, forwards=True)
+    await run_load(tb, CACHED + 4, upper, forwards=True)
+    assert int(dut.wbuf_count.value) == 2 and tb.stores
+
+    # A dword needs both entries. It waits for the younger one to drain.
+    full = upper << 32 | WORD
+    tag = await dispatch(tb, "LOAD", CACHED, size=3)
+    waits = 0
+    replies: dict[int, tuple[int, int]] = {}
+    committed = None
+    for cycle in range(64):
+        tb.clear_lq_mem_response()
+        tb.clear_sq_mem_write_done()
+        held = int(dut.wbuf_count.value) != 0
+        # The memory peer takes one write at a time.
+        dut.i_coherent_store_ready.value = int(tb.write_outstanding is None)
+        if tb.write_outstanding is not None and cycle % 4 == 3:
+            tb.drive_sq_mem_write_done()
+        if cycle in replies:
+            slot, beat = replies.pop(cycle)
+            tb.drive_lq_mem_response(beat, cached=True, slot=slot, dword=True)
+        await Timer(1, unit="ps")
+        verdict = int(dut.wbuf_forward.value) >> 64
+        assert verdict in (0, 2), "a partial entry cannot forward a dword"
+        waits += verdict == 2
+        request = tb.read_lq_mem_request()
+        if request["en"]:
+            replies[cycle + 2] = (
+                request["id"],
+                ~full & (1 << 64) - 1 if held else full,
+            )
+        if tb.commit_valid:
+            assert not held
+            committed = tb.read_commit()
+        await tb.step()
+        if committed:
+            break
+    tb.clear_lq_mem_response()
+    tb.clear_sq_mem_write_done()
+    assert waits and committed
+    assert (committed["tag"], committed["value"]) == (tag, full)
+    assert tb.rob_empty and tb.write_outstanding is None and not tb.stores

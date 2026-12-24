@@ -10146,8 +10146,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "tomasulo_wrapper_wbuf": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_store_buffer",
         hdl_toplevel_module="tomasulo_wrapper",
-        description="Buffered store forwarding, partial load conflicts and drain ordering "
-        "for fences, atomics, Zicbom, CBO.ZERO and MMIO stores",
+        description="Buffered store forwarding, loads beside a buffered word, partial load "
+        "conflicts and drain ordering for fences, atomics, Zicbom, CBO.ZERO and MMIO stores",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_NORMAL_MEMORY=1",

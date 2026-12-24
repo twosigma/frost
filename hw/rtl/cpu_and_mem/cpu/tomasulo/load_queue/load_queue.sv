@@ -260,6 +260,14 @@ module load_queue #(
     input logic [riscv_pkg::SqDepth-1:0] i_sq_exclude_live = '0,
     input logic [riscv_pkg::SqDepth-1:0] i_sq_exclude_single = '0,
     input logic [riscv_pkg::SqDepth*6-1:0] i_sq_exclude_key = '0,
+    // The write buffer holds or absorbs a byte of o_sq_check_addr's dword. A
+    // cached read launched in the same cycle must not fill the L0.
+    input logic i_wbuf_fill_veto = 1'b0,
+`ifdef WBUF_FILL_VETO_PROOF
+    // Whether a buffer entry (bit 0) or the write being absorbed (bit 1) has a
+    // byte of the dword on the memory port.
+    input logic [1:0] i_f_held_beat,
+`endif
     input logic i_sq_committed_empty,
     input logic i_trap_misaligned_accesses,
 
@@ -3319,6 +3327,9 @@ module load_queue #(
 `ifdef L0_STORE_BOUNDARY_PROOF
   l0_store_observation observe (
 `else
+`ifdef WBUF_FILL_VETO_PROOF
+  logic f_l0_fill_write;
+`endif
   lq_l0_cache #(
       .DEPTH(L0_CACHE_DEPTH),
       .XLEN(XLEN),
@@ -3369,6 +3380,9 @@ module load_queue #(
       .o_query_line_valid(l0_query_line_valid),
       .i_flush_all(CACHE_NORMAL_MEMORY && i_read_fence_valid &&
                    i_read_fence_tag == i_rob_head_tag),
+`ifdef WBUF_FILL_VETO_PROOF
+      .o_f_fill_write(f_l0_fill_write),
+`endif
 
       // Line invalidate: a DMA write to the line (lq_coherence_port).
       .i_invalidate_line_valid(i_coh_inval_valid),
@@ -3400,10 +3414,10 @@ module load_queue #(
 `endif
 `endif
 
-  // Use an L0 hit after SQ disambiguation for ordinary loads. The wrapper
-  // may permit an unrelated hit during a buffered Normal store or older
-  // Normal read. Same-dword stores, AMOs, precise writes and pending Device
-  // handoffs still block it through disambiguation/invalidation or permission.
+  // Use an L0 hit after SQ disambiguation for ordinary loads. The wrapper may
+  // permit an unrelated hit during a buffered Normal store or older Normal read.
+  // An older same-dword store blocks it if it holds a byte the load reads, or while
+  // it writes the L0. AMOs, precise writes and pending Device handoffs block it too.
   assign sq_check_cacheable = CACHE_UNCACHED_DATA || sq_check_is_cached_region ||
       (CACHE_NORMAL_MEMORY && coherent_staged_normal);
   wire cache_hit_eligible = ENABLE_L0_FAST_PATH && sq_check_cacheable &&
@@ -5735,14 +5749,17 @@ module load_queue #(
   // Invalidation and LR-suppression bits accumulate hits until slot relaunch,
   // which seeds invalidation from same-sector store conflicts (already buffered
   // holders, a store pushed on the launch edge, or a same-edge L0 invalidation)
-  // and clears LR suppression.
+  // and from the write buffer's bytes of the dword, and clears LR suppression.
+  // The buffer can drain and free its entry before the response. The seed
+  // holds until then, so the beat cannot fill the L0 with old bytes.
   wire launch_push_conflict = i_coherent_store_push &&
       (i_coherent_store_push_addr[XLEN-1:5] == sq_check_addr_q[XLEN-1:5]);
   wire launch_store_inval = i_cache_invalidate_valid &&
       (cache_invalidate_addr[XLEN-1:6] == sq_check_addr_q[XLEN-1:6]) &&
       (i_cache_invalidate_block ||
        cache_invalidate_addr[5:3] == sq_check_addr_q[5:3]);
-  wire launch_fill_conflict = fill_conflict || launch_push_conflict || launch_store_inval;
+  wire launch_fill_conflict = fill_conflict || launch_push_conflict || launch_store_inval ||
+      i_wbuf_fill_veto;
   logic [CachedSlots-1:0] cs_inval_next, cs_lr_suppress_next;
   for (genvar sl = 0; sl < CachedSlots; sl++) begin : gen_cached_inval
     wire launch_slot = cs_capture[sl];
@@ -5792,7 +5809,8 @@ module load_queue #(
             (i_cache_invalidate_valid &&
              cache_invalidate_addr[XLEN-1:6] == sq_check_addr_q[XLEN-1:6] &&
              (i_cache_invalidate_block ||
-              cache_invalidate_addr[5:3] == sq_check_addr_q[5:3]));
+              cache_invalidate_addr[5:3] == sq_check_addr_q[5:3])) ||
+            i_wbuf_fill_veto;
         f_lr_next = 1'b0;
       end else begin
         if (cs_inval_now[sl] || cs_coh_inval_now[sl]) f_inval_next = 1'b1;
@@ -5803,6 +5821,90 @@ module load_queue #(
     end
 `endif
   end
+`ifdef WBUF_FILL_VETO_PROOF
+  // A cached read launched while the write buffer holds or absorbs a byte of
+  // its dword never fills the L0 (formal/tomasulo_wbuf_fill.sby).
+  // i_f_held_beat is the buffer's own answer at the address of the read.
+  // Follow one slot from a launch to its response or its next launch. The
+  // entry can drain and free in between.
+  (* anyconst *) logic [CachedSlotBits-1:0] f_slot;
+  logic f_run_q = 1'b0;
+  logic f_live_q, f_held_q, f_entry_q, f_drained_q;
+  logic [XLEN-1:3] f_dword_q;
+  wire f_launch = o_mem_read_en && is_cached_addr(o_mem_read_addr) && o_mem_read_id == f_slot;
+  wire f_response = i_mem_read_valid && i_mem_read_is_cached && i_mem_read_id == f_slot;
+  always_ff @(posedge i_clk) begin
+    f_run_q <= 1'b1;
+    f_drained_q <= i_rst_n && (f_drained_q || i_cache_drain);
+    if (!i_rst_n) begin
+      f_live_q <= 1'b0;
+      f_held_q <= 1'b0;
+    end else if (f_launch) begin
+      f_live_q <= 1'b1;
+      f_held_q <= |i_f_held_beat;
+      f_dword_q <= o_mem_read_addr[XLEN-1:3];
+      // Launched with its probe beside an entry and no absorbed write, so the
+      // buffer's verdict on this read covers the same entry.
+      f_entry_q <= i_f_held_beat == 2'b01 && probe_launch_fire;
+    end else begin
+      // A full flush can cancel a read the router has not accepted.
+      if (f_response || !cs_valid_next[f_slot]) f_live_q <= 1'b0;
+      if (f_response) f_held_q <= 1'b0;
+    end
+  end
+  always_comb begin
+    if (!f_run_q) f_fill_reset : assume (!i_rst_n);
+    // The staged address class, which load_queue.sby proves
+    // (p_staged_pma_exact and p_staged_pbmt_alias_exact).
+    if (sq_check_pending) begin
+      f_fill_staged_pma :
+      assume (gen_coherent_staged_class.pma_ok_q ==
+              ((sq_check_is_amo_q || sq_check_is_lr_q) ?
+               riscv_pkg::pma_atomic_ok(sq_check_addr_q) :
+               riscv_pkg::pma_data_ok(sq_check_addr_q)));
+      f_fill_staged_alias :
+      assume (gen_coherent_staged_class.pbmt_alias_q ==
+              riscv_pkg::pma_pbmt_alias_ok(sq_check_addr_q));
+    end
+    if (f_run_q && i_rst_n) begin
+      // At the response, whatever the buffer has done since the launch.
+      if (f_held_q && f_response) begin
+        p_fill_edge : assert (!cache_fill_write);
+        p_fill_edge_ram : assert (!f_l0_fill_write);
+      end
+      // The state that carries the launch to the response.
+      p_fill_seed_held : assert (!f_held_q || cs_inval[f_slot]);
+      p_fill_slot_dword :
+      assert (!f_live_q || (cs_valid[f_slot] && cs_addr[f_slot][XLEN-1:3] == f_dword_q));
+      p_fill_slots_full : assert (!(&cs_valid) || cached_launch_hold_q);
+      // The checked dword, the read address and the saved slot address agree
+      // on every cached launch, whether or not the check is captured.
+      if (|cs_capture) begin
+        p_fill_launch_slot : assert (cs_capture == (CachedSlots'(1) << o_mem_read_id));
+        p_fill_launch_dword :
+        assert (o_sq_check_addr[XLEN-1:3] == o_mem_read_addr[XLEN-1:3]);
+        p_fill_launch_saved : assert (cs_alloc_free_oh[o_mem_read_id] && sq_check_pending);
+        p_fill_launch_reference : assert (i_wbuf_fill_veto == |i_f_held_beat);
+      end
+      // The buffer holds only cached bytes and the uncached snapshot takes
+      // only uncached launches, so its fill needs no veto.
+      p_fast_launch_unbuffered :
+      assert (!(fast_capture && (i_wbuf_fill_veto || |i_f_held_beat)));
+      // A load of an entry's other bytes keeps its probe launch and takes the
+      // beat while the entry has not drained, and another after the buffer has
+      // emptied. Neither fills.
+      c_fill_beside_entry :
+      cover (f_held_q && f_entry_q && f_response && coherent_response_bypass &&
+             !f_drained_q && !i_cache_drain && !i_sq_exclude_enable);
+      c_fill_after_free :
+      cover (f_held_q && f_entry_q && f_response && coherent_response_bypass &&
+             i_sq_exclude_enable);
+      // Without the buffer's bytes both fill paths write the L0.
+      c_fill_allowed : cover (f_live_q && !f_held_q && f_response && f_l0_fill_write);
+      c_fill_uncached : cover (cache_fill_write && !i_mem_read_is_cached);
+    end
+  end
+`endif
 `ifdef FORMAL
 `ifdef COHERENT_LQ_REG_SECTOR_PROOF
   // Any same-sector buffered store, same-edge store push, or same-edge L0

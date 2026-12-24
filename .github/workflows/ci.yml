@@ -3463,6 +3463,28 @@ jobs:
               or test_formal[tomasulo_wbuf_wbuf_bmc]
               or test_formal[vec_unit_prepare_store_walk_cover]
               or test_formal[vec_unit_prepare_store_walk_serial_bmc]
+          - shard: Load and store queues 2
+            memory_index: 25
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[load_queue_amo_
+              or test_formal[lq_
+              or test_formal[mmio_
+              or test_formal[sc_head_query_bmc]
+              or test_formal[sq_
+              or test_formal[store_completion_
+              or test_formal[store_queue_
+              or test_formal[store_wbuf_claim_
+              or test_formal[store_wbuf_cover]
+              or test_formal[store_wbuf_scan_
+              or test_formal[tomasulo_wbuf_bmc]
+              or test_formal[tomasulo_wbuf_drain_bmc]
+              or test_formal[tomasulo_wbuf_fill_
+              or test_formal[tomasulo_wbuf_wbuf_cover]
+              or test_formal[tomasulo_wbuf_wbuf_cover_
+              or test_lq_port1_amo_mutations
           - shard: Memory management and interrupts
             memory_index: 28
             workers: 2
@@ -3480,26 +3502,6 @@ jobs:
               or test_formal[ptw_
               or test_formal[stimecmp_
               or test_formal[tlb_
-          - shard: Load and store queues 2
-            memory_index: 25
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[load_queue_amo_
-              or test_formal[lq_
-              or test_formal[mmio_
-              or test_formal[sc_head_query_bmc]
-              or test_formal[sq_
-              or test_formal[store_completion_
-              or test_formal[store_queue_
-              or test_formal[store_wbuf_claim_
-              or test_formal[store_wbuf_cover]
-              or test_formal[tomasulo_wbuf_bmc]
-              or test_formal[tomasulo_wbuf_drain_bmc]
-              or test_formal[tomasulo_wbuf_wbuf_cover]
-              or test_formal[tomasulo_wbuf_wbuf_cover_
-              or test_lq_port1_amo_mutations
           - shard: Payload twin and retire
             memory_index: 75
             workers: 1
