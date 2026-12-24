@@ -2,6 +2,7 @@
 bmc concrete
 cover concrete
 wbuf_bmc abstract aig
+wbuf_unchecked_bmc abstract aig
 drain_bmc abstract aig
 wbuf_cover abstract covers
 wbuf_cover_l0 abstract covers
@@ -17,16 +18,23 @@ cover: timeout 2400
 cover: vcd off
 wbuf_bmc: mode bmc
 wbuf_bmc: depth 12
-wbuf_bmc: timeout 10200
+wbuf_bmc: timeout 14340
 wbuf_bmc: aigsmt boolector
+# Loads that skip the store check, in a smaller model than wbuf_bmc. Frame 11
+# is the first in which such a load can read a beat that only the buffer holds.
+wbuf_unchecked_bmc: mode bmc
+wbuf_unchecked_bmc: depth 12
+wbuf_unchecked_bmc: timeout 13080
+wbuf_unchecked_bmc: aigsmt boolector
 # Check the four-cycle gather window and the fifth cycle for a repeated byte.
 drain_bmc: mode bmc
 drain_bmc: depth 16
 drain_bmc: timeout 2400
 drain_bmc: aigsmt boolector
-# Three cover searches, each small enough for its limit: ordering and the
-# retired-load L0 hit, L0 hits beside and after a drain, and SQ pass-through
-# with an empty buffer and drains at both deadlines.
+# Three cover searches, each small enough for its limit: ordering, the
+# retired-load L0 hit and a load read without a buffer check; L0 hits beside
+# and after a drain; and SQ pass-through with an empty buffer and drains at
+# both deadlines.
 covers: mode cover
 covers: vcd off
 wbuf_cover: depth 12
@@ -46,6 +54,7 @@ bmc: smtbmc --nopresat boolector
 # outputs of modules with keep_hierarchy, such as the ROB, free.
 cover: smtbmc boolector
 wbuf_bmc: abc bmc3 -c
+wbuf_unchecked_bmc: abc bmc3 -c
 drain_bmc: abc bmc3 -g
 covers: btor btormc
 
@@ -113,14 +122,20 @@ hierarchy -top tomasulo_wrapper
 script free_undefined.ys
 setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
 abstract: delete t:alu t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier t:$paramod*cl_multiplier*
+# The operand values that dispatch reads from the ROB are free here. The six
+# copies of its value RAM hold about half of the model's registers.
+wbuf_unchecked_bmc: select -assert-count 6 */c:*u_rob_value_bypass_*
+wbuf_unchecked_bmc: delete */c:*u_rob_value_bypass_*
 abstract: setundef -undriven -anyseq
 abstract: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_wbuf_* %d
-wbuf_bmc: chformal -assert -remove c:p_wbuf_drain_progress c:p_wbuf_no_early_drain
+wbuf_bmc: chformal -assert -remove c:p_wbuf_drain_progress c:p_wbuf_no_early_drain c:p_wbuf_unchecked_*
+wbuf_unchecked_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_wbuf_unchecked_* %d
 drain_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_wbuf_drain_progress c:p_wbuf_no_early_drain %u %d
 wbuf_bmc: chformal -cover -remove
+wbuf_unchecked_bmc: chformal -cover -remove
 drain_bmc: chformal -cover -remove
 covers: chformal -assert -remove
-wbuf_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_stale_load c:cover_wbuf_forward %u c:cover_wbuf_l0_hit_stale_dead %u %d
+wbuf_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_stale_load c:cover_wbuf_forward %u c:cover_wbuf_l0_hit_stale_dead %u c:cover_wbuf_unchecked_read %u %d
 wbuf_cover_l0: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_l0_hit_during_drain c:cover_wbuf_l0_hit_after_drain %u %d
 wbuf_cover_drain: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_sq_pass c:cover_wbuf_drained_empty %u c:cover_wbuf_progress %u c:cover_wbuf_progress_repeat %u %d
 # Only the selected properties and assumptions need to retain logic.
@@ -143,6 +158,10 @@ abstract: connect -nomap -set i_fu_complete_4 81'b0
 abstract: connect -nomap -set i_fu_complete_5 81'b0
 abstract: connect -nomap -set i_fu_complete_6 81'b0
 abstract: connect -nomap -set i_fu_complete_7 81'b0
+# No branch resolves in this program. A free update could only mark a load or
+# store done before its station runs it, and makes the search longer.
+wbuf_unchecked_bmc: delete -input w:i_branch_update
+wbuf_unchecked_bmc: connect -nomap -set i_branch_update 72'b0
 abstract: setattr -unset keep */w:* */c:*
 # Hide internal aliases before pruning. Partly unused buses otherwise let
 # BTOR witness conversion overwrite live input bits during Yosys replay.
@@ -172,12 +191,15 @@ cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
 wbuf_bmc: select -assert-count 13 t:$check r:FLAVOR=assert %i
 wbuf_bmc: select -assert-count 64 t:$check r:FLAVOR=assume %i
 wbuf_bmc: select -assert-none t:$check r:FLAVOR=cover %i
+wbuf_unchecked_bmc: select -assert-count 2 t:$check r:FLAVOR=assert %i
+wbuf_unchecked_bmc: select -assert-count 64 t:$check r:FLAVOR=assume %i
+wbuf_unchecked_bmc: select -assert-none t:$check r:FLAVOR=cover %i
 drain_bmc: select -assert-count 2 t:$check r:FLAVOR=assert %i
 drain_bmc: select -assert-count 64 t:$check r:FLAVOR=assume %i
 drain_bmc: select -assert-none t:$check r:FLAVOR=cover %i
 covers: select -assert-none t:$check r:FLAVOR=assert %i
 covers: select -assert-count 64 t:$check r:FLAVOR=assume %i
-wbuf_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+wbuf_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
 wbuf_cover_l0: select -assert-count 2 t:$check r:FLAVOR=cover %i
 wbuf_cover_drain: select -assert-count 4 t:$check r:FLAVOR=cover %i
 

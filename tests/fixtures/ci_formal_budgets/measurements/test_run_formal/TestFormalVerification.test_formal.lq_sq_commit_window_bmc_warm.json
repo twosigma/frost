@@ -12,6 +12,10 @@
       {
         "seconds": 165,
         "source": "local-sq-commit-window-busy"
+      },
+      {
+        "seconds": 132,
+        "source": "local-write-buffer-exclusion-container"
       }
     ]
   }

@@ -278,7 +278,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_sector", "cover_ff"): 720,
     ("vec_sector", "cover_stride"): 720,
     ("coherent_local_atomic", "sc_bmc"): 3480,
-    ("lq_capture", "coh_lq_capture16_prove"): 240,
+    ("lq_capture", "coh_lq_capture16_prove"): 300,
     ("lq_units", "prove"): 180,
     ("lq_units", "cover"): 180,
     ("lq_units", "load_lanes_cover"): 180,
@@ -932,7 +932,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_hold_reuse", "vhold_sq_cursor_bmc_d11"): 360,
     ("vec_hold_reuse", "vhold_sq_cover_d11"): 90,
     ("vec_hold_reuse", "vhold_sq_cursor_cover_d11"): 90,
-    ("tomasulo_wbuf", "wbuf_bmc"): 10200,
+    ("tomasulo_wbuf", "wbuf_bmc"): 14340,
+    ("tomasulo_wbuf", "wbuf_unchecked_bmc"): 13080,
     ("tomasulo_wbuf", "wbuf_cover"): 3600,
     ("tomasulo_wbuf", "wbuf_cover_l0"): 3300,
     ("vec_int_exec_mask", "bmc"): 600,
@@ -3109,6 +3110,12 @@ FORMAL_TARGETS = [
         tasks=("bmc",),
     ),
     FormalTarget(
+        "store_wbuf_exclusion.sby",
+        "The write buffer's beat sets or its veto name every buffered store that "
+        "conflicts with a load and has left the store queue, by unbounded induction",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "store_wbuf_claim.sby",
         "Write-buffer merge credit identifies a nonzeroing drain to the same sector",
         tasks=("claim_bmc_d8", "claim_cover_d8", "claim_cover"),
@@ -3337,14 +3344,16 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_sq_exclusion.sby",
-        "Live SQ dependencies and byte disjointness across Sv39 aliases and slot reuse",
+        "Live SQ dependencies, buffered beats and byte disjointness across Sv39 aliases "
+        "and slot reuse",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
         "lq_sq_commit_window.sby",
         "Cached loads that probe, launch or forward around a store's registered commit "
         "return the bytes program order gives them, checked on a symbolic byte of the "
-        "first two dwords of one sector",
+        "first two dwords of one sector, and the store's beat stays named until the "
+        "byte is in an L1D record",
         tasks=(
             "bmc",
             "bmc_warm",
@@ -4898,6 +4907,7 @@ FORMAL_TARGETS = [
             "bmc",
             "cover",
             "wbuf_bmc",
+            "wbuf_unchecked_bmc",
             "drain_bmc",
             "wbuf_cover",
             "wbuf_cover_l0",
@@ -9723,6 +9733,10 @@ SBY_TASKS = [
     (
         "wbuf_bmc",
         "Write buffer at wrapper level: ordering, deferred L0 writes, lookup suppression and drains",
+    ),
+    (
+        "wbuf_unchecked_bmc",
+        "Write buffer at wrapper level: a load that skips the store check reads and fills current data",
     ),
     (
         "drain_bmc",

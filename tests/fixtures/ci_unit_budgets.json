@@ -342,7 +342,7 @@
     "load_queue_probe_inval": 50,
     "load_queue_probe_launch": 34,
     "load_queue_sq_forward": 35,
-    "load_queue_writethrough": 33,
+    "load_queue_writethrough": 38,
     "low_bram_fetch_presenter": 14,
     "lq_l0_cache_128": 20,
     "lq_l0_cache_256": 21,
@@ -467,7 +467,7 @@
     "tomasulo_wrapper_probe_launch": 155,
     "tomasulo_wrapper_shared_link": 144,
     "tomasulo_wrapper_split_rs": 144,
-    "tomasulo_wrapper_wbuf": 256,
+    "tomasulo_wrapper_wbuf": 309,
     "trap_unit": 17,
     "uart_mmio_repro": 1548,
     "uart_rx_backpressure": 35,
@@ -604,7 +604,7 @@
     "lq_l0_cache_128_defer": 29,
     "lq_l0_cache_512_defer": 27,
     "lq_l0_cache_8_defer": 20,
-    "store_wbuf": 47,
+    "store_wbuf": 59,
     "vec_fp_overlap_reg_v128": 132,
     "vec_fp_overlap_reg_v256": 145,
     "vec_fp_overlap_reg_v512": 150,
@@ -1612,6 +1612,19 @@
         "pd_stage_slot2_bimodal": 1185226752
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "4a59e917b3fd2260d50b36700f6ec9e55be6b7ae",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Exclusion cases added to three benches on the base_commit tree. The shared host was busy: in the pinned image, clean full coverage runs side by side took 231.782 seconds for the unchanged tomasulo_wrapper_wbuf, against 116.325 in its earlier record, and 244.383 seconds with the added cases. The allowances therefore use the extra simulation time of each bench against the unchanged one under the same load, not these wall times. The wrapper's extra time comes from the runs in the image. The other two compare three repeated runs on the host with the image's Verilator and Python.",
+      "measured_seconds": {},
+      "added_simulation_seconds": {
+        "load_queue_writethrough": 2.2,
+        "store_wbuf": 5.7,
+        "tomasulo_wrapper_wbuf": 23.68
+      },
+      "projection_note": "Add the extra seconds to the earlier clean records of store_wbuf and tomasulo_wrapper_wbuf and multiply by the allowance multiplier. For load_queue_writethrough, add the multiplied extra seconds to the earlier allowance. Round up.",
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1701,7 +1714,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9801,
+    "Unit Tests A": 9814,
     "Unit Tests B": 9781,
     "Unit Tests C": 9794,
     "Unit Tests D": 9648,
@@ -1709,7 +1722,7 @@
     "Unit Tests F": 9361,
     "Unit Tests G": 9574,
     "Unit Tests H": 9355,
-    "Unit Tests I": 8786
+    "Unit Tests I": 9032
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",

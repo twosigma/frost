@@ -42,8 +42,8 @@ hierarchy -top lq_sq_commit_window_formal
 script free_undefined.ys
 prep -flatten -top lq_sq_commit_window_formal
 check -assert
-select -assert-count 2 t:$check r:FLAVOR=assert %i
-select -assert-count 7 t:$check r:FLAVOR=cover %i
+select -assert-count 3 t:$check r:FLAVOR=assert %i
+select -assert-count 8 t:$check r:FLAVOR=cover %i
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
 memory_map -keepdc

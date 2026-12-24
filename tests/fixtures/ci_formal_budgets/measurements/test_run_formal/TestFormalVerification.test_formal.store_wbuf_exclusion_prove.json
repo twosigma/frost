@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_exclusion_prove]": {
+    "seconds": 11,
+    "source": "local-write-buffer-exclusion-container",
+    "memory_peak_bytes": 481162036,
+    "memory_source": "local-write-buffer-exclusion-peaks"
+  }
+}
