@@ -34,12 +34,14 @@ import re
 import shutil
 import subprocess
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
+import slang_frontend
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "verif"))
 
@@ -52,7 +54,9 @@ from smp.litmus.rvwmo import RULES, RVWMO, Execution, Machine, executions, outco
 from smp.litmus.suite import SUITE, Litmus, layout
 from smp.litmus.trace_writer import Record
 from smp.order_check import (
+    EVENT_NAMES,
     Decoded,
+    Event,
     Options,
     Report,
     TraceError,
@@ -6910,3 +6914,757 @@ def test_checker_and_solver_share_no_code() -> None:
             else:
                 continue
             assert {name.partition(".")[0] for name in names} <= sys.stdlib_module_names
+
+
+# -- The trace module ----------------------------------------------------------
+
+TRACE_MODULE = str(ROOT / "hw/sim/frost_smp_trace.sv")
+CACHE = ROOT / "hw/rtl/lib/cache"
+CACHE_PACKAGE = str(CACHE / "coherence_pkg.sv")
+Z, A, V, P, C, D, E, F = (0x8001_0200 + 0x100 * i for i in range(8))
+WIDE_VALUE = 0x8877_6655_4433_2211
+LINE = int.from_bytes(bytes(range(32)), "little")
+
+# One cycle of the testbench ends at each step().  The first one after the reset has
+# its clock edge at time 35 and each later one 10 later.
+TESTBENCH = """
+`include "coherence_types.svh"
+module smp_trace_tb;
+  `FROST_COHERENCE_TYPES(32)
+  typedef logic [31:0] address_t;
+  localparam address_t X = 'h80010000, Y = 'h80010100, Z = 'h80010200, A = 'h80010300;
+  localparam address_t V = 'h80010400, P = 'h80010500, C = 'h80010600, D = 'h80010700;
+  localparam address_t E = 'h80010800, F = 'h80010900;
+  localparam logic [255:0] LINE =
+      256'h1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100;
+
+  typedef struct packed {
+    logic read_valid;
+    logic [2:0] read_id;
+    logic [1:0] read_kind;
+    logic [2:0] read_size;
+    logic [6:0] read_tag;
+    address_t read_addr;
+    logic answer_valid;
+    logic [2:0] answer_id;
+    logic [63:0] answer_data;
+    logic answer_error;
+    logic store_valid;
+    address_t store_addr;
+    logic [7:0] store_mask;
+    logic [63:0] store_data;
+    logic store_zero;
+    logic [6:0] store_tag;
+    logic record_valid;
+    address_t record_addr;
+    logic [5:0] record_stores;
+    logic record_upper_zero;
+    logic sc_valid;
+    address_t sc_addr;
+    logic [6:0] sc_tag;
+    logic sc_failed;
+    logic atomic_valid;
+    logic atomic_sc;
+    logic [63:0] atomic_data;
+    logic [6:0] atomic_tag;
+  } l1d_t;
+
+  logic clk = 0, rst = 1;
+  l1d_t l1d[2];
+  logic d_valid, fast_valid, g_valid;
+  coh_d_t d, fast_d;
+  coh_g_t g;
+  logic [1:0] result_take;
+  coh_g_t [1:0] result;
+
+  for (genvar h = 0; h < 2; h++) begin : gen_l1d
+    frost_smp_trace #(.HART(h)) smp_trace (
+        .i_clk(clk),
+        .i_rst(rst),
+        .i_read_valid(l1d[h].read_valid),
+        .i_read_id(l1d[h].read_id),
+        .i_read_kind(l1d[h].read_kind),
+        .i_read_size(l1d[h].read_size),
+        .i_read_tag(l1d[h].read_tag),
+        .i_read_addr(l1d[h].read_addr),
+        .i_answer_valid(l1d[h].answer_valid),
+        .i_answer_id(l1d[h].answer_id),
+        .i_answer_data(l1d[h].answer_data),
+        .i_answer_error(l1d[h].answer_error),
+        .i_store_valid(l1d[h].store_valid),
+        .i_store_addr(l1d[h].store_addr),
+        .i_store_mask(l1d[h].store_mask),
+        .i_store_data(l1d[h].store_data),
+        .i_store_zero(l1d[h].store_zero),
+        .i_store_tag(l1d[h].store_tag),
+        .i_record_valid(l1d[h].record_valid),
+        .i_record_addr(l1d[h].record_addr),
+        .i_record_stores(l1d[h].record_stores),
+        .i_record_upper_zero(l1d[h].record_upper_zero),
+        .i_sc_valid(l1d[h].sc_valid),
+        .i_sc_addr(l1d[h].sc_addr),
+        .i_sc_size(3'd2),
+        .i_sc_tag(l1d[h].sc_tag),
+        .i_sc_failed(l1d[h].sc_failed),
+        .i_atomic_valid(l1d[h].atomic_valid),
+        .i_atomic_sc(l1d[h].atomic_sc),
+        .i_atomic_addr(A + 4),
+        .i_atomic_mask(8'hf0),
+        .i_atomic_data(l1d[h].atomic_data),
+        .i_atomic_tag(l1d[h].atomic_tag)
+    );
+  end
+  frost_smp_trace #(.HART(-1), .D_DATA_LATE(1), .LINE_BYTES(64), .RESULTS(2)) smp_trace (
+      .i_clk(clk),
+      .i_rst(rst),
+      .i_d_valid(d_valid),
+      .i_d(d),
+      .i_fast_valid(fast_valid),
+      .i_fast_d(fast_d),
+      .i_result_take(result_take),
+      .i_result(result),
+      .i_g_valid(g_valid),
+      .i_g(g)
+  );
+
+  always #5 clk = !clk;
+
+  // Let one clock edge pass, then clear every input.
+  task step();
+    @(negedge clk);
+    l1d[0] = '0;
+    l1d[1] = '0;
+    {d_valid, fast_valid, g_valid, result_take} = '0;
+    {d, fast_d, g, result} = '0;
+  endtask
+
+  // Kind 0 is a load, 1 an LR and 2 an AMO.
+  task read(int h, int id, int kind, int size, int tag, address_t addr);
+    l1d[h].read_valid = 1;
+    l1d[h].read_id = 3'(id);
+    l1d[h].read_kind = 2'(kind);
+    l1d[h].read_size = 3'(size);
+    l1d[h].read_tag = 7'(tag);
+    l1d[h].read_addr = addr;
+  endtask
+
+  task answer_read(int h, int id, logic [63:0] data, logic error = 0);
+    l1d[h].answer_valid = 1;
+    l1d[h].answer_id = 3'(id);
+    l1d[h].answer_data = data;
+    l1d[h].answer_error = error;
+  endtask
+
+  task store(int h, address_t addr, logic [63:0] data, int tag, logic zero = 0);
+    l1d[h].store_valid = 1;
+    l1d[h].store_addr = addr;
+    l1d[h].store_mask = 8'h0f;
+    l1d[h].store_data = data;
+    l1d[h].store_zero = zero;
+    l1d[h].store_tag = 7'(tag);
+  endtask
+
+  task commit(int h, address_t addr, int stores, logic upper_zero = 0);
+    l1d[h].record_valid = 1;
+    l1d[h].record_addr = addr;
+    l1d[h].record_stores = 6'(stores);
+    l1d[h].record_upper_zero = upper_zero;
+  endtask
+
+  task store_conditional(int h, int tag);
+    l1d[h].sc_valid = 1;
+    l1d[h].sc_addr = A + 4;
+    l1d[h].sc_tag = 7'(tag);
+  endtask
+
+  task commit_atomic(int h, logic sc, logic [63:0] data, int tag);
+    l1d[h].atomic_valid = 1;
+    l1d[h].atomic_sc = sc;
+    l1d[h].atomic_data = data;
+    l1d[h].atomic_tag = 7'(tag);
+  endtask
+
+  // The mask and the data of a write follow its request by one cycle.
+  task request(int src, int kind, int id, coherence_pkg::d_opcode_t opcode, address_t addr);
+    d_valid = 1;
+    d.q = {2'(src), 2'(kind), 4'(id), 1'b1};
+    d.opcode = opcode;
+    d.addr = addr;
+  endtask
+
+  task request_fast(int src, int kind, coherence_pkg::d_opcode_t opcode, address_t addr);
+    fast_valid = 1;
+    fast_d.q = {2'(src), 2'(kind), 4'd0, 1'b0};
+    fast_d.opcode = opcode;
+    fast_d.addr = addr;
+  endtask
+
+  task write_data(logic [31:0] mask, logic [255:0] data);
+    d.mask = mask;
+    d.wdata = data;
+  endtask
+
+  // The home takes the result of a write's engine.
+  task hand_off(int engine, int src, int kind, int id, logic error = 0);
+    result_take[engine] = 1;
+    result[engine].q = {2'(src), 2'(kind), 4'(id), 1'b1};
+    result[engine].error = error;
+  endtask
+
+  task answer(int src, int kind, int id, logic [255:0] data = '0, logic error = 0);
+    g_valid = 1;
+    g.q = {2'(src), 2'(kind), 4'(id), 1'b1};
+    g.data = data;
+    g.error = error;
+  endtask
+
+  initial begin
+    // A store during reset leaves nothing in the log.
+    store(0, X, 9, 9);
+    step();
+    step();
+    rst = 0;
+    step();
+    if ($test$plusargs("unmatched")) commit(0, X, 1);
+    // Hart 0 stores data and then a flag.  Hart 1 reads both.  The flag's read is
+    // accepted at the edge that makes the flag visible.
+    store(0, X, 1, 10);
+    step();
+    commit(0, X, 1);
+    step();
+    store(0, Y, 1, 12);
+    step();
+    commit(0, Y, 1);
+    read(1, 0, 0, 2, 20, Y);
+    step();
+    answer_read(1, 0, 64'hffff_ffff_0000_0001);
+    step();
+    read(1, 5, 0, 2, 21, X);
+    step();
+    answer_read(1, 5, 1);
+    step();
+    // A cbo.zero, an AMO, an LR, an SC that succeeds and one that fails.
+    store(0, Z, 0, 13, 1);
+    step();
+    commit(0, Z, 1);
+    step();
+    commit(0, Z + 32, 0, 1);
+    step();
+    read(0, 1, 2, 2, 14, A + 4);
+    step();
+    answer_read(0, 1, 64'h5_0000_0007);
+    step();
+    commit_atomic(0, 0, 64'h6_0000_0000, 14);
+    step();
+    read(0, 2, 1, 2, 15, A + 4);
+    step();
+    answer_read(0, 2, 64'h6_0000_0007);
+    step();
+    store_conditional(0, 16);
+    step();
+    commit_atomic(0, 1, 64'h1_0000_0000, 16);
+    step();
+    store_conditional(0, 17);
+    step();
+    l1d[0].sc_failed = 1;
+    step();
+    // Cache-block operations.
+    request(0, 3, 8, coherence_pkg::FlushBlock, X);
+    step();
+    answer(0, 3, 8);
+    step();
+    request(0, 3, 8, coherence_pkg::CleanBlock, Z);
+    step();
+    answer(0, 3, 8);
+    step();
+    request(0, 3, 8, coherence_pkg::InvalBlock, C);
+    step();
+    answer(0, 3, 8);
+    step();
+    // A misaligned store across two sectors, then a vector store.
+    request(0, 3, 0, coherence_pkg::DMAWrite, Z);
+    step();
+    write_data(32'hf000_0000, 256'h44332211 << 224);
+    request(0, 3, 1, coherence_pkg::DMAWrite, Z + 32);
+    step();
+    write_data(32'h0000_000f, 256'h88776655);
+    step();
+    hand_off(0, 0, 3, 0);
+    answer(0, 3, 0);
+    step();
+    hand_off(1, 0, 3, 1);
+    answer(0, 3, 1);
+    step();
+    request(0, 3, 2, coherence_pkg::DMAWrite, V);
+    step();
+    write_data(32'h0000_00ff, 256'h3_00000003);
+    step();
+    hand_off(0, 0, 3, 2);
+    answer(0, 3, 2);
+    step();
+    // Hart 1: a vector load, a misaligned load, a page walk and a fetch.
+    request(1, 3, 3, coherence_pkg::DMARead, V);
+    step();
+    answer(1, 3, 3, 256'h3_00000003);
+    step();
+    request(1, 3, 0, coherence_pkg::DMARead, Z);
+    step();
+    request(1, 3, 1, coherence_pkg::DMARead, Z + 32);
+    answer(1, 3, 0, 256'h44332211 << 224);
+    step();
+    answer(1, 3, 1, 256'h88776655);
+    step();
+    request_fast(1, 2, coherence_pkg::ReadOncePTW, P);
+    step();
+    answer(1, 2, 0, LINE);
+    step();
+    request_fast(1, 1, coherence_pkg::ReadOnceIF, C);
+    step();
+    answer(1, 1, 0, LINE);
+    step();
+    // A device writes a sector and reads it back.
+    request(2, 0, 1, coherence_pkg::DMAWrite, D);
+    step();
+    write_data('1, LINE);
+    step();
+    hand_off(1, 2, 0, 1);
+    answer(2, 0, 1);
+    step();
+    request(2, 0, 2, coherence_pkg::DMARead, D);
+    step();
+    answer(2, 0, 2, LINE);
+    step();
+    // Two writes to a sector: the home takes A's result before B's, but answers
+    // B first.
+    request(2, 0, 4, coherence_pkg::DMAWrite, E);
+    step();
+    write_data(32'h0000_000f, 256'h1);
+    step();
+    hand_off(0, 2, 0, 4);
+    step();
+    request(2, 0, 5, coherence_pkg::DMAWrite, E);
+    step();
+    write_data(32'h0000_000f, 256'h2);
+    step();
+    hand_off(1, 2, 0, 5);
+    step();
+    answer(2, 0, 5);
+    step();
+    answer(2, 0, 4);
+    step();
+    request(2, 0, 10, coherence_pkg::DMARead, E);
+    step();
+    answer(2, 0, 10, 256'h2);
+    step();
+    // Two engines' results in one cycle.
+    request(2, 0, 6, coherence_pkg::DMAWrite, E + 32);
+    step();
+    write_data(32'h0000_000f, 256'h3);
+    request(2, 0, 7, coherence_pkg::DMAWrite, F);
+    step();
+    write_data(32'h0000_000f, 256'h4);
+    step();
+    hand_off(0, 2, 0, 6);
+    hand_off(1, 2, 0, 7);
+    step();
+    answer(2, 0, 6);
+    step();
+    answer(2, 0, 7);
+    step();
+    // A write that fails and one with no byte have no event.
+    request(2, 0, 8, coherence_pkg::DMAWrite, F + 32);
+    step();
+    write_data(32'h0000_000f, 256'h5);
+    step();
+    hand_off(0, 2, 0, 8, 1);
+    answer(2, 0, 8, '0, 1);
+    step();
+    request(2, 0, 9, coherence_pkg::DMAWrite, F + 32);
+    step();
+    write_data('0, '0);
+    step();
+    hand_off(0, 2, 0, 9);
+    answer(2, 0, 9);
+    step();
+    // An L1D's request to the home and reads that fail have no event.
+    request(0, 0, 0, coherence_pkg::GetS, X);
+    read(1, 3, 0, 3, 40, X);
+    step();
+    answer(0, 0, 0, LINE);
+    answer_read(1, 3, 0, 1);
+    step();
+    request(2, 0, 3, coherence_pkg::DMARead, D);
+    step();
+    answer(2, 0, 3, LINE, 1);
+    step();
+    // The simulation ends before the window of the last read has closed.
+    read(1, 6, 0, 3, 41, X);
+    step();
+    answer_read(1, 6, 1);
+    step();
+    if ($test$plusargs("again")) begin
+      rst = 1;
+      step();
+      rst = 0;
+      step();
+    end
+    $finish;
+  end
+endmodule
+"""
+
+
+def access(
+    t: int, ev: str, hart: int, addr: int, mask: int, data: int, t0: int, **fields: Any
+) -> Event:
+    """Return an event that carries data."""
+    return Event(0, t, ev, hart, addr=addr, mask=mask, data=data, t0=t0, **fields)
+
+
+ALL = 0xFFFF_FFFF
+LOGGED = [
+    access(45, "store", 0, X, 0x0F, 1, 35, op="store", ver=1, tag=10),
+    access(65, "store", 0, Y, 0x0F, 1, 55, op="store", ver=1, tag=12),
+    access(75, "load", 1, Y, 0x0F, 1, 65, op="load", v0=0, v1=1, tag=20),
+    access(95, "load", 1, X, 0x0F, 1, 85, op="load", v0=1, v1=1, tag=21),
+    access(115, "store", 0, Z, ALL, 0, 105, op="zero", ver=1, tag=13),
+    access(125, "store", 0, Z + 32, ALL, 0, 105, op="zero", ver=1, tag=13),
+    access(155, "amo", 0, A, 0xF0, 6 << 32, 135, old=5 << 32, ver=1, tag=14),
+    access(175, "load", 0, A, 0xF0, 6 << 32, 165, op="lr", v0=1, v1=1, tag=15),
+    access(195, "sc", 0, A, 0xF0, 1 << 32, 185, ok=1, ver=2, tag=16),
+    access(215, "sc", 0, A, 0xF0, 0, 205, ok=0, ver=0, tag=17),
+    Event(0, 235, "cmo", 0, "flush", addr=X, t0=225),
+    Event(0, 255, "cmo", 0, "clean", addr=Z, t0=245),
+    Event(0, 275, "cmo", 0, "inval", addr=C, t0=265),
+    access(315, "write", 0, Z, 0xF << 28, 0x4433_2211 << 224, 285, src="ma", ver=2),
+    access(325, "write", 0, Z + 32, 0xF, 0x8877_6655, 295, src="ma", ver=2),
+    access(355, "write", 0, V, 0xFF, 3 << 32 | 3, 335, src="vmu", ver=1),
+    access(375, "read", 1, V, ALL, 3 << 32 | 3, 365, src="vmu", v0=1, v1=1),
+    access(395, "read", 1, Z, ALL, 0x4433_2211 << 224, 385, src="ma", v0=2, v1=2),
+    access(405, "read", 1, Z + 32, ALL, 0x8877_6655, 395, src="ma", v0=2, v1=2),
+    access(425, "read", 1, P, ALL, LINE, 415, src="ptw"),
+    access(445, "read", 1, C, ALL, LINE, 435, src="if"),
+    access(475, "write", -1, D, ALL, LINE, 455, src="dma", ver=1),
+    access(495, "read", -1, D, ALL, LINE, 485, src="dma", v0=1, v1=1),
+    access(525, "write", -1, E, 0xF, 1, 505, src="dma", ver=1),
+    access(555, "write", -1, E, 0xF, 2, 535, src="dma", ver=2),
+    access(595, "read", -1, E, ALL, 2, 585, src="dma", v0=2, v1=2),
+    access(635, "write", -1, E + 32, 0xF, 3, 605, src="dma", ver=1),
+    access(635, "write", -1, F, 0xF, 4, 615, src="dma", ver=1),
+    access(775, "load", 1, X, 0xFF, 1, 765, op="load", v0=1, v1=1, tag=41),
+]
+# What the two harts of the testbench would have retired.
+RETIRED = [
+    stream(
+        0,
+        f"li x6,0 = {X:#x} @ 1",
+        "li x5,1 = 1 @ 1",
+        "sw x5,0(x6) @ 34 # 10",
+        "fence w,w @ 46",
+        f"li x7,0 = {Y:#x} @ 46",
+        "sw x5,0(x7) @ 54 # 12",
+        f"li x8,0 = {Z:#x} @ 54",
+        "cbo.zero (x8) @ 104 # 13",
+        f"li x9,0 = {A + 4:#x} @ 104",
+        "amoadd.w x10,x5,(x9) = 5 -> 6 @ 156 # 14",
+        "lr.w x11,(x9) = 6 @ 176 # 15",
+        "sc.w x12,x5,(x9) = 0 -> 1 @ 196 # 16",
+        "sc.w x12,x5,(x9) = 1 @ 216 # 17",
+        "cbo.flush (x6) @ 236",
+        "cbo.clean (x8) @ 256",
+        f"li x13,0 = {C:#x} @ 256",
+        "cbo.inval (x13) @ 276",
+        f"li x14,0 = {WIDE_VALUE:#x} @ 276",
+        "sd x14,28(x8) @ 326",
+        "vsetivli x0,2,e32,m1,ta,ma @ 326",
+        f"li x15,0 = {V:#x} @ 326",
+        "vse32.v v1,(x15) @ 356",
+    ),
+    stream(
+        1,
+        f"li x6,0 = {Y:#x} @ 1",
+        "lw x5,0(x6) = 1 @ 76 # 20",
+        "fence r,r @ 76",
+        f"li x7,0 = {X:#x} @ 76",
+        "lw x8,0(x7) = 1 @ 96 # 21",
+        "vsetivli x0,2,e32,m1,ta,ma @ 96",
+        f"li x9,0 = {V:#x} @ 96",
+        "vle32.v v2,(x9) @ 376",
+        f"li x10,0 = {Z:#x} @ 376",
+        f"ld x11,28(x10) = {WIDE_VALUE:#x} @ 406",
+        "sfence.vma @ 407",
+        "fence.i @ 427",
+        "ld x12,0(x7) = 1 @ 776 # 41",
+    ),
+]
+
+needs_verilator = pytest.mark.skipif(
+    shutil.which("verilator") is None, reason="needs Verilator"
+)
+
+
+@pytest.fixture(scope="module")
+def trace_simulation(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build the testbench of the trace module."""
+    directory = tmp_path_factory.mktemp("smp_trace")
+    (directory / "tb.sv").write_text(TESTBENCH)
+    options = "--binary --assert --timing --timescale 1ns/1ps -j 2 -CFLAGS -O0"
+    sources = [f"-I{CACHE}", CACHE_PACKAGE, TRACE_MODULE, "tb.sv"]
+    command = ["verilator", *options.split(), "--top-module", "smp_trace_tb", *sources]
+    subprocess.run(command, cwd=directory, check=True, timeout=300)
+    return directory / "obj_dir/Vsmp_trace_tb"
+
+
+def simulate(simulation: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    """Run the testbench."""
+    return subprocess.run(
+        [simulation, *arguments],
+        cwd=simulation.parent,
+        text=True,
+        capture_output=True,
+        timeout=60,
+    )
+
+
+@needs_verilator
+def test_trace_module_writes_the_schema(trace_simulation: Path, tmp_path: Path) -> None:
+    """The checker reads the module's log, accepts it and finds faults put into it."""
+    path = tmp_path / "events.jsonl"
+    result = simulate(trace_simulation, f"+frost_smp_trace={path}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = path.read_text().splitlines()
+    events = read_events(lines)
+    opened, logged = events[:3], events[3:]
+    assert {
+        (e.ev, e.t, e.hart, e.site.split(".", 1)[-1], e.line_bytes) for e in opened
+    } == {
+        ("open", 25, 0, "gen_l1d[0].smp_trace", 0),
+        ("open", 25, 1, "gen_l1d[1].smp_trace", 0),
+        ("open", 25, -1, "smp_trace", 64),
+    }
+    assert [replace(event, n=0) for event in logged] == LOGGED
+    # The testbench covers every kind of event, and the litmus traces have its fields.
+    names = {(e.ev, e.op or e.src) for e in logged}
+    assert names == {("amo", ""), ("sc", "")} | {
+        (ev, name)
+        for kinds in EVENT_NAMES.values()
+        for ev, values in kinds.items()
+        for name in values
+    }
+    # An L1D's open event has one field fewer than the home's.
+    fields: defaultdict[str, list[set[str]]] = defaultdict(list)
+    for record in map(json.loads, lines):
+        fields[record["ev"]].append(set(record))
+    for recorded in (
+        one(name, SUITE[name].show(SUITE[name].allowed[0])) for name in TRACED
+    ):
+        for event in recorded.log:
+            if event["ev"] != "init":
+                assert set(event) - {"order"} in fields[str(event["ev"])], event
+
+    for options in MODES:
+        report = report_of(RETIRED, [json.loads(line) for line in lines], options)
+        assert report.accepted, report.text()
+        # Only the line reads of the misaligned load belong to no instruction.
+        assert report.counts["unattributed"] == 2
+        assert not report.counts["vector loads without every sample"]
+        assert report.counts["page walks"] == report.counts["fetch reads"] == 1
+
+    # Faults in the log of the RTL: a dropped flush, a zeroed half that is not zero, a
+    # load of other data, and a flag that became visible before its data.
+    zero, load = LOGGED[5], LOGGED[3]
+    for edit, rules in (
+        (lambda log: log.remove(log[13]), ["lost cache-block operation"]),
+        (lambda log: log[8].update(data=1), ["store data"]),
+        # The load's register then differs from its sample, too.
+        (lambda log: log[6].update(data=0), ["unknown value", "sample"]),
+        (lambda log: log.insert(3, log.pop(4)), ["visibility"]),
+    ):
+        log = [json.loads(line) for line in lines]
+        assert log[8]["t"] == zero.t and log[6]["t"] == load.t
+        assert log[13]["ev"] == "cmo" and log[4]["addr"] == hex(Y)
+        edit(log)
+        for number, event in enumerate(log):
+            event["n"] = number
+        report = report_of(RETIRED, log)
+        assert [violation.rule for violation in report.violations] == rules
+
+
+@needs_verilator
+def test_trace_module_starts_and_stops(trace_simulation: Path, tmp_path: Path) -> None:
+    """The log needs its argument, has one run and shows a store that was not accepted."""
+    before = set(trace_simulation.parent.iterdir())
+    assert simulate(trace_simulation).returncode == 0
+    assert set(trace_simulation.parent.iterdir()) == before
+    path = tmp_path / "events.jsonl"
+    argument = f"+frost_smp_trace={path}"
+    assert simulate(trace_simulation, argument, "+again").returncode == 0
+    with pytest.raises(TraceError, match="left reset again; a log has one run"):
+        read_events(path.read_text().splitlines())
+    result = simulate(trace_simulation, argument, "+unmatched")
+    assert result.returncode != 0
+    assert "a store record holds a store that was not accepted" in result.stdout
+    result = simulate(trace_simulation, f"+frost_smp_trace={tmp_path}/none/events")
+    assert result.returncode != 0
+    assert "frost_smp_trace: cannot write" in result.stdout
+
+
+# The module's parameters on each kind of site.
+SITES: dict[str, tuple[tuple[str, str], ...]] = {
+    "l1d": (),
+    "home": (
+        ("HART", "-1"),
+        ("D_DATA_LATE", "1"),
+        ("LINE_BYTES", "64"),
+        ("RESULTS", "8"),
+    ),
+    "store_wbuf": (("HART", "-1"), ("STORE_WBUF", "1")),
+}
+STORE_WBUF = ROOT / "hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv"
+CPU_PACKAGE = ROOT / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+
+
+@needs_verilator
+@pytest.mark.parametrize("site", SITES)
+def test_trace_module_has_no_lint(site: str, tmp_path: Path) -> None:
+    """The module passes every Verilator check.  It uses a part of its package."""
+    waived = ("UNUSEDPARAM", "UNUSEDSIGNAL")
+    (tmp_path / "package.vlt").write_text(
+        "`verilator_config\n"
+        + "".join(
+            f'lint_off -rule {rule} -file "*/coherence_pkg.sv"\n' for rule in waived
+        )
+    )
+    sources = [f"-I{CACHE}", "package.vlt", CACHE_PACKAGE, TRACE_MODULE]
+    parameters = [f"-G{name}={value}" for name, value in SITES[site]]
+    options = ["--lint-only", "-Wall", *parameters, "--top-module", "frost_smp_trace"]
+    subprocess.run(
+        ["verilator", *options, *sources], cwd=tmp_path, check=True, timeout=60
+    )
+
+
+def lint_bound(
+    tmp_path: Path, top: str, sources: list[str], *options: str
+) -> subprocess.CompletedProcess[str]:
+    """Lint a hierarchy with the trace bound, every warning on in the module.
+
+    The warnings of the other files are not this module's business.
+    """
+    waiver = tmp_path / "rtl.vlt"
+    waiver.write_text('`verilator_config\nlint_off -file "*/hw/rtl/*"\n')
+    lint = ["verilator", "--lint-only", "-Wall", "--top-module", top, str(waiver)]
+    command = [*lint, "-DFROST_SMP_TRACE_BIND", *options, *sources, TRACE_MODULE]
+    return subprocess.run(
+        command, cwd=tmp_path, text=True, capture_output=True, timeout=120
+    )
+
+
+@needs_verilator
+def test_trace_module_binds_to_the_caches(tmp_path: Path) -> None:
+    """Every signal that the bind statements name exists in the L1D and the home."""
+    sources = slang_frontend.expand_filelist(CACHE / "coherence_home.f")
+    top, options = "coherence_cluster_test_harness", [f"-I{CACHE}"]
+    result = lint_bound(tmp_path, top, sources, *options)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "%Warning" not in output and "%Error" not in output, output
+    result = lint_bound(
+        tmp_path, top, sources, *options, "-DFROST_SMP_TRACE_HART=no_such_name"
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0 and "no_such_name" in output, output
+
+
+@needs_verilator
+def test_trace_module_binds_to_the_store_write_buffer(tmp_path: Path) -> None:
+    """The ports that the write buffer's bind statement names exist there."""
+    sources = [str(CPU_PACKAGE), CACHE_PACKAGE, str(STORE_WBUF)]
+    options = [f"-I{CACHE}", f"-I{CPU_PACKAGE.parent}", f"-I{STORE_WBUF.parent}"]
+    result = lint_bound(tmp_path, "store_wbuf", sources, *options)
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "%Warning" not in output and "%Error" not in output, output
+
+
+# A store write buffer by name and ports only, which the bind statement reaches.
+WBUF_TESTBENCH = """
+module store_wbuf (
+    input logic i_clk,
+    input logic i_rst_n
+);
+endmodule
+module wbuf_tb;
+  logic clk = 0, rst_n = 0;
+  store_wbuf wbuf (.i_clk(clk), .i_rst_n(rst_n));
+  always #5 clk = !clk;
+  initial begin
+    repeat (2) @(negedge clk);
+    rst_n = 1;
+    repeat (2) @(negedge clk);
+    $finish;
+  end
+endmodule
+"""
+
+
+@needs_verilator
+def test_a_core_with_a_store_write_buffer_is_refused(tmp_path: Path) -> None:
+    """The buffer's instance marks the log, and the checker then refuses the streams."""
+    (tmp_path / "tb.sv").write_text(WBUF_TESTBENCH)
+    options = "--binary --timing --timescale 1ns/1ps -j 2 -CFLAGS -O0"
+    sources = [f"-I{CACHE}", CACHE_PACKAGE, "tb.sv", TRACE_MODULE]
+    build = ["verilator", *options.split(), "-DFROST_SMP_TRACE_BIND", *sources]
+    subprocess.run(
+        [*build, "--top-module", "wbuf_tb"], cwd=tmp_path, check=True, timeout=300
+    )
+    path = tmp_path / "events.jsonl"
+    result = simulate(tmp_path / "obj_dir/Vwbuf_tb", f"+frost_smp_trace={path}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    events = read_events(path.read_text().splitlines())
+    assert [(e.ev, e.hart, e.store_wbuf) for e in events] == [("open", -1, 1)]
+    with pytest.raises(TraceError, match="store write buffer"):
+        check({0: []}, events)
+    assert check({}, events).accepted
+
+
+def elaborate(
+    top: str,
+    sources: list[str],
+    *options: str,
+    parameters: tuple[tuple[str, str], ...] = (),
+) -> slang_frontend.SlangResult:
+    """Read the module in the strict slang frontend."""
+    command = ["yosys", "-Q", "-T", "-p", "help read_slang"]
+    if (
+        shutil.which("yosys") is None
+        or "No such command"
+        in subprocess.run(command, text=True, capture_output=True).stdout
+    ):
+        pytest.skip("needs Yosys with slang")
+    unit = slang_frontend.ReadUnit((f"-I{CACHE}", *options), (*sources, TRACE_MODULE))
+    case = slang_frontend.SlangCase(f"simulation/{top}", top, (unit,), parameters)
+    return slang_frontend.run_case(case)
+
+
+@pytest.mark.parametrize("site", SITES)
+def test_trace_module_elaborates_in_slang(site: str) -> None:
+    """The slang frontend has no error and no warning for the module."""
+    result = elaborate("frost_smp_trace", [CACHE_PACKAGE], parameters=SITES[site])
+    assert result["returncode"] == 0, result["output"]
+    assert "Build succeeded: 0 errors, 0 warnings" in result["output"]
+
+
+def test_trace_module_binds_in_slang() -> None:
+    """The slang frontend finds every name in the bind statements."""
+    top = "coherence_cluster_test_harness"
+    sources = slang_frontend.expand_filelist(CACHE / "coherence_home.f")
+    # The write buffer's bind statement needs its module in the sources.
+    sources += [str(CPU_PACKAGE), str(STORE_WBUF)]
+    options = [f"-I{CPU_PACKAGE.parent}", f"-I{STORE_WBUF.parent}"]
+    result = elaborate(top, sources, "-DFROST_SMP_TRACE_BIND", *options)
+    assert result["returncode"] == 0, result["output"]
+    assert "Build succeeded: 0 errors" in result["output"]
+    hart = "-DFROST_SMP_TRACE_HART=no_such_name"
+    result = elaborate(top, sources, "-DFROST_SMP_TRACE_BIND", hart, *options)
+    assert result["returncode"] != 0
+    assert any("no_such_name" in error for error in result["errors"]), result["output"]

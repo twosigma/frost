@@ -363,6 +363,51 @@ The verdict has these limits:
   be matched to instructions. The checker refuses to check the streams of a core
   whose log has an open event with `store_wbuf`.
 
+## Recording a trace
+
+[`hw/sim/frost_smp_trace.sv`](../../../hw/sim/frost_smp_trace.sv) writes the
+event log of a simulation. The module is for simulation only and drives no
+signal. The macro `FROST_SMP_TRACE_BIND` binds one instance to each L1D, one to
+the coherence home and one to each store write buffer. A write buffer's instance
+only marks the log, which tells the checker that it cannot match the stores of
+that core. Add these arguments to the Verilator build:
+
+```
+-DFROST_SMP_TRACE_BIND hw/sim/frost_smp_trace.sv
+```
+
+The simulation then writes the log to the file that `+frost_smp_trace=<path>`
+names, and nothing without that argument. `FROST_SMP_TRACE_HART` gives each
+L1D's hart number as an expression in the scope of `coherence_l1d`, such as the
+name of a parameter. The default is 0.
+
+A store gets its version when it becomes visible: an L1D store when its array
+write commits, and a write through the home when the home takes the write's
+result from its engine. The home holds the sector until then or longer. A read
+gets the first and the last version that it may have seen. The first is the
+version when the read was accepted. The last is the version one cycle after its
+answer. The home's open event gives the bytes of its lines.
+
+The log has these limits:
+
+- It covers one run from reset. The checker refuses a log in which an instance
+  leaves reset twice.
+- A load that takes its value from the store queue or the L0 cache makes no L1D
+  access and has no event. The checker judges it by its register result, and
+  rejects it when neither an older store of its hart nor an earlier read could
+  have given it that value.
+- Reads and SCs that end in an access fault have no event.
+- An agent that writes memory without going through the home is not in the log.
+- It ends with the simulation. Stores that wait in a store buffer are then
+  missing, so end the program with a `fence` or check the log with
+  `--incomplete`.
+- The clock period must be at least one time unit, because the log stores
+  `$time`.
+
+The RVFI streams come from a separate collector such as
+[`frost_rvfi_dii.sv`](../../../hw/sim/frost_rvfi_dii.sv), written as JSON lines.
+Give them the same time unit as the log if they carry a time.
+
 ## Compare with herd7
 
 `export` writes the 130 tests of the base ISA as litmus files, with the solver's

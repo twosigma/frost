@@ -15,13 +15,14 @@
 """Write a solver execution as the traces that the RTL would record.
 
 The result has the form that ``smp/order_check.py`` reads: one RVFI record per
-retired instruction for each hart, and a memory event log.  Each hart's stream starts
-with instructions that load the test's initial registers.  Memory operations enter the
-log in the execution's global memory order.  Like the RTL, the log has no entry for a
-load that forwards all its bytes from the hart's own pending stores.  A load that
-forwards only some of them has an entry for the rest, so that every byte from memory
-has its read.  The RVFI record of a load has no address.  An instruction's RVFI order
-also serves as its reorder-buffer tag.
+retired instruction for each hart, and a memory event log in the format of
+``hw/sim/frost_smp_trace.sv``.  Each hart's stream starts with instructions that load
+the test's initial registers.  Memory operations enter the log in the execution's
+global memory order.  Like the RTL, the log has no entry for a load that forwards all
+its bytes from the hart's own pending stores.  A load that forwards only some of them
+has an entry for the rest, so that every byte from memory has its read.  The RVFI
+record of a load has no address.  An instruction's RVFI order also serves as its
+reorder-buffer tag.
 """
 
 from __future__ import annotations

@@ -18,7 +18,7 @@ The checker reads one RVFI instruction stream per hart and one memory event log,
 decides whether the recorded execution is one that RVWMO allows.  It needs no
 reference model and no knowledge of the program: the instruction streams give
 program order, dependencies and register results, and the event log gives the order
-in which stores became visible.
+in which stores became visible.  ``hw/sim/frost_smp_trace.sv`` writes the event log.
 
 From those it builds the relations of the memory model:
 
@@ -4818,7 +4818,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         type=Path,
         action="append",
         required=True,
-        help="a memory event log, one JSON object per line",
+        help="a memory event log from frost_smp_trace.sv",
     )
     parser.add_argument(
         "--rvwmo-only",
