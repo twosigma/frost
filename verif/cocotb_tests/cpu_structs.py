@@ -61,6 +61,9 @@ TAGE_LOOKUP_FIELDS = [
     ("alt_tagged_taken", 1),
 ]
 
+# tage_match_t
+TAGE_MATCH_FIELDS = TAGE_LOOKUP_FIELDS[2 * TAGE_TABLES :]
+
 # from_if_to_pd_t
 IF_TO_PD_FIELDS = [
     ("program_counter", XLEN),
@@ -310,6 +313,8 @@ CORRECT_BRANCH_COMMIT_FIELDS = [
     ("branch_target", XLEN),
     ("branch_taken", 1),
     ("is_branch", 1),
+    ("is_call", 1),
+    ("is_return", 1),
     ("is_jal", 1),
     ("is_jalr", 1),
     ("is_compressed", 1),

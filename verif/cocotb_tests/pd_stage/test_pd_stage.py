@@ -16,6 +16,7 @@
 
 from collections.abc import Mapping
 import importlib.util
+from itertools import product
 from pathlib import Path
 from typing import Any
 
@@ -304,6 +305,7 @@ def _clear_inputs(dut: Any) -> None:
     _drive_backing(dut)
     dut.i_itt_hit.value = 0
     dut.i_itt_target.value = 0
+    dut.i_jump_predict_ok.value = 1
 
 
 async def _setup_test(dut: Any) -> None:
@@ -315,6 +317,11 @@ async def _setup_test(dut: Any) -> None:
     await FallingEdge(dut.i_clk)
     _drive_pipeline_ctrl(dut, {})
     await _settle()
+
+
+def _slot2_bimodal(dut: Any) -> bool:
+    """Return whether this build lets slot 2 fall back on its bimodal bit."""
+    return bool(int(dut.SLOT2_BIMODAL.value))
 
 
 def _assert_nop_slot(packet: Mapping[str, int | bool]) -> None:
@@ -1922,6 +1929,7 @@ async def test_slot2_tage_redirect_taken_and_veto_native_and_compressed(
 ) -> None:
     """Slot-2 tagged direction predictions upgrade not-taken and veto taken branches."""
     await _setup_test(dut)
+    fallback = _slot2_bimodal(dut)
     pc = 0x8000_0400
     addi = _pack_i(imm=1, rs1=1, funct3=0, rd=1, opcode=OPC_OP_IMM)
     native_br = _pack_b(imm=48, rs2=2, rs1=1, funct3=0, opcode=OPC_BRANCH)
@@ -2014,6 +2022,7 @@ async def test_slot2_tage_redirect_taken_and_veto_native_and_compressed(
             0,
         ),
         # No TAGE hit (tage_valid=False): bimodal bp_dir_taken=True must NOT redirect slot 2
+        # in the default build. It does with SLOT2_BIMODAL set.
         (
             pc + 4,
             native_br & 0xFFFF,
@@ -2023,9 +2032,9 @@ async def test_slot2_tage_redirect_taken_and_veto_native_and_compressed(
             False,
             True,
             True,
-            False,
-            False,
-            0,
+            fallback,
+            fallback,
+            pc + 4 + 48 if fallback else 0,
         ),
     ]
 
@@ -2309,6 +2318,146 @@ async def test_slot2_tage_bubble_fault_and_slot1_jal_priority(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_slot2_direction_for_every_predictor_combination(dut: Any) -> None:
+    """A tag hit decides slot 2 alone; without one the BTB or the bimodal bit can take it.
+
+    Only a build with SLOT2_BIMODAL set reads the bimodal bit. PD redirects for
+    slot 2 when the final direction differs from the BTB's, and the history
+    output carries the final direction.
+    """
+    await _setup_test(dut)
+    fallback = _slot2_bimodal(dut)
+    pc = 0x8000_0400
+    pc2 = pc + 4
+    addi = _pack_i(imm=1, rs1=1, funct3=0, rd=1, opcode=OPC_OP_IMM)
+    for compressed, imm in product((False, True), (48, -32)):
+        if compressed:
+            raw = _pack_compressed_branch(imm=imm)
+            branch = _pack_b(imm=imm, rs2=0, rs1=8, funct3=0, opcode=OPC_BRANCH)
+        else:
+            branch = _pack_b(imm=imm, rs2=2, rs1=1, funct3=0, opcode=OPC_BRANCH)
+            raw = branch & 0xFFFF
+        for fast, hit, tagged, bimodal in product((False, True), repeat=4):
+            label = (compressed, imm, fast, hit, tagged, bimodal)
+            taken = tagged if hit else fast or (fallback and bimodal)
+            _drive_if_packet(dut, _packet(pc, addi))
+            _drive_if_packet(
+                dut,
+                _packet(
+                    pc2,
+                    branch,
+                    raw_parcel=raw,
+                    sel_compressed=compressed,
+                    btb_predicted_taken=fast,
+                    btb_predicted_target=(pc2 + imm) & MASK_XLEN if fast else 0,
+                    bp_dir_taken=bimodal,
+                    tage_valid=hit,
+                    tage_taken=tagged,
+                ),
+                slot2=True,
+            )
+            await _settle()
+            assert bool(int(dut.o_pred_taken.value) & 2) == taken, label
+            await _advance_cycle(dut)
+            assert int(dut.o_q_cond_branch.value) == 0b10, label
+            assert bool(int(dut.o_q_pred_taken.value) & 2) == taken, label
+            assert bool(dut.o_pd_redirect.value) == (taken != fast), label
+            if taken != fast:
+                target = pc2 + imm if taken else pc2 + (2 if compressed else 4)
+                assert dut.o_pd_redirect_slot2.value, label
+                assert bool(dut.o_pd_redirect_taken.value) == taken, label
+                assert int(dut.o_pd_redirect_target.value) == target & MASK_XLEN, label
+                assert not dut.o_pd_redirect_ras_push.value, label
+                assert not dut.o_pd_redirect_ras_pop.value, label
+                assert not dut.o_pd_backing_refresh.value, label
+            _clear_inputs(dut)
+            await _advance_cycle(dut)
+            assert not dut.o_pd_redirect.value, label
+
+
+@cocotb.test()
+async def test_slot2_bimodal_bit_needs_a_live_branch_in_slot2(dut: Any) -> None:
+    """A slot-2 bimodal bit does nothing for a bubble, a fault, or another instruction.
+
+    A slot-1 redirect also comes before it.
+    """
+    await _setup_test(dut)
+    pc = 0x8000_0C00
+    addi = _pack_i(imm=1, rs1=1, funct3=0, rd=1, opcode=OPC_OP_IMM)
+    branch = _pack_b(imm=64, rs2=2, rs1=1, funct3=0, opcode=OPC_BRANCH)
+    jal = _pack_jal(imm=0x80, rd=0)
+    second = _packet(pc + 4, branch, bp_dir_taken=True)
+    for packet in (
+        {**second, "sel_nop": True},
+        {**second, "fetch_fault": True},
+        {**second, "bp_dir_taken": False},
+        _packet(pc + 4, addi, bp_dir_taken=True),
+        _packet(pc + 4, jal, bp_dir_taken=True),
+    ):
+        _drive_if_packet(dut, _packet(pc, addi))
+        _drive_if_packet(dut, packet, slot2=True)
+        redirect, _, _, _ = await _backing_redirect(dut)
+        assert not redirect, packet
+
+    # Fetch does not pair two control instructions. The older one still wins.
+    for first, backing, target in (
+        (_packet(pc, jal), 0, 0x8000_2240),
+        (_packet(pc, branch, tage_valid=True, tage_taken=True), None, pc + 64),
+    ):
+        _drive_if_packet(dut, first)
+        _drive_if_packet(dut, second, slot2=True)
+        _drive_backing(dut, backing, target=target)
+        assert await _backing_redirect(dut) == (True, True, target, False), first
+
+
+@cocotb.test()
+async def test_slot2_bimodal_redirect_across_stall_and_flush(dut: Any) -> None:
+    """A slot-2 bimodal redirect holds through a stall, fires once, and dies in a flush."""
+    await _setup_test(dut)
+    fallback = _slot2_bimodal(dut)
+    pc = 0x8000_0800
+    addi = _pack_i(imm=1, rs1=1, funct3=0, rd=1, opcode=OPC_OP_IMM)
+    branch = _pack_b(imm=40, rs2=2, rs1=1, funct3=0, opcode=OPC_BRANCH)
+    other = _pack_b(imm=-20, rs2=2, rs1=1, funct3=0, opcode=OPC_BRANCH)
+
+    def drive(base: int, instruction: int, **fields: bool) -> None:
+        _drive_if_packet(dut, _packet(base, addi))
+        _drive_if_packet(dut, _packet(base + 4, instruction, **fields), slot2=True)
+
+    drive(pc, branch, bp_dir_taken=True)
+    await _advance_cycle(dut)
+    _drive_pipeline_ctrl(dut, {"stall": True})
+    drive(pc + 8, other, tage_valid=True, bp_dir_taken=True)
+    for cycle in range(4):
+        assert bool(dut.o_pd_redirect.value) == fallback, cycle
+        if fallback:
+            assert dut.o_pd_redirect_slot2.value and dut.o_pd_redirect_taken.value
+            assert int(dut.o_pd_redirect_target.value) == pc + 4 + 40, cycle
+        await _advance_cycle(dut)
+    # On release the redirect discards the packet that IF presents beside it.
+    _drive_pipeline_ctrl(dut, {})
+    drive(pc + 8, other, bp_dir_taken=True)
+    await _advance_cycle(dut)
+    assert _read_pd_packet(dut, slot2=True)["inject_nop"] == fallback
+    assert not dut.o_pd_redirect.value
+    _clear_inputs(dut)
+    await _advance_cycle(dut)
+
+    for stall in (False, True):
+        drive(pc, branch, bp_dir_taken=True)
+        if stall:
+            # The flush also clears a redirect that a stall holds.
+            await _advance_cycle(dut)
+            assert bool(dut.o_pd_redirect.value) == fallback
+        _drive_pipeline_ctrl(dut, {"flush": True, "stall": stall})
+        await _advance_cycle(dut)
+        assert not dut.o_pd_redirect.value, stall
+        _clear_inputs(dut)
+        await _advance_cycle(dut)
+        assert not dut.o_pd_redirect.value, stall
+
+
+@cocotb.test()
 async def test_slot2_backing_target_owns_a_two_hit_packet(dut: Any) -> None:
     """A stale slot-1 hit on ADDI cannot supply the target of a live slot-2 jump."""
     await _setup_test(dut)
@@ -2431,7 +2580,7 @@ async def test_slot2_indirect_target_uses_its_own_pc_region(dut: Any) -> None:
 async def test_stale_backing_btb_hit_vetoed_for_non_jumps_and_mismatched_size_in_both_slots(
     dut: Any,
 ) -> None:
-    """Backing BTB has no clear-all; PD vetoes stale hits on non-jumps, bad funct3, wrong size, or faults in both slots."""
+    """PD vetoes a backing BTB hit on a non-jump, bad funct3, wrong size, or fault in both slots."""
     await _setup_test(dut)
     pc = 0x8000_0200
     target = 0x8000_0F40
@@ -2508,3 +2657,252 @@ async def test_stale_backing_btb_hit_vetoed_for_non_jumps_and_mismatched_size_in
             _drive_backing(dut, slot, target=target, compressed=entry_compressed)
             redirect, _, _, _ = await _backing_redirect(dut)
             assert not redirect, (slot, pkt, entry_compressed)
+
+
+# A cold return is one that neither BTB predicted. The tests below run in both
+# builds: with COLD_RETURN clear, none of these packets redirects.
+
+
+def _redirects_cold_returns(dut: Any) -> bool:
+    """Return whether this build sends a cold return to the return stack's top."""
+    return bool(int(dut.COLD_RETURN.value))
+
+
+async def _check_cold_redirect(
+    dut: Any,
+    slot: int,
+    packet: Mapping[str, int | bool],
+    *,
+    stack_top: int,
+    push: bool,
+    label: object,
+) -> None:
+    """Register the driven packets and check the redirect of the return in slot.
+
+    It goes to stack_top, pops the stack, refreshes no backing entry and fires
+    once. With push set it also pushes the return's own link.
+    """
+    await _advance_cycle(dut)
+    assert dut.o_pd_redirect.value and dut.o_pd_redirect_taken.value, label
+    assert bool(dut.o_pd_redirect_slot2.value) == bool(slot), label
+    assert int(dut.o_pd_redirect_target.value) == stack_top, label
+    assert dut.o_pd_redirect_ras_pop.value, label
+    assert bool(dut.o_pd_redirect_ras_push.value) == push, label
+    if push:
+        size = 2 if int(packet["raw_parcel"]) & 3 != 3 else 4
+        link = (int(packet["program_counter"]) + size) & MASK_XLEN
+        assert int(dut.o_pd_redirect_ras_link.value) == link, label
+    assert not dut.o_pd_backing_refresh.value, label
+    _clear_inputs(dut)
+    await _advance_cycle(dut)
+    assert not dut.o_pd_redirect.value, label
+
+
+def _return_packet(
+    pc: int, *, rd: int = 0, compressed: bool = False, **fields: int | bool
+) -> dict[str, int | bool]:
+    """Return a live JALR through x1 to rd, or C.JR x1, with no fast prediction."""
+    packet = _packet(pc, _pack_i(imm=0, rs1=1, funct3=0, rd=rd, opcode=OPC_JALR))
+    if compressed:
+        packet.update(raw_parcel=0x8082, sel_compressed=True)
+    packet.update(fields)
+    return packet
+
+
+def _drive_return(
+    dut: Any,
+    first: dict[str, int | bool] | None,
+    packet: dict[str, int | bool],
+    *,
+    stack_top: int,
+    entries: int = 1,
+) -> int:
+    """Drive a return behind first, or alone in slot 1, and return its slot.
+
+    Slot 1's packet carries the stack. A slot-2 return carries another one,
+    which must not be used.
+    """
+    stack = {"ras_checkpoint_valid_count": entries, "ras_checkpoint_top": stack_top}
+    if first is None:
+        _drive_if_packet(dut, {**packet, **stack})
+        return 0
+    _drive_if_packet(dut, {**first, **stack})
+    decoy = {
+        "ras_checkpoint_valid_count": int(not entries),
+        "ras_checkpoint_top": stack_top ^ 0x1554,
+    }
+    _drive_if_packet(dut, {**packet, **decoy}, slot2=True)
+    return 1
+
+
+def _slot1_companions(pc: int) -> tuple[dict[str, int | bool] | None, ...]:
+    """Return what may precede a return: nothing, or a slot 1 of either size.
+
+    Predecode cannot tell that the last one is an illegal native instruction,
+    so slot 2 redirects behind it too.
+    """
+    addi = _pack_i(imm=1, rs1=1, funct3=0, rd=1, opcode=OPC_OP_IMM)
+    c_nop = _packet(pc, NOP_INSTR, raw_parcel=0x0001, sel_compressed=True)
+    return None, _packet(pc, addi), c_nop, _packet(pc, 0x0000_007B)
+
+
+def _next_pc(pc: int, first: dict[str, int | bool] | None) -> int:
+    """Return the PC of a return behind first."""
+    if first is None:
+        return pc
+    return pc + (2 if first.get("sel_compressed") else 4)
+
+
+@cocotb.test()
+async def test_cold_return_redirects_to_the_stack_top(dut: Any) -> None:
+    """A cold return in either slot takes the stack's top, pops it and refreshes nothing.
+
+    JALR x5, 0(x1) also pushes its own link. The direction history takes bit 2
+    of the stack's top.
+    """
+    await _setup_test(dut)
+    pc = 0x8000_0200
+    for stack_top in (0x8000_7000, 0x2_8000_7006):
+        for first in _slot1_companions(pc):
+            for rd, compressed in ((0, False), (0, True), (5, False)):
+                packet = _return_packet(
+                    _next_pc(pc, first), rd=rd, compressed=compressed
+                )
+                slot = _drive_return(dut, first, packet, stack_top=stack_top)
+                await _settle()
+                assert int(dut.o_jump.value) == 1 << slot
+                label = (hex(stack_top), first, rd, compressed)
+                if not _redirects_cold_returns(dut):
+                    redirect, _, _, _ = await _backing_redirect(dut)
+                    assert not redirect, label
+                    continue
+                history = (int(dut.o_pred_taken.value) >> slot) & 1
+                assert history == (stack_top >> 2) & 1, label
+                await _check_cold_redirect(
+                    dut, slot, packet, stack_top=stack_top, push=bool(rd), label=label
+                )
+
+
+@cocotb.test()
+async def test_cold_return_without_its_conditions_waits_for_execute(dut: Any) -> None:
+    """A return that may not use the stack never redirects, in either slot.
+
+    Each case differs in one condition from a return that does redirect.
+    """
+    await _setup_test(dut)
+    pc, stack_top = 0x8000_0200, 0x8000_7004
+    cases: dict[str, dict[str, int | bool]] = {
+        "control": {},
+        "empty stack": {},
+        "entry of the other size": {},
+        "masked": {},
+        "bubble": {"sel_nop": True},
+        "fetch fault": {"fetch_fault": True},
+        "fast prediction": {
+            "btb_predicted_taken": True,
+            "btb_predicted_target": stack_top,
+        },
+    }
+    for first in _slot1_companions(pc)[:3]:
+        site = _next_pc(pc, first)
+        for compressed in (False, True):
+            packet = _return_packet(site, compressed=compressed)
+            for case, changes in cases.items():
+                slot = _drive_return(
+                    dut,
+                    first,
+                    {**packet, **changes},
+                    stack_top=stack_top,
+                    entries=int(case != "empty stack"),
+                )
+                if case == "entry of the other size":
+                    _drive_backing(
+                        dut, slot, target=0x8000_0F40, compressed=not compressed
+                    )
+                dut.i_jump_predict_ok.value = int(case != "masked")
+                redirect, _, _, _ = await _backing_redirect(dut)
+                expected = case == "control" and _redirects_cold_returns(dut)
+                assert redirect is expected, (case, first, compressed)
+    # A compressed breakpoint in slot 1 discards the return behind it.
+    c_ebreak = _packet(pc, 0x0010_0073, raw_parcel=0x9002, sel_compressed=True)
+    _drive_return(dut, c_ebreak, _return_packet(pc + 2), stack_top=stack_top)
+    redirect, _, _, _ = await _backing_redirect(dut)
+    assert not redirect
+
+
+@cocotb.test()
+async def test_other_jumps_are_not_cold_returns(dut: Any) -> None:
+    """Without a predictor hit, only a legal return uses the stack."""
+    await _setup_test(dut)
+    pc, stack_top = 0x8000_0200, 0x8000_7004
+    addi = _pack_i(imm=1, rs1=1, funct3=0, rd=1, opcode=OPC_OP_IMM)
+    others = [
+        _packet(pc, _pack_i(imm=imm, rs1=rs1, funct3=funct3, rd=rd, opcode=OPC_JALR))
+        for imm, rs1, funct3, rd in (
+            (8, 1, 0, 0),
+            (-2048, 1, 0, 0),
+            (0, 1, 0, 1),
+            (0, 5, 0, 0),
+            (0, 6, 0, 0),
+            (0, 1, 1, 0),
+            (0, 1, 4, 0),
+        )
+    ]
+    others.append(_packet(pc, _pack_jal(imm=0x40, rd=0)))
+    # C.JALR x1 is a call, and C.JR x0 is reserved.
+    call = _pack_i(imm=0, rs1=1, funct3=0, rd=1, opcode=OPC_JALR)
+    others.append(_packet(pc, call, raw_parcel=0x9082, sel_compressed=True))
+    others.append(
+        _packet(
+            pc, OPC_JALR, raw_parcel=0x8002, sel_compressed=True, decomp_illegal=True
+        )
+    )
+    for packet in others:
+        for first in (None, _packet(pc, addi)):
+            moved = {**packet, "program_counter": _next_pc(pc, first)}
+            _drive_return(dut, first, moved, stack_top=stack_top)
+            redirect, _, _, _ = await _backing_redirect(dut)
+            assert not redirect, (packet, first)
+
+
+@cocotb.test()
+async def test_cold_return_holds_through_a_stall_and_drops_on_a_flush(
+    dut: Any,
+) -> None:
+    """A stalled cold return keeps its redirect, which is used once or flushed.
+
+    The packet stays in PD when a flush arrives during a stall, so the flush
+    has to withdraw the redirect. A mask that lifts during a stall does not
+    turn the held packet into a cold return.
+    """
+    await _setup_test(dut)
+    enabled = _redirects_cold_returns(dut)
+    pc, stack_top = 0x8000_0200, 0x8000_7004
+    for first in _slot1_companions(pc)[:2]:
+        packet = _return_packet(_next_pc(pc, first))
+        for case in ("consumed", "flushed", "flushed in a stall", "masked"):
+            slot = _drive_return(dut, first, packet, stack_top=stack_top)
+            dut.i_jump_predict_ok.value = int(case != "masked")
+            _drive_pipeline_ctrl(dut, {"flush": case == "flushed"})
+            await _advance_cycle(dut)
+            held = enabled and case in ("consumed", "flushed in a stall")
+            # Everything that IF presents changes while the packet waits.
+            _drive_return(dut, None, _return_packet(pc + 64), stack_top=0x8000_5550)
+            _drive_if_packet(dut, {}, slot2=True)
+            dut.i_jump_predict_ok.value = int(case == "masked")
+            for cycle in range(3):
+                flush = case == "flushed in a stall" and cycle == 1
+                _drive_pipeline_ctrl(dut, {"stall": True, "flush": flush})
+                await _settle()
+                assert bool(dut.o_pd_redirect.value) is held, (case, first, cycle)
+                if held:
+                    assert bool(dut.o_pd_redirect_slot2.value) == bool(slot)
+                    assert int(dut.o_pd_redirect_target.value) == stack_top
+                    assert dut.o_pd_redirect_ras_pop.value
+                await _advance_cycle(dut)
+                held = held and not flush
+            _clear_inputs(dut)
+            await _settle()
+            assert bool(dut.o_pd_redirect.value) is held, (case, first)
+            await _advance_cycle(dut)
+            assert not dut.o_pd_redirect.value and not dut.o_pd_redirect_ras_pop.value

@@ -154,6 +154,11 @@ package riscv_pkg;
   // Keep the stored sideband independent of prediction and of this switch.
   localparam bit PairBranchFallthrough = 1'b1;
 
+  // A slot-2 conditional branch with no tagged prediction is taken when the
+  // BTB or the bimodal bit of its own halfword says so, as in slot 1. Off: only
+  // the BTB decides.
+  localparam bit Slot2BimodalFallback  = 1'b0;
+
   function automatic logic imem_cond_branch(input logic [15:0] parcel);
     begin
       imem_cond_branch = ((parcel[6:0] == 7'b1100011) && (parcel[14:13] != 2'b01)) ||
@@ -2244,6 +2249,11 @@ package riscv_pkg;
   localparam int unsigned BackingBtbEntries = 1024;
   localparam int unsigned BackingBtbWays = 2;
 
+  // Redirect a return that neither BTB predicted to the return stack's top in
+  // PD. Correctly predicted returns then also install their fast-BTB entry at
+  // commit.
+  localparam bit ColdReturnRedirect = 1'b0;
+
   // Bimodal index width; must match fetch_dir_4b.BIM_BITS.
   // Branches carry the prediction-time index through commit for training.
   localparam int unsigned BpDirIdxBits = 10;
@@ -2261,6 +2271,11 @@ package riscv_pkg;
   localparam int unsigned TageHist4Bits = 128;
   localparam int unsigned TageIndexBits = 9;
   localparam int unsigned TageTagBits = 10;
+  // Give the two halfwords of a word separate direction entries. An
+  // instruction that starts in the upper halfword looks up and trains with
+  // bit 0 of each table's tag inverted. Off: every instruction of the word
+  // uses the word's tags, so two compressed branches in it share entries.
+  localparam bit TageHalfwordKey = 1'b0;
   localparam int unsigned TagePathBits = 2;
   // The predictor hashes word-address bits [TageLookupHiBit:2] of the lookup
   // PC: the index's two slices end there and the tag's begins at bit 2.
@@ -2294,6 +2309,17 @@ package riscv_pkg;
     logic alt_tagged_taken;
   } tage_lookup_t;
   localparam int unsigned TageLookupBits = TageTables * (TageIndexBits + TageTagBits + 1) + 3;
+
+  // The fields of a tagged lookup that depend on the compared tags, for a
+  // word's upper halfword. Its indices are the word's, and its tags differ
+  // from the word's in bit 0 only.
+  typedef struct packed {
+    logic [TageTables-1:0] hit;
+    logic taken;
+    logic alt_tagged;
+    logic alt_tagged_taken;
+  } tage_match_t;
+  localparam int unsigned TageMatchBits = TageTables + 3;
 
   // One bank's registered indirect-target lookup: each table's index and tag
   // and whether it matched. Saved with a JALR to train the same entries at
@@ -2348,14 +2374,16 @@ package riscv_pkg;
     // Bimodal prediction, independent of BTB hit, consumed in PD. If no
     // tagged entry matched (tage_valid low), PD can redirect slot 1 when this
     // predicts taken without a taken BTB prediction, for either offset sign.
+    // Zero for slot 2 unless Slot2BimodalFallback is set, which gives slot 2
+    // the same rule.
     logic bp_dir_taken;
     // Prediction-time index carried to commit to train the same entry.
     logic [BpDirIdxBits-1:0] bp_dir_idx;
     // Tagged-predictor direction for this instruction, valid only when a
     // tagged entry matched. For a conditional branch in either slot it
-    // replaces the BTB direction (and, for slot 1, the bimodal direction) in
-    // PD, which then redirects IF to the branch target or the fall-through as
-    // needed. Consumed in PD.
+    // replaces the BTB direction (and the bimodal direction, where the slot has
+    // one) in PD, which then redirects IF to the branch target or the
+    // fall-through as needed. Consumed in PD.
     logic tage_valid;
     logic tage_taken;
     // The instruction bytes could not be fetched; the payload is invalid.
@@ -2725,8 +2753,9 @@ package riscv_pkg;
     // or pushes onto it.
     logic btb_update_call;
     logic btb_update_return;
-    // The trained instruction is a JAL or JALR, which also trains the
-    // backing BTB.
+    // The trained instruction is a JAL or JALR. Its recovery (branch_taken
+    // set) also trains the backing BTB. With ColdReturnRedirect set, a
+    // correct return's install (branch_taken clear) does not.
     logic btb_update_jump;
     // RAS misprediction recovery signals
     logic ras_misprediction;  // Restore the mispredicted instruction's recovery point
@@ -2972,6 +3001,9 @@ package riscv_pkg;
   // 1: FP work closes the integer back-to-back guard only while MEM_RS holds
   // an FP store. 0: it closes the guard whenever MEM_RS holds two operations.
   localparam bit MemRsFpStoreScope = 1'b0;
+  // 1: that guard reopens after 4 consecutive cycles without the overlap that
+  // closes it. 0: after 16.
+  localparam bit MemRsFpCooldownShort = 1'b0;
   localparam int unsigned FpRsDepth = 6;  // Every FP compute operation (3 sources)
   // Dispatch done-repair: register copies of the six repair requests, one per
   // station that captures repaired values (INT_RS, MUL_RS, MEM_RS), so each
@@ -4395,6 +4427,8 @@ package riscv_pkg;
     logic [XLEN-1:0] branch_target;
     logic branch_taken;
     logic is_branch;
+    logic is_call;
+    logic is_return;
     logic is_jal;
     logic is_jalr;
     logic is_compressed;

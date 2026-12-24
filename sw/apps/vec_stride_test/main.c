@@ -37,6 +37,11 @@
  *   6. Legality: EMUL out of range, misaligned groups, masked load to v0 and
  *      vill.
  *   7. CLINT timer interrupts arriving during long element runs.
+ *   8. Unmasked 32-bit loads with a stride of 8 bytes: every LMUL, aligned and
+ *      misaligned addresses, loads that end before, at and after the end of a
+ *      page, older and younger stores to the loaded words, low BRAM, Sv39
+ *      page faults and masked pointers. The build option FROST_VEC_STRIDE_SPAN
+ *      changes how the vector unit performs these loads, not their results.
  */
 
 #include <stdint.h>
@@ -1115,6 +1120,174 @@ static void test_interrupts(void)
     check(deliveries >= 4u, "timer interrupts taken around element runs", 0, deliveries, 4u);
 }
 
+/* ========================================================================== */
+/* 8. 32-bit loads with a stride of 8 bytes                                   */
+/* ========================================================================== */
+/* One unmasked vlse32 from DDR_BUF + off. The register's worth of words after
+ * the last element keeps the seed. */
+static void
+stride8_case(unsigned long vtype, unsigned long vl, unsigned long off, unsigned long ctx)
+{
+    const volatile uint32_t *dump = (const volatile uint32_t *) (vrf_io + 1024);
+    seed_v8_group(0x3Cu);
+    unsigned long got = setvl(vl, vtype);
+    check(got == vl, "stride 8 vl", ctx, got, vl);
+    set_vs(VS_CLEAN);
+    vlse_v8(DDR_BUF + off, 8, 6, 1);
+    check(vs_field() == VS_DIRTY, "stride 8 load sets VS Dirty", ctx, vs_field(), VS_DIRTY);
+    check(rd_vstart() == 0, "stride 8 load clears vstart", ctx, rd_vstart(), 0);
+    store_v8_group(vrf_io + 1024);
+    for (unsigned long i = 0; i < vl + g_vlenb / 4u && i < 2u * g_vlenb; i++) {
+        uint32_t want = (uint32_t) (seed_word(0x3Cu, i / 2u) >> (32u * (i & 1u)));
+        if (i < vl) {
+            const uint8_t *p = ref + off + 8u * i;
+            want = (uint32_t) p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 |
+                   (uint32_t) p[3] << 24;
+        }
+        if (dump[i] != want) {
+            check(0, "stride 8 element", (ctx << 16) | i, dump[i], want);
+            break;
+        }
+    }
+    g_checks++;
+}
+
+/* Older stores reach the first load: a scalar store of element 0 and a vector
+ * store of element 1. A younger store over the first half of the words does
+ * not, but reaches the second load. The next instruction reads the group that
+ * the first load writes. */
+static void stride8_order_case(unsigned long vl, unsigned long off, unsigned long ctx)
+{
+    volatile uint32_t *p = (volatile uint32_t *) (buf + off);
+    volatile uint32_t *out = (volatile uint32_t *) (vrf_io + 1024);
+    for (unsigned long i = 0; i < 2u * vl; i++)
+        p[i] = (uint32_t) (0x1000u * ctx + i);
+    __asm__ volatile(".option push\n.option arch, +v\n"
+                     "vsetvli zero, %[vl], e32, m4, ta, ma\n"
+                     "vmv.v.i v16, 5\n"
+                     "vmv.v.i v24, 9\n"
+                     "sw %[a], 0(%[p])\n"
+                     "addi t0, %[p], 8\n"
+                     "vsetivli zero, 1, e32, m4, ta, ma\n"
+                     "vse32.v v16, (t0)\n"
+                     "vsetvli zero, %[vl], e32, m4, ta, ma\n"
+                     "li t1, 8\n"
+                     "vlse32.v v8, (%[p]), t1\n"
+                     "vadd.vv v20, v8, v16\n"
+                     "vse32.v v24, (%[p])\n"
+                     "vlse32.v v12, (%[p]), t1\n"
+                     "vse32.v v20, (%[o])\n"
+                     "addi t0, %[o], 1024\n"
+                     "vse32.v v12, (t0)\n"
+                     ".option pop\n"
+                     :
+                     : [a] "r"(0x5A5Aul), [p] "r"(p), [vl] "r"(vl), [o] "r"(out)
+                     : "t0", "t1", "memory");
+    for (unsigned long i = 0; i < vl; i++) {
+        uint32_t before = (uint32_t) (0x1000u * ctx + 2u * i);
+        if (i < 2u)
+            before = i ? 5u : 0x5A5Au;
+        uint32_t after = 2u * i < vl ? 9u : before;
+        check(out[i] == before + 5u,
+              "stride 8 load between stores",
+              (ctx << 16) | i,
+              out[i],
+              before + 5u);
+        check(out[256 + i] == after,
+              "stride 8 load after the last store",
+              (ctx << 16) | i,
+              out[256 + i],
+              after);
+    }
+}
+
+static void test_stride8(void)
+{
+    /* e32 mf2, m1, m2, m4 and m8 */
+    static const unsigned long vtypes[] = {0x17, 0x10, 0x11, 0x12, 0x13};
+    static const unsigned long lmul_x8[] = {4, 8, 16, 32, 64};
+    /* The first and last word of a sector, an odd word and a misaligned one */
+    static const unsigned long offs[] = {0, 28, 12, 2};
+    static uint32_t low_words[24] __attribute__((aligned(64)));
+    fill_buf();
+    for (unsigned c = 0; c < sizeof vtypes / sizeof vtypes[0]; c++) {
+        unsigned long vlmax = g_vlenb * lmul_x8[c] / 32u;
+        for (unsigned o = 0; o < sizeof offs / sizeof offs[0]; o++)
+            stride8_case(vtypes[c], o & 1u ? 1u + vlmax / 2u : vlmax, offs[o], (c << 8) | o);
+        /* The last word ends 4 bytes before the end of a page, at it and 4 bytes after it. */
+        for (long d = -4; d <= 4; d += 4) {
+            long off = 4096 - (long) (8u * (vlmax - 1u) + 4u) + d;
+            stride8_case(
+                vtypes[c], vlmax, (unsigned long) off, (c << 8) | 0x80u | (unsigned long) (d + 4));
+        }
+    }
+
+    stride8_order_case(2, 0x400, 1);
+    stride8_order_case(g_vlenb / 2u + 1u, 0x404, 2);
+    stride8_order_case(g_vlenb, 0x408, 3);
+
+    /* Low BRAM */
+    for (unsigned i = 0; i < 24u; i++)
+        low_words[i] = 0xC0DE0000u + i;
+    for (unsigned k = 0; k < 3u; k++) {
+        const volatile uint32_t *dump = (const volatile uint32_t *) (vrf_io + 1024);
+        seed_v8_group(0x21u);
+        setvl(8, 0x12ul);
+        vlse_v8((unsigned long) &low_words[k], 8, 6, 1);
+        store_v8_group(vrf_io + 1024);
+        for (unsigned i = 0; i < 8u; i++) {
+            uint32_t want = 0xC0DE0000u + k + 2u * i;
+            check(dump[i] == want, "stride 8 from low BRAM", (k << 8) | i, dump[i], want);
+        }
+    }
+
+    /* Sv39: with its only page unmapped the load faults at element 0 and loads
+     * nothing. One that crosses into that page faults at the first element
+     * there and resumes at it. */
+    const unsigned long page2 = 2u * 4096u;
+    setup_sv39();
+    fill_frames();
+    map_page(2, 0);
+    seed_v8_group(0x11u);
+    setvl(4, 0x10ul);
+    MPRV_STRIDED(MPRV_S_ON, VLSE32_V8, VA_BASE + page2 + 0x104u, 8l);
+    check(g_cause == CAUSE_LOAD_PAGE && g_tval == VA_BASE + page2 + 0x104u && g_vstart_trap == 0,
+          "stride 8 page fault at element 0",
+          g_tval,
+          g_cause,
+          CAUSE_LOAD_PAGE);
+    check_v8_e32("stride 8 fault loads nothing", 4, 0, 0, 0, 8, 0x11u);
+    MPRV_STRIDED(MPRV_S_ON, VLSE32_V8, VA_BASE + page2 - 16u, 8l);
+    check(g_cause == CAUSE_LOAD_PAGE && g_tval == VA_BASE + page2 && g_vstart_trap == 2u,
+          "stride 8 page fault at element 2",
+          g_tval,
+          g_cause,
+          CAUSE_LOAD_PAGE);
+    wr_vstart(0);
+    check_v8_e32("stride 8 elements before the fault", 4, 0, 2, page2 - 16u, 8, 0x11u);
+    map_page(2, PTE_RW);
+    setvl(4, 0x10ul);
+    wr_vstart(2);
+    MPRV_STRIDED(MPRV_S_ON, VLSE32_V8, VA_BASE + page2 - 16u, 8l);
+    check(g_cause == ~0ul && rd_vstart() == 0, "stride 8 load resumes", 0, g_cause, ~0ul);
+    check_v8_e32("stride 8 elements after resuming", 4, 0, 4, page2 - 16u, 8, 0x11u);
+    seed_v8_group(0x12u);
+    setvl(4, 0x10ul);
+    MPRV_STRIDED(MPRV_S_ON, VLSE32_V8, VA_BASE + page2 + 0x104u, 8l);
+    check(g_cause == ~0ul && rd_vstart() == 0, "stride 8 load under Sv39", 0, g_cause, ~0ul);
+    check_v8_e32("stride 8 elements under Sv39", 4, 0, 4, page2 + 0x104u, 8, 0x12u);
+
+    /* The same with a tagged address in a U page. */
+    senvcfg_write(PMM_PMLEN7);
+    seed_v8_group(0x13u);
+    setvl(4, 0x10ul);
+    MPRV_STRIDED(MPRV_U_ON, VLSE32_V8, (VA_BASE + 4u * 4096u + 0x68u) | 0x5Bul << 57, 8l);
+    check(g_cause == ~0ul, "tagged stride 8 load under Sv39", g_tval, g_cause, ~0ul);
+    check_v8_e32("tagged stride 8 elements", 4, 0, 4, 4u * 4096u + 0x68u, 8, 0x13u);
+    senvcfg_write(0);
+    __asm__ volatile("csrw satp, zero\n sfence.vma" ::: "memory");
+}
+
 int main(void)
 {
     csr_write(mscratch, 0);
@@ -1140,6 +1313,8 @@ int main(void)
     uart_printf("  [6] legality ok\n");
     test_interrupts();
     uart_printf("  [7] interrupts ok\n");
+    test_stride8();
+    uart_printf("  [8] stride 8 ok\n");
 
     uart_printf("%d checks\n", g_checks);
     uart_printf(g_ok ? "<<PASS>>\n" : "<<FAIL>>\n");

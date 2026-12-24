@@ -14,11 +14,14 @@
 
 """Integration tests for the decoupled parcel-queue IF-stage top level."""
 
+from collections import Counter
 from collections.abc import Mapping
 from functools import lru_cache
 import importlib.util
+from itertools import product
 from pathlib import Path
-from typing import Any
+import random
+from typing import Any, NamedTuple
 
 import cocotb
 from cocotb.clock import Clock
@@ -28,6 +31,17 @@ from cocotb_tests.cpu_structs import (
     IF_TO_PD_FIELDS,
     PIPELINE_CTRL_FIELDS,
     RAS_PTR_BITS,
+    TAGE_LOOKUP_FIELDS,
+)
+from cocotb_tests.scalar_tage import (
+    TABLES,
+    WORD_BITS,
+    Lookup,
+    Row,
+    ScalarTage,
+    pc_word,
+    predictor_row_reader,
+    word_keys,
 )
 from config import XLEN
 from utils.packed_structs import (
@@ -230,6 +244,7 @@ def _clear_inputs(dut: Any, *, boot_addr: int = BASE_PC) -> None:
     dut.i_fence_i_flush.value = 0
     dut.i_fence_i_target.value = 0
     dut.i_btb_invalidate.value = 0
+    dut.i_debug_mode.value = 0
     dut.i_disable_branch_prediction.value = 1
     dut.i_fetch_trap_hold.value = 0
     dut.i_pd_redirect.value = 0
@@ -297,11 +312,19 @@ async def _train_btb(
     jump: bool = False,
     repeats: int = 2,
 ) -> None:
-    """Train the fast BTB (and optionally backing BTB) via EX feedback."""
+    """Train the fast BTB (and optionally backing BTB) via EX feedback.
+
+    With COLD_RETURN set, IF takes a jump update without a recovery as the
+    install of a correct return. A jump then trains here with a recovery to the
+    PC that fetch already holds.
+    """
+    recovers = jump and bool(int(dut.COLD_RETURN.value))
     for _ in range(repeats):
         _drive_from_ex(
             dut,
             {
+                "branch_taken": int(recovers),
+                "branch_target_address": int(dut.o_pc.value) if recovers else 0,
                 "btb_update": 1,
                 "btb_update_pc": pc,
                 "btb_update_target": target,
@@ -316,6 +339,16 @@ async def _train_btb(
     _drive_from_ex(dut, {})
     # Allow the 1-cycle registered BTB update flop to commit into the RAM.
     await _step(dut)
+
+
+async def _evict_from_fast_btb(dut: Any, pc: int) -> None:
+    """Replace pc's fast-BTB entry with that of a taken conditional branch.
+
+    The branch one table size after pc has the same fast-BTB set and another
+    tag. Only jumps train the backing BTB, so an entry for pc there stays.
+    """
+    alias = pc + 8 * _fast_btb_rows(dut)
+    await _train_btb(dut, pc=alias, target=BRANCH_TARGET, repeats=1)
 
 
 class _SimpleFetchMem:
@@ -1480,7 +1513,7 @@ async def test_backing_btb_window_lookup_and_slot2_by_size(dut: Any) -> None:
         await _step(dut)
 
     # Train a jump at BASE_PC + 4 -> BRANCH_TARGET in both fast BTB and backing BTB,
-    # then invalidate the fast BTB so only backing_btb predicts it.
+    # then evict it from the fast BTB so only backing_btb predicts it.
     await _train_btb(
         dut,
         pc=BASE_PC + 4,
@@ -1490,12 +1523,8 @@ async def test_backing_btb_window_lookup_and_slot2_by_size(dut: Any) -> None:
         jump=True,
         repeats=1,
     )
+    await _evict_from_fast_btb(dut, BASE_PC + 4)
     # Wait 3 cycles for backing_btb's 3-stage update pipeline to commit.
-    for _ in range(4):
-        await _step(dut)
-    dut.i_btb_invalidate.value = 1
-    await _step(dut)
-    dut.i_btb_invalidate.value = 0
     for _ in range(4):
         await _step(dut)
 
@@ -1509,6 +1538,7 @@ async def test_backing_btb_window_lookup_and_slot2_by_size(dut: Any) -> None:
 
     _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
     await _settle()
+    assert int(dut.u_fetch_btb_2w.o_w1_hit.value) == 0
     mem.capture_request(dut)
     await _step(dut)
 
@@ -3448,6 +3478,59 @@ async def test_bimodal_dir_predictor_updates_and_exposes_bp_dir_taken(
 
 
 @cocotb.test()
+async def test_slot2_bimodal_bit_comes_from_its_own_halfword(dut: Any) -> None:
+    """Slot 2 carries the bimodal bit of its own PC, and only with SLOT2_BIMODAL set.
+
+    The three other halfwords of the window are trained the other way. The pair
+    is read while it bypasses the empty queue under a stall, and from the queue.
+    """
+    fallback = bool(int(dut.SLOT2_BIMODAL.value))
+    await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)
+    idx_mask = (1 << len(dut.i_dir_update_idx)) - 1
+    for compressed, branch, taken in product(
+        (False, True), (BRANCH_INSTR, COMPRESSED_BEQZ), (True, False)
+    ):
+        first = COMPRESSED_NOP if compressed else ADD_INSTR_A
+        slot2_pc = BASE_PC + (2 if compressed else 4)
+        parcels = [first & 0xFFFF] if compressed else [first & 0xFFFF, first >> 16]
+        parcels.append(branch & 0xFFFF)
+        if branch == BRANCH_INSTR:
+            parcels.append(branch >> 16)
+        parcels += [COMPRESSED_NOP] * (4 - len(parcels))
+        mem = _SimpleFetchMem(
+            {
+                BASE_PC: _word(lo=parcels[0], hi=parcels[1]),
+                BASE_PC + 4: _word(lo=parcels[2], hi=parcels[3]),
+            }
+        )
+        _drive_window(dut, word0=NOP_INSTR, valid=0)
+        dut.i_dir_update_valid.value = 1
+        for pc in range(BASE_PC, BASE_PC + 8, 2):
+            dut.i_dir_update_idx.value = (pc >> 1) & idx_mask
+            dut.i_dir_update_taken.value = taken == (pc == slot2_pc)
+            for _ in range(4):
+                await _step(dut)
+        dut.i_dir_update_valid.value = 0
+
+        await _redirect_fence(dut, BASE_PC)
+        await _launch_and_present(dut, mem)
+        _drive_pipeline_ctrl(dut, {"stall": 1})
+        for queued in (False, True):
+            await _settle()
+            label = (compressed, branch, taken, queued)
+            assert bool(dut.f1_push_valid.value) != queued, label
+            _check_fetch_slots(dut, (BASE_PC, first), (slot2_pc, branch))
+            slot1 = _read_packet(dut)
+            slot2 = _read_packet(dut, slot2=True)
+            assert slot2["is_cond_branch"], label
+            assert slot2["bp_dir_idx"] == (slot2_pc >> 1) & idx_mask, label
+            assert slot2["bp_dir_taken"] == (fallback and taken), label
+            assert slot1["bp_dir_taken"] != taken, label
+            await _step(dut)
+            _drive_window(dut, word0=ADD_INSTR_A, valid=0)
+
+
+@cocotb.test()
 @cocotb.parametrize(paired=(False, True))
 async def test_queued_direction_across_stall_release_and_flush(
     dut: Any, paired: bool
@@ -3556,27 +3639,360 @@ async def test_backing_btb_refresh_preserves_trained_jump_entry(dut: Any) -> Non
     for _ in range(4):
         await _step(dut)
 
-    # Pulse i_pd_backing_refresh for BASE_PC + 4, then invalidate fast BTB.
+    # Pulse i_pd_backing_refresh for BASE_PC + 4, then evict the fast-BTB entry.
     dut.i_pd_backing_refresh.value = 1
     dut.i_pd_backing_refresh_pc.value = BASE_PC + 4
     await _step(dut)
     dut.i_pd_backing_refresh.value = 0
-    for _ in range(4):
-        await _step(dut)
-
-    dut.i_btb_invalidate.value = 1
-    await _step(dut)
-    dut.i_btb_invalidate.value = 0
+    await _evict_from_fast_btb(dut, BASE_PC + 4)
     for _ in range(4):
         await _step(dut)
 
     await _redirect_fence(dut, BASE_PC)
+    assert int(dut.u_fetch_btb_2w.o_w1_hit.value) == 0
     await _launch_and_present(dut, mem)
     assert (int(dut.o_backing_hit.value) >> 1) & 1 == 1
     backing_tgt = int(dut.o_backing_target.value)
     tgt_bits = len(dut.o_backing_target) // 2
     s2_tgt = ((backing_tgt >> tgt_bits) & ((1 << tgt_bits) - 1)) << 1
     assert s2_tgt == BRANCH_TARGET
+
+
+def _backing_sets(dut: Any) -> int:
+    """Return the backing BTB's set count, one clearing cycle per set."""
+    return 1 << len(dut.u_backing_btb.sweep_index)
+
+
+async def _finish_backing_clear(dut: Any) -> int:
+    """Step to the first cycle after the clearing walk and count its cycles."""
+    cycles = 0
+    while int(dut.u_backing_btb.sweep_active.value):
+        cycles += 1
+        assert cycles < 2 * _backing_sets(dut), "the clearing walk did not end"
+        await _step(dut)
+    return cycles
+
+
+async def _reset_with_backing_btb(dut: Any) -> None:
+    """Reset with prediction enabled and wait out the backing BTB's clear."""
+    await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)
+    _drive_window(dut, word0=NOP_INSTR, served_pc=0, valid=0)
+    assert await _finish_backing_clear(dut) == _backing_sets(dut)
+
+
+async def _invalidate_btbs(dut: Any, target: int = BASE_PC) -> None:
+    """Invalidate both BTBs in a flush cycle, as FENCE.I does."""
+    dut.i_btb_invalidate.value = 1
+    await _redirect_fence(dut, target)
+    dut.i_btb_invalidate.value = 0
+
+
+async def _train_backing(
+    dut: Any,
+    pcs: list[int],
+    *,
+    target: int = BRANCH_TARGET,
+    compressed: bool = False,
+    ret: bool = False,
+) -> None:
+    """Train jumps in order, then leave them in the backing BTB only."""
+    for pc in pcs:
+        await _train_btb(
+            dut,
+            pc=pc,
+            target=target,
+            compressed=compressed,
+            ret=ret,
+            jump=True,
+            repeats=1,
+        )
+    for pc in pcs:
+        await _evict_from_fast_btb(dut, pc)
+    # The last jump's update is past the backing BTB's three training stages.
+    for _ in range(2):
+        await _step(dut)
+
+
+async def _backing_targets(dut: Any, pcs: list[int]) -> list[int | None]:
+    """Fetch each PC and return its packet's backing-BTB target, None for a miss.
+
+    Every fetch must miss in the fast BTB.
+    """
+    targets: list[int | None] = []
+    target_bits = len(dut.o_backing_target) // 2
+    for pc in pcs:
+        await _redirect_fence(dut, pc)
+        assert int(dut.u_fetch_btb_2w.o_w0_hit.value) == 0, hex(pc)
+        await _launch_and_present(dut, _SimpleFetchMem({pc: JAL_INSTR}))
+        packet = _read_packet(dut)
+        assert not packet["sel_nop"] and packet["program_counter"] == pc
+        target = (int(dut.o_backing_target.value) & ((1 << target_bits) - 1)) << 1
+        targets.append(target if int(dut.o_backing_hit.value) & 1 else None)
+    _drive_window(dut, word0=NOP_INSTR, served_pc=0, valid=0)
+    return targets
+
+
+@cocotb.test()
+async def test_btb_invalidate_clears_every_backing_btb_set(dut: Any) -> None:
+    """One invalidation empties every backing-BTB set, and jumps train again."""
+    await _reset_with_backing_btb(dut)
+    backing = dut.u_backing_btb
+    pcs = [BASE_PC + 4 * index for index in range(_backing_sets(dut))]
+    await _train_backing(dut, pcs)
+    assert await _backing_targets(dut, pcs) == [BRANCH_TARGET] * len(pcs)
+
+    # Hold fetch in the last set to be cleared, which is then read every cycle.
+    await _redirect_fence(dut, pcs[-1])
+    for _ in range(4):
+        await _step(dut)
+        assert int(dut.o_pc.value) == pcs[-1]
+        assert int(backing.o_win_hit.value) & 1
+
+    # Offer a jump in each of the three cycles before the invalidation, so that
+    # one is in each training stage, and another from the invalidation on.
+    late = [pcs[-1] + 0x800, BASE_PC + 0x800, BASE_PC + 0x810, BASE_PC + 0x820]
+    for pc in late:
+        _drive_from_ex(
+            dut,
+            {
+                "btb_update": 1,
+                "btb_update_pc": pc,
+                "btb_update_target": BRANCH_TARGET,
+                "btb_update_taken": 1,
+                "btb_update_jump": 1,
+            },
+        )
+        if pc != late[-1]:
+            await _step(dut)
+    await _invalidate_btbs(dut, pcs[-1])
+    walk = 0
+    while int(backing.sweep_active.value):
+        assert int(dut.o_pc.value) == pcs[-1]
+        assert int(backing.o_win_hit.value) == 0, walk
+        walk += 1
+        await _step(dut)
+    # The held invalidation keeps the walk at the first set for three cycles.
+    assert walk == 3 + _backing_sets(dut)
+
+    await _evict_from_fast_btb(dut, late[-1])
+    assert await _backing_targets(dut, pcs + late) == [None] * len(pcs + late)
+    await _train_backing(dut, pcs)
+    assert await _backing_targets(dut, pcs) == [BRANCH_TARGET] * len(pcs)
+
+
+# The backing BTB fields that IF gives PD: one lane for each slot, and in the
+# last two one lane for each size of slot 1.
+BACKING_FIELDS = (
+    "o_backing_hit",
+    "o_backing_compressed",
+    "o_backing_return",
+    "o_backing_target",
+    "o_backing_slot2_return_by_size",
+    "o_backing_slot2_target_by_size",
+)
+# Each lane's fields for an entry of _train_backing_pair, and after a clear.
+BACKING_TRAINED = [1, 1, 1, BRANCH_TARGET >> 1, 1, BRANCH_TARGET >> 1]
+BACKING_CLEARED = [0] * len(BACKING_FIELDS)
+
+
+def _backing_fields(dut: Any, lane: int) -> list[int]:
+    """Return one lane of every backing BTB field that IF gives PD."""
+    values = []
+    for name in BACKING_FIELDS:
+        signal = getattr(dut, name)
+        width = len(signal) // 2
+        values.append((int(signal.value) >> (lane * width)) & ((1 << width) - 1))
+    return values
+
+
+async def _train_backing_pair(dut: Any) -> tuple[int, int]:
+    """Train compressed returns that set every backing field of a pair.
+
+    The pair's words are in the last two sets to be cleared. The entry in the
+    first word's upper half is slot 2's when slot 1 is compressed.
+    """
+    second = BASE_PC + 4 * (_backing_sets(dut) - 1)
+    first = second - 4
+    await _train_backing(dut, [first, first + 2, second], compressed=True, ret=True)
+    return first, second
+
+
+@cocotb.test()
+@cocotb.parametrize(debug_mode=[0, 1])
+async def test_backing_btb_clear_hides_uncleared_entries(
+    dut: Any, debug_mode: int
+) -> None:
+    """During the clear IF passes PD no field of an old entry.
+
+    PD reads the return type and target of a jump that misses for its
+    direction-history bit. Entry to Debug Mode clears the table too.
+    """
+    await _reset_with_backing_btb(dut)
+    first, second = await _train_backing_pair(dut)
+
+    async def fetch_pair() -> list[list[int]]:
+        await _redirect_fence(dut, first)
+        mem = _SimpleFetchMem({first: ADD_INSTR_A, second: JAL_INSTR})
+        await _launch_and_present(dut, mem)
+        _check_fetch_slots(dut, (first, ADD_INSTR_A), (second, JAL_INSTR))
+        return [_backing_fields(dut, lane) for lane in range(2)]
+
+    assert await fetch_pair() == [BACKING_TRAINED] * 2
+    dut.i_debug_mode.value = debug_mode
+    await _invalidate_btbs(dut, first)
+    pairs = 0
+    while int(dut.u_backing_btb.sweep_active.value):
+        assert await fetch_pair() == [BACKING_CLEARED] * 2, pairs
+        pairs += 1
+    assert pairs > 100
+    assert await fetch_pair() == [BACKING_CLEARED] * 2
+
+
+@cocotb.test()
+@cocotb.parametrize(queued=[False, True], collapsed=[False, True])
+async def test_btb_invalidate_drops_waiting_backing_response(
+    dut: Any, queued: bool, collapsed: bool
+) -> None:
+    """A response read before an invalidation reaches no packet after it.
+
+    The response waits in F1 for its window or, queued, in the parcel queue
+    behind an older jump. The next fetch then waits for its own window, either
+    launched or, collapsed, still at F0 because the provider was not valid.
+    """
+    await _reset_with_backing_btb(dut)
+    first, second = await _train_backing_pair(dut)
+    older = JAL_INSTR if queued else ADD_INSTR_A
+
+    async def look_up(launch: bool) -> None:
+        """Look up first, whose window then stays away for three cycles."""
+        _drive_window(dut, word0=NOP_INSTR, served_pc=0, valid=launch)
+        await _settle()
+        assert int(dut.f0_launch.value) == launch
+        await _step(dut)
+        _drive_window(dut, word0=NOP_INSTR, served_pc=0, valid=0)
+        await _settle()
+        for _ in range(3):
+            assert int(dut.f1_req_valid_q.value) == launch
+            assert int(dut.collapsed_armed_q.value) == (not launch)
+            _check_fetch_slots(dut)
+            await _step(dut)
+
+    async def present(expected: list[int]) -> None:
+        """Present the window and check the fields of each instruction."""
+        _drive_window(dut, word0=older, word1=JAL_INSTR, served_pc=first)
+        await _settle()
+        if not queued:
+            _check_fetch_slots(dut, (first, older), (second, JAL_INSTR))
+            assert [_backing_fields(dut, lane) for lane in range(2)] == [expected] * 2
+            return
+        # The first jump leaves alone. The queue keeps the second's response.
+        _check_fetch_slots(dut, (first, older))
+        assert _backing_fields(dut, 0) == expected
+        await _step(dut)
+        _drive_window(dut, word0=NOP_INSTR, served_pc=0, valid=0)
+        await _settle()
+        _check_fetch_slots(dut, (second, JAL_INSTR))
+        assert _backing_fields(dut, 0)[:4] == expected[:4]
+
+    # Without an invalidation the waiting response carries the old entries.
+    await _redirect_fence(dut, first)
+    await look_up(True)
+    await present(BACKING_TRAINED)
+    if not queued:
+        await _redirect_fence(dut, first)
+        await look_up(True)
+    await _invalidate_btbs(dut, first)
+    _check_fetch_slots(dut)
+    await look_up(not collapsed)
+    await present(BACKING_CLEARED)
+    assert int(dut.u_backing_btb.sweep_active.value)
+
+
+@cocotb.test()
+async def test_btb_invalidate_restarts_backing_btb_clear(dut: Any) -> None:
+    """An invalidation during the walk, or in its last cycle, starts a full one."""
+    await _reset_with_backing_btb(dut)
+    backing = dut.u_backing_btb
+    last = _backing_sets(dut) - 1
+    pcs = [BASE_PC, BASE_PC + 4 * (last // 2), BASE_PC + 4 * last]
+    for restart in (0, last // 2, last):
+        await _train_backing(dut, pcs)
+        assert await _backing_targets(dut, pcs) == [BRANCH_TARGET] * 3, restart
+        await _invalidate_btbs(dut)
+        for _ in range(3):
+            assert int(backing.sweep_index.value) == 0
+            await _step(dut)
+        while int(backing.sweep_index.value) != restart:
+            await _step(dut)
+        assert int(backing.sweep_active.value)
+        await _invalidate_btbs(dut)
+        assert await _finish_backing_clear(dut) == 3 + _backing_sets(dut), restart
+        assert await _backing_targets(dut, pcs) == [None] * 3, restart
+
+
+@cocotb.test()
+async def test_flush_without_btb_invalidate_keeps_backing_btb(dut: Any) -> None:
+    """A FENCE-class flush alone, as an mstatus SUM or MXR write makes, clears nothing."""
+    await _reset_with_backing_btb(dut)
+    pcs = [BASE_PC, BASE_PC + 4 * (_backing_sets(dut) - 1)]
+    await _train_backing(dut, pcs)
+    for _ in range(3):
+        await _redirect_fence(dut, BRANCH_TARGET)
+        for _ in range(6):
+            assert int(dut.u_backing_btb.sweep_active.value) == 0
+            await _step(dut)
+        assert await _backing_targets(dut, pcs) == [BRANCH_TARGET] * 2
+
+
+@cocotb.test()
+async def test_debug_mode_does_not_train_backing_btb(dut: Any) -> None:
+    """In Debug Mode a jump's update allocates nothing and changes no entry."""
+    await _reset_with_backing_btb(dut)
+    known, unknown = BASE_PC + 8, BASE_PC + 0x20
+    await _train_backing(dut, [known])
+    dut.i_debug_mode.value = 1
+    await _train_backing(dut, [known, unknown], target=PD_TARGET)
+    dut.i_debug_mode.value = 0
+    assert await _backing_targets(dut, [known, unknown]) == [BRANCH_TARGET, None]
+    # Outside Debug Mode both updates take effect.
+    await _train_backing(dut, [known, unknown], target=PD_TARGET)
+    assert await _backing_targets(dut, [known, unknown]) == [PD_TARGET, PD_TARGET]
+
+
+@cocotb.test()
+@cocotb.parametrize(
+    # Debug Mode in the cycle PD requests the refresh and in the next one, when
+    # the registered request reaches the backing BTB.
+    debug_mode=[(0, 0), (0, 1), (1, 0), (1, 1)],
+)
+async def test_debug_mode_does_not_refresh_backing_btb(
+    dut: Any, debug_mode: tuple[int, int]
+) -> None:
+    """A refresh requested in Debug Mode, or just before it, is dropped."""
+    await _reset_with_backing_btb(dut)
+    # Three jumps in one set of two ways. The third replaces the first, unless
+    # a refresh of the first made the second one the replacement victim.
+    stride = 4 * _backing_sets(dut)
+    first, second, third = (BASE_PC + 8 + way * stride for way in range(3))
+    await _train_backing(dut, [first, second])
+
+    dut.i_pd_backing_refresh.value = 1
+    dut.i_pd_backing_refresh_pc.value = first
+    dut.i_debug_mode.value = debug_mode[0]
+    await _step(dut)
+    dut.i_pd_backing_refresh.value = 0
+    dut.i_debug_mode.value = debug_mode[1]
+    await _step(dut)
+    dut.i_debug_mode.value = 0
+    for _ in range(4):
+        await _step(dut)
+
+    await _train_backing(dut, [third])
+    victim = second if debug_mode == (0, 0) else first
+    pcs = [first, second, third]
+    assert await _backing_targets(dut, pcs) == [
+        None if pc == victim else BRANCH_TARGET for pc in pcs
+    ]
 
 
 @cocotb.test()
@@ -3789,7 +4205,7 @@ async def test_collapsed_fetch_trap_hold_pause_preserves_fresh_prediction(
     await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)
 
     # Wait out backing_btb's 512-set reset sweep, then train backing entries at
-    # BASE_PC and BASE_PC + 8 and invalidate the fast BTB so only backing_btb hits.
+    # BASE_PC and BASE_PC + 8 and evict them from the fast BTB so only backing_btb hits.
     for _ in range(520):
         await _step(dut)
     await _train_btb(
@@ -3808,16 +4224,13 @@ async def test_collapsed_fetch_trap_hold_pause_preserves_fresh_prediction(
         jump=True,
         repeats=2,
     )
-    _drive_from_ex(dut, {})
-    for _ in range(4):
-        await _step(dut)
-    dut.i_btb_invalidate.value = 1
-    await _step(dut)
-    dut.i_btb_invalidate.value = 0
+    for pc in (BASE_PC, BASE_PC + 8):
+        await _evict_from_fast_btb(dut, pc)
     for _ in range(4):
         await _step(dut)
 
     await _redirect_fence(dut, BASE_PC)
+    assert int(dut.u_fetch_btb_2w.o_w0_hit.value) == 0
     assert int(dut.f1_req_valid_q.value) == 0
     assert int(dut.collapsed_armed_q.value) == 0
     assert int(dut.f1_pred_fresh_q.value) == 0
@@ -5538,3 +5951,547 @@ async def test_cached_ex_call_redirect_halfword_alignment_policy(dut: Any) -> No
     await _ex_call_redirect(uncached_src, uncached_hw_tgt)
     assert int(dut.pc_realign_allowed.value) == 1
     assert int(dut.o_fetch_need_word1.value) == 0
+
+
+def _tage_matches(lookup: Lookup) -> list[int]:
+    """Return a tagged lookup's matching tables, longest history first."""
+    return [n for n in reversed(TABLES) if lookup[f"hit{n}"]]
+
+
+class _TageStart(NamedTuple):
+    """An instruction IF delivered, with the lookup it carries for training."""
+
+    pc: int
+    slot: int
+    fault: bool
+    lookup: Lookup | None  # None when the lookup did not cover its word
+    owner: int | None  # PC that had allocated its provider's entry at the lookup
+
+    @property
+    def saved(self) -> Lookup:
+        """The lookup of a start whose word was covered."""
+        assert self.lookup is not None
+        return self.lookup
+
+
+class _TageStream:
+    """Fetches from a one-cycle memory and checks every tagged lookup.
+
+    Each clock offers the direction predictor its own history. The indirect
+    predictor's history input numbers the clocks instead, and every window
+    keeps that number with its lookup. So a delivered instruction is compared
+    with a scalar lookup of its PC in the clock that looked up its window. The
+    same clock records which PC had allocated each lookup's providing entry.
+    """
+
+    def __init__(self, dut: Any, words: Mapping[int, int]) -> None:
+        """Start with an empty pipeline and the tables' power-up contents."""
+        self.dut = dut
+        self.mem = _SimpleFetchMem(words)
+        self.predictor = dut.u_tage_predictor
+        self.halfword_key = bool(int(dut.TAGE_HALFWORD_KEY.value))
+        self.model = ScalarTage(self.halfword_key, predictor_row_reader(self.predictor))
+        self.captures: list[dict[int, Lookup]] = []
+        self.bases: list[int] = []  # each capture's first window word
+        # The PC whose training allocated each tagged entry: what lookups see,
+        # what the last training has yet to write, and each capture's providers.
+        self.entry_owners: dict[tuple[int, int, int], int] = {}
+        self._landing_owners: dict[tuple[int, int, int], int] = {}
+        self.capture_owners: list[dict[int, int | None]] = []
+        self.seen: Counter[str] = Counter()
+
+    async def clock(
+        self,
+        hist: int,
+        *,
+        valid: bool = True,
+        stall: bool = False,
+        redirect: int | None = None,
+        training: tuple[_TageStart, dict[str, bool]] | None = None,
+        uncover: int = 0,
+    ) -> list[_TageStart]:
+        """Run one clock and return the instructions PD accepts in it.
+
+        Bit w of uncover makes the captured lookup miss the window's word w.
+        """
+        dut = self.dut
+        if valid:
+            self.mem.present(dut)
+        else:
+            _drive_window(dut, word0=NOP_INSTR, served_pc=0, valid=0)
+        flush = redirect is not None
+        _drive_pipeline_ctrl(dut, {"stall": stall, "flush": flush})
+        dut.i_fence_i_flush.value = int(flush)
+        dut.i_fence_i_target.value = redirect or 0
+        dut.i_tage_hist.value = hist
+        dut.i_itt_hist.value = len(self.captures)
+        dut.i_tage_train_valid.value = int(training is not None)
+        if training is not None:
+            start, outcome = training
+            dut.i_tage_train_lookup.value = _pack_struct(
+                TAGE_LOOKUP_FIELDS, start.saved
+            )
+            dut.i_tage_train_bank.value = pc_word(start.pc) & 1
+            for name, value in outcome.items():
+                getattr(dut, f"i_tage_train_{name}").value = int(value)
+        await _settle()
+
+        starts = [] if flush else self._check_slots()
+        self.seen["held by a stall"] += stall and bool(starts)
+        first = int(dut.pc_tage_lookup.value) << 2
+        lookups = {pc: self.model.lookup(pc, hist) for pc in range(first, first + 8, 2)}
+        owners = {pc: self._provider_owner(pc, found) for pc, found in lookups.items()}
+        # The previous training's rows, and who owns them, land on this edge.
+        self.model.land()
+        self.entry_owners.update(self._landing_owners)
+        self._landing_owners.clear()
+        if training is not None:
+            bank = pc_word(start.pc) & 1
+            self.model.train(start.saved, bank, **outcome)
+            # Only an entry this training allocated is the branch's own. A longer
+            # table can hold the tag already, and a correct prediction writes none.
+            if (table := self.model.allocated) is not None:
+                entry = (table, bank, int(start.saved[f"index{table}"]))
+                self._landing_owners[entry] = start.pc
+        if valid or not int(dut.f1_req_valid_q.value):
+            self.mem.capture_request(dut)
+        await _step(dut)
+        # An uncovered word: change the address the predictor says it looked up.
+        captured = self.predictor.lookup_fresh_q
+        for word in (0, 1):
+            if uncover >> word & 1:
+                # The two words are the register's most significant fields.
+                top_bit = len(captured) - 1 - word * WORD_BITS
+                captured.value = int(captured.value) ^ (1 << top_bit)
+                await _settle()
+                del lookups[first + 4 * word], lookups[first + 4 * word + 2]
+        self.captures.append(lookups)
+        self.capture_owners.append(owners)
+        self.bases.append(first)
+        return [] if stall else starts
+
+    def _provider_owner(self, pc: int, lookup: Lookup) -> int | None:
+        """Return the PC whose training allocated a lookup's providing entry."""
+        tables = _tage_matches(lookup)
+        if not tables:
+            return None
+        index = int(lookup[f"index{tables[0]}"])
+        return self.entry_owners.get((tables[0], pc_word(pc) & 1, index))
+
+    async def fetch(self, hist: int, pc: int, *, stall: int = 0) -> list[_TageStart]:
+        """Redirect to pc and return the instructions of the next few windows.
+
+        A stall lets them queue first instead of bypassing the queue.
+        """
+        await self.clock(hist, redirect=pc)
+        starts = []
+        for clock in range(stall + 6):
+            starts += await self.clock(hist, stall=clock < stall)
+        return starts
+
+    async def train(
+        self, start: _TageStart, *, taken: bool, mispredicted: bool, alt_taken: bool
+    ) -> None:
+        """Commit one branch and let lookups see its writes."""
+        outcome = {"taken": taken, "mispredicted": mispredicted, "alt_taken": alt_taken}
+        await self.clock(0, training=(start, outcome))
+        await self.clock(0)
+
+    def plant(self, word: int, hist: int, table: int, row: Row) -> None:
+        """Write the row that a word's lookup reads in one table."""
+        index = int(word_keys(word, hist)[f"index{table}"])
+        storage = self.predictor.gen_bank[word & 1].gen_table[table - 1]
+        for name in ("lookup", "train"):
+            getattr(storage, f"u_{name}_copy").ram[index].value = row.pack()
+            self.model.rows[name, table, word & 1, index] = row
+
+    def _check_slots(self) -> list[_TageStart]:
+        """Compare both slots with the scalar lookups of their own starts."""
+        dut = self.dut
+        starts = []
+        for slot, (packet_signal, saved_signal, window) in enumerate(
+            (
+                (dut.o_from_if_to_pd, dut.o_tage_slot_lookup, dut.s1_m),
+                (dut.o_from_if_to_pd_2, dut.o_tage_slot_lookup_2, dut.s2_m),
+            )
+        ):
+            packet = _unpack_struct(IF_TO_PD_FIELDS, int(packet_signal.value))
+            if packet["sel_nop"]:
+                continue
+            pc = int(packet["program_counter"])
+            number = int(window.value) & 0xFFFF_FFFF_FFFF_FFFF
+            expected = self.captures[number].get(pc)
+            context = f"slot {slot + 1} at {pc:#x}, lookup {number}"
+            assert bool(int(dut.o_tage_slot_valid.value) >> slot & 1) == (
+                expected is not None
+            ), context
+            if expected is None:
+                assert not packet["tage_valid"], context
+            else:
+                saved = _unpack_struct(TAGE_LOOKUP_FIELDS, int(saved_signal.value))
+                assert saved == expected, context
+                matched = bool(_tage_matches(expected))
+                last_parcel = pc if packet["sel_compressed"] else pc + 2
+                fault = any(self.mem.read_fault(a)[0] for a in (pc, last_parcel))
+                assert packet["fetch_fault"] == fault, context
+                assert packet["tage_valid"] == (matched and not fault), context
+                assert packet["tage_taken"] == expected["taken"], context
+                self.seen["fault on a match"] += matched and fault
+            owner = None if expected is None else self.capture_owners[number][pc]
+            fault = bool(packet["fetch_fault"])
+            starts.append(_TageStart(pc, slot, fault, expected, owner))
+            self._count(slot, packet, number, expected)
+        return starts
+
+    def _count(
+        self, slot: int, packet: dict[str, Any], number: int, expected: Lookup | None
+    ) -> None:
+        """Count the situations this instruction shows."""
+        dut = self.dut
+        name = f"slot {slot + 1}"
+        if expected is None:
+            self.seen[f"{name}: uncovered"] += 1
+            return
+        pc = int(packet["program_counter"])
+        second_word = self.bases[number] != pc & ~3
+        half = "upper" if pc & 2 else "lower"
+        bank = pc >> 2 & 1
+        self.seen[f"{name}: {half} half, bank {bank}, word {second_word + 1}"] += 1
+        if not packet["sel_compressed"] and pc & 2:
+            self.seen[
+                f"{name}: native across {'windows' if second_word else 'words'}"
+            ] += 1
+        tables = _tage_matches(expected)
+        if tables and not expected["taken"]:
+            self.seen[f"{name}: tagged not taken"] += 1
+        if expected["alt_tagged"]:
+            self.seen[f"{name}: shorter alternate"] += 1
+        if pc & 2:
+            lower = _tage_matches(self.captures[number][pc & ~3])
+            if lower and not tables:
+                self.seen[f"{name}: only the lower half matches"] += 1
+            if tables and not lower:
+                self.seen[f"{name}: only the upper half matches"] += 1
+            if tables and lower:
+                self.seen[f"{name}: the lower half predicts the opposite"] += (
+                    expected["taken"] != self.captures[number][pc & ~3]["taken"]
+                )
+        if not int(dut.q_count_ge2.value):
+            source = "partial" if int(dut.q_count_eq1.value) else "empty"
+            self.seen[f"{name}: {source} bypass"] += 1
+            if int(dut.f1_collapsed_accept.value):
+                self.seen[f"{name}: bypass of an unlaunched request"] += 1
+            elif not int(dut.f1_pred_fresh_q.value):
+                self.seen[f"{name}: bypass of a held lookup"] += 1
+        else:
+            windows = "two windows" if int(dut.s2_uses_meta1.value) else "one window"
+            self.seen[f"{name}: queued, {windows}"] += 1
+            queue = dut.u_parcel_queue
+            if int(queue.tail_q.value) < int(queue.head_q.value):
+                self.seen[f"{name}: wrapped queue"] += 1
+
+
+def _tage_program(rng: random.Random, start: int, words: int) -> dict[int, int]:
+    """Return random instructions by PC, mostly conditional branches."""
+    program: dict[int, int] = {}
+    pc = start
+    while pc < start + 4 * words:
+        instr = rng.choices(
+            (COMPRESSED_BEQZ, BRANCH_INSTR, COMPRESSED_ADDIW, ADD_INSTR_A),
+            weights=(5, 2, 2, 2),
+        )[0]
+        program[pc] = instr
+        pc += 2 if instr & 3 != 3 else 4
+    return program
+
+
+def _program_words(program: Mapping[int, int]) -> dict[int, int]:
+    """Return a program's memory words, with c.nop between instructions."""
+    parcels: dict[int, int] = {}
+    for pc, instr in program.items():
+        parcels[pc] = instr & 0xFFFF
+        if instr & 3 == 3:
+            parcels[pc + 2] = instr >> 16
+    return {
+        pc & ~3: _word(
+            lo=parcels.get(pc & ~3, COMPRESSED_NOP),
+            hi=parcels.get(pc | 2, COMPRESSED_NOP),
+        )
+        for pc in parcels
+    }
+
+
+@cocotb.test()
+async def test_tage_lookups_match_a_scalar_predictor(dut: Any) -> None:
+    """Every delivered instruction carries and trains the lookup of its own start.
+
+    Two short programs whose words share table rows run through random waits,
+    stalls and redirects. Their branches train later, in order. Neighbouring
+    branches have opposite outcomes, so entries are allocated, used and lost
+    all the time.
+    """
+    rng = random.Random(0x1F5)
+    await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)
+    # PC bits 13 and 4 cancel in every table's index and change the tag.
+    regions = (BASE_PC, BASE_PC ^ (1 << 13))
+    program: dict[int, int] = {}
+    for region in regions:
+        program.update(_tage_program(rng, region, 12))
+    stream = _TageStream(dut, _program_words(program))
+    model, seen = stream.model, stream.seen
+    hists = [rng.getrandbits(128) for _ in range(2)]
+    waiting: list[_TageStart] = []
+    gap_rate = stall_rate = train_rate = 0.0
+    finished = False
+
+    for clock in range(12000):
+        if clock % 64 == 0:
+            gap_rate = rng.choice((0.0, 0.0, 0.3, 0.6))
+            stall_rate = rng.choice((0.0, 0.0, 0.4, 0.9))
+            train_rate = rng.choice((0.0, 0.3, 1.0))
+        redirect = None
+        if finished or rng.random() < 0.05:
+            redirect = rng.choice(list(program))
+            seen["flush of a full queue"] += bool(int(dut.f0_stop_fetch.value))
+            faulting = rng.choice(list(program)) & ~3
+            stream.mem.faults = {faulting: (1, 1)} if rng.random() < 0.3 else {}
+
+        training = None
+        if waiting and rng.random() < train_rate:
+            start = waiting.pop(0)
+            lookup = start.saved
+            tables = _tage_matches(lookup)
+            bank = pc_word(start.pc) & 1
+            for n in tables[:1]:
+                row = model.row("train", n, bank, int(lookup[f"index{n}"]))
+                lost = not row.valid or row.tag != lookup[f"tag{n}"]
+                seen["provider lost before training"] += lost
+                seen["provider lost to the other half"] += (
+                    lost and row.tag == int(lookup[f"tag{n}"]) ^ 1
+                )
+            base = bool(start.pc & 4)
+            taken = bool(start.pc >> 1 & 1) ^ bool(start.pc >> 4 & 1)
+            taken ^= rng.random() < 0.3
+            alternate = lookup["alt_tagged_taken"] if lookup["alt_tagged"] else base
+            outcome = {
+                "taken": taken,
+                "mispredicted": taken != (lookup["taken"] if tables else base),
+                "alt_taken": bool(alternate),
+            }
+            training = (start, outcome)
+
+        accepted = await stream.clock(
+            rng.choice(hists),
+            valid=rng.random() >= gap_rate,
+            stall=rng.random() < stall_rate,
+            redirect=redirect,
+            training=training,
+            uncover=rng.randrange(1, 4) if rng.random() < 0.03 else 0,
+        )
+        if training is not None and model.allocated is not None:
+            half = "upper" if start.pc & 2 else "lower"
+            seen[f"{half} half allocated after a miss"] += not tables
+        finished = any(start.pc not in program for start in accepted)
+        for start in accepted:
+            if start.lookup is None:
+                continue
+            if start.owner == start.pc:
+                half = "upper" if start.pc & 2 else "lower"
+                seen[f"{half} half predicted by its own entry"] += 1
+            branch = program.get(start.pc) in (COMPRESSED_BEQZ, BRANCH_INSTR)
+            if branch and not start.fault and len(waiting) < 32:
+                waiting.append(start)
+
+    for _ in range(2):
+        await stream.clock(0, valid=False)
+    read_row = predictor_row_reader(stream.predictor)
+    for key, row in model.rows.items():
+        assert read_row(*key) == row.pack(), key
+    for event, count in sorted(seen.items()):
+        dut._log.info("%6d  %s", count, event)
+
+    required = {
+        f"slot {slot}: {half} half, bank {bank}, word {word}"
+        for slot in (1, 2)
+        for half in ("lower", "upper")
+        for bank in (0, 1)
+        for word in (1, 2)
+    }
+    required |= {
+        f"slot {slot}: {event}"
+        for slot in (1, 2)
+        for event in (
+            "native across words",
+            "native across windows",
+            "empty bypass",
+            "partial bypass",
+            "bypass of a held lookup",
+            "bypass of an unlaunched request",
+            "queued, one window",
+            "queued, two windows",
+            "wrapped queue",
+            "tagged not taken",
+            "shorter alternate",
+            "uncovered",
+        )
+    }
+    required |= {
+        "held by a stall",
+        "flush of a full queue",
+        "fault on a match",
+        "lower half allocated after a miss",
+        "upper half allocated after a miss",
+        "lower half predicted by its own entry",
+        "upper half predicted by its own entry",
+        "provider lost before training",
+    }
+    if stream.halfword_key:
+        required |= {
+            "slot 1: only the lower half matches",
+            "slot 1: only the upper half matches",
+            "slot 2: only the lower half matches",
+            "slot 2: only the upper half matches",
+            "slot 1: the lower half predicts the opposite",
+            "provider lost to the other half",
+        }
+    assert not (missing := sorted(event for event in required if not seen[event])), (
+        missing
+    )
+
+
+@cocotb.test()
+async def test_opposite_compressed_branches_of_one_word(dut: Any) -> None:
+    """Two compressed branches of one word learn opposite directions.
+
+    With the halfword key each of them misses, allocates and then hits an
+    entry of its own. Without it the second branch's entry provides for both.
+    """
+    await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)
+    for word_pc in (BASE_PC + 8, BASE_PC + 12):
+        for lower_taken in (True, False):
+            stream = _TageStream(
+                dut,
+                _program_words(
+                    {word_pc: COMPRESSED_BEQZ, word_pc + 2: COMPRESSED_BEQZ}
+                ),
+            )
+            key = stream.halfword_key
+            word = pc_word(word_pc)
+            hist = 0x5A5_0F0F * (1 + lower_taken)
+            keys = word_keys(word, hist)
+            for n in TABLES:
+                stream.plant(word, hist, n, Row(0, 0, 0, 0))
+
+            async def branches(
+                stream: _TageStream = stream, hist: int = hist, word_pc: int = word_pc
+            ) -> list[_TageStart]:
+                """Fetch both branches: the lower one in slot 2, then the upper one."""
+                starts = await stream.fetch(hist, word_pc - 2)
+                assert [start.pc - word_pc for start in starts[:3]] == [-2, 0, 2]
+                assert [start.slot for start in starts[:3]] == [0, 1, 0]
+                return starts[1:3]
+
+            # Both miss. Each saves its own tag in every table.
+            lower, upper = await branches()
+            for start, tag_flip in ((lower, 0), (upper, int(key))):
+                assert not _tage_matches(start.saved)
+                for n in TABLES:
+                    assert start.saved[f"tag{n}"] == int(keys[f"tag{n}"]) ^ tag_flip
+
+            # The lower branch allocates T1, and its entry becomes useful.
+            await stream.train(
+                lower, taken=lower_taken, mispredicted=True, alt_taken=not lower_taken
+            )
+            lower, upper = await branches()
+            assert _tage_matches(lower.saved) == [1]
+            assert lower.saved["taken"] == lower_taken
+            assert _tage_matches(upper.saved) == ([] if key else [1])
+            await stream.train(
+                lower, taken=lower_taken, mispredicted=False, alt_taken=not lower_taken
+            )
+
+            # The upper branch allocates T2. Only its own fetches find the entry.
+            await stream.train(
+                upper, taken=not lower_taken, mispredicted=True, alt_taken=lower_taken
+            )
+            lower, upper = await branches()
+            assert _tage_matches(upper.saved) == ([2] if key else [2, 1])
+            assert upper.saved["taken"] != lower_taken
+            assert _tage_matches(lower.saved) == ([1] if key else [2, 1])
+            assert (lower.saved["taken"] == lower_taken) == key
+            if not key:
+                continue
+
+            # The lower branch mispredicts and takes the T2 row before the upper
+            # branch commits, so that commit leaves the row alone.
+            await stream.train(
+                lower,
+                taken=not lower_taken,
+                mispredicted=True,
+                alt_taken=lower_taken,
+            )
+            row = stream.model.row("train", 2, word & 1, int(keys["index2"]))
+            assert row.valid and row.tag == keys["tag2"]
+            await stream.train(
+                upper, taken=not lower_taken, mispredicted=False, alt_taken=lower_taken
+            )
+            assert row == stream.model.row("train", 2, word & 1, int(keys["index2"]))
+            lower, upper = await branches()
+            assert not _tage_matches(upper.saved)
+            assert _tage_matches(lower.saved) == [2, 1]
+            assert lower.saved["taken"] != lower_taken
+            assert lower.saved["alt_tagged_taken"] == lower_taken
+
+
+@cocotb.test()
+async def test_slot_two_predicts_from_its_own_halfword(dut: Any) -> None:
+    """Slot 2's prediction is that of the halfword its instruction starts in.
+
+    IF selects it for a compressed and for a native slot 1 before it knows
+    which one applies. The branch's word has a T1 entry for its lower half and
+    an opposite T2 entry for its upper half.
+    """
+    await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)
+    hist = 0xC3C3_1234
+    for window_pc in (BASE_PC, BASE_PC + 4):
+        for first_offset, first_instr in (
+            (0, COMPRESSED_ADDIW),
+            (2, COMPRESSED_ADDIW),
+            (0, ADD_INSTR_A),
+            (2, ADD_INSTR_A),
+        ):
+            first_pc = window_pc + first_offset
+            branch_pc = first_pc + (2 if first_instr == COMPRESSED_ADDIW else 4)
+            upper = bool(branch_pc & 2)
+            for branch in (COMPRESSED_BEQZ, BRANCH_INSTR):
+                for lower_taken in (True, False):
+                    for stall in (0, 3):
+                        stream = _TageStream(
+                            dut,
+                            _program_words({first_pc: first_instr, branch_pc: branch}),
+                        )
+                        key = stream.halfword_key
+                        word = pc_word(branch_pc)
+                        keys = word_keys(word, hist)
+                        for n, tag_flip, taken in (
+                            (1, 0, lower_taken),
+                            (2, 1, not lower_taken),
+                        ):
+                            tag = int(keys[f"tag{n}"]) ^ tag_flip
+                            ctr = 7 if taken else 0
+                            stream.plant(word, hist, n, Row(1, tag, ctr, 0))
+                        for n in (3, 4):
+                            stream.plant(word, hist, n, Row(0, 0, 0, 0))
+
+                        starts = await stream.fetch(hist, first_pc, stall=stall)
+                        assert [start.pc for start in starts[:2]] == [
+                            first_pc,
+                            branch_pc,
+                        ]
+                        if starts[1].slot == 0:
+                            # The branch's second parcel came with a later window.
+                            assert branch == BRANCH_INSTR and not stall
+                        lookup = starts[1].saved
+                        own_entry = key and upper
+                        assert _tage_matches(lookup) == ([2] if own_entry else [1])
+                        assert lookup["taken"] == (lower_taken != own_entry)

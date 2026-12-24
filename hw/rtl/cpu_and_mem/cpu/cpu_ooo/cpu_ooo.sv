@@ -1142,6 +1142,7 @@ module cpu_ooo #(
       .i_fence_i_flush(fence_i_flush),
       .i_fence_i_target(fence_i_target_pc),
       .i_btb_invalidate(btb_invalidate),
+      .i_debug_mode(csr_debug_mode),
       .i_disable_branch_prediction(disable_branch_prediction_ooo),
       .i_fetch_trap_hold(fetch_trap_hold_q),
       // Bimodal direction-predictor training (conditional branches only, see
@@ -1200,6 +1201,14 @@ module cpu_ooo #(
   // Stage 2: Pre-Decode (PD)
   // ===========================================================================
 
+  // PD may use a backing BTB or ITTAGE hit, or send a return that neither BTB
+  // knows to the return stack's top. The external disable and Debug Mode mask
+  // all three; PD can still redirect on bimodal or tagged direction
+  // predictions. The serializing CSRs that also disable prediction need no
+  // term: each stalls PD, which captures nothing in a stalled cycle.
+  logic pd_jump_predict_ok;
+  assign pd_jump_predict_ok = !i_disable_branch_prediction && !csr_debug_mode;
+
   pd_stage #(
       .XLEN(XLEN)
   ) pd_stage_inst (
@@ -1209,16 +1218,15 @@ module cpu_ooo #(
       .o_from_pd_to_id(from_pd_to_id),
       .i_from_if_to_pd_2(from_if_to_pd_2),
       .o_from_pd_to_id_2(from_pd_to_id_2),
-      // The external disable masks backing BTB and ITTAGE hits in PD. PD
-      // can still redirect on bimodal or tagged direction predictions.
-      .i_backing_hit(if_backing_hit & {2{!i_disable_branch_prediction}}),
+      .i_backing_hit(if_backing_hit & {2{pd_jump_predict_ok}}),
       .i_backing_compressed(if_backing_compressed),
       .i_backing_return(if_backing_return),
       .i_backing_target(if_backing_target),
       .i_backing_slot2_return_by_size(if_backing_slot2_return_by_size),
       .i_backing_slot2_target_by_size(if_backing_slot2_target_by_size),
-      .i_itt_hit(if_itt_hit & {2{!i_disable_branch_prediction}}),
+      .i_itt_hit(if_itt_hit & {2{pd_jump_predict_ok}}),
       .i_itt_target(if_itt_target),
+      .i_jump_predict_ok(pd_jump_predict_ok),
       .o_pd_redirect(pd_redirect),
       .o_pd_redirect_taken(pd_redirect_taken),
       .o_pd_redirect_target(pd_redirect_target),
@@ -2711,11 +2719,11 @@ module cpu_ooo #(
   assign fence_class_quiesce = translation_csr_commit_shadow || fence_i_flush;
   assign o_fence_i_flush = fence_i_flush;
 
-  // Invalidate the BTB wherever the code or the address space under its
+  // Invalidate both BTBs wherever the code or the address space under their
   // entries may have changed, always in a full-flush cycle:
-  //   - the FENCE-class flush of a FENCE.I, an SFENCE.VMA or a satp write
+  //   - the FENCE-class flush of a FENCE.I, an SFENCE.VMA or a satp access
   //     (btb_invalidate_q). The frequent mstatus/sstatus writes (SUM/MXR
-  //     around user copies) keep the BTB. The translation CSR's commit is on
+  //     around user copies) keep both. The translation CSR's commit is on
   //     rob_commit during its shadow cycle; registering here aligns the pulse
   //     with fence_i_flush;
   //   - a trap or xRET that switched fetch between bare and Sv39 addresses
@@ -4501,7 +4509,8 @@ module cpu_ooo #(
   assign tage_slot_bank[0] = from_if_to_pd.program_counter[2];
   assign tage_slot_bank[1] = from_if_to_pd_2.program_counter[2];
   assign tage_base_taken[0] = from_if_to_pd.btb_predicted_taken || from_if_to_pd.bp_dir_taken;
-  assign tage_base_taken[1] = from_if_to_pd_2.btb_predicted_taken;
+  assign tage_base_taken[1] = from_if_to_pd_2.btb_predicted_taken ||
+                              (riscv_pkg::Slot2BimodalFallback && from_if_to_pd_2.bp_dir_taken);
 
   // Dispatch's tags and branch types, and its allocations registered.
   always_ff @(posedge i_clk) begin
@@ -6691,6 +6700,11 @@ module cpu_ooo #(
   always_ff @(posedge i_clk) begin
     if (!rst_self && next_pc_reset_seen_q) begin
       p_btb_invalidate_with_full_flush : assert (!btb_invalidate || flush_all);
+      // PD's jump-prediction mask omits the serializing CSRs that disable
+      // prediction in IF, because PD captures nothing while one is in flight.
+      p_pd_predict_mask_exact :
+      assert (!(csr_in_flight || serializing_alloc_fire) ||
+              pipeline_ctrl.stall || pipeline_ctrl.flush);
     end
   end
 `endif
@@ -7319,6 +7333,18 @@ module cpu_ooo #(
   // here so standalone decoder fixtures can still exercise disabled words.
   if (!riscv_pkg::Bf16ConfigValid || (riscv_pkg::VectorZvfbfmin && !VECTOR)) begin : gen_bad_bf16
     $fatal(1, "Invalid BF16 switches or missing vector, conversion or MAC prerequisites");
+  end
+  // These options have hardware only in a 256-bit vector unit. Any other core
+  // would leave them out silently, so reject the request.
+  localparam bit VectorFpOptions = VECTOR && VLEN == 256;
+  if (VEC_FP_ROLLING && !VectorFpOptions) begin : gen_bad_fp_rolling
+    $fatal(1, "FROST_VEC_FP_ROLLING=1 requires the vector unit at VLEN 256");
+  end
+  if (VEC_DOT_FP_PAIR && !(VectorFpOptions && riscv_pkg::VectorDot4)) begin : gen_bad_dot_fp_pair
+    $fatal(1, "FROST_DOT_FP_PAIR=1 requires packed dots and the vector unit at VLEN 256");
+  end
+  if (riscv_pkg::VectorBf16Rolling && !VectorFpOptions) begin : gen_bad_bf16_rolling
+    $fatal(1, "FROST_VECTOR_BF16_ROLLING=1 requires the vector unit at VLEN 256");
   end
   if (VECTOR) begin : gen_vector_unit
     if (DECODED_QUEUE_DEPTH == 0) begin : gen_vector_needs_queue

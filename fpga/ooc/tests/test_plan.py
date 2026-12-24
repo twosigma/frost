@@ -23,6 +23,7 @@ import pytest
 
 from fpga.ooc import manifest as mf
 from fpga.ooc.variants import (
+    OPTIONS,
     Case,
     Features,
     comparisons,
@@ -86,6 +87,133 @@ def test_rejected(case):
     """Reject inactive, unsupported and incorrectly typed settings."""
     with pytest.raises(ValueError):
         case.flags(Features())
+
+
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        ({}, []),
+        ({"rolling": 0}, ["FROST_VEC_FP_ROLLING=0"]),
+        ({"rolling": 1}, ["FROST_VEC_FP_ROLLING=1"]),
+        ({"dot_pair": 0}, ["FROST_DOT_FP_PAIR=0"]),
+        ({"dot_pair": 1}, ["FROST_DOT_FP_PAIR=1"]),
+        (
+            {"bf16": 0},
+            ["FROST_ZFBFMIN=0", "FROST_VECTOR_ZVFBFMIN=0", "FROST_VECTOR_ZVFBFWMA=0"],
+        ),
+        (
+            {"bf16": 1},
+            ["FROST_ZFBFMIN=0", "FROST_VECTOR_ZVFBFMIN=1", "FROST_VECTOR_ZVFBFWMA=0"],
+        ),
+        (
+            {"rolling": 1, "bf16": 2, "bf16_rolling": 1},
+            [
+                "FROST_VEC_FP_ROLLING=1",
+                "FROST_ZFBFMIN=1",
+                "FROST_VECTOR_ZVFBFMIN=1",
+                "FROST_VECTOR_ZVFBFWMA=1",
+                "FROST_VECTOR_BF16_ROLLING=1",
+            ],
+        ),
+    ],
+)
+def test_option_defines(options, expected):
+    """A requested option adds its own macros and changes nothing else."""
+    defines, params = Case(6).flags(EVERY)
+    assert Case(6, **options).flags(EVERY) == (defines + expected, params)
+
+
+def test_options_match_the_board_build():
+    """The options use the board build's switches, and BF16 rows the RTL accepts."""
+    from fpga.build.build_reports import FP_SWITCHES
+    from fpga.common.bf16 import Profile
+
+    macros = [macro for option in OPTIONS.values() for macro in option]
+    # These have no option here. Zvfh is the one switch that is on by default.
+    other = [
+        "FROST_VECTOR_ZVFH",
+        "FROST_VEC_EARLY_LOAD",
+        "FROST_VEC_STRIDE_SPAN",
+        "FROST_VEC_FAST_TURN",
+    ]
+    assert sorted([*macros, *other]) == sorted(FP_SWITCHES)
+    for level, rolling in ((0, None), (1, None), (1, 1), (2, 0), (2, 1)):
+        defines, _ = Case(6, bf16=level, bf16_rolling=rolling).flags(EVERY)
+        settings = dict(
+            d.split("=") for d in defines if d.startswith("FROST_") and "=" in d
+        )
+        profile = Profile.from_env(settings, vector=True)
+        assert profile.row == ("000", "010", "111")[level]
+        assert profile.rolling == bool(rolling)
+
+
+@pytest.mark.parametrize("h", [h for h in range(1, 10) if h != 6])
+@pytest.mark.parametrize("option", OPTIONS)
+def test_options_belong_to_h6(h, option):
+    """No other cut accepts an option, even with BF16 also requested."""
+    for value in (0, 1):
+        for extra in ({}, {"bf16": 1}):
+            with pytest.raises(ValueError, match="unsupported"):
+                Case(h, **{**extra, option: value}).flags(EVERY)
+
+
+@pytest.mark.parametrize(
+    "options,missing",
+    [
+        # The source does not read the macro.
+        ({"rolling": 1}, "has_rolling"),
+        ({"rolling": 0}, "has_rolling"),
+        ({"dot_pair": 1}, "has_dot_pair"),
+        ({"bf16": 1}, "has_bf16"),
+        ({"bf16": 1, "bf16_rolling": 1}, "has_bf16"),
+        # The logic exists only at 256 bits.
+        ({"rolling": 1, "width": 128}, None),
+        ({"rolling": 0, "width": 512}, None),
+        ({"dot_pair": 1, "width": 512}, None),
+        ({"bf16": 1, "bf16_rolling": 1, "width": 128}, None),
+        # BF16 rolling needs the conversions.
+        ({"bf16_rolling": 0}, None),
+        ({"bf16_rolling": 1}, None),
+        ({"bf16": 0, "bf16_rolling": 1}, None),
+        # Values and types.
+        ({"rolling": 2}, None),
+        ({"dot_pair": -1}, None),
+        ({"bf16": 3}, None),
+        ({"rolling": True}, None),
+        ({"bf16": "1"}, None),
+    ],
+)
+def test_options_rejected(options, missing):
+    """Refuse an option that would be ignored, or that has no such value."""
+    features = replace(EVERY, **{missing: False}) if missing else EVERY
+    with pytest.raises(ValueError):
+        Case(6, **options).flags(features)
+
+
+def test_option_capabilities(monkeypatch):
+    """A source supports an option only when it reads every one of its macros."""
+    filelist = mf.filelist
+    package = mf.NARROW[0]
+    rolling = "`ifdef FROST_VEC_FP_ROLLING"
+    pair = f"`ifdef FROST_DOT_FP_PAIR\n`endif\n{rolling}"
+
+    def supported(path, old, new):
+        def edited(root, h):
+            sources, incdirs, files = filelist(root, h)
+            assert files[path].count(old) == 1
+            return sources, incdirs, files | {path: files[path].replace(old, new)}
+
+        monkeypatch.setattr(mf, "filelist", edited)
+        f = mf.capabilities(ROOT)[0]
+        return f.has_rolling, f.has_dot_pair, f.has_bf16
+
+    actual = supported(mf.VEC_PKG, rolling, rolling)
+    assert actual[0] and actual[2]
+    assert supported(mf.VEC_PKG, rolling, f"// {rolling}") == (False, *actual[1:])
+    assert supported(mf.VEC_PKG, rolling, pair)[1]
+    for macro in (*OPTIONS["bf16"], *OPTIONS["bf16_rolling"]):
+        line = f"`ifdef {macro}"
+        assert supported(package, line, f"{line}_X") == (*actual[:2], False)
 
 
 def test_substitutions():
@@ -173,7 +301,7 @@ def staged_case(out, c):
             revision="a" * 40,
             tree="b" * 40,
             parents=[],
-            inputs=mf.hashes(ROOT, mf.NARROW),
+            inputs=mf.hashes(ROOT, mf.filelist(ROOT, c.h)[0]),
         ),
         role="trial",
         comparison="fixture",
@@ -274,11 +402,11 @@ def test_return_stack_depth(depth):
         with pytest.raises(ValueError, match="return stack depth"):
             mf.return_stack_depth(comment)
     # The fetch view's totals at each depth.
-    assert mf.expected_counts(Case(8), Features()) == (63, 34, 1954, 1613)
+    assert mf.expected_counts(Case(8), Features()) == (64, 34, 1955, 1613)
     assert mf.expected_counts(Case(8), Features(has_deep_ras=True)) == (
-        63,
+        64,
         34,
-        1956,
+        1957,
         1617,
     )
     # The pointer and the count each gain a bit in every packet.
@@ -402,6 +530,20 @@ def test_focused_stage(tmp_path, h):
         assert not [port for port in plan["ports"] if "fast_read" in port]
         pbmt = int(f.has_uncached_pbmt)
         assert plan["counts"] == [n + pbmt for n in (65, 66, 1071, 4574)]
+
+
+@pytest.mark.parametrize("case", [Case(4, any_free=0), Case(7, any_free=1)])
+def test_any_free_stage(tmp_path, case):
+    """Stage an ANY_FREE view from the repository's sources.
+
+    The override attaches to the last parameter of the memory unit's
+    instance, so a parameter added after it would stop the variant.
+    """
+    f, modules, _ = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
+    plan = mf.stage(ROOT, tmp_path, case, f, modules)
+    (unit,) = plan["edits"]
+    assert unit.endswith("/vec_unit.sv")
+    assert f".ANY_FREE({case.any_free})" in (tmp_path / unit).read_text()
 
 
 @pytest.mark.parametrize(
@@ -790,17 +932,72 @@ effective_exclusion na
 effective_frequency na
 period 3.103030303
 """
+# The same for h6, before it had floating-point options.
+SEALED_H6_VARIANT = """\
+h 6
+div 1
+split 0
+dual 0
+por 0
+ddr 30
+trap 0
+strict 0
+misses 8
+beat 64
+width 256
+cached_tier 1
+prefetch 3
+keys default
+fill default
+cross default
+any_free default
+pairing default
+probe default
+overlap default
+has_keys 1
+has_vector 1
+has_pairing 0
+has_filter 0
+has_overlap 1
+has_reset_hold 1
+has_exclusion 1
+has_vector_events 1
+has_uncached_pbmt 1
+effective_keys na
+effective_fill na
+effective_cross na
+effective_any_free 1
+effective_sideband 80
+effective_pairing na
+effective_probe na
+effective_overlap na
+effective_reset_hold na
+effective_exclusion na
+effective_frequency na
+period 3.103030303
+"""
 
 
-def test_default_scalars_are_unchanged():
+@pytest.mark.parametrize(
+    "c,later,sealed",
+    [
+        (Case(1), (), SEALED_H1_VARIANT),
+        (
+            Case(6),
+            ("has_vector_events", "has_uncached_pbmt", "has_rolling", "has_bf16"),
+            SEALED_H6_VARIANT,
+        ),
+    ],
+)
+def test_default_scalars_are_unchanged(c, later, sealed):
     """A default plan writes the same scalar bytes as earlier format-2 stages."""
-    c = Case(1)
     f = Features(
         has_keys=True,
         has_vector=True,
         has_overlap=True,
         has_reset_hold=True,
         has_exclusion=True,
+        **dict.fromkeys(later, True),
     )
     defines, params = c.flags(f)
     plan = dict(
@@ -823,7 +1020,69 @@ def test_default_scalars_are_unchanged():
         plan=plan,
     )
     scalars = mf.projections(case, "discover")["variant"]
-    assert mf.lines(scalars) == SEALED_H1_VARIANT.encode()
+    assert mf.lines(scalars) == sealed.encode()
+
+
+def test_option_projection(tmp_path):
+    """A requested option reaches the files that the native flow reads."""
+    options = {"rolling": 1, "bf16": 2, "bf16_rolling": 0}
+    case = staged_case(tmp_path, Case(6, **options))
+    approval = mf.freeze(tmp_path, case, "discover")
+    assert mf.inventory(tmp_path, approval)[0] == case
+    scalars = dict(line.split() for line in (tmp_path / "variant").open())
+    assert {k: int(v) for k, v in scalars.items() if k in OPTIONS} == options
+    assert not scalars.keys() & {"has_rolling", "has_dot_pair", "has_bf16"}
+    defines = (tmp_path / "defines").read_text().splitlines()
+    assert defines == Case(6, **options).flags(EVERY)[0]
+
+    def without(part, name):
+        return {part: {k: v for k, v in case[part].items() if k != name}}
+
+    plan = case["plan"]
+    fewer = [d for d in plan["defines"] if d != "FROST_VEC_FP_ROLLING=1"]
+    for change, reason in (
+        ({"shape": {**case["shape"], "rolling": 0}}, "flags"),
+        (without("shape", "rolling"), "flags"),
+        ({"plan": {**plan, "defines": fewer}}, "flags"),
+        (without("capabilities", "has_rolling"), "unsupported rolling=1"),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            mf.projections({**case, **change}, "discover")
+
+
+def test_option_owner_checks():
+    """The lint stage compares each requested option with the executor's constants."""
+    plan = dict(counts=[0] * 4, ports=[])
+    assert "vec_fp_exec" not in mf.owner_checks(Case(6), EVERY, plan)
+    c = Case(6, rolling=1, dot_pair=0, bf16=1, bf16_rolling=1)
+    assert mf.owner_checks(c, EVERY, plan)["vec_fp_exec"] == {
+        "Rolling": 1,
+        "Pair": 0,
+        "Bf16Rolling": 1,
+        "riscv_pkg::Bf16ConfigValid": 1,
+        "riscv_pkg::VectorZvfbfmin": 1,
+        "riscv_pkg::Bf16Mac": 0,
+    }
+
+
+def test_stage_before_options_revalidates(tmp_path):
+    """A stage sealed before the h6 options existed still passes inventory."""
+    case = staged_case(tmp_path, Case(6))
+    later = {*OPTIONS, "has_rolling", "has_dot_pair", "has_bf16"}
+    del case["id"]
+    for part in ("shape", "capabilities"):
+        case[part] = {k: v for k, v in case[part].items() if k not in later}
+    case["id"] = "h6-div1-" + mf.digest(mf.canonical(case))
+    approval = mf.freeze(tmp_path, case, "discover")
+    assert mf.inventory(tmp_path, approval)[0] == case
+    # Every earlier field is still required, and no other field is accepted.
+    for part, name in (("shape", "overlap"), ("capabilities", "has_overlap")):
+        partial = {k: v for k, v in case[part].items() if k != name}
+        with pytest.raises(ValueError, match="missing fields"):
+            mf.projections({**case, part: partial}, "discover")
+        for changed in (partial, {**case[part], "other": None}):
+            with pytest.raises(ValueError, match=part):
+                mf.validate_schema("case", {**case, part: changed})
 
 
 def test_earlier_default_stage_revalidates(tmp_path):
@@ -963,7 +1222,7 @@ def stage_before_depth(out, h, depth=8):
     return dict(
         format=2,
         top=c.top,
-        shape=asdict(c),
+        shape={k: v for k, v in asdict(c).items() if k not in OPTIONS},
         capabilities=dict(CAPABILITIES_BEFORE_DEPTH),
         plan=plan,
         receiver=dict(
@@ -1025,12 +1284,19 @@ def seal_discovery(out, case, approval, extra=()):
     return mf.digest(mf.canonical(receipt)), receipt
 
 
+@pytest.mark.parametrize("options", [False, True])
 @pytest.mark.parametrize("h", [1, 8])
-def test_stage_before_depth_revalidates(tmp_path, monkeypatch, h):
-    """A plan without has_deep_ras passes the inventory command and its receipt."""
+def test_stage_before_depth_revalidates(tmp_path, monkeypatch, h, options):
+    """A plan without has_deep_ras passes the inventory command and its receipt.
+
+    The scripts that wrote it can have had the h6 options or not.
+    """
     from fpga.ooc import pair, views
 
     case = stage_before_depth(tmp_path, h)
+    if options:
+        case["shape"].update(dict.fromkeys(OPTIONS))
+        case["capabilities"].update(has_rolling=True, has_dot_pair=True, has_bf16=True)
     manifest, approval = approve(tmp_path, case)
     record = (tmp_path / "variant.json").read_bytes()
     command = ["views.py", "inventory", "--out", str(tmp_path), "--approved", approval]

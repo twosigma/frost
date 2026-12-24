@@ -18,6 +18,8 @@ The program buffer is code at fixed addresses that the debugger rewrites
 between commands, with no FENCE.I. A taken BTB entry left by a branch in one
 command's buffer must not redirect the instruction that replaces it: that
 instruction is not control flow, so nothing would correct the redirect.
+
+PD must also see no backing-BTB or indirect-target hit in Debug Mode.
 """
 
 from typing import Any
@@ -34,10 +36,15 @@ from cocotb_tests.debug.test_debug_progbuf import (
     _trace_commands,
 )
 from cocotb_tests.test_real_program import takes_last_edge
+from encoders.instruction_encode import enc_i_jalr
 
 # Runs of the branch program: enough to train the BTB entry taken.
 TRAIN_RUNS = 4
+# Runs of the indirect-jump program: enough to repeat the path history that the
+# shortest indirect-target table reads.
+JUMP_RUNS = 12
 SCRATCH = 5  # t0
+JUMP_BASE = 6  # t1
 
 
 def beq(rs1: int, rs2: int, offset: int) -> int:
@@ -52,6 +59,19 @@ def beq(rs1: int, rs2: int, offset: int) -> int:
         | ((imm >> 11) & 1) << 7
         | 0x63
     )
+
+
+async def _count_masked_hits(dut: Any, masked: dict[str, int]) -> None:
+    """Check PD's jump-prediction hits in Debug Mode and count those IF made."""
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    while True:
+        await FallingEdge(dut.i_clk)
+        if not int(cpu.csr_debug_mode.value):
+            continue
+        assert not int(cpu.pd_stage_inst.i_backing_hit.value)
+        assert not int(cpu.pd_stage_inst.i_itt_hit.value)
+        masked["backing"] += int(cpu.if_stage_inst.o_backing_hit.value) != 0
+        masked["indirect"] += int(cpu.if_stage_inst.o_itt_hit.value) != 0
 
 
 async def _stalled_rewrite(
@@ -153,6 +173,8 @@ async def _stalled_rewrite(
 async def test_debug_progbuf_btb(dut: Any) -> None:
     """Rewrite taken branches with and without delay at the two BRAM ports."""
     dm = await _halted_debugger(dut)
+    masked = {"backing": 0, "indirect": 0}
+    hits = cocotb.start_soon(_count_masked_hits(dut, masked))
 
     # Always-taken beqs at words 1, 3 and 5 skip words 2, 4 and 6: t0 = 8.
     # The program buffer starts in the upper word of an 8-byte fetch window,
@@ -188,4 +210,22 @@ async def test_debug_progbuf_btb(dut: Any) -> None:
     for _ in range(TRAIN_RUNS):
         await dm.exec_progbuf(branch_program)
     await _stalled_rewrite(dut, dm, branch_program, rewritten_program)
+
+    # An indirect jump over word 3: t0 = 8. The indirect-target predictor learns
+    # it in Debug Mode, so IF offers PD a hit that must not get there.
+    jump_program = [
+        addi(SCRATCH, 0, 0),
+        0x0000_0017 | JUMP_BASE << 7,  # auipc t1, 0
+        enc_i_jalr(12, JUMP_BASE, 0),
+        addi(SCRATCH, SCRATCH, 4),
+        addi(SCRATCH, SCRATCH, 8),
+    ]
+    for run in range(JUMP_RUNS):
+        await dm.exec_progbuf(jump_program)
+        got = await dm.read_gpr(SCRATCH)
+        assert got == 8, f"indirect-jump program run {run}: t0 = {got}, want 8"
     await ClockCycles(dut.i_clk, 10)
+    assert not hits.done()
+    hits.cancel()
+    cocotb.log.info("Hits kept from PD in Debug Mode: %s", masked)
+    assert masked["indirect"], "no indirect-target hit was offered in Debug Mode"

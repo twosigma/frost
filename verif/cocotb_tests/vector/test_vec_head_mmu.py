@@ -21,6 +21,7 @@ from cocotb.triggers import Timer
 
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
 from cocotb_tests.vector.test_vec_vmu import edge, put
+from cocotb_tests.vector.vector_options import vector_option
 from utils.packed_structs import pack_struct, unpack_struct
 
 FU_COMPLETE_FIELDS = [
@@ -981,6 +982,9 @@ async def test_cached_element_errors(dut: Any) -> None:
 async def test_cached_sector_runs(dut: Any) -> None:
     """Checked sectors preserve masks, restart indices, page faults and bus faults."""
     vlen = len(dut.i_vrf_read_data)
+    # With STRIDE_SPAN an unmasked stride-8 load is a span. A full mask keeps
+    # it a run of sectors.
+    run_mask = 0xFF if vector_option(dut, "STRIDE_SPAN") else None
     # Every restart point across the largest byte group, including no work.
     for start in range(vlen + 1):
         await _strided_case(
@@ -1054,6 +1058,7 @@ async def test_cached_sector_runs(dut: Any) -> None:
                 stride=stride,
                 vl=8,
                 vstart=start,
+                mask=None if ff else run_mask,
                 ff=ff,
                 vlmul=2,
                 bus_error_elem=bad,
@@ -1071,6 +1076,103 @@ async def test_cached_sector_runs(dut: Any) -> None:
             irq_at_launch=1,
             irq_withdraw_cycles=withdraw,
         )
+
+
+@cocotb.test()
+async def test_stride_span(dut: Any) -> None:
+    """A stride-8 word load inside one page is one span; other shapes stay runs.
+
+    Without STRIDE_SPAN every shape is a run.
+    """
+    span_on = vector_option(dut, "STRIDE_SPAN")
+    vlen = len(dut.i_vrf_read_data)
+    page = 0x400000
+    ppn = _ppn_of(page >> 12)
+    vlmax = 8 * (vlen // 32)
+
+    async def run(
+        base: int, vl: int, *, stride: int = 8, store: int = 0, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Execute vlse32.v or vsse32.v v8, (x10), x11 at LMUL 8."""
+        vm = int(kwargs.get("mask") is None)
+        return await _uncached_case(
+            dut,
+            insn=(2 << 26)
+            | (vm << 25)
+            | (11 << 20)
+            | (10 << 15)
+            | (6 << 12)
+            | (8 << 7)
+            | (0x27 if store else 0x07),
+            base=base,
+            vl=vl,
+            eew_log2=2,
+            store=store,
+            stride=stride,
+            vlmul=3,
+            translate=1,
+            **kwargs,
+        )
+
+    # Every word position of a sector, one element to a whole register group,
+    # and a last element in the last word of the page.
+    shapes = [(offset, vl) for offset in range(0, 32, 4) for vl in (1, 2, 5, vlmax)]
+    shapes += [(0x1000 - 8 * vl + 4, vl) for vl in (1, 4, vlmax)]
+    for offset, vl in shapes:
+        res = await run(page + offset, vl)
+        where = (hex(offset), vl)
+        last_sector = (offset + 8 * (vl - 1)) >> 5
+        assert res["exc"] is None and res["walks"] == [page >> 12], where
+        assert not res["unc_beats"] and not res["vrf_writes"], where
+        if span_on:
+            assert res["cached_descs"] == [
+                {
+                    "first": 0,
+                    "last": vl - 1,
+                    "ppn0": ppn,
+                    "off": offset,
+                    "vd": 8,
+                    "sector": 0,
+                    "stride2": 1,
+                    "mask": (1 << vl) - 1,
+                }
+            ], where
+            ((seg0, seg1),) = res["vmt_segs"]
+            assert _seg_fields(dut, seg0) == (1, ppn, offset >> 5, last_sector), where
+            assert _seg_fields(dut, seg1)[0] == 0, where
+        else:
+            assert res["vmt_range_writes"] == 0, where
+            assert len(res["cached_descs"]) == last_sector - (offset >> 5) + 1, where
+
+    # Every other shape runs at the head, whatever the option.
+    ones = (1 << vlen) - 1
+    for name, base, kwargs in (
+        ("mask", page, {"mask": ones}),
+        ("restart", page, {"vstart": 1}),
+        ("store", page, {"store": 1}),
+        ("stride 4", page, {"stride": 4}),
+        ("stride 16", page, {"stride": 16}),
+        ("stride 0", page, {"stride": 0}),
+        ("stride -8", page + 0x100, {"stride": -8}),
+        ("stride 2^32 + 8", page, {"stride": (1 << 32) + 8, "vl": 1}),
+        ("halfword base", page + 2, {}),
+        ("second page", page + 0x1000 - 8 * 3, {}),
+    ):
+        res = await run(base, int(kwargs.pop("vl", 4)), **kwargs)
+        assert res["exc"] is None and res["cached_descs"], name
+        assert res["vmt_range_writes"] == 0, name
+
+    # A device page sends the instruction to one access per element.
+    device = {page >> 12: {"ppn": ppn, "pbmt": 2}}
+    res = await run(page + 0x40, 4, page_map=device)
+    offsets = [beat["addr"] & 0xFFF for beat in res["unc_beats"]]
+    assert offsets == [0x40, 0x48, 0x50, 0x58]
+    assert not res["cached_descs"] and res["vmt_range_writes"] == 0
+
+    # A page fault names the first element.
+    res = await run(page + 0x40, 4, page_map={page >> 12: {"fault_kind": 2}})
+    assert res["exc"] == (13, page + 0x40, 1, 0), res["exc"]
+    assert not res["cached_descs"] and res["vmt_range_writes"] == 0
 
 
 @cocotb.test()
@@ -2288,9 +2390,17 @@ async def test_reuse_walk_patterns(dut: Any) -> None:
     """Every index width, one-, two- and three-page patterns walk exactly as the table predicts."""
     vlen = len(dut.i_vrf_read_data)
     for store in (0, 1):
-        # One page: only the first element walks.
+        # One page: only the first element walks. With STRIDE_SPAN a full
+        # mask keeps the load a run.
+        masked = not store and vector_option(dut, "STRIDE_SPAN")
         await _strided_case(
-            dut, store=store, eew_log2=2, base=0x400100, stride=8, vl=min(vlen // 32, 8)
+            dut,
+            store=store,
+            eew_log2=2,
+            base=0x400100,
+            stride=8,
+            vl=min(vlen // 32, 8),
+            mask=0xFF if masked else None,
         )
         for ieew_log2, width in ((0, 1), (1, 2), (2, 4), (3, 8)):
             mask = (1 << (8 * width)) - 1

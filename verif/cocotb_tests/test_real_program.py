@@ -1460,6 +1460,9 @@ class FefuzzActivity:
             ),
             0,
         )
+        # Only a build with ColdReturnRedirect set redirects these in PD.
+        if int(self.pd.COLD_RETURN.value):
+            self.counts["cold_return"] = 0
 
     def sample(self) -> None:
         """Sample the transaction consumed at this CPU edge, once per acceptance."""
@@ -1483,6 +1486,10 @@ class FefuzzActivity:
                 self.counts["indirect"] += 1
             elif int(self.pd.o_pd_backing_refresh.value):
                 self.counts["backing"] += 1
+            elif int(self.pd.pd_bc_redirect_r.value) or int(
+                self.pd.pd_bc_redirect_2_r.value
+            ):
+                self.counts["cold_return"] += 1
             elif int(self.pd.pd_dir_redirect_1_r.value):
                 self.counts["direction_slot1"] += 1
             elif int(self.pd.pd_dir_redirect_2_r.value):
@@ -1790,8 +1797,14 @@ class FastBtbContractCoverage:
     distinguish from a trivially vacuous pass: speculative training before a
     flush, BTB survival across same-side trap/mret and mstatus writes, live hits
     on surviving entries and their EX recoveries, interior-halfword walk-past,
-    Sv39 SFENCE.VMA and satp-write BTB clears, and stale backing-BTB hits after
-    FENCE.I on both a rewritten addi (vetoed by PD) and a rewritten JALR.
+    Sv39 SFENCE.VMA and satp-write BTB clears, and FENCE.I clears of a backing-BTB
+    entry whose JALR then becomes an addi or a JALR with another target.
+
+    It also checks in every cycle outside reset that the backing BTB starts to
+    clear in the cycle after a BTB invalidation and at no other time, and that
+    after the FENCE.I the trained entry neither hits on the rewritten addi nor
+    sends PD to the old target. ITTAGE has no clear and may send a rewritten
+    JALR there.
     """
 
     _SYMBOLS = (
@@ -1811,6 +1824,8 @@ class FastBtbContractCoverage:
         "fbc_ddr_buf",
     )
     _ADDI_A0_1 = 0x00150513
+    _JALR_T0_8 = 0x00828067
+    _JALR_T0_12 = 0x00C28067
 
     def __init__(self, dut: Any) -> None:
         """Resolve the predictor, fetch and predecode handles and the ELF symbols."""
@@ -1818,6 +1833,7 @@ class FastBtbContractCoverage:
         self.cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
         self.ifs = self.cpu.if_stage_inst
         self.btb = self.ifs.u_fetch_btb_2w
+        self.backing = self.ifs.u_backing_btb
         self.pd = self.cpu.pd_stage_inst
         base = "cpu_and_memory_subsystem.cpu.hart.cpu_inst.pd_stage_inst."
         self.fetch_packets = [
@@ -1841,11 +1857,17 @@ class FastBtbContractCoverage:
         assert not missing, f"fast_btb_contract_test missing ELF symbols: {missing}"
         self.counts: dict[str, int] = {}
         self._await_c4_clear = False
+        self._c5_insn: int | None = None  # newest instruction at the site
+        self._c5_trained = False  # the old jump has hit, with no clear since
+        self._c5_clearing = False
         self.clear()
 
     def clear(self) -> None:
         """Reset every reach counter for a new run."""
         self._await_c4_clear = False
+        self._c5_insn = None
+        self._c5_trained = False
+        self._c5_clearing = False
         self.retired_cases: dict[str, list[int]] = {"hit": [], "stale": []}
         self.counts = dict.fromkeys(
             (
@@ -1867,8 +1889,10 @@ class FastBtbContractCoverage:
                 "c3_walk_past",
                 "c4_inv_while_valid",
                 "c4_cleared_after_inv",
-                "c5_backing_hit_vetoed_on_addi",
-                "c5_backing_redir_on_jalr",
+                "c5_backing_hit_on_jalr",
+                "c5_clear_after_hit",
+                "c5_clear_finished",
+                "c5_addi_without_hit",
                 "c5_jalr_recovered",
             ),
             0,
@@ -1885,10 +1909,14 @@ class FastBtbContractCoverage:
         ddr_site = s["fbc_ddr_buf"] + 4
         ddr_tgt_old = s["fbc_ddr_buf"] + 12
         ddr_tgt_new = s["fbc_ddr_buf"] + 8
+        # The last cycle's BTB invalidation and clearing walk, None after reset.
+        last_btb_inv: int | None = None
+        last_sweep = 0
         while True:
             await RisingEdge(cpu_clock(self.dut))
             await ReadOnly()
             if not int(self.dut.i_rst_n.value) or int(self.cpu.rst_self.value):
+                last_btb_inv = None
                 continue
 
             em = int(self.cpu.early_mispredict_active.value)
@@ -2037,27 +2065,60 @@ class FastBtbContractCoverage:
                 self.counts["c4_inv_while_valid"] += 1
                 self._await_c4_clear = True
 
-            # Case 5: backing BTB no clear-all across FENCE.I
-            bbtb_hits = int(self.ifs.o_backing_hit.value)
-            if bbtb_hits:
-                for slot, pkt in enumerate(self.fetch_packets):
-                    if bbtb_hits & (1 << slot):
-                        raw = pkt.read()
-                        if (
-                            raw is not None
-                            and not pkt.field(raw, "sel_nop")
-                            and pkt.field(raw, "program_counter") == ddr_site
-                            and pkt.field(raw, "effective_instr") == self._ADDI_A0_1
-                        ):
-                            self.counts["c5_backing_hit_vetoed_on_addi"] += 1
+            # Every invalidation, and nothing else after reset, starts a walk.
+            sweep = int(self.backing.sweep_active.value)
+            if last_btb_inv is not None:
+                assert sweep or not last_btb_inv, "BTB invalidation started no walk"
+                assert last_sweep or not sweep or last_btb_inv, (
+                    "a backing-BTB clear started without a BTB invalidation"
+                )
+            if self._c5_clearing and last_sweep and not sweep:
+                self.counts["c5_clear_finished"] += 1
+                self._c5_clearing = False
+            last_btb_inv, last_sweep = btb_inv, sweep
+
+            # Case 5: FENCE.I clears the backing entry of a rewritten JALR. The
+            # program waits out each walk, so a miss is not the walk's own mask.
+            # PD's redirect belongs to a packet from an earlier cycle than the
+            # ones IF serves in this one, so check it before reading those.
+            # ITTAGE keeps its entries, and its target wins in PD when the
+            # backing BTB hits too, so such a redirect says nothing about the
+            # backing entry.
             if (
-                self.counts["c5_backing_hit_vetoed_on_addi"]
-                and int(self.pd.o_pd_redirect.value)
+                not int(self.pd.pd_itt_target_select_r.value)
+                and (
+                    int(self.pd.pd_backing_redirect_r.value)
+                    or int(self.pd.pd_backing_redirect_2_r.value)
+                )
                 and int(self.pd.o_pd_redirect_target.value) == ddr_tgt_old
             ):
-                self.counts["c5_backing_redir_on_jalr"] += 1
+                assert self._c5_trained or self._c5_insn == self._JALR_T0_12, (
+                    "a cleared backing entry redirected PD"
+                )
+            bbtb_hits = int(self.ifs.o_backing_hit.value)
+            for slot, pkt in enumerate(self.fetch_packets):
+                raw = pkt.read()
+                if (
+                    raw is None
+                    or pkt.field(raw, "sel_nop")
+                    or pkt.field(raw, "program_counter") != ddr_site
+                ):
+                    continue
+                self._c5_insn = pkt.field(raw, "effective_instr")
+                hit = bool(bbtb_hits & (1 << slot))
+                if self._c5_insn == self._JALR_T0_12 and hit:
+                    self.counts["c5_backing_hit_on_jalr"] += 1
+                    self._c5_trained = True
+                elif self._c5_insn == self._ADDI_A0_1 and not self._c5_trained:
+                    assert not hit, "a cleared backing entry hit on the addi"
+                    self.counts["c5_addi_without_hit"] += not sweep
+            if self._c5_trained and btb_inv:
+                self.counts["c5_clear_after_hit"] += 1
+                self._c5_trained = False
+                self._c5_clearing = True
             if (
-                self.counts["c5_backing_redir_on_jalr"]
+                self._c5_insn == self._JALR_T0_8
+                and not sweep
                 and em
                 and em_pc == ddr_site
                 and em_tgt == ddr_tgt_new
@@ -2066,7 +2127,12 @@ class FastBtbContractCoverage:
 
     def verify(self, run_number: int) -> None:
         """Fail unless every reach event occurred its required number of times."""
-        mins = {"c4_inv_while_valid": 2, "c4_cleared_after_inv": 2}
+        mins = {
+            "c4_inv_while_valid": 2,
+            "c4_cleared_after_inv": 2,
+            "c5_clear_after_hit": 2,
+            "c5_clear_finished": 2,
+        }
         summary = " ".join(f"{k}={v}" for k, v in self.counts.items())
         cocotb.log.info(f"Run {run_number} fast_btb_contract reach: {summary}")
         missing = [

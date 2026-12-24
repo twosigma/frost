@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_ctx_ctx_fast_cover]": {
+    "seconds": 199.611,
+    "source": "local-vector-fast-turn",
+    "memory_peak_bytes": 823556506,
+    "memory_source": "local-vector-fast-turn"
+  }
+}

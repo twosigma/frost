@@ -187,6 +187,13 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_pair_walk", "widen_bmc"): 7200,
     ("vec_pair_walk", "convert_bmc"): 7200,
     ("vec_pair_walk", "cover"): 7200,
+    ("vec_head_stride_span", "span_bare_bmc"): 900,
+    ("vec_head_stride_span", "span_sv39_bmc"): 1800,
+    ("vec_head_stride_span", "element_run_bmc"): 900,
+    ("vec_head_stride_span", "cover"): 900,
+    ("vec_head_stride_span", "prepare_bmc"): 5400,
+    ("vec_head_stride_span", "prepare_cover"): 1200,
+    ("vec_head_stride_span", "decode_prove"): 180,
     ("vec_fp_handoff", "prove"): 600,
     ("vec_fp_handoff", "bmc"): 600,
     ("vec_fp_handoff", "cover"): 600,
@@ -424,6 +431,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_pmu", "prove"): 120,
     ("vec_issue_admission", "prove"): 240,
     ("vec_issue_admission", "cover"): 360,
+    ("vec_issue_admission", "early_prove"): 240,
+    ("vec_issue_admission", "early_cover"): 360,
     ("vec_head_admission", "decode_prove"): 180,
     ("vec_head_admission", "decode_cover"): 180,
     ("vec_head_admission", "overlap_bmc"): 3600,
@@ -448,6 +457,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "store_walk_serial_cover"): 420,
     ("vec_unit_prepare", "arith_bmc"): 2940,
     ("vec_unit_prepare", "arith_cover"): 1020,
+    ("vec_unit_prepare", "arith_early_bmc"): 3600,
+    ("vec_unit_prepare", "arith_early_cover"): 2400,
     ("vec_vmu_ctx", "ctx_bmc"): 3900,
     ("vec_unit_prepare", "admit_metadata_prove"): 180,
     ("vec_unit_prepare", "admit_shape_prove"): 1500,
@@ -462,6 +473,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_vmu_ctx", "route_v512_bmc"): 3600,
     ("vec_vmu_ctx", "err_bmc"): 4200,
     ("vec_vmu_ctx", "err_cover"): 300,
+    ("vec_vmu_ctx", "ctx_fast_bmc"): 3900,
+    ("vec_vmu_ctx", "ctx_fast_cover"): 900,
+    ("vec_vmu_ctx", "err_fast_bmc"): 4200,
+    ("vec_vmu_ctx", "early_bmc"): 4200,
+    ("vec_vmu_ctx", "early_cover"): 1200,
     ("vec_vmu_fwd_idle", "prove"): 300,
     ("vec_vmu_fwd_idle", "cover"): 120,
     ("vec_vrf_read_arbiter", "port4_control_prove"): 60,
@@ -710,6 +726,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_shadow_capture", "cover_pair_direct"): 180,
     ("fetch_shadow_capture", "prove_pair_uncached"): 60,
     ("fetch_shadow_capture", "cover_pair_uncached"): 60,
+    ("if_slot2_precompute", "if_slot2_precompute_bmc"): 3600,
     ("if_prediction_walk_past", "bmc"): 1920,
     ("if_prediction_walk_past", "prove_queue_source"): 1200,
     ("if_prediction_walk_past", "continuity"): 1620,
@@ -718,6 +735,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("if_prediction_walk_past", "width_cover"): 180,
     ("predictor_fetch_contract", "bmc"): 240,
     ("if_prediction_walk_past", "protect_cover"): 120,
+    ("if_prediction_walk_past", "tage_start_prove"): 300,
+    ("if_prediction_walk_past", "tage_start_cover"): 300,
     ("predictor_fetch_contract", "cover"): 180,
     ("predictor_fetch_contract", "cover_backing"): 1260,
     ("predictor_fetch_contract", "prove_addresses"): 120,
@@ -1235,6 +1254,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_mem_guard", "prove_scoped"): 600,
     ("rs_mem_guard", "cover_broad"): 600,
     ("rs_mem_guard", "cover_scoped"): 600,
+    ("rs_mem_cooldown", "prove_cooldown_broad"): 300,
+    ("rs_mem_cooldown", "prove_cooldown_scoped"): 300,
+    ("rs_mem_cooldown", "cover_cooldown"): 300,
+    ("rs_mem_cooldown", "prove_store_wait"): 300,
+    ("rs_mem_cooldown", "prove_store_wait_default"): 300,
+    ("rs_mem_cooldown", "cover_store_wait"): 300,
     ("rs_mem_progress", "prove_wait"): 300,
     ("rs_mem_progress", "prove_cycles"): 300,
     ("rs_mem_progress", "prove_tags"): 300,
@@ -3595,8 +3620,9 @@ FORMAL_TARGETS = [
         "Vector memory unit contexts and posted-store record: identity and owner "
         "conservation, command and sector order, completion once per command, register "
         "and memory order between live commands, load-to-store forwarding checked from "
-        "the interface, watched-byte load and forwarded-store routing, and response "
-        "errors, at VLEN 128 and 512 under arbitrary response order",
+        "the interface, watched-byte load and forwarded-store routing, response "
+        "errors, and held register writes with EARLY_LOAD, at VLEN 128 and 512 under "
+        "arbitrary response order; the fast tasks check FAST_TURN at VLEN 128",
         tasks=(
             "ctx_bmc",
             "ctx_grant_bmc",
@@ -3607,7 +3633,10 @@ FORMAL_TARGETS = [
             "route_v512_bmc",
             "err_bmc",
             "err_cover",
+            "ctx_fast_cover",
+            "early_cover",
         ),
+        local_tasks=("ctx_fast_bmc", "err_fast_bmc", "early_bmc"),
     ),
     FormalTarget(
         "vec_vmu_fwd_idle.sby",
@@ -3734,8 +3763,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_issue_admission.sby",
-        "Disjoint group issue beside a waiting retired span, ordered credits and bounded progress",
-        tasks=("prove", "cover"),
+        "Disjoint group issue beside a waiting retired span, ordered credits and bounded progress; "
+        "with early retired loads, issue order and register-write holds",
+        tasks=("prove", "cover", "early_prove", "early_cover"),
     ),
     FormalTarget(
         "vec_head_admission.sby",
@@ -3757,6 +3787,24 @@ FORMAL_TARGETS = [
             "bounds_cover_v512",
         ),
     ),
+    # These check the option-on build, which CI does not run. Select them with
+    # --target; an empty tasks tuple keeps them out of the CI matrix.
+    FormalTarget(
+        "vec_head_stride_span.sby",
+        "With STRIDE_SPAN, a page-local stride-8 word load prepares early and "
+        "retires as one span, another nonempty strided load keeps its run and an "
+        "empty one publishes two invalid segments",
+        tasks=(),
+        local_tasks=(
+            "span_bare_bmc",
+            "span_sv39_bmc",
+            "element_run_bmc",
+            "cover",
+            "prepare_bmc",
+            "prepare_cover",
+            "decode_prove",
+        ),
+    ),
     FormalTarget(
         "vec_unit_prepare.sby",
         "Production head and VMU composition: shared write-port exclusion, uncached full drain, read ownership, vector-store-to-walk ordering, memory beside arithmetic and two reserved retired descriptors",
@@ -3775,12 +3823,14 @@ FORMAL_TARGETS = [
             "store_walk_serial_cover",
             "arith_bmc",
             "arith_cover",
+            "arith_early_cover",
             "admit_metadata_prove",
             "admit_shape_prove",
             "admit_queue_prove",
             "admit_owner_prove",
             "admit_cover",
         ),
+        local_tasks=("arith_early_bmc",),
     ),
     FormalTarget(
         "vec_vrf_read_arbiter.sby",
@@ -4108,6 +4158,20 @@ FORMAL_TARGETS = [
         "The back-to-back guard in tomasulo_wrapper follows its rule with the FP-store scope "
         "off and on, and only gates lane admission",
         tasks=("prove_broad", "prove_scoped", "cover_broad", "cover_scoped"),
+    ),
+    FormalTarget(
+        "rs_mem_cooldown.sby",
+        "With the short cooldown the back-to-back guard reopens after four quiet cycles, and "
+        "with either cooldown a ready FP store in the memory station waits for a bounded number "
+        "of other selections and cycles while the guard closes and reopens",
+        tasks=(
+            "prove_cooldown_broad",
+            "prove_cooldown_scoped",
+            "cover_cooldown",
+            "prove_store_wait",
+            "prove_store_wait_default",
+            "cover_store_wait",
+        ),
     ),
     FormalTarget(
         "rob_occupancy.sby",
@@ -4487,21 +4551,43 @@ FORMAL_TARGETS = [
     FormalTarget(
         "backing_btb_precompare_twin.sby",
         "Backing BTB with F0 window tag pre-comparison matches post-compare "
-        "on all legacy outputs, RAM pins, shared state, and four-halfword window outputs",
+        "on all legacy outputs, RAM pins, shared state, and four-halfword window outputs, "
+        "which are zero for a lookup made during a clear",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
         "pd_history_twin.sby",
         "Decode packets, redirects, stack operations, history folds, training and FTQ RAM "
         "pins match the original PD and history stages with fast-taken ITTAGE call links restored "
-        "and taken fall-through candidates discarded",
-        tasks=("bmc", "prove", "cover"),
+        "and taken fall-through candidates discarded. With cold return redirects enabled they "
+        "match on traces that exclude every cold-return pattern, including one in the data of "
+        "a slot-2 bubble. With the slot-2 bimodal fallback on they match on every packet except "
+        "a slot-2 branch that only its bimodal bit predicts taken",
+        tasks=(
+            "bmc",
+            "bmc_slot2_bimodal",
+            "prove",
+            "prove_cold_return",
+            "prove_slot2_bimodal",
+            "cover",
+            "cover_cold_return",
+            "cover_slot2_bimodal",
+        ),
     ),
     FormalTarget(
         "tage_predictor_twin.sby",
         "Both direction banks, captured lookup, and every table RAM pin match "
-        "the original direction predictor with the index folded outside the predictor",
-        tasks=("bmc", "prove", "cover"),
+        "the original direction predictor with the index folded outside the predictor. With the "
+        "halfword key on, the upper-halfword results also match an original predictor whose "
+        "captured tags have bit 0 flipped",
+        tasks=(
+            "bmc",
+            "bmc_halfword_key",
+            "prove",
+            "prove_halfword_key",
+            "cover",
+            "cover_halfword_key",
+        ),
     ),
     FormalTarget(
         "ittage_predictor_twin.sby",
@@ -4546,8 +4632,17 @@ FORMAL_TARGETS = [
         "indirect eligibility, targets, call pushes, non-call stack preservation and reserved traps. "
         "Each redirect has sources in only one slot. Redirects from aligned inputs "
         "are aligned, indirect targets select a taken "
-        "JALR, and taken direction redirects select the decoded branch target",
-        tasks=("bmc", "cover", "prove_indirect"),
+        "JALR, and taken direction redirects select the decoded branch target. With cold return "
+        "redirects enabled, the same checks hold, and a cold return is live, permitted, without "
+        "a backing hit, and pops to the stack top",
+        tasks=(
+            "bmc",
+            "bmc_cold_return",
+            "cover",
+            "cover_cold_return",
+            "prove_indirect",
+            "prove_cold_return",
+        ),
     ),
     FormalTarget(
         "pd_redirect_next_equiv.sby",
@@ -4560,20 +4655,36 @@ FORMAL_TARGETS = [
         "pd_id_slot2_redirect.sby",
         "Composed PD and ID stages dispatch slot 2's effective prediction and "
         "target equal to PD's slot-2 redirect while leaving slot 1 untouched, without and "
-        "with the vector floating-point decode",
+        "with the vector floating-point decode. A cold return in either slot is "
+        "dispatched predicted taken to the stack top. With the slot-2 bimodal fallback on, a "
+        "branch without a tag hit redirects on its bimodal bit",
         tasks=(
             "pd_id_slot2_bmc",
             "pd_id_slot2_cover",
             "pd_id_slot2_vector_bmc",
             "pd_id_slot2_vector_cover",
+            "pd_id_cold_return_bmc",
+            "pd_id_cold_return_cover",
+            "pd_id_slot2_bimodal_bmc",
+            "pd_id_slot2_bimodal_cover",
         ),
     ),
     FormalTarget(
         "if_slot2_precompute.sby",
         "IF precomputed slot-2 TAGE coverage, lookup select, branch flag, target "
         "candidates, PC step, pairing validity and drain count match direct references "
-        "across empty bypass, partial bypass, and queued packets",
-        tasks=("if_slot2_precompute_bmc", "if_slot2_precompute_cover"),
+        "across empty bypass, partial bypass, and queued packets. With the halfword key on, both "
+        "slots' tagged coverage, lookups and directions match the halfword each slot starts in. "
+        "Slot 2's bimodal bit is its own halfword's with the slot-2 bimodal fallback on, and zero "
+        "with it off",
+        tasks=(
+            "if_slot2_precompute_bmc",
+            "if_slot2_precompute_cover",
+            "if_slot2_halfword_bmc",
+            "if_slot2_halfword_cover",
+            "if_slot2_bimodal_bmc",
+            "if_slot2_bimodal_cover",
+        ),
     ),
     FormalTarget(
         "immu_page_offset.sby",
@@ -4625,14 +4736,16 @@ FORMAL_TARGETS = [
     FormalTarget(
         "btb_invalidate_hold.sby",
         "BTB invalidate holds for four cycles in decoupled if_stage, clears both valid "
-        "banks of fetch_btb_2w, and drops updates arriving during the hold",
+        "banks of fetch_btb_2w, drops updates arriving during the hold, and requests "
+        "the backing BTB's clear",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
         "if_prediction_walk_past.sby",
         "Decoupled fetch stage enforces response width, F1 short-window geometry and resteer "
         "page-cross exactness, false-BTB resteer, slot-2 ordering, drain-availability exactness and emitted PC continuity; "
-        "covers interior-halfword false-BTB resteer, real slot-2 packets, an indirect hit after a reserved compressed parcel, and a hit across the target-address region",
+        "covers interior-halfword false-BTB resteer, real slot-2 packets, an indirect hit after a reserved compressed parcel, and a hit across the target-address region. "
+        "With the halfword key on, both slots carry the tagged lookup of the word and halfword they start in",
         tasks=(
             "bmc",
             "prove_queue_source",
@@ -4641,6 +4754,8 @@ FORMAL_TARGETS = [
             "width_prove",
             "width_cover",
             "protect_cover",
+            "tage_start_prove",
+            "tage_start_cover",
         ),
     ),
     FormalTarget(
@@ -5908,6 +6023,30 @@ SBY_TASKS = [
         "open while FP work overlaps two memory operations without one",
     ),
     (
+        "prove_cooldown_broad",
+        "The guard reopens after four quiet cycles with the FP-store scope off",
+    ),
+    (
+        "prove_cooldown_scoped",
+        "The guard reopens after four quiet cycles with the FP-store scope on",
+    ),
+    (
+        "cover_cooldown",
+        "The guard closes, restarts its four quiet cycles on a new overlap and reopens",
+    ),
+    (
+        "prove_store_wait",
+        "A ready FP store's wait is bounded in tomasulo_wrapper with the short cooldown",
+    ),
+    (
+        "prove_store_wait_default",
+        "A ready FP store's wait is bounded in tomasulo_wrapper with the default cooldown",
+    ),
+    (
+        "cover_store_wait",
+        "Loads woken after the guard reopens pass a ready FP store, which then issues",
+    ),
+    (
         "prove16",
         "Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall",
     ),
@@ -6701,6 +6840,16 @@ SBY_TASKS = [
     (
         "prove_indirect",
         "Unbounded pre-decode indirect target, eligibility and trap isolation.",
+    ),
+    ("bmc_cold_return", "Bounded predecode redirect checks with cold returns"),
+    (
+        "cover_cold_return",
+        "Reach cold return redirects and the packets that block them, or the comparison "
+        "without cold returns.",
+    ),
+    (
+        "prove_cold_return",
+        "Unbounded cold return rules, or the comparison without cold returns.",
     ),
     (
         "delivery_bmc",
@@ -7881,12 +8030,76 @@ SBY_TASKS = [
         "vector floating-point decode",
     ),
     (
+        "pd_id_cold_return_bmc",
+        "Bounded PD and ID composition check with cold return redirects",
+    ),
+    (
+        "pd_id_cold_return_cover",
+        "Reachability of a dispatched cold return redirect in each slot",
+    ),
+    (
+        "pd_id_slot2_bimodal_bmc",
+        "Bounded PD and ID composition check with the slot-2 bimodal fallback on",
+    ),
+    (
+        "pd_id_slot2_bimodal_cover",
+        "Reachability of a slot-2 redirect on the bimodal bit and of its veto by a tag hit",
+    ),
+    (
         "if_slot2_precompute_bmc",
         "Bounded IF slot-2 TAGE coverage, decode, target, pairing and drain check",
     ),
     (
         "if_slot2_precompute_cover",
         "Reachability of live and stall-replayed slot-2 TAGE-covered packets",
+    ),
+    (
+        "if_slot2_halfword_bmc",
+        "Bounded check of both slots' tagged coverage, lookup and direction with the halfword key on",
+    ),
+    (
+        "if_slot2_halfword_cover",
+        "Reachability of upper-halfword starts in both slots from the bypasses and the queue",
+    ),
+    (
+        "bmc_halfword_key",
+        "Bounded comparison with the halfword key on, both halfwords of every table",
+    ),
+    (
+        "prove_halfword_key",
+        "Unbounded comparison with the halfword key on, both halfwords of every table",
+    ),
+    (
+        "cover_halfword_key",
+        "Reachability of halfwords with different hits and directions, and the comparison events",
+    ),
+    (
+        "tage_start_prove",
+        "Unbounded ownership of each slot's tagged lookup by its start word and halfword",
+    ),
+    (
+        "tage_start_cover",
+        "Reachability of tagged lookups for every start, word and queue source",
+    ),
+    (
+        "if_slot2_bimodal_bmc",
+        "Bounded IF slot-2 check with its bimodal bit sent to PD",
+    ),
+    (
+        "if_slot2_bimodal_cover",
+        "Reachability of a slot-2 branch with its bimodal bit set, and the slot-2 packets",
+    ),
+    (
+        "bmc_slot2_bimodal",
+        "Bounded comparison with the slot-2 bimodal fallback on, without the branches it redirects",
+    ),
+    (
+        "prove_slot2_bimodal",
+        "Unbounded comparison with the slot-2 bimodal fallback on, without the branches it redirects",
+    ),
+    (
+        "cover_slot2_bimodal",
+        "Reachability of a tagged slot-2 branch with its bimodal bit set, and the comparison events",
     ),
     ("coh_rs_payload4_prove", "Coherent payload storage equality at four entries."),
     ("coh_rs_payload8_prove", "Coherent payload storage equality at eight entries."),
@@ -9089,8 +9302,37 @@ SBY_TASKS = [
         "Memory unit response errors beside a forwarded store and in the record.",
     ),
     (
+        "ctx_fast_bmc",
+        "Memory unit contexts and record with FAST_TURN, 18 frames.",
+    ),
+    (
+        "ctx_fast_cover",
+        "Memory unit reachability with FAST_TURN, 40 frames.",
+    ),
+    (
+        "err_fast_bmc",
+        "Memory unit response errors with FAST_TURN, 18 frames.",
+    ),
+    (
+        "early_prove",
+        "Unbounded issue order and register-write holds with early retired loads.",
+    ),
+    (
+        "early_bmc",
+        "Memory unit contexts and record with early retired loads, 18 frames.",
+    ),
+    ("early_cover", "Retired loads that enter before older vector work finishes."),
+    (
         "arith_cover",
         "Memory unit beside a ghost arithmetic engine, both overlap directions.",
+    ),
+    (
+        "arith_early_bmc",
+        "Early retired loads beside a ghost arithmetic engine, 45 frames.",
+    ),
+    (
+        "arith_early_cover",
+        "Register write of a load that entered beside older arithmetic.",
     ),
     (
         "vhold_lq_bmc",
@@ -9144,6 +9386,18 @@ SBY_TASKS = [
         "stride_cover",
         "Strided head run reachability under the helper invariants: retirement, mid-run fault, "
         "tag, long older-store drain.",
+    ),
+    (
+        "span_bare_bmc",
+        "Stride-8 word load inside one page, untranslated: one span with its range, elements and address, 26 frames.",
+    ),
+    (
+        "span_sv39_bmc",
+        "Stride-8 word load inside one page, translated: one span or a precise page fault, 26 frames.",
+    ),
+    (
+        "element_run_bmc",
+        "Strided word load of any other shape: element and sector descriptors in element order, 26 frames.",
     ),
     (
         "index_bmc",
@@ -12311,11 +12565,13 @@ def test_predictor_twins_use_the_core_connections() -> None:
         core_name = pin(core_hist, bus)
         assert pin(twin_hist, bus) == name
         expected = "{" + ",".join(expr(core, f"{core_name}[{s}]") for s in (1, 0)) + "}"
+        # The twin takes the core's package switch as a parameter.
+        expected = expected.replace("riscv_pkg::Slot2BimodalFallback", "SLOT2_BIMODAL")
         assert expr(twin, name).replace("i.", "") == expected
 
 
 def test_fetch_contract_selects_its_mutation_cases() -> None:
-    """Editing the shared monitor selects the IF case and both PD cases."""
+    """Editing the shared monitor selects the IF case and the history twin's PD cases."""
     from formal_selection import FIXTURE_PROOFS, ROOT, affected_nodes
 
     prefix = "tests/test_predictor_mutations.py::test_predictor_rejects_difference"
@@ -12325,6 +12581,7 @@ def test_fetch_contract_selects_its_mutation_cases() -> None:
         f"{prefix}[fetch_slot2_branch]",
         f"{prefix}[direction_history]",
         f"{prefix}[pd_indirect_class]",
+        f"{prefix}[slot2_bimodal_gate]",
     }
     unknown = f"{prefix}[unmapped]"
     with pytest.raises(ValueError, match="No proof mapping"):
@@ -13392,6 +13649,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "width_prove",
             "width_cover",
             "protect_cover",
+            "tage_start_prove",
+            "tage_start_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
         "cdb_live_value_restore": ["prove", "cover"],
@@ -14289,7 +14548,9 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "if_slot2_precompute": (
         "not converted: plain opt after its setundef",
         {
-            "if_slot2_precompute_bmc if_slot2_precompute_cover": ["opt"],
+            "if_slot2_precompute_bmc if_slot2_precompute_cover "
+            "if_slot2_halfword_bmc if_slot2_halfword_cover "
+            "if_slot2_bimodal_bmc if_slot2_bimodal_cover": ["opt"],
         },
     ),
     "imem_predecode_twin": (
@@ -15322,13 +15583,14 @@ TWIN_COMPARISONS = {
         all_points=7850,
         top="fp_engine",
         gold_inputs=(
-            "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
+            "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv "
+            "bf16_convert.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 1 fp_engine",
         ),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv "
-            "dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
+            "dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 1 fp_engine",
         ),
         registers=60,
@@ -15342,13 +15604,14 @@ TWIN_COMPARISONS = {
         all_points=4129,
         top="fp_engine",
         gold_inputs=(
-            "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
+            "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv "
+            "bf16_convert.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 0 fp_engine",
         ),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv "
-            "dsp_tiled_multiplier_unsigned.sv fp_engine.sv",
+            "dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 0 fp_engine",
         ),
         registers=42,
@@ -15653,29 +15916,65 @@ PREDICTOR_ASSERTION_TASKS = {
         (
             "backing_btb_precompare_twin",
             ("backing_btb_precompare_twin.sv",),
-            "777714c9bf56804cd01fe961492502723f4f20dccd7088c09451d50ca557b852",
+            "732b22856888da9791bbf706e992c73a8d4afe80d6a92b23c1ad616514c223ce",
             (5, 2, 5),
         ),
         (
             "pd_history_twin",
             ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-            "b22c6c6d15aad52714218fd517b4a42f2d9442df615edbc36a1322fbd8c7b565",
+            "a4e9e4f062c5758e402e04a71c6c60820d186343cf885bd7ac1083d2ffeda35e",
             (12, 3, 7),
         ),
         (
             "tage_predictor_twin",
             ("predictor_table_twin.sv",),
-            "f2ea5071b8098c7c6598927c705b0f9a0418ecb12e2aca8188fe2b5f12a4418b",
+            "93e10ffda309c7f1f18a6c2beea7d458fd329404843eecee6be68f99d96c4f7e",
             (5, 2, 5),
         ),
         (
             "ittage_predictor_twin",
             ("predictor_table_twin.sv",),
-            "a2f9520e9c188a50ebcab346bb6b9e1f812f939080ac37b1fd437d1acaf7d0f6",
+            "bfd93bd773c620f482ad5df6a3bafe77432a91c673a8066aaae1e8c69492c5a5",
             (5, 2, 5),
         ),
     )
     for task, depth in zip(("bmc", "prove", "cover"), depths, strict=True)
+}
+# The candidate runs with the halfword key on here.
+PREDICTOR_ASSERTION_TASKS |= {
+    ("tage_predictor_twin", task): (
+        ("predictor_table_twin.sv",),
+        "7fbe4ed9a9d1cc208cc7388ecc0d03eb8e098f78ab6262d1569d977245503376",
+        depth,
+    )
+    for task, depth in (
+        ("bmc_halfword_key", 5),
+        ("prove_halfword_key", 2),
+        ("cover_halfword_key", 5),
+    )
+}
+# The candidate runs with cold return redirects here. An unbounded proof needs
+# no bounded task beside it.
+PREDICTOR_ASSERTION_TASKS |= {
+    ("pd_history_twin", task): (
+        ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
+        "2a9a222bdc21df7541cfdb713ece71ed279c9d9804fd715d5abb02c4863a54cc",
+        depth,
+    )
+    for task, depth in (("prove_cold_return", 3), ("cover_cold_return", 7))
+}
+# The candidate runs with the slot-2 bimodal fallback on here.
+PREDICTOR_ASSERTION_TASKS |= {
+    ("pd_history_twin", task): (
+        ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
+        "a11955c60674b19009c5116a2adfe92e4ffb9ccbddfc5981b6d40674e9e87d64",
+        depth,
+    )
+    for task, depth in (
+        ("bmc_slot2_bimodal", 12),
+        ("prove_slot2_bimodal", 3),
+        ("cover_slot2_bimodal", 7),
+    )
 }
 
 
@@ -15688,10 +15987,15 @@ def check_predictor_assertion_task(
 ) -> None:
     """Require the registered checks and the projection for this assertion task."""
     sources, expected, depth = PREDICTOR_ASSERTION_TASKS[target, task]
-    projection = (
-        "chformal -assert -remove" if task == "cover" else "chformal -cover -remove"
+    mode = (
+        task.removesuffix("_halfword_key")
+        .removesuffix("_cold_return")
+        .removesuffix("_slot2_bimodal")
     )
-    if cfg.options != {"mode": task, "depth": str(depth)} or cfg.engines != [
+    projection = (
+        "chformal -assert -remove" if mode == "cover" else "chformal -cover -remove"
+    )
+    if cfg.options != {"mode": mode, "depth": str(depth)} or cfg.engines != [
         ["smtbmc", "boolector"]
     ]:
         raise sby_config.ConfigError(
@@ -21031,7 +21335,7 @@ def test_rs_payload_twin_assertion_groups(
         "read -sv dsp_tiled_multiplier_unsigned.sv",
         "read -sv multiplier.sv cl_multiplier.sv",
         "read -sv alu.sv",
-        "read -sv fp_engine.sv",
+        "read -sv bf16_convert.sv fp_engine.sv",
         "read -formal -D FP_FMA_PIPE_ABSTRACT -sv fp_pipe_lzc.sv fp_fma_pipe.sv",
         "read -sv fp_div_unit.sv",
         "read -sv fp_shim.sv",
@@ -21095,6 +21399,7 @@ def test_rs_payload_twin_assertion_groups(
         "../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv",
         "../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv",
         "../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv",
+        "../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv",
         "../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv",
         "../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv",
         "../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv",
@@ -21114,7 +21419,7 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "a8087e9e53b3b6a1ae1f98d584200101acd3193790d92909ee0838a3691b54b3",
+            "rs_payload_twin.sby": "a238af511c06adaaadd6131253c3cace91ae2a51355fc6fed2fb8da1a6c8bbb9",
             "rs_payload_twin_formal.sv": "7b9c7cbb15ceafc2f9663399717abfc189ba4f79ca2c3fe8a057c32b2892bf8f",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
@@ -30357,6 +30662,8 @@ def test_vector_memory_measured_allowances() -> None:
     # set separately so a new or unregistered reader still fails.
     local = {
         (target.name, task) for target in LOCAL_FORMAL_TARGETS for task in target.tasks
+    } | {
+        (target.name, task) for target in FORMAL_TARGETS for task in target.local_tasks
     }
     assert readers.keys() <= registered | local
     assert not registered & local
@@ -30370,14 +30677,25 @@ def test_vector_memory_measured_allowances() -> None:
             for cmd in readers[key].parsed(root / "formal")
         )
     }
-    # Every task of these connected FP checks reads the units.
+    # Every task of these connected FP and stride-8 span checks reads the units.
     connected = {
         (target.name, task)
-        for target in LOCAL_FORMAL_TARGETS
-        if target.name in {"vec_fp_roll_unit", "vec_fp_roll_csr", "vec_pair_walk"}
+        for target in all_formal_targets()
+        if target.name
+        in {
+            "vec_fp_roll_unit",
+            "vec_fp_roll_csr",
+            "vec_pair_walk",
+            "vec_head_stride_span",
+        }
         for task in target.tasks
     }
-    assert local_readers == connected | {
+    # The two bounded checks with early retired loads run only when named.
+    early = {
+        ("vec_vmu_ctx", "early_bmc"),
+        ("vec_unit_prepare", "arith_early_bmc"),
+    }
+    assert local_readers == connected | early | {
         (target, f"bf16_{profile}_{mode}")
         for target, profile in (
             ("bf16_decode_equiv", "retire"),
@@ -30385,7 +30703,7 @@ def test_vector_memory_measured_allowances() -> None:
             ("bf16_owners_v256", "ports"),
         )
         for mode in ("bmc", "prove", "cover")
-    }
+    } | {("vec_vmu_ctx", "ctx_fast_bmc"), ("vec_vmu_ctx", "err_fast_bmc")}
     for key in local_readers:
         assert 0 < int(readers[key].options["timeout"]) <= formal_task_timeout_s(*key)
     readers = {key: cfg for key, cfg in readers.items() if key in registered}

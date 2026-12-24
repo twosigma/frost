@@ -131,7 +131,8 @@ module vec_fp_exec #(
   state_e state_d;
   // Decode the next phase at the same edge as the local state. Readiness
   // sees current owner permission, including a retiring write on this edge.
-  logic idle_port_q, bc_port_q, serial_we_q;
+  logic idle_port_q, bc_port_q;
+  (* dont_touch = "true" *) logic serial_we_q;
   logic pre_q, pre2_q, snap_q, extract_q, issue_q;
   logic reserve_serial;
   // One widest register supplies 8, 4 or 2 pairs. Decode PRE from the
@@ -950,17 +951,19 @@ module vec_fp_exec #(
       broadcast_grant;
   assign o_pmu_refill = (pmu_refill_q && stream_q) || (|pmu_normalize);
 
+  // FORMAT accepts no instruction, so WRITE follows on the next edge with the
+  // same write_q. This register equals the strobe decoded from both.
+  always_ff @(posedge i_clk) serial_we_q <= !i_rst && reserve_serial;
+
   if (Rolling) begin : g_phase
-    // Keep the three exit predicates separate from the local state fanout.
+    // Keep the two exit predicates separate from the local state fanout.
     // No current readiness, retirement, or allocation decision is delayed.
-    (* dont_touch = "true" *) logic idle_q, broadcast_phase_q, serial_q;
+    (* dont_touch = "true" *) logic idle_q, broadcast_phase_q;
     assign idle_port_q = idle_q;
     assign bc_port_q   = broadcast_phase_q;
-    assign serial_we_q = serial_q;
     always_ff @(posedge i_clk) begin
       idle_q <= i_rst || state_d == IDLE;
       broadcast_phase_q <= !i_rst && state_d == BCAST_FORMAT;
-      serial_q <= !i_rst && reserve_serial;
       pre_q <= !i_rst && state_d == PRE;
       pre2_q <= !i_rst && state_d == PRE2;
       snap_q <= !i_rst && state_d == SNAP;
@@ -970,7 +973,6 @@ module vec_fp_exec #(
   end else begin : g_original
     assign idle_port_q = state == IDLE;
     assign bc_port_q = state == BCAST_FORMAT;
-    assign serial_we_q = state == WRITE && write_q;
     assign pre_q = state == PRE;
     assign pre2_q = state == PRE2;
     assign snap_q = state == SNAP;

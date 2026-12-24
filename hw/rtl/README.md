@@ -455,8 +455,8 @@ After activation the Debug Module holds the first `haltreq` until the slice
 writer has made the park loop (`jal x0, 0` at `0x17c00`) visible to fetch.
 Later command and program-buffer writes leave the halt level alone. Each
 command or resume waits for a clean slice before presenting registered GO
-with a stable target. Acknowledgement, module reset, core reset or a fatal
-stop clears GO on that clock edge.
+with a stable target. Acknowledgement, module reset, `ndmreset`, core reset or
+a fatal stop clears GO on that clock edge.
 
 The system reset (the board-level reset, which on X3 follows the clock lock
 and DDR readiness, and the image-load reset) also resets the debug module, so
@@ -481,6 +481,24 @@ command still waiting for GO acceptance with `cmderr` 4. It also cancels a
 pending resume, including the wait for `dret`, without setting `resumeack`.
 An acknowledgement from an earlier completed resume survives core reset
 until the next `resumereq`.
+
+For `ndmreset` the module does this from the clock after the write and reports
+the hart unavailable, without waiting to see the core in reset. With
+independent CPU and SoC clocks the core enters reset a few clocks later. A GO
+that is due when `ndmreset` is written can still read 1 for that one clock.
+The next edge withdraws it, and a take on that edge is cancelled.
+
+When the module is already active (`dmactive` 1 before the write), a
+`dmcontrol` write that sets `resumereq` and `ndmreset` without `haltreq`
+clears `resumeack`, also when an earlier resume completes on the same clock.
+The resume it asks for never raises GO and does not stay pending. This holds
+with one clock and with independent clocks. Without `resumereq`, or with
+`haltreq`, the write keeps the acknowledgement of a resume that completes on
+that clock. After the reset the hart runs, or halts if `haltreq` is set. Debug
+Spec 0.13.2 defines what each of these fields does but no order between them.
+It permits this result: the state after reset depends only on the halt
+requests (sections 3.2 and 3.4), and an unavailable hart owes no response to a
+resume (section 3.5).
 
 A fatal memory-error stop of the hart makes the debug module report it as
 unavailable: `dmstatus` `allunavail` and `anyunavail` read 1, and `allrunning`,

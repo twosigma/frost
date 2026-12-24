@@ -36,7 +36,7 @@ the result at another rate.
 | 3 | Hart with real fetch return and memory feedback, DDR 30 or 31, optional `--strict` | 42 / 584 |
 | 4 | CPU and cache hierarchy, `--misses` 1, 2, 3, 4 or 8 and `--beat` 32 or 64 | 43 / 600 |
 | 5 | CPU, vector memory, modeled line reset and cluster, `--width` 128, 256 or 512 | 27 / 379 |
-| 6 | Vector execution, issue, FP and VRF, same widths, `--cached-tier` 0 or 1 | 7 / 71 |
+| 6 | Vector execution, issue, FP and VRF, same widths, `--cached-tier` 0 or 1, floating-point options | 7 / 71 |
 | 7 | Platform, interconnect, memories and peripherals, independent `--split`, `--dual` and `--por` switches | 43 / 600 per mode |
 | 8 | Fetch tier with its PC: IF, fetch owner and both fetch providers, DDR 30 or 31 | none, discovery only |
 | 9 | Data request router and L1D, DDR 30 or 31 | none, discovery only |
@@ -65,7 +65,8 @@ h8 and h9 cover cuts that the paired matrix does not isolate. `edges` and
   queue, to the fetch owner and both fetch providers. A path from the
   translation key or the address space ID through the providers into the PC
   registers stays inside one design. The page-table walker, the back end and the
-  line memories are registered banks. It accepts `--keys` and `--pairing`.
+  line memories are registered banks. It renders only a receiver whose `if_stage`
+  has the Debug Mode input (`i_debug_mode`). It accepts `--keys` and `--pairing`.
 * `--id 9` (`h9_l1d`) joins the data request router to the L1D with the
   default geometry of `frost.sv`, so a store reaches the lookup through the
   router's strobe and address selects. The queue, atomic, load and coherence
@@ -141,6 +142,15 @@ experiments, selected recovery and subsequent landing deltas distinct.
   One miss serializes naturally. Both `--pairing 0|1` use 86-bit metadata.
   On h3, h4, h7 and h9 compare `--probe 0|1|2` (off, observe, answer) and the
   untouched supported default. A missing feature is a separate state.
+* h6 selects the vector floating-point options, which are off by default:
+  `--rolling 0|1`, `--dot-pair 0|1`, `--bf16 0|1|2` (off, vector conversions,
+  conversions with multiply-accumulate) and `--bf16-rolling 0|1`. Rolling and
+  pairing need `--width 256`, and BF16 rolling also needs `--bf16 1` or `2`.
+  A source that does not read an option's macros rejects it: `--dot-pair`
+  needs RTL that reads `FROST_DOT_FP_PAIR`. The lint stage checks that a
+  requested option takes effect in the executor. `--controls` does not cross
+  these options, but it can be combined with them. A stage records an option
+  only when the case requests it, so earlier stages stay valid.
 * `interfaces.lock` binds normalized declarations, packages, includes,
   list order and the templates. Use `headers` to inspect a new receiver.
   Review new declarations, ties, fields and changed consumers before
@@ -356,6 +366,16 @@ independently approved `proof` digest. An empty predecessor list denotes
 a new watch. Every old alternative must be accounted for. Merged copies
 retain the tightest prior margin. Include additional trials and their
 attribution controls before launching.
+
+Every view with a vector unit times the executor's two event registers
+(`fp.pmu`) when the source has the vector event output. When rolling or
+pairing is built, it also times the registers that the option adds
+(`rolling.due`, `vector.pair.grant`). The run fails when a requested option's
+registers are missing, or when an option that the case turns off still has
+them. If only one side of a comparison has these watches, list them in
+`successors`. The event registers have no fixed floor. A comparison can add
+one in `changes`.
+
 Pass a second JSON file to compare results. Each row has the same `id`
 and each of the three sides gives its `root` and receipt `sha256`.
 Use the original pricing parent as the reference for active recovery.

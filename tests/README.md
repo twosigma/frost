@@ -334,6 +334,12 @@ memory selection. Fast Python checks registration and rejects stale entries.
 Run `./scripts/frost.py run pytest tests/test_prim_twins.py -m slow` to
 exercise the LUT and clock-enable mutations in private copies of the RTL.
 
+`test_smp_model.py` builds the
+[two-hart coherence protocol model](../verif/smp/model/README.md) with `g++`. It
+visits every state of the small configurations, reverses each protocol rule and
+requires the result that the model's README lists, and replays legal, reordered,
+forged and damaged packet logs.
+
 `test_asic_macro_placement.py` elaborates `platform_top` with the ASIC flow's
 sources, defines, canonicalization script and Make-expanded parameters
 in both CPU clock modes. It checks the 512 distinct rows of each cached
@@ -1140,9 +1146,10 @@ unretired PC, including NOPs, determines the exact interrupt `mepc`.
 |---|---|
 | `ittage_predictor` | Indirect target allocation, provider confidence, usefulness across a target replacement, lookup capture and convergence of independently initialized table copies. |
 | `bpred_probe` | Checks the retired count and at most 32 mispredictions per 256-call phase. Reports slot-2, jump-table and correlated-branch results. |
+| `tage_predictor`, `tage_predictor_halfword_key` | Tagged direction allocation, provider and usefulness counters, forwarding between back-to-back trainings and table copies. Random rows and 6,000 random clocks of lookups and trainings are compared with a scalar predictor ([`scalar_tage.py`](../verif/cocotb_tests/scalar_tage.py)) that looks up one instruction at a time, for all four halfwords of a window. The second key sets `HALFWORD_KEY`, which gives the halfwords of a word separate entries. |
 | `mispen_probe` | Requires all 30 UART rows, positive cycle and instruction counts, and more conditional misses in the varying run than in the predictable run. |
 | `pd_itt_slot2` | Checks that a slot-1 branch veto keeps its fall-through when a killed slot-2 JALR has a trained target. The callee checks its return address and call count. |
-| `bpred_trap_pair_test` | Checks fetch pairing, PD redirect suppression, and exact trap/return state across `ebreak`, `c.ebreak`, `ecall`, `xret`, trapping `wfi`, and reserved compressed and 32-bit encodings in both slots and both orders under primary BTB, backing BTB, ITTAGE and TAGE hits. |
+| `bpred_trap_pair_test` | Checks fetch pairing, PD redirect suppression, and exact trap/return state across `ebreak`, `c.ebreak`, `ecall`, `xret`, trapping `wfi`, and reserved compressed and 32-bit encodings in both slots and both orders under ITTAGE and TAGE hits. |
 | `fefuzz_1`, `fefuzz_4`, `fefuzz_7`, `fefuzz_11`, `fefuzz_13`, `fefuzz_19`, `fefuzz_22`, `fefuzz_23` | Front-end fuzzer, one generated program per seed: conditional branches, direct and indirect calls, jump tables, returns and loops in mixed encodings and alignments. The UART seed and signature must match the requested program. Each boot requires at least one accepted indirect-target hit, one fetch redirect each from direction slot 1, direction slot 2, backing BTB and indirect prediction, and one early recovery inside the generated code. Reset separates the two BRAM counts. The generator does not exercise traps, interrupts or FENCE.I, or compare restored direction history or return-stack contents. |
 
 `directed_traps` checks the first saved cause and vectored target when a
@@ -1178,9 +1185,10 @@ rendering and CoreMark's timed loop. The loop cycles must equal CoreMark's ticks
 The same module follows `hw/rtl/frost.f` and its nested filelists to check that
 inputs outside `hw/rtl/` enter the Docker context and reach their build paths.
 
-`wfi_seed_recovery` disables fast-BTB steering and masks backing-BTB and ITTAGE
-hits in PD. It holds the JAL's allocation-time recovery request (`jal_launch`)
-low so the jump recovers at commit, and holds retirement at an older WFI.
+`wfi_seed_recovery` disables fast-BTB steering and masks backing-BTB hits,
+ITTAGE hits and cold returns in PD. It holds the JAL's allocation-time recovery
+request (`jal_launch`) low so the jump recovers at commit, and holds retirement
+at an older WFI.
 The bench raises the external interrupt once the direct JAL and its
 fall-through WFI are both in the ROB. Each run must see the younger WFI at
 the valid head during commit recovery and see it flushed. The interrupt
@@ -1935,7 +1943,9 @@ pending. It also checks BRAM and DDR byte lanes through resume and fences
 across stalled FIFO responses.
 `debug_progbuf_btb_test` trains the BTB with taken branches and checks that
 the `addi` instructions that replace them each retire once, even with a
-delayed instruction fill and a slice write overlapping the rewrite.
+delayed instruction fill and a slice write overlapping the rewrite. It also
+runs an indirect jump from the program buffer until ITTAGE hits on it, and
+checks that no ITTAGE or backing-BTB hit reaches PD in Debug Mode.
 The debug-module unit bench checks stalled slice requests and overlapping
 program-buffer writes. The reservation-station unit checks capacity after
 second-port issue, dual issue, simultaneous dispatch and issue, and flush.
@@ -2322,6 +2332,20 @@ checks PC selection, exactly one retirement at the correct successor and
 continued retirement. With the older prediction correct, PD must redirect
 once and the call must retire.
 
+A [return behind an ECALL](../verif/cocotb_tests/integration/test_cpu_top_frontend.py)
+runs in a system-call stub that neither BTB has seen, while the trap handler
+makes a call of its own. No PD redirect precedes the trap. In a build with
+`ColdReturnRedirect` set, PD sends the handler's inner return and then the stub's
+return to their callers, once each, and neither mispredicts. In the default build
+both resolve at execution.
+
+The bench also checks the [direction history](../verif/cocotb_tests/integration/test_cpu_top_frontend.py)
+while the backing BTB clears. A program trains a jump, rewrites it and runs
+FENCE.I. PD receives the rewritten JAL in slot 2 before the clear reaches the
+old entry, with no fast-BTB hit. The JAL must shift in 0 for either value of
+bit 2 of the old target. When the old jump was a return, it must do so for
+either value of bit 2 of the top return address.
+
 `cpu_top_writethrough` checks device-read acceptance at the router. Its
 [fetch tests](../verif/cocotb_tests/test_real_program.py) drive the AXI port
 of `cpu_top` with Normal read caching enabled. They return a second-page
@@ -2430,15 +2454,22 @@ holdoff, and require the next two-slot bundle to dispatch exactly once.
 
 Run `./scripts/frost.py cocotb <key>` to select one of these app-free
 front-end benches. Unit Tests H runs the two standalone modules. Unit
-Tests B runs the three stage benches, and Unit Tests F runs `if_stage_btb_512`.
+Tests B runs the three stage benches, Unit Tests F runs `if_stage_btb_512`, and
+Unit Tests I runs `if_stage_halfword_key`, the two `_cold_return` variants and
+the two `_slot2_bimodal` variants.
 
 | Key | Checks |
 | --- | --- |
 | `fetch_dir_4b` | Compares the four predictions before and after commit training with a banked saturating-counter model. One-hot predictions distinguish the two word orders, including the last row wrapping to row zero. A fixed-seed stream mixes collisions with unrelated writes. |
 | `instruction_type_decoder` | Checks all 32,768 opcode, funct3 and funct5 combinations against a raw class table. Additional cases vary atomic ordering and rs2, CSR address and immediate, privileged encodings and return-stack hints. |
 | `id_stage` | Checks the load width carried in funct3 and legality in both slots. Reserved LOAD/111 retains its raw unsigned and load flags but cannot allocate a load queue entry. Both access and page faults check the fault address and prediction match at address wrap. |
-| `if_stage` | Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. |
-| `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. |
+| `if_stage` | Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. Over 12,000 random clocks of memory waits, stalls, redirects, faults and training, the tagged lookup of every delivered instruction equals a scalar predictor's lookup of its own PC, with the history and tables of the clock that fetched its window. The case requires each start, bank, window word and queue source in both slots, lookups that do not cover their word, allocation after a miss, and entries lost before training. For both sizes of slot 1 and of a slot-2 branch, slot 2's bimodal bit reads zero although its counter predicts taken. |
+| `if_stage_halfword_key` | Runs the `if_stage` cases with `TAGE_HALFWORD_KEY=1`, where each halfword of a word has its own tagged entries. |
+| `if_stage_cold_return` | Runs the `if_stage` cases with `COLD_RETURN=1`, where the bench trains each jump with a recovery. Over 100 visits to one return, only the first needs a PD redirect. Each visit commits a correct return. Its fast-BTB counter stays weakly taken and the backing BTB gets no entry. An install keeps the counter of an entry that predicts taken and writes any other entry weakly taken. A return to another 4 GiB region gets no entry and removes the one at its index. |
+| `if_stage_slot2_bimodal` | Runs the `if_stage` cases with `SLOT2_BIMODAL=1`. Slot 2's bimodal bit follows the counter of its own halfword while the window's other three counters predict the opposite, on the empty-queue bypass and from the queue. |
+| `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. No return without a BTB prediction redirects. Every combination of fast, tagged and bimodal predictions for a slot-2 branch gives the expected final direction and redirect, in both sizes and both offset signs. In this build the bimodal bit changes nothing. |
+| `pd_stage_cold_return` | Runs the `pd_stage` cases with `COLD_RETURN=1`. A return without a BTB prediction goes to the top of slot 1's stack snapshot from either slot, in both sizes and as a coroutine swap. An empty stack, a fast prediction, a backing entry of the other size, disabled jump predictions, a bubble and a fetch fault each block it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
+| `pd_stage_slot2_bimodal` | Runs the `pd_stage` cases with `SLOT2_BIMODAL=1`. A slot-2 branch without a tag hit or a taken fast prediction redirects to its target when its bimodal bit is set, and a tagged not-taken direction overrides the bit. A bubble, a fetch fault, another instruction or an older slot-1 redirect blocks it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
 
 The fast BTB cases of `if_stage` fill every entry, find which words share one,
 train and clear the last row of each bank, and take a spanning jump's upper half
@@ -2820,6 +2851,9 @@ exercise both allocation slots and a head tag that wrapped to zero.
 `ex_comb_synthesizer` checks the selected BTB update and return-stack
 operation for an early direct or indirect jump, call, return, or coroutine swap.
 It checks both instruction lengths and the full link address for a push.
+A correct return trains nothing in the default build. With `COLD_RETURN=1`, in
+`ex_comb_synthesizer_cold_return`, it installs its entry from either commit slot,
+after slot-1 training and every recovery.
 `early_misprediction_recovery` checks execute-time branch and JALR recovery as
 well as allocation-time JAL staging, launch conditions, and fallback to
 commit-time recovery. `cpu_top_early_jal_ras_flush` builds `cpu_top` with
@@ -2853,7 +2887,13 @@ stable targets, acknowledgement, reset and module deactivation. The first halt w
 for slice publication. The write that activates the module ignores
 `haltreq`, `ndmreset` and `resumereq`, and repeating it applies them.
 Core reset cancels commands and resumes awaiting
-GO acceptance. Reset and fatal stop leave an interrupted resume
+GO acceptance. `ndmreset` cancels them on the clock after its write, with the
+core reset arriving 1, 3 or 9 clocks later, and a resume in the same write never
+raises GO. On the clock where an earlier resume completes, a write with
+`resumereq` and `ndmreset` leaves `resumeack` clear, while `ndmreset` alone or
+with `haltreq` keeps the acknowledgement. A command whose GO the hart takes on
+the `ndmreset` write runs to completion after the reset, and a take one clock
+later is cancelled. Reset and fatal stop leave an interrupted resume
 unacknowledged. The bench also drives the hart's fatal-stop input and checks the unavailable
 `dmstatus` and `haltsum0` report, a refused command with `cmderr` 4, a command
 in flight ending with busy clear, a resume in flight ending without
@@ -3673,7 +3713,8 @@ cached field faults and partial-fault descriptors, including an enabled suffix w
 For strided, indexed and segment runs, they check descriptor order (one per
 checked sector, individual cached element or segment field), index reads,
 precise faults with the faulting element's `vstart` and failing-part address, pointer
-masking and the VS-dirty report.
+masking and the VS-dirty report. `FROST_VEC_STRIDE_SPAN=1` turns some of the
+strided runs into spans, as described below.
 
 `test_unit_stride_pm_span_and_straddle`, `test_ff_trim_with_pointer_masking`,
 `test_uncached_fallback_with_pointer_masking` and `test_pm_tagged_irq_resume`
@@ -3814,6 +3855,30 @@ returns the old error, then checks the new data, one completion and one VMT
 release at retirement. The VMU and head benches cover sector mapping, masks,
 restart, odd-word gathers, permission boundaries and uncached fallbacks at
 every VLEN.
+
+The build option `FROST_VEC_STRIDE_SPAN=1` runs an unmasked stride-8 word load
+inside one page as [one span](../hw/rtl/cpu_and_mem/cpu/vector/README.md#stride-8-word-loads-as-spans).
+The default is zero, and the runner accepts only an explicit zero or one. CI
+runs the default. These selectors cover the option at VLEN 128, 256 and 512:
+
+* `vec_head_mmu_stride_span_v*` and `vec_vmu_stride_span_v*` set the module
+  parameter and run every test of the two unit benches. `test_stride_span`
+  compares descriptors, ranges and faults of loads at every word of a sector,
+  of one element to a whole register group and at the end of a page. Masks,
+  other strides, stores, a nonzero `vstart`, a halfword base, a second page and
+  a device page must keep the element run. `test_stride_spans` compares memory
+  and registers with in-order execution, with other loads and stores in flight.
+* `vec_unit_memorder_v*` and the programs take the build option. For example,
+  run `FROST_VEC_STRIDE_SPAN=1 ./scripts/frost.py cocotb vec_stride_test_v256`.
+
+The benches expect a span or a run according to the build. The cancellation
+cases of `vec_unit_memorder_v*` and the run cases of `vec_head_controls_v*`
+need a checked run, so with the option on their stride-8 loads cross a page or
+restart at element 1. `vec_head_controls_v*` takes the option as
+`FROST_VERILATOR_EXTRA_ARGS=-GSTRIDE_SPAN=1`, the parameter of its top module.
+The option also makes `stride2_i32_n64` faster than its scalar pair at VLEN
+512, and `vec_perf_bench_v512` then fails because `known_slower.json` lists
+that pair.
 
 `cpu_top_vec_ff_irq` runs the interrupt and debug cases above and a
 masked `vle32ff.v` at VLEN 256. The second
@@ -4101,7 +4166,12 @@ an AMO and LR/SC on element addresses on both sides; pointer masking under
 MPRV with MPP = U in Bare and Sv39; illegal forms; and timer interrupts during
 long element runs. Zero stride uses both `rs2=x0` and a nonzero register
 containing zero. The head MMU bench checks each active element descriptor,
-including the accesses required in the latter case.
+including the accesses required in the latter case. A last section loads
+32-bit elements eight bytes apart without a mask, from several offsets in a
+sector and at every LMUL, up to and past the end of a page, between older and
+younger stores to the same words, from low BRAM, and under Sv39 with page
+faults and a tagged pointer. It passes with either value of
+`FROST_VEC_STRIDE_SPAN`.
 
 The `vec_index_test_v128`, `vec_index_test_v256`, and `vec_index_test_v512`
 programs check indexed vector loads and stores, ordered and unordered: data
@@ -4771,6 +4841,9 @@ Four explicit cocotb selectors check within-instruction FP read-ahead at
 VLEN 256. Run each once with `FROST_VEC_FP_ROLLING=0` and again with
 `FROST_VEC_FP_ROLLING=1`. The default is zero. The runner rejects empty,
 bare, conflicting and nonnumeric settings before invoking Verilator.
+`test_vec_fp_rolling.py` checks those rejections. It also elaborates `cpu_ooo`
+with read-ahead, port sharing and BF16 read-ahead set on cores that have no
+hardware for them, and requires one error for each option.
 
 * `vec_fp_random` checks SoftFloat results, write strobes, return ownership,
   mask and tail preservation, launch dates and completion flags. It sweeps
@@ -4792,12 +4865,14 @@ groups, `fcsr` and `vstart` after each masked operation. The second pass
 seeds DZ and runs the same three instructions without barriers. The
 Spike test in `test_vector_reference.py` checks both passes.
 
-Two more explicit selectors run `test_vec_dot_fp_pair` on `vec_unit` at VLEN
+Three more explicit selectors run `test_vec_dot_fp_pair` on `vec_unit` at VLEN
 256. CI does not run them. `vec_dot_fp_pair` lets packed dots, FP and group
 forms share the register file ports. `vec_dot_fp_serial` runs the same
-programs with the option off. An in-order reference checks issue order,
-registers, memory and the flags of each FP instruction, with SoftFloat for
-the FP results.
+programs with the option off. `vec_dot_fp_all` enables port sharing, FP
+read-ahead and the BF16 operations together, but not BF16 read-ahead. An
+in-order reference checks issue order, registers, memory and the flags of each
+FP instruction, with SoftFloat for the FP results and an exact integer model for
+BF16.
 
 - Fourteen directed programs place one register conflict or one restarted dot
   at a time, with and without a full flush of a live pair. They check which
@@ -4811,11 +4886,20 @@ the FP results.
 - Eight programs delay an FP instruction clock by clock against the dots around
   it. In one of them the 32-clock limit must hold a dot, in one a dot must
   issue in the first clock of the limit, and in one a load must start while the
-  limit holds.
+  limit holds. The four-entry write queue must fill.
+- An FP instruction arrives in each of the first 27 clocks of a dot with a
+  second FP instruction behind it. The bench pins the issue clocks of both for
+  each joining form, with and without a dependency between them, and logs how
+  much a join delays the second.
+- In `vec_dot_fp_all`, `vfwmul.vf`, a `vfmacc.vv` that reads ahead and a BF16
+  accumulate follow one dot in each order, with and without dependencies and a
+  full flush. `vfwmul.vf` or `vfmacc.vv` joins the dot when it comes first. The
+  BF16 operation never joins.
 - Forty random programs mix the sharing forms with other arithmetic, loads,
   stores and flushes. The run fails unless they reach a join, a dot and a
   group form beside a live FP instruction, simultaneous launches, a delayed FP
-  write, the limit on that delay, a memory command and a flush.
+  write, the limit on that delay, a memory command and a flush. The BF16
+  accumulates take part when they are enabled.
 
 `test_vec_unit_four_state.py` runs `vec_unit` in Yosys simulation, where every
 register is unknown after reset. Single-word writes leave tail bytes unknown,
@@ -4831,6 +4915,21 @@ runs this test with the synthesis checks:
 The standalone stall and response controls are compiled only for the
 test adapter. For example, run
 `FROST_VEC_FP_ROLLING=1 ./scripts/frost.py cocotb vec_fp_refill_identity`.
+
+The `vec_unit_memorder_v*`, `vec_unit_offhead_v*` and `vec_fp_vmu_v*` benches
+check retired vector loads with `FROST_VEC_EARLY_LOAD=0`, the default, and
+with `FROST_VEC_EARLY_LOAD=1`. They read the setting from the design. With the
+option on, `test_early_load_write_order` requires a younger load into the same
+registers to be answered first and to write last.
+`test_write_hold_survives_younger_flush` and
+`test_response_error_while_write_held` keep a load's register writes held
+across a younger flush and a response error. The runner applies the same value
+checks as for `FROST_VEC_FP_ROLLING`. For the `vec_vmu_v*` benches, set the
+unit's parameter with `FROST_VERILATOR_EXTRA_ARGS=-GEARLY_LOAD=1`. They then
+also hold back the register writes of random loads, and
+`test_overlapping_loads_of_different_widths` requires a younger load of another
+element width to write no register before the older load it shares a register
+with.
 
 The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
@@ -5119,15 +5218,15 @@ waits for slot 5 while both CDB lanes are busy. A mispredicted branch between
 the two configurations kills the younger `vsetvl` in the multiply-divide shim
 across ROB wrap. The registered build gives the older configuration tag 30,
 the branch tag 31, and the younger configuration tag 0. Placement depends on
-the startup instruction count modulo 32. Fetch slot 2 bypasses the bimodal
-direction counter. TAGE can predict the branch taken after a random startup
-match or training, so the simulation masks TAGE metadata for the branch's
-fetch window. The watcher checks the tags and the fall-through prediction at
-allocation and reports `undecided` if either precondition fails. After hart
-reset, the watcher collects fresh coverage. It requires one broadcast,
-retirement and CSR update, then reuse of the discarded tag by the
-correct-path consumer. The program checks both destinations, the consumer,
-`vl`, `vtype`, `vstart` and VS Dirty.
+the startup instruction count modulo 32. Fetch slot 2 ignores the bimodal
+direction counter (`Slot2BimodalFallback` is 0). TAGE can predict the branch
+taken after a random startup match or training, so the simulation masks TAGE
+metadata for the branch's fetch window. The watcher checks the tags and the
+fall-through prediction at allocation and reports `undecided` if either
+precondition fails. After hart reset, the watcher collects fresh coverage. It
+requires one broadcast, retirement and CSR update, then reuse of the discarded
+tag by the correct-path consumer. The program checks both destinations, the
+consumer, `vl`, `vtype`, `vstart` and VS Dirty.
 
 The `vec_device_shield_test_v*` programs run one `vdivu.vv` at e8/m8 in the
 engine while six short divides queue behind it, then issue a FIFO0 push
@@ -5161,6 +5260,28 @@ An immediate `csrrw` returns the seeded flags with NX and clears `fflags`
 for the following read. A control masks every inexact input.
 CI runs VLEN 256. The [ordering and writer
 audit](../docs/vector-retirement.md) explains which effects require a wait.
+
+### Vector memory context turnaround
+
+The build option `FROST_VEC_FAST_TURN=1` lets the vector memory unit
+[free a load's registers and reuse a context one cycle sooner](../hw/rtl/cpu_and_mem/cpu/vector/README.md#faster-memory-context-turnaround).
+The default is zero, and the runner accepts only an explicit zero or one. CI
+runs the default. These selectors cover the option at VLEN 128, 256 and 512:
+
+* `vec_vmu_fast_turn_v*` set the module parameter and run every test of the
+  memory unit's bench.
+* `vec_unit_memorder_v*`, `vec_unit_offhead_v*`, `vec_fp_vmu_v*` and the
+  programs take the build option. For example, run
+  `FROST_VEC_FAST_TURN=1 ./scripts/frost.py cocotb vec_unit_memorder_v256`.
+
+Three tests read the setting from the design and check in which cycle a waiting
+instruction starts. `memory_hazards` does so for an FP instruction behind a
+single load. `test_load_drains_with_store` lets a load and a store finish in
+the same cycle, so the load completes after the store. With the option on, the
+waiting add must still issue in the cycle after the load's last register write.
+`test_load_reuses_released_register` puts a second load of the same register
+behind that load. With the option on, it must start while the first load has
+yet to complete.
 
 ### Vector profile checks
 
@@ -5252,8 +5373,8 @@ RVFI-DII and compares each retired instruction's destination register, store,
 next PC, trap, and privilege mode. The `rvfi_dii` entry of the test registry
 builds the SoC with the simulation-only injection harness, and the image
 provides Sail and the engine. DII disables fast-BTB steering, masks
-backing-BTB and ITTAGE hits in PD, and omits the cached instruction
-provider. Bimodal and tagged direction predictions can still redirect through
+backing-BTB hits, ITTAGE hits and cold returns in PD, and omits the cached
+instruction provider. Bimodal and tagged direction predictions can still redirect through
 PD. These comparisons check retirement and recovery. The separate
 `rvfi_memory` cocotb entry runs the same timer alias and interrupt program as
 `clint_test` from real DDR in the fixture, with prediction enabled. It
@@ -5970,11 +6091,18 @@ than running the complete workflow inventory.
 See the [formal guide](../formal/README.md) for the targets, what each one
 proves, and its assumptions. The `tage_predictor_twin` and `ittage_predictor_twin`
 targets compare every prediction and RAM port with the original predictors.
+The `*_halfword_key` tasks compare the upper halfword's results as well, with
+the direction predictor's `HALFWORD_KEY` set.
 The `pd_history_twin` target compares PD and history together across the register
 boundary, including both decode packets and all training outputs. When
 ITTAGE overrides a fast-taken call, the original PD omits the stack push.
 The twin uses the reference packet to check that the corrected PD pushes
-the address just past the call.
+the address just past the call. Its `prove_cold_return` task sets the candidate's
+`COLD_RETURN` and requires the same outputs on traces that exclude every
+cold-return pattern, including one in the data of a slot-2 bubble. Its
+`*_slot2_bimodal` tasks set the candidate's `SLOT2_BIMODAL`, exclude the slot-2
+branches that only their bimodal bit predicts taken, and require the same
+outputs for all other packets.
 The `backing_btb_twin` target covers held and shifted reads and all five RAM interfaces.
 The `predictor_fetch_contract` target checks the real fetch stage’s packet and
 registered PC outputs. The PD comparison reads those same packet and restore
@@ -6042,10 +6170,22 @@ John Goodacre's backing BTB and TAGE/ITTAGE predictor design. It corrupts the
 direction table's external folded index, reverses target correctness in the
 owned indirect provider's read-stage update, removes redirect from the backing
 BTB held-read validity clear, corrupts the lookup direction-history fold, and
-flips the registered PD indirect-eligibility flag. The fetch case inverts the
-branch flag on the served second slot and requires the packet checker to
-identify that flag. Each anchor must match exactly once, and each case requires
-a counterexample at a named assertion and a saved solver trace.
+flips the registered PD indirect-eligibility flag. Three cases cover the
+backing BTB's clear: one takes the BTB invalidation out of the request that IF
+makes, one keeps a training stage valid through a clear, and one keeps the
+second image's write index through a clear. Four cases change the cold return in
+a build with `COLD_RETURN` set: it refreshes a backing entry, it redirects while
+jump predictions are disabled, its permission stays with a packet that is
+flushed during a stall, and a backing entry of the other size does not block it.
+Three cases cover slot 2's bimodal fallback: PD uses the bit in the default
+build, the bit overrides a tagged not-taken direction, and IF takes it from the
+wrong halfword.
+The fetch case inverts the branch flag on the served second slot and requires
+the packet checker to identify that flag. Three cases break the direction
+predictor's halfword key in the fetch stage: slot 2 takes the lower halfword's
+match, a table that missed keeps the word's tag, and the key is applied twice.
+Each anchor must match exactly once, and each case requires a counterexample at
+a named assertion and a saved solver trace.
 
 In formal CI, `test_fp_forward_wake_mutations.py` injects isolated
 RTL faults into private staged copies of the proofs for John Goodacre's
@@ -6076,7 +6216,7 @@ omitting the VMU from the store summary, and dropping the posted-store busy
 report before acknowledgement. ABC must report failure and save `trace.aiw`;
 SMT must fail `p_walk_after_vector_ack` and save a VCD trace. Fast checks require
 complete certificate coverage and identical models and depths for each
-bound BMC/cover pair. CI also runs the six `vec_head_admission` and
+bound BMC/cover pair. CI also runs the eight `vec_head_admission` and
 `vec_issue_admission` tasks.
 
 In formal CI, `test_vec_vmu_fwd_mutations.py`
@@ -6931,10 +7071,10 @@ all of them.
 | `trap_unit` | `cover_wfi_wakes_without_enabled_interrupt` | A raw pending source wakes WFI while neither interrupt class is latched |
 | `imsic_file` | `cover_msi_reasserts_claimed_identity` | An MSI sets the identity that a same-cycle claim clears |
 | `imsic_file` | `cover_msi_over_eip_clear` | An MSI sets a pending bit that a same-cycle CSR write clears |
-| `pd_stage` | `cover_pd_slot2_taken_redirect` | A slot-2 tagged conditional-branch match overrides a not-taken BTB prediction to taken |
+| `pd_stage` | `cover_pd_slot2_taken_redirect` | A slot-2 conditional branch redirects to its target on a tagged match (or, with `SLOT2_BIMODAL` set, on its bimodal bit) against a not-taken BTB prediction |
 | `pd_stage` | `cover_pd_slot2_not_taken_veto` | A slot-2 tagged conditional-branch match vetoes a taken BTB prediction to the fall-through |
-| `pd_stage` | `cover_pd_slot2_redirect_held_through_stall` | A slot-2 tagged conditional-branch redirect is asserted during a front-end stall |
-| `pd_stage` | `cover_pd_slot2_candidate_lost_to_flush` | A registered slot-2 tagged conditional-branch candidate is cleared by a pipeline flush |
+| `pd_stage` | `cover_pd_slot2_redirect_held_through_stall` | A slot-2 conditional-branch direction redirect is asserted during a front-end stall |
+| `pd_stage` | `cover_pd_slot2_candidate_lost_to_flush` | A registered slot-2 conditional-branch direction candidate is cleared by a pipeline flush |
 | `backing_btb` | `cover_backing_btb_s1_slot1_hit` | A shifted lookup serves slot 1 from image 1 |
 | `backing_btb` | `cover_backing_btb_s1_slot2_hit` | A shifted lookup serves a same-word slot 2 from image 1 |
 
@@ -7518,8 +7658,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The nine jobs run 583 benches, with 247 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 21 in F, six in G, 41 in H and 12 in I. A includes `debug_conformance`,
+The nine jobs run 591 benches, with 248 in A, 197 in B, 25 in C,
+19 in D, 15 in E, 21 in F, six in G, 41 in H and 19 in I. A includes `debug_conformance`,
 `axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
 `nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
 cases, both home progress and fence retirement configurations,
@@ -7575,7 +7715,7 @@ using the latest standard and coverage measurements for that bench.
 Clean standard and full coverage runs of `uart_rx_backpressure` took
 11.62 and 15.72 seconds. The same runs of `debug_slice_writer` took 13.15
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
-The plan for A totals 9,780 seconds.
+The plan for A totals 9,801 seconds.
 
 Unit Tests H runs 41 benches with three workers. Under the 11.5 GB memory
 budget, `cpu_top_vector_store_routes` and `l0_cached_store_vector` each
@@ -7632,12 +7772,13 @@ full coverage measurements only.
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 
-Unit Tests I runs twelve benches with three workers. Under the 11.5 GB memory
+Unit Tests I runs nineteen benches with three workers. Under the 11.5 GB memory
 budget, the three large benches in the table below each reserve 10.5 GB or
-10.0 GB and run alone. Eight are small: `bram_ownership`, `x3_nic_gty_mac`,
-`vcu118_nic_gty_mac` and the five probe page filter benches. Their allowances
-come from full coverage runs. Each reserves 2.0 GB to 2.6 GB, so up to three
-of them can run together after the larger builds. For the first bench in the
+10.0 GB and run alone. Fifteen are small: `bram_ownership`, `x3_nic_gty_mac`,
+`vcu118_nic_gty_mac`, `if_stage_halfword_key`, `tage_predictor_halfword_key`,
+the three `_cold_return` benches, the two `_slot2_bimodal` benches and the five
+probe page filter benches. Their allowances come from full coverage runs. Each reserves 1.6 GB to 2.6 GB, so up to three of them can run
+together after the larger builds. For the first bench in the
 table, clean BRAM runs without coverage took 176.51 seconds with default
 initialization and 173.88 seconds with random start, peaking at 5.61 GB of
 cgroup memory; its 2,302-second allowance uses the measured full coverage
@@ -7648,10 +7789,22 @@ allowance uses the same floor. `cpu_top_debug_vector` has clean standard runs
 only (its peak is the sampled container cgroup `memory.current`, which
 includes page cache), so its 469-second allowance stays provisional until a
 full coverage run replaces it. The ordinary and toggle plans each total
-8,474 seconds including setup and coverage uploads. The twelfth bench,
-`cpu_top_mov_load_steer`, reserves the 8.1 GB `cpu_top` estimate, so one small
+8,786 seconds including setup and coverage uploads. The remaining
+bench, `cpu_top_mov_load_steer`, reserves the 8.1 GB `cpu_top` estimate, so one small
 bench can run beside it. Its 1,347-second allowance is 2.2 times its clean full
 coverage run.
+
+The peaks of the two `_halfword_key` and the three `_cold_return` benches in the
+table are the largest sampled sums of resident memory over each bench's
+processes, with full coverage.
+
+The three `COLD_RETURN=1` benches also run in I after the larger builds. Their
+times are those of one full coverage run each. The allowance of
+`ex_comb_synthesizer_cold_return` keeps the margin of a slower earlier run.
+
+The two `SLOT2_BIMODAL=1` benches also run in I after the larger builds. Their
+peaks are the largest sampled sums of resident memory over each bench's
+processes, from the larger of the two runs.
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -7662,6 +7815,13 @@ coverage run.
 | `x3_nic_gty_mac` | — | 47.16 | 1.98 | 104 | 2.2 |
 | `vcu118_nic_gty_mac` | — | 47.31 | 1.97 | 105 | 2.2 |
 | `bram_ownership` | — | 66.36 | 2.17 | 146 | 2.6 |
+| `if_stage_halfword_key` | 47.37 | 81.80 | 1.75 | 180 | 2.0 |
+| `tage_predictor_halfword_key` | 27.87 | 34.83 | 1.30 | 77 | 1.6 |
+| `if_stage_cold_return` | — | 76.71 | 1.60 | 169 | 2.0 |
+| `pd_stage_cold_return` | — | 28.53 | 1.08 | 63 | 1.6 |
+| `ex_comb_synthesizer_cold_return` | — | 11.47 | 0.97 | 30 | 1.6 |
+| `if_stage_slot2_bimodal` | 38.18 | 67.31 | 1.67 | 149 | 2.0 |
+| `pd_stage_slot2_bimodal` | 19.06 | 34.30 | 1.19 | 76 | 1.6 |
 
 Unit Tests B runs `immu_pa56`, `ptw_pa56` and `ptw_relocated_ddr`. Unit
 Tests E runs `dmmu_pa56`. The PA56 benches cover Sv39 translation at the
@@ -7970,7 +8130,8 @@ simulation that asks Git for them. These files stay:
   name;
 - the Python files that its workflow steps, Makefiles and benches import or
   name, and those that these files import or name in turn;
-- all of a directory such as `fpga/` if one of those Python files is in it;
+- all of a directory such as `fpga/` or `verif/smp/model/` if one of those Python
+  files is in it;
 - the runner and the two files of time budgets. They stay whole, so for these
   three files the key depends on the rules that pick the parts that a job uses.
 

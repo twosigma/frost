@@ -13,7 +13,7 @@ smtbmc boolector
 [script]
 # Rebuild both tagged counts with tests/measure_fp_engine_twin.py in frost.
 # Compare every named point with arbitrary inputs and paired register state.
-read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv
+read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv
 full: chparam -set ENABLE_FMA_DIV 1 fp_engine
 slim: chparam -set ENABLE_FMA_DIV 0 fp_engine
 hierarchy -check -top fp_engine
@@ -41,7 +41,7 @@ rename -top gold
 design -stash gold
 design -reset
 read_verilog -formal +/xilinx/cells_sim.v
-read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv fp_engine.sv
+read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv
 full: chparam -set ENABLE_FMA_DIV 1 fp_engine
 slim: chparam -set ENABLE_FMA_DIV 0 fp_engine
 hierarchy -check -top fp_engine
@@ -103,6 +103,7 @@ prep -top prim_twin_done
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
 prim_twin_done.sv
 free_undefined.ys

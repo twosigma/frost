@@ -302,13 +302,21 @@ def test_capture_rejects_binary_mismatch_and_missing_allocation(
 
 
 @pytest.mark.parametrize(
-    "slot,tier", [(0, "pd_direction"), (1, "pd_backing"), (1, "pd_ittage")]
+    "slot,tier,sources",
+    [
+        (0, "pd_direction", ()),
+        (1, "pd_backing", ("backing", "bc")),
+        (1, "pd_ittage", ("itt",)),
+        (0, "pd_cold_return", ("bc",)),
+        (1, "pd_cold_return", ("bc",)),
+    ],
 )
 def test_prediction_annotations_follow_allocation_and_flush(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     slot: int,
     tier: str,
+    sources: tuple[str, ...],
 ) -> None:
     """PD events belong to their dynamic allocation and are cleared on recovery."""
     cap = make_recorder(tmp_path, monkeypatch)
@@ -322,8 +330,7 @@ def test_prediction_annotations_follow_allocation_and_flush(
             cpu_structs.PD_TO_ID_FIELDS, {"program_counter": 4}
         ),
     }
-    if tier != "pd_direction":
-        name = "backing" if tier == "pd_backing" else "itt"
+    for name in sources:
         values[f"pd_stage_inst__pd_{name}_redirect{suffix}_r"] = 1
     drive(cap, **values)
     cap.sample(False)

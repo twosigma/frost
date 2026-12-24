@@ -13,7 +13,7 @@ operation can issue in the cycle after the ALU operation it depends on.
 The wrapper defers this early wakeup while FP work is active and at least
 two memory-station rows are occupied, with a 16-cycle reopening delay.
 Its `MEM_RS_FP_STORE_SCOPE` parameter also requires an FP store in one of
-those rows.
+those rows, and `MEM_RS_FP_COOLDOWN_SHORT` shortens the delay to 4 cycles.
 
 | Instance | Entries | Issues to |
 |----------|---------|-----------|
@@ -333,7 +333,8 @@ Both the registered occupancy count and that flag exclude
 the memory stage-2 packet. Those stations then use normal CDB wakeup, avoiding early integer-derived addresses
 that reorder memory issues around FP stores. The admission input defaults to
 one and changes neither resident source capture nor the exported producer
-lanes. Early wakeup resumes after 16 consecutive cycles with either fewer
+lanes. Early wakeup resumes after 16 consecutive cycles (4 with
+`MEM_RS_FP_COOLDOWN_SHORT=1` in the wrapper) with either fewer
 than two MEM_RS rows occupied, no FP store in them when the scope is on, or the FP station (including its buffer and
 any held stage-2 packet), pipeline, engine, and result adapters all idle.
 Reset starts with admission enabled. With `B2B_REGISTER_ADMISSION=1`, INT_RS
@@ -563,7 +564,8 @@ station does:
   stage. Without a limit on the ROB or the port, the target also checks
   `o_has_fp_store` against the resident FP stores by ROB tag, and that a
   dispatched operation is selected at most once and then accepted at most once,
-  under its own tag.
+  under its own tag. `rs_mem_cooldown` proves the same bounds for a ready FP
+  store in the wrapper, with the real guard and lanes at either reopening delay.
 - `rs_int_equiv` compares every output and all stored state with the frozen
   original INT station at its full 16-row, four-bank, two-export configuration.
   The opcode/hint and lane-valid relations are assertions proved from reset,
