@@ -5200,6 +5200,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("serial", 0, "with exclusive executors"),
         )
     },
+    "vec_dot_fp_all": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_dot_fp_pair",
+        hdl_toplevel_module="vec_unit",
+        description=(
+            "Packed dots mixed with FP and BF16 operations against an in-order "
+            "reference, with port sharing, FP read-ahead and BF16 enabled together"
+        ),
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GVLEN=256",
+            "-DFROST_DOT_FP_PAIR=1",
+            "-DFROST_VEC_FP_ROLLING=1",
+            *_BF16_ARGS,
+        ),
+        extra_env=(("FROST_TEST_BF16", "1"),),
+    ),
     **{
         f"vec_fp_exec_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_fp_exec",

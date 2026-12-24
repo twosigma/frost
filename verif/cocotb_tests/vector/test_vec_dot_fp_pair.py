@@ -20,11 +20,15 @@ conflict at a time. Random programs mix every form that can share the register
 file ports with forms that cannot. A trap test flushes younger work while an FP
 result waits for the write port, then restarts a dot at a nonzero vstart. A
 limit test moves an FP instruction against the dots clock by clock, up to the
-clock in which its waiting result stops them. The same programs run with sharing
-enabled and disabled, and event counts show which overlaps each configuration
-reached.
+clock in which its waiting result stops them. A join test moves two FP
+instructions across one dot and pins the clocks in which they issue. The same
+programs run with sharing enabled and disabled, and event counts show which
+overlaps each configuration reached. A build with BF16 adds its accumulates to
+the random programs, and to every order of a joining and a rolling instruction.
 """
 
+import itertools
+import os
 import random
 import struct
 from collections import Counter, deque
@@ -45,6 +49,7 @@ from cocotb_tests.vector.test_vec_unit_memorder import (
     initial_memory,
 )
 from cocotb_tests.vector.test_vec_unit_offhead import MASK64, ROB_DEPTH, make_vtype
+from models.bf16_ref import VF, VV, arithmetic, unbox
 
 # Instruction words with empty register fields.
 WORDS = {
@@ -52,11 +57,16 @@ WORDS = {
     "dot_us": 0xBA02E057,  # vdot4aus.vx with x5
     "cvt": 0x4A019057,  # vfcvt.f.x.v
     "scale": 0xE2055057,  # vfwmul.vf with f10, FP16 to FP32
+    "bfmac": 0xEE001057,  # vfwmaccbf16.vv, BF16 to FP32
+    "bfmacf": 0xEE055057,  # vfwmaccbf16.vf with f10
     "and": 0x2607B057,  # vand.vi with 15, bytes
     "sra": 0xA6023057,  # vsra.vi by 4, bytes
     "scalar": 0x00000013,  # nop, which the vector unit only sees retire
 }
 FP = {"cvt": ("cvt3", 32), "vfmacc": ("macc", 32), "scale": ("wmul", 16)}
+BF16 = {"bfmac": VV, "bfmacf": VF}
+WIDENING = ("scale", *BF16)
+BF16_BUILD = bool(os.getenv("FROST_TEST_BF16"))
 FP_BUSY = 1 << 2  # In pmu_busy: crypto, FP, integer and group, from bit 3 down.
 DOTS = ("dot_ss", "dot_us")
 BYTES = ("and", "sra")
@@ -74,7 +84,8 @@ class PairOp(Op):
     def insn(self) -> int:
         """Return the instruction word."""
         if self.kind in WORDS:
-            return WORDS[self.kind] | self.vd << 7 | self.vs2 << 20
+            word = WORDS[self.kind] | self.vd << 7 | self.vs2 << 20
+            return word | self.vs1 << 15 if self.kind == "bfmac" else word
         return super().insn()
 
 
@@ -85,15 +96,17 @@ class Issue(NamedTuple):
     start: int
     beside: bool  # An FP instruction already shares the ports.
     joins: bool  # This FP instruction starts to share them.
+    cycle: int
 
 
 def overlap(a: Op, b: Op) -> bool:
     """Return whether two FP instructions share a register that either writes."""
     touched, written = [], []
     for op in (a, b):
-        sources = {op.vs2 + i for i in range(2 if op.kind == "scale" else 4)}
-        if op.kind == "vfmacc":
-            sources |= {op.vs1 + i for i in range(4)}
+        length = 2 if op.kind in WIDENING else 4
+        sources = {op.vs2 + i for i in range(length)}
+        if op.kind in ("vfmacc", "bfmac"):
+            sources |= {op.vs1 + i for i in range(length)}
         written.append({op.vd + i for i in range(4)})
         touched.append(sources | written[-1])
     return bool(touched[0] & written[1] or written[0] & touched[1])
@@ -128,6 +141,23 @@ class PairReference(Reference):
                 op.kind == "scale",
                 self.rounding,
             )
+            if flags:
+                self.flags.append(flags)
+        elif op.kind in BF16:
+            model = Model(self.vlen)
+            model.regs = self.regs
+            flags = 0
+            for i in range(self.vlen // 8):
+                scalar = op.kind == "bfmacf"
+                value, raised = arithmetic(
+                    BF16[op.kind],
+                    model.elem(op.vs2, i, 16),
+                    unbox(op.scalar, 16) if scalar else model.elem(op.vs1, i, 16),
+                    model.elem(op.vd, i, 32),
+                    self.rounding,
+                )
+                model.set_elem(op.vd, i, 32, value)
+                flags |= raised
             if flags:
                 self.flags.append(flags)
         elif op.kind in DOTS:
@@ -173,6 +203,7 @@ class PairHarness(Harness):
         self.starts: deque[int] = deque()
         self.sharing: Op | None = None
         self.starved = False
+        self.fp_end = 0  # The last clock with a live FP instruction.
         # For the last two clocks: an FP head waited behind a sharing FP
         # instruction, needed its result, and nothing else could stall it.
         self.waits = [(False, False, False)] * 2
@@ -195,7 +226,8 @@ class PairHarness(Harness):
                 pulses["i_alloc_is_varith"] = 0
             code = word & ~(31 << 20 | 31 << 7)
             vtype, vl = make_vtype(32, lmul_code=2), self.vlen // 8
-            if code == WORDS["scale"]:
+            narrow = (WORDS["scale"], WORDS["bfmac"], WORDS["bfmacf"])
+            if code in narrow or code & ~(31 << 15) == WORDS["bfmac"]:
                 vtype = make_vtype(16, lmul_code=1)
             elif code in (WORDS["and"], WORDS["sra"]):
                 vtype, vl = make_vtype(8, lmul_code=2), self.vlen // 2
@@ -226,6 +258,8 @@ class PairHarness(Harness):
         e = d.u_engine
         live = bool(int(d.pair_fp_q.value))
         fp_live = bool(int(e.u_fp_exec.u_contexts.valid_q.value))
+        if fp_live:
+            self.fp_end = self.cycle
         head = None
         if int(d.count_q.value):
             head = self.arithmetic[len(self.issued)]
@@ -235,7 +269,9 @@ class PairHarness(Harness):
             if joins:
                 self.sharing = head
             self.issued.append(
-                Issue(int(d.e_insn.value), int(d.e_vstart.value), live, joins)
+                Issue(
+                    int(d.e_insn.value), int(d.e_vstart.value), live, joins, self.cycle
+                )
             )
         if int(d.o_fp_flags_valid.value):
             assert int(d.o_csr_pending.value) & 2
@@ -246,6 +282,8 @@ class PairHarness(Harness):
             row = int(e.rf_waddr.value) & 31
             assert int(d.arith_res_wr.value) >> row & 1, (self.cycle, row)
         self.note("join", bool(int(d.join_fp.value)))
+        self.note("read_ahead", fp_live and bool(int(e.u_fp_exec.roll_q.value)))
+        self.note("bf16_read_ahead", bool(int(e.u_fp_exec.bf_roll_q.value)))
         self.note("peer_dot", live and bool(int(d.pop_int_exec.value)))
         self.note("peer_group", live and bool(int(d.pop_grp.value)))
         self.note(
@@ -255,6 +293,10 @@ class PairHarness(Harness):
         )
         blocked = live and bool(int(e.fp_we.value)) and not int(e.fp_wr_grant.value)
         self.note("deferred_write", blocked)
+        if self.paired:
+            queue = e.u_fp_exec.g_dot_pair.u_pair_queue
+            waiting = int(queue.done_q.value) - int(queue.head_q.value)
+            self.note("full_queue", waiting == 4)
         self.note("memory_command_in_pair", live and bool(int(d.vmu_accept.value)))
         # A register that has waited 32 clocks stops further issue. The grant is
         # registered, so one instruction can still issue in the first clock.
@@ -297,7 +339,8 @@ class PairHarness(Harness):
             assert event or not (needed and alone), (self.cycle, "event missing")
         self.note("follower_waits", waited and alone)
         waits = needs = False
-        if head is not None and head.kind in FP and self.sharing is not None:
+        fp_head = head is not None and head.kind in (*FP, *BF16)
+        if head is not None and fp_head and self.sharing is not None:
             waits, needs = True, overlap(head, self.sharing)
         only_fp = (
             fp_live
@@ -557,8 +600,94 @@ async def write_limit(dut: Any) -> None:
         dut._log.info("scalars=%d %s", scalars, h.events)
         assert bool(h.events.get("join")) == h.paired
         total.update(h.events)
-    for event in ("held_at_limit", "issue_at_limit", "memory_at_limit"):
+    events = ("held_at_limit", "issue_at_limit", "memory_at_limit", "full_queue")
+    for event in events:
         assert bool(total[event]) == h.paired, event
+
+
+# A dot by itself holds back an FP instruction for 27 clocks. In each of the
+# last 25 of them the instruction can join instead.
+ALONE = 27
+JOINS = 25
+# Clocks between the issues of two FP instructions, for each first one without
+# and with read-ahead. When the first runs by itself, the second waits longer if
+# it reads the result. When the first has joined a dot, any second one waits
+# until the first has drained.
+SPACING = {
+    ("cvt", 0): {"dependent": 44, "independent": 33, "joined": 47},
+    ("cvt", 1): {"dependent": 44, "independent": 33, "joined": 47},
+    ("vfmacc", 0): {"dependent": 43, "independent": 33, "joined": 46},
+    ("vfmacc", 1): {"dependent": 31, "independent": 21, "joined": 46},
+    ("scale", 0): {"dependent": 55, "independent": 36, "joined": 57},
+    ("scale", 1): {"dependent": 40, "independent": 21, "joined": 57},
+}
+
+
+@cocotb.test()
+async def join_times(dut: Any) -> None:
+    """Join a dot in each possible clock and time the next FP instruction."""
+    start(dut)
+    rng = random.Random(0x701)
+    dot = PairOp("dot_ss", vd=0, vs2=20, scalar=0x80817F01)
+    # Subnormal FP16 operands would add clocks, so give the source of vfwmul ones.
+    ones = PairOp("vmv", vd=28, scalar=0x3C003C00)
+    drain: list[Op] = [PairOp("scalar")] * 140
+    for first in (
+        PairOp("cvt", vd=4, vs2=4),
+        PairOp("vfmacc", vd=8, vs1=4, vs2=12),
+        PairOp("scale", vd=12, vs2=28, scalar=0xFFFFFFFFFFFF3555),
+    ):
+        spacing = SPACING[first.kind, int(dut.FP_ROLLING.value)]
+        for relation, source in (("dependent", first.vd), ("independent", 24)):
+            second = PairOp("cvt", vd=24, vs2=source)
+            program: list[Op] = [ones, *drain]
+            for scalars in range(JOINS + 2):
+                # Each scalar instruction delays the first FP one by a clock.
+                program += [dot, *[PairOp("scalar")] * scalars, first, second, *drain]
+            h = await execute(dut, rng, program, delay=0)
+            delays = []
+            for scalars in range(JOINS + 2):
+                a, b, c = h.issued[1 + 3 * scalars :][:3]
+                joins = h.paired and scalars < JOINS
+                assert (a.joins, b.joins, c.joins) == (False, joins, False)
+                assert b.cycle - a.cycle == (scalars + 2 if joins else ALONE)
+                # A joined instruction can lose one clock to a read of the dot.
+                extra = c.cycle - b.cycle - spacing["joined" if joins else relation]
+                assert extra in ((0, 1) if joins else (0,)), (scalars, extra)
+                delays.append(c.cycle - a.cycle - ALONE - spacing[relation])
+            dut._log.info("%s, %s: next delayed by %s", first.kind, relation, delays)
+
+
+@cocotb.test(skip=not BF16_BUILD)
+async def three_options(dut: Any) -> None:
+    """Run one joined, one read-ahead and one BF16 instruction behind one dot."""
+    start(dut)
+    rng = random.Random(0xBF16)
+    dot = PairOp("dot_ss", vd=0, vs2=20, scalar=0x80817F01)
+    last = PairOp("dot_us", vd=0, vs2=16, scalar=0x7F800105)
+    scale = PairOp("scale", vd=12, vs2=28, scalar=0xFFFFFFFFFFFF3555)
+    boxed = 0xFFFFFFFFFFFF3FC0  # 1.5 in BF16
+    total: Counter[str] = Counter()
+    for chained, scalar in itertools.product((False, True), repeat=2):
+        # Chained operations read the result of the one before them.
+        mac = PairOp("vfmacc", vd=8, vs1=4, vs2=12 if chained else 24)
+        kind = "bfmacf" if scalar else "bfmac"
+        source = 8 if chained else 30
+        bf16 = PairOp(kind, vd=4, vs1=0 if scalar else 26, vs2=source, scalar=boxed)
+        for order in itertools.permutations((scale, mac, bf16)):
+            for flush in (False, True):
+                program: list[Op] = [dot, *order, last, order[0], dot]
+                h = await execute(dut, rng, program, flush=flush)
+                label = [op.kind for op in order], chained, flush
+                dut._log.info("%s %s", label, h.events)
+                total.update(h.events)
+                # The first FP instruction joins the dot unless it is the BF16
+                # one. The others wait for it and run by themselves.
+                shares = h.paired and order[0] is not bf16
+                assert [x.joins for x in h.issued[1:4]] == [shares, False, False]
+                assert h.flushed == (flush and shares), label
+    assert bool(total["join"]) == bool(total["both_launch"]) == h.paired
+    assert bool(total["read_ahead"]) == bool(int(dut.FP_ROLLING.value))
 
 
 def random_program(rng: random.Random, length: int) -> list[Op]:
@@ -577,6 +706,8 @@ def random_program(rng: random.Random, length: int) -> list[Op]:
         "vle": 2,
         "vse": 2,
     }
+    if BF16_BUILD:
+        kinds |= {"bfmac": 3, "bfmacf": 3}
     ops: list[Op] = []
     for _ in range(length):
         kind = rng.choices(list(kinds), list(kinds.values()))[0]
@@ -587,6 +718,11 @@ def random_program(rng: random.Random, length: int) -> list[Op]:
         scalar = rng.getrandbits(32)
         if kind == "scale":
             vs2 += 2 if vs2 == vd else rng.choice((0, 2))
+            scalar = 0xFFFFFFFFFFFF0000 | rng.getrandbits(16)
+        elif kind in BF16:
+            # Neither narrow source may overlap the accumulator.
+            narrow = [g for g in range(0, 32, 2) if g & ~3 != vd]
+            vs1, vs2 = rng.choice(narrow), rng.choice(narrow)
             scalar = 0xFFFFFFFFFFFF0000 | rng.getrandbits(16)
         elif kind == "vmv":
             vs2 = 0

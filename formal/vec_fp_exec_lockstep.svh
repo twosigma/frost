@@ -542,6 +542,9 @@ always_comb begin
              dut.prepare_forward_q, dut.query_valid_q, dut.prefetch_insn_q,
              dut.prefetch_rw_q, dut.prepare_wr_q, dut.prepare_sew_q,
              dut.prepare_vl_q, dut.query_vstart_q, dut.query_overlap_q});
+    // The reference decodes a serial write from WRITE and write_q. The executor
+    // holds the same strobe in a register, which starts free in this induction.
+    assert (dut.serial_we_q == (gst == 13 && gold.write_q));
     assert (gold.feedback_q == gold.ordered_feedback);
     assert (gold.feedback_active_q == (gold.ordered_feedback && gold.active_q));
     if (gst inside {0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 17})

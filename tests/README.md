@@ -4771,6 +4771,9 @@ Four explicit cocotb selectors check within-instruction FP read-ahead at
 VLEN 256. Run each once with `FROST_VEC_FP_ROLLING=0` and again with
 `FROST_VEC_FP_ROLLING=1`. The default is zero. The runner rejects empty,
 bare, conflicting and nonnumeric settings before invoking Verilator.
+`test_vec_fp_rolling.py` checks those rejections. It also elaborates `cpu_ooo`
+with read-ahead, port sharing and BF16 read-ahead set on cores that have no
+hardware for them, and requires one error for each option.
 
 * `vec_fp_random` checks SoftFloat results, write strobes, return ownership,
   mask and tail preservation, launch dates and completion flags. It sweeps
@@ -4792,12 +4795,14 @@ groups, `fcsr` and `vstart` after each masked operation. The second pass
 seeds DZ and runs the same three instructions without barriers. The
 Spike test in `test_vector_reference.py` checks both passes.
 
-Two more explicit selectors run `test_vec_dot_fp_pair` on `vec_unit` at VLEN
+Three more explicit selectors run `test_vec_dot_fp_pair` on `vec_unit` at VLEN
 256. CI does not run them. `vec_dot_fp_pair` lets packed dots, FP and group
 forms share the register file ports. `vec_dot_fp_serial` runs the same
-programs with the option off. An in-order reference checks issue order,
-registers, memory and the flags of each FP instruction, with SoftFloat for
-the FP results.
+programs with the option off. `vec_dot_fp_all` enables port sharing, FP
+read-ahead and the BF16 operations together, but not BF16 read-ahead. An
+in-order reference checks issue order, registers, memory and the flags of each
+FP instruction, with SoftFloat for the FP results and an exact integer model for
+BF16.
 
 - Fourteen directed programs place one register conflict or one restarted dot
   at a time, with and without a full flush of a live pair. They check which
@@ -4811,11 +4816,20 @@ the FP results.
 - Eight programs delay an FP instruction clock by clock against the dots around
   it. In one of them the 32-clock limit must hold a dot, in one a dot must
   issue in the first clock of the limit, and in one a load must start while the
-  limit holds.
+  limit holds. The four-entry write queue must fill.
+- An FP instruction arrives in each of the first 27 clocks of a dot with a
+  second FP instruction behind it. The bench pins the issue clocks of both for
+  each joining form, with and without a dependency between them, and logs how
+  much a join delays the second.
+- In `vec_dot_fp_all`, `vfwmul.vf`, a `vfmacc.vv` that reads ahead and a BF16
+  accumulate follow one dot in each order, with and without dependencies and a
+  full flush. `vfwmul.vf` or `vfmacc.vv` joins the dot when it comes first. The
+  BF16 operation never joins.
 - Forty random programs mix the sharing forms with other arithmetic, loads,
   stores and flushes. The run fails unless they reach a join, a dot and a
   group form beside a live FP instruction, simultaneous launches, a delayed FP
-  write, the limit on that delay, a memory command and a flush.
+  write, the limit on that delay, a memory command and a flush. The BF16
+  accumulates take part when they are enabled.
 
 `test_vec_unit_four_state.py` runs `vec_unit` in Yosys simulation, where every
 register is unknown after reset. Single-word writes leave tail bytes unknown,

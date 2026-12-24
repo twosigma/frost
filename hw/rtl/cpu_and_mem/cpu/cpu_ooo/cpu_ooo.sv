@@ -7320,6 +7320,18 @@ module cpu_ooo #(
   if (!riscv_pkg::Bf16ConfigValid || (riscv_pkg::VectorZvfbfmin && !VECTOR)) begin : gen_bad_bf16
     $fatal(1, "Invalid BF16 switches or missing vector, conversion or MAC prerequisites");
   end
+  // These options have hardware only in a 256-bit vector unit. Any other core
+  // would leave them out silently, so reject the request.
+  localparam bit VectorFpOptions = VECTOR && VLEN == 256;
+  if (VEC_FP_ROLLING && !VectorFpOptions) begin : gen_bad_fp_rolling
+    $fatal(1, "FROST_VEC_FP_ROLLING=1 requires the vector unit at VLEN 256");
+  end
+  if (VEC_DOT_FP_PAIR && !(VectorFpOptions && riscv_pkg::VectorDot4)) begin : gen_bad_dot_fp_pair
+    $fatal(1, "FROST_DOT_FP_PAIR=1 requires packed dots and the vector unit at VLEN 256");
+  end
+  if (riscv_pkg::VectorBf16Rolling && !VectorFpOptions) begin : gen_bad_bf16_rolling
+    $fatal(1, "FROST_VECTOR_BF16_ROLLING=1 requires the vector unit at VLEN 256");
+  end
   if (VECTOR) begin : gen_vector_unit
     if (DECODED_QUEUE_DEPTH == 0) begin : gen_vector_needs_queue
       initial $fatal(1, "cpu_ooo: VECTOR needs the decoded queue (DECODED_QUEUE_DEPTH > 0)");

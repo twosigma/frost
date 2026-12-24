@@ -73,11 +73,12 @@ the write drains, and keeps its final exception pulse visible before idle.
 The numeric build option `FROST_VEC_FP_ROLLING` defaults to `0`. Set it to
 `1` to read ahead within one instruction. The production engine also
 requires split issue, predecoded overlap, registered hazards, two lanes,
-VLEN 256 and registered VRF data. The register file keeps its five reads
-and two writes. A nonempty stream must start at element zero. This applies to
-FP16 and FP32 `vfadd`, `vfmul`, `vfmacc`, `vfwmul`, `vfwmacc` and
-FP16 to FP32 `vfwcvt.f.f.v` when overlap is allowed, the widest operand
-spans multiple registers and neither side uses forwarding. The executor
+VLEN 256 and registered VRF data. Elaboration of `cpu_ooo` fails if the
+option is set without the vector unit or at another VLEN. The register file
+keeps its five reads and two writes. A nonempty stream must start at element
+zero. This applies to FP16 and FP32 `vfadd`, `vfmul`, `vfmacc`, `vfwmul`,
+`vfwmacc` and FP16 to FP32 `vfwcvt.f.f.v` when overlap is allowed, the widest
+operand spans multiple registers and neither side uses forwarding. The executor
 keeps the entire mask and uses absolute element offsets. The penultimate
 pair step saves the last pair and replaces the operand snapshot. A masked
 pair can step without launching either lane. A stall holds the pair and
@@ -90,12 +91,13 @@ address from the element index. Subsequent reads follow the original
 schedule. Ordered sums always use their original boundary reads.
 
 Admission retains the complete register masks and waits for the producer's
-final step and context permission. Separate phase registers in the enabled
-configuration qualify idle, broadcast and serial writes. They preserve
-current-edge readiness and writeback. The queue compares memory masks
-for both a held and an advancing head before selecting on issue. Only
-the advancing path takes a simultaneous push into a singleton queue.
-Issuing the current head also discards its integer stream permission.
+final step and context permission. Every configuration registers the strobe
+of a serial write in the format step that precedes it. The enabled
+configuration adds separate phase registers that qualify idle and broadcast
+writes. All of them preserve current-edge readiness and writeback. The queue
+compares memory masks for both a held and an advancing head before selecting
+on issue. Only the advancing path takes a simultaneous push into a singleton
+queue. Issuing the current head also discards its integer stream permission.
 See the [FP read and forwarding
 rules](../../../../../docs/vector_fp_forward.md) for the schedules and tests.
 
@@ -280,7 +282,8 @@ The numeric build option `FROST_DOT_FP_PAIR` defaults to `0`. Set it to `1`
 to let one FP instruction execute beside packed dots at VLEN 256. The
 register file keeps its five reads and two writes, and the FP executor uses
 the ports in clocks the integer side leaves free. The cocotb runner and the
-FPGA build accept only an explicit `0` or `1`.
+FPGA build accept only an explicit `0` or `1`. Elaboration of `cpu_ooo` fails
+if the option is set without the vector unit, packed dots or VLEN 256.
 
 These unmasked forms share the ports when they start at zero and fill their
 register groups:
@@ -322,9 +325,28 @@ the FP register waits only for the writes of instructions that have issued.
 The limit does not apply to loads and stores.
 
 Register results, FP flags and `vxsat` match the exclusive schedule. The gain
-depends on the program: a dot followed by an independent FP instruction runs
-faster, and other sequences keep their timing. `vec_dot_fp_pair` and
-`vec_dot_fp_serial` compare both settings with an in-order reference. The
+depends on the program. A dot followed by an independent FP instruction runs
+faster if that instruction arrives early. A joined instruction keeps the next
+FP instruction out until it has drained, while two FP instructions that run by
+themselves can overlap. An e32, m4 dot accepts a join in 25 successive clocks.
+The table gives the change in the issue clock of the next FP instruction, from
+a join in the first of these clocks to a join in the last. Negative numbers are
+gains.
+
+| Joined instruction | Next FP instruction reads its result | Next FP instruction is independent |
+| --- | --- | --- |
+| `vfcvt.f.x.v` | -22 to +2 | -11 to +13 |
+| `vfmacc.vv` | -22 to +2 | -12 to +12 |
+| `vfwmul.vf` | -23 to +1 | -4 to +20 |
+| `vfmacc.vv`, read-ahead enabled | -10 to +14 | 0 to +24 |
+| `vfwmul.vf`, read-ahead enabled | -8 to +16 | +11 to +35 |
+
+A joined instruction does not read ahead, so enabling both options makes a late
+join more expensive. Other sequences keep their timing.
+
+`vec_dot_fp_pair` and `vec_dot_fp_serial` compare both settings with an in-order
+reference and pin the clocks behind the table. `vec_dot_fp_all` runs the same
+programs with read-ahead and the BF16 operations enabled as well. The
 [formal notes](../../../../../formal/README.md#packed-dots-beside-fp) list the
 proofs and their limits. These benches and proofs run on request and not in
 CI.
@@ -339,8 +361,11 @@ can be used independently. FROST already provides F and half-width transfers.
 | `FROST_ZFBFMIN` | 0 | `fcvt.s.bf16` and `fcvt.bf16.s` through the scalar FP engine |
 | `FROST_VECTOR_ZVFBFMIN` | 0 | `vfwcvtbf16.f.f.v` and `vfncvtbf16.f.f.w` with VECTOR |
 | `FROST_VECTOR_ZVFBFWMA` | 0 | `vfwmaccbf16.vv` and `vfwmaccbf16.vf` with both minima |
-| `FROST_VECTOR_BF16_ROLLING` | 0 | Look ahead one register group with Zvfbfmin |
+| `FROST_VECTOR_BF16_ROLLING` | 0 | Look ahead one register group with Zvfbfmin at VLEN 256 |
 | `FROST_VECTOR_ZVFH` | 1 | Binary16 arithmetic and FLI.H, independent of BF16 and Zvfhmin |
+
+Elaboration of `cpu_ooo` fails if a switch is not `0` or `1`, or if a
+prerequisite in the table is missing.
 
 Use e16 with mf4, mf2, m1, m2 or m4. Both MACs accumulate into old FP32
 vd with a single rounding. Neither narrow source may overlap vd. A conversion
