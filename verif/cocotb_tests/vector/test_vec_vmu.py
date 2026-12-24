@@ -334,6 +334,26 @@ def command(
     }
 
 
+def stride8_load(
+    ppnbits: int, vd: int, count: int, offset: int, page: int
+) -> dict[str, int]:
+    """Describe a retired load of count words, eight bytes apart, inside one page."""
+    last = offset + 8 * (count - 1) + 3
+    assert offset % 4 == 0 and last < 4096
+    return {
+        "store": 0,
+        "vd": vd,
+        "nbytes": 4 * count,
+        "eew": 2,
+        "stride8": 1,
+        "offset": offset,
+        "ppn0": 0x83000 + page,
+        "ppn1": 0x83100 + page,
+        "seg0": seg_bits(ppnbits, 0x83000 + page, offset >> 5, last >> 5),
+        "seg1": 0,
+    }
+
+
 def signed16(value: int) -> int:
     """Read a 16-bit two's-complement signal value."""
     return value - (1 << 16) if value >> 15 else value
@@ -341,7 +361,7 @@ def signed16(value: int) -> int:
 
 def pa_of(cmd: dict[str, int], b: int) -> int:
     """Return the physical address of command byte b."""
-    linear = cmd["offset"] + b
+    linear = cmd["offset"] + (b // 4 * 8 + b % 4 if cmd.get("stride8") else b)
     page = cmd["ppn1"] if linear >= 4096 else cmd["ppn0"]
     return (page << 12) | (linear & 4095)
 
@@ -467,6 +487,7 @@ async def run_program(
                 first_elem=c.get("first", 0),
                 last_elem=c.get("first", 0) + (c["nbytes"] >> c.get("eew", 0)) - 1,
                 eew_log2=c.get("eew", 0),
+                stride2=c.get("stride8", 0),
                 active_mask=c.get("active", (1 << vlen) - 1),
                 is_store=c["store"],
                 vd_vs3=c["vd"],
@@ -1006,6 +1027,44 @@ async def test_overlapping_loads_of_different_widths(dut: Any) -> None:
     unit.service.drain(unit.commands)
     assert unit.regs == unit.want_regs
     assert unit.mem == unit.want_mem
+
+
+@cocotb.test()
+async def test_stride_spans(dut: Any) -> None:
+    """Stride-8 loads of many sectors match in-order execution beside other spans."""
+    if not vector_option(dut, "STRIDE_SPAN"):
+        pytest.skip("requires STRIDE_SPAN = 1")
+    vlen = len(dut.i_active_mask)
+    regbytes = vlen // 8
+    ppnbits = len(dut.i_seg0) - 15
+    rng = random.Random(0x5D8 + vlen)
+    # Every word position in a sector, one word to a whole group of eight
+    # registers, and a last word at the end of the page.
+    longest = 2 * regbytes
+    shapes = [(offset, n) for offset in range(0, 32, 4) for n in (1, 2, 5, longest)]
+    shapes += [(4096 - 8 * n + 4, n) for n in (1, 4, longest)]
+    for offset, count in shapes:
+        await run_program(dut, rng, [stride8_load(ppnbits, 8, count, offset, 0)], [1])
+    # Copies whose stores gather registers that a live stride-8 load has yet to
+    # write, between contiguous spans on shared registers and sectors.
+    forwarded = two_live = 0
+    for _ in range(24):
+        cmds = []
+        for _ in range(rng.randrange(2, 5)):
+            vd = rng.choice([8, 10, 12])
+            words = rng.randrange(1, regbytes // 2 + 1)
+            offset = rng.choice([0, 32, 96]) + 4 * rng.randrange(8)
+            cmds.append(stride8_load(ppnbits, vd, words, offset, 0))
+            offset = rng.choice([64, 256, 512]) + rng.randrange(32)
+            cmds.append(command(regbytes, ppnbits, 1, vd, 2, offset, 1))
+            if rng.random() < 0.3:
+                store = rng.randrange(2)
+                cmds.append(command(regbytes, ppnbits, store, vd, 2, 128, 0))
+        stats = await run_program(dut, rng, cmds, [1] * len(cmds))
+        forwarded += stats["forwarded"]
+        two_live += stats["two_live"]
+    cocotb.log.info("stride-8 spans: %d forwarded, %d shared", forwarded, two_live)
+    assert forwarded > 0 and two_live > 0
 
 
 @cocotb.test()

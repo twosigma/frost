@@ -19,11 +19,15 @@
   loads and stores: unit-stride, whole-register and mask forms as one span in
   cached DDR, and head-executed runs for other forms. Aligned contiguous
   fault-only-first loads and stride-8 word loads group cached elements within
-  one sector; other runs execute one element or segment at a time.
+  one sector; other runs execute one element or segment at a time. With
+  STRIDE_SPAN = 1 an unmasked stride-8 load of aligned words that starts at
+  vstart 0 and lies inside one page is one span as well.
 
   A VLOAD or VSTORE dispatches with RS_NONE and waits for the ROB head. Once at
   the head with older CSR work settled, this unit prepares ordinary unmasked
-  unit-stride spans while older vector work drains. Other forms wait for the
+  unit-stride spans while older vector work drains. With STRIDE_SPAN = 1 it
+  prepares unmasked strided word loads too; one that turns out not to be a
+  span waits for the backend before its run. Other forms wait for the
   backend before preparation. A prepared span that translates to cached DDR
   without a fault may also arm, complete and retire while older vector work
   still executes, once vec_unit reports that its retirement handoff has a
@@ -114,6 +118,15 @@
   sector without further writes and drops any unpublished sector. Device,
   NC and IO accesses, segments and other strides keep their element rules.
 
+  With STRIDE_SPAN = 1 a strided load skips the run when it is an unmasked,
+  non-segment load of 4-byte words, vstart is 0, rs1 is word aligned, rs2
+  holds 8 and all its bytes share one page. HM_DECODE registers the span
+  bounds, HM_STRIDE_CAP every condition but the stride, and HM_SPAN0 compares
+  the stride. The load then follows the span steps above: one page check, a
+  VMT range from its first to its last byte, and memory accesses after
+  retirement, or the element run when the page is uncached. A response error
+  after retirement raises the hart's fatal error, as it does for every span.
+
   Element addresses take the Ssnpm pointer-masking transform of the data mode
   sampled with the translation state (riscv_pkg::pm_tval, sign extension under
   Sv39 and zero extension under Bare) before translation, and a fault's xtval
@@ -125,6 +138,8 @@
 module vec_head_mmu #(
     parameter int unsigned VLEN = 256,
     parameter bit CACHED_TIER_EN = 1'b1,
+    // 1 runs a stride-8 word load inside one page as a span
+    parameter bit STRIDE_SPAN = 1'b0,
     localparam int unsigned XLEN = riscv_pkg::XLEN,
     localparam int unsigned VlenBytes = VLEN / 8,
     localparam int unsigned TagW = riscv_pkg::ReorderBufferTagWidth,
@@ -154,7 +169,8 @@ module vec_head_mmu #(
 
     // Ordering & quiescence inputs
     input  logic i_vec_idle,
-    // Only ordinary unmasked spans may prepare while older work drains.
+    // Only ordinary unmasked spans, and unmasked strided word loads with
+    // STRIDE_SPAN, may prepare while older work drains.
     input  logic i_prepare_enable = 1'b0,
     // A prepared cached span may arm beside older vector work (registered)
     input  logic i_span_admit = 1'b0,
@@ -239,7 +255,8 @@ module vec_head_mmu #(
     output logic [                     15:0] o_desc_last_elem,
     output logic [                      1:0] o_desc_eew_log2,
     // A checked run covers a single element/field or a group of loads
-    // within a sector. Only a group can gather stride-8 words.
+    // within a sector. A group can gather stride-8 words, and so can a
+    // retired span with STRIDE_SPAN.
     output logic                             o_desc_run_element,
     output logic                             o_desc_run_sector,
     output logic                             o_desc_stride2,
@@ -346,7 +363,7 @@ module vec_head_mmu #(
   } hm_state_e;
 
   hm_state_e state_q, prepared_resume_q, service_state;
-  logic preparing_q, prepare_eligible;
+  logic preparing_q, prepare_eligible, prepare_unit, prepare_stride;
   logic prepare_cancel, prepare_context_changed, prepare_terminal;
   logic walk_safe_q;
   logic [1:0] prepare_epoch_q, walk_epoch_q;
@@ -542,6 +559,11 @@ module vec_head_mmu #(
   logic [3:0] cached_desc;
   logic [1:0] span_eew_q;
   logic capture_span;
+  // span_step is log2 of the distance between elements in the bounds that
+  // HM_DECODE registers. stride_span_take turns the strided load in HM_SPAN0
+  // into a span, and stride_span marks that load until the next decode.
+  logic [1:0] span_step;
+  logic stride_span, stride_span_take;
   // With credit available, a newly decoded Bare span can register its
   // endpoints on the operand edge. The page check still validates the range
   // and takes fresh credit before reserving the descriptor.
@@ -733,7 +755,7 @@ module vec_head_mmu #(
   assign operand_byte_mask = {
     61'd0, (span_eew_q == 2'd3), (span_eew_q >= 2'd2), (span_eew_q >= 2'd1)
   };
-  assign operand_last_end = operand_base + ((64'(dec_span_last) << span_eew_q) | operand_byte_mask);
+  assign operand_last_end = operand_base + ((64'(dec_span_last) << span_step) | operand_byte_mask);
   assign operand_page_bytes = 13'd4096 - {1'b0, operand_base[11:0]};
   assign span_has_p1 = (va_first_q[XLEN-1:12] != va_last_end_q[XLEN-1:12]);
   // The first element on page 1, taken in HM_SPAN1_ADD from the
@@ -1040,7 +1062,7 @@ module vec_head_mmu #(
   logic [VmtIdxW-1:0] head_vmt_idx_q;
   logic cancel_outputs;
 
-  assign cached_head = prepare_eligible && decode_valid_q[head_insn_q[5]] && same_ordinary_decode(
+  assign cached_head = prepare_unit && decode_valid_q[head_insn_q[5]] && same_ordinary_decode(
       head_insn_q, decode_insn_q[head_insn_q[5]], decode_desc_q[head_insn_q[5]][1:0]
   ) && (decode_vtype_q[head_insn_q[5]] == i_vtype);
 
@@ -1083,9 +1105,44 @@ module vec_head_mmu #(
   // Eligibility only enables head preparation; the existing decode still
   // checks the full instruction and register groups. No v0 or indexed source
   // is read by these ordinary, fully active unit-stride forms.
-  assign prepare_eligible = i_prepare_enable && head_insn_q[25] &&
+  assign prepare_unit = i_prepare_enable && head_insn_q[25] &&
       (head_insn_q[27:26] == 2'b00) && (head_insn_q[31:29] == 3'd0) &&
       (head_insn_q[24:20] == 5'd0) && (i_vstart == 16'd0) && (i_vl != 16'd0);
+  // A strided load reads no v0 or index register either. Its stride is not
+  // known here, so with STRIDE_SPAN every unmasked strided word load prepares.
+  assign prepare_stride = STRIDE_SPAN && i_prepare_enable && head_insn_q[25] &&
+      !head_insn_q[5] && (head_insn_q[31:26] == 6'b000010) &&
+      (head_insn_q[14:12] == 3'b110) && (i_vstart == 16'd0) && (i_vl != 16'd0);
+  assign prepare_eligible = prepare_unit || prepare_stride;
+
+  if (STRIDE_SPAN) begin : gen_stride_span
+    logic [1:0] span_step_q;
+    logic stride_span_q;
+    always_ff @(posedge i_clk) begin
+      // Only a stride of eight bytes uses the bounds of a strided form.
+      if (state_q == HM_IDLE) begin
+        span_step_q <= (head_insn_q[27:26] == 2'b10) ? 2'd3 : memory_width_log2(head_insn_q[14:12]);
+      end
+      case (state_q)
+        HM_DECODE: stride_span_q <= 1'b0;
+        // Every condition but the stride, which is registered on this edge
+        HM_STRIDE_CAP: begin
+          stride_span_q <= !is_store_q && vm_q && (nf_q == 3'd0) && (eew_log2_q == 2'd2) &&
+              (vstart_q == 16'd0) && !zero_active_q && (rs1_q[1:0] == 2'b00) && !span_has_p1;
+        end
+        HM_SPAN0:  stride_span_q <= stride_span_take;
+        default:   ;
+      endcase
+    end
+    assign span_step = span_step_q;
+    assign stride_span = stride_span_q;
+    assign stride_span_take = stride_span_q && (stride_q == 64'd8);
+  end else begin : gen_no_stride_span
+    assign span_step = span_eew_q;
+    assign stride_span = 1'b0;
+    assign stride_span_take = 1'b0;
+  end
+
   assign prepare_context_changed = (state_q != HM_WAIT) &&
       ((i_vl != vl_q) || (i_vtype != vtype_q) || (i_vstart != vstart_q) ||
        (i_translate != translate_q) || (i_eff_priv_u != eff_priv_u_q) ||
@@ -1409,6 +1466,13 @@ module vec_head_mmu #(
               first_p0_elem_q    <= 16'd0;
               last_active_elem_q <= dec_span_last;
               checked_span_q     <= capture_span && (vl_q != 16'd0);
+              if (STRIDE_SPAN) begin
+                // A strided load that becomes a span uses these bounds. Every
+                // other path that needs bounds registers its own later.
+                va_first_q    <= riscv_pkg::pm_tval(operand_base, pm_mode_q, translate_q);
+                va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);
+                run_addr_q    <= operand_base;
+              end
               if (!use_cached_decode && dec_illegal) begin
                 fault_vstart_en_q <= 1'b0;
                 state_q           <= HM_FAULT_ARM;
@@ -1445,6 +1509,11 @@ module vec_head_mmu #(
             grp_lo_idx_q <= grp_lo_idx_d;
             grp_hi_idx_q <= grp_hi_idx_d;
             state_q      <= HM_SPAN1;
+            // Elements 0 to vl - 1 are active and the bounds are registered.
+            if (stride_span_take) begin
+              run_q   <= 1'b0;
+              state_q <= HM_SPAN2;
+            end
           end
 
           HM_SPAN1: begin
@@ -2392,7 +2461,8 @@ module vec_head_mmu #(
   assign o_desc_eew_log2 = eew_log2_q;
   assign o_desc_run_element = run_q && !run_sector_q;
   assign o_desc_run_sector = run_q && run_sector_q;
-  assign o_desc_stride2 = run_q && run_stride2_q;
+  // A span that falls back to an element run takes the run's own layout.
+  assign o_desc_stride2 = run_q ? run_stride2_q : stride_span;
   assign o_desc_active_mask = active_mask_q;
   assign o_desc_is_store = is_store_q;
   assign o_desc_vd_vs3 = run_q ? field_vd_q : vd_vs3_q;
@@ -4782,11 +4852,19 @@ module vec_head_mmu #(
 `ifdef VEC_HEAD_MMU_ADMISSION_PROOF
     assume (i_head_is_vmem == f_head_live &&
             i_head_insn == (f_decode_store ? 32'h02056427 : 32'h02056407));
+`elsif VEC_HEAD_MMU_STRIDE_PREPARE_PROOF
+    // vlse32.v v8,(x10),x11. x11 holds 8 below.
+    assume (i_head_is_vmem == f_head_live && i_head_insn == 32'h0ab56407);
 `else
     assume (i_head_is_vmem == f_head_live && i_head_insn == 32'h02056407);
 `endif
     assume (i_head_vmt_idx == 1 && i_vl == 4 && i_vtype == 9'h10 && i_vstart == 0);
+`ifdef VEC_HEAD_MMU_STRIDE_PREPARE_PROOF
+    assume (i_rf_read_data == ((o_rf_read_addr == 5'd11) ? 64'd8 :
+            f_translated ? 64'h400100 : 64'h80000100));
+`else
     assume (i_rf_read_data == (f_translated ? 64'h400100 : 64'h80000100));
+`endif
     assume (i_translate == f_translated && !i_eff_priv_u && !i_sum && !i_mxr &&
             i_pm_mode == riscv_pkg::EnvcfgPmmOff);
     assume (i_vec_idle == f_older_done_q);
@@ -4947,9 +5025,9 @@ module vec_head_mmu #(
       assert (!((state_q == HM_STRIDE_RD) || (state_q == HM_STRIDE_CAP)) ||
           o_rf_read_addr == dec_umop);
       p_operand_width_key :
-      assert (!(state_q == HM_WAIT || state_q == HM_DECODE) || span_eew_q == memory_width_log2(
+      assert (!(state_q == HM_WAIT || state_q == HM_DECODE) || (span_eew_q == memory_width_log2(
           insn_q[14:12]
-      ));
+      ) && span_step == ((STRIDE_SPAN && insn_q[27:26] == 2'b10) ? 2'd3 : span_eew_q)));
       p_captured_width :
       assert (!(state_q == HM_DECODE && dec_ordinary_span) || span_eew_q == dec_eew_log2);
       p_ordinary_legality : assert (dec_legal_span == (dec_ordinary_span && !dec_illegal));

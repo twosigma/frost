@@ -34,7 +34,8 @@
       (vec_head_mmu) completing on CDB slot 6, paired with the sector memory
       engine (vec_vmu) on the hart's coherence line client, which runs a span
       after retirement and strided, indexed or segment elements one at a
-      time at the head.
+      time at the head. With STRIDE_SPAN = 1, an unmasked load of aligned
+      words eight bytes apart inside one page is a span too.
 */
 module vec_unit #(
     parameter  int unsigned VLEN           = 256,
@@ -47,6 +48,8 @@ module vec_unit #(
     localparam bit          Pair           = DOT_FP_PAIR && VLEN == 256 && riscv_pkg::VectorDot4,
     // 1 lets a retired load read memory beside older vector arithmetic
     parameter  bit          EARLY_LOAD     = vec_pkg::EarlyLoad,
+    // 1 runs a stride-8 word load inside one page as a span
+    parameter  bit          STRIDE_SPAN    = vec_pkg::StrideSpan,
     localparam int unsigned XLEN           = riscv_pkg::XLEN,
     localparam int unsigned TagW           = riscv_pkg::ReorderBufferTagWidth,
     localparam int unsigned VmtIdxW        = $clog2(riscv_pkg::VmtDepth),
@@ -1797,7 +1800,8 @@ module vec_unit #(
 
   vec_head_mmu #(
       .VLEN          (VLEN),
-      .CACHED_TIER_EN(CACHED_TIER_EN)
+      .CACHED_TIER_EN(CACHED_TIER_EN),
+      .STRIDE_SPAN   (STRIDE_SPAN)
   ) u_head_mmu (
       .i_clk                    (i_clk),
       .i_rst                    (i_rst),
@@ -2154,6 +2158,7 @@ module vec_unit #(
       .VLEN           (VLEN),
       .CONCURRENT     (VMU_CONCURRENT),
       .EARLY_LOAD     (EARLY_LOAD),
+      .STRIDE_SPAN    (STRIDE_SPAN),
       .PREDECODED_MASK(1'b1)
   ) u_vmu (
       .i_clk             (i_clk),

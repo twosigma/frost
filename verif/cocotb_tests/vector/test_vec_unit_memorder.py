@@ -406,6 +406,16 @@ class Harness:
         self.flush_retired = False
         self.flushed = False
         self.early_load = vector_option(dut, "EARLY_LOAD")
+        self.stride_span = vector_option(dut, "STRIDE_SPAN")
+
+    def sector_address(self, kind: str) -> int:
+        """Return an address from which a load of this kind is checked by sector.
+
+        With STRIDE_SPAN a stride-8 load inside one page is a span instead, so
+        this one crosses into the next page after its second word.
+        """
+        crosses = kind == "vlse" and self.stride_span
+        return BASE + 4096 - 16 if crosses else BASE
 
     def note(self, name: str, hit: bool) -> None:
         """Count an overlap event."""
@@ -423,10 +433,15 @@ class Harness:
             self.ref.run(op)
             if op.kind not in ("vle", "vleff", "vlse", "vse"):
                 continue
-            span = op.kind in ("vle", "vse")
             parts: dict[int, Command] = {}
             width = self.vlen // 8
             groups = lmul // 4 if op.e8 else lmul
+            # With STRIDE_SPAN a stride-8 load inside one page is one span.
+            span = op.kind in ("vle", "vse") or (
+                self.stride_span
+                and op.kind == "vlse"
+                and op.addr % 4096 + 2 * width * groups - 4 <= 4096
+            )
             for b in range(width * groups):
                 pa = op.addr + (b // 4 * 8 + b % 4 if op.kind == "vlse" else b)
                 part = 0 if span else pa >> 5
@@ -2160,6 +2175,7 @@ async def test_checked_sector_cancellation(dut: Any) -> None:
             rng = random.Random(0x3A2)
             h = Harness(dut, rng, initial_memory(rng))
             b = h.bench
+            address = h.sector_address(kind)
             await b.reset()
             vtype = make_vtype(32) | 3  # m8 spans several checked sectors.
             b.set_state(
@@ -2168,7 +2184,7 @@ async def test_checked_sector_cancellation(dut: Any) -> None:
                 i_grant=1,
                 i_rob_empty=0,
                 i_head_tag=0,
-                i_rf_read_data=BASE,
+                i_rf_read_data=address,
                 i_lc_req_ready=int(phase != "request"),
             )
             await h.step(
@@ -2186,7 +2202,7 @@ async def test_checked_sector_cancellation(dut: Any) -> None:
             cancelled = False
             quiet = 0
             for _ in range(300):
-                b.set_state(i_rf_read_data=BASE)
+                b.set_state(i_rf_read_data=address)
                 pulses: dict[str, int] = {}
                 if cancel_next:
                     pulses.update(i_flush_all=1, i_flush_spec=1)
@@ -2222,6 +2238,7 @@ async def _cancel_pending_sector(
     rng = random.Random(0x3A3)
     h = Harness(dut, rng, initial_memory(rng))
     b = h.bench
+    address = h.sector_address(kind)
     await b.reset()
     vtype = make_vtype(32)
     b.set_state(
@@ -2230,7 +2247,7 @@ async def _cancel_pending_sector(
         i_grant=1,
         i_rob_empty=0,
         i_head_tag=0,
-        i_rf_read_data=BASE,
+        i_rf_read_data=address,
         i_lc_req_ready=1,
     )
     await h.step(
@@ -2248,7 +2265,7 @@ async def _cancel_pending_sector(
         b.set_state(
             i_rf_read_data=8
             if kind == "vlse" and int(dut.o_rf_read_addr.value) == 11
-            else BASE
+            else address
         )
         s = await h.step({})
         if s["cmd_accept"]:
@@ -2260,7 +2277,7 @@ async def _cancel_pending_sector(
     else:
         raise AssertionError(f"checked sector never issued: {kind=}")
     assert len(h.pending) == 1 and s["sector_busy"]
-    assert s["req"][1:3] == (BASE, 0)
+    assert s["req"][1:3] == (address & ~31, 0)
     b.set_state(i_rob_empty=1, i_head_tag=1)
     s = await h.step(dict(i_flush_all=1, i_flush_spec=1))
     assert not s["req_valid"] and not s["xw"]
@@ -2278,9 +2295,11 @@ async def test_checked_sector_reuses_cancelled_slot(dut: Any) -> None:
     Clock(dut.i_clk, 10, unit="ns").start()
     h = await _cancel_pending_sector(dut, "vleff", vl=4)
     b = h.bench
-    address = BASE + 0x404  # Gather the four odd words of a different sector.
+    address = BASE + 0x404  # Gather the odd words of a different sector.
     insn = Op("vlse", vd=4).insn()
-    b.set_state(i_rob_empty=0, i_head_tag=0, i_rf_read_data=address)
+    # With STRIDE_SPAN a load that restarts at element 1 keeps the sector run.
+    start = int(h.stride_span)
+    b.set_state(i_rob_empty=0, i_head_tag=0, i_rf_read_data=address, i_vstart=start)
     alloc = dict(
         i_alloc=1,
         i_alloc_tag=0,
@@ -2343,11 +2362,13 @@ async def test_checked_sector_reuses_cancelled_slot(dut: Any) -> None:
             h.accept(s["req"])
             events.append("read")
         if s["xw"]:
-            assert s["xw_addr"] == 4 and s["xw_be"] == 0xFFFF
+            assert s["xw_addr"] == 4
+            assert s["xw_be"] == 0xFFFF & (0xFFFF << 4 * start)
             expected = bytes(
-                h.mem[address + 8 * i + j] for i in range(4) for j in range(4)
+                h.mem[address + 8 * i + j] for i in range(start, 4) for j in range(4)
             )
-            assert s["xw_data"].to_bytes(h.vlen // 8, "little")[:16] == expected
+            written = s["xw_data"].to_bytes(h.vlen // 8, "little")
+            assert written[4 * start : 16] == expected
             events.append("write")
         if s["comp"]["valid"]:
             assert s["comp"]["tag"] == 0 and not s["comp"]["exception"]

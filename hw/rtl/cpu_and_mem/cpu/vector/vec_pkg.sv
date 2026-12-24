@@ -54,6 +54,18 @@ package vec_pkg;
   localparam bit EarlyLoad = 1'b0;
 `endif
 
+  // 1 runs an unmasked load of aligned words eight bytes apart as one span
+  // when all its bytes lie in one page. The value is a literal here too.
+`ifdef FROST_VEC_STRIDE_SPAN
+  localparam bit StrideSpanValue0Bit = 1'b0;
+  localparam bit StrideSpanValue1Bit = 1'b1;
+  `define FROST_STRIDE_SPAN_LITERAL(x) StrideSpanValue``x``Bit
+  localparam bit StrideSpan = `FROST_STRIDE_SPAN_LITERAL(`FROST_VEC_STRIDE_SPAN);
+  `undef FROST_STRIDE_SPAN_LITERAL
+`else
+  localparam bit StrideSpan = 1'b0;
+`endif
+
   // Element width: SEW = 8 << sew.
   typedef enum logic [1:0] {
     SEW8  = 2'd0,

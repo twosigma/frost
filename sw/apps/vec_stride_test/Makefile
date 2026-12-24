@@ -13,7 +13,7 @@
 #    limitations under the License.
 
 # Directed test: strided vector loads and stores across VLEN 128/256/512,
-# precise faults and resumption, scalar-vector ordering, pointer masking and
-# interrupts.
+# precise faults and resumption, scalar-vector ordering, pointer masking,
+# interrupts and unmasked 32-bit loads with a stride of 8 bytes.
 SRC_C := ../../lib/src/uart.c main.c
 include ../../common/common.mk

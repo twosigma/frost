@@ -1391,7 +1391,7 @@ the transform, together with the mode and translation state, and applies the
 transform to the latched value. The vector head unit applies the exact
 transform (sign extension under Sv39, zero extension under Bare) to each
 vector element address after the element-address addition, and to the first
-and last byte of a unit-stride span, before translation; a vector memory
+and last byte of a span, before translation; a vector memory
 fault's xtval is the transformed address.
 
 ## Vector state
@@ -1602,7 +1602,11 @@ head-match predicate in local registers. Ordinary unmasked unit-stride
 loads/stores with nonzero `vl` and zero `vstart` may prepare legality, base,
 span and translation while older vector work drains. Masked, indexed,
 strided, segment, whole-register, mask and fault-only-first forms keep their
-serialized admission. Preparation does not read `v0`. Ordinary unmasked
+serialized admission. The build option `FROST_VEC_STRIDE_SPAN=1`, off by
+default, also lets unmasked single-field strided word loads with a nonzero `vl`
+and a zero `vstart` prepare. See [stride-8 word loads as
+spans](vector/README.md#stride-8-word-loads-as-spans).
+Preparation does not read `v0`. Ordinary unmasked
 zero-`vstart` spans derive the first and last element directly from `vl`,
 skipping the two mask-search states while retaining registered address sums
 and page checks. Empty spans still perform no memory access.
@@ -1835,7 +1839,8 @@ accesses execute (see the
 [software memory configuration](../../../../sw/README.md#memory-configuration)).
 
 Strided and indexed loads and stores run their active elements in order at
-the ROB head. A strided form reads its stride `rs2` through the same extra read
+the ROB head, except the stride-8 word loads that `FROST_VEC_STRIDE_SPAN=1`
+turns into spans. A strided form reads its stride `rs2` through the same extra read
 port after `rs1` and forms element `i`'s address as `rs1 + i * rs2` by a running
 sum; an indexed form reads element `i` of the index group `vs2` through the VRF
 read port and adds it, zero-extended, to `rs1`. For each element the unit
@@ -1931,7 +1936,9 @@ or FF trim index. A pending interrupt waits for the group to complete and
 restarts at the next element. Cancellation drops unpublished run requests,
 drains issued responses and prevents further VRF writes from the command.
 Retired spans survive cancellation. The run's VMT entry is still released only by
-head retirement or the existing flush path.
+head retirement or the existing flush path. With `FROST_VEC_STRIDE_SPAN=1` an
+unmasked stride-8 word load inside one cached page is a retired span instead
+of a run. Its sectors use the same word selectors.
 
 A fault-only-first load (`vle<eew>ff.v`, `vlseg<nf>e<eew>ff.v`) runs as a
 unit-stride (segment) form. A fault on element 0 traps like any load's; a fault

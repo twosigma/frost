@@ -1,0 +1,198 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Verify the numeric option that runs a stride-8 vector load as one span."""
+
+import os
+import re
+import subprocess
+from collections.abc import Iterator
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from test_run_cocotb import CocotbRunner, TEST_REGISTRY
+
+ROOT = Path(__file__).resolve().parents[1]
+SWITCH = "FROST_VEC_STRIDE_SPAN"
+ROLLING = "FROST_VEC_FP_ROLLING"
+BAD_VALUES = ("", "01", "true", "on", "x", "1'b1", " 1", "2", "-1", "1+0", "0||1")
+
+
+@pytest.fixture(autouse=True)
+def restore_environment() -> Iterator[None]:
+    """Keep the settings of a registry entry from leaking into later tests."""
+    with patch.dict(os.environ):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def no_ambient_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start every test without either option in the environment."""
+    for name in (SWITCH, ROLLING, "FROST_VERILATOR_EXTRA_ARGS"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def defines(key: str) -> list[str]:
+    """Return the Verilator definitions of one run."""
+    arguments = CocotbRunner.for_test(key)._verilator_extra_args_string().split()
+    return [arg for arg in arguments if arg.startswith("-DFROST_VEC_")]
+
+
+@pytest.mark.parametrize("value", BAD_VALUES)
+def test_bad_values(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    """Reject every setting other than one digit, 0 or 1."""
+    monkeypatch.setenv(SWITCH, value)
+    with pytest.raises(ValueError, match=SWITCH):
+        defines("vec_unit_memorder_v256")
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        f"-D{SWITCH}",
+        f"-D{SWITCH}=",
+        f"+define+{SWITCH}",
+        f"+define+X+{SWITCH}=z",
+        f"-D{SWITCH}=1 -D{SWITCH}=0",
+        f"-D{SWITCH}=1 +define+{SWITCH}=0",
+    ],
+)
+def test_bad_arguments(monkeypatch: pytest.MonkeyPatch, argument: str) -> None:
+    """Audit raw Verilator definitions as well as the environment."""
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", argument)
+    with pytest.raises(ValueError, match=SWITCH):
+        defines("vec_unit_memorder_v256")
+
+
+def test_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Either value reaches the package and gives the run its own build."""
+    for key in ("vec_unit_memorder_v256", "vec_stride_test_v512"):
+        assert defines(key) == []
+        signatures = {CocotbRunner.for_test(key)._verilator_build_signature()}
+        for value in ("0", "1"):
+            monkeypatch.setenv(SWITCH, value)
+            assert defines(key) == [f"-D{SWITCH}={value}"]
+            signatures.add(CocotbRunner.for_test(key)._verilator_build_signature())
+        assert len(signatures) == 3
+        monkeypatch.delenv(SWITCH)
+
+
+def test_both_vector_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The option and the FP read schedule are set and checked independently."""
+    monkeypatch.setenv(SWITCH, "1")
+    monkeypatch.setenv(ROLLING, "0")
+    assert defines("vec_unit_memorder_v256") == [f"-D{ROLLING}=0", f"-D{SWITCH}=1"]
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", f"+define+{SWITCH}=0")
+    with pytest.raises(ValueError, match=SWITCH):
+        defines("vec_unit_memorder_v256")
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", f"+define+{ROLLING}=1")
+    with pytest.raises(ValueError, match=ROLLING):
+        defines("vec_unit_memorder_v256")
+
+
+@pytest.mark.parametrize("unit", ["head_mmu", "vmu"])
+@pytest.mark.parametrize("vlen", [128, 256, 512])
+def test_unit_benches(unit: str, vlen: int) -> None:
+    """The option-on bench differs from the ordinary one only in the parameter."""
+    ordinary = TEST_REGISTRY[f"vec_{unit}_v{vlen}"]
+    option = TEST_REGISTRY[f"vec_{unit}_stride_span_v{vlen}"]
+    assert option.python_test_module == ordinary.python_test_module
+    assert option.hdl_toplevel_module == ordinary.hdl_toplevel_module
+    assert option.verilator_extra_args == (
+        *ordinary.verilator_extra_args,
+        "-GSTRIDE_SPAN=1",
+    )
+    assert ordinary.include_in_pytest and not option.include_in_pytest
+
+
+# The options that share the FPGA build's numeric-option loop. Each takes 0 or 1
+# from the environment, or its default, and a fileset definition must agree.
+LOOP_SWITCHES = (SWITCH, "FROST_DOT_FP_PAIR", "FROST_ZFBFMIN")
+
+
+def loop_cases(name: str) -> list[tuple[str | None, str, str]]:
+    """Return (environment value or None, fileset definitions, expected result)."""
+    cases: list[tuple[str | None, str, str]] = [
+        # Without the environment variable the default, 0, is defined, and a
+        # fileset definition must agree with it.
+        (None, "", f"{name}=0"),
+        (None, f"{name}=0", f"{name}=0"),
+        (None, f"{name}=0 {name}=0", f"{name}=0 {name}=0"),
+        (None, f"{name}=1", "error"),
+        (None, name, "error"),
+        (None, f"{name}=", "error"),
+        (None, f"{name}=2", "error"),
+        (None, f"{name}=01", "error"),
+        (None, f"{name}=0 {name}=1", "error"),
+        # Other definitions, also with a longer name, pass through.
+        (None, f"OTHER {name}X=2", f"OTHER {name}X=2 {name}=0"),
+        ("1", "OTHER", f"OTHER {name}=1"),
+        # With the environment variable both sources must agree.
+        ("0", "", f"{name}=0"),
+        ("1", "", f"{name}=1"),
+        ("1", f"{name}=1", f"{name}=1"),
+        ("1", f"{name}=0", "error"),
+        ("0", f"{name}=1", "error"),
+        ("1", name, "error"),
+        ("1", f"{name}=1 {name}=0", "error"),
+    ]
+    cases += [(value, "", "error") for value in BAD_VALUES]
+    return cases
+
+
+@pytest.mark.parametrize("name", LOOP_SWITCHES)
+def test_fpga_build_option(tmp_path: Path, name: str) -> None:
+    """The FPGA build defines the chosen value and stops on any other."""
+    script = (ROOT / "fpga/build/build_step.tcl").read_text()
+    loops = re.findall(
+        r"(?ms)^    foreach \{name default\} \{FROST_ZFBFMIN .*?^    \}$", script
+    )
+    assert len(loops) == 1
+    words = loops[0].split("{name default} {")[1].split("}")[0].split()
+    defaults = dict(zip(words[::2], words[1::2]))
+    assert set(LOOP_SWITCHES) <= defaults.keys()
+    cases = loop_cases(name)
+    harness = tmp_path / "options.tcl"
+    harness.write_text(
+        f"proc apply_options {{current_verilog_defines}} {{\n{loops[0]}\n"
+        "    return $current_verilog_defines\n}\n"
+        "foreach name [array names env FROST_*] {unset env($name)}\n"
+        + "".join(
+            (
+                f"unset -nocomplain env({name})\n"
+                if value is None
+                else f"set env({name}) {{{value}}}\n"
+            )
+            + f"if {{[catch {{apply_options {{{present}}}}} got]}} {{puts error}} "
+            "else {puts $got}\n"
+            for value, present, _ in cases
+        )
+    )
+    result = subprocess.run(
+        ["tclsh", str(harness)], capture_output=True, text=True, check=True
+    )
+    lines = result.stdout.split("\n")
+    assert lines.pop() == ""
+    others = [f"{key}={value}" for key, value in defaults.items() if key != name]
+    for index, line in enumerate(lines):
+        if line != "error":
+            # Every other switch is defined once, with its default.
+            definitions = line.split()
+            for definition in others:
+                assert definitions.count(definition) == 1, line
+                definitions.remove(definition)
+            lines[index] = " ".join(definitions)
+    assert lines == [want for _, _, want in cases]

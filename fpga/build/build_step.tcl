@@ -1212,7 +1212,7 @@ if {$step eq "synth"} {
     foreach {name default} {FROST_ZFBFMIN 0 FROST_VECTOR_ZVFBFMIN 0
                             FROST_VECTOR_ZVFBFWMA 0 FROST_VECTOR_BF16_ROLLING 0
                             FROST_VECTOR_ZVFH 1 FROST_DOT_FP_PAIR 0
-                            FROST_VEC_EARLY_LOAD 0} {
+                            FROST_VEC_EARLY_LOAD 0 FROST_VEC_STRIDE_SPAN 0} {
         set value $default
         if {[info exists ::env($name)]} {
             set value $::env($name)

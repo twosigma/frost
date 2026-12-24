@@ -187,6 +187,13 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_pair_walk", "widen_bmc"): 7200,
     ("vec_pair_walk", "convert_bmc"): 7200,
     ("vec_pair_walk", "cover"): 7200,
+    ("vec_head_stride_span", "span_bare_bmc"): 900,
+    ("vec_head_stride_span", "span_sv39_bmc"): 1800,
+    ("vec_head_stride_span", "element_run_bmc"): 900,
+    ("vec_head_stride_span", "cover"): 900,
+    ("vec_head_stride_span", "prepare_bmc"): 5400,
+    ("vec_head_stride_span", "prepare_cover"): 1200,
+    ("vec_head_stride_span", "decode_prove"): 180,
     ("vec_fp_handoff", "prove"): 600,
     ("vec_fp_handoff", "bmc"): 600,
     ("vec_fp_handoff", "cover"): 600,
@@ -3765,6 +3772,24 @@ FORMAL_TARGETS = [
             "bounds_cover_v256",
             "bounds_prove_v512",
             "bounds_cover_v512",
+        ),
+    ),
+    # These check the option-on build, which CI does not run. Select them with
+    # --target; an empty tasks tuple keeps them out of the CI matrix.
+    FormalTarget(
+        "vec_head_stride_span.sby",
+        "With STRIDE_SPAN, a page-local stride-8 word load prepares early and "
+        "retires as one span, another nonempty strided load keeps its run and an "
+        "empty one publishes two invalid segments",
+        tasks=(),
+        local_tasks=(
+            "span_bare_bmc",
+            "span_sv39_bmc",
+            "element_run_bmc",
+            "cover",
+            "prepare_bmc",
+            "prepare_cover",
+            "decode_prove",
         ),
     ),
     FormalTarget(
@@ -9173,6 +9198,18 @@ SBY_TASKS = [
         "stride_cover",
         "Strided head run reachability under the helper invariants: retirement, mid-run fault, "
         "tag, long older-store drain.",
+    ),
+    (
+        "span_bare_bmc",
+        "Stride-8 word load inside one page, untranslated: one span with its range, elements and address, 26 frames.",
+    ),
+    (
+        "span_sv39_bmc",
+        "Stride-8 word load inside one page, translated: one span or a precise page fault, 26 frames.",
+    ),
+    (
+        "element_run_bmc",
+        "Strided word load of any other shape: element and sector descriptors in element order, 26 frames.",
     ),
     (
         "index_bmc",
@@ -30404,11 +30441,17 @@ def test_vector_memory_measured_allowances() -> None:
             for cmd in readers[key].parsed(root / "formal")
         )
     }
-    # Every task of these connected FP checks reads the units.
+    # Every task of these connected FP and stride-8 span checks reads the units.
     connected = {
         (target.name, task)
-        for target in LOCAL_FORMAL_TARGETS
-        if target.name in {"vec_fp_roll_unit", "vec_fp_roll_csr", "vec_pair_walk"}
+        for target in all_formal_targets()
+        if target.name
+        in {
+            "vec_fp_roll_unit",
+            "vec_fp_roll_csr",
+            "vec_pair_walk",
+            "vec_head_stride_span",
+        }
         for task in target.tasks
     }
     # The two bounded checks with early retired loads run only when named.
