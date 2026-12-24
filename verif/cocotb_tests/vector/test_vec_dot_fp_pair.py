@@ -204,6 +204,7 @@ class PairHarness(Harness):
         self.sharing: Op | None = None
         self.starved = False
         self.fp_end = 0  # The last clock with a live FP instruction.
+        self.limit_reached = False
         # For the last two clocks: an FP head waited behind a sharing FP
         # instruction, needed its result, and nothing else could stall it.
         self.waits = [(False, False, False)] * 2
@@ -309,6 +310,11 @@ class PairHarness(Harness):
         self.note("held_at_limit", starved and self.starved and head is not None)
         self.note("memory_at_limit", starved and bool(int(d.vmu_accept.value)))
         self.starved = starved
+        self.limit_reached |= starved
+        self.note(
+            "memory_before_limit",
+            live and not self.limit_reached and bool(int(d.vmu_accept.value)),
+        )
         self.note(
             "restart_waits",
             live and head is not None and isinstance(head, PairOp) and head.start > 0,
@@ -593,7 +599,8 @@ async def write_limit(dut: Any) -> None:
     # Dots issue 16 clocks apart, and each scalar instruction delays the FP
     # instruction by one clock. With few of them the limit holds the last dot.
     # With more, that dot issues before the limit or in its first clock. The
-    # load then starts while the FP result waits.
+    # load then starts while the FP result waits. With EARLY_LOAD it does not
+    # wait for the dots, so it starts before the limit.
     for scalars in range(6, 14):
         program: list[Op] = [dot, *[PairOp("scalar")] * scalars, mac]
         h = await execute(dut, rng, [*program, *[dot] * 4, load], delay=0)
@@ -602,7 +609,12 @@ async def write_limit(dut: Any) -> None:
         total.update(h.events)
     events = ("held_at_limit", "issue_at_limit", "memory_at_limit", "full_queue")
     for event in events:
-        assert bool(total[event]) == h.paired, event
+        early = event == "memory_at_limit" and h.early_load
+        assert bool(total[event]) == (h.paired and not early), event
+    if h.early_load:
+        # The load enters the memory unit beside the live pair, before the FP
+        # result has waited long enough to stop the dots.
+        assert bool(total["memory_before_limit"]) == h.paired, total
 
 
 # A dot by itself holds back an FP instruction for 27 clocks. In each of the

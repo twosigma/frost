@@ -424,6 +424,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_pmu", "prove"): 120,
     ("vec_issue_admission", "prove"): 240,
     ("vec_issue_admission", "cover"): 360,
+    ("vec_issue_admission", "early_prove"): 240,
+    ("vec_issue_admission", "early_cover"): 360,
     ("vec_head_admission", "decode_prove"): 180,
     ("vec_head_admission", "decode_cover"): 180,
     ("vec_head_admission", "overlap_bmc"): 3600,
@@ -448,6 +450,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_unit_prepare", "store_walk_serial_cover"): 420,
     ("vec_unit_prepare", "arith_bmc"): 2940,
     ("vec_unit_prepare", "arith_cover"): 1020,
+    ("vec_unit_prepare", "arith_early_bmc"): 3600,
+    ("vec_unit_prepare", "arith_early_cover"): 2400,
     ("vec_vmu_ctx", "ctx_bmc"): 3900,
     ("vec_unit_prepare", "admit_metadata_prove"): 180,
     ("vec_unit_prepare", "admit_shape_prove"): 1500,
@@ -462,6 +466,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_vmu_ctx", "route_v512_bmc"): 3600,
     ("vec_vmu_ctx", "err_bmc"): 4200,
     ("vec_vmu_ctx", "err_cover"): 300,
+    ("vec_vmu_ctx", "early_bmc"): 4200,
+    ("vec_vmu_ctx", "early_cover"): 1200,
     ("vec_vmu_fwd_idle", "prove"): 300,
     ("vec_vmu_fwd_idle", "cover"): 120,
     ("vec_vrf_read_arbiter", "port4_control_prove"): 60,
@@ -3595,8 +3601,9 @@ FORMAL_TARGETS = [
         "Vector memory unit contexts and posted-store record: identity and owner "
         "conservation, command and sector order, completion once per command, register "
         "and memory order between live commands, load-to-store forwarding checked from "
-        "the interface, watched-byte load and forwarded-store routing, and response "
-        "errors, at VLEN 128 and 512 under arbitrary response order",
+        "the interface, watched-byte load and forwarded-store routing, response "
+        "errors, and held register writes with EARLY_LOAD, at VLEN 128 and 512 under "
+        "arbitrary response order",
         tasks=(
             "ctx_bmc",
             "ctx_grant_bmc",
@@ -3607,7 +3614,9 @@ FORMAL_TARGETS = [
             "route_v512_bmc",
             "err_bmc",
             "err_cover",
+            "early_cover",
         ),
+        local_tasks=("early_bmc",),
     ),
     FormalTarget(
         "vec_vmu_fwd_idle.sby",
@@ -3734,8 +3743,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_issue_admission.sby",
-        "Disjoint group issue beside a waiting retired span, ordered credits and bounded progress",
-        tasks=("prove", "cover"),
+        "Disjoint group issue beside a waiting retired span, ordered credits and bounded progress; "
+        "with early retired loads, issue order and register-write holds",
+        tasks=("prove", "cover", "early_prove", "early_cover"),
     ),
     FormalTarget(
         "vec_head_admission.sby",
@@ -3775,12 +3785,14 @@ FORMAL_TARGETS = [
             "store_walk_serial_cover",
             "arith_bmc",
             "arith_cover",
+            "arith_early_cover",
             "admit_metadata_prove",
             "admit_shape_prove",
             "admit_queue_prove",
             "admit_owner_prove",
             "admit_cover",
         ),
+        local_tasks=("arith_early_bmc",),
     ),
     FormalTarget(
         "vec_vrf_read_arbiter.sby",
@@ -9089,8 +9101,25 @@ SBY_TASKS = [
         "Memory unit response errors beside a forwarded store and in the record.",
     ),
     (
+        "early_prove",
+        "Unbounded issue order and register-write holds with early retired loads.",
+    ),
+    (
+        "early_bmc",
+        "Memory unit contexts and record with early retired loads, 18 frames.",
+    ),
+    ("early_cover", "Retired loads that enter before older vector work finishes."),
+    (
         "arith_cover",
         "Memory unit beside a ghost arithmetic engine, both overlap directions.",
+    ),
+    (
+        "arith_early_bmc",
+        "Early retired loads beside a ghost arithmetic engine, 45 frames.",
+    ),
+    (
+        "arith_early_cover",
+        "Register write of a load that entered beside older arithmetic.",
     ),
     (
         "vhold_lq_bmc",
@@ -30360,6 +30389,8 @@ def test_vector_memory_measured_allowances() -> None:
     # set separately so a new or unregistered reader still fails.
     local = {
         (target.name, task) for target in LOCAL_FORMAL_TARGETS for task in target.tasks
+    } | {
+        (target.name, task) for target in FORMAL_TARGETS for task in target.local_tasks
     }
     assert readers.keys() <= registered | local
     assert not registered & local
@@ -30380,7 +30411,12 @@ def test_vector_memory_measured_allowances() -> None:
         if target.name in {"vec_fp_roll_unit", "vec_fp_roll_csr", "vec_pair_walk"}
         for task in target.tasks
     }
-    assert local_readers == connected | {
+    # The two bounded checks with early retired loads run only when named.
+    early = {
+        ("vec_vmu_ctx", "early_bmc"),
+        ("vec_unit_prepare", "arith_early_bmc"),
+    }
+    assert local_readers == connected | early | {
         (target, f"bf16_{profile}_{mode}")
         for target, profile in (
             ("bf16_decode_equiv", "retire"),

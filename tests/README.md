@@ -4846,6 +4846,21 @@ The standalone stall and response controls are compiled only for the
 test adapter. For example, run
 `FROST_VEC_FP_ROLLING=1 ./scripts/frost.py cocotb vec_fp_refill_identity`.
 
+The `vec_unit_memorder_v*`, `vec_unit_offhead_v*` and `vec_fp_vmu_v*` benches
+check retired vector loads with `FROST_VEC_EARLY_LOAD=0`, the default, and
+with `FROST_VEC_EARLY_LOAD=1`. They read the setting from the design. With the
+option on, `test_early_load_write_order` requires a younger load into the same
+registers to be answered first and to write last.
+`test_write_hold_survives_younger_flush` and
+`test_response_error_while_write_held` keep a load's register writes held
+across a younger flush and a response error. The runner applies the same value
+checks as for `FROST_VEC_FP_ROLLING`. For the `vec_vmu_v*` benches, set the
+unit's parameter with `FROST_VERILATOR_EXTRA_ARGS=-GEARLY_LOAD=1`. They then
+also hold back the register writes of random loads, and
+`test_overlapping_loads_of_different_widths` requires a younger load of another
+element width to write no register before the older load it shares a register
+with.
+
 The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
 active elements only, and one flags pulse per instruction that raises a flag
@@ -6090,7 +6105,7 @@ omitting the VMU from the store summary, and dropping the posted-store busy
 report before acknowledgement. ABC must report failure and save `trace.aiw`;
 SMT must fail `p_walk_after_vector_ack` and save a VCD trace. Fast checks require
 complete certificate coverage and identical models and depths for each
-bound BMC/cover pair. CI also runs the six `vec_head_admission` and
+bound BMC/cover pair. CI also runs the eight `vec_head_admission` and
 `vec_issue_admission` tasks.
 
 In formal CI, `test_vec_vmu_fwd_mutations.py`

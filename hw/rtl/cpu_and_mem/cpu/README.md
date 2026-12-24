@@ -1643,7 +1643,10 @@ command and the registered reservations of older executing arithmetic, those
 of every live FP context included, no longer meet its
 register group (read or written for a load, written for a store). The cycle
 after an arithmetic issue is also excluded, because its registers reach the
-registered reservations a cycle later. Prepared success,
+registered reservations a cycle later. The default-off build option
+[`FROST_VEC_EARLY_LOAD`](vector/README.md#early-retired-loads) also admits a
+span while older arithmetic is queued. A retired load then enters the memory
+unit at once, and only its register write waits. Prepared success,
 fault and uncached-fallback metadata stays private: no VMT publication,
 CDB completion, shield, fault indication, data request or VRF write. Context
 or vector-configuration changes, pending CSR writes, head replacement,
@@ -1754,7 +1757,9 @@ completion or store capture. A retired span may start in the free
 context while the other command drains, once a registered check made a cycle
 after the descriptor appears finds no conflict: its registers must not meet
 a live load's destination group, and its VMT sectors must not meet a live
-store's, or for a store a live load's. The descriptor captures its register
+store's, or for a store a live load's. With `FROST_VEC_EARLY_LOAD=1` a
+retired load may share registers with an older one, and writes them once that
+load has completed. The descriptor captures its register
 group mask alongside its other fields; the integrated VMU uses that mask
 directly, with an independent decoder checking the handoff in simulation.
 Standalone VMU users retain the local decoder by default. Selecting the next
@@ -2207,6 +2212,8 @@ A group instruction can also issue while a single older
 retired descriptor waits for acceptance. Its register mask must have passed
 the same dependency check on the preceding cycle, and the head must have no
 reserved descriptor entry. A second waiting descriptor holds group issue.
+With `FROST_VEC_EARLY_LOAD=1`, arithmetic that is older than the waiting
+descriptor issues without these conditions.
 The next VIQ head's overlaps with each memory
 context and the context's ownership after retirement are sampled separately
 on the same edge. Their narrow registered verdicts combine for issue, so a

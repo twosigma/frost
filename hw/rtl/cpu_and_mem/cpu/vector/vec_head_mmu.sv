@@ -27,9 +27,10 @@
   backend before preparation. A prepared span that translates to cached DDR
   without a fault may also arm, complete and retire while older vector work
   still executes, once vec_unit reports that its retirement handoff has a
-  place and that no older arithmetic waits to issue (i_span_admit); vec_unit
-  then orders its memory work behind that older work. Faults, fallbacks to
-  an element run and every other form wait for the backend to drain.
+  place and that no older arithmetic waits to issue, or with EARLY_LOAD that
+  all of it is queued (i_span_admit); vec_unit then orders its memory work
+  behind that older work. Faults, fallbacks to an element run and every other
+  form wait for the backend to drain.
   The last legal ordinary load and store retain their element width and
   register-group size. The operation, encoding modifiers and vtype must match
   and the current vector group must be aligned. A matching head requests its

@@ -122,7 +122,9 @@ The vector-unit gate in front of the VMU is unchanged: the descriptor still
 waits until the registered reservations of older executing arithmetic,
 including every live FP context, no longer meet its group, and for the cycle
 after an arithmetic issue. Forwarding relaxes only the VMU's own load-to-store
-register conflict.
+register conflict. The later, default-off `FROST_VEC_EARLY_LOAD` option exempts
+retired loads from this gate and holds back their register writes instead.
+Stores keep it.
 
 ### What the store waits for
 

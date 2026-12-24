@@ -792,16 +792,23 @@ def check_decode(vector: Path) -> None:
 
 
 def check_issue(vector: Path) -> None:
-    """Check ``vec_issue_admission`` against reset only, with and without FORMAL."""
-    defines, earlier = session("vec_issue_admission.sby", None, "vec_unit.sv")
-    assert "VEC_UNIT_ISSUE_ADMISSION_PROOF" in defines
+    """Check ``vec_issue_admission`` against reset only, with and without FORMAL.
+
+    The ``early`` tasks read the unit with ``FROST_VEC_EARLY_LOAD=1``.
+    """
     unit = vector / "vec_unit.sv"
-    check_shared_macros(unit, earlier)
-    top = top_module("vec_issue_admission.sby", None)
-    for extra in (set(), {"FORMAL"}):
-        assert_environment(
-            effective_assumptions(unit, defines | extra, top), ISSUE_ASSUMES, "issue"
-        )
+    for tag in ("ordered", "early"):
+        defines, earlier = session("vec_issue_admission.sby", tag, "vec_unit.sv")
+        assert "VEC_UNIT_ISSUE_ADMISSION_PROOF" in defines
+        assert ("FROST_VEC_EARLY_LOAD" in defines) == (tag == "early")
+        check_shared_macros(unit, earlier)
+        top = top_module("vec_issue_admission.sby", tag)
+        for extra in (set(), {"FORMAL"}):
+            assert_environment(
+                effective_assumptions(unit, defines | extra, top),
+                ISSUE_ASSUMES,
+                "issue",
+            )
 
 
 def check_overlap(vector: Path) -> None:
@@ -1514,7 +1521,7 @@ def test_issue_pin_rejects_a_local_macro(tmp_path: Path) -> None:
 
 def test_real_scripts_name_the_files_each_read_follows() -> None:
     """Resolve the files that each task reads ahead of the file it is scanned for."""
-    defines, earlier = session("vec_issue_admission.sby", None, "vec_unit.sv")
+    defines, earlier = session("vec_issue_admission.sby", "ordered", "vec_unit.sv")
     names = [path.name for path in earlier]
     assert {"SYNTHESIS", "VEC_UNIT_ISSUE_ADMISSION_PROOF"} <= defines
     assert names[:2] == ["riscv_pkg.sv", "ma_pkg.sv"]
@@ -1525,7 +1532,7 @@ def test_real_scripts_name_the_files_each_read_follows() -> None:
         _, earlier = session("vec_head_admission.sby", task, "vec_head_mmu.sv")
         assert [path.name for path in earlier] == ["riscv_pkg.sv", "ma_pkg.sv"]
     with pytest.raises(AssertionError, match="must be read by one command, not 0"):
-        session("vec_issue_admission.sby", None, "missing.sv")
+        session("vec_issue_admission.sby", "ordered", "missing.sv")
 
 
 SCRIPT = """[tasks]
@@ -1620,7 +1627,7 @@ def test_issue_pin_rejects_a_macro_that_an_earlier_file_defines(tmp_path: Path) 
     unit = tmp_path / "vec_unit.sv"
     unit.write_text(text.replace(old, guarded))
     # Read alone, the macro is undefined, so the unguarded branch is the one seen.
-    defines, _ = session("vec_issue_admission.sby", None, "vec_unit.sv")
+    defines, _ = session("vec_issue_admission.sby", "ordered", "vec_unit.sv")
     assert effective_assumptions(unit, defines, "vec_unit") == ISSUE_ASSUMES
     with pytest.raises(
         AssertionError, match=r"tests `FROST_PMA_CACHED_BASE` \(riscv_pkg"
@@ -2077,7 +2084,8 @@ def test_the_real_tasks_elaborate_the_modules_whose_files_are_read() -> None:
     """Name the top module of each task: the one the scanned file must define."""
     assert top_module("vec_head_admission.sby", "decode") == "vec_head_mmu"
     assert top_module("vec_head_admission.sby", "overlap") == "vec_head_mmu"
-    assert top_module("vec_issue_admission.sby", None) == "vec_unit"
+    assert top_module("vec_issue_admission.sby", "ordered") == "vec_unit"
+    assert top_module("vec_issue_admission.sby", "early") == "vec_unit"
 
 
 def test_instruction_words_are_named_like_the_readme() -> None:

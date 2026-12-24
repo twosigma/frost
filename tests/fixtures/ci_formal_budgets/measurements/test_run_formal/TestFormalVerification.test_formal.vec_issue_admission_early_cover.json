@@ -1,0 +1,18 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_issue_admission_early_cover]": {
+    "seconds": 107,
+    "source": "local-vector-early-loads",
+    "memory_peak_bytes": 390630605,
+    "memory_source": "local-vector-early-loads-pinned",
+    "observations": [
+      {
+        "seconds": 19,
+        "source": "local-vector-early-loads"
+      },
+      {
+        "seconds": 29.881,
+        "source": "local-vector-early-loads-pinned"
+      }
+    ]
+  }
+}

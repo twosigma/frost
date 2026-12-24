@@ -42,6 +42,18 @@ package vec_pkg;
   localparam bit DotFpPair = 1'b0;
 `endif
 
+  // A retired load may read memory while older vector arithmetic is queued
+  // or running. The macro takes the same two literals.
+`ifdef FROST_VEC_EARLY_LOAD
+  localparam bit EarlyLoadValue0Bit = 1'b0;
+  localparam bit EarlyLoadValue1Bit = 1'b1;
+  `define FROST_EARLY_LOAD_LITERAL(x) EarlyLoadValue``x``Bit
+  localparam bit EarlyLoad = `FROST_EARLY_LOAD_LITERAL(`FROST_VEC_EARLY_LOAD);
+  `undef FROST_EARLY_LOAD_LITERAL
+`else
+  localparam bit EarlyLoad = 1'b0;
+`endif
+
   // Element width: SEW = 8 << sew.
   typedef enum logic [1:0] {
     SEW8  = 2'd0,

@@ -3336,7 +3336,11 @@ def test_vcu118_vector_selection(
             "split_cluster_slr1 must be a boolean",
         ),
         ({"split_cluster_slr1": True}, [], "needs memory_link_stages of 2 or more"),
-        ({}, [], "the checkpoint does not record its floating-point switches"),
+        (
+            {},
+            [],
+            "the checkpoint does not record its vector and floating-point switches",
+        ),
         (
             {"fp_switches": {**fpga_build.FP_SWITCHES, "FROST_VEC_FP_ROLLING": 1}},
             [],
@@ -5000,7 +5004,7 @@ def test_resume_needs_the_synthesized_fp_switches(
         fpga_build.main()
         selected = fpga_build.FP_SWITCHES | {name: synthesized}
         assert json.loads(stamp.read_text())["fp_switches"] == selected
-        banner = f"# Floating-point switches: {name}={other}\n"
+        banner = f"# Vector and floating-point switches: {name}={other}\n"
         assert (banner in capsys.readouterr().out) == (synthesized == other)
 
         original = stamp.read_bytes()
@@ -5032,7 +5036,10 @@ def test_resume_needs_the_synthesized_fp_switches(
 @pytest.mark.parametrize(
     "recorded, diagnostic",
     [
-        (None, "the checkpoint does not record its floating-point switches"),
+        (
+            None,
+            "the checkpoint does not record its vector and floating-point switches",
+        ),
         (
             {"FROST_VEC_FP_ROLLING": 0},
             "fp_switches record must give an integer for each of FROST_VEC_FP_ROLLING",

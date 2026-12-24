@@ -103,6 +103,13 @@
   its last acknowledgement has arrived. The record counts as a live store for
   the sector check, o_store_busy and the idle outputs. Serial stores never
   move. FORWARD = 0 keeps the unit without forwarding or the record.
+
+  With EARLY_LOAD = 1 and FORWARD = 1, a retired load may also start while an
+  older retired load into some of the same registers is live in the other
+  context. The younger load's data then stay in the sector buffers until the
+  older load has completed, so the two write in instruction order. The caller
+  can hold a context's writes in the same way with i_wb_hold, for instance
+  while older arithmetic still uses the registers.
 */
 module vec_vmu #(
     parameter int unsigned VLEN = 256,
@@ -111,6 +118,8 @@ module vec_vmu #(
     parameter bit PREDECODED_MASK = 1'b0,
     // Prefer consecutive IDs, skipping occupied slots. Zero waits in ring order.
     parameter bit ANY_FREE = 1'b1,
+    // Start a retired load beside an older one into the same registers
+    parameter bit EARLY_LOAD = 1'b0,
     localparam int unsigned NumSlots = 6,
     localparam int unsigned SlotBits = 3,
     localparam int unsigned NumCtx = 2,
@@ -153,12 +162,17 @@ module vec_vmu #(
     input logic [          31:0] i_reg_mask = 32'd0,
     input logic [   VmtIdxW-1:0] i_vmt_idx,
     input logic                  i_free_vmt_on_done,
+    // Contexts whose load data must stay in the sector buffers for now. A
+    // hold starts on the edge that accepts the load and ends once.
+    input logic [    NumCtx-1:0] i_wb_hold = '0,
     // The command's VMT segments: every sector it may touch
     input logic [      SegW-1:0] i_seg0,
     input logic [      SegW-1:0] i_seg1,
 
     // Status & VMT completion
     output logic                 o_ready,
+    // The context an accepted command takes
+    output logic                 o_accept_ctx,
     output logic                 o_pmu_wait,
     output logic                 o_idle,
     // Idle after this edge unless a command is accepted on it
@@ -475,7 +489,10 @@ module vec_vmu #(
   logic [NumCtx-1:0] discard_load;
   assign discard_load = ctx_cancel_now | ctx_error_q;
 
-  // Load-writeback slot selection & beat alignment
+  // Load-writeback slot selection & beat alignment. A context's data wait
+  // while the caller holds it or an older load may still write its registers.
+  logic [NumCtx-1:0] wb_after_load, wb_block;
+  assign wb_block = discard_load | i_wb_hold | wb_after_load;
   logic wb_pick_valid;
   logic [SlotBits-1:0] wb_pick_slot;
   always_comb begin
@@ -483,7 +500,7 @@ module vec_vmu #(
     wb_pick_slot  = '0;
     for (int s = 0; s < NumSlots; s++) begin
       if (!wb_pick_valid && buf_valid_q[s] && buf_ready_q[s] &&
-          !run_pending && !discard_load[buf_ctx_q[s]]) begin
+          !run_pending && !wb_block[buf_ctx_q[s]]) begin
         wb_pick_valid = 1'b1;
         wb_pick_slot  = SlotBits'(s);
       end
@@ -698,6 +715,7 @@ module vec_vmu #(
   // exemption reads a registered copy of the store's kind, taken while the
   // same command was presented the cycle before, so the descriptor's kind and
   // span bits gain no load; a new command is checked without it for a cycle.
+  // With EARLY_LOAD a retired load has the same exemption.
   logic cmd_conflict, cmd_seen_q, cmd_clear_q, cmd_fwd_q;
   logic [31:0] serial_load_mask;
   always_comb begin
@@ -733,6 +751,30 @@ module vec_vmu #(
                       cmd_clear_q && !sector_busy;
   assign o_ready = (issue_state_q == VMU_IDLE) && (unit_empty || overlap_ok);
   assign cmd_accept = i_cmd_valid && o_ready && !(i_run_sector && i_cancel_run);
+  assign o_accept_ctx = alloc_ctx;
+
+  // A live load is always older than the presented command, and a command
+  // accepted beside another was already presented the cycle before. So the
+  // registered comparison names the one load that can precede it, in the
+  // other context. The wait ends as that load completes.
+  if (EARLY_LOAD) begin : gen_load_order
+    logic cmd_meets_load_q;
+    logic [NumCtx-1:0] after_load_q;
+    always_ff @(posedge i_clk) begin
+      cmd_meets_load_q <= |(cmd_reg_mask & o_load_mask);
+    end
+    for (genvar c = 0; c < NumCtx; c++) begin : gen_after_load
+      always_ff @(posedge i_clk) begin
+        if (i_rst) after_load_q[c] <= 1'b0;
+        else
+          after_load_q[c] <= o_ctx_load_kept[1-c] && ((cmd_accept && (alloc_ctx == 1'(c))) ?
+                                                      cmd_meets_load_q : after_load_q[c]);
+      end
+    end
+    assign wb_after_load = after_load_q;
+  end else begin : gen_no_load_order
+    assign wb_after_load = '0;
+  end
 
   // Payloads have no effect until the corresponding state becomes live.
   // Sample the command while idle and the context fields while free, so
@@ -847,7 +889,7 @@ module vec_vmu #(
     end else begin
       cmd_seen_q <= i_cmd_valid && !cmd_accept;
       cmd_clear_q <= !cmd_conflict;
-      cmd_fwd_q <= i_cmd_valid && !cmd_accept && i_is_store && i_free_vmt_on_done;
+      cmd_fwd_q <= i_cmd_valid && !cmd_accept && (EARLY_LOAD || i_is_store) && i_free_vmt_on_done;
       xw_en_q <= 1'b0;
 
       if (i_fatal_stop || resp_error_now || fatal_q) begin
@@ -1356,6 +1398,8 @@ module vec_vmu #(
                  (ctx_live_q[buf_ctx_q[s]] && (buf_store_q[s] == ctx_store_q[buf_ctx_q[s]]))) &&
                 (!buf_valid_q[s] || (buf_sector_q[s] == response_sector_q)));
       end
+      // A held load writes nothing.
+      assert (!xw_en_q || !(i_wb_hold[xw_ctx_q] || wb_after_load[xw_ctx_q]));
       assert ($onehot0(ctx_done_q));
       assert (!(rec_done_q && ((|ctx_done_q) || rec_valid_q)));
       assert (rec_busy_q == (rec_valid_q || rec_done_q));
