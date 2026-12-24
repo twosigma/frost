@@ -4973,9 +4973,11 @@ partial result or flag survives. Widening sums retain exact
 conversion and sequential rounding; inactive elements preserve the accumulator
 and raise no flags.
 `vec_fp_exec_sum_v*` build the executor with `SUM_UNIT=1` and are run by name. A
-sum then launches only its active elements, four/five clocks apart across
-register boundaries. Only a long run of inactive elements may add to that, one
-clock for each pair and the read time of a new register.
+sum then launches only its active elements. Same-width additions start four/five
+clocks apart across register boundaries, and only a long run of inactive elements
+may add to that, one clock for each pair and the read time of a new register.
+Two-element widening sums check that their additions start fourteen/fifteen
+clocks apart.
 Each configuration runs 13,300 reference cases, 900 directed sum cases,
 two LMUL=8 widening sums with the only signaling NaN in the last lane of
 v15, and 180 directed widening cases with either `vs1` or `vs2` occupying the
