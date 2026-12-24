@@ -334,6 +334,12 @@ memory selection. Fast Python checks registration and rejects stale entries.
 Run `./scripts/frost.py run pytest tests/test_prim_twins.py -m slow` to
 exercise the LUT and clock-enable mutations in private copies of the RTL.
 
+`test_smp_model.py` builds the
+[two-hart coherence protocol model](../verif/smp/model/README.md) with `g++`. It
+visits every state of the small configurations, reverses each protocol rule and
+requires the result that the model's README lists, and replays legal, reordered,
+forged and damaged packet logs.
+
 `test_asic_macro_placement.py` elaborates `platform_top` with the ASIC flow's
 sources, defines, canonicalization script and Make-expanded parameters
 in both CPU clock modes. It checks the 512 distinct rows of each cached
@@ -8124,7 +8130,8 @@ simulation that asks Git for them. These files stay:
   name;
 - the Python files that its workflow steps, Makefiles and benches import or
   name, and those that these files import or name in turn;
-- all of a directory such as `fpga/` if one of those Python files is in it;
+- all of a directory such as `fpga/` or `verif/smp/model/` if one of those Python
+  files is in it;
 - the runner and the two files of time budgets. They stay whole, so for these
   three files the key depends on the rules that pick the parts that a job uses.
 

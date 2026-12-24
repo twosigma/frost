@@ -138,6 +138,7 @@ OTHER_TREES = (
     "linux/",
     "perf-modeling/",
     "tools/",
+    "verif/smp/model/",
 )
 OTHER_FILES = (
     "tests/fixtures/ci_cocotb_artifacts.json",

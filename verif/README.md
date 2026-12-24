@@ -212,6 +212,7 @@ Sail model instead.
 | `models/` | Integer, floating-point, and memory models |
 | `encoders/` | Instruction encoders and operation tables |
 | `utils/` | Memory-access helpers, data types, struct packing, assertions |
+| [`smp/model/`](smp/model/README.md) | Explicit-state model of the coherence protocol for two harts, and the replay of packet logs against it |
 | [`testrig/`](testrig/README.md) | TestRIG support: RVFI-DII packets, the reset preamble, the Sail configuration, the A-extension test generator, and saved counterexamples |
 | `config.py` | Constants (`XLEN=64`) and configurable DUT signal paths |
 | `verification_types.py` | Shared `NewType` wrappers |
