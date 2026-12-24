@@ -244,6 +244,7 @@ through the configured VLEN.
 | **Zvkg**         | Vector GCM/GMAC carry-less multiply-accumulate (`vghsh.vv`, `vgmul.vv`) |
 | **Zvkt**         | Data-independent execution latency for the Zvkt vector instructions |
 | **Zvkn, Zvknc, Zvkng** | Vector NIST cryptography suites (`Zvkn` = `Zvkned` + `Zvknhb` + `Zvkb` + `Zvkt`, `Zvknc` = `Zvkn` + `Zvbc`, `Zvkng` = `Zvkn` + `Zvkg`) |
+| **Zvqdotq, Zvdot4a8i** | Vector packed 4x8-bit integer dot products with 32-bit accumulation, SEW 32 (`vdot4a*`, also named `vqdot*`); unratified, with Zvdot4a8i the current draft name |
 | **Zicsr**        | CSR access instructions                        |
 | **Zicntr**       | Base counters (cycle, time, instret)           |
 | **Zihpm**        | Performance counters `hpmcounter3`-`10`, gated by `mcounteren`/`scounteren` |

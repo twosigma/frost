@@ -229,12 +229,13 @@ Sha are not advertised. See the [state-enable CSR masks](../hw/rtl/cpu_and_mem/c
 The X3 device tree and the opt-in VCU118 vector device tree (`--vector` on
 `frost_boot_image.py` and `load_software.py`, and
 `boards/vcu118/dts/frost_vcu118_vector.dts`) advertise V with Zvbb, Zvbc,
-Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn,
-Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, and the `Zvl*b` length guarantees
-up to the build's `VLEN` (`Zvl32b`, `Zvl64b`, `Zvl128b` and `Zvl256b` on X3,
-the static `frost_vcu118_vector.dts`, and the default VCU118 `--vector` build,
-or up to `Zvl128b` / `Zvl512b` when `--vlen` selects 128 or 512 on VCU118).
-The generated tree omits Zvfh when `FROST_VECTOR_ZVFH=0`. Optional BF16
+Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin, Zvkb, Zvkg,
+Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, Zvqdotq, and the `Zvl*b`
+length guarantees up to the build's `VLEN` (`Zvl32b`, `Zvl64b`, `Zvl128b` and
+`Zvl256b` on X3, the static `frost_vcu118_vector.dts`, and the default VCU118
+`--vector` build, or up to `Zvl128b` / `Zvl512b` when `--vlen` selects 128 or
+512 on VCU118). The generated tree omits Zvfh when `FROST_VECTOR_ZVFH=0`, and
+it omits Zvdot4a8i and Zvqdotq when `FROST_VECTOR_DOT4=0`. Optional BF16
 verification builds keep Zfbfmin, Zvfbfmin and Zvfbfwma out of both ISA
 properties until qualification. Use matching RTL switches when packaging.
 
@@ -254,23 +255,30 @@ VCU118 device tree describes its scalar configuration.
 Both the default and `--vector` VCU118 device trees omit `svpbmt` because the
 VCU118's 2 GiB DDR map has no uncached alias.
 
-The packer omits the draft 0.7 Zvdot4a8i packed byte dot products by default.
-Use `frost_boot_image.py --zvdot4a8i` only with a vector build that enables
-`FROST_VECTOR_DOT4`. This adds `zvdot4a8i` to both `riscv,isa` and
-`riscv,isa-extensions`. X3 selects V by default. VCU118 requires `--vector`.
-With a supplied `--dtb`, `--zvdot4a8i` requires the extension and
-`--no-zvdot4a8i` requires its absence in each ISA property present.
-Omit both flags to accept either choice.
+The packed byte dot products have two draft names for the same encodings.
+The current draft calls the extension Zvdot4a8i, with `vdot4a*` mnemonics. Its
+earlier name is Zvqdotq, with `vqdot*` mnemonics. Neither is ratified, and
+FROST's vector trees list both `zvqdotq` and `zvdot4a8i` in `riscv,isa` and
+`riscv,isa-extensions`. `frost_boot_image.py --no-zvqdotq` omits both names, as
+does `FROST_VECTOR_DOT4=0`, so use one of them with a vector build that
+disables the instructions. `--zvqdotq` requires a vector device tree and is
+rejected with `FROST_VECTOR_DOT4=0`. `--zvdot4a8i` and `--no-zvdot4a8i` are
+other spellings of these two flags. X3 selects V by default, and VCU118
+requires `--vector`. With a supplied `--dtb`, `--zvqdotq` requires one of the
+two names and `--no-zvqdotq` requires neither, in each ISA property present.
+Without either flag the supplied tree may list the names or omit them, except
+that `FROST_VECTOR_DOT4=0` requires neither.
 
-The pinned kernel has no `riscv_hwprobe` bit for this draft.
-`frost_isa_probe dot4` runs `vdot4a.vv` in a child and checks for a signed
-result of 40 and a zero `vstart`. Use `--expect present` to require that
-result or `--expect absent` to require `SIGILL` at the dot product
+The pinned kernel knows neither name, so `/proc/cpuinfo` does not list the
+dot products and `riscv_hwprobe` has no bit for them.
+`frost_isa_probe dot4` runs `vdot4a.vv` (`vqdot.vv`) in a child and checks for
+a signed result of 40 and a zero `vstart`. Use `--expect present` to require
+that result or `--expect absent` to require `SIGILL` at the dot product
 instruction (at the initial `vsetivli` on a scalar hart). The default
 `--expect auto` accepts either outcome. Execution can succeed without a
-device tree advertisement. A trap when hart 0 lists `zvdot4a8i` in
-`riscv,isa-extensions` fails in every mode with
-`dt_claims_zvdot4a8i_but_sigill`.
+device tree advertisement. A trap when hart 0 lists `zvqdotq` or `zvdot4a8i`
+in `riscv,isa-extensions` fails in every mode with
+`dt_claims_zvqdotq_but_sigill`.
 
 The generated DTB declares the
 [implemented extensions and profile properties](../README.md#supported-risc-v-extensions),

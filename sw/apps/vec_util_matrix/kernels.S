@@ -17,7 +17,8 @@
 // state crosses the call boundary, including during a Linux syscall.
     .text
 
-// Draft 0.7 signed Zvdot4a8i. The assembler's x fields encode vector numbers.
+// Signed packed dot, vdot4a.vv in draft 0.7 Zvdot4a8i and vqdot.vv in
+// Zvqdotq. The assembler's x fields encode vector numbers.
     .macro DOT vd, vs2
     .insn r 0x57, 2, 0x59, \vd, x16, \vs2
     .endm

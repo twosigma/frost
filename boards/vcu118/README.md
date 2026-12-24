@@ -78,9 +78,9 @@ unchanged.
 
 The opt-in VCU118 vector device trees (`dts/frost_vcu118_vector.dts` and
 `--vector` on `frost_boot_image.py` and `load_software.py`) advertise V, Zvbb,
-Zvbc, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn,
-Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, Zvl32b, Zvl64b, Zvl128b and
-Zvl256b, and omit `svpbmt`.
+Zvbc, Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin, Zvkb,
+Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, Zvqdotq, Zvl32b, Zvl64b,
+Zvl128b and Zvl256b, and omit `svpbmt`.
 
 ### Cluster memory in SLR1
 
