@@ -17,11 +17,12 @@
 from typing import Any
 
 import cocotb
-from cocotb_tests.cpu_structs import PD_TO_ID_FIELDS, RS_ISSUE_FIELDS
+from cocotb_tests.cpu_structs import IF_TO_PD_FIELDS, PD_TO_ID_FIELDS, RS_ISSUE_FIELDS
 from cocotb_tests.if_stage.branch_prediction.test_ittage_predictor import (
     _clear_rows,
     _word,
 )
+from cocotb_tests.integration.memory_order import NOP
 from cocotb_tests.integration.test_cpu_top import System, addi, csr, load, store
 from encoders.instruction_encode import (
     enc_b,
@@ -117,6 +118,130 @@ async def fence_i_refetches_both_pages(dut: Any) -> None:
     dut._log.info("ADDI at %#x before=%#x after=%#x", target, before, after)
     assert before == 1, "failed to warm both instruction pages"
     assert after == 42, f"expected {new:#010x} after FENCE.I, got x10={after:#x}"
+
+
+@cocotb.test()
+@cocotb.parametrize(old_jump=["jal", "ret"])
+async def fence_i_hides_old_jump_from_direction_history(
+    dut: Any, old_jump: str
+) -> None:
+    """Check that an old entry adds no history bit while the backing BTB clears.
+
+    Without a prediction a jump shifts 0 into the direction history. The two
+    trials differ in the bit that the old entry holds for PD: bit 2 of its
+    target, or of the top return address for an entry trained on a return.
+    """
+    pushed = {bit: await _rewritten_jump_bit(dut, old_jump, bit) for bit in (0, 1)}
+    assert pushed == {0: 0, 1: 0}, f"history bit pushed for each old bit: {pushed}"
+
+
+async def _rewritten_jump_bit(dut: Any, old_jump: str, bit: int) -> int:
+    """Return the history bit PD pushes for a JAL fetched over an old jump's entry.
+
+    The program trains the jump at 0x80000644, rewrites it and runs FENCE.I.
+    Fetch then resumes at the ADDI before it, long before the clear reaches
+    the jump's set, so PD receives the new JAL in slot 2 with the old entry
+    still in the table.
+    """
+    s = System(dut, boot=0x8000_0500)
+    site, landing, done = 0x8000_0640, 0x8000_0700, 0x8000_0780
+    jump, fence = site + 4, site - 4
+    returns = old_jump == "ret"
+    old_target = landing if returns else landing + 4 * bit
+    new = enc_j(0, done - jump)
+    # The first fetch takes longer than the clear after reset, which drops
+    # training. The other reads are short.
+    s.fast_axi = True
+    s.read_latency[s.boot] = 600
+    s.program([new], s.boot + 0x40)
+    s.program(
+        [
+            0x0000_0297,  # auipc x5, 0
+            load(6, 5, 0x40, 2),
+            enc_lui(12, s.device_base >> 12),
+            addi(10, 0, 0),
+            addi(1, 5, old_target - s.boot),
+            enc_j(0, site - (s.boot + 20)),
+        ]
+    )
+    old = enc_i_jalr(0, 1, 0) if returns else enc_j(0, old_target - jump)
+    s.program([enc_fence_i(), addi(10, 10, 1), old], fence)
+    # Three calls leave return addresses with one value of bit 2 on the stack.
+    # A wrong-path return behind FENCE.I can pop one of them. It then stays in
+    # the loop after that call.
+    calls = 0x8000_0740 + (0 if returns and bit else 4)
+    s.program(
+        [NOP, store(6, 5, jump - s.boot, 2), enc_j(0, calls - (landing + 8))], landing
+    )
+    for call in (calls, calls + 8, calls + 16):
+        s.program([enc_j(1, 8), enc_j(0, 0)], call)
+    s.program([enc_j(0, fence - (calls + 24))], calls + 24)
+    s.program([store(10, 12, 0x18, 3), enc_j(0, 0)], done)
+
+    cpu = dut.hart.cpu_inst
+    front, history = cpu.if_stage_inst, cpu.u_tage_history
+    backing = front.u_backing_btb
+    jump_set = (jump >> 2) & ((1 << len(backing.sweep_index)) - 1)
+    assert jump_set == 401
+    invalidated = accepted = False
+    # Whether the old entry matched in the last cycle's lookup, and in the
+    # lookup whose result F1 holds.
+    lookup_match = held_match = False
+    pushed: int | None = None
+
+    def observe() -> None:
+        nonlocal invalidated, accepted, lookup_match, held_match, pushed
+        if pushed is not None:
+            return
+        if accepted:
+            # PD's registered packet: only slot 2 jumps, and nothing restores.
+            assert int(history.pd_dir_push.value)
+            assert int(history.i_pd_q_cf.value) == 0b10
+            assert int(history.dir_event_base.value) == 0
+            pushed = int(history.pd_dir_bit.value)
+            assert int(history.o_lookup_dir_hist.value) & 1 == pushed
+            return
+        invalidated |= bool(int(cpu.btb_invalidate.value))
+        if not invalidated:
+            return
+        if int(front.f1_pred_fresh_q.value) and int(front.f1_win_pc.value) == site:
+            held_match = lookup_match
+        waiting = bool(int(front.backing_btb_clear.value)) or (
+            bool(int(backing.sweep_active.value))
+            and int(backing.sweep_index.value) < jump_set
+        )
+        # Halfword 2 of the window at the ADDI is the jump's first one.
+        lookup_match = (
+            waiting
+            and int(front.pc.value) == site
+            and bool(int(backing.f0_win_hit.value) & 0b100)
+        )
+        if not int(cpu.tage_pd_accept.value):
+            return
+        packet = unpack_struct(IF_TO_PD_FIELDS, int(cpu.from_if_to_pd_2.value))
+        if packet["sel_nop"] or packet["program_counter"] != jump:
+            return
+        assert packet["effective_instr"] == new
+        assert not packet["btb_predicted_taken"] and not int(front.o_backing_hit.value)
+        assert held_match and waiting, "the clear reached the old entry first"
+        if returns:
+            assert packet["ras_checkpoint_valid_count"]
+            assert (packet["ras_checkpoint_top"] >> 2) & 1 == bit
+        dut._log.info(
+            "cycle %d old %s bit %d, clear at set %d",
+            s.cycle,
+            old_jump,
+            bit,
+            int(backing.sweep_index.value),
+        )
+        accepted = True
+
+    await s.reset()
+    s.before_edge = observe
+    # The ADDI ran before and after the rewrite.
+    assert await s.until_write(s.device_base + 0x18) == 2
+    assert pushed is not None, "PD never accepted the rewritten jump in slot 2"
+    return pushed
 
 
 @cocotb.test()

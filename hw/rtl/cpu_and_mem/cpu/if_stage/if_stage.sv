@@ -99,6 +99,10 @@ module if_stage #(
     input logic i_fence_i_flush,
     input logic [XLEN-1:0] i_fence_i_target,
     input logic i_btb_invalidate,
+    // The hart is in Debug Mode. Its fetches run program-buffer words that the
+    // debug module can rewrite, so the backing BTB neither learns nor
+    // refreshes there.
+    input logic i_debug_mode,
     input logic i_disable_branch_prediction,
     input logic i_fetch_trap_hold = 1'b0,
     input logic i_dir_update_valid,
@@ -435,6 +439,7 @@ module if_stage #(
   // Register BTB training by one cycle for timing and hold i_btb_invalidate
   // for four cycles so pre-flush in-flight training writes cannot reinstall
   // stale entries after FENCE.I, SFENCE.VMA, satp, or Debug Mode transitions.
+  // The held signal clears the fast BTB and starts the backing BTB's clear.
   logic btb_update_q;
   (* max_fanout = 64 *) logic [XLEN-1:0] btb_update_pc_q;
   logic [XLEN-1:0] btb_update_target_q;
@@ -1322,16 +1327,22 @@ module if_stage #(
   logic backing_refresh_q;
   logic [XLEN-1:0] backing_refresh_pc_q;
   always_ff @(posedge i_clk) begin
-    backing_refresh_q    <= i_pd_backing_refresh;
+    backing_refresh_q    <= i_pd_backing_refresh && !i_debug_mode;
     backing_refresh_pc_q <= i_pd_backing_refresh_pc;
   end
+
+  // The backing BTB clears one set per cycle after a reset or after the last
+  // cycle of a BTB invalidation. It makes no prediction until the walk ends.
+  // The table's one reset input takes both, so the pipeline reset joins here.
+  (* max_fanout = 32 *) logic backing_btb_clear;
+  assign backing_btb_clear = i_pipeline_ctrl.reset || btb_invalidate_active;
 
   backing_btb #(
       .XLEN(XLEN),
       .PRECOMPARE_WIN_PC(1'b1)
   ) u_backing_btb (
       .i_clk,
-      .i_reset(i_pipeline_ctrl.reset),
+      .i_reset(backing_btb_clear),
       .i_redirect(|npc_sel[5:1]),
       .i_lookup_index(pc_tage_lookup[BackingIndexBits+1:2]),
       .i_packet_pc('0),
@@ -1348,12 +1359,12 @@ module if_stage #(
       .o_win_compressed(backing_win_comp_live),
       .o_win_return(backing_win_ret_live),
       .o_win_target(backing_win_target_live),
-      .i_update(i_from_ex_comb.btb_update && i_from_ex_comb.btb_update_jump),
+      .i_update(i_from_ex_comb.btb_update && i_from_ex_comb.btb_update_jump && !i_debug_mode),
       .i_update_pc(i_from_ex_comb.btb_update_pc),
       .i_update_target(i_from_ex_comb.btb_update_target),
       .i_update_compressed(i_from_ex_comb.btb_update_compressed),
       .i_update_return(i_from_ex_comb.btb_update_return),
-      .i_refresh(backing_refresh_q),
+      .i_refresh(backing_refresh_q && !i_debug_mode),
       .i_refresh_pc(backing_refresh_pc_q)
   );
 

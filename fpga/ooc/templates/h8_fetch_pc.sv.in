@@ -24,6 +24,7 @@ module h8_fetch_pc (
     input logic i_fence_i_flush,
     input logic [riscv_pkg::XLEN-1:0] i_fence_i_target,
     input logic i_btb_invalidate,
+    input logic i_debug_mode,
     input logic i_disable_branch_prediction,
     input logic i_fetch_trap_hold,
     input logic i_dir_update_valid,
@@ -124,6 +125,7 @@ module h8_fetch_pc (
   (* dont_touch = "true", shreg_extract = "no" *) logic i_fence_i_flush_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_fence_i_target_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_btb_invalidate_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_debug_mode_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_disable_branch_prediction_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_trap_hold_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_dir_update_valid_q;
@@ -256,6 +258,7 @@ module h8_fetch_pc (
     i_fence_i_flush_q <= i_fence_i_flush;
     i_fence_i_target_q <= i_fence_i_target;
     i_btb_invalidate_q <= i_btb_invalidate;
+    i_debug_mode_q <= i_debug_mode;
     i_disable_branch_prediction_q <= i_disable_branch_prediction;
     i_fetch_trap_hold_q <= i_fetch_trap_hold;
     i_dir_update_valid_q <= i_dir_update_valid;
@@ -583,6 +586,7 @@ module h8_fetch_pc (
       .i_fence_i_flush(i_fence_i_flush_q),
       .i_fence_i_target(i_fence_i_target_q),
       .i_btb_invalidate(i_btb_invalidate_q),
+      .i_debug_mode(i_debug_mode_q),
       .i_disable_branch_prediction(i_disable_branch_prediction_q),
       .i_fetch_trap_hold(i_fetch_trap_hold_q),
       .i_dir_update_valid(i_dir_update_valid_q),

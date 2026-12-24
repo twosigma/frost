@@ -1229,8 +1229,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Flushed BTB entries survive same-side traps and status writes with "
             "checked cycle ordering and retired mispredictions, walk-past delivers overlapped instructions "
-            "unchanged, SFENCE.VMA and satp clear the BTB, and stale backing BTB "
-            "entries stay safe after FENCE.I"
+            "unchanged, SFENCE.VMA and satp clear the BTB, and FENCE.I clears the "
+            "backing BTB entry of a rewritten jump"
         ),
     ),
     "odd_halfword_pred_test": CocotbRunConfig(
@@ -3381,7 +3381,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "Program-buffer branch rewrites with a delayed instruction fill and "
-            "a simultaneous slice write run each replacement once"
+            "a simultaneous slice write run each replacement once, and no backing "
+            "BTB or ITTAGE hit reaches PD in Debug Mode"
         ),
         verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
     ),
@@ -8980,7 +8981,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "uncached AMO to SQ error handoff, fences, cross-page FENCE.I, "
             "RAS state after ITTAGE call and jump overrides, SLVERR/DECERR faults, inactive coherence, "
             "halt and resume at reset or during boot fetch, and MTIP progress past "
-            "LR.D, SC.D and AMOADD.D, plus backing-BTB calls during recovery"
+            "LR.D, SC.D and AMOADD.D, plus backing-BTB calls during recovery and the "
+            "direction-history bit of a jump fetched while the backing BTB clears"
         ),
         verilator_extra_args=(
             "--assert",
@@ -10142,7 +10144,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Instruction-fetch integration with protected entries and certified predicted windows, "
             "short sequential windows, queued direction bits, conditional branch pairs, "
-            "tagged lookups of every start, boundary faults and RAS recovery"
+            "tagged lookups of every start, boundary faults, RAS recovery, and "
+            "backing BTB clears and Debug Mode masks"
         ),
         verilator_extra_args=("--assert",),
     ),

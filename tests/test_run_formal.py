@@ -4530,7 +4530,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "backing_btb_precompare_twin.sby",
         "Backing BTB with F0 window tag pre-comparison matches post-compare "
-        "on all legacy outputs, RAM pins, shared state, and four-halfword window outputs",
+        "on all legacy outputs, RAM pins, shared state, and four-halfword window outputs, "
+        "which are zero for a lookup made during a clear",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
@@ -4683,7 +4684,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "btb_invalidate_hold.sby",
         "BTB invalidate holds for four cycles in decoupled if_stage, clears both valid "
-        "banks of fetch_btb_2w, and drops updates arriving during the hold",
+        "banks of fetch_btb_2w, drops updates arriving during the hold, and requests "
+        "the backing BTB's clear",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -15788,7 +15790,7 @@ PREDICTOR_ASSERTION_TASKS = {
         (
             "backing_btb_precompare_twin",
             ("backing_btb_precompare_twin.sv",),
-            "777714c9bf56804cd01fe961492502723f4f20dccd7088c09451d50ca557b852",
+            "732b22856888da9791bbf706e992c73a8d4afe80d6a92b23c1ad616514c223ce",
             (5, 2, 5),
         ),
         (

@@ -243,6 +243,7 @@ def _clear_inputs(dut: Any, *, boot_addr: int = BASE_PC) -> None:
     dut.i_fence_i_flush.value = 0
     dut.i_fence_i_target.value = 0
     dut.i_btb_invalidate.value = 0
+    dut.i_debug_mode.value = 0
     dut.i_disable_branch_prediction.value = 1
     dut.i_fetch_trap_hold.value = 0
     dut.i_pd_redirect.value = 0
@@ -329,6 +330,16 @@ async def _train_btb(
     _drive_from_ex(dut, {})
     # Allow the 1-cycle registered BTB update flop to commit into the RAM.
     await _step(dut)
+
+
+async def _evict_from_fast_btb(dut: Any, pc: int) -> None:
+    """Replace pc's fast-BTB entry with that of a taken conditional branch.
+
+    The branch one table size after pc has the same fast-BTB set and another
+    tag. Only jumps train the backing BTB, so an entry for pc there stays.
+    """
+    alias = pc + 8 * _fast_btb_rows(dut)
+    await _train_btb(dut, pc=alias, target=BRANCH_TARGET, repeats=1)
 
 
 class _SimpleFetchMem:
@@ -1493,7 +1504,7 @@ async def test_backing_btb_window_lookup_and_slot2_by_size(dut: Any) -> None:
         await _step(dut)
 
     # Train a jump at BASE_PC + 4 -> BRANCH_TARGET in both fast BTB and backing BTB,
-    # then invalidate the fast BTB so only backing_btb predicts it.
+    # then evict it from the fast BTB so only backing_btb predicts it.
     await _train_btb(
         dut,
         pc=BASE_PC + 4,
@@ -1503,12 +1514,8 @@ async def test_backing_btb_window_lookup_and_slot2_by_size(dut: Any) -> None:
         jump=True,
         repeats=1,
     )
+    await _evict_from_fast_btb(dut, BASE_PC + 4)
     # Wait 3 cycles for backing_btb's 3-stage update pipeline to commit.
-    for _ in range(4):
-        await _step(dut)
-    dut.i_btb_invalidate.value = 1
-    await _step(dut)
-    dut.i_btb_invalidate.value = 0
     for _ in range(4):
         await _step(dut)
 
@@ -1522,6 +1529,7 @@ async def test_backing_btb_window_lookup_and_slot2_by_size(dut: Any) -> None:
 
     _drive_window(dut, word0=NOP_INSTR, word1=NOP_INSTR, served_pc=0, valid=1)
     await _settle()
+    assert int(dut.u_fetch_btb_2w.o_w1_hit.value) == 0
     mem.capture_request(dut)
     await _step(dut)
 
@@ -3569,27 +3577,360 @@ async def test_backing_btb_refresh_preserves_trained_jump_entry(dut: Any) -> Non
     for _ in range(4):
         await _step(dut)
 
-    # Pulse i_pd_backing_refresh for BASE_PC + 4, then invalidate fast BTB.
+    # Pulse i_pd_backing_refresh for BASE_PC + 4, then evict the fast-BTB entry.
     dut.i_pd_backing_refresh.value = 1
     dut.i_pd_backing_refresh_pc.value = BASE_PC + 4
     await _step(dut)
     dut.i_pd_backing_refresh.value = 0
-    for _ in range(4):
-        await _step(dut)
-
-    dut.i_btb_invalidate.value = 1
-    await _step(dut)
-    dut.i_btb_invalidate.value = 0
+    await _evict_from_fast_btb(dut, BASE_PC + 4)
     for _ in range(4):
         await _step(dut)
 
     await _redirect_fence(dut, BASE_PC)
+    assert int(dut.u_fetch_btb_2w.o_w1_hit.value) == 0
     await _launch_and_present(dut, mem)
     assert (int(dut.o_backing_hit.value) >> 1) & 1 == 1
     backing_tgt = int(dut.o_backing_target.value)
     tgt_bits = len(dut.o_backing_target) // 2
     s2_tgt = ((backing_tgt >> tgt_bits) & ((1 << tgt_bits) - 1)) << 1
     assert s2_tgt == BRANCH_TARGET
+
+
+def _backing_sets(dut: Any) -> int:
+    """Return the backing BTB's set count, one clearing cycle per set."""
+    return 1 << len(dut.u_backing_btb.sweep_index)
+
+
+async def _finish_backing_clear(dut: Any) -> int:
+    """Step to the first cycle after the clearing walk and count its cycles."""
+    cycles = 0
+    while int(dut.u_backing_btb.sweep_active.value):
+        cycles += 1
+        assert cycles < 2 * _backing_sets(dut), "the clearing walk did not end"
+        await _step(dut)
+    return cycles
+
+
+async def _reset_with_backing_btb(dut: Any) -> None:
+    """Reset with prediction enabled and wait out the backing BTB's clear."""
+    await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)
+    _drive_window(dut, word0=NOP_INSTR, served_pc=0, valid=0)
+    assert await _finish_backing_clear(dut) == _backing_sets(dut)
+
+
+async def _invalidate_btbs(dut: Any, target: int = BASE_PC) -> None:
+    """Invalidate both BTBs in a flush cycle, as FENCE.I does."""
+    dut.i_btb_invalidate.value = 1
+    await _redirect_fence(dut, target)
+    dut.i_btb_invalidate.value = 0
+
+
+async def _train_backing(
+    dut: Any,
+    pcs: list[int],
+    *,
+    target: int = BRANCH_TARGET,
+    compressed: bool = False,
+    ret: bool = False,
+) -> None:
+    """Train jumps in order, then leave them in the backing BTB only."""
+    for pc in pcs:
+        await _train_btb(
+            dut,
+            pc=pc,
+            target=target,
+            compressed=compressed,
+            ret=ret,
+            jump=True,
+            repeats=1,
+        )
+    for pc in pcs:
+        await _evict_from_fast_btb(dut, pc)
+    # The last jump's update is past the backing BTB's three training stages.
+    for _ in range(2):
+        await _step(dut)
+
+
+async def _backing_targets(dut: Any, pcs: list[int]) -> list[int | None]:
+    """Fetch each PC and return its packet's backing-BTB target, None for a miss.
+
+    Every fetch must miss in the fast BTB.
+    """
+    targets: list[int | None] = []
+    target_bits = len(dut.o_backing_target) // 2
+    for pc in pcs:
+        await _redirect_fence(dut, pc)
+        assert int(dut.u_fetch_btb_2w.o_w0_hit.value) == 0, hex(pc)
+        await _launch_and_present(dut, _SimpleFetchMem({pc: JAL_INSTR}))
+        packet = _read_packet(dut)
+        assert not packet["sel_nop"] and packet["program_counter"] == pc
+        target = (int(dut.o_backing_target.value) & ((1 << target_bits) - 1)) << 1
+        targets.append(target if int(dut.o_backing_hit.value) & 1 else None)
+    _drive_window(dut, word0=NOP_INSTR, served_pc=0, valid=0)
+    return targets
+
+
+@cocotb.test()
+async def test_btb_invalidate_clears_every_backing_btb_set(dut: Any) -> None:
+    """One invalidation empties every backing-BTB set, and jumps train again."""
+    await _reset_with_backing_btb(dut)
+    backing = dut.u_backing_btb
+    pcs = [BASE_PC + 4 * index for index in range(_backing_sets(dut))]
+    await _train_backing(dut, pcs)
+    assert await _backing_targets(dut, pcs) == [BRANCH_TARGET] * len(pcs)
+
+    # Hold fetch in the last set to be cleared, which is then read every cycle.
+    await _redirect_fence(dut, pcs[-1])
+    for _ in range(4):
+        await _step(dut)
+        assert int(dut.o_pc.value) == pcs[-1]
+        assert int(backing.o_win_hit.value) & 1
+
+    # Offer a jump in each of the three cycles before the invalidation, so that
+    # one is in each training stage, and another from the invalidation on.
+    late = [pcs[-1] + 0x800, BASE_PC + 0x800, BASE_PC + 0x810, BASE_PC + 0x820]
+    for pc in late:
+        _drive_from_ex(
+            dut,
+            {
+                "btb_update": 1,
+                "btb_update_pc": pc,
+                "btb_update_target": BRANCH_TARGET,
+                "btb_update_taken": 1,
+                "btb_update_jump": 1,
+            },
+        )
+        if pc != late[-1]:
+            await _step(dut)
+    await _invalidate_btbs(dut, pcs[-1])
+    walk = 0
+    while int(backing.sweep_active.value):
+        assert int(dut.o_pc.value) == pcs[-1]
+        assert int(backing.o_win_hit.value) == 0, walk
+        walk += 1
+        await _step(dut)
+    # The held invalidation keeps the walk at the first set for three cycles.
+    assert walk == 3 + _backing_sets(dut)
+
+    await _evict_from_fast_btb(dut, late[-1])
+    assert await _backing_targets(dut, pcs + late) == [None] * len(pcs + late)
+    await _train_backing(dut, pcs)
+    assert await _backing_targets(dut, pcs) == [BRANCH_TARGET] * len(pcs)
+
+
+# The backing BTB fields that IF gives PD: one lane for each slot, and in the
+# last two one lane for each size of slot 1.
+BACKING_FIELDS = (
+    "o_backing_hit",
+    "o_backing_compressed",
+    "o_backing_return",
+    "o_backing_target",
+    "o_backing_slot2_return_by_size",
+    "o_backing_slot2_target_by_size",
+)
+# Each lane's fields for an entry of _train_backing_pair, and after a clear.
+BACKING_TRAINED = [1, 1, 1, BRANCH_TARGET >> 1, 1, BRANCH_TARGET >> 1]
+BACKING_CLEARED = [0] * len(BACKING_FIELDS)
+
+
+def _backing_fields(dut: Any, lane: int) -> list[int]:
+    """Return one lane of every backing BTB field that IF gives PD."""
+    values = []
+    for name in BACKING_FIELDS:
+        signal = getattr(dut, name)
+        width = len(signal) // 2
+        values.append((int(signal.value) >> (lane * width)) & ((1 << width) - 1))
+    return values
+
+
+async def _train_backing_pair(dut: Any) -> tuple[int, int]:
+    """Train compressed returns that set every backing field of a pair.
+
+    The pair's words are in the last two sets to be cleared. The entry in the
+    first word's upper half is slot 2's when slot 1 is compressed.
+    """
+    second = BASE_PC + 4 * (_backing_sets(dut) - 1)
+    first = second - 4
+    await _train_backing(dut, [first, first + 2, second], compressed=True, ret=True)
+    return first, second
+
+
+@cocotb.test()
+@cocotb.parametrize(debug_mode=[0, 1])
+async def test_backing_btb_clear_hides_uncleared_entries(
+    dut: Any, debug_mode: int
+) -> None:
+    """During the clear IF passes PD no field of an old entry.
+
+    PD reads the return type and target of a jump that misses for its
+    direction-history bit. Entry to Debug Mode clears the table too.
+    """
+    await _reset_with_backing_btb(dut)
+    first, second = await _train_backing_pair(dut)
+
+    async def fetch_pair() -> list[list[int]]:
+        await _redirect_fence(dut, first)
+        mem = _SimpleFetchMem({first: ADD_INSTR_A, second: JAL_INSTR})
+        await _launch_and_present(dut, mem)
+        _check_fetch_slots(dut, (first, ADD_INSTR_A), (second, JAL_INSTR))
+        return [_backing_fields(dut, lane) for lane in range(2)]
+
+    assert await fetch_pair() == [BACKING_TRAINED] * 2
+    dut.i_debug_mode.value = debug_mode
+    await _invalidate_btbs(dut, first)
+    pairs = 0
+    while int(dut.u_backing_btb.sweep_active.value):
+        assert await fetch_pair() == [BACKING_CLEARED] * 2, pairs
+        pairs += 1
+    assert pairs > 100
+    assert await fetch_pair() == [BACKING_CLEARED] * 2
+
+
+@cocotb.test()
+@cocotb.parametrize(queued=[False, True], collapsed=[False, True])
+async def test_btb_invalidate_drops_waiting_backing_response(
+    dut: Any, queued: bool, collapsed: bool
+) -> None:
+    """A response read before an invalidation reaches no packet after it.
+
+    The response waits in F1 for its window or, queued, in the parcel queue
+    behind an older jump. The next fetch then waits for its own window, either
+    launched or, collapsed, still at F0 because the provider was not valid.
+    """
+    await _reset_with_backing_btb(dut)
+    first, second = await _train_backing_pair(dut)
+    older = JAL_INSTR if queued else ADD_INSTR_A
+
+    async def look_up(launch: bool) -> None:
+        """Look up first, whose window then stays away for three cycles."""
+        _drive_window(dut, word0=NOP_INSTR, served_pc=0, valid=launch)
+        await _settle()
+        assert int(dut.f0_launch.value) == launch
+        await _step(dut)
+        _drive_window(dut, word0=NOP_INSTR, served_pc=0, valid=0)
+        await _settle()
+        for _ in range(3):
+            assert int(dut.f1_req_valid_q.value) == launch
+            assert int(dut.collapsed_armed_q.value) == (not launch)
+            _check_fetch_slots(dut)
+            await _step(dut)
+
+    async def present(expected: list[int]) -> None:
+        """Present the window and check the fields of each instruction."""
+        _drive_window(dut, word0=older, word1=JAL_INSTR, served_pc=first)
+        await _settle()
+        if not queued:
+            _check_fetch_slots(dut, (first, older), (second, JAL_INSTR))
+            assert [_backing_fields(dut, lane) for lane in range(2)] == [expected] * 2
+            return
+        # The first jump leaves alone. The queue keeps the second's response.
+        _check_fetch_slots(dut, (first, older))
+        assert _backing_fields(dut, 0) == expected
+        await _step(dut)
+        _drive_window(dut, word0=NOP_INSTR, served_pc=0, valid=0)
+        await _settle()
+        _check_fetch_slots(dut, (second, JAL_INSTR))
+        assert _backing_fields(dut, 0)[:4] == expected[:4]
+
+    # Without an invalidation the waiting response carries the old entries.
+    await _redirect_fence(dut, first)
+    await look_up(True)
+    await present(BACKING_TRAINED)
+    if not queued:
+        await _redirect_fence(dut, first)
+        await look_up(True)
+    await _invalidate_btbs(dut, first)
+    _check_fetch_slots(dut)
+    await look_up(not collapsed)
+    await present(BACKING_CLEARED)
+    assert int(dut.u_backing_btb.sweep_active.value)
+
+
+@cocotb.test()
+async def test_btb_invalidate_restarts_backing_btb_clear(dut: Any) -> None:
+    """An invalidation during the walk, or in its last cycle, starts a full one."""
+    await _reset_with_backing_btb(dut)
+    backing = dut.u_backing_btb
+    last = _backing_sets(dut) - 1
+    pcs = [BASE_PC, BASE_PC + 4 * (last // 2), BASE_PC + 4 * last]
+    for restart in (0, last // 2, last):
+        await _train_backing(dut, pcs)
+        assert await _backing_targets(dut, pcs) == [BRANCH_TARGET] * 3, restart
+        await _invalidate_btbs(dut)
+        for _ in range(3):
+            assert int(backing.sweep_index.value) == 0
+            await _step(dut)
+        while int(backing.sweep_index.value) != restart:
+            await _step(dut)
+        assert int(backing.sweep_active.value)
+        await _invalidate_btbs(dut)
+        assert await _finish_backing_clear(dut) == 3 + _backing_sets(dut), restart
+        assert await _backing_targets(dut, pcs) == [None] * 3, restart
+
+
+@cocotb.test()
+async def test_flush_without_btb_invalidate_keeps_backing_btb(dut: Any) -> None:
+    """A FENCE-class flush alone, as an mstatus SUM or MXR write makes, clears nothing."""
+    await _reset_with_backing_btb(dut)
+    pcs = [BASE_PC, BASE_PC + 4 * (_backing_sets(dut) - 1)]
+    await _train_backing(dut, pcs)
+    for _ in range(3):
+        await _redirect_fence(dut, BRANCH_TARGET)
+        for _ in range(6):
+            assert int(dut.u_backing_btb.sweep_active.value) == 0
+            await _step(dut)
+        assert await _backing_targets(dut, pcs) == [BRANCH_TARGET] * 2
+
+
+@cocotb.test()
+async def test_debug_mode_does_not_train_backing_btb(dut: Any) -> None:
+    """In Debug Mode a jump's update allocates nothing and changes no entry."""
+    await _reset_with_backing_btb(dut)
+    known, unknown = BASE_PC + 8, BASE_PC + 0x20
+    await _train_backing(dut, [known])
+    dut.i_debug_mode.value = 1
+    await _train_backing(dut, [known, unknown], target=PD_TARGET)
+    dut.i_debug_mode.value = 0
+    assert await _backing_targets(dut, [known, unknown]) == [BRANCH_TARGET, None]
+    # Outside Debug Mode both updates take effect.
+    await _train_backing(dut, [known, unknown], target=PD_TARGET)
+    assert await _backing_targets(dut, [known, unknown]) == [PD_TARGET, PD_TARGET]
+
+
+@cocotb.test()
+@cocotb.parametrize(
+    # Debug Mode in the cycle PD requests the refresh and in the next one, when
+    # the registered request reaches the backing BTB.
+    debug_mode=[(0, 0), (0, 1), (1, 0), (1, 1)],
+)
+async def test_debug_mode_does_not_refresh_backing_btb(
+    dut: Any, debug_mode: tuple[int, int]
+) -> None:
+    """A refresh requested in Debug Mode, or just before it, is dropped."""
+    await _reset_with_backing_btb(dut)
+    # Three jumps in one set of two ways. The third replaces the first, unless
+    # a refresh of the first made the second one the replacement victim.
+    stride = 4 * _backing_sets(dut)
+    first, second, third = (BASE_PC + 8 + way * stride for way in range(3))
+    await _train_backing(dut, [first, second])
+
+    dut.i_pd_backing_refresh.value = 1
+    dut.i_pd_backing_refresh_pc.value = first
+    dut.i_debug_mode.value = debug_mode[0]
+    await _step(dut)
+    dut.i_pd_backing_refresh.value = 0
+    dut.i_debug_mode.value = debug_mode[1]
+    await _step(dut)
+    dut.i_debug_mode.value = 0
+    for _ in range(4):
+        await _step(dut)
+
+    await _train_backing(dut, [third])
+    victim = second if debug_mode == (0, 0) else first
+    pcs = [first, second, third]
+    assert await _backing_targets(dut, pcs) == [
+        None if pc == victim else BRANCH_TARGET for pc in pcs
+    ]
 
 
 @cocotb.test()
@@ -3802,7 +4143,7 @@ async def test_collapsed_fetch_trap_hold_pause_preserves_fresh_prediction(
     await _reset_dut(dut, boot_addr=BASE_PC, enable_bp=True)
 
     # Wait out backing_btb's 512-set reset sweep, then train backing entries at
-    # BASE_PC and BASE_PC + 8 and invalidate the fast BTB so only backing_btb hits.
+    # BASE_PC and BASE_PC + 8 and evict them from the fast BTB so only backing_btb hits.
     for _ in range(520):
         await _step(dut)
     await _train_btb(
@@ -3821,16 +4162,13 @@ async def test_collapsed_fetch_trap_hold_pause_preserves_fresh_prediction(
         jump=True,
         repeats=2,
     )
-    _drive_from_ex(dut, {})
-    for _ in range(4):
-        await _step(dut)
-    dut.i_btb_invalidate.value = 1
-    await _step(dut)
-    dut.i_btb_invalidate.value = 0
+    for pc in (BASE_PC, BASE_PC + 8):
+        await _evict_from_fast_btb(dut, pc)
     for _ in range(4):
         await _step(dut)
 
     await _redirect_fence(dut, BASE_PC)
+    assert int(dut.u_fetch_btb_2w.o_w0_hit.value) == 0
     assert int(dut.f1_req_valid_q.value) == 0
     assert int(dut.collapsed_armed_q.value) == 0
     assert int(dut.f1_pred_fresh_q.value) == 0

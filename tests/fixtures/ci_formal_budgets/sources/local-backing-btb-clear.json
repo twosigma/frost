@@ -1,0 +1,5 @@
+{
+  "local-backing-btb-clear": {
+    "description": "Each node passed alone four times, twice on base 8b7badd40 and twice on base 9ed053c19, in fresh frost:verilator-5.054 containers (image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78). A wall-clock timer measured the full python3 -m pytest -q -p no:cacheprovider invocation. Peaks are cgroup v2 memory.peak bytes at process exit. Each field retains the largest of the four readings."
+  }
+}

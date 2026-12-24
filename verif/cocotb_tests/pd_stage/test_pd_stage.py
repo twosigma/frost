@@ -2431,7 +2431,7 @@ async def test_slot2_indirect_target_uses_its_own_pc_region(dut: Any) -> None:
 async def test_stale_backing_btb_hit_vetoed_for_non_jumps_and_mismatched_size_in_both_slots(
     dut: Any,
 ) -> None:
-    """Backing BTB has no clear-all; PD vetoes stale hits on non-jumps, bad funct3, wrong size, or faults in both slots."""
+    """PD vetoes a backing BTB hit on a non-jump, bad funct3, wrong size, or fault in both slots."""
     await _setup_test(dut)
     pc = 0x8000_0200
     target = 0x8000_0F40

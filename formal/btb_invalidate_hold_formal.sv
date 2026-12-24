@@ -53,7 +53,10 @@ endmodule
 // wires that held clear and the registered update pipe directly to
 // fetch_btb_2w, clears both even and odd valid-bit banks on each of those
 // cycles, and drops any in-flight BTB updates arriving before or during the
-// hold.
+// hold. The same held clear or a reset, and nothing else, asserts
+// backing_btb_clear, the net if_stage connects to the backing BTB's reset.
+// backing_btb is a black box here, so this proof does not see that connection;
+// the if_stage bench does.
 module btb_invalidate_hold_formal #(
     localparam int unsigned XLEN = riscv_pkg::XLEN,
     localparam int unsigned BtbIndexBits = 2,
@@ -136,6 +139,7 @@ module btb_invalidate_hold_formal #(
       .i_fence_i_flush(1'b0),
       .i_fence_i_target('0),
       .i_btb_invalidate,
+      .i_debug_mode(1'b0),
       .i_disable_branch_prediction(1'b0),
       .i_fetch_trap_hold(1'b0),
       .i_dir_update_valid(1'b0),
@@ -334,6 +338,9 @@ module btb_invalidate_hold_formal #(
     p_if_wires_btb_invalidate_and_update :
     assert ((u_if.u_fetch_btb_2w.i_invalidate_all == u_if.btb_invalidate_active) &&
             (u_if.u_fetch_btb_2w.i_update == u_if.btb_update_q));
+    p_if_backing_clear_follows_invalidate :
+    assert (u_if.backing_btb_clear == (i_reset || u_if.btb_invalidate_active));
+    c_backing_clear_without_reset : cover (!i_reset && u_if.backing_btb_clear);
     if (!i_reset && (&hist_valid_q)) begin
       p_invalidate_hold_exact :
       assert ((u_if.btb_invalidate_hold_q == expected_hold_q) &&
