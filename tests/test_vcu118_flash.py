@@ -838,3 +838,124 @@ def test_flash_vlen_selection_and_mismatch_refusal(
                     programmer.main()
                 assert stopped.value.code == 2
                 assert "invalid FRST header" in capsys.readouterr().err
+
+
+def test_vcu118_metadata_rejects_nul_separated_and_malformed_riscv_isa(
+    tmp_path: Path,
+) -> None:
+    """fdt_cpu_isa_info rejects NUL-separated, empty, unterminated, or spaced ISA props."""
+    meta_mod = load_module("vcu118_meta_isa_test", "fpga/common/vcu118_metadata.py")
+
+    def build_dtb(isa_raw: bytes | None, ext_raw: bytes | None = None) -> bytes:
+        def pad4(data: bytes) -> bytes:
+            rem = len(data) & 3
+            return data if rem == 0 else data + b"\x00" * (4 - rem)
+
+        strings = b"device_type\0reg\0riscv,isa\0riscv,isa-extensions\0"
+        off_type = 0
+        off_reg = strings.index(b"reg\0")
+        off_isa = strings.index(b"riscv,isa\0")
+        off_ext = strings.index(b"riscv,isa-extensions\0")
+        parts = [
+            struct.pack(">I", 1),
+            pad4(b"\0"),
+            struct.pack(">I", 1),
+            pad4(b"cpus\0"),
+            struct.pack(">I", 1),
+            pad4(b"cpu@0\0"),
+            struct.pack(">3I", 3, 4, off_type),
+            b"cpu\0",
+            struct.pack(">4I", 3, 4, off_reg, 0),
+        ]
+        if isa_raw is not None:
+            parts.extend([struct.pack(">3I", 3, len(isa_raw), off_isa), pad4(isa_raw)])
+        if ext_raw is not None:
+            parts.extend([struct.pack(">3I", 3, len(ext_raw), off_ext), pad4(ext_raw)])
+        parts.extend(
+            [
+                struct.pack(">I", 2),
+                struct.pack(">I", 2),
+                struct.pack(">I", 2),
+                struct.pack(">I", 9),
+            ]
+        )
+        struct_block = b"".join(parts)
+        rsvmap = b"\0" * 16
+        off_struct = 40 + len(rsvmap)
+        off_strings = off_struct + len(struct_block)
+        totalsize = off_strings + len(strings)
+        header = struct.pack(
+            ">10I",
+            0xD00DFEED,
+            totalsize,
+            off_struct,
+            off_strings,
+            40,
+            17,
+            16,
+            0,
+            len(strings),
+            len(struct_block),
+        )
+        return header + rsvmap + struct_block + strings
+
+    # Valid single-string riscv,isa and string-list riscv,isa-extensions still parse.
+    valid = build_dtb(b"rv64imafdcv_zvl256b\0", b"i\0m\0a\0f\0d\0c\0v\0zvl256b\0")
+    info = meta_mod.fdt_cpu_isa_info(valid)
+    assert info["has_cpu_isa"] is True
+    assert "v" in info["isa_tokens"] and "zvl256b" in info["isa_tokens"]
+    assert info["ext_tokens"] == ["i", "m", "a", "f", "d", "c", "v", "zvl256b"]
+
+    # Embedded NUL (multi-string riscv,isa), empty bytes, missing NUL, whitespace, non-ASCII.
+    for bad_isa, pattern in (
+        (b"rv64imafdcv_zvl256b_zvqdotq\0extra\0", "riscv,isa must be a single"),
+        (b"rv64imafdcv_zvl256b\0\0", "riscv,isa must be a single"),
+        (b"\0", "riscv,isa must be a single"),
+        (b"", "riscv,isa must be a non-empty NUL-terminated string"),
+        (b"rv64imafdc", "riscv,isa must be a non-empty NUL-terminated string"),
+        (b" rv64imafdc\0", "riscv,isa must not contain whitespace"),
+        (b"rv64imafdc extra\0", "riscv,isa must not contain whitespace"),
+        (b"rv64imafdc\xff\0", "riscv,isa must be ASCII"),
+    ):
+        blob = build_dtb(bad_isa)
+        with pytest.raises(ValueError, match=pattern):
+            meta_mod.fdt_cpu_isa_info(blob)
+        with pytest.raises(ValueError, match=pattern):
+            meta_mod.verify_dtb_vector_config(
+                blob, expected_vector=True, expected_vlen=256, source="synthetic"
+            )
+
+    # Malformed riscv,isa-extensions string lists fail closed too.
+    for bad_ext, pattern in (
+        (b"", "riscv,isa-extensions must be a non-empty NUL-terminated string list"),
+        (
+            b"i\0v",
+            "riscv,isa-extensions must be a non-empty NUL-terminated string list",
+        ),
+        (b"\0", "riscv,isa-extensions contains an empty string entry"),
+        (b"i\0\0v\0", "riscv,isa-extensions contains an empty string entry"),
+        (b"i\0 v\0", "riscv,isa-extensions must not contain whitespace"),
+        (b"i\0\xff\0", "riscv,isa-extensions must be ASCII"),
+    ):
+        blob = build_dtb(b"rv64imafdcv_zvl256b\0", bad_ext)
+        with pytest.raises(ValueError, match=pattern):
+            meta_mod.fdt_cpu_isa_info(blob)
+
+    # Also verify dtc-compiled multi-string riscv,isa is rejected.
+    dts = tmp_path / "multi_isa.dts"
+    dtb_path = tmp_path / "multi_isa.dtb"
+    dts.write_text(
+        "/dts-v1/;\n/ {\n"
+        "    cpus {\n"
+        "        #address-cells = <1>;\n"
+        "        #size-cells = <0>;\n"
+        '        cpu@0 { device_type = "cpu"; reg = <0>; '
+        'riscv,isa = "rv64imafdcv_zvl256b_zvqdotq", "extra"; };\n'
+        "    };\n"
+        "};\n"
+    )
+    subprocess.run(
+        ["dtc", "-I", "dts", "-O", "dtb", "-o", str(dtb_path), str(dts)], check=True
+    )
+    with pytest.raises(ValueError, match="riscv,isa must be a single"):
+        meta_mod.fdt_cpu_isa_info(dtb_path.read_bytes())

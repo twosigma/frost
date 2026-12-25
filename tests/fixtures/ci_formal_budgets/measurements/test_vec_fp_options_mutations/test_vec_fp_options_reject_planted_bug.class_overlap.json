@@ -1,0 +1,7 @@
+{
+  "tests/test_vec_fp_options_mutations.py::test_vec_fp_options_reject_planted_bug[class_overlap]": {
+    "seconds": 6.88,
+    "source": "local-vec-fp-options",
+    "memory_peak_bytes": 243630080
+  }
+}

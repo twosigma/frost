@@ -1622,6 +1622,13 @@ def test_collection_output_is_checked() -> None:
     """A selection record needs output whose node count matches its summary."""
     nodes = "a.py::t[x]\na.py::t[y]\n\n2/9 tests collected (7 deselected) in 0.1s\n"
     assert ci_reuse.parse_collection(nodes) == ["a.py::t[x]", "a.py::t[y]"]
+    slow_nodes = (
+        "a.py::t[x]\na.py::t[y]\n\n"
+        "2/9 tests collected (7 deselected) in 63.02s (0:01:03)\n"
+    )
+    assert ci_reuse.parse_collection(slow_nodes) == ["a.py::t[x]", "a.py::t[y]"]
+    hour_nodes = "a.py::t[x]\n\n1 test collected in 3661.50s (1:01:01)\n"
+    assert ci_reuse.parse_collection(hour_nodes) == ["a.py::t[x]"]
     with pytest.raises(ValueError):
         ci_reuse.parse_collection("a.py::t[x]\n\n2 tests collected in 0.1s\n")
     with pytest.raises(ValueError):
@@ -1629,6 +1636,15 @@ def test_collection_output_is_checked() -> None:
     with pytest.raises(ValueError):
         ci_reuse.parse_collection(
             "a.py::t[x]\n\n1/9 tests collected (8 deselected), 1 error in 0.1s\n"
+        )
+    with pytest.raises(ValueError):
+        ci_reuse.parse_collection(
+            "a.py::t[x]\n\n"
+            "1/9 tests collected (8 deselected), 1 error in 63.02s (0:01:03)\n"
+        )
+    with pytest.raises(ValueError):
+        ci_reuse.parse_collection(
+            "a.py::t[x]\n\n1 test collected in 63.02s (0:01:03) extra\n"
         )
 
 

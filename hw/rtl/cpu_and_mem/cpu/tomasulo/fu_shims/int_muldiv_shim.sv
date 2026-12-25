@@ -27,13 +27,16 @@
  * Op decode:
  *   MUL, MULH, MULHSU, MULHU -> full-width multiplier path
  *     (riscv_pkg::MulPipeDepth-cycle latency, pipelined)
- *   MULW -> dedicated unsigned 32-bit multiplier (3 cycles)
- *   CLMUL, CLMULH, CLMULR -> carry-less multiplier (3 cycles, 2 with
- *     CL_TWO_STAGE=1)
+ *   MULW -> dedicated unsigned 32-bit multiplier (3 cycles, 2 with
+ *     MULW_TWO_STAGE=1)
+ *   CLMUL, CLMULH, CLMULR -> carry-less multiplier (2 cycles, 3 with
+ *     CL_TWO_STAGE=0)
  *   DIV, DIVU, REM, REMU and their W forms -> radix-4 divider, one
  *     operation at a time, with three setup cycles and leading-zero skipping.
  *     Full-width results take at most XLEN/2 + 3 cycles, W forms XLEN/4 + 3.
- * SHORT_WORD_OPS=0 sends MULW through the full-width multiplier.
+ * SHORT_WORD_OPS=0 sends MULW through the full-width multiplier, so
+ * MULW_TWO_STAGE has no effect. Otherwise MULW_TWO_STAGE=1 computes MULW from
+ * three 16x16 products.
  *
  * The multiplier path is pipelined. A shift register as deep as the
  * full-width unit tracks its in-flight operations, carrying each one's ROB
@@ -43,9 +46,9 @@
  * back-pressure (o_fu_busy) bounds unflushed operations plus FIFO occupancy
  * to four. A MULW or carry-less multiply enters the tracker partway
  * down, at the stage that aligns with its product, and waits while a live
- * operation is about to move into that stage. With CL_TWO_STAGE=1 the
- * carry-less stage is one below MULW's, so a MULW also holds off a carry-less
- * multiply presented in the next cycle.
+ * operation is about to move into that stage. If one of the two takes 2 cycles
+ * and the other 3, the 2-cycle one enters one stage below the other, so the
+ * 3-cycle one also holds off a 2-cycle one presented in the next cycle.
  *
  * The divider holds one operation, and then its result until the DIV adapter
  * takes it; o_div_busy is high from the start until then. MUL_RS
@@ -66,7 +69,8 @@ module int_muldiv_shim #(
     parameter bit DIRECT_MUL = 1'b0,
     parameter bit CL_TWO_STAGE = riscv_pkg::ClMulTwoStage,
     parameter bit VECTOR = 1'b0,
-    parameter int unsigned VLEN = 256
+    parameter int unsigned VLEN = 256,
+    parameter bit MULW_TWO_STAGE = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -224,7 +228,8 @@ module int_muldiv_shim #(
   // multiplier.sv checks against its own latency.
   // ---------------------------------------------------------------------------
   localparam int unsigned MulPipeDepth  = riscv_pkg::MulPipeDepth;
-  localparam int unsigned WordMulDepth  = riscv_pkg::dsp_tiled_stages(32, 32, 27, 35);
+  localparam int unsigned WordTileDepth = riscv_pkg::dsp_tiled_stages(32, 32, 27, 35);
+  localparam int unsigned WordMulDepth  = MULW_TWO_STAGE ? 2 : WordTileDepth;
   localparam int unsigned ClMulDepth    = CL_TWO_STAGE ? 2 : 3;
   localparam int unsigned WordMulInsert = MulPipeDepth - WordMulDepth;
   localparam int unsigned ClMulInsert   = MulPipeDepth - ClMulDepth;
@@ -235,7 +240,7 @@ module int_muldiv_shim #(
   end
   logic [63:0] word_mul_product;
   logic word_mul_valid;
-  if (SHORT_WORD_OPS) begin : gen_word_multiplier
+  if (SHORT_WORD_OPS && !MULW_TWO_STAGE) begin : gen_word_multiplier
     // Use the spare stage of the three-cycle word multiply to register inputs.
     dsp_tiled_multiplier_unsigned #(
         .A_WIDTH(32),
@@ -251,7 +256,21 @@ module int_muldiv_shim #(
         .o_valid_output(word_mul_valid),
         .o_completing_next_cycle()
     );
-  end else begin : gen_no_word_multiplier
+  end
+  if (SHORT_WORD_OPS && MULW_TWO_STAGE) begin : gen_word_multiplier_low
+    // The partial products form from the station's operands in the issue cycle.
+    mul_low_half u_word_multiplier (
+        .i_clk,
+        .i_rst(~i_rst_n),
+        .i_valid_input(multiplier_valid_input && mul_is_short_word),
+        .i_operand_a(i_rs_issue.src1_value[31:0]),
+        .i_operand_b(i_rs_issue.src2_value[31:0]),
+        .o_product_low(word_mul_product[31:0]),
+        .o_valid_output(word_mul_valid)
+    );
+    assign word_mul_product[63:32] = '0;
+  end
+  if (!SHORT_WORD_OPS) begin : gen_no_word_multiplier
     assign word_mul_product = '0;
     assign word_mul_valid   = 1'b0;
   end
@@ -903,6 +922,20 @@ module int_muldiv_shim #(
         // takes it, and their products leave the tail in consecutive cycles.
         cover (mul_is_cl && mul_busy && mul_total_occupancy < 4 && f_word_live[0]);
         cover (multiplier_valid_input && mul_is_cl && f_word_live[1]);
+        cover (f_cl_live[ClMulDepth-1] && $past(f_word_live[WordMulDepth-1]));
+      end
+      if (SHORT_WORD_OPS && WordMulInsert > ClMulInsert) begin
+        // A carry-less multiply holds off a MULW for one cycle. The next cycle
+        // takes it, and their products leave the tail in consecutive cycles.
+        cover (mul_is_short_word && mul_busy && mul_total_occupancy < 4 && f_cl_live[0]);
+        cover (multiplier_valid_input && mul_is_short_word && f_cl_live[1]);
+        cover (f_word_live[WordMulDepth-1] && $past(f_cl_live[ClMulDepth-1]));
+      end
+      if (SHORT_WORD_OPS && CL_TWO_STAGE && MULW_TWO_STAGE) begin
+        // Both take 2 cycles and enter the same stage, so neither holds off the
+        // other, and back-to-back products leave the tail in consecutive cycles.
+        cover (multiplier_valid_input && mul_is_cl && f_word_live[0]);
+        cover (multiplier_valid_input && mul_is_short_word && f_cl_live[0]);
         cover (f_cl_live[ClMulDepth-1] && $past(f_word_live[WordMulDepth-1]));
       end
     end

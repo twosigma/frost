@@ -386,27 +386,51 @@ def parse_cocotb_frost_verilator_flags(makefile_text: str) -> set[str]:
                     if match:
                         flags.update(_group_verilator_tokens(match.group(1)))
         elif stripped == "ifeq ($(TOPLEVEL),frost)":
-            depth = 1
-            skip_depth = 0
+            # Track (active, matched) per conditional depth so a taken arm
+            # keeps every subsequent else-if / else at that depth inactive.
+            frames: list[tuple[bool, bool]] = [(True, True)]
             for sub in lines[idx + 1 :]:
                 sub_s = sub.strip()
                 if sub_s.startswith(("ifeq ", "ifneq ", "ifdef ", "ifndef ")):
-                    depth += 1
-                    if skip_depth == 0 and sub_s.startswith(
+                    if not frames[-1][0]:
+                        frames.append((False, False))
+                    elif sub_s.startswith(
                         (
                             "ifneq ($(strip $(FROST_CPU_PERIOD_PS))",
                             "ifeq ($(FROST_COVERAGE),1)",
                             "ifneq ($(EFFECTIVE_VERILATOR_THREADS),1)",
                         )
                     ):
-                        skip_depth = depth
+                        frames.append((False, False))
+                    else:
+                        frames.append((True, True))
+                elif sub_s == "else":
+                    parent_active = len(frames) == 1 or frames[-2][0]
+                    _, matched = frames[-1]
+                    if not parent_active:
+                        frames[-1] = (False, matched)
+                    elif matched:
+                        frames[-1] = (False, True)
+                    else:
+                        frames[-1] = (True, True)
+                elif sub_s.startswith(
+                    ("else ifeq ", "else ifneq ", "else ifdef ", "else ifndef ")
+                ):
+                    parent_active = len(frames) == 1 or frames[-2][0]
+                    _, matched = frames[-1]
+                    if not parent_active:
+                        frames[-1] = (False, matched)
+                    elif matched:
+                        frames[-1] = (False, True)
+                    else:
+                        raise ValueError(
+                            f"unsupported chained conditional in TOPLEVEL=frost block: {sub_s!r}"
+                        )
                 elif sub_s == "endif":
-                    if depth == skip_depth:
-                        skip_depth = 0
-                    depth -= 1
-                    if depth == 0:
+                    frames.pop()
+                    if not frames:
                         break
-                elif skip_depth == 0:
+                elif frames[-1][0]:
                     match = re.match(
                         r"^(?:EXTRA_ARGS|COMPILE_ARGS)\s*(?:\+=|:=)\s*(.*)$", sub_s
                     )
@@ -2748,6 +2772,150 @@ def test_native_makefile_matches_cocotb_toplevel_parameters(tmp_path: Path) -> N
     assert "threadContextp" not in main_cpp_text
     assert "addExitCb" not in main_cpp_text
     assert "on_verilator_exit_cb" not in main_cpp_text
+
+
+def test_native_config_stamp_expands_shell_pid_for_temp_file(tmp_path: Path) -> None:
+    """CONFIG_STAMP temp files expand the shell PID rather than literal ``$$``."""
+    if shutil.which("make") is None:
+        pytest.skip("make is not installed")
+    real_cmp = shutil.which("cmp")
+    assert real_cmp is not None
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    cmp_log = tmp_path / "cmp_args.log"
+    cmp_wrapper = bin_dir / "cmp"
+    cmp_wrapper.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$2\" >> {shlex.quote(str(cmp_log))}\n"
+        f'exec {shlex.quote(real_cmp)} "$@"\n',
+        encoding="utf-8",
+    )
+    cmp_wrapper.chmod(0o755)
+
+    sim_build = tmp_path / "sim_build"
+    stamp = sim_build / "model_t1_a1_s0_host" / ".build-config"
+    isolated_vars = {
+        "THREADS",
+        "ASSERTIONS",
+        "SAVABLE",
+        "PORTABLE",
+        "STATIC_RUNTIME",
+    }
+    env = {key: value for key, value in os.environ.items() if key not in isolated_vars}
+    env["PATH"] = f"{bin_dir}:{os.environ.get('PATH', '')}"
+    cmd = [
+        "make",
+        "-C",
+        str(NATIVE_DIR),
+        f"SIM_BUILD={sim_build}",
+        "THREADS=1",
+        "ASSERTIONS=1",
+        "SAVABLE=0",
+        "PORTABLE=0",
+        "STATIC_RUNTIME=0",
+        str(stamp),
+    ]
+    procs = [
+        subprocess.Popen(
+            cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
+        for _ in range(4)
+    ]
+    for proc in procs:
+        stdout, stderr = proc.communicate(timeout=30)
+        assert proc.returncode == 0, stdout + stderr
+
+    assert stamp.is_file()
+    logged = cmp_log.read_text(encoding="utf-8").splitlines()
+    assert len(logged) == 4
+    expected_prefix = f"{stamp}."
+    pids: list[str] = []
+    for entry in logged:
+        assert "$$" not in entry
+        assert entry.startswith(expected_prefix) and entry.endswith(".tmp")
+        pid_part = entry.removeprefix(expected_prefix).removesuffix(".tmp")
+        assert pid_part.isdigit(), entry
+        pids.append(pid_part)
+    assert len(set(pids)) >= 2
+    assert list(stamp.parent.glob("*.tmp")) == []
+
+
+def test_parse_cocotb_frost_verilator_flags_handles_else_branches() -> None:
+    """Conditional tracker parses default else arms and skips non-default ones."""
+    base_text = TESTS_MAKEFILE.read_text(encoding="utf-8")
+    base_flags = parse_cocotb_frost_verilator_flags(base_text)
+
+    # Adding an else arm to the skipped FROST_COVERAGE==1 block enters default flags.
+    needle = "\tCOMPILE_ARGS += -fno-split\nendif"
+    assert base_text.count(needle) == 1
+    with_cov_else = base_text.replace(
+        needle,
+        "\tCOMPILE_ARGS += -fno-split\nelse\n\tCOMPILE_ARGS += --no-assert\nendif",
+    )
+    assert parse_cocotb_frost_verilator_flags(with_cov_else) == base_flags | {
+        "--no-assert"
+    }
+
+    # The else arm of ifeq ($(TOPLEVEL),frost) itself must not leak into frost flags.
+    toplevel_else = (
+        "COCOTB_PLUSARGS += +verilator+noassert\nelse\nCOMPILE_ARGS += --assert\nendif"
+    )
+    assert base_text.count(toplevel_else) == 1
+    with_non_frost = base_text.replace(
+        toplevel_else,
+        "COCOTB_PLUSARGS += +verilator+noassert\nelse\nCOMPILE_ARGS += --assert --non-frost-only\nendif",
+    )
+    assert "--non-frost-only" not in parse_cocotb_frost_verilator_flags(with_non_frost)
+
+    # A taken arm followed by one or more else-if* alternatives and a final else
+    # must stay inactive through endif without leaking or raising.
+    for alt in (
+        "else ifeq ($(TOPLEVEL),other)",
+        "else ifneq ($(TOPLEVEL),frost)",
+        "else ifdef OTHER",
+        "else ifndef TOPLEVEL",
+    ):
+        with_taken_chain = base_text.replace(
+            toplevel_else,
+            f"COCOTB_PLUSARGS += +verilator+noassert\n"
+            f"{alt}\n"
+            f"COMPILE_ARGS += --other-only\n"
+            f"else ifeq ($(TOPLEVEL),third)\n"
+            f"COMPILE_ARGS += --third-only\n"
+            f"else\n"
+            f"COMPILE_ARGS += --fallback-only\n"
+            f"endif",
+        )
+        assert parse_cocotb_frost_verilator_flags(with_taken_chain) == base_flags
+
+    # A nested if/else/endif inside a skipped optional block stays skipped.
+    with_nested = base_text.replace(
+        needle,
+        "\tCOMPILE_ARGS += -fno-split\n"
+        "ifdef EXTRA_COV\n"
+        "\tCOMPILE_ARGS += --nested-if\n"
+        "else\n"
+        "\tCOMPILE_ARGS += --nested-else\n"
+        "endif\n"
+        "endif",
+    )
+    parsed_nested = parse_cocotb_frost_verilator_flags(with_nested)
+    assert parsed_nested == base_flags
+
+    # A chained else if* on a skipped optional block still fails closed.
+    for alt in (
+        "else ifeq ($(FROST_COVERAGE),2)",
+        "else ifneq ($(FROST_COVERAGE),0)",
+        "else ifdef OTHER_COVERAGE",
+        "else ifndef NO_COVERAGE",
+    ):
+        with_chained = base_text.replace(
+            needle,
+            f"\tCOMPILE_ARGS += -fno-split\n{alt}\n\tCOMPILE_ARGS += --chained-cov\nendif",
+        )
+        with pytest.raises(ValueError, match="unsupported chained conditional"):
+            parse_cocotb_frost_verilator_flags(with_chained)
 
 
 def test_frost_native_vlt_exposes_only_harness_signals() -> None:

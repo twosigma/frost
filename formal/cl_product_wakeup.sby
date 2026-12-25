@@ -45,6 +45,7 @@ chparam -set CL_PRODUCT_WAKEUP 1 tomasulo_wrapper
 # type shows the depth the shim gave it, and is removed with the others below.
 cl2: read -sv cl_multiplier.sv
 cl2: chparam -set CL_TWO_STAGE 1 int_muldiv_shim
+~cl2: chparam -set CL_TWO_STAGE 0 int_muldiv_shim
 hierarchy -top tomasulo_wrapper
 script free_undefined.ys
 portable: select -assert-none t:*LUT*

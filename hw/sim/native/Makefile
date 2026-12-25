@@ -247,12 +247,12 @@ FORCE:
 
 $(CONFIG_STAMP): FORCE
 	@mkdir -p "$(MODEL_DIR)"
-	@tmp='$@.$$$$.tmp'; \
+	@tmp=$(call shell_quote,$@).$$$$.tmp; \
 	printf '%s\n' $(call shell_quote,$(EFFECTIVE_MODEL_CONFIG)) > "$$tmp"; \
-	if cmp -s "$$tmp" '$@'; then \
+	if cmp -s "$$tmp" $(call shell_quote,$@); then \
 		rm -f "$$tmp"; \
 	else \
-		mv "$$tmp" '$@'; \
+		mv "$$tmp" $(call shell_quote,$@); \
 	fi
 
 -include $(MODEL_DIR)/Vtop__ver.d
