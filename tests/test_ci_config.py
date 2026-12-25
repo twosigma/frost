@@ -1,0 +1,1287 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Host unit tests for the multi-configuration CI profile registry and identity check."""
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import pytest
+
+import ci_config
+import ci_config_identity as identity
+import ci_main_runs
+import ci_reuse
+import ci_sim_models
+import slang_frontend as slang
+
+
+def _git(repo: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def test_default_profiles_pass_validation() -> None:
+    """Pre-RVY registry validates with non-rvy as sole active Tier-0 profile."""
+    ci_config.validate_profiles(ci_config.PROFILES)
+    assert ci_config.default_profile().name == "non-rvy"
+    assert ci_config.default_profile().supports_vector is True
+    assert ci_config.secondary_profile() is None
+    assert ci_config.tier2_profiles() == ()
+    assert [p.name for p in ci_config.enabled_profiles()] == ["non-rvy"]
+
+
+@pytest.mark.parametrize(
+    ("profiles", "match"),
+    [
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="non-rvy", display_name="non-RVY", tier=0, enabled=False
+                ),
+            ),
+            "exactly 1 enabled Tier-0",
+            id="zero-tier0",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a", display_name="A", tier=0, enabled=True
+                ),
+                ci_config.ConfigProfile(
+                    name="b",
+                    display_name="B",
+                    tier=0,
+                    enabled=True,
+                    verilator_extra_args=("-GRVY=1",),
+                ),
+            ),
+            "exactly 1 enabled Tier-0",
+            id="two-tier0",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a", display_name="A", tier=0, enabled=True
+                ),
+                ci_config.ConfigProfile(
+                    name="b",
+                    display_name="B",
+                    tier=1,
+                    enabled=True,
+                    verilator_extra_args=("-GRVY=1",),
+                ),
+                ci_config.ConfigProfile(
+                    name="c",
+                    display_name="C",
+                    tier=1,
+                    enabled=True,
+                    verilator_extra_args=("-GRVY=2",),
+                ),
+            ),
+            "at most 1 enabled Tier-1",
+            id="two-tier1",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="dup", display_name="A", tier=0, enabled=True
+                ),
+                ci_config.ConfigProfile(
+                    name="dup", display_name="B", tier=1, enabled=False
+                ),
+            ),
+            "duplicate profile name",
+            id="duplicate-name",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="Bad_Name", display_name="Bad", tier=0, enabled=True
+                ),
+            ),
+            "invalid profile name",
+            id="invalid-slug",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a", display_name="A", tier=0, enabled=True
+                ),
+                ci_config.ConfigProfile(
+                    name="b",
+                    display_name="B",
+                    tier=1,
+                    enabled=True,
+                    env=(("FROST_SAIL_RISCV_SIM", "cheri_sail_riscv_sim"),),
+                ),
+            ),
+            "same effective Verilator build signature",
+            id="colliding-build-sig-non-makefile-env",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a",
+                    display_name="A",
+                    tier=0,
+                    enabled=True,
+                    verilator_extra_args=("-GA=1", "-GB=2"),
+                ),
+                ci_config.ConfigProfile(
+                    name="b",
+                    display_name="B",
+                    tier=1,
+                    enabled=True,
+                    verilator_extra_args=("-GB=2", "-GA=1", "--assert"),
+                ),
+            ),
+            "same effective Verilator build signature",
+            id="colliding-build-sig-commuted-params",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a", display_name="A", tier=0, enabled=True
+                ),
+                ci_config.ConfigProfile(
+                    name="pure",
+                    display_name="Pure",
+                    tier=2,
+                    enabled=True,
+                    software_abi="rv64gc",
+                    verilator_extra_args=("+define+FROST_RVY_PURECAP",),
+                ),
+            ),
+            "software_abi='rv64y_purecap'",
+            id="non-purecap-tier2",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a", display_name="A", tier=3, enabled=True
+                ),
+            ),
+            "invalid tier",
+            id="invalid-tier",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a",
+                    display_name="A",
+                    tier=0,
+                    enabled=True,
+                    env=(("FROST_SIM_CXX", "clang++"),),
+                ),
+            ),
+            "reserved key 'FROST_SIM_CXX'",
+            id="reserved-frost-sim-cxx",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a",
+                    display_name="A",
+                    tier=0,
+                    enabled=True,
+                    env=(("UNFORWARDED_KNOB", "1"),),
+                ),
+            ),
+            "not forwarded by scripts/frost.py",
+            id="unforwarded-profile-env",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a",
+                    display_name="A",
+                    tier=0,
+                    enabled=True,
+                    sail_config="verif/testrig/sail_custom.json",
+                ),
+            ),
+            "custom sail_config",
+            id="custom-sail-config-enabled",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a",
+                    display_name="A",
+                    tier=0,
+                    enabled=True,
+                    slang_defines=(" ",),
+                ),
+            ),
+            "blank entry in slang_defines",
+            id="blank-slang-define",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a",
+                    display_name="A",
+                    tier=0,
+                    enabled=True,
+                    env=(("FROST_VEC_FP_ROLLING", "1"),),
+                ),
+            ),
+            "runner-translated define env 'FROST_VEC_FP_ROLLING'",
+            id="runner-translated-define-env",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a",
+                    display_name="A",
+                    tier=0,
+                    enabled=True,
+                    env=(("FROST_SAIL_RISCV_SIM", ""),),
+                ),
+            ),
+            "must be non-empty",
+            id="empty-sail-sim-env",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a",
+                    display_name="A",
+                    tier=0,
+                    enabled=True,
+                    env=(("FROST_DDR_MODEL_SEED", "1"),),
+                ),
+            ),
+            "not an allowed profile env variable",
+            id="disallowed-frost-internal-env",
+        ),
+    ],
+)
+def test_validate_profiles_rejects_bad_registries(
+    profiles: tuple[ci_config.ConfigProfile, ...], match: str
+) -> None:
+    """Invalid profile registries fail closed with clear diagnostics."""
+    with pytest.raises(ValueError, match=match):
+        ci_config.validate_profiles(profiles)
+
+
+def test_profile_env_forwarding_and_write_env_cli(tmp_path: Path) -> None:
+    """ci_config env allowlist stays in sync with frost.py, ci_sim_models, and CocotbRunner."""
+    frost_tree = ast.parse((identity.ROOT / "scripts/frost.py").read_text("utf-8"))
+    frost_constants: dict[str, object] = {}
+    for node in frost_tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            if isinstance(target, ast.Name) and target.id in (
+                "FORWARDED_ENV_PREFIXES",
+                "FORWARDED_ENV_NAMES",
+            ):
+                frost_constants[target.id] = ast.literal_eval(node.value)
+    assert (
+        ci_config.FROST_FORWARDED_ENV_PREFIXES
+        == frost_constants["FORWARDED_ENV_PREFIXES"]
+    )
+    assert isinstance(frost_constants["FORWARDED_ENV_NAMES"], set)
+    assert ci_config.FROST_FORWARDED_ENV_NAMES <= frost_constants["FORWARDED_ENV_NAMES"]
+
+    # Every allowed profile env key is forwarded by scripts/frost.py, and every
+    # non-reserved Makefile build knob is allowed.
+    for key in ci_config.ALLOWED_PROFILE_ENV_KEYS:
+        assert ci_config.is_frost_forwarded_env(key), key
+        assert key not in ci_config.RESERVED_PROFILE_ENV_KEYS, key
+        assert key not in ci_config.RUNNER_TRANSLATED_DEFINE_ENV_KEYS, key
+    non_reserved_makefile = (
+        set(ci_sim_models.MAKEFILE_BUILD_VARIABLES)
+        - ci_config.RESERVED_PROFILE_ENV_KEYS
+    )
+    assert non_reserved_makefile <= ci_config.ALLOWED_PROFILE_ENV_KEYS
+
+    # Extract runner-translated define env keys directly from CocotbRunner._raw_arguments().
+    cocotb_tree = ast.parse(
+        (identity.ROOT / "tests/test_run_cocotb.py").read_text("utf-8")
+    )
+    translated_from_ast: set[str] = set()
+    for node in cocotb_tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "CocotbRunner":
+            for method in node.body:
+                if (
+                    isinstance(method, ast.FunctionDef)
+                    and method.name == "_raw_arguments"
+                ):
+                    for stmt in method.body:
+                        if isinstance(stmt, ast.For) and isinstance(
+                            stmt.iter, ast.Tuple
+                        ):
+                            items = ast.literal_eval(stmt.iter)
+                            if (
+                                isinstance(items, tuple)
+                                and items
+                                and all(
+                                    isinstance(x, str) and x.startswith("FROST_")
+                                    for x in items
+                                )
+                            ):
+                                translated_from_ast.update(items)
+    assert translated_from_ast == ci_config.RUNNER_TRANSLATED_DEFINE_ENV_KEYS
+    assert translated_from_ast.isdisjoint(ci_config.ALLOWED_PROFILE_ENV_KEYS)
+
+    gh_env = tmp_path / "github.env"
+    docker_env = tmp_path / "docker.env"
+    assert (
+        ci_config.main(
+            [
+                "write-env",
+                "--env-json",
+                json.dumps(
+                    {
+                        "MISALIGNED_HW": "0",
+                        "FROST_SAIL_RISCV_SIM": "cheri_sail_riscv_sim",
+                    }
+                ),
+                "--github-env",
+                str(gh_env),
+                "--docker-env-file",
+                str(docker_env),
+            ]
+        )
+        == 0
+    )
+    expected = "FROST_SAIL_RISCV_SIM=cheri_sail_riscv_sim\nMISALIGNED_HW=0\n"
+    assert gh_env.read_text("utf-8") == expected
+    assert docker_env.read_text("utf-8") == expected
+
+    # Empty profile env still creates an empty docker env-file for --env-file=.
+    empty_docker_env = tmp_path / "empty.env"
+    assert (
+        ci_config.main(
+            [
+                "write-env",
+                "--env-json",
+                "{}",
+                "--docker-env-file",
+                str(empty_docker_env),
+            ]
+        )
+        == 0
+    )
+    assert empty_docker_env.read_text("utf-8") == ""
+
+    with pytest.raises(ValueError, match="reserved key"):
+        ci_config.write_profile_env({"FROST_SIM_CXX": "g++"})
+    with pytest.raises(ValueError, match="runner-translated define env"):
+        ci_config.write_profile_env({"FROST_VEC_FP_ROLLING": "1"})
+    with pytest.raises(ValueError, match="runner-translated define env"):
+        ci_config.write_profile_env({"FROST_VEC_SUM_UNIT": "1"})
+    with pytest.raises(ValueError, match="must be non-empty"):
+        ci_config.write_profile_env({"FROST_SAIL_RISCV_SIM": "   "})
+    with pytest.raises(ValueError, match="invalid value"):
+        ci_config.write_profile_env({"MISALIGNED_HW": "0\nINJECTED=1"})
+
+
+def test_slang_frontend_profile_defines_reach_read_slang(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Profile --top and --define=-D... CLI arguments propagate into read_slang options."""
+    captured_options: list[str] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        script = cmd[cmd.index("-p") + 1]
+        opt_file = Path(script.split("read_slang -f ", 1)[1].split(";", 1)[0])
+        captured_options.append(opt_file.read_text("utf-8"))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(slang.shutil, "which", lambda _name: "/usr/bin/yosys")
+    monkeypatch.setattr(slang.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "slang_frontend.py",
+            "--top",
+            "frost",
+            "--define=-DFROST_RVY",
+            "--define=+define+FROST_RVY_PURECAP=1",
+        ],
+    )
+    assert slang.main() == 0
+    assert len(captured_options) == 3
+    for opts in captured_options:
+        assert "--top frost" in opts
+        assert "-DFROST_RVY" in opts
+        assert "-DFROST_RVY_PURECAP=1" in opts
+
+    with pytest.raises(ValueError, match="invalid --define"):
+        slang.normalize_define("BAD DEFINE")
+    with pytest.raises(ValueError, match="invalid --top"):
+        slang.profile_top_cases("../bad")
+
+
+def test_resolve_profile_defaults_and_rejects_unknown_or_disabled() -> None:
+    """Unset/blank resolves to Tier 0; disabled and unknown profiles raise ValueError."""
+    assert ci_config.resolve_profile(None, {}).name == "non-rvy"
+    assert ci_config.resolve_profile("", {}).name == "non-rvy"
+    assert (
+        ci_config.resolve_profile(None, {"FROST_CI_PROFILE": "   "}).name == "non-rvy"
+    )
+    assert ci_config.resolve_profile("non-rvy").name == "non-rvy"
+    with pytest.raises(ValueError, match="disabled"):
+        ci_config.resolve_profile("rvy-hybrid")
+    with pytest.raises(ValueError, match="disabled"):
+        ci_config.resolve_profile("rvy-purecap")
+    with pytest.raises(ValueError, match="unknown configuration profile"):
+        ci_config.resolve_profile("unknown-arch")
+
+
+def test_stage1_and_stage3_synthetic_profiles_validate() -> None:
+    """Both Step-1 RVY activation and Step-3 default-flip registries validate."""
+    stage1 = (
+        ci_config.ConfigProfile(
+            name="non-rvy",
+            display_name="non-RVY",
+            tier=0,
+            enabled=True,
+            supports_vector=True,
+        ),
+        ci_config.ConfigProfile(
+            name="rvy-hybrid",
+            display_name="RVY hybrid",
+            tier=1,
+            enabled=True,
+            verilator_extra_args=("+define+FROST_RVY",),
+            env=(("FROST_SAIL_RISCV_SIM", "cheri_sail_riscv_sim"),),
+            supports_vector=False,
+            tier1_unit_mark="cocotb_unit_rvy",
+            identity_check=True,
+        ),
+        ci_config.ConfigProfile(
+            name="rvy-purecap",
+            display_name="RVY purecap",
+            tier=2,
+            enabled=True,
+            verilator_extra_args=("+define+FROST_RVY", "+define+FROST_RVY_PURECAP"),
+            supports_vector=False,
+            software_abi="rv64y_purecap",
+        ),
+    )
+    ci_config.validate_profiles(stage1)
+    assert ci_config.default_profile(stage1).name == "non-rvy"
+    sec1 = ci_config.secondary_profile(stage1)
+    assert sec1 is not None and sec1.name == "rvy-hybrid"
+    assert [p.name for p in ci_config.tier2_profiles(stage1)] == ["rvy-purecap"]
+
+    stage3 = (
+        ci_config.ConfigProfile(
+            name="rvy-hybrid",
+            display_name="RVY hybrid",
+            tier=0,
+            enabled=True,
+            supports_vector=True,
+        ),
+        ci_config.ConfigProfile(
+            name="non-rvy",
+            display_name="non-RVY",
+            tier=1,
+            enabled=True,
+            verilator_extra_args=("-GRVY=0",),
+            supports_vector=True,
+            identity_check=True,
+        ),
+        ci_config.ConfigProfile(
+            name="rvy-purecap",
+            display_name="RVY purecap",
+            tier=2,
+            enabled=True,
+            verilator_extra_args=("-GRVY_PURECAP=1",),
+            supports_vector=True,
+            software_abi="rv64y_purecap",
+        ),
+    )
+    ci_config.validate_profiles(stage3)
+    assert ci_config.default_profile(stage3).name == "rvy-hybrid"
+    sec3 = ci_config.secondary_profile(stage3)
+    assert sec3 is not None and sec3.name == "non-rvy"
+
+
+def test_identity_normalization_ignores_verilator_locations_preserves_user_strings() -> (
+    None
+):
+    """Location-only Verilator shifts normalize equal; user strings never get stripped."""
+    src_a = """\
+// DESCRIPTION: Verilator output generated at 2026-12-25
+#line 12 "/workspace/hw/rtl/cpu.sv"
+void eval() {
+    /* block comment cpu.sv:100 */
+    VL_STOP_MT("/workspace/hw/rtl/cpu.sv", 123, ""); // inline comment
+    VL_FATAL_MT("/workspace/hw/rtl/cpu.sv", 456, "top", "invariant broken");
+    VL_WRITEF_NX("diagnostic at cpu.sv:42 // keep this literal\\n");
+}
+"""
+    src_b = """\
+// DESCRIPTION: Verilator output generated at 2026-12-26
+#line 99 "/workspace/hw/rtl/cpu.sv"
+void eval() {
+    VL_STOP_MT("/other/path/cpu.sv", 999, "");
+    VL_FATAL_MT("/other/path/cpu.sv", 888, "top", "invariant broken");
+    VL_WRITEF_NX("diagnostic at cpu.sv:42 // keep this literal\\n");
+}
+"""
+    assert identity.normalize_verilator_cpp(src_a) == identity.normalize_verilator_cpp(
+        src_b
+    )
+
+    # Changing a user string literal or fatal message MUST change the output.
+    src_literal_edit = src_a.replace("cpu.sv:42", "cpu.sv:43")
+    src_msg_edit = src_a.replace("invariant broken", "other message")
+    assert identity.normalize_verilator_cpp(
+        src_literal_edit
+    ) != identity.normalize_verilator_cpp(src_a)
+    assert identity.normalize_verilator_cpp(
+        src_msg_edit
+    ) != identity.normalize_verilator_cpp(src_a)
+
+    # C++ raw string literals with #line directives or embedded quote + '//'
+    # MUST be preserved verbatim and remain distinct.
+    raw_line_a = 'const char *s = R"tag(\n#line 10 "a.sv"\n)tag";\n'
+    raw_line_b = 'const char *s = R"tag(\n#line 20 "b.sv"\n)tag";\n'
+    assert identity.normalize_verilator_cpp(
+        raw_line_a
+    ) != identity.normalize_verilator_cpp(raw_line_b)
+    assert '#line 10 "a.sv"' in identity.normalize_verilator_cpp(raw_line_a)
+
+    raw_quote_comment_a = 'const char *s = R"(quote " // keep me)";\n'
+    raw_quote_comment_b = 'const char *s = R"(quote " // keep other)";\n'
+    norm_raw_a = identity.normalize_verilator_cpp(raw_quote_comment_a)
+    assert "// keep me" in norm_raw_a
+    assert norm_raw_a != identity.normalize_verilator_cpp(raw_quote_comment_b)
+
+    # Encoding-prefixed raw string literals and ordinary strings containing
+    # VL_STOP_MT or #line are also preserved verbatim.
+    u8_raw_a = 'const char *u = u8R"d(\n#line 1 "x.sv"\nVL_STOP_MT("x.sv", 1, ""))d";\n'
+    u8_raw_b = 'const char *u = u8R"d(\n#line 2 "y.sv"\nVL_STOP_MT("y.sv", 2, ""))d";\n'
+    assert identity.normalize_verilator_cpp(
+        u8_raw_a
+    ) != identity.normalize_verilator_cpp(u8_raw_b)
+
+    str_vl_a = 'const char *m = "VL_STOP_MT(\\"a.sv\\", 10, \\"\\")";\n'
+    str_vl_b = 'const char *m = "VL_STOP_MT(\\"b.sv\\", 20, \\"\\")";\n'
+    assert identity.normalize_verilator_cpp(
+        str_vl_a
+    ) != identity.normalize_verilator_cpp(str_vl_b)
+
+
+def test_production_tier1_budgets_extract_non_empty_entries(tmp_path: Path) -> None:
+    """Production ci_real_program_budgets.json extracts non-empty DDR budgets and fails closed."""
+    extracted = identity.extract_tier1_budgets(
+        identity.ROOT,
+        test_names=["hello_world", "coremark"],
+        shard_names=["Real Programs (CoreMark)"],
+    )
+    assert extracted["case_seconds"]["hello_world"] > 0
+    assert extracted["case_seconds"]["coremark"] > 0
+    assert extracted["job_overhead_seconds"]["CoreMark"] > 0
+
+    bad_repo = tmp_path / "bad_budgets"
+    (bad_repo / "tests/fixtures").mkdir(parents=True)
+    budget_file = bad_repo / "tests/fixtures/ci_real_program_budgets.json"
+    budget_file.write_text('{"measurements": {}}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="missing 'case_seconds'"):
+        identity.extract_tier1_budgets(bad_repo, test_names=["hello_world"])
+
+    # Partial fixtures missing a selected test or shard overhead must fail closed.
+    budget_file.write_text(
+        json.dumps(
+            {
+                "case_seconds": {"ddr": {"hello_world": 14}},
+                "job_overhead_seconds": {"ddr": {"CoreMark": 129}},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="missing from case_seconds.ddr"):
+        identity.extract_tier1_budgets(
+            bad_repo,
+            test_names=["hello_world", "coremark"],
+            shard_names=["Real Programs (CoreMark)"],
+        )
+    with pytest.raises(ValueError, match="missing from job_overhead_seconds.ddr"):
+        identity.extract_tier1_budgets(
+            bad_repo,
+            test_names=["hello_world"],
+            shard_names=["Real Programs (CoreMark)", "Real Programs (Interrupts)"],
+        )
+
+
+def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
+    """All external Makefile C/C++ sources and runtime Python imports are in the closure."""
+    covered = set(
+        identity._git_ls_tree(
+            identity.ROOT,
+            [
+                *identity.CORE_NON_RTL_FILES,
+                *identity.CORE_NON_RTL_TREES,
+                *identity.TIER1_SUBMODULES,
+            ],
+        )
+    )
+    assert set(identity.CORE_NON_RTL_FILES) <= covered
+
+    # External C/C++/vlt/Python helper inputs referenced by tests/Makefile.
+    makefile_text = (identity.ROOT / "tests/Makefile").read_text("utf-8")
+    for rel in (
+        "hw/sim/sim_assertions.cpp",
+        "hw/sim/fp_softfloat_ref.c",
+        "hw/sim/frost_cocotb_visibility.vlt",
+        "hw/sim/fix_verilator_mtask_ids.py",
+        "tests/coverage_toggle.py",
+    ):
+        assert rel in makefile_text
+        assert rel in covered, rel
+
+    # Every local repo Python module directly imported by the DDR runtime stack.
+    local_py = {
+        p.stem: p.relative_to(identity.ROOT).as_posix()
+        for base in ("tests", "verif", "sw/apps", "fpga/common")
+        for p in (identity.ROOT / base).glob("*.py")
+    }
+    runtime_roots = (
+        identity.ROOT / "tests/test_run_cocotb.py",
+        identity.ROOT / "tests/conftest.py",
+        identity.ROOT / "tests/ci_parallel.py",
+        identity.ROOT / "tests/ci_parallel_worker.py",
+        identity.ROOT / "sw/apps/compile_app.py",
+        identity.ROOT / "verif/cocotb_tests/test_real_program.py",
+    )
+    for src in runtime_roots:
+        tree = ast.parse(src.read_text("utf-8"))
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [a.name.split(".")[0] for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module.split(".")[0]]
+            for mod in names:
+                if mod in local_py:
+                    assert local_py[mod] in covered, (src.name, local_py[mod])
+
+    # Every tests/fixtures/ JSON/config file read by core runtime helpers is covered.
+    for rel in (
+        "tests/fixtures/ci_unit_budgets.json",
+        "tests/fixtures/irq_take_latency_fill_controls.json",
+        "tests/fixtures/irq_take_latency_profile.json",
+        "tests/fixtures/vector_string_shards.json",
+    ):
+        assert rel in covered, rel
+    assert re.search(
+        r"native_result",
+        (identity.ROOT / "verif/cocotb_tests/test_real_program.py").read_text("utf-8"),
+    )
+    assert "tests/native_result.py" in covered
+
+
+def _make_git_repo_for_non_rtl(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    for rel in identity.CORE_NON_RTL_FILES:
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"# {rel}\n", encoding="utf-8")
+    for tree in identity.CORE_NON_RTL_TREES:
+        target = repo / tree / "sample.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"# {tree}\n", encoding="utf-8")
+    (repo / "verif/cocotb_tests/README.md").write_text("# doc\n", encoding="utf-8")
+    (repo / "sw/apps/hello_world").mkdir(parents=True, exist_ok=True)
+    (repo / "sw/apps/hello_world/main.c").write_text(
+        "int main(void) { return 0; }\n", encoding="utf-8"
+    )
+    budgets = repo / "tests/fixtures/ci_real_program_budgets.json"
+    budgets.parent.mkdir(parents=True, exist_ok=True)
+    budgets.write_text(
+        json.dumps(
+            {
+                "case_seconds": {"ddr": {"hello_world": 14}},
+                "job_overhead_seconds": {"ddr": {"CoreMark": 129, "Interrupts": 178}},
+                "capped_plan_seconds": {"ddr": {}},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    # Register synthetic 160000 submodule gitlinks for all three Tier-1 submodules.
+    for idx, sub in enumerate(identity.TIER1_SUBMODULES, start=1):
+        sub_sha = f"{idx:040x}"
+        _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{sub_sha},{sub}")
+    _git(repo, "commit", "-q", "-m", "base")
+    return repo
+
+
+def _attempt(
+    attempt_id: int,
+    status: str,
+    conclusion: str | None,
+    started: str = "2026-12-25T01:00:00Z",
+    completed: str | None = "2026-12-25T01:05:00Z",
+) -> ci_main_runs.Attempt:
+    return ci_main_runs.Attempt(
+        id=attempt_id,
+        status=status,
+        conclusion=conclusion,
+        started=started,
+        completed=completed,
+    )
+
+
+def test_identity_digest_multi_model_and_fail_closed(tmp_path: Path) -> None:
+    """Multi-model digest catches edits in any model/input and fails closed on history."""
+    profile = ci_config.ConfigProfile(
+        name="rvy-hybrid",
+        display_name="RVY hybrid",
+        tier=1,
+        enabled=True,
+        verilator_extra_args=("+define+FROST_RVY",),
+        supports_vector=False,
+        identity_check=True,
+    )
+    # Build 23 synthetic sim_build directories (matching Step-1 Tier-1 model count).
+    builds_root = tmp_path / "builds"
+    digests: dict[str, str] = {}
+    for idx in range(23):
+        key = f"{idx:024x}"
+        build_dir = builds_root / key
+        build_dir.mkdir(parents=True)
+        (build_dir / "Vtop.cpp").write_text(
+            f"// generated line {idx}\nint model_{idx}() {{ return {idx}; }}\n",
+            encoding="utf-8",
+        )
+        (build_dir / "Vtop__vm_classes.cpp").write_text(
+            f"int cls_{idx} = {idx};\n",
+            encoding="utf-8",
+        )
+        digests[key] = identity.digest_sim_build_cpp(build_dir)
+
+    repo = _make_git_repo_for_non_rtl(tmp_path)
+    matrix = {
+        "include": [
+            {
+                "mem_config": "ddr",
+                "shard": {"name": "Real Programs (CoreMark)"},
+                "config_profile": "rvy-hybrid",
+            },
+            {
+                "mem_config": "ddr",
+                "shard": {"name": "Real Programs (Interrupts)"},
+                "config_profile": "rvy-hybrid",
+            },
+        ]
+    }
+    base_non_rtl = identity.tier1_non_rtl_inputs_digest(
+        repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+    )
+    base_env = {
+        "VERILATOR_VERSION": "5.054",
+        "FROST_SIM_CXX": "clang++",
+        "FROST_VERILATOR_THREADS": "1",
+        "FROST_RANDOM_START": "1",
+    }
+    base_key = identity.compute_identity_key(
+        profile,
+        tools_id="image-" + "a" * 64,
+        models_cpp_digests=digests,
+        non_rtl_digest=base_non_rtl,
+        main_lifetime="1000",
+        main_block="100",
+        env=base_env,
+    )
+
+    # 1-line C++ diff in ANY model (including last model's *_vm_classes.cpp) busts key.
+    for target_idx in (0, 11, 22):
+        target_key = f"{target_idx:024x}"
+        target_file = (
+            builds_root
+            / target_key
+            / ("Vtop__vm_classes.cpp" if target_idx == 22 else "Vtop.cpp")
+        )
+        original = target_file.read_text(encoding="utf-8")
+        target_file.write_text(original + "int extra = 1;\n", encoding="utf-8")
+        mutated = dict(digests)
+        mutated[target_key] = identity.digest_sim_build_cpp(builds_root / target_key)
+        assert (
+            identity.compute_identity_key(
+                profile,
+                tools_id="image-" + "a" * 64,
+                models_cpp_digests=mutated,
+                non_rtl_digest=base_non_rtl,
+                main_lifetime="1000",
+                main_block="100",
+                env=base_env,
+            )
+            != base_key
+        )
+        target_file.write_text(original, encoding="utf-8")
+
+    # Compiler, flags, and block changes bust identity_key.
+    for env_override in (
+        {"FROST_SIM_CXX": "g++"},
+        {"CXXFLAGS": "-O2"},
+        {"OPT_FAST": "-O3"},
+        {"VERILATOR_VERSION": "5.056"},
+    ):
+        assert (
+            identity.compute_identity_key(
+                profile,
+                tools_id="image-" + "a" * 64,
+                models_cpp_digests=digests,
+                non_rtl_digest=base_non_rtl,
+                main_lifetime="1000",
+                main_block="100",
+                env={**base_env, **env_override},
+            )
+            != base_key
+        )
+    assert (
+        identity.compute_identity_key(
+            profile,
+            tools_id="image-" + "a" * 64,
+            models_cpp_digests=digests,
+            non_rtl_digest=base_non_rtl,
+            main_lifetime="1000",
+            main_block="110",
+            env=base_env,
+        )
+        != base_key
+    )
+
+    # App source, compiler helper, runtime tree, budget, and submodule edits all bust digest.
+    (repo / "sw/apps/hello_world/main.c").write_text(
+        "int main(void) { return 1; }\n", encoding="utf-8"
+    )
+    _git(repo, "add", "sw/apps/hello_world/main.c")
+    _git(repo, "commit", "-q", "-m", "edit app")
+    app_non_rtl = identity.tier1_non_rtl_inputs_digest(
+        repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+    )
+    assert app_non_rtl != base_non_rtl
+
+    (repo / "sw/apps/compile_app.py").write_text(
+        "# compiler change\n", encoding="utf-8"
+    )
+    _git(repo, "add", "sw/apps/compile_app.py")
+    _git(repo, "commit", "-q", "-m", "edit compile_app")
+    compile_non_rtl = identity.tier1_non_rtl_inputs_digest(
+        repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+    )
+    assert compile_non_rtl != app_non_rtl
+
+    (repo / "tests/native_result.py").write_text(
+        "COREMARK_CHECK_CYCLES = 513\n", encoding="utf-8"
+    )
+    _git(repo, "add", "tests/native_result.py")
+    _git(repo, "commit", "-q", "-m", "edit native_result")
+    native_res_non_rtl = identity.tier1_non_rtl_inputs_digest(
+        repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+    )
+    assert native_res_non_rtl != compile_non_rtl
+
+    (repo / "hw/sim/sim_assertions.cpp").write_text(
+        "// updated assertion hook\n", encoding="utf-8"
+    )
+    _git(repo, "add", "hw/sim/sim_assertions.cpp")
+    _git(repo, "commit", "-q", "-m", "edit sim_assertions")
+    sim_assert_non_rtl = identity.tier1_non_rtl_inputs_digest(
+        repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+    )
+    assert sim_assert_non_rtl != native_res_non_rtl
+
+    (repo / "tests/fixtures/ci_real_program_budgets.json").write_text(
+        json.dumps(
+            {
+                "case_seconds": {"ddr": {"hello_world": 99}},
+                "job_overhead_seconds": {"ddr": {"CoreMark": 129, "Interrupts": 178}},
+                "capped_plan_seconds": {"ddr": {}},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "tests/fixtures/ci_real_program_budgets.json")
+    _git(repo, "commit", "-q", "-m", "edit budget")
+    budget_non_rtl = identity.tier1_non_rtl_inputs_digest(
+        repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+    )
+    assert budget_non_rtl != sim_assert_non_rtl
+
+    _git(
+        repo,
+        "update-index",
+        "--cacheinfo",
+        f"160000,{'f' * 40},{identity.TIER1_SUBMODULES[0]}",
+    )
+    _git(repo, "commit", "-q", "-m", "bump submodule")
+    sub_non_rtl = identity.tier1_non_rtl_inputs_digest(
+        repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+    )
+    assert sub_non_rtl != budget_non_rtl
+
+    # Verify fail-closed decision + skipped-attempt neutral history semantics.
+    expected_jobs = identity.tier1_job_names("rvy-hybrid", matrix)
+    marker = identity.build_marker(
+        profile_name="rvy-hybrid",
+        identity_key=base_key,
+        run_id=5000,
+        run_number=101,
+        run_attempt=1,
+        commit="a" * 40,
+        main_lifetime="1000",
+        main_block="100",
+        tier1_verilator_matrix=matrix,
+    )
+    matched = identity.cache_key("rvy-hybrid", base_key, "5000", "1")
+    # Pick a commit SHA that does not trigger the 1-in-20 canary.
+    non_canary_commit = next(
+        f"{i:040x}"
+        for i in range(1, 100)
+        if not identity.canary_triggered("rvy-hybrid", base_key, f"{i:040x}")
+    )
+
+    def make_history(
+        later_conclusion: str | None = "SKIPPED",
+        later_status: str = "COMPLETED",
+        origin_conclusion: str = "SUCCESS",
+        include_current: bool = True,
+        intervening_attempts: bool = True,
+    ) -> dict[str, dict[int, ci_main_runs.Run]]:
+        record_runs: dict[int, ci_main_runs.Run] = {
+            100: ci_main_runs.Run(
+                id=4999,
+                number=100,
+                push=True,
+                commit="0" * 40,
+                marked=False,
+                attempts=(),
+            ),
+            101: ci_main_runs.Run(
+                id=5000,
+                number=101,
+                push=True,
+                commit="a" * 40,
+                marked=False,
+                attempts=(_attempt(1, "COMPLETED", "SUCCESS"),),
+            ),
+            102: ci_main_runs.Run(
+                id=5001,
+                number=102,
+                push=True,
+                commit="b" * 40,
+                marked=False,
+                attempts=(),
+            ),
+        }
+        if include_current:
+            record_runs[103] = ci_main_runs.Run(
+                id=5002,
+                number=103,
+                push=True,
+                commit=non_canary_commit,
+                marked=False,
+                attempts=(),
+            )
+        per_job: dict[str, dict[int, ci_main_runs.Run]] = {
+            identity.RECORD_JOB_NAME: record_runs
+        }
+        aid = 10
+        for job_name in expected_jobs:
+            later_att = _attempt(
+                aid + 1,
+                later_status,
+                later_conclusion,
+                started="2026-12-25T02:00:00Z",
+                completed=(
+                    "2026-12-25T02:01:00Z" if later_status == "COMPLETED" else None
+                ),
+            )
+            runs_map: dict[int, ci_main_runs.Run] = {
+                100: ci_main_runs.Run(
+                    id=4999,
+                    number=100,
+                    push=True,
+                    commit="0" * 40,
+                    marked=False,
+                    attempts=(),
+                ),
+                101: ci_main_runs.Run(
+                    id=5000,
+                    number=101,
+                    push=True,
+                    commit="a" * 40,
+                    marked=False,
+                    attempts=(_attempt(aid, "COMPLETED", origin_conclusion),),
+                ),
+                102: ci_main_runs.Run(
+                    id=5001,
+                    number=102,
+                    push=True,
+                    commit="b" * 40,
+                    marked=False,
+                    attempts=(later_att,) if intervening_attempts else (),
+                ),
+            }
+            if include_current:
+                runs_map[103] = ci_main_runs.Run(
+                    id=5002,
+                    number=103,
+                    push=True,
+                    commit=non_canary_commit,
+                    marked=False,
+                    attempts=(),
+                )
+            per_job[job_name] = runs_map
+            aid += 10
+        return per_job
+
+    clean = make_history(later_conclusion="SKIPPED")
+    decision_hit = identity.decide_run_programs(
+        profile_name="rvy-hybrid",
+        identity_key=base_key,
+        event_name="push",
+        gate_reuse=True,
+        main_run="1",
+        main_lifetime="1000",
+        main_block="100",
+        no_rtl=False,
+        force_reuse=False,
+        force_sim_reuse=False,
+        commit=non_canary_commit,
+        marker=marker,
+        matched_key=matched,
+        expected_job_names=expected_jobs,
+        list_runs=lambda name: clean[name],
+        current_run_id=5002,
+        current_run_number=103,
+    )
+    assert decision_hit.run_programs is False
+
+    # Empty main_run, missing current run in GitHub listing, or silent
+    # missing-attempt intervening run all fail closed.
+    dec_empty_main_run = identity.decide_run_programs(
+        profile_name="rvy-hybrid",
+        identity_key=base_key,
+        event_name="push",
+        gate_reuse=True,
+        main_run="",
+        main_lifetime="1000",
+        main_block="100",
+        no_rtl=False,
+        force_reuse=False,
+        force_sim_reuse=False,
+        commit=non_canary_commit,
+        marker=marker,
+        matched_key=matched,
+        expected_job_names=expected_jobs,
+        list_runs=lambda name: clean[name],
+        current_run_id=5002,
+        current_run_number=103,
+    )
+    assert dec_empty_main_run.run_programs is True
+
+    absent_current = make_history(include_current=False)
+    dec_absent_current = identity.decide_run_programs(
+        profile_name="rvy-hybrid",
+        identity_key=base_key,
+        event_name="push",
+        gate_reuse=True,
+        main_run="1",
+        main_lifetime="1000",
+        main_block="100",
+        no_rtl=False,
+        force_reuse=False,
+        force_sim_reuse=False,
+        commit=non_canary_commit,
+        marker=marker,
+        matched_key=matched,
+        expected_job_names=expected_jobs,
+        list_runs=lambda name: absent_current[name],
+        current_run_id=5002,
+        current_run_number=103,
+    )
+    assert dec_absent_current.run_programs is True
+
+    silent_intervening = make_history(intervening_attempts=False)
+    dec_silent_intervening = identity.decide_run_programs(
+        profile_name="rvy-hybrid",
+        identity_key=base_key,
+        event_name="push",
+        gate_reuse=True,
+        main_run="1",
+        main_lifetime="1000",
+        main_block="100",
+        no_rtl=False,
+        force_reuse=False,
+        force_sim_reuse=False,
+        commit=non_canary_commit,
+        marker=marker,
+        matched_key=matched,
+        expected_job_names=expected_jobs,
+        list_runs=lambda name: silent_intervening[name],
+        current_run_id=5002,
+        current_run_number=103,
+    )
+    assert dec_silent_intervening.run_programs is True
+
+    # PRs fail closed (main_block/main_lifetime are absent on pull_request).
+    decision_pr = identity.decide_run_programs(
+        profile_name="rvy-hybrid",
+        identity_key=base_key,
+        event_name="pull_request",
+        gate_reuse=True,
+        main_run="",
+        main_lifetime="",
+        main_block="",
+        no_rtl=False,
+        force_reuse=False,
+        force_sim_reuse=False,
+        commit=non_canary_commit,
+        marker=marker,
+        matched_key=matched,
+        expected_job_names=expected_jobs,
+        list_runs=lambda name: clean[name],
+        current_run_id=5002,
+        current_run_number=103,
+    )
+    assert decision_pr.run_programs is True
+
+    # Force flags and FULL_RUN_PERIOD boundary force execution.
+    for extra in (
+        {"force_reuse": True},
+        {"force_sim_reuse": True},
+        {"main_run": str(ci_reuse.FULL_RUN_PERIOD)},
+    ):
+        decision_forced = identity.decide_run_programs(
+            profile_name="rvy-hybrid",
+            identity_key=base_key,
+            event_name="push",
+            gate_reuse=True,
+            main_run=str(extra.get("main_run", "1")),
+            main_lifetime="1000",
+            main_block="100",
+            no_rtl=False,
+            force_reuse=bool(extra.get("force_reuse", False)),
+            force_sim_reuse=bool(extra.get("force_sim_reuse", False)),
+            commit=non_canary_commit,
+            marker=marker,
+            matched_key=matched,
+            expected_job_names=expected_jobs,
+            list_runs=lambda name: clean[name],
+            current_run_id=5002,
+            current_run_number=103,
+        )
+        assert decision_forced.run_programs is True
+
+    # Failed, cancelled, timed-out, or in-progress later attempts fail closed.
+    for status, conclusion in (
+        ("COMPLETED", "FAILURE"),
+        ("COMPLETED", "CANCELLED"),
+        ("COMPLETED", "TIMED_OUT"),
+        ("IN_PROGRESS", None),
+    ):
+        bad = make_history(later_conclusion=conclusion, later_status=status)
+        dec = identity.decide_run_programs(
+            profile_name="rvy-hybrid",
+            identity_key=base_key,
+            event_name="push",
+            gate_reuse=True,
+            main_run="1",
+            main_lifetime="1000",
+            main_block="100",
+            no_rtl=False,
+            force_reuse=False,
+            force_sim_reuse=False,
+            commit=non_canary_commit,
+            marker=marker,
+            matched_key=matched,
+            expected_job_names=expected_jobs,
+            list_runs=lambda name: bad[name],
+            current_run_id=5002,
+            current_run_number=103,
+        )
+        assert dec.run_programs is True, (status, conclusion)
+
+    # Originating run with a skipped Tier-1 shard fails closed.
+    skipped_origin = make_history(origin_conclusion="SKIPPED")
+    dec_origin = identity.decide_run_programs(
+        profile_name="rvy-hybrid",
+        identity_key=base_key,
+        event_name="push",
+        gate_reuse=True,
+        main_run="1",
+        main_lifetime="1000",
+        main_block="100",
+        no_rtl=False,
+        force_reuse=False,
+        force_sim_reuse=False,
+        commit=non_canary_commit,
+        marker=marker,
+        matched_key=matched,
+        expected_job_names=expected_jobs,
+        list_runs=lambda name: skipped_origin[name],
+        current_run_id=5002,
+        current_run_number=103,
+    )
+    assert dec_origin.run_programs is True
+
+    # GitHub API errors fail closed.
+    def failing_list(_name: str) -> dict[int, ci_main_runs.Run]:
+        raise ci_main_runs.RunListError("API timeout")
+
+    dec_api = identity.decide_run_programs(
+        profile_name="rvy-hybrid",
+        identity_key=base_key,
+        event_name="push",
+        gate_reuse=True,
+        main_run="1",
+        main_lifetime="1000",
+        main_block="100",
+        no_rtl=False,
+        force_reuse=False,
+        force_sim_reuse=False,
+        commit=non_canary_commit,
+        marker=marker,
+        matched_key=matched,
+        expected_job_names=expected_jobs,
+        list_runs=failing_list,
+        current_run_id=5002,
+        current_run_number=103,
+    )
+    assert dec_api.run_programs is True
+
+
+def test_config_build_variables_match_sim_models() -> None:
+    """Profile build-signature validation tracks ci_sim_models.MAKEFILE_BUILD_VARIABLES."""
+    assert ci_config._makefile_build_variables() == tuple(
+        ci_sim_models.MAKEFILE_BUILD_VARIABLES
+    )

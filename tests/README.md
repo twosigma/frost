@@ -8778,3 +8778,80 @@ different filesystem. It invokes `scripts/frost.py` for every cocotb and formal 
 Use `--case stall` to isolate the rolling swap during a stopped beat.
 The script requires an unmodified baseline for each selected command and
 keeps build failures and inconclusive results separate from detections.
+
+### Multi-configuration tiered CI
+
+`tests/ci_config.py` defines the declarative registry of architectural build
+configurations (`ConfigProfile`) and selects a profile via `FROST_CI_PROFILE`
+(defaulting unset/blank to the sole enabled Tier-0 profile). Profiles are
+assigned across four CI tiers so multi-configuration coverage stays well
+within GitHub Actions runner limits without duplicating formal proofs or
+coverage across every architecture:
+
+- **Tier 0 (default full CI, every push to `main` and `run-ci` PR):** Runs the
+  full simulation, coverage, synthesis, formal, and Linux matrices on the
+  single enabled Tier-0 profile (`non-rvy` initially). `FROST_CI_PROFILE` is
+  left unset on Tier-0 jobs so Tier-0 reuse keys and shared simulator model
+  caches remain independent of secondary tiers.
+- **Tier 1 (secondary regression, downstream of `plan-configs` in `ci.yml`):**
+  When an enabled Tier-1 profile is present (for example `rvy-hybrid`),
+  `tests/ci_sim_plan.py --secondary --image-root /workspace` plans the scalar
+  DDR program matrix (`34` strictly scalar rows when `supports_vector=False`,
+  `35` when `supports_vector=True`, plain without coverage), four scalar
+  TestRIG shards (using the profile's `FROST_SAIL_RISCV_SIM` override if set;
+  custom `sail_config` paths fail closed in `validate_profiles()` until
+  `tests/test_testrig.py` wires per-profile Sail config files), optional
+  config-specific unit benches (`tier1_unit_mark`), and scoped simulator
+  artifacts (`sim-t1-<profile>-<key>`). Every secondary and weekly job exports
+  the profile's `profile_env` via `tests/ci_config.py write-env` so build and
+  runtime environments stay identical.
+- **Multi-model Tier-1 identity check (`tests/ci_config_identity.py`):** When
+  `identity_check=True`, `check-config-identity` runs Verilator-only
+  elaboration through `tests/Makefile` (stopping before C++ compilation) across
+  every distinct Tier-1 model configuration, hashes single-pass lexically
+  normalized generated C++ (preserving ordinary and C++ raw string literals
+  verbatim) together with a closed non-RTL input digest (runner and compiler
+  scripts, cocotb tests, runtime libraries, apps, production DDR budgets,
+  workflow/action definitions, submodule commit SHAs, and compiler settings),
+  and validates any restored pass marker against complete GitHub Actions
+  history on `main` through the current run (requiring explicit completed
+  `SUCCESS`/`SKIPPED` evidence on intervening push runs and failing closed on
+  pull requests, missing `main_run` or current-run history, force flags, canary
+  triggers, `FULL_RUN_PERIOD` boundaries, or any non-passing attempt). Pass
+  markers are recorded only by the push-only `record-config-identity` job after
+  all Tier-1 DDR shards succeed on `main`.
+- **Tier 2 (purecap elaboration + weekly regression):** On every push and
+  `run-ci` PR, `test-purecap-elab` runs strict `yosys-slang` elaboration
+  (`tests/slang_frontend.py --top <elab_top> --define ...`) and a Verilator
+  compile check for each enabled Tier-2 `rv64y_purecap` profile. In the initial
+  rollout, weekly `test-purecap-weekly` runs strict elaboration, Verilator
+  compile, and 100 generic TestRIG cases; full purecap CHERI toolchain and
+  software/unit suites will be enabled once the purecap toolchain lands.
+- **Tier 3 (weekly / manual full sweep):** `.github/workflows/multi-config-weekly.yml`
+  (Wednesday 03:41 UTC) invokes the standalone reusable workflow
+  `.github/workflows/multi-config-sweep.yml`, which plans via
+  `tests/ci_sim_plan.py --tier3 --image-root /workspace` and runs the full
+  scalar BRAM + DDR programs plus all non-empty BRAM unit shards (`91` Verilator
+  rows when `supports_vector=False`, omitting all-vector unit shards such as
+  `Unit Tests J` and rewriting mixed-shard `pytest_filter` expressions to
+  preserve all `477` scalar unit tests across the remaining `9` unit shards;
+  `94` rows including all `10` unit shards when `supports_vector=True`), PA
+  boundary checks, scalar architecture compliance
+  (`10` rows when `supports_vector=False`, `11` with `Zfa_H` when
+  `supports_vector=True`), riscv-tests/benchmarks/torture, scalar TestRIG, and
+  profile-scoped coverage (`coverage-tier3-<profile>-*`).
+
+#### Activating additional configurations
+
+1. **Step 1 (initial secondary and purecap activation):** Set `enabled=True`
+   and supply the profile's `verilator_extra_args`, `slang_defines`, and any
+   `FROST_SAIL_RISCV_SIM` override in `tests/ci_config.py`. Register any
+   configuration-specific formal proofs in `FORMAL_TARGETS` with explicit
+   defines/parameters inside each `.sby` `[script]` section and
+   `tests/formal_define_inputs.json`.
+2. **Step 2 (vector support enabled on secondary profile):** Flip
+   `supports_vector=True` on the Tier-1 profile in `tests/ci_config.py` to
+   include vector-enabled DDR rows, vector unit tests in Tier 3, and `Zfa_H`.
+3. **Step 3 (promoting the secondary profile to Tier 0):** Swap `tier=0` and
+   `tier=1` (and their `verilator_extra_args`) in `tests/ci_config.py` once the
+   RTL default changes.

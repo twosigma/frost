@@ -2494,3 +2494,77 @@ def test_receive_downloads_independent_bundles_together(
     models.receive({"artifacts": ["sim-a", "sim-b"], "shared": [], "local": []})
     assert sorted(finished) == ["sim-a", "sim-b"]
     assert (models.STORE / "selection.json").is_file()
+
+
+def test_bundle_cache_key_isolates_config_profiles(tmp_path: Path) -> None:
+    """bundle_cache_key() produces disjoint keys per config profile and matches identical builds."""
+    repo = _make_mini_repo(tmp_path)
+    tools_id = "image-" + "1" * 64
+    base_env = {"VERILATOR_VERSION": "5.054", "FROST_VERILATOR_THREADS": "1"}
+    configs = {
+        "non-rvy": models.settings("frost", {"FROST_RANDOM_START": "1"}),
+        "rvy-hybrid": models.settings(
+            "frost",
+            {
+                "FROST_RANDOM_START": "1",
+                "FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_RVY",
+            },
+        ),
+        "rvy-purecap": models.settings(
+            "frost",
+            {
+                "FROST_RANDOM_START": "1",
+                "FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_RVY +define+FROST_RVY_PURECAP",
+            },
+        ),
+    }
+    keys = {}
+    for profile, cfg in configs.items():
+        model_key = models.group(cfg)
+        bundle = [{"key": model_key, "config": cfg}]
+        keys[profile] = models.bundle_cache_key(
+            f"sim-t1-{profile}-{model_key}",
+            bundle,
+            tools_id,
+            env=base_env,
+            root=repo,
+        )
+    assert len(set(keys.values())) == len(configs)
+
+    # Identical artifact, models, and inputs yield the exact same cache key.
+    hybrid_cfg = configs["rvy-hybrid"]
+    hybrid_key = models.group(hybrid_cfg)
+    repeat = models.bundle_cache_key(
+        f"sim-t1-rvy-hybrid-{hybrid_key}",
+        [{"key": hybrid_key, "config": hybrid_cfg}],
+        tools_id,
+        env=base_env,
+        root=repo,
+    )
+    assert repeat == keys["rvy-hybrid"]
+
+
+def test_secondary_and_sweep_workflows_forward_compiler_env() -> None:
+    """No secondary or sweep job overrides FROST_SIM_CXX; raw docker runs forward it."""
+    sweep_path = models.ROOT / ".github/workflows/multi-config-sweep.yml"
+    ci_workflow = yaml.safe_load(WORKFLOW.read_text())
+    sweep_workflow = yaml.safe_load(sweep_path.read_text())
+    for label, wf in (
+        ("ci.yml", ci_workflow),
+        ("multi-config-sweep.yml", sweep_workflow),
+    ):
+        for name, job in wf["jobs"].items():
+            assert "FROST_SIM_CXX" not in job.get("env", {}), (label, name)
+            for step in job.get("steps", []):
+                assert "FROST_SIM_CXX" not in step.get("env", {}), (label, name)
+    raw_forwarded = 0
+    for name in ("test-arch-tier3", "test-riscv-tier3"):
+        for step in sweep_workflow["jobs"][name]["steps"]:
+            script = step.get("run", "")
+            if "-e FROST_SIM_MODELS " in script:
+                assert "-e FROST_SIM_CXX " in script, name
+                assert "-e FROST_SKIP_SUBMODULE_INIT " in script, name
+                raw_forwarded += 1
+    assert raw_forwarded == 4
+    for key in ("VERILATOR_VERSION", "YOSYS_VERSION", "SBY_VERSION", "FROST_SIM_CXX"):
+        assert sweep_workflow["env"][key] == ci_workflow["env"][key], key

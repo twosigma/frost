@@ -1903,7 +1903,7 @@ def test_failed_image_identity_never_exports_a_scope(
             )
         )
     ]
-    assert len(scripts) == 6
+    assert len(scripts) == 7
     for script in scripts:
         start = re.search(r"^(?:tools|image)_id=\$\(", script, re.MULTILINE)
         assert start
