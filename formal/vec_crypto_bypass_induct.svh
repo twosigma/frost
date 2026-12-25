@@ -22,6 +22,15 @@
 
 localparam int unsigned IndLanes = VLEN / 64;
 localparam int unsigned IndLaneBits = $clog2(IndLanes);
+localparam int unsigned IndBypW = (VLEN == 128) ? 128 : 256;
+
+function automatic logic [255:0] ind_slice_pipe(input logic [VLEN-1:0] word_s,
+                                                input logic [IndLaneBits-1:0] ln,
+                                                input logic c_carry, input logic c_wide);
+  if (c_carry) ind_slice_pipe = 256'(word_s[64*ln+:64]);
+  else if (c_wide && VLEN > 128) ind_slice_pipe = 256'(word_s >> (256 * (int'(ln) >> 2)));
+  else ind_slice_pipe = 256'(word_s[128*(int'(ln)>>1)+:128]);
+endfunction
 
 function automatic logic [4:0] ind_tag_off(input logic [7:0] m, input logic c_carry,
                                            input logic c_wide);
@@ -94,7 +103,8 @@ endfunction
 // vstart 0 with a nonzero vl, so only the mask and a split group decide
 // it, and both instructions of the pair share it.
 wire         ind_streamable = !split && (!carry || !masked);
-wire  [ 6:0] ind_crypto_desc = {ind_streamable, carry, wide, broadcast, 1'b0, lmul};
+wire         ind_aes = kind == 3'd0 || broadcast || kind == 3'd5;
+wire  [ 7:0] ind_crypto_desc = {ind_streamable, carry, wide, broadcast, nodest, 1'b0, lmul};
 wire  [15:0] ind_step = carry ? 16'd1 : split ? 16'd2 : 16'd4;
 wire  [15:0] ind_last_idx = vl - ind_step;
 wire  [ 7:0] ind_n_reads = carry ? 8'(vl) : split ? 8'(vl >> 1) : 8'(vl >> 2);
@@ -133,7 +143,7 @@ always_comb begin
   logic [7:0] ti, m1, m2, t0, m0, t1, m1_s;
   logic is1, is2, is2_0, is2_1;
   logic [2:0] exp_bp_sel, port_hit;
-  logic [127:0] p0, p1, p2, r0, r1, r2;
+  logic [255:0] p0, p1, p2, r0, r1, r2;
   exp_tail = 4'd0;
   exp_off = 5'd0;
   ti = 8'd0;
@@ -149,24 +159,27 @@ always_comb begin
   is2_1 = 1'b0;
   exp_bp_sel = 3'd0;
   port_hit = 3'd0;
-  p0 = 128'd0;
-  p1 = 128'd0;
-  p2 = 128'd0;
-  r0 = 128'd0;
-  r1 = 128'd0;
-  r2 = 128'd0;
+  p0 = 256'd0;
+  p1 = 256'd0;
+  p2 = 256'd0;
+  r0 = 256'd0;
+  r1 = 256'd0;
+  r2 = 256'd0;
   assert (cycle <= 8'd200);
   if (!rst) begin
     // 1. Transaction constants and issue counts.
-    assert (kind <= 3'd4 && gap <= 5'd14);
+    assert (kind <= 3'd5 && gap <= 5'd14);
     assert (vl > 16'd0 && vl <= ((16'(VLEN) << lmul) >> (wide ? 6 : 5)));
     assert (carry || vl[1:0] == 2'd0);
     assert (issued <= 2'd2);
     if (cycle <= 8'd7) assert (issued == 2'd0);
     if (cycle >= 8'd8) assert (issued >= 2'd1 && first_cycle == 8'd7);
     if (issued == 2'd2) begin
-      assert (separation >= (wide || key_hazard ? 8'd10 : 8'd7));
-      assert (separation >= (split ? (ind_read_cyc + ind_drain_cyc + 8'd1) : ind_read_cyc));
+      assert (separation >= (key_hazard ? 8'd10 :
+              (split || (carry && masked)) ? (ind_read_cyc + ind_drain_cyc + 8'd1) :
+              waw_only ? 8'd2 : 8'd6));
+      assert (separation >= ((split || (carry && masked)) ?
+              (ind_read_cyc + ind_drain_cyc + 8'd1) : ind_read_cyc));
       assert (separation <= 8'd1 + ind_read_cyc + ind_drain_cyc + 8'd14);
       assert ({1'b0, 8'd7} + {1'b0, separation} <= {1'b0, cycle});
       if (idle) assert (cycle >= 8'd8 + separation + ind_read_cyc + ind_drain_cyc);
@@ -232,48 +245,58 @@ always_comb begin
       assert (viq.viq_class_q[0] == 3'b100 && viq.viq_crypto_q[0] == ind_crypto_desc);
       assert (viq.viq_rw_mask_q[0] == w_rw && viq.viq_wr_mask_q[0] == w_wr &&
               viq.viq_src_mask_q[0] == w_rd);
-      assert (viq.head_rw_mask_q == w_rw && viq.head_wr_mask_q == w_wr);
+      assert (viq.head_rw_mask_q == w_rw && viq.head_wr_mask_q == w_wr &&
+              viq.head_src_mask_q == w_rd);
     end
     if (cycle >= (8'd8 + {3'd0, gap}) && issued < 2'd2) begin
       assert (viq.viq_q[1] == {consumer, key, vl, vt, 16'd0, 2'd0, 3'd0});
       assert (viq.viq_class_q[1] == 3'b100 && viq.viq_crypto_q[1] == ind_crypto_desc);
       assert (viq.viq_rw_mask_q[1] == c_rw && viq.viq_wr_mask_q[1] == c_wr &&
               viq.viq_src_mask_q[1] == c_rd);
-      if (issued == 2'd1) assert (viq.head_rw_mask_q == c_rw && viq.head_wr_mask_q == c_wr);
+      if (issued == 2'd1)
+        assert (viq.head_rw_mask_q == c_rw && viq.head_wr_mask_q == c_wr &&
+                viq.head_src_mask_q == c_rd);
     end
 
     // 4. VIQ crypto hazard tracker and separation proof.
     assert (viq.crypto_slot_q == issued);
-    assert (viq.crypto_left_q[2] == 4'd0 && viq.crypto_left_q[3] == 4'd0);
+    assert (viq.crypto_left_q[2] == 3'd0 && viq.crypto_left_q[3] == 3'd0);
     if (issued == 2'd0) begin
-      assert (viq.crypto_owner_q == 7'd0 && viq.crypto_left_q[0] == 4'd0 &&
-              viq.crypto_left_q[1] == 4'd0 && !viq.crypto_clear_q);
+      assert (viq.crypto_owner_q == 8'd0 && viq.crypto_left_q[0] == 3'd0 &&
+              viq.crypto_left_q[1] == 3'd0 && !viq.crypto_clear_q);
       assert (!viq.non_grp_busy_q);
       for (int i = 0; i < 10; i++) assert (viq.tail_wr_q[i] == 32'd0);
     end else begin
       assert (viq.crypto_vd_q[0] == 5'd16);
       // An instruction that cannot stream starts no countdown.
       assert (viq.crypto_left_q[0] ==
-              (ind_streamable && cycle <= 8'd15 ? 4'(8'd16 - cycle) : 4'd0));
+              (ind_streamable && cycle <= 8'd14 ? 3'(8'd15 - cycle) : 3'd0));
       if (issued == 2'd1) begin
-        assert (viq.crypto_left_q[1] == 4'd0);
+        assert (viq.crypto_left_q[1] == 3'd0);
         if (!idle) begin
           assert (viq.crypto_owner_q == ind_crypto_desc);
-          assert (viq.non_grp_wr_mask_q == w_wr);
+          assert (viq.non_grp_wr_mask_q == ((dut.state == 2'd1 || !ind_streamable) ? w_wr : 32'd0));
+          if (ind_streamable && dut.state == 2'd2) assert (viq.non_grp_rw_mask_q == 32'd0);
+          assert (viq.tail_wr_q[0] == 32'd0 && viq.tail_wr_q[1] == 32'd0);
+          for (int i = 2; i < 10; i++) begin
+            assert (viq.tail_wr_q[i] ==
+                    ((ind_streamable && dut.state == 2'd2 && dut.last_q[i-2]) ? w_wr : 32'd0));
+          end
         end else begin
           assert (cycle >= 8'd8 + ind_read_cyc + ind_drain_cyc);
           assert (cycle <= (8'd8 + {3'd0, gap} >= 8'd8 + ind_read_cyc + ind_drain_cyc ?
                             8'd8 + {3'd0, gap} : 8'd8 + ind_read_cyc + ind_drain_cyc));
+          for (int i = 0; i < 10; i++) assert (viq.tail_wr_q[i] == 32'd0);
           if (cycle == 8'd8 + ind_read_cyc + ind_drain_cyc) begin
             assert (viq.crypto_owner_q == ind_crypto_desc);
-            assert (viq.non_grp_wr_mask_q == w_wr);
+            assert (viq.non_grp_wr_mask_q == (ind_streamable ? 32'd0 : w_wr));
           end else begin
-            assert (viq.crypto_owner_q == 7'd0);
+            assert (viq.crypto_owner_q == 8'd0);
           end
         end
         if (viq.crypto_clear_q) begin
           assert (!key_hazard && !split && (!carry || !masked));
-          assert (cycle >= (wide ? 8'd17 : 8'd14));
+          assert (cycle >= (waw_only ? 8'd9 : 8'd13));
           assert (cycle > 8'd8 + {3'd0, gap});
           assert (!idle || cycle == 8'd8 + ind_read_cyc + ind_drain_cyc);
         end
@@ -373,10 +396,10 @@ always_comb begin
     assert (dut.valid_q == token[6:2]);
     assert (dut.write_valid_q == (active[7] || upper));
     assert (dut.split_q == (split ? token[8:7] : 2'd0));
-    assert (dut.u_aes.s0_valid == (token[3] && (kind == 3'd0 || broadcast)));
-    assert (dut.u_aes.s1_valid == (token[4] && (kind == 3'd0 || broadcast)));
-    assert (dut.u_aes.s2_valid == (token[5] && (kind == 3'd0 || broadcast)));
-    assert (dut.av == (token[6] && (kind == 3'd0 || broadcast)));
+    assert (dut.u_aes.s0_valid == (token[3] && ind_aes));
+    assert (dut.u_aes.s1_valid == (token[4] && ind_aes));
+    assert (dut.u_aes.s2_valid == (token[5] && ind_aes));
+    assert (dut.av == (token[6] && ind_aes));
     assert (dut.u_ghash.g_valid_q == (kind == 3'd1 ? token[5:3] : 3'd0));
     assert (dut.gv == (token[6] && kind == 3'd1));
     assert (dut.u_ghash.c_valid_q == (carry ? token[5:3] : 3'd0));
@@ -406,7 +429,7 @@ always_comb begin
           assert (pos[i] == ind_bitpos(m1, carry, wide));
         end
         if (is2) begin
-          assert (tag[i] == (key_hazard ? 5'd24 : 5'd16) + ind_tag_off(m2, carry, wide));
+          assert (tag[i] == c_vd + ind_tag_off(m2, carry, wide));
           assert (pos[i] == ind_bitpos(m2, carry, wide));
         end
       end else begin
@@ -419,13 +442,13 @@ always_comb begin
         m2 = (ti - (8'd10 + separation)) >> 2;
         assert (token[i] == (is1 || is2));
         if (is1) assert (tag[i] == 5'd16 + 5'(m1 << 1) && pos[i] == 9'd0);
-        if (is2) assert (tag[i] == 5'd16 + 5'(m2 << 1) && pos[i] == 9'd0);
+        if (is2) assert (tag[i] == c_vd + 5'(m2 << 1) && pos[i] == 9'd0);
       end
       if (active[i]) assert (token[i]);
       if (token[i]) begin
         if (!carry || !masked) assert (active[i]);
-        assert (tag[i] >= 5'd16);
-        if (!key_hazard) assert (tag[i] < 5'd24);
+        if (is1) assert (tag[i] >= 5'd16 && tag[i] < 5'd24);
+        if (is2) assert (tag[i] >= c_vd && {1'b0, tag[i]} < ({1'b0, c_vd} + 6'd8));
         assert ({1'b0, pos[i]} < 10'(VLEN));
         if (carry)
           assert (pos[i][5:0] == 6'd0);
@@ -453,8 +476,9 @@ always_comb begin
         assert (dut.read0_q.ghash == (kind == 3'd1) && (kind != 3'd1 || !dut.read0_q.gmul) &&
                 dut.read0_q.sha == sha && (!carry || dut.read0_q.high == high) &&
                 dut.read0_q.vx == (carry && reverse));
-        if (kind == 3'd0 || broadcast)
-          assert (dut.read0_q.rnd == 4'd2 && dut.read0_q.aes_op == vec_pkg::VA_EM);
+        if (ind_aes)
+          assert (dut.read0_q.rnd == (kind == 3'd5 ? 4'd1 : 4'd2) &&
+                  dut.read0_q.aes_op == (kind == 3'd5 ? vec_pkg::VA_KF1 : vec_pkg::VA_EM));
         if (sha) assert (dut.read0_q.sha_op == vec_pkg::VS_MS);
         assert (dut.scalar_pipe_q[0] == key);
       end
@@ -472,8 +496,9 @@ always_comb begin
         assert (dut.read1_q.ghash == (kind == 3'd1) && (kind != 3'd1 || !dut.read1_q.gmul) &&
                 dut.read1_q.sha == sha && (!carry || dut.read1_q.high == high) &&
                 dut.read1_q.vx == (carry && reverse));
-        if (kind == 3'd0 || broadcast)
-          assert (dut.read1_q.rnd == 4'd2 && dut.read1_q.aes_op == vec_pkg::VA_EM);
+        if (ind_aes)
+          assert (dut.read1_q.rnd == (kind == 3'd5 ? 4'd1 : 4'd2) &&
+                  dut.read1_q.aes_op == (kind == 3'd5 ? vec_pkg::VA_KF1 : vec_pkg::VA_EM));
         if (sha) assert (dut.read1_q.sha_op == vec_pkg::VS_MS);
         assert (dut.scalar_pipe_q[1] == key);
       end
@@ -505,8 +530,9 @@ always_comb begin
               dut.op_q.dest.split == split);
       assert (dut.op_q.ghash == (kind == 3'd1) && (kind != 3'd1 || !dut.op_q.gmul) &&
               dut.op_q.sha == sha && (!carry || dut.op_q.high == high));
-      if (kind == 3'd0 || broadcast)
-        assert (dut.op_q.rnd == 4'd2 && dut.op_q.aes_op == vec_pkg::VA_EM);
+      if (ind_aes)
+        assert (dut.op_q.rnd == (kind == 3'd5 ? 4'd1 : 4'd2) &&
+                dut.op_q.aes_op == (kind == 3'd5 ? vec_pkg::VA_KF1 : vec_pkg::VA_EM));
       if (sha) assert (dut.op_q.sha_op == vec_pkg::VS_MS);
       if (carry) begin
         if (w_a_lo[2]) assert (dut.a_q[63:0] == sa[2][63:0]);
@@ -526,7 +552,7 @@ always_comb begin
         end
       end else begin
         if (w_a_lo[2]) assert (dut.a_q[127:0] == sa[2][127:0]);
-        if (w_d_lo[2]) assert (dut.d_q[127:0] == sd[2][127:0]);
+        if (kind != 3'd5 && w_d_lo[2]) assert (dut.d_q[127:0] == sd[2][127:0]);
         if (kind == 3'd1 && w_b_lo[2]) assert (dut.b_q[127:0] == sb[2][127:0]);
       end
     end
@@ -542,7 +568,7 @@ always_comb begin
     end
 
     // Substituted core payload delay alignment.
-    if (kind == 3'd0 || broadcast) begin
+    if (ind_aes) begin
       if (token[4]) assert (result[0][127:0] == g_products.ar_delay[0]);
       if (token[5]) assert (result[1][127:0] == g_products.ar_delay[1]);
       if (token[6]) assert (result[2][127:0] == g_products.ar_delay[2]);
@@ -563,14 +589,21 @@ always_comb begin
 
     // Writeback / bypass registers alignment.
     if (we) begin
-      assert (wa == expected_addr && wa >= 5'd16 && be == enable);
+      assert (wa == expected_addr && be == enable);
+      if (!(sha && (raw_a || raw_b))) assert (wa >= 5'd16);
       assert (dut.write_q.addr == expected_addr);
       if (!upper) begin
         assert (dut.write_q.carry == carry && dut.write_q.wide == sha &&
                 dut.write_q.split == split);
         assert (dut.write_q.lane == IndLaneBits'(pos[7] >> 6));
       end
-      if (!wide && active[7]) assert (data[127:0] == result[3][127:0]);
+      if (!split && active[7]) begin
+        if (carry)
+          assert (data[63:0] == result[3][63:0]);
+          else if (sha)
+            assert (data[IndBypW-1:0] == result[3][IndBypW-1:0]);
+            else assert (data[127:0] == result[3][127:0]);
+      end
     end
     if (split && token[7]) begin
       assert (dut.split_addr_q == tag[7] + 5'd1 && dut.split_data_q == result[3][255:128]);
@@ -578,9 +611,21 @@ always_comb begin
     if (split && token[8]) begin
       assert (dut.split_delay_addr_q == tag[8] + 5'd1 && dut.split_delay_q == result[4][255:128]);
     end
-    if (!wide) begin
-      if (active[8]) assert (dut.prev_q == result[4][127:0]);
-      if (active[9]) assert (dut.older_q == result[5][127:0]);
+    if (!split) begin
+      if (active[8]) begin
+        if (carry)
+          assert (dut.prev_q[63:0] == result[4][63:0]);
+          else if (sha)
+            assert (dut.prev_q == result[4][IndBypW-1:0]);
+            else assert (dut.prev_q[127:0] == result[4][127:0]);
+      end
+      if (active[9]) begin
+        if (carry)
+          assert (dut.older_q[63:0] == result[5][63:0]);
+          else if (sha)
+            assert (dut.older_q == result[5][IndBypW-1:0]);
+            else assert (dut.older_q[127:0] == result[5][127:0]);
+      end
     end
 
     // Pairwise disjointness across in-flight write stages and read-port bypass alignment.
@@ -589,7 +634,8 @@ always_comb begin
         if (token[i] && token[j]) begin
           if (split)
             assert (tag[i] != tag[j]);
-            else assert (tag[i] != tag[j] || pos[i] != pos[j]);
+            else if (!waw_only || 8'(j - i) != separation)
+              assert (tag[i] != tag[j] || pos[i] != pos[j]);
         end
       end
     end
@@ -598,69 +644,92 @@ always_comb begin
       for (int j = i + 1; j <= 9; j++) if (token[i] && token[j]) assert (tag[i] != tag[j]);
     end
     if (dut.read_fire) begin
-      if (!wide) begin
+      if (!split) begin
         assert (addr[0] == (broadcast ? (dut.first_q ? bcast_r : 5'd0) : src_a));
-        if (kind == 3'd1) assert (addr[1] == src_b);
+        if (kind == 3'd1 || sha || (carry && !reverse)) assert (addr[1] == src_b);
         assert (addr[2] == dest);
         assert (dut.lane == IndLaneBits'(bitpos >> 6));
         if (token[4]) begin
           if (!broadcast) assert (tag[4] != src_a || pos[4] != bitpos);
-          if (kind == 3'd1) assert (tag[4] != src_b || pos[4] != bitpos);
-          assert (tag[4] != dest || pos[4] != bitpos);
+          if (kind == 3'd1 || sha || (carry && !reverse))
+            assert (tag[4] != src_b || pos[4] != bitpos);
+          if (!nodest) assert (tag[4] != dest || pos[4] != bitpos);
         end
         if (!broadcast) begin
-          assert ((token[5] && tag[5] == src_a && pos[5] == bitpos) == dut.bypass[0][2]);
-          assert ((token[6] && tag[6] == src_a && pos[6] == bitpos) == dut.bypass[0][1]);
-          assert ((token[7] && tag[7] == src_a && pos[7] == bitpos) == dut.bypass[0][0]);
-          if (w_a_lo_d)
-            assert (a[127:0] == (dut.bypass[0][0] ? result[3][127:0] :
-                                 dut.bypass[0][1] ? result[2][127:0] :
-                                 dut.bypass[0][2] ? result[1][127:0] :
-                                 watch_phys[128*(int'(dut.lane)>>1)+:128]));
+          assert ((active[5] && tag[5] == src_a && pos[5] == bitpos) == dut.bypass[0][2]);
+          assert ((active[6] && tag[6] == src_a && pos[6] == bitpos) == dut.bypass[0][1]);
+          assert ((active[7] && tag[7] == src_a && pos[7] == bitpos) == dut.bypass[0][0]);
+          if (w_a_lo_d) begin
+            if (carry)
+              assert (a[63:0] == (dut.bypass[0][0] ? result[3][63:0] :
+                                  dut.bypass[0][1] ? result[2][63:0] :
+                                  dut.bypass[0][2] ? result[1][63:0] :
+                                  watch_phys[64*dut.lane+:64]));
+              else if (sha)
+                assert (a == (dut.bypass[0][0] ? result[3] :
+                            dut.bypass[0][1] ? result[2] :
+                            dut.bypass[0][2] ? result[1] :
+                            256'(watch_phys >> (256 * (int'(dut.lane) >> 2)))));
+                else
+                  assert (a[127:0] == (dut.bypass[0][0] ? result[3][127:0] :
+                                   dut.bypass[0][1] ? result[2][127:0] :
+                                   dut.bypass[0][2] ? result[1][127:0] :
+                                   watch_phys[128*(int'(dut.lane)>>1)+:128]));
+          end
         end else begin
+          assert (dut.bypass[0] == 3'b000);
           for (int s = 4; s <= 7; s++) if (token[s]) assert (tag[s] != bcast_r || pos[s] != 9'd0);
           if (dut.first_q && w_a_lo_d) assert (a[127:0] == watch_phys[127:0]);
         end
-        if (kind == 3'd1) begin
-          assert ((token[5] && tag[5] == src_b && pos[5] == bitpos) == dut.bypass[1][2]);
-          assert ((token[6] && tag[6] == src_b && pos[6] == bitpos) == dut.bypass[1][1]);
-          assert ((token[7] && tag[7] == src_b && pos[7] == bitpos) == dut.bypass[1][0]);
-          if (w_b_lo_d)
-            assert (b[127:0] == (dut.bypass[1][0] ? result[3][127:0] :
-                                 dut.bypass[1][1] ? result[2][127:0] :
-                                 dut.bypass[1][2] ? result[1][127:0] :
+        if (kind == 3'd1 || sha || (carry && !reverse)) begin
+          assert ((active[5] && tag[5] == src_b && pos[5] == bitpos) == dut.bypass[1][2]);
+          assert ((active[6] && tag[6] == src_b && pos[6] == bitpos) == dut.bypass[1][1]);
+          assert ((active[7] && tag[7] == src_b && pos[7] == bitpos) == dut.bypass[1][0]);
+          if (w_b_lo_d) begin
+            if (carry)
+              assert (b[63:0] == (dut.bypass[1][0] ? result[3][63:0] :
+                                  dut.bypass[1][1] ? result[2][63:0] :
+                                  dut.bypass[1][2] ? result[1][63:0] :
+                                  watch_phys[64*dut.lane+:64]));
+              else if (sha)
+                assert (b == (dut.bypass[1][0] ? result[3] :
+                            dut.bypass[1][1] ? result[2] :
+                            dut.bypass[1][2] ? result[1] :
+                            256'(watch_phys >> (256 * (int'(dut.lane) >> 2)))));
+                else
+                  assert (b[127:0] == (dut.bypass[1][0] ? result[3][127:0] :
+                                   dut.bypass[1][1] ? result[2][127:0] :
+                                   dut.bypass[1][2] ? result[1][127:0] :
+                                   watch_phys[128*(int'(dut.lane)>>1)+:128]));
+          end
+        end else begin
+          assert (dut.bypass[1] == 3'b000);
+        end
+        assert ((active[5] && tag[5] == dest && pos[5] == bitpos) == dut.bypass[2][2]);
+        assert ((active[6] && tag[6] == dest && pos[6] == bitpos) == dut.bypass[2][1]);
+        assert ((active[7] && tag[7] == dest && pos[7] == bitpos) == dut.bypass[2][0]);
+        if (!nodest && w_d_lo_d) begin
+          if (sha)
+            assert (d == (dut.bypass[2][0] ? result[3] :
+                          dut.bypass[2][1] ? result[2] :
+                          dut.bypass[2][2] ? result[1] :
+                          256'(watch_phys >> (256 * (int'(dut.lane) >> 2)))));
+            else
+              assert (d[127:0] == (dut.bypass[2][0] ? result[3][127:0] :
+                                 dut.bypass[2][1] ? result[2][127:0] :
+                                 dut.bypass[2][2] ? result[1][127:0] :
                                  watch_phys[128*(int'(dut.lane)>>1)+:128]));
         end
-        assert ((token[5] && tag[5] == dest && pos[5] == bitpos) == dut.bypass[2][2]);
-        assert ((token[6] && tag[6] == dest && pos[6] == bitpos) == dut.bypass[2][1]);
-        assert ((token[7] && tag[7] == dest && pos[7] == bitpos) == dut.bypass[2][0]);
-        if (w_d_lo_d)
-          assert (d[127:0] == (dut.bypass[2][0] ? result[3][127:0] :
-                               dut.bypass[2][1] ? result[2][127:0] :
-                               dut.bypass[2][2] ? result[1][127:0] :
-                               watch_phys[128*(int'(dut.lane)>>1)+:128]));
-      end else if (!split) begin
-        assert (addr[0] == src_a && addr[2] == dest && dut.lane == IndLaneBits'(bitpos >> 6));
-        if (sha || !reverse) assert (addr[1] == src_b);
-        for (int s = 4; s <= 7; s++) begin
-          if (token[s]) begin
-            assert (tag[s] != src_a || pos[s] != bitpos);
-            assert (tag[s] != src_b || pos[s] != bitpos);
-            assert (tag[s] != dest || pos[s] != bitpos);
-          end
-        end
-        if (carry) begin
-          if (w_a_lo_d) assert (a[63:0] == watch_phys[64*dut.lane+:64]);
-          if (!reverse && w_b_lo_d) assert (b[63:0] == watch_phys[64*dut.lane+:64]);
-        end else begin
-          if (w_a_lo_d) assert (a == 256'(watch_phys >> (256 * (int'(dut.lane) >> 2))));
-          if (w_b_lo_d) assert (b == 256'(watch_phys >> (256 * (int'(dut.lane) >> 2))));
-          if (w_d_lo_d) assert (d == 256'(watch_phys >> (256 * (int'(dut.lane) >> 2))));
-        end
       end else begin
-        assert (dut.raddr_q[0] >= 5'd8 && dut.raddr_q[0] <= 5'd15);
-        assert (dut.raddr_q[1] >= 5'd24);
-        assert (dut.raddr_q[2] >= 5'd16 && dut.raddr_q[2] <= 5'd23);
+        if (issued == 2'd2 && raw_a)
+          assert (dut.raddr_q[0] >= 5'd16 && dut.raddr_q[0] <= 5'd23);
+          else assert (dut.raddr_q[0] >= 5'd8 && dut.raddr_q[0] <= 5'd15);
+        if (issued == 2'd2 && raw_b)
+          assert (dut.raddr_q[1] >= 5'd16 && dut.raddr_q[1] <= 5'd23);
+          else assert (dut.raddr_q[1] >= 5'd24);
+        if (issued == 2'd2 && (raw_a || raw_b))
+          assert (dut.raddr_q[2] <= 5'd7);
+          else assert (dut.raddr_q[2] >= 5'd16 && dut.raddr_q[2] <= 5'd23);
         for (int s = 3; s <= 9; s++) begin
           if (token[s]) begin
             assert (tag[s] != dut.raddr_q[2] && (tag[s] + 5'd1) != dut.raddr_q[2]);
@@ -682,7 +751,7 @@ always_comb begin
 
     // 8. Registered VRF pipe/rd and bypass alignment on live read stages.
     if (!split) assert (w_a_hi == 3'd0 && w_b_hi == 3'd0 && w_d_hi == 3'd0);
-    if (watch_r == 5'd0) assert (watch_arch[VLEN/8-1:0] == v0_mask);
+    if (carry && masked && watch_r == 5'd0) assert (watch_arch[VLEN/8-1:0] == v0_mask);
     if (carry && masked && issued >= 2'd1) begin
       if ((dut.state != 2'd1 || !dut.first_q) &&
           !(dut.read_valid_q[0] && dut.read0_q.first) &&
@@ -697,37 +766,60 @@ always_comb begin
         assert (dut.key_q == watch_arch[127:0]);
       end
     end
-    if (!wide) begin
-      exp_bp_sel = {1'b0, separation == 8'd7, separation == 8'd8};
-      port_hit   = {!key_hazard, raw_b, raw_a && !broadcast};
+    if (!split) begin
+      exp_bp_sel = {separation == 8'd6, separation == 8'd7, separation == 8'd8};
+      port_hit   = {c_vd == 5'd16, raw_b, raw_a && !broadcast};
       if (token[0]) begin
         is2_0 = (issued == 2'd2) && ((cycle - 8'd1) >= (8'd8 + separation));
         if (broadcast) assert (w_a_lo[0] == (watch_r == (is2_0 && raw_a ? 5'd16 : 5'd8)));
         for (int p = 0; p < 3; p++) begin
           assert (dut.bypass_q[0][p] == ((is2_0 && port_hit[p]) ? exp_bp_sel : 3'b000));
         end
-        p0 = dut.bypass_q[0][0][0] ? dut.prev_q :
-             dut.bypass_q[0][0][1] ? data[127:0] :
-             dut.bypass_q[0][0][2] ? result[2][127:0] :
-             pipe[0][128*(int'(dut.read0_q.dest.lane)>>1)+:128];
-        p1 = dut.bypass_q[0][1][0] ? dut.prev_q :
-             dut.bypass_q[0][1][1] ? data[127:0] :
-             dut.bypass_q[0][1][2] ? result[2][127:0] :
-             pipe[1][128*(int'(dut.read0_q.dest.lane)>>1)+:128];
-        p2 = dut.bypass_q[0][2][0] ? dut.prev_q :
-             dut.bypass_q[0][2][1] ? data[127:0] :
-             dut.bypass_q[0][2][2] ? result[2][127:0] :
-             pipe[2][128*(int'(dut.read0_q.dest.lane)>>1)+:128];
+        p0 = dut.bypass_q[0][0][0] ? 256'(dut.prev_q) :
+             dut.bypass_q[0][0][1] ? 256'(data[IndBypW-1:0]) :
+             dut.bypass_q[0][0][2] ? result[2] :
+             ind_slice_pipe(pipe[0], dut.read0_q.dest.lane, carry, wide);
+        p1 = dut.bypass_q[0][1][0] ? 256'(dut.prev_q) :
+             dut.bypass_q[0][1][1] ? 256'(data[IndBypW-1:0]) :
+             dut.bypass_q[0][1][2] ? result[2] :
+             ind_slice_pipe(pipe[1], dut.read0_q.dest.lane, carry, wide);
+        p2 = dut.bypass_q[0][2][0] ? 256'(dut.prev_q) :
+             dut.bypass_q[0][2][1] ? 256'(data[IndBypW-1:0]) :
+             dut.bypass_q[0][2][2] ? result[2] :
+             ind_slice_pipe(pipe[2], dut.read0_q.dest.lane, carry, wide);
         if (w_a_lo[0]) begin
-          if (!broadcast || dut.read0_q.first)
-            assert (p0 == sa[0][127:0]);
-            else if (dut.read_valid_q[1] && dut.read1_q.first)
-              assert (rd[0][127:0] == sa[0][127:0]);
-              else assert (dut.key_q == sa[0][127:0]);
-          if (broadcast && dut.read0_q.first) assert (sa[0][127:0] == watch_arch[127:0]);
+          if (carry)
+            assert (p0[63:0] == sa[0][63:0]);
+            else if (sha)
+              assert (p0 == sa[0]);
+              else begin
+                if (!broadcast || dut.read0_q.first)
+                  assert (p0[127:0] == sa[0][127:0]);
+                  else if (dut.read_valid_q[1] && dut.read1_q.first)
+                    assert (rd[0][127:0] == sa[0][127:0]);
+                    else assert (dut.key_q == sa[0][127:0]);
+                if (broadcast && dut.read0_q.first) assert (sa[0][127:0] == watch_arch[127:0]);
+              end
         end
-        if (kind == 3'd1 && w_b_lo[0]) assert (p1 == sb[0][127:0]);
-        if (w_d_lo[0]) assert (p2 == sd[0][127:0]);
+        if (carry) begin
+          if (!reverse) begin
+            if (w_b_lo[0]) assert (p1[63:0] == sb[0][63:0]);
+          end else begin
+            assert (sb[0][63:0] == key);
+          end
+          if (masked && dut.read0_q.first) assert (pipe[3][VLEN/8-1:0] == v0_mask);
+          if (masked)
+            assert (active[0] == (dut.read0_q.first ? pipe[3][int'(dut.read0_q.index)] :
+                                  (dut.read_valid_q[1] && dut.read1_q.first) ?
+                                  rd[3][int'(dut.read0_q.index)] :
+                                  dut.mask_q[dut.read0_q.index]));
+        end else if (sha) begin
+          if (w_b_lo[0]) assert (p1 == sb[0]);
+          if (w_d_lo[0]) assert (p2 == sd[0]);
+        end else begin
+          if (kind == 3'd1 && w_b_lo[0]) assert (p1[127:0] == sb[0][127:0]);
+          if (kind != 3'd5 && w_d_lo[0]) assert (p2[127:0] == sd[0][127:0]);
+        end
       end
       if (token[1]) begin
         is2_1 = (issued == 2'd2) && ((cycle - 8'd2) >= (8'd8 + separation));
@@ -735,74 +827,60 @@ always_comb begin
         for (int p = 0; p < 3; p++) begin
           assert (dut.bypass_q[1][p] == ((is2_1 && port_hit[p]) ? exp_bp_sel : 3'b000));
         end
-        r0 = dut.bypass_q[1][0][0] ? dut.older_q :
-             dut.bypass_q[1][0][1] ? dut.prev_q :
-             dut.bypass_q[1][0][2] ? data[127:0] :
-             rd[0][128*(int'(dut.read1_q.dest.lane)>>1)+:128];
-        r1 = dut.bypass_q[1][1][0] ? dut.older_q :
-             dut.bypass_q[1][1][1] ? dut.prev_q :
-             dut.bypass_q[1][1][2] ? data[127:0] :
-             rd[1][128*(int'(dut.read1_q.dest.lane)>>1)+:128];
-        r2 = dut.bypass_q[1][2][0] ? dut.older_q :
-             dut.bypass_q[1][2][1] ? dut.prev_q :
-             dut.bypass_q[1][2][2] ? data[127:0] :
-             rd[2][128*(int'(dut.read1_q.dest.lane)>>1)+:128];
+        r0 = dut.bypass_q[1][0][0] ? 256'(dut.older_q) :
+             dut.bypass_q[1][0][1] ? 256'(dut.prev_q) :
+             dut.bypass_q[1][0][2] ? 256'(data[IndBypW-1:0]) :
+             ind_slice_pipe(rd[0], dut.read1_q.dest.lane, carry, wide);
+        r1 = dut.bypass_q[1][1][0] ? 256'(dut.older_q) :
+             dut.bypass_q[1][1][1] ? 256'(dut.prev_q) :
+             dut.bypass_q[1][1][2] ? 256'(data[IndBypW-1:0]) :
+             ind_slice_pipe(rd[1], dut.read1_q.dest.lane, carry, wide);
+        r2 = dut.bypass_q[1][2][0] ? 256'(dut.older_q) :
+             dut.bypass_q[1][2][1] ? 256'(dut.prev_q) :
+             dut.bypass_q[1][2][2] ? 256'(data[IndBypW-1:0]) :
+             ind_slice_pipe(rd[2], dut.read1_q.dest.lane, carry, wide);
         if (w_a_lo[1]) begin
-          if (!broadcast || dut.read1_q.first)
-            assert (r0 == sa[1][127:0]);
-            else assert (dut.key_q == sa[1][127:0]);
-          if (broadcast && dut.read1_q.first) assert (sa[1][127:0] == watch_arch[127:0]);
+          if (carry)
+            assert (r0[63:0] == sa[1][63:0]);
+            else if (sha)
+              assert (r0 == sa[1]);
+              else begin
+                if (!broadcast || dut.read1_q.first)
+                  assert (r0[127:0] == sa[1][127:0]);
+                  else assert (dut.key_q == sa[1][127:0]);
+                if (broadcast && dut.read1_q.first) assert (sa[1][127:0] == watch_arch[127:0]);
+              end
         end
-        if (kind == 3'd1 && w_b_lo[1]) assert (r1 == sb[1][127:0]);
-        if (w_d_lo[1]) assert (r2 == sd[1][127:0]);
-      end
-    end else if (carry) begin
-      if (token[0]) begin
-        if (w_a_lo[0]) assert (pipe[0][64*dut.read0_q.dest.lane+:64] == sa[0][63:0]);
-        if (!reverse) begin
-          if (w_b_lo[0]) assert (pipe[1][64*dut.read0_q.dest.lane+:64] == sb[0][63:0]);
+        if (carry) begin
+          if (!reverse) begin
+            if (w_b_lo[1]) assert (r1[63:0] == sb[1][63:0]);
+          end else begin
+            assert (sb[1][63:0] == key);
+          end
+          if (masked && dut.read1_q.first) assert (rd[3][VLEN/8-1:0] == v0_mask);
+          if (masked)
+            assert (active[1] == (dut.read1_q.first ? rd[3][int'(dut.read1_q.index)] :
+                                  dut.mask_q[dut.read1_q.index]));
+        end else if (sha) begin
+          if (w_b_lo[1]) assert (r1 == sb[1]);
+          if (w_d_lo[1]) assert (r2 == sd[1]);
         end else begin
-          assert (sb[0][63:0] == key);
+          if (kind == 3'd1 && w_b_lo[1]) assert (r1[127:0] == sb[1][127:0]);
+          if (kind != 3'd5 && w_d_lo[1]) assert (r2[127:0] == sd[1][127:0]);
         end
-        if (masked && dut.read0_q.first) assert (pipe[3][VLEN/8-1:0] == v0_mask);
-        if (masked)
-          assert (active[0] == (dut.read0_q.first ? pipe[3][int'(dut.read0_q.index)] :
-                                (dut.read_valid_q[1] && dut.read1_q.first) ?
-                                rd[3][int'(dut.read0_q.index)] :
-                                dut.mask_q[dut.read0_q.index]));
-      end
-      if (token[1]) begin
-        if (w_a_lo[1]) assert (rd[0][64*dut.read1_q.dest.lane+:64] == sa[1][63:0]);
-        if (!reverse) begin
-          if (w_b_lo[1]) assert (rd[1][64*dut.read1_q.dest.lane+:64] == sb[1][63:0]);
-        end else begin
-          assert (sb[1][63:0] == key);
-        end
-        if (masked && dut.read1_q.first) assert (rd[3][VLEN/8-1:0] == v0_mask);
-        if (masked)
-          assert (active[1] == (dut.read1_q.first ? rd[3][int'(dut.read1_q.index)] :
-                                dut.mask_q[dut.read1_q.index]));
-      end
-    end else if (!split) begin
-      if (token[0]) begin
-        if (w_a_lo[0])
-          assert (256'(pipe[0] >> (256 * (int'(dut.read0_q.dest.lane) >> 2))) == sa[0]);
-        if (w_b_lo[0])
-          assert (256'(pipe[1] >> (256 * (int'(dut.read0_q.dest.lane) >> 2))) == sb[0]);
-        if (w_d_lo[0])
-          assert (256'(pipe[2] >> (256 * (int'(dut.read0_q.dest.lane) >> 2))) == sd[0]);
-      end
-      if (token[1]) begin
-        if (w_a_lo[1]) assert (256'(rd[0] >> (256 * (int'(dut.read1_q.dest.lane) >> 2))) == sa[1]);
-        if (w_b_lo[1]) assert (256'(rd[1] >> (256 * (int'(dut.read1_q.dest.lane) >> 2))) == sb[1]);
-        if (w_d_lo[1]) assert (256'(rd[2] >> (256 * (int'(dut.read1_q.dest.lane) >> 2))) == sd[1]);
       end
     end else begin
       // Split SHA-512 (VLEN=128).
       if (dut.read_valid_q[0] && !dut.read0_q.high_half) begin
-        assert (dut.raddr_q[0] >= 5'd9 && dut.raddr_q[0] <= 5'd16);
-        assert (dut.raddr_q[1] >= 5'd25);
-        assert (dut.raddr_q[2] >= 5'd17 && dut.raddr_q[2] <= 5'd24);
+        if (issued == 2'd2 && raw_a)
+          assert (dut.raddr_q[0] >= 5'd17 && dut.raddr_q[0] <= 5'd24);
+          else assert (dut.raddr_q[0] >= 5'd9 && dut.raddr_q[0] <= 5'd16);
+        if (issued == 2'd2 && raw_b)
+          assert (dut.raddr_q[1] >= 5'd17 && dut.raddr_q[1] <= 5'd24);
+          else assert (dut.raddr_q[1] >= 5'd25);
+        if (issued == 2'd2 && (raw_a || raw_b))
+          assert (dut.raddr_q[2] >= 5'd1 && dut.raddr_q[2] <= 5'd8);
+          else assert (dut.raddr_q[2] >= 5'd17 && dut.raddr_q[2] <= 5'd24);
         if (token[3])
           assert (tag[3] != (dut.raddr_q[2] - 5'd1) && (tag[3] + 5'd1) != (dut.raddr_q[2] - 5'd1));
         if (watch_r == (dut.raddr_q[0] - 5'd1)) assert (pipe[0] == watch_arch);

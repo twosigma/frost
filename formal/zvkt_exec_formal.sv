@@ -127,17 +127,19 @@ VLEN/64
     );
     // A busy accept is a streaming replacement. Start with an empty pipe
     // after reset so only the producer can supply the first bypass.
-    wire replacement = gen_copy[0].gen_crypto.dut.accept && !idle[0] && first_producer_q &&
-        legal_q && legal_replacement &&
-        running_insn[6:0] == riscv_pkg::OPC_OP_VE && running_sew == 2'd2 &&
-        running_start == 0 && running_vl != 0 &&
-        insn[6:0] == riscv_pkg::OPC_OP_VE && sew == 2'd2 && lmul == running_lmul &&
-        vstart == 0 && vl != 0 && insn[24:20] == running_insn[11:7];
-    // Slot 2 forwards the current write to the active first vector VS2.
+    wire replacement_base = gen_copy[0].gen_crypto.dut.accept && !idle[0] && first_producer_q &&
+        legal_q && legal_replacement && running_insn[25] && insn[25] &&
+        running_start == 0 && running_vl != 0 && vstart == 0 && vl != 0 &&
+        lmul == running_lmul && sew == running_sew && insn[6:0] == running_insn[6:0] &&
+        insn[24:20] == running_insn[11:7];
+    wire replacement = replacement_base && (
+        (insn[6:0] == riscv_pkg::OPC_OP_VE && (sew == 2'd2 || (VLEN > 128 && sew == 2'd3))) ||
+        (insn[6:0] == riscv_pkg::OPC_OP_V && sew == 2'd3));
+    // Slot 2 forwards the current write (distance 6) to the active first vector VS2
+    // across e32, wide SHA-512 (VLEN>=256) and carry-less multiply streams.
     wire bypassed_vs2 = !rst && replacement_q[2] && we[0] &&
         gen_copy[0].gen_crypto.dut.extract.first && gen_copy[0].gen_crypto.dut.active &&
-        !gen_copy[0].gen_crypto.dut.extract.key && !gen_copy[0].gen_crypto.dut.extract.dest.carry &&
-        !gen_copy[0].gen_crypto.dut.extract.dest.wide &&
+        !gen_copy[0].gen_crypto.dut.extract.key && !gen_copy[0].gen_crypto.dut.extract.dest.split &&
         gen_copy[0].gen_crypto.dut.bypass_q[1][0][2];
 
     always_ff @(posedge i_clk) begin
@@ -152,7 +154,22 @@ VLEN/64
       end
       // The registered launch confirms the group that consumed the operand.
       if (started && !rst) begin
-        stream_bypass : cover (crypto_launch && $past(bypassed_vs2));
+        stream_bypass :
+        cover (crypto_launch && $past(
+            bypassed_vs2 &&
+            !gen_copy[0].gen_crypto.dut.extract.dest.carry &&
+            !gen_copy[0].gen_crypto.dut.extract.dest.wide
+        ));
+        stream_bypass_carry :
+        cover (crypto_launch && $past(
+            bypassed_vs2 && gen_copy[0].gen_crypto.dut.extract.dest.carry
+        ));
+        if (VLEN > 128) begin
+          stream_bypass_wide :
+          cover (crypto_launch && $past(
+              bypassed_vs2 && gen_copy[0].gen_crypto.dut.extract.dest.wide
+          ));
+        end
       end
     end
   end

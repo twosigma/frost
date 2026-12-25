@@ -274,13 +274,14 @@ four-cycle induction window) before the write register commits. A check at
 the write port alone would admit unreachable start states in which a unit
 returns a result for an empty slot.
 
-At VLEN 128, 256 and 512, a streaming witness issues a legal SEW32 producer
-first after reset and accepts a legal SEW32 consumer on stream-ready. Both
-start at zero with the same LMUL, and the consumer's vector VS2 names the
-producer's destination. The witness follows the consumer's first response
-through the registered VRF read pipeline. The VS2 bypass selects the
-producer's live write on the extraction edge, and the consumer launches
-that active group.
+At VLEN 128, 256 and 512, streaming witnesses issue a legal producer first
+after reset and accept a legal same-width consumer on stream-ready across
+SEW32 groups, 64-bit carry-less multiplies (`vclmul`/`vclmulh`), and (at
+VLEN 256 and 512) wide SEW64 SHA-512 groups. Both start at zero with the same
+LMUL, and the consumer's vector VS2 names the producer's destination. Each
+witness follows the consumer's first response through the registered VRF read
+pipeline. The VS2 bypass selects the producer's live write at read distance
+six on the extraction edge, and the consumer launches that active group.
 
 Crypto covers distinguish all AES round subencodings in both .VV and .VS,
 VAESZ.VS, VGMUL.VV, and each SHA-2 opcode at both SEW32 and SEW64. The VLEN128

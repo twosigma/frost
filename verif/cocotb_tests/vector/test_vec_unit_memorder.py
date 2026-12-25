@@ -135,6 +135,7 @@ def enc_vmacc_vv(vd: int, vs1: int, vs2: int) -> int:
 CRYPTO = {
     "vaesem.vs": ("EM", 0x29, 2),
     "vaesef.vv": ("EF", 0x28, 3),
+    "vaeskf1": ("KF1", 0x22, 1),
     "vghsh": ("GHSH", 0x2C, None),
     "vsha2cl": ("CL", 0x2F, None),
     "vsha2ch": ("CH", 0x2E, None),
@@ -1007,11 +1008,12 @@ async def test_crypto_handoff(dut: Any) -> None:
             if lm == 4:
                 assert h.feed == list(range(h.feed[0], h.feed[0] + len(h.feed)))
             assert h.writes == [t + 5 for t in h.feed]
-            # Read the preceding destination through vd, vs2 and vs1.
-            # The last broadcast needs a non-base key from a pending group.
+            # Read the preceding destination through vd, vs2 and vs1, plus
+            # vaeskf1 WAW+RAW and a broadcast key from a pending group.
             await h.run(
                 [
                     Op("vaesem.vs", vd=8, vs2=27),
+                    Op("vaeskf1", vd=8, vs2=24),
                     Op("vaesef.vv", vd=8, vs2=24),
                     Op("vsha2cl", vd=12, vs2=8, vs1=24),
                     Op("vsha2ch", vd=8, vs2=12, vs1=24),
@@ -1033,6 +1035,82 @@ async def test_crypto_handoff(dut: Any) -> None:
                 ([t - h.feed[0] for t in h.feed], [t - h.feed[0] for t in h.writes])
             )
         assert traces[0] == traces[1], "operand-dependent crypto schedule"
+
+    # Exercise e64 streaming bypass for vclmul/vclmulh and (VLEN>=256) SHA-512,
+    # verifying constant-time traces across seeds and speculative flush at tail_wr_q[9].
+    def enc_vclmul_vv(vd: int, vs2: int, vs1: int) -> int:
+        return 0x32002057 | vs2 << 20 | vs1 << 15 | vd << 7
+
+    def enc_vclmulh_vx(vd: int, vs2: int) -> int:
+        return 0x36006057 | vs2 << 20 | 16 << 15 | vd << 7
+
+    def enc_vsha512_ms(vd: int, vs2: int, vs1: int) -> int:
+        return 0xB6002077 | vs2 << 20 | vs1 << 15 | vd << 7
+
+    e64_traces = []
+    for seed in (311, 887):
+        h = CryptoHarness(dut, random.Random(seed))
+        b = h.bench
+        await b.reset()
+        vtype_e64 = make_vtype(64, lmul_code=1)  # m2
+        vl_clmul = 4
+        prog = [
+            (enc_vclmul_vv(8, 16, 20), 0x1234_5678_9ABC_DEF0 ^ seed, vl_clmul, False),
+            (enc_vclmulh_vx(12, 8), 0xFEDC_BA98_7654_3210 ^ seed, vl_clmul, False),
+            (enc_vclmul_vv(12, 16, 20), 0, vl_clmul, False),  # WAW-only on v12
+            (
+                enc_vclmul_vv(24, 12, 8),
+                0,
+                vl_clmul,
+                False,
+            ),  # RAW on v12 (youngest wins)
+        ]
+        if h.vlen >= 256:
+            prog += [
+                (enc_vsha512_ms(8, 16, 24), 0, 4, True),
+                (enc_vsha512_ms(0, 8, 24), 0, 4, True),  # wide SHA-512 S=6 bypass
+            ]
+        b.set_state(i_vtype=vtype_e64, i_vl=vl_clmul, i_vstart=0, i_rob_empty=0)
+        for tag, (word, _, _, _) in enumerate(prog):
+            await b.tick(
+                i_alloc=1,
+                i_alloc_tag=tag,
+                i_alloc_insn=word,
+                i_alloc_is_varith=1,
+                i_alloc_vtype=vtype_e64,
+            )
+        flushed_tail9 = False
+        for tag, (_, scalar_v, vl_v, is_opve) in enumerate(prog):
+            b.set_state(i_head_tag=tag, i_vl=vl_v, i_rob_empty=0)
+            if is_opve:
+                for _ in range(16):
+                    s = await h.step({})
+                    if s["comp"]["valid"]:
+                        assert s["comp"]["tag"] == tag
+                        break
+                else:
+                    raise AssertionError("OP-VE head completion timeout")
+                await h.step({})
+            b.set_state(i_head_tag=tag + 1, i_rob_empty=int(tag == len(prog) - 1))
+            s = await h.step(
+                dict(i_commit_valid=1, i_commit_tag=tag, i_commit_value=scalar_v)
+            )
+            assert not s["commit_hold"]
+        for _ in range(80):
+            pulses: dict[str, int] = {}
+            if not flushed_tail9 and int(dut.tail_wr_q[9].value):
+                pulses.update(i_flush_all=1, i_flush_spec=1)
+                flushed_tail9 = True
+            if (await h.step(pulses))["idle"]:
+                break
+        else:
+            raise AssertionError("e64 crypto stream did not drain")
+        assert flushed_tail9 and h.events.get("bypass"), h.events
+        assert h.writes == [t + 5 for t in h.feed]
+        e64_traces.append(
+            ([t - h.feed[0] for t in h.feed], [t - h.feed[0] for t in h.writes])
+        )
+    assert e64_traces[0] == e64_traces[1], "operand-dependent e64 crypto schedule"
 
 
 @cocotb.test()
@@ -1085,8 +1163,140 @@ async def test_crypto_empty_issue(dut: Any) -> None:
         else:
             raise AssertionError("crypto stream did not drain")
         assert len(h.feed) == 3 and h.events.get("handoff") == 2
-        assert [t - h.feed[0] for t in h.feed] == [0, 2, 10], (vl, start, h.feed)
+        assert [t - h.feed[0] for t in h.feed] == [0, 2, 6], (vl, start, h.feed)
         assert h.writes == [t + 5 for t in h.feed]
+
+    # Check WAW-only (vclmul and vaeskf1), 3-op WAW+RAW (vaesem -> vaeskf1 -> vaesem),
+    # and scalar-key (vaesem.vs) waiting for full tail_wr drain.
+    async def run_crypto_spacing(
+        sew_bits: int, vl_val: int, words: list[int], is_opve: bool
+    ) -> list[int]:
+        h = CryptoHarness(dut, random.Random(519))
+        b = h.bench
+        await b.reset()
+        vt = make_vtype(sew_bits)
+        b.set_state(i_vtype=vt, i_vl=vl_val, i_vstart=0, i_rob_empty=0)
+        for tag, word in enumerate(words):
+            await b.tick(
+                i_alloc=1,
+                i_alloc_tag=tag,
+                i_alloc_insn=word,
+                i_alloc_is_varith=1,
+                i_alloc_vtype=vt,
+            )
+        if is_opve:
+            # Complete all head OP-VE bounds checks first so instructions commit back to back.
+            for tag in range(len(words)):
+                b.set_state(i_head_tag=tag, i_rob_empty=0)
+                for _ in range(16):
+                    s = await h.step({})
+                    if s["comp"]["valid"]:
+                        assert s["comp"]["tag"] == tag
+                        break
+                else:
+                    raise AssertionError("OP-VE head check timeout")
+                await h.step({})
+                b.set_state(i_head_tag=tag + 1, i_rob_empty=int(tag == len(words) - 1))
+                s = await h.step(dict(i_commit_valid=1, i_commit_tag=tag))
+                assert not s["commit_hold"]
+        else:
+            for tag in range(len(words)):
+                b.set_state(i_head_tag=tag + 1, i_rob_empty=int(tag == len(words) - 1))
+                s = await h.step(dict(i_commit_valid=1, i_commit_tag=tag))
+                assert not s["commit_hold"]
+        for _ in range(48):
+            if (await h.step({}))["idle"]:
+                break
+        else:
+            raise AssertionError("spacing sequence did not drain")
+        assert h.writes == [t + 5 for t in h.feed]
+        return [t - h.feed[0] for t in h.feed]
+
+    # 1. vclmul WAW-only pair (vl=1): [0, 2] with zero WAW stall.
+    assert await run_crypto_spacing(64, 1, [vclmul(12, 16), vclmul(12, 18)], False) == [
+        0,
+        2,
+    ]
+    # 2. vclmul m1 full-register WAW-only pair: zero stall across beats.
+    full_cl = len(dut.u_engine.u_crypto_exec.o_wdata) // 64
+    assert await run_crypto_spacing(
+        64, full_cl, [vclmul(12, 16), vclmul(12, 18)], False
+    ) == list(range(2 * full_cl))
+    # 3. 3-op vclmul WAW+RAW (P1 vl=1 -> P2 vl=1 -> P3 reads v12): [0, 2, 8] (bypass 3'b101).
+    assert await run_crypto_spacing(
+        64, 1, [vclmul(12, 16), vclmul(12, 18), vclmul(24, 12)], False
+    ) == [0, 2, 8]
+
+    # 4. vaeskf1 WAW-only pair, 3-op vaesem -> vaeskf1 -> vaesem ([0, 2, 8], bypass 3'b101),
+    # and vaesem.vs scalar-key hazard waiting for full tail_wr drain.
+    def enc_vaeskf1(vd: int, vs2: int) -> int:
+        return 0x8A00A077 | vs2 << 20 | vd << 7
+
+    def enc_vaesem_vv(vd: int, vs2: int) -> int:
+        return 0xA2012077 | vs2 << 20 | vd << 7
+
+    def enc_vaesem_vs(vd: int, vs2: int) -> int:
+        return 0xA6012077 | vs2 << 20 | vd << 7
+
+    kf1_feed = await run_crypto_spacing(
+        32, 4, [enc_vaeskf1(8, 16), enc_vaeskf1(8, 20)], True
+    )
+    assert len(kf1_feed) == 2 and kf1_feed[1] < 6, kf1_feed
+    key_feed = await run_crypto_spacing(
+        32, 4, [enc_vaesem_vv(8, 16), enc_vaesem_vs(12, 8)], True
+    )
+    assert len(key_feed) == 2 and key_feed[1] >= 10, key_feed
+
+    # Queue vaesem -> vaeskf1 -> vaesem behind a vmacc so all three sit in VIQ together:
+    # confirms exact [0, 2, 8] spacing and multi-hit bypass_q[1][2] == 3'b101.
+    h3 = CryptoHarness(dut, random.Random(733))
+    b3 = h3.bench
+    await b3.reset()
+    vt32 = make_vtype(32)
+    b3.set_state(i_vtype=vt32, i_vl=4, i_vstart=0, i_rob_empty=0)
+    words3 = [
+        enc_vmacc_vv(4, 16, 20),
+        enc_vaesem_vv(8, 16),
+        enc_vaeskf1(8, 20),
+        enc_vaesem_vv(8, 24),
+    ]
+    for tag, word in enumerate(words3):
+        await b3.tick(
+            i_alloc=1,
+            i_alloc_tag=tag,
+            i_alloc_insn=word,
+            i_alloc_is_varith=1,
+            i_alloc_vtype=vt32,
+        )
+    saw_101 = False
+    for tag in range(len(words3)):
+        b3.set_state(i_head_tag=tag, i_rob_empty=0)
+        if tag >= 1:
+            for _ in range(16):
+                s = await h3.step({})
+                if s["comp"]["valid"]:
+                    assert s["comp"]["tag"] == tag
+                    break
+            else:
+                raise AssertionError("3-op OP-VE head check timeout")
+            await h3.step({})
+        b3.set_state(i_head_tag=tag + 1, i_rob_empty=int(tag == len(words3) - 1))
+        s = await h3.step(dict(i_commit_valid=1, i_commit_tag=tag))
+        assert not s["commit_hold"]
+    c3 = dut.u_engine.u_crypto_exec
+    for _ in range(64):
+        s = await h3.step({})
+        if int(c3.launch.value) and ((int(c3.bypass_q[1].value) >> 6) & 7) == 0b101:
+            saw_101 = True
+        if s["idle"]:
+            break
+    else:
+        raise AssertionError("3-op vaesem/vaeskf1 sequence did not drain")
+    assert [t - h3.feed[0] for t in h3.feed] == [0, 2, 8], h3.feed
+    assert saw_101, (
+        "expected bypass_q[1][2] == 3'b101 on 3-op vaesem -> vaeskf1 -> vaesem"
+    )
+    assert h3.writes == [t + 5 for t in h3.feed]
 
 
 @cocotb.test()

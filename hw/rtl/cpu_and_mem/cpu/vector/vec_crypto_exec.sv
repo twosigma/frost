@@ -45,6 +45,7 @@ module vec_crypto_exec #(
 );
   localparam int unsigned ReadStages = VRF_REG_DATA ? 2 : 1;
   localparam int unsigned Drain = ReadStages + 1 + 4 + 1;
+  localparam int unsigned BypW = (VLEN == 128) ? 128 : 256;
   typedef enum logic [1:0] {
     IDLE,
     READ,
@@ -180,6 +181,7 @@ module vec_crypto_exec #(
   assign penultimate = tag_q[3];
   assign retiring = tag_q[4];
   logic write_valid_q;
+  logic [4:0] active_q;
   logic [255:0] a_q, b_q, d_q;
   logic [127:0] key_q;
   logic [VLEN/8-1:0] mask_q;
@@ -224,23 +226,34 @@ module vec_crypto_exec #(
 
   // The registered VRF returns pre-write data. Compare addresses on the
   // read edge against the write on that edge and the next two writes,
-  // covering read distances of six through eight for e32 groups. An older
-  // overlapping producer is at least seven requests ahead, so at most
-  // one entry matches. Other widths interlock until the VRF is current.
+  // covering read distances of six through eight for every non-split stream
+  // (e32, wide SHA-512 at VLEN>=256, and carry-less multiply). Younger
+  // entries override older ones so a non-destructive WAW followed by a RAW
+  // forwards the youngest matching producer. Split SHA-512 interlocks until
+  // the VRF is current.
   logic [2:0][2:0] bypass, bypass_q[ReadStages];
-  logic [127:0] prev_q, older_q;
+  logic [BypW-1:0] prev_q, older_q;
+  logic [2:0][BypW-1:0] byp_data;
   logic [2:0][127:0] group_data, low_q;
   always_comb begin
     for (int p = 0; p < 3; p++) begin
-      bypass[p][0]  = write_valid_q && write_q.addr == raddr_q[p] && write_q.lane == lane;
-      bypass[p][1]  = valid_q[4] && retiring.addr == raddr_q[p] && retiring.lane == lane;
-      bypass[p][2]  = valid_q[3] && penultimate.addr == raddr_q[p] && penultimate.lane == lane;
-      group_data[p] = i_rdata[p][128*(int'(extract.dest.lane)>>1)+:128];
-      if (VRF_REG_DATA && !extract.dest.carry && !extract.dest.wide) begin
-        if (bypass_q[ReadStages-1][p][0]) group_data[p] = older_q;
-        if (bypass_q[ReadStages-1][p][1]) group_data[p] = prev_q;
-        if (bypass_q[ReadStages-1][p][2]) group_data[p] = o_wdata[127:0];
+      bypass[p][0] = write_valid_q && write_q.addr == raddr_q[p] && write_q.lane == lane;
+      bypass[p][1] = valid_q[4] && active_q[4] && retiring.addr == raddr_q[p] &&
+          retiring.lane == lane;
+      bypass[p][2] = valid_q[3] && active_q[3] && penultimate.addr == raddr_q[p] &&
+          penultimate.lane == lane;
+      if (extract.dest.carry) byp_data[p] = BypW'(i_rdata[p][64*extract.dest.lane+:64]);
+      else if (extract.dest.wide && VLEN > 128)
+        byp_data[p] = BypW'(i_rdata[p] >> (256 * (int'(extract.dest.lane) >> 2)));
+      else byp_data[p] = BypW'(i_rdata[p][128*(int'(extract.dest.lane)>>1)+:128]);
+      if (VRF_REG_DATA && !extract.dest.split) begin
+        // Priority oldest -> youngest so WAW-exempted carry/vaeskf1 followed
+        // by RAW always selects the youngest matching producer.
+        if (bypass_q[ReadStages-1][p][0]) byp_data[p] = older_q;
+        if (bypass_q[ReadStages-1][p][1]) byp_data[p] = prev_q;
+        if (bypass_q[ReadStages-1][p][2]) byp_data[p] = BypW'(o_wdata);
       end
+      group_data[p] = byp_data[p][127:0];
     end
   end
 
@@ -253,7 +266,7 @@ module vec_crypto_exec #(
       scalar_pipe_q[i] <= scalar_pipe_q[i-1];
       bypass_q[i] <= bypass_q[i-1];
     end
-    prev_q  <= o_wdata[127:0];
+    prev_q  <= BypW'(o_wdata);
     older_q <= prev_q;
     if (read_valid_q[ReadStages-1] && extract.first) begin
       mask_q <= i_rdata[3][VLEN/8-1:0];
@@ -262,8 +275,8 @@ module vec_crypto_exec #(
     if (read_valid_q[ReadStages-1] && !extract.high_half) low_q <= group_data;
     op_q <= extract;
     if (extract.dest.carry) begin
-      a_q <= 256'(i_rdata[0][64*extract.dest.lane+:64]);
-      b_q <= 256'(extract.vx ? scalar_pipe_q[ReadStages-1] : i_rdata[1][64*extract.dest.lane+:64]);
+      a_q <= 256'(byp_data[0][63:0]);
+      b_q <= 256'(extract.vx ? scalar_pipe_q[ReadStages-1] : byp_data[1][63:0]);
       d_q <= '0;
     end else if (extract.dest.wide) begin
       if (VLEN == 128) begin
@@ -271,9 +284,9 @@ module vec_crypto_exec #(
         b_q <= {group_data[1], low_q[1]};
         d_q <= {group_data[2], low_q[2]};
       end else begin
-        a_q <= 256'(i_rdata[0] >> (256 * (int'(extract.dest.lane) >> 2)));
-        b_q <= 256'(i_rdata[1] >> (256 * (int'(extract.dest.lane) >> 2)));
-        d_q <= 256'(i_rdata[2] >> (256 * (int'(extract.dest.lane) >> 2)));
+        a_q <= 256'(byp_data[0]);
+        b_q <= 256'(byp_data[1]);
+        d_q <= 256'(byp_data[2]);
       end
     end else begin
       a_q <= {128'b0, extract.key ? (extract.first ? i_rdata[0][127:0] : key_q) : group_data[0]};
@@ -335,7 +348,6 @@ module vec_crypto_exec #(
   // All cores share a four-stage latency from the registered launch slice.
   // The result mux and byte selection end at the write register.
   logic [127:0] split_data_q, split_delay_q;
-  logic [  4:0] active_q;
   logic [255:0] result;
   logic [  1:0] split_q;
   logic [4:0] split_addr_q, split_delay_addr_q;

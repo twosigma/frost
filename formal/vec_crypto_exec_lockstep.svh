@@ -31,6 +31,8 @@
 //   mutual exclusion; unmodified u_sha shares completed payloads under
 //   checked launch pin equality.
 
+localparam int unsigned CrBypW = (VLEN == 128) ? 128 : 256;
+
 // ---------------------------------------------------------------------------
 // 1. Leaf & combinational congruence contract wires (connect -nomap in .sby)
 // ---------------------------------------------------------------------------
@@ -150,12 +152,12 @@ always_comb begin
         assert (!(gold.read0_q.dest.carry && gold.read0_q.sha));
         assert (!(gold.read0_q.ghash && gold.read0_q.sha));
         assert (gold.read0_q.aes_op <= vec_pkg::VA_KF2);
-        if (!gold.read0_q.dest.carry && !gold.read0_q.dest.wide) begin
+        if (!gold.read0_q.dest.split) begin
           assert (gold.bypass_q[0] == dut.bypass_q[0]);
           for (int p = 0; p < 3; p++) begin
             if (gold.bypass_q[0][p][0]) assert (gold.prev_q == dut.prev_q);
             if (gold.bypass_q[0][p][1])
-              assert (gold.write_valid_q && gold.o_wdata[127:0] == dut.o_wdata[127:0]);
+              assert (gold.write_valid_q && gold.o_wdata[CrBypW-1:0] == dut.o_wdata[CrBypW-1:0]);
             if (gold.bypass_q[0][p][2]) assert (gold.valid_q[4] && gold.active_q[4]);
           end
         end
@@ -172,13 +174,13 @@ always_comb begin
         assert (!(gold.read1_q.dest.carry && gold.read1_q.sha));
         assert (!(gold.read1_q.ghash && gold.read1_q.sha));
         assert (gold.read1_q.aes_op <= vec_pkg::VA_KF2);
-        if (!gold.read1_q.dest.carry && !gold.read1_q.dest.wide) begin
+        if (!gold.read1_q.dest.split) begin
           assert (gold.bypass_q[1] == dut.bypass_q[1]);
           for (int p = 0; p < 3; p++) begin
             if (gold.bypass_q[1][p][0]) assert (gold.older_q == dut.older_q);
             if (gold.bypass_q[1][p][1]) assert (gold.prev_q == dut.prev_q);
             if (gold.bypass_q[1][p][2])
-              assert (gold.write_valid_q && gold.o_wdata[127:0] == dut.o_wdata[127:0]);
+              assert (gold.write_valid_q && gold.o_wdata[CrBypW-1:0] == dut.o_wdata[CrBypW-1:0]);
           end
         end
       end

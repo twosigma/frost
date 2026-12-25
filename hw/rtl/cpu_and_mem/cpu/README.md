@@ -2101,9 +2101,11 @@ writeback. Because `vec_crypto_exec` already registers the launch operands,
 it instantiates `vec_sha2_group` and `vec_ghash_shared` with `REG_INPUT=0`
 (their standalone default `REG_INPUT=1` keeps an extra input stage), so all
 four integrated arithmetic paths take four stages after launch without an
-extra AES delay register. Two adjacent instructions
-can share the [crypto pipeline](vector/README.md#crypto-groups) when the
-issue queue checks their layout and dependencies. SHA-512 at VLEN 128
+extra AES delay register. Non-split streams (128-bit groups, 256-bit SHA-512
+at VLEN 256 and 512, and 64-bit carry-less multiply) bypass writeback results
+across read distances of six through eight with youngest-wins priority so
+adjacent instructions can share the [crypto pipeline](vector/README.md#crypto-groups)
+when the issue queue checks their layout and dependencies. SHA-512 at VLEN 128
 captures both source halves before writing either destination register.
 `vec_vrf` is the vector register file: its depth, width and numbers of read and
 write ports are parameters, so it serves an architectural file or a larger
@@ -2311,8 +2313,10 @@ Integer multiply, MAC, packed dot and reduction instructions can share
 [`vec_int_exec`'s pipeline](vector/README.md#integer-multiply-and-reduction)
 in issue order. Each MAC reserves its inputs until replacement or
 completion. Other streams release their inputs on the last VRF read.
-Crypto uses the same source release rule except for split SHA-512 groups,
-which keep the full reservation. All destinations stay reserved through
+Crypto moves a streamable instruction's destination ownership into an
+eight-cycle `tail_wr` slot on its last VRF read and clears its active source
+and write masks on that edge; split SHA-512 and non-streaming crypto keep their
+full reservation until idle. All destinations stay reserved through
 the last write. Other integer operations reserve all named registers
 for the duration of execution. Independent `vec_fp_exec` instructions
 can overlap in `vec_fp_contexts` (ordered and iterative FP instructions remain

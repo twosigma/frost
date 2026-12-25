@@ -397,8 +397,8 @@ MUTATIONS = (
         "vec_crypto_bypass",
         "v128_bmc",
         "vec_unit",
-        "crypto_left_q[i] >= 4",
-        "crypto_left_q[i] >= 5",
+        "crypto_left_q[i] <= crypto_next.valid ? 3'd7 : 3'd0;",
+        "crypto_left_q[i] <= crypto_next.valid ? 3'd6 : 3'd0;",
         "assert (cycle - first_cycle",
     ),
     Mutation(
