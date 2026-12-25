@@ -9,7 +9,7 @@ VCU118 defaults to scalar. Its optional `--vector` build accepts `--vlen`
 128, 256, or 512 and defaults to 256. The AMD Alveo X3522PV configuration boots
 Debian 13 with Debian's unmodified riscv64 kernel, mounting its root filesystem
 over NFS through its own 10 Gigabit Ethernet NIC. It runs
-[CoreMark](sw/apps/coremark/README.md) at 6.13 CoreMark/MHz.
+[CoreMark](sw/apps/coremark/README.md) at 6.15 CoreMark/MHz.
 
 [![FROST architecture: two-wide out-of-order CPU, Sv39 translation, X3 cache hierarchy, and system peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
 
@@ -408,21 +408,21 @@ See the [board guide](boards/README.md) for pinouts, clocking, and adding a boar
 
 ### FPGA Resource Utilization
 
-**Alveo X3522PV** (UltraScale+ xcux35; post-synthesis report)
+**Alveo X3522PV** (UltraScale+ xcux35; final report)
 
 | Resource | Used | Available | Util% |
 |----------|-----:|----------:|------:|
-| CLB LUTs | 405,631 | 1,029,600 | 39.4% |
-|   LUT as Logic | 373,451 | 1,029,600 | 36.3% |
-|   LUT as Distributed RAM | 30,562 | - | - |
-|   LUT as Shift Register | 1,618 | - | - |
-| CLB Registers | 225,950 | 2,059,200 | 11.0% |
-| Block RAM Tile | 288 | 2,112 | 13.6% |
+| CLB LUTs | 412,515 | 1,029,600 | 40.1% |
+|   LUT as Logic | 382,522 | 1,029,600 | 37.1% |
+|   LUT as Distributed RAM | 28,677 | - | - |
+|   LUT as Shift Register | 1,316 | - | - |
+| CLB Registers | 235,441 | 2,059,200 | 11.4% |
+| Block RAM Tile | 284 | 2,112 | 13.4% |
 | URAM | 66 | 352 | 18.8% |
-| DSPs | 87 | 1,320 | 6.6% |
-| CARRY8 | 5,604 | 128,700 | 4.4% |
-| F7 Muxes | 2,095 | 514,800 | 0.4% |
-| F8 Muxes | 961 | 257,400 | 0.4% |
+| DSPs | 73 | 1,320 | 5.5% |
+| CARRY8 | 6,028 | 128,700 | 4.7% |
+| F7 Muxes | 248 | 514,800 | 0.1% |
+| F8 Muxes | 57 | 257,400 | 0.0% |
 | Bonded IOB | 132 | 364 | 36.3% |
 | MMCM | 1 | 11 | 9.1% |
 | PLL | 3 | 22 | 13.6% |
