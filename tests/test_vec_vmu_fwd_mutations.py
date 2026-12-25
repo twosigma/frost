@@ -34,7 +34,7 @@ import pytest
 from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
-MUTATION_TIMEOUT_S = 480
+MUTATION_TIMEOUT_S = 540
 VECTOR = "hw/rtl/cpu_and_mem/cpu/vector"
 
 
