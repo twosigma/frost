@@ -5348,7 +5348,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_ghash_karatsuba_equiv.sby",
-        "Full carry-less products, Karatsuba before folding and both five-stage return streams.",
+        "Full carry-less products, Karatsuba before folding and both four- and five-stage return streams.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -15914,7 +15914,7 @@ TWIN_COMPARISONS = {
     ),
     ("fp_engine_twin", "fp_engine_twin"): TwinComparison(
         primitive_points=43,
-        all_points=7850,
+        all_points=8281,
         top="fp_engine",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv "
@@ -15927,7 +15927,7 @@ TWIN_COMPARISONS = {
             "dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 1 fp_engine",
         ),
-        registers=60,
+        registers=83,
         clock="i_clk",
         gold_only_free=768,
         gate_only_free=768,
@@ -15935,7 +15935,7 @@ TWIN_COMPARISONS = {
     ),
     ("fp_engine_twin", "fp_engine_slim_twin"): TwinComparison(
         primitive_points=43,
-        all_points=4129,
+        all_points=4560,
         top="fp_engine",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv "
@@ -15948,7 +15948,7 @@ TWIN_COMPARISONS = {
             "dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 0 fp_engine",
         ),
-        registers=42,
+        registers=65,
         clock="i_clk",
         gold_only_free=451,
         gate_only_free=451,
@@ -16128,7 +16128,7 @@ TWIN_COMPARISONS = {
         gate_inputs=(ID_KILL_READ, "chparam -set VECTOR 0 id_stage"),
         registers=2,
         clock="i_clk",
-        paired_free=1064,
+        paired_free=1072,
         gold_only_free=210,
         gate_only_free=210,
         name_free=True,
@@ -16146,7 +16146,7 @@ TWIN_COMPARISONS = {
         gate_inputs=(ID_KILL_READ, "chparam -set VECTOR 1 id_stage"),
         registers=2,
         clock="i_clk",
-        paired_free=1148,
+        paired_free=1156,
         gold_only_free=256,
         gate_only_free=256,
         name_free=True,

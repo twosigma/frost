@@ -16,11 +16,13 @@
 
 /*
  * Radix-4 divider for RISC-V DIV, DIVU, REM, REMU and their W forms.
- * Operand capture, leading-zero count and alignment precede the recurrence.
- * Each recurrence evaluates three parallel subtractions and produces two
- * quotient bits. Leading zero digit pairs do not require recurrence cycles.
- * Divide by zero, full-width signed overflow and dividend magnitude below the divisor
- * finish after operand capture and classification.
+ * Operand capture, dividend/divisor leading-zero counts and alignment precede
+ * the recurrence. Each recurrence evaluates three parallel subtractions and
+ * produces two quotient bits, running only for the quotient's bit length
+ * rather than the dividend's. Divide by zero, full-width and word signed
+ * overflow, dividend magnitude below the divisor, |divisor| == 1, equal
+ * magnitudes and a single-entry magnitude-keyed memo hit finish in two cycles.
+ * Power-of-two divisors reuse the alignment shifter and finish in three cycles.
  * The result stays valid until accept or kill; kill returns the unit to idle.
  */
 module divider #(
@@ -45,6 +47,16 @@ module divider #(
 
   localparam int unsigned HalfWidth  = WIDTH / 2;
   localparam int unsigned CountWidth = $clog2(WIDTH);
+
+  // Align shift and CLZ indexing assume power-of-two WIDTH >= 4 (e.g. 8, 64).
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  initial begin
+    if (WIDTH < 4 || (WIDTH & (WIDTH - 1)) != 0)
+      $fatal(1, "divider: WIDTH must be a power of two >= 4");
+  end
+`endif
+`endif
 
   // ---------------------------------------------------------------------------
   // Operand magnitudes and result sign
@@ -85,11 +97,16 @@ module divider #(
   logic [WIDTH-1:0] d1_q;
   logic [WIDTH:0] d2_q;
   logic [WIDTH+1:0] d3_q;
-  logic [CountWidth-1:0] steps_left_q;
-  logic [CountWidth-1:0] skip_steps_q;
+  logic [CountWidth-2:0] steps_left_q;
+  logic [CountWidth-1:0] align_shift_q;
+  logic pow2_q;
   logic word_q, rem_q, negate_q;
   logic [WIDTH-1:0] fast_result_q;
   logic fast_exit_q;
+
+  // Single-entry magnitude-keyed memo cache for consecutive DIV/REM pairs.
+  logic memo_valid_q, memo_capture_q;
+  logic [WIDTH-1:0] memo_a_q, memo_b_q, memo_q_q, memo_r_q;
 
   assign o_idle = state_q == ST_IDLE;
   assign running_q = state_q == ST_RUN;
@@ -97,7 +114,7 @@ module divider #(
   assign o_done = done_q;
 
   // ---------------------------------------------------------------------------
-  // Leading-zero count on the captured magnitude
+  // Leading-zero counts on captured dividend and divisor magnitudes
   // ---------------------------------------------------------------------------
   function automatic logic [CountWidth:0] clz(input logic [WIDTH-1:0] val);
     logic [WIDTH-1:0] remaining;
@@ -115,12 +132,11 @@ module divider #(
     end
   endfunction
 
-  logic [CountWidth:0] lz_dividend, lz_active;
-  logic [CountWidth-1:0] skip_steps, max_steps;
+  logic [CountWidth:0] lz_dividend, lz_divisor;
+  logic [CountWidth-1:0] lz_diff;
   assign lz_dividend = clz(dividend_magnitude_q);
-  assign lz_active   = word_q ? lz_dividend - (CountWidth + 1)'(HalfWidth) : lz_dividend;
-  assign skip_steps  = CountWidth'(lz_active >> 1);
-  assign max_steps   = word_q ? CountWidth'(HalfWidth / 2) : CountWidth'(WIDTH / 2);
+  assign lz_divisor  = clz(d1_q);
+  assign lz_diff     = lz_divisor[CountWidth-1:0] - lz_dividend[CountWidth-1:0];
 
   // ---------------------------------------------------------------------------
   // Radix-4 Recurrence Datapath (3 Parallel Subtractions + Late Select)
@@ -152,57 +168,100 @@ module divider #(
   end
 
   // ---------------------------------------------------------------------------
-  // Fast Path Detection
+  // Fast Path, Power-of-Two, and Memo Hit Detection
   // ---------------------------------------------------------------------------
   logic is_div_by_zero;
   logic is_overflow;
   logic is_smaller;
   logic is_fast_path;
+  logic is_div_by_one;
+  logic is_equal;
+  logic is_memo_hit;
+  logic is_prep_done;
+  logic [WIDTH-1:0] d1_minus_one;
+  logic is_pow2;
 
   assign is_div_by_zero = (d1_q == '0);
   assign is_overflow = overflow_q;
   assign is_smaller = (dividend_magnitude_q < d1_q) && !is_div_by_zero;
   assign is_fast_path = is_div_by_zero || is_overflow || is_smaller;
+  assign is_div_by_one = (d1_q == WIDTH'(1)) && !is_overflow && !is_smaller;
+  assign is_equal = (dividend_magnitude_q == d1_q) && !is_div_by_zero && !is_overflow &&
+      !is_div_by_one;
+  assign is_memo_hit = memo_valid_q && (dividend_magnitude_q == memo_a_q) && (d1_q == memo_b_q) &&
+      !is_fast_path && !is_div_by_one && !is_equal;
+  assign is_prep_done = is_fast_path || is_div_by_one || is_equal || is_memo_hit;
+  assign d1_minus_one = d1_q - WIDTH'(1);
+  assign is_pow2 = !is_div_by_zero && ((d1_q & d1_minus_one) == '0);
 
   // ---------------------------------------------------------------------------
   // Sequential control and datapath
   // ---------------------------------------------------------------------------
   always_ff @(posedge i_clk) begin
-    if (i_rst || i_kill) begin
-      state_q <= ST_IDLE;
+    if (i_rst) begin
+      state_q        <= ST_IDLE;
+      memo_valid_q   <= 1'b0;
+      memo_capture_q <= 1'b0;
+    end else if (i_kill) begin
+      state_q        <= ST_IDLE;
+      memo_capture_q <= 1'b0;
     end else begin
       case (state_q)
-        ST_IDLE:  if (i_start) state_q <= ST_PREP;
-        ST_PREP:  state_q <= is_fast_path ? ST_DONE : ST_ALIGN;
-        ST_ALIGN: state_q <= ST_RUN;
-        ST_RUN:   if (steps_left_q == '0) state_q <= ST_DONE;
-        ST_DONE:  if (i_accept) state_q <= ST_IDLE;
-        default:  state_q <= ST_IDLE;
+        ST_IDLE: begin
+          if (i_start) begin
+            state_q        <= ST_PREP;
+            memo_capture_q <= 1'b0;
+          end
+        end
+        ST_PREP: state_q <= is_prep_done ? ST_DONE : ST_ALIGN;
+        ST_ALIGN: begin
+          state_q        <= pow2_q ? ST_DONE : ST_RUN;
+          memo_capture_q <= pow2_q;
+        end
+        ST_RUN: begin
+          if (steps_left_q == '0) begin
+            state_q        <= ST_DONE;
+            memo_capture_q <= 1'b1;
+          end
+        end
+        ST_DONE: begin
+          if (memo_capture_q) begin
+            memo_valid_q   <= 1'b1;
+            memo_capture_q <= 1'b0;
+          end
+          if (i_accept) state_q <= ST_IDLE;
+        end
+        default: begin
+          state_q        <= ST_IDLE;
+          memo_capture_q <= 1'b0;
+        end
       endcase
     end
   end
 
-  logic [WIDTH-1:0] aligned_dividend;
-  assign aligned_dividend = word_q ?
-      {dividend_magnitude_q[HalfWidth-1:0], {HalfWidth{1'b0}}} : dividend_magnitude_q;
+  logic [2*WIDTH-1:0] align_shifted;
+  assign align_shifted = {{WIDTH{1'b0}}, dividend_magnitude_q} << align_shift_q;
 
   always_ff @(posedge i_clk) begin
     if (o_idle && i_start) begin
       dividend_q <= dividend;
       dividend_magnitude_q <= dividend_magnitude;
       d1_q <= divisor_magnitude;
-      overflow_q <= i_is_signed && (dividend == {1'b1, {(WIDTH - 1) {1'b0}}}) && (divisor == '1);
+      overflow_q <= i_is_signed && (divisor == '1) && (i_is_word ?
+          (dividend[HalfWidth-1:0] == {1'b1, {(HalfWidth - 1) {1'b0}}}) :
+          (dividend == {1'b1, {(WIDTH - 1) {1'b0}}}));
       word_q <= i_is_word;
       rem_q <= i_is_rem;
       negate_q <= i_is_rem ? dividend_negative : dividend_negative ^ divisor_negative;
     end
     if (state_q == ST_PREP) begin
-      remainder_q <= '0;
-      skip_steps_q <= skip_steps;
-      steps_left_q <= (max_steps - skip_steps) - 1'b1;
       d2_q <= {d1_q, 1'b0};
       d3_q <= {1'b0, d1_q, 1'b0} + {2'b0, d1_q};
       fast_exit_q <= is_fast_path;
+      pow2_q <= is_pow2;
+      steps_left_q <= lz_diff[CountWidth-1:1];
+      align_shift_q <= is_pow2 ? (lz_divisor[CountWidth-1:0] + CountWidth'(1)) :
+          {~lz_diff[CountWidth-1:1], 1'b0};
       if (is_div_by_zero) begin
         fast_result_q <= rem_q ? dividend_q : '1;
       end else if (is_overflow) begin
@@ -210,14 +269,38 @@ module divider #(
       end else begin
         fast_result_q <= rem_q ? dividend_q : '0;
       end
+      if (is_div_by_one) begin
+        quotient_q  <= dividend_magnitude_q;
+        remainder_q <= '0;
+      end else if (is_equal) begin
+        quotient_q  <= WIDTH'(1);
+        remainder_q <= '0;
+      end else if (is_memo_hit) begin
+        quotient_q  <= memo_q_q;
+        remainder_q <= memo_r_q;
+      end else begin
+        remainder_q <= is_pow2 ? d1_minus_one : '0;
+      end
     end
     if (state_q == ST_ALIGN) begin
-      quotient_q <= aligned_dividend << (skip_steps_q * 2);
+      if (pow2_q) begin
+        quotient_q  <= align_shifted[2*WIDTH-1:WIDTH];
+        remainder_q <= dividend_magnitude_q & remainder_q;
+      end else begin
+        remainder_q <= align_shifted[2*WIDTH-1:WIDTH];
+        quotient_q  <= align_shifted[WIDTH-1:0];
+      end
     end
     if (running_q) begin
       remainder_q  <= next_remainder;
       quotient_q   <= {quotient_q[WIDTH-3:0], q_digit};
       steps_left_q <= steps_left_q - 1'b1;
+    end
+    if (done_q && memo_capture_q && !i_kill) begin
+      memo_a_q <= dividend_magnitude_q;
+      memo_b_q <= d1_q;
+      memo_q_q <= quotient_q;
+      memo_r_q <= remainder_q;
     end
   end
 
@@ -263,41 +346,80 @@ module divider #(
   end
 
 `ifdef DIVIDER_RESTART_PROOF
-  // Check the arithmetic at every real-width radix-4 step. An independent
-  // multiply/add and the remainder bound uniquely determine the digit.
-  logic f_reset_run, f_restarted;
+  // Check the arithmetic at every real-width radix-4 step, alignment preload,
+  // and power-of-two shift. An independent multiply/add and the remainder bound
+  // uniquely determine the digit.
+  localparam logic [CountWidth:0] WidthVal = (CountWidth + 1)'(WIDTH);
+  logic [CountWidth-1:0] f_pow2_shift;
+  assign f_pow2_shift = CountWidth'(WidthVal - {1'b0, align_shift_q});
+
+  logic f_reset_run, f_restarted, f_memo_hit_q, f_pow2_align_q;
   always @(posedge i_clk) begin
     if (i_rst) begin
-      f_reset_run <= f_past_valid && running_q && !i_kill;
-      f_restarted <= 0;
+      f_reset_run    <= f_past_valid && running_q && !i_kill;
+      f_restarted    <= 0;
+      f_memo_hit_q   <= 1'b0;
+      f_pow2_align_q <= 1'b0;
     end else if (i_kill) begin
-      f_reset_run <= 0;
-      f_restarted <= 0;
-    end else if (o_idle && i_start) begin
-      f_restarted <= f_reset_run;
-      f_reset_run <= 0;
+      f_reset_run    <= 0;
+      f_restarted    <= 0;
+      f_memo_hit_q   <= 1'b0;
+      f_pow2_align_q <= 1'b0;
+    end else begin
+      if (o_idle && i_start) begin
+        f_restarted    <= f_reset_run;
+        f_reset_run    <= 0;
+        f_memo_hit_q   <= 1'b0;
+        f_pow2_align_q <= 1'b0;
+      end else if (state_q == ST_PREP) begin
+        f_memo_hit_q <= is_memo_hit;
+      end else if (state_q == ST_ALIGN && pow2_q) begin
+        f_pow2_align_q <= 1'b1;
+      end
     end
     if (f_past_valid && !i_rst) begin
       if (state_q == ST_ALIGN || running_q) begin
         p_reduced : assert (remainder_q < d1_q);
         p_multiples : assert (d2_q == {d1_q, 1'b0} && d3_q == d2_q + d1_q);
       end
+      if (state_q == ST_ALIGN && !pow2_q) begin
+        p_align_reduced : assert (align_shifted[2*WIDTH-1:WIDTH] < d1_q);
+      end
+      if (state_q == ST_ALIGN && pow2_q) begin
+        p_pow2_divisor : assert (d1_q == (WIDTH'(1) << f_pow2_shift));
+        p_pow2_exact :
+        assert (
+            ((align_shifted[2*WIDTH-1:WIDTH] << f_pow2_shift) |
+             (dividend_magnitude_q & remainder_q)) == dividend_magnitude_q &&
+            (dividend_magnitude_q & remainder_q) < d1_q);
+      end
       if (running_q) begin
         p_division_step : assert (shifted == q_digit * d1_q + next_remainder);
         p_next_reduced : assert (next_remainder < d1_q);
       end
-      if ($past(i_rst)) p_reset_idle : assert (o_idle);
+      if ($past(i_rst)) begin
+        p_reset_idle : assert (o_idle);
+        p_reset_memo : assert (!memo_valid_q);
+      end
       c_kill_prep : cover (state_q == ST_PREP && i_kill);
       c_kill_align : cover (state_q == ST_ALIGN && i_kill);
       c_kill_run : cover (running_q && i_kill);
       if (done_q && !i_kill && i_accept) begin
         c_long : cover (!word_q && !fast_exit_q && f_cycles == 32);
-        c_overflow : cover (fast_exit_q && overflow_q && !rem_q);
+        c_short_quotient :
+        cover (!word_q && !fast_exit_q && dividend_magnitude_q[WIDTH-1] && f_cycles == 1);
+        c_overflow : cover (fast_exit_q && !word_q && overflow_q && !rem_q);
+        c_word_overflow : cover (fast_exit_q && word_q && overflow_q && !rem_q);
         c_zero : cover (fast_exit_q && d1_q == 0 && !rem_q);
+        c_div_by_one : cover (!fast_exit_q && d1_q == WIDTH'(1) && f_cycles == 0);
+        c_equal :
+        cover (!fast_exit_q && dividend_magnitude_q == d1_q && d1_q > WIDTH'(1) && f_cycles == 0);
+        c_pow2_done : cover (f_pow2_align_q && !fast_exit_q && f_cycles == 0);
+        c_memo_done : cover (f_memo_hit_q && !fast_exit_q && f_cycles == 0);
         c_remainder : cover (!fast_exit_q && rem_q && remainder_q != 0);
         c_negative_word : cover (!fast_exit_q && word_q && negate_q && o_result[WIDTH-1]);
         c_held_accept : cover ($past(!i_rst && done_q && !i_accept && !i_kill));
-        c_reset_restart : cover (f_restarted && !fast_exit_q);
+        c_reset_restart : cover (f_restarted && !fast_exit_q && f_cycles != '0);
       end
     end
   end
@@ -353,9 +475,10 @@ module divider #(
         // kill returns idle next cycle. Done and result must remain stable
         // until accept or kill.
         if ($past(o_idle && i_start && !i_kill)) assert (state_q == ST_PREP);
-        if ($past(state_q == ST_PREP && !i_kill && is_fast_path)) assert (done_q);
-        if ($past(state_q == ST_PREP && !i_kill && !is_fast_path)) assert (state_q == ST_ALIGN);
-        if ($past(state_q == ST_ALIGN && !i_kill)) assert (running_q);
+        if ($past(state_q == ST_PREP && !i_kill && is_prep_done)) assert (done_q);
+        if ($past(state_q == ST_PREP && !i_kill && !is_prep_done)) assert (state_q == ST_ALIGN);
+        if ($past(state_q == ST_ALIGN && !i_kill && pow2_q)) assert (done_q);
+        if ($past(state_q == ST_ALIGN && !i_kill && !pow2_q)) assert (running_q);
         if ($past(running_q && steps_left_q != '0 && !i_kill)) assert (running_q);
         if ($past(running_q && steps_left_q == '0 && !i_kill)) assert (done_q);
         if ($past(o_idle && !i_start)) assert (o_idle);
@@ -365,6 +488,9 @@ module divider #(
       end
       cover (done_q && f_word && o_result[WIDTH-1]);
       cover (done_q && !f_word && o_result == {1'b1, {(WIDTH - 1) {1'b0}}});
+      cover (done_q && f_word && overflow_q && !rem_q);
+      cover (state_q == ST_ALIGN && !i_kill && pow2_q);
+      cover (state_q == ST_PREP && !i_kill && is_memo_hit);
     end
   end
 `endif

@@ -3702,7 +3702,7 @@ async def test_div_shim_end_to_end(dut: Any) -> None:
     await dut_if.step()
     dut_if.clear_rs_dispatch()
 
-    # The divider takes XLEN steps (64 at XLEN=64).
+    # Wait for the radix-4 divider completion within DIV_CDB_TIMEOUT_CYCLES.
     cdb = await wait_for_cdb(dut_if, max_cycles=DIV_CDB_TIMEOUT_CYCLES)
     assert cdb.tag == tag, f"CDB tag mismatch: got {cdb.tag}, expected {tag}"
     assert cdb.value == expected_quotient, (
@@ -5155,8 +5155,8 @@ async def test_mul_issues_past_waiting_div(dut: Any) -> None:
     dut_if.set_fu_ready(RS_MUL, False)
     dut_if.set_commit_hold(True)
 
-    # Use operands with MSB set so the Radix-4 divider runs its full 32 cycles,
-    # ensuring the MUL finishes long before the first divide completes.
+    # Use operands with MSB set so the Radix-4 divider runs 31 RUN steps
+    # (floor((64 - 4) / 2) + 1), ensuring the MUL finishes long before either divide.
     div1_src = (1 << 63) | 1000
     div2_src = (1 << 63) | 2000
     ops = [

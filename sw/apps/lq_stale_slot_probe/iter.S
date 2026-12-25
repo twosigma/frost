@@ -74,14 +74,14 @@
 
     .macro REPEAT_DIV0 n
     .if \n
-    div  t0, t0, s11
+    divu t4, t4, t5
     REPEAT_DIV0 "(\n - 1)"
     .endif
     .endm
 
     .macro REPEAT_DIV n
     .if \n
-    div  t2, t2, s11
+    divu t4, t4, t5
     REPEAT_DIV "(\n - 1)"
     .endif
     .endm
@@ -152,13 +152,26 @@ lq_stale_run:
 
     andi t1, a0, 1
     andi s1, a0, 2
-    mv   t0, t1
-    REPEAT_DIV0 STALE_B1_DIV_CHAIN /* B1's condition: bit 0 behind a divide chain */
+    li   t5, 1
+    slli t5, t5, 63
+    or   t4, s6, t5             /* distinct MSB-set dividend per iteration */
+    li   t5, 3
+    REPEAT_DIV0 STALE_B1_DIV_CHAIN /* B1's condition: bit 0 behind a changing /3 divide chain */
+    sltu t4, t4, zero           /* always 0 while preserving data dependency on t4 */
+    or   t0, t1, t4
     bnez t0, .Larm_y            /* B1 */
 
     /* ---- arm X ---- */
     addi t2, a1, 64
+    .if STALE_A_DIV_CHAIN
+    li   t5, 1
+    slli t5, t5, 63
+    or   t4, s6, t5
+    li   t5, 3
     REPEAT_DIV STALE_A_DIV_CHAIN /* t2 stays blk+64, ready one chain later */
+    sltu t4, t4, zero
+    or   t2, t2, t4
+    .endif
     REPEAT_MUL STALE_A_MUL_CHAIN
     REPEAT_FILL STALE_A_FILLERS /* independent fillers push A1..A3's tags past B2's */
     ld   s8, 0(t2)              /* A1 */

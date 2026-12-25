@@ -67,7 +67,9 @@
         "brev8",
         "pack",
         "packh",
-        "packw"
+        "packw",
+        "xperm4",
+        "xperm8"
       ],
       "privilege": [
         "ebreak",

@@ -25,6 +25,7 @@ SWITCH = "FROST_VEC_FP_ROLLING"
 PAIR = "FROST_DOT_FP_PAIR"
 DOTS_OFF = "FROST_VECTOR_DOT4=0"
 BF16 = "FROST_VECTOR_ZVFBFMIN=1"
+BF16_OFF = ("FROST_VECTOR_ZVFBFMIN=0", "FROST_VECTOR_ZVFBFWMA=0")
 BF16_ROLLING = "FROST_VECTOR_BF16_ROLLING"
 
 
@@ -137,21 +138,20 @@ def test_options_need_vlen_256(vector: int, vlen: int) -> None:
     """Reject each option on a core that would leave out its hardware."""
     assert core_errors(vector, vlen, (f"{SWITCH}=0", f"{PAIR}=0")) == []
     for name in (SWITCH, PAIR, BF16_ROLLING):
-        # The BF16 switches have their own check for a missing vector unit.
-        needs = (BF16,) if name == BF16_ROLLING and vector else ()
-        errors = core_errors(vector, vlen, (f"{name}=1", *needs))
+        errors = core_errors(vector, vlen, (f"{name}=1",))
         own = [x for x in errors if x.startswith(f"{name}=1 requires")]
         assert len(own) == 1, errors
-        assert len(errors) == 1 + (name == BF16_ROLLING and not vector), errors
+        assert len(errors) == 1, errors
 
 
 def test_option_prerequisites() -> None:
     """At VLEN 256, reject only a missing packed dot or BF16 prerequisite."""
     assert core_errors(1, 256, ()) == []
     both = (f"{SWITCH}=1", f"{PAIR}=1")
+    assert core_errors(1, 256, (f"{BF16_ROLLING}=1",)) == []
     assert core_errors(1, 256, (*both, BF16, f"{BF16_ROLLING}=1")) == []
     assert core_errors(1, 256, (f"{SWITCH}=1", DOTS_OFF)) == []
     (error,) = core_errors(1, 256, (*both, DOTS_OFF))
     assert error.startswith(f"{PAIR}=1 requires packed dots")
-    (error,) = core_errors(1, 256, (f"{BF16_ROLLING}=1",))
+    (error,) = core_errors(1, 256, (*BF16_OFF, f"{BF16_ROLLING}=1"))
     assert error.startswith("Invalid BF16 switches")

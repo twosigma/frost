@@ -17,19 +17,29 @@
 The PC controller remains inside the real IF instance. Other child boundaries
 are shared arbitrary inputs, and every value sent to them is compared. The
 proof pairs all stored state without assumptions about reachable states.
+
+The pinned reference commit (0e1469953) predates the split of
+fetch_pc_decoupled.i_span_btb_fire into i_f0_span_btb_fire and
+i_collapsed_span_btb_fire (commit 067ef4871); the comparison last passed at
+8f9188a5f.
 """
 
 import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+# Pinned historical if_stage.sv reference (last proved against fetch_pc_decoupled
+# at 8f9188a5f, before 067ef4871 split i_span_btb_fire into live and collapsed ports).
 REFERENCE = "0e1469953642bd1ccc16a1872f3443df3b4f76fa"
+LAST_COMPATIBLE_COMMIT = "8f9188a5f"
 IF = "hw/rtl/cpu_and_mem/cpu/if_stage/if_stage.sv"
+FETCH_PC = "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_pc_decoupled.sv"
 sys.path.insert(0, str(ROOT / "tests"))
 from test_yosys_equivalence import (  # noqa: E402
     check_interface,
@@ -39,12 +49,41 @@ from test_yosys_equivalence import (  # noqa: E402
 from slang_frontend import top_cases, UNROLL_LIMIT  # noqa: E402
 
 
+def check_reference_interface(root=ROOT):
+    """Verify the pinned reference commit is present and port-compatible with HEAD."""
+    check = subprocess.run(
+        ["git", "rev-parse", "--verify", f"{REFERENCE}^{{commit}}"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if check.returncode != 0:
+        raise RuntimeError(
+            f"pinned reference commit {REFERENCE} is not present in git history"
+        )
+    ref_if = subprocess.check_output(
+        ["git", "show", f"{REFERENCE}:{IF}"], cwd=root
+    ).decode()
+    fetch_pc_text = (root / FETCH_PC).read_text()
+    if re.search(r"\.i_span_btb_fire\s*\(", ref_if) and not re.search(
+        r"\bi_span_btb_fire\b", fetch_pc_text
+    ):
+        raise RuntimeError(
+            f"pinned reference {REFERENCE[:9]} ({IF}) connects .i_span_btb_fire "
+            f"on fetch_pc_decoupled, which is absent in {FETCH_PC} "
+            f"(split into i_f0_span_btb_fire and i_collapsed_span_btb_fire after "
+            f"{LAST_COMPATIBLE_COMMIT}); update REFERENCE or check out "
+            f"{LAST_COMPATIBLE_COMMIT} to run this comparison"
+        )
+
+
 def prove(mutation=False, external_tage_fold=False, btb_bits=8):
     """Prove the complete transition, including reset and inactive payloads.
 
     The reference fixes its fast BTB at 256 entries. btb_bits gives both sides
     one index width: 8 for that size, 9 for 512 entries.
     """
+    check_reference_interface(ROOT)
     name = "mutation" if mutation else "reference"
     if external_tage_fold:
         name += "_external_fold"

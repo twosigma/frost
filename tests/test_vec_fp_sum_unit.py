@@ -191,20 +191,26 @@ LOOP_SWITCHES = (SWITCH, PAIR, "FROST_ZFBFMIN")
 
 def loop_cases(name: str) -> list[tuple[str | None, str, str]]:
     """Return (environment value or None, fileset definitions, expected result)."""
+    default = "1" if name == "FROST_ZFBFMIN" else "0"
+    other = "0" if default == "1" else "1"
     cases: list[tuple[str | None, str, str]] = [
-        # Without the environment variable the default, 0, is defined, and a
+        # Without the environment variable the default is defined, and a
         # fileset definition must agree with it.
-        (None, "", f"{name}=0"),
-        (None, f"{name}=0", f"{name}=0"),
-        (None, f"{name}=0 {name}=0", f"{name}=0 {name}=0"),
-        (None, f"{name}=1", "error"),
+        (None, "", f"{name}={default}"),
+        (None, f"{name}={default}", f"{name}={default}"),
+        (
+            None,
+            f"{name}={default} {name}={default}",
+            f"{name}={default} {name}={default}",
+        ),
+        (None, f"{name}={other}", "error"),
         (None, name, "error"),
         (None, f"{name}=", "error"),
         (None, f"{name}=2", "error"),
         (None, f"{name}=01", "error"),
         (None, f"{name}=0 {name}=1", "error"),
         # Other definitions, also with a longer name, pass through.
-        (None, f"OTHER {name}X=2", f"OTHER {name}X=2 {name}=0"),
+        (None, f"OTHER {name}X=2", f"OTHER {name}X=2 {name}={default}"),
         ("1", "OTHER", f"OTHER {name}=1"),
         # With the environment variable both sources must agree.
         ("0", "", f"{name}=0"),
