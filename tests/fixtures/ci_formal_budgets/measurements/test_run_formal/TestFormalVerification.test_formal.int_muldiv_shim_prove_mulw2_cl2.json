@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[int_muldiv_shim_prove_mulw2_cl2]": {
+    "seconds": 2.6,
+    "source": "local-two-stage-mulw",
+    "memory_peak_bytes": 435939328,
+    "memory_source": "local-two-stage-mulw"
+  }
+}

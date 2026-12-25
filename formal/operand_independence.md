@@ -123,6 +123,11 @@ execution; decompression has no data-register inputs.
 | XPERM4, XPERM8; scalar AES, SHA-256, SHA-512, SM3, SM4; entropy-source CSR | Not implemented by this core; no passing execution claim |
 | RV32-only AES/SHA forms, ZIP and UNZIP | Outside this RV64 implementation |
 
+`int_muldiv_shim`'s `MULW_TWO_STAGE=1` replaces the 32-bit word multiplier with
+`mul_low_half`. Its proof leaves both operands free in every cycle and shows a
+valid result exactly two cycles after each launch that no reset cancels, so
+MULW's latency depends on neither operand there either.
+
 Division/remainder, memory, conditional branches, ordinary CSR accesses and
 general floating-point arithmetic are outside the scalar Zkt list; the seed
 CSR exception is listed above. In particular,

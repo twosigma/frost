@@ -20,13 +20,19 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import astuple, dataclass
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 from _pytest.mark.expression import Expression
 
 from ci_matrix import expand_matrix, workflow, workflow_jobs
-from ci_sim_models import group, settings
+from ci_sim_models import (
+    IMAGE_DEFAULT_SIM_CXX,
+    group,
+    normalize_simulation_compiler,
+    settings,
+)
 from ci_sim_reuse import Checkout, KeyMaker, SimulationJob, main_plan, push_context
 from ci_verilator import aperture_matrix, job_matrix
 from rvv_ci import SLICES, matrix as rvv_matrix
@@ -108,12 +114,22 @@ def registry_tests(row: dict) -> list[str]:
 
 
 def config_for(test: CocotbRunConfig, env: dict[str, str]) -> dict[str, str]:
-    """Apply the registry overrides to the environment of this job."""
-    env = {**env, **dict(test.extra_env)}
-    env["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
-        (*test.verilator_extra_args, env.get("FROST_VERILATOR_EXTRA_ARGS", ""))
+    """Apply the registry overrides to the environment of this job.
+
+    The plan runs outside the image, so it names the compiler instead of
+    looking for one on PATH: FROST_SIM_CXX, or clang++ when unset or empty.
+    """
+    merged = {**env, **dict(test.extra_env)}
+    raw_compiler = merged.get("FROST_SIM_CXX", os.environ.get("FROST_SIM_CXX", ""))
+    if isinstance(raw_compiler, str) and not raw_compiler.strip(" \t\n\r\v\f"):
+        compiler = IMAGE_DEFAULT_SIM_CXX
+    else:
+        compiler = normalize_simulation_compiler(raw_compiler)
+    merged["FROST_SIM_CXX"] = compiler
+    merged["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
+        (*test.verilator_extra_args, merged.get("FROST_VERILATOR_EXTRA_ARGS", ""))
     ).strip()
-    return settings(test.hdl_toplevel_module, env)
+    return settings(test.hdl_toplevel_module, merged)
 
 
 def cocotb_jobs(

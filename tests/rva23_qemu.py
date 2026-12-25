@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import gzip
 import hashlib
 import json
@@ -27,11 +28,24 @@ import shutil
 import struct
 import subprocess
 import time
-from pathlib import Path
+import zlib
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-from rva23_linux import MATRIX, ROOT, LOADERS, digest, debian_kernel as kernel
+from rva23_linux import (
+    FIXTURE,
+    LOADERS,
+    MATRIX,
+    ROOT,
+    _load_strict_json,
+    _loads_strict_json,
+    debian_kernel as kernel,
+    digest,
+)
 from cocotb_tests.rva23_u_state import owner_bytes
+
+EXPECTED_LOADER_SEQUENCE = (0, 1, 0, 0, 2, 0, 0)
+FIXTURE_SYMBOLS = ("state_ready",)
 
 QEMU = Path("/usr/local/bin/qemu-system-riscv64")
 CELLS = ["-".join(cell) for cell in MATRIX]
@@ -145,7 +159,8 @@ def file_info(path: Path) -> dict[str, Any]:
 def bundle(manifest: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     """Require a closed artifact set and the canonical v2 dispatch encoding."""
     b = manifest.parent
-    data = json.loads(manifest.read_bytes())
+    data = _load_strict_json(manifest)
+    assert isinstance(data, dict), "manifest must be an object"
     assert data["libc"] in LOADERS
     expected = dict(
         version=2,
@@ -159,7 +174,8 @@ def bundle(manifest: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     assert (
         manifest.read_bytes() == json.dumps(expected, separators=(",", ":")).encode()
     ), "manifest"
-    audit = json.loads((b / "audit.json").read_bytes())
+    audit = _load_strict_json(b / "audit.json")
+    assert isinstance(audit, dict), "audit must be an object"
     assert (
         audit["suite"] == data["suite"]
         and audit["libc"] == data["libc"]
@@ -493,6 +509,276 @@ def cell(
         frame(tokens)
 
 
+def _is_int(value: Any) -> bool:
+    """Accept plain integers only, rejecting booleans."""
+    return type(value) is int
+
+
+def expected_loader_diagnostic(cell: str, libc: str, soname: str = FIXTURE) -> str:
+    """Return the C-locale primary loader message for a missing direct dependency."""
+    if libc == "musl":
+        return (
+            f"Error loading shared library {soname}: "
+            f"No such file or directory (needed by /{cell})"
+        )
+    if libc == "glibc":
+        return (
+            f"/{cell}: error while loading shared libraries: {soname}: "
+            "cannot open shared object file: No such file or directory"
+        )
+    raise AssertionError(f"unsupported libc {libc!r}")
+
+
+def _decode_loader_message(message: Any) -> str:
+    """Decode bounded lowercase-or-uppercase hex loader stderr as UTF-8."""
+    assert isinstance(message, str), "loader diagnostic encoding"
+    try:
+        raw = bytes.fromhex(message)
+    except ValueError as exc:
+        raise AssertionError("loader diagnostic hex") from exc
+    assert raw.hex() == message.lower(), "loader diagnostic hex"
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise AssertionError("loader diagnostic encoding") from exc
+
+
+def _parse_proc_maps(maps: str) -> list[tuple[str, str]]:
+    """Return (perms, pathname) for every absolute file-backed /proc/<pid>/maps row."""
+    entries: list[tuple[str, str]] = []
+    for line in maps.splitlines():
+        if not line:
+            continue
+        parts = line.split(None, 5)
+        assert len(parts) >= 5, "malformed maps line"
+        if len(parts) == 6 and parts[5].startswith("/"):
+            entries.append((parts[1], parts[5]))
+    return entries
+
+
+def verify_loader_attempts(
+    cell: str,
+    libc: str,
+    attempts: Any,
+    *,
+    soname: str = FIXTURE,
+    fixture_symbols: tuple[str, ...] = FIXTURE_SYMBOLS,
+    observations: Any = None,
+    expected_root: str | None = None,
+    expected_exes: dict[int, tuple[str, str]] | None = None,
+    expected_libraries: set[str] | None = None,
+    expected_root_files: dict[str, str] | None = None,
+) -> None:
+    """Discriminate missing-interpreter ENOENT from missing-DSO loader failure."""
+    assert isinstance(attempts, list), "loader attempts"
+    assert len(attempts) == len(EXPECTED_LOADER_SEQUENCE), "loader attempt count"
+    for entry in attempts:
+        assert isinstance(entry, (list, tuple)) and len(entry) == 7, "loader entry"
+        assert _is_int(entry[0]), "loader attempt kind"
+    assert [a[0] for a in attempts] == list(EXPECTED_LOADER_SEQUENCE), (
+        "loader attempt order"
+    )
+    if observations is not None:
+        assert isinstance(observations, list) and len(observations) == len(attempts), (
+            "loader observations"
+        )
+    primary = expected_loader_diagnostic(cell, libc, soname)
+    sym_alt = "|".join(re.escape(sym) for sym in fixture_symbols)
+    secondary = (
+        re.compile(
+            rf"Error relocating /{re.escape(cell)}: (?:{sym_alt}): symbol not found"
+        )
+        if fixture_symbols
+        else None
+    )
+    expected_lib_map = (
+        {
+            f"{expected_root}{rel}": sha
+            for rel, sha in expected_root_files.items()
+            if rel.startswith("/lib/")
+        }
+        if expected_root and expected_root_files is not None
+        else None
+    )
+    for idx, (kind, pid, status, count, why, events, message) in enumerate(attempts):
+        assert all(_is_int(v) for v in (pid, status, count, why, events)), (
+            "loader attempt fields"
+        )
+        assert pid > 0, "loader pid"
+        obs = observations[idx] if observations is not None else None
+        if kind == 0:
+            assert status == 0, f"working control status={status}"
+            assert (count, why, events) == (0, 0, 1), "working control exec"
+            assert _decode_loader_message(message) == "", "unexpected loader diagnostic"
+            if observations is not None:
+                assert isinstance(obs, dict) and set(obs) == {
+                    "maps",
+                    "libraries",
+                    "exe",
+                }, "working control observation"
+                assert (
+                    expected_root and expected_exes and expected_libraries is not None
+                )
+                bin_name, bin_sha = expected_exes[idx]
+                assert obs["exe"] == bin_sha, "working control exe digest"
+                maps = _decode_loader_message(obs["maps"])
+                map_entries = _parse_proc_maps(maps)
+                exec_paths = {path for perms, path in map_entries if "x" in perms}
+                exe_path = f"{expected_root}/{bin_name}"
+                assert exe_path in exec_paths, "working control executable map"
+                exec_dso_paths = {
+                    path for path in exec_paths if ".so" in PurePosixPath(path).name
+                }
+                libs = obs["libraries"]
+                assert isinstance(libs, list), "working control libraries"
+                if idx in (2, 5):
+                    assert libs == [], "static twin mapped libraries"
+                    assert not exec_dso_paths, "static twin executable DSO mapping"
+                else:
+                    reported_by_path: dict[str, str] = {}
+                    for item in libs:
+                        assert isinstance(item, (list, tuple)) and len(item) == 2, (
+                            "working control library entry"
+                        )
+                        lib_path = _decode_loader_message(item[0])
+                        lib_sha = item[1]
+                        assert isinstance(lib_sha, str), (
+                            "working control library digest"
+                        )
+                        assert lib_path.startswith(expected_root + "/"), (
+                            "library resolved outside private root"
+                        )
+                        assert lib_path in exec_paths, (
+                            "working control library not executable in maps"
+                        )
+                        if lib_path in reported_by_path:
+                            assert reported_by_path[lib_path] == lib_sha, (
+                                "working control library path-digest mismatch"
+                            )
+                        reported_by_path[lib_path] = lib_sha
+                    assert set(reported_by_path) == exec_dso_paths, (
+                        "working control executable DSO map inventory mismatch"
+                    )
+                    if expected_lib_map is not None:
+                        assert reported_by_path == expected_lib_map, (
+                            "working control library path-digest mismatch"
+                        )
+                    assert set(reported_by_path.values()) == expected_libraries, (
+                        "working control library identity"
+                    )
+            continue
+        if observations is not None:
+            assert obs is None, "negative loader control reached main"
+        if kind == 1:
+            assert status == 127 << 8, f"missing interpreter status={status}"
+            assert (count, why, events) == (4, errno.ENOENT, 0), (
+                f"missing interpreter exec count={count} why={why} events={events}"
+            )
+            assert _decode_loader_message(message) == "", (
+                "unexpected missing-interpreter loader diagnostic"
+            )
+            continue
+        # Missing direct DT_NEEDED fixture DSO: execve succeeds (EOF + exec witness)
+        # and the dynamic linker exits normally with 127 and C-locale ENOENT stderr.
+        if count == 8:
+            raise AssertionError(
+                f"missing DSO received pre-exec error packet errno={why}"
+            )
+        if count == 4:
+            raise AssertionError(
+                f"missing DSO received execve error packet errno={why}"
+            )
+        assert count == 0 and why == 0, (
+            f"missing DSO requires EOF on exec-error pipe (count={count} why={why})"
+        )
+        assert status == 127 << 8, (
+            f"missing DSO requires normal exit 127 (status={status})"
+        )
+        assert events == 1, (
+            f"missing DSO requires one same-PID exec witness (events={events})"
+        )
+        msg = _decode_loader_message(message)
+        assert msg.endswith("\n"), "loader diagnostic truncated"
+        lines = msg[:-1].split("\n")
+        assert lines and lines[0] == primary, "loader diagnostic mismatch"
+        if libc == "glibc":
+            assert len(lines) == 1, "unexpected extra glibc loader diagnostic"
+        else:
+            for extra in lines[1:]:
+                assert secondary is not None and secondary.fullmatch(extra), (
+                    "unexpected secondary musl loader diagnostic"
+                )
+
+
+def verify_loader_record(
+    record: dict[str, Any], data: dict[str, Any], audit: dict[str, Any]
+) -> None:
+    """Bind private-root staged files and working-control live maps to the bundle."""
+    cell = record["cell"]
+    libc = data["libc"]
+    twin = cell.removesuffix("-pie") + "-static"
+    root_path = _decode_loader_message(record["root"])
+    assert re.fullmatch(r"/tmp/rva23-[0-9]+", root_path), "private root path"
+    expected_root_files: dict[str, str] = {
+        LOADERS[libc]: audit["libraries"][LOADERS[libc]],
+        f"/lib/{FIXTURE}": data["fixture"],
+    }
+    if libc == "glibc":
+        expected_root_files["/lib/libc.so.6"] = audit["libraries"]["libc.so.6"]
+    expected_root_files[f"/{cell}"] = audit["artifacts"][cell]["sha256"]
+    expected_root_files[f"/{twin}"] = audit["artifacts"][twin]["sha256"]
+    root_files = record["root_files"]
+    assert isinstance(root_files, list), "private root files"
+    actual_root_files: dict[str, str] = {}
+    for entry in root_files:
+        assert isinstance(entry, (list, tuple)) and len(entry) == 2, "root file entry"
+        rel_path = _decode_loader_message(entry[0])
+        sha256 = entry[1]
+        assert isinstance(sha256, str) and rel_path not in actual_root_files, (
+            "duplicate private root file"
+        )
+        actual_root_files[rel_path] = sha256
+    assert actual_root_files == expected_root_files, "private root file identity"
+    checks = record["checks"]
+    assert isinstance(checks, list) and len(checks) == len(EXPECTED_LOADER_SEQUENCE), (
+        "loader checks"
+    )
+    attempts = []
+    observations = []
+    for item in checks:
+        assert isinstance(item, dict) and set(item) == {
+            "kind",
+            "pid",
+            "obs",
+            "attempt",
+        }, "loader check entry"
+        attempt = item["attempt"]
+        assert (
+            isinstance(attempt, (list, tuple))
+            and len(attempt) == 7
+            and _is_int(item["kind"])
+            and _is_int(item["pid"])
+            and item["kind"] == attempt[0]
+            and item["pid"] == attempt[1]
+        ), "loader check identity"
+        attempts.append(attempt)
+        observations.append(item["obs"])
+    pie_exe = (cell, audit["artifacts"][cell]["sha256"])
+    twin_exe = (twin, audit["artifacts"][twin]["sha256"])
+    expected_exes = {0: pie_exe, 2: twin_exe, 3: pie_exe, 5: twin_exe, 6: pie_exe}
+    expected_libs = set(audit["libraries"].values()) | {data["fixture"]}
+    verify_loader_attempts(
+        cell,
+        libc,
+        attempts,
+        observations=observations,
+        expected_root=root_path,
+        expected_exes=expected_exes,
+        expected_libraries=expected_libs,
+        expected_root_files=expected_root_files,
+    )
+
+
 def transcript(raw: bytes, manifest: Path, lock: dict[str, Any]) -> None:
     """Require exactly one discovery, ordered matrix and terminal per boot.
 
@@ -501,7 +787,13 @@ def transcript(raw: bytes, manifest: Path, lock: dict[str, Any]) -> None:
     timebase from its own discovery record.
     """
     data, audit = bundle(manifest)
-    rows = [json.loads(s) for s in raw.splitlines()]
+    raw_lines = raw.splitlines()
+    assert raw_lines, "no records"
+    rows = [
+        _loads_strict_json(s.decode("utf-8"), f"state[{n}]")
+        for n, s in enumerate(raw_lines)
+    ]
+    assert all(isinstance(r, dict) for r in rows), "state record must be an object"
     for n, r in enumerate(rows):
         assert (r["seq"], r["manifest"], r["mode"], r["run"]) == (
             n,
@@ -525,7 +817,13 @@ def transcript(raw: bytes, manifest: Path, lock: dict[str, Any]) -> None:
         )
         assert all(r["stage"] != "disabled" for r in rows), "emulator-only row"
         assert d["hwcap"] & (1 << 21), "launcher HWCAP"
-        assert d["root"] and d["firmware"] and d["vector_control"] >= 0, "provenance"
+        assert (
+            isinstance(d.get("root"), str)
+            and re.fullmatch(r"(?:[0-9a-fA-F]{2})+", d["root"])
+            and isinstance(d.get("firmware"), str)
+            and re.fullmatch(r"(?:[0-9a-fA-F]{2})+", d["firmware"])
+            and d["vector_control"] >= 0
+        ), "provenance"
     else:
         assert bytes.fromhex(d["timebase"]) == timebase.to_bytes(4, "big")
     assert d["hart"] == 0 and d["online"] == 1 and d["launcher"] == data["launcher"]
@@ -569,25 +867,7 @@ def transcript(raw: bytes, manifest: Path, lock: dict[str, Any]) -> None:
         ("loader", name) for name in CELLS[1::2]
     ]
     for r in loaders:
-        attempts = r["attempts"]
-        assert [a[0] for a in attempts] == [0, 1, 0, 0, 2, 0, 0]
-        for kind, pid, status, count, why, events, message in attempts:
-            assert pid > 0 and status == (127 << 8 if kind else 0)
-            assert (count, why, events) == ((4, 2, 0) if kind == 1 else (0, 0, 1))
-            msg = bytes.fromhex(message).decode()
-            if kind == 2:
-                expected = (
-                    "Error loading shared library libstatefixture.so: No such file or directory (needed by /"
-                    + r["cell"]
-                    + ")"
-                    if data["libc"] == "musl"
-                    else "/"
-                    + r["cell"]
-                    + ": error while loading shared libraries: libstatefixture.so: cannot open shared object file: No such file or directory"
-                )
-                assert msg == expected + "\n", "loader diagnostic"
-            else:
-                assert not msg
+        verify_loader_record(r, data, audit)
     rows = rows[:-5] + rows[-1:]
     stages = ["active", "policy", "fresh", "default", "inherit"] if on else ["off"]
     assert [(r["cell"], r["stage"]) for r in rows[1:-1]] == [
@@ -614,7 +894,9 @@ def verify_single_boot(
     raw = records.read_bytes()
     lines = raw.splitlines()
     assert lines, "no records"
-    run = json.loads(lines[0])["run"]
+    first = _loads_strict_json(lines[0].decode("utf-8"), f"{records}:1")
+    assert isinstance(first, dict), "state discovery record must be an object"
+    run = first["run"]
     assert re.fullmatch("[0-9a-f]{32}-deployed", run), "run"
     assert nonce is None or run == nonce + "-deployed", "nonce"
     transcript(raw, manifest, dict(mode="deployed", run=run))
@@ -628,8 +910,11 @@ def verify_pair(manifest: Path, records: Path) -> None:
     shared = None
     for leg, limit in LIMITS.items():
         out = work / leg
-        lock = json.loads((out / "inputs.json").read_bytes())
-        receipt = json.loads((out / "receipt.json").read_bytes())
+        lock = _load_strict_json(out / "inputs.json")
+        receipt = _load_strict_json(out / "receipt.json")
+        assert isinstance(lock, dict) and isinstance(receipt, dict), (
+            "paired metadata must be objects"
+        )
         assert (
             receipt["lock"] == digest(out / "inputs.json")
             and receipt["exit"] == 0
@@ -726,11 +1011,18 @@ def run_pair(manifest: Path, work: Path, root: Path, image: str) -> None:
     for leg in LIMITS:
         out = work / leg
         receipt = out / "receipt.json"
-        r = json.loads(receipt.read_bytes())
+        r = _load_strict_json(receipt)
         try:
             (out / "run.jsonl").write_bytes(extract((out / "console").read_bytes()))
             r["logs"]["run.jsonl"] = digest(out / "run.jsonl")
-        except (AssertionError, ValueError, OSError, IndexError, EOFError) as exc:
+        except (
+            AssertionError,
+            ValueError,
+            OSError,
+            IndexError,
+            EOFError,
+            zlib.error,
+        ) as exc:
             r["decode_error"] = str(exc)
         receipt.write_bytes(canonical(r))
     verify_pair(manifest, work / "on/run.jsonl")

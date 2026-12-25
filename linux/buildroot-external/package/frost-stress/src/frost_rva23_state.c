@@ -325,8 +325,11 @@ static void tags(void)
 int main(int argc, char **argv)
 {
     CHECK((argc == 2 || argc == 3) && sched_getcpu() == 0);
-    if (!strcmp(argv[1], "loader"))
+    if (!strcmp(argv[1], "loader")) {
+        if (argc == 3 && !strcmp(argv[2], "stop"))
+            CHECK(!raise(SIGSTOP));
         return 0;
+    }
     CHECK(argc == 3 && !CTL(56, 0));
     int fd = atoi(argv[2]);
     struct first_gate *gate = map_gate(fd);
