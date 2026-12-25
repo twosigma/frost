@@ -4498,8 +4498,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
 
     # addr_y sits in the cached tier [0x8000_0000, 0xC000_0000): its drain is
     # a slow-tier write, which is what i_slow_write_inflight models below.
-    # addr_x is a plain BRAM address (non-MMIO quadrant 00, non-cached) so
-    # sq_commit_check_block (cached-region interlock) never gates the probe.
+    # addr_x is a plain BRAM address (non-MMIO quadrant 00, non-cached).
     addr_y = 0x8000_0100
     data_y0 = 0x0BAD_5EED
     data_y1 = 0x0BAD_F00D

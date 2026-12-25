@@ -2186,7 +2186,7 @@ hits one cycle after capture with a disjoint store and two cycles after
 capture with a buffer veto. A matching store forwards over the warm hit.
 Cases include unknown
 stores, partial-key aliases, PBMT overrides, faults, misaligned loads,
-coherence and commit holds, and tag reuse after a flush.
+a coherence cut and tag reuse after a partial flush.
 `cpu_top_writethrough` maps two Sv39 pages to one DDR page. It checks
 forwarding across aliases and an immediate L0 hit on a disjoint beat.
 

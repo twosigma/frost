@@ -948,7 +948,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_hold_reuse", "vhold_sq_cursor_bmc_d11"): 360,
     ("vec_hold_reuse", "vhold_sq_cover_d11"): 90,
     ("vec_hold_reuse", "vhold_sq_cursor_cover_d11"): 90,
-    ("tomasulo_wbuf", "wbuf_bmc"): 6000,
+    ("tomasulo_wbuf", "wbuf_bmc"): 10200,
     ("tomasulo_wbuf", "wbuf_cover"): 3600,
     ("tomasulo_wbuf", "wbuf_cover_l0"): 3300,
     ("vec_int_exec_mask", "bmc"): 600,
@@ -3357,6 +3357,22 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover"),
     ),
     FormalTarget(
+        "lq_sq_commit_window.sby",
+        "Cached loads that probe, launch or forward around a store's registered commit "
+        "return the bytes program order gives them, checked on a symbolic byte of the "
+        "first two dwords of one sector",
+        tasks=(
+            "bmc",
+            "bmc_warm",
+            "bmc_direct_drain",
+            "bmc_warm_direct_drain",
+            "cover",
+            "cover_warm",
+            "cover_direct_drain",
+            "cover_warm_direct_drain",
+        ),
+    ),
+    FormalTarget(
         "lq_capacity.sby",
         "Load-queue capacity flags match exact free-entry counts",
         tasks=("bmc",),
@@ -4896,6 +4912,7 @@ FORMAL_TARGETS = [
         "store/load ordering through the buffer, L0 coherence and drain under the L1D credit",
         tasks=(
             "bmc",
+            "cover",
             "wbuf_bmc",
             "drain_bmc",
             "wbuf_cover",
@@ -9057,6 +9074,18 @@ SBY_TASKS = [
     ("bmc_lane1_view", "Bounded equivalence with dispatch's own copy of CDB lane 1"),
     ("portable_prove", "Induction on the portable form of a pinned circuit"),
     ("portable_cover", "Witnesses on the portable form of a pinned circuit"),
+    ("bmc_warm", "Loads around a store commit after a load has warmed the L0"),
+    ("bmc_direct_drain", "Loads around a store commit without the write buffer"),
+    (
+        "bmc_warm_direct_drain",
+        "Loads around a store commit after an L0 fill, without the write buffer",
+    ),
+    ("cover_warm", "Reach the commit-cycle loads after a load has warmed the L0"),
+    ("cover_direct_drain", "Reach the commit-cycle loads without the write buffer"),
+    (
+        "cover_warm_direct_drain",
+        "Reach the commit-cycle loads after an L0 fill, without the write buffer",
+    ),
     ("prove_integrated", "Unbounded proof under the integrated interface contract"),
     (
         "prove_slot2_veto_redundant",

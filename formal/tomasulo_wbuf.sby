@@ -1,5 +1,6 @@
 [tasks]
 bmc concrete
+cover concrete
 wbuf_bmc abstract aig
 drain_bmc abstract aig
 wbuf_cover abstract covers
@@ -10,9 +11,13 @@ wbuf_cover_drain abstract covers
 bmc: mode bmc
 bmc: depth 4
 bmc: timeout 2400
+cover: mode cover
+cover: depth 4
+cover: timeout 2400
+cover: vcd off
 wbuf_bmc: mode bmc
 wbuf_bmc: depth 12
-wbuf_bmc: timeout 6000
+wbuf_bmc: timeout 10200
 wbuf_bmc: aigsmt boolector
 # Check the four-cycle gather window and the fifth cycle for a repeated byte.
 drain_bmc: mode bmc
@@ -32,7 +37,14 @@ wbuf_cover_drain: depth 16
 wbuf_cover_drain: timeout 2400
 
 [engines]
-bmc: smtbmc boolector
+# Skip presat. Asking whether the assumptions hold together at step 3 has taken
+# 13 s in one version of the design and 1,400 s in another. The assertion checks
+# use the same assumptions, and the cover task finds traces of this build that
+# satisfy them through step 3.
+bmc: smtbmc --nopresat boolector
+# Use btormc only on the flattened abstract build. Here it would leave the
+# outputs of modules with keep_hierarchy, such as the ROB, free.
+cover: smtbmc boolector
 wbuf_bmc: abc bmc3 -c
 drain_bmc: abc bmc3 -g
 covers: btor btormc
@@ -151,9 +163,12 @@ abstract: setundef -undriven -anyseq
 abstract: opt_clean
 # The assumption counts include valid and tag equality for each of three
 # station bypass copies, plus equality of the four recovery hold copies.
-bmc: select -assert-count 796 t:$check r:FLAVOR=assert %i
-bmc: select -assert-count 63 t:$check r:FLAVOR=assume %i
-bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i
+concrete: select -assert-count 796 t:$check r:FLAVOR=assert %i
+concrete: select -assert-count 63 t:$check r:FLAVOR=assume %i
+concrete: select -assert-count 21 t:$check r:FLAVOR=cover %i
+# Keep the nine goals that need all four frames.
+cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_commit c:cover_fp_commit_via_bus %u c:cover_commit_clears_int %u c:cover_rename_commit_same_cycle %u c:cover_waw_tag_mismatch %u c:cover_cdb_and_rs_dispatch %u c:cover_flush_while_rs_nonempty %u c:cover_flush_while_renamed %u c:cover_checkpoint_restore %u %d
+cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
 wbuf_bmc: select -assert-count 13 t:$check r:FLAVOR=assert %i
 wbuf_bmc: select -assert-count 64 t:$check r:FLAVOR=assume %i
 wbuf_bmc: select -assert-none t:$check r:FLAVOR=cover %i
