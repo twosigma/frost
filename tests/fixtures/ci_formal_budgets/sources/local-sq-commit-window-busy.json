@@ -1,0 +1,5 @@
+{
+  "local-sq-commit-window-busy": {
+    "description": "Registered runs in the pinned container on 2026-12-23, up to four at a time beside simulations on a busy shared host, of the commit-window change on an earlier base. Seconds are the wall time of the registered runner."
+  }
+}

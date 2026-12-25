@@ -1,0 +1,50 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+cover: depth 16
+timeout 600
+
+[engines]
+prove: abc pdr
+cover: smtbmc boolector
+
+[script]
+read_slang --single-unit --top bf16_lane_timing -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv bf16_lane_timing.sv
+hierarchy -top bf16_lane_timing
+script free_undefined.ys
+prep -top bf16_lane_timing -flatten
+select -assert-count 2 t:$check r:FLAVOR=assert %i
+select -assert-count 2 t:$check r:FLAVOR=cover %i
+memory_map -keepdc
+opt -fast -keepdc
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f_widen.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fd_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_format_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
+bf16_lane_timing.sv
+free_undefined.ys

@@ -132,8 +132,9 @@ isa_probe_rearm_vstart:
     ret
     .size isa_probe_rearm_vstart, .-isa_probe_rearm_vstart
 
-/* Draft 0.7 Zvdot4a8i. Add four signed byte products to the value in a2.
- * Save vstart through a3 before the vector move can clear it. */
+/* Zvqdotq vqdot.vv, also named vdot4a.vv (Zvdot4a8i). Add four signed byte
+ * products to the value in a2. Save vstart through a3 before the vector move
+ * can clear it. */
     .globl isa_probe_dot4_vdot4a_vv
     .type isa_probe_dot4_vdot4a_vv, @function
 isa_probe_dot4_vdot4a_vv:
@@ -146,7 +147,7 @@ isa_probe_dot4_vdot4a_vv:
     csrwi vstart, 0
     .globl isa_probe_dot4_insn
 isa_probe_dot4_insn:
-    .word 0xb2882c57     /* vdot4a.vv v24, v8, v16 */
+    .word 0xb2882c57     /* vqdot.vv v24, v8, v16 */
     csrr t0, vstart
     sd t0, 0(a3)
     vmv.x.s a0, v24

@@ -194,6 +194,22 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_stride_span", "prepare_bmc"): 5400,
     ("vec_head_stride_span", "prepare_cover"): 1200,
     ("vec_head_stride_span", "decode_prove"): 180,
+    ("vec_pair_bf16", "pair_first_bmc"): 7200,
+    ("vec_pair_bf16", "pair_last_bmc"): 7200,
+    ("bf16_mac_arith", "place_bmc"): 2430,
+    ("bf16_mac_arith", "sum_bmc"): 2430,
+    ("bf16_mac_arith", "round_0_bmc"): 2430,
+    ("bf16_mac_arith", "round_128_bmc"): 2430,
+    ("bf16_mac_arith", "round_256_bmc"): 2430,
+    ("bf16_mac_arith", "round_384_bmc"): 2430,
+    ("bf16_mac_arith", "tail_product_0_bmc"): 2430,
+    ("bf16_mac_arith", "tail_product_256_bmc"): 2430,
+    ("bf16_mac_arith", "tail_addend_0_bmc"): 2430,
+    ("bf16_mac_arith", "tail_addend_192_bmc"): 2430,
+    ("bf16_mac_arith", "align_0_bmc"): 2430,
+    ("bf16_mac_arith", "align_64_bmc"): 2430,
+    ("bf16_mac_arith", "align_128_bmc"): 2430,
+    ("bf16_mac_arith", "align_192_bmc"): 2430,
     ("vec_fp_handoff", "prove"): 600,
     ("vec_fp_handoff", "bmc"): 600,
     ("vec_fp_handoff", "cover"): 600,
@@ -278,7 +294,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_sector", "cover_ff"): 720,
     ("vec_sector", "cover_stride"): 720,
     ("coherent_local_atomic", "sc_bmc"): 3480,
-    ("lq_capture", "coh_lq_capture16_prove"): 240,
+    ("lq_capture", "coh_lq_capture16_prove"): 300,
     ("lq_units", "prove"): 180,
     ("lq_units", "cover"): 180,
     ("lq_units", "load_lanes_cover"): 180,
@@ -932,7 +948,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_hold_reuse", "vhold_sq_cursor_bmc_d11"): 360,
     ("vec_hold_reuse", "vhold_sq_cover_d11"): 90,
     ("vec_hold_reuse", "vhold_sq_cursor_cover_d11"): 90,
-    ("tomasulo_wbuf", "wbuf_bmc"): 6000,
+    ("tomasulo_wbuf", "wbuf_bmc"): 14340,
+    ("tomasulo_wbuf", "wbuf_unchecked_bmc"): 13080,
     ("tomasulo_wbuf", "wbuf_cover"): 3600,
     ("tomasulo_wbuf", "wbuf_cover_l0"): 3300,
     ("vec_int_exec_mask", "bmc"): 600,
@@ -2162,7 +2179,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "debug_go_pipeline.sby",
         "Registered debug GO holds its target until acknowledgement, reset, "
-        "deactivation or fatal stop, and the first halt waits for publication",
+        "deactivation, fatal stop or a resume's Debug Mode exit, and the first "
+        "halt waits for publication",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -3109,6 +3127,12 @@ FORMAL_TARGETS = [
         tasks=("bmc",),
     ),
     FormalTarget(
+        "store_wbuf_exclusion.sby",
+        "The write buffer's beat sets or its veto name every buffered store that "
+        "conflicts with a load and has left the store queue, by unbounded induction",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "store_wbuf_claim.sby",
         "Write-buffer merge credit identifies a nonzeroing drain to the same sector",
         tasks=("claim_bmc_d8", "claim_cover_d8", "claim_cover"),
@@ -3337,8 +3361,26 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_sq_exclusion.sby",
-        "Live SQ dependencies and byte disjointness across Sv39 aliases and slot reuse",
+        "Live SQ dependencies, buffered beats and byte disjointness across Sv39 aliases "
+        "and slot reuse",
         tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "lq_sq_commit_window.sby",
+        "Cached loads that probe, launch or forward around a store's registered commit "
+        "return the bytes program order gives them, checked on a symbolic byte of the "
+        "first two dwords of one sector, and the store's beat stays named until the "
+        "byte is in an L1D record",
+        tasks=(
+            "bmc",
+            "bmc_warm",
+            "bmc_direct_drain",
+            "bmc_warm_direct_drain",
+            "cover",
+            "cover_warm",
+            "cover_direct_drain",
+            "cover_warm_direct_drain",
+        ),
     ),
     FormalTarget(
         "lq_capacity.sby",
@@ -4898,7 +4940,9 @@ FORMAL_TARGETS = [
         "store/load ordering through the buffer, L0 coherence and drain under the L1D credit",
         tasks=(
             "bmc",
+            "cover",
             "wbuf_bmc",
+            "wbuf_unchecked_bmc",
             "drain_bmc",
             "wbuf_cover",
             "wbuf_cover_l0",
@@ -5452,6 +5496,52 @@ FORMAL_TARGETS = [
             "prove_fp_ckpt_hi",
             "cover",
         ),
+    ),
+    # Local BF16 checks. No CI job selects a target without CI tasks.
+    FormalTarget(
+        "bf16_mac_arith.sby",
+        "BF16 multiply-add results of the shared pipeline against exact integer sums",
+        tasks=(),
+        local_tasks=(
+            "place_bmc",
+            "sum_bmc",
+            "round_0_bmc",
+            "round_128_bmc",
+            "round_256_bmc",
+            "round_384_bmc",
+            "tail_product_0_bmc",
+            "tail_product_256_bmc",
+            "tail_addend_0_bmc",
+            "tail_addend_192_bmc",
+            "align_0_bmc",
+            "align_64_bmc",
+            "align_128_bmc",
+            "align_192_bmc",
+        ),
+    ),
+    FormalTarget(
+        "bf16_mac_pipe.sby",
+        "Multiply-add answers of the shared pipeline depend only on their own operands",
+        tasks=(),
+        local_tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "bf16_lane_timing.sby",
+        "Latency and acceptance of BF16 operations in the FP lane",
+        tasks=(),
+        local_tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_fp_modes.sby",
+        "One source of register addresses with shared ports and both read-aheads on",
+        tasks=(),
+        local_tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_pair_bf16.sby",
+        "BF16 before and after an FP instruction that shares the read ports",
+        tasks=(),
+        local_tasks=("pair_first_bmc", "pair_last_bmc"),
     ),
 ]
 
@@ -9013,6 +9103,18 @@ SBY_TASKS = [
     ("bmc_lane1_view", "Bounded equivalence with dispatch's own copy of CDB lane 1"),
     ("portable_prove", "Induction on the portable form of a pinned circuit"),
     ("portable_cover", "Witnesses on the portable form of a pinned circuit"),
+    ("bmc_warm", "Loads around a store commit after a load has warmed the L0"),
+    ("bmc_direct_drain", "Loads around a store commit without the write buffer"),
+    (
+        "bmc_warm_direct_drain",
+        "Loads around a store commit after an L0 fill, without the write buffer",
+    ),
+    ("cover_warm", "Reach the commit-cycle loads after a load has warmed the L0"),
+    ("cover_direct_drain", "Reach the commit-cycle loads without the write buffer"),
+    (
+        "cover_warm_direct_drain",
+        "Reach the commit-cycle loads after an L0 fill, without the write buffer",
+    ),
     ("prove_integrated", "Unbounded proof under the integrated interface contract"),
     (
         "prove_slot2_veto_redundant",
@@ -9712,6 +9814,10 @@ SBY_TASKS = [
     (
         "wbuf_bmc",
         "Write buffer at wrapper level: ordering, deferred L0 writes, lookup suppression and drains",
+    ),
+    (
+        "wbuf_unchecked_bmc",
+        "Write buffer at wrapper level: a load that skips the store check reads and fills current data",
     ),
     (
         "drain_bmc",
@@ -10719,6 +10825,40 @@ SBY_TASKS = [
     ("bf16_zero_cover", "BF16 zero reachability"),
     ("bf16_zero_prove", "BF16 zero induction"),
     ("bmc1", "Single-frame arithmetic and control invariants"),
+    ("place_bmc", "BF16 terms moved to a common power of two"),
+    ("sum_bmc", "BF16 exact and compact signed sums"),
+    ("round_0_bmc", "BF16 rounding of sums placed at bits 0 to 127"),
+    ("round_128_bmc", "BF16 rounding of sums placed at bits 128 to 255"),
+    ("round_256_bmc", "BF16 rounding of sums placed at bits 256 to 383"),
+    ("round_384_bmc", "BF16 rounding of sums placed at bits 384 to 506"),
+    (
+        "tail_product_0_bmc",
+        "BF16 products placed below bit 256 with a far smaller addend",
+    ),
+    (
+        "tail_product_256_bmc",
+        "BF16 products placed from bit 256 with a far smaller addend",
+    ),
+    (
+        "tail_addend_0_bmc",
+        "BF16 addends placed below bit 192 with a far smaller product",
+    ),
+    (
+        "tail_addend_192_bmc",
+        "BF16 addends placed from bit 192 with a far smaller product",
+    ),
+    ("align_0_bmc", "Multiply-add pipeline on BF16 operands, alignments 0 to 63"),
+    ("align_64_bmc", "Multiply-add pipeline on BF16 operands, alignments 64 to 127"),
+    ("align_128_bmc", "Multiply-add pipeline on BF16 operands, alignments 128 to 191"),
+    ("align_192_bmc", "Multiply-add pipeline on BF16 operands, alignments 192 to 256"),
+    (
+        "pair_first_bmc",
+        "BF16 after an instruction that shares the read ports, bounded checks",
+    ),
+    (
+        "pair_last_bmc",
+        "BF16 before an instruction that shares the read ports, bounded checks",
+    ),
 ]
 
 # The BF16 profile matrix is local until its bounds and run budgets are established.
@@ -30733,6 +30873,7 @@ def test_vector_memory_measured_allowances() -> None:
         in {
             "vec_fp_roll_unit",
             "vec_fp_roll_csr",
+            "vec_pair_bf16",
             "vec_pair_walk",
             "vec_head_stride_span",
         }
