@@ -238,7 +238,7 @@ def without(*rules: int, **features: bool) -> Machine:
 
 
 WEAKER = [
-    *(without(rule) for rule in sorted(RULES - {9, 10})),
+    *(without(rule) for rule in sorted(RULES - {9, 10, 12})),
     without(forwarding=False),
     without(atomicity=False),
     without(fetch_fence=False),
@@ -1056,6 +1056,123 @@ def test_load_of_data_that_was_cleaned_before_an_invalidate() -> None:
         ("load value", "sample", f"P0 {load} --rf--> sample n6 --differs-->"),
         (COHERENCE, "CoWR", f"P0 {load} --fr--> P0 sw x5,0(x6) --po-->"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("sequence", "expected"),
+    [
+        # A clean or flush after an invalidate cannot resurrect a discarded store.
+        (
+            "ori x5,x0,1; sw x5,0(x6); cbo.inval (x6); cbo.clean (x6); cbo.inval (x6); lw x7,0(x6)",
+            {0, 1},
+        ),
+        (
+            "ori x5,x0,1; sw x5,0(x6); cbo.inval (x6); cbo.flush (x6); cbo.inval (x6); lw x7,0(x6)",
+            {0, 1},
+        ),
+        # A later store followed by another inval preserves the pre-clean 0 choice too.
+        (
+            "ori x5,x0,1; sw x5,0(x6); cbo.inval (x6); cbo.clean (x6); "
+            "ori x8,x0,2; sw x8,0(x6); cbo.inval (x6); lw x7,0(x6)",
+            {0, 1, 2},
+        ),
+        # A clean before any invalidate permanently commits 1; later inval; clean; inval cannot bring back 0.
+        (
+            "ori x5,x0,1; sw x5,0(x6); cbo.clean (x6); "
+            "ori x8,x0,2; sw x8,0(x6); cbo.inval (x6); cbo.clean (x6); cbo.inval (x6); lw x7,0(x6)",
+            {1, 2},
+        ),
+        # A store after inval that is then cleaned commits 2 permanently.
+        (
+            "ori x5,x0,1; sw x5,0(x6); cbo.inval (x6); "
+            "ori x8,x0,2; sw x8,0(x6); cbo.clean (x6); cbo.inval (x6); lw x7,0(x6)",
+            {2},
+        ),
+    ],
+    ids=[
+        "inval-clean-inval",
+        "inval-flush-inval",
+        "inval-clean-store-inval",
+        "clean-store-inval-clean-inval",
+        "inval-store-clean-inval",
+    ],
+)
+def test_cbo_inval_clean_sequences_match_solver_and_checker(
+    sequence: str, expected: set[int]
+) -> None:
+    """The RVWMO solver and trace checker agree on mixed inval/clean/flush sequences."""
+    test = scratch("0:x6=x", [sequence], "0:x7=0")
+    solved = {outcome[0] for outcome in outcomes(test.program, test.observed)}
+    assert solved == expected
+
+    seen_outcomes: set[int] = set()
+    for execution in executions(test.program):
+        value = execution.outcome(test.observed)[0]
+        seen_outcomes.add(value)
+        recorded = Trace(execution)
+        for options in MODES:
+            report = recorded.check(options)
+            assert report.accepted, report.text()
+    assert seen_outcomes == expected
+
+    # Verify the checker rejects every value outside expected when forged on a trace.
+    base_exec = next(iter(executions(test.program)))
+    for forbidden in {0, 1, 2} - expected:
+        forged = Trace(base_exec)
+        forged.retired(0, "lw x7,0(x6)")["rd_wdata"] = hex(forbidden)
+        for options in MODES:
+            report = forged.check(options)
+            assert not report.accepted, f"checker accepted forbidden {forbidden}"
+
+
+@pytest.mark.parametrize(
+    ("init", "columns", "condition", "expected"),
+    [
+        # Single-hart non-coherent read after inval; clean can observe initial 0 or 1.
+        (
+            "0:x6=x",
+            [
+                "ori x5,x0,1; sw x5,0(x6); cbo.inval (x6); cbo.clean (x6); ncread x7,0(x6)"
+            ],
+            "0:x7=0",
+            {(0,), (1,)},
+        ),
+        # Ordered device reading y then ncread(x) after W(x,1); inval(x); clean(x); fence w,w; W(y,1)
+        # can still observe (1, 0) because clean after inval cannot resurrect the discarded store.
+        (
+            "0:x6=x; 0:x8=y; 1:x6=y; 1:x8=x",
+            [
+                "ori x5,x0,1; sw x5,0(x6); cbo.inval (x6); cbo.clean (x6); fence w,w; sw x5,0(x8)",
+                "#lw x5,0(x6); ncread x7,0(x8)",
+            ],
+            "1:x5=1 /\\ 1:x7=0",
+            {(0, 0), (0, 1), (1, 0), (1, 1)},
+        ),
+    ],
+    ids=["inval-clean-ncread", "ordered-device-inval-clean-ncread"],
+)
+def test_cbo_inval_clean_ncread_outcomes_in_solver(
+    init: str,
+    columns: list[str],
+    condition: str,
+    expected: set[tuple[int, ...]],
+) -> None:
+    """Solver-only ncread checks: clean after inval cannot resurrect a discarded store."""
+    test = scratch(init, columns, condition)
+    solved = set(outcomes(test.program, test.observed))
+    assert solved == expected
+
+
+def test_rule12_machine_matches_rvwmo() -> None:
+    """PPO rule 12 always holds in the solver because forwarding needs store operands."""
+    assert 12 not in {
+        rule for m in WEAKER for rule in (RULES - m.rules) if len(RULES - m.rules) == 1
+    }
+    for name in ("LB+data+po", "MP+fence.w.w+addr", "CoWR"):
+        program = SUITE[name].program
+        assert {observable(e) for e in executions(program, without(12))} == {
+            observable(e) for e in executions(program, RVWMO)
+        }
 
 
 def test_dependencies_come_from_the_instruction_words() -> None:
