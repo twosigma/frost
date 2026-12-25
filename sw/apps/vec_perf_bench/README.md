@@ -69,12 +69,15 @@ across aligned operand registers and overlapping admission recovers
 moves through the group ALU recovers `layernorm_f32_n64` at VLEN 512
 (1,545 vector cycles against 1,614 scalar). Continuous integer multiply
 and reduction feed recovers `dot_i32_wrap_n64` and `dot_i32_vmacc_n64`
-at VLEN 128 and 256. Both beat 287 scalar cycles at each width. The list
-now has 50 entries (`19/18/13` by VLEN). Sector runs recover
+at VLEN 128 and 256. Both beat 287 scalar cycles at each width. Widening `saxpy_v` to vector-length-agnostic
+e32/m8 strips with alternating `v0`/`v8` and `v16`/`v24` register groups in
+`.vstr_early.fp.saxpy` (preserving the original `.text` layout) recovers
+`saxpy_f32_n64` across all three widths (`274`, `288`, and `272` vector cycles
+against `364` scalar at VLEN 128, 256, and 512). The list now has 48 entries
+(`18/17/13` by VLEN). Sector runs recover
 `strlen_255`, `strcpy_255`, `strchr_miss_255` and `strchr_last_255` at every
 VLEN. The earlier pipeline also dropped `memset_256` at VLEN 128 beyond the
-prior vector floating-point and integer recoveries. At VLEN 512,
-`saxpy_f32_n64` improves from 370 to 363 vector cycles against 375 scalar.
+prior vector floating-point and integer recoveries.
 [added_pairs.json](added_pairs.json) retains the 34 additional workloads and
 their historical counts. Where main subsequently admitted an overlapping
 workload, its strict baseline takes precedence while both historical
