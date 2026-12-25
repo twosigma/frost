@@ -329,7 +329,10 @@ The fast BTB learns from three prioritized sources selected by
 misprediction recovery (conditional branches, JALRs when `EarlyJalrRecovery` is
 set, and allocated JALs when `EarlyJalRecovery` is set), commit-time
 misprediction recovery (conditional branches, JALs, and JALRs), and correctly
-predicted conditional branches at commit. With `ColdReturnRedirect` set, the
+predicted conditional branches at commit. Only taken updates allocate new fast
+BTB entries; a not-taken update steps an existing matching entry's counter down
+(or invalidates it when the target leaves its 4 GiB region) and leaves another
+branch's entry untouched on a tag miss. With `ColdReturnRedirect` set, the
 third source also installs correctly predicted returns. Whenever the selected
 update comes from the recovery of a JAL or JALR, it also trains the backing BTB.
 Training before retirement is by
@@ -2077,9 +2080,11 @@ schedule's two dependent word pairs, take four fixed cycles.
 element for carry-less multiplication. It captures the first scalar AES key
 group once, including after a restart. Each read carries its destination and
 slice through operand extraction, the arithmetic pipeline and byte-enabled
-writeback. Including the arithmetic input registers, SHA-2 and GHASH take
-five stages. Carry-less multiply shares GHASH's prep and output registers.
-AES takes four stages plus one delay register to align all four results. Two adjacent instructions
+writeback. Because `vec_crypto_exec` already registers the launch operands,
+it instantiates `vec_sha2_group` and `vec_ghash_shared` with `REG_INPUT=0`
+(their standalone default `REG_INPUT=1` keeps an extra input stage), so all
+four integrated arithmetic paths take four stages after launch without an
+extra AES delay register. Two adjacent instructions
 can share the [crypto pipeline](vector/README.md#crypto-groups) when the
 issue queue checks their layout and dependencies. SHA-512 at VLEN 128
 captures both source halves before writing either destination register.

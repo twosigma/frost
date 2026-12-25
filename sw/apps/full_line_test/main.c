@@ -235,32 +235,40 @@ static void test_squash(void)
     uint64_t traps_before = traps;
     for (uint32_t i = 0; i < 64; i++) {
         volatile uint64_t *p = (volatile uint64_t *) (SQUASH_BASE + 64ul * i);
-        uint64_t v = mix(0x3000, i), w = ~v, x = rnd() >> 3, one = 1;
+        uint64_t v = mix(0x3000, i), w = ~v, x = rnd() >> 3;
+        uint64_t seed_d = ~0ull - (uint64_t) i * 2ull, q2 = seed_d / 9ull;
         uint64_t want[8];
         for (int k = 0; k < 8; k++)
             want[k] = v;
         if (x & 1)
             want[2] = w;
-        /* The branch waits for a divide, so its prediction runs ahead with
-         * stores of the gathered line on either path. */
-        __asm__ volatile(".option push\n.option norvc\n"
-                         "div t0, %[x], %[one]\n"
-                         "andi t0, t0, 1\n"
-                         "sd %[v], 0(%[p])\n"
-                         "sd %[v], 8(%[p])\n"
-                         "beqz t0, 1f\n"
-                         "sd %[w], 16(%[p])\n"
-                         "j 2f\n"
-                         "1: sd %[v], 16(%[p])\n"
-                         "2: sd %[v], 24(%[p])\n"
-                         "sd %[v], 32(%[p])\n"
-                         "sd %[v], 40(%[p])\n"
-                         "sd %[v], 48(%[p])\n"
-                         "sd %[v], 56(%[p])\n"
-                         ".option pop\n"
-                         :
-                         : [x] "r"(x), [one] "r"(one), [p] "r"(p), [v] "r"(v), [w] "r"(w)
-                         : "t0", "memory");
+        /* The branch waits for a changing /3 divide chain, so its prediction
+         * runs ahead with stores of the gathered line on either path without
+         * hitting unit or memo fast paths. */
+        __asm__ volatile(
+            ".option push\n.option norvc\n"
+            "mv t1, %[seed_d]\n"
+            "li t2, 3\n"
+            "divu t1, t1, t2\n"
+            "divu t1, t1, t2\n"
+            "xor t1, t1, %[q2]\n"
+            "xor t0, %[x], t1\n"
+            "andi t0, t0, 1\n"
+            "sd %[v], 0(%[p])\n"
+            "sd %[v], 8(%[p])\n"
+            "beqz t0, 1f\n"
+            "sd %[w], 16(%[p])\n"
+            "j 2f\n"
+            "1: sd %[v], 16(%[p])\n"
+            "2: sd %[v], 24(%[p])\n"
+            "sd %[v], 32(%[p])\n"
+            "sd %[v], 40(%[p])\n"
+            "sd %[v], 48(%[p])\n"
+            "sd %[v], 56(%[p])\n"
+            ".option pop\n"
+            :
+            : [x] "r"(x), [seed_d] "r"(seed_d), [q2] "r"(q2), [p] "r"(p), [v] "r"(v), [w] "r"(w)
+            : "t0", "t1", "t2", "memory");
         check_line("mispredict", p, want);
     }
     for (uint32_t i = 0; i < 32; i++) {

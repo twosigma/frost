@@ -213,7 +213,7 @@ class Bench:
         assert int(dut.o_desc_first_elem.value) == first
         assert int(dut.o_desc_last_elem.value) == last
         base = self.strided_operands(stride, vl)[0]
-        assert int(dut.o_desc_page_offset.value) == base % 4096 + first * stride
+        assert int(dut.o_desc_page_offset.value) == (base + first * stride) % 4096
         assert int(dut.o_desc_run_sector.value) == (stride == 8)
         assert int(dut.o_desc_stride2.value) == (stride == 8)
         assert int(dut.o_desc_free_vmt_on_done.value) == 0

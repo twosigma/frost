@@ -63,6 +63,7 @@ CACHE_META_FILE = "cache-meta.json"
 CACHE_COMPILER_ENV_VARS = (
     "CC",
     "CXX",
+    "FROST_NATIVE_CXX",
     "CFLAGS",
     "CPPFLAGS",
     "CXXFLAGS",

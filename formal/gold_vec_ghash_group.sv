@@ -23,10 +23,13 @@
 
   Four carry-less multiply lanes form the four 64x64 partial products of the
   128-bit operands, and one cycle folds the 256-bit product back to 128 bits.
-  The result appears a fixed four cycles after the cycle that takes the input,
-  for any data (Zvkt).
+  With the default REG_INPUT=1 an input stage precedes the lanes (five cycles
+  total); with REG_INPUT=0 the caller drives the lane inputs directly (four
+  cycles total), for any data (Zvkt).
 */
-module gold_vec_ghash_group (
+module gold_vec_ghash_group #(
+    parameter bit REG_INPUT = 1'b1
+) (
     input  logic         i_clk,
     input  logic         i_rst,
     input  logic         i_valid,
@@ -43,14 +46,21 @@ module gold_vec_ghash_group (
     for (int i = 0; i < 16; i++) for (int j = 0; j < 8; j++) brev8[8*i+j] = x[8*i+7-j];
   endfunction
 
-  // Stage 0: the operands in coefficient order.
+  // Stage 0: the operands in coefficient order (registered when REG_INPUT=1,
+  // or passed directly into the multiplier input registers when REG_INPUT=0).
   logic s0_valid;
   logic [127:0] s0_s, s0_h;
-  always_ff @(posedge i_clk) begin
-    if (i_rst) s0_valid <= 1'b0;
-    else s0_valid <= i_valid;
-    s0_s <= brev8(i_gmul ? i_vd : (i_vd ^ i_vs1));
-    s0_h <= brev8(i_vs2);
+  if (REG_INPUT) begin : g_reg_input
+    always_ff @(posedge i_clk) begin
+      if (i_rst) s0_valid <= 1'b0;
+      else s0_valid <= i_valid;
+      s0_s <= brev8(i_gmul ? i_vd : (i_vd ^ i_vs1));
+      s0_h <= brev8(i_vs2);
+    end
+  end else begin : g_direct_input
+    assign s0_valid = i_valid;
+    assign s0_s = brev8(i_gmul ? i_vd : (i_vd ^ i_vs1));
+    assign s0_h = brev8(i_vs2);
   end
 
   // The four partial products, two cycles later.

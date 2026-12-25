@@ -1235,3 +1235,205 @@ def test_extended_case_rejects_skipped_result(tmp_path: Path) -> None:
         RuntimeError, match=r"expected .*zero_twin_beside_stream.*executed"
     ):
         check_simulation_report(report, required)
+
+
+def test_secondary_tier_and_sweep_workflow_routes() -> None:
+    """Secondary Tier-1/2 jobs in ci.yml and weekly Tier-3 sweep jobs wire routes cleanly."""
+    import yaml  # type: ignore[import-untyped]
+
+    root = Path(__file__).resolve().parents[1]
+    ci_jobs = workflow_jobs()
+
+    # Downstream secondary jobs in ci.yml stay anchored to gate and build-docker.
+    plan_job = ci_jobs["plan-configs"]
+    assert set(plan_job["needs"]) == {"gate", "build-docker"}
+    assert "needs.gate.outputs.full == 'true'" in plan_job["if"]
+    plan_step = next(s for s in plan_job["steps"] if s.get("id") == "plan")
+    assert "tests/ci_config.py validate" in plan_step["run"]
+    assert (
+        "tests/ci_sim_plan.py --secondary --image-root /workspace" in plan_step["run"]
+    )
+
+    ident = ci_jobs["check-config-identity"]
+    assert set(ident["needs"]) == {"build-docker", "gate", "plan-configs"}
+    assert ident["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "checks": "read",
+    }
+    assert ident["env"]["FROST_SKIP_SUBMODULE_INIT"] == "1"
+    assert "tier1_identity_check == 'true'" in ident["if"]
+
+    sec_builder = ci_jobs["build-sim-models-secondary"]
+    assert set(sec_builder["needs"]) == {
+        "build-docker",
+        "gate",
+        "plan-configs",
+        "check-config-identity",
+    }
+    assert sec_builder["permissions"] == {"contents": "read", "actions": "read"}
+    assert "tier1_testrig_sim_matrix" in sec_builder["strategy"]["matrix"]
+    assert "tier1_sim_matrix" in sec_builder["strategy"]["matrix"]
+
+    t1_verilator = ci_jobs["test-verilator-tier1"]
+    assert set(t1_verilator["needs"]) == {
+        "build-docker",
+        "gate",
+        "plan-configs",
+        "check-config-identity",
+        "build-sim-models-secondary",
+    }
+    assert t1_verilator["env"]["FROST_CI_PROFILE"] == "${{ matrix.config_profile }}"
+    assert t1_verilator["env"]["FROST_SKIP_SUBMODULE_INIT"] == "1"
+    assert t1_verilator["strategy"]["max-parallel"] == (
+        "${{ github.event_name == 'push' && 6 || 256 }}"
+    )
+    assert (
+        "needs.check-config-identity.outputs.run_programs != 'false'"
+        in t1_verilator["if"]
+    )
+
+    t1_testrig = ci_jobs["test-testrig-tier1"]
+    assert set(t1_testrig["needs"]) == {
+        "build-docker",
+        "gate",
+        "plan-configs",
+        "build-sim-models-secondary",
+    }
+    assert t1_testrig["permissions"] == {"contents": "read", "actions": "read"}
+    assert t1_testrig["env"]["FROST_CI_PROFILE"] == "${{ matrix.config_profile }}"
+    assert t1_testrig["env"]["FROST_SAIL_RISCV_SIM"] == (
+        "${{ matrix.sail_sim || 'sail_riscv_sim' }}"
+    )
+    assert t1_testrig["strategy"]["max-parallel"] == (
+        "${{ github.event_name == 'push' && 2 || 256 }}"
+    )
+
+    rec = ci_jobs["record-config-identity"]
+    assert set(rec["needs"]) == {
+        "gate",
+        "plan-configs",
+        "check-config-identity",
+        "test-verilator-tier1",
+    }
+    assert "github.event_name == 'push'" in rec["if"]
+    assert "needs.gate.outputs.no_rtl != 'true'" in rec["if"]
+    assert "needs.test-verilator-tier1.result == 'success'" in rec["if"]
+
+    rvy_unit = ci_jobs["test-rvy-unit"]
+    assert set(rvy_unit["needs"]) == {"build-docker", "gate", "plan-configs"}
+    assert rvy_unit["env"]["FROST_CI_PROFILE"] == "${{ matrix.config_profile }}"
+    assert "tier1_unit_matrix != '{}'" in rvy_unit["if"]
+
+    purecap_elab = ci_jobs["test-purecap-elab"]
+    assert set(purecap_elab["needs"]) == {"build-docker", "gate", "plan-configs"}
+    assert purecap_elab["env"]["FROST_CI_PROFILE"] == "${{ matrix.config_profile }}"
+    assert "tier2_matrix != '{}'" in purecap_elab["if"]
+    elab_step = _run_step(
+        purecap_elab, "Strict SystemVerilog elaboration (yosys-slang)"
+    )
+    assert elab_step["env"]["TOPLEVEL"] == "${{ matrix.elab_top }}"
+    assert elab_step["env"]["SLANG_DEFINES"] == "${{ matrix.slang_defines }}"
+    assert "--top" in elab_step["run"] and '"--define=$def"' in elab_step["run"]
+
+    decide_step = _run_step(
+        ci_jobs["check-config-identity"],
+        "Decide whether Tier 1 DDR programs must run",
+    )
+    assert '--run-number "$GITHUB_RUN_NUMBER"' in decide_step["run"]
+
+    for name in (
+        "test-verilator-tier1",
+        "test-testrig-tier1",
+        "test-rvy-unit",
+        "test-purecap-elab",
+    ):
+        env_step = _run_step(ci_jobs[name], "Export profile environment")
+        assert env_step["env"]["PROFILE_ENV"] == "${{ toJSON(matrix.profile_env) }}"
+        assert "tests/ci_config.py write-env" in env_step["run"]
+
+    # Standalone weekly caller and multi-config-sweep reusable workflow.
+    weekly = yaml.safe_load(
+        (root / ".github/workflows/multi-config-weekly.yml").read_text()
+    )
+    assert (
+        weekly["jobs"]["sweep"]["uses"] == "./.github/workflows/multi-config-sweep.yml"
+    )
+    assert weekly["jobs"]["sweep"]["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+    }
+
+    sweep = yaml.safe_load(
+        (root / ".github/workflows/multi-config-sweep.yml").read_text()
+    )
+    sweep_jobs = sweep["jobs"]
+    assert set(sweep_jobs) == {
+        "build-docker",
+        "build-sim-models-sweep",
+        "test-verilator-tier3",
+        "test-pa-width-tier3",
+        "test-arch-tier3",
+        "test-riscv-tier3",
+        "test-testrig-tier3",
+        "test-purecap-weekly",
+        "coverage-report-tier3",
+    }
+    sweep_plan = next(
+        s for s in sweep_jobs["build-docker"]["steps"] if s.get("id") == "models"
+    )
+    assert "tests/ci_sim_plan.py --tier3 --image-root /workspace" in sweep_plan["run"]
+    for name in (
+        "test-verilator-tier3",
+        "test-pa-width-tier3",
+        "test-arch-tier3",
+        "test-riscv-tier3",
+        "test-testrig-tier3",
+        "test-purecap-weekly",
+        "coverage-report-tier3",
+    ):
+        assert sweep_jobs[name]["env"]["FROST_SKIP_SUBMODULE_INIT"] == "1", name
+        assert (
+            sweep_jobs[name]["env"]["FROST_CI_PROFILE"]
+            == "${{ matrix.config_profile }}"
+        ), name
+        for step in sweep_jobs[name]["steps"]:
+            art_name = step.get("with", {}).get("name", "")
+            assert not art_name.startswith("coverage-job-"), (name, art_name)
+    for name in (
+        "test-verilator-tier3",
+        "test-pa-width-tier3",
+        "test-arch-tier3",
+        "test-riscv-tier3",
+        "test-testrig-tier3",
+        "test-purecap-weekly",
+    ):
+        env_step = _run_step(sweep_jobs[name], "Export profile environment")
+        assert env_step["env"]["PROFILE_ENV"] == "${{ toJSON(matrix.profile_env) }}"
+        assert "tests/ci_config.py write-env" in env_step["run"]
+        if name in ("test-arch-tier3", "test-riscv-tier3"):
+            assert "--docker-env-file .ci-profile.env" in env_step["run"]
+            sim_docker_steps = [
+                s
+                for s in sweep_jobs[name]["steps"]
+                if "-e FROST_SIM_MODELS " in s.get("run", "")
+            ]
+            assert sim_docker_steps
+            assert all(
+                "--env-file=.ci-profile.env" in s["run"] for s in sim_docker_steps
+            )
+    weekly_elab = _run_step(
+        sweep_jobs["test-purecap-weekly"],
+        "Strict SystemVerilog elaboration (yosys-slang)",
+    )
+    assert weekly_elab["env"]["TOPLEVEL"] == "${{ matrix.elab_top }}"
+    assert weekly_elab["env"]["SLANG_DEFINES"] == "${{ matrix.slang_defines }}"
+    assert "--top" in weekly_elab["run"] and '"--define=$def"' in weekly_elab["run"]
+    cov_report = sweep_jobs["coverage-report-tier3"]
+    dl = next(
+        s
+        for s in cov_report["steps"]
+        if s.get("uses", "").startswith("actions/download-artifact@")
+        and "pattern" in s.get("with", {})
+    )
+    assert dl["with"]["pattern"] == "coverage-tier3-${{ matrix.config_profile }}-*"
