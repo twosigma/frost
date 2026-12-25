@@ -25,6 +25,7 @@ pd_source_bmc: read_verilog -D SYNTHESIS -sv instruction_type_decoder.sv
 pd_source_bmc: read_verilog -D SYNTHESIS -sv branch_target_precompute.sv
 pd_source_bmc: read_verilog -D SYNTHESIS -sv id_stage.sv
 pd_source_bmc: read -formal -sv pd_id_slot2_redirect_formal.sv
+backing_bmc: chparam -set COLD_RETURN 0 pd_stage
 backing_bmc: hierarchy -check -top pd_stage
 pd_source_bmc: hierarchy -check -top pd_id_slot2_redirect_formal
 setattr -unset dont_touch *

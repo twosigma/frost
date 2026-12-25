@@ -14,7 +14,7 @@ cover_mode: depth 4
 smtbmc boolector
 
 [script]
-keeps_useful: read_slang --top ittage_predictor --single-unit -DSYNTHESIS -DITTAGE_TRAINING_PROOF riscv_pkg.sv sdp_dist_ram.sv ittage_predictor.sv
+keeps_useful: read_slang --top ittage_predictor --single-unit -DSYNTHESIS -DITTAGE_TRAINING_PROOF -GIttageReplaceClearsUseful=0 riscv_pkg.sv sdp_dist_ram.sv ittage_predictor.sv
 clears_useful: read_slang --top ittage_predictor --single-unit -DSYNTHESIS -DITTAGE_TRAINING_PROOF -GIttageReplaceClearsUseful=1 riscv_pkg.sv sdp_dist_ram.sv ittage_predictor.sv
 hierarchy -top ittage_predictor
 script free_undefined.ys

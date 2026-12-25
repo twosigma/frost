@@ -298,7 +298,7 @@ def test_native_execution_stages_and_l0_dependency_span() -> None:
     assert model.instruction_execution_cycles(0x00108093) == 2  # ADDI
     assert model.instruction_execution_cycles(0x021080B3) == 8  # MUL
     assert model.instruction_execution_cycles(0x021080BB) == 5  # MULW
-    assert model.instruction_execution_cycles(0x0A1090B3) == 5  # CLMUL
+    assert model.instruction_execution_cycles(0x0A1090B3) == 4  # CLMUL
     with pytest.raises(ValueError, match="division"):
         model.instruction_execution_cycles(0x0210C0B3)
     ops = [

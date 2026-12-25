@@ -283,6 +283,11 @@ def element(name: str, sew: int, a: int, b: int, c: int, rm: int) -> tuple[int, 
     return r, int(FLAGS.value)
 
 
+def has_sum_unit(dut: Any) -> bool:
+    """Whether FP32 and FP64 sums have their own unit."""
+    return int(dut.SUM_UNIT.value) == 1 and int(dut.LANES.value) == 2
+
+
 def execute(
     model: Model,
     name: str,
@@ -340,12 +345,60 @@ def execute(
     return flags
 
 
+async def two_element_widening_sums(
+    dut: Any,
+    model: Model,
+    memory: list[int],
+    activity: dict[str, int],
+    launch_cycles: list[int],
+) -> None:
+    """Widen 1.0 and 2.0 into a sum from +0.0, in order: the result is 3.0.
+
+    The second addition takes the result of the first, and the ordered adder
+    reads each addition's operands until its result returns.
+    """
+    for name, f6 in (("wredusum", 0x31), ("wredosum", 0x33)):
+        for sew, one, two, three in (
+            (16, 0x3C00, 0x4000, 0x4040_0000),
+            (32, 0x3F80_0000, 0x4000_0000, 0x4008_0000_0000_0000),
+        ):
+            model.regs = [0] * 32
+            model.set_elem(8, 0, sew, one)
+            model.set_elem(8, 1, sew, two)
+            memory[:] = model.regs
+            assert execute(model, name, sew, 2, 1, 5, 8, 3, 0, False, 0) == 0
+            assert model.elem(5, 0, 2 * sew) == three
+            activity.update({key: 0 for key in activity})
+            launch_cycles.clear()
+            dut.i_insn.value = (
+                f6 << 26 | 1 << 25 | 8 << 20 | 3 << 15 | 1 << 12 | 5 << 7 | 0x57
+            )
+            dut.i_sew.value = sew.bit_length() - 4
+            dut.i_vl.value = 2
+            dut.i_valid.value = 1
+            await FallingEdge(dut.i_clk)
+            dut.i_valid.value = 0
+            for _ in range(200):
+                assert not int(dut.o_flags_valid.value)
+                if int(dut.o_idle.value):
+                    break
+                await FallingEdge(dut.i_clk)
+            else:
+                raise AssertionError(f"{name}/{sew}: widening sum did not complete")
+            assert memory == model.regs, f"{name}/{sew}: wrong two-element sum"
+            assert len(launch_cycles) == 2, f"{name}/{sew}: {launch_cycles}"
+            if has_sum_unit(dut):
+                # Nine cycles to convert, four or five to add, one to launch.
+                assert launch_cycles[1] - launch_cycles[0] == (14 if sew == 16 else 15)
+
+
 @cocotb.test()
 async def floating_point_families(dut: Any) -> None:
     """Every instruction form, width, rounding mode, mask, tail and flag result."""
     vlen = len(dut.o_wdata)
     reg_data = int(dut.VRF_REG_DATA.value) == 1
     lanes = int(dut.LANES.value)
+    sum_unit = has_sum_unit(dut)
     model = Model(vlen)
     memory = [0] * 32
     saw_half_fma_boundary = False
@@ -421,6 +474,7 @@ async def floating_point_families(dut: Any) -> None:
     for _ in range(3):
         await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
+    await two_element_widening_sums(dut, model, memory, activity, ordered_launch_cycles)
     rng = random.Random(9027 + vlen)
     cases = [
         (spec, w, rm, lm, boundary)
@@ -532,6 +586,7 @@ async def floating_point_families(dut: Any) -> None:
             and scalar == 0xFFFFFFFFFFFFF003
             and model.elem(8, 10, 16) == 1
         )
+        added = [i for i in range(vl) if vm or (model.regs[0] >> i) & 1]
         expected_flags = execute(
             model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, rm, start
         )
@@ -579,10 +634,28 @@ async def floating_point_families(dut: Any) -> None:
             key = (name, sew, vm)
             reduction_checks[key] = reduction_checks.get(key, 0) + 1
             if dw >= 32:
-                assert len(ordered_launch_cycles) == vl, (
+                # The unit skips an inactive element.
+                additions = len(added) if sum_unit else vl
+                assert len(ordered_launch_cycles) == additions, (
                     f"{context}: missing dedicated sum additions"
                 )
-        if name in {"redosum", "redusum"} and sew in (32, 64) and vl > 1:
+        if sum_unit and name in {"redosum", "redusum"} and sew >= 32:
+            # The queue hides register boundaries. A pair of elements with neither
+            # active takes one clock, so after a long run of them the next active
+            # element can come late. The queue is then empty, and a new register
+            # adds its read time.
+            interval = 4 if sew == 32 else 5
+            for k in range(1, len(added)):
+                gap = ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
+                skipped = max(added[k] // 2 - added[k - 1] // 2 - 1, 0)
+                per_register = vlen // sew
+                crossed = added[k] // per_register - added[k - 1] // per_register
+                late = 1 + skipped + (0 if vm else crossed * (6 + int(reg_data)))
+                assert interval <= gap <= max(interval, late), (context, gap, late)
+                ordered_checks += 1
+                masked_ordered_checks += int(not vm)
+            register_boundary_checks += int(vl > vlen // sew)
+        elif name in {"redosum", "redusum"} and sew in (32, 64) and vl > 1:
             interval = 4 if sew == 32 else 5
             for k in range(1, vl):
                 gap = ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
@@ -721,7 +794,9 @@ async def floating_point_families(dut: Any) -> None:
                 continue
             dw = geometry(name, sew)[1]
             for vm in (0, 1):
-                vl = 2 * vlen // sew
+                # The unit adds only the active half, which must still be three
+                # elements or more.
+                vl = (4 if sum_unit else 2) * vlen // sew
                 model.regs = memory.copy()
                 model.regs[0] = sum(1 << i for i in range(0, vl, 2))
                 for i in range(vl):
@@ -746,7 +821,8 @@ async def floating_point_families(dut: Any) -> None:
                 else:
                     raise AssertionError(f"{name}/{sew}/{vm}: no pending third sum")
                 assert not activity["writes"]
-                assert int(dut.acc_flags_q.value) & 0x10
+                flags = dut.g_sum.u_sum.flags_q if sum_unit else dut.acc_flags_q
+                assert int(flags.value) & 0x10
                 dut.i_rst.value = 1
                 for _ in range(2):
                     await FallingEdge(dut.i_clk)

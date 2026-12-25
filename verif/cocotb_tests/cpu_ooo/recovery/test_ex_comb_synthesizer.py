@@ -693,7 +693,7 @@ async def test_correct_jal_and_jalr_commits_do_not_update_btb(dut: Any) -> None:
 async def test_correct_return_commit_installs_its_entry(dut: Any) -> None:
     """With COLD_RETURN set, a correct return in either slot installs its entry.
 
-    The update is a jump without a recovery. The default build trains nothing.
+    The update is a jump without a recovery. With it clear, nothing is trained.
     """
     await _setup_test(dut)
     for drive in (_drive_correct_branch_commit, _drive_correct_branch_commit_2):

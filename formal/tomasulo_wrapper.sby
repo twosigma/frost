@@ -111,6 +111,12 @@ cover_wakeup_depth6: read -formal -D TOMASULO_WRAPPER_LQ_SQ_DISJOINT -D TOMASULO
 cover_fu_depth6: read -formal -D TOMASULO_WRAPPER_LQ_SQ_DISJOINT -D TOMASULO_WRAPPER_DEPTH6_COVERS -sv tomasulo_wrapper.sv
 fp_repair_bmc: chparam -set ENABLE_DISPATCH_DONE_REPAIR 1 tomasulo_wrapper
 fp_repair_bmc_depth6: chparam -set ENABLE_DISPATCH_DONE_REPAIR 1 tomasulo_wrapper
+# Admission reopening keeps the design that its time limit was measured on: a
+# guard that closes for any two memory rows, and three-stage carry-less
+# multiplies. The default guard also needs an FP store, which makes this
+# search longer.
+cover_b2b_reopen: chparam -set MEM_RS_FP_STORE_SCOPE 0 tomasulo_wrapper
+cover_b2b_reopen: chparam -set CL_TWO_STAGE 0 int_muldiv_shim
 hierarchy -top tomasulo_wrapper
 script free_undefined.ys
 setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
