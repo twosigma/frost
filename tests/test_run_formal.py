@@ -559,7 +559,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_mem_overlap", "bmc"): 1800,
     ("vec_fp_mem_overlap", "cover"): 300,
     ("vec_fp_mem_overlap", "queue_bmc"): 3420,
-    ("vec_fp_mem_overlap", "queue_cover"): 300,
+    ("vec_fp_mem_overlap", "queue_cover"): 600,
+    ("vec_fp_mem_overlap", "queue_cover_release"): 360,
     ("vec_ordered_add", "add32_bmc"): 600,
     ("vec_ordered_add", "add64_bmc"): 3600,
     ("vec_ordered_add", "add32_cover"): 60,
@@ -3703,7 +3704,7 @@ FORMAL_TARGETS = [
         "read and write masks exclude conflicting VMU accesses, registered conflict_q "
         "verdicts match conflicts(...), and registered hazard gating matches live "
         "memory occupancy, with one or two retired descriptors",
-        tasks=("bmc", "cover", "queue_bmc", "queue_cover"),
+        tasks=("bmc", "cover", "queue_bmc", "queue_cover", "queue_cover_release"),
     ),
     FormalTarget(
         "vec_vtype_tracker.sby",
@@ -9848,6 +9849,10 @@ SBY_TASKS = [
         "queue_cover",
         "Two queued descriptors beside live FP contexts, promoted holds and tail summaries.",
     ),
+    (
+        "queue_cover_release",
+        "Release of a promoted load WAR hold beside a remaining live FP context.",
+    ),
     ("bmc_cdb", "Compare the first valid CDB packet across wrapper copies."),
     ("bmc_cdb_2", "Compare the second valid CDB packet across wrapper copies."),
     ("bmc_commit", "Compare the first valid combinational commit packet."),
@@ -11449,6 +11454,10 @@ SKIP_PINNED: dict[tuple[str, str], int] = {
     # read data): eight registers of four two-lane beats after acceptance.
     ("vec_fp_stream", "ring_cover"): 76,
     ("vec_fp_stream", "ring_cover_reg"): 85,
+    # Under EARLY_LOAD=1, a promoted load enters vec_vmu after the preceding
+    # command clears the issue pipeline (step 14) and releases vmu_wb_hold three
+    # cycles after f_finish (step 17). All transitions from reset remain active.
+    ("vec_fp_mem_overlap", "queue_cover_release"): 17,
     # One reset clock and 512 backing set clears precede the first hit.
     ("predictor_fetch_contract", "cover_backing"): 513,
     # Minimum transaction latency before the target cover becomes reachable.

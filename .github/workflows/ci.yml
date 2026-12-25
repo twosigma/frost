@@ -2228,6 +2228,7 @@ jobs:
               or test_formal[vec_fp_mem_overlap_bmc]
               or test_formal[vec_fp_mem_overlap_cover]
               or test_formal[vec_fp_mem_overlap_queue_cover]
+              or test_formal[vec_fp_mem_overlap_queue_cover_release]
               or test_formal[vec_fp_misc_
               or test_formal[vec_fp_ordered_
               or test_formal[vec_fp_stream_

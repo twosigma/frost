@@ -123,10 +123,9 @@ def test_unit_benches(unit: str, vlen: int) -> None:
 LOOP_SWITCHES = (SWITCH, "FROST_DOT_FP_PAIR", "FROST_ZFBFMIN")
 
 
-def loop_cases(name: str) -> list[tuple[str | None, str, str]]:
+def loop_cases(name: str, default: str) -> list[tuple[str | None, str, str]]:
     """Return (environment value or None, fileset definitions, expected result)."""
-    default = "1" if name == "FROST_ZFBFMIN" else "0"
-    other = "0" if default == "1" else "1"
+    other = "1" if default == "0" else "0"
     cases: list[tuple[str | None, str, str]] = [
         # Without the environment variable the default is defined, and a
         # fileset definition must agree with it.
@@ -142,7 +141,7 @@ def loop_cases(name: str) -> list[tuple[str | None, str, str]]:
         (None, f"{name}=", "error"),
         (None, f"{name}=2", "error"),
         (None, f"{name}=01", "error"),
-        (None, f"{name}=0 {name}=1", "error"),
+        (None, f"{name}={default} {name}={other}", "error"),
         # Other definitions, also with a longer name, pass through.
         (None, f"OTHER {name}X=2", f"OTHER {name}X=2 {name}={default}"),
         ("1", "OTHER", f"OTHER {name}=1"),
@@ -170,7 +169,7 @@ def test_fpga_build_option(tmp_path: Path, name: str) -> None:
     words = loops[0].split("{name default} {")[1].split("}")[0].split()
     defaults = dict(zip(words[::2], words[1::2]))
     assert set(LOOP_SWITCHES) <= defaults.keys()
-    cases = loop_cases(name)
+    cases = loop_cases(name, defaults[name])
     harness = tmp_path / "options.tcl"
     harness.write_text(
         f"proc apply_options {{current_verilog_defines}} {{\n{loops[0]}\n"

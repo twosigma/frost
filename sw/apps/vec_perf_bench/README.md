@@ -69,12 +69,21 @@ across aligned operand registers and overlapping admission recovers
 moves through the group ALU recovers `layernorm_f32_n64` at VLEN 512
 (1,545 vector cycles against 1,614 scalar). Continuous integer multiply
 and reduction feed recovers `dot_i32_wrap_n64` and `dot_i32_vmacc_n64`
-at VLEN 128 and 256. Both beat 287 scalar cycles at each width. Widening `saxpy_v` to vector-length-agnostic
-e32/m8 strips with alternating `v0`/`v8` and `v16`/`v24` register groups in
-`.vstr_early.fp.saxpy` (preserving the original `.text` layout) recovers
-`saxpy_f32_n64` across all three widths (`274`, `288`, and `272` vector cycles
-against `364` scalar at VLEN 128, 256, and 512). The list now has 48 entries
-(`18/17/13` by VLEN). Sector runs recover
+at VLEN 128 and 256. Both beat 287 scalar cycles at each width. Widening
+`saxpy_v` to vector-length-agnostic e32/m8 strips with alternating
+`v0`/`v8` and `v16`/`v24` register groups in `.vstr_early.fp.saxpy`
+(preserving the original `.text` layout) recovers `saxpy_f32_n64` across
+all three widths (`274`, `288`, and `272` vector cycles against `364`
+scalar at VLEN 128, 256, and 512), leaving 48 entries (`18/17/13` by
+VLEN). Enabling early retired vector loads (`FROST_VEC_EARLY_LOAD`),
+stride-8 word load spans (`FROST_VEC_STRIDE_SPAN`), and faster memory
+context turnaround (`FROST_VEC_FAST_TURN`) by default recovers 14 more
+pairs: `dot_i16_wrap_n64` at VLEN 128; `dot_i32_n64`, `dot_i32_vwmul_n64`,
+`dot_f32_fma_n64`, `sum_i32_n64`, `max_i32_n64` and `gemv_f32_8x64` at
+VLEN 256; and `dot_i32_n64`, `dot_i32_vwmul_n64`, `dot_i32_vwmacc_n64`,
+`dot_f64_fma_n64`, `sum_i32_n64`, `max_i32_n64` and `stride2_i32_n64` at
+VLEN 512. The list now has 34 entries (`17/11/6` by VLEN). Sector runs
+recover
 `strlen_255`, `strcpy_255`, `strchr_miss_255` and `strchr_last_255` at every
 VLEN. The earlier pipeline also dropped `memset_256` at VLEN 128 beyond the
 prior vector floating-point and integer recoveries.

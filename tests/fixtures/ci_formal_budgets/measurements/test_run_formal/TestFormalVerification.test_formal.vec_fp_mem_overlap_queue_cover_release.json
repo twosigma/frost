@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_mem_overlap_queue_cover_release]": {
+    "seconds": 130.41,
+    "source": "local-vector-perf-defaults",
+    "memory_peak_bytes": 767012864,
+    "memory_source": "local-vector-perf-defaults"
+  }
+}

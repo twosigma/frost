@@ -794,13 +794,19 @@ def check_decode(vector: Path) -> None:
 def check_issue(vector: Path) -> None:
     """Check ``vec_issue_admission`` against reset only, with and without FORMAL.
 
-    The ``early`` tasks read the unit with ``FROST_VEC_EARLY_LOAD=1``.
+    The ``ordered`` tasks read the unit with ``FROST_VEC_EARLY_LOAD=0`` and the
+    ``early`` tasks read it with ``FROST_VEC_EARLY_LOAD=1``.
     """
     unit = vector / "vec_unit.sv"
-    for tag in ("ordered", "early"):
+    sby_text = (FORMAL / "vec_issue_admission.sby").read_text()
+    for tag, flag in (
+        ("ordered", "-DFROST_VEC_EARLY_LOAD=0"),
+        ("early", "-DFROST_VEC_EARLY_LOAD=1"),
+    ):
         defines, earlier = session("vec_issue_admission.sby", tag, "vec_unit.sv")
         assert "VEC_UNIT_ISSUE_ADMISSION_PROOF" in defines
-        assert ("FROST_VEC_EARLY_LOAD" in defines) == (tag == "early")
+        assert "FROST_VEC_EARLY_LOAD" in defines
+        assert any(flag in cmd.split() for cmd in script_reads(sby_text, tag))
         check_shared_macros(unit, earlier)
         top = top_module("vec_issue_admission.sby", tag)
         for extra in (set(), {"FORMAL"}):

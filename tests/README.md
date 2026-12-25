@@ -3892,9 +3892,9 @@ release at retirement. The VMU and head benches cover sector mapping, masks,
 restart, odd-word gathers, permission boundaries and uncached fallbacks at
 every VLEN.
 
-The build option `FROST_VEC_STRIDE_SPAN=1` runs an unmasked stride-8 word load
+The build option `FROST_VEC_STRIDE_SPAN` runs an unmasked stride-8 word load
 inside one page as [one span](../hw/rtl/cpu_and_mem/cpu/vector/README.md#stride-8-word-loads-as-spans).
-The default is zero, and the runner accepts only an explicit zero or one. CI
+The default is one, and the runner accepts only an explicit zero or one. CI
 runs the default. These selectors cover the option at VLEN 128, 256 and 512:
 
 * `vec_head_mmu_stride_span_v*` and `vec_vmu_stride_span_v*` set the module
@@ -3913,8 +3913,7 @@ need a checked run, so with the option on their stride-8 loads cross a page or
 restart at element 1. `vec_head_controls_v*` takes the option as
 `FROST_VERILATOR_EXTRA_ARGS=-GSTRIDE_SPAN=1`, the parameter of its top module.
 The option also makes `stride2_i32_n64` faster than its scalar pair at VLEN
-512, and `vec_perf_bench_v512` then fails because `known_slower.json` lists
-that pair.
+512, so `known_slower.json` no longer lists that pair.
 
 `cpu_top_vec_ff_irq` runs the interrupt and debug cases above and a
 masked `vle32ff.v` at VLEN 256. The second
@@ -4096,7 +4095,9 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself.
-The list now retains 50 (19/18/13). Continuous integer multiply and reduction
+The list now retains 34 (17/11/6). Enabling early retired loads, single-span
+stride-8 word loads, and one-cycle-faster VMU context turnaround by default
+recovers 14 additional pairs from the prior 48 (18/17/13) count. Continuous integer multiply and reduction
 feed recovers `dot_i32_wrap_n64` and `dot_i32_vmacc_n64` at VLEN 128
 and 256. Whole-register bursts recover
 `layernorm_f32_n64` at VLEN 512. Reusing ordinary decode across aligned
@@ -4967,8 +4968,8 @@ test adapter. For example, run
 `FROST_VEC_FP_ROLLING=1 ./scripts/frost.py cocotb vec_fp_refill_identity`.
 
 The `vec_unit_memorder_v*`, `vec_unit_offhead_v*` and `vec_fp_vmu_v*` benches
-check retired vector loads with `FROST_VEC_EARLY_LOAD=0`, the default, and
-with `FROST_VEC_EARLY_LOAD=1`. They read the setting from the design. With the
+check retired vector loads with `FROST_VEC_EARLY_LOAD=0` and
+with `FROST_VEC_EARLY_LOAD=1`, the default. They read the setting from the design. With the
 option on, `test_early_load_write_order` requires a younger load into the same
 registers to be answered first and to write last.
 `test_write_hold_survives_younger_flush` and
@@ -5327,9 +5328,9 @@ audit](../docs/vector-retirement.md) explains which effects require a wait.
 
 ### Vector memory context turnaround
 
-The build option `FROST_VEC_FAST_TURN=1` lets the vector memory unit
+The build option `FROST_VEC_FAST_TURN` lets the vector memory unit
 [free a load's registers and reuse a context one cycle sooner](../hw/rtl/cpu_and_mem/cpu/vector/README.md#faster-memory-context-turnaround).
-The default is zero, and the runner accepts only an explicit zero or one. CI
+The default is one, and the runner accepts only an explicit zero or one. CI
 runs the default. These selectors cover the option at VLEN 128, 256 and 512:
 
 * `vec_vmu_fast_turn_v*` set the module parameter and run every test of the

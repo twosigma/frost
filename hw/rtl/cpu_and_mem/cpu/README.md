@@ -1676,7 +1676,7 @@ head-match predicate in local registers. Ordinary unmasked unit-stride
 loads/stores with nonzero `vl` and zero `vstart` may prepare legality, base,
 span and translation while older vector work drains. Masked, indexed,
 strided, segment, whole-register, mask and fault-only-first forms keep their
-serialized admission. The build option `FROST_VEC_STRIDE_SPAN=1`, off by
+serialized admission. The build option `FROST_VEC_STRIDE_SPAN`, on by
 default, also lets unmasked single-field strided word loads with a nonzero `vl`
 and a zero `vstart` prepare. See [stride-8 word loads as
 spans](vector/README.md#stride-8-word-loads-as-spans).
@@ -1721,10 +1721,10 @@ command and the registered reservations of older executing arithmetic, those
 of every live FP context included, no longer meet its
 register group (read or written for a load, written for a store). The cycle
 after an arithmetic issue is also excluded, because its registers reach the
-registered reservations a cycle later. The default-off build option
-[`FROST_VEC_EARLY_LOAD`](vector/README.md#early-retired-loads) also admits a
-span while older arithmetic is queued. A retired load then enters the memory
-unit at once, and only its register write waits. Prepared success,
+registered reservations a cycle later. The build option
+[`FROST_VEC_EARLY_LOAD`](vector/README.md#early-retired-loads), on by default,
+also admits a span while older arithmetic is queued. A retired load then enters
+the memory unit at once, and only its register write waits. Prepared success,
 fault and uncached-fallback metadata stays private: no VMT publication,
 CDB completion, shield, fault indication, data request or VRF write. Context
 or vector-configuration changes, pending CSR writes, head replacement,
@@ -1832,8 +1832,8 @@ admission;
 ownership and valid flags expose them on the accepting edge. A live context's
 register group stays fixed, with separate flags reporting it through load
 completion or store capture. The build option
-[`FROST_VEC_FAST_TURN=1`](vector/README.md#faster-memory-context-turnaround),
-off by default, drops a load's flag with its last register write and lets a
+[`FROST_VEC_FAST_TURN`](vector/README.md#faster-memory-context-turnaround),
+on by default, drops a load's flag with its last register write and lets a
 context take its next command in the cycle in which it reports completion.
 A retired span may start in the free
 context while the other command drains, once a registered check made a cycle

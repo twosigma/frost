@@ -1,0 +1,5 @@
+{
+  "local-vector-perf-defaults": {
+    "description": "Complete single-solver pytest formal runner durations and cgroup peak memory measured in the pinned repository container with early vector loads, stride-8 spans, and fast turnaround enabled by default."
+  }
+}
