@@ -417,6 +417,15 @@ _BF16_ROWS = {
     "_disabled_novector": Bf16Profile(vector=False),
 }
 _BF16_ARGS = tuple(f"-D{x}" for x in Bf16Profile("111").defines)
+# The cases that test_vec_dot_fp_pair runs in every build.
+_DOT_FP_CASES = (
+    "directed_conflicts",
+    "dependency_event",
+    "trap_behind_blocked_write",
+    "write_limit",
+    "join_times",
+    "random_programs",
+)
 
 
 def _bf16_defines(suffix: str, profile: Bf16Profile) -> tuple[str, ...]:
@@ -3353,6 +3362,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "JTAG debug control, register and memory access, stepping (including "
             "branch pairs, misaligned accesses and U pointer masking), absent trigger CSRs, precise halts "
             "(including a pending ebreak and a stalled device read), WFI halt and resume, "
+            "a resume ended by the DRET of a program a deactivation left running, "
             "and reset during debug operations"
         ),
     ),
@@ -5049,8 +5059,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_wbuf",
         hdl_toplevel_module="store_wbuf",
         description="Post-commit write buffer byte reuse, merging, overlapping and delayed "
-        "drains, aged drain under load pressure, SQ cursor priority, forwarding and "
-        "per-byte order against a byte model, including overlapping hot beats through refill",
+        "drains, aged drain under load pressure, SQ cursor priority, forwarding, the beat "
+        "sets for the load queue's exclusion check and per-byte order against a byte model, "
+        "including overlapping hot beats through refill",
         verilator_extra_args=("--assert",),
     ),
     "store_queue_axi": CocotbRunConfig(
@@ -5196,7 +5207,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "Packed dots mixed with FP, group and memory operations against an "
                 f"in-order reference, {text}"
             ),
-            include_in_pytest=False,
+            # CI runs the shared ports. The exclusive executors are a local control.
+            include_in_pytest=pair == 1,
+            unit_shard="j" if pair else None,
+            required_cases=_DOT_FP_CASES,
             verilator_extra_args=("--assert", "-GVLEN=256", f"-GDOT_FP_PAIR={pair}"),
         )
         for name, pair, text in (
@@ -5211,7 +5225,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Packed dots mixed with FP and BF16 operations against an in-order "
             "reference, with port sharing, FP read-ahead and BF16 enabled together"
         ),
-        include_in_pytest=False,
+        unit_shard="j",
+        required_cases=(*_DOT_FP_CASES, "three_options"),
         verilator_extra_args=(
             "--assert",
             "-GVLEN=256",
@@ -5275,6 +5290,56 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256, 512)
     },
+    **{
+        f"vec_fp_{bench}_sum_v{vlen}": CocotbRunConfig(
+            python_test_module=f"cocotb_tests.vector.test_vec_fp_{bench}",
+            hdl_toplevel_module="vec_fp_exec",
+            description=f"{text}, sums in their own unit, at VLEN {vlen}",
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-GVRF_REG_DATA=1",
+                *overlap_args,
+                "-GSUM_UNIT=1",
+            ),
+            include_in_pytest=False,
+        )
+        for bench, text, overlap_args in (
+            ("exec", "FP instruction families", ()),
+            (
+                "overlap",
+                "Overlapping FP instructions",
+                ("-GPREDECODED_OVERLAP=1", "-GREGISTERED_HAZARD=1"),
+            ),
+        )
+        for vlen in (128, 256, 512)
+    },
+    **{
+        f"vec_fp_vmu_sum_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_fp_vmu",
+            hdl_toplevel_module="vec_unit",
+            description=f"FP/VMU hazards and ordered FP flags with a sum unit at VLEN {vlen}",
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-DFROST_VEC_SUM_UNIT=1",
+            ),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256, 512)
+    },
+    "vec_dot_fp_pair_sum": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_dot_fp_pair",
+        hdl_toplevel_module="vec_unit",
+        description="Packed dots sharing register file ports, with a sum unit",
+        verilator_extra_args=(
+            "--assert",
+            "-GVLEN=256",
+            "-GDOT_FP_PAIR=1",
+            "-DFROST_VEC_SUM_UNIT=1",
+        ),
+        include_in_pytest=False,
+    ),
     **{
         f"vec_fp_vmu_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_fp_vmu",
@@ -6005,8 +6070,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="ex_comb_synthesizer",
         description=(
             "Recovery priority, independent BTB update selection, and early JALR "
-            "training and return-stack replay"
+            "training and return-stack replay, with COLD_RETURN=0"
         ),
+        verilator_extra_args=("-GCOLD_RETURN=0",),
     ),
     "ex_comb_synthesizer_cold_return": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.recovery.test_ex_comb_synthesizer",
@@ -8753,8 +8819,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.tomasulo.load_queue.test_load_queue_writethrough"
         ),
         hdl_toplevel_module="load_queue",
-        description="Normal read-cache updates, cached and private SQ exclusion, forwarding, "
-        "rejected SC invalidation, SQ and drain fill filtering and concurrent hit/read completions",
+        description="Normal read-cache updates, cached and private exclusion of SQ and "
+        "buffered stores, forwarding, rejected SC invalidation, SQ and drain fill filtering "
+        "and concurrent hit/read completions",
         verilator_extra_args=(
             "-GENABLE_SQ_FORWARD_FAST_PATH=1",
             "-GCACHE_NORMAL_MEMORY=1",
@@ -10078,7 +10145,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "tage_predictor": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_tage_predictor",
         hdl_toplevel_module="tage_predictor",
-        description="Tagged branch-direction prediction, allocation, and training",
+        description=(
+            "Tagged branch-direction prediction, allocation, and training with "
+            "HALFWORD_KEY=0, where the two halfwords of a word share tagged entries"
+        ),
+        verilator_extra_args=("-GHALFWORD_KEY=0",),
     ),
     "tage_predictor_halfword_key": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_tage_predictor",
@@ -10155,9 +10226,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Instruction-fetch integration with protected entries and certified predicted windows, "
             "short sequential windows, queued direction bits, conditional branch pairs, "
             "tagged lookups of every start, boundary faults, RAS recovery, and "
-            "backing BTB clears and Debug Mode masks"
+            "backing BTB clears and Debug Mode masks, with TAGE_HALFWORD_KEY=0 and "
+            "COLD_RETURN=0"
         ),
-        verilator_extra_args=("--assert",),
+        verilator_extra_args=(
+            "--assert",
+            "-GTAGE_HALFWORD_KEY=0",
+            "-GCOLD_RETURN=0",
+        ),
     ),
     "if_stage_btb_512": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_if_stage",
@@ -10223,7 +10299,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
         hdl_toplevel_module="pd_stage",
         description="Instruction predecode, fall-through pairing, illegal flags, spanning redirects, "
-        "backing and ITTAGE call links in both slots for native and compressed code",
+        "backing and ITTAGE call links in both slots for native and compressed code, "
+        "with COLD_RETURN=0",
+        verilator_extra_args=("-GCOLD_RETURN=0",),
     ),
     "pd_stage_cold_return": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
@@ -10329,8 +10407,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "tomasulo_wrapper_wbuf": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_store_buffer",
         hdl_toplevel_module="tomasulo_wrapper",
+        unit_shard="i",
         description="Buffered store forwarding, loads beside a buffered word, partial load "
-        "conflicts and drain ordering for fences, atomics, Zicbom, CBO.ZERO and MMIO stores",
+        "conflicts, loads that skip the store check beside a buffered store and drain ordering "
+        "for fences, atomics, Zicbom, CBO.ZERO and MMIO stores",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_NORMAL_MEMORY=1",
@@ -10403,9 +10483,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "CDB fallback and live wakeup as FP and memory contention returns, "
             "tag reuse across recovery, index-order memory issue under SQ pressure, "
             "an FP store that reuses a squashed store's tags through its memory write "
-            "and the bounded wait of a ready FP store as the guard closes and reopens"
+            "and the bounded wait of a ready FP store as the guard closes and reopens, "
+            "with MEM_RS_FP_STORE_SCOPE=0"
         ),
-        verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
+        verilator_extra_args=(
+            "-GENABLE_DISPATCH_DONE_REPAIR=1",
+            "-GMEM_RS_FP_STORE_SCOPE=0",
+        ),
     ),
     "tomasulo_b2b_wakeup_fp_store_scope": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_b2b_wakeup",
@@ -11195,7 +11279,7 @@ UNIT_TESTS = [
     for name, config in TEST_REGISTRY.items()
     if config.app_name is None and config.include_in_pytest
 ]
-# CI runs the unit benches in jobs A through I.
+# CI runs the unit benches in jobs A through J.
 # A registry entry can select a job with unit_shard. The sets below assign
 # B through E for other benches, and the remaining benches run in A. The fast
 # shard check uses fixtures/ci_unit_budgets.json to keep each plan below 288
@@ -11456,7 +11540,6 @@ UNIT_TESTS_IN_JOB_E = frozenset(
         "platform_no_cached_tier",
         "pmu_accounting",
         "tomasulo_wrapper_no_perf",
-        "tomasulo_wrapper_wbuf",
         "vec_fp_exec_reg_v512",
         "vec_fp_exec_v256",
         "vec_fp_exec_v512",
@@ -11777,6 +11860,7 @@ class CocotbRunner:
             "FROST_VEC_FAST_TURN",
             "FROST_VEC_EARLY_LOAD",
             "FROST_VEC_STRIDE_SPAN",
+            "FROST_VEC_SUM_UNIT",
         ):
             values = [os.environ[name]] if name in os.environ else []
             for arg in arguments.split():

@@ -77,6 +77,18 @@
       "rerun_seconds": 112.78
     },
     {
+      "target": "vec_fp_exclusive",
+      "task": "prove",
+      "seconds": 10.98,
+      "source": "local-vec-fp-options"
+    },
+    {
+      "target": "vec_fp_exclusive",
+      "task": "cover",
+      "seconds": 18.84,
+      "source": "local-vec-fp-options"
+    },
+    {
       "target": "vec_sector",
       "task": "prove_lemmas_ff",
       "seconds": 35,
@@ -951,6 +963,30 @@
       "seconds": 530.38,
       "reference_seconds": 530.38,
       "rerun_seconds": 530.38
+    },
+    {
+      "case": "tests/test_vec_fp_options_mutations.py::test_vec_fp_options_reject_planted_bug[class_overlap]",
+      "seconds": 6.88,
+      "reference_seconds": 6.88,
+      "rerun_seconds": 6.88
+    },
+    {
+      "case": "tests/test_vec_fp_options_mutations.py::test_vec_fp_options_reject_planted_bug[ahead_beside_dot]",
+      "seconds": 15.7,
+      "reference_seconds": 15.7,
+      "rerun_seconds": 15.7
+    },
+    {
+      "case": "tests/test_vec_fp_options_mutations.py::test_vec_fp_options_reject_planted_bug[issue_beside_dot]",
+      "seconds": 12.65,
+      "reference_seconds": 12.65,
+      "rerun_seconds": 12.65
+    },
+    {
+      "case": "tests/test_vec_fp_options_mutations.py::test_vec_fp_options_reject_planted_bug[dot_beside_fp]",
+      "seconds": 10.83,
+      "reference_seconds": 10.83,
+      "rerun_seconds": 10.83
     },
     {
       "case": "tests/test_vec_head_mmu_lemma_mutations.py::test_span_bmc_rejects_partial_boundary",

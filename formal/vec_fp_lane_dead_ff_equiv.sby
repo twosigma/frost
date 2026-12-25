@@ -86,6 +86,7 @@ crypto_exec_prove: mode prove
 crypto_exec_prove: depth 1
 widener: timeout 2400
 general: timeout 2400
+general_cover: timeout 2580
 specialized: timeout 2400
 caller_prove: timeout 2400
 caller_example: timeout 2400

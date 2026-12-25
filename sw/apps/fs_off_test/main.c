@@ -185,15 +185,18 @@ static void check_half_forwarding(void)
             uint64_t fp, ui, back;
             int64_t si;
             uint64_t value = 0x123456789abc0000ull | values[i];
-            /* The older divide holds retirement while the younger loads read
-             * the queued half store, including its unboxed NaN payload. */
-            __asm__ volatile("fmv.d.x ft1, %4\n divu t4, %6, %7\n"
+            uint64_t div_a = ~0ull - (uint64_t) (i * sizeof(g_data) + offset) * 2ull;
+            uint64_t div_b = div_a - 1ull;
+            /* Distinct MSB-set dividends keep both divides cold (no memo hit)
+             * so each holds retirement while the younger loads read the queued
+             * half store, including its unboxed NaN payload. */
+            __asm__ volatile("fmv.d.x ft1, %4\n divu t4, %6, %8\n"
                              "fsh ft1, 0(%5)\n flh ft0, 0(%5)\n"
                              "lh %1, 0(%5)\n lhu %2, 0(%5)\n fmv.x.d %0, ft0\n"
-                             "divu t4, %6, %7\n sh %4, 0(%5)\n"
+                             "divu t4, %7, %8\n sh %4, 0(%5)\n"
                              "flh ft0, 0(%5)\n fmv.x.d %3, ft0"
                              : "=&r"(fp), "=&r"(si), "=&r"(ui), "=&r"(back)
-                             : "r"(value), "r"(p), "r"(~0ul), "r"(3ul)
+                             : "r"(value), "r"(p), "r"(div_a), "r"(div_b), "r"(3ul)
                              : "t4", "ft0", "ft1", "memory");
             uint64_t boxed = 0xffffffffffff0000ull | values[i];
             ok &= fp == boxed && back == boxed && ui == values[i] && si == (int16_t) values[i];

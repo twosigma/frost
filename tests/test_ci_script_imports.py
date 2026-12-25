@@ -609,6 +609,8 @@ def test_current_workflow_script_discovery() -> None:
         "perf-modeling/tools/run_calibration.py",
         "scripts/frost.py",
         "tests/aplic_msi_mutations.py",
+        "tests/ci_config.py",
+        "tests/ci_config_identity.py",
         "tests/ci_formal.py",
         "tests/ci_landing_guard.py",
         "tests/ci_main_runs.py",

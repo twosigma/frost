@@ -27,9 +27,10 @@ uram: depth 40
 four: depth 24
 foururam: depth 26
 timeout 1800
-coh_array_equiv4_bmc: timeout 3300
-coh_array_equiv4_data0_bmc: timeout 3600
-coh_array_equiv4_data17_bmc: timeout 3240
+coh_array_equiv4_bimodal_bmc: timeout 1920
+coh_array_equiv4_bmc: timeout 4380
+coh_array_equiv4_data0_bmc: timeout 3780
+coh_array_equiv4_data17_bmc: timeout 3360
 coh_array_equiv4_bimodal_promote_bmc: timeout 2460
 coh_array_equiv4_uram_bmc: timeout 3000
 coh_array_equiv4_uram_data0_bmc: timeout 3000

@@ -1,0 +1,794 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Host unit tests for tiered multi-configuration simulation planning."""
+
+from __future__ import annotations
+
+from collections import Counter
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import ci_config
+from ci_matrix import expand_matrix, workflow_jobs
+import ci_sim_models as models
+import ci_sim_plan
+import ci_verilator
+from test_run_cocotb import TEST_REGISTRY, CocotbRunner
+from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config, wfi
+
+
+def _synthetic_stage1_profiles(
+    *, supports_vector: bool = False
+) -> tuple[ci_config.ConfigProfile, ...]:
+    return (
+        ci_config.ConfigProfile(
+            name="non-rvy",
+            display_name="non-RVY",
+            tier=0,
+            enabled=True,
+            supports_vector=True,
+        ),
+        ci_config.ConfigProfile(
+            name="rvy-hybrid",
+            display_name="RVY hybrid",
+            tier=1,
+            enabled=True,
+            verilator_extra_args=("+define+FROST_RVY",),
+            env=(("FROST_SAIL_RISCV_SIM", "cheri_sail_riscv_sim"),),
+            supports_vector=supports_vector,
+            tier1_unit_mark="cocotb_unit_rvy",
+            identity_check=True,
+        ),
+        ci_config.ConfigProfile(
+            name="rvy-purecap",
+            display_name="RVY purecap",
+            tier=2,
+            enabled=True,
+            verilator_extra_args=("+define+FROST_RVY", "+define+FROST_RVY_PURECAP"),
+            slang_defines=("FROST_RVY", "FROST_RVY_PURECAP"),
+            supports_vector=False,
+            software_abi="rv64y_purecap",
+        ),
+    )
+
+
+def test_pre_rvy_tier0_plan_is_byte_identical_to_baseline() -> None:
+    """Pre-RVY Tier-0 plan stays isolated from secondary tiers and inactive."""
+    jobs = workflow_jobs()
+    vectors = ci_sim_plan.push_vectors()
+    producers, consumers = ci_sim_plan.plan(
+        True, vectors, toggle=False, event="push", image_root=Path("/workspace")
+    )
+    assert producers
+    artifact_keys: dict[str, set[str]] = {}
+    for bundle in producers:
+        artifact = bundle["artifact"]
+        assert artifact.startswith("sim-")
+        assert not artifact.startswith(("sim-t1-", "sim-t3-"))
+        assert bundle["models"]
+        artifact_keys[artifact] = {model["key"] for model in bundle["models"]}
+    shared_keys = {key for keys in artifact_keys.values() for key in keys}
+    shared_models = sum(len(bundle["models"]) for bundle in producers)
+    assert shared_models == len(shared_keys) > 0
+    distinct_local = {
+        key
+        for job_rows in consumers.values()
+        for selection in job_rows.values()
+        for key in selection["local"]
+    }
+    assert distinct_local
+    assert shared_keys.isdisjoint(distinct_local)
+    for job_rows in consumers.values():
+        for selection in job_rows.values():
+            req_shared = set(selection["shared"])
+            assert req_shared <= shared_keys
+            expected_artifacts = {
+                artifact
+                for artifact, keys in artifact_keys.items()
+                if keys & req_shared
+            }
+            assert set(selection.get("artifacts", ())) == expected_artifacts
+
+    # Tier-0 default profile matches profile=None verbatim.
+    base_env = {"FROST_RANDOM_START": "1", "FROST_COVERAGE": "0"}
+    assert ci_sim_plan.config_for(
+        TEST_REGISTRY["coremark"], base_env
+    ) == ci_sim_plan.config_for(
+        TEST_REGISTRY["coremark"], base_env, profile=ci_config.default_profile()
+    )
+
+    # Tier-0 reuse jobs include only Tier-0 simulation matrices, never secondary jobs.
+    reuse = ci_sim_plan.reuse_jobs(jobs, vectors)
+    secondary_job_names = {
+        "plan-configs",
+        "check-config-identity",
+        "build-sim-models-secondary",
+        "test-verilator-tier1",
+        "test-testrig-tier1",
+        "record-config-identity",
+        "test-rvy-unit",
+        "test-purecap-elab",
+    }
+    assert all(job.job not in secondary_job_names for job in reuse)
+    expected_verilator_reuse = sum(
+        1
+        for row in expand_matrix(ci_verilator.job_matrix(coverage_only=False))
+        if not ci_sim_plan.calibration_row(row)
+    )
+    expected_reuse_total = (
+        expected_verilator_reuse
+        + len(ci_verilator.aperture_matrix()["include"])
+        + sum(
+            len(list(expand_matrix(jobs[name]["strategy"]["matrix"])))
+            for name in (
+                "test-arch-compliance",
+                "test-riscv-tests",
+                "test-riscv-benchmarks",
+                "test-riscv-torture",
+                "test-testrig-vector",
+            )
+        )
+        + len(vectors)
+    )
+    assert len(reuse) == expected_reuse_total
+
+    secondary = ci_sim_plan.plan_secondary(image_root=Path("/workspace"))
+    assert secondary["tier1_active"] is False
+    assert secondary["tier1_profile"] == ""
+    assert secondary["tier1_identity_check"] is False
+    for field in (
+        "tier1_verilator_matrix",
+        "tier1_testrig_matrix",
+        "tier1_unit_matrix",
+        "tier1_sim_matrix",
+        "tier1_testrig_sim_matrix",
+        "tier1_sim_consumers",
+        "tier1_model_configs",
+        "tier2_matrix",
+    ):
+        assert secondary[field] == {}, field
+
+    tier3 = ci_sim_plan.plan_tier3(image_root=Path("/workspace"))
+    assert tier3["tier3_active"] is False
+    for field in (
+        "tier3_sim_matrix",
+        "tier3_sim_consumers",
+        "tier3_verilator_matrix",
+        "tier3_pa_width_matrix",
+        "tier3_arch_matrix",
+        "tier3_riscv_matrix",
+        "tier3_testrig_matrix",
+        "tier2_weekly_matrix",
+        "tier3_profiles",
+    ):
+        assert tier3[field] == {}, field
+
+
+def _assert_tier1_model_accounting(
+    sec: dict[str, Any],
+    profile: ci_config.ConfigProfile,
+    expected_rows: list[dict[str, Any]],
+    *,
+    image_root: Path,
+) -> dict[str, dict[str, str]]:
+    """Independently verify Tier-1 identity, consumer, and artifact model maps."""
+    checkout = Path(__file__).resolve().parents[1]
+    plain_env = {
+        "FROST_RANDOM_START": "1",
+        "FROST_COVERAGE": "0",
+        "FROST_COVERAGE_TOGGLE": "0",
+    }
+
+    def normalize(cfg: dict[str, str]) -> dict[str, str]:
+        if image_root == checkout:
+            return cfg
+        return {
+            key: value.replace(f"{checkout}/", f"{image_root}/")
+            for key, value in cfg.items()
+        }
+
+    expected_configs: dict[str, dict[str, str]] = {}
+    expected_row_keys: dict[str, set[str]] = {}
+    counts: Counter[str] = Counter()
+    for row in expected_rows:
+        label = f"{row['mem_config']}/{row['shard']['name']}"
+        row_seq: list[str] = []
+        for name in ci_sim_plan.registry_tests(row):
+            cfg = normalize(
+                ci_sim_plan.config_for(TEST_REGISTRY[name], plain_env, profile=profile)
+            )
+            key = models.group(cfg)
+            expected_configs[key] = cfg
+            row_seq.append(key)
+        counts.update(
+            key for idx, key in enumerate(row_seq) if not idx or row_seq[idx - 1] != key
+        )
+        expected_row_keys[label] = set(row_seq)
+
+    expected_shared = {key for key, count in counts.items() if count > 1}
+    expected_local = {key for key, count in counts.items() if count == 1}
+    assert expected_shared and expected_local
+    assert expected_shared.isdisjoint(expected_local)
+    assert expected_shared | expected_local == set(expected_configs)
+
+    # Identity model list must match independently derived config map 1:1.
+    identity_entries = sec["tier1_model_configs"]["models"]
+    identity_models = {entry["key"]: entry["config"] for entry in identity_entries}
+    assert len(identity_models) == len(identity_entries)
+    assert identity_models == expected_configs
+
+    # TestRIG base/wfi model configs independently verified against simulator_config().
+    testrig_env = {"FROST_RANDOM_START": "1", "FROST_COVERAGE": "0"}
+    expected_tr_base = normalize(
+        ci_sim_plan.config_for(
+            simulator_config(DEFAULT_DDR_CAPACITY_LOG2_BYTES, None),
+            testrig_env,
+            profile=profile,
+        )
+    )
+    expected_tr_base_key = models.group(expected_tr_base)
+    expected_tr_wfi = normalize(
+        ci_sim_plan.config_for(
+            simulator_config(
+                DEFAULT_DDR_CAPACITY_LOG2_BYTES,
+                None,
+                wfi_timeout_cycles=wfi.DUT_TIMEOUT_CYCLES,
+            ),
+            testrig_env,
+            profile=profile,
+        )
+    )
+    expected_tr_wfi_key = models.group(expected_tr_wfi)
+    assert expected_tr_base_key != expected_tr_wfi_key
+
+    tr_bundles = sec["tier1_testrig_sim_matrix"]["include"]
+    all_bundles = sec["tier1_sim_matrix"]["include"]
+    assert len(tr_bundles) == 1
+    assert {m["key"]: m["config"] for m in tr_bundles[0]["models"]} == {
+        expected_tr_base_key: expected_tr_base
+    }
+    tr_artifact = tr_bundles[0]["artifact"]
+    prog_bundles = [b for b in all_bundles if b["artifact"] != tr_artifact]
+    assert len(prog_bundles) + len(tr_bundles) == len(all_bundles)
+
+    artifact_models: dict[str, dict[str, dict[str, str]]] = {}
+    for bundle in prog_bundles:
+        art = bundle["artifact"]
+        assert art not in artifact_models
+        m_map = {m["key"]: m["config"] for m in bundle["models"]}
+        assert len(m_map) == len(bundle["models"])
+        artifact_models[art] = m_map
+    bundled_keys = {k for m_map in artifact_models.values() for k in m_map}
+    assert bundled_keys == expected_shared
+    for m_map in artifact_models.values():
+        for key, cfg in m_map.items():
+            assert cfg == expected_configs[key]
+
+    # Per-shard DDR consumers must match exact derived shared/local/artifact sets.
+    prog_consumers = sec["tier1_sim_consumers"]["test-verilator-tier1"]
+    assert set(prog_consumers) == set(expected_row_keys)
+    for label, row_keys in expected_row_keys.items():
+        sel = prog_consumers[label]
+        sel_shared = set(sel["shared"])
+        sel_local = set(sel["local"])
+        assert sel_shared.isdisjoint(sel_local)
+        assert sel_shared == (row_keys & expected_shared), label
+        assert sel_local == (row_keys & expected_local), label
+        expected_arts = {
+            art for art, m_map in artifact_models.items() if set(m_map) & sel_shared
+        }
+        assert set(sel.get("artifacts", ())) == expected_arts, label
+        covered_shared = {
+            key for art in sel.get("artifacts", ()) for key in artifact_models[art]
+        }
+        assert covered_shared == sel_shared, label
+
+    # TestRIG consumers: 4 shards share base model; shard 1 adds local wfi model.
+    tr_consumers = sec["tier1_sim_consumers"]["test-testrig-tier1"]
+    assert set(tr_consumers) == {"1", "2", "3", "4"}
+    assert tr_consumers["1"]["shared"] == [expected_tr_base_key]
+    assert tr_consumers["1"]["local"] == [expected_tr_wfi_key]
+    assert tr_consumers["1"]["artifacts"] == [tr_artifact]
+    for shard in ("2", "3", "4"):
+        assert tr_consumers[shard]["shared"] == [expected_tr_base_key]
+        assert tr_consumers[shard]["local"] == []
+        assert tr_consumers[shard]["artifacts"] == [tr_artifact]
+
+    return expected_configs
+
+
+def test_tier1_matrix_selects_strict_scalar_and_full_ddr_rows() -> None:
+    """Tier-1 respects supports_vector on DDR rows and plans TestRIG wfi models."""
+    image_root = Path("/workspace")
+    base_rows = ci_verilator.job_matrix(coverage_only=False)["include"]
+    expected_ddr_vec = [
+        row
+        for row in base_rows
+        if row["mem_config"] == "ddr" and "vector" not in row["shard"]["name"].lower()
+    ]
+    expected_ddr_scalar = [
+        row for row in expected_ddr_vec if not ci_verilator.row_uses_vector(row)
+    ]
+
+    stage1_scalar = _synthetic_stage1_profiles(supports_vector=False)
+    scalar_profile = ci_config.secondary_profile(stage1_scalar)
+    assert scalar_profile is not None
+    sec_scalar = ci_sim_plan.plan_secondary(stage1_scalar, image_root=image_root)
+    assert sec_scalar["tier1_active"] is True
+    assert sec_scalar["tier1_profile"] == "rvy-hybrid"
+    assert sec_scalar["tier1_identity_check"] is True
+
+    rows_scalar = sec_scalar["tier1_verilator_matrix"]["include"]
+    assert rows_scalar
+    assert [row["shard"]["name"] for row in rows_scalar] == [
+        row["shard"]["name"] for row in expected_ddr_scalar
+    ]
+    assert all(row["mem_config"] == "ddr" for row in rows_scalar)
+    assert all(row["shard"]["coverage"] == [] for row in rows_scalar)
+    assert all("calibration_test" not in row["shard"] for row in rows_scalar)
+    assert "Real Programs (RVA23 privilege properties)" not in {
+        row["shard"]["name"] for row in rows_scalar
+    }
+    tests_scalar = [
+        name for row in rows_scalar for name in ci_sim_plan.registry_tests(row)
+    ]
+    expected_tests_scalar = [
+        name for row in expected_ddr_scalar for name in ci_sim_plan.registry_tests(row)
+    ]
+    assert tests_scalar == expected_tests_scalar
+    assert tests_scalar
+    assert all(
+        not ci_verilator.test_uses_vector(TEST_REGISTRY[t]) for t in tests_scalar
+    )
+
+    # Independently verify every Tier-1 DDR/TestRIG identity, bundle, and consumer model.
+    scalar_models = _assert_tier1_model_accounting(
+        sec_scalar, scalar_profile, expected_ddr_scalar, image_root=image_root
+    )
+
+    # Tier-2 elaboration matrix carries profile_env and slang_defines; no dead sail_config.
+    assert len(sec_scalar["tier2_matrix"]["include"]) == 1
+    t2_row = sec_scalar["tier2_matrix"]["include"][0]
+    assert t2_row["config_profile"] == "rvy-purecap"
+    assert t2_row["slang_defines"] == "FROST_RVY FROST_RVY_PURECAP"
+    assert t2_row["profile_env"] == {}
+    for row in rows_scalar:
+        assert row["profile_env"] == {"FROST_SAIL_RISCV_SIM": "cheri_sail_riscv_sim"}
+    for row in sec_scalar["tier1_testrig_matrix"]["include"]:
+        assert row["profile_env"] == {"FROST_SAIL_RISCV_SIM": "cheri_sail_riscv_sim"}
+        assert "sail_config" not in row
+
+    # Step 2 (supports_vector=True): promotes RVA23 privilege properties row & tests.
+    stage2 = _synthetic_stage1_profiles(supports_vector=True)
+    vec_profile = ci_config.secondary_profile(stage2)
+    assert vec_profile is not None
+    sec_vec = ci_sim_plan.plan_secondary(stage2, image_root=image_root)
+    rows_vec = sec_vec["tier1_verilator_matrix"]["include"]
+    assert [row["shard"]["name"] for row in rows_vec] == [
+        row["shard"]["name"] for row in expected_ddr_vec
+    ]
+    assert len(rows_vec) > len(rows_scalar)
+    assert "Real Programs (RVA23 privilege properties)" in {
+        row["shard"]["name"] for row in rows_vec
+    }
+    tests_vec = [name for row in rows_vec for name in ci_sim_plan.registry_tests(row)]
+    expected_tests_vec = [
+        name for row in expected_ddr_vec for name in ci_sim_plan.registry_tests(row)
+    ]
+    assert tests_vec == expected_tests_vec
+    assert len(tests_vec) > len(tests_scalar)
+    vec_models = _assert_tier1_model_accounting(
+        sec_vec, vec_profile, expected_ddr_vec, image_root=image_root
+    )
+    assert set(scalar_models) < set(vec_models)
+
+
+def test_tier3_unit_filter_rewriting_retains_all_scalar_unit_tests() -> None:
+    """Tier-3 omits all-vector unit shards, rewrites mixed shards, and gates Zfa_H."""
+    jobs = workflow_jobs()
+    base_rows = ci_verilator.job_matrix(coverage_only=False)["include"]
+    all_unit_rows = [
+        row for row in base_rows if row["shard"]["name"].startswith("Unit Tests")
+    ]
+    base_unit_by_name = {row["shard"]["name"]: row for row in all_unit_rows}
+    expected_scalar_unit_shards = [
+        row
+        for row in all_unit_rows
+        if any(
+            not ci_verilator.test_uses_vector(TEST_REGISTRY[t])
+            for t in ci_sim_plan.registry_tests(row)
+        )
+    ]
+    expected_all_vector_unit_shards = {
+        row["shard"]["name"]
+        for row in all_unit_rows
+        if all(
+            ci_verilator.test_uses_vector(TEST_REGISTRY[t])
+            for t in ci_sim_plan.registry_tests(row)
+        )
+    }
+    expected_scalar_units = [
+        name
+        for row in all_unit_rows
+        for name in ci_sim_plan.registry_tests(row)
+        if not ci_verilator.test_uses_vector(TEST_REGISTRY[name])
+    ]
+    expected_bram_prog_vec = [
+        row
+        for row in base_rows
+        if row["mem_config"] == "bram"
+        and not row["shard"]["name"].startswith("Unit Tests")
+        and "vector" not in row["shard"]["name"].lower()
+    ]
+    expected_bram_prog_scalar = [
+        row for row in expected_bram_prog_vec if not ci_verilator.row_uses_vector(row)
+    ]
+    expected_ddr_prog_vec = [
+        row
+        for row in base_rows
+        if row["mem_config"] == "ddr" and "vector" not in row["shard"]["name"].lower()
+    ]
+    expected_ddr_prog_scalar = [
+        row for row in expected_ddr_prog_vec if not ci_verilator.row_uses_vector(row)
+    ]
+
+    stage1 = _synthetic_stage1_profiles(supports_vector=False)
+    t3 = ci_sim_plan.plan_tier3(stage1, image_root=Path("/workspace"))
+    assert t3["tier3_active"] is True
+
+    v_rows = t3["tier3_verilator_matrix"]["include"]
+    unit_rows = [r for r in v_rows if r["shard"]["name"].startswith("Unit Tests")]
+    bram_prog = [
+        r
+        for r in v_rows
+        if r["mem_config"] == "bram" and not r["shard"]["name"].startswith("Unit Tests")
+    ]
+    ddr_prog = [r for r in v_rows if r["mem_config"] == "ddr"]
+    assert [r["shard"]["name"] for r in unit_rows] == [
+        r["shard"]["name"] for r in expected_scalar_unit_shards
+    ]
+    assert "Unit Tests J" in expected_all_vector_unit_shards
+    assert expected_all_vector_unit_shards.isdisjoint(
+        {r["shard"]["name"] for r in unit_rows}
+    )
+    assert [r["shard"]["name"] for r in bram_prog] == [
+        r["shard"]["name"] for r in expected_bram_prog_scalar
+    ]
+    assert [r["shard"]["name"] for r in ddr_prog] == [
+        r["shard"]["name"] for r in expected_ddr_prog_scalar
+    ]
+    assert len(v_rows) == len(unit_rows) + len(bram_prog) + len(ddr_prog)
+
+    collected_units: list[str] = []
+    for row in unit_rows:
+        tests = ci_sim_plan.registry_tests(row)
+        assert tests, row
+        base_tests = ci_sim_plan.registry_tests(base_unit_by_name[row["shard"]["name"]])
+        has_vec = any(
+            ci_verilator.test_uses_vector(TEST_REGISTRY[t]) for t in base_tests
+        )
+        if has_vec:
+            assert row["shard"]["pytest_filter"].startswith("test_unit and not (")
+        else:
+            assert row["shard"]["pytest_filter"] == "test_unit"
+        collected_units.extend(tests)
+    assert collected_units == expected_scalar_units
+    assert collected_units
+    assert all(
+        not ci_verilator.test_uses_vector(TEST_REGISTRY[name])
+        for name in collected_units
+    )
+
+    tier0_arch = list(expand_matrix(jobs["test-arch-compliance"]["strategy"]["matrix"]))
+    expected_arch_scalar = [r for r in tier0_arch if r.get("extensions") != "Zfa_H"]
+    arch_rows = t3["tier3_arch_matrix"]["include"]
+    assert len(arch_rows) == len(expected_arch_scalar)
+    assert all(row.get("extensions") != "Zfa_H" for row in arch_rows)
+    assert len(t3["tier3_pa_width_matrix"]["include"]) == len(
+        ci_verilator.aperture_matrix(sweep=False)["include"]
+    )
+    expected_riscv_count = sum(
+        len(list(expand_matrix(jobs[name]["strategy"]["matrix"])))
+        for name in (
+            "test-riscv-tests",
+            "test-riscv-benchmarks",
+            "test-riscv-torture",
+        )
+    )
+    assert len(t3["tier3_riscv_matrix"]["include"]) == expected_riscv_count
+    assert len(t3["tier3_testrig_matrix"]["include"]) == len(
+        list(expand_matrix(jobs["test-testrig"]["strategy"]["matrix"]))
+    )
+    assert all("sail_config" not in r for r in t3["tier3_testrig_matrix"]["include"])
+    assert len(t3["tier2_weekly_matrix"]["include"]) == 1
+    t2_weekly_row = t3["tier2_weekly_matrix"]["include"][0]
+    assert t2_weekly_row["slang_defines"] == "FROST_RVY FROST_RVY_PURECAP"
+    assert "sail_config" not in t2_weekly_row
+    for key in (
+        "tier3_verilator_matrix",
+        "tier3_pa_width_matrix",
+        "tier3_arch_matrix",
+        "tier3_riscv_matrix",
+        "tier3_testrig_matrix",
+        "tier2_weekly_matrix",
+    ):
+        assert all("profile_env" in row for row in t3[key]["include"]), key
+
+    # When supports_vector=True, all non-empty unit shards (including Unit Tests J),
+    # their exact base unit-test lists, vector-enabled program rows, and Zfa_H are included.
+    expected_all_units = [
+        name for row in all_unit_rows for name in ci_sim_plan.registry_tests(row)
+    ]
+    stage2 = _synthetic_stage1_profiles(supports_vector=True)
+    t3_vec = ci_sim_plan.plan_tier3(stage2, image_root=Path("/workspace"))
+    vec_v_rows = t3_vec["tier3_verilator_matrix"]["include"]
+    vec_unit_rows = [
+        r for r in vec_v_rows if r["shard"]["name"].startswith("Unit Tests")
+    ]
+    assert [r["shard"]["name"] for r in vec_unit_rows] == [
+        r["shard"]["name"] for r in all_unit_rows
+    ]
+    assert "Unit Tests J" in {r["shard"]["name"] for r in vec_unit_rows}
+    vec_collected_units: list[str] = []
+    for row in vec_unit_rows:
+        base_row = base_unit_by_name[row["shard"]["name"]]
+        row_tests = ci_sim_plan.registry_tests(row)
+        base_tests = ci_sim_plan.registry_tests(base_row)
+        assert row_tests == base_tests, row["shard"]["name"]
+        assert row["shard"]["pytest_filter"] == base_row["shard"]["pytest_filter"]
+        vec_collected_units.extend(row_tests)
+    assert vec_collected_units == expected_all_units
+    assert len(vec_collected_units) > len(collected_units)
+    assert len(vec_v_rows) == (
+        len(all_unit_rows) + len(expected_bram_prog_vec) + len(expected_ddr_prog_vec)
+    )
+    assert len(t3_vec["tier3_arch_matrix"]["include"]) == len(tier0_arch)
+    assert any(
+        row.get("extensions") == "Zfa_H"
+        for row in t3_vec["tier3_arch_matrix"]["include"]
+    )
+
+
+def test_tier3_matrix_drops_empty_unit_shards_in_both_vector_modes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Genuinely empty unit shards are omitted in both scalar and vector modes."""
+    base_units = {
+        row["shard"]["name"]: row
+        for row in ci_verilator.job_matrix(coverage_only=False)["include"]
+        if row["shard"]["name"].startswith("Unit Tests")
+    }
+    row_g = base_units["Unit Tests G"]
+    row_j = base_units["Unit Tests J"]
+    empty_row = {
+        **row_g,
+        "shard": {
+            **row_g["shard"],
+            "name": "Unit Tests EMPTY",
+            "pytest_filter": "test_unit and [no-such-registry-test]",
+        },
+    }
+    assert ci_sim_plan.registry_tests(empty_row) == []
+    expected_g_tests = ci_sim_plan.registry_tests(row_g)
+    expected_j_tests = ci_sim_plan.registry_tests(row_j)
+    assert expected_g_tests and expected_j_tests
+
+    monkeypatch.setattr(
+        ci_verilator,
+        "job_matrix",
+        lambda *, coverage_only=False: {"include": [empty_row, row_g, row_j]},
+    )
+
+    scalar_profile = ci_config.ConfigProfile(
+        name="rvy-hybrid",
+        display_name="RVY hybrid",
+        tier=1,
+        enabled=True,
+        verilator_extra_args=("+define+FROST_RVY",),
+        supports_vector=False,
+    )
+    scalar_rows = ci_verilator.tier3_matrix(scalar_profile)["include"]
+    assert [r["shard"]["name"] for r in scalar_rows] == ["Unit Tests G"]
+    assert scalar_rows[0]["shard"]["pytest_filter"] == row_g["shard"]["pytest_filter"]
+    assert ci_sim_plan.registry_tests(scalar_rows[0]) == expected_g_tests
+
+    vec_profile = ci_config.ConfigProfile(
+        name="rvy-hybrid",
+        display_name="RVY hybrid",
+        tier=1,
+        enabled=True,
+        verilator_extra_args=("+define+FROST_RVY",),
+        supports_vector=True,
+    )
+    vec_rows = ci_verilator.tier3_matrix(vec_profile)["include"]
+    assert [r["shard"]["name"] for r in vec_rows] == ["Unit Tests G", "Unit Tests J"]
+    assert vec_rows[0]["shard"]["pytest_filter"] == row_g["shard"]["pytest_filter"]
+    assert vec_rows[1]["shard"]["pytest_filter"] == row_j["shard"]["pytest_filter"]
+    assert ci_sim_plan.registry_tests(vec_rows[0]) == expected_g_tests
+    assert ci_sim_plan.registry_tests(vec_rows[1]) == expected_j_tests
+
+
+@pytest.mark.parametrize(
+    ("profile_args", "profile_env"),
+    [
+        pytest.param(("+define+FROST_RVY",), (), id="plusdefine"),
+        pytest.param(("-GRVY=1",), (), id="param-g"),
+        pytest.param(("-DFROST_RVY=1", "-GRVY_HYBRID=1"), (), id="mixed-define-g"),
+        pytest.param(
+            (),
+            (("MISALIGNED_HW", "0"),),
+            id="env-misaligned-hw-0",
+        ),
+        pytest.param(
+            ("+define+FROST_RVY",),
+            (("MISALIGNED_HW", "0"), ("SIM_MEM_SIZE_BYTES", "134217728")),
+            id="args-plus-tracked-env",
+        ),
+    ],
+)
+def test_config_for_matches_runtime_cocotb_runner_argument_order(
+    monkeypatch: pytest.MonkeyPatch,
+    profile_args: tuple[str, ...],
+    profile_env: tuple[tuple[str, str], ...],
+) -> None:
+    """config_for() matches unmodified CocotbRunner._raw_arguments() across args and env profiles."""
+    profile = ci_config.ConfigProfile(
+        name="rvy-hybrid",
+        display_name="RVY hybrid",
+        tier=1,
+        enabled=True,
+        verilator_extra_args=profile_args,
+        env=profile_env,
+        supports_vector=True,
+    )
+    rows = ci_verilator.tier1_matrix(profile)["include"]
+    assert rows
+    g_tests = 0
+    non_g_tests = 0
+    base_env = {
+        "FROST_RANDOM_START": "1",
+        "FROST_COVERAGE": "0",
+        "FROST_COVERAGE_TOGGLE": "0",
+    }
+    profile_arg_str = ci_config.profile_verilator_args(profile)
+
+    # Clear ambient build/seed variables, then export profile_env + base_env +
+    # FROST_VERILATOR_EXTRA_ARGS exactly as the workflow jobs do.
+    for key in (
+        *models.MAKEFILE_BUILD_VARIABLES,
+        "FROST_VERILATOR_EXTRA_ARGS",
+        "FROST_DDR_MODEL_SEED",
+        "FROST_RANDOM_START_SEED",
+        "FROST_RANDOM_START",
+        "FROST_SIM_MODELS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("FROST_SIM_CXX", models.IMAGE_DEFAULT_SIM_CXX)
+    for key, value in (*profile.env, *base_env.items()):
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", profile_arg_str)
+
+    for row in rows:
+        for name in ci_sim_plan.registry_tests(row):
+            cfg = TEST_REGISTRY[name]
+            if any(a.startswith("-G") for a in cfg.verilator_extra_args):
+                g_tests += 1
+            if any(not a.startswith("-G") for a in cfg.verilator_extra_args):
+                non_g_tests += 1
+
+            planned = ci_sim_plan.config_for(cfg, base_env, profile=profile)
+            runner = CocotbRunner.from_config(cfg)
+            try:
+                runtime_env = {
+                    **os.environ,
+                    "FROST_VERILATOR_EXTRA_ARGS": runner._raw_arguments(),
+                }
+                runtime_cfg = models.settings(cfg.hdl_toplevel_module, runtime_env)
+            finally:
+                runner.restore_environment()
+            assert models.group(planned) == models.group(runtime_cfg), name
+            assert planned == runtime_cfg, name
+
+    assert g_tests >= 52
+    assert non_g_tests >= 11
+
+    # Also verify TestRIG base and shard-1 wfi configurations match runtime order.
+    for wfi_cycles in (0, wfi.DUT_TIMEOUT_CYCLES):
+        tr_cfg = simulator_config(
+            DEFAULT_DDR_CAPACITY_LOG2_BYTES, None, wfi_timeout_cycles=wfi_cycles
+        )
+        planned = ci_sim_plan.config_for(tr_cfg, base_env, profile=profile)
+        runner = CocotbRunner.from_config(tr_cfg)
+        try:
+            runtime_env = {
+                **os.environ,
+                "FROST_VERILATOR_EXTRA_ARGS": runner._raw_arguments(),
+            }
+            runtime_cfg = models.settings(tr_cfg.hdl_toplevel_module, runtime_env)
+        finally:
+            runner.restore_environment()
+        assert models.group(planned) == models.group(runtime_cfg)
+        assert planned == runtime_cfg
+
+
+def test_tier1_and_tier3_matrices_stay_below_github_256_job_limit() -> None:
+    """Every emitted Tier-1, Tier-2, and Tier-3 matrix stays well under GitHub's 256 cap."""
+    profiles = _synthetic_stage1_profiles(supports_vector=True)
+    sec = ci_sim_plan.plan_secondary(profiles, image_root=Path("/workspace"))
+    t3 = ci_sim_plan.plan_tier3(profiles, image_root=Path("/workspace"))
+    for key in (
+        "tier1_verilator_matrix",
+        "tier1_testrig_matrix",
+        "tier1_unit_matrix",
+        "tier1_sim_matrix",
+        "tier1_testrig_sim_matrix",
+        "tier2_matrix",
+    ):
+        assert len(sec[key]["include"]) <= 256, key
+    for key in (
+        "tier3_sim_matrix",
+        "tier3_verilator_matrix",
+        "tier3_pa_width_matrix",
+        "tier3_arch_matrix",
+        "tier3_riscv_matrix",
+        "tier3_testrig_matrix",
+        "tier2_weekly_matrix",
+        "tier3_profiles",
+    ):
+        assert len(t3[key]["include"]) <= 256, key
+
+
+def test_tier1_and_tier3_bundle_artifacts_never_collide_with_tier0() -> None:
+    """Tier-1 (sim-t1-) and Tier-3 (sim-t3-) artifact names are disjoint from Tier-0 (sim-)."""
+    profiles = _synthetic_stage1_profiles(supports_vector=False)
+    t0_producers, _ = ci_sim_plan.plan(
+        True, ci_sim_plan.push_vectors(), event="push", image_root=Path("/workspace")
+    )
+    sec = ci_sim_plan.plan_secondary(profiles, image_root=Path("/workspace"))
+    t3 = ci_sim_plan.plan_tier3(profiles, image_root=Path("/workspace"))
+
+    t0_names = {b["artifact"] for b in t0_producers}
+    t1_names = {b["artifact"] for b in sec["tier1_sim_matrix"]["include"]}
+    t3_names = {b["artifact"] for b in t3["tier3_sim_matrix"]["include"]}
+    assert all(name.startswith("sim-t1-rvy-hybrid-") for name in t1_names)
+    assert all(name.startswith("sim-t3-rvy-hybrid-") for name in t3_names)
+    assert t0_names.isdisjoint(t1_names)
+    assert t0_names.isdisjoint(t3_names)
+    assert t1_names.isdisjoint(t3_names)
+
+
+def test_profile_model_keys_never_collide_across_configs() -> None:
+    """Distinct enabled profiles yield pairwise-disjoint model keys; matching builds share keys."""
+    profiles = _synthetic_stage1_profiles(supports_vector=False)
+    base_cfg = TEST_REGISTRY["coremark"]
+    env = {"FROST_RANDOM_START": "1", "FROST_COVERAGE": "0"}
+    keys = {
+        p.name: models.group(ci_sim_plan.config_for(base_cfg, env, profile=p))
+        for p in profiles
+    }
+    assert len(set(keys.values())) == len(profiles)
+
+    # Tier 1 and Tier 3 planning the same plain rvy-hybrid build compute identical keys.
+    sec = ci_sim_plan.plan_secondary(profiles, image_root=Path("/workspace"))
+    t3 = ci_sim_plan.plan_tier3(profiles, image_root=Path("/workspace"))
+    t1_plain_keys = {
+        m["key"] for b in sec["tier1_sim_matrix"]["include"] for m in b["models"]
+    }
+    t3_keys = {m["key"] for b in t3["tier3_sim_matrix"]["include"] for m in b["models"]}
+    assert keys["rvy-hybrid"] in t1_plain_keys
+    assert keys["rvy-hybrid"] in t3_keys

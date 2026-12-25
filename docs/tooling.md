@@ -32,6 +32,18 @@ The image supplies clang, clang-format and clang-tidy 23.1.4, plus
 Verible 0.0-4296-g0f262651. The C/C++ format hook uses the image's
 clang-format binary.
 
+Cocotb models built through `tests/Makefile` and the
+[native runner](../hw/sim/native/README.md) (`hw/sim/native/Makefile`) default
+to that `clang++`. In CI, `test-native` pins `FROST_NATIVE_CXX=g++` (and the
+standalone Ethernet harnesses under `tests/net10g/` keep their own `g++`
+Makefile), so a full CI run still builds the design with both compilers.
+`FROST_SIM_CXX=g++` builds the `tests/Makefile` cocotb models with GCC, and
+`FROST_NATIVE_CXX=g++` is the portable rollback to GCC for the native runner
+across `scripts/frost.py` and CI (for direct `make -C hw/sim/native`,
+command-line `CXX=g++` overrides an inherited `FROST_NATIVE_CXX`, while
+environment `CXX=g++` has lower precedence and is not forwarded by
+`scripts/frost.py`; see [environment](../tests/README.md#environment-and-output)).
+
 Formal checks use Z3 5.3.2 and Boolector 3.2.4. Boolector links Lingeling
 rel-1.0.0 and btor2tools 1.0.4 at the commits pinned in the Dockerfile.
 
@@ -70,9 +82,15 @@ targets registered in `tests/test_run_cocotb.py`.
 
 Variables starting with `COCOTB_` or `FROST_`, plus `WAVES`,
 `DDR_MODEL_LATENCY`, and a few other build and proxy variables, pass through
-to the container. `check` keeps going after a failed phase unless you add
-`--fail-fast`, and its lint hooks may modify files. Run
-`./scripts/frost.py --help` for every option.
+to the container. `FROST_CI_PROFILE` selects a registered architectural build
+profile from `tests/ci_config.py` (defaulting unset/blank to the active Tier-0
+profile; see
+[multi-configuration tiered CI](../tests/README.md#multi-configuration-tiered-ci)).
+Weekly full sweeps for enabled secondary and purecap profiles run in the
+standalone `.github/workflows/multi-config-sweep.yml` workflow triggered by
+`.github/workflows/multi-config-weekly.yml`. `check` keeps going after a
+failed phase unless you add `--fail-fast`, and its lint hooks may modify
+files. Run `./scripts/frost.py --help` for every option.
 
 The fast Python suite, dedicated frontend CI job, and manual
 `slang-frontend` hook share the [strict elaboration matrix](../tests/README.md#strict-systemverilog-elaboration).
@@ -162,8 +180,9 @@ the language lockfiles consistent. Some constraints that are easy to break:
 - cocotb needs a Python built as a shared library. The image builds one in
   `/usr/local/bin/python3` for repository commands and keeps the
   distribution's Python for system tools.
-- Buildroot needs GNU `install`, and native Clang builds use the GCC installed
-  in `/opt/gcc`.
+- Buildroot needs GNU `install`, and Clang builds, including the
+  `tests/Makefile` cocotb models and `hw/sim/native` builds, use the GCC
+  installed in `/opt/gcc`.
 - Yosys and SymbiYosys versions must stay compatible. The reorder-buffer proof
   uses Boolector's `btormc`. Boolector needs the Dockerfile's CMake policy
   setting, and Lingeling uses C17.

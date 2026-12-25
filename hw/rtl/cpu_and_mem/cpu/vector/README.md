@@ -70,6 +70,48 @@ The reduction finishes its owner with that write and supplies its
 complete accumulated flags at the same edge. The context releases only after
 the write drains, and keeps its final exception pulse visible before idle.
 
+The numeric build option `FROST_VEC_SUM_UNIT` defaults to `0`, which gives the
+exclusive sums described above. Set it to `1` to run FP32 and FP64 sums,
+widening ones included, in `vec_fp_sum` beside the lanes. This needs two
+lanes. The unit then supplies the operands of `vec_ordered_sum`. A sum streams
+its source registers like a lane instruction, two elements a clock, and opens
+the unit as it captures its first beat. That also reserves its one write. Its
+last beat finishes the producer, so the executor accepts the next instruction
+while the unit adds. A second sum waits at operand extraction until the unit
+is free. A same-width sum of one register can take its elements and its seed
+from the rounded beats of a prepared producer, under the same rules as lane
+forwarding. Its own result is not forwarded.
+
+The unit adds the active elements in index order and skips inactive ones, so
+the sum, its rounding and its flags are those of the exclusive path. A beat
+that finds the unit's queue empty goes straight to the adder's operand
+register. A same-width addition reads its operands as it starts, and its
+rounded result returns to the adder on the next edge, so these additions start
+four or five clocks apart across register boundaries. A pair of elements with
+neither active takes one clock, so only a long run of them delays the next
+addition. A widening addition reads its element, the running sum and the
+rounding mode until its result returns. The unit holds them that long, takes
+the result and starts the next addition on the following clock, so these
+additions start fourteen or fifteen clocks apart, and pairs with neither
+element active are consumed after the result. The result takes the serial write
+registers and the flag port in a clock in which no lane beat returns and no
+broadcast is in progress; the write follows on the next edge and releases the
+sum's context.
+
+With the unit, a finished owner holds only its destination registers. The
+executor accepts an instruction only after it has read the sources of every
+earlier one, so a younger instruction or load may replace a sum's source
+registers while the unit still adds. An owner that has yet to read a source
+keeps all of its registers. This includes a sum that waits for the unit.
+Younger integer, group and crypto instructions wait until the FP executor is
+idle, or check the saved masks of an owner that shares its ports. A load's
+descriptor launches only once the issue queue is empty, so every older FP
+instruction then has an owner whose registers the load is checked against. With
+early loads a retired load may launch sooner, but it writes no register before
+every older instruction has issued and released the load's registers.
+FP16 sums and the minimum and maximum reductions keep the exclusive serial
+path.
+
 The numeric build option `FROST_VEC_FP_ROLLING` defaults to `0`. Set it to
 `1` to read ahead within one instruction. The production engine also
 requires split issue, predecoded overlap, registered hazards, two lanes,
@@ -120,13 +162,23 @@ reference `vec_fma` add operation with SoftFloat, including odd-LSB halfway ties
 both cancellation sign orders. `vec_fp_exec_v*` and `vec_fp_exec_reg_v*` check
 instruction semantics, masked and unmasked dependent launch intervals, and
 reset during ordered and unordered accumulation; `vec_fp_overlap_v*` checks
-that sums stay exclusive among FP contexts. `formal/vec_ordered_add.sby`
+that sums stay exclusive among FP contexts. `vec_fp_exec_sum_v*` and
+`vec_fp_overlap_sum_v*` run the same checks with the sum unit. The overlap
+benches then also check hazards, operand forwarding, waits for the shared
+ports and reset beside a sum in progress. `formal/vec_ordered_add.sby`
 compares the arithmetic and valid schedule with the reference `vec_fma` add
 operation over all operand encodings and legal rounding modes within its stated
 bound, and `formal/vec_fp_stream.sby` proves that the executor keeps one sum
 addition in flight and feeds it the previous active element's rounded result.
 `formal/vec_ordered_sum_equiv.sby` compares the shared conversion and its request
 timing with one nine-register `vec_f2f` per format.
+`formal/vec_fp_sum.sby` proves which elements and results every addition of the
+sum unit gets, for any mask, timing, rounding mode and operand value, and that
+a widening addition's operands and controls hold until its result returns.
+`formal/vec_fp_release.sby` proves that the executor reads no register for an
+instruction that has released its sources, also with read-ahead or shared
+ports, and checks within its bound that `vec_unit` lets no load write a
+register before an accepted FP instruction has read it.
 
 Retired CSR effects stay pending through every queued and active FP owner,
 including the registered exception pulse after the last owner releases its
@@ -428,27 +480,35 @@ depends on the program. A dot followed by an independent FP instruction runs
 faster if that instruction arrives early. A joined instruction keeps the next
 FP instruction out until it has drained, while two FP instructions that run by
 themselves can overlap. An e32, m4 dot accepts a join in 25 successive clocks.
-The table gives the change in the issue clock of the next FP instruction, from
-a join in the first of these clocks to a join in the last. Negative numbers are
-gains.
+With read-ahead enabled, a multiply does not join in the last ten of them if an
+FP instruction is next in the queue. The table gives the change in the issue
+clock of that next FP instruction, from a join in the first accepted clock to a
+join in the last. Negative numbers are gains.
 
 | Joined instruction | Next FP instruction reads its result | Next FP instruction is independent |
 | --- | --- | --- |
 | `vfcvt.f.x.v` | -22 to +2 | -11 to +13 |
 | `vfmacc.vv` | -22 to +2 | -12 to +12 |
 | `vfwmul.vf` | -23 to +1 | -4 to +20 |
-| `vfmacc.vv`, read-ahead enabled | -10 to +14 | 0 to +24 |
-| `vfwmul.vf`, read-ahead enabled | -8 to +16 | +11 to +35 |
+| `vfmacc.vv`, read-ahead enabled | -10 to +4 | 0 to +14 |
+| `vfwmul.vf`, read-ahead enabled | -8 to +6 | +11 to +25 |
 
-A joined instruction does not read ahead, so enabling both options makes a late
-join more expensive. Other sequences keep their timing.
+A joined instruction does not read ahead, so enabling both options makes it more
+expensive for a multiply to join. In the last ten clocks a join would always
+delay the next FP instruction by more than waiting for the dot does, so the
+multiply waits. A load or another dot issues sooner behind a join. The queue
+does not show a waiting load, so the multiply still joins unless it sees an FP
+instruction next. Conversions and other sequences keep their timing.
 
 `vec_dot_fp_pair` and `vec_dot_fp_serial` compare both settings with an in-order
 reference and pin the clocks behind the table. `vec_dot_fp_all` runs the same
-programs with read-ahead and the BF16 operations enabled as well. The
+programs with read-ahead and the BF16 operations enabled as well. CI runs
+`vec_dot_fp_pair`, `vec_dot_fp_all` and the proof `vec_fp_exclusive`, which shows
+that a joined instruction never reads ahead and that nothing issues beside one
+that does. `vec_dot_fp_serial` and the proofs of the port schedule run on
+request. The
 [formal notes](../../../../../formal/README.md#packed-dots-beside-fp) list the
-proofs and their limits. These benches and proofs run on request and not in
-CI.
+proofs and their limits.
 
 ## Optional bfloat16 operations
 

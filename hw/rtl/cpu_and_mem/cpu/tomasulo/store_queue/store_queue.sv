@@ -203,7 +203,7 @@ module store_queue #(
     // =========================================================================
     // Store-to-Load Forwarding (from LQ disambiguation)
     // =========================================================================
-    // The LQ's probe valid without its flush and commit-block terms; it
+    // The LQ's probe valid without its flush terms; it
     // enables only the forwarding unit's output register (see
     // load_queue.o_sq_check_capture_valid).
     input logic i_sq_check_capture_valid,

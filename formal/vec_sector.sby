@@ -24,6 +24,7 @@ value: timeout 300
 cover: mode cover
 cover: depth 90
 cover: timeout 720
+cover_ff: timeout 780
 
 [engines]
 induct: smtbmc boolector

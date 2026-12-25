@@ -4,13 +4,14 @@ service_live_cover
 
 [options]
 service_live_bmc: mode bmc
+service_live_bmc: aigsmt boolector
 service_live_cover: mode cover
 depth 48
 service_live_cover: vcd_sim on
 timeout 2400
 
 [engines]
-service_live_bmc: smtbmc boolector
+service_live_bmc: abc bmc3 -g
 service_live_cover: btor btormc
 
 [script]

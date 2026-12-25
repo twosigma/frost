@@ -20,9 +20,9 @@ named check. The cases are marked slow and run only when named:
 pytest tests/test_coherence_l1d_page_filter_mutations.py.
 """
 
+import re
 import shutil
 import subprocess
-from collections import deque
 from pathlib import Path
 
 import pytest
@@ -117,6 +117,27 @@ MUTATIONS = {
 }
 
 
+_ENGINE_ASSERT_RE = re.compile(
+    r"(?:^|\]\s+)engine_\d+(?:\.\w+)?:\s+##\s+[0-9:]+\s+"
+    r"Assert failed in ([^:]+): (\S+)(?: \((\S+)\))?"
+    r"(?:\s+\(step \d+\))?(?:\s+\[failed before\])?\s*$"
+)
+_SUMMARY_ASSERT_RE = re.compile(r"(?:^|\]\s+)summary:\s+failed assertion (\S+) at \S+")
+
+
+def _failed_assertions(output: str) -> set[str]:
+    """Return full hierarchical names of failed assertions from an SBY log."""
+    failed: set[str] = set()
+    for line in output.splitlines():
+        if match := _ENGINE_ASSERT_RE.search(line):
+            path = match.group(1).strip()
+            cell = (match.group(3) or match.group(2)).lstrip("\\")
+            failed.add(f"{path}.{cell}")
+        elif match := _SUMMARY_ASSERT_RE.search(line):
+            failed.add(match.group(1))
+    return failed
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("case", MUTATIONS)
 def test_page_filter_rejects_planted_bug(tmp_path: Path, case: str) -> None:
@@ -138,8 +159,12 @@ def test_page_filter_rejects_planted_bug(tmp_path: Path, case: str) -> None:
             timeout=MUTATION_TIMEOUT_S,
             check=False,
         )
-    with logfile.open() as log:
-        output = "".join(deque(log, maxlen=60))
+    output = logfile.read_text(encoding="utf-8")
+    tail = "\n".join(output.splitlines()[-60:])
     assert result.returncode != 0, "The planted bug escaped the filter proof"
-    assert "DONE (FAIL," in output, output
-    assert f"failed assertion {failed}" in output, output
+    assert "DONE (FAIL," in tail, tail
+    failed_assertions = _failed_assertions(output)
+    if failed.endswith("_"):
+        assert any(name.startswith(failed) for name in failed_assertions), tail
+    else:
+        assert failed in failed_assertions, tail

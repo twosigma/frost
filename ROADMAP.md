@@ -488,9 +488,7 @@ arithmetic in Linux workloads.
 5. Floating point. Use workload traces to guide the next scalar
    floating-point changes.
 6. Integer multiply and divide. Use instruction traces to evaluate lower
-   latency for dependent operations. Give `DIVW` and `REMW` the same early
-   exit for `MIN32 / -1` that `DIV` and `REM` use for full-width signed
-   overflow, preserving the specified results.
+   latency for dependent operations.
 7. Load queue depth. Explain the CoreMark slowdown with a deeper memory
    reservation station before revisiting it. Increase station or load queue
    depth where workload counters show capacity pressure.

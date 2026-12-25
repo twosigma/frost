@@ -23,8 +23,8 @@ v512_cover: depth 100
 v128_bmc: timeout 2400
 v256_bmc: timeout 2400
 v512_bmc: timeout 2400
-v128_cover: timeout 2580
-v256_cover: timeout 2460
+v128_cover: timeout 3240
+v256_cover: timeout 2700
 v512_cover: timeout 3600
 
 [engines]

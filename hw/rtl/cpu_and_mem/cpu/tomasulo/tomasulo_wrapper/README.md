@@ -57,7 +57,7 @@ adapter wiring.
 | `INT_B2B_WAKEUP` | 1 | INT_RS [back-to-back wakeup](#back-to-back-integer-issue): while the FP admission guard permits it, a dependent ALU operation can issue on port 0 in the cycle after its producer |
 | `MEM_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MEM_RS wakes from INT_RS's stage-2 registers: a load or store can issue in the cycle after the ALU operation that computes its address base or store data |
 | `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MUL_RS wakes from INT_RS's stage-2 registers: a multiply can issue in the cycle after the ALU operations it reads |
-| `MEM_RS_FP_STORE_SCOPE` | 0 (`riscv_pkg::MemRsFpStoreScope`) | 1: FP work closes the admission guard only while MEM_RS holds at least two operations and one of them is an FP store. 0: any two operations close it |
+| `MEM_RS_FP_STORE_SCOPE` | 1 (`riscv_pkg::MemRsFpStoreScope`) | 1: FP work closes the admission guard only while MEM_RS holds at least two operations and one of them is an FP store. 0: any two operations close it |
 | `MEM_RS_FP_COOLDOWN_SHORT` | 0 (`riscv_pkg::MemRsFpCooldownShort`) | 1: the admission guard reopens after 4 consecutive cycles without the overlap that closes it. 0: after 16 |
 | `CL_PRODUCT_WAKEUP` | 0; 1 in `cpu_ooo` | With `EARLY_LOAD_WAKEUP`, INT_RS can wake a consumer of a carry-less product a cycle before the product's registered broadcast ([early carry-less products](#early-carry-less-products)) |
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
@@ -90,10 +90,11 @@ slot 2's entry early. All of them are gated by `i_backend_recovery_hold`. Each
 station reports full and full-for-2 status to dispatch; for FP_RS the
 wrapper adds its one-entry dispatch buffer to that count. The LQ and SQ
 allocate from the MEM_RS packets of both slots, slot 1 first.
-The wrapper passes live SQ slots and their beat keys to the
+The wrapper passes live SQ slots with their beat keys, and the post-commit
+write buffer's beat sets and veto, to the
 [LQ capture check](../load_queue/README.md#staging-and-the-sq-check).
-It permits this shortcut only when translation is off and the post-commit
-write buffer is empty. Probe and forwarding results still merge as usual.
+These are physical addresses, so the shortcut also works under translation.
+Probe and forwarding results still merge as usual.
 
 Dispatch checks MEM_RS capacity for `FENCE` and `FENCE.I`. Both are complete
 at ROB allocation and use neither queue. The ROB serializer handles store
@@ -572,9 +573,9 @@ This is safe because:
 With `CL_PRODUCT_WAKEUP=1`, a CLMUL, CLMULH or CLMULR result wakes its INT_RS
 dependents in the cycle the CDB arbiter grants it, one cycle before the
 registered broadcast. A dependent ALU operation resident in INT_RS is then
-eligible to issue four cycles after the carry-less operation instead of five.
-With `riscv_pkg::ClMulTwoStage` set, the product and its grant come a cycle
-sooner and the distances are three and four.
+eligible to issue three cycles after the carry-less operation instead of four.
+With `riscv_pkg::ClMulTwoStage` at 0, the product and its grant come a cycle
+later and the distances are four and five.
 Whether it issues then depends on selection priority and port availability.
 Every other station, the ROB and the integer multiplies keep the registered
 broadcast.
@@ -586,8 +587,8 @@ The product uses INT_RS's lane 1, and only when
   staged, and
 - the registered FP admission guard of
   [back-to-back issue](#back-to-back-integer-issue) is open. It closes after FP
-  activity overlaps at least two occupied MEM_RS rows and reopens after 16
-  consecutive cycles without that overlap.
+  activity overlaps at least two occupied MEM_RS rows, one of them holding an FP
+  store, and reopens after 16 consecutive cycles without that overlap.
 
 Otherwise its dependents wait for the registered broadcast, as they do when a
 second product completes in the cycle after an early one. The lane's issue tag
@@ -648,10 +649,10 @@ The integer stage-2 lanes remain exported while FP work is active. The INT,
 MEM, and MUL stations use ordinary CDB wakeup when at least two MEM_RS rows
 are occupied and the FP station or its dispatch buffer, stage-2 packet
 (including one held by backpressure), engine, pipeline, result FIFO, or
-either result adapter is active. With `MEM_RS_FP_STORE_SCOPE=1`, one of the
-rows must also hold an FP store. The
-registered MEM_RS count excludes its stage-2 packet. This overlap clears
-the saturating quiet counter and closes the registered admission bit.
+either result adapter is active. With `MEM_RS_FP_STORE_SCOPE=1`, the default,
+one of the rows must also hold an FP store. The registered MEM_RS count excludes
+its stage-2 packet. This overlap clears the saturating quiet counter and closes
+the registered admission bit.
 Admission reopens after 16 consecutive cycles without the overlap, or after 4
 with `MEM_RS_FP_COOLDOWN_SHORT=1`: FP may remain active when fewer than two
 MEM_RS rows are occupied. A new overlap restarts the whole interval.
@@ -774,9 +775,10 @@ top-level and cache counter blocks. See the
   reopens several times. The store must be selected within the
   `rs_mem_progress` bounds and write memory once. A second run holds the quiet
   counter full, so that the guard reopens at once, and checks the same bounds.
-  `tomasulo_b2b_wakeup_fp_store_scope` runs all of these cases with
-  `MEM_RS_FP_STORE_SCOPE=1`, and `tomasulo_b2b_wakeup_fp_cooldown_short` with
-  `MEM_RS_FP_COOLDOWN_SHORT=1` as well.
+  `tomasulo_b2b_wakeup` clears `MEM_RS_FP_STORE_SCOPE`.
+  `tomasulo_b2b_wakeup_fp_store_scope` runs all of these cases with it set, and
+  `tomasulo_b2b_wakeup_fp_cooldown_short` with `MEM_RS_FP_COOLDOWN_SHORT=1` as
+  well.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
   They sweep partial flushes across a store-to-load forward, check its
   tag, address and value, and verify that DMA invalidation leaves a reused
@@ -786,7 +788,12 @@ top-level and cache counter blocks. See the
   A word load forwards, while a doubleword load must discard a stale probe
   response and retry. The bench checks FENCE and FENCE.I, LR, AMOADD, SC,
   Zicbom requests and MMIO writes through release. A cached CBO.ZERO
-  can enter the buffer early but must drain alone. At the CPU boundary
+  can enter the buffer early but must drain alone. Short programs against a
+  byte-accurate cache move a load's address across the cycles in which an
+  older store enters the buffer. They check when the load may skip the store
+  check and the bytes it returns, for disjoint, equal and colliding beats,
+  merges, zero blocks and Sv39 aliases. A random program checks every load
+  against program order. At the CPU boundary
   `cpu_top_writethrough` checks a device load that parks in the router
   while the buffer drains and then pops the device exactly once.
 - The `tomasulo_wrapper` formal target checks the combinational commit
