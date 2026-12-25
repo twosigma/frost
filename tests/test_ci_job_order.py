@@ -294,6 +294,9 @@ def test_jobs_fetch_only_the_submodules_they_build_against() -> None:
                 "matrix.shard.submodules && steps.reuse.outputs.run != 'false'"
             )
             assert fetch["with"] == {"paths": "${{ matrix.shard.submodules }}"}
+        elif name == "test-verilator-tier1":
+            assert fetch and fetch["if"] == "matrix.shard.submodules"
+            assert fetch["with"] == {"paths": "${{ matrix.shard.submodules }}"}
         elif fetch:
             assert _fetched(fetch) <= known, (name, _fetched(fetch) - known)
         # The entrypoint of the image fetches every missing submodule unless

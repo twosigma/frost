@@ -1,9 +1,27 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_uncached_bmc]": {
-    "seconds": 638.051,
-    "source": "ci-49905458299-vector-prepare",
+    "seconds": 1700.351,
+    "source": "ci-50897768355",
     "memory_peak_bytes": 2027150541,
     "memory_source": "local-store-walk-triggers",
+    "previous_measurements": [
+      {
+        "seconds": 698.691,
+        "peak_bytes": 1057570816,
+        "source": "local-vector-prepare-ci-budgets",
+        "engine": "abc dc2; bmc3 -c"
+      },
+      {
+        "seconds": 425.1,
+        "source": "local-store-walk-triggers-merge"
+      },
+      {
+        "seconds": 212.289,
+        "source": "local-store-walk-triggers",
+        "memory_peak_bytes": 2027150541,
+        "memory_source": "local-store-walk-triggers"
+      }
+    ],
     "observations": [
       {
         "seconds": 601.291,
@@ -28,24 +46,6 @@
       {
         "seconds": 1700.351,
         "source": "ci-50897768355"
-      }
-    ],
-    "previous_measurements": [
-      {
-        "seconds": 698.691,
-        "peak_bytes": 1057570816,
-        "source": "local-vector-prepare-ci-budgets",
-        "engine": "abc dc2; bmc3 -c"
-      },
-      {
-        "seconds": 425.1,
-        "source": "local-store-walk-triggers-merge"
-      },
-      {
-        "seconds": 212.289,
-        "source": "local-store-walk-triggers",
-        "memory_peak_bytes": 2027150541,
-        "memory_source": "local-store-walk-triggers"
       }
     ]
   }

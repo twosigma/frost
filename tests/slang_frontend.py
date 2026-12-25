@@ -36,6 +36,7 @@ import sys
 import tempfile
 import time
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypedDict
@@ -57,6 +58,8 @@ WARNING_ERRORS = (
     "shift-count-overflow",
 )
 PRIMITIVES = ROOT / "tests/slang/xilinx_primitives.sv"
+DEFINE_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:=[^\s]*)?$")
+TOP_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 @dataclass(frozen=True)
@@ -589,11 +592,63 @@ def run_case(case: SlangCase, yosys: str = "yosys") -> SlangResult:
         }
 
 
+def normalize_define(raw: str) -> tuple[str, ...]:
+    """Normalize a CLI macro define (``FOO``, ``-DFOO=1``, or ``+define+A+B``)."""
+    token = raw.strip()
+    if not token:
+        raise ValueError("empty --define value")
+    if token.startswith("+define+"):
+        parts = token[len("+define+") :].split("+")
+        if not parts or any(not DEFINE_TOKEN_RE.fullmatch(part) for part in parts):
+            raise ValueError(f"invalid --define value: {raw!r}")
+        return tuple(f"-D{part}" for part in parts)
+    body = token[2:] if token.startswith("-D") else token
+    if not DEFINE_TOKEN_RE.fullmatch(body):
+        raise ValueError(f"invalid --define value: {raw!r}")
+    return (f"-D{body}",)
+
+
+def apply_extra_defines(case: SlangCase, defines: Sequence[str]) -> SlangCase:
+    """Append normalized ``-D`` options to every ReadUnit of a SlangCase."""
+    normalized: list[str] = []
+    for raw in defines:
+        normalized.extend(normalize_define(raw))
+    if not normalized:
+        return case
+    return replace(
+        case,
+        units=tuple(
+            replace(unit, options=tuple(dict.fromkeys((*unit.options, *normalized))))
+            for unit in case.units
+        ),
+    )
+
+
+def profile_top_cases(top: str, root: Path = ROOT) -> list[SlangCase]:
+    """Build strict generic synthesis, simulation, and lower views for one top."""
+    top_name = top.strip()
+    if not TOP_NAME_RE.fullmatch(top_name):
+        raise ValueError(f"invalid --top module name: {top!r}")
+    filelist = "hw/rtl/cpu_top/cpu_top.f" if top_name == "cpu_top" else "hw/rtl/frost.f"
+    entries = expand_filelist(root / filelist, root)
+    includes = tuple(x for x in entries if x.startswith("-I"))
+    sources = tuple(x for x in entries if not x.startswith("-I"))
+    synth_unit = ReadUnit((*includes, "-DSYNTHESIS"), sources)
+    sim_unit = ReadUnit(includes, sources)
+    return [
+        SlangCase(f"synthesis/generic/{top_name}", top_name, (synth_unit,)),
+        SlangCase(f"simulation/generic/{top_name}", top_name, (sim_unit,)),
+        SlangCase(f"lower/generic/{top_name}", top_name, (synth_unit,), ast_only=False),
+    ]
+
+
 def check(
     *,
     patterns: list[str] | None = None,
     report: Path | None = None,
     lower: bool = False,
+    extra_defines: Sequence[str] | None = None,
+    top: str | None = None,
 ) -> int:
     """Run selected cases; missing Yosys/read_slang is a hard failure."""
     yosys = shutil.which("yosys")
@@ -601,13 +656,16 @@ def check(
         raise RuntimeError(
             "yosys is missing; run through ./scripts/frost.py in the FROST image"
         )
-    cases = top_cases() + vector_cases() + x3_board_cases()
-    cases += simulation_module_cases() + formal_cases()
-    cases += [
-        replace(c, name=c.name.replace("synthesis/", "lower/"), ast_only=False)
-        for c in top_cases()
-        if c.name.startswith("synthesis/generic/")
-    ]
+    if top is not None:
+        cases = profile_top_cases(top)
+    else:
+        cases = top_cases() + vector_cases() + x3_board_cases()
+        cases += simulation_module_cases() + formal_cases()
+        cases += [
+            replace(c, name=c.name.replace("synthesis/", "lower/"), ast_only=False)
+            for c in top_cases()
+            if c.name.startswith("synthesis/generic/")
+        ]
     if lower:
         cases = [replace(c, ast_only=False) for c in cases]
     if patterns:
@@ -616,6 +674,8 @@ def check(
         ]
     if not cases:
         raise ValueError("no slang cases selected")
+    if extra_defines:
+        cases = [apply_extra_defines(case, extra_defines) for case in cases]
     results = []
     for case in cases:
         result = run_case(case, yosys)
@@ -639,6 +699,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", action="append", help="case glob (repeatable)")
     parser.add_argument(
+        "--top",
+        default=None,
+        help="elaborate a single profile top (generic synthesis, simulation, and lower)",
+    )
+    parser.add_argument(
+        "--define",
+        action="append",
+        help="macro define added to read_slang options (repeatable)",
+    )
+    parser.add_argument(
         "--lower", action="store_true", help="also import RTLIL for selected cases"
     )
     parser.add_argument(
@@ -652,6 +722,8 @@ def main() -> int:
             patterns=args.case,
             report=args.report,
             lower=args.lower,
+            extra_defines=args.define,
+            top=args.top,
         )
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"yosys-slang: {error}")

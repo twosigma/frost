@@ -21,9 +21,9 @@ those facts (the link's controller_prove, the home's prove) must both fail, so
 the assumed facts do not hide the bug.
 """
 
+import re
 import shutil
 import subprocess
-from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -127,6 +127,27 @@ MUTATIONS = {
 }
 
 
+_ENGINE_ASSERT_RE = re.compile(
+    r"(?:^|\]\s+)engine_\d+(?:\.\w+)?:\s+##\s+[0-9:]+\s+"
+    r"Assert failed in ([^:]+): (\S+)(?: \((\S+)\))?"
+    r"(?:\s+\(step \d+\))?(?:\s+\[failed before\])?\s*$"
+)
+_SUMMARY_ASSERT_RE = re.compile(r"(?:^|\]\s+)summary:\s+failed assertion (\S+) at \S+")
+
+
+def _failed_assertions(output: str) -> set[str]:
+    """Return full hierarchical names of failed assertions from an SBY log."""
+    failed: set[str] = set()
+    for line in output.splitlines():
+        if match := _ENGINE_ASSERT_RE.search(line):
+            path = match.group(1).strip()
+            cell = (match.group(3) or match.group(2)).lstrip("\\")
+            failed.add(f"{path}.{cell}")
+        elif match := _SUMMARY_ASSERT_RE.search(line):
+            failed.add(match.group(1))
+    return failed
+
+
 def replace_once(text: str, old: str, new: str, what: str) -> str:
     """Replace the single occurrence of a line, failing if the source drifted."""
     assert text.count(old) == 1, f"{what} changed: {old!r}"
@@ -164,7 +185,7 @@ def test_l1d_path_request_rejects_planted_bug(tmp_path: Path, case: str) -> None
             check=False,
         )
     assert result.returncode != 0, f"{case}: the planted bug escaped the proof"
-    with logfile.open(encoding="utf-8") as log:
-        output = "".join(deque(log, maxlen=60))
-    assert "DONE (FAIL," in output, output
-    assert f"failed assertion {mutation.failed} at " in output, output
+    output = logfile.read_text(encoding="utf-8")
+    tail = "\n".join(output.splitlines()[-60:])
+    assert "DONE (FAIL," in tail, tail
+    assert mutation.failed in _failed_assertions(output), tail

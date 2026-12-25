@@ -99,7 +99,7 @@ wire  [15:0] ind_step = carry ? 16'd1 : split ? 16'd2 : 16'd4;
 wire  [15:0] ind_last_idx = vl - ind_step;
 wire  [ 7:0] ind_n_reads = carry ? 8'(vl) : split ? 8'(vl >> 1) : 8'(vl >> 2);
 wire  [ 7:0] ind_read_cyc = split ? ((ind_n_reads << 1) - 8'd1) : ind_n_reads;
-wire  [ 7:0] ind_drain_cyc = split ? 8'd11 : 8'd9;
+wire  [ 7:0] ind_drain_cyc = split ? 8'd10 : 8'd8;
 
 wire  [31:0] w_wr = ind_wr_mask(word, lmul);
 wire  [31:0] w_rd = ind_rd_mask(word, lmul, kind, reverse, masked);
@@ -121,7 +121,7 @@ always_comb begin
           8'd1 + ind_drain_cyc;
     end
   end else if (dut.state == 2'd2) begin
-    for (int d = 0; d < 11; d++) begin
+    for (int d = 0; d < 10; d++) begin
       if (dut.last_q[d]) ind_rem_dut = ind_drain_cyc - 8'(d);
     end
   end
@@ -285,7 +285,7 @@ always_comb begin
     if (issued == 2'd0) begin
       assert (dut.state == 2'd0 && dut.last_q == '0);
       assert (dut.read_valid_q == '0 && dut.valid_q == '0 && !dut.write_valid_q);
-      assert (!dut.aes_valid_q && dut.split_q == '0);
+      assert (dut.split_q == '0);
       assert (token == '0 && active == '0 && g_products.aligned == '0);
     end else begin
       assert (dut.insn_q == (issued == 2'd1 ? word : consumer));
@@ -304,7 +304,7 @@ always_comb begin
         assert (dut.raddr_q[1] == dut.insn_q[19:15] + exp_off);
         assert (dut.raddr_q[2] == dut.insn_q[11:7] + exp_off);
         assert (dut.raddr_q[3] == 5'd0);
-        assert (dut.last_q == 11'd0);
+        assert (dut.last_q == 10'd0);
         if (split) begin
           assert (!(dut.read_valid_q[0] && dut.read_valid_q[1]));
           assert (dut.pause_q == dut.read_valid_q[0]);
@@ -334,13 +334,13 @@ always_comb begin
                   {1'b0, 8'd8} + {1'b0, separation} + {1'b0, ind_read_cyc} + {1'b0, ind_drain_cyc});
         end
       end else if (dut.state == 2'd2) begin
-        assert ($onehot(dut.last_q) && (split ? dut.last_q != 11'd0 : dut.last_q[8:0] != 9'd0));
-        assert (split ? 1'b1 : dut.last_q[10:9] == 2'd0);
+        assert ($onehot(dut.last_q) && (split ? dut.last_q != 10'd0 : dut.last_q[7:0] != 8'd0));
+        assert (split ? 1'b1 : dut.last_q[9:8] == 2'd0);
         if (split) begin
           assert (!(dut.read_valid_q[0] && !dut.read0_q.high_half) &&
                   !(dut.read_valid_q[1] && !dut.read1_q.high_half));
         end
-        for (int d = 0; d < 11; d++) begin
+        for (int d = 0; d < 10; d++) begin
           if (dut.last_q[d]) begin
             assert (token[d]);
             for (int k = 0; k < d; k++) assert (!token[k]);
@@ -358,43 +358,41 @@ always_comb begin
       end else begin
         // dut.state == IDLE
         if (split) begin
-          assert (dut.last_q == 11'd0 && token == 11'd0 && active == 11'd0);
+          assert (dut.last_q == 10'd0 && token == 10'd0 && active == 10'd0);
         end else begin
-          assert (dut.last_q[8:0] == 9'd0 && $onehot0(dut.last_q[10:9]));
-          assert (token[8:0] == 9'd0 && active[8:0] == 9'd0);
+          assert (dut.last_q[7:0] == 8'd0 && $onehot0(dut.last_q[9:8]));
+          assert (token[7:0] == 8'd0 && active[7:0] == 8'd0);
         end
-        assert (dut.read_valid_q == 2'd0 && dut.valid_q == 6'd0 && !dut.write_valid_q);
-        assert (!dut.aes_valid_q && dut.split_q == 2'd0);
+        assert (dut.read_valid_q == 2'd0 && dut.valid_q == 5'd0 && !dut.write_valid_q);
+        assert (dut.split_q == 2'd0);
       end
     end
 
     // 6. Pipeline valid / active / core / delay / writeback lockstep.
-    assert (g_products.aligned == token[7:3]);
-    assert (dut.valid_q == token[7:2]);
-    assert (dut.write_valid_q == (active[8] || upper));
-    assert (dut.split_q == (split ? token[9:8] : 2'd0));
+    assert (g_products.aligned == token[6:3]);
+    assert (dut.valid_q == token[6:2]);
+    assert (dut.write_valid_q == (active[7] || upper));
+    assert (dut.split_q == (split ? token[8:7] : 2'd0));
     assert (dut.u_aes.s0_valid == (token[3] && (kind == 3'd0 || broadcast)));
     assert (dut.u_aes.s1_valid == (token[4] && (kind == 3'd0 || broadcast)));
     assert (dut.u_aes.s2_valid == (token[5] && (kind == 3'd0 || broadcast)));
     assert (dut.av == (token[6] && (kind == 3'd0 || broadcast)));
-    assert (dut.aes_valid_q == (token[7] && (kind == 3'd0 || broadcast)));
-    assert (dut.u_ghash.g_valid_q == (kind == 3'd1 ? token[6:3] : 4'd0));
-    assert (dut.gv == (token[7] && kind == 3'd1));
-    assert (dut.u_ghash.c_valid_q == (carry ? token[6:3] : 4'd0));
-    assert (dut.cv5 == (token[7] && carry));
-    assert (dut.u_sha.s0_valid == (token[3] && sha));
-    assert (dut.u_sha.s1_valid == (token[4] && sha));
-    assert (dut.u_sha.s2_valid == (token[5] && sha));
-    assert (dut.u_sha.s3_valid == (token[6] && sha));
-    assert (dut.sv == (token[7] && sha));
+    assert (dut.u_ghash.g_valid_q == (kind == 3'd1 ? token[5:3] : 3'd0));
+    assert (dut.gv == (token[6] && kind == 3'd1));
+    assert (dut.u_ghash.c_valid_q == (carry ? token[5:3] : 3'd0));
+    assert (dut.cv4 == (token[6] && carry));
+    assert (dut.u_sha.s1_valid == (token[3] && sha));
+    assert (dut.u_sha.s2_valid == (token[4] && sha));
+    assert (dut.u_sha.s3_valid == (token[5] && sha));
+    assert (dut.sv == (token[6] && sha));
 
     if (split) begin
-      for (int i = 0; i < 10; i++) assert (!(token[i] && token[i+1]));
-      for (int i = 0; i < 9; i++) assert (!(token[i] && token[i+2]));
-      for (int i = 0; i < 8; i++) assert (!(token[i] && token[i+3]));
+      for (int i = 0; i < 9; i++) assert (!(token[i] && token[i+1]));
+      for (int i = 0; i < 8; i++) assert (!(token[i] && token[i+2]));
+      for (int i = 0; i < 7; i++) assert (!(token[i] && token[i+3]));
     end
 
-    for (int i = 0; i < 11; i++) begin
+    for (int i = 0; i < 10; i++) begin
       ti = cycle - 8'd1 - 8'(i);
       if (!split) begin
         is1 = (cycle > 8'(i)) && (ti >= 8'd8) && (ti < (8'd8 + ind_read_cyc));
@@ -533,7 +531,7 @@ always_comb begin
       end
     end
 
-    for (int i = 0; i < 6; i++) begin
+    for (int i = 0; i < 5; i++) begin
       if (token[2+i]) begin
         assert (dut.active_q[i] == active[2+i]);
         assert (dut.tag_q[i][2:0] == {carry, sha, split});
@@ -545,24 +543,22 @@ always_comb begin
 
     // Substituted core payload delay alignment.
     if (kind == 3'd0 || broadcast) begin
-      if (token[4]) assert (aq == g_products.ar_delay[0]);
-      if (token[5]) assert (result[0][127:0] == g_products.ar_delay[1]);
-      if (token[6]) assert (result[1][127:0] == g_products.ar_delay[2]);
-      if (token[7]) assert (result[2][127:0] == dut.aes_q);
+      if (token[4]) assert (result[0][127:0] == g_products.ar_delay[0]);
+      if (token[5]) assert (result[1][127:0] == g_products.ar_delay[1]);
+      if (token[6]) assert (result[2][127:0] == g_products.ar_delay[2]);
     end else if (kind == 3'd1) begin
-      if (token[5]) assert (result[0][127:0] == g_products.gr_delay[0]);
-      if (token[6]) assert (result[1][127:0] == g_products.gr_delay[1]);
-      if (token[7]) assert (result[2][127:0] == g_products.gr_delay[2]);
+      if (token[4]) assert (result[0][127:0] == g_products.gr_delay[0]);
+      if (token[5]) assert (result[1][127:0] == g_products.gr_delay[1]);
+      if (token[6]) assert (result[2][127:0] == g_products.gr_delay[2]);
     end else if (sha) begin
-      if (token[5]) assert (result[0] == g_products.sr_delay[0]);
-      if (token[6]) assert (result[1] == g_products.sr_delay[1]);
-      if (token[7]) assert (result[2] == g_products.sr_delay[2]);
+      if (token[4]) assert (result[0] == g_products.sr_delay[0]);
+      if (token[5]) assert (result[1] == g_products.sr_delay[1]);
+      if (token[6]) assert (result[2] == g_products.sr_delay[2]);
     end else begin
       if (token[3]) assert (cl1 == g_products.cr_delay[0]);
-      if (token[4]) assert (cl2 == g_products.cr_delay[1]);
-      if (token[5]) assert (result[0][63:0] == g_products.cr_delay[2]);
-      if (token[6]) assert (result[1][63:0] == g_products.cr_delay[3]);
-      if (token[7]) assert (result[2][63:0] == g_products.cr_delay[4]);
+      if (token[4]) assert (result[0][63:0] == g_products.cr_delay[1]);
+      if (token[5]) assert (result[1][63:0] == g_products.cr_delay[2]);
+      if (token[6]) assert (result[2][63:0] == g_products.cr_delay[3]);
     end
 
     // Writeback / bypass registers alignment.
@@ -572,24 +568,24 @@ always_comb begin
       if (!upper) begin
         assert (dut.write_q.carry == carry && dut.write_q.wide == sha &&
                 dut.write_q.split == split);
-        assert (dut.write_q.lane == IndLaneBits'(pos[8] >> 6));
+        assert (dut.write_q.lane == IndLaneBits'(pos[7] >> 6));
       end
-      if (!wide && active[8]) assert (data[127:0] == result[3][127:0]);
+      if (!wide && active[7]) assert (data[127:0] == result[3][127:0]);
+    end
+    if (split && token[7]) begin
+      assert (dut.split_addr_q == tag[7] + 5'd1 && dut.split_data_q == result[3][255:128]);
     end
     if (split && token[8]) begin
-      assert (dut.split_addr_q == tag[8] + 5'd1 && dut.split_data_q == result[3][255:128]);
-    end
-    if (split && token[9]) begin
-      assert (dut.split_delay_addr_q == tag[9] + 5'd1 && dut.split_delay_q == result[4][255:128]);
+      assert (dut.split_delay_addr_q == tag[8] + 5'd1 && dut.split_delay_q == result[4][255:128]);
     end
     if (!wide) begin
-      if (active[9]) assert (dut.prev_q == result[4][127:0]);
-      if (active[10]) assert (dut.older_q == result[5][127:0]);
+      if (active[8]) assert (dut.prev_q == result[4][127:0]);
+      if (active[9]) assert (dut.older_q == result[5][127:0]);
     end
 
     // Pairwise disjointness across in-flight write stages and read-port bypass alignment.
-    for (int i = 4; i <= 8; i++) begin
-      for (int j = i + 1; j <= 8; j++) begin
+    for (int i = 3; i <= 7; i++) begin
+      for (int j = i + 1; j <= 7; j++) begin
         if (token[i] && token[j]) begin
           if (split)
             assert (tag[i] != tag[j]);
@@ -598,8 +594,8 @@ always_comb begin
       end
     end
     if (split) begin
-      for (int i = 4; i <= 10; i++)
-      for (int j = i + 1; j <= 10; j++) if (token[i] && token[j]) assert (tag[i] != tag[j]);
+      for (int i = 3; i <= 9; i++)
+      for (int j = i + 1; j <= 9; j++) if (token[i] && token[j]) assert (tag[i] != tag[j]);
     end
     if (dut.read_fire) begin
       if (!wide) begin
@@ -607,37 +603,37 @@ always_comb begin
         if (kind == 3'd1) assert (addr[1] == src_b);
         assert (addr[2] == dest);
         assert (dut.lane == IndLaneBits'(bitpos >> 6));
-        if (token[5]) begin
-          if (!broadcast) assert (tag[5] != src_a || pos[5] != bitpos);
-          if (kind == 3'd1) assert (tag[5] != src_b || pos[5] != bitpos);
-          assert (tag[5] != dest || pos[5] != bitpos);
+        if (token[4]) begin
+          if (!broadcast) assert (tag[4] != src_a || pos[4] != bitpos);
+          if (kind == 3'd1) assert (tag[4] != src_b || pos[4] != bitpos);
+          assert (tag[4] != dest || pos[4] != bitpos);
         end
         if (!broadcast) begin
-          assert ((token[6] && tag[6] == src_a && pos[6] == bitpos) == dut.bypass[0][2]);
-          assert ((token[7] && tag[7] == src_a && pos[7] == bitpos) == dut.bypass[0][1]);
-          assert ((token[8] && tag[8] == src_a && pos[8] == bitpos) == dut.bypass[0][0]);
+          assert ((token[5] && tag[5] == src_a && pos[5] == bitpos) == dut.bypass[0][2]);
+          assert ((token[6] && tag[6] == src_a && pos[6] == bitpos) == dut.bypass[0][1]);
+          assert ((token[7] && tag[7] == src_a && pos[7] == bitpos) == dut.bypass[0][0]);
           if (w_a_lo_d)
             assert (a[127:0] == (dut.bypass[0][0] ? result[3][127:0] :
                                  dut.bypass[0][1] ? result[2][127:0] :
                                  dut.bypass[0][2] ? result[1][127:0] :
                                  watch_phys[128*(int'(dut.lane)>>1)+:128]));
         end else begin
-          for (int s = 5; s <= 8; s++) if (token[s]) assert (tag[s] != bcast_r || pos[s] != 9'd0);
+          for (int s = 4; s <= 7; s++) if (token[s]) assert (tag[s] != bcast_r || pos[s] != 9'd0);
           if (dut.first_q && w_a_lo_d) assert (a[127:0] == watch_phys[127:0]);
         end
         if (kind == 3'd1) begin
-          assert ((token[6] && tag[6] == src_b && pos[6] == bitpos) == dut.bypass[1][2]);
-          assert ((token[7] && tag[7] == src_b && pos[7] == bitpos) == dut.bypass[1][1]);
-          assert ((token[8] && tag[8] == src_b && pos[8] == bitpos) == dut.bypass[1][0]);
+          assert ((token[5] && tag[5] == src_b && pos[5] == bitpos) == dut.bypass[1][2]);
+          assert ((token[6] && tag[6] == src_b && pos[6] == bitpos) == dut.bypass[1][1]);
+          assert ((token[7] && tag[7] == src_b && pos[7] == bitpos) == dut.bypass[1][0]);
           if (w_b_lo_d)
             assert (b[127:0] == (dut.bypass[1][0] ? result[3][127:0] :
                                  dut.bypass[1][1] ? result[2][127:0] :
                                  dut.bypass[1][2] ? result[1][127:0] :
                                  watch_phys[128*(int'(dut.lane)>>1)+:128]));
         end
-        assert ((token[6] && tag[6] == dest && pos[6] == bitpos) == dut.bypass[2][2]);
-        assert ((token[7] && tag[7] == dest && pos[7] == bitpos) == dut.bypass[2][1]);
-        assert ((token[8] && tag[8] == dest && pos[8] == bitpos) == dut.bypass[2][0]);
+        assert ((token[5] && tag[5] == dest && pos[5] == bitpos) == dut.bypass[2][2]);
+        assert ((token[6] && tag[6] == dest && pos[6] == bitpos) == dut.bypass[2][1]);
+        assert ((token[7] && tag[7] == dest && pos[7] == bitpos) == dut.bypass[2][0]);
         if (w_d_lo_d)
           assert (d[127:0] == (dut.bypass[2][0] ? result[3][127:0] :
                                dut.bypass[2][1] ? result[2][127:0] :
@@ -646,7 +642,7 @@ always_comb begin
       end else if (!split) begin
         assert (addr[0] == src_a && addr[2] == dest && dut.lane == IndLaneBits'(bitpos >> 6));
         if (sha || !reverse) assert (addr[1] == src_b);
-        for (int s = 5; s <= 8; s++) begin
+        for (int s = 4; s <= 7; s++) begin
           if (token[s]) begin
             assert (tag[s] != src_a || pos[s] != bitpos);
             assert (tag[s] != src_b || pos[s] != bitpos);
@@ -665,7 +661,7 @@ always_comb begin
         assert (dut.raddr_q[0] >= 5'd8 && dut.raddr_q[0] <= 5'd15);
         assert (dut.raddr_q[1] >= 5'd24);
         assert (dut.raddr_q[2] >= 5'd16 && dut.raddr_q[2] <= 5'd23);
-        for (int s = 4; s <= 10; s++) begin
+        for (int s = 3; s <= 9; s++) begin
           if (token[s]) begin
             assert (tag[s] != dut.raddr_q[2] && (tag[s] + 5'd1) != dut.raddr_q[2]);
             if (read)
@@ -702,7 +698,7 @@ always_comb begin
       end
     end
     if (!wide) begin
-      exp_bp_sel = {separation == 8'd7, separation == 8'd8, separation == 8'd9};
+      exp_bp_sel = {1'b0, separation == 8'd7, separation == 8'd8};
       port_hit   = {!key_hazard, raw_b, raw_a && !broadcast};
       if (token[0]) begin
         is2_0 = (issued == 2'd2) && ((cycle - 8'd1) >= (8'd8 + separation));
@@ -807,8 +803,8 @@ always_comb begin
         assert (dut.raddr_q[0] >= 5'd9 && dut.raddr_q[0] <= 5'd16);
         assert (dut.raddr_q[1] >= 5'd25);
         assert (dut.raddr_q[2] >= 5'd17 && dut.raddr_q[2] <= 5'd24);
-        if (token[4])
-          assert (tag[4] != (dut.raddr_q[2] - 5'd1) && (tag[4] + 5'd1) != (dut.raddr_q[2] - 5'd1));
+        if (token[3])
+          assert (tag[3] != (dut.raddr_q[2] - 5'd1) && (tag[3] + 5'd1) != (dut.raddr_q[2] - 5'd1));
         if (watch_r == (dut.raddr_q[0] - 5'd1)) assert (pipe[0] == watch_arch);
         if (watch_r == (dut.raddr_q[1] - 5'd1)) assert (pipe[1] == watch_arch);
         if (watch_r == (dut.raddr_q[2] - 5'd1)) assert (pipe[2] == watch_arch);
@@ -844,58 +840,58 @@ end
 // 7. Flat per-64-bit-lane architectural vs physical relation on watch_r
 // (universally quantified over watch_r in 0..31; zero barrel shifters or $anyseq).
 for (genvar gl = 0; gl < IndLanes; gl++) begin : g_lane_congruence
-  wire cov4 = ind_lane_cover(pos[4], 3'(gl), carry, wide, split);
-  wire cov8 = upper || ind_lane_cover(pos[8], 3'(gl), carry, wide, split);
-  wire [63:0] val4 = ind_lane_slice(value, 3'(gl), carry, wide, split);
-  wire [63:0] val8 = upper ? result[5][128+64*(gl%2)+:64] : ind_lane_slice(
+  wire cov3 = ind_lane_cover(pos[3], 3'(gl), carry, wide, split);
+  wire cov7 = upper || ind_lane_cover(pos[7], 3'(gl), carry, wide, split);
+  wire [63:0] val3 = ind_lane_slice(value, 3'(gl), carry, wide, split);
+  wire [63:0] val7 = upper ? result[5][128+64*(gl%2)+:64] : ind_lane_slice(
       result[3], 3'(gl), carry, wide, split
   );
+  wire h4_lo = active[4] && tag[4] == watch_r && ind_lane_cover(pos[4], 3'(gl), carry, wide, split);
   wire h5_lo = active[5] && tag[5] == watch_r && ind_lane_cover(pos[5], 3'(gl), carry, wide, split);
   wire h6_lo = active[6] && tag[6] == watch_r && ind_lane_cover(pos[6], 3'(gl), carry, wide, split);
   wire h7_lo = active[7] && tag[7] == watch_r && ind_lane_cover(pos[7], 3'(gl), carry, wide, split);
-  wire h8_lo = active[8] && tag[8] == watch_r && ind_lane_cover(pos[8], 3'(gl), carry, wide, split);
-  wire [63:0] v5_lo = ind_lane_slice(result[0], 3'(gl), carry, wide, split);
-  wire [63:0] v6_lo = ind_lane_slice(result[1], 3'(gl), carry, wide, split);
-  wire [63:0] v7_lo = ind_lane_slice(result[2], 3'(gl), carry, wide, split);
-  wire [63:0] v8_lo = ind_lane_slice(result[3], 3'(gl), carry, wide, split);
+  wire [63:0] v4_lo = ind_lane_slice(result[0], 3'(gl), carry, wide, split);
+  wire [63:0] v5_lo = ind_lane_slice(result[1], 3'(gl), carry, wide, split);
+  wire [63:0] v6_lo = ind_lane_slice(result[2], 3'(gl), carry, wide, split);
+  wire [63:0] v7_lo = ind_lane_slice(result[3], 3'(gl), carry, wide, split);
   always_comb begin
     if (!rst) begin
-      if (active[4]) begin
-        assert (shadow_mask[64*gl+:64] == {64{cov4}});
-        if (cov4) assert (shadow_data[64*gl+:64] == val4);
+      if (active[3]) begin
+        assert (shadow_mask[64*gl+:64] == {64{cov3}});
+        if (cov3) assert (shadow_data[64*gl+:64] == val3);
       end
       if (we) begin
-        assert (be[8*gl+:8] == {8{cov8}});
-        if (cov8) assert (data[64*gl+:64] == val8);
+        assert (be[8*gl+:8] == {8{cov7}});
+        if (cov7) assert (data[64*gl+:64] == val7);
       end
     end
   end
   if (VLEN == 128) begin : g_split_exp
+    wire h4_hi = split && active[4] && (tag[4] + 5'd1) == watch_r;
     wire h5_hi = split && active[5] && (tag[5] + 5'd1) == watch_r;
     wire h6_hi = split && active[6] && (tag[6] + 5'd1) == watch_r;
     wire h7_hi = split && active[7] && (tag[7] + 5'd1) == watch_r;
-    wire h8_hi = split && active[8] && (tag[8] + 5'd1) == watch_r;
+    wire h8_hi = split && token[8] && (tag[8] + 5'd1) == watch_r;
     wire h9_hi = split && token[9] && (tag[9] + 5'd1) == watch_r;
-    wire h10_hi = split && token[10] && (tag[10] + 5'd1) == watch_r;
     wire [63:0] exp_lane =
+        h4_lo  ? v4_lo :
+        h4_hi  ? result[0][128+64*(gl%2)+:64] :
         h5_lo  ? v5_lo :
-        h5_hi  ? result[0][128+64*(gl%2)+:64] :
+        h5_hi  ? result[1][128+64*(gl%2)+:64] :
         h6_lo  ? v6_lo :
-        h6_hi  ? result[1][128+64*(gl%2)+:64] :
+        h6_hi  ? result[2][128+64*(gl%2)+:64] :
         h7_lo  ? v7_lo :
-        h7_hi  ? result[2][128+64*(gl%2)+:64] :
-        h8_lo  ? v8_lo :
-        h8_hi  ? result[3][128+64*(gl%2)+:64] :
-        h9_hi  ? result[4][128+64*(gl%2)+:64] :
-        h10_hi ? result[5][128+64*(gl%2)+:64] :
+        h7_hi  ? result[3][128+64*(gl%2)+:64] :
+        h8_hi  ? result[4][128+64*(gl%2)+:64] :
+        h9_hi  ? result[5][128+64*(gl%2)+:64] :
                  watch_phys[64*gl+:64];
     always_comb if (!rst) assert (watch_arch[64*gl+:64] == exp_lane);
   end else begin : g_nosplit_exp
     wire [63:0] exp_lane =
+        h4_lo ? v4_lo :
         h5_lo ? v5_lo :
         h6_lo ? v6_lo :
         h7_lo ? v7_lo :
-        h8_lo ? v8_lo :
                 watch_phys[64*gl+:64];
     always_comb if (!rst) assert (watch_arch[64*gl+:64] == exp_lane);
   end

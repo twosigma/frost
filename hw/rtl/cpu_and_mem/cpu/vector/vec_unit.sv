@@ -906,9 +906,10 @@ module vec_unit #(
 
   // Reserve the destinations of every draining stream through the edge
   // that writes its last beat. Starting at the last VRF address, multiply
-  // takes two read stages, seven product registers and the write register.
-  // Reduction and nonsplit crypto take nine. A new stream can replace the current read
-  // reservation immediately because the VRF samples pre-edge contents.
+  // takes two read stages, seven product registers and the write register,
+  // reduction writes at +9, and nonsplit crypto writes at +8 (still held in
+  // the same nine-cycle tail_wr reservation slot). A new stream can replace
+  // the current read reservation immediately because the VRF samples pre-edge contents.
   logic [31:0] tail_wr_q[MulDrain], tail_wr;
   logic stream_read_done, crypto_read_done;
   assign stream_read_done = active_stream_q.valid && eng_int_final_read;
@@ -986,10 +987,11 @@ module vec_unit #(
   end
   assign crypto_next = viq_crypto_q[head_q];
 
-  // The first read follows issue by one clock, and writes nine clocks
-  // after that read. For e32, the three bypass slots cover read distances
-  // of seven through nine. Other widths require ten. The registered
-  // verdict is for the following edge, so check ages 1..5 or 1..8 now.
+  // The first read follows issue by one clock, and writes eight clocks
+  // after that read. For e32, the executor's three bypass taps cover read
+  // distances of six through eight while the queue keeps a minimum
+  // dependent spacing of seven (other widths require ten, after VRF commit).
+  // The registered verdict is for the following edge, so check ages 1..5 or 1..8 now.
   // This history gates only crypto RAWs. tail_wr independently protects
   // every draining destination against all other clients.
   // Aligned groups of equal LMUL either share their base or are

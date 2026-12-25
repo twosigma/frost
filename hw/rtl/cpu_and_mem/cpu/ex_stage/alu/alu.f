@@ -8,8 +8,8 @@
 # unsigned core, latency riscv_pkg::MulPipeDepth)
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv
 
-# Iterative radix-2 restoring divider (one quotient bit per cycle, one
-# operation at a time)
+# Iterative radix-4 divider (two quotient bits per cycle, quotient-length
+# skipping, power-of-two and trivial fast paths, single-entry DIV/REM memo)
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
 
 # ALU: single-cycle combinational integer, logic, and bit-manipulation

@@ -4251,7 +4251,10 @@ faults on the same instruction. The interrupt program measures an empty
 instruction (`vl = 0`) to separate trampoline and timer-arming work from the
 vector body, recording completion before the return from S-mode. Short
 single-interrupt bodies arm at half of the measured vector body instead of a
-quarter.
+quarter. Multi-interrupt cases also measure the empty (`vl = 0`) M-mode
+trap-exit path from `mtimecmp` re-arming through `mret` and add that overhead
+to each re-armed interval so short bodies advance `vstart` between consecutive
+deliveries.
 `vec_debug_partial` also asserts JTAG `haltreq`
 mid-run on strided, indexed, segment, and fault-only-first loads and stores,
 checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
@@ -6577,7 +6580,8 @@ settings to the tool directly, as in
 | `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` (the default) disables toggle coverage, `1` collects the default set, and `control` selects control signals. Both toggle sets build `frost` with `--public-flat-rw`. |
 | `FROST_COVERAGE_DIR` | Where each run writes its coverage file (default `tests/coverage`; a relative path starts at the repository root) |
 | `NUMBER_OF_CPU_CORES` | Parallel Verilator build jobs (default: every core; a seed sweep divides them among its workers) |
-| `FROST_SIM_CXX` | C++ compiler for `tests/Makefile` cocotb simulation models: one bare executable name or absolute path without spaces or shell metacharacters. Unset or empty selects `clang++` when it is on `PATH`, else `g++`. The [native runner](../hw/sim/native/README.md) and standalone `tests/net10g/` harnesses build with `g++` and do not read it. |
+| `FROST_SIM_CXX` | C++ compiler for `tests/Makefile` cocotb simulation models: one bare executable name or absolute path without spaces or shell metacharacters. Unset or empty selects `clang++` when it is on `PATH`, else `g++`. The [native runner](../hw/sim/native/README.md) reads `FROST_NATIVE_CXX` (or `CXX`) instead, and standalone `tests/net10g/` harnesses build with `g++`. |
+| `FROST_NATIVE_CXX` | C++ compiler for the [native runner](../hw/sim/native/README.md) (`hw/sim/native/Makefile`): one bare executable name or absolute path without spaces or shell metacharacters. Forwarded by `scripts/frost.py` (`FROST_NATIVE_CXX=g++` is the portable rollback). In direct `make` calls, command-line `CXX` overrides an inherited `FROST_NATIVE_CXX` unless a non-empty `FROST_NATIVE_CXX` is also passed on the command line; environment `CXX` applies only when `FROST_NATIVE_CXX` is unset or empty and is not forwarded by `scripts/frost.py`. When both are unset or empty, selects `clang++` if on `PATH`, else `g++`. |
 | `FROST_FULL_VISIBILITY=1` | Build `frost` with `--public-flat-rw` instead of `hw/sim/frost_cocotb_visibility.vlt` |
 | `FROST_VERILATOR_THREADS` | Verilator `--threads` count for selective-visibility `frost` builds without waveforms or coverage (default 1, capped at `NUMBER_OF_CPU_CORES` and Python's available CPU count). `WAVES=1`, `FROST_COVERAGE=1`, full visibility, and unit tops use one thread. |
 | `FROST_RETIRE_TRACE=1` | Enable `tests/retire_trace.log` from the reorder buffer in `frost` runs (default 0). Unit tops that include the reorder buffer enable its writer by default. |
@@ -6635,15 +6639,22 @@ Burst serialization, arbitration and backpressure can postpone transfers.
 
 ### Build products
 
-The image builds `tests/Makefile` cocotb models with `clang++` and the native
-runner with `g++`, so a full CI run compiles the design with both (the
-standalone `tests/net10g/` harnesses keep their own `g++` Makefile).
-`FROST_SIM_CXX=g++` builds the `tests/Makefile` cocotb models with GCC. CI takes
-the value from the workflow's `env`, which the planner, the model producers and
-every `tests/Makefile` consumer read, so one setting there moves all of them
-together with the model bundle keys and the simulation reuse keys.
-`test_run_cocotb.py` cleans a build made by the other compiler. A direct `make`
-does not, so run `make -C tests clean` after switching.
+The image defaults both `tests/Makefile` cocotb models and the native runner
+(`hw/sim/native/Makefile`) to `clang++`. In CI, `test-native` pins
+`FROST_NATIVE_CXX=g++` (and the standalone `tests/net10g/` harnesses keep their
+own `g++` Makefile), so a full CI run still compiles the design with both
+compilers. `FROST_SIM_CXX=g++` builds the `tests/Makefile` cocotb models with
+GCC, and `FROST_NATIVE_CXX=g++` is the portable rollback to GCC for the native
+runner across `scripts/frost.py` and CI (for direct `make -C hw/sim/native`,
+command-line `CXX=g++` overrides an inherited `FROST_NATIVE_CXX`, while
+environment `CXX=g++` has lower precedence and is not forwarded by
+`scripts/frost.py`). CI takes `FROST_SIM_CXX` and `FROST_NATIVE_CXX` from the workflow's `env`,
+which the planner, the model producers and every consumer read, so changing one
+setting there moves all of them together with the model bundle keys and the
+simulation reuse keys. `test_run_cocotb.py` cleans a build made by the other
+compiler (and `hw/sim/native/Makefile` cleans stale objects and precompiled
+headers when `.build-config` changes). A direct `make` in `tests/` does not, so
+run `make -C tests clean` after switching.
 
 Build products go to `tests/sim_build/`, and cocotb writes JUnit results to
 `tests/results.xml`. A `test_run_cocotb.py` run passes only if the simulator
@@ -7333,7 +7344,7 @@ initramfs validation logic with fixtures.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 78 jobs use 34 two-worker and 44 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 78 jobs use 71 two-worker and 7 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 44 jobs into a report |
@@ -8534,13 +8545,23 @@ jobs load the image before pytest checks the pass markers. Two changes
 reduce image setup time.
 
 - The image is stored in the run as one zstd file (`/tmp/frost-dev.tar.zst`),
-  uploaded without deflating it again, and each job loads it with
-  `zstd -dc ... | docker load`. The archive is 1.6 GB, against 1.8 GB as a zip of
-  the 5.8 GB tar, and unpacks as fast as `docker load` reads it.
-  Simulator producers and TestRIG jobs allow three download attempts of
-  210 seconds each within a 12-minute step. Each uses a fresh directory
-  and checks the compressed archive against the build job's SHA-256 before
-  the separate load step.
+  uploaded without deflating it again (`compression-level: 0`), alongside its
+  SHA-256 digest and exact byte length (`image_sha256` and `image_bytes`). The
+  archive is 1.6 GB, against 1.8 GB as a zip of the 5.8 GB tar, and unpacks as
+  fast as `docker load` reads it. Each job in `ci.yml` loads it through the
+  [load-image action](../.github/actions/load-image/action.yml)
+  (`tests/ci_transfers.py load-image`), which reads the STORE ZIP local file
+  header directly from the redirected artifact stream and pipes exact
+  `image_bytes` synchronously into both `hashlib.sha256` and
+  `zstd -dc | docker load`, verifying the digest, pipe completion, child exit
+  codes, and `docker image inspect` after both processes exit, and running
+  best-effort `docker rmi -f` on any unsuccessful exit after `docker load`
+  starts. Transient HTTP (`408, 429, 500, 502, 503, 504`) and transport
+  interruptions allow up to three attempts (210-second socket timeout and polled
+  stream budget per attempt) within a 12-minute step (30 minutes on `test-rvv`),
+  while a missing token or GitHub API HTTP 403 falls back cleanly to
+  `actions/download-artifact` plus `tests/ci_transfers.py load-local` with the
+  same size and digest checks.
 - The [submodule action](../.github/actions/submodules/action.yml) fetches
   only the named submodules, shallow and up to eight at a time. It checks
   gitlink revisions, including nested ones for riscv-tests. A transport
@@ -8767,3 +8788,80 @@ different filesystem. It invokes `scripts/frost.py` for every cocotb and formal 
 Use `--case stall` to isolate the rolling swap during a stopped beat.
 The script requires an unmodified baseline for each selected command and
 keeps build failures and inconclusive results separate from detections.
+
+### Multi-configuration tiered CI
+
+`tests/ci_config.py` defines the declarative registry of architectural build
+configurations (`ConfigProfile`) and selects a profile via `FROST_CI_PROFILE`
+(defaulting unset/blank to the sole enabled Tier-0 profile). Profiles are
+assigned across four CI tiers so multi-configuration coverage stays well
+within GitHub Actions runner limits without duplicating formal proofs or
+coverage across every architecture:
+
+- **Tier 0 (default full CI, every push to `main` and `run-ci` PR):** Runs the
+  full simulation, coverage, synthesis, formal, and Linux matrices on the
+  single enabled Tier-0 profile (`non-rvy` initially). `FROST_CI_PROFILE` is
+  left unset on Tier-0 jobs so Tier-0 reuse keys and shared simulator model
+  caches remain independent of secondary tiers.
+- **Tier 1 (secondary regression, downstream of `plan-configs` in `ci.yml`):**
+  When an enabled Tier-1 profile is present (for example `rvy-hybrid`),
+  `tests/ci_sim_plan.py --secondary --image-root /workspace` plans the scalar
+  DDR program matrix (`34` strictly scalar rows when `supports_vector=False`,
+  `35` when `supports_vector=True`, plain without coverage), four scalar
+  TestRIG shards (using the profile's `FROST_SAIL_RISCV_SIM` override if set;
+  custom `sail_config` paths fail closed in `validate_profiles()` until
+  `tests/test_testrig.py` wires per-profile Sail config files), optional
+  config-specific unit benches (`tier1_unit_mark`), and scoped simulator
+  artifacts (`sim-t1-<profile>-<key>`). Every secondary and weekly job exports
+  the profile's `profile_env` via `tests/ci_config.py write-env` so build and
+  runtime environments stay identical.
+- **Multi-model Tier-1 identity check (`tests/ci_config_identity.py`):** When
+  `identity_check=True`, `check-config-identity` runs Verilator-only
+  elaboration through `tests/Makefile` (stopping before C++ compilation) across
+  every distinct Tier-1 model configuration, hashes single-pass lexically
+  normalized generated C++ (preserving ordinary and C++ raw string literals
+  verbatim) together with a closed non-RTL input digest (runner and compiler
+  scripts, cocotb tests, runtime libraries, apps, production DDR budgets,
+  workflow/action definitions, submodule commit SHAs, and compiler settings),
+  and validates any restored pass marker against complete GitHub Actions
+  history on `main` through the current run (requiring explicit completed
+  `SUCCESS`/`SKIPPED` evidence on intervening push runs and failing closed on
+  pull requests, missing `main_run` or current-run history, force flags, canary
+  triggers, `FULL_RUN_PERIOD` boundaries, or any non-passing attempt). Pass
+  markers are recorded only by the push-only `record-config-identity` job after
+  all Tier-1 DDR shards succeed on `main`.
+- **Tier 2 (purecap elaboration + weekly regression):** On every push and
+  `run-ci` PR, `test-purecap-elab` runs strict `yosys-slang` elaboration
+  (`tests/slang_frontend.py --top <elab_top> --define ...`) and a Verilator
+  compile check for each enabled Tier-2 `rv64y_purecap` profile. In the initial
+  rollout, weekly `test-purecap-weekly` runs strict elaboration, Verilator
+  compile, and 100 generic TestRIG cases; full purecap CHERI toolchain and
+  software/unit suites will be enabled once the purecap toolchain lands.
+- **Tier 3 (weekly / manual full sweep):** `.github/workflows/multi-config-weekly.yml`
+  (Wednesday 03:41 UTC) invokes the standalone reusable workflow
+  `.github/workflows/multi-config-sweep.yml`, which plans via
+  `tests/ci_sim_plan.py --tier3 --image-root /workspace` and runs the full
+  scalar BRAM + DDR programs plus all non-empty BRAM unit shards (`91` Verilator
+  rows when `supports_vector=False`, omitting all-vector unit shards such as
+  `Unit Tests J` and rewriting mixed-shard `pytest_filter` expressions to
+  preserve all `477` scalar unit tests across the remaining `9` unit shards;
+  `94` rows including all `10` unit shards when `supports_vector=True`), PA
+  boundary checks, scalar architecture compliance
+  (`10` rows when `supports_vector=False`, `11` with `Zfa_H` when
+  `supports_vector=True`), riscv-tests/benchmarks/torture, scalar TestRIG, and
+  profile-scoped coverage (`coverage-tier3-<profile>-*`).
+
+#### Activating additional configurations
+
+1. **Step 1 (initial secondary and purecap activation):** Set `enabled=True`
+   and supply the profile's `verilator_extra_args`, `slang_defines`, and any
+   `FROST_SAIL_RISCV_SIM` override in `tests/ci_config.py`. Register any
+   configuration-specific formal proofs in `FORMAL_TARGETS` with explicit
+   defines/parameters inside each `.sby` `[script]` section and
+   `tests/formal_define_inputs.json`.
+2. **Step 2 (vector support enabled on secondary profile):** Flip
+   `supports_vector=True` on the Tier-1 profile in `tests/ci_config.py` to
+   include vector-enabled DDR rows, vector unit tests in Tier 3, and `Zfa_H`.
+3. **Step 3 (promoting the secondary profile to Tier 0):** Swap `tier=0` and
+   `tier=1` (and their `verilator_extra_args`) in `tests/ci_config.py` once the
+   RTL default changes.

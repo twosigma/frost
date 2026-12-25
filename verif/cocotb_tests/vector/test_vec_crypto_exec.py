@@ -348,7 +348,7 @@ async def crypto_families(dut: Any) -> None:
                             # A split transfer needs two reads and two writes,
                             # with one intervening cycle in each direction.
                             extra = 4 * groups if split else groups - 1
-                            expected_cycles = 9 + reg_data + extra
+                            expected_cycles = 8 + reg_data + extra
                         assert step == expected_cycles, (
                             f"{context}: {step} cycles != {expected_cycles}"
                         )
@@ -396,7 +396,7 @@ async def crypto_families(dut: Any) -> None:
     # afterward, and the next instruction must reread its operands.
     reset_cases = 0
     for name, f6 in (("MS", 0x2D), ("CH", 0x2E), ("CL", 0x2F)):
-        for delay in range(9 + reg_data):
+        for delay in range(8 + reg_data):
             memory[:] = [rng.getrandbits(vlen) for _ in range(32)]
             dut.i_insn.value = (
                 f6 << 26 | 1 << 25 | 8 << 20 | 24 << 15 | 2 << 12 | 16 << 7 | 0x77
@@ -427,7 +427,7 @@ async def crypto_families(dut: Any) -> None:
                 if int(dut.o_idle.value):
                     break
                 await FallingEdge(dut.i_clk)
-            assert step == 9 + reg_data
+            assert step == 8 + reg_data
             assert writes == [(16, 0xFFFF)]
             assert memory == model.regs, (name, delay)
             reset_cases += 1
@@ -534,7 +534,7 @@ async def group_boundaries(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
         else:
             raise AssertionError(key)
-        assert cycle == 9 + int(dut.VRF_REG_DATA.value) + 4 * (vl * sew > vlen), key
+        assert cycle == 8 + int(dut.VRF_REG_DATA.value) + 4 * (vl * sew > vlen), key
         assert writes == [
             (vd + i // vlen, (1 << (min(vlen, vl * sew) // 8)) - 1)
             for i in range(0, vl * sew, vlen)

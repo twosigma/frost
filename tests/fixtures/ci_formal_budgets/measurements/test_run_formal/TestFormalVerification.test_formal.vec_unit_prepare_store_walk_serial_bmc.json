@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_store_walk_serial_bmc]": {
-    "seconds": 536.821,
-    "source": "local-store-walk-triggers-merge",
+    "seconds": 781.105,
+    "source": "ci-50897768355",
     "memory_peak_bytes": 1246816666,
     "memory_source": "ci-50307577876",
     "previous_measurements": [
@@ -13,6 +13,10 @@
       }
     ],
     "observations": [
+      {
+        "seconds": 536.821,
+        "source": "local-store-walk-triggers-merge"
+      },
       {
         "seconds": 781.105,
         "source": "ci-50897768355"
