@@ -14,12 +14,14 @@
 
 """Check independent control proofs against their original prepared models."""
 
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import json
+import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
-from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -27,6 +29,8 @@ import pytest
 import sby_config
 
 ROOT = Path(__file__).resolve().parents[1]
+FAST_PYTHON_CPU_SLOTS = 4
+FAST_PYTHON_WEIGHT = 90.0
 CONTRACTS = json.loads(
     (ROOT / "tests/fixtures/formal_control_partitions.json").read_text()
 )["models"]
@@ -125,9 +129,23 @@ def compile_partition_selections(
     }
 
 
-@pytest.mark.parametrize("target", CONTRACTS)
-def test_control_partition_assertion_union(target: str, tmp_path: Path) -> None:
-    """Elaborate once and compare every group's actual assertion selection."""
+def _partition_workers(limit: int = 4) -> int:
+    """Return bounded worker count for concurrent read-only Yosys checks."""
+    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return min(limit, int(raw))
+    cpus = os.cpu_count() or 1
+    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
+    if env_cores.isdigit() and int(env_cores) >= 1:
+        cpus = min(cpus, int(env_cores))
+    return max(1, min(limit, cpus))
+
+
+def _compile_contract_target(
+    target: str, work_dir: Path
+) -> dict[str, dict[str, set[str]]]:
+    """Compile one control-partition target against its stored contract."""
+    work_dir.mkdir(parents=True, exist_ok=True)
     contract = CONTRACTS[target]
     proof = ROOT / "formal" / f"{target}.sby"
     source = sby_config.source(proof)
@@ -139,13 +157,89 @@ def test_control_partition_assertion_union(target: str, tmp_path: Path) -> None:
     }[target]
     assert {name for name in source.tasks if name.startswith(prefix)} == set(groups)
     configs = {name: source.task(name) for name in groups}
-    selections = compile_partition_selections(
+    return compile_partition_selections(
         proof,
-        tmp_path,
+        work_dir,
         contract["original_config"],
         configs,
         contract.get("group_engines"),
     )
+
+
+def _compile_busy_port_target(work_dir: Path) -> dict[str, dict[str, set[str]]]:
+    """Compile the load_queue no-prepare-busy partition contract."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    proof = ROOT / "formal" / "load_queue.sby"
+    source = sby_config.source(proof)
+    groups = BUSY_PORT_CONTRACT["groups"]
+    prefix = f"{BUSY_PORT_CONTRACT['original_task']}_"
+    assert {name for name in source.tasks if name.startswith(prefix)} == set(groups)
+    configs = {name: source.task(name) for name in groups}
+    return compile_partition_selections(
+        proof,
+        work_dir,
+        BUSY_PORT_CONTRACT["original_config"],
+        configs,
+        BUSY_PORT_CONTRACT.get("group_engines"),
+    )
+
+
+@pytest.fixture(scope="module")
+def _compiled_partition_selections(
+    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+) -> dict[str, dict[str, dict[str, set[str]]] | BaseException]:
+    """Run all selected Yosys partition elaborations concurrently."""
+    wanted: list[str] = []
+    for item in request.session.items:
+        nodeid = item.nodeid
+        if "::test_control_partition_assertion_union[" in nodeid:
+            target = nodeid.rsplit("[", 1)[-1].removesuffix("]")
+            if target in CONTRACTS and target not in wanted:
+                wanted.append(target)
+        elif nodeid.endswith("::test_load_queue_no_prepare_busy_assertion_union"):
+            if "__busy__" not in wanted:
+                wanted.append("__busy__")
+    if not wanted:
+        return {}
+    root = tmp_path_factory.mktemp("control_partitions")
+    workers = _partition_workers(len(wanted))
+
+    def _run_one(
+        key: str,
+    ) -> tuple[str, dict[str, dict[str, set[str]]] | BaseException]:
+        try:
+            if key == "__busy__":
+                return key, _compile_busy_port_target(root / "busy")
+            return key, _compile_contract_target(key, root / key)
+        except BaseException as exc:  # noqa: BLE001
+            return key, exc
+
+    results: dict[str, dict[str, dict[str, set[str]]] | BaseException] = {}
+    if workers > 1 and len(wanted) > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for key, outcome in pool.map(_run_one, wanted):
+                results[key] = outcome
+    else:
+        for key in wanted:
+            _, outcome = _run_one(key)
+            results[key] = outcome
+    return results
+
+
+@pytest.mark.parametrize("target", CONTRACTS)
+def test_control_partition_assertion_union(
+    target: str,
+    _compiled_partition_selections: dict[
+        str, dict[str, dict[str, set[str]]] | BaseException
+    ],
+) -> None:
+    """Elaborate once and compare every group's actual assertion selection."""
+    contract = CONTRACTS[target]
+    groups = contract["groups"]
+    outcome = _compiled_partition_selections[target]
+    if isinstance(outcome, BaseException):
+        raise outcome
+    selections = outcome
     original = selections["original"]
     for kind, cells in original.items():
         assert len(cells) == contract[kind]
@@ -255,21 +349,17 @@ def test_vector_csr_assertion_union(tmp_path: Path) -> None:
     }
 
 
-def test_load_queue_no_prepare_busy_assertion_union(tmp_path: Path) -> None:
+def test_load_queue_no_prepare_busy_assertion_union(
+    _compiled_partition_selections: dict[
+        str, dict[str, dict[str, set[str]]] | BaseException
+    ],
+) -> None:
     """Compare both depth-12 groups with the full busy-port-disabled model."""
-    proof = ROOT / "formal" / "load_queue.sby"
-    source = sby_config.source(proof)
     groups = BUSY_PORT_CONTRACT["groups"]
-    prefix = f"{BUSY_PORT_CONTRACT['original_task']}_"
-    assert {name for name in source.tasks if name.startswith(prefix)} == set(groups)
-    configs = {name: source.task(name) for name in groups}
-    selections = compile_partition_selections(
-        proof,
-        tmp_path,
-        BUSY_PORT_CONTRACT["original_config"],
-        configs,
-        BUSY_PORT_CONTRACT.get("group_engines"),
-    )
+    outcome = _compiled_partition_selections["__busy__"]
+    if isinstance(outcome, BaseException):
+        raise outcome
+    selections = outcome
     original = selections["original"]
     for kind, cells in original.items():
         assert len(cells) == BUSY_PORT_CONTRACT[kind]

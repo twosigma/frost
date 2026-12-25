@@ -16,12 +16,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
-from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -30,6 +31,8 @@ import ci_landing_guard as guard
 from ci_matrix import workflow
 
 ROOT = Path(__file__).resolve().parents[1]
+FAST_PYTHON_SHARDABLE = True
+FAST_PYTHON_WEIGHT = 55.0
 MARKED = "Explain the caches [no-rtl]"
 TEST = "def test_a(): pass\n"
 Files = dict[str, str | None]
@@ -2514,19 +2517,74 @@ REAL_COLLECTION: list[tuple[str, Files, str, str]] = [
 ]
 
 
+def _guard_collection_workers(limit: int = 4) -> int:
+    """Return bounded worker count for independent pytest --collect-only checks."""
+    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return min(limit, int(raw))
+    cpus = os.cpu_count() or 1
+    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
+    if env_cores.isdigit() and int(env_cores) >= 1:
+        cpus = min(cpus, int(env_cores))
+    return max(1, min(limit, cpus))
+
+
+@pytest.fixture(scope="module")
+def _real_collection_markers(
+    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+) -> dict[str, list[str]]:
+    """Pre-collect pytest synthesis markers concurrently for selected REAL_COLLECTION rows."""
+    by_id = {row[0]: row[1:] for row in REAL_COLLECTION}
+    wanted: list[str] = []
+    for item in request.session.items:
+        nodeid = item.nodeid
+        if "::test_guard_agrees_with_real_collection[" not in nodeid:
+            continue
+        case_id = nodeid.rsplit("[", 1)[-1].removesuffix("]")
+        if case_id in by_id and case_id not in wanted:
+            wanted.append(case_id)
+    if not wanted:
+        return {}
+    root = tmp_path_factory.mktemp("real_collection_markers")
+
+    def _collect_one(item: tuple[int, str]) -> tuple[str, list[str]]:
+        idx, case_id = item
+        files, source, _outcome = by_id[case_id]
+        case_dir = root / f"c_{idx}"
+        case_dir.mkdir()
+        merged: Files = {**FILES, **with_helpers({**files, HOST: source})}
+        for rel, text in merged.items():
+            if text is not None:
+                target = case_dir / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+        return case_id, _collect_markers(case_dir, HOST, "synthesis")
+
+    workers = _guard_collection_workers(4)
+    if workers > 1 and len(wanted) > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(wanted))) as pool:
+            return dict(pool.map(_collect_one, enumerate(wanted)))
+    return dict(map(_collect_one, enumerate(wanted)))
+
+
 @pytest.mark.parametrize(
-    "files,source,outcome",
-    [row[1:] for row in REAL_COLLECTION],
+    "case_id,files,source,outcome",
+    REAL_COLLECTION,
     ids=[row[0] for row in REAL_COLLECTION],
 )
 def test_guard_agrees_with_real_collection(
-    main: Main, files: Files, source: str, outcome: str
+    main: Main,
+    _real_collection_markers: dict[str, list[str]],
+    case_id: str,
+    files: Files,
+    source: str,
+    outcome: str,
 ) -> None:
     """The guard refuses what pytest marks, and allows the harmless twins."""
     main.commit("Set up the case", with_helpers({**files, HOST: "# No tests.\n"}))
     main.push()
     main.commit(MARKED, {HOST: source})
-    marked = _collect_markers(main.root, HOST, "synthesis")
+    marked = _real_collection_markers[case_id]
     # Whether pytest marks a refused file can depend on the version of Python.
     assert outcome == "refused" or bool(marked) is (outcome == "marked"), marked
     assert guard.host_test(main.root, HOST, "HEAD") is (outcome == "allowed")

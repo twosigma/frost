@@ -30,6 +30,8 @@ import ci_config_identity as identity
 import ci_main_runs
 import ci_reuse
 import ci_sim_models
+import ci_sim_plan
+import native_benchmark_runner
 import slang_frontend as slang
 
 
@@ -649,7 +651,8 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
     )
     assert set(identity.CORE_NON_RTL_FILES) <= covered
 
-    # External C/C++/vlt/Python helper inputs referenced by tests/Makefile.
+    # External C/C++/vlt/Python helper inputs referenced by tests/Makefile
+    # and hw/sim/native/Makefile.
     makefile_text = (identity.ROOT / "tests/Makefile").read_text("utf-8")
     for rel in (
         "hw/sim/sim_assertions.cpp",
@@ -660,6 +663,16 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
     ):
         assert rel in makefile_text
         assert rel in covered, rel
+
+    native_makefile_text = (identity.ROOT / "hw/sim/native/Makefile").read_text("utf-8")
+    for rel in (
+        *identity.NATIVE_NON_RTL_FILES,
+        "hw/sim/sim_assertions.cpp",
+        "hw/sim/fix_verilator_mtask_ids.py",
+    ):
+        assert rel in covered, rel
+        if rel != "hw/sim/native/Makefile":
+            assert rel in native_makefile_text, rel
 
     # Every local repo Python module directly imported by the DDR runtime stack.
     local_py = {
@@ -672,6 +685,8 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
         identity.ROOT / "tests/conftest.py",
         identity.ROOT / "tests/ci_parallel.py",
         identity.ROOT / "tests/ci_parallel_worker.py",
+        identity.ROOT / "tests/native_benchmark_runner.py",
+        identity.ROOT / "tests/native_result.py",
         identity.ROOT / "sw/apps/compile_app.py",
         identity.ROOT / "verif/cocotb_tests/test_real_program.py",
     )
@@ -686,6 +701,9 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
             for mod in names:
                 if mod in local_py:
                     assert local_py[mod] in covered, (src.name, local_py[mod])
+
+    # Native harness source digest runs cleanly on the live repository checkout.
+    assert len(identity.digest_native_harness_sources(identity.ROOT)) == 64
 
     # Every tests/fixtures/ JSON/config file read by core runtime helpers is covered.
     for rel in (
@@ -704,7 +722,7 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
 
 def _make_git_repo_for_non_rtl(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
-    repo.mkdir()
+    repo.mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main")
     for rel in identity.CORE_NON_RTL_FILES:
         target = repo / rel
@@ -715,6 +733,7 @@ def _make_git_repo_for_non_rtl(tmp_path: Path) -> Path:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(f"# {tree}\n", encoding="utf-8")
     (repo / "verif/cocotb_tests/README.md").write_text("# doc\n", encoding="utf-8")
+    (repo / "hw/sim/native/README.md").write_text("# native doc\n", encoding="utf-8")
     (repo / "sw/apps/hello_world").mkdir(parents=True, exist_ok=True)
     (repo / "sw/apps/hello_world/main.c").write_text(
         "int main(void) { return 0; }\n", encoding="utf-8"
@@ -1285,3 +1304,863 @@ def test_config_build_variables_match_sim_models() -> None:
     assert ci_config._makefile_build_variables() == tuple(
         ci_sim_models.MAKEFILE_BUILD_VARIABLES
     )
+
+
+def _synthetic_hybrid_profiles(
+    *, supports_vector: bool = False
+) -> tuple[ci_config.ConfigProfile, ...]:
+    return (
+        ci_config.ConfigProfile(
+            name="non-rvy",
+            display_name="non-RVY",
+            tier=0,
+            enabled=True,
+            supports_vector=True,
+        ),
+        ci_config.ConfigProfile(
+            name="rvy-hybrid",
+            display_name="RVY hybrid",
+            tier=1,
+            enabled=True,
+            verilator_extra_args=("+define+FROST_RVY",),
+            env=(("FROST_SAIL_RISCV_SIM", "cheri_sail_riscv_sim"),),
+            supports_vector=supports_vector,
+            tier1_unit_mark="cocotb_unit_rvy",
+            identity_check=True,
+        ),
+    )
+
+
+def _sample_native_spec(
+    *,
+    threads: int = 4,
+    verilator_extra_args: str = "-GPERF_COUNTERS=1 +define+FROST_RVY",
+    cxx: str = "clang++",
+    sim_fast_maint: int = 1,
+) -> tuple[str, dict[str, object]]:
+    spec: dict[str, object] = {
+        "threads": threads,
+        "assertions": 1,
+        "random_start": 1,
+        "runtime_ddr": 1,
+        "portable": 1,
+        "static_runtime": 1,
+        "sim_mem_size_bytes": 262144,
+        "sim_fast_maint": sim_fast_maint,
+        "memory_link_stages": 0,
+        "ddr_model_bytes": 67108864,
+        "enable_cached_tier": 1,
+        "misaligned_hw": 1,
+        "verilator_extra_args": verilator_extra_args,
+        "cxx": cxx,
+    }
+    return native_benchmark_runner.native_model_key(spec), spec
+
+
+def test_tier1_identity_resolves_native_and_cocotb_in_both_native_modes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tier-1 identity covers every shared and local cocotb/native model for native=0 and 1."""
+    for supports_vector in (False, True):
+        profiles = _synthetic_hybrid_profiles(supports_vector=supports_vector)
+        profile = ci_config.secondary_profile(profiles)
+        assert profile is not None
+
+        for native_flag in ("1", "0"):
+            monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", native_flag)
+            monkeypatch.setenv("FROST_SIM_CXX", "clang++")
+            monkeypatch.setenv("FROST_NATIVE_CXX", "clang++")
+            env = {
+                "FROST_NATIVE_BENCHMARKS": native_flag,
+                "FROST_SIM_CXX": "clang++",
+                "FROST_NATIVE_CXX": "clang++",
+            }
+            sec = ci_sim_plan.plan_secondary(profiles, image_root=Path("/workspace"))
+            prog_consumers = sec["tier1_sim_consumers"]["test-verilator-tier1"]
+            consumed_keys = {
+                key
+                for sel in prog_consumers.values()
+                for key in (*sel["shared"], *sel["local"])
+            }
+
+            resolved = identity.resolve_tier1_models(
+                profile,
+                sec["tier1_model_configs"],
+                sec["tier1_verilator_matrix"],
+                env=env,
+                image_root=Path("/workspace"),
+            )
+            covered_keys = set(resolved.cocotb_models) | set(resolved.native_models)
+            assert covered_keys == consumed_keys
+            assert set(resolved.cocotb_models).isdisjoint(set(resolved.native_models))
+
+            sim_native = {
+                m["key"]: m["native"]
+                for bundle in sec["tier1_sim_matrix"]["include"]
+                for m in bundle["models"]
+                if "native" in m
+            }
+            if native_flag == "1":
+                assert len(resolved.native_models) == 2
+                assert resolved.native_models == sim_native
+                assert len(resolved.cocotb_models) == (25 if supports_vector else 24)
+            else:
+                assert resolved.native_models == {}
+                assert sim_native == {}
+                assert len(resolved.cocotb_models) == (26 if supports_vector else 25)
+
+            # Typed payloads carrying explicit native entries in either "models"
+            # or "native_models" reconcile identically.
+            native_entries = [
+                {"key": key, "native": spec}
+                for key, spec in sorted(resolved.native_models.items())
+            ]
+            combined_payload = {
+                **sec["tier1_model_configs"],
+                "models": [*sec["tier1_model_configs"]["models"], *native_entries],
+            }
+            separate_payload = {
+                **sec["tier1_model_configs"],
+                "native_models": native_entries,
+            }
+            assert (
+                identity.resolve_tier1_models(
+                    profile,
+                    combined_payload,
+                    sec["tier1_verilator_matrix"],
+                    env=env,
+                    image_root=Path("/workspace"),
+                )
+                == resolved
+            )
+            assert (
+                identity.resolve_tier1_models(
+                    profile,
+                    separate_payload,
+                    sec["tier1_verilator_matrix"],
+                    env=env,
+                    image_root=Path("/workspace"),
+                )
+                == resolved
+            )
+
+    # Local (single-test) native specs are also planned and covered, not just shared ones.
+    profiles_scalar = _synthetic_hybrid_profiles(supports_vector=False)
+    profile_scalar = ci_config.secondary_profile(profiles_scalar)
+    assert profile_scalar is not None
+    single_native_matrix = {
+        "include": [
+            {
+                "mem_config": "ddr",
+                "verilator_threads": 1,
+                "config_profile": "rvy-hybrid",
+                "verilator_extra_args": "+define+FROST_RVY",
+                "profile_env": {"FROST_SAIL_RISCV_SIM": "cheri_sail_riscv_sim"},
+                "shard": {
+                    "name": "Real Programs (Single native)",
+                    "pytest_mark": "cocotb_real_program",
+                    "pytest_filter": "test_real_program and [strings_test]",
+                },
+            }
+        ]
+    }
+    planned_single = identity.plan_tier1_models(
+        profile_scalar,
+        single_native_matrix,
+        env={
+            "FROST_NATIVE_BENCHMARKS": "1",
+            "FROST_SIM_CXX": "clang++",
+            "FROST_NATIVE_CXX": "clang++",
+        },
+    )
+    assert planned_single.cocotb_models == {}
+    assert len(planned_single.native_models) == 1
+    assert planned_single.test_names == ["strings_test"]
+    planned_single_off = identity.plan_tier1_models(
+        profile_scalar,
+        single_native_matrix,
+        env={
+            "FROST_NATIVE_BENCHMARKS": "0",
+            "FROST_SIM_CXX": "clang++",
+            "FROST_NATIVE_CXX": "clang++",
+        },
+    )
+    assert len(planned_single_off.cocotb_models) == 1
+    assert planned_single_off.native_models == {}
+
+
+def test_tier1_identity_native_mutations_bust_digest_and_prevent_false_skip(
+    tmp_path: Path,
+) -> None:
+    """Editing main.cpp, native harness/Makefile/vlt, compiler, or native spec busts identity."""
+    profile = _synthetic_hybrid_profiles(supports_vector=False)[1]
+    repo = _make_git_repo_for_non_rtl(tmp_path)
+    matrix = {
+        "include": [
+            {
+                "mem_config": "ddr",
+                "shard": {"name": "Real Programs (CoreMark)"},
+                "config_profile": "rvy-hybrid",
+            },
+            {
+                "mem_config": "ddr",
+                "shard": {"name": "Real Programs (Interrupts)"},
+                "config_profile": "rvy-hybrid",
+            },
+        ]
+    }
+    native_k1, native_s1 = _sample_native_spec(
+        threads=4, verilator_extra_args="-GPERF_COUNTERS=1 +define+FROST_RVY"
+    )
+    native_k2, native_s2 = _sample_native_spec(
+        threads=1, verilator_extra_args="+define+FROST_RVY"
+    )
+    native_models = {native_k1: native_s1, native_k2: native_s2}
+    cocotb_key = "a" * 24
+
+    base_env = {
+        "VERILATOR_VERSION": "5.054",
+        "FROST_SIM_CXX": "clang++",
+        "FROST_NATIVE_CXX": "clang++",
+        "FROST_NATIVE_BENCHMARKS": "1",
+        "FROST_VERILATOR_THREADS": "1",
+        "FROST_RANDOM_START": "1",
+    }
+    base_non_rtl = identity.tier1_non_rtl_inputs_digest(
+        repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+    )
+    base_harness = identity.digest_native_harness_sources(repo)
+    base_digests = {
+        cocotb_key: "1" * 64,
+        native_k1: ci_reuse.canonical_digest(
+            {"kind": "native", "harness": base_harness, "cpp": "2" * 64}
+        ),
+        native_k2: ci_reuse.canonical_digest(
+            {"kind": "native", "harness": base_harness, "cpp": "3" * 64}
+        ),
+    }
+    base_key = identity.compute_identity_key(
+        profile,
+        tools_id="image-" + "a" * 64,
+        models_cpp_digests=base_digests,
+        native_models=native_models,
+        non_rtl_digest=base_non_rtl,
+        main_lifetime="1000",
+        main_block="100",
+        env=base_env,
+    )
+    assert identity.cache_key_prefix(profile.name, base_key).startswith(
+        "ci-config-id-v2-rvy-hybrid-"
+    )
+
+    # Prepare a valid passing main-history marker for base_key.
+    expected_jobs = identity.tier1_job_names("rvy-hybrid", matrix)
+    marker = identity.build_marker(
+        profile_name="rvy-hybrid",
+        identity_key=base_key,
+        run_id=5000,
+        run_number=101,
+        run_attempt=1,
+        commit="a" * 40,
+        main_lifetime="1000",
+        main_block="100",
+        tier1_verilator_matrix=matrix,
+    )
+    assert marker["schema"] == 2
+    matched_key = identity.cache_key("rvy-hybrid", base_key, "5000", "1")
+    non_canary_commit = next(
+        f"{i:040x}"
+        for i in range(1, 100)
+        if not identity.canary_triggered("rvy-hybrid", base_key, f"{i:040x}")
+    )
+    clean_history: dict[str, dict[int, ci_main_runs.Run]] = {
+        identity.RECORD_JOB_NAME: {
+            100: ci_main_runs.Run(4999, 100, True, "0" * 40, False, ()),
+            101: ci_main_runs.Run(
+                5000, 101, True, "a" * 40, False, (_attempt(1, "COMPLETED", "SUCCESS"),)
+            ),
+            102: ci_main_runs.Run(5001, 102, True, non_canary_commit, False, ()),
+        },
+        **{
+            job: {
+                100: ci_main_runs.Run(4999, 100, True, "0" * 40, False, ()),
+                101: ci_main_runs.Run(
+                    5000,
+                    101,
+                    True,
+                    "a" * 40,
+                    False,
+                    (_attempt(10 + idx, "COMPLETED", "SUCCESS"),),
+                ),
+                102: ci_main_runs.Run(5001, 102, True, non_canary_commit, False, ()),
+            }
+            for idx, job in enumerate(expected_jobs)
+        },
+    }
+    assert (
+        identity.decide_run_programs(
+            profile_name="rvy-hybrid",
+            identity_key=base_key,
+            event_name="push",
+            gate_reuse=True,
+            main_run="1",
+            main_lifetime="1000",
+            main_block="100",
+            no_rtl=False,
+            force_reuse=False,
+            force_sim_reuse=False,
+            commit=non_canary_commit,
+            marker=marker,
+            matched_key=matched_key,
+            expected_job_names=expected_jobs,
+            list_runs=lambda name: clean_history[name],
+            current_run_id=5001,
+            current_run_number=102,
+        ).run_programs
+        is False
+    )
+
+    # Legacy schema=1 / v1 marker is refused fail-closed.
+    legacy_marker = {**marker, "schema": 1}
+    legacy_matched = f"ci-config-id-v1-rvy-hybrid-{base_key}-5000-1"
+    assert (
+        identity.validate_marker(
+            legacy_marker,
+            profile_name="rvy-hybrid",
+            identity_key=base_key,
+            main_lifetime="1000",
+            main_block="100",
+            matched_key=legacy_matched,
+            expected_job_names=expected_jobs,
+        )
+        != ""
+    )
+
+    # Editing ONLY hw/sim/native/README.md does NOT bust non-RTL or harness digests.
+    (repo / "hw/sim/native/README.md").write_text("# updated doc\n", encoding="utf-8")
+    _git(repo, "add", "hw/sim/native/README.md")
+    _git(repo, "commit", "-q", "-m", "edit native readme")
+    assert (
+        identity.tier1_non_rtl_inputs_digest(
+            repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+        )
+        == base_non_rtl
+    )
+    assert identity.digest_native_harness_sources(repo) == base_harness
+
+    # Editing ANY tracked native source or adding a new native header busts BOTH
+    # tier1_non_rtl_inputs_digest and digest_native_harness_sources, preventing a skip.
+    prev_non_rtl = base_non_rtl
+    prev_harness = base_harness
+    for rel in (
+        "hw/sim/native/main.cpp",
+        "hw/sim/native/Makefile",
+        "hw/sim/native/coremark_report.h",
+        "hw/sim/native/checkpoint_serializers.h",
+        "hw/sim/native/frost_native.vlt",
+        "hw/sim/native/frost_native_random_start.vlt",
+        "hw/sim/native/tag_adapter.h",
+    ):
+        target = repo / rel
+        target.write_text(f"// mutated {rel}\n", encoding="utf-8")
+        _git(repo, "add", rel)
+        _git(repo, "commit", "-q", "-m", f"edit {rel}")
+        new_non_rtl = identity.tier1_non_rtl_inputs_digest(
+            repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+        )
+        new_harness = identity.digest_native_harness_sources(repo)
+        assert new_non_rtl != prev_non_rtl, rel
+        assert new_harness != prev_harness, rel
+        new_key = identity.compute_identity_key(
+            profile,
+            tools_id="image-" + "a" * 64,
+            models_cpp_digests=base_digests,
+            native_models=native_models,
+            non_rtl_digest=new_non_rtl,
+            main_lifetime="1000",
+            main_block="100",
+            env=base_env,
+        )
+        assert new_key != base_key, rel
+        # Even if the old marker were restored, decide_run_programs must refuse skip.
+        assert (
+            identity.decide_run_programs(
+                profile_name="rvy-hybrid",
+                identity_key=new_key,
+                event_name="push",
+                gate_reuse=True,
+                main_run="1",
+                main_lifetime="1000",
+                main_block="100",
+                no_rtl=False,
+                force_reuse=False,
+                force_sim_reuse=False,
+                commit=non_canary_commit,
+                marker=marker,
+                matched_key=matched_key,
+                expected_job_names=expected_jobs,
+                list_runs=lambda name: clean_history[name],
+                current_run_id=5001,
+                current_run_number=102,
+            ).run_programs
+            is True
+        )
+        prev_non_rtl = new_non_rtl
+        prev_harness = new_harness
+
+    # Mutating a native model's generated C++ digest alone busts identity_key.
+    mutated_digests = {**base_digests, native_k2: "9" * 64}
+    assert (
+        identity.compute_identity_key(
+            profile,
+            tools_id="image-" + "a" * 64,
+            models_cpp_digests=mutated_digests,
+            native_models=native_models,
+            non_rtl_digest=base_non_rtl,
+            main_lifetime="1000",
+            main_block="100",
+            env=base_env,
+        )
+        != base_key
+    )
+
+    # Mutating a native spec field (e.g. sim_fast_maint) busts identity_key.
+    alt_k2, alt_s2 = _sample_native_spec(
+        threads=1, verilator_extra_args="+define+FROST_RVY", sim_fast_maint=0
+    )
+    assert alt_k2 != native_k2
+    assert (
+        identity.compute_identity_key(
+            profile,
+            tools_id="image-" + "a" * 64,
+            models_cpp_digests={
+                cocotb_key: base_digests[cocotb_key],
+                native_k1: base_digests[native_k1],
+                alt_k2: base_digests[native_k2],
+            },
+            native_models={native_k1: native_s1, alt_k2: alt_s2},
+            non_rtl_digest=base_non_rtl,
+            main_lifetime="1000",
+            main_block="100",
+            env=base_env,
+        )
+        != base_key
+    )
+
+    # Native compiler and flag overrides bust identity_key.
+    for env_override in (
+        {"FROST_NATIVE_CXX": "g++"},
+        {"CXX_OPT_FAST": "-O2"},
+        {"CXX_OPT_SLOW": "-O1"},
+        {"CXX_OPT_GLOBAL": "-O3"},
+        {"NATIVE_LDFLAGS": "-Wl,--gc-sections"},
+    ):
+        assert (
+            identity.compute_identity_key(
+                profile,
+                tools_id="image-" + "a" * 64,
+                models_cpp_digests=base_digests,
+                native_models=native_models,
+                non_rtl_digest=base_non_rtl,
+                main_lifetime="1000",
+                main_block="100",
+                env={**base_env, **env_override},
+            )
+            != base_key
+        )
+
+    # Switching FROST_NATIVE_BENCHMARKS from 1 to 0 produces a distinct key.
+    non_native_key = identity.compute_identity_key(
+        profile,
+        tools_id="image-" + "a" * 64,
+        models_cpp_digests={cocotb_key: base_digests[cocotb_key]},
+        native_models={},
+        non_rtl_digest=base_non_rtl,
+        main_lifetime="1000",
+        main_block="100",
+        env={**base_env, "FROST_NATIVE_BENCHMARKS": "0"},
+    )
+    assert non_native_key != base_key
+
+
+def test_tier1_identity_fails_closed_on_unrecognized_or_mismatched_descriptors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unknown descriptors, spec tampering, flag drift, and missing specs fail closed."""
+    native_key, native_spec = _sample_native_spec()
+
+    # Unrecognized or malformed descriptors fail closed in both parser and elaborator.
+    bad_entries: list[object] = [
+        {"key": "rvv-256", "vlen": 256},
+        {"key": "unknown-1", "custom": {"a": "b"}},
+        {"key": "missing-payload"},
+        {"key": native_key, "config": {"TOPLEVEL": "frost"}, "native": native_spec},
+        {"key": "a" * 24, "config": {"TOPLEVEL": "frost"}, "extra": 1},
+        {"key": native_key, "native": native_spec, "extra": 1},
+        {"key": "wrong-native-key", "native": native_spec},
+        {"key": native_key, "native": {**native_spec, "unknown_field": 1}},
+        {
+            "key": native_key,
+            "native": {k: v for k, v in native_spec.items() if k != "cxx"},
+        },
+        {"key": native_key, "native": {**native_spec, "threads": 0}},
+        {"key": native_key, "native": {**native_spec, "assertions": True}},
+        {"key": native_key, "native": {**native_spec, "cxx": " clang++ "}},
+    ]
+    for bad in bad_entries:
+        with pytest.raises(ValueError):
+            identity.parse_model_configs_payload([bad])
+        with pytest.raises(ValueError):
+            identity.elaborate_all_models([bad], tmp_path / "work")  # type: ignore[list-item]
+
+    # Unknown top-level keys and duplicate model keys fail closed.
+    with pytest.raises(ValueError, match="top-level keys"):
+        identity.parse_model_configs_payload({"models": [], "rvv_models": []})
+    with pytest.raises(ValueError, match="duplicate"):
+        identity.parse_model_configs_payload(
+            {
+                "models": [{"key": native_key, "native": native_spec}],
+                "native_models": [{"key": native_key, "native": native_spec}],
+            }
+        )
+    with pytest.raises(ValueError, match="unsupported or malformed"):
+        identity.parse_model_configs_payload(
+            {
+                "models": [],
+                "native_models": [{"key": "a" * 24, "config": {"TOPLEVEL": "frost"}}],
+            }
+        )
+
+    # Reconcile rejects flag drift, explicit empty native_models, or missing native specs.
+    profiles = _synthetic_hybrid_profiles(supports_vector=False)
+    profile = ci_config.secondary_profile(profiles)
+    assert profile is not None
+    monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", "1")
+    monkeypatch.setenv("FROST_SIM_CXX", "clang++")
+    monkeypatch.setenv("FROST_NATIVE_CXX", "clang++")
+    sec_on = ci_sim_plan.plan_secondary(profiles, image_root=Path("/workspace"))
+    monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", "0")
+    sec_off = ci_sim_plan.plan_secondary(profiles, image_root=Path("/workspace"))
+
+    # Plan created with native=1 evaluated under native=0 (and vice versa) fails closed.
+    with pytest.raises(ValueError, match="cocotb models do not match"):
+        identity.resolve_tier1_models(
+            profile,
+            sec_on["tier1_model_configs"],
+            sec_on["tier1_verilator_matrix"],
+            env={"FROST_NATIVE_BENCHMARKS": "0", "FROST_SIM_CXX": "clang++"},
+            image_root=Path("/workspace"),
+        )
+    with pytest.raises(ValueError, match="cocotb models do not match"):
+        identity.resolve_tier1_models(
+            profile,
+            sec_off["tier1_model_configs"],
+            sec_off["tier1_verilator_matrix"],
+            env={"FROST_NATIVE_BENCHMARKS": "1", "FROST_SIM_CXX": "clang++"},
+            image_root=Path("/workspace"),
+        )
+
+    # Explicit native_models: [] under native=1 fails closed instead of silently skipping.
+    with pytest.raises(ValueError, match="native models do not match"):
+        identity.resolve_tier1_models(
+            profile,
+            {**sec_on["tier1_model_configs"], "native_models": []},
+            sec_on["tier1_verilator_matrix"],
+            env={"FROST_NATIVE_BENCHMARKS": "1", "FROST_SIM_CXX": "clang++"},
+            image_root=Path("/workspace"),
+        )
+
+    # compute_identity_key rejects missing/extra native digests or native models under flag=0.
+    with pytest.raises(ValueError, match="missing from models_cpp_digests"):
+        identity.compute_identity_key(
+            profile,
+            tools_id="image-" + "a" * 64,
+            models_cpp_digests={"a" * 24: "1" * 64},
+            native_models={native_key: native_spec},
+            non_rtl_digest="0" * 64,
+            main_lifetime="1000",
+            main_block="100",
+            env={"FROST_NATIVE_BENCHMARKS": "1"},
+        )
+    with pytest.raises(ValueError, match="native_models mapping is required"):
+        identity.compute_identity_key(
+            profile,
+            tools_id="image-" + "a" * 64,
+            models_cpp_digests={native_key: "1" * 64},
+            non_rtl_digest="0" * 64,
+            main_lifetime="1000",
+            main_block="100",
+            env={"FROST_NATIVE_BENCHMARKS": "1"},
+        )
+    with pytest.raises(
+        ValueError, match="must be empty when FROST_NATIVE_BENCHMARKS=0"
+    ):
+        identity.compute_identity_key(
+            profile,
+            tools_id="image-" + "a" * 64,
+            models_cpp_digests={native_key: "1" * 64},
+            native_models={native_key: native_spec},
+            non_rtl_digest="0" * 64,
+            main_lifetime="1000",
+            main_block="100",
+            env={"FROST_NATIVE_BENCHMARKS": "0"},
+        )
+
+    # Symlink under hw/sim/native/ and missing required native file fail closed.
+    sym_repo = _make_git_repo_for_non_rtl(tmp_path / "sym")
+    (sym_repo / "hw/sim/native/evil.h").symlink_to(sym_repo / "hw/sim/native/main.cpp")
+    with pytest.raises(ValueError, match="symlinked"):
+        identity.digest_native_harness_sources(sym_repo)
+    (sym_repo / "hw/sim/native/evil.h").unlink()
+    (sym_repo / "hw/sim/native/main.cpp").unlink()
+    with pytest.raises(ValueError, match="missing required native simulator files"):
+        identity.digest_native_harness_sources(sym_repo)
+
+    # Profile mismatch and unknown plan_case_for descriptor fail closed in plan_tier1_models.
+    bad_profile_matrix = {
+        "include": [
+            {
+                **sec_on["tier1_verilator_matrix"]["include"][0],
+                "config_profile": "wrong-profile",
+            }
+        ]
+    }
+    with pytest.raises(ValueError, match="targets profile"):
+        identity.plan_tier1_models(profile, bad_profile_matrix)
+
+    bad_extra_matrix = {
+        "include": [
+            {
+                **sec_on["tier1_verilator_matrix"]["include"][0],
+                "verilator_extra_args": "+define+WRONG",
+            }
+        ]
+    }
+    with pytest.raises(ValueError, match="verilator_extra_args"):
+        identity.plan_tier1_models(profile, bad_extra_matrix)
+
+    bad_mem_matrix = {
+        "include": [
+            {
+                **sec_on["tier1_verilator_matrix"]["include"][0],
+                "mem_config": "bram",
+            }
+        ]
+    }
+    with pytest.raises(ValueError, match="non-DDR"):
+        identity.plan_tier1_models(profile, bad_mem_matrix)
+
+    bad_cov_row = sec_on["tier1_verilator_matrix"]["include"][0]
+    bad_cov_matrix = {
+        "include": [
+            {
+                **bad_cov_row,
+                "shard": {**bad_cov_row["shard"], "coverage": ["ddr"]},
+            }
+        ]
+    }
+    with pytest.raises(ValueError, match="enables coverage"):
+        identity.plan_tier1_models(profile, bad_cov_matrix)
+
+    one_row_matrix = {"include": [sec_on["tier1_verilator_matrix"]["include"][0]]}
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            ci_sim_plan,
+            "plan_case_for",
+            lambda *_args, **_kwargs: {"vlen": 256},
+        )
+        with pytest.raises(ValueError, match="unrecognized descriptor keys"):
+            identity.plan_tier1_models(profile, one_row_matrix)
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            ci_sim_plan,
+            "plan_case_for",
+            lambda *_args, **_kwargs: {"native": native_spec, "extra": 1},
+        )
+        with pytest.raises(ValueError, match="unrecognized native descriptor keys"):
+            identity.plan_tier1_models(profile, one_row_matrix)
+
+
+def test_elaborate_native_model_invokes_vtop_mk_and_normalizes_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """elaborate_native_model targets Vtop.mk without C++ compile and catches main.cpp edits."""
+    repo = _make_git_repo_for_non_rtl(tmp_path / "repo")
+    native_key, native_spec = _sample_native_spec()
+    commands: list[list[str]] = []
+
+    def fake_run(
+        cmd: list[str], *, env: dict[str, str], check: bool
+    ) -> subprocess.CompletedProcess[str]:
+        assert check is True
+        assert "THREADS" not in env
+        assert "CXX" not in env
+        assert env.get("FROST_SKIP_SUBMODULE_INIT") == "1"
+        commands.append(list(cmd))
+        vtop_mk = Path(cmd[3])
+        assert vtop_mk.name == "Vtop.mk"
+        model_dir = vtop_mk.parent
+        model_dir.mkdir(parents=True, exist_ok=True)
+        vtop_mk.write_text("# generated Vtop.mk\n", encoding="utf-8")
+        (model_dir / ".build-config").write_text(
+            f"--Mdir {model_dir} -f {repo}/hw/rtl/frost.f|CXX=clang++|OPT_FAST=-O3\n",
+            encoding="utf-8",
+        )
+        (model_dir / "Vtop.cpp").write_text(
+            '// DESCRIPTION: generated\n#line 10 "frost.sv"\nint eval() { return 1; }\n',
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(identity.subprocess, "run", fake_run)
+
+    key_a, digest_a = identity.elaborate_native_model(
+        native_key,
+        native_spec,
+        tmp_path / "work_a",
+        root=repo,
+        base_env={"FROST_NATIVE_CXX": "clang++", "THREADS": "99", "CXX": "bad"},
+    )
+    key_b, digest_b = identity.elaborate_native_model(
+        native_key,
+        native_spec,
+        tmp_path / "work_b",
+        root=repo,
+        base_env={"FROST_NATIVE_CXX": "clang++"},
+    )
+    assert key_a == key_b == native_key
+    assert digest_a == digest_b
+    assert commands[0][:3] == ["make", "-C", str((repo / "hw/sim/native").resolve())]
+
+    # Working-tree edit to hw/sim/native/main.cpp immediately changes the native digest.
+    (repo / "hw/sim/native/main.cpp").write_text("// changed main\n", encoding="utf-8")
+    _, digest_c = identity.elaborate_native_model(
+        native_key,
+        native_spec,
+        tmp_path / "work_c",
+        root=repo,
+        base_env={"FROST_NATIVE_CXX": "clang++"},
+    )
+    assert digest_c != digest_a
+
+    # Missing Vtop.mk or .build-config from native elaboration fails closed.
+    def fake_run_missing_stamp(
+        cmd: list[str], *, env: dict[str, str], check: bool
+    ) -> subprocess.CompletedProcess[str]:
+        del env, check
+        vtop_mk = Path(cmd[3])
+        vtop_mk.parent.mkdir(parents=True, exist_ok=True)
+        vtop_mk.write_text("# Vtop.mk without .build-config\n", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(identity.subprocess, "run", fake_run_missing_stamp)
+    with pytest.raises(ValueError, match="did not produce Vtop.mk and .build-config"):
+        identity.elaborate_native_model(
+            native_key,
+            native_spec,
+            tmp_path / "work_missing",
+            root=repo,
+            base_env={"FROST_NATIVE_CXX": "clang++"},
+        )
+
+
+def test_tier1_identity_cli_compute_end_to_end_both_native_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLI compute covers all cocotb + native models under native=1 and cocotb-only under 0."""
+    profiles = _synthetic_hybrid_profiles(supports_vector=False)
+    orig_resolve = ci_config.resolve_profile
+    monkeypatch.setattr(
+        ci_config,
+        "resolve_profile",
+        lambda name=None, env=None: orig_resolve(name, env, profiles=profiles),
+    )
+
+    seen_cocotb: list[str] = []
+    seen_native: list[str] = []
+
+    def fake_cocotb(
+        model_key: str,
+        config: dict[str, str],
+        _work_dir: Path,
+        *,
+        root: Path = identity.ROOT,
+        base_env: dict[str, str] | None = None,
+    ) -> tuple[str, str]:
+        del root, base_env
+        seen_cocotb.append(model_key)
+        return model_key, ci_reuse.canonical_digest(
+            {"cocotb": model_key, "cfg": config}
+        )
+
+    def fake_native(
+        model_key: str,
+        spec: dict[str, object],
+        _work_dir: Path,
+        *,
+        root: Path = identity.ROOT,
+        base_env: dict[str, str] | None = None,
+    ) -> tuple[str, str]:
+        del root, base_env
+        seen_native.append(model_key)
+        return model_key, ci_reuse.canonical_digest({"native": model_key, "spec": spec})
+
+    monkeypatch.setattr(identity, "elaborate_model_config", fake_cocotb)
+    monkeypatch.setattr(identity, "elaborate_native_model", fake_native)
+    monkeypatch.setenv("FROST_SIM_CXX", "clang++")
+    monkeypatch.setenv("FROST_NATIVE_CXX", "clang++")
+
+    outputs: dict[str, dict[str, str]] = {}
+    for native_flag in ("1", "0"):
+        seen_cocotb.clear()
+        seen_native.clear()
+        monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", native_flag)
+        sec = ci_sim_plan.plan_secondary(profiles, image_root=Path("/workspace"))
+        models_file = tmp_path / f"models_{native_flag}.json"
+        matrix_file = tmp_path / f"matrix_{native_flag}.json"
+        out_file = tmp_path / f"compute_{native_flag}.out"
+        models_file.write_text(json.dumps(sec["tier1_model_configs"]), encoding="utf-8")
+        matrix_file.write_text(
+            json.dumps(sec["tier1_verilator_matrix"]), encoding="utf-8"
+        )
+        rc = identity.main(
+            [
+                "compute",
+                "--profile",
+                "rvy-hybrid",
+                "--tools-id",
+                "image-" + "a" * 64,
+                "--model-configs-file",
+                str(models_file),
+                "--verilator-matrix-file",
+                str(matrix_file),
+                "--main-lifetime",
+                "1000",
+                "--main-block",
+                "100",
+                "--verilator-version",
+                "5.054",
+                "--workers",
+                "2",
+                "--image-root",
+                "/workspace",
+                "--output-file",
+                str(out_file),
+            ]
+        )
+        assert rc == 0
+        parsed_out = dict(
+            line.split("=", 1)
+            for line in out_file.read_text(encoding="utf-8").splitlines()
+            if "=" in line
+        )
+        assert parsed_out["cache_prefix"].startswith("ci-config-id-v2-rvy-hybrid-")
+        outputs[native_flag] = parsed_out
+        if native_flag == "1":
+            assert len(seen_cocotb) == 24
+            assert len(seen_native) == 2
+        else:
+            assert len(seen_cocotb) == 25
+            assert len(seen_native) == 0
+
+    assert outputs["1"]["identity_key"] != outputs["0"]["identity_key"]

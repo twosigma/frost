@@ -14,6 +14,8 @@
 
 """Prove fetch selection factoring preserves all state and outputs."""
 
+from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,6 +23,8 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+FAST_PYTHON_CPU_SLOTS = 4
+FAST_PYTHON_WEIGHT = 60.0
 
 LEGACY_EARLY = """\
   // Resolve early arms (traps, fence, EX branch, F1 resteer, spanning target,
@@ -96,47 +100,55 @@ MUTATIONS = {
 }
 
 
-@pytest.mark.parametrize(
-    "precomputed,btb_bits,bim_bits,corrupt",
-    [
-        (0, 8, 10, None),
-        (1, 8, 10, None),
-        (0, 9, 10, None),
-        (1, 9, 10, None),
-        (1, 12, 6, None),
-        (1, 8, 10, "span"),
-        (0, 8, 10, "seq_page_end"),
-        (1, 8, 10, "collapsed_window"),
-    ],
-    ids=[
-        "direct",
-        "precomputed",
-        "direct_btb_512",
-        "precomputed_btb_512",
-        "wide_btb",
-        "reject_span_change",
-        "reject_seq_page_end_change",
-        "reject_collapsed_window_change",
-    ],
+_EQUIV_CASES: tuple[tuple[int, int, int, str | None], ...] = (
+    (0, 8, 10, None),
+    (1, 8, 10, None),
+    (0, 9, 10, None),
+    (1, 9, 10, None),
+    (1, 12, 6, None),
+    (1, 8, 10, "span"),
+    (0, 8, 10, "seq_page_end"),
+    (1, 8, 10, "collapsed_window"),
 )
-def test_pc_selection_equivalence(
-    tmp_path: Path, precomputed: int, btb_bits: int, bim_bits: int, corrupt: str | None
-) -> None:
-    """Compare every output and state bit, and reject each planted select change.
+_EQUIV_IDS: tuple[str, ...] = (
+    "direct",
+    "precomputed",
+    "direct_btb_512",
+    "precomputed_btb_512",
+    "wide_btb",
+    "reject_span_change",
+    "reject_seq_page_end_change",
+    "reject_collapsed_window_change",
+)
+_EQUIV_BY_ID: dict[str, tuple[int, int, int, str | None]] = dict(
+    zip(_EQUIV_IDS, _EQUIV_CASES, strict=True)
+)
 
-    The reference takes the page-end bit of each arm's target, including the
-    sequential +8 target, so the grouped select's offset compare is checked
-    against it. It also forms the sequential window with the collapsed accept
-    inside one rule, so the select's two windows are checked against it. The
-    planted changes are a span arm, the sequential page-end bit and the
-    collapsed-accept window.
-    """
-    yosys = shutil.which("yosys")
-    if yosys is None:
-        pytest.skip("Yosys is required for the sequential equivalence proof")
-    source = (
-        ROOT / "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_pc_decoupled.sv"
-    ).read_text()
+
+def _equiv_workers(limit: int = 4) -> int:
+    """Return bounded worker count for independent read-only Yosys equiv proofs."""
+    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return min(limit, int(raw))
+    cpus = os.cpu_count() or 1
+    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
+    if env_cores.isdigit() and int(env_cores) >= 1:
+        cpus = min(cpus, int(env_cores))
+    return max(1, min(limit, cpus))
+
+
+def _run_pc_selection_equiv(
+    yosys: str,
+    work_dir: Path,
+    source_text: str,
+    precomputed: int,
+    btb_bits: int,
+    bim_bits: int,
+    corrupt: str | None,
+) -> subprocess.CompletedProcess[str]:
+    """Run one Yosys sequential equivalence check in an isolated directory."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    source = source_text
     start = source.index("  // Resolve early arms")
     end = source.index('  (* keep = "true" *) logic [XLEN-1:0] early_next_pc;', start)
     gold = source[:start] + LEGACY_EARLY + source[end:]
@@ -145,7 +157,7 @@ def test_pc_selection_equivalence(
         assert source.count(needle) == count
         source = source.replace(needle, replacement)
     for top, text in [("gold", gold), ("gate", source)]:
-        (tmp_path / f"{top}.sv").write_text(
+        (work_dir / f"{top}.sv").write_text(
             text.replace("module fetch_pc_decoupled #(", f"module {top} #(").replace(
                 "endmodule : fetch_pc_decoupled", f"endmodule : {top}"
             )
@@ -153,7 +165,7 @@ def test_pc_selection_equivalence(
     commands = []
     for top in ("gold", "gate"):
         commands += [
-            f"read_verilog -sv {ROOT}/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv {tmp_path}/{top}.sv",
+            f"read_verilog -sv {ROOT}/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv {work_dir}/{top}.sv",
             f"hierarchy -top {top} -chparam PRECOMPUTED_RESTEER_DIR {precomputed} "
             f"-chparam BTB_INDEX_BITS {btb_bits} -chparam BIM_BITS {bim_bits}",
             "proc; memory_map; opt_clean",
@@ -168,7 +180,7 @@ def test_pc_selection_equivalence(
         "equiv_induct -undef -seq 4",
         "equiv_status -assert",
     ]
-    script = tmp_path / "equiv.ys"
+    script = work_dir / "equiv.ys"
     script.write_text("\n".join(commands) + "\n")
     result = subprocess.run(
         [yosys, "-Q", "-T", "-s", str(script)],
@@ -177,7 +189,80 @@ def test_pc_selection_equivalence(
         text=True,
         timeout=180,
     )
-    (tmp_path / "equiv.log").write_text(result.stdout + result.stderr)
+    (work_dir / "equiv.log").write_text(result.stdout + result.stderr)
+    return result
+
+
+@pytest.fixture(scope="module")
+def _pc_selection_equiv_results(
+    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+) -> dict[tuple[int, int, int, str | None], subprocess.CompletedProcess[str]]:
+    """Run all selected equivalence configurations concurrently."""
+    yosys = shutil.which("yosys")
+    if yosys is None:
+        pytest.skip("Yosys is required for the sequential equivalence proof")
+    selected: list[tuple[int, int, int, str | None]] = []
+    for item in request.session.items:
+        nodeid = item.nodeid
+        if "::test_pc_selection_equivalence[" not in nodeid:
+            continue
+        case_id = nodeid.rsplit("[", 1)[-1].removesuffix("]")
+        spec = _EQUIV_BY_ID.get(case_id)
+        if spec is not None and spec not in selected:
+            selected.append(spec)
+    if not selected:
+        selected = list(_EQUIV_CASES)
+    source_text = (
+        ROOT / "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_pc_decoupled.sv"
+    ).read_text()
+    root = tmp_path_factory.mktemp("pc_selection_equiv")
+    workers = _equiv_workers(len(selected))
+    if workers > 1 and len(selected) > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [
+                (
+                    spec,
+                    pool.submit(
+                        _run_pc_selection_equiv,
+                        yosys,
+                        root / f"case_{idx}",
+                        source_text,
+                        *spec,
+                    ),
+                )
+                for idx, spec in enumerate(selected)
+            ]
+            return {spec: fut.result() for spec, fut in futs}
+    return {
+        spec: _run_pc_selection_equiv(yosys, root / f"case_{idx}", source_text, *spec)
+        for idx, spec in enumerate(selected)
+    }
+
+
+@pytest.mark.parametrize(
+    "precomputed,btb_bits,bim_bits,corrupt",
+    list(_EQUIV_CASES),
+    ids=list(_EQUIV_IDS),
+)
+def test_pc_selection_equivalence(
+    _pc_selection_equiv_results: dict[
+        tuple[int, int, int, str | None], subprocess.CompletedProcess[str]
+    ],
+    precomputed: int,
+    btb_bits: int,
+    bim_bits: int,
+    corrupt: str | None,
+) -> None:
+    """Compare every output and state bit, and reject each planted select change.
+
+    The reference takes the page-end bit of each arm's target, including the
+    sequential +8 target, so the grouped select's offset compare is checked
+    against it. It also forms the sequential window with the collapsed accept
+    inside one rule, so the select's two windows are checked against it. The
+    planted changes are a span arm, the sequential page-end bit and the
+    collapsed-accept window.
+    """
+    result = _pc_selection_equiv_results[(precomputed, btb_bits, bim_bits, corrupt)]
     if corrupt:
         assert result.returncode != 0, f"The {corrupt} mutation passed equivalence"
         assert "unproven $equiv cells" in result.stderr, result.stdout + result.stderr
