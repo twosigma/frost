@@ -2777,6 +2777,100 @@ def test_packed_kernel_bench_needs_vector_and_ddr() -> None:
     assert app not in loader.VEC_VLEN_APPS
 
 
+def test_bf16_program_loads_on_x3_only() -> None:
+    """vec_bf16_test loads on X3, not on a VCU118 build, scalar or vector.
+
+    Its register images are sized for VLEN 256, which a VCU118 vector build
+    need not select. It runs from BRAM and takes no VEC_VLEN. The BF16 switches
+    it checks come from EXTRA_CFLAGS, so the loader adds none. The Tcl preflight
+    test covers its entry in load_software.tcl.
+    """
+    app = "vec_bf16_test"
+    assert app in loader.VECTOR_UNIT_APPS
+    assert app in loader.X3_ONLY_VECTOR_APPS
+    assert loader.BOARD_SPECIFIC_APPS[app] == frozenset({"x3"})
+    assert app in loader.valid_apps_for_board("x3")
+    assert app not in loader.valid_apps_for_board("vcu118", vector=True)
+    assert app not in loader.valid_apps_for_board("vcu118")
+    assert app not in loader.DDR_APPS
+    assert app not in loader.VEC_VLEN_APPS
+
+
+@pytest.mark.parametrize(
+    "argv,reason",
+    [
+        (["vcu118", "vec_bf16_test"], "vec_bf16_test is not supported on vcu118"),
+        (
+            ["vcu118", "vec_bf16_test", "--vector"],
+            "vec_bf16_test is not supported on vcu118",
+        ),
+        (
+            ["vcu118", "vec_bf16_test", "--vector", "--vlen", "128"],
+            "vec_bf16_test is not supported on vcu118",
+        ),
+        (
+            ["vcu118", "vec_bf16_test", "--vector", "--vlen", "256"],
+            "vec_bf16_test is not supported on vcu118",
+        ),
+        (
+            ["vcu118", "vec_bf16_test", "--vector", "--vlen", "512"],
+            "vec_bf16_test is not supported on vcu118",
+        ),
+        (
+            ["vcu118", "vec_arith_test"],
+            "vec_arith_test is not supported on vcu118"
+            " (pass --vector for a VCU118 vector build)",
+        ),
+    ],
+)
+def test_loader_rejects_x3_only_vector_program_on_vcu118(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    reason: str,
+) -> None:
+    """No VCU118 width takes vec_bf16_test, and --vector is not suggested for it."""
+    monkeypatch.setattr(sys, "argv", ["load_software.py", *argv])
+    monkeypatch.setattr(
+        loader, "compile_app_for_board", lambda *a, **k: pytest.fail("build ran")
+    )
+    monkeypatch.setattr(
+        loader, "select_target", lambda *a, **k: pytest.fail("cable touched")
+    )
+    with pytest.raises(SystemExit) as stopped:
+        loader.main()
+    assert stopped.value.code == 2
+    assert capsys.readouterr().err.rstrip().endswith(reason)
+
+
+def test_loader_builds_bf16_program_for_x3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """X3 builds vec_bf16_test without any vector setting of the loader's own."""
+    _write_vector_board_repo(tmp_path, x3_vlen=256, x3_advertise=True)
+    (tmp_path / "sw/apps/vec_bf16_test").mkdir(parents=True)
+    monkeypatch.setattr(loader, "PROJECT_ROOT", tmp_path)
+    monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
+    monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+    monkeypatch.setattr(
+        sys, "argv", ["load_software.py", "x3", "vec_bf16_test", "--build-only"]
+    )
+    builds: list[tuple[str, dict[str, str] | None]] = []
+
+    def compile_app(*args: Any, **kwargs: Any) -> bool:
+        builds.append((args[0], args[4]))
+        return True
+
+    monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
+    monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
+    monkeypatch.setattr(
+        loader, "select_target", lambda *a, **k: pytest.fail("cable touched")
+    )
+    loader.main()
+    assert [app for app, _ in builds] == ["vec_bf16_test"]
+    assert "EXTRA_CFLAGS" not in (builds[0][1] or {})
+
+
 def test_board_vector_config_reads_rtl_defaults_and_variants(tmp_path: Path) -> None:
     """board_vector_config tracks X3 widths, VCU118 variants, and rejects invalid RTL."""
     # Live repository checks: X3 has a 256-bit vector unit; VCU118 matches its RTL.
@@ -2978,6 +3072,11 @@ def test_loader_vector_options_build_expected_make_vars(
         ),
         (
             ["x3", "vec_mem_test", "--vlen", "128"],
+            None,
+            "only valid for vector-width applications",
+        ),
+        (
+            ["x3", "vec_bf16_test", "--vlen", "512"],
             None,
             "only valid for vector-width applications",
         ),
@@ -3415,9 +3514,9 @@ def test_vcu118_vector_loader_options_and_clocks(
     with pytest.raises(ValueError, match="fixed CPU clock"):
         loader.board_clock_freq("vcu118", {"FROST_CPU_CLK_HZ": "162500000"})
     assert loader.board_vector_config("vcu118", vector=True) == (256, True)
-    assert loader.VECTOR_UNIT_APPS <= set(
-        loader.valid_apps_for_board("vcu118", vector=True)
-    )
+    vector_apps = set(loader.valid_apps_for_board("vcu118", vector=True))
+    assert loader.VECTOR_UNIT_APPS - loader.X3_ONLY_VECTOR_APPS <= vector_apps
+    assert not (vector_apps & loader.X3_ONLY_VECTOR_APPS)
     with pytest.raises(ValueError, match="fixed CPU clock"):
         loader.board_clock_freq(
             "vcu118", {"FROST_CPU_CLK_HZ": "200000000"}, vector=True

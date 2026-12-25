@@ -2363,6 +2363,12 @@ only independent cells; the paired cells' names and widths remain unchanged.
 Both comparisons retain the 7,375-point floor and prove every point, including
 all eight stage outputs.
 
+These counts hold for the default BF16 switches. With all four set to 1,
+each ID form has eight more paired free cells, 1,072 without vectors and
+1,156 with them. The independent cells do not change, so each form then has
+1,282 and 1,412 free cells. `fp_engine_twin` then has 83 registers and
+`fp_engine_slim_twin` has 65, instead of 60 and 42.
+
 Every in-script comparison declares its two forms, register and free-cell
 counts, initial-value counts, primitive-cone floor and total point floor in
 `TWIN_COMPARISONS`. The fast registry test and the formal runner check the
@@ -2595,6 +2601,21 @@ bounds in place when promoting a companion into its registered target.
 | F068 | [`coherence_l1d_selection`](investigations/coherence_l1d_selection.sby) | `l1d_forward_32_rtl_bmc`, `l1d_forward_32_rtl_cover`, `l1d_forward_32_xilinx_bmc`, `l1d_forward_32_xilinx_cover`, `l1d_forward_64_rtl_bmc`, `l1d_forward_64_rtl_cover`, `l1d_forward_64_xilinx_bmc`, `l1d_forward_64_xilinx_cover`, `l1d_reuse_1_bmc`, `l1d_reuse_1_cover`, `l1d_reuse_3_bmc`, `l1d_reuse_3_cover`, `l1d_reuse_4_bmc`, `l1d_reuse_4_cover`, `l1d_reuse_8_bmc`, `l1d_reuse_8_cover` |
 | F071 | [`rob_replay_history`](investigations/rob_replay_history.sby) | `f071_local_bmc` |
 | F071 | [`rob_replay_source`](investigations/rob_replay_source.sby) | `f071_source_bmc`, `f071_source_cover` |
+| BF16 | [`bf16_retire_program`](investigations/bf16_retire_program.sby) | `retire_cover`, `drain_cover` |
+| BF16 | [`vec_pair_bf16`](investigations/vec_pair_bf16.sby) | `pair_first_cover`, `pair_last_cover` |
+
+The four BF16 tasks are examples, not proofs. They fix the program and set
+every other free value to zero, except that `retire_cover` chooses a scenario
+of `bf16_retire_program.sv` (six are named; the other two values put the
+multiply-add first at SEW 32) and how long scenario 3's mispredicted branch
+waits. In `bf16_retire_program`, a short program enters at the decode stage of
+a CPU with a vector unit. `retire_cover` reaches a BF16 instruction that
+retires with a nonzero `vstart`, a mispredicted branch while a retired one
+enters the vector queue, and the traps of a conversion and a multiply-add at
+an unsupported element width. `drain_cover` retires the widening conversion,
+the narrowing conversion and the vector-vector multiply-add, and then finds
+the vector unit idle. `vec_pair_bf16` reaches a join with a packed dot and
+both read-aheads in one program.
 
 ### Fetch and branch prediction
 
@@ -3429,7 +3450,7 @@ to check the cluster's four sources at the home interface. Its
 | `sq_live_count` | Both per-half live store counters' next values equal the reference arithmetic for each allocation outcome, and their sum equals the full-queue adder form. Each entry's staged removal equals one expression of its causes (the partial-flush kill and failed-SC terms that `sq_valid` uses, the Zicbom free and the completing write), and each half's next value equals the adder form over that expression's entries counted one at a time. Every register value and input is free, with no assumptions. `bmc` runs with the module's default parameters and `bmc_cpu` with the CPU's |
 | `sq_next_same` | The same-sector claim (`o_coherent_next_same`'s next value), formed for each launch outcome and selected by the launch, equals one expression of the cursor entry, sent marks and last write after the cycle's launch and allocation, for every register value and input and with no assumptions. The same check compares each sent register's input with allocation clearing followed by a completing write or a Zicbom drain. `bmc` uses the module's default parameters and `bmc_cpu` the CPU's: trusted dispatch room, precise uncached writes and buffered Normal-memory writes |
 | `vec_dot_lane` | Induction checks both 32-bit accumulators of the packed byte dot lane against signed or unsigned byte products with independent word wrap. Operands, signedness, bubbles and subsequent resets are free. The covers reach all four sign combinations, a back-to-back change of operation and maximal unsigned products wrapping both accumulators. |
-| `vec_dot_exec` | The 25-frame BMC and cover share seven assertions and eleven cover goals. The harness issues one legal Zvdot4a8i instruction to `vec_int_exec` at VLEN 256 with disjoint registers and fixed, distinguishable data. LMUL 1 and 2 use lengths 7 and 15, with restart at element 1 or in the second register. An arbitrary mask or unmasked execution determines the exact write set. Each active word must be written once with all four bytes and the expected sum, without saturation. Covers include all seven encodings, a register crossing, restart in the second register, a mask hole and an empty write set. |
+| `vec_dot_exec` | The 25-frame BMC and cover share seven assertions and eleven cover goals. The harness issues one legal packed dot product (Zvqdotq, Zvdot4a8i) to `vec_int_exec` at VLEN 256 with disjoint registers and fixed, distinguishable data. LMUL 1 and 2 use lengths 7 and 15, with restart at element 1 or in the second register. An arbitrary mask or unmasked execution determines the exact write set. Each active word must be written once with all four bytes and the expected sum, without saturation. Covers include all seven encodings, a register crossing, restart in the second register, a mask hole and an empty write set. |
 | `vec_int_exec_mask` | VLEN-128 production packed mask executor against independent bit truth tables for all eight operations and four aliases. A symbolic shared VRF with two-cycle reads includes every overlap, legal SEW/LMUL, zero and partial-beat vl, arbitrary vstart, prestart and tail preservation, exact writes and bounded completion. Depth-12 BMC and 24 completed-execution covers; scope and assumptions above |
 | `vec_int_exec_mask_pair` | CI runs `pair_cover` at depth 24. The standalone `pair_bmc` at that depth is open. Both use VLEN 256 and a common byte-write VRF. The next instruction reads the first destination on the first idle issue opportunity with e8,m8, zero start, arbitrary opcode, destination, vs2 and legal VL. The assertions check both results, enabled bytes, untouched registers and completion by cycle 11 per operation. Pair witnesses require distinct operations and VL, including a two-beat result on either side of zero VL and a changed source bit consumed by XOR after four beats. `pair_cover` maps memories to registers with `memory_map -keepdc` so witness replay supports arrays with nonzero starting indices. |
 | `vec_fp_contexts` | Two committed FP instruction owners interlock RAW/WAW/WAR hazards unless the executor qualifies rounded operand forwarding from a finished producer. They keep read/write masks live through ordered completion and publish each owner's accumulated flags precisely. Completion may coincide with the final actual write. Seven-bit ghost balances prove the six-bit pending-write counters count every reservation and actual write without wrap, including simultaneous allocation, reservation, write, finish, flags and completion. Assumes an initial reset, allocation only when the independent reference admits it, an allocation matching the prepared hazard query while owners remain live, a read/write union containing the destination mask, events naming live owners, writes consuming reserved credits and finish occurring once with no later reservation. Admission uses registered finish state; an empty owner completing on its finish edge becomes available after that edge. Reset may recur at any cycle. BMC checks 16 frames; SMT k-induction proves the properties without a time bound. Thirteen covers reach two live owners, each dependency block, qualified forwarding, completion on the final write, reuse of a completing owner, younger completion held behind older writes, simultaneous events and reset with both owners pending. Each task allows 300 seconds in both SBY and the runner. These tasks check the combinational hazard; `vec_unit` uses the registered conflict verdicts (`REGISTERED_HAZARD`), which `vec_fp_mem_overlap` and `vec_csr_pending` compose with the production queue |
@@ -5157,6 +5178,10 @@ leaves the vector F/D pipeline and the scalar pipeline as they were before FP16.
 copies from before BF16. Every read in them sets the four BF16 switches to
 0, whatever the package defaults are.
 
+`cpu_ooo` rejects a vector BF16 switch when it has no vector unit. The
+proofs that build it without one set the three vector switches to 0. They
+leave `FROST_ZFBFMIN` at the package default.
+
 These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.
 
 ## Optional BF16 configurations
@@ -5165,17 +5190,23 @@ Use `./scripts/frost.py formal --target bf16_decode_equiv` for the local
 decode matrix. The following targets use the same launcher. The task list
 for each target gives its profiles, engines and initial depths. SBY has
 2,400 seconds per BF16 task. The runner allows 30 more seconds for
-engine shutdown and the final status and timing summary. A timeout
-leaves the task unresolved.
+engine shutdown and the final status and timing summary. For
+`vec_pair_bf16`, both limits are 7,200 seconds. A timeout leaves the task
+unresolved.
 
 | Target | Scope |
 | --- | --- |
 | `bf16_decode_equiv` | Both decoders, all words, independent intervals at three vector lengths, local and registered dispatch, CPU allocation through trap or retirement |
-| `bf16_off_equiv` | Baseline instruction and restart tables, scalar engine and two-lane executor. Off profiles accept arbitrary input words in the comparison. Enabled profiles exclude new valid presentations and prepared candidates. |
+| `bf16_off_equiv` | Baseline instruction and restart tables, scalar engine and two-lane executor. The two off profiles (no BF16 defines, and all four switches set to 0) accept every instruction word. The enabled profiles exclude, on every offer, prepared candidate and scalar start, the encodings their BF16 switches add. The inductions pair every register of the two copies. |
 | `bf16_convert_equiv` | Exact widening, independent precision and tininess rounding, low-bit residue classes, scalar boxing and cancellation on kill with both scalar engine specializations |
-| `bf16_mac_equiv` | Direct lane against boxed single FMA and an exact integer sum, fixed latency and contention with the older widening path |
+| `bf16_mac_equiv` | BF16 multiply-adds on the lane's direct path: operands, result, flags, fixed latency and contention with the older widening path |
+| `bf16_mac_pipe` | A single-precision multiply-add's answer from the lane's pipeline depends only on its own operands and rounding mode, whatever single- and double-precision operations surround it |
+| `bf16_mac_arith` | The lane's multiply-add pipeline against an exact integer sum, for all BF16 factors and all single-precision addends |
+| `bf16_lane_timing` | Conversions and single-precision multiply-adds in any mix: the lane accepts one in every clock and returns it nine clocks later |
 | `bf16_walk_v256` | Registered reads, alias snapshots, active pairs, byte scatter and ordinary or rolling group changes at m4 |
 | `bf16_owners_v256` | Registered queue lookahead, write debt, FIFO, both owners, flags, recycling and the connected CPU port checks |
+| `vec_fp_modes` | FP executor with shared read ports and both read-aheads enabled: at most one of the three redirects the register addresses |
+| `vec_pair_bf16` | The harness of `vec_pair_walk` with BF16 and both read-aheads enabled. An FP instruction that shares the read ports comes before (`pair_first_bmc`) or after (`pair_last_bmc`) a BF16 and an FP instruction that read ahead. |
 
 The execution harness uses an uninitialized byte image with synchronous
 old-data reads and applies W0 even at reset. The stress safety checks permit
@@ -5187,6 +5218,77 @@ and cover counts and review counterexamples separately for each partition.
 A bounded result or a reached cover alone does not establish induction.
 The integer model uses 524-bit terms in units of 2^-266. It is independent
 of the sampled C library comparison.
+
+The `bmc` and `prove` tasks of `bf16_mac_equiv` take the lane's own
+pipeline as their reference. They show that every direct operation enters
+it with its operands and rounding mode unchanged, and that the lane returns
+the pipeline's answer nine clocks after it accepts the operation. `bmc1` and
+`cover` build a second pipeline and the integer model beside the lane, but
+neither proves a returned result against the model. `bmc1` runs only the
+first step, in reset, so it checks the reported latency and the range of the
+product exponent, not a result. `cover` looks for twelve cases, and its
+result checks hold only along the traces that reach them.
+
+`bf16_mac_pipe` shows that the answer to a single-precision fused
+multiply-add depends only on its own operands and rounding mode, whatever
+single- and double-precision operations surround it. `bf16_mac_arith`
+compares the pipeline with the integer model. Both build the pipeline with
+FP16 (`ENABLE_FP16`), as the lanes do, and hold `i_half` low. Neither covers
+FP16 operations beside a multiply-add, and `bf16_mac_equiv` offers its lane
+none: it asserts that no FP16 operation is in flight.
+
+`bf16_mac_arith` splits the comparison by exponent. The `place`, `sum`,
+`round` and `tail` tasks show that a 66-bit sum gives the same answers as the
+524-bit one. The `align` tasks compare the pipeline with the 66-bit sum at
+each of the 257 alignments of the addend.
+
+The safety tasks of `bf16_walk_v256` and `bf16_owners_v256` keep one 32-bit
+word of the register file, at an arbitrary place, and the mask bits in `v0`.
+Every other read returns arbitrary data. `bf16_lane_stub.sv` stands in for
+the lanes: its results are arbitrary, nine clocks after each launch.
+`bf16_lane_timing` proves this timing for the real lane. The harness starts
+with a reset and queues only legal commands, so these tasks assume nothing.
+The invariants in `bf16_walk_state.svh` make the checks inductive in two
+steps, and the same tasks prove them. The covers use the real lanes and the
+whole register file, and assume that their driver offers only legal commands.
+
+The `ordinary`, `rolling`, `stress` and `unregistered` `bmc` tasks of the two
+targets search only the first six clocks, from reset, to keep them short; the
+matching `prove` tasks check the same assertions on every clock.
+
+The inductions of `bf16_off_equiv` assert that every register has the same
+value in both copies. A register without a reset has no defined value after
+one, so these tasks compare runs in which both copies leave the first reset
+with the same such values. They also assume that neither lane's `kind_q`
+holds 7, the BF16 conversions, in that first state. `kind_q` has no reset and
+is written only when a lane accepts an operation, so a lane can leave reset
+holding 7, and these proofs do not cover such a run. It is not a lane fault:
+the result mux marks a kind 7 result valid only when the BF16 converter
+returns one, and a build without the converter never does.
+
+The single-frame tasks leave the registers without a reset independent. They
+check only combinational outputs at the first step, in reset, so they give no
+guarantee about later clocks from independent power-up values.
+
+The reference lanes of the inductions are a copy of the current lane without
+its BF16 additions, `bf16_reference/current_vec_fp_lane.sv`. The other tasks
+keep the frozen lane, whose separate FP16 unit answers a widening operation
+at SEW=8 differently from the shared pipeline. Dispatch rejects that reserved
+form, but this harness offers it.
+
+`vec_fp_modes` leaves every input free, including the lane results and the
+grants, and assumes two facts about the caller. An instruction arrives only
+when the executor is ready, and only the forms that `vec_unit` allows share
+the ports. `vec_pair_bf16` checks both for its programs.
+
+Run both `vec_pair_bf16` scripts on one Yosys thread. Their design has 106
+memories. With that number, `opt_clean` of Yosys 0.70 can remove write ports
+that are in use when it runs on several threads, and the task then checks a
+different design.
+
+```bash
+./scripts/frost.py run env YOSYS_MAX_THREADS=1 python3 tests/test_run_formal.py --target vec_pair_bf16
+```
 
 The three executor owner covers use a 192-frame witness driver. Short MACs
 exercise both owners, a blocked destination and slot reuse on W0. After
