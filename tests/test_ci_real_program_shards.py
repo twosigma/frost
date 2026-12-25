@@ -126,6 +126,7 @@ class ProgramShard:
     timeout_minutes: int
     workers: int
     selected: frozenset[str]
+    verilator_threads: int = 1
 
     @property
     def cases(self) -> frozenset[str]:
@@ -222,6 +223,7 @@ def _program_shards(
                 shard.get("timeout_minutes", DEFAULT_TIMEOUT_MINUTES),
                 int(shard.get("workers", 1)),
                 frozenset(selected),
+                int(combo.get("verilator_threads", 1)),
             )
         )
     return shards
@@ -786,14 +788,17 @@ def test_program_shards_fit_wall_time_budgets(
                 continue
             max_sim_threads = max(
                 (
-                    int(
-                        dict(TEST_REGISTRY[name].extra_env).get(
-                            "FROST_VERILATOR_THREADS", "1"
-                        )
+                    max(
+                        shard.verilator_threads,
+                        int(
+                            dict(TEST_REGISTRY[name].extra_env).get(
+                                "FROST_VERILATOR_THREADS", "1"
+                            )
+                        ),
                     )
                     for name in shard.cases
                 ),
-                default=1,
+                default=shard.verilator_threads,
             )
             expected_workers = min(
                 max(1, 4 // max_sim_threads),
@@ -1386,18 +1391,60 @@ def test_vector_fp_coverage_allowances_and_assertions() -> None:
 def test_shard_time_limits_stay_within_github_and_policy(
     real_program_shards: list[ProgramShard],
 ) -> None:
-    """Only the unsplittable CoreMark-PRO loops program may exceed 300 minutes."""
+    """No real-program shard may exceed the 300-minute policy ceiling."""
     exceptions = [
         (shard.name, shard.tier, shard.timeout_minutes, shard.selected)
         for shard in real_program_shards
         if shard.timeout_minutes > TIMEOUT_CEILING_MINUTES
     ]
-    assert sorted(exceptions) == sorted(
-        [
-            ("CoreMark-PRO / loops", tier, 340, {"coremark_pro_loops"})
-            for tier in ("bram", "ddr")
-        ]
-    ), exceptions
+    assert exceptions == [], exceptions
+
+
+def test_packed_shards_and_verilator_threads_assignment(
+    real_program_shards: list[ProgramShard],
+) -> None:
+    """Verify packed shared-model shards and tier-aware Verilator thread selection."""
+    by_key = {(shard.tier, shard.name): shard for shard in real_program_shards}
+    for tier in ("bram", "ddr"):
+        mem_bench = by_key[tier, "Memory and cache benchmarks"]
+        assert mem_bench.workers == 4
+        assert mem_bench.verilator_threads == 1
+        assert not mem_bench.coverage
+        assert mem_bench.timeout_minutes == DEFAULT_TIMEOUT_MINUTES
+        assert mem_bench.cases == {
+            "lq_stale_slot_probe",
+            "cbo_zero_pages",
+            "full_line_test",
+            "node_reuse_test",
+        }
+
+        cm_long = by_key[tier, "CoreMark-PRO / long"]
+        assert cm_long.workers == 3
+        assert cm_long.verilator_threads == 1
+        assert not cm_long.coverage
+        assert cm_long.timeout_minutes == DEFAULT_TIMEOUT_MINUTES
+        assert cm_long.cases == {
+            "coremark_pro_core",
+            "coremark_pro_loops",
+            "coremark_pro_nnet",
+        }
+
+    assert by_key["bram", "Vector programs, CSR ordering"].coverage
+    assert by_key["bram", "Vector programs, CSR ordering"].verilator_threads == 1
+    assert not by_key["ddr", "Vector programs, CSR ordering"].coverage
+    assert by_key["ddr", "Vector programs, CSR ordering"].verilator_threads == 4
+
+    for coverage_only in (False, True):
+        for row in job_matrix(coverage_only=coverage_only)["include"]:
+            threads = row["verilator_threads"]
+            assert type(threads) is int and threads in (1, 4), row
+            if coverage_only:
+                assert threads == 1, row
+            if threads > 1:
+                assert row["shard"].get("workers", 1) == 1, row
+                assert row["mem_config"] not in row["shard"]["coverage"], row
+                assert row["shard"].get("allow_verilator_threads", False) is True, row
+                assert threads == 4, row
 
 
 def test_home_service_counters_have_an_enabled_ci_owner() -> None:

@@ -936,7 +936,8 @@ def _workflow_runtime_cases(
 ) -> Iterator[tuple[str, str, list[tuple[CocotbRunConfig, dict[str, str]]]]]:
     """Build each CI job's actual runtime environment from .github/workflows/ci.yml."""
     if full or toggle:
-        threads = _workflow_job_threads(jobs["test-verilator"])
+        threads_expr = _workflow_job_threads(jobs["test-verilator"])
+        assert threads_expr == "${{ matrix.verilator_threads }}"
         for row in expand_matrix(job_matrix(coverage_only=toggle)):
             tier, shard = row["mem_config"], row["shard"]
             seed = f"999-test-verilator-{tier}-{shard['name']}"
@@ -952,7 +953,7 @@ def _workflow_runtime_cases(
                 "FROST_RANDOM_START_SEED": seed,
                 "FROST_COVERAGE": str(int(covered)),
                 "FROST_COVERAGE_TOGGLE": str(int(unit or (toggle and covered))),
-                "FROST_VERILATOR_THREADS": threads,
+                "FROST_VERILATOR_THREADS": str(row["verilator_threads"]),
             }
             yield (
                 "test-verilator",
@@ -2451,6 +2452,29 @@ def test_restore_cached_bundle_preserves_native_vlen_validation(
     assert restored["scope"] == new_scope
 
 
+def test_bundle_cache_key_isolates_per_model_threads_without_global_env(
+    tmp_path: Path,
+) -> None:
+    """build-sim-models omits global FROST_VERILATOR_THREADS; per-model config keys isolate t1 vs t4."""
+    repo = _make_mini_repo(tmp_path)
+    tools_id = "image-" + "1" * 64
+    base_cfg = {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"}
+    t1_bundle = [{"key": "k1", "config": base_cfg}]
+    t4_bundle = [{"key": "k4", "config": {**base_cfg, "FROST_VERILATOR_THREADS": "4"}}]
+    env = {"VERILATOR_VERSION": "5.054"}
+    t1_key = models.bundle_cache_key("sim-k1", t1_bundle, tools_id, env=env, root=repo)
+    t4_key = models.bundle_cache_key("sim-k4", t4_bundle, tools_id, env=env, root=repo)
+    assert t1_key != t4_key
+    # An explicit caller-level FROST_VERILATOR_THREADS override is still respected.
+    assert t1_key != models.bundle_cache_key(
+        "sim-k1",
+        t1_bundle,
+        tools_id,
+        env={**env, "FROST_VERILATOR_THREADS": "4"},
+        root=repo,
+    )
+
+
 def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
     """build-sim-models restores and saves compiled bundles via actions/cache."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
@@ -2459,6 +2483,8 @@ def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
     steps = producer["steps"]
     assert "FROST_DDR_MODEL_SEED" not in producer.get("env", {})
     assert all("FROST_DDR_MODEL_SEED" not in step.get("env", {}) for step in steps)
+    assert "FROST_VERILATOR_THREADS" not in producer.get("env", {})
+    assert all("FROST_VERILATOR_THREADS" not in step.get("env", {}) for step in steps)
     assert any(
         s.get("uses") == "./.github/actions/load-image"
         and s.get("with")

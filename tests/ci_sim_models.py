@@ -680,6 +680,8 @@ def bundle_cache_key(
         "models": normalized,
         "files": ci_reuse.canonical_digest(file_hashes),
     }
+    # Per-model FROST_VERILATOR_THREADS is hashed inside payload["models"].
+    # Retain an explicit caller-level override when provided.
     if env_map.get("FROST_VERILATOR_THREADS", "").strip():
         payload["frost_verilator_threads"] = env_map["FROST_VERILATOR_THREADS"].strip()
     if any("vlen" in model for model in normalized):

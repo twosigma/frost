@@ -184,6 +184,7 @@ def cocotb_jobs(
                 "FROST_RANDOM_START": "1",
                 "FROST_COVERAGE": str(int(covered)),
                 "FROST_COVERAGE_TOGGLE": str(int(unit or (toggle and covered))),
+                "FROST_VERILATOR_THREADS": str(row["verilator_threads"]),
             }
             yield (
                 "test-verilator",
