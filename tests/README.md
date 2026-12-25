@@ -1049,10 +1049,10 @@ Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 
 | Target | Checks |
 | --- | --- |
-| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags against Berkeley SoftFloat, including boxed single and double neighbors of exact cancellation, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits, including seven cycles for normal H-to-S, H-to-D and S-to-D conversions. |
+| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags at half, single and double precision against Berkeley SoftFloat, including boxed neighbors of exact cancellation, each upper bit of a half box, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits, including seven cycles for normal H-to-S, H-to-D and S-to-D conversions. |
 | [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar division routed to the radix-16 unit. |
-| [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench checks result bits, flags and seven-cycle slot order across a bubble and a reset with two operations in flight. |
-| [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags and flush handling. |
+| [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Half-, single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench checks result bits, flags and seven-cycle slot order across a bubble and a reset with two operations in flight. |
+| [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags, flush handling and the format each unit takes from the instruction bits. |
 | [`fplat_probe`](../sw/apps/fplat_probe) | Dependent chains, independent streams and pointer walks check results, retired instructions and minimum cycles in the full processor. The registered build bounds dependent and independent add, multiply and FMA, dependent divide at both precisions, and double-precision load-to-use. |
 
 Both FP equivalence targets exercise kill and reset and change the live opcode, rounding mode and
@@ -1075,7 +1075,7 @@ the seed and counts for accepted requests and checked returns.
 | Target | Additional checks |
 | --- | --- |
 | `fp_engine_equiv`, `fp_div_equiv` | Signed fused ties and their neighbors, conversion midpoints and adjacent source encodings, integer clipping, division residuals and squared midpoint brackets for square root. |
-| `fp_fma_pipe_equiv` | Alternating S/D requests across alignment gaps, clamp edges, cancellation limits, NaN payloads and malformed boxes. |
+| `fp_fma_pipe_equiv` | Interleaved H/S/D requests across alignment gaps, clamp edges, cancellation limits, NaN payloads and malformed boxes. |
 | `vec_fma16`, `vec_fma32`, `vec_fma64` | Both retained parities and signs at zero, minimum normal and overflow, all four fused sign combinations near minimum normal, tininess after rounding, dominant addends and active versus ignored NaNs. |
 | `vec_fp_lane` | H/S/D arithmetic and NaN classification, exact and adjacent quotients and square roots, signed and unsigned conversions and FP narrowing including round to odd. |
 | `vec_fp_overlap_v{128,256,512}`, `vec_fp_overlap_reg_v{128,256,512}` | First and last beat exceptions, masked lanes, reset after a forwarded launch and mixed-width operands. |
@@ -2563,6 +2563,7 @@ the fetch fuzzers (`*_fetch_fuzz`), which use their own build,
 `vec_dot4_v256` and `vec_dot4_disabled_v256`, which select their own layouts,
 `vec_string_<part>_v*` correctness sweeps, which CI runs in the BRAM tier,
 `fencei_jit_bench`, whose generated code already runs in DDR,
+`zfh_test`, whose operations use only registers,
 and `vec_perf_bench_v*`, `vec_perf_bench_shapes_v*` and `vec_util_matrix`, which always
 place the program in cached DDR. It also skips
 `ecc_scrub_test`, `cache_counters_openocd` and `hw_debug_check_openocd`, whose
@@ -2808,7 +2809,7 @@ reset the CPU themselves for each case.
 | `vec_arch_test_v256`, `vec_arch_test_v128` | One BRAM signature and timer sweep at each width. |
 | `vec_util_matrix` | Checks vector HPM pulses and useful work at VLEN 256 with fixed cached DDR. Runs once on the BRAM axis. |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512`, `vec_perf_bench_shapes_v128`, `vec_perf_bench_shapes_v256`, `vec_perf_bench_shapes_v512` | One application boot with warmed scalar and vector measurements. Each width forces cached DDR and skips the duplicate tier. |
-| `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128_sha512`, `vec_crypto_irq_test_v128_aes_sha256`, `vec_crypto_irq_test_v256_sha512`, `vec_crypto_irq_test_v256_aes_sha256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256` | Run time |
+| `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128_sha512`, `vec_crypto_irq_test_v128_aes_sha256`, `vec_crypto_irq_test_v256_sha512`, `vec_crypto_irq_test_v256_aes_sha256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256`, `zfh_test` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | The shim refuses to re-enter mutable OpenSBI state without a fresh preload |
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset, checks PC zero and waits for the reload request |
 | `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
@@ -3494,13 +3495,15 @@ BRAM. Each test runs once; the application jobs cover reset and rerun in the
 BRAM tier. Both startup stubs initialize `a4`, which the pinned suite's
 `RVTEST_INIT_GPRS` omits but its hints signatures record. This makes the
 initial state match Spike without assuming GPRs clear on reset.
-The extensions are I, M, A, F, D, C, B (including Zbc), K (Zbkb and Zbkx), Zicond,
-Zifencei, privilege, D_Zcd, hints, CMO (`cbo.zero`), F_Zfa, D_Zfa, Zfh (Zfhmin
-subset), and Zimop; Zcf exists only on RV32. Most tests come from the suite's
+The extensions are I, M, A, F, D, C, B (including Zbc), K (Zbkb and Zbkx),
+Zicond, Zifencei, privilege, D_Zcd, hints, CMO (`cbo.zero`), F_Zfa, D_Zfa, Zfh,
+and Zimop; Zcf exists only on RV32. Most tests come from the suite's
 `rv64i_m` directory; F and D also run the RV64-compatible tests that the suite
-keeps directly under `rv32i_m/F/src` and `rv32i_m/D/src`. Zfh runs
-its RV64-compatible tests from `rv32i_m/Zfh`. Every test runs with XLEN=64 and
-FLEN=64. Three additional DDR selectors are described below.
+keeps directly under `rv32i_m/F/src` and `rv32i_m/D/src`. Zfh runs 82 of its
+RV64-compatible files from both directories: every move, load, store, sign
+injection, FCLASS and conversion to half or between formats, and the
+special-value and rounding sets of the other operations. Every test runs with
+XLEN=64 and FLEN=64. Three additional DDR selectors are described below.
 
 `tests/architecture_manifest.json` lists sources relative to the pinned
 `riscv-test-suite` and `isa` directories. A `local/` path is relative to
@@ -3605,7 +3608,7 @@ VLEN 128, 256 and 512. Those shards apply local operand corrections, use
 width-matched Spike references and check retirements. The VLEN 128 SHA-512
 fill controls require zero retirements and an unchanged signature.
 
-Regular CI assigns 673 files to BRAM and 378 to DDR, including the
+Regular CI assigns 717 files to BRAM and 422 to DDR, including the
 26 cases in the b15, Sv39 and FLI.H DDR samples. Ordinary stores
 cannot reach the separate instruction BRAM, so CI runs Zifencei in DDR.
 The runner reports Zifencei as SKIP in BRAM so `--all --mem-config bram`
@@ -3674,9 +3677,8 @@ number on the terminal line of the guest UART. Each floating-point test
 must reach its expected final case. The paged environment
 fails an illegal FSSR instead of treating missing FP as success. In the M-mode
 `scall` test the ECALL at `do_scall` reaches the upstream cause and EPC checks
-before the separate result ECALL. The `rv64uzfh` selection is exactly
-`ldst.S` for FLH and FSH. Other files require full scalar half operations.
-Run it physically or under the Sv39 pager with
+before the separate result ECALL. The `rv64uzfh` suite covers Zfh. Run it
+physically or under the Sv39 pager with
 
 ```bash
 ./scripts/frost.py cocotb riscv_tests --suites rv64uzfh --mem-config ddr --env p

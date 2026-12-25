@@ -20,7 +20,15 @@ import cocotb
 
 from cocotb_tests.pipeline_timing import check_valid, pulse_train
 from .fp_shim_interface import unpack_fu_complete
-from .test_fp_shim import DP_1_0, DP_3_0, DP_7_0, drive, rne_reference, setup
+from .test_fp_shim import (
+    DP_1_0,
+    DP_3_0,
+    DP_7_0,
+    FORMAT_OPERATIONS,
+    drive,
+    rne_reference,
+    setup,
+)
 
 
 @cocotb.test()
@@ -67,3 +75,41 @@ async def test_pipeline_tag_timing(dut: Any) -> None:
                 ops[due],
             )
         assert int(dut.o_pipe_active.value) == any(i is not None for i in slots), cycle
+
+
+@cocotb.test()
+async def test_format_operations(dut: Any) -> None:
+    """Run half precision beside the other formats in the pipe, divider and engine.
+
+    The rows start back to back where the unit is free. The divider and the
+    engine share one completion, and the pipe has its own.
+    """
+    dut.i_pipe_accepted.value = 1
+    iface = await setup(dut)
+    waiting = dict(enumerate(FORMAT_OPERATIONS))
+    pending: dict[int, tuple] = {}
+    checked = 0
+    for _ in range(2000):
+        if waiting:
+            tag = next(iter(waiting))
+            op, funct7, rs2, operands, rm, _, _ = waiting[tag]
+            in_pipe = op.startswith(("FADD", "FSUB", "FMUL", "FMADD"))
+            busy = dut.o_pipe_busy.value if in_pipe else dut.o_fu_busy.value
+            if not int(busy):
+                drive(iface, tag, op, *operands, rm, upper=(funct7 << 5) | rs2)
+                pending[tag] = waiting.pop(tag)
+        await iface.step()
+        iface.clear_issue()
+        for port in (dut.o_fu_complete, dut.o_pipe_complete):
+            result = unpack_fu_complete(int(port.value))
+            if result["valid"]:
+                row = pending.pop(result["tag"])
+                assert (result["value"], result["fp_flags"]) == row[-2:], (
+                    row,
+                    hex(result["value"]),
+                    result["fp_flags"],
+                )
+                checked += 1
+        if not waiting and not pending:
+            break
+    assert checked == len(FORMAT_OPERATIONS)

@@ -15,7 +15,7 @@
  */
 
 /*
- * DPI-C reference for F/D compute instructions using Spike's Berkeley
+ * DPI-C reference for F/D/Zfh compute instructions using Spike's Berkeley
  * SoftFloat build (canonical NaN, tininess after rounding). Register values
  * are 64 bits: single- and half-precision operands are unboxed, results are
  * NaN-boxed, and W-form integer results are sign-extended. Non-arithmetic operations
@@ -97,6 +97,11 @@ static uint64_t sext32(uint32_t v)
     return (uint64_t) (int64_t) (int32_t) v;
 }
 
+static bool is_nan16(uint16_t v)
+{
+    return ((v >> 10) & 0x1FU) == 0x1FU && (v & 0x3FFU) != 0;
+}
+
 static bool is_nan32(uint32_t v)
 {
     return ((v >> 23) & 0xFFU) == 0xFFU && (v & 0x7FFFFFU) != 0;
@@ -107,12 +112,28 @@ static bool is_nan64(uint64_t v)
     return ((v >> 52) & 0x7FFU) == 0x7FFU && (v & 0xFFFFFFFFFFFFFULL) != 0;
 }
 
+#define SIGN16 0x8000U
 #define SIGN32 0x80000000U
 #define SIGN64 0x8000000000000000ULL
 
 /* FMIN/FMAX as Spike defines them: -0 orders below +0, a single NaN operand
  * yields the other, two NaNs yield the canonical NaN; the quiet compares raise
  * NV on a signalling NaN. */
+static uint16_t minmax16(uint16_t a, uint16_t b, bool is_max)
+{
+    bool pick_a;
+    if (is_max) {
+        pick_a =
+            f16_lt_quiet(f16v(b), f16v(a)) || (f16_eq(f16v(b), f16v(a)) && ((b & SIGN16) != 0));
+    } else {
+        pick_a =
+            f16_lt_quiet(f16v(a), f16v(b)) || (f16_eq(f16v(a), f16v(b)) && ((a & SIGN16) != 0));
+    }
+    if (is_nan16(a) && is_nan16(b))
+        return 0x7E00U;
+    return (pick_a || is_nan16(b)) ? a : b;
+}
+
 static uint32_t minmax32(uint32_t a, uint32_t b, bool is_max)
 {
     bool pick_a;
@@ -211,8 +232,92 @@ static uint64_t fcvtmod_w_d(uint64_t a, int *flags)
     return sext32(sign ? (uint32_t) (0U - low) : low);
 }
 
-/* DPI-C entry point, imported by fp_engine_equiv_harness.sv. Returns 0 for an
- * operation this model does not know. */
+/* Half-precision arithmetic, comparisons and integer conversions. Returns
+ * false for any other operation. */
+static bool half_ref(const char *op, int rm, uint64_t a, uint64_t b, uint64_t c, uint64_t *result)
+{
+    uint16_t x = unbox16(a);
+    uint16_t y = unbox16(b);
+    uint16_t z = unbox16(c);
+    uint16_t x_neg = (uint16_t) (x ^ SIGN16);
+    uint16_t z_neg = (uint16_t) (z ^ SIGN16);
+    uint64_t r;
+
+#define OP(name) (strcmp(op, name) == 0)
+    if (OP("FADD_H"))
+        r = box16(f16_add(f16v(x), f16v(y)).v);
+    else if (OP("FSUB_H"))
+        r = box16(f16_sub(f16v(x), f16v(y)).v);
+    else if (OP("FMUL_H"))
+        r = box16(f16_mul(f16v(x), f16v(y)).v);
+    else if (OP("FDIV_H"))
+        r = box16(f16_div(f16v(x), f16v(y)).v);
+    else if (OP("FSQRT_H"))
+        r = box16(f16_sqrt(f16v(x)).v);
+    else if (OP("FMADD_H"))
+        r = box16(f16_mulAdd(f16v(x), f16v(y), f16v(z)).v);
+    else if (OP("FMSUB_H"))
+        r = box16(f16_mulAdd(f16v(x), f16v(y), f16v(z_neg)).v);
+    else if (OP("FNMSUB_H"))
+        r = box16(f16_mulAdd(f16v(x_neg), f16v(y), f16v(z)).v);
+    else if (OP("FNMADD_H"))
+        r = box16(f16_mulAdd(f16v(x_neg), f16v(y), f16v(z_neg)).v);
+    else if (OP("FSGNJ_H"))
+        r = box16((uint16_t) ((x & ~SIGN16) | (y & SIGN16)));
+    else if (OP("FSGNJN_H"))
+        r = box16((uint16_t) ((x & ~SIGN16) | (~y & SIGN16)));
+    else if (OP("FSGNJX_H"))
+        r = box16((uint16_t) (x ^ (y & SIGN16)));
+    else if (OP("FMIN_H"))
+        r = box16(minmax16(x, y, false));
+    else if (OP("FMAX_H"))
+        r = box16(minmax16(x, y, true));
+    else if (OP("FMINM_H") || OP("FMAXM_H")) {
+        uint16_t m = minmax16(x, y, OP("FMAXM_H"));
+        r = box16((is_nan16(x) || is_nan16(y)) ? 0x7E00U : m);
+    } else if (OP("FEQ_H"))
+        r = f16_eq(f16v(x), f16v(y));
+    else if (OP("FLT_H"))
+        r = f16_lt(f16v(x), f16v(y));
+    else if (OP("FLE_H"))
+        r = f16_le(f16v(x), f16v(y));
+    else if (OP("FLTQ_H"))
+        r = f16_lt_quiet(f16v(x), f16v(y));
+    else if (OP("FLEQ_H"))
+        r = f16_le_quiet(f16v(x), f16v(y));
+    else if (OP("FCLASS_H"))
+        r = f16_classify(f16v(x));
+    else if (OP("FROUND_H"))
+        r = box16(f16_roundToInt(f16v(x), (uint_fast8_t) rm, false).v);
+    else if (OP("FROUNDNX_H"))
+        r = box16(f16_roundToInt(f16v(x), (uint_fast8_t) rm, true).v);
+    else if (OP("FCVT_W_H"))
+        r = sext32((uint32_t) f16_to_i32(f16v(x), (uint_fast8_t) rm, true));
+    else if (OP("FCVT_WU_H"))
+        r = sext32((uint32_t) f16_to_ui32(f16v(x), (uint_fast8_t) rm, true));
+    else if (OP("FCVT_L_H"))
+        r = (uint64_t) f16_to_i64(f16v(x), (uint_fast8_t) rm, true);
+    else if (OP("FCVT_LU_H"))
+        r = (uint64_t) f16_to_ui64(f16v(x), (uint_fast8_t) rm, true);
+    else if (OP("FCVT_H_W"))
+        r = box16(i32_to_f16((int32_t) a).v);
+    else if (OP("FCVT_H_WU"))
+        r = box16(ui32_to_f16((uint32_t) a).v);
+    else if (OP("FCVT_H_L"))
+        r = box16(i64_to_f16((int64_t) a).v);
+    else if (OP("FCVT_H_LU"))
+        r = box16(ui64_to_f16(a).v);
+    else
+        return false;
+#undef OP
+
+    *result = r;
+    return true;
+}
+
+/* DPI-C entry point, imported by fp_engine_equiv_harness.sv and
+ * fp_fma_pipe_equiv_harness.sv. Returns 0 for an operation this model does not
+ * know. */
 int fp_softfloat_ref(
     const char *op, int rm, uint64_t a, uint64_t b, uint64_t c, uint64_t *result, int *flags);
 
@@ -348,7 +453,7 @@ int fp_softfloat_ref(
         r = f32_to_f64(f32v(as)).v;
     else if (OP("FMV_X_D") || OP("FMV_D_X"))
         r = a;
-    /* Zfhmin */
+    /* Half-precision conversions and moves that riscv_pkg::instr_op_e names */
     else if (OP("FCVT_S_H"))
         r = box32(f16_to_f32(f16v(ah)).v);
     else if (OP("FCVT_D_H"))
@@ -395,7 +500,7 @@ int fp_softfloat_ref(
         r = f64_le_quiet(f64v(a), f64v(b));
     else if (OP("FLTQ_D"))
         r = f64_lt_quiet(f64v(a), f64v(b));
-    else
+    else if (!half_ref(op, rm, a, b, c, &r))
         return 0;
 #undef OP
 

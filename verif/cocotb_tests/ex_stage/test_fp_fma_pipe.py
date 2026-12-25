@@ -12,6 +12,7 @@ the operand classes of the fp_engine harness.
 import os
 import random
 import struct
+from itertools import zip_longest
 from typing import Any
 
 import cocotb
@@ -26,7 +27,7 @@ from ..fp_boundaries import (
     scalar_arithmetic,
     scalar_request,
 )
-from ..tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum
+from ..tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum, fp_operation
 
 CLOCK_PERIOD_NS = 10
 ROUNDING_MODES = (0, 1, 2, 3, 4)
@@ -51,6 +52,44 @@ def box(bits32: int) -> int:
     """NaN-box a single-precision pattern into a 64-bit register value."""
     return 0xFFFF_FFFF_0000_0000 | (bits32 & 0xFFFF_FFFF)
 
+
+def box16(bits16: int) -> int:
+    """NaN-box a half-precision pattern into a 64-bit register value."""
+    return 0xFFFF_FFFF_FFFF_0000 | (bits16 & 0xFFFF)
+
+
+HP_CORNERS = [
+    0x0000,
+    0x8000,
+    0x0001,
+    0x8001,
+    0x03FF,
+    0x0200,
+    0x0400,
+    0x8400,
+    0x0401,
+    0x07FF,
+    0x7BFF,
+    0xFBFF,
+    0x7BFE,
+    0x7800,
+    0x3C00,  # 1.0
+    0xBC00,
+    0x3E00,  # 1.5
+    0x4200,  # 3.0
+    0x3800,  # 0.5
+    0x3C01,
+    0x3FFF,
+    0x3BFF,
+    0x1400,  # 2^-10
+    0x2000,  # 2^-7: products reach the subnormal range
+    0x2001,
+    0x7C00,
+    0xFC00,
+    0x7E00,
+    0x7C01,
+    0xFE01,
+]
 
 SP_CORNERS = [
     0x0000_0000,
@@ -119,9 +158,9 @@ DP_CORNERS = [
 ]
 
 
-def op_value(name: str) -> int:
-    """Return the instr_op_e ordinal of *name*."""
-    return _INSTR_OPS[name]
+def drive_operation(dut: Any, name: str) -> None:
+    """Present the instr_op_e value and format bit of operation *name*."""
+    dut.i_ext_op.value, dut.i_ext_half.value = fp_operation(_INSTR_OPS, name)
 
 
 async def setup(dut: Any, seed: int = 0x0123_4567_89AB_CDEF) -> None:
@@ -132,6 +171,7 @@ async def setup(dut: Any, seed: int = 0x0123_4567_89AB_CDEF) -> None:
     dut.i_bubble.value = 0
     dut.i_ext_valid.value = 0
     dut.i_ext_op.value = 0
+    dut.i_ext_half.value = 0
     dut.i_ext_rm.value = 0
     dut.i_ext_a.value = 0
     dut.i_ext_b.value = 0
@@ -150,7 +190,8 @@ def _failure_text(dut: Any) -> str:
         return "no mismatch latched"
     names = {v: k for k, v in _INSTR_OPS.items()}
     return (
-        f"op={names.get(int(dut.o_fail_op.value), '?')} rm={int(dut.o_fail_rm.value)} "
+        f"op={names.get(int(dut.o_fail_op.value), '?')} half={int(dut.o_fail_half.value)} "
+        f"rm={int(dut.o_fail_rm.value)} "
         f"a=0x{int(dut.o_fail_a.value):016X} b=0x{int(dut.o_fail_b.value):016X} "
         f"c=0x{int(dut.o_fail_c.value):016X} "
         f"pipe=0x{int(dut.o_fail_dut.value):016X}/0x{int(dut.o_fail_dut_flags.value):02X} "
@@ -161,7 +202,7 @@ def _failure_text(dut: Any) -> str:
 async def stream(dut: Any, vectors: list[tuple[str, int, int, int, int]]) -> None:
     """Inject *vectors* (op, rm, a, b, c) back to back, then drain."""
     for op, rm, a, b, c in vectors:
-        dut.i_ext_op.value = op_value(op)
+        drive_operation(dut, op)
         dut.i_ext_rm.value = rm
         dut.i_ext_a.value = a & MASK64
         dut.i_ext_b.value = b & MASK64
@@ -187,7 +228,7 @@ def check(dut: Any, expected: int | None = None) -> None:
 
 
 @cocotb.test()
-async def test_fpfma_slot_order_sd(dut: Any) -> None:
+async def test_fpfma_slot_order(dut: Any) -> None:
     """Check literal results in alternating formats, including a bubble and reset."""
     await setup(dut)
     s_max = box(0x7F7F_FFFF)
@@ -205,7 +246,12 @@ async def test_fpfma_slot_order_sd(dut: Any) -> None:
         ("FMADD_D", 0, d_neg_min_subnormal, dp(0.25), d_min_normal, d_min_normal, 1),
         ("FMSUB_S", 2, s_max, box(sp(2.0)), s_max, s_max, 0),
         ("FMADD_D", 0, d_neg_min_subnormal, dp(0.375), d_min_normal, d_min_normal, 3),
+        ("FMADD_H", 0, box16(1), box16(0x3800), box16(0x8001), box16(0x8000), 3),
         ("FADD_S", 1, s_max, box(sp(2.0**103)), box(0), s_max, 1),
+        # A single is a malformed half, and a half beside FADD.D is a double NaN.
+        ("FMUL_H", 0, box(sp(2.0)), box16(0x4000), 0, box16(0x7E00), 0),
+        ("FSUB_D", 0, box16(0x3C00), dp(1.0), 0, 0x7FF8_0000_0000_0000, 0),
+        ("FADD_H", 3, box16(0x7BFF), box16(0x4C00), 0, box16(0x7C00), 5),
     )
     depth = 7
     cycle = 0
@@ -219,7 +265,7 @@ async def test_fpfma_slot_order_sd(dut: Any) -> None:
             pending.clear()
         elif slot is not None:
             op, rm, a, b, c, result, flags = slot
-            dut.i_ext_op.value = op_value(op)
+            drive_operation(dut, op)
             dut.i_ext_rm.value = rm
             dut.i_ext_a.value = a
             dut.i_ext_b.value = b
@@ -247,7 +293,7 @@ async def test_fpfma_slot_order_sd(dut: Any) -> None:
             await step(slot)
         for _ in range(depth):
             await step()
-        check(dut, 7)
+        check(dut, len(slots) - slots.count(None))
 
     await run_slots()
     for slot in slots[:2]:
@@ -262,7 +308,11 @@ async def test_fpfma_slot_order_sd(dut: Any) -> None:
 def _corner_vectors() -> list[tuple[str, int, int, int, int]]:
     vecs = []
     for rm in ROUNDING_MODES:
-        for suffix, corners in (("S", [box(v) for v in SP_CORNERS]), ("D", DP_CORNERS)):
+        for suffix, corners in (
+            ("H", [box16(v) for v in HP_CORNERS]),
+            ("S", [box(v) for v in SP_CORNERS]),
+            ("D", DP_CORNERS),
+        ):
             n = len(corners)
             for i, a in enumerate(corners):
                 for j, b in enumerate(corners):
@@ -289,6 +339,7 @@ def _fma_triples() -> list[tuple[str, int, int, int, int]]:
     vecs = []
     for rm in (0, 2):
         for suffix, corners in (
+            ("H", [box16(v) for v in HP_CORNERS[::2]]),
             ("S", [box(v) for v in SP_CORNERS[::2]]),
             ("D", DP_CORNERS[::2]),
         ):
@@ -351,6 +402,23 @@ def _border_vectors(rng: random.Random) -> list[tuple[str, int, int, int, int]]:
             [box(0), box(0x8000_0000), box(rng.getrandbits(23)), a ^ (1 << 31)]
         )
         vecs.append((rng.choice(["FMUL_S", "FMADD_S", "FNMSUB_S"]), rm, a, b, c))
+        # Half.
+        ea = rng.randint(1, 30)
+        eb = rng.choice(
+            [
+                15 + (-14 - (ea - 15)) + rng.randint(-3, 3),
+                30 - ea + 15 + rng.randint(-2, 2),
+            ]
+        )
+        eb = min(max(eb, 1), 30)
+        fa = rng.choice([rng.getrandbits(10), 0x3FF])
+        fb = rng.choice([rng.getrandbits(10), 0x3FF, 0])
+        a = box16((rng.getrandbits(1) << 15) | (ea << 10) | fa)
+        b = box16((rng.getrandbits(1) << 15) | (eb << 10) | fb)
+        c = rng.choice(
+            [box16(0), box16(0x8000), box16(rng.getrandbits(10)), a ^ (1 << 15)]
+        )
+        vecs.append((rng.choice(["FMUL_H", "FMADD_H", "FNMSUB_H"]), rm, a, b, c))
     # Cancellation: a + (-a') with a' differing in the low bits, subnormal sums.
     for _ in range(4000):
         rm = rng.choice(ROUNDING_MODES)
@@ -372,6 +440,15 @@ def _border_vectors(rng: random.Random) -> list[tuple[str, int, int, int, int]]:
             | (f ^ rng.getrandbits(rng.randint(1, 23)))
         )
         vecs.append((rng.choice(["FSUB_S", "FADD_S"]), rm, a, b, 0))
+        e = rng.choice([1, 2, 3, rng.randint(1, 30), 30])
+        f = rng.getrandbits(10)
+        a = box16((e << 10) | f)
+        b = box16(
+            (rng.getrandbits(1) << 15)
+            | (((e + rng.randint(-1, 1)) % 31) << 10)
+            | (f ^ rng.getrandbits(rng.randint(1, 10)))
+        )
+        vecs.append((rng.choice(["FSUB_H", "FADD_H"]), rm, a, b, 0))
     return vecs
 
 
@@ -387,14 +464,16 @@ async def test_borders(dut: Any) -> None:
 
 @cocotb.test()
 async def test_subnormal_addends(dut: Any) -> None:
-    """Check signed FMADD.S/D near min normal in all five rounding modes."""
+    """Check signed FMADD.H/S/D near min normal in all five rounding modes."""
     await setup(dut)
     seed = int(os.environ.get("FROST_FP_PIPE_SEED", "0x20261117"), 0)
     vectors = []
-    for width in (32, 64):
+    for width in (16, 32, 64):
         cases = subnormal_fmas(width, seed + width)
         for rm, a, b, c in cases:
-            if width == 32:
+            if width == 16:
+                vectors.append(("FMADD_H", rm, box16(a), box16(b), box16(c)))
+            elif width == 32:
                 vectors.append(("FMADD_S", rm, box(a), box(b), box(c)))
             else:
                 vectors.append(("FMADD_D", rm, a, b, c))
@@ -410,21 +489,21 @@ async def test_subnormal_addends(dut: Any) -> None:
 
 @cocotb.test()
 async def test_fp_boundaries(dut: Any) -> None:
-    """Alternate S/D at exact rounding, alignment, cancellation and boxing cuts."""
+    """Interleave H/S/D at exact rounding, alignment, cancellation and boxing cuts."""
     await setup(dut)
     rng = boundary_rng(dut)
-    single, double = scalar_arithmetic(32), scalar_arithmetic(64)
-    rng.shuffle(single)
-    rng.shuffle(double)
-    cases = [c for pair in zip(single, double) for c in pair] + single[len(double) :]
-    coverage = Coverage(dut, single + double)
+    formats = [scalar_arithmetic(width) for width in (16, 32, 64)]
+    for group in formats:
+        rng.shuffle(group)
+    cases = [c for group in zip_longest(*formats) for c in group if c is not None]
+    coverage = Coverage(dut, cases)
     pending: dict[int, Case] = {}
     depth = 7
     for cycle in range(len(cases) + depth + 1):
         dut.i_ext_valid.value = cycle < len(cases)
         if cycle < len(cases):
             op, rm, a, b, c = scalar_request(cases[cycle])
-            dut.i_ext_op.value = op_value(op)
+            drive_operation(dut, op)
             dut.i_ext_rm.value = rm
             dut.i_ext_a.value = a
             dut.i_ext_b.value = b
@@ -447,7 +526,7 @@ async def test_fp_boundaries(dut: Any) -> None:
 
 @cocotb.test()
 async def test_nan_boxing(dut: Any) -> None:
-    """An improperly boxed single operand reads as the canonical NaN."""
+    """An improperly boxed half or single operand reads as the canonical NaN."""
     await setup(dut)
     vecs = []
     for raw in (0x0000_0000_3F80_0000, 0x7FFF_FFFF_3F80_0000, 0xFFFF_FFFE_7F80_0001):
@@ -455,6 +534,15 @@ async def test_nan_boxing(dut: Any) -> None:
             vecs.append((op, 0, raw, box(sp(2.0)), box(sp(1.0))))
             vecs.append((op, 0, box(sp(2.0)), raw, box(sp(1.0))))
             vecs.append((op, 0, box(sp(2.0)), box(sp(1.0)), raw))
+    # One zero among the upper 48 bits, beside an infinity and a signalling NaN.
+    two, one = box16(0x4000), box16(0x3C00)
+    for bit in range(16, 64):
+        for good in (box16(0xFC00), box16(0x7C01)):
+            raw = good ^ (1 << bit)
+            for op in ("FADD_H", "FSUB_H", "FMUL_H", "FMADD_H", "FNMSUB_H"):
+                vecs.append((op, 0, raw, two, one))
+                vecs.append((op, 0, two, raw, one))
+                vecs.append((op, 0, two, one, raw))
     await stream(dut, vecs)
     check(dut, len(vecs))
 
@@ -483,6 +571,8 @@ async def _random_run(dut: Any, seed: int, bubbles: bool) -> None:
     if target >= 100_000:
         assert int(dut.o_near_count.value) >= 8
         assert int(dut.o_near_bins.value) == 0xFF
+        assert int(dut.o_half_near_bins.value) == 3
+        assert int(dut.o_half_vectors.value) > target // 5
     dut._log.info("random vectors: %d (seed 0x%X), %d cycles", target, seed, cycles)
 
 

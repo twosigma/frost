@@ -26,7 +26,10 @@
  *
  * A trapping instruction still executes on its FP unit first: frm 5 and 6
  * reach the unit unchanged; frm 7 becomes RNE. Square root and divide test
- * both paths. The int-to-float conversion reads x0 (rs1 = 0).
+ * both paths. The int-to-float conversions read x0 (rs1 = 0).
+ *
+ * Every half-precision instruction with an rm field runs through all eight
+ * dynamic and both reserved static modes.
  *
  * The mtvec handler records the first trap's mcause, mepc and mtval and
  * returns to the continuation in mscratch. An ecall follows the instruction
@@ -109,6 +112,11 @@ __attribute__((naked, aligned(4))) static void fp_trap_handler(void)
 #define TWO_HALF_S 0xFFFFFFFF40200000ul /* 2.5f */
 #define ONE_D 0x3FF0000000000000ul
 #define TWO_D 0x4000000000000000ul
+#define HALF(bits) (0xFFFFFFFFFFFF0000ul | (bits))
+#define ONE_H HALF(0x3C00)
+#define ONE_H_UP HALF(0x3C01)   /* 1.0 + 1 ulp */
+#define HALF_ULP_H HALF(0x1000) /* 2^-11 */
+#define FOUR_H HALF(0x4400)
 #define SENTINEL 0x0123456789ABCDEFul
 #define FFLAGS_NX 0x1ul
 
@@ -195,13 +203,16 @@ static unsigned long insn_bits_at(unsigned long pc)
     return lo | ((unsigned long) *(volatile unsigned short *) (pc + 2) << 16);
 }
 
+/* Print only failures while set. */
+static int quiet;
+
 /* The instruction trapped as illegal, at its own PC, and wrote nothing. */
 static int expect_illegal(const char *name, unsigned long flags)
 {
     int ok = (g_traps == expected_traps) && (g_initial_flags == flags) && (g_cause == 2u) &&
              (g_epc == g_insn_pc) && (g_tval == insn_bits_at(g_insn_pc)) && (g_ft0 == SENTINEL) &&
              (g_t4 == SENTINEL) && (g_fflags == flags);
-    if (ok && flags != 0)
+    if (ok && (quiet || flags != 0))
         return ok;
     uart_puts(ok ? "[PASS] " : "[FAIL] ");
     uart_puts(name);
@@ -221,6 +232,8 @@ static int expect_ran(const char *name,
     int ok = (g_traps == expected_traps) && (g_initial_flags == 0) && (g_cause == 11u) &&
              (g_epc == g_ecall_pc) && (g_ft0 == want_ft0) && (g_t4 == want_t4) &&
              (g_fflags == want_fflags);
+    if (ok && quiet)
+        return ok;
     uart_puts(ok ? "[PASS] " : "[FAIL] ");
     uart_puts(name);
     if (!ok)
@@ -238,32 +251,52 @@ static int expect_ran(const char *name,
         }                                                                                          \
     } while (0)
 
-/* Exact conversions also decode their rm field. Static modes ignore frm. */
-#define EXTENSION_RM(name, funct7, rs2, source, result)                                            \
+/* All rm values of one instruction, spelled head rm tail, with a result that
+ * is exact in every mode. Exact conversions also decode their rm field. Static
+ * modes ignore frm. */
+#define ALL_RM(name, head, tail, a, b, want_ft0, want_t4)                                          \
     do {                                                                                           \
-        for (unsigned long mode = 5; mode <= 7; mode++) {                                          \
-            CHECK_ILLEGAL(name " reserved dynamic mode",                                           \
-                          mode,                                                                    \
-                          ".insn r 0x53, 7, " #funct7 ", ft0, ft1, " #rs2,                         \
-                          source,                                                                  \
-                          ONE_S);                                                                  \
-        }                                                                                          \
-        CHECK_ILLEGAL(name " reserved static mode 5",                                              \
-                      0ul,                                                                         \
-                      ".insn r 0x53, 5, " #funct7 ", ft0, ft1, " #rs2,                             \
-                      source,                                                                      \
-                      ONE_S);                                                                      \
-        CHECK_ILLEGAL(name " reserved static mode 6",                                              \
-                      0ul,                                                                         \
-                      ".insn r 0x53, 6, " #funct7 ", ft0, ft1, " #rs2,                             \
-                      source,                                                                      \
-                      ONE_S);                                                                      \
-        RUN_FP(7ul, ".insn r 0x53, 0, " #funct7 ", ft0, ft1, " #rs2, source, ONE_S);               \
-        all_ok &= expect_ran(name " static mode ignores frm", result, SENTINEL, 0ul);              \
+        for (unsigned long mode = 5; mode <= 7; mode++)                                            \
+            CHECK_ILLEGAL(name " reserved dynamic mode", mode, head "7" tail, a, b);               \
+        CHECK_ILLEGAL(name " reserved static mode 5", 0ul, head "5" tail, a, b);                   \
+        CHECK_ILLEGAL(name " reserved static mode 6", 0ul, head "6" tail, a, b);                   \
+        RUN_FP(7ul, head "0" tail, a, b);                                                          \
+        all_ok &= expect_ran(name " static mode ignores frm", want_ft0, want_t4, 0ul);             \
         for (unsigned long mode = 0; mode <= 4; mode++) {                                          \
-            RUN_FP(mode, ".insn r 0x53, 7, " #funct7 ", ft0, ft1, " #rs2, source, ONE_S);          \
-            all_ok &= expect_ran(name " legal dynamic mode", result, SENTINEL, 0ul);               \
+            RUN_FP(mode, head "7" tail, a, b);                                                     \
+            all_ok &= expect_ran(name " legal dynamic mode", want_ft0, want_t4, 0ul);              \
         }                                                                                          \
+    } while (0)
+
+#define EXTENSION_RM(name, funct7, rs2, source, result)                                            \
+    ALL_RM(                                                                                        \
+        name, ".insn r 0x53, ", ", " #funct7 ", ft0, ft1, " #rs2, source, ONE_S, result, SENTINEL)
+
+/* Half-precision forms with ft1 = 4 and ft2 = ft3 = 1: OP-FP writing ft0,
+ * OP-FP writing t4 (an exact 4), and the fused forms by major opcode. */
+#define HALF_RM(name, funct7, rs1, rs2, result)                                                    \
+    ALL_RM(name,                                                                                   \
+           ".insn r 0x53, ",                                                                       \
+           ", " #funct7 ", ft0, " #rs1 ", " #rs2,                                                  \
+           FOUR_H,                                                                                 \
+           ONE_H,                                                                                  \
+           HALF(result),                                                                           \
+           SENTINEL)
+#define HALF_TO_INT_RM(name, rs2)                                                                  \
+    ALL_RM(name, ".insn r 0x53, ", ", 0x62, t4, ft1, " #rs2, FOUR_H, ONE_H, SENTINEL, 4ul)
+#define HALF_FUSED_RM(name, opcode, result)                                                        \
+    ALL_RM(name,                                                                                   \
+           ".insn r4 " #opcode ", ",                                                               \
+           ", 2, ft0, ft1, ft2, ft3",                                                              \
+           FOUR_H,                                                                                 \
+           ONE_H,                                                                                  \
+           HALF(result),                                                                           \
+           SENTINEL)
+/* Instructions without an rm field run with a reserved frm. */
+#define HALF_NO_RM(insn, want_ft0, want_t4)                                                        \
+    do {                                                                                           \
+        RUN_FP(7ul, insn, FOUR_H, ONE_H);                                                          \
+        all_ok &= expect_ran(insn " ignores frm", want_ft0, want_t4, 0ul);                         \
     } while (0)
 
 int main(void)
@@ -336,7 +369,7 @@ int main(void)
     RUN_FP(FRM_RMM, "fcvt.w.s t4, ft1, dyn", NEG_TWO_HALF_S, ONE_S);
     all_ok &= expect_ran("RMM -2.5", SENTINEL, -3ul, FFLAGS_NX);
 
-    /* Zfhmin conversions and Zfa integral rounding all carry rm. */
+    /* Conversions between formats and Zfa integral rounding all carry rm. */
     EXTENSION_RM("FCVT.S.H", 0x20, f2, 0xFFFFFFFFFFFF3C00ul, ONE_S);
     EXTENSION_RM("FCVT.D.H", 0x21, f2, 0xFFFFFFFFFFFF3C00ul, ONE_D);
     EXTENSION_RM("FCVT.H.S", 0x22, f0, ONE_S, 0xFFFFFFFFFFFF3C00ul);
@@ -345,6 +378,73 @@ int main(void)
     EXTENSION_RM("FROUNDNX.S", 0x20, f5, ONE_S, ONE_S);
     EXTENSION_RM("FROUND.D", 0x21, f4, ONE_D, ONE_D);
     EXTENSION_RM("FROUNDNX.D", 0x21, f5, ONE_D, ONE_D);
+
+    /* Report the half forms as one line, plus one for each failure. */
+    int before_half = all_ok;
+    all_ok = 1;
+    quiet = 1;
+    HALF_RM("FADD.H", 0x02, ft1, ft2, 0x4500);
+    HALF_RM("FSUB.H", 0x06, ft1, ft2, 0x4200);
+    HALF_RM("FMUL.H", 0x0a, ft1, ft2, 0x4400);
+    HALF_RM("FDIV.H", 0x0e, ft1, ft2, 0x4400);
+    HALF_RM("FSQRT.H", 0x2e, ft1, f0, 0x4000);
+    HALF_RM("FROUND.H", 0x22, ft1, f4, 0x4400);
+    HALF_RM("FROUNDNX.H", 0x22, ft1, f5, 0x4400);
+    HALF_RM("FCVT.H.W", 0x6a, x0, x0, 0x0000);
+    HALF_RM("FCVT.H.WU", 0x6a, x0, x1, 0x0000);
+    HALF_RM("FCVT.H.L", 0x6a, x0, x2, 0x0000);
+    HALF_RM("FCVT.H.LU", 0x6a, x0, x3, 0x0000);
+    HALF_TO_INT_RM("FCVT.W.H", x0);
+    HALF_TO_INT_RM("FCVT.WU.H", x1);
+    HALF_TO_INT_RM("FCVT.L.H", x2);
+    HALF_TO_INT_RM("FCVT.LU.H", x3);
+    HALF_FUSED_RM("FMADD.H", 0x43, 0x4500);
+    HALF_FUSED_RM("FMSUB.H", 0x47, 0x4200);
+    HALF_FUSED_RM("FNMSUB.H", 0x4b, 0xC200);
+    HALF_FUSED_RM("FNMADD.H", 0x4f, 0xC500);
+
+    /* 1 + 2^-11 lies halfway between 1.0, whose last bit is even, and its
+     * successor. */
+    for (unsigned long mode = 0; mode <= 4; mode++) {
+        RUN_FP(mode, "fadd.h ft0, ft1, ft2, dyn", ONE_H, HALF_ULP_H);
+        all_ok &= expect_ran("FADD.H halfway",
+                             mode == FRM_RUP || mode == FRM_RMM ? ONE_H_UP : ONE_H,
+                             SENTINEL,
+                             FFLAGS_NX);
+    }
+    HALF_NO_RM("fli.h ft0, 1.0", ONE_H, SENTINEL);
+    HALF_NO_RM("fsgnj.h ft0, ft1, ft2", FOUR_H, SENTINEL);
+    HALF_NO_RM("fsgnjn.h ft0, ft1, ft2", HALF(0xC400), SENTINEL);
+    HALF_NO_RM("fsgnjx.h ft0, ft1, ft2", FOUR_H, SENTINEL);
+    HALF_NO_RM("fmin.h ft0, ft1, ft2", ONE_H, SENTINEL);
+    HALF_NO_RM("fmax.h ft0, ft1, ft2", FOUR_H, SENTINEL);
+    HALF_NO_RM("fminm.h ft0, ft1, ft2", ONE_H, SENTINEL);
+    HALF_NO_RM("fmaxm.h ft0, ft1, ft2", FOUR_H, SENTINEL);
+    HALF_NO_RM("feq.h t4, ft1, ft2", SENTINEL, 0ul);
+    HALF_NO_RM("flt.h t4, ft2, ft1", SENTINEL, 1ul);
+    HALF_NO_RM("fle.h t4, ft2, ft1", SENTINEL, 1ul);
+    HALF_NO_RM("fltq.h t4, ft2, ft1", SENTINEL, 1ul);
+    HALF_NO_RM("fleq.h t4, ft1, ft2", SENTINEL, 0ul);
+    HALF_NO_RM("fclass.h t4, ft1", SENTINEL, 0x40ul);
+
+    /* Reserved neighbors of the half encodings. */
+    CHECK_ILLEGAL("FSQRT.H reserved rs2", 0ul, ".4byte 0x5c108053", ONE_H, ONE_H);
+    CHECK_ILLEGAL("FCVT.H.H reserved", 0ul, ".4byte 0x44208053", ONE_H, ONE_H);
+    CHECK_ILLEGAL("FCVT.H.Q unsupported", 0ul, ".4byte 0x44308053", ONE_H, ONE_H);
+    CHECK_ILLEGAL("FROUND.H reserved rs2", 0ul, ".4byte 0x44608053", ONE_H, ONE_H);
+    CHECK_ILLEGAL("FCVT.W.H reserved rs2", 0ul, ".4byte 0xc4408ed3", ONE_H, ONE_H);
+    CHECK_ILLEGAL("FCVTMOD.W.H reserved", 0ul, ".4byte 0xc4809ed3", ONE_H, ONE_H);
+    CHECK_ILLEGAL("FCVT.H.W reserved rs2", 0ul, ".4byte 0xd4400053", ONE_H, ONE_H);
+    CHECK_ILLEGAL("FSGNJ.H reserved funct3", 0ul, ".4byte 0x2420b053", ONE_H, ONE_H);
+    CHECK_ILLEGAL("FMIN.H reserved funct3", 0ul, ".4byte 0x2c20c053", ONE_H, ONE_H);
+    CHECK_ILLEGAL("FEQ.H reserved funct3", 0ul, ".4byte 0xa420bed3", ONE_H, ONE_H);
+    CHECK_ILLEGAL("FCLASS.H reserved rs2", 0ul, ".4byte 0xe4109ed3", ONE_H, ONE_H);
+    CHECK_ILLEGAL("FLI.H reserved funct3", 0ul, ".4byte 0xf4109053", ONE_H, ONE_H);
+    CHECK_ILLEGAL("FLI.H reserved rs2", 0ul, ".4byte 0xf4208053", ONE_H, ONE_H);
+    quiet = 0;
+    uart_puts(all_ok ? "[PASS]" : "[FAIL]");
+    uart_puts(" half-precision rounding modes and encodings\r\n");
+    all_ok &= before_half;
 
     /* FCVTMOD accepts only RTZ, regardless of frm. */
     CHECK_ILLEGAL("FCVTMOD reserved rm 0", 0ul, ".insn r 0x53, 0, 0x61, t4, ft1, f8", ONE_D, ONE_D);
@@ -377,14 +477,7 @@ int main(void)
     RUN_FP(7ul, "fltq.d t4, ft1, ft2", ONE_D, ONE_D);
     all_ok &= expect_ran("fltq.d ignores frm", SENTINEL, 0ul, 0ul);
 
-    /* Full Zfh, RV32 double moves and Q forms are not implemented. */
-    CHECK_ILLEGAL("FLI.H unsupported", 0ul, ".4byte 0xf4108053", ONE_D, ONE_D);
-    CHECK_ILLEGAL("FADD.H unsupported", 0ul, ".4byte 0x04208053", ONE_D, ONE_D);
-    CHECK_ILLEGAL("FCLASS.H unsupported", 0ul, ".4byte 0xe4009ed3", ONE_D, ONE_D);
-    CHECK_ILLEGAL("FMINM.H unsupported", 0ul, ".4byte 0x2c20a053", ONE_D, ONE_D);
-    CHECK_ILLEGAL("FROUND.H unsupported", 0ul, ".4byte 0x44408053", ONE_D, ONE_D);
-    CHECK_ILLEGAL("FROUNDNX.H unsupported", 0ul, ".4byte 0x44508053", ONE_D, ONE_D);
-    CHECK_ILLEGAL("FLEQ.H unsupported", 0ul, ".4byte 0xa420ced3", ONE_D, ONE_D);
+    /* RV32 double moves and Q forms are not implemented. */
     CHECK_ILLEGAL("FMVH.X.D unsupported", 0ul, ".4byte 0xe2108ed3", ONE_D, ONE_D);
     CHECK_ILLEGAL("FMVP.D.X unsupported", 0ul, ".4byte 0xb2208053", ONE_D, ONE_D);
     CHECK_ILLEGAL("FMVH.X.Q unsupported", 0ul, ".4byte 0xe6108ed3", ONE_D, ONE_D);

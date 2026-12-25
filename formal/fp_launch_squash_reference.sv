@@ -90,6 +90,7 @@ module fp_launch_squash_reference (
       .i_src2     (i_rs_issue.src2_value),
       .i_src3     (i_rs_issue.src3_value),
       .i_fli_index(i_rs_issue.imm[4:0]),
+      .i_half     (i_rs_issue.jalr_imm[riscv_pkg::FpHalfFmtBit]),
       .i_kill     (kill),
       .o_idle     (eng_idle),
       .o_done     (eng_done),

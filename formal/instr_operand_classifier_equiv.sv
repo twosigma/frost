@@ -21,6 +21,10 @@
 // flag, and fetch fault. Both elaborate with VECTOR, 0 in task bmc (the
 // default build) and 1 in task vector_bmc, which adds the vector
 // floating-point forms and classes.
+//
+// Also checks the decoder on every scalar floating-point instruction of format
+// H (Zfh, and Zfa with Zfh) against a list of the encodings: which are legal,
+// and that each selects the operation of its single-precision counterpart.
 module instr_operand_classifier_equiv #(
     parameter bit VECTOR = 1'b0
 ) (
@@ -41,6 +45,78 @@ module instr_operand_classifier_equiv #(
                    ((instruction.funct3 == 3'b010) || (instruction.funct3 == 3'b011)) &&
                    (instruction.funct7[6:2] == 5'b00010) &&
                    (instruction.source_reg_2 == 5'b0);
+  // Format field 10 (H) of the FP opcodes, from the instruction listings. The
+  // forms with a rounding mode accept modes 0 to 4 and 7 (dynamic).
+  logic fp_opcode, fma_opcode, rm_ok, spec_half, spec_half_transfer;
+  assign fma_opcode = (instruction.opcode == riscv_pkg::OPC_FMADD) ||
+      (instruction.opcode == riscv_pkg::OPC_FMSUB) ||
+      (instruction.opcode == riscv_pkg::OPC_FNMSUB) ||
+      (instruction.opcode == riscv_pkg::OPC_FNMADD);
+  assign fp_opcode = fma_opcode || (instruction.opcode == riscv_pkg::OPC_OP_FP);
+  assign rm_ok = (instruction.funct3 != 3'd5) && (instruction.funct3 != 3'd6);
+  always_comb begin
+    spec_half = 1'b0;
+    spec_half_transfer = 1'b0;
+    if (fma_opcode) spec_half = rm_ok;
+    else
+      case (instruction.funct7[6:2])
+        // fadd.h, fsub.h, fmul.h, fdiv.h
+        5'h00, 5'h01, 5'h02, 5'h03: spec_half = rm_ok;
+        // fsgnj.h, fsgnjn.h, fsgnjx.h
+        5'h04: spec_half = instruction.funct3 <= 3'd2;
+        // fmin.h, fmax.h, fminm.h, fmaxm.h
+        5'h05: spec_half = instruction.funct3 <= 3'd3;
+        // fround.h, froundnx.h; fcvt.h.s, fcvt.h.d
+        5'h08: begin
+          spec_half = rm_ok && (instruction.source_reg_2[4:1] == 4'd2);
+          spec_half_transfer = rm_ok && (instruction.source_reg_2[4:1] == 4'd0);
+        end
+        // fsqrt.h
+        5'h0B: spec_half = rm_ok && (instruction.source_reg_2 == 5'd0);
+        // fle.h, flt.h, feq.h, fleq.h, fltq.h
+        5'h14: spec_half = (instruction.funct3 <= 3'd5) && (instruction.funct3 != 3'd3);
+        // fcvt.{w,wu,l,lu}.h, fcvt.h.{w,wu,l,lu}
+        5'h18, 5'h1A: spec_half = rm_ok && (instruction.source_reg_2 <= 5'd3);
+        // fclass.h; fmv.x.h
+        5'h1C: begin
+          spec_half = (instruction.funct3 == 3'd1) && (instruction.source_reg_2 == 5'd0);
+          spec_half_transfer = (instruction.funct3 == 3'd0) && (instruction.source_reg_2 == 5'd0);
+        end
+        // fli.h; fmv.h.x
+        5'h1E: begin
+          spec_half = (instruction.funct3 == 3'd0) && (instruction.source_reg_2 == 5'd1);
+          spec_half_transfer = (instruction.funct3 == 3'd0) && (instruction.source_reg_2 == 5'd0);
+        end
+        default: ;
+      endcase
+    if (!fp_opcode || (instruction.funct7[1:0] != 2'b10)) begin
+      spec_half = 1'b0;
+      spec_half_transfer = 1'b0;
+    end
+  end
+  // fcvt.bf16.s, where the build has it.
+  logic spec_bf16;
+  assign spec_bf16 = riscv_pkg::Zfbfmin && (instruction.opcode == riscv_pkg::OPC_OP_FP) &&
+      (instruction.funct7 == 7'b0100010) && (instruction.source_reg_2 == 5'd8) && rm_ok;
+
+  // The same instruction with format S.
+  logic [31:0] single_bits, instruction_bits;
+  riscv_pkg::instr_op_e single_operation;
+  logic single_illegal;
+  assign instruction_bits = instruction;
+  assign single_bits = instruction_bits & ~(32'd1 << 26);
+  instr_decoder #(
+      .VECTOR(VECTOR)
+  ) single_decoder (
+      .i_instr(riscv_pkg::instr_t'(single_bits)),
+      .i_cbo_inval_flush(i_cbo_inval_flush),
+      .o_instr_op(single_operation),
+      .o_illegal(single_illegal)
+  );
+  // Dispatch hands the I-immediate, bits 31:20, to the FP unit.
+  logic [11:0] i_immediate;
+  assign i_immediate = instruction_bits[31:20];
+
   assign instruction = i_inject_nop ? riscv_pkg::NOP : i_instr;
   assign is_illegal_instruction = decoder_illegal || i_pd_illegal;
   assign is_fetch_fault = i_fetch_fault;
@@ -505,6 +581,20 @@ module instr_operand_classifier_equiv #(
     end
     p_lr_encoding :
     assert (((instruction_operation == riscv_pkg::LR) && !decoder_illegal) == spec_lr);
+    if (fp_opcode && instruction.funct7[1]) begin
+      p_half_legal : assert (decoder_illegal == !(spec_half || spec_half_transfer || spec_bf16));
+    end
+    if (spec_half) begin
+      p_half_operation :
+      assert (!single_illegal && instruction_operation ==
+              ((instruction.opcode == riscv_pkg::OPC_OP_FP && instruction.funct7[6:2] == 5'h1E) ?
+               riscv_pkg::FLI_H : single_operation));
+    end
+    // fp_shim computes a member that names single precision at half precision
+    // exactly when this bit is set.
+    if (fp_opcode) begin
+      p_half_format_bit : assert (i_immediate[riscv_pkg::FpHalfFmtBit] == instruction.funct7[1]);
+    end
     p_has_int_dest : assert (has_int_dest_direct == has_int_dest_pre);
     p_has_fp_dest :
     assert (has_fp_dest_direct == (has_fp_dest_pre || op_for_pre_decode == riscv_pkg::VTOF));

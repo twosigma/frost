@@ -2357,7 +2357,7 @@ async def test_extension_unused_sources_are_ready(dut: Any) -> None:
                 instruction_operation=op_val,
                 rs1_addr=8,
                 rs2_addr=9,
-                immediate_i_type=6 if name == "FLH" else 0,
+                immediate_i_type=6 if name == "FLH" else 0x5A5,
                 immediate_s_type=10 if name == "FSH" else 0,
                 is_fp_instruction=int(name != "MOP"),
                 is_fp_load=int(name == "FLH"),
@@ -2387,6 +2387,9 @@ async def test_extension_unused_sources_are_ready(dut: Any) -> None:
                 assert packet["mem_size"] == MEM_SIZE_HALF, (name, slot2)
                 assert packet["use_imm"] == 1, (name, slot2)
                 assert packet["imm"] == (6 if name == "FLH" else 10), (name, slot2)
+            if station == RS_FP:
+                # fp_shim reads the half-precision format from these bits.
+                assert packet["jalr_imm"] == 0x5A5, (name, slot2)
             expected = (int(not first), int(not second), 1)
             actual = tuple(packet[f"src{n}_ready"] for n in (1, 2, 3))
             assert actual == expected, (name, slot2, actual, expected)

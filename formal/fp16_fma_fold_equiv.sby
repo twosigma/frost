@@ -1,8 +1,9 @@
 # FP16 in the shared multiply-add pipeline against the separate FP16 unit, and
-# the FP32, FP64 and scalar functions of the pipeline against the earlier one.
-# Each run follows one operation from an arbitrary register state, so its fixed
-# length covers every operation of any stream. product proves on the multipliers
-# what half_bmc assumes of them, from operands that half_bmc shows to agree.
+# FP32 and FP64 in the vector and scalar pipelines against the earlier ones.
+# scalar_fp16 ties FP16 in the scalar pipeline to the vector one. Each run
+# follows one operation from an arbitrary register state, so its fixed length
+# covers every operation of any stream. product proves on the multipliers what
+# half_bmc assumes of them, from operands that half_bmc shows to agree.
 [tasks]
 half_bmc half bmc
 half_cover half cover
@@ -12,6 +13,8 @@ wide_bmc wide bmc
 wide_cover wide cover
 scalar_bmc scalar bmc
 scalar_cover scalar cover
+scalar_fp16_bmc scalar_fp16 bmc
+scalar_fp16_cover scalar_fp16 cover
 
 [options]
 half_bmc: mode bmc
@@ -38,6 +41,12 @@ scalar_bmc: timeout 1200
 scalar_cover: mode cover
 scalar_cover: depth 9
 scalar_cover: timeout 1200
+scalar_fp16_bmc: mode bmc
+scalar_fp16_bmc: depth 3
+scalar_fp16_bmc: timeout 1200
+scalar_fp16_cover: mode cover
+scalar_fp16_cover: depth 9
+scalar_fp16_cover: timeout 1200
 
 [engines]
 bmc: smtbmc --nopresat boolector
@@ -50,6 +59,8 @@ wide_bmc: read_slang --single-unit --top fp16_fma_fold_equiv_formal -GKIND=1 -DS
 wide_cover: read_slang --single-unit --top fp16_fma_fold_equiv_formal -GKIND=1 -GWHOLE=1 -DSYNTHESIS riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv gold_fp_fma_pipe.sv vec_fma.sv vec_fp_format_pkg.sv vec_fd_fma.sv gold_vec_fd_fma.sv fp16_fma_fold_equiv_formal.sv
 scalar_bmc: read_slang --single-unit --top fp16_fma_fold_equiv_formal -GKIND=2 -DSYNTHESIS riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv gold_fp_fma_pipe.sv vec_fma.sv vec_fp_format_pkg.sv vec_fd_fma.sv gold_vec_fd_fma.sv fp16_fma_fold_equiv_formal.sv
 scalar_cover: read_slang --single-unit --top fp16_fma_fold_equiv_formal -GKIND=2 -GWHOLE=1 -DSYNTHESIS riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv gold_fp_fma_pipe.sv vec_fma.sv vec_fp_format_pkg.sv vec_fd_fma.sv gold_vec_fd_fma.sv fp16_fma_fold_equiv_formal.sv
+scalar_fp16_bmc: read_slang --single-unit --top fp16_fma_fold_equiv_formal -GKIND=4 -DSYNTHESIS riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv gold_fp_fma_pipe.sv vec_fma.sv vec_fp_format_pkg.sv vec_fd_fma.sv gold_vec_fd_fma.sv fp16_fma_fold_equiv_formal.sv
+scalar_fp16_cover: read_slang --single-unit --top fp16_fma_fold_equiv_formal -GKIND=4 -GWHOLE=1 -DSYNTHESIS riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv gold_fp_fma_pipe.sv vec_fma.sv vec_fp_format_pkg.sv vec_fd_fma.sv gold_vec_fd_fma.sv fp16_fma_fold_equiv_formal.sv
 hierarchy -top fp16_fma_fold_equiv_formal
 script free_undefined.ys
 prep -top fp16_fma_fold_equiv_formal -flatten

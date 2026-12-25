@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_engine_half_bmc]": {
+    "seconds": 2,
+    "source": "local-scalar-half",
+    "memory_peak_bytes": 89033933,
+    "memory_source": "local-scalar-half-peaks"
+  }
+}

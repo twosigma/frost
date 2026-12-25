@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp16_fma_fold_equiv_scalar_fp16_cover]": {
+    "seconds": 71,
+    "source": "local-scalar-half",
+    "memory_peak_bytes": 1106573722,
+    "memory_source": "local-scalar-half-peaks"
+  }
+}

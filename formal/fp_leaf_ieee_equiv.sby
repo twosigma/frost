@@ -37,6 +37,8 @@ div32_bmc div32
 div32_cover div32
 estimate32_bmc estimate32
 estimate32_cover estimate32
+scalar16_bmc scalar16
+scalar16_cover scalar16
 scalar32_bmc scalar32
 scalar32_cover scalar32
 f64i32_bmc f64i32
@@ -133,6 +135,10 @@ estimate32_bmc: mode bmc
 estimate32_bmc: depth 72
 estimate32_cover: mode cover
 estimate32_cover: depth 72
+scalar16_bmc: mode prove
+scalar16_bmc: depth 2
+scalar16_cover: mode cover
+scalar16_cover: depth 72
 scalar32_bmc: mode prove
 scalar32_bmc: depth 2
 scalar32_cover: mode cover
@@ -195,6 +201,7 @@ f32f16: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=2 -GW=32 -G
 f32f64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=2 -GW=32 -GDW=64 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 div32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=3 -GW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 estimate32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=4 -GW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+scalar16: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=5 -GW=16 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 scalar32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=5 -GW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 f64i32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GW=64 -GIW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 f64i64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GW=64 -GIW=64 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv

@@ -57,18 +57,18 @@ module instr_operand_classifier #(
 
   operand_class_t raw_class, selected_class;
   logic fp_int_input, fp_int_output, fp_two_sources, fp_no_source;
-  // FMV.H.X (1111010) and FMV.X.H (1110010) are the half-precision moves.
-  assign fp_int_input = (i_instr.funct7[6:1] == 6'b110100) ||
-      (i_instr.funct7[6:1] == 6'b111100) || (i_instr.funct7[6:1] == 6'b111101);
-  assign fp_int_output = (i_instr.funct7[6:1] == 6'b110000) ||
-      (i_instr.funct7[6:1] == 6'b111000) || (i_instr.funct7[6:1] == 6'b101000) ||
-      (i_instr.funct7[6:1] == 6'b111001);
-  // Zfa FLI.S/D/H (funct7 1111000/1111001/1111010, rs2 00001): rs1 indexes a constant.
+  // funct7[6:2] names the operation and funct7[1:0] its format (S, D or H),
+  // which has no effect on the operand classes.
+  // Integer to FP: FCVT.fmt.int (11010), FMV.fmt.X and FLI (11110).
+  assign fp_int_input = (i_instr.funct7[6:2] == 5'b11010) || (i_instr.funct7[6:2] == 5'b11110);
+  // FP to integer: FCVT.int.fmt (11000), FMV.X.fmt and FCLASS (11100), compares (10100).
+  assign fp_int_output = (i_instr.funct7[6:2] == 5'b11000) ||
+      (i_instr.funct7[6:2] == 5'b11100) || (i_instr.funct7[6:2] == 5'b10100);
+  // Zfa FLI (rs2 00001): rs1 indexes a constant.
   assign fp_no_source = (i_instr.funct7[6:2] == 5'b11110) && i_instr.source_reg_2[0];
-  assign fp_two_sources = (i_instr.funct7[6:1] == 6'b000000) ||
-      (i_instr.funct7[6:1] == 6'b000010) || (i_instr.funct7[6:1] == 6'b000100) ||
-      (i_instr.funct7[6:1] == 6'b000110) || (i_instr.funct7[6:1] == 6'b001000) ||
-      (i_instr.funct7[6:1] == 6'b001010) || (i_instr.funct7[6:1] == 6'b101000);
+  // FADD, FSUB, FMUL, FDIV (000xx), FSGNJ (00100), FMIN/FMAX (00101), compares (10100).
+  assign fp_two_sources = (i_instr.funct7[6:4] == 3'b000) ||
+      (i_instr.funct7[6:3] == 4'b0010) || (i_instr.funct7[6:2] == 5'b10100);
 
   logic vector_mem;
   assign vector_mem = riscv_pkg::is_vector_mem(i_instr.opcode, i_instr.funct3);

@@ -38,7 +38,11 @@
  * LAUNCH_SQUASH requires a bubble after a flushed issue. FP_RS provides it:
  * the flush clears the squashed stage2 packet and blocks refill.
  *
- * PIPELINE also sends FDIV.S and FDIV.D to fp_div_unit (radix 16), which
+ * Half-precision operations arrive as their single-precision member of
+ * instr_op_e. The format bit of the instruction, in jalr_imm, tells every
+ * unit below to compute them at half precision.
+ *
+ * PIPELINE also sends every FDIV to fp_div_unit (radix 16), which
  * shares the engine's tag, kill, busy and completion: one of the two holds
  * an operation at a time.
  *
@@ -142,6 +146,11 @@ module fp_shim #(
     endcase
   endfunction
 
+  // Half precision for an operation with an _S member. The units ignore this
+  // bit for the others, whose members name their formats.
+  logic half_fmt;
+  assign half_fmt = i_rs_issue.jalr_imm[riscv_pkg::FpHalfFmtBit];
+
   logic is_pipe_op, eng_issue;
   assign is_pipe_op = PIPELINE && fp_op_pipelined(i_rs_issue.op);
   assign eng_issue  = i_rs_issue.valid && !is_pipe_op;
@@ -217,6 +226,7 @@ module fp_shim #(
         .i_rst_n (i_rst_n),
         .i_start (start && is_div_op),
         .i_op    (i_rs_issue.op),
+        .i_half  (half_fmt),
         .i_rm    (i_rs_issue.rm),
         .i_src1  (i_rs_issue.src1_value),
         .i_src2  (i_rs_issue.src2_value),
@@ -250,6 +260,7 @@ module fp_shim #(
       .i_src3     (i_rs_issue.src3_value),
       // Zfa FLI's constant index (dispatch places the rs1 field in imm).
       .i_fli_index(i_rs_issue.imm[4:0]),
+      .i_half     (half_fmt),
       .i_kill     (kill),
       .o_idle     (e_idle),
       .o_done     (e_done),
@@ -443,7 +454,9 @@ module fp_shim #(
     assign pipe_flags = riscv_pkg::fp_flags_t'(f_pipe_flags);
     assign pipe_valid_unused = 1'b0;
 `else
-    fp_fma_pipe u_pipe (
+    fp_fma_pipe #(
+        .ENABLE_FP16(1'b1)
+    ) u_pipe (
         .i_clk   (i_clk),
         .i_rst_n (i_rst_n),
         .i_valid (pipe_in),
@@ -452,6 +465,7 @@ module fp_shim #(
         .i_src1  (i_rs_issue.src1_value),
         .i_src2  (i_rs_issue.src2_value),
         .i_src3  (i_rs_issue.src3_value),
+        .i_half  (half_fmt),
         .o_valid (pipe_valid_unused),
         .o_result(pipe_result),
         .o_flags (pipe_flags)

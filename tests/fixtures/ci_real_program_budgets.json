@@ -104,12 +104,12 @@
       "fetch_align_probe": 60,
       "fetch_lead_repro": 12,
       "fetch_stall_repro": 44,
-      "fp_dyn_rm_test": 498,
+      "fp_dyn_rm_test": 713,
       "fplat_probe": 116,
       "fpu_assembly_test": 137,
       "fpu_test": 203,
       "freertos_demo": 830,
-      "fs_off_test": 482,
+      "fs_off_test": 533,
       "full_line_test": 2988,
       "full_line_test_link1": 3341,
       "hart_mixed_page_word1": 900,
@@ -285,6 +285,7 @@
       "window_skip_repro": 956,
       "writecount_probe": 26,
       "zawrs_test": 209,
+      "zfh_test": 600,
       "zicbop_test": 252,
       "zihpm_test": 108,
       "vec_alloc_fault_test_v256": 800,
@@ -1715,12 +1716,12 @@
       "fetch_align_probe": 60,
       "fetch_lead_repro": 8,
       "fetch_stall_repro": 22,
-      "fp_dyn_rm_test": 167,
+      "fp_dyn_rm_test": 239,
       "fplat_probe": 83,
       "fpu_assembly_test": 143,
       "fpu_test": 95,
       "freertos_demo": 1185,
-      "fs_off_test": 173,
+      "fs_off_test": 192,
       "full_line_test": 1701,
       "full_line_test_link1": 1969,
       "hello_world": 14,
@@ -2383,6 +2384,21 @@
       },
       "allowance_multiplier": 2.2,
       "build_allowance_seconds": 234
+    },
+    {
+      "base_commit": "0fad8a4a6c27ac727e6f0eea8426e6ca46775e67",
+      "test_source_sha256": {
+        "sw/apps/zfh_test/main.c": "44d806298c76a91e5ecc760492958c237dffe62b4dc62ddbbe9ee524c909f382"
+      },
+      "description": "Per-case charge including the shared model build with up to 16 compiler jobs, while a unit bench ran on a second worker. One BRAM boot.",
+      "program": "zfh_test",
+      "measured_seconds": {
+        "bram": 184
+      },
+      "measured_cycles": {
+        "bram": 278009
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "fetch_bram_call_seconds": {
@@ -2480,7 +2496,7 @@
       "Fetch and branch prediction, trap pair": 3849,
       "Fetch and branch prediction, probes": 2072,
       "Fetch and branch prediction, fuzz": 911,
-      "ISA, NAPOT and pointer masking": 2658,
+      "ISA, NAPOT and pointer masking": 2673,
       "Interrupts": 2145,
       "Memory and cache benchmarks": 4036,
       "Memory link stage, DDR programs": 1000,
@@ -2494,7 +2510,7 @@
       "OpenSBI warm reset": 1953,
       "Privilege and MMU": 2318,
       "RVA23 privilege properties": 6695,
-      "Runtime and other": 3084,
+      "Runtime and other": 3416,
       "Runtime benchmarks": 1052,
       "SRAM macros": 1554,
       "Self-modifying code and fence.i": 5659,
@@ -2545,7 +2561,7 @@
       "Debug program buffer": 2310,
       "FP load squash": 302,
       "Fetch and branch prediction": 792,
-      "ISA, NAPOT and pointer masking": 913,
+      "ISA, NAPOT and pointer masking": 918,
       "Interrupts": 2026,
       "Memory and cache benchmarks": 3918,
       "Memory link stage, full-line stores": 2106,
@@ -2554,7 +2570,7 @@
       "NIC stress": 851,
       "Privilege and MMU": 2858,
       "RVA23 privilege properties": 6378,
-      "Runtime and other": 973,
+      "Runtime and other": 1045,
       "Runtime benchmarks": 403,
       "Self-modifying code and fence.i": 2496,
       "Store-stream benchmark": 2463,

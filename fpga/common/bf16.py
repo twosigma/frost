@@ -87,9 +87,10 @@ class Profile:
             t for t in extensions if t not in EXTENSIONS and (self.half or t != "zvfh")
         ]
         if "zfbfmin" in self.published:
-            scalar_at = (
-                tokens.index("zfhmin") if "zfhmin" in tokens else tokens.index("smaia")
-            )
+            for anchor in ("zfh", "zfhmin", "smaia"):
+                if anchor in tokens:
+                    scalar_at = tokens.index(anchor)
+                    break
             tokens.insert(scalar_at, "zfbfmin")
         vec_published = [t for t in ("zvfbfmin", "zvfbfwma") if t in self.published]
         if vec_published:

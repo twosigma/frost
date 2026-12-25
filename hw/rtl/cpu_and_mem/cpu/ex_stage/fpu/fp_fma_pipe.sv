@@ -41,16 +41,23 @@
   Underflow uses tininess after rounding, as RISC-V requires.
 
   ENABLE_FP16 adds half precision, selected by i_half beside a single-precision
-  i_op. Its operands carry the FP16 fields in the single-precision positions,
-  exponent zero-extended and fraction left-aligned, so only the exponent bias,
-  the all-ones exponent test and the rounding column differ. Its alignment is
-  13 to 100 columns, so no FP16 addend bit reaches column 0. X6 rounds FP16
-  beside the other formats and R7 holds its result separately, which leaves
-  their paths unchanged. A half result is NaN-boxed.
+  i_op. After X0 its operands carry the FP16 fields in the single-precision
+  positions, exponent zero-extended and fraction left-aligned, so only the
+  exponent bias, the all-ones exponent test and the rounding column differ. Its
+  alignment is 13 to 100 columns, so no FP16 addend bit reaches column 0. X6
+  rounds FP16 beside the other formats. A half result is NaN-boxed.
+
+  The vector lanes (BOXED_SOURCES) hand over operands in those positions, and
+  R7 holds their FP16 result separately, which leaves the paths of the other
+  formats unchanged. The scalar unit hands over register values, which X0
+  checks and aligns, and its i_half has no effect beside a double-precision
+  i_op. It forwards the tail to waiting operations, so its FP16 result joins
+  the others ahead of R7.
 */
 module fp_fma_pipe #(
     // 1 when every single-precision source arrives NaN-boxed (vec_fd_fma
-    // boxes raw FP32 elements), so unpacking skips the box check.
+    // boxes raw FP32 elements) and every FP16 source in the single-precision
+    // positions, so unpacking skips the box check. 0 for register values.
     parameter bit BOXED_SOURCES = 1'b0,
     // 1 adds FP16 arithmetic; 0 ignores i_half.
     parameter bit ENABLE_FP16   = 1'b0
@@ -79,7 +86,7 @@ module fp_fma_pipe #(
   // X0: decode and unpack
   // ===========================================================================
   logic x0_d, x0_half, x0_add, x0_mul, x0_neg_prod, x0_neg_c;
-  assign x0_half = ENABLE_FP16 && i_half;
+  assign x0_half = ENABLE_FP16 && i_half && (BOXED_SOURCES || !x0_d);
   always_comb begin
     x0_d        = 1'b0;
     x0_add      = 1'b0;
@@ -149,6 +156,12 @@ module fp_fma_pipe #(
         u.expf = v[62:52];
         u.frac = v[51:0];
         u.exp_max = &v[62:52];
+      end else if (is_half && !BOXED_SOURCES) begin
+        box_ok = &v[63:16];
+        u.sign = box_ok && v[15];
+        u.expf = box_ok ? {6'b0, v[14:10]} : 11'h01F;
+        u.frac = box_ok ? {v[9:0], 42'b0} : {1'b1, 51'b0};
+        u.exp_max = !box_ok || (&v[14:10]);
       end else begin
         u.sign = box_ok && v[31];
         u.expf = box_ok ? {3'b0, v[30:23]} : 11'h0FF;
@@ -628,11 +641,11 @@ module fp_fma_pipe #(
   end
 
   // R7 (tail)
-  logic [63:0] r7_result;
-  riscv_pkg::fp_flags_t r7_flags;
+  logic [63:0] x6_tail_result, r7_result;
+  riscv_pkg::fp_flags_t x6_tail_flags, r7_flags;
   always_ff @(posedge i_clk) begin
-    r7_result <= x6_result;
-    r7_flags  <= x6_flags;
+    r7_result <= x6_tail_result;
+    r7_flags  <= x6_tail_flags;
   end
 
   // ===========================================================================
@@ -644,7 +657,7 @@ module fp_fma_pipe #(
     logic [Depth-1:0] half_q;
     logic r6_stk, r6_xstk;
     always_ff @(posedge i_clk) begin
-      half_q  <= {half_q[Depth-2:0], i_half};
+      half_q  <= {half_q[Depth-2:0], x0_half};
       r6_stk  <= !r5_zero && (x5_low <= 10'd204);
       r6_xstk <= !r5_zero && (x5_low <= 10'd203);
     end
@@ -702,10 +715,19 @@ module fp_fma_pipe #(
       r7_half_result <= result;
       r7_half_flags  <= flags;
     end
-    assign tail_result = half_q[Depth-1] ? {48'hFFFF_FFFF_FFFF, r7_half_result} : r7_result;
-    assign tail_flags  = half_q[Depth-1] ? r7_half_flags : r7_flags;
+    // The vector lanes read their half result beside R7. A scalar one enters R7
+    // with the other formats and leaves the register beside it unused.
+    logic beside, joined;
+    assign beside = BOXED_SOURCES && half_q[Depth-1];
+    assign joined = !BOXED_SOURCES && half_q[Depth-2];
+    assign x6_tail_result = joined ? {48'hFFFF_FFFF_FFFF, result} : x6_result;
+    assign x6_tail_flags = joined ? flags : x6_flags;
+    assign tail_result = beside ? {48'hFFFF_FFFF_FFFF, r7_half_result} : r7_result;
+    assign tail_flags = beside ? r7_half_flags : r7_flags;
   end else begin : g_no_half
     assign r1_half = 1'b0;
+    assign x6_tail_result = x6_result;
+    assign x6_tail_flags = x6_flags;
     assign tail_result = r7_result;
     assign tail_flags = r7_flags;
     logic unused_half;

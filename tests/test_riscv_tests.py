@@ -99,7 +99,7 @@ ISA_TEST_SUITES = {
     "rv64si": "RV64 Supervisor-Mode",  # S-mode
     "rv64uzbc": "RV64 Zbc Extension",
     "rv64mzicbo": "RV64 Zicboz (cbo.zero)",
-    "rv64uzfh": "RV64 Zfhmin loads and stores (ldst.S only)",
+    "rv64uzfh": "RV64 Zfh Extension",
 }
 
 # Additional DDR p selection with its own X3 build, outside the shared CI
@@ -260,9 +260,7 @@ def discover_isa_tests(
             [source] if (mem_config, env) == ("ddr", "p") and source.is_file() else []
         )
 
-    # move.S requires FSGNJ.H and fcvt.S includes integer conversions.
-    # Only ldst.S uses just FLH and FSH from the scalar half subset.
-    tests = sorted(suite_dir.glob("ldst.S" if suite == "rv64uzfh" else "*.S"))
+    tests = sorted(suite_dir.glob("*.S"))
 
     skip_set = set(ISA_SKIP_TESTS.get(suite, set()))
     if mem_config == "bram":
@@ -543,11 +541,6 @@ def run_single_isa_test(
             )
         return TestResult(test_name, suite, status, message)
 
-    if suite == "rv64uzfh" and test_name != "ldst":
-        return TestResult(
-            test_name, suite, "FAIL", "Outside the Zfhmin load/store subset"
-        )
-
     if not compile_isa_test(test_src, mem_config, env):
         # These tests fit both tiers; compilation failure must fail the run.
         return TestResult(test_name, suite, "FAIL", "Compilation failed")
@@ -759,12 +752,12 @@ def test_napot_ddr_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     original_runner = run_suite_tests
 
     def run_mixed(suite: str, *args: Any, **kwargs: Any) -> list[TestResult]:
-        if suite == "rv64uzfh":
-            return [TestResult("ldst", suite, "PASS", body="TESTNUM=3")]
+        if suite == "rv64mzicbo":
+            return [TestResult("zero", suite, "PASS", body="TESTNUM=3")]
         return original_runner(suite, *args, **kwargs)
 
     monkeypatch.setattr(
-        sys.modules[__name__], "ISA_TEST_SUITES", {"rv64uzfh": "Zfhmin"}
+        sys.modules[__name__], "ISA_TEST_SUITES", {"rv64mzicbo": "Zicboz"}
     )
     monkeypatch.setattr(sys.modules[__name__], "run_suite_tests", run_mixed)
     monkeypatch.setattr(suite_guard, "check_pin", lambda *_: case["gitlink"])
@@ -777,7 +770,7 @@ def test_napot_ddr_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     output = valid_output
     assert main() == 0
     records = [json.loads(line) for line in outcomes.read_text().splitlines()]
-    assert [r["source"] for r in records] == ["rv64uzfh/ldst.S"]
+    assert [r["source"] for r in records] == ["rv64mzicbo/zero.S"]
     output = "<<PASS>>"
     assert main() == 1
 
@@ -862,9 +855,6 @@ def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) 
             assert {
                 s.relative_to(ISA_DIR).as_posix() for s in ISA_DIR.glob("rv64*/*.S")
             } == {c.source for c in suite_guard.inventory(suite_guard.ISA)}
-            assert discover_isa_tests("rv64uzfh", mem_config, env) == [
-                ISA_DIR / "rv64uzfh/ldst.S"
-            ]
             assert set(suite_guard.last_testnums()) == {
                 p.relative_to(ISA_DIR).as_posix()
                 for suite in ("rv64uf", "rv64ud", "rv64uzfh")
@@ -878,7 +868,7 @@ def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) 
         ) == Counter(c.source for c in required)
         assert (
             sum(map(len, inventories))
-            == {("bram", "p"): 179, ("ddr", "p"): 183, ("ddr", "v"): 160}[
+            == {("bram", "p"): 189, ("ddr", "p"): 193, ("ddr", "v"): 170}[
                 mem_config, env
             ]
         )
@@ -1055,9 +1045,6 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
 
         suite, test_name = parts
         test_path = ISA_DIR / suite / f"{test_name}.S"
-        if suite == "rv64uzfh" and test_name != "ldst":
-            print("Only rv64uzfh/ldst implements the Zfhmin subset")
-            return 1
         if not test_path.exists():
             print(f"Error: Test file not found: {test_path}")
             return 1

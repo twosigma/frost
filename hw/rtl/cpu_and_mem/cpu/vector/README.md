@@ -519,7 +519,7 @@ proofs and their limits.
 ## Optional bfloat16 operations
 
 These numeric compilation switches apply to the entire RTL build. The minima
-can be used independently. FROST already provides F and half-width transfers.
+can be used independently. F and the half-width transfers they need are always present.
 
 | Switch | Default | Effect |
 | --- | --- | --- |
@@ -527,7 +527,7 @@ can be used independently. FROST already provides F and half-width transfers.
 | `FROST_VECTOR_ZVFBFMIN` | 1 | `vfwcvtbf16.f.f.v` and `vfncvtbf16.f.f.w` with VECTOR |
 | `FROST_VECTOR_ZVFBFWMA` | 1 | `vfwmaccbf16.vv` and `vfwmaccbf16.vf` with both minima |
 | `FROST_VECTOR_BF16_ROLLING` | 0 | Look ahead one register group with Zvfbfmin at VLEN 256 |
-| `FROST_VECTOR_ZVFH` | 1 | Binary16 arithmetic and FLI.H, independent of BF16 and Zvfhmin |
+| `FROST_VECTOR_ZVFH` | 1 | Vector binary16 arithmetic, independent of BF16 and Zvfhmin |
 
 Elaboration of `cpu_ooo` fails if a switch is not `0` or `1`, if
 `FROST_VECTOR_BF16_ROLLING=1` is requested outside `VECTOR=1` with `VLEN=256`,

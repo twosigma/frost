@@ -284,7 +284,7 @@
           "name": "ISA and NAPOT",
           "overhead_seconds": 2150,
           "case_seconds": {
-            "fs_off_test": 1179,
+            "fs_off_test": 1304,
             "zicbop_test": 614,
             "zawrs_test": 511,
             "zihpm_test": 267,
@@ -318,7 +318,8 @@
             "irq_take_latency": 1497,
             "perf_off_test": 186,
             "writecount_probe": 78,
-            "fp_dyn_rm_test": 1494,
+            "fp_dyn_rm_test": 2138,
+            "zfh_test": 1800,
             "fplat_probe": 348,
             "raytrace": 900,
             "walk_past_test": 243,

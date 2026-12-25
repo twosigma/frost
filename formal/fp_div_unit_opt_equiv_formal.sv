@@ -14,6 +14,9 @@
  *    limitations under the License.
  */
 
+// Single and double precision. The reference has no half precision, which
+// fp_leaf_ieee_equiv checks against an integer oracle. i_half is free beside
+// FDIV.D, where it has no effect.
 // Starts depend only on reference idle. A kill in DONE does not suppress
 // that cycle's sampled completion. Both machines must be idle on the next.
 module fp_div_unit_opt_equiv_formal (
@@ -22,6 +25,7 @@ module fp_div_unit_opt_equiv_formal (
     i_start,
     i_kill,
     dbl,
+    half,
     input logic [2:0] i_rm,
     input logic [63:0] i_src1,
     i_src2
@@ -53,6 +57,7 @@ module fp_div_unit_opt_equiv_formal (
       .i_start,
       .i_kill,
       .i_op,
+      .i_half  (half && dbl),
       .i_rm,
       .i_src1,
       .i_src2,
@@ -97,9 +102,11 @@ module fp_div_unit_opt_equiv_formal (
         cover (!gf.nx && !gf.nv && gr[62:52] == 0);
         for (int k = 1; k <= 7; k++) cover (kill_phase[k]);
       end
-      if (!gi)
+      if (!gi) begin
+        assert (!dut.is_h);
         assert ({gold.a_q, gold.b_q, gold.is_d, gold.rm_q} ==
                        {dut.a_q, dut.b_q, dut.is_d, dut.rm_q});
+      end
       // Bound time to completion at each phase, including optional NORM.
       unique case (gold.state)
         0: assert (age == 0);
@@ -116,7 +123,8 @@ module fp_div_unit_opt_equiv_formal (
         6: assert (age <= 19);
         7: assert (age <= 20);
       endcase
-      if (!gi) assert (gold.sign_q == dut.sign_q);
+      // The unit registers the sign one cycle later, from its operand registers.
+      if (!gi) assert (gold.sign_q == (gold.state == 1 ? dut.sign_a ^ dut.sign_b : dut.sign_q));
       if (gold.state >= 2) begin
         assert ({gold.ma, gold.mb, gold.lza_q, gold.lzb_q, gold.exp_diff_q} ==
                 {dut.ma, dut.mb, dut.lza_q, dut.lzb_q, dut.exp_diff_q});

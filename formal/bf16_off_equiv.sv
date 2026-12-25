@@ -91,6 +91,11 @@ module bf16_off_equiv #(
   // XPERM4 and XPERM8 are integer operations that the frozen decoder rejects.
   wire new_xperm = (i_insn & 32'hfe00707f) == 32'h28002033 ||
       (i_insn & 32'hfe00707f) == 32'h28004033;
+  // Zfh, and Zfa with Zfh: scalar FP instructions of format H that the frozen
+  // decoder rejects. instr_operand_classifier checks their encodings.
+  wire new_half = original_bad && i_insn[26:25] == 2'b10 && (i_insn[6:0] == OPC_OP_FP ||
+      i_insn[6:0] == OPC_FMADD || i_insn[6:0] == OPC_FMSUB ||
+      i_insn[6:0] == OPC_FNMSUB || i_insn[6:0] == OPC_FNMADD);
   from_id_to_ex_t packet;
   always_comb begin
     packet = '0;
@@ -99,10 +104,10 @@ module bf16_off_equiv #(
     packet.is_illegal_instruction = bad;
     packet.is_fetch_fault = fetch;
     if (!past_valid) assume (i_rst);
-    if (offer || i_prepare || start) assume (!(new_vector || new_scalar));
+    if (offer || i_prepare || start) assume (!(new_vector || new_scalar || new_half));
     // The FP engine starts only for FP operations.
     if (start) assume (!new_xperm);
-    if (!new_vector && !new_scalar) begin
+    if (!new_vector && !new_scalar && !new_half) begin
       if (new_xperm) begin
         assert (original_bad && !bad);
         assert (op == (i_insn[14] ? XPERM8 : XPERM4));

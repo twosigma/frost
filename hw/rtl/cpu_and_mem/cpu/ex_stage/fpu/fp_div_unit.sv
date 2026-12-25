@@ -1,12 +1,13 @@
 // Copyright (c) 2026 John Goodacre.
 
 /*
-  FDIV.S and FDIV.D, one operation at a time, radix 16 (four quotient bits
-  per cycle).
+  FDIV.S, FDIV.D and FDIV.H, one operation at a time, radix 16 (four quotient
+  bits per cycle).
 
   The interface follows fp_engine: i_start is sampled while o_idle is high,
-  o_done pulses for one cycle with the result (single NaN-boxed) and flags,
-  and i_kill returns the unit to idle on the next cycle.
+  i_half beside FDIV_S selects FDIV.H, o_done pulses for one cycle with the
+  result (single and half NaN-boxed) and flags, and i_kill returns the unit to
+  idle on the next cycle.
 
   States (cycles after the start sample):
     UNPACK  classify; special results (NaN, infinity, zero, division by zero)
@@ -16,14 +17,17 @@
             adds), remainder R = Ma (R < D), exponent bias and leading-zero correction
     DIV     n steps: the fifteen remainders 16R - mD (m = 1..15) in parallel;
             the digit q is the number that are not negative, R' = 16R - qD.
-            n = 7 (single, 28 quotient bits) or 14 (double, 56 bits).
+            n = 7 (single and half, 28 quotient bits) or 14 (double, 56 bits).
             The exponent sum is registered alongside these steps.
     POST    normalize the quotient by one column, round and sticky bits,
             tininess, and the right shift of a subnormal result
     ROUND   round, pack, overflow, tininess after rounding, flags
     DONE    o_done
-  Latency for normal operands: 12 cycles single, 19 double (start sample to
-  DONE).
+  Latency for normal operands: 12 cycles single and half, 19 double (start
+  sample to DONE).
+
+  Half precision divides and shifts like single. ROUND takes the top 11 bits of
+  the 24-bit significand and reads its round and sticky bits out of the rest.
 */
 module fp_div_unit (
     input logic i_clk,
@@ -31,6 +35,7 @@ module fp_div_unit (
 
     input logic                        i_start,
     input riscv_pkg::instr_op_e        i_op,
+    input logic                        i_half = 1'b0,
     input logic                 [ 2:0] i_rm,
     input logic                 [63:0] i_src1,
     input logic                 [63:0] i_src2,
@@ -61,33 +66,44 @@ module fp_div_unit (
   // Operands sampled at start
   // ===========================================================================
   logic [63:0] a_q, b_q;
-  logic is_d, sign_q;
+  logic is_d, is_h, sign_q;
   logic [2:0] rm_q;
 
   // ===========================================================================
   // UNPACK
   // ===========================================================================
-  logic box_a, box_b;
+  logic box_a, box_b, sign_a, sign_b;
   logic [10:0] ea_f, eb_f;
   logic [51:0] fa, fb;
   always_comb begin
-    box_a = &a_q[63:32];
-    box_b = &b_q[63:32];
+    box_a = &a_q[63:32] && (!is_h || &a_q[31:16]);
+    box_b = &b_q[63:32] && (!is_h || &b_q[31:16]);
     if (is_d) begin
-      ea_f = a_q[62:52];
-      eb_f = b_q[62:52];
-      fa   = a_q[51:0];
-      fb   = b_q[51:0];
+      sign_a = a_q[63];
+      sign_b = b_q[63];
+      ea_f   = a_q[62:52];
+      eb_f   = b_q[62:52];
+      fa     = a_q[51:0];
+      fb     = b_q[51:0];
+    end else if (is_h) begin
+      sign_a = box_a && a_q[15];
+      sign_b = box_b && b_q[15];
+      ea_f   = box_a ? {6'b0, a_q[14:10]} : 11'h01F;
+      eb_f   = box_b ? {6'b0, b_q[14:10]} : 11'h01F;
+      fa     = box_a ? {a_q[9:0], 42'b0} : {1'b1, 51'b0};
+      fb     = box_b ? {b_q[9:0], 42'b0} : {1'b1, 51'b0};
     end else begin
-      ea_f = box_a ? {3'b0, a_q[30:23]} : 11'h0FF;
-      eb_f = box_b ? {3'b0, b_q[30:23]} : 11'h0FF;
-      fa   = box_a ? {a_q[22:0], 29'b0} : {1'b1, 51'b0};
-      fb   = box_b ? {b_q[22:0], 29'b0} : {1'b1, 51'b0};
+      sign_a = box_a && a_q[31];
+      sign_b = box_b && b_q[31];
+      ea_f   = box_a ? {3'b0, a_q[30:23]} : 11'h0FF;
+      eb_f   = box_b ? {3'b0, b_q[30:23]} : 11'h0FF;
+      fa     = box_a ? {a_q[22:0], 29'b0} : {1'b1, 51'b0};
+      fb     = box_b ? {b_q[22:0], 29'b0} : {1'b1, 51'b0};
     end
   end
 
   logic [10:0] emax_f;
-  assign emax_f = is_d ? 11'h7FF : 11'h0FF;
+  assign emax_f = is_d ? 11'h7FF : (is_h ? 11'h01F : 11'h0FF);
   logic a_zero, b_zero, a_inf, b_inf, a_nan, b_nan, a_snan, b_snan, a_sub, b_sub;
   assign a_zero = (ea_f == '0) && (fa == '0);
   assign b_zero = (eb_f == '0) && (fb == '0);
@@ -246,6 +262,21 @@ module fp_div_unit (
   assign of = is_d ? (pack_d[EW+52-1:52] >= EW'(2047)) : (pack_s[EW+23-1:23] >= EW'(255));
   assign nx = r_rnd || r_stk;
 
+  // Half precision: significand in r_m[52:42], round bit r_m[41].
+  logic h_rnd, h_stk, h_inc, h_of, h_nx, h_tiny;
+  logic [EW+10-1:0] pack_h;
+  assign h_rnd = r_m[41];
+  assign h_stk = (|r_m[40:29]) || r_rnd || r_stk;
+  assign h_inc = round_up(rm_q, sign_q, r_m[42], h_rnd, h_stk);
+  assign pack_h = {ebase, r_m[51:42]} + ((EW + 10)'(r_m[52]) << 10) + (EW + 10)'(h_inc);
+  assign h_of = pack_h[EW+10-1:10] >= EW'(31);
+  assign h_nx = h_rnd || h_stk;
+  // A quotient one binade below 2^emin was shifted by one place, so its leading
+  // one is r_m[51] and its full-precision round bit r_m[40].
+  assign h_tiny = !r_m[52] && !((&r_m[51:41]) && round_up(
+      rm_q, sign_q, 1'b1, r_m[40], (|r_m[39:29]) || r_rnd || r_stk
+  ));
+
   logic of_to_max;
   always_comb begin
     case (rm_q)
@@ -281,6 +312,19 @@ module fp_div_unit (
       round_flags.uf = r_tiny && nx;
       round_result   = is_d ? {sign_q, pack_d[62:0]} : {32'hFFFF_FFFF, sign_q, pack_s[30:0]};
     end
+    if (is_h) begin
+      round_result[63:16] = '1;
+      if (sp_nan_q) round_result[15:0] = 16'h7E00;
+      else if (sp_inf_q) round_result[15:0] = {sign_q, 15'h7C00};
+      else if (sp_zero_q) round_result[15:0] = {sign_q, 15'h0000};
+      else if (h_of) round_result[15:0] = {sign_q, of_to_max ? 15'h7BFF : 15'h7C00};
+      else round_result[15:0] = {sign_q, pack_h[14:0]};
+      if (!(sp_nan_q || sp_inf_q || sp_zero_q)) begin
+        round_flags.of = h_of;
+        round_flags.nx = h_of || h_nx;
+        round_flags.uf = h_tiny && h_nx;
+      end
+    end
   end
 
   logic [RW-1:0] d1, d2, d4, d8;
@@ -314,12 +358,11 @@ module fp_div_unit (
   always_ff @(posedge i_clk) begin
     case (state)
       S_IDLE: begin
-        a_q <= i_src1;
-        b_q <= i_src2;
+        a_q  <= i_src1;
+        b_q  <= i_src2;
         is_d <= (i_op == riscv_pkg::FDIV_D);
+        is_h <= i_half && (i_op != riscv_pkg::FDIV_D);
         rm_q <= i_rm;
-        sign_q <= (i_op == riscv_pkg::FDIV_D) ? (i_src1[63] ^ i_src2[63]) :
-            ((&i_src1[63:32] && i_src1[31]) ^ (&i_src2[63:32] && i_src2[31]));
       end
       S_UNPACK: begin
         ma         <= ma_raw;
@@ -332,6 +375,7 @@ module fp_div_unit (
         sp_dz_q    <= sp_dz;
         sp_inf_q   <= sp_inf;
         sp_zero_q  <= sp_zero;
+        sign_q     <= sign_a ^ sign_b;
       end
       S_NORM: begin
         ma <= ma << lza_q;
@@ -339,7 +383,7 @@ module fp_div_unit (
       end
       S_SETUP: begin
         exp_adjust_q <= $signed(
-            is_d ? EW'(1023) : EW'(127)
+            is_d ? EW'(1023) : is_h ? EW'(15) : EW'(127)
         ) + $signed(
             EW'(lzb_q)
         ) - $signed(

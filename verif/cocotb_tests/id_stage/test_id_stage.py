@@ -1323,7 +1323,11 @@ async def test_zimop_and_zihintntl_decode(dut: Any) -> None:
 
 @cocotb.test()
 async def test_extension_encodings_and_operands(dut: Any) -> None:
-    """Zfhmin/Zfa and their adjacent F/D encodings select the right registers."""
+    """Zfh, Zfa and their adjacent F/D encodings select the right registers.
+
+    Half-precision operations without a member of their own decode to their
+    single-precision member, and the I-immediate keeps the format bit.
+    """
     await _setup_test(dut)
     # name, funct7, rs2, funct3, first source (f/i/none), second source, FP dest
     cases = [
@@ -1343,8 +1347,18 @@ async def test_extension_encodings_and_operands(dut: Any) -> None:
         ("FCVT_S_D", 0x20, 1, 0, "f", False, True),
         ("FCVT_D_S", 0x21, 0, 0, "f", False, True),
         ("FCVT_W_D", 0x61, 0, 1, "f", False, False),
+        ("FLI_H", 0x7A, 1, 0, "", False, True),
+        ("FSQRT_S", 0x2E, 0, 0, "f", False, True),
+        ("FCLASS_S", 0x72, 0, 1, "f", False, False),
     ]
-    for fmt, bit in (("S", 0), ("D", 1)):
+    for op, base in (("FADD", 0x02), ("FSUB", 0x06), ("FMUL", 0x0A), ("FDIV", 0x0E)):
+        cases.append((f"{op}_S", base, 2, 0, "f", True, True))
+    for op, sub in (("FSGNJ", 0), ("FSGNJN", 1), ("FSGNJX", 2)):
+        cases.append((f"{op}_S", 0x12, 2, sub, "f", True, True))
+    for rs2, integer in enumerate(("W", "WU", "L", "LU")):
+        cases.append((f"FCVT_{integer}_S", 0x62, rs2, 1, "f", False, False))
+        cases.append((f"FCVT_S_{integer}", 0x6A, rs2, 0, "i", False, True))
+    for fmt, bit in (("S", 0), ("D", 1), ("S", 2)):
         for op, sub in (("FMIN", 0), ("FMAX", 1), ("FMINM", 2), ("FMAXM", 3)):
             cases.append((f"{op}_{fmt}", 0x14 | bit, 2, sub, "f", True, True))
         for op, sub in (("FLE", 0), ("FLT", 1), ("FEQ", 2), ("FLEQ", 4), ("FLTQ", 5)):
@@ -1374,14 +1388,30 @@ async def test_extension_encodings_and_operands(dut: Any) -> None:
                 if not fs_off:
                     assert packet["instruction_operation"] == _INSTR_OPS[name], name
                     assert packet["rs_type"] == RS_FP, name
+                    half = (packet["immediate_i_type"] >> 6) & 1
+                    assert half == (funct7 >> 1) & 1, name
     dut.i_mstatus_fs_off.value = 0
 
-    # Zfa FLI.H (funct7 1111010, rs2 00001, funct3 000) requires VECTOR (Zvfh);
-    # with VECTOR=0 (this scalar bench) it is illegal, as is funct3 != 0.
+    # Reserved neighbors of the half encodings: funct7, rs2, funct3.
+    reserved = (
+        (0x2E, 1, 0),  # FSQRT.H with rs2 != 0
+        (0x22, 2, 0),  # FCVT.H.H
+        (0x22, 3, 0),  # FCVT.H.Q
+        (0x62, 4, 0),  # FCVT to integer with rs2 > 3
+        (0x62, 8, 1),  # FCVTMOD.W.H
+        (0x6A, 4, 0),  # FCVT from integer with rs2 > 3
+        (0x12, 2, 3),  # FSGNJ.H, FMIN.H and FEQ.H with a reserved funct3
+        (0x16, 2, 4),
+        (0x52, 2, 3),
+        (0x72, 1, 1),  # FCLASS.H with rs2 != 0
+        (0x7A, 1, 1),  # FLI.H with funct3 != 0
+        (0x7A, 1, 7),
+        (0x7A, 2, 0),
+    )
     for slot2 in (False, True):
-        for funct3 in (0, 1, 7):
+        for funct7, rs2, funct3 in reserved:
             word = _pack_r(
-                funct7=0x7A, rs2=1, rs1=16, funct3=funct3, rd=3, opcode=OPC_OP_FP
+                funct7=funct7, rs2=rs2, rs1=16, funct3=funct3, rd=3, opcode=OPC_OP_FP
             )
             _drive_pd_packet(dut, {}, slot2=not slot2)
             _drive_pd_packet(
@@ -1389,10 +1419,11 @@ async def test_extension_encodings_and_operands(dut: Any) -> None:
             )
             await _advance_cycle(dut)
             packet = _read_id_packet(dut, slot2=slot2)
-            assert packet["is_illegal_instruction"] is True, (slot2, funct3)
-            assert packet["has_fp_dest"] is False, (slot2, funct3)
-            assert packet["has_int_dest"] is False, (slot2, funct3)
-            assert packet["rs_type"] == RS_INT, (slot2, funct3)
+            context = (slot2, funct7, rs2, funct3)
+            assert packet["is_illegal_instruction"] is True, context
+            assert packet["has_fp_dest"] is False, context
+            assert packet["has_int_dest"] is False, context
+            assert packet["rs_type"] == RS_INT, context
 
 
 @cocotb.test()

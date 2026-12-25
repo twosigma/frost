@@ -54,6 +54,9 @@ FU_COMPLETE_WIDTH = FP_FLAGS_WIDTH + EXC_CAUSE_WIDTH + 1 + FLEN + ROB_TAG_WIDTH 
 # NaN-boxing mask: upper 32 bits all-ones for single-precision in FLEN=64
 NAN_BOX_MASK = 0xFFFF_FFFF_0000_0000
 
+# Bit of jalr_imm that selects half precision (riscv_pkg::FpHalfFmtBit)
+FP_HALF_FMT_BIT = 6
+
 
 # =============================================================================
 # Struct Packing/Unpacking
@@ -288,6 +291,23 @@ def _parse_instr_op_enum() -> dict[str, int]:
     return result
 
 
+def fp_operation(ops: dict[str, int], name: str) -> tuple[int, int]:
+    """Return the instr_op_e value and the format bit of FP operation *name*.
+
+    instr_op_e has no member for half-precision arithmetic, comparisons and
+    integer conversions. The format bit selects them beside the
+    single-precision member: FADD_S for FADD_H, FCVT_S_W for FCVT_H_W and
+    FCVT_W_S for FCVT_W_H.
+    """
+    if name in ops:
+        return ops[name], 0
+    if name.startswith("FCVT_H_"):
+        return ops["FCVT_S_" + name.removeprefix("FCVT_H_")], 1
+    if name.endswith("_H"):
+        return ops[name[:-1] + "S"], 1
+    raise KeyError(name)
+
+
 # =============================================================================
 # DUT Interface Class
 # =============================================================================
@@ -339,6 +359,7 @@ class FpShimInterface:
         src2_value: int,
         src3_value: int = 0,
         rm: int = 0,
+        jalr_imm: int = 0,
     ) -> None:
         """Pack and drive an rs_issue_t onto i_rs_issue.
 
@@ -354,6 +375,7 @@ class FpShimInterface:
             src2_value=src2_value,
             src3_value=src3_value,
             rm=rm,
+            jalr_imm=jalr_imm,
         )
         self.dut.i_rs_issue.value = packed
 

@@ -102,8 +102,17 @@ module fp_engine_area_equiv_formal #(
   wire divide = op == FDIV_S || op == FDIV_D;
   wire arithmetic = op inside {FADD_S, FSUB_S, FMUL_S, FMADD_S, FMSUB_S, FNMADD_S,
       FNMSUB_S, FADD_D, FSUB_D, FMUL_D, FMADD_D, FMSUB_D, FNMADD_D, FNMSUB_D};
+  // The reference has no half-precision arithmetic. The format bit selects it
+  // beside the operations listed here. It is free beside all others, where it
+  // has no effect.
+  wire half = i_rs_issue.jalr_imm[FpHalfFmtBit];
+  wire has_half = op inside {FADD_S, FSUB_S, FMUL_S, FDIV_S, FSQRT_S, FMADD_S, FMSUB_S, FNMADD_S,
+      FNMSUB_S, FSGNJ_S, FSGNJN_S, FSGNJX_S, FMIN_S, FMAX_S, FMINM_S, FMAXM_S, FEQ_S, FLT_S, FLE_S,
+      FLTQ_S, FLEQ_S, FCLASS_S, FROUND_S, FROUNDNX_S, FCVT_W_S, FCVT_WU_S, FCVT_L_S, FCVT_LU_S,
+      FCVT_S_W, FCVT_S_WU, FCVT_S_L, FCVT_S_LU};
   always @(posedge i_clk) begin
     if (!seen) assume (!i_rst_n);
+    if (i_rs_issue.valid) assume (!(half && has_half));
     seen <= 1;
   end
   if (!SHIM) begin : g_engine
@@ -146,6 +155,7 @@ module fp_engine_area_equiv_formal #(
         .i_src2(i_rs_issue.src2_value),
         .i_src3(i_rs_issue.src3_value),
         .i_fli_index(i_rs_issue.imm[4:0]),
+        .i_half(half),
         .o_idle(di),
         .o_done(dd),
         .o_result(dr),

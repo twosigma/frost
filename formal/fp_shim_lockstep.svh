@@ -18,9 +18,9 @@
 
 
 // fp_div_unit_opt_equiv proves result and flag equality on DONE for
-// the actual old and new dividers, given reset on the first edge and
-// starts only while idle. Discharge that protocol and pin correspondence
-// here. Keep both real FSMs (including the special and subnormal paths).
+// the actual old and new dividers, given reset on the first edge, starts
+// only while idle, and no half-precision division. Discharge that protocol
+// and pin correspondence here. Keep both real FSMs (including the special and subnormal paths).
 // Share only a completed payload. Idle values are unrelated.
 `define GD gold.g_div_unit.u_div
 `define DD dut.g_div_unit.u_div
@@ -32,8 +32,12 @@ always @(posedge i_clk) begin
     assert ({`GD.i_start,`GD.i_kill,`GD.i_op,`GD.i_rm,`GD.i_src1,`GD.i_src2} ==
             {`DD.i_start,`DD.i_kill,`DD.i_op,`DD.i_rm,`DD.i_src1,`DD.i_src2});
     if (i_rst_n && `GD.i_start) assert (gold.d_idle);
+    if (i_rst_n && `DD.i_start && `DD.i_half) assert (`DD.i_op == FDIV_D);
     assert (`GD.state == `DD.state);
-    if (!gold.d_idle) assert ({`GD.a_q, `GD.b_q, `GD.is_d} == {`DD.a_q, `DD.b_q, `DD.is_d});
+    if (!gold.d_idle) begin
+      assert (!`DD.is_h);
+      assert ({`GD.a_q, `GD.b_q, `GD.is_d} == {`DD.a_q, `DD.b_q, `DD.is_d});
+    end
     if (`GD.state == 4) assert (`GD.steps == `DD.steps);
   end
 end
@@ -64,6 +68,7 @@ wire same = {`G.r1_ma, `G.r1_mb} == {`D.r1_ma, `D.r1_mb};
 (* keep *) wire [247:0] pipe_terms = same ? raw_terms : other_terms;
 always @(posedge i_clk)
   if (seen) begin
+    assert (!(`GP.trk_valid & `D.g_half.half_q));
     if (`GP.trk_valid[0]) begin
       assert (`G.r1_a == `D.r1_a);
       assert (`G.r1_b == `D.r1_b);

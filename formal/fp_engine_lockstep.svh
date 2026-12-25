@@ -27,6 +27,10 @@ always @(posedge i_clk)
     assert (st == `IMP.state_q && st <= 36 && !(st inside {13, 19, 25, 26, 27}));
     if (st != 0) begin
       assert (cls <= 14);
+      // Without half arithmetic, only conversions between formats and
+      // moves have a half operand or result, and none has both.
+      if (`REF.dec_q.src_h) assert (cls inside {5, 12} && !`REF.dec_q.dst_h);
+      if (`REF.dec_q.dst_h) assert (cls inside {5, 13});
       assert ({`REF.dec_q,`REF.rm_q,`REF.opa_q,`REF.opb_q,`REF.fli_q} ==
               {`IMP.dec_q,`IMP.rm_q,`IMP.opa_q,`IMP.opb_q,`IMP.fli_q});
       if (!PIPE) assert (`REF.opc_q == `IMP.opc_q);
@@ -36,6 +40,7 @@ always @(posedge i_clk)
       end
     end
     if (SHIM && st == 33) assert ({`REF.res_q, `REF.flags_q} == {`IMP.res_q, `IMP.flags_q});
+    if (st inside {34, 35}) assert (cls == 6);
     if (st == 34) assert (`REF.fast_i2f_abs_q == `IMP.fast_i2f_abs_q);
     if (st == 35)
       assert ({`REF.fast_i2f_lz_q,`REF.fast_i2f_norm_q} ==
@@ -69,7 +74,6 @@ always @(posedge i_clk)
     if (st == 8 && `REF.ret_q == 0) assert (cls == 0 || cls == 2);
     if (st == 4) assert (cls inside {0, 3, 4, 5, 7, 14});
     if (st inside {3, 5}) assert (cls == 1 || cls == 2);
-    if (st != 0 && cls <= 3) assert (!`REF.dec_q.src_h);
     if (st inside {2, 3, 4, 5, 6} && cls <= 3) begin
       assert (`REF.cb_q == `REF.classify(`REF.opb_q, `REF.dec_q.src_d, 1'b0));
       assert (`REF.cc_q == `REF.classify(`REF.opc_q, `REF.dec_q.src_d, 1'b0));

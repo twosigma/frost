@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Two Sigma Open Source, LLC
-// Zfa + Zvfh on X3. The scalar assembler target remains Zfhmin.
+// Zfa FLI.H on X3, whose vector unit makes mstatus.VS visible.
 #include "model_test.h"
 
 .section .text.init

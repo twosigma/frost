@@ -212,7 +212,7 @@ def planned(
 
 @cache
 def last_testnums() -> dict[str, int]:
-    """Independent final case numbers for all F/D and minimal half programs."""
+    """Independent final case numbers for all single, double and half programs."""
     numbers: dict[str, int] = json.loads(MANIFEST.read_text())[ISA]["last_testnum"]
     return numbers
 
@@ -231,7 +231,7 @@ def valid_body(case: Outcome) -> bool:
 
 
 def valid_testnum(source: str, number: int) -> bool:
-    """Require the last numbered FP case, including FLH/FSH case 3."""
+    """Require the last numbered FP case."""
     if source.split("/")[0] in {"rv64uf", "rv64ud", "rv64uzfh"}:
         return number == last_testnums().get(source)
     # simple only exercises the success path. wfi has a direct pass after WFI.

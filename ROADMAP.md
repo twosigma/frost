@@ -25,10 +25,10 @@ device trees do not advertise by default.
 
 Misaligned loads and stores in cached memory run in hardware. The core
 implements the `Zicbom`, `Zicbop` and `Zicboz` cache-block extensions, scalar
-`Zbc`, `Zbkb` and `Zbkc`, AIA (`Smaia`, `Ssaia`), state enables, `Sscofpmf`,
-pointer masking (`Ssnpm`, `Supm`), `Svpbmt` (with the VCU118's uncached DDR
-alias above 4 GiB) and `Svvptc`. BF16 (`Zfbfmin`, and on vector builds
-`Zvfbfmin` and `Zvfbfwma`) is on by default, with `=0` build opt-outs.
+`Zfh`, `Zbc`, `Zbkb` and `Zbkc`, AIA (`Smaia`, `Ssaia`), state enables,
+`Sscofpmf`, pointer masking (`Ssnpm`, `Supm`), `Svpbmt` (with the VCU118's
+uncached DDR alias above 4 GiB) and `Svvptc`. BF16 (`Zfbfmin`, and on vector
+builds `Zvfbfmin` and `Zvfbfwma`) is on by default, with `=0` build opt-outs.
 
 The SoC has a coherent 10GbE NIC, and Debian 13 boots from an NFS root. A
 [standalone C++ Verilator runner](hw/sim/native/README.md) simulates the RTL
@@ -57,7 +57,6 @@ and reuses passing simulation and proof results whose inputs are unchanged.
 
 - Advertise `Zvdot4a8i` (draft 0.7, formerly `Zvqdotq`) in device trees by
   default and add conformance tests.
-- Add full scalar half precision (`Zfh`).
 - Add the scalar crossbar permutations (`Zbkx`).
 - Add the Integrated Matrix Extension (IME),
   [`Zvvm` 0.9.0](https://github.com/riscv/integrated-matrix-extension/tree/v0.9.0):
@@ -148,7 +147,7 @@ Check the shared-memory contracts on the real X3 hierarchy.
 
 The optional work includes SM3 and SM4 for `Zvksg` and reserved-encoding and
 contained-trap qualification for `Ssstrict`;
-[ISA alignment](#isa-alignment) covers `Zfh` and BF16. Other optional choices
+[ISA alignment](#isa-alignment) covers BF16. Other optional choices
 are `Zabha`, `Zacas`, `Ziccamoc`, `Zama16b`, `Zicfilp`, `Zicfiss`, `Sv48`,
 `Sv57`, `Zkr`, `Svadu`, `Sdtrig`, and `Sspm`.
 
