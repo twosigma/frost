@@ -2397,15 +2397,19 @@ visibility file, requiring `public_flat_rw` for writes and rejecting unresolvabl
 f-string paths. The file uses one directive per exact module and variable pair.
 `public_flat_rw` covers both reads and writes. For shared modules the test follows
 direct `COCOTB_TOPLEVEL` comparisons when resolving module-level imports and test
-definitions.
+definitions. The test also requires one read-only constant for each package that
+declares both functions and constants, because a coverage build registers the
+points inside a package's functions only if the package has a public variable.
 A bench whose every registry configuration forces full VPI still
 requires valid RTL paths, but does not require selective visibility rules.
-Imported helpers continue to require those rules. Waveform (`WAVES=1`) runs keep
-selective VPI visibility and run single-threaded; coverage (`FROST_COVERAGE=1`), hang-probe
-(`FROST_HANG_PROBE`), `FROST_FULL_VISIBILITY=1`, and default unit-bench builds expose
+Imported helpers continue to require those rules. Waveform (`WAVES=1`) runs and
+line and branch coverage (`FROST_COVERAGE=1` with `FROST_COVERAGE_TOGGLE=0`) keep
+selective VPI visibility and run single-threaded; toggle coverage
+(`FROST_COVERAGE_TOGGLE=1` or `control`), hang-probe (`FROST_HANG_PROBE`),
+`FROST_FULL_VISIBILITY=1`, and default unit-bench builds expose
 every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
-non-waveform selective-visibility `frost` builds (default 1), capped at
+selective-visibility `frost` builds without waveforms or coverage (default 1), capped at
 `NUMBER_OF_CPU_CORES` and Python's available CPU count. That count honors
 `PYTHON_CPU_COUNT` when Python supports the override. Thread counts above 1
 are experimental. Because Verilator 5.054 emits 0-based `Verilated::mtaskId(0)`
@@ -3068,8 +3072,8 @@ simulations. Its value is a seed string; each run prints that string and the
 derived Verilator seed. Repeating the string reproduces the power-up draw
 for the same compiled design. Because Verilator's seeded initialization depends
 on the compiled variable set, `WAVES=1`, `FROST_HANG_PROBE`, `FROST_COVERAGE=1`,
-and `FROST_FULL_VISIBILITY=1` change the draw; reproduce a run with its exact
-model settings and `FROST_VERILATOR_THREADS`. The startup draw is independent
+`FROST_COVERAGE_TOGGLE`, and `FROST_FULL_VISIBILITY=1` change the draw; reproduce
+a run with its exact model settings and `FROST_VERILATOR_THREADS`. The startup draw is independent
 of DDR timing. To vary cocotb stimulus while keeping DDR fixed, set
 `FROST_DDR_MODEL_SEED` explicitly when using `--seed-sweep`.
 
@@ -3302,6 +3306,8 @@ drives an internal RTL signal, list it in `hw/sim/frost_cocotb_visibility.vlt`
 and run `pytest tests/test_frost_signal_visibility.py`. A bench that forces
 `FROST_FULL_VISIBILITY=1` in every registration needs no selective rules for its
 own file; the same check still validates its RTL paths and imported helpers.
+An RTL change that gives a package both functions and constants adds a
+`public_flat_rd` rule for one of the constants.
 
 #### Network block tests
 
@@ -6511,11 +6517,11 @@ settings to the tool directly, as in
 | `FROST_DDR_WATCHDOG` | AR no-progress limit in cycles (default 1024, 0 disables). Deliberate READY stalls, outstanding countdowns and response backpressure do not count. |
 | `WAVES=1` | Write FST waveforms to `tests/dump.fst` |
 | `FROST_COVERAGE=1` | Build with line and branch coverage and the cover points (see [Coverage](#coverage)) |
-| `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` disables toggle coverage, `1` collects the default set, and `control` selects control signals |
+| `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` (the default) disables toggle coverage, `1` collects the default set, and `control` selects control signals. Both toggle sets build `frost` with `--public-flat-rw`. |
 | `FROST_COVERAGE_DIR` | Where each run writes its coverage file (default `tests/coverage`; a relative path starts at the repository root) |
 | `NUMBER_OF_CPU_CORES` | Parallel Verilator build jobs (default: every core; a seed sweep divides them among its workers) |
 | `FROST_FULL_VISIBILITY=1` | Build `frost` with `--public-flat-rw` instead of `hw/sim/frost_cocotb_visibility.vlt` |
-| `FROST_VERILATOR_THREADS` | Verilator `--threads` count for non-waveform selective-visibility `frost` builds (default 1, capped at `NUMBER_OF_CPU_CORES` and Python's available CPU count). `WAVES=1`, full visibility, and unit tops use one thread. |
+| `FROST_VERILATOR_THREADS` | Verilator `--threads` count for selective-visibility `frost` builds without waveforms or coverage (default 1, capped at `NUMBER_OF_CPU_CORES` and Python's available CPU count). `WAVES=1`, `FROST_COVERAGE=1`, full visibility, and unit tops use one thread. |
 | `FROST_RETIRE_TRACE=1` | Enable `tests/retire_trace.log` from the reorder buffer in `frost` runs (default 0). Unit tops that include the reorder buffer enable its writer by default. |
 | `COCOTB_MAX_CYCLES` | Cycle budget per application run (default 500,000); some targets set their own |
 | `COCOTB_COREMARK_MAX_CYCLES` | CoreMark and CoreMark-PRO cycle budget (default 15,000,000; the registry sets 20,000,000 for `coremark_pro_loops`) |
@@ -6984,15 +6990,20 @@ input file once, even when the supplied paths overlap.
 ./scripts/frost.py run python3 tests/coverage_report.py merge tests/coverage --output all.dat
 ```
 
-Coverage builds expose every signal (`--public-flat-rw`) and run
-single-threaded, whereas plain `frost` builds expose only
-`hw/sim/frost_cocotb_visibility.vlt`. Coverage builds can take several times
-longer than plain builds, depending on the workload and host load. The full
-toggle set adds substantially more simulation overhead and can produce
-coverage files of hundreds of megabytes.
+Coverage builds run single-threaded. With `FROST_COVERAGE_TOGGLE=0`, a `frost`
+build exposes only the signals in `hw/sim/frost_cocotb_visibility.vlt`, as a
+plain build does, and keeps each `always` block whole (`-fno-split`). Toggle
+coverage and unit benches expose every signal (`--public-flat-rw`). Both kinds
+of `frost` build register the same line, branch, and user points. Between them,
+compare whether a point was hit, not its count, because each evaluates
+combinational logic on its own schedule. Splitting the blocks would also change
+which branches are counted before the logic settles at time zero.
 
+Coverage builds can take several times longer than plain builds, depending on
+the workload and host load. The full toggle set adds substantially more
+simulation overhead and can produce coverage files of hundreds of megabytes.
 With `FROST_COVERAGE_TOGGLE=control`, CoreMark simulates about a quarter
-slower than with `FROST_COVERAGE=1` alone.
+slower than with `FROST_COVERAGE=1 FROST_FULL_VISIBILITY=1`.
 
 ### Cover points
 
