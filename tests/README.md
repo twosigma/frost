@@ -7335,7 +7335,7 @@ initramfs validation logic with fixtures.
 | --- | --- |
 | Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by median hosted duration ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads (`core`, `loops`, `nnet`) share the three-worker `CoreMark-PRO / long` shard and the other six share one; `lq_stale_slot_probe`, `cbo_zero_pages`, `full_line_test`, and `node_reuse_test` share the four-worker `Memory and cache benchmarks` shard; eligible indivisible single-worker coverage-off shards run with `FROST_VERILATOR_THREADS=4`; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
-| Cocotb unit benches (ten jobs with up to 3 workers and an 11.5 GB cap each, split by the `cocotb_unit_a` through `cocotb_unit_j` marks and sized by their [measured budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
+| Cocotb unit benches (ten jobs with up to 4 workers and an 11.5 GB cap each, split by the `cocotb_unit_a` through `cocotb_unit_j` marks and sized by their [measured budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
 | Architecture compliance | BRAM and DDR both include CMO's Zicboz `cbo.zero`. Zifencei, b15, Sv39 and FLI.H run in DDR. F and D share three BRAM shards. Manual `arch_ddr` adds [three DDR shards](#test_arch_compliancepy) for all 26 long or BRAM-overflowing F/D files. Only I B C in BRAM collects coverage. |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both (ordered longest-first with `mm` first); each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
@@ -7725,10 +7725,10 @@ timeout for each unit job with `toggle_job_minutes` and cap it at 360
 minutes. Keep each planned job below 288 minutes and reserve a timeout of at
 least 2.2 times the plan, which includes setup and coverage uploads.
 `unit_shard` on a registry entry selects its job. The remaining assignments use
-`UNIT_TESTS_IN_JOB_B`, `UNIT_TESTS_IN_JOB_C`, `UNIT_TESTS_IN_JOB_D` and
-`UNIT_TESTS_IN_JOB_E` in [test_run_cocotb.py](test_run_cocotb.py);
-every other collected unit bench joins A. Budget new benches before adding them
-to CI and move work to a lighter job when needed.
+`UNIT_TESTS_IN_JOB_B` through `UNIT_TESTS_IN_JOB_I` in
+[test_run_cocotb.py](test_run_cocotb.py); every other collected unit bench
+joins A. Budget new benches before adding them to CI and move work to a lighter
+job when needed.
 
 The following hosted runs supplied the `--durations=0` measurements, including
 local simulator compilation within each pytest call. Job totals include setup
@@ -7761,31 +7761,63 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 593 benches, with 248 in A, 197 in B, 25 in C,
-19 in D, 15 in E, 21 in F, six in G, 41 in H, 19 in I and
-two in J. A includes `debug_conformance`,
-`axil_checker`, `cpu_top_custom_map` and `platform_asic_bram`. B runs
-`nic_mac_cdc` and both `platform_dma_reset` clock modes. C covers the three stale-line
-cases, both home progress and fence retirement configurations,
-`l1d_lookup_cpu`, `directed_traps`, `mops` and the external DDR reset link.
-D and E split the VLEN 256 and 512 FP executor sweeps. D also runs
-`cpu_top_boundary`, `cpu_top_writethrough`, `cpu_top_vec_ff_irq`,
-`ptw_leaf_change`, both `coherence_l1d_zero_two_set` variants,
-`cpu_cdb_progress`, `nic_pause_gmii` and `rvfi_no_cached_tier`.
-E runs `platform_no_cached_tier`, `pmu_accounting`,
-`perf_vector_and_store_accounting` and `fp_shim_pipe`. The shard checks
-require each unit bench to appear once.
+The ten jobs run 593 benches, with 76 in A, 24 in B, 15 in C, 68 in D, 26 in E,
+120 in F, 92 in G, 123 in H, 47 in I and two in J. Hosted Clang CI run
+[51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
+(`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
+random start) measured all 591 benches in Unit Tests A through I (589 passing;
+the two failed `coherent_zero_c0*` benches in F retain their conservative prior
+allowances and 8.1 GB reservations, and the two `vec_dot_fp_*` benches in J
+retain their local coverage budgets and two-worker plan). Under Clang, container
+peak memory across all nine A-I jobs stayed at 4.70-6.21 GiB (highest single
+bench RSS 6.06 GB on `perf_vector_and_store_accounting`), allowing all nine A-I
+shards to run with four workers under the unchanged 11.5 GB concurrent memory
+cap while keeping heavy full-core builds (`frost`, `platform_top`, `cpu_top`,
+`cpu_tb`) serialized on `heavy-build.lock`. `Unit Tests B` pairs
+`vec_integer_exec_v512` (5,580 s hosted Clang duration) with 23 other benches
+whose three sibling workers are projected by the scheduler model to finish
+inside its duration (14.2-15.0 minutes of projected headroom at 1.00x-1.05x
+scaling; not yet measured on a hosted four-worker run). `Unit Tests G` remains
+scalar-only (92 benches, including the coalesced `platform_dma_reset_async` and
+`memory_cdc_late_alias_core_reset` pair so zero identical model keys are split
+across unit shards), and `Unit Tests J` remains vector-only (two benches). The
+shard checks require each unit bench to appear once.
 
-Unit Tests F runs `coherent_zero_c0`, `coherent_zero_c0_link1`,
-`control_hazard_storm`, `cpu_top_memory_errors`, `rs_reserve_one`,
-`tomasulo_issue_default` and `tomasulo_issue_split`. F also runs the three
-`vec_cfg_unit_v*` configurations, `vec_fixed_lane`, `vec_div_lane`,
-`vec_ordered_sum`, `dma_cdc_reset`, `dma_cdc_reset_seeded`,
+| Shard | Workers | Benches | Planned seconds (`shard_planned_seconds`) | Notes |
+| --- | ---: | ---: | ---: | --- |
+| Unit Tests A | 4 | 76 | 2,340 | Default complement shard |
+| Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
+| Unit Tests C | 4 | 15 | 2,408 | Includes `coherent_cpu_faults` |
+| Unit Tests D | 4 | 68 | 2,366 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
+| Unit Tests E | 4 | 26 | 2,319 | Includes `dmmu_pa56` |
+| Unit Tests F | 4 | 120 | 6,660 | Retains conservative prior budgets for failed `coherent_zero_c0*` |
+| Unit Tests G | 4 | 92 | 2,361 | Scalar-only; coalesces `platform_dma_reset_async` + `memory_cdc_late_alias_core_reset` |
+| Unit Tests H | 4 | 123 | 2,353 | Includes `cpu_top_vector_store_routes`, `l0_cached_store_vector` |
+| Unit Tests I | 4 | 47 | 2,768 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
+| Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
+
+#### Historical pre-Clang (`g++`, three-worker) calibration notes for F through I
+
+Before the Clang migration (`51719284497`) and four-worker rebalance, Unit Tests
+F through I had smaller rosters, three workers, and 8.1-10.5 GB pre-Clang `g++`
+memory reservations. The paragraphs and tables below are retained as historical
+provenance for the local clean-build records still stored under
+`local_measurements` in [`ci_unit_budgets.json`](fixtures/ci_unit_budgets.json)
+(including the preserved `coherent_zero_c0*` budgets in F). Refer to the current
+table above and `shard_planned_seconds` for the active four-worker layout and
+budgets.
+
+Historically, Unit Tests F originally ran `coherent_zero_c0`,
+`coherent_zero_c0_link1`, `control_hazard_storm`, `cpu_top_memory_errors`,
+`rs_reserve_one`, `tomasulo_issue_default` and `tomasulo_issue_split`, along
+with the three `vec_cfg_unit_v*` configurations, `vec_fixed_lane`,
+`vec_div_lane`, `vec_ordered_sum`, `dma_cdc_reset`, `dma_cdc_reset_seeded`,
 `x3_ecc_consumer`, `x3_ecc_reader`, `x3_nic_gty_supervisor`,
-`vcu118_nic_gty_supervisor` and `nic_pause_10g`. The six vector benches took
-17.83 to 184.18 seconds with full coverage and peaked below 0.76 GB per
-container. The seven DMA, ECC, GTY supervisor and 10G pause benches keep
-the 9,361-second plan for F unchanged and keep H within the 9,818-second cap:
+`vcu118_nic_gty_supervisor` and `nic_pause_10g`. Under pre-Clang `g++`, the six
+vector benches took 17.83 to 184.18 seconds with full coverage and peaked below
+0.76 GB per container, and the seven DMA, ECC, GTY supervisor and 10G pause
+benches kept the historical 9,361-second plan for F unchanged and kept H within
+the 9,818-second cap:
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -7797,40 +7829,41 @@ the 9,361-second plan for F unchanged and keep H within the 9,818-second cap:
 | `x3_ecc_reader` | 18.64 | 18.35 | 1.60 | 42 | 1.7 |
 | `nic_pause_10g` | 51.15 | 81.81 | 2.05 | 180 | 2.2 |
 
-Unit Tests G runs `cluster_alias_redirect`,
+Historically, Unit Tests G originally ran `cluster_alias_redirect`,
 `cluster_alias_two_fetch_progress`, `coherence_home_progress_cpu`,
 `memory_cdc_late_alias_core_reset`, `uart_mmio_repro` and
-`uart_rx_backpressure`. Each allowance in G rounds up 2.2 times the slower
-of the clean standard and full coverage runs in the pinned image.
+`uart_rx_backpressure`. Each pre-Clang allowance in G rounded up 2.2 times the
+slower of the clean standard and full coverage runs in the pinned image.
 Clean coverage runs of `coherent_zero_c0` and `coherent_zero_c0_link1` took
 755.13 and 778.80 seconds (standard runs 245.26 and 256.46 seconds),
 stayed below 7.90 GB cgroup peak memory, and set allowances of 1,662 and
-1,714 seconds.
+1,714 seconds (still preserved in F because those two cases failed in hosted
+Clang run `51719284497`).
 
-The `control_hazard_storm` allowance rounds up 2.2 times the slower cold
-run with default or random startup. Both runs use four compiler jobs
-without coverage. Its 10.5 GB reservation keeps the build alone in F.
-The plans including setup and coverage uploads are 9,361 seconds for F
-and 9,574 seconds for G, below the 9,818-second cap.
+Under pre-Clang `g++`, the `control_hazard_storm` allowance rounded up 2.2
+times the slower cold run with default or random startup (four compiler jobs
+without coverage), and its historical 10.5 GB reservation kept the build alone
+in F; those historical plans including setup and coverage uploads were 9,361
+seconds for F and 9,574 seconds for G, below the 9,818-second cap.
 
-For each four-way C0 bench, the fast tests check the rounded allowance
+For each four-way C0 bench, the fast tests still check the rounded allowance
 using the latest standard and coverage measurements for that bench.
 
-Clean standard and full coverage runs of `uart_rx_backpressure` took
-11.62 and 15.72 seconds. The same runs of `debug_slice_writer` took 13.15
-and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
-The plan for A totals 9,814 seconds.
+Historical pre-Clang clean standard and full coverage runs of
+`uart_rx_backpressure` took 11.62 and 15.72 seconds, and `debug_slice_writer`
+took 13.15 and 17.03 seconds, which set historical allowances of 35 seconds in G
+and 38 in A under the earlier 9,814-second plan for A.
 
-Unit Tests H runs 41 benches with three workers. Under the 11.5 GB memory
-budget, `cpu_top_vector_store_routes` and `l0_cached_store_vector` each
-reserve 10 GB and run alone, and the two misaligned access benches cannot
-run together. The ordinary and toggle jobs share the 9,355-second plan in
-[`ci_unit_budgets.json`](fixtures/ci_unit_budgets.json). The estimate for
-`l0_cached_store_vector` uses the ratio of full coverage to standard run
-time for `cpu_top_vector_store_routes`. The table shows clean BRAM
-measurements. Allowances round up at least 2.2 times the longest measured
-or estimated run for each bench. The two misaligned access benches use
-full coverage measurements only.
+Historically, Unit Tests H originally ran 41 benches with three workers under
+pre-Clang `g++`. Under that historical 11.5 GB layout,
+`cpu_top_vector_store_routes` and `l0_cached_store_vector` each reserved 10 GB
+and ran alone, the two misaligned access benches could not run together, and the
+ordinary and toggle jobs shared a historical 9,355-second plan. The historical
+estimate for `l0_cached_store_vector` used the ratio of full coverage to
+standard run time for `cpu_top_vector_store_routes`. The historical table below
+shows those pre-Clang clean BRAM measurements (allowances rounded up at least
+2.2 times the longest measured or estimated run; the two misaligned access
+benches used full coverage measurements only):
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -7876,42 +7909,36 @@ full coverage measurements only.
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 
-Unit Tests I runs twenty benches with three workers. Under the 11.5 GB memory
-budget, the three large benches in the table below each reserve 10.5 GB or
-10.0 GB and run alone. Fifteen are small: `bram_ownership`, `x3_nic_gty_mac`,
+Historically, Unit Tests I originally ran twenty benches with three workers
+under pre-Clang `g++`. Under that historical 11.5 GB layout, the three large
+benches in the table below each reserved 10.5 GB or 10.0 GB and ran alone,
+while fifteen small benches (`bram_ownership`, `x3_nic_gty_mac`,
 `vcu118_nic_gty_mac`, `if_stage_halfword_key`, `tage_predictor_halfword_key`,
 the three `_cold_return` benches, the two `_slot2_bimodal` benches and the five
-probe page filter benches. Their allowances come from full coverage runs. Each reserves 1.6 GB to 2.6 GB, so up to three of them can run
-together after the larger builds. For the first bench in the
-table, clean BRAM runs without coverage took 176.51 seconds with default
-initialization and 173.88 seconds with random start, peaking at 5.61 GB of
-cgroup memory; its 2,302-second allowance uses the measured full coverage
-cost of `cpu_top_vector_store_routes` as a floor. The same runs of
+probe page filter benches) reserved 1.6 GB to 2.6 GB so up to three could run
+together after the larger builds. For `x3_wave1_combo`, clean pre-Clang BRAM
+runs without coverage took 176.51 seconds with default initialization and
+173.88 seconds with random start, peaking at 5.61 GB of cgroup memory; its
+historical 2,302-second allowance used the measured full coverage cost of
+`cpu_top_vector_store_routes` as a floor. The same pre-Clang runs of
 `l0_cached_store_aliases` took 308.00 seconds with default initialization and
-300.00 seconds with random start, peaking at 5.17 GB; its 2,302-second
-allowance uses the same floor. `cpu_top_debug_vector` has clean standard runs
-only (its peak is the sampled container cgroup `memory.current`, which
-includes page cache), so its 469-second allowance stays provisional until a
-full coverage run replaces it. The ordinary and toggle plans each total
-9,032 seconds including setup and coverage uploads. `cpu_top_mov_load_steer`
-reserves the 8.1 GB `cpu_top` estimate, so one small bench can run beside it.
-Its 1,347-second allowance is 2.2 times its clean full coverage run. The last
-of the twenty benches, `tomasulo_wrapper_wbuf`, has a 309-second allowance,
-reserves the 3.0 GB `tomasulo_wrapper` estimate and is planned beside
-`cpu_top_mov_load_steer`. It adds 246 seconds to the plan, which stays below
-the 9,818-second cap.
+300.00 seconds with random start, peaking at 5.17 GB, and used the same floor.
+`cpu_top_debug_vector` had clean standard runs only (its peak was the sampled
+container cgroup `memory.current`, which includes page cache), giving a
+historical provisional 469-second allowance until hosted Clang run
+`51719284497` measured it with full coverage. Those historical ordinary and
+toggle plans each totaled 9,032 seconds including setup and coverage uploads.
+`cpu_top_mov_load_steer` historically reserved the 8.1 GB `cpu_top` estimate
+(1,347-second allowance, 2.2 times its clean full coverage run) and
+`tomasulo_wrapper_wbuf` historically had a 309-second allowance and 3.0 GB
+estimate, adding 246 seconds under the earlier 9,818-second cap.
 
-The peaks of the two `_halfword_key` and the three `_cold_return` benches in the
-table are the largest sampled sums of resident memory over each bench's
-processes, with full coverage.
-
-The three `COLD_RETURN=1` benches also run in I after the larger builds. Their
-times are those of one full coverage run each. The allowance of
-`ex_comb_synthesizer_cold_return` keeps the margin of a slower earlier run.
-
-The two `SLOT2_BIMODAL=1` benches also run in I after the larger builds. Their
-peaks are the largest sampled sums of resident memory over each bench's
-processes, from the larger of the two runs.
+In the historical table below, the peaks of the two `_halfword_key` and the
+three `_cold_return` benches are the largest sampled sums of resident memory
+over each bench's processes with full coverage; the three `COLD_RETURN=1`
+benches used one full coverage run each (with `ex_comb_synthesizer_cold_return`
+keeping the margin of a slower earlier run); and the two `SLOT2_BIMODAL=1`
+benches recorded the larger resident peak of their two runs:
 
 | Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -7930,11 +7957,14 @@ processes, from the larger of the two runs.
 | `if_stage_slot2_bimodal` | 38.18 | 67.31 | 1.67 | 149 | 2.0 |
 | `pd_stage_slot2_bimodal` | 19.06 | 34.30 | 1.19 | 76 | 1.6 |
 
-Unit Tests J runs `vec_dot_fp_pair` and `vec_dot_fp_all` with two workers. Their
-coverage builds need more memory than the 2.0 GB estimate for `vec_unit`, so
-each has its own. The ordinary and toggle plans each total 4,491 seconds
-including setup and coverage uploads. The peak is the largest sum of resident
-memory over the processes of the coverage run.
+#### Unit Tests J and PA56 notes
+
+Unit Tests J continues to run `vec_dot_fp_pair` and `vec_dot_fp_all` with two
+workers (unmeasured in hosted Clang run `51719284497`). Their coverage builds
+need more memory than the 2.0 GB estimate for `vec_unit`, so each has its own.
+The ordinary and toggle plans each total 4,491 seconds including setup and
+coverage uploads. The peak is the largest sum of resident memory over the
+processes of the coverage run.
 
 | Bench | Standard (s) | Full coverage (s) | Peak resident (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -7948,9 +7978,9 @@ checks Svpbmt NC and IO at the new DDR base across page sizes. The registry
 sets the DDR base for these benches on the BRAM CI axis. Clean coverage runs took
 10.19 to 15.04 seconds and peaked below 1.12 GB per container. Each new
 case has a 23- to 34-second allowance and uses its existing 1.5 GB
-toplevel estimate. Moving `mops` from B to C keeps the planned jobs at
-9,781 seconds for B, 9,752 for C and 9,796 for E, including setup and
-coverage uploads.
+toplevel estimate. Historically, moving `mops` from B to C kept the pre-Clang three-worker
+planned jobs at 9,781 seconds for B, 9,752 for C and 9,796 for E, including
+setup and coverage uploads.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and the original per-test allowances from the largest elapsed times across
@@ -8015,33 +8045,29 @@ earlier shard plans. Find the current plan in `shard_planned_seconds` in
 | Five-way split (448 benches, 3/2 workers, 11.5 GB cap) | 163.0 | 162.9 | 161.2 | 78.5 | 133.9 |
 | Five-way split (464 benches, 3/2 workers, 11.5 GB cap) | 158.0 | 162.9 | 157.8 | 158.9 | 158.4 |
 
-Each unit job runs up to three benches concurrently via `tests/ci_parallel.py`
-under an 11.5 GB
+Each unit job (A through I) runs up to four benches concurrently (J runs two
+benches with two workers) via `tests/ci_parallel.py` under an 11.5 GB
 concurrent memory budget (`--memory-budget-bytes 11500000000`). Heavy
 full-core/platform Verilator builds (`frost`, `platform_top`, `cpu_top`, `cpu_tb`,
-peaking at 5.0-8.7 GB with toggle coverage) serialize on all four runner cores via
-`heavy-build.lock` and never overlap each other under the memory cap, while
-lighter unit benches backfill beside them within the 11.5 GB ceiling (leaving
-headroom below 13 GB for host OS, Docker and the hosted runner agent on 16 GB
-runners). In [ci_unit_budgets.json](fixtures/ci_unit_budgets.json), each
-`toplevel_memory_peak_bytes` entry is marked `measured` (24 toplevels measured
-under toggle coverage in a 4-CPU/16 GB container) or `assumed` (conservative
-ceilings including 2.9 GB for `cluster_alias_read_tb` and
-8.7 GB for `frost_rvfi_platform`). `case_memory_peak_bytes` records
-bench-specific estimates for builds that need a different memory reservation
-from their toplevel defaults, including the vector and store accounting bench
-with full signal visibility. Benches without either estimate run alone.
-`tests/ci_parallel_worker.py` logs each test's sampled cgroup and process-tree
-RSS peaks. [ci_verilator.py](ci_verilator.py) scales concurrent
-compile-bound unit-case budgets by `UNIT_PARALLEL_FACTOR = 2.08` (measured across
-four concurrent `coherence_full_line*` benches with full coverage in a
-4-CPU/15 GiB container, peaking at 7.38 GiB RAM and cutting wall time by 2.0x)
-and simulation-dominated `vec_fp_exec_*` hosted estimates by
-`REAL_PROGRAM_PARALLEL_FACTOR = 1.15` before memory-aware longest-first
-scheduling (`memory_parallel_plan_seconds`); heavy tasks that cannot pair with
-any remaining task run solo on all cores at their serial budget. The
-regular CI timeout is at least 2.2 times each job's planned parallel wall
-time.
+peaking at 3.00-6.06 GB RSS under Clang with toggle coverage) serialize on all
+four runner cores via `heavy-build.lock`, while lighter unit benches backfill
+beside them within the 11.5 GB ceiling (leaving ample headroom for host OS,
+Docker and the hosted runner agent on 16 GB runners). In
+[ci_unit_budgets.json](fixtures/ci_unit_budgets.json),
+`toplevel_memory_peak_bytes` records measured peaks for all 204 unit toplevels
+(203 measured locally under Clang in hosted run 51719284497 and `vec_unit`
+retaining its 2.0 GB measured local build peak). `case_memory_peak_bytes`
+records bench-specific reservations for the 9 vector full-core builds
+(6.5-7.0 GB), the two failed `coherent_zero_c0*` benches (8.1 GB conservative
+prior ceiling) and the two Unit Tests J benches (3.8 GB). Benches without either
+estimate run alone. `tests/ci_parallel_worker.py` logs each test's sampled
+cgroup and process-tree RSS peaks. [ci_verilator.py](ci_verilator.py) scales
+hosted three-worker Clang unit measurements to four workers with
+`UNIT_PARALLEL_3_TO_4_FACTOR = 1.15` (and serial-measured benches with
+`UNIT_PARALLEL_FACTOR = 2.08`) before memory-aware longest-first scheduling
+(`memory_parallel_plan_seconds`); heavy tasks that cannot pair with any
+remaining task run solo on all cores at their serial budget. The regular CI
+timeout is at least 2.2 times each job's planned parallel wall time.
 
 The three cluster stress entries use paired clean builds against `e9bd53603`,
 with a four-CPU quota, four compiler jobs, one simulation thread, and CI's line,
