@@ -19,7 +19,8 @@
  * The shared unsigned tiled core multiplies low XLEN bits; subtract a sign
  * correction from the upper half. Accept one operation per cycle with fixed
  * latency for MUL, MULH, MULHSU, and MULHU. MULW also uses this path when
- * int_muldiv_shim's SHORT_WORD_OPS=0; otherwise it uses a 32-bit tiled core.
+ * int_muldiv_shim's SHORT_WORD_OPS=0; otherwise it uses a 32-bit tiled core,
+ * or mul_low_half below when the shim's MULW_TWO_STAGE is set.
  *
  * For a = lo_a - sa*2^XLEN and b = lo_b - sb*2^XLEN:
  *   a*b = lo_a*lo_b - 2^XLEN*(sa*lo_b + sb*lo_a) + sa*sb*2^(2*XLEN).
@@ -153,3 +154,51 @@ module multiplier #(
 `endif
 
 endmodule : multiplier
+
+/*
+ * Low 32 bits of a 32x32 product, in two cycles, one operation per cycle.
+ *
+ * For a = a1*2^16 + a0 and b = b1*2^16 + b0:
+ *   a*b mod 2^32 = a0*b0 + 2^16*((a0*b1 + a1*b0) mod 2^16).
+ * a1*b1 starts at bit 32, so three 16x16 products are enough, and only the low
+ * half of two of them. The result is the same for signed and unsigned operands.
+ *
+ * Pipeline:
+ *   S0:      register the three products, formed from the unregistered inputs.
+ *   S_final: register their sum.
+ */
+module mul_low_half (
+    input logic i_clk,
+    input logic i_rst,
+    input logic i_valid_input,
+    input logic [31:0] i_operand_a,
+    input logic [31:0] i_operand_b,
+    output logic [31:0] o_product_low,
+    output logic o_valid_output
+);
+
+  (* use_dsp = "yes" *) logic [31:0] low_low_s0_reg;
+  (* use_dsp = "yes" *) logic [15:0] low_high_s0_reg;
+  (* use_dsp = "yes" *) logic [15:0] high_low_s0_reg;
+  logic vld_s0_reg;
+
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      vld_s0_reg     <= 1'b0;
+      o_valid_output <= 1'b0;
+    end else begin
+      vld_s0_reg     <= i_valid_input;
+      o_valid_output <= vld_s0_reg;
+    end
+  end
+
+  always_ff @(posedge i_clk) begin
+    low_low_s0_reg <= i_operand_a[15:0] * i_operand_b[15:0];
+    low_high_s0_reg <= 16'(i_operand_a[15:0] * i_operand_b[31:16]);
+    high_low_s0_reg <= 16'(i_operand_a[31:16] * i_operand_b[15:0]);
+    o_product_low <= {
+      low_low_s0_reg[31:16] + low_high_s0_reg + high_low_s0_reg, low_low_s0_reg[15:0]
+    };
+  end
+
+endmodule : mul_low_half

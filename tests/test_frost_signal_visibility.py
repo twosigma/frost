@@ -1792,6 +1792,7 @@ def _make_dry_run(tmp_path: Path, toplevel: str, *extra: str) -> str:
         "FROST_FULL_VISIBILITY",
         "FROST_HANG_PROBE",
         "FROST_RETIRE_TRACE",
+        "FROST_SIM_CXX",
         "FROST_VERILATOR_THREADS",
         "FROST_VERILATOR_EXTRA_ARGS",
     ):
@@ -2638,6 +2639,54 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
         )
         assert proc.returncode != 0
         assert expected in proc.stderr
+
+
+def test_compiler_choice_changes_only_the_compiler_flags(tmp_path: Path) -> None:
+    """Clang adds warning options to verilation and nothing to the simulator run."""
+    if not (shutil.which("clang++") and shutil.which("g++")):
+        pytest.skip("clang++ and g++ are not both on PATH")
+    clang_flags = [
+        "-CFLAGS",
+        "-Wno-unknown-warning-option",
+        "-CFLAGS",
+        "-Wno-parentheses-equality",
+    ]
+    for toplevel in ("frost", "cdb_arbiter"):
+        gcc = _make_dry_run(tmp_path, toplevel, "FROST_SIM_CXX=g++").split()
+        clang = _make_dry_run(tmp_path, toplevel, "FROST_SIM_CXX=clang++").split()
+        start = clang.index("-CFLAGS")
+        end = start + len(clang_flags)
+        assert clang[start:end] == clang_flags, toplevel
+        assert clang[:start] + clang[end:] == gcc, toplevel
+
+    # EXTRA_ARGS also reaches the simulator, so the flags must not be there.
+    build = tmp_path / "run_build"
+    build.mkdir()
+    (build / "Vtop.mk").write_text("", encoding="utf-8")
+    (build / "Vtop").write_text("", encoding="utf-8")
+    run = subprocess.run(
+        [
+            "make",
+            "--no-print-directory",
+            "-f",
+            str(ROOT / "tests" / "Makefile"),
+            f"ROOT={ROOT}",
+            "TOPLEVEL=frost",
+            f"SIM_BUILD={build}",
+            "NUMBER_OF_CPU_CORES=4",
+            *_ensure_verilator_stub_if_needed(tmp_path),
+            "FROST_SIM_CXX=clang++",
+            "results.xml",
+            "-n",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert f"{build}/Vtop " in run.stdout, run.stdout
+    assert not any(flag in run.stdout for flag in clang_flags), run.stdout
 
 
 def test_selective_visibility_error_message_and_probing_helpers(

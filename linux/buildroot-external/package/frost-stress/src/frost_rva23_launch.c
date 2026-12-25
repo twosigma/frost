@@ -81,27 +81,47 @@ static void file(const char *path)
     hex(data, n);
 }
 
-static void hash_file(const char *path, char value[65])
+static int hash_file_checked(const char *path, char value[65])
 {
     int fds[2];
     if (pipe(fds))
-        exit(2);
+        return -1;
     pid_t child = fork();
-    if (child < 0)
-        exit(2);
+    if (child < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
     if (!child) {
         alarm(10);
         close(fds[0]);
-        dup2(fds[1], STDOUT_FILENO);
+        if (dup2(fds[1], STDOUT_FILENO) < 0)
+            _exit(126);
         execlp("sha256sum", "sha256sum", "--", path, (char *) NULL);
         _exit(127);
     }
     close(fds[1]);
     value[64] = 0;
-    int status;
-    ssize_t n = read(fds[0], value, 64);
+    size_t got = 0;
+    while (got < 64) {
+        ssize_t n = read(fds[0], value + got, 64 - got);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        got += (size_t) n;
+    }
     close(fds[0]);
-    if (waitpid(child, &status, 0) != child || status || n != 64)
+    int status = 0;
+    pid_t waited;
+    while ((waited = waitpid(child, &status, 0)) < 0 && errno == EINTR)
+        ;
+    return waited != child || status || got != 64 ? -1 : 0;
+}
+
+static void hash_file(const char *path, char value[65])
+{
+    if (hash_file_checked(path, value))
         exit(2);
 }
 
@@ -218,11 +238,11 @@ static void discovery(const char *manifest)
 
 /* Hash the actual executable mappings of each binary at its first stop.
  * A musl loader and libc can name the same backing file. */
-static void libraries(const char *maps)
+static int libraries_checked(const char *maps)
 {
     FILE *f = fopen(maps, "r");
     if (!f)
-        exit(2);
+        return -1;
     char line[4096];
     int first = 1;
     fputs(",\"libraries\":[", stdout);
@@ -231,15 +251,25 @@ static void libraries(const char *maps)
         if (!path || !strstr(line, " r-x") || !strstr(path, ".so"))
             continue;
         path[strcspn(path, "\n")] = 0;
+        char value[65];
+        if (hash_file_checked(path, value)) {
+            fclose(f);
+            return -1;
+        }
         printf("%s[", first ? "" : ",");
         hex(path, strlen(path));
-        putchar(',');
-        digest(path);
-        putchar(']');
+        printf(",\"%s\"]", value);
         first = 0;
     }
     fclose(f);
     putchar(']');
+    return 0;
+}
+
+static void libraries(const char *maps)
+{
+    if (libraries_checked(maps))
+        exit(2);
 }
 
 static void child(const char *name, int id)
