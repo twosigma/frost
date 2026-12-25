@@ -17,6 +17,7 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_f2f_widen.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_sum.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_f2i.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_i2f.sv

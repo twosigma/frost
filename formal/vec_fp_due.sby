@@ -1,0 +1,63 @@
+[tasks]
+prove prove_mode paired
+cover cover_mode paired
+unpaired_prove prove_mode unpaired
+unpaired_cover cover_mode unpaired
+bf16_prove prove_mode bf16
+bf16_cover cover_mode bf16
+
+[options]
+prove_mode: mode prove
+prove_mode: depth 2
+cover_mode: mode cover
+cover_mode: depth 40
+timeout 300
+
+[engines]
+smtbmc boolector
+
+[script]
+paired: read_slang --single-unit --top vec_fp_exec -GVLEN=256 -GFP_ROLLING=1 -GDOT_PAIR=1 -GEXTERNAL_READ_MUX=1 -GVRF_REG_DATA=1 -GPREDECODED_OVERLAP=1 -GREGISTERED_HAZARD=1 -DSYNTHESIS --blackboxed-module vec_fp_lane --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv bf16_convert.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_due_formal.sv
+unpaired: read_slang --single-unit --top vec_fp_exec -GVLEN=256 -GFP_ROLLING=1 -GDOT_PAIR=0 -GEXTERNAL_READ_MUX=1 -GVRF_REG_DATA=1 -GPREDECODED_OVERLAP=1 -GREGISTERED_HAZARD=1 -DSYNTHESIS --blackboxed-module vec_fp_lane --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv bf16_convert.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_due_formal.sv
+bf16: read_slang --single-unit --top vec_fp_exec -GVLEN=256 -GFP_ROLLING=1 -GDOT_PAIR=1 -GEXTERNAL_READ_MUX=1 -GVRF_REG_DATA=1 -GPREDECODED_OVERLAP=1 -GREGISTERED_HAZARD=1 -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 --blackboxed-module vec_fp_lane --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv bf16_convert.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_due_formal.sv
+hierarchy -top vec_fp_exec
+script free_undefined.ys
+cutpoint -blackbox
+prep -top vec_fp_exec -flatten
+opt -keepdc -purge
+memory_map -keepdc
+opt -keepdc -purge
+select -assert-count 6 t:$check r:FLAVOR=assert %i
+select -assert-count 2 t:$check r:FLAVOR=assume %i
+select -assert-count 7 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f_widen.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fd_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_format_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_pair_queue.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+vec_fp_due_formal.sv
+free_undefined.ys
