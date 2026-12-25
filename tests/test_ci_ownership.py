@@ -82,6 +82,12 @@ LOCAL_GROUPS = {
         ),
         "vec_dot_fp_pair_sum",
     ],
+    "Integrated Matrix Extension state and config checks, an option that is off by default": [
+        "vec_vsetvl_test_zvvm_v128",
+        "vec_vsetvl_test_zvvm_v256",
+        "vec_cfg_unit_zvvm_v128",
+        "vec_cfg_unit_zvvm_v256",
+    ],
     "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",
         "platform_fetch_tier_span",

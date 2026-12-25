@@ -172,11 +172,12 @@ class ConfigWatch:
                 if pc == self.target:
                     assert allocated[pc] == int(idx.value) == 0 and self.killed
                     self.reuse = cycle
-            # vcfg_commit_t carries valid, vill, vtype, keep, vlmax and vl.
+            # vcfg_commit_t carries valid, vill, vtype, written, bs, altfmt_a,
+            # altfmt_b, keep, vlmax and vl.
             record = int(t.o_vcfg_commit.value)
-            if record >> 42:
+            if record >> 46:
                 assert not self.installed and cycle == self.retired + 1
-                assert record == (1 << 42) | (8 << 33) | (self.vl << 16) | self.vl
+                assert record == (1 << 46) | (8 << 37) | (self.vl << 16) | self.vl
                 self.installed = cycle
 
     def verify(self) -> None:

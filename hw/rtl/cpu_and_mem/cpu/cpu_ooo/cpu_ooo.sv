@@ -1380,6 +1380,9 @@ module cpu_ooo #(
   logic vec_vcfg_in_flight;
   logic [15:0] csr_vec_vl, csr_vec_vstart;
   logic [8:0] csr_vec_vtype;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [1:0] csr_vec_altfmt;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic vec_varith_commit;
   logic vec_vstore_commit;
   logic vec_vmem_fault_vstart_valid;
@@ -5601,6 +5604,7 @@ module cpu_ooo #(
       .i_vl_trim(vec_vl_trim),
       .o_vec_vl(csr_vec_vl),
       .o_vec_vtype(csr_vec_vtype),
+      .o_vec_altfmt(csr_vec_altfmt),
       .o_vec_vstart(csr_vec_vstart),
       .o_cbo_zero_illegal(csr_cbo_zero_illegal),
       .o_wrs_nto_illegal(csr_wrs_nto_illegal),
@@ -7372,6 +7376,21 @@ module cpu_ooo #(
   end
   if (riscv_pkg::VectorBf16Rolling && !VectorFpOptions) begin : gen_bad_bf16_rolling
     $fatal(1, "FROST_VECTOR_BF16_ROLLING=1 requires the vector unit at VLEN 256");
+  end
+  if (riscv_pkg::ZvvmState && !VECTOR) begin : gen_bad_zvvm_vector
+    $fatal(1, "FROST_VECTOR_ZVVM_* requires VECTOR=1");
+  end
+  if (riscv_pkg::ZvvmState && !(VLEN == 128 || VLEN == 256)) begin : gen_bad_zvvm_vlen
+    $fatal(1, "FROST_VECTOR_ZVVM_* requires VLEN 128 or 256");
+  end
+  if (riscv_pkg::VectorZvvmTile && !riscv_pkg::ZvvmLanded[0]) begin : gen_bad_zvvm_tile_unlanded
+    $fatal(1, "FROST_VECTOR_ZVVM_TILE=1 requires the tile load/store datapath");
+  end
+  if (riscv_pkg::VectorZvvmInt && !riscv_pkg::ZvvmLanded[1]) begin : gen_bad_zvvm_int_unlanded
+    $fatal(1, "FROST_VECTOR_ZVVM_INT=1 requires the integer matrix multiply datapath");
+  end
+  if (riscv_pkg::VectorZvvmBf16 && !riscv_pkg::ZvvmLanded[2]) begin : gen_bad_zvvm_bf16_unlanded
+    $fatal(1, "FROST_VECTOR_ZVVM_BF16=1 requires the BF16 matrix multiply datapath");
   end
   if (VECTOR) begin : gen_vector_unit
     if (DECODED_QUEUE_DEPTH == 0) begin : gen_vector_needs_queue

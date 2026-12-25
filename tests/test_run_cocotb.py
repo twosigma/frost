@@ -81,6 +81,13 @@ finally:
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
     from fpga.common.bf16 import Profile as Bf16Profile
+    from fpga.common.zvvm import (
+        SWITCHES as ZVVM_SWITCHES,
+        Profile as ZvvmProfile,
+        parse_verilator_switches as parse_zvvm_switches,
+        sync_cflags as sync_zvvm_cflags,
+        tokenize_verilator_args as tokenize_zvvm_args,
+    )
 finally:
     sys.path.pop(0)
 
@@ -435,6 +442,9 @@ def _bf16_defines(suffix: str, profile: Bf16Profile) -> tuple[str, ...]:
         if not (suffix.endswith("_default_half") and x.startswith("FROST_VECTOR_ZVFH="))
     )
 
+
+# Software tests whose C expectations adapt to FROST_VECTOR_ZVVM_STATE.
+ZVVM_STATE_APPS = frozenset({"vec_vsetvl_test", "vec_cfg_recovery_test"})
 
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
@@ -2120,6 +2130,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=512"),),
         include_in_pytest=False,
     ),
+    **{
+        f"vec_vsetvl_test_zvvm_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_vsetvl_test",
+            nic_mac_clocks=False,
+            description=(
+                f"vsetvl* with FROST_VECTOR_ZVVM_STATE=1 (vtype fields and trapped matrix/tile words) at VLEN {vlen}; CLI-only"
+            ),
+            verilator_extra_args=(
+                "-GVECTOR=1",
+                f"-GVLEN={vlen}",
+                "-DFROST_VECTOR_ZVVM_STATE=1",
+            ),
+            extra_env=(
+                ("EXTRA_CFLAGS", f"-DVEC_VLEN={vlen} -DFROST_VECTOR_ZVVM_STATE=1"),
+            ),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
+    },
     **{
         f"vec_bf16_test{suffix}_v256": CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
@@ -5087,6 +5118,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             unit_shard="f",
         )
         for vlen in (128, 256, 512)
+    },
+    **{
+        f"vec_cfg_unit_zvvm_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_cfg_unit",
+            hdl_toplevel_module="vec_cfg_unit",
+            description=(
+                f"All vset forms, Zvvm vtype upper fields, reserved bits, AVL, vill and VLMAX at VLEN {vlen}; CLI-only"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                f"-GVLEN={vlen}",
+                "-DFROST_VECTOR_ZVVM_STATE=1",
+            ),
+            extra_env=(("FROST_TEST_VLEN", str(vlen)),),
+            required_cases=("configuration_matrix",),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256)
     },
     "vec_div_lane": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_div_lane",
@@ -12067,7 +12116,33 @@ class CocotbRunner:
                     )
                 if name in os.environ and len(values) == 1:
                     arguments = f"{arguments} -D{name}={values[0]}".strip()
+        zvvm_explicit = parse_zvvm_switches(os.environ, arguments)
+        zvvm_in_args = parse_zvvm_switches({}, arguments)
+        for name, value in zvvm_explicit.items():
+            if name in os.environ and name not in zvvm_in_args:
+                arguments = f"{arguments} -D{name}={value}".strip()
         return arguments
+
+    def _zvvm_profile(self) -> ZvvmProfile:
+        """Resolve the effective Zvvm Profile once from runner, env, and raw args."""
+        arguments = self._raw_arguments()
+        vlen = (
+            int(os.environ["FROST_TEST_VLEN"], 0)
+            if "FROST_TEST_VLEN" in os.environ
+            else 256
+        )
+        vector = 0 if self.hdl_toplevel_module in {"frost", "cpu_ooo"} else 1
+        for argument in tokenize_zvvm_args(arguments):
+            if not argument.startswith("-G"):
+                continue
+            name, _, value = argument[2:].partition("=")
+            if name == "VLEN" and value:
+                vlen = int(value, 0)
+            elif name == "VECTOR" and value:
+                vector = int(value, 0)
+        return ZvvmProfile.from_runner(
+            os.environ, arguments, vector=bool(vector), vlen=vlen
+        )
 
     @cached_property
     def _ddr_profile(self) -> ddr_timing.Profile:
@@ -12198,6 +12273,17 @@ class CocotbRunner:
                     )
                     flags.append(f"-DSTREAM_LIMIT_CYCLES={budget}")
                 os.environ["EXTRA_CFLAGS"] = shlex.join(flags)
+            zvvm_profile = self._zvvm_profile()
+            caller_cflags = self._environment_before_overrides.get("EXTRA_CFLAGS")
+            if caller_cflags is not None:
+                sync_zvvm_cflags(zvvm_profile, caller_cflags, emit=False)
+            zvvm_cflags = sync_zvvm_cflags(
+                zvvm_profile,
+                os.environ.get("EXTRA_CFLAGS"),
+                emit=self.app_name in ZVVM_STATE_APPS,
+            )
+            if zvvm_cflags is not None:
+                os.environ["EXTRA_CFLAGS"] = zvvm_cflags
             return compile_app(
                 self.app_name,
                 verbose=True,
@@ -12410,6 +12496,20 @@ class CocotbRunner:
         environment_variables["FROST_VERILATOR_EXTRA_ARGS"] = (
             self._verilator_extra_args_string()
         )
+        zvvm_profile = self._zvvm_profile()
+        zvvm_explicit = parse_zvvm_switches(
+            environment_variables, environment_variables["FROST_VERILATOR_EXTRA_ARGS"]
+        )
+        if zvvm_profile.has_state or zvvm_explicit:
+            resolved_zvvm = {
+                "FROST_VECTOR_ZVVM_STATE": "1" if zvvm_profile.has_state else "0",
+                "FROST_VECTOR_ZVVM_TILE": "1" if zvvm_profile.tile else "0",
+                "FROST_VECTOR_ZVVM_INT": "1" if zvvm_profile.integer else "0",
+                "FROST_VECTOR_ZVVM_BF16": "1" if zvvm_profile.bf16 else "0",
+            }
+            for name in ZVVM_SWITCHES:
+                if name in zvvm_explicit or resolved_zvvm[name] == "1":
+                    environment_variables[name] = resolved_zvvm[name]
 
         if self.hdl_toplevel_module in ddr_timing.TOPS:
             profile = self._ddr_profile

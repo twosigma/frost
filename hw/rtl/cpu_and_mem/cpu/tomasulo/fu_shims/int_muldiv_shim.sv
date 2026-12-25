@@ -612,6 +612,9 @@ module int_muldiv_shim #(
   if (VECTOR) begin : gen_vcfg
     logic is_vcfg, vcfg_start, vcfg_kill;
     logic vill, rs1_x0;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic vcfg_written, vcfg_bs, vcfg_altfmt_a, vcfg_altfmt_b;
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [7:0] vtype;
     logic [15:0] vlmax, vl;
     assign is_vcfg = (i_rs_issue.op == riscv_pkg::VSETVLI) ||
@@ -629,43 +632,73 @@ module int_muldiv_shim #(
         .i_rs1_field(i_rs_issue.csr_imm),
         .o_vill     (vill),
         .o_vtype    (vtype),
+        .o_written  (vcfg_written),
+        .o_bs       (vcfg_bs),
+        .o_altfmt_a (vcfg_altfmt_a),
+        .o_altfmt_b (vcfg_altfmt_b),
         .o_rs1_x0   (rs1_x0),
         .o_vlmax    (vlmax),
         .o_vl       (vl)
     );
-    riscv_pkg::vcfg_record_t held_q;
-    assign vcfg_kill = held_q.valid && (i_flush || (i_flush_en && is_younger(
-        held_q.tag, i_flush_tag, i_rob_head_tag
+    logic held_valid_q;
+    logic [TagW-1:0] held_tag_q;
+    logic held_vill_q, held_rs1_x0_q;
+    logic [7:0] held_vtype_q;
+    logic [15:0] held_vlmax_q, held_vl_q;
+    logic [3:0] held_zvvm;
+    assign vcfg_kill = held_valid_q && (i_flush || (i_flush_en && is_younger(
+        held_tag_q, i_flush_tag, i_rob_head_tag
     )));
     always_ff @(posedge i_clk) begin
-      if (!i_rst_n) held_q.valid <= 1'b0;
-      else if (vcfg_kill || i_vcfg_accepted) held_q.valid <= 1'b0;
-      else if (vcfg_start) held_q.valid <= 1'b1;
-      if (vcfg_start && !held_q.valid) begin
-        held_q.tag <= i_rs_issue.rob_tag;
-        held_q.vill <= vill;
-        held_q.vtype <= vtype;
-        held_q.rs1_x0 <= rs1_x0;
-        held_q.vlmax <= vlmax;
-        held_q.vl <= vl;
+      if (!i_rst_n) held_valid_q <= 1'b0;
+      else if (vcfg_kill || i_vcfg_accepted) held_valid_q <= 1'b0;
+      else if (vcfg_start) held_valid_q <= 1'b1;
+      if (vcfg_start && !held_valid_q) begin
+        held_tag_q <= i_rs_issue.rob_tag;
+        held_vill_q <= vill;
+        held_vtype_q <= vtype;
+        held_rs1_x0_q <= rs1_x0;
+        held_vlmax_q <= vlmax;
+        held_vl_q <= vl;
       end
     end
-    assign vcfg_busy = held_q.valid;
-    assign o_vcfg_record = held_q;
+    if (riscv_pkg::ZvvmState) begin : gen_vcfg_zvvm
+      logic [3:0] held_zvvm_q;
+      always_ff @(posedge i_clk) begin
+        if (vcfg_start && !held_valid_q)
+          held_zvvm_q <= {vcfg_written, vcfg_bs, vcfg_altfmt_a, vcfg_altfmt_b};
+      end
+      assign held_zvvm = held_zvvm_q;
+    end else begin : gen_no_vcfg_zvvm
+      assign held_zvvm = 4'b0;
+    end
+    assign vcfg_busy = held_valid_q;
     always_comb begin
-      o_vcfg_fu_complete.valid     = held_q.valid;
-      o_vcfg_fu_complete.tag       = held_q.tag;
-      o_vcfg_fu_complete.value     = riscv_pkg::FLEN'(held_q.vl);
+      o_vcfg_record = '0;
+      o_vcfg_record.valid = held_valid_q;
+      o_vcfg_record.tag = held_tag_q;
+      o_vcfg_record.vill = held_vill_q;
+      o_vcfg_record.vtype = held_vtype_q;
+      o_vcfg_record.written = held_zvvm[3];
+      o_vcfg_record.bs = held_zvvm[2];
+      o_vcfg_record.altfmt_a = held_zvvm[1];
+      o_vcfg_record.altfmt_b = held_zvvm[0];
+      o_vcfg_record.rs1_x0 = held_rs1_x0_q;
+      o_vcfg_record.vlmax = held_vlmax_q;
+      o_vcfg_record.vl = held_vl_q;
+      o_vcfg_fu_complete.valid = held_valid_q;
+      o_vcfg_fu_complete.tag = held_tag_q;
+      o_vcfg_fu_complete.value = riscv_pkg::FLEN'(held_vl_q);
       o_vcfg_fu_complete.exception = 1'b0;
       o_vcfg_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
-      o_vcfg_fu_complete.fp_flags  = riscv_pkg::fp_flags_t'('0);
+      o_vcfg_fu_complete.fp_flags = riscv_pkg::fp_flags_t'('0);
     end
 `ifndef SYNTHESIS
 `ifndef FORMAL
     logic vcfg_reset_seen_q = 1'b0;
     always @(posedge i_clk) begin
       if (!i_rst_n) vcfg_reset_seen_q <= 1'b1;
-      if (vcfg_reset_seen_q && i_rst_n && is_vcfg && i_rs_issue.valid && held_q.valid)
+      if (vcfg_reset_seen_q && i_rst_n && is_vcfg && i_rs_issue.valid && held_valid_q)
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif

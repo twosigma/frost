@@ -8926,3 +8926,27 @@ coverage across every architecture:
 3. **Step 3 (promoting the secondary profile to Tier 0):** Swap `tier=0` and
    `tier=1` (and their `verilator_extra_args`) in `tests/ci_config.py` once the
    RTL default changes.
+
+## Integrated Matrix Extension (`Zvvm` 0.9.0) checks
+
+`tests/test_zvvm.py` checks the shared `fpga/common/zvvm.py` settings,
+complete accept/reject elaboration oracle across VLEN 128, 256, and 512,
+bit-exact `verif/models/zvvm_ref.py` reference, `CocotbRunner` and
+`build_step.tcl` switch validation, and `cpu_ooo` elaboration rejection checks.
+
+```sh
+./scripts/frost.py run python3 -m pytest -q tests/test_zvvm.py
+./scripts/frost.py cocotb vec_cfg_unit_zvvm_v256
+./scripts/frost.py formal --target zvvm_off_equiv
+./scripts/frost.py formal --target zvvm_decode_equiv
+```
+
+`vec_cfg_unit_zvvm_v128` and `vec_cfg_unit_zvvm_v256` exercise `vec_cfg_unit`
+with `FROST_VECTOR_ZVVM_STATE=1` (94 legal `vsetvl` encodings, 88 for
+immediate forms). `vec_vsetvl_test_zvvm_v128` and `vec_vsetvl_test_zvvm_v256`
+run `vec_vsetvl_test` with `FROST_VECTOR_ZVVM_STATE=1`, including the `vtype`
+field transitions and illegal-instruction traps on all matrix and tile words.
+`zvvm_off_equiv` compares the default-off modules against frozen baseline
+copies across VLEN 128, 256, and 512. `zvvm_decode_equiv` proves the package
+decode and legality predicates and the enabled `vec_cfg_unit`/`csr_file`
+`vtype` state rules.

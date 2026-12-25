@@ -65,6 +65,10 @@ module vec_vtype_tracker #(
       .i_rs1_field(5'd1),
       .o_vill     (imm_vill),
       .o_vtype    (imm_vtype),
+      .o_written  (),
+      .o_bs       (),
+      .o_altfmt_a (),
+      .o_altfmt_b (),
       .o_rs1_x0   (),
       .o_vlmax    (),
       .o_vl       ()

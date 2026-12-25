@@ -412,10 +412,11 @@ module csr_file #(
     // with i_varith_commit)
     input logic i_vl_trim_valid = 1'b0,
     input logic [15:0] i_vl_trim = '0,
-    // The architectural vl, vtype ({vill, vtype[7:0]}) and vstart, for the
-    // vector unit (zero without it)
+    // The architectural vl, vtype ({vill, vtype[7:0]}), Zvvm input formats
+    // ({altfmt_B, altfmt_A}) and vstart, for the vector unit (zero without it)
     output logic [15:0] o_vec_vl,
     output logic [8:0] o_vec_vtype,
+    output logic [1:0] o_vec_altfmt,
     output logic [15:0] o_vec_vstart,
 
     // Zicboz: cbo.zero is illegal in S without menvcfg.CBZE and in U without
@@ -1902,7 +1903,36 @@ module csr_file #(
     logic [7:0] vtype_low_q;
     logic [XLEN-1:0] vec_current_value, vec_new_value, vtype_value;
     logic vec_addr_writable;
-    assign vtype_value = {vill_q, 55'b0, vtype_low_q};
+    if (riscv_pkg::ZvvmState) begin : gen_zvvm_vtype
+      logic vtype_bs_q;
+      logic vtype_altfmt_a_q;
+      logic vtype_altfmt_b_q;
+      logic [2:0] vtype_lambda;
+      always_ff @(posedge i_clk) begin
+        if (i_rst) begin
+          vtype_bs_q       <= 1'b0;
+          vtype_altfmt_a_q <= 1'b0;
+          vtype_altfmt_b_q <= 1'b0;
+        end else if (i_vcfg_commit.valid) begin
+          if (i_vcfg_commit.vill) begin
+            vtype_bs_q       <= 1'b0;
+            vtype_altfmt_a_q <= 1'b0;
+            vtype_altfmt_b_q <= 1'b0;
+          end else if (i_vcfg_commit.written) begin
+            vtype_bs_q       <= i_vcfg_commit.bs;
+            vtype_altfmt_a_q <= i_vcfg_commit.altfmt_a;
+            vtype_altfmt_b_q <= i_vcfg_commit.altfmt_b;
+          end
+        end
+      end
+      assign vtype_lambda = vill_q ? 3'd0 : riscv_pkg::zvvm_lambda_code(vtype_low_q[5:3]);
+      assign vtype_value = vill_q ? {1'b1, {(XLEN - 1) {1'b0}}} :
+          {1'b0, vtype_lambda, vtype_bs_q, vtype_altfmt_a_q, vtype_altfmt_b_q, 49'b0, vtype_low_q};
+      assign o_vec_altfmt = vill_q ? 2'b00 : {vtype_altfmt_b_q, vtype_altfmt_a_q};
+    end else begin : gen_no_zvvm_vtype
+      assign vtype_value  = {vill_q, 55'b0, vtype_low_q};
+      assign o_vec_altfmt = 2'b00;
+    end
     assign o_vec_vl = 16'(vl_q);
     assign o_vec_vtype = {vill_q, vtype_low_q};
     assign o_vec_vstart = 16'(vstart_q);
@@ -2038,6 +2068,7 @@ module csr_file #(
     assign vec_read_value = '0;
     assign o_vec_vl = '0;
     assign o_vec_vtype = '0;
+    assign o_vec_altfmt = '0;
     assign o_vec_vstart = '0;
     assign o_vec_vxrm = '0;
     assign vec_csr_write = 1'b0;
@@ -3375,7 +3406,15 @@ module csr_file #(
         // vl and vtype were just reset (p_reset_vl_vtype).
       end else if ($past(VECTOR && i_vcfg_commit.valid)) begin
         p_vtype_vcfg :
-        assert (vec_vtype == {$past(i_vcfg_commit.vill), 55'b0, $past(i_vcfg_commit.vtype)});
+        assert (vec_vtype == (!riscv_pkg::ZvvmState ?
+            {$past(i_vcfg_commit.vill), 55'b0, $past(i_vcfg_commit.vtype)} :
+            $past(i_vcfg_commit.vill) ? {1'b1, {(XLEN - 1) {1'b0}}} :
+            {1'b0, riscv_pkg::zvvm_lambda_code($past(i_vcfg_commit.vtype[5:3])),
+             ($past(i_vcfg_commit.written) ?
+                 {$past(i_vcfg_commit.bs), $past(i_vcfg_commit.altfmt_a),
+                  $past(i_vcfg_commit.altfmt_b)} :
+                 $past(vec_vtype[59:57])),
+             49'b0, $past(i_vcfg_commit.vtype)}));
         if ($past(i_vcfg_commit.keep)) begin
           p_vl_vcfg_keep :
           assert (XLEN'(vec_vl) == (($past(

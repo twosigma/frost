@@ -2710,6 +2710,150 @@ package riscv_pkg;
     vector_bf16_bounds = (32'(vl) > limit) || (32'(start) >= limit);
   endfunction
 
+  // Integrated Matrix Extension (Zvvm 0.9.0) switches. Each switch accepts
+  // only the literal 0 or 1 and defaults to 0.
+`ifdef FROST_VECTOR_ZVVM_STATE
+  localparam bit ZvvmStateValue0Bit = 1'b0;
+  localparam bit ZvvmStateValue1Bit = 1'b1;
+  `define FROST_ZVVM_STATE_LITERAL(x) ZvvmStateValue``x``Bit
+  localparam bit VectorZvvmState = `FROST_ZVVM_STATE_LITERAL(`FROST_VECTOR_ZVVM_STATE);
+  `undef FROST_ZVVM_STATE_LITERAL
+`else
+  localparam bit VectorZvvmState = 1'b0;
+`endif
+
+`ifdef FROST_VECTOR_ZVVM_TILE
+  localparam bit ZvvmTileValue0Bit = 1'b0;
+  localparam bit ZvvmTileValue1Bit = 1'b1;
+  `define FROST_ZVVM_TILE_LITERAL(x) ZvvmTileValue``x``Bit
+  localparam bit VectorZvvmTile = `FROST_ZVVM_TILE_LITERAL(`FROST_VECTOR_ZVVM_TILE);
+  `undef FROST_ZVVM_TILE_LITERAL
+`else
+  localparam bit VectorZvvmTile = 1'b0;
+`endif
+
+`ifdef FROST_VECTOR_ZVVM_INT
+  localparam bit ZvvmIntValue0Bit = 1'b0;
+  localparam bit ZvvmIntValue1Bit = 1'b1;
+  `define FROST_ZVVM_INT_LITERAL(x) ZvvmIntValue``x``Bit
+  localparam bit VectorZvvmInt = `FROST_ZVVM_INT_LITERAL(`FROST_VECTOR_ZVVM_INT);
+  `undef FROST_ZVVM_INT_LITERAL
+`else
+  localparam bit VectorZvvmInt = 1'b0;
+`endif
+
+`ifdef FROST_VECTOR_ZVVM_BF16
+  localparam bit ZvvmBf16Value0Bit = 1'b0;
+  localparam bit ZvvmBf16Value1Bit = 1'b1;
+  `define FROST_ZVVM_BF16_LITERAL(x) ZvvmBf16Value``x``Bit
+  localparam bit VectorZvvmBf16 = `FROST_ZVVM_BF16_LITERAL(`FROST_VECTOR_ZVVM_BF16);
+  `undef FROST_ZVVM_BF16_LITERAL
+`else
+  localparam bit VectorZvvmBf16 = 1'b0;
+`endif
+
+  // Common vtype state exists when any matrix switch is enabled.
+  localparam bit ZvvmState = VectorZvvmState || VectorZvvmTile || VectorZvvmInt || VectorZvvmBf16;
+  // Implemented datapath mask: bit 0 tile, bit 1 integer multiply, bit 2 BF16 multiply.
+  localparam logic [2:0] ZvvmLanded = 3'b000;
+  localparam bit ZvvmTileEnabled = VectorZvvmTile && ZvvmLanded[0];
+  localparam bit ZvvmIntEnabled = VectorZvvmInt && ZvvmLanded[1];
+  localparam bit ZvvmBf16Enabled = VectorZvvmBf16 && ZvvmLanded[2];
+
+  // Supported Zvvm lambda code for each legal SEW: 4, 2, 1, 1 -> codes 3, 2, 1, 1.
+  function automatic logic [2:0] zvvm_lambda_code(input logic [2:0] vsew);
+    case (vsew)
+      3'd0:       zvvm_lambda_code = 3'd3;
+      3'd1:       zvvm_lambda_code = 3'd2;
+      3'd2, 3'd3: zvvm_lambda_code = 3'd1;
+      default:    zvvm_lambda_code = 3'd0;
+    endcase
+  endfunction
+
+  // Zvvm 0.9.0 matrix multiply-accumulate encodings (opcode 0x57, vm = 1).
+  function automatic logic vector_matrix_ok(input logic [31:0] insn, input logic int_enabled,
+                                            input logic bf16_enabled);
+    logic [5:0] f6;
+    logic [2:0] f3;
+    f6 = insn[31:26];
+    f3 = insn[14:12];
+    vector_matrix_ok = (insn[6:0] == 7'h57) && insn[25] &&
+        ((int_enabled && (f3 == 3'b000) &&
+          ((f6 == 6'h39) || (f6 == 6'h3a) || (f6 == 6'h3b))) ||
+         (bf16_enabled && (f3 == 3'b001) && (f6 == 6'h15)));
+  endfunction
+
+  // Zvvm 0.9.0 tile load/store encodings (opcodes 0x07/0x27, width 111, mew 1, bit 27 0).
+  function automatic logic vector_tile_ok(input logic [31:0] insn, input logic tile_enabled);
+    vector_tile_ok = tile_enabled &&
+        ((insn[6:0] == 7'h07) || (insn[6:0] == 7'h27)) &&
+        (insn[14:12] == 3'b111) && (insn[28:27] == 2'b10);
+  endfunction
+
+  // Committed-state head check for matrix compute: vstart = 0, VL a multiple
+  // of LMUL, and both altfmt bits set for vfwmmacc.vv.
+  function automatic logic matrix_head_illegal(input logic [31:0] insn, input logic [2:0] vl_low,
+                                               input logic [1:0] lmul_low,
+                                               input logic start_nonzero, input logic [1:0] altfmt);
+    logic [2:0] div_mask;
+    div_mask = {lmul_low == 2'd3, lmul_low >= 2'd2, lmul_low >= 2'd1};
+    matrix_head_illegal = start_nonzero || (|(vl_low & div_mask)) ||
+        ((insn[14:12] == 3'b001) && (altfmt != 2'b11));
+  endfunction
+
+  // Matrix compute dispatch legality reference (independent of VL): VLEN 128
+  // or 256, !vill, SEW 32, integer LMUL, aligned A/B (LMUL) and C (VLEN/32),
+  // C disjoint from A and B (using max(EMUL_C, LMUL)), and vstart = 0.
+  function automatic logic vector_matrix_illegal(input logic [8:0] vt, input logic [31:0] insn,
+                                                 input int unsigned vlen,
+                                                 input logic start_nonzero);
+    int unsigned ec, p0, ov;
+    logic [4:0] vd, vs1, vs2;
+    logic [4:0] ec_mask, p0_mask;
+    ec = (vlen == 128) ? 2 : 3;
+    p0 = int'(vt[1:0]);
+    ov = (ec > p0) ? ec : p0;
+    vd = insn[11:7];
+    vs1 = insn[19:15];
+    vs2 = insn[24:20];
+    ec_mask = 5'((1 << ec) - 1);
+    p0_mask = 5'((1 << p0) - 1);
+    vector_matrix_illegal = (vlen != 128 && vlen != 256) ||
+        vt[8] || (vt[5:3] != 3'd2) || vt[2] || start_nonzero ||
+        (|(vd & ec_mask)) || (|(vs1 & p0_mask)) || (|(vs2 & p0_mask)) ||
+        ((vd >> ov) == (vs1 >> ov)) || ((vd >> ov) == (vs2 >> ov));
+  endfunction
+
+  // Tile load/store legality reference: VLEN 128 or 256, !vill, SEW 8..64,
+  // integer LMUL, lambda override 0 or supported code, VL a multiple of
+  // lambda * LMUL, aligned vd/vs3, and no masked load targeting v0 (masked
+  // stores from v0 are legal).
+  function automatic logic vector_tile_illegal(input logic [8:0] vt, input logic [31:0] insn,
+                                               input int unsigned vlen, input logic [15:0] vl);
+    logic [2:0] vsew, vlmul, lam_code, override_code, lam_log2;
+    logic [1:0] p0;
+    logic [3:0] group_log2;
+    logic [4:0] vd, p0_mask;
+    logic [15:0] ls_mask;
+    logic is_load, vm;
+    vsew = vt[5:3];
+    vlmul = vt[2:0];
+    p0 = vlmul[1:0];
+    lam_code = zvvm_lambda_code(vsew);
+    override_code = insn[31:29];
+    lam_log2 = (vsew == 3'd0) ? 3'd2 : (vsew == 3'd1) ? 3'd1 : 3'd0;
+    group_log2 = {1'b0, lam_log2} + {2'b0, p0};
+    vd = insn[11:7];
+    p0_mask = 5'((1 << p0) - 1);
+    ls_mask = 16'((17'd1 << group_log2) - 17'd1);
+    is_load = insn[6:0] == 7'h07;
+    vm = insn[25];
+    vector_tile_illegal = (vlen != 128 && vlen != 256) ||
+        vt[8] || vsew[2] || vlmul[2] ||
+        ((override_code != 3'd0) && (override_code != lam_code)) ||
+        (|(vl & ls_mask)) || (|(vd & p0_mask)) || (is_load && !vm && (vd == 5'd0));
+  endfunction
+
   // Instruction-only vector exception classes used by the equivalence checks.
   // Dispatch samples vill, LMUL legality and vstart from the current state.
   // Bits 0/1/2 request vill/arithmetic/nonzero-vstart checks respectively.
@@ -3593,8 +3737,12 @@ package riscv_pkg;
     logic                             valid;
     logic [ReorderBufferTagWidth-1:0] tag;
     logic                             vill;
-    logic [7:0]                       vtype;   // vma, vta, vsew, vlmul (0 when vill)
-    logic                             rs1_x0;  // vsetvli/vsetvl with rs1 = x0
+    logic [7:0]                       vtype;     // vma, vta, vsew, vlmul (0 when vill)
+    logic                             written;   // vsetvl wrote Zvvm upper vtype fields
+    logic                             bs;        // vtype[59]
+    logic                             altfmt_a;  // vtype[58]
+    logic                             altfmt_b;  // vtype[57]
+    logic                             rs1_x0;    // vsetvli/vsetvl with rs1 = x0
     logic [15:0]                      vlmax;
     logic [15:0]                      vl;
   } vcfg_record_t;
@@ -3606,6 +3754,10 @@ package riscv_pkg;
     logic        valid;
     logic        vill;
     logic [7:0]  vtype;
+    logic        written;
+    logic        bs;
+    logic        altfmt_a;
+    logic        altfmt_b;
     logic        keep;
     logic [15:0] vlmax;
     logic [15:0] vl;

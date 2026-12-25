@@ -78,11 +78,31 @@ static void check(const char *name, unsigned long got, unsigned long want)
 }
 
 /* Reference: VLMAX for a vtype, 0 when it is illegal (vill). */
+#if defined(FROST_VECTOR_ZVVM_STATE) && FROST_VECTOR_ZVVM_STATE
+static unsigned long g_zvvm_fmt;
+
+static unsigned long ref_zvvm_lambda(unsigned long vsew)
+{
+    if (vsew == 0)
+        return 3ul;
+    if (vsew == 1)
+        return 2ul;
+    if (vsew <= 3)
+        return 1ul;
+    return 0ul;
+}
+#endif
+
 static unsigned long ref_vlmax(unsigned long vtype)
 {
     unsigned long vsew = (vtype >> 3) & 7, vlmul = vtype & 7;
+#if defined(FROST_VECTOR_ZVVM_STATE) && FROST_VECTOR_ZVVM_STATE
+    if ((vtype & ~((0x3ful << 57) | 0xfful)) != 0)
+        return 0;
+#else
     if (vtype >> 8)
         return 0;
+#endif
     if (vlmul == 4 || vsew > 3)
         return 0;
     unsigned long sew = 8ul << vsew;
@@ -97,7 +117,14 @@ static unsigned long ref_vlmax(unsigned long vtype)
 
 static unsigned long ref_vtype(unsigned long vtype)
 {
+#if defined(FROST_VECTOR_ZVVM_STATE) && FROST_VECTOR_ZVVM_STATE
+    if (!ref_vlmax(vtype))
+        return VILL;
+    unsigned long vsew = (vtype >> 3) & 7;
+    return (ref_zvvm_lambda(vsew) << 60) | (g_zvvm_fmt << 57) | (vtype & 0xff);
+#else
     return ref_vlmax(vtype) ? (vtype & 0xff) : VILL;
+#endif
 }
 
 static unsigned long min_ul(unsigned long a, unsigned long b)
@@ -139,6 +166,9 @@ static unsigned long do_vsetvl(unsigned long avl, unsigned long vtype)
                      : "=r"(rd)
                      : "r"(avl), "r"(vtype)
                      : "memory");
+#if defined(FROST_VECTOR_ZVVM_STATE) && FROST_VECTOR_ZVVM_STATE
+    g_zvvm_fmt = ref_vlmax(vtype) ? ((vtype >> 57) & 7ul) : 0ul;
+#endif
     return rd;
 }
 
@@ -184,7 +214,7 @@ static void reserved_vset_encodings(void)
     check("reserved vset opcode mtval", g_tval, reserved);
     check("reserved vset opcode preserves rd", rd, 0x1234);
     check("reserved vset opcode preserves vl", read_vl(), 4);
-    check("reserved vset opcode preserves vtype", read_vtype(), 0);
+    check("reserved vset opcode preserves vtype", read_vtype(), ref_vtype(0));
     check("reserved vset opcode preserves vstart", read_vstart(), 1);
     check("reserved vset opcode preserves vcsr", csr_read(vcsr), 5);
     check("reserved vset opcode preserves vxsat", csr_read(vxsat), 1);
@@ -289,7 +319,8 @@ int main(void)
     const unsigned long reserved[] = {0x100, 0x118, 1ul << 31, 1ul << 62, VILL, VILL | 0x18};
     for (unsigned i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++) {
         unsigned long rd = do_vsetvl(5, reserved[i]);
-        check_state("vsetvl reserved bits", rd, 0, reserved[i]);
+        unsigned long want_vl = min_ul(5, ref_vlmax(reserved[i]));
+        check_state("vsetvl reserved bits", rd, want_vl, reserved[i]);
         checked++;
     }
     uart_printf("vsetvl cases %lu\n", checked);
@@ -334,7 +365,7 @@ int main(void)
     check_state("keep setup", do_vsetvl(3, 0x010), 3, 0x010);
     __asm__ volatile(".insn i 0x57, 7, x0, x0, 0x00f" ::: "memory");
     check("keep vl", read_vl(), 3);
-    check("keep e16 mf2", read_vtype(), 0x00f);
+    check("keep e16 mf2", read_vtype(), ref_vtype(0x00f));
 
     /* FROST policy for reserved x0,x0 changes of VLMAX. */
     {
@@ -344,7 +375,7 @@ int main(void)
         check_state("FROST keep setup", rd, big, 0x013);
         __asm__ volatile(".insn i 0x57, 7, x0, x0, 0x010" ::: "memory"); /* e32 m1 */
         check("keep shrinks vl", read_vl(), min_ul(big, ref_vlmax(0x010)));
-        check("keep vtype", read_vtype(), 0x010);
+        check("keep vtype", read_vtype(), ref_vtype(0x010));
         __asm__ volatile(".insn i 0x57, 7, x0, x0, 0x013" ::: "memory");
         check("keep holds vl", read_vl(), ref_vlmax(0x010));
         /* keep with an illegal vtype gives vl 0 and vill */
@@ -371,7 +402,7 @@ int main(void)
         check("back-to-back t4", e8, ref_vlmax(0x000));
         check("back-to-back t5", e64, ref_vlmax(0x018));
         check("dependent rd sum", sum, ref_vlmax(0x008) + ref_vlmax(0x000) + ref_vlmax(0x018));
-        check("last vtype wins", read_vtype(), 0x018);
+        check("last vtype wins", read_vtype(), ref_vtype(0x018));
     }
 
     /* The register fields that are immediates in vsetvli (bits 24:20, part of
@@ -423,6 +454,49 @@ int main(void)
     check("VS Dirty after vsetvl", csr_read(mstatus) & MSTATUS_VS, VS_DIRTY);
     check("no other traps", g_traps, 3);
     reserved_vset_encodings();
+#if defined(FROST_VECTOR_ZVVM_STATE) && FROST_VECTOR_ZVVM_STATE
+    /* Zvvm 0.9.0 named vtype sequence and trapped matrix/tile encodings. */
+    {
+        unsigned long rd;
+        __asm__ volatile(".insn i 0x57, 7, %0, x0, 0x010" : "=r"(rd)::"memory");
+        check("zvvm seq 1", read_vtype(), 0x1000000000000010ul);
+        do_vsetvl(4, 0x6c00000000000010ul);
+        check("zvvm seq 2", read_vtype(), 0x1c00000000000010ul);
+        __asm__ volatile(".insn i 0x57, 7, %0, x1, %1" : "=r"(rd) : "i"(0x00f - 0x400) : "memory");
+        check("zvvm seq 3", read_vtype(), 0x2c0000000000000ful);
+        do_vsetvl(4, (1ul << 56) | 0x10ul);
+        check("zvvm seq 4", read_vtype(), VILL);
+        __asm__ volatile(".insn i 0x57, 7, %0, x0, 0x000" : "=r"(rd)::"memory");
+        check("zvvm seq 5", read_vtype(), 0x3000000000000000ul);
+        do_vsetvl(4, 0x0600000000000010ul);
+        check("zvvm seq 6", read_vtype(), 0x1600000000000010ul);
+        do_vsetvl(4, (1ul << 8) | 0x10ul);
+        check("zvvm seq 7", read_vtype(), VILL);
+        __asm__ volatile(".insn i 0x57, 7, %0, x0, 0x010" : "=r"(rd)::"memory");
+        check("zvvm seq 8", read_vtype(), 0x1000000000000010ul);
+
+        /* All matrix and tile encodings must trap when only state is enabled. */
+#define CHECK_ZVVM_TRAP(label, word)                                                               \
+    do {                                                                                           \
+        unsigned long pc, before = g_traps;                                                        \
+        g_cause = g_epc = g_tval = ~0ul;                                                           \
+        __asm__ volatile("lla %0, 1f\n1: .word %1" : "=r"(pc) : "i"(word) : "memory");             \
+        check(label " traps", g_traps - before, 1);                                                \
+        check(label " cause", g_cause, 2);                                                         \
+        check(label " epc", g_epc, pc);                                                            \
+        check(label " tval", g_tval, (unsigned long) (word));                                      \
+    } while (0)
+        CHECK_ZVVM_TRAP("vwmmacc.vv", 0xe6410457u);
+        CHECK_ZVVM_TRAP("vqmmacc.vv", 0xea410457u);
+        CHECK_ZVVM_TRAP("v8wmmacc.vv", 0xee410457u);
+        CHECK_ZVVM_TRAP("vfwmmacc.vv", 0x56411457u);
+        CHECK_ZVVM_TRAP("vmtl.v", 0x12b57107u);
+        CHECK_ZVVM_TRAP("vmts.v", 0x12b57127u);
+        CHECK_ZVVM_TRAP("vmttl.v", 0x16b57107u);
+        CHECK_ZVVM_TRAP("vmtts.v", 0x16b57127u);
+#undef CHECK_ZVVM_TRAP
+    }
+#endif
 
     uart_printf(g_ok ? "<<PASS>>\n" : "<<FAIL>>\n");
     for (;;) {

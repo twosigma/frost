@@ -58,7 +58,11 @@ int main(void)
     VT_EQ(t1, 0x55, "wrong path vsetvl");
     VT_EQ(consumer, t0 + 1, "correct path consumer");
     VT_EQ(vl, t0, "vl");
+#if defined(FROST_VECTOR_ZVVM_STATE) && FROST_VECTOR_ZVVM_STATE
+    VT_EQ(vtype, (2ul << 60) | 8ul, "e16,m1");
+#else
     VT_EQ(vtype, 8, "e16,m1");
+#endif
     VT_EQ(start, 0, "vstart");
     VT_EQ((status >> 9) & 3, 3, "VS Dirty");
     return vt_finish("vec_cfg_recovery_test");

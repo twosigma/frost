@@ -42,6 +42,10 @@ module vec_cfg_unit #(
     input  logic                 [     4:0] i_rs1_field,  // rs1 number, or vsetivli's AVL
     output logic                            o_vill,
     output logic                 [     7:0] o_vtype,      // vma, vta, vsew, vlmul; 0 when vill
+    output logic                            o_written,    // legal vsetvl with ZvvmState enabled
+    output logic                            o_bs,         // vtype[59] when o_written
+    output logic                            o_altfmt_a,   // vtype[58] when o_written
+    output logic                            o_altfmt_b,   // vtype[57] when o_written
     output logic                            o_rs1_x0,     // vsetvli/vsetvl with rs1 = x0
     output logic                 [    15:0] o_vlmax,
     output logic                 [    15:0] o_vl
@@ -69,10 +73,26 @@ module vec_cfg_unit #(
       3'b111:  illegal = vsew > 3'd2;  // LMUL 1/2
       default: illegal = vsew > 3'd3;  // LMUL 1 to 8: SEW up to 64
     endcase
-    illegal = illegal || (vtype_full[XLEN-1:8] != '0);
+    // With ZvvmState enabled, vsetvl accepts bits 62:57 (lambda, bs,
+    // altfmt_A, altfmt_B); bit 63 and bits 56:8 (including bit 8) still set
+    // vill. Immediate forms zero-extend 10 or 11 bits, so bits 10:8 stay
+    // illegal for vsetvli and vsetivli.
+    if (riscv_pkg::ZvvmState) begin
+      illegal = illegal || vtype_full[XLEN-1] || (vtype_full[56:8] != '0);
+      o_written = !illegal && (i_op == riscv_pkg::VSETVL);
+      o_bs = o_written ? vtype_full[59] : 1'b0;
+      o_altfmt_a = o_written ? vtype_full[58] : 1'b0;
+      o_altfmt_b = o_written ? vtype_full[57] : 1'b0;
+    end else begin
+      illegal = illegal || (vtype_full[XLEN-1:8] != '0);
+      o_written = 1'b0;
+      o_bs = 1'b0;
+      o_altfmt_a = 1'b0;
+      o_altfmt_b = 1'b0;
+    end
     // VLMAX = 2^(log2 VLEN - (vsew + 3) + lmul_shift); legal settings keep
     // the exponent at least log2(VLEN) - 6.
-    vlmax   = '0;
+    vlmax = '0;
     if (!illegal) begin
       unique case (vlmul)
         3'b101:  vlmax = 16'(VLEN) >> (vsew + 3'd6);
