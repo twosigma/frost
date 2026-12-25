@@ -132,3 +132,84 @@ def test_firmware_checks_inputs_on_every_make(
         if check_count == 2:
             assert firmware.stat().st_mtime_ns == previous_mtime
         previous_mtime = firmware.stat().st_mtime_ns
+
+
+def test_image_repacks_when_the_dot4_switch_changes(tmp_path: Path) -> None:
+    """A changed FROST_VECTOR_DOT4 repacks the device tree; the same one reuses it."""
+    root = Path(__file__).resolve().parents[1]
+    shutil.copy2(root / "sw/apps/opensbi_smoke/Makefile", tmp_path / "Makefile")
+    (tmp_path / "payload.bin").write_bytes(b"data")
+    (tmp_path / "firmware.bin").write_bytes(b"firm")
+    # The real packer assembles its boot shim with these cross tools. The shim's
+    # bytes do not matter here, so stand-ins write placeholders.
+    for name, script in (
+        (
+            "shim-gcc",
+            "#!/bin/sh\n"
+            'while [ "$#" -gt 1 ]; do\n'
+            '    if [ "$1" = -o ]; then echo shim > "$2"; exit 0; fi\n'
+            "    shift\n"
+            "done\n"
+            "exit 1\n",
+        ),
+        ("shim-objcopy", '#!/bin/sh\ncp "$3" "$4"\n'),
+    ):
+        (tmp_path / name).write_text(script)
+        (tmp_path / name).chmod(0o755)
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("FROST_", "MAKE", "MFLAGS"))
+        and key not in {"FPGA_CPU_CLK_FREQ", "RISCV_PREFIX"}
+    }
+    command = [
+        "make",
+        "--no-print-directory",
+        "-o",
+        "payload.bin",
+        "-o",
+        str(tmp_path / "firmware.bin"),
+        f"FROST_ROOT={root}",
+        "FROST_LINUX_VECTOR=1",
+        f"FW_BIN={tmp_path / 'firmware.bin'}",
+        f"RISCV_PREFIX={tmp_path / 'shim-'}",
+        "sw_ddr.mem",
+    ]
+    dot_names = {"zvqdotq", "zvdot4a8i"}
+
+    def build(switch: str | None) -> tuple[int, bytes]:
+        """Run make with the switch and check both ISA properties of the tree."""
+        setting = {} if switch is None else {"FROST_VECTOR_DOT4": switch}
+        result = subprocess.run(
+            command,
+            cwd=tmp_path,
+            env={**environment, **setting},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        for name, separator in (("riscv,isa", "_"), ("riscv,isa-extensions", None)):
+            value = subprocess.run(
+                ["fdtget", "-t", "s", "frost.dtb", "/cpus/cpu@0", name],
+                cwd=tmp_path,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            ).stdout.strip()
+            claimed = dot_names & set(value.split(separator))
+            assert claimed == (set() if switch == "0" else dot_names), name
+        image = tmp_path / "sw_ddr.mem"
+        return image.stat().st_mtime_ns, image.read_bytes()
+
+    default = build(None)
+    assert build(None) == default
+    off = build("0")  # unset to 0
+    assert off[0] != default[0] and off[1] != default[1]
+    assert build("0") == off
+    on = build("1")  # 0 to 1
+    assert on[0] != off[0] and on[1] == default[1]
+    assert build("1") == on
+    off_again = build("0")  # 1 to 0
+    assert off_again[0] != on[0] and off_again[1] == off[1]
