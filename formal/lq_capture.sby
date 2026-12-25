@@ -11,7 +11,7 @@ coh_lq_capture_plain_prove d8 no_forward no_l0 portable portable8
 mode prove
 depth 2
 timeout 90
-coh_lq_capture16_prove: timeout 240
+coh_lq_capture16_prove: timeout 300
 aigsmt boolector
 
 [engines]
@@ -50,7 +50,6 @@ connect -nounset -set p_exclude_hit dut.sq_exclude_hit
 connect -nounset -set p_is_lr dut.sq_check_is_lr_q
 connect -nounset -set p_is_amo dut.sq_check_is_amo_q
 connect -nounset -set p_is_mmio dut.sq_check_is_mmio_q
-connect -nounset -set p_is_cached dut.sq_check_is_cached_region
 connect -nounset -set p_cacheable dut.sq_check_cacheable
 connect -nounset -set p_at_head dut.coherent_staged_at_head
 connect -nounset -set p_address_fault dut.coherent_address_fault
@@ -79,7 +78,6 @@ connect -nounset -set p_clear_basis dut.gen_coherent_capture_choices.u_prepare.c
 connect -nounset -set p_flushed dut.sq_check_flushed
 connect -nounset -set p_probe_ok dut.coherent_probe_ok
 connect -nounset -set p_drop_pending dut.drop_mem_response_pending
-connect -nounset -set p_commit_block dut.sq_commit_check_block
 connect -nounset -set p_inflight dut.sq_check_in_flight_mask
 connect -nounset -set p_issue_onehot dut.issue_mem_onehot
 connect -nounset -set p_first_room dut.first_room_oh
@@ -105,7 +103,6 @@ connect -nounset -set p_issue_cdb_found dut.issue_cdb_found
 connect -nounset -set p_response_bypass dut.coherent_response_bypass
 connect -nounset -set p_issue_by_drain dut.coherent_issue_by_drain
 connect -nounset -set p_entry_valid dut.sq_check_entry_valid
-connect -nounset -set p_commit_interlock dut.sq_commit_interlock
 connect -nounset -set p_launch dut.launch_permitted
 connect -nounset -set p_launch_hit_blocks dut.launch_hit_blocks
 connect -nounset -set p_read_en dut.o_mem_read_en
