@@ -544,3 +544,285 @@ async def group_boundaries(dut: Any) -> None:
         ), key
         bins.check(key, memory[vd], model.regs[vd])
     bins.report()
+
+
+@cocotb.test()
+async def stream_bypass_hazards(dut: Any) -> None:
+    """Verify streaming bypass across e32, wide SHA-512, carry, 3-op WAW+RAW, and VRF_REG_DATA=0."""
+    vlen = len(dut.o_wdata)
+    reg_data = int(dut.VRF_REG_DATA.value) == 1
+    model = Model(vlen)
+    memory, writes = await start_ports(dut)
+    rng = random.Random(9137 + vlen + int(reg_data))
+
+    def encode_op(
+        name: str,
+        vd: int,
+        vs2: int,
+        vs1: int = 0,
+        vm: int = 1,
+        f3: int | None = None,
+        sub: int | None = None,
+    ) -> tuple[int, int, int, int]:
+        spec_map = {
+            "EM": (0x28, 2, 2, 0x77),
+            "EF": (0x28, 3, 2, 0x77),
+            "KF1": (0x22, 1, 2, 0x77),
+            "GHSH": (0x2C, None, 2, 0x77),
+            "MS": (0x2D, None, 2, 0x77),
+            "CL": (0x2F, None, 2, 0x77),
+            "CH": (0x2E, None, 2, 0x77),
+            "clmul": (12, None, 2, 0x57),
+            "clmulh": (13, None, 2, 0x57),
+        }
+        f6, def_sub, def_f3, opcode = spec_map[name]
+        used_f3 = def_f3 if f3 is None else f3
+        used_sub = def_sub if sub is None else sub
+        field = vs1 if used_sub is None else used_sub
+        insn = (
+            f6 << 26
+            | vm << 25
+            | vs2 << 20
+            | field << 15
+            | used_f3 << 12
+            | vd << 7
+            | opcode
+        )
+        return insn, f6, used_f3, used_sub or 0
+
+    async def run_sequence(
+        ops: list[
+            tuple[int, str, int, int, int, int, int, int, int, int | None, int | None]
+        ],
+        *,
+        expect_byp_pattern: tuple[int, int] | None = None,
+    ) -> bool:
+        """Issue (delay, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub) and check VRF."""
+        for r in range(32):
+            memory[r] = model.regs[r] = rng.getrandbits(vlen)
+        writes.clear()
+        saw_pattern = False
+        cycle = 0
+        next_issue = 0
+        issue_times: list[int] = []
+        t = 0
+        for idx, (delay, *_) in enumerate(ops):
+            t = 0 if idx == 0 else t + delay
+            issue_times.append(t)
+        scalars = [rng.getrandbits(64) for _ in ops]
+        for idx, (_, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub) in enumerate(ops):
+            _, f6, used_f3, used_sub = encode_op(name, vd, vs2, vs1, vm, f3, sub)
+            execute(
+                model,
+                name,
+                sew,
+                vl,
+                start,
+                vm,
+                vd,
+                vs2,
+                vs1,
+                scalars[idx],
+                f6,
+                used_f3,
+                used_sub,
+            )
+        for _ in range(400):
+            if next_issue < len(ops) and cycle == issue_times[next_issue]:
+                _, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub = ops[next_issue]
+                insn, _, _, _ = encode_op(name, vd, vs2, vs1, vm, f3, sub)
+                assert int(dut.o_idle.value) or int(dut.o_stream_ready.value), (
+                    f"op {next_issue} ({name}) not accepted at cycle {cycle}"
+                )
+                dut.i_insn.value = insn
+                dut.i_sew.value = sew.bit_length() - 4
+                dut.i_vl.value = vl
+                dut.i_vstart.value = start
+                dut.i_scalar.value = scalars[next_issue]
+                dut.i_valid.value = 1
+                next_issue += 1
+            else:
+                dut.i_valid.value = 0
+            await FallingEdge(dut.i_clk)
+            if expect_byp_pattern is not None and int(dut.launch.value):
+                port, pat = expect_byp_pattern
+                byp = (int(dut.bypass_q[1].value) >> (3 * port)) & 7
+                if byp == pat:
+                    saw_pattern = True
+            cycle += 1
+            if next_issue == len(ops) and int(dut.o_idle.value):
+                break
+        else:
+            raise AssertionError("sequence timeout")
+        dut.i_valid.value = 0
+        for r in range(32):
+            assert memory[r] == model.regs[r], (
+                f"v{r} mismatch: got {memory[r]:#x}, want {model.regs[r]:#x}"
+            )
+        return saw_pattern
+
+    if not reg_data:
+        # VRF_REG_DATA=0 never asserts o_stream_ready and drains in 7 cycles after last read.
+        for name, sew, vl in (("EM", 32, 4), ("MS", 64, 4), ("clmul", 64, 2)):
+            for r in range(32):
+                memory[r] = model.regs[r] = rng.getrandbits(vlen)
+            insn, f6, used_f3, used_sub = encode_op(name, 16, 8, 24)
+            scalar = rng.getrandbits(64)
+            execute(
+                model, name, sew, vl, 0, 1, 16, 8, 24, scalar, f6, used_f3, used_sub
+            )
+            dut.i_insn.value = insn
+            dut.i_sew.value = sew.bit_length() - 4
+            dut.i_vl.value = vl
+            dut.i_vstart.value = 0
+            dut.i_scalar.value = scalar
+            dut.i_valid.value = 1
+            await FallingEdge(dut.i_clk)
+            dut.i_valid.value = 0
+            for step in range(40):
+                assert int(dut.o_stream_ready.value) == 0, (name, step)
+                if int(dut.o_idle.value):
+                    break
+                await FallingEdge(dut.i_clk)
+            else:
+                raise AssertionError(f"VRF_REG_DATA=0 timeout on {name}")
+            groups = vl if name == "clmul" else vl // 4
+            split = name == "MS" and vlen == 128
+            expected = 8 + (4 * groups if split else groups - 1)
+            assert step == expected, (name, step, expected)
+            assert memory == model.regs, name
+        return
+
+    # 1. e32 back-to-back streaming across S=6,7,8,9 on all 3 ports, incl. multi-beat lanes.
+    e32_vl = 8 if vlen >= 256 else 4
+    for sep in (6, 7, 8, 9):
+        for p2_name, p2_vd, p2_vs2, p2_vs1 in (
+            ("EM", 16, 8, 0),  # port 2 (vd)
+            ("EM", 20, 16, 0),  # port 0 (vs2)
+            ("GHSH", 20, 16, 16),  # ports 0 and 1 (vs2, vs1)
+            ("CL", 0, 16, 24),  # SHA-256 port 0
+            ("CH", 0, 8, 16),  # SHA-256 port 1
+            ("MS", 0, 16, 16),  # SHA-256 ports 0 and 1
+        ):
+            await run_sequence(
+                [
+                    (0, "GHSH", 32, e32_vl, 0, 1, 16, 8, 24, None, None),
+                    (sep, p2_name, 32, e32_vl, 0, 1, p2_vd, p2_vs2, p2_vs1, None, None),
+                ]
+            )
+
+    # 2. Wide SHA-512: S=6..9 bypass at VLEN>=256 (incl. VLEN=512 lane 4); split at VLEN=128.
+    if vlen >= 256:
+        sha_vl = 8 if vlen == 512 else 4
+        for sep in (6, 7, 8, 9):
+            for sha_op in ("MS", "CL", "CH"):
+                await run_sequence(
+                    [
+                        (0, sha_op, 64, sha_vl, 0, 1, 16, 8, 24, None, None),
+                        (sep, sha_op, 64, sha_vl, 0, 1, 0, 16, 16, None, None),
+                    ]
+                )
+    else:
+        for r in range(32):
+            memory[r] = model.regs[r] = rng.getrandbits(vlen)
+        insn, f6, used_f3, used_sub = encode_op("MS", 16, 8, 24)
+        execute(model, "MS", 64, 4, 0, 1, 16, 8, 24, 0, f6, used_f3, used_sub)
+        dut.i_insn.value = insn
+        dut.i_sew.value = 3
+        dut.i_vl.value = 4
+        dut.i_vstart.value = 0
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        for _ in range(30):
+            assert int(dut.o_stream_ready.value) == 0, "split SHA-512 must not stream"
+            if int(dut.o_idle.value):
+                break
+            await FallingEdge(dut.i_clk)
+        assert memory == model.regs
+
+    # 3. Carry-less multiply: S=6..9 on p0/p1, vx scalar ignores raddr[1] match, masked inactive.
+    for sep in (6, 7, 8, 9):
+        for cl_name in ("clmul", "clmulh"):
+            await run_sequence(
+                [
+                    (0, cl_name, 64, min(4, vlen // 64), 0, 1, 16, 8, 24, 2, None),
+                    (sep, cl_name, 64, min(4, vlen // 64), 0, 1, 20, 16, 16, 2, None),
+                ]
+            )
+            # vclmul.vx with rs1 field == 16 (matching producer vd): scalar must win over byp_data[1].
+            await run_sequence(
+                [
+                    (0, cl_name, 64, 2, 0, 1, 16, 8, 24, 2, None),
+                    (sep, cl_name, 64, 2, 0, 1, 20, 16, 16, 6, None),
+                ]
+            )
+    # Masked carry with all elements inactive (v0=0): active_q gating suppresses bypass.
+    for sep in (6, 7, 8):
+        for r in range(32):
+            memory[r] = model.regs[r] = 0 if r == 0 else rng.getrandbits(vlen)
+        ops_masked = [
+            (0, "clmul", 64, 2, 0, 0, 16, 8, 24, 2, None),
+            (sep, "clmul", 64, 2, 0, 1, 20, 16, 24, 2, None),
+        ]
+        for _, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub in ops_masked:
+            _, f6, used_f3, used_sub = encode_op(name, vd, vs2, vs1, vm, f3, sub)
+            execute(
+                model, name, sew, vl, start, vm, vd, vs2, vs1, 0, f6, used_f3, used_sub
+            )
+        issue_at = {0: 0, sep: 1}
+        for cyc in range(60):
+            if cyc in issue_at:
+                _, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub = ops_masked[
+                    issue_at[cyc]
+                ]
+                insn, _, _, _ = encode_op(name, vd, vs2, vs1, vm, f3, sub)
+                dut.i_insn.value = insn
+                dut.i_sew.value = 3
+                dut.i_vl.value = vl
+                dut.i_vstart.value = 0
+                dut.i_scalar.value = 0
+                dut.i_valid.value = 1
+            else:
+                dut.i_valid.value = 0
+            await FallingEdge(dut.i_clk)
+            if cyc > sep and int(dut.o_idle.value):
+                break
+        assert memory == model.regs, (
+            f"masked inactive carry corrupted bypass at sep={sep}"
+        )
+
+    # 4. 3-op WAW-then-RAW youngest-wins priority (bypass_q[1][p] == 3'b101) & partial-vl mix.
+    saw_cl_101 = await run_sequence(
+        [
+            (0, "clmul", 64, 2, 0, 1, 24, 8, 16, 2, None),
+            (2, "clmul", 64, 1, 0, 1, 24, 10, 12, 2, None),
+            (6, "clmul", 64, 2, 0, 1, 28, 24, 16, 2, None),
+        ],
+        expect_byp_pattern=(0, 0b101),
+    )
+    assert saw_cl_101, "expected 3'b101 multi-hit bypass on 3-op vclmul WAW+RAW"
+
+    saw_aes_101 = await run_sequence(
+        [
+            (0, "EM", 32, 4, 0, 1, 24, 8, 0, None, None),
+            (2, "KF1", 32, 4, 0, 1, 24, 12, 0, None, 1),
+            (6, "EM", 32, 4, 0, 1, 24, 16, 0, None, None),
+        ],
+        expect_byp_pattern=(2, 0b101),
+    )
+    assert saw_aes_101, (
+        "expected 3'b101 multi-hit bypass on 3-op vaesem/vaeskf1 WAW+RAW"
+    )
+
+    # 5. Empty body (vl=0 / vstart>=vl) and nonzero vstart fallback.
+    await run_sequence(
+        [
+            (0, "clmul", 64, 0, 0, 1, 16, 8, 24, 2, None),
+            (1, "clmul", 64, 2, 2, 1, 16, 8, 24, 2, None),
+            (1, "clmul", 64, 2, 1, 1, 16, 8, 24, 2, None),
+        ]
+    )
+    dut._log.info(
+        "stream_bypass_hazards passed (VLEN=%d, VRF_REG_DATA=%d)", vlen, int(reg_data)
+    )

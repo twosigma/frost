@@ -5028,7 +5028,7 @@ owner, full drain and reset with two owners. Both tasks allow 300 seconds.
 - `fp_leaf_ieee_equiv` — Independent normalized integer, ratio, root bracket and midpoint table checks for all production formats.
 - `vec_opve_head_bounds` — Check OP-VE fast and waited bounds against the saved head, including stalls, flushes and retries.
 - `vec_fixed_mul_div_equiv` — Check byte dot signedness, widening products, division, rounding and sticky saturation through integer writeback.
-- `vec_crypto_bypass` — Check dependent crypto issue timing, registered sources and architectural byte retirement through drain.
+- `vec_crypto_bypass` — Check dependent crypto issue timing, registered sources, youngest-wins WAW+RAW bypass and architectural byte retirement through drain.
 
 The scalar-insert check treats its single-precision stimulus as an invalid
 NaN box at half precision. The expected half result is the canonical NaN.
@@ -5040,9 +5040,11 @@ A multi-cycle symbolic transaction uses top-level inputs and an explicit
 stability condition after its first sample. A grant can still change on every
 cycle. The crypto shadow samples the VRF seed during reset only.
 
-The three crypto bypass safety tasks retain their historical `_bmc`
-identifiers and now prove every assertion by unbounded one-frame induction
-with symbolic data, seed, register choice and issue schedule. In safety mode,
+The three two-op crypto bypass safety tasks retain their historical `_bmc`
+identifiers and prove every assertion by unbounded one-frame induction across
+e32 groups, `vaeskf1.vi`, 256-bit SHA-512 (VLEN 256 and 512), split SHA-512
+(VLEN 128), and `vclmul`/`vclmulh` with symbolic data, seed, register choice
+and issue schedule. In safety mode,
 the VRF tracks one universally quantified constant register alongside the
 concrete `v0` mask register, leaving reads of other registers unconstrained;
 any mismatch on any architectural register is preserved when the watched
@@ -5052,10 +5054,18 @@ launch pin checks, and non-crypto VIQ sub-units are proved never issued. The
 shadow merges byte strobes within the selected register and checks the second
 register of a split SHA write separately. The VLEN 128, 256 and 512 safety
 proofs passed in 95.148, 129.874 and 237.618 seconds locally.
+The 35-frame `v256_waw_bmc` task (`vec_crypto_waw_formal.sv`) checks three
+back-to-back committed crypto instructions (`P1 -> P2(nodest) -> P3`) through
+the production VIQ and `vec_crypto_exec` at VLEN 256, proving youngest-wins
+bypass priority (`bypass_q[1][p] == 3'b101`) and mixed-`vl` lane preservation
+for both `vaesem -> vaeskf1 -> vaesem/vghsh` and `vclmul[h]` chains; it passed
+in 134.495 seconds locally (`memory_peak_bytes` 936,517,632).
 For the 100-frame covers a reset-time selector chooses dependent GHASH,
-AES, broadcast-key, SHA and carry-less operations with zero initial data.
+AES, `vaeskf1.vi`, broadcast-key, SHA and carry-less operations with zero initial data.
 The GHASH examples exercise all three source ports at issue separations
-of seven, eight and nine cycles. Mapping the memories keeps replay from
+of six, seven, eight and nine cycles, while SHA-512 (VLEN 256 and 512) and
+carry-less pairs exercise distances six through eight and non-destructive WAW
+at separation two. Mapping the memories keeps replay from
 indexing unused addresses in short queues. The runner limits concurrent
 witness replays to two. The VLEN 128, 256 and 512 covers took 1,147.957,
 1,096.498 and 1,633.957 seconds locally. Their allowances are 2,580, 2,460

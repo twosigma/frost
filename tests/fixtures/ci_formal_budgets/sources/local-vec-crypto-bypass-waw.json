@@ -1,0 +1,5 @@
+{
+  "local-vec-crypto-bypass-waw": {
+    "description": "Successful pinned-container 35-frame BMC run of vec_crypto_bypass:v256_waw_bmc using btor btormc through tests/test_run_formal.py (YOSYS_MAX_THREADS=1). Seconds are the maximum of elapsed clock, pytest call and whole invocation; memory_peak_bytes is the container cgroup memory.peak value."
+  }
+}

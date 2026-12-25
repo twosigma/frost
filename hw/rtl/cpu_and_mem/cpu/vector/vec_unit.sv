@@ -774,7 +774,7 @@ module vec_unit #(
   logic [2:0] e_class;
   logic e_is_extra, e_is_fp, e_is_crypto, e_is_grp_alu;
   logic [31:0] e_rw_mask, e_wr_mask;
-  logic [31:0] head_rw_mask_q, head_wr_mask_q;
+  logic [31:0] head_rw_mask_q, head_wr_mask_q, head_src_mask_q;
   logic [$clog2(Depth)-1:0] following_head;
   assign following_head = head_q + 1'b1;
   assign {e_insn, e_scalar, e_vl, e_vtype, e_vstart, e_vxrm, e_frm} = viq_q[head_q];
@@ -899,7 +899,7 @@ module vec_unit #(
   end
 
   typedef struct packed {
-    logic valid, carry, wide, key;
+    logic valid, carry, wide, key, nodest;
     logic [2:0] lmul;
   } crypto_t;
   crypto_t crypto_push, crypto_next, crypto_owner_q;
@@ -907,8 +907,8 @@ module vec_unit #(
   // Reserve the destinations of every draining stream through the edge
   // that writes its last beat. Starting at the last VRF address, multiply
   // takes two read stages, seven product registers and the write register,
-  // reduction writes at +9, and nonsplit crypto writes at +8 (still held in
-  // the same nine-cycle tail_wr reservation slot). A new stream can replace
+  // reduction writes at +9, and nonsplit crypto writes at +8, held in an
+  // eight-cycle tail_wr_q[2..9] reservation slot. A new stream can replace
   // the current read reservation immediately because the VRF samples pre-edge contents.
   logic [31:0] tail_wr_q[MulDrain], tail_wr;
   logic stream_read_done, crypto_read_done;
@@ -919,9 +919,9 @@ module vec_unit #(
       for (int i = 0; i < MulDrain; i++) tail_wr_q[i] <= '0;
     end else begin
       tail_wr_q[0] <= stream_read_done && active_stream_q.mul ? non_grp_wr_mask_q : '0;
-      tail_wr_q[1] <= crypto_read_done || (stream_read_done && !active_stream_q.mul) ?
-          non_grp_wr_mask_q : tail_wr_q[0];
-      for (int i = 2; i < MulDrain; i++) tail_wr_q[i] <= tail_wr_q[i-1];
+      tail_wr_q[1] <= stream_read_done && !active_stream_q.mul ? non_grp_wr_mask_q : tail_wr_q[0];
+      tail_wr_q[2] <= crypto_read_done ? non_grp_wr_mask_q : tail_wr_q[1];
+      for (int i = 3; i < MulDrain; i++) tail_wr_q[i] <= tail_wr_q[i-1];
     end
   end
   always_comb begin
@@ -981,6 +981,7 @@ module vec_unit #(
     crypto_push.carry = insn[6:0] == riscv_pkg::OPC_OP_V;
     crypto_push.wide = vtype[4:3] == 3;
     crypto_push.key = insn[31:26] == 6'h29;
+    crypto_push.nodest = crypto_push.carry || (insn[31:26] == 6'h22);
     crypto_push.lmul = vtype[2:0];
     crypto_push.valid = push_class[2] && start == 0 && vl != 0 && insn[25] &&
         !(VLEN == 128 && crypto_push.wide && !crypto_push.carry);
@@ -988,10 +989,12 @@ module vec_unit #(
   assign crypto_next = viq_crypto_q[head_q];
 
   // The first read follows issue by one clock, and writes eight clocks
-  // after that read. For e32, the executor's three bypass taps cover read
-  // distances of six through eight while the queue keeps a minimum
-  // dependent spacing of seven (other widths require ten, after VRF commit).
-  // The registered verdict is for the following edge, so check ages 1..5 or 1..8 now.
+  // after that read. The executor's three bypass taps cover read distances
+  // of six through eight for every non-split stream (e32, wide SHA-512,
+  // and carry-less multiply), so the queue keeps a minimum dependent
+  // spacing of six. Non-destructive forms (vclmul/vclmulh and vaeskf1.vi)
+  // do not read their old destination, so only explicit sources conflict.
+  // The registered verdict is for the following edge, so check ages 1..4 now.
   // This history gates only crypto RAWs. tail_wr independently protects
   // every draining destination against all other clients.
   // Aligned groups of equal LMUL either share their base or are
@@ -1000,16 +1003,17 @@ module vec_unit #(
   // write, and other nonstreaming instructions drain before replacement.
   // A broadcast key has a separate full-register check below.
   // issued_non_grp_q leaves at least two clocks between issues, so
-  // at most four producers can be live in the eight-clock window.
+  // at most four producers can be live in the seven-clock window.
   // The fifth issue may replace the oldest on its last check cycle.
   logic [1:0] crypto_slot_q;
   logic [4:0] crypto_vd_q[4];
-  logic [3:0] crypto_left_q[4];
+  logic [2:0] crypto_left_q[4];
   logic [3:0] crypto_conflict;
   always_comb begin
     for (int i = 0; i < 4; i++) begin
-      crypto_conflict[i] = e_rw_mask[crypto_vd_q[i]] &&
-          (crypto_next.wide ? crypto_left_q[i] != 0 : crypto_left_q[i] >= 4);
+      crypto_conflict[i] =
+          (crypto_next.nodest ? head_src_mask_q[crypto_vd_q[i]] : e_rw_mask[crypto_vd_q[i]]) &&
+          crypto_left_q[i][2];
     end
   end
   always_ff @(posedge i_clk) begin
@@ -1026,7 +1030,7 @@ module vec_unit #(
       for (int i = 0; i < 4; i++) begin
         if (pop_crypto_exec && crypto_slot_q == 2'(i)) begin
           crypto_vd_q[i]   <= e_insn[11:7];
-          crypto_left_q[i] <= crypto_next.valid ? 4'd8 : 4'd0;
+          crypto_left_q[i] <= crypto_next.valid ? 3'd7 : 3'd0;
         end else if (crypto_left_q[i] != 0) crypto_left_q[i] <= crypto_left_q[i] - 1'b1;
       end
     end
@@ -1036,7 +1040,7 @@ module vec_unit #(
         crypto_owner_q.wide == crypto_next.wide &&
         crypto_owner_q.lmul == crypto_next.lmul &&
         !(|crypto_conflict) &&
-        !(crypto_next.key && |(viq_src_mask_q[head_q] & (non_grp_wr_mask_q | tail_wr)));
+        !(crypto_next.key && |(head_src_mask_q & (non_grp_wr_mask_q | tail_wr)));
   end
 
   // Port sharing. A full unmasked dot that started in an empty engine, or that
@@ -1182,6 +1186,7 @@ module vec_unit #(
       head_rw_mask_q <= head_from_push ? (push_rd_mask | push_wr_mask) :
           viq_rw_mask_q[following_head];
       head_wr_mask_q <= head_from_push ? push_wr_mask : viq_wr_mask_q[following_head];
+      head_src_mask_q <= head_from_push ? push_rd_mask : viq_src_mask_q[following_head];
     end
   end
   always_ff @(posedge i_clk) begin
@@ -1198,7 +1203,11 @@ module vec_unit #(
     if (pop_int_exec || pop_crypto_exec || (!Pair && pop_fp_exec)) begin
       non_grp_wr_mask_q <= pop_fp_exec ? 32'd0 : e_wr_mask;
       non_grp_rw_mask_q <= pop_fp_exec ? 32'd0 : e_rw_mask;
-    end else if (crypto_read_done || (stream_read_done && !active_stream_q.mac)) begin
+    end else if (crypto_read_done) begin
+      // Destination ownership moves atomically into tail_wr_q[2..9].
+      non_grp_wr_mask_q <= 32'd0;
+      non_grp_rw_mask_q <= 32'd0;
+    end else if (stream_read_done && !active_stream_q.mac) begin
       // Retain a MAC owner's combined reservation until replacement
       // or completion. Other streams can release their sources early.
       non_grp_rw_mask_q <= non_grp_wr_mask_q;
@@ -1245,8 +1254,10 @@ module vec_unit #(
   // Register reservations of retired vector arithmetic that has left the
   // queue. The engine exports the group pipeline's pending writes and reads
   // and the live FP context masks. The MAC owner retains its sources
-  // until replacement or idle. Every owner reserves its writes
-  // until replacement or idle. Older stream writes remain in tail_wr.
+  // until replacement or idle. Integer streams keep their writes in
+  // non_grp_wr_mask_q until replacement or idle; streamable crypto moves
+  // its destination ownership into tail_wr_q[2..9] on the last VRF read.
+  // Older stream writes remain in tail_wr.
   // The VIQ orders its own entries, including old destination reads.
   // With vec_pkg::FpSumUnit an FP owner reserves its sources only until it has
   // read them. No younger instruction can write a source before that. Integer,
@@ -2438,7 +2449,9 @@ module vec_unit #(
       assert (!(alloc_q_valid && i_commit_valid && (i_commit_tag == alloc_q_tag)))
       else $error("vec_unit: commit arrived for tag still in alloc_q (%0d)", alloc_q_tag);
       assert (!u_engine.crypto_we || arith_res_wr[u_engine.crypto_waddr]);
-      assert (!(eng_crypto_final_read && |tail_wr_q[0]));
+      assert (!(eng_crypto_final_read && (|tail_wr_q[0] || |tail_wr_q[1])));
+      assert (count_q == 0 || (head_src_mask_q == viq_src_mask_q[head_q]))
+      else $error("vec_unit: registered head source mask disagreed with viq_src_mask_q[head_q]");
       assert (!u_engine.aux_we || arith_res_wr[u_engine.aux_waddr])
       else $error("vec_unit: unreserved integer write");
       assert (!(stream_read_done && !active_stream_q.mul && |tail_wr_q[0]))

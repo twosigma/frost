@@ -2090,6 +2090,7 @@ jobs:
               or test_formal[vec_aes_
               or test_formal[vec_crypto_bypass_v128_bmc]
               or test_formal[vec_crypto_bypass_v256_bmc]
+              or test_formal[vec_crypto_bypass_v256_waw_bmc]
               or test_formal[vec_crypto_bypass_v512_bmc]
               or test_formal[vec_csr_
               or test_formal[vec_dot_

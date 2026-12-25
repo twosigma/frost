@@ -374,20 +374,26 @@ match in LMUL and transfer size. Aligned overlapping groups then visit
 the same slices at the same relative cycles, even if their lengths differ.
 The queue starts a dependency counter only for a streamable instruction.
 An empty body (`vstart >= vl`) leaves no pending write to delay a later stream.
-For 128-bit groups the queue requires at least seven cycles between issues
-with a dependency. The executor compares each read against the write on
-that edge and the following two writes (covering read distances of six
-through eight). At extraction those values are in the two previous write
-registers and the current write register. Matching both the register and
-the slice forwards only the required group. A scalar key can name an
-interior register, so it waits for all writes to that register to drain.
-SHA-512 and carry-less multiply require ten cycles on a dependency so the
-VRF is already current.
+For every non-split stream (128-bit groups, 256-bit SHA-512 groups at VLEN 256
+and 512, and 64-bit carry-less multiply elements) the queue requires at least
+six cycles between issues with a read-after-write or destructive
+write-after-write dependency. Non-destructive forms (`vclmul`/`vclmulh` and
+`vaeskf1.vi`) do not consume their old destination, so only explicit sources
+conflict and pure WAW pairs issue without stall. The executor compares each
+read against the write on that edge and the following two active writes
+(covering read distances of six through eight). At extraction those values are
+in the two previous write registers (`older_q`, `prev_q`, 128 bits at VLEN 128
+and 256 bits at VLEN 256/512) and the current write register (`o_wdata`), with
+younger entries overriding older ones so a WAW-exempted producer followed by a
+RAW consumer always forwards the youngest matching result. Matching both the
+register and the slice forwards only the required slice. A scalar key can name
+an interior register, so it waits for all writes to that register to drain.
 
 Only a crypto instruction eligible for streaming can release its source
-registers on the last read. Other crypto instructions keep their source
-and destination reservations until the engine is idle. The queue holds
-each draining stream's destination reservations through its final write.
+and active destination masks on the last read, moving destination ownership
+atomically into an eight-cycle `tail_wr_q[2..9]` reservation slot through its
+final write. Other crypto instructions keep their source and destination
+reservations until the engine is idle.
 
 ## Integer multiply and reduction
 

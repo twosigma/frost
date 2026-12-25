@@ -5272,11 +5272,12 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_crypto_bypass.sby",
-        "Check dependent crypto issue timing, registered sources and architectural byte retirement through drain.",
+        "Check dependent crypto issue timing, registered sources, youngest-wins WAW+RAW bypass and architectural byte retirement through drain.",
         tasks=(
             "v128_bmc",
             "v128_cover",
             "v256_bmc",
+            "v256_waw_bmc",
             "v256_cover",
             "v512_bmc",
             "v512_cover",
@@ -5948,6 +5949,7 @@ SBY_TASKS = [
     ("v128_bmc", "v128 bmc"),
     ("v128_cover", "v128 cover"),
     ("v256_bmc", "v256 bmc"),
+    ("v256_waw_bmc", "v256 waw bmc"),
     ("v256_cover", "v256 cover"),
     (
         "successor_bmc",
