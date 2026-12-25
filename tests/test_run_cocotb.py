@@ -404,8 +404,8 @@ SOC_AXIL_ASYNC_CASES = (
 _BF16_ROWS = {
     "": Bf16Profile("111"),
     "_rolling": Bf16Profile("111", rolling=True),
-    "_off": Bf16Profile(),
-    "_absent": Bf16Profile(),
+    "_off": Bf16Profile("000"),
+    "_absent": Bf16Profile("111"),
     "_scalar": Bf16Profile("100"),
     "_convert": Bf16Profile("010"),
     "_minima": Bf16Profile("110"),
@@ -414,7 +414,7 @@ _BF16_ROWS = {
     "_default_half": Bf16Profile("111"),
     "_convert_default_half": Bf16Profile("010"),
     "_novector": Bf16Profile("100", vector=False),
-    "_disabled_novector": Bf16Profile(vector=False),
+    "_disabled_novector": Bf16Profile("000", vector=False),
 }
 _BF16_ARGS = tuple(f"-D{x}" for x in Bf16Profile("111").defines)
 # The cases that test_vec_dot_fp_pair runs in every build.

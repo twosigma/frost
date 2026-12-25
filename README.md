@@ -229,6 +229,7 @@ through the configured VLEN.
 | **F**            | Single-precision floating-point (32-bit)       |
 | **D**            | Double-precision floating-point (64-bit)       |
 | **Zfhmin**       | Half-precision loads, stores, moves and conversions to and from single and double precision |
+| **Zfbfmin**      | Scalar BF16 conversions to and from single precision (`fcvt.s.bf16`, `fcvt.bf16.s`); enabled by default (`FROST_ZFBFMIN=0` opts out on scalar builds; vector builds also require `FROST_VECTOR_ZVFBFWMA=0`) |
 | **Zfa**          | Additional floating-point instructions: `fli`, `fminm`/`fmaxm`, `fround`/`froundnx`, `fcvtmod.w.d`, `fleq`/`fltq` |
 | **C**            | Compressed instructions (16-bit encodings) |
 | **Zcb**          | Compressed byte/halfword loads and stores, `c.zext.*`, `c.sext.*`, `c.not`, `c.mul`, expanded at instruction fill |
@@ -237,6 +238,8 @@ through the configured VLEN.
 | **V**            | Vector extension (ELEN 64). X3 has VLEN 256 bits. VCU118 vector builds support VLEN 128, 256, or 512 bits (default 256). Integer, fixed-point, floating-point, mask and permutation instructions and every vector load and store form. |
 | **Zvfhmin**      | Vector half-precision floating-point conversions (`vfwcvt.f.f.v`, `vfncvt.f.f.w`) |
 | **Zvfh**         | Vector half-precision floating-point arithmetic, compares, reductions, moves and conversions at SEW 16 |
+| **Zvfbfmin**     | Vector BF16 conversions to and from single precision (`vfwcvtbf16.f.f.v`, `vfncvtbf16.f.f.w`); enabled by default on vector builds (`FROST_VECTOR_ZVFBFMIN=0` with `FROST_VECTOR_ZVFBFWMA=0` opts out) |
+| **Zvfbfwma**     | Vector BF16 widening fused multiply-accumulate (`vfwmaccbf16.vv`, `vfwmaccbf16.vf`); enabled by default on vector builds (`FROST_VECTOR_ZVFBFWMA=0` opts out) |
 | **Zvbb, Zvkb**   | Vector basic bit-manipulation (`vandn`, `vbrev`, `vbrev8`, `vrev8`, `vclz`, `vctz`, `vcpop`, `vrol`, `vror`, `vwsll`) and its cryptography subset (`Zvkb`) |
 | **Zvbc**         | Vector carry-less multiplication (`vclmul`, `vclmulh`) at SEW 64 |
 | **Zvkned**       | Vector AES encryption/decryption rounds and key schedules (`vaes*`) |
@@ -289,29 +292,32 @@ extensions spelled out, starting from `rv64imafdcv`, and has to recognize each
 of them.
 
 The defaults include
-[`FROST_VECTOR_ZVFH=1`](fpga/README.md#vector-and-floating-point-switches),
+[`FROST_ZFBFMIN=1`, `FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1` and `FROST_VECTOR_ZVFH=1`](fpga/README.md#vector-and-floating-point-switches),
 hardware [misaligned access](fpga/README.md#misaligned-accesses) on the VCU118
 and the RTL setting `FROST_VECTOR_DOT4=1` for the packed dot products, which
-no string includes. With `FROST_VECTOR_ZVFH=0`, which removes full `Zvfh` and
-keeps `Zvfhmin`, none of the three strings applies unchanged.
+no string includes. Disabling `FROST_VECTOR_ZVFH=0` or BF16 switches (disabling
+`FROST_ZFBFMIN=0` or `FROST_VECTOR_ZVFBFMIN=0` on a vector build also requires
+`FROST_VECTOR_ZVFBFWMA=0`) removes the corresponding extensions from the strings
+below.
 
 ```text
 # User mode
--march=rva23u64_zvl256b_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc
+-march=rva23u64_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc
 
 # Supervisor mode, Clang
--march=rvb23s64_v_zvl256b_zvfh_zvbb_zvbc_zvkng_zvknc_zfhmin_zbc_zbkb_zbkc_smaia_ssaia_smstateen_ssstateen_ssnpm_supm_svvptc
+-march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbb_zvbc_zvkng_zvknc_zfhmin_zbc_zbkb_zbkc_smaia_ssaia_smstateen_ssstateen_ssnpm_supm_svvptc
 
 # Supervisor mode, GCC
--march=rvb23s64_v_zvl256b_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc_smaia_ssaia_smstateen_ssstateen_ssnpm_svvptc
+-march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc_smaia_ssaia_smstateen_ssstateen_ssnpm_svvptc
 ```
 
 User mode is RVA23U64, which includes V, `Zvfhmin`, `Zvbb`, `Zvkt`, `Zfhmin`,
 `Zfa`, `Zicond`, `Zimop`, `Zcmop`, `Zcb`, `Zawrs`, `Zihintntl` and `Supm`. The
 suffixes add a VLEN of at least 256 bits (`Zvl256b`, which VLEN 256 and 512
-meet), vector half-precision arithmetic (`Zvfh`), vector carry-less
-multiplication (`Zvbc`), the `Zvkng` and `Zvknc` cryptography suites and scalar
-`Zbc`, `Zbkb` and `Zbkc`.
+meet), BF16 conversions and widening multiply-accumulate (`Zfbfmin`,
+`Zvfbfmin`, `Zvfbfwma`), vector half-precision arithmetic (`Zvfh`), vector
+carry-less multiplication (`Zvbc`), the `Zvkng` and `Zvknc` cryptography suites
+and scalar `Zbc`, `Zbkb` and `Zbkc`.
 
 Supervisor mode builds on RVB23S64 because RVA23S64 requires the hypervisor
 extension, which FROST does not implement. RVB23S64 leaves V, `Zvbb`,

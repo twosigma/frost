@@ -129,7 +129,7 @@ def test_options_match_the_board_build():
     from fpga.common.bf16 import Profile
 
     macros = [macro for option in OPTIONS.values() for macro in option]
-    # These have no option here. Zvfh is the one switch that is on by default.
+    # These have no option here. Zvfh is on by default alongside the three BF16 ISA switches.
     other = [
         "FROST_VECTOR_ZVFH",
         "FROST_VEC_EARLY_LOAD",
