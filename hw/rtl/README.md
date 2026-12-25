@@ -458,6 +458,15 @@ command or resume waits for a clean slice before presenting registered GO
 with a stable target. Acknowledgement, module reset, `ndmreset`, core reset or
 a fatal stop clears GO on that clock edge.
 
+A resume completes when the module sees the hart outside Debug Mode, normally
+after the `dret` at the resume word. Deactivating the module does not stop a
+program running in Debug Mode, and after reactivation the module accepts a
+`resumereq` while that program is running. The program's own `dret` then
+completes the pending resume, before or after GO is presented, and sets
+`resumeack`. No GO stays pending for a later halt. A GO presented before that
+`dret` can read 1 for the first clock outside Debug Mode, where the hart takes
+none, and the next edge withdraws it.
+
 The system reset (the board-level reset, which on X3 follows the clock lock
 and DDR readiness, and the image-load reset) also resets the debug module, so
 `dmactive`, a pending halt request, and the program buffer do not survive it.
