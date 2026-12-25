@@ -23,8 +23,9 @@
 //               the dots of the next one. The forms it uses are those that
 //               FROST_DOT_FP_PAIR=1 runs side by side.
 //
-// Packed dots are Zvdot4a8i draft 0.7. The .insn form lets an assembler that
-// does not know the extension build them; xN names vector register N.
+// Packed dots are Zvdot4a8i draft 0.7, also named Zvqdotq. The .insn form lets
+// an assembler that does not know the extension build them; xN names vector
+// register N.
 
     .text
 

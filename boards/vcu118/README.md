@@ -78,9 +78,9 @@ unchanged.
 
 The opt-in VCU118 vector device trees (`dts/frost_vcu118_vector.dts` and
 `--vector` on `frost_boot_image.py` and `load_software.py`) advertise V, Zvbb,
-Zvbc, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn,
-Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, Zvl32b, Zvl64b, Zvl128b and
-Zvl256b, and omit `svpbmt`.
+Zvbc, Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin, Zvkb,
+Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, Zvqdotq, Zvl32b, Zvl64b,
+Zvl128b and Zvl256b, and omit `svpbmt`.
 
 ### Cluster memory in SLR1
 
@@ -378,6 +378,14 @@ including `--boot-only`, reject any non-256 VLEN); non-default `--vlen` widths
 
 Component overrides on the packer are `--fsbl`, `--opensbi`, `--dtb`, and
 `--uboot`.
+
+The `firmware VECTOR=1` build above, like `make -C sw/uboot dtb VECTOR=1`,
+compiles the checked-in DTS as it is, so `FROST_VECTOR_DOT4=0` does not change
+`frost_vector.dtb`, which lists `zvqdotq` and `zvdot4a8i`. For an FPGA image
+built with that switch, remove both names from `riscv,isa` and
+`riscv,isa-extensions` in a copy of the vector DTS, compile the copy with
+`dtc -I dts -O dtb`, and pass the result to `make_flash_image.py --vector` as
+`--dtb`.
 
 Remove `--prepare-only` to program the selected VCU118 configuration flash.
 Use `--target-exact` and `--hw-server-url` to select a cable and server.

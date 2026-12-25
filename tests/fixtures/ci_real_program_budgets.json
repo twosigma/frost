@@ -2277,40 +2277,40 @@
       "build_allowance_seconds": 234
     },
     {
-      "base_commit": "1ed4acec5d91f3232cf98dd7a8b0e7dbec83d2ef",
+      "base_commit": "0fad8a4a6c27ac727e6f0eea8426e6ca46775e67",
       "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
       "test_source_sha256": {
-        "sw/apps/vec_dot4_test/main.c": "b9047c52df5f290a579123f55d060a53b422c0ffe71752acb7fa01a43cd0e7c9"
+        "sw/apps/vec_dot4_test/main.c": "2d88f99e4507f463865576d3ec95631838b056c50a81b79088098084f687bd0d"
       },
       "description": "Two BRAM boots with DOT_DISABLED=1 and FROST_VECTOR_DOT4=0. The BRAM key identifies the matrix axis. The clean build and run used four compiler jobs, one simulation thread and seed 1337, with coverage and compiler caching disabled. Peak bytes are the maximum of cgroup memory.current sampled every 100 ms. Cycles count the longest boot.",
       "program": "vec_dot4_disabled_v256",
       "measured_seconds": {
-        "bram": 247.196
+        "bram": 181.522
       },
       "measured_cycles": {
-        "bram": 4730
+        "bram": 6601
       },
       "clean_peak_bytes": {
-        "bram": 4613021696
+        "bram": 4370006016
       },
       "allowance_multiplier": 2.2
     },
     {
-      "base_commit": "1ed4acec5d91f3232cf98dd7a8b0e7dbec83d2ef",
+      "base_commit": "0fad8a4a6c27ac727e6f0eea8426e6ca46775e67",
       "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
       "test_source_sha256": {
-        "sw/apps/vec_dot4_test/main.c": "b9047c52df5f290a579123f55d060a53b422c0ffe71752acb7fa01a43cd0e7c9"
+        "sw/apps/vec_dot4_test/main.c": "2d88f99e4507f463865576d3ec95631838b056c50a81b79088098084f687bd0d"
       },
       "description": "One cached DDR boot with DOT_DISABLED=0. The BRAM key identifies the matrix axis. The clean build and run used four compiler jobs, one simulation thread and seed 1337, with coverage and compiler caching disabled. Peak bytes are the maximum of cgroup memory.current sampled every 100 ms. Cycles count the longest boot.",
       "program": "vec_dot4_v256",
       "measured_seconds": {
-        "bram": 565.924
+        "bram": 354.969
       },
       "measured_cycles": {
-        "bram": 769031
+        "bram": 467847
       },
       "clean_peak_bytes": {
-        "bram": 4559032320
+        "bram": 4357316608
       },
       "allowance_multiplier": 2.2
     },

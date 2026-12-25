@@ -4699,9 +4699,16 @@ The Vector programs job selects `vec_dot4_v256` and `vec_dot4_disabled_v256`
 once on the BRAM axis. Its arithmetic and crypto group covers both in toggle
 runs. The `vec_dot4_v128` and `vec_dot4_v512` variants stay CLI-only. All
 three enabled tests keep whole register images in cached DDR. They check all
-seven draft packed byte dot encodings, both source orders for mixed-sign vv,
-all e32 groups,
-mask and tail policies, wraparound, `vstart` and precise illegal traps.
+seven encodings of the packed byte dot products (Zvdot4a8i, also named
+Zvqdotq), both source orders for mixed-sign vv, all e32 groups, mask and tail
+policies, wraparound, `vstart` and precise illegal traps. Sums worked out by
+hand cover byte extremes, lane order and accumulator wrap at m2. Each
+encoding must also trap with SEW 8, 16 or 64, with `vill` set, with a restart
+at VLMAX and with `mstatus.VS` Off, which leaves `vstart` and the destination
+unchanged. Misaligned m2, m4 and m8 groups trap. A masked instruction that
+reads v0 as a source traps and an unmasked one succeeds. An empty body clears
+`vstart` without writing, a dot marks the vector state dirty and a set
+`vxsat` stays set.
 At m1 and m4 the accumulator can alias either vector source or both.
 An unmasked write to v0 must succeed. A masked write must trap at the dot
 instruction and leave the entire destination group intact.
