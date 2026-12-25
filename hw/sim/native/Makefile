@@ -95,6 +95,45 @@ CXX_OPT_SLOW ?= -O0
 CXX_OPT_GLOBAL ?= -O2
 VERILATOR_VERSION := $(shell verilator --version 2>/dev/null || echo unknown)
 
+# C++ compiler for the native Verilator model: one bare executable name or
+# absolute path without spaces or shell metacharacters. Precedence:
+#   1. non-empty command-line FROST_NATIVE_CXX
+#   2. non-empty command-line CXX (overrides inherited FROST_NATIVE_CXX)
+#   3. non-empty inherited FROST_NATIVE_CXX (forwarded by scripts/frost.py)
+#   4. non-empty inherited CXX (not forwarded by scripts/frost.py)
+#   5. clang++ when on PATH, else g++.
+override NATIVE_CXX_RAW := $(strip $(value FROST_NATIVE_CXX))
+override EXPLICIT_CXX := $(if $(filter-out default undefined,$(origin CXX)),$(strip $(value CXX)),)
+ifeq ($(origin FROST_NATIVE_CXX),command line)
+override NATIVE_CXX := $(if $(NATIVE_CXX_RAW),$(NATIVE_CXX_RAW),$(EXPLICIT_CXX))
+else ifeq ($(origin CXX),command line)
+override NATIVE_CXX := $(if $(EXPLICIT_CXX),$(EXPLICIT_CXX),$(NATIVE_CXX_RAW))
+else ifneq ($(NATIVE_CXX_RAW),)
+override NATIVE_CXX := $(NATIVE_CXX_RAW)
+else
+override NATIVE_CXX := $(EXPLICIT_CXX)
+endif
+ifeq ($(NATIVE_CXX),)
+override NATIVE_CXX := $(if $(shell command -v clang++ 2>/dev/null),clang++,g++)
+endif
+# Cleaning and staging bare-metal apps need no C++ compiler unless another goal
+# is also requested.
+ifneq ($(filter-out clean stage-app,$(or $(MAKECMDGOALS),run)),)
+override NATIVE_CXX_VALID := $(if $(findstring ',$(NATIVE_CXX)),,$(shell LC_ALL=C sh -c 'case "$$1" in (""|*[!A-Za-z0-9._+/-]*|*/|*//*) exit 1 ;; (/*) ;; (*/*|-*|.*|+*) exit 1 ;; esac' _ '$(NATIVE_CXX)' && printf ok))
+ifneq ($(NATIVE_CXX_VALID),ok)
+$(error FROST_NATIVE_CXX/CXX must name one compiler executable or absolute path without spaces or shell characters, not "$(NATIVE_CXX)")
+endif
+# Ask the preprocessor which compiler this is: Clang expands __clang__ to 1.
+override NATIVE_CXX_PROBE := $(strip $(shell out=$$(printf '__clang__\n' | '$(NATIVE_CXX)' -E -P -x c++ - 2>/dev/null) && printf 'OK %s\n' "$$out"))
+ifeq ($(NATIVE_CXX_PROBE),OK 1)
+override NATIVE_CXX_IS_CLANG := 1
+else ifeq ($(NATIVE_CXX_PROBE),OK __clang__)
+override NATIVE_CXX_IS_CLANG := 0
+else
+$(error Native C++ compiler $(NATIVE_CXX) did not preprocess C++; name a working compiler)
+endif
+endif
+
 NATIVE_DEFINES :=
 VERILATOR_FLAGS := \
 	--cc --exe --MMD \
@@ -155,10 +194,18 @@ endif
 
 # Keep optimization level flags out of -CFLAGS so Verilator's OPT_SLOW (-O0)
 # applies to generated cold/initializer translation units instead of -O3.
-NATIVE_CFLAGS := $(CXX_ARCH_FLAG) -std=c++17 -Wall -Wextra -DFROST_COMPILED_THREADS=$(THREADS) $(NATIVE_DEFINES)
+# Scope -Wall -Wextra to hand-written runner sources (main.o and
+# sim_assertions.o) in Vtop.mk so generated Vtop*.cpp keeps Verilator's warning
+# set without noisy compiler warnings under Clang.
+NATIVE_CFLAGS := $(CXX_ARCH_FLAG) -std=c++17 -DFROST_COMPILED_THREADS=$(THREADS) $(NATIVE_DEFINES)
+ifeq ($(NATIVE_CXX_IS_CLANG),1)
+# Clang warns about GCC-only warning options in verilated.mk and doubled
+# parentheses around comparisons in Verilator's generated C++.
+NATIVE_CFLAGS += -Wno-unknown-warning-option -Wno-parentheses-equality
+endif
 VERILATOR_FLAGS += -CFLAGS "$(NATIVE_CFLAGS)"
 
-EFFECTIVE_MODEL_CONFIG := $(VERILATOR_FLAGS)|VERILATOR=$(VERILATOR_VERSION)|OPT_FAST=$(CXX_OPT_FAST)|OPT_SLOW=$(CXX_OPT_SLOW)|OPT_GLOBAL=$(CXX_OPT_GLOBAL)
+EFFECTIVE_MODEL_CONFIG := $(VERILATOR_FLAGS)|VERILATOR=$(VERILATOR_VERSION)|CXX=$(NATIVE_CXX)|CLANG=$(NATIVE_CXX_IS_CLANG)|OPT_FAST=$(CXX_OPT_FAST)|OPT_SLOW=$(CXX_OPT_SLOW)|OPT_GLOBAL=$(CXX_OPT_GLOBAL)
 shell_quote = '$(subst ','"'"',$(1))'
 
 ifeq ($(APP),hello_world)
@@ -214,10 +261,14 @@ MTASK_ID_FIXER := $(ROOT)/hw/sim/fix_verilator_mtask_ids.py
 
 $(MODEL_DIR)/Vtop.mk: $(ROOT)/hw/sim/native/frost_native.vlt $(ROOT)/hw/rtl/frost.f $(CONFIG_STAMP) $(MTASK_ID_FIXER)
 	@mkdir -p "$(MODEL_DIR)"
+	@if [ -n "$(filter $(CONFIG_STAMP),$?)" ]; then \
+		rm -f "$(MODEL_DIR)"/*.o "$(MODEL_DIR)"/*.a "$(MODEL_DIR)"/*.d "$(MODEL_DIR)"/*.gch "$(MODEL_DIR)/Vtop.mk" "$(MODEL_DIR)/frost-native"; \
+	fi
 	verilator -j "$(NUMBER_OF_CPU_CORES)" $(VERILATOR_FLAGS) "$(ROOT)/hw/sim/native/main.cpp" "$(ROOT)/hw/sim/sim_assertions.cpp"
 ifneq ($(THREADS),1)
 	python3 "$(MTASK_ID_FIXER)" "$(MODEL_DIR)"
 endif
+	@touch "$(MODEL_DIR)/Vtop.mk"
 
 ifeq ($(SAVABLE),1)
 # Embed the actual source contents (including local edits) and elaboration
@@ -238,11 +289,26 @@ $(CHECKPOINT_BUILD): $(MODEL_DIR)/Vtop.mk $(CONFIG_STAMP) $(CHECKPOINT_SERIALIZE
 	if ! cmp -s "$$tmp" "$@"; then mv "$$tmp" "$@"; fi
 endif
 
-$(MODEL_BIN): $(MODEL_DIR)/Vtop.mk $(CHECKPOINT_BUILD) $(ROOT)/hw/sim/native/main.cpp $(ROOT)/hw/sim/native/coremark_report.h $(ROOT)/hw/sim/sim_assertions.cpp
-	$(MAKE) -C "$(MODEL_DIR)" -f Vtop.mk -j"$(NUMBER_OF_CPU_CORES)" \
-		OPT_FAST="$(CXX_OPT_FAST)" \
-		OPT_SLOW="$(CXX_OPT_SLOW)" \
-		OPT_GLOBAL="$(CXX_OPT_GLOBAL)"
+NATIVE_MAKE_ARGS := \
+	CXX="$(NATIVE_CXX)" \
+	LINK="$(NATIVE_CXX)" \
+	OPT_FAST="$(CXX_OPT_FAST)" \
+	OPT_SLOW="$(CXX_OPT_SLOW)" \
+	OPT_GLOBAL="$(CXX_OPT_GLOBAL)"
+ifeq ($(NATIVE_CXX_IS_CLANG),1)
+# Clang reads the precompiled header with -include-pch and a .gch suffix.
+NATIVE_MAKE_ARGS += \
+	CFG_CXXFLAGS_PCH_I=-include-pch \
+	CFG_GCH_IF_CLANG=.gch
+endif
+
+$(MODEL_DIR)/native_warnings.mk: $(ROOT)/hw/sim/native/Makefile
+	@mkdir -p "$(MODEL_DIR)"
+	@printf '%s\n' 'main.o sim_assertions.o: override CPPFLAGS := $$(subst -I$$(VERILATOR_ROOT)/include,-isystem $$(VERILATOR_ROOT)/include,$$(CPPFLAGS)) -Wall -Wextra' > '$@'
+
+$(MODEL_BIN): $(MODEL_DIR)/Vtop.mk $(MODEL_DIR)/native_warnings.mk $(CHECKPOINT_BUILD) $(ROOT)/hw/sim/native/main.cpp $(ROOT)/hw/sim/native/coremark_report.h $(ROOT)/hw/sim/sim_assertions.cpp
+	$(MAKE) -C "$(MODEL_DIR)" -f Vtop.mk -f native_warnings.mk -j"$(NUMBER_OF_CPU_CORES)" \
+		$(NATIVE_MAKE_ARGS)
 
 stage-app:
 	@set -euo pipefail; \
