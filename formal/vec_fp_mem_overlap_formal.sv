@@ -24,12 +24,17 @@
 //   - Every live FP context's read/write and write masks are exported into
 //     vec_unit's arithmetic reservations.
 //   - No vec_vmu load ever writes a register still read or written by any
-//     live FP context (preventing WAR/WAW corruption across overlapping FPs).
+//     live FP context (actual-access WAR/WAW check), and no write-eligible
+//     load (one without an active vmu_wb_hold under EARLY_LOAD=1) or live
+//     store overlaps conflicting arithmetic reservations.
 //   - No vec_vmu store ever gathers a register still written by any live FP
-//     context (preventing RAW corruption).
-//   - The registered memory hazard verdict (vmu_hazard_q) matches live
-//     vmu_hazard whenever the VIQ is non-empty, and pop_fp_exec never admits
-//     an instruction that conflicts with an active VMU load or store.
+//     context (actual-access RAW check).
+//   - The registered memory hazard verdict (vmu_hazard_q) matches the
+//     age-qualified live verdict (older loads via !ctx_older[c][0] plus live
+//     stores, reducing to raw VMU occupancy in ordered mode and under this
+//     harness's empty-VIQ launch restriction) whenever the VIQ is non-empty,
+//     and pop_fp_exec never admits an instruction that conflicts with those
+//     older loads or active stores.
 //
 // With VEC_FP_MEM_OVERLAP_QUEUE, a retired span may also enter the second
 // retired descriptor entry behind a waiting one, as admission permits. The
@@ -153,11 +158,17 @@ module vec_fp_mem_overlap_formal #(
     // posted-store record, and its contexts holding stores.
     input logic vmu_fwd_wait,
     input logic vmu_rec_valid,
-    input logic [1:0] vmu_ctx_store_live
+    input logic [1:0] vmu_ctx_store_live,
+    input logic [63:0] vmu_ctx_mask,
+    input logic [1:0] vmu_wb_hold,
+    input logic [1:0] vmu_ctx_load_report,
+    input logic [1:0][1:0] ctx_older,
+    input logic vmu_accept_ctx
 );
   logic past_valid = 1'b0;
   logic [15:0] lc_pending_q;
   logic older_war_held_q;
+  logic [1:0] older_war_ctx_q;
   (* anyseq *) logic f_lc_reply;
   (* anyseq *) logic f_reserve, f_reserve_id, f_write, f_write_id;
   (* anyseq *) logic f_finish, f_finish_id, f_flags_valid, f_flags_id;
@@ -222,12 +233,35 @@ module vec_fp_mem_overlap_formal #(
     younger_wr = u_fp_ctx.head_q ? u_fp_ctx.wr_q[0] : u_fp_ctx.wr_q[1];
   end
 
-  wire war_hold_older_src = (&u_fp_ctx.valid_q) && vmem_desc_valid_q && !vmem_desc_is_store_q &&
+  logic [31:0] older_load_mask, writing_load_mask;
+  logic [1:0] war_older_ctx, war_younger_ctx;
+  always_comb begin
+    older_load_mask   = 32'd0;
+    writing_load_mask = 32'd0;
+    war_older_ctx     = 2'b00;
+    war_younger_ctx   = 2'b00;
+    for (int c = 0; c < 2; c++) begin
+      if (vmu_ctx_load_report[c]) begin
+        if (!ctx_older[c][0]) older_load_mask = older_load_mask | vmu_ctx_mask[32*c+:32];
+        if (!vmu_wb_hold[c]) writing_load_mask = writing_load_mask | vmu_ctx_mask[32*c+:32];
+        if (vmu_wb_hold[c] && (&u_fp_ctx.valid_q)) begin
+          war_older_ctx[c] = (|(vmu_ctx_mask[32*c+:32] & (older_rw & ~older_wr))) &&
+              ((vmu_ctx_mask[32*c+:32] & (fp_wr_union | younger_rw)) == 32'd0);
+          war_younger_ctx[c] = (|(vmu_ctx_mask[32*c+:32] & (younger_rw & ~younger_wr))) &&
+              ((vmu_ctx_mask[32*c+:32] & (fp_wr_union | older_rw)) == 32'd0);
+        end
+      end
+    end
+  end
+
+  wire war_hold_older_src = vec_pkg::EarlyLoad ? (|war_older_ctx) :
+      ((&u_fp_ctx.valid_q) && vmem_desc_valid_q && !vmem_desc_is_store_q &&
       desc_arith_hazard && (|(vmem_desc_mask_q & (older_rw & ~older_wr))) &&
-      ((vmem_desc_mask_q & (fp_wr_union | younger_rw)) == 32'd0);
-  wire war_hold_younger_src = (&u_fp_ctx.valid_q) && vmem_desc_valid_q && !vmem_desc_is_store_q &&
+      ((vmem_desc_mask_q & (fp_wr_union | younger_rw)) == 32'd0));
+  wire war_hold_younger_src = vec_pkg::EarlyLoad ? (|war_younger_ctx) :
+      ((&u_fp_ctx.valid_q) && vmem_desc_valid_q && !vmem_desc_is_store_q &&
       desc_arith_hazard && (|(vmem_desc_mask_q & (younger_rw & ~younger_wr))) &&
-      ((vmem_desc_mask_q & (fp_wr_union | older_rw)) == 32'd0);
+      ((vmem_desc_mask_q & (fp_wr_union | older_rw)) == 32'd0));
 
   always_comb begin
     assume (i_rst == !past_valid);
@@ -263,11 +297,14 @@ module vec_fp_mem_overlap_formal #(
       if (f_flags_valid) assume (u_fp_ctx.valid_q[f_flags_id]);
     end
 
-    // Blackboxed vec_head_mmu obeys the production span_admit_q contract:
-    // a cached descriptor launches only when every older arithmetic
-    // instruction has already left the VIQ, and only into a free retired
-    // descriptor entry (one entry, or with VEC_FP_MEM_OVERLAP_QUEUE, either
-    // entry; the admission proofs in vec_unit_prepare check that capacity).
+    // Blackboxed vec_head_mmu launches a cached descriptor only into a free
+    // retired descriptor entry (one entry, or with VEC_FP_MEM_OVERLAP_QUEUE,
+    // either entry; the admission proofs in vec_unit_prepare check that
+    // capacity). This harness retains the ordered empty-VIQ launch restriction
+    // (count_q == 0 && !cpush_valid_q), so launched loads always start with
+    // zero older queued arithmetic (unlike the full early production
+    // span_admit_q contract, whose nonzero-age admission and hold lifetimes
+    // are proved separately in vec_issue_admission and vec_unit_prepare).
     assume (!vhead_vrf_read_req && !vhead_vrf_read_en && !vhead_vrf_write_en);
     assume (!zero_vmt_done_valid && !o_vmem_head_shield && !o_vmem_head_fault);
     assume (!vhead_cdb_done && !vhead_retire_vload && !vhead_retire_vstore);
@@ -315,15 +352,31 @@ module vec_fp_mem_overlap_formal #(
   logic store_out_q;
   logic [2:0] load_pend_q;
   logic promoted_q, promoted_war_q, tail_store_behind_load_q, tail_load_behind_store_q;
+  // Per-context ownership and pure-WAR hold history for promoted early loads.
+  logic [1:0] promoted_ctx_q, promoted_war_ctx_q;
   wire store_launch = desc_launch_valid && desc_launch_is_store;
   wire store_ack = i_lc_resp_valid && write_id_q[i_lc_resp_id];
   wire watch_launch = desc_launch_valid && !desc_launch_is_store &&
       (desc_launch_vd_vs3 == watch_reg);
   wire watch_write = vmu_xw_en && (vmu_xw_addr == watch_reg);
-  // A load promoted from the second entry, held only by live FP sources.
-  wire promoted_war_hold = promoted_q && vmem_desc_valid_q && !vmem_desc_is_store_q &&
+  // A load promoted from the second entry, held only by live FP sources, and
+  // its release for that same promoted context under EARLY_LOAD=1.
+  logic [1:0] promoted_war_hold_ctx, promoted_war_release_ctx;
+  always_comb begin
+    promoted_war_hold_ctx    = 2'b00;
+    promoted_war_release_ctx = 2'b00;
+    for (int c = 0; c < 2; c++) begin
+      promoted_war_hold_ctx[c] = promoted_ctx_q[c] && vmu_ctx_load_report[c] && vmu_wb_hold[c] &&
+          (|(vmu_ctx_mask[32*c+:32] & fp_rw_union)) &&
+          ((vmu_ctx_mask[32*c+:32] & fp_wr_union) == 32'd0);
+      promoted_war_release_ctx[c] = promoted_ctx_q[c] && promoted_war_ctx_q[c] &&
+          vmu_ctx_load_report[c] && !vmu_wb_hold[c];
+    end
+  end
+  wire promoted_war_hold = vec_pkg::EarlyLoad ? (|promoted_war_hold_ctx) :
+      (promoted_q && vmem_desc_valid_q && !vmem_desc_is_store_q &&
       desc_arith_hazard && (|(vmem_desc_mask_q & fp_rw_union)) &&
-      ((vmem_desc_mask_q & fp_wr_union) == 32'd0);
+      ((vmem_desc_mask_q & fp_wr_union) == 32'd0));
   wire tail_store_behind_load = vmem_tail_valid_q && tail_is_store && vmem_desc_valid_q &&
       !vmem_desc_is_store_q && !vmu_store_busy;
   wire tail_load_behind_store = vmem_tail_valid_q && !tail_is_store && vmem_desc_valid_q &&
@@ -361,6 +414,8 @@ module vec_fp_mem_overlap_formal #(
       load_pend_q <= '0;
       promoted_q <= 1'b0;
       promoted_war_q <= 1'b0;
+      promoted_ctx_q <= 2'b00;
+      promoted_war_ctx_q <= 2'b00;
       tail_store_behind_load_q <= 1'b0;
       tail_load_behind_store_q <= 1'b0;
     end else begin
@@ -370,6 +425,21 @@ module vec_fp_mem_overlap_formal #(
       store_out_q <= (store_enq_q + 4'(store_launch)) != store_ack_q;
       load_pend_q <= load_pend_q + 3'(watch_launch) - 3'(watch_write);
       if (vmu_accept) promoted_q <= vmem_tail_valid_q;
+      // Track promoted load ownership and WAR hold history per context so
+      // allocation or completion on one context cannot contaminate the other.
+      for (int c = 0; c < 2; c++) begin
+        if (vmu_accept && (vmu_accept_ctx == 1'(c))) begin
+          promoted_ctx_q[c] <= promoted_q && !vmem_desc_is_store_q;
+          promoted_war_ctx_q[c] <= 1'b0;
+        end else if (!vmu_ctx_load_report[c]) begin
+          promoted_ctx_q[c] <= 1'b0;
+          promoted_war_ctx_q[c] <= 1'b0;
+        end else if (!vmu_wb_hold[c]) begin
+          promoted_war_ctx_q[c] <= 1'b0;
+        end else if (promoted_war_hold_ctx[c]) begin
+          promoted_war_ctx_q[c] <= 1'b1;
+        end
+      end
       if (promoted_war_hold) promoted_war_q <= 1'b1;
       else if (vmu_accept) promoted_war_q <= 1'b0;
       tail_store_behind_load_q <= tail_store_behind_load;
@@ -387,7 +457,9 @@ module vec_fp_mem_overlap_formal #(
       cover (vmem_tail_valid_q && !tail_is_store && (&u_fp_ctx.valid_q) &&
              (|(tail_mask & fp_rw_union)));
       c_q_promoted_war_hold : cover (promoted_war_hold);
-      c_q_promoted_war_release : cover (promoted_war_q && vmu_accept && (|u_fp_ctx.valid_q));
+      c_q_promoted_war_release :
+      cover ((vec_pkg::EarlyLoad ? (|promoted_war_release_ctx) :
+              (promoted_war_q && vmu_accept)) && (|u_fp_ctx.valid_q));
       c_q_tail_store_behind_load :
       cover (tail_store_behind_load_q && tail_store_behind_load && store_out_q);
       c_q_tail_load_behind_store :
@@ -410,25 +482,34 @@ module vec_fp_mem_overlap_formal #(
     if (i_rst) begin
       lc_pending_q <= '0;
       older_war_held_q <= 1'b0;
+      older_war_ctx_q <= 2'b00;
     end else begin
       if (i_lc_resp_valid) lc_pending_q[i_lc_resp_id] <= 1'b0;
       if (o_lc_req_valid && i_lc_req_ready) lc_pending_q[o_lc_req_id] <= 1'b1;
       if (war_hold_older_src) older_war_held_q <= 1'b1;
       else if (!vmem_desc_valid_q) older_war_held_q <= 1'b0;
+      for (int c = 0; c < 2; c++) begin
+        if (vmu_accept && (vmu_accept_ctx == 1'(c))) older_war_ctx_q[c] <= 1'b0;
+        else if (!vmu_ctx_load_report[c] || !vmu_wb_hold[c]) older_war_ctx_q[c] <= 1'b0;
+        else if (war_older_ctx[c]) older_war_ctx_q[c] <= 1'b1;
+      end
 
       // Safety properties: every live FP context's read and write reservations
       // exclude conflicting VMU accesses, and registered issue hazards stay exact.
       p_no_vmu_load_write_fp_rw : assert (!vmu_xw_en || !fp_rw_union[vmu_xw_addr]);
       p_no_vmu_store_read_fp_wr : assert (!vmu_xr_en || !fp_wr_union[vmu_xr_addr]);
       p_reservations_disjoint :
-      assert ((((arith_res_rd | arith_res_wr) & vmu_load_mask) == 32'd0) &&
+      assert ((((arith_res_rd | arith_res_wr) & writing_load_mask) == 32'd0) &&
               ((arith_res_wr & vmu_store_mask) == 32'd0));
       p_fp_masks_in_arith_res :
       assert (((fp_rw_union & ~arith_res_rd) == 32'd0) && ((fp_wr_union & ~arith_res_wr) == 32'd0));
-      p_vmu_hazard_q_exact : assert ((count_q == 4'd0) || (vmu_hazard_q == vmu_hazard));
+      p_vmu_hazard_q_exact :
+      assert ((count_q == 4'd0) ||
+              (vmu_hazard_q == (|((e_rw_mask & older_load_mask) |
+                                  (e_wr_mask & vmu_store_mask)))));
       p_fp_pop_disjoint_from_vmu :
       assert (!pop_fp_exec ||
-              (((e_rw_mask & vmu_load_mask) == 32'd0) &&
+              (((e_rw_mask & older_load_mask) == 32'd0) &&
                ((e_wr_mask & vmu_store_mask) == 32'd0)));
       p_fp_admitted_only_when_ready : assert (!pop_fp_exec || fp_ready);
       p_fp_non_grp_masks_zero :
@@ -438,7 +519,11 @@ module vec_fp_mem_overlap_formal #(
       // context, disjoint overlap, and registered hazard blocking.
       c_war_hold_older_fp_src : cover (war_hold_older_src);
       c_war_hold_younger_fp_src : cover (war_hold_younger_src);
-      c_war_release_after_older_fp : cover (older_war_held_q && vmu_accept && (|u_fp_ctx.valid_q));
+      c_war_release_after_older_fp :
+      cover ((vec_pkg::EarlyLoad ?
+              (|(older_war_ctx_q & vmu_ctx_load_report & ~vmu_wb_hold)) :
+              (older_war_held_q && vmu_accept)) &&
+             (|u_fp_ctx.valid_q));
       c_disjoint_load_beside_two_fp : cover ((&u_fp_ctx.valid_q) && vmu_xw_en);
       c_two_fp_beside_load_and_blocked_third :
       cover ((|vmu_load_mask) && (&u_fp_ctx.valid_q) && (count_q != 4'd0) &&
@@ -474,5 +559,6 @@ bind vec_unit vec_fp_mem_overlap_formal fp_mem_overlap_properties (
     .vmu_fwd_wait(u_vmu.g_rd_valid_q && !u_vmu.g_fwd_ready_q),
     .vmu_rec_valid(u_vmu.rec_valid_q),
     .vmu_ctx_store_live(u_vmu.ctx_live_q & u_vmu.ctx_store_q),
+    .vmu_ctx_load_report(u_vmu.ctx_load_report_q),
     .*
 );

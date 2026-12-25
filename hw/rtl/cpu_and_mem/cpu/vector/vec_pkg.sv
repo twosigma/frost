@@ -61,7 +61,7 @@ package vec_pkg;
   localparam bit FastTurn = `FROST_FAST_TURN_LITERAL(`FROST_VEC_FAST_TURN);
   `undef FROST_FAST_TURN_LITERAL
 `else
-  localparam bit FastTurn = 1'b0;
+  localparam bit FastTurn = 1'b1;
 `endif
 
   // A retired load may read memory while older vector arithmetic is queued
@@ -73,7 +73,7 @@ package vec_pkg;
   localparam bit EarlyLoad = `FROST_EARLY_LOAD_LITERAL(`FROST_VEC_EARLY_LOAD);
   `undef FROST_EARLY_LOAD_LITERAL
 `else
-  localparam bit EarlyLoad = 1'b0;
+  localparam bit EarlyLoad = 1'b1;
 `endif
 
   // 1 runs an unmasked load of aligned words eight bytes apart as one span
@@ -85,7 +85,7 @@ package vec_pkg;
   localparam bit StrideSpan = `FROST_STRIDE_SPAN_LITERAL(`FROST_VEC_STRIDE_SPAN);
   `undef FROST_STRIDE_SPAN_LITERAL
 `else
-  localparam bit StrideSpan = 1'b0;
+  localparam bit StrideSpan = 1'b1;
 `endif
 
   // Element width: SEW = 8 << sew.

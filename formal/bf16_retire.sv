@@ -136,13 +136,21 @@ module bf16_ports (
     input logic clk,
     rst
 );
+  logic [31:0] writing_load_mask;
+  always_comb begin
+    writing_load_mask = 32'd0;
+    for (int c = 0; c < 2; c++) begin
+      if (vec_unit.u_vmu.ctx_load_report_q[c] && !vec_unit.vmu_wb_hold[c])
+        writing_load_mask = writing_load_mask | vec_unit.vmu_ctx_mask[32*c+:32];
+    end
+  end
   always_ff @(posedge clk)
     if (!rst) begin
       assert ($onehot0({vec_unit.ov_xr_en, vec_unit.vhead_vrf_read_en, vec_unit.vmu_xr_en}));
       assert (({vec_unit.vmu_xr_en, vec_unit.vhead_vrf_read_en, vec_unit.ov_xr_en} &
              ~vec_unit.port4_grant) == 0);
       assert (!(vec_unit.vmu_xw_en && vec_unit.vhead_vrf_write_en));
-      assert (((vec_unit.arith_res_rd | vec_unit.arith_res_wr) & vec_unit.vmu_load_mask) == 0);
+      assert (((vec_unit.arith_res_rd | vec_unit.arith_res_wr) & writing_load_mask) == 0);
       assert ((vec_unit.arith_res_wr & vec_unit.vmu_store_mask) == 0);
       if (vec_unit.xw_en) begin
         assert (!vec_unit.arith_res_rd[vec_unit.xw_addr]);

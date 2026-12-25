@@ -72,9 +72,16 @@
     {
       "target": "vec_fp_mem_overlap",
       "task": "queue_cover",
-      "seconds": 112.78,
+      "seconds": 145.09,
       "reference_seconds": 112.78,
-      "rerun_seconds": 112.78
+      "rerun_seconds": 145.09,
+      "source": "local-vector-perf-defaults"
+    },
+    {
+      "target": "vec_fp_mem_overlap",
+      "task": "queue_cover_release",
+      "seconds": 130.41,
+      "source": "local-vector-perf-defaults"
     },
     {
       "target": "vec_fp_exclusive",

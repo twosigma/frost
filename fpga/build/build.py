@@ -3648,7 +3648,8 @@ Behavior:
     utilization table.
   * These environment variables select vector and floating-point hardware at
     synthesis on both boards. Each is 0 or 1. FROST_ZFBFMIN,
-    FROST_VECTOR_ZVFBFMIN, FROST_VECTOR_ZVFBFWMA and FROST_VECTOR_ZVFH default
+    FROST_VECTOR_ZVFBFMIN, FROST_VECTOR_ZVFBFWMA, FROST_VECTOR_ZVFH,
+    FROST_VEC_EARLY_LOAD, FROST_VEC_STRIDE_SPAN and FROST_VEC_FAST_TURN default
     to 1 and the others to 0:
       FROST_VEC_FP_ROLLING  FROST_DOT_FP_PAIR  FROST_ZFBFMIN
       FROST_VECTOR_ZVFBFMIN  FROST_VECTOR_ZVFBFWMA  FROST_VECTOR_BF16_ROLLING

@@ -102,18 +102,18 @@ def test_early_load_mode_selection(monkeypatch: pytest.MonkeyPatch) -> None:
         CocotbRunner.for_test("vec_fp_vmu_v256")._verilator_extra_args_string()
 
 
-def test_early_load_is_off_by_default() -> None:
-    """The package and the FPGA build default to 0 and check the value."""
+def test_early_load_is_on_by_default() -> None:
+    """The package and the FPGA build default to 1 and check the value."""
     package = (ROOT / "hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv").read_text()
     block = re.search(rf"`ifdef {SWITCH}\n(.*?)`endif", package, re.S)
     assert block is not None
     default = block[1].split("`else\n")[1]
-    assert default.strip() == "localparam bit EarlyLoad = 1'b0;"
+    assert default.strip() == "localparam bit EarlyLoad = 1'b1;"
     synthesis = (ROOT / "fpga/build/build_step.tcl").read_text()
     options = re.search(
         r"foreach \{name default\} \{([^}]*)\} \{\n(.*?)\n    \}\n", synthesis, re.S
     )
     assert options is not None
     words = options[1].split()
-    assert dict(zip(words[::2], words[1::2]))[SWITCH] == "0"
+    assert dict(zip(words[::2], words[1::2]))[SWITCH] == "1"
     assert "if {$value ni {0 1}} {error" in options[2]

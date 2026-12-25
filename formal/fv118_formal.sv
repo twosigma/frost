@@ -146,7 +146,7 @@ module fv118_formal (
       .i_vcfg_commit_valid(0),
       .i_vl(16'd4),
       .i_vtype(9'h10),
-      .i_vstart(n == 1 ? 16'd2 : 16'd0),
+      .i_vstart(n == 1 ? 16'd2 : n == 2 ? 16'd1 : 16'd0),
       .i_vxrm('0),
       .i_frm('0),
       .i_fp_read_data('0),

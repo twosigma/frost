@@ -1,9 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_mem_overlap_queue_cover]": {
-    "seconds": 121.612,
-    "source": "local-vector-fp-owner-admission",
-    "memory_peak_bytes": 1030034228,
-    "memory_source": "ci-50661477473",
+    "seconds": 145.09,
+    "source": "local-vector-perf-defaults",
+    "memory_peak_bytes": 1096081408,
+    "memory_source": "local-vector-perf-defaults",
     "previous_measurements": [
       {
         "seconds": 89.0,
@@ -16,6 +16,10 @@
       {
         "seconds": 112.78,
         "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 121.612,
+        "source": "local-vector-fp-owner-admission"
       }
     ],
     "observations": [
@@ -30,6 +34,10 @@
       {
         "seconds": 89.0,
         "source": "local-vector-admission"
+      },
+      {
+        "seconds": 145.09,
+        "source": "local-vector-perf-defaults"
       }
     ]
   }

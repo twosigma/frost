@@ -204,16 +204,16 @@ and context by ID, including when a later sector finishes first. Clearing
 
 # Faster memory context turnaround
 
-The numeric build option `FROST_VEC_FAST_TURN` defaults to `0`. Set it to `1`
-to save a cycle at two points when a memory instruction finishes:
+The numeric build option `FROST_VEC_FAST_TURN` defaults to `1`. When enabled
+it saves a cycle at two points when a memory instruction finishes:
 
-* A load frees its registers in the cycle of its last register write. By
-  default it frees them one cycle later. An instruction that waits for the
+* A load frees its registers in the cycle of its last register write. With `0`
+  it frees them one cycle later. An instruction that waits for the
   loaded data therefore issues one cycle sooner. When both contexts finish in
   the same cycle, one of them completes a cycle after the other. A load that
   has to wait for this no longer keeps its registers.
 * A context takes its next command in the cycle in which it reports its
-  completion. By default it takes the command one cycle later.
+  completion. With `0` it takes the command one cycle later.
 
 The register file is written at the end of the cycle, so a reader in the next
 cycle sees the new data. Memory requests still leave in program order, and
@@ -228,10 +228,10 @@ list the benches for both settings.
 
 # Early retired loads
 
-The numeric build option `FROST_VEC_EARLY_LOAD` defaults to `0`. By default a
+The numeric build option `FROST_VEC_EARLY_LOAD` defaults to `1`. With `0`, a
 retired load starts once all older vector arithmetic has issued and none of
-it still reserves the load's registers. Set the option to `1` to let the load
-read memory at once and to delay only its register write:
+it still reserves the load's registers. With `1`, the load reads memory at
+once and delays only its register write:
 
 * Each memory instruction counts the queued arithmetic that is older than it.
   Older arithmetic issues past a waiting descriptor and does not wait for the
@@ -240,14 +240,14 @@ read memory at once and to delay only its register write:
   Its data wait in the sector buffers until the older load has freed its
   registers, all older arithmetic has issued and none of it reserves the
   load's registers.
-* Stores, and loads that run at the ROB head, keep the default order.
+* Stores, and loads that run at the ROB head, keep ordered admission.
 
 `vec_vmu` has a parameter of its own, `EARLY_LOAD`, which `vec_unit` sets.
 
 # Stride-8 word loads as spans
 
-The numeric build option `FROST_VEC_STRIDE_SPAN` defaults to `0`. Set it to
-`1` to run a stride-8 word load that stays inside one page as one span. With
+The numeric build option `FROST_VEC_STRIDE_SPAN` defaults to `1`. With `1`,
+a stride-8 word load that stays inside one page runs as one span. With
 `0` such a load runs at the ROB head, one checked 32-byte sector at a time.
 The cocotb runner and the FPGA build accept only an explicit `0` or `1`.
 

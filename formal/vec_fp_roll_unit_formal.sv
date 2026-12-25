@@ -121,7 +121,13 @@ module vec_fp_roll_unit_formal #(
       p_push : assert (u.push == $past(!rst && u.varith_commit_only));
       p_queue : assert (u.count_q == ($past(rst) ? '0 : $past(u.count_q + 4'(u.push) - 4'(u.pop))));
       p_pop : assert (pop == u.u_engine.u_fp_exec.i_valid);
-      p_hold : assert (!pop || (!u.vmu_hazard_q && !u.vmem_desc_valid_q && u.eng_fp_ready));
+      // Preserve !vmem_desc_valid_q in ordered mode and on the reset-reachable
+      // no-memory trace, while allowing arbitrary-state induction under
+      // EARLY_LOAD=1 where an older FP op may pass a younger descriptor.
+      p_hold :
+      assert (!pop || (!u.vmu_hazard_q &&
+          (vec_pkg::EarlyLoad ? u.arith_may_issue : !u.vmem_desc_valid_q) &&
+          (LOCAL_CHECK || !u.vmem_desc_valid_q) && u.eng_fp_ready));
       if ($past(rst)) assert (!live && !write && !u.push && !done);
       if ($past(!rst && pop)) assert (u.non_grp_busy_q);
       if ($past(!rst && pop && u.viq_csr_q[u.head_q][1])) assert (pending[1]);
