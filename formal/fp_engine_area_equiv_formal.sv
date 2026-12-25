@@ -14,8 +14,13 @@
  *    limitations under the License.
  */
 
-// Overapproximate RS opcodes. Require only the appropriate
-// credit. Flush and kill are unrestricted, including launch and DONE.
+// Overapproximate RS opcodes. Require only the appropriate credit. Flush and
+// kill are unrestricted, including launch and DONE. Against the frozen
+// pre-change references, exclude half-precision arithmetic, PIPE=1 valid FSQRT
+// issues (routed to fp_div_unit), and (for SHIM=1, PIPE=1) divider early-out
+// edges (pow2_div_hit in S_SETUP and rem_zero_exit in S_DIV). Excluded scalar
+// FDIV/FSQRT arithmetic (including half precision and early exits, with kill
+// tied low) is verified directly in fp_leaf_ieee_equiv.
 module fp_engine_area_equiv_formal #(
     parameter bit SHIM = 0,
     parameter bit PIPE = 0,
@@ -67,10 +72,15 @@ module fp_engine_area_equiv_formal #(
           i_rs_issue.op = PIPE ? FCLASS_D : FDIV_D;
           kill = example == 17 && state == 12;
         end
-        4, 15, 18, 19: begin
-          i_rs_issue.op = FSQRT_D;
-          if (example == 15) i_rs_issue.src1_value = 64'h0008000000000000;
-          kill = (example == 18 && state == 15) || (example == 19 && state == 8);
+        4, 15, 18: begin
+          i_rs_issue.op = PIPE ? FCLASS_D : FSQRT_D;
+          if (!PIPE && example == 15) i_rs_issue.src1_value = 64'h0008000000000000;
+          kill = !PIPE && example == 18 && state == 15;
+        end
+        19: begin
+          i_rs_issue.op = PIPE ? FCVT_W_D : FSQRT_D;
+          if (PIPE) i_rs_issue.src1_value = 64'h3ff8000000000000;
+          kill = state == 8;
         end
         5: begin
           i_rs_issue.op = FCVT_S_D;
@@ -103,6 +113,7 @@ module fp_engine_area_equiv_formal #(
   instr_op_e op;
   assign op = i_rs_issue.op;
   wire divide = op == FDIV_S || op == FDIV_D;
+  wire sqrt_op = op == FSQRT_S || op == FSQRT_D;
   wire arithmetic = op inside {FADD_S, FSUB_S, FMUL_S, FMADD_S, FMSUB_S, FNMADD_S,
       FNMSUB_S, FADD_D, FSUB_D, FMUL_D, FMADD_D, FMSUB_D, FNMADD_D, FNMSUB_D};
   // The reference has no half-precision arithmetic. The format bit selects it
@@ -173,6 +184,7 @@ module fp_engine_area_equiv_formal #(
     if (!seen) assume (!i_rst_n);
     if (i_rs_issue.valid)
       assume (!(half && has_half) && !is_fast_fcvt_op(op, i_rs_issue.src1_value));
+    if (PIPE && i_rs_issue.valid) assume (!sqrt_op);
     seen <= 1;
   end
   if (!SHIM) begin : g_engine
@@ -232,7 +244,7 @@ module fp_engine_area_equiv_formal #(
     logic [36:0] kill_states;
     logic reissued;
     always @(posedge i_clk) begin
-      if (i_rst_n && start) assume (gi && !(PIPE && (arithmetic || divide)));
+      if (i_rst_n && start) assume (gi && !(PIPE && (arithmetic || divide || sqrt_op)));
       killed <= !i_rst_n || cancel;
       if (!i_rst_n) begin
         kill_states <= 0;
@@ -259,8 +271,8 @@ module fp_engine_area_equiv_formal #(
           assert (gold.dec_q == dut.dec_q && gold.rm_q == dut.rm_q);
           assert (!(gold.state_q inside {13, 19, 25, 26, 27}));
           if (PIPE) begin
-            assert (gold.dec_q.cls >= 4);
-            assert (!(gold.state_q inside {3, 5, 6, 9, 10, 11, 12}));
+            assert (gold.dec_q.cls >= 5);
+            assert (!(gold.state_q inside {3, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 17, 18}));
             if (gold.state_q == 32) assert (!gold.eff_sub_q && !dut.eff_sub_q);
           end
         end
@@ -293,25 +305,25 @@ module fp_engine_area_equiv_formal #(
         if (gd) begin
           assert ({gr, gf} == {dr, df});
           cover (kill);
-          cover (owner == FSQRT_D && visited[15] && gold.opa_q[62:52] == 0);
-          cover (owner == FSQRT_D && visited[15] && gold.opa_q[62:52] != 0);
           cover (visited[8] && visited[28]);
           cover (visited[36]);
           cover (visited[32] && gr == 64'h8000000000000000);
           cover (visited[35]);
-          cover (reissued && kill_states[15]);
           cover (reissued && kill_states[8]);
-          for (int c = 4; c <= 14; c++) cover (gold.dec_q.cls == c);
+          for (int c = 5; c <= 14; c++) cover (gold.dec_q.cls == c);
         end
       end
     end
     if (!PIPE) begin : g_full
       always @(posedge i_clk)
         if (seen && gd) begin
-          for (int c = 0; c <= 3; c++) cover (gold.dec_q.cls == c);
+          for (int c = 0; c <= 4; c++) cover (gold.dec_q.cls == c);
+          cover (owner == FSQRT_D && visited[15] && gold.opa_q[62:52] == 0);
+          cover (owner == FSQRT_D && visited[15] && gold.opa_q[62:52] != 0);
           cover (visited[5] && visited[9]);
           cover (reissued && kill_states[5]);
           cover (reissued && kill_states[12]);
+          cover (reissued && kill_states[15]);
         end
     end
   end else begin : g_shim
@@ -379,7 +391,10 @@ module fp_engine_area_equiv_formal #(
         flushed <= 0;
         reused  <= 0;
       end else begin
-        if (i_rs_issue.valid) assume (PIPE && arithmetic ? !gpb : !gb);
+        if (i_rs_issue.valid) begin
+          assume (PIPE && arithmetic ? !gpb : !gb);
+          if (PIPE) assume (!sqrt_op);
+        end
         if (gold.kill) begin
           saved_tag <= gold.tag_q;
           flushed   <= 1;
@@ -393,9 +408,10 @@ module fp_engine_area_equiv_formal #(
                  gold.d_idle, gold.d_done} ==
                 {dut.start, dut.kill, dut.squash_q, dut.e_idle, dut.e_done,
                  dut.d_idle, dut.d_done});
-        assert (dut.is_pipe_op == (PIPE && arithmetic) && dut.is_div_op == (PIPE && divide));
+        assert (dut.is_pipe_op == (PIPE && arithmetic) &&
+            dut.is_div_op == (PIPE && (divide || sqrt_op)));
         assert (dut.u_engine.i_start == (gold.start && !(PIPE && divide)));
-        if (PIPE && dut.u_engine.i_start) assert (!arithmetic && !divide);
+        if (PIPE && dut.u_engine.i_start) assert (!arithmetic && !divide && !sqrt_op);
         if (gc.valid) assert (gc == dc);
         if (gp.valid) assert (gp == dp);
         if (gw) assert (gt == dt);
@@ -407,6 +423,11 @@ module fp_engine_area_equiv_formal #(
       end
     end
     if (PIPE) begin : g_real_pipe
+      always @(posedge i_clk)
+        if (i_rst_n) begin
+          assume (!(dut.g_div_unit.u_div.state == 3 && dut.g_div_unit.u_div.pow2_div_hit));
+          assume (!(dut.g_div_unit.u_div.state == 4 && dut.g_div_unit.u_div.rem_zero_exit));
+        end
       always @(posedge i_clk)
         if (seen) begin
           assert (dut.g_div_unit.u_div.i_start == (gold.start && divide));

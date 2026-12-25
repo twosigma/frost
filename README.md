@@ -346,10 +346,14 @@ none of the strings.
   pipeline runs add, subtract, multiply, and fused multiply-add and accepts
   one operation per cycle. It wakes dependents a cycle before the result
   reaches the final register, so they can read the operand from that register.
-  For normal operands, a radix-16 divider takes 12 cycles in single precision
-  and 19 in double precision. An engine handles square root and conversions,
-  with dedicated two-cycle paths for compares, moves, min/max, FCLASS, and
-  sign injection. Integer-to-FP conversion takes four cycles, or two for zero.
+  For normal operands, a unified divider/square-root unit runs radix-16
+  division in 9, 12, and 19 cycles (half, single, and double precision) and
+  radix-4 square root in 11, 18, and 32 cycles, with 5-cycle shortcuts for
+  power-of-2 divisors and exact power-of-4 radicands and 7+-cycle registered
+  zero-remainder exits. An engine handles conversions and miscellaneous
+  operations, with dedicated two-cycle paths for compares, moves, min/max,
+  FCLASS, and sign injection. Integer-to-FP conversion takes four cycles, or
+  two for zero.
 - Branch prediction with a 256-entry BTB, a 1024-entry two-way backing BTB
   whose jump, call and return predictions redirect fetch from predecode, a
   bimodal and a tagged global direction-history predictor, a tagged

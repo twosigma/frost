@@ -2173,6 +2173,9 @@ jobs:
               or test_formal[fp_leaf_ieee_equiv_scalar16_
               or test_formal[fp_leaf_ieee_equiv_scalar32_
               or test_formal[fp_leaf_ieee_equiv_scalar64_cover]
+              or test_formal[fp_leaf_ieee_equiv_sqrt16_
+              or test_formal[fp_leaf_ieee_equiv_sqrt32_
+              or test_formal[fp_leaf_ieee_equiv_sqrt64_
               or test_formal[fp_pipe_
               or test_formal[fp_shim_
               or test_formal[fp_store_gather_gather_cover]

@@ -5076,19 +5076,25 @@ The ordered-reduction cover runs the interrupted transaction, records
 each of its six events when it occurs, and queries the record at frame 121.
 BMC checks all 122 frames with and without the interrupt.
 
-The five IEEE divide and root tasks retain their historical `_bmc`
-identifiers. They now use two-frame induction on every edge of the
-transaction, including the cycle-70 completion check. For binary division
-and square root, the integer oracle generates the leading significand
-and guard one bit at a time. The exact residual supplies sticky. Each
-root step compares the next pair of radicand bits and the scaled residual
-with the difference between consecutive squares. For scalar division,
-the checker treats each radix-16 digit as a candidate and independently
-checks that subtracting its divisor multiple leaves a residual in
-`[0, divisor)`. This determines the quotient uniquely. Both checks use
-the independent rounding, tininess and special-case oracle at writeback.
-The 64-bit scalar check allows 2,760 seconds, rounding up 2.2 times
-the 1,244.025-second local pass. All five covers retain 72 frames.
+The nine IEEE divide and root tasks retain their historical `_bmc`
+identifiers (three vector divide/root, three scalar divide, and three scalar
+root tasks). They use two-frame induction on every edge of the transaction,
+including the cycle-70 completion check. For vector binary division and square
+root, the integer oracle generates the leading significand and guard one bit at
+a time, and the exact residual supplies sticky; each root step compares the
+next pair of radicand bits and the scaled residual with the difference between
+consecutive squares. For scalar division, the checker treats each radix-16
+digit as a candidate, independently checks that subtracting its divisor
+multiple leaves a residual in `[0, divisor)`, and models the power-of-2
+divisor shortcut, registered zero-remainder early exit, and four-step
+half-precision alignment. For scalar square root (`SCALAR_ROOT=1`), the
+checker treats each radix-4 root digit `d` in `0..3` as a candidate and
+independently checks `0 <= rem_sh - (8*Q*d + d^2) <= 2*(4*Q + d)` without a
+multiplier, along with the exact power-of-4 setup shortcut and registered
+zero-remainder early exit. All three checkers use the independent rounding,
+tininess and special-case oracle at writeback. The 2,760-second exception
+applies to `scalar64_bmc` only, rounding up 2.2 times the 1,244.025-second
+local pass. All nine covers retain 72 frames.
 
 Integer writeback covers select dot products, widening forms, minimum
 signed products and exceptional division operands at reset. All completion
@@ -5146,9 +5152,14 @@ uses high bits to reach bit 126. Each witness must still traverse the
 production RTL. These stimulus choices apply only to the cover tasks.
 
 The scalar divider and AES proofs use two induction frames. The divider
-checks the phase-specific age and quotient countdown, all stored multiples,
-the captured exponent and the rounding inputs. AES compares every populated
-stage through bubbles, with constant lookup tables mapped before induction.
+proof compares single- and double-precision division against the frozen
+reference, excluding `FSQRT`, half precision, `S_SETUP` power-of-2 divisor
+early-out (`pow2_div_hit`), and `S_DIV` registered zero-remainder early-out
+(`rem_zero_exit`), all of which are proved directly in `fp_leaf_ieee_equiv`.
+It checks the phase-specific age and quotient countdown, all stored multiples,
+the captured biased exponent and the rounding inputs. AES compares every
+populated stage through bubbles, with constant lookup tables mapped before
+induction.
 
 The standalone engine observer treats kill as cancellation only while
 busy. A launch on an idle kill edge still starts an operation. The zero
@@ -5156,18 +5167,23 @@ FMA product bypass can leave its exponent unwritten. The checker compares
 the result register, zero markers and completed data and flags on that path.
 The standalone and shim miters use two-frame induction. Their invariants
 compare live state and bound the remaining work, including normalization,
-iteration and kill. The serialized engine retains the DSP reduction
-registers. Only identical partial multiplications with equal inputs share
-a symbolic result, with zero and width bounds for the serialized tiles.
-The pipelined shim checks all occupied FMA stages, tags, flush bits and
-live FIFO payloads. Its dividers keep the actual state machines. The
-checker establishes the start, reset, kill and pin conditions for
-`fp_div_unit_opt_equiv` before sharing completed divider payloads.
-Covers use the concrete arithmetic.
+iteration and kill. Because `PIPE=1` routes `FSQRT` to `fp_div_unit` and omits
+the radix-2 square-root state machine from the slim engine, `PIPE=1` excludes
+valid `FSQRT` issues (including during reset), and `SHIM=1, PIPE=1` also
+excludes `pow2_div_hit` and `rem_zero_exit` on `u_div`. The serialized engine
+retains the DSP reduction registers. Only identical partial multiplications
+with equal inputs share a symbolic result, with zero and width bounds for the
+serialized tiles. The pipelined shim checks all occupied FMA stages, tags,
+flush bits and live FIFO payloads. Its dividers keep the actual state machines
+(with `memory_map -keepdc` on `shim10_cover` and `shim11_cover` so BTOR
+witness replay handles `mult[1:15]`). The checker establishes the start,
+reset, kill and pin conditions for `fp_div_unit_opt_equiv` before sharing
+completed divider payloads. Covers use the concrete arithmetic.
 
 The two standalone engine cover tasks issue a sequence of operations
 within 512 frames. They exercise every supported class, normal and
-subnormal roots, negative zero, modular conversion and cancellation
+subnormal roots (on the full engine; the slim engine uses `FCVT_W_D` for the
+shift-cancellation witness), negative zero, modular conversion and cancellation
 followed by a new issue. The engine proofs and all shim tasks retain
 symbolic stimulus.
 
@@ -5251,8 +5267,8 @@ replay continues past the first selector mismatch to require the original
 delayed-output failure as well. The mutant must fail the named
 assertion and produce a nonempty Yosys witness. Both runs use the same
 depth, inputs and solver. The short replays include reset, launch and the
-observation edge. The two scalar divider probes check the first digit and
-its successor. The ordered reduction checks the first feedback sample.
+observation edge. The two scalar divider probes check exponent-bias capture in
+`UNPACK` and the zero-trial digit selector. The ordered reduction checks the first feedback sample.
 The iterative vector tests use half precision for the shortest witness,
 including an exact 1/1 quotient for the mixed-format ready check. The scalar engine, divider, GHASH,
 integer writeback and crypto probes use directed inputs. Widening probes
@@ -5269,8 +5285,8 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_mask_bit_equiv` — One-bit scans, iota and ID versus the general SEW64 mask unit, including reseed and full length.
 - `vec_aes_group_equiv` — AES substitution, schedule, column transforms and four-stage ownership for every round encoding.
 - `vec_ghash_karatsuba_equiv` — Full carry-less products, Karatsuba before folding and both four- and five-stage return streams.
-- `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results in single and double precision.
-- `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO, without half-precision arithmetic or fast-path FP-to-integer / normal FP-to-FP conversions.
+- `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results in single and double precision, excluding `FSQRT`, half precision, `pow2_div_hit` and `rem_zero_exit`.
+- `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO, excluding half-precision arithmetic, fast-path FP-to-integer / normal FP-to-FP conversions, `PIPE=1` `FSQRT`, and `SHIM=1, PIPE=1` divider early-out exits (`pow2_div_hit` and `rem_zero_exit`).
 - `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, general and executor lanes, both VRF latencies and complete vector engine writeback.
 - `fp16_fma_fold_equiv` — FP16 through the shared multiply-add pipeline versus `vec_fma`, FP16 in its scalar configuration versus the vector one, and unchanged FP32 and FP64 results in both.
 - `vec_f2f_widen_equiv` — One-stage FP16-to-FP32 and FP32-to-FP64 widening versus the `vec_f2f` converters.

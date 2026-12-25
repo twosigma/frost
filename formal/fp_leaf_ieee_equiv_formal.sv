@@ -22,7 +22,8 @@ module fp_leaf_ieee_equiv_formal #(
     parameter int W = 32,
     parameter int IW = 32,
     parameter int DW = 64,
-    parameter bit COVER_MODE = 0
+    parameter bit COVER_MODE = 0,
+    parameter bit SCALAR_ROOT = 0
 ) (
     input logic clk,
     input logic [63:0] x,
@@ -34,11 +35,18 @@ module fp_leaf_ieee_equiv_formal #(
   localparam int E = W == 16 ? 5 : W == 32 ? 8 : 11;
   localparam int F = W - 1 - E, B = (1 << (E - 1)) - 1;
   // For the scalar divide witnesses use 1/1, 1/3 and min-normal/3
-  // to exercise exact, inexact, and tiny inexact writeback.
-  if (COVER_MODE && K == 5 && W == 64) begin : g_examples
+  // to exercise exact, inexact, and tiny inexact writeback; for scalar root
+  // use 4.0, 9.0, 2.0 and -1.0 to exercise power-of-4, exact, inexact, and NV.
+  if (COVER_MODE && K == 5 && W == 64 && !SCALAR_ROOT) begin : g_examples
     always @(posedge clk) begin
       assume (x == 64'h3ff0000000000000 || x == 64'h0010000000000000);
       assume (y == 64'h3ff0000000000000 || y == 64'h4008000000000000);
+      assume (rm == 0);
+    end
+  end else if (COVER_MODE && K == 5 && W == 64 && SCALAR_ROOT) begin : g_sqrt_examples
+    always @(posedge clk) begin
+      assume (x == 64'h4010000000000000 || x == 64'h4022000000000000 ||
+              x == 64'h4000000000000000 || x == 64'hbff0000000000000);
       assume (rm == 0);
     end
   end
@@ -168,7 +176,8 @@ module fp_leaf_ieee_equiv_formal #(
         .i_clk(clk),
         .i_rst_n(!rst),
         .i_start(go),
-        .i_op(W == 64 ? riscv_pkg::FDIV_D : riscv_pkg::FDIV_S),
+        .i_op(SCALAR_ROOT ? (W == 64 ? riscv_pkg::FSQRT_D : riscv_pkg::FSQRT_S) :
+              (W == 64 ? riscv_pkg::FDIV_D : riscv_pkg::FDIV_S)),
         .i_half(W == 16),
         .i_rm(rm),
         .i_src1(x),
@@ -212,9 +221,10 @@ module fp_leaf_ieee_equiv_formal #(
     logic [D-1:0] r;
     logic [ 63:0] z;
     logic [  4:0] fl;
-    logic neg, az, bz, ai, bi, an, bn, asn, bsn, tail, nx, tiny, finite;
+    logic neg, az, bz, ai, bi, an, bn, asn, bsn, tail, nx, tiny, finite, op_root;
     logic [6:0] idx;
     integer ea, eb, e, s, ec, biased;
+    op_root = (K == 5) ? SCALAR_ROOT : root;
     a = ax[W-1:0];
     b = bx[W-1:0];
     // A scalar register holds a narrow value below a box of ones.
@@ -259,8 +269,8 @@ module fp_leaf_ieee_equiv_formal #(
     if (K == 3 || K == 5) begin
       ea = exponent(a);
       eb = exponent(b);
-      e  = K == 3 && root ? (ea >>> 1) : ea - eb - int'(normalized(a) < normalized(b));
-      if (K == 5 || !root) neg = neg ^ b[W-1];
+      e  = op_root ? (ea >>> 1) : ea - eb - int'(normalized(a) < normalized(b));
+      if (!op_root) neg = neg ^ b[W-1];
       q = digits;
       tail = residue;
     end
@@ -292,8 +302,8 @@ module fp_leaf_ieee_equiv_formal #(
       end else if (biased <= 0) r = (D'(neg) << (D - 1)) | D'(m >> (1 - biased));
       else r = {neg, DE'(biased), m[DF-1:0]};
     end
-    if (K == 2 || K == 4 || (K == 3 && root)) begin
-      if (an || (K != 2 && root && neg && !az)) begin
+    if (K == 2 || K == 4 || ((K == 3 || K == 5) && op_root)) begin
+      if (an || (K != 2 && op_root && neg && !az)) begin
         r  = Nan;
         fl = {asn || !an, 4'b0};
       end else if (ai || az) begin
@@ -301,7 +311,7 @@ module fp_leaf_ieee_equiv_formal #(
         fl = (K == 4 && az) ? 8 : 0;
       end
     end
-    if (K == 5 || (K == 3 && !root)) begin
+    if ((K == 3 || K == 5) && !op_root) begin
       if (an || bn || (az && bz) || (ai && bi)) begin
         r  = Nan;
         fl = {asn || bsn || !(an || bn), 4'b0};
@@ -335,9 +345,13 @@ module fp_leaf_ieee_equiv_formal #(
         seen <= 1;
       end
       if (cycle == 70) assert (seen);
-      if (K == 3 || K == 5) begin
+      if (K == 3 || (K == 5 && !SCALAR_ROOT)) begin
         cover (valid && flags[1] && flags[0]);
         cover (valid && flags[0] && !flags[1] && !flags[2]);
+      end
+      if (K == 5 && SCALAR_ROOT) begin
+        cover (valid && flags[0] && !flags[1] && !flags[2]);
+        cover (valid && flags[4]);
       end
       cover (valid && flags == 0);
       if (K != 1 || IW > F + 1) cover (valid && flags != 0);

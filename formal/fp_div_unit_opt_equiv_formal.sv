@@ -14,9 +14,10 @@
  *    limitations under the License.
  */
 
-// Single and double precision. The reference has no half precision, which
-// fp_leaf_ieee_equiv checks against an integer oracle. i_half is free beside
-// FDIV.D, where it has no effect.
+// Single and double precision non-early-out division. The reference predates
+// half precision, square root, and power-of-2 / exact-quotient early-out,
+// which fp_leaf_ieee_equiv checks unconditionally against an integer oracle.
+// i_half is free beside FDIV.D, where it has no effect.
 // Starts depend only on reference idle. A kill in DONE does not suppress
 // that cycle's sampled completion. Both machines must be idle on the next.
 module fp_div_unit_opt_equiv_formal (
@@ -76,6 +77,8 @@ module fp_div_unit_opt_equiv_formal (
       kill_phase <= 0;
     end else begin
       if (i_start) assume (gi);
+      assume (!(dut.state == 3 && dut.pow2_div_hit));
+      assume (!(dut.state == 4 && dut.rem_zero_exit));
       if (i_kill) kill_phase[gold.state] <= 1;
       if (gd) begin
         done_once   <= 1;
@@ -103,7 +106,7 @@ module fp_div_unit_opt_equiv_formal (
         for (int k = 1; k <= 7; k++) cover (kill_phase[k]);
       end
       if (!gi) begin
-        assert (!dut.is_h);
+        assert (!dut.is_h && !dut.is_sqrt);
         assert ({gold.a_q, gold.b_q, gold.is_d, gold.rm_q} ==
                        {dut.a_q, dut.b_q, dut.is_d, dut.rm_q});
       end
@@ -126,16 +129,17 @@ module fp_div_unit_opt_equiv_formal (
       // The unit registers the sign one cycle later, from its operand registers.
       if (!gi) assert (gold.sign_q == (gold.state == 1 ? dut.sign_a ^ dut.sign_b : dut.sign_q));
       if (gold.state >= 2) begin
-        assert ({gold.ma, gold.mb, gold.lza_q, gold.lzb_q, gold.exp_diff_q} ==
-                {dut.ma, dut.mb, dut.lza_q, dut.lzb_q, dut.exp_diff_q});
+        assert ({gold.ma, gold.mb, gold.lza_q, gold.lzb_q} ==
+                {dut.ma, dut.mb, dut.lza_q, dut.lzb_q});
+        assert (dut.exp_diff_q == gold.exp_diff_q + $signed(gold.is_d ? 14'd1023 : 14'd127));
         assert ({gold.sp_nan_q, gold.sp_nv_q, gold.sp_dz_q, gold.sp_inf_q, gold.sp_zero_q} ==
                 {dut.sp_nan_q, dut.sp_nv_q, dut.sp_dz_q, dut.sp_inf_q, dut.sp_zero_q});
       end
       if (gold.state == 4 || gold.state == 5) begin
-        assert (gold.exp_adjust_q == dut.exp_adjust_q);
+        assert (dut.eq == gold.exp_diff_q + gold.exp_adjust_q);
         if (gold.steps != (gold.is_d ? 14 : 7))
           assert (gold.eq == gold.exp_diff_q + gold.exp_adjust_q);
-        assert ({gold.steps, gold.rem, gold.quo} == {dut.steps, dut.rem, dut.quo});
+        assert ({{1'b0, gold.steps}, gold.rem, gold.quo} == {dut.steps, dut.rem, dut.quo});
         if (gold.steps != (gold.is_d ? 14 : 7)) assert (gold.eq == dut.eq);
       end
       if (gold.state == 4) begin

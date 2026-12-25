@@ -19,9 +19,13 @@
 
 // fp_div_unit_opt_equiv proves result and flag equality on DONE for
 // the actual old and new dividers, given reset on the first edge, starts
-// only while idle, and no half-precision division. Discharge that protocol
-// and pin correspondence here. Keep both real FSMs (including the special and subnormal paths).
-// Share only a completed payload. Idle values are unrelated.
+// only while idle, and excluding half-precision division, FSQRT, S_SETUP
+// power-of-2 divisor early-out (pow2_div_hit), and S_DIV registered
+// zero-remainder early-out (rem_zero_exit); those paths are verified
+// independently in fp_leaf_ieee_equiv. Discharge that protocol and pin
+// correspondence here (with PIPE=1 excluding valid FSQRT issues as well).
+// Keep both real FSMs (including the special and subnormal paths). Share
+// only a completed payload. Idle values are unrelated.
 `define GD gold.g_div_unit.u_div
 `define DD dut.g_div_unit.u_div
 (* keep *) wire [68:0] div_result = gold.d_done && dut.d_done ? raw_div : other_div;
@@ -35,10 +39,10 @@ always @(posedge i_clk) begin
     if (i_rst_n && `DD.i_start && `DD.i_half) assert (`DD.i_op == FDIV_D);
     assert (`GD.state == `DD.state);
     if (!gold.d_idle) begin
-      assert (!`DD.is_h);
+      assert (!`DD.is_h && !`DD.is_sqrt);
       assert ({`GD.a_q, `GD.b_q, `GD.is_d} == {`DD.a_q, `DD.b_q, `DD.is_d});
     end
-    if (`GD.state == 4) assert (`GD.steps == `DD.steps);
+    if (`GD.state == 4) assert ({1'b0, `GD.steps} == `DD.steps && `GD.steps > 0);
   end
 end
 `undef GD

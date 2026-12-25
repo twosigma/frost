@@ -39,8 +39,12 @@ estimate32_bmc estimate32
 estimate32_cover estimate32
 scalar16_bmc scalar16
 scalar16_cover scalar16
+sqrt16_bmc sqrt16
+sqrt16_cover sqrt16
 scalar32_bmc scalar32
 scalar32_cover scalar32
+sqrt32_bmc sqrt32
+sqrt32_cover sqrt32
 f64i32_bmc f64i32
 f64i32_cover f64i32
 f64i64_bmc f64i64
@@ -57,6 +61,8 @@ estimate64_bmc estimate64
 estimate64_cover estimate64
 scalar64_bmc scalar64
 scalar64_cover scalar64
+sqrt64_bmc sqrt64
+sqrt64_cover sqrt64
 
 [options]
 f16i8_bmc: mode bmc
@@ -139,10 +145,18 @@ scalar16_bmc: mode prove
 scalar16_bmc: depth 2
 scalar16_cover: mode cover
 scalar16_cover: depth 72
+sqrt16_bmc: mode prove
+sqrt16_bmc: depth 2
+sqrt16_cover: mode cover
+sqrt16_cover: depth 72
 scalar32_bmc: mode prove
 scalar32_bmc: depth 2
 scalar32_cover: mode cover
 scalar32_cover: depth 72
+sqrt32_bmc: mode prove
+sqrt32_bmc: depth 2
+sqrt32_cover: mode cover
+sqrt32_cover: depth 72
 f64i32_bmc: mode bmc
 f64i32_bmc: depth 72
 f64i32_cover: mode cover
@@ -175,6 +189,10 @@ scalar64_bmc: mode prove
 scalar64_bmc: depth 2
 scalar64_cover: mode cover
 scalar64_cover: depth 72
+sqrt64_bmc: mode prove
+sqrt64_bmc: depth 2
+sqrt64_cover: mode cover
+sqrt64_cover: depth 72
 ~scalar64_bmc: timeout 2400
 scalar64_bmc: timeout 3060
 
@@ -202,7 +220,9 @@ f32f64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=2 -GW=32 -G
 div32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=3 -GW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 estimate32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=4 -GW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 scalar16: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=5 -GW=16 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+sqrt16: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=5 -GW=16 -GSCALAR_ROOT=1 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 scalar32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=5 -GW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+sqrt32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=5 -GW=32 -GSCALAR_ROOT=1 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 f64i32: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GW=64 -GIW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 f64i64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GW=64 -GIW=64 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 i32f64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=1 -GW=64 -GIW=32 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
@@ -212,6 +232,8 @@ div64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=3 -GW=64 -DS
 estimate64: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=4 -GW=64 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 scalar64_bmc: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=5 -GW=64 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 scalar64_cover: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=5 -GW=64 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+sqrt64_bmc: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=5 -GW=64 -GSCALAR_ROOT=1 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
+sqrt64_cover: read_slang --single-unit --top fp_leaf_ieee_equiv_formal -GK=5 -GW=64 -GSCALAR_ROOT=1 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv vec_f2i.sv vec_i2f.sv vec_f2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv fp_div_unit.sv fp_leaf_ieee_equiv_formal.sv
 hierarchy -top fp_leaf_ieee_equiv_formal
 script free_undefined.ys
 prep -top fp_leaf_ieee_equiv_formal -flatten

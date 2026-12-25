@@ -12,7 +12,7 @@ depends on how many operations its unit can have in flight.
 |------|----|-------|-----------------------|-----------|
 | `int_alu_shim` (two copies) | INT_RS | ALU | 0 (combinational) | n/a |
 | `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-4 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 6, MULW 3 (2 with `MULW_TWO_STAGE=1`), CLMUL/CLMULH/CLMULR 2 (3 with `CL_TWO_STAGE=0`), DIV/REM 2 to 35, word DIV/REM 2 to 19, `vset*` 1 | Up to 4 multiplies, 1 divide or `vset*` |
-| `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), `fp_div_unit` (FDIV) and `fp_engine` (the rest) | 7 pipelined; 12 / 19 for FDIV; 2 to about 90 on the engine (see below) | Up to 16 across the pipeline and result FIFO, plus one on the engine or divider |
+| `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), `fp_div_unit` (FDIV, FSQRT) and `fp_engine` (the rest) | 7 pipelined; 9 / 12 / 19 for FDIV.H/S/D and 11 / 18 / 32 for FSQRT.H/S/D (5 for power-of-2 divisors or exact power-of-4 roots, 7+ for registered zero-remainder exits); 2 cycles for fast operations, otherwise operand-dependent on the slim engine (see below) | Up to 16 across the pipeline and result FIFO, plus one on the engine or divider |
 
 The wrapper sets `int_muldiv_shim.DIRECT_MUL=1`. Each multiply result reaches
 the adapter in the cycle its arithmetic unit produces it. The registered CDB
@@ -152,13 +152,22 @@ one of three units:
   MEM_RS rows are occupied.
   `o_pipe_busy` limits the tracker and FIFO to 16 entries combined, so the
   tail always finds room. The adapter can hold one more completed result.
-- [`fp_div_unit`](../../ex_stage/fpu/fp_div_unit.sv): FDIV.H, FDIV.S and FDIV.D,
-  radix 16 (four quotient bits per cycle against fifteen precomputed multiples
-  of the divisor), 12 cycles half and single and 19 double for normal operands.
+- [`fp_div_unit`](../../ex_stage/fpu/fp_div_unit.sv): FDIV.H, FDIV.S and FDIV.D
+  in radix 16 (four quotient bits per cycle against fifteen precomputed
+  multiples of the divisor; 9 cycles half, 12 single and 19 double for general
+  normal operands) and FSQRT.H, FSQRT.S and FSQRT.D in radix 4 (two root bits
+  per cycle; 11 cycles half, 18 single and 32 double for general normal
+  operands). Exact power-of-2 divisors and exact power-of-4 radicands bypass
+  the iterative loop in 5 cycles (6 for subnormals), registered zero-remainder
+  exits complete exact quotients (such as non-power-of-2 `x/x`) and exact
+  squares in 7+ cycles (7 cycles for 1-step exact exits such as `9.0` or
+  non-power-of-2 `x/x`, `6 + k` cycles for `k`-step exact exits plus
+  normalization), and special cases finish in 3 cycles.
 - `fp_engine` with `ENABLE_FMA_DIV=0` for the remaining operations. This
-  specialization omits the DSP multiplier and radix-4 divider. Square root,
-  fast operations, conversion, rounding and packing retain their state codes.
-  The default engine keeps the full datapath for `PIPELINE=0`.
+  specialization omits the DSP multiplier, radix-4 divider and radix-2
+  square-root state machine. Fast operations, conversion, rounding and packing
+  retain their state codes. The default engine keeps the full datapath
+  (including radix-2 square root) for `PIPELINE=0`.
 
 The divider and the engine share one tag register, the kill and the completion
 on slot 4. FP_RS uses `DIVIDE_ISSUE_GATE` with `FP_ENGINE_GATE` to hold back
@@ -329,7 +338,7 @@ product. The launch-squash mode assumes a bubble after a flushed issue.
 The `divider` targets check the divider against
 integer division, and the `fp_engine_equiv` bench checks the FP engine against
 Berkeley SoftFloat, results and flags bit for bit. `fp_div_equiv` runs the same
-bench with FDIV on `fp_div_unit`, and `fp_fma_pipe_equiv` streams one vector per
+bench with FDIV and FSQRT on `fp_div_unit`, and `fp_fma_pipe_equiv` streams one vector per
 cycle through `fp_fma_pipe` against SoftFloat.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the

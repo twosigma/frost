@@ -60,13 +60,6 @@ class Mutation:
         if text.count(self.old) != 1:
             raise ValueError(f"{self.name} expected exactly one RTL match")
         text = text.replace(self.old, self.new)
-        if self.name == "divider-setup":
-            anchor = "exp_adjust_q <= $signed("
-            if text.count(anchor) != 1:
-                raise ValueError(anchor)
-            text = text.replace(
-                anchor, "eq <= exp_diff_q + exp_adjust_q;\n        " + anchor
-            )
         if self.name == "aes-dm":
             anchor = "default: s2_data <= added;"
             if text.count(anchor) != 1:
@@ -404,7 +397,7 @@ MUTATIONS = (
     Mutation(
         "sqrt-sticky",
         "fp_engine_area_equiv",
-        "specialized_prove",
+        "full_prove",
         "fp_engine",
         ": r_nonzero;",
         ": 1'b0;",
@@ -721,9 +714,9 @@ MUTATIONS = (
         "fp_div_unit_opt_equiv",
         "prove",
         "fp_div_unit",
-        "if (steps == (is_d ? 4'd14 : 4'd7)) eq <= exp_diff_q + exp_adjust_q;",
-        "",
-        "assert (gold.eq",
+        "assign bias_ew = is_d ? EW'(1023) : (is_h ? EW'(15) : EW'(127));",
+        "assign bias_ew = is_d ? EW'(1022) : (is_h ? EW'(15) : EW'(127));",
+        "assert (dut.exp_diff_q ==",
     ),
     Mutation(
         "divider-digit",

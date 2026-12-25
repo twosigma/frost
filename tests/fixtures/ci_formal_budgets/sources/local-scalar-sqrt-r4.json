@@ -1,0 +1,5 @@
+{
+  "local-scalar-sqrt-r4": {
+    "description": "Elapsed clock time reported for one passing run of each task in the frost:verilator-5.054 container (image a02697a10cea) on 2026-12-25, on the change that adds the tasks, rounded up to whole seconds. One proof ran at a time. Excludes container startup and the pytest wrapper."
+  }
+}
