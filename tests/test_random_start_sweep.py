@@ -286,6 +286,8 @@ def test_startup_budget_counts_effective_threads_and_runtime_ddr_timing(
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("FROST_RANDOM_START_SEED", "budget-test")
     monkeypatch.setenv("FROST_COVERAGE", "0")
+    # Pin cocotb mode to test cocotb thread-cap deduplication between vsetvl and string shards.
+    monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", "0")
     # vsetvl inherits four threads. The string sweep pins one, so the
     # configurations coincide only when the core limit reduces both to one.
     monkeypatch.setenv("FROST_VERILATOR_THREADS", "4")

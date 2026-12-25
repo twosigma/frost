@@ -479,11 +479,14 @@ def _pack_model_batches(
     rvv_batches: list[list[dict[str, Any]]] = [entry["models"] for entry in rvv_bins]
 
     # Pack prebuilt frost-native benchmark models separately from cocotb builds.
+    # Group by dependency class and consumer fanout so multi-shard cohorts
+    # (such as the 15 Vector strings shards) share a single artifact bundle.
     native_bins: list[dict[str, Any]] = []
     for model in sorted(
         native_models,
         key=lambda m: (
             _model_dep_class(m),
+            -len(user_map.get(str(m["key"]), ())),
             -_model_batch_cost(m)[1],
             str(m["key"]),
         ),

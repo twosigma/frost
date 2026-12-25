@@ -68,6 +68,50 @@ def test_use_native_benchmark_fail_closed_exclusions() -> None:
     }
     assert runner.use_native_benchmark("store_fill_bench", env={}, **base_kwargs)
 
+    # Audited vector cov=0 benchmarks are enabled unless coverage/rollback blocks them.
+    assert runner.use_native_benchmark(
+        "vec_csr_order_test_v256",
+        env={"FROST_COVERAGE": "0"},
+        hdl_toplevel_module="frost",
+        python_test_module="cocotb_tests.test_real_program",
+        app_name="vec_csr_order_test",
+        nic_mac_clocks=False,
+    )
+    assert not runner.use_native_benchmark(
+        "vec_csr_order_test_v256",
+        env={"FROST_COVERAGE": "1"},
+        hdl_toplevel_module="frost",
+        python_test_module="cocotb_tests.test_real_program",
+        app_name="vec_csr_order_test",
+        nic_mac_clocks=False,
+    )
+    assert runner.use_native_benchmark(
+        "vec_string_aligned_copy_v256",
+        env={"FROST_STRING_SHARD": "aligned_copy"},
+        hdl_toplevel_module="frost",
+        python_test_module="cocotb_tests.test_real_program",
+        app_name="vec_string_sweep",
+        nic_mac_clocks=False,
+    )
+    # vec_string_sweep fails closed without FROST_STRING_SHARD, and local
+    # full-sweep vec_string_v* (app_name="vec_string") stays on cocotb.
+    assert not runner.use_native_benchmark(
+        "vec_string_aligned_copy_v256",
+        env={},
+        hdl_toplevel_module="frost",
+        python_test_module="cocotb_tests.test_real_program",
+        app_name="vec_string_sweep",
+        nic_mac_clocks=False,
+    )
+    assert not runner.use_native_benchmark(
+        "vec_string_v256",
+        env={},
+        hdl_toplevel_module="frost",
+        python_test_module="cocotb_tests.test_real_program",
+        app_name="vec_string",
+        nic_mac_clocks=False,
+    )
+
     # Non-allowlisted tests with cocotb watchers or calibration stay on cocotb.
     for excluded in (
         "cbo_zero_pages",
@@ -75,7 +119,10 @@ def test_use_native_benchmark_fail_closed_exclusions() -> None:
         "ddr_walk",
         "coremark",
         "vec_perf_bench_v128",
-        "vec_csr_order_test_v256",
+        "vec_util_matrix",
+        "vec_stream_bench_v256",
+        "vec_crypto_irq_test_v256",
+        "bf16_legacy_vec_csr_order_test_v256",
     ):
         assert not runner.use_native_benchmark(excluded, env={}, **base_kwargs)
 
@@ -157,6 +204,28 @@ def test_native_model_spec_canonicalization_and_lq_probe_sharing() -> None:
     assert "SIM_MEM_SIZE_BYTES=524288" in cmd
     assert "SIM_FAST_MAINT=0" in cmd
     assert "FROST_VERILATOR_EXTRA_ARGS=-GPERF_COUNTERS=1" in cmd
+
+    # Vector native specs preserve canonical -GVECTOR=1 -GVLEN={128,256,512}.
+    vec_keys: set[str] = set()
+    for width, threads in ((128, 1), (256, 1), (512, 1), (256, 4)):
+        vec_spec = runner.native_model_spec(
+            {
+                "FROST_VERILATOR_THREADS": str(threads),
+                "FROST_NATIVE_CXX": "clang++",
+                "FROST_VERILATOR_EXTRA_ARGS": f"-GVLEN={width} --assert -GVECTOR=1",
+            }
+        )
+        assert vec_spec["verilator_extra_args"] == f"-GVECTOR=1 -GVLEN={width}"
+        assert vec_spec["threads"] == threads
+        assert vec_spec["random_start"] == 1
+        assert vec_spec["runtime_ddr"] == 1
+        assert vec_spec["assertions"] == 1
+        assert vec_spec["sim_mem_size_bytes"] == runner.DEFAULT_SIM_MEM_SIZE_BYTES
+        vec_cmd = runner.native_make_command(vec_spec, Path("/tmp/native_vec"))
+        assert f"THREADS={threads}" in vec_cmd
+        assert f"FROST_VERILATOR_EXTRA_ARGS=-GVECTOR=1 -GVLEN={width}" in vec_cmd
+        vec_keys.add(runner.native_model_key(vec_spec))
+    assert len(vec_keys) == 4
 
 
 def test_isolated_native_build_env_strips_ambient_vars() -> None:
@@ -513,16 +582,48 @@ def test_native_cache_restore_and_select_fail_closed(
 def test_ci_sim_plan_native_batching_and_zero_rollback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Scalar native benchmarks pack 4 models into 1 batch and roll back cleanly."""
+    """Scalar and vector native benchmarks pack into 3 batches and roll back cleanly."""
     monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", "1")
     monkeypatch.delenv("FROST_NATIVE_CXX", raising=False)
     matrix_on, consumers_on = ci_sim_plan.plan(
         True, ci_sim_plan.push_vectors(), event="push"
     )
     native_bundles = [b for b in matrix_on if any("native" in m for m in b["models"])]
-    assert len(native_bundles) == 1
-    assert all("native" in m for m in native_bundles[0]["models"])
-    assert len(native_bundles[0]["models"]) == 4
+    assert len(matrix_on) == 17
+    assert len(native_bundles) == 3
+    assert all(
+        all("native" in m for m in bundle["models"]) for bundle in native_bundles
+    )
+    assert sorted(len(b["models"]) for b in native_bundles) == [1, 3, 4]
+    shared_on = sum(len(b["models"]) for b in matrix_on)
+    local_on = sum(
+        len(sel["local"]) for rows in consumers_on.values() for sel in rows.values()
+    )
+    assert shared_on == 59
+    assert local_on == 587
+
+    # All 15 Vector strings shards share one 3-model vector native artifact;
+    # CSR ordering DDR uses one 4-thread vector native artifact while BRAM stays cocotb.
+    vec_string_artifacts = {
+        tuple(
+            consumers_on["test-verilator"][
+                f"bram/Real Programs (Vector strings {i:03d})"
+            ]["artifacts"]
+        )
+        for i in range(1, 16)
+    }
+    assert len(vec_string_artifacts) == 1
+    assert len(next(iter(vec_string_artifacts))) == 1
+    csr_bram = consumers_on["test-verilator"][
+        "bram/Real Programs (Vector programs, CSR ordering)"
+    ]
+    csr_ddr = consumers_on["test-verilator"][
+        "ddr/Real Programs (Vector programs, CSR ordering)"
+    ]
+    assert all(not key.startswith("native-") for key in csr_bram["shared"])
+    assert len(csr_ddr["shared"]) == 1 and csr_ddr["shared"][0].startswith("native-")
+    assert len(csr_ddr["artifacts"]) == 1
+    assert csr_ddr["artifacts"] != list(next(iter(vec_string_artifacts)))
 
     # 4 vector native models exceed 300s (4 * 90 = 360s) and split into 2 batches.
     vec_models: list[dict[str, Any]] = [
@@ -539,10 +640,20 @@ def test_ci_sim_plan_native_batching_and_zero_rollback(
     assert len(vec_batches) == 2
     assert sorted(len(b) for b in vec_batches) == [1, 3]
 
-    # Setting FROST_NATIVE_BENCHMARKS=0 removes all native benchmark models cleanly.
+    # Setting FROST_NATIVE_BENCHMARKS=0 restores the exact pre-native cocotb plan.
     monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", "0")
     matrix_off, consumers_off = ci_sim_plan.plan(
         True, ci_sim_plan.push_vectors(), event="push"
+    )
+    assert len(matrix_off) == 14
+    assert sum(len(b["models"]) for b in matrix_off) == 54
+    assert (
+        sum(
+            len(sel["local"])
+            for rows in consumers_off.values()
+            for sel in rows.values()
+        )
+        == 589
     )
     assert not any("native" in m for bundle in matrix_off for m in bundle["models"])
     assert not any(
@@ -589,6 +700,29 @@ def test_startup_sweep_planning_for_pure_native_and_hybrid_jobs(
         assert hybrid_plan["builds"] == 2
         assert hybrid_plan["control_builds"] == 1
         assert hybrid_plan["count"] == 69
+
+        # Pure-native Vector strings: 3 native vector builds (VLEN 128/256/512) -> 21 >= 18.
+        monkeypatch.delenv("FROST_STARTUP_SEEDS", raising=False)
+        sweep.plan_startup_sweeps(
+            [
+                "vec_string_aligned_copy_v128",
+                "vec_string_aligned_copy_v256",
+                "vec_string_aligned_copy_v512",
+            ],
+            parallel_workers=4,
+        )
+        vec_string_plan = json.loads(plan_file.read_text())
+        assert vec_string_plan["builds"] == 3
+        assert vec_string_plan["control_builds"] == 0
+        assert vec_string_plan["count"] == 21
+
+        # Pure-native CSR ordering DDR (cov=0): 1 native vector build -> 65 >= 62.
+        monkeypatch.setenv("FROST_COVERAGE", "0")
+        sweep.plan_startup_sweeps(["vec_csr_order_test_v256"], parallel_workers=1)
+        csr_ddr_plan = json.loads(plan_file.read_text())
+        assert csr_ddr_plan["builds"] == 1
+        assert csr_ddr_plan["control_builds"] == 0
+        assert csr_ddr_plan["count"] == 65
     finally:
         if prev_plan is None:
             plan_file.unlink(missing_ok=True)
@@ -644,3 +778,184 @@ def test_cocotb_runner_dispatches_native_and_unlinks_stale_xml(
     assert dispatched[0]["binary"] == fake_bin
     assert dispatched[0]["runs"] == 2
     assert dispatched[0]["test_name"] == "node_reuse_test"
+
+
+def test_run_native_benchmark_validates_vec_string_shard_uart(tmp_path: Path) -> None:
+    """vec_string_sweep validates UART shard headers and signatures fail-closed."""
+    sys.path.insert(0, str(REPO_ROOT / "verif" / "cocotb_tests"))
+    try:
+        from vector.program_results import (  # type: ignore[import-not-found]
+            string_totals,
+        )
+    finally:
+        sys.path.pop(0)
+    from vector_string_shards import STRING_SHARDS
+
+    part = next(p for p in STRING_SHARDS if p.name == "aligned_copy")
+    checks, cases, signature = string_totals(part)
+    good_uart = (
+        f"BEGIN aligned_copy first={part.first} last={part.last}\r\n"
+        f"SECTION aligned_copy cycles=12345 checks={checks} cases={cases} "
+        f"signature=0x{signature:016x}\r\n"
+        "vec_string_sweep: 0 failures\r\n"
+        "<<PASS>>\r\n"
+    )
+    bad_uart = good_uart.replace(
+        f"signature=0x{signature:016x}", "signature=0x0000000000000000"
+    )
+
+    def make_vec_fake(name: str, uart_text: str) -> Path:
+        return _make_fake_binary(
+            tmp_path / name,
+            f"""\
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+def flag_val(flag):
+    return args[args.index(flag) + 1]
+uart = {uart_text!r}.encode("latin-1")
+Path(flag_val("--uart-out")).write_bytes(uart)
+summary = {{
+    "stop_reason": "marker",
+    "reset_cycles": 20,
+    "verdict_check_cycles": 32,
+    "cycles": 1000,
+    "advanced_cycles": 1000,
+    "marker_cycle": 1000,
+    "drain_cycles": 0,
+    "uart_bytes": len(uart),
+    "coremark_ticks": None,
+    "wall_seconds": 0.01,
+    "cycles_per_second": 100000.0,
+    "threads": 1,
+    "assertions_compiled": True,
+    "assertions_armed": True,
+    "unchecked_prefix": False,
+    "passed": True,
+    "failed": False,
+    "runs_requested": 1,
+    "runs_completed": 1,
+    "total_cycles": 1000,
+    "boots": [{{
+        "run": 1,
+        "cycles": 1000,
+        "marker_cycle": 1000,
+        "verdict_check_cycles": 32,
+        "uart_bytes": len(uart),
+        "passed": True,
+    }}],
+}}
+Path(flag_val("--summary-json")).write_text(json.dumps(summary), encoding="utf-8")
+""",
+        )
+
+    mem_dir = tmp_path / "mem"
+    runner.write_startup_smoke_images(mem_dir)
+    profile = ddr_timing.Profile.resolve({"FROST_DDR_MODEL_SEED": "vec-seed"}, "frost")
+    spec = runner.native_model_spec(
+        {
+            "FROST_VERILATOR_THREADS": "1",
+            "FROST_VERILATOR_EXTRA_ARGS": "-GVECTOR=1 -GVLEN=256",
+        }
+    )
+
+    good_bin = make_vec_fake("frost-native-good", good_uart)
+    proc = runner.run_native_benchmark(
+        good_bin,
+        test_name="vec_string_aligned_copy_v256",
+        app_name="vec_string_sweep",
+        mem_dir=mem_dir,
+        spec=spec,
+        ddr_profile=profile,
+        env={
+            "FROST_RANDOM_START_SEED": "vec-seed",
+            "FROST_STRING_SHARD": "aligned_copy",
+            "COCOTB_MAX_CYCLES": "510000",
+        },
+        runs=1,
+        work_dir=tmp_path / "work_good",
+    )
+    assert proc.returncode == 0
+
+    # Bad signature fails closed even when guest printed <<PASS>> and exited 0.
+    bad_bin = make_vec_fake("frost-native-bad", bad_uart)
+    with pytest.raises(ValueError, match="aligned_copy expected"):
+        runner.run_native_benchmark(
+            bad_bin,
+            test_name="vec_string_aligned_copy_v256",
+            app_name="vec_string_sweep",
+            mem_dir=mem_dir,
+            spec=spec,
+            ddr_profile=profile,
+            env={
+                "FROST_RANDOM_START_SEED": "vec-seed",
+                "FROST_STRING_SHARD": "aligned_copy",
+                "COCOTB_MAX_CYCLES": "510000",
+            },
+            runs=1,
+            work_dir=tmp_path / "work_bad",
+        )
+
+    # Missing FROST_STRING_SHARD fails closed.
+    with pytest.raises(ValueError, match="requires FROST_STRING_SHARD"):
+        runner.run_native_benchmark(
+            good_bin,
+            test_name="vec_string_aligned_copy_v256",
+            app_name="vec_string_sweep",
+            mem_dir=mem_dir,
+            spec=spec,
+            ddr_profile=profile,
+            env={"FROST_RANDOM_START_SEED": "vec-seed", "COCOTB_MAX_CYCLES": "510000"},
+            runs=1,
+            work_dir=tmp_path / "work_missing",
+        )
+
+
+def test_cocotb_runner_dispatches_vector_benchmarks_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CocotbRunner dispatches vec_string_sweep and DDR vec_csr_order_test_v256."""
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    fake_bin = tmp_path / "frost-native"
+    fake_bin.write_bytes(b"bin")
+
+    monkeypatch.setenv("FROST_COCOTB_WORK_DIR", str(work_dir))
+    monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", "1")
+    monkeypatch.setenv("FROST_RANDOM_START", "1")
+    monkeypatch.setenv("FROST_STARTUP_SWEEP", "0")
+    monkeypatch.setenv("FROST_COVERAGE", "0")
+    monkeypatch.delenv("FROST_SIM_MODELS", raising=False)
+
+    dispatched: list[dict[str, Any]] = []
+    import test_run_cocotb as trc
+
+    monkeypatch.setattr(trc, "record_run", lambda env: None)
+
+    def fake_run_native(
+        binary: Path, **kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        dispatched.append({"binary": binary, **kwargs})
+        return subprocess.CompletedProcess([str(binary)], 0, stdout="", stderr="")
+
+    monkeypatch.setattr(trc, "run_native_benchmark", fake_run_native)
+
+    for test_name, mem_config, expected_vlen in (
+        ("vec_string_aligned_copy_v256", "bram", "256"),
+        ("vec_csr_order_test_v256", "ddr", "256"),
+    ):
+        monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", mem_config)
+        cr = CocotbRunner.for_test(test_name)
+        cr.skip_app_compile = True
+        monkeypatch.setattr(
+            cr, "_prepare_local_native_model", lambda spec, env: fake_bin
+        )
+        res = cr.run_simulation(check=True, capture_output=True)
+        assert res.returncode == 0
+        assert dispatched[-1]["test_name"] == test_name
+        assert dispatched[-1]["runs"] == 1
+        assert (
+            dispatched[-1]["spec"]["verilator_extra_args"]
+            == f"-GVECTOR=1 -GVLEN={expected_vlen}"
+        )
+    assert dispatched[0]["env"]["FROST_STRING_SHARD"] == "aligned_copy"
