@@ -26,14 +26,14 @@ module bf16_convert_equiv (
   import bf16_spec::*;
   logic past_valid = 0;
   logic [6:0] live;
-  logic [7:0] scalar_live;
+  logic [3:0] scalar_live;
   answer_t pipeline[7], expected, boxed;
   logic [68:0] scalar_expected;
-  logic [31:0] result, operand;
+  logic [31:0] result, fast_result, operand;
   logic [63:0] scalar_result;
-  logic [4:0] flags;
+  logic [4:0] flags, fast_flags;
   riscv_pkg::fp_flags_t scalar_flags;
-  logic done, idle, scalar_done;
+  logic done, fast_done, idle, scalar_done;
 
   bf16_convert dut (
       .i_clk(clk),
@@ -45,6 +45,19 @@ module bf16_convert_equiv (
       .o_valid(done),
       .o_result(result),
       .o_flags(flags)
+  );
+  bf16_convert #(
+      .EXTRA_PIPE(0)
+  ) fast_dut (
+      .i_clk(clk),
+      .i_rst(rst),
+      .i_valid(valid),
+      .i_narrow(narrow),
+      .i_rm(rm),
+      .i_data(src[31:0]),
+      .o_valid(fast_done),
+      .o_result(fast_result),
+      .o_flags(fast_flags)
   );
   fp_engine scalar (
       .i_clk(clk),
@@ -102,7 +115,7 @@ module bf16_convert_equiv (
     past_valid <= 1;
     live <= rst ? '0 : {live[5:0], valid};
     scalar_live <= rst || (kill && |scalar_live) ? '0 :
-        {scalar_live[6:0], valid && !(|scalar_live)};
+        {scalar_live[2:0], valid && !(|scalar_live)};
     if (valid && !(|scalar_live))
       scalar_expected <= narrow ? {48'hffffffffffff, boxed[20:0]} : {32'hffffffff, boxed};
     pipeline[0] <= expected;
@@ -110,7 +123,9 @@ module bf16_convert_equiv (
     if (past_valid) begin
       assert (live[6] == done);
       if (done) assert ({result, flags} == pipeline[6]);
-      assert (idle == !(|scalar_live) && scalar_done == scalar_live[7]);
+      assert (live[2] == fast_done);
+      if (fast_done) assert ({fast_result, fast_flags} == pipeline[2]);
+      assert (idle == !(|scalar_live) && scalar_done == scalar_live[3]);
       if (scalar_done) assert ({scalar_result, scalar_flags} == scalar_expected);
       assert (pipe_idle == idle && pipe_done == scalar_done);
       if (pipe_done) assert ({pipe_result, pipe_flags} == scalar_expected);
@@ -118,7 +133,8 @@ module bf16_convert_equiv (
       cover (scalar_done && scalar_result == 64'hffffffff7fc00000 && scalar_flags == 16);
       cover (done && result == 128 && flags == 3);
       cover (done && result == 128 && flags == 1);
-      cover (kill && scalar_live[6] && !rst);
+      cover (fast_done && fast_result == 128 && fast_flags == 3);
+      cover (kill && scalar_live[2] && !rst);
       cover (rst && &live);
     end
   end

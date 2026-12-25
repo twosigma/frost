@@ -765,8 +765,12 @@ module fp_engine #(
       if (i_start && o_idle) narrow_q <= narrow;
     end
     // The converter has no flush input. A kill also resets it, so the result
-    // of a killed conversion cannot complete the next one.
-    bf16_convert u_convert (
+    // of a killed conversion cannot complete the next one. The scalar engine
+    // does not need the vector lane's FMA alignment stages (3 cycles + ST_DONE
+    // = 4 cycles total).
+    bf16_convert #(
+        .EXTRA_PIPE(0)
+    ) u_convert (
         .i_clk(i_clk),
         .i_rst(!i_rst_n || (i_kill && !o_idle)),
         .i_valid(i_start && o_idle && bf_op),

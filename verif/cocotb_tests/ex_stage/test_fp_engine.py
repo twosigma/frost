@@ -912,6 +912,8 @@ if os.getenv("FROST_TEST_BF16"):
                 for x in payloads:
                     value = box16(x) if width == 16 else box(x)
                     await injector.run(op, rm, value)
+                    assert int(dut.o_last_latency.value) == 4
                     for bit in range(width, 64):
                         await injector.run(op, rm, value ^ (1 << bit))
+                        assert int(dut.o_last_latency.value) == 4
         _check_counters(dut, injector.count)
