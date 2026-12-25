@@ -233,6 +233,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("bf16_mac_arith", "align_64_bmc"): 2430,
     ("bf16_mac_arith", "align_128_bmc"): 2430,
     ("bf16_mac_arith", "align_192_bmc"): 2430,
+    ("bf16_mac_pipe", "prove"): 2430,
+    ("bf16_mac_pipe", "cover"): 2430,
+    ("bf16_lane_timing", "prove"): 600,
+    ("bf16_lane_timing", "cover"): 600,
     ("vec_fp_handoff", "prove"): 600,
     ("vec_fp_handoff", "bmc"): 600,
     ("vec_fp_handoff", "cover"): 600,
@@ -5627,14 +5631,13 @@ FORMAL_TARGETS = [
             "cover",
         ),
     ),
-    # Local BF16 checks. No CI job selects a target without CI tasks.
+    # BF16 checks. Fast tasks run in Vector and floating-point 4; remaining tasks stay local.
     FormalTarget(
         "bf16_mac_arith.sby",
         "BF16 multiply-add results of the shared pipeline against exact integer sums",
-        tasks=(),
+        tasks=("sum_bmc",),
         local_tasks=(
             "place_bmc",
-            "sum_bmc",
             "round_0_bmc",
             "round_128_bmc",
             "round_256_bmc",
@@ -5652,14 +5655,13 @@ FORMAL_TARGETS = [
     FormalTarget(
         "bf16_mac_pipe.sby",
         "Multiply-add answers of the shared pipeline depend only on their own operands",
-        tasks=(),
-        local_tasks=("prove", "cover"),
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "bf16_lane_timing.sby",
         "Latency and acceptance of BF16 operations in the FP lane",
-        tasks=(),
-        local_tasks=("prove", "cover"),
+        tasks=("prove",),
+        local_tasks=("cover",),
     ),
     FormalTarget(
         "vec_fp_modes.sby",
@@ -14015,6 +14017,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "tage_history_owners": ["prove", "cover"],
         "vec_dot_lane": ["prove", "cover"],
         "vec_dot_exec": ["bmc", "cover"],
+        "bf16_mac_arith": ["sum_bmc"],
+        "bf16_mac_pipe": ["prove", "cover"],
+        "bf16_lane_timing": ["prove"],
         "vec_fp_exclusive": ["prove", "cover"],
         "vec_int_idle": ["prove", "cover"],
         "l2tlb_scan": ["prove", "cover"],
@@ -14333,6 +14338,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # that show their cases can occur.
     for target_name in (
         "array_held_hit",
+        "bf16_mac_pipe",
         "bridge_requests",
         "cache_dma_locks",
         "cache_walk_order",
