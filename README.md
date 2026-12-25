@@ -256,6 +256,7 @@ through the configured VLEN.
 | **Zbkb**         | Bit manipulation for crypto                    |
 | **Zbc**          | Carry-less multiplication (clmul, clmulh, clmulr) |
 | **Zbkc**         | Carry-less multiplication for crypto (clmul, clmulh) |
+| **Zbkx**         | Crossbar permutations of nibbles and bytes (xperm4, xperm8) |
 | **Zihintpause**  | Pause hint for spin-wait loops                 |
 | **Zihintntl**    | Non-temporal locality hints (`ntl.*`, `c.ntl.*`), retired as no-ops |
 | **Zimop**        | May-be-operations `mop.r.n`/`mop.rr.n`, which write zero to rd |
@@ -302,13 +303,13 @@ below.
 
 ```text
 # User mode
--march=rva23u64_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc
+-march=rva23u64_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc_zbkx
 
 # Supervisor mode, Clang
--march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbb_zvbc_zvkng_zvknc_zfhmin_zbc_zbkb_zbkc_smaia_ssaia_smstateen_ssstateen_ssnpm_supm_svvptc
+-march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbb_zvbc_zvkng_zvknc_zfhmin_zbc_zbkb_zbkc_zbkx_smaia_ssaia_smstateen_ssstateen_ssnpm_supm_svvptc
 
 # Supervisor mode, GCC
--march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc_smaia_ssaia_smstateen_ssstateen_ssnpm_svvptc
+-march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc_zbkx_smaia_ssaia_smstateen_ssstateen_ssnpm_svvptc
 ```
 
 User mode is RVA23U64, which includes V, `Zvfhmin`, `Zvbb`, `Zvkt`, `Zfhmin`,
@@ -317,7 +318,7 @@ suffixes add a VLEN of at least 256 bits (`Zvl256b`, which VLEN 256 and 512
 meet), BF16 conversions and widening multiply-accumulate (`Zfbfmin`,
 `Zvfbfmin`, `Zvfbfwma`), vector half-precision arithmetic (`Zvfh`), vector
 carry-less multiplication (`Zvbc`), the `Zvkng` and `Zvknc` cryptography suites
-and scalar `Zbc`, `Zbkb` and `Zbkc`.
+and scalar `Zbc`, `Zbkb`, `Zbkc` and `Zbkx`.
 
 Supervisor mode builds on RVB23S64 because RVA23S64 requires the hypervisor
 extension, which FROST does not implement. RVB23S64 leaves V, `Zvbb`,

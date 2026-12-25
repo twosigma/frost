@@ -46,6 +46,7 @@ OPC_AUIPC = 0b0010111
 OPC_LOAD = 0b0000011
 OPC_STORE = 0b0100011
 OPC_OP = 0b0110011
+OPC_OP_32 = 0b0111011
 OPC_FMADD = 0b1000011
 OPC_AMO = 0b0101111
 OPC_LOAD_FP = 0b0000111
@@ -67,6 +68,9 @@ SFENCE_VMA = _INSTR_OPS["SFENCE_VMA"]
 FLW = _INSTR_OPS["LOAD_FP"]
 FADD_S = _INSTR_OPS["FADD_S"]
 PAUSE = _INSTR_OPS["PAUSE"]
+BSET = _INSTR_OPS["BSET"]
+XPERM4 = _INSTR_OPS["XPERM4"]
+XPERM8 = _INSTR_OPS["XPERM8"]
 
 RS_INT = 0
 RS_MEM = 2
@@ -1895,3 +1899,91 @@ async def test_lr_nonzero_rs2_is_illegal(dut: Any) -> None:
                             pkt["uses_int_rs1"] is False
                             and pkt["uses_int_rs2"] is False
                         ), name
+
+
+# Zbkx shares funct7 0010100 with Zbs BSET (funct3 001).
+_FUNCT7_ZBKX = 0b0010100
+
+
+async def _decode_in_slot(dut: Any, word: int, *, slot2: bool) -> dict:
+    """Decode one word in a slot, with a NOP in the other."""
+    _drive_pd_packet(
+        dut, {"program_counter": BASE_PC, "instruction": word}, slot2=slot2
+    )
+    _drive_pd_packet(dut, {"program_counter": BASE_PC + 4}, slot2=not slot2)
+    await _advance_cycle(dut)
+    return _read_id_packet(dut, slot2=slot2)
+
+
+@cocotb.test()
+async def test_zbkx_decodes_in_both_slots(dut: Any) -> None:
+    """XPERM4/XPERM8 are INT_RS ops reading rs1 and rs2, for any registers."""
+    await _setup_test(dut)
+    # (rd, rs1, rs2): distinct, rd = x0, rd = rs1, rs1 = rs2, all equal.
+    registers = ((1, 2, 3), (0, 11, 12), (11, 11, 12), (10, 12, 12), (7, 7, 7))
+    for funct3, operation in ((0b010, XPERM4), (0b100, XPERM8)):
+        for rd, rs1, rs2 in registers:
+            word = _pack_r(
+                funct7=_FUNCT7_ZBKX,
+                rs2=rs2,
+                rs1=rs1,
+                funct3=funct3,
+                rd=rd,
+                opcode=OPC_OP,
+            )
+            if (rd, rs1, rs2) == (1, 2, 3):
+                assert word == {XPERM4: 0x283120B3, XPERM8: 0x283140B3}[operation]
+            for slot2 in (False, True):
+                packet = await _decode_in_slot(dut, word, slot2=slot2)
+                name = f"{word:#010x} slot2={slot2}"
+                assert packet["instruction"] == word, name
+                assert packet["instruction_operation"] == operation, name
+                assert packet["is_illegal_instruction"] is False, name
+                assert packet["rs_type"] == RS_INT, name
+                assert packet["has_int_dest"] is True, name
+                assert packet["has_fp_dest"] is False, name
+                assert packet["uses_int_rs1"] is True, name
+                assert packet["uses_int_rs2"] is True, name
+                assert packet["is_real"] is True, name
+
+
+@cocotb.test()
+async def test_zbkx_encodings_do_not_alias(dut: Any) -> None:
+    """Only two {funct7, funct3} pairs of OP decode as XPERM4 or XPERM8.
+
+    Under funct7 0010100, OP keeps BSET (funct3 001) and the other funct3
+    values stay illegal; OP-32 has no operation there.
+    """
+    await _setup_test(dut)
+    case = 0
+    for opcode in (OPC_OP, OPC_OP_32):
+        for funct7 in range(128):
+            for funct3 in range(8):
+                word = _pack_r(
+                    funct7=funct7, rs2=3, rs1=2, funct3=funct3, rd=1, opcode=opcode
+                )
+                slot2 = bool(case & 1)
+                case += 1
+                packet = await _decode_in_slot(dut, word, slot2=slot2)
+                name = f"{word:#010x} slot2={slot2}"
+                legal = packet["is_illegal_instruction"] is False
+                operation = packet["instruction_operation"]
+                key = (opcode, funct7, funct3)
+                assert (legal and operation == XPERM4) == (
+                    key == (OPC_OP, _FUNCT7_ZBKX, 0b010)
+                ), name
+                assert (legal and operation == XPERM8) == (
+                    key == (OPC_OP, _FUNCT7_ZBKX, 0b100)
+                ), name
+                if funct7 != _FUNCT7_ZBKX:
+                    continue
+                if opcode == OPC_OP and funct3 in (0b001, 0b010, 0b100):
+                    assert legal, name
+                    if funct3 == 0b001:
+                        assert operation == BSET, name
+                else:
+                    assert not legal, name
+                    assert packet["rs_type"] == RS_INT, name
+                    assert packet["has_int_dest"] is False, name
+                    assert packet["uses_int_rs1"] is False, name
+                    assert packet["uses_int_rs2"] is False, name

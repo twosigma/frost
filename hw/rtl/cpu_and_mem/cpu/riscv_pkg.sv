@@ -1179,7 +1179,11 @@ package riscv_pkg;
     VARITH_C,                   // Cryptographic element groups
     FLI_H,                      // Zfa with Zvfh: load one of 32 half-precision constants
     FCVT_S_BF16,                // Zfbfmin, exact widening
-    FCVT_BF16_S                 // Zfbfmin, rounded narrowing
+    FCVT_BF16_S,                // Zfbfmin, rounded narrowing
+    // Zbkx (crossbar permutations): each element of rs2 selects an element of
+    // rs1, and an index past the end of rs1 gives zero.
+    XPERM4,                     // Permute nibbles
+    XPERM8                      // Permute bytes
   } instr_op_e;
 
   // Barrel-shifter controls decoded from operation bits:
@@ -4085,13 +4089,13 @@ package riscv_pkg;
       ADDI, ANDI, ORI, XORI, SLTI, SLTIU, SLLI, SRLI, SRAI,
       LUI, AUIPC, JALR,
       BEQ, BNE, BLT, BGE, BLTU, BGEU,
-      // Zba/Zbb/Zbs/Zbkb/Zicond -> INT_RS (all 1-cycle ALU ops)
+      // Zba/Zbb/Zbs/Zbkb/Zbkx/Zicond -> INT_RS (all 1-cycle ALU ops)
       SH1ADD, SH2ADD, SH3ADD,
       BSET, BCLR, BINV, BEXT, BSETI, BCLRI, BINVI, BEXTI,
       ANDN, ORN, XNOR, CLZ, CTZ, CPOP, MAX, MAXU, MIN, MINU,
       SEXT_B, SEXT_H, ROL, ROR, RORI, ORC_B, REV8,
       CZERO_EQZ, CZERO_NEZ,
-      PACK, PACKH, BREV8,
+      PACK, PACKH, BREV8, XPERM4, XPERM8,
       // RV64 W-form ALU ops -> INT_RS
       ADDIW, SLLIW, SRLIW, SRAIW, ADDW, SUBW, SLLW, SRLW, SRAW,
       ADD_UW, SH1ADD_UW, SH2ADD_UW, SH3ADD_UW, SLLI_UW,
@@ -4167,7 +4171,7 @@ package riscv_pkg;
       BSET, BCLR, BINV, BEXT, BSETI, BCLRI, BINVI, BEXTI,
       ANDN, ORN, XNOR, CLZ, CTZ, CPOP, MAX, MAXU, MIN, MINU,
       SEXT_B, SEXT_H, ROL, ROR, RORI, ORC_B, REV8,
-      CZERO_EQZ, CZERO_NEZ, PACK, PACKH, BREV8,
+      CZERO_EQZ, CZERO_NEZ, PACK, PACKH, BREV8, XPERM4, XPERM8,
       // RV64 W-form ALU ops
       ADDIW, SLLIW, SRLIW, SRAIW, ADDW, SUBW, SLLW, SRLW, SRAW,
       ADD_UW, SH1ADD_UW, SH2ADD_UW, SH3ADD_UW, SLLI_UW,
@@ -4335,7 +4339,7 @@ package riscv_pkg;
         MAX, MAXU, MIN, MINU,
         ROL, ROR,
         CZERO_EQZ, CZERO_NEZ,
-        PACK, PACKH,
+        PACK, PACKH, XPERM4, XPERM8,
         // SFENCE.VMA: rs2 is the ASID filter
         SFENCE_VMA,
         // RV64 W-form R-type ops

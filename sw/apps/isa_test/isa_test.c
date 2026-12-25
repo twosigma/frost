@@ -58,6 +58,7 @@ typedef enum {
     EXT_ZBC,
     EXT_ZICOND,
     EXT_ZBKB,
+    EXT_ZBKX,
     EXT_ZIHINTPAUSE,
     EXT_MMODE,
     EXT_COUNT
@@ -80,6 +81,7 @@ static const char *extension_names[EXT_COUNT] = {
     "Zbc/Zbkc",    /* Carry-less multiplication */
     "Zicond",      /* Conditional zero */
     "Zbkb",        /* Crypto bit ops */
+    "Zbkx",        /* Crossbar permutations */
     "Zihintpause", /* Pause hint */
     "MachMode"     /* Machine mode (RTOS support) */
 };
@@ -102,6 +104,7 @@ static const uint8_t expected_tests[EXT_COUNT] = {
     [EXT_ZBC] = 4,
     [EXT_ZICOND] = 8,
     [EXT_ZBKB] = 8,
+    [EXT_ZBKX] = 13,
     [EXT_ZIHINTPAUSE] = 2,
     [EXT_MMODE] = 25,
 };
@@ -3061,6 +3064,63 @@ static void test_zbkb(void)
     END_EXTENSION();
 }
 
+/* -- Zbkx Tests (Crossbar Permutations) -- */
+
+/* The default -march has no Zbkx, so enable it around each instruction. */
+#define ZBKX_ASM(body) ".option push\n.option arch, +zbkx\n" body "\n.option pop"
+
+#define TEST_XPERM(name, op, a, b, expected)                                                       \
+    do {                                                                                           \
+        uint64_t rd;                                                                               \
+        __asm__ volatile(ZBKX_ASM(op " %0, %1, %2")                                                \
+                         : "=r"(rd)                                                                \
+                         : "r"((uint64_t) (a)), "r"((uint64_t) (b)));                              \
+        TEST64(name, rd, expected);                                                                \
+    } while (0)
+
+static void test_zbkx(void)
+{
+    BEGIN_EXTENSION(EXT_ZBKX);
+
+    const uint64_t a = 0x0123456789ABCDEFull;
+
+    /* Each nibble (XPERM4) or byte (XPERM8) of rs2 picks an element of rs1. */
+    TEST_XPERM("XPERM4 identity", "xperm4", a, 0xFEDCBA9876543210ull, a);
+    TEST_XPERM("XPERM4 reverse", "xperm4", a, a, 0xFEDCBA9876543210ull);
+    TEST_XPERM("XPERM4 broadcast", "xperm4", a, 0x1111111111111111ull, 0xEEEEEEEEEEEEEEEEull);
+    TEST_XPERM("XPERM4 mixed", "xperm4", a, 0x00FF7788CC33AA55ull, 0xFF00887733CC55AAull);
+    TEST_XPERM("XPERM8 identity", "xperm8", a, 0x0706050403020100ull, a);
+    TEST_XPERM("XPERM8 reverse", "xperm8", a, 0x0001020304050607ull, 0xEFCDAB8967452301ull);
+    TEST_XPERM("XPERM8 broadcast", "xperm8", a, 0, 0xEFEFEFEFEFEFEFEFull);
+    /* A byte index of 8 or more selects zero. */
+    TEST_XPERM("XPERM8 past end", "xperm8", a, 0x0808080808080808ull, 0);
+    TEST_XPERM("XPERM8 mixed", "xperm8", a, 0x8007400620051004ull, 0x0001002300450067ull);
+
+    uint64_t rd;
+
+    /* rs1 and rs2 in one register. */
+    __asm__ volatile(ZBKX_ASM("xperm8 %0, %1, %1") : "=r"(rd) : "r"(a));
+    TEST64("XPERM8 rs1=rs2", rd, 0xCD00000000000000ull);
+
+    /* rd in the same register as rs1. */
+    rd = a;
+    __asm__ volatile(ZBKX_ASM("xperm4 %0, %0, %1") : "+r"(rd) : "r"(0x1111111111111111ull));
+    TEST64("XPERM4 rd=rs1", rd, 0xEEEEEEEEEEEEEEEEull);
+
+    /* The second permutation reads the first one's result. */
+    uint64_t t;
+    __asm__ volatile(ZBKX_ASM("xperm8 %1, %2, %3\nxperm4 %0, %1, %2")
+                     : "=r"(rd), "=&r"(t)
+                     : "r"(a), "r"(0x0001020304050607ull));
+    TEST64("XPERM chain", rd, 0x1032547698BADCFEull);
+
+    /* A result written to x0 is discarded. */
+    __asm__ volatile(ZBKX_ASM("xperm8 x0, %1, %2\nadd %0, x0, x0") : "=r"(rd) : "r"(a), "r"(0ull));
+    TEST64("XPERM8 rd=x0", rd, 0);
+
+    END_EXTENSION();
+}
+
 /* Polynomial multiplication uses XOR addition without carries. */
 static void test_zbc(void)
 {
@@ -3327,7 +3387,7 @@ int main(void)
     uart_printf("     FROST RISC-V ISA COMPLIANCE TEST SUITE\n");
     uart_printf("============================================================\n");
     uart_printf(
-        "  Target: RV64GCB_Zicsr_Zicntr_Zifencei_Zicond_Zbc_Zbkb_Zbkc_Zihintpause + M-mode\n");
+        "  Target: RV64GCB_Zicsr_Zicntr_Zifencei_Zicond_Zbc_Zbkb_Zbkc_Zbkx_Zihintpause + M-mode\n");
     uart_printf("  Note:   G = IMAFD (base integer + M/A/F/D)\n");
     uart_printf("  Note:   B = Zba + Zbb + Zbs (full bit manipulation extension)\n");
     uart_printf("  Note:   F = Single-precision floating-point\n");
@@ -3351,6 +3411,7 @@ int main(void)
     test_zbs();
     test_zicond();
     test_zbkb();
+    test_zbkx();
     test_zbc();
     test_zihintpause();
     test_mmode();

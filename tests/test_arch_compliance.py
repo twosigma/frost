@@ -225,13 +225,14 @@ SUPPORTED_EXTENSIONS = [
 
 # Extensions FROST implements only in part: extension -> test-name prefixes to
 # run. Extensions not listed are not filtered here.
-# K supplies Zbkb tests (pack/packh/packw/brev8; zip and unzip are RV32-only).
-# B supplies Zbc/Zbkc tests. Zbkx, AES, SHA, SM3, and SM4 are unsupported.
+# K supplies Zbkb tests (pack/packh/packw/brev8; zip and unzip are RV32-only)
+# and Zbkx tests (xperm4/xperm8). B supplies Zbc/Zbkc tests. AES, SHA, SM3, and
+# SM4 are unsupported.
 # privilege: All 21 RV64 sources at this pin match these prefixes. Keep
 # future cases with new privilege or extension requirements under review.
 # CMO supplies the Zicboz cbo.zero test.
 EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
-    "K": {"pack", "packh", "packw", "brev8"},
+    "K": {"pack", "packh", "packw", "brev8", "xperm4", "xperm8"},
     "privilege": {"ebreak", "ecall", "misalign"},
     "CMO": {"cbo.zero"},
     # Zfh supplies the Zfhmin tests (FLH/FSH, FMV.X.H/FMV.H.X, FCVT between H and
@@ -2138,7 +2139,7 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
         assert all(files.values())
         assert (
             sum(len(src) for ext, src in files.items() if ext not in DDR_ONLY)
-            == {"bram": 671, "ddr": 350}[mem_config]
+            == {"bram": 673, "ddr": 352}[mem_config]
         )
         if mem_config == "ddr":
             check_source_inventory()
@@ -2168,7 +2169,7 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
                 for src in paths
             }
             routed = {SUITE_ROOT / name for name in extra}
-            assert len(ordinary | routed) == 376
+            assert len(ordinary | routed) == 378
             assert routed <= {
                 src
                 for ext in ("F", "D")
