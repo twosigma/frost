@@ -67,7 +67,7 @@ def test_image_retries_only_transport_in_fresh_storage(
             "frost-docker-image",
             "--dir",
         ]
-        assert timeout == ci.IMAGE_TIMEOUT
+        assert timeout == ci.IMAGE_DOWNLOAD_TIMEOUT
         directory = Path(command[-1])
         assert not list(directory.iterdir())
         assert directory not in attempts and not image.exists()
@@ -114,7 +114,7 @@ def test_bounded_stall_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         ci.download_image("0" * 64)
     assert attempts == 3
     assert not list(tmp_path.iterdir())
-    assert attempts * ci.IMAGE_TIMEOUT + sum(ci.DELAYS) < 12 * 60
+    assert attempts * ci.IMAGE_DOWNLOAD_TIMEOUT + sum(ci.DELAYS) < 12 * 60
 
 
 @pytest.mark.parametrize(
@@ -2396,3 +2396,358 @@ def test_ci_workflow_load_image_jobs_grant_actions_read() -> None:
         }, name
         load_jobs.append(name)
     assert len(load_jobs) >= 27
+
+
+@pytest.mark.parametrize(
+    ("custom_timeout", "expected_finish"),
+    [
+        (None, 180.0),
+        (210, 180.0),
+        (10, 10.0),
+    ],
+)
+def test_stream_and_load_finish_budget_after_deadline_elapsed(
+    monkeypatch: pytest.MonkeyPatch,
+    custom_timeout: int | None,
+    expected_finish: float,
+) -> None:
+    """Both zstd and docker load receive the finish budget when EOF passes deadline."""
+    assert ci.IMAGE_TIMEOUT == 600
+    assert ci.DOCKER_LOAD_FINISH_TIMEOUT == 180.0
+    effective_timeout = ci.IMAGE_TIMEOUT if custom_timeout is None else custom_timeout
+    payload = b"streamed-archive-chunk-" * 4
+    digest = hashlib.sha256(payload).hexdigest()
+    now = [1000.0]
+    wait_timeouts: list[tuple[str, float | None]] = []
+    events: list[str] = []
+
+    class _SlowFinalChunkStream:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+            self._pos = 0
+
+        def read(self, size: int = -1) -> bytes:
+            if self._pos >= len(self._data):
+                return b""
+            half = max(1, len(self._data) // 2)
+            limit = half if size < 0 else min(size, half)
+            end = min(len(self._data), self._pos + limit)
+            chunk = self._data[self._pos : end]
+            self._pos = end
+            if self._pos >= len(self._data):
+                # Cross the stream deadline on the final chunk read.
+                now[0] += float(effective_timeout) + 5.0
+            return chunk
+
+    class _RecordingWaitProcess(_FakeProcess):
+        def wait(self, timeout: float | None = None) -> int:
+            wait_timeouts.append((self.cmd[0], timeout))
+            if self.cmd[0] == "zstd":
+                now[0] += 15.0
+            return super().wait(timeout=timeout)
+
+    def fake_popen(cmd: list[str], **kwargs: object) -> _FakeProcess:
+        del kwargs
+        sink = bytearray() if cmd[0] == "zstd" else None
+        return _RecordingWaitProcess(cmd, sink=sink, returncode=0, events=events)
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        events.append(" ".join(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(ci.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(ci.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ci.subprocess, "run", fake_run)
+
+    kwargs: dict[str, Any] = {"expected_bytes": len(payload), "digest": digest}
+    if custom_timeout is not None:
+        kwargs["timeout"] = custom_timeout
+    ci._stream_and_load(_SlowFinalChunkStream(payload), **kwargs)  # type: ignore[arg-type]
+
+    assert len(wait_timeouts) == 2
+    assert wait_timeouts[0][0] == "zstd"
+    assert wait_timeouts[0][1] == pytest.approx(expected_finish)
+    assert wait_timeouts[1][0] == "docker"
+    assert wait_timeouts[1][1] == pytest.approx(expected_finish)
+    assert events == [
+        "wait:zstd",
+        "wait:docker",
+        "docker image inspect frost-dev:latest",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("download_seconds", "zstd_seconds", "docker_seconds", "expected_docker_timeout"),
+    [
+        (185.0, 1.0, 45.0, 414.0),
+        (580.0, 5.0, 45.0, 180.0),
+    ],
+)
+def test_load_image_default_budget_survives_slow_stream_and_docker_load(
+    monkeypatch: pytest.MonkeyPatch,
+    download_seconds: float,
+    zstd_seconds: float,
+    docker_seconds: float,
+    expected_docker_timeout: float,
+) -> None:
+    """Default streaming handles slow downloads and long overlay2 commits on attempt 1."""
+    assert ci.IMAGE_TIMEOUT == 600
+    assert ci.IMAGE_READ_TIMEOUT == 180
+    assert ci.DOCKER_LOAD_FINISH_TIMEOUT == 180.0
+    assert (len(ci.DELAYS) + 1) * ci.IMAGE_READ_TIMEOUT + sum(ci.DELAYS) < 12 * 60
+
+    payload = b"zstd-layer-block" * 4
+    digest = hashlib.sha256(payload).hexdigest()
+    archive = _make_zip_entry("frost-dev.tar.zst", payload)
+    list_json = json.dumps(
+        {
+            "artifacts": [
+                {
+                    "id": 7,
+                    "name": "frost-docker-image",
+                    "expired": False,
+                    "archive_download_url": "https://api.example.test/zip",
+                }
+            ]
+        }
+    ).encode("utf-8")
+    ok_list_raw = (
+        b"HTTP/1.1 200 OK\r\n"
+        + f"Content-Length: {len(list_json)}\r\n\r\n".encode("latin-1")
+        + list_json
+    )
+    ok_zip_raw = (
+        b"HTTP/1.1 200 OK\r\n"
+        + f"Content-Length: {len(archive)}\r\n\r\n".encode("latin-1")
+        + archive
+    )
+
+    now = [1000.0]
+    open_timeouts: list[tuple[str, int]] = []
+    wait_timeouts: dict[str, float | None] = {}
+    events: list[str] = []
+    delays: list[int] = []
+    received = bytearray()
+
+    class _TimedResponse:
+        def __init__(self, inner: http.client.HTTPResponse, header_len: int) -> None:
+            self._inner = inner
+            self._header_remaining = header_len
+            self._payload_chunks = 0
+
+        def read(self, size: int = -1) -> bytes:
+            data = self._inner.read(size)
+            if self._header_remaining > 0:
+                consumed = min(self._header_remaining, len(data))
+                self._header_remaining -= consumed
+            elif data:
+                self._payload_chunks += 1
+                if self._payload_chunks == 1:
+                    now[0] += download_seconds / 2.0
+                elif self._payload_chunks == 2:
+                    now[0] += download_seconds / 2.0
+            return data
+
+        def close(self) -> None:
+            self._inner.close()
+
+    header_len = len(archive) - len(payload)
+
+    class _Opener:
+        def open(self, req: urllib.request.Request, timeout: int = 0) -> Any:
+            if "/artifacts?" in req.full_url:
+                open_timeouts.append(("list", timeout))
+                return _make_http_response(ok_list_raw)
+            open_timeouts.append(("archive", timeout))
+            return _TimedResponse(_make_http_response(ok_zip_raw), header_len)
+
+    class _TimedWaitProcess(_FakeProcess):
+        def wait(self, timeout: float | None = None) -> int:
+            wait_timeouts[self.cmd[0]] = timeout
+            if self.cmd[0] == "zstd":
+                now[0] += zstd_seconds
+            else:
+                assert timeout is not None and timeout >= docker_seconds
+                now[0] += docker_seconds
+            return super().wait(timeout=timeout)
+
+    def fake_popen(cmd: list[str], **kwargs: object) -> _FakeProcess:
+        del kwargs
+        sink = received if cmd[0] == "zstd" else None
+        return _TimedWaitProcess(cmd, sink=sink, returncode=0, events=events)
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        events.append(" ".join(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_API_URL", "https://api.example.test")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "7")
+    monkeypatch.setattr(ci, "STREAM_CHUNK_BYTES", len(payload) // 2)
+    monkeypatch.setattr(ci, "build_no_auth_opener", lambda: _Opener())
+    monkeypatch.setattr(ci.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(ci.time, "sleep", delays.append)
+    monkeypatch.setattr(ci.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ci.subprocess, "run", fake_run)
+
+    assert ci.load_image(digest, len(payload)) is True
+    assert open_timeouts == [
+        ("list", ci.IMAGE_READ_TIMEOUT),
+        ("archive", ci.IMAGE_READ_TIMEOUT),
+    ]
+    assert wait_timeouts["docker"] == pytest.approx(expected_docker_timeout)
+    assert delays == []
+    assert bytes(received) == payload
+    assert events == [
+        "wait:zstd",
+        "wait:docker",
+        "docker image inspect frost-dev:latest",
+    ]
+
+
+@pytest.mark.parametrize("timeout_source", ["socket_read", "stream_deadline"])
+@pytest.mark.parametrize("exhaust_all", [False, True])
+def test_load_image_retries_stream_timeout_across_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+    timeout_source: str,
+    exhaust_all: bool,
+) -> None:
+    """Transport TimeoutError during stream read retries across all three attempts."""
+    payload = b"chunk-01" + b"chunk-02" + b"chunk-03"
+    digest = hashlib.sha256(payload).hexdigest()
+    archive = _make_zip_entry("frost-dev.tar.zst", payload)
+    header_len = len(archive) - len(payload)
+    list_json = json.dumps(
+        {
+            "artifacts": [
+                {
+                    "id": 11,
+                    "name": "frost-docker-image",
+                    "expired": False,
+                    "archive_download_url": "https://api.example.test/zip",
+                }
+            ]
+        }
+    ).encode("utf-8")
+    ok_list_raw = (
+        b"HTTP/1.1 200 OK\r\n"
+        + f"Content-Length: {len(list_json)}\r\n\r\n".encode("latin-1")
+        + list_json
+    )
+    ok_zip_raw = (
+        b"HTTP/1.1 200 OK\r\n"
+        + f"Content-Length: {len(archive)}\r\n\r\n".encode("latin-1")
+        + archive
+    )
+
+    now = [1000.0]
+    counts = {"list": 0, "archive": 0}
+    events: list[str] = []
+    delays: list[int] = []
+    received = bytearray()
+    archive_responses: list[_TimeoutResponse] = []
+
+    class _TimeoutResponse:
+        def __init__(
+            self, inner: http.client.HTTPResponse, *, fail_stream: bool
+        ) -> None:
+            self._inner = inner
+            self._fail_stream = fail_stream
+            self._header_remaining = header_len
+            self._payload_reads = 0
+            self.closed = False
+
+        def read(self, size: int = -1) -> bytes:
+            if self._header_remaining > 0:
+                data = self._inner.read(size)
+                self._header_remaining -= min(self._header_remaining, len(data))
+                return data
+            self._payload_reads += 1
+            if (
+                self._fail_stream
+                and timeout_source == "socket_read"
+                and self._payload_reads == 2
+            ):
+                raise TimeoutError("simulated socket read timeout")
+            data = self._inner.read(size)
+            if (
+                self._fail_stream
+                and timeout_source == "stream_deadline"
+                and self._payload_reads == 1
+            ):
+                now[0] += float(ci.IMAGE_TIMEOUT) + 1.0
+            return data
+
+        def close(self) -> None:
+            self.closed = True
+            events.append("close:archive")
+            self._inner.close()
+
+    class _Opener:
+        def open(self, req: urllib.request.Request, timeout: int = 0) -> Any:
+            assert timeout == ci.IMAGE_READ_TIMEOUT
+            if "/artifacts?" in req.full_url:
+                counts["list"] += 1
+                return _make_http_response(ok_list_raw)
+            counts["archive"] += 1
+            fail_this_attempt = exhaust_all or counts["archive"] <= len(ci.DELAYS)
+            resp = _TimeoutResponse(
+                _make_http_response(ok_zip_raw), fail_stream=fail_this_attempt
+            )
+            archive_responses.append(resp)
+            return resp
+
+    def fake_popen(cmd: list[str], **kwargs: object) -> _FakeProcess:
+        del kwargs
+        sink = received if cmd[0] == "zstd" else None
+        if sink is not None:
+            sink.clear()
+        return _FakeProcess(cmd, sink=sink, returncode=0, events=events)
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        events.append(" ".join(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_API_URL", "https://api.example.test")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "11")
+    monkeypatch.setattr(ci, "STREAM_CHUNK_BYTES", 8)
+    monkeypatch.setattr(ci, "build_no_auth_opener", lambda: _Opener())
+    monkeypatch.setattr(ci.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(ci.time, "sleep", delays.append)
+    monkeypatch.setattr(ci.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ci.subprocess, "run", fake_run)
+
+    failed_attempt_events = [
+        "kill:zstd",
+        "wait:zstd",
+        "kill:docker",
+        "wait:docker",
+        "docker rmi -f frost-dev:latest",
+        "close:archive",
+    ]
+    if exhaust_all:
+        with pytest.raises(TimeoutError):
+            ci.load_image(digest, len(payload))
+        assert counts == {"list": 3, "archive": 3}
+        assert delays == list(ci.DELAYS)
+        assert events == failed_attempt_events * 3
+    else:
+        assert ci.load_image(digest, len(payload)) is True
+        assert counts == {"list": 3, "archive": 3}
+        assert delays == list(ci.DELAYS)
+        assert events == [
+            *(failed_attempt_events * 2),
+            "wait:zstd",
+            "wait:docker",
+            "docker image inspect frost-dev:latest",
+            "close:archive",
+        ]
+        assert bytes(received) == payload
+    assert len(archive_responses) == 3
+    assert all(resp.closed for resp in archive_responses)
