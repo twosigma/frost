@@ -611,6 +611,7 @@ def test_current_workflow_script_discovery() -> None:
         "tests/aplic_msi_mutations.py",
         "tests/ci_config.py",
         "tests/ci_config_identity.py",
+        "tests/ci_fast_python.py",
         "tests/ci_formal.py",
         "tests/ci_landing_guard.py",
         "tests/ci_main_runs.py",

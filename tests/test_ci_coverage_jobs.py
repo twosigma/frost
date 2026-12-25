@@ -14,14 +14,15 @@
 
 """Check which CI jobs collect coverage and that their steps agree."""
 
+from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatchcase
 import json
 import os
+from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
-from fnmatch import fnmatchcase
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -452,12 +453,22 @@ def _collect_sim_build_hdl_from_filelist(
     return found
 
 
+def _coverage_probe_workers(limit: int = 4) -> int:
+    """Return bounded worker count for independent read-only Make probes."""
+    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return min(limit, int(raw))
+    cpus = os.cpu_count() or 1
+    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
+    if env_cores.isdigit() and int(env_cores) >= 1:
+        cpus = min(cpus, int(env_cores))
+    return max(1, min(limit, cpus))
+
+
 def _probe_makefile_coverage_generated_sources(
     builds: list[tuple[str, str]], tmp_path: Path
 ) -> set[str]:
     """Query tests/Makefile for generated HDL sources needed by coverage builds."""
-    probe_dir = tmp_path / "probe_sim_build"
-    probe_prefix = f"{probe_dir}/"
     probe_mk = tmp_path / "probe.mk"
     probe_mk.write_text(
         f"include {MAKEFILE}\n"
@@ -472,8 +483,12 @@ def _probe_makefile_coverage_generated_sources(
         "NUMBER_OF_CPU_CORES": "4",
         "FROST_COVERAGE": "1",
     }
-    generated: set[str] = set()
-    for top, defs in builds:
+
+    def _probe_one(item: tuple[int, tuple[str, str]]) -> set[str]:
+        idx, (top, defs) = item
+        probe_dir = tmp_path / f"probe_sim_build_{idx}"
+        probe_prefix = f"{probe_dir}/"
+        found: set[str] = set()
         common_args = [
             "make",
             "--no-print-directory",
@@ -500,17 +515,17 @@ def _probe_makefile_coverage_generated_sources(
         for line in result.stdout.splitlines():
             _, _, payload = line.partition("=")
             tokens = shlex.split(payload)
-            for idx, token in enumerate(tokens):
+            for tok_idx, token in enumerate(tokens):
                 if token.startswith(probe_prefix) and token.endswith(
                     HDL_SOURCE_SUFFIXES
                 ):
-                    generated.add(token.removeprefix(probe_prefix))
+                    found.add(token.removeprefix(probe_prefix))
                 if (
                     token == "-f"
-                    and idx + 1 < len(tokens)
-                    and tokens[idx + 1].startswith(probe_prefix)
+                    and tok_idx + 1 < len(tokens)
+                    and tokens[tok_idx + 1].startswith(probe_prefix)
                 ):
-                    filelists.append(tokens[idx + 1])
+                    filelists.append(tokens[tok_idx + 1])
         if filelists:
             subprocess.run(
                 [*common_args, *filelists],
@@ -522,11 +537,22 @@ def _probe_makefile_coverage_generated_sources(
             )
             visited: set[Path] = set()
             for filelist in filelists:
-                generated.update(
+                found.update(
                     _collect_sim_build_hdl_from_filelist(
                         Path(filelist), probe_prefix, visited
                     )
                 )
+        return found
+
+    generated: set[str] = set()
+    workers = _coverage_probe_workers(4)
+    if workers > 1 and len(builds) > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(builds))) as pool:
+            for found in pool.map(_probe_one, enumerate(builds)):
+                generated.update(found)
+    else:
+        for item in enumerate(builds):
+            generated.update(_probe_one(item))
     return generated
 
 
