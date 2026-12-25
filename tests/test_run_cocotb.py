@@ -337,9 +337,6 @@ _FULL_LINE_PRESSURE_DIRECT_LINK_SUFFIX = (
     " and a queued upper-sector DMA reader on direct links"
 )
 
-# Read-only vector memory and uncached adapter signals for the program observers.
-VECTOR_ACCESS_VLT = str(REPOSITORY_ROOT / "verif/cocotb_tests/vector/access.vlt")
-
 
 def _pmap_cases(bits: int) -> tuple[str, ...]:
     """List executed cases after the map-width skips and parameter expansion."""
@@ -2458,7 +2455,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "--assert",
                 "-GVECTOR=1",
                 f"-GVLEN={vlen}",
-                VECTOR_ACCESS_VLT,
             ),
             rerun_after_reset=False,
             extra_env=(
@@ -2776,7 +2772,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "--assert",
             "-GVECTOR=1",
             "-GVLEN=256",
-            VECTOR_ACCESS_VLT,
         ),
         rerun_after_reset=False,
         extra_env=(
@@ -2794,7 +2789,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "--assert",
             "-GVECTOR=1",
             "-GVLEN=128",
-            VECTOR_ACCESS_VLT,
         ),
         rerun_after_reset=False,
         extra_env=(
@@ -2813,7 +2807,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "--assert",
             "-GVECTOR=1",
             "-GVLEN=512",
-            VECTOR_ACCESS_VLT,
         ),
         rerun_after_reset=False,
         extra_env=(
@@ -2947,7 +2940,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Mixed-width vector memory source traps, DDR lanes and accepted MTIME reads; "
             "VLEN 128"
         ),
-        verilator_extra_args=("-GVECTOR=1", "-GVLEN=128", VECTOR_ACCESS_VLT),
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
         extra_env=(("FROST_ACCESS_VLEN", "128"),),
         include_in_pytest=False,
     ),
@@ -2960,7 +2953,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Mixed-width vector memory source traps, DDR lanes and accepted MTIME reads; "
             "VLEN 256"
         ),
-        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256", VECTOR_ACCESS_VLT),
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
         extra_env=(("FROST_ACCESS_VLEN", "256"),),
         include_in_pytest=True,
     ),
@@ -2973,7 +2966,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Mixed-width vector memory source traps, DDR lanes and accepted MTIME reads; "
             "VLEN 512"
         ),
-        verilator_extra_args=("-GVECTOR=1", "-GVLEN=512", VECTOR_ACCESS_VLT),
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=512"),
         extra_env=(("FROST_ACCESS_VLEN", "512"),),
         include_in_pytest=False,
     ),

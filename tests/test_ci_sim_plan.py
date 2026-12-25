@@ -67,8 +67,8 @@ def _synthetic_stage1_profiles(
     )
 
 
-def test_pre_rvy_tier0_plan_is_byte_identical_to_baseline() -> None:
-    """Pre-RVY Tier-0 plan stays isolated from secondary tiers and inactive."""
+def test_pre_rvy_tier0_plan_invariants_and_inactive_secondary_tiers() -> None:
+    """Pre-RVY Tier-0 plan preserves coverage/disjointness invariants and keeps secondary tiers inactive."""
     jobs = workflow_jobs()
     vectors = ci_sim_plan.push_vectors()
     producers, consumers = ci_sim_plan.plan(
@@ -296,7 +296,10 @@ def _assert_tier1_model_accounting(
         covered_shared = {
             key for art in sel.get("artifacts", ()) for key in artifact_models[art]
         }
-        assert covered_shared == sel_shared, label
+        assert sel_shared <= covered_shared, label
+        assert all(
+            set(artifact_models[art]) & sel_shared for art in sel.get("artifacts", ())
+        ), label
 
     # TestRIG consumers: 4 shards share base model; shard 1 adds local wfi model.
     tr_consumers = sec["tier1_sim_consumers"]["test-testrig-tier1"]
@@ -792,3 +795,230 @@ def test_profile_model_keys_never_collide_across_configs() -> None:
     t3_keys = {m["key"] for b in t3["tier3_sim_matrix"]["include"] for m in b["models"]}
     assert keys["rvy-hybrid"] in t1_plain_keys
     assert keys["rvy-hybrid"] in t3_keys
+
+
+def test_tier0_batching_consolidates_builders_and_supports_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tier-0, Tier-1, and Tier-3 share bounded batch packing with instant rollback."""
+    image_root = Path("/workspace")
+    vectors = ci_sim_plan.push_vectors()
+
+    batched, batched_consumers = ci_sim_plan.plan(
+        True, vectors, toggle=False, event="push", image_root=image_root
+    )
+    unbatched, unbatched_consumers = ci_sim_plan.plan(
+        True,
+        vectors,
+        toggle=False,
+        event="push",
+        image_root=image_root,
+        max_builders=0,
+    )
+
+    # Batching sharply reduces builder jobs while preserving the exact shared model set.
+    assert len(batched) <= 18
+    assert len(unbatched) >= 40
+    assert len(batched) < len(unbatched) // 2
+
+    batched_models = {m["key"]: m for b in batched for m in b["models"]}
+    unbatched_models = {m["key"]: m for b in unbatched for m in b["models"]}
+    assert batched_models == unbatched_models
+
+    # Every batch respects the per-model cache slot cap and naming rules.
+    rvv_batches = []
+    for entry in batched:
+        art = entry["artifact"]
+        mods = entry["models"]
+        assert 1 <= len(mods) <= ci_sim_plan.MAX_BATCH_MODELS
+        if len(mods) == 1:
+            assert art == f"sim-{mods[0]['key']}"
+        else:
+            assert art.startswith("sim-batch-")
+            assert len(art.removeprefix("sim-batch-")) == 16
+        if any("vlen" in m for m in mods):
+            assert all("vlen" in m for m in mods)
+            rvv_batches.append(entry)
+        else:
+            est_mib = sum(ci_sim_plan._model_batch_cost(m)[0] for m in mods)
+            est_sec = sum(ci_sim_plan._model_batch_cost(m)[1] for m in mods)
+            assert est_mib <= ci_sim_plan.MAX_BATCH_MIB
+            assert est_sec <= ci_sim_plan.MAX_BATCH_SECONDS
+    assert len(rvv_batches) == 1
+    assert {m["vlen"] for m in rvv_batches[0]["models"]} == {128, 256, 512}
+
+    # test-testrig-vector models remain unbatched so receive() keeps its exact guard.
+    for width in ("128", "256", "512"):
+        sel = batched_consumers["test-testrig-vector"][f"{width}/core"]
+        assert len(sel["shared"]) == 1
+        assert sel["artifacts"] == [f"sim-{sel['shared'][0]}"]
+
+    # Rollback (max_builders=0) emits exact-user-set bundles without batch artifacts.
+    assert not any("-batch-" in b["artifact"] for b in unbatched)
+    unbatched_map = {b["artifact"]: [m["key"] for m in b["models"]] for b in unbatched}
+    for shards in unbatched_consumers.values():
+        for sel in shards.values():
+            assert sorted(sel["shared"]) == sorted(
+                k for art in sel.get("artifacts", ()) for k in unbatched_map[art]
+            )
+
+    # Tier-1 and Tier-3 also pack through _bundle_model_jobs() and honor rollback.
+    profiles = _synthetic_stage1_profiles(supports_vector=False)
+    sec_batched = ci_sim_plan.plan_secondary(profiles, image_root=image_root)
+    sec_rollback = ci_sim_plan.plan_secondary(
+        profiles, image_root=image_root, max_builders=0
+    )
+    assert len(sec_batched["tier1_sim_matrix"]["include"]) == 2
+    assert len(sec_batched["tier1_testrig_sim_matrix"]["include"]) == 1
+    assert len(sec_rollback["tier1_sim_matrix"]["include"]) > len(
+        sec_batched["tier1_sim_matrix"]["include"]
+    )
+
+    t3_batched = ci_sim_plan.plan_tier3(profiles, image_root=image_root)
+    t3_rollback = ci_sim_plan.plan_tier3(
+        profiles, image_root=image_root, max_builders=0
+    )
+    assert len(t3_batched["tier3_sim_matrix"]["include"]) <= 12
+    assert len(t3_batched["tier3_sim_matrix"]["include"]) < len(
+        t3_rollback["tier3_sim_matrix"]["include"]
+    )
+
+    # resolve_max_builders honors CLI precedence, env fallback, and rejects negatives.
+    monkeypatch.setenv("FROST_SIM_MAX_BUILDERS", "0")
+    assert ci_sim_plan.resolve_max_builders(None) == 0
+    assert ci_sim_plan.resolve_max_builders(12) == 12
+    monkeypatch.setenv("FROST_SIM_MAX_BUILDERS", "-1")
+    with pytest.raises(ValueError, match=">= 0"):
+        ci_sim_plan.resolve_max_builders(None)
+    with pytest.raises(ValueError, match=">= 0"):
+        ci_sim_plan.resolve_max_builders(-2)
+
+
+def test_positive_max_builders_enforces_hard_bounds_and_rejects_infeasible_caps() -> (
+    None
+):
+    """Positive --max-builders never breaks model, size, or duration limits."""
+    image_root = Path("/workspace")
+    vectors = ci_sim_plan.push_vectors()
+
+    # On full Tier 0, 48 cocotb models need >= 10 builders under <= 5 models/batch,
+    # plus 1 native RVV batch and 3 pinned vector TestRIG builders -> 14 minimum.
+    for infeasible in (1, 10, 13):
+        with pytest.raises(ValueError, match="greedy packing produced 14 batches"):
+            ci_sim_plan.plan(
+                True,
+                vectors,
+                toggle=False,
+                event="push",
+                image_root=image_root,
+                max_builders=infeasible,
+            )
+
+    feasible_t0, _ = ci_sim_plan.plan(
+        True,
+        vectors,
+        toggle=False,
+        event="push",
+        image_root=image_root,
+        max_builders=14,
+    )
+    assert len(feasible_t0) == 14
+
+    # Tier 1 reserves the scalar TestRIG builder when enforcing positive max_builders.
+    profiles = _synthetic_stage1_profiles(supports_vector=False)
+    with pytest.raises(ValueError, match="greedy packing produced 2 batches"):
+        ci_sim_plan.plan_secondary(profiles, image_root=image_root, max_builders=1)
+    sec_cap2 = ci_sim_plan.plan_secondary(
+        profiles, image_root=image_root, max_builders=2
+    )
+    assert len(sec_cap2["tier1_sim_matrix"]["include"]) == 2
+
+    # Tier 3 rejects infeasible positive caps cleanly.
+    with pytest.raises(ValueError, match="could not be satisfied"):
+        ci_sim_plan.plan_tier3(profiles, image_root=image_root, max_builders=5)
+
+    # Synthetic multi-cohort producers: feasible positive cap merges only within bounds,
+    # and a tighter cap raises instead of violating max_models / max_mib / max_seconds.
+    producers = [
+        {"key": f"p{i}", "config": {"TOPLEVEL": "frost", "FROST_COVERAGE": "0"}}
+        for i in range(6)
+    ]
+    user_map = {
+        "p0": frozenset({("test-verilator", "bram/ProgA")}),
+        "p1": frozenset({("test-verilator", "bram/ProgA")}),
+        "p2": frozenset({("test-verilator", "bram/ProgA")}),
+        "p3": frozenset({("test-pa-width", "1/Bare")}),
+        "p4": frozenset({("test-pa-width", "1/Bare")}),
+        "p5": frozenset({("test-pa-width", "1/Bare")}),
+    }
+    # Default keeps cohorts separated (2 bins of 3 models each = 48 MiB / 174 s).
+    unconstrained = ci_sim_plan._pack_model_batches(producers, user_map)
+    assert len(unconstrained) == 2
+    # Cap of 1 would require 6 models (96 MiB, 348 s) -> rejected under hard bounds.
+    with pytest.raises(ValueError, match="greedy packing produced 2 batches"):
+        ci_sim_plan._pack_model_batches(producers, user_map, max_builders=1)
+
+    # Three intact cohort bins of 3 models cannot merge pairwise under <= 5 models;
+    # diagnostic reports the greedy count rather than claiming a global minimum.
+    nine_models = [
+        {"key": f"m{i}", "config": {"TOPLEVEL": "frost_cache_test_harness"}}
+        for i in range(9)
+    ]
+    nine_users = {
+        **{f"m{i}": frozenset({("test-verilator", "bram/ProgA")}) for i in range(0, 3)},
+        **{f"m{i}": frozenset({("test-pa-width", "1/Bare")}) for i in range(3, 6)},
+        **{
+            f"m{i}": frozenset({("test-verilator", "bram/Unit Tests A")})
+            for i in range(6, 9)
+        },
+    }
+    with pytest.raises(ValueError, match="greedy packing produced 3 batches"):
+        ci_sim_plan._pack_model_batches(nine_models, nine_users, max_builders=2)
+
+    # Custom bounds also reject singletons whose own estimated cost exceeds them.
+    with pytest.raises(ValueError, match="exceeds batch bounds"):
+        ci_sim_plan._pack_model_batches(
+            [{"key": "u0", "config": {"TOPLEVEL": "frost_cache_test_harness"}}],
+            {"u0": frozenset({("test-verilator", "bram/ProgA")})},
+            max_seconds=20,
+            max_builders=1,
+        )
+    with pytest.raises(ValueError, match="exceeds batch bounds"):
+        ci_sim_plan._pack_model_batches(
+            [{"key": "rvv-128", "vlen": 128}],
+            {"rvv-128": frozenset({("test-rvv", "128")})},
+            max_seconds=20,
+            max_builders=1,
+        )
+
+    # Small unit benches across cohorts CAN merge under a feasible cap of 2 -> 1.
+    unit_producers = [
+        {"key": f"u{i}", "config": {"TOPLEVEL": "frost_cache_test_harness"}}
+        for i in range(5)
+    ]
+    unit_users = {
+        "u0": frozenset({("test-verilator", "bram/ProgA")}),
+        "u1": frozenset({("test-verilator", "bram/ProgA")}),
+        "u2": frozenset({("test-verilator", "bram/ProgA")}),
+        "u3": frozenset({("test-pa-width", "1/Bare")}),
+        "u4": frozenset({("test-pa-width", "1/Bare")}),
+    }
+    packed_one = ci_sim_plan._pack_model_batches(
+        unit_producers, unit_users, max_builders=1
+    )
+    assert len(packed_one) == 1
+    assert len(packed_one[0]) == 5
+
+    # Native RVV packing enforces the duration cap (4 widths = 360 s > 300 s -> 2 batches).
+    four_rvv: list[dict[str, Any]] = [
+        {"key": f"rvv-{w}", "vlen": w} for w in (128, 256, 512, 1024)
+    ]
+    rvv_users: dict[str, frozenset[tuple[str, str]]] = {
+        str(m["key"]): frozenset({("test-rvv", str(m["vlen"]))}) for m in four_rvv
+    }
+    rvv_batches = ci_sim_plan._pack_model_batches(four_rvv, rvv_users)
+    assert [len(b) for b in rvv_batches] == [3, 1]
+    for batch in rvv_batches:
+        assert sum(ci_sim_plan._model_batch_cost(m)[1] for m in batch) <= (
+            ci_sim_plan.MAX_BATCH_SECONDS
+        )

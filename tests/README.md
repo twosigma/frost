@@ -7376,17 +7376,36 @@ the image's `/workspace` before computing model keys. The registry loads native
 cocotb libraries only for simulation builds. This saves a Docker load in the
 builder and keeps the same archive and image identity for every consumer.
 
-Compiled bundles are cached across runs with `actions/cache` (`tests/ci_sim_models.py`),
-keyed by a canonical SHA-256 over the image content identity (`tools_id`),
-Verilator version, compiler flags, model configurations, `tests/Makefile`, and
-every RTL source, header, `.vlt` file, file list, SRAM macro, board source, and
-C/C++ simulation source. On a cache hit, `restore-cache` verifies every
-binary's checksum, compiler flags, unambiguous `CXX=`/`LINK=` assignments, and
-source digest (or native `use_native`
-verification for `rvv-*` models) before re-stamping the current run's scope; a
-corrupt or mismatched entry falls back cleanly to a fresh build. Jobs that use
-the same set of small benches download those executables together. A
-configuration used once builds in its test job.
+Shared configurations are packed by `tests/ci_sim_plan.py` into bounded builder
+batches (at most five models, 80 MiB estimated binary total, and 300 s estimated
+build time per batch), grouping consumers with overlapping models while keeping
+vector TestRIG models unbatched and packing native `rvv-*` widths together.
+Single-model artifacts keep `sim-<key>` names and multi-model batches upload a
+single `sim-batch-<16hex>` archive; consumers copy and validate only the keys in
+their `shared` list. Passing `--max-builders 0` or exporting
+`FROST_SIM_MAX_BUILDERS=0` to the planner CLI disables batching and restores
+exact-user-set bundles.
+
+Compiled models are cached across runs with `actions/cache` via the
+`sim-model-cache-restore` and `sim-model-cache-save` composite actions
+(`tests/ci_sim_models.py` `cache-keys` and `build-or-restore`). Each batch with
+up to five models uses independent per-model cache slots (`slot-0` through
+`slot-4`, falling back to one whole-bundle key in `slot-0` if a rollback bundle
+exceeds five models). Each cache key hashes the image content identity
+(`tools_id`), Verilator version, compiler flags, model configuration,
+`tests/Makefile`, and only the active checkout inputs for that toplevel: the
+five non-`frost.f` shared harnesses hash their exact `.f` manifests and headers
+(failing closed to `hw/` on unrecognized flags or missing inputs), `frost.f`
+and native `rvv-*` builds hash `hw/`, explicit `FROST_VERILATOR_EXTRA_ARGS`
+sources and file lists are hashed directly, and `boards/`, `tests/fixtures/`,
+and `asic/sram/` enter the key only when selected by the toplevel or
+`FROST_SRAM_MACROS`. Inside the container, `build-or-restore` restores valid
+cached slots after verifying every binary's checksum, compiler flags,
+unambiguous `CXX=`/`LINK=` assignments, and live `source_digest` (or native
+`use_native` verification for `rvv-*` models) before re-stamping the current
+run's scope, and compiles only missed or rejected models; a corrupt or
+mismatched entry falls back cleanly to a fresh build. A configuration used once
+builds in its test job.
 
 Simulator downloads make up to three attempts per artifact, each limited to
 40 seconds, with 5- and 10-second backoffs after transfer errors or timeouts.
