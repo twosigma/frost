@@ -194,6 +194,22 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_stride_span", "prepare_bmc"): 5400,
     ("vec_head_stride_span", "prepare_cover"): 1200,
     ("vec_head_stride_span", "decode_prove"): 180,
+    ("vec_pair_bf16", "pair_first_bmc"): 7200,
+    ("vec_pair_bf16", "pair_last_bmc"): 7200,
+    ("bf16_mac_arith", "place_bmc"): 2430,
+    ("bf16_mac_arith", "sum_bmc"): 2430,
+    ("bf16_mac_arith", "round_0_bmc"): 2430,
+    ("bf16_mac_arith", "round_128_bmc"): 2430,
+    ("bf16_mac_arith", "round_256_bmc"): 2430,
+    ("bf16_mac_arith", "round_384_bmc"): 2430,
+    ("bf16_mac_arith", "tail_product_0_bmc"): 2430,
+    ("bf16_mac_arith", "tail_product_256_bmc"): 2430,
+    ("bf16_mac_arith", "tail_addend_0_bmc"): 2430,
+    ("bf16_mac_arith", "tail_addend_192_bmc"): 2430,
+    ("bf16_mac_arith", "align_0_bmc"): 2430,
+    ("bf16_mac_arith", "align_64_bmc"): 2430,
+    ("bf16_mac_arith", "align_128_bmc"): 2430,
+    ("bf16_mac_arith", "align_192_bmc"): 2430,
     ("vec_fp_handoff", "prove"): 600,
     ("vec_fp_handoff", "bmc"): 600,
     ("vec_fp_handoff", "cover"): 600,
@@ -5462,6 +5478,52 @@ FORMAL_TARGETS = [
             "cover",
         ),
     ),
+    # Local BF16 checks. No CI job selects a target without CI tasks.
+    FormalTarget(
+        "bf16_mac_arith.sby",
+        "BF16 multiply-add results of the shared pipeline against exact integer sums",
+        tasks=(),
+        local_tasks=(
+            "place_bmc",
+            "sum_bmc",
+            "round_0_bmc",
+            "round_128_bmc",
+            "round_256_bmc",
+            "round_384_bmc",
+            "tail_product_0_bmc",
+            "tail_product_256_bmc",
+            "tail_addend_0_bmc",
+            "tail_addend_192_bmc",
+            "align_0_bmc",
+            "align_64_bmc",
+            "align_128_bmc",
+            "align_192_bmc",
+        ),
+    ),
+    FormalTarget(
+        "bf16_mac_pipe.sby",
+        "Multiply-add answers of the shared pipeline depend only on their own operands",
+        tasks=(),
+        local_tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "bf16_lane_timing.sby",
+        "Latency and acceptance of BF16 operations in the FP lane",
+        tasks=(),
+        local_tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_fp_modes.sby",
+        "One source of register addresses with shared ports and both read-aheads on",
+        tasks=(),
+        local_tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_pair_bf16.sby",
+        "BF16 before and after an FP instruction that shares the read ports",
+        tasks=(),
+        local_tasks=("pair_first_bmc", "pair_last_bmc"),
+    ),
 ]
 
 # Producer contracts and vector traffic. These checks run only with an explicit --target.
@@ -10714,6 +10776,40 @@ SBY_TASKS = [
     ("bf16_zero_cover", "BF16 zero reachability"),
     ("bf16_zero_prove", "BF16 zero induction"),
     ("bmc1", "Single-frame arithmetic and control invariants"),
+    ("place_bmc", "BF16 terms moved to a common power of two"),
+    ("sum_bmc", "BF16 exact and compact signed sums"),
+    ("round_0_bmc", "BF16 rounding of sums placed at bits 0 to 127"),
+    ("round_128_bmc", "BF16 rounding of sums placed at bits 128 to 255"),
+    ("round_256_bmc", "BF16 rounding of sums placed at bits 256 to 383"),
+    ("round_384_bmc", "BF16 rounding of sums placed at bits 384 to 506"),
+    (
+        "tail_product_0_bmc",
+        "BF16 products placed below bit 256 with a far smaller addend",
+    ),
+    (
+        "tail_product_256_bmc",
+        "BF16 products placed from bit 256 with a far smaller addend",
+    ),
+    (
+        "tail_addend_0_bmc",
+        "BF16 addends placed below bit 192 with a far smaller product",
+    ),
+    (
+        "tail_addend_192_bmc",
+        "BF16 addends placed from bit 192 with a far smaller product",
+    ),
+    ("align_0_bmc", "Multiply-add pipeline on BF16 operands, alignments 0 to 63"),
+    ("align_64_bmc", "Multiply-add pipeline on BF16 operands, alignments 64 to 127"),
+    ("align_128_bmc", "Multiply-add pipeline on BF16 operands, alignments 128 to 191"),
+    ("align_192_bmc", "Multiply-add pipeline on BF16 operands, alignments 192 to 256"),
+    (
+        "pair_first_bmc",
+        "BF16 after an instruction that shares the read ports, bounded checks",
+    ),
+    (
+        "pair_last_bmc",
+        "BF16 before an instruction that shares the read ports, bounded checks",
+    ),
 ]
 
 # The BF16 profile matrix is local until its bounds and run budgets are established.
@@ -30728,6 +30824,7 @@ def test_vector_memory_measured_allowances() -> None:
         in {
             "vec_fp_roll_unit",
             "vec_fp_roll_csr",
+            "vec_pair_bf16",
             "vec_pair_walk",
             "vec_head_stride_span",
         }

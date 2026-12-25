@@ -797,8 +797,8 @@ async def test_branch_fallthrough_recovery(dut: Any) -> None:
     await dm.write_gpr(10, data)
     await dm.write_gpr(11, 0x35)
 
-    async def observe(pc: int, successor: int) -> tuple[bool, list[int]]:
-        paired = False
+    async def observe(pc: int, successor: int) -> tuple[bool, bool, list[int]]:
+        allocated = paired = predicted_taken = False
         retired: list[int] = []
         running = False
         for _ in range(10000):
@@ -809,8 +809,11 @@ async def test_branch_fallthrough_recovery(dut: Any) -> None:
                 continue
             first = unpack_rob_alloc_req(int(cpu.rob_alloc_req.value))
             if first["alloc_valid"] and first["pc"] == pc:
+                assert not allocated, f"second allocation of {pc:#x}"
+                allocated = True
                 second = unpack_rob_alloc_req(int(cpu.rob_alloc_req_2.value))
                 assert first["is_branch"] and not first["is_jal"]
+                predicted_taken = bool(first["predicted_taken"])
                 if second["alloc_valid"]:
                     assert not first["predicted_taken"] and not second["is_branch"]
                     assert second["pc"] == successor
@@ -820,8 +823,46 @@ async def test_branch_fallthrough_recovery(dut: Any) -> None:
             if int(cpu.dbg_rob_commit_2_reg_valid.value):
                 retired.append(int(cpu.dbg_rob_commit_2_reg_pc.value))
             if int(cpu.csr_debug_mode.value):
-                return paired, retired
+                return paired, predicted_taken, retired
         raise AssertionError(f"no debug re-entry at {pc:#x}")
+
+    async def run_branch(pc: int, successor: int, kind: str, taken: bool) -> bool:
+        """Run the branch once, check its effects and return whether it paired."""
+        await dm.write_mem(data, 8, 0x42, fence=False)
+        await dm.write_gpr(8, 0 if taken else 1)
+        await dm.write_gpr(9, 0x10)
+        # Clear x12 so that its check below sees only this run's target ADDI.
+        await dm.write_gpr(12, 0)
+        await dm.write_dpc(pc)
+        trap_before = await dm.read_csr(CSR_MEPC)
+        observer = cocotb.start_soon(observe(pc, successor))
+        await dm.resume(wait_halted=True)
+        paired, predicted_taken, retired = await observer
+        trap = kind == "trap" and not taken
+        executed = not (trap or taken or kind == "step")
+        assert retired.count(pc) == 1 and retired.count(successor) == int(executed), (
+            kind,
+            taken,
+            retired,
+        )
+        value = {"alu": 0x11, "load": 0x42}.get(kind, 0x10) if executed else 0x10
+        assert await dm.read_gpr(9) == value
+        assert await dm.read_mem(data, 8) == (
+            0x35 if executed and kind == "store" else 0x42
+        )
+        if kind == "step":
+            assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_STEP
+            assert await dm.read_dpc() == (pc + 8 if taken else successor)
+        else:
+            assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_EBREAK
+            assert await dm.read_dpc() == (handler if trap else pc + 12)
+            if trap:
+                assert await dm.read_csr(CSR_MCAUSE) == 2
+            else:
+                assert await dm.read_gpr(12) == value + 1
+        assert await dm.read_csr(CSR_MEPC) == (successor if trap else trap_before)
+        assert paired or predicted_taken, f"missing predicted-NT pair at {pc:#x}"
+        return paired
 
     # BEQ x8, zero, +8 or C.BEQZ x8, +8. Fill to the common target with
     # C.NOPs. A dependent read there checks the restored mapping on a miss.
@@ -845,48 +886,28 @@ async def test_branch_fallthrough_recovery(dut: Any) -> None:
         await dm.write_mem(pc + 8, 8, addi(12, 9, 1) | (INSN_EBREAK << 32))
         await dm.set_step(kind == "step")
 
-        # Predictor memories can start randomized. Train with real fall-through
-        # outcomes until a paired dispatch is observed, then change direction.
-        for taken in (False, True):
-            for _ in range(8):
-                await dm.write_mem(data, 8, 0x42, fence=False)
-                await dm.write_gpr(8, 0 if taken else 1)
-                await dm.write_gpr(9, 0x10)
-                await dm.write_dpc(pc)
-                trap_before = await dm.read_csr(CSR_MEPC)
-                observer = cocotb.start_soon(observe(pc, successor))
-                await dm.resume(wait_halted=True)
-                paired, retired = await observer
-                trap = kind == "trap" and not taken
-                executed = not (trap or taken or kind == "step")
-                assert retired.count(pc) == 1 and retired.count(successor) == int(
-                    executed
-                ), (kind, taken, retired)
-                value = (
-                    {"alu": 0x11, "load": 0x42}.get(kind, 0x10) if executed else 0x10
-                )
-                assert await dm.read_gpr(9) == value
-                assert await dm.read_mem(data, 8) == (
-                    0x35 if executed and kind == "store" else 0x42
-                )
-                if kind == "step":
-                    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_STEP
-                    assert await dm.read_dpc() == (pc + 8 if taken else successor)
-                else:
-                    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_EBREAK
-                    assert await dm.read_dpc() == (handler if trap else pc + 12)
-                    if trap:
-                        assert await dm.read_csr(CSR_MCAUSE) == 2
-                    else:
-                        assert await dm.read_gpr(12) == value + 1
-                assert await dm.read_csr(CSR_MEPC) == (
-                    successor if trap else trap_before
-                )
-                if paired:
+        # Predictor memories can start randomized. Bimodal counters and tagged
+        # entries have a lookup copy that fetch reads and a training copy that
+        # commit reads, and both copies take every write. Three fall-throughs
+        # leave both bimodal copies strongly not taken from any start. A tagged
+        # entry can predict taken even then. A commit writes the training
+        # copy's entry over the provider. If that entry holds this branch, its
+        # counter steps toward the outcome, so once it predicts taken, more
+        # taken runs keep it there. Otherwise the write removes a match that
+        # only the lookup copy held. So after a taken run that does not pair,
+        # train with fall-throughs before the next one. A branch predicted not
+        # taken must always dispatch paired.
+        for _ in range(6):
+            for fall_throughs in range(1, 13):
+                paired = await run_branch(pc, successor, kind, taken=False)
+                if paired and fall_throughs >= 3:
                     break
-                assert not taken, f"missing predicted-NT pair at {pc:#x}"
             else:
-                raise AssertionError(f"no paired dispatch at {pc:#x}")
+                raise AssertionError(f"no paired fall-through at {pc:#x}")
+            if await run_branch(pc, successor, kind, taken=True):
+                break
+        else:
+            raise AssertionError(f"no paired taken run at {pc:#x}")
 
 
 @cocotb.test()
