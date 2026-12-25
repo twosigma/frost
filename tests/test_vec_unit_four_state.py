@@ -150,6 +150,7 @@ def test_unknown_result_bytes(tmp_path: Path) -> None:
     sources = [
         str(CPU / "riscv_pkg.sv"),
         str(CPU / "misaligned/ma_pkg.sv"),
+        str(CPU / "ex_stage/fpu/bf16_convert.sv"),
         str(CPU / "ex_stage/fpu/fp_pipe_lzc.sv"),
         str(CPU / "ex_stage/fpu/fp_fma_pipe.sv"),
         *expand_filelist(CPU / "vector/vector.f"),
