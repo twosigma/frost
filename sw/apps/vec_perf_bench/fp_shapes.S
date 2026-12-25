@@ -71,3 +71,44 @@ gemm_f32_tile4:
     bnez a3, 1b
     ret
     .size gemm_f32_tile4, .-gemm_f32_tile4
+
+#ifdef VSTR_STABLE_LAYOUT
+    .section .vstr_early.fp.saxpy,"ax",@progbits
+// Vector-length-agnostic FP32 SAXPY (output[i] = fmaf(0.75f, af[i], bf[i]), N=64).
+// Uses e32/m8 strips (1 strip at VLEN>=256, 2 strips at VLEN=128) and alternates
+// between v0/v8 and v16/v24 so multi-strip loads overlap with the prior FMA/store.
+    .p2align 4
+    .globl saxpy_v
+    .type saxpy_v, @function
+saxpy_v:
+    li t0, 0x3f400000
+    fmv.w.x fa5, t0
+    la a0, vstr_af
+    la a1, vstr_bf
+    la a2, vstr_output
+    li a3, 64
+    vsetvli t0, a3, e32, m8, ta, ma
+    slli t1, t0, 2
+1:  vle32.v v0, (a0)
+    vle32.v v8, (a1)
+    sub a3, a3, t0
+    vfmacc.vf v8, fa5, v0
+    beqz a3, 2f
+    add a0, a0, t1
+    add a1, a1, t1
+    vle32.v v16, (a0)
+    vle32.v v24, (a1)
+    vse32.v v8, (a2)
+    add a2, a2, t1
+    sub a3, a3, t0
+    vfmacc.vf v24, fa5, v16
+    vse32.v v24, (a2)
+    beqz a3, 3f
+    add a0, a0, t1
+    add a1, a1, t1
+    add a2, a2, t1
+    j 1b
+2:  vse32.v v8, (a2)
+3:  ret
+    .size saxpy_v, .-saxpy_v
+#endif

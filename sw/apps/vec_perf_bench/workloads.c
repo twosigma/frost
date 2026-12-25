@@ -586,15 +586,16 @@ static NOINLINE void popcount_v(void)
 /* Expose aliases without changing the compiler's original callback layout.
  * Strong string callbacks live in the appended section. The linker retains
  * these original slots through their layout aliases. */
-__asm__(".weak compare_v, strlen_v, strchr_v, strcpy_v, gemm_v, softmax_v\n"
+__asm__(".weak compare_v, strlen_v, strchr_v, strcpy_v, gemm_v, softmax_v, saxpy_v\n"
         ".globl compare_v_layout, strlen_v_layout, strchr_v_layout, strcpy_v_layout, "
-        "gemm_v_layout, softmax_v_layout\n"
+        "gemm_v_layout, softmax_v_layout, saxpy_v_layout\n"
         ".set compare_v_layout, compare_v\n"
         ".set strlen_v_layout, strlen_v\n"
         ".set strchr_v_layout, strchr_v\n"
         ".set strcpy_v_layout, strcpy_v\n"
         ".set gemm_v_layout, gemm_v\n"
         ".set softmax_v_layout, softmax_v\n"
+        ".set saxpy_v_layout, saxpy_v\n"
         ".globl vstr_text, vstr_equal_text, vstr_output, vstr_length, vstr_af, vstr_bf\n"
         ".set vstr_text, text\n"
         ".set vstr_equal_text, equal_text\n"
