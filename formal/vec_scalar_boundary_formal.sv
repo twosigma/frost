@@ -243,7 +243,6 @@ module vec_scalar_boundary_formal #(
       .o_sq_check_size(),
       .i_sq_all_older_addrs_known(1'b1),
       .i_sq_forward('0),
-      .i_sq_commit_pending('0),
       .o_mem_read_en(load_en),
       .o_mem_addr_valid(),
       .o_mem_read_addr(load_address),

@@ -72,12 +72,22 @@ def test_profiles() -> None:
                 Profile(row, vector, rolling, half)
             continue
         profile = Profile(row, vector, rolling, half)
-        assert not profile.published
+        expected_published = () if rolling else profile.enabled
+        assert profile.published == expected_published
         base: tuple[str, ...] = ("i", "m", "a", "f", "d", "c", "zfhmin")
         if vector:
             base += ("v", "zvfhmin", "zvfh")
         extensions = profile.device_tree((*base, "zfbfmin", "smaia"))
-        assert not {"zfbfmin", "zvfbfmin", "zvfbfwma"}.intersection(extensions)
+        assert {"zfbfmin", "zvfbfmin", "zvfbfwma"}.intersection(extensions) == set(
+            expected_published
+        )
+        if "zfbfmin" in expected_published:
+            assert extensions.index("zfbfmin") < extensions.index("zfhmin")
+        if "zvfbfmin" in expected_published:
+            anchor = "zvfh" if half else "zvfhmin"
+            assert extensions.index("zvfbfmin") < extensions.index(anchor)
+        if "zvfbfwma" in expected_published:
+            assert extensions.index("zvfbfmin") < extensions.index("zvfbfwma")
         assert ("zvfh" in extensions) == (half and vector)
         assert ("zvfhmin" in extensions) == vector
         assert (
@@ -86,6 +96,17 @@ def test_profiles() -> None:
         )
         assert ("zvfh" in profile.spike.split("_")) == (half and vector)
         assert ("zvl256b" in profile.spike) == vector
+    assert Profile.from_env({}, True) == Profile("111", True, False, True)
+    assert Profile.from_env({}, False) == Profile("100", False, False, True)
+    assert Profile.from_env({"FROST_ZFBFMIN": "0"}, False) == Profile(
+        "000", False, False, True
+    )
+    with pytest.raises(ValueError, match="Zvfbfmin needs VECTOR"):
+        Profile.from_env({"FROST_VECTOR_ZVFBFMIN": "1"}, False)
+    for s, v, a, rolling, half, vector in product((False, True), repeat=6):
+        row = "".join(str(int(x)) for x in (s, v, a))
+        if (a and not (s and v)) or (rolling and not v) or (v and not vector):
+            continue
         for word, enabled, value, flags in (
             (0x448100D3, s, box(0x3F80, 16), NX),
             (0x406100D3, s, box(0x3F800000, 32), 0),

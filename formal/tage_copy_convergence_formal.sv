@@ -18,7 +18,8 @@
  * The tagged predictor's training write-back (tage_predictor.sv). A provider
  * whose entry in the training copy does not hold the branch has that entry
  * written back as read. The reference write enable below is the one without
- * the write-back: (provider && owned) || allocate || usefulness decrement.
+ * the write-back: (provider && owned) || alt_upd || allocate || usefulness
+ * decrement.
  *
  * Inputs are free. The watched entry is any bank and index (the same for every
  * table), and the properties hold for each table's entry there.
@@ -114,7 +115,7 @@ module tage_copy_convergence_formal #(
     assign f_train[t] = f_bank ? dut.gen_bank[1].gen_table[t].u_train_copy.ram[f_index] :
                                  dut.gen_bank[0].gen_table[t].u_train_copy.ram[f_index];
     assign f_reference_write[t] = dut.train_valid_q &&
-        ((dut.provider[t] && dut.owned[t]) || dut.alloc[t] ||
+        ((dut.provider[t] && dut.owned[t]) || dut.alt_upd[t] || dut.alloc[t] ||
          (dut.useful_down[t] && (dut.gen_write[t].entry.useful != '0)));
     assign f_at_watched[t] = (dut.write_bank == f_bank) && (dut.write_index[t] == f_index);
   end

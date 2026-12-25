@@ -36,7 +36,10 @@
  *
  * Training updates one bank per cycle using parallel early and late counter
  * read-modify-write paths, using two-bit saturating-counter update
- * rules and 4-GiB target region restriction. A late update with
+ * rules and 4-GiB target region restriction. Only taken updates allocate new
+ * entries: a not-taken update steps an existing matching entry's counter down
+ * (or invalidates it when the target leaves its 4-GiB region), and leaves
+ * another branch's entry untouched on a tag miss. A late update with
  * i_late_update_keep_count installs an entry without strengthening it: a
  * matching entry that predicts taken keeps its counter, and any other entry is
  * written weakly taken. Reset or i_invalidate_all clears all valid bits
@@ -202,14 +205,19 @@ module fetch_btb_2w #(
 
   for (genvar b = 0; b < 2; b++) begin : gen_bank
     logic bank_we;
+    logic bank_tag_payload_we;
     assign bank_we = i_update && (update_bank == 1'(b));
+    // Allocate or rewrite tag and payload only on taken updates. A not-taken
+    // hit already matches the stored tag and payload, and a not-taken miss
+    // must not evict an active taken entry.
+    assign bank_tag_payload_we = bank_we && i_update_taken;
 
     sdp_dist_ram #(
         .ADDR_WIDTH(BankIndexBits),
         .DATA_WIDTH(TagBits)
     ) u_tag_lookup (
         .i_clk,
-        .i_write_enable(bank_we),
+        .i_write_enable(bank_tag_payload_we),
         .i_write_address(update_idx),
         .i_write_data(update_tag),
         .i_read_address(bank_lookup_idx[b]),
@@ -221,7 +229,7 @@ module fetch_btb_2w #(
         .DATA_WIDTH(TagBits)
     ) u_tag_late (
         .i_clk,
-        .i_write_enable(bank_we),
+        .i_write_enable(bank_tag_payload_we),
         .i_write_address(update_idx),
         .i_write_data(update_tag),
         .i_read_address(late_idx),
@@ -234,7 +242,7 @@ module fetch_btb_2w #(
         .DATA_WIDTH(TagBits)
     ) u_tag_early (
         .i_clk,
-        .i_write_enable(bank_we),
+        .i_write_enable(bank_tag_payload_we),
         .i_write_address(update_idx),
         .i_write_data(update_tag),
         .i_read_address(early_idx),
@@ -246,7 +254,7 @@ module fetch_btb_2w #(
         .DATA_WIDTH(PayloadBits)
     ) u_payload_lookup (
         .i_clk,
-        .i_write_enable(bank_we),
+        .i_write_enable(bank_tag_payload_we),
         .i_write_address(update_idx),
         .i_write_data(update_payload),
         .i_read_address(bank_lookup_idx[b]),
@@ -519,7 +527,8 @@ module fetch_btb_2w #(
 
   always_comb begin
     if (!early_tag_matches) begin
-      early_next_counter = i_early_update_taken ? WeaklyTaken : WeaklyNotTaken;
+      // Keep the resident counter on a not-taken miss so the entry is preserved.
+      early_next_counter = i_early_update_taken ? WeaklyTaken : early_cnt_rd;
     end else if (i_early_update_taken) begin
       early_next_counter = (early_cnt_rd == StronglyTaken) ? StronglyTaken : (early_cnt_rd + 2'b01);
     end else begin
@@ -529,10 +538,11 @@ module fetch_btb_2w #(
   end
 
   always_comb begin
-    if (!late_tag_matches || (i_late_update_keep_count && !late_cnt_rd[1])) begin
-      late_next_counter = i_late_update_taken ? WeaklyTaken : WeaklyNotTaken;
+    if (!late_tag_matches) begin
+      late_next_counter = i_late_update_taken ? WeaklyTaken : late_cnt_rd;
     end else if (i_late_update_keep_count) begin
-      late_next_counter = late_cnt_rd;
+      late_next_counter = late_cnt_rd[1] ?
+          late_cnt_rd : (i_late_update_taken ? WeaklyTaken : WeaklyNotTaken);
     end else if (i_late_update_taken) begin
       late_next_counter = (late_cnt_rd == StronglyTaken) ? StronglyTaken : (late_cnt_rd + 2'b01);
     end else begin
@@ -551,7 +561,7 @@ module fetch_btb_2w #(
           btb_valid[b][i] <= 1'b0;
         end
       end
-    end else if (i_update) begin
+    end else if (i_update && (i_update_taken || !update_region_ok)) begin
       btb_valid[update_bank][update_idx] <= update_region_ok;
     end
   end
@@ -569,10 +579,11 @@ module fetch_btb_2w #(
       (ref_tag[update_bank][update_idx] == update_tag);
   assign ref_keep = i_late_update_keep_count && !i_early_update_active;
   always_comb begin
-    if (!ref_match || (ref_keep && !ref_cnt[update_bank][update_idx][1])) begin
-      ref_next_cnt = i_update_taken ? WeaklyTaken : WeaklyNotTaken;
+    if (!ref_match) begin
+      ref_next_cnt = i_update_taken ? WeaklyTaken : ref_cnt[update_bank][update_idx];
     end else if (ref_keep) begin
-      ref_next_cnt = ref_cnt[update_bank][update_idx];
+      ref_next_cnt = ref_cnt[update_bank][update_idx][1] ?
+          ref_cnt[update_bank][update_idx] : (i_update_taken ? WeaklyTaken : WeaklyNotTaken);
     end else if (i_update_taken) begin
       ref_next_cnt = (ref_cnt[update_bank][update_idx] == StronglyTaken) ?
           StronglyTaken : (ref_cnt[update_bank][update_idx] + 2'b01);
@@ -602,11 +613,13 @@ module fetch_btb_2w #(
       for (int b = 0; b < 2; b++) begin
         for (int i = 0; i < BankEntries; i++) ref_valid[b][i] <= 1'b0;
       end
-    end else if (i_update) begin
+    end else if (i_update && (i_update_taken || !update_region_ok)) begin
       ref_valid[update_bank][update_idx] <= update_region_ok;
     end
-    if (i_update) begin
+    if (i_update && i_update_taken) begin
       ref_tag[update_bank][update_idx] <= update_tag;
+    end
+    if (i_update && (i_update_taken || ref_valid[update_bank][update_idx])) begin
       ref_cnt[update_bank][update_idx] <= ref_next_cnt;
     end
 
@@ -618,8 +631,16 @@ module fetch_btb_2w #(
       if (i_update && !$isunknown(i_update_target[0])) begin
         p_update_target_halfword_aligned : assert (!i_update_target[0]);
       end
-      if (i_update && !$isunknown({update_bank, update_idx, next_counter, ref_next_cnt})) begin
+      if (i_update && (i_update_taken || ref_valid[update_bank][update_idx]) && !$isunknown(
+              {update_bank, update_idx, next_counter, ref_next_cnt}
+          )) begin
         p_selected_counter_matches_ref : assert (next_counter == ref_next_cnt);
+      end
+      if (i_update && !i_update_taken && !ref_match && !$isunknown(
+              {i_early_update_active, next_counter, early_cnt_rd, late_cnt_rd}
+          )) begin
+        p_not_taken_miss_preserves_counter :
+        assert (next_counter == (i_early_update_active ? early_cnt_rd : late_cnt_rd));
       end
       if (!$isunknown({o_taken, o_is_span, o_taken_pos, o_compressed, o_need_word1})) begin
         p_need_word1_matches_taken :

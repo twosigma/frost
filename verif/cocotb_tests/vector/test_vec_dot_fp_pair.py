@@ -618,9 +618,11 @@ async def write_limit(dut: Any) -> None:
 
 
 # A dot by itself holds back an FP instruction for 27 clocks. In each of the
-# last 25 of them the instruction can join instead.
+# last 25 of them the instruction can join instead. With read-ahead enabled, a
+# multiply does not join in the last ten of those if an FP instruction is next.
 ALONE = 27
 JOINS = 25
+LATE = 10
 # Clocks between the issues of two FP instructions, for each first one without
 # and with read-ahead. When the first runs by itself, the second waits longer if
 # it reads the result. When the first has joined a dot, any second one waits
@@ -649,7 +651,9 @@ async def join_times(dut: Any) -> None:
         PairOp("vfmacc", vd=8, vs1=4, vs2=12),
         PairOp("scale", vd=12, vs2=28, scalar=0xFFFFFFFFFFFF3555),
     ):
-        spacing = SPACING[first.kind, int(dut.FP_ROLLING.value)]
+        read_ahead = int(dut.FP_ROLLING.value)
+        guarded = int(read_ahead and first.kind != "cvt")
+        spacing = SPACING[first.kind, read_ahead]
         for relation, source in (("dependent", first.vd), ("independent", 24)):
             second = PairOp("cvt", vd=24, vs2=source)
             program: list[Op] = [ones, *drain]
@@ -660,7 +664,7 @@ async def join_times(dut: Any) -> None:
             delays = []
             for scalars in range(JOINS + 2):
                 a, b, c = h.issued[1 + 3 * scalars :][:3]
-                joins = h.paired and scalars < JOINS
+                joins = h.paired and scalars < JOINS - LATE * guarded
                 assert (a.joins, b.joins, c.joins) == (False, joins, False)
                 assert b.cycle - a.cycle == (scalars + 2 if joins else ALONE)
                 # A joined instruction can lose one clock to a read of the dot.
@@ -668,6 +672,18 @@ async def join_times(dut: Any) -> None:
                 assert extra in ((0, 1) if joins else (0,)), (scalars, extra)
                 delays.append(c.cycle - a.cycle - ALONE - spacing[relation])
             dut._log.info("%s, %s: next delayed by %s", first.kind, relation, delays)
+        # Any other next instruction leaves the last ten clocks as they are: a
+        # second dot in the queue, or a load, which waits outside it.
+        for other in (dot, PairOp("vle", vd=16, addr=BASE)):
+            program = [ones, *drain]
+            for scalars in range(JOINS - LATE, JOINS):
+                program += [dot, *[PairOp("scalar")] * scalars, first, other, *drain]
+            h = await execute(dut, rng, program, delay=0)
+            length = 3 if other is dot else 2  # A load is not in h.issued.
+            for index, scalars in enumerate(range(JOINS - LATE, JOINS)):
+                a, b = h.issued[1 + length * index :][:2]
+                assert (a.joins, b.joins) == (False, h.paired), (other.kind, scalars)
+                assert b.cycle - a.cycle == (scalars + 2 if h.paired else ALONE)
 
 
 @cocotb.test(skip=not BF16_BUILD)

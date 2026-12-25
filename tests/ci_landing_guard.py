@@ -116,6 +116,7 @@ HOST_TESTS = frozenset(
         "tests/test_attributed_net_initialisers.py",
         "tests/test_axi_bridge_roster.py",
         "tests/test_capture_program.py",
+        "tests/test_ci_config.py",
         "tests/test_ci_coverage_jobs.py",
         "tests/test_ci_formal_budgets.py",
         "tests/test_ci_formal_memory.py",
@@ -124,6 +125,7 @@ HOST_TESTS = frozenset(
         "tests/test_ci_ownership.py",
         "tests/test_ci_script_imports.py",
         "tests/test_ci_sim_models.py",
+        "tests/test_ci_sim_plan.py",
         "tests/test_ci_transfers.py",
         "tests/test_ci_unit_budgets.py",
         "tests/test_cocotb_make.py",
@@ -490,7 +492,7 @@ STANDARD_MODULES = frozenset(
     collections collections.abc concurrent concurrent.futures configparser
     contextlib copy csv ctypes dataclasses datetime decimal difflib enum errno
     fcntl fnmatch fractions functools getpass glob graphlib gzip hashlib heapq
-    html http importlib importlib.metadata importlib.util inspect io ipaddress
+    html http http.client importlib importlib.metadata importlib.util inspect io ipaddress
     itertools json logging lzma math mmap multiprocessing numbers operator os
     os.path pathlib pickle platform pprint pty queue random re resource runpy
     secrets select shlex shutil signal socket socketserver sqlite3 ssl stat

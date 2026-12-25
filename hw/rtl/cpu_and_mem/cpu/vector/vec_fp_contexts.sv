@@ -15,15 +15,20 @@
  */
 
 // Two committed instruction owners. Masks and flags remain live through the
-// last actual write, and completion follows allocation order even when a
-// younger broadcast writes before older arithmetic returns.
+// last actual write, except that SOURCE_RELEASE ends the reservation of an
+// owner's sources when it finishes. Completion follows allocation order even
+// when a younger broadcast writes before older arithmetic returns.
 // With REGISTERED_HAZARD the caller states the next request masks whenever
 // an owner is live or being allocated:
 // i_next_a_* when i_next_a, else i_next_b_* when i_next_b, else unchanged.
 // Each owner's conflict with the request is then registered on the edge that
 // changes either mask set, so admission reads two registered verdicts.
 module vec_fp_contexts #(
-    parameter bit REGISTERED_HAZARD = 1'b0
+    parameter bit REGISTERED_HAZARD = 1'b0,
+    // Release an owner's source registers once it has finished. A caller sets
+    // this if an instruction is allocated only after every earlier owner has
+    // read its sources.
+    parameter bit SOURCE_RELEASE = 1'b0
 ) (
     input logic i_clk,
     i_rst,
@@ -78,10 +83,11 @@ module vec_fp_contexts #(
   (* keep = "true" *)logic [1:0] owner_retiring;
   (* keep = "true" *)logic [1:0] forward_hit_raw;
   // A request conflicts with an owner when either writes a register the other
-  // reads or writes.
+  // reads or writes. With SOURCE_RELEASE the owner has read its sources, so
+  // only its writes count.
   function automatic logic conflicts(input logic [31:0] rw, input logic [31:0] wr,
                                      input logic [31:0] owner_rw, input logic [31:0] owner_wr);
-    conflicts = |((rw & owner_wr) | (wr & owner_rw));
+    conflicts = |((rw & owner_wr) | (SOURCE_RELEASE ? 32'd0 : wr & owner_rw));
   endfunction
   logic [1:0] conflict_q;
   for (genvar k = 0; k < 2; k++) begin : g_owner_admission
@@ -111,7 +117,7 @@ module vec_fp_contexts #(
     for (int k = 0; k < 2; k++) begin
       if (valid_q[k]) begin
         o_wr_mask |= wr_q[k];
-        o_rw_mask |= rw_q[k];
+        o_rw_mask |= SOURCE_RELEASE && finished_q[k] ? wr_q[k] : rw_q[k];
       end
       if (valid_q[k] && !owner_retiring[k]) begin
         // The producer has captured every source before releasing its owner.

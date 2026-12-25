@@ -491,3 +491,470 @@ async def cold_return_after_ecall_uses_the_restored_stack(dut: Any) -> None:
         expected = [expected[0], redirects[0], expected[1], redirects[1]]
     assert events == expected
     assert resolved == {pc: (target, not enabled) for pc, target in returns.items()}
+
+
+def _unpack_from_ex_ras(raw: int) -> dict[str, int]:
+    """Extract the return-stack recovery fields from packed from_ex_comb_t."""
+    return {
+        "ras_push_address_after_restore": raw & ((1 << 64) - 1),
+        "ras_push_after_restore": (raw >> 64) & 1,
+        "ras_pop_after_restore": (raw >> 65) & 1,
+        "ras_restore_top": (raw >> 66) & ((1 << 64) - 1),
+        "ras_restore_valid_count": (raw >> 130) & 0x1F,
+        "ras_restore_tos": (raw >> 135) & 0xF,
+        "ras_misprediction": (raw >> 139) & 1,
+    }
+
+
+@cocotb.test()
+@cocotb.parametrize(kind=["csrw_mstatus", "sfence_vma", "fence_i"])
+async def empty_rob_full_flush_restores_retired_ras(dut: Any, kind: str) -> None:
+    """Undo a speculative front-end RAS pop when a full flush finds the ROB empty.
+
+    Iteration 1 warms the fast BTB on the return at inner+0x20. Before
+    iteration 2, four conflict lines evict inner+0x20 from L1I; F0 hits the
+    warm fast-BTB return and speculatively pops the RAS while the slow L1I
+    refill holds the return out of the ROB, so the serializing flush
+    instruction retires and fires flush_all with head_valid=0, restoring the
+    architectural retired RAS pointer, depth (2), and top return address
+    (inner_link). For csrw_mstatus (which preserves the BTBs), the test also
+    verifies zero mispredictions on the two post-flush returns (inner and
+    outer); sfence_vma and fence_i invalidate both BTBs, so they check the
+    restored RAS state and completion result.
+    """
+    boot_map = {
+        "csrw_mstatus": 0x8000_0C00,
+        "sfence_vma": 0x8000_1000,
+        "fence_i": 0x8000_1400,
+    }
+    s = System(dut, boot=boot_map[kind])
+    # Delay the initial boot fetch by 300 cycles before the warm-up trip.
+    s.fast_axi = True
+    s.read_latency[s.boot] = 300
+    outer, inner = s.boot + 0x100, s.boot + 0x200
+    ret = enc_i_jalr(0, 1, 0)
+    flush_op = {
+        "csrw_mstatus": csr(0, 8, 0x300),
+        "sfence_vma": 0x1200_0073,
+        "fence_i": enc_fence_i(),
+    }[kind]
+
+    # Four conflict lines 1 KiB apart at the same L1I set as inner+0x20 evict
+    # the return's line before trip 2 so the F0 fast-BTB hit pops RAS while
+    # the L1I refill keeps the return out of the ROB until flush_all fires.
+    evict_base = s.boot + 0x400
+    for k in range(4):
+        line = evict_base + k * 0x400 + 0x20
+        nxt = evict_base + (k + 1) * 0x400 + 0x20 if k < 3 else outer
+        s.program([enc_j(0, nxt - line)], line)
+    s.read_latency[inner + 0x20] = 60
+
+    main_code = [
+        csr(8, 0, 0x300, 2),
+        enc_lui(12, s.device_base >> 12),
+        addi(10, 0, 0),
+        addi(19, 0, 1),  # s3 = 1: warm-up trip
+        enc_j(1, outer - (s.boot + 16)),  # trip 1: warm BTB on ret
+        addi(19, 0, 0),  # s3 = 0: flush trip
+        enc_j(1, evict_base + 0x20 - (s.boot + 24)),  # evict ret line -> outer
+        store(10, 12, 0x18, 3),
+        enc_j(0, 0),
+    ]
+    outer_link = s.boot + 28
+    s.program(main_code)
+
+    outer_code = [
+        addi(18, 1, 0),  # mv s2, ra
+        enc_j(1, inner - (outer + 4)),  # jal ra, inner
+        *([NOP] * 8),  # keep wrong-path F0 from looping around and re-pushing
+        addi(10, 10, 2),
+        addi(1, 18, 0),  # mv ra, s2
+        ret,
+    ]
+    inner_link = outer + 8
+    outer_ret_pc = outer + 4 * (len(outer_code) - 1)
+    s.program(outer_code, outer)
+
+    # Place flush_op at end of cache line 0 (inner+0x1c) and ret at start of
+    # cache line 1 (inner+0x20).
+    inner_code = [
+        enc_b(0, 19, 1, 32),  # bnez s3, inner + 0x20 (ret)
+        *([NOP] * 6),
+        flush_op,  # inner + 0x1c
+        ret,  # inner + 0x20
+    ]
+    inner_ret_pc = inner + 0x20
+    pop_win_pc = inner + 0x20
+    s.program(inner_code, inner)
+
+    cpu = dut.hart.cpu_inst
+    front = cpu.if_stage_inst
+    ex = cpu.branch_resolution_inst
+    saw_spec_pop = False
+    empty_flush_cycle: int | None = None
+    ras_after_flush: tuple[int, int] | None = None
+    resolved_after_flush: dict[int, tuple[int, bool]] = {}
+
+    def observe() -> None:
+        nonlocal saw_spec_pop, empty_flush_cycle, ras_after_flush
+        if (
+            empty_flush_cycle is None
+            and int(front.f0_ras_pop.value)
+            and int(front.pc.value) == pop_win_pc
+        ):
+            saw_spec_pop = True
+        if (
+            saw_spec_pop
+            and empty_flush_cycle is None
+            and int(cpu.flush_all.value)
+            and not int(cpu.head_valid.value)
+        ):
+            empty_flush_cycle = s.cycle
+            synth = _unpack_from_ex_ras(int(cpu.from_ex_comb_synth.value))
+            assert synth["ras_misprediction"] == 1
+            assert synth["ras_push_after_restore"] == 0
+            assert synth["ras_pop_after_restore"] == 0
+            assert synth["ras_restore_valid_count"] == 2
+            assert synth["ras_restore_top"] == inner_link
+        elif (
+            empty_flush_cycle is not None
+            and ras_after_flush is None
+            and s.cycle == empty_flush_cycle + 2
+        ):
+            ras_after_flush = (
+                int(front.ras_valid_count.value),
+                int(front.ras_top.value),
+            )
+        if empty_flush_cycle is not None and int(ex.o_is_jalr_issue.value):
+            issue = unpack_struct(RS_ISSUE_FIELDS, int(ex.i_rs_issue_int.value))
+            pc = issue["pc"]
+            if pc in (inner_ret_pc, outer_ret_pc) and pc not in resolved_after_flush:
+                resolved_after_flush[pc] = (
+                    int(ex.o_branch_target_resolved.value),
+                    bool(int(ex.branch_mispredicted.value)),
+                )
+
+    await s.reset()
+    s.before_edge = observe
+    assert await s.until_write(s.device_base + 0x18) == 4
+    assert saw_spec_pop, f"{kind}: fast BTB never speculatively popped RAS behind flush"
+    assert empty_flush_cycle is not None, f"{kind}: never hit flush_all && !head_valid"
+    assert ras_after_flush == (2, inner_link), (
+        f"{kind}: RAS after empty-ROB full flush={ras_after_flush}, expected (2, {inner_link:#x})"
+    )
+    if kind == "csrw_mstatus":
+        assert resolved_after_flush == {
+            inner_ret_pc: (inner_link, False),
+            outer_ret_pc: (outer_link, False),
+        }, (
+            f"unexpected return mispredict after csrw mstatus flush: {resolved_after_flush}"
+        )
+
+
+@cocotb.test()
+async def empty_rob_interrupt_restores_retired_ras(dut: Any) -> None:
+    """Restore retired RAS when an interrupt fires with an empty ROB after an F0 pop."""
+    s = System(dut, boot=0x8000_1800)
+    s.fast_axi = True
+    s.read_latency[s.boot] = 300
+    outer, inner = s.boot + 0x100, s.boot + 0x200
+    handler, helper = s.boot + 0x300, s.boot + 0x380
+    evict_base = inner + 0x10000
+    ret = enc_i_jalr(0, 1, 0)
+
+    # Evict inner+0x40 (ret, on its own 64-byte L2 line and 32-byte L1I line)
+    # from cached_fetch, L1I, and the hashed 4-way L2 (stride 64 KiB preserves
+    # bits [15:6], matching both L1I and L2's XORed set index, while +0x48 stays
+    # in the same 32-byte line without aliasing inner+0x40's fast-BTB set).
+    for k in range(6):
+        line = evict_base + k * 0x10000 + 0x48
+        nxt = evict_base + (k + 1) * 0x10000 + 0x48 if k < 5 else outer
+        s.program([enc_j(0, nxt - line)], line)
+    for off in range(0, 64, 8):
+        s.read_latency[inner + 0x40 + off] = 100
+
+    main_code = [
+        0x0000_0297,  # auipc t0, 0
+        addi(6, 5, handler - s.boot),
+        csr(0, 6, 0x305),  # csrw mtvec, t1
+        addi(6, 0, 0x80),
+        csr(0, 6, 0x304),  # csrw mie, MTIE
+        addi(6, 0, 0x8),
+        csr(0, 6, 0x300),  # csrw mstatus, MIE
+        enc_lui(12, s.device_base >> 12),
+        addi(10, 0, 0),
+        enc_j(1, outer - (s.boot + 36)),  # trip 1: warm BTB on ret
+        enc_j(1, evict_base + 0x48 - (s.boot + 40)),  # trip 2: evict ret line -> outer
+        store(10, 12, 0x18, 3),
+        enc_j(0, 0),
+    ]
+    outer_link = s.boot + 44
+    s.program(main_code)
+
+    outer_code = [
+        addi(18, 1, 0),
+        enc_j(1, inner - (outer + 4)),
+        *([NOP] * 8),
+        addi(10, 10, 2),
+        addi(1, 18, 0),
+        ret,
+    ]
+    inner_link = outer + 8
+    outer_ret_pc = outer + 4 * (len(outer_code) - 1)
+    s.program(outer_code, outer)
+
+    inner_code = [
+        *([NOP] * 16),  # 64-byte line 0 (inner .. inner + 0x3c)
+        ret,  # 64-byte line 1 (inner + 0x40)
+    ]
+    inner_ret_pc = inner + 0x40
+    s.program(inner_code, inner)
+
+    s.program(
+        [
+            addi(28, 1, 0),  # mv t3, ra
+            enc_j(1, helper - (handler + 4)),
+            addi(1, 28, 0),  # mv ra, t3
+            enc_mret(),
+        ],
+        handler,
+    )
+    s.program([addi(10, 10, 16), ret], helper)
+
+    cpu = dut.hart.cpu_inst
+    front = cpu.if_stage_inst
+    ex = cpu.branch_resolution_inst
+    in_trip2 = False
+    saw_spec_pop = False
+    empty_streak = 0
+    irq_raised = False
+    empty_trap_cycle: int | None = None
+    ras_after_trap: tuple[int, int] | None = None
+    mret_seen = False
+    resolved_after_mret: dict[int, tuple[int, bool]] = {}
+
+    def observe() -> None:
+        nonlocal in_trip2, saw_spec_pop, empty_streak, irq_raised
+        nonlocal empty_trap_cycle, ras_after_trap, mret_seen
+        pc_now = int(front.pc.value)
+        if not in_trip2 and pc_now == evict_base + 0x48:
+            in_trip2 = True
+        if (
+            in_trip2
+            and not saw_spec_pop
+            and int(front.f0_ras_pop.value)
+            and pc_now == inner + 0x40
+        ):
+            saw_spec_pop = True
+        # Wait until the ROB stays empty for 10 consecutive cycles (all 16 NOPs
+        # retired while ret waits on its 100-cycle AXI refill), then raise MTIP.
+        if saw_spec_pop:
+            empty_streak = 0 if int(cpu.head_valid.value) else empty_streak + 1
+        if empty_streak >= 10 and not irq_raised:
+            irq_raised = True
+            dut.i_interrupts.value = 2
+        if int(cpu.trap_taken_reg.value):
+            dut.i_interrupts.value = 0
+            if irq_raised and empty_trap_cycle is None:
+                assert int(cpu.flush_all.value) == 1
+                assert int(cpu.head_valid.value) == 0, (
+                    "expected empty-ROB interrupt flush"
+                )
+                empty_trap_cycle = s.cycle
+                synth = _unpack_from_ex_ras(int(cpu.from_ex_comb_synth.value))
+                assert synth["ras_misprediction"] == 1
+                assert synth["ras_push_after_restore"] == 0
+                assert synth["ras_pop_after_restore"] == 0
+                assert synth["ras_restore_valid_count"] == 2
+                assert synth["ras_restore_top"] == inner_link
+        if (
+            empty_trap_cycle is not None
+            and ras_after_trap is None
+            and s.cycle == empty_trap_cycle + 2
+        ):
+            ras_after_trap = (
+                int(front.ras_valid_count.value),
+                int(front.ras_top.value),
+            )
+        if empty_trap_cycle is not None and int(cpu.mret_taken_reg.value):
+            mret_seen = True
+        if mret_seen and int(ex.o_is_jalr_issue.value):
+            issue = unpack_struct(RS_ISSUE_FIELDS, int(ex.i_rs_issue_int.value))
+            pc = issue["pc"]
+            if pc in (inner_ret_pc, outer_ret_pc) and pc not in resolved_after_mret:
+                resolved_after_mret[pc] = (
+                    int(ex.o_branch_target_resolved.value),
+                    bool(int(ex.branch_mispredicted.value)),
+                )
+
+    await s.reset()
+    s.before_edge = observe
+    assert await s.until_write(s.device_base + 0x18) == 20
+    dut.i_interrupts.value = 0
+    assert saw_spec_pop, "fast BTB never speculatively popped RAS on inner ret"
+    assert empty_trap_cycle is not None, "MTIP did not fire on an empty ROB"
+    assert ras_after_trap == (2, inner_link), (
+        f"RAS after empty-ROB interrupt={ras_after_trap}, expected (2, {inner_link:#x})"
+    )
+    assert resolved_after_mret == {
+        inner_ret_pc: (inner_link, False),
+        outer_ret_pc: (outer_link, False),
+    }, f"unexpected return mispredict after empty-ROB interrupt: {resolved_after_mret}"
+
+
+@cocotb.test()
+async def interrupt_coinciding_with_commit_jump_miss_suppresses_freed_checkpoint(
+    dut: Any,
+) -> None:
+    """Suppress stale checkpoint restore and JAL replay when MTIP meets a commit jump miss.
+
+    Run a warm-up trip into d2 followed by a second trip with slow DIVU
+    instructions in d2, then execute a device read (lbu), a branch (beqz), a
+    cold JAL call, and a wrong-path branch in outer. MTIP is armed while
+    device_read_shield_q holds it so that when lbu commits, MTIP trap_taken and
+    the cold JAL's rob_commit_misprediction_raw coincide while head_valid is
+    high. On the resulting full flush, misprediction_flush_controller forces
+    checkpoint_restore=0 and checkpoint_restore_id=0, causing raw
+    from_ex_branch_recovery to present a zero snapshot (TOS=0, valid_count=0,
+    top=0) alongside a squashed JAL push replay (ras_push_after_restore=1).
+    ras_flush_checkpoint must suppress both and restore retired depth 1
+    (outer_link).
+    """
+    s = System(dut, boot=0x8000_1C00)
+    s.fast_axi = True
+    s.read_latency[s.boot] = 300
+    outer, d2 = s.boot + 0x100, s.boot + 0x200
+    callee, handler = s.boot + 0x280, s.boot + 0x300
+    ret = enc_i_jalr(0, 1, 0)
+    divu = (
+        (1 << 25) | (22 << 20) | (21 << 15) | (5 << 12) | (23 << 7) | 0x33
+    )  # divu s7, s5, s6
+
+    main_code = [
+        0x0000_0297,  # auipc t0, 0
+        addi(6, 5, handler - s.boot),
+        csr(0, 6, 0x305),  # csrw mtvec, t1
+        enc_lui(12, s.device_base >> 12),
+        addi(21, 0, 100),  # s5 = 100
+        addi(22, 0, 3),  # s6 = 3
+        addi(10, 0, 0),
+        enc_j(1, outer - (s.boot + 28)),  # jal ra, outer (depth 1)
+        store(10, 12, 0x18, 3),
+        enc_j(0, 0),
+    ]
+    outer_link = s.boot + 32
+    s.program(main_code)
+
+    # outer: warm d2's return on trip 1 (s3=1), enable MTIP, then run trip 2
+    # (s3=0) where DIVU holds ROB pressure while lbu + beqz + cold JAL +
+    # wrong-path beqz align the commit-time jump miss with MTIP release.
+    outer_prefix = [
+        addi(18, 1, 0),  # mv s2, ra
+        addi(19, 0, 1),  # s3 = 1 (warm-up d2 ret)
+        enc_j(1, d2 - (outer + 8)),  # warm call to d2
+        addi(6, 0, 0x80),
+        csr(0, 6, 0x304),  # csrw mie, MTIE
+        addi(6, 0, 0x8),
+        csr(0, 6, 0x300),  # csrw mstatus, MIE
+        addi(19, 0, 0),  # s3 = 0 (run slow DIVU in d2)
+        enc_j(1, d2 - (outer + 32)),  # call d2
+        NOP,  # align {lbu, beqz} to an 8-byte window (+40,+44) and {jal, beqz} to (+48,+52)
+        load(13, 12, 4, 4),  # lbu a3, 4(a2): device read (returns 0xA5)
+        enc_b(0, 13, 0, 24),  # beqz a3, +24 (holds jal_older_unresolved)
+    ]
+    jal_pc = outer + 4 * len(outer_prefix)
+    outer_suffix = [
+        enc_j(1, callee - jal_pc),  # cold JAL call (commit-time miss)
+        enc_b(0, 13, 0, 12),  # wrong-path branch (holds jal_fire=0)
+        addi(10, 10, 2),
+        addi(1, 18, 0),  # mv ra, s2
+        ret,
+    ]
+    s.program(outer_prefix + outer_suffix, outer)
+
+    # d2: on warm-up (s3=1) skip DIVU and train fast BTB on ret; on trip 2
+    # (s3=0) execute slow DIVU instructions before returning to outer.
+    s.program(
+        [
+            enc_b(0, 19, 1, 28),  # bnez s3, d2 + 28 (ret)
+            *([NOP] * 4),
+            divu,
+            (1 << 25)
+            | (22 << 20)
+            | (23 << 15)
+            | (5 << 12)
+            | (23 << 7)
+            | 0x33,  # divu s7, s7, s6
+            ret,
+        ],
+        d2,
+    )
+    s.program([addi(10, 10, 1), ret], callee)
+    s.program([addi(10, 10, 16), enc_mret()], handler)
+
+    cpu = dut.hart.cpu_inst
+    front = cpu.if_stage_inst
+    irq_raised = False
+    saw_coincidence = False
+    coincidence_cycle: int | None = None
+    ras_after_coincidence: tuple[int, int] | None = None
+
+    def observe() -> None:
+        nonlocal irq_raised, saw_coincidence
+        nonlocal coincidence_cycle, ras_after_coincidence
+        if s.pops == 1 and not irq_raised:
+            irq_raised = True
+            dut.i_interrupts.value = (
+                2  # Arm MTIP once while device_read_shield_q holds it
+            )
+        if int(cpu.trap_taken_reg.value):
+            dut.i_interrupts.value = 0
+            raw_in = _unpack_from_ex_ras(int(cpu.from_ex_branch_recovery.value))
+            synth = _unpack_from_ex_ras(int(cpu.from_ex_comb_synth.value))
+            dut._log.info(
+                "cycle %d trap: flush=%d mispred=%d ckpt=%d head=%d in=%s synth=%s",
+                s.cycle,
+                int(cpu.flush_all.value),
+                int(cpu.mispredict_recovery_pending.value),
+                int(cpu.checkpoint_restore_id.value),
+                int(cpu.head_valid.value),
+                raw_in,
+                synth,
+            )
+            if (
+                int(cpu.flush_all.value)
+                and int(cpu.mispredict_recovery_pending.value)
+                and int(cpu.checkpoint_restore_id.value) == 0
+            ):
+                assert int(cpu.head_valid.value) == 1
+                assert raw_in["ras_misprediction"] == 1
+                assert raw_in["ras_restore_tos"] == 0
+                assert raw_in["ras_restore_valid_count"] == 0
+                assert raw_in["ras_restore_top"] == 0
+                assert raw_in["ras_push_after_restore"] == 1
+                assert raw_in["ras_pop_after_restore"] == 0
+                assert synth["ras_misprediction"] == 1
+                assert synth["ras_push_after_restore"] == 0
+                assert synth["ras_pop_after_restore"] == 0
+                assert synth["ras_restore_valid_count"] == 1
+                assert synth["ras_restore_top"] == outer_link
+                saw_coincidence = True
+                coincidence_cycle = s.cycle
+        if (
+            coincidence_cycle is not None
+            and ras_after_coincidence is None
+            and s.cycle == coincidence_cycle + 2
+        ):
+            ras_after_coincidence = (
+                int(front.ras_valid_count.value),
+                int(front.ras_top.value),
+            )
+
+    await s.reset()
+    s.before_edge = observe
+    assert await s.until_write(s.device_base + 0x18) == 19
+    dut.i_interrupts.value = 0
+    assert saw_coincidence, "did not observe trap + commit-time jump miss coincidence"
+    assert ras_after_coincidence == (1, outer_link), (
+        f"RAS after coincidence={ras_after_coincidence}, expected (1, {outer_link:#x})"
+    )

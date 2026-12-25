@@ -14,16 +14,21 @@
 
 """Select Cocotb jobs for the CI workflow."""
 
+from __future__ import annotations
+
 import argparse
 from decimal import Decimal
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ci_formal import parallel_plan_seconds
 from real_program_limits import REAL_PROGRAM_PARALLEL_FACTOR
 from vector_string_shards import STRING_CI_GROUPS, STRING_CI_NAMES, STRING_WORKERS
+
+if TYPE_CHECKING:
+    from ci_config import ConfigProfile
 
 REAL_PROGRAM_BUDGET_FILE = (
     Path(__file__).with_name("fixtures") / "ci_real_program_budgets.json"
@@ -37,11 +42,17 @@ HOSTED_SECONDS_FILE = (
 )
 # Unit shards compile distinct Verilator models on -j1 vs -j4 (measured 1.95x
 # average, 2.08x max across 4 workers on coherence_full_line* benches).
+# Cases already measured at 3 concurrent workers under Clang (already -j1 for
+# non-heavy builds and -j4 under heavy-build.lock for heavy builds) scale to
+# 4 workers on 4-vCPU runners with UNIT_PARALLEL_3_TO_4_FACTOR = 1.15.
 UNIT_PARALLEL_FACTOR = Decimal("2.08")
-# Cap unit shards at 3 workers and 11.5 GB concurrent recorded peaks on 16 GB
-# hosted runners: keeps peak RAM under ~13 GB with headroom for host OS, Docker
-# and the runner agent, and prevents concurrent heavy full-core builds.
-UNIT_WORKERS = 3
+UNIT_PARALLEL_3_TO_4_FACTOR = Decimal("1.15")
+# Run unit shards with up to 4 workers under an 11.5 GB concurrent memory
+# budget on 16 GB hosted runners: Clang compile peaks (<= 6.06 GB RSS,
+# container peaks <= 6.21 GiB across Unit Tests A-I in run 51719284497) leave
+# ample headroom for host OS, Docker and the runner agent while saturating all
+# four runner vCPUs.
+UNIT_WORKERS = 4
 UNIT_MEMORY_BUDGET_BYTES = 11_500_000_000
 TOGGLE_JOB_CEILING_MINUTES = 360
 
@@ -300,11 +311,16 @@ VERILATOR_MATRIX: dict[str, Any] = {
             ),
         },
         {
-            "name": "Real Programs (Load queue slots)",
-            "workers": 1,
+            "name": "Real Programs (Memory and cache benchmarks)",
+            "workers": 4,
             "coverage": [],
+            # Keep 69 samples per build across default DDR and pinned latency-150 DDR.
+            "startup_seeds": {"bram": 69, "ddr": 69},
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
-            "pytest_filter": "[lq_stale_slot_probe]",
+            "pytest_filter": (
+                "[lq_stale_slot_probe] or [cbo_zero_pages] or "
+                "[full_line_test] or [node_reuse_test]"
+            ),
         },
         {
             "name": "Real Programs (C library and RTOS)",
@@ -375,13 +391,6 @@ VERILATOR_MATRIX: dict[str, Any] = {
             ),
         },
         {
-            "name": "Real Programs (Zicboz pages)",
-            "workers": 1,
-            "coverage": [],
-            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
-            "pytest_filter": "[cbo_zero_pages]",
-        },
-        {
             "name": "Real Programs (Zicboz eviction)",
             "workers": 2,
             "coverage": [],
@@ -389,25 +398,12 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_filter": "[cbo_zero_pages_thrash] or [cbo_zero_pages_thrash_sync]",
         },
         {
-            "name": "Real Programs (Full-line stores)",
-            "workers": 1,
-            "coverage": [],
-            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
-            "pytest_filter": "[full_line_test]",
-        },
-        {
             "name": "Real Programs (Store-stream benchmark)",
             "workers": 1,
+            "allow_verilator_threads": True,
             "coverage": [],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[store_fill_bench]",
-        },
-        {
-            "name": "Real Programs (Node reuse)",
-            "workers": 1,
-            "coverage": [],
-            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
-            "pytest_filter": "[node_reuse_test]",
         },
         # One register stage between the hart and the cluster memory
         # (MEMORY_LINK_STAGES=1).
@@ -426,6 +422,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
         {
             "name": "Real Programs (Memory link stage, full-line stores)",
             "workers": 1,
+            "allow_verilator_threads": True,
             "coverage": [],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[full_line_test_link1]",
@@ -455,6 +452,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
         {
             "name": "Real Programs (Vector programs, CSR ordering)",
             "workers": 1,
+            "allow_verilator_threads": True,
             "coverage": ["bram"],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[vec_csr_order_test_v256]",
@@ -637,30 +635,14 @@ VERILATOR_MATRIX: dict[str, Any] = {
             ),
         },
         {
-            "name": "Real Programs (CoreMark-PRO / core)",
+            "name": "Real Programs (CoreMark-PRO / long)",
             "submodules": "sw/apps/coremark_pro/coremark-pro",
-            "workers": 1,
+            "workers": 3,
             "coverage": [],
             "pytest_mark": "cocotb and cocotb_real_program and coremark_pro",
-            "pytest_filter": "[coremark_pro_core]",
-        },
-        {
-            "name": "Real Programs (CoreMark-PRO / loops)",
-            "submodules": "sw/apps/coremark_pro/coremark-pro",
-            "workers": 1,
-            "timeout_minutes": 340,
-            "coverage": [],
-            "pytest_mark": "cocotb and cocotb_real_program and coremark_pro",
-            "pytest_filter": "[coremark_pro_loops]",
-        },
-        {
-            "name": "Real Programs (CoreMark-PRO / nnet)",
-            "submodules": "sw/apps/coremark_pro/coremark-pro",
-            "workers": 1,
-            "timeout_minutes": 300,
-            "coverage": [],
-            "pytest_mark": "cocotb and cocotb_real_program and coremark_pro",
-            "pytest_filter": "[coremark_pro_nnet]",
+            "pytest_filter": (
+                "[coremark_pro_core] or [coremark_pro_loops] or [coremark_pro_nnet]"
+            ),
         },
         {
             "name": "Real Programs (CoreMark-PRO / cjpeg, linear_alg, parser, radix2, sha, zip)",
@@ -713,6 +695,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "shard": {
                 "name": "Real Programs (Vector programs, scalar comparisons)",
                 "workers": 1,
+                "allow_verilator_threads": True,
                 "coverage": [],
                 "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
                 "pytest_filter": "[vec_perf_bench_v",
@@ -723,6 +706,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "shard": {
                 "name": "Real Programs (Vector programs, utilization)",
                 "workers": 1,
+                "allow_verilator_threads": True,
                 "coverage": [],
                 "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
                 "pytest_filter": "[vec_util_matrix]",
@@ -734,6 +718,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "shard": {
                     "name": f"Real Programs (Vector programs, FP software shapes VLEN{width})",
                     "workers": 1,
+                    "allow_verilator_threads": True,
                     "coverage": [],
                     "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
                     "pytest_filter": f"[vec_perf_bench_shapes_v{width}]",
@@ -784,6 +769,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "shard": {
                 "name": "Real Programs (Zicboz clearing benchmark)",
                 "workers": 1,
+                "allow_verilator_threads": True,
                 "coverage": [],
                 "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
                 "pytest_filter": "[cbo_zero_bench]",
@@ -794,6 +780,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "shard": {
                 "name": "Real Programs (Fence.i JIT benchmark)",
                 "workers": 1,
+                "allow_verilator_threads": True,
                 "coverage": [],
                 "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
                 "pytest_filter": "[fencei_jit_bench]",
@@ -822,6 +809,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "shard": {
                 "name": "Real Programs (DDR walk)",
                 "workers": 1,
+                "allow_verilator_threads": True,
                 "coverage": [],
                 "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
                 "pytest_filter": "[ddr_walk]",
@@ -995,10 +983,21 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "mem_config": "bram",
             "shard": {
                 "name": "Unit Tests I",
-                "workers": 3,
+                "workers": UNIT_WORKERS,
                 "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_i",
+                "pytest_filter": "test_unit",
+            },
+        },
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit Tests J",
+                "workers": 2,
+                "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
+                "coverage": ["bram"],
+                "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_j",
                 "pytest_filter": "test_unit",
             },
         },
@@ -1053,8 +1052,9 @@ def _toggle_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             planned = int(part["overhead_seconds"]) + exec_s
             child = dict(shard)
             child.pop("pytest_filter_extra", None)
-            # Toggle parts have their own set of simulator builds.
+            # Toggle parts have their own set of simulator builds and always run single-threaded.
             child.pop("startup_seeds", None)
+            child.pop("allow_verilator_threads", None)
             if "startup_seeds" in part:
                 child["startup_seeds"] = {tier: part["startup_seeds"]}
             child["workers"] = workers
@@ -1126,6 +1126,17 @@ def job_matrix(*, coverage_only: bool) -> dict[str, list[dict[str, Any]]]:
         rows.sort(
             key=lambda row: _ordinary_sort_key(row, rp_planned, unit_planned, hosted)
         )
+    for row in rows:
+        row["verilator_threads"] = (
+            4
+            if (
+                not coverage_only
+                and row["shard"].get("workers", 1) == 1
+                and row["mem_config"] not in row["shard"]["coverage"]
+                and row["shard"].get("allow_verilator_threads", False)
+            )
+            else 1
+        )
     return {"include": rows}
 
 
@@ -1147,13 +1158,152 @@ def extended_job_matrix() -> dict[str, list[dict[str, Any]]]:
     }
 
 
+def test_uses_vector(config: Any) -> bool:
+    """Return whether a registry entry elaborates or exercises vector RTL."""
+    top = str(config.hdl_toplevel_module)
+    if top.startswith("vec_") or "vector" in top:
+        return True
+    return any(
+        arg.startswith(
+            (
+                "-GVECTOR=1",
+                "-GVLEN=",
+                "-GVECTOR_ADVERTISE=1",
+                "-DFROST_VECTOR",
+                "+define+FROST_VECTOR",
+            )
+        )
+        for arg in config.verilator_extra_args
+    )
+
+
+def row_uses_vector(row: dict[str, Any]) -> bool:
+    """Return whether a Verilator matrix row includes any vector test."""
+    if "vector" in str(row["shard"]["name"]).lower():
+        return True
+    from ci_sim_plan import registry_tests
+    from test_run_cocotb import TEST_REGISTRY
+
+    return any(test_uses_vector(TEST_REGISTRY[name]) for name in registry_tests(row))
+
+
+def tier1_matrix(profile: ConfigProfile) -> dict[str, list[dict[str, Any]]]:
+    """Select the Tier-1 scalar DDR program rows for a secondary profile.
+
+    Drops dedicated vector-named DDR rows unconditionally, strips coverage and
+    calibration metadata, excludes rows with any vector test when
+    ``not profile.supports_vector`` (29 rows when False, 30 when True), and
+    preserves longest-first ordering from ``job_matrix``.
+    """
+    excluded_shards = set(profile.tier1_exclude_shards)
+    extra_args = " ".join(profile.verilator_extra_args).strip()
+    profile_env = dict(profile.env)
+    selected: list[dict[str, Any]] = []
+    for row in job_matrix(coverage_only=False)["include"]:
+        if row["mem_config"] != "ddr":
+            continue
+        shard_name = str(row["shard"]["name"])
+        if "vector" in shard_name.lower() or shard_name in excluded_shards:
+            continue
+        if not profile.supports_vector and row_uses_vector(row):
+            continue
+        shard = dict(row["shard"])
+        shard["coverage"] = []
+        shard.pop("calibration_test", None)
+        selected.append(
+            {
+                "mem_config": "ddr",
+                "shard": shard,
+                "artifact_index": row["artifact_index"],
+                "config_profile": profile.name,
+                "verilator_extra_args": extra_args,
+                "profile_env": profile_env,
+            }
+        )
+    return {"include": selected}
+
+
+def tier3_matrix(profile: ConfigProfile) -> dict[str, list[dict[str, Any]]]:
+    """Select the Tier-3 weekly sweep rows for a configuration profile.
+
+    Retains all BRAM unit shards that contain at least one test for the profile
+    (omitting empty unit shards in both scalar and vector-capable modes, and
+    omitting all-vector unit shards and rewriting mixed-shard ``pytest_filter``
+    expressions when ``not profile.supports_vector`` to keep every scalar unit
+    test while omitting vector unit tests) plus non-vector BRAM and DDR program
+    shards with their selective coverage flags intact.
+    """
+    from ci_sim_plan import registry_tests
+    from test_run_cocotb import TEST_REGISTRY
+
+    extra_args = " ".join(profile.verilator_extra_args).strip()
+    profile_env = dict(profile.env)
+    selected: list[dict[str, Any]] = []
+    for row in job_matrix(coverage_only=False)["include"]:
+        shard = dict(row["shard"])
+        shard.pop("calibration_test", None)
+        shard_name = str(shard["name"])
+        if shard_name.startswith("Unit Tests"):
+            shard_tests = registry_tests(row)
+            if not shard_tests:
+                continue
+            if not profile.supports_vector:
+                vec_cases = [
+                    name
+                    for name in shard_tests
+                    if test_uses_vector(TEST_REGISTRY[name])
+                ]
+                if len(vec_cases) == len(shard_tests):
+                    continue
+                if vec_cases:
+                    excluded_expr = " or ".join(f"[{name}]" for name in vec_cases)
+                    shard["pytest_filter"] = f"test_unit and not ({excluded_expr})"
+                    shard.pop("pytest_filter_extra", None)
+        else:
+            if "vector" in shard_name.lower():
+                continue
+            if not profile.supports_vector and row_uses_vector(row):
+                continue
+        selected.append(
+            {
+                "mem_config": row["mem_config"],
+                "shard": shard,
+                "artifact_index": row["artifact_index"],
+                "config_profile": profile.name,
+                "verilator_extra_args": extra_args,
+                "profile_env": profile_env,
+            }
+        )
+    return {"include": selected}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--extended", action="store_true", help="select opt-in shards")
-    args = parser.parse_args()
-    matrix = (
-        extended_job_matrix()
-        if args.extended
-        else job_matrix(coverage_only=os.environ.get("TOGGLE_COVERAGE") == "true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--extended", action="store_true", help="select opt-in shards")
+    mode.add_argument(
+        "--tier1", action="store_true", help="select Tier-1 scalar DDR shards"
     )
+    mode.add_argument(
+        "--tier3", action="store_true", help="select Tier-3 weekly sweep shards"
+    )
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help="configuration profile name for --tier1 or --tier3",
+    )
+    args = parser.parse_args()
+    if args.tier1 or args.tier3:
+        import ci_config
+
+        selected_profile = ci_config.resolve_profile(args.profile)
+        matrix = (
+            tier1_matrix(selected_profile)
+            if args.tier1
+            else tier3_matrix(selected_profile)
+        )
+    elif args.extended:
+        matrix = extended_job_matrix()
+    else:
+        matrix = job_matrix(coverage_only=os.environ.get("TOGGLE_COVERAGE") == "true")
     print(json.dumps(matrix, separators=(",", ":")))

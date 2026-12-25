@@ -9,7 +9,7 @@
 .noshrink
 # Setup constants and Sv39 tables with 4 KiB, 2 MiB, and 1 GiB PMA/NC/IO aliases
 .4byte 0x10000093 # addi x1, x0, 256
-.4byte 0x00100113 # addi x2, x0, 1
+.4byte 0x00300113 # addi x2, x0, 3
 .4byte 0x000021b7 # lui x3, 0x2
 .4byte 0x8001819b # addiw x3, x3, -2048
 .4byte 0x00001237 # lui x4, 0x1
@@ -207,11 +207,25 @@
 .4byte 0x020f9f93 # slli x31, x31, 32
 .4byte 0x020fdf93 # srli x31, x31, 32
 .4byte 0x01fa6a33 # or x20, x20, x31
-.4byte 0x022a5a33 # divu x20, x20, x2
-.4byte 0x022a5a33 # divu x20, x20, x2
-.4byte 0x022a5a33 # divu x20, x20, x2
-.4byte 0x022a5a33 # divu x20, x20, x2
-.4byte 0x022a5a33 # divu x20, x20, x2
+.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x68df8f93 # addi x31, x31, 1677
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x01fa4a33 # xor x20, x20, x31
+.4byte 0xfff00f93 # addi x31, x0, -1
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with 152-step /3 dependency)
 .4byte 0x0142b423 # sd x20, 8(x5) (delayed PMA sd +8)
 .4byte 0x0330000f # fence rw, rw
 .4byte 0x0012a00f # cbo.clean (x5) (clean 64B line via PMA VA)

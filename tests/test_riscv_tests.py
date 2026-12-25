@@ -94,11 +94,11 @@ ISA_TEST_SUITES = {
     "rv64uzbb": "RV64 Zbb Extension",
     "rv64uzbs": "RV64 Zbs Extension",
     "rv64uzbkb": "RV64 Zbkb Extension",
+    "rv64uzbkx": "RV64 Zbkx Extension",
     "rv64mi": "RV64 Machine-Mode",
     "rv64si": "RV64 Supervisor-Mode",  # S-mode
     "rv64uzbc": "RV64 Zbc Extension",
     "rv64mzicbo": "RV64 Zicboz (cbo.zero)",
-    # rv64uzbkx: skipped, FROST does not implement Zbkx
     "rv64uzfh": "RV64 Zfhmin loads and stores (ldst.S only)",
 }
 
@@ -157,6 +157,7 @@ V_ENV_SUITES = frozenset(
         "rv64uzbc",
         "rv64uzbs",
         "rv64uzbkb",
+        "rv64uzbkx",
     }
 )
 PARALLEL_UNSAFE_MESSAGE = (
@@ -877,7 +878,7 @@ def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) 
         ) == Counter(c.source for c in required)
         assert (
             sum(map(len, inventories))
-            == {("bram", "p"): 177, ("ddr", "p"): 181, ("ddr", "v"): 158}[
+            == {("bram", "p"): 179, ("ddr", "p"): 183, ("ddr", "v"): 160}[
                 mem_config, env
             ]
         )

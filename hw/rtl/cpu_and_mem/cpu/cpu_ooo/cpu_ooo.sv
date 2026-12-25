@@ -4693,8 +4693,10 @@ module cpu_ooo #(
             }
         )) begin
       if (mispredict_recovery_pending) begin
+        // A simultaneous full flush suppresses partial flush_en while taking
+        // priority over commit-time recovery (misprediction_flush_controller).
         p_commit_recovery_dispatch_gate_is_direct :
-        assert (!id_valid && !id_valid_2 && dispatch_flush && flush_en &&
+        assert (!id_valid && !id_valid_2 && dispatch_flush && (flush_en || flush_all) &&
                 commit_recovery_flush_after_head);
       end
       if (mispredict_recovery_pending_seen_q && !mispredict_recovery_pending) begin
@@ -4745,8 +4747,19 @@ module cpu_ooo #(
   );
 
   if (riscv_pkg::EarlyJalrRecovery || riscv_pkg::EarlyJalRecovery) begin : gen_full_flush_ras
+    // Record whether the ROB popped its head on the cycle preceding a trap
+    // flush. That instruction is squashed on the registered commit bus, so
+    // head_tag now points to a younger entry whose dispatch snapshot already
+    // includes the squashed instruction; restore the retired RAS instead.
+    logic ras_flush_commit_raw_q;
+    always_ff @(posedge i_clk) begin
+      if (rst_self) ras_flush_commit_raw_q <= 1'b0;
+      else ras_flush_commit_raw_q <= rob_commit_valid_raw;
+    end
+
     ras_flush_checkpoint u_ras_flush_checkpoint (
         .i_clk,
+        .i_rst(rst_leaf[RstLeafTageHistory]),
         .i_allocate({
           rob_alloc_req_2.alloc_valid && rob_alloc_resp_2.alloc_ready,
           rob_alloc_req.alloc_valid && rob_alloc_resp.alloc_ready
@@ -4760,7 +4773,12 @@ module cpu_ooo #(
           from_id_to_ex.ras_checkpoint_valid_count,
           from_id_to_ex.ras_checkpoint_top
         }),
-        .i_restore_head(flush_all && head_valid),
+        .i_commit_valid(tage_commit_valid),
+        .i_commit_push({rob_commit_2.is_call, rob_commit.is_call}),
+        .i_commit_pop({rob_commit_2.is_return, rob_commit.is_return}),
+        .i_commit_link({rob_commit_2.value[XLEN-1:0], rob_commit.value[XLEN-1:0]}),
+        .i_flush_all(flush_all),
+        .i_restore_head(flush_all && head_valid && !(trap_taken_reg && ras_flush_commit_raw_q)),
         .i_head_tag(head_tag),
         .i_recovery(from_ex_branch_recovery),
         .o_recovery(from_ex_comb_synth)
@@ -7331,7 +7349,16 @@ module cpu_ooo #(
   // ===========================================================================
   // F, D and Zfhmin are built in. Reject inconsistent product settings
   // here so standalone decoder fixtures can still exercise disabled words.
-  if (!riscv_pkg::Bf16ConfigValid || (riscv_pkg::VectorZvfbfmin && !VECTOR)) begin : gen_bad_bf16
+  // When VECTOR=0, the vector unit is omitted and vector BF16 instructions
+  // trap in decode and dispatch, so only binary validity applies to the
+  // vector BF16 switches while scalar Zfbfmin stays independent.
+  localparam bit Bf16SettingsBinary =
+      (riscv_pkg::ZfbfminSetting == 0 || riscv_pkg::Zfbfmin) &&
+      (riscv_pkg::VectorZvfbfminSetting == 0 || riscv_pkg::VectorZvfbfmin) &&
+      (riscv_pkg::VectorZvfbfwmaSetting == 0 || riscv_pkg::VectorZvfbfwma) &&
+      (riscv_pkg::VectorBf16RollingSetting == 0 || riscv_pkg::VectorBf16Rolling) &&
+      (riscv_pkg::VectorZvfhSetting == 0 || riscv_pkg::VectorZvfh);
+  if (!Bf16SettingsBinary || (VECTOR && !riscv_pkg::Bf16ConfigValid)) begin : gen_bad_bf16
     $fatal(1, "Invalid BF16 switches or missing vector, conversion or MAC prerequisites");
   end
   // These options have hardware only in a 256-bit vector unit. Any other core

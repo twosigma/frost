@@ -171,7 +171,7 @@ class SQInterface:
         # flush, so drive_commit* raises both versions together.
         self.dut.i_commit_valid_scan.value = 0
         self.dut.i_commit_valid_scan_2.value = 0
-        # Forwarding capture omits the LQ probe's flush and commit-block gates.
+        # Forwarding capture omits the LQ probe's flush gates.
         # drive_sq_check raises it; the LQ discards captures during full flush.
         self.dut.i_sq_check_capture_valid.value = 0
         self.dut.i_sq_check_addr.value = 0

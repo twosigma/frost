@@ -145,6 +145,7 @@ VALID_APPS = [
     "uart_echo",
     "umode_test",
     "vec_arith_test",
+    "vec_bf16_test",
     "vec_crypto_exec_test",
     "vec_dot4_q4_bench",
     "vec_ff_test",
@@ -174,6 +175,11 @@ SUPPORTED_VEC_STATE_VLENS = (0, *SUPPORTED_VECTOR_VLENS)
 VECTOR_UNIT_APPS = frozenset(
     app for app in VALID_APPS if app.startswith("vec_") and app != "vec_state_test"
 )
+
+# Vector-unit applications that load on X3 only, not on a VCU118 vector build.
+# vec_bf16_test keeps its register images in arrays sized for VLEN 256, and a
+# VCU118 build can select 128 or 512.
+X3_ONLY_VECTOR_APPS = frozenset({"vec_bf16_test"})
 
 # Applications compiled with -DVEC_VLEN=<bits> to match the target vector
 # width. vec_state_test also accepts 0 (scalar core) and -DVEC_ADVERTISE=<0|1>
@@ -207,6 +213,7 @@ BOARD_SPECIFIC_APPS = {
     # This test uses cacheable, NC and IO mappings of the same DDR memory.
     "svpbmt_cmo_test": frozenset({"x3"}),
     "vec_arith_test": frozenset({"x3"}),
+    "vec_bf16_test": frozenset({"x3"}),
     "vec_crypto_exec_test": frozenset({"x3"}),
     "vec_dot4_q4_bench": frozenset({"x3"}),
     "vec_ff_test": frozenset({"x3"}),
@@ -282,7 +289,12 @@ def valid_apps_for_board(board: str, *, vector: bool = False) -> list[str]:
         for app in VALID_APPS
         if app not in BOARD_SPECIFIC_APPS
         or board in BOARD_SPECIFIC_APPS[app]
-        or (board == "vcu118" and vector and app in VECTOR_UNIT_APPS)
+        or (
+            board == "vcu118"
+            and vector
+            and app in VECTOR_UNIT_APPS
+            and app not in X3_ONLY_VECTOR_APPS
+        )
     ]
 
 
@@ -1439,7 +1451,8 @@ def main() -> None:
         help=(
             "Target an opt-in VCU118 vector build (162500000 Hz CPU clock, "
             "default VLEN 256 unless --vlen selects 128 or 512, misa.V advertised, "
-            "vector apps enabled, V in Linux DTB; default: on for x3, off for vcu118)"
+            "vector apps other than vec_bf16_test enabled, V in Linux DTB; "
+            "default: on for x3, off for vcu118)"
         ),
     )
     add_target_args(parser, managed=True)
@@ -1455,7 +1468,7 @@ def main() -> None:
             " (pass --vector for a VCU118 vector build)"
             if args.board == "vcu118"
             and not vcu118_vector
-            and args.software_app in VECTOR_UNIT_APPS
+            and args.software_app in valid_apps_for_board("vcu118", vector=True)
             else ""
         )
         parser.error(f"{args.software_app} is not supported on {args.board}{hint}")

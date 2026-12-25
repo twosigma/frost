@@ -161,6 +161,13 @@ module zkt_scalar_formal #(
       cover (completed_q && flush_en);
       cover (completed_q && flush);
       if (!MULTIPLY) cover (granted && !pending[0] && result_different && result[0].valid);
+      // Both Zbkx permutations complete while their results differ.
+      if (!MULTIPLY) begin
+        cover (result[0].valid && control.op == riscv_pkg::XPERM4 &&
+            result[0].value != result[1].value);
+        cover (result[0].valid && control.op == riscv_pkg::XPERM8 &&
+            result[0].value != result[1].value);
+      end
       if (!DIRECT) begin
         cover (pending[0] && !grant && completed_q && !flush && !flush_en);
         cover (granted && pending[0] && stalled_q && buffered_different_q &&

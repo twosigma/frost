@@ -15,7 +15,7 @@
  */
 
 /*
- * Combinational integer ALU for the base ISA, Zba, Zbb, Zbs, Zbkb, and Zicond.
+ * Combinational integer ALU for the base ISA, Zba, Zbb, Zbs, Zbkb, Zbkx, and Zicond.
  * RV64 uses six-bit shift and bit indices; W forms sign-extend 32-bit results.
  * ID precomputes AUIPC's PC + imm_u, and dispatch supplies the U-immediate.
  * JAL/JALR return the supplied link address. M operations use int_muldiv_shim;
@@ -102,6 +102,30 @@ module alu #(
   endfunction
   function automatic logic [XLEN-1:0] brev8_x(input logic [XLEN-1:0] val);
     for (int i = 0; i < XLEN / 8; i++) for (int b = 0; b < 8; b++) brev8_x[i*8+b] = val[i*8+(7-b)];
+  endfunction
+
+  // Zbkx crossbar permutations: each nibble (byte) of idx selects the nibble
+  // (byte) of val at that position, or zero past the last one. One mux tree
+  // per element.
+  localparam int unsigned NibbleIndexBits = $clog2(XLEN / 4);
+  localparam int unsigned ByteIndexBits = $clog2(XLEN / 8);
+  function automatic logic [XLEN-1:0] xperm4_x(input logic [XLEN-1:0] val,
+                                               input logic [XLEN-1:0] idx);
+    logic [3:0] sel;
+    for (int i = 0; i < XLEN / 4; i++) begin
+      sel = idx[i*4+:4];
+      xperm4_x[i*4+:4] = (32'(sel) >> NibbleIndexBits) == '0 ?
+          val[{sel[NibbleIndexBits-1:0], 2'b00}+:4] : '0;
+    end
+  endfunction
+  function automatic logic [XLEN-1:0] xperm8_x(input logic [XLEN-1:0] val,
+                                               input logic [XLEN-1:0] idx);
+    logic [7:0] sel;
+    for (int i = 0; i < XLEN / 8; i++) begin
+      sel = idx[i*8+:8];
+      xperm8_x[i*8+:8] = (32'(sel) >> ByteIndexBits) == '0 ?
+          val[{sel[ByteIndexBits-1:0], 3'b000}+:8] : '0;
+    end
   endfunction
 
   assign difference = {i_operand_a[XLEN-1], i_operand_a} - {operand_b[XLEN-1], operand_b};
@@ -304,11 +328,23 @@ module alu #(
       select_byte[6], brev8_x(i_operand_a)
   );
 
-  // Separate ORC.B from byte and pack results, for timing.
+  // Crossbar permutations select raw rs1/rs2 data.
+  logic [1:0] select_xperm;
+  (* keep = "true" *) logic [XLEN-1:0] result_xperm;
+  assign select_xperm[0] = (i_instruction_operation == riscv_pkg::XPERM4);
+  assign select_xperm[1] = (i_instruction_operation == riscv_pkg::XPERM8);
+  assign result_xperm = mask_result(
+      select_xperm[0], xperm4_x(i_operand_a, i_operand_b)
+  ) | mask_result(
+      select_xperm[1], xperm8_x(i_operand_a, i_operand_b)
+  );
+
+  // Separate ORC.B from byte and pack results, for timing. The crossbar
+  // permutations join it here, so the merges below keep six inputs.
   logic [0:0] select_orc;
   (* keep = "true" *) logic [XLEN-1:0] result_orc;
   assign select_orc[0] = (i_instruction_operation == riscv_pkg::ORC_B);
-  assign result_orc = mask_result(select_orc[0], orc_b_x(i_operand_a));
+  assign result_orc = mask_result(select_orc[0], orc_b_x(i_operand_a)) | result_xperm;
 
   // Base and W add/sub results run in parallel on the shared operand_b.
   logic [3:0] select_arithmetic;

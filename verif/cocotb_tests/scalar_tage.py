@@ -119,14 +119,23 @@ class ScalarTage:
     """
 
     def __init__(
-        self, halfword_key: bool, read_row: Callable[[str, int, int, int], int]
+        self,
+        halfword_key: bool,
+        read_row: Callable[[str, int, int, int], int],
+        *,
+        alloc_max: int = 2,
+        update_alt_on_weak: bool = True,
     ) -> None:
         """Start with every row still to be read."""
         self.halfword_key = halfword_key
+        self.alloc_max = alloc_max
+        self.update_alt_on_weak = update_alt_on_weak
         self._read_row = read_row
         self.rows: dict[tuple[str, int, int, int], Row] = {}
         self._landing: dict[tuple[int, int, int], Row] = {}
-        # The table the last training allocated an entry in, if it did.
+        # The tables the last training allocated entries in (shortest first),
+        # and the shortest of them if any allocated.
+        self.allocated_tables: tuple[int, ...] = ()
         self.allocated: int | None = None
 
     def row(self, copy: str, table: int, bank: int, index: int) -> Row:
@@ -166,15 +175,24 @@ class ScalarTage:
         """Train with a saved lookup; return the row written in each table.
 
         The next training sees the rows at once, and lookups see them after
-        land(). allocated names the table that got a new entry, or is None.
+        land(). allocated_tables names the tables that got new entries, and
+        allocated holds the shortest of them or None.
         """
+        self.allocated_tables = ()
         self.allocated = None
         rows = {n: self.row("train", n, bank, int(saved[f"index{n}"])) for n in TABLES}
         written: dict[int, Row] = {}
-        provider = max((n for n in TABLES if saved[f"hit{n}"]), default=0)
+        hits = [n for n in TABLES if saved[f"hit{n}"]]
+        provider = hits[-1] if hits else 0
+        alt = hits[-2] if len(hits) > 1 else 0
+        prov_weak_u0 = False
         if provider:
             row = rows[provider]
             if row.valid and row.tag == saved[f"tag{provider}"]:
+                prov_weak_u0 = row.useful == 0 and row.ctr in (
+                    CTR_WEAK_NOT_TAKEN,
+                    CTR_WEAK_TAKEN,
+                )
                 ctr = min(row.ctr + 1, CTR_MAX) if taken else max(row.ctr - 1, 0)
                 useful = row.useful
                 if bool(saved["taken"]) != alt_taken:
@@ -185,9 +203,19 @@ class ScalarTage:
                 row = row._replace(ctr=ctr, useful=useful)
             # A provider that lost its entry writes the entry back as read.
             written[provider] = row
+        if self.update_alt_on_weak and alt and prov_weak_u0:
+            alt_row = rows[alt]
+            if alt_row.valid and alt_row.tag == saved[f"tag{alt}"]:
+                ctr = (
+                    min(alt_row.ctr + 1, CTR_MAX) if taken else max(alt_row.ctr - 1, 0)
+                )
+                written[alt] = alt_row._replace(ctr=ctr)
         if mispredicted:
             longer = range(provider + 1, TAGE_TABLES + 1)
+            allocated: list[int] = []
             for n in longer:
+                if len(allocated) >= self.alloc_max:
+                    break
                 row = rows[n]
                 owned = row.valid and row.tag == saved[f"tag{n}"]
                 if not owned and not row.useful:
@@ -197,8 +225,10 @@ class ScalarTage:
                         CTR_WEAK_TAKEN if taken else CTR_WEAK_NOT_TAKEN,
                         0,
                     )
-                    self.allocated = n
-                    break
+                    allocated.append(n)
+            if allocated:
+                self.allocated_tables = tuple(allocated)
+                self.allocated = allocated[0]
             else:
                 for n in longer:
                     if rows[n].useful:

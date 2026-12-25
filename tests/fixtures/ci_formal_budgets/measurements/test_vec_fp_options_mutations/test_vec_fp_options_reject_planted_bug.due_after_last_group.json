@@ -1,0 +1,7 @@
+{
+  "tests/test_vec_fp_options_mutations.py::test_vec_fp_options_reject_planted_bug[due_after_last_group]": {
+    "seconds": 4.05,
+    "source": "local-vec-fp-options",
+    "memory_peak_bytes": 136744960
+  }
+}

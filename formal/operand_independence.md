@@ -118,9 +118,9 @@ execution; decompression has no data-register inputs.
 | MUL, MULH, MULHSU, MULHU, MULW | `zkt_scalar:mul*`, `zkt_products` |
 | C.NOP, C.ADDI, C.ADDIW, C.LUI, C.SRLI, C.SRAI, C.ANDI, C.SUB, C.XOR, C.OR, C.AND, C.SUBW, C.ADDW, C.SLLI, C.MV, C.ADD | Expansion to the covered ALU operations; HINT forms are exempt but do not require a different proof |
 | C.MUL, C.NOT, C.ZEXT.B | Expansion to MUL, XORI and ANDI respectively |
-| ROL, ROR, RORI, ROLW, RORW, RORIW; ANDN, ORN, XNOR; PACK, PACKH, PACKW; BREV8, REV8 | `zkt_scalar:alu*` |
+| ROL, ROR, RORI, ROLW, RORW, RORIW; ANDN, ORN, XNOR; PACK, PACKH, PACKW; BREV8, REV8; XPERM4, XPERM8 | `zkt_scalar:alu*` |
 | CLMUL, CLMULH | `zkt_scalar:mul*`, `zkt_products`; CLMULR is additionally checked |
-| XPERM4, XPERM8; scalar AES, SHA-256, SHA-512, SM3, SM4; entropy-source CSR | Not implemented by this core; no passing execution claim |
+| Scalar AES, SHA-256, SHA-512, SM3, SM4; entropy-source CSR | Not implemented by this core; no passing execution claim |
 | RV32-only AES/SHA forms, ZIP and UNZIP | Outside this RV64 implementation |
 
 `int_muldiv_shim`'s `MULW_TWO_STAGE=1` replaces the 32-bit word multiplier with
@@ -267,10 +267,12 @@ The empty-length cover first completes a nonempty operation with differing
 captured operands, then completes the empty operation without a write.
 
 In each copy the proof also shows that exactly one of the AES, SHA-2, GHASH
-and carry-less units holds each launched slot, at every clock from the unit's
-input to the write port. The units take five clocks, longer than the
-induction window. A check at the write port alone would admit unreachable
-start states in which a unit returns a result for an empty slot.
+and carry-less units holds each launched slot, from the unit's input through
+core return and the separate write register. The cores return at age four
+(checked alongside owner invariants at ages zero through three across the
+four-cycle induction window) before the write register commits. A check at
+the write port alone would admit unreachable start states in which a unit
+returns a result for an empty slot.
 
 At VLEN 128, 256 and 512, a streaming witness issues a legal SEW32 producer
 first after reset and accepts a legal SEW32 consumer on stream-ready. Both

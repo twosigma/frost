@@ -1466,6 +1466,64 @@ async def test_fast_btb_last_row_clear(dut: Any, bank: int) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(early=(False, True), bank=(0, 1))
+async def test_fast_btb_not_taken_miss_preserves_taken_entry(
+    dut: Any, early: bool, bank: int
+) -> None:
+    """A not-taken miss does not allocate or evict a resident taken entry."""
+    await _reset_dut(dut, enable_bp=True)
+    rows = _fast_btb_rows(dut)
+    distance = 8 * rows
+    site = BASE_PC + 8 * (rows - 1) + 4 * bank
+    alias = site + distance
+    empty = BASE_PC + 4 * bank
+    empty_idx = (empty >> 3) & (rows - 1)
+    site_target = 0x8000
+    alias_target = 0x8040
+
+    async def drive_update(pc: int, target: int, *, taken: bool) -> None:
+        _drive_from_ex(
+            dut,
+            {
+                "btb_update": 1,
+                "btb_update_pc": pc,
+                "btb_update_target": target,
+                "btb_update_taken": int(taken),
+            },
+        )
+        dut.i_btb_early_update_active.value = int(early)
+        path = "early" if early else "late"
+        other = "late" if early else "early"
+        getattr(dut, f"i_btb_{path}_update_pc").value = pc
+        getattr(dut, f"i_btb_{path}_update_taken").value = int(taken)
+        getattr(dut, f"i_btb_{other}_update_pc").value = empty
+        getattr(dut, f"i_btb_{other}_update_taken").value = int(not taken)
+        await _step(dut)
+        _drive_from_ex(dut, {})
+        dut.i_btb_early_update_active.value = 0
+        await _step(dut)
+
+    # A not-taken miss in an empty slot does not install a valid entry.
+    await drive_update(empty, alias_target, taken=False)
+    table = dut.u_fetch_btb_2w
+    assert not int(table.btb_valid[bank][empty_idx].value)
+
+    # Train site strongly taken, then send repeated not-taken misses for its alias.
+    for _ in range(2):
+        await drive_update(site, site_target, taken=True)
+    for _ in range(3):
+        await drive_update(alias, alias_target, taken=False)
+        assert await _look_up_fast_btb(dut, site) == (site, site_target)
+
+    # Site's counter must remain strongly taken: one not-taken hit leaves it
+    # predicting taken, and a second stops the prediction.
+    await drive_update(site, site_target, taken=False)
+    assert await _look_up_fast_btb(dut, site) == (site, site_target)
+    await drive_update(site, site_target, taken=False)
+    assert await _look_up_fast_btb(dut, site) is None
+
+
+@cocotb.test()
 async def test_fast_btb_last_word_span(dut: Any) -> None:
     """A 32-bit jump in the table's last halfword takes its tail from the next block.
 
@@ -5990,7 +6048,12 @@ class _TageStream:
         self.mem = _SimpleFetchMem(words)
         self.predictor = dut.u_tage_predictor
         self.halfword_key = bool(int(dut.TAGE_HALFWORD_KEY.value))
-        self.model = ScalarTage(self.halfword_key, predictor_row_reader(self.predictor))
+        self.model = ScalarTage(
+            self.halfword_key,
+            predictor_row_reader(self.predictor),
+            alloc_max=int(self.predictor.ALLOC_MAX.value),
+            update_alt_on_weak=bool(int(self.predictor.UPDATE_ALT_ON_WEAK.value)),
+        )
         self.captures: list[dict[int, Lookup]] = []
         self.bases: list[int] = []  # each capture's first window word
         # The PC whose training allocated each tagged entry: what lookups see,
@@ -6048,9 +6111,9 @@ class _TageStream:
         if training is not None:
             bank = pc_word(start.pc) & 1
             self.model.train(start.saved, bank, **outcome)
-            # Only an entry this training allocated is the branch's own. A longer
-            # table can hold the tag already, and a correct prediction writes none.
-            if (table := self.model.allocated) is not None:
+            # Only entries this training allocated are the branch's own. Longer
+            # tables can hold the tag already, and a correct prediction writes none.
+            for table in self.model.allocated_tables:
                 entry = (table, bank, int(start.saved[f"index{table}"]))
                 self._landing_owners[entry] = start.pc
         if valid or not int(dut.f1_req_valid_q.value):
@@ -6398,49 +6461,50 @@ async def test_opposite_compressed_branches_of_one_word(dut: Any) -> None:
                 for n in TABLES:
                     assert start.saved[f"tag{n}"] == int(keys[f"tag{n}"]) ^ tag_flip
 
-            # The lower branch allocates T1, and its entry becomes useful.
+            # The lower branch allocates T1 and T2, and its T2 provider becomes useful.
             await stream.train(
                 lower, taken=lower_taken, mispredicted=True, alt_taken=not lower_taken
             )
             lower, upper = await branches()
-            assert _tage_matches(lower.saved) == [1]
+            assert _tage_matches(lower.saved) == [2, 1]
             assert lower.saved["taken"] == lower_taken
-            assert _tage_matches(upper.saved) == ([] if key else [1])
+            assert _tage_matches(upper.saved) == ([] if key else [2, 1])
             await stream.train(
                 lower, taken=lower_taken, mispredicted=False, alt_taken=not lower_taken
             )
 
-            # The upper branch allocates T2. Only its own fetches find the entry.
+            # With HALFWORD_KEY=1, upper allocates T1 and T3 (skipping useful T2);
+            # without it, upper shares T2 as provider and allocates T3 and T4.
             await stream.train(
                 upper, taken=not lower_taken, mispredicted=True, alt_taken=lower_taken
             )
             lower, upper = await branches()
-            assert _tage_matches(upper.saved) == ([2] if key else [2, 1])
+            assert _tage_matches(upper.saved) == ([3, 1] if key else [4, 3, 2, 1])
             assert upper.saved["taken"] != lower_taken
-            assert _tage_matches(lower.saved) == ([1] if key else [2, 1])
+            assert _tage_matches(lower.saved) == ([2] if key else [4, 3, 2, 1])
             assert (lower.saved["taken"] == lower_taken) == key
             if not key:
                 continue
 
-            # The lower branch mispredicts and takes the T2 row before the upper
-            # branch commits, so that commit leaves the row alone.
+            # The lower branch mispredicts and takes the T3 (and T4) row before
+            # the upper branch commits, so that commit leaves the T3 row alone.
             await stream.train(
                 lower,
                 taken=not lower_taken,
                 mispredicted=True,
                 alt_taken=lower_taken,
             )
-            row = stream.model.row("train", 2, word & 1, int(keys["index2"]))
-            assert row.valid and row.tag == keys["tag2"]
+            row = stream.model.row("train", 3, word & 1, int(keys["index3"]))
+            assert row.valid and row.tag == keys["tag3"]
             await stream.train(
                 upper, taken=not lower_taken, mispredicted=False, alt_taken=lower_taken
             )
-            assert row == stream.model.row("train", 2, word & 1, int(keys["index2"]))
+            assert row == stream.model.row("train", 3, word & 1, int(keys["index3"]))
             lower, upper = await branches()
-            assert not _tage_matches(upper.saved)
-            assert _tage_matches(lower.saved) == [2, 1]
+            assert _tage_matches(upper.saved) == [1]
+            assert _tage_matches(lower.saved) == [4, 3, 2]
             assert lower.saved["taken"] != lower_taken
-            assert lower.saved["alt_tagged_taken"] == lower_taken
+            assert lower.saved["alt_tagged_taken"] != lower_taken
 
 
 @cocotb.test()

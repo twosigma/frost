@@ -1095,11 +1095,11 @@ def test_cocotb_memory_peaks_resolves_fixture_and_flags_unknown() -> None:
     )
     assert (
         peaks["tests/test_run_cocotb.py::TestUnitTests::test_unit[platform_dma_reset]"]
-        == 8_300_000_000
+        == 5_800_000_000
     )
     assert (
         peaks["tests/test_run_cocotb.py::TestUnitTests::test_unit[cpu_top_boundary]"]
-        == 8_100_000_000
+        == 5_300_000_000
     )
     for case in ("vec_fd_fma", "vec_fp_contexts", "vec_fp_lane", "vec_ordered_add32"):
         assert (

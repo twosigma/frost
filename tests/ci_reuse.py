@@ -780,7 +780,8 @@ def parse_collection(text: str) -> list[str]:
     nodes = [line.strip() for line in text.splitlines() if "::" in line]
     # Only a clean summary: an error or a warning in it refuses the record.
     match = re.search(
-        r"^(\d+)(?:/\d+)? tests? collected(?: \(\d+ deselected\))? in [\d.]+s$",
+        r"^(\d+)(?:/\d+)? tests? collected(?: \(\d+ deselected\))? in [\d.]+s"
+        r"(?: \(\d+:\d{2}(?::\d{2})?\))?$",
         text,
         re.M,
     )

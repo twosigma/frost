@@ -45,8 +45,8 @@ module sq_forwarding_unit #(
     input logic i_flush_all,
 
     // Load probe (from MEM_RS via LQ) + ROB head + commit snoop
-    // Capture omits flush and commit-block gates for timing. The LQ qualifies
-    // consumption instead
+    // Capture omits the flush gates for timing. The LQ qualifies consumption
+    // instead
     // (hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/README.md, "Forwarding
     // results captured on a flush cycle").
     input logic i_sq_check_capture_valid,

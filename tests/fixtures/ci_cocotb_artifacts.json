@@ -156,5 +156,10 @@
   "bram/Unit Tests G",
   "bram/Unit Tests H",
   "bram/Unit Tests I",
-  "bram/Real Programs (Vector programs, utilization)"
+  "bram/Real Programs (Vector programs, utilization)",
+  "bram/Unit Tests J",
+  "bram/Real Programs (Memory and cache benchmarks)",
+  "ddr/Real Programs (Memory and cache benchmarks)",
+  "bram/Real Programs (CoreMark-PRO / long)",
+  "ddr/Real Programs (CoreMark-PRO / long)"
 ]

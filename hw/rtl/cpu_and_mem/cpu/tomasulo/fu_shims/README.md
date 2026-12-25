@@ -102,14 +102,18 @@ contract through its always-granted MUL adapter and the highest-priority CDB
 slot. Same-cycle flush filtering belongs to the adapter and arbiter.
 
 The divider runs one operation at a time on operand magnitudes. Three setup
-cycles capture the operands, count leading zeros and align the dividend.
-Each radix-4 recurrence produces two quotient bits, skipping leading zero
-pairs. Counted from issue, a normal result takes `3 + ceil(bit_length / 2)`
-cycles, where `bit_length` is the dividend magnitude's bit length: at most
-35 cycles for full-width operands and 19 for W forms. Divide by zero,
-full-width signed overflow and a dividend magnitude below the divisor take
-two cycles. W operands use their low words, sign- or zero-extended according
-to the operation. The result stays in the divider
+cycles capture the operands, count leading zeros on both dividend and divisor
+magnitudes, and align the dividend for the quotient's bit length.
+Each radix-4 recurrence produces two quotient bits. Counted from issue, a
+normal non-power-of-two result takes
+`3 + floor((bit_length(dividend) - bit_length(divisor)) / 2) + 1`
+cycles: at most 35 cycles for full-width operands and 19 for W forms. Divide by
+zero, full-width and W-form signed overflow (`MIN64 / -1` and `MIN32 / -1`), a
+dividend magnitude below the divisor, `|divisor| == 1`, equal magnitudes, and a
+hit in the single-entry magnitude-keyed memo cache (which shares results across
+consecutive `DIV`/`REM` pairs) take two cycles. Power-of-two divisors reuse the
+alignment shifter and take three cycles. W operands use their low words, sign-
+or zero-extended according to the operation. The result stays in the divider
 until the DIV adapter takes it; every W result is sign-extended. `o_div_busy`
 is high from the start until then. It does not feed `o_fu_busy`: MUL_RS holds
 waiting divides back itself (see its

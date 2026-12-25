@@ -538,6 +538,34 @@ def brev8(value: int) -> int:
     return result
 
 
+# Zbkx extension - crossbar permutations
+def _crossbar_permute(values: int, indices: int, width: int) -> int:
+    """Return the elements of values that the elements of indices select.
+
+    Element i of the result is element indices[i] of values, or zero when the
+    index is at least XLEN // width.
+    """
+    values &= MASK_XLEN
+    indices &= MASK_XLEN
+    element_mask = (1 << width) - 1
+    result = 0
+    for element in range(XLEN // width):
+        index = (indices >> (element * width)) & element_mask
+        if index < XLEN // width:
+            result |= ((values >> (index * width)) & element_mask) << (element * width)
+    return result
+
+
+def xperm4(operand_a: int, operand_b: int) -> int:
+    """Permute the nibbles of rs1 by the nibble indices in rs2 (XPERM4)."""
+    return _crossbar_permute(operand_a, operand_b, 4)
+
+
+def xperm8(operand_a: int, operand_b: int) -> int:
+    """Permute the bytes of rs1 by the byte indices in rs2 (XPERM8)."""
+    return _crossbar_permute(operand_a, operand_b, 8)
+
+
 # RV64 W-form and unsigned-word evaluators.
 def _sext32_to_xlen(value: int) -> int:
     """Sign-extend a 32-bit result to XLEN."""

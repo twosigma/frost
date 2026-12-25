@@ -24,13 +24,14 @@ environment, and the tool image's identity. The job's random seeds come from
 the key, so a job with the same key runs the same simulation.
 
 A job that simulates first deletes every other tracked file from its working
-tree, and so does the job that builds the shared simulators. Code that opens,
-lists or imports files then cannot reach a file outside the key. The rules
-below only choose what to keep: a file that they miss makes the job fail and
-does not hide a change. The directory .git names every tracked file and holds
-its contents, so code that asks Git is outside this argument. The runner and
-the two budget files stay whole, although their contents enter a key only where
-a job uses them.
+tree, and so does the job that builds the shared simulators. Code that directly
+opens, imports or reads a missing required file then fails instead of reusing
+a stale pass. Optional probes, globs, directory listings, import fallbacks and
+existence-dependent configuration can still succeed with altered behavior when
+a file disappears, so narrowed rules must match real dependencies. The
+directory .git names every tracked file and holds its contents, so code that
+asks Git is outside this argument. The runner and the two budget files stay
+whole, although their contents enter a key only where a job uses them.
 
 The planner refuses a workflow expression that can differ between two runs with
 one key, unless RUN_VALUES lists its use. A job compares the matrix row that
@@ -92,7 +93,7 @@ from ci_reuse import (
     environment_origin,
     write_output,
 )
-from ci_sim_models import CACHE_COMPILER_ENV_VARS, CACHE_FULL_TREES
+from ci_sim_models import CACHE_COMPILER_ENV_VARS, CACHE_FULL_TREES, CACHE_SLOTS
 
 # Bump SCHEMA when the meaning of a key or a record changes. Bump SALT to make
 # every key new, for example after a change to an input the key leaves out.
@@ -134,7 +135,14 @@ OTHER_TREES = (
     "demo/",
     "docs/",
     "formal/",
-    "fpga/",
+    "fpga/build/",
+    "fpga/common/",
+    "fpga/ddr_ecc/",
+    "fpga/debug/",
+    "fpga/flash/",
+    "fpga/load_software/",
+    "fpga/ooc/",
+    "fpga/program_bitstream/",
     "linux/",
     "perf-modeling/",
     "tools/",
@@ -176,6 +184,10 @@ TEST_LISTS = frozenset(
         "UNIT_TESTS_IN_JOB_C",
         "UNIT_TESTS_IN_JOB_D",
         "UNIT_TESTS_IN_JOB_E",
+        "UNIT_TESTS_IN_JOB_F",
+        "UNIT_TESTS_IN_JOB_G",
+        "UNIT_TESTS_IN_JOB_H",
+        "UNIT_TESTS_IN_JOB_I",
     }
 )
 # These and the names derived from them give a file access to any entry.
@@ -375,31 +387,47 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             "Keep only the files that the simulator builds see",
             "env.PLAN",
         ): {"needs.build-docker.outputs.sim_keys"},
-        ("build-sim-models", "Download Docker image", "env.GH_TOKEN"): {"github.token"},
-        ("build-sim-models", "Download Docker image", "env.IMAGE_SHA256"): {
+        ("build-sim-models", "Load Docker image", "with.image_sha256"): {
             "needs.build-docker.outputs.image_sha256"
+        },
+        ("build-sim-models", "Load Docker image", "with.image_bytes"): {
+            "needs.build-docker.outputs.image_bytes"
         },
         ("build-sim-models", "model-cache-key", "env.TOOLS_ID"): {
             "needs.build-docker.outputs.tools_id"
         },
-        ("build-sim-models", "model-cache", "with.key"): {
-            "steps.model-cache-key.outputs.key"
+        **{
+            ("build-sim-models", "model-cache", f"with.key_{slot}"): {
+                f"steps.model-cache-key.outputs.key_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
         },
-        ("build-sim-models", "build-or-restore", "env.CACHE_HIT"): {
-            "steps.model-cache.outputs.cache-hit"
+        ("build-sim-models", "build-or-restore", "env.CACHE_MODE"): {
+            "steps.model-cache-key.outputs.mode"
         },
-        ("build-sim-models", "build-or-restore", "env.CACHE_KEY"): {
-            "steps.model-cache-key.outputs.key"
+        ("build-sim-models", "build-or-restore", "env.CACHE_KEYS"): {
+            "steps.model-cache-key.outputs.keys"
+        },
+        **{
+            ("build-sim-models", "build-or-restore", f"env.CACHE_HIT_{slot}"): {
+                f"steps.model-cache.outputs.hit_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
         },
         ("build-sim-models", "build-or-restore", "env.TOOLS_ID"): {
             "needs.build-docker.outputs.tools_id"
         },
-        ("build-sim-models", "Save Verilator model cache", "if"): {
-            "steps.build-or-restore.outputs.restored",
-            "steps.model-cache.outputs.cache-hit",
+        **{
+            ("build-sim-models", "Save Verilator model cache", f"with.key_{slot}"): {
+                f"steps.model-cache-key.outputs.key_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
         },
-        ("build-sim-models", "Save Verilator model cache", "with.key"): {
-            "steps.model-cache-key.outputs.key"
+        **{
+            ("build-sim-models", "Save Verilator model cache", f"with.save_{slot}"): {
+                f"steps.build-or-restore.outputs.save_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
         },
         # Job-specific upload/calibration/packaging fields.
         (
@@ -438,12 +466,6 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         ("test-riscv-torture", "Upload the job's coverage", "with.name"): {
             "strategy.job-index"
         },
-        ("test-testrig-vector", "Download Docker image", "env.GH_TOKEN"): {
-            "github.token"
-        },
-        ("test-testrig-vector", "Download Docker image", "env.IMAGE_SHA256"): {
-            "needs.build-docker.outputs.image_sha256"
-        },
         (
             "test-testrig-vector",
             "Upload TestRIG counterexamples and logs",
@@ -467,12 +489,67 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         ("test-rvv", "Require the uploaded shard and its digest", "env.EXPECTED"): {
             "steps.results.outputs.sha256"
         },
-        # Local composite actions, including sim-reuse and sim-record.
+        # Local composite actions, including load-image, sim-reuse and sim-record.
+        (".github/actions/load-image", "load", "env.GH_TOKEN"): {
+            "github.token",
+            "inputs.gh_token",
+        },
+        (".github/actions/load-image", "load", "env.IMAGE_SHA256"): {
+            "inputs.image_sha256"
+        },
+        (".github/actions/load-image", "load", "env.IMAGE_BYTES"): {
+            "inputs.image_bytes"
+        },
+        (".github/actions/load-image", "fallback-download", "if"): {
+            "steps.load.outputs.fallback"
+        },
+        (".github/actions/load-image", "fallback-load", "if"): {
+            "steps.load.outputs.fallback"
+        },
+        (".github/actions/load-image", "fallback-load", "env.IMAGE_SHA256"): {
+            "inputs.image_sha256"
+        },
+        (".github/actions/load-image", "fallback-load", "env.IMAGE_BYTES"): {
+            "inputs.image_bytes"
+        },
         (".github/actions/submodules", "fetch", "env.PATHS"): {"inputs.paths"},
         (".github/actions/submodules", "fetch", "env.RECURSIVE"): {"inputs.recursive"},
         (".github/actions/sim-models", "receive", "env.GH_TOKEN"): {"github.token"},
         (".github/actions/sim-models", "receive", "env.SELECTION"): {
             "inputs.selection"
+        },
+        **{
+            (
+                ".github/actions/sim-model-cache-restore",
+                "",
+                f"outputs.hit_{slot}.value",
+            ): {f"steps.slot-{slot}.outputs.cache-hit"}
+            for slot in range(CACHE_SLOTS)
+        },
+        **{
+            (".github/actions/sim-model-cache-restore", f"slot-{slot}", "if"): {
+                f"inputs.key_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
+        },
+        **{
+            (".github/actions/sim-model-cache-restore", f"slot-{slot}", "with.key"): {
+                f"inputs.key_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
+        },
+        **{
+            (".github/actions/sim-model-cache-save", f"slot-{slot}", "if"): {
+                f"inputs.key_{slot}",
+                f"inputs.save_{slot}",
+            }
+            for slot in range(CACHE_SLOTS)
+        },
+        **{
+            (".github/actions/sim-model-cache-save", f"slot-{slot}", "with.key"): {
+                f"inputs.key_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
         },
         (".github/actions/sim-reuse", "", "outputs.key.value"): {
             "steps.select.outputs.key"
@@ -537,40 +614,33 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
     skip_steps: dict[str, tuple[str, ...]] = {
         "test-verilator": (
             "Fetch the submodules this job builds against",
-            "Download Docker image",
             SEEDED_STEPS["test-verilator"][0],
             "Merge the job's coverage",
         ),
         "test-pa-width": (
-            "Download Docker image",
             SEEDED_STEPS["test-pa-width"][0],
             "Merge the job's coverage",
         ),
         "test-arch-compliance": (
             "Fetch the submodules this job builds against",
-            "Download Docker image",
             SEEDED_STEPS["test-arch-compliance"][0],
             "Merge the job's coverage",
         ),
         "test-riscv-tests": (
             "Fetch the submodules this job builds against",
-            "Download Docker image",
             SEEDED_STEPS["test-riscv-tests"][0],
             "Merge the job's coverage",
         ),
         "test-riscv-benchmarks": (
             "Fetch the submodules this job builds against",
-            "Download Docker image",
             SEEDED_STEPS["test-riscv-benchmarks"][0],
         ),
         "test-riscv-torture": (
             "Fetch the submodules this job builds against",
-            "Download Docker image",
             SEEDED_STEPS["test-riscv-torture"][0],
             "Merge the job's coverage",
         ),
         "test-testrig-vector": (
-            "Download Docker image",
             "Compare seeded and directed vector traces",
             "Compare vector segment traces",
             "Compare vector extension traces",
@@ -582,7 +652,6 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         ),
         "test-rvv": (
             "Fetch the ISA test environment",
-            "actions/download-artifact@v8.0.2",
             "programs",
             "Summarize the shard",
         ),
@@ -608,6 +677,12 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             {"strategy.job-index"} if job in INDEXED_JOBS else set()
         )
         values[(job, "Load Docker image", "if")] = {"steps.reuse.outputs.run"}
+        values[(job, "Load Docker image", "with.image_sha256")] = {
+            "needs.build-docker.outputs.image_sha256"
+        }
+        values[(job, "Load Docker image", "with.image_bytes")] = {
+            "needs.build-docker.outputs.image_bytes"
+        }
         values[(job, "Record the result for later pushes", "if")] = {
             "steps.reuse.outputs.key",
             "steps.reuse.outputs.run",
@@ -751,6 +826,32 @@ def git(root: Path, *arguments: str) -> str:
     return result.stdout
 
 
+def _joined_path_literal(node: ast.BinOp) -> str | None:
+    """Heuristically join chained ``expr / 'a' / 'b'`` string literals.
+
+    Returns None unless at least two string-literal segments are joined. This
+    heuristic does not resolve variables, f-strings, split assignments,
+    interior ``..`` segments, or ``Path('a/b') / 'c'``, and stripping a leading
+    slash on a right operand can over-include.
+    """
+    parts: list[str] = []
+    current: ast.AST = node
+    while isinstance(current, ast.BinOp) and isinstance(current.op, ast.Div):
+        if isinstance(current.right, ast.Constant) and isinstance(
+            current.right.value, str
+        ):
+            parts.append(current.right.value.strip("/"))
+            current = current.left
+        else:
+            return None
+    if isinstance(current, ast.Constant) and isinstance(current.value, str):
+        parts.append(current.value.strip("/"))
+    if len(parts) < 2:
+        return None
+    parts.reverse()
+    return "/".join(part for part in parts if part)
+
+
 class Checkout:
     """The files tracked by a checkout's HEAD commit."""
 
@@ -878,6 +979,13 @@ class Checkout:
                 if id(node) not in documentation:
                     names = [node.value]
                     found |= self.paths(node.value)
+            elif (
+                isinstance(node, ast.BinOp)
+                and isinstance(node.op, ast.Div)
+                and id(node) not in documentation
+                and (joined := _joined_path_literal(node)) is not None
+            ):
+                found |= self.paths(joined)
             for name in names:
                 found |= self.modules(name, directory)
         self._references[path] = found & self.entries.keys()
@@ -886,7 +994,9 @@ class Checkout:
     def closure(self, roots: Iterable[str]) -> set[str]:
         """Return the files that a job's code loads or names, from its first files.
 
-        A Python file in another tree brings the rest of that tree.
+        ``files()`` afterwards expands each ``OTHER_TREES`` directory
+        (excluding Markdown) when a selected Python file is inside it; for
+        ``fpga/``, each immediate subdirectory is listed separately.
         """
         pending = [path for path in roots if path in self.entries]
         seen: set[str] = set()

@@ -25,12 +25,19 @@ hazards, the fill veto for the whole dword in every cycle, the full serial
 pass-through tuple and error, and both final byte images. A separate test
 forces a waiting SQ cursor to override gathering and load priority.
 
+Every cycle also compares the two sets of buffered beats and the veto that
+the load queue's exclusion check reads: no buffered beat may be missing from
+them, except one absorbed in the last cycle, which the SQ still names. A
+directed test steps them through allocation, merging, zero blocks, the last
+completion and pass-through writes.
+
 The byte-reuse test checks that repeated byte stores extend gathering only
 within one sector between fences.
 """
 
 import random
 from collections import Counter, deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
@@ -94,6 +101,14 @@ class PendingWrite(NamedTuple):
     error: bool
 
 
+def beat_sets(beats: Iterable[int]) -> tuple[int, int]:
+    """Return the sets of address bits [6:3] and {[8:7],[5:4]} over some beats."""
+    keys = {beat & 63 for beat in beats}
+    present_a = sum(1 << low for low in {key & 15 for key in keys})
+    groups = {(key >> 4) << 2 | (key >> 1 & 3) for key in keys}
+    return present_a, sum(1 << group for group in groups)
+
+
 def strobe(size: int, off: int) -> int:
     """Return the 8-lane strobe of an access (riscv_pkg::mem_strobe_for)."""
     if size == 0:
@@ -119,6 +134,18 @@ class Model:
         self.seen_bytes: set[int] = set()
         self.extend_gather = False
         self.blocked = self.force = False
+
+    def excluded(self) -> tuple[int, int]:
+        """Return the beat sets of the entries. A zero block names its low sector."""
+        return beat_sets(
+            beat
+            for e in self.entries
+            for beat in (
+                range(e.sector >> 3, (e.sector >> 3) + 4)
+                if e.zero
+                else {addr >> 3 for addr in e.image}
+            )
+        )
 
     def probe(
         self, addr: int, size: int, absorb: Write | None, stats: Counter[str]
@@ -303,6 +330,9 @@ async def run_stream(
     prev_ready = 0
     writes: deque[PendingWrite] = deque()
     absorb_done = False
+    sets = (0, 0)  # the entries' beat sets of the cycle before
+    exclude_veto = False
+    queued = (0, 0)  # the SQ's names for the write absorbed in the cycle before
     check_prev = None
     staged: int | None = None  # the check address, held between captures
     issued = 0
@@ -448,6 +478,21 @@ async def run_stream(
             absorb_done or bool(done and done.owner is None)
         )
         assert int(dut.o_sq_write_error.value) == error
+        shown = (int(dut.o_exclude_present_a.value), int(dut.o_exclude_present_b.value))
+        assert shown == sets, (cycle, shown, sets)
+        assert bool(dut.o_exclude_block.value) == exclude_veto, cycle
+        # While the veto is low, both sets hold the beat of every buffered byte
+        # except the last cycle's write, which the SQ still names.
+        sets = m.excluded()
+        missing = any(now & ~old for now, old in zip(sets, shown))
+        hidden = any(now & ~(old | sq) for now, old, sq in zip(sets, shown, queued))
+        assert exclude_veto or not hidden, (cycle, shown, sets)
+        stats["queue_needed"] += missing and not exclude_veto
+        stats["exclusion"] += bool(m.entries) and not exclude_veto
+        exclude_veto = any(e.zero for e in m.entries)
+        queued = (0, 0)
+        if absorb is not None:
+            queued = beat_sets(range(64) if absorb.zero else [absorb.addr >> 3])
         if absorb_done or (done and done.owner is None):
             assert sq_out > 0
             sq_out -= 1
@@ -593,6 +638,97 @@ async def test_byte_reuse_window(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_exclusion_sets(dut: Any) -> None:
+    """Step the beat sets and the veto through every change of the entries.
+
+    A beat enters the sets one cycle after its entry, for a new entry and for a
+    merge that adds a dword. The SQ covers that cycle, so the veto stays low.
+    The beats stay until the cycle after the last completion. A zero block keeps
+    the veto up because the sets name only its low sector.
+    """
+    Clock(dut.i_clk, 10, unit="ns").start()
+    await reset(dut)
+    dut.i_sq_write_is_cached.value = 1
+
+    async def cycle(
+        beats: Iterable[int],
+        veto: bool,
+        count: int,
+        *,
+        write: int | None = None,
+        zero: bool = False,
+        cached: bool = True,
+        done: bool = False,
+        ready: bool = False,
+    ) -> bool:
+        """Drive one cycle, check its outputs and return whether a beat drains."""
+        dut.i_sq_write_en.value = int(write is not None)
+        dut.i_sq_write_is_cached.value = int(cached)
+        dut.i_sq_write_zero.value = int(zero)
+        dut.i_write_done.value = int(done)
+        dut.i_l1d_store_ready.value = int(ready)
+        if write is not None:
+            dut.i_sq_write_addr.value = write
+            dut.i_sq_write_size.value = 3
+            dut.i_sq_write_byte_en.value = 255
+        await Timer(1, unit="ns")
+        got = (int(dut.o_exclude_present_a.value), int(dut.o_exclude_present_b.value))
+        assert (got, bool(dut.o_exclude_block.value)) == (beat_sets(beats), veto)
+        assert int(dut.o_count.value) == count
+        drain = bool(dut.o_drain_write.value)
+        await FallingEdge(dut.i_clk)
+        return drain
+
+    async def drain_all(beats: Iterable[int], veto: bool, count: int) -> None:
+        """Release one entry's drain and acknowledge each beat in the next cycle."""
+        done = False
+        for _ in range(24):
+            sent = await cycle(beats, veto, count, done=done, ready=True)
+            if done and not int(dut.o_count.value):
+                return
+            done = sent
+        raise AssertionError("the entry did not drain")
+
+    first = BASE >> 3
+    await cycle((), False, 0)
+    # A new entry: held but not yet in the sets, then in the sets.
+    await cycle((), False, 0, write=BASE)
+    await cycle((), False, 1)
+    await cycle((first,), False, 1)
+    # A merge into the same dword changes no set. One into another dword does.
+    await cycle((first,), False, 1, write=BASE)
+    await cycle((first,), False, 1)
+    await cycle((first,), False, 1, write=BASE + 24)
+    await cycle((first,), False, 1)
+    await cycle((first, first + 3), False, 1)
+    # Consecutive merges enter the sets one after another.
+    await cycle((first, first + 3), False, 1, write=BASE + 8)
+    await cycle((first, first + 3), False, 1, write=BASE + 16)
+    await cycle((first, first + 1, first + 3), False, 1)
+    whole = tuple(range(first, first + 4))
+    await cycle(whole, False, 1)
+    await drain_all(whole, False, 1)
+    await cycle(whole, False, 0)  # freed on the last edge
+    await cycle((), False, 0)
+
+    # A zero block vetoes from the cycle in which its low sector is in the sets.
+    await cycle((), False, 0, write=BASE + 0x100, zero=True)
+    await cycle((), False, 1)
+    low = tuple(range(first + 0x20, first + 0x24))
+    await cycle(low, True, 1)
+    await cycle(low, True, 1)
+    await drain_all(low, True, 1)
+    await cycle(low, True, 0)
+    await cycle((), False, 0)
+
+    # An uncached store passes through the empty buffer without a trace.
+    await cycle((), False, 0, write=0x4000_0000, cached=False)
+    await cycle((), False, 0)
+    await cycle((), False, 0, done=True)
+    await cycle((), False, 0)
+
+
+@cocotb.test()
 async def test_waiting_cursor_and_late_done(dut: Any) -> None:
     """Force an open sector to drain, fill both credits and delay its last done."""
     Clock(dut.i_clk, 10, unit="ns").start()
@@ -659,6 +795,7 @@ async def test_merge_stream(dut: Any) -> None:
     """Dense stores to a few sectors: merging, forwarding, ordering."""
     s = await run_stream(dut, 1, 3000, 128, 0.8, 0.7, 0.3, 0.0, 0.0)
     assert s["fwd"] > 0 and s["drains"] < s["absorbed"]
+    assert s["exclusion"] and s["queue_needed"]
 
 
 @cocotb.test()
@@ -709,6 +846,8 @@ async def test_pass_through(dut: Any) -> None:
         "zero_wait",
         "partial",
         "overlap",
+        "exclusion",
+        "queue_needed",
         "beside",
         "veto_held",
     ):

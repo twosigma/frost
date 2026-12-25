@@ -16,9 +16,10 @@
 
 Full-width MUL takes 6 cycles. The word multiplier takes 3, or 2 when the
 shim's MULW_TWO_STAGE defaults to 1, and the carry-less multiplier 3, or 2 when
-riscv_pkg::ClMulTwoStage is set. The radix-4 divider has three setup cycles and
-skips leading zero digit pairs. Its result stays valid until accepted. Issue a
-divide only while o_div_busy is low, as MUL_RS does.
+riscv_pkg::ClMulTwoStage is set. The radix-4 divider has three setup cycles,
+sizes its recurrence to the quotient bit length, short-circuits trivial
+operands, power-of-two divisors and single-entry memo hits, and holds its result
+until accepted. Issue a divide only while o_div_busy is low, as MUL_RS does.
 
 Set FROST_TEST_SHORT_WORD_OPS=0 for a DUT built with SHORT_WORD_OPS=0, which
 runs MULW through the full-width multiplier.
@@ -34,7 +35,12 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 from cocotb_tests.directed import CheckedBins
-from cocotb_tests.ex_stage.test_divider import Operation, expected_steps, reference
+from cocotb_tests.ex_stage.test_divider import (
+    Operation,
+    expected_latency,
+    operand_classification,
+    reference,
+)
 from cocotb_tests.pipeline_timing import check_valid, pulse_train
 from config import XLEN
 
@@ -972,12 +978,15 @@ async def test_mul_during_inflight_div(dut: Any) -> None:
     """Issue DIV then MUL on the next cycle; both complete correctly."""
     iface = await setup(dut)
 
+    # Use a 64-bit MSB-set dividend / 3 (34 cycles) so the 6-cycle MUL finishes
+    # well before the divide exits ST_RUN.
+    div_a = (1 << 63) | 42
     iface.drive_issue(
         valid=True,
         rob_tag=1,
-        op=_op("DIV"),
-        src1_value=42,
-        src2_value=7,
+        op=_op("DIVU"),
+        src1_value=div_a,
+        src2_value=3,
     )
     await RisingEdge(iface.clock)
 
@@ -995,11 +1004,14 @@ async def test_mul_during_inflight_div(dut: Any) -> None:
     mul_result = await wait_for_mul_complete(iface)
     assert mul_result["tag"] == 2, f"MUL tag mismatch: got {mul_result['tag']}"
     assert mul_result["value"] == 42, f"MUL expected 42, got {mul_result['value']}"
+    assert not iface.read_div_fu_complete()["valid"], "DIV should still be in flight"
 
     # DIV completes after the multiply.
     div_result = await wait_for_div_complete(iface)
     assert div_result["tag"] == 1, f"DIV tag mismatch: got {div_result['tag']}"
-    assert div_result["value"] == 6, f"DIV expected 6, got {div_result['value']}"
+    assert div_result["value"] == div_a // 3, (
+        f"DIV expected {div_a // 3:#x}, got {div_result['value']:#x}"
+    )
 
 
 # ============================================================================
@@ -1013,17 +1025,20 @@ async def test_flush_frees_divider(dut: Any) -> None:
     """
     iface = await setup(dut)
 
+    # Full-length MSB-set divide / 3 (34 cycles) ensures the flush at edge 10
+    # kills an active ST_RUN operation rather than a held completion.
     iface.drive_issue(
         valid=True,
         rob_tag=3,
-        op=_op("DIV"),
-        src1_value=30,
+        op=_op("DIVU"),
+        src1_value=(1 << 63) | 30,
         src2_value=3,
     )
     await iface.step()
     iface.clear_issue()
     for _ in range(10):
         await iface.step()
+    assert iface.read_div_busy() and not iface.read_div_fu_complete()["valid"]
 
     iface.drive_flush()
     await iface.step()
@@ -1142,13 +1157,13 @@ async def test_partial_flush_at_completion(dut: Any) -> None:
     iface = await setup(dut)
 
     # Tag 10 is younger than the flush boundary at 5 (head=0).
-    # Operand with MSB set ensures full-latency Radix-4 division (DIV_LATENCY steps).
+    # Unsigned MSB-set dividend divided by 3 runs all 32 radix-4 steps (DIV_LATENCY).
     iface.drive_issue(
         valid=True,
         rob_tag=10,
-        op=_op("DIV"),
+        op=_op("DIVU"),
         src1_value=(1 << 63) | 42,
-        src2_value=7,
+        src2_value=3,
     )
     await RisingEdge(iface.clock)
     iface.clear_issue()
@@ -1380,7 +1395,9 @@ async def test_word_latency_and_hold(dut: Any) -> None:
     iface = await setup(dut)
     for name, latency in WORD_LATENCIES:
         await iface.reset()
-        a = 0x1234_5678_8000_0003
+        # Low word 0x8000_0000 has magnitude 2^31 for both signed DIVW and unsigned
+        # REMUW; dividing by 3 exercises the full 16-step word recurrence.
+        a = 0x1234_5678_8000_0000
         b = (
             0xDEAD_BEEF_0000_0003
             if name in ("DIVW", "REMUW")
@@ -1785,7 +1802,9 @@ def _exception_pairs(
         ),
         ("power-1", large, near - 1, "MUL", (1 << 27) - 1, (1 << 35) + 1),
         ("power+1", large, near + 1, "CLMULH", (1 << 63) + 1, (1 << 54) - 1),
-        ("long", large, 1, "MULW", 0xFFFFFFFD, 0x80000001),
+        ("pow2", large, 1 << 4, "MULH", (1 << 63) - 1, (1 << 63) - 1),
+        ("div1", large, 1, "MULW", 0xFFFFFFFD, 0x80000001),
+        ("long", large, 3, "MULW", 0xFFFFFFFD, 0x80000001),
     ]
 
 
@@ -1793,8 +1812,8 @@ def _exception_pairs(
 async def test_exceptional_completion_races(dut: Any) -> None:
     """Align short or long divide and multiply outputs, then stall or kill.
 
-    All issue offsets come from operand magnitudes and configured pipeline
-    lengths. No DUT done signal is used to decide when to flush.
+    All issue offsets come from operand magnitudes, memo state, and configured
+    pipeline lengths. No DUT done signal is used to decide when to flush.
     """
     iface = await setup(dut)
     rng = random.Random(cocotb.RANDOM_SEED)
@@ -1819,29 +1838,36 @@ async def test_exceptional_completion_races(dut: Any) -> None:
                         operands[i] = value & mask64
                 dividend, divisor, mx, my = operands
                 op = Operation(dividend, divisor, signed, width == 32, remainder)
-                steps = expected_steps(op, XLEN)
-                div_latency = steps + 2 if steps else 1
+                cold_latency, _ = expected_latency(op, XLEN, memo=None)
                 mul_latency = MUL_LATENCIES[mul]
-                assert div_latency != mul_latency  # one issue port
-                due = max(div_latency, mul_latency)
+                assert cold_latency != mul_latency  # one issue port
                 races = [("mul-first", 0), ("div-first", 0)]
                 # For a fast divide, due-1 is the issue itself. Only
                 # schedule flushes after both requests have been accepted.
-                delays = (-1, 0, 1) if steps else (0, 1)
+                delays = (-1, 0, 1) if cold_latency > 1 else (0, 1)
                 races.extend(product(("kill-mul", "kill-div", "full"), delays))
                 for race, delay in races:
                     key = (div, shape, mul, invert, race, delay)
-                    pairs.append(
-                        (key, due, due - div_latency, due - mul_latency, op, mx, my)
-                    )
+                    pairs.append((key, op, mx, my))
 
     bins = CheckedBins(
         "mixed completion", ((p[0], port) for p in pairs for port in ("mul", "div"))
     )
     rng.shuffle(pairs)
-    killed = simultaneous = 0
-    for key, due, div_issue, mul_issue, op, mx, my in pairs:
+    killed = simultaneous = memo_hits = 0
+    memo: tuple[int, int] | None = None
+    for key, op, mx, my in pairs:
         div, _, mul, _, race, delay = key
+        a_mag, b_mag, _, _, _ = operand_classification(op, XLEN)
+        cold_latency, _ = expected_latency(op, XLEN, memo=None)
+        div_latency, writes_memo = expected_latency(op, XLEN, memo=memo)
+        if cold_latency > 1 and div_latency == 1:
+            memo_hits += 1
+        mul_latency = MUL_LATENCIES[mul]
+        assert div_latency != mul_latency  # one issue port
+        due = max(div_latency, mul_latency)
+        div_issue = due - div_latency
+        mul_issue = due - mul_latency
         # The younger operation wraps across a branch at tag 31. Its age
         # need not match its issue order.
         mul_tag, div_tag = (0, 30) if race == "kill-mul" else (30, 0)
@@ -1908,6 +1934,8 @@ async def test_exceptional_completion_races(dut: Any) -> None:
                     seen[port].append(cycle)
             if cycle == due and all(seen.values()):
                 simultaneous += 1
+        if writes_memo and "div" not in drop:
+            memo = (a_mag, b_mag)
         for port in take:
             end = flush if port in drop else take[port]
             assert end is not None
@@ -1915,9 +1943,10 @@ async def test_exceptional_completion_races(dut: Any) -> None:
             killed += int(port in drop)
     assert simultaneous and killed
     cocotb.log.info(
-        "Simultaneous results=%d killed=%d taken=%d",
+        "Simultaneous results=%d killed=%d taken=%d memo_hits=%d",
         simultaneous,
         killed,
         len(pairs) * 2 - killed,
+        memo_hits,
     )
     bins.finish()
