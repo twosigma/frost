@@ -58,10 +58,11 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "fpga/common"))
 from bf16 import EXTENSIONS as BF16_EXTENSIONS, Profile as Bf16Profile  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
-    fdt_cpu_isa_info,
+    fdt_cpu_isa_info as fdt_cpu_isa_info,
     fdt_node_enabled,
     fdt_nodes,
-    verify_dtb_vector_config,
+    verify_dtb_vector_config as verify_dtb_vector_config,
+    verify_dtb_vector_properties,
 )
 
 sys.path.pop(0)
@@ -909,27 +910,23 @@ def validate_platform_dtb(
     source: str,
     zvqdotq: bool | None = None,
 ) -> int:
-    """Check the platform, DDR limit and packed byte dot product claim.
+    """Check the platform, DDR limit, DOT4, BF16, and disabled-Zvfh claims.
 
     zvqdotq True requires a DOT4_EXTENSIONS name in each ISA property present
     and False requires neither name. None accepts both outcomes, except that
-    FROST_VECTOR_DOT4=0 requires neither name.
+    FROST_VECTOR_DOT4=0 requires neither name. Each present ISA property must
+    also match the qualified BF16 extensions and omit disabled Zvfh.
     """
-    isa = verify_dtb_vector_config(
+    isa_properties = verify_dtb_vector_properties(
         dtb, expected_vector=vector, expected_vlen=vlen, source=source
     )
+    isa = {token for tokens in isa_properties.values() for token in tokens}
     built = dot4_built(os.environ)
     if zvqdotq and not built:
         raise ValueError("--zvqdotq contradicts FROST_VECTOR_DOT4=0")
     claim = zvqdotq if built else False
     if claim is not None:
-        info = fdt_cpu_isa_info(dtb)
-        for name, tokens in (
-            ("riscv,isa", info["isa_tokens"]),
-            ("riscv,isa-extensions", info["ext_tokens"]),
-        ):
-            if tokens is None:
-                continue
+        for name, tokens in isa_properties.items():
             if any(ext in tokens for ext in DOT4_EXTENSIONS) != claim:
                 if zvqdotq is None:
                     raise ValueError(
@@ -938,12 +935,14 @@ def validate_platform_dtb(
                 flag = "--zvqdotq" if zvqdotq else "--no-zvqdotq"
                 raise ValueError(f"{source}: DTB {name} does not match {flag}")
     profile = Bf16Profile.from_env(os.environ, vector)
-    if isa.intersection(BF16_EXTENSIONS) != set(profile.published):
-        raise ValueError(
-            f"{source}: DTB BF16 extensions disagree with the qualified build"
-        )
-    if not profile.half and "zvfh" in isa:
-        raise ValueError(f"{source}: DTB advertises disabled Zvfh")
+    expected_bf16 = set(profile.published)
+    for name, tokens in isa_properties.items():
+        if tokens.intersection(BF16_EXTENSIONS) != expected_bf16:
+            raise ValueError(
+                f"{source}: DTB {name} BF16 extensions disagree with the qualified build"
+            )
+        if not profile.half and "zvfh" in tokens:
+            raise ValueError(f"{source}: DTB {name} advertises disabled Zvfh")
     nodes = fdt_nodes(dtb)
     compatibles = nodes[("",)].get("compatible", b"").split(b"\0")
     targets = {name for name in (b"frost,x3", b"frost,vcu118") if name in compatibles}
