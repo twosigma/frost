@@ -61,10 +61,8 @@ LOCAL_GROUPS = {
         "vec_fp_roll_unit",
         "vec_fp_transcript_v256",
     ],
-    "Packed dots beside FP work, with register file port sharing on and off": [
-        "vec_dot_fp_pair",
+    "Exclusive-executor control for the packed dots that CI runs beside FP work": [
         "vec_dot_fp_serial",
-        "vec_dot_fp_all",
     ],
     "Stride-8 vector loads as one span, an option that is off by default": [
         f"vec_{unit}_stride_span_v{width}"
@@ -742,6 +740,40 @@ def test_peripheral_unit_owners(toggle: bool) -> None:
     for name, case in cases.items():
         assert TEST_REGISTRY[name].app_name is None
         assert TEST_REGISTRY[name].required_cases == (case,)
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_dot_fp_owners(toggle: bool) -> None:
+    """Run port sharing alone, and with read-ahead and BF16, in one covered job.
+
+    vec_dot_fp_all adds ordinary FP read-ahead and BF16 arithmetic, with BF16
+    read-ahead set to 0.
+    """
+    cases = (
+        "directed_conflicts",
+        "dependency_event",
+        "trap_behind_blocked_write",
+        "write_limit",
+        "join_times",
+        "random_programs",
+    )
+    benches = {
+        "vec_dot_fp_pair": (cases, {"-GDOT_FP_PAIR=1"}),
+        "vec_dot_fp_all": (
+            (*cases, "three_options"),
+            {"-DFROST_DOT_FP_PAIR=1", "-DFROST_VEC_FP_ROLLING=1"},
+        ),
+    }
+    for name, (required, options) in benches.items():
+        owners = [
+            (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+            for row in job_matrix(coverage_only=toggle)["include"]
+            if name in registry_tests(row)
+        ]
+        assert owners == [("bram", "Unit Tests J", ["bram"])], name
+        config = TEST_REGISTRY[name]
+        assert config.required_cases == required, name
+        assert options <= set(config.verilator_extra_args), name
 
 
 def test_aperture_sweep_owners() -> None:

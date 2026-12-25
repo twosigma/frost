@@ -1,0 +1,7 @@
+{
+  "tests/test_vec_fp_options_mutations.py::test_vec_fp_options_reject_planted_bug[early_idle]": {
+    "seconds": 6.39,
+    "source": "local-vec-fp-options",
+    "memory_peak_bytes": 170651648
+  }
+}
