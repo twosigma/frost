@@ -24,6 +24,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zlib
 from itertools import product
 from pathlib import Path
 from typing import Any
@@ -686,16 +687,26 @@ def validate_child(row: dict[str, Any], entry: dict[str, Any], form: str) -> Non
 
 def verify(manifest: Path, records: Path) -> dict[str, Any]:
     """Require all eight compiler cells and all 272 rows in one observation."""
-    doc = json.loads(manifest.read_text())
+    doc = _load_strict_json(manifest)
+    assert isinstance(doc, dict), "manifest must be an object"
     assert doc["version"] == 1 and doc["suite"] == "rva23_u_exec"
     root = manifest.parent
-    lines = [json.loads(line) for line in records.read_text().splitlines()]
+    raw_lines = records.read_text(encoding="utf-8").splitlines()
+    assert raw_lines, "exec transcript has zero records"
+    lines = [
+        _loads_strict_json(line, f"{records}:{n + 1}")
+        for n, line in enumerate(raw_lines)
+    ]
+    assert all(isinstance(r, dict) for r in lines), "exec record must be an object"
     assert all(r["version"] == 1 for r in lines), "record version"
     info, negative, *rows = lines
     assert info["kind"] == "discovery" and info["manifest"] == digest(manifest), (
         "manifest hash"
     )
-    assert all(info[k] for k in ("kernel", "root", "firmware")), "guest provenance"
+    assert all(
+        isinstance(info.get(k), str) and _HEX_BYTES.fullmatch(info[k])
+        for k in ("kernel", "root", "firmware")
+    ), "guest provenance"
     assert bytes.fromhex(info["kernel"]).decode() == debian_kernel.KERNEL_RELEASE, (
         "kernel release"
     )
@@ -712,11 +723,16 @@ def verify(manifest: Path, records: Path) -> dict[str, Any]:
     filtered = discovery(info)
     assert (
         negative["kind"] == "child"
+        and type(negative.get("id")) is int
         and negative["id"] == 0
         and negative["binary"] == "negative/missing"
+        and type(negative.get("exec_errno")) is int
         and negative["exec_errno"] == 2
+        and type(negative.get("bytes")) is int
         and negative["bytes"] == 4
+        and "maps" in negative
         and negative["maps"] is None
+        and type(negative.get("status")) is int
         and negative["status"] == 127 << 8
     ), "missing interpreter control"
     assert digest(root / "negative/missing") == doc["missing"], "control digest"
@@ -782,6 +798,458 @@ def verify(manifest: Path, records: Path) -> dict[str, Any]:
     )
 
 
+CAMPAIGN_TARGET_MODES = {
+    "x3-rva23-non-h": "single-boot",
+    "qemu-virt": "paired",
+}
+CAMPAIGN_TARGETS = tuple(CAMPAIGN_TARGET_MODES)
+CAMPAIGN_MODES = ("single-boot", "paired")
+_HEX32 = re.compile(r"^[0-9a-f]{32}$")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_HEX_BYTES = re.compile(r"^(?:[0-9a-fA-F]{2})+$")
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def _loads_strict_json(text: str, label: str) -> Any:
+    """Parse JSON text while rejecting duplicate object keys."""
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError(f"duplicate JSON key {key!r} in {label}")
+            obj[key] = value
+        return obj
+
+    return json.loads(text, object_pairs_hook=unique_object)
+
+
+def _load_strict_json(path: Path) -> Any:
+    """Parse a JSON file while rejecting duplicate object keys."""
+    return _loads_strict_json(path.read_text(encoding="utf-8"), str(path))
+
+
+def _canonical_records_digest(rows: list[dict[str, Any]]) -> str:
+    """Hash parsed records canonically to catch reserialized transcript reuse."""
+    payload = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _require_keys(obj: Any, expected: set[str], label: str) -> dict[str, Any]:
+    """Require an exact dictionary key set with no omissions or extras."""
+    assert isinstance(obj, dict), f"{label} must be an object"
+    actual = set(obj)
+    if actual != expected:
+        missing = sorted(expected - actual)
+        extra = sorted(actual - expected)
+        raise AssertionError(f"{label} keys mismatch missing={missing} extra={extra}")
+    return obj
+
+
+def _resolve_campaign_file(base_dir: Path, value: Any, label: str) -> Path:
+    """Resolve a relative or absolute campaign path and require a regular file."""
+    assert isinstance(value, str) and value, f"{label} path must be a non-empty string"
+    candidate = Path(value)
+    resolved = candidate if candidate.is_absolute() else (base_dir / candidate)
+    resolved = resolved.resolve()
+    assert resolved.is_file(), f"{label} file not found: {resolved}"
+    return resolved
+
+
+def _verify_file_digest(path: Path, expected: Any, label: str) -> str:
+    """Require a lowercase SHA-256 hex digest matching the file's actual bytes."""
+    assert isinstance(expected, str) and _HEX64.fullmatch(expected), (
+        f"{label} invalid sha256"
+    )
+    actual = digest(path)
+    assert actual == expected, f"{label} sha256 mismatch"
+    return actual
+
+
+def _count_jsonl_lines(path: Path, label: str) -> list[dict[str, Any]]:
+    """Read a non-empty JSONL transcript strictly, rejecting duplicate keys."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert lines, f"{label} has zero records"
+    rows: list[dict[str, Any]] = []
+    for line_no, line in enumerate(lines, start=1):
+        obj = _loads_strict_json(line, f"{label}:{line_no}")
+        assert isinstance(obj, dict), f"{label}:{line_no} must be an object"
+        rows.append(obj)
+    return rows
+
+
+_CAMPAIGN_ERRORS = (
+    AssertionError,
+    ValueError,
+    TypeError,
+    KeyError,
+    AttributeError,
+    IndexError,
+    OSError,
+    EOFError,
+    zlib.error,
+    UnicodeDecodeError,
+    json.JSONDecodeError,
+)
+
+
+def verify_campaign(
+    campaign_path: Path, *, require_full: bool = False
+) -> dict[str, Any]:
+    """Verify a multi-boot RVA23 Linux qualification campaign manifest.
+
+    ``target`` must match ``state_mode`` (``x3-rva23-non-h`` with
+    ``single-boot``; ``qemu-virt`` with ``paired``). Version 1 ``rva23_u_exec``
+    transcripts do not embed a kernel boot ID or nonce, so ``boot_id`` checks
+    enforce unique caller-supplied boot labels while exec uniqueness checks
+    resolved paths, raw SHA-256 digests, and canonical parsed-record digests.
+    """
+    summary: dict[str, Any] = dict(
+        status="fail",
+        version=None,
+        target=None,
+        state_mode=None,
+        libcs=[],
+        full_dual_libc=False,
+        boots_checked=0,
+        exec_passed=0,
+        state_passed=0,
+        exec_rows=0,
+        state_records=0,
+        total_records=0,
+        slots=[],
+        errors=[],
+    )
+    try:
+        doc = _require_keys(
+            _load_strict_json(campaign_path),
+            {"version", "target", "libcs", "state_mode", "boots"},
+            "campaign",
+        )
+        assert type(doc["version"]) is int and doc["version"] == 1, "campaign version"
+        summary["version"] = doc["version"]
+        assert doc["target"] in CAMPAIGN_TARGETS, "campaign target"
+        summary["target"] = doc["target"]
+        assert doc["state_mode"] in CAMPAIGN_MODES, "campaign state_mode"
+        summary["state_mode"] = doc["state_mode"]
+        assert doc["state_mode"] == CAMPAIGN_TARGET_MODES[doc["target"]], (
+            "campaign target/state_mode mismatch"
+        )
+        libcs = doc["libcs"]
+        assert isinstance(libcs, list) and libcs, "campaign libcs"
+        assert all(isinstance(lc, str) and lc in LOADERS for lc in libcs), (
+            "campaign libc entry"
+        )
+        assert len(set(libcs)) == len(libcs), "duplicate campaign libc"
+        summary["libcs"] = list(libcs)
+        summary["full_dual_libc"] = set(libcs) == set(LOADERS)
+        if require_full:
+            assert summary["full_dual_libc"], "full dual-libc campaign required"
+        boots = doc["boots"]
+        assert isinstance(boots, list) and boots, "campaign boots"
+    except _CAMPAIGN_ERRORS as exc:
+        summary["errors"].append(str(exc))
+        return summary
+
+    base_dir = campaign_path.parent
+    state_mode: str = doc["state_mode"]
+    expected_libcs = set(libcs)
+    seen_slots: set[str] = set()
+    seen_boot_ids: set[str] = set()
+    seen_nonces: set[str] = set()
+    seen_exec_paths: set[Path] = set()
+    seen_exec_digests: set[str] = set()
+    seen_exec_canonical: set[str] = set()
+    seen_state_paths: set[Path] = set()
+    seen_state_digests: set[str] = set()
+    seen_state_canonical: set[str] = set()
+    seen_on_paths: set[Path] = set()
+    seen_on_digests: set[str] = set()
+    seen_off_paths: set[Path] = set()
+    seen_off_digests: set[str] = set()
+    seen_off_canonical: set[str] = set()
+    slots_by_libc: dict[str, set[str]] = {lc: set() for lc in libcs}
+
+    for index, raw_boot in enumerate(boots):
+        slot_label = f"boots[{index}]"
+        slot_summary: dict[str, Any] = dict(
+            slot=None,
+            libc=None,
+            boot_id=None,
+            nonce=None,
+            status="fail",
+            exec_rows=0,
+            exec_records=0,
+            state_records=0,
+            errors=[],
+        )
+        try:
+            boot = _require_keys(
+                raw_boot,
+                {"slot", "libc", "boot_id", "nonce", "exec", "state"},
+                slot_label,
+            )
+            slot = boot["slot"]
+            assert isinstance(slot, str) and slot, f"{slot_label} slot"
+            slot_label = slot
+            slot_summary["slot"] = slot
+            assert slot not in seen_slots, f"duplicate slot {slot}"
+            seen_slots.add(slot)
+
+            libc = boot["libc"]
+            assert isinstance(libc, str) and libc in expected_libcs, (
+                f"{slot}: unexpected libc {libc!r}"
+            )
+            slot_summary["libc"] = libc
+            slots_by_libc[libc].add(slot)
+
+            boot_id = boot["boot_id"]
+            assert isinstance(boot_id, str) and _UUID_RE.fullmatch(boot_id), (
+                f"{slot}: invalid boot_id"
+            )
+            slot_summary["boot_id"] = boot_id
+            assert boot_id not in seen_boot_ids, f"{slot}: reused boot_id {boot_id}"
+            seen_boot_ids.add(boot_id)
+
+            nonce = boot["nonce"]
+            assert isinstance(nonce, str) and _HEX32.fullmatch(nonce), (
+                f"{slot}: invalid nonce"
+            )
+            slot_summary["nonce"] = nonce
+            assert nonce not in seen_nonces, f"{slot}: reused nonce {nonce}"
+            seen_nonces.add(nonce)
+
+            exec_spec = _require_keys(
+                boot["exec"],
+                {"manifest", "manifest_sha256", "records", "records_sha256"},
+                f"{slot}.exec",
+            )
+            state_spec = _require_keys(
+                boot["state"],
+                {
+                    "manifest",
+                    "manifest_sha256",
+                    "audit_sha256",
+                    "records",
+                    "records_sha256",
+                },
+                f"{slot}.state",
+            )
+
+            exec_manifest_path = _resolve_campaign_file(
+                base_dir, exec_spec["manifest"], f"{slot}.exec.manifest"
+            )
+            exec_records_path = _resolve_campaign_file(
+                base_dir, exec_spec["records"], f"{slot}.exec.records"
+            )
+            _verify_file_digest(
+                exec_manifest_path,
+                exec_spec["manifest_sha256"],
+                f"{slot}.exec.manifest",
+            )
+            exec_records_sha = _verify_file_digest(
+                exec_records_path, exec_spec["records_sha256"], f"{slot}.exec.records"
+            )
+            assert exec_records_path not in seen_exec_paths, (
+                f"{slot}: reused exec records path"
+            )
+            assert exec_records_sha not in seen_exec_digests, (
+                f"{slot}: reused exec records digest"
+            )
+            seen_exec_paths.add(exec_records_path)
+            seen_exec_digests.add(exec_records_sha)
+
+            exec_manifest = _load_strict_json(exec_manifest_path)
+            assert isinstance(exec_manifest, dict), (
+                f"{slot}: exec manifest must be an object"
+            )
+            assert (
+                exec_manifest.get("suite") == "rva23_u_exec"
+                and exec_manifest.get("libc") == libc
+            ), f"{slot}: exec manifest suite/libc mismatch"
+
+            exec_lines = _count_jsonl_lines(exec_records_path, f"{slot}.exec.records")
+            exec_canonical = _canonical_records_digest(exec_lines)
+            assert exec_canonical not in seen_exec_canonical, (
+                f"{slot}: reused canonical exec records"
+            )
+            seen_exec_canonical.add(exec_canonical)
+            exec_report = verify(exec_manifest_path, exec_records_path)
+            assert exec_report["rows"] > 0, f"{slot}: exec zero scored rows"
+            slot_summary["exec_rows"] = exec_report["rows"]
+            slot_summary["exec_records"] = len(exec_lines)
+            summary["exec_passed"] += 1
+            summary["exec_rows"] += exec_report["rows"]
+
+            state_manifest_path = _resolve_campaign_file(
+                base_dir, state_spec["manifest"], f"{slot}.state.manifest"
+            )
+            state_records_path = _resolve_campaign_file(
+                base_dir, state_spec["records"], f"{slot}.state.records"
+            )
+            audit_path = state_manifest_path.parent / "audit.json"
+            assert audit_path.is_file(), f"{slot}: missing state audit.json"
+            _verify_file_digest(
+                state_manifest_path,
+                state_spec["manifest_sha256"],
+                f"{slot}.state.manifest",
+            )
+            state_audit_sha = _verify_file_digest(
+                audit_path, state_spec["audit_sha256"], f"{slot}.state.audit"
+            )
+            state_records_sha = _verify_file_digest(
+                state_records_path,
+                state_spec["records_sha256"],
+                f"{slot}.state.records",
+            )
+            assert state_records_path not in seen_state_paths, (
+                f"{slot}: reused state records path"
+            )
+            assert state_records_sha not in seen_state_digests, (
+                f"{slot}: reused state records digest"
+            )
+            seen_state_paths.add(state_records_path)
+            seen_state_digests.add(state_records_sha)
+
+            state_manifest = _load_strict_json(state_manifest_path)
+            assert isinstance(state_manifest, dict), (
+                f"{slot}: state manifest must be an object"
+            )
+            assert (
+                state_manifest.get("suite") == "rva23_u_state"
+                and state_manifest.get("libc") == libc
+            ), f"{slot}: state manifest suite/libc mismatch"
+            assert state_manifest.get("audit") == state_audit_sha, (
+                f"{slot}: state manifest audit digest mismatch"
+            )
+
+            exec_info = exec_lines[0]
+            if state_mode == "single-boot":
+                from rva23_qemu import verify_single_boot
+
+                state_lines = _count_jsonl_lines(
+                    state_records_path, f"{slot}.state.records"
+                )
+                state_canonical = _canonical_records_digest(state_lines)
+                assert state_canonical not in seen_state_canonical, (
+                    f"{slot}: reused canonical state records"
+                )
+                seen_state_canonical.add(state_canonical)
+                state_report = verify_single_boot(
+                    state_manifest_path, state_records_path, nonce
+                )
+                assert state_report["records"] > 0, f"{slot}: state zero records"
+                state_count = state_report["records"]
+                platforms = [state_lines[0].get("platform")]
+            else:
+                from rva23_qemu import verify_pair
+
+                pair_work = state_records_path.parent.parent
+                on_path = (pair_work / "on" / "run.jsonl").resolve()
+                off_path = (pair_work / "off" / "run.jsonl").resolve()
+                assert on_path.is_file(), f"{slot}: missing paired on records"
+                assert off_path.is_file(), f"{slot}: missing paired off records"
+                assert state_records_path == on_path, (
+                    f"{slot}: paired state.records must reference on/run.jsonl"
+                )
+                on_lines = _count_jsonl_lines(on_path, f"{slot}.state.on")
+                off_lines = _count_jsonl_lines(off_path, f"{slot}.state.off")
+                verify_pair(state_manifest_path, state_records_path)
+                on_sha = digest(on_path)
+                off_sha = digest(off_path)
+                on_canonical = _canonical_records_digest(on_lines)
+                off_canonical = _canonical_records_digest(off_lines)
+                assert on_path not in seen_on_paths, (
+                    f"{slot}: reused paired on records path"
+                )
+                assert on_sha not in seen_on_digests, (
+                    f"{slot}: reused paired on records digest"
+                )
+                assert on_canonical not in seen_state_canonical, (
+                    f"{slot}: reused canonical paired on records"
+                )
+                assert off_path not in seen_off_paths, (
+                    f"{slot}: reused paired off records path"
+                )
+                assert off_sha not in seen_off_digests, (
+                    f"{slot}: reused paired off records digest"
+                )
+                assert off_canonical not in seen_off_canonical, (
+                    f"{slot}: reused canonical paired off records"
+                )
+                seen_on_paths.add(on_path)
+                seen_on_digests.add(on_sha)
+                seen_state_canonical.add(on_canonical)
+                seen_off_paths.add(off_path)
+                seen_off_digests.add(off_sha)
+                seen_off_canonical.add(off_canonical)
+                assert on_lines[0].get("run") == nonce + "-qemu-on", (
+                    f"{slot}: paired on nonce mismatch"
+                )
+                assert off_lines[0].get("run") == nonce + "-qemu-off", (
+                    f"{slot}: paired off nonce mismatch"
+                )
+                state_count = len(on_lines) + len(off_lines)
+                platforms = [on_lines[0].get("platform"), off_lines[0].get("platform")]
+
+            for field in ("kernel", "root", "firmware"):
+                expected_val = exec_info.get(field)
+                assert isinstance(expected_val, str) and _HEX_BYTES.fullmatch(
+                    expected_val
+                ), f"{slot}: invalid exec {field}"
+                for platform in platforms:
+                    actual_val = (
+                        platform.get(field) if isinstance(platform, dict) else None
+                    )
+                    assert (
+                        isinstance(actual_val, str)
+                        and _HEX_BYTES.fullmatch(actual_val)
+                        and actual_val == expected_val
+                    ), f"{slot}: exec/state {field} mismatch"
+
+            slot_summary["state_records"] = state_count
+            slot_summary["status"] = "pass"
+            summary["state_passed"] += 1
+            summary["state_records"] += state_count
+            summary["total_records"] += len(exec_lines) + state_count
+        except _CAMPAIGN_ERRORS as exc:
+            message = f"{slot_label}: {exc}"
+            slot_summary["errors"].append(str(exc))
+            summary["errors"].append(message)
+        summary["slots"].append(slot_summary)
+        summary["boots_checked"] += 1
+
+    for lc in libcs:
+        actual_slots = slots_by_libc[lc]
+        if state_mode == "single-boot":
+            required_slots = {f"{lc}-1", f"{lc}-2"}
+            if actual_slots != required_slots:
+                summary["errors"].append(
+                    f"libc {lc}: expected slots {sorted(required_slots)}, got {sorted(actual_slots)}"
+                )
+        else:
+            slot_re = re.compile(rf"^{re.escape(lc)}-[1-9]\d*$")
+            if not actual_slots or not all(slot_re.fullmatch(s) for s in actual_slots):
+                summary["errors"].append(
+                    f"libc {lc}: expected paired slot names like {lc}-1, got {sorted(actual_slots)}"
+                )
+
+    if (
+        not summary["errors"]
+        and summary["boots_checked"] == len(boots) > 0
+        and summary["exec_passed"] == summary["state_passed"] == len(boots)
+        and all(
+            s["status"] == "pass"
+            and s["exec_rows"] > 0
+            and s["exec_records"] > 0
+            and s["state_records"] > 0
+            for s in summary["slots"]
+        )
+    ):
+        summary["status"] = "pass"
+    return summary
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -805,6 +1273,13 @@ if __name__ == "__main__":
         help="check one rva23_u_state hardware boot instead of an emulator pair",
     )
     checker.add_argument("--nonce", help="contents of the bundle's pair file")
+    campaign_checker = actions.add_parser("verify-campaign")
+    campaign_checker.add_argument("--campaign", type=Path, required=True)
+    campaign_checker.add_argument(
+        "--require-full",
+        action="store_true",
+        help="require both musl and glibc legs",
+    )
     args = parser.parse_args()
     if args.action == "verify":
         if args.single_boot and args.suite != "rva23_u_state":
@@ -813,6 +1288,12 @@ if __name__ == "__main__":
             parser.error("--nonce needs --single-boot")
     if args.action == "build":
         build(args.out.resolve(), args.libc, args.prefix, args.sysroot, args.suite)
+    elif args.action == "verify-campaign":
+        summary = verify_campaign(
+            args.campaign.resolve(), require_full=args.require_full
+        )
+        print(json.dumps(summary, indent=2))
+        sys.exit(0 if summary["status"] == "pass" else 1)
     elif args.suite == "rva23_u_exec":
         print(json.dumps(verify(args.manifest, args.records), indent=2))
     elif args.single_boot:
