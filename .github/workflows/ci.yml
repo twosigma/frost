@@ -2170,6 +2170,7 @@ jobs:
               or test_formal[fp_leaf_ieee_equiv_i64f32_
               or test_formal[fp_leaf_ieee_equiv_i64f64_
               or test_formal[fp_leaf_ieee_equiv_i8f16_
+              or test_formal[fp_leaf_ieee_equiv_scalar16_
               or test_formal[fp_leaf_ieee_equiv_scalar32_
               or test_formal[fp_leaf_ieee_equiv_scalar64_cover]
               or test_formal[fp_pipe_

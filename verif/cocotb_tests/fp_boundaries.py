@@ -271,11 +271,38 @@ def arithmetic_cases(width: int) -> list[Case]:
     return cases
 
 
+def bad_box_cases(width: int) -> list[Case]:
+    """Give narrow operands a malformed box in each position.
+
+    They read as quiet NaNs before invalid classification. A bad zero
+    multiplier suppresses 0*inf. A bad C does not.
+    """
+    fmt = Format(width)
+    cases = []
+    for nan in fmt.nans():
+        for op, bad in (("macc", 1), ("macc", 2), ("macc", 3), ("mul", 3)):
+            operands = [fmt.one] * 3
+            operands[bad - 1] = nan
+            a, b, c = operands
+            cases.append(Case("bad-nan", op, width, 0, a, b, c, bad_box=bad))
+    for c, bad in ((fmt.sign | fmt.inf, 2), (0, 3)):
+        cases.append(Case("bad-zero", "macc", width, 0, fmt.inf, 0, c, bad_box=bad))
+    return cases
+
+
 def scalar_arithmetic(width: int) -> list[Case]:
-    """Exercise both sides of the scalar alignment and cancellation limits."""
+    """Exercise both sides of the scalar alignment and cancellation limits.
+
+    Half-precision exponents are too narrow to reach those limits, so its
+    cases are the common ones and the malformed boxes.
+    """
     fmt = Format(width)
     n, one = fmt.n, fmt.one
     cases = arithmetic_cases(width)
+    if width == 16:
+        cases.extend(bad_box_cases(width))
+        assert len(cases) == 642
+        return cases
     for rm in range(5):
         # Gap = e + 182 with C at exponent -126. A*B is halfway
         # above an odd encoding. Either sign of nonzero C breaks the tie.
@@ -299,29 +326,7 @@ def scalar_arithmetic(width: int) -> list[Case]:
             cases.append(Case("barrier", "msac", width, rm, a, one, a + step))
     assert len(cases) == 600 + 5 * (11 * 3 + 3 * 3 + 2 * 2)
     if width == 32:
-        # Malformed boxes read as quiet NaNs before invalid classification.
-        # A bad zero multiplier suppresses 0*inf. A bad C does not.
-        for nan in fmt.nans():
-            for op, bad in (("macc", 1), ("macc", 2), ("macc", 3), ("mul", 3)):
-                operands = [one, one, one]
-                operands[bad - 1] = nan
-                a, b, c = operands
-                cases.append(Case("bad-nan", op, width, 0, a, b, c, bad_box=bad))
-        cases.extend(
-            (
-                Case(
-                    "bad-zero",
-                    "macc",
-                    width,
-                    0,
-                    fmt.inf,
-                    0,
-                    fmt.sign | fmt.inf,
-                    bad_box=2,
-                ),
-                Case("bad-zero", "macc", width, 0, fmt.inf, 0, 0, bad_box=3),
-            )
-        )
+        cases.extend(bad_box_cases(width))
         assert len(cases) == 872
     return cases
 
@@ -441,7 +446,7 @@ def integer_conversions(fw: int, iw: int) -> Iterator[Case]:
 
 
 def conversion_cases(*, vector: bool) -> list[Case]:
-    """Use adjacent FP widths on the lane and all Zfhmin casts on the engine."""
+    """Use adjacent widths on the lane and all scalar conversions on the engine."""
     pairs = [(16, 32), (32, 16), (32, 64), (64, 32)]
     if not vector:
         pairs.extend(((16, 64), (64, 16)))
@@ -457,7 +462,7 @@ def conversion_cases(*, vector: bool) -> list[Case]:
         if vector:
             if max(fw, iw) > 2 * min(fw, iw):
                 continue
-        elif min(fw, iw) < 32:
+        elif iw < 32:
             continue
         both = list(integer_conversions(fw, iw))
         assert {(c.op, c.signed, c.rm) for c in both} == set(
@@ -467,7 +472,7 @@ def conversion_cases(*, vector: bool) -> list[Case]:
     assert Counter(c.op for c in cases) == (
         {"f2i": 3010, "i2f": 1705, "f2f": 964}
         if vector
-        else {"f2i": 1420, "i2f": 910, "f2f": 1270}
+        else {"f2i": 1920, "i2f": 1620, "f2f": 1270}
     )
     return cases
 

@@ -140,7 +140,7 @@ With `PIPELINE=1` (the wrapper's setting) `fp_shim` routes each FP_RS issue to
 one of three units:
 
 - [`fp_fma_pipe`](../../ex_stage/fpu/fp_fma_pipe.sv): FADD, FSUB, FMUL and the
-  four FMA forms at single and double precision, one per cycle, a fixed
+  four FMA forms in all three precisions, one per cycle, a fixed
   `riscv_pkg::FpPipeDepth` (7) cycles from issue to its result register. Every
   operation is one fused multiply-add with one rounding. A tracker as deep as
   the pipeline carries each operation's valid bit, ROB tag and flushed bit;
@@ -152,9 +152,9 @@ one of three units:
   MEM_RS rows are occupied.
   `o_pipe_busy` limits the tracker and FIFO to 16 entries combined, so the
   tail always finds room. The adapter can hold one more completed result.
-- [`fp_div_unit`](../../ex_stage/fpu/fp_div_unit.sv): FDIV.S and FDIV.D, radix 16
-  (four quotient bits per cycle against fifteen precomputed multiples of the
-  divisor), 12 cycles single and 19 double for normal operands.
+- [`fp_div_unit`](../../ex_stage/fpu/fp_div_unit.sv): FDIV.H, FDIV.S and FDIV.D,
+  radix 16 (four quotient bits per cycle against fifteen precomputed multiples
+  of the divisor), 12 cycles half and single and 19 double for normal operands.
 - `fp_engine` with `ENABLE_FMA_DIV=0` for the remaining operations. This
   specialization omits the DSP multiplier and radix-4 divider. Square root,
   fast operations, conversion, rounding and packing retain their state codes.
@@ -174,7 +174,7 @@ depth rather than depth plus the CDB register and issue. The CDB broadcast
 still follows through the FIFO, and a missed wake falls back to it.
 
 With `PIPELINE=0`, `fp_shim` starts every FP_RS issue on one
-[`fp_engine`](../../ex_stage/fpu/fp_engine.sv), which runs every F and D
+[`fp_engine`](../../ex_stage/fpu/fp_engine.sv), which runs every F, D and Zfh
 compute instruction one at a time. Arithmetic and FP-to-integer conversions
 share an iterative adder. Multiplies and FMAs take their significand product
 from a pipelined DSP-tiled multiplier, and divides run a radix-4 recurrence
@@ -190,7 +190,8 @@ operand capture, magnitude, leading-zero count and normalization, then rounding
 and packing. Zero integer conversions take two cycles. Arithmetic special
 results resolved during decode, including NaN, infinity, zero, invalid operations,
 divide by zero and some FP-to-integer saturation cases, take three cycles.
-FP-to-integer range checks after rounding use the iterative path. For normal
+FP-to-integer range checks after rounding use the iterative path.
+Half-precision operations use the single-precision iteration counts. For normal
 operands:
 
 | Operation | Single | Double |
@@ -250,18 +251,22 @@ results NaN-boxed, with the upper 32 or 48 bits all ones. Integer results
 An improperly boxed single- or half-precision operand reads as the canonical
 NaN. FMV.X.H and FMV.X.W transfer the raw low bits with sign extension.
 
-Zfhmin supplies half-precision moves and conversions between H and S/D.
+Half-precision arithmetic, comparisons, classification, sign injection,
+rounding and integer conversions carry the operation of their single-precision
+form. `fp_shim` takes the format from bit `riscv_pkg::FpHalfFmtBit` of the
+issue's `jalr_imm`, which is instruction bit 26, and passes it to each unit as
+`i_half`. The units use it only with those operations. FMV.X.H, FMV.H.X, FLI.H
+and the conversions between formats have operations of their own.
+
 Widening H to S or D and S to D preserves every significand bit. Once
 normalized, even a source subnormal fits in the destination exponent range.
 The engine packs the result directly after rounding preparation, skipping
 the increment and carry check. Special values still finish in decode.
-Zfa supplies FLI.S/D (and FLI.H when `VECTOR` and `VectorZvfh` are enabled),
-FMINM/FMAXM.S/D, FROUND/FROUNDNX.S/D, FLEQ/FLTQ.S/D and FCVTMOD.W.D. FLI reads
-its constant index from the RS immediate and captures the constant with its
-operands. FROUND suppresses inexact; FROUNDNX reports it. FCVTMOD.W.D truncates,
-returns the sign-extended low 32 integer bits, and reports the flags of
-FCVT.W.D with RTZ. Scalar half-precision arithmetic is not implemented; it
-requires Zfh.
+Zfa supplies FLI, FMINM/FMAXM, FROUND/FROUNDNX and FLEQ/FLTQ in all three
+precisions, and FCVTMOD.W.D. FLI reads its constant index from the RS immediate
+and captures the constant with its operands. FROUND suppresses inexact; FROUNDNX
+reports it. FCVTMOD.W.D truncates, returns the sign-extended low 32 integer
+bits, and reports the flags of FCVT.W.D with RTZ.
 
 ## Result FIFO pops
 

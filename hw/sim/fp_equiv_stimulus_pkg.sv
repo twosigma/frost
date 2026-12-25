@@ -181,4 +181,81 @@ package fp_equiv_stimulus_pkg;
     if (neighbor != center + 1 && neighbor != center - 1) return 0;
     return 8'd1 << {d, is_fused(op), neighbor > center};
   endfunction
+
+  // ===========================================================================
+  // Half precision
+  // ===========================================================================
+  // riscv_pkg names an operation of these by its single-precision member and
+  // selects half precision with a separate format bit.
+  function automatic logic has_half(input riscv_pkg::instr_op_e op);
+    return op inside {
+      riscv_pkg::FADD_S, riscv_pkg::FSUB_S, riscv_pkg::FMUL_S, riscv_pkg::FDIV_S,
+      riscv_pkg::FSQRT_S, riscv_pkg::FMADD_S, riscv_pkg::FMSUB_S, riscv_pkg::FNMADD_S,
+      riscv_pkg::FNMSUB_S, riscv_pkg::FSGNJ_S, riscv_pkg::FSGNJN_S, riscv_pkg::FSGNJX_S,
+      riscv_pkg::FMIN_S, riscv_pkg::FMAX_S, riscv_pkg::FMINM_S, riscv_pkg::FMAXM_S,
+      riscv_pkg::FEQ_S, riscv_pkg::FLT_S, riscv_pkg::FLE_S, riscv_pkg::FLTQ_S,
+      riscv_pkg::FLEQ_S, riscv_pkg::FCLASS_S, riscv_pkg::FROUND_S, riscv_pkg::FROUNDNX_S,
+      riscv_pkg::FCVT_W_S, riscv_pkg::FCVT_WU_S, riscv_pkg::FCVT_L_S, riscv_pkg::FCVT_LU_S,
+      riscv_pkg::FCVT_S_W, riscv_pkg::FCVT_S_WU, riscv_pkg::FCVT_S_L, riscv_pkg::FCVT_S_LU
+    };
+  endfunction
+
+  // Name of the operation for the reference: FADD_H, FCVT_W_H, FCVT_H_W.
+  function automatic string ref_name(input riscv_pkg::instr_op_e op, input logic half);
+    string name;
+    name = op.name();
+    if (half) begin
+      if (name.substr(0, 6) == "FCVT_S_") name = {"FCVT_H_", name.substr(7, name.len() - 1)};
+      else name = {name.substr(0, name.len() - 2), "H"};
+    end
+    return name;
+  endfunction
+
+  // Half-precision operand: raw bits, or a forced zero/subnormal, inf/NaN or
+  // extreme-exponent field. box_raw leaves the upper 48 bits random (an
+  // improperly boxed register).
+  function automatic logic [63:0] shape_h(input logic [63:0] raw, input logic [3:0] class_sel,
+                                          input logic box_raw);
+    logic [15:0] h;
+    begin
+      h = raw[15:0];
+      case (class_sel)
+        4'd12:   h[14:10] = 5'd0;  // zero or subnormal
+        4'd13:   h[14:10] = 5'd31;  // infinity or NaN
+        4'd14:   h[14:10] = raw[20] ? 5'd30 : 5'd1;  // largest or smallest normal binade
+        default: ;
+      endcase
+      shape_h = {box_raw ? raw[63:16] ^ 48'h1234_5678_9ABC : 48'hFFFF_FFFF_FFFF, h};
+    end
+  endfunction
+
+  // Half-precision operands whose sum cancels all but the last places. The
+  // second term is the first one, or the truncated product, with the opposite
+  // effective sign and z[1:0] units away (0, +1, -1 or 0).
+  function automatic logic [191:0] near_cancel_h(input riscv_pkg::instr_op_e op,
+                                                 input logic [63:0] x, input logic [63:0] y,
+                                                 input logic [63:0] z);
+    logic [15:0] a, b, near;
+    logic [21:0] product;
+    logic subtract;
+    logic [4:0] exponent;
+    subtract = op inside {riscv_pkg::FSUB_S, riscv_pkg::FMSUB_S, riscv_pkg::FNMSUB_S};
+    a = x[15:0];
+    b = y[15:0];
+    if (is_fused(op)) begin
+      // Factors in [2^-7, 2), so the product is a normal number.
+      a[14:10] = 5'd8 + {2'b0, x[12:10]};
+      b[14:10] = 5'd8 + {2'b0, y[12:10]};
+      product = {1'b1, a[9:0]} * {1'b1, b[9:0]};
+      exponent = a[14:10] + b[14:10] - 5'd15 + {4'b0, product[21]};
+      near = {a[15] ^ b[15] ^ !subtract, exponent, product[21] ? product[20:11] : product[19:10]};
+    end else begin
+      near = {a[15] ^ !subtract, a[14:0]};
+    end
+    if (z[1:0] == 2'd1) near[14:0] = near[14:0] + 15'd1;
+    if (z[1:0] == 2'd2) near[14:0] = near[14:0] - 15'd1;
+    if (is_fused(op))
+      return {48'hFFFF_FFFF_FFFF, a, 48'hFFFF_FFFF_FFFF, b, 48'hFFFF_FFFF_FFFF, near};
+    return {48'hFFFF_FFFF_FFFF, a, 48'hFFFF_FFFF_FFFF, near, z};
+  endfunction
 endpackage

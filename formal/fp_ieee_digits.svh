@@ -174,8 +174,8 @@ end else if (K == 5) begin : g_hex
   // the extra bit catches underflow. No product by a symbolic quotient.
   `define DIV g_scalar.u
   localparam int N = W == 64 ? 14 : 7;
-  wire [W-1:0] a = W == 32 && !(&x[63:32]) ? Nan : x[W-1:0];
-  wire [W-1:0] b = W == 32 && !(&y[63:32]) ? Nan : y[W-1:0];
+  wire [W-1:0] a = boxed(x) ? x[W-1:0] : Nan;
+  wire [W-1:0] b = boxed(y) ? y[W-1:0] : Nan;
   wire special = !a[W-2:0] || !b[W-2:0] || &a[F+:E] || &b[F+:E];
   wire norm = !a[F+:E] || !b[F+:E];
   wire [6:0] start = 4 + norm;
@@ -232,10 +232,13 @@ end else if (K == 5) begin : g_hex
                     else assert (`DIV.state == 2);
     end
     if (cycle >= 2 && cycle < finish) begin
-      assert ({`DIV.a_q, `DIV.b_q, `DIV.is_d, `DIV.rm_q, `DIV.sign_q} == {x, y, W == 64, rm, neg});
-      if (cycle >= 3)
+      assert ({`DIV.a_q, `DIV.b_q, `DIV.is_d, `DIV.is_h, `DIV.rm_q} ==
+              {x, y, W == 64, W == 16, rm});
+      if (cycle >= 3) begin
+        assert (`DIV.sign_q == neg);
         assert ({`DIV.sp_nan_q,`DIV.sp_inf_q,`DIV.sp_zero_q,`DIV.sp_dz_q,`DIV.sp_nv_q} ==
                 {`DIV.sp_nan,`DIV.sp_inf,`DIV.sp_zero,`DIV.sp_dz,`DIV.sp_nv});
+      end
     end
     if (!special && cycle >= 3 && cycle < finish) begin
       assert (int'(`DIV.exp_diff_q) == ba - bb);
@@ -263,9 +266,10 @@ end else if (K == 5) begin : g_hex
       end
       if (cycle == finish - 1) begin
         assert (int'(`DIV.r_e) == ec + B);
-        assert (`DIV.r_tiny == (e + int'(precision[P]) < 1 - B));
-        assert (`DIV.nx == nx);
-        assert (mantissa == (`DIV.r_m >> (53 - P)) + 65'(`DIV.inc));
+        // Half precision has its own rounding of the shifted significand.
+        assert ((W == 16 ? `DIV.h_tiny : `DIV.r_tiny) == (e + int'(precision[P]) < 1 - B));
+        assert ((W == 16 ? `DIV.h_nx : `DIV.nx) == nx);
+        assert (mantissa == (`DIV.r_m >> (53 - P)) + 65'(W == 16 ? `DIV.h_inc : `DIV.inc));
       end
     end
   end

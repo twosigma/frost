@@ -5,7 +5,7 @@ end fetches and decodes up to two instructions per cycle. The back end renames
 them, parks them in reservation stations (RS) until their operands are ready,
 executes them out of order, and retires them in program order from a 32-entry
 reorder buffer (ROB), so exceptions stay precise. The core implements RV64GCBV
-plus Zicntr, Zihpm, Zicond, Zbc, Zbkb, Zbkc, Zbkx, Zfhmin, Zfa, Zihintpause,
+plus Zicntr, Zihpm, Zicond, Zbc, Zbkb, Zbkc, Zbkx, Zfh, Zfa, Zihintpause,
 Zihintntl, Zimop, Zcb, Zcmop, Zawrs, Zicboz, Zicbom, Zicbop, and the vector
 sub-extensions, profile properties, and supervisor extensions listed in the
 [ISA table](../../../../../README.md#supported-risc-v-extensions).
@@ -230,7 +230,7 @@ faults and SC results.
 | `INT_RS`   | 16 (`INT_RS_DEPTH`) | ALU ops including LUI and AUIPC, shifts, Zba/Zbb/Zbs/Zbkb/Zbkx, Zicond, conditional branches, JALR, CSR\*, ECALL, EBREAK, PAUSE (a NOP with no operands), Zimop, Zcmop, Zihintntl, Zawrs (`wrs.nto`/`wrs.sto`), Zicbop (`prefetch.*`), with `VECTOR=1` OP-V integer/mask/slide/OPFVV vector arithmetic (`VARITH` and `VARITH_X`), and the illegal-instruction and fetch-fault markers |
 | `MUL_RS`   | 4     | MUL/MULW/MULH\*/CLMUL/CLMULH/CLMULR/DIV\*/REM\*, and with `VECTOR=1` `vsetvli`, `vsetivli`, and `vsetvl` |
 | `MEM_RS`   | 8     | All loads and stores (INT and FP), AMO\*, LR.W, LR.D, SC.W, SC.D, FENCE.I, SFENCE.VMA, `cbo.zero`, `cbo.clean`, `cbo.flush`, `cbo.inval`, and `sinval.vma` |
-| `FP_RS`    | 6     | Every F, D, Zfhmin, and Zfa compute instruction: FADD/FSUB, FMUL, FMA (3-source), FDIV, FSQRT, FMIN/FMAX, FMINM/FMAXM, FEQ/FLT/FLE, FLEQ/FLTQ, FCVT\*, FCVTMOD.W.D, FROUND/FROUNDNX, FLI, FMV.{X.H,H.X,X.W,W.X,X.D,D.X}, FCLASS, FSGNJ\*, and the scalar operand of `VARITH_F` |
+| `FP_RS`    | 6     | Every F, D, Zfh, and Zfa compute instruction: FADD/FSUB, FMUL, FMA (3-source), FDIV, FSQRT, FMIN/FMAX, FMINM/FMAXM, FEQ/FLT/FLE, FLEQ/FLTQ, FCVT\*, FCVTMOD.W.D, FROUND/FROUNDNX, FLI, FMV.{X.H,H.X,X.W,W.X,X.D,D.X}, FCLASS, FSGNJ\*, and the scalar operand of `VARITH_F` |
 | (none)     | n/a   | JAL, WFI, MRET, SRET, DRET, FENCE, `sfence.w.inval`, `sfence.inval.ir`, and with `VECTOR=1` `VTOX`, `VTOF`, `VARITH_C`, `VLOAD`, and `VSTORE`: ROB (and VMT for `VLOAD`/`VSTORE`) only, no reservation-station entry |
 
 Dispatch checks MEM_RS capacity for both FENCE and FENCE.I. The wrapper

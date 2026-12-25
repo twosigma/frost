@@ -864,10 +864,13 @@ Vector instructions use class operations (`VARITH`, `VARITH_X`, `VARITH_F`,
 `VARITH_C`, `VTOX`, `VTOF`, `VLOAD`, `VSTORE`) alongside `VSETVLI`,
 `VSETIVLI`, and `VSETVL`, with `vec_unit` keeping its own per-tag instruction
 copy
-written at allocation from `from_id_to_ex.instruction`. Scalar floating-point
-compute operations are the next candidates for folding, as they differ by
-`funct7` and `rs2`, which the floating-point reservation station can carry in
-its unused immediate.
+written at allocation from `from_id_to_ex.instruction`. Half-precision
+arithmetic, comparisons, classification, sign injection, rounding and integer
+conversions use the single-precision operations, so FADD.H decodes to `FADD_S`.
+`fp_shim` reads the format from instruction bit 26, which FP_RS carries in
+`jalr_imm` (`riscv_pkg::FpHalfFmtBit`). The other scalar floating-point compute
+operations are the next candidates for folding, as they differ by `funct7` and
+`rs2`, which the same field holds.
 
 ## Address translation
 

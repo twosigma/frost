@@ -81,7 +81,7 @@ def build_and_run(
 ) -> str:
     """Build a program for Spike, run it, and return its console output."""
     if program == "vec_dot_fp" and extensions == SPIKE_EXTENSIONS:
-        # Match the scalar half subset used by FROST while retaining vector Zvfh.
+        # Match the scalar half subset in the program's Makefile and keep vector Zvfh.
         extensions = extensions.replace("_zfh_", "_zfhmin_")
     build = subprocess.run(
         [

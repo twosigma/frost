@@ -20,10 +20,12 @@
   One operation runs at a time.
 
   Directed vectors use i_ext_valid/o_ext_ready and take priority over the
-  xorshift generator enabled by i_gen_enable. The generator chooses F/D and
-  Zfhmin compute operations, rounding modes, and operand classes; correlated
+  xorshift generator enabled by i_gen_enable. The generator chooses F/D/Zfh
+  compute operations, rounding modes, and operand classes; correlated
   operands exercise cancellation, and conversions to half precision draw
-  operands around the half range and its rounding ties.
+  operands around the half range and its rounding ties. The format bit
+  i_ext_half, random for a generated vector, selects half precision beside an
+  operation with a half form. It must not affect any other operation.
 
   With i_kill_enable, cancel with kill or unit reset i_kill_delay cycles
   after start (zero is first decode, or a random 0..31 for generated vectors).
@@ -52,6 +54,7 @@ module fp_engine_equiv_harness #(
 
     input  logic        i_ext_valid,
     input  logic [ 7:0] i_ext_op,
+    input  logic        i_ext_half,
     input  logic [ 2:0] i_ext_rm,
     input  logic [63:0] i_ext_a,
     input  logic [63:0] i_ext_b,
@@ -62,31 +65,36 @@ module fp_engine_equiv_harness #(
     input logic       i_use_reset,
     input logic [9:0] i_kill_delay,
 
-    output logic        o_done,
-    output logic [31:0] o_vector_target,
-    output logic [31:0] o_near_count,
-    output logic [ 7:0] o_near_bins,
-    output logic [47:0] o_half_bins,
-    output logic [15:0] o_integer_bins,
-    output logic [63:0] o_vectors,
-    output logic [31:0] o_mismatches,
-    output logic [31:0] o_timeouts,
-    output logic [31:0] o_kills,
-    output logic [31:0] o_resets,
-    output logic [31:0] o_visible_done,
-    output logic [31:0] o_early_done,
-    output logic [31:0] o_sentinels,
-    output logic [63:0] o_starts,
-    output logic [63:0] o_completions,
-    output logic [ 7:0] o_last_kill_op,
-    output logic [ 9:0] o_last_kill_delay,
-    output logic [31:0] o_kill_leaks,
-    output logic [31:0] o_kill_stuck,
-    output logic [31:0] o_max_latency,
-    output logic [31:0] o_last_latency,
+    output logic         o_done,
+    output logic [ 31:0] o_vector_target,
+    output logic [ 31:0] o_near_count,
+    output logic [  7:0] o_near_bins,
+    output logic [ 47:0] o_half_bins,
+    output logic [ 15:0] o_integer_bins,
+    // Each half-precision operation in each rounding mode, and near
+    // cancellations of a sum (bit 0) and of a fused operation (bit 1).
+    output logic [159:0] o_half_op_bins,
+    output logic [  1:0] o_half_near_bins,
+    output logic [ 63:0] o_vectors,
+    output logic [ 31:0] o_mismatches,
+    output logic [ 31:0] o_timeouts,
+    output logic [ 31:0] o_kills,
+    output logic [ 31:0] o_resets,
+    output logic [ 31:0] o_visible_done,
+    output logic [ 31:0] o_early_done,
+    output logic [ 31:0] o_sentinels,
+    output logic [ 63:0] o_starts,
+    output logic [ 63:0] o_completions,
+    output logic [  7:0] o_last_kill_op,
+    output logic [  9:0] o_last_kill_delay,
+    output logic [ 31:0] o_kill_leaks,
+    output logic [ 31:0] o_kill_stuck,
+    output logic [ 31:0] o_max_latency,
+    output logic [ 31:0] o_last_latency,
 
     output logic        o_fail_valid,
     output logic [ 7:0] o_fail_op,
+    output logic        o_fail_half,
     output logic [ 2:0] o_fail_rm,
     output logic [63:0] o_fail_a,
     output logic [63:0] o_fail_b,
@@ -172,8 +180,8 @@ module fp_engine_equiv_harness #(
     endcase
   endfunction
 
-  // Zfhmin and Zfa operations, one vector in eight. The rounding operations
-  // appear more than once.
+  // Half-precision conversions and moves, and Zfa operations, one vector in
+  // eight. The rounding operations appear more than once.
   function automatic riscv_pkg::instr_op_e ext_op_at(input logic [4:0] idx);
     case (idx)
       5'd0: ext_op_at = riscv_pkg::FCVT_S_H;
@@ -301,24 +309,6 @@ module fp_engine_equiv_harness #(
 
   import fp_equiv_stimulus_pkg::*;
 
-  // Half-precision operand: raw bits, or a forced zero/subnormal, inf/NaN or
-  // extreme-exponent field. box_raw leaves the upper 48 bits random (an
-  // improperly boxed register).
-  function automatic logic [63:0] shape_h(input logic [63:0] raw, input logic [3:0] class_sel,
-                                          input logic box_raw);
-    logic [15:0] h;
-    begin
-      h = raw[15:0];
-      case (class_sel)
-        4'd12:   h[14:10] = 5'd0;  // zero or subnormal
-        4'd13:   h[14:10] = 5'd31;  // infinity or NaN
-        4'd14:   h[14:10] = raw[20] ? 5'd30 : 5'd1;  // largest or smallest normal binade
-        default: ;
-      endcase
-      shape_h = {box_raw ? raw[63:16] ^ 48'h1234_5678_9ABC : 48'hFFFF_FFFF_FFFF, h};
-    end
-  endfunction
-
   // Walk both signs, both retained parities, and the predecessor, tie
   // and successor in normal and subnormal half intervals. The guard moves
   // left by one place for every binade below -14. At -25 the hidden bit
@@ -421,6 +411,7 @@ module fp_engine_equiv_harness #(
   } phase_e;
   typedef struct packed {
     riscv_pkg::instr_op_e op;
+    logic half;  // the format bit, with no meaning beside some operations
     logic [2:0] rm;
     logic [63:0] a, b, c;
   } request_t;
@@ -443,12 +434,14 @@ module fp_engine_equiv_harness #(
 
   // Generated vector
   riscv_pkg::instr_op_e gen_op;
-  logic gen_d;
+  logic gen_d, gen_half, gen_h;
   logic [63:0] gen_a, gen_b, gen_c;
   logic [11:0] gen_prod_exp;
   always_comb begin
     gen_op = (rnd_e[63:61] == 3'b111) ? ext_op_at(rnd_e[60:56]) : op_at(rnd_e[5:0]);
-    gen_d  = op_is_double_src(gen_op);
+    gen_d = op_is_double_src(gen_op);
+    gen_half = rnd_d[48];
+    gen_h = gen_half && has_half(gen_op);
     if (op_has_int_src(gen_op)) begin
       gen_a = shape_int(rnd_a, rnd_e[11:8]);
     end else if (op_is_half_src(gen_op)) begin
@@ -495,10 +488,30 @@ module fp_engine_equiv_harness #(
     );
     if (cancel_class(gen_op, rnd_e))
       {gen_a, gen_b, gen_c} = near_cancel(gen_op, gen_d, rnd_a, rnd_b, rnd_c);
+    if (gen_h) begin
+      if (!op_has_int_src(gen_op))
+        gen_a = shape_h(rnd_a, rnd_e[11:8], rnd_e[30] && rnd_e[31] && rnd_e[32]);
+      // Integers of at most 18 bits, on both sides of the largest half.
+      else if (rnd_e[40]) gen_a = 64'($signed(rnd_a[17:0]) >>> rnd_a[22:20]);
+      gen_b = shape_h(rnd_b, rnd_e[15:12], rnd_e[33] && rnd_e[34] && rnd_e[35]);
+      gen_c = shape_h(rnd_c, rnd_e[19:16], rnd_e[36] && rnd_e[37] && rnd_e[38]);
+      if (cancel_class(gen_op, rnd_e))
+        {gen_a, gen_b, gen_c} = near_cancel_h(gen_op, rnd_a, rnd_b, rnd_c);
+    end
   end
 
+  logic [2:0] gen_rm;
+  assign gen_rm = (rnd_d[2:0] > 3'd4) ? {1'b0, rnd_d[4:3]} : rnd_d[2:0];
+
+  // Position of an operation among the 32 with a half form.
+  function automatic logic [4:0] half_op_index(input riscv_pkg::instr_op_e op);
+    half_op_index = 0;
+    for (int k = 0; k < 256; k++)
+    if (k < int'(op) && has_half(riscv_pkg::instr_op_e'(k))) half_op_index++;
+  endfunction
+
   logic [7:0] near_bins;
-  assign near_bins = cancel_class(
+  assign near_bins = !gen_h && cancel_class(
       gen_op, rnd_e
   ) ? cancel_bin(
       gen_op, gen_d, gen_a, gen_b, gen_c
@@ -516,6 +529,8 @@ module fp_engine_equiv_harness #(
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
       o_integer_bins <= 0;
+      o_half_near_bins <= 0;
+      o_half_op_bins <= 0;
       o_half_bins <= 0;
       half_case[0] <= 0;
       half_case[1] <= 0;
@@ -525,9 +540,12 @@ module fp_engine_equiv_harness #(
           half_case[gen_d] <= half_case[gen_d] == 29 ? 0 : half_case[gen_d] + 1;
         o_half_bins <= o_half_bins | half_bin(gen_d, gen_a);
       end
-      if (gen_op inside {riscv_pkg::FCVT_W_S, riscv_pkg::FCVT_WU_S, riscv_pkg::FCVT_L_S,
-          riscv_pkg::FCVT_LU_S, riscv_pkg::FCVT_W_D, riscv_pkg::FCVT_WU_D,
-          riscv_pkg::FCVT_L_D, riscv_pkg::FCVT_LU_D})
+      if (gen_h) begin
+        o_half_op_bins[32*gen_rm+32'(half_op_index(gen_op))] <= 1'b1;
+        if (cancel_class(gen_op, rnd_e)) o_half_near_bins[is_fused(gen_op)] <= 1'b1;
+      end else if (gen_op inside {riscv_pkg::FCVT_W_S, riscv_pkg::FCVT_WU_S, riscv_pkg::FCVT_L_S,
+                   riscv_pkg::FCVT_LU_S, riscv_pkg::FCVT_W_D, riscv_pkg::FCVT_WU_D,
+                   riscv_pkg::FCVT_L_D, riscv_pkg::FCVT_LU_D})
         o_integer_bins <= o_integer_bins | integer_bin(gen_d, gen_a);
     end
   end
@@ -621,13 +639,16 @@ module fp_engine_equiv_harness #(
             use_reset_q <= i_use_reset;
             kill_delay_q <= (!i_ext_valid && i_kill_delay == 0) ? 10'(rnd_d[9:5]) : i_kill_delay;
             if (i_ext_valid) begin
-              cur <= '{riscv_pkg::instr_op_e'(i_ext_op), i_ext_rm, i_ext_a, i_ext_b, i_ext_c};
+              cur <= '{
+                  riscv_pkg::instr_op_e'(i_ext_op),
+                  i_ext_half,
+                  i_ext_rm,
+                  i_ext_a,
+                  i_ext_b,
+                  i_ext_c
+              };
             end else begin
-              cur.op <= gen_op;
-              cur.rm <= (rnd_d[2:0] > 3'd4) ? {1'b0, rnd_d[4:3]} : rnd_d[2:0];
-              cur.a  <= gen_a;
-              cur.b  <= gen_b;
-              cur.c  <= gen_c;
+              cur <= '{gen_op, gen_half, gen_rm, gen_a, gen_b, gen_c};
             end
             seq_state <= SEQ_LAUNCH;
           end
@@ -638,7 +659,15 @@ module fp_engine_equiv_harness #(
             longint unsigned r;
             int f;
             ref_known <= fp_softfloat_ref(
-                cur.op.name(), int'(cur.rm), cur.a, cur.b, cur.c, r, f
+                ref_name(
+                    cur.op, cur.half && has_half(cur.op)
+                ),
+                int'(cur.rm),
+                cur.a,
+                cur.b,
+                cur.c,
+                r,
+                f
             ) != 0;
             if (phase == SENTINEL && (r == ref_res || 5'(f) == ref_flg || cur.op == original.op))
               $fatal(1, "Indistinguishable cancellation sentinel");
@@ -663,6 +692,7 @@ module fp_engine_equiv_harness #(
               if (!o_fail_valid) begin
                 o_fail_valid <= 1'b1;
                 o_fail_op <= 8'(cur.op);
+                o_fail_half <= cur.half;
                 o_fail_rm <= cur.rm;
                 o_fail_a <= cur.a;
                 o_fail_b <= cur.b;
@@ -726,10 +756,11 @@ module fp_engine_equiv_harness #(
     live = cur;
     if (!eng_start) begin
       live.op = (cur.op == riscv_pkg::FADD_S) ? riscv_pkg::FMUL_D : riscv_pkg::FADD_S;
+      live.half = !cur.half;
       live.rm = (cur.rm == 4) ? 0 : cur.rm + 1'b1;
-      live.a  = ~cur.a;
-      live.b  = ~cur.b;
-      live.c  = ~cur.c;
+      live.a = ~cur.a;
+      live.b = ~cur.b;
+      live.c = ~cur.c;
     end
   end
 
@@ -738,6 +769,7 @@ module fp_engine_equiv_harness #(
       .i_rst_n    (unit_rst_n),
       .i_start    (eng_start && !is_div_op),
       .i_op       (live.op),
+      .i_half     (live.half),
       .i_rm       (live.rm),
       .i_src1     (live.a),
       .i_src2     (live.b),
@@ -756,6 +788,7 @@ module fp_engine_equiv_harness #(
         .i_rst_n (unit_rst_n),
         .i_start (eng_start && is_div_op),
         .i_op    (live.op),
+        .i_half  (live.half),
         .i_rm    (live.rm),
         .i_src1  (live.a),
         .i_src2  (live.b),

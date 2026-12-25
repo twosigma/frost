@@ -80,14 +80,46 @@
         "cbo.zero"
       ],
       "Zfh": [
+        "fadd_b1-",
+        "fadd_b3-",
+        "fclass",
         "fcvt.d.h",
-        "fcvt.h.d",
-        "fcvt.h.s",
+        "fcvt.h.",
+        "fcvt.l.h_b1-",
+        "fcvt.l.h_b24-",
+        "fcvt.l.h_b29-",
+        "fcvt.lu.h_b1-",
+        "fcvt.lu.h_b24-",
+        "fcvt.lu.h_b29-",
         "fcvt.s.h",
+        "fcvt.w.h_b1-",
+        "fcvt.w.h_b24-",
+        "fcvt.w.h_b29-",
+        "fcvt.wu.h_b1-",
+        "fcvt.wu.h_b24-",
+        "fcvt.wu.h_b29-",
+        "fdiv_b1-",
+        "fdiv_b3-",
+        "feq_b1-",
+        "fle_b1-",
         "flh",
-        "fmv.h.x",
-        "fmv.x.h",
-        "fsh"
+        "flt_b1-",
+        "fmadd_b3-",
+        "fmax_b1-",
+        "fmin_b1-",
+        "fmsub_b3-",
+        "fmul_b1-",
+        "fmul_b3-",
+        "fmv.",
+        "fnmadd_b3-",
+        "fnmsub_b3-",
+        "fsgnj",
+        "fsh",
+        "fsqrt_b1-",
+        "fsqrt_b20-",
+        "fsqrt_b9-",
+        "fsub_b1-",
+        "fsub_b3-"
       ]
     },
     "excludes": {
@@ -1652,9 +1684,10 @@
           "sites": "20",
           "companions": [
             "fs_off_test",
+            "zfh_test",
             "fp_engine_equiv"
           ],
-          "required": "Raw moves, boxing, H/D, sNaN flags and FS-enabled FADD.H/FCLASS.H denials",
+          "required": "Raw moves, boxing, H/S and H/D conversions, sNaN flags and FS gates",
           "additional": [
             "Zfh",
             "rv64uzfh/ldst.S"
@@ -1664,10 +1697,11 @@
           "sites": "31",
           "companions": [
             "fs_off_test",
+            "zfh_test",
             "fp_engine_equiv",
             "vec_fp_test_v256"
           ],
-          "required": "32 FLI values, round/NX, min/max and quiet comparisons, FCVTMOD.W.D RTZ vs rm=5, gated FLI.H",
+          "required": "32 FLI values, round/NX, min/max and quiet comparisons in H, S and D, FCVTMOD.W.D RTZ vs rm=5",
           "additional": [
             "F_Zfa",
             "D_Zfa",

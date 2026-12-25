@@ -15,7 +15,7 @@
  */
 
 /*
- * F/D, Zcd, Zfhmin and Zfa gates and enabled reserved neighbors.
+ * F/D, Zcd, Zfh and Zfa gates and enabled reserved neighbors.
  *
  * With FS Off every scalar FP instruction raises illegal-instruction (mcause 2,
  * mtval the instruction's bits) before it touches memory: an FP load reads
@@ -103,10 +103,15 @@ static void reset_records(void)
                          : "t0", "t1", "t2", "t3", "t4", "ft0", "memory");                         \
     } while (0)
 
+/* Print only failures while set. */
+static int quiet;
+
 static void report(const char *name, int ok)
 {
     if (!ok)
         g_ok = 0;
+    else if (quiet)
+        return;
     uart_printf("%s %s cause=%lx epc=%lx tval=%lx\n",
                 ok ? "[PASS]" : "[FAIL]",
                 name,
@@ -154,7 +159,23 @@ static int illegal_at(const char *trigger)
         report(name, ((state >> 13) & 3u) == ((dirty) ? 3u : 2u));                                 \
     } while (0)
 
-/* An Off unit would trap on all four words. Keep FS enabled and compare
+/* A half instruction traps with FS Off. It leaves FS Dirty when it writes an FP
+ * register, and an integer result does so only by raising a flag. */
+#define ONE_H 0xFFFFFFFFFFFF3C00ul
+#define SNAN_H 0xFFFFFFFFFFFF7C01ul
+#define HALF_TO_FP(insn)                                                                           \
+    do {                                                                                           \
+        EXTENSION_OFF("FS Off " insn, insn);                                                       \
+        EXTENSION_STATE("FS state " insn, insn, ONE_H, ONE_H, 1);                                  \
+    } while (0)
+#define HALF_TO_INT(insn)                                                                          \
+    do {                                                                                           \
+        EXTENSION_OFF("FS Off " insn, insn);                                                       \
+        EXTENSION_STATE("FS clean " insn, insn, ONE_H, ONE_H, 0);                                  \
+        EXTENSION_STATE("FS state " insn, insn, SNAN_H, ONE_H, 1);                                 \
+    } while (0)
+
+/* An Off unit would trap on every word. Keep FS enabled and compare
  * the actual destination and sticky flags at a known continuation. */
 #define ENABLED_WORD(label, raw, expected, cause)                                                  \
     do {                                                                                           \
@@ -350,7 +371,7 @@ int main(void)
                      : "t0", "t1", "t2", "t3", "t4", "ft0", "memory");
     report("J csrc sstatus FS then FLW", illegal_at(trig_j));
 
-    /* Zfhmin and Zfa use the same FS legality and retirement rules. */
+    /* Zfh and Zfa use the same FS legality and retirement rules. */
     EXTENSION_OFF("FS Off FLH", "flh ft0, 0(%0)");
     EXTENSION_OFF("FS Off FSH", "fsh ft0, 1(%0)");
     EXTENSION_OFF("FS Off FMV.X.H", "fmv.x.h t4, ft1");
@@ -409,12 +430,56 @@ int main(void)
         "FS clean fltq.d", "fltq.d t4, ft1, ft2", 0x3FF0000000000000ul, 0x3FF0000000000000ul, 0);
     EXTENSION_STATE(
         "FS clean FCVTMOD.W.D", "fcvtmod.w.d t4, ft1, rtz", 0x3FF0000000000000ul, 0ul, 0);
+
+    /* Report the half instructions as one line, plus one for each failure. */
+    int before_half = g_ok;
+    g_ok = 1;
+    quiet = 1;
+    HALF_TO_FP("fadd.h ft0, ft1, ft2");
+    HALF_TO_FP("fsub.h ft0, ft1, ft2");
+    HALF_TO_FP("fmul.h ft0, ft1, ft2");
+    HALF_TO_FP("fdiv.h ft0, ft1, ft2");
+    HALF_TO_FP("fsqrt.h ft0, ft1");
+    HALF_TO_FP("fmadd.h ft0, ft1, ft2, ft1");
+    HALF_TO_FP("fmsub.h ft0, ft1, ft2, ft1");
+    HALF_TO_FP("fnmsub.h ft0, ft1, ft2, ft1");
+    HALF_TO_FP("fnmadd.h ft0, ft1, ft2, ft1");
+    HALF_TO_FP("fsgnj.h ft0, ft1, ft2");
+    HALF_TO_FP("fsgnjn.h ft0, ft1, ft2");
+    HALF_TO_FP("fsgnjx.h ft0, ft1, ft2");
+    HALF_TO_FP("fmin.h ft0, ft1, ft2");
+    HALF_TO_FP("fmax.h ft0, ft1, ft2");
+    HALF_TO_FP("fminm.h ft0, ft1, ft2");
+    HALF_TO_FP("fmaxm.h ft0, ft1, ft2");
+    HALF_TO_FP("fround.h ft0, ft1");
+    HALF_TO_FP("froundnx.h ft0, ft1");
+    HALF_TO_FP("fli.h ft0, 1.0");
+    HALF_TO_FP("fcvt.h.w ft0, zero");
+    HALF_TO_FP("fcvt.h.wu ft0, zero");
+    HALF_TO_FP("fcvt.h.l ft0, zero");
+    HALF_TO_FP("fcvt.h.lu ft0, zero");
+    HALF_TO_INT("feq.h t4, ft1, ft2");
+    HALF_TO_INT("flt.h t4, ft1, ft2");
+    HALF_TO_INT("fle.h t4, ft1, ft2");
+    HALF_TO_INT("fleq.h t4, ft1, ft2");
+    HALF_TO_INT("fltq.h t4, ft1, ft2");
+    HALF_TO_INT("fcvt.w.h t4, ft1");
+    HALF_TO_INT("fcvt.wu.h t4, ft1");
+    HALF_TO_INT("fcvt.l.h t4, ft1");
+    HALF_TO_INT("fcvt.lu.h t4, ft1");
+    EXTENSION_OFF("FS Off fclass.h", "fclass.h t4, ft1");
+    EXTENSION_STATE("FS clean fclass.h", "fclass.h t4, ft1", SNAN_H, ONE_H, 0);
+    quiet = 0;
+    report("half-precision instructions", g_ok);
+    g_ok &= before_half;
+
     EXTENSION_OFF("FS Off C.FLD", ".2byte 0x2000");
     EXTENSION_OFF("FS Off C.FSD", ".2byte 0xa000");
     EXTENSION_OFF("FS Off C.FLDSP", ".2byte 0x2402");
     EXTENSION_OFF("FS Off C.FSDSP", ".2byte 0xa022");
-    ENABLED_WORD("FS enabled FADD.H", 0x04208053, 0x1234, 2);
-    ENABLED_WORD("FS enabled FCLASS.H", 0xe40092d3, 0x1234, 2);
+    ENABLED_WORD("FS enabled FSQRT.H reserved rs2", 0x5c108053, 0x1234, 2);
+    ENABLED_WORD("FS enabled FCLASS.H reserved rs2", 0xe41092d3, 0x1234, 2);
+    ENABLED_WORD("FS enabled FCLASS.H", 0xe40092d3, 0x200, 11);
     ENABLED_WORD("FS enabled FCVTMOD RTZ", 0xc28092d3, 1, 11);
     ENABLED_WORD("FS enabled FCVTMOD rm5", 0xc280d2d3, 0x1234, 2);
     check_half_forwarding();

@@ -49,14 +49,14 @@ package riscv_pkg;
     OPC_MISC_MEM  = 7'b0001111,  // FENCE, FENCE.I (Zifencei)
     OPC_CSR       = 7'b1110011,
     OPC_AMO       = 7'b0101111,  // A extension (atomics)
-    // Shared F/D opcodes
+    // Shared F, D and Zfh opcodes
     OPC_LOAD_FP   = 7'b0000111,  // FLW, FLD, FLH, vector loads
     OPC_STORE_FP  = 7'b0100111,  // FSW, FSD, FSH, vector stores
-    OPC_FMADD     = 7'b1000011,  // FMADD.S/D
-    OPC_FMSUB     = 7'b1000111,  // FMSUB.S/D
-    OPC_FNMSUB    = 7'b1001011,  // FNMSUB.S/D
-    OPC_FNMADD    = 7'b1001111,  // FNMADD.S/D
-    OPC_OP_FP     = 7'b1010011,  // Scalar FP operations (S/D)
+    OPC_FMADD     = 7'b1000011,  // FMADD.S/D/H
+    OPC_FMSUB     = 7'b1000111,  // FMSUB.S/D/H
+    OPC_FNMSUB    = 7'b1001011,  // FNMSUB.S/D/H
+    OPC_FNMADD    = 7'b1001111,  // FNMADD.S/D/H
+    OPC_OP_FP     = 7'b1010011,  // Scalar FP operations (S/D/H)
     OPC_OP_V      = 7'b1010111,  // Vector configuration and element arithmetic
     OPC_OP_VE     = 7'b1110111   // Vector cryptographic element groups
   } opc_e;
@@ -913,8 +913,11 @@ package riscv_pkg;
   // Operations carry one enum member per operation across widths and CSR
   // source forms when width, sign or CSR operation travels in other fields
   // (scalar integer and FP loads and stores, LR/SC, AMO W/D pairs, CSR
-  // reg/imm forms). The unsigned 8-bit base bounds payload width and keeps
-  // values >=128 nonnegative.
+  // reg/imm forms). Half-precision arithmetic, comparisons, classification,
+  // sign injection, rounding and integer conversions (Zfh, and Zfa with Zfh)
+  // use the _S members; FpHalfFmtBit tells the two formats apart. The
+  // unsigned 8-bit base bounds payload width and keeps values >=128
+  // nonnegative.
   localparam int unsigned InstrOpWidth = 8;
   typedef enum bit [InstrOpWidth-1:0] {
     // base-ISA integer ops
@@ -1146,14 +1149,14 @@ package riscv_pkg;
     VLOAD,                      // V: every vector load form: translated at the ROB head once
                                 // older vector work drains; no RS
     VSTORE,                     // V: the same forms of stores; as VLOAD
-    // Zfhmin: half-precision moves and conversions (loads/stores use LOAD_FP/STORE_FP).
+    // Half-precision moves and format conversions (loads/stores use LOAD_FP/STORE_FP).
     FMV_X_H,                    // Move half bits to int reg (sign-extended)
     FMV_H_X,                    // Move int bits to half reg (NaN-boxed)
     FCVT_S_H,                   // Convert half to single
     FCVT_H_S,                   // Convert single to half
     FCVT_D_H,                   // Convert half to double
     FCVT_H_D,                   // Convert double to half
-    // Zfa with F and D (and FLI.H when VECTOR && VectorZvfh); D high-half moves need RV32.
+    // Zfa; the D high-half moves need RV32.
     FLI_S,                      // Load one of 32 single-precision constants
     FLI_D,                      // Load one of 32 double-precision constants
     FMINM_S,                    // Minimum, NaN if either operand is NaN
@@ -1177,7 +1180,7 @@ package riscv_pkg;
     VTOF,                       // V: vfmv.f.s, executed off the ROB head once source writes
                                 // drain; no reservation station
     VARITH_C,                   // Cryptographic element groups
-    FLI_H,                      // Zfa with Zvfh: load one of 32 half-precision constants
+    FLI_H,                      // Zfa: load one of 32 half-precision constants
     FCVT_S_BF16,                // Zfbfmin, exact widening
     FCVT_BF16_S,                // Zfbfmin, rounded narrowing
     // Zbkx (crossbar permutations): each element of rs2 selects an element of
@@ -1185,6 +1188,12 @@ package riscv_pkg;
     XPERM4,                     // Permute nibbles
     XPERM8                      // Permute bytes
   } instr_op_e;
+
+  // Instruction bit 26, the high bit of a scalar FP instruction's fmt field
+  // (00 S, 01 D, 10 H), as an index into its I-immediate, bits 31:20. Dispatch
+  // puts these bits in jalr_imm. fp_shim reads this one to select half
+  // precision for an operation with an _S member.
+  localparam int unsigned FpHalfFmtBit = 6;
 
   // Barrel-shifter controls decoded from operation bits:
   // {full_left, full_rotate, full_arithmetic, word_left, word_rotate,
@@ -2648,7 +2657,7 @@ package riscv_pkg;
   endfunction
 
   // The BF16 minimum extensions are independent. The MAC needs both.
-  // Binary16 arithmetic is independent of the always-present half transfers.
+  // Vector binary16 arithmetic is independent of the scalar Zfh, which is always present.
 `ifdef FROST_ZFBFMIN
   localparam int ZfbfminSetting = `FROST_ZFBFMIN;
 `else
@@ -3528,7 +3537,8 @@ package riscv_pkg;
     logic [XLEN-1:0]                  imm;
     logic                             use_imm;
     // JALR's 12-bit I-immediate for the execute-time target add, since imm
-    // carries its link address.  Unused by every other op.
+    // carries its link address. FP operations read their format from bit
+    // FpHalfFmtBit. Unused by every other op.
     logic [11:0]                      jalr_imm;
     // FP rounding mode
     logic [2:0]                       rm;
@@ -3571,7 +3581,7 @@ package riscv_pkg;
     logic [FLEN-1:0]                  src3_value;           // For FMA
     logic [XLEN-1:0]                  imm;                  // See rs_dispatch_t.imm
     logic                             use_imm;
-    logic [11:0]                      jalr_imm;             // JALR's I-immediate
+    logic [11:0]                      jalr_imm;             // See rs_dispatch_t.jalr_imm
     logic [2:0]                       rm;                   // Rounding mode
     // Direct branches use predicted_target_ok from ID. predicted_target
     // is valid only on INT port 0, read by stage2 tag from the side RAM

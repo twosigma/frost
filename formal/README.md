@@ -2401,20 +2401,19 @@ agree on outputs and next state, including the first cycle. The in-script
 comparisons hand `prim_twin_done.sv` (also opened with `free_undefined.ys`) to
 SymbiYosys after `equiv_status -assert`.
 
-The ID kill comparisons retain 1,072 paired free cells without vectors and
-1,156 with vectors (eight more paired cells than with BF16 disabled, in
-addition to the 32 shared conversion cells). Each form also has 210 or 256
-independent free cells, respectively, after opening the operand classifiers'
-undefined values, for 1,282 and 1,412 free cells per form. The scalar-operand
-classification adds only independent cells; the paired cells' names and widths
-remain unchanged. Both comparisons retain the 7,375-point floor and prove every
-point, including all eight stage outputs.
+The ID kill comparisons retain 1,128 paired free cells without vectors and
+1,212 with vectors (combining default-on BF16, scalar `Zfh`, and `Zbkx`). Each
+form also has 210 or 256 independent free cells, respectively, after opening
+the operand classifiers' undefined values, for 1,338 and 1,468 free cells per
+form. The scalar-operand classification adds only independent cells; the paired
+cells' names and widths remain unchanged. Both comparisons retain the
+7,395-point floor and prove every point, including all eight stage outputs.
 
 These counts hold for the default BF16 switches (`FROST_ZFBFMIN=1`,
 `FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1`,
 `FROST_VECTOR_BF16_ROLLING=0`). `fp_engine_twin` has 79 registers and
 `fp_engine_slim_twin` has 61 (with BF16 disabled, 60 and 42 registers, and
-1,064 / 1,148 paired free cells in `id_stage_kill_equiv`).
+1,064 / 1,148 paired free cells in `id_stage_kill_equiv` before `Zfh`/`Zbkx`).
 
 Every in-script comparison declares its two forms, register and free-cell
 counts, initial-value counts, primitive-cone floor and total point floor in
@@ -2991,7 +2990,7 @@ its execution after debug return.
 | `decoded_bundle_queue` | FIFO order and payload against an independent queue model, unbounded, at depths 4 and 2 (`prove_depth2`), with covers for bypass, full, wraparound, simultaneous push and pop, and flush of a nonempty queue. See below |
 | `dispatch_admission` | Bundle, slot-2, station and checkpoint admission equal the reference equations, and a firing slot 2 never reads FP source 3 (so done-repair channel 6 stays idle). Assumes only FP_RS ops read FP source 3, which `instr_operand_classifier` checks. `bmc_queued` and `bmc_queued_vector` use the CPU's slot-2 queue-valid contract with VECTOR disabled and enabled. The vector build also takes registered slot-1 station selects. All three tasks check station capacity against the encoded type, and that dispatch never sends a load or store while the load or store queue's registered full flag is set, or its for-2 flag when slot 1 also allocates there; both queues assume this. Each packet sent to MEM_RS has a free row, allocates a ROB entry in the same cycle and carries that entry's tag, which `rs_mem_progress` relies on |
 | `dispatch_station_bypass_copies` | The INT_RS, MUL_RS and MEM_RS bypass valid bits and tags equal the generic requests after one clock edge from any initial state. The proof keeps all six copy assertions and checks them without assumptions with depth-2 induction |
-| `instr_operand_classifier` | Decode's operand-class fields equal classification through the decoder's operation enum for every instruction bit pattern, injected NOPs, illegal flags, and fetch faults, without the vector unit (`bmc`) and with it (`vector_bmc`). `VARITH_F` uses FP_RS (`RS_FP`, `uses_fp_rs1=1`) to capture its renamed scalar operand through `fp_engine` on CDB slot 4 before vector execution; `VTOF` (`vfmv.f.s`) uses `RS_NONE` and completes through the vector unit with an f-register result. Vector FP arithmetic produces FP flags; only FP_RS ops read FP source 3; MOP decode matches the Zimop masks |
+| `instr_operand_classifier` | Decode's operand-class fields equal classification through the decoder's operation enum for every instruction bit pattern, injected NOPs, illegal flags, and fetch faults, without the vector unit (`bmc`) and with it (`vector_bmc`). `VARITH_F` uses FP_RS (`RS_FP`, `uses_fp_rs1=1`) to capture its renamed scalar operand through `fp_engine` on CDB slot 4 before vector execution; `VTOF` (`vfmv.f.s`) uses `RS_NONE` and completes through the vector unit with an f-register result. Vector FP arithmetic produces FP flags; only FP_RS ops read FP source 3; MOP decode matches the Zimop masks. On the scalar floating-point opcodes, the legal encodings of format `10` (H) are exactly those of Zfh, of Zfa with Zfh and, where the build has it, `fcvt.bf16.s`. Each arithmetic one selects the operation of its single-precision counterpart, and `FpHalfFmtBit` of the I-immediate marks the format |
 | `register_alias_table` | x0 is never renamed; a rename records its ROB tag; an INT commit clears a mapping only if the mapping still holds the committing tag; reset clears mappings and checkpoints; a full flush clears the checkpoints and, unless a checkpoint restore coincides, the mappings; a reclaim-all restore frees every checkpoint. Proved unboundedly by depth-3 induction (`prove`) alongside depth-6 `bmc` and depth-16 `cover` witnessing checkpoint-restore-on-full-flush, reclaim-all and tag-mismatch retention |
 | `flush_rat_bridge` | Eight-frame `bmc` and `cover` connect scalar `dispatch`, `early_misprediction_recovery`, `misprediction_flush_controller` and `register_alias_table` with the core's checkpoint ownership and age logic. An empty 32-entry ROB starts at an arbitrary tag. A sequence model retires up to two entries in order and presents a qualified early launch as a taken branch miss on a live, non-retiring checkpoint. The checks cover full-flush priority, blocked renames and saves, restore ID and owner, inactive reclaim-all, both individual frees, and the delayed mask. At commit the controller captures the occupied slots before individual frees. The `rat_checkpoint_restore` model uses the pool after those frees. The bridge checks the raw mask separately and compares its effect on occupied slots and the next CPU and RAT pools, including save priority on reuse. Witnesses include wrapped age comparisons, older recovery taking priority, held slot-2 training, a save on the mask edge and a conditional branch saving its checkpoint while its fall-through renames. The ROB and launch selection are modeled. Snapshot data and JAL staging are outside this bound. |
 | `rat_checkpoint_restore` | Register alias table coupled to a 32-entry circular ROB, per-allocation epoch toggle, 1-cycle pipelined commit bus, and 2-phase early and commit-time branch recovery, unbounded (`prove_int_active`, `prove_int_ckpt_lo`, `prove_int_ckpt_mid`, `prove_int_ckpt_hi`, `prove_fp_active`, `prove_fp_ckpt_lo`, `prove_fp_ckpt_mid`, `prove_fp_ckpt_hi`) against an epoch-free instruction-sequence oracle for symbolic-constant watched registers across all 31 non-zero INT registers, all 32 FP registers, and all 12 checkpoint slots (IDs 0-3, 4-7 and 8-11 per partition; the 4-bit ID is assumed below 12). All eight tasks are required: each checks its owning partition while assuming only the preceding cycle's assertion results, so a first failure remains admissible in its owning partition. Dynamic `x0` probe lookups report unrenamed zero; lowest-free checkpoint allocation and availability match pool occupancy (`cover`, depth 15, reaches `o_checkpoint_available == 0`, slot `11` allocation, slot-2 overlay save and early restore, restoration of an older tag after a fall-through rename, restoration of a live integer link after a younger rename to the same register, commit-time recovery clearing active rename state, and slot-2 FP commit clearing); slot-1 branch saves exclude a younger rename and slot-2 branch saves overlay a same-cycle slot-1 rename; early restores retain the jump’s own integer link and recover older unretired producers from the snapshot, and restore `o_ras_tos`, `o_ras_valid_count`, and the full `o_ras_top`; and dual-lane commits clear only matching tags. Assumes an initial reset and non-`x0` destination encoding. Unexplored inputs: watched lookups run only on `src1` ports; INT `src2` is checked only at `x0`; FP `src2` and `src3` are tied to `0`; register-file value passthrough is unchecked; a restore never coincides with `i_flush_all`; early restore selects live control-flow instructions with an integer destination or no destination; non-watched commits never name the watched register; recovery and free timing follow the harness's model of `cpu_ooo`; and `i_checkpoint_restore_reclaim_all` is free here whereas the core ties it to `0` (`misprediction_flush_controller`) |
@@ -3940,6 +3939,7 @@ Debug entry and synchronous exceptions have separate take rules.
 | `mul_adapter_grant` | With the real CDB arbiter, the MUL adapter's local grant and the always-granted MUL and MEM adapters produce the same completions and pending bits as stateful adapters, under arbitrary competing results, flushes, and tags; unbounded |
 | `mul_low_half` | The two-stage MULW multiplier returns the low 32 bits of the product two cycles after it takes the operands, for every operand pair. Operands and valid are free in every cycle, and reset is asserted in the first cycle and free after it. This covers back-to-back operations and shows that the latency depends on neither operand; the valid bit arrives with its product unless a reset clears it on the way. The proof writes each operand as `high * radix + low`, with a free `radix` assumed to be 2^16; the solver can then expand the product instead of comparing two multipliers bit by bit. Unbounded. The `*_mulw2` and `*_mulw2_cl2` tasks of `int_muldiv_shim` prove tag alignment, the busy rules and the sign-extended result around this unit |
 | `fp_engine_twin` | Compare the normalisation any-bit and partial-select LUTs with their portable form in both the default engine and the specialized pipelined-shim engine. Both forms open undefined values, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 60-second limit (see Primitive twins) |
+| `fp_engine_half` | Half-precision comparisons, minimum and maximum, sign injection, FCLASS and conversions from integers in the specialized pipelined-shim engine equal a reference that works on the binary16 fields and the integer's value: result, flags and completion cycle, for all operands with or without a correct NaN box and every rounding mode. Each operation is launched from an arbitrary engine state that reads idle, so the fixed depth covers every one of them. `fp_leaf_ieee_equiv` covers half-precision division, `fp16_fma_fold_equiv` the multiply-add pipeline, and the SoftFloat comparison in simulation every other operation |
 
 `divider` compares results with Verilog division at 8 bits, where division is
 cheap for the solver; the divider uses the same RTL at both widths. A start
@@ -5269,10 +5269,10 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_mask_bit_equiv` — One-bit scans, iota and ID versus the general SEW64 mask unit, including reseed and full length.
 - `vec_aes_group_equiv` — AES substitution, schedule, column transforms and four-stage ownership for every round encoding.
 - `vec_ghash_karatsuba_equiv` — Full carry-less products, Karatsuba before folding and both four- and five-stage return streams.
-- `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results.
-- `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO.
+- `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results in single and double precision.
+- `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO, without half-precision arithmetic.
 - `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, general and executor lanes, both VRF latencies and complete vector engine writeback.
-- `fp16_fma_fold_equiv` — FP16 through the shared multiply-add pipeline versus `vec_fma`, and unchanged FP32, FP64 and scalar results.
+- `fp16_fma_fold_equiv` — FP16 through the shared multiply-add pipeline versus `vec_fma`, FP16 in its scalar configuration versus the vector one, and unchanged FP32 and FP64 results in both.
 - `vec_f2f_widen_equiv` — One-stage FP16-to-FP32 and FP32-to-FP64 widening versus the `vec_f2f` converters.
 - `vec_ordered_sum_equiv` — Shared ordered-sum conversion, request timing and invalid flag versus one converter per format, and both adders.
 
@@ -5285,16 +5285,20 @@ design's. The caller proofs rely on the third: they check that a widening ordere
 sum holds its operands and rounding mode through the cycle that returns its
 result, and that no other request starts in that time.
 
-`fp16_fma_fold_equiv` has four parts. `half` follows one FP16 operation of any
+`fp16_fma_fold_equiv` has five parts. `half` follows one FP16 operation of any
 kind, rounding mode and operands through both units. It replaces the significand
 products with arbitrary values, equal on both sides, that satisfy the bounds
 `product` proves for the real multipliers. `wide` and `scalar` start from an
 arbitrary state and show that each of the seven stages, given equal inputs,
-leaves the vector F/D pipeline and the scalar pipeline as they were before FP16.
+leaves FP32 and FP64 in the vector pipeline and in the scalar one as they were
+before FP16. `scalar_fp16` shows in the same way that each stage of the scalar
+pipeline treats an FP16 operation on register values, boxed or not, as the
+vector configuration treats it on the lane's elements.
 
 `fp_engine_area_equiv` and `vec_fp_lane_dead_ff_equiv` compare against
 copies from before BF16. Every read in them sets the four BF16 switches to
-0, whatever the package defaults are.
+0, whatever the package defaults are. The copies have no half-precision
+arithmetic, so `fp_engine_area_equiv` excludes it.
 
 Scalar `cpu_ooo` proofs that disable the vector unit also pin the three vector
 BF16 switches to `0` and leave `FROST_ZFBFMIN` at the package default (`1`).
@@ -5314,7 +5318,7 @@ unresolved.
 | Target | Scope |
 | --- | --- |
 | `bf16_decode_equiv` | Both decoders, all words, independent intervals at three vector lengths, local and registered dispatch, CPU allocation through trap or retirement |
-| `bf16_off_equiv` | Baseline instruction and restart tables, scalar engine and two-lane executor. All profiles exclude `start && new_xperm` (`xperm4` and `xperm8`) and check those two encodings against separate expected decoder outcomes (original illegal, current legal as `XPERM4` or `XPERM8`; for example, `0x28004033` with `start=0` is checked and with `start=1` is excluded). Subject to that exclusion, the explicit off profile (all four BF16 switches set to 0) accepts every instruction word, and the enabled profiles (including `absent`, which exercises the default-on switches) additionally exclude, on every offer, prepared candidate and scalar start, the encodings their BF16 switches add. The inductions pair every register of the two copies. |
+| `bf16_off_equiv` | Baseline instruction and restart tables, scalar engine and two-lane executor. The baseline has no half-precision arithmetic or `Zbkx`, so every profile excludes scalar half-precision arithmetic encodings (`new_half`), excludes `start && new_xperm` (`xperm4` and `xperm8`), and checks those two `Zbkx` encodings against separate expected decoder outcomes (original illegal, current legal as `XPERM4` or `XPERM8`; for example, `0x28004033` with `start=0` is checked and with `start=1` is excluded). Subject to those exclusions, the explicit off profile (all four BF16 switches set to 0) accepts every other instruction word, and the enabled profiles (including `absent`, which exercises the default-on switches) additionally exclude, on every offer, prepared candidate and scalar start, the encodings their BF16 switches add. The inductions pair every register of the two copies. |
 | `bf16_convert_equiv` | Exact widening, independent precision and tininess rounding, low-bit residue classes, default (`EXTRA_PIPE = 4`) and zero-pad (`EXTRA_PIPE = 0`) standalone converters, scalar boxing, 4-cycle scalar latency and cancellation on kill with both scalar engine specializations |
 | `bf16_mac_equiv` | BF16 multiply-adds on the lane's direct path: operands, result, flags, fixed latency and contention with the older widening path |
 | `bf16_mac_pipe` | A single-precision multiply-add's answer from the lane's pipeline depends only on its own operands and rounding mode, whatever single- and double-precision operations surround it |

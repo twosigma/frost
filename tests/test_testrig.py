@@ -615,7 +615,7 @@ def prepare_inputs(
         shutil.rmtree(trace_dir, ignore_errors=True)
         fp_ext.write_tests(trace_dir, arguments.fp_ext, seed, arguments.test_length)
         print(
-            f"Wrote {arguments.fp_ext} scalar FP (F/D/Zfhmin/Zfa) tests from seed {seed} "
+            f"Wrote {arguments.fp_ext} scalar FP (F/D/Zfh/Zfa) tests from seed {seed} "
             f"(--seed {seed} regenerates them)",
             flush=True,
         )
@@ -1241,7 +1241,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--fp-ext",
         type=positive_count,
-        help="replay this many scalar FP (F, D, Zfhmin and Zfa) tests from verif/testrig/fp_ext.py",
+        help="replay this many scalar FP (F, D, Zfh and Zfa) tests from verif/testrig/fp_ext.py",
     )
     parser.add_argument(
         "--svinval",

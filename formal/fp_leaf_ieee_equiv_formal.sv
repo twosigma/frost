@@ -169,6 +169,7 @@ module fp_leaf_ieee_equiv_formal #(
         .i_rst_n(!rst),
         .i_start(go),
         .i_op(W == 64 ? riscv_pkg::FDIV_D : riscv_pkg::FDIV_S),
+        .i_half(W == 16),
         .i_rm(rm),
         .i_src1(x),
         .i_src2(y),
@@ -179,6 +180,11 @@ module fp_leaf_ieee_equiv_formal #(
         .o_flags(flags)
     );
   end
+
+  localparam logic [63:0] Box = W == 16 ? {{48{1'b1}}, 16'b0} : W == 32 ? {{32{1'b1}}, 32'b0} : 0;
+  function automatic logic boxed(input logic [63:0] v);
+    boxed = (v & Box) == Box;
+  endfunction
 
   function automatic logic [64:0] rounded(input logic [64:0] v, input integer shift,
                                           input logic tail, input logic neg,
@@ -211,10 +217,9 @@ module fp_leaf_ieee_equiv_formal #(
     integer ea, eb, e, s, ec, biased;
     a = ax[W-1:0];
     b = bx[W-1:0];
-    if (K == 5 && W == 32) begin
-      if (!(&ax[63:32])) a = W'(32'h7fc00000);
-      if (!(&bx[63:32])) b = W'(32'h7fc00000);
-    end
+    // A scalar register holds a narrow value below a box of ones.
+    if (K == 5 && !boxed(ax)) a = W'(Nan);
+    if (K == 5 && !boxed(bx)) b = W'(Nan);
     ea  = int'(a[F+:E]);
     eb  = int'(b[F+:E]);
     az  = !a[W-2:0];
@@ -306,7 +311,7 @@ module fp_leaf_ieee_equiv_formal #(
       end
     end
     z = 64'(r);
-    if (K == 5 && W == 32) z[63:32] = '1;
+    if (K == 5) z |= Box;
     if (K == 0) begin
       limit = 65'd1 << (IW - signed_int);
       s = 64 - ea;

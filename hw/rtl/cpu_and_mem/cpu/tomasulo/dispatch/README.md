@@ -172,6 +172,10 @@ never needs the PC:
 | JALR | The link address; the 12-bit offset travels in `jalr_imm` |
 | Fetch-fault pseudo-op | The xtval: the PC, or PC + 2 when only the second halfword of a page-straddling instruction faulted |
 
+`jalr_imm` holds the I-immediate bits of every instruction. `fp_shim` reads the
+half-precision format of an FP operation from it
+(`riscv_pkg::FpHalfFmtBit`).
+
 A conditional branch also gets `predicted_target_ok`: ID's comparison of its
 target with the prediction, from the same source as `predicted_target` (PD's
 target after a taken PD redirect, otherwise the RAS if it predicted, else the

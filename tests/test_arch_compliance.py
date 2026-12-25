@@ -119,8 +119,8 @@ EXTENSION_SUITES: dict[str, tuple[str, ...]] = {
     "F": ("rv64i_m", "rv32i_m"),
     "D": ("rv64i_m", "rv32i_m"),
     "Zvk": ("rv32i_m",),
-    # The Zfh tests live in rv32i_m and declare RV64 too.
-    "Zfh": ("rv32i_m",),
+    # rv64i_m/Zfh holds the 64-bit integer conversions.
+    "Zfh": ("rv64i_m", "rv32i_m"),
 }
 
 # The Zvk directory includes ShangMi as well as AES, SHA-2, GHASH and bit
@@ -211,7 +211,7 @@ SUPPORTED_EXTENSIONS = [
     "hints",
     # Zicboz's cbo.zero; the pinned suite has no RV64 Zicbom tests.
     "CMO",
-    # Zfa (F and D forms), and the Zfhmin subset of Zfh.
+    # Zfa (F and D forms), and Zfh.
     "F_Zfa",
     "D_Zfa",
     "Zfh",
@@ -235,17 +235,25 @@ EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
     "K": {"pack", "packh", "packw", "brev8", "xperm4", "xperm8"},
     "privilege": {"ebreak", "ecall", "misalign"},
     "CMO": {"cbo.zero"},
-    # Zfh supplies the Zfhmin tests (FLH/FSH, FMV.X.H/FMV.H.X, FCVT between H and
-    # S/D). Zfa_H checks FLI.H separately with Zvfh enabled.
+    # Zfh supplies the half-precision tests. Moves, loads, stores, FCLASS, sign
+    # injection and the conversions to half run in full. The other operations
+    # run their special-value (b1) and rounding (b3) sets; fused forms have b1
+    # only in nested directories. Conversions to integers add rounding near
+    # integers (b24, b29), and FSQRT significand patterns (b9, b20).
     "Zfh": {
         "flh",
         "fsh",
-        "fmv.x.h",
-        "fmv.h.x",
+        "fmv.",
+        "fclass",
+        "fsgnj",
         "fcvt.s.h",
-        "fcvt.h.s",
         "fcvt.d.h",
-        "fcvt.h.d",
+        "fcvt.h.",
+        *(f"fcvt.{i}.h_b{n}-" for i in ("w", "wu", "l", "lu") for n in (1, 24, 29)),
+        *(f"f{op}_b1-" for op in ("min", "max", "eq", "lt", "le")),
+        *(f"f{op}_b{n}-" for op in ("add", "sub", "mul", "div") for n in (1, 3)),
+        *(f"f{op}_b3-" for op in ("madd", "msub", "nmadd", "nmsub")),
+        *(f"fsqrt_b{n}-" for n in (1, 9, 20)),
     },
 }
 
@@ -2139,7 +2147,7 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
         assert all(files.values())
         assert (
             sum(len(src) for ext, src in files.items() if ext not in DDR_ONLY)
-            == {"bram": 673, "ddr": 352}[mem_config]
+            == {"bram": 717, "ddr": 396}[mem_config]
         )
         if mem_config == "ddr":
             check_source_inventory()
@@ -2169,7 +2177,7 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
                 for src in paths
             }
             routed = {SUITE_ROOT / name for name in extra}
-            assert len(ordinary | routed) == 378
+            assert len(ordinary | routed) == 422
             assert routed <= {
                 src
                 for ext in ("F", "D")

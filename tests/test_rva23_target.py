@@ -448,7 +448,7 @@ def test_profile_measurements_cover_the_matrix_and_ci_allowances() -> None:
         (
             "tests",
             "userspace_companions.rva23_u_edge.bindings.Zfhmin.additional.1",
-            "rv64uzfh/fadd.S",
+            "rv64uzfh/fsqrt.S",
             "missing riscv-tests companion",
         ),
         (

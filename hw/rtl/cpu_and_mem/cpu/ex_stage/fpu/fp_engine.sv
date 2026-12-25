@@ -15,11 +15,12 @@
  */
 
 /*
-  F/D floating-point engine with iterative arithmetic and dedicated fast paths,
-  plus the Zfhmin half-precision conversions and moves and the Zfa operations
-  (FLI, FMINM/FMAXM, FLEQ/FLTQ, FROUND/FROUNDNX, FCVTMOD.W.D). One operation
-  runs at a time. Optional Zfbfmin uses a separate converter under the
-  same start, kill and completion protocol.
+  F, D and Zfh floating-point engine with iterative arithmetic and dedicated
+  fast paths, including the Zfa operations (FLI, FMINM/FMAXM, FLEQ/FLTQ,
+  FROUND/FROUNDNX, FCVTMOD.W.D). i_half selects half precision for an i_op
+  that names a single-precision operation. One operation runs at a time.
+  Optional Zfbfmin uses a separate converter under the same start, kill and
+  completion protocol.
 
   Moves, comparisons, min/max, FCLASS and sign injection finish after capture
   and decode. Integer-to-FP conversions register magnitude, count leading zeros
@@ -33,21 +34,20 @@
     Q  56-bit quotient or root bits.
     E, EX  exponents of column 111 of R and X.
   one 113-bit adder, and shifts by one or eight columns. An operand's 53-bit
-  significand ({hidden, fraction}, single-precision fractions left-aligned)
-  loads at columns [111:59], so both precisions share the datapath and differ
-  only in iteration counts, exponent limits and the column where rounding
-  happens (59 for double, 88 for single). Rounding happens once, from R's full
-  contents, at the result precision. Half precision (Zfhmin) is a third
-  precision for format conversions. Its hidden bit loads at column 111 and
-  its ten fraction bits at [110:101]. It rounds at column 101. Widening H to S or D
-  and S to D skips the rounding increment and carry check after normalization.
+  significand ({hidden, fraction}, shorter fractions left-aligned) loads at
+  columns [111:59], so the three precisions share the datapath and differ only
+  in iteration counts, exponent limits and the column where rounding happens
+  (59 for double, 88 for single, 101 for half). Rounding happens once, from R's
+  full contents, at the result precision. Half precision uses the
+  single-precision iteration counts. Widening H to S or D and S to D skips the
+  rounding increment and carry check after normalization.
 
   In the full engine, multiply takes the 106-bit significand product from a pipelined DSP-tiled
   multiplier (dsp_tiled_multiplier_unsigned, 53 x 53) started in decode, and
   loads it into R normalized by one column when its top bit is clear. Divide
   is restoring radix 4: each step evaluates three subtractions in parallel
   (the integer divider's recurrence) on its own remainder register and
-  produces two quotient bits (28 steps for double, 14 for single). Square
+  produces two quotient bits (28 steps for double, 14 otherwise). Square
   root is non-restoring, one bit per step (56 or 27 bits). Add and FMA normalize
   both operands and align the one with the smaller exponent into its sticky
   column; the product keeps all 106 bits, so FMA rounds once. FP-to-integer
@@ -84,6 +84,10 @@ module fp_engine #(
     input logic                 [63:0] i_src3,
     // Zfa FLI: index of the constant (the instruction's rs1 field).
     input logic                 [ 4:0] i_fli_index = 5'd0,
+    // The operation is half precision where i_op names a single-precision one.
+    // The format conversions, bit moves and FLI ignore it: their i_op names
+    // every format.
+    input logic                        i_half = 1'b0,
 
     input logic i_kill,
 
@@ -107,9 +111,9 @@ module fp_engine #(
     CL_FMA,
     CL_DIV,
     CL_SQRT,
-    CL_F2F,     // FCVT.S.D, FCVT.D.S, and the Zfhmin FCVT.{S,D}.H, FCVT.H.{S,D}
-    CL_I2F,     // FCVT.{S,D}.{W,WU,L,LU}
-    CL_F2I,     // FCVT.{W,WU,L,LU}.{S,D}
+    CL_F2F,     // FCVT.S.D, FCVT.D.S, FCVT.{S,D}.H, FCVT.H.{S,D}
+    CL_I2F,     // FCVT.{S,D,H}.{W,WU,L,LU}
+    CL_F2I,     // FCVT.{W,WU,L,LU}.{S,D,H}
     CL_CMP,     // FEQ, FLT, FLE
     CL_MINMAX,
     CL_CLASS,
@@ -123,8 +127,8 @@ module fp_engine #(
     op_class_e  cls;
     logic       src_d;  // FP source operands are double precision
     logic       dst_d;  // FP result is double precision
-    logic       src_h;  // FP source operand is half precision (FCVT.*.H, FMV.X.H)
-    logic       dst_h;  // FP result is half precision (FCVT.H.*, FMV.H.X, FLI.H)
+    logic       src_h;  // FP source operands are half precision
+    logic       dst_h;  // FP result is half precision
     logic       neg_b;  // FSUB: negate operand 2
     logic       neg_p;  // FNMSUB, FNMADD: negate the product
     logic       neg_c;  // FMSUB, FNMADD: negate the addend
@@ -137,7 +141,7 @@ module fp_engine #(
     logic       alt;
   } op_dec_t;
 
-  function automatic op_dec_t decode_op(input riscv_pkg::instr_op_e op);
+  function automatic op_dec_t decode_op(input riscv_pkg::instr_op_e op, input logic half);
     op_dec_t d;
     d = '0;
     d.cls = CL_MVFX;
@@ -374,7 +378,7 @@ module fp_engine #(
         d.dst_d = 1'b1;
       end
 
-      // Zfhmin
+      // Half-precision conversions and moves
       riscv_pkg::FCVT_S_H: begin
         d.cls   = CL_F2F;
         d.src_h = 1'b1;
@@ -484,6 +488,16 @@ module fp_engine #(
         d.src_d = 1'b1;
       end
       default: ;
+    endcase
+    // Conversions between formats, bit moves (OPFVF transport among them) and
+    // FLI are complete above. The other classes take half precision from half.
+    case (d.cls)
+      CL_F2F, CL_MVXF, CL_MVFX: ;
+      default:
+      if (half && !d.src_d && !d.dst_d) begin
+        d.src_h = 1'b1;
+        d.dst_h = 1'b1;
+      end
     endcase
     decode_op = d;
   endfunction
@@ -714,6 +728,11 @@ module fp_engine #(
   // Zfa FLI constant, looked up at capture so the fast result path selects a register.
   logic [63:0] fli_q;
 
+  // Operands B and C are half precision only in half arithmetic. A conversion
+  // from half precision has one operand.
+  logic arith_h;
+  assign arith_h = dec_q.src_h && dec_q.dst_h;
+
   fp_class_t ca_q, cb_q, cc_q;
   logic signed [13:0] ea_q, eb_q, ec_q;
   logic f2i_over_q;  // F2I operand exponent above the integer range
@@ -792,7 +811,8 @@ module fp_engine #(
   // F2I: the integer range's top exponent. FROUND: one below the fraction
   // width, so f2i_over_q marks an operand that is already integral.
   logic signed [13:0] f2i_limit;
-  assign f2i_limit = (dec_q.cls == CL_RND) ? (dec_q.src_d ? 14'sd51 : 14'sd22) :
+  assign f2i_limit = (dec_q.cls == CL_RND) ?
+      (dec_q.src_d ? 14'sd51 : (dec_q.src_h ? 14'sd9 : 14'sd22)) :
       (dec_q.int_w ? 14'sd31 : 14'sd63);
 
   // ===========================================================================
@@ -909,14 +929,18 @@ module fp_engine #(
   // ===========================================================================
   // Significand multiplier
   // ===========================================================================
-  // Operands {hidden, fraction}, single-precision fractions left-aligned as in
+  // Operands {hidden, fraction}, shorter fractions left-aligned as in
   // the datapath, registered in ST_DEC1 and multiplied from ST_DEC2. Double:
   // R = a * b * 2^6. Single: a and b carry 29 low zero bits each, so
-  // R = a24 * b24 * 2^64, the columns the shift-and-add multiply produced. An
+  // R = a24 * b24 * 2^64, the columns the shift-and-add multiply produced.
+  // Half: 42 zero bits each, R = a11 * b11 * 2^90. An
   // improperly boxed operand is a NaN, whose product is never used.
   localparam int unsigned MulWidth = 53;
-  function automatic logic [MulWidth-1:0] mul_sig(input logic [62:0] v, input logic is_d);
-    mul_sig = is_d ? {v[62:52] != '0, v[51:0]} : {v[30:23] != '0, v[22:0], 29'b0};
+  function automatic logic [MulWidth-1:0] mul_sig(input logic [62:0] v, input logic is_d,
+                                                  input logic is_h);
+    if (is_d) mul_sig = {v[62:52] != '0, v[51:0]};
+    else if (is_h) mul_sig = {v[14:10] != '0, v[9:0], 42'b0};
+    else mul_sig = {v[30:23] != '0, v[22:0], 29'b0};
   endfunction
 
   logic [MulWidth-1:0] mul_a_q, mul_b_q;
@@ -934,8 +958,8 @@ module fp_engine #(
 
     always_ff @(posedge i_clk) begin
       if (state_q == ST_DEC1) begin
-        mul_a_q <= mul_sig(opa_q[62:0], dec_q.src_d);
-        mul_b_q <= mul_sig(opb_q[62:0], dec_q.src_d);
+        mul_a_q <= mul_sig(opa_q[62:0], dec_q.src_d, arith_h);
+        mul_b_q <= mul_sig(opb_q[62:0], dec_q.src_d, arith_h);
       end
     end
 
@@ -1341,9 +1365,8 @@ module fp_engine #(
   end
 
   fp_class_t ca_comb, cb_comb;
-  // No fast operation reads a half-precision operand: FMV.X.H moves raw bits.
-  assign ca_comb = classify(opa_q, dec_q.src_d, 1'b0);
-  assign cb_comb = classify(opb_q, dec_q.src_d, 1'b0);
+  assign ca_comb = classify(opa_q, dec_q.src_d, dec_q.src_h);
+  assign cb_comb = classify(opb_q, dec_q.src_d, dec_q.src_h);
 
   logic [9:0] fast_class_mask;
   always_comb begin
@@ -1372,13 +1395,13 @@ module fp_engine #(
       fast_sgnj_res = pack_fp(
         fast_sgnj_sign,
         field_exp(
-          opa_q, ca_comb.box_ok, 1'b0, 1'b0
+          opa_q, ca_comb.box_ok, 1'b0, dec_q.src_h
         ),
         field_frac(
-          opa_q, ca_comb.box_ok, 1'b0, 1'b0
+          opa_q, ca_comb.box_ok, 1'b0, dec_q.src_h
         ),
         1'b0,
-        1'b0
+        dec_q.dst_h
       );
     end
   end
@@ -1388,6 +1411,9 @@ module fp_engine #(
     if (dec_q.src_d) begin
       fast_mag_a = opa_q[62:0];
       fast_mag_b = opb_q[62:0];
+    end else if (dec_q.src_h) begin
+      fast_mag_a = {48'b0, opa_q[14:0]};
+      fast_mag_b = {48'b0, opb_q[14:0]};
     end else begin
       fast_mag_a = {32'b0, opa_q[30:0]};
       fast_mag_b = {32'b0, opb_q[30:0]};
@@ -1445,30 +1471,31 @@ module fp_engine #(
   logic [63:0] fast_minmax_res;
   always_comb begin
     if ((ca_comb.nan && cb_comb.nan) || (dec_q.alt && (ca_comb.nan || cb_comb.nan))) begin
-      fast_minmax_res = dec_q.dst_d ? 64'h7FF8_0000_0000_0000 : {32'hFFFF_FFFF, 32'h7FC0_0000};
+      fast_minmax_res = dec_q.dst_d ? 64'h7FF8_0000_0000_0000 :
+          (dec_q.dst_h ? 64'hFFFF_FFFF_FFFF_7E00 : 64'hFFFF_FFFF_7FC0_0000);
     end else if (fast_minmax_pick_b) begin
       fast_minmax_res = dec_q.dst_d ? opb_q : pack_fp(
         cb_comb.sign,
         field_exp(
-          opb_q, cb_comb.box_ok, 1'b0, 1'b0
+          opb_q, cb_comb.box_ok, 1'b0, dec_q.src_h
         ),
         field_frac(
-          opb_q, cb_comb.box_ok, 1'b0, 1'b0
+          opb_q, cb_comb.box_ok, 1'b0, dec_q.src_h
         ),
         1'b0,
-        1'b0
+        dec_q.dst_h
       );
     end else begin
       fast_minmax_res = dec_q.dst_d ? opa_q : pack_fp(
         ca_comb.sign,
         field_exp(
-          opa_q, ca_comb.box_ok, 1'b0, 1'b0
+          opa_q, ca_comb.box_ok, 1'b0, dec_q.src_h
         ),
         field_frac(
-          opa_q, ca_comb.box_ok, 1'b0, 1'b0
+          opa_q, ca_comb.box_ok, 1'b0, dec_q.src_h
         ),
         1'b0,
-        1'b0
+        dec_q.dst_h
       );
     end
   end
@@ -1544,15 +1571,53 @@ module fp_engine #(
     end
   end
 
+  // An integer is never below the half-precision normal range, but it can lie
+  // above it: from 2^16 on (lz < 48), or when it rounds up to 2^16.
+  logic [4:0] fast_i2f_h_exp;
+  logic fast_i2f_h_round_up, fast_i2f_h_inexact, fast_i2f_h_carry;
+  logic fast_i2f_h_overflow, fast_i2f_h_to_max;
+  logic [9:0] fast_i2f_h_frac;
+  always_comb begin
+    fast_i2f_h_exp = 5'(7'd78 - {1'b0, fast_i2f_lz_q});
+    fast_i2f_h_round_up = riscv_pkg::fp_compute_round_up(
+      rm_q,
+      fast_i2f_norm_q[52],
+      fast_i2f_norm_q[51],
+      |fast_i2f_norm_q[50:0],
+      fast_i2f_norm_q[53],
+      fast_i2f_sign
+    );
+    fast_i2f_h_inexact = |fast_i2f_norm_q[52:0];
+    {fast_i2f_h_carry, fast_i2f_h_frac} =
+        {1'b0, fast_i2f_norm_q[62:53]} + {10'b0, fast_i2f_h_round_up};
+    if (fast_i2f_h_carry) begin
+      fast_i2f_h_exp  = fast_i2f_h_exp + 5'd1;
+      fast_i2f_h_frac = '0;
+    end
+    fast_i2f_h_overflow = (fast_i2f_lz_q < 6'd48);
+    fast_i2f_h_to_max = (rm_q == riscv_pkg::FRM_RTZ) ||
+        ((rm_q == riscv_pkg::FRM_RDN) && !fast_i2f_sign) ||
+        ((rm_q == riscv_pkg::FRM_RUP) && fast_i2f_sign);
+  end
+
   logic [63:0] fast_i2f_res;
   riscv_pkg::fp_flags_t fast_i2f_flags;
   always_comb begin
     fast_i2f_flags = '0;
     if (fast_i2f_int == 64'd0) begin
-      fast_i2f_res = dec_q.dst_d ? 64'd0 : {32'hFFFF_FFFF, 32'd0};
+      fast_i2f_res = dec_q.dst_d ? 64'd0 :
+          (dec_q.dst_h ? 64'hFFFF_FFFF_FFFF_0000 : 64'hFFFF_FFFF_0000_0000);
     end else if (dec_q.dst_d) begin
       fast_i2f_res = {fast_i2f_sign, fast_i2f_d_exp, fast_i2f_d_frac};
       fast_i2f_flags.nx = fast_i2f_d_inexact;
+    end else if (dec_q.dst_h) begin
+      if (fast_i2f_h_overflow) begin
+        fast_i2f_res = {48'hFFFF_FFFF_FFFF, fast_i2f_sign, fast_i2f_h_to_max ? 15'h7BFF : 15'h7C00};
+      end else begin
+        fast_i2f_res = {48'hFFFF_FFFF_FFFF, fast_i2f_sign, fast_i2f_h_exp, fast_i2f_h_frac};
+      end
+      fast_i2f_flags.of = fast_i2f_h_overflow || (&fast_i2f_h_exp);
+      fast_i2f_flags.nx = fast_i2f_h_overflow || fast_i2f_h_inexact;
     end else begin
       fast_i2f_res = {32'hFFFF_FFFF, fast_i2f_sign, fast_i2f_s_exp, fast_i2f_s_frac};
       fast_i2f_flags.nx = fast_i2f_s_inexact;
@@ -1589,7 +1654,10 @@ module fp_engine #(
         fast_res = fast_minmax_res;
         fast_flags.nv = ca_comb.snan || cb_comb.snan;
       end
-      CL_I2F:  fast_res = dec_q.dst_d ? 64'd0 : {32'hFFFF_FFFF, 32'd0};
+      CL_I2F: begin  // a zero integer
+        fast_res = dec_q.dst_d ? 64'd0 :
+            (dec_q.dst_h ? 64'hFFFF_FFFF_FFFF_0000 : 64'hFFFF_FFFF_0000_0000);
+      end
       default: ;
     endcase
   end
@@ -2159,9 +2227,9 @@ module fp_engine #(
       end
 
       ST_DIV: if (ENABLE_FMA_DIV) begin
-        // Two quotient bits per step. The last single-precision step leaves
-        // its 28 bits left-aligned in Q, as double's 56 are, so the leading
-        // quotient bit lands at column 111 for both precisions.
+        // Two quotient bits per step. The last step of a single or half
+        // operation leaves its 28 bits left-aligned in Q, as double's 56 are,
+        // so the leading quotient bit lands at column 111 at every precision.
         cnt_d = cnt_q - 6'd1;
         if ((cnt_q == 6'd1) && !dec_q.src_d) q_d = {q_q[25:0], div_digit, 28'b0};
         else q_d = {q_q[53:0], div_digit};
@@ -2218,9 +2286,9 @@ module fp_engine #(
       end
 
       ST_QXFER: begin
-        // Quotient or root to R[111:56], the remainder as sticky. A
-        // single-precision root has 27 bits, at R[82:56]; a single-precision
-        // quotient is already left-aligned.
+        // Quotient or root to R[111:56], the remainder as sticky. A single or
+        // half root has 27 bits, at R[82:56]; its quotient is already
+        // left-aligned.
         b_sel   = B_QT;
         qt_b0   = rem_nz_q;
         r_sel   = R_SUM;
@@ -2394,7 +2462,7 @@ module fp_engine #(
 
   always_ff @(posedge i_clk) begin
     if (i_start && (state_q == ST_IDLE)) begin
-      dec_q <= decode_op(i_op);
+      dec_q <= decode_op(i_op, i_half);
       rm_q  <= i_rm;
       opa_q <= i_src1;
       opb_q <= i_src2;
@@ -2402,13 +2470,12 @@ module fp_engine #(
       fli_q <= fli_value(i_fli_index, i_op == riscv_pkg::FLI_D, i_op == riscv_pkg::FLI_H);
     end
     if (state_q == ST_DEC1) begin
-      // Only operand A can be half precision (the Zfhmin conversions).
       ca_q <= classify(opa_q, dec_q.src_d, dec_q.src_h);
-      cb_q <= ENABLE_FMA_DIV ? classify(opb_q, dec_q.src_d, 1'b0) : '0;
-      cc_q <= ENABLE_FMA_DIV ? classify(opc_q, dec_q.src_d, 1'b0) : '0;
+      cb_q <= ENABLE_FMA_DIV ? classify(opb_q, dec_q.src_d, arith_h) : '0;
+      cc_q <= ENABLE_FMA_DIV ? classify(opc_q, dec_q.src_d, arith_h) : '0;
       ea_q <= unbiased_exp(opa_q, dec_q.src_d, dec_q.src_h);
-      eb_q <= ENABLE_FMA_DIV ? unbiased_exp(opb_q, dec_q.src_d, 1'b0) : '0;
-      ec_q <= ENABLE_FMA_DIV ? unbiased_exp(opc_q, dec_q.src_d, 1'b0) : '0;
+      eb_q <= ENABLE_FMA_DIV ? unbiased_exp(opb_q, dec_q.src_d, arith_h) : '0;
+      ec_q <= ENABLE_FMA_DIV ? unbiased_exp(opc_q, dec_q.src_d, arith_h) : '0;
       f2i_over_q <= (unbiased_exp(opa_q, dec_q.src_d, dec_q.src_h) > f2i_limit);
       f2i_edge_q <= (unbiased_exp(opa_q, dec_q.src_d, dec_q.src_h) == f2i_limit);
     end

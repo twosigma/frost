@@ -181,7 +181,7 @@
           if (age == 0) begin \
             `FMA_R6(assume, GOLD, DUT) \
           end \
-          if (age == 1) begin \
+          if (age == 1 && KIND != 4) begin \
             `FMA_R7(assert, GOLD, DUT) \
           end \
         end \
@@ -206,12 +206,17 @@
 // FP16 is compared with the separate unit over a whole operation. The two
 // products are free there and assumed equal once their operands are shown to
 // agree; the product run proves that step on the real multipliers.
+//
+// The scalar unit gives the pipeline FP16 register values. One stage at a time,
+// they are compared with the lanes' configuration on the same elements, where a
+// value outside its box is the canonical NaN.
 module fp16_fma_fold_equiv_formal #(
     // 0 compares FP16 with vec_fma, 1 FP32 and FP64 with the earlier vector
-    // adapter, 2 the scalar configuration with the earlier pipeline, 3 the
-    // FP16 products.
+    // adapter, 2 FP32 and FP64 in the scalar configuration with the earlier
+    // pipeline, 3 the FP16 products, 4 FP16 in the scalar configuration with
+    // the lanes' configuration.
     parameter int KIND  = 0,
-    // For KIND 1 and 2, follows a whole operation instead of single stages.
+    // For KIND 1, 2 and 4, follows a whole operation instead of single stages.
     parameter bit WHOLE = 0
 ) (
     input logic i_clk,
@@ -435,8 +440,10 @@ module fp16_fma_fold_equiv_formal #(
       end
     end
   end else begin : g_wide
-    // The followed operation is not FP16. In the step runs it is the one that
-    // starts in stage s, and in the whole run the first input.
+    // The followed operation is FP16 for KIND 4 and another format for the
+    // others. In the step runs it is the one that starts in stage s, and in the
+    // whole run the first input.
+    localparam bit Half   = KIND == 4;
     localparam int Copies = WHOLE ? 1 : Depth;
     logic gold_valid, gold_double;
     logic [63:0] gold_result;
@@ -459,6 +466,28 @@ module fp16_fma_fold_equiv_formal #(
           .o_result(gold_result),
           .o_flags (gold_flags)
       );
+    end else if (Half) begin : g_lane_ref
+      function automatic logic [63:0] lane(input logic [63:0] v);
+        lane = {32'hFFFF_FFFF, vec_fp_format_pkg::half_fields((&v[63:16]) ? v[15:0] : 16'h7E00)};
+      endfunction
+      fp_fma_pipe #(
+          .BOXED_SOURCES(1'b1),
+          .ENABLE_FP16  (1'b1)
+      ) gold (
+          .i_clk,
+          .i_rst_n (!i_rst),
+          .i_valid,
+          .i_op    (i_scalar_op),
+          .i_rm,
+          .i_src1  (lane(i_a)),
+          .i_src2  (lane(i_b)),
+          .i_src3  (lane(i_c)),
+          .i_half,
+          .o_valid (gold_valid),
+          .o_result(gold_result),
+          .o_flags (gold_flags)
+      );
+      assign gold_double = 1'b0;
     end else begin : g_scalar_ref
       // Narrower than its box or not, a single-precision source reads as before.
       gold_fp_fma_pipe gold (
@@ -500,7 +529,7 @@ module fp16_fma_fold_equiv_formal #(
             .o_result(dut_result),
             .o_flags (dut_flags)
         );
-        // Both copies of the operation's FP16 tag, before and after the edge.
+        // Either copy of the operation's FP16 tag, before and after the edge.
         assign half_next = dut.half_q[s] || dut.u_pipe.g_half.half_q[s];
         if (s == 0) assign half_now = i_half;
         else assign half_now = dut.half_q[Before] || dut.u_pipe.g_half.half_q[Before];
@@ -513,7 +542,9 @@ module fp16_fma_fold_equiv_formal #(
           end
         end
       end else begin : g_scalar
-        fp_fma_pipe dut (
+        fp_fma_pipe #(
+            .ENABLE_FP16(1'b1)
+        ) dut (
             .i_clk,
             .i_rst_n (!i_rst),
             .i_valid,
@@ -527,38 +558,57 @@ module fp16_fma_fold_equiv_formal #(
             .o_result(dut_result),
             .o_flags (dut_flags)
         );
-        // This configuration ignores i_half.
-        assign half_now   = 1'b0;
-        assign half_next  = 1'b0;
+        // i_half beside a double-precision operation has no effect.
+        assign half_next = dut.g_half.half_q[s];
+        if (s == 0) assign half_now = dut.x0_half;
+        else assign half_now = dut.g_half.half_q[Before];
         assign dut_double = 1'b0;
-        `FMA_STEP(g_scalar_ref.gold, dut)
+        if (Half) begin : g_lane
+          `FMA_STEP(g_lane_ref.gold, dut)
+          // The FP16 tag and the FP16 sticky bits beside R6.
+          if (!WHOLE) begin : g_half_registers
+            always @(posedge i_clk) begin
+              if (age == 0 && s > 0) assume (g_lane_ref.gold.g_half.half_q[Before]);
+              if (age == 1) assert (g_lane_ref.gold.g_half.half_q[s]);
+              if (age == 0 && s == 6)
+                assume ({g_lane_ref.gold.g_half.r6_stk, g_lane_ref.gold.g_half.r6_xstk} ==
+                        {dut.g_half.r6_stk, dut.g_half.r6_xstk});
+              if (age == 1 && s == 5)
+                assert ({g_lane_ref.gold.g_half.r6_stk, g_lane_ref.gold.g_half.r6_xstk} ==
+                        {dut.g_half.r6_stk, dut.g_half.r6_xstk});
+            end
+          end
+        end else begin : g_earlier
+          `FMA_STEP(g_scalar_ref.gold, dut)
+        end
       end
       if (WHOLE) begin : g_whole
-        logic live;
-        logic [Depth:1] half_after;
+        logic live, unboxed_one;
+        logic [Depth:1] other_after;
         always @(posedge i_clk) begin
-          if (age == 0) assume (!i_half);
+          if (age == 0) assume (half_now == Half);
           if (age == 0) live <= i_valid && !i_rst;
           else if (i_rst) live <= 1'b0;
-          // A trailing FP16 operation is a valid one without i_double. The scalar
-          // pipeline has no i_double and ignores i_half, so there these samples
-          // only record changing inputs.
+          if (age == 0) unboxed_one <= !(&i_a[63:16]) && i_a[15:0] == 16'h3C00;
+          // A valid operation behind it: FP16, or for KIND 4 another format. The
+          // vector adapter has no FP16 operation with i_double.
           if (age != 0 && age <= Depth)
-            half_after[age] <= i_half && (KIND != 1 || (i_valid && !i_double));
+            other_after[age] <= i_valid && half_now != Half && !(KIND == 1 && i_double);
           if (age == Depth) begin
             assert (gold_valid == live && dut_valid == live);
-            cover (live && dut_flags == 5'b00001 && half_after[1]);
-            cover (live && dut_flags == 5'b00011 && half_after[1]);
-            cover (live && dut_flags == 5'b00101 && half_after[1]);
-            cover (live && dut_flags == 5'b10000 && half_after[1]);
-            // FP16 operations behind it in every stage.
-            cover (live && dut_flags == 0 && (&half_after[Depth-1:1]));
+            cover (live && dut_flags == 5'b00001 && other_after[1]);
+            cover (live && dut_flags == 5'b00011 && other_after[1]);
+            cover (live && dut_flags == 5'b00101 && other_after[1]);
+            cover (live && dut_flags == 5'b10000 && other_after[1]);
+            // Such operations behind it in every stage.
+            cover (live && dut_flags == 0 && (&other_after[Depth-1:1]));
+            if (Half) cover (live && dut_flags == 0 && unboxed_one && dut_result[15:0] == 16'h7E00);
           end
         end
       end else begin : g_edge
         always @(posedge i_clk) begin
-          if (age == 0) assume (!half_now);
-          if (age == 1) assert (!half_next);
+          if (age == 0) assume (half_now == Half);
+          if (age == 1) assert (half_next == Half);
           if (age == 1 && s == Depth - 1) begin
             assert (gold_valid == dut_valid && gold_double == dut_double);
             assert (dut_result == gold_result);

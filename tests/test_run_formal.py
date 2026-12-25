@@ -572,6 +572,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fp16_fma_fold_equiv", "wide_cover"): 1200,
     ("fp16_fma_fold_equiv", "scalar_bmc"): 1200,
     ("fp16_fma_fold_equiv", "scalar_cover"): 1200,
+    ("fp16_fma_fold_equiv", "scalar_fp16_bmc"): 1200,
+    ("fp16_fma_fold_equiv", "scalar_fp16_cover"): 1200,
     ("vec_f2f_widen_equiv", "bmc"): 600,
     ("vec_f2f_widen_equiv", "cover"): 600,
     ("vec_ordered_sum_equiv", "request_bmc"): 600,
@@ -4456,6 +4458,11 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover"),
     ),
     FormalTarget(
+        "fp_engine_half.sby",
+        "Half-precision comparisons, min/max, sign injection, FCLASS and integer sources in fp_engine against the binary16 definitions",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
         "fp_forward_wake.sby",
         "FP forward offers, ROB tag ownership and both station wakeup lanes in the wrapper",
         tasks=(
@@ -5233,6 +5240,8 @@ FORMAL_TARGETS = [
             "div32_cover",
             "estimate32_bmc",
             "estimate32_cover",
+            "scalar16_bmc",
+            "scalar16_cover",
             "scalar32_bmc",
             "scalar32_cover",
             "f64i32_bmc",
@@ -5380,7 +5389,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "fp16_fma_fold_equiv.sby",
-        "FP16 in the shared multiply-add pipeline against vec_fma, and unchanged FP32, FP64 and scalar arithmetic.",
+        "FP16 in the shared multiply-add pipeline against vec_fma, the scalar pipeline's FP16 against the vector one's, and unchanged FP32 and FP64 arithmetic in both.",
         tasks=(
             "half_bmc",
             "half_cover",
@@ -5390,6 +5399,8 @@ FORMAL_TARGETS = [
             "wide_cover",
             "scalar_bmc",
             "scalar_cover",
+            "scalar_fp16_bmc",
+            "scalar_fp16_cover",
         ),
     ),
     FormalTarget(
@@ -5822,6 +5833,8 @@ SBY_TASKS = [
     ("wide_cover", "wide cover"),
     ("scalar_bmc", "scalar bmc"),
     ("scalar_cover", "scalar cover"),
+    ("scalar_fp16_bmc", "scalar FP16 bmc"),
+    ("scalar_fp16_cover", "scalar FP16 cover"),
     ("request_bmc", "request bmc"),
     ("single_prove", "single prove"),
     ("single_cover", "single cover"),
@@ -5922,6 +5935,8 @@ SBY_TASKS = [
     ("div32_cover", "div32 cover"),
     ("estimate32_bmc", "estimate32 bmc"),
     ("estimate32_cover", "estimate32 cover"),
+    ("scalar16_bmc", "scalar16 integer oracle and digit induction"),
+    ("scalar16_cover", "scalar16 cover"),
     ("scalar32_bmc", "scalar32 integer oracle and digit induction"),
     ("scalar32_cover", "scalar32 cover"),
     ("f64i32_bmc", "f64i32 bmc"),
@@ -11302,6 +11317,7 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "div16_bmc": "prove",
     "div32_bmc": "prove",
     "div64_bmc": "prove",
+    "scalar16_bmc": "prove",
     "scalar32_bmc": "prove",
     "scalar64_bmc": "prove",
     "arbiter_default": "prove",
@@ -15983,7 +15999,7 @@ TWIN_COMPARISONS = {
     ),
     ("fp_engine_twin", "fp_engine_twin"): TwinComparison(
         primitive_points=43,
-        all_points=8166,
+        all_points=8187,
         top="fp_engine",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv "
@@ -15998,13 +16014,13 @@ TWIN_COMPARISONS = {
         ),
         registers=79,
         clock="i_clk",
-        gold_only_free=768,
-        gate_only_free=768,
+        gold_only_free=791,
+        gate_only_free=791,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("fp_engine_twin", "fp_engine_slim_twin"): TwinComparison(
         primitive_points=43,
-        all_points=4445,
+        all_points=4466,
         top="fp_engine",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv "
@@ -16019,8 +16035,8 @@ TWIN_COMPARISONS = {
         ),
         registers=61,
         clock="i_clk",
-        gold_only_free=451,
-        gate_only_free=451,
+        gold_only_free=468,
+        gate_only_free=468,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("store_queue_twin", "sq_twin"): TwinComparison(
@@ -16191,13 +16207,13 @@ TWIN_COMPARISONS = {
     ),
     ("id_stage_kill_equiv", "id_kill_equiv"): TwinComparison(
         primitive_points=None,
-        all_points=7375,
+        all_points=7395,
         top="id_stage",
         gold_inputs=(ID_KILL_READ, "chparam -set VECTOR 0 id_stage"),
         gate_inputs=(ID_KILL_READ, "chparam -set VECTOR 0 id_stage"),
         registers=2,
         clock="i_clk",
-        paired_free=1072,
+        paired_free=1128,
         gold_only_free=210,
         gate_only_free=210,
         name_free=True,
@@ -16209,13 +16225,13 @@ TWIN_COMPARISONS = {
     ),
     ("id_stage_kill_equiv", "id_kill_equiv_vector"): TwinComparison(
         primitive_points=None,
-        all_points=7375,
+        all_points=7395,
         top="id_stage",
         gold_inputs=(ID_KILL_READ, "chparam -set VECTOR 1 id_stage"),
         gate_inputs=(ID_KILL_READ, "chparam -set VECTOR 1 id_stage"),
         registers=2,
         clock="i_clk",
-        paired_free=1156,
+        paired_free=1212,
         gold_only_free=256,
         gate_only_free=256,
         name_free=True,

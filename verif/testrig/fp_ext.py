@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Scalar FP (F, D, Zfhmin and Zfa) traces compared with Sail.
+"""Scalar FP (F, D, Zfh and Zfa) traces compared with Sail.
 
 TestRIG does not report FP destinations, so every FP result is moved to an
 integer register with FMV.X.D (all 64 bits, NaN boxing included), and fflags is
@@ -41,12 +41,17 @@ BINARY_ARITH = {
     "fmul.d": (0x09, "d"),
     "fdiv.s": (0x0C, "s"),
     "fdiv.d": (0x0D, "d"),
+    "fadd.h": (0x02, "h"),
+    "fsub.h": (0x06, "h"),
+    "fmul.h": (0x0A, "h"),
+    "fdiv.h": (0x0E, "h"),
 }
 
 # Square root: name -> (funct7, precision).
 SQRTS = {
     "fsqrt.s": (0x2C, "s"),
     "fsqrt.d": (0x2D, "d"),
+    "fsqrt.h": (0x2E, "h"),
 }
 
 # Fused multiply-add (R4-type): name -> (opcode, fmt, precision).
@@ -59,6 +64,10 @@ FMA_OPS = {
     "fmsub.d": (0x47, 1, "d"),
     "fnmsub.d": (0x4B, 1, "d"),
     "fnmadd.d": (0x4F, 1, "d"),
+    "fmadd.h": (0x43, 2, "h"),
+    "fmsub.h": (0x47, 2, "h"),
+    "fnmsub.h": (0x4B, 2, "h"),
+    "fnmadd.h": (0x4F, 2, "h"),
 }
 
 # Sign injection: name -> (funct7, funct3, precision).
@@ -69,9 +78,12 @@ SIGN_INJ = {
     "fsgnj.d": (0x11, 0, "d"),
     "fsgnjn.d": (0x11, 1, "d"),
     "fsgnjx.d": (0x11, 2, "d"),
+    "fsgnj.h": (0x12, 0, "h"),
+    "fsgnjn.h": (0x12, 1, "h"),
+    "fsgnjx.h": (0x12, 2, "h"),
 }
 
-# FP-to-FP conversions (F, D and Zfhmin): name -> (funct7, rs2).
+# FP-to-FP conversions (F, D and Zfh): name -> (funct7, rs2).
 CONVERSIONS = {
     "fcvt.s.d": (0x20, 1),
     "fcvt.d.s": (0x21, 0),
@@ -91,6 +103,10 @@ FP_TO_INT = {
     "fcvt.wu.d": (0x61, 1, "d"),
     "fcvt.l.d": (0x61, 2, "d"),
     "fcvt.lu.d": (0x61, 3, "d"),
+    "fcvt.w.h": (0x62, 0, "h"),
+    "fcvt.wu.h": (0x62, 1, "h"),
+    "fcvt.l.h": (0x62, 2, "h"),
+    "fcvt.lu.h": (0x62, 3, "h"),
 }
 
 # Integer-to-FP conversions: name -> (funct7, rs2).
@@ -103,6 +119,10 @@ INT_TO_FP = {
     "fcvt.d.wu": (0x69, 1),
     "fcvt.d.l": (0x69, 2),
     "fcvt.d.lu": (0x69, 3),
+    "fcvt.h.w": (0x6A, 0),
+    "fcvt.h.wu": (0x6A, 1),
+    "fcvt.h.l": (0x6A, 2),
+    "fcvt.h.lu": (0x6A, 3),
 }
 
 # Zfa round-to-integer: name -> (funct7, rs2).
@@ -111,9 +131,11 @@ ROUNDS = {
     "froundnx.s": (0x20, 5),
     "fround.d": (0x21, 4),
     "froundnx.d": (0x21, 5),
+    "fround.h": (0x22, 4),
+    "froundnx.h": (0x22, 5),
 }
 
-# F/D min/max and Zfa NaN-propagating minm/maxm: name -> (funct7, funct3).
+# F/D/Zfh min/max and Zfa NaN-propagating minm/maxm: name -> (funct7, funct3).
 MINMAX = {
     "fmin.s": (0x14, 0),
     "fmax.s": (0x14, 1),
@@ -123,9 +145,13 @@ MINMAX = {
     "fmax.d": (0x15, 1),
     "fminm.d": (0x15, 2),
     "fmaxm.d": (0x15, 3),
+    "fmin.h": (0x16, 0),
+    "fmax.h": (0x16, 1),
+    "fminm.h": (0x16, 2),
+    "fmaxm.h": (0x16, 3),
 }
 
-# F/D comparisons and Zfa quiet comparisons: name -> (funct7, funct3).
+# F/D/Zfh comparisons and Zfa quiet comparisons: name -> (funct7, funct3).
 COMPARES = {
     "fle.s": (0x50, 0),
     "flt.s": (0x50, 1),
@@ -137,12 +163,18 @@ COMPARES = {
     "feq.d": (0x51, 2),
     "fleq.d": (0x51, 4),
     "fltq.d": (0x51, 5),
+    "fle.h": (0x52, 0),
+    "flt.h": (0x52, 1),
+    "feq.h": (0x52, 2),
+    "fleq.h": (0x52, 4),
+    "fltq.h": (0x52, 5),
 }
 
 # Classify: name -> (funct7, precision).
 CLASSIFIES = {
     "fclass.s": (0x70, "s"),
     "fclass.d": (0x71, "d"),
+    "fclass.h": (0x72, "h"),
 }
 
 # Scalar FP loads and stores: precision -> (funct3, alignment, int_store_f3, int_load_f3, names).
@@ -152,24 +184,14 @@ MEM_FORMS = {
     "d": (3, 8, 3, 3, ("sd", "fld", "fsd", "ld")),
 }
 
-# Unimplemented scalar Zfh encodings and scalar-absent FLI.H (illegal without Zfh or Zvfh).
-ILLEGAL_HALF_OPS = (
-    (
-        (0x02 << 25) | (2 << 20) | (1 << 15) | (0 << 12) | (2 << 7) | 0x53,
-        "fadd.h (Zfh)",
-    ),
-    (
-        (0x72 << 25) | (0 << 20) | (1 << 15) | (1 << 12) | (RES << 7) | 0x53,
-        "fclass.h (Zfh)",
-    ),
-    (
-        (0x7A << 25) | (1 << 20) | (0 << 15) | (0 << 12) | (5 << 7) | 0x53,
-        "fli.h (no Zfh/Zvfh)",
-    ),
-    (
-        (3 << 27) | (2 << 25) | (2 << 20) | (1 << 15) | (0 << 12) | (2 << 7) | 0x43,
-        "fmadd.h (Zfh)",
-    ),
+# Reserved neighbors of the half encodings: (funct7, rs2, funct3, rd, name).
+RESERVED_HALF_OPS = (
+    (0x2E, 1, 0, 2, "fsqrt.h with rs2=1"),
+    (0x22, 2, 0, 2, "fcvt.h.h"),
+    (0x62, 8, 1, RES, "fcvtmod.w.h"),
+    (0x72, 1, 1, RES, "fclass.h with rs2=1"),
+    (0x7A, 1, 1, 5, "fli.h with funct3=1"),
+    (0x16, 2, 4, 6, "fmin.h with funct3=4"),
 )
 
 
@@ -403,7 +425,7 @@ def _rounding(trace: Trace, rng: random.Random) -> int:
 def _one(trace: Trace, rng: random.Random) -> None:
     kind = rng.randrange(24)
     if kind in (0, 1):
-        # F/D binary arithmetic: FADD, FSUB, FMUL, FDIV.
+        # Binary arithmetic: FADD, FSUB, FMUL, FDIV.
         name = rng.choice(tuple(BINARY_ARITH))
         funct7, prec = BINARY_ARITH[name]
         _fp_source(trace, rng, 1, prec)
@@ -412,7 +434,7 @@ def _one(trace: Trace, rng: random.Random) -> None:
         trace.emit(op_fp(funct7, 2, 1, rm, 3), f"{name} f3, f1, f2, rm={rm}")
         trace.observe(3)
     elif kind == 2:
-        # F/D square root.
+        # Square root.
         name = rng.choice(tuple(SQRTS))
         funct7, prec = SQRTS[name]
         _fp_source(trace, rng, 1, prec)
@@ -420,7 +442,7 @@ def _one(trace: Trace, rng: random.Random) -> None:
         trace.emit(op_fp(funct7, 0, 1, rm, 3), f"{name} f3, f1, rm={rm}")
         trace.observe(3)
     elif kind in (3, 4):
-        # F/D fused multiply-add: FMADD, FMSUB, FNMSUB, FNMADD.
+        # Fused multiply-add: FMADD, FMSUB, FNMSUB, FNMADD.
         name = rng.choice(tuple(FMA_OPS))
         opcode, fmt, prec = FMA_OPS[name]
         _fp_source(trace, rng, 1, prec)
@@ -432,7 +454,7 @@ def _one(trace: Trace, rng: random.Random) -> None:
         )
         trace.observe(4)
     elif kind == 5:
-        # F/D sign injection: FSGNJ, FSGNJN, FSGNJX.
+        # Sign injection: FSGNJ, FSGNJN, FSGNJX.
         name = rng.choice(tuple(SIGN_INJ))
         funct7, funct3, prec = SIGN_INJ[name]
         _fp_source(trace, rng, 1, prec)
@@ -440,7 +462,7 @@ def _one(trace: Trace, rng: random.Random) -> None:
         trace.emit(op_fp(funct7, 2, 1, funct3, 4), f"{name} f4, f1, f2")
         trace.observe(4)
     elif kind in (6, 7):
-        # FP-to-FP conversions (F, D and Zfhmin).
+        # FP-to-FP conversions.
         name = rng.choice(tuple(CONVERSIONS))
         funct7, rs2 = CONVERSIONS[name]
         _fp_source(trace, rng, 1, {0: "s", 1: "d", 2: "h"}[rs2])
@@ -448,7 +470,7 @@ def _one(trace: Trace, rng: random.Random) -> None:
         trace.emit(op_fp(funct7, rs2, 1, rm, 2), f"{name} f2, f1, rm={rm}")
         trace.observe(2)
     elif kind in (8, 9):
-        # F/D FP-to-integer conversions.
+        # FP-to-integer conversions.
         name = rng.choice(tuple(FP_TO_INT))
         funct7, rs2, prec = FP_TO_INT[name]
         _fp_source(trace, rng, 1, prec)
@@ -456,7 +478,7 @@ def _one(trace: Trace, rng: random.Random) -> None:
         trace.emit(op_fp(funct7, rs2, 1, rm, RES), f"{name} x{RES}, f1, rm={rm}")
         trace.flags()
     elif kind in (10, 11):
-        # F/D integer-to-FP conversions.
+        # Integer-to-FP conversions.
         name = rng.choice(tuple(INT_TO_FP))
         funct7, rs2 = INT_TO_FP[name]
         trace.li(TMP, _int_operand(rng))
@@ -464,7 +486,7 @@ def _one(trace: Trace, rng: random.Random) -> None:
         trace.emit(op_fp(funct7, rs2, TMP, rm, 2), f"{name} f2, x{TMP}, rm={rm}")
         trace.observe(2)
     elif kind == 12:
-        # F/D/Zfhmin bitwise moves between integer and FP registers.
+        # Bitwise moves between integer and FP registers.
         _fp_source(trace, rng, 1, rng.choice("hsd"))
         move_x = rng.choice(((FMV_X_H, "fmv.x.h"), (FMV_X_W, "fmv.x.w")))
         trace.emit(op_fp(move_x[0], 0, 1, 0, RES), f"{move_x[1]} x{RES}, f1")
@@ -518,27 +540,24 @@ def _one(trace: Trace, rng: random.Random) -> None:
                     f"{fs_name} f4, misaligned {bad_off}(x{BASE_REG})",
                 )
     elif kind == 15:
-        # Zfa FLI.S / FLI.D.
+        # Zfa FLI.H / FLI.S / FLI.D.
         index = rng.randrange(32)
-        funct7 = rng.choice((FMV_W_X, FMV_D_X))
-        trace.emit(
-            op_fp(funct7, 1, index, 0, 5),
-            f"fli.{'s' if funct7 == FMV_W_X else 'd'} f5, {index}",
-        )
+        funct7, prec = rng.choice(((FMV_H_X, "h"), (FMV_W_X, "s"), (FMV_D_X, "d")))
+        trace.emit(op_fp(funct7, 1, index, 0, 5), f"fli.{prec} f5, {index}")
         trace.observe(5)
     elif kind in (16, 17):
-        # F/D FMIN/FMAX and Zfa FMINM/FMAXM.
+        # FMIN/FMAX and Zfa FMINM/FMAXM.
         name = rng.choice(tuple(MINMAX))
         funct7, funct3 = MINMAX[name]
         _fp_source(trace, rng, 1, name[-1])
         if rng.random() < 0.25:
-            trace.emit(op_fp(0x10 | (funct7 & 1), 1, 1, 0, 2), "fsgnj f2, f1, f1")
+            trace.emit(op_fp(0x10 | (funct7 & 3), 1, 1, 0, 2), "fsgnj f2, f1, f1")
         else:
             _fp_source(trace, rng, 2, name[-1])
         trace.emit(op_fp(funct7, 2, 1, funct3, 6), f"{name} f6, f1, f2")
         trace.observe(6)
     elif kind in (18, 19):
-        # F/D FEQ/FLT/FLE, Zfa FLEQ/FLTQ, and F/D FCLASS.
+        # FEQ/FLT/FLE, Zfa FLEQ/FLTQ, and FCLASS.
         if rng.random() < 0.2:
             name = rng.choice(tuple(CLASSIFIES))
             funct7, prec = CLASSIFIES[name]
@@ -567,7 +586,7 @@ def _one(trace: Trace, rng: random.Random) -> None:
         trace.flags()
     else:
         # Illegal traps: reserved static rm (5/6), DYN with frm 5..7,
-        # FCVTMOD.W.D with rm != RTZ, and unimplemented scalar Zfh / FLI.H.
+        # FCVTMOD.W.D with rm != RTZ, and reserved neighbors of the half encodings.
         choice = rng.randrange(4)
         rounded_pool = (
             tuple(CONVERSIONS.values())
@@ -591,19 +610,19 @@ def _one(trace: Trace, rng: random.Random) -> None:
                 "fcvtmod.w.d rm != rtz",
             )
         else:
-            for word, desc in rng.sample(ILLEGAL_HALF_OPS, 2):
-                trace.emit(word, f"illegal {desc}")
+            for funct7, rs2, funct3, rd, desc in rng.sample(RESERVED_HALF_OPS, 2):
+                trace.emit(op_fp(funct7, rs2, 1, funct3, rd), f"illegal {desc}")
 
 
 def write_tests(directory: Path, count: int, seed: int, length: int) -> list[Path]:
-    """Write reproducible scalar FP (F, D, Zfhmin, Zfa) traces of about *length* instructions."""
+    """Write reproducible scalar FP (F, D, Zfh, Zfa) traces of about *length* instructions."""
     rng = random.Random(seed)
     directory.mkdir(parents=True, exist_ok=True)
     paths = []
     for index in range(count):
         trace = Trace()
         trace.lines += [
-            f"# Scalar FP (F/D/Zfhmin/Zfa) test {index}, seed {seed}",
+            f"# Scalar FP (F/D/Zfh/Zfa) test {index}, seed {seed}",
             ".noshrink",
         ]
         # mstatus.FS = Dirty, and x9 = 0x8000_1000 in cached DDR.

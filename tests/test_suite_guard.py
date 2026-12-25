@@ -184,7 +184,7 @@ def test_pinned_union(tmp_path: Path) -> None:
         for c in suite_guard.inventory(suite)
         if c.outcome != "EXCLUDED"
     ]
-    assert len(expected) == 673 + 352 + 26 + 179 + 183 + 160
+    assert len(expected) == 717 + 396 + 26 + 189 + 193 + 170
     rows = []
     for case in expected:
         if case.suite == suite_guard.ISA:
@@ -426,24 +426,3 @@ def test_paged_family_requires_every_body(
     rows.pop()
     status, message = _run(monkeypatch, capsys, isa, *args)
     assert status == 1 and "missing" in message
-
-
-def test_half_load_store_allowlist(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Keep arithmetic out of both suite discovery and direct ISA execution."""
-    isa = test_riscv_tests
-    monkeypatch.setattr(isa, "ISA_DIR", tmp_path)
-    directory = tmp_path / "rv64uzfh"
-    directory.mkdir()
-    for name in ("ldst.S", "move.S", "fcvt.S"):
-        (directory / name).touch()
-    monkeypatch.setattr(
-        isa, "compile_isa_test", lambda *_: pytest.fail("built full Zfh")
-    )
-    for env in ("p", "v"):
-        assert isa.discover_isa_tests("rv64uzfh", "ddr", env) == [directory / "ldst.S"]
-        result = isa.run_single_isa_test(
-            directory / "move.S", "rv64uzfh", "verilator", "ddr", env
-        )
-        assert result.status == "FAIL" and "Zfhmin" in result.message

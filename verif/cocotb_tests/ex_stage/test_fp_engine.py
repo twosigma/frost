@@ -38,7 +38,7 @@ from ..fp_boundaries import (
     residual_cases,
     scalar_request,
 )
-from ..tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum
+from ..tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum, fp_operation
 
 CLOCK_PERIOD_NS = 10
 
@@ -163,6 +163,14 @@ INT_CORNERS = [
     1,
     2,
     3,
+    2047,  # the largest integer with 11 significant bits
+    2049,  # a half-precision tie
+    4098,
+    65504,  # the largest half
+    65519,
+    65520,  # rounds to half-precision infinity in RNE
+    65535,
+    65536,
     0x7FFF_FFFF,
     0x8000_0000,
     0xFFFF_FFFF,
@@ -202,17 +210,13 @@ INT_TO_FP_OPS = ["W", "WU", "L", "LU"]
 _INSTR_OPS = _parse_instr_op_enum()
 
 
-def op_value(name: str) -> int:
-    """Return the instr_op_e ordinal of *name*."""
-    return _INSTR_OPS[name]
-
-
 def _init_inputs(dut: Any) -> None:
     """Drive every harness input to a safe default."""
     dut.i_gen_enable.value = 0
     dut.i_seed.value = 0x0123_4567_89AB_CDEF
     dut.i_ext_valid.value = 0
     dut.i_ext_op.value = 0
+    dut.i_ext_half.value = 0
     dut.i_ext_rm.value = 0
     dut.i_ext_a.value = 0
     dut.i_ext_b.value = 0
@@ -240,7 +244,8 @@ def _failure_text(dut: Any) -> str:
     if not int(dut.o_fail_valid.value):
         return "no mismatch latched"
     return (
-        f"op={int(dut.o_fail_op.value)} rm={int(dut.o_fail_rm.value)} "
+        f"op={int(dut.o_fail_op.value)} half={int(dut.o_fail_half.value)} "
+        f"rm={int(dut.o_fail_rm.value)} "
         f"a=0x{int(dut.o_fail_a.value):016X} b=0x{int(dut.o_fail_b.value):016X} "
         f"c=0x{int(dut.o_fail_c.value):016X} "
         f"engine=0x{int(dut.o_fail_dut.value):016X}/"
@@ -271,7 +276,7 @@ class Injector:
         dut = self.dut
         assert int(dut.o_ext_ready.value), f"{op} presented while harness busy"
         start = int(dut.o_vectors.value)
-        dut.i_ext_op.value = op_value(op)
+        dut.i_ext_op.value, dut.i_ext_half.value = fp_operation(_INSTR_OPS, op)
         dut.i_ext_rm.value = rm
         dut.i_ext_a.value = a & MASK64
         dut.i_ext_b.value = b & MASK64
@@ -321,19 +326,24 @@ def _check_counters(dut: Any, expected_vectors: int | None = None) -> None:
 # ============================================================================
 @cocotb.test()
 async def test_directed_corners(dut: Any) -> None:
-    """Every operation on the corner operands at both precisions, every rounding mode."""
+    """Every operation on the corner operands at each precision, every rounding mode."""
     await setup(dut)
     inj = Injector(dut)
 
-    sp_ops = [box(v) for v in SP_CORNERS]
+    operands = {
+        "H": [box16(v) for v in HP_CORNERS],
+        "S": [box(v) for v in SP_CORNERS],
+        "D": DP_CORNERS,
+    }
+    resize = {"H": "FCVT_D_H", "S": "FCVT_D_S", "D": "FCVT_S_D"}
     for rm in ROUNDING_MODES:
-        for suffix, corners in (("S", sp_ops), ("D", DP_CORNERS)):
+        for suffix, corners in operands.items():
             for i, a in enumerate(corners):
                 for op in ONE_SOURCE_OPS:
                     await inj.run(f"{op}_{suffix}", rm, a)
                 for op in FP_TO_INT_OPS:
                     await inj.run(f"{op}_{suffix}", rm, a)
-                await inj.run("FCVT_D_S" if suffix == "S" else "FCVT_S_D", rm, a)
+                await inj.run(resize[suffix], rm, a)
                 for j, b in enumerate(corners):
                     # Every pair for the arithmetic ops; a subset for the rest.
                     ops = TWO_SOURCE_OPS if rm == 0 else TWO_SOURCE_OPS[:4]
@@ -346,6 +356,7 @@ async def test_directed_corners(dut: Any) -> None:
         for value in INT_CORNERS:
             for signed_value in (value, (-value) & MASK64):
                 for form in INT_TO_FP_OPS:
+                    await inj.run(f"FCVT_H_{form}", rm, signed_value)
                     await inj.run(f"FCVT_S_{form}", rm, signed_value)
                     await inj.run(f"FCVT_D_{form}", rm, signed_value)
 
@@ -365,8 +376,61 @@ async def test_directed_corners(dut: Any) -> None:
 
 
 # ============================================================================
-# Zfhmin: half-precision conversions and moves
+# Half precision: boxes, one-operand operations, conversions between formats
+# and moves
 # ============================================================================
+@cocotb.test()
+async def test_half_boxes(dut: Any) -> None:
+    """One zero among a half operand's upper 48 bits makes it the canonical NaN."""
+    await setup(dut)
+    inj = Injector(dut)
+    # A negative infinity and a signalling NaN: read without the box check,
+    # they would give another value, sign, class or NV flag.
+    operands = (box16(0xFC00), box16(0x7C01))
+    two = box16(hp(2.0))
+    for bit in range(16, 64):
+        for good in operands:
+            bad = good ^ (1 << bit)
+            for op in TWO_SOURCE_OPS + ["FMINM", "FMAXM", "FLEQ", "FLTQ"]:
+                await inj.run(f"{op}_H", 0, bad, two)
+                await inj.run(f"{op}_H", 0, two, bad)
+            for op in ONE_SOURCE_OPS + FP_TO_INT_OPS + ["FROUND", "FROUNDNX"]:
+                await inj.run(f"{op}_H", 0, bad)
+            fma = FMA_OPS[bit % len(FMA_OPS)]
+            for position in range(3):
+                sources = [two, two, two]
+                sources[position] = bad
+                await inj.run(f"{fma}_H", 0, *sources)
+
+    _check_counters(dut, inj.count)
+    dut._log.info("half-precision box vectors: %d", inj.count)
+
+
+@cocotb.test()
+async def test_half_unary(dut: Any) -> None:
+    """FSQRT.H, FROUND.H, FCLASS.H and FCVT to integers across the half range."""
+    await setup(dut)
+    inj = Injector(dut)
+    others = [f"{op}_H" for op in ("FROUND", "FROUNDNX", "FCLASS", *FP_TO_INT_OPS)]
+    # Seven has no factor in common with the number of rounding modes.
+    for i, h in enumerate(range(0, 1 << 16, 7)):
+        rm = ROUNDING_MODES[i % len(ROUNDING_MODES)]
+        await inj.run("FSQRT_H", rm, box16(h))
+        await inj.run(others[i % len(others)], rm, box16(h))
+
+    # Every binade from 2^-2 to 2^11, at integers, ties and their neighbors.
+    for exponent in range(13, 27):
+        for fraction in (0, 1, 0x100, 0x180, 0x1FF, 0x200, 0x201, 0x280, 0x300, 0x3FF):
+            for sign in (0, 0x8000):
+                h = box16(sign | (exponent << 10) | fraction)
+                for rm in ROUNDING_MODES:
+                    for op in others:
+                        await inj.run(op, rm, h)
+
+    _check_counters(dut, inj.count)
+    dut._log.info("half-precision one-operand vectors: %d", inj.count)
+
+
 def _half_boundary_singles() -> list[int]:
     """Single-precision patterns at the half range limits and rounding ties."""
     values = []
@@ -386,7 +450,7 @@ def _half_boundary_singles() -> list[int]:
 
 
 @cocotb.test()
-async def test_half_precision(dut: Any) -> None:
+async def test_half_conversions(dut: Any) -> None:
     """FCVT.{S,D}.H, FCVT.H.{S,D}, FMV.X.H and FMV.H.X against SoftFloat."""
     await setup(dut)
     inj = Injector(dut)
@@ -433,7 +497,7 @@ async def test_half_precision(dut: Any) -> None:
             await inj.run(op, 0, raw)
 
     _check_counters(dut, inj.count)
-    dut._log.info("half-precision vectors: %d", inj.count)
+    dut._log.info("half-precision conversion vectors: %d", inj.count)
 
 
 # ============================================================================
@@ -460,8 +524,9 @@ async def test_zfa(dut: Any) -> None:
         await inj.run("FLI_D", 0, index | 0xABCD_EF00)
         await inj.run("FLI_H", 0, index | 0x1234_5600)
 
+    hp_ops = [box16(v) for v in HP_CORNERS]
     sp_ops = [box(v) for v in SP_CORNERS]
-    for suffix, corners in (("S", sp_ops), ("D", DP_CORNERS)):
+    for suffix, corners in (("H", hp_ops), ("S", sp_ops), ("D", DP_CORNERS)):
         for a in corners:
             for b in corners:
                 for op in ("FMINM", "FMAXM", "FLEQ", "FLTQ"):
@@ -541,6 +606,18 @@ async def test_cancellation(dut: Any) -> None:
             "FMADD_S", rm, box(near_two_s), box(near_two_s), box(sp(-4.0) + k)
         )
         await inj.run("FSUB_S", rm, box(sa), box(sa + k))
+        # Half: b keeps five fraction bits so that the product is exact in half
+        # precision, and both factors lie in [0.5, 2).
+        ha = (rng.getrandbits(1) << 15) | rng.randrange(0x3800, 0x4000)
+        hb = (rng.getrandbits(1) << 15) | (rng.randrange(0x3800, 0x4000) & 0xFFE0)
+        ph = hp(
+            struct.unpack("<e", struct.pack("<H", ha))[0]
+            * struct.unpack("<e", struct.pack("<H", hb))[0]
+        )
+        for op, addend in (("FMADD", ph ^ 0x8000), ("FMSUB", ph), ("FNMSUB", ph)):
+            await inj.run(f"{op}_H", rm, box16(ha), box16(hb), box16(addend + k))
+        await inj.run("FSUB_H", rm, box16(ha), box16(ha + k))
+        await inj.run("FADD_H", rm, box16(ha), box16((ha ^ 0x8000) + k))
         # A tiny subtrahend far below the other operand.
         await inj.run("FSUB_S", rm, box(sa), box(rng.getrandbits(31) & 0x0FFF_FFFF))
         await inj.run("FSUB_D", rm, dp(a), rng.getrandbits(62) & 0x1FFF_FFFF_FFFF_FFFF)
@@ -572,15 +649,15 @@ async def test_mul_div_boundaries(dut: Any) -> None:
         for suffix, frac_bits, ebias, emax in (
             ("D", 52, 1023, 2046),
             ("S", 23, 127, 254),
+            ("H", 10, 15, 30),
         ):
 
             def pack(sign: int, exp_field: int, sig: int, fb: int = frac_bits) -> int:
+                width = {52: 64, 23: 32, 10: 16}[fb]
                 value = (
-                    (sign << (fb + 1 + (11 if fb == 52 else 8) - 1))
-                    | (exp_field << fb)
-                    | (sig & ((1 << fb) - 1))
+                    (sign << (width - 1)) | (exp_field << fb) | (sig & ((1 << fb) - 1))
                 )
-                return value if fb == 52 else box(value)
+                return value | (MASK64 ^ ((1 << width) - 1))
 
             sigs = _sig_patterns(rng, frac_bits + 1)
             for sa in sigs[:8]:
@@ -653,6 +730,11 @@ LATENCY_LIMITS = {
     "FDIV_D": 42,
     "FSQRT_S": 62,
     "FSQRT_D": 84,
+    "FADD_H": 16,
+    "FMUL_H": 11,
+    "FMADD_H": 18,
+    "FDIV_H": 28,
+    "FSQRT_H": 62,
 }
 
 
@@ -663,7 +745,7 @@ async def test_latency_table(dut: Any) -> None:
 
     inj = Injector(dut)
     operands = {
-        "H": (box16(hp(1.375)), 0, 0),
+        "H": (box16(hp(1.375)), box16(hp(3.0625)), box16(hp(-0.75))),
         "S": (box(sp(1.375)), box(sp(3.0625)), box(sp(-0.75))),
         "D": (dp(1.375), dp(3.0625), dp(-0.75)),
     }
@@ -709,6 +791,7 @@ async def test_conversion_limits(dut: Any) -> None:
         for value in INT_CORNERS:
             for k in (-1, 0, 1):
                 for form in INT_TO_FP_OPS:
+                    await inj.run(f"FCVT_H_{form}", rm, value + k)
                     await inj.run(f"FCVT_S_{form}", rm, value + k)
                     await inj.run(f"FCVT_D_{form}", rm, value + k)
 
@@ -722,7 +805,7 @@ async def test_fp_boundaries(dut: Any) -> None:
     await setup(dut)
     inj = Injector(dut)
     cases = conversion_cases(vector=False)
-    for width in (32, 64):
+    for width in (16, 32, 64):
         cases.extend(arithmetic_cases(width))
         cases.extend(residual_cases(width))
     coverage = Coverage(dut, cases)
@@ -769,6 +852,9 @@ async def test_random_sweep(dut: Any) -> None:
         assert int(dut.o_near_bins.value) == 0xFF
         assert int(dut.o_half_bins.value) == (1 << 48) - 1
         assert int(dut.o_integer_bins.value) == 0xFFFF
+        # Each half-precision operation in each rounding mode.
+        assert int(dut.o_half_op_bins.value) == (1 << 160) - 1
+        assert int(dut.o_half_near_bins.value) == 3
     dut._log.info(
         "random sweep vectors: %d (seed 0x%X, longest latency %d cycles)",
         target,
@@ -804,6 +890,8 @@ async def test_kill_leaves_no_residue(dut: Any) -> None:
         ("FCVT_S_H", box16(0x0001), 0, 0),
         ("FROUNDNX_D", dp(-2.5), 0, 0),
         ("FCVTMOD_W_D", dp(2.0**70 + 2.0**40), 0, 0),
+        ("FDIV_H", box16(hp(1.0)), box16(hp(3.0)), 0),
+        ("FSQRT_H", box16(hp(2.0)), 0, 0),
     ]
     if os.getenv("FROST_TEST_BF16"):
         vectors.extend(
@@ -828,7 +916,9 @@ async def test_kill_leaves_no_residue(dut: Any) -> None:
                 await inj.run(op, 0, a, b, c, cycles=KILL_VECTOR_CYCLES)
                 if int(counter.value) != before:
                     assert int(counter.value) == before + 1
-                    assert int(dut.o_last_kill_op.value) == op_value(op)
+                    assert (
+                        int(dut.o_last_kill_op.value) == fp_operation(_INSTR_OPS, op)[0]
+                    )
                     assert int(dut.o_last_kill_delay.value) == delay
                     dropped.append(delay)
                 if int(dut.o_visible_done.value) != done:

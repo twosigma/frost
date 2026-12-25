@@ -1626,7 +1626,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="fs_off_test",
         nic_mac_clocks=False,
         description=(
-            "F/D, Zcd, Zfhmin and Zfa FS legality, enabled reserved words, dirty state and halfword forwarding"
+            "F/D, Zcd, Zfh and Zfa FS legality, enabled reserved words, dirty state and halfword forwarding"
         ),
     ),
     "zicbop_test": CocotbRunConfig(
@@ -4452,6 +4452,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "flags and destinations on reserved modes"
         ),
     ),
+    "zfh_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="zfh_test",
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        description=(
+            "Zfh and Zfa half-precision results and flags against literals and "
+            "double-precision arithmetic, and dependent half, single and double "
+            "operations back to back"
+        ),
+    ),
     "fplat_probe": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -6073,13 +6085,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.fu_shims.test_fp_shim",
         hdl_toplevel_module="fp_shim",
         description=(
-            "FP fast-path latency, engine handoff, result tags, and flush handling"
+            "FP formats, fast-path latency, engine handoff, result tags, and flush handling"
         ),
     ),
     "fp_shim_pipe": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.fu_shims.test_fp_shim_pipe",
         hdl_toplevel_module="fp_shim",
-        description="FP tracker tags, forward wake, values and FIFO completion cycles",
+        description="FP formats, tracker tags, forward wake, values and FIFO completion cycles",
         unit_shard="e",
         verilator_extra_args=("--assert", "-GPIPELINE=1", "-GLAUNCH_SQUASH=1"),
     ),
@@ -6087,7 +6099,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.ex_stage.test_fp_engine",
         hdl_toplevel_module="fp_engine_equiv_harness",
         description=(
-            "F/D, Zfhmin and Zfa results and flags against their references, "
+            "F/D, Zfh and Zfa results and flags against their references, "
             "including cancellation, fused ties, conversion cuts, divide/sqrt residuals, latency limits "
             "and request tracking across kill, reset and replay"
         ),
@@ -6096,7 +6108,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.ex_stage.test_fp_engine",
         hdl_toplevel_module="fp_engine_equiv_harness",
         description=(
-            "fp_engine with FDIV on the radix-16 divider matches Berkeley SoftFloat, "
+            "fp_engine with H/S/D FDIV on the radix-16 divider matches Berkeley SoftFloat, "
             "including exact boundary cases, kill, reset and replay"
         ),
         verilator_extra_args=("-GDIV_UNIT=1",),
@@ -6105,7 +6117,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.ex_stage.test_fp_fma_pipe",
         hdl_toplevel_module="fp_fma_pipe_equiv_harness",
         description=(
-            "Pipelined FP add, multiply and FMA match Berkeley SoftFloat bit for "
+            "Pipelined H/S/D add, multiply and FMA match Berkeley SoftFloat bit for "
             "bit at one operation per cycle, including subnormal addends, alignment limits and NaN boxing"
         ),
     ),
@@ -11843,6 +11855,7 @@ UNIT_TEST_PARAMS = [
 #   - vec_perf_bench, FP shapes and vec_util_matrix force cached DDR. Select once.
 #   - vec_arch_test uses a fixed BRAM signature and cached DDR operands.
 #   - The two packed dot programs select cached DDR and BRAM respectively.
+#   - zfh_test checks register operations, which do not depend on the tier.
 DDR_TIER_EXCLUDE = {
     name
     for name in REAL_PROGRAM_TESTS
@@ -11862,6 +11875,7 @@ DDR_TIER_EXCLUDE = {
         "presenter_mixed_page_word1",
         "vec_dot4_v256",
         "vec_dot4_disabled_v256",
+        "zfh_test",
     }
 }
 

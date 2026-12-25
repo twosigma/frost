@@ -13,8 +13,10 @@
   The generator draws the pipelined operations, rounding modes 0..4 and the
   operand classes of fp_engine_equiv_harness (correlated operands for
   cancellation, subnormals, infinities, NaNs, extreme exponents, ties and
-  improperly boxed single operands); an FMA addend tracks the product's
-  exponent.
+  improperly boxed narrow operands); an FMA addend tracks the product's
+  exponent. The format bit i_ext_half, random for a generated vector, selects
+  half precision beside a single-precision operation and must not affect a
+  double-precision one.
 */
 module fp_fma_pipe_equiv_harness #(
     parameter int unsigned VECTOR_TARGET = 100000
@@ -28,6 +30,7 @@ module fp_fma_pipe_equiv_harness #(
 
     input logic        i_ext_valid,
     input logic [ 7:0] i_ext_op,
+    input logic        i_ext_half,
     input logic [ 2:0] i_ext_rm,
     input logic [63:0] i_ext_a,
     input logic [63:0] i_ext_b,
@@ -37,12 +40,15 @@ module fp_fma_pipe_equiv_harness #(
     output logic [31:0] o_vector_target,
     output logic [31:0] o_near_count,
     output logic [ 7:0] o_near_bins,
+    output logic [ 1:0] o_half_near_bins,
+    output logic [31:0] o_half_vectors,
     output logic [63:0] o_vectors,
     output logic [31:0] o_mismatches,
     output logic [31:0] o_latency_errors,
 
     output logic        o_fail_valid,
     output logic [ 7:0] o_fail_op,
+    output logic        o_fail_half,
     output logic [ 2:0] o_fail_rm,
     output logic [63:0] o_fail_a,
     output logic [63:0] o_fail_b,
@@ -125,13 +131,15 @@ module fp_fma_pipe_equiv_harness #(
   end
 
   riscv_pkg::instr_op_e gen_op;
-  logic gen_d;
+  logic gen_d, gen_half, gen_h;
   logic [63:0] gen_a, gen_b, gen_c;
   logic [11:0] gen_prod_exp;
   logic [ 2:0] gen_rm;
   always_comb begin
     gen_op = op_at(rnd_e[3:0]);
     gen_d = op_is_double(gen_op);
+    gen_half = rnd_d[48];
+    gen_h = gen_half && !gen_d;
     gen_a = shape_fp(
       rnd_a,
       rnd_e[11:8],
@@ -163,12 +171,19 @@ module fp_fma_pipe_equiv_harness #(
     );
     if (cancel_class(gen_op, rnd_e))
       {gen_a, gen_b, gen_c} = near_cancel(gen_op, gen_d, rnd_a, rnd_b, rnd_c);
+    if (gen_h) begin
+      gen_a = shape_h(rnd_a, rnd_e[11:8], rnd_e[30] && rnd_e[31] && rnd_e[32]);
+      gen_b = shape_h(rnd_b, rnd_e[15:12], rnd_e[33] && rnd_e[34] && rnd_e[35]);
+      gen_c = shape_h(rnd_c, rnd_e[19:16], rnd_e[36] && rnd_e[37] && rnd_e[38]);
+      if (cancel_class(gen_op, rnd_e))
+        {gen_a, gen_b, gen_c} = near_cancel_h(gen_op, rnd_a, rnd_b, rnd_c);
+    end
     gen_rm = (rnd_d[2:0] > 3'd4) ? {1'b0, rnd_d[4:3]} : rnd_d[2:0];
   end
 
   logic gen_ready;
   logic [7:0] near_bins;
-  assign near_bins = cancel_class(
+  assign near_bins = !gen_h && cancel_class(
       gen_op, rnd_e
   ) ? cancel_bin(
       gen_op, gen_d, gen_a, gen_b, gen_c
@@ -182,28 +197,41 @@ module fp_fma_pipe_equiv_harness #(
       o_near_bins  <= o_near_bins | near_bins;
     end
   end
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      o_half_vectors   <= 0;
+      o_half_near_bins <= 0;
+    end else if (!i_bubble && !i_ext_valid && gen_ready && gen_h) begin
+      o_half_vectors <= o_half_vectors + 1;
+      // A sum (bit 0) and a fused operation (bit 1).
+      if (cancel_class(gen_op, rnd_e)) o_half_near_bins[is_fused(gen_op)] <= 1'b1;
+    end
+  end
 
   logic [63:0] launched_q;
   assign gen_ready = i_gen_enable && (launched_q < 64'(VECTOR_TARGET));
 
   logic launch;
   riscv_pkg::instr_op_e l_op;
+  logic l_half;
   logic [2:0] l_rm;
   logic [63:0] l_a, l_b, l_c;
   always_comb begin
     launch = !i_bubble && (i_ext_valid || gen_ready);
     if (i_ext_valid) begin
-      l_op = riscv_pkg::instr_op_e'(i_ext_op);
-      l_rm = i_ext_rm;
-      l_a  = i_ext_a;
-      l_b  = i_ext_b;
-      l_c  = i_ext_c;
+      l_op   = riscv_pkg::instr_op_e'(i_ext_op);
+      l_half = i_ext_half;
+      l_rm   = i_ext_rm;
+      l_a    = i_ext_a;
+      l_b    = i_ext_b;
+      l_c    = i_ext_c;
     end else begin
-      l_op = gen_op;
-      l_rm = gen_rm;
-      l_a  = gen_a;
-      l_b  = gen_b;
-      l_c  = gen_c;
+      l_op   = gen_op;
+      l_half = gen_half;
+      l_rm   = gen_rm;
+      l_a    = gen_a;
+      l_b    = gen_b;
+      l_c    = gen_c;
     end
   end
 
@@ -213,6 +241,7 @@ module fp_fma_pipe_equiv_harness #(
   logic [63:0] exp_res[Depth];
   logic [4:0] exp_flg[Depth];
   logic [7:0] exp_op[Depth];
+  logic exp_half[Depth];
   logic [2:0] exp_rm[Depth];
   logic [63:0] exp_a[Depth], exp_b[Depth], exp_c[Depth];
 
@@ -226,6 +255,7 @@ module fp_fma_pipe_equiv_harness #(
         exp_res[i]   <= exp_res[i-1];
         exp_flg[i]   <= exp_flg[i-1];
         exp_op[i]    <= exp_op[i-1];
+        exp_half[i]  <= exp_half[i-1];
         exp_rm[i]    <= exp_rm[i-1];
         exp_a[i]     <= exp_a[i-1];
         exp_b[i]     <= exp_b[i-1];
@@ -235,14 +265,17 @@ module fp_fma_pipe_equiv_harness #(
       if (launch) begin
         longint unsigned r;
         int f;
-        exp_known[0] <= fp_softfloat_ref(l_op.name(), int'(l_rm), l_a, l_b, l_c, r, f) != 0;
-        exp_res[0]   <= r;
-        exp_flg[0]   <= 5'(f);
-        exp_op[0]    <= 8'(l_op);
-        exp_rm[0]    <= l_rm;
-        exp_a[0]     <= l_a;
-        exp_b[0]     <= l_b;
-        exp_c[0]     <= l_c;
+        exp_known[0] <= fp_softfloat_ref(
+            ref_name(l_op, l_half && has_half(l_op)), int'(l_rm), l_a, l_b, l_c, r, f
+        ) != 0;
+        exp_res[0] <= r;
+        exp_flg[0] <= 5'(f);
+        exp_op[0] <= 8'(l_op);
+        exp_half[0] <= l_half;
+        exp_rm[0] <= l_rm;
+        exp_a[0] <= l_a;
+        exp_b[0] <= l_b;
+        exp_c[0] <= l_c;
       end
     end
   end
@@ -250,7 +283,10 @@ module fp_fma_pipe_equiv_harness #(
   logic dut_valid;
   logic [63:0] dut_result;
   riscv_pkg::fp_flags_t dut_flags;
-  fp_fma_pipe u_dut (
+  // Configured as fp_shim instantiates it.
+  fp_fma_pipe #(
+      .ENABLE_FP16(1'b1)
+  ) u_dut (
       .i_clk   (i_clk),
       .i_rst_n (i_rst_n),
       .i_valid (launch),
@@ -259,6 +295,7 @@ module fp_fma_pipe_equiv_harness #(
       .i_src1  (l_a),
       .i_src2  (l_b),
       .i_src3  (l_c),
+      .i_half  (l_half),
       .o_valid (dut_valid),
       .o_result(dut_result),
       .o_flags (dut_flags)
@@ -290,6 +327,7 @@ module fp_fma_pipe_equiv_harness #(
           if (!o_fail_valid) begin
             o_fail_valid     <= 1'b1;
             o_fail_op        <= exp_op[Depth-1];
+            o_fail_half      <= exp_half[Depth-1];
             o_fail_rm        <= exp_rm[Depth-1];
             o_fail_a         <= exp_a[Depth-1];
             o_fail_b         <= exp_b[Depth-1];

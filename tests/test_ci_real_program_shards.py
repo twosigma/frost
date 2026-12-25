@@ -534,6 +534,7 @@ def test_registered_programs_have_one_ci_shard(
         "vec_perf_bench_v512",
         "vec_util_matrix",
         "walk_past_test_fetch_fuzz",
+        "zfh_test",
     } | {part.test_name(width) for part in STRING_SHARDS for width in (128, 256, 512)}
     assert DDR_TIER_EXCLUDE <= bram_axis_only <= set(REAL_PROGRAM_TESTS)
     crypto_irq_split = {

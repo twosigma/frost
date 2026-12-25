@@ -29,7 +29,7 @@ conformance bugs fixed for
 | [`rvfi_dii.py`](rvfi_dii.py) | RVFI-DII packet formats |
 | [`preamble.py`](preamble.py) | Instructions FROST runs after each reset, before a test |
 | [`atomics.py`](atomics.py) | Random A-extension tests (see [The A extension](#the-a-extension)) |
-| [`fp_ext.py`](fp_ext.py) | Random scalar FP (F, D, Zfhmin, and Zfa) tests (see [Scalar floating point and Zcb](#scalar-floating-point-and-zcb)) |
+| [`fp_ext.py`](fp_ext.py) | Random scalar FP (F, D, Zfh, and Zfa) tests (see [Scalar floating point and Zcb](#scalar-floating-point-and-zcb)) |
 | [`compressed_mops.py`](compressed_mops.py) | Random Zcb, Zcmop, Zimop, and Zihintntl tests (see [Scalar floating point and Zcb](#scalar-floating-point-and-zcb)) |
 | [`mmu.py`](mmu.py) | Random Sv39 MMU, ASID, SFENCE.VMA, and Sstvala tests (see [Sv39 MMU, cache-block operations, and Sstvala](#sv39-mmu-cache-block-operations-and-sstvala)) |
 | [`cmo.py`](cmo.py) | Random Zicbom, Zicboz, Zicbop, Zawrs, device-window, and Sstvala tests (see [Sv39 MMU, cache-block operations, and Sstvala](#sv39-mmu-cache-block-operations-and-sstvala)) |
@@ -77,7 +77,7 @@ repository root:
 ./scripts/frost.py run python3 tests/test_testrig.py --atomics 200         # A-extension tests
 ./scripts/frost.py run python3 tests/test_testrig.py --mmu 40              # Sv39 MMU, ASID, and SFENCE.VMA tests
 ./scripts/frost.py run python3 tests/test_testrig.py --cmo 80              # CMO, prefetch, Zawrs, and Sstvala tests
-./scripts/frost.py run python3 tests/test_testrig.py --fp-ext 60 --test-length 250  # Scalar FP (F, D, Zfhmin, and Zfa) tests
+./scripts/frost.py run python3 tests/test_testrig.py --fp-ext 60 --test-length 250  # Scalar FP (F, D, Zfh, and Zfa) tests
 ./scripts/frost.py run python3 tests/test_testrig.py --zcb 50              # Zcb, Zcmop, Zimop, and Zihintntl tests
 ./scripts/frost.py run python3 tests/test_testrig.py --wfi                 # Directed WFI waits, wakes, and traps
 ./scripts/frost.py run python3 tests/test_testrig.py --misaligned          # Directed misaligned loads, stores, and second-page faults
@@ -176,7 +176,7 @@ the SoC with its own DDR model timing (`FROST_DDR_MODEL_SEED`, see
 | `--wfi` | off | Replay directed WFI traces with a bounded DUT wait and Sail reply normalisation |
 | `--crypto` | off | Replay this many scalar cryptography tests |
 | `--zcb` | off | Replay this many Zcb, Zcmop, Zimop, and Zihintntl tests |
-| `--fp-ext` | off | Replay this many scalar FP (F, D, Zfhmin, and Zfa) tests |
+| `--fp-ext` | off | Replay this many scalar FP (F, D, Zfh, and Zfa) tests |
 | `--svinval` | off | Replay this many random Svinval tests (`verif/testrig/svinval.py`) instead of the templates |
 | `--page-transitions` | off | Replay the directed page-transition traces and check every reply on both sides (see [Page transitions](#page-transitions)) |
 | `--page-transition-controls` | off | Alter one reply in each page-transition control and pass only if every one is rejected as designed |
@@ -320,7 +320,7 @@ different implementation choice:
 
 | Setting | FROST |
 |---------|-------|
-| Extensions | RV64IMAFDC, B, Zfa, Zfhmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zbkx, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only. The comparison builds omit the custom profiling counters (`PERF_COUNTERS=0`), so `misa.X` is clear on both sides. |
+| Extensions | RV64IMAFDC, B, Zfa, Zfh, Zfhmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zbkx, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only. The comparison builds omit the custom profiling counters (`PERF_COUNTERS=0`), so `misa.X` is clear on both sides. |
 | Memory regions | The development harness PMA map: low BRAM, MMIO, APLIC, IMSIC, and configurable DDR (1 GiB default), the only region page-table walks read |
 | Physical addresses | 64 bits wide, so an untranslated access beyond the memory map faults with its full address in `mtval` |
 | Misaligned accesses | Sv39 checks translation and permissions before PMA. Bare mode starts with PMA. Both checks take priority over scalar misalignment, including for atomics and builds with `MISALIGNED_HW=0`. The assist handles plain loads and stores to cached DDR (`Zicclsm` in `sail_frost.json`). Permitted misaligned accesses to low BRAM and device windows trap. Atomics bypass `ma_engine`. |
@@ -489,17 +489,17 @@ after either sequence to fail.
 ## Scalar floating point and Zcb
 
 QuickCheckVEngine's `float`, `float64`, `double`, and `double64` templates
-initialize FP registers to zero and do not emit Zfhmin or Zfa instructions.
+initialize FP registers to zero and do not emit Zfh or Zfa instructions.
 Its `compressed` template does not emit Zcb, Zcmop, Zimop, or Zihintntl
 encodings. `--fp-ext N` replays N tests from [`fp_ext.py`](fp_ext.py), and
 `--zcb N` replays N tests from [`compressed_mops.py`](compressed_mops.py).
 
 Each `--fp-ext` test sets `mstatus.FS` to Dirty and initializes a cached-DDR
-base in `x9`. The generator draws F, D, Zfhmin and Zfa operations with
+base in `x9`. The generator draws F, D, Zfh and Zfa operations with
 corner, subnormal, signed-zero, infinity, NaN and improperly NaN-boxed
 operands and varies static and dynamic rounding. It also samples reserved
 rounding modes, non-`rtz` `fcvtmod.w.d`, misaligned FP loads or stores, and
-illegal half-precision encodings. The observation helper moves FP results to
+reserved half-precision encodings. The observation helper moves FP results to
 integer registers with `fmv.x.d` to compare all 64 bits, including NaN boxing,
 and reads and clears `fflags`. Aligned FP stores are checked by the RVFI
 store record and an integer load. An optional misaligned store is emitted
@@ -515,8 +515,6 @@ Scalar FP and Zcb exclusions in the Sail 0.16 comparison:
 | Exclusion | Reason |
 |-----------|--------|
 | FP destination register RVFI channel | Sail 0.16 and FROST do not carry FP register writebacks on RVFI-DII; `--fp-ext` observes every FP result through `fmv.x.d`, `fflags`, and store records |
-| Scalar `Zfh` arithmetic, comparisons, FMA, and `fclass.h` | FROST implements `Zfhmin` rather than full scalar `Zfh`, so `sail_frost.json` keeps `Zfh` disabled even though Sail 0.16 supports it; unimplemented `Zfh` encodings are checked as illegal-instruction traps |
-| `fli.h` in scalar TestRIG | Under the Zfa specification `fli.h` requires `Zfh` or `Zvfh`; the scalar TestRIG build disables both `Zfh` and `V`, so `fli.h` traps as an illegal instruction on both implementations |
 | `fmvh.x.d` and `fmvp.d.x` | RV32-only Zfa double-precision register-pair moves do not apply on RV64 |
 
 ## Misaligned loads and stores

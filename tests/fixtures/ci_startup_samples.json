@@ -1635,6 +1635,7 @@
     "window_skip_repro": 33,
     "writecount_probe": 2,
     "zawrs_test": 39,
+    "zfh_test": 2,
     "zicbop_test": 39,
     "zihpm_test": 39
    },
@@ -2016,6 +2017,7 @@
     "wfi_seed_recovery": 5,
     "writecount_probe": 18,
     "zawrs_test": 39,
+    "zfh_test": 18,
     "zicbop_test": 39,
     "zihpm_test": 39
    },

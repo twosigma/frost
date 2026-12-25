@@ -320,6 +320,15 @@ if (1) begin : g_scalar
   `HELD(`ENGINE_HELD(old_engine), `ENGINE_HELD(engine))
   `HELD(({old_engine.g_fma_div.div_d1_q, old_engine.g_fma_div.div_d3_q}), ({
         engine.g_fma_div.div_d1_q, engine.g_fma_div.div_d3_q}))
+  // Without half-precision arithmetic, only conversions between formats and
+  // moves have a half operand or result, and none has both.
+  always_comb
+    if (!initial_state && engine.state_q != 0) begin
+      assert (!engine.dec_q.src_h || !engine.dec_q.dst_h);
+      assert (!engine.dec_q.src_h || engine.dec_q.cls == 5 || engine.dec_q.cls == 12);
+      assert (!engine.dec_q.dst_h || engine.dec_q.cls == 5 || engine.dec_q.cls == 13);
+      if (engine.state_q == 34 || engine.state_q == 35) assert (engine.dec_q.cls == 6);
+    end
   for (genvar s = 0; s < 3; s++) begin : g_stage
     for (genvar t = 0; t < 4; t++) begin : g_term
       `HELD(old_engine.g_fma_div.u_sig_mul.pipe_terms[s][t],

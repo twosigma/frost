@@ -15,12 +15,14 @@
  */
 
 /*
-  Combinational decoder for RV64GCB (Zba/Zbb/Zbs), Zfhmin, Zfa, Zicond, Zbc, Zbkb, Zbkc,
+  Combinational decoder for RV64GCB (Zba/Zbb/Zbs), Zfh, Zfa, Zicond, Zbc, Zbkb, Zbkc,
   Zbkx, Zicsr, Zicboz, Zicbom, Zimop, and M/S/U-mode privileged instructions. Compressed
   instructions arrive already expanded. o_instr_op selects the operation; o_illegal flags any
-  encoding not decoded here, including reserved FP rounding modes. Zfbfmin
+  encoding not decoded here, including reserved FP rounding modes. A
+  half-precision operation decodes to the single-precision member of
+  instr_op_e where one exists (riscv_pkg::FpHalfFmtBit). Zfbfmin
   enables scalar BF16 conversion independently of VECTOR. VECTOR adds
-  the vector floating-point and optional packed dot-product forms, Zfa FLI.H (with VectorZvfh), and the strided,
+  the vector floating-point and optional packed dot-product forms, and the strided,
   indexed, segment and fault-only-first loads and stores; without it they are
   illegal here.
  */
@@ -489,30 +491,30 @@ module instr_decoder #(
       end else o_illegal = 1'b1;
 
       // Fused multiply-add variants (R4-type format)
-      // rs3 is in funct7[6:2], fmt is in funct7[1:0] (00=S, 01=D)
+      // rs3 is in funct7[6:2], fmt is in funct7[1:0] (00=S, 01=D, 10=H)
       riscv_pkg::OPC_FMADD:
-      if (i_instr.funct7[1:0] == 2'b00)  // fmt=S
+      if (!i_instr.funct7[0])  // fmt=S or H
         o_instr_op = riscv_pkg::FMADD_S;  // rd = (rs1 * rs2) + rs3
       else if (i_instr.funct7[1:0] == 2'b01)  // fmt=D
         o_instr_op = riscv_pkg::FMADD_D;
       else o_illegal = 1'b1;
 
       riscv_pkg::OPC_FMSUB:
-      if (i_instr.funct7[1:0] == 2'b00)  // fmt=S
+      if (!i_instr.funct7[0])  // fmt=S or H
         o_instr_op = riscv_pkg::FMSUB_S;  // rd = (rs1 * rs2) - rs3
       else if (i_instr.funct7[1:0] == 2'b01)  // fmt=D
         o_instr_op = riscv_pkg::FMSUB_D;
       else o_illegal = 1'b1;
 
       riscv_pkg::OPC_FNMSUB:
-      if (i_instr.funct7[1:0] == 2'b00)  // fmt=S
+      if (!i_instr.funct7[0])  // fmt=S or H
         o_instr_op = riscv_pkg::FNMSUB_S;  // rd = -(rs1 * rs2) + rs3
       else if (i_instr.funct7[1:0] == 2'b01)  // fmt=D
         o_instr_op = riscv_pkg::FNMSUB_D;
       else o_illegal = 1'b1;
 
       riscv_pkg::OPC_FNMADD:
-      if (i_instr.funct7[1:0] == 2'b00)  // fmt=S
+      if (!i_instr.funct7[0])  // fmt=S or H
         o_instr_op = riscv_pkg::FNMADD_S;  // rd = -(rs1 * rs2) - rs3
       else if (i_instr.funct7[1:0] == 2'b01)  // fmt=D
         o_instr_op = riscv_pkg::FNMADD_D;
@@ -563,21 +565,22 @@ module instr_decoder #(
       else o_illegal = 1'b1;
 
       // FP arithmetic operations (R-type format)
-      // funct7 determines the operation, funct3 is rounding mode (or sub-operation)
+      // funct7 determines the operation, funct3 is rounding mode (or sub-operation).
+      // Half precision (funct7[1:0] = 10) shares the single-precision arms.
       riscv_pkg::OPC_OP_FP:
       unique case (i_instr.funct7)
         // Basic arithmetic (rd = fs1 op fs2)
-        7'b0000000: o_instr_op = riscv_pkg::FADD_S;  // Floating-point add
+        7'b0000000, 7'b0000010: o_instr_op = riscv_pkg::FADD_S;  // Floating-point add
         7'b0000001: o_instr_op = riscv_pkg::FADD_D;  // Floating-point add (double)
-        7'b0000100: o_instr_op = riscv_pkg::FSUB_S;  // Floating-point subtract
+        7'b0000100, 7'b0000110: o_instr_op = riscv_pkg::FSUB_S;  // Floating-point subtract
         7'b0000101: o_instr_op = riscv_pkg::FSUB_D;  // Floating-point subtract (double)
-        7'b0001000: o_instr_op = riscv_pkg::FMUL_S;  // Floating-point multiply
+        7'b0001000, 7'b0001010: o_instr_op = riscv_pkg::FMUL_S;  // Floating-point multiply
         7'b0001001: o_instr_op = riscv_pkg::FMUL_D;  // Floating-point multiply (double)
-        7'b0001100: o_instr_op = riscv_pkg::FDIV_S;  // Floating-point divide
+        7'b0001100, 7'b0001110: o_instr_op = riscv_pkg::FDIV_S;  // Floating-point divide
         7'b0001101: o_instr_op = riscv_pkg::FDIV_D;  // Floating-point divide (double)
 
         // Square root (rd = sqrt(fs1), rs2 must be 0)
-        7'b0101100:
+        7'b0101100, 7'b0101110:
         if (i_instr.source_reg_2 == 5'b00000) o_instr_op = riscv_pkg::FSQRT_S;
         else o_illegal = 1'b1;
         7'b0101101:
@@ -585,7 +588,7 @@ module instr_decoder #(
         else o_illegal = 1'b1;
 
         // Sign injection (rd = sign-manipulated fs1 using fs2's sign)
-        7'b0010000:
+        7'b0010000, 7'b0010010:
         unique case (i_instr.funct3)
           3'b000:  o_instr_op = riscv_pkg::FSGNJ_S;  // Copy fs2's sign to fs1
           3'b001:  o_instr_op = riscv_pkg::FSGNJN_S;  // Copy negated fs2's sign to fs1
@@ -601,7 +604,7 @@ module instr_decoder #(
         endcase
 
         // Min/Max (rd = min/max(fs1, fs2))
-        7'b0010100:
+        7'b0010100, 7'b0010110:
         unique case (i_instr.funct3)
           3'b000:  o_instr_op = riscv_pkg::FMIN_S;  // Floating-point minimum
           3'b001:  o_instr_op = riscv_pkg::FMAX_S;  // Floating-point maximum
@@ -620,7 +623,7 @@ module instr_decoder #(
 
         // Convert FP to signed/unsigned integer (rd = int(fs1)). rs2 selects
         // the signedness and, on RV64, the integer width (the L forms).
-        7'b1100000:
+        7'b1100000, 7'b1100010:
         unique case (i_instr.source_reg_2)
           5'b00000: o_instr_op = riscv_pkg::FCVT_W_S;  // Convert to signed 32-bit
           5'b00001: o_instr_op = riscv_pkg::FCVT_WU_S;  // Convert to unsigned 32-bit
@@ -643,7 +646,7 @@ module instr_decoder #(
 
         // Convert signed/unsigned integer to FP (fd = float(rs1)). rs2 selects
         // the signedness and, on RV64, the integer width (the L forms).
-        7'b1101000:
+        7'b1101000, 7'b1101010:
         unique case (i_instr.source_reg_2)
           5'b00000: o_instr_op = riscv_pkg::FCVT_S_W;  // Convert from signed 32-bit
           5'b00001: o_instr_op = riscv_pkg::FCVT_S_WU;  // Convert from unsigned 32-bit
@@ -660,7 +663,7 @@ module instr_decoder #(
           default:  o_illegal = 1'b1;
         endcase
 
-        // Convert between half (Zfhmin), single and double precision. rs2
+        // Convert between half, single and double precision. rs2
         // names the source format: 00000 S, 00001 D, 00010 H.
         // Zfbfmin uses rs2=6 for widening and rs2=8 for narrowing.
         // Zfa FROUND (rs2 00100) and FROUNDNX (rs2 00101) share these funct7s.
@@ -683,6 +686,8 @@ module instr_decoder #(
         else if (i_instr.source_reg_2 == 5'b00001) o_instr_op = riscv_pkg::FCVT_H_D;
         else if (riscv_pkg::Zfbfmin && i_instr.source_reg_2 == 5'd8)
           o_instr_op = riscv_pkg::FCVT_BF16_S;
+        else if (i_instr.source_reg_2 == 5'b00100) o_instr_op = riscv_pkg::FROUND_S;
+        else if (i_instr.source_reg_2 == 5'b00101) o_instr_op = riscv_pkg::FROUNDNX_S;
         else o_illegal = 1'b1;
 
         // Move FP bits to integer register, or classify (rd = bits(fs1) or class(fs1))
@@ -704,11 +709,14 @@ module instr_decoder #(
           endcase
         else o_illegal = 1'b1;
 
-        // Zfhmin: move half bits to integer register (rd = sext16(fs1[15:0])).
-        // FCLASS.H (funct3 001) belongs to Zfh and stays illegal.
         7'b1110010:
-        if (i_instr.source_reg_2 == 5'b00000 && i_instr.funct3 == 3'b000)
-          o_instr_op = riscv_pkg::FMV_X_H;
+        if (i_instr.source_reg_2 == 5'b00000)
+          unique case (i_instr.funct3)
+            // Move half bits to integer register (rd = sext16(fs1[15:0]))
+            3'b000:  o_instr_op = riscv_pkg::FMV_X_H;
+            3'b001:  o_instr_op = riscv_pkg::FCLASS_S;
+            default: o_illegal = 1'b1;
+          endcase
         else o_illegal = 1'b1;
 
         // Move integer bits to FP register (fd = bits(rs1))
@@ -726,18 +734,16 @@ module instr_decoder #(
         else if (i_instr.source_reg_2 == 5'b00001 && i_instr.funct3 == 3'b000)
           o_instr_op = riscv_pkg::FLI_D;
         else o_illegal = 1'b1;
-        // Zfhmin: move integer bits to half register (fd = NaN-boxed rs1[15:0])
-        // Zfa with Zvfh: FLI.H (rs2 00001) loads one of 32 half-precision constants
+        // Move integer bits to half register (fd = NaN-boxed rs1[15:0])
         7'b1111010:
         if (i_instr.source_reg_2 == 5'b00000 && i_instr.funct3 == 3'b000)
           o_instr_op = riscv_pkg::FMV_H_X;
-        else if (VECTOR && riscv_pkg::VectorZvfh && i_instr.source_reg_2 == 5'b00001 &&
-                 i_instr.funct3 == 3'b000)
+        else if (i_instr.source_reg_2 == 5'b00001 && i_instr.funct3 == 3'b000)
           o_instr_op = riscv_pkg::FLI_H;
         else o_illegal = 1'b1;
 
         // Comparison (rd = compare(fs1, fs2), result is 0 or 1 in integer register)
-        7'b1010000:
+        7'b1010000, 7'b1010010:
         unique case (i_instr.funct3)
           3'b010:  o_instr_op = riscv_pkg::FEQ_S;  // Floating-point equal
           3'b001:  o_instr_op = riscv_pkg::FLT_S;  // Floating-point less than
@@ -774,15 +780,15 @@ module instr_decoder #(
         o_illegal = 1'b1;
         riscv_pkg::OPC_OP_FP:
         case (i_instr.funct7)
-          7'b0000000, 7'b0000001,  // FADD.S/D
-          7'b0000100, 7'b0000101,  // FSUB.S/D
-          7'b0001000, 7'b0001001,  // FMUL.S/D
-          7'b0001100, 7'b0001101,  // FDIV.S/D
-          7'b0101100, 7'b0101101,  // FSQRT.S/D
-          7'b1100000, 7'b1100001,  // FCVT.{W,WU,L,LU}.S/D
-          7'b1101000, 7'b1101001,  // FCVT.S/D.{W,WU,L,LU}
-          7'b0100000, 7'b0100001,  // FCVT.S.D/S.H/S.BF16, FCVT.D.S/D.H
-          7'b0100010:  // FCVT.H.S / FCVT.H.D / FCVT.BF16.S
+          7'b0000000, 7'b0000001, 7'b0000010,  // FADD.S/D/H
+          7'b0000100, 7'b0000101, 7'b0000110,  // FSUB.S/D/H
+          7'b0001000, 7'b0001001, 7'b0001010,  // FMUL.S/D/H
+          7'b0001100, 7'b0001101, 7'b0001110,  // FDIV.S/D/H
+          7'b0101100, 7'b0101101, 7'b0101110,  // FSQRT.S/D/H
+          7'b1100000, 7'b1100001, 7'b1100010,  // FCVT.{W,WU,L,LU}.S/D/H
+          7'b1101000, 7'b1101001, 7'b1101010,  // FCVT.S/D/H.{W,WU,L,LU}
+          7'b0100000, 7'b0100001,  // FCVT.S.D/S.H/S.BF16, FCVT.D.S/D.H, FROUND.S/D
+          7'b0100010:  // FCVT.H.S, FCVT.H.D, FCVT.BF16.S, FROUND.H
           o_illegal = 1'b1;
           default: ;  // Other OPC_OP_FP ops use funct3 for sub-op, already checked
         endcase

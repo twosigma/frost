@@ -62,6 +62,16 @@ FP_GOLDEN = [
     (fp_ext.op_fp(0x61, 8, 1, 1, 11), 0xC28095D3),  # fcvtmod.w.d x11, f1, rtz
     (fp_ext.op_fp(0x70, 0, 1, 1, 11), 0xE00095D3),  # fclass.s x11, f1
     (fp_ext.op_fp(0x71, 0, 1, 1, 11), 0xE20095D3),  # fclass.d x11, f1
+    (fp_ext.op_fp(0x02, 2, 1, 7, 3), 0x0420F1D3),  # fadd.h f3, f1, f2, dyn
+    (fp_ext.op_fp(0x2E, 0, 1, 1, 3), 0x5C0091D3),  # fsqrt.h f3, f1, rtz
+    (fp_ext.r4_type(0x43, 3, 2, 2, 1, 0, 4), 0x1C208243),  # fmadd.h f4, f1, f2, f3, rne
+    (fp_ext.op_fp(0x62, 3, 1, 3, 11), 0xC430B5D3),  # fcvt.lu.h x11, f1, rup
+    (fp_ext.op_fp(0x6A, 0, 10, 4, 2), 0xD4054153),  # fcvt.h.w f2, x10, rmm
+    (fp_ext.op_fp(0x22, 5, 1, 0, 7), 0x445083D3),  # froundnx.h f7, f1, rne
+    (fp_ext.op_fp(0x16, 2, 1, 3, 6), 0x2C20B353),  # fmaxm.h f6, f1, f2
+    (fp_ext.op_fp(0x52, 2, 1, 5, 11), 0xA420D5D3),  # fltq.h x11, f1, f2
+    (fp_ext.op_fp(0x72, 0, 1, 1, 11), 0xE40095D3),  # fclass.h x11, f1
+    (fp_ext.op_fp(0x7A, 1, 30, 0, 5), 0xF41F02D3),  # fli.h f5, inf
 ]
 
 ZCB_GOLDEN = [
@@ -152,7 +162,7 @@ def test_seed_reproducibility_and_trace_format(
 
 
 def test_fp_ext_batch_covers_all_implemented_scalar_fp_ops(tmp_path: Path) -> None:
-    """A 60-trace batch covers all 85 implemented F, D, Zfhmin and Zfa encodings."""
+    """A 60-trace batch covers all 118 implemented F, D, Zfh and Zfa encodings."""
     expected_ops = (
         set(fp_ext.BINARY_ARITH)
         | set(fp_ext.SQRTS)
@@ -178,12 +188,13 @@ def test_fp_ext_batch_covers_all_implemented_scalar_fp_ops(tmp_path: Path) -> No
             "fmv.w.x",
             "fmv.x.d",
             "fmv.d.x",
+            "fli.h",
             "fli.s",
             "fli.d",
             "fcvtmod.w.d",
         }
     )
-    assert len(expected_ops) == 85
+    assert len(expected_ops) == 118
     paths = fp_ext.write_tests(tmp_path / "fp", 60, 1001, 250)
     seen_ops: set[str] = set()
     comments: list[str] = []
@@ -200,10 +211,7 @@ def test_fp_ext_batch_covers_all_implemented_scalar_fp_ops(tmp_path: Path) -> No
         "DYN with reserved frm",
         "fcvtmod.w.d rm != rtz",
         "misaligned",
-        "illegal fadd.h",
-        "illegal fclass.h",
-        "illegal fli.h",
-        "illegal fmadd.h",
+        *(f"illegal {entry[-1]}" for entry in fp_ext.RESERVED_HALF_OPS),
     ):
         assert token in joined, token
 

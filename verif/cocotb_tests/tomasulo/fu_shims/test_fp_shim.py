@@ -29,7 +29,13 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge
 
-from .fp_shim_interface import FpShimInterface, _parse_instr_op_enum, nan_box_f32
+from .fp_shim_interface import (
+    FP_HALF_FMT_BIT,
+    FpShimInterface,
+    _parse_instr_op_enum,
+    fp_operation,
+    nan_box_f32,
+)
 
 CLOCK_PERIOD_NS = 10
 
@@ -42,6 +48,7 @@ RM_RUP = 3
 RM_RMM = 4
 
 FLAG_NV = 0x10
+FLAG_OF = 0x04
 FLAG_NX = 0x01
 
 # Longest engine operation, with margin (the slowest, a double-precision FMA
@@ -62,6 +69,69 @@ SP_3_75 = 0x4070_0000
 SP_THIRD_RNE = 0x3EAA_AAAB
 SP_THIRD_RTZ = 0x3EAA_AAAA
 SP_CANONICAL_NAN = 0x7FC0_0000
+
+
+def box16(bits: int) -> int:
+    """NaN-box a half-precision pattern."""
+    return 0xFFFF_FFFF_FFFF_0000 | bits
+
+
+# Half precision in every unit, with single- and double-precision neighbors.
+# Each row gives the operation, its funct7 and rs2 fields, the operands, the
+# rounding mode, the result and fflags.
+FORMAT_OPERATIONS: tuple[
+    tuple[str, int, int, tuple[int, int, int], int, int, int], ...
+] = (
+    # 1 + 2^-11 is a tie. The same registers hold singles that are quiet NaNs.
+    ("FADD_H", 0b0000010, 0, (box16(0x3C00), box16(0x1000), 0), 0, box16(0x3C00), 1),
+    ("FADD_H", 0b0000010, 0, (box16(0x3C00), box16(0x1000), 0), 3, box16(0x3C01), 1),
+    (
+        "FADD_S",
+        0b0000000,
+        0,
+        (box16(0x3C00), box16(0x1000), 0),
+        0,
+        nan_box_f32(SP_CANONICAL_NAN),
+        0,
+    ),
+    ("FSUB_H", 0b0000110, 0, (box16(0x3C00), box16(0x3C00), 0), 2, box16(0x8000), 0),
+    ("FMUL_H", 0b0001010, 0, (box16(0x3E00), box16(0x4200), 0), 0, box16(0x4480), 0),
+    (
+        "FMADD_H",
+        0b0000010,
+        0,
+        (box16(0x3E00), box16(0x4200), box16(0xC480)),
+        0,
+        box16(0x0000),
+        0,
+    ),
+    ("FADD_D", 0b0000001, 0, (DP_1_0, DP_2_POW_M60, 0), 3, DP_1_0 + 1, 1),
+    ("FDIV_H", 0b0001110, 0, (box16(0x3C00), box16(0x4200), 0), 0, box16(0x3555), 1),
+    (
+        "FDIV_S",
+        0b0001100,
+        0,
+        (nan_box_f32(SP_1_0), nan_box_f32(SP_3_0), 0),
+        0,
+        nan_box_f32(SP_THIRD_RNE),
+        1,
+    ),
+    ("FSQRT_H", 0b0101110, 0, (box16(0x4000), 0, 0), 0, box16(0x3DA8), 1),
+    ("FSGNJN_H", 0b0010010, 0, (box16(0x3C00), box16(0x0001), 0), 0, box16(0xBC00), 0),
+    ("FMIN_H", 0b0010110, 0, (box16(0x0000), box16(0x8000), 0), 0, box16(0x8000), 0),
+    ("FMAXM_H", 0b0010110, 0, (box16(0x7C01), box16(0x3C00), 0), 0, box16(0x7E00), 16),
+    ("FLT_H", 0b1010010, 0, (box16(0xBC00), box16(0x3C00), 0), 0, 1, 0),
+    ("FCLASS_H", 0b1110010, 0, (box16(0x0001), 0, 0), 0, 1 << 5, 0),
+    ("FCVT_W_H", 0b1100010, 0, (box16(0xC100), 0, 0), 0, (1 << 64) - 2, 1),
+    ("FCVT_H_WU", 0b1101010, 1, (65520, 0, 0), 0, box16(0x7C00), FLAG_OF | FLAG_NX),
+    ("FROUND_H", 0b0100010, 4, (box16(0x4100), 0, 0), 0, box16(0x4000), 0),
+    # The members of these operations name their formats already.
+    ("FCVT_S_H", 0b0100000, 2, (box16(0x3C00), 0, 0), 0, nan_box_f32(SP_1_0), 0),
+    ("FCVT_H_S", 0b0100010, 0, (nan_box_f32(SP_1_0), 0, 0), 0, box16(0x3C00), 0),
+    ("FCVT_H_D", 0b0100010, 1, (DP_1_0, 0, 0), 0, box16(0x3C00), 0),
+    ("FMV_X_H", 0b1110010, 0, (0x1234_5678, 0, 0), 0, 0x5678, 0),
+    ("FMV_H_X", 0b1111010, 0, (0x1234_5678, 0, 0), 0, box16(0x5678), 0),
+)
 
 
 def dp_bits(x: float) -> int:
@@ -125,16 +195,23 @@ def drive(
     b: int = 0,
     c: int = 0,
     rm: int = RM_RNE,
+    upper: int | None = None,
 ) -> None:
-    """Drive a valid issue for the op named op (call on a falling edge)."""
+    """Drive a valid issue for the op named op (call on a falling edge).
+
+    *upper* holds bits [31:20] of the instruction, by default zero except for
+    the format bit of a half-precision operation.
+    """
+    value, half = fp_operation(_OPS, op)
     iface.drive_issue(
         valid=True,
         rob_tag=tag,
-        op=_OPS[op],
+        op=value,
         src1_value=a,
         src2_value=b,
         src3_value=c,
         rm=rm,
+        jalr_imm=half << FP_HALF_FMT_BIT if upper is None else upper,
     )
 
 
@@ -238,6 +315,21 @@ async def test_double_ops_through_shim(dut: Any) -> None:
             expected, flags = rne_reference(op, a, b, c)
             await check_op(iface, tag, op, a, b, c, RM_RNE, expected, flags)
             tag = (tag + 7) % 32
+
+
+@cocotb.test()
+async def test_format_operations(dut: Any) -> None:
+    """Run half precision beside the other formats, from instruction fields."""
+    iface = await setup(dut)
+    for tag, row in enumerate(FORMAT_OPERATIONS):
+        op, funct7, rs2, operands, rm, expected, flags = row
+        drive(iface, tag, op, *operands, rm, upper=(funct7 << 5) | rs2)
+        await RisingEdge(iface.clock)
+        await FallingEdge(iface.clock)
+        iface.clear_issue()
+        _, result = await run_to_result(iface)
+        got = result["tag"], result["value"], result["fp_flags"]
+        assert got == (tag, expected, flags), (row, [hex(v) for v in got])
 
 
 @cocotb.test()

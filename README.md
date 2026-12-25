@@ -228,9 +228,9 @@ through the configured VLEN.
 | **A**            | Atomic memory operations (LR/SC, AMO; word and doubleword) |
 | **F**            | Single-precision floating-point (32-bit)       |
 | **D**            | Double-precision floating-point (64-bit)       |
-| **Zfhmin**       | Half-precision loads, stores, moves and conversions to and from single and double precision |
+| **Zfh, Zfhmin**  | Half-precision floating-point (16-bit), and its subset of loads, stores, moves and conversions to and from single and double precision |
 | **Zfbfmin**      | Scalar BF16 conversions to and from single precision (`fcvt.s.bf16`, `fcvt.bf16.s`); enabled by default (`FROST_ZFBFMIN=0` opts out on scalar builds; vector builds also require `FROST_VECTOR_ZVFBFWMA=0`) |
-| **Zfa**          | Additional floating-point instructions: `fli`, `fminm`/`fmaxm`, `fround`/`froundnx`, `fcvtmod.w.d`, `fleq`/`fltq` |
+| **Zfa**          | Additional floating-point instructions: `fli`, `fminm`/`fmaxm`, `fround`/`froundnx` and `fleq`/`fltq` at half, single and double precision, and `fcvtmod.w.d` |
 | **C**            | Compressed instructions (16-bit encodings) |
 | **Zcb**          | Compressed byte/halfword loads and stores, `c.zext.*`, `c.sext.*`, `c.not`, `c.mul`, expanded at instruction fill |
 | **Zcmop**        | Compressed may-be-operations `c.mop.n`, which write no register |
@@ -302,13 +302,13 @@ below.
 
 ```text
 # User mode
--march=rva23u64_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc_zbkx
+-march=rva23u64_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zfh_zbc_zbkb_zbkc_zbkx
 
 # Supervisor mode, Clang
--march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbb_zvbc_zvkng_zvknc_zfhmin_zbc_zbkb_zbkc_zbkx_smaia_ssaia_smstateen_ssstateen_ssnpm_supm_svvptc
+-march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbb_zvbc_zvkng_zvknc_zfh_zbc_zbkb_zbkc_zbkx_smaia_ssaia_smstateen_ssstateen_ssnpm_supm_svvptc
 
 # Supervisor mode, GCC
--march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc_zbkx_smaia_ssaia_smstateen_ssstateen_ssnpm_svvptc
+-march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zfh_zbc_zbkb_zbkc_zbkx_smaia_ssaia_smstateen_ssstateen_ssnpm_svvptc
 ```
 
 User mode is RVA23U64, which includes V, `Zvfhmin`, `Zvbb`, `Zvkt`, `Zfhmin`,
@@ -316,16 +316,17 @@ User mode is RVA23U64, which includes V, `Zvfhmin`, `Zvbb`, `Zvkt`, `Zfhmin`,
 suffixes add a VLEN of at least 256 bits (`Zvl256b`, which VLEN 256 and 512
 meet), BF16 conversions and widening multiply-accumulate (`Zfbfmin`,
 `Zvfbfmin`, `Zvfbfwma`), vector half-precision arithmetic (`Zvfh`), vector
-carry-less multiplication (`Zvbc`), the `Zvkng` and `Zvknc` cryptography suites
-and scalar `Zbc`, `Zbkb`, `Zbkc` and `Zbkx`.
+carry-less multiplication (`Zvbc`), the `Zvkng` and `Zvknc` cryptography suites,
+scalar half-precision arithmetic (`Zfh`), and scalar `Zbc`, `Zbkb`, `Zbkc` and
+`Zbkx`.
 
 Supervisor mode builds on RVB23S64 because RVA23S64 requires the hypervisor
 extension, which FROST does not implement. RVB23S64 leaves V, `Zvbb`,
-`Zfhmin`, `Supm`, `Ssnpm` and `Svvptc` optional, so the Clang string names
-them beside the user string's suffixes, with AIA (`Smaia`, `Ssaia`) and state
-enables (`Smstateen`, `Ssstateen`). GCC 16's `rvb23s64` includes `Zfhmin`,
-`Zvbb` and `Supm` beyond the profile and GCC rejects a repeated extension, so
-the GCC string leaves those three out.
+`Zfhmin`, `Supm`, `Ssnpm` and `Svvptc` optional (`Zfh` implies `Zfhmin`), so
+the Clang string names the other five beside the user string's suffixes, with
+AIA (`Smaia`, `Ssaia`) and state enables (`Smstateen`, `Ssstateen`). GCC 16's
+`rvb23s64` includes `Zfhmin`, `Zvbb` and `Supm` beyond the profile and GCC
+rejects a repeated extension, so the GCC string leaves `Zvbb` and `Supm` out.
 
 RVB23S64 also includes `Svpbmt`, which uses the uncached DDR alias on both the
 X3 and the VCU118 (above 4 GiB on the VCU118's 2 GiB map). The X3

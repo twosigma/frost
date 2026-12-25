@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_leaf_ieee_equiv_scalar16_cover]": {
+    "seconds": 10,
+    "source": "local-scalar-half",
+    "memory_peak_bytes": 233919284,
+    "memory_source": "local-scalar-half-peaks"
+  }
+}

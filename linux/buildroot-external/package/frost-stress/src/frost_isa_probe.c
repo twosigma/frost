@@ -1113,7 +1113,7 @@ static int run_selftest(void)
     /* 2. ISA string parser must not confuse rv64 or sv* extensions with V. */
     bool has_v = true, has_zve = true;
     uint64_t max_zvl = 0;
-    const char *stock_isa = "rv64imafdc_zfa_zfhmin_zicboz_svade_svinval_svnapot_svpbmt_svvptc";
+    const char *stock_isa = "rv64imafdc_zfa_zfh_zfhmin_zicboz_svade_svinval_svnapot_svpbmt_svvptc";
     if (!parse_isa_string(stock_isa, &has_v, &has_zve, &max_zvl) || has_v || has_zve ||
         max_zvl != 0) {
         printf("FROST_ISA_SELFTEST isa-stock: FAIL has_v=%d has_zve=%d\n", has_v, has_zve);
