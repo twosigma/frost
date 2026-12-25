@@ -452,7 +452,7 @@ module if_stage #(
   logic btb_update_call_q;
   logic btb_update_return_q;
   logic btb_update_jump_q;
-  // The update installs a correct return: a jump update without a recovery.
+  // The update installs a correct return or JAL: a jump update without a recovery.
   logic btb_install_only_q;
   logic btb_early_update_active_q;
   (* max_fanout = 48 *) logic [XLEN-1:0] btb_early_update_pc_q;
@@ -670,7 +670,7 @@ module if_stage #(
   // response bytes: F1 still requires the provider's word-1 certificate.
   // Remember conditional fall-through recovery until a predicted call/return
   // changes the local flow. Correct jumps do not strengthen the fast-BTB
-  // counter, and the install of a correct return keeps it; a strong jump
+  // counter, and the install of a correct return or JAL keeps it; a strong jump
   // therefore records repeated recovery, while a strong conditional records
   // direction confidence.
   logic path_recovery_q;
@@ -1369,8 +1369,8 @@ module if_stage #(
       .o_win_compressed(backing_win_comp_live),
       .o_win_return(backing_win_ret_live),
       .o_win_target(backing_win_target_live),
-      // Only a recovery trains this table. The install of a correct return
-      // must not keep renewing the return's entry here.
+      // Only a recovery trains this table. The install of a correct return or
+      // JAL must not keep renewing or writing entries here.
       .i_update(i_from_ex_comb.btb_update && i_from_ex_comb.btb_update_jump &&
                 (!COLD_RETURN || i_from_ex_comb.branch_taken) && !i_debug_mode),
       .i_update_pc(i_from_ex_comb.btb_update_pc),

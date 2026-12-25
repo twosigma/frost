@@ -115,8 +115,8 @@ module fetch_btb_2w #(
     input logic            i_early_update_taken,
     input logic [XLEN-1:0] i_late_update_pc,
     input logic            i_late_update_taken,
-    // The late update installs a correct return. An entry that predicts taken
-    // keeps its counter, because a strong jump means repeated recovery.
+    // The late update installs a correct return or JAL. An entry that predicts
+    // taken keeps its counter, because a strong jump means repeated recovery.
     input logic            i_late_update_keep_count = 1'b0,
 
     // Invalidate every entry (wins over same-cycle update)

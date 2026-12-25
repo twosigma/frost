@@ -22,9 +22,11 @@
  * predicted branch commits (slot 1, then slot 2).
  *
  * Correct conditional branches train the fast BTB's direction counter. With
- * COLD_RETURN set, a correct return installs its entry, so a return that PD
- * redirected to the return stack is predicted at fetch on later visits.
- * Correct JALs and other JALRs train nothing here.
+ * COLD_RETURN set, a correct return or JAL installs its entry without
+ * strengthening the counter or writing the backing BTB, so returns that PD
+ * redirected to the return stack and JALs evicted to the backing BTB are
+ * predicted at fetch on later visits. Correct non-return JALRs train nothing
+ * here.
  *
  * The lower-priority transaction is built without the early-recovery
  * qualifier, and a final mux gives early recovery priority. The late PC and
@@ -34,7 +36,7 @@
 
 module ex_comb_synthesizer #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
-    // Install the fast-BTB entry of a correctly predicted return at commit.
+    // Install the fast-BTB entry of a correctly predicted return or JAL at commit.
     parameter bit COLD_RETURN = riscv_pkg::ColdReturnRedirect
 ) (
 `ifndef SYNTHESIS
@@ -179,18 +181,20 @@ module ex_comb_synthesizer #(
         late_from_ex_comb.btb_update_taken = correct_branch_commit_q.branch_taken;
         late_from_ex_comb.btb_update_compressed = correct_branch_commit_q.is_compressed;
       end else if (COLD_RETURN && correct_branch_commit_q.is_branch &&
-                   correct_branch_commit_q.is_return) begin
-        // Install a correct return, so later fetches need no PD redirect.
-        // branch_taken stays 0 because nothing recovers. A jump update with
-        // branch_taken 0 is always an install; IF keeps the entry's counter
-        // and leaves the backing BTB alone for it.
+                   (correct_branch_commit_q.is_return || correct_branch_commit_q.is_jal)) begin
+        // Install a correct return or JAL, so later fetches need no PD
+        // redirect. branch_taken stays 0 because nothing recovers. A jump
+        // update with branch_taken 0 is always an install; IF keeps the
+        // entry's counter and leaves the backing BTB alone for it. A JAL is
+        // never a return.
         late_from_ex_comb.btb_update = 1'b1;
         late_from_ex_comb.btb_update_pc = correct_branch_commit_q.pc;
         late_from_ex_comb.btb_update_target = correct_branch_commit_q.branch_target;
         late_from_ex_comb.btb_update_taken = 1'b1;
         late_from_ex_comb.btb_update_compressed = correct_branch_commit_q.is_compressed;
         late_from_ex_comb.btb_update_call = correct_branch_commit_q.is_call;
-        late_from_ex_comb.btb_update_return = 1'b1;
+        late_from_ex_comb.btb_update_return = correct_branch_commit_q.is_jalr &&
+                                              correct_branch_commit_q.is_return;
         late_from_ex_comb.btb_update_jump = 1'b1;
       end
 
@@ -206,15 +210,17 @@ module ex_comb_synthesizer #(
         late_from_ex_comb.btb_update_taken = correct_branch_commit_q_2.branch_taken;
         late_from_ex_comb.btb_update_compressed = correct_branch_commit_q_2.is_compressed;
       end else if (COLD_RETURN && correct_branch_commit_q_2.is_branch &&
-                   correct_branch_commit_q_2.is_return) begin
-        // Install a correct return from slot 2 in the same way.
+                   (correct_branch_commit_q_2.is_return ||
+                    correct_branch_commit_q_2.is_jal)) begin
+        // Install a correct return or JAL from slot 2 in the same way.
         late_from_ex_comb.btb_update = 1'b1;
         late_from_ex_comb.btb_update_pc = correct_branch_commit_q_2.pc;
         late_from_ex_comb.btb_update_target = correct_branch_commit_q_2.branch_target;
         late_from_ex_comb.btb_update_taken = 1'b1;
         late_from_ex_comb.btb_update_compressed = correct_branch_commit_q_2.is_compressed;
         late_from_ex_comb.btb_update_call = correct_branch_commit_q_2.is_call;
-        late_from_ex_comb.btb_update_return = 1'b1;
+        late_from_ex_comb.btb_update_return = correct_branch_commit_q_2.is_jalr &&
+                                              correct_branch_commit_q_2.is_return;
         late_from_ex_comb.btb_update_jump = 1'b1;
       end
     end

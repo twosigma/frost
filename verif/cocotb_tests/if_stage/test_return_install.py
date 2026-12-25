@@ -12,13 +12,13 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check the BTB entries that IF installs for correct returns at commit.
+"""Check the BTB entries that IF installs for correct returns and JALs at commit.
 
-With COLD_RETURN set, a correct return commits a jump update without a recovery.
-The if_stage_cold_return entry runs these cases after the other IF cases. The
-first two cases need COLD_RETURN set. The rules for a return to another 4 GiB
-region and for a return that recovers are the same with it clear, where those
-two cases pass too.
+With COLD_RETURN set, a correct return or JAL commits a jump update without a
+recovery. The if_stage_cold_return entry runs these cases after the other IF
+cases. The install-specific cases need COLD_RETURN set. The rules for a return
+to another 4 GiB region and for a return that recovers are the same with it
+clear, where those two cases pass too.
 """
 
 from typing import Any
@@ -29,6 +29,7 @@ from cocotb_tests.if_stage.test_if_stage import (
     BRANCH_INSTR,
     BRANCH_TARGET,
     CALL_RA_INSTR,
+    JAL_INSTR,
     RETURN_RA_INSTR,
     _backing_targets,
     _drive_from_ex,
@@ -57,6 +58,33 @@ async def _commit_return(dut: Any, *, pc: int, target: int) -> None:
             "btb_update_target": target,
             "btb_update_taken": 1,
             "btb_update_return": 1,
+            "btb_update_jump": 1,
+        },
+    )
+    await _step(dut)
+    _drive_from_ex(dut, {})
+    await _step(dut)
+
+
+async def _commit_jal(
+    dut: Any,
+    *,
+    pc: int,
+    target: int,
+    call: bool = False,
+    compressed: bool = False,
+) -> None:
+    """Commit one correct JAL, whose weak-install update carries no recovery."""
+    _drive_from_ex(
+        dut,
+        {
+            "btb_update": 1,
+            "btb_update_pc": pc,
+            "btb_update_target": target,
+            "btb_update_taken": 1,
+            "btb_update_compressed": int(compressed),
+            "btb_update_call": int(call),
+            "btb_update_return": 0,
             "btb_update_jump": 1,
         },
     )
@@ -202,3 +230,52 @@ async def test_recovered_return_still_strengthens_its_entry(dut: Any) -> None:
     for _ in range(2):
         await _step(dut)
     assert await _backing_targets(dut, [ret_pc]) == [link]
+
+
+@cocotb.test()
+async def test_jal_install_sets_call_not_return(dut: Any) -> None:
+    """A commit-time JAL install writes weakly taken, leaves backing BTB alone, and pushes calls."""
+    assert int(dut.COLD_RETURN.value)
+    call_pc, call_target = BASE_PC, BASE_PC + 0x100
+    call_link = call_pc + 4
+    jal_pc, jal_target = BASE_PC + 0x40, BASE_PC + 0x140
+    mem = _SimpleFetchMem({call_pc: CALL_RA_INSTR, jal_pc: JAL_INSTR})
+    await _reset_with_backing_btb(dut)
+
+    # Promoted JAL call installs weakly taken, predicts at F0, pushes link onto
+    # the RAS, and does not write the backing BTB.
+    await _commit_jal(dut, pc=call_pc, target=call_target, call=True)
+    assert await _stored_counter(dut, call_pc) == WEAKLY_TAKEN
+
+    await _redirect_fence(dut, call_pc)
+    assert _ras_state(dut)[1] == 0
+    assert int(dut.u_fetch_btb_2w.o_w0_taken.value) == 1
+    assert int(dut.btb_strong.value) == 0
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == call_target
+    assert _ras_state(dut) == (1, 1, call_link)
+
+    await _evict_from_fast_btb(dut, call_pc)
+    assert await _backing_targets(dut, [call_pc]) == [None]
+
+    # Promoted non-call JAL installs weakly taken, predicts at F0 without
+    # modifying the RAS, and does not write the backing BTB.
+    await _commit_jal(dut, pc=jal_pc, target=jal_target, call=False)
+    assert await _stored_counter(dut, jal_pc) == WEAKLY_TAKEN
+
+    ras_before = _ras_state(dut)
+    await _redirect_fence(dut, jal_pc)
+    assert int(dut.u_fetch_btb_2w.o_w0_taken.value) == 1
+    assert int(dut.btb_strong.value) == 0
+    await _launch_and_present(dut, mem)
+    assert int(dut.o_pc.value) == jal_target
+    assert _ras_state(dut) == ras_before
+
+    await _evict_from_fast_btb(dut, jal_pc)
+    assert await _backing_targets(dut, [jal_pc]) == [None]
+
+    # A JAL install targeting another 4 GiB region invalidates the slot.
+    await _commit_jal(dut, pc=jal_pc, target=jal_target, call=False)
+    assert await _stored_counter(dut, jal_pc) == WEAKLY_TAKEN
+    await _commit_jal(dut, pc=jal_pc, target=jal_target + (1 << 32), call=False)
+    assert await _stored_counter(dut, jal_pc) is None

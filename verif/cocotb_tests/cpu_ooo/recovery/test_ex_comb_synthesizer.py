@@ -665,28 +665,83 @@ async def test_late_candidate_preserves_correct_commit_slot_priority(dut: Any) -
 
 @cocotb.test()
 async def test_correct_jal_and_jalr_commits_do_not_update_btb(dut: Any) -> None:
-    """A correct JAL, or JALR that is not a return, trains nothing at commit."""
+    """Correct non-return JALRs never train at commit; JALs install only with COLD_RETURN.
+
+    With COLD_RETURN clear, neither a correct JAL nor a correct non-return JALR
+    updates the BTB from either commit slot. With COLD_RETURN set, a correct
+    JAL in either slot emits a weak-install jump update (branch_taken=0,
+    btb_update_taken=1, btb_update_jump=1, btb_update_return=0), while a
+    correct non-return JALR still trains nothing.
+    """
     await _setup_test(dut)
+    cold_return = bool(int(dut.COLD_RETURN.value))
 
-    for is_jal, is_jalr in [(True, False), (False, True)]:
-        _clear_inputs(dut)
-        _drive_correct_branch_commit(
-            dut,
-            {
-                "pc": 0xC00,
-                "branch_target": 0xD00,
-                "branch_taken": True,
-                "is_branch": True,
-                "is_jal": is_jal,
-                "is_jalr": is_jalr,
-            },
-        )
-        await _settle(dut)
+    for drive in (_drive_correct_branch_commit, _drive_correct_branch_commit_2):
+        # Non-return JALRs (plain indirect jump and indirect call) never install.
+        for call in (False, True):
+            _clear_inputs(dut)
+            drive(
+                dut,
+                {
+                    "pc": 0xC00,
+                    "branch_target": 0xD00,
+                    "branch_taken": True,
+                    "is_branch": True,
+                    "is_jal": False,
+                    "is_jalr": True,
+                    "is_call": call,
+                    "is_return": False,
+                },
+            )
+            await _settle(dut)
 
-        output = _read_from_ex(dut)
+            output = _read_from_ex(dut)
+            assert not output["branch_taken"]
+            assert not output["ras_misprediction"]
+            assert not output["btb_update"]
 
-        assert not output["branch_taken"]
-        assert not output["btb_update"]
+        # Direct JALs install only when COLD_RETURN is set, and are never returns
+        # even if is_return is asserted alongside is_jal.
+        for compressed, call, bogus_ret in (
+            (False, False, False),
+            (True, False, False),
+            (False, True, False),
+            (True, True, True),
+        ):
+            _clear_inputs(dut)
+            drive(
+                dut,
+                {
+                    "pc": 0xC00,
+                    "branch_target": 0xD00,
+                    "branch_taken": True,
+                    "is_branch": True,
+                    "is_jal": True,
+                    "is_jalr": False,
+                    "is_call": call,
+                    "is_return": bogus_ret,
+                    "is_compressed": compressed,
+                },
+            )
+            await _settle(dut)
+
+            output = _read_from_ex(dut)
+            assert not output["branch_taken"]
+            assert not output["ras_misprediction"]
+            if not cold_return:
+                assert not output["btb_update"]
+                continue
+            _assert_btb_update(
+                output,
+                pc=0xC00,
+                target=0xD00,
+                taken=True,
+                compressed=compressed,
+                call=call,
+                ret=False,
+                jump=True,
+            )
+            _assert_late_btb_candidate(dut, pc=0xC00, taken=True)
 
 
 @cocotb.test()
@@ -781,3 +836,53 @@ async def test_return_install_yields_to_slot1_and_to_recovery(dut: Any) -> None:
         ret=True,
         jump=True,
     )
+
+
+@cocotb.test()
+async def test_jal_install_yields_to_slot1_and_to_recovery(dut: Any) -> None:
+    """A slot-2 JAL's install follows slot-1 training and every recovery."""
+    await _setup_test(dut)
+    _drive_correct_branch_commit_2(
+        dut,
+        {
+            "pc": 0xE00,
+            "branch_target": 0xE80,
+            "branch_taken": True,
+            "is_branch": True,
+            "is_jal": True,
+            "is_call": True,
+        },
+    )
+    _drive_correct_branch_commit(
+        dut, {"pc": 0xD00, "branch_target": 0xD80, "is_branch": True}
+    )
+    await _settle(dut)
+    _assert_btb_update(
+        _read_from_ex(dut), pc=0xD00, target=0xD80, taken=False, compressed=False
+    )
+
+    _clear_inputs(dut)
+    _drive_correct_branch_commit_2(
+        dut,
+        {
+            "pc": 0xE00,
+            "branch_target": 0xE80,
+            "branch_taken": True,
+            "is_branch": True,
+            "is_jal": True,
+            "is_call": True,
+        },
+    )
+    dut.i_early_mispredict_active.value = 1
+    dut.i_early_mispredict_redirect_pc.value = 0x1000
+    dut.i_early_mispredict_pc.value = 0xF40
+    dut.i_early_mispredict_branch_target.value = 0x1000
+    dut.i_early_mispredict_branch_taken.value = 1
+    await _settle(dut)
+    output = _read_from_ex(dut)
+    assert output["branch_taken"]
+    _assert_btb_update(output, pc=0xF40, target=0x1000, taken=True, compressed=False)
+    if int(dut.COLD_RETURN.value):
+        _assert_late_btb_candidate(dut, pc=0xE00, taken=True)
+    else:
+        _assert_late_btb_candidate(dut, pc=0, taken=False)

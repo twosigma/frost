@@ -2254,8 +2254,8 @@ package riscv_pkg;
   localparam int unsigned BackingBtbWays = 2;
 
   // Redirect a return that neither BTB predicted to the return stack's top in
-  // PD. Correctly predicted returns then also install their fast-BTB entry at
-  // commit.
+  // PD. Correctly predicted returns and eligible direct jumps (JAL/C.J) then
+  // also install their fast-BTB entry at commit.
   localparam bit ColdReturnRedirect = 1'b1;
 
   // Bimodal index width; must match fetch_dir_4b.BIM_BITS.
@@ -2759,7 +2759,7 @@ package riscv_pkg;
     logic btb_update_return;
     // The trained instruction is a JAL or JALR. Its recovery (branch_taken
     // set) also trains the backing BTB. With ColdReturnRedirect set, a
-    // correct return's install (branch_taken clear) does not.
+    // correct return or JAL install (branch_taken clear) does not.
     logic btb_update_jump;
     // RAS misprediction recovery signals
     logic ras_misprediction;  // Restore the mispredicted instruction's recovery point

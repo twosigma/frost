@@ -6072,7 +6072,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="ex_comb_synthesizer",
         description=(
             "The recovery and training cases with COLD_RETURN=1, where a correct "
-            "return installs its BTB entry at commit"
+            "return or JAL installs its fast-BTB entry at commit"
         ),
         verilator_extra_args=("-GCOLD_RETURN=1",),
         unit_shard="i",
@@ -10252,9 +10252,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         hdl_toplevel_module="if_stage",
         description=(
-            "The instruction-fetch cases with COLD_RETURN=1, plus 100 visits to one "
-            "return: a single PD redirect, then weak fast-BTB hits and no backing "
-            "BTB entry. A return to another 4 GiB region leaves no fast-BTB entry"
+            "The instruction-fetch cases with COLD_RETURN=1, plus weak fast-BTB "
+            "installs for returns and JALs (leaving the backing BTB untouched, "
+            "pushing the RAS only for JAL calls, and invalidating 4 GiB crossings)"
         ),
         verilator_extra_args=("--assert", "-GCOLD_RETURN=1"),
         unit_shard="i",
