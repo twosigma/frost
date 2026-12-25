@@ -108,7 +108,44 @@ MAKEFILE_BUILD_VARIABLES = (
     "SIM_FAST_MAINT",
     "MEMORY_LINK_STAGES",
     "MISALIGNED_HW",
+    "FROST_SIM_CXX",
 )
+
+
+IMAGE_DEFAULT_SIM_CXX = "clang++"
+_ASCII_WHITESPACE = " \t\n\r\v\f"
+_SIM_CXX_RE = re.compile(r"^(?:[A-Za-z0-9_][A-Za-z0-9._+-]*|(?:/[A-Za-z0-9._+-]+)+)\Z")
+_MAKE_CXX_ASSIGN_RE = re.compile(
+    r"^[ \t\n\r\v\f]*CXX[ \t\n\r\v\f]*(?:=|:{1,3}=|[+?!]=)"
+)
+_MAKE_LINK_ASSIGN_RE = re.compile(
+    r"^[ \t\n\r\v\f]*LINK[ \t\n\r\v\f]*(?:=|:{1,3}=|[+?!]=)"
+)
+
+
+def normalize_simulation_compiler(value: str) -> str:
+    """Validate and strip one explicit FROST_SIM_CXX name or absolute path."""
+    if not isinstance(value, str):
+        raise ValueError(
+            "FROST_SIM_CXX must name one compiler executable or absolute path "
+            f"without spaces or shell characters, not {value!r}"
+        )
+    compiler = value.strip(_ASCII_WHITESPACE)
+    if not _SIM_CXX_RE.fullmatch(compiler):
+        raise ValueError(
+            "FROST_SIM_CXX must name one compiler executable or absolute path "
+            f"without spaces or shell characters, not {compiler!r}"
+        )
+    return compiler
+
+
+def simulation_compiler(env: Mapping[str, str]) -> str:
+    """Return the C++ compiler that tests/Makefile selects for the model."""
+    raw = env.get("FROST_SIM_CXX", "")
+    if isinstance(raw, str) and not raw.strip(_ASCII_WHITESPACE):
+        found = shutil.which("clang++", path=env.get("PATH"))
+        return "clang++" if found else "g++"
+    return normalize_simulation_compiler(raw)
 
 
 def selective_visibility_enabled(
@@ -245,6 +282,9 @@ def settings(top: str, env: Mapping[str, str]) -> dict[str, str]:
         or env.get("FROST_RANDOM_START_SEED", "").strip()
     ):
         config["FROST_RANDOM_START"] = "1"
+    # The compiler is part of every configuration, unit tops included, whether
+    # it was named or defaulted.
+    config["FROST_SIM_CXX"] = simulation_compiler(env)
     return dict(
         config,
         TOPLEVEL=top,
@@ -706,6 +746,33 @@ def _validate_native_cached_model(
     VectorSimulator("native", vlen, ddr_bytes, 1).use_native(binary)
 
 
+def _validate_cached_model_compiler(
+    key: str, model: dict[str, Any], command: dict[str, Any]
+) -> None:
+    """Require one normalized compiler choice and unambiguous CXX/LINK tokens."""
+    config = model.get("config")
+    if not isinstance(config, dict):
+        raise ValueError(f"{key}: cached model configuration is missing")
+    raw_wanted = config.get("FROST_SIM_CXX")
+    if not isinstance(raw_wanted, str) or not raw_wanted.strip(_ASCII_WHITESPACE):
+        raise ValueError(f"{key}: model configuration is missing FROST_SIM_CXX")
+    wanted = normalize_simulation_compiler(raw_wanted)
+    if raw_wanted != wanted:
+        raise ValueError(
+            f"{key}: model configuration FROST_SIM_CXX is not normalized: "
+            f"{raw_wanted!r}"
+        )
+    build_tokens = command.get("build")
+    if not isinstance(build_tokens, list) or not all(
+        isinstance(token, str) for token in build_tokens
+    ):
+        raise ValueError(f"{key}: cached build arguments must be a list of strings")
+    cxx_tokens = [token for token in build_tokens if _MAKE_CXX_ASSIGN_RE.match(token)]
+    link_tokens = [token for token in build_tokens if _MAKE_LINK_ASSIGN_RE.match(token)]
+    if cxx_tokens != [f"CXX={wanted}"] or link_tokens != [f"LINK={wanted}"]:
+        raise ValueError(f"{key}: cached simulator compiler differs")
+
+
 def restore_cached_bundle(
     models: list[dict[str, Any]],
     cache_dir: Path,
@@ -744,8 +811,11 @@ def restore_cached_bundle(
                         if checksum(dst_dir / name) != manifest["files"][name]:
                             raise ValueError(f"{key}/{name}: cached checksum differs")
                     command = manifest["command"]
+                    if not isinstance(command, dict):
+                        raise ValueError(f"{key}: cached command metadata is malformed")
                     if command.get("compiler", {}) != expected_compiler:
                         raise ValueError(f"{key}: cached compiler flags differ")
+                    _validate_cached_model_compiler(key, model, command)
                     if (
                         source_digest(dst_dir / "Vtop__verFiles.dat", command)
                         != manifest["sources"]
