@@ -5270,7 +5270,7 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_aes_group_equiv` — AES substitution, schedule, column transforms and four-stage ownership for every round encoding.
 - `vec_ghash_karatsuba_equiv` — Full carry-less products, Karatsuba before folding and both four- and five-stage return streams.
 - `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results in single and double precision.
-- `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO, without half-precision arithmetic.
+- `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO, without half-precision arithmetic or fast-path FP-to-integer / normal FP-to-FP conversions.
 - `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, general and executor lanes, both VRF latencies and complete vector engine writeback.
 - `fp16_fma_fold_equiv` — FP16 through the shared multiply-add pipeline versus `vec_fma`, FP16 in its scalar configuration versus the vector one, and unchanged FP32 and FP64 results in both.
 - `vec_f2f_widen_equiv` — One-stage FP16-to-FP32 and FP32-to-FP64 widening versus the `vec_f2f` converters.
@@ -5298,7 +5298,10 @@ vector configuration treats it on the lane's elements.
 `fp_engine_area_equiv` and `vec_fp_lane_dead_ff_equiv` compare against
 copies from before BF16. Every read in them sets the four BF16 switches to
 0, whatever the package defaults are. The copies have no half-precision
-arithmetic, so `fp_engine_area_equiv` excludes it.
+arithmetic and use the iterative shifter for finite FP-to-integer and normal
+FP-to-FP conversions, so `fp_engine_area_equiv` excludes those launches
+while retaining special operands, `FCVTMOD.W.D`, and subnormal format
+conversions (including tininess after rounding).
 
 Scalar `cpu_ooo` proofs that disable the vector unit also pin the three vector
 BF16 switches to `0` and leave `FROST_ZFBFMIN` at the package default (`1`).
@@ -5318,7 +5321,7 @@ unresolved.
 | Target | Scope |
 | --- | --- |
 | `bf16_decode_equiv` | Both decoders, all words, independent intervals at three vector lengths, local and registered dispatch, CPU allocation through trap or retirement |
-| `bf16_off_equiv` | Baseline instruction and restart tables, scalar engine and two-lane executor. The baseline has no half-precision arithmetic or `Zbkx`, so every profile excludes scalar half-precision arithmetic encodings (`new_half`), excludes `start && new_xperm` (`xperm4` and `xperm8`), and checks those two `Zbkx` encodings against separate expected decoder outcomes (original illegal, current legal as `XPERM4` or `XPERM8`; for example, `0x28004033` with `start=0` is checked and with `start=1` is excluded). Subject to those exclusions, the explicit off profile (all four BF16 switches set to 0) accepts every other instruction word, and the enabled profiles (including `absent`, which exercises the default-on switches) additionally exclude, on every offer, prepared candidate and scalar start, the encodings their BF16 switches add. The inductions pair every register of the two copies. |
+| `bf16_off_equiv` | Baseline instruction and restart tables, scalar engine and two-lane executor. The baseline has no half-precision arithmetic or `Zbkx` and uses the iterative shifter for finite FP-to-integer and normal-range FP-to-FP conversions, so every profile excludes scalar half-precision arithmetic encodings (`new_half`), excludes `start && new_xperm` (`xperm4` and `xperm8`, checking those two encodings against separate expected decoder outcomes: original illegal, current legal as `XPERM4` or `XPERM8`; for example, `0x28004033` with `start=0` is checked and with `start=1` is excluded), and excludes only those fast-path conversion launches on scalar engine starts (retaining special operands, `FCVTMOD.W.D`, subnormal format conversions, and all decoder and vector comparisons). Subject to those exclusions, the explicit off profile (all four BF16 switches set to 0) accepts every other instruction word, and the enabled profiles (including `absent`, which exercises the default-on switches) additionally exclude, on every offer, prepared candidate and scalar start, the encodings their BF16 switches add. The inductions pair every register of the two copies. |
 | `bf16_convert_equiv` | Exact widening, independent precision and tininess rounding, low-bit residue classes, default (`EXTRA_PIPE = 4`) and zero-pad (`EXTRA_PIPE = 0`) standalone converters, scalar boxing, 4-cycle scalar latency and cancellation on kill with both scalar engine specializations |
 | `bf16_mac_equiv` | BF16 multiply-adds on the lane's direct path: operands, result, flags, fixed latency and contention with the older widening path |
 | `bf16_mac_pipe` | A single-precision multiply-add's answer from the lane's pipeline depends only on its own operands and rounding mode, whatever single- and double-precision operations surround it |

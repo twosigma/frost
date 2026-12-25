@@ -718,9 +718,24 @@ async def test_mul_div_boundaries(dut: Any) -> None:
 # operands, so a latency regression fails here.
 LATENCY_LIMITS = {
     "FSGNJ_D": 2,
-    "FCVT_S_H": 7,
-    "FCVT_D_H": 7,
-    "FCVT_D_S": 7,
+    "FCVT_S_H": 3,
+    "FCVT_D_H": 3,
+    "FCVT_D_S": 3,
+    "FCVT_S_D": 4,
+    "FCVT_H_S": 4,
+    "FCVT_H_D": 4,
+    "FCVT_W_H": 5,
+    "FCVT_WU_H": 5,
+    "FCVT_L_H": 5,
+    "FCVT_LU_H": 5,
+    "FCVT_W_S": 5,
+    "FCVT_WU_S": 5,
+    "FCVT_L_S": 5,
+    "FCVT_LU_S": 5,
+    "FCVT_W_D": 5,
+    "FCVT_WU_D": 5,
+    "FCVT_L_D": 5,
+    "FCVT_LU_D": 5,
     "FADD_D": 16,
     "FMUL_S": 11,
     "FMUL_D": 11,
@@ -753,6 +768,34 @@ async def test_latency_table(dut: Any) -> None:
     da, db, _ = operands["D"]
     await inj.run("FSGNJ_D", 0, da, db)
     assert int(dut.o_last_latency.value) == 2
+
+    # Exact fast-conversion latencies for normal operands.
+    exact_fast = (
+        ("FCVT_S_H", 3),
+        ("FCVT_D_H", 3),
+        ("FCVT_D_S", 3),
+        ("FCVT_S_D", 4),
+        ("FCVT_H_S", 4),
+        ("FCVT_H_D", 4),
+        ("FCVT_W_H", 5),
+        ("FCVT_WU_H", 5),
+        ("FCVT_L_H", 5),
+        ("FCVT_LU_H", 5),
+        ("FCVT_W_S", 5),
+        ("FCVT_WU_S", 5),
+        ("FCVT_L_S", 5),
+        ("FCVT_LU_S", 5),
+        ("FCVT_W_D", 5),
+        ("FCVT_WU_D", 5),
+        ("FCVT_L_D", 5),
+        ("FCVT_LU_D", 5),
+    )
+    for op, expected_cycles in exact_fast:
+        a, b, c = operands[op[-1]]
+        await inj.run(op, 0, a, b, c)
+        got = int(dut.o_last_latency.value)
+        assert got == expected_cycles, f"{op}: {got} cycles != {expected_cycles}"
+
     rows = []
     for op in LATENCY_LIMITS:
         a, b, c = operands[op[-1]]
@@ -776,9 +819,9 @@ async def test_conversion_limits(dut: Any) -> None:
     inj = Injector(dut)
 
     values = [
-        0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 0.25, -0.75, 3.0, -3.0,
+        0.0, -0.0, 0.4, -0.4, 0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 0.25, -0.75, 3.0, -3.0,
         2147483647.0, 2147483647.5, 2147483648.0, -2147483648.0, -2147483648.5,
-        -2147483649.0, 4294967295.0, 4294967295.5, 4294967296.0, -1.0,
+        -2147483648.6, -2147483649.0, 4294967295.0, 4294967295.5, 4294967296.0, -1.0,
         9223372036854775807.0, 9223372036854775808.0, -9223372036854775808.0,
         18446744073709551615.0, 18446744073709551616.0, 1e-30, -1e-30,
     ]  # fmt: skip
@@ -788,6 +831,25 @@ async def test_conversion_limits(dut: Any) -> None:
                 for op in FP_TO_INT_OPS:
                     await inj.run(f"{op}_D", rm, dp(value) + k)
                     await inj.run(f"{op}_S", rm, box(sp(value) + k))
+        # Fast-F2I half-precision negative-to-zero, subnormal, and range boundaries.
+        for hbits in (
+            0x0000,
+            0x8000,
+            0x0001,
+            0x8001,
+            0x03FF,
+            0x83FF,
+            0x3666,
+            0xB666,
+            0x3800,
+            0xB800,
+            0x3C00,
+            0xBC00,
+            0x7BFF,
+            0xFBFF,
+        ):
+            for op in FP_TO_INT_OPS:
+                await inj.run(f"{op}_H", rm, box16(hbits))
         for value in INT_CORNERS:
             for k in (-1, 0, 1):
                 for form in INT_TO_FP_OPS:
@@ -882,12 +944,17 @@ async def test_kill_leaves_no_residue(dut: Any) -> None:
         ("FMUL_S", box(sp(1.5)), box(0x0000_0003), 0),
         ("FADD_D", DP_CORNERS[2], dp(-1.0), 0),
         ("FCVT_L_D", dp(-12345.75), 0, 0),
+        ("FCVT_W_H", box16(hp(-12.5)), 0, 0),
         ("FCVT_S_L", 0x0000_0000_0000_0005, 0, 0),
         ("FCVT_S_D", DP_CORNERS[23], 0, 0),
+        ("FCVT_S_D", dp(1.5), 0, 0),
+        ("FCVT_D_S", box(sp(1.5)), 0, 0),
         ("FLT_D", dp(1.0), dp(2.0), 0),
         ("FCVT_H_D", dp(65519.0), 0, 0),
         ("FCVT_H_S", box(0x3380_0001), 0, 0),
+        ("FCVT_H_S", box(sp(1.5)), 0, 0),
         ("FCVT_S_H", box16(0x0001), 0, 0),
+        ("FCVT_S_H", box16(hp(1.5)), 0, 0),
         ("FROUNDNX_D", dp(-2.5), 0, 0),
         ("FCVTMOD_W_D", dp(2.0**70 + 2.0**40), 0, 0),
         ("FDIV_H", box16(hp(1.0)), box16(hp(3.0)), 0),

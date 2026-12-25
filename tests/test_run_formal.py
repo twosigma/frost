@@ -15999,7 +15999,7 @@ TWIN_COMPARISONS = {
     ),
     ("fp_engine_twin", "fp_engine_twin"): TwinComparison(
         primitive_points=43,
-        all_points=8187,
+        all_points=9169,
         top="fp_engine",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv "
@@ -16014,13 +16014,13 @@ TWIN_COMPARISONS = {
         ),
         registers=79,
         clock="i_clk",
-        gold_only_free=791,
-        gate_only_free=791,
+        gold_only_free=934,
+        gate_only_free=934,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("fp_engine_twin", "fp_engine_slim_twin"): TwinComparison(
         primitive_points=43,
-        all_points=4466,
+        all_points=5448,
         top="fp_engine",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv "
@@ -16035,8 +16035,8 @@ TWIN_COMPARISONS = {
         ),
         registers=61,
         clock="i_clk",
-        gold_only_free=468,
-        gate_only_free=468,
+        gold_only_free=611,
+        gate_only_free=611,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("store_queue_twin", "sq_twin"): TwinComparison(

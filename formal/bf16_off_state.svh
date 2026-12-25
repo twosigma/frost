@@ -321,12 +321,35 @@ if (1) begin : g_scalar
   `HELD(({old_engine.g_fma_div.div_d1_q, old_engine.g_fma_div.div_d3_q}), ({
         engine.g_fma_div.div_d1_q, engine.g_fma_div.div_d3_q}))
   // Without half-precision arithmetic, only conversions between formats and
-  // moves have a half operand or result, and none has both.
+  // moves have a half operand or result, and none has both. Fast-path
+  // FP-to-integer and normal-range FP-to-FP launches are excluded on scalar
+  // start while special operands, FCVTMOD.W.D, and subnormal format
+  // conversions remain in lockstep.
   always_comb
     if (!initial_state && engine.state_q != 0) begin
       assert (!engine.dec_q.src_h || !engine.dec_q.dst_h);
       assert (!engine.dec_q.src_h || engine.dec_q.cls == 5 || engine.dec_q.cls == 12);
       assert (!engine.dec_q.dst_h || engine.dec_q.cls == 5 || engine.dec_q.cls == 13);
+      if (engine.state_q == 1)
+        assert (!is_fast_fcvt_dec(
+            engine.dec_q.cls,
+            engine.dec_q.src_d,
+            engine.dec_q.src_h,
+            engine.dec_q.dst_d,
+            engine.dec_q.dst_h,
+            engine.dec_q.int_w,
+            engine.dec_q.int_u,
+            engine.dec_q.alt,
+            engine.opa_q
+        ));
+      if (engine.state_q == 2) begin
+        if (engine.dec_q.cls == 7 && !engine.dec_q.alt) assert (engine.f2i_special);
+        if (engine.dec_q.cls == 5)
+          assert ((engine.sp_kind != 0) || engine.ca_q.exp_zero ||
+                  (!((engine.dec_q.dst_d && !engine.dec_q.src_d) ||
+                     (!engine.dec_q.dst_d && !engine.dec_q.dst_h && engine.dec_q.src_h)) &&
+                   (engine.ea_q < engine.emin_p)));
+      end
       if (engine.state_q == 34 || engine.state_q == 35) assert (engine.dec_q.cls == 6);
     end
   for (genvar s = 0; s < 3; s++) begin : g_stage
@@ -354,7 +377,7 @@ always_comb
     assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q && !dut.bf_roll_q);
     assert (!dut.bf_roll_installed_q);
     assert (dut.serial_we_q == (dut.state == 13 && dut.write_q));
-    assert (engine.state_q != 37);
+    assert (!(engine.state_q inside {37, 38, 39, 40}));
   end
 if (VectorZvfbfmin) begin : g_vector_converter
   always_comb
