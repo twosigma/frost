@@ -2787,9 +2787,11 @@ Run `--external-tage-fold` to select the production CPU's external TAGE-fold
 setting; the default checks the IF module's internal-fold setting. Both retain
 the real PC controller and compare the inputs sent to every cut child.
 `--fast-btb-index-bits` gives both sides one fast BTB size, as above. The
-comparison passed at `8f9188a5f`. `fetch_pc_decoupled` has since taken separate
-live and collapsed spanning requests, which the reference does not connect, so
-the script stops while elaborating it.
+comparison last passed at `8f9188a5f`, before `067ef4871` split
+`fetch_pc_decoupled`'s `i_span_btb_fire` input into separate live and collapsed
+spanning requests that the pinned reference does not connect. `prove()` now
+calls `check_reference_interface(ROOT)` ahead of elaboration and fails fast
+with a `RuntimeError` on incompatible checkouts.
 
 The PD/ID check is
 `check_pd_payload_equivalence.py`, which compares payload whenever its packet is

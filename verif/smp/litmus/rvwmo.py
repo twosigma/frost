@@ -72,8 +72,9 @@ Op = tuple[int, int, int]
 class Machine:
     """The orderings that a machine enforces.  The default is RVWMO."""
 
-    # Preserved-program-order rules, by their number in the ISA manual.  Rules 9
-    # and 10 always hold here, because an operation needs its operands.
+    # Preserved-program-order rules, by their number in the ISA manual.  Rules 9,
+    # 10, and 12 always hold here, because an operation needs its operands and a
+    # load cannot forward a value before its store has one.
     rules: frozenset[int] = RULES
     # A load returns the hart's own newer stores before they are visible.
     forwarding: bool = True
@@ -517,27 +518,26 @@ class _Run:
                 if self.kinds[source] == "A" or (conditional and 3 in machine.rules):
                     return None
                 return None if self._stored(state, source) is None else [source]
-        names = [self._step(a).ins.name for a in history]
-        cleans = [i for i, n in enumerate(names) if n in ("cbo.clean", "cbo.flush")]
-        if kind == "N":
-            # Main memory holds the data of the last clean or of any later store.
-            return self._since_clean(history, cleans, len(history))
-        invalidated = [i for i, name in enumerate(names) if name == "cbo.inval"]
-        if invalidated and kind in "RA":
-            last = invalidated[-1]
-            if all(self.kinds[a] == "C" for a in history[last:]):
-                before = [i for i in cleans if i < last]
-                return self._since_clean(history, before, last)
-        return [stores[-1] if stores else None]
-
-    def _since_clean(
-        self, history: tuple[Op, ...], cleans: list[int], end: int
-    ) -> list[Op | None]:
-        """Return the stores whose value memory can hold after the last clean."""
-        start = cleans[-1] if cleans else 0
-        found: list[Op | None] = [a for a in history[start:end] if self._is_store(a)]
-        older = [a for a in history[:start] if self._is_store(a)]
-        return [older[-1] if older else None, *found]
+        if kind not in "NRA":
+            return [stores[-1] if stores else None]
+        # Track the possible sources in backing memory (mem) and the coherent
+        # cache view (coh).  A store updates coh and may silently write back to
+        # mem; cbo.clean/cbo.flush writes coh back to mem without resurrecting a
+        # value discarded by an earlier cbo.inval; cbo.inval drops dirty cache
+        # state so coh falls back to mem.
+        mem: list[Op | None] = [None]
+        coh: list[Op | None] = [None]
+        for a in history:
+            if self._is_store(a):
+                coh = [a]
+                mem = [*mem, a]
+            else:
+                name = self._step(a).ins.name
+                if name in ("cbo.clean", "cbo.flush"):
+                    mem = list(coh)
+                elif name == "cbo.inval":
+                    coh = list(mem)
+        return mem if kind == "N" else coh
 
     def _is_store(self, op: Op) -> bool:
         return self.kinds[op] in "WA"
