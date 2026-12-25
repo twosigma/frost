@@ -14,6 +14,7 @@
 
 """Expand the CI matrices that select programs and coverage artifacts."""
 
+import copy
 from itertools import product
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,16 @@ from typing import Any
 import yaml  # type: ignore[import-untyped]
 
 from ci_verilator import aperture_matrix, job_matrix
+
+_YamlLoader: Any
+try:
+    from yaml import CSafeLoader as _CSafeLoader
+
+    _YamlLoader = _CSafeLoader
+except ImportError:
+    _YamlLoader = yaml.SafeLoader
+
+_WORKFLOW_CACHE: dict[tuple[Path, int, int], dict[str, Any]] = {}
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
 COVERAGE_AXES = {
@@ -36,8 +47,19 @@ UPLOAD_STEP = "Upload the job's coverage"
 
 def workflow(path: Path = WORKFLOW) -> dict[str, Any]:
     """Read the given workflow."""
-    text: dict[str, Any] = yaml.safe_load(path.read_text())
-    return text
+    resolved = path.resolve()
+    stat = resolved.stat()
+    key = (resolved, stat.st_mtime_ns, stat.st_size)
+    cached = _WORKFLOW_CACHE.get(key)
+    if cached is None:
+        parsed: dict[str, Any] = yaml.load(
+            resolved.read_text(encoding="utf-8"), Loader=_YamlLoader
+        )
+        if len(_WORKFLOW_CACHE) >= 32:
+            _WORKFLOW_CACHE.clear()
+        _WORKFLOW_CACHE[key] = parsed
+        cached = parsed
+    return copy.deepcopy(cached)
 
 
 def workflow_jobs(path: Path = WORKFLOW) -> dict[str, Any]:

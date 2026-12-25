@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import fnmatch
 import functools
 import importlib.util
@@ -458,6 +459,23 @@ def discover_frost_shared_helpers() -> tuple[tuple[Path, tuple[str, ...]], ...]:
     return _discover_frost_benches_and_helpers()[1]
 
 
+@functools.cache
+def _imported_modules_in_frost_sources() -> frozenset[str]:
+    """Return every module imported across all discovered frost benches and helpers."""
+    imported: set[str] = set()
+    sources = set(discover_frost_bench_files()) | {
+        path for path, _ in discover_frost_shared_helpers()
+    }
+    for path in sources:
+        for node in ast.walk(_frost_bench_tree(path)):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module)
+                imported.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return frozenset(imported)
+
+
 def forced_full_visibility_files() -> set[Path]:
     """Find direct benches whose every registry configuration forces full VPI.
 
@@ -473,18 +491,7 @@ def forced_full_visibility_files() -> set[Path]:
                 dict(config.extra_env).get("FROST_FULL_VISIBILITY") == "1"
             )
     candidates = {name for name, values in configurations.items() if all(values)}
-    sources = set(discover_frost_bench_files()) | {
-        path for path, _ in discover_frost_shared_helpers()
-    }
-    for path in sources:
-        for node in ast.walk(_frost_bench_tree(path)):
-            if isinstance(node, ast.Import):
-                candidates.difference_update(alias.name for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                candidates.discard(node.module)
-                candidates.difference_update(
-                    f"{node.module}.{alias.name}" for alias in node.names
-                )
+    candidates.difference_update(_imported_modules_in_frost_sources())
     return {ROOT / "verif" / (name.replace(".", "/") + ".py") for name in candidates}
 
 
@@ -1671,35 +1678,45 @@ def extract_bench_dut_paths(
     )
 
 
-def check_bench_paths_against_rules(
+_RESOLVED_BENCH_CACHE: dict[
+    tuple[int, tuple[tuple[Path, int, int, tuple[str, ...] | None], ...]],
+    tuple[
+        tuple[str, ...],
+        tuple[tuple[Path, Path, int, str, bool, tuple[tuple[str, str], ...]], ...],
+    ],
+] = {}
+
+
+def _resolve_bench_targets(
     modules: dict[str, dict[str, object]],
-    rules: list[tuple[str, str, str, int]],
-    bench_files: tuple[Path, ...],
-    shared_helpers: tuple[tuple[Path, tuple[str, ...]], ...] = (),
-) -> tuple[list[str], list[str]]:
-    """Return (unresolved_paths, uncovered_leaves) across all frost bench files."""
-    unresolved: list[str] = []
-    uncovered: list[str] = []
+    targets: list[tuple[Path, tuple[str, ...] | None]],
+) -> tuple[
+    tuple[str, ...],
+    tuple[tuple[Path, Path, int, str, bool, tuple[tuple[str, str], ...]], ...],
+]:
+    """Extract and resolve all DUT paths in targets independently of .vlt rules."""
+    use_cache = modules is build_rtl_hierarchy()
+    cache_key: (
+        tuple[int, tuple[tuple[Path, int, int, tuple[str, ...] | None], ...]] | None
+    ) = None
+    if use_cache:
+        sig = []
+        for bf, only_functions in targets:
+            stat = bf.stat()
+            sig.append((bf, stat.st_mtime_ns, stat.st_size, only_functions))
+        cache_key = (id(modules), tuple(sig))
+        cached = _RESOLVED_BENCH_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
 
     @functools.cache
     def resolve(path: str, top: str = "frost") -> list[tuple[str, str]]:
         return resolve_rtl_path(modules, path, top)
 
-    @functools.cache
-    def covered(mod: str, var: str, written: bool) -> bool:
-        return any(
-            fnmatch.fnmatchcase(mod, mp)
-            and fnmatch.fnmatchcase(var, vp)
-            and (not written or directive == "public_flat_rw")
-            for directive, mp, vp, _ in rules
-        )
-
-    targets: list[tuple[Path, tuple[str, ...] | None]] = [
-        (bf, None) for bf in bench_files
-    ]
-    targets.extend(shared_helpers)
-    full_visibility = forced_full_visibility_files()
-
+    unresolved: list[str] = []
+    resolved_entries: list[
+        tuple[Path, Path, int, str, bool, tuple[tuple[str, str], ...]]
+    ] = []
     for bf, only_functions in targets:
         rel = bf.relative_to(ROOT) if bf.is_relative_to(ROOT) else bf
         paths, unresolvable = extract_bench_dut_paths(bf, only_functions)
@@ -1724,32 +1741,88 @@ def check_bench_paths_against_rules(
             if not frost_leaves:
                 unresolved.append(f"{rel}:{lineno}: {path}")
                 continue
-            for mod, var in sorted(set(frost_leaves)):
-                if var == "<SCOPE>":
-                    continue
-                if bf not in full_visibility and not covered(mod, var, written):
-                    uncovered.append(
-                        f"{rel}:{lineno}: {path} "
-                        f"(leaf {mod}.{var} requires "
-                        f"{'public_flat_rw for write' if written else 'a visibility rule'} "
-                        "in frost_cocotb_visibility.vlt)"
-                    )
+            leaves = tuple(
+                (mod, var) for mod, var in sorted(set(frost_leaves)) if var != "<SCOPE>"
+            )
+            if leaves:
+                resolved_entries.append((bf, rel, lineno, path, written, leaves))
+    result = (tuple(unresolved), tuple(resolved_entries))
+    if cache_key is not None:
+        if len(_RESOLVED_BENCH_CACHE) >= 64:
+            _RESOLVED_BENCH_CACHE.clear()
+        _RESOLVED_BENCH_CACHE[cache_key] = result
+    return result
+
+
+def check_bench_paths_against_rules(
+    modules: dict[str, dict[str, object]],
+    rules: list[tuple[str, str, str, int]],
+    bench_files: tuple[Path, ...],
+    shared_helpers: tuple[tuple[Path, tuple[str, ...]], ...] = (),
+) -> tuple[list[str], list[str]]:
+    """Return (unresolved_paths, uncovered_leaves) across all frost bench files."""
+    targets: list[tuple[Path, tuple[str, ...] | None]] = [
+        (bf, None) for bf in bench_files
+    ]
+    targets.extend(shared_helpers)
+    unresolved_tuple, resolved_entries = _resolve_bench_targets(modules, targets)
+    unresolved = list(unresolved_tuple)
+    uncovered: list[str] = []
+
+    @functools.cache
+    def covered(mod: str, var: str, written: bool) -> bool:
+        return any(
+            fnmatch.fnmatchcase(mod, mp)
+            and fnmatch.fnmatchcase(var, vp)
+            and (not written or directive == "public_flat_rw")
+            for directive, mp, vp, _ in rules
+        )
+
+    full_visibility = forced_full_visibility_files()
+    for bf, rel, lineno, path, written, leaves in resolved_entries:
+        if bf in full_visibility:
+            continue
+        for mod, var in leaves:
+            if not covered(mod, var, written):
+                uncovered.append(
+                    f"{rel}:{lineno}: {path} "
+                    f"(leaf {mod}.{var} requires "
+                    f"{'public_flat_rw for write' if written else 'a visibility rule'} "
+                    "in frost_cocotb_visibility.vlt)"
+                )
     return unresolved, uncovered
+
+
+@functools.cache
+def _verilator_supports_fico_change_detect(verilator_path: str) -> bool:
+    """Probe once per Verilator executable whether -fico-change-detect is supported."""
+    probe = subprocess.run(
+        [verilator_path, "-E", "-fico-change-detect", "/dev/null"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    return probe.returncode == 0
+
+
+def _vis_workers(limit: int = 4) -> int:
+    """Return bounded worker count for independent read-only Makefile dry-runs."""
+    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return min(limit, int(raw))
+    cpus = os.cpu_count() or 1
+    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
+    if env_cores.isdigit() and int(env_cores) >= 1:
+        cpus = min(cpus, int(env_cores))
+    return max(1, min(limit, cpus))
 
 
 def _ensure_verilator_stub_if_needed(tmp_path: Path) -> list[str]:
     """Use the ambient Verilator when it supports -fico-change-detect, else a 5.052 stub."""
     ambient = shutil.which("verilator")
-    if ambient is not None:
-        probe = subprocess.run(
-            [ambient, "-E", "-fico-change-detect", "/dev/null"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if probe.returncode == 0:
-            return []
+    if ambient is not None and _verilator_supports_fico_change_detect(ambient):
+        return []
     stub_dir = tmp_path / "verilator_5052_stub"
     stub_dir.mkdir(exist_ok=True)
     stub = stub_dir / "verilator"
@@ -2499,7 +2572,61 @@ def test_visibility_resolver_detects_downgraded_write_rules(
 
 def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
     """Check visibility and threads for each build mode, and the Verilator 5.052 check."""
-    default_frost = _make_dry_run(tmp_path, "frost")
+    if shutil.which("cocotb-config") is None:
+        pytest.skip("cocotb-config is not on PATH")
+    full_overrides = (
+        "FROST_COVERAGE=1 FROST_COVERAGE_TOGGLE=1",
+        "FROST_COVERAGE=1 FROST_COVERAGE_TOGGLE=control",
+        "FROST_COVERAGE=1 FROST_FULL_VISIBILITY=1",
+        "FROST_COVERAGE=1 FROST_HANG_PROBE=1",
+        "FROST_FULL_VISIBILITY=1",
+        "FROST_HANG_PROBE=1",
+    )
+    dry_run_specs: dict[str, tuple[str, tuple[str, ...]]] = {
+        "default_frost": ("frost", ()),
+        "retire_on": ("frost", ("FROST_RETIRE_TRACE=1",)),
+        "waves_cmd": ("frost", ("WAVES=1", "FROST_VERILATOR_THREADS=4")),
+        "coverage_cmd": ("frost", ("FROST_COVERAGE=1", "FROST_VERILATOR_THREADS=4")),
+        "unit_cmd": (
+            "cdb_arbiter",
+            ("FROST_VERILATOR_THREADS=4", "FROST_RETIRE_TRACE=0"),
+        ),
+        "threaded_capped": (
+            "frost",
+            ("FROST_VERILATOR_THREADS=8", "NUMBER_OF_CPU_CORES=2"),
+        ),
+        "threaded_single": (
+            "frost",
+            ("FROST_VERILATOR_THREADS=4", "NUMBER_OF_CPU_CORES=1"),
+        ),
+        **{
+            f"full:{override}": (
+                "frost",
+                (*override.split(), "FROST_VERILATOR_THREADS=4"),
+            )
+            for override in full_overrides
+        },
+    }
+
+    def _run_spec(
+        item: tuple[int, str, tuple[str, tuple[str, ...]]],
+    ) -> tuple[str, str]:
+        idx, name, (toplevel, extra) = item
+        work = tmp_path / f"dry_{idx}"
+        work.mkdir()
+        return name, _make_dry_run(work, toplevel, *extra)
+
+    indexed = [
+        (idx, name, spec) for idx, (name, spec) in enumerate(dry_run_specs.items())
+    ]
+    workers = _vis_workers(4)
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            dry_runs = dict(pool.map(_run_spec, indexed))
+    else:
+        dry_runs = dict(map(_run_spec, indexed))
+
+    default_frost = dry_runs["default_frost"]
     assert "--public-flat-rw" not in default_frost
     assert "-fico-change-detect" in default_frost
     assert "+define+FROST_NO_RETIRE_TRACE" in default_frost
@@ -2508,12 +2635,12 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
         " -f "
     )
 
-    retire_on = _make_dry_run(tmp_path, "frost", "FROST_RETIRE_TRACE=1")
+    retire_on = dry_runs["retire_on"]
     assert "+define+FROST_NO_RETIRE_TRACE" not in retire_on
     assert "--public-flat-rw" not in retire_on
 
     # WAVES=1 stays on the selective build, remains single-threaded, and passes --trace at runtime.
-    waves_cmd = _make_dry_run(tmp_path, "frost", "WAVES=1", "FROST_VERILATOR_THREADS=4")
+    waves_cmd = dry_runs["waves_cmd"]
     assert "--public-flat-rw" not in waves_cmd
     assert "frost_cocotb_visibility.vlt" in waves_cmd
     assert "-fico-change-detect" in waves_cmd
@@ -2551,9 +2678,7 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
     ), waves_run.stdout
 
     # Line, branch, and user coverage keeps the selective build on one thread.
-    coverage_cmd = _make_dry_run(
-        tmp_path, "frost", "FROST_COVERAGE=1", "FROST_VERILATOR_THREADS=4"
-    )
+    coverage_cmd = dry_runs["coverage_cmd"]
     assert "--coverage-line --coverage-user +define+FROST_COVERAGE" in coverage_cmd
     assert "--public-flat-rw" not in coverage_cmd
     assert "frost_cocotb_visibility.vlt" in coverage_cmd
@@ -2561,38 +2686,23 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
     assert "-fno-split" in coverage_cmd
     assert "--threads" not in coverage_cmd
 
-    for override in (
-        "FROST_COVERAGE=1 FROST_COVERAGE_TOGGLE=1",
-        "FROST_COVERAGE=1 FROST_COVERAGE_TOGGLE=control",
-        "FROST_COVERAGE=1 FROST_FULL_VISIBILITY=1",
-        "FROST_COVERAGE=1 FROST_HANG_PROBE=1",
-        "FROST_FULL_VISIBILITY=1",
-        "FROST_HANG_PROBE=1",
-    ):
-        full_cmd = _make_dry_run(
-            tmp_path, "frost", *override.split(), "FROST_VERILATOR_THREADS=4"
-        )
+    for override in full_overrides:
+        full_cmd = dry_runs[f"full:{override}"]
         assert "--public-flat-rw" in full_cmd, override
         assert "frost_cocotb_visibility.vlt" not in full_cmd, override
         assert "-fico-change-detect" not in full_cmd, override
         assert "--threads" not in full_cmd, override
 
-    unit_cmd = _make_dry_run(
-        tmp_path, "cdb_arbiter", "FROST_VERILATOR_THREADS=4", "FROST_RETIRE_TRACE=0"
-    )
+    unit_cmd = dry_runs["unit_cmd"]
     assert "--public-flat-rw" in unit_cmd
     assert "frost_cocotb_visibility.vlt" not in unit_cmd
     assert "+define+FROST_NO_RETIRE_TRACE" not in unit_cmd
     assert "--threads" not in unit_cmd
 
-    threaded_capped = _make_dry_run(
-        tmp_path, "frost", "FROST_VERILATOR_THREADS=8", "NUMBER_OF_CPU_CORES=2"
-    )
+    threaded_capped = dry_runs["threaded_capped"]
     assert "--threads 2 -Wno-UNOPTTHREADS" in threaded_capped
 
-    threaded_single = _make_dry_run(
-        tmp_path, "frost", "FROST_VERILATOR_THREADS=4", "NUMBER_OF_CPU_CORES=1"
-    )
+    threaded_single = dry_runs["threaded_single"]
     assert "--threads" not in threaded_single
 
     # A Verilator lacking -fico-change-detect (e.g. 5.045) must fail with one clear sentence.
@@ -2634,15 +2744,21 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
     assert "5.045" in old_proc.stderr
     assert "FROST_FULL_VISIBILITY=1" in old_proc.stderr
 
-    for bad_arg, expected in (
+    bad_args = (
         ("FROST_FULL_VISIBILITY=2", "FROST_FULL_VISIBILITY must be 0 or 1"),
         ("FROST_RETIRE_TRACE=yes", "FROST_RETIRE_TRACE must be 0 or 1"),
         (
             "FROST_VERILATOR_THREADS=0",
             "FROST_VERILATOR_THREADS must be a positive integer",
         ),
-    ):
-        proc = subprocess.run(
+    )
+    stub_args = _ensure_verilator_stub_if_needed(tmp_path)
+
+    def _run_bad(
+        item: tuple[int, tuple[str, str]],
+    ) -> tuple[str, subprocess.CompletedProcess[str]]:
+        idx, (bad_arg, expected) = item
+        return expected, subprocess.run(
             [
                 "make",
                 "--no-print-directory",
@@ -2650,8 +2766,8 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
                 str(ROOT / "tests" / "Makefile"),
                 f"ROOT={ROOT}",
                 "TOPLEVEL=frost",
-                f"SIM_BUILD={tmp_path / 'bad'}",
-                *_ensure_verilator_stub_if_needed(tmp_path),
+                f"SIM_BUILD={tmp_path / f'bad_{idx}'}",
+                *stub_args,
                 bad_arg,
                 "-n",
             ],
@@ -2660,6 +2776,14 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
             text=True,
             timeout=30,
         )
+
+    workers = _vis_workers(4)
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(bad_args))) as pool:
+            bad_results = list(pool.map(_run_bad, enumerate(bad_args)))
+    else:
+        bad_results = [_run_bad(item) for item in enumerate(bad_args)]
+    for expected, proc in bad_results:
         assert proc.returncode != 0
         assert expected in proc.stderr
 
@@ -2675,8 +2799,35 @@ def test_compiler_choice_changes_only_the_compiler_flags(tmp_path: Path) -> None
         "-Wno-parentheses-equality",
     ]
     for toplevel in ("frost", "cdb_arbiter"):
-        gcc = _make_dry_run(tmp_path, toplevel, "FROST_SIM_CXX=g++").split()
-        clang = _make_dry_run(tmp_path, toplevel, "FROST_SIM_CXX=clang++").split()
+        top_dir = tmp_path / toplevel
+        top_dir.mkdir(exist_ok=True)
+        _ensure_verilator_stub_if_needed(top_dir)
+    cases = [
+        (toplevel, cxx)
+        for toplevel in ("frost", "cdb_arbiter")
+        for cxx in ("g++", "clang++")
+    ]
+
+    def _run_compiler(
+        case: tuple[str, str],
+    ) -> tuple[tuple[str, str], list[str]]:
+        toplevel, cxx = case
+        return (
+            case,
+            _make_dry_run(
+                tmp_path / toplevel, toplevel, f"FROST_SIM_CXX={cxx}"
+            ).split(),
+        )
+
+    workers = _vis_workers(4)
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(cases))) as pool:
+            cmds = dict(pool.map(_run_compiler, cases))
+    else:
+        cmds = dict(_run_compiler(case) for case in cases)
+    for toplevel in ("frost", "cdb_arbiter"):
+        gcc = cmds[(toplevel, "g++")]
+        clang = cmds[(toplevel, "clang++")]
         start = clang.index("-CFLAGS")
         end = start + len(clang_flags)
         assert clang[start:end] == clang_flags, toplevel

@@ -3804,18 +3804,66 @@ def host_test_problem(root: Path, path: str, commit: str) -> str:
     return _tree_problem(root, path, tree)
 
 
+@functools.lru_cache(maxsize=4)
+def _host_stem_candidates(
+    root: Path, tree: str, stems: frozenset[str]
+) -> frozenset[str] | None:
+    """Find every non-markdown, non-guard file in tree naming any listed stem.
+
+    Returns ``None`` if Git emits an unexpected output format so callers fall
+    back to the per-file ``git grep`` lookup.
+    """
+    if not stems:
+        return frozenset()
+    patterns: list[str] = []
+    for stem in sorted(stems):
+        patterns.extend(("-e", stem))
+    others = (":(top)", ":(top,exclude)*.md", ":(top,exclude)tests/ci_landing_guard.py")
+    output = git(root, "grep", "-lwF", *patterns, tree, "--", *others, allowed=(0, 1))
+    prefix = f"{tree}:"
+    found: set[str] = set()
+    for line in output.splitlines():
+        if not line.startswith(prefix):
+            return None
+        found.add(line.removeprefix(prefix))
+    return frozenset(found)
+
+
 @functools.lru_cache(maxsize=4096)
 def _tree_problem(root: Path, path: str, tree: str) -> str:
     """Answer for host_test_problem. A tree never changes."""
     if not git(root, "ls-tree", tree, "--", path):
         return ""
-    excluded = ("*.md", path, "tests/ci_landing_guard.py")
-    others = (":(top)", *(f":(top,exclude){name}" for name in excluded))
-    # Another file that names it can import it or select it for another job.
-    search = ("grep", "-lwF", "-e", Path(path).stem, tree, "--", *others)
-    if users := git(root, *search, allowed=(0, 1)):
-        user = users.splitlines()[0].partition(":")[2]
-        return f"{user} names {Path(path).stem}"
+    stem = Path(path).stem
+    candidates: frozenset[str] | None = None
+    if len(HOST_TESTS) > 10 and path in HOST_TESTS:
+        stems = frozenset(Path(entry).stem for entry in HOST_TESTS)
+        candidates = _host_stem_candidates(root, tree, stems)
+    if candidates is not None:
+        other_files = sorted(candidates - {path})
+        if other_files:
+            users = git(
+                root,
+                "grep",
+                "-lwF",
+                "-e",
+                stem,
+                tree,
+                "--",
+                *other_files,
+                allowed=(0, 1),
+            )
+            if users:
+                user = users.splitlines()[0].partition(":")[2]
+                return f"{user} names {stem}"
+    else:
+        excluded = ("*.md", path, "tests/ci_landing_guard.py")
+        others = (":(top)", *(f":(top,exclude){name}" for name in excluded))
+        # Another file that names it can import it or select it for another job.
+        search = ("grep", "-lwF", "-e", stem, tree, "--", *others)
+        if users := git(root, *search, allowed=(0, 1)):
+            user = users.splitlines()[0].partition(":")[2]
+            return f"{user} names {stem}"
     return snapshot(root, tree).host_problem(path)
 
 
