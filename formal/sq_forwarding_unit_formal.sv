@@ -18,7 +18,8 @@
 // Checks grouped dword/64-byte-block address comparators, ROB-age and dual
 // same-cycle commit-snoop qualification, ring-order winner selection, Zicbom,
 // cbo.zero, MMIO and SC vetoes, byte-lane coverage, and registered index/offset
-// payload selection against an independent ring-order specification.
+// payload selection against an independent ring-order specification. Two further
+// checks cover the cycle between a store's retirement and its committed bit.
 module sq_forwarding_unit_formal #(
     parameter int unsigned DEPTH = 8
 ) (
@@ -323,6 +324,58 @@ module sq_forwarding_unit_formal #(
     end
   end
 
+  // The ROB head passes a retiring store one cycle before the store's
+  // registered commit sets its committed bit. In that cycle two rules, each
+  // sufficient alone, keep the store in the set of older stores:
+  //   - a store named by either commit port is older than any load, whatever
+  //     the load's tag and the ROB head;
+  //   - ages count from the previous cycle's head, so a store the head has
+  //     just passed is older than any load, whatever the commit ports say.
+  // The second rule needs the ROB's contract: the head advances by at most two
+  // a cycle, and a probing load entered the ROB before the head passed the
+  // store. "Older" is observed at the outputs: an unknown address clears
+  // o_sq_all_older_addrs_known and an overlap raises the match.
+  wire [ReorderBufferTagWidth-1:0] head_advance = i_rob_head_tag - ref_rob_head_tag_q;
+  wire [ReorderBufferTagWidth-1:0] load_distance = i_sq_check_rob_tag - ref_rob_head_tag_q;
+  wire head_contract = head_advance <= ReorderBufferTagWidth'(2) && load_distance >= head_advance;
+  logic [DEPTH-1:0] slot_overlaps, slot_named, slot_passed, slot_ranks_younger;
+  for (genvar s = 0; s < DEPTH; s++) begin : gen_commit_window
+    wire [ReorderBufferTagWidth-1:0] slot_tag =
+        sq_rob_tag_flat[s*ReorderBufferTagWidth+:ReorderBufferTagWidth];
+    wire [ReorderBufferTagWidth-1:0] slot_distance = slot_tag - ref_rob_head_tag_q;
+    wire [XLEN-1:0] slot_addr = sq_address_flat[s*XLEN+:XLEN];
+    wire slot_block_hit = slot_addr[XLEN-1:6] == i_sq_check_addr[XLEN-1:6];
+    wire [7:0] slot_bytes = ref_byte_mask(sq_size_flat[s*2+:2], slot_addr[2:0]);
+    wire slot_byte_hit = slot_addr[XLEN-1:3] == i_sq_check_addr[XLEN-1:3] &&
+        |(slot_bytes & ref_load_mask_comb);
+    // A Zicbom entry's alias match is left to the ring-order reference.
+    assign slot_overlaps[s] = sq_addr_valid[s] && !sq_is_cmo[s] &&
+        (sq_is_zero[s] ? slot_block_hit : slot_byte_hit);
+    assign slot_named[s] = sq_valid[s] &&
+        ((i_commit_valid && slot_tag == i_commit_rob_tag) ||
+         (i_commit_valid_2 && slot_tag == i_commit_rob_tag_2));
+    assign slot_passed[s] = sq_valid[s] && head_contract && slot_distance < head_advance;
+    assign slot_ranks_younger[s] = slot_distance >= load_distance;
+  end
+  wire two_passed_overlap = $countones(slot_passed & slot_overlaps) == 2;
+  logic named_unknown_q, named_overlap_q, passed_unknown_q, passed_overlap_q;
+  always_ff @(posedge i_clk) begin
+    named_unknown_q  <= i_rst_n && i_sq_check_capture_valid && |(slot_named & ~sq_addr_valid);
+    named_overlap_q  <= i_rst_n && i_sq_check_capture_valid && |(slot_named & slot_overlaps);
+    passed_unknown_q <= i_rst_n && i_sq_check_capture_valid && |(slot_passed & ~sq_addr_valid);
+    passed_overlap_q <= i_rst_n && i_sq_check_capture_valid && |(slot_passed & slot_overlaps);
+  end
+  always_comb begin
+    if (f_past_valid && i_rst_n) begin
+      p_committing_store_is_older :
+      assert (!(named_unknown_q && o_sq_all_older_addrs_known) &&
+              !(named_overlap_q && !o_sq_forward.match));
+      p_passed_store_is_older :
+      assert (!(passed_unknown_q && o_sq_all_older_addrs_known) &&
+              !(passed_overlap_q && !o_sq_forward.match));
+    end
+  end
+
   // For naturally aligned winning stores, every byte lane covered by the load
   // carries the corresponding byte from the winning store's raw value.
   logic [7:0] aligned_lane_ok;
@@ -364,6 +417,20 @@ module sq_forwarding_unit_formal #(
       c_same_cycle_commit_snoop_match :
       cover (o_sq_forward.match && $past(
           i_sq_check_capture_valid && i_commit_valid && (sq_committed == '0)
+      ));
+
+      // Either retirement rule acts where the other cannot: a commit names a
+      // store that tag age ranks younger than the load, and the head passes
+      // two stores that neither commit port nor a committed bit covers.
+      c_committing_store_ranks_younger :
+      cover (o_sq_forward.match && $past(
+          i_sq_check_capture_valid && (sq_committed == '0) && ref_conflict_count == 4'd1 &&
+                   |(slot_named & slot_overlaps & slot_ranks_younger)
+      ));
+      c_passed_stores_without_commit :
+      cover (o_sq_forward.match && $past(
+          i_sq_check_capture_valid && (sq_committed == '0) && !i_commit_valid &&
+                   !i_commit_valid_2 && two_passed_overlap
       ));
 
       // Older Zicbom block entry vetoes forwarding even when a younger store

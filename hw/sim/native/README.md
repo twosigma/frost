@@ -71,18 +71,18 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   `-lcocotbvpi_verilator`, `+define+FROST_NO_RETIRE_TRACE` (unless
   `FROST_RETIRE_TRACE=1`), and
   [`frost_cocotb_visibility.vlt`](../frost_cocotb_visibility.vlt) plus
-  `-fico-change-detect` (or `--public-flat-rw` when coverage, the
-  hang probe, or `FROST_FULL_VISIBILITY=1` are selected).
+  `-fico-change-detect` (or `--public-flat-rw` when toggle coverage, the
+  hang probe, or `FROST_FULL_VISIBILITY=1` is selected).
 - The full-chip cocotb reference binds the assertions in
   [`ddr_line_monitor.sv`](../ddr_line_monitor.sv) with `+define+FROST_DDR_SOC`.
 - `hw/sim/native/Makefile` passes `-O3` to Verilator, whereas `tests/Makefile`
   leaves Verilator at its default HDL optimization level.
 - `hw/sim/native/Makefile` passes `--threads $(THREADS)` and adds
   `-Wno-UNOPTTHREADS` when `THREADS` exceeds one. In `tests/Makefile`,
-  selective-visibility `frost` builds without waveforms cap
+  selective-visibility `frost` builds without waveforms or coverage cap
   `FROST_VERILATOR_THREADS` at `NUMBER_OF_CPU_CORES` and the available CPUs.
   This Makefile passes both flags when the effective count exceeds one.
-  With `WAVES=1` it uses one simulation thread.
+  With `WAVES=1` or `FROST_COVERAGE=1` it uses one simulation thread.
 - `ASSERTIONS=1` (the default) matches `tests/Makefile` by passing
   `--assert +define+FROST_SIM_ASSERTIONS`; setting `ASSERTIONS=0` omits both
   flags and leaves runtime assertions disabled for the whole run, whereas

@@ -161,7 +161,12 @@ static void verify(unsigned type, unsigned vl, unsigned frm, unsigned flags)
 
 static void vector_cases(void)
 {
-    VT_EQ(vt_vlenb(), 32, "vlenb");
+    // The register images hold VLEN 256 groups. At any other width, report it
+    // and stop before a whole-register transfer can run past them.
+    unsigned long vlenb = vt_vlenb();
+    VT_EQ(vlenb, 32, "vlenb");
+    if (vlenb != 32)
+        return;
     VT_EQ(configure(~0ul, 8), 16, "e16,m1");
     VT_EQ(configure(~0ul, 10), 64, "e16,m4");
     for (unsigned i = 0; i < 128; i++)

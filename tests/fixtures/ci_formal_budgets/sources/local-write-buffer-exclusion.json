@@ -1,0 +1,5 @@
+{
+  "local-write-buffer-exclusion": {
+    "description": "Runs of tomasulo_wbuf:wbuf_bmc and wbuf_unchecked_bmc outside the container with copies of the pinned image's Yosys, SBY and solvers, on a busy shared host, with the write buffer's beat sets in the design. The 6,492-second run of wbuf_bmc had no time limit, and its 6,360-second run used the registered runner and the new limit. The 5,939-second run of wbuf_unchecked_bmc was on an earlier base, and its 2,793-second run was atop #1197. Elapsed seconds, rounded up."
+  }
+}

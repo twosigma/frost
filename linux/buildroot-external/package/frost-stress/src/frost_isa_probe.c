@@ -31,8 +31,9 @@
  *     its exact PC, that signal frames carry no extended state record, and
  *     that the extended ptrace regset returns EINVAL.
  *
- * The standalone dot4 command checks the draft signed byte dot product
- * against the live device tree independently of the V discovery matrix.
+ * The standalone dot4 command checks the signed byte dot product (vqdot.vv,
+ * also named vdot4a.vv) against the live device tree's zvqdotq and zvdot4a8i
+ * names, independently of the V discovery matrix.
  *
  * Built for RV64GC/LP64D with extended instructions confined to leaf routines
  * in frost_isa_probe_asm.S so startup, C code, and libc stay scalar.
@@ -787,7 +788,7 @@ static struct dt_extensions parse_dt_ext_list(const char *buf, size_t len)
                 dt.v = true;
             if (is_zve_token(tok))
                 dt.zve = true;
-            if (strcmp(tok, "zvdot4a8i") == 0)
+            if (strcmp(tok, "zvqdotq") == 0 || strcmp(tok, "zvdot4a8i") == 0)
                 dt.dot4 = true;
             uint64_t zvl = parse_zvl_bits(tok);
             if (zvl > dt.max_zvl_bits)
@@ -1086,7 +1087,7 @@ static const char *dot4_failure(enum expect_mode expect, bool dt_dot4, const str
 {
     if (r->sigill) {
         if (dt_dot4)
-            return "dt_claims_zvdot4a8i_but_sigill";
+            return "dt_claims_zvqdotq_but_sigill";
         if (!r->pc_match)
             return "sigill_mismatch";
         return expect == EXPECT_PRESENT ? "expected_present_got_absent" : NULL;
@@ -1141,13 +1142,21 @@ static int run_selftest(void)
         printf("FROST_ISA_SELFTEST dt-stock: FAIL\n");
         return 1;
     }
-    const char dt_present[] = "i\0m\0a\0f\0d\0c\0v\0zvdot4a8i\0zvl256b\0svvptc\0";
+    const char dt_present[] = "i\0m\0a\0f\0d\0c\0v\0zvdot4a8i\0zvqdotq\0zvl256b\0svvptc\0";
     dt = parse_dt_ext_list(dt_present, sizeof(dt_present));
-    if (!dt.v || dt.zve || !dt.dot4 || dt.count != 10 || dt.max_zvl_bits != 256) {
+    if (!dt.v || dt.zve || !dt.dot4 || dt.count != 11 || dt.max_zvl_bits != 256) {
         printf("FROST_ISA_SELFTEST dt-present: FAIL\n");
         return 1;
     }
-    const char dt_other[] = "v\0xzvdot4a8i\0zvdot4a8ix\0";
+    /* Either name alone is a claim. */
+    const char dt_primary[] = "v\0zvqdotq\0";
+    const char dt_alias[] = "v\0zvdot4a8i\0";
+    if (!parse_dt_ext_list(dt_primary, sizeof(dt_primary)).dot4 ||
+        !parse_dt_ext_list(dt_alias, sizeof(dt_alias)).dot4) {
+        printf("FROST_ISA_SELFTEST dt-dot4-names: FAIL\n");
+        return 1;
+    }
+    const char dt_other[] = "v\0xzvqdotq\0zvqdotqx\0xzvdot4a8i\0zvdot4a8ix\0";
     if (parse_dt_ext_list(dt_other, sizeof(dt_other)).dot4) {
         printf("FROST_ISA_SELFTEST dt-dot4-token: FAIL\n");
         return 1;
@@ -1169,8 +1178,8 @@ static int run_selftest(void)
         {EXPECT_ABSENT, false, trapped, ""},
         {EXPECT_AUTO, false, trapped, ""},
         {EXPECT_PRESENT, false, trapped, "expected_present_got_absent"},
-        {EXPECT_AUTO, true, trapped, "dt_claims_zvdot4a8i_but_sigill"},
-        {EXPECT_ABSENT, true, trapped, "dt_claims_zvdot4a8i_but_sigill"},
+        {EXPECT_AUTO, true, trapped, "dt_claims_zvqdotq_but_sigill"},
+        {EXPECT_ABSENT, true, trapped, "dt_claims_zvqdotq_but_sigill"},
         {EXPECT_ABSENT, false, {.sigill = true}, "sigill_mismatch"},
         {EXPECT_AUTO, false, {.value = 41}, "result_mismatch"},
         {EXPECT_AUTO, false, {.value = 40, .vstart = 1}, "vstart_nonzero"},
@@ -4299,7 +4308,7 @@ static void dot4_child(struct dot4_result *r)
         r->value = isa_probe_dot4_vdot4a_vv(0xfc03fe01U, 0x08f90605U, 100U, &r->vstart);
     } else {
         /* A scalar hart traps on the initial vsetivli. With V, only the
-         * draft instruction itself can establish absence. */
+         * dot product instruction itself can establish absence. */
         uintptr_t pc = g_sigill_pc;
         r->sigill = true;
         r->pc_match = g_sigill_code == ILL_ILLOPC && g_sigill_addr == pc &&
@@ -4340,7 +4349,7 @@ static int run_dot4(const char *run_id, enum expect_mode expect)
         reason = "child_failed";
     else
         reason = dot4_failure(expect, dt_dot4, shm);
-    printf("%s id=%s case=dot4 verdict=%s%s dt_zvdot4a8i=%d hw_zvdot4a8i=%d "
+    printf("%s id=%s case=dot4 verdict=%s%s dt_zvqdotq=%d hw_zvqdotq=%d "
            "result=%u vstart=%llu sigill=%d pc_match=%d\n",
            TOKEN_PREFIX,
            run_id,

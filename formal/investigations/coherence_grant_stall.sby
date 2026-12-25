@@ -3,11 +3,11 @@ stall_bmc
 
 [options]
 stall_bmc: mode bmc
-depth 48
+depth 49
 timeout 2400
 
 [engines]
-stall_bmc: smtbmc --nopresat boolector
+stall_bmc: btor btormc
 
 [script]
 read -sv coherence_read_stream.sv cache_perf_pkg.sv coherence_pkg.sv
@@ -83,6 +83,9 @@ delete -input w:i_write_zero
 connect -set i_write_zero 1'b0
 memory_map -keepdc
 opt -keepdc
+techmap
+opt -fast -keepdc
+setundef -undriven -anyseq
 setundef -anyseq
 opt_clean -purge
 check -assert

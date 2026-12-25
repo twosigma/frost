@@ -1,0 +1,7 @@
+{
+  "ci-51251130392": {
+    "measurement": "Wall seconds from pytest setup through teardown.",
+    "url": "https://github.com/twosigma/frost/actions/runs/51251130392",
+    "description": "Passing run of tomasulo_wbuf:wbuf_bmc at e2e30a53d from the log of the job Write buffer wrapper, with one worker."
+  }
+}
