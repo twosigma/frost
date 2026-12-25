@@ -5326,13 +5326,16 @@ These are qualification targets. Collect passing time and peak-memory records be
 
 ## Optional BF16 configurations
 
-Use `./scripts/frost.py formal --target bf16_decode_equiv` for the local
-decode matrix. The following targets use the same launcher. The task list
+CI runs four fast BF16 tasks in Vector and floating-point 4:
+`bf16_mac_pipe` (`prove`, `cover`), `bf16_mac_arith` (`sum_bmc`) and
+`bf16_lane_timing` (`prove`).
+Use `./scripts/frost.py formal --target bf16_decode_equiv` for the full local
+decode matrix and the remaining BF16 qualification tasks. The task list
 for each target gives its profiles, engines and initial depths. SBY has
-2,400 seconds per BF16 task. The runner allows 30 more seconds for
-engine shutdown and the final status and timing summary. For
-`vec_pair_bf16`, both limits are 7,200 seconds. A timeout leaves the task
-unresolved.
+2,400 seconds per BF16 task, with 30 more seconds in the runner for
+engine shutdown and the final status and timing summary (`bf16_lane_timing`
+uses 600 seconds for both limits, and `vec_pair_bf16` uses 7,200 seconds for
+both limits). A timeout leaves the task unresolved.
 
 | Target | Scope |
 | --- | --- |

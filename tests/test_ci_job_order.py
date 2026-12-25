@@ -463,10 +463,9 @@ BASELINE_COMMIT = "031f7b698"
 
 
 def _load_workflow() -> dict[str, Any]:
-    from ci_matrix import WORKFLOW
+    from ci_matrix import workflow
 
-    workflow: dict[str, Any] = yaml.safe_load(WORKFLOW.read_text())
-    return workflow
+    return workflow()
 
 
 def _plans(
