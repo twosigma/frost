@@ -3,7 +3,7 @@ bmc
 bmc_cold_return bmc cold
 cover
 cover_cold_return cover cold
-prove_indirect prove
+prove_indirect prove cold
 prove_cold_return prove cold
 
 [options]
@@ -26,6 +26,7 @@ read -formal -sv pd_target_high_precompute.sv
 read -formal -sv pd_redirect_next.sv
 read -formal -sv pd_stage.sv
 cold: chparam -set COLD_RETURN 1 pd_stage
+~cold: chparam -set COLD_RETURN 0 pd_stage
 hierarchy -check -top pd_stage
 setattr -unset dont_touch *
 setattr -mod -unset keep_hierarchy *

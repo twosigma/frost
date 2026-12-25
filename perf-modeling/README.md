@@ -587,8 +587,8 @@ establish exact cycle equivalence or DDR fetch accuracy.
 
 The real dependency stream also requires scalar execution stages absent from
 the pressure generators: a combinational ALU plus registered RS stage 2 takes
-two selection-to-wakeup cycles, full-width multiply takes eight, and word or
-carry-less multiply takes five (including the registered CDB edge). Resident L0 dependent loads take three cycles,
+two selection-to-wakeup cycles, full-width multiply takes eight, word multiply
+five and carry-less multiply four (including the registered CDB edge). Resident L0 dependent loads take three cycles,
 as measured by the directed chase. Synthetic workloads retain their existing
 abstract execution settings. A completed producer still live in the ROB needs
 registered operand repair when its consumer dispatches: selection waits until

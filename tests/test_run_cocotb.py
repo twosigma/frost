@@ -6070,8 +6070,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="ex_comb_synthesizer",
         description=(
             "Recovery priority, independent BTB update selection, and early JALR "
-            "training and return-stack replay"
+            "training and return-stack replay, with COLD_RETURN=0"
         ),
+        verilator_extra_args=("-GCOLD_RETURN=0",),
     ),
     "ex_comb_synthesizer_cold_return": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.recovery.test_ex_comb_synthesizer",
@@ -10144,7 +10145,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "tage_predictor": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_tage_predictor",
         hdl_toplevel_module="tage_predictor",
-        description="Tagged branch-direction prediction, allocation, and training",
+        description=(
+            "Tagged branch-direction prediction, allocation, and training with "
+            "HALFWORD_KEY=0, where the two halfwords of a word share tagged entries"
+        ),
+        verilator_extra_args=("-GHALFWORD_KEY=0",),
     ),
     "tage_predictor_halfword_key": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_tage_predictor",
@@ -10221,9 +10226,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Instruction-fetch integration with protected entries and certified predicted windows, "
             "short sequential windows, queued direction bits, conditional branch pairs, "
             "tagged lookups of every start, boundary faults, RAS recovery, and "
-            "backing BTB clears and Debug Mode masks"
+            "backing BTB clears and Debug Mode masks, with TAGE_HALFWORD_KEY=0 and "
+            "COLD_RETURN=0"
         ),
-        verilator_extra_args=("--assert",),
+        verilator_extra_args=(
+            "--assert",
+            "-GTAGE_HALFWORD_KEY=0",
+            "-GCOLD_RETURN=0",
+        ),
     ),
     "if_stage_btb_512": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_if_stage",
@@ -10289,7 +10299,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
         hdl_toplevel_module="pd_stage",
         description="Instruction predecode, fall-through pairing, illegal flags, spanning redirects, "
-        "backing and ITTAGE call links in both slots for native and compressed code",
+        "backing and ITTAGE call links in both slots for native and compressed code, "
+        "with COLD_RETURN=0",
+        verilator_extra_args=("-GCOLD_RETURN=0",),
     ),
     "pd_stage_cold_return": CocotbRunConfig(
         python_test_module="cocotb_tests.pd_stage.test_pd_stage",
@@ -10471,9 +10483,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "CDB fallback and live wakeup as FP and memory contention returns, "
             "tag reuse across recovery, index-order memory issue under SQ pressure, "
             "an FP store that reuses a squashed store's tags through its memory write "
-            "and the bounded wait of a ready FP store as the guard closes and reopens"
+            "and the bounded wait of a ready FP store as the guard closes and reopens, "
+            "with MEM_RS_FP_STORE_SCOPE=0"
         ),
-        verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
+        verilator_extra_args=(
+            "-GENABLE_DISPATCH_DONE_REPAIR=1",
+            "-GMEM_RS_FP_STORE_SCOPE=0",
+        ),
     ),
     "tomasulo_b2b_wakeup_fp_store_scope": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_b2b_wakeup",

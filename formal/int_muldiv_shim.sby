@@ -89,12 +89,15 @@ control: read -formal -sv int_muldiv_shim.sv
 alignment: read -formal -D F_MULDIV_ALIGNMENT -sv int_muldiv_shim.sv
 fallback: chparam -set SHORT_WORD_OPS 0 int_muldiv_shim
 direct: chparam -set DIRECT_MUL 1 int_muldiv_shim
-# Two-stage carry-less multiplies beside three-stage MULW.
+# Two-stage carry-less multiplies beside three-stage MULW, as the core builds
+# them.
 cl2: chparam -set CL_TWO_STAGE 1 -set MULW_TWO_STAGE 0 int_muldiv_shim
 # Two-stage MULW beside three-stage carry-less multiplies.
 mulw2: chparam -set MULW_TWO_STAGE 1 -set CL_TWO_STAGE 0 int_muldiv_shim
 # Both short multiplies with two stages.
 mulw2cl2: chparam -set MULW_TWO_STAGE 1 -set CL_TWO_STAGE 1 int_muldiv_shim
+# The other tasks give both three stages.
+~short2: chparam -set CL_TWO_STAGE 0 int_muldiv_shim
 hierarchy -top int_muldiv_shim
 script free_undefined.ys
 prep -top int_muldiv_shim -flatten
