@@ -2642,6 +2642,19 @@ the narrowing conversion and the vector-vector multiply-add, and then finds
 the vector unit idle. `vec_pair_bf16` reaches a join with a packed dot and
 both read-aheads in one program.
 
+`investigations/coherence_grant_line_history.sby` passes `-D GRANT_LINE_PROOF`
+when reading `coherence_store_buffer.sv`, matching `coherence_grant_line_history.sby`
+and the store-buffer ports connected by `coherence_l1d.sv` under that macro.
+Its nine depth-160 tasks remain outside CI and open after that compilation fix.
+
+`investigations/coherence_grant_stall.sby:stall_bmc` runs `btor btormc` after
+`techmap`, `opt -fast -keepdc`, and `setundef -undriven -anyseq` (matching
+`coherence_grant_history.sby`), passing depth 49 (`k = 0..48`) with 10
+assertions, 67 `$assume` cells (68 BTOR constraints), and 0 covers in 249 s;
+depth 49 clears the one-cycle `async2sync` registration boundary so
+`p_go_schedule_drain` and `p_go_schedule_complete` (`f_go_cycle_q == 46` at
+`k = 47`) are checked at `k = 48`. It remains outside CI.
+
 ### Fetch and branch prediction
 
 Use `./scripts/frost.py formal --target decode_targets` for the RV64
