@@ -151,7 +151,7 @@ def spike_env() -> Path:
 # Base ISA for signature references. test_march adds each test's extensions
 # and removes C for the tests in NO_COMPRESS_TESTS below.
 FROST_MARCH = (
-    "rv64imafdc_zicsr_zifencei_zicboz_zfa_zfhmin_zba_zbb_zbc_zbs_zbkb_zbkc_zicond"
+    "rv64imafdc_zicsr_zifencei_zicboz_zfa_zfhmin_zba_zbb_zbc_zbs_zbkb_zbkc_zbkx_zicond"
 )
 
 # arch_test.h resumes at (mepc & ~3) + 8, requiring a 4-byte test op
@@ -209,7 +209,7 @@ def test_march(test_name: str, extension: str = "") -> str:
 # of the march, and a no-C Spike also changes misaligned-jump legality
 # (the privilege misalign references).
 SPIKE_ISA = (
-    "rv64imafdc_zicsr_zifencei_zicboz_zfa_zfhmin_zba_zbb_zbc_zbs_zbkb_zbkc_zicond"
+    "rv64imafdc_zicsr_zifencei_zicboz_zfa_zfhmin_zba_zbb_zbc_zbs_zbkb_zbkc_zbkx_zicond"
 )
 
 FROST_ABI = "lp64"
@@ -248,11 +248,12 @@ SUPPORTED_EXTENSIONS = [
 # Allowed filename prefixes for extensions where only a subset of tests
 # applies. All 21 RV64 privilege files at this pin match the prefixes.
 # CMO supplies the Zicboz cbo.zero test. The K directory supplies
-# Zbkb's pack/packh/packw/brev8 tests; zip/unzip are RV32-only. The B
-# directory supplies the Zbc/Zbkc carry-less multiply tests.
+# Zbkb's pack/packh/packw/brev8 tests (zip/unzip are RV32-only) and Zbkx's
+# xperm4/xperm8. The B directory supplies the Zbc/Zbkc carry-less multiply
+# tests.
 EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
     "privilege": {"ebreak", "ecall", "misalign"},
-    "K": {"pack", "packh", "packw", "brev8"},
+    "K": {"pack", "packh", "packw", "brev8", "xperm4", "xperm8"},
     "CMO": {"cbo.zero"},
     # Zfh supplies the Zfhmin tests (FLH/FSH, FMV.X.H/FMV.H.X, FCVT between H and
     # S/D). The separate FLI.H test uses the X3 oracle with Zvfh enabled.

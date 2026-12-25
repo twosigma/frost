@@ -15,8 +15,12 @@
  */
 
 // GHASH and raw carry-less multiply share LL. The two independent owner
-// pipes track prep and all three product registers, including bubbles.
-module vec_ghash_shared (
+// pipes track prep (when REG_INPUT=1) and all three product registers,
+// including bubbles. When REG_INPUT=0, the caller supplies registered inputs
+// directly into the carry-less multiplier input registers (four stages total).
+module vec_ghash_shared #(
+    parameter bit REG_INPUT = 1'b1
+) (
     input  logic         i_clk,
     input  logic         i_rst,
     input  logic         i_valid,
@@ -39,16 +43,52 @@ module vec_ghash_shared (
     for (int i = 0; i < 16; i++) for (int j = 0; j < 8; j++) brev8[8*i+j] = x[8*i+7-j];
   endfunction
 
-  // Stage 0: the operands in coefficient order.
-  logic [3:0] g_valid_q, c_valid_q;
-  logic s0_high;
+  // Stage 0: the operands in coefficient order (registered when REG_INPUT=1,
+  // or folded into the multiplier input registers when REG_INPUT=0).
+  localparam int unsigned ValidW = REG_INPUT ? 4 : 3;
+  logic [ValidW-1:0] g_valid_q, c_valid_q;
+  logic s0_g_valid, s0_c_valid, s0_high;
+  logic [127:0] gh_s, gh_h;
   logic [127:0] s0_s, s0_h;
-  always_ff @(posedge i_clk) begin
-    g_valid_q <= i_rst ? '0 : {g_valid_q[2:0], i_valid};
-    c_valid_q <= i_rst ? '0 : {c_valid_q[2:0], i_carry};
-    s0_s <= i_carry ? 128'(i_a) : brev8(i_gmul ? i_vd : (i_vd ^ i_vs1));
-    s0_h <= i_carry ? 128'(i_b) : brev8(i_vs2);
-    s0_high <= i_high;
+  logic [63:0] mid_a, mid_b, hh_a, hh_b;
+  assign gh_s = brev8(i_gmul ? i_vd : (i_vd ^ i_vs1));
+  assign gh_h = brev8(i_vs2);
+
+  if (REG_INPUT) begin : g_reg_input
+    always_ff @(posedge i_clk) begin
+      g_valid_q <= i_rst ? '0 : {g_valid_q[2:0], i_valid};
+      c_valid_q <= i_rst ? '0 : {c_valid_q[2:0], i_carry};
+      s0_s <= i_carry ? 128'(i_a) : gh_s;
+      s0_h <= i_carry ? 128'(i_b) : gh_h;
+      s0_high <= i_high;
+    end
+    assign s0_g_valid = g_valid_q[0];
+    assign s0_c_valid = c_valid_q[0];
+    assign mid_a = s0_s[63:0] ^ s0_s[127:64];
+    assign mid_b = s0_h[63:0] ^ s0_h[127:64];
+    assign hh_a = s0_s[127:64];
+    assign hh_b = s0_h[127:64];
+  end else begin : g_direct_input
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        g_valid_q <= '0;
+        c_valid_q <= '0;
+      end else begin
+        g_valid_q <= {g_valid_q[1:0], i_valid};
+        c_valid_q <= {c_valid_q[1:0], i_carry};
+      end
+    end
+    assign s0_s = i_carry ? 128'(i_a) : gh_s;
+    assign s0_h = i_carry ? 128'(i_b) : gh_h;
+    assign s0_high = i_high;
+    assign s0_g_valid = i_valid;
+    assign s0_c_valid = i_carry;
+    // u_mid and u_hh serve GHASH/GMUL only, keeping the carry mux off their
+    // Karatsuba XOR path into the multiplier input flops.
+    assign mid_a = gh_s[63:0] ^ gh_s[127:64];
+    assign mid_b = gh_h[63:0] ^ gh_h[127:64];
+    assign hh_a = gh_s[127:64];
+    assign hh_b = gh_h[127:64];
   end
 
   logic [127:0] p_ll, p_mid, p_hh;
@@ -56,7 +96,7 @@ module vec_ghash_shared (
   vec_clmul_lane u_ll (
       .i_clk,
       .i_rst,
-      .i_valid(g_valid_q[0] || c_valid_q[0]),
+      .i_valid(s0_g_valid || s0_c_valid),
       .i_high(s0_high),
       .i_a(s0_s[63:0]),
       .i_b(s0_h[63:0]),
@@ -67,10 +107,10 @@ module vec_ghash_shared (
   vec_clmul_lane u_mid (
       .i_clk,
       .i_rst,
-      .i_valid(g_valid_q[0]),
+      .i_valid(s0_g_valid),
       .i_high(1'b0),
-      .i_a(s0_s[63:0] ^ s0_s[127:64]),
-      .i_b(s0_h[63:0] ^ s0_h[127:64]),
+      .i_a(mid_a),
+      .i_b(mid_b),
       .o_valid(),
       .o_result(),
       .o_product(p_mid)
@@ -78,10 +118,10 @@ module vec_ghash_shared (
   vec_clmul_lane u_hh (
       .i_clk,
       .i_rst,
-      .i_valid(g_valid_q[0]),
+      .i_valid(s0_g_valid),
       .i_high(1'b0),
-      .i_a(s0_s[127:64]),
-      .i_b(s0_h[127:64]),
+      .i_a(hh_a),
+      .i_b(hh_b),
       .o_valid(),
       .o_result(),
       .o_product(p_hh)
@@ -101,11 +141,25 @@ module vec_ghash_shared (
     end
   end
 
-  always_ff @(posedge i_clk) begin
-    o_valid <= !i_rst && g_valid_q[3];
-    o_carry_valid <= !i_rst && c_valid_q[3];
-    o_carry <= selected;
-    o_result <= brev8(folded[127:0]);
+  if (REG_INPUT) begin : g_reg_output
+    always_ff @(posedge i_clk) begin
+      o_valid <= !i_rst && g_valid_q[3];
+      o_carry_valid <= !i_rst && c_valid_q[3];
+      o_carry <= selected;
+      o_result <= brev8(folded[127:0]);
+    end
+  end else begin : g_direct_output
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        o_valid <= 1'b0;
+        o_carry_valid <= 1'b0;
+      end else begin
+        o_valid <= g_valid_q[2];
+        o_carry_valid <= c_valid_q[2];
+      end
+      o_carry  <= selected;
+      o_result <= brev8(folded[127:0]);
+    end
   end
 
 endmodule

@@ -1179,7 +1179,11 @@ package riscv_pkg;
     VARITH_C,                   // Cryptographic element groups
     FLI_H,                      // Zfa with Zvfh: load one of 32 half-precision constants
     FCVT_S_BF16,                // Zfbfmin, exact widening
-    FCVT_BF16_S                 // Zfbfmin, rounded narrowing
+    FCVT_BF16_S,                // Zfbfmin, rounded narrowing
+    // Zbkx (crossbar permutations): each element of rs2 selects an element of
+    // rs1, and an index past the end of rs1 gives zero.
+    XPERM4,                     // Permute nibbles
+    XPERM8                      // Permute bytes
   } instr_op_e;
 
   // Barrel-shifter controls decoded from operation bits:
@@ -2252,7 +2256,7 @@ package riscv_pkg;
   // Redirect a return that neither BTB predicted to the return stack's top in
   // PD. Correctly predicted returns then also install their fast-BTB entry at
   // commit.
-  localparam bit ColdReturnRedirect = 1'b0;
+  localparam bit ColdReturnRedirect = 1'b1;
 
   // Bimodal index width; must match fetch_dir_4b.BIM_BITS.
   // Branches carry the prediction-time index through commit for training.
@@ -2275,7 +2279,7 @@ package riscv_pkg;
   // instruction that starts in the upper halfword looks up and trains with
   // bit 0 of each table's tag inverted. Off: every instruction of the word
   // uses the word's tags, so two compressed branches in it share entries.
-  localparam bit TageHalfwordKey = 1'b0;
+  localparam bit TageHalfwordKey = 1'b1;
   localparam int unsigned TagePathBits = 2;
   // The predictor hashes word-address bits [TageLookupHiBit:2] of the lookup
   // PC: the index's two slices end there and the tag's begins at bit 2.
@@ -2642,19 +2646,19 @@ package riscv_pkg;
 `ifdef FROST_ZFBFMIN
   localparam int ZfbfminSetting = `FROST_ZFBFMIN;
 `else
-  localparam int ZfbfminSetting = 0;
+  localparam int ZfbfminSetting = 1;
 `endif
   localparam bit Zfbfmin = ZfbfminSetting == 1;
 `ifdef FROST_VECTOR_ZVFBFMIN
   localparam int VectorZvfbfminSetting = `FROST_VECTOR_ZVFBFMIN;
 `else
-  localparam int VectorZvfbfminSetting = 0;
+  localparam int VectorZvfbfminSetting = 1;
 `endif
   localparam bit VectorZvfbfmin = VectorZvfbfminSetting == 1;
 `ifdef FROST_VECTOR_ZVFBFWMA
   localparam int VectorZvfbfwmaSetting = `FROST_VECTOR_ZVFBFWMA;
 `else
-  localparam int VectorZvfbfwmaSetting = 0;
+  localparam int VectorZvfbfwmaSetting = 1;
 `endif
   localparam bit VectorZvfbfwma = VectorZvfbfwmaSetting == 1;
 `ifdef FROST_VECTOR_BF16_ROLLING
@@ -2941,7 +2945,7 @@ package riscv_pkg;
   // Carry-less multiply depth: 0 registers the operands first and takes three
   // stages, 1 forms the partial products from the station's operands and
   // takes two. int_muldiv_shim's CL_TWO_STAGE defaults to this value.
-  localparam bit ClMulTwoStage = 1'b0;
+  localparam bit ClMulTwoStage = 1'b1;
 
   // 64-bit CTZ from byte counts, scanning from LSB to MSB; returns 0-64.
   function automatic [6:0] ctz64(input logic [63:0] val);
@@ -3000,7 +3004,7 @@ package riscv_pkg;
   localparam int unsigned MemRsDepth = 8;  // Load/store operations
   // 1: FP work closes the integer back-to-back guard only while MEM_RS holds
   // an FP store. 0: it closes the guard whenever MEM_RS holds two operations.
-  localparam bit MemRsFpStoreScope = 1'b0;
+  localparam bit MemRsFpStoreScope = 1'b1;
   // 1: that guard reopens after 4 consecutive cycles without the overlap that
   // closes it. 0: after 16.
   localparam bit MemRsFpCooldownShort = 1'b0;
@@ -4085,13 +4089,13 @@ package riscv_pkg;
       ADDI, ANDI, ORI, XORI, SLTI, SLTIU, SLLI, SRLI, SRAI,
       LUI, AUIPC, JALR,
       BEQ, BNE, BLT, BGE, BLTU, BGEU,
-      // Zba/Zbb/Zbs/Zbkb/Zicond -> INT_RS (all 1-cycle ALU ops)
+      // Zba/Zbb/Zbs/Zbkb/Zbkx/Zicond -> INT_RS (all 1-cycle ALU ops)
       SH1ADD, SH2ADD, SH3ADD,
       BSET, BCLR, BINV, BEXT, BSETI, BCLRI, BINVI, BEXTI,
       ANDN, ORN, XNOR, CLZ, CTZ, CPOP, MAX, MAXU, MIN, MINU,
       SEXT_B, SEXT_H, ROL, ROR, RORI, ORC_B, REV8,
       CZERO_EQZ, CZERO_NEZ,
-      PACK, PACKH, BREV8,
+      PACK, PACKH, BREV8, XPERM4, XPERM8,
       // RV64 W-form ALU ops -> INT_RS
       ADDIW, SLLIW, SRLIW, SRAIW, ADDW, SUBW, SLLW, SRLW, SRAW,
       ADD_UW, SH1ADD_UW, SH2ADD_UW, SH3ADD_UW, SLLI_UW,
@@ -4167,7 +4171,7 @@ package riscv_pkg;
       BSET, BCLR, BINV, BEXT, BSETI, BCLRI, BINVI, BEXTI,
       ANDN, ORN, XNOR, CLZ, CTZ, CPOP, MAX, MAXU, MIN, MINU,
       SEXT_B, SEXT_H, ROL, ROR, RORI, ORC_B, REV8,
-      CZERO_EQZ, CZERO_NEZ, PACK, PACKH, BREV8,
+      CZERO_EQZ, CZERO_NEZ, PACK, PACKH, BREV8, XPERM4, XPERM8,
       // RV64 W-form ALU ops
       ADDIW, SLLIW, SRLIW, SRAIW, ADDW, SUBW, SLLW, SRLW, SRAW,
       ADD_UW, SH1ADD_UW, SH2ADD_UW, SH3ADD_UW, SLLI_UW,
@@ -4335,7 +4339,7 @@ package riscv_pkg;
         MAX, MAXU, MIN, MINU,
         ROL, ROR,
         CZERO_EQZ, CZERO_NEZ,
-        PACK, PACKH,
+        PACK, PACKH, XPERM4, XPERM8,
         // SFENCE.VMA: rs2 is the ASID filter
         SFENCE_VMA,
         // RV64 W-form R-type ops

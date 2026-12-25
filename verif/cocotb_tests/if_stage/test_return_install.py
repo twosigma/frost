@@ -17,8 +17,8 @@
 With COLD_RETURN set, a correct return commits a jump update without a recovery.
 The if_stage_cold_return entry runs these cases after the other IF cases. The
 first two cases need COLD_RETURN set. The rules for a return to another 4 GiB
-region and for a return that recovers are the same in the default build, where
-those two cases pass too.
+region and for a return that recovers are the same with it clear, where those
+two cases pass too.
 """
 
 from typing import Any
@@ -133,8 +133,9 @@ async def test_install_keeps_a_taken_counter(dut: Any) -> None:
     outcomes: tuple[tuple[tuple[bool, ...], int | None, int], ...] = (
         # Earlier outcomes at this PC, their counter, and the installed counter.
         ((), None, 2),
-        ((False, False), 0, 2),
-        ((False,), 1, 2),
+        ((False,), None, 2),
+        ((True, False, False), 0, 2),
+        ((True, False), 1, 2),
         ((True,), 2, 2),
         ((True, True), 3, 3),
     )

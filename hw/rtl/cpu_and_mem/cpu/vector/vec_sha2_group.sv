@@ -29,10 +29,14 @@
   Each round's sums are formed with carry-save adders and one carry adder:
   the first cycle forms one round's sigma, choice and majority terms, the next
   its new a and e, and two more cycles do the second round, as the message
-  schedule's two dependent pairs of words do. Every result appears a fixed four
-  cycles after the cycle that takes the input, for any data (Zvkt).
+  schedule's two dependent pairs of words do. With REG_INPUT=1 an input
+  register precedes stage 1 (five cycles total); with REG_INPUT=0 the caller
+  supplies registered inputs directly into stage 1 (four cycles total), for
+  any data (Zvkt).
 */
-module vec_sha2_group (
+module vec_sha2_group #(
+    parameter bit REG_INPUT = 1'b1
+) (
     input  logic                     i_clk,
     input  logic                     i_rst,
     input  logic                     i_valid,
@@ -93,14 +97,23 @@ module vec_sha2_group (
   logic s0_valid, s0_w64;
   vec_pkg::sha_op_e s0_op;
   logic [255:0] s0_vd, s0_vs2, s0_vs1;
-  always_ff @(posedge i_clk) begin
-    if (i_rst) s0_valid <= 1'b0;
-    else s0_valid <= i_valid;
-    s0_op  <= i_op;
-    s0_w64 <= i_sew64;
-    s0_vd  <= i_vd;
-    s0_vs2 <= i_vs2;
-    s0_vs1 <= i_vs1;
+  if (REG_INPUT) begin : g_reg_input
+    always_ff @(posedge i_clk) begin
+      if (i_rst) s0_valid <= 1'b0;
+      else s0_valid <= i_valid;
+      s0_op  <= i_op;
+      s0_w64 <= i_sew64;
+      s0_vd  <= i_vd;
+      s0_vs2 <= i_vs2;
+      s0_vs1 <= i_vs1;
+    end
+  end else begin : g_direct_input
+    assign s0_valid = i_valid;
+    assign s0_op    = i_op;
+    assign s0_w64   = i_sew64;
+    assign s0_vd    = i_vd;
+    assign s0_vs2   = i_vs2;
+    assign s0_vs1   = i_vs1;
   end
 
   // Unpacked inputs. Rounds: {h, g, d, c} = vd[0..3], {f, e, b, a} =

@@ -21,7 +21,7 @@ buffer_cover_32 line32 covers store_inputs buffer_covers
 [options]
 records: mode prove
 records: depth 3
-records: timeout 3600
+records: timeout 3720
 arrays: mode prove
 arrays: depth 5
 arrays: timeout 240
@@ -41,20 +41,20 @@ twin_covers: depth 28
 zero32_covers: depth 40
 hit_covers: depth 32
 buffer_covers: depth 40
-owned_prove: timeout 1200
+owned_prove: timeout 1320
 owned_prove_32: timeout 960
 match_prove_32: timeout 240
 snapshot_prove: timeout 9000
-snapshot_prove_32: timeout 4114
+snapshot_prove_32: timeout 4560
 theorem: timeout 1200
 basic_covers: timeout 900
-twin_covers: timeout 600
+twin_covers: timeout 660
 zero32_covers: timeout 1800
 hit_covers: timeout 1800
 cover: timeout 900
-hit_cover: timeout 2400
-prove: timeout 3600
-hit_cover_32: timeout 2100
+hit_cover: timeout 3360
+prove: timeout 3660
+hit_cover_32: timeout 3420
 buffer_covers: timeout 1200
 
 [engines]

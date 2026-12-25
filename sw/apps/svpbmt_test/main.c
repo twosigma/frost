@@ -320,7 +320,8 @@ static int no_atomics(const char *name, unsigned long va)
 
 
 /* The store and load are adjacent in the unfenced case. Delaying the store
- * value lets the younger load run while the older store waits for its data. */
+ * value with a changing /3 divide chain lets the younger load run while the
+ * older store waits for its data without hitting unit or memo fast paths. */
 #define ALIAS_PAIR(store, middle, load)                                                            \
     __asm__ volatile("la t0, 1f\n"                                                                 \
                      "csrw mscratch, t0\n"                                                         \
@@ -329,16 +330,19 @@ static int no_atomics(const char *name, unsigned long va)
                      "li t0, 0x0800\n"                                                             \
                      "csrs mstatus, t0\n"                                                          \
                      "csrs mstatus, %[mprv]\n"                                                     \
-                     "mv t4, %[value]\n"                                                           \
-                     ".rept 6\n divu t4, t4, %[one]\n .endr\n" store                               \
-                     " t4, 0(%[store_va])\n" middle load " %[out], 0(%[load_va])\n"                \
+                     "li t3, -1\n"                                                                 \
+                     "li t2, 3\n"                                                                  \
+                     ".rept 5\n divu t3, t3, t2\n .endr\n"                                         \
+                     "xor t3, t3, %[q5]\n"                                                         \
+                     "xor t4, %[value], t3\n" store " t4, 0(%[store_va])\n" middle load            \
+                     " %[out], 0(%[load_va])\n"                                                    \
                      "1: csrc mstatus, %[mprv]\n"                                                  \
                      : [out] "+&r"(out)                                                            \
                      : [store_va] "r"(store_va),                                                   \
                        [load_va] "r"(load_va),                                                     \
                        [flush_va] "r"(flush_va),                                                   \
                        [value] "r"(value),                                                         \
-                       [one] "r"(1ul),                                                             \
+                       [q5] "r"(~0ul / 243ul),                                                     \
                        [mprv] "r"(MSTATUS_MPRV)                                                    \
                      : "t0", "t1", "t2", "t3", "t4", "memory")
 

@@ -11,9 +11,10 @@ second issue port for a second ALU. The integer, memory and multiply stations
 also wake operands from both of the integer station's stage-2 registers, so an
 operation can issue in the cycle after the ALU operation it depends on.
 The wrapper defers this early wakeup while FP work is active and at least
-two memory-station rows are occupied, with a 16-cycle reopening delay.
-Its `MEM_RS_FP_STORE_SCOPE` parameter also requires an FP store in one of
-those rows, and `MEM_RS_FP_COOLDOWN_SHORT` shortens the delay to 4 cycles.
+two memory-station rows are occupied, one of them by an FP store, with a
+16-cycle reopening delay. Clearing its `MEM_RS_FP_STORE_SCOPE` parameter drops
+the FP-store condition, and `MEM_RS_FP_COOLDOWN_SHORT` shortens the delay to 4
+cycles.
 
 | Instance | Entries | Issues to |
 |----------|---------|-----------|
@@ -326,8 +327,8 @@ amount; port 0's ALU derives its own.
 INT_RS, MEM_RS and MUL_RS use `B2B_WAKEUP=1`. The wrapper temporarily
 clears `i_b2b_allow` while at least two MEM_RS rows are occupied and FP work
 waits, executes, or holds a result. With the wrapper's
-`MEM_RS_FP_STORE_SCOPE=1`, one of those rows must also hold an FP store:
-`TRACK_FP_STORE=1` keeps one class bit per entry, written with the row's
+`MEM_RS_FP_STORE_SCOPE=1`, the default, one of those rows must also hold an FP
+store: `TRACK_FP_STORE=1` keeps one class bit per entry, written with the row's
 allocation, and `o_has_fp_store` is high while a valid entry has it set.
 Both the registered occupancy count and that flag exclude
 the memory stage-2 packet. Those stations then use normal CDB wakeup, avoiding early integer-derived addresses

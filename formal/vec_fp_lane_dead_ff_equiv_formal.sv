@@ -715,14 +715,14 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             if (gold.u_crypto_exec.valid_q[0])
               assert (!(gold.u_crypto_exec.op_q.dest.carry && gold.u_crypto_exec.op_q.ghash));
             assert (gold.u_crypto_exec.valid_q == dut.u_crypto_exec.valid_q);
-            assert (gold.u_crypto_exec.aes_valid_q == dut.u_crypto_exec.aes_valid_q);
-            assert (gold.u_crypto_exec.carry_delay_valid_q == dut.u_crypto_exec.cv5);
+            assert (gold.u_crypto_exec.av == dut.u_crypto_exec.av);
+            assert (gold.u_crypto_exec.carry_valid_q == dut.u_crypto_exec.cv4);
             if (gold.u_crypto_exec.read_fire) assert (gold.rf_raddr == dut.rf_raddr);
             cover (gold.u_int_exec.u_mask.i_valid);
             cover (gold.u_int_exec.state == 29 && gold.rf_we[0]);
             cover (gold.u_crypto_exec.gv);
-            cover (dut.u_crypto_exec.cv5);
-            cover (gold.u_crypto_exec.aes_valid_q);
+            cover (dut.u_crypto_exec.cv4);
+            cover (gold.u_crypto_exec.av);
           end
           cover (issued && wrote && gold.o_idle);
           cover (gold.o_flags_valid);
@@ -836,8 +836,8 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         end
         if (seen) begin
           cover (gold.gv);
-          cover (dut.cv5);
-          cover (gold.aes_valid_q);
+          cover (dut.cv4);
+          cover (gold.av);
         end
       end
       if (ENGINE_LOCKSTEP) begin : g_contracts

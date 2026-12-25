@@ -34,7 +34,7 @@
   },
   "device_tree": {
     "source": "linux/buildroot-external/board/frost/frost_boot_image.py",
-    "isa": "rv64imafdcv_zfa_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbs_zcb_zcmop_zkt_zvbb_zvbc_zvdot4a8i_zve32f_zve32x_zve64d_zve64f_zve64x_zvfh_zvfhmin_zvkb_zvkg_zvkn_zvknc_zvkned_zvkng_zvknha_zvknhb_zvkt_zvqdotq_zvl32b_zvl64b_zvl128b_zvl256b_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc",
+    "isa": "rv64imafdcv_zfa_zfbfmin_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs_zcb_zcmop_zkt_zvbb_zvbc_zvdot4a8i_zve32f_zve32x_zve64d_zve64f_zve64x_zvfbfmin_zvfbfwma_zvfh_zvfhmin_zvkb_zvkg_zvkn_zvknc_zvkned_zvkng_zvknha_zvknhb_zvkt_zvqdotq_zvl32b_zvl64b_zvl128b_zvl256b_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc",
     "isa_extensions": [
       "i",
       "m",
@@ -44,6 +44,7 @@
       "c",
       "v",
       "zfa",
+      "zfbfmin",
       "zfhmin",
       "zic64b",
       "zicbom",
@@ -68,6 +69,7 @@
       "zbc",
       "zbkb",
       "zbkc",
+      "zbkx",
       "zbs",
       "zcb",
       "zcmop",
@@ -80,6 +82,8 @@
       "zve64d",
       "zve64f",
       "zve64x",
+      "zvfbfmin",
+      "zvfbfwma",
       "zvfh",
       "zvfhmin",
       "zvkb",
@@ -3072,30 +3076,32 @@
         "RVA23U64",
         "RVA23S64"
       ],
-      "status": "pending",
-      "note": "Not claimed by this target.",
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
       "enable": {
         "parameters": {},
-        "condition": "FROST_ZFBFMIN=1 (disabled in this target).",
+        "condition": "Enabled by default (FROST_ZFBFMIN=1; set FROST_ZFBFMIN=0 to opt out).",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv",
           "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
         ]
       },
       "advertisement": {
-        "isa_tokens": [],
-        "discovery": "Not advertised as an ISA token."
+        "isa_tokens": [
+          "zfbfmin"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "path": "extensions.Zfbfmin.supported",
-        "value": false
+        "value": true
       },
       "tests": {
         "existing": ["sw/apps/vec_bf16_test/main.c"],
         "routes": [
           "T2"
         ],
-        "gap": "Optional build only. Qualification and target enablement pending."
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
       }
     },
     {
@@ -3105,30 +3111,36 @@
         "RVA23U64",
         "RVA23S64"
       ],
-      "status": "pending",
-      "note": "Not claimed by this target.",
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
       "enable": {
-        "parameters": {},
-        "condition": "VECTOR=1 and FROST_VECTOR_ZVFBFMIN=1 (disabled in this target).",
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "VECTOR=1 and default FROST_VECTOR_ZVFBFMIN=1 (set FROST_VECTOR_ZVFBFMIN=0 to opt out).",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv",
           "hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv"
         ]
       },
       "advertisement": {
-        "isa_tokens": [],
-        "discovery": "Not advertised as an ISA token."
+        "isa_tokens": [
+          "zvfbfmin"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "path": "extensions.Zvfbfmin.supported",
-        "value": false
+        "value": true
       },
       "tests": {
         "existing": ["sw/apps/vec_bf16_test/main.c"],
         "routes": [
           "T3"
         ],
-        "gap": "Optional build only. Qualification and target enablement pending."
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
       }
     },
     {
@@ -3138,30 +3150,36 @@
         "RVA23U64",
         "RVA23S64"
       ],
-      "status": "pending",
-      "note": "Not claimed by this target.",
+      "status": "implemented",
+      "note": "Implementation evidence is not a conformance result.",
       "enable": {
-        "parameters": {},
-        "condition": "Both BF16 minima and FROST_VECTOR_ZVFBFWMA=1 (disabled in this target).",
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "VECTOR=1, both BF16 minima, and default FROST_VECTOR_ZVFBFWMA=1 (set FROST_VECTOR_ZVFBFWMA=0 to opt out).",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv",
           "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
         ]
       },
       "advertisement": {
-        "isa_tokens": [],
-        "discovery": "Not advertised as an ISA token."
+        "isa_tokens": [
+          "zvfbfwma"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "path": "extensions.Zvfbfwma.supported",
-        "value": false
+        "value": true
       },
       "tests": {
         "existing": ["sw/apps/vec_bf16_test/main.c"],
         "routes": [
           "T3"
         ],
-        "gap": "Optional build only. Qualification and target enablement pending."
+        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
       }
     },
     {
@@ -3680,6 +3698,44 @@
       "tests": {
         "existing": [
           "tests/test_arch_compliance.py"
+        ],
+        "routes": [
+          "T1",
+          "T6"
+        ],
+        "gap": "Dependency coverage follows the parent extension."
+      }
+    },
+    {
+      "name": "Zbkx",
+      "category": "additional",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Additional implemented feature; not a separate profile option.",
+      "enable": {
+        "parameters": {},
+        "condition": "Selected core configuration.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv",
+          "hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zbkx"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "path": "extensions.Zbkx.supported",
+        "value": true
+      },
+      "tests": {
+        "existing": [
+          "tests/test_arch_compliance.py",
+          "tests/test_riscv_tests.py",
+          "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
+          "formal/zkt_scalar.sby"
         ],
         "routes": [
           "T1",

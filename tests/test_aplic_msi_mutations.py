@@ -73,6 +73,20 @@ def test_msi_job_selects_each_fault() -> None:
     assert 'python3 tests/aplic_msi_mutations.py --fault "$FAULT"' in step["run"]
 
 
+def test_bench_runs_without_caller_settings_except_the_compiler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A GCC rollback reaches the mutated bench. Other test settings do not."""
+    (tmp_path / "tests").mkdir()
+    monkeypatch.setenv("FROST_SIM_CXX", "g++")
+    monkeypatch.setenv("FROST_HANG_PROBE", "1")
+    monkeypatch.setenv("COCOTB_TEST_FILTER", "other")
+    assert runner._run("env", tmp_path, "env.log") == 0
+    seen = (tmp_path / "env.log").read_text().splitlines()
+    assert "FROST_SIM_CXX=g++" in seen
+    assert not [line for line in seen if line.startswith(("FROST_HANG", "COCOTB_"))]
+
+
 def test_bench_requires_directed_assertion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

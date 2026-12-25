@@ -1,0 +1,80 @@
+name: Save cached Verilator models
+description: Save newly compiled per-model Actions cache slots for a simulator builder batch
+inputs:
+  key_0:
+    description: Cache key for slot 0
+    required: false
+    default: ""
+  save_0:
+    description: Whether slot 0 should be saved
+    required: false
+    default: "false"
+  key_1:
+    description: Cache key for slot 1
+    required: false
+    default: ""
+  save_1:
+    description: Whether slot 1 should be saved
+    required: false
+    default: "false"
+  key_2:
+    description: Cache key for slot 2
+    required: false
+    default: ""
+  save_2:
+    description: Whether slot 2 should be saved
+    required: false
+    default: "false"
+  key_3:
+    description: Cache key for slot 3
+    required: false
+    default: ""
+  save_3:
+    description: Whether slot 3 should be saved
+    required: false
+    default: "false"
+  key_4:
+    description: Cache key for slot 4
+    required: false
+    default: ""
+  save_4:
+    description: Whether slot 4 should be saved
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - id: slot-0
+      if: inputs.key_0 != '' && inputs.save_0 == 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: sim-model-cache/slot-0
+        key: ${{ inputs.key_0 }}
+
+    - id: slot-1
+      if: inputs.key_1 != '' && inputs.save_1 == 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: sim-model-cache/slot-1
+        key: ${{ inputs.key_1 }}
+
+    - id: slot-2
+      if: inputs.key_2 != '' && inputs.save_2 == 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: sim-model-cache/slot-2
+        key: ${{ inputs.key_2 }}
+
+    - id: slot-3
+      if: inputs.key_3 != '' && inputs.save_3 == 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: sim-model-cache/slot-3
+        key: ${{ inputs.key_3 }}
+
+    - id: slot-4
+      if: inputs.key_4 != '' && inputs.save_4 == 'true'
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: sim-model-cache/slot-4
+        key: ${{ inputs.key_4 }}

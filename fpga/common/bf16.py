@@ -25,16 +25,20 @@ SWITCHES = (
     "FROST_VECTOR_ZVFH",
 )
 EXTENSIONS = ("zfbfmin", "zvfbfmin", "zvfbfwma")
-# A qualification build can execute the instructions before they are
-# published. Approve each implementation separately after verification.
-QUALIFIED: frozenset[tuple[str, bool, bool]] = frozenset()
+# Non-rolling BF16 profiles are qualified for publication; BF16 rolling remains
+# opt-in and unpublished until separately qualified.
+QUALIFIED: frozenset[tuple[str, bool, bool]] = frozenset(
+    (row, False, half)
+    for row in ("000", "100", "010", "110", "111")
+    for half in (False, True)
+)
 
 
 @dataclass(frozen=True)
 class Profile:
     """Scalar minimum, vector minimum and MAC, in that order."""
 
-    row: str = "000"
+    row: str = "111"
     vector: bool = True
     rolling: bool = False
     half: bool = True
@@ -51,7 +55,8 @@ class Profile:
     @classmethod
     def from_env(cls, env: Mapping[str, str], vector: bool) -> "Profile":
         """Parse the numeric RTL options with the package defaults."""
-        bits = [env.get(k, d) for k, d in zip(SWITCHES, "00001", strict=True)]
+        defaults = "11101" if vector else "10001"
+        bits = [env.get(k, d) for k, d in zip(SWITCHES, defaults, strict=True)]
         if any(b not in ("0", "1") for b in bits):
             raise ValueError("BF16 and Zvfh switches must be 0 or 1")
         return cls("".join(bits[:3]), vector, bits[3] == "1", bits[4] == "1")
@@ -81,8 +86,19 @@ class Profile:
         tokens = [
             t for t in extensions if t not in EXTENSIONS and (self.half or t != "zvfh")
         ]
-        at = tokens.index("smaia")
-        return (*tokens[:at], *self.published, *tokens[at:])
+        if "zfbfmin" in self.published:
+            scalar_at = (
+                tokens.index("zfhmin") if "zfhmin" in tokens else tokens.index("smaia")
+            )
+            tokens.insert(scalar_at, "zfbfmin")
+        vec_published = [t for t in ("zvfbfmin", "zvfbfwma") if t in self.published]
+        if vec_published:
+            for anchor in ("zvfh", "zvfhmin", "smaia"):
+                if anchor in tokens:
+                    vec_at = tokens.index(anchor)
+                    break
+            tokens[vec_at:vec_at] = vec_published
+        return tuple(tokens)
 
     @property
     def spike(self) -> str:

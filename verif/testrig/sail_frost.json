@@ -375,10 +375,11 @@
     // packet, so nto.is_nop is true and zawrs_test covers the mstatus.TW trap.
     "Zawrs": {"supported": true, "nto": {"is_nop": true}, "sto": {"is_nop": true}},
     // Zfa (FLI, FMINM/FMAXM, FROUND/FROUNDNX, FCVTMOD.W.D, FLEQ/FLTQ; D-format
-    // high-half moves require RV32) and Zfhmin (FLH/FSH, FMV.X.H/FMV.H.X, FCVT between H and
-    // S/D) are implemented; full Zfh is not.
+    // high-half moves require RV32), Zfbfmin (FCVT.BF16.S/FCVT.S.BF16), and
+    // Zfhmin (FLH/FSH, FMV.X.H/FMV.H.X, FCVT between H and S/D) are
+    // implemented; full Zfh is not.
     "Zfa": {"supported": true},
-    "Zfbfmin": {"supported": false},
+    "Zfbfmin": {"supported": true},
     "Zfh": {"supported": false},
     "Zfhmin": {"supported": true},
     // c.lbu/lhu/lh/sb/sh, c.zext.b/h/w, c.sext.b/h, c.not and c.mul expand in predecode.
@@ -387,7 +388,7 @@
     "Zcmop": {"supported": true},
     "Zbc": {"supported": true},
     "Zbkc": {"supported": true},
-    "Zbkx": {"supported": false},
+    "Zbkx": {"supported": true},
     "Zknd": {"supported": false},
     "Zkne": {"supported": false},
     "Zknh": {"supported": false},

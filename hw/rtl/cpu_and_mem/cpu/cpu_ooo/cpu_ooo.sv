@@ -36,9 +36,9 @@
 `ifndef FROST_CBO_INVAL_AS_FLUSH
 `define FROST_CBO_INVAL_AS_FLUSH 0
 `endif
-// -DFROST_MOV_LOAD_STEER=1 selects MOV_LOAD_STEER in the same way.
+// -DFROST_MOV_LOAD_STEER=0 clears MOV_LOAD_STEER in the same way.
 `ifndef FROST_MOV_LOAD_STEER
-`define FROST_MOV_LOAD_STEER 0
+`define FROST_MOV_LOAD_STEER 1
 `endif
 module cpu_ooo #(
     // Build this module's reset leaves (the reset-leaf block below); 0 keeps one reset net.
@@ -102,9 +102,9 @@ module cpu_ooo #(
     // Issue an eligible vector FP instruction beside a live packed dot.
     parameter bit VEC_DOT_FP_PAIR = vec_pkg::DotFpPair,
     // Give an LD paired behind ADD rd,x0,rs2 (the expanded C.MV) on its base
-    // rd the move's source as its base (frontend_control README). Off by
-    // default. Needs every register-file read port to return the same value
-    // for a register, written or not.
+    // rd the move's source as its base (frontend_control README). The LD reads
+    // rs2 through its own register-file port, so on a target whose register
+    // RAMs start with unequal contents software must write rs2 first.
     parameter bit MOV_LOAD_STEER = 1'(`FROST_MOV_LOAD_STEER),
     // The walker's line port carries the L1s' 32-byte lines.
     localparam int unsigned WalkLineBytes = 32
@@ -7349,7 +7349,16 @@ module cpu_ooo #(
   // ===========================================================================
   // F, D and Zfhmin are built in. Reject inconsistent product settings
   // here so standalone decoder fixtures can still exercise disabled words.
-  if (!riscv_pkg::Bf16ConfigValid || (riscv_pkg::VectorZvfbfmin && !VECTOR)) begin : gen_bad_bf16
+  // When VECTOR=0, the vector unit is omitted and vector BF16 instructions
+  // trap in decode and dispatch, so only binary validity applies to the
+  // vector BF16 switches while scalar Zfbfmin stays independent.
+  localparam bit Bf16SettingsBinary =
+      (riscv_pkg::ZfbfminSetting == 0 || riscv_pkg::Zfbfmin) &&
+      (riscv_pkg::VectorZvfbfminSetting == 0 || riscv_pkg::VectorZvfbfmin) &&
+      (riscv_pkg::VectorZvfbfwmaSetting == 0 || riscv_pkg::VectorZvfbfwma) &&
+      (riscv_pkg::VectorBf16RollingSetting == 0 || riscv_pkg::VectorBf16Rolling) &&
+      (riscv_pkg::VectorZvfhSetting == 0 || riscv_pkg::VectorZvfh);
+  if (!Bf16SettingsBinary || (VECTOR && !riscv_pkg::Bf16ConfigValid)) begin : gen_bad_bf16
     $fatal(1, "Invalid BF16 switches or missing vector, conversion or MAC prerequisites");
   end
   // These options have hardware only in a 256-bit vector unit. Any other core

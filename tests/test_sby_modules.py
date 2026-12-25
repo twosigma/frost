@@ -14,10 +14,11 @@
 
 """Check that every SymbiYosys config reads the design modules that it can need.
 
-A generate block such as `if (riscv_pkg::Zfbfmin)` is empty with the default
-build switches. A config that leaves out a module inside it still works, and
-stops at an unknown module once somebody turns the switch on. No CI job runs the
-configs in the subfolders, so one of those can miss any module unnoticed.
+A generate block guarded by an off-by-default build switch such as
+`if (riscv_pkg::VectorBf16Rolling)` is empty with the default build switches. A
+config that leaves out a module inside it still works, and stops at an unknown
+module once somebody turns the switch on. No CI job runs the configs in the
+subfolders, so one of those can miss any module unnoticed.
 
 This test reads the sources as text, with the headers that they include, and
 runs no tool. Each design that a script builds needs the file of a design module

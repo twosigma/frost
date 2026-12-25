@@ -391,6 +391,7 @@ def test_sbi_device_tree_matches_rtl_windows() -> None:
         "zicntr",
         "zihpm",
         "zawrs",
+        "zbkx",
         "zicbop",
         "zicboz",
         "zihintntl",
@@ -640,6 +641,8 @@ def test_vector_device_tree_matches_board(board: str, tmp_path: Path) -> None:
         "zve64d",
         "zve64f",
         "zve64x",
+        "zvfbfmin",
+        "zvfbfwma",
         "zvfh",
         "zvfhmin",
         "zvkb",
@@ -659,10 +662,7 @@ def test_vector_device_tree_matches_board(board: str, tmp_path: Path) -> None:
     )
     expected = {"v", *expected_zv}
     assert vector == (expected if board == "x3" else set())
-    assert not (
-        {"zvks", "zvksc", "zvksed", "zvksg", "zvksh", "zvfbfmin", "zvfbfwma"}
-        & set(extensions)
-    )
+    assert not ({"zvks", "zvksc", "zvksed", "zvksg", "zvksh"} & set(extensions))
     assert ("svpbmt" in extensions) == (board == "x3")
     assert ("_svpbmt" in properties["riscv,isa"]) == (board == "x3")
     first_supervisor = next(
@@ -1045,7 +1045,7 @@ def test_legacy_isa_string_names(tmp_path: Path, isa: str, names: list[str]) -> 
 
 @pytest.mark.parametrize("rolling", ["0", "1"])
 def test_bf16_device_tree(monkeypatch: pytest.MonkeyPatch, rolling: str) -> None:
-    """Both ISA properties keep only released features when Zvfh is disabled."""
+    """Both ISA properties publish qualified BF16 tokens and withhold rolling."""
     for name in ("FROST_ZFBFMIN", "FROST_VECTOR_ZVFBFMIN", "FROST_VECTOR_ZVFBFWMA"):
         monkeypatch.setenv(name, "1")
     monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", rolling)
@@ -1062,9 +1062,32 @@ def test_bf16_device_tree(monkeypatch: pytest.MonkeyPatch, rolling: str) -> None
     isa = re.search(r'riscv,isa = "([^"]+)"', dts)
     extensions = re.search(r"riscv,isa-extensions = ([^;]+);", dts)
     assert isa is not None and extensions is not None
+    bf16 = {"zfbfmin", "zvfbfmin", "zvfbfwma"}
     for tokens in (isa[1].split("_"), re.findall(r'"([^"]+)"', extensions[1])):
         assert {"zfhmin", "zvfhmin"}.issubset(tokens)
-        assert {"zvfh", "zfbfmin", "zvfbfmin", "zvfbfwma"}.isdisjoint(tokens)
+        assert "zvfh" not in tokens
+        if rolling == "0":
+            assert bf16.issubset(tokens)
+        else:
+            assert bf16.isdisjoint(tokens)
+
+    # Explicit opt-out strips all BF16 tokens from both ISA properties.
+    for name in ("FROST_ZFBFMIN", "FROST_VECTOR_ZVFBFMIN", "FROST_VECTOR_ZVFBFWMA"):
+        monkeypatch.setenv(name, "0")
+    monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", "0")
+    dts_off = packer.gen_dts(
+        clk_hz=162_500_000,
+        initrd_range=None,
+        bootargs="",
+        model="test",
+        board="vcu118",
+        vector=True,
+    )
+    isa_off = re.search(r'riscv,isa = "([^"]+)"', dts_off)
+    ext_off = re.search(r"riscv,isa-extensions = ([^;]+);", dts_off)
+    assert isa_off is not None and ext_off is not None
+    for tokens in (isa_off[1].split("_"), re.findall(r'"([^"]+)"', ext_off[1])):
+        assert bf16.isdisjoint(tokens)
 
 
 @pytest.mark.parametrize("vlen", [128, 256, 512])
@@ -1446,8 +1469,6 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
         "zvksed",
         "zvksg",
         "zvksh",
-        "zvfbfmin",
-        "zvfbfwma",
     }
 
     def assert_vcu118_vector_isa(isa_str: str, ext_tokens: tuple[str, ...]) -> None:
@@ -1458,7 +1479,7 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
         assert "_svpbmt" not in isa_str
         zv_slice = tuple(ext for ext in ext_tokens if ext.startswith("zv"))
         assert zv_slice == packer.X3_VECTOR_EXTENSIONS
-        assert len(zv_slice) == 24
+        assert len(zv_slice) == 26
         zv_binding = [ext for ext in zv_slice if not ext.startswith("zvl")]
         assert zv_binding == sorted(zv_binding)
         assert ext_tokens[ext_tokens.index("zkt") + 1] == "zvbb"
@@ -3088,6 +3109,125 @@ def test_linux_boot_make_repacks_for_the_dot4_switch(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert b"zvqdotq" not in (app / "frost.dtb").read_bytes()
+
+
+def test_linux_boot_make_repacks_for_shim_flags_and_rejects_empty_dot4(
+    tmp_path: Path,
+) -> None:
+    """Pack stamp tracks FROST_SHIM_MARCH/MABI and distinguishes unset vs empty DOT4."""
+    app = _linux_boot_tree(tmp_path)
+    shim_log = tmp_path / "shim_gcc.log"
+    for name, script in (
+        (
+            "shim-gcc",
+            "#!/bin/sh\n"
+            f'printf "%s\\n" "$*" >> "{shim_log}"\n'
+            'while [ "$#" -gt 1 ]; do\n'
+            '    if [ "$1" = -o ]; then echo shim > "$2"; exit 0; fi\n'
+            "    shift\n"
+            "done\n"
+            "exit 1\n",
+        ),
+        ("shim-objcopy", '#!/bin/sh\ncp "$3" "$4"\n'),
+    ):
+        (tmp_path / name).write_text(script)
+        (tmp_path / name).chmod(0o755)
+
+    def run_make(**extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["make", "-C", str(app)],
+            env=_linux_boot_env(app, RISCV_PREFIX=str(tmp_path / "shim-"), **extra),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    res = run_make()
+    assert res.returncode == 0, res.stdout + res.stderr
+    calls = shim_log.read_text().splitlines()
+    assert len(calls) == 1
+    assert "-march=rv64i_zicsr" in calls[-1] and "-mabi=lp64" in calls[-1]
+    mtime = (app / "sw_ddr.mem").stat().st_mtime_ns
+
+    res = run_make()
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert len(shim_log.read_text().splitlines()) == 1
+    assert (app / "sw_ddr.mem").stat().st_mtime_ns == mtime
+
+    # Explicit empty FROST_VECTOR_DOT4 must fail instead of reusing the unset build.
+    for _ in range(2):
+        bad = run_make(FROST_VECTOR_DOT4="")
+        assert bad.returncode != 0
+        assert "FROST_VECTOR_DOT4 must be 0 or 1" in bad.stderr
+
+    # Restoring unset FROST_VECTOR_DOT4 repacks cleanly.
+    res = run_make()
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert len(shim_log.read_text().splitlines()) == 2
+
+    # Direct unset -> empty -> unset round trips plus non-empty overrides for
+    # FROST_SHIM_MARCH / FROST_SHIM_MABI must repack and pass/omit flags.
+    for extra, expect_in, expect_out in (
+        ({"FROST_SHIM_MARCH": ""}, ["-mabi=lp64"], ["-march="]),
+        ({}, ["-march=rv64i_zicsr", "-mabi=lp64"], []),
+        ({"FROST_SHIM_MABI": ""}, ["-march=rv64i_zicsr"], ["-mabi="]),
+        ({}, ["-march=rv64i_zicsr", "-mabi=lp64"], []),
+        ({"FROST_SHIM_MARCH": "rv64imac"}, ["-march=rv64imac", "-mabi=lp64"], []),
+        ({"FROST_SHIM_MARCH": ""}, ["-mabi=lp64"], ["-march="]),
+        ({"FROST_SHIM_MABI": "lp64d"}, ["-march=rv64i_zicsr", "-mabi=lp64d"], []),
+        ({"FROST_SHIM_MABI": ""}, ["-march=rv64i_zicsr"], ["-mabi="]),
+    ):
+        before_calls = len(shim_log.read_text().splitlines())
+        res = run_make(**extra)
+        assert res.returncode == 0, res.stdout + res.stderr
+        calls = shim_log.read_text().splitlines()
+        assert len(calls) == before_calls + 1
+        for tok in expect_in:
+            assert tok in calls[-1], (extra, calls[-1])
+        for tok in expect_out:
+            assert tok not in calls[-1], (extra, calls[-1])
+        res_again = run_make(**extra)
+        assert res_again.returncode == 0, res_again.stdout + res_again.stderr
+        assert len(shim_log.read_text().splitlines()) == before_calls + 1
+
+
+def test_validate_platform_dtb_rejects_nul_separated_riscv_isa(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multi-string riscv,isa cannot smuggle zvqdotq past FROST_VECTOR_DOT4=0."""
+    packer = _load_module(SBI_PACKER)
+    plain = packer.gen_dts(
+        clk_hz=packer.X3_CLK_HZ,
+        initrd_range=None,
+        bootargs="",
+        model="x3",
+        board="x3",
+        vector=True,
+        zvqdotq=False,
+    )
+    assert 'riscv,isa = "' in plain
+    edited = re.sub(
+        r'riscv,isa = "([^"]+)";',
+        r'riscv,isa = "\1_zvqdotq", "extra";',
+        plain,
+        count=1,
+    )
+    assert edited != plain
+    dtb = packer.compile_dtb(edited, tmp_path, "dtc")
+    with pytest.raises(ValueError, match="riscv,isa must be a single"):
+        packer.fdt_cpu_isa_info(dtb)
+    for dot4 in ("0", "1"):
+        monkeypatch.setenv("FROST_VECTOR_DOT4", dot4)
+        with pytest.raises(ValueError, match="riscv,isa must be a single"):
+            packer.validate_platform_dtb(
+                dtb,
+                board="x3",
+                vector=True,
+                vlen=256,
+                clk_hz=packer.X3_CLK_HZ,
+                mem_limit=packer.MEM_SIZE,
+                source="t",
+            )
 
 
 @pytest.mark.parametrize(

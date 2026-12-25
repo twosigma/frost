@@ -1,10 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_amo_same_owner]": {
-    "seconds": 4838.0,
-    "source": "local-store-boundary-solo-rebudget",
+    "seconds": 5150.784,
+    "source": "ci-50307577876",
     "memory_peak_bytes": 1327813837,
     "memory_source": "ci-50897768355",
     "observations": [
+      {
+        "seconds": 4838.0,
+        "source": "local-store-boundary-solo-rebudget"
+      },
       {
         "seconds": 2399.0,
         "source": "local-eight-record-peak-refresh",

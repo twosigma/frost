@@ -14,11 +14,14 @@
 
 """Check the iterative divider against control and integer-arithmetic models.
 
-Check o_idle and o_done each cycle, and o_result while done. Capture, leading-zero
-count and alignment precede two-bit recurrence steps. Fast results finish after
-capture and classification. Results stay valid until accepted.
-W forms use the low operand halves and sign-extend the result. Vary live
-inputs during operations to check that the captured operands are retained.
+Check o_idle and o_done each cycle, and o_result while done. Capture,
+dividend/divisor leading-zero counts and alignment precede two-bit recurrence
+steps sized by the quotient bit length. Divide by zero, full-width and word
+signed overflow, smaller dividend, |divisor| == 1, equal magnitudes and
+single-entry memo hits finish in two cycles; power-of-two divisors finish in
+three cycles. Results stay valid until accepted. W forms use the low operand
+halves and sign-extend the result. Vary live inputs during operations to check
+that the captured operands are retained.
 """
 
 import random
@@ -66,7 +69,7 @@ def reference(op: Operation, width: int) -> int:
 
 
 def directed_operations(width: int, rng: random.Random) -> list[Operation]:
-    """Corner operands for every op form, and divisors around each power of two."""
+    """Corner operands for every op form, power-of-two neighbors, and memo pairs."""
     operations = []
     for word in (False, True):
         size = width // 2 if word else width
@@ -84,6 +87,47 @@ def directed_operations(width: int, rng: random.Random) -> list[Operation]:
                 for index, a in enumerate((0, mask, (b - 1) & mask, b, (b + 1) & mask)):
                     signed, rem = bool(index & 1), bool((bit + delta) & 1)
                     operations.append(Operation(a, b, signed, word, rem))
+        # Consecutive DIV/REM and sign/width-mixed pairs sharing magnitudes
+        # exercise the single-entry memo cache across both recurrence and
+        # power-of-two paths.
+        pair_cases = (
+            (mask, 3),
+            (mask - 5, 10 & mask),
+            (top + 7, (top >> 1) + 3),
+            (top | 0x5, 1 << min(4, size - 1)),
+        )
+        for a, b in pair_cases:
+            if b == 0:
+                continue
+            operations.append(Operation(a, b, False, word, False))
+            operations.append(Operation(a, b, False, word, True))
+            operations.append(Operation(a, b, True, word, True))
+            operations.append(Operation(a, b, True, word, False))
+            operations.append(Operation((-a) & mask, (-b) & mask, True, word, False))
+            operations.append(Operation((-a) & mask, b, True, word, True))
+    # Cross-width MIN32 memo reuse in both directions, plus fast-exit
+    # non-eviction checks (unit divisor and smaller dividend leave memo intact).
+    half = width // 2
+    half_min = 1 << (half - 1)
+    full_mask = (1 << width) - 1
+    neg_half_min = (-half_min) & full_mask
+    neg_three = (-3) & full_mask
+    cross_width_memo = [
+        # Word -> full-width reuse on magnitude (2^(half-1), 3)
+        Operation(half_min, 3, True, True, False),
+        Operation(half_min, 3, False, False, False),
+        Operation(neg_half_min, neg_three, True, False, True),
+        Operation(half_min, 3, False, True, True),
+        # Non-evicting fast exits followed by a memo hit on the prior entry
+        Operation(half_min + 5, 1, False, False, False),
+        Operation(2, 7, False, False, False),
+        Operation(half_min, 3, True, True, True),
+        # Full-width -> word reuse on magnitude (2^(half-1), 3)
+        Operation(half_min, 3, False, False, False),
+        Operation(half_min, 3, True, True, False),
+        Operation(half_min, 3, True, True, True),
+    ]
+    operations.extend(cross_width_memo)
     for op in operations:
         # A W form must ignore the upper halves of its operands.
         if op.word:
@@ -103,36 +147,62 @@ def random_operation(width: int, rng: random.Random) -> Operation:
     )
 
 
-def expected_steps(op: Operation, width: int) -> int:
-    """Return the number of RUN steps taken by the Radix-4 divider."""
+def operand_classification(
+    op: Operation, width: int
+) -> tuple[int, int, bool, bool, bool]:
+    """Return (a_mag, b_mag, is_div_by_zero, is_overflow, is_smaller)."""
     half = width // 2
     size = half if op.word else width
     mask_size = (1 << size) - 1
+    mask_width = (1 << width) - 1
     a = op.dividend & mask_size
     b = op.divisor & mask_size
     if op.word:
         if op.signed and (a >> (half - 1)):
-            a = (a - (1 << half)) & ((1 << width) - 1)
+            a = (a - (1 << half)) & mask_width
         if op.signed and (b >> (half - 1)):
-            b = (b - (1 << half)) & ((1 << width) - 1)
+            b = (b - (1 << half)) & mask_width
     div_neg = op.signed and bool(a >> (width - 1))
     dvs_neg = op.signed and bool(b >> (width - 1))
-    a_mag = ((~a + 1) & ((1 << width) - 1)) if div_neg else a
-    b_mag = ((~b + 1) & ((1 << width) - 1)) if dvs_neg else b
+    a_mag = ((~a + 1) & mask_width) if div_neg else a
+    b_mag = ((~b + 1) & mask_width) if dvs_neg else b
 
     is_div_by_zero = b == 0
-    is_overflow = op.signed and (a == (1 << (width - 1))) and (b == ((1 << width) - 1))
+    min_val = (1 << (half - 1)) if op.word else (1 << (width - 1))
+    a_check = (a & ((1 << half) - 1)) if op.word else a
+    is_overflow = op.signed and (b == mask_width) and (a_check == min_val)
     is_smaller = (a_mag < b_mag) and not is_div_by_zero
-    if is_div_by_zero or is_overflow or is_smaller:
-        return 0
+    return a_mag, b_mag, is_div_by_zero, is_overflow, is_smaller
 
-    lz_a = width - a_mag.bit_length() if a_mag != 0 else width
-    lz_active = (
-        (lz_a - half) if (op.word and lz_a >= half) else (0 if op.word else lz_a)
+
+def expected_latency(
+    op: Operation, width: int, memo: tuple[int, int] | None = None
+) -> tuple[int, bool]:
+    """Return (post_issue_cycles, writes_memo) for the optimized radix-4 divider."""
+    a_mag, b_mag, is_div_by_zero, is_overflow, is_smaller = operand_classification(
+        op, width
     )
-    skip = lz_active // 2
-    max_steps = (half // 2) if op.word else (width // 2)
-    return max(0, max_steps - skip)
+    is_fast_path = is_div_by_zero or is_overflow or is_smaller
+    is_div_by_one = (b_mag == 1) and not is_overflow and not is_smaller
+    is_equal = (a_mag == b_mag) and not is_div_by_zero and not is_overflow
+    if is_fast_path or is_div_by_one or is_equal:
+        return 1, False
+    if memo is not None and (a_mag, b_mag) == memo:
+        return 1, False
+    if (b_mag & (b_mag - 1)) == 0:
+        return 2, True
+    lz_a = width - a_mag.bit_length()
+    lz_b = width - b_mag.bit_length()
+    recurrence_steps = ((lz_b - lz_a) >> 1) + 1
+    return recurrence_steps + 2, True
+
+
+def expected_steps(op: Operation, width: int) -> int:
+    """Return the number of RUN steps taken by the Radix-4 divider (cold memo)."""
+    latency, writes_memo = expected_latency(op, width, memo=None)
+    if not writes_memo or latency <= 2:
+        return 0
+    return latency - 2
 
 
 @cocotb.test()
@@ -146,13 +216,22 @@ async def test_divider_against_model(dut: Any) -> None:
     # result is checked.
     first_random = len(operations)
     operations += [random_operation(width, rng) for _ in range(1500)]
-    # One operation is reset five steps before its end.
+    # One guaranteed long operation is reset five steps before its end, and
+    # followed immediately by a repeat of the previously cached entry to check
+    # that reset clears memo_valid_q.
     reset_operation = len(operations) - 700
+    operations[reset_operation] = Operation(
+        (1 << (width - 1)) | 5, 3, False, False, False
+    )
 
-    # Model state: "idle", "running" (steps_left more RUN cycles) or "done".
+    # Model state: "idle", "running" (steps_left more cycles to DONE) or "done".
     state = "idle"
     steps_left = 0
     expected = 0
+    memo: tuple[int, int] | None = None
+    memo_pending: tuple[int, int] | None = None
+    memo_hits = 0
+    resets_seen = 0
     started = completed = abandoned = cycle = 0
 
     dut.i_rst.value = 1
@@ -199,12 +278,23 @@ async def test_divider_against_model(dut: Any) -> None:
         dut.i_divisor.value = op.divisor & mask
 
         # The model's next state, in the divider's priority order.
-        if reset or kill:
+        if reset:
+            resets_seen += 1
             abandoned += int(state != "idle")
             state = "idle"
+            memo = None
+            memo_pending = None
+        elif kill:
+            abandoned += int(state != "idle")
+            state = "idle"
+            memo_pending = None
         elif state == "idle" and start:
-            recurrence_steps = expected_steps(op, width)
-            steps_left = 1 if recurrence_steps == 0 else recurrence_steps + 2
+            a_mag, b_mag, _, _, _ = operand_classification(op, width)
+            cold_lat, _ = expected_latency(op, width, memo=None)
+            steps_left, writes_memo = expected_latency(op, width, memo=memo)
+            if cold_lat > 1 and steps_left == 1:
+                memo_hits += 1
+            memo_pending = (a_mag, b_mag) if writes_memo else None
             state = "running"
             expected = reference(op, width)
             started += 1
@@ -212,9 +302,13 @@ async def test_divider_against_model(dut: Any) -> None:
             steps_left -= 1
             if steps_left == 0:
                 state = "done"
-        elif state == "done" and accept:
-            state = "idle"
-            completed += 1
+        elif state == "done":
+            if memo_pending is not None:
+                memo = memo_pending
+                memo_pending = None
+            if accept:
+                state = "idle"
+                completed += 1
 
         await RisingEdge(dut.i_clk)
         await ReadOnly()
@@ -230,11 +324,76 @@ async def test_divider_against_model(dut: Any) -> None:
         await FallingEdge(dut.i_clk)
         cycle += 1
 
-    assert abandoned > 20 and completed > len(operations) // 2
+    assert (
+        abandoned > 20
+        and completed > len(operations) // 2
+        and memo_hits > 10
+        and resets_seen == 1
+    )
     dut._log.info(
-        "WIDTH=%d: %d results checked, %d operations killed or reset, %d cycles",
+        "WIDTH=%d: %d results checked (%d memo hits, %d mid-op reset), %d operations killed or reset, %d cycles",
         width,
         completed,
+        memo_hits,
+        resets_seen,
         abandoned,
         cycle,
+    )
+
+
+@cocotb.test()
+async def test_divider_matched_throughput(dut: Any) -> None:
+    """Measure exact cycles on a fixed, deterministic 1,000-op operand stream."""
+    width = len(dut.i_dividend)
+    mask = (1 << width) - 1
+    # Fixed independent RNG so this workload is identical across RTL revisions.
+    rng = random.Random(0xF1ED_0000 + width)
+    fixed_ops = [random_operation(width, rng) for _ in range(1000)]
+
+    dut.i_rst.value = 1
+    dut.i_start.value = 0
+    dut.i_kill.value = 0
+    dut.i_accept.value = 0
+    dut.i_is_signed.value = 0
+    dut.i_is_word.value = 0
+    dut.i_is_rem.value = 0
+    dut.i_dividend.value = 0
+    dut.i_divisor.value = 0
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for _ in range(3):
+        await RisingEdge(dut.i_clk)
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+
+    total_cycles = 0
+    for op in fixed_ops:
+        expected = reference(op, width)
+        dut.i_start.value = 1
+        dut.i_accept.value = 0
+        dut.i_is_signed.value = int(op.signed)
+        dut.i_is_word.value = int(op.word)
+        dut.i_is_rem.value = int(op.rem)
+        dut.i_dividend.value = op.dividend & mask
+        dut.i_divisor.value = op.divisor & mask
+        await RisingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
+        dut.i_start.value = 0
+        total_cycles += 1
+        while not int(dut.o_done.value):
+            await RisingEdge(dut.i_clk)
+            await FallingEdge(dut.i_clk)
+            total_cycles += 1
+        assert int(dut.o_result.value) == expected
+        dut.i_accept.value = 1
+        await RisingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
+        dut.i_accept.value = 0
+        total_cycles += 1
+
+    dut._log.info(
+        "MATCHED_THROUGHPUT WIDTH=%d: %d fixed ops, %d total cycles (%.2f cycles/op)",
+        width,
+        len(fixed_ops),
+        total_cycles,
+        total_cycles / len(fixed_ops),
     )

@@ -8,7 +8,7 @@
 .noshrink
 # Setup Sv39 tables for VA aliasing scenarios
 .4byte 0x10000093 # addi x1, x0, 256
-.4byte 0x00100113 # addi x2, x0, 1
+.4byte 0x00300113 # addi x2, x0, 3
 .4byte 0x000021b7 # lui x3, 0x2
 .4byte 0x8001819b # addiw x3, x3, -2048
 .4byte 0x00001237 # lui x4, 0x1
@@ -176,11 +176,25 @@
 .4byte 0x020f9f93 # slli x31, x31, 32
 .4byte 0x020fdf93 # srli x31, x31, 32
 .4byte 0x01faeab3 # or x21, x21, x31
-.4byte 0x022a5a33 # divu x20, x20, x2
-.4byte 0x022a5a33 # divu x20, x20, x2
-.4byte 0x022a5a33 # divu x20, x20, x2
-.4byte 0x022a5a33 # divu x20, x20, x2
-.4byte 0x022a5a33 # divu x20, x20, x2
+.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x68df8f93 # addi x31, x31, 1677
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x01fa4a33 # xor x20, x20, x31
+.4byte 0xfff00f93 # addi x31, x0, -1
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with 152-step /3 dependency)
 .4byte 0x0142b423 # sd x20, 8(x5) (delayed-data older store via VA1)
 .4byte 0x00833b03 # ld x22, 8(x6) (immediate load via VA2 sees older delayed store)
 .4byte 0x01533423 # sd x21, 8(x6) (younger store to same PA via VA2)
@@ -196,11 +210,25 @@
 .4byte 0x01433823 # sd x20, 16(x6) (seed +16 via VA2)
 .4byte 0x01033b83 # ld x23, 16(x6) (warm L0 at +16 via VA2)
 .4byte 0x00028c33 # add x24, x5, x0
-.4byte 0x022c5c33 # divu x24, x24, x2
-.4byte 0x022c5c33 # divu x24, x24, x2
-.4byte 0x022c5c33 # divu x24, x24, x2
-.4byte 0x022c5c33 # divu x24, x24, x2
-.4byte 0x022c5c33 # divu x24, x24, x2
+.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x68df8f93 # addi x31, x31, 1677
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x01fc4c33 # xor x24, x24, x31
+.4byte 0xfff00f93 # addi x31, x0, -1
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fc4c33 # xor x24, x24, x31 (restore original value with 152-step /3 dependency)
 .4byte 0x22223ab7 # lui x21, 0x22223
 .4byte 0x333a8a9b # addiw x21, x21, 819
 .4byte 0x020a9a93 # slli x21, x21, 32
@@ -326,10 +354,25 @@
 .4byte 0x3c2d2fb7 # lui x31, 0x3c2d2
 .4byte 0xe0ff8f9b # addiw x31, x31, -497
 .4byte 0x01fbebb3 # or x23, x23, x31
-.4byte 0x022bdbb3 # divu x23, x23, x2
-.4byte 0x022bdbb3 # divu x23, x23, x2
-.4byte 0x022bdbb3 # divu x23, x23, x2
-.4byte 0x022bdbb3 # divu x23, x23, x2
+.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x68df8f93 # addi x31, x31, 1677
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x01fbcbb3 # xor x23, x23, x31
+.4byte 0xfff00f93 # addi x31, x0, -1
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fbcbb3 # xor x23, x23, x31 (restore original value with 152-step /3 dependency)
 .4byte 0x0573b823 # sd x23, 80(x7) (delayed-data sd via VA_NEG)
 .4byte 0x0502bc03 # ld x24, 80(x5) (immediate ld via VA1)
 # 5. 4 KiB leaf VA_4K <-> 2 MiB megapage VA_MEGA alias over PA_MEGA
@@ -347,10 +390,25 @@
 .4byte 0x28459fb7 # lui x31, 0x28459
 .4byte 0x045f8f9b # addiw x31, x31, 69
 .4byte 0x01fb6b33 # or x22, x22, x31
-.4byte 0x022b5b33 # divu x22, x22, x2
-.4byte 0x022b5b33 # divu x22, x22, x2
-.4byte 0x022b5b33 # divu x22, x22, x2
-.4byte 0x022b5b33 # divu x22, x22, x2
+.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x68df8f93 # addi x31, x31, 1677
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x01fb4b33 # xor x22, x22, x31
+.4byte 0xfff00f93 # addi x31, x0, -1
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value with 152-step /3 dependency)
 .4byte 0x0164b023 # sd x22, 0(x9) (delayed-data sd via 2 MiB VA_MEGA)
 .4byte 0x00043b83 # ld x23, 0(x8) (immediate ld via 4 KiB VA_4K)
 .4byte 0x0144a223 # sw x20, 4(x9) (partial sw via 2 MiB VA_MEGA)

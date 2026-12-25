@@ -232,8 +232,8 @@ these instruction-copy writes before completing.
 |------------|---------|-------------|
 | UART_TX | `0x40000000` | UART transmit register (write-only) |
 | UART_RX_DATA | `0x40000004` | Pops one byte when `UART_RX_STATUS[0]` indicates data is available |
-| FIFO0 | `0x40000008` | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
-| FIFO1 | `0x4000000C` | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
+| FIFO0 | `0x40000008` | 32-bit FIFO. A word store (or doubleword store's low word) pushes one word. A load pops one word or returns zero when empty. |
+| FIFO1 | `0x4000000C` | 32-bit FIFO. A word store pushes one word. A load pops one word or returns zero when empty. |
 | MTIME_LO | `0x40000010` | Machine timer, low 32 bits |
 | MTIME_HI | `0x40000014` | Machine timer, high 32 bits |
 | MTIMECMP_LO | `0x40000018` | Timer compare, low 32 bits |
@@ -252,12 +252,12 @@ these instruction-copy writes before completing.
 | IMSIC | `0x48000000` | 2 MiB device window; M/S pages at +0/+0x100000 with 4 KiB hart stride and 63 identities |
 | APLIC | `0x44000000` | AIA direct and MSI delivery: 4 MiB window, M domain at +0 and S domain at +0x8000, one IDC each for hart 0 |
 
-Byte, halfword and word stores at a FIFO's register address each push one
-32-bit word. Byte and halfword values repeat across the word. A doubleword
-store at FIFO0 pushes only the low word into FIFO0.
-Each FIFO holds 512 words and exposes no full flag to software. A store to a
+Pushing a 32-bit word requires all four byte strobes of the addressed word to
+be set. Byte and halfword stores do not push. A doubleword store at FIFO0
+pushes only the low word into FIFO0.
+Each FIFO holds 512 words and exposes no full flag to software. A push to a
 full FIFO overwrites the oldest word and increments the count past capacity.
-Further stores can wrap the count to zero. Software must keep at most 512
+Further pushes can wrap the count to zero. Software must keep at most 512
 words queued in each FIFO.
 
 [`mmio.h`](lib/include/mmio.h) defines `volatile` accessors named after the
@@ -536,7 +536,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `irq_mie_window/` | A single `csrsi`/`csrci` pulse with MTIP pending must take exactly one timer trap with MPIE set and `mepc` at the clear |
 | `irq_take_hold_test/` | Machine timer interrupts taken within 500 ticks in device store loops and across LR/SC on uncached BRAM. Requires a take at the SC, its failure after return, and one increment on retry. Also checks LR/SC and AMO in read-cached BRAM. |
 | `irq_take_latency/` | Delegated STI, LCOFI and SEI take latency in S-mode across device, atomic, fence, SIE-toggle, DDR-miss and WFI loops. Ordinary patterns allow 200 cycles in BRAM or `200 + max(0, R - 80)` in DDR, where `R = latency + jitter + (reorder ? 7 : 0)` covers one pending instruction fill. Chase and mixed each have 100-cycle caps. The store stream allows `ceil(1.4 * M)` for a monotone upper envelope `M`: maxima across startup seeds and lower latency, jitter and reorder settings, followed by an upper hull in latency to bridge phase dips. It retains L2 prefetch overlap (eight lines ahead, three requests in flight). The measured fill-slowdown detection floor is 175 extra cycles per DDR read or more at all three DDR control corners (80/0/1, 154/0/1, 160/31/1), at least 2% above the cap for all three control seeds; see [test limits](../tests/README.md) |
-| `isa_test/` | Self-checks for RV64IMAFDCB, Zicsr, Zicntr, Zifencei, Zicond, Zbc, Zbkb, Zbkc, and Zihintpause, plus M-mode CSR readbacks, masked `mip.MSIP` transitions and traps |
+| `isa_test/` | Self-checks for RV64IMAFDCB, Zicsr, Zicntr, Zifencei, Zicond, Zbc, Zbkb, Zbkc, Zbkx, and Zihintpause, plus M-mode CSR readbacks, masked `mip.MSIP` transitions and traps |
 | `itlb_test/` | Sv39 instruction translation in S- and U-mode: superpages, page-crossing instructions, fetch faults, `sfence.vma` and `satp` changes |
 | `jal_target_seam/` | A 4-byte `jal` entered as a taken-branch target at dword offset 4; needs the cached fetch path (`FROST_COCOTB_MEM_CONFIG=ddr`) |
 | `linux_boot/` | Debian's riscv64 kernel, OpenSBI, and a Buildroot initramfs, packed for loading; see the [Linux guide](../linux/README.md) |

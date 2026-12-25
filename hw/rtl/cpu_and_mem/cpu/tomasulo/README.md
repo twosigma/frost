@@ -5,7 +5,7 @@ end fetches and decodes up to two instructions per cycle. The back end renames
 them, parks them in reservation stations (RS) until their operands are ready,
 executes them out of order, and retires them in program order from a 32-entry
 reorder buffer (ROB), so exceptions stay precise. The core implements RV64GCBV
-plus Zicntr, Zihpm, Zicond, Zbc, Zbkb, Zbkc, Zfhmin, Zfa, Zihintpause,
+plus Zicntr, Zihpm, Zicond, Zbc, Zbkb, Zbkc, Zbkx, Zfhmin, Zfa, Zihintpause,
 Zihintntl, Zimop, Zcb, Zcmop, Zawrs, Zicboz, Zicbom, Zicbop, and the vector
 sub-extensions, profile properties, and supervisor extensions listed in the
 [ISA table](../../../../../README.md#supported-risc-v-extensions).
@@ -22,8 +22,9 @@ wake entries from the ALU operations in INT_RS's two stage-2 registers and
 take the ALU results, so an operation that depends on a single-cycle integer
 result can issue in the cycle after its producer. This early wakeup is deferred
 while FP work or results remain active and at least two MEM_RS rows are
-occupied. It resumes after 16 consecutive cycles without that overlap, or after
-4 with `MEM_RS_FP_COOLDOWN_SHORT=1` in the wrapper. Reset starts with early wakeup enabled.
+occupied, one of them by an FP store. It resumes after 16 consecutive cycles
+without that overlap, or after 4 with `MEM_RS_FP_COOLDOWN_SHORT=1` in the
+wrapper. Reset starts with early wakeup enabled.
 
 ![FROST Tomasulo back-end showing parallel allocation, independent arithmetic and translated-memory execution, two-lane completion, and precise retirement](../../../../../docs/diagrams/tomasulo-backend.svg)
 
@@ -226,7 +227,7 @@ faults and SC results.
 
 | RS         | Depth | Instructions |
 |------------|-------|--------------|
-| `INT_RS`   | 16 (`INT_RS_DEPTH`) | ALU ops including LUI and AUIPC, shifts, Zba/Zbb/Zbs/Zbkb, Zicond, conditional branches, JALR, CSR\*, ECALL, EBREAK, PAUSE (a NOP with no operands), Zimop, Zcmop, Zihintntl, Zawrs (`wrs.nto`/`wrs.sto`), Zicbop (`prefetch.*`), with `VECTOR=1` OP-V integer/mask/slide/OPFVV vector arithmetic (`VARITH` and `VARITH_X`), and the illegal-instruction and fetch-fault markers |
+| `INT_RS`   | 16 (`INT_RS_DEPTH`) | ALU ops including LUI and AUIPC, shifts, Zba/Zbb/Zbs/Zbkb/Zbkx, Zicond, conditional branches, JALR, CSR\*, ECALL, EBREAK, PAUSE (a NOP with no operands), Zimop, Zcmop, Zihintntl, Zawrs (`wrs.nto`/`wrs.sto`), Zicbop (`prefetch.*`), with `VECTOR=1` OP-V integer/mask/slide/OPFVV vector arithmetic (`VARITH` and `VARITH_X`), and the illegal-instruction and fetch-fault markers |
 | `MUL_RS`   | 4     | MUL/MULW/MULH\*/CLMUL/CLMULH/CLMULR/DIV\*/REM\*, and with `VECTOR=1` `vsetvli`, `vsetivli`, and `vsetvl` |
 | `MEM_RS`   | 8     | All loads and stores (INT and FP), AMO\*, LR.W, LR.D, SC.W, SC.D, FENCE.I, SFENCE.VMA, `cbo.zero`, `cbo.clean`, `cbo.flush`, `cbo.inval`, and `sinval.vma` |
 | `FP_RS`    | 6     | Every F, D, Zfhmin, and Zfa compute instruction: FADD/FSUB, FMUL, FMA (3-source), FDIV, FSQRT, FMIN/FMAX, FMINM/FMAXM, FEQ/FLT/FLE, FLEQ/FLTQ, FCVT\*, FCVTMOD.W.D, FROUND/FROUNDNX, FLI, FMV.{X.H,H.X,X.W,W.X,X.D,D.X}, FCLASS, FSGNJ\*, and the scalar operand of `VARITH_F` |
@@ -238,12 +239,12 @@ omits the MEM_RS allocation for plain FENCE, including `sfence.w.inval` and
 uses the LQ or SQ. Both are complete at ROB allocation, and the serializer
 performs their store drain and any required instruction synchronization.
 SFENCE.VMA and `sinval.vma` use MEM_RS to deliver their operands to the ROB.
-FP activity overlapping at least two resident MEM_RS entries uses normal CDB
-wakeup, including the 16-cycle reopening delay. In the wrapper,
-`MEM_RS_FP_STORE_SCOPE=1` requires one of those entries to be an FP store, and
-`MEM_RS_FP_COOLDOWN_SHORT=1` shortens the delay to 4 cycles. Stations select the lowest-index ready
-entry; MEM_RS enables `ONEHOT_INDEX_ISSUE=1` to export one-hot pre-issue
-candidates to the LQ (see the wrapper's
+FP activity overlapping at least two resident MEM_RS entries, one of them an FP
+store, uses normal CDB wakeup, including the 16-cycle reopening delay. In the
+wrapper, `MEM_RS_FP_STORE_SCOPE=0` drops the FP-store condition, and
+`MEM_RS_FP_COOLDOWN_SHORT=1` shortens the delay to 4 cycles. Stations select the
+lowest-index ready entry; MEM_RS enables `ONEHOT_INDEX_ISSUE=1` to export one-hot
+pre-issue candidates to the LQ (see the wrapper's
 [memory issue selection](tomasulo_wrapper/README.md#memory-issue-selection)).
 
 `INT_RS_DEPTH` must be a power of two from 2 to 32. The INT RS's second issue

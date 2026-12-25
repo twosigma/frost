@@ -129,12 +129,13 @@ def test_options_match_the_board_build():
     from fpga.common.bf16 import Profile
 
     macros = [macro for option in OPTIONS.values() for macro in option]
-    # These have no option here. Zvfh is the one switch that is on by default.
+    # These have no option here. Zvfh is on by default alongside the three BF16 ISA switches.
     other = [
         "FROST_VECTOR_ZVFH",
         "FROST_VEC_EARLY_LOAD",
         "FROST_VEC_STRIDE_SPAN",
         "FROST_VEC_FAST_TURN",
+        "FROST_VEC_SUM_UNIT",
     ]
     assert sorted([*macros, *other]) == sorted(FP_SWITCHES)
     for level, rolling in ((0, None), (1, None), (1, 1), (2, 0), (2, 1)):
@@ -257,8 +258,8 @@ def test_filelist_and_lock(tmp_path):
     f, _, records = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
     for h, count in (
         (1, 5),
-        (2, 216 + f.has_filter),
-        (7, 306 + f.has_reset_hold + f.has_filter),
+        (2, 217 + f.has_filter),
+        (7, 307 + f.has_reset_hold + f.has_filter),
     ):
         src, inc, files = mf.filelist(ROOT, h)
         assert len(src) == len(set(src)) == count

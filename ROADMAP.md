@@ -8,8 +8,9 @@ The later sections give the detail.
 ## Current state
 
 The hardware described here is built with default feature switches. These
-include `FROST_VECTOR_ZVFH=1`, hardware misaligned access on the VCU118 and the
-RTL setting `FROST_VECTOR_DOT4=1` for the packed dot products.
+include `FROST_ZFBFMIN=1`, `FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1`,
+`FROST_VECTOR_ZVFH=1`, hardware misaligned access on the VCU118 and the RTL
+setting `FROST_VECTOR_DOT4=1` for the packed dot products.
 
 FROST is a single-hart, two-wide out-of-order RV64GCB core with Sv39 virtual
 memory, machine, supervisor and user modes, and the RVV 1.0 vector extension.
@@ -26,8 +27,8 @@ Misaligned loads and stores in cached memory run in hardware. The core
 implements the `Zicbom`, `Zicbop` and `Zicboz` cache-block extensions, scalar
 `Zbc`, `Zbkb` and `Zbkc`, AIA (`Smaia`, `Ssaia`), state enables, `Sscofpmf`,
 pointer masking (`Ssnpm`, `Supm`) and `Svvptc`. The X3 supports `Svpbmt`; on
-the VCU118, NC and IO mappings of DDR fault. BF16 (`Zfbfmin`, `Zvfbfmin`,
-`Zvfbfwma`) is a build option, off by default.
+the VCU118, NC and IO mappings of DDR fault. BF16 (`Zfbfmin`, and on vector
+builds `Zvfbfmin` and `Zvfbfwma`) is on by default, with `=0` build opt-outs.
 
 The SoC has a coherent 10GbE NIC, and Debian 13 boots from an NFS root. A
 [standalone C++ Verilator runner](hw/sim/native/README.md) simulates the RTL
@@ -59,8 +60,6 @@ and reuses passing simulation and proof results whose inputs are unchanged.
 
 - Advertise `Zvdot4a8i` (draft 0.7, formerly `Zvqdotq`) in device trees by
   default and add conformance tests.
-- Turn BF16 (`Zfbfmin`, `Zvfbfmin`, `Zvfbfwma`) on by default once area and
-  timing allow.
 - Add full scalar half precision (`Zfh`).
 - Add the scalar crossbar permutations (`Zbkx`).
 - Add the Integrated Matrix Extension (IME),
@@ -212,7 +211,7 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
    `FROST_VECTOR_DOT4=1`, vector builds execute the draft `Zvdot4a8i` packed
    4×8-bit integer dot products, with 32-bit accumulation, in the integer
    vector lanes. Use the profile to measure their effect on `Q4` and `Q8`
-   matrix-vector inference. Qualify the optional BF16 widening fused
+   matrix-vector inference. Use the default BF16 widening fused
    multiply-add (`Zvfbfwma`) in the FP vector lanes for mixed-precision
    kernels. Route all operands and results through the CPU's coherent vector
    load/store path.
@@ -488,9 +487,7 @@ arithmetic in Linux workloads.
 5. Floating point. Use workload traces to guide the next scalar
    floating-point changes.
 6. Integer multiply and divide. Use instruction traces to evaluate lower
-   latency for dependent operations. Give `DIVW` and `REMW` the same early
-   exit for `MIN32 / -1` that `DIV` and `REM` use for full-width signed
-   overflow, preserving the specified results.
+   latency for dependent operations.
 7. Load queue depth. Explain the CoreMark slowdown with a deeper memory
    reservation station before revisiting it. Increase station or load queue
    depth where workload counters show capacity pressure.

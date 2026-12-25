@@ -1006,7 +1006,7 @@ async def test_crypto_handoff(dut: Any) -> None:
             assert len(h.feed) == len(ops) * lm * h.vlen // 128
             if lm == 4:
                 assert h.feed == list(range(h.feed[0], h.feed[0] + len(h.feed)))
-            assert h.writes == [t + 6 for t in h.feed]
+            assert h.writes == [t + 5 for t in h.feed]
             # Read the preceding destination through vd, vs2 and vs1.
             # The last broadcast needs a non-base key from a pending group.
             await h.run(
@@ -1086,7 +1086,7 @@ async def test_crypto_empty_issue(dut: Any) -> None:
             raise AssertionError("crypto stream did not drain")
         assert len(h.feed) == 3 and h.events.get("handoff") == 2
         assert [t - h.feed[0] for t in h.feed] == [0, 2, 10], (vl, start, h.feed)
-        assert h.writes == [t + 6 for t in h.feed]
+        assert h.writes == [t + 5 for t in h.feed]
 
 
 @cocotb.test()

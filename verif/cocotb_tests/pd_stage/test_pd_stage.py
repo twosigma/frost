@@ -15,6 +15,7 @@
 """Top-level unit tests for the pre-decode stage."""
 
 from collections.abc import Mapping
+from functools import cache
 import importlib.util
 from itertools import product
 from pathlib import Path
@@ -60,11 +61,9 @@ def _pack_if_to_pd(fields: Mapping[str, int | bool]) -> int:
     return _pack_struct(IF_TO_PD_FIELDS, fields)
 
 
-def _rvc_rs1_rest(parcel: int, *, extra: bool = False) -> int:
-    """Return the offline model's rs1_rest (or, with extra, rvc_extra) for a parcel.
-
-    _drive_if_packet uses it for RVC sideband fields that a test leaves out.
-    """
+@cache
+def _pd_predecode_model() -> Any:
+    """Load the offline predecode model once for RVC sideband defaults."""
     path = (
         Path(__file__).resolve().parents[3]
         / "sw/common/generate_imem_predecode_init.py"
@@ -73,6 +72,15 @@ def _rvc_rs1_rest(parcel: int, *, extra: bool = False) -> int:
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def _rvc_rs1_rest(parcel: int, *, extra: bool = False) -> int:
+    """Return the offline model's rs1_rest (or, with extra, rvc_extra) for a parcel.
+
+    _drive_if_packet uses it for RVC sideband fields that a test leaves out.
+    """
+    module = _pd_predecode_model()
     return int(module.rvc_extra(parcel) if extra else module.rvc_rs1_rest(parcel))
 
 

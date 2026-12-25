@@ -26,12 +26,14 @@ import shutil
 import subprocess
 import sys
 import threading
+from typing import Any
 
 import pytest
 import yaml  # type: ignore[import-untyped]
 
 from ci_matrix import expand_matrix, workflow_jobs
 import ci_sim_models as models
+import ci_sim_plan
 from ci_sim_plan import (
     cocotb_jobs,
     config_for,
@@ -43,7 +45,7 @@ from ci_startup_plan import workflow_environment
 from ci_verilator import aperture_matrix, job_matrix
 from rvv_ci import matrix
 from test_native_sim import UNSEEDED_COCOTB_STRIP_ENV
-from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig
+from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig, CocotbRunner
 from test_rvv_ci import job_condition
 from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config, wfi
 from vector_string_shards import STRING_CI_NAMES
@@ -69,6 +71,14 @@ RAW_DOCKER_CONSUMERS = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _unset_compiler(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve the compiler from what each test sets, not the caller's shell."""
+    monkeypatch.delenv("FROST_SIM_CXX", raising=False)
+    monkeypatch.delenv("FROST_NATIVE_CXX", raising=False)
+    monkeypatch.delenv("CXX", raising=False)
+
+
 def _assert_plan_consistent(
     producers: list[dict], consumers: dict
 ) -> dict[str, list[str]]:
@@ -80,13 +90,20 @@ def _assert_plan_consistent(
         assert set(counts.values()) == {1}
     for shards in consumers.values():
         for selection in shards.values():
-            assert sorted(selection["shared"]) == sorted(
+            req_shared = set(selection["shared"])
+            provided = [
                 model
                 for artifact in selection.get("artifacts", [])
                 for model in built[artifact]
+            ]
+            assert len(provided) == len(set(provided))
+            assert req_shared <= set(provided)
+            assert all(
+                set(built[artifact]) & req_shared
+                for artifact in selection.get("artifacts", [])
             )
             assert not counts.keys() & set(selection["local"])
-            assert not set(selection["shared"]) & set(selection["local"])
+            assert not req_shared & set(selection["local"])
     return built
 
 
@@ -110,6 +127,7 @@ def test_shared_models_match_the_consumers() -> None:
             {
                 "TOPLEVEL": "frost",
                 "FROST_RANDOM_START": "1",
+                "FROST_SIM_CXX": "clang++",
                 "FROST_VERILATOR_EXTRA_ARGS": f"-GVECTOR=1 -GVLEN={width}",
             }
         )
@@ -221,7 +239,7 @@ def test_aperture_sweep_shards_share_one_model_per_capacity() -> None:
         assert not selection["local"]
         (key,) = selection["shared"]
         (artifact,) = selection["artifacts"]
-        assert built[artifact] == [key]
+        assert key in built[artifact]
         models_by_capacity.setdefault(capacity, set()).add(key)
     assert engines == Counter([2, 4, 8, 16, 32])
     assert programs == Counter({size: 3 for size in engines})
@@ -420,12 +438,18 @@ def test_runtime_inputs_and_build_modes(monkeypatch: pytest.MonkeyPatch) -> None
     for single_thread_override in (
         {"WAVES": "1"},
         {"FROST_COVERAGE": "1"},
+        {"FROST_COVERAGE": "1", "FROST_COVERAGE_TOGGLE": "1"},
         {"FROST_FULL_VISIBILITY": "1"},
         {"FROST_HANG_PROBE": "1"},
     ):
         assert models.settings(
             "frost", {**env, **single_thread_override, "FROST_VERILATOR_THREADS": "4"}
         ) == models.settings("frost", {**env, **single_thread_override})
+    # A coverage build with every signal is a model of its own.
+    covered = {**env, "FROST_COVERAGE": "1"}
+    assert models.settings("frost", covered) != models.settings(
+        "frost", {**covered, "FROST_FULL_VISIBILITY": "1"}
+    )
     unit_base = models.settings("cdb_arbiter", {})
     assert (
         models.settings(
@@ -489,6 +513,7 @@ def test_named_parameter_order_matches_at_planning_and_restore() -> None:
         "retire_trace",
         "threads",
         "cxx",
+        "compiler_choice",
         "missing",
     ),
 )
@@ -530,7 +555,9 @@ def test_restore_requires_the_matching_build(
         "../verif/extra.vlt",
         str(source),
     ]
-    command = models.compile_command(["verilator", *args], "-j4")
+    clang = "CXX=clang++ LINK=clang++"
+    command = models.compile_command(["verilator", *args], f"-j4 {clang}")
+    consumer_build_args = f"-j16 {clang}"
     manifest = {
         "scope": identity,
         "command": command,
@@ -565,14 +592,16 @@ def test_restore_requires_the_matching_build(
         args.extend(["--threads", "2", "-Wno-UNOPTTHREADS"])
     elif change == "cxx":
         monkeypatch.setenv("CXXFLAGS", "-g")
+    elif change == "compiler_choice":
+        consumer_build_args = "-j16 CXX=g++ LINK=g++"
     elif change == "missing":
         binary.unlink()
     if change != "none":
         with pytest.raises((FileNotFoundError, ValueError)):
-            models.verilate("verilator", "-j16", args)
+            models.verilate("verilator", consumer_build_args, args)
         assert not (output / "Vtop.mk").exists()
     else:
-        models.verilate("verilator", "-j16", args)
+        models.verilate("verilator", consumer_build_args, args)
         subprocess.run(["make", "-f", "Vtop.mk"], cwd=output, check=True)
         assert (output / "Vtop").read_bytes() == binary.read_bytes()
         assert (output / "Vtop").stat().st_mode & 0o111
@@ -844,7 +873,7 @@ def test_vector_testrig_requires_its_producer(
         with pytest.raises(ValueError, match="selected simulator"):
             models.receive(selection)
     request = {"shared": ["key"], "local": [], "artifacts": ["sim-key"]}
-    monkeypatch.setattr(models, "download", lambda _: None)
+    monkeypatch.setattr(models, "download", lambda _artifact, **_kwargs: None)
     with pytest.raises(FileNotFoundError, match="manifest.json"):
         models.receive(request)
     assert not (models.STORE / "selection.json").exists()
@@ -914,7 +943,8 @@ def _workflow_runtime_cases(
 ) -> Iterator[tuple[str, str, list[tuple[CocotbRunConfig, dict[str, str]]]]]:
     """Build each CI job's actual runtime environment from .github/workflows/ci.yml."""
     if full or toggle:
-        threads = _workflow_job_threads(jobs["test-verilator"])
+        threads_expr = _workflow_job_threads(jobs["test-verilator"])
+        assert threads_expr == "${{ matrix.verilator_threads }}"
         for row in expand_matrix(job_matrix(coverage_only=toggle)):
             tier, shard = row["mem_config"], row["shard"]
             seed = f"999-test-verilator-{tier}-{shard['name']}"
@@ -930,7 +960,7 @@ def _workflow_runtime_cases(
                 "FROST_RANDOM_START_SEED": seed,
                 "FROST_COVERAGE": str(int(covered)),
                 "FROST_COVERAGE_TOGGLE": str(int(unit or (toggle and covered))),
-                "FROST_VERILATOR_THREADS": threads,
+                "FROST_VERILATOR_THREADS": str(row["verilator_threads"]),
             }
             yield (
                 "test-verilator",
@@ -1058,14 +1088,16 @@ def _workflow_runtime_cases(
 
 
 @pytest.mark.parametrize(
-    ("full", "toggle", "event", "pa_width_sweep"),
+    ("full", "toggle", "event", "pa_width_sweep", "compiler"),
     [
-        (True, False, "push", False),
-        (True, False, "pull_request", False),
-        (True, False, "workflow_dispatch", True),
-        (True, False, "workflow_dispatch", False),
-        (False, True, "workflow_dispatch", False),
-        (False, False, "workflow_dispatch", False),
+        (True, False, "push", False, "clang++"),
+        (True, False, "pull_request", False, "clang++"),
+        (True, False, "workflow_dispatch", True, "clang++"),
+        (True, False, "workflow_dispatch", False, "clang++"),
+        (False, True, "workflow_dispatch", False, "clang++"),
+        (False, False, "workflow_dispatch", False, "clang++"),
+        # The workflow's one compiler setting reaches the plan and every job.
+        (True, False, "push", False, "g++"),
     ],
 )
 def test_plan_and_job_keys_match_for_every_ci_job(
@@ -1075,6 +1107,7 @@ def test_plan_and_job_keys_match_for_every_ci_job(
     toggle: bool,
     event: str,
     pa_width_sweep: bool,
+    compiler: str,
 ) -> None:
     """Every CI job's runtime env produces the exact key planned by ci_sim_plan.py."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
@@ -1083,6 +1116,9 @@ def test_plan_and_job_keys_match_for_every_ci_job(
     store.mkdir()
     monkeypatch.setattr(models, "STORE", store)
     monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
+    # Set the workflow compiler explicitly on every parametrized run so both
+    # clang++ and a one-line g++ workflow rollback agree end-to-end.
+    monkeypatch.setenv("FROST_SIM_CXX", compiler)
 
     _, consumers = plan(
         full, [], toggle=toggle, event=event, pa_width_sweep=pa_width_sweep
@@ -1094,10 +1130,14 @@ def test_plan_and_job_keys_match_for_every_ci_job(
         )
     }
     seen: set[tuple[str, str]] = set()
-    checked_cases = 0
+    checked_cases = selective_coverage_cases = 0
     for job, label, runtime_cases in _workflow_runtime_cases(
         jobs, full=full, toggle=toggle, event=event, pa_width_sweep=pa_width_sweep
     ):
+        # Every job sees the workflow's compiler setting.
+        runtime_cases = [
+            (test, {**env, "FROST_SIM_CXX": compiler}) for test, env in runtime_cases
+        ]
         seen.add((job, label))
         selection = consumers[job][label]
         (store / "selection.json").write_text(json.dumps(selection))
@@ -1123,33 +1163,63 @@ def test_plan_and_job_keys_match_for_every_ci_job(
                 assert key in selection["local"]
                 assert "FROST_SIM_IMPORT" not in run_env
             checked_cases += 1
+            if run_env.get("FROST_COVERAGE") == "1":
+                # Covered models run on one thread. A covered SoC model has
+                # every signal only for toggles or when its test asks for it.
+                top = test.hdl_toplevel_module
+                full_visibility = (
+                    top != "frost"
+                    or env.get("FROST_COVERAGE_TOGGLE") == "1"
+                    or dict(test.extra_env).get("FROST_FULL_VISIBILITY") == "1"
+                )
+                assert models.effective_verilator_threads(top, run_env) == 1
+                assert "--threads" not in run_env["FROST_VERILATOR_EXTRA_ARGS"]
+                assert (
+                    models.selective_visibility_enabled(top, run_env)
+                    is not full_visibility
+                )
+                selective_coverage_cases += not full_visibility
     assert seen == set(planned)
     assert bool(checked_cases) == (full or toggle)
+    assert bool(selective_coverage_cases) == full
 
     # Non-default visibility, retire-trace, hang-probe, or thread overrides
     # on a selective frost job must fail visibly as unplanned configurations.
+    # A coverage job uses one thread whatever FROST_VERILATOR_THREADS asks for.
     if full:
         arch_rows = workflow_jobs()["test-arch-compliance"]["strategy"]["matrix"][
             "include"
         ]
-        plain_idx = str(next(i for i, r in enumerate(arch_rows) if r["coverage"] == 0))
-        plain_selection = consumers["test-arch-compliance"][plain_idx]
-        (store / "selection.json").write_text(json.dumps(plain_selection))
-        models.selection.cache_clear()
-        base_env = {
-            "FROST_RANDOM_START_SEED": f"999-test-arch-compliance-{plain_idx}",
-            "FROST_COVERAGE": "0",
-            "FROST_VERILATOR_THREADS": "1",
-        }
-        models.select_model("frost", dict(base_env))
-        for override in (
-            {"FROST_FULL_VISIBILITY": "1"},
-            {"FROST_HANG_PROBE": "1"},
-            {"FROST_RETIRE_TRACE": "1"},
-            {"FROST_VERILATOR_THREADS": "2", "NUMBER_OF_CPU_CORES": "2"},
-        ):
-            with pytest.raises(ValueError, match="unplanned simulator configuration"):
+        threads = {"FROST_VERILATOR_THREADS": "2", "NUMBER_OF_CPU_CORES": "2"}
+        for coverage in (0, 1):
+            index = str(
+                next(i for i, r in enumerate(arch_rows) if r["coverage"] == coverage)
+            )
+            (store / "selection.json").write_text(
+                json.dumps(consumers["test-arch-compliance"][index])
+            )
+            models.selection.cache_clear()
+            base_env = {
+                "FROST_RANDOM_START_SEED": f"999-test-arch-compliance-{index}",
+                "FROST_COVERAGE": str(coverage),
+                "FROST_SIM_CXX": compiler,
+                "FROST_VERILATOR_THREADS": "1",
+            }
+            unplanned = [
+                {"FROST_FULL_VISIBILITY": "1"},
+                {"FROST_HANG_PROBE": "1"},
+                {"FROST_RETIRE_TRACE": "1"},
+                {"FROST_VERILATOR_EXTRA_ARGS": "--threads 2"},
+            ]
+            planned_overrides: list[dict[str, str]] = [{}]
+            (planned_overrides if coverage else unplanned).append(threads)
+            for override in planned_overrides:
                 models.select_model("frost", {**base_env, **override})
+            for override in unplanned:
+                with pytest.raises(
+                    ValueError, match="unplanned simulator configuration"
+                ):
+                    models.select_model("frost", {**base_env, **override})
     models.selection.cache_clear()
 
 
@@ -1183,6 +1253,11 @@ _MAKEFILE_BUILD_KNOB_PROBES: tuple[tuple[str, dict[str, str], dict[str, str]], .
         {"FROST_COVERAGE": "1", "FROST_COVERAGE_TOGGLE": "1"},
     ),
     ("FROST_FULL_VISIBILITY", {}, {"FROST_FULL_VISIBILITY": "1"}),
+    (
+        "FROST_FULL_VISIBILITY",
+        {"FROST_COVERAGE": "1"},
+        {"FROST_COVERAGE": "1", "FROST_FULL_VISIBILITY": "1"},
+    ),
     ("FROST_HANG_PROBE", {}, {"FROST_HANG_PROBE": "1"}),
     ("FROST_RETIRE_TRACE", {}, {"FROST_RETIRE_TRACE": "1"}),
     (
@@ -1198,6 +1273,7 @@ _MAKEFILE_BUILD_KNOB_PROBES: tuple[tuple[str, dict[str, str], dict[str, str]], .
     ("SIM_FAST_MAINT", {}, {"SIM_FAST_MAINT": "0"}),
     ("MEMORY_LINK_STAGES", {}, {"MEMORY_LINK_STAGES": "1"}),
     ("MISALIGNED_HW", {}, {"MISALIGNED_HW": "0"}),
+    ("FROST_SIM_CXX", {"FROST_SIM_CXX": "clang++"}, {"FROST_SIM_CXX": "g++"}),
 )
 
 
@@ -1226,10 +1302,10 @@ def _verilator_stub_args(tmp_path: Path) -> list[str]:
     return [f"VERILATOR_BIN_DIR={stub_dir}"]
 
 
-def _makefile_compile_command(
-    tmp_path: Path, env_overrides: dict[str, str], *, top: str = "frost"
-) -> dict:
-    """Return models.compile_command() for the Verilator line tests/Makefile emits."""
+def _make_dry_run(
+    tmp_path: Path, env_overrides: dict[str, str], *goals: str, top: str = "frost"
+) -> subprocess.CompletedProcess[str]:
+    """Dry-run tests/Makefile with only the build settings that a test names."""
     build = tmp_path / "sim_build"
     build.mkdir(exist_ok=True)
     env = {
@@ -1254,7 +1330,7 @@ def _makefile_compile_command(
     }
     env["NUMBER_OF_CPU_CORES"] = env_overrides.get("NUMBER_OF_CPU_CORES", "4")
     env.update(env_overrides)
-    result = subprocess.run(
+    return subprocess.run(
         [
             "make",
             "--no-print-directory",
@@ -1264,7 +1340,7 @@ def _makefile_compile_command(
             f"TOPLEVEL={top}",
             f"SIM_BUILD={build}",
             *_verilator_stub_args(tmp_path),
-            f"{build}/Vtop.mk",
+            *goals,
             "-n",
         ],
         cwd=tmp_path,
@@ -1273,9 +1349,482 @@ def _makefile_compile_command(
         text=True,
         timeout=30,
     )
+
+
+def _makefile_compile_command(
+    tmp_path: Path,
+    env_overrides: dict[str, str],
+    *,
+    top: str = "frost",
+    goals: tuple[str, ...] = (),
+) -> dict:
+    """Return models.compile_command() for the build that tests/Makefile runs."""
+    build = tmp_path / "sim_build"
+    build.mkdir(exist_ok=True)
+    # Make runs $(MAKE) lines even under -n. An old stub Vtop.mk lets the dry
+    # run print the recursive build after the Verilator command.
+    stub = build / "Vtop.mk"
+    stub.write_text("all:\n\t@true\n", encoding="utf-8")
+    os.utime(stub, (0, 0))
+    result = _make_dry_run(tmp_path, env_overrides, *goals, f"{build}/Vtop", top=top)
     assert result.returncode == 0, result.stdout + result.stderr
-    line = next(raw for raw in result.stdout.splitlines() if " -cc --exe " in raw)
-    return models.compile_command(shlex.split(line), "")
+    lines = result.stdout.splitlines()
+    verilate = next(line for line in lines if " -cc --exe " in line)
+    make = shlex.split(next(line for line in lines if line.endswith(" -f Vtop.mk")))
+    build_args = make[make.index("-C") + 2 : make.index("-f")]
+    return models.compile_command(shlex.split(verilate), shlex.join(build_args))
+
+
+def _makefile_dry_run(
+    tmp_path: Path, env_overrides: dict[str, str], top: str
+) -> tuple[str, str]:
+    """Return tests/Makefile's Verilator line and the visibility benches see."""
+    build = tmp_path / "sim_build"
+    result = _make_dry_run(
+        tmp_path,
+        env_overrides,
+        # make runs a recipe line that starts with + even in a dry run.
+        "--eval=_visibility: ; +@echo visibility=$$FROST_SELECTIVE_VISIBILITY",
+        f"{build}/Vtop.mk",
+        "_visibility",
+        top=top,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stdout.splitlines()
+    exported = next(raw for raw in lines if raw.startswith("visibility="))
+    command = next(raw for raw in lines if " -cc --exe " in raw)
+    return command, exported.removeprefix("visibility=")
+
+
+def _stub_compilers(directory: Path, expansions: dict[str, str]) -> Path:
+    """Write compilers that expand __clang__ as the named compiler would."""
+    directory.mkdir(exist_ok=True)
+    for name, expansion in expansions.items():
+        compiler = directory / name
+        compiler.write_text(f"#!/bin/sh\ncat >/dev/null\necho {expansion}\n")
+        compiler.chmod(0o755)
+    return directory
+
+
+def _path_without_clang(directory: Path) -> str:
+    """Copy PATH, linking the other programs of each directory that has clang++."""
+    entries = []
+    for index, entry in enumerate(os.environ["PATH"].split(os.pathsep)):
+        if (Path(entry) / "clang++").exists():
+            mirror = directory / str(index)
+            mirror.mkdir(parents=True)
+            for program in Path(entry).iterdir():
+                if program.name != "clang++":
+                    (mirror / program.name).symlink_to(program.absolute())
+            entry = str(mirror)
+        entries.append(entry)
+    return os.pathsep.join(entries)
+
+
+@pytest.mark.parametrize("top", ["cdb_arbiter", "frost"])
+def test_makefile_and_model_settings_select_the_same_compiler(
+    tmp_path: Path, top: str
+) -> None:
+    """The default follows PATH, and the preprocessor shows which compiler it is."""
+    if shutil.which("cocotb-config") is None:
+        pytest.skip("cocotb-config is not on PATH")
+    both = _stub_compilers(
+        tmp_path / "both",
+        {"clang++": "1", "g++": "__clang__", "toolchain-c++": "1"},
+    )
+    gcc = _stub_compilers(tmp_path / "gcc", {"g++": "__clang__"})
+    # A name says nothing about a compiler: this clang++ is not Clang.
+    named = _stub_compilers(tmp_path / "named", {"clang++": "__clang__"})
+    with_clang = f"{both}{os.pathsep}{os.environ['PATH']}"
+    without_clang = (
+        f"{gcc}{os.pathsep}{_path_without_clang(tmp_path / 'without_clang')}"
+    )
+    renamed = str(both / "toolchain-c++")
+    impostor = str(named / "clang++")
+    cases = (
+        ({"PATH": with_clang}, (), "clang++", True),
+        ({"PATH": with_clang, "FROST_SIM_CXX": ""}, (), "clang++", True),
+        ({"PATH": with_clang, "FROST_SIM_CXX": "  "}, (), "clang++", True),
+        ({"PATH": with_clang}, ("FROST_SIM_CXX=",), "clang++", True),
+        ({"PATH": with_clang}, ("FROST_SIM_CXX=  ",), "clang++", True),
+        ({"PATH": without_clang}, (), "g++", False),
+        ({"PATH": without_clang}, ("FROST_SIM_CXX=",), "g++", False),
+        ({"PATH": with_clang, "FROST_SIM_CXX": "g++"}, (), "g++", False),
+        ({"PATH": with_clang, "FROST_SIM_CXX": " g++ "}, (), "g++", False),
+        ({"PATH": with_clang}, ("FROST_SIM_CXX= g++ ",), "g++", False),
+        ({"PATH": with_clang, "FROST_SIM_CXX": "\tclang++ "}, (), "clang++", True),
+        ({"PATH": with_clang, "FROST_SIM_CXX": renamed}, (), renamed, True),
+        ({"PATH": with_clang, "FROST_SIM_CXX": impostor}, (), impostor, False),
+    )
+    for env, cli_args, compiler, clang in cases:
+        command = _makefile_compile_command(tmp_path, env, top=top, goals=cli_args)
+        assert [t for t in command["build"] if t.startswith("CXX=")] == [
+            f"CXX={compiler}"
+        ], (env, cli_args)
+        assert [t for t in command["build"] if t.startswith("LINK=")] == [
+            f"LINK={compiler}"
+        ], (env, cli_args)
+        assert ("CFG_CXXFLAGS_PCH_I=-include-pch" in command["build"]) == clang, (
+            env,
+            cli_args,
+        )
+        assert ("CFG_GCH_IF_CLANG=.gch" in command["build"]) == clang, (env, cli_args)
+        warnings = ("-Wno-unknown-warning-option", "-Wno-parentheses-equality")
+        assert all(flag in command["verilator"] for flag in warnings) == clang, (
+            env,
+            cli_args,
+        )
+        assert ("-CFLAGS" in command["verilator"]) == clang, (env, cli_args)
+        py_env = dict(env)
+        for arg in cli_args:
+            key, value = arg.split("=", 1)
+            py_env[key] = value
+        assert models.settings(top, py_env)["FROST_SIM_CXX"] == compiler, (
+            env,
+            cli_args,
+        )
+    # Naming clean beside the build goal keeps the selection.
+    env = {"PATH": with_clang, "FROST_SIM_CXX": renamed}
+    command = _makefile_compile_command(tmp_path, env, top=top, goals=("clean",))
+    assert command == _makefile_compile_command(tmp_path, env, top=top)
+
+
+def test_makefile_names_the_language_of_c_sources_for_clang(tmp_path: Path) -> None:
+    """Clang is told that the SoftFloat wrapper is C++; GCC needs no option."""
+    if shutil.which("cocotb-config") is None:
+        pytest.skip("cocotb-config is not on PATH")
+    stubs = _stub_compilers(tmp_path / "stubs", {"clang++": "1", "g++": "__clang__"})
+    path = f"{stubs}{os.pathsep}{os.environ['PATH']}"
+    for top in ("fp_engine_equiv_harness", "fp_fma_pipe_equiv_harness"):
+        clang = _makefile_compile_command(tmp_path, {"PATH": path}, top=top)
+        gcc = _makefile_compile_command(
+            tmp_path, {"PATH": path, "FROST_SIM_CXX": "g++"}, top=top
+        )
+        assert any(arg.endswith(".c") for arg in clang["verilator"]), top
+        assert "-xc++" in clang["verilator"], top
+        assert "-xc++" not in gcc["verilator"], top
+    plain = _makefile_compile_command(tmp_path, {"PATH": path}, top="cdb_arbiter")
+    assert "-xc++" not in plain["verilator"]
+
+
+def test_makefile_rejects_an_unusable_compiler(tmp_path: Path) -> None:
+    """Invalid names, relative paths, quotes, or failing probes stop before verilation."""
+    if shutil.which("cocotb-config") is None:
+        pytest.skip("cocotb-config is not on PATH")
+    build = tmp_path / "sim_build"
+    # Even an existing relative executable must be rejected because recursive
+    # make runs under -C $(SIM_BUILD).
+    rel_dir = tmp_path / "bin"
+    rel_dir.mkdir()
+    rel_stub = rel_dir / "renamed"
+    rel_stub.write_text("#!/bin/sh\ncat >/dev/null\necho 1\n")
+    rel_stub.chmod(0o755)
+    # A preprocessor that prints 1 (Clang's token) but exits non-zero must fail.
+    bad_exit = tmp_path / "failed-probe"
+    bad_exit.write_text("#!/bin/sh\ncat >/dev/null\necho 1\nexit 1\n")
+    bad_exit.chmod(0o755)
+    # A preprocessor that prints extra tokens beside 1 must also fail.
+    extra_tok = tmp_path / "extra-token-probe"
+    extra_tok.write_text("#!/bin/sh\ncat >/dev/null\necho '1 extra'\n")
+    extra_tok.chmod(0o755)
+
+    invalid_syntax = (
+        "clang++ -stdlib=libc++",
+        "bin/renamed",
+        "./bin/renamed",
+        "'clang++'",
+        '"clang++"',
+        "clang++;echo",
+        "clang++$(id)",
+        "/usr/bin/",
+        "/",
+        "-E",
+    )
+    for value in invalid_syntax:
+        env = {"FROST_SIM_CXX": value}
+        result = _make_dry_run(tmp_path, env, f"{build}/Vtop.mk", top="cdb_arbiter")
+        assert result.returncode != 0, value
+        assert "must name one compiler executable" in result.stderr, (
+            value,
+            result.stderr,
+        )
+        # Cleaning needs no compiler.
+        assert _make_dry_run(tmp_path, env, "clean").returncode == 0, value
+        # A build goal beside it does.
+        result = _make_dry_run(
+            tmp_path, env, "clean", f"{build}/Vtop.mk", top="cdb_arbiter"
+        )
+        assert "must name one compiler executable" in result.stderr, (
+            value,
+            result.stderr,
+        )
+        with pytest.raises(ValueError, match="one compiler executable"):
+            models.settings("cdb_arbiter", env)
+
+    for value in (
+        str(tmp_path / "missing-c++"),
+        str(bad_exit),
+        str(extra_tok),
+    ):
+        env = {"FROST_SIM_CXX": value}
+        result = _make_dry_run(tmp_path, env, f"{build}/Vtop.mk", top="cdb_arbiter")
+        assert result.returncode != 0, value
+        assert "did not preprocess C++" in result.stderr, (value, result.stderr)
+        assert _make_dry_run(tmp_path, env, "clean").returncode == 0, value
+        result = _make_dry_run(
+            tmp_path, env, "clean", f"{build}/Vtop.mk", top="cdb_arbiter"
+        )
+        assert "did not preprocess C++" in result.stderr, (value, result.stderr)
+
+
+def test_config_for_defaults_empty_overrides_without_host_path_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit empty planning overrides default to clang++ and never probe PATH."""
+    monkeypatch.setenv("PATH", str(tmp_path / "no-such-dir"))
+    base_test = TEST_REGISTRY["hello_world"]
+    empty_registry_test = CocotbRunConfig(
+        python_test_module=base_test.python_test_module,
+        hdl_toplevel_module=base_test.hdl_toplevel_module,
+        app_name=base_test.app_name,
+        extra_env=(("FROST_SIM_CXX", ""),),
+    )
+    blank_registry_test = CocotbRunConfig(
+        python_test_module=base_test.python_test_module,
+        hdl_toplevel_module=base_test.hdl_toplevel_module,
+        app_name=base_test.app_name,
+        extra_env=(("FROST_SIM_CXX", "  "),),
+    )
+    for proc_env in (None, "g++"):
+        if proc_env is None:
+            monkeypatch.delenv("FROST_SIM_CXX", raising=False)
+        else:
+            monkeypatch.setenv("FROST_SIM_CXX", proc_env)
+        assert config_for(base_test, {"FROST_SIM_CXX": ""})["FROST_SIM_CXX"] == (
+            "clang++"
+        )
+        assert config_for(base_test, {"FROST_SIM_CXX": "  "})["FROST_SIM_CXX"] == (
+            "clang++"
+        )
+        assert config_for(empty_registry_test, {})["FROST_SIM_CXX"] == "clang++"
+        assert config_for(blank_registry_test, {})["FROST_SIM_CXX"] == "clang++"
+        assert config_for(base_test, {"FROST_SIM_CXX": " g++ "})["FROST_SIM_CXX"] == (
+            "g++"
+        )
+
+    # Validation happens before settings() runs.
+    called = False
+
+    def unexpected_settings(*args: Any, **kwargs: Any) -> dict[str, str]:
+        nonlocal called
+        called = True
+        return {}
+
+    monkeypatch.setattr(ci_sim_plan, "settings", unexpected_settings)
+    for bad in ("bin/renamed", "'clang++'", "clang++ -O2"):
+        with pytest.raises(ValueError, match="one compiler executable"):
+            config_for(base_test, {"FROST_SIM_CXX": bad})
+    assert not called
+
+
+def test_plan_names_the_compiler_for_every_top(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan names clang++ without a compiler on its host, and g++ on rollback."""
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    def configs() -> list[dict[str, str]]:
+        return [
+            config for _, _, cases in cocotb_jobs(workflow_jobs()) for config in cases
+        ]
+
+    default = configs()
+    assert {config["TOPLEVEL"] for config in default} > {"frost"}
+    assert {config["FROST_SIM_CXX"] for config in default} == {"clang++"}
+    monkeypatch.setenv("FROST_SIM_CXX", "g++")
+    rollback = configs()
+    assert {config["FROST_SIM_CXX"] for config in rollback} == {"g++"}
+    # Each compiler has its own model keys and therefore its own bundles.
+    assert not {models.group(c) for c in default} & {models.group(c) for c in rollback}
+    producers, _ = plan(True, [], event="push")
+    built = [model for bundle in producers for model in bundle["models"]]
+    assert built
+    assert {model["config"]["FROST_SIM_CXX"] for model in built} == {"g++"}
+
+
+def test_producer_builds_with_the_planned_compiler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A producer's own environment cannot change the compiler of a planned model."""
+    monkeypatch.setattr(models, "ROOT", tmp_path)
+    monkeypatch.setattr(models, "TESTS", tmp_path / "tests")
+    monkeypatch.setattr(models, "scope", lambda: ["1:image", "commit"])
+    monkeypatch.setattr(models, "source_digest", lambda record, command: "digest")
+    monkeypatch.setenv("FROST_SIM_CXX", "g++")
+    build = tmp_path / "tests/sim_build"
+    seen: list[str] = []
+
+    def make(command: list[str], **kwargs: Any) -> None:
+        seen.append(kwargs["env"]["FROST_SIM_CXX"])
+        build.mkdir(parents=True, exist_ok=True)
+        for name in ("Vtop", "Vtop__verFiles.dat"):
+            (build / name).write_text(name)
+        (build / "command.json").write_text("{}")
+
+    monkeypatch.setattr(models.subprocess, "run", make)
+    config = models.settings("cdb_arbiter", {"FROST_SIM_CXX": "clang++"})
+    models.build(config, tmp_path / "model")
+    assert seen == ["clang++", "clang++"]
+
+
+def test_local_build_is_cleaned_when_the_compiler_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A local Vtop of one compiler is removed before the other builds in its place."""
+    runner = CocotbRunner(
+        python_test_module="cocotb_tests.tomasulo.cdb_arbiter.test_cdb_arbiter",
+        hdl_toplevel_module="cdb_arbiter",
+    )
+    build = tmp_path / "sim_build"
+    monkeypatch.setenv("FROST_SIM_CXX", "clang++")
+    runner._update_verilator_toplevel_marker(build)
+    assert not runner._verilator_needs_rebuild(build)
+    monkeypatch.setenv("FROST_SIM_CXX", "g++")
+    assert runner._verilator_needs_rebuild(build)
+    runner._update_verilator_toplevel_marker(build)
+    assert not runner._verilator_needs_rebuild(build)
+
+
+def test_workflow_compiler_reaches_every_simulation_build() -> None:
+    """One workflow setting chooses the compiler of every tests/Makefile model in CI."""
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    assert workflow["env"]["FROST_SIM_CXX"] in ("clang++", "g++")
+    forwarding = 0
+    for name, job in workflow["jobs"].items():
+        assert "FROST_SIM_CXX" not in job.get("env", {}), name
+        for step in job.get("steps", []):
+            assert "FROST_SIM_CXX" not in step.get("env", {}), name
+            script = step.get("run", "")
+            if "-e FROST_SIM_MODELS " in script:
+                assert "-e FROST_SIM_CXX " in script, name
+                forwarding += 1
+    assert forwarding >= len(RAW_DOCKER_CONSUMERS)
+    # The native simulator uses FROST_NATIVE_CXX (never FROST_SIM_CXX), defaults
+    # to clang++ for RVV/native workflows, and test-native pins g++ so full CI
+    # still compiles the full SoC with both compilers.
+    assert workflow["env"]["FROST_NATIVE_CXX"] in ("clang++", "g++")
+    assert workflow["jobs"]["test-native"]["env"]["FROST_NATIVE_CXX"] == "g++"
+    for name, job in workflow["jobs"].items():
+        if name != "test-native":
+            assert "FROST_NATIVE_CXX" not in job.get("env", {}), name
+        for step in job.get("steps", []):
+            assert "FROST_NATIVE_CXX" not in step.get("env", {}), name
+    native = (models.ROOT / "hw/sim/native/Makefile").read_text()
+    assert "FROST_SIM_CXX" not in native and "FROST_NATIVE_CXX" in native
+
+
+def test_native_bundle_cache_key_isolates_native_compiler(tmp_path: Path) -> None:
+    """Native rvv-* model cache keys change when FROST_NATIVE_CXX or CXX changes."""
+    repo = _make_mini_repo(tmp_path)
+    tools_id = "image-" + "a" * 64
+    bundle = [{"key": "rvv-256", "vlen": 256}]
+    key_default = models.bundle_cache_key(
+        "sim-rvv-256", bundle, tools_id, env={}, root=repo
+    )
+    key_clang = models.bundle_cache_key(
+        "sim-rvv-256",
+        bundle,
+        tools_id,
+        env={"FROST_NATIVE_CXX": "clang++"},
+        root=repo,
+    )
+    key_gcc = models.bundle_cache_key(
+        "sim-rvv-256",
+        bundle,
+        tools_id,
+        env={"FROST_NATIVE_CXX": "g++"},
+        root=repo,
+    )
+    key_cxx_gcc = models.bundle_cache_key(
+        "sim-rvv-256",
+        bundle,
+        tools_id,
+        env={"CXX": "g++"},
+        root=repo,
+    )
+    assert len({key_default, key_clang, key_gcc, key_cxx_gcc}) == 4
+
+
+@pytest.mark.parametrize(
+    ("top", "mode", "selective", "threaded"),
+    [
+        ("frost", {}, True, True),
+        # The toggle setting counts only in a coverage build.
+        ("frost", {"FROST_COVERAGE_TOGGLE": "1"}, True, True),
+        ("frost", {"FROST_COVERAGE": "1"}, True, False),
+        (
+            "frost",
+            {"FROST_COVERAGE": "1", "FROST_COVERAGE_TOGGLE": "1"},
+            False,
+            False,
+        ),
+        (
+            "frost",
+            {"FROST_COVERAGE": "1", "FROST_COVERAGE_TOGGLE": "control"},
+            False,
+            False,
+        ),
+        ("frost", {"FROST_FULL_VISIBILITY": "1"}, False, False),
+        (
+            "frost",
+            {"FROST_COVERAGE": "1", "FROST_FULL_VISIBILITY": "1"},
+            False,
+            False,
+        ),
+        ("frost", {"FROST_HANG_PROBE": "hang.log"}, False, False),
+        ("frost", {"FROST_COVERAGE": "1", "FROST_HANG_PROBE": "1"}, False, False),
+        ("frost", {"WAVES": "1"}, True, False),
+        ("frost", {"WAVES": "1", "FROST_COVERAGE": "1"}, True, False),
+        ("cdb_arbiter", {}, False, False),
+        ("cdb_arbiter", {"FROST_COVERAGE": "1"}, False, False),
+    ],
+)
+def test_visibility_and_threads_agree_in_every_build_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    top: str,
+    mode: dict[str, str],
+    selective: bool,
+    threaded: bool,
+) -> None:
+    """The model plan, the runner and tests/Makefile make the same choices."""
+    env = {**mode, "FROST_VERILATOR_THREADS": "2", "NUMBER_OF_CPU_CORES": "2"}
+    threads = 2 if threaded and _available_cpu_count() > 1 else 1
+    assert models.selective_visibility_enabled(top, env) is selective
+    assert models.effective_verilator_threads(top, env) == threads
+    assert models.settings(top, env).get("FROST_VERILATOR_THREADS", "1") == str(threads)
+
+    for name in models.MAKEFILE_BUILD_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("FROST_COVERAGE_DIR", str(tmp_path / "coverage"))
+    runner = CocotbRunner("cocotb_tests.test_real_program", top)
+    benches_see = runner.setup_environment()["FROST_SELECTIVE_VISIBILITY"]
+    assert benches_see == str(int(selective))
+
+    if shutil.which("cocotb-config") is None:
+        pytest.skip("cocotb-config is not on PATH")
+    command, exported = _makefile_dry_run(tmp_path, env, top)
+    assert exported == benches_see
+    assert ("frost_cocotb_visibility.vlt" in command) is selective
+    assert ("-fico-change-detect" in command) is selective
+    assert ("--public-flat-rw" in command) is not selective
+    assert ("--threads 2 -Wno-UNOPTTHREADS" in command) is (threads == 2)
+    assert ("--threads" in command) is (threads == 2)
+    coverage = mode.get("FROST_COVERAGE") == "1"
+    assert ("--coverage-line" in command) is coverage
+    assert ("-fno-split" in command) is (selective and coverage)
 
 
 @pytest.mark.parametrize("top", ["cdb_arbiter", "axil_checker", "frost"])
@@ -1305,7 +1854,7 @@ def _assert_makefile_frost_vars_covered() -> None:
         match.group(1)
         for line in makefile_text.splitlines()
         if not line.lstrip().startswith("#")
-        for match in re.finditer(r"\$\((FROST_[A-Z0-9_]+)\)", line)
+        for match in re.finditer(r"\$\((?:value\s+)?(FROST_[A-Z0-9_]+)\)", line)
     }
     referenced.update(
         match.group(1)
@@ -1470,20 +2019,35 @@ def _make_mini_repo(tmp_path: Path) -> Path:
         "cpp",
         "sram",
         "board",
+        "fixtures",
         "makefile",
         "cxxflags",
         "opt_fast",
         "verilator_version",
         "tools_id",
         "model_config",
+        "compiler_choice",
     ),
 )
 def test_bundle_cache_key_changes_on_every_verilator_build_input(
     tmp_path: Path, change: str
 ) -> None:
-    """Any RTL, header, .vlt, C++, Makefile, flag, config or tool change invalidates the key."""
+    """Any active RTL, header, .vlt, C++, Makefile, flag, config or tool change invalidates."""
     repo = _make_mini_repo(tmp_path)
-    bundle = [{"key": "k1", "config": {"TOPLEVEL": "frost", "FROST_COVERAGE": "1"}}]
+    config: dict[str, str] = {
+        "TOPLEVEL": "frost",
+        "FROST_COVERAGE": "1",
+        "FROST_SIM_CXX": "clang++",
+    }
+    if change == "vlt_verif":
+        config["FROST_VERILATOR_EXTRA_ARGS"] = "../verif/cocotb_tests/extra.vlt"
+    elif change == "sram":
+        config["FROST_VERILATOR_EXTRA_ARGS"] = "+define+FROST_SRAM_MACROS"
+    elif change == "board":
+        config["TOPLEVEL"] = "vcu118_frost"
+    elif change == "fixtures":
+        config["TOPLEVEL"] = "bram_ownership_harness"
+    bundle = [{"key": "k1", "config": config}]
     tools_id = "image-" + "1" * 64
     base_env = {
         "VERILATOR_VERSION": "5.054",
@@ -1507,6 +2071,18 @@ def test_bundle_cache_key_changes_on_every_verilator_build_input(
         )
         == base_key
     )
+    # Plain frost ignores unreferenced verif/, asic/sram/, boards/, and tests/fixtures/.
+    if change == "rtl":
+        (repo / "verif/cocotb_tests/extra.vlt").write_text("`verilator_config\n// x\n")
+        (repo / "asic/sram/frost_sram_1w1r.sv").write_text("module sram_x; endmodule\n")
+        (repo / "boards/vcu118/vcu118_frost.sv").write_text("module bx; endmodule\n")
+        (repo / "tests/fixtures/vcu118/ddr_subsys_wrapper.sv").write_text(
+            "module ddr_x; endmodule\n"
+        )
+        assert (
+            models.bundle_cache_key("sim-k1", bundle, tools_id, env=base_env, root=repo)
+            == base_key
+        )
 
     env = dict(base_env)
     mod_bundle = list(bundle)
@@ -1531,6 +2107,10 @@ def test_bundle_cache_key_changes_on_every_verilator_build_input(
         (repo / "asic/sram/frost_sram_1w1r.sv").write_text("module sram2; endmodule\n")
     elif change == "board":
         (repo / "boards/vcu118/vcu118_frost.sv").write_text("module b2; endmodule\n")
+    elif change == "fixtures":
+        (repo / "tests/fixtures/vcu118/ddr_subsys_wrapper.sv").write_text(
+            "module ddr2; endmodule\n"
+        )
     elif change == "makefile":
         (repo / "tests/Makefile").write_text("TOPLEVEL ?= frost\n# edited\n")
     elif change == "cxxflags":
@@ -1542,9 +2122,9 @@ def test_bundle_cache_key_changes_on_every_verilator_build_input(
     elif change == "tools_id":
         mod_tools = "image-" + "2" * 64
     elif change == "model_config":
-        mod_bundle = [
-            {"key": "k1", "config": {"TOPLEVEL": "frost", "FROST_COVERAGE": "0"}}
-        ]
+        mod_bundle = [{"key": "k1", "config": {**config, "FROST_COVERAGE": "0"}}]
+    elif change == "compiler_choice":
+        mod_bundle = [{"key": "k1", "config": {**config, "FROST_SIM_CXX": "g++"}}]
 
     changed_key = models.bundle_cache_key(
         "sim-k1", mod_bundle, mod_tools, env=env, root=repo
@@ -1571,7 +2151,15 @@ def test_bundle_cache_key_tracks_native_rvv_latency(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "corruption",
-    ("none", "binary", "source", "tools_id", "cache_key", "compiler"),
+    (
+        "none",
+        "binary",
+        "source",
+        "tools_id",
+        "cache_key",
+        "compiler",
+        "compiler_choice",
+    ),
 )
 def test_save_and_restore_cached_bundle_restamps_scope_and_rejects_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corruption: str
@@ -1584,7 +2172,9 @@ def test_save_and_restore_cached_bundle_restamps_scope_and_rejects_mismatch(
         monkeypatch.delenv(var, raising=False)
 
     tools_id = "image-" + "a" * 64
-    bundle = [{"key": "k1", "config": {"TOPLEVEL": "frost"}}]
+    bundle = [
+        {"key": "k1", "config": {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"}}
+    ]
     cache_key = models.bundle_cache_key("sim-k1", bundle, tools_id, env={}, root=repo)
 
     # Simulate a previous run producing sim-model-export/k1.
@@ -1595,8 +2185,10 @@ def test_save_and_restore_cached_bundle_restamps_scope_and_rejects_mismatch(
     binary.write_bytes(b"compiled-verilator-binary")
     ver_files = model_dir / "Vtop__verFiles.dat"
     ver_files.write_text(f'S 0 "{repo / "hw/rtl/core.sv"}"\n')
+    built_with = "g++" if corruption == "compiler_choice" else "clang++"
     command = models.compile_command(
-        ["verilator", "-cc", "-Mdir", "sim_build", str(repo / "hw/rtl/core.sv")], "-j4"
+        ["verilator", "-cc", "-Mdir", "sim_build", str(repo / "hw/rtl/core.sv")],
+        f"-j4 CXX={built_with} LINK={built_with}",
     )
     manifest = {
         "scope": ["100:sha256:old-img", "old-commit"],
@@ -1645,31 +2237,379 @@ def test_save_and_restore_cached_bundle_restamps_scope_and_rejects_mismatch(
         assert not output_dir.exists()
 
 
+@pytest.mark.parametrize(
+    ("config", "build_field", "expect_restore"),
+    (
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            [
+                "CXX=clang++",
+                "LINK=clang++",
+                "CFG_CXXFLAGS_PCH_I=-include-pch",
+                "CFG_GCH_IF_CLANG=.gch",
+            ],
+            True,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "/opt/llvm/bin/toolchain-c++"},
+            [
+                "CXX=/opt/llvm/bin/toolchain-c++",
+                "LINK=/opt/llvm/bin/toolchain-c++",
+                "CFG_CXXFLAGS_PCH_I=-include-pch",
+                "CFG_GCH_IF_CLANG=.gch",
+            ],
+            True,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "g++"},
+            ["CXX=clang++", "LINK=clang++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++-other", "LINK=clang++-other"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["LINK=clang++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "CXX=g++", "LINK=g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "CXX=clang++", "LINK=clang++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "LINK=g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "CXX:=g++", "LINK=clang++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "LINK=clang++", "CXX =g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "LINK=clang++", "CXX :=g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "LINK=clang++", " CXX=g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "LINK=clang++", "LINK =g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "LINK=clang++", "LINK :=g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "LINK=clang++", " LINK=g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "LINK=clang++", "CXX !=echo g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "LINK=clang++", "LINK!=echo g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "LINK=clang++", "\nCXX=g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            "CXX=clang++-other LINK=clang++-other",
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            "CXX=clang++ LINK=clang++",
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+            ["CXX=clang++", "LINK=clang++", 1],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost"},
+            ["CXX=g++", "LINK=g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": ""},
+            ["CXX=g++", "LINK=g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": " g++ "},
+            ["CXX=g++", "LINK=g++"],
+            False,
+        ),
+        (
+            {"TOPLEVEL": "frost", "FROST_SIM_CXX": "bin/renamed"},
+            ["CXX=bin/renamed", "LINK=bin/renamed"],
+            False,
+        ),
+    ),
+)
+def test_restore_cached_bundle_validates_compiler_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config: dict[str, str],
+    build_field: Any,
+    expect_restore: bool,
+) -> None:
+    """Restore requires one normalized compiler and exact single CXX/LINK list tokens."""
+    repo = _make_mini_repo(tmp_path)
+    monkeypatch.setattr(models, "ROOT", repo)
+    monkeypatch.setattr(models, "TESTS", repo / "tests")
+    for var in models.CACHE_COMPILER_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+    tools_id = "image-" + "a" * 64
+    bundle = [{"key": "k1", "config": config}]
+    cache_key = models.bundle_cache_key("sim-k1", bundle, tools_id, env={}, root=repo)
+
+    built_dir = tmp_path / "run1-export"
+    model_dir = built_dir / "k1"
+    model_dir.mkdir(parents=True)
+    binary = model_dir / "Vtop"
+    binary.write_bytes(b"compiled-verilator-binary")
+    ver_files = model_dir / "Vtop__verFiles.dat"
+    ver_files.write_text(f'S 0 "{repo / "hw/rtl/core.sv"}"\n')
+    command: dict[str, Any] = {
+        "verilator": ["verilator", "-cc", str(repo / "hw/rtl/core.sv")],
+        "build": build_field,
+        "compiler": {},
+    }
+    manifest = {
+        "scope": ["100:sha256:old-img", "old-commit"],
+        "sources": models.source_digest(ver_files, command),
+        "command": command,
+        "files": {
+            "Vtop": models.checksum(binary),
+            "Vtop__verFiles.dat": models.checksum(ver_files),
+        },
+    }
+    (model_dir / "manifest.json").write_text(json.dumps(manifest) + "\n")
+
+    cache_dir = tmp_path / "sim-model-cache"
+    models.save_cached_bundle(bundle, built_dir, cache_dir, tools_id, cache_key)
+
+    new_scope = ["200:sha256:new-img", "new-commit"]
+    monkeypatch.setattr(models, "scope", lambda: new_scope)
+    output_dir = tmp_path / "run2-export"
+    ok = models.restore_cached_bundle(
+        bundle, cache_dir, output_dir, tools_id, cache_key
+    )
+    assert ok is expect_restore
+    assert output_dir.exists() is expect_restore
+
+
+def test_restore_cached_bundle_preserves_native_vlen_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native rvv-* models use vlen/use_native validation without FROST_SIM_CXX."""
+    repo = _make_mini_repo(tmp_path)
+    monkeypatch.setattr(models, "ROOT", repo)
+    monkeypatch.setattr(models, "TESTS", repo / "tests")
+
+    tools_id = "image-" + "a" * 64
+    bundle = [{"key": "rvv-256", "vlen": 256}]
+    cache_key = models.bundle_cache_key(
+        "sim-rvv-256", bundle, tools_id, env={}, root=repo
+    )
+    built_dir = tmp_path / "run1-export"
+    model_dir = built_dir / "rvv-256"
+    model_dir.mkdir(parents=True)
+    binary = model_dir / "frost-native"
+    binary.write_bytes(b"native-rvv-binary")
+    meta = model_dir / "frost-native.json"
+    meta.write_text('{"vlen": 256}\n')
+    manifest = {
+        "scope": ["100:sha256:old-img", "old-commit"],
+        "vlen": 256,
+        "threads": 4,
+        "files": {
+            "frost-native": models.checksum(binary),
+            "frost-native.json": models.checksum(meta),
+        },
+    }
+    (model_dir / "manifest.json").write_text(json.dumps(manifest) + "\n")
+    cache_dir = tmp_path / "sim-model-cache"
+    models.save_cached_bundle(bundle, built_dir, cache_dir, tools_id, cache_key)
+
+    validated: list[Path] = []
+    import rvv_simulator
+
+    monkeypatch.setattr(
+        rvv_simulator.VectorSimulator,
+        "use_native",
+        lambda self, path: validated.append(path),
+    )
+    new_scope = ["200:sha256:new-img", "new-commit"]
+    monkeypatch.setattr(models, "scope", lambda: new_scope)
+    output_dir = tmp_path / "run2-export"
+    assert models.restore_cached_bundle(
+        bundle, cache_dir, output_dir, tools_id, cache_key
+    )
+    assert len(validated) == 1
+    restored = json.loads((output_dir / "rvv-256" / "manifest.json").read_text())
+    assert restored["scope"] == new_scope
+
+
+def test_bundle_cache_key_isolates_per_model_threads_without_global_env(
+    tmp_path: Path,
+) -> None:
+    """build-sim-models omits global FROST_VERILATOR_THREADS; per-model config keys isolate t1 vs t4."""
+    repo = _make_mini_repo(tmp_path)
+    tools_id = "image-" + "1" * 64
+    base_cfg = {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"}
+    t1_bundle = [{"key": "k1", "config": base_cfg}]
+    t4_bundle = [{"key": "k4", "config": {**base_cfg, "FROST_VERILATOR_THREADS": "4"}}]
+    env = {"VERILATOR_VERSION": "5.054"}
+    t1_key = models.bundle_cache_key("sim-k1", t1_bundle, tools_id, env=env, root=repo)
+    t4_key = models.bundle_cache_key("sim-k4", t4_bundle, tools_id, env=env, root=repo)
+    assert t1_key != t4_key
+    # An explicit caller-level FROST_VERILATOR_THREADS override is still respected.
+    assert t1_key != models.bundle_cache_key(
+        "sim-k1",
+        t1_bundle,
+        tools_id,
+        env={**env, "FROST_VERILATOR_THREADS": "4"},
+        root=repo,
+    )
+
+
 def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
-    """build-sim-models restores and saves compiled bundles via actions/cache."""
+    """Builder jobs restore and save per-model slots via static actions/cache composites."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
-    producer = workflow["jobs"]["build-sim-models"]
-    assert producer["permissions"] == {"contents": "read", "actions": "read"}
-    steps = producer["steps"]
-    assert "FROST_DDR_MODEL_SEED" not in producer.get("env", {})
-    assert all("FROST_DDR_MODEL_SEED" not in step.get("env", {}) for step in steps)
-    assert any(s.get("run") == "python3 tests/ci_transfers.py image" for s in steps)
-    assert any(
-        "zstd -dc /tmp/frost-dev.tar.zst | docker load" in str(s.get("run", ""))
-        for s in steps
+    sweep = yaml.safe_load(
+        (models.ROOT / ".github/workflows/multi-config-sweep.yml").read_text()
     )
-    restore = next(
-        s for s in steps if s.get("uses", "").startswith("actions/cache/restore@")
+    restore_action = yaml.safe_load(
+        (models.ROOT / ".github/actions/sim-model-cache-restore/action.yml").read_text()
     )
-    save = next(s for s in steps if s.get("uses", "").startswith("actions/cache/save@"))
-    assert restore["with"]["path"] == save["with"]["path"] == "sim-model-cache"
-    assert restore["with"]["key"] == save["with"]["key"]
-    assert "restore-keys" not in restore["with"]
-    assert "cache-hit != 'true'" in str(save.get("if", ""))
-    scripts = "\n".join(str(s.get("run", "")) for s in steps)
-    assert "tests/ci_sim_models.py cache-key" in scripts
-    assert "tests/ci_sim_models.py restore-cache" in scripts
-    assert "tests/ci_sim_models.py save-cache" in scripts
+    save_action = yaml.safe_load(
+        (models.ROOT / ".github/actions/sim-model-cache-save/action.yml").read_text()
+    )
+    restore_steps = restore_action["runs"]["steps"]
+    save_steps = save_action["runs"]["steps"]
+    assert len(restore_steps) == len(save_steps) == models.CACHE_SLOTS
+    for slot, (r_step, s_step) in enumerate(
+        zip(restore_steps, save_steps, strict=True)
+    ):
+        assert r_step["uses"].startswith("actions/cache/restore@")
+        assert s_step["uses"].startswith("actions/cache/save@")
+        assert (
+            r_step["with"]["path"]
+            == s_step["with"]["path"]
+            == f"sim-model-cache/slot-{slot}"
+        )
+        assert (
+            r_step["with"]["key"]
+            == s_step["with"]["key"]
+            == f"${{{{ inputs.key_{slot} }}}}"
+        )
+        assert "restore-keys" not in r_step["with"]
+        assert f"inputs.save_{slot} == 'true'" in str(s_step["if"])
+
+    for label, producer, uses_load_action in (
+        ("build-sim-models", workflow["jobs"]["build-sim-models"], True),
+        (
+            "build-sim-models-secondary",
+            workflow["jobs"]["build-sim-models-secondary"],
+            False,
+        ),
+        ("build-sim-models-sweep", sweep["jobs"]["build-sim-models-sweep"], False),
+    ):
+        assert producer["permissions"] == {"contents": "read", "actions": "read"}, label
+        steps = producer["steps"]
+        assert "FROST_DDR_MODEL_SEED" not in producer.get("env", {}), label
+        assert all(
+            "FROST_DDR_MODEL_SEED" not in step.get("env", {}) for step in steps
+        ), label
+        if label == "build-sim-models":
+            assert "FROST_VERILATOR_THREADS" not in producer.get("env", {}), label
+            assert all(
+                "FROST_VERILATOR_THREADS" not in step.get("env", {}) for step in steps
+            ), label
+        if uses_load_action:
+            assert any(
+                s.get("uses") == "./.github/actions/load-image"
+                and s.get("with")
+                == {
+                    "image_sha256": "${{ needs.build-docker.outputs.image_sha256 }}",
+                    "image_bytes": "${{ needs.build-docker.outputs.image_bytes }}",
+                }
+                for s in steps
+            ), label
+        else:
+            assert any(
+                s.get("run") == "python3 tests/ci_transfers.py image" for s in steps
+            ), label
+            assert any(
+                "zstd -dc /tmp/frost-dev.tar.zst | docker load" in str(s.get("run", ""))
+                for s in steps
+            ), label
+        restore = next(
+            s
+            for s in steps
+            if s.get("uses") == "./.github/actions/sim-model-cache-restore"
+        )
+        save = next(
+            s
+            for s in steps
+            if s.get("uses") == "./.github/actions/sim-model-cache-save"
+        )
+        uploads = [
+            s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")
+        ]
+        assert len(uploads) == 1, label
+        assert uploads[0]["with"]["name"] == "${{ matrix.artifact }}"
+        for slot in range(models.CACHE_SLOTS):
+            assert restore["with"][f"key_{slot}"] == (
+                f"${{{{ steps.model-cache-key.outputs.key_{slot} }}}}"
+            )
+            assert save["with"][f"key_{slot}"] == (
+                f"${{{{ steps.model-cache-key.outputs.key_{slot} }}}}"
+            )
+            assert save["with"][f"save_{slot}"] == (
+                f"${{{{ steps.build-or-restore.outputs.save_{slot} }}}}"
+            )
+        scripts = "\n".join(str(s.get("run", "")) for s in steps)
+        assert "tests/ci_sim_models.py cache-keys" in scripts, label
+        assert "tests/ci_sim_models.py build-or-restore" in scripts, label
 
 
 def test_receive_downloads_independent_bundles_together(
@@ -1680,7 +2620,7 @@ def test_receive_downloads_independent_bundles_together(
     barrier = threading.Barrier(2)
     finished: list[str] = []
 
-    def download(artifact: str) -> None:
+    def download(artifact: str, **_kwargs: object) -> None:
         barrier.wait(timeout=5)
         finished.append(artifact)
 
@@ -1688,3 +2628,1201 @@ def test_receive_downloads_independent_bundles_together(
     models.receive({"artifacts": ["sim-a", "sim-b"], "shared": [], "local": []})
     assert sorted(finished) == ["sim-a", "sim-b"]
     assert (models.STORE / "selection.json").is_file()
+
+
+def test_bundle_cache_key_isolates_config_profiles(tmp_path: Path) -> None:
+    """bundle_cache_key() produces disjoint keys per config profile and matches identical builds."""
+    repo = _make_mini_repo(tmp_path)
+    tools_id = "image-" + "1" * 64
+    base_env = {"VERILATOR_VERSION": "5.054", "FROST_VERILATOR_THREADS": "1"}
+    configs = {
+        "non-rvy": models.settings("frost", {"FROST_RANDOM_START": "1"}),
+        "rvy-hybrid": models.settings(
+            "frost",
+            {
+                "FROST_RANDOM_START": "1",
+                "FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_RVY",
+            },
+        ),
+        "rvy-purecap": models.settings(
+            "frost",
+            {
+                "FROST_RANDOM_START": "1",
+                "FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_RVY +define+FROST_RVY_PURECAP",
+            },
+        ),
+    }
+    keys = {}
+    for profile, cfg in configs.items():
+        model_key = models.group(cfg)
+        bundle = [{"key": model_key, "config": cfg}]
+        keys[profile] = models.bundle_cache_key(
+            f"sim-t1-{profile}-{model_key}",
+            bundle,
+            tools_id,
+            env=base_env,
+            root=repo,
+        )
+    assert len(set(keys.values())) == len(configs)
+
+    # Identical artifact, models, and inputs yield the exact same cache key.
+    hybrid_cfg = configs["rvy-hybrid"]
+    hybrid_key = models.group(hybrid_cfg)
+    repeat = models.bundle_cache_key(
+        f"sim-t1-rvy-hybrid-{hybrid_key}",
+        [{"key": hybrid_key, "config": hybrid_cfg}],
+        tools_id,
+        env=base_env,
+        root=repo,
+    )
+    assert repeat == keys["rvy-hybrid"]
+
+
+def test_secondary_and_sweep_workflows_forward_compiler_env() -> None:
+    """No secondary or sweep job overrides FROST_SIM_CXX; raw docker runs forward it."""
+    sweep_path = models.ROOT / ".github/workflows/multi-config-sweep.yml"
+    ci_workflow = yaml.safe_load(WORKFLOW.read_text())
+    sweep_workflow = yaml.safe_load(sweep_path.read_text())
+    for label, wf in (
+        ("ci.yml", ci_workflow),
+        ("multi-config-sweep.yml", sweep_workflow),
+    ):
+        for name, job in wf["jobs"].items():
+            assert "FROST_SIM_CXX" not in job.get("env", {}), (label, name)
+            for step in job.get("steps", []):
+                assert "FROST_SIM_CXX" not in step.get("env", {}), (label, name)
+    raw_forwarded = 0
+    for name in ("test-arch-tier3", "test-riscv-tier3"):
+        for step in sweep_workflow["jobs"][name]["steps"]:
+            script = step.get("run", "")
+            if "-e FROST_SIM_MODELS " in script:
+                assert "-e FROST_SIM_CXX " in script, name
+                assert "-e FROST_SKIP_SUBMODULE_INIT " in script, name
+                raw_forwarded += 1
+    assert raw_forwarded == 4
+    for key in ("VERILATOR_VERSION", "YOSYS_VERSION", "SBY_VERSION", "FROST_SIM_CXX"):
+        assert sweep_workflow["env"][key] == ci_workflow["env"][key], key
+
+
+def test_receive_copies_and_validates_only_requested_shared_keys_from_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multi-model batch artifacts copy and validate only keys in request['shared']."""
+    store = tmp_path / ".ci-sim-models"
+    monkeypatch.setattr(models, "STORE", store)
+    monkeypatch.setenv("GITHUB_RUN_ID", "777")
+    identity = ["777:sha256:img", "cafebabe"]
+    monkeypatch.setattr(models, "scope", lambda: identity)
+    models.selection.cache_clear()
+
+    def fake_download(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        directory = Path(cmd[cmd.index("--dir") + 1])
+        # Requested key k1 is valid; sibling k2 has a corrupt binary and k3 lacks manifest.
+        k1 = directory / "aaaa1111aaaa1111aaaa1111"
+        k1.mkdir()
+        (k1 / "Vtop").write_bytes(b"good-vtop")
+        (k1 / "Vtop__verFiles.dat").write_text("")
+        (k1 / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "scope": identity,
+                    "files": {
+                        "Vtop": models.checksum(k1 / "Vtop"),
+                        "Vtop__verFiles.dat": models.checksum(
+                            k1 / "Vtop__verFiles.dat"
+                        ),
+                    },
+                }
+            )
+        )
+        k2 = directory / "bbbb2222bbbb2222bbbb2222"
+        k2.mkdir()
+        (k2 / "Vtop").write_bytes(b"corrupt")
+        (k2 / "Vtop__verFiles.dat").write_text("")
+        (k2 / "manifest.json").write_text(
+            json.dumps({"scope": identity, "files": {"Vtop": "0" * 64}})
+        )
+        k3 = directory / "cccc3333cccc3333cccc3333"
+        k3.mkdir()
+        (k3 / "extra.txt").write_text("unused")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(models.subprocess, "run", fake_download)
+    request = {
+        "artifacts": ["sim-batch-abcdef0123456789"],
+        "shared": ["aaaa1111aaaa1111aaaa1111"],
+        "local": [],
+    }
+    models.receive(request)
+    assert sorted(p.name for p in store.iterdir()) == [
+        "aaaa1111aaaa1111aaaa1111",
+        "selection.json",
+    ]
+    assert not (store / "bbbb2222bbbb2222bbbb2222").exists()
+    assert not (store / "cccc3333cccc3333cccc3333").exists()
+
+    # Invalid or duplicate shared keys fail closed before creating STORE.
+    monkeypatch.setattr(models, "STORE", tmp_path / ".ci-sim-models-bad")
+    for bad in (
+        {"artifacts": ["sim-a"], "shared": ["../escape"], "local": []},
+        {"artifacts": ["sim-a"], "shared": ["a/b"], "local": []},
+        {"artifacts": ["sim-a"], "shared": ["k1", "k1"], "local": []},
+    ):
+        with pytest.raises(ValueError):
+            models.receive(bad)
+        assert not (tmp_path / ".ci-sim-models-bad").exists()
+
+
+def test_verilator_cache_inputs_narrowing_for_shared_toplevels() -> None:
+    """Non-frost.f shared toplevels hash exact manifests; frost.f tops keep hw/ only."""
+    repo = models.ROOT.resolve()
+    narrow_expectations = {
+        "coherence_cluster_test_harness": (
+            "hw/rtl/lib/cache/coherence_home.f",
+            "hw/rtl/lib/cache/coherence_types.svh",
+            "hw/sim/fix_verilator_mtask_ids.py",
+        ),
+        "coherence_prefetch_test_harness": (
+            "hw/rtl/lib/cache/coherence_home.f",
+            "hw/rtl/lib/cache/l2_stream_prefetcher.sv",
+            "hw/rtl/lib/cache/coherence_prefetch_test_harness.sv",
+        ),
+        "frost_cache_test_harness": (
+            "hw/rtl/lib/ram/ram.f",
+            "hw/rtl/lib/cache/cache.f",
+            "hw/sim/ddr_line_monitor.sv",
+        ),
+        "tomasulo_wrapper": (
+            "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.f",
+            "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
+        ),
+        "tomasulo_coherent_cut_test_harness": (
+            "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.f",
+            "hw/rtl/lib/cache/coherence_home.f",
+            "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/"
+            "tomasulo_coherent_cut_test_harness.sv",
+        ),
+    }
+    for top, required in narrow_expectations.items():
+        inputs = {
+            p.relative_to(repo).as_posix()
+            for p in models.verilator_cache_inputs(
+                [{"key": "k", "config": {"TOPLEVEL": top, "FROST_SIM_CXX": "clang++"}}],
+                root=repo,
+            )
+        }
+        for rel in required:
+            assert rel in inputs, (top, rel)
+        assert "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv" not in inputs, top
+        assert not any(
+            p.startswith(("boards/", "tests/fixtures/", "asic/sram/", "verif/"))
+            for p in inputs
+        ), top
+
+    # All frost.f-based shared toplevels keep full hw/ but exclude boards, fixtures, sram, verif.
+    for top in (
+        "frost",
+        "platform_top",
+        "soc_top",
+        "vec_unit",
+        "vec_engine",
+        "vec_fp_exec",
+    ):
+        inputs = {
+            p.relative_to(repo).as_posix()
+            for p in models.verilator_cache_inputs(
+                [{"key": "k", "config": {"TOPLEVEL": top, "FROST_SIM_CXX": "clang++"}}],
+                root=repo,
+            )
+        }
+        assert "hw/rtl/frost.f" in inputs, top
+        assert "hw/sim/frost_cocotb_visibility.vlt" in inputs, top
+        assert not any(
+            p.startswith(("boards/", "tests/fixtures/", "asic/sram/", "verif/"))
+            for p in inputs
+        ), top
+
+
+def test_verilator_cache_inputs_covers_makefile_special_tree_references() -> None:
+    """Every boards/, tests/fixtures/, verif/, and asic/sram/ Makefile path is covered."""
+    repo = models.ROOT.resolve()
+    text = (repo / "tests/Makefile").read_text(encoding="utf-8")
+    top_stack: list[list[str]] = []
+    seen_special = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        if m := re.match(r"ifeq\s+\(\$\(TOPLEVEL\),([^)]+)\)", stripped):
+            top_stack.append([m.group(1).strip()])
+        elif m := re.match(
+            r"ifneq\s+\(\$\(filter\s+\$\(TOPLEVEL\),([^)]+)\),\)", stripped
+        ):
+            top_stack.append(m.group(1).split())
+        elif m := re.match(
+            r"ifneq\s+\(\$\(filter\s+([^,]+),\$\(TOPLEVEL\)\),\)", stripped
+        ):
+            top_stack.append(m.group(1).split())
+        elif stripped.startswith(("ifeq ", "ifneq ", "ifdef ", "ifndef ")):
+            top_stack.append(top_stack[-1] if top_stack else [])
+        elif m := re.match(r"else\s+ifeq\s+\(\$\(TOPLEVEL\),([^)]+)\)", stripped):
+            if top_stack:
+                top_stack[-1] = [m.group(1).strip()]
+        elif m := re.match(
+            r"else\s+ifneq\s+\(\$\(filter\s+\$\(TOPLEVEL\),([^)]+)\),\)", stripped
+        ):
+            if top_stack:
+                top_stack[-1] = m.group(1).split()
+        elif m := re.match(
+            r"else\s+ifneq\s+\(\$\(filter\s+([^,]+),\$\(TOPLEVEL\)\),\)", stripped
+        ):
+            if top_stack:
+                top_stack[-1] = m.group(1).split()
+        elif stripped == "else":
+            if top_stack:
+                top_stack[-1] = []
+        elif stripped == "endif":
+            if top_stack:
+                top_stack.pop()
+
+        current_tops = top_stack[-1] if top_stack else []
+        if stripped.startswith("$(VCU118_CONE):"):
+            current_tops = ["vcu118_frost"]
+        elif stripped.startswith("$(X3_CONE):"):
+            current_tops = ["x3_frost"]
+
+        for match in re.finditer(
+            r"\$\(ROOT\)/((?:boards|tests/fixtures|verif)/[A-Za-z0-9_./-]+\.(?:sv|v|vlt))",
+            stripped,
+        ):
+            rel = match.group(1)
+            if not current_tops or not (repo / rel).is_file():
+                continue
+            seen_special += 1
+            for top in current_tops:
+                inputs = {
+                    p.relative_to(repo).as_posix()
+                    for p in models.verilator_cache_inputs(
+                        [
+                            {
+                                "key": "k",
+                                "config": {"TOPLEVEL": top, "FROST_SIM_CXX": "clang++"},
+                            }
+                        ],
+                        root=repo,
+                    )
+                }
+                assert rel in inputs, (top, rel)
+    assert seen_special >= 25
+    sram_inputs = {
+        p.relative_to(repo).as_posix()
+        for p in models.verilator_cache_inputs(
+            [
+                {
+                    "key": "k",
+                    "config": {
+                        "TOPLEVEL": "frost",
+                        "FROST_SIM_CXX": "clang++",
+                        "FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_SRAM_MACROS",
+                    },
+                }
+            ],
+            root=repo,
+        )
+    }
+    assert "asic/sram/frost_sram_1w1r.sv" in sram_inputs
+
+
+def test_default_flag_canonicalization_preserves_precedence(tmp_path: Path) -> None:
+    """Redundant frost defaults canonicalize safely without breaking override order."""
+    base = models.settings("frost", {"FROST_RANDOM_START": "1"})
+    for extra in (
+        "+define+FROST_SIM_ASSERTIONS",
+        "-GMEMORY_LINK_STAGES=0",
+        "-GENABLE_CACHED_TIER=1",
+        "-GSIM_FAST_MAINT=1",
+        "-GMISALIGNED_HW=1",
+        "+define+FROST_SIM_ASSERTIONS -GMEMORY_LINK_STAGES=0 -GENABLE_CACHED_TIER=1 "
+        "-GSIM_FAST_MAINT=1 -GMISALIGNED_HW=1",
+    ):
+        assert (
+            models.settings(
+                "frost",
+                {"FROST_RANDOM_START": "1", "FROST_VERILATOR_EXTRA_ARGS": extra},
+            )
+            == base
+        ), extra
+
+    # Repeated/conflicting assignments preserve last-override-wins precedence.
+    override_0_then_1 = models.settings(
+        "frost",
+        {"FROST_VERILATOR_EXTRA_ARGS": "-GENABLE_CACHED_TIER=0 -GENABLE_CACHED_TIER=1"},
+    )
+    override_1_then_0 = models.settings(
+        "frost",
+        {"FROST_VERILATOR_EXTRA_ARGS": "-GENABLE_CACHED_TIER=1 -GENABLE_CACHED_TIER=0"},
+    )
+    assert override_0_then_1 != override_1_then_0
+    assert "-GENABLE_CACHED_TIER=1" in override_0_then_1["FROST_VERILATOR_EXTRA_ARGS"]
+    assert "-GENABLE_CACHED_TIER=0" in override_0_then_1["FROST_VERILATOR_EXTRA_ARGS"]
+
+    # Non-default env values keep explicit -G overrides that undo them.
+    assert (
+        "-GMISALIGNED_HW=1"
+        in models.settings(
+            "frost",
+            {
+                "ENABLE_CACHED_TIER": "0",
+                "FROST_VERILATOR_EXTRA_ARGS": "-GMISALIGNED_HW=1",
+            },
+        )["FROST_VERILATOR_EXTRA_ARGS"]
+    )
+    assert (
+        "-GENABLE_CACHED_TIER=1"
+        in models.settings(
+            "frost",
+            {
+                "ENABLE_CACHED_TIER": "0",
+                "FROST_VERILATOR_EXTRA_ARGS": "-GENABLE_CACHED_TIER=1",
+            },
+        )["FROST_VERILATOR_EXTRA_ARGS"]
+    )
+    assert (
+        "-GMISALIGNED_HW=1"
+        in models.settings(
+            "frost",
+            {"MISALIGNED_HW": "0", "FROST_VERILATOR_EXTRA_ARGS": "-GMISALIGNED_HW=1"},
+        )["FROST_VERILATOR_EXTRA_ARGS"]
+    )
+
+    # Non-frost toplevels never drop frost Makefile defaults.
+    assert (
+        "+define+FROST_SIM_ASSERTIONS"
+        in models.settings(
+            "platform_top",
+            {
+                "FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_SIM_ASSERTIONS -GENABLE_CACHED_TIER=1"
+            },
+        )["FROST_VERILATOR_EXTRA_ARGS"]
+    )
+
+    # compile_command() deduplicates matching defaults while preserving overrides.
+    assert models.compile_command(
+        [
+            "verilator",
+            "+define+FROST_SIM_ASSERTIONS",
+            "-GENABLE_CACHED_TIER=1",
+            "-GMISALIGNED_HW=1",
+            "extra.vlt",
+            "+define+FROST_SIM_ASSERTIONS",
+            "-GENABLE_CACHED_TIER=1",
+            "-GMISALIGNED_HW=1",
+        ],
+        "",
+    ) == models.compile_command(
+        [
+            "verilator",
+            "+define+FROST_SIM_ASSERTIONS",
+            "-GENABLE_CACHED_TIER=1",
+            "-GMISALIGNED_HW=1",
+            "extra.vlt",
+        ],
+        "",
+    )
+    assert models.compile_command(
+        ["verilator", "-GENABLE_CACHED_TIER=0", "-GENABLE_CACHED_TIER=1"], ""
+    ) != models.compile_command(
+        ["verilator", "-GENABLE_CACHED_TIER=1", "-GENABLE_CACHED_TIER=0"], ""
+    )
+
+    if shutil.which("cocotb-config") is not None:
+        default_cmd = _makefile_compile_command(tmp_path, {}, top="frost")
+        explicit_cmd = _makefile_compile_command(
+            tmp_path,
+            {
+                "FROST_VERILATOR_EXTRA_ARGS": (
+                    "+define+FROST_SIM_ASSERTIONS -GMEMORY_LINK_STAGES=0 "
+                    "-GENABLE_CACHED_TIER=1 -GSIM_FAST_MAINT=1 -GMISALIGNED_HW=1"
+                )
+            },
+            top="frost",
+        )
+        assert explicit_cmd == default_cmd
+
+
+def test_per_model_cache_slots_and_partial_hit_build_or_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per-model cache keys ignore batch grouping and rebuild only missed/corrupt slots."""
+    repo = _make_mini_repo(tmp_path)
+    monkeypatch.setattr(models, "ROOT", repo)
+    monkeypatch.setattr(models, "TESTS", repo / "tests")
+    for var in models.CACHE_COMPILER_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+    tools_id = "image-" + "c" * 64
+    m_a = {"key": "aaa1", "config": {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"}}
+    m_b = {
+        "key": "bbb2",
+        "config": {
+            "TOPLEVEL": "frost",
+            "FROST_COVERAGE": "1",
+            "FROST_SIM_CXX": "clang++",
+        },
+    }
+    m_c = {
+        "key": "ccc3",
+        "config": {
+            "TOPLEVEL": "frost",
+            "FROST_RANDOM_START": "1",
+            "FROST_SIM_CXX": "clang++",
+        },
+    }
+    planned = models.plan_cache_slots(
+        "sim-batch-abcdef0123456789", [m_c, m_a, m_b], tools_id, env={}, root=repo
+    )
+    assert planned["mode"] == "models"
+    assert len(planned["keys"]) == 3
+    assert planned["key_3"] == "" and planned["key_4"] == ""
+    # Rebatching under a different artifact name keeps every per-model key identical.
+    rebatched = models.plan_cache_slots(
+        "sim-batch-fedcba9876543210", [m_a, m_b], tools_id, env={}, root=repo
+    )
+    assert rebatched["keys"][:2] == planned["keys"][:2]
+
+    # Over-capacity rollback bundles fall back cleanly to bundle mode in slot 0.
+    many = [
+        {
+            "key": f"m{i:02d}",
+            "config": {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+        }
+        for i in range(models.CACHE_SLOTS + 1)
+    ]
+    fallback = models.plan_cache_slots("sim-m00", many, tools_id, env={}, root=repo)
+    assert fallback["mode"] == "bundle"
+    assert len(fallback["keys"]) == 1
+    assert fallback["key_0"] == fallback["keys"][0]
+    assert fallback["key_1"] == ""
+
+    # Prepare slot 0 (valid hit), slot 1 (cache miss), slot 2 (corrupt hit).
+    cache_dir = tmp_path / "cache"
+    built_keys: list[str] = []
+    new_scope = ["200:sha256:new-img", "new-commit"]
+    monkeypatch.setattr(models, "scope", lambda: new_scope)
+
+    def make_valid_export(model_key: str, dest: Path) -> None:
+        mdir = dest / model_key
+        mdir.mkdir(parents=True, exist_ok=True)
+        binary = mdir / "Vtop"
+        binary.write_bytes(f"vtop-{model_key}".encode())
+        ver_files = mdir / "Vtop__verFiles.dat"
+        ver_files.write_text(f'S 0 "{repo / "hw/rtl/core.sv"}"\n')
+        cmd = models.compile_command(
+            ["verilator", "-cc", "-Mdir", "sim_build", str(repo / "hw/rtl/core.sv")],
+            "-j4 CXX=clang++ LINK=clang++",
+        )
+        manifest = {
+            "scope": ["100:sha256:old-img", "old-commit"],
+            "sources": models.source_digest(ver_files, cmd),
+            "command": cmd,
+            "files": {
+                "Vtop": models.checksum(binary),
+                "Vtop__verFiles.dat": models.checksum(ver_files),
+            },
+        }
+        (mdir / "manifest.json").write_text(json.dumps(manifest) + "\n")
+
+    seed_export = tmp_path / "seed"
+    make_valid_export("aaa1", seed_export)
+    make_valid_export("ccc3", seed_export)
+    models.save_cached_bundle(
+        [m_a], seed_export, cache_dir / "slot-0", tools_id, planned["keys"][0]
+    )
+    models.save_cached_bundle(
+        [m_c], seed_export, cache_dir / "slot-2", tools_id, planned["keys"][2]
+    )
+    (cache_dir / "slot-2" / "ccc3" / "Vtop").write_bytes(b"corrupted-cache")
+
+    def fake_build_bundle(batch: list[dict[str, Any]], output: Path) -> None:
+        for model in batch:
+            key = str(model["key"])
+            built_keys.append(key)
+            make_valid_export(key, output)
+            manifest_path = output / key / "manifest.json"
+            data = json.loads(manifest_path.read_text())
+            data["scope"] = new_scope
+            manifest_path.write_text(json.dumps(data) + "\n")
+
+    monkeypatch.setattr(models, "build_bundle", fake_build_bundle)
+    export_dir = tmp_path / "export"
+    outcome = models.build_or_restore_bundle(
+        [m_c, m_a, m_b],
+        cache_dir,
+        export_dir,
+        tools_id,
+        planned["mode"],
+        planned["keys"],
+        [True, False, True, False, False],
+    )
+    assert built_keys == ["bbb2", "ccc3"]
+    assert outcome["restored"] is False
+    assert outcome["restored_count"] == 1
+    assert outcome["built_count"] == 2
+    assert outcome["save_0"] is False
+    assert outcome["save_1"] is True
+    assert outcome["save_2"] is False
+    assert sorted(p.name for p in export_dir.iterdir()) == ["aaa1", "bbb2", "ccc3"]
+    assert (
+        json.loads((export_dir / "aaa1" / "manifest.json").read_text())["scope"]
+        == new_scope
+    )
+    assert (cache_dir / "slot-1" / "bbb2" / "Vtop").read_bytes() == b"vtop-bbb2"
+
+
+def test_verilator_cache_inputs_sram_variants_extra_filelists_and_fallbacks(
+    tmp_path: Path,
+) -> None:
+    """SRAM macro substrings, extra -f/-F lists, $(ROOT) paths, and fallbacks are complete."""
+    repo = models.ROOT.resolve()
+
+    # SRAM macro matching follows tests/Makefile substring semantics.
+    for extra_args in (
+        "+define+FROST_SRAM_MACROS",
+        "+define+FROST_SRAM_MACROS=1",
+        "+define+FROST_SRAM_MACROS+EXTRA",
+        "+define+X+FROST_SRAM_MACROS",
+        "-DFROST_SRAM_MACROS=1",
+    ):
+        inputs = {
+            p.relative_to(repo).as_posix()
+            for p in models.verilator_cache_inputs(
+                [
+                    {
+                        "key": "k",
+                        "config": {
+                            "TOPLEVEL": "frost",
+                            "FROST_SIM_CXX": "clang++",
+                            "FROST_VERILATOR_EXTRA_ARGS": extra_args,
+                        },
+                    }
+                ],
+                root=repo,
+            )
+        }
+        assert "asic/sram/frost_sram_1w1r.sv" in inputs, extra_args
+        assert "asic/sram/frost_sram_2rw.sv" in inputs, extra_args
+
+    # Extra -f filelist on a narrow toplevel expands recursively without forcing full hw/.
+    cdc_inputs = {
+        p.relative_to(repo).as_posix()
+        for p in models.verilator_cache_inputs(
+            [
+                {
+                    "key": "k",
+                    "config": {
+                        "TOPLEVEL": "coherence_cluster_test_harness",
+                        "FROST_SIM_CXX": "clang++",
+                        "FROST_VERILATOR_EXTRA_ARGS": "-f ../hw/rtl/lib/cdc/cdc.f",
+                    },
+                }
+            ],
+            root=repo,
+        )
+    }
+    for rel in (
+        "hw/rtl/lib/cdc/cdc.f",
+        "hw/rtl/lib/cdc/cdc_sync.sv",
+        "hw/rtl/lib/cdc/cdc_reset_sync.sv",
+        "hw/rtl/lib/cdc/cdc_gray_count.sv",
+        "hw/rtl/lib/cdc/cdc_mailbox.sv",
+        "hw/rtl/lib/cdc/cdc_reset_pair.sv",
+        "hw/rtl/lib/cdc/cdc_reset_hold.sv",
+    ):
+        assert rel in cdc_inputs, rel
+    assert "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv" not in cdc_inputs
+
+    # Literal $(ROOT)/... paths in FROST_VERILATOR_EXTRA_ARGS resolve and hash cleanly.
+    root_overlay_inputs = {
+        p.relative_to(repo).as_posix()
+        for p in models.verilator_cache_inputs(
+            [
+                {
+                    "key": "k",
+                    "config": {
+                        "TOPLEVEL": "frost",
+                        "FROST_SIM_CXX": "clang++",
+                        "FROST_VERILATOR_EXTRA_ARGS": "$(ROOT)/verif/cocotb_tests/fpu_squash.vlt",
+                    },
+                }
+            ],
+            root=repo,
+        )
+    }
+    assert "verif/cocotb_tests/fpu_squash.vlt" in root_overlay_inputs
+
+    # Unterminated quotes in FROST_VERILATOR_EXTRA_ARGS or extra .f lists, and
+    # ambiguous include/search flags, fall back cleanly to full hw/ instead of crashing.
+    mini = _make_mini_repo(tmp_path)
+    (mini / "hw/rtl/extra_other.sv").write_text("module extra_other; endmodule\n")
+    (mini / "hw/rtl/lib/cache").mkdir(parents=True, exist_ok=True)
+    (mini / "hw/rtl/lib/cache/coherence_home.f").write_text(
+        "$(ROOT)/hw/rtl/core.sv\n", encoding="utf-8"
+    )
+    (mini / "hw/rtl/bad_quote.f").write_text('"unterminated\n', encoding="utf-8")
+    (mini / "verif/inc_dir").mkdir(parents=True, exist_ok=True)
+    (mini / "verif/inc_dir/custom_inc.svh").write_text("`define X 1\n")
+    (mini / "hw/rtl/rel_dir").mkdir(parents=True, exist_ok=True)
+    (mini / "hw/rtl/rel_dir/local_unit.sv").write_text("module local_unit; endmodule\n")
+    (mini / "hw/rtl/rel_dir/rel_list.f").write_text("local_unit.sv\n", encoding="utf-8")
+
+    for bad_extra in (
+        '-f "../hw/rtl/bad_quote.f',
+        "-f ../hw/rtl/bad_quote.f",
+        "-f ../hw/rtl/does_not_exist.f",
+        "-I ../verif/inc_dir",
+        "+incdir+../verif/inc_dir",
+        "-y ../verif/inc_dir",
+        "-z",
+        "-f ../hw/rtl/rel_dir/rel_list.f",
+    ):
+        found = {
+            p.relative_to(mini).as_posix()
+            for p in models.verilator_cache_inputs(
+                [
+                    {
+                        "key": "k",
+                        "config": {
+                            "TOPLEVEL": "coherence_cluster_test_harness",
+                            "FROST_SIM_CXX": "clang++",
+                            "FROST_VERILATOR_EXTRA_ARGS": bad_extra,
+                        },
+                    }
+                ],
+                root=mini,
+            )
+        }
+        assert "hw/rtl/extra_other.sv" in found, bad_extra
+        if "inc_dir" in bad_extra:
+            assert "verif/inc_dir/custom_inc.svh" in found, bad_extra
+
+    # -F resolves relative entries against the manifest's directory (matching Verilator).
+    cap_f_found = {
+        p.relative_to(mini).as_posix()
+        for p in models.verilator_cache_inputs(
+            [
+                {
+                    "key": "k",
+                    "config": {
+                        "TOPLEVEL": "coherence_cluster_test_harness",
+                        "FROST_SIM_CXX": "clang++",
+                        "FROST_VERILATOR_EXTRA_ARGS": "-F ../hw/rtl/rel_dir/rel_list.f",
+                    },
+                }
+            ],
+            root=mini,
+        )
+    }
+    assert "hw/rtl/rel_dir/local_unit.sv" in cap_f_found
+    assert "hw/rtl/extra_other.sv" not in cap_f_found
+
+    # Extra -f and -F file lists that also contain search flags (-I, -v, +libext+)
+    # must fall back to full hw/ WITHOUT dropping the list itself, its explicit
+    # overlays, or in-repository search targets.
+    tools_id = "image-" + "e" * 64
+    (mini / "verif/cocotb_tests/cache").mkdir(parents=True, exist_ok=True)
+    overlay = mini / "verif/cocotb_tests/fpu_squash.vlt"
+    overlay.write_text("`verilator_config\n", encoding="utf-8")
+    lib_sv = mini / "verif/cocotb_tests/cache/cache_dma_peer.sv"
+    lib_sv.write_text("module cache_dma_peer; endmodule\n", encoding="utf-8")
+    list_file = mini / "verif/list.f"
+
+    for flag_mode, overlay_entry, search_entries in (
+        (
+            "-f",
+            "../verif/cocotb_tests/fpu_squash.vlt",
+            (
+                "-I ../verif/cocotb_tests",
+                "-I../verif/cocotb_tests",
+                "-v ../verif/cocotb_tests/cache/cache_dma_peer.sv",
+                "+libext+.sv",
+            ),
+        ),
+        (
+            "-F",
+            "cocotb_tests/fpu_squash.vlt",
+            (
+                "-I cocotb_tests",
+                "-Icocotb_tests",
+                "-v cocotb_tests/cache/cache_dma_peer.sv",
+                "+libext+.sv",
+            ),
+        ),
+    ):
+        for search_line in search_entries:
+            base_list_text = f"{overlay_entry}\n{search_line}\n"
+            list_file.write_text(base_list_text, encoding="utf-8")
+            overlay.write_text("`verilator_config\n", encoding="utf-8")
+            lib_sv.write_text("module cache_dma_peer; endmodule\n", encoding="utf-8")
+            model_entry = {
+                "key": "k",
+                "config": {
+                    "TOPLEVEL": "coherence_cluster_test_harness",
+                    "FROST_SIM_CXX": "clang++",
+                    "FROST_VERILATOR_EXTRA_ARGS": f"{flag_mode} ../verif/list.f",
+                },
+            }
+            found_set = {
+                p.relative_to(mini).as_posix()
+                for p in models.verilator_cache_inputs([model_entry], root=mini)
+            }
+            assert "hw/rtl/extra_other.sv" in found_set, (flag_mode, search_line)
+            assert "verif/list.f" in found_set, (flag_mode, search_line)
+            assert "verif/cocotb_tests/fpu_squash.vlt" in found_set, (
+                flag_mode,
+                search_line,
+            )
+            if "-I" in search_line or "-v" in search_line:
+                assert "verif/cocotb_tests/cache/cache_dma_peer.sv" in found_set, (
+                    flag_mode,
+                    search_line,
+                )
+
+            key_before = models.model_cache_key(
+                model_entry, tools_id, env={}, root=mini
+            )
+
+            # Editing the overlay independently changes the cache key.
+            overlay.write_text("`verilator_config\n// overlay edit\n", encoding="utf-8")
+            key_after_overlay = models.model_cache_key(
+                model_entry, tools_id, env={}, root=mini
+            )
+            assert key_after_overlay != key_before, (flag_mode, search_line)
+            overlay.write_text("`verilator_config\n", encoding="utf-8")
+
+            # Editing the external list itself independently changes the cache key.
+            list_file.write_text(
+                base_list_text + "# list comment edit\n", encoding="utf-8"
+            )
+            key_after_list = models.model_cache_key(
+                model_entry, tools_id, env={}, root=mini
+            )
+            assert key_after_list != key_before, (flag_mode, search_line)
+
+
+def test_producer_and_consumer_reject_malformed_keys_and_array_cache_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Malformed, duplicate, or overlapping keys fail before filesystem side effects."""
+    repo = _make_mini_repo(tmp_path)
+    tools_id = "image-" + "d" * 64
+    cfg = {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"}
+
+    bad_lists: list[list[dict[str, Any]]] = [
+        [{"key": "../outside", "config": cfg}],
+        [{"key": "/abs", "config": cfg}],
+        [{"key": "", "config": cfg}],
+        [{"key": "selection.json", "config": cfg}],
+        [{"key": "cache-meta.json", "config": cfg}],
+        [{"key": "dup", "config": cfg}, {"key": "dup", "config": cfg}],
+    ]
+
+    build_calls: list[list[dict[str, Any]]] = []
+    monkeypatch.setattr(
+        models, "build_bundle", lambda batch, _out: build_calls.append(batch)
+    )
+    sentinel_dir = tmp_path / "existing-output"
+    sentinel_dir.mkdir()
+    sentinel_file = sentinel_dir / "keep.txt"
+    sentinel_file.write_text("untouched")
+
+    for bad in bad_lists:
+        with pytest.raises(ValueError):
+            models.bundle_cache_key("sim-bad", bad, tools_id, env={}, root=repo)
+        with pytest.raises(ValueError):
+            models.plan_cache_slots("sim-bad", bad, tools_id, env={}, root=repo)
+        with pytest.raises(ValueError):
+            models.save_cached_bundle(bad, tmp_path, sentinel_dir, tools_id, "k")
+        with pytest.raises(ValueError):
+            models.restore_cached_bundle(bad, tmp_path, sentinel_dir, tools_id, "k")
+        with pytest.raises(ValueError):
+            models.build_or_restore_bundle(
+                bad,
+                tmp_path / "cache",
+                sentinel_dir,
+                tools_id,
+                "models",
+                ["k"],
+                [False],
+            )
+    for bad_key in ("../outside", "/abs", "", "selection.json"):
+        with pytest.raises(ValueError):
+            models.model_cache_key(
+                {"key": bad_key, "config": cfg}, tools_id, env={}, root=repo
+            )
+    assert build_calls == []
+    assert sentinel_file.read_text() == "untouched"
+
+    # bundle_cache_key validates models before calling root.resolve().
+    resolve_calls = 0
+
+    class _SpyRoot:
+        def resolve(self) -> Path:
+            nonlocal resolve_calls
+            resolve_calls += 1
+            return repo
+
+    with pytest.raises(ValueError):
+        models.bundle_cache_key(
+            "sim-k",
+            [{"key": "", "config": cfg}],
+            tools_id,
+            env={},
+            root=_SpyRoot(),  # type: ignore[arg-type]
+        )
+    assert resolve_calls == 0
+
+    # Real build_bundle also rejects malformed/duplicate keys before building.
+    monkeypatch.undo()
+    subprocess_calls: list[object] = []
+    monkeypatch.setattr(
+        models.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess_calls.append(args),
+    )
+    for bad in bad_lists:
+        with pytest.raises(ValueError):
+            models.build_bundle(bad, tmp_path / "out")
+    assert subprocess_calls == []
+
+    # receive() rejects malformed/duplicate local keys, shared/local overlap,
+    # symlinked downloaded entries, and unexpected extra directories in STORE.
+    bad_store = tmp_path / "bad-store"
+    monkeypatch.setattr(models, "STORE", bad_store)
+    for bad_req in (
+        {"artifacts": [], "shared": [], "local": ["../bad"]},
+        {"artifacts": [], "shared": [], "local": ["dup", "dup"]},
+        {"artifacts": [], "shared": ["same"], "local": ["same"]},
+        {"artifacts": [""], "shared": [], "local": []},
+    ):
+        with pytest.raises(ValueError):
+            models.receive(bad_req)
+        assert not bad_store.exists()
+
+    # Unexpected files placed into STORE by a downloader fail closed before selection.json.
+    extra_store = tmp_path / "extra-store"
+    monkeypatch.setattr(models, "STORE", extra_store)
+
+    def dirty_download(_artifact: str, *, allowed_keys: object = None) -> None:
+        (extra_store / "unrequested").mkdir()
+
+    monkeypatch.setattr(models, "download", dirty_download)
+    with pytest.raises(ValueError, match="unexpected entries"):
+        models.receive({"artifacts": ["sim-a"], "shared": [], "local": []})
+    assert not (extra_store / "selection.json").exists()
+
+    # download() refuses symlinked model entries for requested keys.
+    monkeypatch.undo()
+    sym_store = tmp_path / "sym-store"
+    sym_store.mkdir()
+    monkeypatch.setattr(models, "STORE", sym_store)
+    monkeypatch.setenv("GITHUB_RUN_ID", "888")
+    outside_target = tmp_path / "outside-target"
+    outside_target.mkdir()
+
+    def fake_sym_download(
+        cmd: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess:
+        dest = Path(cmd[cmd.index("--dir") + 1])
+        (dest / "symkey").symlink_to(outside_target)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(models.subprocess, "run", fake_sym_download)
+    with pytest.raises(ValueError, match="symlinked"):
+        models.download("sim-sym", allowed_keys={"symkey"})
+    assert not (sym_store / "symkey").exists()
+
+    # Recursive payload symlink refusal on BOTH receive() and restore_cached_bundle()
+    # (including partial-hit rebuild of only the affected slot and sibling filtering).
+    monkeypatch.undo()
+    monkeypatch.setattr(models, "ROOT", repo)
+    monkeypatch.setattr(models, "TESTS", repo / "tests")
+    for var in models.CACHE_COMPILER_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    rec_scope = ["300:sha256:img", "deadbeef"]
+    monkeypatch.setattr(models, "scope", lambda: rec_scope)
+
+    def write_valid_model(base_dir: Path, model_key: str) -> Path:
+        mdir = base_dir / model_key
+        mdir.mkdir(parents=True, exist_ok=True)
+        binary = mdir / "Vtop"
+        binary.write_bytes(f"vtop-{model_key}".encode())
+        ver_files = mdir / "Vtop__verFiles.dat"
+        ver_files.write_text(f'S 0 "{repo / "hw/rtl/core.sv"}"\n')
+        cmd = models.compile_command(
+            ["verilator", "-cc", "-Mdir", "sim_build", str(repo / "hw/rtl/core.sv")],
+            "-j4 CXX=clang++ LINK=clang++",
+        )
+        manifest = {
+            "scope": rec_scope,
+            "sources": models.source_digest(ver_files, cmd),
+            "command": cmd,
+            "files": {
+                "Vtop": models.checksum(binary),
+                "Vtop__verFiles.dat": models.checksum(ver_files),
+            },
+        }
+        (mdir / "manifest.json").write_text(json.dumps(manifest) + "\n")
+        return mdir
+
+    for payload_kind in ("Vtop", "manifest.json"):
+        # 1. download() + receive() refuse payload symlinks, leaving no selection.json,
+        #    while ignoring an unrequested sibling model (even if it contains symlinks).
+        rec_store = tmp_path / f"rec-sym-{payload_kind}"
+        monkeypatch.setattr(models, "STORE", rec_store)
+        monkeypatch.setenv("GITHUB_RUN_ID", "901")
+
+        def make_payload_sym_download(
+            target_file: str,
+        ) -> Any:
+            def _run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
+                dest = Path(cmd[cmd.index("--dir") + 1])
+                mdir = write_valid_model(dest, "goodkey")
+                real_data = mdir / "real_payload"
+                (mdir / target_file).rename(real_data)
+                (mdir / target_file).symlink_to(real_data.name)
+                unreq = dest / "unrequested_sib"
+                unreq.mkdir()
+                (unreq / "bad_link").symlink_to(outside_target)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            return _run
+
+        monkeypatch.setattr(
+            models.subprocess, "run", make_payload_sym_download(payload_kind)
+        )
+        with pytest.raises(ValueError, match="symlinked payload"):
+            models.receive(
+                {
+                    "artifacts": ["sim-batch-0123456789abcdef"],
+                    "shared": ["goodkey"],
+                    "local": [],
+                }
+            )
+        assert not (rec_store / "selection.json").exists()
+        assert not (rec_store / "goodkey").exists()
+        assert not (rec_store / "unrequested_sib").exists()
+
+        # Even with a stubbed download writing directly into STORE, receive()
+        # rejects payload symlinks before writing selection.json.
+        stub_store = tmp_path / f"stub-sym-{payload_kind}"
+        monkeypatch.setattr(models, "STORE", stub_store)
+
+        def make_stub_download(target_file: str) -> Any:
+            def _dl(_artifact: str, *, allowed_keys: object = None) -> None:
+                mdir = write_valid_model(stub_store, "goodkey")
+                real_data = mdir / "real_payload"
+                (mdir / target_file).rename(real_data)
+                (mdir / target_file).symlink_to(real_data.name)
+
+            return _dl
+
+        monkeypatch.setattr(models, "download", make_stub_download(payload_kind))
+        with pytest.raises(ValueError, match="symlinked payload"):
+            models.receive(
+                {
+                    "artifacts": ["sim-goodkey"],
+                    "shared": ["goodkey"],
+                    "local": [],
+                }
+            )
+        assert not (stub_store / "selection.json").exists()
+        monkeypatch.undo()
+        monkeypatch.setattr(models, "ROOT", repo)
+        monkeypatch.setattr(models, "TESTS", repo / "tests")
+        monkeypatch.setattr(models, "scope", lambda: rec_scope)
+
+        # 2. restore_cached_bundle() rejects payload symlinks (returning False), and
+        #    build_or_restore_bundle() rebuilds only the affected slot.
+        m_ok = {"key": "aaa1", "config": cfg}
+        m_sym = {
+            "key": "bbb2",
+            "config": {**cfg, "FROST_COVERAGE": "1"},
+        }
+        slot_plan = models.plan_cache_slots(
+            "sim-batch-abcdef0123456789", [m_ok, m_sym], tools_id, env={}, root=repo
+        )
+        seed = tmp_path / f"seed-sym-{payload_kind}"
+        write_valid_model(seed, "aaa1")
+        write_valid_model(seed, "bbb2")
+        cdir = tmp_path / f"cache-sym-{payload_kind}"
+        models.save_cached_bundle(
+            [m_ok], seed, cdir / "slot-0", tools_id, slot_plan["keys"][0]
+        )
+        models.save_cached_bundle(
+            [m_sym], seed, cdir / "slot-1", tools_id, slot_plan["keys"][1]
+        )
+        sym_mdir = cdir / "slot-1" / "bbb2"
+        real_copy = sym_mdir / "real_payload"
+        (sym_mdir / payload_kind).rename(real_copy)
+        (sym_mdir / payload_kind).symlink_to(real_copy.name)
+
+        single_out = tmp_path / f"single-out-{payload_kind}"
+        assert (
+            models.restore_cached_bundle(
+                [m_sym], cdir / "slot-1", single_out, tools_id, slot_plan["keys"][1]
+            )
+            is False
+        )
+        assert not single_out.exists()
+
+        rebuilt: list[str] = []
+
+        def fake_rebuild(batch: list[dict[str, Any]], out: Path) -> None:
+            for item in batch:
+                rebuilt.append(str(item["key"]))
+                write_valid_model(out, str(item["key"]))
+
+        monkeypatch.setattr(models, "build_bundle", fake_rebuild)
+        export_out = tmp_path / f"export-sym-{payload_kind}"
+        outcome = models.build_or_restore_bundle(
+            [m_ok, m_sym],
+            cdir,
+            export_out,
+            tools_id,
+            slot_plan["mode"],
+            slot_plan["keys"],
+            [True, True, False, False, False],
+        )
+        assert rebuilt == ["bbb2"]
+        assert outcome["restored_count"] == 1
+        assert outcome["built_count"] == 1
+        assert outcome["save_0"] is False
+        assert outcome["save_1"] is False
+        assert not (export_out / "bbb2" / payload_kind).is_symlink()
+        monkeypatch.undo()
+        monkeypatch.setattr(models, "ROOT", repo)
+        monkeypatch.setattr(models, "TESTS", repo / "tests")
+        monkeypatch.setattr(models, "scope", lambda: rec_scope)
+
+    # Symlinked cache-meta.json and nested payload symlinks also fail closed.
+    nested_cache = tmp_path / "nested-sym-cache"
+    m_single = {"key": "ccc3", "config": cfg}
+    nested_key = models.model_cache_key(m_single, tools_id, env={}, root=repo)
+    nested_seed = tmp_path / "nested-sym-seed"
+    write_valid_model(nested_seed, "ccc3")
+    models.save_cached_bundle(
+        [m_single], nested_seed, nested_cache, tools_id, nested_key
+    )
+    nested_sub = nested_cache / "ccc3" / "sub"
+    nested_sub.mkdir()
+    (nested_sub / "link").symlink_to(outside_target)
+    assert (
+        models.restore_cached_bundle(
+            [m_single], nested_cache, tmp_path / "nested-out", tools_id, nested_key
+        )
+        is False
+    )
+    meta_cache = tmp_path / "meta-sym-cache"
+    models.save_cached_bundle([m_single], nested_seed, meta_cache, tools_id, nested_key)
+    real_meta = meta_cache / "real-meta.json"
+    (meta_cache / models.CACHE_META_FILE).rename(real_meta)
+    (meta_cache / models.CACHE_META_FILE).symlink_to(real_meta.name)
+    assert (
+        models.restore_cached_bundle(
+            [m_single], meta_cache, tmp_path / "meta-out", tools_id, nested_key
+        )
+        is False
+    )
+
+    # Unrequested sibling models with symlinks do not block a valid requested model.
+    ok_store = tmp_path / "ok-filter-store"
+    monkeypatch.setattr(models, "STORE", ok_store)
+    monkeypatch.setenv("GITHUB_RUN_ID", "902")
+
+    def fake_filtered_download(
+        cmd: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess:
+        dest = Path(cmd[cmd.index("--dir") + 1])
+        write_valid_model(dest, "wantedkey")
+        sib = dest / "ignored_sib"
+        sib.mkdir()
+        (sib / "Vtop").symlink_to(outside_target)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(models.subprocess, "run", fake_filtered_download)
+    models.receive(
+        {
+            "artifacts": ["sim-batch-0123456789abcdef"],
+            "shared": ["wantedkey"],
+            "local": [],
+        }
+    )
+    assert sorted(p.name for p in ok_store.iterdir()) == ["selection.json", "wantedkey"]
+
+    # Valid JSON non-object ([]) in cache-meta.json cleanly triggers rebuild (returns False).
+    bad_meta_cache = tmp_path / "array-meta-cache"
+    bad_meta_cache.mkdir()
+    (bad_meta_cache / models.CACHE_META_FILE).write_text("[]\n", encoding="utf-8")
+    out_dir = tmp_path / "array-meta-out"
+    assert (
+        models.restore_cached_bundle(
+            [{"key": "aaa1", "config": cfg}],
+            bad_meta_cache,
+            out_dir,
+            tools_id,
+            "cache-key",
+        )
+        is False
+    )
+    assert not out_dir.exists()
+
+
+def test_default_flag_canonicalization_edge_cases() -> None:
+    """Whitespace Make filter semantics and grouped +define+ conflicts stay sound."""
+    # ENABLE_CACHED_TIER="0 " (trailing space) matches Make's $(filter 0,...), so
+    # Make defaults MISALIGNED_HW to 0 and -GMISALIGNED_HW=1 must be preserved.
+    with_trailing_space = models.settings(
+        "frost",
+        {
+            "ENABLE_CACHED_TIER": "0 ",
+            "FROST_VERILATOR_EXTRA_ARGS": "-GMISALIGNED_HW=1",
+        },
+    )
+    assert "-GMISALIGNED_HW=1" in with_trailing_space["FROST_VERILATOR_EXTRA_ARGS"]
+
+    # Grouped +define+X+FROST_SIM_ASSERTIONS=0 conflicts with a later
+    # +define+FROST_SIM_ASSERTIONS in both settings() and compile_command().
+    grouped_conflict = "+define+X+FROST_SIM_ASSERTIONS=0 +define+FROST_SIM_ASSERTIONS"
+    canonical_grouped = models.settings(
+        "frost", {"FROST_VERILATOR_EXTRA_ARGS": grouped_conflict}
+    )
+    assert canonical_grouped["FROST_VERILATOR_EXTRA_ARGS"] == grouped_conflict
+    compiled_grouped = models.compile_command(
+        [
+            "verilator",
+            "+define+FROST_SIM_ASSERTIONS",
+            "+define+X+FROST_SIM_ASSERTIONS=0",
+            "+define+FROST_SIM_ASSERTIONS",
+        ],
+        "",
+    )
+    assert compiled_grouped["verilator"].count("+define+FROST_SIM_ASSERTIONS") == 2
+
+    # Separate -U FROST_SIM_ASSERTIONS also blocks assertion deduplication.
+    compiled_undef = models.compile_command(
+        [
+            "verilator",
+            "+define+FROST_SIM_ASSERTIONS",
+            "-U",
+            "FROST_SIM_ASSERTIONS",
+            "+define+FROST_SIM_ASSERTIONS",
+        ],
+        "",
+    )
+    assert compiled_undef["verilator"].count("+define+FROST_SIM_ASSERTIONS") == 2
+
+    # Repeated non-default -G overrides are not collapsed by compile_command().
+    repeated_non_default = models.compile_command(
+        ["verilator", "-GENABLE_CACHED_TIER=0", "-GENABLE_CACHED_TIER=0"], ""
+    )
+    assert repeated_non_default["verilator"].count("-GENABLE_CACHED_TIER=0") == 2

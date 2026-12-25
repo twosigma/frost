@@ -49,6 +49,7 @@ STRINGS = STRING_ENTRIES | {
 FP_ENTRIES = {
     "gemm_v",
     "softmax_v",
+    "saxpy_v",
 }
 FP_SYMBOLS = FP_ENTRIES | {
     "gemm_f32_tile4",
