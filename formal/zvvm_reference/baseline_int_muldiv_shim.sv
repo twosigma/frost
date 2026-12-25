@@ -1,0 +1,912 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+/*
+ * Integer MUL/DIV shim
+ *
+ * Translates rs_issue_t from the MUL reservation station into the integer
+ * multiplier, carry-less multiplier, and divider ports. Packs their results
+ * into fu_complete_t for the CDB adapters and arbiter.
+ *
+ * Signal flow:  MUL_RS -> int_muldiv_shim -> multiplier -> fu_complete_t (slot 1)
+ *                                         -> divider    -> fu_complete_t (slot 2)
+ *
+ * Op decode:
+ *   MUL, MULH, MULHSU, MULHU -> full-width multiplier path
+ *     (riscv_pkg::MulPipeDepth-cycle latency, pipelined)
+ *   MULW -> dedicated unsigned 32-bit multiplier (3 cycles)
+ *   CLMUL, CLMULH, CLMULR -> carry-less multiplier (3 cycles, 2 with
+ *     CL_TWO_STAGE=1)
+ *   DIV, DIVU, REM, REMU and their W forms -> radix-4 divider, one
+ *     operation at a time, with three setup cycles and leading-zero skipping.
+ *     Full-width results take at most XLEN/2 + 3 cycles, W forms XLEN/4 + 3.
+ * SHORT_WORD_OPS=0 sends MULW through the full-width multiplier.
+ *
+ * The multiplier path is pipelined. A shift register as deep as the
+ * full-width unit tracks its in-flight operations, carrying each one's ROB
+ * tag and result select. DIRECT_MUL presents the tracker tail directly and
+ * requires acceptance of every unsquashed result. Otherwise a 4-entry result
+ * FIFO holds completions waiting for the CDB adapter. Credit-based
+ * back-pressure (o_fu_busy) bounds unflushed operations plus FIFO occupancy
+ * to four. A MULW or carry-less multiply enters the tracker partway
+ * down, at the stage that aligns with its product, and waits while a live
+ * operation is about to move into that stage. With CL_TWO_STAGE=1 the
+ * carry-less stage is one below MULW's, so a MULW also holds off a carry-less
+ * multiply presented in the next cycle.
+ *
+ * The divider holds one operation, and then its result until the DIV adapter
+ * takes it; o_div_busy is high from the start until then. MUL_RS
+ * (DIVIDE_ISSUE_GATE) presents a divide only while the divider is idle, so
+ * every divide issue starts unless a flush in the same cycle squashes it, and
+ * the multiplies in the station keep issuing while divides wait there.
+ *
+ * With VECTOR set, VSETVLI, VSETIVLI and VSETVL go to the vector-config unit
+ * (vec_cfg_unit), whose result is registered the cycle after issue and held
+ * until the vector-config adapter (CDB slot 5) takes it. MUL_RS gates these
+ * ops like divides, and o_div_busy also covers a held vector-config result,
+ * so no result is ever dropped. The same registered result is presented as
+ * the side record of its ROB tag (o_vcfg_record). A flush covering the held
+ * operation kills it, as it kills a divide.
+ */
+module baseline_int_muldiv_shim #(
+    parameter bit SHORT_WORD_OPS = 1'b1,
+    parameter bit DIRECT_MUL = 1'b0,
+    parameter bit CL_TWO_STAGE = riscv_pkg::ClMulTwoStage,
+    parameter bit VECTOR = 1'b0,
+    parameter int unsigned VLEN = 256
+) (
+    input logic i_clk,
+    input logic i_rst_n,
+
+    // From MUL reservation station (issue output)
+    input riscv_pkg::rs_issue_t i_rs_issue,
+
+    // FU completions to CDB adapters
+    output riscv_pkg::fu_complete_t o_mul_fu_complete,  // -> adapter -> arbiter slot 1
+    output riscv_pkg::fu_complete_t o_div_fu_complete,  // -> adapter -> arbiter slot 2
+    output riscv_pkg::fu_complete_t o_vcfg_fu_complete,  // -> adapter -> arbiter slot 5
+    output riscv_pkg::vcfg_record_t o_vcfg_record,  // the held result's side record
+
+    // Early wakeup on carry-less products (DIRECT_MUL). o_mul_is_cl marks
+    // o_mul_fu_complete as a carry-less product while it is valid.
+    // o_mul_next_tag is the tag o_mul_fu_complete carries next cycle, if a
+    // multiply completes then. Both come from the tracker registers alone.
+    output logic                                        o_mul_is_cl,
+    output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_mul_next_tag,
+
+    // Back-pressure: no MUL credit or a short-operation tracker slot collision
+    output logic o_fu_busy,
+
+    // The divider holds an operation or an untaken result, so MUL_RS must not
+    // present a divide
+    output logic o_div_busy,
+
+    // Pipeline flush (full)
+    input logic i_flush,
+
+    // Pipeline flush (partial): suppress in-flight results younger than the tag
+    input logic                                        i_flush_en,
+    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_flush_tag,
+    input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_rob_head_tag,
+
+    // MUL / DIV result consumed by downstream adapter
+    input logic i_mul_accepted,
+    input logic i_div_accepted,
+    input logic i_vcfg_accepted = 1'b0
+);
+
+  // ---------------------------------------------------------------------------
+  // Op decode (combinational)
+  // ---------------------------------------------------------------------------
+  logic is_mul;
+  logic is_div;
+  // The result select also names the source unit: with SHORT_WORD_OPS set, a
+  // MUL_SEL_SEXT_W entry takes its product from the word multiplier.
+  typedef enum logic [1:0] {
+    MUL_SEL_LOW,    // MUL: low XLEN bits of the product
+    MUL_SEL_HIGH,   // MULH/MULHSU/MULHU: high XLEN bits
+    MUL_SEL_SEXT_W, // MULW: sext32 of the low 32 product bits (RV64 only)
+    MUL_SEL_CL     // Carry-less product selected inside cl_multiplier
+  } mul_result_sel_e;
+  mul_result_sel_e mul_result_sel;
+  logic mul_is_short_word, mul_is_cl, mul_is_short;
+  assign mul_is_cl = i_rs_issue.op == riscv_pkg::CLMUL ||
+      i_rs_issue.op == riscv_pkg::CLMULH || i_rs_issue.op == riscv_pkg::CLMULR;
+  assign mul_is_short = mul_is_short_word || mul_is_cl;
+  assign mul_is_short_word = SHORT_WORD_OPS && i_rs_issue.op == riscv_pkg::MULW;
+
+  always_comb begin
+    mul_result_sel = MUL_SEL_LOW;
+    case (i_rs_issue.op)
+      riscv_pkg::MUL, riscv_pkg::MULH, riscv_pkg::MULHSU, riscv_pkg::MULHU, riscv_pkg::MULW,
+      riscv_pkg::CLMUL, riscv_pkg::CLMULH, riscv_pkg::CLMULR: begin
+        is_mul = 1'b1;
+        is_div = 1'b0;
+      end
+      riscv_pkg::DIV, riscv_pkg::DIVU, riscv_pkg::REM, riscv_pkg::REMU,
+      riscv_pkg::DIVW, riscv_pkg::DIVUW, riscv_pkg::REMW, riscv_pkg::REMUW: begin
+        is_mul = 1'b0;
+        is_div = 1'b1;
+      end
+      default: begin
+        is_mul = 1'b0;
+        is_div = 1'b0;
+      end
+    endcase
+    case (i_rs_issue.op)
+      riscv_pkg::MULH, riscv_pkg::MULHSU, riscv_pkg::MULHU: mul_result_sel = MUL_SEL_HIGH;
+      riscv_pkg::MULW: mul_result_sel = MUL_SEL_SEXT_W;
+      riscv_pkg::CLMUL, riscv_pkg::CLMULH, riscv_pkg::CLMULR: mul_result_sel = MUL_SEL_CL;
+      default: mul_result_sel = MUL_SEL_LOW;
+    endcase
+  end
+
+  // ---------------------------------------------------------------------------
+  // Age comparison for partial flush
+  // ---------------------------------------------------------------------------
+  localparam int unsigned TagW = riscv_pkg::ReorderBufferTagWidth;
+
+  function automatic logic is_younger(input logic [TagW-1:0] entry_tag,
+                                      input logic [TagW-1:0] flush_tag,
+                                      input logic [TagW-1:0] head);
+    logic [TagW:0] entry_age;
+    logic [TagW:0] flush_age;
+    begin
+      entry_age  = {1'b0, entry_tag} - {1'b0, head};
+      flush_age  = {1'b0, flush_tag} - {1'b0, head};
+      is_younger = entry_age > flush_age;
+    end
+  endfunction
+
+  // ---------------------------------------------------------------------------
+  // MUL path: MulPipeDepth-stage pipeline with optional result buffering
+  // ---------------------------------------------------------------------------
+  logic multiplier_valid_input;
+  logic multiplier_valid_output;
+
+  logic mul_busy;
+
+  assign multiplier_valid_input = is_mul & i_rs_issue.valid & ~mul_busy;
+
+  // Multiplier operand mux, (XLEN+1)-bit: only the sign extension varies.
+  // In the full-width fallback MULW takes the zero-extended default. Its low
+  // 32 product bits depend only on the operands' low words.
+  localparam int unsigned MulXlen = riscv_pkg::XLEN;
+  logic signed [MulXlen:0] mul_operand_a;
+  logic signed [MulXlen:0] mul_operand_b;
+
+  always_comb begin
+    case (i_rs_issue.op)
+      riscv_pkg::MULH: begin
+        mul_operand_a = {i_rs_issue.src1_value[MulXlen-1], i_rs_issue.src1_value[MulXlen-1:0]};
+        mul_operand_b = {i_rs_issue.src2_value[MulXlen-1], i_rs_issue.src2_value[MulXlen-1:0]};
+      end
+      riscv_pkg::MULHSU: begin
+        mul_operand_a = {i_rs_issue.src1_value[MulXlen-1], i_rs_issue.src1_value[MulXlen-1:0]};
+        mul_operand_b = {1'b0, i_rs_issue.src2_value[MulXlen-1:0]};
+      end
+      default: begin
+        mul_operand_a = {1'b0, i_rs_issue.src1_value[MulXlen-1:0]};
+        mul_operand_b = {1'b0, i_rs_issue.src2_value[MulXlen-1:0]};
+      end
+    endcase
+  end
+
+  logic [2*MulXlen-1:0] mul_product;
+  logic                 mul_completing_next_cycle;  // unused
+
+  multiplier u_multiplier (
+      .i_clk                  (i_clk),
+      .i_rst                  (~i_rst_n),
+      .i_operand_a            (mul_operand_a),
+      .i_operand_b            (mul_operand_b),
+      .i_valid_input          (multiplier_valid_input && !mul_is_short),
+      .o_product_result       (mul_product),
+      .o_valid_output         (multiplier_valid_output),
+      .o_completing_next_cycle(mul_completing_next_cycle)
+  );
+
+  // ---------------------------------------------------------------------------
+  // MUL in-flight shift register. Its depth is riscv_pkg::MulPipeDepth, which
+  // multiplier.sv checks against its own latency.
+  // ---------------------------------------------------------------------------
+  localparam int unsigned MulPipeDepth  = riscv_pkg::MulPipeDepth;
+  localparam int unsigned WordMulDepth  = riscv_pkg::dsp_tiled_stages(32, 32, 27, 35);
+  localparam int unsigned ClMulDepth    = CL_TWO_STAGE ? 2 : 3;
+  localparam int unsigned WordMulInsert = MulPipeDepth - WordMulDepth;
+  localparam int unsigned ClMulInsert   = MulPipeDepth - ClMulDepth;
+  // o_mul_next_tag reads stage MulPipeDepth-2, so a short multiply has to be
+  // in the tracker at least one cycle before its product.
+  if (WordMulDepth < 2 || ClMulDepth < 2) begin : gen_short_depth_check
+    $error("int_muldiv_shim: a short multiply needs at least two stages");
+  end
+  logic [63:0] word_mul_product;
+  logic word_mul_valid;
+  if (SHORT_WORD_OPS) begin : gen_word_multiplier
+    // Use the spare stage of the three-cycle word multiply to register inputs.
+    dsp_tiled_multiplier_unsigned #(
+        .A_WIDTH(32),
+        .B_WIDTH(32),
+        .INPUT_REGISTER(1'b1)
+    ) u_word_multiplier (
+        .i_clk,
+        .i_rst(~i_rst_n),
+        .i_valid_input(multiplier_valid_input && mul_is_short_word),
+        .i_operand_a(i_rs_issue.src1_value[31:0]),
+        .i_operand_b(i_rs_issue.src2_value[31:0]),
+        .o_product_result(word_mul_product),
+        .o_valid_output(word_mul_valid),
+        .o_completing_next_cycle()
+    );
+  end else begin : gen_no_word_multiplier
+    assign word_mul_product = '0;
+    assign word_mul_valid   = 1'b0;
+  end
+
+  logic [63:0] cl_result;
+  logic cl_valid;
+  cl_multiplier #(
+      .TWO_STAGE(CL_TWO_STAGE)
+  ) u_cl_multiplier (
+      .i_clk,
+      .i_rst(~i_rst_n),
+      .i_valid_input(multiplier_valid_input && mul_is_cl),
+      .i_operand_a(i_rs_issue.src1_value[63:0]),
+      .i_operand_b(i_rs_issue.src2_value[63:0]),
+      .i_reverse(i_rs_issue.op != riscv_pkg::CLMUL),
+      .i_high(i_rs_issue.op == riscv_pkg::CLMULH),
+      .o_result(cl_result),
+      .o_valid_output(cl_valid)
+  );
+
+  // Individual flat arrays avoid less portable unpacked-array-of-packed-struct storage.
+  logic                       mul_trk_valid  [MulPipeDepth];
+  logic            [TagW-1:0] mul_trk_tag    [MulPipeDepth];
+  mul_result_sel_e            mul_trk_rsel   [MulPipeDepth];  // low / high / sext-low32
+  logic                       mul_trk_flushed[MulPipeDepth];
+
+  always_ff @(posedge i_clk) begin
+    // --- Control: valid + flushed (with reset) ---
+    if (!i_rst_n) begin
+      for (int i = 0; i < MulPipeDepth; i++) begin
+        mul_trk_valid[i]   <= 1'b0;
+        mul_trk_flushed[i] <= 1'b0;
+      end
+    end else if (i_flush) begin
+      for (int i = 0; i < MulPipeDepth; i++) begin
+        mul_trk_valid[i] <= 1'b0;
+      end
+    end else begin
+      for (int i = MulPipeDepth - 1; i >= 1; i--) begin
+        mul_trk_valid[i] <= mul_trk_valid[i-1];
+        if (mul_trk_valid[i-1] && i_flush_en && is_younger(
+                mul_trk_tag[i-1], i_flush_tag, i_rob_head_tag
+            ))
+          mul_trk_flushed[i] <= 1'b1;
+        else mul_trk_flushed[i] <= mul_trk_flushed[i-1];
+      end
+      if (multiplier_valid_input && !mul_is_short) begin
+        mul_trk_valid[0] <= 1'b1;
+        if (i_flush_en && is_younger(i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag))
+          mul_trk_flushed[0] <= 1'b1;
+        else mul_trk_flushed[0] <= 1'b0;
+      end else begin
+        mul_trk_valid[0]   <= 1'b0;
+        mul_trk_flushed[0] <= 1'b0;
+      end
+      // The word and carry-less multipliers share the tracker tail. Each
+      // operation enters at the stage that aligns with its product; mul_busy
+      // holds it off while a live entry is about to shift into that stage.
+      if (multiplier_valid_input && mul_is_short_word) begin
+        mul_trk_valid[WordMulInsert] <= 1'b1;
+        mul_trk_flushed[WordMulInsert] <= i_flush_en && is_younger(
+            i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag
+        );
+      end
+      if (multiplier_valid_input && mul_is_cl) begin
+        mul_trk_valid[ClMulInsert] <= 1'b1;
+        mul_trk_flushed[ClMulInsert] <= i_flush_en && is_younger(
+            i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag
+        );
+      end
+    end
+  end
+
+  // --- Data: tag + result-select shift register (no reset) ---
+  always_ff @(posedge i_clk) begin
+    for (int i = MulPipeDepth - 1; i >= 1; i--) begin
+      mul_trk_tag[i]  <= mul_trk_tag[i-1];
+      mul_trk_rsel[i] <= mul_trk_rsel[i-1];
+    end
+    if (multiplier_valid_input && !mul_is_short) begin
+      mul_trk_tag[0]  <= i_rs_issue.rob_tag;
+      mul_trk_rsel[0] <= mul_result_sel;
+    end
+    if (multiplier_valid_input && mul_is_short_word) begin
+      mul_trk_tag[WordMulInsert]  <= i_rs_issue.rob_tag;
+      mul_trk_rsel[WordMulInsert] <= mul_result_sel;
+    end
+    if (multiplier_valid_input && mul_is_cl) begin
+      mul_trk_tag[ClMulInsert]  <= i_rs_issue.rob_tag;
+      mul_trk_rsel[ClMulInsert] <= mul_result_sel;
+    end
+  end
+
+  logic [$clog2(MulPipeDepth+1)-1:0] mul_inflight_count;
+  always_comb begin
+    mul_inflight_count = '0;
+    for (int i = 0; i < MulPipeDepth; i++) begin
+      if (mul_trk_valid[i] && !mul_trk_flushed[i]) mul_inflight_count = mul_inflight_count + 1;
+    end
+  end
+
+  localparam int unsigned MulFifoDepth = 4;
+  logic [$clog2(MulFifoDepth+1)-1:0] mul_fifo_count;
+  logic [riscv_pkg::FLEN-1:0] mul_fifo_value_wr_data;
+
+  // The adapter suppresses same-cycle flushes before CDB arbitration.
+  logic mul_completing;
+  assign mul_completing = mul_trk_valid[MulPipeDepth-1] && !mul_trk_flushed[MulPipeDepth-1];
+
+  // Result selection from the tracker tail: MUL takes the low product word,
+  // MULH/MULHSU/MULHU the high word, MULW the sext32 of the low word,
+  // and carry-less operations the carry-less unit result.
+  logic [MulXlen-1:0] mul_result_xlen;
+  always_comb begin
+    case (mul_trk_rsel[MulPipeDepth-1])
+      MUL_SEL_CL: mul_result_xlen = cl_result;
+      MUL_SEL_HIGH: mul_result_xlen = mul_product[2*MulXlen-1:MulXlen];
+      MUL_SEL_SEXT_W:
+      mul_result_xlen = SHORT_WORD_OPS ?
+          {{(MulXlen - 32) {word_mul_product[31]}}, word_mul_product[31:0]} :
+          {{(MulXlen - 32) {mul_product[31]}}, mul_product[31:0]};
+      default: mul_result_xlen = mul_product[MulXlen-1:0];
+    endcase
+  end
+  assign mul_fifo_value_wr_data = riscv_pkg::FLEN'(mul_result_xlen);
+
+  // Same-cycle partial flush classification of the tracker tail.
+  logic mul_push_entry_flush_young;
+  assign mul_push_entry_flush_young = i_flush_en && is_younger(
+      mul_trk_tag[MulPipeDepth-1], i_flush_tag, i_rob_head_tag
+  );
+
+  // A short multiply enters no later than the stage read here, so the next
+  // completion's tag is always already in the tracker.
+  assign o_mul_is_cl = DIRECT_MUL && mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_CL;
+  assign o_mul_next_tag = mul_trk_tag[MulPipeDepth-2];
+
+  if (DIRECT_MUL) begin : gen_direct_mul
+    assign mul_fifo_count = '0;
+    always_comb begin
+      o_mul_fu_complete = '0;
+      o_mul_fu_complete.valid = mul_completing;
+      o_mul_fu_complete.tag = mul_trk_tag[MulPipeDepth-1];
+      o_mul_fu_complete.value = mul_fifo_value_wr_data;
+    end
+  end else begin : gen_buffered_mul
+    // ---------------------------------------------------------------------------
+    // MUL result FIFO (4 entries, FF control with LUTRAM payload)
+    // ---------------------------------------------------------------------------
+
+    logic [                TagW-1:0] mul_fifo_tag      [MulFifoDepth];
+    logic [     riscv_pkg::FLEN-1:0] mul_fifo_value_rd;
+    logic [        MulFifoDepth-1:0] mul_fifo_valid;
+    logic [        MulFifoDepth-1:0] mul_fifo_flushed;
+    logic                            mul_fifo_push;
+
+    logic [$clog2(MulFifoDepth)-1:0] mul_fifo_wr_ptr;
+    logic [$clog2(MulFifoDepth)-1:0] mul_fifo_rd_ptr;
+
+    sdp_dist_ram #(
+        .ADDR_WIDTH($clog2(MulFifoDepth)),
+        .DATA_WIDTH(riscv_pkg::FLEN)
+    ) u_mul_fifo_value (
+        .i_clk,
+        .i_write_enable (mul_fifo_push),
+        .i_write_address(mul_fifo_wr_ptr),
+        .i_write_data   (mul_fifo_value_wr_data),
+        .i_read_address (mul_fifo_rd_ptr),
+        .o_read_data    (mul_fifo_value_rd)
+    );
+
+    // Pop an accepted result or a head already marked flushed.
+    logic mul_fifo_pop;
+    logic mul_fifo_head_flushed;
+    assign mul_fifo_head_flushed = mul_fifo_valid[mul_fifo_rd_ptr] &&
+                                   mul_fifo_flushed[mul_fifo_rd_ptr];
+    assign mul_fifo_pop = (mul_fifo_count != '0) && (i_mul_accepted || mul_fifo_head_flushed);
+
+    // Every result spends at least one cycle in the FIFO. A same-cycle bypass
+    // would feed the wrapper's accept logic back into mul_fifo_push.
+    assign mul_fifo_push = mul_completing;
+
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) begin
+        for (int i = 0; i < MulFifoDepth; i++) begin
+          mul_fifo_valid[i]   <= 1'b0;
+          mul_fifo_flushed[i] <= 1'b0;
+        end
+        mul_fifo_wr_ptr <= '0;
+        mul_fifo_rd_ptr <= '0;
+        mul_fifo_count  <= '0;
+      end else if (i_flush) begin
+        for (int i = 0; i < MulFifoDepth; i++) begin
+          mul_fifo_valid[i]   <= 1'b0;
+          mul_fifo_flushed[i] <= 1'b0;
+        end
+        mul_fifo_wr_ptr <= '0;
+        mul_fifo_rd_ptr <= '0;
+        mul_fifo_count  <= '0;
+      end else begin
+        if (i_flush_en) begin
+          for (int i = 0; i < MulFifoDepth; i++) begin
+            if (mul_fifo_valid[i] && !mul_fifo_flushed[i] && is_younger(
+                    mul_fifo_tag[i], i_flush_tag, i_rob_head_tag
+                )) begin
+              mul_fifo_flushed[i] <= 1'b1;
+            end
+          end
+        end
+
+        if (mul_fifo_push) begin
+          mul_fifo_tag[mul_fifo_wr_ptr] <= mul_trk_tag[MulPipeDepth-1];
+          mul_fifo_valid[mul_fifo_wr_ptr] <= 1'b1;
+          mul_fifo_flushed[mul_fifo_wr_ptr] <=
+              mul_trk_flushed[MulPipeDepth-1] || mul_push_entry_flush_young;
+          mul_fifo_wr_ptr <= mul_fifo_wr_ptr + 1;
+        end
+
+        // Popping leaves the slot's flags set. mul_fifo_count gates their use
+        // for popping and output, and the next push overwrites them.
+        if (mul_fifo_pop) begin
+          mul_fifo_rd_ptr <= mul_fifo_rd_ptr + 1;
+        end
+
+        case ({
+          mul_fifo_push, mul_fifo_pop
+        })
+          2'b10:   mul_fifo_count <= mul_fifo_count + 1;
+          2'b01:   mul_fifo_count <= mul_fifo_count - 1;
+          default: mul_fifo_count <= mul_fifo_count;  // 2'b00 or 2'b11
+        endcase
+      end
+    end
+
+    // The registered flushed bit suppresses younger results after the flush
+    // edge; the adapter filters them during the flush cycle. The tag is
+    // unspecified while valid is low and the adapter uses it only with valid.
+    always_comb begin
+      o_mul_fu_complete.tag = mul_fifo_tag[mul_fifo_rd_ptr];
+      if (mul_fifo_count != '0 && !mul_fifo_flushed[mul_fifo_rd_ptr]) begin
+        o_mul_fu_complete.valid     = 1'b1;
+        o_mul_fu_complete.value     = mul_fifo_value_rd;
+        o_mul_fu_complete.exception = 1'b0;
+        o_mul_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
+        o_mul_fu_complete.fp_flags  = riscv_pkg::fp_flags_t'('0);
+      end else begin
+        o_mul_fu_complete.valid     = 1'b0;
+        o_mul_fu_complete.value     = '0;
+        o_mul_fu_complete.exception = 1'b0;
+        o_mul_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
+        o_mul_fu_complete.fp_flags  = riscv_pkg::fp_flags_t'('0);
+      end
+    end
+
+  end
+
+  // Four credits cover all live multiplies and buffered results.
+  logic [5:0] mul_total_occupancy;
+  assign mul_total_occupancy = 6'(mul_fifo_count) + 6'(mul_inflight_count);
+  // The RS's registered op is independent of ready and valid, so these short-op
+  // collision checks create no ready/valid loop or full-width multiply stall.
+  // An entry marked flushed may be overwritten, so it holds nothing off.
+  assign mul_busy = (mul_total_occupancy >= 6'(MulFifoDepth)) ||
+      (mul_is_short_word && mul_trk_valid[WordMulInsert-1] &&
+       !mul_trk_flushed[WordMulInsert-1]) ||
+      (mul_is_cl && mul_trk_valid[ClMulInsert-1] && !mul_trk_flushed[ClMulInsert-1]);
+
+  // ---------------------------------------------------------------------------
+  // Divider path: one radix-4 divider, one operation at a time
+  // ---------------------------------------------------------------------------
+  logic div_is_signed, div_is_w, div_is_rem;
+  assign div_is_signed = (i_rs_issue.op == riscv_pkg::DIV) || (i_rs_issue.op == riscv_pkg::REM) ||
+      (i_rs_issue.op == riscv_pkg::DIVW) || (i_rs_issue.op == riscv_pkg::REMW);
+  assign div_is_w = (i_rs_issue.op == riscv_pkg::DIVW) || (i_rs_issue.op == riscv_pkg::DIVUW) ||
+      (i_rs_issue.op == riscv_pkg::REMW) || (i_rs_issue.op == riscv_pkg::REMUW);
+  assign div_is_rem = (i_rs_issue.op == riscv_pkg::REM) || (i_rs_issue.op == riscv_pkg::REMU) ||
+      (i_rs_issue.op == riscv_pkg::REMW) || (i_rs_issue.op == riscv_pkg::REMUW);
+
+  logic div_idle, div_done;
+  logic [riscv_pkg::XLEN-1:0] div_result;
+  logic [TagW-1:0] div_tag_q;
+
+  // The RS still presents an instruction that a flush squashes in the same
+  // cycle, so a divide issue covered by that flush does not start.
+  logic div_start;
+  assign div_start = is_div && i_rs_issue.valid && !(i_flush || (i_flush_en && is_younger(
+      i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag
+  )));
+
+  // A full flush, or a partial flush that covers the operation, kills it, and
+  // the divider is idle on the next cycle. A result presented in the flush
+  // cycle itself is also dropped by the adapter, which sees the same flush.
+  logic div_kill;
+  assign div_kill = !div_idle && (i_flush || (i_flush_en && is_younger(
+      div_tag_q, i_flush_tag, i_rob_head_tag
+  )));
+
+  // Load the tag while idle, alongside the divider's operand registers.
+  always_ff @(posedge i_clk) begin
+    if (div_idle) div_tag_q <= i_rs_issue.rob_tag;
+  end
+
+  divider #(
+      .WIDTH(riscv_pkg::XLEN)
+  ) u_divider (
+      .i_clk      (i_clk),
+      .i_rst      (~i_rst_n),
+      .i_start    (div_start),
+      .i_kill     (div_kill),
+      .i_accept   (i_div_accepted),
+      .i_is_signed(div_is_signed),
+      .i_is_word  (div_is_w),
+      .i_is_rem   (div_is_rem),
+      .i_dividend (i_rs_issue.src1_value[riscv_pkg::XLEN-1:0]),
+      .i_divisor  (i_rs_issue.src2_value[riscv_pkg::XLEN-1:0]),
+      .o_idle     (div_idle),
+      .o_done     (div_done),
+      .o_result   (div_result)
+  );
+
+  // The divider holds its result until the adapter takes it (i_div_accepted).
+  // Tag and value are not qualified with valid: the DIV adapter registers its
+  // output and captures its input only with valid.
+  always_comb begin
+    o_div_fu_complete.valid     = div_done;
+    o_div_fu_complete.tag       = div_tag_q;
+    o_div_fu_complete.value     = riscv_pkg::FLEN'(div_result);
+    o_div_fu_complete.exception = 1'b0;
+    o_div_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
+    o_div_fu_complete.fp_flags  = riscv_pkg::fp_flags_t'('0);
+  end
+
+  // A divide never raises o_fu_busy: MUL_RS keeps divides back while
+  // o_div_busy is high, so the multiplier never waits for the divider.
+  // ---------------------------------------------------------------------------
+  // Vector-config unit (VECTOR only)
+  // ---------------------------------------------------------------------------
+  logic vcfg_busy;
+  if (VECTOR) begin : gen_vcfg
+    logic is_vcfg, vcfg_start, vcfg_kill;
+    logic vill, rs1_x0;
+    logic [7:0] vtype;
+    logic [15:0] vlmax, vl;
+    assign is_vcfg = (i_rs_issue.op == riscv_pkg::VSETVLI) ||
+        (i_rs_issue.op == riscv_pkg::VSETIVLI) || (i_rs_issue.op == riscv_pkg::VSETVL);
+    assign vcfg_start = is_vcfg && i_rs_issue.valid && !(i_flush || (i_flush_en && is_younger(
+        i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag
+    )));
+    baseline_vec_cfg_unit #(
+        .VLEN(VLEN)
+    ) u_vec_cfg_unit (
+        .i_op       (i_rs_issue.op),
+        .i_avl      (i_rs_issue.src1_value[riscv_pkg::XLEN-1:0]),
+        .i_vtype    (i_rs_issue.src2_value[riscv_pkg::XLEN-1:0]),
+        .i_imm      (i_rs_issue.csr_addr),
+        .i_rs1_field(i_rs_issue.csr_imm),
+        .o_vill     (vill),
+        .o_vtype    (vtype),
+        .o_rs1_x0   (rs1_x0),
+        .o_vlmax    (vlmax),
+        .o_vl       (vl)
+    );
+    riscv_pkg::vcfg_record_t held_q;
+    assign vcfg_kill = held_q.valid && (i_flush || (i_flush_en && is_younger(
+        held_q.tag, i_flush_tag, i_rob_head_tag
+    )));
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) held_q.valid <= 1'b0;
+      else if (vcfg_kill || i_vcfg_accepted) held_q.valid <= 1'b0;
+      else if (vcfg_start) held_q.valid <= 1'b1;
+      if (vcfg_start && !held_q.valid) begin
+        held_q.tag <= i_rs_issue.rob_tag;
+        held_q.vill <= vill;
+        held_q.vtype <= vtype;
+        held_q.rs1_x0 <= rs1_x0;
+        held_q.vlmax <= vlmax;
+        held_q.vl <= vl;
+      end
+    end
+    assign vcfg_busy = held_q.valid;
+    assign o_vcfg_record = held_q;
+    always_comb begin
+      o_vcfg_fu_complete.valid     = held_q.valid;
+      o_vcfg_fu_complete.tag       = held_q.tag;
+      o_vcfg_fu_complete.value     = riscv_pkg::FLEN'(held_q.vl);
+      o_vcfg_fu_complete.exception = 1'b0;
+      o_vcfg_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
+      o_vcfg_fu_complete.fp_flags  = riscv_pkg::fp_flags_t'('0);
+    end
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    logic vcfg_reset_seen_q = 1'b0;
+    always @(posedge i_clk) begin
+      if (!i_rst_n) vcfg_reset_seen_q <= 1'b1;
+      if (vcfg_reset_seen_q && i_rst_n && is_vcfg && i_rs_issue.valid && held_q.valid)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0) else
+`endif
+        $error("int_muldiv_shim: vector-config op presented while a result is held");
+    end
+`endif
+`endif
+  end else begin : gen_no_vcfg
+    assign vcfg_busy = 1'b0;
+    assign o_vcfg_record = '0;
+    assign o_vcfg_fu_complete = '0;
+  end
+
+  assign o_div_busy = !div_idle || vcfg_busy;
+  assign o_fu_busy  = mul_busy;
+
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  // Simulation checks: the MUL tracker tail must line up with its unit's
+  // output valid, and a divide may only be presented while the divider is
+  // idle. The RS retires its entry on the issue cycle, so a divide presented
+  // while the divider is busy would be lost.
+  logic reset_seen_q = 1'b0;
+  always @(posedge i_clk) begin
+    if (!i_rst_n) reset_seen_q <= 1'b1;
+    if (reset_seen_q && i_rst_n) begin
+      if (mul_completing && !(mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_CL ? cl_valid :
+          SHORT_WORD_OPS &&
+          mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_SEXT_W ?
+          word_mul_valid : multiplier_valid_output))
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0) else
+`endif
+        $error("int_muldiv_shim: MUL tracker/data pipeline mismatch");
+      if (DIRECT_MUL && mul_completing && !i_flush && !mul_push_entry_flush_young &&
+          !i_mul_accepted)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0) else
+`endif
+        $error("int_muldiv_shim: direct MUL result was not accepted");
+      if (is_div && i_rs_issue.valid && !div_idle)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0) else
+`endif
+        $error(
+            "int_muldiv_shim: divide issue of tag %0d while the divider is busy", i_rs_issue.rob_tag
+        );
+    end
+  end
+`endif
+`endif
+
+`ifdef FORMAL
+  logic f_past_valid = 1'b0;
+  // Valid histories of the multipliers, which flushes do not affect. The
+  // per-stage assertions below tie each live tracker entry to the unit
+  // holding its operation, which makes tail/data alignment inductive.
+  logic [MulPipeDepth-1:0] f_full_mul;
+  logic [WordMulDepth-1:0] f_word_mul;
+  logic [ClMulDepth-1:0] f_cl_mul;
+  logic [TagW-1:0] f_full_tag[MulPipeDepth], f_word_tag[WordMulDepth];
+  logic [TagW-1:0] f_cl_tag[ClMulDepth];
+  mul_result_sel_e f_full_rsel[MulPipeDepth];
+  logic [MulPipeDepth-1:0] f_full_live;
+  logic [WordMulDepth-1:0] f_word_live;
+  logic [ClMulDepth-1:0] f_cl_live;
+  always @(posedge i_clk) begin
+    f_full_tag[0] <= i_rs_issue.rob_tag;
+    f_word_tag[0] <= i_rs_issue.rob_tag;
+    f_cl_tag[0]   <= i_rs_issue.rob_tag;
+    case (i_rs_issue.op)
+      riscv_pkg::MULH, riscv_pkg::MULHSU, riscv_pkg::MULHU: f_full_rsel[0] <= MUL_SEL_HIGH;
+      riscv_pkg::MULW: f_full_rsel[0] <= MUL_SEL_SEXT_W;
+      default: f_full_rsel[0] <= MUL_SEL_LOW;
+    endcase
+    for (int stage = 1; stage < MulPipeDepth; stage++) f_full_rsel[stage] <= f_full_rsel[stage-1];
+    for (int stage = 1; stage < MulPipeDepth; stage++) f_full_tag[stage] <= f_full_tag[stage-1];
+    for (int stage = 1; stage < WordMulDepth; stage++) f_word_tag[stage] <= f_word_tag[stage-1];
+    for (int stage = 1; stage < ClMulDepth; stage++) f_cl_tag[stage] <= f_cl_tag[stage-1];
+  end
+  always @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      f_full_mul <= '0;
+      f_word_mul <= '0;
+      f_cl_mul   <= '0;
+    end else begin
+      f_full_mul <= {f_full_mul[MulPipeDepth-2:0], multiplier_valid_input && !mul_is_short};
+      f_word_mul <= {f_word_mul[WordMulDepth-2:0], multiplier_valid_input && mul_is_short_word};
+      f_cl_mul   <= {f_cl_mul[ClMulDepth-2:0], multiplier_valid_input && mul_is_cl};
+    end
+  end
+  // Independent source histories keep squashed operations dead even when a
+  // later issue reuses their ROB tag. Each source advances at its own latency.
+  always @(posedge i_clk) begin
+    if (!i_rst_n || i_flush) begin
+      f_full_live <= '0;
+      f_word_live <= '0;
+      f_cl_live   <= '0;
+    end else begin
+      f_full_live[0] <= multiplier_valid_input && !mul_is_short && !(i_flush_en && is_younger(
+          i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag
+      ));
+      f_word_live[0] <= multiplier_valid_input && mul_is_short_word && !(i_flush_en && is_younger(
+          i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag
+      ));
+      f_cl_live[0] <= multiplier_valid_input && mul_is_cl && !(i_flush_en && is_younger(
+          i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag
+      ));
+      for (int stage = 1; stage < MulPipeDepth; stage++)
+      f_full_live[stage] <= f_full_live[stage-1] && !(i_flush_en && is_younger(
+          f_full_tag[stage-1], i_flush_tag, i_rob_head_tag
+      ));
+      for (int stage = 1; stage < WordMulDepth; stage++)
+      f_word_live[stage] <= f_word_live[stage-1] && !(i_flush_en && is_younger(
+          f_word_tag[stage-1], i_flush_tag, i_rob_head_tag
+      ));
+      for (int stage = 1; stage < ClMulDepth; stage++)
+      f_cl_live[stage] <= f_cl_live[stage-1] && !(i_flush_en && is_younger(
+          f_cl_tag[stage-1], i_flush_tag, i_rob_head_tag
+      ));
+    end
+  end
+  for (genvar stage = 0; stage < MulPipeDepth; stage++) begin : gen_f_mul_owner
+    always @(posedge i_clk) begin
+      if (f_past_valid && i_rst_n && mul_trk_valid[stage] && !mul_trk_flushed[stage]) begin
+        if (mul_trk_rsel[stage] == MUL_SEL_CL) begin
+          if (stage >= ClMulInsert) begin
+            assert (f_cl_live[stage-ClMulInsert]);
+            assert (mul_trk_tag[stage] == f_cl_tag[stage-ClMulInsert]);
+          end else assert (1'b0);
+        end else if (SHORT_WORD_OPS && mul_trk_rsel[stage] == MUL_SEL_SEXT_W) begin
+          if (stage >= WordMulInsert) begin
+            assert (f_word_live[stage-WordMulInsert]);
+            assert (mul_trk_tag[stage] == f_word_tag[stage-WordMulInsert]);
+          end else assert (1'b0);
+        end else begin
+          assert (f_full_live[stage]);
+          assert (mul_trk_rsel[stage] == f_full_rsel[stage]);
+          assert (mul_trk_tag[stage] == f_full_tag[stage]);
+        end
+        if (stage < WordMulInsert && stage < ClMulInsert) assert (f_full_live[stage]);
+      end
+      if (f_past_valid && i_rst_n) begin
+        if (stage >= WordMulInsert && stage >= ClMulInsert) begin
+          assert ((mul_trk_valid[stage] && !mul_trk_flushed[stage]) ==
+              (f_full_live[stage] || f_word_live[stage-WordMulInsert] ||
+               f_cl_live[stage-ClMulInsert]));
+          assert (!(f_full_live[stage] && f_word_live[stage-WordMulInsert]));
+          assert (!(f_full_live[stage] && f_cl_live[stage-ClMulInsert]));
+          assert (!(f_word_live[stage-WordMulInsert] && f_cl_live[stage-ClMulInsert]));
+        end else if (stage >= WordMulInsert) begin
+          assert ((mul_trk_valid[stage] && !mul_trk_flushed[stage]) ==
+              (f_full_live[stage] || f_word_live[stage-WordMulInsert]));
+          assert (!(f_full_live[stage] && f_word_live[stage-WordMulInsert]));
+        end else if (stage >= ClMulInsert) begin
+          assert ((mul_trk_valid[stage] && !mul_trk_flushed[stage]) ==
+              (f_full_live[stage] || f_cl_live[stage-ClMulInsert]));
+          assert (!(f_full_live[stage] && f_cl_live[stage-ClMulInsert]));
+        end else assert ((mul_trk_valid[stage] && !mul_trk_flushed[stage]) == f_full_live[stage]);
+      end
+    end
+  end
+
+  // The issue contract MUL_RS's divide gate provides: a divide is presented
+  // only while the divider is idle.
+  always_comb begin
+    if (f_past_valid && i_rst_n) assume (!(is_div && i_rs_issue.valid) || div_idle);
+  end
+
+  // Divider flushed-tag discipline: once a flush squashes the watched divide,
+  // held or issuing, its tag does not appear on a valid DIV completion again
+  // until a new divide starts with the same tag value (a reallocated ROB
+  // entry). The proof tracks one arbitrary (anyconst) tag.
+  (* anyconst *) logic [TagW-1:0] f_watch_tag;
+  logic f_watch_squashed_now, f_watch_dead_q;
+  assign f_watch_squashed_now = ((!div_idle && div_tag_q == f_watch_tag) ||
+      (is_div && i_rs_issue.valid && i_rs_issue.rob_tag == f_watch_tag)) &&
+      (i_flush || (i_flush_en && is_younger(
+      f_watch_tag, i_flush_tag, i_rob_head_tag
+  )));
+  logic [TagW-1:0] f_started_tag;
+  always @(posedge i_clk) begin
+    if (!i_rst_n) f_watch_dead_q <= 1'b0;
+    else if (f_watch_squashed_now) f_watch_dead_q <= 1'b1;
+    else if (div_start && i_rs_issue.rob_tag == f_watch_tag) f_watch_dead_q <= 1'b0;
+    if (div_start && div_idle) f_started_tag <= i_rs_issue.rob_tag;
+  end
+
+  always @(posedge i_clk) begin
+    f_past_valid <= 1'b1;
+    if (!f_past_valid)
+      assume (!i_rst_n);
+      else assume (i_rst_n);
+    if (f_past_valid && i_rst_n) begin
+`ifndef F_MULDIV_ALIGNMENT
+      // Check FIFO credits separately from multiplier pipeline alignment.
+      assert (mul_total_occupancy <= 6'(MulFifoDepth));
+      // No live entry shifts into the stage a short multiply enters.
+      if (multiplier_valid_input && mul_is_short)
+        assert (mul_is_cl ? !mul_trk_valid[ClMulInsert-1] || mul_trk_flushed[ClMulInsert-1] :
+                !mul_trk_valid[WordMulInsert-1] || mul_trk_flushed[WordMulInsert-1]);
+      // Divider: busy until its result is taken, a completion carries the tag
+      // of the divide that started last, and a squashed divide never completes.
+      assert (o_div_busy == !div_idle);
+      assert (!o_div_fu_complete.valid || o_div_busy);
+      if ($past(i_rst_n) && $past(div_kill)) assert (div_idle);
+      if (!div_idle) assert (div_tag_q == f_started_tag);
+      if (f_watch_dead_q && !div_idle) assert (div_tag_q != f_watch_tag);
+      if (f_watch_dead_q && o_div_fu_complete.valid) assert (o_div_fu_complete.tag != f_watch_tag);
+`else
+      // Each surviving completion must select the matching multiplier's result.
+      assert (f_full_mul[MulPipeDepth-1] == multiplier_valid_output);
+      assert (f_word_mul[WordMulDepth-1] == word_mul_valid);
+      assert (f_cl_mul[ClMulDepth-1] == cl_valid);
+      if (mul_completing && mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_CL)
+        assert (mul_fifo_value_wr_data == cl_result);
+      if (mul_completing)
+        assert (mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_CL ? cl_valid :
+            SHORT_WORD_OPS && mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_SEXT_W ?
+            word_mul_valid : multiplier_valid_output);
+`endif
+      if (DIRECT_MUL) begin
+        assert (o_mul_fu_complete.valid == (f_full_live[MulPipeDepth-1] ||
+            f_word_live[WordMulDepth-1] || f_cl_live[ClMulDepth-1]));
+        if (f_full_live[MulPipeDepth-1]) begin
+          assert (o_mul_fu_complete.tag == f_full_tag[MulPipeDepth-1]);
+          case (f_full_rsel[MulPipeDepth-1])
+            MUL_SEL_HIGH:
+            assert (o_mul_fu_complete.value == riscv_pkg::FLEN'(mul_product[2*MulXlen-1:MulXlen]));
+            MUL_SEL_SEXT_W:
+            assert (o_mul_fu_complete.value == riscv_pkg::FLEN'($signed(mul_product[31:0])));
+            default: assert (o_mul_fu_complete.value == riscv_pkg::FLEN'(mul_product[MulXlen-1:0]));
+          endcase
+        end
+        if (f_word_live[WordMulDepth-1]) begin
+          assert (o_mul_fu_complete.tag == f_word_tag[WordMulDepth-1]);
+          assert (o_mul_fu_complete.value == riscv_pkg::FLEN'($signed(word_mul_product[31:0])));
+        end
+        if (f_cl_live[ClMulDepth-1]) begin
+          assert (o_mul_fu_complete.tag == f_cl_tag[ClMulDepth-1]);
+          assert (o_mul_fu_complete.value == riscv_pkg::FLEN'(cl_result));
+        end
+        if (o_mul_fu_complete.valid)
+          assert (!o_mul_fu_complete.exception && o_mul_fu_complete.fp_flags == '0);
+      end
+      cover (mul_completing && mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_SEXT_W);
+      cover (mul_completing && mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_CL);
+      cover (mul_is_short && mul_busy && mul_total_occupancy < 4);
+      cover (o_div_fu_complete.valid && !i_div_accepted);
+      cover (div_kill && !o_div_fu_complete.valid);
+      cover (multiplier_valid_input && o_div_busy);
+      if (SHORT_WORD_OPS && ClMulInsert > WordMulInsert) begin
+        // A MULW holds off a carry-less multiply for one cycle. The next cycle
+        // takes it, and their products leave the tail in consecutive cycles.
+        cover (mul_is_cl && mul_busy && mul_total_occupancy < 4 && f_word_live[0]);
+        cover (multiplier_valid_input && mul_is_cl && f_word_live[1]);
+        cover (f_cl_live[ClMulDepth-1] && $past(f_word_live[WordMulDepth-1]));
+      end
+    end
+  end
+`endif
+
+endmodule : baseline_int_muldiv_shim

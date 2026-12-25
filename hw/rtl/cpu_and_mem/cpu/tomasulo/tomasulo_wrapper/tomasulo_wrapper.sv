@@ -1683,7 +1683,9 @@ module tomasulo_wrapper #(
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] mul_shim_next_tag;
   riscv_pkg::fu_complete_t div_shim_out;  // shim DIV -> adapter
   riscv_pkg::fu_complete_t vcfg_shim_out;  // shim vector-config -> adapter
+  /* verilator lint_off UNUSEDSIGNAL */
   riscv_pkg::vcfg_record_t vcfg_shim_record;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic                    vcfg_adapter_result_pending;
   // mul/div_adapter_to_arbiter declared above (forward declaration)
   logic                    mul_adapter_result_pending;
@@ -4721,26 +4723,56 @@ module tomasulo_wrapper #(
         .i_rob_head_tag     (head_tag)
     );
     // Plain vectors: native Yosys drops the array dimension of a variable
-    // declared with a packed struct type.
-    logic [$bits(vcfg_shim_record)-1:0] vcfg_record_q[riscv_pkg::ReorderBufferDepth];
+    // declared with a packed struct type. Store the four Zvvm bits in a
+    // separate array only when ZvvmState is enabled so default builds add no
+    // storage.
+    localparam int unsigned VcfgBaseBits = 1 + 8 + 1 + 16 + 16;
+    logic [VcfgBaseBits-1:0] vcfg_record_q[riscv_pkg::ReorderBufferDepth];
     logic [riscv_pkg::ReorderBufferDepth-1:0] tag_is_vcfg_q;
+    logic [3:0] commit_zvvm;
     always_ff @(posedge i_clk) begin
-      if (vcfg_result_accepted) vcfg_record_q[vcfg_shim_record.tag] <= vcfg_shim_record;
+      if (vcfg_result_accepted)
+        vcfg_record_q[vcfg_shim_record.tag] <= {
+          vcfg_shim_record.vill,
+          vcfg_shim_record.vtype,
+          vcfg_shim_record.rs1_x0,
+          vcfg_shim_record.vlmax,
+          vcfg_shim_record.vl
+        };
       if (i_alloc_req.alloc_valid && o_alloc_resp.alloc_ready)
         tag_is_vcfg_q[o_alloc_resp.alloc_tag] <= i_alloc_req.is_vcfg;
       if (i_alloc_req_2.alloc_valid && o_alloc_resp_2.alloc_ready)
         tag_is_vcfg_q[o_alloc_resp_2.alloc_tag] <= i_alloc_req_2.is_vcfg;
     end
-    riscv_pkg::vcfg_record_t commit_record;
-    assign commit_record = vcfg_record_q[o_commit.tag];
+    if (riscv_pkg::ZvvmState) begin : gen_vcfg_zvvm
+      logic [3:0] vcfg_zvvm_q[riscv_pkg::ReorderBufferDepth];
+      always_ff @(posedge i_clk) begin
+        if (vcfg_result_accepted)
+          vcfg_zvvm_q[vcfg_shim_record.tag] <= {
+            vcfg_shim_record.written,
+            vcfg_shim_record.bs,
+            vcfg_shim_record.altfmt_a,
+            vcfg_shim_record.altfmt_b
+          };
+      end
+      assign commit_zvvm = vcfg_zvvm_q[o_commit.tag];
+    end else begin : gen_no_vcfg_zvvm
+      assign commit_zvvm = 4'b0;
+    end
+    logic [VcfgBaseBits-1:0] commit_base;
+    assign commit_base = vcfg_record_q[o_commit.tag];
     always_comb begin
       o_vcfg_commit.valid = o_commit.valid && tag_is_vcfg_q[o_commit.tag] && !o_commit.exception;
-      o_vcfg_commit.vill = commit_record.vill;
-      o_vcfg_commit.vtype = commit_record.vtype;
+      o_vcfg_commit.vill = commit_base[41];
+      o_vcfg_commit.vtype = commit_base[40:33];
+      o_vcfg_commit.written = commit_zvvm[3];
+      o_vcfg_commit.bs = commit_zvvm[2];
+      o_vcfg_commit.altfmt_a = commit_zvvm[1];
+      o_vcfg_commit.altfmt_b = commit_zvvm[0];
       // rd = x0 leaves dest_valid clear.
-      o_vcfg_commit.keep = commit_record.rs1_x0 && !o_commit.dest_valid && !commit_record.vill;
-      o_vcfg_commit.vlmax = commit_record.vlmax;
-      o_vcfg_commit.vl = commit_record.vl;
+      o_vcfg_commit.keep = commit_base[32] && !o_commit.dest_valid && !commit_base[41];
+      o_vcfg_commit.vlmax = commit_base[31:16];
+      o_vcfg_commit.vl = commit_base[15:0];
     end
   end else begin : gen_no_vcfg_path
     assign vcfg_adapter_to_arbiter = '0;

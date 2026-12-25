@@ -292,6 +292,7 @@ module perf_csr_half_test_harness #(
         .i_dret_taken('0),
         .o_vec_vl(),
         .o_vec_vtype(),
+        .o_vec_altfmt(),
         .o_vec_vstart(),
         .o_vec_vxrm(),
         .i_vtox_commit(1'b0),

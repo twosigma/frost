@@ -552,6 +552,37 @@ while `FROST_VECTOR_BF16_ROLLING=1` stays unpublished until separately
 qualified. These extensions use the existing FP and vector CSRs and have no
 separate misa bit.
 
+## Integrated Matrix Extension switches and `vtype` state
+
+Four numeric compilation switches control the Integrated Matrix Extension
+(`Zvvm` 0.9.0) across the RTL build. Each switch accepts only the literal `0`
+or `1` and defaults to `0`.
+
+| Switch | Default | Effect |
+| --- | --- | --- |
+| `FROST_VECTOR_ZVVM_STATE` | 0 | Enables the upper `vtype` fields (`lambda`, `bs`, `altfmt_A`, `altfmt_B`) without decoding matrix or tile instructions |
+| `FROST_VECTOR_ZVVM_TILE` | 0 | Tile load and store instructions (`Zvvmtls`, `Zvvmttls`); rejected at elaboration while unimplemented |
+| `FROST_VECTOR_ZVVM_INT` | 0 | Integer matrix multiply-accumulate (`Zvvi16i32mm`, `Zvvi8i32mm`, `Zvvi4i32mm`); rejected at elaboration while unimplemented |
+| `FROST_VECTOR_ZVVM_BF16` | 0 | BF16 matrix multiply-accumulate (`Zvvbf16fp32mm`); rejected at elaboration while unimplemented |
+
+Elaboration of `cpu_ooo` fails if a switch is neither `0` nor `1`, if any
+switch is `1` with `VECTOR=0` or a `VLEN` other than `128` or `256`, or if a
+datapath switch is `1` while its `riscv_pkg::ZvvmLanded` bit is `0`. With all
+four switches at `0`, `VLEN=512` elaborates without restriction. The switches
+are independent of packed-dot and scalar/vector BF16 switches, and no matrix
+extension is advertised in `misa`, the device tree, or target manifests.
+
+When `riscv_pkg::ZvvmState` is `1`, `vsetvl` accepts bits `62:57` of `rs2`,
+while bit `63` and bits `56:8` (including bit `8`) set `vill`. `csr_file`
+stores `bs` (`vtype[59]`), `altfmt_A` (`vtype[58]`), and `altfmt_B`
+(`vtype[57]`): reset and `vill` clear them, legal `vsetvl` loads them, and
+legal `vsetvli`/`vsetivli` keep them. `vtype[62:60]` decodes the single
+supported `lambda` per legal SEW (`4`, `2`, `1`, `1` for SEW `8`, `16`, `32`,
+`64`, encoded as `3`, `2`, `1`, `1`, or `0` when `vill` is set). `csr_file`
+exports `{altfmt_B, altfmt_A}` on `o_vec_altfmt`. `vec_vtype_tracker` tracks
+only `{vill, vtype[7:0]}`. `fpga/common/zvvm.py` and `verif/models/zvvm_ref.py`
+provide the shared settings, option oracle, and bit-exact reference.
+
 ## Packed byte dot products
 
 The vector build enables the packed 4x8-bit dot products by default. The

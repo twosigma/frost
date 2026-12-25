@@ -15,14 +15,22 @@
 """Check the combinational vset result before the CSR file applies rd=x0."""
 
 import os
+import sys
 from collections.abc import Iterator
 from fractions import Fraction
+from pathlib import Path
 from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
 
-from ..tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from fpga.common.zvvm import Profile as ZvvmProfile  # noqa: E402
+
+from ..tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum  # noqa: E402
 
 # The reserved LMUL code has no capacity. Fractional groups require
 # SEW <= LMUL * ELEN regardless of the implementation's VLEN.
@@ -30,11 +38,18 @@ LMUL = (1, 2, 4, 8, 0, Fraction(1, 8), Fraction(1, 4), Fraction(1, 2))
 TYPE_BITS = {"VSETVLI": 11, "VSETIVLI": 10, "VSETVL": 64}
 
 
-def capacity(vlen: int, vtype: int) -> int:
+def capacity(
+    vlen: int, vtype: int, zvvm_state: bool = False, op: str = "VSETVLI"
+) -> int:
     """Compute VLMAX with rational register sizes, or zero for vill."""
+    reserved_mask = (
+        ((1 << 63) | (((1 << 49) - 1) << 8))
+        if (zvvm_state and op == "VSETVL")
+        else ~0xFF
+    )
     sew = 8 << ((vtype >> 3) & 7)
     group = LMUL[vtype & 7]
-    if vtype >= 256 or sew > 64 or sew > 64 * group:
+    if (vtype & reserved_mask) or sew > 64 or sew > 64 * group:
         return 0
     return int((vlen * group) // sew)
 
@@ -67,13 +82,19 @@ async def configuration_matrix(dut: Any) -> None:
     vlen = int(os.environ["FROST_TEST_VLEN"])
     ops = _parse_instr_op_enum()
     negative = os.environ.get("FROST_VECTOR_NEGATIVE_CONTROL") == "1"
+    zvvm_state = ZvvmProfile.from_runner(
+        os.environ,
+        os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""),
+        vector=True,
+        vlen=vlen,
+    ).has_state
     for op, bits in TYPE_BITS.items():
         dut.i_op.value = ops[op]
         legal = set()
         checked = 0
         types = [*range(256), *(0xC0 | (1 << bit) for bit in range(8, bits))]
         for vtype in types:
-            limit = capacity(vlen, vtype)
+            limit = capacity(vlen, vtype, zvvm_state=zvvm_state, op=op)
             if limit:
                 legal.add(vtype)
             # Both bits 31:30 belong to the opcode for the immediate AVL.
@@ -86,9 +107,14 @@ async def configuration_matrix(dut: Any) -> None:
                 dut.i_avl.value = data
                 x0 = op != "VSETIVLI" and field == 0
                 avl = field if op == "VSETIVLI" else data
+                written = int(zvvm_state and op == "VSETVL" and limit != 0)
                 expected = (
                     limit == 0,
-                    vtype if limit else 0,
+                    (vtype & 0xFF) if limit else 0,
+                    written,
+                    ((vtype >> 59) & 1) if written else 0,
+                    ((vtype >> 58) & 1) if written else 0,
+                    ((vtype >> 57) & 1) if written else 0,
                     x0,
                     limit,
                     limit if x0 else min(avl, limit),
@@ -97,6 +123,10 @@ async def configuration_matrix(dut: Any) -> None:
                 actual = (
                     int(dut.o_vill.value) ^ int(negative and vtype >= 256),
                     int(dut.o_vtype.value),
+                    int(dut.o_written.value),
+                    int(dut.o_bs.value),
+                    int(dut.o_altfmt_a.value),
+                    int(dut.o_altfmt_b.value),
                     int(dut.o_rs1_x0.value),
                     int(dut.o_vlmax.value),
                     int(dut.o_vl.value),
@@ -111,9 +141,40 @@ async def configuration_matrix(dut: Any) -> None:
                     expected,
                 )
                 checked += 1
-        # Four integral groups at each SEW and three fractional stair steps.
-        assert len(legal) == 4 * (4 * 4 + 3 + 2 + 1)
+        # Four integral groups at each SEW and three fractional stair steps;
+        # ZvvmState adds bits 57..62 on vsetvl (88 off vs 94 on).
+        expected_legal = 4 * (4 * 4 + 3 + 2 + 1) + (
+            6 if (zvvm_state and op == "VSETVL") else 0
+        )
+        assert len(legal) == expected_legal
         assert checked == (256 + bits - 8) * (32 if op == "VSETIVLI" else 14)
         dut._log.info(
-            "%s VLEN=%d checked=%d legal types=%d", op, vlen, checked, len(legal)
+            "%s VLEN=%d zvvm=%d checked=%d legal types=%d",
+            op,
+            vlen,
+            int(zvvm_state),
+            checked,
+            len(legal),
         )
+    if zvvm_state:
+        dut.i_op.value = ops["VSETVL"]
+        dut.i_imm.value = 0x81F
+        dut.i_rs1_field.value = 31
+        dut.i_avl.value = 8
+        for vtype, want_vill, want_bs, want_a, want_b in (
+            (0x6C00000000000010, 0, 1, 1, 0),
+            (0x0600000000000010, 0, 0, 1, 1),
+            (0x7E00000000000000, 0, 1, 1, 1),
+            (0x4000000000000110, 1, 0, 0, 0),
+            (0x4100000000000010, 1, 0, 0, 0),
+            (0xC000000000000010, 1, 0, 0, 0),
+        ):
+            dut.i_vtype.value = vtype
+            await Timer(1, unit="ns")
+            assert (
+                int(dut.o_vill.value),
+                int(dut.o_written.value),
+                int(dut.o_bs.value),
+                int(dut.o_altfmt_a.value),
+                int(dut.o_altfmt_b.value),
+            ) == (want_vill, 1 - want_vill, want_bs, want_a, want_b), hex(vtype)

@@ -1213,7 +1213,9 @@ if {$step eq "synth"} {
                             FROST_VECTOR_ZVFBFWMA 1 FROST_VECTOR_BF16_ROLLING 0
                             FROST_VECTOR_ZVFH 1 FROST_DOT_FP_PAIR 0
                             FROST_VEC_EARLY_LOAD 0 FROST_VEC_STRIDE_SPAN 0
-                            FROST_VEC_FAST_TURN 0 FROST_VEC_SUM_UNIT 0} {
+                            FROST_VEC_FAST_TURN 0 FROST_VEC_SUM_UNIT 0
+                            FROST_VECTOR_ZVVM_STATE 0 FROST_VECTOR_ZVVM_TILE 0
+                            FROST_VECTOR_ZVVM_INT 0 FROST_VECTOR_ZVVM_BF16 0} {
         set value $default
         if {[info exists ::env($name)]} {
             set value $::env($name)

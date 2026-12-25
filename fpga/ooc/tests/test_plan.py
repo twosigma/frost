@@ -136,6 +136,10 @@ def test_options_match_the_board_build():
         "FROST_VEC_STRIDE_SPAN",
         "FROST_VEC_FAST_TURN",
         "FROST_VEC_SUM_UNIT",
+        "FROST_VECTOR_ZVVM_STATE",
+        "FROST_VECTOR_ZVVM_TILE",
+        "FROST_VECTOR_ZVVM_INT",
+        "FROST_VECTOR_ZVVM_BF16",
     ]
     assert sorted([*macros, *other]) == sorted(FP_SWITCHES)
     for level, rolling in ((0, None), (1, None), (1, 1), (2, 0), (2, 1)):

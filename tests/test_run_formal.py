@@ -5652,6 +5652,40 @@ FORMAL_TARGETS = [
         tasks=(),
         local_tasks=("pair_first_bmc", "pair_last_bmc"),
     ),
+    # Local Zvvm 0.9.0 vtype-state and decode-predicate checks.
+    FormalTarget(
+        "zvvm_off_equiv.sby",
+        "Option-off equivalence of vector config, tracker, shim, CSR and decode across VLEN 128/256/512",
+        tasks=(),
+        local_tasks=(
+            "zvvm_off_v128_bmc",
+            "zvvm_off_v128_prove",
+            "zvvm_off_v128_cover",
+            "zvvm_off_v256_bmc",
+            "zvvm_off_v256_prove",
+            "zvvm_off_v256_cover",
+            "zvvm_off_v512_bmc",
+            "zvvm_off_v512_prove",
+            "zvvm_off_v512_cover",
+            "zvvm_zero_v256_prove",
+            "zvvm_zero_v512_prove",
+        ),
+    ),
+    FormalTarget(
+        "zvvm_decode_equiv.sby",
+        "Zvvm 0.9.0 decode predicates, legality oracles, unlanded trap guarantee and vtype state",
+        tasks=(),
+        local_tasks=(
+            "zvvm_decode_off_prove",
+            "zvvm_decode_off_cover",
+            "zvvm_decode_on_prove",
+            "zvvm_decode_on_cover",
+            "zvvm_state_v128_prove",
+            "zvvm_state_v128_cover",
+            "zvvm_state_v256_prove",
+            "zvvm_state_v256_cover",
+        ),
+    ),
 ]
 
 # Producer contracts and vector traffic. These checks run only with an explicit --target.
@@ -10987,6 +11021,25 @@ SBY_TASKS = [
     ("rolling_cover", "Reachability with register groups read ahead"),
     ("memory_bmc", "Vector loads and stores beside FP contexts, 20 frames"),
     ("memory_cover", "Reachability of loads and stores beside FP contexts"),
+    ("zvvm_off_v128_bmc", "Zvvm off VLEN 128 bounded equivalence checks"),
+    ("zvvm_off_v128_prove", "Zvvm off VLEN 128 induction equivalence checks"),
+    ("zvvm_off_v128_cover", "Zvvm off VLEN 128 reachability"),
+    ("zvvm_off_v256_bmc", "Zvvm off VLEN 256 bounded equivalence checks"),
+    ("zvvm_off_v256_prove", "Zvvm off VLEN 256 induction equivalence checks"),
+    ("zvvm_off_v256_cover", "Zvvm off VLEN 256 reachability"),
+    ("zvvm_off_v512_bmc", "Zvvm off VLEN 512 bounded equivalence checks"),
+    ("zvvm_off_v512_prove", "Zvvm off VLEN 512 induction equivalence checks"),
+    ("zvvm_off_v512_cover", "Zvvm off VLEN 512 reachability"),
+    ("zvvm_zero_v256_prove", "Zvvm explicit-zero VLEN 256 induction equivalence"),
+    ("zvvm_zero_v512_prove", "Zvvm explicit-zero VLEN 512 induction equivalence"),
+    ("zvvm_decode_off_prove", "Zvvm decode predicates and legality with switches off"),
+    ("zvvm_decode_off_cover", "Zvvm decode predicates and legality reachability (off)"),
+    ("zvvm_decode_on_prove", "Zvvm decode predicates and trap guarantee with STATE=1"),
+    ("zvvm_decode_on_cover", "Zvvm decode predicates reachability with STATE=1"),
+    ("zvvm_state_v128_prove", "Zvvm vtype state induction at VLEN 128"),
+    ("zvvm_state_v128_cover", "Zvvm vtype state reachability at VLEN 128"),
+    ("zvvm_state_v256_prove", "Zvvm vtype state induction at VLEN 256"),
+    ("zvvm_state_v256_cover", "Zvvm vtype state reachability at VLEN 256"),
 ]
 
 # The BF16 profile matrix is local until its bounds and run budgets are established.

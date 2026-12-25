@@ -1028,6 +1028,7 @@ def test_flow_accepts_option_defines(tmp_path, options):
         (6, {"rolling": 1}, ["FROST_VEC_FP_ROLLING=1"] * 2, "floating-point options"),
         (6, {"dot_pair": 1}, ["FROST_DOT_FP_PAIR"], "floating-point options"),
         (6, {}, ["FROST_VECTOR_ZVFH=0"], "floating-point options"),
+        (6, {}, ["FROST_VECTOR_ZVVM_STATE=1"], "floating-point options"),
         (6, {"bf16": 1}, ["FROST_VECTOR_ZVFBFMIN=1"], "floating-point options"),
         (4, {"rolling": 1}, ["FROST_VEC_FP_ROLLING=1"], "h6 option on other top"),
     ],

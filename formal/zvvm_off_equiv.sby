@@ -1,0 +1,66 @@
+[tasks]
+zvvm_off_v128_bmc bmc_mode run_v128_absent
+zvvm_off_v128_prove prove_mode induct_v128_absent
+zvvm_off_v128_cover cover_mode run_v128_absent
+zvvm_off_v256_bmc bmc_mode run_v256_absent
+zvvm_off_v256_prove prove_mode induct_v256_absent
+zvvm_off_v256_cover cover_mode run_v256_absent
+zvvm_off_v512_bmc bmc_mode run_v512_absent
+zvvm_off_v512_prove prove_mode induct_v512_absent
+zvvm_off_v512_cover cover_mode run_v512_absent
+zvvm_zero_v256_prove prove_mode induct_v256_zero
+zvvm_zero_v512_prove prove_mode induct_v512_zero
+
+[options]
+bmc_mode: mode bmc
+bmc_mode: depth 6
+prove_mode: mode prove
+prove_mode: depth 2
+cover_mode: mode cover
+cover_mode: depth 6
+timeout 600
+
+[engines]
+bmc_mode: smtbmc boolector
+prove_mode: smtbmc --nopresat boolector -- --noincr
+cover_mode: smtbmc boolector
+
+[script]
+prove_mode: read_verilog -formal initial_state.v
+run_v128_absent: read_slang --single-unit --top zvvm_off_equiv -DSYNTHESIS -GVLEN=128 -GINDUCTION=0 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv vec_cfg_unit.sv vec_vtype_tracker.sv int_muldiv_shim.sv csr_file.sv instr_decoder.sv vec_arith_legality.sv baseline_vec_cfg_unit.sv baseline_vec_vtype_tracker.sv baseline_int_muldiv_shim.sv baseline_csr_file.sv zvvm_off_equiv.sv
+induct_v128_absent: read_slang --single-unit --top zvvm_off_equiv -DSYNTHESIS -GVLEN=128 -GINDUCTION=1 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv vec_cfg_unit.sv vec_vtype_tracker.sv int_muldiv_shim.sv csr_file.sv instr_decoder.sv vec_arith_legality.sv baseline_vec_cfg_unit.sv baseline_vec_vtype_tracker.sv baseline_int_muldiv_shim.sv baseline_csr_file.sv zvvm_off_equiv.sv
+run_v256_absent: read_slang --single-unit --top zvvm_off_equiv -DSYNTHESIS -GVLEN=256 -GINDUCTION=0 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv vec_cfg_unit.sv vec_vtype_tracker.sv int_muldiv_shim.sv csr_file.sv instr_decoder.sv vec_arith_legality.sv baseline_vec_cfg_unit.sv baseline_vec_vtype_tracker.sv baseline_int_muldiv_shim.sv baseline_csr_file.sv zvvm_off_equiv.sv
+induct_v256_absent: read_slang --single-unit --top zvvm_off_equiv -DSYNTHESIS -GVLEN=256 -GINDUCTION=1 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv vec_cfg_unit.sv vec_vtype_tracker.sv int_muldiv_shim.sv csr_file.sv instr_decoder.sv vec_arith_legality.sv baseline_vec_cfg_unit.sv baseline_vec_vtype_tracker.sv baseline_int_muldiv_shim.sv baseline_csr_file.sv zvvm_off_equiv.sv
+run_v512_absent: read_slang --single-unit --top zvvm_off_equiv -DSYNTHESIS -GVLEN=512 -GINDUCTION=0 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv vec_cfg_unit.sv vec_vtype_tracker.sv int_muldiv_shim.sv csr_file.sv instr_decoder.sv vec_arith_legality.sv baseline_vec_cfg_unit.sv baseline_vec_vtype_tracker.sv baseline_int_muldiv_shim.sv baseline_csr_file.sv zvvm_off_equiv.sv
+induct_v512_absent: read_slang --single-unit --top zvvm_off_equiv -DSYNTHESIS -GVLEN=512 -GINDUCTION=1 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv vec_cfg_unit.sv vec_vtype_tracker.sv int_muldiv_shim.sv csr_file.sv instr_decoder.sv vec_arith_legality.sv baseline_vec_cfg_unit.sv baseline_vec_vtype_tracker.sv baseline_int_muldiv_shim.sv baseline_csr_file.sv zvvm_off_equiv.sv
+induct_v256_zero: read_slang --single-unit --top zvvm_off_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=0 -DFROST_VECTOR_ZVVM_TILE=0 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0 -GVLEN=256 -GINDUCTION=1 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv vec_cfg_unit.sv vec_vtype_tracker.sv int_muldiv_shim.sv csr_file.sv instr_decoder.sv vec_arith_legality.sv baseline_vec_cfg_unit.sv baseline_vec_vtype_tracker.sv baseline_int_muldiv_shim.sv baseline_csr_file.sv zvvm_off_equiv.sv
+induct_v512_zero: read_slang --single-unit --top zvvm_off_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=0 -DFROST_VECTOR_ZVVM_TILE=0 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0 -GVLEN=512 -GINDUCTION=1 riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv vec_cfg_unit.sv vec_vtype_tracker.sv int_muldiv_shim.sv csr_file.sv instr_decoder.sv vec_arith_legality.sv baseline_vec_cfg_unit.sv baseline_vec_vtype_tracker.sv baseline_int_muldiv_shim.sv baseline_csr_file.sv zvvm_off_equiv.sv
+hierarchy -top zvvm_off_equiv
+script free_undefined.ys
+prep -top zvvm_off_equiv -flatten
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+prove_mode: memory_map -keepdc
+prove_mode: opt -noff -keepdc
+prove_mode: opt_clean
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vtype_tracker.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
+../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv
+../hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv
+zvvm_reference/baseline_vec_cfg_unit.sv
+zvvm_reference/baseline_vec_vtype_tracker.sv
+zvvm_reference/baseline_int_muldiv_shim.sv
+zvvm_reference/baseline_csr_file.sv
+zvvm_off_equiv.sv
+initial_state.v
+free_undefined.ys

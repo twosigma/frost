@@ -1,0 +1,58 @@
+[tasks]
+zvvm_decode_off_prove decode_prove off_cfg
+zvvm_decode_off_cover decode_cover off_cfg
+zvvm_decode_on_prove decode_prove on_cfg
+zvvm_decode_on_cover decode_cover on_cfg
+zvvm_state_v128_prove state_prove state_v128
+zvvm_state_v128_cover state_cover state_v128
+zvvm_state_v256_prove state_prove state_v256
+zvvm_state_v256_cover state_cover state_v256
+
+[options]
+decode_prove: mode prove
+decode_prove: depth 1
+decode_cover: mode cover
+decode_cover: depth 1
+state_prove: mode prove
+state_prove: depth 2
+state_cover: mode cover
+state_cover: depth 8
+timeout 600
+
+[engines]
+decode_prove: smtbmc boolector
+decode_cover: smtbmc boolector
+state_prove: smtbmc --nopresat boolector -- --noincr
+state_cover: smtbmc boolector
+
+[script]
+state_prove: read_verilog -formal initial_state.v
+state_cover: read_verilog -formal initial_state.v
+off_cfg: read_slang --single-unit --top zvvm_decode_equiv -DSYNTHESIS riscv_pkg.sv instr_decoder.sv zvvm_decode_equiv.sv
+on_cfg: read_slang --single-unit --top zvvm_decode_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 riscv_pkg.sv instr_decoder.sv zvvm_decode_equiv.sv
+state_v128: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 -GVLEN=128 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
+state_v256: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 -GVLEN=256 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
+off_cfg: hierarchy -top zvvm_decode_equiv
+on_cfg: hierarchy -top zvvm_decode_equiv
+state_v128: hierarchy -top zvvm_state_equiv
+state_v256: hierarchy -top zvvm_state_equiv
+script free_undefined.ys
+off_cfg: prep -top zvvm_decode_equiv -flatten
+on_cfg: prep -top zvvm_decode_equiv -flatten
+state_v128: prep -top zvvm_state_equiv -flatten
+state_v256: prep -top zvvm_state_equiv -flatten
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+state_prove: memory_map -keepdc
+state_prove: opt -noff -keepdc
+state_prove: opt_clean
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vtype_tracker.sv
+../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv
+zvvm_decode_equiv.sv
+initial_state.v
+free_undefined.ys
