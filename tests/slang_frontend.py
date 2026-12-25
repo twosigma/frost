@@ -26,8 +26,10 @@ an elaboration check, not a replay of SymbiYosys transformations or solvers.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import fnmatch
 import json
+import os
 import re
 import shlex
 import shutil
@@ -642,6 +644,18 @@ def profile_top_cases(top: str, root: Path = ROOT) -> list[SlangCase]:
     ]
 
 
+def _parallel_workers(limit: int = 4) -> int:
+    """Return bounded worker count for independent read-only frontend checks."""
+    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return min(limit, int(raw))
+    cpus = os.cpu_count() or 1
+    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
+    if env_cores.isdigit() and int(env_cores) >= 1:
+        cpus = min(cpus, int(env_cores))
+    return max(1, min(limit, cpus))
+
+
 def check(
     *,
     patterns: list[str] | None = None,
@@ -649,6 +663,7 @@ def check(
     lower: bool = False,
     extra_defines: Sequence[str] | None = None,
     top: str | None = None,
+    workers: int | None = None,
 ) -> int:
     """Run selected cases; missing Yosys/read_slang is a hard failure."""
     yosys = shutil.which("yosys")
@@ -676,12 +691,15 @@ def check(
         raise ValueError("no slang cases selected")
     if extra_defines:
         cases = [apply_extra_defines(case, extra_defines) for case in cases]
-    results = []
-    for case in cases:
-        result = run_case(case, yosys)
-        results.append(result)
+    max_workers = _parallel_workers(4) if workers is None else max(1, workers)
+    if max_workers > 1 and len(cases) > 1:
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(cases))) as pool:
+            results = list(pool.map(lambda c: run_case(c, yosys), cases))
+    else:
+        results = [run_case(case, yosys) for case in cases]
+    for result in results:
         if result["returncode"] or result["errors"]:
-            print(f"{case.name}: FAILED", flush=True)
+            print(f"{result['name']}: FAILED", flush=True)
             print("\n".join(result["errors"]), flush=True)
     if report:
         report.write_text(json.dumps(results, indent=2) + "\n")
