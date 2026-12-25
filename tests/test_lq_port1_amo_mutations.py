@@ -14,9 +14,9 @@
 
 """Check that the load-queue port-1 AMO exclusivity proof rejects broken fences."""
 
+import re
 import shutil
 import subprocess
-from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -57,6 +57,27 @@ MUTATIONS: dict[str, Mutation] = {
         "          older_amo_dep_d[i][j] = 1'b0;",
     ),
 }
+
+
+_ENGINE_ASSERT_RE = re.compile(
+    r"(?:^|\]\s+)engine_\d+(?:\.\w+)?:\s+##\s+[0-9:]+\s+"
+    r"Assert failed in ([^:]+): (\S+)(?: \((\S+)\))?"
+    r"(?:\s+\(step \d+\))?(?:\s+\[failed before\])?\s*$"
+)
+_SUMMARY_ASSERT_RE = re.compile(r"(?:^|\]\s+)summary:\s+failed assertion (\S+) at \S+")
+
+
+def _failed_assertions(output: str) -> set[str]:
+    """Return full hierarchical names of failed assertions from an SBY log."""
+    failed: set[str] = set()
+    for line in output.splitlines():
+        if match := _ENGINE_ASSERT_RE.search(line):
+            path = match.group(1).strip()
+            cell = (match.group(3) or match.group(2)).lstrip("\\")
+            failed.add(f"{path}.{cell}")
+        elif match := _SUMMARY_ASSERT_RE.search(line):
+            failed.add(match.group(1))
+    return failed
 
 
 def _replace_once(text: str, old: str, new: str) -> str:
@@ -123,11 +144,11 @@ def test_lq_port1_amo_exclusive_rejects_fault(tmp_path: Path, case: str) -> None
             timeout=MUTATION_TIMEOUT_S,
             check=False,
         )
-    with logfile.open(encoding="utf-8") as log:
-        tail = "".join(deque(log, maxlen=60))
+    output = logfile.read_text(encoding="utf-8")
+    tail = "\n".join(output.splitlines()[-60:])
     assert result.returncode == 2 and "DONE (FAIL, rc=2)" in tail, tail
-    failures = [line for line in tail.splitlines() if "failed assertion " in line]
-    assert any(".p_amo_port1_exclusive at " in line for line in failures), tail
+    failed_leaves = {name.rsplit(".", 1)[-1] for name in _failed_assertions(output)}
+    assert "p_amo_port1_exclusive" in failed_leaves, tail
     assert (run / "engine_0/trace.yw").stat().st_size > 0
 
 
@@ -156,7 +177,10 @@ def test_lq_port1_amo_prove_rejects_dropped_fence(tmp_path: Path) -> None:
             timeout=MUTATION_TIMEOUT_S,
             check=False,
         )
-    with logfile.open(encoding="utf-8") as log:
-        tail = "".join(deque(log, maxlen=60))
+    output = logfile.read_text(encoding="utf-8")
+    tail = "\n".join(output.splitlines()[-60:])
     assert result.returncode != 0 and "DONE (PASS," not in tail, tail
-    assert "failed assertion load_queue.p_amo_port1_" in tail, tail
+    assert any(
+        name.startswith("load_queue.p_amo_port1_")
+        for name in _failed_assertions(output)
+    ), tail
