@@ -55,8 +55,9 @@ FP_SYMBOLS = FP_ENTRIES | {
     "gemm_f32_tile4",
     "softmax_f32_group16_n64",
 }
-OVERRIDDEN_ENTRIES = STRING_ENTRIES | FP_ENTRIES
-MOVED_SYMBOLS = STRINGS | FP_SYMBOLS
+SHORT_ENTRIES = {"sum_v", "max_v", "set_v", "stride_v", "mac_i16_v"}
+OVERRIDDEN_ENTRIES = STRING_ENTRIES | FP_ENTRIES | SHORT_ENTRIES
+MOVED_SYMBOLS = STRINGS | FP_SYMBOLS | SHORT_ENTRIES
 RETAINED_STRINGS = {name + "_layout" for name in OVERRIDDEN_ENTRIES}
 UPDATED_KERNELS = {
     "dot_i8",
@@ -199,6 +200,7 @@ def check(reference: Path, candidate: Path) -> dict:
     for section_name, symbols_set, message in (
         (".text.vstr_early", STRINGS, "string entry outside appended section"),
         (".text.vdot_acc2", FP_SYMBOLS, "FP entry outside appended section"),
+        (".text.vdot_acc2", SHORT_ENTRIES, "short entry outside appended section"),
     ):
         sec_start, _, sec_size = new_sections[section_name]
         for name in sorted(symbols_set):
@@ -208,7 +210,16 @@ def check(reference: Path, candidate: Path) -> dict:
             if name in OVERRIDDEN_ENTRIES:
                 expected = old.get(name + "_layout", old[name])[0][0]
                 if new.get(name + "_layout", [(None,)])[0][0] != expected:
-                    failures.append(f"original string slot moved: {name}")
+                    failures.append(f"original callback slot moved: {name}")
+                if name in SHORT_ENTRIES:
+                    alias = name + "_layout"
+                    addr, size, _ = old.get(alias, old[name])[0]
+                    if new.get(alias, [(None, None)])[0][:2] != (addr, size):
+                        failures.append(f"retained callback size changed: {name}")
+                    elif contents(before, old_sections, addr, size) != contents(
+                        after, new_sections, addr, size
+                    ):
+                        failures.append(f"retained callback changed: {name}")
     unchanged = 0
     for name, values in old.items():
         if name in MOVED_SYMBOLS | RETAINED_STRINGS or name == "bench_workloads":

@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from math import ceil
@@ -41,7 +42,7 @@ from ci_sim_models import (
     DOWNLOAD_TIMEOUT_SECONDS,
     DOWNLOAD_WORKERS,
 )
-from ci_sim_plan import plan, registry_tests
+from ci_sim_plan import compile_keyword_matcher, plan, registry_tests
 from ci_verilator import (
     FETCH_BRAM,
     HOSTED_SECONDS_FILE,
@@ -195,32 +196,35 @@ def _program_shards(
     rows: list[dict[str, Any]], nodes_by_program: dict[str, str]
 ) -> list[ProgramShard]:
     shards = []
+    mark_sets = (
+        frozenset({"cocotb", "cocotb_real_program", "slow"}),
+        frozenset({"cocotb", "cocotb_real_program", "slow", "coremark_pro"}),
+    )
     for combo in rows:
         tier, shard = combo["mem_config"], combo["shard"]
         if not shard["name"].startswith(SHARD_TITLE_PREFIX):
             continue
-        keyword_filter = Expression.compile(shard_filter(shard, tier))
+        keyword_match = compile_keyword_matcher(shard_filter(shard, tier))
         marker_filter = Expression.compile(shard["pytest_mark"])
-        selected = set()
-        for name, node in nodes_by_program.items():
-            marks = {"cocotb", "cocotb_real_program", "slow"}
-            if name in COREMARK_PRO_TESTS:
-                marks.add("coremark_pro")
 
-            def matches_mark(mark: str, /, **kwargs: str | int | bool | None) -> bool:
+        def _make_mark_matcher(
+            mark_set: frozenset[str],
+        ) -> Callable[..., bool]:
+            def _matches(mark: str, **kwargs: str | int | bool | None) -> bool:
                 assert not kwargs
-                return mark in marks
+                return mark in mark_set
 
-            def matches_keyword(
-                keyword: str, /, **kwargs: str | int | bool | None
-            ) -> bool:
-                assert not kwargs
-                return keyword.casefold() in node
+            return _matches
 
-            if marker_filter.evaluate(matches_mark) and (
-                keyword_filter.evaluate(matches_keyword)
-            ):
-                selected.add(name)
+        mark_ok_by_coremark = {
+            False: marker_filter.evaluate(_make_mark_matcher(mark_sets[0])),
+            True: marker_filter.evaluate(_make_mark_matcher(mark_sets[1])),
+        }
+        selected = {
+            name
+            for name, node in nodes_by_program.items()
+            if mark_ok_by_coremark[name in COREMARK_PRO_TESTS] and keyword_match(node)
+        }
         shards.append(
             ProgramShard(
                 shard["name"].removeprefix(SHARD_TITLE_PREFIX).removesuffix(")"),
@@ -1645,12 +1649,14 @@ def _owners(shards: list[ProgramShard], tier: str, key: str) -> list[str]:
 
 @pytest.mark.parametrize("key", PROFILE_LIMITS)
 def test_profile_program_exclusion_and_inclusion_are_both_required(
-    key: str, program_nodes: dict[str, str]
+    key: str,
+    program_nodes: dict[str, str],
+    real_program_shards: list[ProgramShard],
 ) -> None:
     """A missing complement exclusion runs a program twice and a missing inclusion never."""
-    rows = copy.deepcopy(job_matrix(coverage_only=False)["include"])
     for tier in ("bram", "ddr"):
-        assert _owners(_program_shards(rows, program_nodes), tier, key) == [RVA23_SHARD]
+        assert _owners(real_program_shards, tier, key) == [RVA23_SHARD]
+    rows = copy.deepcopy(job_matrix(coverage_only=False)["include"])
     term = f"[{key}] or "
     # Both tiers share one shard definition; edit each definition once.
     complement = {
@@ -1662,10 +1668,9 @@ def test_profile_program_exclusion_and_inclusion_are_both_required(
     for shard in complement.values():
         assert term in shard["pytest_filter"]
         shard["pytest_filter"] = shard["pytest_filter"].replace(term, "")
+    without_excl = _program_shards(rows, program_nodes)
     for tier in ("bram", "ddr"):
-        assert _owners(_program_shards(rows, program_nodes), tier, key) == sorted(
-            [RVA23_SHARD, COMPLEMENT]
-        )
+        assert _owners(without_excl, tier, key) == sorted([RVA23_SHARD, COMPLEMENT])
     rows = copy.deepcopy(job_matrix(coverage_only=False)["include"])
     profile = {
         id(row["shard"]): row["shard"]
@@ -1677,8 +1682,9 @@ def test_profile_program_exclusion_and_inclusion_are_both_required(
         assert f" or [{key}]" in shard["pytest_filter"]
         shard["pytest_filter"] = shard["pytest_filter"].replace(f" or [{key}]", "")
     # The complement still excludes the key, so no job would run it.
+    without_incl = _program_shards(rows, program_nodes)
     for tier in ("bram", "ddr"):
-        assert _owners(_program_shards(rows, program_nodes), tier, key) == []
+        assert _owners(without_incl, tier, key) == []
 
 
 def test_rva23_plan_is_the_scheduler_bound_and_rejects_an_oversized_case(

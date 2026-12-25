@@ -56,34 +56,25 @@ bulk:
 VSTR_EARLY void strchr_v(void)
 {
     register unsigned long first __asm__("a5");
-    register unsigned long result __asm__("a0");
-    register unsigned long out_base __asm__("a4");
-    /* Prepare the output address alongside the input load. The shared store
-     * and return fit within the first fetch line for hits and empty inputs. */
-    __asm__ goto(".Lvstr_search_in%=: auipc a5, %%pcrel_hi(vstr_text)\n\t"
-                 ".Lvstr_search_out_base: auipc a4, %%pcrel_hi(vstr_output)\n\t"
+    /* These buffers are separate; start the hit store before the input load. */
+    __asm__ goto(".Lvstr_search_out%=: auipc a4, %%pcrel_hi(vstr_output)\n\t"
+                 "li a0, 1\n\t"
+                 "sd a0, %%pcrel_lo(.Lvstr_search_out%=)(a4)\n\t"
+                 ".Lvstr_search_in%=: auipc a5, %%pcrel_hi(vstr_text)\n\t"
                  "lbu a5, %%pcrel_lo(.Lvstr_search_in%=)(a5)\n\t"
                  "li a1, 122\n\t"
-                 "li a0, 1\n\t"
-                 "beq a5, a1, %l[found]"
-                 : "=r"(first), "=r"(result), "=r"(out_base)
+                 "bne a5, a1, %l[bulk]"
+                 : "=r"(first)
                  :
-                 : "a1", "memory"
-                 : found);
-    __asm__ goto("j %l[bulk]" : : : "memory" : bulk);
-found:
-    /* This relocation uses the address established above. */
-    __asm__ volatile("sd %0, %%pcrel_lo(.Lvstr_search_out_base)(%1)"
-                     :
-                     : "r"(result), "r"(out_base)
-                     : "memory");
+                 : "a0", "a1", "a4", "memory"
+                 : bulk);
     return;
 bulk:
     if (!first) {
-        result = 0;
-        goto found;
+        vstr_output.u64[0] = 0;
+        return;
     }
-    const char *p = first ? strchr_rvv_bulk((char *) vstr_text, 'z') : NULL;
+    const char *p = strchr_rvv_bulk((char *) vstr_text, 'z');
     vstr_output.u64[0] = p ? (uint64_t) (p - (char *) vstr_text + 1) : 0;
 }
 #undef VSTR_EARLY

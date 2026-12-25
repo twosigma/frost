@@ -14,6 +14,7 @@
 
 """Integrated Matrix Extension (Zvvm 0.9.0) settings, oracle, and switch tests."""
 
+from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 import os
 from pathlib import Path
@@ -875,6 +876,86 @@ def test_fpga_build_step_tcl_includes_zvvm_switches(switch: str) -> None:
     assert defaults[switch] == "0"
 
 
+def _zvvm_parallel_workers(limit: int = 4) -> int:
+    """Return bounded worker count for independent read-only Verilator lint checks."""
+    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return min(limit, int(raw))
+    cpus = os.cpu_count() or 1
+    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
+    if env_cores.isdigit() and int(env_cores) >= 1:
+        cpus = min(cpus, int(env_cores))
+    return max(1, min(limit, cpus))
+
+
+def _run_cpu_ooo_zvvm_lint(work_dir: Path, flags: tuple[str, ...]) -> tuple[int, str]:
+    """Run one Verilator --lint-only elaboration check on cpu_ooo."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "verilator",
+        "--lint-only",
+        "--timing",
+        "-Wno-DECLFILENAME",
+        "-Wno-TIMESCALEMOD",
+        "-Wno-MODDUP",
+        "-Wno-UNOPTFLAT",
+        "--top-module",
+        "cpu_ooo",
+        "-f",
+        str(ROOT / "hw/rtl/cpu_top/cpu_top.f"),
+        *flags,
+    ]
+    result = subprocess.run(
+        cmd,
+        cwd=work_dir,
+        env={**os.environ, "ROOT": str(ROOT)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    return result.returncode, result.stdout + "\n" + result.stderr
+
+
+@pytest.fixture(scope="module")
+def _zvvm_elaboration_results(
+    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+) -> dict[tuple[str, ...], tuple[int, str]]:
+    """Run all selected Verilator elaboration guard configurations in parallel."""
+    if shutil.which("verilator") is None:
+        return {}
+    selected: list[tuple[str, ...]] = []
+    for item in request.session.items:
+        if (
+            getattr(item, "originalname", None)
+            != "test_cpu_ooo_zvvm_elaboration_guards"
+        ):
+            continue
+        callspec = getattr(item, "callspec", None)
+        if callspec is None:
+            continue
+        key = tuple(callspec.params["flags"])
+        if key not in selected:
+            selected.append(key)
+    if not selected:
+        return {}
+    root = tmp_path_factory.mktemp("zvvm_lint")
+    workers = _zvvm_parallel_workers(4)
+    if workers > 1 and len(selected) > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(selected))) as pool:
+            futs = [
+                (
+                    flags,
+                    pool.submit(_run_cpu_ooo_zvvm_lint, root / f"case_{idx}", flags),
+                )
+                for idx, flags in enumerate(selected)
+            ]
+            return {flags: fut.result() for flags, fut in futs}
+    return {
+        flags: _run_cpu_ooo_zvvm_lint(root / f"case_{idx}", flags)
+        for idx, flags in enumerate(selected)
+    }
+
+
 @pytest.mark.skipif(shutil.which("verilator") is None, reason="requires Verilator")
 @pytest.mark.parametrize(
     "flags,expect_ok,match_text",
@@ -927,34 +1008,15 @@ def test_fpga_build_step_tcl_includes_zvvm_switches(switch: str) -> None:
     ],
 )
 def test_cpu_ooo_zvvm_elaboration_guards(
-    tmp_path: Path, flags: list[str], expect_ok: bool, match_text: str
+    _zvvm_elaboration_results: dict[tuple[str, ...], tuple[int, str]],
+    flags: list[str],
+    expect_ok: bool,
+    match_text: str,
 ) -> None:
     """Verify cpu_ooo accepts legal Zvvm configurations and stops with $fatal on illegal ones."""
-    cmd = [
-        "verilator",
-        "--lint-only",
-        "--timing",
-        "-Wno-DECLFILENAME",
-        "-Wno-TIMESCALEMOD",
-        "-Wno-MODDUP",
-        "-Wno-UNOPTFLAT",
-        "--top-module",
-        "cpu_ooo",
-        "-f",
-        str(ROOT / "hw/rtl/cpu_top/cpu_top.f"),
-        *flags,
-    ]
-    result = subprocess.run(
-        cmd,
-        cwd=tmp_path,
-        env={**os.environ, "ROOT": str(ROOT)},
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    output = result.stdout + "\n" + result.stderr
+    returncode, output = _zvvm_elaboration_results[tuple(flags)]
     if expect_ok:
-        assert result.returncode == 0, output[-4000:]
+        assert returncode == 0, output[-4000:]
     else:
-        assert result.returncode != 0, f"expected elaboration failure for {flags}"
+        assert returncode != 0, f"expected elaboration failure for {flags}"
         assert match_text in output, output[-4000:]

@@ -29,11 +29,13 @@ wider vector lengths. The integer, floating-point and crypto
 execution suites and the reserved-memory suite run at their build widths.
 """
 
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
-from collections import Counter
-from pathlib import Path
 
 import pytest
 
@@ -71,15 +73,26 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def build_and_run(
+def _parallel_workers(limit: int = 4) -> int:
+    """Return bounded worker count for independent read-only build/Spike runs."""
+    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return min(limit, int(raw))
+    cpus = os.cpu_count() or 1
+    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
+    if env_cores.isdigit() and int(env_cores) >= 1:
+        cpus = min(cpus, int(env_cores))
+    return max(1, min(limit, cpus))
+
+
+def build_program(
     program: str,
     build_vlen: int,
-    run_vlen: int,
     build_dir: Path,
     extensions: str = SPIKE_EXTENSIONS,
     extra_cflags: str = "",
-) -> str:
-    """Build a program for Spike, run it, and return its console output."""
+) -> tuple[Path, str]:
+    """Build a Spike ELF into build_dir and return (elf_path, effective_extensions)."""
     if program == "vec_dot_fp" and extensions == SPIKE_EXTENSIONS:
         # Match the scalar half subset in the program's Makefile and keep vector Zvfh.
         extensions = extensions.replace("_zfh_", "_zfhmin_")
@@ -100,12 +113,23 @@ def build_and_run(
         check=False,
     )
     assert build.returncode == 0, f"{program} did not build:\n{build.stderr[-2000:]}"
+    return build_dir / f"sw_vlen{build_vlen}.elf", extensions
+
+
+def run_elf_on_spike(
+    program: str,
+    build_vlen: int,
+    run_vlen: int,
+    elf_path: Path,
+    extensions: str,
+) -> str:
+    """Run a built Spike ELF and assert it reports <<PASS>>."""
     run = subprocess.run(
         [
             "spike",
             f"--isa=rv64imafdcv_{extensions}_zvl{run_vlen}b",
             "-m0x80000000:0x400000",
-            str(build_dir / f"sw_vlen{build_vlen}.elf"),
+            str(elf_path),
         ],
         capture_output=True,
         text=True,
@@ -120,14 +144,109 @@ def build_and_run(
     return output
 
 
+def build_and_run(
+    program: str,
+    build_vlen: int,
+    run_vlen: int,
+    build_dir: Path,
+    extensions: str = SPIKE_EXTENSIONS,
+    extra_cflags: str = "",
+) -> str:
+    """Build a program for Spike, run it, and return its console output."""
+    elf_path, eff_extensions = build_program(
+        program,
+        build_vlen,
+        build_dir,
+        extensions=extensions,
+        extra_cflags=extra_cflags,
+    )
+    return run_elf_on_spike(program, build_vlen, run_vlen, elf_path, eff_extensions)
+
+
+@pytest.fixture(scope="module")
+def _spike_program_results(
+    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+) -> dict[tuple[str, int, int], str | BaseException]:
+    """Build each selected (program, build_vlen) once and run selected pairs in parallel."""
+    selected: list[tuple[str, int, int]] = []
+    for item in request.session.items:
+        if getattr(item, "originalname", None) != "test_program_passes_on_spike":
+            continue
+        callspec = getattr(item, "callspec", None)
+        if callspec is None:
+            continue
+        params = callspec.params
+        key = (
+            str(params["program"]),
+            int(params["build_vlen"]),
+            int(params["run_vlen"]),
+        )
+        if key not in selected:
+            selected.append(key)
+    if not selected:
+        return {}
+    root = tmp_path_factory.mktemp("spike_programs")
+    unique_builds = list(dict.fromkeys((prog, bv) for prog, bv, _ in selected))
+    workers = _parallel_workers(4)
+    built: dict[tuple[str, int], tuple[Path, str] | BaseException] = {}
+
+    def _do_build(
+        item: tuple[str, int],
+    ) -> tuple[tuple[str, int], tuple[Path, str] | BaseException]:
+        prog, bv = item
+        try:
+            return item, build_program(prog, bv, root / f"{prog}_v{bv}")
+        except BaseException as exc:  # noqa: BLE001
+            return item, exc
+
+    if workers > 1 and len(unique_builds) > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(unique_builds))) as pool:
+            for bkey, build_out in pool.map(_do_build, unique_builds):
+                built[bkey] = build_out
+    else:
+        for bkey in unique_builds:
+            _, build_out = _do_build(bkey)
+            built[bkey] = build_out
+
+    results: dict[tuple[str, int, int], str | BaseException] = {}
+
+    def _do_run(
+        item: tuple[str, int, int],
+    ) -> tuple[tuple[str, int, int], str | BaseException]:
+        prog, bv, rv = item
+        build_res = built[(prog, bv)]
+        if isinstance(build_res, BaseException):
+            return item, build_res
+        elf_path, eff_ext = build_res
+        try:
+            return item, run_elf_on_spike(prog, bv, rv, elf_path, eff_ext)
+        except BaseException as exc:  # noqa: BLE001
+            return item, exc
+
+    if workers > 1 and len(selected) > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(selected))) as pool:
+            for skey, run_out in pool.map(_do_run, selected):
+                results[skey] = run_out
+    else:
+        for skey in selected:
+            _, run_out = _do_run(skey)
+            results[skey] = run_out
+    return results
+
+
 @pytest.mark.parametrize(("build_vlen", "run_vlen"), LENGTH_PAIRS)
 @pytest.mark.parametrize("program", PROGRAMS)
 def test_program_passes_on_spike(
-    program: str, build_vlen: int, run_vlen: int, tmp_path: Path
+    program: str,
+    build_vlen: int,
+    run_vlen: int,
+    _spike_program_results: dict[tuple[str, int, int], str | BaseException],
 ) -> None:
     """The program passes all its checks on Spike."""
-    output = build_and_run(program, build_vlen, run_vlen, tmp_path)
-    assert " 0 failures" in output
+    outcome = _spike_program_results[(program, build_vlen, run_vlen)]
+    if isinstance(outcome, BaseException):
+        raise outcome
+    assert " 0 failures" in outcome
 
 
 def test_string_shards_preserve_every_case(tmp_path: Path) -> None:
@@ -158,14 +277,24 @@ def test_string_shards_preserve_every_case(tmp_path: Path) -> None:
         assert checks
         return result, checks
 
-    complete, complete_checks = cases("complete", "-DVT_QUICK")
+    jobs = [
+        ("complete", "-DVT_QUICK"),
+        *((part.name, part.cflags) for part in STRING_SHARDS),
+    ]
+    workers = _parallel_workers(4)
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            outcomes = list(pool.map(lambda item: cases(item[0], item[1]), jobs))
+    else:
+        outcomes = [cases(name, flags) for name, flags in jobs]
+
+    complete, complete_checks = outcomes[0]
     assert sum(complete_checks.values()) - complete_checks["dispatch"] == 360_950
     assert complete_checks["dispatch"] == 11_810
     selected: Counter[int] = Counter()
     selected_checks: Counter[str] = Counter()
     section_pieces: Counter[str] = Counter()
-    for part in STRING_SHARDS:
-        keys, checks = cases(part.name, part.cflags)
+    for part, (keys, checks) in zip(STRING_SHARDS, outcomes[1:], strict=True):
         selected.update(keys)
         selected_checks.update(checks)
         section_pieces.update(checks.keys())
@@ -389,13 +518,9 @@ def test_mem_first_pass_failure_survives_clean_replay(tmp_path: Path) -> None:
     assert "replay mismatches=0" in output and "<<FAIL>>" in output
 
 
-@pytest.mark.skipif(
-    shutil.which("sail_riscv_sim") is None,
-    reason="needs sail_riscv_sim (the frost image)",
-)
-@pytest.mark.parametrize("vlen", (128, 256, 512))
-def test_mem_reserved_forms_on_sail(vlen: int, tmp_path: Path) -> None:
-    """Exhaustive unit-stride legality matches the Sail RISC-V model."""
+def _run_mem_reserved_forms_on_sail(vlen: int, work_dir: Path) -> tuple[int, str, str]:
+    """Build and run vec_mem_reserved_forms_test on sail_riscv_sim for one VLEN."""
+    work_dir.mkdir(parents=True, exist_ok=True)
     build = subprocess.run(
         [
             "make",
@@ -403,7 +528,7 @@ def test_mem_reserved_forms_on_sail(vlen: int, tmp_path: Path) -> None:
             "-f",
             SPIKE_MAKEFILE,
             f"VLEN={vlen}",
-            f"BUILD={tmp_path}",
+            f"BUILD={work_dir}",
             f"EXTS={SPIKE_EXTENSIONS}",
         ],
         cwd=APPS_DIR / "vec_mem_reserved_forms_test",
@@ -412,7 +537,7 @@ def test_mem_reserved_forms_on_sail(vlen: int, tmp_path: Path) -> None:
         check=False,
     )
     assert build.returncode == 0, f"build failed:\n{build.stderr[-2000:]}"
-    term_log = tmp_path / f"sail_vlen{vlen}.log"
+    term_log = work_dir / f"sail_vlen{vlen}.log"
     testrig = REPO_ROOT / "verif" / "testrig"
     run = subprocess.run(
         [
@@ -426,7 +551,7 @@ def test_mem_reserved_forms_on_sail(vlen: int, tmp_path: Path) -> None:
             str(testrig / f"sail_frost_vlen{vlen}.json"),
             "--terminal-log",
             str(term_log),
-            str(tmp_path / f"sw_vlen{vlen}.elf"),
+            str(work_dir / f"sw_vlen{vlen}.elf"),
         ],
         capture_output=True,
         text=True,
@@ -434,9 +559,66 @@ def test_mem_reserved_forms_on_sail(vlen: int, tmp_path: Path) -> None:
         check=False,
     )
     term = term_log.read_text(encoding="utf-8") if term_log.exists() else ""
-    assert run.returncode == 0 and "<<PASS>>" in term and " 0 failures" in term, (
-        f"sail_riscv_sim (VLEN {vlen}) exit {run.returncode}:\n"
-        f"{run.stdout[-1000:]}\n{term[-1000:]}"
+    return run.returncode, run.stdout, term
+
+
+@pytest.fixture(scope="module")
+def _sail_reserved_forms_results(
+    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+) -> dict[int, tuple[int, str, str] | BaseException]:
+    """Run all selected VLEN Sail sweeps concurrently."""
+    if shutil.which("sail_riscv_sim") is None:
+        return {}
+    selected: list[int] = []
+    for item in request.session.items:
+        if getattr(item, "originalname", None) != "test_mem_reserved_forms_on_sail":
+            continue
+        callspec = getattr(item, "callspec", None)
+        if callspec is None:
+            continue
+        vlen = int(callspec.params["vlen"])
+        if vlen not in selected:
+            selected.append(vlen)
+    if not selected:
+        return {}
+    root = tmp_path_factory.mktemp("sail_reserved")
+    workers = _parallel_workers(len(selected))
+
+    def _run_one(vlen: int) -> tuple[int, tuple[int, str, str] | BaseException]:
+        try:
+            return vlen, _run_mem_reserved_forms_on_sail(vlen, root / f"v{vlen}")
+        except BaseException as exc:  # noqa: BLE001
+            return vlen, exc
+
+    results: dict[int, tuple[int, str, str] | BaseException] = {}
+    if workers > 1 and len(selected) > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for vlen, outcome in pool.map(_run_one, selected):
+                results[vlen] = outcome
+    else:
+        for vlen in selected:
+            _, outcome = _run_one(vlen)
+            results[vlen] = outcome
+    return results
+
+
+@pytest.mark.skipif(
+    shutil.which("sail_riscv_sim") is None,
+    reason="needs sail_riscv_sim (the frost image)",
+)
+@pytest.mark.parametrize("vlen", (128, 256, 512))
+def test_mem_reserved_forms_on_sail(
+    vlen: int,
+    _sail_reserved_forms_results: dict[int, tuple[int, str, str] | BaseException],
+) -> None:
+    """Exhaustive unit-stride legality matches the Sail RISC-V model."""
+    outcome = _sail_reserved_forms_results[vlen]
+    if isinstance(outcome, BaseException):
+        raise outcome
+    returncode, stdout, term = outcome
+    assert returncode == 0 and "<<PASS>>" in term and " 0 failures" in term, (
+        f"sail_riscv_sim (VLEN {vlen}) exit {returncode}:\n"
+        f"{stdout[-1000:]}\n{term[-1000:]}"
     )
 
 
