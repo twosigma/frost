@@ -1,0 +1,61 @@
+[tasks]
+cover small
+prove small
+counts_prove full
+slots_prove full
+bounds_prove full
+order_prove full
+data_prove full
+ports_prove full
+
+[options]
+cover: mode cover
+cover: depth 24
+~cover: mode prove
+~cover: depth 3
+timeout 1800
+
+[engines]
+cover: smtbmc boolector
+# Check the whole induction window in one query.
+~cover: smtbmc boolector -- --noincr -t 0:3:3
+
+[script]
+small: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=4 vec_fp_sum.sv vec_fp_sum_formal.sv
+full: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=32 vec_fp_sum.sv vec_fp_sum_formal.sv
+hierarchy -top vec_fp_sum_formal
+script free_undefined.ys
+prep -top vec_fp_sum_formal -flatten
+small: select -assert-count 57 t:$check r:FLAVOR=assert %i
+full: select -assert-count 169 t:$check r:FLAVOR=assert %i
+select -assert-count 5 t:$check r:FLAVOR=assume %i
+select -assert-count 7 t:$check r:FLAVOR=cover %i
+# With the full queue each group is proved on its own. It assumes only groups
+# before it, which other tasks prove. The rest is left out.
+counts_prove: chformal -assert -remove c:s_* c:*.s_* c:b_* c:*.b_* c:o_* c:*.o_* c:d_* c:*.d_* c:p_* c:*.p_*
+counts_prove: select -assert-count 12 t:$check r:FLAVOR=assert %i
+counts_prove: select -assert-count 5 t:$check r:FLAVOR=assume %i
+slots_prove: chformal -assert -remove c:b_* c:*.b_* c:o_* c:*.o_* c:d_* c:*.d_* c:p_* c:*.p_*
+slots_prove: chformal -assert2assume c:n_* c:*.n_*
+slots_prove: select -assert-count 64 t:$check r:FLAVOR=assert %i
+slots_prove: select -assert-count 17 t:$check r:FLAVOR=assume %i
+bounds_prove: chformal -assert -remove c:s_* c:*.s_* c:o_* c:*.o_* c:d_* c:*.d_* c:p_* c:*.p_*
+bounds_prove: chformal -assert2assume c:n_* c:*.n_*
+bounds_prove: select -assert-count 64 t:$check r:FLAVOR=assert %i
+bounds_prove: select -assert-count 17 t:$check r:FLAVOR=assume %i
+order_prove: chformal -assert -remove c:d_* c:*.d_* c:p_* c:*.p_*
+order_prove: chformal -assert2assume c:n_* c:*.n_* c:s_* c:*.s_* c:b_* c:*.b_*
+order_prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
+order_prove: select -assert-count 145 t:$check r:FLAVOR=assume %i
+data_prove: chformal -assert -remove c:p_* c:*.p_*
+data_prove: chformal -assert2assume c:n_* c:*.n_* c:s_* c:*.s_* c:b_* c:*.b_* c:o_* c:*.o_*
+data_prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
+data_prove: select -assert-count 151 t:$check r:FLAVOR=assume %i
+ports_prove: chformal -assert2assume c:n_* c:*.n_* c:s_* c:*.s_* c:b_* c:*.b_* c:o_* c:*.o_* c:d_* c:*.d_*
+ports_prove: select -assert-count 17 t:$check r:FLAVOR=assert %i
+ports_prove: select -assert-count 157 t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_sum.sv
+vec_fp_sum_formal.sv
+free_undefined.ys

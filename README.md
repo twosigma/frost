@@ -9,7 +9,7 @@ VCU118 defaults to scalar. Its optional `--vector` build accepts `--vlen`
 128, 256, or 512 and defaults to 256. The AMD Alveo X3522PV configuration boots
 Debian 13 with Debian's unmodified riscv64 kernel, mounting its root filesystem
 over NFS through its own 10 Gigabit Ethernet NIC. It runs
-[CoreMark](sw/apps/coremark/README.md) at 5.98 CoreMark/MHz.
+[CoreMark](sw/apps/coremark/README.md) at 6.13 CoreMark/MHz.
 
 [![FROST architecture: two-wide out-of-order CPU, Sv39 translation, X3 cache hierarchy, and system peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
 
@@ -244,6 +244,7 @@ through the configured VLEN.
 | **Zvkg**         | Vector GCM/GMAC carry-less multiply-accumulate (`vghsh.vv`, `vgmul.vv`) |
 | **Zvkt**         | Data-independent execution latency for the Zvkt vector instructions |
 | **Zvkn, Zvknc, Zvkng** | Vector NIST cryptography suites (`Zvkn` = `Zvkned` + `Zvknhb` + `Zvkb` + `Zvkt`, `Zvknc` = `Zvkn` + `Zvbc`, `Zvkng` = `Zvkn` + `Zvkg`) |
+| **Zvqdotq, Zvdot4a8i** | Vector packed 4x8-bit integer dot products with 32-bit accumulation, SEW 32 (`vdot4a*`, also named `vqdot*`); unratified, with Zvdot4a8i the current draft name |
 | **Zicsr**        | CSR access instructions                        |
 | **Zicntr**       | Base counters (cycle, time, instret)           |
 | **Zihpm**        | Performance counters `hpmcounter3`-`10`, gated by `mcounteren`/`scounteren` |

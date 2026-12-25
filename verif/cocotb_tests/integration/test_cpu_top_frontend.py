@@ -421,9 +421,9 @@ async def cold_return_after_ecall_uses_the_restored_stack(dut: Any) -> None:
     """Return from a system-call stub that neither BTB has seen.
 
     The return waits behind an ECALL whose handler makes a call of its own.
-    MRET restores the return stack, so with ColdReturnRedirect set PD sends the
-    return to its caller once, and not before the trap. The default build
-    leaves both returns to execute.
+    MRET restores the return stack, so PD sends the return to its caller once,
+    and not before the trap. A build with ColdReturnRedirect cleared leaves
+    both returns to execute.
     """
     s = System(dut, boot=0x8000_0A00)
     handler, helper, stub = s.boot + 0x100, s.boot + 0x180, s.boot + 0x200

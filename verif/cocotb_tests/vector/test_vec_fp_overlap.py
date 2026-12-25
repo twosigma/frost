@@ -20,7 +20,7 @@ from collections import Counter, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import product
-from typing import Any
+from typing import Any, ClassVar
 
 import cocotb
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
@@ -28,7 +28,7 @@ from cocotb.triggers import FallingEdge, RisingEdge, Timer
 from ..fp_boundaries import Format, boundary_rng
 from .test_vec_engine import Model, start_clock_in_reset
 from .test_vec_fcvt import fp_value
-from .test_vec_fp_exec import SPECS, execute, geometry
+from .test_vec_fp_exec import SPECS, execute, geometry, has_sum_unit
 
 
 def vector_fp_stream(bits: int) -> bool:
@@ -69,6 +69,13 @@ class Instruction:
     rm: int = 0
     scalar: int = 0xFFFFFFFF3F800000
     scalar_form: bool = False
+    # FP32 and FP64 sums run in their own unit, beside other instructions.
+    sum_unit: ClassVar[bool] = False
+
+    def detached(self) -> bool:
+        """Whether this is a sum that leaves the executor once it has its elements."""
+        _, dw, _, _ = geometry(self.name, self.sew)
+        return self.sum_unit and self.name.endswith("sum") and dw >= 32
 
     def encoded(self, vlen: int) -> tuple[dict[str, int], bool]:
         """Encode one instruction and conservatively cover every operand group."""
@@ -110,7 +117,7 @@ class Instruction:
             i_scalar=self.scalar,
             i_rw_mask=rw,
             i_wr_mask=wr,
-            i_overlap=int(vector_fp_overlap(bits)),
+            i_overlap=int(vector_fp_overlap(bits) or self.detached()),
         ), f3 == 5
 
     def forwardable(self, vlen: int) -> bool:
@@ -134,6 +141,15 @@ class Instruction:
             and self.sew in (32, 64)
             and self.vm == 1
             and self.start == 0
+            and 0 < self.vl <= vlen // self.sew
+        )
+
+    def takes_forward(self, vlen: int) -> bool:
+        """Whether it can consume rounded beats, as a sum of one register also can."""
+        return self.forwardable(vlen) or (
+            self.detached()
+            and self.name in {"redusum", "redosum"}
+            and self.vm == 1
             and 0 < self.vl <= vlen // self.sew
         )
 
@@ -179,6 +195,9 @@ class OverlapBench:
         self.vlen = len(dut.o_wdata)
         self.registered = int(dut.VRF_REG_DATA.value)
         self.registered_hazard = int(dut.REGISTERED_HAZARD.value)
+        self.sum_unit = has_sum_unit(dut)
+        Instruction.sum_unit = self.sum_unit
+        self.sums_passed = 0
         self.model = Model(self.vlen)
         self.memory = [0] * 32
         self.read_stage = 0
@@ -211,12 +230,18 @@ class OverlapBench:
         self.registered_head: Instruction | None = None
 
     def score_write(self, addr: int, enable: int, data: int) -> None:
-        """Match in-order arithmetic, allowing a disjoint broadcast to pass."""
+        """Match in-order arithmetic, allowing a disjoint broadcast to pass.
+
+        A detached sum and the instruction beside it may write in either order.
+        """
         candidates = [p for p in self.producers if p.writes]
         assert candidates, f"cycle {self.cycle}: unsolicited write v{addr}"
         producer = candidates[0]
         if producer.writes[0][0] != addr and len(candidates) == 2:
-            assert "mv_v_f" in (producer.op.name, candidates[1].op.name)
+            assert any(p.op.detached() or p.op.name == "mv_v_f" for p in candidates), (
+                f"cycle {self.cycle}: v{addr} written before v{producer.writes[0][0]}"
+            )
+            self.sums_passed += int(producer.op.detached())
             producer = candidates[1]
         reg, be, value = producer.writes.popleft()
         assert (addr, enable) == (reg, be), (
@@ -235,6 +260,8 @@ class OverlapBench:
         self.visible[reg] = (self.visible[reg] & ~mask) | (value & mask)
         if producer.op.name == "mv_v_f":
             assert int(self.dut.broadcast_context_q.value) == producer.owner
+        elif producer.op.detached():
+            assert int(self.dut.serial_context.value) == producer.owner
         elif "red" not in producer.op.name:
             assert int(self.dut.stream_context_q.value) == producer.owner
 
@@ -249,7 +276,7 @@ class OverlapBench:
             assert p.owner != self.allocate, "reuse of live owner"
             if (
                 self.prepared == op
-                and op.forwardable(self.vlen)
+                and op.takes_forward(self.vlen)
                 and older.forwardable(self.vlen)
                 and older.sew == op.sew
                 and older.vl >= op.vl
@@ -539,6 +566,8 @@ async def overlapping_instructions(dut: Any) -> None:
     assert b.broadcast_conflicts > 0
 
     # Check RAW, WAW, WAR, masked v0 and a second widened destination register.
+    # With the sum unit, a source or the mask is free once its reader has issued
+    # its last beat; the reader's results show that it had the old values.
     for hazard in ("raw", "waw", "war", "mask", "wide"):
         old = Instruction("wmacc" if hazard == "wide" else "macc", sew=16, vl=n, vm=0)
         new = Instruction(
@@ -554,7 +583,8 @@ async def overlapping_instructions(dut: Any) -> None:
             older_live = bool(b.expected)
             before = b.completed
             if await b.tick(new):
-                assert not older_live or b.completed > before, (
+                read_only = b.sum_unit and hazard in {"war", "mask"}
+                assert not older_live or b.completed > before or read_only, (
                     f"{hazard} admitted before older completion"
                 )
                 break
@@ -601,9 +631,10 @@ async def overlapping_instructions(dut: Any) -> None:
 
     assert broadcasts > 0
 
-    # FP32/FP64 sums use the dedicated ordered adder and remain exclusive: a
-    # sum admits only after independent older FP work completes, and younger
-    # independent work waits for the sum. SoftFloat checks sequential rounding.
+    # FP32/FP64 sums use the dedicated ordered adder. Without their own unit
+    # they are exclusive: a sum admits only after independent older FP work
+    # completes, and younger independent work waits for the sum. With the unit
+    # both run beside the sum. SoftFloat checks the rounding of every addition.
     sums = 0
     for name, sew in (
         ("redosum", 32),
@@ -619,15 +650,15 @@ async def overlapping_instructions(dut: Any) -> None:
             await b.send(
                 Instruction(name, sew=sew, vl=vl, vd=5, vs2=8, vs1=3, vm=rm % 2, rm=rm)
             )
-            assert [i.name for _, i in b.expected] == [name], (
-                f"{name}: admitted beside older FP work"
-            )
+            assert [i.name for _, i in b.expected] == (
+                ["macc", name] if b.sum_unit else [name]
+            ), f"{name}: admission beside older FP work"
             await b.send(
                 Instruction("add", vl=b.vlen // 32, vd=28, vs2=29, vs1=30, rm=rm)
             )
-            assert [i.name for _, i in b.expected] == ["add"], (
-                f"{name}: younger work admitted before the sum completed"
-            )
+            assert [i.name for _, i in b.expected] == (
+                [name, "add"] if b.sum_unit else ["add"]
+            ), f"{name}: younger work beside the sum"
             sums += 1
         await b.drain()
     assert sums == 20
@@ -652,6 +683,188 @@ async def overlapping_instructions(dut: Any) -> None:
         b.overlapped,
         b.both,
         b.broadcast_conflicts,
+    )
+
+
+def random_sum_mix(rng: random.Random, vlen: int) -> Instruction:
+    """One instruction over a few registers, so that neighbours often conflict."""
+    name = rng.choice(
+        (
+            *("redosum", "redusum") * 4,
+            *("wredosum", "wredusum", "macc", "add", "mul", "mv_v_f") * 2,
+            *("wmacc", "min", "redmin", "cvt12"),
+        )
+    )
+    if name in {"wredosum", "wredusum", "wmacc"}:
+        sew = rng.choice((16, 32))
+    elif name == "cvt12":
+        sew = 16
+    else:
+        # An FP16 sum has no unit and stays exclusive.
+        sew = rng.choice((32, 64, 32, 64, 16))
+    aw, dw, _, red = geometry(name, sew)
+    n = vlen // max(aw, dw)
+    vl = rng.choice((0, 1, 2, 3, n, n, rng.randrange(2 * n + 1), 2 * n))
+    # A widening instruction may not write into its own sources.
+    vd, vs2, vs1 = rng.sample((8, 12, 16, 20), 3)
+    if red:
+        vd, vs1 = rng.choice(((5, 5), (5, 6), (6, 5), (vd, 5), (5, vs1)))
+    elif dw == aw and rng.randrange(3) == 0:
+        vd = vs2
+    return Instruction(
+        name,
+        sew=sew,
+        vl=vl,
+        vd=vd,
+        vs2=0 if name == "mv_v_f" else vs2,
+        vs1=vs1,
+        vm=1 if name == "mv_v_f" else int(rng.randrange(4) > 0),
+        rm=rng.randrange(5),
+        scalar=fp_value(rng, sew) | (((1 << 64) - 1) & ~((1 << sew) - 1)),
+    )
+
+
+@cocotb.test()
+async def detached_sums(dut: Any) -> None:
+    """Check sums beside other work: hazards, forwarding, shared ports and reset."""
+    start_clock_in_reset(dut, 10)
+    dut.i_rdata.value = 0
+    b = OverlapBench(dut)
+    if not b.sum_unit:
+        dut._log.info("This build has no sum unit")
+        return
+    await b.tick(reset=True)
+    await b.tick(reset=True)
+    await b.tick()
+    b.fill(5179)
+
+    # Nothing may read or replace a sum's result before its write. A source or
+    # the mask is free once the sum has its elements, while it is still adding.
+    for name, sew in (("redosum", 32), ("redusum", 64), ("wredosum", 16)):
+        vl = 2 * b.vlen // sew
+        old = Instruction(name, sew=sew, vl=vl, vd=5, vs2=8, vs1=3, vm=0)
+        for hazard, new in (
+            ("raw", Instruction("add", vd=16, vs2=5, vs1=20)),
+            ("waw", Instruction("mv_v_f", vd=5, vs2=0)),
+            ("seed", Instruction(name, sew=sew, vl=3, vd=6, vs2=12, vs1=5)),
+            ("war", Instruction("mv_v_f", vd=9, vs2=0)),
+            ("war", Instruction("mv_v_f", vd=3, vs2=0)),
+            ("mask", Instruction("mv_v_f", vd=0, vs2=0)),
+        ):
+            await b.send(old, next_head=new)
+            before = b.completed
+            await b.send(new)
+            beside = b.completed == before
+            assert beside == (hazard in {"war", "mask"}), (name, sew, hazard)
+            await b.drain()
+
+    # A one-register sum takes its elements, its seed or both from the rounded
+    # beats of a prepared producer. The producer may be longer than the sum.
+    taken = b.forwarded_admissions
+    for sew in (32, 64):
+        n = b.vlen // sew
+        for name in ("redosum", "redusum"):
+            for rm in range(5):
+                for vl in range(1, n + 1):
+                    for vs2, vs1 in ((2, 3), (4, 2), (2, 2)):
+                        await b.send_queue(
+                            [
+                                Instruction(
+                                    "mul", sew=sew, vl=n, vd=2, vs2=8, vs1=12, rm=rm
+                                ),
+                                Instruction(
+                                    name, sew=sew, vl=vl, vd=5, vs2=vs2, vs1=vs1, rm=rm
+                                ),
+                            ]
+                        )
+                await b.drain()
+            # Consecutive sums, each seeded by the one before it.
+            await b.send_queue(
+                [
+                    Instruction(name, sew=sew, vl=n, vd=5, vs2=8 + k, vs1=5)
+                    for k in range(4)
+                ]
+            )
+            await b.drain()
+    assert b.forwarded_admissions - taken > 100
+
+    # Move a sum's last addition across the returns of a stream and across the
+    # register writes of a broadcast. Both use its write and flag ports first.
+    waited = {"stream": 0, "broadcast": 0}
+    for younger in (
+        Instruction("macc", sew=16, vl=b.vlen // 8, vd=16),
+        Instruction("mv_v_f", vl=b.vlen // 8, vd=16, vs2=0),
+    ):
+        kind = "broadcast" if younger.name == "mv_v_f" else "stream"
+        for name, vl in product(("redosum", "redusum"), range(1, 17)):
+            await b.send(
+                Instruction(name, vl=vl, vd=5, vs2=8, vs1=5, rm=vl % 5),
+                next_head=younger,
+            )
+            await b.send(younger)
+            for _ in range(200):
+                waited[kind] += int(dut.sum_done.value) and not int(dut.sum_take.value)
+                if int(dut.o_idle.value):
+                    break
+                await b.tick()
+            await b.drain()
+    assert min(waited.values()) > 0, waited
+    assert b.sums_passed > 0
+
+    # Random mixes with frequent conflicts.
+    rng = random.Random(8811 + b.vlen)
+    overlapped = b.overlapped
+    for _ in range(60):
+        b.fill(rng.randrange(1 << 30))
+        await b.send_queue([random_sum_mix(rng, b.vlen) for _ in range(12)])
+        await b.drain()
+    assert b.overlapped - overlapped > 100
+
+    # Reset at every point of a multiply, its sum and a younger addition.
+    for name, sew in (("redosum", 32), ("redusum", 64), ("wredusum", 32)):
+        n = b.vlen // sew
+        chain = [
+            Instruction("mul", sew=sew, vl=n, vd=2, vs2=8, vs1=12),
+            Instruction(name, sew=sew, vl=n, vd=5, vs2=2, vs1=3),
+            Instruction("add", sew=sew, vl=n, vd=16, vs2=8, vs1=12),
+        ]
+        for delay in range(64):
+            queue = list(chain)
+            if b.registered_hazard:
+                await b.tick(prepare=False, issue=False, next_a_insn=queue[0])
+            for _ in range(delay):
+                head = queue[0] if queue else None
+                nxt = queue[1] if len(queue) > 1 else None
+                if await b.tick(head, next_head=nxt):
+                    queue.pop(0)
+            await b.tick(reset=True)
+            await b.tick(reset=True)
+            for _ in range(24):
+                await b.tick()
+                assert int(dut.o_idle.value)
+            await b.send(Instruction(name, sew=sew, vl=n, vd=6, vs2=8, vs1=3))
+            await b.drain()
+
+    # A reset of one clock in the longest sum, with the next sum right behind
+    # it. No addition of the first may follow into the second.
+    n = b.vlen // 4
+    for name in ("redosum", "redusum"):
+        for delay in range(4, n + 40, 5):
+            queue = [Instruction(name, vl=n, vd=5, vs2=8, vs1=3)]
+            for _ in range(delay):
+                if await b.tick(queue[0] if queue else None):
+                    queue.pop(0)
+            assert not queue
+            await b.tick(reset=True)
+            await b.send(Instruction(name, vl=n, vd=6, vs2=16, vs1=4))
+            await b.drain()
+    dut._log.info(
+        "Detached sums: %d completions, %d overlapping admissions, %d writes past "
+        "a sum, waits for the ports %s",
+        b.completed,
+        b.overlapped,
+        b.sums_passed,
+        waited,
     )
 
 

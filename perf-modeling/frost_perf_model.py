@@ -5335,7 +5335,8 @@ def run_instruction_stream(
         "done_operand_dispatch_to_select_cycles": 2,
         "branch_issue_ports": 1,
         "multiply_select_to_wakeup_cycles": 8,
-        "word_and_carryless_multiply_cycles": 5,
+        "word_multiply_select_to_wakeup_cycles": 5,
+        "carryless_multiply_select_to_wakeup_cycles": 4,
         "instruction_provider_hit_cycles": 1,
         "instruction_provider_lines": config.normal_fetch_lines,
         "instruction_provider_line_bytes": config.l1_line_bytes,
@@ -5347,7 +5348,7 @@ def run_instruction_stream(
         "checkpoint_entries": config.checkpoints,
         "dispatch": "atomic bundle using registered resource availability",
         "sources": {
-            "execution": "tomasulo_wrapper.sv cdb_bus_q; int_muldiv_shim.sv MulPipeDepth/WordMulDepth and DIRECT_MUL",
+            "execution": "tomasulo_wrapper.sv cdb_bus_q; int_muldiv_shim.sv MulPipeDepth/WordMulDepth/ClMulDepth and DIRECT_MUL",
             "stations": "riscv_pkg.sv IntRsIssue2Window/MulRsDepth/NumCheckpoints; reservation_station.sv rs_valid and alloc_idx",
             "dispatch": "dispatch.sv slot2_can_fire, i_rob_full_for_2, station full/full_for_2",
             "branches": "int_alu_shim.sv i_issue_writes_cdb_hint; dispatch.sv RS_NONE; early_misprediction_recovery.sv early_launch/early_mispredict_active/early_backend_recovery_pending",
@@ -5378,8 +5379,8 @@ def instruction_execution_cycles(instruction: int) -> int:
 
     RS selection precedes the stage-2 launch by one cycle; the CDB is
     registered. A combinational ALU therefore takes two selection-to-wakeup
-    cycles. multiplier.sv takes six launch-to-result cycles; WordMulDepth
-    and cl_multiplier.sv take three. Their CDB adapter accepts a live result.
+    cycles. multiplier.sv takes six launch-to-result cycles, WordMulDepth
+    three and cl_multiplier.sv two. Their CDB adapter accepts a live result.
     Division is not present in the captured timed body; reject it until
     operand-dependent divider service is represented.
     """
@@ -5395,7 +5396,7 @@ def instruction_execution_cycles(instruction: int) -> int:
             )
         return 5 if opcode == 0x3B else 8
     if opcode == 0x33 and funct7 == 5 and funct3 in {1, 2, 3}:
-        return 5
+        return 4
     return 2
 
 

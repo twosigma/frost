@@ -1176,7 +1176,9 @@ def test_changed_input_runs_the_job_again(
     assert Job(pick(main), cache, run=2).start() is run
 
 
-@pytest.mark.parametrize("name", ["COCOTB_RANDOM_SEED", "PYTEST_ADDOPTS", "WAVES"])
+@pytest.mark.parametrize(
+    "name", ["COCOTB_RANDOM_SEED", "FROST_SIM_CXX", "PYTEST_ADDOPTS", "WAVES"]
+)
 def test_environment_enters_the_key(main: Path, cache: Cache, name: str) -> None:
     """The wrapper passes these variables of the runner to the image."""
     Job(main, cache, run=1).passes()
@@ -2033,6 +2035,18 @@ def push() -> tuple[reuse.KeyMaker, list[reuse.SimulationJob]]:
     keys = ci_sim_plan.key_maker(reuse.Checkout(ROOT), CONTEXT)
     jobs = ci_sim_plan.reuse_jobs(keys.workflow["jobs"], ci_sim_plan.push_vectors())
     return keys, jobs
+
+
+@pytest.mark.parametrize("compiler", ["clang++", "g++"])
+def test_planned_jobs_name_the_compiler(
+    monkeypatch: pytest.MonkeyPatch, compiler: str
+) -> None:
+    """A GCC rollback reaches the model configurations that job keys hold."""
+    monkeypatch.setenv("FROST_SIM_CXX", compiler)
+    jobs = ci_sim_plan.reuse_jobs(CI_JOBS, ci_sim_plan.push_vectors())
+    builds = [config for job in jobs for config in job.settings]
+    assert builds
+    assert all(config["FROST_SIM_CXX"] == compiler for config in builds)
 
 
 def matrix_rows(job: str) -> list[dict[str, Any]]:
