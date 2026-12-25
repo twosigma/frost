@@ -2495,9 +2495,10 @@ Grouped by area; `--list-targets` shows each target's tasks.
 
 ### Additional investigations outside CI
 
-The files under [investigations](investigations/) contain companion tasks
-that still need a completed run and a measured CI budget, or a review of a
-failing trace. Run them from `formal/`, the base for their `[files]` paths.
+The files under [investigations](investigations/) contain companion tasks,
+including completed local checks awaiting CI budgeting, searches that still
+need a completed run and a measured CI budget, and traces awaiting review.
+Run them from `formal/`, the base for their `[files]` paths.
 For example, from the repository root, run
 
 ```sh
@@ -2572,6 +2573,30 @@ The L1D forwarding tasks use a 32-bit controller or a 56-bit controller
 with a parallel 64-bit read selector. The 64-bit path accepts the same
 requests through a 74-bit payload and checks its choice against the L1D.
 The endpoint and array interfaces support up to 56 physical address bits.
+
+Two local bounded-safety configurations use `abc bmc3 -g` with
+`aigsmt boolector` and pass without changing assertions, assumptions,
+covers, or frame depths:
+
+- [`rs_fold_delivery_bmc`](investigations/rs_fold_delivery.sby) checks
+  204 model assertions over frames 0–9 (7 `p_fold_*` deferred slot-two
+  delivery assertions plus both-slot delivery checks and the direct
+  pre-issue tag identity check at `reservation_station.sv:2973–2981`),
+  preserving the 9 source assumptions at `reservation_station.sv:6192–6209`
+  (reset, partial-flush dispatch suppression, capacity limits, and slot-1
+  intent; 10 ABC constraints including the generated clock constraint).
+  Because frame 0 resets the rows and slot 1 takes the lowest free row,
+  the two row-15 slot-1 fallback checks (`repair_slot1_target_q[15]` at
+  `reservation_station.sv:6222–6223` and `6229–6230`) can first become
+  enabled at frame 10, outside the 10-frame bound. A separate depth-12
+  `smtbmc boolector` witness run under the same 9 assumptions reached both
+  row-15 enables with matching fallback values at step 10.
+- [`service_live_bmc`](investigations/fp_forward_service_live.sby) checks
+  15 assertions over frames 0–47 with zero source assumptions (1 ABC
+  constraint for the generated clock constraint). `service_live_cover`
+  stays on `btor btormc` and remains open.
+
+Both tasks remain outside CI.
 
 Each row lists only tasks outside the runner. Keep the original proofs and
 bounds in place when promoting a companion into its registered target.
