@@ -39,10 +39,16 @@ from ci_sim_plan import (
     config_for,
     parse_vectors,
     plan,
+    plan_case_for,
     registry_tests,
 )
 from ci_startup_plan import workflow_environment
 from ci_verilator import aperture_matrix, job_matrix
+from native_benchmark_runner import (
+    native_model_key,
+    native_model_spec,
+    use_native_benchmark,
+)
 from rvv_ci import matrix
 from test_native_sim import UNSEEDED_COCOTB_STRIP_ENV
 from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig, CocotbRunner
@@ -188,6 +194,13 @@ def test_shared_models_match_the_consumers() -> None:
     assert {m["vlen"] for b in complete for m in b["models"]} == {128, 256, 512}
 
 
+def _planned_case_key(case: dict[str, Any]) -> str:
+    """Return the artifact key for either a native or cocotb planned case."""
+    if "native" in case:
+        return native_model_key(case["native"])
+    return models.group(case)
+
+
 def test_every_full_push_cocotb_execution_is_assigned_once() -> None:
     """Every planned cocotb execution maps to one shared or local configuration."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
@@ -201,7 +214,7 @@ def test_every_full_push_cocotb_execution_is_assigned_once() -> None:
         assert set(request["shared"]) <= shared_keys
         assert not (set(request["local"]) & shared_keys)
         for config in cases:
-            key = models.group(config)
+            key = _planned_case_key(config)
             assert key in allowed, (job, label, key, config)
             assigned += 1
     assert assigned > 0
@@ -940,7 +953,9 @@ def test_verilator_random_start_includes_unit_shards() -> None:
 
 def _workflow_runtime_cases(
     jobs: dict, *, full: bool, toggle: bool, event: str, pa_width_sweep: bool
-) -> Iterator[tuple[str, str, list[tuple[CocotbRunConfig, dict[str, str]]]]]:
+) -> Iterator[
+    tuple[str, str, list[tuple[str | None, CocotbRunConfig, dict[str, str]]]]
+]:
     """Build each CI job's actual runtime environment from .github/workflows/ci.yml."""
     if full or toggle:
         threads_expr = _workflow_job_threads(jobs["test-verilator"])
@@ -962,10 +977,12 @@ def _workflow_runtime_cases(
                 "FROST_COVERAGE_TOGGLE": str(int(unit or (toggle and covered))),
                 "FROST_VERILATOR_THREADS": str(row["verilator_threads"]),
             }
+            if tier == "bram" and "calibration_test" in shard:
+                env["FROST_CALIBRATION_TEST"] = str(shard["calibration_test"])
             yield (
                 "test-verilator",
                 f"{tier}/{shard['name']}",
-                [(TEST_REGISTRY[name], env) for name in registry_tests(row)],
+                [(name, TEST_REGISTRY[name], env) for name in registry_tests(row)],
             )
     if not full:
         return
@@ -985,7 +1002,7 @@ def _workflow_runtime_cases(
         yield (
             "test-pa-width",
             f"{capacity}/{shard['name']}",
-            [(TEST_REGISTRY[name], env) for name in row["tests"]],
+            [(None, TEST_REGISTRY[name], env) for name in row["tests"]],
         )
     default = CocotbRunConfig("cocotb_tests.test_real_program", "frost")
     for job_name in RAW_DOCKER_CONSUMERS:
@@ -1004,7 +1021,7 @@ def _workflow_runtime_cases(
                 env["FROST_VERILATOR_EXTRA_ARGS"] = (
                     "-GVECTOR=1 -GVLEN=256 -GVECTOR_ADVERTISE=1"
                 )
-            yield job_name, str(index), [(default, env)]
+            yield job_name, str(index), [(None, default, env)]
     tr_threads = _workflow_job_threads(jobs["test-testrig"])
     for index, row in enumerate(
         expand_matrix(jobs["test-testrig"]["strategy"]["matrix"])
@@ -1017,12 +1034,13 @@ def _workflow_runtime_cases(
             "FROST_COVERAGE": str(row["coverage"]),
             "FROST_VERILATOR_THREADS": tr_threads,
         }
-        cases: list[tuple[CocotbRunConfig, dict[str, str]]] = [
-            (simulator_config(DEFAULT_DDR_CAPACITY_LOG2_BYTES, None), env)
+        cases: list[tuple[str | None, CocotbRunConfig, dict[str, str]]] = [
+            (None, simulator_config(DEFAULT_DDR_CAPACITY_LOG2_BYTES, None), env)
         ]
         if row["shard"] == 1:
             cases.append(
                 (
+                    None,
                     simulator_config(
                         DEFAULT_DDR_CAPACITY_LOG2_BYTES,
                         None,
@@ -1058,12 +1076,17 @@ def _workflow_runtime_cases(
                 "FROST_VERILATOR_THREADS": vec_threads,
             }
             cases = [
-                (simulator_config(DEFAULT_DDR_CAPACITY_LOG2_BYTES, row["vlen"]), env)
+                (
+                    None,
+                    simulator_config(DEFAULT_DDR_CAPACITY_LOG2_BYTES, row["vlen"]),
+                    env,
+                )
             ]
             if row["vlen"] == 128:
                 for selector in controls:
                     cases.append(
                         (
+                            None,
                             simulator_config(
                                 DEFAULT_DDR_CAPACITY_LOG2_BYTES, row["vlen"]
                             ),
@@ -1080,9 +1103,9 @@ def _workflow_runtime_cases(
         "test-native",
         "live",
         [
-            (TEST_REGISTRY["hello_world"], native_env),
-            (TEST_REGISTRY["hello_world"], stripped_native_env),
-            (TEST_REGISTRY["coremark"], stripped_native_env),
+            (None, TEST_REGISTRY["hello_world"], native_env),
+            (None, TEST_REGISTRY["hello_world"], stripped_native_env),
+            (None, TEST_REGISTRY["coremark"], stripped_native_env),
         ],
     )
 
@@ -1118,13 +1141,14 @@ def test_plan_and_job_keys_match_for_every_ci_job(
     monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     # Set the workflow compiler explicitly on every parametrized run so both
     # clang++ and a one-line g++ workflow rollback agree end-to-end.
+    monkeypatch.delenv("FROST_NATIVE_CXX", raising=False)
     monkeypatch.setenv("FROST_SIM_CXX", compiler)
 
     _, consumers = plan(
         full, [], toggle=toggle, event=event, pa_width_sweep=pa_width_sweep
     )
     planned = {
-        (job, label): [models.group(cfg) for cfg in cases]
+        (job, label): [_planned_case_key(cfg) for cfg in cases]
         for job, label, cases in cocotb_jobs(
             jobs, full=full, toggle=toggle, event=event, pa_width_sweep=pa_width_sweep
         )
@@ -1136,18 +1160,31 @@ def test_plan_and_job_keys_match_for_every_ci_job(
     ):
         # Every job sees the workflow's compiler setting.
         runtime_cases = [
-            (test, {**env, "FROST_SIM_CXX": compiler}) for test, env in runtime_cases
+            (name, test, {**env, "FROST_SIM_CXX": compiler})
+            for name, test, env in runtime_cases
         ]
         seen.add((job, label))
         selection = consumers[job][label]
         (store / "selection.json").write_text(json.dumps(selection))
         models.selection.cache_clear()
         plan_keys = planned[(job, label)]
-        job_keys = [models.group(config_for(test, env)) for test, env in runtime_cases]
+        job_keys = [
+            _planned_case_key(
+                plan_case_for(
+                    name,
+                    test,
+                    env,
+                    calibration_test=env.get("FROST_CALIBRATION_TEST", ""),
+                )
+                if name is not None
+                else config_for(test, env)
+            )
+            for name, test, env in runtime_cases
+        ]
         assert set(job_keys) == set(plan_keys), (job, label, job_keys, plan_keys)
         if job == "test-pa-width" or len(job_keys) == len(plan_keys):
             assert job_keys == plan_keys, (job, label)
-        for test, env in runtime_cases:
+        for name, test, env in runtime_cases:
             run_env = {**env, **dict(test.extra_env)}
             run_env["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
                 (
@@ -1155,6 +1192,18 @@ def test_plan_and_job_keys_match_for_every_ci_job(
                     run_env.get("FROST_VERILATOR_EXTRA_ARGS", ""),
                 )
             ).strip()
+            if name is not None and use_native_benchmark(
+                name,
+                hdl_toplevel_module=test.hdl_toplevel_module,
+                python_test_module=test.python_test_module,
+                app_name=test.app_name,
+                nic_mac_clocks=test.nic_mac_clocks,
+                env=run_env,
+            ):
+                key = native_model_key(native_model_spec(run_env))
+                assert key in selection["shared"]
+                checked_cases += 1
+                continue
             models.select_model(test.hdl_toplevel_module, run_env)
             key = models.group(models.settings(test.hdl_toplevel_module, run_env))
             if key in selection["shared"]:
@@ -1632,24 +1681,35 @@ def test_plan_names_the_compiler_for_every_top(
 ) -> None:
     """The plan names clang++ without a compiler on its host, and g++ on rollback."""
     monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("FROST_NATIVE_CXX", raising=False)
 
-    def configs() -> list[dict[str, str]]:
+    def configs() -> list[dict[str, Any]]:
         return [
             config for _, _, cases in cocotb_jobs(workflow_jobs()) for config in cases
         ]
 
+    def case_compiler(case: dict[str, Any]) -> str:
+        return case["native"]["cxx"] if "native" in case else case["FROST_SIM_CXX"]
+
     default = configs()
-    assert {config["TOPLEVEL"] for config in default} > {"frost"}
-    assert {config["FROST_SIM_CXX"] for config in default} == {"clang++"}
+    assert {c["TOPLEVEL"] for c in default if "native" not in c} > {"frost"}
+    assert {case_compiler(c) for c in default} == {"clang++"}
     monkeypatch.setenv("FROST_SIM_CXX", "g++")
     rollback = configs()
-    assert {config["FROST_SIM_CXX"] for config in rollback} == {"g++"}
+    assert {case_compiler(c) for c in rollback} == {"g++"}
     # Each compiler has its own model keys and therefore its own bundles.
-    assert not {models.group(c) for c in default} & {models.group(c) for c in rollback}
+    assert not {_planned_case_key(c) for c in default} & {
+        _planned_case_key(c) for c in rollback
+    }
     producers, _ = plan(True, [], event="push")
     built = [model for bundle in producers for model in bundle["models"]]
     assert built
-    assert {model["config"]["FROST_SIM_CXX"] for model in built} == {"g++"}
+    assert {
+        model["native"]["cxx"]
+        if "native" in model
+        else model["config"]["FROST_SIM_CXX"]
+        for model in built
+    } == {"g++"}
 
 
 def test_producer_builds_with_the_planned_compiler(

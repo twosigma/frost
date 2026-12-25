@@ -17,7 +17,7 @@
 """Run short seeded startups against one compiled system simulation."""
 
 import argparse
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import fcntl
 import hashlib
@@ -45,6 +45,7 @@ STARTUP_TIMEOUT_SECONDS = 300
 PROCESS_TIMEOUT_SECONDS = 120
 FULL_SWEEP_TIMEOUT_SECONDS = 1800
 CONTROL_STARTS = 3
+NATIVE_STARTUP_SEED_COST = 0.1
 STARTUP_FIXTURE_FILES = (
     "test_random_start_smoke.py",
     "test_real_program.py",
@@ -165,9 +166,11 @@ def plan_startup_sweeps(
     test_names: list[str], *, parallel_workers: int | None = None
 ) -> None:
     """Share the job budget across distinct model and startup configurations."""
+    from native_benchmark_runner import native_model_key, native_model_spec
     from test_run_cocotb import CocotbRunner
 
-    costs = {}
+    cocotb_costs: dict[tuple[str, str, str], tuple[float, float]] = {}
+    native_entries: dict[tuple[str, str, str], float] = {}
     for name in test_names:
         runner = CocotbRunner.for_test(name)
         try:
@@ -175,6 +178,11 @@ def plan_startup_sweeps(
                 continue
             environment = runner.setup_environment()
             if environment.get("FROST_STARTUP_SWEEP") == "0":
+                continue
+            if runner.uses_native_benchmark(environment):
+                spec = native_model_spec(environment)
+                key = (native_model_key(spec), "", startup_base(environment))
+                native_entries[key] = startup_seed_cost(environment)
                 continue
             model = settings(runner.hdl_toplevel_module, environment)
             key = (
@@ -184,12 +192,15 @@ def plan_startup_sweeps(
             )
             cost = startup_seed_cost(environment)
             controls = has_assertion_controls(model["FROST_VERILATOR_EXTRA_ARGS"])
-            costs[key] = (
+            cocotb_costs[key] = (
                 cost,
                 CONTROL_STARTS * cost if controls else 0,
             )
         finally:
             runner.restore_environment()
+    costs: dict[tuple[str, str, str], tuple[float, float]] = dict(cocotb_costs)
+    for key, solo_cost in native_entries.items():
+        costs[key] = (NATIVE_STARTUP_SEED_COST if cocotb_costs else solo_cost, 0.0)
     if costs:
         seed_cost = sum(value[0] for value in costs.values())
         control_cost = sum(value[1] for value in costs.values())
@@ -212,6 +223,19 @@ def plan_startup_sweeps(
         directory.mkdir(exist_ok=True)
         (directory / "plan.json").write_text(json.dumps(plan) + "\n")
         print(f"Startup plan: {plan}", flush=True)
+
+
+def native_startup_fixture_digest() -> str:
+    """Identify the runner and Python code controlling native startup checks."""
+    fixture = hashlib.sha256()
+    tests_dir = Path(__file__).resolve().parent
+    for name in (
+        "random_start_sweep.py",
+        "native_benchmark_runner.py",
+        "native_result.py",
+    ):
+        fixture.update((tests_dir / name).read_bytes())
+    return fixture.hexdigest()
 
 
 def startup_fixture_digest() -> str:
@@ -337,6 +361,96 @@ def check_built_model(binary: Path, environment: dict[str, str]) -> None:
             if not passed or used_seconds > limit_seconds:
                 raise RuntimeError(
                     f"Random-start startup check failed, cumulative time "
+                    f"{used_seconds:.3f}s of {limit_seconds}s, logs in {output}"
+                )
+            marker.touch()
+        finally:
+            fcntl.flock(model_lock.fileno(), fcntl.LOCK_UN)
+
+
+def check_built_native_model(
+    binary: Path,
+    spec_key: str,
+    environment: dict[str, str],
+    *,
+    threads: int,
+    ddr_plusargs: Sequence[str] = (),
+) -> None:
+    """Run --startup-smoke once per native binary and charge time to the shared plan."""
+    from native_benchmark_runner import run_native_startup_smoke
+
+    base = startup_base(environment)
+    directory = Path(__file__).resolve().parent / "startup_sweep"
+    directory.mkdir(parents=True, exist_ok=True)
+    cost = startup_seed_cost(environment)
+    plan_path = directory / "plan.json"
+    plan_lock_path = directory / "plan.lock"
+
+    def load_plan() -> dict[str, Any]:
+        stored = json.loads(plan_path.read_text()) if plan_path.exists() else {}
+        return effective_plan(stored, environment, cost, controls=False)
+
+    with plan_lock_path.open("a+") as plan_lock:
+        fcntl.flock(plan_lock.fileno(), fcntl.LOCK_EX)
+        try:
+            plan = load_plan()
+        finally:
+            fcntl.flock(plan_lock.fileno(), fcntl.LOCK_UN)
+
+    count = plan["count"]
+    with binary.open("rb") as executable:
+        digest = hashlib.file_digest(executable, "sha256").hexdigest()
+    identity = hashlib.sha256(
+        f"native:{spec_key}:{digest}:{native_startup_fixture_digest()}:{base}:"
+        f"{count}:{threads}:{' '.join(ddr_plusargs)}".encode()
+    ).hexdigest()
+    output = directory / identity
+    marker = output / "passed"
+    if marker.exists():
+        return
+
+    model_lock_path = directory / f"{identity}.lock"
+    with model_lock_path.open("a+") as model_lock:
+        fcntl.flock(model_lock.fileno(), fcntl.LOCK_EX)
+        try:
+            if marker.exists():
+                return
+            with plan_lock_path.open("a+") as plan_lock:
+                fcntl.flock(plan_lock.fileno(), fcntl.LOCK_EX)
+                try:
+                    plan = load_plan()
+                    remaining_budget = plan["limit_seconds"] - plan["used_seconds"]
+                finally:
+                    fcntl.flock(plan_lock.fileno(), fcntl.LOCK_UN)
+            started = time.monotonic()
+            try:
+                passed, _ = run_native_startup_smoke(
+                    binary,
+                    environment,
+                    output,
+                    seeds=startup_seeds(base, count),
+                    threads=threads,
+                    ddr_plusargs=ddr_plusargs,
+                    budget_seconds=remaining_budget,
+                    max_workers=1,
+                )
+            finally:
+                elapsed = time.monotonic() - started
+                with plan_lock_path.open("a+") as plan_lock:
+                    fcntl.flock(plan_lock.fileno(), fcntl.LOCK_EX)
+                    try:
+                        plan = load_plan()
+                        plan["used_seconds"] += elapsed
+                        tmp = plan_path.with_suffix(f".tmp.{os.getpid()}")
+                        tmp.write_text(json.dumps(plan) + "\n")
+                        os.replace(tmp, plan_path)
+                        used_seconds = plan["used_seconds"]
+                        limit_seconds = plan["limit_seconds"]
+                    finally:
+                        fcntl.flock(plan_lock.fileno(), fcntl.LOCK_UN)
+            if not passed or used_seconds > limit_seconds:
+                raise RuntimeError(
+                    f"Native random-start startup check failed, cumulative time "
                     f"{used_seconds:.3f}s of {limit_seconds}s, logs in {output}"
                 )
             marker.touch()

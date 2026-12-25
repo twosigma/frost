@@ -225,6 +225,10 @@ EXPECTED_SUMMARY_KEYS = {
     "unchecked_prefix",
     "passed",
     "failed",
+    "runs_requested",
+    "runs_completed",
+    "total_cycles",
+    "boots",
 }
 
 # Forbid grouped or plain 5- to 6-digit cycle or tick counts in the two READMEs
@@ -2992,10 +2996,11 @@ def _sample_summary(
     case: NativeCase, uart: bytes, cycles: int, ticks: int | None
 ) -> dict[str, Any]:
     """Make the positive native control explicit before perturbing one field."""
+    verdict_check_cycles = 512 if case.app == "coremark" else 0
     return {
         "stop_reason": "marker",
         "reset_cycles": 20,
-        "verdict_check_cycles": 512 if case.app == "coremark" else 0,
+        "verdict_check_cycles": verdict_check_cycles,
         "cycles": cycles,
         "advanced_cycles": cycles,
         "marker_cycle": cycles - case.drain_cycles,
@@ -3010,6 +3015,19 @@ def _sample_summary(
         "unchecked_prefix": False,
         "passed": True,
         "failed": False,
+        "runs_requested": 1,
+        "runs_completed": 1,
+        "total_cycles": cycles,
+        "boots": [
+            {
+                "run": 1,
+                "cycles": cycles,
+                "marker_cycle": cycles - case.drain_cycles,
+                "verdict_check_cycles": verdict_check_cycles,
+                "uart_bytes": len(uart),
+                "passed": True,
+            }
+        ],
     }
 
 
@@ -3042,7 +3060,7 @@ def test_program_and_summary_invariants_are_cycle_independent() -> None:
     with pytest.raises(AssertionError, match="Frost: Hello, world!"):
         assert_program_and_summary_invariants(
             hello_case,
-            {**hello_summary, "uart_bytes": len(bad_hello_uart)},
+            _sample_summary(hello_case, bad_hello_uart, total_cycles, None),
             bad_hello_uart,
             expected_threads=4,
         )
@@ -3098,7 +3116,7 @@ def test_program_and_summary_invariants_are_cycle_independent() -> None:
         with pytest.raises(AssertionError):
             assert_program_and_summary_invariants(
                 cm_case,
-                {**cm_summary, "uart_bytes": len(corrupted_uart)},
+                _sample_summary(cm_case, corrupted_uart, cycles, ticks),
                 corrupted_uart,
                 expected_threads=4,
             )
@@ -3107,11 +3125,7 @@ def test_program_and_summary_invariants_are_cycle_independent() -> None:
     with pytest.raises(AssertionError, match="ticks"):
         assert_program_and_summary_invariants(
             cm_case,
-            {
-                **cm_summary,
-                "uart_bytes": len(zero_tick_uart),
-                "coremark_ticks": 0,
-            },
+            _sample_summary(cm_case, zero_tick_uart, cycles, 0),
             zero_tick_uart,
             expected_threads=4,
         )
@@ -3128,7 +3142,7 @@ def test_program_and_summary_invariants_are_cycle_independent() -> None:
     with pytest.raises(AssertionError, match="<<FAIL>>"):
         assert_program_and_summary_invariants(
             cm_case,
-            {**cm_summary, "uart_bytes": len(fail_uart)},
+            _sample_summary(cm_case, fail_uart, cycles, ticks),
             fail_uart,
             expected_threads=4,
         )

@@ -1491,7 +1491,7 @@ class SimulationJob:
     job: str
     label: str
     row: Mapping[str, Any]
-    settings: list[dict[str, str]]
+    settings: list[dict[str, Any]]
     # Registry entries of the row's tests, in the order they were collected,
     # and the directories in sw/apps that build their programs.
     tests: Mapping[str, Any] = dataclasses.field(default_factory=dict)

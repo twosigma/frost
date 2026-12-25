@@ -1056,3 +1056,485 @@ def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolat
         "<<PASS>>",
     ]
     assert json.loads(restored_summary.read_text(encoding="utf-8"))["passed"] is True
+
+
+_SYNTHETIC_MULTIBOOT_AND_SMOKE_SV = """\
+module reorder_buffer (
+    input logic i_clk,
+    input logic i_rst_n,
+    input logic i_stuck_reset,
+    input logic i_hang_retire,
+    input logic i_trap_pc,
+    output logic [1:0] o_retired_next
+);
+  integer retire_trace_fd;
+  logic [5:0] count = 6'd0;
+  logic [63:0] head_pc = 64'h0;
+  logic [63:0] head_next_pc = 64'h0;
+  int unsigned post_reset_cycles = 0;
+  initial retire_trace_fd = $fopen("retire_trace.log", "w");
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n || i_stuck_reset) begin
+      post_reset_cycles <= 0;
+      head_pc <= 64'h0;
+      head_next_pc <= 64'h0;
+      o_retired_next <= 2'd0;
+    end else begin
+      post_reset_cycles <= post_reset_cycles + 1;
+      head_pc <= i_trap_pc ? 64'h8000_0004 : 64'h0;
+      head_next_pc <= 64'h0;
+      o_retired_next <= (!i_hang_retire && post_reset_cycles >= 2) ? 2'd1 : 2'd0;
+    end
+  end
+endmodule
+
+module sub_tomasulo (
+    input logic i_clk,
+    input logic i_rst_n,
+    input logic i_stuck_reset,
+    input logic i_hang_retire,
+    input logic i_trap_pc,
+    output logic [1:0] o_retired_next
+);
+  reorder_buffer u_rob (
+      .i_clk(i_clk),
+      .i_rst_n(i_rst_n),
+      .i_stuck_reset(i_stuck_reset),
+      .i_hang_retire(i_hang_retire),
+      .i_trap_pc(i_trap_pc),
+      .o_retired_next(o_retired_next)
+  );
+endmodule
+
+module cpu_ooo (
+    input logic i_clk,
+    input logic i_rst_n,
+    input logic i_stuck_reset,
+    input logic i_hang_retire,
+    input logic i_trap_pc
+);
+  logic [1:0] instruction_retired_count = 2'd0;
+  logic [1:0] commit_branch_retired_count = 2'd0;
+  logic [1:0] commit_branch_mispredict_count = 2'd0;
+  logic [1:0] retired_next;
+  sub_tomasulo u_tomasulo (
+      .i_clk(i_clk),
+      .i_rst_n(i_rst_n),
+      .i_stuck_reset(i_stuck_reset),
+      .i_hang_retire(i_hang_retire),
+      .i_trap_pc(i_trap_pc),
+      .o_retired_next(retired_next)
+  );
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n || i_stuck_reset) begin
+      instruction_retired_count <= 2'd0;
+    end else begin
+      instruction_retired_count <= retired_next;
+    end
+  end
+endmodule
+
+module sub_hart (
+    input logic i_clk,
+    input logic i_rst_n,
+    input logic i_stuck_reset,
+    input logic i_hang_retire,
+    input logic i_trap_pc
+);
+  cpu_ooo cpu_inst (
+      .i_clk(i_clk),
+      .i_rst_n(i_rst_n),
+      .i_stuck_reset(i_stuck_reset),
+      .i_hang_retire(i_hang_retire),
+      .i_trap_pc(i_trap_pc)
+  );
+endmodule
+
+module sub_cpu (
+    input logic i_clk,
+    input logic i_rst_n,
+    input logic i_stuck_reset,
+    input logic i_hang_retire,
+    input logic i_trap_pc
+);
+  sub_hart hart (
+      .i_clk(i_clk),
+      .i_rst_n(i_rst_n),
+      .i_stuck_reset(i_stuck_reset),
+      .i_hang_retire(i_hang_retire),
+      .i_trap_pc(i_trap_pc)
+  );
+endmodule
+
+module tdp_bram_dc_byte_en (
+    input logic i_clk,
+    input logic i_mutate,
+    output logic [63:0] o_word0
+);
+  logic [63:0] memory [0:1];
+  logic sim_load_image = 1'b0;
+  initial $readmemh("sw64.mem", memory);
+  always @(posedge sim_load_image) $readmemh("sw64.mem", memory);
+  always_ff @(posedge i_clk) begin
+    if (i_mutate) begin
+      memory[0] <= memory[0] + 64'd1;
+    end
+  end
+  assign o_word0 = memory[0];
+endmodule
+
+module sub_soc (
+    input logic i_clk,
+    input logic i_mutate,
+    output logic [63:0] o_word0
+);
+  tdp_bram_dc_byte_en data_memory (
+      .i_clk(i_clk),
+      .i_mutate(i_mutate),
+      .o_word0(o_word0)
+  );
+endmodule
+
+module sub_subsystem (
+    input logic i_clk,
+    input logic i_rst_n,
+    input logic i_stuck_reset,
+    input logic i_hang_retire,
+    input logic i_trap_pc,
+    input logic i_mutate,
+    output logic [63:0] o_word0
+);
+  sub_cpu cpu (
+      .i_clk(i_clk),
+      .i_rst_n(i_rst_n),
+      .i_stuck_reset(i_stuck_reset),
+      .i_hang_retire(i_hang_retire),
+      .i_trap_pc(i_trap_pc)
+  );
+  sub_soc soc (
+      .i_clk(i_clk),
+      .i_mutate(i_mutate),
+      .o_word0(o_word0)
+  );
+endmodule
+
+module frost (
+    input logic        i_clk,
+    input logic        i_cpu_clk,
+    input logic        i_clk_div4,
+    input logic        i_rst_n,
+    input logic        i_power_on_rst,
+    input logic        i_instr_mem_en,
+    input logic [ 3:0] i_instr_mem_we,
+    input logic [31:0] i_instr_mem_addr,
+    input logic [31:0] i_instr_mem_wrdata,
+    input logic        i_uart_rx,
+    input logic        i_external_interrupt,
+    input logic        i_jtag_tck,
+    input logic        i_jtag_tms,
+    input logic        i_jtag_tdi,
+    input logic        i_jtag_trst_n,
+    input logic        i_ddr_axi_rst_n,
+    input logic        i_nic_tx_clk,
+    input logic        i_nic_rx_clk,
+    input logic        i_nic_tx_clk_ok,
+    input logic        i_nic_rx_clk_ok,
+    input logic [ 4:0] i_nic_phy_status,
+    input logic        i_nic_rx_raw_valid,
+    input logic [63:0] i_nic_rx_raw_data,
+    input logic        i_nic_rx_signal_ok,
+    input logic        i_nic_1g_tx_clk,
+    input logic        i_nic_1g_rx_clk,
+    input logic        i_nic_1g_tx_clk_ok,
+    input logic        i_nic_1g_rx_clk_ok
+);
+  logic [2:0] reset_synchronizer_shift_register;
+  logic       reset_synchronized;
+  logic [2:0] reset_div4_synchronizer_shift_register;
+  logic       uart_write_enable_from_cpu;
+  logic [7:0] uart_write_data_from_cpu;
+
+  bit fail_boot2;
+  bit error_boot2;
+  bit stuck_reset;
+  bit hang_retire;
+  bit trap_pc;
+  initial begin
+    fail_boot2 = $test$plusargs("FAIL_BOOT2");
+    error_boot2 = $test$plusargs("ERROR_BOOT2");
+    stuck_reset = $test$plusargs("STUCK_RESET");
+    hang_retire = $test$plusargs("HANG_RETIRE");
+    trap_pc = $test$plusargs("TRAP_PC");
+  end
+
+  logic [63:0] data_word0;
+  int unsigned boot_count = 0;
+  int unsigned step = 0;
+  logic        prev_rst_n = 1'b0;
+  logic        mutate_word0;
+  assign mutate_word0 = (i_rst_n && step == 1);
+
+  sub_subsystem cpu_and_memory_subsystem (
+      .i_clk(i_clk),
+      .i_rst_n(i_rst_n),
+      .i_stuck_reset(stuck_reset),
+      .i_hang_retire(hang_retire),
+      .i_trap_pc(trap_pc),
+      .i_mutate(mutate_word0),
+      .o_word0(data_word0)
+  );
+
+  always_ff @(posedge i_clk) begin
+    prev_rst_n <= i_rst_n;
+    if (!i_rst_n) begin
+      reset_synchronized <= 1'b1;
+      step <= step + 1;
+      // Emit spurious reset-window bytes before release to verify boot_edge < 20 suppresses them.
+      uart_write_enable_from_cpu <= (step < 10);
+      uart_write_data_from_cpu <= 8'h58; // 'X'
+      if (prev_rst_n) begin
+        step <= 1;
+        boot_count <= boot_count + 1;
+        // Warm reset must never reassert cold i_power_on_rst.
+        assert (!i_power_on_rst) else $error("warm reset asserted i_power_on_rst");
+      end
+    end else begin
+      reset_synchronized <= stuck_reset;
+      // Boot 2 must see BRAM mutated by boot 1 (no cold-reset reload on boot 2).
+      if (boot_count >= 1 && !prev_rst_n) begin
+        assert (data_word0 == 64'h0000_0000_0000_0070)
+        else $error("warm reset unexpectedly reloaded BRAM image");
+      end
+      if (!prev_rst_n) begin
+        step <= 1;
+        uart_write_enable_from_cpu <= 1'b1;
+        uart_write_data_from_cpu <= 8'd48 + boot_count[7:0];
+      end else begin
+        step <= step + 1;
+        uart_write_enable_from_cpu <= 1'b0;
+        if (boot_count >= 1 && fail_boot2) begin
+          automatic string tag = "\\n<<FAIL>>";
+          if (step >= 1 && step < 10) begin
+            uart_write_enable_from_cpu <= 1'b1;
+            uart_write_data_from_cpu <= tag[step - 1];
+          end
+        end else if (boot_count >= 1 && error_boot2) begin
+          automatic string tag = "\\nERROR!\\n<<PASS>>\\n";
+          if (step >= 1 && step < 18) begin
+            uart_write_enable_from_cpu <= 1'b1;
+            uart_write_data_from_cpu <= tag[step - 1];
+          end
+        end else begin
+          automatic string tag = "\\n<<PASS>>\\n";
+          if (step >= 1 && step < 11) begin
+            uart_write_enable_from_cpu <= 1'b1;
+            uart_write_data_from_cpu <= tag[step - 1];
+          end
+        end
+      end
+    end
+  end
+endmodule
+"""
+
+
+def test_synthetic_native_multiboot_runs_and_startup_smoke(tmp_path: Path) -> None:
+    """Verify --runs 2 warm-reset and --startup-smoke contracts on synthetic RTL."""
+    if shutil.which("verilator") is None:
+        pytest.skip("verilator is not installed in this environment")
+    import native_result
+
+    harness_sv = tmp_path / "multiboot_smoke.sv"
+    harness_sv.write_text(_SYNTHETIC_MULTIBOOT_AND_SMOKE_SV, encoding="utf-8")
+    mdir = tmp_path / "obj_dir"
+    mdir.mkdir()
+    cxx = "clang++" if shutil.which("clang++") else "g++"
+    extra_cflags = (
+        "-Wno-unknown-warning-option -Wno-parentheses-equality"
+        if cxx == "clang++"
+        else ""
+    )
+    subprocess.run(
+        [
+            "verilator",
+            "--cc",
+            "--exe",
+            "--top-module",
+            "frost",
+            "--prefix",
+            "Vtop",
+            "-o",
+            "frost-native-b1-test",
+            "--Mdir",
+            str(mdir),
+            str(NATIVE_VLT),
+            str(NATIVE_RANDOM_START_VLT),
+            str(harness_sv),
+            "--timescale",
+            "1ns/1ps",
+            "--assert",
+            "+define+FROST_SIM_ASSERTIONS",
+            "--x-assign",
+            "unique",
+            "--x-initial",
+            "unique",
+            "--x-initial-edge",
+            "+define+FROST_RANDOM_START",
+            "-Wno-UNUSED",
+            "-CFLAGS",
+            f"-std=c++17 -DFROST_COMPILED_THREADS=1 -DFROST_NATIVE_ASSERTIONS "
+            f"-DFROST_NATIVE_RANDOM_START {extra_cflags}",
+            str(NATIVE_MAIN_CPP),
+            str(SIM_ASSERTIONS_CPP),
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    make_cmd = [
+        "make",
+        "-C",
+        str(mdir),
+        "-f",
+        "Vtop.mk",
+        "-j2",
+        f"CXX={cxx}",
+        f"LINK={cxx}",
+    ]
+    if cxx == "clang++":
+        make_cmd.extend(["CFG_CXXFLAGS_PCH_I=-include-pch", "CFG_GCH_IF_CLANG=.gch"])
+    subprocess.run(make_cmd, cwd=tmp_path, check=True, capture_output=True, text=True)
+    binary = mdir / "frost-native-b1-test"
+
+    mem_dir = tmp_path / "mem"
+    mem_dir.mkdir()
+    (mem_dir / "sw.mem").write_text("@00000000\n0000006F\n", encoding="utf-8")
+    (mem_dir / "sw64.mem").write_text("@00000000\n000000000000006F\n", encoding="utf-8")
+    (mem_dir / "sw_ddr.mem").write_text("00000000\n", encoding="utf-8")
+
+    # --runs 2 passes both boots, suppresses reset UART, preserves BRAM across warm reset.
+    uart2 = tmp_path / "runs2.uart"
+    sum2 = tmp_path / "runs2.json"
+    res2 = subprocess.run(
+        [
+            str(binary),
+            "--mem-dir",
+            str(mem_dir),
+            "--max-cycles",
+            "200",
+            "--runs",
+            "2",
+            "--uart-out",
+            str(uart2),
+            "--summary-json",
+            str(sum2),
+            "--quiet-summary",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res2.returncode == 0, res2.stderr
+    uart_bytes = uart2.read_bytes()
+    assert b"X" not in uart_bytes
+    assert uart_bytes == b"1\n<<PASS>>\n"
+    summary2 = json.loads(sum2.read_text(encoding="utf-8"))
+    native_result.check_completion(
+        "synthetic_runs2", summary2, uart_bytes, drain=0, check=32, expected_runs=2
+    )
+
+    # Boot 2 failures (<<FAIL>> and ERROR!) fail closed with runs_completed == 1.
+    for plusarg in ("+FAIL_BOOT2", "+ERROR_BOOT2"):
+        bad_sum = tmp_path / f"bad_{plusarg[1:]}.json"
+        bad_res = subprocess.run(
+            [
+                str(binary),
+                "--mem-dir",
+                str(mem_dir),
+                "--max-cycles",
+                "200",
+                "--runs",
+                "2",
+                "--summary-json",
+                str(bad_sum),
+                "--quiet-summary",
+                plusarg,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert bad_res.returncode == 1
+        bad_data = json.loads(bad_sum.read_text(encoding="utf-8"))
+        assert bad_data["runs_requested"] == 2
+        assert bad_data["runs_completed"] == 1
+        assert bad_data["passed"] is False and bad_data["failed"] is True
+
+    # --startup-smoke passes on clean startup and fails closed on hang/trap/stuck reset.
+    smoke_ok = tmp_path / "smoke_ok.json"
+    res_smoke = subprocess.run(
+        [
+            str(binary),
+            "--mem-dir",
+            str(mem_dir),
+            "--startup-smoke",
+            "--summary-json",
+            str(smoke_ok),
+            "--quiet-summary",
+            "+verilator+rand+reset+2",
+            "+verilator+seed+42",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_smoke.returncode == 0, res_smoke.stderr
+    assert "STARTUP_SMOKE_PASS" in res_smoke.stdout
+    ok_data = json.loads(smoke_ok.read_text(encoding="utf-8"))
+    assert ok_data["stop_reason"] == "startup_smoke"
+    assert ok_data["passed"] is True and ok_data["failed"] is False
+    assert ok_data["assertions_armed"] is True
+    assert ok_data["reset_synchronized"] == 0
+    assert ok_data["total_retired"] >= 2
+    assert ok_data["retired_pcs"][:2] == [0, 0]
+
+    for bad_mode in ("+STUCK_RESET", "+HANG_RETIRE", "+TRAP_PC"):
+        smoke_bad = tmp_path / f"smoke_{bad_mode[1:]}.json"
+        res_bad = subprocess.run(
+            [
+                str(binary),
+                "--mem-dir",
+                str(mem_dir),
+                "--startup-smoke",
+                "--summary-json",
+                str(smoke_bad),
+                "--quiet-summary",
+                bad_mode,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_bad.returncode == 1, bad_mode
+        bad_s = json.loads(smoke_bad.read_text(encoding="utf-8"))
+        assert bad_s["passed"] is False and bad_s["failed"] is True
+
+    # Invalid flag combinations exit 2 before simulation.
+    for bad_cli in (
+        ("--runs", "0"),
+        ("--runs", "101"),
+        ("--runs", "2", "--stop", ""),
+        ("--runs", "2", "--stats", str(tmp_path / "s.log")),
+        ("--runs", "2", "--startup-smoke"),
+        ("--startup-smoke", "--no-assert"),
+        ("--startup-smoke", "+verilator+noassert"),
+        ("--startup-smoke", "--expect", "coremark"),
+    ):
+        res_cli = subprocess.run(
+            [str(binary), "--mem-dir", str(mem_dir), *bad_cli],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_cli.returncode == 2, (bad_cli, res_cli.returncode, res_cli.stderr)

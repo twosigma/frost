@@ -65,9 +65,19 @@ def require(condition: bool, message: str) -> None:
 
 
 def check_completion(
-    name: str, summary: dict[str, Any], uart: bytes, *, drain: int, check: int
+    name: str,
+    summary: dict[str, Any],
+    uart: bytes,
+    *,
+    drain: int,
+    check: int,
+    expected_runs: int = 1,
 ) -> None:
     """Verify a completed, checked run measured from cold reset through the drain."""
+    require(
+        type(expected_runs) is int and expected_runs >= 1,
+        f"{name}: invalid expected_runs={expected_runs!r}",
+    )
     require(
         summary.get("stop_reason") == "marker"
         and summary.get("passed") is True
@@ -104,3 +114,70 @@ def check_completion(
     )
     for failure in (b"<<FAIL>>", b"<<TRAP>>", b"ERROR!"):
         require(failure not in uart, f"{name}: UART contained {failure!r}")
+
+    multiboot_keys = ("runs_requested", "runs_completed", "total_cycles", "boots")
+    if expected_runs > 1 or any(key in summary for key in multiboot_keys):
+        for key in ("runs_requested", "runs_completed", "total_cycles"):
+            require(
+                type(summary.get(key)) is int,
+                f"{name}: invalid {key}={summary.get(key)!r}",
+            )
+        require(
+            summary["runs_requested"] == expected_runs,
+            f"{name}: runs_requested ({summary['runs_requested']}) != {expected_runs}",
+        )
+        require(
+            summary["runs_completed"] == expected_runs,
+            f"{name}: runs_completed ({summary['runs_completed']}) != {expected_runs}",
+        )
+        boots = summary.get("boots")
+        if not isinstance(boots, list):
+            raise AssertionError(
+                f"{name}: expected {expected_runs} boot entries, got {boots!r}"
+            )
+        require(
+            len(boots) == expected_runs,
+            f"{name}: expected {expected_runs} boot entries, got {boots!r}",
+        )
+        total_boot_cycles = 0
+        for run_index, boot in enumerate(boots, start=1):
+            require(
+                isinstance(boot, dict), f"{name}: boot {run_index} is not an object"
+            )
+            require(
+                type(boot.get("run")) is int and boot["run"] == run_index,
+                f"{name}: unexpected boot run index {boot.get('run')!r}",
+            )
+            require(
+                boot.get("passed") is True,
+                f"{name}: boot {run_index} did not pass ({boot!r})",
+            )
+            for key in ("cycles", "marker_cycle", "verdict_check_cycles", "uart_bytes"):
+                require(
+                    type(boot.get(key)) is int,
+                    f"{name}: boot {run_index} invalid {key}={boot.get(key)!r}",
+                )
+            require(
+                boot["marker_cycle"] > RESET_CYCLES
+                and boot["cycles"] == boot["marker_cycle"] + drain,
+                f"{name}: boot {run_index} cycles must equal marker_cycle + drain",
+            )
+            require(
+                boot["verdict_check_cycles"] == check,
+                f"{name}: boot {run_index} incomplete verdict check",
+            )
+            require(
+                boot["uart_bytes"] > 0,
+                f"{name}: boot {run_index} produced empty UART capture",
+            )
+            total_boot_cycles += boot["cycles"]
+        require(
+            summary["total_cycles"] == total_boot_cycles,
+            f"{name}: total_cycles ({summary['total_cycles']}) != sum(boots) ({total_boot_cycles})",
+        )
+        last_boot = boots[-1]
+        for key in ("cycles", "marker_cycle", "verdict_check_cycles", "uart_bytes"):
+            require(
+                last_boot[key] == summary[key],
+                f"{name}: final boot {key} ({last_boot[key]}) != top-level ({summary[key]})",
+            )

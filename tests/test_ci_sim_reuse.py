@@ -2042,11 +2042,16 @@ def test_planned_jobs_name_the_compiler(
     monkeypatch: pytest.MonkeyPatch, compiler: str
 ) -> None:
     """A GCC rollback reaches the model configurations that job keys hold."""
+    monkeypatch.delenv("FROST_NATIVE_CXX", raising=False)
     monkeypatch.setenv("FROST_SIM_CXX", compiler)
     jobs = ci_sim_plan.reuse_jobs(CI_JOBS, ci_sim_plan.push_vectors())
     builds = [config for job in jobs for config in job.settings]
     assert builds
-    assert all(config["FROST_SIM_CXX"] == compiler for config in builds)
+    assert all(
+        (config["native"]["cxx"] if "native" in config else config["FROST_SIM_CXX"])
+        == compiler
+        for config in builds
+    )
 
 
 def matrix_rows(job: str) -> list[dict[str, Any]]:

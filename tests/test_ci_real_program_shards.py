@@ -1742,3 +1742,66 @@ def test_cli_benches_are_never_collected_by_ordinary_ci(
         f'<testsuite>{ok}<testcase name="extra"><skipped/></testcase></testsuite>'
     )
     check_simulation_report(path, entry.required_cases)
+
+
+def test_native_benchmark_allowlist_has_zero_cocotb_watchers(
+    real_program_shards: list[ProgramShard],
+) -> None:
+    """Every frost-native allowlisted scalar benchmark has zero cocotb watchers."""
+    from native_benchmark_runner import NATIVE_SCALAR_TESTS
+
+    assert len(NATIVE_SCALAR_TESTS) == 23
+    cocotb_tests_dir = WORKFLOW.parents[2] / "verif" / "cocotb_tests"
+    cocotb_sources = "\n".join(
+        path.read_text(encoding="utf-8", errors="replace")
+        for path in sorted(cocotb_tests_dir.rglob("*.py"))
+    )
+    forbidden_env_keys = frozenset(
+        {
+            "FROST_CPU_PERIOD_PS",
+            "COCOTB_PLUSARGS",
+            "FROST_CMO_DDR_CHECK",
+            "FROST_MIDRESET",
+            "FROST_IRQ_PRECISION_CHECK",
+            "FROST_EXPECT_PERF_COUNTERS",
+            "FROST_ARCH_VECTOR_VLEN",
+            "FROST_RVA23_SUITE",
+            "FROST_FULL_VISIBILITY",
+            "FROST_HANG_PROBE",
+        }
+    )
+    calibration_tests = {
+        str(row["shard"]["calibration_test"])
+        for row in job_matrix(coverage_only=False)["include"]
+        if "calibration_test" in row["shard"]
+    }
+    cov0_programs = {
+        name
+        for shard in real_program_shards
+        if not shard.coverage
+        for name in shard.selected
+    }
+
+    for name in sorted(NATIVE_SCALAR_TESTS):
+        assert name in TEST_REGISTRY, name
+        cfg = TEST_REGISTRY[name]
+        assert cfg.hdl_toplevel_module == "frost", name
+        assert cfg.python_test_module == "cocotb_tests.test_real_program", name
+        assert cfg.app_name is not None and cfg.app_name != "", name
+        assert cfg.nic_mac_clocks is False, name
+        assert name not in calibration_tests, name
+        assert name in cov0_programs, name
+        env_map = dict(cfg.extra_env)
+        assert not (set(env_map) & forbidden_env_keys), (name, env_map)
+        assert env_map.get("FROST_RANDOM_START") != "0", (name, env_map)
+        assert not any(
+            tok in ("--no-assert", "--noassert", "-UFROST_SIM_ASSERTIONS")
+            for tok in cfg.verilator_extra_args
+        ), (name, cfg.verilator_extra_args)
+        assert cfg.app_name not in cocotb_sources, (
+            f"allowlisted native test {name} (app {cfg.app_name}) is referenced in "
+            "verif/cocotb_tests/"
+        )
+        assert name not in cocotb_sources, (
+            f"allowlisted native test {name} is referenced in verif/cocotb_tests/"
+        )

@@ -47,6 +47,11 @@ from ci_sim_models import (
 )
 from ci_sim_reuse import Checkout, KeyMaker, SimulationJob, main_plan, push_context
 from ci_verilator import aperture_matrix, job_matrix, tier1_matrix, tier3_matrix
+from native_benchmark_runner import (
+    native_model_key,
+    native_model_spec,
+    use_native_benchmark,
+)
 from rvv_ci import SLICES, matrix as rvv_matrix
 from suite_guard import X3_VECTOR_ARGS
 from test_run_cocotb import (
@@ -165,6 +170,53 @@ def config_for(
     return settings(test.hdl_toplevel_module, merged)
 
 
+def plan_case_for(
+    name: str,
+    test: CocotbRunConfig,
+    env: dict[str, str],
+    *,
+    profile: ConfigProfile | None = None,
+    calibration_test: str = "",
+) -> dict[str, Any]:
+    """Return a native model descriptor for eligible benchmarks, else a cocotb config."""
+    merged = (
+        {**env, **dict(test.extra_env)}
+        if profile is None
+        else {**dict(profile.env), **env, **dict(test.extra_env)}
+    )
+    for inherited in (
+        "FROST_NATIVE_BENCHMARKS",
+        "FROST_NATIVE_CXX",
+        "FROST_SIM_CXX",
+    ):
+        if inherited not in merged and inherited in os.environ:
+            merged[inherited] = os.environ[inherited]
+    if calibration_test:
+        merged["FROST_CALIBRATION_TEST"] = calibration_test
+    if profile is None:
+        merged["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
+            (*test.verilator_extra_args, merged.get("FROST_VERILATOR_EXTRA_ARGS", ""))
+        ).strip()
+    else:
+        merged["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
+            (
+                *test.verilator_extra_args,
+                *profile.verilator_extra_args,
+                merged.get("FROST_VERILATOR_EXTRA_ARGS", ""),
+            )
+        ).strip()
+    if use_native_benchmark(
+        name,
+        hdl_toplevel_module=test.hdl_toplevel_module,
+        python_test_module=test.python_test_module,
+        app_name=test.app_name,
+        nic_mac_clocks=test.nic_mac_clocks,
+        env=merged,
+    ):
+        return {"native": native_model_spec(merged)}
+    return config_for(test, env, profile=profile)
+
+
 def cocotb_jobs(
     jobs: dict,
     *,
@@ -172,7 +224,7 @@ def cocotb_jobs(
     toggle: bool = False,
     event: str = "push",
     pa_width_sweep: bool = False,
-) -> Iterator[tuple[str, str, list[dict[str, str]]]]:
+) -> Iterator[tuple[str, str, list[dict[str, Any]]]]:
     """List the elaborations requested by each selected CI cocotb job."""
     if full or toggle:
         # First use determines bundle names, model order and download lists.
@@ -188,10 +240,14 @@ def cocotb_jobs(
                 "FROST_COVERAGE_TOGGLE": str(int(unit or (toggle and covered))),
                 "FROST_VERILATOR_THREADS": str(row["verilator_threads"]),
             }
+            cal = str(shard.get("calibration_test", "")) if tier == "bram" else ""
             yield (
                 "test-verilator",
                 f"{tier}/{shard['name']}",
-                [config_for(TEST_REGISTRY[name], env) for name in registry_tests(row)],
+                [
+                    plan_case_for(name, TEST_REGISTRY[name], env, calibration_test=cal)
+                    for name in registry_tests(row)
+                ],
             )
     if not full:
         return
@@ -305,6 +361,11 @@ def _model_batch_cost(model: dict[str, Any]) -> tuple[float, float]:
     """Estimate (uncompressed_mib, clang_build_seconds) for greedy batch packing."""
     if "vlen" in model:
         return (14.0, 90.0)
+    if "native" in model:
+        extra = str(model["native"].get("verilator_extra_args", ""))
+        if "-GVECTOR=1" in extra.split():
+            return (14.0, 90.0)
+        return (13.5, 62.5)
     config = model.get("config", {})
     top = str(config.get("TOPLEVEL", ""))
     covered = config.get("FROST_COVERAGE") == "1"
@@ -319,6 +380,9 @@ def _model_dep_class(model: dict[str, Any]) -> str:
     """Classify a model by its RTL dependency group to improve cache locality."""
     if "vlen" in model:
         return "rvv"
+    if "native" in model:
+        extra = str(model["native"].get("verilator_extra_args", ""))
+        return "native-vector" if "-GVECTOR=1" in extra.split() else "native-scalar"
     top = str(model.get("config", {}).get("TOPLEVEL", ""))
     if top in ("coherence_cluster_test_harness", "coherence_prefetch_test_harness"):
         return "coherence"
@@ -380,6 +444,7 @@ def _pack_model_batches(
             )
     pinned: list[list[dict[str, Any]]] = []
     rvv_models: list[dict[str, Any]] = []
+    native_models: list[dict[str, Any]] = []
     by_cohort: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
     for model in producers:
@@ -388,6 +453,8 @@ def _pack_model_batches(
             pinned.append([model])
         elif "vlen" in model:
             rvv_models.append(model)
+        elif "native" in model:
+            native_models.append(model)
         else:
             by_cohort[_consumer_cohort(users)].append(model)
 
@@ -410,6 +477,35 @@ def _pack_model_batches(
         if not placed:
             rvv_bins.append({"models": [model], "mib": mib, "sec": sec})
     rvv_batches: list[list[dict[str, Any]]] = [entry["models"] for entry in rvv_bins]
+
+    # Pack prebuilt frost-native benchmark models separately from cocotb builds.
+    native_bins: list[dict[str, Any]] = []
+    for model in sorted(
+        native_models,
+        key=lambda m: (
+            _model_dep_class(m),
+            -_model_batch_cost(m)[1],
+            str(m["key"]),
+        ),
+    ):
+        mib, sec = _model_batch_cost(model)
+        placed = False
+        for entry in native_bins:
+            if (
+                len(entry["models"]) < max_models
+                and entry["mib"] + mib <= max_mib
+                and entry["sec"] + sec <= max_seconds
+            ):
+                entry["models"].append(model)
+                entry["mib"] += mib
+                entry["sec"] += sec
+                placed = True
+                break
+        if not placed:
+            native_bins.append({"models": [model], "mib": mib, "sec": sec})
+    native_batches: list[list[dict[str, Any]]] = [
+        sorted(entry["models"], key=lambda m: str(m["key"])) for entry in native_bins
+    ]
 
     all_bins: list[dict[str, Any]] = []
     for cohort in ("programs", "pa-width", "unit"):
@@ -520,7 +616,11 @@ def _pack_model_batches(
     # the greedy batch count.
     if max_builders is not None and max_builders > 0:
         while (
-            reserved_builders + len(pinned) + len(rvv_batches) + len(merged)
+            reserved_builders
+            + len(pinned)
+            + len(rvv_batches)
+            + len(native_batches)
+            + len(merged)
             > max_builders
         ):
             best_pair: tuple[int, int] | None = None
@@ -561,12 +661,16 @@ def _pack_model_batches(
             target["deps"].update(right["deps"])
 
         total_builders = (
-            reserved_builders + len(pinned) + len(rvv_batches) + len(merged)
+            reserved_builders
+            + len(pinned)
+            + len(rvv_batches)
+            + len(native_batches)
+            + len(merged)
         )
         if total_builders > max_builders:
             parts = [
                 f"pinned={len(pinned)}",
-                f"native={len(rvv_batches)}",
+                f"native={len(rvv_batches) + len(native_batches)}",
                 f"cocotb={len(merged)}",
             ]
             if reserved_builders:
@@ -588,7 +692,7 @@ def _pack_model_batches(
             ),
         )
     ]
-    return [*pinned, *rvv_batches, *cocotb_batches]
+    return [*pinned, *rvv_batches, *native_batches, *cocotb_batches]
 
 
 def plan(
@@ -725,7 +829,7 @@ def parse_vectors(value: str) -> list[dict]:
 
 
 def _bundle_model_jobs(
-    job_cases: Iterable[tuple[str, str, list[dict[str, str]]]],
+    job_cases: Iterable[tuple[str, str, list[dict[str, Any]]]],
     *,
     artifact_prefix: str,
     image_root: Path | None = None,
@@ -738,11 +842,19 @@ def _bundle_model_jobs(
         raise ValueError(f"max_builders must be >= 0, got {max_builders}")
     checkout = Path(__file__).resolve().parents[1]
     configs: dict[str, dict[str, str]] = {}
+    native_specs: dict[str, dict[str, Any]] = {}
     consumers: dict[str, dict[str, Any]] = defaultdict(dict)
     counts: Counter[str] = Counter()
     for job, label, cases in job_cases:
         keys: list[str] = []
-        for config in cases:
+        for case in cases:
+            if "native" in case:
+                spec = dict(case["native"])
+                key = native_model_key(spec)
+                native_specs[key] = spec
+                keys.append(key)
+                continue
+            config = case
             # TestRIG embeds absolute HDL paths in the Verilator arguments.
             # Hash and export the paths seen by both builders and consumers.
             if image_root is not None and image_root != checkout:
@@ -767,11 +879,15 @@ def _bundle_model_jobs(
         for key, config in configs.items()
         if counts[key] > 1
     ]
+    for key, spec in native_specs.items():
+        if counts[key] >= 1:
+            producers.append({"key": key, "native": spec})
+    shared_keys = {str(model["key"]) for model in producers}
     for job_rows in consumers.values():
         for label, keys in job_rows.items():
             job_rows[label] = {
-                "shared": [key for key in keys if counts[key] > 1],
-                "local": [key for key in keys if counts[key] == 1],
+                "shared": [key for key in keys if key in shared_keys],
+                "local": [key for key in keys if key not in shared_keys],
             }
 
     # The Spike corner shards each build an assertion-enabled simulator locally.
@@ -914,7 +1030,15 @@ def plan_secondary(
             "test-verilator-tier1",
             f"{row['mem_config']}/{row['shard']['name']}",
             [
-                config_for(TEST_REGISTRY[name], plain_env, profile=t1)
+                plan_case_for(
+                    name,
+                    TEST_REGISTRY[name],
+                    {
+                        **plain_env,
+                        "FROST_VERILATOR_THREADS": str(row["verilator_threads"]),
+                    },
+                    profile=t1,
+                )
                 for name in registry_tests(row)
             ],
         )
@@ -1051,7 +1175,7 @@ def plan_tier3(
         extra = profile_verilator_args(profile)
         p_env = dict(profile.env)
         sail = p_env.get("FROST_SAIL_RISCV_SIM", "")
-        profile_job_cases: list[tuple[str, str, list[dict[str, str]]]] = []
+        profile_job_cases: list[tuple[str, str, list[dict[str, Any]]]] = []
 
         # 1. Tier-3 Verilator (BRAM scalar + DDR scalar + non-empty unit shards)
         t3_verilator = tier3_matrix(profile)["include"]
@@ -1064,13 +1188,14 @@ def plan_tier3(
                 "FROST_RANDOM_START": "1",
                 "FROST_COVERAGE": str(int(covered)),
                 "FROST_COVERAGE_TOGGLE": str(int(unit)),
+                "FROST_VERILATOR_THREADS": str(row["verilator_threads"]),
             }
             profile_job_cases.append(
                 (
                     "test-verilator-tier3",
                     f"{profile.name}/{tier}/{shard['name']}",
                     [
-                        config_for(TEST_REGISTRY[name], env, profile=profile)
+                        plan_case_for(name, TEST_REGISTRY[name], env, profile=profile)
                         for name in registry_tests(row)
                     ],
                 )

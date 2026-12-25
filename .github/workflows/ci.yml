@@ -131,6 +131,9 @@ env:
   # compilers.
   FROST_SIM_CXX: clang++
   FROST_NATIVE_CXX: clang++
+  # Run audited coverage-off scalar benchmarks on prebuilt frost-native models.
+  # Set to "0" to roll back all migrated rows to cocotb Vtop.
+  FROST_NATIVE_BENCHMARKS: "1"
   # Settings of the formal and synthesis jobs that reuse earlier passes
   # (tests/README.md#reusing-formal-and-synthesis-results). A push to main
   # whose head commit message contains [reprove], or a full manual CI
@@ -4703,7 +4706,6 @@ jobs:
           MODELS: ${{ toJSON(matrix.models) }}
           TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
           VERILATOR_VERSION: ${{ env.VERILATOR_VERSION }}
-          FROST_VERILATOR_THREADS: "1"
         run: |
           python3 tests/ci_sim_models.py cache-keys "$ARTIFACT" "$MODELS" "$TOOLS_ID" >> "$GITHUB_OUTPUT"
 
@@ -4730,7 +4732,6 @@ jobs:
           CACHE_HIT_3: ${{ steps.model-cache.outputs.hit_3 }}
           CACHE_HIT_4: ${{ steps.model-cache.outputs.hit_4 }}
           FROST_SKIP_SUBMODULE_INIT: "1"
-          FROST_VERILATOR_THREADS: "1"
         run: |
           image_id=$(docker image inspect frost-dev:latest --format '{{.Id}}')
           [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -4833,7 +4834,7 @@ jobs:
           FROST_STARTUP_SEED_BASE: ${{ format('{0}-{1}-{2}-{3}-{4}', github.run_id, github.job, matrix.config_profile, matrix.mem_config, matrix.shard.name) }}
           FROST_COVERAGE: "0"
           FROST_COVERAGE_TOGGLE: "0"
-          FROST_VERILATOR_THREADS: "1"
+          FROST_VERILATOR_THREADS: ${{ matrix.verilator_threads }}
           COCOTB_COREMARK_PROGRESS_INTERVAL: ${{ contains(matrix.shard.name, 'CoreMark-PRO') && '0' || '500000' }}
           PYTEST_MARK: ${{ matrix.shard.pytest_mark }}
           PYTEST_FILTER: >-

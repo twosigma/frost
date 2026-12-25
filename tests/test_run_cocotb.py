@@ -66,9 +66,18 @@ from ci_sim_models import (
     group as sim_group,
     scope as sim_scope,
     select_model,
+    select_native_model,
     selective_visibility_enabled,
     settings,
     source_digest as sim_source_digest,
+)
+from native_benchmark_runner import (
+    build_native_binary,
+    ddr_runtime_plusargs,
+    native_model_key,
+    native_model_spec,
+    run_native_benchmark,
+    use_native_benchmark,
 )
 from vector_string_shards import STRING_SHARDS, STRING_SIM_THREADS
 
@@ -12011,6 +12020,9 @@ class CocotbRunner:
         self.coverage_label = app_name or hdl_toplevel_module
         # The registry test, when the runner was made for one.
         self.test_name: str | None = None
+        self.rerun_after_reset: bool = True
+        self.nic_mac_clocks: bool = True
+        self._selected_native_binary: Path | None = None
 
     @property
     def work_directory(self) -> Path:
@@ -12037,6 +12049,8 @@ class CocotbRunner:
             testcase=testcase,
         )
         runner.required_cases = config.required_cases
+        runner.rerun_after_reset = config.rerun_after_reset
+        runner.nic_mac_clocks = config.nic_mac_clocks
         return runner
 
     @classmethod
@@ -12523,8 +12537,15 @@ class CocotbRunner:
                 environment_variables["FROST_DDR_TIMING_ARGS"] = " ".join(
                     f"-G{name}={value}" for name, value in profile.timing.items()
                 )
+        self._selected_native_binary = None
         if environment_variables.get("FROST_SIM_MODELS") == "1":
-            select_model(self.hdl_toplevel_module, environment_variables)
+            if self.uses_native_benchmark(environment_variables):
+                spec = native_model_spec(environment_variables)
+                self._selected_native_binary = select_native_model(
+                    spec, environment_variables
+                )
+            else:
+                select_model(self.hdl_toplevel_module, environment_variables)
 
         # verif/ on PYTHONPATH makes the cocotb_tests modules importable.
         verif_path = str(self.repository_root_directory / "verif")
@@ -12784,6 +12805,115 @@ class CocotbRunner:
         finally:
             self.restore_environment()
 
+    def uses_native_benchmark(self, env: Mapping[str, str]) -> bool:
+        """Return True when this runner should execute via frost-native."""
+        return use_native_benchmark(
+            self.test_name,
+            hdl_toplevel_module=self.hdl_toplevel_module,
+            python_test_module=self.python_test_module,
+            app_name=self.app_name,
+            nic_mac_clocks=self.nic_mac_clocks,
+            env=env,
+        )
+
+    def _prepare_local_native_model(
+        self, spec: dict[str, Any], env: dict[str, str]
+    ) -> Path:
+        """Build or reuse a job-local frost-native binary under lock protection."""
+        model_key = native_model_key(spec)
+        local_cache_raw = env.get("FROST_COCOTB_LOCAL_CACHE", "").strip()
+        cache_root = (
+            Path(local_cache_raw).resolve()
+            if local_cache_raw
+            else (self.work_directory / "sim_build_native").resolve()
+        )
+        cache_root.mkdir(parents=True, exist_ok=True)
+        cache_dir = cache_root / model_key
+        lock_path = cache_root / f"{model_key}.lock"
+        with lock_path.open("a+") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                cached_binary = cache_dir / "frost-native"
+                if (cache_dir / "ready").is_file() and cached_binary.is_file():
+                    return cached_binary
+                with self._local_frost_build_lock(env):
+                    binary, stamp = build_native_binary(
+                        spec, cache_dir / "build", env=self._local_build_env(env)
+                    )
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(binary, cached_binary)
+                shutil.copyfile(stamp, cache_dir / "build-config")
+                cached_binary.chmod(0o755)
+                (cache_dir / "ready").write_text("ok\n")
+                return cached_binary
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    def _run_native_benchmark(
+        self,
+        env: dict[str, str],
+        *,
+        check: bool,
+        capture_output: bool,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run an eligible coverage-off scalar benchmark on frost-native."""
+        assert self.app_name is not None
+        spec = native_model_spec(env)
+        binary = (
+            self._selected_native_binary
+            if self._selected_native_binary is not None
+            else self._prepare_local_native_model(spec, env)
+        )
+        mem_dir = (
+            self._app_snapshot_dir
+            if self._app_snapshot_dir is not None
+            else (
+                self.repository_root_directory
+                / "sw"
+                / "apps"
+                / app_build_directory_name(self.app_name)
+            )
+        )
+        if self.mem_config == "ddr":
+            runs = 1
+        elif env.get("COCOTB_NUM_RUNS", "").strip():
+            runs = int(env["COCOTB_NUM_RUNS"])
+        else:
+            runs = 2 if self.rerun_after_reset else 1
+
+        report_path = Path(env.get("COCOTB_RESULTS_FILE", "results.xml"))
+        report_path.unlink(missing_ok=True)
+        record_run(env)
+
+        result = run_native_benchmark(
+            binary,
+            test_name=self.test_name or self.app_name,
+            app_name=self.app_name,
+            mem_dir=mem_dir,
+            spec=spec,
+            ddr_profile=self._ddr_profile,
+            env=env,
+            runs=runs,
+            work_dir=self.work_directory,
+            check=check,
+            capture_output=capture_output,
+        )
+        if result.returncode == 0:
+            from random_start_sweep import (
+                check_built_native_model,
+                startup_sweep_enabled,
+            )
+
+            if startup_sweep_enabled(self.hdl_toplevel_module, os.environ):
+                check_built_native_model(
+                    binary,
+                    native_model_key(spec),
+                    env,
+                    threads=int(spec["threads"]),
+                    ddr_plusargs=ddr_runtime_plusargs(self._ddr_profile),
+                )
+        return result
+
     def _run_simulation_with_overrides(
         self, check: bool = True, capture_output: bool = True
     ) -> subprocess.CompletedProcess[str]:
@@ -12801,6 +12931,13 @@ class CocotbRunner:
         self.work_directory.mkdir(parents=True, exist_ok=True)
         os.chdir(self.work_directory)
         env = self.setup_environment()
+        if self.uses_native_benchmark(env):
+            try:
+                return self._run_native_benchmark(
+                    env, check=check, capture_output=capture_output
+                )
+            finally:
+                os.chdir(original_dir)
         sim_build_dir = self._get_sim_build_dir(env)
         env["SIM_BUILD"] = str(sim_build_dir)
 
