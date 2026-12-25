@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,6 +44,37 @@ NATIVE_INPUTS = (
     "sim/sim_assertions.cpp",
     "sim/fix_verilator_mtask_ids.py",
 )
+_ASCII_WHITESPACE = " \t\n\r\v\f"
+_NATIVE_CXX_RE = re.compile(
+    r"^(?:[A-Za-z0-9_][A-Za-z0-9._+-]*|(?:/[A-Za-z0-9._+-]+)+)\Z"
+)
+
+
+def normalize_native_compiler(value: str) -> str:
+    """Validate and strip one explicit FROST_NATIVE_CXX/CXX name or absolute path."""
+    if not isinstance(value, str):
+        raise ValueError(
+            "FROST_NATIVE_CXX/CXX must name one compiler executable or absolute path "
+            f"without spaces or shell characters, not {value!r}"
+        )
+    compiler = value.strip(_ASCII_WHITESPACE)
+    if not _NATIVE_CXX_RE.fullmatch(compiler):
+        raise ValueError(
+            "FROST_NATIVE_CXX/CXX must name one compiler executable or absolute path "
+            f"without spaces or shell characters, not {compiler!r}"
+        )
+    return compiler
+
+
+def native_compiler(env: Mapping[str, str]) -> str:
+    """Return the C++ compiler that hw/sim/native/Makefile selects for the model."""
+    for key in ("FROST_NATIVE_CXX", "CXX"):
+        raw = env.get(key, "")
+        if isinstance(raw, str) and not raw.strip(_ASCII_WHITESPACE):
+            continue
+        return normalize_native_compiler(raw)
+    found = shutil.which("clang++", path=env.get("PATH"))
+    return "clang++" if found else "g++"
 
 
 def file_sha256(path: Path) -> str:
@@ -76,6 +108,7 @@ def native_source_identity(env: dict[str, str]) -> dict[str, object]:
             json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest(),
         "native_inputs_sha256": {name: files[name] for name in NATIVE_INPUTS},
+        "native_cxx": native_compiler(env),
         "verilator_version": version.strip(),
     }
 
@@ -204,6 +237,8 @@ class VectorSimulator:
                 ("FROST_VERILATOR_EXTRA_ARGS", ""),
             )
         }
+        if backend == "native":
+            self.model_settings["FROST_NATIVE_CXX"] = native_compiler(self.env)
         self.binary = Path()
         self._native_manifest: dict[str, object] | None = None
 
@@ -231,6 +266,7 @@ class VectorSimulator:
                 "PORTABLE=1",
                 "STATIC_RUNTIME=1",
                 "SAVABLE=0",
+                f"FROST_NATIVE_CXX={self.model_settings['FROST_NATIVE_CXX']}",
             ]
             self.binary = (
                 build_dir / f"model_t{threads}_a1_s0_x86_64_static/frost-native"

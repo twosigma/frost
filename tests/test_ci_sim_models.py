@@ -75,6 +75,8 @@ RAW_DOCKER_CONSUMERS = (
 def _unset_compiler(monkeypatch: pytest.MonkeyPatch) -> None:
     """Resolve the compiler from what each test sets, not the caller's shell."""
     monkeypatch.delenv("FROST_SIM_CXX", raising=False)
+    monkeypatch.delenv("FROST_NATIVE_CXX", raising=False)
+    monkeypatch.delenv("CXX", raising=False)
 
 
 def _assert_plan_consistent(
@@ -1699,9 +1701,50 @@ def test_workflow_compiler_reaches_every_simulation_build() -> None:
                 assert "-e FROST_SIM_CXX " in script, name
                 forwarding += 1
     assert forwarding >= len(RAW_DOCKER_CONSUMERS)
-    # The native simulator builds with g++, so CI runs both compilers.
+    # The native simulator uses FROST_NATIVE_CXX (never FROST_SIM_CXX), defaults
+    # to clang++ for RVV/native workflows, and test-native pins g++ so full CI
+    # still compiles the full SoC with both compilers.
+    assert workflow["env"]["FROST_NATIVE_CXX"] in ("clang++", "g++")
+    assert workflow["jobs"]["test-native"]["env"]["FROST_NATIVE_CXX"] == "g++"
+    for name, job in workflow["jobs"].items():
+        if name != "test-native":
+            assert "FROST_NATIVE_CXX" not in job.get("env", {}), name
+        for step in job.get("steps", []):
+            assert "FROST_NATIVE_CXX" not in step.get("env", {}), name
     native = (models.ROOT / "hw/sim/native/Makefile").read_text()
-    assert "FROST_SIM_CXX" not in native and "CXX=" not in native
+    assert "FROST_SIM_CXX" not in native and "FROST_NATIVE_CXX" in native
+
+
+def test_native_bundle_cache_key_isolates_native_compiler(tmp_path: Path) -> None:
+    """Native rvv-* model cache keys change when FROST_NATIVE_CXX or CXX changes."""
+    repo = _make_mini_repo(tmp_path)
+    tools_id = "image-" + "a" * 64
+    bundle = [{"key": "rvv-256", "vlen": 256}]
+    key_default = models.bundle_cache_key(
+        "sim-rvv-256", bundle, tools_id, env={}, root=repo
+    )
+    key_clang = models.bundle_cache_key(
+        "sim-rvv-256",
+        bundle,
+        tools_id,
+        env={"FROST_NATIVE_CXX": "clang++"},
+        root=repo,
+    )
+    key_gcc = models.bundle_cache_key(
+        "sim-rvv-256",
+        bundle,
+        tools_id,
+        env={"FROST_NATIVE_CXX": "g++"},
+        root=repo,
+    )
+    key_cxx_gcc = models.bundle_cache_key(
+        "sim-rvv-256",
+        bundle,
+        tools_id,
+        env={"CXX": "g++"},
+        root=repo,
+    )
+    assert len({key_default, key_clang, key_gcc, key_cxx_gcc}) == 4
 
 
 @pytest.mark.parametrize(

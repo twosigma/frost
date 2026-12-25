@@ -515,6 +515,43 @@ def fdt_node_enabled(props: dict[str, bytes]) -> bool:
     return props.get("status", b"okay\0") in (b"ok\0", b"okay\0")
 
 
+def _decode_fdt_string(raw: bytes, prop_name: str) -> str:
+    """Decode a single non-empty NUL-terminated ASCII FDT string property."""
+    if not raw or not raw.endswith(b"\0"):
+        raise ValueError(f"DTB {prop_name} must be a non-empty NUL-terminated string")
+    body = raw[:-1]
+    if not body or b"\0" in body:
+        raise ValueError(f"DTB {prop_name} must be a single non-empty string")
+    try:
+        text = body.decode("ascii")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"DTB {prop_name} must be ASCII") from error
+    if any(ch.isspace() for ch in text):
+        raise ValueError(f"DTB {prop_name} must not contain whitespace")
+    return text
+
+
+def _decode_fdt_string_list(raw: bytes, prop_name: str) -> list[str]:
+    """Decode a non-empty NUL-terminated ASCII FDT string-list property."""
+    if not raw or not raw.endswith(b"\0"):
+        raise ValueError(
+            f"DTB {prop_name} must be a non-empty NUL-terminated string list"
+        )
+    parts = raw[:-1].split(b"\0")
+    if any(not part for part in parts):
+        raise ValueError(f"DTB {prop_name} contains an empty string entry")
+    tokens: list[str] = []
+    for part in parts:
+        try:
+            text = part.decode("ascii")
+        except UnicodeDecodeError as error:
+            raise ValueError(f"DTB {prop_name} must be ASCII") from error
+        if any(ch.isspace() for ch in text):
+            raise ValueError(f"DTB {prop_name} must not contain whitespace")
+        tokens.append(text.lower())
+    return tokens
+
+
 def fdt_cpu_isa_info(blob: bytes) -> dict[str, Any]:
     """Read the ISA properties of enabled hart 0, using reg as the hart ID."""
     nodes = fdt_nodes(blob)
@@ -536,11 +573,13 @@ def fdt_cpu_isa_info(blob: bytes) -> dict[str, Any]:
     isa = cpu.get("riscv,isa")
     extensions = cpu.get("riscv,isa-extensions")
     isa_tokens = (
-        _split_riscv_isa_string(isa.rstrip(b"\0").decode("ascii")) if isa else None
+        _split_riscv_isa_string(_decode_fdt_string(isa, "riscv,isa"))
+        if isa is not None
+        else None
     )
     ext_tokens = (
-        [token.decode("ascii").lower() for token in extensions.split(b"\0") if token]
-        if extensions
+        _decode_fdt_string_list(extensions, "riscv,isa-extensions")
+        if extensions is not None
         else None
     )
     return {
