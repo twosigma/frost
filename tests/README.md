@@ -8883,20 +8883,27 @@ coverage across every architecture:
   the profile's `profile_env` via `tests/ci_config.py write-env` so build and
   runtime environments stay identical.
 - **Multi-model Tier-1 identity check (`tests/ci_config_identity.py`):** When
-  `identity_check=True`, `check-config-identity` runs Verilator-only
-  elaboration through `tests/Makefile` (stopping before C++ compilation) across
-  every distinct Tier-1 model configuration, hashes single-pass lexically
-  normalized generated C++ (preserving ordinary and C++ raw string literals
-  verbatim) together with a closed non-RTL input digest (runner and compiler
-  scripts, cocotb tests, runtime libraries, apps, production DDR budgets,
-  workflow/action definitions, submodule commit SHAs, and compiler settings),
-  and validates any restored pass marker against complete GitHub Actions
-  history on `main` through the current run (requiring explicit completed
-  `SUCCESS`/`SKIPPED` evidence on intervening push runs and failing closed on
-  pull requests, missing `main_run` or current-run history, force flags, canary
-  triggers, `FULL_RUN_PERIOD` boundaries, or any non-passing attempt). Pass
-  markers are recorded only by the push-only `record-config-identity` job after
-  all Tier-1 DDR shards succeed on `main`.
+  `identity_check=True`, `check-config-identity` reconciles every distinct
+  Tier-1 DDR model configuration (both shared and local Cocotb configurations
+  and, under `FROST_NATIVE_BENCHMARKS=1`, both shared and local `frost-native`
+  specifications) against `tier1_verilator_matrix`, failing closed on any
+  unrecognized descriptor key, spec mismatch, or `FROST_NATIVE_BENCHMARKS`
+  drift. It runs Verilator-only elaboration through `tests/Makefile` (Cocotb)
+  and `hw/sim/native/Makefile` (native), stopping before C++ compilation,
+  hashes single-pass lexically normalized generated C++ (preserving ordinary
+  and C++ raw string literals verbatim) plus each native spec's normalized
+  `.build-config`, compiler settings, and native harness sources together with
+  a closed non-RTL input digest (runner and compiler scripts, cocotb tests,
+  `hw/sim/native/` non-Markdown sources, runtime libraries, apps, production
+  DDR budgets, workflow/action definitions, submodule commit SHAs, and
+  compiler settings), and validates any restored `ci-config-id-v2` pass marker
+  against complete GitHub Actions history on `main` through the current run
+  (requiring explicit completed `SUCCESS`/`SKIPPED` evidence on intervening
+  push runs and failing closed on pull requests, missing `main_run` or
+  current-run history, force flags, canary triggers, `FULL_RUN_PERIOD`
+  boundaries, or any non-passing attempt). Pass markers are recorded only by
+  the push-only `record-config-identity` job after all Tier-1 DDR shards
+  succeed on `main`.
 - **Tier 2 (purecap elaboration + weekly regression):** On every push and
   `run-ci` PR, `test-purecap-elab` runs strict `yosys-slang` elaboration
   (`tests/slang_frontend.py --top <elab_top> --define ...`) and a Verilator
