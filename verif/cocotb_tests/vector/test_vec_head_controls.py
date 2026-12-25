@@ -20,6 +20,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
+from cocotb_tests.vector.vector_options import vector_option
 from utils.packed_structs import pack_struct
 
 IDLE, WAIT, DECODE = 0, 1, 2
@@ -45,6 +46,7 @@ class Bench:
     def __init__(self, dut: Any) -> None:
         """Attach the input driver to the unit."""
         self.dut = dut
+        self.stride_span = vector_option(dut, "STRIDE_SPAN")
 
     async def tick(self, **values: int) -> dict[str, int]:
         """Return the externally visible requests sampled on this edge."""
@@ -81,6 +83,7 @@ class Bench:
         insn: int = 0x02008407,
         vl: int = 4,
         vtype: int = 0,
+        vstart: int = 0,
     ) -> None:
         """Reset with a cached-memory vector instruction at the head."""
         values = dict(
@@ -109,7 +112,7 @@ class Bench:
             i_int_take_armed=0,
             i_vl=vl,
             i_vtype=vtype,
-            i_vstart=0,
+            i_vstart=vstart,
             i_rf_read_data=0x80000FFE if split else 0x80000100,
             i_vrf_read_data=0,
             i_translate=int(fault),
@@ -172,20 +175,36 @@ class Bench:
             f"did not reach state {target}, at {int(self.dut.state_q.value)}"
         )
 
+    def strided_operands(self, stride: int, vl: int) -> tuple[int, int, int]:
+        """Return the base, vstart and vl of a load that runs in checked steps.
+
+        With STRIDE_SPAN a stride-8 load from element 0 is a span while it
+        stays inside one page. The nine-word case then ends in the next page,
+        and the three-word case restarts at element 1.
+        """
+        if not (self.stride_span and stride == 8):
+            return 0x80000100, 0, vl
+        return (0x80000100, 1, 4) if vl == 3 else (0x80000FC0, 0, vl)
+
     async def reach_strided_settle(self, stride: int, *, vl: int = 3) -> None:
         """Drive x1 and x2 until the first cached load has armed."""
+        base, vstart, end = self.strided_operands(stride, vl)
         # Keep the three-word case at e32,m1. At VLEN 128, e32,m4 fits
         # nine elements, leaving work after two full stride-8 sectors.
-        await self.reset(insn=VLSE32, vl=vl, vtype=0x10 if vl == 3 else 0x12)
+        await self.reset(
+            insn=VLSE32, vl=end, vtype=0x10 if vl == 3 else 0x12, vstart=vstart
+        )
         for _ in range(60):
             if int(self.dut.state_q.value) == RUN_SETTLE:
                 assert int(self.dut.o_vmem_head_shield.value) == 1
                 return
-            rf_data = stride if int(self.dut.o_rf_read_addr.value) == 2 else 0x80000100
+            rf_data = stride if int(self.dut.o_rf_read_addr.value) == 2 else base
             no_publication(await self.tick(i_rf_read_data=rf_data, i_grant=1))
         raise AssertionError("vlse32 did not reach first RUN_SETTLE")
 
-    async def accept_strided(self, stride: int, first: int, last: int) -> None:
+    async def accept_strided(
+        self, stride: int, first: int, last: int, *, vl: int = 9
+    ) -> None:
         """Check the descriptor on the launch edge before supplying any response."""
         dut = self.dut
         assert int(dut.state_q.value) == RUN_LAUNCH
@@ -193,7 +212,8 @@ class Bench:
         assert int(dut.o_vmem_fault_vstart_valid.value) == 0
         assert int(dut.o_desc_first_elem.value) == first
         assert int(dut.o_desc_last_elem.value) == last
-        assert int(dut.o_desc_page_offset.value) == 0x100 + first * stride
+        base = self.strided_operands(stride, vl)[0]
+        assert int(dut.o_desc_page_offset.value) == base % 4096 + first * stride
         assert int(dut.o_desc_run_sector.value) == (stride == 8)
         assert int(dut.o_desc_stride2.value) == (stride == 8)
         assert int(dut.o_desc_free_vmt_on_done.value) == 0
@@ -209,7 +229,8 @@ class Bench:
         """Accept the first descriptor and check its expected element count."""
         await self.reach_strided_settle(stride, vl=vl)
         no_publication(await self.tick())
-        await self.accept_strided(stride, 0, count - 1)
+        first = self.strided_operands(stride, vl)[1]
+        await self.accept_strided(stride, first, first + count - 1, vl=vl)
 
     def check_boundary(self, next_elem: int) -> None:
         """Only an unfinished run exposes a restart index between descriptors."""
@@ -451,7 +472,7 @@ async def test_run_async_boundary_and_settle_flush(dut: Any) -> None:
     Clock(dut.i_clk, 10, unit="ns").start()
     b = Bench(dut)
 
-    # Three words at offsets 0, 8 and 16 share a single checked sector.
+    # Three words eight bytes apart share a single checked sector.
     # Its one completion finishes the instruction under the retirement shield.
     await b.start_strided_run(8, 3, vl=3)
     no_publication(await b.tick(i_vmu_done=1))

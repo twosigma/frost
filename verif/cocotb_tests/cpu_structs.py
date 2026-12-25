@@ -25,7 +25,7 @@ from config import FLEN, INSTR_OP_WIDTH, XLEN
 ROB_TAG_WIDTH = 5
 REG_ADDR_WIDTH = 5
 CHECKPOINT_ID_WIDTH = 4
-RAS_PTR_BITS = 3
+RAS_PTR_BITS = 4
 BP_DIR_IDX_BITS = 10
 TAGE_INDEX_BITS = 9
 TAGE_TAG_BITS = 10
@@ -60,6 +60,9 @@ TAGE_LOOKUP_FIELDS = [
     ("alt_tagged", 1),
     ("alt_tagged_taken", 1),
 ]
+
+# tage_match_t
+TAGE_MATCH_FIELDS = TAGE_LOOKUP_FIELDS[2 * TAGE_TABLES :]
 
 # from_if_to_pd_t
 IF_TO_PD_FIELDS = [
@@ -310,6 +313,8 @@ CORRECT_BRANCH_COMMIT_FIELDS = [
     ("branch_target", XLEN),
     ("branch_taken", 1),
     ("is_branch", 1),
+    ("is_call", 1),
+    ("is_return", 1),
     ("is_jal", 1),
     ("is_jalr", 1),
     ("is_compressed", 1),

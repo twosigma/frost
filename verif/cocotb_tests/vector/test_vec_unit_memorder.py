@@ -58,6 +58,7 @@ from cocotb_tests.vector.test_vec_unit_offhead import (
     make_vtype,
     unpack_fu_complete,
 )
+from cocotb_tests.vector.vector_options import vector_option
 
 BASE = 0x8000_4000
 _LIBM = ctypes.CDLL("libm.so.6")
@@ -404,6 +405,17 @@ class Harness:
         self.response_delay: int | None = None
         self.flush_retired = False
         self.flushed = False
+        self.early_load = vector_option(dut, "EARLY_LOAD")
+        self.stride_span = vector_option(dut, "STRIDE_SPAN")
+
+    def sector_address(self, kind: str) -> int:
+        """Return an address from which a load of this kind is checked by sector.
+
+        With STRIDE_SPAN a stride-8 load inside one page is a span instead, so
+        this one crosses into the next page after its second word.
+        """
+        crosses = kind == "vlse" and self.stride_span
+        return BASE + 4096 - 16 if crosses else BASE
 
     def note(self, name: str, hit: bool) -> None:
         """Count an overlap event."""
@@ -421,10 +433,15 @@ class Harness:
             self.ref.run(op)
             if op.kind not in ("vle", "vleff", "vlse", "vse"):
                 continue
-            span = op.kind in ("vle", "vse")
             parts: dict[int, Command] = {}
             width = self.vlen // 8
             groups = lmul // 4 if op.e8 else lmul
+            # With STRIDE_SPAN a stride-8 load inside one page is one span.
+            span = op.kind in ("vle", "vse") or (
+                self.stride_span
+                and op.kind == "vlse"
+                and op.addr % 4096 + 2 * width * groups - 4 <= 4096
+            )
             for b in range(width * groups):
                 pa = op.addr + (b // 4 * 8 + b % 4 if op.kind == "vlse" else b)
                 part = 0 if span else pa >> 5
@@ -471,7 +488,7 @@ class Harness:
             assert bool(d.vmem_desc_free_vmt_q.value) == cmd.span
             assert bool(d.vmem_desc_run_sector_q.value) == (not cmd.span)
             assert bool(d.vmem_desc_is_store_q.value) == cmd.store
-            service.start(cmd, idx)
+            service.start(cmd, idx, early=self.early_load)
         sample["req"] = service.offer(d, bool(values["i_lc_req_ready"]), self.cycle)
         if d.vmu_xw_en.value:
             service.writeback(
@@ -480,6 +497,11 @@ class Harness:
                 int(d.vmu_xw_data.value),
             )
         if values["i_lc_resp_valid"]:
+            cmd, _ = service.outstanding[values["i_lc_resp_id"]]
+            self.note(
+                "younger_load_answered_first",
+                any(p.returned.keys() != p.sectors.keys() for p in cmd.after),
+            )
             service.response(
                 values["i_lc_resp_id"], values["i_lc_resp_data"], self.cycle
             )
@@ -583,6 +605,19 @@ class Harness:
         )
         desc_mask = int(dut.vmem_desc_mask_q.value)
         arith_wr = int(dut.arith_res_wr_q.value)
+        arith_rd = int(dut.arith_res_rd_q.value)
+        # An early load waits with its register write, not in the queue.
+        held = int(dut.vmu_wb_hold.value) if self.early_load else 0
+        self.note(
+            "vle_write_held_by_fp",
+            fp_owners != 0
+            and any(
+                held >> c & 1
+                and arith_rd & (masks >> (32 * c)) & 0xFFFFFFFF
+                and not arith_wr & (masks >> (32 * c)) & 0xFFFFFFFF
+                for c in range(2)
+            ),
+        )
         self.note(
             "vle_war_held_by_fp",
             bool(int(dut.vmem_desc_valid_q.value))
@@ -1233,6 +1268,155 @@ async def test_loads_share_the_memory_unit(dut: Any) -> None:
     assert events.get("two_memory_commands", 0) > 0, events
 
 
+class DrainTogetherHarness(Harness):
+    """Finish a store in the cycle of the last register write of a load beside it.
+
+    An older store keeps the posted-store record busy, so this one stays in its
+    context. Both contexts then drain on the same edge and complete one after
+    the other, the store first.
+    """
+
+    def __init__(
+        self, dut: Any, mem: dict[int, int], record: set[int], store: set[int]
+    ) -> None:
+        """Take the sectors of the store in the record and of the other one."""
+        super().__init__(dut, random.Random(0xFA57), mem)
+        self.response_delay = 0
+        self.record = record
+        self.store = store
+        self.address: dict[int, int] = {}
+        self.last_beat = False
+        self.last_write: int | None = None
+        self.issued: int | None = None
+        # The first command after the last write: its cycle and the live contexts
+        self.accepted: tuple[int, int] | None = None
+
+    def accept(self, req: tuple[int, int, int, int, int] | None) -> None:
+        """Remember the sector of each outstanding identity."""
+        super().accept(req)
+        if req is not None:
+            self.address[req[0]] = req[1]
+
+    def respond(self) -> dict[str, int]:
+        """Hold the older store's replies, and the other one's last until it is due."""
+        hold = self.record if self.issued is None else set()
+        left = [p for p in self.pending if self.address[p["id"]] in self.store]
+        if len(left) == 1 and not self.last_beat:
+            hold = hold | self.store
+        for reply in self.pending:
+            if self.address[reply["id"]] not in hold:
+                self.pending.remove(reply)
+                return {
+                    "i_lc_resp_valid": 1,
+                    "i_lc_resp_id": reply["id"],
+                    "i_lc_resp_data": reply["data"],
+                }
+        return {}
+
+    def observe(self) -> None:
+        """Find the load's last beat and write, and the issue that waits for it."""
+        u = self.dut.u_vmu
+        if self.last_beat:
+            assert int(self.dut.vmu_xw_en.value)
+            self.last_write = self.cycle
+        elif self.last_write is not None and self.issued is None:
+            if int(self.dut.pop.value):
+                self.issued = self.cycle
+            if self.accepted is None and int(self.dut.vmu_accept.value):
+                self.accepted = self.cycle, int(u.ctx_live_q.value)
+        loads = int(u.buf_valid_q.value) & ~int(u.buf_store_q.value)
+        self.last_beat = (
+            int(u.ctx_live_q.value) == 3
+            and bool(int(u.rec_valid_q.value))
+            and bool(int(u.wb_last_beat.value))
+            and loads.bit_count() == 1
+        )
+        self.note("contexts_drain_together", int(u.ctx_drained.value) == 3)
+
+
+async def load_beside_store(dut: Any, program: list[Op]) -> DrainTogetherHarness:
+    """Run program behind a load of v6 that drains together with a store."""
+    vlen = len(dut.u_engine.o_xr_data)
+    first, second = BASE + 4096, BASE + 4352
+    offsets = range(0, stride(vlen), 32)
+    Clock(dut.i_clk, 10, unit="ns").start()
+    h = DrainTogetherHarness(
+        dut,
+        initial_memory(random.Random(0xFA58)),
+        {first + b for b in offsets},
+        {second + b for b in offsets},
+    )
+    await h.bench.reset()
+    await h.run(
+        [
+            Op("vmv", vd=2, scalar=0x1111),
+            Op("vmv", vd=4, scalar=0x2222),
+            Op("vse", vd=2, addr=first),
+            Op("vse", vd=4, addr=second),
+            Op("vle", vd=6, addr=BASE),
+            *program,
+        ]
+    )
+    check_memory(h, h.ref)
+    assert h.events.get("contexts_drain_together", 0) == 1, h.events
+    return h
+
+
+@cocotb.test()
+async def test_load_reuses_released_register(dut: Any) -> None:
+    """A load may start before an older load of the same register completes."""
+    h = await load_beside_store(
+        dut,
+        [
+            Op("vle", vd=6, addr=BASE + 256),
+            Op("vadd", vd=8, vs2=6, scalar=5),
+            Op("vse", vd=8, addr=BASE + 4608),
+        ],
+    )
+    # With FAST_TURN the second load takes the store's context in its done
+    # cycle, while the first load is still live in context 1. Without it, the
+    # second load starts only after both contexts have left the live state.
+    assert h.last_write is not None and h.accepted is not None
+    cycle, live = h.accepted
+    if vector_option(dut, "FAST_TURN"):
+        assert (cycle - h.last_write, live) == (2, 0b10), (h.last_write, h.accepted)
+    else:
+        assert cycle - h.last_write > 2 and live == 0, (h.last_write, h.accepted)
+
+
+@cocotb.test()
+async def test_load_drains_with_store(dut: Any) -> None:
+    """A load beside a store that completes first frees its registers on time."""
+    h = await load_beside_store(
+        dut,
+        [Op("vadd", vd=8, vs2=6, scalar=5), Op("vse", vd=8, addr=BASE + 4608)],
+    )
+    # Without FAST_TURN the add waits for the load's completion, which here
+    # follows the store's. With it, the add issues right after the last write.
+    assert h.last_write is not None and h.issued is not None
+    wait = 1 if vector_option(dut, "FAST_TURN") else 3
+    assert h.issued - h.last_write == wait, (h.last_write, h.issued)
+
+
+@cocotb.test()
+@cocotb.parametrize(lmul=[1, 2])
+async def test_early_load_write_order(dut: Any, lmul: int) -> None:
+    """A younger load into the same registers may be answered first but writes last."""
+    vlen = len(dut.u_engine.o_xr_data)
+    span = lmul * stride(vlen)
+    program = []
+    for k in range(14):
+        program += [
+            Op("vle", vd=4, addr=BASE + 2 * k * span),
+            Op("vle", vd=4, addr=BASE + (2 * k + 1) * span),
+            Op("vse", vd=4, addr=BASE + 4096 + k * span),
+        ]
+    events = await check_program(dut, 0x3E1 + 16 * lmul + vlen, program, lmul=lmul)
+    dut._log.info(f"VLEN={vlen} LMUL={lmul} overlap events {events}")
+    answered = events.get("younger_load_answered_first", 0)
+    assert bool(answered) == vector_option(dut, "EARLY_LOAD"), events
+
+
 @cocotb.test()
 async def test_group_issues_beside_waiting_load(dut: Any) -> None:
     """A disjoint add issues while a third load waits. Its consumer sees the loaded bytes."""
@@ -1524,9 +1708,15 @@ class MaskedHarness(Harness):
             "overlap",
             bool(int(d.u_head_mmu.preparing_q.value)) and not int(d.eng_idle.value),
         )
-        if int(d.vmem_desc_valid_q.value) and int(d.desc_arith_hazard.value):
+        waiting = bool(int(d.vmem_desc_valid_q.value))
+        # An early load enters at once. Its register write waits for the producer.
+        early = self.early_load and waiting and bool(int(d.desc_early.value))
+        held = early or (self.early_load and bool(int(d.vmu_wb_hold.value)))
+        blocked = waiting and not early and bool(int(d.desc_arith_hazard.value))
+        if blocked or (held and not int(d.eng_idle.value)):
             self.note("blocked", True)
             self.note("blocked_flush", bool(int(d.i_flush_all.value)))
+        if blocked:
             assert not int(d.vmu_accept.value)
         # W0 carries arithmetic. A simultaneous W1 memory write is independent.
         port = 0
@@ -1673,7 +1863,12 @@ async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
     assert total_events.get("two_fp_contexts", 0) > 0, total_events
     assert total_events.get("fp_beside_memory", 0) > 0, total_events
     assert total_events.get("memory_beside_fp", 0) > 0, total_events
-    assert total_events.get("vle_war_held_by_fp", 0) > 0, total_events
+    held = (
+        "vle_write_held_by_fp"
+        if vector_option(dut, "EARLY_LOAD")
+        else "vle_war_held_by_fp"
+    )
+    assert total_events.get(held, 0) > 0, total_events
 
 
 @cocotb.test()
@@ -1816,6 +2011,258 @@ async def test_load_error_on_accept_edge(dut: Any) -> None:
     assert not h.plans[1][0].sectors.keys() & set(h.addr.values())
 
 
+# A load into v8, arithmetic that reads it, a load into the registers that the
+# arithmetic writes, and a store of that second load's data.
+HELD_WRITE_PROGRAM = [
+    Op("vle", vd=8, addr=BASE),
+    Op("vadd", vd=12, vs2=8, scalar=1),
+    Op("vle", vd=12, addr=BASE + 1024),
+    Op("vse", vd=12, addr=BASE + 4096),
+]
+
+
+class HeldWriteHarness(Harness):
+    """Keep a retired load's register write held by older arithmetic.
+
+    The response of the first load is withheld, so the arithmetic that reads it
+    stays queued. The second load is accepted beside them with EARLY_LOAD: it
+    reads memory at once, and its write to the arithmetic's registers waits.
+    """
+
+    def __init__(self, dut: Any, rng: random.Random, mem: dict[int, int]) -> None:
+        """Withhold the first load's responses."""
+        super().__init__(dut, rng, mem)
+        self.response_delay = 0
+        self.older = range(BASE, BASE + self.vlen // 8)
+        self.held = range(BASE + 1024, BASE + 1024 + self.vlen // 8)
+        self.withheld = [self.older]
+        self.sector_of: dict[int, int] = {}
+        self.commits = 0
+        self.writes: list[tuple[int, int]] = []
+
+    def accept(self, req: tuple[int, int, int, int, int] | None) -> None:
+        """Remember which sector each identity asks for."""
+        super().accept(req)
+        if req is not None:
+            self.sector_of[req[0]] = req[1]
+
+    def respond(self) -> dict[str, int]:
+        """Answer the oldest due request outside the withheld ranges."""
+        for p in self.pending:
+            if p["due"] <= self.cycle and not any(
+                self.sector_of[p["id"]] in r for r in self.withheld
+            ):
+                self.pending.remove(p)
+                return {
+                    "i_lc_resp_valid": 1,
+                    "i_lc_resp_id": p["id"],
+                    "i_lc_resp_data": p["data"],
+                }
+        return {}
+
+    async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
+        """Count the retired instructions."""
+        self.commits += pulses.get("i_commit_valid", 0)
+        return await super().step(pulses)
+
+    def held_write(self) -> int:
+        """Return the registers of the loads whose writes are held."""
+        hold = int(self.dut.vmu_wb_hold.value)
+        masks = int(self.dut.vmu_ctx_mask.value)
+        held = 0
+        for c in range(2):
+            if hold >> c & 1:
+                held |= (masks >> (32 * c)) & 0xFFFFFFFF
+        return held
+
+    def data_returned(self) -> bool:
+        """Return whether every response of the second load has arrived."""
+        load = self.plans[2][0]
+        return load.returned.keys() == load.sectors.keys()
+
+    def observe(self) -> None:
+        """Record every memory write of a register."""
+        super().observe()
+        if int(self.dut.vmu_xw_en.value):
+            self.writes.append((self.cycle, int(self.dut.vmu_xw_addr.value)))
+
+
+class HeldFlushHarness(HeldWriteHarness):
+    """Flush younger work while the second load's write is held."""
+
+    def __init__(
+        self, dut: Any, rng: random.Random, mem: dict[int, int], *, partial: bool
+    ) -> None:
+        """Choose a full flush or a partial flush behind a younger branch."""
+        super().__init__(dut, rng, mem)
+        self.partial = partial
+        self.ready = False
+        self.stage = 0
+        self.flush_cycle = -1
+        self.held_after = 0
+
+    async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
+        """Add the flush after every instruction of the program has retired."""
+        if self.ready and self.flush_cycle < 0:
+            if not self.partial:
+                pulses = {**pulses, "i_flush_all": 1, "i_flush_spec": 1}
+                self.flush_cycle = self.cycle
+            else:
+                # A branch (tag 4, never given to the unit) is at the head, with
+                # a speculative vadd behind it. The branch mispredicts.
+                pulses = {**pulses, "i_head_tag": 4, "i_rob_empty": 0}
+                if self.stage == 0:
+                    pulses.update(
+                        i_alloc=1,
+                        i_alloc_tag=5,
+                        i_alloc_is_varith=1,
+                        i_alloc_vtype=make_vtype(32),
+                        i_alloc_insn=Op("vadd", vd=20, vs2=20, scalar=1).insn(),
+                    )
+                elif self.stage == 2:
+                    pulses.update(i_flush_en=1, i_flush_tag=4)
+                    self.flush_cycle = self.cycle
+                self.stage += 1
+        return await super().step(pulses)
+
+    def observe(self) -> None:
+        """Require a held write across the flush, and release it later."""
+        super().observe()
+        held = self.held_write()
+        if self.flush_cycle == self.cycle:
+            assert held == 1 << 12, f"no held write at the flush: {held:#x}"
+        if self.flush_cycle >= 0 and self.cycle < self.flush_cycle + 20:
+            # The flush takes nothing from the retired work.
+            assert held == 1 << 12, f"the flush released the write: {held:#x}"
+            assert not [w for w in self.writes if w[1] == 12], self.writes
+            self.held_after += 1
+        elif self.flush_cycle >= 0:
+            self.withheld = []
+        elif (
+            self.commits == len(HELD_WRITE_PROGRAM)
+            and held == 1 << 12
+            and self.data_returned()
+        ):
+            self.ready = True
+
+
+@cocotb.test()
+@cocotb.parametrize(flush=["full", "partial"])
+async def test_write_hold_survives_younger_flush(dut: Any, flush: str) -> None:
+    """A younger flush while a retired load's write is held does not disturb it.
+
+    The load's data are in the sector buffers when the flush comes. After the
+    older load answers, the older arithmetic issues, the hold ends and the
+    younger load overwrites the arithmetic's result, as in program order.
+    Without EARLY_LOAD nothing is held.
+    """
+    Clock(dut.i_clk, 10, unit="ns").start()
+    rng = random.Random(0x1F1)
+    mem = initial_memory(rng)
+    h = HeldFlushHarness(dut, rng, mem, partial=flush == "partial")
+    await h.bench.reset()
+    if not h.early_load:
+        h.withheld = []
+    await h.run(HELD_WRITE_PROGRAM, limit=2000)
+    ref = Reference(h.vlen, mem)
+    for op in HELD_WRITE_PROGRAM:
+        ref.run(op)
+    check_memory(h, ref)
+    assert h.writes, "the loads wrote no register"
+    if h.early_load:
+        assert h.flush_cycle >= 0 and h.held_after == 20, (h.flush_cycle, h.held_after)
+        assert min(c for c, r in h.writes if r == 12) > h.flush_cycle
+    else:
+        assert h.flush_cycle < 0 and not h.held_write()
+
+
+class HeldErrorHarness(HeldWriteHarness):
+    """Fail a memory response while the second load's write is held."""
+
+    def __init__(
+        self, dut: Any, rng: random.Random, mem: dict[int, int], *, bad: str
+    ) -> None:
+        """Fail the older load's response, or the held load's own."""
+        super().__init__(dut, rng, mem)
+        self.bad = self.older if bad == "older" else self.held
+        if bad == "held":
+            self.withheld.append(self.held)
+        self.ready = False
+        self.error_addr: int | None = None
+        self.held_at_error = 0
+        self.after_error: list[tuple[int, str]] = []
+
+    def respond(self) -> dict[str, int]:
+        """Send the single failing response once the write is held."""
+        if self.error_addr is not None:
+            return {}
+        if not self.ready:
+            return super().respond()
+        pick = next(p for p in self.pending if self.sector_of[p["id"]] in self.bad)
+        self.pending.remove(pick)
+        self.error_addr = self.sector_of[pick["id"]]
+        self.service.response(pick["id"], 0, self.cycle, error=True)
+        self.checking = False
+        return {"i_lc_resp_valid": 1, "i_lc_resp_id": pick["id"], "i_lc_resp_error": 1}
+
+    def observe(self) -> None:
+        """Arm the error while a write is held, then watch for stray activity."""
+        super().observe()
+        d = self.dut
+        held = self.held_write()
+        if self.error_addr is None:
+            load_waits = self.bad is self.older and self.data_returned()
+            load_waits |= self.bad is self.held and any(
+                self.sector_of[p["id"]] in self.held for p in self.pending
+            )
+            if self.commits == len(HELD_WRITE_PROGRAM) and held == 1 << 12:
+                self.ready |= load_waits
+            return
+        if not self.after_error:
+            self.held_at_error = held
+        for name, active in (
+            ("write", int(d.vmu_xw_en.value)),
+            ("done", int(d.vmu_done.value)),
+            ("vmt release", int(d.o_vmt_done_mask.value)),
+            ("completion", unpack_fu_complete(int(d.o_vtox_complete.value))["valid"]),
+            ("request", int(d.o_lc_req_valid.value)),
+        ):
+            if active:
+                self.after_error.append((self.cycle, name))
+        self.after_error.append((self.cycle, "observed"))
+
+
+@cocotb.test()
+@cocotb.parametrize(bad=["older", "held"])
+async def test_response_error_while_write_held(dut: Any, bad: str) -> None:
+    """A response error while a retired load's write is held stops the unit.
+
+    The error has priority over the held data: no register is written and
+    nothing completes, whether the older load or the held load fails.
+    """
+    Clock(dut.i_clk, 10, unit="ns").start()
+    rng = random.Random(0xE88)
+    h = HeldErrorHarness(dut, rng, initial_memory(rng), bad=bad)
+    await h.bench.reset()
+    if not h.early_load:
+        dut._log.info("no write hold without EARLY_LOAD")
+        return
+    try:
+        await h.run(HELD_WRITE_PROGRAM, limit=600)
+    except AssertionError as err:
+        assert "program did not drain" in str(err), err
+    else:
+        raise AssertionError("the program drained after a fatal response error")
+    assert h.error_addr in (h.older if bad == "older" else h.held)
+    assert h.held_at_error == 1 << 12, f"no held write at the error: {h.held_at_error}"
+    assert int(dut.o_vmu_fatal.value) == 1
+    assert int(dut.o_vmu_fatal_addr.value) == h.error_addr
+    assert len(h.after_error) > 100 and not [
+        e for e in h.after_error if e[1] != "observed"
+    ], h.after_error
+    assert not h.writes, h.writes
+
+
 @cocotb.test()
 async def test_next_edge_response(dut: Any) -> None:
     """Zero additional delay permits a response on the next rising edge."""
@@ -1858,6 +2305,7 @@ async def test_checked_sector_cancellation(dut: Any) -> None:
             rng = random.Random(0x3A2)
             h = Harness(dut, rng, initial_memory(rng))
             b = h.bench
+            address = h.sector_address(kind)
             await b.reset()
             vtype = make_vtype(32) | 3  # m8 spans several checked sectors.
             b.set_state(
@@ -1866,7 +2314,7 @@ async def test_checked_sector_cancellation(dut: Any) -> None:
                 i_grant=1,
                 i_rob_empty=0,
                 i_head_tag=0,
-                i_rf_read_data=BASE,
+                i_rf_read_data=address,
                 i_lc_req_ready=int(phase != "request"),
             )
             await h.step(
@@ -1884,7 +2332,7 @@ async def test_checked_sector_cancellation(dut: Any) -> None:
             cancelled = False
             quiet = 0
             for _ in range(300):
-                b.set_state(i_rf_read_data=BASE)
+                b.set_state(i_rf_read_data=address)
                 pulses: dict[str, int] = {}
                 if cancel_next:
                     pulses.update(i_flush_all=1, i_flush_spec=1)
@@ -1920,6 +2368,7 @@ async def _cancel_pending_sector(
     rng = random.Random(0x3A3)
     h = Harness(dut, rng, initial_memory(rng))
     b = h.bench
+    address = h.sector_address(kind)
     await b.reset()
     vtype = make_vtype(32)
     b.set_state(
@@ -1928,7 +2377,7 @@ async def _cancel_pending_sector(
         i_grant=1,
         i_rob_empty=0,
         i_head_tag=0,
-        i_rf_read_data=BASE,
+        i_rf_read_data=address,
         i_lc_req_ready=1,
     )
     await h.step(
@@ -1946,7 +2395,7 @@ async def _cancel_pending_sector(
         b.set_state(
             i_rf_read_data=8
             if kind == "vlse" and int(dut.o_rf_read_addr.value) == 11
-            else BASE
+            else address
         )
         s = await h.step({})
         if s["cmd_accept"]:
@@ -1958,7 +2407,7 @@ async def _cancel_pending_sector(
     else:
         raise AssertionError(f"checked sector never issued: {kind=}")
     assert len(h.pending) == 1 and s["sector_busy"]
-    assert s["req"][1:3] == (BASE, 0)
+    assert s["req"][1:3] == (address & ~31, 0)
     b.set_state(i_rob_empty=1, i_head_tag=1)
     s = await h.step(dict(i_flush_all=1, i_flush_spec=1))
     assert not s["req_valid"] and not s["xw"]
@@ -1976,9 +2425,11 @@ async def test_checked_sector_reuses_cancelled_slot(dut: Any) -> None:
     Clock(dut.i_clk, 10, unit="ns").start()
     h = await _cancel_pending_sector(dut, "vleff", vl=4)
     b = h.bench
-    address = BASE + 0x404  # Gather the four odd words of a different sector.
+    address = BASE + 0x404  # Gather the odd words of a different sector.
     insn = Op("vlse", vd=4).insn()
-    b.set_state(i_rob_empty=0, i_head_tag=0, i_rf_read_data=address)
+    # With STRIDE_SPAN a load that restarts at element 1 keeps the sector run.
+    start = int(h.stride_span)
+    b.set_state(i_rob_empty=0, i_head_tag=0, i_rf_read_data=address, i_vstart=start)
     alloc = dict(
         i_alloc=1,
         i_alloc_tag=0,
@@ -2041,11 +2492,13 @@ async def test_checked_sector_reuses_cancelled_slot(dut: Any) -> None:
             h.accept(s["req"])
             events.append("read")
         if s["xw"]:
-            assert s["xw_addr"] == 4 and s["xw_be"] == 0xFFFF
+            assert s["xw_addr"] == 4
+            assert s["xw_be"] == 0xFFFF & (0xFFFF << 4 * start)
             expected = bytes(
-                h.mem[address + 8 * i + j] for i in range(4) for j in range(4)
+                h.mem[address + 8 * i + j] for i in range(start, 4) for j in range(4)
             )
-            assert s["xw_data"].to_bytes(h.vlen // 8, "little")[:16] == expected
+            written = s["xw_data"].to_bytes(h.vlen // 8, "little")
+            assert written[4 * start : 16] == expected
             events.append("write")
         if s["comp"]["valid"]:
             assert s["comp"]["tag"] == 0 and not s["comp"]["exception"]

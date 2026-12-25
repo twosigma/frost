@@ -25,11 +25,11 @@ btor btormc
 
 [script]
 shape0: read_slang --top vec_fp_pair_formal -GSHAPE=0 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
-wait0: read_slang --top vec_fp_pair_formal -GSHAPE=0 -GWriteStalls=24 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+wait0: read_slang --top vec_fp_pair_formal -GSHAPE=0 -GWriteStalls=28 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
 shape1: read_slang --top vec_fp_pair_formal -GSHAPE=1 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
-wait1: read_slang --top vec_fp_pair_formal -GSHAPE=1 -GWriteStalls=24 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+wait1: read_slang --top vec_fp_pair_formal -GSHAPE=1 -GWriteStalls=28 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
 shape2: read_slang --top vec_fp_pair_formal -GSHAPE=2 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
-wait2: read_slang --top vec_fp_pair_formal -GSHAPE=2 -GWriteStalls=24 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
+wait2: read_slang --top vec_fp_pair_formal -GSHAPE=2 -GWriteStalls=28 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
 rolled: read_slang --top vec_fp_pair_formal -GSHAPE=1 --single-unit -DSYNTHESIS -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_pair_formal.sv
 hierarchy -top vec_fp_pair_formal
 script free_undefined.ys

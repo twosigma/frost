@@ -1,0 +1,73 @@
+[tasks]
+span_bare_bmc load check
+span_sv39_bmc load check
+element_run_bmc load check
+cover load
+prepare_bmc prepare head
+prepare_cover prepare head
+decode_prove head
+
+[options]
+check: mode bmc
+check: depth 26
+check: aigsmt boolector
+span_bare_bmc: timeout 900
+span_sv39_bmc: timeout 1800
+element_run_bmc: timeout 900
+cover: mode cover
+cover: depth 40
+cover: timeout 900
+prepare_bmc: mode bmc
+prepare_bmc: depth 40
+prepare_bmc: timeout 5400
+prepare_bmc: aigsmt boolector
+prepare_cover: mode cover
+prepare_cover: depth 55
+prepare_cover: timeout 1200
+decode_prove: mode prove
+decode_prove: depth 5
+decode_prove: timeout 180
+
+[engines]
+check: abc bmc3
+cover: smtbmc boolector
+prepare_bmc: abc bmc3
+prepare_cover: smtbmc boolector
+decode_prove: smtbmc boolector
+
+[script]
+span_bare_bmc: read_slang --top vec_head_stride_span_formal --single-unit -DSYNTHESIS -GSPAN_ONLY=1 -GBARE_ONLY=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv vec_head_stride_span_formal.sv
+span_sv39_bmc: read_slang --top vec_head_stride_span_formal --single-unit -DSYNTHESIS -GSPAN_ONLY=1 -GSV39_ONLY=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv vec_head_stride_span_formal.sv
+element_run_bmc: read_slang --top vec_head_stride_span_formal --single-unit -DSYNTHESIS -GRUN_ONLY=1 riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv vec_head_stride_span_formal.sv
+cover: read_slang --top vec_head_stride_span_formal --single-unit -DSYNTHESIS riscv_pkg.sv ma_pkg.sv vec_head_mmu.sv vec_head_stride_span_formal.sv
+load: hierarchy -top vec_head_stride_span_formal
+load: script free_undefined.ys
+load: prep -top vec_head_stride_span_formal -flatten
+load: select -assert-count 17 t:$check r:FLAVOR=assert %i
+load: select -assert-count 10 t:$check r:FLAVOR=cover %i
+
+# The checks of vec_head_prepare and vec_head_admission with the option on.
+# The preparation tasks put a stride-8 load at the head.
+head: read -formal -sv riscv_pkg.sv ma_pkg.sv
+prepare: read -formal -D VEC_HEAD_MMU_PREPARE_PROOF -D VEC_HEAD_MMU_STRIDE_PREPARE_PROOF -sv vec_head_mmu.sv
+decode_prove: read -formal -D VEC_HEAD_MMU_DECODE_CACHE_PROOF -sv vec_head_mmu.sv
+head: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+head: hierarchy -top vec_head_mmu
+head: script free_undefined.ys
+head: prep -top vec_head_mmu -flatten
+prepare: select -assert-count 16 t:$check r:FLAVOR=assert %i
+prepare: select -assert-count 9 t:$check r:FLAVOR=cover %i
+decode_prove: select -assert-count 13 t:$check r:FLAVOR=assert %i
+
+check: memory_map -keepdc
+check: opt -keepdc
+check: techmap
+check: opt -keepdc
+check: setundef -undriven -anyseq
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv
+vec_head_stride_span_formal.sv
+free_undefined.ys

@@ -52,10 +52,23 @@ package predictor_table_twin_pkg;
 `endif
     ram_rows_t read_rows;
   } inputs_t;
+`ifdef PREDICTOR_TWIN_HALFWORD
+  // The matches of a word's upper halfword, as riscv_pkg::tage_match_t.
+  typedef struct packed {
+    logic [Tables-1:0] hit;
+    logic taken;
+    logic alt_tagged;
+    logic alt_tagged_taken;
+  } upper_t;
+`endif
   typedef struct packed {
     logic [HistBits-1:0] lookup_hist;
     lookup_t bank0;
     lookup_t bank1;
+`ifdef PREDICTOR_TWIN_HALFWORD
+    upper_t bank0_upper;
+    upper_t bank1_upper;
+`endif
 `ifdef PREDICTOR_TWIN_DIRECTION
     logic [riscv_pkg::TageLookupHiBit:2] lookup_word, lookup_word_next;
 `else

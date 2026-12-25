@@ -3,7 +3,10 @@
 # FROST RISC-V processor core and all submodules
 -f $(ROOT)/hw/rtl/frost.f
 
-# Common Xilinx FROST subsystem (JTAG, BRAM controller, CPU)
+# Common Xilinx low-BRAM JTAG loader
+$(ROOT)/boards/xilinx_bram_loader.sv
+
+# Common Xilinx FROST subsystem (BRAM loader, CPU, BSCAN debug)
 $(ROOT)/boards/xilinx_frost_subsystem.sv
 
 # X3 power-up DDR4 region writer (ECC needs the array written before a read)

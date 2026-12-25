@@ -33,8 +33,8 @@ There are twelve checkpoint slots (`riscv_pkg::NumCheckpoints`), named by a
 4-bit ID; the count need not be a power of two, and the allocator hands out
 the lowest free ID below it. While all are occupied, a bundle that
 contains a branch or jump waits at dispatch; other bundles still dispatch.
-Each distributed RAM slot holds 64 seven-bit entries and 83 metadata bits,
-for a total of 6,372 bits across the twelve slots. An entry is a
+Each distributed RAM slot holds 64 seven-bit entries and 85 metadata bits,
+for a total of 6,396 bits across the twelve slots. An entry is a
 valid bit, a generation bit, and the 5-bit tag. The active RATs stay in
 flip-flops because they need parallel lookup, per-entry commit clear, and a
 bulk overwrite on restore.

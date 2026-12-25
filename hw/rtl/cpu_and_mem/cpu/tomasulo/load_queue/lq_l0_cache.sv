@@ -124,6 +124,11 @@ module lq_l0_cache #(
     // Clear all valid bits.
     input logic i_flush_all,
 
+`ifdef WBUF_FILL_VETO_PROOF
+    // A response fill writes the tag and data RAMs or sets a valid bit.
+    output logic o_f_fill_write,
+`endif
+
     // With PRE_INDEX: index bits [2:0] of the lookup, fill, store
     // (i_invalidate_addr) and port 2 (i_invalidate2_addr) addresses, as
     // l0_index() forms them.
@@ -352,6 +357,9 @@ module lq_l0_cache #(
   // 8-entry group (coherent_l0_flags); the invalidation checks keep
   // i_fill_valid.
   wire fill_ram_write = i_fill_write && !i_fill_kill;
+`ifdef WBUF_FILL_VETO_PROOF
+  assign o_f_fill_write = fill_ram_write || i_fill_valid;
+`endif
   wire ram_write_en = store_update || fill_ram_write;
   wire [IndexWidth-1:0] ram_index = store_update ? s_index : fill_index;
   wire [TagWidth-1:0] ram_tag = store_update ? s_tag : fill_tag;

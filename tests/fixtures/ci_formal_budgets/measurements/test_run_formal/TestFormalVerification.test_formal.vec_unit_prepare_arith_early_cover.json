@@ -1,0 +1,18 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_unit_prepare_arith_early_cover]": {
+    "seconds": 878,
+    "source": "local-vector-early-loads",
+    "memory_peak_bytes": 2651902772,
+    "memory_source": "local-vector-early-loads-pinned",
+    "observations": [
+      {
+        "seconds": 550,
+        "source": "local-vector-early-loads"
+      },
+      {
+        "seconds": 645.589,
+        "source": "local-vector-early-loads-pinned"
+      }
+    ]
+  }
+}

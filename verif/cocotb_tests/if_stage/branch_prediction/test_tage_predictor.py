@@ -14,6 +14,8 @@
 
 """Unit tests for the tagged direction predictor (tage_predictor)."""
 
+from collections import Counter
+import random
 from typing import Any
 
 import cocotb
@@ -22,64 +24,33 @@ from cocotb.triggers import FallingEdge, RisingEdge, Timer
 from cocotb_tests.cpu_structs import (
     TAGE_INDEX_BITS,
     TAGE_LOOKUP_FIELDS,
+    TAGE_MATCH_FIELDS,
     TAGE_TABLES,
     TAGE_TAG_BITS,
+)
+from cocotb_tests.scalar_tage import (
+    CTR_WEAK_NOT_TAKEN,
+    TABLE_HIST_BITS,
+    TABLES,
+    WORD_BITS,
+    WORD_MASK,
+    Lookup,
+    Row,
+    ScalarTage,
+    pc_word as _word,
+    predictor_row_reader,
+    word_keys as _expected_keys,
 )
 from utils.packed_structs import pack_struct, unpack_struct
 
 
 CLOCK_PERIOD_NS = 10
 HIST_BITS = 128
-TABLE_HIST_BITS = (12, 24, 64, 128)  # riscv_pkg::TageTableHist
 T1_HIST_BITS = TABLE_HIST_BITS[0]
-WORD_BITS = 2 * TAGE_INDEX_BITS + 1  # word-address bits [20:2]
-WORD_MASK = (1 << WORD_BITS) - 1
-INDEX_MASK = (1 << TAGE_INDEX_BITS) - 1
-TAG_MASK = (1 << TAGE_TAG_BITS) - 1
 HIST_MASK = (1 << HIST_BITS) - 1
-
-CTR_WEAK_TAKEN = 4
-CTR_WEAK_NOT_TAKEN = 3
 
 PC_A = 0x80000100  # even word: bank 0
 PC_B = 0x80000344  # odd word: bank 1
-
-
-def _fold(hist: int, width: int) -> int:
-    """XOR-fold the history into width bits (bit b lands on b % width)."""
-    folded = 0
-    for b in range(HIST_BITS):
-        if (hist >> b) & 1:
-            folded ^= 1 << (b % width)
-    return folded
-
-
-def _word(pc: int) -> int:
-    """Return the word-address bits [20:2] the predictor hashes."""
-    return (pc >> 2) & WORD_MASK
-
-
-def _hash_index(word: int, hist: int) -> int:
-    """Model hash_index: PC[11:3] ^ PC[20:12] ^ folded history."""
-    return (
-        (word >> 1) ^ (word >> (1 + TAGE_INDEX_BITS)) ^ _fold(hist, TAGE_INDEX_BITS)
-    ) & (INDEX_MASK)
-
-
-def _hash_tag(word: int, hist: int) -> int:
-    """Model hash_tag: PC[11:2] ^ fold10 ^ (fold9 << 1)."""
-    folded = _fold(hist, TAGE_TAG_BITS) ^ (_fold(hist, TAGE_TAG_BITS - 1) << 1)
-    return (word ^ folded) & TAG_MASK
-
-
-def _expected_keys(word: int, hist: int) -> dict[str, int]:
-    """Return the indices and tags of one word's lookup."""
-    keys = {}
-    for n, bits in enumerate(TABLE_HIST_BITS, start=1):
-        table_hist = hist & ((1 << bits) - 1)
-        keys[f"index{n}"] = _hash_index(word, table_hist)
-        keys[f"tag{n}"] = _hash_tag(word, table_hist)
-    return keys
 
 
 def _bank_word(lookup_word: int, bank: int) -> int:
@@ -602,3 +573,213 @@ async def test_lookup_only_t1_entry_is_replaced_and_t2_allocated(dut: Any) -> No
     assert lookup_row == train_row
     after = await _lookup_word(dut, PC_A, hist)
     assert not after["hit1"] and after["hit2"] and after["taken"]
+
+
+def _start_lookup(dut: Any, pc: int) -> Lookup:
+    """Return the registered lookup of the start at pc, as fetch saves it."""
+    bank = _word(pc) & 1
+    saved = _bank(dut, bank)
+    if pc & 2:
+        upper = dut.o_bank1_upper if bank else dut.o_bank0_upper
+        saved.update(unpack_struct(TAGE_MATCH_FIELDS, int(upper.value)))
+        for n in TABLES:
+            saved[f"tag{n}"] ^= int(dut.HALFWORD_KEY.value)
+    return saved
+
+
+def _scalar_model(dut: Any) -> ScalarTage:
+    """Return a scalar predictor with this build's key and power-up tables."""
+    return ScalarTage(bool(int(dut.HALFWORD_KEY.value)), predictor_row_reader(dut))
+
+
+def _matches(lookup: Lookup) -> list[int]:
+    """Return the matching tables, longest history first."""
+    return [n for n in reversed(TABLES) if lookup[f"hit{n}"]]
+
+
+@cocotb.test()
+async def test_opposite_branches_of_one_word(dut: Any) -> None:
+    """The halfword key keeps the entries of a word's two branches apart.
+
+    The lower branch is taken and the upper one is not. Without the key, the
+    entry the upper branch allocates also provides for the lower one.
+    """
+    await _setup_test(dut)
+    halfword_key = bool(int(dut.HALFWORD_KEY.value))
+    hist = _fresh_hist(dut, PC_A)
+    lower_pc, upper_pc = PC_A, PC_A + 2
+
+    # The lower branch's T1 entry becomes useful, so it cannot be replaced.
+    await _lookup(dut, PC_A, hist)
+    await _train(dut, _start_lookup(dut, lower_pc), 0, taken=True, mispredicted=True)
+    await _lookup(dut, PC_A, hist)
+    lower = _start_lookup(dut, lower_pc)
+    upper = _start_lookup(dut, upper_pc)
+    assert _matches(lower) == [1] and lower["taken"]
+    assert _matches(upper) == ([] if halfword_key else [1])
+    await _train(dut, lower, 0, taken=True, mispredicted=False, alt_taken=False)
+
+    await _train(dut, upper, 0, taken=False, mispredicted=True, alt_taken=True)
+    await _lookup(dut, PC_A, hist)
+    lower = _start_lookup(dut, lower_pc)
+    upper = _start_lookup(dut, upper_pc)
+    assert _matches(upper) == ([2] if halfword_key else [2, 1])
+    assert not upper["taken"]
+    assert _matches(lower) == ([1] if halfword_key else [2, 1])
+    assert lower["taken"] == halfword_key
+
+
+@cocotb.test()
+async def test_each_start_matches_a_scalar_lookup(dut: Any) -> None:
+    """Each start of both words gets the provider and alternate of its own lookup."""
+    await _setup_test(dut)
+    rng = random.Random(0x7A6E)
+    model = _scalar_model(dut)
+    selected: Counter[tuple[int, int, int, int]] = Counter()
+    opposite = 0
+
+    for _ in range(1500):
+        pc = rng.getrandbits(WORD_BITS) << 2
+        hist = rng.getrandbits(HIST_BITS)
+        for word in (_word(pc), _word(pc + 4)):
+            keys = _expected_keys(word, hist)
+            for n in TABLES:
+                # Either start's tag, or one that differs in some bit.
+                flip = rng.choice((0, 1, 1 << rng.randrange(TAGE_TAG_BITS)))
+                row = Row(
+                    valid=int(rng.random() < 0.9),
+                    tag=int(keys[f"tag{n}"]) ^ flip,
+                    ctr=rng.randrange(8),
+                    useful=rng.randrange(4),
+                )
+                index = int(keys[f"index{n}"])
+                storage = dut.gen_bank[word & 1].gen_table[n - 1]
+                for name in ("lookup", "train"):
+                    getattr(storage, f"u_{name}_copy").ram[index].value = row.pack()
+                    model.rows[name, n, word & 1, index] = row
+
+        await _lookup(dut, pc, hist)
+        starts = [pc + offset for offset in (0, 2, 4, 6)]
+        lookups = [_start_lookup(dut, start) for start in starts]
+        for start, lookup in zip(starts, lookups, strict=True):
+            assert lookup == model.lookup(start, hist), (hex(start), hex(hist))
+            tables = [*_matches(lookup), 0, 0]
+            selected[_word(start) & 1, (start >> 1) & 1, tables[0], tables[1]] += 1
+        for lower, upper in (lookups[:2], lookups[2:]):
+            both = _matches(lower) and _matches(upper)
+            opposite += bool(both and lower["taken"] != upper["taken"])
+
+    # Every provider with every shorter alternate, for each start of each bank.
+    for bank in (0, 1):
+        for half in (0, 1):
+            for provider in range(TAGE_TABLES + 1):
+                for alternate in range(max(provider, 1)):
+                    case = (bank, half, provider, alternate)
+                    assert selected[case], case
+    assert bool(opposite) == model.halfword_key
+
+
+@cocotb.test()
+async def test_training_matches_a_scalar_predictor(dut: Any) -> None:
+    """Lookups and trainings of all starts follow a scalar predictor's tables.
+
+    Two branches with opposite outcomes in each word, and two words for each
+    row, keep allocating, using and taking over entries. Trainings wait like
+    committing branches do, so an entry can change owner after its lookup.
+    """
+    await _setup_test(dut)
+    rng = random.Random(0x5CA1)
+    model = _scalar_model(dut)
+    # The second pair of words reads the rows of the first, with other tags.
+    first = _word(PC_A)
+    same_row = (1 << 1) | (1 << (1 + TAGE_INDEX_BITS))
+    words = [first, first + 1, first ^ same_row, (first + 1) ^ same_row]
+    hists = [rng.getrandbits(HIST_BITS) for _ in range(3)]
+    waiting: list[tuple[int, Lookup]] = []
+    landing: tuple[int, Lookup, dict[int, Row]] | None = None
+    allocated: dict[tuple[int, int, int], int] = {}
+    seen: Counter[tuple[str, int]] = Counter()
+
+    for _ in range(6000):
+        pc = rng.choice(words) << 2
+        hist = rng.choice(hists)
+        dut.i_lookup_word.value = _word(pc)
+        dut.i_lookup_hist.value = hist
+        dut.i_lookup_capture.value = 1
+        starts = [pc + offset for offset in (0, 2, 4, 6)]
+        expected = [model.lookup(start, hist) for start in starts]
+        model.land()
+
+        request: tuple[int, Lookup, dict[int, Row]] | None = None
+        dut.i_train_valid.value = 0
+        if waiting and rng.random() < 0.6:
+            start, saved = waiting.pop(0)
+            bank = _word(start) & 1
+            half = (start >> 1) & 1
+            tables = _matches(saved)
+            for n in tables[:1]:
+                row = model.row("train", n, bank, int(saved[f"index{n}"]))
+                if row.valid and row.tag != saved[f"tag{n}"]:
+                    seen["lost provider", half] += 1
+                    seen["lost to the other start", half] += (
+                        row.tag == int(saved[f"tag{n}"]) ^ 1
+                    )
+            base = bool(start & 4)
+            taken = bool((start >> 1) & 1) ^ bool(start & 8) ^ (rng.random() < 0.1)
+            predicted = bool(saved["taken"]) if tables else base
+            training = {
+                "taken": taken,
+                "mispredicted": predicted != taken,
+                "alt_taken": (
+                    bool(saved["alt_tagged_taken"]) if saved["alt_tagged"] else base
+                ),
+            }
+            _drive_train(dut, saved, bank, **training)
+            written = model.train(saved, bank, **training)
+            request = (bank, saved, written)
+            for n, row in written.items():
+                entry = (n, bank, int(saved[f"index{n}"]))
+                if n not in tables[:1] and row.tag == saved[f"tag{n}"]:
+                    allocated[entry] = start
+                    seen["allocated after a miss", half] += not tables
+
+        await _cycle(dut)
+        for start, lookup in zip(starts, expected, strict=True):
+            assert _start_lookup(dut, start) == lookup, (hex(start), hex(hist))
+            half = (start >> 1) & 1
+            for n in _matches(lookup)[:1]:
+                entry = (n, _word(start) & 1, int(lookup[f"index{n}"]))
+                seen["provided by its own entry", half] += allocated.get(entry) == start
+        for lower, upper in (expected[:2], expected[2:]):
+            both = _matches(lower) and _matches(upper)
+            seen["opposite", 0] += bool(both and lower["taken"] != upper["taken"])
+        if landing is not None:
+            bank, saved, written = landing
+            for n, row in written.items():
+                index = int(saved[f"index{n}"])
+                assert _copies(dut, n, bank, index) == (row.pack(), row.pack())
+        landing = request
+
+        if len(waiting) < 12 and rng.random() < 0.7:
+            slot = rng.randrange(4)
+            waiting.append((starts[slot], expected[slot]))
+
+    dut.i_train_valid.value = 0
+    dut.i_lookup_capture.value = 0
+    model.land()
+    await _cycle(dut)
+    await _cycle(dut)
+    read_row = predictor_row_reader(dut)
+    for key, row in model.rows.items():
+        assert read_row(*key) == row.pack(), key
+
+    dut._log.info("scenarios: %s", dict(seen))
+    for half in (0, 1):
+        for event in (
+            "allocated after a miss",
+            "provided by its own entry",
+            "lost provider",
+        ):
+            assert seen[event, half], (event, half)
+        assert bool(seen["lost to the other start", half]) == model.halfword_key
+    assert bool(seen["opposite", 0]) == model.halfword_key

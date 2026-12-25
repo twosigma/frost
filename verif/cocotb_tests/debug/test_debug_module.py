@@ -746,6 +746,202 @@ async def test_core_reset_while_go_stalled(dut: Any, resume: bool, phase: str) -
 
 
 @cocotb.test()
+@cocotb.parametrize(
+    (
+        ("resume", "phase"),
+        (
+            (True, "same_write"),
+            (True, "sync"),
+            (True, "staged"),
+            (True, "stalled"),
+            (True, "accepted"),
+            (False, "sync"),
+            (False, "staged"),
+            (False, "stalled"),
+        ),
+    ),
+    ("delay", (1, 3, 9)),
+)
+async def test_ndmreset_cancels_before_core_reset(
+    dut: Any, resume: bool, phase: str, delay: int
+) -> None:
+    """Setting ndmreset cancels a request, however late the core reset is seen.
+
+    i_core_in_reset follows ndmreset by `delay` clocks: 1 with a common clock,
+    3 with independent clocks. The slice becomes clean in between, and a hart
+    that accepted a resume leaves Debug Mode. A request still waiting then
+    never raises GO, one already due loses it a clock after ndmreset is set,
+    and an interrupted resume stays unacknowledged.
+    """
+    await _setup(dut)
+    await _activate_hart(dut)
+    # Acknowledge an earlier resume, which only the next resumereq may clear.
+    await _prepare_go(dut, resume=True)
+    assert await _go_edge(dut) == (1, DEBUG_RESUME_ADDR)
+    await _complete_go(dut, resume=True)
+    assert int(dut.resumeack_q.value)
+
+    control = 0b11  # ndmreset and dmactive
+    target = DEBUG_RESUME_ADDR if resume else DEBUG_ABSTRACT_ADDR
+    if phase == "same_write":
+        control |= 1 << 30  # resumereq
+        assert int(dut.slice_clean.value)
+    else:
+        publish = phase != "sync"
+        assert await _prepare_go(dut, resume=resume, publish=publish) == target
+    if phase in ("stalled", "accepted"):
+        assert await _go_edge(dut) == (1, target)
+    if phase == "accepted":
+        assert (await _go_edge(dut, i_go_taken=1))[0] == 0
+        await _go_edge(dut, i_go_taken=0, i_parked=0)
+    go, _ = await _go_edge(
+        dut,
+        i_dmi_req_valid=1,
+        i_dmi_req_op=OP_WRITE,
+        i_dmi_req_addr=DM_DMCONTROL,
+        i_dmi_req_data=control,
+    )
+    assert int(dut.o_ndmreset.value)
+    assert go == int(phase in ("staged", "stalled"))
+    dut.i_dmi_req_valid.value = 0
+    dut.i_slice_all_done.value = 1
+    if phase == "accepted":
+        dut.i_debug_mode.value = 0
+    for clocks in range(1, delay + 1):
+        assert (await _go_edge(dut))[0] == 0, f"GO {clocks} clocks after ndmreset"
+    for _ in range(4):
+        reset = await _go_edge(dut, i_core_in_reset=1, i_debug_mode=0, i_parked=0)
+        assert reset[0] == 0, "GO during the core reset"
+
+    # The hart boots and halts again, where a surviving request would show.
+    assert await _request(dut, OP_WRITE, DM_DMCONTROL, 1) == (STATUS_OK, 0b11)
+    for _ in range(delay):
+        assert (await _go_edge(dut))[0] == 0
+    for _ in range(4):
+        assert (await _go_edge(dut, i_core_in_reset=0))[0] == 0
+    for _ in range(8):
+        assert (await _go_edge(dut, i_debug_mode=1, i_parked=1))[0] == 0
+    status = await _dmstatus(dut)
+    assert status & DMSTATUS_HALTED == DMSTATUS_HALTED
+    assert status & (0b11 << 16) == (0 if resume else 0b11 << 16), hex(status)
+    assert await _abstractcs(dut) == (0, 0 if resume else CMDERR_HALT_RESUME)
+    await _clear_cmderr(dut)
+    assert await _prepare_go(dut, resume=resume) == target
+    assert await _go_edge(dut) == (1, target)
+    await _complete_go(dut, resume=resume)
+
+
+@cocotb.test()
+@cocotb.parametrize(write=("resume", "reset_only", "halt"))
+async def test_ndmreset_write_on_resume_completion(dut: Any, write: str) -> None:
+    """A write that sets ndmreset on the edge where an earlier resume completes.
+
+    The hart leaves Debug Mode on that edge, so the sequencer acknowledges the
+    earlier resume there. If the write also has resumereq without haltreq,
+    resumeack stays clear. Without resumereq, or with haltreq overriding it,
+    the earlier resume stays acknowledged.
+    """
+    control = {"resume": 0x4000_0003, "reset_only": 3, "halt": 0xC000_0003}[write]
+    haltreq = control >> 31
+    ack = 0 if write == "resume" else 1
+    await _setup(dut)
+    await _activate_hart(dut)
+    await _prepare_go(dut, resume=True)
+    assert await _go_edge(dut) == (1, DEBUG_RESUME_ADDR)
+    assert (await _go_edge(dut, i_go_taken=1))[0] == 0
+    assert int(dut.res_state_q.value) == 3 and not int(dut.resumeack_q.value)  # ResWait
+    go, _ = await _go_edge(
+        dut,
+        i_go_taken=0,
+        i_parked=0,
+        i_debug_mode=0,
+        i_dmi_req_valid=1,
+        i_dmi_req_op=OP_WRITE,
+        i_dmi_req_addr=DM_DMCONTROL,
+        i_dmi_req_data=control,
+    )
+    assert go == 0 and int(dut.o_ndmreset.value)
+    assert int(dut.res_state_q.value) == 0, "the completed resume was not retired"
+    assert int(dut.resumeack_q.value) == ack
+    dut.i_dmi_req_valid.value = 0
+    # The core reset is seen three clocks later, as with independent clocks.
+    for _ in range(3):
+        assert (await _go_edge(dut))[0] == 0
+    for _ in range(4):
+        assert (await _go_edge(dut, i_core_in_reset=1))[0] == 0
+    # Release, keeping haltreq set through it.
+    release = (haltreq << 31) | 1
+    assert await _request(dut, OP_WRITE, DM_DMCONTROL, release) == (STATUS_OK, 3)
+    for _ in range(3):
+        assert (await _go_edge(dut))[0] == 0
+    for _ in range(4):
+        assert (await _go_edge(dut, i_core_in_reset=0))[0] == 0
+    status = await _dmstatus(dut)
+    assert status & (0b11 << 16) == ack * (0b11 << 16), hex(status)
+    assert status & DMSTATUS_RUNNING == DMSTATUS_RUNNING, hex(status)
+    assert int(dut.o_haltreq.value) == haltreq
+    # The hart halts, and a fresh resume works.
+    for _ in range(8):
+        assert (await _go_edge(dut, i_debug_mode=1, i_parked=1))[0] == 0
+    assert (await _dmstatus(dut)) & DMSTATUS_HALTED == DMSTATUS_HALTED
+    if haltreq:
+        assert await _request(dut, OP_WRITE, DM_DMCONTROL, 1) == (STATUS_OK, 1)
+    assert await _prepare_go(dut, resume=True) == DEBUG_RESUME_ADDR
+    assert await _go_edge(dut) == (1, DEBUG_RESUME_ADDR)
+    await _complete_go(dut, resume=True)
+    assert (await _dmstatus(dut)) & (0b11 << 16) == 0b11 << 16
+
+
+@cocotb.test()
+@cocotb.parametrize(take=("write_edge", "next_edge"))
+async def test_ndmreset_and_command_take(dut: Any, take: str) -> None:
+    """The hart takes a command's GO on the ndmreset write or one clock later.
+
+    A take on the write's edge is accepted: the command stays busy through the
+    reset and completes when the hart parks again. A take one clock later,
+    with ndmreset set, is cancelled and the command ends with cmderr 4.
+    """
+    accepted = take == "write_edge"
+    await _setup(dut)
+    await _activate_hart(dut)
+    await _prepare_go(dut, resume=False)
+    assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+    go, _ = await _go_edge(
+        dut,
+        i_go_taken=int(accepted),
+        i_dmi_req_valid=1,
+        i_dmi_req_op=OP_WRITE,
+        i_dmi_req_addr=DM_DMCONTROL,
+        i_dmi_req_data=3,
+    )
+    assert int(dut.o_ndmreset.value)
+    assert go == int(not accepted), "GO reads 1 on the first ndmreset clock"
+    dut.i_dmi_req_valid.value = 0
+    if not accepted:
+        assert (await _go_edge(dut, i_go_taken=1))[0] == 0
+    assert (await _go_edge(dut, i_go_taken=0, i_parked=0))[0] == 0
+    state = (1, 0) if accepted else (0, CMDERR_HALT_RESUME)
+    assert await _abstractcs(dut) == state
+    # The core resets, then ndmreset is released.
+    for _ in range(4):
+        assert (await _go_edge(dut, i_core_in_reset=1, i_debug_mode=0))[0] == 0
+    assert await _abstractcs(dut) == state
+    assert await _request(dut, OP_WRITE, DM_DMCONTROL, 1) == (STATUS_OK, 3)
+    for _ in range(4):
+        assert (await _go_edge(dut, i_core_in_reset=0))[0] == 0
+    assert await _abstractcs(dut) == state
+    # The hart halts and parks again, which completes an accepted command.
+    for _ in range(4):
+        assert (await _go_edge(dut, i_debug_mode=1, i_parked=1))[0] == 0
+    assert await _abstractcs(dut) == (0, 0 if accepted else CMDERR_HALT_RESUME)
+    await _clear_cmderr(dut)
+    assert await _prepare_go(dut, resume=False) == DEBUG_ABSTRACT_ADDR
+    assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+    await _complete_go(dut, resume=False)
+    assert await _abstractcs(dut) == (0, 0)
+
+
+@cocotb.test()
 async def test_first_halt_before_park_write(dut: Any) -> None:
     """Hold i_slice_req_ready low from activation and assert haltreq before word 0 drains."""
     await _setup(dut)

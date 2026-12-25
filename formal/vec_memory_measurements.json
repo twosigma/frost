@@ -408,6 +408,12 @@
       "rerun_seconds": 2222.56
     },
     {
+      "target": "vec_unit_prepare",
+      "task": "arith_early_cover",
+      "seconds": 878,
+      "source": "local-vector-early-loads"
+    },
+    {
       "target": "vec_vmu_ctx",
       "task": "ctx_bmc",
       "seconds": 1646.09,
@@ -430,6 +436,12 @@
       "reference_seconds": 153.0,
       "rerun_seconds": 100.87,
       "previous_rerun_seconds": 117.79
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "ctx_fast_cover",
+      "seconds": 199.611,
+      "source": "local-vector-fast-turn"
     },
     {
       "target": "vec_vmu_ctx",
@@ -478,6 +490,12 @@
       "reference_seconds": 15.81,
       "rerun_seconds": 15.81,
       "previous_rerun_seconds": 10.67
+    },
+    {
+      "target": "vec_vmu_ctx",
+      "task": "early_cover",
+      "seconds": 446.773,
+      "source": "local-vector-early-loads-pinned"
     },
     {
       "target": "vec_head_mmu",
@@ -831,6 +849,18 @@
       "seconds": 3,
       "reference_seconds": 3,
       "rerun_seconds": 2.667
+    },
+    {
+      "target": "vec_issue_admission",
+      "task": "early_prove",
+      "seconds": 64,
+      "source": "local-vector-early-loads"
+    },
+    {
+      "target": "vec_issue_admission",
+      "task": "early_cover",
+      "seconds": 107,
+      "source": "local-vector-early-loads"
     },
     {
       "target": "vec_pmu",

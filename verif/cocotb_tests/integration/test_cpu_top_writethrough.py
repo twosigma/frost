@@ -14,6 +14,7 @@
 
 """CPU integration checks for private Normal memory with read caching."""
 
+from collections.abc import Callable
 from typing import Any
 import cocotb
 from cocotb_tests.integration.memory_order import SPIN, word
@@ -42,13 +43,25 @@ from encoders.instruction_encode import enc_csr, enc_i, enc_j, enc_lui, enc_r
 @cocotb.test()
 async def reset_stalled_copy_ld_shadow(dut: Any) -> None:
     """Reset cpu_ooo for one edge while ID holds an ADDI/LD pair."""
-    s = System(dut)
+    cpu = dut.hart.cpu_inst
+    await reset_stalled_pair(
+        System(dut), addi(5, 4, 0), lambda: bool(int(cpu.copy_ld_q.value))
+    )
+
+
+async def reset_stalled_pair(s: System, move: int, held: Callable[[], bool]) -> None:
+    """Reset for one edge while ID holds move / LD x6,0(x5) and held() is true.
+
+    held() names the state that ID registers beside the pair for the decoded
+    queue's shadow. The queue's copies have no reset of their own.
+    """
+    dut = s.dut
     # The CSR dispatch stalls the frontend with the next pair in ID.
     s.program(
         [
             addi(4, 0, 0x600),
             csr(0, 0, 0x340, 2),  # csrr x0, mscratch
-            addi(5, 4, 0),
+            move,
             load(6, 5, 0, 3),
             0x0000006F,
         ]
@@ -58,22 +71,22 @@ async def reset_stalled_copy_ld_shadow(dut: Any) -> None:
     await s.reset()
     for _ in range(1000):
         await s.step()
-        if int(cpu.copy_ld_q.value) and not int(queue.i_advance.value):
+        if held() and not int(queue.i_advance.value):
             break
     else:
-        raise AssertionError("no stalled ADDI/LD pair reached ID")
+        raise AssertionError("no stalled pair reached ID")
 
     def check_reset_edge() -> None:
         assert int(cpu.rst_self.value) and int(queue.i_rst.value)
-        assert int(cpu.copy_ld_q.value)
+        assert held()
         assert not int(queue.i_advance.value) and not int(queue.i_stall_flush.value)
         assert int(queue.i_stall_early.value) or int(queue.i_stall_late.value)
-        dut._log.info("Reset stalled ADDI/LD pair at cycle %d", s.cycle)
+        dut._log.info("Reset stalled pair at cycle %d", s.cycle)
 
     def check_release_edge() -> None:
         # Both shadows must already match ID before the first recovery edge.
         assert not int(cpu.rst_self.value) and not int(queue.i_rst.value)
-        assert not int(cpu.copy_ld_q.value)
+        assert not held()
         assert not int(queue.nonempty_q.value)
         producer = int(queue.i_shadow.value)
         announced = int(queue.shadow_next_q.value)

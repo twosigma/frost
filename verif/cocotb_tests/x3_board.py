@@ -80,6 +80,8 @@ class X3Board:
         self.jaw = self.jw = False
         self.accepted: list[str] = []
         self.init_low = self.reader_low = 0
+        # Let the BRAM loader hold the stubbed CPU in reset.
+        self.follow_loader = False
 
     def sample(self) -> Sample:
         """Observe reset and VALID independently of READY or the model queues."""
@@ -287,7 +289,11 @@ class X3Board:
         self.clk.value = 0
         # Stub the registered consumer reset. Keep the reader's fabric
         # reset independent even if calibration alone holds the CPU.
-        self.cpu.o_ecc_consumer_rst.value = int(not before.core)
+        loader = self.cpu.programming
+        held = self.follow_loader and not (
+            loader.o_programming_rst_n.value and loader.o_image_load_rst_n.value
+        )
+        self.cpu.o_ecc_consumer_rst.value = int(held or not before.core)
         self.phase = (self.phase + 1) % 4
         await Timer(1, unit="ps")
         assert not self.d.cpu_clk.value

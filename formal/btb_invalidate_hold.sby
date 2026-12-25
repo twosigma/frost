@@ -22,8 +22,8 @@ setattr -unset keep_hierarchy
 setattr -mod -unset keep
 setattr -mod -unset keep_hierarchy
 prep -top btb_invalidate_hold_formal -flatten
-select -assert-count 4 t:$check r:FLAVOR=assert %i
-select -assert-count 5 t:$check r:FLAVOR=cover %i
+select -assert-count 5 t:$check r:FLAVOR=assert %i
+select -assert-count 6 t:$check r:FLAVOR=cover %i
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
 prove: chformal -cover -remove

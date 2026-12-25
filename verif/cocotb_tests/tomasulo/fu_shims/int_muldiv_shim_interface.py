@@ -14,11 +14,28 @@
 
 """MUL/DIV shim interface with separate completion ports and both flush forms."""
 
+import re
+from pathlib import Path
 from typing import Any
 
 from cocotb.triggers import FallingEdge, RisingEdge
 
 from .fp_shim_interface import pack_rs_issue, unpack_fu_complete, MASK_TAG
+
+
+def carryless_latency() -> int:
+    """Return the cycles from a carry-less multiply's issue to its product.
+
+    They follow riscv_pkg::ClMulTwoStage, the shim's default CL_TWO_STAGE.
+    """
+    root = Path(__file__).resolve().parents[4]
+    package = (root / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv").read_text()
+    match = re.search(
+        r"^\s*localparam bit ClMulTwoStage = 1'b([01]);", package, re.MULTILINE
+    )
+    if match is None:
+        raise RuntimeError("Could not find ClMulTwoStage in riscv_pkg.sv")
+    return 2 if match[1] == "1" else 3
 
 
 class IntMulDivShimInterface:

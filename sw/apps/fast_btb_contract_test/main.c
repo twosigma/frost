@@ -25,14 +25,15 @@
  *      LUI with a same-word covering phantom target (P + 4 inside a 32-bit addi
  *      at P + 2) is walked past cleanly on the architectural path.
  *   4. Sv39 SFENCE.VMA (without FENCE.I or satp write) and satp write (ASID
- *      switch without FENCE.I or SFENCE.VMA) each clear the fast BTB.
- *   5. The backing BTB has no clear-all: after FENCE.I clears the fast BTB,
- *      PD vetoes a stale backing entry on a rewritten addi, and execution
- *      recovers cleanly when a rewritten JALR takes a new target.
+ *      switch without FENCE.I or SFENCE.VMA) each clear both BTBs.
+ *   5. FENCE.I clears the backing BTB too. Once its clear has finished, the
+ *      entry of a JALR neither hits on the addi that replaces it nor sends
+ *      fetch to the old target when a JALR with a new one replaces it.
  */
 
 #include <stdint.h>
 
+#include "../../lib/include/timer.h"
 #include "../../lib/include/trap.h"
 #include "../../lib/include/uart.h"
 
@@ -67,6 +68,10 @@
 #define INSN_JALR_T0_8 0x00828067u
 #define INSN_JALR_T0_12 0x00c28067u
 #define INSN_RET 0x00008067u
+
+/* More than one cycle per set of the backing BTB, which FENCE.I clears in that
+ * time. Until it is done, the table neither predicts nor learns. */
+#define BACKING_BTB_CLEAR_CYCLES 1024u
 
 struct fbc_m_trap_out {
     unsigned long cause;
@@ -204,9 +209,10 @@ static void load_ddr_buf(const uint32_t *insns, unsigned n)
         dst[i] = insns[i];
     }
     __asm__ volatile("fence.i" ::: "memory");
+    delay_ticks(BACKING_BTB_CLEAR_CYCLES);
 }
 
-static int run_backing_btb_no_clear_case(void)
+static int run_backing_btb_clear_case(void)
 {
     static const uint32_t body_jalr_skip[] = {
         INSN_AUIPC_T0, INSN_JALR_T0_12, INSN_ADDI_A0_100, INSN_RET};
@@ -217,22 +223,22 @@ static int run_backing_btb_no_clear_case(void)
     ddr_fn_t fn = (ddr_fn_t) (uintptr_t) fbc_ddr_code;
     int ok = 1;
 
-    /* Train backing BTB + fast BTB on indirect jump targeting +12. */
+    /* Train both BTBs on an indirect jump to +12. */
     load_ddr_buf(body_jalr_skip, 4);
     for (long i = 0; i < 16; i++) {
         if (fn(i) != i)
             ok = 0;
     }
 
-    /* Rewrite to non-jump addi + fence.i: backing BTB keeps its entry, PD vetoes it. */
+    /* Replace the jump with an addi, which must carry no backing BTB hit. */
     load_ddr_buf(body_alu, 4);
     for (long i = 0; i < 8; i++) {
         if (fn(i) != i + 3)
             ok = 0;
     }
 
-    /* Re-train +12, then rewrite to a JALR targeting +8 + fence.i: fast BTB is
-     * cleared while stale backing BTB targets +12; branch resolution recovers. */
+    /* Train the jump to +12 again, then replace it with one to +8. The backing
+     * BTB must not send fetch to +12, and execution recovers to +8. */
     load_ddr_buf(body_jalr_skip, 4);
     for (long i = 0; i < 16; i++) {
         if (fn(i) != i)
@@ -244,7 +250,7 @@ static int run_backing_btb_no_clear_case(void)
             ok = 0;
     }
 
-    uart_printf("%s backing_btb no clear-all (addi veto + jalr target recovery)\n",
+    uart_printf("%s backing_btb clear on fence.i (rewritten jalr to addi and new target)\n",
                 ok ? "[PASS]" : "[FAIL]");
     return ok;
 }
@@ -278,7 +284,7 @@ int main(void)
     ok &= ok_interior;
 
     ok &= run_sv39_cases();
-    ok &= run_backing_btb_no_clear_case();
+    ok &= run_backing_btb_clear_case();
 
     uart_printf(ok ? "<<PASS>>\n" : "<<FAIL>>\n");
     for (;;) {

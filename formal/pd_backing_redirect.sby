@@ -1,20 +1,23 @@
 [tasks]
 bmc
+bmc_cold_return bmc cold
 cover
-prove_indirect
+cover_cold_return cover cold
+prove_indirect prove
+prove_cold_return prove cold
 
 [options]
 bmc: mode bmc
 bmc: depth 10
 cover: mode cover
 cover: depth 10
-prove_indirect: mode prove
-prove_indirect: depth 6
+prove: mode prove
+prove: depth 6
 
 [engines]
 bmc: abc bmc3
 cover: smtbmc boolector
-prove_indirect: smtbmc boolector
+prove: smtbmc boolector
 
 [script]
 read -formal -sv riscv_pkg.sv
@@ -22,22 +25,31 @@ read -formal -sv rvc_decompressor.sv
 read -formal -sv pd_target_high_precompute.sv
 read -formal -sv pd_redirect_next.sv
 read -formal -sv pd_stage.sv
+cold: chparam -set COLD_RETURN 1 pd_stage
 hierarchy -check -top pd_stage
 setattr -unset dont_touch *
 setattr -mod -unset keep_hierarchy *
 hierarchy -top pd_stage
 script free_undefined.ys
 prep -flatten -top pd_stage
+~cold: select -assert-count 85 t:$check r:FLAVOR=assert %i
+~cold: select -assert-count 28 t:$check r:FLAVOR=cover %i
+cold: select -assert-count 90 t:$check r:FLAVOR=assert %i
+cold: select -assert-count 36 t:$check r:FLAVOR=cover %i
 
 # Prove eligibility, trap isolation, both full-width indirect targets and stack
 # operations through arbitrary stalls and redirects under the BMC assumptions.
 prove_indirect: select -set edge_obligations c:p_reserved_slot* c:p_formal_slot1_indirect_payload c:p_formal_slot2_indirect_payload c:p_formal_slot1_itt_redirect_is_its_jalr c:p_formal_slot2_itt_redirect_is_its_jalr c:p_formal_slot1_itt_ras c:p_formal_slot2_itt_ras
 prove_indirect: select -assert-count 9 @edge_obligations t:$check %i r:FLAVOR=assert %i
 prove_indirect: chformal -assert -remove t:$check r:FLAVOR=assert %i @edge_obligations %d
-prove_indirect: chformal -cover -remove
+# Prove the rules of a cold return in the same way: its own live return, no
+# backing hit, the registered permission, the stack top and no refresh.
+prove_cold_return: select -set edge_obligations c:p_pd_cold_*
+prove_cold_return: select -assert-count 5 @edge_obligations t:$check %i r:FLAVOR=assert %i
+prove_cold_return: chformal -assert -remove t:$check r:FLAVOR=assert %i @edge_obligations %d
+prove: chformal -cover -remove
 prove_indirect: select -assert-count 9 t:$check r:FLAVOR=assert %i
-~prove_indirect: select -assert-count 85 t:$check r:FLAVOR=assert %i
-~prove_indirect: select -assert-count 28 t:$check r:FLAVOR=cover %i
+prove_cold_return: select -assert-count 5 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

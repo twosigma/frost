@@ -257,10 +257,13 @@ class Bench:
             getattr(dut, name).value = value
         # The raw PMA clock carries encoded bits; the PCS advances 32 of every 33 cycles.
         mac_ps = 8000 if _gmii() else 6206
+        tx_ps, rx_ps = tx_ps or mac_ps, rx_ps or mac_ps
         Clock(dut.i_clk, core_ps, unit="ps").start()
-        Clock(dut.i_tx_clk, tx_ps or mac_ps, unit="ps").start()
-        Clock(dut.i_rx_clk, rx_ps or mac_ps, unit="ps").start()
-        await ClockCycles(dut.i_clk, 20)
+        Clock(dut.i_tx_clk, tx_ps, unit="ps").start()
+        Clock(dut.i_rx_clk, rx_ps, unit="ps").start()
+        # Each MAC domain samples the core reset on its own clock. Hold it for four
+        # clocks of the slower one, so both MACs are in reset before the wire is read.
+        await ClockCycles(dut.i_clk, max(20, -(-4 * max(tx_ps, rx_ps) // core_ps)))
         await FallingEdge(dut.i_clk)
         dut.i_rst.value = 0
         self.link = Link(dut)
@@ -992,6 +995,9 @@ async def tx_side_fifo_stays_with_frames_at_capacity(dut: Any) -> None:
         nonlocal observed
         while True:
             await RisingEdge(dut.i_tx_clk)
+            if int(cdc.tx_rst.value):
+                # This edge clears the FIFO and the stage after it. No beat moves.
+                continue
             if int(cdc.f_valid.value) and int(cdc.f_ready.value):
                 assert expected, "extra FIFO beat"
                 data, code, abort, csum = expected.popleft()
@@ -1666,8 +1672,10 @@ async def local_pause_with_two_held_packets(dut: Any, gap: bool) -> None:
     if gap:
         # Deliver the hold on the gap word that accepts all of C. A
         # prefetched D would now stall the generator behind B and C.
+        # The lead fits the start-up phase of the MAC clocks. The check on
+        # `loaded` below fails if the hold lands on another word.
         end = trace.starts[0] + len(frames[0]) + 12
-        lead = 74 if _gmii() else 160
+        lead = 74 if _gmii() else 168
         await trace.until(lambda: trace.now >= end - lead)
     bench.link.send(pause_frame(256))
     loaded = await trace.honour(256)
@@ -1880,10 +1888,12 @@ async def pause_refresh_wire_spacing(dut: Any, period: int, interval: int) -> No
     """Cross a refresh deadline under load and stall the next PAUSE's last beat."""
     # A request cannot preempt a frame. Check the complete blocking
     # interval through the next good FCS even when the peer will expire.
+    # At 10G the interval varies by up to two words with the start-up phase of
+    # the two gearboxes. The bounds are the largest values measured across phases.
     if interval == 2:
-        await _refresh(dut, period, interval, 9216, max_gap=18448 if _gmii() else 22624)
+        await _refresh(dut, period, interval, 9216, max_gap=18448 if _gmii() else 22632)
     else:
-        await _refresh(dut, period, interval, 1500, max_gap=3032 if _gmii() else 3704)
+        await _refresh(dut, period, interval, 1500, max_gap=3032 if _gmii() else 3720)
 
 
 @cocotb.test()
@@ -1893,7 +1903,8 @@ async def pause_refresh_under_load(dut: Any, period: int) -> None:
     await _refresh(dut, period, 256, 1500)
 
 
-# Bracket the crossover for these launch phases at each full-rate interface.
+# Bracket the crossover at each full-rate interface, at the start-up phase
+# with the longest gap.
 REFRESH_LIMIT = {1500: 91, 9216: 289} if _gmii() else {1500: 114, 9216: 354}
 
 
@@ -1901,7 +1912,7 @@ REFRESH_LIMIT = {1500: 91, 9216: 289} if _gmii() else {1500: 114, 9216: 354}
 @cocotb.parametrize(size=[1500, 9216])
 async def pause_refresh_boundary_below(dut: Any, size: int) -> None:
     """Measure the last gap immediately below the observed crossover."""
-    peak = {1500: 5776, 9216: 18448} if _gmii() else {1500: 7240, 9216: 22624}
+    peak = {1500: 5776, 9216: 18448} if _gmii() else {1500: 7248, 9216: 22632}
     await _refresh(dut, 1, REFRESH_LIMIT[size] - 1, size, max_gap=peak[size])
 
 

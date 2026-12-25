@@ -114,11 +114,18 @@ MAKEFILE_BUILD_VARIABLES = (
 def selective_visibility_enabled(
     hdl_toplevel_module: str, env: Mapping[str, str] | None = None
 ) -> bool:
-    """Return True when TOPLEVEL=frost uses hw/sim/frost_cocotb_visibility.vlt."""
+    """Return True when TOPLEVEL=frost uses hw/sim/frost_cocotb_visibility.vlt.
+
+    Toggle coverage, FROST_FULL_VISIBILITY=1 and FROST_HANG_PROBE need every
+    signal. FROST_COVERAGE_TOGGLE counts only in a coverage build.
+    """
     env_map = os.environ if env is None else env
+    coverage = env_map.get("FROST_COVERAGE", "0")
+    if coverage == "1":
+        coverage = env_map.get("FROST_COVERAGE_TOGGLE", "0")
     return (
         hdl_toplevel_module == "frost"
-        and env_map.get("FROST_COVERAGE", "0") == "0"
+        and coverage == "0"
         and env_map.get("FROST_FULL_VISIBILITY", "0") == "0"
         and not env_map.get("FROST_HANG_PROBE", "").strip()
     )
@@ -127,11 +134,14 @@ def selective_visibility_enabled(
 def effective_verilator_threads(
     hdl_toplevel_module: str = "frost", env: Mapping[str, str] | None = None
 ) -> int:
-    """Return the core-capped Verilator thread count for selective frost builds."""
+    """Return the core-capped Verilator thread count for selective frost builds.
+
+    Coverage, waveform, full-visibility and unit builds use one thread.
+    """
     env_map = os.environ if env is None else env
     if not selective_visibility_enabled(hdl_toplevel_module, env_map):
         return 1
-    if env_map.get("WAVES", "0") == "1":
+    if "1" in (env_map.get("WAVES"), env_map.get("FROST_COVERAGE")):
         return 1
     raw = env_map.get("FROST_VERILATOR_THREADS", "1").strip() or "1"
     if not raw.isdigit() or int(raw) < 1:

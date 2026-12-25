@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[int_muldiv_shim_prove_alignment_cl2]": {
+    "seconds": 5,
+    "source": "local-two-stage-carryless",
+    "memory_peak_bytes": 432621159,
+    "memory_source": "local-two-stage-carryless-peaks"
+  }
+}

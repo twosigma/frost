@@ -14,6 +14,7 @@
 
 """Shared whole-design timing and completed utilization report checks."""
 
+from collections.abc import Mapping
 import hashlib
 import json
 import math
@@ -23,6 +24,22 @@ from typing import Any, TypedDict
 
 X3_NETLIST_CONFIG_NAME = "netlist_config.json"
 X3_BASE_CLOCK = 322265625
+
+# Numeric vector and floating-point switches, with the values the RTL uses when
+# they are unset. build.py records each from the environment, or that default,
+# and build_step.tcl defines the same value for synthesis on both boards.
+FP_SWITCHES = {
+    "FROST_VEC_FP_ROLLING": 0,
+    "FROST_DOT_FP_PAIR": 0,
+    "FROST_ZFBFMIN": 0,
+    "FROST_VECTOR_ZVFBFMIN": 0,
+    "FROST_VECTOR_ZVFBFWMA": 0,
+    "FROST_VECTOR_BF16_ROLLING": 0,
+    "FROST_VECTOR_ZVFH": 1,
+    "FROST_VEC_EARLY_LOAD": 0,
+    "FROST_VEC_STRIDE_SPAN": 0,
+    "FROST_VEC_FAST_TURN": 0,
+}
 
 # Report prefix in the main work directory.
 STEP_REPORT_PREFIX = {
@@ -132,6 +149,42 @@ def timing_met(summary: TimingSummary) -> bool:
     )
 
 
+def selected_fp_switches(env: Mapping[str, str]) -> dict[str, int]:
+    """Read the switches in FP_SWITCHES with build_step.tcl's rule for each value."""
+    selected = {}
+    for name, default in FP_SWITCHES.items():
+        value = env.get(name, str(default))
+        if value not in ("0", "1"):
+            raise ValueError(f"{name} must be 0 or 1, not {value!r}")
+        selected[name] = int(value)
+    return selected
+
+
+def require_fp_switches(config: Mapping[str, Any], selected: Mapping[str, int]) -> None:
+    """Reject a netlist whose recorded switches are missing or not the selected ones."""
+    recorded = config.get("fp_switches")
+    if recorded is None:
+        raise ValueError(
+            "the checkpoint does not record its vector and floating-point switches"
+        )
+    if (
+        not isinstance(recorded, Mapping)
+        or recorded.keys() != selected.keys()
+        or any(type(value) is not int for value in recorded.values())
+    ):
+        raise ValueError(
+            "the checkpoint's fp_switches record must give an integer for each of "
+            + ", ".join(selected)
+        )
+    conflicts = [
+        f"{name}={recorded[name]} (this run selects {value})"
+        for name, value in selected.items()
+        if recorded[name] != value
+    ]
+    if conflicts:
+        raise ValueError("the checkpoint was built with " + ", ".join(conflicts))
+
+
 def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
     """Validate synthesis settings and fill optional defaults in memory only."""
     config = json.loads((main_work / X3_NETLIST_CONFIG_NAME).read_text())
@@ -162,9 +215,13 @@ def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
 
 
 def is_reference_x3_netlist(main_work: Path) -> bool:
-    """Only a default X3 build, with the vector unit and no probes or counters."""
+    """Only a default X3 build, with the vector unit and no probes or counters.
+
+    Its vector and floating-point switches must be recorded and have their defaults.
+    """
     try:
         config = read_x3_netlist_config(main_work)
+        require_fp_switches(config, FP_SWITCHES)
     except (OSError, ValueError):
         return False
     return (

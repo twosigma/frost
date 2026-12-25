@@ -23,7 +23,7 @@ uses the same numbers.
 | 028 | VEC_STALL_ISSUE_FE | Queue pressure holding commit, head X_WAIT, or an empty queue with a previously live arithmetic ROB head and no pending push |
 | 029 | VEC_STALL_RAW_DEP | Stalled arithmetic queue with blocked group read, uncleared eligible integer or crypto stream, or conflicting FP owner |
 | 02a | VEC_STALL_W0_PORT_CONFLICT | Stalled queue with a different class occupying the engine, a compare blocking a group, a non-group issue interlock, or a denied port 4 request (even without a queued instruction) |
-| 02b | VEC_STALL_MEM_HAZARD_DESC | Stalled queue with a VMU register conflict or a waiting descriptor without a group bypass |
+| 02b | VEC_STALL_MEM_HAZARD_DESC | Stalled queue with a VMU register conflict or an older waiting descriptor without a group bypass |
 | 02c | VEC_STALL_MEM_STARVE_VMU | Outstanding load sector without a writeback candidate, head waiting for span admission, or page 0/1 walk request or wait |
 | 02d | VEC_STALL_EXEC_REFILL_ITER | Streaming FP address/read/capture/extract, estimate normalization, integer serial loop (ADDRESS through ADVANCE) or head memory HM_RUN state |
 | 02e | VEC_VRF_W0_W1_CONCURRENT | Both VRF write strobes on the same edge |

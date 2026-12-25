@@ -33,7 +33,7 @@ from utils.packed_structs import (
 
 ROB_TAG_WIDTH = 5
 CHECKPOINT_ID_WIDTH = 4
-RAS_PTR_BITS = 3
+RAS_PTR_BITS = 4
 
 
 def _pack_mispredict_commit(fields: Mapping[str, int | bool]) -> int:
@@ -160,8 +160,8 @@ async def test_early_jalr_trains_btb_and_replays_stack_operation(dut: Any) -> No
     target = 0x0000_0002_8000_0140
     dut.i_early_mispredict_branch_target.value = target
     dut.i_early_mispredict_redirect_pc.value = target
-    dut.i_restored_ras_tos.value = 6
-    dut.i_restored_ras_valid_count.value = 7
+    dut.i_restored_ras_tos.value = 14
+    dut.i_restored_ras_valid_count.value = 16
     dut.i_restored_ras_top.value = 0x0000_0001_8000_0104
 
     for compressed, pc in ((False, 0x0000_0001_FFFF_FFFC), (True, MASK_XLEN - 1)):
@@ -185,8 +185,8 @@ async def test_early_jalr_trains_btb_and_replays_stack_operation(dut: Any) -> No
                 jump=True,
             )
             assert output["ras_misprediction"]
-            assert output["ras_restore_tos"] == 6
-            assert output["ras_restore_valid_count"] == 7
+            assert output["ras_restore_tos"] == 14
+            assert output["ras_restore_valid_count"] == 16
             assert output["ras_restore_top"] == 0x0000_0001_8000_0104
             assert output["ras_pop_after_restore"] is ret
             assert output["ras_push_after_restore"] is call
@@ -456,8 +456,8 @@ async def test_commit_mispredict_return_restores_and_pops_ras(dut: Any) -> None:
     """Mispredicted returns restore RAS state and request a pop."""
     await _setup_test(dut)
 
-    dut.i_restored_ras_tos.value = 6
-    dut.i_restored_ras_valid_count.value = 7
+    dut.i_restored_ras_tos.value = 14
+    dut.i_restored_ras_valid_count.value = 16
     dut.i_restored_ras_top.value = 0x904
     _drive_mispredict_commit(
         dut,
@@ -478,8 +478,8 @@ async def test_commit_mispredict_return_restores_and_pops_ras(dut: Any) -> None:
     output = _read_from_ex(dut)
 
     assert output["ras_misprediction"]
-    assert output["ras_restore_tos"] == 6
-    assert output["ras_restore_valid_count"] == 7
+    assert output["ras_restore_tos"] == 14
+    assert output["ras_restore_valid_count"] == 16
     assert output["ras_restore_top"] == 0x904
     assert output["ras_pop_after_restore"]
     assert not output["ras_push_after_restore"]
@@ -665,7 +665,7 @@ async def test_late_candidate_preserves_correct_commit_slot_priority(dut: Any) -
 
 @cocotb.test()
 async def test_correct_jal_and_jalr_commits_do_not_update_btb(dut: Any) -> None:
-    """Correct JAL/JALR commits are excluded from this BTB-update path."""
+    """A correct JAL, or JALR that is not a return, trains nothing at commit."""
     await _setup_test(dut)
 
     for is_jal, is_jalr in [(True, False), (False, True)]:
@@ -687,3 +687,97 @@ async def test_correct_jal_and_jalr_commits_do_not_update_btb(dut: Any) -> None:
 
         assert not output["branch_taken"]
         assert not output["btb_update"]
+
+
+@cocotb.test()
+async def test_correct_return_commit_installs_its_entry(dut: Any) -> None:
+    """With COLD_RETURN set, a correct return in either slot installs its entry.
+
+    The update is a jump without a recovery. The default build trains nothing.
+    """
+    await _setup_test(dut)
+    for drive in (_drive_correct_branch_commit, _drive_correct_branch_commit_2):
+        for compressed, call in ((False, False), (True, False), (False, True)):
+            _clear_inputs(dut)
+            drive(
+                dut,
+                {
+                    "pc": 0xC00,
+                    "branch_target": 0xD00,
+                    "branch_taken": True,
+                    "is_branch": True,
+                    "is_call": call,
+                    "is_return": True,
+                    "is_jalr": True,
+                    "is_compressed": compressed,
+                },
+            )
+            await _settle(dut)
+
+            output = _read_from_ex(dut)
+            assert not output["branch_taken"]
+            assert not output["ras_misprediction"]
+            if not int(dut.COLD_RETURN.value):
+                assert not output["btb_update"]
+                continue
+            _assert_btb_update(
+                output,
+                pc=0xC00,
+                target=0xD00,
+                taken=True,
+                compressed=compressed,
+                call=call,
+                ret=True,
+                jump=True,
+            )
+            _assert_late_btb_candidate(dut, pc=0xC00, taken=True)
+
+
+@cocotb.test()
+async def test_return_install_yields_to_slot1_and_to_recovery(dut: Any) -> None:
+    """A slot-2 return's install follows slot-1 training and every recovery."""
+    await _setup_test(dut)
+    _drive_correct_branch_commit_2(
+        dut,
+        {
+            "pc": 0xE00,
+            "branch_target": 0xE80,
+            "branch_taken": True,
+            "is_branch": True,
+            "is_return": True,
+            "is_jalr": True,
+        },
+    )
+    _drive_correct_branch_commit(
+        dut, {"pc": 0xD00, "branch_target": 0xD80, "is_branch": True}
+    )
+    await _settle(dut)
+    _assert_btb_update(
+        _read_from_ex(dut), pc=0xD00, target=0xD80, taken=False, compressed=False
+    )
+
+    _drive_mispredict_commit(
+        dut,
+        {
+            "redirect_pc": 0xF80,
+            "pc": 0xF00,
+            "branch_target": 0xF80,
+            "branch_taken": True,
+            "is_branch": True,
+            "is_return": True,
+            "is_jalr": True,
+        },
+    )
+    await _settle(dut)
+    output = _read_from_ex(dut)
+    # A jump update with a recovery is ordinary training.
+    assert output["branch_taken"]
+    _assert_btb_update(
+        output,
+        pc=0xF00,
+        target=0xF80,
+        taken=True,
+        compressed=False,
+        ret=True,
+        jump=True,
+    )

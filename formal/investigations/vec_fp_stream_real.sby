@@ -14,8 +14,8 @@ timeout 2400
 smtbmc boolector
 
 [script]
-half: read_slang --single-unit -DSYNTHESIS -DVEC_FP_REAL -DF16_DUE --top vec_fp_stream_formal -GVRF_REG_DATA=1 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv
-sum: read_slang --single-unit -DSYNTHESIS -DVEC_FP_REAL --top vec_fp_stream_formal -GVRF_REG_DATA=1 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv
+half: read_slang --single-unit -DSYNTHESIS -DVEC_FP_REAL -DF16_DUE --top vec_fp_stream_formal -GVRF_REG_DATA=1 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv
+sum: read_slang --single-unit -DSYNTHESIS -DVEC_FP_REAL --top vec_fp_stream_formal -GVRF_REG_DATA=1 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv
 hierarchy -top vec_fp_stream_formal
 script free_undefined.ys
 prep -top vec_fp_stream_formal -flatten
@@ -32,6 +32,7 @@ sum: select -assert-count 2 t:$check r:FLAVOR=cover %i
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f_widen.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i.sv
@@ -45,6 +46,7 @@ sum: select -assert-count 2 t:$check r:FLAVOR=cover %i
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt_multi.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate_multi.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc_multi.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv

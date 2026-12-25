@@ -42,6 +42,41 @@ package vec_pkg;
   localparam bit DotFpPair = 1'b0;
 `endif
 
+  // The same literal check selects the faster turnaround of memory contexts.
+`ifdef FROST_VEC_FAST_TURN
+  localparam bit FastTurnValue0Bit = 1'b0;
+  localparam bit FastTurnValue1Bit = 1'b1;
+  `define FROST_FAST_TURN_LITERAL(x) FastTurnValue``x``Bit
+  localparam bit FastTurn = `FROST_FAST_TURN_LITERAL(`FROST_VEC_FAST_TURN);
+  `undef FROST_FAST_TURN_LITERAL
+`else
+  localparam bit FastTurn = 1'b0;
+`endif
+
+  // A retired load may read memory while older vector arithmetic is queued
+  // or running. The macro takes the same two literals.
+`ifdef FROST_VEC_EARLY_LOAD
+  localparam bit EarlyLoadValue0Bit = 1'b0;
+  localparam bit EarlyLoadValue1Bit = 1'b1;
+  `define FROST_EARLY_LOAD_LITERAL(x) EarlyLoadValue``x``Bit
+  localparam bit EarlyLoad = `FROST_EARLY_LOAD_LITERAL(`FROST_VEC_EARLY_LOAD);
+  `undef FROST_EARLY_LOAD_LITERAL
+`else
+  localparam bit EarlyLoad = 1'b0;
+`endif
+
+  // 1 runs an unmasked load of aligned words eight bytes apart as one span
+  // when all its bytes lie in one page. The value is a literal here too.
+`ifdef FROST_VEC_STRIDE_SPAN
+  localparam bit StrideSpanValue0Bit = 1'b0;
+  localparam bit StrideSpanValue1Bit = 1'b1;
+  `define FROST_STRIDE_SPAN_LITERAL(x) StrideSpanValue``x``Bit
+  localparam bit StrideSpan = `FROST_STRIDE_SPAN_LITERAL(`FROST_VEC_STRIDE_SPAN);
+  `undef FROST_STRIDE_SPAN_LITERAL
+`else
+  localparam bit StrideSpan = 1'b0;
+`endif
+
   // Element width: SEW = 8 << sew.
   typedef enum logic [1:0] {
     SEW8  = 2'd0,

@@ -152,11 +152,10 @@ module load_queue #(
     // Store Queue Disambiguation (combinational handshake)
     // =========================================================================
     output logic o_sq_check_valid,
-    // Forwarding capture omits flush and commit-block gates for timing.
-    // Consumers require sq_check_phase2, which resets on full flush and clears
-    // when partial flush kills the staged load. sq_commit_interlock reapplies
-    // the commit block (load queue README, "Forwarding results captured on a
-    // flush cycle").
+    // Forwarding capture omits the flush gates for timing. Consumers require
+    // sq_check_phase2, which resets on full flush and clears when partial
+    // flush kills the staged load (load queue README, "Forwarding results
+    // captured on a flush cycle").
     output logic o_sq_check_capture_valid,
     // Profiling qualifier for the registered result of the staged load.
     output logic o_sq_check_result_ready,
@@ -170,7 +169,6 @@ module load_queue #(
     output riscv_pkg::mem_size_e o_sq_check_size,
     input logic i_sq_all_older_addrs_known,
     input riscv_pkg::sq_forward_result_t i_sq_forward,
-    input logic i_sq_commit_pending,
 
     // =========================================================================
     // Memory Interface (to data memory bus)
@@ -254,12 +252,25 @@ module load_queue #(
     // SQ empty / committed-empty (for issue gating)
     // =========================================================================
     input logic i_sq_empty,
-    // Enable only with an empty write buffer. A live slot without a
-    // single known beat is a wildcard, including block CMOs.
-    input logic i_sq_exclude_enable = 1'b0,
+    // Stores for the per-load shortcut past the SQ probe. A live slot without
+    // a single known beat is a wildcard, including block CMOs. The write
+    // buffer supplies the beats it holds as two sets, and a veto while it
+    // holds a zero block (store_wbuf o_exclude_*). Without a buffer tie all
+    // three low. Left open, the veto keeps the shortcut off.
     input logic [riscv_pkg::SqDepth-1:0] i_sq_exclude_live = '0,
     input logic [riscv_pkg::SqDepth-1:0] i_sq_exclude_single = '0,
     input logic [riscv_pkg::SqDepth*6-1:0] i_sq_exclude_key = '0,
+    input logic [15:0] i_wbuf_present_a = '0,
+    input logic [15:0] i_wbuf_present_b = '0,
+    input logic i_wbuf_block = 1'b1,
+    // The write buffer holds or absorbs a byte of o_sq_check_addr's dword. A
+    // cached read launched in the same cycle must not fill the L0.
+    input logic i_wbuf_fill_veto = 1'b0,
+`ifdef WBUF_FILL_VETO_PROOF
+    // Whether a buffer entry (bit 0) or the write being absorbed (bit 1) has a
+    // byte of the dword on the memory port.
+    input logic [1:0] i_f_held_beat,
+`endif
     input logic i_sq_committed_empty,
     input logic i_trap_misaligned_accesses,
 
@@ -1765,7 +1776,6 @@ module load_queue #(
   logic [1:0] coherent_forward_unblocked_empty;
 `endif
   logic coherent_forward_unblocked;
-  logic coherent_forward_clear_eligible;
   logic coherent_probe_ok, coherent_issue_ok, coherent_forward_ok;
   if (1'b1) begin : gen_coherent_park
     logic [7:0] holder_valid_q;
@@ -1907,8 +1917,7 @@ module load_queue #(
   assign o_head_load_sq_disambig = head_sq_disambig_hit;
   // "bus blocked" = address is resolved and the data isn't ready yet, but the
   // blocker is not an SQ disambig.  Covers bus-busy stalls, pre-sq_check
-  // staging cycles, the cached-region commit interlock, and drop-response
-  // edge cases.
+  // staging cycles, and drop-response edge cases.
   assign o_head_load_bus_blocked  = head_entry_found && head_entry_addr_valid &&
                                     !head_entry_data_valid && !head_sq_disambig_hit;
   assign o_head_load_cdb_wait = head_entry_found && head_entry_data_valid;
@@ -2554,7 +2563,6 @@ module load_queue #(
   logic older_amo_write_pending;
   logic sq_check_misaligned;
   logic misalign_bypass_fire;
-  logic sq_commit_check_block;
   // PMA faults use the staged fault path and block hits, forwarding, and
   // launches regardless of i_trap_misaligned_accesses. Access faults outrank
   // misalignment (either priority is allowed by the privileged spec). AMOs
@@ -2712,8 +2720,6 @@ module load_queue #(
          (i_trap_misaligned_accesses && sq_check_fault_eligible && coherent_staged_misaligned)));
   end
 `endif
-  assign sq_commit_check_block =
-      i_sq_commit_pending && sq_check_entry_valid && sq_check_is_cached_region;
   // older_amo_write_pending releases the staged entry: a load fenced behind
   // an older AMO that has not written would otherwise hold staging until the
   // AMO's write completes.  Released entries stay valid and unissued and
@@ -2727,10 +2733,9 @@ module load_queue #(
   // Stored MMIO at ROB head is eligible in both scans; head priority wins.
   // The router enforces committed-store drain before device acceptance.
   //
-  // Apply the SQ-commit interlock after capture for timing. Full flush needs
-  // no capture veto: it clears every LQ valid and SQ-check control bit on the
-  // edge, hiding any payload write. Partial flush must veto capture because
-  // it preserves older entries and their staged controls.
+  // Full flush needs no capture veto: it clears every LQ valid and SQ-check
+  // control bit on the edge, hiding any payload write. Partial flush must veto
+  // capture because it preserves older entries and their staged controls.
   logic sq_check_gate_early;
   // Preparing an address has no externally visible effect. SQ probe/capture,
   // L0 hits and memory handoff retain their independent bus-ownership gates.
@@ -2821,14 +2826,12 @@ module load_queue #(
         .i_is_lr(sq_check_is_lr_q),
         .i_is_amo(sq_check_is_amo_q),
         .i_is_mmio(sq_check_is_mmio_q),
-        .i_is_cached(sq_check_is_cached_region),
         .i_cacheable(sq_check_cacheable),
         .i_at_head(coherent_staged_at_head),
         .i_admit(i_coh_admit_pulse),
         .i_hold_valid(coh_hold_valid_q),
         .i_sq_empty,
         .i_sq_committed_empty,
-        .i_sq_commit_pending,
         .i_all_older_known(i_sq_all_older_addrs_known),
         .i_forward_match(i_sq_forward.match),
         .i_can_forward(i_sq_forward.can_forward),
@@ -2944,15 +2947,13 @@ module load_queue #(
     o_sq_check_size    = sq_check_size_q;
 
     if (!i_flush_all && !i_flush_en && !drop_mem_response_pending &&
-        !l0_lookup_busy && !sq_commit_check_block && sq_check_entry_issueable &&
-        !sq_check_misaligned &&
+        !l0_lookup_busy && sq_check_entry_issueable && !sq_check_misaligned &&
         !(sq_check_no_older_store_q || i_sq_empty)) begin
       o_sq_check_valid = 1'b1;
     end
 
-    // Capture omits flush and commit-block gates for timing. Consumers reapply
-    // the commit interlock, and enabled probes refresh the result every cycle
-    // while blocked.
+    // Capture omits the flush gates for timing. Consumers require
+    // sq_check_phase2, which does not survive a flush of the staged load.
     o_sq_check_capture_valid = 1'b0;
     if (!drop_mem_response_pending &&
         !l0_lookup_busy && sq_check_entry_issueable &&
@@ -2962,7 +2963,7 @@ module load_queue #(
     end
     begin
       o_sq_check_valid = coherent_probe_ok && !coherent_local_hold &&
-          !i_flush_all && !i_flush_en && !drop_mem_response_pending && !sq_commit_check_block;
+          !i_flush_all && !i_flush_en && !drop_mem_response_pending;
       o_sq_check_capture_valid = coherent_probe_ok && !coherent_local_hold &&
           !drop_mem_response_pending;
     end
@@ -2985,9 +2986,7 @@ module load_queue #(
   logic [XLEN-1:0] stage_mem_issue_addr;
   riscv_pkg::mem_size_e stage_mem_issue_size;
   logic sq_no_older_store;
-  logic sq_commit_interlock;
   assign sq_no_older_store = sq_check_no_older_store_q || i_sq_empty;
-  assign sq_commit_interlock = sq_commit_check_block && sq_check_phase2;
 
   // SQ disambiguation cannot see AMO writes, vector memory accesses or
   // read fences. Select the staged entry's registered block bit in 3-entry
@@ -3109,7 +3108,7 @@ module load_queue #(
       logic eligible;
       (* keep = "true" *) logic eligible_without_valid, probe;
       // The issue terms after the SQ-dependent choice merge into one function.
-      logic issue, issue_for_clear, issue_unblocked;
+      logic issue, issue_unblocked;
       assign eligible_without_valid = AtHead ?
           (i_sq_committed_empty ? head_drained_eligible : ordinary_eligible) :
           (ordinary_eligible && !sq_check_is_mmio_q);
@@ -3120,9 +3119,8 @@ module load_queue #(
           (i_sq_committed_empty ? head_drained_issue : ordinary_issue) :
           (ordinary_issue && !sq_check_is_mmio_q);
       assign coherent_probe_choice[head_case] = probe;
-      assign issue = issue_for_clear && sq_check_entry_valid && !older_amo_write_pending;
+      assign issue = issue_unblocked && sq_check_entry_valid && !older_amo_write_pending;
       assign coherent_issue_choice[head_case] = issue;
-      assign issue_for_clear = issue_unblocked && !sq_commit_interlock;
     end
     assign issue_ok = coherent_staged_at_head ?
         coherent_issue_choice[1] : coherent_issue_choice[0];
@@ -3140,7 +3138,7 @@ module load_queue #(
     if (sim_reset_seen_q) begin
       p_issue_permission_exact : assert (sq_can_issue ==
           (sq_check_phase2 && sq_check_entry_issueable && !coherent_address_fault &&
-           !sq_commit_interlock && !older_amo_write_pending &&
+           !older_amo_write_pending &&
            (sq_no_older_store || sq_head_amo_clear ||
             (i_sq_all_older_addrs_known && !i_sq_forward.match))));
       p_probe_permission_exact : assert ((coherent_probe_ok && !coherent_local_hold) ==
@@ -3153,14 +3151,12 @@ module load_queue #(
   // could overlap the load and be newer than the selected store, making its
   // data stale. Address-known and forwarding results come from the same scan.
   if (1'b1) begin : gen_coherent_forward_gate
-    (* keep = "true" *) logic forward_unblocked, forward_clear_eligible, forward_ok;
+    (* keep = "true" *) logic forward_unblocked, forward_ok;
     assign forward_unblocked = ENABLE_SQ_FORWARD_FAST_PATH && sq_check_phase2 &&
         !coh_launch_hold_q && !coherent_address_fault && !sq_no_older_store &&
         i_sq_all_older_addrs_known &&
         i_sq_forward.can_forward && !sq_check_is_mmio_q && !sq_check_is_lr_q && !sq_check_is_amo_q;
-    assign forward_clear_eligible = forward_unblocked && !sq_commit_interlock;
-    assign forward_ok = forward_clear_eligible && sq_check_entry_valid &&
-        !older_amo_write_pending;
+    assign forward_ok = forward_unblocked && sq_check_entry_valid && !older_amo_write_pending;
 `ifndef SYNTHESIS
     assign coherent_forward_unblocked_empty[0] = ENABLE_SQ_FORWARD_FAST_PATH &&
         !coh_launch_hold_q &&
@@ -3179,7 +3175,6 @@ module load_queue #(
     end
 `endif
     assign coherent_forward_unblocked = forward_unblocked;
-    assign coherent_forward_clear_eligible = forward_clear_eligible;
     assign coherent_forward_ok = forward_ok;
     assign sq_do_forward = coherent_forward_ok && !coherent_local_hold;
   end
@@ -3192,17 +3187,17 @@ module load_queue #(
 `endif
       p_issue_gate_exact : assert (sq_can_issue ==
           (sq_check_phase2 && sq_check_entry_issueable && !sq_check_misaligned &&
-           !sq_commit_interlock && !older_amo_write_pending &&
+           !older_amo_write_pending &&
            (sq_no_older_store || sq_head_amo_clear ||
             (i_sq_all_older_addrs_known && !i_sq_forward.match))));
       p_forward_gate_exact : assert (sq_do_forward ==
           (ENABLE_SQ_FORWARD_FAST_PATH && sq_check_phase2 && sq_check_entry_issueable &&
-           !sq_no_older_store && !sq_check_misaligned && !sq_commit_interlock &&
+           !sq_no_older_store && !sq_check_misaligned &&
            !older_amo_write_pending && i_sq_all_older_addrs_known && i_sq_forward.can_forward &&
            !sq_check_is_mmio_q && !sq_check_is_lr_q && !sq_check_is_amo_q));
       p_probe_gate_exact : assert (o_sq_check_valid ==
           (!i_flush_all && !i_flush_en && !drop_mem_response_pending && !l0_lookup_busy &&
-           !sq_commit_check_block && sq_check_entry_issueable && !sq_check_misaligned &&
+           sq_check_entry_issueable && !sq_check_misaligned &&
            !(sq_check_no_older_store_q || i_sq_empty)));
       p_probe_capture_gate_exact : assert (o_sq_check_capture_valid ==
           (!drop_mem_response_pending && !l0_lookup_busy && sq_check_entry_issueable &&
@@ -3319,6 +3314,9 @@ module load_queue #(
 `ifdef L0_STORE_BOUNDARY_PROOF
   l0_store_observation observe (
 `else
+`ifdef WBUF_FILL_VETO_PROOF
+  logic f_l0_fill_write;
+`endif
   lq_l0_cache #(
       .DEPTH(L0_CACHE_DEPTH),
       .XLEN(XLEN),
@@ -3369,6 +3367,9 @@ module load_queue #(
       .o_query_line_valid(l0_query_line_valid),
       .i_flush_all(CACHE_NORMAL_MEMORY && i_read_fence_valid &&
                    i_read_fence_tag == i_rob_head_tag),
+`ifdef WBUF_FILL_VETO_PROOF
+      .o_f_fill_write(f_l0_fill_write),
+`endif
 
       // Line invalidate: a DMA write to the line (lq_coherence_port).
       .i_invalidate_line_valid(i_coh_inval_valid),
@@ -3400,10 +3401,10 @@ module load_queue #(
 `endif
 `endif
 
-  // Use an L0 hit after SQ disambiguation for ordinary loads. The wrapper
-  // may permit an unrelated hit during a buffered Normal store or older
-  // Normal read. Same-dword stores, AMOs, precise writes and pending Device
-  // handoffs still block it through disambiguation/invalidation or permission.
+  // Use an L0 hit after SQ disambiguation for ordinary loads. The wrapper may
+  // permit an unrelated hit during a buffered Normal store or older Normal read.
+  // An older same-dword store blocks it if it holds a byte the load reads, or while
+  // it writes the L0. AMOs, precise writes and pending Device handoffs block it too.
   assign sq_check_cacheable = CACHE_UNCACHED_DATA || sq_check_is_cached_region ||
       (CACHE_NORMAL_MEMORY && coherent_staged_normal);
   wire cache_hit_eligible = ENABLE_L0_FAST_PATH && sq_check_cacheable &&
@@ -3475,8 +3476,7 @@ module load_queue #(
     for (genvar drain_case = 0; drain_case < 2; drain_case++) begin : gen_drain_choice
       assign launch_choice[drain_case] = !i_flush_en && !i_flush_all &&
           coherent_issue_by_drain[drain_case] && !cached_launch_hold_q &&
-          sq_check_entry_valid && !older_amo_write_pending && !sq_commit_interlock &&
-          !probe_launched_q;
+          sq_check_entry_valid && !older_amo_write_pending && !probe_launched_q;
     end
     assign launch_permitted = !i_coherent_cut_hold && !sector_hold_lo && !sector_hold_hi &&
         launch_choice[i_sq_committed_empty];
@@ -3492,7 +3492,7 @@ module load_queue #(
     assign probe_launch_pre_hold = PROBE_LAUNCH && probe_launch_ok && sq_check_pending &&
         !sq_check_phase2 && !sq_check_no_older_store_q && !i_sq_empty &&
         !i_flush_en && !i_flush_all && !drop_mem_response_pending &&
-        !i_sq_commit_pending && !older_amo_write_pending && !cached_launch_hold_q &&
+        !older_amo_write_pending && !cached_launch_hold_q &&
         !coh_launch_hold_q && !probe_zero_hold;
     assign probe_launch_permitted = probe_launch_pre_hold &&
         !i_coherent_cut_hold && !sector_hold_lo && !sector_hold_hi;
@@ -3562,7 +3562,7 @@ module load_queue #(
   assign probe_verdict_sq_clear = sq_check_no_older_store_q || i_sq_empty ||
       (i_sq_all_older_addrs_known && !i_sq_forward.match);
   assign probe_verdict_pre_hold = probe_verdict_early && probe_verdict_sq_clear &&
-      !i_sq_commit_pending && !older_amo_write_pending;
+      !older_amo_write_pending;
   assign probe_verdict_settle = probe_verdict_pre_hold &&
       !i_coherent_cut_hold && !sector_hold_lo && !sector_hold_hi;
   assign probe_settle = probe_launched_q && sq_can_issue && !i_flush_en && !i_flush_all;
@@ -4659,7 +4659,7 @@ module load_queue #(
       assign aligned_match[entry] = addr_update_pre_match_q[entry] &&
           !(|(i_addr_update.address[2:0] & align_mask));
     end
-    logic sq_exclude_clear;
+    logic sq_exclude_clear, wbuf_clear;
     lq_sq_exclusion #(
         .DEPTH(DEPTH)
     ) u_exclusion (
@@ -4673,14 +4673,20 @@ module load_queue #(
         .i_sq_key(i_sq_exclude_key),
         .i_match(aligned_match),
         .i_key(i_addr_update.address[8:3]),
-        .o_clear(sq_exclude_clear)
+        .o_clear(sq_exclude_clear),
+        .i_wbuf_present_a,
+        .i_wbuf_present_b,
+        .i_wbuf_block,
+        .o_wbuf_clear(wbuf_clear)
     );
-    // Alignment is part of the pre-match. Keep the beat miss and fault
-    // check in parallel with the late PMA and MMIO classification.
+    // Alignment is part of the pre-match. Keep the beat's miss in the SQ and
+    // in the write buffer and the fault check in parallel with the late PMA
+    // and MMIO classification.
     (* keep = "true" *) wire beat_prechecked;
-    assign beat_prechecked = sq_exclude_clear && i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE;
-    // Both queues use physical addresses. Sv39 preserves every key bit
-    // [8:3], so aliases of a beat always match both groups.
+    assign beat_prechecked = sq_exclude_clear && wbuf_clear &&
+        i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE;
+    // Both queues and the buffer use physical addresses. Sv39 preserves every
+    // key bit [8:3], so aliases of a beat always match both groups.
     wire cached_load = CACHED_TIER_EN && coherent_update_class[0] &&
         riscv_pkg::pma_cached_ok(i_addr_update.address);
     (* keep = "true" *) wire update_clear;
@@ -4688,14 +4694,15 @@ module load_queue #(
         (coherent_update_class[3] || cached_load);
 
     // A negative stays true for the life of this load. No later dispatch
-    // creates an older store. Save the result if the address waits in the
-    // queue and recheck buffer emptiness at actual capture.
+    // creates an older store. An older store that enters the write buffer
+    // later was in the SQ at this comparison with a known, different beat, and
+    // it keeps that beat, so capture does not look at the buffer again. Save
+    // the result if the address waits in the queue.
     always_ff @(posedge i_clk) begin
       for (int e = 0; e < DEPTH; e++) begin
         if (!i_rst_n || i_flush_all || !lq_valid[e]) stored_clear_q[e] <= 1'b0;
         else if (!lq_addr_valid[e])
-          stored_clear_q[e] <= i_sq_exclude_enable && i_addr_update.valid &&
-                               addr_update_pre_match_q[e] && update_clear;
+          stored_clear_q[e] <= i_addr_update.valid && addr_update_pre_match_q[e] && update_clear;
       end
     end
     // Require a negative for *every* possible winner. Counting even a
@@ -4704,7 +4711,7 @@ module load_queue #(
     wire [DEPTH-1:0] stored_waiting = lq_valid & lq_addr_valid & ~lq_issued & ~lq_data_valid &
         ~sq_check_in_flight_mask;
     (* keep = "true" *) wire stored_candidates_clear;
-    assign stored_candidates_clear = i_sq_exclude_enable && !(|(stored_waiting & ~stored_clear_q));
+    assign stored_candidates_clear = !(|(stored_waiting & ~stored_clear_q));
     assign sq_exclude_hit = stored_candidates_clear && (!i_addr_update.valid || update_clear);
   end else begin : gen_no_sq_exclusion
     assign sq_exclude_hit = 1'b0;
@@ -4720,14 +4727,13 @@ module load_queue #(
     wire take = coherent_stage_take[0];
     wire stage_clear = coherent_stage_clear;
     wire probe = coherent_probe_ok && !coherent_local_hold && !i_flush_all && !i_flush_en &&
-        !drop_mem_response_pending && !sq_commit_check_block;
+        !drop_mem_response_pending;
     (* keep = "true" *) logic pending_hold, no_older_hold, phase2_hold;
     assign pending_hold = sq_check_pending && !sq_check_flushed && !stage_clear;
     assign no_older_hold = sq_check_no_older_store_q && !sq_check_flushed;
     assign phase2_hold = !sq_check_flushed &&
         (sq_check_phase2 ||
-         (!stage_clear &&
-          ((sq_check_pending && i_sq_empty && !sq_commit_check_block) || probe)));
+         (!stage_clear && ((sq_check_pending && i_sq_empty) || probe)));
     assign sq_check_pending_next = take || pending_hold;
     assign sq_check_no_older_store_next = take ? sq_capture_clear : no_older_hold;
     assign sq_check_phase2_next = take ? sq_capture_clear : phase2_hold;
@@ -4755,7 +4761,7 @@ module load_queue #(
           (!(sq_check_capture || sq_check_replace) && !sq_check_flushed &&
            (sq_check_phase2 ||
             (!sq_check_stage_clears &&
-             ((sq_check_pending && i_sq_empty && !sq_commit_check_block) || o_sq_check_valid))));
+             ((sq_check_pending && i_sq_empty) || o_sq_check_valid))));
       for (int i = 0; i < DEPTH; i++) begin
         reference_mask[i] = ((sq_check_capture || sq_check_replace) && issue_mem_onehot[i]) ||
             (sq_check_in_flight_mask[i] && !sq_check_flushed && !sq_check_stage_clears &&
@@ -5430,6 +5436,14 @@ module load_queue #(
         else may_write_q[e] <= may_write_q[e] && may_write;
       end
     end
+    // The buffer's view of the byte counts in the cycle the address arrives.
+    // A store that enters the buffer later was in the SQ until then.
+    logic [DEPTH-1:0] buffered_q;
+    wire buffered = i_wbuf_block || (i_wbuf_present_a[watch_byte[6:3]] &&
+        i_wbuf_present_b[{watch_byte[8:7], watch_byte[5:4]}]);
+    always_ff @(posedge i_clk)
+      for (int e = 0; e < DEPTH; e++) if (!lq_addr_valid[e]) buffered_q[e] <= buffered;
+    wire arrival_buffered = issue_mem_from_update ? buffered : buffered_q[issue_mem_idx];
     wire [11:0] distance_bytes = watch_byte - issue_mem_addr[11:0];
 `endif
     always_ff @(posedge i_clk) begin
@@ -5449,8 +5463,8 @@ module load_queue #(
                   riscv_pkg::pma_cached_ok(issue_mem_addr))));
 `ifdef FORMAL
         p_sq_exclude_disjoint_byte :
-        assert (i_sq_exclude_enable && (!may_write_q[issue_mem_idx] ||
-                distance_bytes >= (12'd1 << issue_mem_size_bits)));
+        assert ((!may_write_q[issue_mem_idx] && !arrival_buffered) ||
+                distance_bytes >= (12'd1 << issue_mem_size_bits));
         cover_exclude_arriving : cover (!i_sq_empty && |i_sq_exclude_live && issue_mem_from_update);
         cover_exclude_waiting : cover (!i_sq_empty && |i_sq_exclude_live && !issue_mem_from_update);
 `endif
@@ -5735,14 +5749,17 @@ module load_queue #(
   // Invalidation and LR-suppression bits accumulate hits until slot relaunch,
   // which seeds invalidation from same-sector store conflicts (already buffered
   // holders, a store pushed on the launch edge, or a same-edge L0 invalidation)
-  // and clears LR suppression.
+  // and from the write buffer's bytes of the dword, and clears LR suppression.
+  // The buffer can drain and free its entry before the response. The seed
+  // holds until then, so the beat cannot fill the L0 with old bytes.
   wire launch_push_conflict = i_coherent_store_push &&
       (i_coherent_store_push_addr[XLEN-1:5] == sq_check_addr_q[XLEN-1:5]);
   wire launch_store_inval = i_cache_invalidate_valid &&
       (cache_invalidate_addr[XLEN-1:6] == sq_check_addr_q[XLEN-1:6]) &&
       (i_cache_invalidate_block ||
        cache_invalidate_addr[5:3] == sq_check_addr_q[5:3]);
-  wire launch_fill_conflict = fill_conflict || launch_push_conflict || launch_store_inval;
+  wire launch_fill_conflict = fill_conflict || launch_push_conflict || launch_store_inval ||
+      i_wbuf_fill_veto;
   logic [CachedSlots-1:0] cs_inval_next, cs_lr_suppress_next;
   for (genvar sl = 0; sl < CachedSlots; sl++) begin : gen_cached_inval
     wire launch_slot = cs_capture[sl];
@@ -5792,7 +5809,8 @@ module load_queue #(
             (i_cache_invalidate_valid &&
              cache_invalidate_addr[XLEN-1:6] == sq_check_addr_q[XLEN-1:6] &&
              (i_cache_invalidate_block ||
-              cache_invalidate_addr[5:3] == sq_check_addr_q[5:3]));
+              cache_invalidate_addr[5:3] == sq_check_addr_q[5:3])) ||
+            i_wbuf_fill_veto;
         f_lr_next = 1'b0;
       end else begin
         if (cs_inval_now[sl] || cs_coh_inval_now[sl]) f_inval_next = 1'b1;
@@ -5803,6 +5821,90 @@ module load_queue #(
     end
 `endif
   end
+`ifdef WBUF_FILL_VETO_PROOF
+  // A cached read launched while the write buffer holds or absorbs a byte of
+  // its dword never fills the L0 (formal/tomasulo_wbuf_fill.sby).
+  // i_f_held_beat is the buffer's own answer at the address of the read.
+  // Follow one slot from a launch to its response or its next launch. The
+  // entry can drain and free in between.
+  (* anyconst *) logic [CachedSlotBits-1:0] f_slot;
+  logic f_run_q = 1'b0;
+  logic f_live_q, f_held_q, f_entry_q, f_drained_q;
+  logic [XLEN-1:3] f_dword_q;
+  wire f_launch = o_mem_read_en && is_cached_addr(o_mem_read_addr) && o_mem_read_id == f_slot;
+  wire f_response = i_mem_read_valid && i_mem_read_is_cached && i_mem_read_id == f_slot;
+  always_ff @(posedge i_clk) begin
+    f_run_q <= 1'b1;
+    f_drained_q <= i_rst_n && (f_drained_q || i_cache_drain);
+    if (!i_rst_n) begin
+      f_live_q <= 1'b0;
+      f_held_q <= 1'b0;
+    end else if (f_launch) begin
+      f_live_q <= 1'b1;
+      f_held_q <= |i_f_held_beat;
+      f_dword_q <= o_mem_read_addr[XLEN-1:3];
+      // Launched with its probe beside an entry and no absorbed write, so the
+      // buffer's verdict on this read covers the same entry.
+      f_entry_q <= i_f_held_beat == 2'b01 && probe_launch_fire;
+    end else begin
+      // A full flush can cancel a read the router has not accepted.
+      if (f_response || !cs_valid_next[f_slot]) f_live_q <= 1'b0;
+      if (f_response) f_held_q <= 1'b0;
+    end
+  end
+  always_comb begin
+    if (!f_run_q) f_fill_reset : assume (!i_rst_n);
+    // The staged address class, which load_queue.sby proves
+    // (p_staged_pma_exact and p_staged_pbmt_alias_exact).
+    if (sq_check_pending) begin
+      f_fill_staged_pma :
+      assume (gen_coherent_staged_class.pma_ok_q ==
+              ((sq_check_is_amo_q || sq_check_is_lr_q) ?
+               riscv_pkg::pma_atomic_ok(sq_check_addr_q) :
+               riscv_pkg::pma_data_ok(sq_check_addr_q)));
+      f_fill_staged_alias :
+      assume (gen_coherent_staged_class.pbmt_alias_q ==
+              riscv_pkg::pma_pbmt_alias_ok(sq_check_addr_q));
+    end
+    if (f_run_q && i_rst_n) begin
+      // At the response, whatever the buffer has done since the launch.
+      if (f_held_q && f_response) begin
+        p_fill_edge : assert (!cache_fill_write);
+        p_fill_edge_ram : assert (!f_l0_fill_write);
+      end
+      // The state that carries the launch to the response.
+      p_fill_seed_held : assert (!f_held_q || cs_inval[f_slot]);
+      p_fill_slot_dword :
+      assert (!f_live_q || (cs_valid[f_slot] && cs_addr[f_slot][XLEN-1:3] == f_dword_q));
+      p_fill_slots_full : assert (!(&cs_valid) || cached_launch_hold_q);
+      // The checked dword, the read address and the saved slot address agree
+      // on every cached launch, whether or not the check is captured.
+      if (|cs_capture) begin
+        p_fill_launch_slot : assert (cs_capture == (CachedSlots'(1) << o_mem_read_id));
+        p_fill_launch_dword :
+        assert (o_sq_check_addr[XLEN-1:3] == o_mem_read_addr[XLEN-1:3]);
+        p_fill_launch_saved : assert (cs_alloc_free_oh[o_mem_read_id] && sq_check_pending);
+        p_fill_launch_reference : assert (i_wbuf_fill_veto == |i_f_held_beat);
+      end
+      // The buffer holds only cached bytes and the uncached snapshot takes
+      // only uncached launches, so its fill needs no veto.
+      p_fast_launch_unbuffered :
+      assert (!(fast_capture && (i_wbuf_fill_veto || |i_f_held_beat)));
+      // A load of an entry's other bytes keeps its probe launch and takes the
+      // beat while the entry has not drained. Another takes it when the buffer
+      // held no byte the cycle before (sets empty, veto low). Neither fills.
+      c_fill_beside_entry :
+      cover (f_held_q && f_entry_q && f_response && coherent_response_bypass &&
+             !f_drained_q && !i_cache_drain && |i_wbuf_present_a);
+      c_fill_after_free :
+      cover (f_held_q && f_entry_q && f_response && coherent_response_bypass &&
+             !i_wbuf_block && i_wbuf_present_a == '0);
+      // Without the buffer's bytes both fill paths write the L0.
+      c_fill_allowed : cover (f_live_q && !f_held_q && f_response && f_l0_fill_write);
+      c_fill_uncached : cover (cache_fill_write && !i_mem_read_is_cached);
+    end
+  end
+`endif
 `ifdef FORMAL
 `ifdef COHERENT_LQ_REG_SECTOR_PROOF
   // Any same-sector buffered store, same-edge store push, or same-edge L0
@@ -7435,7 +7537,7 @@ module load_queue #(
     wire f_launch_but_zero_hold = probe_launch_ok && sq_check_pending &&
         !sq_check_phase2 && !sq_check_no_older_store_q && !i_sq_empty &&
         !coherent_local_hold && !i_flush_en && !i_flush_all && !drop_mem_response_pending &&
-        !i_sq_commit_pending && !older_amo_write_pending && !cached_launch_hold_q &&
+        !older_amo_write_pending && !cached_launch_hold_q &&
         !coh_launch_hold_q && !i_mem_bus_busy && !(cache_lookup_hit && launch_hit_blocks);
     wire f_block_inval = i_cache_invalidate_valid && i_cache_invalidate_block;
 
@@ -8275,6 +8377,10 @@ endmodule : load_queue
 // commit comparison, allocation enable or speculative drain credit is needed.
 // The clear masks have no reset. The caller must drive i_match to zero on
 // the first cycle after reset or a full flush to ignore the previous masks.
+//
+// Every store in the write buffer is older than every load, so the buffer
+// supplies one pair of sets for all loads instead of a column per load. A
+// store keeps its SQ slot until the buffer's sets or veto name its beat.
 module lq_sq_exclusion #(
     parameter int unsigned DEPTH = riscv_pkg::LqDepth,
     parameter int unsigned STORES = riscv_pkg::SqDepth
@@ -8289,7 +8395,11 @@ module lq_sq_exclusion #(
     input logic [STORES*6-1:0] i_sq_key,
     input logic [DEPTH-1:0] i_match,
     input logic [5:0] i_key,
-    output logic o_clear
+    output logic o_clear,
+    input logic [15:0] i_wbuf_present_a,
+    input logic [15:0] i_wbuf_present_b,
+    input logic i_wbuf_block,
+    output logic o_wbuf_clear
 );
   // A beat match requires both [6:3] and {8:7,5:4} to match. Build the
   // possible values of each group before the AGU produces the load address.
@@ -8323,10 +8433,24 @@ module lq_sq_exclusion #(
   wire [55:0] f_store_pa = {f_store_ppn, f_store_va[11:0]};
   wire [55:0] f_load_last = f_load_pa + ((56'd1 << f_load_size) - 1'b1);
   wire [55:0] f_store_last = f_store_pa + ((56'd1 << f_store_size) - 1'b1);
-  wire f_addresses_match = i_key == f_load_pa[8:3] &&
-      f_load_pa[55:3] == f_load_last[55:3] &&
+  wire f_load_matches = i_key == f_load_pa[8:3] && f_load_pa[55:3] == f_load_last[55:3];
+  wire f_addresses_match = f_load_matches &&
       (!f_single || (f_key == f_store_pa[8:3] && f_store_pa[55:3] == f_store_last[55:3]));
   wire f_alias = f_load_ppn == f_store_ppn && f_load_va[38:12] != f_store_va[38:12];
+
+  // An arbitrary dword of an arbitrary buffer entry, stored through a
+  // translation of its own. store_wbuf_exclusion proves that both sets name
+  // every dword held that the SQ no longer names, or the veto is high. The veto
+  // holds for a zero block, so any of its dwords can be the one watched.
+  (* anyconst *) logic [38:0] f_buffer_va;
+  (* anyconst *) logic [43:0] f_buffer_ppn;
+  wire [55:0] f_buffer_pa = {f_buffer_ppn, f_buffer_va[11:3], 3'b000};
+  wire [55:0] f_buffer_last = f_buffer_pa + 56'd7;
+  wire [50:0] f_buffer_sector = f_buffer_pa[55:5];
+  wire [1:0] f_buffer_dword = f_buffer_pa[4:3];
+  wire f_buffer_named = i_wbuf_present_a[{f_buffer_sector[1:0], f_buffer_dword}] &&
+      i_wbuf_present_b[{f_buffer_sector[3:2], f_buffer_sector[0], f_buffer_dword[1]}];
+  wire f_buffer_alias = f_load_ppn == f_buffer_ppn && f_load_va[38:12] != f_buffer_va[38:12];
 `endif
   logic [DEPTH-1:0] clear_row;
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_load
@@ -8349,6 +8473,9 @@ module lq_sq_exclusion #(
   // Match and address arrive together. A miss in either registered group
   // proves disjointness. Unknown addresses set every bit of both hit sets.
   assign o_clear = |(i_match & clear_row);
+  // The same test against the buffered beats. The caller needs both misses.
+  assign o_wbuf_clear = !i_wbuf_block &&
+      (!i_wbuf_present_a[i_key[3:0]] || !i_wbuf_present_b[{i_key[5:4], i_key[2:1]}]);
 
 `ifdef F_LQ_SQ_EXCLUSION_PROOF
   always_ff @(posedge i_clk) begin
@@ -8375,6 +8502,21 @@ module lq_sq_exclusion #(
                f_load_pa == f_store_pa && !o_clear);
         cover_alias_miss : cover (f_alias && riscv_pkg::pma_cached_ok(64'(f_load_pa)) && o_clear);
       end
+      if (f_live && i_match == (DEPTH'(1) << f_load) && f_load_matches &&
+          (i_wbuf_block || f_buffer_named)) begin
+        p_no_buffer_overlap :
+        assert (!o_wbuf_clear || (f_load_last < f_buffer_pa || f_buffer_last < f_load_pa));
+        // Two pages of one frame, and two frames at one page offset. The SQ
+        // allows the load and the sets alone send it to the check.
+        cover_buffer_alias_hazard :
+        cover (f_buffer_alias && f_load_pa[55:3] == f_buffer_pa[55:3] && !i_wbuf_block &&
+               riscv_pkg::pma_cached_ok(64'(f_load_pa)) && o_clear && !o_wbuf_clear);
+        cover_buffer_offset_collision :
+        cover (f_load_ppn != f_buffer_ppn && f_load_pa[11:3] == f_buffer_pa[11:3] &&
+               !i_wbuf_block && o_clear && !o_wbuf_clear);
+        // The load skips the check beside a buffered store.
+        cover_buffer_disjoint : cover (o_clear && o_wbuf_clear);
+      end
       if (f_live && i_match == (DEPTH'(1) << f_load) && o_clear) begin
         p_clear_plain_load : assert (f_plain_load);
         p_clear_disjoint : assert (!f_watched || (f_single && f_key != i_key));
@@ -8400,14 +8542,12 @@ module lq_capture_prepare #(
     input logic i_is_lr,
     input logic i_is_amo,
     input logic i_is_mmio,
-    input logic i_is_cached,
     input logic i_cacheable,
     input logic i_at_head,
     input logic i_admit,
     input logic i_hold_valid,
     input logic i_sq_empty,
     input logic i_sq_committed_empty,
-    input logic i_sq_commit_pending,
     input logic i_all_older_known,
     input logic i_forward_match,
     input logic i_can_forward,
@@ -8442,7 +8582,6 @@ module lq_capture_prepare #(
   wire forward_clear = ENABLE_SQ_FORWARD_FAST_PATH &&
       !i_no_older_store && !i_sq_empty && i_all_older_known && i_can_forward &&
       !i_is_mmio && ordinary;
-  wire interlock = i_sq_commit_pending && i_is_cached && i_phase2;
   wire fault_release = !i_cut_hold && !i_sector_hold &&
       eligible && i_address_fault && !i_flush_en && i_cdb_available && !i_issue_cdb_fire;
   for (genvar hit = 0; hit < 2; hit++) begin : gen_hit
@@ -8451,7 +8590,7 @@ module lq_capture_prepare #(
          (ENABLE_L0_FAST_PATH && hit != 0 && i_cacheable &&
           (!i_mem_busy || i_l0_allowed) && !i_is_mmio && ordinary));
     wire release_ready = i_phase2 && !i_address_fault && i_protected && !i_cut_hold &&
-        !interlock && (memory_clear || forward_clear);
+        (memory_clear || forward_clear);
     wire release_take = release_ready || i_sector_hold || i_older_amo;
     wire release_clear = (!i_sector_hold && release_ready) || i_older_amo;
     for (genvar copy_index = 0; copy_index < 4; copy_index++) begin : gen_take

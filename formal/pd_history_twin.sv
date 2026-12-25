@@ -14,7 +14,10 @@
  *    limitations under the License.
  */
 
-module pd_history_twin (
+module pd_history_twin #(
+    parameter bit COLD_RETURN   = 1'b0,
+    parameter bit SLOT2_BIMODAL = 1'b0
+) (
     input logic i_clk,
     input pd_history_twin_pkg::inputs_t i
 );
@@ -168,6 +171,60 @@ module pd_history_twin (
       c_train : cover (ref_out.train_valid);
       c_indirect_train : cover (ref_out.itt_train_valid);
       c_write : cover (ref_out.write_enable[0]);
+    end
+  end
+
+  // The reference leaves a return that neither BTB predicted to execute, and a
+  // candidate with COLD_RETURN set redirects it. Its tasks exclude each trace
+  // with such a return and compare every output on the others. In slot 2 they
+  // exclude the bits of a bubble too: those bits can choose the history bit of
+  // a slot-1 jump that nothing predicted, which the jump's recovery replaces.
+  if (COLD_RETURN) begin : gen_cold_return
+    logic [1:0] cold_return;
+    for (genvar s = 0; s < 2; s++) begin : gen_slot
+      riscv_pkg::from_if_to_pd_t packet;
+      logic [31:0] word;
+      assign packet = (s == 0) ? i.from_if_to_pd : i.from_if_to_pd_2;
+      // PD takes the source fields from their predecoded copies, and the other
+      // bits of a compressed slot 1 from its expansion.
+      always_comb begin
+        word = packet.effective_instr;
+        if (s == 0 && packet.raw_parcel[1:0] != 2'b11) begin
+          word[31:25] = packet.rvc_extra_predecoded[21:15];
+          word[14:0]  = packet.rvc_extra_predecoded[14:0];
+        end
+        word[24:15] = {
+          packet.bits24_20_predecoded,
+          packet.rs1_rest_predecoded[2:1],
+          packet.source_hot_predecoded[1:0],
+          packet.rs1_rest_predecoded[0]
+        };
+      end
+      assign cold_return[s] = (s == 1 || (!packet.sel_nop && !packet.fetch_fault)) &&
+          !packet.btb_predicted_taken && !i.backing_hit[s] &&
+          (i.from_if_to_pd.ras_checkpoint_valid_count != '0) &&
+          (word[31:12] == {12'd0, 5'd1, 3'b000}) &&
+          ((word[11:7] == 5'd0) || (word[11:7] == 5'd5)) && (word[6:0] == riscv_pkg::OPC_JALR);
+    end
+    always @(posedge i_clk) begin
+      a_no_cold_return : assume (cold_return == 2'b00);
+      if (started) c_return : cover (ref_out.pd_redirect_ras_pop);
+    end
+  end
+
+  // The reference never reads slot 2's bimodal bit. A candidate with
+  // SLOT2_BIMODAL set redirects a slot-2 conditional branch that only this bit
+  // predicts taken. The switch-on tasks exclude that packet and check that
+  // nothing else differs. The cover shows that they keep the same branch with a
+  // tag hit.
+  if (SLOT2_BIMODAL) begin : gen_slot2_bimodal
+    logic bimodal_branch;
+    assign bimodal_branch = !i.from_if_to_pd_2.sel_nop && !i.from_if_to_pd_2.fetch_fault &&
+        i.from_if_to_pd_2.is_cond_branch && i.from_if_to_pd_2.bp_dir_taken &&
+        !i.from_if_to_pd_2.btb_predicted_taken;
+    always @(posedge i_clk) begin
+      a_no_untagged_bimodal : assume (!bimodal_branch || i.from_if_to_pd_2.tage_valid);
+      if (started) c_tagged_bimodal : cover (bimodal_branch && i.from_if_to_pd_2.tage_valid);
     end
   end
 endmodule

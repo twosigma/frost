@@ -21,7 +21,7 @@
 // target itself, as fetch_btb_2w does.
 module pc_tage_events_formal #(
     localparam int unsigned XLEN = riscv_pkg::XLEN,
-    localparam int unsigned BtbIndexBits = 8,
+    parameter int unsigned BtbIndexBits = 8,
     localparam int unsigned BimBits = riscv_pkg::BpDirIdxBits,
     localparam int unsigned NPcArms = riscv_pkg::PcNextArms
 ) (

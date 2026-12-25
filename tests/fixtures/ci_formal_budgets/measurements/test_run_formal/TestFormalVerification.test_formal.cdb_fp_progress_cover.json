@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cdb_fp_progress_cover]": {
+    "seconds": 7,
+    "source": "local-mem-rs-progress",
+    "memory_peak_bytes": 285675520
+  }
+}

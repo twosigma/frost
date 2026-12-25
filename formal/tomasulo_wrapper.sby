@@ -97,7 +97,7 @@ read -sv divider.sv
 read -sv dsp_tiled_multiplier_unsigned.sv
 read -sv multiplier.sv cl_multiplier.sv
 read -sv alu.sv
-concrete: read -sv fp_engine.sv
+concrete: read -sv bf16_convert.sv fp_engine.sv
 # The FMA datapath's results are abstracted (fp_fma_pipe_equiv checks them).
 read -formal -D FP_FMA_PIPE_ABSTRACT -sv fp_pipe_lzc.sv fp_fma_pipe.sv
 concrete: read -sv fp_div_unit.sv
@@ -117,7 +117,7 @@ setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:st
 # Depth-6 tasks abstract leaf arithmetic datapaths whose control outputs are
 # unused in formal mode (ALU and integer/word/carry-less multipliers) and the
 # multi-cycle FP engine/divider via FP_SHIM_ABSTRACT_PROOF.
-depth6: delete t:alu t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier
+depth6: delete t:alu t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier t:$paramod*cl_multiplier*
 depth6: setundef -undriven -anyseq
 # The three commit-bus properties (p_registered_native_fence_implies_flush,
 # p_native_fence_copy_matches_non_translation_flush and
@@ -256,6 +256,7 @@ fp_repair_bmc: select -assert-count 828 t:$check r:FLAVOR=assert %i
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv

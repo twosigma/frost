@@ -4,8 +4,9 @@
  * Linked with EXTRA_ASM_SRC=pad.S, it lands in .init right after crt0, so
  * FROST_PAD_BYTES of dead space shifts every later function, every .rodata
  * object, and every branch PC by a constant. That changes the direct-mapped
- * BTB index (PC[9:2]) and the LQ L0 index ((addr>>3)&127), which separates a
- * code-generation effect from placement luck. From tests/, inside the image:
+ * BTB index (PC[9:2], or PC[10:2] with 512 entries) and the LQ L0 index
+ * ((addr>>3)&127), which separates a code-generation effect from placement
+ * luck. From tests/, inside the image:
  *
  *   EXTRA_ASM_SRC=pad.S COREMARK_EXTRA_CFLAGS=-DFROST_PAD_BYTES=512 \
  *       ./test_run_cocotb.py coremark

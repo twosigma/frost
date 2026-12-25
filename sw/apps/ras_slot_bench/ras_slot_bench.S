@@ -12,7 +12,8 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Return prediction for calls and returns in both bundle slots
+# Return prediction for calls and returns in both bundle slots, and through
+# call chains up to and past the return stack's depth
 #
 # Four phases each run ITERATIONS call/return pairs, with the call and the
 # return placed in slot 1 or slot 2 of their fetch bundle:
@@ -27,13 +28,36 @@
 # bundle, which puts the next instruction in slot 1, and an ALU instruction
 # pairs with the call or return after it, which puts that one in slot 2.
 #
+# Three nested phases each run NEST_ITERATIONS call chains:
+#   E  NEST_PARTIAL calls deep
+#   F  RAS_DEPTH calls deep, which fills the return stack
+#   G  NEST_OVERFLOW calls deep, which overwrites its oldest entries
+# Every level returns through one shared return instruction. Successive
+# executions of the shared return jump to different addresses, stressing
+# prediction when the stack runs empty.
+#
 # Each phase reports cycles and flush-recovery cycles (counter 3,
-# TOMASULO_PERF_FLUSH_RECOVERY in sw/lib/include/tomasulo_profile.h).
-# Correct predictions do not flush, so every phase must stay below
-# FLUSH_LIMIT. PERF_COUNTERS=1 is required; absent counters produce <<FAIL>>.
+# TOMASULO_PERF_FLUSH_RECOVERY in sw/lib/include/tomasulo_profile.h). The
+# counter counts every flush-recovery cycle in the phase, whatever its cause,
+# and does not say which instruction was mispredicted, so the checks bound
+# each phase's total. The control and phases A to D must stay below
+# FLUSH_LIMIT, and phases E and F below NEST_LIMIT. In phase G each chain
+# overwrites NEST_OVERFLOW - RAS_DEPTH entries, so its total must be at least
+# OVERFLOW_FLOOR, one cycle for each of those, and below OVERFLOW_LIMIT, which
+# allows NEST_LIMIT more. NEST_LIMIT is half the number of chains, so one more
+# flush-recovery cycle per chain fails phases E, F and G. PERF_COUNTERS=1 is
+# required; absent counters produce <<FAIL>>.
 
     .equ ITERATIONS, 200
     .equ FLUSH_LIMIT, ITERATIONS / 4
+    .equ RAS_DEPTH, 16              # RasDepth in riscv_pkg.sv
+    .equ NEST_PARTIAL, 12
+    .equ NEST_OVERFLOW, 24
+    .equ NEST_ITERATIONS, 32
+    .equ NEST_WARMUP, 4
+    .equ NEST_LIMIT, NEST_ITERATIONS / 2
+    .equ OVERFLOW_FLOOR, NEST_ITERATIONS * (NEST_OVERFLOW - RAS_DEPTH)
+    .equ OVERFLOW_LIMIT, OVERFLOW_FLOOR + NEST_LIMIT
     .equ CSR_MPERFSEL, 0x7C0
     .equ CSR_MPERFCTL, 0x7C1
     .equ CSR_MPERFDATA, 0xFC0
@@ -51,6 +75,39 @@
     rdcycle \cycles
     .endm
 
+    # Run the call chain at \entry NEST_ITERATIONS times between two counter
+    # reads. Earlier unmeasured runs train the predictors.
+    .macro NEST_PHASE entry
+    li      s1, NEST_WARMUP
+    .balign 8
+1:
+    bnez    x0, never
+    jal     ra, \entry
+    addi    s1, s1, -1
+    bnez    s1, 1b
+    li      s1, NEST_ITERATIONS
+    READ_COUNTERS s7, s4
+    .balign 8
+2:
+    bnez    x0, never
+    jal     ra, \entry
+    addi    s1, s1, -1
+    bnez    s1, 2b
+    READ_COUNTERS s8, s5
+    .endm
+
+    # One level of a call chain: save ra, call the level below, which starts
+    # right after this one, and leave through the shared return.
+    .macro NEST_LEVEL
+    addi    sp, sp, -8
+    sd      ra, 0(sp)
+    jal     ra, 1f
+    ld      ra, 0(sp)
+    addi    sp, sp, 8
+    jal     zero, nest_return
+1:
+    .endm
+
     .section .init
     .option push
     .option norelax
@@ -61,7 +118,8 @@ _start:
     lui     sp, %hi(_stack_top)
     addi    sp, sp, %lo(_stack_top)
     lui     s0, 0x40000             # UART
-    li      s9, 0                   # Phases over FLUSH_LIMIT
+    li      s9, 0                   # Phases outside their limit
+    li      s11, FLUSH_LIMIT        # report's limit
 
     la      a0, msg_header
     jal     ra, print_string
@@ -163,6 +221,34 @@ pd_loop:
     la      a0, msg_pd
     jal     ra, report
 
+    # Phases E and F: chains the return stack holds.
+    li      s11, NEST_LIMIT
+    NEST_PHASE nest_partial
+    la      a0, msg_pe
+    jal     ra, report
+    NEST_PHASE nest_full
+    la      a0, msg_pf
+    jal     ra, report
+
+    # Phase G: the outermost returns find their entries overwritten.
+    NEST_PHASE nest_overflow
+    la      a0, msg_pg
+    jal     ra, print_counts
+    li      t0, OVERFLOW_FLOOR
+    bltu    s10, t0, overflow_under
+    li      t0, OVERFLOW_LIMIT
+    bltu    s10, t0, overflow_checked
+    la      a0, msg_over_limit
+    j       overflow_failed
+overflow_under:
+    la      a0, msg_under_floor
+overflow_failed:
+    addi    s9, s9, 1
+    jal     ra, print_string
+overflow_checked:
+    la      a0, msg_newline
+    jal     ra, print_string
+
 finish:
     la      a0, msg_pass_marker
     beqz    s9, finish_print
@@ -199,11 +285,43 @@ fd:
     addi    t1, t1, 1
     jalr    zero, ra, 0
 
-# report: print a0's label, then the last phase's cycles (s5 - s4) and
-# flush-recovery cycles (s8 - s7, modulo 2^32), and count the phase in s9 if
-# the flush-recovery cycles reach FLUSH_LIMIT.
+    # The chain's levels, outermost first. Entering at a label makes that many
+    # calls, including the one that enters.
+    .balign 8
+nest_overflow:
+    .rept NEST_OVERFLOW - RAS_DEPTH
+    NEST_LEVEL
+    .endr
+nest_full:
+    .rept RAS_DEPTH - NEST_PARTIAL
+    NEST_LEVEL
+    .endr
+nest_partial:
+    .rept NEST_PARTIAL - 1
+    NEST_LEVEL
+    .endr
+nest_return:
+    jalr    zero, ra, 0
+
+# report: print the last phase's counts and count the phase in s9 if the
+# flush-recovery cycles reach the limit in s11.
 report:
     mv      s6, ra
+    jal     ra, print_counts
+    bltu    s10, s11, report_newline
+    addi    s9, s9, 1
+    la      a0, msg_over_limit
+    jal     ra, print_string
+report_newline:
+    la      a0, msg_newline
+    jal     ra, print_string
+    jalr    zero, s6, 0
+
+# print_counts: print a0's label, then the last phase's cycles (s5 - s4) and
+# flush-recovery cycles (s8 - s7, modulo 2^32), which it leaves in s10. The
+# caller ends the line.
+print_counts:
+    mv      s3, ra
     jal     ra, print_string
     la      a0, msg_cycles
     jal     ra, print_string
@@ -216,15 +334,7 @@ report:
     srli    s10, s10, 32
     mv      a0, s10
     jal     ra, print_decimal
-    li      t0, FLUSH_LIMIT
-    bltu    s10, t0, report_newline
-    addi    s9, s9, 1
-    la      a0, msg_over_limit
-    jal     ra, print_string
-report_newline:
-    la      a0, msg_newline
-    jal     ra, print_string
-    jalr    zero, s6, 0
+    jalr    zero, s3, 0
 
 # print_string: write the NUL-terminated string at a0 to the UART.
 print_string:
@@ -285,12 +395,20 @@ msg_pc:
     .string "C, slot-1 call, slot-2 return: "
 msg_pd:
     .string "D, slot-2 call, slot-2 return: "
+msg_pe:
+    .string "E, 12 nested calls: "
+msg_pf:
+    .string "F, 16 nested calls: "
+msg_pg:
+    .string "G, 24 nested calls: "
 msg_cycles:
     .string "cycles="
 msg_flushes:
     .string " flush_cycles="
 msg_over_limit:
     .string " (over limit)"
+msg_under_floor:
+    .string " (too few for the overwritten entries)"
 msg_newline:
     .string "\n"
 msg_pass_marker:

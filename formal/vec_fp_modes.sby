@@ -1,0 +1,37 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 24
+cover: vcd_sim on
+timeout 2400
+
+[engines]
+prove: smtbmc --nopresat boolector -- --noincr
+cover: btor btormc
+
+[script]
+read_slang --single-unit --top vec_fp_modes_formal -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_modes_formal.sv
+hierarchy -top vec_fp_modes_formal
+script free_undefined.ys
+prep -top vec_fp_modes_formal -flatten
+memory_map -keepdc
+opt -noff -keepdc
+select -assert-count 11 t:$check r:FLAVOR=assert %i
+select -assert-count 3 t:$check r:FLAVOR=cover %i
+cover: setundef -anyseq
+cover: opt_clean
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_pair_queue.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+vec_fp_modes_formal.sv
+free_undefined.ys

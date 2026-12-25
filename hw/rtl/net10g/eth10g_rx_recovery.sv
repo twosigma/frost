@@ -38,10 +38,20 @@ module eth10g_rx_recovery (
   // edge. Registering this term would let one more MAC beat through.
   wire hold_low = i_tx_rst || i_down || count_q != 12;
   // Register RX fault levels before synchronization. TX resets to local fault.
+  // The two bits are synchronized separately, so change only one per RX
+  // clock. A change from one fault class to the other sets both bits for one
+  // clock, which TX treats as a local fault, and never shows no fault.
   logic rx_local_fault_q, rx_remote_fault_q, local_fault_s;
   always_ff @(posedge i_rx_clk) begin
-    rx_local_fault_q  <= i_rx_rst || i_local_fault;
-    rx_remote_fault_q <= !i_rx_rst && i_remote_fault;
+    if (i_rx_rst) begin
+      rx_local_fault_q  <= 1'b1;
+      rx_remote_fault_q <= rx_remote_fault_q && !rx_local_fault_q;
+    end else begin
+      rx_local_fault_q <= i_local_fault ||
+          (rx_local_fault_q && i_remote_fault != rx_remote_fault_q);
+      rx_remote_fault_q <= i_remote_fault ||
+          (rx_remote_fault_q && i_local_fault && !rx_local_fault_q);
+    end
   end
   cdc_sync #(
       .WIDTH(2),

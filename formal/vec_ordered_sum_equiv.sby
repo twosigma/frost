@@ -1,0 +1,58 @@
+# Ordered sums with one shared conversion against the earlier unit, from the
+# request to the result. Each run follows one operation from an arbitrary
+# register state, so its fixed length covers every request of any stream.
+[tasks]
+request_bmc request bmc
+request_cover request cover
+add32_bmc add32 bmc
+add32_cover add32 cover
+add64_bmc add64 bmc
+add64_cover add64 cover
+
+[options]
+request_bmc: mode bmc
+request_bmc: depth 16
+request_cover: mode cover
+request_cover: depth 16
+add32_bmc: mode bmc
+add32_bmc: depth 6
+add32_cover: mode cover
+add32_cover: depth 6
+add64_bmc: mode bmc
+add64_bmc: depth 7
+add64_cover: mode cover
+add64_cover: depth 7
+timeout 600
+
+[engines]
+bmc: smtbmc --nopresat boolector
+cover: smtbmc boolector
+
+[script]
+request: read_slang --single-unit --top vec_ordered_sum_equiv_formal -GKIND=0 -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv gold_vec_ordered_sum.sv vec_ordered_sum_equiv_formal.sv
+add32: read_slang --single-unit --top vec_ordered_sum_equiv_formal -GKIND=1 -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv gold_vec_ordered_sum.sv vec_ordered_sum_equiv_formal.sv
+add64: read_slang --single-unit --top vec_ordered_sum_equiv_formal -GKIND=2 -DSYNTHESIS fp_pipe_lzc.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv gold_vec_ordered_sum.sv vec_ordered_sum_equiv_formal.sv
+hierarchy -top vec_ordered_sum_equiv_formal
+script free_undefined.ys
+# The request runs compare the adders' launches and share their results.
+request: connect -nomap -set \g_request.gold.g_format[2].u_add.o_result add32_value[31:0]
+request: connect -nomap -set \g_request.gold.g_format[2].u_add.o_flags add32_value[68:64]
+request: connect -nomap -set \g_request.gold.g_format[3].u_add.o_result add64_value[63:0]
+request: connect -nomap -set \g_request.gold.g_format[3].u_add.o_flags add64_value[68:64]
+request: connect -nomap -set \g_request.dut.g_format[2].u_add.o_result add32_value[31:0]
+request: connect -nomap -set \g_request.dut.g_format[2].u_add.o_flags add32_value[68:64]
+request: connect -nomap -set \g_request.dut.g_format[3].u_add.o_result add64_value[63:0]
+request: connect -nomap -set \g_request.dut.g_format[3].u_add.o_flags add64_value[68:64]
+prep -top vec_ordered_sum_equiv_formal -flatten
+bmc: select -assert-min 1 t:$check r:FLAVOR=assert %i
+cover: select -assert-min 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f_widen.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
+gold_vec_ordered_sum.sv
+vec_ordered_sum_equiv_formal.sv
+free_undefined.ys

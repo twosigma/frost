@@ -230,7 +230,7 @@ module coherence_array_reference #(
       (insert_promote ? (WAYS'(1) << i_update_way) : '0);
   assign nru_write = phase_q == Init ? '0 :
       plru_hit_q ? (nru_q | (WAYS'(1) << o_resp_way)) :
-      (nru_clear_q || (i_update_touch && (&nru_insert))) ?
+      (nru_clear_q || (i_update_touch && i_update_way == '0 && (&nru_insert))) ?
       (insert_promote ? (WAYS'(1) << i_update_way) : '0) : nru_insert;
   if (BIMODAL_INSERT && WAYS > 1) begin : gen_nru_replacement
     assign plru_read = nru_read[PlruBits-1:0];

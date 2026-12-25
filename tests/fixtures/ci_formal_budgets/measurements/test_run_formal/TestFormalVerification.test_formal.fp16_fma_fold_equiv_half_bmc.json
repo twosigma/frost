@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp16_fma_fold_equiv_half_bmc]": {
+    "seconds": 109,
+    "source": "local-fp16-shared-fma",
+    "memory_peak_bytes": 399281357,
+    "memory_source": "local-fp16-shared-fma-peaks"
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "local-pd-cold-return": {
+    "description": "Passing pytest call times of the seven cold-return proof tasks and four mutation cases in the pinned frost image, on 9c463af974e474f33547880e92f5c64880f5c36c plus the changes before this one and the cold return redirect. ci_parallel.py formal ran them once with two workers while other builds loaded the 64-thread host. The container had no four-CPU limit, so the records leave out parallel_workers and the plan adds the two-worker factor. Times exclude setup and teardown."
+  }
+}

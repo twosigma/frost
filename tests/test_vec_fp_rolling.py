@@ -14,12 +14,18 @@
 
 """Verify the numeric vector FP options and coverage of the registered FP caller."""
 
+import re
+
 import pytest
 
+import slang_frontend as slang
 from test_run_cocotb import CocotbRunner, TEST_REGISTRY
 
 SWITCH = "FROST_VEC_FP_ROLLING"
 PAIR = "FROST_DOT_FP_PAIR"
+DOTS_OFF = "FROST_VECTOR_DOT4=0"
+BF16 = "FROST_VECTOR_ZVFBFMIN=1"
+BF16_ROLLING = "FROST_VECTOR_BF16_ROLLING"
 
 
 @pytest.mark.parametrize(
@@ -105,3 +111,47 @@ def test_pair_mode_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     for key, value in (("vec_dot_fp_pair", 1), ("vec_dot_fp_serial", 0)):
         fixed = TEST_REGISTRY[key].verilator_extra_args
         assert "--assert" in fixed and f"-GDOT_FP_PAIR={value}" in fixed
+
+
+def core_errors(vector: int, vlen: int, defines: tuple[str, ...]) -> list[str]:
+    """Elaborate the out-of-order core and list the messages that stop it."""
+    entries = slang.expand_filelist(slang.ROOT / "hw/rtl/cpu_top/cpu_top.f")
+    options = [x for x in entries if x.startswith("-I")]
+    options += ["-DSYNTHESIS", *(f"-D{x}" for x in defines)]
+    unit = slang.ReadUnit(
+        tuple(options), tuple(x for x in entries if not x.startswith("-I"))
+    )
+    parameters = (("VECTOR", str(vector)), ("VLEN", str(vlen)))
+    result = slang.run_case(
+        slang.SlangCase("options/cpu_ooo", "cpu_ooo", (unit,), parameters)
+    )
+    messages = re.findall(r"\$fatal encountered: (.*)", result["output"])
+    # The front end adds one summary line to the errors it has reported.
+    assert len(result["errors"]) == len(messages) + bool(messages), result["errors"]
+    assert bool(result["returncode"]) == bool(messages), result["output"]
+    return sorted(messages)
+
+
+@pytest.mark.parametrize("vector,vlen", [(0, 256), (1, 128), (1, 512)])
+def test_options_need_vlen_256(vector: int, vlen: int) -> None:
+    """Reject each option on a core that would leave out its hardware."""
+    assert core_errors(vector, vlen, (f"{SWITCH}=0", f"{PAIR}=0")) == []
+    for name in (SWITCH, PAIR, BF16_ROLLING):
+        # The BF16 switches have their own check for a missing vector unit.
+        needs = (BF16,) if name == BF16_ROLLING and vector else ()
+        errors = core_errors(vector, vlen, (f"{name}=1", *needs))
+        own = [x for x in errors if x.startswith(f"{name}=1 requires")]
+        assert len(own) == 1, errors
+        assert len(errors) == 1 + (name == BF16_ROLLING and not vector), errors
+
+
+def test_option_prerequisites() -> None:
+    """At VLEN 256, reject only a missing packed dot or BF16 prerequisite."""
+    assert core_errors(1, 256, ()) == []
+    both = (f"{SWITCH}=1", f"{PAIR}=1")
+    assert core_errors(1, 256, (*both, BF16, f"{BF16_ROLLING}=1")) == []
+    assert core_errors(1, 256, (f"{SWITCH}=1", DOTS_OFF)) == []
+    (error,) = core_errors(1, 256, (*both, DOTS_OFF))
+    assert error.startswith(f"{PAIR}=1 requires packed dots")
+    (error,) = core_errors(1, 256, (f"{BF16_ROLLING}=1",))
+    assert error.startswith("Invalid BF16 switches")

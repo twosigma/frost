@@ -39,7 +39,8 @@ remaining parameters have module defaults `WIDTH = 32`, `SHADOW_WIDTH = 1`,
 `SPLIT_SHADOW_STALL = 0`, and `STALL_LATE_COPIES = 1`
 (`decoded_bundle_queue.sv`); `cpu_ooo.sv` overrides all four
 (`WIDTH = 2 * $bits(decoded_packet)`,
-`SHADOW_WIDTH = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 2`,
+`SHADOW_WIDTH = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 3`, plus 5
+with `MOV_LOAD_STEER`,
 `SPLIT_SHADOW_STALL = 1`, and
 `STALL_LATE_COPIES = riscv_pkg::FetchPaHoldCopies`). A nonzero depth must be a power of two of at least 2. Depth 0 removes the
 queue: ID feeds dispatch directly, dispatch back-pressure stalls the front
@@ -65,10 +66,11 @@ has not accepted, and an assertion checks this.
 
 Queued bundles hold decode results and prediction metadata, not operand
 values. Dispatch reads the register files and RAT with the head bundle's
-register fields in the cycle it dispatches, so renaming always sees every
-older instruction. After a CSR dispatches, dispatch takes nothing more from
-the queue until the CSR has committed and any register result is written back,
-because a CSR's CDB broadcast carries only its write operand.
+register fields (for a steered pair, below, the read index beside them) in the
+cycle it dispatches, so renaming always sees every older instruction. After a
+CSR dispatches, dispatch takes nothing more from the queue until the CSR has
+committed and any register result is written back, because a CSR's CDB broadcast
+carries only its write operand.
 
 The queue takes every bundle with a real instruction in either slot. It also
 reports any queued unpredicted JALR (`o_indirect_pending`), except reserved
@@ -87,7 +89,26 @@ match with ID and the queue head, including the advancing and held outcomes
 on empty bypass. Both outcomes clear the bit on reset, even when ID stalls,
 because the queue's output shadow has no reset of its own.
 [Dispatch](../../tomasulo/dispatch/README.md#source-operands)
-uses it to select the copy's pre-rename operand. The shadow also carries
+uses it to select the copy's pre-rename operand.
+
+`cpu_ooo`'s `MOV_LOAD_STEER` parameter (off by default) also matches
+`add rd,x0,rs`, the form `c.mv` expands to, ahead of an integer LD on `rd`,
+under the same qualification and with all three registers nonzero. Five more
+shadow bits then carry slot 2's rs1 read index: `rs` for such a pair, otherwise
+the instruction's own rs1. The register files, both RAT lookups, the
+commit-bypass compares and dispatch's intra-bundle check read this index. The
+instruction words keep their original fields. The index bits sit at the end of
+each late-stall group (44, 89, 134, 178 and 179 of 180), so every other bit
+keeps the stall copy it uses without them.
+
+The move and a steered LD read `rs` through different register-file read ports.
+Each port has its own RAM copy, so the ports agree on a register the program has
+not yet written only if the copies start with equal contents. The RAMs start as
+zero, except in `FROST_RANDOM_START` simulations, which randomize each copy. A
+target whose RAMs start with unequal contents must leave the parameter off
+unless its software writes every register before reading it.
+
+The shadow also carries
 slot 1's four vector legality classes (`vec_lmul_legality`), formed in
 `cpu_ooo` from each copy of ID's output, which dispatch uses in builds without
 the vector unit. A simulation assertion checks all four bits against the
@@ -124,6 +145,13 @@ entries. Assertions in `cpu_ooo` check the integration rules in whole-core
 simulation. The `cpu_top_writethrough` test `reset_stalled_copy_ld_shadow`
 pulses reset for one cycle with a stalled ADDI/LD pair in ID. It checks
 the announced and bypass shadows against ID on the first cycle after reset.
+The `cpu_top_mov_load_steer` target builds with `MOV_LOAD_STEER` on. It repeats
+that check for a steered pair, and checks which pairs steer, the values they
+retire, and a steered load restarted by a DMA write. It also checks that a
+steered load takes its bytes from a store held in the write buffer, waits when a
+younger partial store overlaps that dword, also while that store moves from the
+store queue to the buffer, and takes a store below DDR from the store queue.
+Each of these runs beside the same program with the pair split.
 The `decoded_exception_classes` target checks the queued restart check against
 the full output packet through twelve cycles of arbitrary stalls, pops,
 flushes and producer data, with the vector unit off and on. It assumes only

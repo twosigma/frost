@@ -30,7 +30,8 @@ module if_fetch_provider_tb #(
     parameter int unsigned LINE_ID_BITS = 4,
     parameter int unsigned VICTIM_LINES = 6,
     parameter bit DIRECT_LOOKUP = 1'b0,
-    parameter bit CACHED_PROVIDER = 1'b1
+    parameter bit CACHED_PROVIDER = 1'b1,
+    parameter int unsigned FAST_BTB_INDEX_BITS = 8
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -211,7 +212,8 @@ module if_fetch_provider_tb #(
   };
 
   if_stage #(
-      .XLEN(XLEN)
+      .XLEN(XLEN),
+      .FAST_BTB_INDEX_BITS(FAST_BTB_INDEX_BITS)
   ) u_if (
       .i_clk,
       .i_boot_addr,
@@ -254,6 +256,7 @@ module if_fetch_provider_tb #(
       .i_fence_i_flush(i_fence_i_flush),
       .i_fence_i_target(i_fence_i_target),
       .i_btb_invalidate(i_btb_invalidate),
+      .i_debug_mode(1'b0),
       .i_disable_branch_prediction(i_disable_branch_prediction),
       .i_fetch_trap_hold(1'b0),
       .i_dir_update_valid(1'b0),

@@ -52,6 +52,13 @@ fpga_build: Any = _load_fpga_build()
 
 
 @pytest.fixture(autouse=True)
+def default_fp_switches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start each test without the caller's floating-point build switches."""
+    for name in fpga_build.FP_SWITCHES:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def restore_board_environment() -> Iterator[None]:
     """Keep build.py's board selection from leaking into later application tests."""
     names = ("FROST_DDR_CAPACITY_LOG2_BYTES", "FROST_VECTOR")
@@ -202,6 +209,7 @@ def _record_stage(work: Path, stage: str) -> None:
                 "cpu_base_clock_hz": 322265625,
                 "cpu_clock_div": 1,
                 "ddr_capacity_log2_bytes": 30,
+                "fp_switches": fpga_build.FP_SWITCHES,
             }
         )
     )
@@ -3328,6 +3336,16 @@ def test_vcu118_vector_selection(
             "split_cluster_slr1 must be a boolean",
         ),
         ({"split_cluster_slr1": True}, [], "needs memory_link_stages of 2 or more"),
+        (
+            {},
+            [],
+            "the checkpoint does not record its vector and floating-point switches",
+        ),
+        (
+            {"fp_switches": {**fpga_build.FP_SWITCHES, "FROST_VEC_FP_ROLLING": 1}},
+            [],
+            "built with FROST_VEC_FP_ROLLING=1 (this run selects 0)",
+        ),
     ],
 )
 def test_vcu118_resume_checks_synthesis_options(
@@ -3386,6 +3404,7 @@ def test_vcu118_resume_preserves_earlier_v1_records(
         vlen=0,
         cpu_clock_hz=fpga_build.VCU118_SCALAR_CLOCK_FREQ,
         misaligned_hw=True,
+        fp_switches=fpga_build.FP_SWITCHES,
     )
     record = json.loads(stamp.read_text())
     del record["perf_counters"]
@@ -3444,6 +3463,7 @@ def test_vcu118_vector_route_directive_selection(
         vlen=256,
         cpu_clock_hz=162500000 if vector else 200000000,
         misaligned_hw=True,
+        fp_switches=fpga_build.FP_SWITCHES,
     )
     _qualify_chain(work, "vcu118", "post_place_physopt")
     monkeypatch.setattr(
@@ -4726,6 +4746,348 @@ def test_x3_resume_continues_with_the_recorded_vector_setting(
     assert json.loads(stamp.read_text()) == record
 
 
+def _synthesis_fp_defines(
+    tmp_path: Path, selected: dict[str, str], fileset: str = ""
+) -> subprocess.CompletedProcess[str]:
+    """Run build_step.tcl's define block under tclsh and print the definitions."""
+    tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
+    start = tcl.index("    set current_verilog_defines [get_property verilog_define")
+    block = tcl[start : tcl.index("    if {$board_has_ddr} {", start)]
+    names = set(re.findall(r"\bFROST_\w+", block))
+    # A switch that synthesis reads but no record names could not be checked.
+    assert names - {"FROST_XILINX_PRIMS", "FROST_VIVADO_SYNTH"} == set(
+        fpga_build.FP_SWITCHES
+    )
+    harness = tmp_path / "defines.tcl"
+    harness.write_text(
+        "proc current_fileset {} {}\n"
+        f"proc get_property {{args}} {{return {{{fileset}}}}}\n"
+        f'{block}\nputs "DEFINES=$current_verilog_defines"\n'
+    )
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("FROST_")
+    }
+    return subprocess.run(
+        ["tclsh", str(harness)],
+        env=environment | selected,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+
+def _defined_switches(
+    result: subprocess.CompletedProcess[str],
+) -> dict[str, int]:
+    """Return the numeric definitions that a run of the define block printed."""
+    defines = result.stdout.split("DEFINES=")[1].split()
+    return {
+        key: int(value)
+        for key, value in (item.split("=") for item in defines if "=" in item)
+    }
+
+
+@pytest.mark.parametrize("name", [None, *fpga_build.FP_SWITCHES])
+def test_recorded_fp_switches_are_the_ones_synthesis_uses(
+    tmp_path: Path, name: str | None
+) -> None:
+    """build_step.tcl defines each switch with the value the record gets."""
+    selected = {} if name is None else {name: str(1 - fpga_build.FP_SWITCHES[name])}
+    result = _synthesis_fp_defines(tmp_path, selected)
+    assert result.returncode == 0, result.stderr
+    used = _defined_switches(result)
+    assert used == fpga_build.selected_fp_switches(selected)
+    assert name is None or used != fpga_build.FP_SWITCHES
+
+
+@pytest.mark.parametrize("value", ["", "2", "01", " 1", "true"])
+@pytest.mark.parametrize("name", fpga_build.FP_SWITCHES)
+def test_fp_switch_values_are_zero_or_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    value: str,
+) -> None:
+    """build.py refuses what synthesis refuses, before it moves the last image."""
+    assert _synthesis_fp_defines(tmp_path, {name: value}).returncode != 0
+    image = tmp_path / "work/x3_frost.bit"
+    image.parent.mkdir()
+    image.write_bytes(b"previous image")
+    monkeypatch.setenv(name, value)
+    monkeypatch.setattr(sys, "argv", ["build.py", "x3", "--build-dir", str(tmp_path)])
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == 2
+    assert f"{name} must be 0 or 1, not {value!r}" in capsys.readouterr().err
+    assert image.read_bytes() == b"previous image"
+
+
+def test_fp_switch_defaults_match_the_rtl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The defaults are the packages' own, and an unread switch cannot be selected."""
+    cpu = REPO_ROOT / "hw/rtl/cpu_and_mem/cpu"
+    packages = "".join(
+        (cpu / name).read_text() for name in ("riscv_pkg.sv", "vector/vec_pkg.sv")
+    )
+    for name, default in fpga_build.FP_SWITCHES.items():
+        branch = re.search(
+            rf"`ifdef {name}\n(?:(?!`endif).)*`else\n(.*)\n", packages, re.S
+        )
+        opposite = fpga_build.FP_SWITCHES | {name: 1 - default}
+        if branch is None:
+            with pytest.raises(ValueError, match=f"{name}={1 - default} has no effect"):
+                fpga_build.require_rtl_reads_fp_switches(opposite)
+            continue
+        assert re.search(rf"= (?:1'b)?{default};$", branch[1].splitlines()[0]), name
+        fpga_build.require_rtl_reads_fp_switches(opposite)
+
+    # The same rule in a checkout whose packages read only one of the switches.
+    rtl = tmp_path / "hw/rtl/cpu_and_mem/cpu"
+    (rtl / "vector").mkdir(parents=True)
+    (rtl / "riscv_pkg.sv").write_text("`ifdef FROST_ZFBFMIN\n`endif\n")
+    (rtl / "vector/vec_pkg.sv").write_text(
+        "// FROST_DOT_FP_PAIR is not an option here\n"
+    )
+    monkeypatch.setattr(fpga_build, "BOARD_DESIGN_DIR", tmp_path / "fpga/build")
+    fpga_build.require_rtl_reads_fp_switches(fpga_build.FP_SWITCHES)
+    fpga_build.require_rtl_reads_fp_switches(
+        fpga_build.FP_SWITCHES | {"FROST_ZFBFMIN": 1}
+    )
+    with pytest.raises(ValueError, match="FROST_DOT_FP_PAIR=1 has no effect"):
+        fpga_build.require_rtl_reads_fp_switches(
+            fpga_build.FP_SWITCHES | {"FROST_DOT_FP_PAIR": 1}
+        )
+
+
+@pytest.mark.parametrize("board", ["x3", "vcu118"])
+@pytest.mark.parametrize("name", fpga_build.FP_SWITCHES)
+def test_checkpoint_records_what_synthesis_compiled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    board: str,
+    name: str,
+) -> None:
+    """A fileset definition cannot make synthesis differ from the record."""
+    default = fpga_build.FP_SWITCHES[name]
+    other = 1 - default
+    monkeypatch.setattr(fpga_build, "compile_hello_world", lambda *_a, **_k: True)
+    monkeypatch.setattr(fpga_build, "require_rtl_reads_fp_switches", lambda _s: None)
+    monkeypatch.setitem(
+        sys.modules, "extract_timing_and_util_summary", timing_util_summary
+    )
+    fileset = ""
+    compiled: list[dict[str, int]] = []
+    steps: list[str] = []
+
+    def run_vivado(command: list[str], work: Path) -> int:
+        step = command[command.index("-tclargs") + 2]
+        steps.append(step)
+        if step == "synth":
+            environment = {
+                key: os.environ[key]
+                for key in fpga_build.FP_SWITCHES
+                if key in os.environ
+            }
+            result = _synthesis_fp_defines(tmp_path, environment, fileset)
+            if result.returncode:
+                return result.returncode
+            compiled.append(_defined_switches(result))
+        prefix = fpga_build.STEP_REPORT_PREFIX[step]
+        (work / f"{prefix}.dcp").write_text(prefix)
+        _write_stage_utilization(work, prefix, 42)
+        return 0
+
+    monkeypatch.setattr(fpga_build, "run_vivado_step", run_vivado)
+    record = (
+        fpga_build.X3_NETLIST_CONFIG_NAME
+        if board == "x3"
+        else fpga_build.VCU118_NETLIST_CONFIG_NAME
+    )
+    # The environment value, the fileset value, and the value that synthesis
+    # compiles, or None where it must stop.
+    cases = [
+        (None, default, default),
+        (None, other, None),
+        (default, other, None),
+        (other, default, None),
+        (other, other, other),
+    ]
+    for index, (requested, present, expected) in enumerate(cases):
+        if requested is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, str(requested))
+        fileset = f"{name}={present}"
+        work = tmp_path / str(index) / "work"
+        command = ["build.py", board, "--build-dir", str(work.parent)]
+        monkeypatch.setattr(sys, "argv", [*command, "--stop-after", "synth"])
+        compiled.clear()
+        if expected is None:
+            with pytest.raises(SystemExit) as stopped:
+                fpga_build.main()
+            assert stopped.value.code == 1
+            assert not compiled
+            assert not (work / record).exists()
+            assert not (work / "post_synth.dcp").exists()
+            continue
+        fpga_build.main()
+        assert compiled[0][name] == expected
+        assert json.loads((work / record).read_text())["fp_switches"] == compiled[0]
+
+        # A resume continues only with the compiled value.
+        resume = [*command, "--start-at", "opt", "--stop-after", "opt"]
+        monkeypatch.setattr(sys, "argv", resume)
+        monkeypatch.setenv(name, str(expected))
+        steps.clear()
+        fpga_build.main()
+        assert steps == ["opt"]
+        monkeypatch.setenv(name, str(1 - expected))
+        steps.clear()
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as stopped:
+            fpga_build.main()
+        assert stopped.value.code == (1 if board == "x3" else 2)
+        captured = capsys.readouterr()
+        assert (
+            f"the checkpoint was built with {name}={expected} "
+            in captured.out + captured.err
+        )
+        assert not steps
+
+
+@pytest.mark.parametrize("board", ["x3", "vcu118"])
+@pytest.mark.parametrize("name", fpga_build.FP_SWITCHES)
+def test_resume_needs_the_synthesized_fp_switches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    board: str,
+    name: str,
+) -> None:
+    """A checkpoint continues only with the value each switch had at synthesis."""
+    default = fpga_build.FP_SWITCHES[name]
+    other = 1 - default
+    monkeypatch.setattr(fpga_build, "compile_hello_world", lambda *_a, **_k: True)
+    # The dot-product pair can be selected only on RTL that has it.
+    monkeypatch.setattr(fpga_build, "require_rtl_reads_fp_switches", lambda _s: None)
+    monkeypatch.setitem(
+        sys.modules, "extract_timing_and_util_summary", timing_util_summary
+    )
+    steps: list[str] = []
+
+    def run_vivado(command: list[str], work: Path) -> int:
+        step = command[command.index("-tclargs") + 2]
+        steps.append(step)
+        prefix = fpga_build.STEP_REPORT_PREFIX[step]
+        (work / f"{prefix}.dcp").write_text(prefix)
+        _write_stage_utilization(work, prefix, 42)
+        return 0
+
+    monkeypatch.setattr(fpga_build, "run_vivado_step", run_vivado)
+    command = ["build.py", board, "--build-dir", str(tmp_path)]
+    resume = [*command, "--start-at", "opt", "--stop-after", "opt"]
+    stamp = (
+        tmp_path
+        / "work"
+        / (
+            fpga_build.X3_NETLIST_CONFIG_NAME
+            if board == "x3"
+            else fpga_build.VCU118_NETLIST_CONFIG_NAME
+        )
+    )
+    for synthesized in (default, other):
+        monkeypatch.setenv(name, str(synthesized))
+        monkeypatch.setattr(sys, "argv", [*command, "--stop-after", "synth"])
+        fpga_build.main()
+        selected = fpga_build.FP_SWITCHES | {name: synthesized}
+        assert json.loads(stamp.read_text())["fp_switches"] == selected
+        banner = f"# Vector and floating-point switches: {name}={other}\n"
+        assert (banner in capsys.readouterr().out) == (synthesized == other)
+
+        original = stamp.read_bytes()
+        monkeypatch.setattr(sys, "argv", resume)
+        for requested in (str(default), str(other), None):
+            if requested is None:
+                monkeypatch.delenv(name)
+            else:
+                monkeypatch.setenv(name, requested)
+            effective = default if requested is None else int(requested)
+            steps.clear()
+            if effective == synthesized:
+                fpga_build.main()
+                assert steps == ["opt"]
+            else:
+                with pytest.raises(SystemExit) as stopped:
+                    fpga_build.main()
+                assert stopped.value.code == (1 if board == "x3" else 2)
+                captured = capsys.readouterr()
+                assert (
+                    f"the checkpoint was built with {name}={synthesized} "
+                    f"(this run selects {effective})"
+                ) in captured.out + captured.err
+                assert not steps
+            assert stamp.read_bytes() == original
+
+
+@pytest.mark.parametrize("stage", ["opt", None], ids=["stage", "final-image"])
+@pytest.mark.parametrize(
+    "recorded, diagnostic",
+    [
+        (
+            None,
+            "the checkpoint does not record its vector and floating-point switches",
+        ),
+        (
+            {"FROST_VEC_FP_ROLLING": 0},
+            "fp_switches record must give an integer for each of FROST_VEC_FP_ROLLING",
+        ),
+        (
+            {**fpga_build.FP_SWITCHES, "FROST_LATER_SWITCH": 0},
+            "fp_switches record must give an integer",
+        ),
+        (
+            {**fpga_build.FP_SWITCHES, "FROST_ZFBFMIN": False},
+            "fp_switches record must give an integer",
+        ),
+        ([], "fp_switches record must give an integer"),
+        (
+            {**fpga_build.FP_SWITCHES, "FROST_VECTOR_ZVFH": 0, "FROST_ZFBFMIN": 1},
+            "built with FROST_ZFBFMIN=1 (this run selects 0), "
+            "FROST_VECTOR_ZVFH=0 (this run selects 1)",
+        ),
+    ],
+    ids=["unrecorded", "partial", "unknown", "boolean", "list", "different"],
+)
+def test_x3_resume_rejects_unknown_fp_switches(
+    x3_final_resume: Path,
+    published_x3_image: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stage: str | None,
+    recorded: Any,
+    diagnostic: str,
+) -> None:
+    """A record that does not show the same hardware stops before Vivado starts."""
+    work = x3_final_resume
+    stamp = work / fpga_build.X3_NETLIST_CONFIG_NAME
+    record = json.loads(stamp.read_text())
+    del record["fp_switches"]
+    if recorded is not None:
+        record["fp_switches"] = recorded
+    stamp.write_text(json.dumps(record))
+    # The stage records match this checkpoint, so only the switches reject it.
+    _qualify_chain(work, "x3", "place")
+    if stage:
+        monkeypatch.setattr(sys, "argv", [*sys.argv[:-1], stage])
+    _assert_resume_rejection_preserves_files(
+        work, published_x3_image, diagnostic, monkeypatch, capsys
+    )
+    assert not fpga_build.is_reference_x3_netlist(work)
+
+
 def test_vcu118_default_build_inputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4737,7 +5099,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
         ).hexdigest()
-        == "f069c3103850f1fc948c6c947c1d2fbca5fa0e663377013188f1c90904f8c161"
+        == "b126f7b38387bcadcba8ae560004b4e2b11da2246ec3f9b9b4c416042839c421"
     )
     assert (
         hashlib.sha256(
@@ -5043,6 +5405,7 @@ def _sweep_input(script_dir: Path, step: str) -> Path:
                 "cpu_base_clock_hz": 322265625,
                 "cpu_clock_div": 1,
                 "ddr_capacity_log2_bytes": 30,
+                "fp_switches": fpga_build.FP_SWITCHES,
             }
         )
     )
@@ -7174,6 +7537,7 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
         "schema": "x3_netlist_config_v5",
         "perf_counters": int(perf_counters),
         "vector": True,
+        "fp_switches": fpga_build.FP_SWITCHES,
         "debug_ila": False,
         "normal_fetch_lines": normal_fetch_lines,
         "cpu_base_clock_hz": 322265625,
@@ -7786,6 +8150,8 @@ def test_single_core_performance_flag_is_not_an_option(
         ({"debug_ila": True}, False),
         ({"perf_counters": 1}, False),
         ({"vector": False}, False),
+        ({"fp_switches": {**fpga_build.FP_SWITCHES, "FROST_ZFBFMIN": 1}}, False),
+        ({"fp_switches": None}, False),
         ({"schema": "x3_netlist_config_v1"}, False),
         (None, False),
     ],
@@ -7808,6 +8174,7 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
             "cpu_base_clock_hz": 322265625,
             "cpu_clock_div": 1,
             "ddr_capacity_log2_bytes": 30,
+            "fp_switches": fpga_build.FP_SWITCHES,
             **overrides,
         }
         (work / fpga_build.X3_NETLIST_CONFIG_NAME).write_text(json.dumps(config))
@@ -7851,6 +8218,7 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
             "cpu_clock_div",
             "ddr_capacity_log2_bytes",
             "vector",
+            "fp_switches",
         )
     )
     if not incompatible_configuration:
@@ -9636,10 +10004,196 @@ def test_nic_recovery_launch_groups(board: str) -> None:
             assert sum(widths[name] for name in paths) == count
     if board == "x3":
         linked = (REPO_ROOT / "boards/x3/constr/x3_cdc.tcl").read_text()
-        first = 2 * (10 + 6 + 14) + 10 * 8 + 43 + sum(widths.values()) + 2
+        first = 2 * (10 + 6 + 14) + 10 * 8 + 42 + sum(widths.values()) + 2
         timed = first - 2 + 44 + 48 + 64 + 16
         assert f'"NIC first stages" $stages {first}' in linked
         assert f'"timed NIC first stages and mailbox bits" $paths {timed}' in linked
+        # Each asynchronously set chain in the supervisor has two preset pins.
+        wrapper = (REPO_ROOT / "boards/x3/x3_nic_gty.sv").read_text()
+        supervisor = wrapper[: wrapper.index("endmodule")]
+        chains = re.findall(r"^  cdc_reset_sync (\w+) \(", supervisor, re.MULTILINE)
+        assert sorted(chains) == [
+            "u_rx_done_inhibit",
+            "u_rx_lost",
+            "u_rx_permit_inhibit",
+        ]
+        assert f'"NIC receive inhibit presets" $inhibits {2 * len(chains)}' in linked
+
+
+@pytest.mark.parametrize(
+    "case, expected_error",
+    [
+        ("valid", None),
+        ("missing_loss_chain", "expected 6 NIC receive inhibit presets"),
+        ("loose_loss_preset", "missing 2.0 ns bound on nic_transceiver"),
+        ("loose_clear", "missing 1.0 ns bound on nic_transceiver"),
+        ("loose_sample", "missing 1.5 ns bound on nic_mac"),
+        ("false_tx_preset", "expected 4 timed NIC TX reset presets, found 3"),
+        ("untimed_request", "missing 1.0 ns bound on nic_mac"),
+        ("missing_core_hold", "expected 3 NIC TX core hold presets, found 2"),
+        ("fast_core", "reach two core clocks"),
+        ("fast_tx", "reach one TX clock"),
+        ("loose_first_stage", "missing 3.0 ns bound on nic_mac/u_cdc/u_rx_fifo"),
+    ],
+)
+def test_x3_cdc_assertion_bounds(
+    tmp_path: Path, case: str, expected_error: str | None
+) -> None:
+    """x3_cdc.tcl requires every segment and keeps the other first-stage bounds."""
+    model = r"""
+set file [open boards/x3/constr/x3_cdc.tcl]
+set text [read $file]
+close $file
+proc between {from to} {
+    set a [string first $from $::text]
+    return [string range $::text $a [string first $to $::text $a]-1]
+}
+eval [between "proc x3_require_count" "proc x3_check_nic"]
+
+set sup nic_transceiver/u_supervisor
+set tx nic_mac/u_cdc/u_tx_reset
+set pins {}
+foreach i {0 1} {
+    foreach chain {u_tx_reset/sync_core u_tx_reset/sync_req u_rx_reset/sync_core
+                   u_rx_reset/sync_req} {
+        lappend pins nic_mac/u_cdc/$chain/chain_q_reg\[$i\]/PRE
+    }
+    foreach chain {u_rx_done_inhibit u_rx_permit_inhibit u_rx_lost} {
+        lappend pins $sup/$chain/chain_q_reg\[$i\]/PRE
+    }
+    lappend pins nic_mac/u_cdc/u_clk_ok_sync/stage_q_reg\[0\]\[$i\]/D
+    lappend pins $tx/req_sample_q_reg\[$i\]/D $tx/core_sample_q_reg\[$i\]/D
+}
+lappend pins $sup/rx_clk_ok_q_reg/CLR
+foreach i {0 1 2} {lappend pins $tx/core_hold_q_reg\[$i\]/PRE}
+set cells [list $sup/u_rx_lost/chain_q_reg\[0\] $sup/u_rx_lost/chain_q_reg\[1\] \
+    $sup/rx_clk_ok_q_reg $tx/sync_req/chain_q_reg\[1\] $tx/sync_core/chain_q_reg\[1\] \
+    $tx/core_hold_q_reg\[2\]]
+
+# The XDC bound of each segment, by its launch and capture.
+set segments [list \
+    permit free $sup/u_rx_permit_inhibit/* 3.0 \
+    loss rx $sup/u_rx_lost/* 2.0 \
+    clear $sup/u_rx_lost/chain_q_reg\[1\] $sup/rx_clk_ok_q_reg/CLR 1.0 \
+    sample $sup/rx_clk_ok_q_reg nic_mac/u_cdc/u_clk_ok_sync/* 1.5 \
+    preset core $tx/sync_*/PRE 3.0 \
+    request $tx/sync_req/chain_q_reg\[1\] $tx/req_sample_q_reg*/D 1.0 \
+    hold $tx/sync_core/chain_q_reg\[1\] $tx/core_hold_q_reg*/PRE 1.0 \
+    core_sample $tx/core_hold_q_reg\[2\] $tx/core_sample_q_reg*/D 1.0]
+set ::property_PERIOD(core) 3.103
+set ::property_PERIOD(tx) 6.206
+set loose {}
+switch -- $case {
+    missing_loss_chain {set pins [lsearch -all -inline -not -glob $pins */u_rx_lost/*]}
+    loose_loss_preset {set loose loss}
+    loose_clear {set loose clear}
+    loose_sample {set loose sample}
+    missing_core_hold {set pins [lsearch -all -inline -not -glob $pins */core_hold_q_reg?0?/PRE]}
+    fast_core {set ::property_PERIOD(core) 2.0}
+    fast_tx {set ::property_PERIOD(tx) 4.5}
+}
+proc matching {items condition} {
+    regexp {NAME =~ "([^"]+)"} $condition -> pattern
+    set pattern [string map {{[} {\[} {]} {\]}} $pattern]
+    return [lsearch -all -inline -glob $items $pattern]
+}
+proc filter {items condition} {return [matching $items $condition]}
+proc get_pins {args} {return [matching $::pins [lindex $args end]]}
+proc get_cells {args} {return [matching $::cells [lindex $args end]]}
+proc get_timing_paths {args} {
+    array set option $args
+    set launch [lindex $option(-from) 0]
+    set paths {}
+    foreach pin $option(-to) {
+        foreach {name from to bound} $::segments {
+            if {$launch ne $from || ![string match $to $pin]} {continue}
+            if {$::case eq "false_tx_preset" && [string match */sync_req/*0?/PRE $pin]} {
+                continue
+            }
+            set margin [expr {$::case eq "untimed_request" && $name eq "request" ? "" : 0.125}]
+            lappend paths [timing_path $pin [expr {$::loose eq $name ? 3.5 : $bound}] $margin]
+        }
+    }
+    return $paths
+}
+set clocks {core tx rx free}
+set cpu_clk_div 1
+# The first-stage loop: two clock-OK samples, one of them the end of the
+# receive loss path, and one FIFO pointer stage.
+set stage nic_mac/u_cdc/u_rx_fifo/sync_wptr/stage_q_reg\[0\]\[0\]/D
+set paths [list \
+    [timing_path nic_mac/u_cdc/u_clk_ok_sync/stage_q_reg\[0\]\[1\]/D 1.5] \
+    [timing_path nic_mac/u_cdc/u_clk_ok_sync/stage_q_reg\[0\]\[0\]/D 3.0] \
+    [timing_path $stage [expr {$case eq "loose_first_stage" ? 3.5 : 3.0}]]]
+set loop [between "  x3_require_count \"timed NIC first stages" "  set presets \[get_pins"]
+eval [string range $loop [string first "\n" $loop] end]
+eval [between "  set presets \[get_pins" "  # The MMCM variants omit"]
+"""
+    _run_timing_check(tmp_path, model, case, expected_error)
+
+
+def _xdc_commands(xdc: str, name: str) -> list[str]:
+    """Return each command that starts with name, its continuation lines joined."""
+    commands: list[str] = []
+    command, depth = "", 0
+    for line in xdc.splitlines():
+        if command or line.startswith(f"{name} "):
+            command += line + "\n"
+            depth += line.count("[") + line.count("{")
+            depth -= line.count("]") + line.count("}")
+            if not depth:
+                commands.append(command)
+                command = ""
+    return commands
+
+
+@pytest.mark.parametrize(
+    "board, core_mhz, tx_clock_ns",
+    [("x3", 322.265625, (6.206,)), ("vcu118", 280.0, (6.206, 8.0))],
+)
+def test_nic_assertion_path_bounds(
+    board: str, core_mhz: float, tx_clock_ns: tuple[float, ...]
+) -> None:
+    """The bounds on the paths through presets and clears meet their deadlines.
+
+    Vivado does not time through a preset or a clear, so the XDCs bound these
+    paths segment by segment. A receive loss must reach the core's clock-OK
+    sampler within two core clocks, and a TX reset its samplers within one TX
+    clock. Leave 1 ns of each budget for the preset and clear delays.
+    """
+    xdc = (REPO_ROOT / f"boards/{board}/constr/{board}.xdc").read_text()
+    delays = _xdc_commands(xdc, "set_max_delay")
+
+    def bound(target: str, datapath_only: bool) -> float:
+        [command] = [text for text in delays if f'{target}"' in text]
+        assert ("-datapath_only" in command) == datapath_only, target
+        if board == "vcu118" and "u_tx_reset" in target:
+            assert f'*nic_1g_mac/u_cdc/{target}"' in command
+        value = re.match(r"set_max_delay (?:-datapath_only )?([\d.]+) ", command)
+        assert value is not None
+        return float(value.group(1))
+
+    loss = (
+        bound("u_rx_lost/chain_q_reg*/PRE", True)
+        + bound("rx_clk_ok_q_reg/CLR", False)
+        + bound("u_clk_ok_sync/stage_q_reg[0][1]/D", True)
+    )
+    assert loss + 1.0 < 2 * 1000 / core_mhz
+    preset = bound("u_tx_reset/sync_*/chain_q_reg*/PRE", True)
+    request = preset + bound("u_tx_reset/req_sample_q_reg[0]/D", False)
+    core = (
+        preset
+        + bound("u_tx_reset/core_hold_q_reg*/PRE", False)
+        + bound("u_tx_reset/core_sample_q_reg[0]/D", False)
+    )
+    assert max(request, core) + 1.0 < min(tx_clock_ns)
+    # A false path would override these bounds.
+    cuts = [
+        re.findall(r'NAME =~ "([^"]*/u_cdc/[^"]*)"', text)
+        for text in _xdc_commands(xdc, "set_false_path")
+        if "chain_q_reg*/PRE" in text
+    ]
+    assert cuts and all("/u_rx_reset/" in name for names in cuts for name in names)
 
 
 @pytest.mark.parametrize(

@@ -17,7 +17,6 @@
 import argparse
 import re
 import shutil
-from dataclasses import asdict
 from pathlib import Path
 
 from . import manifest as mf
@@ -314,8 +313,9 @@ def bind(args, root):
             shutil.copyfile(path, target)
             paths.append(str(target.relative_to(out)))
         shutil.copyfile(source / (stage + ".dcp"), out / (stage + ".dcp"))
+    current = mf.normalized_case(case, source)
     for name in manifest["files"]:
-        if name in ("action", "variant.json", *mf.projections(case, "verify")):
+        if name in ("action", "variant.json", *mf.projections(current, "verify")):
             continue
         path = out / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -688,8 +688,7 @@ def main():
         left, trial = sides[0][1], sides[-1][1]
         require(
             (left["side"], trial["side"]) == ("parent", "candidate")
-            and asdict(key[1]) == left["shape"]
-            and asdict(key[2]) == trial["shape"],
+            and key[1:] == (Case(**left["shape"]), Case(**trial["shape"])),
             "planned sides",
         )
         if key in required:

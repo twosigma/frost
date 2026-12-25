@@ -58,9 +58,24 @@
 // ordinary rules hold until it, and from its edge no request, VRF access,
 // completion or VMT release follows and the fatal address names the failing
 // sector.
+//
+// An instruction may read a load's registers from the cycle after the load's
+// release flag, o_ctx_load_kept, drops. The harness remembers the first drop:
+// no register write of the load may follow it, even if the flag rises again.
+// With FAST_TURN the flag drops with the load's last register write, and a
+// context takes its next command in its done cycle. A load then owns its
+// registers only until the drop, so a live load that has written everything
+// may share registers with a younger one.
+//
+// With EARLY_LOAD, two live loads may share destination registers, and the
+// caller may hold back a retired load's register writes from its acceptance
+// to an arbitrary later time. No load then writes a register that an older
+// live load still owns, and a held load writes nothing.
 module vec_vmu_ctx_formal #(
     parameter int unsigned VLEN = 128,
-    parameter int unsigned NCMD = 3
+    parameter int unsigned NCMD = 3,
+    parameter bit EARLY_LOAD = 1'b0,
+    parameter bit FAST_TURN = 1'b0
 ) (
     input logic i_clk
 );
@@ -76,6 +91,8 @@ module vec_vmu_ctx_formal #(
   // vec_vmu issue states
   localparam logic [1:0] StIdle = 2'd0;
   localparam logic [1:0] StFatal = 2'd2;
+  // vec_vmu writeback state
+  localparam logic StWbBeat = 1'b1;
 
   initial begin
     if (VLEN != 128 && VLEN != 512) $fatal(1, "vec_vmu_ctx_formal: VLEN must be 128 or 512");
@@ -283,10 +300,13 @@ module vec_vmu_ctx_formal #(
   logic dut_ready, dut_idle, dut_idle_next, dut_done, dut_vmt_done_valid, dut_store_busy;
   logic [1:0] dut_vmt_done_idx;
   logic [31:0] dut_load_mask, dut_store_mask;
+  logic [1:0] dut_ctx_load_kept;
   logic dut_xr_req, dut_xr_en, dut_xw_en, xr_grant;
   logic [4:0] dut_xr_addr, dut_xw_addr;
   logic [VLEN-1:0] dut_xw_data, xr_data;
   logic [VlenB-1:0] dut_xw_be;
+  logic dut_accept_ctx;
+  logic [1:0] f_hold_q;  // contexts whose register writes the caller holds
   logic lc_req_valid, lc_req_write, lc_resp_valid, lc_resp_error, dut_fatal;
   logic [PaW-1:0] lc_req_addr, dut_fatal_addr;
   logic [255:0] lc_req_data, lc_resp_data;
@@ -302,7 +322,9 @@ module vec_vmu_ctx_formal #(
 `endif
 
   vec_vmu #(
-      .VLEN(VLEN)
+      .VLEN(VLEN),
+      .EARLY_LOAD(EARLY_LOAD),
+      .FAST_TURN(FAST_TURN)
   ) dut (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -322,6 +344,8 @@ module vec_vmu_ctx_formal #(
       .i_reg_mask(32'd0),
       .i_vmt_idx(k),
       .i_free_vmt_on_done(f_span[k]),
+      .i_wb_hold(f_hold_q),
+      .o_accept_ctx(dut_accept_ctx),
       .i_seg0(c_seg0[k]),
       .i_seg1(c_seg1[k]),
       .o_ready(dut_ready),
@@ -336,7 +360,7 @@ module vec_vmu_ctx_formal #(
       .o_load_mask_kept(),
       .o_store_mask_kept(),
       .o_ctx_mask(),
-      .o_ctx_load_kept(),
+      .o_ctx_load_kept(dut_ctx_load_kept),
       .o_ctx_store_kept(),
       .o_xr_req(dut_xr_req),
       .i_xr_grant(xr_grant),
@@ -390,6 +414,20 @@ module vec_vmu_ctx_formal #(
   assign accept   = cmd_valid && dut_ready && !err_now;
   assign req_fire = lc_req_valid && f_req_ready;
   assign req_slot = 3'(lc_req_id - 4'd2);
+
+  // A hold starts as its context takes a retired load and ends once.
+  if (EARLY_LOAD) begin : gen_hold
+    (* anyseq *) logic [1:0] f_release;
+    always_ff @(posedge i_clk) begin
+      for (int c = 0; c < 2; c++) begin
+        if (i_rst) f_hold_q[c] <= 1'b0;
+        else if (accept && (dut_accept_ctx == 1'(c))) f_hold_q[c] <= f_span[k] && !f_store[k];
+        else if (f_release[c]) f_hold_q[c] <= 1'b0;
+      end
+    end
+  end else begin : gen_no_hold
+    assign f_hold_q = '0;
+  end
 
   // The next expected request: the first active sector at or after the
   // cursor, in command order.
@@ -488,12 +526,18 @@ module vec_vmu_ctx_formal #(
         (rd_reg_lo + 18'(VlenB - 1));
   end
 
-  // The load sector a write of register dut_xw_addr comes from: the live load
-  // that writes the register (live loads share none) and its sector whose
-  // window holds the lowest byte written. A writeback beat writes one
-  // sector's bytes.
+  // Loads whose release flag has dropped, and the live loads that own their
+  // registers: until they complete, or with FAST_TURN until that drop.
+  logic [NCmd-1:0] f_freed_q, f_owns;
+  assign f_owns = f_live_q & ~f_store & ~(FAST_TURN ? f_freed_q : '0);
+
+  // The load sector a write of register dut_xw_addr comes from: the load that
+  // owns the register (no two do, but with EARLY_LOAD the oldest owner writes
+  // first) and its sector whose window holds the lowest byte written. A
+  // writeback beat writes one sector's bytes.
   logic [1:0] wr_l, wr_j;
   logic wr_found;
+  logic [NCmd-1:0] xw_owner;  // the live loads that write the register
   always_comb begin
     logic [LogB-1:0] low;
     logic [17:0] byte_at;
@@ -506,7 +550,8 @@ module vec_vmu_ctx_formal #(
     wr_j = '0;
     wr_found = 1'b0;
     for (int l = 0; l < NCmd; l++) begin
-      if (f_live_q[l] && !f_store[l] && (|(c_regs[l] & reg_bit(dut_xw_addr)))) begin
+      xw_owner[l] = f_owns[l] && (|(c_regs[l] & reg_bit(dut_xw_addr)));
+      if (xw_owner[l] && !(EARLY_LOAD && wr_found)) begin
         for (int j = 0; j < NSec; j++) begin
           if (c_act[l][j] && (c_win_lo[l][j] <= byte_at) && (byte_at <= c_win_hi[l][j])) begin
             wr_l = 2'(l);
@@ -551,7 +596,10 @@ module vec_vmu_ctx_formal #(
   end
 
   // Each rule over the commands, gathered into one violation flag.
-  logic v_older_store, v_store_after_load, v_drained, v_loads_shared;
+  logic v_older_store, v_store_after_load, v_drained, v_loads_shared, v_load_order;
+  // Of two live loads that share registers, the younger one has an answer
+  // while the older one still waits for some.
+  logic [NCmd-1:0] f_answered_first;
   logic
       v_write_gather,
       v_store_busy,
@@ -559,6 +607,7 @@ module vec_vmu_ctx_formal #(
       v_store_mask,
       v_owner,
       v_owner_map,
+      v_write_after_release,
       v_gather_pending;
   logic v_store_dep;
   logic [1:0] wr_seen;
@@ -614,10 +663,17 @@ module vec_vmu_ctx_formal #(
     v_store_after_load = 1'b0;
     v_drained = 1'b0;
     v_loads_shared = 1'b0;
+    v_load_order = 1'b0;
+    f_answered_first = '0;
     v_write_gather = 1'b0;
     v_store_busy = 1'b0;
     v_load_mask = 1'b0;
     v_store_mask = 1'b0;
+    // The load that a register write belongs to has already released.
+    v_write_after_release = 1'b0;
+    for (int j = 0; j < NCmd; j++) begin
+      if (f_freed_q[j] && (dut.ctx_vmt_idx_q[dut.xw_ctx_q] == 2'(j))) v_write_after_release = 1'b1;
+    end
     for (int c = 0; c < 2; c++) begin
       if (dut.ctx_store_report_q[c] &&
           (!dut.ctx_live_q[c] || !dut.ctx_store_q[c] || dut.ctx_captured_q[c]))
@@ -630,17 +686,25 @@ module vec_vmu_ctx_formal #(
         if (f_store[j]) v_older_store = 1'b1;
         if (f_store[want_k]) v_store_after_load = 1'b1;
       end
+      // A load write of a register an older live load still owns.
+      if (dut_xw_en && xw_owner[j] && (2'(j) < dut.ctx_vmt_idx_q[dut.xw_ctx_q]))
+        v_load_order = 1'b1;
       // A live command's outputs.
       if (f_live_q[j] && !(dut_done && dut_vmt_done_idx == 2'(j))) begin
         if (f_store[j] && !dut_store_busy) v_store_busy = 1'b1;
-        if (!f_store[j] && ((dut_load_mask[15:8] & c_regs[j]) != c_regs[j])) v_load_mask = 1'b1;
+        // A load reports its registers while it owns them, and in any case
+        // until every sector has answered.
+        if (!f_store[j] && ((dut_load_mask[15:8] & c_regs[j]) != c_regs[j]) &&
+            (f_owns[j] || (|(c_act[j] & ~f_resp_q[j]))))
+          v_load_mask = 1'b1;
       end
       for (int i = 0; i < NCmd; i++) begin
         if (i < j) begin
-          // Two live loads sharing a destination register.
-          if (f_live_q[i] && f_live_q[j] && !f_store[i] && !f_store[j] &&
-              ((c_regs[i] & c_regs[j]) != '0))
+          // Two loads that own the same destination register.
+          if (f_owns[i] && f_owns[j] && ((c_regs[i] & c_regs[j]) != '0)) begin
             v_loads_shared = 1'b1;
+            if ((|f_resp_q[j]) && (|(c_act[i] & ~f_resp_q[i]))) f_answered_first[j] = 1'b1;
+          end
           // A load write of a register an older live store has not finished
           // reading.
           for (int r = 0; r < 8; r++) begin
@@ -723,6 +787,7 @@ module vec_vmu_ctx_formal #(
     if (i_rst) begin
       f_acc_q <= '0;
       f_live_q <= '0;
+      f_freed_q <= '0;
       f_done_q <= '0;
       f_cur_k_q <= '0;
       f_cur_j_q <= '0;
@@ -777,6 +842,13 @@ module vec_vmu_ctx_formal #(
       if (dut_done) begin
         f_live_q[dut_vmt_done_idx] <= 1'b0;
         f_done_q[dut_vmt_done_idx] <= 1'b1;
+      end
+      for (int c = 0; c < 2; c++) begin
+        for (int j = 0; j < NCmd; j++) begin
+          if (dut.ctx_live_q[c] && !dut.ctx_store_q[c] && !dut_ctx_load_kept[c] &&
+              (dut.ctx_vmt_idx_q[c] == 2'(j)))
+            f_freed_q[j] <= 1'b1;
+        end
       end
       if (dut_xr_en) begin
         for (int r = 0; r < 8; r++) begin
@@ -844,7 +916,7 @@ module vec_vmu_ctx_formal #(
           p_serial_alone : assert (f_live_q == '0);
         end
         // Register order between live commands.
-        p_loads_disjoint : assert (!v_loads_shared);
+        p_loads_disjoint : assert (EARLY_LOAD || !v_loads_shared);
         if (dut_xr_en) begin
           p_gather_current :
           assert ((f_acc_q != 0) && f_store[iss_k] && (|(c_regs[iss_k] & reg_bit(dut_xr_addr))));
@@ -892,6 +964,16 @@ module vec_vmu_ctx_formal #(
       assert (dut.g_last_cap_q ==
               (dut.g_valid_q && dut.g_cap_valid_q && (dut.g_cap_reg_q == dut.g_reg_hi_q)));
       p_pipe_empty_equiv : assert (!dut.l_valid_q || (dut.l_empty_q == (dut.l_byte_mask_q == '0)));
+      // A load writes no register after its release flag has dropped, and a
+      // context that takes a command has no write of the last one left.
+      if (dut_xw_en) begin
+        p_write_before_release : assert (!v_write_after_release);
+      end
+      if (accept) begin
+        p_accept_after_last_write :
+        assert (!(dut.xw_en_q && (dut.xw_ctx_q == dut.alloc_ctx)) &&
+                !((dut.wb_state_q == StWbBeat) && (dut.wb_ctx_q == dut.alloc_ctx)));
+      end
 `ifdef VEC_VMU_CTX_ERROR
       // After a response error nothing leaves the unit: no request, no VRF
       // read or write, no completion or VMT release; the fatal address names
@@ -906,6 +988,30 @@ module vec_vmu_ctx_formal #(
       end
 `endif
     end
+  end
+
+  if (EARLY_LOAD) begin : gen_early_load
+    // The order that replaces p_loads_disjoint, and the caller's hold.
+    always_ff @(posedge i_clk) begin
+      if (!i_rst && !f_err_q && !err_now) begin
+        p_load_write_order : assert (!v_load_order);
+        p_held_load_silent : assert (!dut_xw_en || !f_hold_q[dut.xw_ctx_q]);
+      end
+    end
+`ifdef VEC_VMU_CTX_COVER
+    // The younger of two loads into one register reads memory beside the
+    // older one, is answered first, and still completes.
+    logic [NCmd-1:0] f_first_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) f_first_q <= '0;
+      else begin
+        f_first_q <= f_first_q | f_answered_first;
+        c_early_beside_older : cover (v_loads_shared);
+        c_early_answered_first : cover (|f_answered_first);
+        c_early_completes : cover (dut_done && f_first_q[dut_vmt_done_idx]);
+      end
+    end
+`endif
   end
 
 `ifdef VEC_VMU_ROUTE_PROOF
@@ -1284,6 +1390,19 @@ module vec_vmu_ctx_formal #(
       cover (err_now && !f_store[f_out_cmd_q[f_resp_slot]] && f_fwd_q[iss_k] && dut.g_rd_valid_q);
       c_err_record : cover (err_now && dut.buf_rec_q[f_resp_slot] && dut.rec_valid_q);
 `endif
+    end
+  end
+  if (FAST_TURN) begin : gen_fast_covers
+    // A load releases its registers in the cycle of its last write, a context
+    // in the done state takes the next command, and a load that has released
+    // its registers waits for the completion of the other context.
+    always_ff @(posedge i_clk) begin
+      if (!i_rst) begin
+        c_fast_release : cover (dut_xw_en && !dut_ctx_load_kept[dut.xw_ctx_q]);
+        c_fast_reuse : cover (accept && dut.ctx_done_q[dut.alloc_ctx]);
+        c_fast_wait :
+        cover ((&dut.ctx_drained) && !dut.ctx_store_q[1] && !dut.ctx_load_report_q[1]);
+      end
     end
   end
 `endif

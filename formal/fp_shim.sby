@@ -25,7 +25,7 @@ smtbmc boolector
 
 [script]
 read -formal -sv riscv_pkg.sv
-real: read -sv -D SYNTHESIS dsp_tiled_multiplier_unsigned.sv fp_engine.sv
+real: read -sv -D SYNTHESIS dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv
 real: read -sv fp_div_unit.sv
 # Under abs, FORMAL replaces fp_engine with an arbitrary-latency model.
 # Under real, FP_SHIM_REAL_ENGINES keeps the production fp_engine instantiation.
@@ -46,6 +46,7 @@ real: select -assert-count 8 t:$check r:FLAVOR=cover %i
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/fp_shim.sv

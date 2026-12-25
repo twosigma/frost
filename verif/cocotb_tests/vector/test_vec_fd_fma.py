@@ -98,6 +98,7 @@ async def adapter_corners(dut: Any) -> None:
     """Check the deterministic adapter matrix at one launch per clock."""
     Clock(dut.i_clk, 2, unit="ns").start()
     dut.i_valid.value = 0
+    dut.i_half.value = 0
     dut.i_rst.value = 1
     for _ in range(3):
         await FallingEdge(dut.i_clk)
@@ -151,6 +152,7 @@ async def shared_fd_arithmetic(dut: Any) -> None:
     for name in (
         "i_valid",
         "i_double",
+        "i_half",
         "i_op",
         "i_neg_prod",
         "i_neg_add",

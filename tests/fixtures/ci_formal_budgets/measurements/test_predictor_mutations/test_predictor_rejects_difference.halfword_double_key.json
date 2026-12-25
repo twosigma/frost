@@ -1,0 +1,8 @@
+{
+  "tests/test_predictor_mutations.py::test_predictor_rejects_difference[halfword_double_key]": {
+    "seconds": 27.38,
+    "source": "local-tage-halfword-key",
+    "memory_peak_bytes": 422820250,
+    "memory_source": "local-tage-halfword-key-peaks"
+  }
+}

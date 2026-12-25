@@ -348,9 +348,11 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
   wire insert_promote = (BIMODAL_INSERT && WAYS > 1) ?
       (o_resp_hit || i_update_touch || insert_lfsr_q[6:0] == 7'd0) :
       (!BIMODAL_INSERT || i_update_touch || insert_lfsr_q[4:0] == 0);
-  // An explicit promotion of the last cold way must leave another victim.
-  // Keep the ordinary all-hot miss rule for sampled and cold insertions.
-  wire nru_clear = nru_clear_q || (i_update_touch && (&(nru_q | (WAYS'(1) << i_update_way))));
+  // Way 0 is the victim of an all-hot set, so an explicit promotion of a last
+  // cold way 0 must leave another victim and clears the other ways. A last cold
+  // way above it leaves the set all hot: the next miss replaces way 0, not the
+  // promoted line, and clears then. Sampled and cold insertions keep that rule.
+  wire nru_clear = nru_clear_q || (i_update_touch && i_update_way == '0 && (&(nru_q | WAYS'(1))));
   assign plru_we = !i_rst && (phase_q == Init ||
       (update_fire && i_update_insert && insert_promote) ||
       plru_hit_q);
@@ -916,6 +918,8 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
   logic [WayBits-1:0] f_hit_way_q;
   logic f_hit_seen_q, f_noop_hit_q;
   logic [WAYS-1:0] f_ctrl_write_one;
+  logic f_promoted_q;
+  logic [WayBits-1:0] f_promoted_way_q;
   assign f_ctrl_write_one = plru_hit_q ? (WAYS'(1) << o_resp_way) :
       (update_fire && i_update_insert && insert_promote) ? (WAYS'(1) << i_update_way) : '0;
   initial begin
@@ -967,6 +971,7 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
       end
     end
     if (i_rst) begin
+      f_promoted_q  <= 1'b0;
       f_hit_seen_q  <= 1'b0;
       f_noop_hit_q  <= 1'b0;
       f_hit_value_q <= '0;
@@ -994,6 +999,11 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
             o_resp_way
         ) && ((plru_write ^ f_hit_value_q) & plru_bit_we) == '0 && set_q == f_hit_set_q));
       end
+      f_promoted_q <= update_fire && i_update_insert && i_update_touch;
+      f_promoted_way_q <= i_update_way;
+      if (f_promoted_q)
+        p_plru_promoted_not_victim :
+        assert (!(BIMODAL_INSERT && WAYS > 1) || nru_victim(nru_q, '1) != f_promoted_way_q);
       if (phase_q != Init) begin
         // In per-way NRU arrays, a controller write-1 never claims a way's NRU
         // port when that way's NRU bit is already 1, so no-op 1->1 writes

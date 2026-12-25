@@ -41,6 +41,11 @@ VCU118_BITSTREAM_UNKNOWN_SCHEMA = "vcu118_bitstream_unknown_v1"
 VCU118_NETLIST_SCHEMA = "vcu118_netlist_config_v1"
 
 _ZVL_EXT_RE = re.compile(r"^zvl(\d+)b$")
+# One name of a riscv,isa string, with the version a single letter may carry.
+_ISA_NAME_RE = re.compile(r"[zsx][^_]*|[a-z](?:\d+(?:p\d+)?)?")
+# A version is <major> or <major>p<minor>. As in Linux, trailing digits of that
+# form are a version, not part of the name.
+_ISA_VERSION_RE = re.compile(r"(?<=[a-z])\d+(?:p\d+)?$")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _FDT_MAGIC = 0xD00DFEED
 
@@ -167,6 +172,7 @@ def write_vcu118_netlist_config(
     ddr_capacity_log2_bytes: int | None = None,
     memory_link_stages: int = 0,
     split_cluster_slr1: bool = False,
+    fp_switches: Mapping[str, int] | None = None,
 ) -> Path:
     """Persist the VCU118 synthesis settings used to qualify later stages."""
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -185,6 +191,8 @@ def write_vcu118_netlist_config(
         payload["memory_link_stages"] = memory_link_stages
     if split_cluster_slr1:
         payload["split_cluster_slr1"] = True
+    if fp_switches is not None:
+        payload["fp_switches"] = dict(fp_switches)
     record = validate_vcu118_metadata(
         payload, expected_schemas=(VCU118_NETLIST_SCHEMA,)
     )
@@ -390,17 +398,20 @@ def read_vcu118_bitstream_metadata(project_root: Path) -> dict[str, Any] | None:
 
 
 def _split_riscv_isa_string(isa: str) -> list[str]:
-    """Split a ``riscv,isa`` string into lowercase extension tokens."""
+    """Split a ``riscv,isa`` string into lowercase extension names without versions.
+
+    A name starting with z, s or x runs to the next underscore, with or without
+    an underscore before it. Any other letter is a single-letter extension.
+    """
     text = isa.strip().lower()
-    if not text:
-        return []
-    head, *multi = text.split("_")
-    single: list[str] = []
     for prefix in ("rv64", "rv32", "rv128"):
-        if head.startswith(prefix):
-            single = list(head[len(prefix) :])
+        if text.startswith(prefix):
+            text = text[len(prefix) :]
             break
-    return [*single, *(tok for tok in multi if tok)]
+    else:
+        # Without a base prefix, the first run of letters names no extension.
+        text = text.partition("_")[2]
+    return [_ISA_VERSION_RE.sub("", name) for name in _ISA_NAME_RE.findall(text)]
 
 
 FDT_HEADER_BYTES = 40

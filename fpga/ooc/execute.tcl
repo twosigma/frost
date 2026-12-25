@@ -55,6 +55,37 @@ proc oq::issue {e r1 width} {
     if {$width == 256 && $n != 134} {route issue.changedPopulation}
     if {$n == 0} {error "empty issue inventory"}
 }
+# Report whether an option's registers are in the netlist. They must be there
+# when the case turns the option on, and absent when it turns the option off.
+# Without a request, the source default decides.
+proc oq::built {option base} {
+    variable copies
+    set found [expr {[llength [find C [format {%s_reg%s} $base $copies]]] > 0}]
+    if {[dict exists $::cfg $option] && [dict get $::cfg $option] != $found} {
+        error "$option is [dict get $::cfg $option] but registers found is $found"
+    }
+    return $found
+}
+# Time the executor's event registers and the registers that the options add.
+proc oq::fpOptions {e width} {
+    set f $e/u_fp_exec
+    if {[dict exists $::cfg has_vector_events]} {
+        foreach event {launch refill} {any fp.pmu.$event [pin [reg $f/pmu_${event}_q] D]}
+    }
+    # One copy enables each 32-bit slice of the three source snapshots.
+    set due [format {%s/g_snapshot[./]g_bank\[%%s\][./]g_slice\[%%s\][./]due_local_q} $f]
+    set every [format $due {[0-9]+} {[0-9]+}]
+    if {[built rolling $every]} {
+        for {set r 0} {$r < 3} {incr r} {
+            for {set b 0} {$b < $width / 32} {incr b} {
+                any rolling.due.$r.$b [pin [reg [format $due $r $b]] D]
+            }
+        }
+        countIs rolling.due [reg $every] [expr {3 * $width / 32}]
+    }
+    set grant [format {%s/gen_pair_ports[./]fp_rd_grant_q} $e]
+    if {[built dot_pair $grant]} {any vector.pair.grant [pin [reg $grant] D]}
+}
 proc oq::execute {v width} {
     set e $v/u_engine
     set f $e/u_fp_exec
@@ -85,6 +116,7 @@ proc oq::execute {v width} {
     distinct {*}$all
     countIs fp85 $all 85
     issue $e $r1 $width
+    fpOptions $e $width
     bits head.seq_wr_mask $e/seq_wr_mask_q D 8 $head
     set last [pin [reg $e/seq_on_last_q] D]
     any seq_on_last.all $last

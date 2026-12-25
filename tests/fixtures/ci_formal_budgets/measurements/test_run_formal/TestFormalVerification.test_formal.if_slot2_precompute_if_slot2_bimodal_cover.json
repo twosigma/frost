@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_bimodal_cover]": {
+    "seconds": 51.94,
+    "source": "local-slot2-bimodal",
+    "memory_peak_bytes": 360515175,
+    "memory_source": "local-slot2-bimodal-peaks"
+  }
+}

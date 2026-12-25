@@ -88,7 +88,8 @@ module rs_mem_broadcast_formal #(
         .FORMAL_STANDALONE_ENV(1'b0),
         .TRUST_DISPATCH_VALID(1'b1),
         .B2B_WAKEUP(1'b1),
-        .B2B_EXTERNAL_LANES(1'b1)
+        .B2B_EXTERNAL_LANES(1'b1),
+        .TRACK_FP_STORE(1'b1)
     ) dut (
         .o_full(),
         .o_full_for_2(),
@@ -115,6 +116,7 @@ module rs_mem_broadcast_formal #(
         .o_pre_issue_needs_lq(),
         .o_empty(),
         .o_count(),
+        .o_has_fp_store(),
         .o_head_query_in_rs(),
         .o_head_query_rs_ready(),
         .o_head_query_in_stage2(),
@@ -131,6 +133,7 @@ module rs_mem_broadcast_formal #(
   // verilog_format: off
   wire control_equal =
       `MEM_RS_SAME(rs_valid) && `MEM_RS_SAME(count) &&
+      `MEM_RS_SAME(gen_fp_store_track.fp_store_q) &&
       `MEM_RS_SAME(dispatch_full_q) && `MEM_RS_SAME(dispatch_full_for_2_q) &&
       `MEM_RS_SAME(rs_src1_ready) && `MEM_RS_SAME(rs_src2_ready) &&
       `MEM_RS_SAME(rs_use_imm) && `MEM_RS_SAME(perf_two_ready_one_issued_q) &&
@@ -258,6 +261,7 @@ module rs_mem_broadcast_formal #(
     assert (`MEM_RS_SAME(o_pre_issue_needs_lq));
     assert (`MEM_RS_SAME(o_empty));
     assert (`MEM_RS_SAME(o_count));
+    assert (`MEM_RS_SAME(o_has_fp_store));
     assert (`MEM_RS_SAME(o_head_query_in_rs));
     assert (`MEM_RS_SAME(o_head_query_rs_ready));
     assert (`MEM_RS_SAME(o_head_query_in_stage2));

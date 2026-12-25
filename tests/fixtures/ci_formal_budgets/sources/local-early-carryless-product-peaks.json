@@ -1,0 +1,5 @@
+{
+  "local-early-carryless-product-peaks": {
+    "description": "Peaks of one passing run of each task in the frost:verilator-5.054 container (image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78) on 2026-12-23, on the change that adds the tasks. Each value is the largest sampled resident memory of the task's own process tree (0.2 s samples) plus the 20 percent margin for such samples. Up to four proofs ran at a time."
+  }
+}

@@ -37,6 +37,7 @@ class Mutation:
     original: str
     changed: str
     assertions: tuple[str, ...]
+    task: str = "bmc"
 
 
 MUTATIONS = {
@@ -74,6 +75,30 @@ MUTATIONS = {
         "if (i_reset || sweep_active) begin\n      held_valid_q <= 1'b0;",
         ("p_held_select", "p_registers"),
     ),
+    "backing_clear_operand": Mutation(
+        "btb_invalidate_hold",
+        "if_stage.sv",
+        "assign backing_btb_clear = i_pipeline_ctrl.reset || btb_invalidate_active;",
+        "assign backing_btb_clear = i_pipeline_ctrl.reset;",
+        ("p_if_backing_clear_follows_invalidate",),
+        task="prove",
+    ),
+    # i_reset also starts a clear while the table is training or clearing. These
+    # two keep state across it that a clear from an idle table would not show.
+    "backing_restart_b_valid": Mutation(
+        "backing_btb_twin",
+        "backing_btb.sv",
+        "b_valid      <= a_valid && !i_reset;",
+        "b_valid      <= a_valid;",
+        ("p_registers",),
+    ),
+    "backing_restart_image_index": Mutation(
+        "backing_btb_twin",
+        "backing_btb.sv",
+        "image_write_idx_q[1] <= '1;",
+        "image_write_idx_q[1] <= image_write_idx_q[1];",
+        ("p_registers",),
+    ),
     "direction_history": Mutation(
         "pd_history_twin",
         "tage_history.sv",
@@ -93,6 +118,112 @@ MUTATIONS = {
             "p_pd_redirect_target",
             "p_write_data",
         ),
+    ),
+    "halfword_precompute": Mutation(
+        "if_slot2_precompute",
+        "if_stage.sv",
+        # Slot 2 must use its own halfword's match, not the lower halfword's.
+        "s2_tage_pv_p2[1][s2_tage_half_p2] :\n      s2_tage_pv_p2[0][s2_tage_half_p2];",
+        "s2_tage_pv_p2[1][0] :\n      s2_tage_pv_p2[0][0];",
+        ("f_if_slot2_tage_valid_exact",),
+        task="if_slot2_halfword_bmc",
+    ),
+    "halfword_miss_tag": Mutation(
+        "if_slot2_precompute",
+        "if_stage.sv",
+        # A table that missed also needs the halfword's key, for allocation.
+        "result.tag[t] = word.tag[t] ^ riscv_pkg::TageTagBits'(half);",
+        "result.tag[t] = word.tag[t] ^\n"
+        "          riscv_pkg::TageTagBits'(half && word.hit[half][t]);",
+        ("f_if_slot1_tage_lookup_exact", "f_if_slot2_tage_lookup_exact"),
+        task="if_slot2_halfword_bmc",
+    ),
+    "halfword_double_key": Mutation(
+        "if_slot2_precompute",
+        "if_stage.sv",
+        # A key applied twice cancels and leaves the lower halfword's tag.
+        "result.tag[t] = word.tag[t] ^ riscv_pkg::TageTagBits'(half);",
+        "result.tag[t] = word.tag[t] ^ riscv_pkg::TageTagBits'(half) ^\n"
+        "          riscv_pkg::TageTagBits'(half);",
+        ("f_if_slot1_tage_lookup_exact", "f_if_slot2_tage_lookup_exact"),
+        task="if_slot2_halfword_bmc",
+    ),
+    "pd_cold_return_refresh": Mutation(
+        "pd_backing_redirect",
+        "pd_stage.sv",
+        # A cold return refreshes a backing entry that it does not have.
+        "o_pd_backing_refresh = pd_backing_redirect_r || pd_backing_redirect_2_r;",
+        "o_pd_backing_refresh = pd_bc_redirect_r || pd_bc_redirect_2_r;",
+        ("p_pd_cold_owner_refreshes_no_entry",),
+        task="prove_cold_return",
+    ),
+    "pd_cold_return_unmasked": Mutation(
+        "pd_backing_redirect",
+        "pd_stage.sv",
+        # A cold return redirects while jump predictions are disabled.
+        "pd_cold_ok_r             <= i_jump_predict_ok && pd_ras_valid;",
+        "pd_cold_ok_r             <= pd_ras_valid;",
+        ("p_pd_cold_request_is_permitted",),
+        task="prove_cold_return",
+    ),
+    "pd_cold_return_kept_by_flush": Mutation(
+        "pd_backing_redirect",
+        "pd_stage.sv",
+        # The permission follows the packet, which a flush during a stall keeps.
+        "pd_itt_hit_r             <= 2'b00;\n"
+        "      pd_cold_ok_r             <= 1'b0;\n"
+        "    end else if (!i_pipeline_ctrl.stall) begin",
+        "pd_itt_hit_r             <= 2'b00;\n"
+        "      if (!i_pipeline_ctrl.stall) pd_cold_ok_r <= i_jump_predict_ok && pd_ras_valid;\n"
+        "    end else if (!i_pipeline_ctrl.stall) begin",
+        ("p_pd_cold_request_is_permitted",),
+        task="prove_cold_return",
+    ),
+    "pd_cold_return_over_backing_hit": Mutation(
+        "pd_backing_redirect",
+        "pd_stage.sv",
+        # A backing entry of the other size does not block a slot-1 cold return.
+        "!o_from_pd_to_id.btb_predicted_taken && !pd_backing_hit_r[0];",
+        "!o_from_pd_to_id.btb_predicted_taken;",
+        ("p_pd_cold_request_has_no_backing_hit",),
+        task="prove_cold_return",
+    ),
+    "slot2_bimodal_gate": Mutation(
+        "pd_history_twin",
+        "pd_stage.sv",
+        # The default build must ignore slot 2's bimodal bit.
+        "assign pd_dir_taken_2_raw_next = i_from_if_to_pd_2.tage_valid ?\n"
+        "      i_from_if_to_pd_2.tage_taken : "
+        "(SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken);",
+        "assign pd_dir_taken_2_raw_next = i_from_if_to_pd_2.tage_valid ?\n"
+        "      i_from_if_to_pd_2.tage_taken : i_from_if_to_pd_2.bp_dir_taken;",
+        (
+            "p_pd_redirect",
+            "p_pd_redirect_slot2",
+            "p_pd_redirect_taken",
+            "p_pd_redirect_target",
+        ),
+    ),
+    "slot2_bimodal_veto": Mutation(
+        "pd_id_slot2_redirect",
+        "pd_stage.sv",
+        # A tagged not-taken prediction must beat the bimodal bit.
+        "assign pd_dir_taken_2_raw_next = i_from_if_to_pd_2.tage_valid ?\n"
+        "      i_from_if_to_pd_2.tage_taken : "
+        "(SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken);",
+        "assign pd_dir_taken_2_raw_next = i_from_if_to_pd_2.tage_taken ||\n"
+        "      (SLOT2_BIMODAL && i_from_if_to_pd_2.bp_dir_taken);",
+        ("p_formal_slot2_bimodal_sets_raw_taken",),
+        task="pd_id_slot2_bimodal_bmc",
+    ),
+    "slot2_bimodal_select": Mutation(
+        "if_slot2_precompute",
+        "if_stage.sv",
+        # Slot 2's bit comes from the halfword after slot 1, not from a fixed one.
+        "(s1_comp ? view1.bp_dir_taken : view2.bp_dir_taken);",
+        "(s1_comp ? view2.bp_dir_taken : view1.bp_dir_taken);",
+        ("f_if_slot2_bimodal_exact",),
+        task="if_slot2_bimodal_bmc",
     ),
 }
 
@@ -117,7 +248,7 @@ def test_predictor_rejects_difference(tmp_path: Path, case: str) -> None:
     logfile = tmp_path / "sby.log"
     with logfile.open("w", encoding="utf-8") as log:
         result = subprocess.run(
-            ["sby", "-f", "-d", str(run), proof.name, "bmc"],
+            ["sby", "-f", "-d", str(run), proof.name, mutation.task],
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,

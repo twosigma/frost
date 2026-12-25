@@ -39,11 +39,17 @@ from test_yosys_equivalence import (  # noqa: E402
 from slang_frontend import top_cases, UNROLL_LIMIT  # noqa: E402
 
 
-def prove(mutation=False, external_tage_fold=False):
-    """Prove the complete transition, including reset and inactive payloads."""
+def prove(mutation=False, external_tage_fold=False, btb_bits=8):
+    """Prove the complete transition, including reset and inactive payloads.
+
+    The reference fixes its fast BTB at 256 entries. btb_bits gives both sides
+    one index width: 8 for that size, 9 for 512 entries.
+    """
     name = "mutation" if mutation else "reference"
     if external_tage_fold:
         name += "_external_fold"
+    if btb_bits != 8:
+        name += f"_btb_{1 << btb_bits}"
     work = ROOT / "sim_build/fetch_pc_controls" / name
     work.mkdir(parents=True, exist_ok=True)
     (unit,) = next(
@@ -59,6 +65,12 @@ def prove(mutation=False, external_tage_fold=False):
             if kind == "gold"
             else (ROOT / IF).read_text()
         )
+        if kind == "gold":
+            before = "localparam int unsigned BtbIndexBits = 8;"
+            assert source.count(before) == 1
+            source = source.replace(before, before.replace("8", str(btb_bits)))
+            # The BTB and the PC controller both take their size from it.
+            assert source.count(".BTB_INDEX_BITS(BtbIndexBits),") == 2
         if kind == "gate" and mutation:
             before = "f1_req_q.btb_taken && f1_req_q.btb_is_span && !f1_btb_ok;"
             assert source.count(before) == 1
@@ -76,6 +88,7 @@ def prove(mutation=False, external_tage_fold=False):
                     "--top",
                     "if_stage",
                     f"-GUSE_EXTERNAL_TAGE_FOLD={int(external_tage_fold)}",
+                    *([] if kind == "gold" else [f"-GFAST_BTB_INDEX_BITS={btb_bits}"]),
                     "--no-synthesis-define",
                     "--no-proc",
                     "--best-effort-hierarchy",
@@ -113,6 +126,8 @@ def prove(mutation=False, external_tage_fold=False):
             json.loads((work / f"{kind}.json").read_text())["modules"]["if_stage"]
         )
     gold, gate = models
+    rows = [len(m["ports"]["u_fetch_btb_2w.i_pc_even_idx"]["bits"]) for m in models]
+    assert rows == [btb_bits - 1] * 2, f"fast BTB row index bits: {rows}"
     output_bits = check_interface(gold, gate)
     paired, free_gold, free_gate = paired_transition(gold, gate)
     assert free_gold == free_gate == 0, (free_gold, free_gate)
@@ -147,7 +162,10 @@ def prove(mutation=False, external_tage_fold=False):
         assert rc == 0 and not witness.exists(), tail
     result = dict(
         reference=REFERENCE,
-        parameters={"USE_EXTERNAL_TAGE_FOLD": int(external_tage_fold)},
+        parameters={
+            "USE_EXTERNAL_TAGE_FOLD": int(external_tage_fold),
+            "FAST_BTB_INDEX_BITS": btb_bits,
+        },
         source_sha256=hashes,
         paired_state_bits=paired,
         unmatched_gold=free_gold,
@@ -164,5 +182,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--mutation", action="store_true")
     parser.add_argument("--external-tage-fold", action="store_true")
+    parser.add_argument(
+        "--fast-btb-index-bits",
+        type=int,
+        choices=(8, 9),
+        default=8,
+        help="fast BTB size of both IFs: 8 for 256 entries, 9 for 512",
+    )
     args = parser.parse_args()
-    prove(args.mutation, args.external_tage_fold)
+    prove(args.mutation, args.external_tage_fold, args.fast_btb_index_bits)

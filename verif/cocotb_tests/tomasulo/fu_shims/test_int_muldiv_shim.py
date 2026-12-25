@@ -14,10 +14,11 @@
 
 """Integer multiply/divide shim tests.
 
-Full-width MUL takes 6 cycles; word and carry-less multipliers take 3. The
-radix-4 divider has three setup cycles and skips leading zero digit pairs.
-Its result stays valid until accepted. Issue a divide only while o_div_busy
-is low, as MUL_RS does.
+Full-width MUL takes 6 cycles and the word multiplier 3. The carry-less
+multiplier takes 3, or 2 when riscv_pkg::ClMulTwoStage is set. The radix-4
+divider has three setup cycles and skips leading zero digit pairs. Its result
+stays valid until accepted. Issue a divide only while o_div_busy is low, as
+MUL_RS does.
 
 Set FROST_TEST_SHORT_WORD_OPS=0 for a DUT built with SHORT_WORD_OPS=0, which
 runs MULW through the full-width multiplier.
@@ -38,7 +39,7 @@ from cocotb_tests.pipeline_timing import check_valid, pulse_train
 from config import XLEN
 
 from .fp_shim_interface import _parse_instr_op_enum
-from .int_muldiv_shim_interface import IntMulDivShimInterface
+from .int_muldiv_shim_interface import IntMulDivShimInterface, carryless_latency
 from models import alu_model
 
 CLOCK_PERIOD_NS = 10
@@ -51,12 +52,13 @@ MAX_LATENCY = 80
 DIV_LATENCY = XLEN // 2 + 2
 WORD_DIV_LATENCY = XLEN // 4 + 2
 SHORT_WORD_OPS = os.environ.get("FROST_TEST_SHORT_WORD_OPS", "1") == "1"
-WORD_MUL_LATENCY = 3 if SHORT_WORD_OPS else 6
+MUL_LATENCIES = {
+    **dict.fromkeys(("MUL", "MULH", "MULHSU", "MULHU"), 6),
+    "MULW": 3 if SHORT_WORD_OPS else 6,
+    **dict.fromkeys(("CLMUL", "CLMULH", "CLMULR"), carryless_latency()),
+}
 WORD_LATENCIES = (
-    ("MULW", WORD_MUL_LATENCY),
-    ("CLMUL", 3),
-    ("CLMULH", 3),
-    ("CLMULR", 3),
+    *((name, MUL_LATENCIES[name]) for name in ("MULW", "CLMUL", "CLMULH", "CLMULR")),
     ("DIVW", WORD_DIV_LATENCY),
     ("REMUW", WORD_DIV_LATENCY),
 )
@@ -1408,42 +1410,60 @@ async def test_word_latency_and_hold(dut: Any) -> None:
 
 @cocotb.test()
 async def test_word_completion_slot_collision(dut: Any) -> None:
-    """Short multiplies wait when they share a full-width multiply's completion cycle."""
+    """A short multiply waits exactly when an earlier one completes in its cycle.
+
+    Present a short multiply three, four and five cycles behind a full-width
+    one, and a carry-less multiply one and two cycles behind a MULW. Repeat with
+    the earlier multiply squashed a cycle before that, which frees its slot, and
+    in that same cycle, when the slot counts as taken.
+    """
     iface = await setup(dut)
-    for full, word, gap in (("MULH", "MULW", 3), ("MULHU", "CLMUL", 3)):
-        await iface.reset()
-        a, b = 0xFFFF_FFFF_8000_0005, 0x1234_5678_0000_0003
-        read = iface.read_mul_fu_complete
-        iface.drive_issue(True, 1, _op(full), a, b)
-        await iface.step()
-        iface.clear_issue()
-        for _ in range(gap - 1):
-            await iface.step()
-        # The RS holds its registered opcode even when ready masks valid.
-        iface.drive_issue(False, 2, _op(word), a, b)
-        await Timer(1, unit="ns")
-        assert iface.read_busy() == (SHORT_WORD_OPS or word == "CLMUL"), (
-            full,
-            word,
-            "wrong collision stall",
-        )
-        await iface.step()
-        assert not iface.read_busy(), (full, word, "collision did not clear")
-        iface.drive_issue(True, 2, _op(word), a, b)
-        await iface.step()
-        iface.clear_issue()
-        received = []
-        for _ in range(MAX_LATENCY):
-            result = read()
-            if result["valid"]:
-                name = full if result["tag"] == 1 else word
-                assert result["value"] == getattr(alu_model, name.lower())(a, b)
-                received.append(result["tag"])
-                iface.drive_mul_accepted()
-            else:
+    a, b = 0xFFFF_FFFF_8000_0005, 0x1234_5678_0000_0003
+    stalls = 0
+    for (first, second, gaps), squash in product(
+        (
+            ("MULH", "MULW", (3, 4, 5)),
+            ("MULHU", "CLMUL", (3, 4, 5)),
+            ("MULW", "CLMULH", (1, 2)),
+        ),
+        (None, -1, 0),
+    ):
+        for gap in gaps:
+            await iface.reset()
+            collides = MUL_LATENCIES[first] == gap + MUL_LATENCIES[second]
+            wait = int(collides and squash != -1)
+            stalls += wait
+            # The result FIFO adds a cycle after the product. The squashed
+            # multiply is the younger of the two.
+            expected = [(gap + wait + MUL_LATENCIES[second] + 1, 2, second)]
+            if squash is None:
+                expected.append((MUL_LATENCIES[first] + 1, 10, first))
+            received = []
+            for cycle in range(16):
+                iface.clear_issue()
+                iface.clear_partial_flush()
                 iface.clear_mul_accepted()
-            await iface.step()
-        assert received == [1, 2], (full, word, received)
+                result = iface.read_mul_fu_complete()
+                if result["valid"]:
+                    received.append((cycle, result["tag"], result["value"]))
+                    iface.drive_mul_accepted()
+                if cycle == 0:
+                    iface.drive_issue(True, 10, _op(first), a, b)
+                if squash is not None and cycle == gap + squash:
+                    iface.drive_partial_flush(flush_tag=5, head_tag=0)
+                if gap <= cycle <= gap + wait:
+                    # The RS holds its registered opcode even when ready masks valid.
+                    iface.drive_issue(False, 2, _op(second), a, b)
+                    await Timer(1, unit="ns")
+                    busy = iface.read_busy()
+                    assert busy == (cycle < gap + wait), (first, second, gap, squash)
+                    iface.drive_issue(not busy, 2, _op(second), a, b)
+                await iface.step()
+            assert received == [
+                (cycle, tag, getattr(alu_model, name.lower())(a, b))
+                for cycle, tag, name in sorted(expected)
+            ], (first, second, gap, squash)
+    assert stalls
 
 
 @cocotb.test()
@@ -1795,9 +1815,7 @@ async def test_exceptional_completion_races(dut: Any) -> None:
                 op = Operation(dividend, divisor, signed, width == 32, remainder)
                 steps = expected_steps(op, XLEN)
                 div_latency = steps + 2 if steps else 1
-                mul_latency = (
-                    WORD_MUL_LATENCY if mul == "MULW" else 3 if mul == "CLMULH" else 6
-                )
+                mul_latency = MUL_LATENCIES[mul]
                 assert div_latency != mul_latency  # one issue port
                 due = max(div_latency, mul_latency)
                 races = [("mul-first", 0), ("div-first", 0)]

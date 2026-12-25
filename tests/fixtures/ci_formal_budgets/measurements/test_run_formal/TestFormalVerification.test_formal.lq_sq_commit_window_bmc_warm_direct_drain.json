@@ -1,0 +1,22 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_sq_commit_window_bmc_warm_direct_drain]": {
+    "seconds": 177,
+    "source": "local-sq-commit-window-busy",
+    "memory_peak_bytes": 1951114036,
+    "memory_source": "local-sq-commit-window-peaks",
+    "observations": [
+      {
+        "seconds": 79,
+        "source": "local-sq-commit-window"
+      },
+      {
+        "seconds": 145,
+        "source": "local-sq-commit-window-post1185"
+      },
+      {
+        "seconds": 117,
+        "source": "local-write-buffer-exclusion-container"
+      }
+    ]
+  }
+}

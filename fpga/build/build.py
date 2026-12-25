@@ -54,6 +54,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sw" / "apps"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_reports import (  # noqa: E402
+    FP_SWITCHES,
     STEP_REPORT_PREFIX,
     X3_BASE_CLOCK,
     X3_NETLIST_CONFIG_NAME,
@@ -64,6 +65,8 @@ from build_reports import (  # noqa: E402
     is_reference_x3_netlist,
     read_x3_netlist_config,
     record_reports,
+    require_fp_switches,
+    selected_fp_switches,
 )
 from riscv_toolchain import default_riscv_prefix  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
@@ -1443,6 +1446,21 @@ def snapshot_x3_physopt(source_work: Path, build_dir: Path) -> bool:
         return False
 
 
+def require_rtl_reads_fp_switches(selected: Mapping[str, int]) -> None:
+    """Reject a non-default switch that the RTL packages of this checkout do not read.
+
+    Synthesis would ignore the define, and the netlist record would then name
+    hardware that the checkpoint does not have.
+    """
+    cpu = BOARD_DESIGN_DIR.parents[1] / "hw/rtl/cpu_and_mem/cpu"
+    for name, value in selected.items():
+        if value != FP_SWITCHES[name] and not any(
+            re.search(rf"^\s*`ifdef {name}\b", (cpu / package).read_text(), re.M)
+            for package in ("riscv_pkg.sv", "vector/vec_pkg.sv")
+        ):
+            raise ValueError(f"{name}={value} has no effect: this RTL does not read it")
+
+
 def require_x3_netlist_configuration(
     main_work: Path,
     cpu_clock_div: int,
@@ -1450,6 +1468,7 @@ def require_x3_netlist_configuration(
     normal_fetch_lines: int = 256,
     perf_counters: int | None = None,
     vector: bool = True,
+    fp_switches: Mapping[str, int] = FP_SWITCHES,
 ) -> dict[str, Any] | None:
     """Return the synthesis settings if they match all requested resume options."""
     try:
@@ -1469,6 +1488,7 @@ def require_x3_netlist_configuration(
                 if config["vector"]
                 else "the checkpoint omits the vector unit; pass --no-vector"
             )
+        require_fp_switches(config, fp_switches)
     except (OSError, ValueError) as error:
         print(
             f"Error: cannot resume X3 netlist configuration: {error}. "
@@ -1617,12 +1637,14 @@ def copy_results_to_main_work(
         # record the option needed to select compatible software.
         vector = os.environ.get("FROST_VECTOR", "1") != "0"
         perf_counters = int(os.environ.get("FROST_PERF_COUNTERS", "0") == "1")
+        fp_switches = selected_fp_switches(os.environ)
         (main_work / X3_NETLIST_CONFIG_NAME).write_text(
             json.dumps(
                 {
                     "schema": "x3_netlist_config_v5",
                     "perf_counters": perf_counters,
                     "vector": vector,
+                    "fp_switches": fp_switches,
                     "debug_ila": os.environ.get("FROST_DEBUG_ILA") == "1",
                     "normal_fetch_lines": int(
                         os.environ.get("FROST_NORMAL_FETCH_LINES", "256")
@@ -3156,6 +3178,7 @@ def run_step(
             ddr_capacity_log2_bytes=int(os.environ["FROST_DDR_CAPACITY_LOG2_BYTES"]),
             memory_link_stages=int(os.environ.get("FROST_MEMORY_LINK_STAGES", "0")),
             split_cluster_slr1=os.environ.get("FROST_SPLIT_CLUSTER_SLR1") == "1",
+            fp_switches=selected_fp_switches(os.environ),
         )
     if consumed_lineage is None and not finish_stage(
         main_work, board_name, step, checkpoint_name, work_dir, parent_identity
@@ -3623,6 +3646,17 @@ Behavior:
   * X3 includes the vector unit unless --no-vector omits it. A resume must give the
     same choice as the checkpoint, and such a build does not update the README
     utilization table.
+  * These environment variables select vector and floating-point hardware at
+    synthesis on both boards. Each is 0 or 1. FROST_VECTOR_ZVFH defaults to 1 and
+    the others to 0:
+      FROST_VEC_FP_ROLLING  FROST_DOT_FP_PAIR  FROST_ZFBFMIN
+      FROST_VECTOR_ZVFBFMIN  FROST_VECTOR_ZVFBFWMA  FROST_VECTOR_BF16_ROLLING
+      FROST_VECTOR_ZVFH  FROST_VEC_EARLY_LOAD  FROST_VEC_STRIDE_SPAN
+      FROST_VEC_FAST_TURN
+    Synthesis stops if the Vivado fileset defines a switch differently.
+    A resume must set the same values as the checkpoint. A value that this RTL
+    does not read is refused. A build with a non-default value does not update
+    the README utilization table.
   * X3 ignores --place-directive, --route-directive, and --second-route-directive.
     Use --directives for placement and --route-directives for both route stages.
     Router sweeps prefer passing setup, hold and pulse width before WNS/TNS.
@@ -3873,6 +3907,11 @@ Examples:
     if board_name != "x3" and args.normal_fetch_lines != 256:
         parser.error("--normal-fetch-lines is only supported for x3")
     os.environ["FROST_NORMAL_FETCH_LINES"] = str(args.normal_fetch_lines)
+    try:
+        fp_switches = selected_fp_switches(os.environ)
+        require_rtl_reads_fp_switches(fp_switches)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     script_dir = Path(__file__).parent.resolve()
     board_build = args.build_dir or script_dir / board_name
     main_work = board_build / "work"
@@ -3916,6 +3955,13 @@ Examples:
             parser.error(
                 "--split-cluster-slr1 setting conflicts with the synthesized VCU118 "
                 "checkpoint"
+            )
+        try:
+            require_fp_switches(netlist_cfg, fp_switches)
+        except ValueError as error:
+            parser.error(
+                f"cannot resume VCU118: {error}. "
+                "Use the checkpoint's configuration or restart synthesis."
             )
         args.vector = netlist_cfg["vector"]
         args.vlen = netlist_cfg["vlen"] or None
@@ -4020,6 +4066,7 @@ Examples:
             args.normal_fetch_lines,
             perf_counters=args.perf_counters,
             vector=args.vector is not False,
+            fp_switches=fp_switches,
         )
         if config is None:
             sys.exit(1)
@@ -4134,6 +4181,15 @@ Examples:
         print("# Profiling counters included (PERF_COUNTERS generic)")
     if board_name == "x3" and args.vector is False:
         print("# Vector unit omitted (--no-vector)")
+    if fp_switches != FP_SWITCHES:
+        print(
+            "# Vector and floating-point switches: "
+            + " ".join(
+                f"{name}={value}"
+                for name, value in fp_switches.items()
+                if value != FP_SWITCHES[name]
+            )
+        )
     if os.environ["FROST_DEBUG_ILA"] == "1":
         print("# Fetch ILA: FROST_DEBUG_FETCH_ILA mirrors + one ILA on main_clock")
     if vcu118_vector:

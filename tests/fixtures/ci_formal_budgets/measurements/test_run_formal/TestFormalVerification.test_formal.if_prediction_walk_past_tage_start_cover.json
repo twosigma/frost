@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_tage_start_cover]": {
+    "seconds": 59.78,
+    "source": "local-tage-halfword-key",
+    "memory_peak_bytes": 606835508,
+    "memory_source": "local-tage-halfword-key-peaks"
+  }
+}

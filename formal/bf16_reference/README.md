@@ -9,6 +9,25 @@ The decoder uses `baseline_rules::vector_fp_ok`. The five functions in
 the package, including the selected binary16 setting, and unchanged units
 are common inputs to the two sides. The default binary16 setting is one.
 
+The lane snapshot computes FP16 multiply-adds in a separate `vec_fma`. The
+production lane computes them in the pipeline it shares with FP32 and FP64, so
+a comparison with FP16 arithmetic in flight spans both units. The target
+`fp16_fma_fold_equiv` compares them directly.
+
+The induction tasks of `bf16_off_equiv` read `current_vec_fp_lane.sv` in place
+of the lane snapshot. It is the current lane without its BF16 additions, under
+the snapshot's module name, so its registers pair with the production lane's.
+It was derived from `hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv` of
+`0fad8a4a6c27ac727e6f0eea8426e6ca46775e67`. Apart from the header comment and
+the module name, three edits separate the two: `unit_depth` has no arm for
+kind 7, the BF16 converter and its signals are gone, and the result selection
+has no arm for kind 7.
+
+The induction offers any instruction. The shared pipeline and the separate
+FP16 unit answer a widening operation at SEW=8 differently. Dispatch rejects
+that reserved form, but this harness offers it. The bounded and cover tasks
+still read the snapshot.
+
 Keep the snapshots fixed when editing production logic. A comparison with
 the half switch off uses that same switch on both sides. The comparison
 observes valid data, flags, byte writes, tags and control, including recovery.

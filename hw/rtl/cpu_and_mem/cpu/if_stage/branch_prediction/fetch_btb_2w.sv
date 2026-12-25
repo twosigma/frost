@@ -17,7 +17,8 @@
 /*
  * Two-bank direct-mapped branch target buffer for decoupled 64-bit fetch
  * windows: 256 entries by default, split into even (PC[2]=0) and odd (PC[2]=1)
- * word banks of 128 entries each.
+ * word banks of 128 entries each. BTB_INDEX_BITS = 9 doubles both, so words
+ * 2 KiB apart share an entry instead of words 1 KiB apart.
  *
  * A single lookup inspects both adjacent words W = i_pc[XLEN-1:2] and W+1 in
  * parallel: the odd bank reads i_pc[BTB_INDEX_BITS+1:3] and the even bank
@@ -35,8 +36,11 @@
  *
  * Training updates one bank per cycle using parallel early and late counter
  * read-modify-write paths, using two-bit saturating-counter update
- * rules and 4-GiB target region restriction. Reset or i_invalidate_all clears
- * all valid bits synchronously.
+ * rules and 4-GiB target region restriction. A late update with
+ * i_late_update_keep_count installs an entry without strengthening it: a
+ * matching entry that predicts taken keeps its counter, and any other entry is
+ * written weakly taken. Reset or i_invalidate_all clears all valid bits
+ * synchronously.
  */
 module fetch_btb_2w #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
@@ -108,6 +112,9 @@ module fetch_btb_2w #(
     input logic            i_early_update_taken,
     input logic [XLEN-1:0] i_late_update_pc,
     input logic            i_late_update_taken,
+    // The late update installs a correct return. An entry that predicts taken
+    // keeps its counter, because a strong jump means repeated recovery.
+    input logic            i_late_update_keep_count = 1'b0,
 
     // Invalidate every entry (wins over same-cycle update)
     input logic i_invalidate_all
@@ -116,8 +123,8 @@ module fetch_btb_2w #(
   localparam int unsigned BankIndexBits = BTB_INDEX_BITS - 1;
   localparam int unsigned BankEntries = 1 << BankIndexBits;
   localparam int unsigned EvenDirBits = BIM_BITS - 2;
-  localparam int unsigned UpperTagBits = XLEN - BTB_INDEX_BITS - 2;  // PC[63:10] = 54b
-  localparam int unsigned TagBits = UpperTagBits + 1;  // {upper, PC[1]} = 55b
+  localparam int unsigned UpperTagBits = XLEN - BTB_INDEX_BITS - 2;  // PC[63:10] by default
+  localparam int unsigned TagBits = UpperTagBits + 1;  // {upper, PC[1]}
   localparam int unsigned TargetBits = riscv_pkg::PhysAddrBits;
   // {jump, target[TargetBits-1:1], target_even_dir_idx, target_is_cached, comp, call, ret}
   localparam int unsigned PayloadBits = (TargetBits - 1) + EvenDirBits + 5;
@@ -522,8 +529,10 @@ module fetch_btb_2w #(
   end
 
   always_comb begin
-    if (!late_tag_matches) begin
+    if (!late_tag_matches || (i_late_update_keep_count && !late_cnt_rd[1])) begin
       late_next_counter = i_late_update_taken ? WeaklyTaken : WeaklyNotTaken;
+    end else if (i_late_update_keep_count) begin
+      late_next_counter = late_cnt_rd;
     end else if (i_late_update_taken) begin
       late_next_counter = (late_cnt_rd == StronglyTaken) ? StronglyTaken : (late_cnt_rd + 2'b01);
     end else begin
@@ -554,12 +563,16 @@ module fetch_btb_2w #(
   logic [1:0] ref_cnt[2][BankEntries];
   logic [1:0] ref_next_cnt;
   logic ref_match;
+  logic ref_keep;
 
   assign ref_match = ref_valid[update_bank][update_idx] &&
       (ref_tag[update_bank][update_idx] == update_tag);
+  assign ref_keep = i_late_update_keep_count && !i_early_update_active;
   always_comb begin
-    if (!ref_match) begin
+    if (!ref_match || (ref_keep && !ref_cnt[update_bank][update_idx][1])) begin
       ref_next_cnt = i_update_taken ? WeaklyTaken : WeaklyNotTaken;
+    end else if (ref_keep) begin
+      ref_next_cnt = ref_cnt[update_bank][update_idx];
     end else if (i_update_taken) begin
       ref_next_cnt = (ref_cnt[update_bank][update_idx] == StronglyTaken) ?
           StronglyTaken : (ref_cnt[update_bank][update_idx] + 2'b01);

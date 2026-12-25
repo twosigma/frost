@@ -718,8 +718,9 @@ class _VectorHandle:
         return self._width
 
 
+@pytest.mark.parametrize("cold_return", [0, 1])
 def test_fefuzz_requires_each_activity_in_the_generated_code(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cold_return: int
 ) -> None:
     """Stalls, losing redirects and UART code cannot satisfy a seed's floors."""
     bench = importlib.import_module("cocotb_tests.test_real_program")
@@ -745,7 +746,11 @@ def test_fefuzz_requires_each_activity_in_the_generated_code(
         o_pd_backing_refresh=_Signal(),
         pd_dir_redirect_1_r=_Signal(),
         pd_dir_redirect_2_r=_Signal(),
+        pd_bc_redirect_r=_Signal(),
+        pd_bc_redirect_2_r=_Signal(),
+        COLD_RETURN=_Signal(),
     )
+    pd.COLD_RETURN.value = cold_return
     pc = SimpleNamespace(o_pc_update_en=_Signal(), o_npc_sel=_Signal())
     cpu = SimpleNamespace(
         pd_stage_inst=pd,
@@ -791,11 +796,15 @@ def test_fefuzz_requires_each_activity_in_the_generated_code(
     pd.pd_dir_redirect_2_r.value = 1
     activity.sample()
     pd.pd_dir_redirect_2_r.value = 0
+    pd.pd_bc_redirect_2_r.value = 1
+    if cold_return:
+        activity.sample()  # Without a refresh, no backing entry redirected.
     pd.o_pd_backing_refresh.value = 1
     activity.sample()
     pd.pd_itt_target_select_r.value = 1
     activity.sample()  # A same-slot indirect override wins over the backing hit.
-    assert list(activity.counts.values()) == [1] * 6
+    assert ("cold_return" in activity.counts) == bool(cold_return)
+    assert list(activity.counts.values()) == [1] * (6 + cold_return)
 
     output = "fefuzz seed 4 rounds 1 sig 1234 want 1234\n<<PASS>>\n"
     activity.verify(1, output)
@@ -806,6 +815,87 @@ def test_fefuzz_requires_each_activity_in_the_generated_code(
         with pytest.raises(AssertionError, match=rf"(?m)missing {name}$"):
             activity.verify(2, output)
         activity.counts[name] = 1
+
+
+class _Module:
+    """An RTL instance whose signals exist, at zero, once a check names them."""
+
+    def __init__(self, **children: Any) -> None:
+        vars(self).update(children)
+
+    def __getattr__(self, name: str) -> _Signal:
+        signal = _Signal()
+        setattr(self, name, signal)
+        return signal
+
+
+class _Awaitable:
+    """A trigger that suspends its coroutine once, or returns immediately."""
+
+    def __init__(self, suspends: bool) -> None:
+        self.suspends = suspends
+
+    def __await__(self) -> Iterator[None]:
+        if self.suspends:
+            yield
+
+
+@pytest.mark.parametrize("slot", [0, 1])
+def test_fast_btb_contract_attributes_overlapping_hits_to_ittage(
+    monkeypatch: pytest.MonkeyPatch, slot: int
+) -> None:
+    """After FENCE.I only the backing BTB is barred from the jump's old target."""
+    bench = importlib.import_module("cocotb_tests.test_real_program")
+    coverage_type = bench.FastBtbContractCoverage
+    buffer = 0x8000_0400
+    site, new, old = buffer + 4, buffer + 8, buffer + 12
+    symbols = dict.fromkeys(coverage_type._SYMBOLS, 0) | {"fbc_ddr_buf": buffer}
+    listing = "".join(f"{value:x} T {name}\n" for name, value in symbols.items())
+    monkeypatch.setattr(bench.subprocess, "check_output", lambda *a, **kw: listing)
+    monkeypatch.setattr(bench, "RisingEdge", lambda clock: _Awaitable(True))
+    monkeypatch.setattr(bench, "ReadOnly", lambda: _Awaitable(False))
+
+    def struct(layout: list[tuple[str, int]], **values: int) -> _VectorHandle:
+        width = sum(field_width for _, field_width in layout)
+        return _VectorHandle(width, packed_structs.pack_struct(layout, values))
+
+    layout = cpu_structs.IF_TO_PD_FIELDS
+    packets = [struct(layout, sel_nop=1), struct(layout, sel_nop=1)]
+    packets[slot] = struct(
+        layout, program_counter=site, effective_instr=coverage_type._JALR_T0_8
+    )
+    pd = _Module(i_from_if_to_pd=packets[0], i_from_if_to_pd_2=packets[1])
+    btb = SimpleNamespace(btb_valid=[[_Signal()] * 128] * 2)
+    cpu = _Module(
+        pd_stage_inst=pd,
+        if_stage_inst=_Module(u_fetch_btb_2w=btb, u_backing_btb=_Module()),
+        rob_commit_comb=struct(cpu_structs.COMMIT_FIELDS),
+        rob_commit_comb_2=struct(cpu_structs.COMMIT_FIELDS),
+    )
+    dut = _Module(
+        cpu_and_memory_subsystem=SimpleNamespace(
+            cpu=SimpleNamespace(hart=SimpleNamespace(cpu_inst=cpu))
+        )
+    )
+    dut.i_rst_n.value = 1
+    monitor = coverage_type(dut).run()
+
+    def sample(backing: int | None = None, indirect: int | None = None) -> None:
+        """Redirect from the slot's hits as PD does: ITTAGE's target wins."""
+        pd.pd_backing_redirect_r.value = int(backing is not None and slot == 0)
+        pd.pd_backing_redirect_2_r.value = int(backing is not None and slot == 1)
+        pd.pd_itt_target_select_r.value = int(indirect is not None)
+        chosen = backing if indirect is None else indirect
+        pd.o_pd_redirect_target.value = chosen or 0
+        monitor.send(None)
+
+    monitor.send(None)
+    sample()  # IF serves the rewritten JALR.
+    sample(backing=new)  # The jump has trained the backing BTB again.
+    sample(indirect=old)
+    sample(backing=new, indirect=old)
+    with pytest.raises(AssertionError, match="a cleared backing entry redirected PD"):
+        sample(backing=old)
 
 
 def test_packed_struct_reads_fields_through_the_whole_vector() -> None:

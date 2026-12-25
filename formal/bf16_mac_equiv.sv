@@ -36,6 +36,9 @@ module bf16_mac_equiv #(
   logic [4:0] latency, flags;
   logic [63:0] result, ref_result;
   riscv_pkg::fp_flags_t ref_flags;
+  logic copy_valid;
+  logic [63:0] copy_result;
+  riscv_pkg::fp_flags_t copy_flags;
   answer_t expected[9], delayed;
   logic [31:0] x, y, z;
   logic [2:0] mode;
@@ -80,10 +83,17 @@ module bf16_mac_equiv #(
       .i_src1({32'hffffffff, x}),
       .i_src2({32'hffffffff, y}),
       .i_src3({32'hffffffff, z}),
-      .o_valid(ref_valid),
-      .o_result(ref_result),
-      .o_flags(ref_flags)
+      .o_valid(copy_valid),
+      .o_result(copy_result),
+      .o_flags(copy_flags)
   );
+  // With INDUCTION the reference is the lane's own pipeline instead of a second
+  // one. Assertions below check that every direct operation enters it with its
+  // operands unchanged. bf16_mac_pipe proves that the answer depends on nothing
+  // else, and bf16_mac_arith compares the answer with bf16_spec::mac.
+  assign ref_valid  = INDUCTION ? dut.u_fd_fma.u_pipe.o_valid && !legacy[16] : copy_valid;
+  assign ref_result = INDUCTION ? dut.u_fd_fma.u_pipe.o_result : copy_result;
+  assign ref_flags  = INDUCTION ? dut.u_fd_fma.u_pipe.o_flags : copy_flags;
 
   always_comb begin
     if (!past_valid) assume (rst);
@@ -111,7 +121,7 @@ module bf16_mac_equiv #(
       assert (done == (direct[8] || legacy[17]));
       if (direct[8]) begin
         assert ({result, flags} == {32'b0, delayed});
-        assert (delayed == expected[8]);
+        if (!INDUCTION) assert (delayed == expected[8]);
       end
       if (legacy[17]) assert ({result, flags} == {64'h40400000, 5'd0});
       cover (valid && !wide && !ready && predicted);
@@ -152,19 +162,27 @@ module bf16_mac_equiv #(
         if (dut.entry_valid_q)
           assert (dut.entry_kind_q == 0 && dut.entry_dw_q == 2 &&
               dut.entry_aw_q == (legacy[0] ? 1 : 2) && dut.entry_bw_q == dut.entry_aw_q);
-        assert (dut.wide_valid_q == legacy[9:1]);
+        // This interface offers no FP16 operation to share the pipeline.
+        assert (dut.wide_valid_q == legacy[9:1] && dut.half_valid_q == 0);
         assert (dut.select_valid_q == booked && selectors_match);
         // A widening conversion can already be in flight at the start
         // of induction. Check the exact operands where the paths join.
         if (legacy[9])
           assert (dut.fma_start && dut.fma_dw == 2 && dut.fma_op == 0 &&
-              !dut.fma_neg_prod && !dut.fma_neg_add && dut.wide_a_narrow_q[8] &&
-              dut.wide_aw_q[8] == 1 && dut.f2f_f[1][2] == 0 && dut.widen_b_flags[2] == 0 &&
-              !dut.b_nv && dut.wide_nv_q == 0 &&
+              !dut.fma_neg_prod && !dut.fma_neg_add && !dut.wide_a_nv_q &&
+              !dut.wide_b_nv_q && dut.wide_nv_q == 0 &&
               dut.fma_a == 64'h3f800000 && dut.fma_b == 64'h40000000 && dut.fma_c == 64'h3f800000);
-        // No iterative unit can have an older result pending.
-        assert (&dut.div_ready[3:1] && &dut.estimate_ready[3:1] && !(|dut.div_v) &&
-            !(|dut.estimate_v));
+        // No iterative unit is running or has a result pending. Their ready
+        // bits do not show this: a unit is ready for every format it is not
+        // running, so all three bits are also high for an unused format code.
+        assert (dut.u_div.state == 0 && dut.u_estimate.state == 0 && !dut.div_v && !dut.estimate_v);
+        // The lane's pipeline gets the operands of a direct operation unchanged.
+        if (direct[0])
+          assert (dut.u_fd_fma.u_pipe.i_valid && dut.u_fd_fma.u_pipe.i_rm == mode &&
+                  dut.u_fd_fma.u_pipe.i_op == riscv_pkg::FMADD_S &&
+                  dut.u_fd_fma.u_pipe.i_src1 == {32'hffffffff, x} &&
+                  dut.u_fd_fma.u_pipe.i_src2 == {32'hffffffff, y} &&
+                  dut.u_fd_fma.u_pipe.i_src3 == {32'hffffffff, z});
       end
     end
   end

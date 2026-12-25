@@ -19,7 +19,7 @@
 # last word of the window takes commands and never reaches the BRAM. Any write
 # in the window puts the CPU in reset, and only load_complete_key written to
 # load_command_address lets it run. The address and key must match
-# boards/xilinx_frost_subsystem.sv.
+# boards/xilinx_bram_loader.sv.
 #
 # In an FPGA image whose window is only 256 KiB, a timer releases the CPU 2^27
 # CPU/4 cycles after the last write. The command address then selects the last

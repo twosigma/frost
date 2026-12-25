@@ -104,9 +104,18 @@ module eth10g_stop_fault_formal #(
         assert (watch_rx.challenge_q != $past(watch_rx.challenge_q));
     end
   end
+  // TX synchronizes the two registered fault bits separately. Only one may
+  // change per RX edge, and both clear only after a healthy RX sample. The
+  // link never reports both faults at once, but the inputs here are free.
+  wire local_q = startup.rx_local_fault_q;
+  wire remote_q = startup.rx_remote_fault_q;
   always_ff @(posedge rx) begin
-    if (sampled_rx && $past(rx_rst))
-      assert (startup.rx_local_fault_q && !startup.rx_remote_fault_q);
+    if (sampled_rx) begin
+      if ($past(rx_rst)) assert (local_q && (!remote_q || !$past(local_q)));
+      if (!$past(!rx_rst && local_fault && remote_fault))
+        assert (local_q == $past(local_q) || remote_q == $past(remote_q));
+      if (!local_q && !remote_q) assert (!$past(rx_rst || local_fault || remote_fault));
+    end
   end
   // Tag actual RX observations in this epoch. A reset-filled return or
   // an old high in the startup pipe supplies neither observation.

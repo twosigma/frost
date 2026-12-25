@@ -1,0 +1,49 @@
+# The reorder buffer never holds more than ReorderBufferDepth (32) entries. For
+# any live entry, at most 31 allocations are accepted behind it before it
+# retires or a flush.
+[tasks]
+prove_bound prove
+prove_requests prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 2
+prove: timeout 120
+cover: mode cover
+cover: depth 24
+cover: timeout 300
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --top reorder_buffer --single-unit -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv rob_occupancy_formal.sv
+hierarchy -top reorder_buffer
+script free_undefined.ys
+setattr -unset keep
+delete -output w:*
+prove: chformal -cover -remove
+cover: chformal -assert -remove
+# The occupancy bound assumes only the initial reset. The request rules of
+# dispatch belong to prove_requests and to the witnesses.
+prove_bound: chformal -assume -remove t:$check r:FLAVOR=assume %i c:*a_request c:*a_request_2 %u %i
+prove_bound: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*i_status_covers c:*i_status_covers_2 c:*p_accepted %u %u %i
+prep -top reorder_buffer -flatten
+prove_bound: select -assert-count 12 t:$check r:FLAVOR=assert %i
+prove_bound: select -assert-count 1 t:$check r:FLAVOR=assume %i
+prove_requests: select -assert-count 15 t:$check r:FLAVOR=assert %i
+prove_requests: select -assert-count 3 t:$check r:FLAVOR=assume %i
+cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 3 t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram_ohread.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/sfence_operand_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv
+rob_occupancy_formal.sv
+free_undefined.ys

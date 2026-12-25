@@ -216,18 +216,30 @@ async def timeout_and_run_loss(dut: Any) -> None:
     await clocks.complete_and_run()
 
     # Lose completion while TXOUTCLK is stopped. Lock must fall without
-    # another CPU edge as soon as the supervisor consumes the low sample.
+    # another CPU edge, on the free-running edge that clears the buffers.
     wiz.complete.value = 0
     wiz.calibrated.value = 0
     loss = clocks.cycle + 3
     await clocks.advance(1, enabled=True, run=True, stopped=True)
-    await clocks.advance(1, run=True, stopped=True)
-    await clocks.advance(PULSE, stopped=True)
+    await clocks.advance(1 + PULSE, stopped=True)
     assert clocks.ddr.sys_reset.value and not clocks.ddr.cpu_aresetn.value
     wiz.calibrated.value = 1
     await clocks.advance(1)
     await clocks.advance(2, enabled=True)
     await clocks.complete_and_run()
+
+    # Lose only the calibrated lock for a while. The buffers stop, so lock
+    # must fall with them although completion stays high. Both return on the
+    # same free-running edge without a reset request.
+    wiz.calibrated.value = 0
+    await clocks.advance(1, enabled=True, run=True)
+    await clocks.advance(4)
+    assert clocks.ddr.sys_reset.value and not clocks.ddr.cpu_aresetn.value
+    wiz.calibrated.value = 1
+    await clocks.advance(1)
+    await clocks.advance(160, enabled=True, run=True)
+    assert wiz.gtwiz_reset_tx_done_out.value and dut.cpu_clock_locked.value
+    assert not clocks.ddr.sys_reset.value and clocks.ddr.cpu_aresetn.value
 
     # A helper-only interruption leaves the calibrated buffers running.
     # It must still reset the fabric and require a new synchronized lock.

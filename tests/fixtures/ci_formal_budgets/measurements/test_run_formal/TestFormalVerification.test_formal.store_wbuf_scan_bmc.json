@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_scan_bmc]": {
+    "seconds": 12,
+    "source": "local-write-buffer-fill-veto",
+    "memory_peak_bytes": 222506189,
+    "memory_source": "local-write-buffer-fill-veto-peaks"
+  }
+}

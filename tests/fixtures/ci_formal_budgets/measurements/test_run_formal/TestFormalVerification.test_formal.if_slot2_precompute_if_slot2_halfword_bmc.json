@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_halfword_bmc]": {
+    "seconds": 44.13,
+    "source": "local-tage-halfword-key",
+    "memory_peak_bytes": 622308557,
+    "memory_source": "local-tage-halfword-key-peaks"
+  }
+}

@@ -1,0 +1,70 @@
+[tasks]
+place_bmc part_0 depth_507 model
+sum_bmc part_1 depth_1 model
+round_0_bmc part_2 depth_128 model
+round_128_bmc part_2 depth_128 model
+round_256_bmc part_2 depth_128 model
+round_384_bmc part_2 depth_123 model
+tail_product_0_bmc part_3 depth_256 model
+tail_product_256_bmc part_3 depth_251 model
+tail_addend_0_bmc part_4 depth_192 model
+tail_addend_192_bmc part_4 depth_179 model
+align_0_bmc depth_71 arith
+align_64_bmc depth_71 arith
+align_128_bmc depth_71 arith
+align_192_bmc depth_72 arith
+
+[options]
+mode bmc
+depth_1: depth 1
+depth_71: depth 71
+depth_72: depth 72
+depth_123: depth 123
+depth_128: depth 128
+depth_179: depth 179
+depth_192: depth 192
+depth_251: depth 251
+depth_256: depth 256
+depth_507: depth 507
+timeout 2400
+
+[engines]
+part_1: smtbmc boolector
+~part_1: abc bmc3
+
+[script]
+place_bmc: read_slang --single-unit --top bf16_mac_model_equiv -GPART=0 -GFIRST=0 bf16_spec.sv bf16_mac_model.sv
+sum_bmc: read_slang --single-unit --top bf16_mac_model_equiv -GPART=1 -GFIRST=0 bf16_spec.sv bf16_mac_model.sv
+round_0_bmc: read_slang --single-unit --top bf16_mac_model_equiv -GPART=2 -GFIRST=0 bf16_spec.sv bf16_mac_model.sv
+round_128_bmc: read_slang --single-unit --top bf16_mac_model_equiv -GPART=2 -GFIRST=128 bf16_spec.sv bf16_mac_model.sv
+round_256_bmc: read_slang --single-unit --top bf16_mac_model_equiv -GPART=2 -GFIRST=256 bf16_spec.sv bf16_mac_model.sv
+round_384_bmc: read_slang --single-unit --top bf16_mac_model_equiv -GPART=2 -GFIRST=384 bf16_spec.sv bf16_mac_model.sv
+tail_product_0_bmc: read_slang --single-unit --top bf16_mac_model_equiv -GPART=3 -GFIRST=0 bf16_spec.sv bf16_mac_model.sv
+tail_product_256_bmc: read_slang --single-unit --top bf16_mac_model_equiv -GPART=3 -GFIRST=256 bf16_spec.sv bf16_mac_model.sv
+tail_addend_0_bmc: read_slang --single-unit --top bf16_mac_model_equiv -GPART=4 -GFIRST=0 bf16_spec.sv bf16_mac_model.sv
+tail_addend_192_bmc: read_slang --single-unit --top bf16_mac_model_equiv -GPART=4 -GFIRST=192 bf16_spec.sv bf16_mac_model.sv
+align_0_bmc: read_slang --single-unit --top bf16_mac_arith -GFIRST=0 riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv bf16_spec.sv bf16_mac_model.sv
+align_64_bmc: read_slang --single-unit --top bf16_mac_arith -GFIRST=64 riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv bf16_spec.sv bf16_mac_model.sv
+align_128_bmc: read_slang --single-unit --top bf16_mac_arith -GFIRST=128 riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv bf16_spec.sv bf16_mac_model.sv
+align_192_bmc: read_slang --single-unit --top bf16_mac_arith -GFIRST=192 riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv bf16_spec.sv bf16_mac_model.sv
+model: hierarchy -top bf16_mac_model_equiv
+arith: hierarchy -top bf16_mac_arith
+script free_undefined.ys
+model: prep -top bf16_mac_model_equiv -flatten
+arith: prep -top bf16_mac_arith -flatten
+part_0: select -assert-count 6 t:$check r:FLAVOR=assert %i
+part_1: select -assert-count 2 t:$check r:FLAVOR=assert %i
+part_2: select -assert-count 1 t:$check r:FLAVOR=assert %i
+part_3: select -assert-count 1 t:$check r:FLAVOR=assert %i
+part_4: select -assert-count 1 t:$check r:FLAVOR=assert %i
+arith: select -assert-count 7 t:$check r:FLAVOR=assert %i
+memory_map -keepdc
+opt -fast -keepdc
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+bf16_spec.sv
+bf16_mac_model.sv
+free_undefined.ys

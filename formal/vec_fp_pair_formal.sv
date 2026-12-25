@@ -301,8 +301,8 @@ module vec_fp_pair_formal #(
       c_hold_pre : cover (dut.state == 5'd1 && deny_q);
       c_hold_word2 : cover (dut.state == 5'd5 && deny_q && grants_q == 3'd2);
       c_no_hold : cover (grants_q == 3'd4 && denied_q == 0);
-      c_three :
-      cover (dut.g_dot_pair.u_pair_queue.done_q - dut.g_dot_pair.u_pair_queue.head_q == 3'd3);
+      c_four :
+      cover (dut.g_dot_pair.u_pair_queue.done_q - dut.g_dot_pair.u_pair_queue.head_q == 3'd4);
       c_done_flags : cover (done_q && want_flags_q != 0 && denied_q > 8'd4);
       c_done_quiet : cover (done_q && want_flags_q == 0 && denied_q == 0);
       c_in_place : cover (done_q && vd[4:2] == vs2[4:2]);

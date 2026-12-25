@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = "frost-instructions-v1"
-PD_TIERS = {"none", "pd_direction", "pd_backing", "pd_ittage"}
+PD_TIERS = {"none", "pd_direction", "pd_backing", "pd_ittage", "pd_cold_return"}
 
 
 def integer(value: Any, name: str, maximum: int = (1 << 64) - 1) -> int:

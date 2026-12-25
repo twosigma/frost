@@ -14,6 +14,7 @@
 
 """MAC reset generation reuse through the actual clock-OK synchronizers."""
 
+import random
 from typing import Any
 
 import cocotb
@@ -135,13 +136,14 @@ async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
         await _queue_words(dut, tag=0x10, count=8)
         await FallingEdge(clk)
         clock.stop()
+        stalled = int(dut.o_mac_tx_tdata.value)
         ok.value = 0
         await ClockCycles(dut.i_clk, 8, FallingEdge)
         assert bit(dut.req) and not bit(dut.gen)
         assert int(dut.o_totals.value) == EVENT_TOTALS
         await _hard_reset(dut)
         assert bit(dut.req) and bit(dut.gen) and not bit(dut.clk_ok)
-        assert int(far.o_domain_rst.value) and bit(dut.applied_gen)
+        assert bit(dut.applied_gen)
         assert not bit(dut.applied_valid), "stale acknowledgement while clock stopped"
         assert not bit(dut.in_reset) and not bit(dut.o_ready)
 
@@ -154,7 +156,7 @@ async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
         core_edge, mac_edge = RisingEdge(dut.i_clk), RisingEdge(clk)
         core = mac = 0
         dropped = released = fresh = None
-        ready = 0
+        ready = isolated = 0
         while core < 80:
             edge = await First(core_edge, mac_edge)
             core += int(edge is core_edge)
@@ -164,19 +166,23 @@ async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
                 ok.value = 1
             req, gen = bit(dut.req), bit(dut.gen)
             valid, applied = bit(dut.applied_valid), bit(dut.applied_gen)
-            rst = int(far.o_domain_rst.value)
+            rst = int(far.o_isolate.value)
             if core <= 3 or (not req and dropped is None) or core == 80:
                 dut._log.info(
                     f"{domain} {phase} c{core} m{mac} ok={bit(dut.clk_ok)} "
                     f"req/gen={req}/{gen} valid/gen={valid}/{applied} "
-                    f"in_reset={bit(dut.in_reset)} rst={rst} ready={bit(dut.o_ready)}"
+                    f"in_reset={bit(dut.in_reset)} isolate={rst} ready={bit(dut.o_ready)}"
                 )
             assert gen and (dropped is None or not req)
             assert int(dut.o_totals.value) == 0, "counter jumped on clock return"
             assert not int(dut.m_axis_rx_tvalid.value), "old RX word"
-            # The stalled TX output register clears on its first local edge.
-            if domain != "tx" or mac:
-                assert not int(dut.o_mac_tx_tvalid.value), "old TX word"
+            # Isolation rises on the second edge of the returning clock. Until
+            # then the stalled TX output may only hold the word it stopped on.
+            isolated |= rst
+            assert isolated or mac < 2, "isolation late on clock return"
+            if int(dut.o_mac_tx_tvalid.value):
+                assert domain == "tx" and not isolated, "old TX word"
+                assert int(dut.o_mac_tx_tdata.value) == stalled, "TX word changed"
             if mac and valid and applied and fresh is None:
                 assert mac >= 8
                 fresh = mac
@@ -185,15 +191,53 @@ async def test_fresh_reset_ack_on_clock_return(dut: Any, domain: str) -> None:
                 dropped = mac
             if not int(far.req_arst.value) and released is None:
                 released = mac
-            if not rst:
+            if isolated and not rst:
                 assert released is not None and mac - released >= 8
             assert not ready or bit(dut.o_ready)
             ready = bit(dut.o_ready)
             if ready:
                 assert fresh is not None and not rst and not bit(dut.in_reset)
-        assert mac >= 32 and bit(dut.clk_ok) and not int(far.o_domain_rst.value)
+        assert mac >= 32 and bit(dut.clk_ok) and not int(far.o_isolate.value)
         assert ready and fresh is not None and dropped is not None and dropped >= fresh
         await _check_recovery(dut)
+
+
+@cocotb.test(timeout_time=20, timeout_unit="us")
+async def fault_status_changes_one_bit(dut: Any) -> None:
+    """Switch between link faults without a healthy value or two bits changing at once."""
+    for signal in dut:
+        if signal._name.startswith(("i_", "s_axis_")):
+            signal.value = 0
+    dut.m_axis_rx_tready.value = 0
+    dut.i_tx_clk_ok.value = dut.i_rx_clk_ok.value = 1
+    for pin, period in (
+        (dut.i_clk, CORE_PS),
+        (dut.i_tx_clk, MAC_PS),
+        (dut.i_rx_clk, 6210),
+    ):
+        Clock(pin, period, unit="ps").start(start_high=False)
+    await _hard_reset(dut)
+    rng = random.Random(13)
+    fault = clear = 0  # Bit 0 is Local Fault, bit 1 Remote Fault.
+    bits = int(dut.rx_status_q.value) >> 2 & 3
+    assert bits == 0
+    switches = set()
+    for _ in range(600):
+        await FallingEdge(dut.i_rx_clk)
+        last, fault = fault, rng.choice((fault, 0, 1, 2))
+        dut.i_rx_local_fault.value = fault & 1
+        dut.i_rx_remote_fault.value = fault >> 1
+        await RisingEdge(dut.i_rx_clk)
+        await Timer(1, unit="ps")
+        old, bits = bits, int(dut.rx_status_q.value) >> 2 & 3
+        assert old ^ bits != 3, "both fault bits changed on one clock"
+        assert bits & fault == fault, "a present fault is missing"
+        clear = 0 if fault else clear + 1
+        assert clear < 2 or bits == 0, "a fault outlived its hold"
+        if last and fault and last != fault and old == last:
+            assert bits == 3
+            switches.add((last, fault))
+    assert switches == {(1, 2), (2, 1)}
 
 
 async def _start_pause(dut: Any) -> tuple[Clock, Clock, Clock]:

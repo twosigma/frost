@@ -1,9 +1,10 @@
 [tasks]
 pc_tage_events_prove
+pc_tage_events_btb_512_prove
 pc_tage_events_cover
 
 [options]
-pc_tage_events_prove: mode prove
+~pc_tage_events_cover: mode prove
 pc_tage_events_cover: mode cover
 depth 3
 
@@ -11,7 +12,8 @@ depth 3
 smtbmc boolector
 
 [script]
-read_slang --top pc_tage_events_formal --single-unit -DSYNTHESIS riscv_pkg.sv fetch_pc_decoupled.sv pc_tage_events_formal.sv
+~pc_tage_events_btb_512_prove: read_slang --top pc_tage_events_formal --single-unit -DSYNTHESIS riscv_pkg.sv fetch_pc_decoupled.sv pc_tage_events_formal.sv
+pc_tage_events_btb_512_prove: read_slang --top pc_tage_events_formal --single-unit -GBtbIndexBits=9 -DSYNTHESIS riscv_pkg.sv fetch_pc_decoupled.sv pc_tage_events_formal.sv
 hierarchy -top pc_tage_events_formal
 script free_undefined.ys
 setattr -unset keep
@@ -23,7 +25,7 @@ select -assert-count 10 t:$check r:FLAVOR=assert %i
 select -assert-count 16 t:$check r:FLAVOR=cover %i
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
-pc_tage_events_prove: chformal -cover -remove
+~pc_tage_events_cover: chformal -cover -remove
 pc_tage_events_cover: chformal -assert -remove
 
 [files]

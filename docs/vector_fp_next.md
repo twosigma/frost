@@ -33,9 +33,11 @@ never launch. Reset discards all valid markers.
 The shared-arithmetic and overlap checkpoints use lane 0 for sequential FP
 reductions with the existing rounding order and seed handling. A later change
 adds the dedicated FP32/FP64 ordered-sum adders with four or five stages and a
-four-to-five-cycle recurrence. FP16 sums still use lane 0's `vec_fma`, and
+four-to-five-cycle recurrence. FP16 sums still use lane 0's multiply-add, and
 min/max reductions use its `vec_fp_misc_multi`. See the
-[ordered accumulation notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md).
+[ordered accumulation notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md). Another
+later change moves FP16 multiply-adds from `vec_fma` into the shared pipeline at
+their original latency.
 
 Check the new adapter directly against SoftFloat at both widths, including
 mixed formats, signs, rounding modes, bubbles and reset, in addition to the

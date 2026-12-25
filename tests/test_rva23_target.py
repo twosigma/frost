@@ -28,6 +28,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "verif"))
 target = importlib.import_module("rva23")
 
 
+@pytest.fixture(autouse=True)
+def default_dot4_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ignore the caller's switch; the inventory describes the default build."""
+    monkeypatch.delenv("FROST_VECTOR_DOT4", raising=False)
+
+
 def test_target_agrees_with_build_and_verification() -> None:
     """The inventory, build, DT, PMAs and both runners describe one architecture."""
     assert target.check() == []

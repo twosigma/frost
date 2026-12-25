@@ -34,6 +34,7 @@ from .rat_model import (
     NUM_CHECKPOINTS,
     MASK32,
     MASK64,
+    MASK_RAS_TOS,
 )
 from .rat_interface import RATInterface
 
@@ -573,8 +574,8 @@ async def test_checkpoint_restore_ras_state(dut: Any) -> None:
 
     dut_if, model = await setup_test(dut)
 
-    ras_tos = 5
-    ras_valid_count = 7
+    ras_tos = MASK_RAS_TOS - 2
+    ras_valid_count = MASK_RAS_TOS + 1  # A full stack
     ras_top = 0xFEDC_BA98_7654_3210
     await dut_if.checkpoint_save(
         checkpoint_id=1,
@@ -1676,8 +1677,8 @@ async def test_random_checkpoint_operations(dut: Any) -> None:
             avail, slot_id = model.checkpoint_available()
             if avail:
                 branch_tag = random.randint(0, 31)
-                ras_tos = random.randint(0, 7)
-                ras_count = random.randint(0, 8)
+                ras_tos = random.randint(0, MASK_RAS_TOS)
+                ras_count = random.randint(0, MASK_RAS_TOS + 1)
                 ras_top = random.getrandbits(64)
                 dut_if.drive_checkpoint_save(
                     slot_id, branch_tag, ras_tos, ras_count, ras_top=ras_top

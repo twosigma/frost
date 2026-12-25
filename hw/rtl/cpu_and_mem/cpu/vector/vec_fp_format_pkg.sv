@@ -75,6 +75,12 @@ package vec_fp_format_pkg;
     endcase
   endfunction
 
+  // An FP16 element with its fields at the FP32 positions, the exponent
+  // zero-extended and the fraction left aligned.
+  function automatic logic [31:0] half_fields(input logic [15:0] bits);
+    half_fields = {bits[15], 3'b0, bits[14:0], 13'b0};
+  endfunction
+
   function automatic logic [63:0] canonical(input logic [1:0] fmt);
     canonical = fmt == 1 ? 64'h7e00 : fmt == 2 ? 64'h7fc00000 : 64'h7ff8000000000000;
   endfunction

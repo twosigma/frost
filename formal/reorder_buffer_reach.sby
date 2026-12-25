@@ -41,7 +41,7 @@ dispatch: chparam -set SLOT2_VALID_FROM_BUNDLE 1 -set VECTOR 1 -set REGISTERED_Q
 dispatch: hierarchy -top dispatch
 dispatch: script free_undefined.ys
 dispatch: prep -top dispatch
-dispatch: select -assert-count 13 t:$check r:FLAVOR=assert %i
+dispatch: select -assert-count 21 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

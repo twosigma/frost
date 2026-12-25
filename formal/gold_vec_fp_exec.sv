@@ -458,7 +458,7 @@ module gold_vec_fp_exec #(
     feedback_active_q <= !i_rst && feedback_d &&
         (ordered_continue ? ordered_next_active_q : active_q);
   end
-  vec_ordered_sum u_ordered_sum (
+  gold_vec_ordered_sum u_ordered_sum (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_valid(ordered_launch),

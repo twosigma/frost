@@ -378,13 +378,14 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         assert (gold.select_valid_q == dut.select_valid_q);
         for (int k = 0; k < 16; k++)
         if (gold.select_valid_q[k]) assert (gold.select_q[k] == dut.select_q[k]);
-        assert (gold.fma_start == dut.fma_start);
-        if (gold.fma_start) begin
+        // FP16 enters the design's multiply-add eight cycles later.
+        assert ((gold.fma_start && gold.fma_dw != 1) == (dut.fma_start && !dut.half_valid_q[7]));
+        if (gold.fma_start) assert (gold.fma_input_flags[3:0] == 0);
+        if (gold.fma_start && gold.fma_dw != 1) begin
           assert ({gold.fma_a, gold.fma_b, gold.fma_c, gold.fma_dw, gold.fma_op,
                    gold.fma_neg_prod, gold.fma_neg_add, gold.fma_rm} ==
                   {dut.fma_a, dut.fma_b, dut.fma_c, dut.fma_dw, dut.fma_op,
                    dut.fma_neg_prod, dut.fma_neg_add, dut.fma_rm});
-          assert (gold.fma_input_flags[3:0] == 0);
         end
         if (gv) assert ({gy, gf} == {dy, df});
         if (add_b[17]) assert (dv && dy == 32'h40000000 && df == 0);

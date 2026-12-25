@@ -160,6 +160,35 @@
             null,
             0
           ]
+        },
+        "rolling": {
+          "enum": [
+            null,
+            0,
+            1
+          ]
+        },
+        "dot_pair": {
+          "enum": [
+            null,
+            0,
+            1
+          ]
+        },
+        "bf16": {
+          "enum": [
+            null,
+            0,
+            1,
+            2
+          ]
+        },
+        "bf16_rolling": {
+          "enum": [
+            null,
+            0,
+            1
+          ]
         }
       },
       "required": [
@@ -198,6 +227,9 @@
         "has_pairing": {
           "type": "boolean"
         },
+        "has_deep_ras": {
+          "type": "boolean"
+        },
         "has_filter": {
           "type": "boolean"
         },
@@ -215,12 +247,22 @@
         },
         "has_uncached_pbmt": {
           "type": "boolean"
+        },
+        "has_rolling": {
+          "type": "boolean"
+        },
+        "has_dot_pair": {
+          "type": "boolean"
+        },
+        "has_bf16": {
+          "type": "boolean"
         }
       },
       "required": [
         "has_keys",
         "has_vector",
         "has_pairing",
+        "has_deep_ras",
         "has_filter",
         "has_overlap",
         "has_reset_hold",

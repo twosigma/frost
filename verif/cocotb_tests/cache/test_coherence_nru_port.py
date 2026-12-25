@@ -133,6 +133,28 @@ class NruPortArray:
             )
             await self.write_line(self.addr(1, way + 1), way, state=1, data=0x20 + way)
 
+    async def set_history(self, hot: int) -> None:
+        """Fill set 0 with old lines and hit only the ways in hot."""
+        await self.reset()
+        await self.populate_two_sets()
+        for way in range(self.ways):
+            if hot >> way & 1:
+                assert await self.lookup(self.addr(0, way + 1)) == (1, way, 3)
+
+    async def install(self, tag: int, touch: int) -> int:
+        """Miss on a tag of set 0, fill the selected way and return it."""
+        address = self.addr(0, tag)
+        hit, way, _ = await self.lookup(address, skip=False, no_bank=False)
+        assert hit == 0
+        await self.write_line(address, way, insert=1, touch=touch)
+        return way
+
+    async def history(self) -> int:
+        """Return set 0's NRU bits as a missing lookup reads them."""
+        hit, _, _ = await self.lookup(self.addr(0, 99))
+        assert hit == 0
+        return self.get("nru_q")
+
     async def check_way_nru_is_one(self, set_idx: int, way: int) -> None:
         """Verify way's NRU bit in set_idx is 1 via external victim selection."""
         if way < self.ways - 1:
@@ -323,3 +345,132 @@ async def promotion_after_hit_port_touch(dut: Any) -> None:
         assert await arr.lookup(arr.addr(0, 10)) == (0, 1, 3)
         _, victim, _ = await arr.lookup(arr.addr(0, 10), exclude=0b1010)
         assert victim == (2 if hit_set == 0 else 0)
+
+
+@cocotb.test()
+async def last_cold_promotion_keeps_history(dut: Any) -> None:
+    """Clear the other ways only when way 0 is the promoted last cold way."""
+    arr = NruPortArray(dut)
+    for way in range(arr.ways):
+        others = 0xF ^ (1 << way)
+        for touch, expected in ((1, 0xF if way else 0b0001), (0, others)):
+            await arr.set_history(others)
+            assert await arr.install(9, touch) == way
+            assert await arr.history() == expected
+            # With no hit-port traffic the next miss keeps the promoted line.
+            if touch:
+                assert await arr.install(10, touch=1) == (0 if way else 1)
+                assert await arr.history() == (0b0001 if way else 0b0011)
+
+
+@cocotb.test()
+async def hit_port_touch_outside_controller_history(dut: Any) -> None:
+    """Check the next miss after a touch that the controller's copy omits.
+
+    Set 0 holds tags 1 to 4 with history 1100, and a miss on tag 9 selects way 0.
+    A hit-port read of tag 2 writes way 1's bit on the lookup's read edge, the
+    tag-selection edge or the insertion edge. The controller's copy omits that
+    bit, so the promoted insertion clears nothing, the RAM holds 1111 and the
+    next miss replaces tag 9. The same read of set 1 leaves way 1 the victim.
+    """
+    arr = NruPortArray(dut)
+    new, later = arr.addr(0, 9), arr.addr(0, 10)
+
+    async def hit_port_read(set_idx: int) -> None:
+        """Read tag 2 on the hit port; it writes its bit two cycles later."""
+        assert arr.get("o_hp_ready")
+        await arr.drive(i_hp_valid=1, i_hp_addr=arr.addr(set_idx, 2))
+        await arr.tick()
+        await arr.drive(i_hp_valid=0)
+
+    for edge in ("lookup read", "tag selection", "insertion"):
+        for hit_set in (0, 1):
+            where = f"set {hit_set} touch on the {edge} edge"
+            await arr.set_history(0b1100)
+
+            # Miss on tag 9. The request is accepted on the lookup's read edge
+            # and the way is selected on the following edge.
+            if edge != "insertion":
+                await hit_port_read(hit_set)
+                if edge == "lookup read":
+                    await arr.tick()
+            assert arr.get("o_req_ready")
+            await arr.drive(
+                i_req_valid=1,
+                i_req_addr=new,
+                i_req_skip_data_on_hit=0,
+                i_req_no_bank=0,
+                i_resp_ready=1,
+            )
+            assert arr.get("o_hp_hit") == (edge == "lookup read"), where
+            await arr.tick()
+            await arr.drive(i_req_valid=0)
+            assert arr.get("o_hp_hit") == (edge == "tag selection"), where
+            for _ in range(16):
+                if arr.get("o_resp_valid"):
+                    break
+                await arr.tick()
+            assert arr.get("o_resp_valid"), where
+            assert (arr.get("o_resp_hit"), arr.get("o_resp_way")) == (0, 0), where
+            await arr.tick()
+            assert arr.get("nru_q") == 0b1100, where
+
+            if edge == "insertion":
+                await hit_port_read(hit_set)
+                await arr.tick()
+            assert arr.get("o_hp_hit") == (edge == "insertion"), where
+            assert arr.get("o_update_ready"), where
+            await arr.write_line(new, 0, insert=1, touch=1)
+            # The controller's copy predicts way 1 as the next victim.
+            assert arr.get("nru_q") == 0b1101, where
+
+            # The next miss reads the RAM.
+            victim = (0, 0, 3) if hit_set == 0 else (0, 1, 3)
+            assert await arr.lookup(later, skip=False, no_bank=False) == victim, where
+            assert arr.get("o_resp_addr") == (new if hit_set == 0 else arr.addr(0, 2))
+            assert arr.get("nru_q") == (0b1111 if hit_set == 0 else 0b1101), where
+
+
+@cocotb.test()
+async def aliased_streams_keep_their_lines(dut: Any) -> None:
+    """Let four streams reuse one set without replacing a line of the same pass.
+
+    This holds from the first pass for histories 0000, 1110 and 1111, and from
+    the second pass for every history.
+    """
+    arr = NruPortArray(dut)
+    for hot in range(1 << arr.ways):
+        await arr.set_history(hot)
+        for tag in range(9, 25, 4):
+            ways = [await arr.install(tag + i, touch=1) for i in range(arr.ways)]
+            where = f"history {hot:04b}, tag {tag}: ways {ways}"
+            if hot in (0b0000, 0b1110, 0b1111):
+                assert ways == [0, 1, 2, 3], where
+            elif tag > 9:
+                assert len(set(ways)) == arr.ways, where
+
+
+@cocotb.test()
+async def evicting_lines_replace_every_old_line(dut: Any) -> None:
+    """Check CACHE_EVICTING_LINES (cache_evict.h) for every history and fill mix."""
+    arr = NruPortArray(dut)
+    # Measure each fill, followed by the hit that cache_touch_line guarantees.
+    step: dict[tuple[int, int], tuple[int, int]] = {}
+    for hot in range(1 << arr.ways):
+        for touch in (0, 1):
+            await arr.set_history(hot)
+            way = await arr.install(9, touch)
+            assert await arr.lookup(arr.addr(0, 9)) == (1, way, 3)
+            step[hot, touch] = way, await arr.history()
+    surviving = {(hot, old) for hot in range(1 << arr.ways) for old in range(arr.ways)}
+    fills = 0
+    while surviving:
+        fills += 1
+        assert fills < 2 * arr.ways, f"An old line survives {fills - 1} fills"
+        surviving = {
+            (after, old)
+            for hot, old in surviving
+            for way, after in (step[hot, 0], step[hot, 1])
+            if way != old
+        }
+    assert fills == 2 * arr.ways - 1

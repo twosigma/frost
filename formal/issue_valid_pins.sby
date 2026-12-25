@@ -16,7 +16,7 @@ read -sv -D SYNTHESIS riscv_pkg.sv cdb_arbiter.sv mem_wakeup_merge.sv tomasulo_w
 read -formal -sv issue_valid_pins.sv
 hierarchy -top issue_valid_side
 script free_undefined.ys
-select -assert-none c:u_mem_live_valid c:u_int_issue_valid_0 c:u_int_issue_valid_1
+select -assert-none c:u_mem_live_valid c:u_int_issue_valid_0 c:*u_int_issue_valid_1
 select -assert-count 2 c:u_int_issue_wakeup_merge t:*mem_wakeup_merge* %i
 delete t:commit_bus_pipeline t:dispatch_rs_router t:coherent_atomic_select t:lq_coherence_port t:sc_pending_unit
 delete t:reorder_buffer t:register_alias_table t:reservation_station t:int_alu_shim t:fu_cdb_adapter t:int_muldiv_shim
@@ -37,7 +37,7 @@ select -assert-count 1 t:issue_valid_side
 select -assert-count 2 c:u_int_issue_wakeup_merge t:*mem_wakeup_merge* %i
 select -assert-count 2 c:u_mem_live_valid t:*LUT4* %i
 select -assert-count 2 c:u_int_issue_valid_0 t:*LUT3* %i
-select -assert-count 2 c:u_int_issue_valid_1 t:*LUT4* %i
+select -assert-count 2 c:*u_int_issue_valid_1 t:*LUT4* %i
 delete t:commit_bus_pipeline t:dispatch_rs_router t:coherent_atomic_select t:lq_coherence_port t:sc_pending_unit
 delete t:reorder_buffer t:register_alias_table t:reservation_station t:int_alu_shim t:fu_cdb_adapter t:int_muldiv_shim
 delete t:load_queue t:store_queue t:sq_early_addr_pipeline t:dmmu t:sdp_dist_ram t:fp_shim t:tomasulo_perf_counters

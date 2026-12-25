@@ -244,6 +244,7 @@ through the configured VLEN.
 | **Zvkg**         | Vector GCM/GMAC carry-less multiply-accumulate (`vghsh.vv`, `vgmul.vv`) |
 | **Zvkt**         | Data-independent execution latency for the Zvkt vector instructions |
 | **Zvkn, Zvknc, Zvkng** | Vector NIST cryptography suites (`Zvkn` = `Zvkned` + `Zvknhb` + `Zvkb` + `Zvkt`, `Zvknc` = `Zvkn` + `Zvbc`, `Zvkng` = `Zvkn` + `Zvkg`) |
+| **Zvqdotq, Zvdot4a8i** | Vector packed 4x8-bit integer dot products with 32-bit accumulation, SEW 32 (`vdot4a*`, also named `vqdot*`); unratified, with Zvdot4a8i the current draft name |
 | **Zicsr**        | CSR access instructions                        |
 | **Zicntr**       | Base counters (cycle, time, instret)           |
 | **Zihpm**        | Performance counters `hpmcounter3`-`10`, gated by `mcounteren`/`scounteren` |
@@ -276,6 +277,57 @@ through the configured VLEN.
 | **Zic64b, Ziccif, Ziccrse, Ziccamoa, Zicclsm, Za64rs, Zkt, Ssccptr, Sstvecd, Sscounterenw** | RVA22 profile properties: 64-byte cache blocks, instruction fetch, LR/SC, AMOs and misaligned loads and stores in cached memory (performed in hardware by default on the X3 and VCU118), reservation sets of at most 64 bytes, data-independent latency for the Zkt instructions, page-table walks of cached memory, direct-mode `stvec`, and a writable `scounteren` bit for each counter that is not read-only zero |
 | **User Mode**    | U-mode privilege and system calls |
 
+### Profile Strings
+
+With default feature switches, these `-march` strings name the ISA of the X3
+and of the VCU118 `--vector` build with VLEN 256 or 512. The user string holds
+on both, and the supervisor strings hold on the X3. They state what the core
+implements; a [verification target](verif/README.md#non-h-rva23-target) tracks
+their qualification on the X3. Using these profile names without experimental
+switches takes GCC 16 or Clang 20 or later. An older compiler needs the
+extensions spelled out, starting from `rv64imafdcv`, and has to recognize each
+of them.
+
+The defaults include
+[`FROST_VECTOR_ZVFH=1`](fpga/README.md#vector-and-floating-point-switches),
+hardware [misaligned access](fpga/README.md#misaligned-accesses) on the VCU118
+and the RTL setting `FROST_VECTOR_DOT4=1` for the packed dot products, which
+no string includes. With `FROST_VECTOR_ZVFH=0`, which removes full `Zvfh` and
+keeps `Zvfhmin`, none of the three strings applies unchanged.
+
+```text
+# User mode
+-march=rva23u64_zvl256b_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc
+
+# Supervisor mode, Clang
+-march=rvb23s64_v_zvl256b_zvfh_zvbb_zvbc_zvkng_zvknc_zfhmin_zbc_zbkb_zbkc_smaia_ssaia_smstateen_ssstateen_ssnpm_supm_svvptc
+
+# Supervisor mode, GCC
+-march=rvb23s64_v_zvl256b_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc_smaia_ssaia_smstateen_ssstateen_ssnpm_svvptc
+```
+
+User mode is RVA23U64, which includes V, `Zvfhmin`, `Zvbb`, `Zvkt`, `Zfhmin`,
+`Zfa`, `Zicond`, `Zimop`, `Zcmop`, `Zcb`, `Zawrs`, `Zihintntl` and `Supm`. The
+suffixes add a VLEN of at least 256 bits (`Zvl256b`, which VLEN 256 and 512
+meet), vector half-precision arithmetic (`Zvfh`), vector carry-less
+multiplication (`Zvbc`), the `Zvkng` and `Zvknc` cryptography suites and scalar
+`Zbc`, `Zbkb` and `Zbkc`.
+
+Supervisor mode builds on RVB23S64 because RVA23S64 requires the hypervisor
+extension, which FROST does not implement. RVB23S64 leaves V, `Zvbb`,
+`Zfhmin`, `Supm`, `Ssnpm` and `Svvptc` optional, so the Clang string names
+them beside the user string's suffixes, with AIA (`Smaia`, `Ssaia`) and state
+enables (`Smstateen`, `Ssstateen`). GCC 16's `rvb23s64` includes `Zfhmin`,
+`Zvbb` and `Supm` beyond the profile and GCC rejects a repeated extension, so
+the GCC string leaves those three out.
+
+RVB23S64 also includes `Svpbmt`, which needs an uncached alias of DDR. The
+VCU118's 2 GiB map has none, so the supervisor strings do not hold there. An
+alias above 4 GiB, which needs a physical address wider than 32 bits, is
+[in progress](ROADMAP.md#single-hart-performance-closure-and-profiles). The X3
+`--no-vector` build and the scalar VCU118 build have no vector unit and meet
+none of the strings.
+
 ### Microarchitecture
 
 - Tomasulo out-of-order execution with two-wide decode, rename, and commit, a
@@ -296,7 +348,7 @@ through the configured VLEN.
 - Branch prediction with a 256-entry BTB, a 1024-entry two-way backing BTB
   whose jump, call and return predictions redirect fetch from predecode, a
   bimodal and a tagged global direction-history predictor, a tagged
-  path-history indirect target predictor, and an 8-entry return stack. A
+  path-history indirect target predictor, and a 16-entry return stack. A
   mispredicted conditional branch or JALR redirects fetch and
   restores the rename tables the cycle after it resolves. A mispredicted JAL
   can recover early once older branches and JALRs resolve and the recovery

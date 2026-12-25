@@ -716,3 +716,43 @@ async def test_raw_slot2_training_pending_survives_early_recovery_until_service(
 
     await _advance_cycle(dut)
     assert not dut.o_correct_branch_commit_pending_2_raw.value
+
+
+@cocotb.test()
+async def test_correct_commits_capture_call_and_return_class(dut: Any) -> None:
+    """Each slot's capture carries its own jump's call and return class."""
+    await _setup_test(dut)
+    jump = {
+        "valid": True,
+        "branch_target": 0x9100,
+        "branch_taken": True,
+        "is_branch": True,
+        "is_jalr": True,
+    }
+    for call, ret in ((False, True), (True, False), (True, True), (False, False)):
+        _drive_commit(
+            dut, {**jump, "tag": 3, "pc": 0x9000, "is_call": call, "is_return": ret}
+        )
+        _drive_commit_2(
+            dut, {**jump, "tag": 4, "pc": 0x9004, "is_call": ret, "is_return": call}
+        )
+        dut.i_rob_commit_correct_branch_raw.value = 1
+        dut.i_rob_commit_correct_branch_2_raw.value = 1
+        await _advance_cycle(dut)
+        first = _read_correct_branch_commit_q(dut)
+        second = _read_correct_branch_commit_q_2(dut)
+        assert (first["pc"], first["is_call"], first["is_return"]) == (
+            0x9000,
+            call,
+            ret,
+        )
+        assert (second["pc"], second["is_call"], second["is_return"]) == (
+            0x9004,
+            ret,
+            call,
+        )
+        _clear_inputs(dut)
+        for _ in range(2):
+            await _advance_cycle(dut)
+        assert not dut.o_correct_branch_commit_pending.value
+        assert not dut.o_correct_branch_commit_pending_2_raw.value

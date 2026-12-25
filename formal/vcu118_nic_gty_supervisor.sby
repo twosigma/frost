@@ -16,7 +16,7 @@ prove: abc pdr
 cover: btor btormc
 
 [script]
-read_slang --top nic_gty_supervisor_formal --single-unit --no-synthesis-define -DFORMAL -DGTY_SUPERVISOR=vcu118_nic_gty_supervisor nic_pkg.sv cdc_sync.sv vcu118_nic_gty.sv nic_gty_supervisor_formal.sv
+read_slang --top nic_gty_supervisor_formal --single-unit --no-synthesis-define -DFORMAL -DGTY_SUPERVISOR=vcu118_nic_gty_supervisor nic_pkg.sv cdc_sync.sv cdc_reset_sync.sv vcu118_nic_gty.sv nic_gty_supervisor_formal.sv
 hierarchy -check -top nic_gty_supervisor_formal
 script free_undefined.ys
 prep -top nic_gty_supervisor_formal -flatten
@@ -27,6 +27,7 @@ select -assert-none t:$check r:FLAVOR=assume %i
 [files]
 ../hw/rtl/peripherals/nic/nic_pkg.sv
 ../hw/rtl/lib/cdc/cdc_sync.sv
+../hw/rtl/lib/cdc/cdc_reset_sync.sv
 ../boards/vcu118/vcu118_nic_gty.sv
 nic_gty_supervisor_formal.sv
 free_undefined.ys

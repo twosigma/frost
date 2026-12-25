@@ -19,7 +19,9 @@ configuration: RV64, one hart, VLEN 256, ELEN 64, hardware misalignment in
 RVA23U64 and RVA23S64 extension and option, its implementation status,
 enabling configuration, software advertisement, test sources and acceptance
 route. Ssstateen, with the Smstateen machine controls, is implemented for
-M/S/U. H and its dependent state remain excluded.
+M/S/U. H and its dependent state remain excluded. The architectural claims are
+the [profile strings](../README.md#profile-strings): RVA23U64 for user mode and
+RVB23S64 with options for supervisor mode.
 The checker derives its expected status from the CSR existence map. An
 implemented status records source evidence, not certification.
 
@@ -212,6 +214,7 @@ Sail model instead.
 | `models/` | Integer, floating-point, and memory models |
 | `encoders/` | Instruction encoders and operation tables |
 | `utils/` | Memory-access helpers, data types, struct packing, assertions |
+| [`smp/model/`](smp/model/README.md) | Explicit-state model of the coherence protocol for two harts, and the replay of packet logs against it |
 | [`testrig/`](testrig/README.md) | TestRIG support: RVFI-DII packets, the reset preamble, the Sail configuration, the A-extension test generator, and saved counterexamples |
 | `config.py` | Constants (`XLEN=64`) and configurable DUT signal paths |
 | `verification_types.py` | Shared `NewType` wrappers |

@@ -31,9 +31,9 @@
  * Dirty words are written in the background, so DMI need not wait for the
  * writer FIFO. The first halt waits for the park loop to be visible. Every
  * GO waits for a clean slice. GO and its target pass through a register.
- * Acknowledgement, module reset, core reset or fatal stop clears GO on that
- * clock edge. The command completes when the hart parks again. Exceptions
- * other than ebreak set cmderr 3.
+ * Acknowledgement, module reset, ndmreset, core reset or fatal stop clears GO
+ * on that clock edge. The command completes when the hart parks again.
+ * Exceptions other than ebreak set cmderr 3.
  * Unless haltreq is set in the same write, resumereq redirects a halted
  * hart to the resume word. dret leaves Debug Mode, then resumeack asserts.
  *
@@ -64,9 +64,13 @@
  * and it resets this module too, dmactive included. Debug Spec 0.13.2
  * section 3.2 resets the module only at power-up and while dmactive is 0; on
  * an FPGA these resets serve as power-up. A core-only reset aborts resumes
- * and commands awaiting GO acceptance (cmderr 4). An accepted command can
- * still finish on re-park after SYSRESET. i_power_on_rst synchronously
- * clears the DMI pending-request bit, which must survive system reset.
+ * and commands awaiting GO acceptance (cmderr 4). ndmreset does so while it
+ * is set, without waiting for i_core_in_reset, so a resumereq in the same
+ * write raises no GO. That write also leaves resumeack clear, unless haltreq
+ * suppresses the resume, even when an earlier resume completes on its edge.
+ * An accepted command can still finish on re-park after SYSRESET.
+ * i_power_on_rst synchronously clears the DMI pending-request bit, which
+ * must survive system reset.
  */
 module debug_module #(
     parameter int unsigned MEM_BYTE_ADDR_WIDTH = 18
@@ -202,8 +206,12 @@ module debug_module #(
   logic halted, unavail;
   // A fatally stopped hart cannot run Debug Mode code (commit and the front
   // end are held), so it reads as unavailable, also when it was already in
-  // Debug Mode, until the reset that clears the stop.
-  assign unavail = i_core_in_reset || i_hart_fatal_stop;
+  // Debug Mode, until the reset that clears the stop. ndmreset counts as
+  // core reset: with independent clocks i_core_in_reset follows it several
+  // clocks later. A request that has not reached GO by the ndmreset write
+  // never raises it. A GO that is due then can still read 1 for one clock;
+  // the next edge withdraws it and cancels a take on that edge.
+  assign unavail = i_core_in_reset || ndmreset_q || i_hart_fatal_stop;
   assign halted  = i_debug_mode && !unavail;
 
   // ---------------------------------------------------------------------------
@@ -241,6 +249,12 @@ module debug_module #(
   logic dmcontrol_write, dm_clear;
   assign dmcontrol_write = dmi_write && (addr == AddrDmcontrol);
   assign dm_clear = !dmactive_q || (dmcontrol_write && !wdata[0]);
+
+  // A resumereq without haltreq clears resumeack. When the same write sets
+  // ndmreset, resumeack stays clear even if an earlier resume completes on
+  // that edge.
+  logic ndmreset_resume_write;
+  assign ndmreset_resume_write = dmcontrol_write && wdata[30] && !wdata[31] && wdata[1];
 
   logic sel_progbuf;
   logic [2:0] progbuf_idx;
@@ -540,7 +554,7 @@ module debug_module #(
           ResGo:   if (i_go_taken) res_state_q <= ResWait;
           ResWait: begin
             if (!i_debug_mode) begin
-              resumeack_q <= 1'b1;
+              if (!ndmreset_resume_write) resumeack_q <= 1'b1;
               res_state_q <= ResIdle;
             end
           end
@@ -652,21 +666,30 @@ module debug_module #(
       if ($past(i_go_taken)) assert (cmd_state_q != CmdGo && res_state_q != ResGo);
       // Check both outcomes on every edge, including after a stop or reset.
       if ($past(o_go && !i_go_taken && !i_rst && !dm_clear)) begin
-        assert (o_go == !$past(i_core_in_reset || i_hart_fatal_stop));
+        assert (o_go == !$past(i_core_in_reset || o_ndmreset || i_hart_fatal_stop));
         assert (o_go_addr == $past(o_go_addr));
       end
       if ($past((cmd_state_q == CmdGo || res_state_q == ResGo) &&
                 !i_rst && !dm_clear && !i_go_taken))
-        assert (o_go == !$past(i_core_in_reset || i_hart_fatal_stop));
+        assert (o_go == !$past(i_core_in_reset || o_ndmreset || i_hart_fatal_stop));
       if ($past(i_hart_fatal_stop)) begin
         assert (cmd_state_q == CmdIdle && res_state_q == ResIdle);
       end
       if (i_hart_fatal_stop) assert (unavail && !halted);
-      if ($past(i_hart_fatal_stop || i_core_in_reset)) assert (!o_go && !res_busy);
-      if ($past(i_core_in_reset && (cmd_state_q == CmdSync || cmd_state_q == CmdGo)))
+      if ($past(i_hart_fatal_stop || i_core_in_reset || o_ndmreset)) assert (!o_go && !res_busy);
+      if ($past((i_core_in_reset || o_ndmreset) &&
+                (cmd_state_q == CmdSync || cmd_state_q == CmdGo)))
         assert (!cmd_busy);
       if (res_busy) assert (!resumeack_q);
       if ($past(unavail && res_busy)) assert (!resumeack_q);
+      // A resumereq that sets ndmreset reads unacknowledged after its edge,
+      // also when an earlier resume completes on it. Otherwise a completing
+      // resume is acknowledged.
+      if ($past(dmcontrol_write && wdata[30] && !wdata[31] && wdata[1] && !i_rst && !dm_clear))
+        assert (!resumeack_q);
+      if ($past(res_state_q == ResWait && !i_debug_mode && !unavail && !i_rst && !dm_clear &&
+                !(dmcontrol_write && wdata[30] && !wdata[31] && wdata[1])))
+        assert (resumeack_q);
       if ($past(dmcontrol_write && !wdata[0])) assert (!dmactive_q);
       if (!dmactive_q) assert (!o_haltreq && !o_ndmreset && !o_go && !cmd_busy && !res_busy);
       if (dmactive_rise) assert (!park_ready_q && !o_haltreq);
@@ -682,8 +705,17 @@ module debug_module #(
       cover ($past(f_go_past_valid && o_go && i_rst) && !o_go);
       cover ($past(o_go && !i_rst && dm_clear) && !dmactive_q);
       cover ($past(o_go && i_core_in_reset && !i_rst && !dm_clear) && !o_go);
+      // ndmreset alone withdraws a presented GO and cancels a resume whose
+      // slice is already clean.
+      cover ($past(o_go && o_ndmreset && !i_core_in_reset && !i_hart_fatal_stop &&
+                   !i_go_taken && !i_rst && !dm_clear) && !o_go);
+      cover ($past(res_state_q == ResSync && slice_clean && o_ndmreset && !i_core_in_reset &&
+                   !i_hart_fatal_stop && !i_rst && !dm_clear) && !res_busy);
       cover ($past(res_state_q == ResWait && i_core_in_reset && !i_debug_mode &&
                    !i_rst && !dm_clear) && !resumeack_q);
+      // A resumereq that sets ndmreset on the edge where a resume completes.
+      cover ($past(res_state_q == ResWait && !i_debug_mode && !unavail && !i_rst && !dm_clear &&
+                   dmcontrol_write && wdata[30] && !wdata[31] && wdata[1]) && !resumeack_q);
       cover ($past(haltreq_q && !o_haltreq && !park_ready_q) && o_haltreq);
     end
   end

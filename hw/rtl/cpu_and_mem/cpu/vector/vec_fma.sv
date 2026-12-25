@@ -17,8 +17,9 @@
 
 /*
   A pipelined IEEE 754 fused multiply-add for one binary format, EXP exponent
-  bits and FRAC fraction bits (5/10 half, 8/23 single, 11/52 double). The
-  vector lane uses this core for FP16 and vec_fd_fma for FP32/64. i_op selects
+  bits and FRAC fraction bits (5/10 half, 8/23 single, 11/52 double). It is the
+  standalone reference that proofs and unit benches compare against; the vector
+  lane computes FP16, FP32 and FP64 in vec_fd_fma. i_op selects
     0 multiply-add  (-1)^neg_prod * a * b + (-1)^neg_add * c, rounded once,
     1 multiply      (-1)^neg_prod * a * b,
     2 add           a + (-1)^neg_add * c,

@@ -229,12 +229,13 @@ Sha are not advertised. See the [state-enable CSR masks](../hw/rtl/cpu_and_mem/c
 The X3 device tree and the opt-in VCU118 vector device tree (`--vector` on
 `frost_boot_image.py` and `load_software.py`, and
 `boards/vcu118/dts/frost_vcu118_vector.dts`) advertise V with Zvbb, Zvbc,
-Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn,
-Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, and the `Zvl*b` length guarantees
-up to the build's `VLEN` (`Zvl32b`, `Zvl64b`, `Zvl128b` and `Zvl256b` on X3,
-the static `frost_vcu118_vector.dts`, and the default VCU118 `--vector` build,
-or up to `Zvl128b` / `Zvl512b` when `--vlen` selects 128 or 512 on VCU118).
-The generated tree omits Zvfh when `FROST_VECTOR_ZVFH=0`. Optional BF16
+Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin, Zvkb, Zvkg,
+Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, Zvqdotq, and the `Zvl*b`
+length guarantees up to the build's `VLEN` (`Zvl32b`, `Zvl64b`, `Zvl128b` and
+`Zvl256b` on X3, the static `frost_vcu118_vector.dts`, and the default VCU118
+`--vector` build, or up to `Zvl128b` / `Zvl512b` when `--vlen` selects 128 or
+512 on VCU118). The generated tree omits Zvfh when `FROST_VECTOR_ZVFH=0`, and
+it omits Zvdot4a8i and Zvqdotq when `FROST_VECTOR_DOT4=0`. Optional BF16
 verification builds keep Zfbfmin, Zvfbfmin and Zvfbfwma out of both ISA
 properties until qualification. Use matching RTL switches when packaging.
 
@@ -254,23 +255,33 @@ VCU118 device tree describes its scalar configuration.
 Both the default and `--vector` VCU118 device trees omit `svpbmt` because the
 VCU118's 2 GiB DDR map has no uncached alias.
 
-The packer omits the draft 0.7 Zvdot4a8i packed byte dot products by default.
-Use `frost_boot_image.py --zvdot4a8i` only with a vector build that enables
-`FROST_VECTOR_DOT4`. This adds `zvdot4a8i` to both `riscv,isa` and
-`riscv,isa-extensions`. X3 selects V by default. VCU118 requires `--vector`.
-With a supplied `--dtb`, `--zvdot4a8i` requires the extension and
-`--no-zvdot4a8i` requires its absence in each ISA property present.
-Omit both flags to accept either choice.
+The packed byte dot products have two draft names for the same encodings.
+The current draft calls the extension Zvdot4a8i, with `vdot4a*` mnemonics. Its
+earlier name is Zvqdotq, with `vqdot*` mnemonics. Neither is ratified, and
+FROST's vector trees list both `zvqdotq` and `zvdot4a8i` in `riscv,isa` and
+`riscv,isa-extensions`. `frost_boot_image.py --no-zvqdotq` omits both names, as
+does `FROST_VECTOR_DOT4=0`, so use one of them with a vector build that
+disables the instructions. `--zvqdotq` requires a vector device tree and is
+rejected with `FROST_VECTOR_DOT4=0`. `--zvdot4a8i` and `--no-zvdot4a8i` are
+other spellings of these two flags. X3 selects V by default, and VCU118
+requires `--vector`. With a supplied `--dtb`, `--zvqdotq` requires one of the
+two names and `--no-zvqdotq` requires neither, in each ISA property present.
+Without either flag the supplied tree may list the names or omit them, except
+that `FROST_VECTOR_DOT4=0` requires neither. In `riscv,isa` these checks ignore
+version numbers, so `zvqdotq0p1` counts, and they take a first multi-letter name
+that follows the single letters without an underscore. A
+`riscv,isa-extensions` entry counts only as the bare name, with no version.
 
-The pinned kernel has no `riscv_hwprobe` bit for this draft.
-`frost_isa_probe dot4` runs `vdot4a.vv` in a child and checks for a signed
-result of 40 and a zero `vstart`. Use `--expect present` to require that
-result or `--expect absent` to require `SIGILL` at the dot product
+The pinned kernel knows neither name, so `/proc/cpuinfo` does not list the
+dot products and `riscv_hwprobe` has no bit for them.
+`frost_isa_probe dot4` runs `vdot4a.vv` (`vqdot.vv`) in a child and checks for
+a signed result of 40 and a zero `vstart`. Use `--expect present` to require
+that result or `--expect absent` to require `SIGILL` at the dot product
 instruction (at the initial `vsetivli` on a scalar hart). The default
 `--expect auto` accepts either outcome. Execution can succeed without a
-device tree advertisement. A trap when hart 0 lists `zvdot4a8i` in
-`riscv,isa-extensions` fails in every mode with
-`dt_claims_zvdot4a8i_but_sigill`.
+device tree advertisement. A trap when hart 0 lists `zvqdotq` or `zvdot4a8i`
+in `riscv,isa-extensions` fails in every mode with
+`dt_claims_zvqdotq_but_sigill`.
 
 The generated DTB declares the
 [implemented extensions and profile properties](../README.md#supported-risc-v-extensions),
@@ -729,3 +740,48 @@ tree. Its V-off control is the policy stage, whose child has V clear in its
 launcher's own `AT_HWCAP` keep V. The disabled-tagging check runs only under
 the emulator. The guest's C library and loader must be the build sysroot's
 files, since the checker compares their hashes.
+
+In each loader trial, the launcher runs the child in a minimal C-locale
+environment (`LC_ALL=C`, `LANG=C`, `PATH=/bin:/usr/bin`) with close-on-exec
+capture descriptors and a close-on-exec error pipe so no extra descriptors
+cross `execle`. Pre-exec setup failures emit an 8-byte tagged packet
+(`0x50524501`, `errno`) with exit status 126 and silent stderr.
+Missing-interpreter failures emit a 4-byte `ENOENT` packet, zero
+`sched_process_exec` events, exit status 127, and silent stderr.
+Missing-`DT_NEEDED` fixture failures require EOF (0 bytes) on the error pipe,
+one matching same-PID `sched_process_exec` event, normal exit status 127, empty
+payload stdout, no stop at `main()`, and the exact C-locale primary
+missing-file diagnostic naming `libstatefixture.so` (musl may emit secondary
+`Error relocating` lines for the fixture symbol `state_ready` only). Each
+loader record also binds the private-root staged file digests (`root_files`)
+and, for every working control (`checks[i].obs`), the child's live
+`/proc/<pid>/maps`, `/proc/<pid>/exe`, and private-root resolved library
+hashes to the audited bundle.
+
+To check a multi-boot campaign tying `rva23_u_exec` and `rva23_u_state`
+together, run `python3 tests/rva23_linux.py verify-campaign --campaign
+CAMPAIGN.json` (add `--require-full` to require both `musl` and `glibc`).
+Version 1 campaign files contain exactly `version` (`1`), `target`, `libcs`,
+`state_mode`, and `boots`. `target` must match `state_mode`:
+`x3-rva23-non-h` admits only `single-boot` (requiring two slots, `<libc>-1`
+and `<libc>-2`, for each libc listed in `libcs`; pass `--require-full` to
+require both `musl` and `glibc`), while `qemu-virt` admits only `paired`
+(requiring `<libc>-N` slots backed by `verify_pair()`). Each boot entry has
+exact keys `slot`, `libc`, lowercase UUID `boot_id`, 32-hex `nonce`,
+`exec` (`manifest`, `manifest_sha256`, `records`, `records_sha256`), and
+`state` (`manifest`, `manifest_sha256`, `audit_sha256`, `records`,
+`records_sha256`), where `audit_sha256` pins the sibling `audit.json` beside
+the state manifest. In `paired` mode, `state.records` pins `on/run.jsonl` and
+`verify_pair()` validates both legs' receipts, locks, logs, and console
+replays while the campaign checks that `exec`, `on`, and `off` agree on
+non-empty `kernel`, `root`, and `firmware` (note that the default
+`rva23_qemu.py` emulator profile sets `zicbom=false`, so a `qemu-virt`
+campaign requires an `exec` transcript satisfying the X3-derived
+`rva23_u_exec` discovery contract). The campaign and underlying verifiers
+reject duplicate JSON keys in manifests, audits, transcripts, and paired
+metadata, malformed non-object shapes, reused boot labels, nonces, paths, raw
+digests, or canonical parsed-record digests, digest drift, and empty
+transcripts, always printing a JSON summary with exit status 0 on pass or 1 on
+failure. Version 1 `rva23_u_exec` transcripts do not embed a kernel `boot_id`
+or run nonce, so binding `exec` evidence to the same physical boot as `state`
+remains a capture-protocol responsibility outside the standalone v1 format.

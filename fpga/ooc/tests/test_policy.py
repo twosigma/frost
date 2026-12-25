@@ -80,6 +80,19 @@ def test_watch_floors():
         policy.timing({"x": ".1"}, {"x": ".3"}, {"x": ".2749"})
 
 
+def test_executor_watch_floors():
+    """Option watches use the existing floors. The event registers have none."""
+    for label, floor in (
+        ("rolling.due.2.7.max", ".15"),
+        ("vector.pair.grant.max", ".1"),
+        ("fp.pmu.launch.max", "0"),
+    ):
+        assert policy.minimum(label, "0") == Decimal(floor)
+    # A comparison that turns an option on can add a floor to them.
+    changes = {"fp.pmu": ["rolling"]}
+    assert policy.minimum("fp.pmu.refill.min", "0", changes) == Decimal(".15")
+
+
 def test_budget_separation():
     """Apply hard-resource protection and distinguish cost from recovery."""
     base = dict.fromkeys(policy.RESOURCES, 100)

@@ -1,0 +1,5 @@
+{
+  "local-slot2-bimodal-peaks": {
+    "description": "Peaks of the runs behind local-slot2-bimodal. Each value is the largest sampled resident memory of the case's own process tree (0.2 s samples) plus the 20 percent margin for such samples. The container's own memory.peak is not used, because simulator builds shared the container."
+  }
+}

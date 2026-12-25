@@ -72,8 +72,12 @@
  * training share no state across an edge: a lookup reads the arrays as they
  * were before that edge's write.
  *
- * Reset clears one set per cycle, all sets in 2**IndexBits cycles. Lookups
- * read while clearing miss, and updates arriving then are dropped.
+ * Clear. i_reset, which IF asserts for a pipeline reset and for a BTB
+ * invalidation, holds the clear at set 0. One set is cleared per cycle after
+ * it falls, all sets in 2**IndexBits cycles, and another i_reset starts over.
+ * Lookups read while clearing miss, and updates arriving then are dropped.
+ * The window response of such a lookup is all zeros: it carries no size,
+ * return type or target from an entry the clear has not reached.
  */
 module backing_btb #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
@@ -683,6 +687,10 @@ module backing_btb #(
   // the combinational tag-RAM reads against i_lookup_pc in F0 and register
   // only the per-halfword hit/way qualifiers so F1 selects BRAM targets in a
   // single shallow mux without repeating wide tag comparisons.
+  // PD reads a jump's backing target and return type for the direction
+  // history without checking the hit, so a lookup made during a clear must
+  // match no way. i_redirect clears only the hits: IF forms no packet from
+  // the request it discards.
   // Keep multi-dimensional arrays at module scope for Yosys read_verilog -sv.
   logic f0_last_set;
   logic [1:0][WAYS-1:0] f0_win_upper_match;
@@ -732,9 +740,15 @@ module backing_btb #(
       end
 
       always_ff @(posedge i_clk) begin
-        win_hw_match_q <= f0_win_hw_match;
-        win_comp_q     <= f0_win_comp;
-        win_ret_q      <= f0_win_ret;
+        if (i_reset || sweep_active) begin
+          win_hw_match_q <= '0;
+          win_comp_q     <= '0;
+          win_ret_q      <= '0;
+        end else begin
+          win_hw_match_q <= f0_win_hw_match;
+          win_comp_q     <= f0_win_comp;
+          win_ret_q      <= f0_win_ret;
+        end
         if (i_reset || sweep_active || i_redirect) begin
           win_hit_q <= '0;
         end else begin
@@ -758,11 +772,17 @@ module backing_btb #(
       end
     end else begin : gen_win_postcompare
       assign win_aligned = request_valid_q && (request_index_q == i_win_pc[IndexBits+1:2]);
+      // Set when the newest read was not made during a clear.
+      logic win_table_ready_q;
+      always_ff @(posedge i_clk) begin
+        if (i_reset || sweep_active) win_table_ready_q <= 1'b0;
+        else win_table_ready_q <= 1'b1;
+      end
       for (genvar img = 0; img < 2; img++) begin : gen_win_img
         for (genvar way = 0; way < WAYS; way++) begin : gen_win_way
           tag_t wtag;
           assign wtag = tags_q[img][way*TagEntryBits+:TagEntryBits];
-          assign win_upper_match[img][way] = wtag.valid &&
+          assign win_upper_match[img][way] = win_table_ready_q && wtag.valid &&
               (wtag.upper == i_win_pc[XLEN-1:IndexBits+2]) && !(img == 1 && last_set);
           assign win_hw_match[img*2+0][way] = win_upper_match[img][way] && !wtag.halfword;
           assign win_hw_match[img*2+1][way] = win_upper_match[img][way] && wtag.halfword;

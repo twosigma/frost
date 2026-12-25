@@ -28,7 +28,7 @@ real_cover: btor btormc
 [script]
 read -formal -sv riscv_pkg.sv
 read -formal -sv sdp_dist_ram.sv
-real: read -sv -D SYNTHESIS dsp_tiled_multiplier_unsigned.sv fp_engine.sv
+real: read -sv -D SYNTHESIS dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv
 real: read -sv fp_div_unit.sv
 abs: read -formal -sv fp_shim.sv
 real: read -formal -sv -D FP_SHIM_REAL_ENGINES fp_shim.sv
@@ -51,6 +51,7 @@ real_bmc: opt_clean
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/lib/ram/sdp_dist_ram.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/fp_shim.sv

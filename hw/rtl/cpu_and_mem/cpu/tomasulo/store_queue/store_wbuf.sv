@@ -39,9 +39,20 @@
  * buffer as well.
  *
  * Loads: the buffer answers the LQ's sq_check beside the SQ, registered. A
- * plain entry conflicts with a load of its dword (any byte), a zero entry
- * with every load of its block; the newest conflicting entry forwards when
- * it is plain and covers the load's bytes, otherwise the load waits.
+ * plain entry conflicts with a load when it holds one of the load's bytes, a
+ * zero entry with every load of its block; the newest conflicting entry
+ * forwards when it is plain and covers the load's bytes, otherwise the load
+ * waits. A load of other bytes of a buffered dword can hit the L0 or read the
+ * L1D, whose beat can hold old neighboring bytes. o_fill_veto reports, for the
+ * check address and without a register, that an entry or the write being
+ * absorbed holds any byte of that dword (or zeroes its block). The LQ then
+ * keeps the beat of a read launched in that cycle out of its L0.
+ *
+ * The LQ skips that check for a load whose beat neither the SQ nor the buffer
+ * holds. o_exclude_present_a and o_exclude_present_b are registered sets of
+ * the buffered beats, and o_exclude_block vetoes the shortcut while a zero
+ * block is held. In the cycle after a write is absorbed the sets do not show
+ * it yet, but the SQ still holds the store and names its beat.
  */
 module store_wbuf #(
     parameter int unsigned DEPTH = riscv_pkg::StoreWbufDepth,
@@ -109,6 +120,16 @@ module store_wbuf #(
     input  logic                          [riscv_pkg::XLEN-1:0] i_check_addr,
     input  riscv_pkg::mem_size_e                                i_check_size,
     output riscv_pkg::sq_forward_result_t                       o_forward,
+    // The buffer holds or absorbs a byte of the check address's dword in this
+    // cycle. It is valid whether or not the check is captured.
+    output logic                                                o_fill_veto,
+`ifdef WBUF_FILL_VETO_PROOF
+    // The address on the LQ's memory port, and the buffer's own answer to
+    // whether an entry (bit 0) or the absorbed write (bit 1) has a byte of its
+    // dword.
+    input  logic                          [riscv_pkg::XLEN-1:0] i_f_read_addr,
+    output logic                          [                1:0] o_f_held_beat,
+`endif
     // A staged load found the port busy this cycle.
     input  logic                                                i_lq_launch_blocked,
 
@@ -121,7 +142,14 @@ module store_wbuf #(
     // The same address before the SQ mux, for parallel fill comparisons.
     output logic [riscv_pkg::XLEN-1:0] o_drain_addr,
     output logic [                2:0] o_drain_index_lo,
-    output logic                       o_drain_writethrough
+    output logic                       o_drain_writethrough,
+    // The buffered beats for the LQ's advance exclusion check: the values of
+    // address bits [6:3] and {[8:7],[5:4]} over every dword held, and a veto.
+    // While the veto is low, a beat missing from either set is not buffered,
+    // or its write was absorbed in the last cycle and the SQ still names it.
+    output logic [               15:0] o_exclude_present_a,
+    output logic [               15:0] o_exclude_present_b,
+    output logic                       o_exclude_block
 );
 
   localparam int unsigned XLEN  = riscv_pkg::XLEN;
@@ -440,27 +468,39 @@ module store_wbuf #(
   // ===========================================================================
   // Store-to-load check
   // ===========================================================================
+  // The lanes a load reads, as in the SQ's check and the load unit.
   wire [7:0] ld_mask = riscv_pkg::mem_strobe_for(2'(i_check_size), i_check_addr[2:0]);
   wire [1:0] ld_dw = i_check_addr[4:3];
-  logic [DEPTH-1:0] conf, cover_load;
+  // One address compare per entry serves both decisions: row_dword (the entry
+  // holds any byte of the dword) and row_overlap (it holds a requested byte).
+  logic [DEPTH-1:0] row_dword, row_overlap, cover_load;
   logic [IdxW-1:0] age[DEPTH];
   always_comb begin
     for (int i = 0; i < DEPTH; i++) begin
-      logic plain_hit, zero_hit;
-      plain_hit = v_q[i] && !zero_q[i] && sec_q[i] == i_check_addr[XLEN-1:5] && |mask_q[i][ld_dw];
-      zero_hit = v_q[i] && zero_q[i] && sec_q[i][SecW-1:1] == i_check_addr[XLEN-1:6];
-      conf[i] = plain_hit || zero_hit;
-      cover_load[i] = plain_hit && (mask_q[i][ld_dw] & ld_mask) == ld_mask;
+      logic block_eq, plain_row, zero_row;
+      logic [7:0] row_mask;
+      block_eq = sec_q[i][SecW-1:1] == i_check_addr[XLEN-1:6];
+      plain_row = v_q[i] && !zero_q[i] && block_eq && sec_q[i][0] == i_check_addr[5];
+      zero_row = v_q[i] && zero_q[i] && block_eq;
+      row_mask = mask_q[i][ld_dw];
+      row_dword[i] = zero_row || (plain_row && |row_mask);
+      row_overlap[i] = zero_row || (plain_row && |(row_mask & ld_mask));
+      cover_load[i] = plain_row && (row_mask & ld_mask) == ld_mask;
       age[i] = IdxW'(i) - head_q;
     end
   end
-  // The write absorbed this cycle is not an entry yet, and the SQ has
-  // already released it: a load checked now that overlaps it matches
-  // without forwarding and checks again (it then finds the entry).
-  wire absorb_conf = absorb && (i_sq_write_zero ?
+  // The buffer's answer for the write it absorbs in this cycle, which is not an
+  // entry yet: a load that overlaps it matches without forwarding, checks again
+  // and then finds the entry. The store's SQ slot stays live until the SQ takes
+  // o_sq_write_done for it, and a match there has priority over this one.
+  wire absorb_same = absorb && (i_sq_write_zero ?
       i_sq_write_addr[XLEN-1:6] == i_check_addr[XLEN-1:6] :
-      i_sq_write_addr[XLEN-1:3] == i_check_addr[XLEN-1:3] &&
-      |(i_sq_write_byte_en & ld_mask));
+      i_sq_write_addr[XLEN-1:3] == i_check_addr[XLEN-1:3]);
+  wire absorb_conf = absorb_same && (i_sq_write_zero || |(i_sq_write_byte_en & ld_mask));
+  // An entry stays valid until the L1D's done, after its drain wrote the L0. It
+  // vetoes fills until then, since a read launched in that window can return
+  // the bytes the drain replaced.
+  assign o_fill_veto = (|row_dword) || absorb_same;
   logic found;
   logic [IdxW-1:0] win, win_age;
   always_comb begin
@@ -468,7 +508,7 @@ module store_wbuf #(
     win = '0;
     win_age = '0;
     for (int i = 0; i < DEPTH; i++)
-    if (conf[i] && (!found || age[i] >= win_age)) begin
+    if (row_overlap[i] && (!found || age[i] >= win_age)) begin
       found = 1'b1;
       win = IdxW'(i);
       win_age = age[i];
@@ -494,7 +534,225 @@ module store_wbuf #(
   // only with the buffer and the SQ's write pipeline empty.
   assign o_sq_write_done = absorb_done_q || pt_done;
 
-`ifdef FORMAL
+  // ===========================================================================
+  // Buffered beats for the LQ's exclusion check
+  // ===========================================================================
+  // A dword is live from the cycle after its first byte is absorbed until its
+  // entry frees, so the L1D has every byte before the beat leaves the sets.
+  // The sets use lq_sq_exclusion's two key groups and only registered entry
+  // state. They show an absorbed write one cycle after its entry does, for an
+  // allocation and for a merge that adds a dword. The SQ names the store in
+  // that cycle and the next: its slot stays live until the registered done, and
+  // a load's own sets follow the slot by one cycle. This handoff is checked by
+  // formal/lq_sq_commit_window.sby. block_q covers a zero entry, whose sector
+  // names half of its block.
+  // No reset: a value left from before reset only sends loads to the check.
+  logic [15:0] present_a_q, present_b_q;
+  logic block_q;
+  logic [DEPTH-1:0][3:0] dword_live;
+  for (genvar i = 0; i < DEPTH; i++) begin : gen_dword_live
+    for (genvar d = 0; d < 4; d++) begin : gen_dword
+      assign dword_live[i][d] = v_q[i] && (zero_q[i] || |mask_q[i][d]);
+    end
+  end
+  for (genvar k = 0; k < 16; k++) begin : gen_present
+    localparam logic [3:0] Key = 4'(k);
+    logic [DEPTH-1:0] in_a, in_b;
+    for (genvar i = 0; i < DEPTH; i++) begin : gen_entry
+      assign in_a[i] = dword_live[i][Key[1:0]] && sec_q[i][1:0] == Key[3:2];
+      assign in_b[i] = |dword_live[i][{Key[0], 1'b0}+:2] &&
+          {sec_q[i][3:2], sec_q[i][0]} == Key[3:1];
+    end
+    always_ff @(posedge i_clk) begin
+      present_a_q[k] <= |in_a;
+      present_b_q[k] <= |in_b;
+    end
+  end
+  always_ff @(posedge i_clk) block_q <= |(v_q & zero_q);
+  assign o_exclude_present_a = present_a_q;
+  assign o_exclude_present_b = present_b_q;
+  assign o_exclude_block = block_q;
+
+`ifdef WBUF_EXCLUSION_PROOF
+  // ===========================================================================
+  // Exclusion outputs (formal/store_wbuf_exclusion.sby)
+  // ===========================================================================
+  // One-step induction from any state, with no assumption on any input. The
+  // reference for a conflict is the fill veto's compare: an entry holds a byte
+  // of the load's beat. The sets and the veto are also compared with the
+  // entries' own addresses for an arbitrary key value. The covers start from
+  // a reset.
+  (* anyconst *) logic [3:0] f_key;
+  logic f_past_q = 1'b0;
+  logic f_reset_seen_q = 1'b0;
+  logic f_in_a, f_in_b, f_in_a_q, f_in_b_q;
+  logic f_absorb_q, f_absorb_zero_q, f_zero_held_q, f_freed_q, f_new_dword_q, f_merged_q;
+  logic [XLEN-1:0] f_absorb_addr_q;
+  always_comb begin
+    f_in_a = 1'b0;
+    f_in_b = 1'b0;
+    for (int i = 0; i < DEPTH; i++) begin
+      for (int d = 0; d < 4; d++) begin
+        logic [XLEN-1:0] dword_addr;
+        dword_addr = {sec_q[i], 5'b0} + XLEN'(8 * d);
+        if (v_q[i] && (zero_q[i] || mask_q[i][d] != 8'd0)) begin
+          if (dword_addr[6:3] == f_key) f_in_a = 1'b1;
+          if ({dword_addr[8:7], dword_addr[5:4]} == f_key) f_in_b = 1'b1;
+        end
+      end
+    end
+  end
+  always_ff @(posedge i_clk) begin
+    f_past_q <= 1'b1;
+    if (!i_rst_n) f_reset_seen_q <= 1'b1;
+    f_in_a_q <= f_in_a;
+    f_in_b_q <= f_in_b;
+    f_absorb_q <= i_sq_write_en && i_sq_write_is_cached && !i_sq_write_sc && !i_sq_write_is_mmio;
+    f_zero_held_q <= |(v_q & zero_q);
+    f_freed_q <= !i_rst_n || free_head;
+    // The absorbed write makes a dword live: by allocation, or by a merge.
+    f_new_dword_q <= i_rst_n && absorb && !i_sq_write_zero && |i_sq_write_byte_en &&
+        (alloc || mask_q[yng][sq_dw] == 8'd0);
+    f_merged_q <= i_rst_n && merge;
+    f_absorb_addr_q <= i_sq_write_addr;
+    f_absorb_zero_q <= i_sq_write_zero;
+  end
+  wire f_check_named = o_exclude_present_a[i_check_addr[6:3]] &&
+      o_exclude_present_b[{i_check_addr[8:7], i_check_addr[5:4]}];
+  wire f_absorb_named = o_exclude_present_a[f_absorb_addr_q[6:3]] &&
+      o_exclude_present_b[{f_absorb_addr_q[8:7], f_absorb_addr_q[5:4]}];
+  // A model of the SQ's part: the slot of the write absorbed in the last cycle
+  // is still live and names one beat, or every beat for a zero block. The real
+  // slots are checked by formal/lq_sq_commit_window.sby, for plain stores, and
+  // by the tomasulo_wrapper_wbuf bench, which also runs zero blocks.
+  wire f_queue_names = f_absorb_q && (f_absorb_zero_q || i_check_addr[8:3] == f_absorb_addr_q[8:3]);
+  always_comb
+    if (f_past_q) begin
+      // If an entry holds any byte of a load's beat, both sets name the beat, the
+      // veto is high, or the SQ slot of the last absorbed write names the beat.
+      p_exclude_names_conflict :
+      assert (row_dword == '0 || o_exclude_block || f_check_named || f_queue_names);
+      // The sets are the entries' key values of the cycle before.
+      p_exclude_sets_exact :
+      assert (o_exclude_present_a[f_key] == f_in_a_q && o_exclude_present_b[f_key] == f_in_b_q);
+      // They differ from the entries' present values only in the cycle after an
+      // absorbed write, or by the beats of an entry that has just freed.
+      p_exclude_sets_current :
+      assert (f_freed_q || f_absorb_q ||
+              (o_exclude_present_a[f_key] == f_in_a && o_exclude_present_b[f_key] == f_in_b));
+      p_exclude_block_exact : assert (o_exclude_block == f_zero_held_q);
+    end
+  always_comb
+    if (f_reset_seen_q) begin
+      // The sets alone would miss an allocated dword, a merged dword and the
+      // upper sector of a zero block.
+      c_exclude_alloc_needs_queue :
+      cover (f_new_dword_q && !f_merged_q && !f_absorb_named && !o_exclude_block);
+      c_exclude_merge_needs_queue :
+      cover (f_new_dword_q && f_merged_q && !f_absorb_named && !o_exclude_block);
+      c_exclude_zero_needs_veto : cover (!f_absorb_q && found && !f_check_named);
+      // The buffer holds a plain store that the sets show, and allows the
+      // shortcut for this beat.
+      c_exclude_beside_store :
+      cover (i_rst_n && |v_q && !f_absorb_q && !o_exclude_block && !f_check_named);
+    end
+`elsif WBUF_LOAD_SCAN_PROOF
+  // ===========================================================================
+  // Load verdict and fill veto (formal/store_wbuf.sby scan_bmc and scan_cover)
+  // ===========================================================================
+  // Walk the entries from the oldest to the youngest and compare byte by byte.
+  // The entries, the load and the SQ's write are free, so scan_bmc checks
+  // one edge from every buffer state. The covers start from reset.
+  logic [7:0] f_lane, f_entry, f_absorb_byte;
+  logic f_found, f_full, f_dword, f_younger, f_absorb_dword;
+  logic [IdxW-1:0] f_win;
+  always_comb begin
+    // A load reads the naturally aligned lanes that contain its address.
+    for (int b = 0; b < 8; b++)
+    f_lane[b] = (3'(b) >> 2'(i_check_size)) == (i_check_addr[2:0] >> 2'(i_check_size));
+    f_found = 1'b0;
+    f_full = 1'b0;
+    f_dword = 1'b0;
+    f_younger = 1'b0;
+    f_win = '0;
+    f_entry = '0;
+    for (int k = 0; k < DEPTH; k++) begin
+      logic [IdxW-1:0] e;
+      e = head_q + IdxW'(k);
+      for (int b = 0; b < 8; b++)
+      f_entry[b] = v_q[e] && (zero_q[e] ? sec_q[e][SecW-1:1] == i_check_addr[XLEN-1:6] :
+            sec_q[e] == i_check_addr[XLEN-1:5] && mask_q[e][i_check_addr[4:3]][b]);
+      if (|f_entry) begin
+        f_dword   = 1'b1;
+        f_younger = f_found;
+      end
+      if (|(f_entry & f_lane)) begin
+        f_found = 1'b1;
+        f_full = !zero_q[e] && (f_lane & ~f_entry) == '0;
+        f_win = e;
+        f_younger = 1'b0;
+      end
+    end
+    f_absorb_dword = i_sq_write_en && i_sq_write_is_cached && !i_sq_write_sc &&
+        !i_sq_write_is_mmio && (i_sq_write_zero ?
+        i_sq_write_addr[XLEN-1:6] == i_check_addr[XLEN-1:6] :
+        i_sq_write_addr[XLEN-1:3] == i_check_addr[XLEN-1:3]);
+    f_absorb_byte = !f_absorb_dword ? 8'h00 : i_sq_write_zero ? 8'hff : i_sq_write_byte_en;
+  end
+
+  logic f_edge_q = 1'b0;
+  logic f_reset_q = 1'b0;
+  logic f_match_q, f_can_q, f_wait_q;
+  logic f_beside_q, f_younger_q, f_absorb_beside_q;
+  logic [7:0] f_lane_q;
+  logic [63:0] f_data_q;
+  wire f_absorb_hit = |(f_absorb_byte & f_lane);
+  // Only the load's own lanes count on a forward.
+  logic f_bytes_equal;
+  always_comb begin
+    f_bytes_equal = 1'b1;
+    for (int b = 0; b < 8; b++)
+    if (f_lane_q[b] && o_forward.data[b*8+:8] != f_data_q[b*8+:8]) f_bytes_equal = 1'b0;
+  end
+  always_ff @(posedge i_clk) begin
+    f_edge_q <= 1'b1;
+    if (!i_rst_n) f_reset_q <= 1'b1;
+    f_match_q <= i_rst_n && i_check_capture_valid && (f_found || f_absorb_hit);
+    f_can_q <= i_rst_n && i_check_capture_valid && f_found && f_full && !f_absorb_hit;
+    f_wait_q <= i_rst_n && i_check_capture_valid && f_found && !f_full;
+    f_lane_q <= f_lane;
+    f_data_q <= data_q[f_win][i_check_addr[4:3]];
+    // Bytes of the dword, none of them the load's, in an entry; in an entry
+    // younger than the winner; and in the write absorbed beside the check.
+    f_beside_q <= i_rst_n && i_check_capture_valid && f_dword && !f_found && !f_absorb_dword;
+    f_younger_q <= f_younger;
+    f_absorb_beside_q <= f_absorb_dword && !f_absorb_hit;
+  end
+  always_comb begin
+    p_scan_veto : assert (o_fill_veto == (f_dword || f_absorb_dword));
+    p_scan_winner : assert (found == f_found && (!f_found || win == f_win));
+    if (f_edge_q) begin
+      p_scan_match : assert (o_forward.match == f_match_q);
+      p_scan_forward : assert (o_forward.can_forward == f_can_q);
+      p_scan_wait : assert (fwd_wait_q == f_wait_q);
+      p_scan_bytes : assert (!f_can_q || f_bytes_equal);
+    end
+    if (f_reset_q && i_rst_n) begin
+      // A load of other bytes passes an entry that has not begun to drain, and
+      // does not force it to.
+      c_scan_beside :
+      cover (f_beside_q && !o_forward.match && !fwd_wait_q && count_q == CntW'(1) &&
+             pend_q[head_q] != 4'd0 && inflight_q == 2'd0 && !drain_now);
+      c_scan_older_forward : cover (f_can_q && f_younger_q);
+      c_scan_partial_wait : cover (f_wait_q && fwd_wait_q);
+      c_scan_forward_beside_absorb : cover (f_can_q && f_absorb_beside_q);
+      // The drain has left the buffer and its done has not come back.
+      c_scan_veto_until_done :
+      cover (o_fill_veto && !f_absorb_dword && count_q == CntW'(1) &&
+             pend_q[head_q] == 4'd0 && !dr_en_q && inflight_q == 2'd1);
+    end
+  end
+`elsif FORMAL
   // ===========================================================================
   // Formal properties (formal/store_wbuf.sby)
   // ===========================================================================
@@ -777,6 +1035,30 @@ module store_wbuf #(
     end
   end
 `endif
+`endif
+
+`ifdef WBUF_FILL_VETO_PROOF
+  // The reference of formal/tomasulo_wbuf_fill.sby. Read every entry
+  // and the absorbed write at the address of the read itself.
+  logic f_wbuf_run_q = 1'b0;
+  always_ff @(posedge i_clk) f_wbuf_run_q <= 1'b1;
+  logic f_entries_cached;
+  always_comb begin
+    f_entries_cached = 1'b1;
+    o_f_held_beat[0] = 1'b0;
+    o_f_held_beat[1] = i_sq_write_en && i_sq_write_is_cached && !i_sq_write_sc &&
+        !i_sq_write_is_mmio && (i_sq_write_zero ?
+        i_sq_write_addr[XLEN-1:6] == i_f_read_addr[XLEN-1:6] :
+        i_sq_write_addr[XLEN-1:3] == i_f_read_addr[XLEN-1:3]);
+    for (int e = 0; e < DEPTH; e++)
+    if (v_q[e]) begin
+      if (zero_q[e] ? sec_q[e][SecW-1:1] == i_f_read_addr[XLEN-1:6] :
+          sec_q[e] == i_f_read_addr[XLEN-1:5] && mask_q[e][i_f_read_addr[4:3]] != 8'h00)
+        o_f_held_beat[0] = 1'b1;
+      if (!riscv_pkg::pma_cached_ok({sec_q[e], 5'b0})) f_entries_cached = 1'b0;
+    end
+    if (f_wbuf_run_q && i_rst_n) p_fill_entries_cached : assert (f_entries_cached);
+  end
 `endif
 
 `ifndef SYNTHESIS

@@ -195,7 +195,7 @@ module register_alias_table (
   localparam int unsigned CheckpointIdWidth = riscv_pkg::CheckpointIdWidth;  // 4
   localparam int unsigned XLEN = riscv_pkg::XLEN;
   localparam int unsigned FLEN = riscv_pkg::FLEN;
-  localparam int unsigned RasPtrBits = riscv_pkg::RasPtrBits;  // 3
+  localparam int unsigned RasPtrBits = riscv_pkg::RasPtrBits;  // 4
 
   // Checkpoint snapshot entry width: valid (1) + alloc generation (1) + tag.
   // The active RATs store only {valid, tag}; the generation bit is captured
@@ -209,8 +209,8 @@ module register_alias_table (
   localparam int unsigned FpRatSnapshotWidth = NumFpRegs * RatEntryWidth;
   // Combined RAT snapshot for single wide RAM
   localparam int unsigned RatSnapshotWidth = IntRatSnapshotWidth + FpRatSnapshotWidth;
-  // Metadata: branch_tag(5) + branch_epoch(1) + ras_tos(3) + ras_valid_count(4)
-  // + ras_top(64) + own_dest_valid(1) + own_dest_reg(5) = 83
+  // Metadata: branch_tag(5) + branch_epoch(1) + ras_tos(4) + ras_valid_count(5)
+  // + ras_top(64) + own_dest_valid(1) + own_dest_reg(5) = 85
   localparam int unsigned CheckpointMetaRasEnd =
       ReorderBufferTagWidth + 1 + RasPtrBits + (RasPtrBits + 1) + XLEN;
   localparam int unsigned CheckpointMetaWidth = CheckpointMetaRasEnd + 1 + RegAddrWidth;

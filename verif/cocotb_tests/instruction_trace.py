@@ -102,6 +102,8 @@ class InstructionTrace:
         "cpu_and_memory_subsystem.cpu.hart.cpu_inst.pd_stage_inst.pd_itt_redirect_2_r",
         "cpu_and_memory_subsystem.cpu.hart.cpu_inst.pd_stage_inst.pd_backing_redirect_r",
         "cpu_and_memory_subsystem.cpu.hart.cpu_inst.pd_stage_inst.pd_backing_redirect_2_r",
+        "cpu_and_memory_subsystem.cpu.hart.cpu_inst.pd_stage_inst.pd_bc_redirect_r",
+        "cpu_and_memory_subsystem.cpu.hart.cpu_inst.pd_stage_inst.pd_bc_redirect_2_r",
         "cpu_and_memory_subsystem.cpu.hart.cpu_inst.from_id_to_ex",
         "cpu_and_memory_subsystem.cpu.hart.cpu_inst.from_id_to_ex_2",
         "cpu_and_memory_subsystem.cpu.hart.cpu_inst.decoded_packet",
@@ -258,6 +260,9 @@ class InstructionTrace:
                 tier = "pd_ittage"
             elif self.read(f"pd_stage_inst__pd_backing_redirect{suffix}_r"):
                 tier = "pd_backing"
+            elif self.read(f"pd_stage_inst__pd_bc_redirect{suffix}_r"):
+                # A backing entry or a cold return, and no entry redirects.
+                tier = "pd_cold_return"
             prediction = {
                 **prediction,
                 "pd_tier": tier,

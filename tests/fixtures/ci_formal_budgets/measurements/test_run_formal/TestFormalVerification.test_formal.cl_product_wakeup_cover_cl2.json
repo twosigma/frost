@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cl_product_wakeup_cover_cl2]": {
+    "seconds": 17,
+    "source": "local-two-stage-carryless",
+    "memory_peak_bytes": 368035431,
+    "memory_source": "local-two-stage-carryless-peaks"
+  }
+}

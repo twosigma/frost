@@ -692,8 +692,8 @@ async def test_jal_and_slot2_jalr_ras_precompute(dut: Any) -> None:
             "instruction": jal,
             "btb_predicted_taken": True,
             "btb_predicted_target": jal_target,
-            "ras_checkpoint_tos": 3,
-            "ras_checkpoint_valid_count": 4,
+            "ras_checkpoint_tos": 11,
+            "ras_checkpoint_valid_count": 12,
             "ras_checkpoint_top": 0x80004004,
         },
     )
@@ -704,8 +704,8 @@ async def test_jal_and_slot2_jalr_ras_precompute(dut: Any) -> None:
             "instruction": jalr_return,
             "btb_predicted_taken": True,
             "btb_predicted_target": btb_target,
-            "ras_checkpoint_tos": 5,
-            "ras_checkpoint_valid_count": 6,
+            "ras_checkpoint_tos": 13,
+            "ras_checkpoint_valid_count": 16,
             "ras_checkpoint_top": 0x80005004,
         },
         slot2=True,
@@ -719,8 +719,8 @@ async def test_jal_and_slot2_jalr_ras_precompute(dut: Any) -> None:
     assert packet["is_ras_call"] is True
     assert packet["jal_target_precomputed"] == jal_target
     assert packet["btb_correct_non_jalr"] is True
-    assert packet["ras_checkpoint_tos"] == 3
-    assert packet["ras_checkpoint_valid_count"] == 4
+    assert packet["ras_checkpoint_tos"] == 11
+    assert packet["ras_checkpoint_valid_count"] == 12
     assert packet["ras_checkpoint_top"] == 0x80004004
 
     slot2_packet = _read_id_packet(dut, slot2=True)
@@ -729,8 +729,8 @@ async def test_jal_and_slot2_jalr_ras_precompute(dut: Any) -> None:
     assert slot2_packet["is_ras_return"] is True
     assert slot2_packet["is_ras_call"] is False
     assert slot2_packet["btb_predicted_target"] == btb_target
-    assert slot2_packet["ras_checkpoint_tos"] == 5
-    assert slot2_packet["ras_checkpoint_valid_count"] == 6
+    assert slot2_packet["ras_checkpoint_tos"] == 13
+    assert slot2_packet["ras_checkpoint_valid_count"] == 16
     assert slot2_packet["ras_checkpoint_top"] == 0x80005004
 
 

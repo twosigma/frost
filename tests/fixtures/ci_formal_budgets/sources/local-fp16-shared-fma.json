@@ -1,0 +1,5 @@
+{
+  "local-fp16-shared-fma": {
+    "description": "Elapsed clock time that SymbiYosys reports for one passing run of each task in the pinned frost image on 2026-12-21, in whole seconds. Excludes container startup and the pytest wrapper. Up to seven other solver tasks shared the host."
+  }
+}

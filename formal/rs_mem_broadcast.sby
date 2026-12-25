@@ -27,7 +27,7 @@ setattr -unset init rs_mem_broadcast_formal/w:gen_station[*].dut.stage2_op rs_me
 prep -top rs_mem_broadcast_formal -flatten
 proof: memory_map -keepdc
 proof: opt -keepdc
-select -assert-count 34 t:$check r:FLAVOR=assert %i
+select -assert-count 35 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 
 [files]

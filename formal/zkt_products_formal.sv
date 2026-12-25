@@ -15,17 +15,20 @@
  */
 
 // Check the real product-valid pipelines as well as the shim's tracker.
-module zkt_products_formal (
+module zkt_products_formal #(
+    parameter bit CL_TWO_STAGE = 1'b0
+) (
     input logic i_clk
 );
   localparam int unsigned Full = riscv_pkg::MulPipeDepth;
   localparam int unsigned Word = riscv_pkg::dsp_tiled_stages(32, 32, 27, 35);
+  localparam int unsigned Cl   = CL_TWO_STAGE ? 2 : 3;
   (* anyseq *) logic rst, valid, high, reverse;
   (* anyseq *) logic [1:0][64:0] a, b;
   logic [1:0] full_valid, word_valid, cl_valid, full_next, word_next;
   logic [Full-1:0] expected;
   logic [Full-1:0] corner;
-  logic [2:0] launched_reverse, launched_high;
+  logic [Cl-1:0] launched_reverse, launched_high;
   logic started = 1'b0;
   for (genvar c = 0; c < 2; c++) begin : gen_copy
     multiplier dut (
@@ -52,7 +55,9 @@ module zkt_products_formal (
         .o_valid_output(word_valid[c]),
         .o_completing_next_cycle(word_next[c])
     );
-    cl_multiplier cl_dut (
+    cl_multiplier #(
+        .TWO_STAGE(CL_TWO_STAGE)
+    ) cl_dut (
         .i_clk(i_clk),
         .i_rst(rst),
         .i_valid_input(valid),
@@ -70,8 +75,8 @@ module zkt_products_formal (
     if (rst) expected <= '0;
     else expected <= {expected[Full-2:0], valid};
     corner <= {corner[Full-2:0], a[0] == 0 && a[1] == '1 && b[0] != b[1]};
-    launched_reverse <= {launched_reverse[1:0], reverse};
-    launched_high <= {launched_high[1:0], high};
+    launched_reverse <= {launched_reverse[Cl-2:0], reverse};
+    launched_high <= {launched_high[Cl-2:0], high};
     if (started) begin
       assert (full_valid[0] == full_valid[1]);
       assert (word_valid[0] == word_valid[1]);
@@ -80,13 +85,13 @@ module zkt_products_formal (
       assert (word_next[0] == word_next[1]);
       assert (full_valid[0] == expected[Full-1]);
       assert (word_valid[0] == expected[Word-1]);
-      assert (cl_valid[0] == expected[2]);
+      assert (cl_valid[0] == expected[Cl-1]);
       assert (full_next[0] == expected[Full-2]);
       assert (word_next[0] == expected[Word-2]);
       cover (&expected && corner[Full-1]);
-      cover (cl_valid[0] && launched_reverse[2] && launched_high[2]);
-      cover (cl_valid[0] && launched_reverse[2] && !launched_high[2]);
-      cover (cl_valid[0] && !launched_reverse[2]);
+      cover (cl_valid[0] && launched_reverse[Cl-1] && launched_high[Cl-1]);
+      cover (cl_valid[0] && launched_reverse[Cl-1] && !launched_high[Cl-1]);
+      cover (cl_valid[0] && !launched_reverse[Cl-1]);
     end
   end
 endmodule

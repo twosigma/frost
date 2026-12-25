@@ -388,13 +388,14 @@ def parse_cocotb_frost_verilator_flags(makefile_text: str) -> set[str]:
         elif stripped == "ifeq ($(TOPLEVEL),frost)":
             depth = 1
             skip_depth = 0
-            for sub in lines[idx + 1 : idx + 25]:
+            for sub in lines[idx + 1 :]:
                 sub_s = sub.strip()
                 if sub_s.startswith(("ifeq ", "ifneq ", "ifdef ", "ifndef ")):
                     depth += 1
                     if skip_depth == 0 and sub_s.startswith(
                         (
                             "ifneq ($(strip $(FROST_CPU_PERIOD_PS))",
+                            "ifeq ($(FROST_COVERAGE),1)",
                             "ifneq ($(EFFECTIVE_VERILATOR_THREADS),1)",
                         )
                     ):

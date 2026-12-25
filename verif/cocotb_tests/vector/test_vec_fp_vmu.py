@@ -28,6 +28,7 @@ from .test_vec_unit_offhead import (
     enc_vse32,
     make_vtype,
 )
+from .vector_options import vector_option
 
 
 def enc_vle64(vd: int, rs1: int = 10) -> int:
@@ -82,11 +83,45 @@ def enc_vfmin_vv(vd: int, vs2: int, vs1: int) -> int:
     )
 
 
+def _held_by_fp_read(dut: Any, early: bool) -> bool:
+    """Return whether only an FP source reservation holds the younger load.
+
+    The load's descriptor waits outside the memory unit. With EARLY_LOAD the
+    load reads memory at once, and only its register write waits.
+    """
+    held = 0
+    if early:
+        if int(dut.vmu_wb_hold.value):
+            held = int(dut.vmu_load_mask.value)
+    elif int(dut.vmem_desc_valid_q.value) and int(dut.desc_arith_hazard.value):
+        held = int(dut.vmem_desc_mask_q.value)
+    writes = int(dut.arith_res_wr_q.value)
+    reads = int(dut.arith_res_rd_q.value)
+    return (held & writes) == 0 and (held & reads) != 0
+
+
+def _load_is_active(dut: Any, early: bool) -> bool:
+    """Return whether a load runs past the FP reservations in this cycle.
+
+    A load never writes a register that an FP instruction still reserves.
+    With EARLY_LOAD it may read memory beside them, so only its register
+    writes count.
+    """
+    writes = bool(int(dut.vmu_xw_en.value))
+    if writes:
+        reserved = int(dut.arith_res_wr_q.value) | int(dut.arith_res_rd_q.value)
+        assert not (reserved >> int(dut.vmu_xw_addr.value)) & 1, (
+            "a load wrote a register that an FP instruction reserves"
+        )
+    return writes if early else bool(int(dut.vmu_busy_q.value))
+
+
 @cocotb.test()
 async def memory_hazards(dut: Any) -> None:
     """Hold memory replies while independent FP runs and conflicting FP waits."""
     start_clock_in_reset(dut, 10)
     b = VecUnitBench(dut)
+    fast = vector_option(dut, "FAST_TURN")
     for load, relation in (
         (True, "disjoint"),
         (True, "read"),
@@ -125,6 +160,7 @@ async def memory_hazards(dut: Any) -> None:
         memory_retired = fp_retired = False
         overlap = blocked = completed_early = False
         blocked_by_store_capture = False
+        last_write = first_active = -1
         for cycle in range(500):
             pulses: dict[str, int] = {}
             if memory_cdb >= 0 and cycle == memory_cdb + 2:
@@ -162,6 +198,10 @@ async def memory_hazards(dut: Any) -> None:
             memory_active = bool(int(dut.vmu_busy_q.value))
             store_mask = int(dut.vmu_store_mask.value)
             load_mask = int(dut.vmu_load_mask.value)
+            if int(dut.vmu_xw_en.value):
+                last_write = cycle
+            if active and first_active < 0:
+                first_active = cycle
             if not load and relation == "write":
                 assert not (active and ((store_mask >> 4) & 1))
                 blocked_by_store_capture |= (
@@ -188,11 +228,15 @@ async def memory_hazards(dut: Any) -> None:
         # Posted stores release their source register mask once captured into
         # the VMU store buffer, allowing a conflicting FP write to overlap
         # while the store still awaits its line-client acknowledgement.
-        expected_overlap = relation == "disjoint" or not load
-        assert overlap == expected_overlap, f"{load=} {relation=} {overlap=}"
-        assert completed_early == expected_overlap
+        independent = relation == "disjoint" or not load
+        assert completed_early == independent
+        # A load frees its registers after its last register write. FAST_TURN
+        # frees them one cycle sooner, so an FP instruction that waited for them
+        # starts while the memory unit still completes the load.
+        assert overlap == (independent or fast), f"{load=} {relation=} {overlap=}"
         if load and relation != "disjoint":
             assert blocked
+            assert first_active - last_write == (2 if fast else 3)
         if not load and relation == "write":
             assert blocked_by_store_capture
             assert stored_bytes == b"\x00\x00\x80\x3f" * (b.vlen // 32)
@@ -344,6 +388,7 @@ async def overlapping_fp_load_war(dut: Any) -> None:
     """Keep WAR read reservations for both live FP contexts against overlapping loads."""
     start_clock_in_reset(dut, 10)
     b = VecUnitBench(dut)
+    early = vector_option(dut, "EARLY_LOAD")
     f64_one = 0x3FF0000000000000
     f64_two = 0x4000000000000000
     f64_three = 0x4008000000000000
@@ -439,18 +484,12 @@ async def overlapping_fp_load_war(dut: Any) -> None:
                 vle_cdb = cycle
             owners = int(dut.u_engine.u_fp_exec.u_contexts.valid_q.value)
             saw_two_fp |= owners == 3
-            desc_valid = bool(int(dut.vmem_desc_valid_q.value))
-            desc_mask = int(dut.vmem_desc_mask_q.value)
-            arith_wr = int(dut.arith_res_wr_q.value)
-            arith_rd = int(dut.arith_res_rd_q.value)
-            if desc_valid and int(dut.desc_arith_hazard.value):
-                # Read-only source WAR: held purely by arith_res_rd_q, not arith_res_wr_q.
-                if (desc_mask & arith_wr) == 0 and (desc_mask & arith_rd) != 0:
-                    saw_war_hold_only_rd = True
-            vmu_busy = bool(int(dut.vmu_busy_q.value))
-            if owners == 3 and vmu_busy:
+            # Read-only source WAR: held purely by arith_res_rd_q, not arith_res_wr_q.
+            saw_war_hold_only_rd |= _held_by_fp_read(dut, early)
+            load_active = _load_is_active(dut, early)
+            if owners == 3 and load_active:
                 saw_disjoint_overlap = True
-            if case == "older_source" and owners == 2 and vmu_busy:
+            if case == "older_source" and owners == 2 and load_active:
                 saw_older_release_beside_younger = True
             if vle_retired and sample["o_idle"] and not pending_ids:
                 break
@@ -601,6 +640,7 @@ async def overlapping_fp_load_war_data_hazard(dut: Any) -> None:
     """Delay younger FP source reads past an overlapping load so a missing WAR hold corrupts data."""
     start_clock_in_reset(dut, 10)
     b = VecUnitBench(dut)
+    early = vector_option(dut, "EARLY_LOAD")
     f32_one = 0x3F800000
     f32_two = 0x40000000
     f32_ten = 0x41200000
@@ -691,14 +731,8 @@ async def overlapping_fp_load_war_data_hazard(dut: Any) -> None:
             vle_cdb = cycle
         owners = int(dut.u_engine.u_fp_exec.u_contexts.valid_q.value)
         saw_two_fp |= owners == 3
-        desc_valid = bool(int(dut.vmem_desc_valid_q.value))
-        desc_mask = int(dut.vmem_desc_mask_q.value)
-        arith_wr = int(dut.arith_res_wr_q.value)
-        arith_rd = int(dut.arith_res_rd_q.value)
-        if desc_valid and int(dut.desc_arith_hazard.value):
-            if (desc_mask & arith_wr) == 0 and (desc_mask & arith_rd) != 0:
-                saw_war_hold_only_rd = True
-        if owners == 3 and bool(int(dut.vmu_busy_q.value)):
+        saw_war_hold_only_rd |= _held_by_fp_read(dut, early)
+        if _load_is_active(dut, early) and owners == 3:
             saw_disjoint_overlap = True
         if vle_retired and sample["o_idle"] and not pending_ids:
             break

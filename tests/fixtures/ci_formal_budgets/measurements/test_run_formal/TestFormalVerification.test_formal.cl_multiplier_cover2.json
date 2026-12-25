@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cl_multiplier_cover2]": {
+    "seconds": 1,
+    "source": "local-two-stage-carryless",
+    "memory_peak_bytes": 184870503,
+    "memory_source": "local-two-stage-carryless-peaks"
+  }
+}

@@ -27,10 +27,12 @@
  *
  * Exercises both halfword start positions, both instruction orders, static
  * predecoded instruction memory as well as L1I-refilled code pages, and both
- * cold and warm entries in the primary BTB, backing BTB, ITTAGE, and TAGE
- * tables. Any spurious fetch or pre-decode redirect targets an uncached ITLB
- * page and is caught through hardware ITLB walk and slot-2 prediction counters
- * alongside exact trap cause, epc, tval, and dead-slot retirement checks.
+ * cold and warm entries in the ITTAGE and TAGE tables. run_priv_probe() writes
+ * satp on entry and exit, and each write clears the fast and backing BTBs, so a
+ * checked probe starts with both empty after any training. Any spurious fetch
+ * or pre-decode redirect targets an uncached ITLB page and is caught through
+ * hardware ITLB walk and slot-2 prediction counters alongside exact trap cause,
+ * epc, tval, and dead-slot retirement checks.
  */
 
 #include "csr.h"
@@ -237,10 +239,12 @@ static void write_primer_b(uint64_t page_pa, uint32_t primer_off, uint32_t site_
         page_pa, primer_off + 16u, enc_jal(0u, (int32_t) site_off - (int32_t) (primer_off + 16u)));
 }
 
-/* Write a direct-mapped fast-BTB evictor at (branch_off ^ 0x400) inside page_pa. */
+/* Write a direct-mapped fast-BTB evictor at (branch_off ^ 0x800) inside page_pa.
+ * Words 2 KiB apart map to one entry whether the table has 256 or 512. The two-way
+ * backing BTB has room for both jumps. */
 static uint32_t write_btb_evictor(uint64_t page_pa, uint32_t branch_off)
 {
-    uint32_t ev_off = (branch_off ^ 0x400u) & 0xFFEu;
+    uint32_t ev_off = (branch_off ^ 0x800u) & 0xFFEu;
     put32(page_pa, ev_off, enc_jal(0u, 4));
     put32(page_pa, ev_off + 4u, INSN_ECALL);
     return ev_off;
@@ -308,6 +312,8 @@ build_address_space(uint64_t root_pa, uint64_t probe_pa, uint64_t utest_pa, uint
 static uint64_t g_satp_train;
 static uint64_t g_satp_probe;
 
+/* Load the ITLB entry of the page at va. The ITLB replaces entries in rotation and a hit does not
+ * renew one, so warm the page under test last: the walks of another warm_page() can evict it. */
 static void warm_page(uint64_t va, uint64_t priv, uint64_t satp_val)
 {
     run_priv_probe(va, 0, 0, priv, satp_val, 0, 0, 0);
@@ -363,7 +369,9 @@ static void record_check(const char *name,
 /*
  * Section 1: Static .text page mapped at VA_STATIC (0xC0005000).
  * Tests predecoded low-memory pairing and reserved 32-bit branch filtering
- * across fast BTB, backing BTB, ITTAGE, and TAGE, plus positive controls.
+ * with cold tables, ITTAGE, and TAGE, plus positive controls. The _fast and
+ * _backing check names give the training: a jump at the checked address,
+ * without and with an evictor of its fast-BTB entry.
  */
 static void run_static_page_checks(void)
 {
@@ -412,7 +420,7 @@ static void run_static_page_checks(void)
 
     g_sret_epc = VA_STATIC + 0x000ul;
 
-    /* 1a. static c.ebreak lo (+0x100): cold, warm Fast+Backing BTB, Backing-only, ITTAGE. */
+    /* 1a. static c.ebreak lo (+0x100): cold, _fast, _backing, and ITTAGE. */
     warm_page(VA_STATIC, PRIV_S, g_satp_probe);
     g_trap_count = 0;
     run_priv_probe(
@@ -468,8 +476,8 @@ static void run_static_page_checks(void)
     for (int i = 0; i < 2; i++) {
         run_priv_probe(VA_STATIC + 0x0A0ul, VA_STATIC_TGT_A, 0, PRIV_S, g_satp_train, 0, 0, 0);
     }
-    warm_page(VA_STATIC, PRIV_S, g_satp_probe);
     warm_page(VA_STATIC_TGT_A, PRIV_S, g_satp_probe);
+    warm_page(VA_STATIC, PRIV_S, g_satp_probe);
     g_trap_count = 0;
     run_priv_probe(
         VA_STATIC + 0x080ul, VA_STATIC_TGT_B, 0, PRIV_S, g_satp_probe, 0, VA_STATIC_TGT_B, 0);
@@ -481,7 +489,7 @@ static void run_static_page_checks(void)
                  1,
                  0);
 
-    /* 1b. static c.ebreak hi (+0x122): Fast+Backing BTB, Backing-only, and ITTAGE. */
+    /* 1b. static c.ebreak hi (+0x122): _fast, _backing, and ITTAGE. */
     for (int i = 0; i < 3; i++) {
         run_priv_probe(VA_STATIC + 0x122ul, VA_STATIC_TGT_A, 0, PRIV_S, g_satp_train, 0, 0, 0);
     }
@@ -519,8 +527,8 @@ static void run_static_page_checks(void)
     for (int i = 0; i < 2; i++) {
         run_priv_probe(VA_STATIC + 0x0E0ul, VA_STATIC_TGT_A, 0, PRIV_S, g_satp_train, 0, 0, 0);
     }
-    warm_page(VA_STATIC, PRIV_S, g_satp_probe);
     warm_page(VA_STATIC_TGT_A, PRIV_S, g_satp_probe);
+    warm_page(VA_STATIC, PRIV_S, g_satp_probe);
     g_trap_count = 0;
     run_priv_probe(
         VA_STATIC + 0x0C0ul, VA_STATIC_TGT_B, 0, PRIV_S, g_satp_probe, 0, VA_STATIC_TGT_B, 0);
@@ -630,14 +638,14 @@ static void run_static_page_checks(void)
 /*
  * Section 2: Batched matrix over every always-trapping or always-redirecting
  * instruction in both halfword starts (lo and hi), both slots and both orders,
- * and both without and with a hit in the backing BTB (plus ITTAGE).
+ * and both without and with training of a jump there (plus ITTAGE).
  *
  * Non-overlapping page regions per batch of up to 7 specs (14 halfword slots):
  *   0x000, 0x040      : ecall landing pads
- *   0x100 .. 0x24F    : Case A [spec, c.jalr]         (evictors at 0x500..0x64F)
- *   0x260 .. 0x33F    : Case B [spec, nop] self-hit   (evictors at 0x660..0x73F)
- *   0x800 .. 0x94F    : Case C/D [addi/jump, spec]    (evictors at 0xC00..0xD4F)
- *   0x980 .. 0xBEF    : ITTAGE primers A & B
+ *   0x100 .. 0x24F    : Case A [spec, c.jalr]         (evictors at 0x900..0xA4F)
+ *   0x260 .. 0x33F    : Case B [spec, nop] self-hit   (evictors at 0xA60..0xB3F)
+ *   0x400 .. 0x54F    : Case C/D [addi/jump, spec]    (evictors at 0xC00..0xD4F)
+ *   0x560 .. 0x7CF    : ITTAGE primers A & B
  */
 typedef struct {
     const char *tag;
@@ -657,9 +665,9 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
     fill_nops(PA_TRAIN, 0x0F8u, 0x350u);
     fill_nops(PA_PROBE, 0x0F8u, 0x350u);
     fill_nops(PA_UTEST, 0x0F8u, 0x350u);
-    fill_nops(PA_TRAIN, 0x7F8u, 0x960u);
-    fill_nops(PA_PROBE, 0x7F8u, 0x960u);
-    fill_nops(PA_UTEST, 0x7F8u, 0x960u);
+    fill_nops(PA_TRAIN, 0x3F8u, 0x560u);
+    fill_nops(PA_PROBE, 0x3F8u, 0x560u);
+    fill_nops(PA_UTEST, 0x3F8u, 0x560u);
 
     uint32_t ev_a[SPEC_BATCH][2];
     uint32_t ev_b[SPEC_BATCH][2];
@@ -675,7 +683,7 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
             uint32_t off_a = 0x100u + slot * 0x18u + (hi ? 2u : 0u);
             uint32_t y_off = off_a + step;
             uint32_t off_b = 0x260u + slot * 0x10u + (hi ? 2u : 0u);
-            uint32_t s1_off = 0x800u + slot * 0x18u;
+            uint32_t s1_off = 0x400u + slot * 0x18u;
             uint32_t s2_off = s1_off + (hi ? 2u : 4u);
 
             if (spec->is_compressed) {
@@ -693,8 +701,8 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
             ev_a[b][hi] = write_btb_evictor(PA_TRAIN, y_off);
 
             if (spec->test_ittage) {
-                uint32_t pa_off = 0x980u + slot * 0x14u;
-                uint32_t pb_off = 0xAA0u + slot * 0x18u;
+                uint32_t pa_off = 0x560u + slot * 0x14u;
+                uint32_t pb_off = 0x680u + slot * 0x18u;
                 write_primer_a(PA_TRAIN, pa_off, off_a);
                 write_primer_b(PA_TRAIN, pb_off, off_a);
                 write_primer_a(probe_pa, pa_off, off_a);
@@ -753,13 +761,13 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
             uint32_t slot = 2u * b + (uint32_t) hi;
             uint32_t off_a = 0x100u + slot * 0x18u + (hi ? 2u : 0u);
             uint32_t off_b = 0x260u + slot * 0x10u + (hi ? 2u : 0u);
-            uint32_t s1_off = 0x800u + slot * 0x18u;
+            uint32_t s1_off = 0x400u + slot * 0x18u;
             uint32_t s2_off = s1_off + (hi ? 2u : 4u);
 
             uint64_t epc_a = spec->traps ? (base_va + off_a) : (base_va + 0x040ul);
             uint64_t tval_a = spec->traps ? (spec->tval_is_epc ? epc_a : spec->want_tval) : 0ul;
 
-            /* A1: Cold [spec, c.jalr] (without Backing BTB hit). */
+            /* A1: Cold [spec, c.jalr]. */
             warm_page(base_va, spec->priv, g_satp_probe);
             g_trap_count = 0;
             run_priv_probe(base_va + off_a,
@@ -772,7 +780,7 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
                            0);
             record_check(spec->tag, 1, cause, epc_a, tval_a, pair_walk_mode, pair_walk_mode);
 
-            /* A2: Warm Backing BTB on younger c.jalr, Fast BTB evicted. */
+            /* A2: The same after training the younger c.jalr. */
             for (int i = 0; i < 2; i++) {
                 run_priv_probe(base_va + off_a, tgt_a_va, 0, spec->priv, g_satp_train, 0, 0, 0);
             }
@@ -791,8 +799,8 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
 
             /* A3: Warm ITTAGE override on younger c.jalr -> VA_TGT_B. */
             if (spec->test_ittage) {
-                uint32_t pa_off = 0x980u + slot * 0x14u;
-                uint32_t pb_off = 0xAA0u + slot * 0x18u;
+                uint32_t pa_off = 0x560u + slot * 0x14u;
+                uint32_t pb_off = 0x680u + slot * 0x18u;
                 for (int i = 0; i < 2; i++) {
                     run_priv_probe(VA_PROBE + pa_off, VA_TGT_A, 0, PRIV_S, g_satp_train, 0, 0, 0);
                 }
@@ -802,8 +810,8 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
                 for (int i = 0; i < 2; i++) {
                     run_priv_probe(VA_PROBE + pb_off, VA_TGT_A, 0, PRIV_S, g_satp_train, 0, 0, 0);
                 }
-                warm_page(VA_PROBE, PRIV_S, g_satp_probe);
                 warm_page(VA_TGT_A, PRIV_S, g_satp_probe);
+                warm_page(VA_PROBE, PRIV_S, g_satp_probe);
                 g_trap_count = 0;
                 run_priv_probe(VA_PROBE + pa_off,
                                VA_TGT_B,
@@ -816,7 +824,7 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
                 record_check(spec->tag, 1, cause, epc_a, tval_a, 1, 0);
             }
 
-            /* B: Slot-1 [spec, nop] with stale Backing BTB hit at spec's own PC. */
+            /* B: Slot-1 [spec, nop] after training a jump at spec's own PC. */
             uint64_t epc_b = spec->traps ? (base_va + off_b) : (base_va + 0x040ul);
             uint64_t tval_b = spec->traps ? (spec->tval_is_epc ? epc_b : spec->want_tval) : 0ul;
             for (int i = 0; i < 2; i++) {
@@ -835,7 +843,7 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
                            0);
             record_check(spec->tag, 1, cause, epc_b, tval_b, 1, 1);
 
-            /* C1 & C2: Slot-2 [addi, spec] cold and with stale Backing BTB hit at s2_off. */
+            /* C1 & C2: Slot-2 [addi, spec] cold and after training a jump at s2_off. */
             uint64_t epc_c = spec->traps ? (base_va + s2_off) : (base_va + 0x040ul);
             uint64_t tval_c = spec->traps ? (spec->tval_is_epc ? epc_c : spec->want_tval) : 0ul;
             warm_page(base_va, spec->priv, g_satp_probe);
@@ -874,7 +882,7 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
         uint64_t probe_pa = (spec->priv == PRIV_U) ? PA_UTEST : PA_PROBE;
         for (int hi = 0; hi <= 1; hi++) {
             uint32_t slot = 2u * b + (uint32_t) hi;
-            uint32_t s1_off = 0x800u + slot * 0x18u;
+            uint32_t s1_off = 0x400u + slot * 0x18u;
             if (hi) {
                 put16(probe_pa, s1_off, enc_c_j(12));
             } else {
@@ -893,7 +901,7 @@ static void run_spec_batch(const older_spec_t *batch, uint32_t count)
         g_sret_epc = base_va + 0x040ul;
         for (int hi = 0; hi <= 1; hi++) {
             uint32_t slot = 2u * b + (uint32_t) hi;
-            uint32_t s1_off = 0x800u + slot * 0x18u;
+            uint32_t s1_off = 0x400u + slot * 0x18u;
             warm_page(base_va, spec->priv, g_satp_probe);
             g_trap_count = 0;
             run_priv_probe(base_va + s1_off,
@@ -970,7 +978,7 @@ static void check_mmode_mret(void)
 /*
  * Section 3: L1I-refilled dynamic checks for:
  *   - [c.ebreak, c.bnez] under a TAGE hit
- *   - [c.ebreak, c.jr ra] under a Backing BTB return hit
+ *   - [c.ebreak, c.jr ra] after training the return
  *   - reserved 32-bit OPC_BRANCH (funct3 = 010 and 011) in Slot 1 (lo and hi),
  *     Slot 2 cur_hi, and Slot 2 next_lo (after compressed hi), paired with
  *     legal BLT (funct3=100) and BGEU (funct3=111) positive controls.
@@ -998,7 +1006,7 @@ static void check_dynamic_branch_and_return_pairs(void)
     put32(PA_PROBE, 0xF86u, INSN_ECALL);
     uint32_t ev_f82 = write_btb_evictor(PA_TRAIN, 0xF82u);
 
-    /* 2. [c.ebreak, c.jr ra] at 0x300 with Backing BTB return entry warm. */
+    /* 2. [c.ebreak, c.jr ra] at 0x300 after training the return. */
     put32(PA_TRAIN, 0x2C0u, (6u << 15) | (1u << 7) | 0x13u);
     put32(PA_TRAIN, 0x2C4u, enc_jal(0u, 0x300 - 0x2C4));
     put16(PA_TRAIN, 0x300u, C_NOP);

@@ -17,7 +17,7 @@
 /*
  * Return address stack: predicts the target of returns.
  *
- * RAS_DEPTH entries (8 by default) held in a circular buffer addressed by a
+ * RAS_DEPTH entries (16 by default) held in a circular buffer addressed by a
  * top-of-stack pointer, plus a saturating count of valid entries. A push onto
  * a full stack overwrites the oldest entry.
  *
@@ -48,7 +48,7 @@
 module return_address_stack #(
     // A power of two, at least 4: the pointers wrap at 2^RAS_PTR_BITS, and the
     // low pointer bit selects the bank.
-    parameter int unsigned RAS_DEPTH = 8,
+    parameter int unsigned RAS_DEPTH = riscv_pkg::RasDepth,
     parameter int unsigned RAS_PTR_BITS = $clog2(RAS_DEPTH)
 ) (
     input logic i_clk,

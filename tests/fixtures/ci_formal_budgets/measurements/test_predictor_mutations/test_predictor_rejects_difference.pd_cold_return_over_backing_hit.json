@@ -1,0 +1,8 @@
+{
+  "tests/test_predictor_mutations.py::test_predictor_rejects_difference[pd_cold_return_over_backing_hit]": {
+    "seconds": 2.28,
+    "source": "local-pd-cold-return",
+    "memory_peak_bytes": 306374247,
+    "memory_source": "local-pd-cold-return-peaks"
+  }
+}

@@ -1731,9 +1731,12 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
     entry = site - (24 if commit else 16)
     branch = entry + 8
     s = System(dut, boot=call)
-    # Train the backing BTB after initialization. FENCE.I clears the fast BTB.
+    # Train the backing BTB after initialization. A taken conditional branch in
+    # the call's fast-BTB set then evicts the call from the fast BTB only:
+    # conditional branches do not train the backing BTB.
     # On the second visit an unpredicted JALR can hold the call in PD while
     # the older branch still waits for the load.
+    evict = call + 0x400
     s.read_latency[site] = 520
     s.program(
         [
@@ -1746,14 +1749,15 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
     )
     s.program(
         [
-            0x100F,
+            0x13,
             enc_lui(4, 0x40000),
             enc_i(1, 4, 1, 4),
             addi(10, 0, 1),
-            enc_j(0, entry - (target + 16)),
+            enc_j(0, evict - (target + 16)),
         ],
         target,
     )
+    s.program([enc_b(0, 0, 0, entry - evict)], evict)
     s.read_latency[0x80000040] = _PD_DELAYS[case]
     # BEQ redirects early. For commit recovery BNE falls through and the
     # staged JAL waits for it. Two younger BNEs issue on consecutive cycles,
@@ -1767,7 +1771,7 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
     s.program([addi(11, 11, 1)] * 10, good)
     expected = [entry, entry + 4, branch]
     if control:
-        expected += [branch + 4, site, call, target + 4]
+        expected += [branch + 4, site, call, target, target + 4]
     else:
         if commit:
             expected.append(branch + 4)

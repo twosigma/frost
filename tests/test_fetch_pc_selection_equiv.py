@@ -101,6 +101,8 @@ MUTATIONS = {
     [
         (0, 8, 10, None),
         (1, 8, 10, None),
+        (0, 9, 10, None),
+        (1, 9, 10, None),
         (1, 12, 6, None),
         (1, 8, 10, "span"),
         (0, 8, 10, "seq_page_end"),
@@ -109,6 +111,8 @@ MUTATIONS = {
     ids=[
         "direct",
         "precomputed",
+        "direct_btb_512",
+        "precomputed_btb_512",
         "wide_btb",
         "reject_span_change",
         "reject_seq_page_end_change",

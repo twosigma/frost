@@ -1088,7 +1088,7 @@ if {$step eq "synth"} {
     ] [get_ips jtag_axi_0]
 
     # The 512 KiB window holds the 256 KiB low BRAM and, in its upper half, the
-    # loader's command word (boards/xilinx_frost_subsystem.sv).
+    # loader's command word (boards/xilinx_bram_loader.sv).
     create_ip -name axi_bram_ctrl -vendor xilinx.com -library ip -version 4.1 -module_name axi_bram_ctrl_0
     set_property -dict [list \
         CONFIG.PROTOCOL {AXI4LITE} \
@@ -1206,15 +1206,22 @@ if {$step eq "synth"} {
             lappend current_verilog_defines $define_name
         }
     }
-    # Apply the same package options to every compilation unit.
-    foreach name {FROST_ZFBFMIN FROST_VECTOR_ZVFBFMIN FROST_VECTOR_ZVFBFWMA
-                  FROST_VECTOR_BF16_ROLLING FROST_VECTOR_ZVFH FROST_DOT_FP_PAIR} {
-        if {![info exists ::env($name)]} {continue}
-        set value $::env($name)
+    # Apply the same package options to every compilation unit. Each takes 0 or 1
+    # from the environment, or its default when unset, as build.py records it. A
+    # definition already in the fileset must agree.
+    foreach {name default} {FROST_ZFBFMIN 0 FROST_VECTOR_ZVFBFMIN 0
+                            FROST_VECTOR_ZVFBFWMA 0 FROST_VECTOR_BF16_ROLLING 0
+                            FROST_VECTOR_ZVFH 1 FROST_DOT_FP_PAIR 0
+                            FROST_VEC_EARLY_LOAD 0 FROST_VEC_STRIDE_SPAN 0
+                            FROST_VEC_FAST_TURN 0} {
+        set value $default
+        if {[info exists ::env($name)]} {
+            set value $::env($name)
+        }
         if {$value ni {0 1}} {error "$name must be 0 or 1"}
         foreach old $current_verilog_defines {
             if {[lindex [split $old =] 0] eq $name && $old ne "$name=$value"} {
-                error "Conflicting definition of $name"
+                error "Conflicting or invalid $name definition"
             }
         }
         if {[lsearch -exact $current_verilog_defines "$name=$value"] < 0} {

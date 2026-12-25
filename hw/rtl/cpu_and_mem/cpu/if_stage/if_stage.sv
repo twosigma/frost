@@ -40,12 +40,21 @@
 module if_stage #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter bit USE_EXTERNAL_TAGE_FOLD = 1'b0,
+    // Index width of the fast BTB: 8 gives it 256 entries, 9 gives it 512.
+    parameter int unsigned FAST_BTB_INDEX_BITS = 8,
+    // Look up and train the tagged direction predictor per instruction start
+    // instead of per word.
+    parameter bit TAGE_HALFWORD_KEY = riscv_pkg::TageHalfwordKey,
     // Fetch line size at which sequential windows realign; matches the
     // providers' FETCH_LINE_BYTES.
     parameter int unsigned FETCH_LINE_BYTES = 32,
     // Retire an owed F1 window on its registered single-provider owner's
     // reply (i_instr_f1_bypass). Zero ignores that input.
-    parameter bit F1_OWNER_BYPASS = 1'b0
+    parameter bit F1_OWNER_BYPASS = 1'b0,
+    // Correct returns install their fast-BTB entry at commit.
+    parameter bit COLD_RETURN = riscv_pkg::ColdReturnRedirect,
+    // Send slot 2's bimodal bit to PD. Zero sends 0.
+    parameter bit SLOT2_BIMODAL = riscv_pkg::Slot2BimodalFallback
 ) (
     input logic i_clk,
     input logic [riscv_pkg::XLEN-1:0] i_boot_addr = '0,
@@ -94,6 +103,10 @@ module if_stage #(
     input logic i_fence_i_flush,
     input logic [XLEN-1:0] i_fence_i_target,
     input logic i_btb_invalidate,
+    // The hart is in Debug Mode. Its fetches run program-buffer words that the
+    // debug module can rewrite, so the backing BTB neither learns nor
+    // refreshes there.
+    input logic i_debug_mode,
     input logic i_disable_branch_prediction,
     input logic i_fetch_trap_hold = 1'b0,
     input logic i_dir_update_valid,
@@ -179,12 +192,17 @@ module if_stage #(
   // Local Constants & Packed Types
   // ===========================================================================
   localparam int unsigned SbWidth = riscv_pkg::ImemSidebandWidth;
-  localparam int unsigned BtbIndexBits = 8;
   localparam int unsigned BackingIndexBits = $clog2(
       riscv_pkg::BackingBtbEntries / riscv_pkg::BackingBtbWays
   );
   localparam int unsigned BackingTargetBits = riscv_pkg::PhysAddrBits - 1;
   localparam int unsigned RasPtrBits = riscv_pkg::RasPtrBits;
+
+  // At both sizes a bank's row index fits in the even direction index, so
+  // fetch_pc_decoupled takes the even row from it without another adder.
+  if (FAST_BTB_INDEX_BITS != 8 && FAST_BTB_INDEX_BITS != 9) begin : gen_invalid_fast_btb
+    initial $fatal(1, "if_stage: FAST_BTB_INDEX_BITS must be 8 or 9");
+  end
 
   typedef struct packed {
     logic [15:0] parcel;
@@ -210,6 +228,25 @@ module if_stage #(
   // Explicit bit width for Yosys parameter-override compatibility (checked below).
   localparam int unsigned ParcelBits = 16 + 4 + 2 + 5 + 3 + 23 + 2 + 2 + 2 + 3 + BackingTargetBits;
 
+  // Halfwords of a word that have their own tagged direction result. With
+  // one, every instruction start uses the word's.
+  localparam int unsigned TageHalves = TAGE_HALFWORD_KEY ? 2 : 1;
+
+  // One word's tagged direction lookup: its indices, its tags and, for each
+  // of those halfwords, the matches. With one halfword it has the layout of
+  // riscv_pkg::tage_lookup_t.
+  typedef struct packed {
+    logic [riscv_pkg::TageTables-1:0][riscv_pkg::TageIndexBits-1:0] index;
+    logic [riscv_pkg::TageTables-1:0][riscv_pkg::TageTagBits-1:0] tag;
+    logic [TageHalves-1:0][riscv_pkg::TageTables-1:0] hit;
+    logic [TageHalves-1:0] taken;
+    logic [TageHalves-1:0] alt_tagged;
+    logic [TageHalves-1:0] alt_tagged_taken;
+  } tage_word_t;
+
+  localparam int unsigned TageWordBits =
+      riscv_pkg::TageLookupBits + (TageHalves - 1) * riscv_pkg::TageMatchBits;
+
   typedef struct packed {
     logic [XLEN-3:0] word0_pc;
     logic [XLEN-3:0] word1_pc;
@@ -218,8 +255,8 @@ module if_stage #(
     logic [RasPtrBits:0] ras_ckpt_cnt;
     logic [XLEN-1:0] ras_ckpt_top;
     logic [1:0] tage_cov;
-    riscv_pkg::tage_lookup_t tage_w0;
-    riscv_pkg::tage_lookup_t tage_w1;
+    tage_word_t tage_w0;
+    tage_word_t tage_w1;
     riscv_pkg::itt_lookup_t itt_w0;
     riscv_pkg::itt_lookup_t itt_w1;
     logic [1:0] itt_hit;
@@ -228,7 +265,7 @@ module if_stage #(
   } meta_t;
 
   localparam int unsigned MetaBits = (2 * (XLEN - 2)) + (XLEN - 1) +
-      RasPtrBits + (RasPtrBits + 1) + XLEN + 2 + (2 * riscv_pkg::TageLookupBits) +
+      RasPtrBits + (RasPtrBits + 1) + XLEN + 2 + (2 * TageWordBits) +
       (2 * riscv_pkg::IttLookupBits) + 2 + (2 * BackingTargetBits) + riscv_pkg::TageHistBits;
 
   typedef struct packed {
@@ -274,8 +311,8 @@ module if_stage #(
   typedef struct packed {
     logic [riscv_pkg::TageLookupHiBit:2] tage_word;
     logic [riscv_pkg::TageLookupHiBit:2] tage_word_next;
-    riscv_pkg::tage_lookup_t tage_bank0;
-    riscv_pkg::tage_lookup_t tage_bank1;
+    tage_word_t tage_bank0;
+    tage_word_t tage_bank1;
     riscv_pkg::itt_lookup_t itt_bank0;
     riscv_pkg::itt_lookup_t itt_bank1;
     logic [1:0] itt_hit;
@@ -308,7 +345,7 @@ module if_stage #(
   logic [XLEN-1:0] pc;
   logic pc_page_cross;
   logic [riscv_pkg::TageLookupHiBit:2] pc_tage_lookup;
-  logic [BtbIndexBits-2:0] pc_even_btb_idx;
+  logic [FAST_BTB_INDEX_BITS-2:0] pc_even_btb_idx;
   logic [riscv_pkg::BpDirIdxBits-3:0] pc_even_dir_idx;
   logic [XLEN-1:0] next_pc;
   logic pc_update_en;
@@ -406,6 +443,7 @@ module if_stage #(
   // Register BTB training by one cycle for timing and hold i_btb_invalidate
   // for four cycles so pre-flush in-flight training writes cannot reinstall
   // stale entries after FENCE.I, SFENCE.VMA, satp, or Debug Mode transitions.
+  // The held signal clears the fast BTB and starts the backing BTB's clear.
   logic btb_update_q;
   (* max_fanout = 64 *) logic [XLEN-1:0] btb_update_pc_q;
   logic [XLEN-1:0] btb_update_target_q;
@@ -414,6 +452,8 @@ module if_stage #(
   logic btb_update_call_q;
   logic btb_update_return_q;
   logic btb_update_jump_q;
+  // The update installs a correct return: a jump update without a recovery.
+  logic btb_install_only_q;
   logic btb_early_update_active_q;
   (* max_fanout = 48 *) logic [XLEN-1:0] btb_early_update_pc_q;
   logic btb_early_update_taken_q;
@@ -440,6 +480,8 @@ module if_stage #(
     btb_update_call_q        <= i_from_ex_comb.btb_update_call;
     btb_update_return_q      <= i_from_ex_comb.btb_update_return;
     btb_update_jump_q        <= i_from_ex_comb.btb_update_jump;
+    btb_install_only_q <= COLD_RETURN && i_from_ex_comb.btb_update_jump &&
+                          !i_from_ex_comb.branch_taken;
     btb_early_update_pc_q    <= i_btb_early_update_pc;
     btb_early_update_taken_q <= i_btb_early_update_taken;
     btb_late_update_pc_q     <= i_btb_late_update_pc;
@@ -447,7 +489,7 @@ module if_stage #(
   end
   assign btb_invalidate_active = i_btb_invalidate || (btb_invalidate_hold_q != '0);
 
-  // Mirror the RAS entries' cached-region membership in an 8-bit FF bank so
+  // Mirror the RAS entries' cached-region membership in one flop per entry so
   // F0 BTB tier checking reads a single LUT instead of traversing u_ras RAM
   // and a 64-bit PMA range comparator.
   logic ras_sh_not_empty;
@@ -538,7 +580,7 @@ module if_stage #(
 
   fetch_btb_2w #(
       .XLEN(XLEN),
-      .BTB_INDEX_BITS(BtbIndexBits),
+      .BTB_INDEX_BITS(FAST_BTB_INDEX_BITS),
       .BIM_BITS(riscv_pkg::BpDirIdxBits)
   ) u_fetch_btb_2w (
       .i_clk,
@@ -596,6 +638,7 @@ module if_stage #(
       .i_early_update_taken(btb_early_update_taken_q),
       .i_late_update_pc(btb_late_update_pc_q),
       .i_late_update_taken(btb_late_update_taken_q),
+      .i_late_update_keep_count(btb_install_only_q),
       .i_invalidate_all(btb_invalidate_active)
   );
 
@@ -626,9 +669,10 @@ module if_stage #(
   // Width selection is speculative performance state. It never certifies
   // response bytes: F1 still requires the provider's word-1 certificate.
   // Remember conditional fall-through recovery until a predicted call/return
-  // changes the local flow. Correct jumps do not train the fast-BTB counter;
-  // a strong jump therefore records repeated recovery, while a strong
-  // conditional records direction confidence.
+  // changes the local flow. Correct jumps do not strengthen the fast-BTB
+  // counter, and the install of a correct return keeps it; a strong jump
+  // therefore records repeated recovery, while a strong conditional records
+  // direction confidence.
   logic path_recovery_q;
   logic call_recovery_q;
   logic return_recovery_q;
@@ -870,7 +914,7 @@ module if_stage #(
 
   fetch_pc_decoupled #(
       .XLEN(XLEN),
-      .BTB_INDEX_BITS(BtbIndexBits),
+      .BTB_INDEX_BITS(FAST_BTB_INDEX_BITS),
       .BIM_BITS(riscv_pkg::BpDirIdxBits),
       .PRECOMPUTED_RESTEER_DIR(1'b1),
       .FETCH_LINE_BYTES(FETCH_LINE_BYTES)
@@ -1166,7 +1210,7 @@ module if_stage #(
     f0_ras_link_cached_q <= f0_ras_link_cached;
   end
 
-  // Maintain the 8-bit cached-region shadow in lockstep with u_ras purely from
+  // Maintain the per-entry cached-region shadow in lockstep with u_ras purely from
   // registered F0/restore flops.
   logic [RasPtrBits:0] ras_sh_cnt_after_push;
   logic ras_sh_restore_swap_req;
@@ -1293,16 +1337,22 @@ module if_stage #(
   logic backing_refresh_q;
   logic [XLEN-1:0] backing_refresh_pc_q;
   always_ff @(posedge i_clk) begin
-    backing_refresh_q    <= i_pd_backing_refresh;
+    backing_refresh_q    <= i_pd_backing_refresh && !i_debug_mode;
     backing_refresh_pc_q <= i_pd_backing_refresh_pc;
   end
+
+  // The backing BTB clears one set per cycle after a reset or after the last
+  // cycle of a BTB invalidation. It makes no prediction until the walk ends.
+  // The table's one reset input takes both, so the pipeline reset joins here.
+  (* max_fanout = 32 *) logic backing_btb_clear;
+  assign backing_btb_clear = i_pipeline_ctrl.reset || btb_invalidate_active;
 
   backing_btb #(
       .XLEN(XLEN),
       .PRECOMPARE_WIN_PC(1'b1)
   ) u_backing_btb (
       .i_clk,
-      .i_reset(i_pipeline_ctrl.reset),
+      .i_reset(backing_btb_clear),
       .i_redirect(|npc_sel[5:1]),
       .i_lookup_index(pc_tage_lookup[BackingIndexBits+1:2]),
       .i_packet_pc('0),
@@ -1319,12 +1369,15 @@ module if_stage #(
       .o_win_compressed(backing_win_comp_live),
       .o_win_return(backing_win_ret_live),
       .o_win_target(backing_win_target_live),
-      .i_update(i_from_ex_comb.btb_update && i_from_ex_comb.btb_update_jump),
+      // Only a recovery trains this table. The install of a correct return
+      // must not keep renewing the return's entry here.
+      .i_update(i_from_ex_comb.btb_update && i_from_ex_comb.btb_update_jump &&
+                (!COLD_RETURN || i_from_ex_comb.branch_taken) && !i_debug_mode),
       .i_update_pc(i_from_ex_comb.btb_update_pc),
       .i_update_target(i_from_ex_comb.btb_update_target),
       .i_update_compressed(i_from_ex_comb.btb_update_compressed),
       .i_update_return(i_from_ex_comb.btb_update_return),
-      .i_refresh(backing_refresh_q),
+      .i_refresh(backing_refresh_q && !i_debug_mode),
       .i_refresh_pc(backing_refresh_pc_q)
   );
 
@@ -1332,10 +1385,13 @@ module if_stage #(
   logic [riscv_pkg::TageLookupHiBit:2] tage_word_next_live;
   riscv_pkg::tage_lookup_t tage_bank0_live;
   riscv_pkg::tage_lookup_t tage_bank1_live;
+  riscv_pkg::tage_match_t tage_bank0_upper_live;
+  riscv_pkg::tage_match_t tage_bank1_upper_live;
 
   tage_predictor #(
       .HIST_BITS(riscv_pkg::TageDirHistBits),
-      .USE_EXTERNAL_FOLD_INDEX(USE_EXTERNAL_TAGE_FOLD)
+      .USE_EXTERNAL_FOLD_INDEX(USE_EXTERNAL_TAGE_FOLD),
+      .HALFWORD_KEY(TAGE_HALFWORD_KEY)
   ) u_tage_predictor (
       .i_clk,
       .i_lookup_word(pc_tage_lookup),
@@ -1347,6 +1403,8 @@ module if_stage #(
       .o_lookup_hist(),
       .o_bank0(tage_bank0_live),
       .o_bank1(tage_bank1_live),
+      .o_bank0_upper(tage_bank0_upper_live),
+      .o_bank1_upper(tage_bank1_upper_live),
       .i_train_valid(i_tage_train_valid),
       .i_train_lookup(i_tage_train_lookup),
       .i_train_bank(i_tage_train_bank),
@@ -1378,13 +1436,28 @@ module if_stage #(
       .i_train_mispredicted(i_itt_train_mispredicted)
   );
 
+  // Collect the matches of the halfwords that have their own.
+  function automatic tage_word_t tage_word_result(input riscv_pkg::tage_lookup_t word,
+                                                  input riscv_pkg::tage_match_t upper);
+    tage_word_t result;
+    result.index = word.index;
+    result.tag   = word.tag;
+    for (int h = 0; h < TageHalves; h++) begin
+      result.hit[h]              = (h == 0) ? word.hit : upper.hit;
+      result.taken[h]            = (h == 0) ? word.taken : upper.taken;
+      result.alt_tagged[h]       = (h == 0) ? word.alt_tagged : upper.alt_tagged;
+      result.alt_tagged_taken[h] = (h == 0) ? word.alt_tagged_taken : upper.alt_tagged_taken;
+    end
+    tage_word_result = result;
+  endfunction
+
   // Select live or miss-held synchronous predictor results.
   pred_hold_t f1_pred_live;
   pred_hold_t f1_pred;
   assign f1_pred_live.tage_word      = tage_word_live;
   assign f1_pred_live.tage_word_next = tage_word_next_live;
-  assign f1_pred_live.tage_bank0     = tage_bank0_live;
-  assign f1_pred_live.tage_bank1     = tage_bank1_live;
+  assign f1_pred_live.tage_bank0     = tage_word_result(tage_bank0_live, tage_bank0_upper_live);
+  assign f1_pred_live.tage_bank1     = tage_word_result(tage_bank1_live, tage_bank1_upper_live);
   assign f1_pred_live.itt_bank0      = itt_bank0_live;
   assign f1_pred_live.itt_bank1      = itt_bank1_live;
   assign f1_pred_live.itt_hit        = itt_hit_live;
@@ -1853,8 +1926,8 @@ module if_stage #(
   logic [riscv_pkg::TageLookupHiBit:2] f1_tage_w0_tag;
   logic [riscv_pkg::TageLookupHiBit:2] f1_tage_w1_tag;
   logic [1:0] f1_tage_cov;
-  riscv_pkg::tage_lookup_t f1_tage_w0;
-  riscv_pkg::tage_lookup_t f1_tage_w1;
+  tage_word_t f1_tage_w0;
+  tage_word_t f1_tage_w1;
 
   assign f1_w0_odd      = f1_win_pc[2];
   assign f1_tage_w0_tag = f1_win_pc[riscv_pkg::TageLookupHiBit:2];
@@ -2178,6 +2251,24 @@ module if_stage #(
     };
   endfunction
 
+  // The tagged lookup of an instruction that starts in one halfword of a
+  // word, as PD's history stage saves it and training returns it. The upper
+  // halfword has bit 0 of every table's tag inverted. That includes tables
+  // that missed, because a misprediction allocates in one of those. Nothing
+  // later changes the tags again.
+  function automatic riscv_pkg::tage_lookup_t tage_start_lookup(input tage_word_t word,
+                                                                input logic half);
+    riscv_pkg::tage_lookup_t result;
+    result.index = word.index;
+    for (int t = 0; t < riscv_pkg::TageTables; t++)
+      result.tag[t] = word.tag[t] ^ riscv_pkg::TageTagBits'(half);
+    result.hit              = word.hit[half];
+    result.taken            = word.taken[half];
+    result.alt_tagged       = word.alt_tagged[half];
+    result.alt_tagged_taken = word.alt_tagged_taken[half];
+    tage_start_lookup       = result;
+  endfunction
+
   // ---- Slot 1 ----
   parcel_t s1_p;
   meta_t   s1_m;
@@ -2222,24 +2313,32 @@ module if_stage #(
   assign s1_btb_taken  = s1_valid && s1_p.btb_taken && !s1_fault;
   assign s1_btb_target = {s1_m.btb_target_hi, 1'b0};
 
-  logic [1:0] meta0_tage_pv;
-  logic [1:0] meta1_tage_pv;
-  assign meta0_tage_pv = {
-    meta0.tage_cov[1] && (|meta0.tage_w1.hit), meta0.tage_cov[0] && (|meta0.tage_w0.hit)
-  };
-  assign meta1_tage_pv = {
-    meta1.tage_cov[1] && (|meta1.tage_w1.hit), meta1.tage_cov[0] && (|meta1.tage_w0.hit)
-  };
+  // Tagged predictions of each window's two words, per halfword.
+  logic [1:0][TageHalves-1:0] meta0_tage_pv;
+  logic [1:0][TageHalves-1:0] meta1_tage_pv;
+  for (genvar h = 0; h < TageHalves; h++) begin : gen_tage_pv
+    assign meta0_tage_pv[0][h] = meta0.tage_cov[0] && (|meta0.tage_w0.hit[h]);
+    assign meta0_tage_pv[1][h] = meta0.tage_cov[1] && (|meta0.tage_w1.hit[h]);
+    assign meta1_tage_pv[0][h] = meta1.tage_cov[0] && (|meta1.tage_w0.hit[h]);
+    assign meta1_tage_pv[1][h] = meta1.tage_cov[1] && (|meta1.tage_w1.hit[h]);
+  end
 
+  // An instruction uses the result of the halfword it starts in, also when
+  // its second parcel lies in the next word.
+  logic s1_tage_half;
   logic s1_tage_cov;
   logic s1_tage_pred_valid;
   riscv_pkg::tage_lookup_t s1_tage_lookup;
   riscv_pkg::itt_lookup_t s1_itt_lookup;
   logic s1_itt_hit;
   logic [BackingTargetBits-1:0] s1_itt_target;
+  assign s1_tage_half = TAGE_HALFWORD_KEY && s1_p.hw_in_win[0];
   assign s1_tage_cov = s1_p.hw_in_win[1] ? s1_m.tage_cov[1] : s1_m.tage_cov[0];
-  assign s1_tage_pred_valid = s1_p.hw_in_win[1] ? meta0_tage_pv[1] : meta0_tage_pv[0];
-  assign s1_tage_lookup = s1_p.hw_in_win[1] ? s1_m.tage_w1 : s1_m.tage_w0;
+  assign s1_tage_pred_valid = s1_p.hw_in_win[1] ? meta0_tage_pv[1][s1_tage_half] :
+      meta0_tage_pv[0][s1_tage_half];
+  assign s1_tage_lookup = tage_start_lookup(
+      s1_p.hw_in_win[1] ? s1_m.tage_w1 : s1_m.tage_w0, s1_tage_half
+  );
   assign s1_itt_lookup = s1_p.hw_in_win[1] ? s1_m.itt_w1 : s1_m.itt_w0;
   assign s1_itt_hit     = s1_tage_cov && !s1_fault &&
       (s1_p.hw_in_win[1] ? s1_m.itt_hit[1] : s1_m.itt_hit[0]);
@@ -2376,10 +2475,12 @@ module if_stage #(
   // in parallel with s1_comp so s1_comp selects at the final mux before PD.
   logic s2_uses_meta1_p2;
   logic s2_uses_meta1_p4;
-  logic [1:0] s2_tage_pv_p2;
-  logic [1:0] s2_tage_pv_p4;
-  logic [1:0] s2_tage_tk_p2;
-  logic [1:0] s2_tage_tk_p4;
+  logic s2_tage_half_p2;
+  logic s2_tage_half_p4;
+  logic [1:0][TageHalves-1:0] s2_tage_pv_p2;
+  logic [1:0][TageHalves-1:0] s2_tage_pv_p4;
+  logic [1:0][TageHalves-1:0] s2_tage_tk_p2;
+  logic [1:0][TageHalves-1:0] s2_tage_tk_p4;
   logic s2_tage_pv_sel_p2;
   logic s2_tage_pv_sel_p4;
   logic s2_tage_tk_sel_p2;
@@ -2390,29 +2491,39 @@ module if_stage #(
   logic s2_tage_valid_p4;
   assign s2_uses_meta1_p2 = q_count_ge2 ? q_ring_last[0] : q_count_eq1;
   assign s2_uses_meta1_p4 = q_count_ge2 ? (q_ring_last[0] || q_ring_last[1]) : q_count_eq1;
+  assign s2_tage_half_p2 = TAGE_HALFWORD_KEY && view1.hw_in_win[0];
+  assign s2_tage_half_p4 = TAGE_HALFWORD_KEY && view2.hw_in_win[0];
   assign s2_tage_pv_p2 = s2_uses_meta1_p2 ? meta1_tage_pv : meta0_tage_pv;
   assign s2_tage_pv_p4 = s2_uses_meta1_p4 ? meta1_tage_pv : meta0_tage_pv;
   assign s2_tage_tk_p2 = s2_uses_meta1_p2 ?
       {meta1.tage_w1.taken, meta1.tage_w0.taken} : {meta0.tage_w1.taken, meta0.tage_w0.taken};
   assign s2_tage_tk_p4 = s2_uses_meta1_p4 ?
       {meta1.tage_w1.taken, meta1.tage_w0.taken} : {meta0.tage_w1.taken, meta0.tage_w0.taken};
-  assign s2_tage_pv_sel_p2 = view1.hw_in_win[1] ? s2_tage_pv_p2[1] : s2_tage_pv_p2[0];
-  assign s2_tage_pv_sel_p4 = view2.hw_in_win[1] ? s2_tage_pv_p4[1] : s2_tage_pv_p4[0];
-  assign s2_tage_tk_sel_p2 = view1.hw_in_win[1] ? s2_tage_tk_p2[1] : s2_tage_tk_p2[0];
-  assign s2_tage_tk_sel_p4 = view2.hw_in_win[1] ? s2_tage_tk_p4[1] : s2_tage_tk_p4[0];
+  assign s2_tage_pv_sel_p2 = view1.hw_in_win[1] ? s2_tage_pv_p2[1][s2_tage_half_p2] :
+      s2_tage_pv_p2[0][s2_tage_half_p2];
+  assign s2_tage_pv_sel_p4 = view2.hw_in_win[1] ? s2_tage_pv_p4[1][s2_tage_half_p4] :
+      s2_tage_pv_p4[0][s2_tage_half_p4];
+  assign s2_tage_tk_sel_p2 = view1.hw_in_win[1] ? s2_tage_tk_p2[1][s2_tage_half_p2] :
+      s2_tage_tk_p2[0][s2_tage_half_p2];
+  assign s2_tage_tk_sel_p4 = view2.hw_in_win[1] ? s2_tage_tk_p4[1][s2_tage_half_p4] :
+      s2_tage_tk_p4[0][s2_tage_half_p4];
   assign s2_fault_p2 = q_view_ctl[1][2] || (!q_view_ctl[1][3] && q_view_ctl[2][2]);
   assign s2_fault_p4 = q_view_ctl[2][2] || (!q_view_ctl[2][3] && q_view_ctl[3][2]);
   assign s2_tage_valid_p2 = s2_tage_pv_sel_p2 && !s2_fault_p2;
   assign s2_tage_valid_p4 = s2_tage_pv_sel_p4 && !s2_fault_p4;
 
+  logic s2_tage_half;
   logic s2_tage_cov;
   riscv_pkg::tage_lookup_t s2_tage_lookup;
   riscv_pkg::itt_lookup_t s2_itt_lookup;
   logic s2_itt_hit;
   logic [BackingTargetBits-1:0] s2_itt_target;
 
+  assign s2_tage_half = s1_comp ? s2_tage_half_p2 : s2_tage_half_p4;
   assign s2_tage_cov = s2_p.hw_in_win[1] ? s2_m.tage_cov[1] : s2_m.tage_cov[0];
-  assign s2_tage_lookup = s2_p.hw_in_win[1] ? s2_m.tage_w1 : s2_m.tage_w0;
+  assign s2_tage_lookup = tage_start_lookup(
+      s2_p.hw_in_win[1] ? s2_m.tage_w1 : s2_m.tage_w0, s2_tage_half
+  );
   assign s2_itt_lookup = s2_p.hw_in_win[1] ? s2_m.itt_w1 : s2_m.itt_w0;
   assign s2_itt_hit     = s2_tage_cov && !s2_fault &&
       (s2_p.hw_in_win[1] ? s2_m.itt_hit[1] : s2_m.itt_hit[0]);
@@ -2532,7 +2643,8 @@ module if_stage #(
     o_from_if_to_pd_2.ras_checkpoint_tos = s1_m.ras_ckpt_tos;
     o_from_if_to_pd_2.ras_checkpoint_valid_count = s1_m.ras_ckpt_cnt;
     o_from_if_to_pd_2.ras_checkpoint_top = s1_m.ras_ckpt_top;
-    o_from_if_to_pd_2.bp_dir_taken = 1'b0;
+    o_from_if_to_pd_2.bp_dir_taken =
+        SLOT2_BIMODAL && (s1_comp ? view1.bp_dir_taken : view2.bp_dir_taken);
     o_from_if_to_pd_2.bp_dir_idx = s2_pc[riscv_pkg::BpDirIdxBits:1];
     o_from_if_to_pd_2.tage_valid = s1_comp ? s2_tage_valid_p2 : s2_tage_valid_p4;
     o_from_if_to_pd_2.tage_taken = s1_comp ? s2_tage_tk_sel_p2 : s2_tage_tk_sel_p4;
@@ -3111,10 +3223,30 @@ module if_stage #(
 
 `ifdef IF_SLOT2_PRECOMPUTE_FORMAL
   // Formal model (formal/if_slot2_precompute.sby): proves that IF's precomputed
-  // slot-2 TAGE/ITTAGE lookup selection, conditional-branch flag, target
-  // candidates, PC step, bubble/fault pairing, and per-size backing outputs
-  // match direct references across empty-bypass and queued packets.
+  // slot-2 TAGE/ITTAGE lookup selection, bimodal bit, conditional-branch flag,
+  // target candidates, PC step, bubble/fault pairing, and per-size backing
+  // outputs match direct references across empty-bypass and queued packets. With
+  // TAGE_HALFWORD_KEY set it checks slot 1's tagged lookup too.
   logic f_slot2_past_valid = 1'b0;
+
+  // Reference for the tagged lookup saved with an instruction, table by
+  // table, hit or not. An instruction in the upper halfword has its own tag
+  // and its own matches when TAGE_HALFWORD_KEY is set.
+  function automatic riscv_pkg::tage_lookup_t f_start_lookup(input tage_word_t word,
+                                                             input logic upper);
+    riscv_pkg::tage_lookup_t result;
+    for (int t = 0; t < riscv_pkg::TageTables; t++) begin
+      result.index[t]  = word.index[t];
+      result.tag[t]    = word.tag[t];
+      result.tag[t][0] = (TAGE_HALFWORD_KEY && upper) ? !word.tag[t][0] : word.tag[t][0];
+      result.hit[t]    = (TAGE_HALFWORD_KEY && upper) ? word.hit[TageHalves-1][t] : word.hit[0][t];
+    end
+    {result.taken, result.alt_tagged, result.alt_tagged_taken} = (TAGE_HALFWORD_KEY && upper) ?
+        {word.taken[TageHalves-1], word.alt_tagged[TageHalves-1],
+         word.alt_tagged_taken[TageHalves-1]} :
+        {word.taken[0], word.alt_tagged[0], word.alt_tagged_taken[0]};
+    f_start_lookup = result;
+  endfunction
 
   always_ff @(posedge i_clk) begin
     f_slot2_past_valid <= 1'b1;
@@ -3172,12 +3304,16 @@ module if_stage #(
       f_if_slot2_tage_cov_exact :
       assert (o_tage_slot_valid[1] == (s2_p.hw_in_win[1] ? s2_m.tage_cov[1] : s2_m.tage_cov[0]));
       f_if_slot2_tage_lookup_exact :
-      assert (o_tage_slot_lookup_2 == (s2_p.hw_in_win[1] ? s2_m.tage_w1 : s2_m.tage_w0));
+      assert (o_tage_slot_lookup_2 == f_start_lookup(
+          s2_p.hw_in_win[1] ? s2_m.tage_w1 : s2_m.tage_w0, s2_p.hw_in_win[0]
+      ));
       f_if_slot2_tage_valid_exact :
       assert (o_from_if_to_pd_2.tage_valid ==
               (o_tage_slot_valid[1] && (|o_tage_slot_lookup_2.hit) && !s2_fault));
       f_if_slot2_tage_taken_exact :
       assert (o_from_if_to_pd_2.tage_taken == o_tage_slot_lookup_2.taken);
+      f_if_slot2_bimodal_exact :
+      assert (o_from_if_to_pd_2.bp_dir_taken == (SLOT2_BIMODAL && s2_p.bp_dir_taken));
       f_if_slot2_is_cond_branch_exact :
       assert (o_from_if_to_pd_2.is_cond_branch ==
               ((o_from_if_to_pd_2.effective_instr[6:0] == riscv_pkg::OPC_BRANCH) &&
@@ -3217,6 +3353,46 @@ module if_stage #(
     end
   end
 
+  if (TAGE_HALFWORD_KEY) begin : gen_f_halfword_key
+    always_comb begin
+      if (f_slot2_past_valid && !i_pipeline_ctrl.reset) begin
+        f_if_slot1_tage_cov_exact :
+        assert (o_tage_slot_valid[0] == (s1_p.hw_in_win[1] ? s1_m.tage_cov[1] : s1_m.tage_cov[0]));
+        f_if_slot1_tage_lookup_exact :
+        assert (o_tage_slot_lookup == f_start_lookup(
+            s1_p.hw_in_win[1] ? s1_m.tage_w1 : s1_m.tage_w0, o_from_if_to_pd.program_counter[1]
+        ));
+        f_if_slot1_tage_valid_exact :
+        assert (o_from_if_to_pd.tage_valid ==
+                (o_tage_slot_valid[0] && (|o_tage_slot_lookup.hit) && !s1_fault));
+        f_if_slot1_tage_taken_exact :
+        assert (o_from_if_to_pd.tage_taken == o_tage_slot_lookup.taken);
+      end
+    end
+
+    // Reach two compressed instructions of one word whose tagged directions
+    // differ, with slot 2 a branch (a packet holds at most one control
+    // instruction), a second slot in either halfword after a 4-byte slot 1, an
+    // upper start that misses while its word's lower half hits, a two-window
+    // pair, and an uncovered start whose tables match.
+    always_ff @(posedge i_clk) begin
+      if (f_slot2_past_valid && !i_pipeline_ctrl.reset && !o_from_if_to_pd.sel_nop) begin
+        cover (!o_tage_slot_valid[0] && (|o_tage_slot_lookup.hit) && !o_from_if_to_pd.tage_valid);
+      end
+      if (f_slot2_past_valid && !i_pipeline_ctrl.reset && !o_from_if_to_pd_2.sel_nop) begin
+        cover (s1_comp && s2_comp && !s1_p.hw_in_win[0] && s2_p.hw_in_win[0] &&
+               o_from_if_to_pd_2.is_cond_branch && o_from_if_to_pd.tage_valid &&
+               o_from_if_to_pd_2.tage_valid &&
+               o_from_if_to_pd.tage_taken != o_from_if_to_pd_2.tage_taken);
+        cover (!s1_comp && !s2_comp && s2_p.hw_in_win[0] && o_from_if_to_pd_2.tage_valid);
+        cover (!s1_comp && s2_comp && !s2_p.hw_in_win[0] && o_from_if_to_pd_2.tage_valid);
+        cover (s2_p.hw_in_win[0] && o_tage_slot_valid[1] && !o_from_if_to_pd_2.tage_valid &&
+               (s2_p.hw_in_win[1] ? (|s2_m.tage_w1.hit[0]) : (|s2_m.tage_w0.hit[0])));
+        cover (s2_uses_meta1 && s2_p.hw_in_win[0] && o_from_if_to_pd_2.tage_valid);
+      end
+    end
+  end
+
   // Unconditional check of slot-2 per-size backing selection (no reset qualifier).
   always_comb begin
     f_if_backing_slot2_by_size_exact :
@@ -3243,6 +3419,149 @@ module if_stage #(
           s1_p.parcel
       ) && s1_m.itt_hist != s2_m.itt_hist);
       cover (!o_from_if_to_pd_2.sel_nop && i_pipeline_ctrl.stall);
+    end
+  end
+
+  if (SLOT2_BIMODAL) begin : g_slot2_bimodal
+    always_ff @(posedge i_clk) begin
+      if (f_slot2_past_valid && !i_pipeline_ctrl.reset) begin
+        c_if_slot2_bimodal_taken :
+        cover (!o_from_if_to_pd_2.sel_nop && o_from_if_to_pd.sel_compressed &&
+               o_from_if_to_pd_2.is_cond_branch && o_from_if_to_pd_2.bp_dir_taken);
+      end
+    end
+  end
+`endif
+
+`ifdef IF_TAGE_START_PROOF
+  // Formal model (formal/if_prediction_walk_past.sby): the predictor stub gives
+  // one word a fixed lookup and every other word a free one. Whatever the
+  // windows, waits, stalls and redirects in between, a covered instruction that
+  // starts in that word carries the word's indices, the tags of its own
+  // halfword in every table, hit or not, and that halfword's matches.
+  logic f_ts_past_valid = 1'b0;
+  logic f_ts_captured = 1'b0;
+  logic [riscv_pkg::TageLookupHiBit:2] f_ts_word;
+  riscv_pkg::tage_lookup_t f_ts_lower, f_ts_upper;
+  tage_word_t f_ts_stored;
+  assign f_ts_word = u_tage_predictor.f_traced_word;
+  assign f_ts_lower = u_tage_predictor.f_traced;
+  always_comb begin
+    f_ts_upper = f_ts_lower;
+    for (int t = 0; t < riscv_pkg::TageTables; t++) f_ts_upper.tag[t][0] = !f_ts_lower.tag[t][0];
+    {f_ts_upper.hit, f_ts_upper.taken, f_ts_upper.alt_tagged, f_ts_upper.alt_tagged_taken} =
+        u_tage_predictor.f_traced_upper;
+  end
+  assign f_ts_stored = tage_word_result(u_tage_predictor.f_traced, u_tage_predictor.f_traced_upper);
+
+  // Every stored copy of that lookup is right: in the held predictor result,
+  // and in each of the parcel queue's eight window records. The queue's own
+  // proof shows that it delivers only records that were pushed.
+  logic f_ts_hold_ok;
+  logic [1:0][3:0] f_ts_record_ok;
+  assign f_ts_hold_ok =
+      (f1_pred_hold_q.tage_word_next ==
+       (riscv_pkg::TageLookupHiBit - 1)'(f1_pred_hold_q.tage_word + 1'b1)) &&
+      ((f_ts_word != f1_pred_hold_q.tage_word && f_ts_word != f1_pred_hold_q.tage_word_next) ||
+       (f_ts_word[2] ? f1_pred_hold_q.tage_bank1 : f1_pred_hold_q.tage_bank0) == f_ts_stored);
+  for (genvar b = 0; b < 2; b++) begin : gen_ts_bank
+    for (genvar e = 0; e < 4; e++) begin : gen_ts_record
+      meta_t record;
+      assign record = u_parcel_queue.gen_meta_bank[b].u_meta_ram.ram[e];
+      assign f_ts_record_ok[b][e] =
+          (!record.tage_cov[0] || record.word0_pc[riscv_pkg::TageLookupHiBit-2:0] != f_ts_word ||
+           record.tage_w0 == f_ts_stored) &&
+          (!record.tage_cov[1] || record.word1_pc[riscv_pkg::TageLookupHiBit-2:0] != f_ts_word ||
+           record.tage_w1 == f_ts_stored);
+    end
+  end
+
+  // Each slot's start: the window word and halfword of its first parcel.
+  parcel_t [1:0] f_ts_parcel;
+  meta_t [1:0] f_ts_window;
+  riscv_pkg::from_if_to_pd_t [1:0] f_ts_packet;
+  riscv_pkg::tage_lookup_t [1:0] f_ts_saved, f_ts_want;
+  logic [1:0] f_ts_fault, f_ts_start_upper, f_ts_start_traced;
+  logic [1:0][XLEN-3:0] f_ts_start_word;
+  assign f_ts_parcel = {s2_p, s1_p};
+  assign f_ts_window = {s2_m, s1_m};
+  assign f_ts_packet = {o_from_if_to_pd_2, o_from_if_to_pd};
+  assign f_ts_saved  = {o_tage_slot_lookup_2, o_tage_slot_lookup};
+  assign f_ts_fault  = {s2_fault, s1_fault};
+  for (genvar s = 0; s < 2; s++) begin : gen_ts_slot
+    assign f_ts_start_upper[s] = f_ts_parcel[s].hw_in_win[0];
+    assign f_ts_start_word[s] =
+        f_ts_parcel[s].hw_in_win[1] ? f_ts_window[s].word1_pc : f_ts_window[s].word0_pc;
+    assign f_ts_start_traced[s] = o_tage_slot_valid[s] &&
+        f_ts_start_word[s][riscv_pkg::TageLookupHiBit-2:0] == f_ts_word;
+    assign f_ts_want[s] = f_ts_start_upper[s] ? f_ts_upper : f_ts_lower;
+    always_comb begin
+      if (f_ts_past_valid) begin
+        if (f_ts_start_traced[s]) begin
+          p_ts_start_lookup : assert (f_ts_saved[s] == f_ts_want[s]);
+          p_ts_start_prediction :
+          assert ({f_ts_packet[s].tage_valid, f_ts_packet[s].tage_taken} ==
+                  {(|f_ts_want[s].hit) && !f_ts_fault[s], f_ts_want[s].taken});
+        end
+      end
+    end
+
+    // The start lies in each half of a word of either parity.
+    always_ff @(posedge i_clk) begin
+      if (f_ts_past_valid && !i_pipeline_ctrl.reset && !f_ts_packet[s].sel_nop &&
+          f_ts_start_traced[s] && f_ts_packet[s].tage_valid) begin
+        c_ts_lower_even : cover (!f_ts_start_upper[s] && !f_ts_word[2]);
+        c_ts_lower_odd : cover (!f_ts_start_upper[s] && f_ts_word[2]);
+        c_ts_upper_even : cover (f_ts_start_upper[s] && !f_ts_word[2]);
+        c_ts_upper_odd : cover (f_ts_start_upper[s] && f_ts_word[2]);
+      end
+    end
+  end
+
+  // Storage powers up with arbitrary contents that agree with the traced
+  // lookup. p_ts_hold_was_captured shows that the hold register's are never
+  // used.
+  always_comb begin
+    if (!f_ts_past_valid) begin
+      a_ts_power_up : assume (f_ts_hold_ok && (&f_ts_record_ok));
+    end else begin
+      p_ts_held_result : assert (f_ts_hold_ok);
+      p_ts_queued_records : assert (&f_ts_record_ok);
+      p_ts_hold_was_captured :
+      assert (!(f1_req_valid_q || collapsed_armed_q) || f1_pred_fresh_q || f_ts_captured);
+    end
+  end
+
+  always_ff @(posedge i_clk) begin
+    f_ts_past_valid <= 1'b1;
+    if (f1_pred_fresh_q) f_ts_captured <= 1'b1;
+    if (f_ts_past_valid && !i_pipeline_ctrl.reset && !o_from_if_to_pd.sel_nop &&
+        f_ts_start_traced[0]) begin
+      c_ts_opposite_halves :
+      cover (!o_from_if_to_pd_2.sel_nop && f_ts_start_traced[1] && f_ts_start_upper == 2'b10 &&
+             o_from_if_to_pd.tage_valid && o_from_if_to_pd_2.tage_valid &&
+             o_from_if_to_pd.tage_taken != o_from_if_to_pd_2.tage_taken);
+      c_ts_native_spans_window :
+      cover (o_from_if_to_pd.tage_valid && !s1_comp && (&s1_p.hw_in_win));
+      c_ts_upper_misses :
+      cover (f_ts_start_upper[0] && !s1_fault && !o_from_if_to_pd.tage_valid && (|f_ts_lower.hit));
+      c_ts_held_bypass :
+      cover (f_ts_start_upper[0] && o_from_if_to_pd.tage_valid && f1_push_valid &&
+             !f1_pred_fresh_q && !q_count_eq1 && !q_count_ge2);
+      c_ts_collapsed_bypass :
+      cover (f_ts_start_upper[0] && o_from_if_to_pd.tage_valid && f1_collapsed_accept &&
+             !q_count_eq1 && !q_count_ge2);
+      c_ts_queued_after_stall :
+      cover (f_ts_start_upper[0] && o_from_if_to_pd.tage_valid && q_count_ge2 && $past(
+          i_pipeline_ctrl.stall
+      ));
+    end
+    if (f_ts_past_valid && !i_pipeline_ctrl.reset && !o_from_if_to_pd_2.sel_nop &&
+        f_ts_start_traced[1]) begin
+      c_ts_partial_bypass :
+      cover (q_count_eq1 && f1_push_valid && f_ts_start_upper[1] && o_from_if_to_pd_2.tage_valid);
+      c_ts_second_window :
+      cover (q_count_ge2 && s2_uses_meta1 && o_from_if_to_pd_2.tage_valid);
     end
   end
 `endif

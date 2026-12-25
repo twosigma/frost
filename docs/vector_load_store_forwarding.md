@@ -95,7 +95,10 @@ destination group when all of these hold:
   this way (`o_desc_free_vmt_on_done = !partial_launch && !run_q`), so masked,
   nonzero-`vstart`, whole-register and mask loads are producers too, after
   their serialized admission. Strided, indexed, segment, fault-only-first and
-  Case C partial launches have the flag clear and never forward.
+  Case C partial launches have the flag clear and never forward. The
+  exception is a stride-8 word load that `FROST_VEC_STRIDE_SPAN=1` runs as a
+  span. Each of its sectors writes at most the first 16 bytes of its 32-byte
+  VRF window, so the window test below can only hold a store longer.
 - **Consumer:** the presented store is a retired span
   (`i_free_vmt_on_done == 1`). Masked, nonzero-`vstart`, whole-register and
   mask stores are prepared only while the vector backend is idle
@@ -122,7 +125,9 @@ The vector-unit gate in front of the VMU is unchanged: the descriptor still
 waits until the registered reservations of older executing arithmetic,
 including every live FP context, no longer meet its group, and for the cycle
 after an arithmetic issue. Forwarding relaxes only the VMU's own load-to-store
-register conflict.
+register conflict. The later, default-off `FROST_VEC_EARLY_LOAD` option exempts
+retired loads from this gate and holds back their register writes instead.
+Stores keep it.
 
 ### What the store waits for
 
@@ -209,7 +214,8 @@ off-head reads wait for an idle VMU and head-service reads for an idle
 backend.
 
 The store keeps reporting its group in `o_store_mask` from acceptance until
-capture, and the load keeps its group in `o_load_mask` until completion. The
+capture, and the load keeps its group in `o_load_mask` until completion, or
+with `FROST_VEC_FAST_TURN=1` until its last register write. The
 vector unit's hazard checks therefore keep blocking younger arithmetic that
 writes the store's sources or reads the load's destination.
 

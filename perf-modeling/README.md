@@ -577,13 +577,13 @@ The replay still packs fixed eight-byte windows. It does not model the RTL's
 short window at a fetch line's last word or the following four-byte step,
 so use RTL measurements to assess the gain from odd-word entry realignment.
 
-Recorded F0, PD direction/backing/ITTAGE, and execution decisions determine
-when the correct-path successor can be fetched. Execution recovery waits for
-the branch's dependencies and the RTL stage-2/registered-recovery path. The replay does
-not execute wrong-path instructions or model their cache pollution. It starts
-with empty pipeline and data-cache state at the window boundary. These limits
-remain visible in the residual; the comparison does not establish exact
-cycle equivalence or DDR fetch accuracy.
+Recorded F0, PD direction/backing/ITTAGE/cold-return, and execution decisions
+determine when the correct-path successor can be fetched. Execution recovery
+waits for the branch's dependencies and the RTL stage-2/registered-recovery
+path. The replay does not execute wrong-path instructions or model their cache
+pollution. It starts with empty pipeline and data-cache state at the window
+boundary. These limits remain visible in the residual; the comparison does not
+establish exact cycle equivalence or DDR fetch accuracy.
 
 The real dependency stream also requires scalar execution stages absent from
 the pressure generators: a combinational ALU plus registered RS stage 2 takes

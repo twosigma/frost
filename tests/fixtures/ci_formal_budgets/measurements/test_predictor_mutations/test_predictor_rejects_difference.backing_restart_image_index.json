@@ -1,0 +1,7 @@
+{
+  "tests/test_predictor_mutations.py::test_predictor_rejects_difference[backing_restart_image_index]": {
+    "seconds": 4.64,
+    "source": "local-backing-btb-clear",
+    "memory_peak_bytes": 89559040
+  }
+}

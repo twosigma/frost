@@ -1,0 +1,5 @@
+{
+  "local-two-stage-carryless": {
+    "description": "Elapsed clock seconds reported by SymbiYosys in the pinned image, with up to twelve proofs running at the same time."
+  }
+}

@@ -14,7 +14,7 @@ btor btormc
 
 [script]
 read -formal -sv riscv_pkg.sv sdp_dist_ram.sv
-read -sv -D SYNTHESIS dsp_tiled_multiplier_unsigned.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv
+read -sv -D SYNTHESIS dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv
 read -sv fp_div_unit.sv
 read -formal -sv -D FP_SHIM_REAL_ENGINES -D FP_FULL_REUSE fp_shim.sv
 read -formal -sv fp_pipe_full_reuse.sv
@@ -36,6 +36,7 @@ fp_pipe_full_reuse.sv
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/lib/ram/sdp_dist_ram.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/fp_shim.sv

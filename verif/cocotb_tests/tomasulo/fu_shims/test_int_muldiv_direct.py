@@ -21,7 +21,7 @@ import cocotb
 from cocotb.triggers import Timer
 
 from models import alu_model
-from .test_int_muldiv_shim import SHORT_WORD_OPS, _op, setup
+from .test_int_muldiv_shim import MUL_LATENCIES, _op, setup
 
 
 @cocotb.test()
@@ -30,7 +30,7 @@ async def test_direct_completion_schedule(dut: Any) -> None:
     iface = await setup(dut)
     iface.drive_mul_accepted()
     rng = random.Random(0xD1EC7)
-    names = ("MUL", "MULH", "MULHSU", "MULHU", "MULW", "CLMUL", "CLMULH", "CLMULR")
+    names = tuple(MUL_LATENCIES)
     corners = (
         0,
         1,
@@ -86,11 +86,7 @@ async def test_direct_completion_schedule(dut: Any) -> None:
                 if squashed(tag):
                     killed += 1
                 else:
-                    due = cycle + (
-                        6
-                        if name in names[:4] or (name == "MULW" and not SHORT_WORD_OPS)
-                        else 3
-                    )
+                    due = cycle + MUL_LATENCIES[name]
                     assert due not in expected, (cycle, due, expected)
                     expected[due] = (tag, getattr(alu_model, name.lower())(a, b))
             else:

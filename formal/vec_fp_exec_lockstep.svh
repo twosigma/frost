@@ -19,7 +19,8 @@
 // Lockstep induction relation for gold_vec_fp_exec vs vec_fp_exec.
 // vec_fp_lane_dead_ff_equiv_specialized_prove discharges payload equality
 // of gold_vec_fp_lane vs vec_fp_lane(.EXECUTOR_ONLY(1)) under the launch
-// domain checked here. u_ordered_sum is identical on both sides. Keep all
+// domain checked here. vec_ordered_sum_equiv does so for the ordered sums,
+// whose design needs a widening request held until it returns. Keep all
 // FSMs, context/forward/tag queues, hazard checks, ready prediction and
 // every lane and ordered-sum valid/ready/latency state machine concrete.
 // Share only completed payloads when return strobes match, after asserting
@@ -33,6 +34,17 @@ wire ord_ret_eq = gold.ordered_valid && dut.ordered_valid;
 (* keep *) wire [68:0] lane1_dut = lane1_ret_eq ? cv_value[2] : cv_value[3];
 (* keep *) wire [68:0] ord_gold = cv_value[4];
 (* keep *) wire [68:0] ord_dut = ord_ret_eq ? cv_value[4] : cv_value[5];
+
+// The design's ordered-sum request in this cycle and the previous one.
+wire [134:0] ordered_pins = {
+  dut.u_ordered_sum.i_aw,
+  dut.u_ordered_sum.i_dw,
+  dut.u_ordered_sum.i_rm,
+  dut.u_ordered_sum.i_a,
+  dut.u_ordered_sum.i_acc
+};
+logic [134:0] ordered_pins_q;
+always @(posedge i_clk) ordered_pins_q <= ordered_pins;
 
 // Structural helper for REGISTERED_HAZARD conflict check.
 function automatic logic ctx_conflicts(input logic [31:0] a_rw, input logic [31:0] a_wr,
@@ -201,7 +213,8 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
         always_comb
           if (seen) begin
             assert (gold.u_lane.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
-            assert (dut.u_lane.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
+            if (j >= 7) assert (dut.u_lane.half_valid_q[j >= 7 ? 14 - j : 0] == half);
+            if (j >= 7 && half) assert (dut.u_lane.wide_dw_q[j >= 7 ? 14 - j : 0] == 1);
           end
       end
       if (j < 7) begin : g_fd
@@ -209,7 +222,8 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
         always_comb
           if (seen) begin
             assert (gold.u_lane.u_fd_fma.u_pipe.valid_q[A] == fd);
-            assert (dut.u_lane.u_fd_fma.u_pipe.valid_q[A] == fd);
+            assert (dut.u_lane.u_fd_fma.u_pipe.valid_q[A] == (fd || half));
+            if (half) assert (!dut.u_lane.u_fd_fma.double_q[A]);
             if (fd) begin
               assert (gold.u_lane.u_fd_fma.double_q[A] == (dw == 3));
               assert (dut.u_lane.u_fd_fma.double_q[A] == (dw == 3));
@@ -224,9 +238,8 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
               assert (gold.u_lane.wide_dw_q[A] == dw && gold.u_lane.wide_aw_q[A] == aw);
               assert (gold.u_lane.wide_b_narrow_q[A]);
               assert (gold.u_lane.wide_a_narrow_q[A] == (aw != dw));
-              assert (gold.u_lane.wide_a_narrow_q[A] == dut.u_lane.wide_a_narrow_q[A]);
+              if (A < 8) assert (dut.u_lane.wide_a_narrow_q[A < 8 ? A : 0] == (aw != dw));
               assert (gold.u_lane.wide_dw_q[A] == dut.u_lane.wide_dw_q[A]);
-              assert (gold.u_lane.wide_aw_q[A] == dut.u_lane.wide_aw_q[A]);
             end
           end
       end
@@ -284,10 +297,14 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
         for (genvar d = 1; d <= 3; d++)
         if (s + 1 == d || d + 1 == s) begin : g_d
           always_comb
-            if (seen && cv && aw == s && dw == d) begin
+            if (seen && cv && aw == s && dw == d)
               assert (gold.u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
-              assert (dut.u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
-            end
+          // Only narrowing has a valid pipeline in the design.
+          if (d < s) begin : g_narrow
+            always_comb
+              if (seen && cv && aw == s && dw == d)
+                assert (dut.u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
+          end
         end
       end
     end
@@ -360,7 +377,8 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
         always_comb
           if (seen) begin
             assert (gold.g_lane[1].u_lane.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
-            assert (dut.g_lane[1].u_lane.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
+            if (j >= 7) assert (dut.g_lane[1].u_lane.half_valid_q[j >= 7 ? 14 - j : 0] == half);
+            if (j >= 7 && half) assert (dut.g_lane[1].u_lane.wide_dw_q[j >= 7 ? 14 - j : 0] == 1);
           end
       end
       if (j < 7) begin : g_fd
@@ -368,7 +386,8 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
         always_comb
           if (seen) begin
             assert (gold.g_lane[1].u_lane.u_fd_fma.u_pipe.valid_q[A] == fd);
-            assert (dut.g_lane[1].u_lane.u_fd_fma.u_pipe.valid_q[A] == fd);
+            assert (dut.g_lane[1].u_lane.u_fd_fma.u_pipe.valid_q[A] == (fd || half));
+            if (half) assert (!dut.g_lane[1].u_lane.u_fd_fma.double_q[A]);
             if (fd) begin
               assert (gold.g_lane[1].u_lane.u_fd_fma.double_q[A] == (dw == 3));
               assert (dut.g_lane[1].u_lane.u_fd_fma.double_q[A] == (dw == 3));
@@ -384,10 +403,8 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
                       gold.g_lane[1].u_lane.wide_aw_q[A] == aw);
               assert (gold.g_lane[1].u_lane.wide_b_narrow_q[A]);
               assert (gold.g_lane[1].u_lane.wide_a_narrow_q[A] == (aw != dw));
-              assert (gold.g_lane[1].u_lane.wide_a_narrow_q[A] ==
-                      dut.g_lane[1].u_lane.wide_a_narrow_q[A]);
+              if (A < 8) assert (dut.g_lane[1].u_lane.wide_a_narrow_q[A < 8 ? A : 0] == (aw != dw));
               assert (gold.g_lane[1].u_lane.wide_dw_q[A] == dut.g_lane[1].u_lane.wide_dw_q[A]);
-              assert (gold.g_lane[1].u_lane.wide_aw_q[A] == dut.g_lane[1].u_lane.wide_aw_q[A]);
             end
           end
       end
@@ -450,10 +467,14 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
         for (genvar d = 1; d <= 3; d++)
         if (s + 1 == d || d + 1 == s) begin : g_d
           always_comb
-            if (seen && cv && aw == s && dw == d) begin
+            if (seen && cv && aw == s && dw == d)
               assert (gold.g_lane[1].u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
-              assert (dut.g_lane[1].u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
-            end
+          // Only narrowing has a valid pipeline in the design.
+          if (d < s) begin : g_narrow
+            always_comb
+              if (seen && cv && aw == s && dw == d)
+                assert (dut.g_lane[1].u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
+          end
         end
       end
     end
@@ -521,6 +542,9 @@ always_comb begin
              dut.prepare_forward_q, dut.query_valid_q, dut.prefetch_insn_q,
              dut.prefetch_rw_q, dut.prepare_wr_q, dut.prepare_sew_q,
              dut.prepare_vl_q, dut.query_vstart_q, dut.query_overlap_q});
+    // The reference decodes a serial write from WRITE and write_q. The executor
+    // holds the same strobe in a register, which starts free in this induction.
+    assert (dut.serial_we_q == (gst == 13 && gold.write_q));
     assert (gold.feedback_q == gold.ordered_feedback);
     assert (gold.feedback_active_q == (gold.ordered_feedback && gold.active_q));
     if (gst inside {0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 17})
@@ -613,12 +637,43 @@ always_comb begin
     end
 
     // Ordered-sum valid pipelines and launch pin equality.
-    assert (gold.u_ordered_sum.g_format[2].u_widen.v == dut.u_ordered_sum.g_format[2].u_widen.v);
+    assert ((gold.u_ordered_sum.g_format[2].u_widen.v | gold.u_ordered_sum.g_format[3].u_widen.v) ==
+            dut.u_ordered_sum.widen_valid_q);
+    if (gold.u_ordered_sum.g_format[2].u_widen.v != 0) assert (gold.dw == 2);
+    if (gold.u_ordered_sum.g_format[3].u_widen.v != 0) assert (gold.dw == 3);
     assert (gold.u_ordered_sum.g_format[2].u_add.valid_q ==
             dut.u_ordered_sum.g_format[2].u_add.valid_q);
-    assert (gold.u_ordered_sum.g_format[3].u_widen.v == dut.u_ordered_sum.g_format[3].u_widen.v);
     assert (gold.u_ordered_sum.g_format[3].u_add.valid_q ==
             dut.u_ordered_sum.g_format[3].u_add.valid_q);
+    // One request at a time: nothing is in flight at a launch, except a result
+    // returned in the same cycle. The rest of the state does not repeat.
+    assert ($onehot0(
+        {
+          gold.u_ordered_sum.g_format[2].u_add.valid_q,
+          gold.u_ordered_sum.g_format[3].u_add.valid_q,
+          dut.u_ordered_sum.widen_valid_q
+        }
+    ));
+    if (dut.u_ordered_sum.widen_valid_q != 0 || gold.u_ordered_sum.g_format[2].u_add.valid_q != 0 ||
+        gold.u_ordered_sum.g_format[3].u_add.valid_q != 0)
+      assert (gst == 11 && gold.ordered_sum_q);
+    if (gold.ordered_launch)
+      assert (dut.u_ordered_sum.widen_valid_q == 0 &&
+              gold.u_ordered_sum.g_format[2].u_add.valid_q[2:0] == 0 &&
+              gold.u_ordered_sum.g_format[3].u_add.valid_q[3:0] == 0);
+    // A widening request holds its operands and rounding mode from the request
+    // through the cycle that returns its result, and no request starts in that
+    // time. It is in the conversion until its addition starts and in an adder
+    // from then on; the adder's valid bits include the returning one. Widths are
+    // fixed while a request is in flight, so they tell a widening addition from
+    // a same-width one.
+    if (dut.u_ordered_sum.widen_valid_q != 0 || (gold.aw != gold.dw &&
+        (dut.u_ordered_sum.g_format[2].u_add.valid_q != 0 ||
+         dut.u_ordered_sum.g_format[3].u_add.valid_q != 0))) begin
+      assert (gold.aw != gold.dw && !dut.feedback_q && !dut.feedback_active_q);
+      assert (!gold.ordered_launch);
+      assert (ordered_pins == ordered_pins_q);
+    end
     assert (gold.ordered_launch == dut.ordered_launch);
     if (gold.ordered_launch) begin
       assert ({gold.u_ordered_sum.i_aw, gold.u_ordered_sum.i_dw, gold.u_ordered_sum.i_rm,

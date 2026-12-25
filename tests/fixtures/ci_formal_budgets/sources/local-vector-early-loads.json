@@ -1,0 +1,5 @@
+{
+  "local-vector-early-loads": {
+    "description": "Wall seconds of single SBY runs with copies of the pinned image's Yosys, SBY, Boolector and ABC on a shared 64-core host under heavy load, 2026-12-23, at low priority. Each run was the only one of its task. They include elaboration and exclude container startup, so they are upper estimates for an idle machine with the same tools."
+  }
+}

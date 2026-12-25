@@ -303,6 +303,21 @@ module vcu118_nic_gty_supervisor #(
   logic [StretchBits-1:0] tx_stretch_q = StretchBits'(StretchCycles);
   logic [StretchBits-1:0] rx_stretch_q = StretchBits'(StretchCycles);
   logic tx_clk_ok_q = 1'b0, rx_clk_ok_q = 1'b0;
+  // The helper can drop RX reset done for less than one free-running clock,
+  // with the receive clock stopped. The receive pipeline then resumes with
+  // words from before the loss. Capture every loss and drop RX clock-OK
+  // without a clock edge. The NIC empties its receive FIFO before a word
+  // written after the loss can leave it, and accepts receive data again only
+  // after a new reset handshake.
+  /* verilator lint_off SYNCASYNCNET */
+  logic rx_lost;
+  /* verilator lint_on SYNCASYNCNET */
+  cdc_reset_sync u_rx_lost (
+      .i_clk     (i_clk),
+      .i_arst    (!i_rx_done),
+      .o_rst     (rx_lost),
+      .o_rst_next()
+  );
   always_ff @(posedge i_clk) begin
     if (!(tx_active && tx_permit_q)) begin
       tx_stretch_q <= StretchBits'(StretchCycles);
@@ -312,14 +327,15 @@ module vcu118_nic_gty_supervisor #(
     end else begin
       tx_clk_ok_q <= 1'b1;
     end
-    if (!(rx_active && rx_permit_q)) begin
+    if (rx_lost || !(rx_active && rx_permit_q)) begin
       rx_stretch_q <= StretchBits'(StretchCycles);
-      rx_clk_ok_q  <= 1'b0;
     end else if (rx_stretch_q != '0) begin
       rx_stretch_q <= rx_stretch_q - 1'b1;
-    end else begin
-      rx_clk_ok_q <= 1'b1;
     end
+  end
+  always_ff @(posedge i_clk or posedge rx_lost) begin
+    if (rx_lost) rx_clk_ok_q <= 1'b0;
+    else rx_clk_ok_q <= rx_active && rx_permit_q && rx_stretch_q == '0;
   end
   assign o_tx_clk_ok = tx_clk_ok_q;
   assign o_rx_clk_ok = rx_clk_ok_q;
@@ -332,15 +348,32 @@ module vcu118_nic_gty_supervisor #(
   assign o_cdr_lock = cdr_lock_q;
   assign o_gt_reset_done = gt_reset_done_q;
 
-  logic sig_permit_rx;
-  cdc_sync u_permit_sync (
-      .i_clk  (i_rx_clk),
-      .i_rst  (1'b0),
-      .i_async(sig_permit_q),
-      .o_sync (sig_permit_rx)
+  // ---- signal-OK in the receive clock domain -------------------------------------------------
+  // The helper drops RX reset done without a clock edge when its reset starts,
+  // and a stopped receive clock misses a short loss of either level. Capture
+  // each loss asynchronously and hold it until the receive clock has sampled it.
+  // Signal-OK is a receive clock register. It falls on the third edge after a
+  // loss and rises on the fifth edge after both levels return.
+  logic done_inhibit, permit_inhibit;
+  cdc_reset_sync u_rx_done_inhibit (
+      .i_clk     (i_rx_clk),
+      .i_arst    (!i_rx_done),
+      .o_rst     (done_inhibit),
+      .o_rst_next()
   );
+  cdc_reset_sync u_rx_permit_inhibit (
+      .i_clk     (i_rx_clk),
+      .i_arst    (!sig_permit_q),
+      .o_rst     (permit_inhibit),
+      .o_rst_next()
+  );
+  (* ASYNC_REG = "TRUE" *) logic [1:0] done_inhibit_q = '1, permit_inhibit_q = '1;
   logic rx_signal_ok_q = 1'b0;
-  always_ff @(posedge i_rx_clk) rx_signal_ok_q <= sig_permit_rx && i_rx_done;
+  always_ff @(posedge i_rx_clk) begin
+    done_inhibit_q   <= {done_inhibit_q[0], done_inhibit};
+    permit_inhibit_q <= {permit_inhibit_q[0], permit_inhibit};
+    rx_signal_ok_q   <= !done_inhibit_q[1] && !permit_inhibit_q[1];
+  end
   assign o_rx_signal_ok = rx_signal_ok_q;
 endmodule : vcu118_nic_gty_supervisor
 

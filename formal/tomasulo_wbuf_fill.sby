@@ -1,0 +1,85 @@
+[tasks]
+prove
+bmc search
+cover search
+
+[options]
+# prove holds by induction from reset under assumptions on the load queue's
+# staged address class. The search tasks start from reset and reach a launch, a
+# drain and a response. They leave the store queue's outputs free apart from its
+# cached flag, so a failing trace is an abstract counterexample that the store
+# queue may be unable to produce.
+prove: mode prove
+prove: depth 2
+bmc: mode bmc
+bmc: depth 8
+cover: mode cover
+cover: depth 10
+timeout 600
+
+[engines]
+smtbmc boolector
+
+[script]
+# A cached read launched while the write buffer holds or absorbs a byte of its
+# dword never fills the L0. The real load queue, L0 and write buffer run with
+# the wrapper's wiring between them. Every other block, and each stored load
+# payload and L0 row, is free. The proof keeps the store queue, whose write
+# port feeds the buffer. The search tasks assume that port's cached flag.
+read -define WBUF_FILL_VETO_PROOF
+search: read -define WBUF_FILL_FREE_SQ
+read -formal -sv -D SYNTHESIS -D FROST_YOSYS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv
+read -sv -D FROST_YOSYS load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv
+prove: read -sv sq_forwarding_unit.sv store_queue.sv
+read -sv cdb_arbiter.sv store_wbuf.sv
+read_verilog -sv tomasulo_wrapper.sv
+# The coherent core's memory options, with an eight-entry L0.
+chparam -set CACHE_NORMAL_MEMORY 1 -set CMO_HOME 1 -set STORE_WBUF 1 -set L0_STORE_DEFER 1 -set REGISTERED_SECTOR_MATCH 1 -set LQ_PROBE_LAUNCH 1 -set MEM_RESPONSE_ERRORS 1 -set L0_CACHE_DEPTH 8 -set PERF_COUNTERS 0 tomasulo_wrapper
+hierarchy -top tomasulo_wrapper
+rename -top tomasulo_wrapper
+# The wrapper's other blocks leave their outputs free. cdb_arbiter.sv is read
+# only for the types of its two modules.
+delete t:*cdb_arbiter t:coherent_atomic_select t:commit_bus_pipeline t:dispatch_rs_router t:dmmu t:fp_shim t:fu_cdb_adapter t:int_alu_shim t:int_muldiv_shim t:lq_coherence_port t:mem_wakeup_merge t:register_alias_table t:reorder_buffer t:reservation_station t:sc_pending_unit t:sdp_dist_ram t:sq_early_addr_pipeline t:tomasulo_perf_counters
+search: delete t:store_queue
+delete t:*coherent_lq_address_store t:*mwp_dist_ram t:*sdp_dist_ram
+script free_undefined.ys
+select -assert-count 1 tomasulo_wrapper/t:*load_queue*
+select -assert-count 1 tomasulo_wrapper/t:*store_wbuf*
+select -assert-count 1 t:*lq_l0_cache*
+delete -output tomasulo_wrapper/w:o_*
+setattr -mod -unset keep_hierarchy *
+setattr -unset keep_hierarchy */c:*
+flatten
+chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_fill_* c:*p_fast_launch_unbuffered %u %d
+search: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_fill_edge* %d
+chformal -assume -remove t:$check r:FLAVOR=assume %i c:*f_fill_* %d
+chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_fill_* %d
+prove: select -assert-count 12 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 3 t:$check r:FLAVOR=assume %i
+search: select -assert-count 2 t:$check r:FLAVOR=assert %i
+search: select -assert-count 4 t:$check r:FLAVOR=assume %i
+select -assert-count 4 t:$check r:FLAVOR=cover %i
+setattr -unset keep */w:* */c:*
+setundef -undriven -anyseq
+opt_clean -purge
+prep -top tomasulo_wrapper
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
+free_undefined.ys

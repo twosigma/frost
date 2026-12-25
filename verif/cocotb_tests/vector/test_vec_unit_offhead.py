@@ -44,6 +44,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
+from cocotb_tests.vector.vector_options import vector_option
 from utils.packed_structs import pack_struct
 
 ROB_DEPTH = 32
@@ -1759,11 +1760,15 @@ async def test_queued_store_holds_translated_walk(dut: Any) -> None:
             delay = 100 if first_read and not write else 3
             pending.append((s["o_lc_req_id"], cycle + delay, write))
             first_read = first_read and bool(write)
-        if (
-            head == 4
-            and int(dut.vmem_tail_valid_q.value)
+        # With EARLY_LOAD the second load enters the memory unit at once, and the
+        # store waits at the queue head until one of the two loads leaves.
+        queued = (
+            int(dut.vmem_desc_valid_q.value) and int(dut.vmem_desc_is_store_q.value)
+            if vector_option(dut, "EARLY_LOAD")
+            else int(dut.vmem_tail_valid_q.value)
             and not int(dut.vmem_desc_is_store_q.value)
-        ):
+        )
+        if head == 4 and queued:
             assert int(dut.older_vec_store_busy_q.value), (
                 "queued store left the summary"
             )

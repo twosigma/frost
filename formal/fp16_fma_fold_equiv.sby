@@ -1,0 +1,73 @@
+# FP16 in the shared multiply-add pipeline against the separate FP16 unit, and
+# the FP32, FP64 and scalar functions of the pipeline against the earlier one.
+# Each run follows one operation from an arbitrary register state, so its fixed
+# length covers every operation of any stream. product proves on the multipliers
+# what half_bmc assumes of them, from operands that half_bmc shows to agree.
+[tasks]
+half_bmc half bmc
+half_cover half cover
+product_bmc product bmc
+product_cover product cover
+wide_bmc wide bmc
+wide_cover wide cover
+scalar_bmc scalar bmc
+scalar_cover scalar cover
+
+[options]
+half_bmc: mode bmc
+half_bmc: depth 17
+half_bmc: timeout 1200
+half_cover: mode cover
+half_cover: depth 17
+half_cover: timeout 2400
+product_bmc: mode bmc
+product_bmc: depth 3
+product_bmc: timeout 1200
+product_cover: mode cover
+product_cover: depth 3
+product_cover: timeout 1200
+wide_bmc: mode bmc
+wide_bmc: depth 3
+wide_bmc: timeout 1200
+wide_cover: mode cover
+wide_cover: depth 9
+wide_cover: timeout 1200
+scalar_bmc: mode bmc
+scalar_bmc: depth 3
+scalar_bmc: timeout 1200
+scalar_cover: mode cover
+scalar_cover: depth 9
+scalar_cover: timeout 1200
+
+[engines]
+bmc: smtbmc --nopresat boolector
+cover: smtbmc boolector
+
+[script]
+half: read_slang --single-unit --top fp16_fma_fold_equiv_formal -GKIND=0 -DSYNTHESIS riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv gold_fp_fma_pipe.sv vec_fma.sv vec_fp_format_pkg.sv vec_fd_fma.sv gold_vec_fd_fma.sv fp16_fma_fold_equiv_formal.sv
+product: read_slang --single-unit --top fp16_fma_fold_equiv_formal -GKIND=3 -DSYNTHESIS riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv gold_fp_fma_pipe.sv vec_fma.sv vec_fp_format_pkg.sv vec_fd_fma.sv gold_vec_fd_fma.sv fp16_fma_fold_equiv_formal.sv
+wide_bmc: read_slang --single-unit --top fp16_fma_fold_equiv_formal -GKIND=1 -DSYNTHESIS riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv gold_fp_fma_pipe.sv vec_fma.sv vec_fp_format_pkg.sv vec_fd_fma.sv gold_vec_fd_fma.sv fp16_fma_fold_equiv_formal.sv
+wide_cover: read_slang --single-unit --top fp16_fma_fold_equiv_formal -GKIND=1 -GWHOLE=1 -DSYNTHESIS riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv gold_fp_fma_pipe.sv vec_fma.sv vec_fp_format_pkg.sv vec_fd_fma.sv gold_vec_fd_fma.sv fp16_fma_fold_equiv_formal.sv
+scalar_bmc: read_slang --single-unit --top fp16_fma_fold_equiv_formal -GKIND=2 -DSYNTHESIS riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv gold_fp_fma_pipe.sv vec_fma.sv vec_fp_format_pkg.sv vec_fd_fma.sv gold_vec_fd_fma.sv fp16_fma_fold_equiv_formal.sv
+scalar_cover: read_slang --single-unit --top fp16_fma_fold_equiv_formal -GKIND=2 -GWHOLE=1 -DSYNTHESIS riscv_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv gold_fp_fma_pipe.sv vec_fma.sv vec_fp_format_pkg.sv vec_fd_fma.sv gold_vec_fd_fma.sv fp16_fma_fold_equiv_formal.sv
+hierarchy -top fp16_fma_fold_equiv_formal
+script free_undefined.ys
+prep -top fp16_fma_fold_equiv_formal -flatten
+bmc: select -assert-min 1 t:$check r:FLAVOR=assert %i
+bmc: select -assert-min 1 t:$check r:FLAVOR=assume %i
+cover: select -assert-min 1 t:$check r:FLAVOR=cover %i
+# The FP16 comparison takes both products as free values.
+half_bmc: select -assert-count 5 t:$mul
+half_bmc: cutpoint t:$mul
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_format_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fd_fma.sv
+gold_fp_fma_pipe.sv
+gold_vec_fd_fma.sv
+fp16_fma_fold_equiv_formal.sv
+free_undefined.ys

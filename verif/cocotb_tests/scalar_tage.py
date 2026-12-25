@@ -1,0 +1,227 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Scalar reference for the tagged direction predictor (tage_predictor).
+
+The RTL looks up two words at a time and carries the results through the fetch
+queue and the FTQ. This model looks up one instruction start, straight from its
+PC, so a check compares what reached an instruction with what a predictor that
+knew only that instruction would have said.
+"""
+
+from collections.abc import Callable, Mapping
+from typing import Any, NamedTuple
+
+from cocotb_tests.cpu_structs import TAGE_INDEX_BITS, TAGE_TABLES, TAGE_TAG_BITS
+
+TABLE_HIST_BITS = (12, 24, 64, 128)  # riscv_pkg::TageHist1Bits to TageHist4Bits
+WORD_BITS = 2 * TAGE_INDEX_BITS + 1  # word-address bits [20:2]
+WORD_MASK = (1 << WORD_BITS) - 1
+INDEX_MASK = (1 << TAGE_INDEX_BITS) - 1
+TAG_MASK = (1 << TAGE_TAG_BITS) - 1
+TABLES = range(1, TAGE_TABLES + 1)
+
+CTR_WEAK_TAKEN = 4
+CTR_WEAK_NOT_TAKEN = 3
+CTR_MAX = 7
+USEFUL_MAX = 3
+
+Lookup = dict[str, int | bool]
+
+
+class Row(NamedTuple):
+    """One table entry, most significant field first."""
+
+    valid: int
+    tag: int
+    ctr: int
+    useful: int
+
+    def pack(self) -> int:
+        """Return the stored bits."""
+        return (
+            (self.valid << (TAGE_TAG_BITS + 5))
+            | (self.tag << 5)
+            | (self.ctr << 2)
+            | self.useful
+        )
+
+    @classmethod
+    def unpack(cls, bits: int) -> "Row":
+        """Split stored bits into fields."""
+        return cls(
+            (bits >> (TAGE_TAG_BITS + 5)) & 1,
+            (bits >> 5) & TAG_MASK,
+            (bits >> 2) & CTR_MAX,
+            bits & USEFUL_MAX,
+        )
+
+
+def fold(hist: int, width: int) -> int:
+    """XOR-fold the history into width bits (bit b lands on b % width)."""
+    folded = 0
+    while hist:
+        folded ^= hist & ((1 << width) - 1)
+        hist >>= width
+    return folded
+
+
+def pc_word(pc: int) -> int:
+    """Return the word-address bits [20:2] the predictor hashes."""
+    return (pc >> 2) & WORD_MASK
+
+
+def hash_index(word: int, hist: int) -> int:
+    """Model hash_index: PC[11:3] ^ PC[20:12] ^ folded history."""
+    return (
+        (word >> 1) ^ (word >> (1 + TAGE_INDEX_BITS)) ^ fold(hist, TAGE_INDEX_BITS)
+    ) & INDEX_MASK
+
+
+def hash_tag(word: int, hist: int) -> int:
+    """Model hash_tag: PC[11:2] ^ fold10 ^ (fold9 << 1)."""
+    folded = fold(hist, TAGE_TAG_BITS) ^ (fold(hist, TAGE_TAG_BITS - 1) << 1)
+    return (word ^ folded) & TAG_MASK
+
+
+def word_keys(word: int, hist: int) -> Lookup:
+    """Return the indices and tags the predictor computes for a word."""
+    keys: Lookup = {}
+    for n, bits in enumerate(TABLE_HIST_BITS, start=1):
+        table_hist = hist & ((1 << bits) - 1)
+        keys[f"index{n}"] = hash_index(word, table_hist)
+        keys[f"tag{n}"] = hash_tag(word, table_hist)
+    return keys
+
+
+class ScalarTage:
+    """The predictor's tables, looked up and trained one instruction at a time.
+
+    read_row(copy, table, bank, index) returns the stored bits of a row the
+    model has not used yet. The two copies, "lookup" and "train", can power up
+    different.
+
+    The RTL writes a training one clock after its request, and a lookup
+    captured on either edge reads the old rows. For each clock edge, call
+    lookup() for what the edge captures, then land() for the write of the
+    previous request, then train() for the request the edge captures.
+    """
+
+    def __init__(
+        self, halfword_key: bool, read_row: Callable[[str, int, int, int], int]
+    ) -> None:
+        """Start with every row still to be read."""
+        self.halfword_key = halfword_key
+        self._read_row = read_row
+        self.rows: dict[tuple[str, int, int, int], Row] = {}
+        self._landing: dict[tuple[int, int, int], Row] = {}
+        # The table the last training allocated an entry in, if it did.
+        self.allocated: int | None = None
+
+    def row(self, copy: str, table: int, bank: int, index: int) -> Row:
+        """Return a row, reading it on first use."""
+        key = (copy, table, bank, index)
+        if key not in self.rows:
+            self.rows[key] = Row.unpack(self._read_row(*key))
+        return self.rows[key]
+
+    def lookup(self, pc: int, hist: int) -> Lookup:
+        """Look up the instruction that starts at pc, as saved for training."""
+        result = word_keys(pc_word(pc), hist)
+        bank = pc_word(pc) & 1
+        matches = []
+        for n in TABLES:
+            if self.halfword_key and pc & 2:
+                result[f"tag{n}"] ^= 1
+            row = self.row("lookup", n, bank, int(result[f"index{n}"]))
+            result[f"hit{n}"] = bool(row.valid) and row.tag == result[f"tag{n}"]
+            if result[f"hit{n}"]:
+                matches.append(row.ctr > CTR_WEAK_NOT_TAKEN)
+        # The longest match provides, and the next shorter one is the alternate.
+        result["taken"] = matches[-1] if matches else False
+        result["alt_tagged"] = len(matches) > 1
+        result["alt_tagged_taken"] = matches[-2] if len(matches) > 1 else False
+        return result
+
+    def train(
+        self,
+        saved: Mapping[str, int | bool],
+        bank: int,
+        *,
+        taken: bool,
+        mispredicted: bool,
+        alt_taken: bool,
+    ) -> dict[int, Row]:
+        """Train with a saved lookup; return the row written in each table.
+
+        The next training sees the rows at once, and lookups see them after
+        land(). allocated names the table that got a new entry, or is None.
+        """
+        self.allocated = None
+        rows = {n: self.row("train", n, bank, int(saved[f"index{n}"])) for n in TABLES}
+        written: dict[int, Row] = {}
+        provider = max((n for n in TABLES if saved[f"hit{n}"]), default=0)
+        if provider:
+            row = rows[provider]
+            if row.valid and row.tag == saved[f"tag{provider}"]:
+                ctr = min(row.ctr + 1, CTR_MAX) if taken else max(row.ctr - 1, 0)
+                useful = row.useful
+                if bool(saved["taken"]) != alt_taken:
+                    if bool(saved["taken"]) == taken:
+                        useful = min(useful + 1, USEFUL_MAX)
+                    else:
+                        useful = max(useful - 1, 0)
+                row = row._replace(ctr=ctr, useful=useful)
+            # A provider that lost its entry writes the entry back as read.
+            written[provider] = row
+        if mispredicted:
+            longer = range(provider + 1, TAGE_TABLES + 1)
+            for n in longer:
+                row = rows[n]
+                owned = row.valid and row.tag == saved[f"tag{n}"]
+                if not owned and not row.useful:
+                    written[n] = Row(
+                        1,
+                        int(saved[f"tag{n}"]),
+                        CTR_WEAK_TAKEN if taken else CTR_WEAK_NOT_TAKEN,
+                        0,
+                    )
+                    self.allocated = n
+                    break
+            else:
+                for n in longer:
+                    if rows[n].useful:
+                        written[n] = rows[n]._replace(useful=rows[n].useful - 1)
+        for n, row in written.items():
+            index = int(saved[f"index{n}"])
+            self.rows["train", n, bank, index] = row
+            self._landing[n, bank, index] = row
+        return written
+
+    def land(self) -> None:
+        """Let lookups see the rows the trainings so far have written."""
+        for key, row in self._landing.items():
+            self.rows["lookup", *key] = row
+        self._landing.clear()
+
+
+def predictor_row_reader(predictor: Any) -> Callable[[str, int, int, int], int]:
+    """Return a read_row for a tage_predictor instance."""
+
+    def read_row(copy: str, table: int, bank: int, index: int) -> int:
+        storage = predictor.gen_bank[bank].gen_table[table - 1]
+        ram = getattr(storage, f"u_{copy}_copy").ram
+        return int(ram[index].value)
+
+    return read_row

@@ -1,0 +1,5 @@
+{
+  "local-vector-early-loads-pinned": {
+    "description": "Single SBY runs of the four early-load formal tasks in the pinned CI image (Yosys 0.70, SBY 0.70) on a shared 64-core host, 2026-12-23, two tasks at a time beside other builds. Seconds are the test call, including elaboration. memory_peak_bytes is the largest resident memory of the task's process tree, sampled every 0.2 s, raised by the 20% that tests/import_formal_memory.py applies to such samples."
+  }
+}

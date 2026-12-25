@@ -89,7 +89,9 @@ module dispatch #(
     input logic [riscv_pkg::RegAddrWidth-1:0] i_rs2_addr,
     input logic [riscv_pkg::RegAddrWidth-1:0] i_fp_rs3_addr,
 
-    // Slot-2 source addresses for RAT lookup and the intra-bundle RAW bypass.
+    // Slot-2 source addresses for RAT lookup, the x0 check and the
+    // intra-bundle RAW bypass. For a steered move and LD pair i_rs1_addr_2 is
+    // the move's source, not the LD's rs1 field (cpu_ooo MOV_LOAD_STEER).
     input logic [riscv_pkg::RegAddrWidth-1:0] i_rs1_addr_2,
     input logic [riscv_pkg::RegAddrWidth-1:0] i_rs2_addr_2,
     input logic [riscv_pkg::RegAddrWidth-1:0] i_fp_rs3_addr_2,
@@ -1126,6 +1128,18 @@ module dispatch #(
     p_checkpoint_admission_reference_formal :
     assert (o_checkpoint_save == ((f_admit_bundle && need_checkpoint) ||
                                   (f_admit_slot2 && need_checkpoint_2)));
+    // MEM_RS takes an operation only with a row free for it, in the cycle the
+    // operation enters the ROB, and under the tag the ROB gives it. The ROB
+    // therefore bounds the operations dispatched behind a waiting one.
+    p_mem_rs_alloc :
+    assert (!o_mem_rs_dispatch.valid ||
+            (o_rob_alloc_req.alloc_valid && !i_mem_rs_full &&
+             o_mem_rs_dispatch.rob_tag == i_rob_alloc_resp.alloc_tag));
+    p_mem_rs_alloc_2 :
+    assert (!o_mem_rs_dispatch_2.valid ||
+            (o_rob_alloc_req_2.alloc_valid &&
+             !(o_mem_rs_dispatch.valid ? i_mem_rs_full_for_2 : i_mem_rs_full) &&
+             o_mem_rs_dispatch_2.rob_tag == i_rob_alloc_resp_2.alloc_tag));
     // The load and store queues allocate from these packets and assume that
     // no allocation arrives while their registered full flags are set (slot
     // 1), or the for-2 flag when slot 1 also allocates (slot 2). Each queue
@@ -1263,6 +1277,7 @@ module dispatch #(
   // Repair channels 4 and 5 use the bypassed tags. An intra-bundle RAW uses
   // slot 1's new ROB tag, which is not done at the repair read. For a
   // copy/LD pair channel 4 instead follows the original producer, as does 1.
+  // For a steered move and LD pair it follows the move's source, as does 2.
   always_comb begin
     bypass_valid_4_next = 1'b0;
     bypass_tag_4_next   = '0;
@@ -1444,6 +1459,9 @@ module dispatch #(
   // Exception: an LD behind an identity ADDI can consume the copy's input
   // itself. ID registered the exact pair so this is just another local mux
   // input alongside the RAW tag, off both admission and issue selection.
+  // A steered ADD rd,x0,rs / LD pair needs no exception: i_rs1_addr_2 already
+  // names rs, so the ordinary lookup returns the older producer. With rs == rd
+  // the comparison below still matches, and the LD waits for the move.
 
   // has_dest excludes INT x0 but allows every FP register.
   logic slot1_dest_int;

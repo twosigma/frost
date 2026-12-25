@@ -21,7 +21,7 @@ from dataclasses import replace
 import pytest
 
 from fpga.ooc import manifest as mf
-from fpga.ooc.variants import Case, Features, matrix
+from fpga.ooc.variants import TOPS, Case, Features, matrix
 
 
 def run_tcl(tmp_path, source):
@@ -975,6 +975,131 @@ puts $reason
 """
     output = run_tcl(tmp_path, script.replace("SCALAR", scalar))
     assert output.splitlines() == [f"general.maxThreads {threads}"]
+
+
+def check_projection(tmp_path, h, options, defines):
+    """Run the flow's own checks on a case with these scalars and definitions."""
+    scalars = dict(h=h, split=0, dual=0, por=0, div=1, has_reset_hold=1, **options)
+    for name, values in (
+        ("settings", [2, h, TOPS[h], 0, 0, 0, 1, 1]),
+        ("action", ["verify"]),
+        ("variant", [f"{key} {value}" for key, value in scalars.items()]),
+        ("defines", defines),
+    ):
+        (tmp_path / name).write_bytes(mf.lines(values))
+    script = """
+proc exec {args} {}
+puts [validate_case_projection [rows settings] [string repeat 0 64]]
+"""
+    words = run_tcl(tmp_path, script).split()
+    return dict(zip(words[::2], words[1::2], strict=True))
+
+
+ALL = Features(**{name: True for name in Features.__dataclass_fields__})
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"rolling": 0},
+        {"rolling": 1},
+        {"dot_pair": 0},
+        {"dot_pair": 1},
+        {"bf16": 0},
+        {"bf16": 1},
+        {"bf16": 2},
+        {"bf16": 1, "bf16_rolling": 0},
+        {"rolling": 1, "dot_pair": 1, "bf16": 2, "bf16_rolling": 1},
+    ],
+)
+def test_flow_accepts_option_defines(tmp_path, options):
+    """The flow expects the same macros for each option as the planner writes."""
+    cfg = check_projection(tmp_path, 6, options, Case(6, **options).flags(ALL)[0])
+    assert {key: int(cfg[key]) for key in options} == options
+
+
+@pytest.mark.parametrize(
+    "h,options,macros,reason",
+    [
+        (6, {"rolling": 1}, [], "floating-point options"),
+        (6, {}, ["FROST_VEC_FP_ROLLING=1"], "floating-point options"),
+        (6, {"rolling": 0}, ["FROST_VEC_FP_ROLLING=1"], "floating-point options"),
+        (6, {"rolling": 1}, ["FROST_VEC_FP_ROLLING=1"] * 2, "floating-point options"),
+        (6, {"dot_pair": 1}, ["FROST_DOT_FP_PAIR"], "floating-point options"),
+        (6, {}, ["FROST_VECTOR_ZVFH=0"], "floating-point options"),
+        (6, {"bf16": 1}, ["FROST_VECTOR_ZVFBFMIN=1"], "floating-point options"),
+        (4, {"rolling": 1}, ["FROST_VEC_FP_ROLLING=1"], "h6 option on other top"),
+    ],
+)
+def test_flow_rejects_option_defines(tmp_path, h, options, macros, reason):
+    """The flow stops when a macro and the option that sets it disagree."""
+    defines = Case(h).flags(ALL)[0] + macros
+    with pytest.raises(subprocess.CalledProcessError) as stopped:
+        check_projection(tmp_path, h, options, defines)
+    assert reason in stopped.value.stderr
+
+
+@pytest.mark.parametrize(
+    "scalars,build,expected",
+    [
+        # A source without the event registers, then the default h6 case.
+        ("", "", []),
+        ("has_vector_events 1", "events", ["fp.pmu.launch", "fp.pmu.refill"]),
+        ("rolling 0 dot_pair 0", "", []),
+        # Requested, then built without a request because the source defaults to it.
+        ("rolling 1", "slices", 24),
+        ("", "slices", 24),
+        ("dot_pair 1", "grant", ["vector.pair.grant"]),
+        ("", "grant", ["vector.pair.grant"]),
+        # An option and the netlist disagree.
+        ("rolling 1", "", "rolling is 1"),
+        ("rolling 0", "slices", "rolling is 0"),
+        ("dot_pair 1", "slices", "dot_pair is 1"),
+        ("dot_pair 0", "grant", "dot_pair is 0"),
+        # A missing or additional register.
+        ("has_vector_events 1", "", "missing cell"),
+        ("rolling 1", "fewer", "missing cell"),
+        ("rolling 1", "slices more", "rolling.due expected 24 got 25"),
+    ],
+)
+def test_executor_watches(tmp_path, scalars, build, expected):
+    """Time the event and option registers, and never skip a requested option."""
+    script = (
+        NETLIST
+        + r"""
+source $here/execute.tcl
+set e cpu_inst/gen_vector_unit.u_vec_unit/u_engine
+proc slice {r b} {cell $::e/u_fp_exec/g_snapshot.g_bank\[$r\].g_slice\[$b\].due_local_q_reg FDRE sys}
+proc fewer {} {for {set i 0} {$i < 23} {incr i} {slice [expr {$i / 8}] [expr {$i % 8}]}}
+proc slices {} {fewer; slice 2 7}
+proc more {} {slice 3 0}
+proc events {} {foreach event {launch refill} {cell $::e/u_fp_exec/pmu_${event}_q_reg FDRE sys}}
+proc grant {} {cell $::e/gen_pair_ports.fp_rd_grant_q_reg FDRE sys}
+proc oq::any {id pins} {puts "$id [join $pins]"}
+cell $e/unrelated_reg FDRE sys
+foreach part {BUILD} {$part}
+set cfg {SCALARS}
+oq::fpOptions {cpu_inst/gen_vector_unit[./]u_vec_unit/u_engine} 256
+"""
+    )
+    script = script.replace("BUILD", build).replace("SCALARS", scalars)
+    if isinstance(expected, str):
+        with pytest.raises(subprocess.CalledProcessError) as stopped:
+            run_tcl(tmp_path, script)
+        assert expected in stopped.value.stderr
+        return
+    watches = dict(line.split() for line in run_tcl(tmp_path, script).splitlines())
+    if expected == 24:
+        assert list(watches) == [
+            f"rolling.due.{r}.{b}" for r in range(3) for b in range(8)
+        ]
+        for name, pin in watches.items():
+            r, b = name.split(".")[2:]
+            assert pin.endswith(f".g_bank[{r}].g_slice[{b}].due_local_q_reg/D")
+        return
+    assert list(watches) == expected
+    assert all(pin.endswith("_q_reg/D") for pin in watches.values())
 
 
 def test_discover_primitive_pins(tmp_path):

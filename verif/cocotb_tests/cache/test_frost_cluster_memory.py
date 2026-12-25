@@ -405,28 +405,30 @@ class ClusterMemoryBench:
                 rel = unpack(self.get("o_coherent_u"), (9, 6, self.p))
                 self.hart_releases.append(rel)
 
-            if self.get("o_line_g_valid"):
-                grant = unpack(self.get("o_line_g"), (3, 9, 6, self.p, 256, 1))
-                self.line_grants.append(grant)
-                if self.auto_complete_line:
-                    self._line_c_queue.append(
-                        self.c_packet(grant, written=grant[0] == GRANT_ACK)
-                    )
-
-            if self.get("o_line_u_valid"):
-                rel = unpack(self.get("o_line_u"), (9, 6, self.p))
-                self.line_releases.append(rel)
-
-            if self.get("o_coherent_resp_valid"):
-                self.dma_responses.append(
-                    (
-                        self.get("o_coherent_resp_id"),
-                        self.get("o_coherent_resp_rdata"),
-                        self.get("o_coherent_resp_error"),
-                    )
-                )
-
             if not self.get("i_rst"):
+                # The line client's G and U and the DMA response have no ready,
+                # and their valids are arbitrary until the first reset edge.
+                if self.get("o_line_g_valid"):
+                    grant = unpack(self.get("o_line_g"), (3, 9, 6, self.p, 256, 1))
+                    self.line_grants.append(grant)
+                    if self.auto_complete_line:
+                        self._line_c_queue.append(
+                            self.c_packet(grant, written=grant[0] == GRANT_ACK)
+                        )
+
+                if self.get("o_line_u_valid"):
+                    rel = unpack(self.get("o_line_u"), (9, 6, self.p))
+                    self.line_releases.append(rel)
+
+                if self.get("o_coherent_resp_valid"):
+                    self.dma_responses.append(
+                        (
+                            self.get("o_coherent_resp_id"),
+                            self.get("o_coherent_resp_rdata"),
+                            self.get("o_coherent_resp_error"),
+                        )
+                    )
+
                 if int(self.tier.home_fast_valid.value) and int(
                     self.tier.home_fast_ready.value
                 ):
