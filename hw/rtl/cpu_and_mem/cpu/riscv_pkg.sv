@@ -2269,9 +2269,9 @@ package riscv_pkg;
   // Tables and each table's history length, a geometric series over the
   // direction history.
   localparam int unsigned TageTables = 4;
-  localparam int unsigned TageHist1Bits = 12;
-  localparam int unsigned TageHist2Bits = 24;
-  localparam int unsigned TageHist3Bits = 64;
+  localparam int unsigned TageHist1Bits = 6;
+  localparam int unsigned TageHist2Bits = 18;
+  localparam int unsigned TageHist3Bits = 54;
   localparam int unsigned TageHist4Bits = 128;
   localparam int unsigned TageIndexBits = 9;
   localparam int unsigned TageTagBits = 10;

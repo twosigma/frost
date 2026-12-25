@@ -15,6 +15,24 @@
  */
 
 package predictor_twin_fold_pkg;
+  // Fold the specified prefix of the full history into a table index.
+  function automatic logic [riscv_pkg::TageIndexBits-1:0] history_index_with_lengths(
+      input logic [riscv_pkg::TageDirHistBits-1:0] history, input int unsigned table_number,
+      input int unsigned h1, input int unsigned h2, input int unsigned h3, input int unsigned h4);
+    logic [riscv_pkg::TageIndexBits-1:0] result;
+    int unsigned length;
+    case (table_number)
+      0: length = h1;
+      1: length = h2;
+      2: length = h3;
+      default: length = h4;
+    endcase
+    result = '0;
+    for (int b = 0; b < riscv_pkg::TageDirHistBits; b++)
+    if (b < length) result[b%riscv_pkg::TageIndexBits] ^= history[b];
+    return result;
+  endfunction
+
   // Fold the same prefix of the full history that the reference predictor hashes.
   function automatic logic [riscv_pkg::TageIndexBits-1:0] history_index(
       input logic [riscv_pkg::TageDirHistBits-1:0] history, input int unsigned table_number);

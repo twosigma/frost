@@ -1154,7 +1154,7 @@ unretired PC, including NOPs, determines the exact interrupt `mepc`.
 |---|---|
 | `ittage_predictor` | Indirect target allocation, provider confidence, usefulness across a target replacement, lookup capture and convergence of independently initialized table copies. |
 | `bpred_probe` | Checks the retired count and at most 32 mispredictions per 256-call phase. Reports slot-2, jump-table and correlated-branch results. |
-| `tage_predictor`, `tage_predictor_halfword_key` | Tagged direction dual-table allocation (`ALLOC_MAX=2`), weak-provider alternate-counter updates (`UPDATE_ALT_ON_WEAK=1`), provider and usefulness counters, forwarding between back-to-back trainings and table copies. Random rows and 6,000 random clocks of lookups and trainings are compared with a scalar predictor ([`scalar_tage.py`](../verif/cocotb_tests/scalar_tage.py)) that looks up one instruction at a time, for all four halfwords of a window. The first key clears `HALFWORD_KEY`, so the halfwords of a word share entries. The second sets it, as in the core, which gives them separate entries. |
+| `tage_predictor`, `tage_predictor_halfword_key` | Tagged direction hashing over `(6, 18, 54, 128)` history bits, dual-table allocation (`ALLOC_MAX=2`), weak-provider alternate-counter updates (`UPDATE_ALT_ON_WEAK=1`), provider and usefulness counters, forwarding between back-to-back trainings and table copies. Random rows and 6,000 random clocks of lookups and trainings are compared with a scalar predictor ([`scalar_tage.py`](../verif/cocotb_tests/scalar_tage.py)) that looks up one instruction at a time, for all four halfwords of a window. The first key clears `HALFWORD_KEY`, so the halfwords of a word share entries. The second sets it, as in the core, which gives them separate entries. |
 | `mispen_probe` | Requires all 30 UART rows, positive cycle and instruction counts, and more conditional misses in the varying run than in the predictable run. |
 | `pd_itt_slot2` | Checks that a slot-1 branch veto keeps its fall-through when a killed slot-2 JALR has a trained target. The callee checks its return address and call count. |
 | `bpred_trap_pair_test` | Checks fetch pairing, PD redirect suppression, and exact trap/return state across `ebreak`, `c.ebreak`, `ecall`, `xret`, trapping `wfi`, and reserved compressed and 32-bit encodings in both slots and both orders under ITTAGE and TAGE hits. |
@@ -2836,9 +2836,11 @@ matches the individual recovery pulses on every edge. It exercises early and
 retired mispredictions together with traps, xRETs, native and translation
 fences, and reset.
 
-`tage_history` checks path and direction history updates, reset, predecode and
-early recovery, and retirement restores. It covers saved lookup training for
-conditional branches and JALRs, slot-2 training hold, and freeing JAL entries.
+`tage_history` checks path and direction history updates (including incremental
+folded table indices over the `(6, 18, 54, 128)` direction history lengths),
+reset, predecode and early recovery, and retirement restores. It covers saved
+lookup training for conditional branches and JALRs, slot-2 training hold, and
+freeing JAL entries.
 The commit recovery cases drive a registered conditional or JAL miss on the
 flush edge. They check the restored histories, training for the retiring
 conditional, and training after reuse of the squashed branch's ROB tag. Both

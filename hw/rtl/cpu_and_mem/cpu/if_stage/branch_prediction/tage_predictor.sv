@@ -18,7 +18,8 @@
  * Tagged direction predictor for conditional branches, after TAGE.
  * riscv_pkg::TageTables (four) tagged tables are indexed by a hash of a
  * branch's word address and the global direction history: table t hashes the
- * newest riscv_pkg::TageHist<t+1>Bits bits of history, a geometric series. An entry
+ * newest HIST1..HIST4 (default riscv_pkg::TageHist<t+1>Bits) bits of history,
+ * a geometric series. An entry
  * holds a valid bit, a partial tag, a 3-bit counter whose top bit predicts
  * taken, and a 2-bit usefulness counter. The longest-history table whose tag
  * matches provides the direction, and the next shorter match is the
@@ -78,6 +79,11 @@ module tage_predictor #(
     parameter int unsigned TABLES = riscv_pkg::TageTables,
     parameter int unsigned INDEX_BITS = riscv_pkg::TageIndexBits,
     parameter int unsigned TAG_BITS = riscv_pkg::TageTagBits,
+    // Per-table direction history lengths (shortest to longest).
+    parameter int unsigned HIST1 = riscv_pkg::TageHist1Bits,
+    parameter int unsigned HIST2 = riscv_pkg::TageHist2Bits,
+    parameter int unsigned HIST3 = riscv_pkg::TageHist3Bits,
+    parameter int unsigned HIST4 = riscv_pkg::TageHist4Bits,
     // The hashes read word-address bits [LOOKUP_HI:2].
     parameter int unsigned LOOKUP_HI = 2 + 2 * INDEX_BITS,
     // When set, i_lookup_fold_index supplies each table's pre-folded history
@@ -215,10 +221,9 @@ module tage_predictor #(
     assign bank_word = (word0[2] == 1'(b)) ? word0 : word1;
 
     for (genvar t = 0; t < TABLES; t++) begin : gen_table
-      // Table t hashes only the newest riscv_pkg::TageHist<t+1>Bits bits.
-      localparam int unsigned TableHist = (t == 0) ? riscv_pkg::TageHist1Bits :
-          (t == 1) ? riscv_pkg::TageHist2Bits : (t == 2) ? riscv_pkg::TageHist3Bits :
-          riscv_pkg::TageHist4Bits;
+      // Table t hashes only the newest HIST<t+1> bits.
+      localparam int unsigned TableHist = (t == 0) ? HIST1 :
+          (t == 1) ? HIST2 : (t == 2) ? HIST3 : HIST4;
       localparam logic [HIST_BITS-1:0] Mask = (TableHist >= HIST_BITS) ? '1 :
           ((HIST_BITS'(1) << TableHist) - HIST_BITS'(1));
       logic write_enable;
@@ -522,7 +527,7 @@ module tage_predictor #(
 `ifndef SYNTHESIS
   initial begin
     if (EntryBits != $bits(entry_t)) $error("tage_predictor: EntryBits does not match entry_t");
-    if (TABLES != 4 || riscv_pkg::TageHist4Bits > HIST_BITS)
+    if (TABLES != 4 || HIST4 > HIST_BITS)
       $error("tage_predictor: expects four tables within HIST_BITS of history");
   end
 `ifndef FORMAL

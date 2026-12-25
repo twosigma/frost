@@ -25,7 +25,7 @@ from typing import Any, NamedTuple
 
 from cocotb_tests.cpu_structs import TAGE_INDEX_BITS, TAGE_TABLES, TAGE_TAG_BITS
 
-TABLE_HIST_BITS = (12, 24, 64, 128)  # riscv_pkg::TageHist1Bits to TageHist4Bits
+TABLE_HIST_BITS = (6, 18, 54, 128)  # riscv_pkg::TageHist1Bits to TageHist4Bits
 WORD_BITS = 2 * TAGE_INDEX_BITS + 1  # word-address bits [20:2]
 WORD_MASK = (1 << WORD_BITS) - 1
 INDEX_MASK = (1 << TAGE_INDEX_BITS) - 1
