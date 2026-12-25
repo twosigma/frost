@@ -8473,13 +8473,23 @@ jobs load the image before pytest checks the pass markers. Two changes
 reduce image setup time.
 
 - The image is stored in the run as one zstd file (`/tmp/frost-dev.tar.zst`),
-  uploaded without deflating it again, and each job loads it with
-  `zstd -dc ... | docker load`. The archive is 1.6 GB, against 1.8 GB as a zip of
-  the 5.8 GB tar, and unpacks as fast as `docker load` reads it.
-  Simulator producers and TestRIG jobs allow three download attempts of
-  210 seconds each within a 12-minute step. Each uses a fresh directory
-  and checks the compressed archive against the build job's SHA-256 before
-  the separate load step.
+  uploaded without deflating it again (`compression-level: 0`), alongside its
+  SHA-256 digest and exact byte length (`image_sha256` and `image_bytes`). The
+  archive is 1.6 GB, against 1.8 GB as a zip of the 5.8 GB tar, and unpacks as
+  fast as `docker load` reads it. Each job in `ci.yml` loads it through the
+  [load-image action](../.github/actions/load-image/action.yml)
+  (`tests/ci_transfers.py load-image`), which reads the STORE ZIP local file
+  header directly from the redirected artifact stream and pipes exact
+  `image_bytes` synchronously into both `hashlib.sha256` and
+  `zstd -dc | docker load`, verifying the digest, pipe completion, child exit
+  codes, and `docker image inspect` after both processes exit, and running
+  best-effort `docker rmi -f` on any unsuccessful exit after `docker load`
+  starts. Transient HTTP (`408, 429, 500, 502, 503, 504`) and transport
+  interruptions allow up to three attempts (210-second socket timeout and polled
+  stream budget per attempt) within a 12-minute step (30 minutes on `test-rvv`),
+  while a missing token or GitHub API HTTP 403 falls back cleanly to
+  `actions/download-artifact` plus `tests/ci_transfers.py load-local` with the
+  same size and digest checks.
 - The [submodule action](../.github/actions/submodules/action.yml) fetches
   only the named submodules, shallow and up to eight at a time. It checks
   gitlink revisions, including nested ones for riscv-tests. A transport

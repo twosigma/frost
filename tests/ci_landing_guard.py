@@ -490,7 +490,7 @@ STANDARD_MODULES = frozenset(
     collections collections.abc concurrent concurrent.futures configparser
     contextlib copy csv ctypes dataclasses datetime decimal difflib enum errno
     fcntl fnmatch fractions functools getpass glob graphlib gzip hashlib heapq
-    html http importlib importlib.metadata importlib.util inspect io ipaddress
+    html http http.client importlib importlib.metadata importlib.util inspect io ipaddress
     itertools json logging lzma math mmap multiprocessing numbers operator os
     os.path pathlib pickle platform pprint pty queue random re resource runpy
     secrets select shlex shutil signal socket socketserver sqlite3 ssl stat
