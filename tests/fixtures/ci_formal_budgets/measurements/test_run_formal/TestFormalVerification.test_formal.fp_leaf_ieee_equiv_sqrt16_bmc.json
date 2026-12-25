@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_leaf_ieee_equiv_sqrt16_bmc]": {
+    "seconds": 5,
+    "source": "local-scalar-sqrt-r4",
+    "memory_peak_bytes": 126797414,
+    "memory_source": "local-scalar-sqrt-r4-peaks"
+  }
+}

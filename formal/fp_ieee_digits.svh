@@ -166,22 +166,23 @@ if (K == 3) begin : g_binary
   end
   assign digits  = 65'(prefix) << (64 - P);
   assign residue = remainder != 0;
-end else if (K == 5) begin : g_hex
+end else if (K == 5 && !SCALAR_ROOT) begin : g_hex
   // A digit is an untrusted certificate. The independently computed
   // residual must be in [0,D) at EVERY step. This uniquely determines
   // floor(16*r/D) and proves the accumulated quotient by induction.
-  // A and D have at most 53 and 54 bits. 16*r and 15*D fit in 58;
-  // the extra bit catches underflow. No product by a symbolic quotient.
+  // Power-of-2 divisors (mb[51:0]==0) bypass DIV with exact quotient ma;
+  // zero remainder exits DIV early by shifting prefix left to the final column.
   `define DIV g_scalar.u
-  localparam int N = W == 64 ? 14 : 7;
+  localparam int N   = W == 64 ? 14 : W == 16 ? 4 : 7;
+  localparam int TOP = W == 64 ? 55 : 27;
   wire [W-1:0] a = boxed(x) ? x[W-1:0] : Nan;
   wire [W-1:0] b = boxed(y) ? y[W-1:0] : Nan;
   wire special = !a[W-2:0] || !b[W-2:0] || &a[F+:E] || &b[F+:E];
   wire norm = !a[F+:E] || !b[F+:E];
-  wire [6:0] start = 4 + norm;
-  wire [6:0] finish = special ? 4 : start + N + 2;
   wire [52:0] ma = 53'(normalized(a)) << (53 - P);
   wire [52:0] mb = 53'(normalized(b)) << (53 - P);
+  wire pow2 = !special && (mb[51:0] == 52'b0);
+  wire [6:0] start = 4 + norm;
   wire [58:0] divisor = {mb, 1'b0};
   wire signed [31:0] ea = exponent(a);
   wire signed [31:0] eb = exponent(b);
@@ -195,79 +196,311 @@ end else if (K == 5) begin : g_hex
   wire nx = residue || |(digits & ((65'd1 << (64 - F + ec - e)) - 1));
   logic [55:0] prefix;
   logic [58:0] remainder;
+  logic loop_done;
+  logic [2:0] post_age;
   wire [3:0] digit = `DIV.digit;
   wire [58:0] multiples[16];
   for (genvar m = 0; m < 16; m++) assign multiples[m] = 59'(m) * divisor;
   wire [58:0] residual = (remainder << 4) - multiples[digit];
-  wire [ 6:0] used = cycle < start + N ? 4 * (cycle - start) : 4 * N;
-  assign digits  = 65'(prefix) << (65 - 4 * N + (ma < mb));
+  wire in_div = !special && !loop_done && cycle >= start;
+  wire [4:0] steps_exp = 5'(start + N - cycle);
+  wire rem_zero_now = remainder == 0;
+  wire [5:0] shift_exp = W == 16 ? ({steps_exp[3:0], 2'b0} + 6'd12) : {steps_exp[3:0], 2'b0};
+  wire [6:0] used = 4 * (cycle - start);
+  assign digits  = 65'(prefix) << ((W == 64 ? 9 : 37) + (ma < mb));
   assign residue = remainder != 0;
   always @(posedge clk) begin
-    if (cycle == start - 1) begin
-      prefix <= 0;
-      remainder <= ma;
-    end
-    if (cycle >= start && cycle < start + N) begin
-      prefix <= {prefix[51:0], digit};
-      remainder <= residual;
+    if (cycle == 0) begin
+      loop_done <= 0;
+      post_age  <= 0;
+    end else if (!special) begin
+      if (cycle == start - 1) begin
+        if (pow2) begin
+          prefix    <= W == 64 ? {ma, 3'b0} : {28'b0, ma[52:29], 4'b0};
+          remainder <= 0;
+          loop_done <= 1;
+          post_age  <= 1;
+        end else begin
+          prefix    <= 0;
+          remainder <= ma;
+          loop_done <= 0;
+          post_age  <= 0;
+        end
+      end else if (in_div) begin
+        if (rem_zero_now) begin
+          prefix    <= prefix << shift_exp;
+          loop_done <= 1;
+          post_age  <= 1;
+        end else begin
+          remainder <= residual;
+          if (steps_exp == 5'd1) begin
+            prefix    <= W == 16 ? {28'b0, prefix[11:0], digit, 12'b0} : {prefix[51:0], digit};
+            loop_done <= 1;
+            post_age  <= 1;
+          end else begin
+            prefix <= {prefix[51:0], digit};
+          end
+        end
+      end else if (loop_done && post_age < 3'd4) begin
+        post_age <= post_age + 3'd1;
+      end
     end
     assert (cycle <= 72);
     if (cycle > 0) begin
-      assert (seen == (cycle > finish));
-      assert (valid == (cycle == finish));
-      if (cycle == 1 || cycle > finish)
-        assert (`DIV.state == 0);
-        else if (cycle == 2)
-          assert (`DIV.state == 1);
-          else if (cycle == finish)
-            assert (`DIV.state == 7);
-            else if (cycle == finish - 1)
+      assert (post_age <= 3'd4);
+      if (special) begin
+        assert (!loop_done && post_age == 0);
+        assert (seen == (cycle > 4) && valid == (cycle == 4));
+        if (cycle == 1 || cycle > 4)
+          assert (`DIV.state == 0);
+          else if (cycle == 2)
+            assert (`DIV.state == 1);
+            else if (cycle == 3)
               assert (`DIV.state == 6);
-              else if (cycle == finish - 2)
-                assert (`DIV.state == 5);
-                else if (cycle >= start)
+              else assert (`DIV.state == 7);
+      end else begin
+        assert (loop_done == (post_age != 0));
+        assert (seen == (post_age == 3'd4) && valid == (post_age == 3'd3));
+        if (cycle < start) assert (!loop_done);
+        if (cycle >= start + N) begin
+          assert (loop_done);
+          assert (post_age >= ((cycle - (start + N) >= 3) ? 3'd4 : 3'(cycle - (start + N) + 1)));
+        end
+        if (cycle == 1 || post_age == 3'd4)
+          assert (`DIV.state == 0);
+          else if (cycle == 2)
+            assert (`DIV.state == 1);
+            else if (norm && cycle == 3)
+              assert (`DIV.state == 2);
+              else if (cycle == start - 1)
+                assert (`DIV.state == 3);
+                else if (in_div)
                   assert (`DIV.state == 4);
-                  else if (cycle == start - 1)
-                    assert (`DIV.state == 3);
-                    else assert (`DIV.state == 2);
+                  else if (post_age == 3'd1)
+                    assert (`DIV.state == 5);
+                    else if (post_age == 3'd2)
+                      assert (`DIV.state == 6);
+                      else assert (`DIV.state == 7);
+      end
     end
-    if (cycle >= 2 && cycle < finish) begin
-      assert ({`DIV.a_q, `DIV.b_q, `DIV.is_d, `DIV.is_h, `DIV.rm_q} ==
-              {x, y, W == 64, W == 16, rm});
+    if (cycle >= 2 && (special ? cycle < 4 : post_age < 3'd3)) begin
+      assert ({`DIV.a_q, `DIV.b_q, `DIV.is_d, `DIV.is_h, `DIV.is_sqrt, `DIV.rm_q} ==
+              {x, y, W == 64, W == 16, 1'b0, rm});
       if (cycle >= 3) begin
         assert (`DIV.sign_q == neg);
         assert ({`DIV.sp_nan_q,`DIV.sp_inf_q,`DIV.sp_zero_q,`DIV.sp_dz_q,`DIV.sp_nv_q} ==
                 {`DIV.sp_nan,`DIV.sp_inf,`DIV.sp_zero,`DIV.sp_dz,`DIV.sp_nv});
       end
     end
-    if (!special && cycle >= 3 && cycle < finish) begin
-      assert (int'(`DIV.exp_diff_q) == ba - bb);
+    if (!special && cycle >= 3 && post_age < 3'd3) begin
+      assert (int'(`DIV.exp_diff_q) == ba - bb + B);
       assert (`DIV.lza_q == ba - ea && `DIV.lzb_q == bb - eb);
       if (cycle < start - 1) begin
         assert (`DIV.ma << `DIV.lza_q == ma);
         assert (`DIV.mb << `DIV.lzb_q == mb);
       end else assert (`DIV.ma == ma && `DIV.mb == mb);
-      if (cycle >= start) begin
+      if (in_div) begin
+        assert (!pow2 && cycle < start + N);
         assert (remainder < divisor);
         assert (`DIV.quo == prefix && `DIV.rem == remainder);
-        assert (int'(`DIV.exp_adjust_q) == B + bb - eb - (ba - ea));
+        assert (int'(`DIV.eq) == ea - eb + B);
+        assert (`DIV.steps == steps_exp);
+        for (int m = 1; m < 16; m++) assert (`DIV.mult[m] == multiples[m]);
         if (cycle == start)
           assert (!prefix && remainder == ma);
           else begin
-            assert (int'(`DIV.eq) == ea - eb + B);
+            assert ((prefix >> used) == 0);
             assert (prefix[used-1] == (ma >= mb));
             if (ma < mb) assert (prefix[used-2]);
           end
-        if (cycle < start + N) begin
-          assert (`DIV.steps == start + N - cycle);
-          for (int m = 1; m < 16; m++) assert (`DIV.mult[m] == multiples[m]);
-          assert (residual < divisor);
-        end
+        if (!rem_zero_now) assert (residual < divisor);
       end
-      if (cycle == finish - 1) begin
+      if (post_age == 3'd1 || post_age == 3'd2) begin
+        assert (remainder < divisor);
+        assert (`DIV.quo == prefix && `DIV.rem == remainder);
+        assert (int'(`DIV.eq) == ea - eb + B);
+        assert (prefix[TOP] == (ma >= mb));
+        if (ma < mb) assert (prefix[TOP-1]);
+        if (W != 64) assert (prefix[55:28] == 0);
+        if (W == 16) assert (prefix[11:0] == 0);
+      end
+      if (post_age == 3'd2) begin
         assert (int'(`DIV.r_e) == ec + B);
         // Half precision has its own rounding of the shifted significand.
         assert ((W == 16 ? `DIV.h_tiny : `DIV.r_tiny) == (e + int'(precision[P]) < 1 - B));
+        assert ((W == 16 ? `DIV.h_nx : `DIV.nx) == nx);
+        assert (mantissa == (`DIV.r_m >> (53 - P)) + 65'(W == 16 ? `DIV.h_inc : `DIV.inc));
+      end
+    end
+  end
+  `undef DIV
+end else if (K == 5 && SCALAR_ROOT) begin : g_sqrt_r4
+  // Radix-4 square root: each two-bit root digit d in 0..3 is an untrusted
+  // certificate. Checking 0 <= rem_sh - (8*Q*d + d^2) <= 2*(4*Q + d) at every
+  // step uniquely determines floor(sqrt(X)) without any multiplier.
+  `define DIV g_scalar.u
+  localparam int NS = W == 64 ? 27 : W == 16 ? 6 : 13;
+  localparam int TOP = W == 64 ? 55 : 27;
+  localparam int RadSteps = W == 64 ? 13 : W == 32 ? 6 : 3;
+  wire [W-1:0] a = boxed(x) ? x[W-1:0] : Nan;
+  wire special = !a[W-2:0] || &a[F+:E] || a[W-1];
+  wire norm = !special && !a[F+:E];
+  wire [52:0] ma = 53'(normalized(a)) << (53 - P);
+  wire signed [31:0] ea = exponent(a);
+  wire signed [31:0] ba = a[F+:E] ? int'(a[F+:E]) - B : 1 - B;
+  wire odd = ea[0];
+  wire pow4 = !special && !odd && (ma[51:0] == 52'b0);
+  wire [53:0] rad_init = odd ? {ma, 1'b0} : {1'b0, ma};
+  wire [6:0] start = 4 + norm;
+  wire signed [31:0] e = ea >>> 1;
+  wire neg = a[W-1];
+  wire [64:0] mantissa = rounded(digits, 64 - F, residue, neg, rm);
+  wire nx = residue || |(digits & ((65'd1 << (64 - F)) - 1));
+  logic [55:0] prefix;
+  logic [58:0] remainder;
+  logic [51:0] rad;
+  logic loop_done;
+  logic [2:0] post_age;
+  wire [1:0] d = `DIV.d_sqrt;
+  wire [58:0] rem_sh = {remainder[54:0], rad[51:48]};
+  wire [58:0] sub_d = (d == 2'd0) ? 59'd0 :
+      (d == 2'd1) ? {3'b0, prefix[52:0], 3'b001} :
+      (d == 2'd2) ? {2'b0, prefix[52:0], 4'b0100} :
+      ({2'b0, prefix[52:0], 4'b0} + {3'b0, prefix[52:0], 3'b0} + 59'd9);
+  wire [58:0] next_rem = rem_sh - sub_d;
+  wire in_div = !special && !loop_done && cycle >= start;
+  wire [4:0] steps_exp = 5'(start + NS - cycle);
+  wire rem_zero_now = (remainder == 0) && (rad == 0);
+  wire [5:0] shift_exp = W == 16 ? ({steps_exp, 1'b0} + 6'd15) : ({steps_exp, 1'b0} + 6'd1);
+  wire [6:0] used = 7'd1 + 2 * (cycle - start);
+  wire [54:0] q3p1_exp = {2'b0, prefix[52:0]} + {1'b0, prefix[52:0], 1'b0} + 55'd1;
+  assign digits  = 65'(prefix) << (W == 64 ? 9 : 37);
+  assign residue = remainder != 0;
+  always @(posedge clk) begin
+    if (cycle == 0) begin
+      loop_done <= 0;
+      post_age  <= 0;
+    end else if (!special) begin
+      if (cycle == start - 1) begin
+        if (pow4) begin
+          prefix    <= W == 64 ? 56'h8000_0000_0000_00 : 56'h0000_0008_0000_00;
+          remainder <= 0;
+          rad       <= 0;
+          loop_done <= 1;
+          post_age  <= 1;
+        end else begin
+          prefix    <= 56'd1;
+          remainder <= {57'b0, rad_init[53:52] - 2'd1};
+          rad       <= rad_init[51:0];
+          loop_done <= 0;
+          post_age  <= 0;
+        end
+      end else if (in_div) begin
+        if (rem_zero_now) begin
+          prefix    <= prefix << shift_exp;
+          loop_done <= 1;
+          post_age  <= 1;
+        end else begin
+          remainder <= next_rem;
+          rad       <= {rad[47:0], 4'b0};
+          if (steps_exp == 5'd1) begin
+            prefix <= (W == 64) ? {prefix[52:0], d, 1'b0} :
+                (W == 16) ? {28'b0, prefix[10:0], d, 15'b0} : {28'b0, prefix[24:0], d, 1'b0};
+            loop_done <= 1;
+            post_age <= 1;
+          end else begin
+            prefix <= {prefix[53:0], d};
+          end
+        end
+      end else if (loop_done && post_age < 3'd4) begin
+        post_age <= post_age + 3'd1;
+      end
+    end
+    assert (cycle <= 72);
+    if (cycle > 0) begin
+      assert (post_age <= 3'd4);
+      if (special) begin
+        assert (!loop_done && post_age == 0);
+        assert (seen == (cycle > 4) && valid == (cycle == 4));
+        if (cycle == 1 || cycle > 4)
+          assert (`DIV.state == 0);
+          else if (cycle == 2)
+            assert (`DIV.state == 1);
+            else if (cycle == 3)
+              assert (`DIV.state == 6);
+              else assert (`DIV.state == 7);
+      end else begin
+        assert (loop_done == (post_age != 0));
+        assert (seen == (post_age == 3'd4) && valid == (post_age == 3'd3));
+        if (cycle < start) assert (!loop_done);
+        if (cycle >= start + NS) begin
+          assert (loop_done);
+          assert (post_age >= ((cycle - (start + NS) >= 3) ? 3'd4 : 3'(cycle - (start + NS) + 1)));
+        end
+        if (cycle == 1 || post_age == 3'd4)
+          assert (`DIV.state == 0);
+          else if (cycle == 2)
+            assert (`DIV.state == 1);
+            else if (norm && cycle == 3)
+              assert (`DIV.state == 2);
+              else if (cycle == start - 1)
+                assert (`DIV.state == 3);
+                else if (in_div)
+                  assert (`DIV.state == 4);
+                  else if (post_age == 3'd1)
+                    assert (`DIV.state == 5);
+                    else if (post_age == 3'd2)
+                      assert (`DIV.state == 6);
+                      else assert (`DIV.state == 7);
+      end
+    end
+    if (cycle >= 2 && (special ? cycle < 4 : post_age < 3'd3)) begin
+      assert ({`DIV.a_q, `DIV.b_q, `DIV.is_d, `DIV.is_h, `DIV.is_sqrt, `DIV.rm_q} ==
+              {x, y, W == 64, W == 16, 1'b1, rm});
+      if (cycle >= 3) begin
+        assert (`DIV.sign_q == neg);
+        assert ({`DIV.sp_nan_q,`DIV.sp_inf_q,`DIV.sp_zero_q,`DIV.sp_dz_q,`DIV.sp_nv_q} ==
+                {`DIV.sp_nan,`DIV.sp_inf,`DIV.sp_zero,`DIV.sp_dz,`DIV.sp_nv});
+      end
+    end
+    if (!special && cycle >= 3 && post_age < 3'd3) begin
+      assert (int'(`DIV.exp_diff_q) == ba + 2 * B);
+      assert (`DIV.lza_q == ba - ea);
+      if (cycle < start - 1)
+        assert (`DIV.ma << `DIV.lza_q == ma);
+        else assert (`DIV.ma == ma);
+      if (in_div) begin
+        assert (!pow4 && cycle < start + NS);
+        assert (`DIV.quo == prefix && `DIV.rem == remainder);
+        assert (`DIV.mult[2] == {7'b0, rad});
+        assert (`DIV.mult[3] == {4'b0, q3p1_exp});
+        assert (int'(`DIV.eq) == e + B);
+        assert (`DIV.steps == steps_exp);
+        assert (prefix[used-1] == 1'b1 && (prefix >> used) == 0);
+        assert (remainder <= {prefix[55:0], 1'b0});
+        if (cycle == start)
+          assert (prefix == 56'd1 && remainder == {57'b0, rad_init[53:52] - 2'd1} &&
+                  rad == rad_init[51:0]);
+        if (cycle >= start + RadSteps)
+          assert (rad == 52'b0);
+          else assert (rad == (rad_init[51:0] << (4 * (cycle - start))));
+        if (!rem_zero_now) begin
+          assert (rem_sh >= sub_d);
+          assert (next_rem <= ({3'b0, prefix[52:0], 3'b0} + {56'b0, d, 1'b0}));
+        end
+      end
+      if (post_age == 3'd1) begin
+        assert (`DIV.quo == prefix && `DIV.rem == remainder);
+        assert (int'(`DIV.eq) == e + B);
+        assert (prefix[TOP] == 1'b1);
+        if (W != 64) assert (prefix[55:28] == 0);
+        if (W == 16) assert (prefix[14:0] == 0);
+        assert (e >= 1 - B && e <= B);
+      end
+      if (post_age == 3'd2) begin
+        assert (int'(`DIV.r_e) == e + B);
+        assert (`DIV.r_m[52] == 1'b1);
+        assert (!(W == 16 ? `DIV.h_tiny : `DIV.r_tiny));
         assert ((W == 16 ? `DIV.h_nx : `DIV.nx) == nx);
         assert (mantissa == (`DIV.r_m >> (53 - P)) + 65'(W == 16 ? `DIV.h_inc : `DIV.inc));
       end

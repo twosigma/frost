@@ -25,10 +25,19 @@ from .test_fp_shim import (
     DP_3_0,
     DP_7_0,
     FORMAT_OPERATIONS,
+    RM_RNE,
+    SP_1_0,
+    SP_3_0,
+    box16,
+    check_op,
     drive,
+    expect_no_result,
+    issue,
     rne_reference,
+    run_to_result,
     setup,
 )
+from .fp_shim_interface import nan_box_f32
 
 
 @cocotb.test()
@@ -113,3 +122,102 @@ async def test_format_operations(dut: Any) -> None:
         if not waiting and not pending:
             break
     assert checked == len(FORMAT_OPERATIONS)
+
+
+@cocotb.test()
+async def test_div_unit_fsqrt_and_early_out(dut: Any) -> None:
+    """Verify FSQRT.H/S/D routing, early-out latencies, concurrency and flush kills."""
+    dut.i_pipe_accepted.value = 1
+    iface = await setup(dut)
+
+    # 1. Exact latencies on fp_div_unit via fp_shim (PIPELINE=1, LAUNCH_SQUASH=1).
+    cases = [
+        ("FSQRT_H", box16(0x4000), 0, box16(0x3DA8), 1, 11),  # sqrt(2.0h)
+        ("FSQRT_H", box16(0x4400), 0, box16(0x4000), 0, 5),  # sqrt(4.0h) pow4
+        ("FSQRT_S", nan_box_f32(0x4000_0000), 0, nan_box_f32(0x3FB5_04F3), 1, 18),
+        ("FSQRT_S", nan_box_f32(0x4080_0000), 0, nan_box_f32(0x4000_0000), 0, 5),
+        ("FSQRT_S", nan_box_f32(0x4110_0000), 0, nan_box_f32(SP_3_0), 0, 7),  # sqrt(9)
+        (
+            "FSQRT_D",
+            0x4000_0000_0000_0000,
+            0,
+            *rne_reference("FSQRT_D", 0x4000_0000_0000_0000, 0, 0),
+            32,
+        ),
+        ("FSQRT_D", 0x4010_0000_0000_0000, 0, 0x4000_0000_0000_0000, 0, 5),  # sqrt(4)
+        ("FSQRT_D", 0x4022_0000_0000_0000, 0, DP_3_0, 0, 7),  # sqrt(9)
+        ("FSQRT_D", 0x8000_0000_0000_0000, 0, 0x8000_0000_0000_0000, 0, 3),  # sqrt(-0)
+        ("FDIV_H", box16(0x3C00), box16(0x4200), box16(0x3555), 1, 9),  # 1/3h
+        ("FDIV_H", box16(0x4200), box16(0x4000), box16(0x3E00), 0, 5),  # 3/2h pow2
+        ("FDIV_H", box16(0x4200), box16(0x4200), box16(0x3C00), 0, 7),  # 3/3h rem==0
+        (
+            "FDIV_S",
+            nan_box_f32(SP_3_0),
+            nan_box_f32(0x4000_0000),
+            nan_box_f32(0x3FC0_0000),
+            0,
+            5,
+        ),
+        ("FDIV_S", nan_box_f32(SP_3_0), nan_box_f32(SP_3_0), nan_box_f32(SP_1_0), 0, 7),
+        ("FDIV_D", DP_7_0, 0x4000_0000_0000_0000, 0x400C_0000_0000_0000, 0, 5),
+        ("FDIV_D", DP_7_0, DP_7_0, DP_1_0, 0, 7),
+    ]
+    for idx, (op, a, b, exp_val, exp_flags, exp_lat) in enumerate(cases):
+        lat = await check_op(iface, idx + 1, op, a, b, 0, RM_RNE, exp_val, exp_flags)
+        assert lat == exp_lat, f"{op}: latency {lat} != {exp_lat}"
+
+    # 2. Launch-squash on FSQRT_D and pow2 FDIV_S (flushed on launch cycle -> bubble -> silent).
+    for op, a, b in (
+        ("FSQRT_D", 0x4000_0000_0000_0000, 0),
+        ("FDIV_S", nan_box_f32(SP_3_0), nan_box_f32(0x4000_0000)),
+    ):
+        drive(iface, 20, op, a, b)
+        iface.drive_flush()
+        await iface.step()
+        iface.clear_issue()
+        iface.clear_flush()
+        await expect_no_result(iface, 40)
+
+    # 3. Mid-flight partial flush kills younger FSQRT_D, spares older FSQRT_D.
+    exp_sqrt7, flg_sqrt7 = rne_reference("FSQRT_D", DP_7_0, 0, 0)
+    await issue(iface, 12, "FSQRT_D", DP_7_0)
+    for _ in range(8):
+        await iface.step()
+    iface.drive_partial_flush(10, 0)  # 12 > 10 -> killed
+    await iface.step()
+    iface.clear_partial_flush()
+    await expect_no_result(iface, 40)
+
+    await issue(iface, 8, "FSQRT_D", DP_7_0)
+    for _ in range(8):
+        await iface.step()
+    iface.drive_partial_flush(10, 0)  # 8 <= 10 -> survives
+    await iface.step()
+    iface.clear_partial_flush()
+    _, res = await run_to_result(iface)
+    assert (res["tag"], res["value"], res["fp_flags"]) == (8, exp_sqrt7, flg_sqrt7)
+
+    # 4. Pipelined FADD_D passes an in-flight FSQRT_D without interference.
+    exp_add, flg_add = rne_reference("FADD_D", DP_7_0, DP_3_0, 0)
+    await issue(iface, 15, "FSQRT_D", DP_7_0)
+    await iface.step()
+    assert iface.read_busy()
+    drive(iface, 16, "FADD_D", DP_7_0, DP_3_0)
+    await iface.step()
+    iface.clear_issue()
+    seen_pipe = False
+    seen_sqrt = False
+    for _ in range(45):
+        p = unpack_fu_complete(int(dut.o_pipe_complete.value))
+        f = iface.read_fu_complete()
+        if p["valid"]:
+            assert (p["tag"], p["value"], p["fp_flags"]) == (16, exp_add, flg_add)
+            assert not seen_sqrt, "FADD_D should finish before FSQRT_D"
+            seen_pipe = True
+        if f["valid"]:
+            assert (f["tag"], f["value"], f["fp_flags"]) == (15, exp_sqrt7, flg_sqrt7)
+            seen_sqrt = True
+        if seen_pipe and seen_sqrt:
+            break
+        await iface.step()
+    assert seen_pipe and seen_sqrt

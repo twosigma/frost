@@ -35,7 +35,7 @@ always @(posedge i_clk)
               {`IMP.dec_q,`IMP.rm_q,`IMP.opa_q,`IMP.opb_q,`IMP.fli_q});
       if (!PIPE) assert (`REF.opc_q == `IMP.opc_q);
       if (PIPE) begin
-        assert (cls >= 4 && !(st inside {3, 5, 6, 9, 10, 11, 12}));
+        assert (cls >= 5 && !(st inside {3, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 17, 18}));
         assert (!`IMP.eff_sub_q);
       end
     end

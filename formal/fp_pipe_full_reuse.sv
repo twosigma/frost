@@ -25,7 +25,7 @@ module fp_pipe_full_reuse (
     issue.valid = (cycle >= 1 && cycle <= 17) || cycle == 30;
     issue.op = cycle == 1 ? riscv_pkg::FDIV_D : riscv_pkg::FADD_D;
     issue.rob_tag = cycle == 1 ? 0 : (cycle == 17 || cycle == 30) ? 2 : 5'(cycle + 1);
-    issue.src1_value = cycle == 1 ? 64'h4018000000000000 :
+    issue.src1_value = cycle == 1 ? 64'h401c000000000000 :
         cycle == 30 ? 64'h4000000000000000 : 64'h3ff0000000000000;
     issue.src2_value = cycle == 1 || cycle == 30 ? 64'h4008000000000000 : 64'h3ff0000000000000;
   end

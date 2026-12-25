@@ -6108,8 +6108,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.ex_stage.test_fp_engine",
         hdl_toplevel_module="fp_engine_equiv_harness",
         description=(
-            "fp_engine with H/S/D FDIV on the radix-16 divider matches Berkeley SoftFloat, "
-            "including exact boundary cases, kill, reset and replay"
+            "fp_engine with H/S/D FDIV and FSQRT on the unified divider/sqrt unit matches "
+            "Berkeley SoftFloat, including exact boundary cases, kill, reset and replay"
         ),
         verilator_extra_args=("-GDIV_UNIT=1",),
     ),

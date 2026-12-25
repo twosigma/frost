@@ -808,6 +808,60 @@ async def test_latency_table(dut: Any) -> None:
     _check_counters(dut, inj.count)
     dut._log.info("engine cycles: %s", ", ".join(rows))
 
+    # When DIV_UNIT is enabled, verify exact latencies for radix-4 FSQRT,
+    # 4-step FDIV.H, power-of-2 / power-of-4 early-out, and rem==0 exact exit.
+    if hasattr(dut, "g_div_unit"):
+        exact_div_unit_cases = [
+            # Normal non-exact FSQRT (11 / 18 / 32)
+            ("FSQRT_H", box16(hp(1.375)), 0, 11),
+            ("FSQRT_S", box(sp(1.375)), 0, 18),
+            ("FSQRT_D", dp(1.375), 0, 32),
+            # Exact power-of-4 FSQRT (5 normal, 6 subnormal)
+            ("FSQRT_H", box16(hp(4.0)), 0, 5),
+            ("FSQRT_S", box(sp(4.0)), 0, 5),
+            ("FSQRT_D", dp(0.25), 0, 5),
+            ("FSQRT_H", box16(0x0001), 0, 6),  # 2^-24 -> 2^-12
+            ("FSQRT_S", box(0x0000_0002), 0, 6),  # 2^-148 -> 2^-74
+            ("FSQRT_D", 0x0000_0000_0000_0001, 0, 6),  # 2^-1074 -> 2^-537
+            # Subnormal non-pow4 FSQRT (12 / 19 / 33)
+            ("FSQRT_H", box16(0x0002), 0, 12),
+            ("FSQRT_S", box(0x0000_0001), 0, 19),
+            ("FSQRT_D", 0x0000_0000_0000_0002, 0, 33),
+            # Exact square rem==0 early-out (7 cycles)
+            ("FSQRT_H", box16(hp(9.0)), 0, 7),
+            ("FSQRT_S", box(sp(9.0)), 0, 7),
+            ("FSQRT_D", dp(9.0), 0, 7),
+            # Normal FDIV (9 / 12 / 19)
+            ("FDIV_H", box16(hp(1.375)), box16(hp(3.0625)), 9),
+            ("FDIV_S", box(sp(1.375)), box(sp(3.0625)), 12),
+            ("FDIV_D", dp(1.375), dp(3.0625), 19),
+            # Power-of-2 divisor FDIV (5 normal, 6 subnormal)
+            ("FDIV_H", box16(hp(1.375)), box16(hp(2.0)), 5),
+            ("FDIV_S", box(sp(1.375)), box(sp(2.0)), 5),
+            ("FDIV_D", dp(1.375), dp(0.5), 5),
+            ("FDIV_H", box16(hp(1.375)), box16(0x0001), 6),
+            ("FDIV_S", box(sp(1.375)), box(0x0000_0001), 6),
+            ("FDIV_D", dp(1.375), 0x0000_0000_0000_0001, 6),
+            # Exact x/x rem==0 early-out (7 cycles)
+            ("FDIV_H", box16(hp(3.0)), box16(hp(3.0)), 7),
+            ("FDIV_S", box(sp(3.0)), box(sp(3.0)), 7),
+            ("FDIV_D", dp(3.0), dp(3.0), 7),
+            # Special cases (3 cycles)
+            ("FSQRT_H", box16(0x8000), 0, 3),  # sqrt(-0.0) = -0.0
+            ("FSQRT_S", box(0xBF80_0000), 0, 3),  # sqrt(-1.0) = qNaN + NV
+            ("FDIV_D", dp(1.0), 0, 3),  # 1.0 / 0.0 = +inf + DZ
+        ]
+        for op, a, b, expected_lat in exact_div_unit_cases:
+            await inj.run(op, 0, a, b)
+            lat = int(dut.o_last_latency.value)
+            assert lat == expected_lat, (
+                f"{op}(a={a:#x}, b={b:#x}): latency {lat} != {expected_lat}"
+            )
+        _check_counters(dut, inj.count)
+        dut._log.info(
+            "verified %d exact fp_div_unit latency cases", len(exact_div_unit_cases)
+        )
+
 
 # ============================================================================
 # Conversions at integer limits

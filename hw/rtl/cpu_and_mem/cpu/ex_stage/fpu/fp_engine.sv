@@ -1787,7 +1787,7 @@ module fp_engine #(
         end
       end
 
-      CL_SQRT: begin
+      CL_SQRT: if (ENABLE_FMA_DIV) begin
         if (ca_q.nan) begin
           sp_kind = SP_QNAN;
           sp_flags.nv = ca_q.snan;
@@ -1866,7 +1866,7 @@ module fp_engine #(
   assign r_nonzero = |r_nonzero_groups;
 
   logic r_needs_norm, x_needs_norm, r_top8_zero;
-  assign r_needs_norm = !zr_q && !r_q[111];
+  assign r_needs_norm = ENABLE_FMA_DIV && !zr_q && !r_q[111];
   assign x_needs_norm = ENABLE_FMA_DIV && !zx_q && !x_q[111];
   assign r_top8_zero  = (r_q[111:104] == '0);
 
@@ -2202,7 +2202,7 @@ module fp_engine #(
                 state_d = ST_XFER;
               end
             end
-            CL_SQRT: begin
+            CL_SQRT: if (ENABLE_FMA_DIV) begin
               sr_d = 1'b0;
               state_d = ST_XFER;
             end
@@ -2247,7 +2247,7 @@ module fp_engine #(
             zx_d = 1'b0;
             state_d = ST_NORM_OPS;
           end
-          CL_SQRT: begin
+          CL_SQRT: if (ENABLE_FMA_DIV) begin
             zr_d = 1'b0;
             zx_d = 1'b1;
             state_d = ST_NORM_OPS;
@@ -2302,7 +2302,7 @@ module fp_engine #(
         state_d = ST_NORM_OPS;
       end
 
-      ST_NORM_OPS: begin
+      ST_NORM_OPS: if (ENABLE_FMA_DIV) begin
         if (r_needs_norm) begin
           r_sel  = r_top8_zero ? R_SHL8 : R_SHL1;
           eq_sel = r_top8_zero ? EQ_M8 : EQ_M1;
@@ -2314,9 +2314,9 @@ module fp_engine #(
         end
         if (!r_needs_norm && !x_needs_norm) begin
           unique case (dec_q.cls)
-            CL_DIV: if (ENABLE_FMA_DIV) state_d = ST_DIV_SETUP;
+            CL_DIV: state_d = ST_DIV_SETUP;
             CL_SQRT: state_d = ST_SQRT_SETUP;
-            default: if (ENABLE_FMA_DIV) begin
+            default: begin
               // Add and FMA: align the smaller-exponent operand. A zero operand
               // needs no alignment (R = 0 takes X's exponent).
               ret_d = RET_ADD;
@@ -2350,7 +2350,7 @@ module fp_engine #(
         end
         if (sh_collapse_q || (sh_cnt_q == 7'd1) || (sh_cnt_q == 7'd8)) begin
           unique case (ret_q)
-            RET_SQRT: state_d = ST_SQRT;
+            RET_SQRT: if (ENABLE_FMA_DIV) state_d = ST_SQRT;
             RET_F2I:  state_d = ST_F2I_RPREP;
             RET_BE:   state_d = ST_BE_RPREP;
             default: if (ENABLE_FMA_DIV) state_d = ST_ADD;
@@ -2397,7 +2397,7 @@ module fp_engine #(
         if (cnt_q == 6'd1) state_d = ST_QFIN;
       end
 
-      ST_SQRT_SETUP: begin
+      ST_SQRT_SETUP: if (ENABLE_FMA_DIV) begin
         // An odd exponent moves one factor of two into the radicand: its first
         // bit pair then starts one column higher. The radicand goes below the
         // remainder field R[111:54], first pair at R[53:52].
@@ -2411,7 +2411,7 @@ module fp_engine #(
         state_d = ST_RSHIFT;
       end
 
-      ST_SQRT: begin
+      ST_SQRT: if (ENABLE_FMA_DIV) begin
         // Non-restoring: Pk = 4Pk-1 + pair - (4Q + 1) if Pk-1 >= 0, else
         // 4Pk-1 + pair + (4Q + 3). Root bit k is Pk >= 0.
         a_sel = A_SHL2;
@@ -2430,7 +2430,7 @@ module fp_engine #(
         end
       end
 
-      ST_SQRT_FIX: begin
+      ST_SQRT_FIX: if (ENABLE_FMA_DIV) begin
         if (r_q[112]) begin
           b_sel  = B_QT;
           qt_low = 2'b01;
@@ -2440,13 +2440,13 @@ module fp_engine #(
         state_d = ST_QFIN;
       end
 
-      ST_QFIN: begin
+      ST_QFIN: if (ENABLE_FMA_DIV) begin
         rem_nz_d = (ENABLE_FMA_DIV && dec_q.cls == CL_DIV) ? (div_rem_q != '0) : r_nonzero;
         r_sel = R_CLEAR;
         state_d = ST_QXFER;
       end
 
-      ST_QXFER: begin
+      ST_QXFER: if (ENABLE_FMA_DIV) begin
         // Quotient or root to R[111:56], the remainder as sticky. A single or
         // half root has 27 bits, at R[82:56]; its quotient is already
         // left-aligned.
@@ -2665,21 +2665,21 @@ module fp_engine #(
     end
     r_q <= r_d;
     x_q <= x_d;
-    q_q <= q_d;
+    q_q <= ENABLE_FMA_DIV ? q_d : '0;
     e_q <= e_d;
     ex_q <= ex_d;
-    cnt_q <= cnt_d;
+    cnt_q <= ENABLE_FMA_DIV ? cnt_d : '0;
     sh_cnt_q <= sh_cnt_d;
     sh_x_q <= sh_x_d;
     sh_collapse_q <= sh_collapse_d;
     ret_q <= ret_d;
     sr_q <= sr_d;
     sx_q <= sx_d;
-    zr_q <= zr_d;
+    zr_q <= ENABLE_FMA_DIV ? zr_d : 1'b0;
     zx_q <= zx_d;
     eff_sub_q <= ENABLE_FMA_DIV ? eff_sub_d : '0;
-    qlast_q <= qlast_d;
-    rem_nz_q <= rem_nz_d;
+    qlast_q <= ENABLE_FMA_DIV ? qlast_d : 1'b0;
+    rem_nz_q <= ENABLE_FMA_DIV ? rem_nz_d : 1'b0;
     tiny_q <= tiny_d;
     inexact_q <= inexact_d;
     round_up_q <= round_up_d;

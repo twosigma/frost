@@ -43,7 +43,7 @@ module fp_engine_equiv_harness #(
     parameter int unsigned VECTOR_TARGET = 100000,
     // Cycles a single operation may take before it is counted as a timeout.
     parameter int unsigned WAIT_LIMIT = 1024,
-    // Route FDIV.S and FDIV.D to fp_div_unit, as fp_shim does with PIPELINE.
+    // Route FDIV and FSQRT to fp_div_unit, as fp_shim does with PIPELINE.
     parameter bit DIV_UNIT = 1'b0
 ) (
     input logic i_clk,
@@ -556,13 +556,13 @@ module fp_engine_equiv_harness #(
                                             input logic [63:0] result, input logic [4:0] flags);
     request_t req;
     req = '0;
-    if (DIV_UNIT && op == riscv_pkg::FDIV_D) begin
+    if (DIV_UNIT && (op == riscv_pkg::FDIV_D || op == riscv_pkg::FSQRT_D)) begin
       // Opposite precision, opposite result sign. Divide by zero iff the
       // original was exact and flag-free.
       req.op = riscv_pkg::FDIV_S;
       req.a  = {32'hFFFF_FFFF, ~result[31], 31'h3F80_0000};
       req.b  = (flags == 0) ? 64'hFFFF_FFFF_0000_0000 : 64'hFFFF_FFFF_3F80_0000;
-    end else if (DIV_UNIT && op == riscv_pkg::FDIV_S) begin
+    end else if (DIV_UNIT && (op == riscv_pkg::FDIV_S || op == riscv_pkg::FSQRT_S)) begin
       req.op = riscv_pkg::FDIV_D;
       req.a  = {~result[63], 63'h3FF0_0000_0000_0000};
       req.b  = (flags == 0) ? '0 : 64'h3FF0_0000_0000_0000;
@@ -591,14 +591,16 @@ module fp_engine_equiv_harness #(
   logic [4:0] ref_flg;
   logic ref_known, is_div_op, eng_idle, eng_start, eng_done, cancel_now, eng_kill, unit_rst_n;
 
-  assign is_div_op  = DIV_UNIT && (cur.op == riscv_pkg::FDIV_S || cur.op == riscv_pkg::FDIV_D);
-  assign eng_idle   = e_idle && d_idle;
-  assign eng_start  = seq_state == SEQ_LAUNCH && eng_idle;
-  assign eng_done   = is_div_op ? d_done : e_done;
+  assign is_div_op = DIV_UNIT &&
+      (cur.op == riscv_pkg::FDIV_S || cur.op == riscv_pkg::FDIV_D ||
+       cur.op == riscv_pkg::FSQRT_S || cur.op == riscv_pkg::FSQRT_D);
+  assign eng_idle = e_idle && d_idle;
+  assign eng_start = seq_state == SEQ_LAUNCH && eng_idle;
+  assign eng_done = is_div_op ? d_done : e_done;
   assign eng_result = is_div_op ? d_result : e_result;
-  assign eng_flags  = is_div_op ? d_flags : e_flags;
+  assign eng_flags = is_div_op ? d_flags : e_flags;
   assign cancel_now = seq_state == SEQ_WAIT && phase == CANCEL && wait_count == 32'(kill_delay_q);
-  assign eng_kill   = cancel_now && !use_reset_q;
+  assign eng_kill = cancel_now && !use_reset_q;
   // Reset only the units. The outstanding request and verdict survive.
   assign unit_rst_n = i_rst_n && !(cancel_now && use_reset_q);
 

@@ -32,7 +32,7 @@ always_ff @(posedge i_clk) begin
     if (step == 20)
       p_div :
       assert (d_done && o_fu_complete.tag == 0 &&
-          o_fu_complete.value == 64'h4000000000000000 && o_fu_complete.fp_flags == 0);
+          o_fu_complete.value == 64'h4002aaaaaaaaaaab && o_fu_complete.fp_flags == 5'b00001);
     if (step == 25)
       p_full_wrap :
       assert (fifo_count == 16 && fifo_rd_ptr == fifo_wr_ptr && o_pipe_complete.valid && !fifo_pop);

@@ -42,9 +42,9 @@
  * instr_op_e. The format bit of the instruction, in jalr_imm, tells every
  * unit below to compute them at half precision.
  *
- * PIPELINE also sends every FDIV to fp_div_unit (radix 16), which
- * shares the engine's tag, kill, busy and completion: one of the two holds
- * an operation at a time.
+ * PIPELINE also sends every FDIV and FSQRT to fp_div_unit (radix-16 divide
+ * and radix-4 square root), which shares the engine's tag, kill, busy and
+ * completion: one of the two holds an operation at a time.
  *
  * PIPELINE sends FADD, FSUB, FMUL and the FMA forms (fp_op_pipelined) to
  * fp_fma_pipe instead, one per cycle, and the engine
@@ -215,7 +215,8 @@ module fp_shim #(
 `else
   logic is_div_op;
   assign is_div_op = PIPELINE &&
-      (i_rs_issue.op == riscv_pkg::FDIV_S || i_rs_issue.op == riscv_pkg::FDIV_D);
+      (i_rs_issue.op == riscv_pkg::FDIV_S || i_rs_issue.op == riscv_pkg::FDIV_D ||
+       i_rs_issue.op == riscv_pkg::FSQRT_S || i_rs_issue.op == riscv_pkg::FSQRT_D);
   logic e_idle, e_done, d_idle, d_done;
   logic [riscv_pkg::FLEN-1:0] e_result, d_result;
   riscv_pkg::fp_flags_t e_flags, d_flags;
@@ -248,7 +249,7 @@ module fp_shim #(
   assign eng_result = d_done ? d_result : e_result;
   assign eng_flags  = d_done ? d_flags : e_flags;
 
-  // A pipelined shim routes all adds, products and divides elsewhere.
+  // A pipelined shim routes adds, products, divides and square roots elsewhere.
   fp_engine #(.ENABLE_FMA_DIV(!PIPELINE)) u_engine (
       .i_clk      (i_clk),
       .i_rst_n    (i_rst_n),

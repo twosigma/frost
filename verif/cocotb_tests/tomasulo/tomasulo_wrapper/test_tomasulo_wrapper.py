@@ -7109,7 +7109,9 @@ async def test_amo_maxu_integration(dut: Any) -> None:
 
 FP_ONE_S = 0xFFFF_FFFF_3F80_0000  # NaN-boxed 1.0f
 FP_TWO_S = 0xFFFF_FFFF_4000_0000  # NaN-boxed 2.0f
+FP_THREE_S = 0xFFFF_FFFF_4040_0000  # NaN-boxed 3.0f
 FP_FOUR_S = 0xFFFF_FFFF_4080_0000  # NaN-boxed 4.0f
+FP_SEVEN_S = 0xFFFF_FFFF_40E0_0000  # NaN-boxed 7.0f
 
 
 def _read_cdb_lanes(dut: Any) -> list[CdbBroadcast]:
@@ -7618,17 +7620,29 @@ async def test_stale_cdb_fdiv_partial_flush_probe(dut: Any) -> None:
     than the divide for the flushed op, false wakeups, or bogus commits.
     """
     cocotb.log.info("=== Test: Stale-CDB FDIV Partial-Flush Probe ===")
-    latency = await _fp_dispatch_to_cdb_cycles(dut, OP_FDIV_S, FP_FOUR_S, FP_TWO_S)
-    cocotb.log.info(f"FDIV.S dispatch-to-CDB: {latency} cycles")
-    fdiv = [(OP_FDIV_S, FP_FOUR_S, FP_TWO_S, 0)]
+    # Use a non-pow2, non-exact divisor (7.0f / 3.0f) for full iterative S_DIV
+    # coverage, and also sweep a pow2 divisor (4.0f / 2.0f) early-out path.
+    latency = await _fp_dispatch_to_cdb_cycles(dut, OP_FDIV_S, FP_SEVEN_S, FP_THREE_S)
+    cocotb.log.info(f"FDIV.S (7/3) dispatch-to-CDB: {latency} cycles")
+    fdiv = [(OP_FDIV_S, FP_SEVEN_S, FP_THREE_S, 0)]
     # The partial flush lands two cycles after flush_delay (branch update,
     # then the flush pulse), so the last delays reach the result cycle.
     for flush_delay in sorted(
         {0, 1, 2, 3, 4, 6, 10, 20, latency - 4, latency - 3, latency - 2}
     ):
-        cocotb.log.info(f"--- flush_delay={flush_delay} ---")
+        cocotb.log.info(f"--- 7/3 flush_delay={flush_delay} ---")
         await _run_fp_stale_probe(
             dut, fdiv, flush_delay=flush_delay, watch_cycles=latency + 40
+        )
+    pow2_latency = await _fp_dispatch_to_cdb_cycles(dut, OP_FDIV_S, FP_FOUR_S, FP_TWO_S)
+    cocotb.log.info(f"FDIV.S (4/2 pow2) dispatch-to-CDB: {pow2_latency} cycles")
+    fdiv_pow2 = [(OP_FDIV_S, FP_FOUR_S, FP_TWO_S, 0)]
+    for flush_delay in sorted(
+        {0, 1, 2, 3, max(0, pow2_latency - 3), max(0, pow2_latency - 2)}
+    ):
+        cocotb.log.info(f"--- 4/2 pow2 flush_delay={flush_delay} ---")
+        await _run_fp_stale_probe(
+            dut, fdiv_pow2, flush_delay=flush_delay, watch_cycles=pow2_latency + 40
         )
     cocotb.log.info("=== Test Passed ===")
 
@@ -7775,8 +7789,8 @@ async def test_stale_cdb_fdiv_full_flush_probe(dut: Any) -> None:
     before reuse in the held-result case.
     """
     cocotb.log.info("=== Test: Stale-CDB FDIV Full-Flush Probe ===")
-    latency = await _fp_dispatch_to_cdb_cycles(dut, OP_FDIV_S, FP_FOUR_S, FP_TWO_S)
-    cocotb.log.info(f"FDIV.S dispatch-to-CDB: {latency} cycles")
+    latency = await _fp_dispatch_to_cdb_cycles(dut, OP_FDIV_S, FP_SEVEN_S, FP_THREE_S)
+    cocotb.log.info(f"FDIV.S (7/3) dispatch-to-CDB: {latency} cycles")
     for flush_delay, contend in [
         (0, False),
         (1, False),
@@ -7804,9 +7818,9 @@ async def test_stale_cdb_fdiv_full_flush_probe(dut: Any) -> None:
             rob_tag=tag_div,
             op=OP_FDIV_S,
             src1_ready=True,
-            src1_value=FP_FOUR_S,
+            src1_value=FP_SEVEN_S,
             src2_ready=True,
-            src2_value=FP_TWO_S,
+            src2_value=FP_THREE_S,
             src3_ready=True,
         )
         await dut_if.step()
@@ -7877,8 +7891,8 @@ async def test_stale_cdb_fdiv_contention_partial_flush_probe(dut: Any) -> None:
     result must never broadcast.
     """
     cocotb.log.info("=== Test: Stale-CDB FDIV Contention Partial-Flush Probe ===")
-    latency = await _fp_dispatch_to_cdb_cycles(dut, OP_FDIV_S, FP_FOUR_S, FP_TWO_S)
-    cocotb.log.info(f"FDIV.S dispatch-to-CDB: {latency} cycles")
+    latency = await _fp_dispatch_to_cdb_cycles(dut, OP_FDIV_S, FP_SEVEN_S, FP_THREE_S)
+    cocotb.log.info(f"FDIV.S (7/3) dispatch-to-CDB: {latency} cycles")
     # Sweep around the completion so the kill lands while the divide is still
     # in the engine, on its result cycle, or while the adapter holds it (the
     # flush pulse follows flush_delay by two cycles).
@@ -7904,9 +7918,9 @@ async def test_stale_cdb_fdiv_contention_partial_flush_probe(dut: Any) -> None:
             rob_tag=tag_div,
             op=OP_FDIV_S,
             src1_ready=True,
-            src1_value=FP_FOUR_S,
+            src1_value=FP_SEVEN_S,
             src2_ready=True,
-            src2_value=FP_TWO_S,
+            src2_value=FP_THREE_S,
             src3_ready=True,
         )
         await dut_if.step()
