@@ -4576,3 +4576,615 @@ jobs:
               # NODE_DATA above that boundary proves the kernel used high PA.
               boot /img/fw_jump.bin /tmp/qemu-frost-fw-highmem.log 3G --high-memory
             '
+
+  # Tiered multi-configuration CI (downstream of gate and build-docker so Tier-0
+  # reuse keys and model-cache keys remain untouched). Inactive until a Tier-1
+  # or Tier-2 profile is enabled in tests/ci_config.py.
+  plan-configs:
+    name: Plan secondary configurations
+    runs-on: ubuntu-26.04
+    needs: [gate, build-docker]
+    if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
+    timeout-minutes: 10
+    outputs:
+      tier1_active: ${{ steps.plan.outputs.tier1_active }}
+      tier1_profile: ${{ steps.plan.outputs.tier1_profile }}
+      tier1_identity_check: ${{ steps.plan.outputs.tier1_identity_check }}
+      tier1_verilator_matrix: ${{ steps.plan.outputs.tier1_verilator_matrix }}
+      tier1_testrig_matrix: ${{ steps.plan.outputs.tier1_testrig_matrix }}
+      tier1_unit_matrix: ${{ steps.plan.outputs.tier1_unit_matrix }}
+      tier1_sim_matrix: ${{ steps.plan.outputs.tier1_sim_matrix }}
+      tier1_testrig_sim_matrix: ${{ steps.plan.outputs.tier1_testrig_sim_matrix }}
+      tier1_sim_consumers: ${{ steps.plan.outputs.tier1_sim_consumers }}
+      tier1_model_configs: ${{ steps.plan.outputs.tier1_model_configs }}
+      tier2_matrix: ${{ steps.plan.outputs.tier2_matrix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Install planner host packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pytest python3-yaml
+
+      - name: Plan secondary tier matrices
+        id: plan
+        run: |
+          /usr/bin/python3 tests/ci_config.py validate
+          /usr/bin/python3 tests/ci_sim_plan.py --secondary --image-root /workspace >> "$GITHUB_OUTPUT"
+
+  # Multi-model Verilator-only elaboration check for Tier-1 DDR regressions.
+  # Elaborates every distinct Tier-1 model config (stopping before C++ compile)
+  # and skips Tier-1 DDR programs only when every model digest, closed non-RTL
+  # input digest, and main-branch run history verify cleanly.
+  check-config-identity:
+    name: Check Tier 1 config identity
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    runs-on: ubuntu-26.04
+    needs: [build-docker, gate, plan-configs]
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.plan-configs.result == 'success' &&
+      needs.plan-configs.outputs.tier1_active == 'true' &&
+      needs.plan-configs.outputs.tier1_identity_check == 'true' }}
+    timeout-minutes: 30
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_VERILATOR_THREADS: "1"
+      FROST_RANDOM_START: "1"
+    outputs:
+      run_programs: ${{ steps.decide.outputs.run_programs }}
+      identity_key: ${{ steps.compute.outputs.identity_key }}
+      cache_prefix: ${{ steps.compute.outputs.cache_prefix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Compute normalized Tier 1 model identity
+        id: compute
+        env:
+          PROFILE: ${{ needs.plan-configs.outputs.tier1_profile }}
+          TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
+          MODEL_CONFIGS: ${{ needs.plan-configs.outputs.tier1_model_configs }}
+          VERILATOR_MATRIX: ${{ needs.plan-configs.outputs.tier1_verilator_matrix }}
+          MAIN_LIFETIME: ${{ needs.gate.outputs.main_lifetime }}
+          MAIN_BLOCK: ${{ needs.gate.outputs.main_block }}
+          VERILATOR_VERSION: ${{ env.VERILATOR_VERSION }}
+        run: |
+          mkdir -p .ci-config-identity-inputs
+          printf '%s' "$MODEL_CONFIGS" > .ci-config-identity-inputs/models.json
+          printf '%s' "$VERILATOR_MATRIX" > .ci-config-identity-inputs/matrix.json
+          rm -f .ci-config-identity-inputs/compute.out
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/ci_config_identity.py compute \
+              --profile "$PROFILE" \
+              --tools-id "$TOOLS_ID" \
+              --model-configs-file .ci-config-identity-inputs/models.json \
+              --verilator-matrix-file .ci-config-identity-inputs/matrix.json \
+              --main-lifetime "$MAIN_LIFETIME" \
+              --main-block "$MAIN_BLOCK" \
+              --verilator-version "$VERILATOR_VERSION" \
+              --workers 4 \
+              --output-file .ci-config-identity-inputs/compute.out
+          cat .ci-config-identity-inputs/compute.out >> "$GITHUB_OUTPUT"
+
+      - name: Restore Tier 1 identity pass marker
+        id: restore-marker
+        continue-on-error: true
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: .ci-config-identity
+          key: ${{ steps.compute.outputs.cache_prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.compute.outputs.cache_prefix }}
+
+      - name: Decide whether Tier 1 DDR programs must run
+        id: decide
+        env:
+          PROFILE: ${{ needs.plan-configs.outputs.tier1_profile }}
+          IDENTITY_KEY: ${{ steps.compute.outputs.identity_key }}
+          MATCHED: ${{ steps.restore-marker.outputs.cache-matched-key }}
+          EVENT_NAME: ${{ github.event_name }}
+          GATE_REUSE: ${{ needs.gate.outputs.reuse }}
+          MAIN_RUN: ${{ needs.gate.outputs.main_run }}
+          MAIN_LIFETIME: ${{ needs.gate.outputs.main_lifetime }}
+          MAIN_BLOCK: ${{ needs.gate.outputs.main_block }}
+          NO_RTL: ${{ needs.gate.outputs.no_rtl }}
+          FORCE_REUSE: ${{ env.FROST_REUSE_FORCE }}
+          FORCE_SIM_REUSE: ${{ env.FROST_SIM_REUSE_FORCE }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tests/ci_config_identity.py decide \
+            --profile "$PROFILE" \
+            --identity-key "$IDENTITY_KEY" \
+            --verilator-matrix-file .ci-config-identity-inputs/matrix.json \
+            --marker-dir .ci-config-identity \
+            --matched-key "$MATCHED" \
+            --event-name "$EVENT_NAME" \
+            --gate-reuse "$GATE_REUSE" \
+            --main-run "$MAIN_RUN" \
+            --main-lifetime "$MAIN_LIFETIME" \
+            --main-block "$MAIN_BLOCK" \
+            --no-rtl "$NO_RTL" \
+            --force-reuse "$FORCE_REUSE" \
+            --force-sim-reuse "$FORCE_SIM_REUSE" \
+            --commit "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-number "$GITHUB_RUN_NUMBER"
+
+  build-sim-models-secondary:
+    permissions:
+      contents: read
+      actions: read
+    name: Build Tier 1 simulator (${{ matrix.artifact }})
+    needs: [build-docker, gate, plan-configs, check-config-identity]
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.plan-configs.result == 'success' &&
+      needs.plan-configs.outputs.tier1_active == 'true' &&
+      needs.plan-configs.outputs.tier1_sim_matrix != '{}' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: >-
+        ${{ fromJSON(
+          (needs.plan-configs.outputs.tier1_identity_check == 'true' &&
+           needs.check-config-identity.outputs.run_programs == 'false')
+          && needs.plan-configs.outputs.tier1_testrig_sim_matrix
+          || needs.plan-configs.outputs.tier1_sim_matrix
+        ) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Download Docker image
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_SHA256: ${{ needs.build-docker.outputs.image_sha256 }}
+        run: python3 tests/ci_transfers.py image
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Compute Verilator model cache key
+        id: model-cache-key
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+          MODELS: ${{ toJSON(matrix.models) }}
+          TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
+          VERILATOR_VERSION: ${{ env.VERILATOR_VERSION }}
+          FROST_VERILATOR_THREADS: "1"
+        run: |
+          key=$(python3 tests/ci_sim_models.py cache-key "$ARTIFACT" "$MODELS" "$TOOLS_ID")
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached Verilator models
+        id: model-cache
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: sim-model-cache
+          key: ${{ steps.model-cache-key.outputs.key }}
+
+      - name: Build or restore in the run's image
+        id: build-or-restore
+        env:
+          MODELS: ${{ toJSON(matrix.models) }}
+          TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
+          CACHE_KEY: ${{ steps.model-cache-key.outputs.key }}
+          CACHE_HIT: ${{ steps.model-cache.outputs.cache-hit }}
+          FROST_SKIP_SUBMODULE_INIT: "1"
+          FROST_VERILATOR_THREADS: "1"
+        run: |
+          image_id=$(docker image inspect frost-dev:latest --format '{{.Id}}')
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"
+          restored=false
+          if [ "$CACHE_HIT" = "true" ] && [ -d sim-model-cache ]; then
+            if ./scripts/frost.py --image frost-dev:latest run \
+              python3 tests/ci_sim_models.py restore-cache \
+                "$MODELS" sim-model-cache sim-model-export "$TOOLS_ID" "$CACHE_KEY"; then
+              restored=true
+            fi
+          fi
+          if [ "$restored" != "true" ]; then
+            rm -rf sim-model-export sim-model-cache
+            ./scripts/frost.py --image frost-dev:latest run \
+              python3 tests/ci_sim_models.py build "$MODELS" sim-model-export
+            ./scripts/frost.py --image frost-dev:latest run \
+              python3 tests/ci_sim_models.py save-cache \
+                "$MODELS" sim-model-export sim-model-cache "$TOOLS_ID" "$CACHE_KEY"
+          fi
+          echo "restored=$restored" >> "$GITHUB_OUTPUT"
+
+      - name: Save Verilator model cache
+        if: steps.model-cache.outputs.cache-hit != 'true' && steps.build-or-restore.outputs.restored != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: sim-model-cache
+          key: ${{ steps.model-cache-key.outputs.key }}
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: sim-model-export/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+  test-verilator-tier1:
+    name: Tier 1 [${{ matrix.config_profile }}] Cocotb ${{ matrix.shard.name }} (Verilator / ${{ matrix.mem_config }})
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-26.04
+    needs: [build-docker, gate, plan-configs, check-config-identity, build-sim-models-secondary]
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.plan-configs.result == 'success' &&
+      needs.plan-configs.outputs.tier1_active == 'true' &&
+      (needs.plan-configs.outputs.tier1_identity_check != 'true' ||
+       needs.check-config-identity.outputs.run_programs != 'false') }}
+    timeout-minutes: ${{ matrix.shard.timeout_minutes || 240 }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ github.event_name == 'push' && 6 || 256 }}
+      matrix: ${{ fromJSON(needs.plan-configs.outputs.tier1_verilator_matrix) }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_CI_PROFILE: ${{ matrix.config_profile }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Export profile environment
+        env:
+          PROFILE_ENV: ${{ toJSON(matrix.profile_env) }}
+        run: |
+          python3 tests/ci_config.py write-env \
+            --env-json "$PROFILE_ENV" \
+            --github-env "$GITHUB_ENV"
+
+      - name: Fetch the submodules this job builds against
+        if: matrix.shard.submodules
+        uses: ./.github/actions/submodules
+        with:
+          paths: ${{ matrix.shard.submodules }}
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Fetch the simulators selected for this job
+        uses: ./.github/actions/sim-models
+        with:
+          selection: ${{ toJSON(fromJSON(needs.plan-configs.outputs.tier1_sim_consumers)['test-verilator-tier1'][format('{0}/{1}', matrix.mem_config, matrix.shard.name)]) }}
+
+      - name: Run Tier 1 Cocotb ${{ matrix.shard.name }} with Verilator (${{ matrix.mem_config }})
+        env:
+          FROST_COCOTB_MEM_CONFIG: ${{ matrix.mem_config }}
+          FROST_VERILATOR_EXTRA_ARGS: ${{ matrix.verilator_extra_args }}
+          FROST_REQUIRE_OPENOCD: "1"
+          FROST_DDR_MODEL_SEED: ${{ format('{0}-{1}-{2}-{3}-{4}', github.run_id, github.job, matrix.config_profile, matrix.mem_config, matrix.shard.name) }}
+          FROST_RANDOM_START: "1"
+          FROST_RANDOM_START_SEED: ${{ format('{0}-{1}-{2}-{3}-{4}', github.run_id, github.job, matrix.config_profile, matrix.mem_config, matrix.shard.name) }}
+          FROST_STARTUP_SWEEP: "1"
+          FROST_STARTUP_SEEDS: ${{ matrix.shard.startup_seeds[matrix.mem_config] || '' }}
+          FROST_STARTUP_SEED_BASE: ${{ format('{0}-{1}-{2}-{3}-{4}', github.run_id, github.job, matrix.config_profile, matrix.mem_config, matrix.shard.name) }}
+          FROST_COVERAGE: "0"
+          FROST_COVERAGE_TOGGLE: "0"
+          FROST_VERILATOR_THREADS: "1"
+          COCOTB_COREMARK_PROGRESS_INTERVAL: ${{ contains(matrix.shard.name, 'CoreMark-PRO') && '0' || '500000' }}
+          PYTEST_MARK: ${{ matrix.shard.pytest_mark }}
+          PYTEST_FILTER: >-
+            ${{ matrix.shard.pytest_filter_extra[matrix.mem_config] &&
+                format('({0}) or ({1})', matrix.shard.pytest_filter, matrix.shard.pytest_filter_extra[matrix.mem_config]) ||
+                matrix.shard.pytest_filter }}
+          COCOTB_WORKERS: ${{ matrix.shard.workers || 1 }}
+          COCOTB_MEMORY_BUDGET_BYTES: ${{ matrix.shard.memory_budget_bytes || 0 }}
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/ci_parallel.py cocotb --workers "$COCOTB_WORKERS" \
+            --memory-budget-bytes "$COCOTB_MEMORY_BUDGET_BYTES" -- \
+            pytest tests/test_run_cocotb.py -m "$PYTEST_MARK" -k "$PYTEST_FILTER" -v --durations=0
+
+  test-testrig-tier1:
+    name: Tier 1 [${{ matrix.config_profile }}] TestRIG (FROST vs Sail / ${{ matrix.shard }}/4)
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-26.04
+    needs: [build-docker, gate, plan-configs, build-sim-models-secondary]
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.plan-configs.result == 'success' &&
+      needs.plan-configs.outputs.tier1_active == 'true' }}
+    timeout-minutes: 132
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ github.event_name == 'push' && 2 || 256 }}
+      matrix: ${{ fromJSON(needs.plan-configs.outputs.tier1_testrig_matrix) }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_CI_PROFILE: ${{ matrix.config_profile }}
+      FROST_VERILATOR_EXTRA_ARGS: ${{ matrix.verilator_extra_args }}
+      FROST_SAIL_RISCV_SIM: ${{ matrix.sail_sim || 'sail_riscv_sim' }}
+      FROST_STARTUP_SWEEP: "1"
+      FROST_STARTUP_SEED_BASE: ${{ github.run_id }}-${{ github.job }}-${{ matrix.config_profile }}-${{ matrix.shard }}
+      FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ matrix.config_profile }}-${{ matrix.shard }}
+      FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ matrix.config_profile }}-${{ matrix.shard }}
+      FROST_COVERAGE: "0"
+      FROST_VERILATOR_THREADS: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Export profile environment
+        env:
+          PROFILE_ENV: ${{ toJSON(matrix.profile_env) }}
+        run: |
+          python3 tests/ci_config.py write-env \
+            --env-json "$PROFILE_ENV" \
+            --github-env "$GITHUB_ENV"
+
+      - name: Download Docker image
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_SHA256: ${{ needs.build-docker.outputs.image_sha256 }}
+        run: python3 tests/ci_transfers.py image
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Fetch the simulators selected for this job
+        uses: ./.github/actions/sim-models
+        with:
+          selection: ${{ toJSON(fromJSON(needs.plan-configs.outputs.tier1_sim_consumers)['test-testrig-tier1'][matrix.shard]) }}
+
+      - name: Replay saved TestRIG counterexamples and counter controls
+        if: matrix.shard == 1
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/ci_parallel.py commands --workers 3 -- \
+            "python3 tests/test_testrig.py --trace-dir verif/testrig/traces --continue-on-fail --log-dir tests/testrig_logs/traces --save-dir tests/testrig_failures/traces" \
+            "python3 tests/test_testrig.py --misaligned --continue-on-fail --log-dir tests/testrig_logs/misaligned --save-dir tests/testrig_failures/misaligned" \
+            "python3 tests/test_testrig.py --page-transitions --log-dir tests/testrig_logs/page-transitions --save-dir tests/testrig_failures/page-transitions" \
+            "python3 tests/test_testrig.py --page-transition-controls --log-dir tests/testrig_logs/page-transition-controls --save-dir tests/testrig_failures/page-transition-controls" \
+            "python3 tests/test_testrig.py --crypto 50 --continue-on-fail --log-dir tests/testrig_logs/crypto --save-dir tests/testrig_failures/crypto" \
+            "python3 tests/test_testrig.py --svinval 50 --continue-on-fail --log-dir tests/testrig_logs/svinval --save-dir tests/testrig_failures/svinval" \
+            "python3 tests/test_testrig.py --sscofpmf --log-dir tests/testrig_logs/sscofpmf --save-dir tests/testrig_failures/sscofpmf"
+
+      - name: Compare FROST with Sail on random instruction suites
+        if: ${{ !cancelled() }}
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/ci_parallel.py commands --workers 3 -- \
+            "python3 tests/test_testrig.py --tests 100 --continue-on-fail --log-dir tests/testrig_logs/tests --save-dir tests/testrig_failures/tests" \
+            "python3 tests/test_testrig.py --atomics 200 --continue-on-fail --log-dir tests/testrig_logs/atomics --save-dir tests/testrig_failures/atomics" \
+            "python3 tests/test_testrig.py --mmu 40 --continue-on-fail --log-dir tests/testrig_logs/mmu --save-dir tests/testrig_failures/mmu" \
+            "python3 tests/test_testrig.py --cmo 80 --continue-on-fail --log-dir tests/testrig_logs/cmo --save-dir tests/testrig_failures/cmo" \
+            "python3 tests/test_testrig.py --fp-ext 60 --test-length 250 --continue-on-fail --log-dir tests/testrig_logs/fp-ext --save-dir tests/testrig_failures/fp-ext" \
+            "python3 tests/test_testrig.py --zcb 50 --test-length 200 --continue-on-fail --log-dir tests/testrig_logs/zcb --save-dir tests/testrig_failures/zcb"
+
+      - name: Compare FROST with Sail on directed WFI traces
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        env:
+          FROST_STARTUP_SWEEP: "0"
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run make -C tests clean
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/test_testrig.py --wfi --log-dir tests/testrig_logs/wfi-run
+
+      - name: Verify scalar TestRIG logs
+        run: |
+          suites=(tests atomics mmu cmo fp-ext zcb)
+          if [ "${{ matrix.shard }}" = 1 ]; then
+            suites+=(traces misaligned crypto svinval sscofpmf wfi-run)
+            suites+=(page-transitions page-transition-controls)
+            for suite in page-transitions page-transition-controls; do
+              test -s "tests/testrig_logs/$suite/page_transitions.json"
+            done
+          fi
+          for suite in "${suites[@]}"; do
+            for file in engine.log frost.log frost.xml sail.log; do
+              test -s "tests/testrig_logs/$suite/$file"
+            done
+          done
+
+      - name: Upload TestRIG counterexamples and logs
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: testrig-tier1-${{ matrix.config_profile }}-results-${{ matrix.shard }}
+          retention-days: 7
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
+          path: |
+            tests/testrig_failures/
+            tests/testrig_logs/
+
+  # Push-only pass marker writer: records a Tier-1 identity pass only after
+  # every Tier-1 DDR shard succeeds on an unmarked push to main.
+  record-config-identity:
+    name: Record Tier 1 config identity
+    runs-on: ubuntu-26.04
+    needs: [gate, plan-configs, check-config-identity, test-verilator-tier1]
+    if: >-
+      ${{ github.event_name == 'push' && needs.gate.outputs.reuse == 'true' &&
+      needs.gate.outputs.no_rtl != 'true' &&
+      needs.check-config-identity.outputs.run_programs == 'true' &&
+      needs.check-config-identity.outputs.identity_key != '' &&
+      needs.test-verilator-tier1.result == 'success' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Write Tier 1 identity pass marker
+        id: write-marker
+        env:
+          PROFILE: ${{ needs.plan-configs.outputs.tier1_profile }}
+          IDENTITY_KEY: ${{ needs.check-config-identity.outputs.identity_key }}
+          VERILATOR_MATRIX: ${{ needs.plan-configs.outputs.tier1_verilator_matrix }}
+          MAIN_LIFETIME: ${{ needs.gate.outputs.main_lifetime }}
+          MAIN_BLOCK: ${{ needs.gate.outputs.main_block }}
+        run: |
+          mkdir -p .ci-config-identity-inputs
+          printf '%s' "$VERILATOR_MATRIX" > .ci-config-identity-inputs/matrix.json
+          python3 tests/ci_config_identity.py record \
+            --profile "$PROFILE" \
+            --identity-key "$IDENTITY_KEY" \
+            --verilator-matrix-file .ci-config-identity-inputs/matrix.json \
+            --marker-dir .ci-config-identity \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-number "$GITHUB_RUN_NUMBER" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --commit "$GITHUB_SHA" \
+            --main-lifetime "$MAIN_LIFETIME" \
+            --main-block "$MAIN_BLOCK"
+
+      - name: Save Tier 1 identity pass marker
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: .ci-config-identity
+          key: ${{ steps.write-marker.outputs.cache_key }}
+
+  test-rvy-unit:
+    name: Tier 1 [${{ matrix.config_profile }}] Config-specific unit benches
+    runs-on: ubuntu-26.04
+    needs: [build-docker, gate, plan-configs]
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.plan-configs.result == 'success' &&
+      needs.plan-configs.outputs.tier1_unit_matrix != '{}' }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan-configs.outputs.tier1_unit_matrix) }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_CI_PROFILE: ${{ matrix.config_profile }}
+      FROST_VERILATOR_EXTRA_ARGS: ${{ matrix.verilator_extra_args }}
+      FROST_VERILATOR_THREADS: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Export profile environment
+        env:
+          PROFILE_ENV: ${{ toJSON(matrix.profile_env) }}
+        run: |
+          python3 tests/ci_config.py write-env \
+            --env-json "$PROFILE_ENV" \
+            --github-env "$GITHUB_ENV"
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Run config-specific unit benches
+        env:
+          PYTEST_MARK: ${{ matrix.pytest_mark }}
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/ci_parallel.py cocotb --workers 3 -- \
+            pytest tests/test_run_cocotb.py -m "$PYTEST_MARK" -v --durations=0
+
+  test-purecap-elab:
+    name: Tier 2 [${{ matrix.config_profile }}] Elaboration and compile check
+    runs-on: ubuntu-26.04
+    needs: [build-docker, gate, plan-configs]
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.plan-configs.result == 'success' &&
+      needs.plan-configs.outputs.tier2_matrix != '{}' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan-configs.outputs.tier2_matrix) }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_CI_PROFILE: ${{ matrix.config_profile }}
+      FROST_VERILATOR_EXTRA_ARGS: ${{ matrix.verilator_extra_args }}
+      FROST_VERILATOR_THREADS: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Export profile environment
+        env:
+          PROFILE_ENV: ${{ toJSON(matrix.profile_env) }}
+        run: |
+          python3 tests/ci_config.py write-env \
+            --env-json "$PROFILE_ENV" \
+            --github-env "$GITHUB_ENV"
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Strict SystemVerilog elaboration (yosys-slang)
+        env:
+          TOPLEVEL: ${{ matrix.elab_top }}
+          SLANG_DEFINES: ${{ matrix.slang_defines }}
+        run: |
+          slang_args=()
+          if [ -n "$TOPLEVEL" ]; then
+            slang_args+=(--top "$TOPLEVEL")
+          fi
+          for def in $SLANG_DEFINES; do
+            slang_args+=("--define=$def")
+          done
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/slang_frontend.py ${slang_args[@]+"${slang_args[@]}"}
+
+      - name: Verilator C++ compile check
+        env:
+          TOPLEVEL: ${{ matrix.elab_top }}
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            make -C tests clean sim_build/Vtop TOPLEVEL="$TOPLEVEL"

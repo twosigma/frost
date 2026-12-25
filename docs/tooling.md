@@ -77,9 +77,15 @@ targets registered in `tests/test_run_cocotb.py`.
 
 Variables starting with `COCOTB_` or `FROST_`, plus `WAVES`,
 `DDR_MODEL_LATENCY`, and a few other build and proxy variables, pass through
-to the container. `check` keeps going after a failed phase unless you add
-`--fail-fast`, and its lint hooks may modify files. Run
-`./scripts/frost.py --help` for every option.
+to the container. `FROST_CI_PROFILE` selects a registered architectural build
+profile from `tests/ci_config.py` (defaulting unset/blank to the active Tier-0
+profile; see
+[multi-configuration tiered CI](../tests/README.md#multi-configuration-tiered-ci)).
+Weekly full sweeps for enabled secondary and purecap profiles run in the
+standalone `.github/workflows/multi-config-sweep.yml` workflow triggered by
+`.github/workflows/multi-config-weekly.yml`. `check` keeps going after a
+failed phase unless you add `--fail-fast`, and its lint hooks may modify
+files. Run `./scripts/frost.py --help` for every option.
 
 The fast Python suite, dedicated frontend CI job, and manual
 `slang-frontend` hook share the [strict elaboration matrix](../tests/README.md#strict-systemverilog-elaboration).
