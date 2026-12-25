@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[mul_low_half_cover]": {
+    "seconds": 1,
+    "source": "local-two-stage-mulw",
+    "memory_peak_bytes": 435939328,
+    "memory_source": "local-two-stage-mulw"
+  }
+}

@@ -956,6 +956,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests G",
         "Unit Tests H",
         "Unit Tests I",
+        "Unit Tests J",
     ]
     assert not UNIT_TESTS_IN_JOB_B - set(UNIT_TESTS), "stale job B entries"
     assert not UNIT_TESTS_IN_JOB_C - set(UNIT_TESTS), "stale job C entries"
@@ -1062,6 +1063,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests G",
         "Unit Tests H",
         "Unit Tests I",
+        "Unit Tests J",
     }
     for job in jobs:
         cases = [name for name, matches in selected.items() if matches == [job["name"]]]
@@ -1250,6 +1252,7 @@ def test_physical_map_unit_allowances_cover_measured_time_and_memory() -> None:
             "uart_rx_backpressure",
         },
         {"dma_cdc_reset", "dma_cdc_reset_seeded"},
+        {"vec_dot_fp_all", "vec_dot_fp_pair"},
     ],
 )
 def test_directed_unit_regressions_keep_coverage_and_measured_allowances(

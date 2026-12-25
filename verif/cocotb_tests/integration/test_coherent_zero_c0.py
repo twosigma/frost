@@ -259,13 +259,27 @@ async def dma_completion_stalls_getmzero(dut: Any) -> None:
     assert sorted(control_order[1:]) == sorted(zip(DMA_QS, DMA_LINES, strict=True))
     assert control.edges["home C0"][0] < control.edges["DMA C"][0]
 
+    # Calibrate the AXI read releases against the control run's uncontended
+    # home C0 arrival so CPU or L1D scheduling shifts before GetMZero still
+    # place the first DMA C transfer on the first home C0 stall edge.
+    control_stall = control.edges["home C0 stalls"][0] - control.edges["zero write"][0]
     link_stages = val(dut.MEMORY_LINK_STAGES)
     if link_stages == 1:
-        delays = (12, 18, 30)
+        lead = (25, 19, 7)
     elif link_stages == 0:
-        delays = (12, 18, 25)
+        lead = (22, 16, 9)
     else:
         raise AssertionError(f"Unsupported MEMORY_LINK_STAGES={link_stages}")
+    dma0_lead, dma1_lead, side_lead = lead
+    delays = (
+        control_stall - dma0_lead,
+        control_stall - dma1_lead,
+        control_stall - side_lead,
+    )
+    assert all(delay >= 0 for delay in delays), (
+        f"Unexpected control home C0 lead: link_stages={link_stages} "
+        f"control_stall={control_stall} delays={delays} edges={dict(control.edges)}"
+    )
 
     trace = await replay(dut, delays)
     overlap = sorted(set(trace.edges["DMA C"]) & set(trace.edges["home C0 stalls"]))

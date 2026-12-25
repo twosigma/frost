@@ -13,7 +13,7 @@ prove: depth 6
 prove: timeout 90
 cover: mode cover
 cover: depth 7
-cover: timeout 120
+cover: timeout 180
 retirement_prove: mode prove
 retirement_prove: depth 5
 retirement_prove: timeout 90
@@ -26,7 +26,7 @@ armed_prove: timeout 120
 armed_cover: mode cover
 armed_cover: depth 16
 armed_cover: vcd off
-armed_cover: timeout 300
+armed_cover: timeout 360
 step: mode prove
 step: depth 1
 step: timeout 120

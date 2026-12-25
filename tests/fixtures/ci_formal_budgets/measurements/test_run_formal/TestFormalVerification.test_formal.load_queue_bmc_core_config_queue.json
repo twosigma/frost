@@ -1,10 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_core_config_queue]": {
-    "seconds": 1585,
-    "source": "local-load-store-regression",
+    "seconds": 2564.75,
+    "source": "ci-50897768355",
     "memory_peak_bytes": 2108580250,
     "memory_source": "ci-50897768355",
     "observations": [
+      {
+        "seconds": 1585,
+        "source": "local-load-store-regression"
+      },
       {
         "seconds": 467.795,
         "source": "local-lq-core-config-partitions",

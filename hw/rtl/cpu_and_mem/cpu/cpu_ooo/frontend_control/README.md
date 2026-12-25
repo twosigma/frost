@@ -91,7 +91,7 @@ because the queue's output shadow has no reset of its own.
 [Dispatch](../../tomasulo/dispatch/README.md#source-operands)
 uses it to select the copy's pre-rename operand.
 
-`cpu_ooo`'s `MOV_LOAD_STEER` parameter (off by default) also matches
+`cpu_ooo`'s `MOV_LOAD_STEER` parameter (on by default) also matches
 `add rd,x0,rs`, the form `c.mv` expands to, ahead of an integer LD on `rd`,
 under the same qualification and with all three registers nonzero. Five more
 shadow bits then carry slot 2's rs1 read index: `rs` for such a pair, otherwise
@@ -104,9 +104,11 @@ keeps the stall copy it uses without them.
 The move and a steered LD read `rs` through different register-file read ports.
 Each port has its own RAM copy, so the ports agree on a register the program has
 not yet written only if the copies start with equal contents. The RAMs start as
-zero, except in `FROST_RANDOM_START` simulations, which randomize each copy. A
-target whose RAMs start with unequal contents must leave the parameter off
-unless its software writes every register before reading it.
+zero, except in `FROST_RANDOM_START` simulations, which randomize each copy, and
+in an ASIC, where their contents at power-up are unknown. On such a target any
+two reads of an unwritten register can differ, with the parameter on or off, and
+a steered LD's address can also differ from the value its move wrote. Software
+there must write a register before it reads it.
 
 The shadow also carries
 slot 1's four vector legality classes (`vec_lmul_legality`), formed in

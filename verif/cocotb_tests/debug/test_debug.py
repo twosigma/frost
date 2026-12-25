@@ -1175,6 +1175,8 @@ CODE = 0x1E000
 MPRV = 1 << 17
 C_ADDI = 0x0285  # c.addi t0, 1
 JUMP_HERE = 0x0000_006F
+DRET_INSN = 0x7B20_0073
+JR_T1 = 0x0003_0067  # jalr zero, 0(t1)
 
 
 async def _start_debug(dut: Any) -> DebugModule:
@@ -1469,6 +1471,94 @@ async def test_resume_with_core_reset(dut: Any) -> None:
     cocotb.log.info("reset and re-halt %s parked=%d", events, int(pins.i_parked.value))
     assert "taken" not in events and "dret" not in events
     assert int(pins.i_parked.value) and not int(pins.o_go.value)
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_program_dret_ends_a_pending_resume(dut: Any) -> None:
+    """A program that a deactivation leaves running returns during a resume.
+
+    A postexec program jumps out of the program buffer and counts down. The
+    module is deactivated and reactivated with the programming port held, so
+    the new slice stays unpublished and the next resumereq waits for it. The
+    program's own dret then ends that request. The resume is acknowledged, no
+    GO follows once the slice is published, and a later halt stays halted.
+    """
+    dm = await _park(dut)
+    soc = dut.cpu_and_memory_subsystem.soc
+    pins = soc.u_debug_module
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    clock = cpu_clock(dut)
+    spin = CODE + 16
+    program = (
+        0x0000_12B7,  # lui t0, 1
+        addi(5, 5, -1),
+        _blt(0, 5, -4),
+        DRET_INSN,
+        JUMP_HERE,  # spin, where the dret returns to
+    )
+    for index, insn in enumerate(program):
+        await dm.write_mem(CODE + 4 * index, 4, insn, fence=False)
+    await dm.fence_i()
+    await dm.write_dpc(spin)
+    await dm.write_gpr(6, CODE)
+    await dm.write_progbuf([JR_T1])
+    await dm.dtm.write(
+        DM_COMMAND,
+        dm.access_register(0, write=False, transfer=False, postexec=True),
+    )
+    for _ in range(2000):
+        await FallingEdge(clock)
+        if CODE + 4 in _retired(cpu):
+            break
+    else:
+        raise AssertionError("the program did not leave the program buffer")
+
+    events = {"dret": 0, "go": 0}
+
+    async def observe() -> None:
+        while True:
+            await FallingEdge(clock)
+            events["dret"] += int(cpu.dret_taken.value)
+            events["go"] += int(pins.o_go.value)
+
+    watcher = cocotb.start_soon(observe())
+    await dm.dtm.write(DM_DMCONTROL, 0)
+    dut.i_instr_mem_we.value = 0
+    dut.i_instr_mem_en.value = 1
+    try:
+        await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+        await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_RESUMEREQ)
+        # The program is running and the slice is unpublished, so no GO can follow.
+        assert int(cpu.csr_debug_mode.value) and not int(pins.i_parked.value)
+        assert not int(pins.slice_clean.value) and not events["dret"]
+        for cycle in range(20000):
+            await FallingEdge(clock)
+            if not int(cpu.csr_debug_mode.value):
+                cocotb.log.info("program dret %d cycles after resumereq", cycle)
+                break
+        else:
+            raise AssertionError("the program did not return")
+        status = await dm.dmstatus()
+        assert status & DMSTATUS_ALLRUNNING and status & DMSTATUS_ALLRESUMEACK, (
+            f"the dret did not acknowledge the resume: dmstatus {status:#x}"
+        )
+    finally:
+        dut.i_instr_mem_en.value = 0
+
+    for _ in range(200):
+        await FallingEdge(clock)
+    assert int(pins.slice_clean.value), "the slice was not published"
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    await dm.halt()
+    for _ in range(200):
+        await FallingEdge(clock)
+        assert int(cpu.csr_debug_mode.value), "the halted hart resumed"
+    watcher.cancel()
+    assert events == {"dret": 1, "go": 0}, events
+    assert int(pins.i_parked.value) and await dm.read_dpc() == spin
+    status = await dm.resume()
+    assert status & DMSTATUS_ALLRUNNING, f"dmstatus {status:#x}"
 
 
 @cocotb.test()

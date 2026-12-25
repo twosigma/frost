@@ -746,6 +746,7 @@ module vec_unit #(
   endfunction
   logic [1:0] viq_csr_q[Depth];
   logic viq_fp_overlap_q[Depth];
+  logic push_fp_overlap;
   logic [1:0] active_csr_q;
   logic non_grp_busy_q;
   logic [31:0] non_grp_wr_mask_q, non_grp_rw_mask_q;
@@ -866,6 +867,8 @@ module vec_unit #(
     {insn, unused_scalar, vl, vtype, start, unused_rounding} = cpush_entry_q;
     f6 = insn[31:26];
     f3 = insn[14:12];
+    push_fp_overlap = vec_pkg::vector_fp_overlap(insn) ||
+        (vec_pkg::FpSumUnit && vec_pkg::vector_fp_sum(insn, vtype[4:3]));
     // All admitted OPM 101xxx forms read old vd, including packed dots.
     mul = (f3 == 2 || f3 == 6) && (f6[5:2] == 4'b1001 || f6[5:3] == 3'b101 || f6[5:3] == 3'b111);
     red = (f3 == 2 && f6 < 8) || (f3 == 0 && f6[5:1] == 5'b11000);
@@ -1052,9 +1055,21 @@ module vec_unit #(
   assign peer_hit = (e_rw_mask & pair_wr_q) | (e_wr_mask & pair_rw_q);
   if (Pair) begin : gen_pair
     pair_class_t viq_pair_q[Depth];
-    logic stable_head;
-    assign head_pair   = viq_pair_q[head_q];
+    logic stable_head, late_join, next_is_fp;
+    assign head_pair = viq_pair_q[head_q];
     assign stable_head = count_q != '0 && !pop;
+
+    // A joined instruction does not read ahead and keeps the next FP
+    // instruction out until it has drained. With read-ahead enabled, a multiply
+    // that joins after the dot's last read delays that instruction more than
+    // waiting for the dot would. So it waits if the next instruction, queued or
+    // arriving now, is an FP one. A load or another dot issues sooner behind a
+    // join, and the queue does not show a waiting load, so all other cases join.
+    // A conversion never reads ahead and keeps every join.
+    assign next_is_fp = count_q > 1 ? viq_class_q[following_head][1] : push && push_class[1];
+    assign late_join = FP_ROLLING && !head_pair.cvt && next_is_fp &&
+        (eng_int_stream_ready || eng_int_finishing);
+
     always_ff @(posedge i_clk) begin
       if (push) viq_pair_q[tail_q] <= push_pair;
       if (join_fp) begin
@@ -1077,7 +1092,8 @@ module vec_unit #(
         pair_fp_q <= join_fp || (pair_fp_q && !fp_idle);
         // A pop invalidates both verdicts, including when an arriving
         // instruction replaces the last entry.
-        allow_join_q <= stable_head && head_fp_pair && dot_owned_q && !pair_fp_q && join_hit == '0;
+        allow_join_q <= stable_head && head_fp_pair && dot_owned_q && !pair_fp_q &&
+            join_hit == '0 && !late_join;
         // A group reads the shared ports, so it waits for the last FP read.
         // A register that waits too long for port 0 stops further issue.
         allow_peer_q <= stable_head && pair_fp_q && peer_hit == '0 && !eng_pair_starved &&
@@ -1171,7 +1187,7 @@ module vec_unit #(
       viq_q[tail_q]            <= cpush_entry_q;
       viq_class_q[tail_q]      <= push_class;
       viq_csr_q[tail_q]        <= csr_effects(cpush_entry_q[EntryW-1-:32]);
-      viq_fp_overlap_q[tail_q] <= vec_pkg::vector_fp_overlap(cpush_entry_q[EntryW-1-:32]);
+      viq_fp_overlap_q[tail_q] <= push_fp_overlap;
       viq_rw_mask_q[tail_q]    <= push_rd_mask | push_wr_mask;
       viq_wr_mask_q[tail_q]    <= push_wr_mask;
     end
@@ -1230,6 +1246,14 @@ module vec_unit #(
   // until replacement or idle. Every owner reserves its writes
   // until replacement or idle. Older stream writes remain in tail_wr.
   // The VIQ orders its own entries, including old destination reads.
+  // With vec_pkg::FpSumUnit an FP owner reserves its sources only until it has
+  // read them. No younger instruction can write a source before that. Integer,
+  // group and crypto instructions wait for an idle FP executor, or check the
+  // saved masks of the FP owner that shares its ports. A load's descriptor
+  // launches only once the queue is empty, and every older FP instruction then
+  // has its owner. With EARLY_LOAD a retired load may launch earlier, but it
+  // writes no register before all older instructions have issued and these
+  // reservations have released its group.
   logic [31:0] arith_res_rd, arith_res_wr;
   assign arith_res_wr = eng_wr_mask |
       (Pair ? int_wr : (tail_wr | (non_grp_busy_q ? non_grp_wr_mask_q : 32'd0)));

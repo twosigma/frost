@@ -33,6 +33,7 @@ from test_pa_bridge_mutation import PROOF as PA_BRIDGE_PROOF
 from test_predictor_mutations import MUTATIONS
 from test_probe_launch_mutations import BOUNDARY_PROOF as PROBE_BOUNDARY_PROOF
 from test_probe_launch_mutations import LQ_PROOF as PROBE_LQ_PROOF
+from test_vec_fp_options_mutations import MUTATIONS as FP_OPTIONS_MUTATIONS
 from test_vec_head_mmu_run_hold_mutations import MUTATIONS as RUN_HOLD_MUTATIONS
 from test_vec_vmu_fwd_mutations import MUTATIONS as VMU_FWD_MUTATIONS
 from test_vec_vmu_pipe_mutations import MUTATIONS as VMU_PIPE_MUTATIONS
@@ -108,6 +109,12 @@ FIXTURE_PROOFS = {
             "memory_war",
             "register_order",
         )
+    },
+    **{
+        f"tests/test_vec_fp_options_mutations.py::test_vec_fp_options_reject_planted_bug[{case}]": (
+            ROOT / "formal" / f"{mutation.proof}.sby"
+        )
+        for case, mutation in FP_OPTIONS_MUTATIONS.items()
     },
     **{
         f"tests/test_vec_vmu_fwd_mutations.py::test_vec_vmu_fwd_rejects_planted_bug[{case}]": (

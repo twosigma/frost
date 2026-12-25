@@ -24,13 +24,14 @@ environment, and the tool image's identity. The job's random seeds come from
 the key, so a job with the same key runs the same simulation.
 
 A job that simulates first deletes every other tracked file from its working
-tree, and so does the job that builds the shared simulators. Code that opens,
-lists or imports files then cannot reach a file outside the key. The rules
-below only choose what to keep: a file that they miss makes the job fail and
-does not hide a change. The directory .git names every tracked file and holds
-its contents, so code that asks Git is outside this argument. The runner and
-the two budget files stay whole, although their contents enter a key only where
-a job uses them.
+tree, and so does the job that builds the shared simulators. Code that directly
+opens, imports or reads a missing required file then fails instead of reusing
+a stale pass. Optional probes, globs, directory listings, import fallbacks and
+existence-dependent configuration can still succeed with altered behavior when
+a file disappears, so narrowed rules must match real dependencies. The
+directory .git names every tracked file and holds its contents, so code that
+asks Git is outside this argument. The runner and the two budget files stay
+whole, although their contents enter a key only where a job uses them.
 
 The planner refuses a workflow expression that can differ between two runs with
 one key, unless RUN_VALUES lists its use. A job compares the matrix row that
@@ -134,7 +135,14 @@ OTHER_TREES = (
     "demo/",
     "docs/",
     "formal/",
-    "fpga/",
+    "fpga/build/",
+    "fpga/common/",
+    "fpga/ddr_ecc/",
+    "fpga/debug/",
+    "fpga/flash/",
+    "fpga/load_software/",
+    "fpga/ooc/",
+    "fpga/program_bitstream/",
     "linux/",
     "perf-modeling/",
     "tools/",
@@ -767,6 +775,32 @@ def git(root: Path, *arguments: str) -> str:
     return result.stdout
 
 
+def _joined_path_literal(node: ast.BinOp) -> str | None:
+    """Heuristically join chained ``expr / 'a' / 'b'`` string literals.
+
+    Returns None unless at least two string-literal segments are joined. This
+    heuristic does not resolve variables, f-strings, split assignments,
+    interior ``..`` segments, or ``Path('a/b') / 'c'``, and stripping a leading
+    slash on a right operand can over-include.
+    """
+    parts: list[str] = []
+    current: ast.AST = node
+    while isinstance(current, ast.BinOp) and isinstance(current.op, ast.Div):
+        if isinstance(current.right, ast.Constant) and isinstance(
+            current.right.value, str
+        ):
+            parts.append(current.right.value.strip("/"))
+            current = current.left
+        else:
+            return None
+    if isinstance(current, ast.Constant) and isinstance(current.value, str):
+        parts.append(current.value.strip("/"))
+    if len(parts) < 2:
+        return None
+    parts.reverse()
+    return "/".join(part for part in parts if part)
+
+
 class Checkout:
     """The files tracked by a checkout's HEAD commit."""
 
@@ -894,6 +928,13 @@ class Checkout:
                 if id(node) not in documentation:
                     names = [node.value]
                     found |= self.paths(node.value)
+            elif (
+                isinstance(node, ast.BinOp)
+                and isinstance(node.op, ast.Div)
+                and id(node) not in documentation
+                and (joined := _joined_path_literal(node)) is not None
+            ):
+                found |= self.paths(joined)
             for name in names:
                 found |= self.modules(name, directory)
         self._references[path] = found & self.entries.keys()
@@ -902,7 +943,9 @@ class Checkout:
     def closure(self, roots: Iterable[str]) -> set[str]:
         """Return the files that a job's code loads or names, from its first files.
 
-        A Python file in another tree brings the rest of that tree.
+        ``files()`` afterwards expands each ``OTHER_TREES`` directory
+        (excluding Markdown) when a selected Python file is inside it; for
+        ``fpga/``, each immediate subdirectory is listed separately.
         """
         pending = [path for path in roots if path in self.entries]
         seen: set[str] = set()

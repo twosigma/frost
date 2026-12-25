@@ -268,6 +268,8 @@ class CommandForm:
     pos_arity: str = "0"
     pos_pattern: re.Pattern[str] | None = None
     first_pos_pattern: re.Pattern[str] | None = None
+    # The positional arguments, when a form allows only these exact words.
+    exact_pos: tuple[str, ...] | None = None
     safe_reason: str | None = None
     rejected_reason: str | None = None
     writes_file: bool = False
@@ -344,6 +346,8 @@ class CommandForm:
             and len(seen_flags - self.required_flags) > self.max_optional_flags
         ):
             return False
+        if self.exact_pos is not None:
+            return tuple(positional) == self.exact_pos
         if self.pos_arity == "0":
             return len(positional) == 0
         assert self.pos_pattern is not None
@@ -359,6 +363,8 @@ class CommandForm:
             return len(positional) <= 1
         if self.pos_arity == "1":
             return len(positional) == 1
+        if self.pos_arity == "2":
+            return len(positional) == 2
         if self.pos_arity == "3":
             return len(positional) == 3
         if self.pos_arity == "0+":
@@ -386,6 +392,15 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
         safe_reason=FRONT_END_SAFE,
         transition="source",
         log_kind="verilog",
+    ),
+    CommandForm(
+        "setenv_one_thread",
+        "setenv",
+        pos_arity="2",
+        exact_pos=("YOSYS_MAX_THREADS", "1"),
+        safe_reason="limits Yosys to one thread",
+        transition="passive",
+        log_kind="none",
     ),
     CommandForm(
         "read_define",

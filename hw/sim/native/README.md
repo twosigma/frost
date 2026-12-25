@@ -26,9 +26,10 @@ Keeping the rest of the hierarchy internal lets Verilator inline and partition
 combinational and sequential logic across C++ translation units without VPI
 signal tables.
 
-On full CI runs, `test-native` compares BRAM and DDR `hello_world` and BRAM
-CoreMark against live unseeded cocotb runs of this tree. It compares the
-three staged memory images by SHA-256, the measured cycle total, CoreMark
+On full CI runs, `test-native` builds the native runner with `g++`
+(`FROST_NATIVE_CXX=g++`) and compares BRAM and DDR `hello_world` and BRAM
+CoreMark against live unseeded `clang++` cocotb runs of this tree. It compares
+the three staged memory images by SHA-256, the measured cycle total, CoreMark
 ticks and each byte written by the CPU in Run 1. It also checks the program's
 verdict and summary. These checks do not compare individual retirements or
 establish when the last serial bit left the TX pin. `test-demo-image` builds
@@ -93,12 +94,21 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   header supplies the stream operators Verilator 5.054 needs for queues
   and wide elements. Checkpoints preserve pending AXI monitor transactions
   and the bridge checker's optional sparse memory history.
-- `hw/sim/native/Makefile` passes `-CFLAGS` (`-march=native`, or
-  `-march=x86-64` when `PORTABLE=1`, `-std=c++17 -Wall -Wextra`,
-  `-DFROST_COMPILED_THREADS`, and assertion/savable defines), compiles
-  `Vtop.mk` with `OPT_FAST=-O3`, `OPT_SLOW=-O0`, and `OPT_GLOBAL=-O2`, and
-  links `libstdc++`, `libgcc`, and `libatomic` statically when
-  `STATIC_RUNTIME=1`.
+- `hw/sim/native/Makefile` defaults to `clang++` when it is on `PATH` and falls
+  back to `g++` otherwise. `FROST_NATIVE_CXX=g++` is the portable rollback
+  across `scripts/frost.py` and `make`; direct command-line `make CXX=g++`
+  overrides an inherited `FROST_NATIVE_CXX` (unless a non-empty
+  `FROST_NATIVE_CXX` is also passed on the command line), while environment
+  `CXX=g++` applies when `FROST_NATIVE_CXX` is unset or empty and is not
+  forwarded by `scripts/frost.py`. It passes `-CFLAGS` (`-march=native`, or
+  `-march=x86-64` when `PORTABLE=1`, `-std=c++17`, `-DFROST_COMPILED_THREADS`,
+  assertion/savable defines, and under Clang `-Wno-unknown-warning-option
+  -Wno-parentheses-equality`), preserves `-Wall -Wextra` alongside Verilator's
+  warning-option set strictly on `main.o` and `sim_assertions.o` (with
+  Verilator's include paths rewritten to `-isystem`), compiles `Vtop.mk` with
+  `OPT_FAST=-O3`, `OPT_SLOW=-O0`, and `OPT_GLOBAL=-O2` (plus Clang's
+  `-include-pch` and `.gch` PCH settings when using Clang), and links
+  `libstdc++`, `libgcc`, and `libatomic` statically when `STATIC_RUNTIME=1`.
 - One `frost-native` elaboration uses the `tests/Makefile` default parameters
   across applications, whereas the `hello_world` entry in
   `tests/test_run_cocotb.py` passes `-GCLK_FREQ_HZ=3686400` to check serial TX
@@ -214,12 +224,15 @@ transmitter to become idle and compares the entire decoded sequence.
 | `SAVABLE` | `0` | Compile Verilator `--savable` checkpoint support (`1` or `0`) |
 | `PORTABLE` | `0` | Use baseline `-march=x86-64` (`1`) instead of `-march=native` (`0`) |
 | `STATIC_RUNTIME` | `0` | Link `libstdc++`, `libgcc`, and `libatomic` statically (`1` or `0`) |
+| `FROST_NATIVE_CXX` | `clang++` if on `PATH`, else `g++` | C++ compiler for `frost-native`: one bare executable name or absolute path without spaces or shell metacharacters. Forwarded by `scripts/frost.py` (`FROST_NATIVE_CXX=g++` is the portable rollback). For direct `make` invocations, command-line `CXX=g++` overrides an inherited `FROST_NATIVE_CXX` (unless a non-empty `FROST_NATIVE_CXX` is also passed on the command line), while environment `CXX` has lower precedence than `FROST_NATIVE_CXX` and is not forwarded by `scripts/frost.py`. |
 | `EXTRA_RUN_ARGS` | empty | Extra flags forwarded to `frost-native` (`--uart-out`, `--summary-json`, `--save`, `--restore`, `--retire-trace`, `--stats`, `--stats-interval`, `--regions`, `--no-assert`) |
 
 Verilator embeds the thread partition count into each generated model
 (`Vtop::threads()`), so `Makefile` keys each build directory by thread count,
 assertion mode, savable mode, target architecture, and runtime linkage, and
-records the Verilator version and compiler flags in `.build-config`.
+records the Verilator version, C++ compiler, and compiler flags in
+`.build-config` (cleaning stale objects and precompiled headers automatically
+when the configuration changes).
 
 ## Completion and measurements
 
@@ -468,7 +481,8 @@ requires one reference and one comparison for each selected case, including
 under optimized Python.
 
 - **CI mode (`--ci`, run by `test-native` in
-  [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml)):** runs live
+  [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml) with
+  `FROST_NATIVE_CXX=g++`):** runs live
   unseeded cocotb simulations of BRAM and DDR `hello_world` and BRAM `coremark`,
   builds the checked 4-thread portable static binary (`ASSERTIONS=1 SAVABLE=0
   PORTABLE=1 STATIC_RUNTIME=1`, or 1 thread when fewer than 4 CPUs are

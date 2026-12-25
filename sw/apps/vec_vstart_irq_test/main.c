@@ -281,6 +281,7 @@ struct case_ctx {
     /* Special actions inside trap handler */
     int multi_irq_target;
     uint64_t multi_irq_step;
+    int measure_trap_exit;
     int unmap_vstart_page;
     int expect_page_fault;
     unsigned fault_page_idx;
@@ -550,7 +551,7 @@ static void handle_common_trap(int is_smode,
              * fetched the untouched suffix into cache. Restore the same
              * cold condition as the calibration before starting the next
              * timer interval, leaving the completed lines poisoned. */
-            if (c->is_store) {
+            if (c->is_store && !c->measure_trap_exit) {
                 for (unsigned i = (unsigned) saved_vstart; i < c->vl; i++)
                     cbo_flush_line(elem_phys_addr(c, i, 0));
                 __asm__ volatile("fence rw, rw" ::: "memory");
@@ -926,6 +927,38 @@ static void run_irq_case(struct case_ctx *c,
 
     check(c->irq_count == 0 && c->fault_count == 0, c->name, 0x103, c->irq_count, 0);
 
+    uint64_t trap_exit_cycles = 0ull;
+    if (!c->is_smode && c->multi_irq_target > 1) {
+        /* Measure the M-mode trap-exit overhead from re-arming mtimecmp in
+         * handle_common_trap through mret and an empty (vl = 0) vector
+         * instruction. Adding this overhead to multi_irq_step keeps the
+         * re-armed interval from expiring before the resumed instruction
+         * completes an element on short multi-interrupt bodies. */
+        const uint64_t far_step = 1ull << 32;
+        c->irq_count = 0;
+        c->fault_count = 0;
+        c->measure_trap_exit = 1;
+        c->multi_irq_step = far_step;
+        wr_vstart(0);
+        setvl(0, vtype);
+        (void) exec_m_trampoline(insn, va_base, c->stride, mprv_bit | MSTATUS_MIE, 1ull);
+        c->measure_trap_exit = 0;
+        check(c->irq_count == 1u && c->fault_count == 0u, c->name, 0x104, c->irq_count, 1u);
+        check(c->irq_epc[0] == (unsigned long) (uintptr_t) &g_code[1],
+              c->name,
+              0x105,
+              c->irq_epc[0],
+              (unsigned long) (uintptr_t) &g_code[1]);
+        uint64_t rearm_t = c->arm_time - far_step;
+        check(c->arm_time >= far_step && g_vector_done_time > rearm_t,
+              c->name,
+              0x106,
+              (unsigned long) g_vector_done_time,
+              (unsigned long) rearm_t);
+        if (c->arm_time >= far_step && g_vector_done_time > rearm_t)
+            trap_exit_cycles = g_vector_done_time - rearm_t;
+    }
+
     /* Step 2: interrupt after the setup work and part of the vector operation.
      * Short single-interrupt bodies use half of the measured vector time so
      * setup and the first cold miss can finish before expiry. */
@@ -953,12 +986,13 @@ static void run_irq_case(struct case_ctx *c,
     if (delay < 40ull)
         delay = 40ull;
     if (c->multi_irq_target > 1) {
-        delay = empty_cycles + body_cycles / 6ull;
+        uint64_t vec_step = body_cycles / 6ull;
+        delay = empty_cycles + vec_step;
         if (delay < 40ull)
             delay = 40ull;
-        c->multi_irq_step = body_cycles / 6ull;
-        if (c->multi_irq_step < 60ull)
-            c->multi_irq_step = 60ull;
+        if (vec_step < 60ull)
+            vec_step = 60ull;
+        c->multi_irq_step = trap_exit_cycles + vec_step;
     }
 
     if (c->is_smode)
@@ -970,15 +1004,32 @@ static void run_irq_case(struct case_ctx *c,
     unsigned long final_vstart = rd_vstart();
     unsigned long insn_pc = (unsigned long) (uintptr_t) &g_code[1];
 
-    uart_printf("LAT %s full=%lu irq=%u lat=%lu vstart=%lu/%u body=%lu empty=%lu\n",
-                c->name,
-                (unsigned long) t_full,
-                c->irq_count,
-                (unsigned long) (c->irq_entry[0] - c->irq_deadline[0]),
-                c->irq_vstart[0],
-                c->vl,
-                (unsigned long) operation_cycles,
-                (unsigned long) empty_cycles);
+    if (c->multi_irq_target > 1) {
+        uart_printf("LAT %s full=%lu irq=%u lat=%lu vstart=%lu/%u body=%lu empty=%lu exit=%lu "
+                    "vs=%lu,%lu,%lu\n",
+                    c->name,
+                    (unsigned long) t_full,
+                    c->irq_count,
+                    (unsigned long) (c->irq_entry[0] - c->irq_deadline[0]),
+                    c->irq_vstart[0],
+                    c->vl,
+                    (unsigned long) operation_cycles,
+                    (unsigned long) empty_cycles,
+                    (unsigned long) trap_exit_cycles,
+                    c->irq_vstart[0],
+                    c->irq_vstart[1],
+                    c->irq_vstart[2]);
+    } else {
+        uart_printf("LAT %s full=%lu irq=%u lat=%lu vstart=%lu/%u body=%lu empty=%lu\n",
+                    c->name,
+                    (unsigned long) t_full,
+                    c->irq_count,
+                    (unsigned long) (c->irq_entry[0] - c->irq_deadline[0]),
+                    c->irq_vstart[0],
+                    c->vl,
+                    (unsigned long) operation_cycles,
+                    (unsigned long) empty_cycles);
+    }
 
     check_interrupts(c, t_full);
 

@@ -31,6 +31,17 @@ package vec_pkg;
   localparam bit FpRolling = 1'b0;
 `endif
 
+  // FP32 and FP64 sums run in their own unit beside other FP instructions.
+`ifdef FROST_VEC_SUM_UNIT
+  localparam bit SumUnitValue0Bit = 1'b0;
+  localparam bit SumUnitValue1Bit = 1'b1;
+  `define FROST_SUM_UNIT_LITERAL(x) SumUnitValue``x``Bit
+  localparam bit FpSumUnit = `FROST_SUM_UNIT_LITERAL(`FROST_VEC_SUM_UNIT);
+  `undef FROST_SUM_UNIT_LITERAL
+`else
+  localparam bit FpSumUnit = 1'b0;
+`endif
+
   // The same literal check selects FP and packed dot port sharing.
 `ifdef FROST_DOT_FP_PAIR
   localparam bit DotFpPairValue0Bit = 1'b0;
@@ -232,6 +243,14 @@ package vec_pkg;
     vector_fp_overlap = (insn[31:26] == 6'h17 && insn[25]) ||
         (vector_fp_stream(insn) && insn[31:26] != 6'h20 && insn[31:26] != 6'h21 &&
          !(insn[31:26] == 6'h13 && insn[19:15] != 16));
+  endfunction
+
+  // A sum with an FP32 or FP64 result: vfredusum and vfredosum at those
+  // widths, vfwredusum and vfwredosum from FP16 or FP32.
+  function automatic logic vector_fp_sum(input logic [31:0] insn, input logic [1:0] sew);
+    vector_fp_sum = insn[14:12] == 1 &&
+        (((insn[31:26] == 1 || insn[31:26] == 3) && sew >= 2) ||
+         ((insn[31:26] == 6'h31 || insn[31:26] == 6'h33) && (sew == 1 || sew == 2)));
   endfunction
 
 endpackage

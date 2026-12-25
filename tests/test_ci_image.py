@@ -176,6 +176,8 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
         for rel in (
             ".github/workflows/ci.yml",
             ".github/workflows/asic.yml",
+            ".github/workflows/multi-config-sweep.yml",
+            ".github/workflows/multi-config-weekly.yml",
             ".github/workflows/yosys-equivalence.yml",
             ".github/workflows/yosys-equivalence-weekly.yml",
             ".github/workflows/yosys-equivalence-run.yml",
@@ -208,7 +210,12 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
     for name, job in ci["jobs"].items():
         if name in ("gate", "build-docker"):
             continue
-        if name in ("check-no-rtl", "test-axi-four-state"):
+        if name in (
+            "check-no-rtl",
+            "test-axi-four-state",
+            "plan-configs",
+            "record-config-identity",
+        ):
             assert "container" not in job and "services" not in job
             for step in job["steps"]:
                 commands = f"{step.get('run', '')}\n{step.get('uses', '')}".lower()
@@ -222,7 +229,14 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
             "frost-docker-image",
             f"ci.yml:{name}",
             compressed=True,
-            retry=name in ("build-sim-models", "test-testrig", "test-testrig-vector"),
+            retry=name
+            in (
+                "build-sim-models",
+                "build-sim-models-secondary",
+                "test-testrig",
+                "test-testrig-tier1",
+                "test-testrig-vector",
+            ),
         )
     for name in ("test-synthesis", "test-pa-synthesis-width", "test-formal"):
         runs = "\n".join(str(s.get("run", "")) for s in ci["jobs"][name]["steps"])
@@ -264,6 +278,30 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
         "frontend-frost-image",
         "yosys-equivalence-prove.yml",
     )
+
+    # Standalone weekly multi-configuration caller and reusable sweep workflow.
+    multi_weekly = yaml.safe_load(
+        workflows[".github/workflows/multi-config-weekly.yml"]
+    )
+    multi_sweep = yaml.safe_load(workflows[".github/workflows/multi-config-sweep.yml"])
+    _assert_no_package_permissions(multi_weekly, "multi-config-weekly.yml")
+    _assert_no_package_permissions(multi_sweep, "multi-config-sweep.yml")
+    _assert_tar_producer(
+        multi_sweep["jobs"]["build-docker"],
+        "frost-docker-image",
+        "multi-config-sweep.yml",
+        compressed=True,
+    )
+    for name, job in multi_sweep["jobs"].items():
+        if name == "build-docker":
+            continue
+        _assert_tar_consumer(
+            job,
+            "frost-docker-image",
+            f"multi-config-sweep.yml:{name}",
+            compressed=True,
+            retry=name in ("build-sim-models-sweep", "test-testrig-tier3"),
+        )
 
 
 def _planner_probe() -> tuple[dict[str, Any], dict[str, Any]]:

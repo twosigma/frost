@@ -14,9 +14,9 @@
 
 """Prove that the probe-launch and C2b boundary proofs reject targeted mutations."""
 
+import re
 import shutil
 import subprocess
-from collections import deque
 from pathlib import Path
 
 import pytest
@@ -39,6 +39,27 @@ SQ_FORWARDING = Path(
 )
 LQ_PROOF = ROOT / "formal/load_queue.sby"
 BOUNDARY_PROOF = ROOT / "formal/coherence_store_boundary.sby"
+
+
+_ENGINE_ASSERT_RE = re.compile(
+    r"(?:^|\]\s+)engine_\d+(?:\.\w+)?:\s+##\s+[0-9:]+\s+"
+    r"Assert failed in ([^:]+): (\S+)(?: \((\S+)\))?"
+    r"(?:\s+\(step \d+\))?(?:\s+\[failed before\])?\s*$"
+)
+_SUMMARY_ASSERT_RE = re.compile(r"(?:^|\]\s+)summary:\s+failed assertion (\S+) at \S+")
+
+
+def _failed_assertions(output: str) -> set[str]:
+    """Return full hierarchical names of failed assertions from an SBY log."""
+    failed: set[str] = set()
+    for line in output.splitlines():
+        if match := _ENGINE_ASSERT_RE.search(line):
+            path = match.group(1).strip()
+            cell = (match.group(3) or match.group(2)).lstrip("\\")
+            failed.add(f"{path}.{cell}")
+        elif match := _SUMMARY_ASSERT_RE.search(line):
+            failed.add(match.group(1))
+    return failed
 
 
 def _use_word_level_smt(proof: Path) -> None:
@@ -76,7 +97,7 @@ def _run_mutation(
     original: str,
     mutated: str,
     timeout_s: int,
-) -> str:
+) -> tuple[set[str], str]:
     if shutil.which("sby") is None:
         pytest.skip("SymbiYosys is unavailable")
 
@@ -101,18 +122,18 @@ def _run_mutation(
             check=False,
         )
     assert result.returncode != 0, f"mutation escaped {proof_path.stem}:{task}"
-    with logfile.open(encoding="utf-8") as log:
-        output = "".join(deque(log, maxlen=60))
-    assert result.returncode == 2 and "DONE (FAIL, rc=2)" in output, output
+    output = logfile.read_text(encoding="utf-8")
+    tail = "\n".join(output.splitlines()[-60:])
+    assert result.returncode == 2 and "DONE (FAIL, rc=2)" in tail, tail
     run = proof.parent / f"{proof.stem}_{task}"
     assert (run / "engine_0/trace.yw").stat().st_size > 0
-    return output
+    return _failed_assertions(output), tail
 
 
 @pytest.mark.formal
 def test_probe_zero_hold_removed_rejected(tmp_path: Path) -> None:
     """Removing !probe_zero_hold from probe_launch_pre_hold fails bmc_probe_launch."""
-    output = _run_mutation(
+    failed, tail = _run_mutation(
         tmp_path,
         LQ_PROOF,
         "bmc_probe_launch",
@@ -121,16 +142,16 @@ def test_probe_zero_hold_removed_rejected(tmp_path: Path) -> None:
         "        !coh_launch_hold_q;",
         timeout_s=MUTATION_TIMEOUTS_S["test_probe_zero_hold_removed_rejected"],
     )
-    assert (
-        "failed assertion load_queue.p_probe_block_inval_no_launch at " in output
-        or "failed assertion load_queue.p_probe_zero_twin_no_launch at " in output
-    ), output
+    assert failed & {
+        "load_queue.p_probe_block_inval_no_launch",
+        "load_queue.p_probe_zero_twin_no_launch",
+    }, tail
 
 
 @pytest.mark.formal
 def test_probe_zero_hold_flush_clear_rejected(tmp_path: Path) -> None:
     """Clearing twin_wait_q on a flush fails bmc_probe_launch."""
-    output = _run_mutation(
+    failed, tail = _run_mutation(
         tmp_path,
         LQ_PROOF,
         "bmc_probe_launch",
@@ -143,15 +164,13 @@ def test_probe_zero_hold_flush_clear_rejected(tmp_path: Path) -> None:
         "      else if (twin_push || i_flush_en || i_flush_all) twin_wait_q <= 1'b0;",
         timeout_s=MUTATION_TIMEOUTS_S["test_probe_zero_hold_flush_clear_rejected"],
     )
-    assert "failed assertion load_queue.p_probe_zero_twin_no_launch at " in output, (
-        output
-    )
+    assert "load_queue.p_probe_zero_twin_no_launch" in failed, tail
 
 
 @pytest.mark.formal
 def test_probe_sampled_one_cycle_late_rejected(tmp_path: Path) -> None:
     """Delaying the SQ forwarding match by one cycle fails composed p_load_value."""
-    output = _run_mutation(
+    failed, tail = _run_mutation(
         tmp_path,
         BOUNDARY_PROOF,
         "bmc_load_same_probe_launch",
@@ -183,13 +202,13 @@ def test_probe_sampled_one_cycle_late_rejected(tmp_path: Path) -> None:
         "  end",
         timeout_s=MUTATION_TIMEOUTS_S["test_probe_sampled_one_cycle_late_rejected"],
     )
-    assert "p_load_value" in output, output
+    assert "p_load_value" in {name.rsplit(".", 1)[-1] for name in failed}, tail
 
 
 @pytest.mark.formal
 def test_c2b_sector_hold_push_prev_removed_rejected(tmp_path: Path) -> None:
     """Dropping the push_prev_q term from coherent_sector_hold fails C2b boundary BMC."""
-    output = _run_mutation(
+    failed, tail = _run_mutation(
         tmp_path,
         BOUNDARY_PROOF,
         "bmc_probe_kept_same",
@@ -201,7 +220,9 @@ def test_c2b_sector_hold_push_prev_removed_rejected(tmp_path: Path) -> None:
             "test_c2b_sector_hold_push_prev_removed_rejected"
         ],
     )
-    assert any(
-        check in output
-        for check in ("p_sector_hold_exact", "p_sector_hold_covers", "p_no_fatal")
-    ), output
+    failed_leaves = {name.rsplit(".", 1)[-1] for name in failed}
+    assert failed_leaves & {
+        "p_sector_hold_exact",
+        "p_sector_hold_covers",
+        "p_no_fatal",
+    }, tail

@@ -1,10 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_shadow_bmc]": {
-    "seconds": 3316.06,
-    "source": "ci-50661477473-coherence",
+    "seconds": 3585.899,
+    "source": "ci-50897768355",
     "memory_peak_bytes": 2154190439,
     "memory_source": "ci-50897768355",
     "observations": [
+      {
+        "seconds": 3316.06,
+        "source": "ci-50661477473-coherence"
+      },
       {
         "seconds": 2312.0,
         "source": "local-eight-record-budget-refresh"

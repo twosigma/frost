@@ -654,8 +654,18 @@ REGULAR_CI = VECTOR_JOBS | {
     "test-demo-image",
     "build-frost-linux-mmu",
     "linux-boot-qemu-mmu",
+    "plan-configs",
 }
 RECURRING_CI = REGULAR_CI | {"test-testrig-vector"}
+SECONDARY_JOBS = {
+    "check-config-identity",
+    "build-sim-models-secondary",
+    "test-verilator-tier1",
+    "test-testrig-tier1",
+    "record-config-identity",
+    "test-rvy-unit",
+    "test-purecap-elab",
+}
 
 
 def job_condition(condition: str, context: dict[str, str]) -> bool:
@@ -848,7 +858,9 @@ def test_ci_job_scope(
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]
     assert set(jobs) == RECURRING_CI.union(
-        {"check-no-rtl"}, *(selected for _, _, _, selected in ci_job_scopes())
+        {"check-no-rtl"},
+        SECONDARY_JOBS,
+        *(selected for _, _, _, selected in ci_job_scopes()),
     )
     marked = event == MARKED_PUSH
     event = event.split()[0]
@@ -872,8 +884,16 @@ def test_ci_job_scope(
         ).lower(),
         "needs.gate.outputs.full": "",
         "needs.gate.outputs.no_rtl": "",
+        "needs.gate.outputs.reuse": "",
         "needs.build-docker.outputs.verilator_matrix": "",
         "needs.build-docker.outputs.sim_matrix": "",
+        "needs.plan-configs.outputs.tier1_active": "",
+        "needs.plan-configs.outputs.tier1_identity_check": "",
+        "needs.plan-configs.outputs.tier1_sim_matrix": "",
+        "needs.plan-configs.outputs.tier1_unit_matrix": "",
+        "needs.plan-configs.outputs.tier2_matrix": "",
+        "needs.check-config-identity.outputs.run_programs": "",
+        "needs.check-config-identity.outputs.identity_key": "",
     }
     for key, spec in workflow[True]["workflow_dispatch"]["inputs"].items():
         value = (
@@ -937,6 +957,14 @@ def test_ci_job_scope(
                     == f"${{{{ steps.select.outputs.{key} }}}}"
                 )
                 context[f"needs.gate.outputs.{key}"] = value
+            context["needs.gate.outputs.reuse"] = "true" if event == "push" else "false"
+        if runs and name == "plan-configs":
+            # Stage-0 pre-RVY registry has no enabled Tier-1 or Tier-2 profiles.
+            context["needs.plan-configs.outputs.tier1_active"] = "false"
+            context["needs.plan-configs.outputs.tier1_identity_check"] = "false"
+            context["needs.plan-configs.outputs.tier1_sim_matrix"] = "{}"
+            context["needs.plan-configs.outputs.tier1_unit_matrix"] = "{}"
+            context["needs.plan-configs.outputs.tier2_matrix"] = "{}"
         if runs and name == "build-docker":
             steps = {s.get("id"): s for s in jobs[name]["steps"]}
             assert job_condition(steps["models"]["env"]["PA_WIDTH_SWEEP"], context) == (
