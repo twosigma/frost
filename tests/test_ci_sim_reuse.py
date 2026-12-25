@@ -2873,8 +2873,9 @@ def test_jobs_ask_for_their_own_attempts() -> None:
     """GitHub finds the attempts of a job by the job's whole name."""
     names = [job["name"] for name, job in CI_JOBS.items() if name not in reuse.JOBS]
     for job in reuse.JOBS:
-        given = CI_JOBS[job]["steps"][1]["with"]
-        assert given.pop("label")
+        given = dict(CI_JOBS[job]["steps"][1]["with"])
+        label = given.pop("label")
+        assert isinstance(label, str) and label
         assert given == {
             "plan": "${{ needs.build-docker.outputs.sim_keys }}",
             "matrix": "${{ toJSON(matrix) }}",
@@ -2887,6 +2888,44 @@ def test_jobs_ask_for_their_own_attempts() -> None:
     assert "Arch Tests (F D / bram / 1/3)" in names
     assert "Arch Tests (I B C / bram)" in names
     assert not any("$" in name for name in names[-100:])
+
+
+def test_jobs_ask_for_their_own_attempts_leaves_ci_jobs_unchanged(
+    plan: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeated attempt checks preserve CI_JOBS across interleaved orderings."""
+    before = copy.deepcopy(CI_JOBS)
+
+    # Order 1: push-plan and matrix-row checks -> attempts -> checks -> attempts -> checks.
+    test_plan_lists_every_row_of_a_push(plan)
+    for job in reuse.JOBS:
+        test_job_checks_its_whole_matrix_row(plan, job)
+    test_jobs_ask_for_their_own_attempts()
+    assert CI_JOBS == before
+
+    # Order 2: attempts first -> push-plan and matrix-row checks -> attempts again.
+    test_jobs_ask_for_their_own_attempts()
+    test_plan_lists_every_row_of_a_push(plan)
+    for job in reuse.JOBS:
+        test_job_checks_its_whole_matrix_row(plan, job)
+    assert CI_JOBS == before
+
+    # Negative controls: missing, empty, or wrong labels still fail.
+    sample_job = next(iter(reuse.JOBS))
+    lookup_with = CI_JOBS[sample_job]["steps"][1]["with"]
+    monkeypatch.delitem(lookup_with, "label")
+    with pytest.raises(KeyError):
+        test_jobs_ask_for_their_own_attempts()
+    monkeypatch.setitem(lookup_with, "label", "")
+    with pytest.raises(AssertionError):
+        test_jobs_ask_for_their_own_attempts()
+    monkeypatch.setitem(lookup_with, "label", "wrong-label")
+    with pytest.raises(AssertionError):
+        test_plan_lists_every_row_of_a_push(plan)
+    with pytest.raises(KeyError):
+        test_job_checks_its_whole_matrix_row(plan, sample_job)
+    monkeypatch.undo()
+    assert CI_JOBS == before
 
 
 def test_jobs_can_read_the_list_of_runs() -> None:
