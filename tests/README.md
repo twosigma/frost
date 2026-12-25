@@ -522,6 +522,14 @@ instructions from U-mode with access granted. Missing advertisement, any other
 denial, unexpected signals or missing loader evidence leave Linux qualification
 open. Bare-metal success alone cannot establish Linux process behavior.
 
+Use `tests/rva23_linux.py verify-campaign --campaign CAMPAIGN.json` (optionally
+with `--require-full`) to verify a multi-boot campaign linking `rva23_u_exec`
+and `rva23_u_state` bundles, digests, caller-supplied `boot_id` labels,
+nonces, raw and canonical transcript uniqueness, and non-zero verified record
+counts; see [`linux/README.md`](../linux/README.md#opt-in-rva23-user-state)
+for the exact nested schema, loader live-map rules, and v1 `exec` boot-binding
+scope.
+
 ### RVA23S64 system publication
 
 `parcel_publish_16_32` runs in the same CI selection, memory tiers, reset
