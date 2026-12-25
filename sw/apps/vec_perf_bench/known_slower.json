@@ -12,11 +12,8 @@
     "dot_i64_wrap_n64",
     "gemv_f32_8x64",
     "layernorm_f32_n64",
-    "max_i32_n64",
     "memcpy_m1_word_256",
-    "popcount_u64_n64",
-    "stride2_i32_n64",
-    "sum_i32_n64"
+    "popcount_u64_n64"
   ],
   "256": [
     "axpy_f64_n64",
@@ -28,8 +25,7 @@
     "dot_i64_wrap_n64",
     "layernorm_f32_n64",
     "memcpy_m1_word_256",
-    "popcount_u64_n64",
-    "stride2_i32_n64"
+    "popcount_u64_n64"
   ],
   "512": [
     "axpy_f64_n64",
