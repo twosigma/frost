@@ -29,12 +29,23 @@ module predictor_table_twin_side (
 `ifdef PREDICTOR_TWIN_REFERENCE
   tage_predictor dut (
 `elsif PREDICTOR_TWIN_HALFWORD
-  tage_predictor #(.USE_EXTERNAL_FOLD_INDEX(1'b1), .HALFWORD_KEY(1'b1)) dut (
+  tage_predictor #(
+      .USE_EXTERNAL_FOLD_INDEX(1'b1),
+      .HALFWORD_KEY(1'b1),
+      .ALLOC_MAX(1),
+      .UPDATE_ALT_ON_WEAK(1'b0)
+  ) dut (
       .i_lookup_fold_index(fold),
       .o_bank0_upper(o.bank0_upper), .o_bank1_upper(o.bank1_upper),
 `else
-  // The original has one entry per word.
-  tage_predictor #(.USE_EXTERNAL_FOLD_INDEX(1'b1), .HALFWORD_KEY(1'b0)) dut (
+  // The original has one entry per word, allocates at most one table, and
+  // does not update the alternate counter on a weak provider.
+  tage_predictor #(
+      .USE_EXTERNAL_FOLD_INDEX(1'b1),
+      .HALFWORD_KEY(1'b0),
+      .ALLOC_MAX(1),
+      .UPDATE_ALT_ON_WEAK(1'b0)
+  ) dut (
       .i_lookup_fold_index(fold), .o_bank0_upper(), .o_bank1_upper(),
 `endif
       .o_lookup_word(o.lookup_word), .o_lookup_word_next(o.lookup_word_next),

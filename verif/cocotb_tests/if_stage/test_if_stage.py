@@ -5990,7 +5990,12 @@ class _TageStream:
         self.mem = _SimpleFetchMem(words)
         self.predictor = dut.u_tage_predictor
         self.halfword_key = bool(int(dut.TAGE_HALFWORD_KEY.value))
-        self.model = ScalarTage(self.halfword_key, predictor_row_reader(self.predictor))
+        self.model = ScalarTage(
+            self.halfword_key,
+            predictor_row_reader(self.predictor),
+            alloc_max=int(self.predictor.ALLOC_MAX.value),
+            update_alt_on_weak=bool(int(self.predictor.UPDATE_ALT_ON_WEAK.value)),
+        )
         self.captures: list[dict[int, Lookup]] = []
         self.bases: list[int] = []  # each capture's first window word
         # The PC whose training allocated each tagged entry: what lookups see,
@@ -6048,9 +6053,9 @@ class _TageStream:
         if training is not None:
             bank = pc_word(start.pc) & 1
             self.model.train(start.saved, bank, **outcome)
-            # Only an entry this training allocated is the branch's own. A longer
-            # table can hold the tag already, and a correct prediction writes none.
-            if (table := self.model.allocated) is not None:
+            # Only entries this training allocated are the branch's own. Longer
+            # tables can hold the tag already, and a correct prediction writes none.
+            for table in self.model.allocated_tables:
                 entry = (table, bank, int(start.saved[f"index{table}"]))
                 self._landing_owners[entry] = start.pc
         if valid or not int(dut.f1_req_valid_q.value):
@@ -6398,49 +6403,50 @@ async def test_opposite_compressed_branches_of_one_word(dut: Any) -> None:
                 for n in TABLES:
                     assert start.saved[f"tag{n}"] == int(keys[f"tag{n}"]) ^ tag_flip
 
-            # The lower branch allocates T1, and its entry becomes useful.
+            # The lower branch allocates T1 and T2, and its T2 provider becomes useful.
             await stream.train(
                 lower, taken=lower_taken, mispredicted=True, alt_taken=not lower_taken
             )
             lower, upper = await branches()
-            assert _tage_matches(lower.saved) == [1]
+            assert _tage_matches(lower.saved) == [2, 1]
             assert lower.saved["taken"] == lower_taken
-            assert _tage_matches(upper.saved) == ([] if key else [1])
+            assert _tage_matches(upper.saved) == ([] if key else [2, 1])
             await stream.train(
                 lower, taken=lower_taken, mispredicted=False, alt_taken=not lower_taken
             )
 
-            # The upper branch allocates T2. Only its own fetches find the entry.
+            # With HALFWORD_KEY=1, upper allocates T1 and T3 (skipping useful T2);
+            # without it, upper shares T2 as provider and allocates T3 and T4.
             await stream.train(
                 upper, taken=not lower_taken, mispredicted=True, alt_taken=lower_taken
             )
             lower, upper = await branches()
-            assert _tage_matches(upper.saved) == ([2] if key else [2, 1])
+            assert _tage_matches(upper.saved) == ([3, 1] if key else [4, 3, 2, 1])
             assert upper.saved["taken"] != lower_taken
-            assert _tage_matches(lower.saved) == ([1] if key else [2, 1])
+            assert _tage_matches(lower.saved) == ([2] if key else [4, 3, 2, 1])
             assert (lower.saved["taken"] == lower_taken) == key
             if not key:
                 continue
 
-            # The lower branch mispredicts and takes the T2 row before the upper
-            # branch commits, so that commit leaves the row alone.
+            # The lower branch mispredicts and takes the T3 (and T4) row before
+            # the upper branch commits, so that commit leaves the T3 row alone.
             await stream.train(
                 lower,
                 taken=not lower_taken,
                 mispredicted=True,
                 alt_taken=lower_taken,
             )
-            row = stream.model.row("train", 2, word & 1, int(keys["index2"]))
-            assert row.valid and row.tag == keys["tag2"]
+            row = stream.model.row("train", 3, word & 1, int(keys["index3"]))
+            assert row.valid and row.tag == keys["tag3"]
             await stream.train(
                 upper, taken=not lower_taken, mispredicted=False, alt_taken=lower_taken
             )
-            assert row == stream.model.row("train", 2, word & 1, int(keys["index2"]))
+            assert row == stream.model.row("train", 3, word & 1, int(keys["index3"]))
             lower, upper = await branches()
-            assert not _tage_matches(upper.saved)
-            assert _tage_matches(lower.saved) == [2, 1]
+            assert _tage_matches(upper.saved) == [1]
+            assert _tage_matches(lower.saved) == [4, 3, 2]
             assert lower.saved["taken"] != lower_taken
-            assert lower.saved["alt_tagged_taken"] == lower_taken
+            assert lower.saved["alt_tagged_taken"] != lower_taken
 
 
 @cocotb.test()
