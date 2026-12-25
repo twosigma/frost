@@ -1,5 +1,5 @@
 # ALU (Arithmetic Logic Unit) file list
-# Integer ALU with base integer, B, Zicond, and Zbkb operations, where
+# Integer ALU with base integer, B, Zicond, Zbkb, and Zbkx operations, where
 # B = Zba + Zbb + Zbs (the full bit manipulation extension).
 # int_muldiv_shim includes the multiplier and divider through fu_shims.f.
 # M-extension operations do not execute in alu.sv.

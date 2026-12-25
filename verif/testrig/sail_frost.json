@@ -388,7 +388,7 @@
     "Zcmop": {"supported": true},
     "Zbc": {"supported": true},
     "Zbkc": {"supported": true},
-    "Zbkx": {"supported": false},
+    "Zbkx": {"supported": true},
     "Zknd": {"supported": false},
     "Zkne": {"supported": false},
     "Zknh": {"supported": false},

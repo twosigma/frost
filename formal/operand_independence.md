@@ -118,9 +118,9 @@ execution; decompression has no data-register inputs.
 | MUL, MULH, MULHSU, MULHU, MULW | `zkt_scalar:mul*`, `zkt_products` |
 | C.NOP, C.ADDI, C.ADDIW, C.LUI, C.SRLI, C.SRAI, C.ANDI, C.SUB, C.XOR, C.OR, C.AND, C.SUBW, C.ADDW, C.SLLI, C.MV, C.ADD | Expansion to the covered ALU operations; HINT forms are exempt but do not require a different proof |
 | C.MUL, C.NOT, C.ZEXT.B | Expansion to MUL, XORI and ANDI respectively |
-| ROL, ROR, RORI, ROLW, RORW, RORIW; ANDN, ORN, XNOR; PACK, PACKH, PACKW; BREV8, REV8 | `zkt_scalar:alu*` |
+| ROL, ROR, RORI, ROLW, RORW, RORIW; ANDN, ORN, XNOR; PACK, PACKH, PACKW; BREV8, REV8; XPERM4, XPERM8 | `zkt_scalar:alu*` |
 | CLMUL, CLMULH | `zkt_scalar:mul*`, `zkt_products`; CLMULR is additionally checked |
-| XPERM4, XPERM8; scalar AES, SHA-256, SHA-512, SM3, SM4; entropy-source CSR | Not implemented by this core; no passing execution claim |
+| Scalar AES, SHA-256, SHA-512, SM3, SM4; entropy-source CSR | Not implemented by this core; no passing execution claim |
 | RV32-only AES/SHA forms, ZIP and UNZIP | Outside this RV64 implementation |
 
 `int_muldiv_shim`'s `MULW_TWO_STAGE=1` replaces the 32-bit word multiplier with

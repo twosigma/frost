@@ -1059,18 +1059,18 @@ jobs:
       matrix:
         include:
           - label: all suites
-            suites: rv64ui rv64um rv64ua rv64uc rv64uf rv64ud rv64uzba rv64uzbb rv64uzbc rv64uzbs rv64uzbkb rv64mi rv64si rv64mzicbo rv64uzfh
+            suites: rv64ui rv64um rv64ua rv64uc rv64uf rv64ud rv64uzba rv64uzbb rv64uzbc rv64uzbs rv64uzbkb rv64uzbkx rv64mi rv64si rv64mzicbo rv64uzfh
             mem_config: bram
             env: p
             coverage: 1
           - label: all suites
-            suites: rv64ui rv64um rv64ua rv64uc rv64uf rv64ud rv64uzba rv64uzbb rv64uzbc rv64uzbs rv64uzbkb rv64mi rv64si rv64mzicbo rv64uzfh
+            suites: rv64ui rv64um rv64ua rv64uc rv64uf rv64ud rv64uzba rv64uzbb rv64uzbc rv64uzbs rv64uzbkb rv64uzbkx rv64mi rv64si rv64mzicbo rv64uzfh
             mem_config: ddr
             env: p
             coverage: 0
           - {suites: rv64ui rv64ud rv64uc, mem_config: ddr, env: v, coverage: 0}
           - {suites: rv64ua rv64uzbb, mem_config: ddr, env: v, coverage: 0}
-          - {suites: rv64uf rv64um rv64uzbc rv64uzbs rv64uzba rv64uzbkb rv64uzfh, mem_config: ddr, env: v, coverage: 0}
+          - {suites: rv64uf rv64um rv64uzbc rv64uzbs rv64uzba rv64uzbkb rv64uzbkx rv64uzfh, mem_config: ddr, env: v, coverage: 0}
     # The job fetches only the submodules it builds against; the entrypoint
     # must not fetch the rest.
     env:

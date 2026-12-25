@@ -23,12 +23,13 @@ TEST_SRC ?=
 SUITE := $(notdir $(patsubst %/,%,$(dir $(TEST_SRC))))
 CASE := $(SUITE)/$(basename $(notdir $(TEST_SRC)))
 
-# Architecture - matches common.mk RISCV_FLAGS -march value (see arch.mk).
+# Architecture - matches common.mk RISCV_FLAGS -march value (see arch.mk),
+# plus zbkx for the rv64uzbkx tests, which only assemble with it.
 # tests/test_riscv_vector_tests.py overrides ARCH with a vector -march, sets
 # EXTRA_INCLUDES to put the suite's test macros ahead of the scalar ones, and
 # passes the suite's compiler options in TEST_CFLAGS (ENV=p only).
 include ../../common/arch.mk
-ARCH = $(FROST_XLEN_PREFIX)imafdc_zicsr_zicntr_zihpm_zifencei_zicbop_zicboz_zfa_zfhmin_zimop_zcb_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause_zawrs
+ARCH = $(FROST_XLEN_PREFIX)imafdc_zicsr_zicntr_zihpm_zifencei_zicbop_zicboz_zfa_zfhmin_zimop_zcb_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zbkx_zihintpause_zawrs
 ABI  = $(FROST_INT_ABI)
 # RV64 medlow sign-extends lui, so it cannot address the DDR image at
 # 0x8xxx_xxxx. Use medany to avoid truncated relocations.

@@ -18,7 +18,13 @@ import random
 from pathlib import Path
 
 # OP encodings: funct7, funct3.
-OPERATIONS = {"clmul": (0x05, 1), "clmulh": (0x05, 3), "clmulr": (0x05, 2)}
+OPERATIONS = {
+    "clmul": (0x05, 1),
+    "clmulh": (0x05, 3),
+    "clmulr": (0x05, 2),
+    "xperm4": (0x14, 2),
+    "xperm8": (0x14, 4),
+}
 
 
 def write_tests(directory: Path, count: int, seed: int, length: int) -> list[Path]:
@@ -30,11 +36,13 @@ def write_tests(directory: Path, count: int, seed: int, length: int) -> list[Pat
         lines = [f"# Scalar cryptography test {index}, seed {seed}", ".noshrink"]
         corners = [0, 1, 1 << 63, (1 << 64) - 1, 0xAAAAAAAAAAAAAAAA, 0x5555555555555555]
         for register in range(1, 16):
-            value = (
-                corners[register - 1]
-                if register <= len(corners)
-                else rng.getrandbits(64)
-            )
+            if register <= len(corners):
+                value = corners[register - 1]
+            elif register < 13:
+                value = rng.getrandbits(64)
+            else:
+                # Bytes below 16, so half of XPERM8's indices are in range.
+                value = sum(rng.randrange(16) << shift for shift in range(0, 64, 8))
             # Eight unsigned bytes avoid assembler-dependent constant expansion.
             lines.append(
                 f".4byte {((value >> 56) << 20) | (register << 7) | 0x13:#010x}"

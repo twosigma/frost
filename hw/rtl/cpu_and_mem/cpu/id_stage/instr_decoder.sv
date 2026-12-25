@@ -16,8 +16,8 @@
 
 /*
   Combinational decoder for RV64GCB (Zba/Zbb/Zbs), Zfhmin, Zfa, Zicond, Zbc, Zbkb, Zbkc,
-  Zicsr, Zicboz, Zicbom, Zimop, and M/S/U-mode privileged instructions. Compressed instructions arrive
-  already expanded. o_instr_op selects the operation; o_illegal flags any
+  Zbkx, Zicsr, Zicboz, Zicbom, Zimop, and M/S/U-mode privileged instructions. Compressed
+  instructions arrive already expanded. o_instr_op selects the operation; o_illegal flags any
   encoding not decoded here, including reserved FP rounding modes. Zfbfmin
   enables scalar BF16 conversion independently of VECTOR. VECTOR adds
   the vector floating-point and optional packed dot-product forms, Zfa FLI.H (with VectorZvfh), and the strided,
@@ -165,6 +165,9 @@ module instr_decoder #(
         // Zbkb extension (bit manipulation for crypto)
         10'b0000100_100: o_instr_op = riscv_pkg::PACK;  // Pack the low XLEN/2-bit halves
         10'b0000100_111: o_instr_op = riscv_pkg::PACKH;  // Pack bytes
+        // Zbkx extension (crossbar permutations); funct3 001 is BSET above
+        10'b0010100_010: o_instr_op = riscv_pkg::XPERM4;  // Permute nibbles
+        10'b0010100_100: o_instr_op = riscv_pkg::XPERM8;  // Permute bytes
         // Zicond extension (conditional operations)
         10'b0000111_101: o_instr_op = riscv_pkg::CZERO_EQZ;
         10'b0000111_111: o_instr_op = riscv_pkg::CZERO_NEZ;

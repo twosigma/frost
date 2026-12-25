@@ -391,6 +391,7 @@ def test_sbi_device_tree_matches_rtl_windows() -> None:
         "zicntr",
         "zihpm",
         "zawrs",
+        "zbkx",
         "zicbop",
         "zicboz",
         "zihintntl",
