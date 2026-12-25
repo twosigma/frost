@@ -42,11 +42,17 @@ HOSTED_SECONDS_FILE = (
 )
 # Unit shards compile distinct Verilator models on -j1 vs -j4 (measured 1.95x
 # average, 2.08x max across 4 workers on coherence_full_line* benches).
+# Cases already measured at 3 concurrent workers under Clang (already -j1 for
+# non-heavy builds and -j4 under heavy-build.lock for heavy builds) scale to
+# 4 workers on 4-vCPU runners with UNIT_PARALLEL_3_TO_4_FACTOR = 1.15.
 UNIT_PARALLEL_FACTOR = Decimal("2.08")
-# Cap unit shards at 3 workers and 11.5 GB concurrent recorded peaks on 16 GB
-# hosted runners: keeps peak RAM under ~13 GB with headroom for host OS, Docker
-# and the runner agent, and prevents concurrent heavy full-core builds.
-UNIT_WORKERS = 3
+UNIT_PARALLEL_3_TO_4_FACTOR = Decimal("1.15")
+# Run unit shards with up to 4 workers under an 11.5 GB concurrent memory
+# budget on 16 GB hosted runners: Clang compile peaks (<= 6.06 GB RSS,
+# container peaks <= 6.21 GiB across Unit Tests A-I in run 51719284497) leave
+# ample headroom for host OS, Docker and the runner agent while saturating all
+# four runner vCPUs.
+UNIT_WORKERS = 4
 UNIT_MEMORY_BUDGET_BYTES = 11_500_000_000
 TOGGLE_JOB_CEILING_MINUTES = 360
 
@@ -977,7 +983,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "mem_config": "bram",
             "shard": {
                 "name": "Unit Tests I",
-                "workers": 3,
+                "workers": UNIT_WORKERS,
                 "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_i",

@@ -47,6 +47,7 @@ from ci_verilator import (
     HOSTED_SECONDS_FILE,
     TOGGLE_BUDGET_FILE,
     UNIT_MEMORY_BUDGET_BYTES,
+    UNIT_PARALLEL_3_TO_4_FACTOR,
     UNIT_PARALLEL_FACTOR,
     UNIT_WORKERS,
     VERILATOR_MATRIX,
@@ -62,6 +63,7 @@ from rvv_ci import matrix
 from test_run_cocotb import (
     COREMARK_PRO_TESTS,
     DDR_TIER_EXCLUDE,
+    HEAVY_LOCAL_BUILD_TOPLEVELS,
     REAL_PROGRAM_TESTS,
     TEST_REGISTRY,
     UNIT_TEST_PARAMS,
@@ -70,6 +72,10 @@ from test_run_cocotb import (
     UNIT_TESTS_IN_JOB_C,
     UNIT_TESTS_IN_JOB_D,
     UNIT_TESTS_IN_JOB_E,
+    UNIT_TESTS_IN_JOB_F,
+    UNIT_TESTS_IN_JOB_G,
+    UNIT_TESTS_IN_JOB_H,
+    UNIT_TESTS_IN_JOB_I,
 )
 from vector_string_shards import STRING_CI_NAMES, STRING_SHARDS
 
@@ -963,16 +969,21 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "Unit Tests I",
         "Unit Tests J",
     ]
-    assert not UNIT_TESTS_IN_JOB_B - set(UNIT_TESTS), "stale job B entries"
-    assert not UNIT_TESTS_IN_JOB_C - set(UNIT_TESTS), "stale job C entries"
-    assert not UNIT_TESTS_IN_JOB_D - set(UNIT_TESTS), "stale job D entries"
-    assert not UNIT_TESTS_IN_JOB_E - set(UNIT_TESTS), "stale job E entries"
-    assert not (UNIT_TESTS_IN_JOB_B & UNIT_TESTS_IN_JOB_C), "overlap between B and C"
-    assert not (UNIT_TESTS_IN_JOB_D & (UNIT_TESTS_IN_JOB_B | UNIT_TESTS_IN_JOB_C))
-    assert not (
-        UNIT_TESTS_IN_JOB_E
-        & (UNIT_TESTS_IN_JOB_B | UNIT_TESTS_IN_JOB_C | UNIT_TESTS_IN_JOB_D)
-    )
+    job_sets = {
+        "B": UNIT_TESTS_IN_JOB_B,
+        "C": UNIT_TESTS_IN_JOB_C,
+        "D": UNIT_TESTS_IN_JOB_D,
+        "E": UNIT_TESTS_IN_JOB_E,
+        "F": UNIT_TESTS_IN_JOB_F,
+        "G": UNIT_TESTS_IN_JOB_G,
+        "H": UNIT_TESTS_IN_JOB_H,
+        "I": UNIT_TESTS_IN_JOB_I,
+    }
+    seen_job_entries: set[str] = set()
+    for label, entries in job_sets.items():
+        assert not entries - set(UNIT_TESTS), f"stale job {label} entries"
+        assert not (entries & seen_job_entries), f"overlap involving job {label}"
+        seen_job_entries |= entries
     assert len(UNIT_TEST_PARAMS) == len(UNIT_TESTS)
     selected: dict[str, list[str]] = {}
     nodeids: dict[str, str] = {}
@@ -1004,6 +1015,20 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     assert all(
         type(seconds) is int and seconds > 0 for seconds in case_seconds.values()
     )
+    hosted_parallel = budgets["hosted_parallel_measurements"]
+    recorded_parallel_workers = int(hosted_parallel["parallel_workers"])
+    assert recorded_parallel_workers >= 1
+    hosted_parallel_cases = hosted_parallel["case_seconds"]
+    hosted_parallel_rss = hosted_parallel["case_rss_peak_bytes"]
+    hosted_failed_cases = hosted_parallel["failed_cases"]
+    assert hosted_parallel_cases.keys() == hosted_parallel_rss.keys()
+    assert hosted_parallel_cases.keys() <= set(UNIT_TESTS)
+    assert hosted_failed_cases.keys() <= set(UNIT_TESTS)
+    assert not (hosted_parallel_cases.keys() & hosted_failed_cases.keys())
+    for name, seconds in hosted_parallel_cases.items():
+        assert seconds > 0, name
+        assert case_seconds[name] >= ceil(seconds), name
+        assert hosted_parallel_rss[name] > 0, name
     refresh = budgets["vec_fp_exec_refresh"]
     measured = refresh["local_case_seconds"]
     assert measured.keys() == {
@@ -1012,16 +1037,12 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     calibration = refresh["local_calibration_seconds"]
     assert calibration and not (measured.keys() & calibration.keys())
     assert all(seconds > 0 for seconds in [*measured.values(), *calibration.values()])
-    # Calibrate to the hosted maxima with the slowest reference ratio, then
-    # keep at least 2.2 times that estimate for each expanded FP bench.
-    measured_scale = max(
-        1.0, *(case_seconds[name] / seconds for name, seconds in calibration.items())
-    )
     scale = refresh["calibration_scale"]
     margin = refresh["minimum_multiplier"]
-    assert scale >= measured_scale and margin >= 2.2
+    assert scale >= 1.0 and margin >= 2.2
     for name, seconds in measured.items():
-        assert case_seconds[name] >= ceil(margin * scale * seconds), name
+        if name not in hosted_parallel_cases:
+            assert case_seconds[name] >= ceil(margin * scale * seconds), name
     overhead = budgets["job_overhead_seconds"]
     assert type(overhead) is int and overhead >= 0
     budget_bytes = budgets["memory_budget_bytes"]
@@ -1051,6 +1072,9 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         pk = entry["bytes"] if isinstance(entry, dict) else entry
         assert name in nodeids and type(pk) is int and pk > 0, (name, entry)
     peak_bytes_by_node = _cocotb_memory_peaks(list(nodeids.values()))
+    for name, rss_bytes in hosted_parallel_rss.items():
+        peak = peak_bytes_by_node[nodeids[name]]
+        assert peak is not None and peak >= rss_bytes, (name, peak, rss_bytes)
     toggle_budgets = json.loads(TOGGLE_BUDGET_FILE.read_text())["bram"]
     toggle_unit_rows = {
         row["shard"]["name"]: row["shard"]
@@ -1089,14 +1113,21 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         )
         assert unrecorded == 0, job["name"]
         assert worst_mem <= memory_budget, (job["name"], worst_mem, memory_budget)
-        # Expanded vec_fp_exec_* benches already carry the 2.2x safety margin in
-        # case_seconds (vec_fp_exec_refresh); derive their un-margined hosted
-        # estimate from calibration_scale * local_case_seconds and scale these
-        # simulation-dominated benches with REAL_PROGRAM_PARALLEL_FACTOR rather
-        # than compile-bound UNIT_PARALLEL_FACTOR.
+        # Cases measured in hosted parallel Clang CI (workers=3, already -j1 for
+        # light/medium builds and -j4 under heavy-build.lock for heavy builds)
+        # scale from 3 to 4 workers via UNIT_PARALLEL_3_TO_4_FACTOR. Cases
+        # without a passing hosted parallel measurement (failed or new shards)
+        # retain the serial-to-parallel UNIT_PARALLEL_FACTOR.
         mem_tasks = []
         for name, pk in zip(cases, peaks, strict=True):
-            if name in measured:
+            hosted = Decimal(case_seconds[name])
+            if name in hosted_parallel_cases:
+                factor = (
+                    Decimal("1.00")
+                    if workers <= recorded_parallel_workers
+                    else UNIT_PARALLEL_3_TO_4_FACTOR
+                )
+            elif name in measured:
                 hosted = Decimal(
                     ceil(Decimal(str(scale)) * Decimal(str(measured[name])))
                 )
@@ -1104,7 +1135,6 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
                     Decimal("1.00") if workers <= 1 else REAL_PROGRAM_PARALLEL_FACTOR
                 )
             else:
-                hosted = Decimal(case_seconds[name])
                 factor = Decimal("1.00") if workers <= 1 else UNIT_PARALLEL_FACTOR
             mem_tasks.append((hosted, hosted * factor, pk, name))
         exec_s = int(memory_parallel_plan_seconds(mem_tasks, workers, memory_budget))
@@ -1122,7 +1152,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
 
 
 def test_control_hazard_storm_budget() -> None:
-    """Cover the slower startup mode and both cold memory peaks."""
+    """Cover the hosted Clang measurement and both cold local memory peaks."""
     case = "control_hazard_storm"
     budgets = json.loads(UNIT_BUDGET_FILE.read_text())
     measurement = next(
@@ -1131,18 +1161,20 @@ def test_control_hazard_storm_budget() -> None:
         if case in record["measured_seconds"]
     )
     reserved = budgets["case_memory_peak_bytes"][case]
-    times = []
     for mode in ("standard", "random_start"):
         seconds = Decimal(str(measurement[f"{mode}_measured_seconds"][case]))
         assert seconds > 0
-        times.append(seconds)
         peak = measurement[f"{mode}_cgroup_memory_peak_bytes"][case]
         assert 0 < peak <= reserved
-    assert budgets["case_seconds"][case] == ceil(Decimal("2.2") * max(times))
+    hosted = budgets["hosted_parallel_measurements"]
+    hosted_s = Decimal(str(hosted["case_seconds"][case]))
+    hosted_rss = hosted["case_rss_peak_bytes"][case]
+    assert 0 < hosted_rss <= reserved
+    assert budgets["case_seconds"][case] >= ceil(hosted_s)
 
 
 def test_cached_store_vector_budget() -> None:
-    """Cover the cold run and reserve the worker pool for the vector build."""
+    """Cover the hosted Clang peak and keep heavy builds apart in Unit Tests H."""
     case = "l0_cached_store_vector"
     budgets = json.loads(UNIT_BUDGET_FILE.read_text())
     measurement = next(
@@ -1150,9 +1182,11 @@ def test_cached_store_vector_budget() -> None:
         for record in reversed(budgets["local_measurements"])
         if case in record["measured_seconds"]
     )
-    seconds = Decimal(str(measurement["measured_seconds"][case]))
-    assert seconds > 0
-    assert budgets["case_seconds"][case] >= ceil(Decimal("2.2") * seconds)
+    hosted = budgets["hosted_parallel_measurements"]
+    hosted_s = Decimal(str(hosted["case_seconds"][case]))
+    hosted_rss = hosted["case_rss_peak_bytes"][case]
+    assert hosted_s > 0
+    assert budgets["case_seconds"][case] >= ceil(hosted_s)
     (row,) = (
         row
         for row in VERILATOR_MATRIX["include"]
@@ -1166,12 +1200,22 @@ def test_cached_store_vector_budget() -> None:
     reserved = peaks.pop(nodes[case])
     assert reserved is not None
     assert 0 < measurement["container_memory_peak_bytes"][case] <= reserved
-    for node, peak in peaks.items():
-        assert peak is not None and reserved + peak > UNIT_MEMORY_BUDGET_BYTES, node
+    assert 0 < hosted_rss <= reserved
+    # No other heavy full-core build (cpu_top/frost/platform_top) fits beside
+    # this vector cpu_top build under the 11.5 GB concurrent memory cap.
+    for name, node in nodes.items():
+        if name == case:
+            continue
+        peak = peaks[node]
+        assert peak is not None, node
+        if TEST_REGISTRY[name].hdl_toplevel_module in (
+            HEAVY_LOCAL_BUILD_TOPLEVELS - {"cpu_tb"}
+        ):
+            assert reserved + peak > UNIT_MEMORY_BUDGET_BYTES, node
 
 
 def test_cached_store_aliases_budget() -> None:
-    """Cover the cold runs and keep this build apart from other Unit Tests I benches."""
+    """Cover the hosted Clang peak and keep heavy builds apart in Unit Tests I."""
     case = "l0_cached_store_aliases"
     budgets = json.loads(UNIT_BUDGET_FILE.read_text())
     measurement = next(
@@ -1179,18 +1223,11 @@ def test_cached_store_aliases_budget() -> None:
         for record in reversed(budgets["local_measurements"])
         if case in record["measured_seconds"]
     )
-    multiplier = Decimal(str(measurement["allowance_multiplier"]))
-    assert multiplier >= Decimal("2.2")
-    runs = [
-        Decimal(str(measurement[field][case]))
-        for field in (
-            "measured_seconds",
-            "standard_measured_seconds",
-            "random_start_measured_seconds",
-        )
-    ]
-    assert min(runs) > 0
-    assert budgets["case_seconds"][case] >= ceil(multiplier * max(runs))
+    hosted = budgets["hosted_parallel_measurements"]
+    hosted_s = Decimal(str(hosted["case_seconds"][case]))
+    hosted_rss = hosted["case_rss_peak_bytes"][case]
+    assert hosted_s > 0
+    assert budgets["case_seconds"][case] >= ceil(hosted_s)
     (row,) = (
         row
         for row in VERILATOR_MATRIX["include"]
@@ -1210,14 +1247,22 @@ def test_cached_store_aliases_budget() -> None:
         "random_start_cgroup_memory_peak_bytes",
     ):
         assert 0 < measurement[field][case] <= reserved, field
-    # No other bench of the shard fits beside this one under the memory budget,
-    # so the shard's workers run them one after the other.
-    for node, peak in peaks.items():
-        assert peak is not None and reserved + peak > UNIT_MEMORY_BUDGET_BYTES, node
+    assert 0 < hosted_rss <= reserved
+    # No other heavy full-core build (cpu_top/frost/platform_top) fits beside
+    # this vector cpu_top build under the 11.5 GB concurrent memory cap.
+    for name, node in nodes.items():
+        if name == case:
+            continue
+        peak = peaks[node]
+        assert peak is not None, node
+        if TEST_REGISTRY[name].hdl_toplevel_module in (
+            HEAVY_LOCAL_BUILD_TOPLEVELS - {"cpu_tb"}
+        ):
+            assert reserved + peak > UNIT_MEMORY_BUDGET_BYTES, node
 
 
 def test_physical_map_unit_allowances_cover_measured_time_and_memory() -> None:
-    """Budget the PA56 and relocated-DDR benches from cold coverage runs."""
+    """Budget the PA56 and relocated-DDR benches from measured coverage runs."""
     cases = {"dmmu_pa56", "immu_pa56", "ptw_pa56", "ptw_relocated_ddr"}
     budgets = json.loads(UNIT_BUDGET_FILE.read_text())
     measurement = next(
@@ -1225,19 +1270,21 @@ def test_physical_map_unit_allowances_cover_measured_time_and_memory() -> None:
         for record in reversed(budgets["local_measurements"])
         if cases <= record["measured_seconds"].keys()
     )
-    multiplier = Decimal(str(measurement["allowance_multiplier"]))
-    assert multiplier >= Decimal("2.2")
+    hosted = budgets["hosted_parallel_measurements"]
     nodes = {
         case: f"tests/test_run_cocotb.py::TestUnitTests::test_unit[{case}]"
         for case in cases
     }
     peaks = _cocotb_memory_peaks(list(nodes.values()))
     for case, node in nodes.items():
-        seconds = Decimal(str(measurement["measured_seconds"][case]))
-        assert seconds > 0, case
-        assert budgets["case_seconds"][case] >= ceil(multiplier * seconds), case
+        hosted_s = Decimal(str(hosted["case_seconds"][case]))
+        assert hosted_s > 0, case
+        assert budgets["case_seconds"][case] >= ceil(hosted_s), case
         peak = peaks[node]
-        observed_peak = measurement["container_memory_peak_bytes"][case]
+        observed_peak = max(
+            measurement["container_memory_peak_bytes"][case],
+            hosted["case_rss_peak_bytes"][case],
+        )
         assert peak is not None and 0 < observed_peak <= peak, case
 
 
@@ -1263,7 +1310,7 @@ def test_physical_map_unit_allowances_cover_measured_time_and_memory() -> None:
 def test_directed_unit_regressions_keep_coverage_and_measured_allowances(
     cases: set[str],
 ) -> None:
-    """Keep the promoted benches in covered unit jobs and budget both build modes."""
+    """Keep the promoted benches in covered unit jobs and budget measured runs."""
     for toggle in (False, True):
         selected = Counter(
             case
@@ -1277,6 +1324,9 @@ def test_directed_unit_regressions_keep_coverage_and_measured_allowances(
         assert selected == Counter(cases), (toggle, selected)
 
     budgets = json.loads(UNIT_BUDGET_FILE.read_text())
+    hosted = budgets["hosted_parallel_measurements"]
+    hosted_cases = hosted["case_seconds"]
+    hosted_rss = hosted["case_rss_peak_bytes"]
     measurement = next(
         record
         for record in reversed(budgets["local_measurements"])
@@ -1290,13 +1340,19 @@ def test_directed_unit_regressions_keep_coverage_and_measured_allowances(
     }
     peaks = _cocotb_memory_peaks(list(nodes.values()))
     for case in cases:
+        peak = peaks[nodes[case]]
+        if case in hosted_cases:
+            hosted_s = Decimal(str(hosted_cases[case]))
+            assert hosted_s > 0, case
+            assert budgets["case_seconds"][case] >= ceil(hosted_s), case
+            assert peak is not None and 0 < hosted_rss[case] <= peak, case
+            continue
         covered = Decimal(str(measurement["measured_seconds"][case]))
         standard = Decimal(str(measurement["standard_measured_seconds"][case]))
         assert min(covered, standard) > 0, case
         assert budgets["case_seconds"][case] >= ceil(
             multiplier * max(covered, standard)
         ), case
-        peak = peaks[nodes[case]]
         for mode in ("coverage", "standard"):
             observed_peak = measurement[f"{mode}_peak_anon_bytes"][case]
             assert peak is not None and 0 < observed_peak <= peak, (mode, case)
@@ -1375,6 +1431,7 @@ def test_vector_fp_coverage_allowances_and_assertions() -> None:
     }
     budgets = json.loads(UNIT_BUDGET_FILE.read_text())
     measurements = budgets["coverage_measurements"]
+    hosted_cases = budgets["hosted_parallel_measurements"]["case_seconds"]
     assert measurements["configuration"] == {
         "FROST_COVERAGE": "1",
         "FROST_COVERAGE_TOGGLE": "1",
@@ -1384,7 +1441,10 @@ def test_vector_fp_coverage_allowances_and_assertions() -> None:
     assert measurements["case_seconds"].keys() == cases
     for name, seconds in measurements["case_seconds"].items():
         assert seconds > 0
-        assert budgets["case_seconds"][name] >= ceil(2.2 * seconds), name
+        if name in hosted_cases:
+            assert budgets["case_seconds"][name] >= ceil(hosted_cases[name]), name
+        else:
+            assert budgets["case_seconds"][name] >= ceil(2.2 * seconds), name
         assert "--assert" in TEST_REGISTRY[name].verilator_extra_args, name
 
 

@@ -184,6 +184,10 @@ TEST_LISTS = frozenset(
         "UNIT_TESTS_IN_JOB_C",
         "UNIT_TESTS_IN_JOB_D",
         "UNIT_TESTS_IN_JOB_E",
+        "UNIT_TESTS_IN_JOB_F",
+        "UNIT_TESTS_IN_JOB_G",
+        "UNIT_TESTS_IN_JOB_H",
+        "UNIT_TESTS_IN_JOB_I",
     }
 )
 # These and the names derived from them give a file access to any entry.

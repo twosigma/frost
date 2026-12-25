@@ -4,13 +4,18 @@
     "Memory and cache benchmarks": "Use the four-worker parallel plan including setup until a hosted measurement is available.",
     "Vector programs, utilization": "Use the planned BRAM job allowance until a hosted measurement is available.",
     "Vector profile checks": "Use the planned BRAM job allowance until a hosted measurement is available.",
-    "Unit Tests F": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
-    "Unit Tests G": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
-    "Unit Tests H": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
-    "Unit Tests I": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
+    "Unit Tests F": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
+    "Unit Tests G": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
+    "Unit Tests H": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
+    "Unit Tests I": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
     "Unit Tests J": "Use the unit-shard plan based on local clean builds until a hosted measurement is available.",
     "Vector strings 001-015": "Use each four-worker BRAM plan including setup until hosted runs measure these groups.",
-    "Vector programs": "BRAM uses the 3979-second hosted median plus the increase over the 2544-second plan for the selection without the two packed dot programs."
+    "Vector programs": "BRAM uses the 3979-second hosted median plus the increase over the 2544-second plan for the selection without the two packed dot programs.",
+    "Unit Tests A": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
+    "Unit Tests B": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
+    "Unit Tests C": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
+    "Unit Tests D": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
+    "Unit Tests E": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard."
   },
   "cocotb": {
     "bram": {
@@ -54,15 +59,15 @@
       "SRAM macros": 2514,
       "Self-modifying code and fence.i": 2987,
       "Store-stream benchmark": 1824,
-      "Unit Tests A": 9300,
-      "Unit Tests B": 8941,
-      "Unit Tests C": 5946,
-      "Unit Tests D": 8076,
-      "Unit Tests E": 1017,
-      "Unit Tests F": 9361,
-      "Unit Tests G": 9574,
-      "Unit Tests H": 9355,
-      "Unit Tests I": 9032,
+      "Unit Tests A": 2340,
+      "Unit Tests B": 7017,
+      "Unit Tests C": 2408,
+      "Unit Tests D": 2366,
+      "Unit Tests E": 2319,
+      "Unit Tests F": 6660,
+      "Unit Tests G": 2361,
+      "Unit Tests H": 2353,
+      "Unit Tests I": 2768,
       "Unit Tests J": 4491,
       "Vector crypto interrupts": 6129,
       "Vector profile checks": 9475,
@@ -291,5 +296,5 @@
     "Payload twin and retire": 6033,
     "Coherence L1D serial 7": 7845
   },
-  "source": "Hosted job seconds including setup. Cocotb uses the median of successful jobs in main runs 48847619461, 48930055604, 48957806028 and 48973327847, rounded up. FP load squash uses main run 49905458299. Unit Tests D uses main run 50189368385. The Debug program buffer rows use the ordinary wall-time plans until a hosted run measures them. The three BRAM Fetch and branch prediction jobs and the DDR walk use planned seconds until measured separately. Formal ordering uses the ci_formal_budgets plan of each job including setup, rounded up, until hosted runs measure the jobs. The estimated entries give each plan."
+  "source": "Hosted job seconds including setup. Cocotb uses the median of successful jobs in main runs 48847619461, 48930055604, 48957806028 and 48973327847, rounded up. FP load squash uses main run 49905458299. Unit Tests A through I use four-worker Clang parallel plans derived from main run 51719284497 until measured separately. The Debug program buffer rows use the ordinary wall-time plans until a hosted run measures them. The three BRAM Fetch and branch prediction jobs and the DDR walk use planned seconds until measured separately. Formal ordering uses the ci_formal_budgets plan of each job including setup, rounded up, until hosted runs measure the jobs. The estimated entries give each plan."
 }
