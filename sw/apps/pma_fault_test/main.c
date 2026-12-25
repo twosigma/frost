@@ -43,8 +43,14 @@
 #define FROST_DDR_CAPACITY_LOG2_BYTES 30
 #endif
 #define DDR_LIMIT (0x80000000ul + (1ul << FROST_DDR_CAPACITY_LOG2_BYTES))
-#define PHYS_BITS                                                                                  \
-    ((FROST_DDR_CAPACITY_LOG2_BYTES + 1) < 32 ? 32 : (FROST_DDR_CAPACITY_LOG2_BYTES + 1))
+/* riscv_pkg::PhysAddrBits. At 2 GiB the Svpbmt alias above DDR adds a bit. */
+#if FROST_DDR_CAPACITY_LOG2_BYTES == 31
+#define PHYS_BITS 33
+#elif FROST_DDR_CAPACITY_LOG2_BYTES < 31
+#define PHYS_BITS 32
+#else
+#define PHYS_BITS (FROST_DDR_CAPACITY_LOG2_BYTES + 1)
+#endif
 
 static void uart_putc(char c)
 {

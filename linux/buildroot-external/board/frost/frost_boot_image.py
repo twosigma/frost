@@ -127,9 +127,9 @@ ISA_STRING = "rv64imafdc_zfa_zfbfmin_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa
 # (Zvfbfmin, Zvfbfwma, Zvfhmin, Zvfh, Zvbb/Zvkb, Zvbc, Zvkned, Zvknha, Zvknhb,
 # Zvkg, Zvkt, the NIST aggregates Zvkn, Zvknc and Zvkng, and the
 # DOT4_EXTENSIONS names).
-# X3's 1 GiB DDR map carries an uncached alias for Svpbmt. Default VCU118
-# builds are scalar, and both VCU118 builds share the 2 GiB DDR map with no
-# uncached alias, so VCU118 device trees omit svpbmt.
+# Default VCU118 builds are scalar. Both boards' DDR maps carry an uncached
+# alias for Svpbmt, so the boards share the scalar and the vector extension
+# lists.
 X3_VECTOR_EXTENSIONS = (
     "zvbb", "zvbc", "zvdot4a8i",
     "zve32f", "zve32x", "zve64d", "zve64f", "zve64x",
@@ -147,12 +147,6 @@ X3_ISA_EXTENSIONS = (
     *ISA_EXTENSIONS[ISA_EXTENSIONS.index("smaia") :],
 )
 X3_ISA_STRING = "rv64imafdcv_" + "_".join(X3_ISA_EXTENSIONS[7:])
-VCU118_ISA_EXTENSIONS = tuple(ext for ext in ISA_EXTENSIONS if ext != "svpbmt")
-VCU118_ISA_STRING = "rv64imafdc_" + "_".join(VCU118_ISA_EXTENSIONS[6:])
-VCU118_VECTOR_ISA_EXTENSIONS = tuple(
-    ext for ext in X3_ISA_EXTENSIONS if ext != "svpbmt"
-)
-VCU118_VECTOR_ISA_STRING = "rv64imafdcv_" + "_".join(VCU118_VECTOR_ISA_EXTENSIONS[7:])
 
 
 def vector_length_extensions(extensions: tuple[str, ...], vlen: int) -> tuple[str, ...]:
@@ -374,12 +368,7 @@ def gen_dts(
         raise ValueError("--zvqdotq contradicts FROST_VECTOR_DOT4=0")
     if board == "x3" and vlen != 256:
         raise ValueError("x3 vector length is fixed at 256 bits")
-    if board == "x3":
-        isa_extensions = X3_ISA_EXTENSIONS if has_vector else ISA_EXTENSIONS
-    else:
-        isa_extensions = (
-            VCU118_VECTOR_ISA_EXTENSIONS if has_vector else VCU118_ISA_EXTENSIONS
-        )
+    isa_extensions = X3_ISA_EXTENSIONS if has_vector else ISA_EXTENSIONS
     if has_vector and vlen != 256:
         isa_extensions = vector_length_extensions(isa_extensions, vlen)
     if not (built if zvqdotq is None else zvqdotq):
@@ -979,14 +968,13 @@ def validate_platform_dtb(
         ):
             clocked["/".join(path)] = props.get("clock-frequency")
 
-    # Trees released before the board-specific compatible can identify their
-    # platform through Svpbmt (X3) or the RJ45 NIC and boot SPI (VCU118).
-    has_pbmt = "svpbmt" in isa
+    # Trees released before the board-specific compatible identify their
+    # platform through either an enabled RJ45 NIC or an enabled boot SPI
+    # (VCU118), or through Svpbmt without those devices (X3).
     target = f"frost,{board}".encode()
-    legacy_match = vcu118_devices if board == "vcu118" else has_pbmt
+    legacy_match = vcu118_devices if board == "vcu118" else "svpbmt" in isa
     matches_board = targets == {target} if targets else legacy_match
-    incompatible_features = has_pbmt if board == "vcu118" else vcu118_devices
-    if not matches_board or incompatible_features:
+    if not matches_board or (board == "x3" and vcu118_devices):
         label = "VCU118" if board == "vcu118" else "X3"
         raise ValueError(f"{source}: DTB platform does not match {label}")
     timebase = nodes.get(("", "cpus"), {}).get("timebase-frequency", b"")

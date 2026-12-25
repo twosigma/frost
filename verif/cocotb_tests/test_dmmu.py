@@ -38,11 +38,12 @@ XLEN_MASK = (1 << 64) - 1
 FLUSH_ALL = pack_struct(TLB_FLUSH_FIELDS, {"en": 1})
 DDR_CAPACITY_LOG2_BYTES = int(os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES", "30"))
 DDR_LIMIT = 0x8000_0000 + (1 << DDR_CAPACITY_LOG2_BYTES)
-# riscv_pkg "Svpbmt": the uncached alias of DDR sets one bit above it.
-ALIAS_BIT = 30 if DDR_CAPACITY_LOG2_BYTES <= 30 else DDR_CAPACITY_LOG2_BYTES
+# riscv_pkg "Svpbmt": the uncached alias of DDR sets one bit above it (bit 32
+# for 2 GiB, whose DDR ends at 4 GiB).
+ALIAS_BIT = 32 if DDR_CAPACITY_LOG2_BYTES == 31 else max(30, DDR_CAPACITY_LOG2_BYTES)
 ALIAS_OFFSET = 1 << ALIAS_BIT
 ALIAS_COVER_LIMIT = (
-    DDR_LIMIT if DDR_CAPACITY_LOG2_BYTES <= 30 else 1 << DDR_CAPACITY_LOG2_BYTES
+    DDR_LIMIT if DDR_CAPACITY_LOG2_BYTES <= 31 else 1 << DDR_CAPACITY_LOG2_BYTES
 )
 
 

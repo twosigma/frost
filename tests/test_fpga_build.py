@@ -5105,7 +5105,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/dts/frost_vcu118.dts").read_bytes()
         ).hexdigest()
-        == "e8c49ef57439de48daae657100a0ad4817fcc9bad00083c69cc6fbdcfc602f05"
+        == "0936b551a011186157d66a9ad44e806f29a4742dd105bb24b422b29fd4bd8bbf"
     )
     assert fpga_build.BOARD_CONFIG["vcu118"] == {
         "clock_freq": 200000000,

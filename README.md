@@ -276,7 +276,7 @@ through the configured VLEN.
 | **Svade**        | Software-managed accessed and dirty bits: an access that needs one set raises a page fault |
 | **Svinval**      | Fine-grained address-translation cache invalidation (`sinval.vma`, `sfence.w.inval`, `sfence.inval.ir`) |
 | **Svnapot**      | 64 KiB NAPOT leaf PTEs (N = 1, PPN[3:0] = 1000 at level 0): each page translates with PPN[3:0] = VA[15:12] and fills the TLBs as a 4 KiB entry; every other N encoding is a page fault |
-| **Svpbmt**       | With `menvcfg.PBMTE` enabled, PTE bits 62:61 select the memory type. Scalar NC and IO loads issue uncached at the ROB head. Interrupts and debug halts wait for an accepted IO load to retire. They can interrupt and replay an NC memory load. DDR mappings require a configured alias into the coherent DMA port. The VCU118's 2 GiB map has no alias, so NC/IO DDR mappings raise access faults and the VCU118 device tree omits `svpbmt`; device mappings are unaffected. AMO/LR/SC, `cbo.zero` and fetch on NC or IO pages are access faults |
+| **Svpbmt**       | With `menvcfg.PBMTE` enabled, PTE bits 62:61 select the memory type. Scalar NC and IO loads issue uncached at the ROB head. Interrupts and debug halts wait for an accepted IO load to retire. They can interrupt and replay an NC memory load. DDR mappings require a configured alias into the coherent DMA port. The X3 and VCU118 maps configure one, the VCU118's above 4 GiB. Device mappings need none. AMO/LR/SC, `cbo.zero` and fetch on NC or IO pages are access faults |
 | **Svvptc**       | A PTE changed from invalid to valid becomes visible to the walker within a bounded time without `sfence.vma`; an access right after the store can still take a page fault and must be retried. Every other translation-affecting change whose new value must be observed needs `sfence.vma` ([details](hw/rtl/cpu_and_mem/cpu/README.md#ordering-page-table-stores)) |
 | **Zic64b, Ziccif, Ziccrse, Ziccamoa, Zicclsm, Za64rs, Zkt, Ssccptr, Sstvecd, Sscounterenw** | RVA22 profile properties: 64-byte cache blocks, instruction fetch, LR/SC, AMOs and misaligned loads and stores in cached memory (performed in hardware by default on the X3 and VCU118), reservation sets of at most 64 bytes, data-independent latency for the Zkt instructions, page-table walks of cached memory, direct-mode `stvec`, and a writable `scounteren` bit for each counter that is not read-only zero |
 | **User Mode**    | U-mode privilege and system calls |
@@ -284,13 +284,12 @@ through the configured VLEN.
 ### Profile Strings
 
 With default feature switches, these `-march` strings name the ISA of the X3
-and of the VCU118 `--vector` build with VLEN 256 or 512. The user string holds
-on both, and the supervisor strings hold on the X3. They state what the core
-implements; a [verification target](verif/README.md#non-h-rva23-target) tracks
-their qualification on the X3. Using these profile names without experimental
-switches takes GCC 16 or Clang 20 or later. An older compiler needs the
-extensions spelled out, starting from `rv64imafdcv`, and has to recognize each
-of them.
+and of the VCU118 `--vector` build with VLEN 256 or 512. They state what the
+core implements; a [verification target](verif/README.md#non-h-rva23-target)
+tracks their qualification on the X3. Using these profile names without
+experimental switches takes GCC 16 or Clang 20 or later. An older compiler needs
+the extensions spelled out, starting from `rv64imafdcv`, and has to recognize
+each of them.
 
 The defaults include
 [`FROST_ZFBFMIN=1`, `FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1` and `FROST_VECTOR_ZVFH=1`](fpga/README.md#vector-and-floating-point-switches),
@@ -328,10 +327,8 @@ enables (`Smstateen`, `Ssstateen`). GCC 16's `rvb23s64` includes `Zfhmin`,
 `Zvbb` and `Supm` beyond the profile and GCC rejects a repeated extension, so
 the GCC string leaves those three out.
 
-RVB23S64 also includes `Svpbmt`, which needs an uncached alias of DDR. The
-VCU118's 2 GiB map has none, so the supervisor strings do not hold there. An
-alias above 4 GiB, which needs a physical address wider than 32 bits, is
-[in progress](ROADMAP.md#single-hart-performance-closure-and-profiles). The X3
+RVB23S64 also includes `Svpbmt`, which uses the uncached DDR alias on both the
+X3 and the VCU118 (above 4 GiB on the VCU118's 2 GiB map). The X3
 `--no-vector` build and the scalar VCU118 build have no vector unit and meet
 none of the strings.
 

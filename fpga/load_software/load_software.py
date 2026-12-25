@@ -210,8 +210,6 @@ BOARD_SPECIFIC_APPS = {
     "memerr_readback": CPU_ECC_READER_BOARDS,
     "x3_ecc_capture_order": CPU_ECC_READER_BOARDS,
     "nic_bench": frozenset({"vcu118"}),
-    # This test uses cacheable, NC and IO mappings of the same DDR memory.
-    "svpbmt_cmo_test": frozenset({"x3"}),
     "vec_arith_test": frozenset({"x3"}),
     "vec_bf16_test": frozenset({"x3"}),
     "vec_crypto_exec_test": frozenset({"x3"}),

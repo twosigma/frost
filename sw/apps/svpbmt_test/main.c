@@ -43,6 +43,12 @@
  * is outside the PMA map: untranslated accesses and PMA leaves there fault.
  * After PBMTE is cleared and sfence.vma executes, the same NC page faults.
  *
+ * A 2 GiB DDR build (FROST_DDR_CAPACITY_LOG2_BYTES 31) runs a shorter
+ * program: NC and IO pages of each size at both ends of the DDR window, the
+ * refused leaves that name the alias window or the addresses below it, and
+ * device mappings. It prints failing checks and a count of the passing ones,
+ * since a line per check would take most of its run time.
+ *
  * Data accesses run in M with MPRV and MPP=S, so they translate with S rights;
  * the fetch case enters S. The handler returns through an mscratch
  * continuation (cbo_mgmt_test shape).
@@ -68,9 +74,12 @@
 #ifndef SVPBMT_EXPECT_BUS_FAULT_VA
 #define SVPBMT_EXPECT_BUS_FAULT_VA 1
 #endif
-/* riscv_pkg::PbmtAliasBit: bit 30 for DDR of at most 1 GiB, else the DDR size bit. */
+/* riscv_pkg::PbmtAliasBit: bit 30 for DDR of at most 1 GiB, bit 32 for 2 GiB,
+ * else the DDR size bit. */
 #if FROST_DDR_CAPACITY_LOG2_BYTES <= 30
 #define PBMT_ALIAS_OFFSET (1ul << 30)
+#elif FROST_DDR_CAPACITY_LOG2_BYTES == 31
+#define PBMT_ALIAS_OFFSET (1ul << 32)
 #else
 #define PBMT_ALIAS_OFFSET (1ul << FROST_DDR_CAPACITY_LOG2_BYTES)
 #endif
@@ -109,10 +118,14 @@
 #define PT_L0 0x81002000ul
 #define PT_L0_BAD 0x81003000ul
 #define FRAME(n) (0x81100000ul + ((unsigned long) (n) << 12))
-#define MEGA_FRAME 0x81200000ul /* 2 MiB aligned */
+#define MEGA_FRAME 0x81200000ul    /* 2 MiB aligned */
+#define MEGA_FRAME_NC 0x81400000ul /* 2 MiB aligned */
 #define VA_4K(n) (0x00400000ul + ((unsigned long) (n) << 12))
 #define VA_MEGA 0x00600000ul
 #define VA_BAD_NONLEAF 0x00800000ul
+#define VA_MEGA_NC 0x00A00000ul
+#define VA_TOP_MEGA_NC 0x00C00000ul
+#define VA_TOP_MEGA_IO 0x00E00000ul
 
 enum {
     PG_PLAIN = 0,
@@ -123,7 +136,8 @@ enum {
     PG_BRAM_NC = 5,
     PG_U_CODE = 6,
     PG_FILL0 = 8, /* PG_FILL0 .. PG_FILL0 + 23: plain pages that refill the DTLB */
-    PG_FILLS = 24
+    PG_FILLS = 24,
+    PG_TOP = PG_FILL0 + PG_FILLS /* PG_TOP and PG_TOP + 1: the last DDR pages at 2 GiB */
 };
 
 enum kind { K_LD = 0, K_SD = 1, K_AMO = 2, K_LR = 3, K_SC = 4, K_CBOZ = 5 };
@@ -217,8 +231,16 @@ static void fetch_s(unsigned long va)
                      : "t0", "t1", "t2", "t3", "memory");
 }
 
+/* The 2 GiB program sets count_passes and prints only the failing checks. */
+static int count_passes;
+static unsigned int passes;
+
 static void report(int ok, const char *name, const char *detail)
 {
+    if (ok && count_passes) {
+        passes++;
+        return;
+    }
     uart_puts(ok ? "[PASS] " : "[FAIL] ");
     uart_puts(name);
     if (detail) {
@@ -403,6 +425,35 @@ static unsigned long user_pair(unsigned long va, unsigned long value)
     return a2;
 }
 
+/* NC and IO 1 GiB leaves over the GiB of DDR at base. The two offsets differ
+ * above the 2 MiB boundary. Both must splice VPN[1:0] into the real DDR frame
+ * before its alias bit is added. */
+static int gigapage_pairs(unsigned long base)
+{
+    int ok = 1;
+    static const unsigned long offsets[] = {0x01107018ul, 0x03107018ul};
+    for (unsigned long pbmt = PBMT_NC; pbmt <= PBMT_IO; pbmt++) {
+        root[1] = PTE_PPN(base) | RWAD | PTE_PBMT(pbmt);
+        sfence_all();
+        for (unsigned int n = 0; n < sizeof(offsets) / sizeof(offsets[0]); n++) {
+            unsigned long va = 0x40000000ul + offsets[n];
+            volatile unsigned long *pa = (volatile unsigned long *) (base + offsets[n]);
+            unsigned long value = 0x1a00000012345600ul | (pbmt << 4) | n;
+            *pa = value;
+            __asm__ volatile("fence iorw, iorw" ::: "memory");
+            ok &= expect_value("1g nc/io load", access_s(K_LD, va, 0), value);
+            access_s(K_SD, va, ~value);
+            ok &= expect_trap("1g nc/io store", K_SD, NO_TRAP, 0);
+            __asm__ volatile("fence iorw, iorw" ::: "memory");
+            ok &= expect_value("1g cached view", *pa, ~value);
+            ok &= expect_value("1g nc/io hit", access_s(K_LD, va, 0), ~value);
+        }
+    }
+    root[1] = 0;
+    sfence_all();
+    return ok;
+}
+
 static int user_and_gigapages(void)
 {
     int ok = 1;
@@ -430,28 +481,7 @@ static int user_and_gigapages(void)
         user_pair(va, value);
         ok &= expect_trap("U supervisor-page", K_LD, CAUSE_LOAD_PAGE, va);
     }
-    /* The two offsets differ above the 2 MiB boundary. Both must splice
-     * VPN[1:0] into the real DDR frame before its alias bit is added. */
-    static const unsigned long offsets[] = {0x01107018ul, 0x03107018ul};
-    for (unsigned long pbmt = PBMT_NC; pbmt <= PBMT_IO; pbmt++) {
-        root[1] = PTE_PPN(0x80000000ul) | RWAD | PTE_PBMT(pbmt);
-        sfence_all();
-        for (unsigned int n = 0; n < sizeof(offsets) / sizeof(offsets[0]); n++) {
-            unsigned long va = 0x40000000ul + offsets[n];
-            volatile unsigned long *pa = (volatile unsigned long *) (0x80000000ul + offsets[n]);
-            unsigned long value = 0x1a00000012345600ul | (pbmt << 4) | n;
-            *pa = value;
-            __asm__ volatile("fence iorw, iorw" ::: "memory");
-            ok &= expect_value("1g nc/io load", access_s(K_LD, va, 0), value);
-            access_s(K_SD, va, ~value);
-            ok &= expect_trap("1g nc/io store", K_SD, NO_TRAP, 0);
-            __asm__ volatile("fence iorw, iorw" ::: "memory");
-            ok &= expect_value("1g cached view", *pa, ~value);
-            ok &= expect_value("1g nc/io hit", access_s(K_LD, va, 0), ~value);
-        }
-    }
-    root[1] = 0;
-    sfence_all();
+    ok &= gigapage_pairs(0x80000000ul);
     return ok;
 }
 
@@ -533,38 +563,145 @@ static int alias_orders(void)
     return failed == 0;
 }
 
-/* A 2 GiB DDR aperture has no encoded alias. Device mappings keep their
- * ordinary register path with either NC or IO; MSIP is safe with MIE clear. */
-static int no_alias_map(void)
+/* The uncached alias is not in the PMA map. An untranslated access to it, and
+ * a PMA (PBMT = 0) leaf over it, are access faults; only an NC or IO leaf over
+ * DDR reaches it. */
+static int alias_outside_map(void)
 {
     int ok = 1;
+    unsigned long alias = FRAME(PG_IO) | PBMT_ALIAS_OFFSET;
+    /* M without MPRV: untranslated. */
+    g_cause = NO_TRAP;
+    g_tval = NO_TRAP;
+    __asm__ volatile("la   t0, 1f\n"
+                     "csrw mscratch, t0\n"
+                     "ld   t1, 0(%0)\n"
+                     "1:\n"
+                     :
+                     : "r"(alias)
+                     : "t0", "t1", "t2", "t3", "memory");
+    ok &= expect_trap("G bare-alias-load", K_LD, CAUSE_LOAD_ACCESS, alias);
+    g_cause = NO_TRAP;
+    g_tval = NO_TRAP;
+    __asm__ volatile("la   t0, 1f\n"
+                     "csrw mscratch, t0\n"
+                     "sd   zero, 8(%0)\n"
+                     "1:\n"
+                     :
+                     : "r"(alias)
+                     : "t0", "t1", "t2", "t3", "memory");
+    ok &= expect_trap("G bare-alias-store", K_SD, CAUSE_STORE_ACCESS, alias + 8);
+    l0[PG_FILL0] = PTE_PPN(alias) | RWAD;
+    sfence_all();
+    access_s(K_LD, VA_4K(PG_FILL0) + 0x10, 0);
+    ok &= expect_trap("G pma-leaf-alias-load", K_LD, CAUSE_LOAD_ACCESS, VA_4K(PG_FILL0) + 0x10);
+    access_s(K_SD, VA_4K(PG_FILL0) + 0x18, 1);
+    ok &= expect_trap("G pma-leaf-alias-store", K_SD, CAUSE_STORE_ACCESS, VA_4K(PG_FILL0) + 0x18);
+    l0[PG_FILL0] = PTE_PPN(FRAME(PG_FILL0)) | RWAD;
+    sfence_all();
+    return ok;
+}
+
+/* A 2 GiB DDR window ends at 4 GiB, so its uncached alias is at bit 32 and the
+ * physical width is 33. NC and IO leaves of each size reach both ends of the
+ * window and stay coherent with the cacheable views. Device mappings keep their
+ * ordinary register path with either NC or IO; MSIP is safe with MIE clear. */
+static int two_gib_map(void)
+{
+    const unsigned long top = 0x100000000ul - 0x2000ul;        /* the last two DDR pages */
+    const unsigned long top_mega = 0x100000000ul - 0x200000ul; /* the last 2 MiB leaf */
+    int ok = 1;
+    count_passes = 1;
+    passes = 0;
     csr_write(0x30A, ENVCFG_CBZE | MENVCFG_PBMTE);
     __asm__ volatile("csrw satp, %0\n sfence.vma" : : "r"(SATP_SV39 | (PT_ROOT >> 12)));
+
+    ok &= coherent_pair("2g nc", VA_4K(PG_NC), (volatile uint64_t *) FRAME(PG_NC), 0x2601ul);
+    ok &= coherent_pair("2g io", VA_4K(PG_IO), (volatile uint64_t *) FRAME(PG_IO), 0x2602ul);
+    l1[5] = PTE_PPN(MEGA_FRAME_NC) | RWAD | PTE_PBMT(PBMT_NC);
+    l1[6] = PTE_PPN(top_mega) | RWAD | PTE_PBMT(PBMT_NC);
+    l1[7] = PTE_PPN(top_mega) | RWAD | PTE_PBMT(PBMT_IO);
+    l0[PG_TOP] = PTE_PPN(top) | RWAD | PTE_PBMT(PBMT_NC);
+    l0[PG_TOP + 1] = PTE_PPN(top + 0x1000ul) | RWAD | PTE_PBMT(PBMT_IO);
+    sfence_all();
+    ok &= coherent_pair("2g nc-2m",
+                        VA_MEGA_NC + 0x1FF000,
+                        (volatile uint64_t *) (MEGA_FRAME_NC + 0x1FF000),
+                        0x2607ul);
+    ok &= coherent_pair(
+        "2g io-2m", VA_MEGA + 0x1FF000, (volatile uint64_t *) (MEGA_FRAME + 0x1FF000), 0x2603ul);
+    ok &= coherent_pair("2g top-nc-2m",
+                        VA_TOP_MEGA_NC + 0x1FC000,
+                        (volatile uint64_t *) (top_mega + 0x1FC000),
+                        0x2608ul);
+    ok &= coherent_pair("2g top-io-2m",
+                        VA_TOP_MEGA_IO + 0x1FD000,
+                        (volatile uint64_t *) (top_mega + 0x1FD000),
+                        0x2609ul);
+    ok &= coherent_pair("2g top-nc", VA_4K(PG_TOP), (volatile uint64_t *) top, 0x2604ul);
+    ok &= coherent_pair(
+        "2g top-io", VA_4K(PG_TOP + 1), (volatile uint64_t *) (top + 0x1000ul), 0x2605ul);
+    /* The last dword of DDR, through cached, IO 4 KiB and NC 2 MiB views. */
+    volatile unsigned long *last = (volatile unsigned long *) 0xFFFFFFF8ul;
+    unsigned long last_va = VA_4K(PG_TOP + 1) + 0xFF8;
+    *last = 0x2606ul;
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+    ok &= expect_value("2g last-load", access_s(K_LD, last_va, 0), 0x2606ul);
+    access_s(K_SD, last_va, ~0x2606ul);
+    ok &= expect_trap("2g last-store", K_SD, NO_TRAP, 0);
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+    ok &= expect_value("2g last-cached", *last, ~0x2606ul);
+    unsigned long last_nc_va = VA_TOP_MEGA_NC + 0x1FFFF8;
+    ok &= expect_value("2g last-nc-load", access_s(K_LD, last_nc_va, 0), ~0x2606ul);
+    access_s(K_SD, last_nc_va, 0x260Aul);
+    ok &= expect_trap("2g last-nc-store", K_SD, NO_TRAP, 0);
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+    ok &= expect_value("2g last-nc-cached", *last, 0x260Aul);
+
+    /* The PMA overrides hold on NC and IO pages over DDR. */
+    ok &= no_atomics("2g nc", VA_4K(PG_NC) + 0x40);
+    ok &= no_atomics("2g io", VA_4K(PG_IO) + 0x80);
+    ok &= no_atomics("2g nc-2m", VA_MEGA_NC + 0x3100);
+    ok &= no_atomics("2g io-2m", VA_MEGA + 0x3100);
+    fetch_s(VA_4K(PG_NC_EXEC));
+    ok &= expect_trap("2g fetch", -1, CAUSE_FETCH_ACCESS, VA_4K(PG_NC_EXEC));
     for (unsigned long pg = PG_NC; pg <= PG_IO; pg++) {
-        unsigned long va = VA_4K(pg) + 0x18;
+        fetch_s(VA_4K(pg));
+        ok &= expect_trap("2g nonexec-fetch", -1, CAUSE_FETCH_PAGE, VA_4K(pg));
+    }
+
+    /* U-mode NC and IO pages, and 1 GiB leaves over each GiB of DDR. */
+    ok &= user_and_gigapages();
+    ok &= gigapage_pairs(0xC0000000ul);
+
+    ok &= alias_outside_map();
+
+    /* An NC or IO leaf that names the alias window is refused after the page
+     * permissions. */
+    for (unsigned long pg = PG_NC; pg <= PG_IO; pg++) {
+        unsigned long va = VA_4K(PG_FILL0) + 0x18;
+        unsigned long leaf = PTE_PPN(FRAME(pg) | PBMT_ALIAS_OFFSET) | PTE_PBMT(pg);
+        l0[PG_FILL0] = leaf | RWAD;
+        sfence_all();
         access_s(K_LD, va, 0);
-        ok &= expect_trap("2g ddr-load", K_LD, CAUSE_LOAD_ACCESS, va);
+        ok &= expect_trap("2g window-leaf-load", K_LD, CAUSE_LOAD_ACCESS, va);
         access_s(K_SD, va, 7);
-        ok &= expect_trap("2g ddr-store", K_SD, CAUSE_STORE_ACCESS, va);
-        /* Page permissions take precedence over the missing-alias PMA. */
-        l0[pg] = PTE_PPN(FRAME(pg)) | RWAD | PTE_PBMT(pg) | PTE_U;
+        ok &= expect_trap("2g window-leaf-store", K_SD, CAUSE_STORE_ACCESS, va);
+        l0[PG_FILL0] = leaf | RWAD | PTE_U;
         sfence_all();
         access_s(K_LD, va, 0);
         ok &= expect_trap("2g user-load", K_LD, CAUSE_LOAD_PAGE, va);
         access_s(K_SD, va, 7);
         ok &= expect_trap("2g user-store", K_SD, CAUSE_STORE_PAGE, va);
-        l0[pg] = PTE_PPN(FRAME(pg)) | (RWAD & ~PTE_W) | PTE_PBMT(pg);
+        l0[PG_FILL0] = leaf | (RWAD & ~PTE_W);
         sfence_all();
         access_s(K_SD, va, 7);
         ok &= expect_trap("2g readonly-store", K_SD, CAUSE_STORE_PAGE, va);
-        l0[pg] = PTE_PPN(FRAME(pg)) | (RWAD & ~PTE_D) | PTE_PBMT(pg);
+        l0[PG_FILL0] = leaf | (RWAD & ~PTE_D);
         sfence_all();
         access_s(K_SD, va, 7);
         ok &= expect_trap("2g dirty-clear", K_SD, CAUSE_STORE_PAGE, va);
-        fetch_s(VA_4K(pg));
-        ok &= expect_trap("2g nonexec-fetch", -1, CAUSE_FETCH_PAGE, VA_4K(pg));
-        l0[pg] = PTE_PPN(FRAME(pg)) | RWAD | PTE_PBMT(pg);
-        sfence_all();
+
         l0[PG_FILL0] = PTE_PPN(0x40010000ul) | RWAD | PTE_PBMT(pg);
         sfence_all();
         unsigned long device_va = VA_4K(PG_FILL0);
@@ -575,13 +712,15 @@ static int no_alias_map(void)
         ok &= expect_trap("2g device-clear", K_SD, NO_TRAP, NO_TRAP);
         ok &= expect_value("2g device-read-zero", access_s(K_LD, device_va, 0), 0);
     }
-    unsigned long va = VA_MEGA + 0x1230;
-    access_s(K_LD, va, 0);
-    ok &= expect_trap("2g superpage-load", K_LD, CAUSE_LOAD_ACCESS, va);
-    access_s(K_SD, va, 9);
-    ok &= expect_trap("2g superpage-store", K_SD, CAUSE_STORE_ACCESS, va);
-    fetch_s(VA_4K(PG_NC_EXEC));
-    ok &= expect_trap("2g fetch", -1, CAUSE_FETCH_ACCESS, VA_4K(PG_NC_EXEC));
+    /* The addresses between DDR and the alias window are outside the map. */
+    unsigned long hole_va = VA_4K(PG_FILL0) + 0x20;
+    l0[PG_FILL0] = PTE_PPN(0x100000000ul) | RWAD | PTE_PBMT(PBMT_NC);
+    sfence_all();
+    access_s(K_LD, hole_va, 0);
+    ok &= expect_trap("2g hole-load", K_LD, CAUSE_LOAD_ACCESS, hole_va);
+    access_s(K_SD, hole_va, 7);
+    ok &= expect_trap("2g hole-store", K_SD, CAUSE_STORE_ACCESS, hole_va);
+    uart_printf("2g: %u checks passed\r\n", passes);
     return ok;
 }
 
@@ -623,7 +762,7 @@ int main(void)
     csr_write(medeleg, 0);
     build_tables();
     if (FROST_DDR_CAPACITY_LOG2_BYTES == 31) {
-        ok = no_alias_map();
+        ok = two_gib_map();
         goto done;
     }
     if (SVPBMT_BUS_ERRORS) {
@@ -736,42 +875,8 @@ int main(void)
         ok &= f_ok;
     }
 
-    /* G: the uncached alias is not in the PMA map. An untranslated access to
-     * it, and a PMA (PBMT = 0) leaf over it, are access faults; only an NC or
-     * IO leaf over DDR reaches it. */
-    {
-        unsigned long alias = FRAME(PG_IO) | PBMT_ALIAS_OFFSET;
-        /* M without MPRV: untranslated. */
-        g_cause = NO_TRAP;
-        g_tval = NO_TRAP;
-        __asm__ volatile("la   t0, 1f\n"
-                         "csrw mscratch, t0\n"
-                         "ld   t1, 0(%0)\n"
-                         "1:\n"
-                         :
-                         : "r"(alias)
-                         : "t0", "t1", "t2", "t3", "memory");
-        ok &= expect_trap("G bare-alias-load", K_LD, CAUSE_LOAD_ACCESS, alias);
-        g_cause = NO_TRAP;
-        g_tval = NO_TRAP;
-        __asm__ volatile("la   t0, 1f\n"
-                         "csrw mscratch, t0\n"
-                         "sd   zero, 8(%0)\n"
-                         "1:\n"
-                         :
-                         : "r"(alias)
-                         : "t0", "t1", "t2", "t3", "memory");
-        ok &= expect_trap("G bare-alias-store", K_SD, CAUSE_STORE_ACCESS, alias + 8);
-        l0[PG_FILL0] = PTE_PPN(alias) | RWAD;
-        sfence_all();
-        access_s(K_LD, VA_4K(PG_FILL0) + 0x10, 0);
-        ok &= expect_trap("G pma-leaf-alias-load", K_LD, CAUSE_LOAD_ACCESS, VA_4K(PG_FILL0) + 0x10);
-        access_s(K_SD, VA_4K(PG_FILL0) + 0x18, 1);
-        ok &=
-            expect_trap("G pma-leaf-alias-store", K_SD, CAUSE_STORE_ACCESS, VA_4K(PG_FILL0) + 0x18);
-        l0[PG_FILL0] = PTE_PPN(FRAME(PG_FILL0)) | RWAD;
-        sfence_all();
-    }
+    /* G: only an NC or IO leaf over DDR reaches the uncached alias. */
+    ok &= alias_outside_map();
 
     /* H: clearing PBMTE and executing sfence.vma makes the NC page fault
      * again (the TLBs held its translation). */

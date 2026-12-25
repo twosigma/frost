@@ -1,0 +1,5 @@
+{
+  "local-ptw-pbmt-alias-2g": {
+    "description": "Longest of three completed pytest call durations for the 2 GiB alias proof on 2026-12-24, measured serially with SBY v0.70 and Yosys 0.70. The memory peak is that task's exact container memory.peak in one solo run of the pinned image (a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78) with tests/ci_parallel.py formal --workers 1 --memory-records, plus 10%."
+  }
+}

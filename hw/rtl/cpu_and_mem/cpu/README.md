@@ -1067,11 +1067,12 @@ page fault, and with it set PBMT 3 in a leaf and any nonzero PBMT in a non-leaf 
 page faults, as are bits 60:54. An NC or IO leaf over
 cached DDR answers the PPN of the uncached alias of DDR after any Svnapot
 PPN substitution (riscv_pkg "Svpbmt":
-bit 30 for 1 GiB of DDR, bit c for a 2^c-byte window of c >= 32, which
-leaves its top 2 GiB without an alias and makes an NC or IO leaf there an
-access fault). DDR windows below 1 GiB and the 2 GiB window (including the
-VCU118 map) and custom maps disable the alias. The walker refuses an NC or
-IO leaf if any part overlaps DDR without an alias or the alias window itself.
+bit 30 for 1 GiB of DDR, bit 32 for the 2 GiB window of the VCU118 map,
+and bit c for a 2^c-byte window of c >= 32, which leaves its top 2 GiB
+without an alias and makes an NC or IO leaf there an access fault). DDR
+windows below 1 GiB and custom maps disable the alias. The walker refuses an
+NC or IO leaf if any part overlaps DDR without an alias, the alias window
+itself or, at 2 GiB, the addresses between DDR and the window.
 This includes a 2 MiB or 1 GiB superpage beginning below a relocated DDR
 window, since a single TLB entry would authorize every page in the leaf.
 Svnapot still installs only the requested 4 KiB page. Page-permission faults
@@ -1130,9 +1131,8 @@ chapter permits). The walk cache holds only pointers, whose PBMT field must be
 zero.
 
 With the misaligned-access engine, a misaligned load or store to a permitted
-NC/IO DDR page raises an access fault (cause 5 or 7). The X3 has an uncached
-DDR alias. The VCU118's 2 GiB map has no alias, so aligned NC/IO DDR accesses
-also raise access faults. Misaligned NC/IO accesses to low BRAM or mapped
+NC/IO DDR page raises an access fault (cause 5 or 7). The X3 and VCU118 maps
+have an uncached DDR alias. Misaligned NC/IO accesses to low BRAM or mapped
 device registers raise an address-misaligned exception (cause 4 or 6). Vector
 loads and stores follow the same NC/IO rules per element.
 Without the engine, otherwise permitted scalar NC/IO loads and stores trap
@@ -2458,7 +2458,8 @@ retirement.
 ### Target region limit
 
 The BTB stores the low `PhysAddrBits` bits of each target (32 bits at the
-default 1 GiB DDR aperture, scaling with larger memory maps) and takes the
+default 1 GiB DDR aperture, 33 with 2 GiB or 4 GiB, and wider from 8 GiB up)
+and takes the
 upper bits from the branch's own PC, so a stored target is usable only if the
 branch and its target share a `2^PhysAddrBits`-byte region (4 GiB by default).
 Training with a target in another region invalidates the entry, so the BTB

@@ -23,9 +23,10 @@ module ptw_pbmt_alias_ref #(
   localparam int unsigned PpnLsb = riscv_pkg::Sv39PageOffsetBits;
   localparam int unsigned PpnMsb = PpnLsb + riscv_pkg::PtePpnBits - 1;
   localparam int unsigned VpnFieldBits = riscv_pkg::Sv39VpnFieldBits;
-  // An NC or IO leaf may not overlap DDR without an alias or the alias window,
-  // which starts where DDR ends. Without an alias that is all of DDR. The
-  // bounds do not use PbmtFaultLimit, so a wrong value of it fails.
+  // An NC or IO leaf may not overlap DDR without an alias, the alias window or,
+  // at 2 GiB, the addresses between DDR and the window. Without an alias that is
+  // all of DDR. The bounds do not use PbmtFaultLimit, so a wrong value of it
+  // fails.
   localparam logic [riscv_pkg::XLEN-1:0] RefusedBase =
       ExpectAlias ? riscv_pkg::PbmtAliasCoverLimit : riscv_pkg::DdrBase;
   localparam logic [riscv_pkg::XLEN-1:0] RefusedEnd =

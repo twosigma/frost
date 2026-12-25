@@ -38,7 +38,9 @@ XLEN_MASK = (1 << 64) - 1
 VPN_MASK = (1 << 27) - 1
 PPN_MASK = (1 << 44) - 1
 DDR_CAPACITY_LOG2_BYTES = int(os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES", "30"))
-PHYS_BITS = max(32, DDR_CAPACITY_LOG2_BYTES + 1)
+# riscv_pkg::PbmtAliasBit, and PhysAddrBits, which holds the alias window.
+ALIAS_BIT = 32 if DDR_CAPACITY_LOG2_BYTES == 31 else max(30, DDR_CAPACITY_LOG2_BYTES)
+PHYS_BITS = max(32, DDR_CAPACITY_LOG2_BYTES + 1, ALIAS_BIT + 1)
 PHYS_MASK = (1 << PHYS_BITS) - 1
 PHYS_PPN_BITS = PHYS_BITS - 12
 DDR_LIMIT = 0x8000_0000 + (1 << DDR_CAPACITY_LOG2_BYTES)
@@ -340,9 +342,7 @@ async def test_pbmt_pages_refuse_fetch(dut: Any) -> None:
     2 MiB IO superpage all refuse; a PMA leaf of the same frame fetches.
     """
     await _setup(dut)
-    alias = (
-        1 << (30 if DDR_CAPACITY_LOG2_BYTES <= 30 else DDR_CAPACITY_LOG2_BYTES)
-    ) >> 12
+    alias = (1 << ALIAS_BIT) >> 12
     cases = (
         (0x0000_6040, Leaf(vpn=0x6, ppn=0x80123 | alias, pbmt=1)),
         (0x0000_7080, Leaf(vpn=0x7, ppn=0x80124 | alias, pbmt=2)),

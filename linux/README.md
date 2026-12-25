@@ -256,8 +256,6 @@ as `gcm_base(ctr-aes-lib,ghash-lib)` through `tcrypt mode=35`),
 self-test set for the running kernel release (supporting both Linux 6.12's
 `arch/riscv/crypto` modules and Linux 7.3's `lib/crypto` drivers). The default
 VCU118 device tree describes its scalar configuration.
-Both the default and `--vector` VCU118 device trees omit `svpbmt` because the
-VCU118's 2 GiB DDR map has no uncached alias.
 
 The packed byte dot products have two draft names for the same encodings.
 The current draft calls the extension Zvdot4a8i, with `vdot4a*` mnemonics. Its
@@ -317,15 +315,14 @@ response. Interrupts and debug halts wait for an accepted IO load to
 retire. An interrupted NC memory load can replay on return.
 The [CPU memory-type description](../hw/rtl/cpu_and_mem/cpu/README.md)
 details the ordering for each physical address range.
-A 2 GiB DDR aperture has no
-alias in the current physical map and rejects those DDR mappings, so the VCU118
-device tree omits `svpbmt` and OpenSBI leaves `menvcfg.PBMTE` clear on the
-VCU118. For wider
-apertures, the top 2 GiB also has no alias. Switching between cacheable and
-uncached views requires `fence iorw, iorw; cbo.flush; fence iorw, iorw` for the
-location. The NIC's `dma-coherent` property keeps its normal DMA buffers
-cacheable; its IO register mappings exercise PBMT without using the DDR alias.
-On the X3, `/proc/cpuinfo` lists `svpbmt` in its `isa` line.
+The VCU118's alias lies above 4 GiB
+([VCU118 memory map](../boards/vcu118/README.md#memory-and-reset)). For
+apertures of 4 GiB and larger, the top 2 GiB has no alias. Switching between
+cacheable and uncached views requires
+`fence iorw, iorw; cbo.flush; fence iorw, iorw` for the location. The NIC's
+`dma-coherent` property keeps its normal DMA buffers cacheable; its IO
+register mappings exercise PBMT without using the DDR alias. On the X3 and
+VCU118, `/proc/cpuinfo` lists `svpbmt` in its `isa` line.
 
 Ssnpm: the DTB lists `ssnpm`, and the pinned Debian `trixie-backports` 7.3
 kernel enables `CONFIG_RISCV_ISA_SUPM`, offering user pointer masking (Supm):
@@ -617,12 +614,12 @@ A supplied DTB must describe a single enabled memory bank starting at
 `0x80000000`, within the selected board or simulator capacity. Its usable
 size bounds the packed images. The packer checks the board compatible
 (`frost,x3` or `frost,vcu118`), enabled hart 0's vector ISA, and the timer and
-peripheral clocks. Older trees can identify X3 through Svpbmt or VCU118
-through its RJ45 or boot SPI node. The chosen initrd range must match the
-packed initrd exactly and be absent for a boot without one. The loader uses
-the DTB address passed by the staged BRAM shim to validate prebuilt images.
-Regenerate prebuilt images after changing the board, memory size or payload.
-The packer rejects OpenSBI heap-size overrides.
+peripheral clocks. A tree without a board compatible identifies VCU118 through
+its RJ45 or boot SPI node, and X3 through Svpbmt without those nodes. The
+chosen initrd range must match the packed initrd exactly and be absent for a
+boot without one. The loader uses the DTB address passed by the staged BRAM
+shim to validate prebuilt images. Regenerate prebuilt images after changing the
+board, memory size or payload. The packer rejects OpenSBI heap-size overrides.
 
 For custom raw inputs to `frost_boot_image.py`, supply
 `--payload-footprint` and `--firmware-footprint` in bytes if the live spans

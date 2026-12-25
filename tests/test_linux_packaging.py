@@ -562,12 +562,11 @@ def test_vcu118_device_tree_isa_matches_the_boot_packer() -> None:
 
     On the VCU118, OpenSBI reads the flash DTB compiled from this source and
     sets menvcfg.CBZE when it lists zicboz; Linux patches clear_page to cbo.zero
-    when the DTB it boots lists zicboz with riscv,cboz-block-size. Both VCU118
-    trees omit svpbmt because the 2 GiB DDR map has no uncached alias.
+    when the DTB it boots lists zicboz with riscv,cboz-block-size. The trees
+    list svpbmt, whose NC and IO mappings of DDR use the alias above 4 GiB.
     """
     packer = _load_module(SBI_PACKER)
-    assert "svpbmt" not in packer.VCU118_ISA_EXTENSIONS
-    assert "svpbmt" not in packer.VCU118_ISA_STRING
+    assert "svpbmt" in packer.ISA_EXTENSIONS
     for dts in (
         (REPO_ROOT / "boards" / "vcu118" / "dts" / "frost_vcu118.dts").read_text(),
         packer.gen_dts(
@@ -596,11 +595,8 @@ def test_vcu118_device_tree_isa_matches_the_boot_packer() -> None:
             int(prefetch_block[1]) == packer.CBOP_BLOCK_BYTES == packer.CBOZ_BLOCK_BYTES
         )
         assert base[1] == packer.ISA_BASE
-        assert isa[1] == packer.VCU118_ISA_STRING
-        assert (
-            tuple(re.findall(r'"([^"]+)"', extensions[1]))
-            == packer.VCU118_ISA_EXTENSIONS
-        )
+        assert isa[1] == packer.ISA_STRING
+        assert tuple(re.findall(r'"([^"]+)"', extensions[1])) == packer.ISA_EXTENSIONS
         rtl = (REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv").read_text()
         rtl_block = re.search(
             r"localparam int unsigned CboZeroBlockBytes = (\d+);", rtl
@@ -663,8 +659,8 @@ def test_vector_device_tree_matches_board(board: str, tmp_path: Path) -> None:
     expected = {"v", *expected_zv}
     assert vector == (expected if board == "x3" else set())
     assert not ({"zvks", "zvksc", "zvksed", "zvksg", "zvksh"} & set(extensions))
-    assert ("svpbmt" in extensions) == (board == "x3")
-    assert ("_svpbmt" in properties["riscv,isa"]) == (board == "x3")
+    assert "svpbmt" in extensions
+    assert "_svpbmt" in properties["riscv,isa"]
     first_supervisor = next(
         i for i, ext in enumerate(extensions) if ext.startswith("s")
     )
@@ -1111,12 +1107,12 @@ def test_vcu118_vector_device_tree_names_zvl_up_to_vlen(vlen: int) -> None:
     plain = [ext for ext in isa.split("_") if not re.fullmatch(r"zvl\d+b", ext)]
     base = [
         ext
-        for ext in packer.VCU118_VECTOR_ISA_STRING.split("_")
+        for ext in packer.X3_ISA_STRING.split("_")
         if not re.fullmatch(r"zvl\d+b", ext)
     ]
     assert plain == base
     if vlen == 256:
-        assert isa == packer.VCU118_VECTOR_ISA_STRING
+        assert isa == packer.X3_ISA_STRING
 
 
 @pytest.mark.parametrize(
@@ -1201,6 +1197,35 @@ def test_packer_validates_vlen_with_custom_dtb(tmp_path: Path) -> None:
         packer.main(
             [*common, "--dtb", str(dtb_scalar), "--out", str(tmp_path / "out_scalar")]
         )
+
+
+@pytest.mark.parametrize("board,other", [("x3", "vcu118"), ("vcu118", "x3")])
+def test_dtb_without_board_compatible_names_one_platform(
+    tmp_path: Path, board: str, other: str
+) -> None:
+    """Without a board compatible, VCU118 devices, or else Svpbmt, name the board."""
+    packer = _load_module(SBI_PACKER)
+    clock = 162_500_000
+    tree = packer.gen_dts(
+        clk_hz=clock, initrd_range=None, bootargs="", model="t", board=board
+    ).replace(f'"frost,{board}", ', "")
+    assert f"frost,{board}" not in tree and "svpbmt" in tree
+    dtb = packer.compile_dtb(tree, tmp_path, "dtc")
+
+    def check(platform: str) -> None:
+        packer.validate_platform_dtb(
+            dtb,
+            board=platform,
+            vector=board == "x3",
+            vlen=256,
+            clk_hz=clock,
+            mem_limit=packer.MEM_SIZE,
+            source="t.dtb",
+        )
+
+    check(board)
+    with pytest.raises(ValueError, match="DTB platform does not match"):
+        check(other)
 
 
 @pytest.mark.parametrize("problem", ["board", "timebase", "nic-clock"])
@@ -1460,9 +1485,6 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
     """Opt-in VCU118 vector trees advertise V and the implemented Zv extensions."""
     packer = _load_module(SBI_PACKER)
 
-    assert packer.VCU118_VECTOR_ISA_EXTENSIONS == tuple(
-        ext for ext in packer.X3_ISA_EXTENSIONS if ext != "svpbmt"
-    )
     unimplemented_zv = {
         "zvks",
         "zvksc",
@@ -1472,11 +1494,11 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
     }
 
     def assert_vcu118_vector_isa(isa_str: str, ext_tokens: tuple[str, ...]) -> None:
-        assert isa_str == packer.VCU118_VECTOR_ISA_STRING
-        assert ext_tokens == packer.VCU118_VECTOR_ISA_EXTENSIONS
+        assert isa_str == packer.X3_ISA_STRING
+        assert ext_tokens == packer.X3_ISA_EXTENSIONS
         assert "v" in ext_tokens
-        assert "svpbmt" not in ext_tokens
-        assert "_svpbmt" not in isa_str
+        assert "svpbmt" in ext_tokens
+        assert "_svpbmt" in isa_str
         zv_slice = tuple(ext for ext in ext_tokens if ext.startswith("zv"))
         assert zv_slice == packer.X3_VECTOR_EXTENSIONS
         assert len(zv_slice) == 26
@@ -1729,22 +1751,11 @@ def test_advertised_isa_lists_agree() -> None:
     assert packer.ISA_BASE == "rv64i"
     assert len(packer.ISA_EXTENSIONS) == len(set(packer.ISA_EXTENSIONS))
     assert len(packer.X3_ISA_EXTENSIONS) == len(set(packer.X3_ISA_EXTENSIONS))
-    assert len(packer.VCU118_ISA_EXTENSIONS) == len(set(packer.VCU118_ISA_EXTENSIONS))
-    assert len(packer.VCU118_VECTOR_ISA_EXTENSIONS) == len(
-        set(packer.VCU118_VECTOR_ISA_EXTENSIONS)
-    )
-    assert packer.VCU118_VECTOR_ISA_EXTENSIONS == tuple(
-        ext for ext in packer.X3_ISA_EXTENSIONS if ext != "svpbmt"
-    )
     assert "svpbmt" in packer.ISA_EXTENSIONS and "svpbmt" in packer.X3_ISA_EXTENSIONS
-    assert "svpbmt" not in packer.VCU118_ISA_EXTENSIONS
-    assert "svpbmt" not in packer.VCU118_VECTOR_ISA_EXTENSIONS
 
     for isa_str, isa_exts in (
         (packer.ISA_STRING, packer.ISA_EXTENSIONS),
         (packer.X3_ISA_STRING, packer.X3_ISA_EXTENSIONS),
-        (packer.VCU118_ISA_STRING, packer.VCU118_ISA_EXTENSIONS),
-        (packer.VCU118_VECTOR_ISA_STRING, packer.VCU118_VECTOR_ISA_EXTENSIONS),
     ):
         head, *multi_tokens = isa_str.split("_")
         assert head.startswith("rv64")
@@ -1794,15 +1805,12 @@ def test_advertised_isa_lists_agree() -> None:
         isa = re.search(r'riscv,isa = "([^"]+)";', dts)
         ext_prop = re.search(r"riscv,isa-extensions = (.*?);", dts, re.S)
         mmu_prop = re.search(r'mmu-type = "([^"]+)";', dts)
-        if dts_label == "x3":
+        if dts_label == "x3" or dts_label.startswith("vcu118-vector"):
             expected_isa = packer.X3_ISA_STRING
             expected_extensions = packer.X3_ISA_EXTENSIONS
-        elif dts_label.startswith("vcu118-vector"):
-            expected_isa = packer.VCU118_VECTOR_ISA_STRING
-            expected_extensions = packer.VCU118_VECTOR_ISA_EXTENSIONS
         else:
-            expected_isa = packer.VCU118_ISA_STRING
-            expected_extensions = packer.VCU118_ISA_EXTENSIONS
+            expected_isa = packer.ISA_STRING
+            expected_extensions = packer.ISA_EXTENSIONS
         assert base is not None and base[1] == packer.ISA_BASE, dts_label
         assert isa is not None and isa[1] == expected_isa, dts_label
         assert ext_prop is not None, dts_label
@@ -1837,9 +1845,7 @@ def test_advertised_isa_lists_agree() -> None:
         "linux_packaging_fpga_build", REPO_ROOT / "fpga" / "build" / "build.py"
     )
     advertised_vcu118_vlens = tuple(
-        max_zvl(
-            packer.vector_length_extensions(packer.VCU118_VECTOR_ISA_EXTENSIONS, vlen)
-        )
+        max_zvl(packer.vector_length_extensions(packer.X3_ISA_EXTENSIONS, vlen))
         for vlen in loader.SUPPORTED_VECTOR_VLENS
     )
 
@@ -1873,7 +1879,7 @@ def test_advertised_isa_lists_agree() -> None:
                 assert readme_vlens == loader.SUPPORTED_VECTOR_VLENS
                 assert readme_vlens == fpga_build.VECTOR_VLENS
                 readme_default = int(vcu118_widths[2])
-                assert readme_default == max_zvl(packer.VCU118_VECTOR_ISA_EXTENSIONS)
+                assert readme_default == max_zvl(packer.X3_ISA_EXTENSIONS)
                 assert readme_default == fpga_build.VCU118_VECTOR_VLEN
                 readme_exts.add("v")
                 readme_exts.update(x3_v_implied)
@@ -1893,8 +1899,6 @@ def test_advertised_isa_lists_agree() -> None:
     assert readme_exts - readme_non_dt_exts == x3_advertised
     assert "ssnpm" in advertised
     assert "ssnpm" in x3_advertised
-    assert "ssnpm" in packer.VCU118_ISA_EXTENSIONS
-    assert "ssnpm" in packer.VCU118_VECTOR_ISA_EXTENSIONS
     debian_kernel = _load_module(DEBIAN_KERNEL)
     assert "CONFIG_RISCV_ISA_SUPM" in debian_kernel.REQUIRED_KERNEL_CONFIG
 
@@ -1934,7 +1938,6 @@ def test_advertised_isa_lists_agree() -> None:
     ):
         assert zv_ext in linux_isa_section
         assert zv_ext.lower() in x3_advertised
-        assert zv_ext.lower() in packer.VCU118_VECTOR_ISA_EXTENSIONS
     vcu118_readme = (REPO_ROOT / "boards" / "vcu118" / "README.md").read_text()
     for zv_token in packer.X3_VECTOR_EXTENSIONS:
         assert zv_token.capitalize() in vcu118_readme

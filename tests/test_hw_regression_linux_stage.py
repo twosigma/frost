@@ -2642,7 +2642,7 @@ def test_default_stages_match_board(board: str, board_apps: list[str]) -> None:
         "store_fill_bench",
         "strings_test",
         "sum_toggle_test",
-        *(["svpbmt_cmo_test"] if board == "x3" else []),
+        "svpbmt_cmo_test",
         "sysreset_test",
         "tick_torture",
         *(["tomasulo_perf"] if board == "x3" else []),
@@ -2865,7 +2865,6 @@ def test_selected_stage_helper_accepts_the_board(
         ("vcu118", "memerr_readback"),
         ("x3", "x3_ecc_capture_order"),
         ("vcu118", "x3_ecc_capture_order"),
-        ("vcu118", "svpbmt_cmo_test"),
         ("vcu118", "bpred_probe"),
     ],
 )
