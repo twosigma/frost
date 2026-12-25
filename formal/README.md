@@ -5255,7 +5255,7 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_int_lane_opt_equiv` — All three integer lane output ports after fill, including default rotate and narrow packing.
 - `vec_mask_bit_equiv` — One-bit scans, iota and ID versus the general SEW64 mask unit, including reseed and full length.
 - `vec_aes_group_equiv` — AES substitution, schedule, column transforms and four-stage ownership for every round encoding.
-- `vec_ghash_karatsuba_equiv` — Full carry-less products, Karatsuba before folding and both five-stage return streams.
+- `vec_ghash_karatsuba_equiv` — Full carry-less products, Karatsuba before folding and both four- and five-stage return streams.
 - `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results.
 - `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO.
 - `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, general and executor lanes, both VRF latencies and complete vector engine writeback.

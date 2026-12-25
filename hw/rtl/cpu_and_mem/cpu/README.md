@@ -2080,9 +2080,11 @@ schedule's two dependent word pairs, take four fixed cycles.
 element for carry-less multiplication. It captures the first scalar AES key
 group once, including after a restart. Each read carries its destination and
 slice through operand extraction, the arithmetic pipeline and byte-enabled
-writeback. Including the arithmetic input registers, SHA-2 and GHASH take
-five stages. Carry-less multiply shares GHASH's prep and output registers.
-AES takes four stages plus one delay register to align all four results. Two adjacent instructions
+writeback. Because `vec_crypto_exec` already registers the launch operands,
+it instantiates `vec_sha2_group` and `vec_ghash_shared` with `REG_INPUT=0`
+(their standalone default `REG_INPUT=1` keeps an extra input stage), so all
+four integrated arithmetic paths take four stages after launch without an
+extra AES delay register. Two adjacent instructions
 can share the [crypto pipeline](vector/README.md#crypto-groups) when the
 issue queue checks their layout and dependencies. SHA-512 at VLEN 128
 captures both source halves before writing either destination register.

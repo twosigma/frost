@@ -26,9 +26,10 @@ FORMAL = ROOT / "formal"
 VECTOR = ROOT / "hw/rtl/cpu_and_mem/cpu/vector"
 
 # SHA256 over the pre-area-reduction reference originals with whitespace
-# stripped (including the same-source packed-mask fix in gold_vec_int_exec.sv
-# and the unsigned byte-index fixes in gold_vec_int_exec.sv and
-# gold_vec_engine.sv). CI can check these even in a shallow checkout.
+# stripped (including the same-source packed-mask fix in gold_vec_int_exec.sv,
+# the unsigned byte-index fixes in gold_vec_int_exec.sv and gold_vec_engine.sv,
+# and the four-stage crypto core pipeline sync in gold_vec_crypto_exec.sv and
+# gold_vec_ghash_group.sv). CI can check these even in a shallow checkout.
 ORIGINALS = {
     "fp_div_unit": "f5572a9f347d0ad50ff9d13c3d3e83d0719d284816e14b00d9c036cb3b0f3fe5",
     "fp_engine": "17b88ee2c6c457a6d49cb4bc481b04cce97e4a4a2c8f88f196c415930d5df7b0",
@@ -36,12 +37,12 @@ ORIGINALS = {
     "fp_shim": "d763cbea27f403ea3df49d6a20a4b5e68961b88d996ccbba69d43f1f14dd1cc6",
     "vec_aes_group": "9696c4582f8b447e413d6df19cf47916c91cea81ac9af08a635e2238927f4522",
     "vec_clmul_lane": "206ce1a012379b6b2edae95b57ee1880d34acddae98ede33bdb5e09b30da5efc",
-    "vec_crypto_exec": "35e370fad9dd97b61390e10fde8113376b56218e23f3782534612eeb09990408",
+    "vec_crypto_exec": "e388c65c7d26f3516d60ab24b95e72d01b514ead85d7a65a118413cd18316eb9",
     "vec_engine": "15aa4116b1920364a3c29410eb105dd095cb8c4aeb73b21279d0b73454d8c804",
     "vec_fd_fma": "ff0436ea8eaee3c078f07e0271c893bc83bd660597877a2da820324905be8e11",
     "vec_fp_exec": "5db63802e7ce57ce5bf399ccccd72a20493e9b3641beaa0875930fddaf0dee07",
     "vec_fp_lane": "e903fd44b2491cd1100138960477bf4ce5ba2da9064560b035082f58263ed8a4",
-    "vec_ghash_group": "f88379f196f781527a45dce8e36a93cebfd6a25ce809451d6198f1f5b8f1c718",
+    "vec_ghash_group": "4f340b5a27858aea91114da0f4f07b0c02d8dd39373588a6020250c053d57e62",
     "vec_int_exec": "891a2f22705c97e2f6ab4936b16a1c404e3654b98ed08915e64e215ccb38ac2c",
     "vec_int_lane": "2e6bd624c5ffec73d20a1e301adb179def9588c52dde9d5f52c1db16cc22a7e0",
     "vec_ordered_sum": "0138012f5b87b251b9b02e3adef4de3feefb07e71483f55415c5f03316e97c2c",

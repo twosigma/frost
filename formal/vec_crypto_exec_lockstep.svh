@@ -37,7 +37,7 @@
 wire cr_aes_ret_eq = gold.av && dut.av;
 wire cr_sha_ret_eq = gold.sv && dut.sv;
 wire cr_gh_ret_eq = gold.gv && dut.gv;
-wire cr_cl_ret_eq = gold.carry_delay_valid_q && dut.cv5;
+wire cr_cl_ret_eq = gold.carry_valid_q && dut.cv4;
 
 (* keep *) wire [127:0] cr_aes_gold = eng_aes_val;
 (* keep *) wire [127:0] cr_aes_dut = cr_aes_ret_eq ? eng_aes_val : eng_aes_other;
@@ -56,64 +56,51 @@ wire cr_grp_eq = gold.read_valid_q[1] && dut.read_valid_q[1];
 // 2. One-frame lockstep and leaf/boundary assertions
 // ---------------------------------------------------------------------------
 wire [1:0] cst = gold.state;
-wire [4:0] g_aes_v = {
-  gold.aes_valid_q,
-  gold.u_aes.o_valid,
-  gold.u_aes.s2_valid,
-  gold.u_aes.s1_valid,
-  gold.u_aes.s0_valid
+wire [3:0] g_aes_v = {
+  gold.u_aes.o_valid, gold.u_aes.s2_valid, gold.u_aes.s1_valid, gold.u_aes.s0_valid
 };
-wire [4:0] d_aes_v = {
-  dut.aes_valid_q, dut.u_aes.o_valid, dut.u_aes.s2_valid, dut.u_aes.s1_valid, dut.u_aes.s0_valid
+wire [3:0] d_aes_v = {
+  dut.u_aes.o_valid, dut.u_aes.s2_valid, dut.u_aes.s1_valid, dut.u_aes.s0_valid
 };
-wire [4:0] g_sha_v = {
-  gold.u_sha.o_valid,
-  gold.u_sha.s3_valid,
-  gold.u_sha.s2_valid,
-  gold.u_sha.s1_valid,
-  gold.u_sha.s0_valid
+wire [3:0] g_sha_v = {
+  gold.u_sha.o_valid, gold.u_sha.s3_valid, gold.u_sha.s2_valid, gold.u_sha.s1_valid
 };
-wire [4:0] d_sha_v = {
-  dut.u_sha.o_valid, dut.u_sha.s3_valid, dut.u_sha.s2_valid, dut.u_sha.s1_valid, dut.u_sha.s0_valid
+wire [3:0] d_sha_v = {
+  dut.u_sha.o_valid, dut.u_sha.s3_valid, dut.u_sha.s2_valid, dut.u_sha.s1_valid
 };
-wire [4:0] g_gh_v = {
+wire [3:0] g_gh_v = {
   gold.u_ghash.o_valid,
   gold.u_ghash.lane_valid,
   gold.u_ghash.u_ll.s1_valid,
-  gold.u_ghash.u_ll.s0_valid,
-  gold.u_ghash.s0_valid
+  gold.u_ghash.u_ll.s0_valid
 };
-wire [4:0] d_gh_v = {dut.u_ghash.o_valid, dut.u_ghash.g_valid_q};
-wire [4:0] g_cl_v = {
-  gold.carry_delay_valid_q,
-  gold.carry_valid_q,
-  gold.u_clmul.o_valid,
-  gold.u_clmul.s1_valid,
-  gold.u_clmul.s0_valid
+wire [3:0] d_gh_v = {dut.u_ghash.o_valid, dut.u_ghash.g_valid_q};
+wire [3:0] g_cl_v = {
+  gold.carry_valid_q, gold.u_clmul.o_valid, gold.u_clmul.s1_valid, gold.u_clmul.s0_valid
 };
-wire [4:0] d_cl_v = {dut.u_ghash.o_carry_valid, dut.u_ghash.c_valid_q};
+wire [3:0] d_cl_v = {dut.u_ghash.o_carry_valid, dut.u_ghash.c_valid_q};
 
 always_comb begin
   if (seen) begin
     // Age-2 registered VRF sampling invariants (matches engine_prove contract).
     assert (crypto_age_q <= 2'd2);
     if (!gold.o_idle && crypto_age_q == 2'd0)
-      assert (gold.read_valid_q == 2'd0 && gold.valid_q == 6'd0 &&
+      assert (gold.read_valid_q == 2'd0 && gold.valid_q == 5'd0 &&
               gold.split_q == 2'd0 && !gold.write_valid_q);
     if (!gold.o_idle && crypto_age_q == 2'd1)
-      assert (!gold.read_valid_q[1] && gold.valid_q == 6'd0 &&
+      assert (!gold.read_valid_q[1] && gold.valid_q == 5'd0 &&
               gold.split_q == 2'd0 && !gold.write_valid_q);
 
     assert (cst <= 2'd2);
     assert ({gold.state, gold.last_q, gold.read_valid_q, gold.valid_q,
-             gold.aes_valid_q, gold.split_q, gold.write_valid_q} ==
+             gold.split_q, gold.write_valid_q} ==
             {dut.state, dut.last_q, dut.read_valid_q, dut.valid_q,
-             dut.aes_valid_q, dut.split_q, dut.write_valid_q});
+             dut.split_q, dut.write_valid_q});
     assert (g_aes_v == d_aes_v);
     assert (g_sha_v == d_sha_v);
     assert (g_gh_v == d_gh_v);
     assert (g_cl_v == d_cl_v);
-    for (int k = 0; k < 5; k++) begin
+    for (int k = 0; k < 4; k++) begin
       assert ($onehot0({g_aes_v[k], g_sha_v[k], g_gh_v[k], g_cl_v[k]}));
       assert ((g_aes_v[k] || g_sha_v[k] || g_gh_v[k] || g_cl_v[k]) == gold.valid_q[k+1]);
     end
@@ -125,8 +112,8 @@ always_comb begin
     if (!gold.o_idle) assert (gold.o_raddr == dut.o_raddr);
 
     if (cst == 2'd0) begin
-      assert (gold.last_q[8:0] == 9'd0);
-      assert (gold.read_valid_q == 2'd0 && gold.valid_q == 6'd0 &&
+      assert (gold.last_q[7:0] == 8'd0);
+      assert (gold.read_valid_q == 2'd0 && gold.valid_q == 5'd0 &&
               gold.split_q == 2'd0 && !gold.write_valid_q);
     end else begin
       assert (riscv_pkg::vector_crypto_ok(gold.insn_q));
@@ -136,18 +123,18 @@ always_comb begin
                dut.first_q, dut.pause_q, dut.final_q, dut.raddr_q});
       if (!gold.split_group) assert (gold.split_q == 2'd0);
       if (cst == 2'd1) begin
-        assert (gold.last_q == 11'd0);
+        assert (gold.last_q == 10'd0);
       end else begin
         assert ($onehot(gold.last_q));
-        if (!gold.split_group) assert (gold.last_q[10:9] == 2'd0);
+        if (!gold.split_group) assert (gold.last_q[9:8] == 2'd0);
         if (gold.read_valid_q[0]) assert (gold.last_q[0]);
         if (gold.read_valid_q[1]) assert (|gold.last_q[1:0]);
-        for (int k = 0; k < 6; k++) begin
-          if (gold.valid_q[k]) assert ((gold.last_q & ((11'd1 << (k + 3)) - 11'd1)) != 0);
+        for (int k = 0; k < 5; k++) begin
+          if (gold.valid_q[k]) assert ((gold.last_q & ((10'd1 << (k + 3)) - 10'd1)) != 0);
         end
-        if (gold.split_q[0]) assert (|gold.last_q[8:0]);
-        if (gold.split_q[1]) assert (|gold.last_q[9:0]);
-        if (gold.write_valid_q) assert (gold.split_group ? (|gold.last_q) : (|gold.last_q[8:0]));
+        if (gold.split_q[0]) assert (|gold.last_q[7:0]);
+        if (gold.split_q[1]) assert (|gold.last_q[8:0]);
+        if (gold.write_valid_q) assert (gold.split_group ? (|gold.last_q) : (|gold.last_q[7:0]));
       end
 
       if (gold.read_valid_q[0]) begin
@@ -169,7 +156,7 @@ always_comb begin
             if (gold.bypass_q[0][p][0]) assert (gold.prev_q == dut.prev_q);
             if (gold.bypass_q[0][p][1])
               assert (gold.write_valid_q && gold.o_wdata[127:0] == dut.o_wdata[127:0]);
-            if (gold.bypass_q[0][p][2]) assert (gold.valid_q[5] && gold.active_q[5]);
+            if (gold.bypass_q[0][p][2]) assert (gold.valid_q[4] && gold.active_q[4]);
           end
         end
       end
@@ -222,7 +209,7 @@ always_comb begin
         assert (!(gold.op_q.ghash && gold.op_q.sha));
         assert (gold.op_q.aes_op <= vec_pkg::VA_KF2);
       end
-      for (int k = 1; k < 6; k++) begin
+      for (int k = 1; k < 5; k++) begin
         if (gold.valid_q[k]) begin
           assert ({gold.active_q[k], gold.tag_q[k]} == {dut.active_q[k], dut.tag_q[k]});
           if (!gold.clmul) assert (gold.active_q[k]);
@@ -230,7 +217,6 @@ always_comb begin
           if (gold.split_group) assert (g_sha_v[k-1]);
         end
       end
-      if (gold.aes_valid_q) assert (gold.aes_q == dut.aes_q);
       if (gold.split_q[0]) begin
         assert ({gold.split_data_q, gold.split_addr_q} == {dut.split_data_q, dut.split_addr_q});
       end
