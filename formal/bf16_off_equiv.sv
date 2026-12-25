@@ -96,6 +96,63 @@ module bf16_off_equiv #(
   wire new_half = original_bad && i_insn[26:25] == 2'b10 && (i_insn[6:0] == OPC_OP_FP ||
       i_insn[6:0] == OPC_FMADD || i_insn[6:0] == OPC_FMSUB ||
       i_insn[6:0] == OPC_FNMSUB || i_insn[6:0] == OPC_FNMADD);
+  // The frozen scalar engine uses the iterative shifter for finite
+  // FP-to-integer conversions (other than FCVTMOD.W.D) and normal-range
+  // FP-to-FP conversions. Exclude only those newly accelerated launches on
+  // scalar starts, keeping special operands, FCVTMOD.W.D, subnormal format
+  // conversions, and all decoder and vector comparisons unrestricted.
+  function automatic logic is_fast_fcvt_dec(input logic [3:0] cls_i, input logic src_d,
+                                            input logic src_h, input logic dst_d, input logic dst_h,
+                                            input logic int_w, input logic int_u, input logic alt,
+                                            input logic [63:0] v);
+    logic box_ok, sign, exp_zero, e_max, frac_zero, special, widen;
+    logic [10:0] e;
+    logic signed [13:0] ea, limit, emin;
+    begin
+      is_fast_fcvt_dec = 1'b0;
+      box_ok = src_h ? (&v[63:16]) : (&v[63:32]);
+      e = src_d ? v[62:52] : (src_h ? (box_ok ? {6'b0, v[14:10]} : 11'h01F) :
+          (box_ok ? {3'b0, v[30:23]} : 11'h0FF));
+      e_max = src_d ? (&e) : (src_h ? (&e[4:0]) : (&e[7:0]));
+      exp_zero = (e == '0);
+      frac_zero = src_d ? (v[51:0] == '0) : (src_h ? (v[9:0] == '0) : (v[22:0] == '0));
+      sign = src_d ? v[63] : (box_ok && (src_h ? v[15] : v[31]));
+      ea = $signed({3'b0, exp_zero ? 11'd1 : e}) -
+          (src_d ? 14'sd1023 : (src_h ? 14'sd15 : 14'sd127));
+      if (cls_i == 4'd7 && !alt) begin
+        limit = int_w ? 14'sd31 : 14'sd63;
+        special = e_max || (exp_zero && frac_zero) || (ea > limit) ||
+            ((ea == limit) && !(int_u ^ sign));
+        is_fast_fcvt_dec = !special;
+      end else if (cls_i == 4'd5) begin
+        widen = (dst_d && !src_d) || (!dst_d && !dst_h && src_h);
+        emin = dst_d ? -14'sd1022 : (dst_h ? -14'sd14 : -14'sd126);
+        is_fast_fcvt_dec = !e_max && !exp_zero && (widen || (ea >= emin));
+      end
+    end
+  endfunction
+
+  function automatic logic is_fast_fcvt_op(input instr_op_e fop, input logic [63:0] v);
+    logic [3:0] cls_i;
+    logic src_d, src_h, dst_d, dst_h, int_w, int_u;
+    begin
+      cls_i = 4'd0;
+      if (fop inside {FCVT_W_S, FCVT_WU_S, FCVT_L_S, FCVT_LU_S,
+                      FCVT_W_D, FCVT_WU_D, FCVT_L_D, FCVT_LU_D})
+        cls_i = 4'd7;
+      else if (fop inside {FCVT_D_S, FCVT_S_H, FCVT_D_H, FCVT_S_D, FCVT_H_S, FCVT_H_D})
+        cls_i = 4'd5;
+      src_d = fop inside {FCVT_W_D, FCVT_WU_D, FCVT_L_D, FCVT_LU_D, FCVT_S_D, FCVT_H_D};
+      src_h = fop inside {FCVT_S_H, FCVT_D_H};
+      dst_d = fop inside {FCVT_D_S, FCVT_D_H};
+      dst_h = fop inside {FCVT_H_S, FCVT_H_D};
+      int_w = fop inside {FCVT_W_S, FCVT_WU_S, FCVT_W_D, FCVT_WU_D};
+      int_u = fop inside {FCVT_WU_S, FCVT_LU_S, FCVT_WU_D, FCVT_LU_D};
+      is_fast_fcvt_op = is_fast_fcvt_dec(cls_i, src_d, src_h, dst_d, dst_h, int_w, int_u, 1'b0, v);
+    end
+  endfunction
+
+  wire fast_fcvt_scalar = is_fast_fcvt_op(op, i_scalar);
   from_id_to_ex_t packet;
   always_comb begin
     packet = '0;
@@ -107,6 +164,7 @@ module bf16_off_equiv #(
     if (offer || i_prepare || start) assume (!(new_vector || new_scalar || new_half));
     // The FP engine starts only for FP operations.
     if (start) assume (!new_xperm);
+    if (start && !bad) assume (!fast_fcvt_scalar);
     if (!new_vector && !new_scalar && !new_half) begin
       if (new_xperm) begin
         assert (original_bad && !bad);

@@ -24,7 +24,11 @@
 
   Moves, comparisons, min/max, FCLASS and sign injection finish after capture
   and decode. Integer-to-FP conversions register magnitude, count leading zeros
-  and normalize, then round and pack; zero finishes in decode. Other operations
+  and normalize, then round and pack; zero finishes in decode. Normal finite
+  FP-to-integer conversions (other than FCVTMOD.W.D) barrel-shift in decode,
+  round, and pack in five cycles; normal FP-to-FP widening packs directly in
+  decode in three cycles, and normal in-range narrowing rounds and packs in
+  four cycles. Subnormal format conversions, FCVTMOD.W.D, and other operations
   classify operands in two decode cycles and share this datapath:
     R  113-bit accumulator. Column 111 holds the leading bit of a normalized
        significand, column 112 a carry (after an add) or a sign (after a
@@ -709,7 +713,10 @@ module fp_engine #(
     ST_I2F_NORM,    // align the registered integer magnitude
     ST_I2F_ROUND,   // round and pack the normalized integer
     ST_F2I_LSHIFT,  // FCVTMOD.W.D: shift R left by sh_cnt (exponent above 63)
-    ST_BF16
+    ST_BF16,
+    ST_F2I_SHIFT,   // round and increment the barrel-shifted integer magnitude
+    ST_F2I_PACK,    // range-check, sign, saturate and pack fast F2I
+    ST_F2F_ROUND    // increment, overflow-check and pack fast narrowing F2F
   } state_e;
 
   typedef enum logic [1:0] {
@@ -1140,19 +1147,23 @@ module fp_engine #(
     collapse = {112'b0, |v};
   endfunction
 
+  logic fast_r_load;
+  logic [112:0] fast_r_data;
+  logic [112:0] r_d_iter;
   always_comb begin
     unique case (r_sel)
-      R_SUM:      r_d = sum;
-      R_SHR1:     r_d = shr1(sum);
-      R_SHR8:     r_d = shr8(sum);
-      R_SHL1:     r_d = {r_q[111:0], 1'b0};
-      R_SHL8:     r_d = {r_q[104:0], 8'b0};
+      R_SUM:      r_d_iter = sum;
+      R_SHR1:     r_d_iter = shr1(sum);
+      R_SHR8:     r_d_iter = shr8(sum);
+      R_SHL1:     r_d_iter = {r_q[111:0], 1'b0};
+      R_SHL8:     r_d_iter = {r_q[104:0], 8'b0};
       // Zero, except in ST_MUL, where it is the significand product.
-      R_CLEAR:    r_d = prod_word;
-      R_COLLAPSE: r_d = collapse(r_q);
-      default:    r_d = r_q;
+      R_CLEAR:    r_d_iter = prod_word;
+      R_COLLAPSE: r_d_iter = collapse(r_q);
+      default:    r_d_iter = r_q;
     endcase
   end
+  assign r_d = fast_r_load ? fast_r_data : r_d_iter;
 
   always_comb begin
     unique case (x_sel)
@@ -1262,8 +1273,11 @@ module fp_engine #(
         (partial || (e_norm_min && emin_p[bit_index])) : e_sum[bit_index];
 `endif
   end
+  logic fast_e_load;
+  logic signed [13:0] fast_e_data;
   assign sqrt_e_even = e_q - $signed({13'b0, e_q[0]});
-  assign e_d = e_sqrt ? (sqrt_e_even >>> 1) : (e_load ? e_norm_result : e_q);
+  assign e_d = fast_e_load ? fast_e_data :
+      (e_sqrt ? (sqrt_e_even >>> 1) : (e_load ? e_norm_result : e_q));
   assign ex_d = ex_load ? ld_exp : (ex_dec ? (ex_q - 14'sd1) : ex_q);
 
   // ===========================================================================
@@ -1667,9 +1681,12 @@ module fp_engine #(
       fp_sign, fp_expf, fp_frac, dec_q.dst_d, dec_q.dst_h
   ) : int_res;
 
+  logic fast_cvt_res_en;
+  logic [63:0] fast_cvt_res;
   assign res_d = (riscv_pkg::Zfbfmin && state_q == ST_BF16 && bf_done) ? bf_result :
       (state_q == ST_DEC1 && is_fast_op) ? fast_res :
-      (state_q == ST_I2F_ROUND) ? fast_i2f_res : (!res_load ? res_q : res_calc);
+      (state_q == ST_I2F_ROUND) ? fast_i2f_res :
+      fast_cvt_res_en ? fast_cvt_res : (!res_load ? res_q : res_calc);
 
   // ===========================================================================
   // Decode cycle 2: special operands
@@ -1888,6 +1905,118 @@ module fp_engine #(
   assign ovf_to_max = (rm_q == riscv_pkg::FRM_RTZ) ||
       ((rm_q == riscv_pkg::FRM_RDN) && !sr_q) || ((rm_q == riscv_pkg::FRM_RUP) && sr_q);
 
+  // Fast five-cycle FP-to-integer conversion (excluding modular FCVTMOD.W.D).
+  logic [52:0] f2i_sig;
+  logic f2i_tiny;
+  logic signed [13:0] f2i_exp_p1;
+  logic [6:0] f2i_amt;
+  logic [116:0] f2i_fixed;
+  logic f2i_inc;
+  logic [64:0] f2i_rounded_mag;
+  logic f2i_fast_fits;
+  logic [63:0] f2i_fast_raw64, f2i_fast_res;
+  assign f2i_sig = dec_q.src_d ? {!ca_q.exp_zero, opa_q[51:0]} :
+      (dec_q.src_h ? {!ca_q.exp_zero, opa_q[9:0], 42'b0} : {!ca_q.exp_zero, opa_q[22:0], 29'b0});
+  assign f2i_tiny = (ea_q < -14'sd1);
+  assign f2i_exp_p1 = ea_q + 14'sd1;
+  assign f2i_amt = f2i_exp_p1[6:0];
+  assign f2i_fixed = f2i_tiny ? 117'b0 : ({64'b0, f2i_sig} << f2i_amt);
+  assign f2i_inc = riscv_pkg::fp_compute_round_up(
+      rm_q, round_up_q, 1'b0, inexact_q, r_q[0], ca_q.sign
+  );
+  assign f2i_rounded_mag = {1'b0, r_q[63:0]} + {64'b0, f2i_inc};
+  always_comb begin
+    if (dec_q.int_u) begin
+      if (ca_q.sign) f2i_fast_fits = (r_q[64:0] == 65'd0);
+      else f2i_fast_fits = dec_q.int_w ? (r_q[64:32] == 33'd0) : !r_q[64];
+    end else if (dec_q.int_w) begin
+      f2i_fast_fits = ca_q.sign ? (r_q[64:0] <= 65'h0_0000_0000_8000_0000) :
+          (r_q[64:0] < 65'h0_0000_0000_8000_0000);
+    end else begin
+      f2i_fast_fits = ca_q.sign ? (r_q[64:0] <= 65'h0_8000_0000_0000_0000) :
+          (r_q[64:0] < 65'h0_8000_0000_0000_0000);
+    end
+    f2i_fast_raw64 = ca_q.sign ? (-r_q[63:0]) : r_q[63:0];
+    if (!f2i_fast_fits) f2i_fast_res = ca_q.sign ? sat_neg : sat_pos;
+    else begin
+      f2i_fast_res = dec_q.int_w ?
+          {{32{f2i_fast_raw64[31]}}, f2i_fast_raw64[31:0]} : f2i_fast_raw64;
+    end
+  end
+
+  // Fast three-cycle widening and four-cycle normal-range narrowing FP-to-FP conversions.
+  logic f2f_is_widen, f2f_narrow_fast;
+  logic signed [13:0] f2f_exp_biased;
+  logic [51:0] f2f_widen_frac;
+  logic [63:0] f2f_widen_res;
+  logic [22:0] f2f_frac_hi;
+  logic f2f_g, f2f_r, f2f_s, f2f_round_up;
+  logic [34:0] f2f_pack_s;
+  logic [21:0] f2f_pack_h;
+  logic f2f_ovf_s, f2f_ovf_h, f2f_ovf_to_max;
+  logic [63:0] f2f_narrow_res;
+  riscv_pkg::fp_flags_t f2f_narrow_flags;
+  assign f2f_is_widen = (dec_q.cls == CL_F2F) &&
+      ((dec_q.dst_d && !dec_q.src_d) || (!dec_q.dst_d && !dec_q.dst_h && dec_q.src_h));
+  assign f2f_narrow_fast = !ca_q.exp_zero && (ea_q >= emin_p);
+  assign f2f_exp_biased = ea_q + bias_p;
+  assign f2f_widen_frac = dec_q.src_h ? {opa_q[9:0], 42'b0} : {opa_q[22:0], 29'b0};
+  assign f2f_widen_res = pack_fp(
+      ca_q.sign, f2f_exp_biased[10:0], f2f_widen_frac, dec_q.dst_d, 1'b0
+  );
+  always_comb begin
+    if (dec_q.src_d && !dec_q.dst_h) begin
+      f2f_frac_hi = opa_q[51:29];
+      f2f_g = opa_q[28];
+      f2f_r = opa_q[27];
+      f2f_s = |opa_q[26:0];
+    end else if (dec_q.src_d) begin
+      f2f_frac_hi = {13'b0, opa_q[51:42]};
+      f2f_g = opa_q[41];
+      f2f_r = opa_q[40];
+      f2f_s = |opa_q[39:0];
+    end else begin
+      f2f_frac_hi = {13'b0, opa_q[22:13]};
+      f2f_g = opa_q[12];
+      f2f_r = opa_q[11];
+      f2f_s = |opa_q[10:0];
+    end
+  end
+  assign f2f_round_up = riscv_pkg::fp_compute_round_up(
+      rm_q, f2f_g, f2f_r, f2f_s, f2f_frac_hi[0], ca_q.sign
+  );
+  assign f2f_pack_s = {e_q[11:0], r_q[22:0]} + {34'b0, round_up_q};
+  assign f2f_pack_h = {e_q[11:0], r_q[9:0]} + {21'b0, round_up_q};
+  assign f2f_ovf_s = (f2f_pack_s[34:23] >= 12'd255);
+  assign f2f_ovf_h = (f2f_pack_h[21:10] >= 12'd31);
+  assign f2f_ovf_to_max = (rm_q == riscv_pkg::FRM_RTZ) ||
+      ((rm_q == riscv_pkg::FRM_RDN) && !ca_q.sign) ||
+      ((rm_q == riscv_pkg::FRM_RUP) && ca_q.sign);
+  always_comb begin
+    f2f_narrow_flags = '0;
+    if (dec_q.dst_h) begin
+      if (f2f_ovf_h) begin
+        f2f_narrow_res = {48'hFFFF_FFFF_FFFF, ca_q.sign, f2f_ovf_to_max ? 15'h7BFF : 15'h7C00};
+        f2f_narrow_flags.of = 1'b1;
+        f2f_narrow_flags.nx = 1'b1;
+      end else begin
+        f2f_narrow_res = {48'hFFFF_FFFF_FFFF, ca_q.sign, f2f_pack_h[14:0]};
+        f2f_narrow_flags.nx = inexact_q;
+      end
+    end else begin
+      if (f2f_ovf_s) begin
+        f2f_narrow_res = {
+          32'hFFFF_FFFF, ca_q.sign, f2f_ovf_to_max ? 31'h7F7F_FFFF : 31'h7F80_0000
+        };
+        f2f_narrow_flags.of = 1'b1;
+        f2f_narrow_flags.nx = 1'b1;
+      end else begin
+        f2f_narrow_res = {32'hFFFF_FFFF, ca_q.sign, f2f_pack_s[30:0]};
+        f2f_narrow_flags.nx = inexact_q;
+      end
+    end
+  end
+
   always_comb begin
     state_d = state_q;
     q_d = q_q;
@@ -1938,6 +2067,12 @@ module fp_engine #(
     fe_sel = FE_BIASED;
     ff_sel = FF_R;
     ir_sel = IR_R64;
+    fast_r_load = 1'b0;
+    fast_r_data = '0;
+    fast_e_load = 1'b0;
+    fast_e_data = '0;
+    fast_cvt_res_en = 1'b0;
+    fast_cvt_res = '0;
 
     unique case (state_q)
       ST_IDLE: begin
@@ -2014,6 +2149,32 @@ module fp_engine #(
                 ir_sel = !f2i_sat ? IR_ZERO : ((ca_q.sign && !ca_q.nan) ? IR_SATN : IR_SATP);
                 flags_d.nv = f2i_sat;
                 state_d = ST_DONE;
+              end else begin
+                fast_r_load = 1'b1;
+                fast_r_data = {49'b0, f2i_fixed[116:53]};
+                round_up_d = f2i_fixed[52];
+                inexact_d = (|f2i_fixed[51:0]) || f2i_tiny;
+                state_d = ST_F2I_SHIFT;
+              end
+            end
+            CL_F2F: begin
+              if (f2f_is_widen) begin
+                if (!ca_q.exp_zero) begin
+                  fast_cvt_res_en = 1'b1;
+                  fast_cvt_res = f2f_widen_res;
+                  flags_d = '0;
+                  state_d = ST_DONE;
+                end else begin
+                  state_d = ST_XFER;
+                end
+              end else if (f2f_narrow_fast) begin
+                fast_r_load = 1'b1;
+                fast_r_data = {90'b0, f2f_frac_hi};
+                fast_e_load = 1'b1;
+                fast_e_data = f2f_exp_biased;
+                round_up_d = f2f_round_up;
+                inexact_d = f2f_g || f2f_r || f2f_s;
+                state_d = ST_F2F_ROUND;
               end else begin
                 state_d = ST_XFER;
               end
@@ -2444,6 +2605,29 @@ module fp_engine #(
           flags_d.uf = tiny_q && inexact_q;
           flags_d.nx = inexact_q && fround_nx;
         end
+        state_d = ST_DONE;
+      end
+
+      ST_F2I_SHIFT: begin
+        fast_r_load = 1'b1;
+        fast_r_data = {48'b0, f2i_rounded_mag};
+        inexact_d = round_up_q || inexact_q;
+        state_d = ST_F2I_PACK;
+      end
+
+      ST_F2I_PACK: begin
+        fast_cvt_res_en = 1'b1;
+        fast_cvt_res = f2i_fast_res;
+        flags_d = '0;
+        if (!f2i_fast_fits) flags_d.nv = 1'b1;
+        else flags_d.nx = inexact_q;
+        state_d = ST_DONE;
+      end
+
+      ST_F2F_ROUND: begin
+        fast_cvt_res_en = 1'b1;
+        fast_cvt_res = f2f_narrow_res;
+        flags_d = f2f_narrow_flags;
         state_d = ST_DONE;
       end
 

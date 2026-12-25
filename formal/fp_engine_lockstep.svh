@@ -39,6 +39,26 @@ always @(posedge i_clk)
         assert (!`IMP.eff_sub_q);
       end
     end
+    if (st == 1)
+      assert (!is_fast_fcvt_dec(
+          cls,
+          `REF.dec_q.src_d,
+          `REF.dec_q.src_h,
+          `REF.dec_q.dst_d,
+          `REF.dec_q.dst_h,
+          `REF.dec_q.int_w,
+          `REF.dec_q.int_u,
+          `REF.dec_q.alt,
+          `REF.opa_q
+      ));
+    if (st == 2) begin
+      if (cls == 7 && !`REF.dec_q.alt) assert (`REF.f2i_special);
+      if (cls == 5)
+        assert ((`REF.sp_kind != 0) || `REF.ca_q.exp_zero ||
+                (!((`REF.dec_q.dst_d && !`REF.dec_q.src_d) ||
+                   (!`REF.dec_q.dst_d && !`REF.dec_q.dst_h && `REF.dec_q.src_h)) &&
+                 (`REF.ea_q < `REF.emin_p)));
+    end
     if (SHIM && st == 33) assert ({`REF.res_q, `REF.flags_q} == {`IMP.res_q, `IMP.flags_q});
     if (st inside {34, 35}) assert (cls == 6);
     if (st == 34) assert (`REF.fast_i2f_abs_q == `IMP.fast_i2f_abs_q);

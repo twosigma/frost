@@ -175,24 +175,32 @@ still follows through the FIFO, and a missed wake falls back to it.
 
 With `PIPELINE=0`, `fp_shim` starts every FP_RS issue on one
 [`fp_engine`](../../ex_stage/fpu/fp_engine.sv), which runs every F, D and Zfh
-compute instruction one at a time. Arithmetic and FP-to-integer conversions
-share an iterative adder. Multiplies and FMAs take their significand product
-from a pipelined DSP-tiled multiplier, and divides run a radix-4 recurrence
-(two quotient bits per cycle). Moves, comparisons, min/max, classification, sign
-injection and integer-to-FP conversion have dedicated paths. One tag register
-tracks the operation in the engine. `o_fu_busy` is high while a nonsquashed
-operation occupies the engine, its result cycle included.
+compute instruction one at a time. Iterative arithmetic, `FCVTMOD.W.D`,
+`FROUND`/`FROUNDNX`, and subnormal FP-to-FP conversions share an iterative
+adder. Multiplies and FMAs take their significand product from a pipelined
+DSP-tiled multiplier, and divides run a radix-4 recurrence (two quotient bits
+per cycle). Moves, comparisons, min/max, classification, sign injection,
+integer-to-FP conversions, finite FP-to-integer conversions (other than
+`FCVTMOD.W.D`), and normal-range FP-to-FP conversions have dedicated paths. One
+tag register tracks the operation in the engine. `o_fu_busy` is high while a
+nonsquashed operation occupies the engine, its result cycle included.
 
 The engine's latency, from issue to the result cycle, depends on the operation
 and its operands. Moves, sign injection, FCLASS, comparisons and min/max take
 two cycles. Integer-to-FP conversion takes four cycles for a nonzero integer:
 operand capture, magnitude, leading-zero count and normalization, then rounding
 and packing. Zero integer conversions take two cycles. Arithmetic special
-results resolved during decode, including NaN, infinity, zero, invalid operations,
-divide by zero and some FP-to-integer saturation cases, take three cycles.
-FP-to-integer range checks after rounding use the iterative path.
-Half-precision operations use the single-precision iteration counts. For normal
-operands:
+results resolved during decode, including NaN, infinity, zero, invalid
+operations, divide by zero and FP-to-integer special/saturation cases take
+three cycles. Finite FP-to-integer conversions (excluding `FCVTMOD.W.D`) take
+five cycles on a dedicated barrel-shifted path that also handles post-round
+range checks and saturation; `FCVTMOD.W.D` remains on the iterative path.
+Normal FP-to-FP widening (`FCVT.D.S`, `FCVT.S.H`, `FCVT.D.H`) completes in
+three cycles and normal-range narrowing (`FCVT.S.D`, `FCVT.H.S`, `FCVT.H.D`
+with unbiased exponent at or above destination minimum normal) completes in
+four cycles; subnormal FP-to-FP sources and destinations remain on the
+iterative normalization and rounding path. Half-precision iterative operations
+use the single-precision iteration counts. For normal operands:
 
 | Operation | Single | Double |
 |-----------|--------|--------|
@@ -201,10 +209,11 @@ operands:
 | FMADD, FMSUB, FNMADD, FNMSUB | 14 to 37 | 14 to 37 |
 | FDIV | 27 to 28 | 41 to 42 |
 | FSQRT | 58 to 59 | 79 to 80 |
-| FP-to-integer conversions | up to 31 | up to 31 |
+| FP-to-integer conversions (excl. FCVTMOD.W.D) | 5 | 5 |
 | Integer-to-FP conversions | 2 or 4 | 2 or 4 |
-| FCVT.S.D, FCVT.D.S (by destination) | 9 | 7 |
-| FCVT.S.H, FCVT.D.H | 7 | 7 |
+| FCVT.S.D, FCVT.D.S (by destination, normal range) | 4 | 3 |
+| FCVT.S.H, FCVT.D.H (normal source) | 3 | 3 |
+| FCVT.H.S, FCVT.H.D (by source, normal range) | 4 | 4 |
 | Compares, FMIN, FMAX | 2 | 2 |
 | FCLASS, sign injection | 2 | 2 |
 | FMV.X.*, FMV.*.X | 2 | 2 |
