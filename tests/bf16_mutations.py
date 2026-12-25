@@ -26,7 +26,7 @@ EXEC = "vector/vec_fp_exec.sv"
 FMA = "ex_stage/fpu/fp_fma_pipe.sv"
 STREAM = "cocotb vec_bf16_stream_v256"
 MAC = "cocotb vec_bf16_mac"
-STRESS = "formal --target bf16_walk_v256 --task bf16_stress_bmc"
+STRESS = "formal --target bf16_walk_v256 --task bf16_stress_prove"
 
 # Each change must match exactly once. A positive run in the same checkout
 # precedes each family. Refuse missing tools, compilation errors and timeouts.

@@ -15,7 +15,9 @@
  */
 
 module bf16_off_equiv #(
-    parameter bit REGISTERED = 1
+    parameter bit REGISTERED = 1,
+    // Pair the registers of both copies, for the induction tasks.
+    parameter bit INDUCTION  = 0
 ) (
     input logic i_clk,
     i_rst,
@@ -245,6 +247,9 @@ module bf16_off_equiv #(
       cover (i_rst && gold.tag_count_q != 0);
       if (!VectorZvfbfmin) cover (i_valid && i_insn == 32'h4a2e90d7 && bad);
     end
+  end
+  if (INDUCTION) begin : g_induction
+    `include "bf16_off_state.svh"
   end
 endmodule
 
