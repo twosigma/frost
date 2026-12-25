@@ -38,6 +38,23 @@ def carryless_latency() -> int:
     return 2 if match[1] == "1" else 3
 
 
+def word_multiply_latency() -> int:
+    """Return the cycles from a MULW's issue to its product in the word multiplier.
+
+    They follow the shim's default MULW_TWO_STAGE.
+    """
+    root = Path(__file__).resolve().parents[4]
+    shim = root / "hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv"
+    match = re.search(
+        r"^\s*parameter bit MULW_TWO_STAGE = 1'b([01]),?$",
+        shim.read_text(),
+        re.MULTILINE,
+    )
+    if match is None:
+        raise RuntimeError("Could not find MULW_TWO_STAGE in int_muldiv_shim.sv")
+    return 2 if match[1] == "1" else 3
+
+
 class IntMulDivShimInterface:
     """Interface to the int_muldiv_shim DUT."""
 
