@@ -29,6 +29,7 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <climits>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -75,6 +76,9 @@ constexpr uint64_t kVerdictCheckCycles = 32;
 // CoreMark's formatted writes take longer. Require its full CRLF as well.
 constexpr uint64_t kCoreMarkCheckCycles = 512;
 constexpr uint64_t kArmCycle = 18;
+#if defined(FROST_NATIVE_SAVABLE) && defined(FROST_NATIVE_RANDOM_START)
+constexpr uint64_t kRandomStartMinCheckpointCycle = kArmCycle + 1;
+#endif
 constexpr uint64_t kPeriod = 3000;
 constexpr uint64_t kFallingEdge = 1501;
 constexpr const char *kImages[] = {"sw.mem", "sw64.mem", "sw_ddr.mem"};
@@ -113,8 +117,13 @@ std::string format_with_commas(uint64_t value)
 
 bool parse_u64(const char *text, uint64_t *out)
 {
-    if (text == nullptr || *text == '\0' || *text == '-') {
+    if (text == nullptr || *text == '\0') {
         return false;
+    }
+    for (const char *p = text; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
     }
     char *end = nullptr;
     errno = 0;
@@ -155,8 +164,273 @@ void print_usage(const char *prog)
         << "  --stats <path>        Write core activity counters to <path> (see README.md)\n"
         << "  --stats-interval <N>  Cycles between --stats lines (default: 10000)\n"
         << "  --regions <path>      With --stats: also count one region of the run (README.md)\n"
-        << "  -h, --help            Show this help message\n";
+        << "  -h, --help            Show this help message\n\n"
+        << "Plusargs:\n"
+        << "  +verilator+rand+reset+<0|1|2>  Verilator initial-value mode (RANDOM_START=1 defaults "
+           "to 2)\n"
+        << "  +verilator+seed+<N>            Verilator RNG seed (1..2147483647 for deterministic "
+           "runs)\n"
+        << "  +DDR_MODEL_*, +ddr_*           Runtime DDR timing/stress profile (requires "
+           "RUNTIME_DDR=1)\n";
 }
+
+fs::path resolve_from(const fs::path &base, const fs::path &path)
+{
+    if (path.empty() || path.is_absolute()) {
+        return path;
+    }
+    return base / path;
+}
+
+template <typename T> void clear_port_value(T &port)
+{
+    if constexpr (std::is_arithmetic_v<T>) {
+        port = 0;
+    } else {
+        for (auto &word : port.m_storage) {
+            word = 0;
+        }
+    }
+}
+
+#define FROST_DEFINE_OPTIONAL_PORT_CLEAR(member)                                                   \
+    template <typename T>                                                                          \
+    auto clear_opt_##member(T &t, int) -> decltype((void) (t.member), void())                      \
+    {                                                                                              \
+        clear_port_value(t.member);                                                                \
+    }                                                                                              \
+    template <typename T> void clear_opt_##member(T &, ...) {}
+
+#define FROST_DEFINE_OPTIONAL_PORT_SET(member)                                                     \
+    template <typename T, typename V>                                                              \
+    auto set_opt_##member(T &t, V val, int) -> decltype((void) (t.member = val), void())           \
+    {                                                                                              \
+        t.member = val;                                                                            \
+    }                                                                                              \
+    template <typename T, typename V> void set_opt_##member(T &, V, ...) {}
+
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ecc_present)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ecc_poll)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ecc_ce_valid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ecc_ce_count)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ecc_ce_addr_valid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ecc_ce_addr)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ecc_ue_valid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ecc_ue_addr_valid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ecc_ue_addr)
+
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_dtm_bscan_tck)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_dtm_bscan_tdi)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_dtm_bscan_tlr)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_dtm_bscan_capture)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_dtm_bscan_shift)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_dtm_bscan_update)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_dtm_bscan_sel_dtmcs)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_dtm_bscan_sel_dmi)
+
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ddr_axi_awready)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ddr_axi_wready)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ddr_axi_bvalid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ddr_axi_bid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ddr_axi_bresp)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ddr_axi_arready)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ddr_axi_rvalid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ddr_axi_rid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ddr_axi_rdata)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ddr_axi_rresp)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ddr_axi_rlast)
+
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_nic_1g_rx_raw_data)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_nic_1g_rx_raw_valid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_nic_1g_rx_signal_ok)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_nic_1g_phy_status)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_nic_1g_phy_diag)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_spi_miso)
+FROST_DEFINE_OPTIONAL_PORT_SET(i_ddr_status)
+
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_awvalid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_awid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_awaddr)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_awlen)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_awsize)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_awburst)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_awlock)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_awcache)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_awprot)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_awqos)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_wvalid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_wdata)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_wstrb)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_wlast)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_bready)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_arvalid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_arid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_araddr)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_arlen)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_arsize)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_arburst)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_arlock)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_arcache)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_arprot)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_arqos)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_dma_rready)
+
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_mac_tx_tready)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_mac_rx_tvalid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_mac_rx_tdata)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_mac_rx_tkeep)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_mac_rx_tlast)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_mac_ready)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_mac_link)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_mac_raw_loopback_en)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_mac_rx_fifo_limit_busy)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_mac_totals)
+
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_axil_awready)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_axil_wready)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_axil_bvalid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_axil_bresp)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_axil_arready)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_axil_rvalid)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_axil_rdata)
+FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_axil_rresp)
+
+#undef FROST_DEFINE_OPTIONAL_PORT_CLEAR
+#undef FROST_DEFINE_OPTIONAL_PORT_SET
+
+// Drive optional top-level ports that exist on frost.sv (but not necessarily on
+// minimal synthetic test harnesses) so RANDOM_START=1 builds never sample random
+// values on idle ECC, BSCAN, SPI, DDR-AXI, or optional external interface inputs.
+template <typename Top> void init_optional_frost_inputs(Top &top)
+{
+    clear_opt_i_ecc_present(top, 0);
+    clear_opt_i_ecc_poll(top, 0);
+    clear_opt_i_ecc_ce_valid(top, 0);
+    clear_opt_i_ecc_ce_count(top, 0);
+    clear_opt_i_ecc_ce_addr_valid(top, 0);
+    clear_opt_i_ecc_ce_addr(top, 0);
+    clear_opt_i_ecc_ue_valid(top, 0);
+    clear_opt_i_ecc_ue_addr_valid(top, 0);
+    clear_opt_i_ecc_ue_addr(top, 0);
+
+    clear_opt_i_dtm_bscan_tck(top, 0);
+    clear_opt_i_dtm_bscan_tdi(top, 0);
+    clear_opt_i_dtm_bscan_tlr(top, 0);
+    clear_opt_i_dtm_bscan_capture(top, 0);
+    clear_opt_i_dtm_bscan_shift(top, 0);
+    clear_opt_i_dtm_bscan_update(top, 0);
+    clear_opt_i_dtm_bscan_sel_dtmcs(top, 0);
+    clear_opt_i_dtm_bscan_sel_dmi(top, 0);
+
+    clear_opt_i_ddr_axi_awready(top, 0);
+    clear_opt_i_ddr_axi_wready(top, 0);
+    clear_opt_i_ddr_axi_bvalid(top, 0);
+    clear_opt_i_ddr_axi_bid(top, 0);
+    clear_opt_i_ddr_axi_bresp(top, 0);
+    clear_opt_i_ddr_axi_arready(top, 0);
+    clear_opt_i_ddr_axi_rvalid(top, 0);
+    clear_opt_i_ddr_axi_rid(top, 0);
+    clear_opt_i_ddr_axi_rdata(top, 0);
+    clear_opt_i_ddr_axi_rresp(top, 0);
+    clear_opt_i_ddr_axi_rlast(top, 0);
+
+    clear_opt_i_nic_1g_rx_raw_data(top, 0);
+    clear_opt_i_nic_1g_rx_raw_valid(top, 0);
+    clear_opt_i_nic_1g_rx_signal_ok(top, 0);
+    clear_opt_i_nic_1g_phy_status(top, 0);
+    clear_opt_i_nic_1g_phy_diag(top, 0);
+    clear_opt_i_spi_miso(top, 0);
+    set_opt_i_ddr_status(top, 3, 0);
+
+    clear_opt_i_ext_dma_awvalid(top, 0);
+    clear_opt_i_ext_dma_awid(top, 0);
+    clear_opt_i_ext_dma_awaddr(top, 0);
+    clear_opt_i_ext_dma_awlen(top, 0);
+    clear_opt_i_ext_dma_awsize(top, 0);
+    clear_opt_i_ext_dma_awburst(top, 0);
+    clear_opt_i_ext_dma_awlock(top, 0);
+    clear_opt_i_ext_dma_awcache(top, 0);
+    clear_opt_i_ext_dma_awprot(top, 0);
+    clear_opt_i_ext_dma_awqos(top, 0);
+    clear_opt_i_ext_dma_wvalid(top, 0);
+    clear_opt_i_ext_dma_wdata(top, 0);
+    clear_opt_i_ext_dma_wstrb(top, 0);
+    clear_opt_i_ext_dma_wlast(top, 0);
+    clear_opt_i_ext_dma_bready(top, 0);
+    clear_opt_i_ext_dma_arvalid(top, 0);
+    clear_opt_i_ext_dma_arid(top, 0);
+    clear_opt_i_ext_dma_araddr(top, 0);
+    clear_opt_i_ext_dma_arlen(top, 0);
+    clear_opt_i_ext_dma_arsize(top, 0);
+    clear_opt_i_ext_dma_arburst(top, 0);
+    clear_opt_i_ext_dma_arlock(top, 0);
+    clear_opt_i_ext_dma_arcache(top, 0);
+    clear_opt_i_ext_dma_arprot(top, 0);
+    clear_opt_i_ext_dma_arqos(top, 0);
+    clear_opt_i_ext_dma_rready(top, 0);
+
+    clear_opt_i_ext_mac_tx_tready(top, 0);
+    clear_opt_i_ext_mac_rx_tvalid(top, 0);
+    clear_opt_i_ext_mac_rx_tdata(top, 0);
+    clear_opt_i_ext_mac_rx_tkeep(top, 0);
+    clear_opt_i_ext_mac_rx_tlast(top, 0);
+    clear_opt_i_ext_mac_ready(top, 0);
+    clear_opt_i_ext_mac_link(top, 0);
+    clear_opt_i_ext_mac_raw_loopback_en(top, 0);
+    clear_opt_i_ext_mac_rx_fifo_limit_busy(top, 0);
+    clear_opt_i_ext_mac_totals(top, 0);
+
+    clear_opt_i_ext_axil_awready(top, 0);
+    clear_opt_i_ext_axil_wready(top, 0);
+    clear_opt_i_ext_axil_bvalid(top, 0);
+    clear_opt_i_ext_axil_bresp(top, 0);
+    clear_opt_i_ext_axil_arready(top, 0);
+    clear_opt_i_ext_axil_rvalid(top, 0);
+    clear_opt_i_ext_axil_rdata(top, 0);
+    clear_opt_i_ext_axil_rresp(top, 0);
+}
+
+#ifdef FROST_NATIVE_RANDOM_START
+template <typename Root>
+auto set_data_mem_load(Root *r, uint8_t value, int)
+    -> decltype((void) (r->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__data_memory__DOT__sim_load_image =
+                            value),
+                void())
+{
+    r->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__data_memory__DOT__sim_load_image =
+        value;
+}
+template <typename Root> void set_data_mem_load(Root *, uint8_t, ...) {}
+
+template <typename Root>
+auto set_cached_ddr_load(Root *r, uint8_t value, int)
+    -> decltype((void) (r->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__gen_cached_tier__DOT__gen_behavioral_ddr__DOT__ddr_model__DOT__sim_load_image =
+                            value),
+                void())
+{
+    r->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__gen_cached_tier__DOT__gen_behavioral_ddr__DOT__ddr_model__DOT__sim_load_image =
+        value;
+}
+template <typename Root> void set_cached_ddr_load(Root *, uint8_t, ...) {}
+
+template <typename Root>
+auto set_direct_ddr_load(Root *r, uint8_t value, int)
+    -> decltype((void) (r->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__gen_behavioral_ddr__DOT__ddr_model__DOT__sim_load_image =
+                            value),
+                void())
+{
+    r->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__gen_behavioral_ddr__DOT__ddr_model__DOT__sim_load_image =
+        value;
+}
+template <typename Root> void set_direct_ddr_load(Root *, uint8_t, ...) {}
+
+template <typename Root> void set_cold_reset_image_load(Root *root, uint8_t value)
+{
+    set_data_mem_load(root, value, 0);
+    set_cached_ddr_load(root, value, 0);
+    set_direct_ddr_load(root, value, 0);
+}
+#endif
 
 struct StagingGuard {
     fs::path original_cwd;
@@ -446,6 +720,13 @@ void stage_checkpoint(CheckpointTempFile &file,
                       const std::string &uart,
                       Vtop &top)
 {
+#ifdef FROST_NATIVE_RANDOM_START
+    if (cycles < kRandomStartMinCheckpointCycle) {
+        throw std::runtime_error("RANDOM_START=1 checkpoints require cycle >= " +
+                                 std::to_string(kRandomStartMinCheckpointCycle) +
+                                 " (after cold-reset image reload)");
+    }
+#endif
     std::string tmp = (path.parent_path() / ".frost-checkpoint.XXXXXX").string();
     const int fd = ::mkstemp(tmp.data());
     if (fd < 0) {
@@ -547,6 +828,13 @@ Checkpoint read_checkpoint(const fs::path &path,
         saved.simtime != kFallingEdge + (saved.cycles - 1) * kPeriod) {
         throw std::runtime_error("checkpoint time inconsistent with completed cycles");
     }
+#ifdef FROST_NATIVE_RANDOM_START
+    if (saved.cycles < kRandomStartMinCheckpointCycle) {
+        throw std::runtime_error("RANDOM_START=1 checkpoints require saved cycle >= " +
+                                 std::to_string(kRandomStartMinCheckpointCycle) +
+                                 " (after cold-reset image reload)");
+    }
+#endif
     if (!saved.model_bytes || saved.model_bytes > payload ||
         saved.marker_bytes > payload - saved.model_bytes ||
         saved.uart_bytes != payload - saved.model_bytes - saved.marker_bytes ||
@@ -809,6 +1097,25 @@ try {
         } else if (!arg.empty() && arg[0] == '+') {
             if (arg == "+verilator+noassert") {
                 arm_assertions_after_reset = false;
+            } else if (arg.rfind("+verilator+seed=", 0) == 0 ||
+                       arg.rfind("+verilator+rand+reset=", 0) == 0) {
+                std::cerr << "Error: Verilator random-start plusargs use '+' separators "
+                             "(+verilator+rand+reset+<0|1|2>, +verilator+seed+<N>), not '='\n";
+                return 2;
+            } else if (arg.rfind("+verilator+seed+", 0) == 0) {
+                uint64_t seed_u64 = 0;
+                if (!parse_u64(arg.c_str() + 16, &seed_u64) ||
+                    seed_u64 > static_cast<uint64_t>(INT_MAX)) {
+                    std::cerr << "Error: +verilator+seed+<N> requires an integer in 0.." << INT_MAX
+                              << "\n";
+                    return 2;
+                }
+            } else if (arg.rfind("+verilator+rand+reset+", 0) == 0) {
+                uint64_t mode_u64 = 0;
+                if (!parse_u64(arg.c_str() + 22, &mode_u64) || mode_u64 > 2) {
+                    std::cerr << "Error: +verilator+rand+reset+<mode> requires 0, 1, or 2\n";
+                    return 2;
+                }
             }
             verilator_args.push_back(argv[i]);
         } else {
@@ -837,6 +1144,19 @@ try {
         std::cerr << "Error: --save-at requires --save <path>\n";
         return 2;
     }
+#ifdef FROST_NATIVE_RANDOM_START
+    if (save_at_cycle != 0 && save_at_cycle < kRandomStartMinCheckpointCycle) {
+        std::cerr << "Error: --save-at requires cycle >= " << kRandomStartMinCheckpointCycle
+                  << " in RANDOM_START=1 builds (after cold-reset image reload)\n";
+        return 2;
+    }
+    if (!save_path.empty() && save_at_cycle == 0 && max_cycles != 0 &&
+        max_cycles < kRandomStartMinCheckpointCycle) {
+        std::cerr << "Error: --save requires --max-cycles >= " << kRandomStartMinCheckpointCycle
+                  << " (or 0) in RANDOM_START=1 builds (after cold-reset image reload)\n";
+        return 2;
+    }
+#endif
 #endif
 
     StagingGuard staging;
@@ -846,6 +1166,15 @@ try {
         std::cerr << "Error: " << staging_error << "\n";
         return 2;
     }
+
+    // Resolve caller paths against the original working directory before any
+    // cycle-18 cold-reset image reload keeps cwd inside staging.temp_dir.
+    uart_out_path = resolve_from(staging.original_cwd, uart_out_path);
+    summary_json_path = resolve_from(staging.original_cwd, summary_json_path);
+    retire_trace_path = resolve_from(staging.original_cwd, retire_trace_path);
+    save_path = resolve_from(staging.original_cwd, save_path);
+    stats_path = resolve_from(staging.original_cwd, stats_path);
+    regions_path = resolve_from(staging.original_cwd, regions_path);
 
     uint64_t cycles = 0;
     std::string uart_output;
@@ -882,6 +1211,12 @@ try {
     if (!numa_assign && (numa_env == nullptr || std::strcmp(numa_env, "default") != 0)) {
         ctx->useNumaAssign(false);
     }
+#ifdef FROST_NATIVE_RANDOM_START
+    // Default RANDOM_START=1 builds to Verilator random-reset mode 2 (matching
+    // +verilator+rand+reset+2 in tests/Makefile); explicit plusargs passed to
+    // commandArgs below still override this default.
+    ctx->randReset(2);
+#endif
     ctx->commandArgs(static_cast<int>(verilator_args.size()), verilator_args.data());
 
     // Start every run with runtime assertions off before model construction and
@@ -930,9 +1265,13 @@ try {
     top->i_nic_1g_rx_clk = 0;
     top->i_nic_1g_tx_clk_ok = 0;
     top->i_nic_1g_rx_clk_ok = 0;
+    init_optional_frost_inputs(*top);
     root->frost__DOT__reset_synchronizer_shift_register = 7;
     root->frost__DOT__reset_synchronized = 1;
     root->frost__DOT__reset_div4_synchronizer_shift_register = 7;
+#ifdef FROST_NATIVE_RANDOM_START
+    set_cold_reset_image_load(root, 0);
+#endif
 
     top->eval();
     assertions_ever_enabled = assertions_ever_enabled || frost_sim_assertions_enabled();
@@ -968,11 +1307,25 @@ try {
     }
 #endif
 
-    // Resolve output paths in the caller's directory.
-    fs::current_path(staging.original_cwd);
-    staging.original_cwd.clear();
-    fs::remove_all(staging.temp_dir);
-    staging.temp_dir.clear();
+    auto cleanup_staging = [&]() {
+        if (!staging.original_cwd.empty()) {
+            fs::current_path(staging.original_cwd);
+            staging.original_cwd.clear();
+        }
+        if (!staging.temp_dir.empty()) {
+            fs::remove_all(staging.temp_dir);
+            staging.temp_dir.clear();
+        }
+    };
+
+#ifdef FROST_NATIVE_RANDOM_START
+    bool pending_image_reload = restore_path.empty();
+    if (!pending_image_reload) {
+        cleanup_staging();
+    }
+#else
+    cleanup_staging();
+#endif
 
     // Open --retire-trace after any checkpoint restore so VerilatedRestore
     // cannot overwrite retire_fd or leak an earlier descriptor.
@@ -1114,6 +1467,24 @@ try {
             }
         }
 
+#ifdef FROST_NATIVE_RANDOM_START
+        if (n + 1 == kArmCycle && pending_image_reload) {
+            // Reload data BRAM and behavioral DDR after cold-reset writes drain,
+            // matching load_program_images in verif/cocotb_tests/test_real_program.py.
+            set_cold_reset_image_load(root, 1);
+            top->eval();
+            cleanup_staging();
+            pending_image_reload = false;
+            if (ctx->gotError()) {
+                failed = true;
+                break;
+            }
+            if (ctx->gotFinish()) {
+                break;
+            }
+        }
+#endif
+
 #ifdef FROST_NATIVE_ASSERTIONS
         if (n + 1 == kArmCycle && arm_assertions_after_reset) {
             frost_sim_assertions_enable();
@@ -1225,6 +1596,8 @@ try {
             check_target = stop.drain < window ? window - stop.drain : 0;
         }
     }
+
+    cleanup_staging();
 
     if (!failed && !g_interrupted && ctx->gotFinish()) {
         failed = true;
