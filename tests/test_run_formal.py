@@ -5193,7 +5193,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_ghash_karatsuba_equiv.sby",
-        "Full carry-less products, Karatsuba before folding and both five-stage return streams.",
+        "Full carry-less products, Karatsuba before folding and both four- and five-stage return streams.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(

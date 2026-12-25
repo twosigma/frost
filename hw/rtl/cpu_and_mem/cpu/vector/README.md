@@ -298,14 +298,18 @@ the converted operands through the seven F/D stages.
 low product with raw `vclmul` and `vclmulh`. GHASH and GMUL reverse the bits
 of each byte before and after the field operation. The raw operations skip
 both reversals and the polynomial fold. Separate valid bits track the two
-uses through prep, three product registers and the output register.
-`vec_aes_group` stores the selected substitution and transform, with the
-top four forward S-box inputs taken from the key for KF1 and KF2.
-Its four stages plus one alignment register match the five-stage paths.
+uses through the three product registers and the output register; when
+`REG_INPUT=1` (standalone default), an input preparation register precedes
+the multipliers, while `vec_crypto_exec` sets `REG_INPUT=0` on both
+`vec_ghash_shared` and `vec_sha2_group` because it already registers the
+launch operands. `vec_aes_group` stores the selected substitution and
+transform, with the top four forward S-box inputs taken from the key for KF1
+and KF2, so all four paths share a four-stage core pipeline without an AES
+alignment register.
 
 The production VRF samples a group before that edge's writes. Two cycles
-later `vec_crypto_exec` selects the operand slices, then five arithmetic
-stages and a write register put the write nine cycles after the address.
+later `vec_crypto_exec` selects the operand slices, then four arithmetic
+stages and a write register put the write eight cycles after the address.
 Consecutive addresses can name different slices of one physical register.
 The first response supplies the mask and, for AES `.vs`, the low key group.
 Masked carry-less multiplies keep their slots and suppress only the write.
@@ -320,12 +324,13 @@ The queue starts a dependency counter only for a streamable instruction.
 An empty body (`vstart >= vl`) leaves no pending write to delay a later stream.
 For 128-bit groups the queue requires at least seven cycles between issues
 with a dependency. The executor compares each read against the write on
-that edge and the following two writes. At extraction those values are in
-the two previous write registers and the current write register. Matching
-both the register and the slice forwards only the required group. A scalar
-key can name an interior register, so it waits for all writes to that
-register to drain. SHA-512 and carry-less multiply require ten cycles on
-a dependency so the VRF is already current.
+that edge and the following two writes (covering read distances of six
+through eight). At extraction those values are in the two previous write
+registers and the current write register. Matching both the register and
+the slice forwards only the required group. A scalar key can name an
+interior register, so it waits for all writes to that register to drain.
+SHA-512 and carry-less multiply require ten cycles on a dependency so the
+VRF is already current.
 
 Only a crypto instruction eligible for streaming can release its source
 registers on the last read. Other crypto instructions keep their source

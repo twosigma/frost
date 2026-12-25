@@ -73,9 +73,9 @@ module vec_ghash_karatsuba_equiv_formal #(
   );
   wire group = i_valid && !i_carry;
   wire carry = i_valid && i_carry;
-  logic cv, cv5, gv, ref_gv;
-  logic [127:0] gr, ref_gr;
-  logic [63:0] cr, raw, d1, d2;
+  logic cv, cv5, gv, ref_gv, cv4_fast, gv_fast, ref_gv_fast;
+  logic [127:0] gr, ref_gr, gr_fast, ref_gr_fast;
+  logic [63:0] cr, cr_fast, raw, d1, d2;
   logic [1:0] eq;
   logic [4:0] groups, carries, high, gmul;
   gold_vec_ghash_group original (
@@ -88,6 +88,19 @@ module vec_ghash_karatsuba_equiv_formal #(
       .i_vs1,
       .o_valid (ref_gv),
       .o_result(ref_gr)
+  );
+  gold_vec_ghash_group #(
+      .REG_INPUT(1'b0)
+  ) original_fast (
+      .i_clk,
+      .i_rst,
+      .i_valid (group),
+      .i_gmul,
+      .i_vd,
+      .i_vs2,
+      .i_vs1,
+      .o_valid (ref_gv_fast),
+      .o_result(ref_gr_fast)
   );
   gold_vec_clmul_lane separate (
       .i_clk,
@@ -116,6 +129,25 @@ module vec_ghash_karatsuba_equiv_formal #(
       .o_result(gr),
       .o_carry_valid(cv5),
       .o_carry(cr)
+  );
+  vec_ghash_shared #(
+      .REG_INPUT(1'b0)
+  ) shared_fast (
+      .i_clk,
+      .i_rst,
+      .i_valid(group),
+      .i_gmul,
+      .i_vd,
+      .i_vs2,
+      .i_vs1,
+      .i_carry(carry),
+      .i_high,
+      .i_a,
+      .i_b,
+      .o_valid(gv_fast),
+      .o_result(gr_fast),
+      .o_carry_valid(cv4_fast),
+      .o_carry(cr_fast)
   );
   // Prove both concrete lanes implement the carryless polynomial on
   // arbitrary inputs, including bubbles. Each byte row accumulates eight
@@ -158,9 +190,12 @@ module vec_ghash_karatsuba_equiv_formal #(
           assert (gold.s1_part[g] == (128'(dut.s1_part[g]) << (8 * g)));
         end
     end
-    // A three-register lane samples these pins at group age one.
-    // Bind only the product ports at age four. Keep the actual carry
-    // path, including its selection and delay, and both reduction cones.
+    // A three-register lane samples these pins at group age one for the
+    // registered REG_INPUT=1 path (product cut at age four) and at launch
+    // for the direct REG_INPUT=0 path (product cut at age three). Keep
+    // both reduction cones and the registered carry path concrete, while
+    // direct mode also cuts shared_fast.selected to the standalone lane
+    // carry result (SBY line 36) after matching its launch inputs.
     wire [3:0][63:0] a = {
       original.u_hh.i_a, original.u_hl.i_a, original.u_lh.i_a, original.u_ll.i_a
     };
@@ -171,16 +206,40 @@ module vec_ghash_karatsuba_equiv_formal #(
         shared.u_mid.i_a == (a[0] ^ a[3]) && shared.u_mid.i_b == (b[0] ^ b[3]) &&
         {shared.u_ll.i_a,shared.u_ll.i_b} == {a[0],b[0]} &&
         {shared.u_hh.i_a,shared.u_hh.i_b} == {a[3],b[3]};
-    logic [2:0] aligned;
+    wire [3:0][63:0] af = {
+      original_fast.u_hh.i_a, original_fast.u_hl.i_a, original_fast.u_lh.i_a, original_fast.u_ll.i_a
+    };
+    wire [3:0][63:0] bf = {
+      original_fast.u_hh.i_b, original_fast.u_hl.i_b, original_fast.u_lh.i_b, original_fast.u_ll.i_b
+    };
+    wire matched_fast = af[0] == af[1] && af[2] == af[3] && bf[0] == bf[2] && bf[1] == bf[3] &&
+        shared_fast.u_mid.i_a == (af[0] ^ af[3]) && shared_fast.u_mid.i_b == (bf[0] ^ bf[3]) &&
+        {shared_fast.u_ll.i_a,shared_fast.u_ll.i_b} == {af[0],bf[0]} &&
+        {shared_fast.u_hh.i_a,shared_fast.u_hh.i_b} == {af[3],bf[3]};
+    logic [2:0] aligned, aligned_fast, carry_aligned_fast;
     wire [127:0] carry_product = shared.u_ll.product;
+    wire carry_match_fast =
+        {shared_fast.u_ll.i_valid, shared_fast.u_ll.i_high,
+         shared_fast.u_ll.i_a, shared_fast.u_ll.i_b} ==
+        {separate.i_valid, separate.i_high, separate.i_a, separate.i_b};
     (* keep *) wire [127:0] low = aligned[2] ? ll : other_ll;
     (* keep *) wire [127:0] mid = aligned[2] ? ll ^ lh ^ hl ^ hh : other_mid;
     (* keep *) wire [127:0] upper = aligned[2] ? hh : other_hh;
+    (* keep *) wire [127:0] low_fast = aligned_fast[2] ? ll : other_ll;
+    (* keep *) wire [127:0] mid_fast = aligned_fast[2] ? ll ^ lh ^ hl ^ hh : other_mid;
+    (* keep *) wire [127:0] upper_fast = aligned_fast[2] ? hh : other_hh;
+    (* keep *) wire [63:0] sel_fast = carry_aligned_fast[2] ? raw : other_ll[63:0];
     always @(posedge i_clk) begin
       aligned <= {aligned[1:0], matched};
+      aligned_fast <= {aligned_fast[1:0], matched_fast};
+      carry_aligned_fast <= {carry_aligned_fast[1:0], carry_match_fast};
       if (seen) begin
         if (groups[0]) assert (matched);
         assert ((groups[3:1] & ~aligned) == 0);
+        if (group) assert (matched_fast);
+        assert ((groups[2:0] & ~aligned_fast) == 0);
+        if (carry) assert (carry_match_fast);
+        assert ((carries[2:0] & ~carry_aligned_fast) == 0);
       end
       if (!seen) assert (filled == 0);
       if (seen) begin
@@ -190,22 +249,31 @@ module vec_ghash_karatsuba_equiv_formal #(
         assert ({dut.s1_valid, dut.s0_valid} == due[1:0]);
         assert ({original.lane_valid,original.u_ll.s1_valid,original.u_ll.s0_valid,
                  original.s0_valid} == groups[3:0]);
+        assert ({original_fast.lane_valid,original_fast.u_ll.s1_valid,original_fast.u_ll.s0_valid}
+                == groups[2:0]);
         assert ({eq[0], cv, separate.s1_valid, separate.s0_valid} == carries[3:0]);
         assert ({gold.s0_a, gold.s0_b, gold.s0_high} == {dut.s0_a, dut.s0_b, dut.s0_high});
         if (filled[1]) assert (gold.s1_high == dut.s1_high);
-        if (carries[0])
+        if (carries[0]) begin
           assert ({separate.s0_a,separate.s0_b,separate.s0_high} ==
                   {shared.s0_s[63:0],shared.s0_h[63:0],shared.s0_high});
-        if (carries[1]) assert (separate.s1_high == shared.u_ll.s0_high);
-        if (carries[2])
+        end
+        if (carries[1]) begin
+          assert (separate.s1_high == shared.u_ll.s0_high);
+        end
+        if (carries[2]) begin
           assert (raw == (shared.u_ll.s1_high ? carry_product[127:64] : carry_product[63:0]));
+          assert (raw == shared_fast.selected);
+        end
         if (carries[3]) assert (d1 == shared.selected);
       end
     end
     for (genvar g = 0; g < 8; g++) begin : g_carry
-      always @(posedge i_clk)
-        if (seen && carries[1])
+      always @(posedge i_clk) begin
+        if (seen && carries[1]) begin
           assert (separate.s1_part[g] == (128'(shared.u_ll.part[g]) << (8 * g)));
+        end
+      end
     end
   end
 
@@ -219,13 +287,21 @@ module vec_ghash_karatsuba_equiv_formal #(
     gmul <= {gmul[3:0], i_gmul};
     if (seen) begin
       assert (groups[3:0] == shared.g_valid_q && carries[3:0] == shared.c_valid_q);
+      assert (groups[2:0] == shared_fast.g_valid_q && carries[2:0] == shared_fast.c_valid_q);
       assert (ref_gv == groups[4] && gv == ref_gv);
+      assert (ref_gv_fast == groups[3] && gv_fast == ref_gv_fast);
       assert (eq[1] == carries[4] && cv5 == eq[1]);
+      assert (eq[0] == carries[3] && cv4_fast == eq[0]);
       if (groups[3]) assert (original.full == shared.full);
+      if (groups[2]) assert (original_fast.full == shared_fast.full);
       if (ref_gv) assert (gr == ref_gr);
+      if (ref_gv_fast) assert (gr_fast == ref_gr_fast);
       if (eq[1]) assert (cr == d2);
+      if (eq[0]) assert (cr_fast == d1);
       cover (gv && gmul[4] && carries[3]);
+      cover (gv_fast && gmul[3] && carries[2]);
       cover (cv5 && high[4] && groups[3]);
+      cover (cv4_fast && high[3] && groups[2]);
       cover (cv5 && !high[4]);
       cover (gv && !gmul[4] && gr == 0);
       cover (v && y[126]);
