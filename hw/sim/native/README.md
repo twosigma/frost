@@ -116,22 +116,53 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
 - `frost-native` loads `sw.mem`, `sw64.mem`, and `sw_ddr.mem` at time zero via
   the RTL `$readmemh` initial blocks. It asserts `i_power_on_rst` after main
   rising edge 0, clears it after edge 7 and raises `i_rst_n` after edge 19.
+  When built with `RANDOM_START=1`, [`frost_native_random_start.vlt`](frost_native_random_start.vlt)
+  exposes `tdp_bram_dc_byte_en.sim_load_image` and
+  `axi_behavioral_memory.sim_load_image` so [`main.cpp`](main.cpp) reloads
+  `sw64.mem` and `sw_ddr.mem` after cold-reset writes drain at the 18th rising
+  edge, matching `load_program_images` in
+  [`verif/cocotb_tests/test_real_program.py`](../../../verif/cocotb_tests/test_real_program.py).
   Cocotb drives its own cold reset and loads memory with `sim_load_image`
   and a Python instruction-memory predecode loader.
-- By default `frost-native` omits `+define+FROST_RUNTIME_DDR`, fixing the behavioral AXI
-  memory model timing at elaboration (`DDR_MODEL_LATENCY=80`) and using
-  deterministic power-up state (matching unseeded local cocotb runs), whereas
-  `tests/Makefile` compiles `TOPLEVEL=frost` with `+define+FROST_RUNTIME_DDR`
-  so cocotb can pass per-job DDR timing plusargs (`+DDR_MODEL_LATENCY`,
-  `+DDR_MODEL_LATENCY_JITTER`, `+DDR_MODEL_REORDER`), independent channel
-  phases, request stalls and response scheduling. CI cocotb jobs draw
-  per-job memory timing and startup seeds from `FROST_DDR_MODEL_SEED` and
-  `FROST_RANDOM_START_SEED`.
+- By default (`RANDOM_START=0`, `RUNTIME_DDR=0`), `frost-native` omits
+  `+define+FROST_RUNTIME_DDR` and `+define+FROST_RANDOM_START`, fixing the
+  behavioral AXI memory model timing at elaboration (`DDR_MODEL_LATENCY=80`)
+  and using deterministic power-up state (matching unseeded local cocotb runs),
+  whereas `tests/Makefile` compiles `TOPLEVEL=frost` with
+  `+define+FROST_RUNTIME_DDR` so cocotb can pass per-job DDR timing plusargs
+  (`+DDR_MODEL_LATENCY`, `+DDR_MODEL_LATENCY_JITTER`, `+DDR_MODEL_REORDER`),
+  independent channel phases, request stalls and response scheduling. CI cocotb
+  jobs draw per-job memory timing and startup seeds from `FROST_DDR_MODEL_SEED`
+  and `FROST_RANDOM_START_SEED`.
+  Setting `RANDOM_START=1` adds `--x-assign unique --x-initial unique
+  --x-initial-edge +define+FROST_RANDOM_START`, tags the model directory with
+  `_r1`, defaults `VerilatedContext::randReset(2)` before model construction,
+  and accepts `+verilator+rand+reset+<0|1|2>` / `+verilator+seed+<N>` (or
+  `FROST_RANDOM_START_SEED` / `FROST_RANDOM_START_VERILATOR_SEED` via `make run`)
+  without recompiling across seeds.
+  Setting `RUNTIME_DDR=1` adds `+define+FROST_RUNTIME_DDR`, tags the model
+  directory with `_d1`, and forwards runtime DDR timing/stress plusargs
+  (`FROST_DDR_TIMING_ARGS`, `FROST_DDR_PROFILE_ARGS`, or individual `+ddr_*`
+  settings). Leaving `RUNTIME_DDR` unset while passing any individual
+  `DDR_MODEL_STRESS`, `DDR_MODEL_MAX_STALL`, `DDR_MODEL_WATCHDOG`, or
+  `DDR_MODEL_SEED_*` variable implicitly enables the same runtime DDR mode,
+  while explicitly passing `RUNTIME_DDR=0` together with any of those
+  individual runtime DDR knobs is rejected by Make. `DDR_MODEL_LATENCY`
+  (default `80`) is always validated unconditionally as an unsigned ASCII
+  decimal integer in `0..65535`, even when `DDR_MODEL_LATENCY_JITTER` and
+  `DDR_MODEL_REORDER` are unset (GNU Make's command-line parser strips leading
+  whitespace after `=` before exposing values to the Makefile, whereas
+  environment variables preserve leading whitespace and are rejected); setting
+  `DDR_MODEL_LATENCY_JITTER` or `DDR_MODEL_REORDER` appends the matching `-G`
+  elaboration overrides and enforces the 16-bit total delay bound
+  (`DDR_MODEL_LATENCY + DDR_MODEL_LATENCY_JITTER + 7*DDR_MODEL_REORDER <=
+  65535`). Capture UART bytes with `--uart-out`
+  when `+define+FROST_RUNTIME_DDR` is enabled so the memory model's startup
+  `$display` lines stay separate from UART output.
   The generated vector runner (`tests/rvv_simulator.py`) adds
-  `+define+FROST_RUNTIME_DDR` to its native build so a shared executable
-  accepts the three timing plusargs at launch. It keeps the native channel
-  defaults and captures UART bytes with `--uart-out`, separate from the
-  memory model's startup messages.
+  `+define+FROST_RUNTIME_DDR` through `FROST_VERILATOR_EXTRA_ARGS` so a shared
+  executable accepts the three timing plusargs at launch while keeping native
+  channel defaults and `--uart-out` capture.
 
 ## Running Applications
 
@@ -222,17 +253,22 @@ transmitter to become idle and compares the entire decoded sequence.
 | `DRAIN_CYCLES` | `0` (`10000` for `hello_world`) | Extra cycles simulated after `STOP_MARKER` appears |
 | `ASSERTIONS` | `1` | Compile SystemVerilog assertions (`1` or `0`) |
 | `SAVABLE` | `0` | Compile Verilator `--savable` checkpoint support (`1` or `0`) |
+| `RANDOM_START` | `0` | Enable Verilator seeded random power-up state (`--x-assign unique --x-initial unique --x-initial-edge +define+FROST_RANDOM_START`), cycle-18 data/DDR image reload via `frost_native_random_start.vlt`, and `_r1` model tagging (`1` or `0`). Seed runs with `FROST_RANDOM_START_VERILATOR_SEED`, `FROST_RANDOM_START_SEED`, or direct `+verilator+rand+reset+2 +verilator+seed+<N>` plusargs without rebuilding. Checkpoints (`--save`, `--save-at`, `--restore`) require saved cycle `>= 19` (after the cycle-18 reload). |
+| `RUNTIME_DDR` | `0` | Compile with `+define+FROST_RUNTIME_DDR` and `_d1` model tagging (`1` or `0`) so runtime `+DDR_MODEL_*` / `+ddr_*` plusargs (including `FROST_DDR_TIMING_ARGS` and `FROST_DDR_PROFILE_ARGS`) select DDR timing, stalls, watchdogs, and channel seeds without rebuilding. Leaving `RUNTIME_DDR` unset implicitly enables it when any individual `DDR_MODEL_STRESS`, `DDR_MODEL_MAX_STALL`, `DDR_MODEL_WATCHDOG`, or `DDR_MODEL_SEED_*` variable is set; explicitly passing `RUNTIME_DDR=0` alongside any of those knobs is rejected by Make. |
+| `DDR_MODEL_LATENCY` | `80` | Behavioral DDR base latency (`-GDDR_MODEL_LATENCY`). Always validated unconditionally as an unsigned ASCII decimal integer in `0..65535`, even when `DDR_MODEL_LATENCY_JITTER` and `DDR_MODEL_REORDER` are unset. |
+| `DDR_MODEL_LATENCY_JITTER`, `DDR_MODEL_REORDER` | unset | Optional elaboration overrides (`-GDDR_MODEL_LATENCY_JITTER` in `0..65535`, `-GDDR_MODEL_REORDER` in `0..1`, validated together with `DDR_MODEL_LATENCY` against the 16-bit total delay limit `<= 65535`). Omitted when unset so default builds stay unchanged. |
+| `DDR_MODEL_STRESS`, `DDR_MODEL_MAX_STALL`, `DDR_MODEL_WATCHDOG`, `DDR_MODEL_SEED_{RD,WR,AR,AW,W}` | unset | Optional runtime DDR stress, backpressure stall, watchdog, and nonzero 16-bit channel LFSR seeds (`1..65535`) emitted as `+ddr_*` plusargs when set. Mutually exclusive with `FROST_DDR_PROFILE_ARGS`. |
 | `PORTABLE` | `0` | Use baseline `-march=x86-64` (`1`) instead of `-march=native` (`0`) |
 | `STATIC_RUNTIME` | `0` | Link `libstdc++`, `libgcc`, and `libatomic` statically (`1` or `0`) |
 | `FROST_NATIVE_CXX` | `clang++` if on `PATH`, else `g++` | C++ compiler for `frost-native`: one bare executable name or absolute path without spaces or shell metacharacters. Forwarded by `scripts/frost.py` (`FROST_NATIVE_CXX=g++` is the portable rollback). For direct `make` invocations, command-line `CXX=g++` overrides an inherited `FROST_NATIVE_CXX` (unless a non-empty `FROST_NATIVE_CXX` is also passed on the command line), while environment `CXX` has lower precedence than `FROST_NATIVE_CXX` and is not forwarded by `scripts/frost.py`. |
-| `EXTRA_RUN_ARGS` | empty | Extra flags forwarded to `frost-native` (`--uart-out`, `--summary-json`, `--save`, `--restore`, `--retire-trace`, `--stats`, `--stats-interval`, `--regions`, `--no-assert`) |
+| `EXTRA_RUN_ARGS` | empty | Extra flags forwarded to `frost-native` (`--uart-out`, `--summary-json`, `--save`, `--restore`, `--retire-trace`, `--stats`, `--stats-interval`, `--regions`, `--no-assert`, `+verilator+...`, `+DDR_MODEL_*`, `+ddr_*`) |
 
 Verilator embeds the thread partition count into each generated model
 (`Vtop::threads()`), so `Makefile` keys each build directory by thread count,
-assertion mode, savable mode, target architecture, and runtime linkage, and
-records the Verilator version, C++ compiler, and compiler flags in
-`.build-config` (cleaning stale objects and precompiled headers automatically
-when the configuration changes).
+assertion mode, savable mode, opt-in random-start / runtime-DDR modes, target
+architecture, and runtime linkage, and records the Verilator version, C++
+compiler, and compiler flags in `.build-config` (cleaning stale objects and
+precompiled headers automatically when the configuration changes).
 
 ## Completion and measurements
 
@@ -428,7 +464,10 @@ private copy of the checkpoint.
   Missing a save target or timing out before the required marker and drain
   finish causes a nonzero exit. With `--stop ""` or a successful cut where
   `--save-at` equals `--max-cycles`, an incomplete run can exit zero. Its JSON
-  `passed` and `failed` are both false.
+  `passed` and `failed` are both false. In `RANDOM_START=1` builds, checkpoints
+  (`--save`, `--save-at`, and `--restore`) require saved cycle `>= 19` so the
+  cycle-18 cold-reset image reload has already completed; pre-reload cuts or
+  checkpoints (`<= 18`) exit with status 2.
 - With `--save`, omitting `--save-at` or setting it to zero saves at a clean
   stop, including a diagnostic run with `--stop ""`. The checkpoint records
   the measured endpoint. After the stop and its verdict checks complete,
