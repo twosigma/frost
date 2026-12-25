@@ -55,9 +55,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sw" / "apps"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_reports import (  # noqa: E402
     FP_SWITCHES,
+    GTY_RX_EQ_DEFAULT,
+    GTY_RX_EQ_ENV,
+    GTY_RX_EQ_MODES,
     STEP_REPORT_PREFIX,
     X3_BASE_CLOCK,
     X3_NETLIST_CONFIG_NAME,
+    X3_NETLIST_SCHEMA,
     TimingSummary,
     parse_timing,
     timing_group_passes as setup_timing_met,
@@ -66,7 +70,9 @@ from build_reports import (  # noqa: E402
     read_x3_netlist_config,
     record_reports,
     require_fp_switches,
+    require_gty_rx_eq,
     selected_fp_switches,
+    selected_gty_rx_eq,
 )
 from riscv_toolchain import default_riscv_prefix  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
@@ -107,6 +113,35 @@ BOARD_CONFIG = {
         "synth_directive": "AlternateRoutability",
     },
 }
+
+# Boards whose synthesis flow instantiates a NIC GTY IP core (matches
+# board_build_configs has_gty in build_step.tcl).
+BOARD_HAS_GTY: dict[str, bool] = {
+    "x3": True,
+    "vcu118": True,
+}
+
+
+def board_has_gty(board_name: str) -> bool:
+    """Return whether synthesis for ``board_name`` generates a NIC GTY IP core."""
+    return bool(BOARD_HAS_GTY.get(board_name, False))
+
+
+def require_board_gty_rx_eq(
+    work: Path, board_name: str, selected: str | None = None
+) -> str | None:
+    """Verify the checkpoint's GTY RX equalization mode when the board uses GTY."""
+    if not board_has_gty(board_name):
+        return None
+    expected = selected if selected is not None else selected_gty_rx_eq(os.environ)
+    if board_name == "x3":
+        config = read_x3_netlist_config(work)
+    elif board_name == "vcu118":
+        config = require_vcu118_config(work)
+    else:
+        raise ValueError(f"unsupported GTY board {board_name!r}")
+    return require_gty_rx_eq(config, expected)
+
 
 # Opt-in VCU118 vector build (misa.V advertised, SLR1 vector pblock; default VLEN 256).
 VCU118_VECTOR_ROUTE_DIRECTIVE = "AggressiveExplore"
@@ -1266,12 +1301,15 @@ def bind_x3_output_lineage(
     return True
 
 
-def snapshot_x3_physopt(source_work: Path, build_dir: Path) -> bool:
+def snapshot_x3_physopt(
+    source_work: Path, build_dir: Path, *, gty_rx_eq: str | None = None
+) -> bool:
     """Copy a completed post-place phys-opt result into a new build directory.
 
     Accept a finished stage with a valid sidecar, or a completed sweep with a
-    valid launch manifest and iteration record. Leave the source unchanged
-    and write a new sidecar for downstream validation.
+    valid launch manifest and iteration record. Validate netlist schema and
+    GTY RX equalization before creating ``build_dir`` or copying checkpoints.
+    Leave the source unchanged and write a new sidecar for downstream validation.
     """
     source_work = source_work.resolve()
     build_dir = build_dir.resolve()
@@ -1279,16 +1317,28 @@ def snapshot_x3_physopt(source_work: Path, build_dir: Path) -> bool:
     try:
         if build_dir.exists() or build_dir.is_relative_to(source_work):
             raise ValueError("the snapshot build directory must be new and separate")
+        source_config_path = source_work / X3_NETLIST_CONFIG_NAME
+        source_config = read_x3_netlist_config(source_work)
+        resolved_gty_rx_eq: str | None = None
+        if board_has_gty("x3"):
+            expected_gty = (
+                gty_rx_eq if gty_rx_eq is not None else selected_gty_rx_eq(os.environ)
+            )
+            resolved_gty_rx_eq = require_gty_rx_eq(source_config, expected_gty)
         verify_stage(source_work, "x3", "post_place.dcp")
         consumed = capture_x3_input_lineage(source_work, "post_place.dcp")
         if consumed is None:
             raise ValueError("the source placement is not qualified")
         sidecar = source_work / "post_place_physopt.lineage.json"
-        watched_records: dict[Path, bytes] = {}
+        watched_records: dict[Path, bytes] = {
+            source_config_path: source_config_path.read_bytes()
+        }
         metadata: dict[str, object] = {
             "schema": "x3_physopt_snapshot_v1",
             "source_work": str(source_work),
         }
+        if resolved_gty_rx_eq is not None:
+            metadata["gty_rx_eq"] = resolved_gty_rx_eq
         if sidecar.exists():
             qualified = capture_x3_input_lineage(source_work, "post_place_physopt.dcp")
             if qualified is None:
@@ -1371,9 +1421,7 @@ def snapshot_x3_physopt(source_work: Path, build_dir: Path) -> bool:
         ):
             if (source_work / name).is_file():
                 sources[name] = source_work / name
-        config = source_work / X3_NETLIST_CONFIG_NAME
-        if config.exists():
-            sources[config.name] = config
+        sources[source_config_path.name] = source_config_path
         for suffix in (
             "_timing.rpt",
             "_util.rpt",
@@ -1426,6 +1474,7 @@ def snapshot_x3_physopt(source_work: Path, build_dir: Path) -> bool:
             raise ValueError("could not qualify the frozen checkpoint")
         temporary_checkpoint.unlink()
         metadata["checkpoint_sha256"] = expected_digest
+        metadata["netlist_config_sha256"] = digests[X3_NETLIST_CONFIG_NAME]
         (work / "physopt_snapshot.json").write_text(
             json.dumps(metadata, indent=2) + "\n"
         )
@@ -1469,6 +1518,7 @@ def require_x3_netlist_configuration(
     perf_counters: int | None = None,
     vector: bool = True,
     fp_switches: Mapping[str, int] = FP_SWITCHES,
+    gty_rx_eq: str | None = None,
 ) -> dict[str, Any] | None:
     """Return the synthesis settings if they match all requested resume options."""
     try:
@@ -1489,6 +1539,11 @@ def require_x3_netlist_configuration(
                 else "the checkpoint omits the vector unit; pass --no-vector"
             )
         require_fp_switches(config, fp_switches)
+        if board_has_gty("x3"):
+            expected_gty = (
+                gty_rx_eq if gty_rx_eq is not None else selected_gty_rx_eq(os.environ)
+            )
+            require_gty_rx_eq(config, expected_gty)
     except (OSError, ValueError) as error:
         print(
             f"Error: cannot resume X3 netlist configuration: {error}. "
@@ -1633,35 +1688,36 @@ def copy_results_to_main_work(
     shutil.copy2(work_dir / f"{prefix}.dcp", dst)
     print(f"  Checkpoint: {dst}")
     if report_prefix == "post_synth" and board == "x3":
-        # Save the synthesis-time PERF_COUNTERS setting; later artifacts do not
-        # record the option needed to select compatible software.
+        # Save the synthesis-time PERF_COUNTERS and transceiver settings; later
+        # artifacts do not record the options needed to select compatible software
+        # or resume safely.
         vector = os.environ.get("FROST_VECTOR", "1") != "0"
         perf_counters = int(os.environ.get("FROST_PERF_COUNTERS", "0") == "1")
         fp_switches = selected_fp_switches(os.environ)
+        payload: dict[str, Any] = {
+            "schema": X3_NETLIST_SCHEMA,
+            "perf_counters": perf_counters,
+            "vector": vector,
+            "fp_switches": fp_switches,
+            "debug_ila": os.environ.get("FROST_DEBUG_ILA") == "1",
+            "normal_fetch_lines": int(
+                os.environ.get("FROST_NORMAL_FETCH_LINES", "256")
+            ),
+            "cpu_base_clock_hz": BOARD_CONFIG["x3"]["clock_freq"],
+            "cpu_clock_div": int(os.environ.get("FROST_CPU_CLK_DIV", "1")),
+            "ddr_capacity_log2_bytes": int(os.environ["FROST_DDR_CAPACITY_LOG2_BYTES"]),
+        }
+        if board_has_gty(board):
+            payload["gty_rx_eq"] = selected_gty_rx_eq(os.environ)
         (main_work / X3_NETLIST_CONFIG_NAME).write_text(
-            json.dumps(
-                {
-                    "schema": "x3_netlist_config_v5",
-                    "perf_counters": perf_counters,
-                    "vector": vector,
-                    "fp_switches": fp_switches,
-                    "debug_ila": os.environ.get("FROST_DEBUG_ILA") == "1",
-                    "normal_fetch_lines": int(
-                        os.environ.get("FROST_NORMAL_FETCH_LINES", "256")
-                    ),
-                    "cpu_base_clock_hz": BOARD_CONFIG["x3"]["clock_freq"],
-                    "cpu_clock_div": int(os.environ.get("FROST_CPU_CLK_DIV", "1")),
-                    "ddr_capacity_log2_bytes": int(
-                        os.environ["FROST_DDR_CAPACITY_LOG2_BYTES"]
-                    ),
-                },
-                indent=2,
-            )
-            + "\n"
+            json.dumps(payload, indent=2) + "\n"
+        )
+        gty_note = (
+            f" GTY_RX_EQ={payload['gty_rx_eq']}" if "gty_rx_eq" in payload else ""
         )
         print(
-            f"  Netlist options: PERF_COUNTERS={perf_counters} VECTOR={int(vector)} "
-            f"({main_work / X3_NETLIST_CONFIG_NAME})"
+            f"  Netlist options: PERF_COUNTERS={perf_counters} VECTOR={int(vector)}"
+            f"{gty_note} ({main_work / X3_NETLIST_CONFIG_NAME})"
         )
 
     if report_prefix in {"post_synth", "post_opt"}:
@@ -2262,7 +2318,15 @@ def run_x3_step_directive_sweep(
     main_work = board_build / "work"
     main_work.mkdir(parents=True, exist_ok=True)
 
-    # Validate the input checkpoint before launching Vivado.
+    # Validate the input checkpoint and GTY mode before mutating files or launching Vivado.
+    try:
+        require_board_gty_rx_eq(main_work, board_name)
+    except (OSError, ValueError) as error:
+        print(
+            f"Error: cannot resume {board_name} {step}: {error}. "
+            "Use the checkpoint's configuration or restart synthesis."
+        )
+        return False, None, ""
     if step in STEPS[STEPS.index("place") + 1 :] and not require_x3_post_place_gate(
         main_work
     ):
@@ -2751,6 +2815,14 @@ def run_x3_default_place(
     x3_quick_route_count()
     board_build = build_dir if build_dir is not None else script_dir / "x3"
     work = board_build / "work"
+    try:
+        require_board_gty_rx_eq(work, "x3")
+    except (OSError, ValueError) as error:
+        print(
+            f"Error: cannot resume x3 place: {error}. "
+            "Use the checkpoint's configuration or restart synthesis."
+        )
+        return False, None, ""
     started = time.monotonic()
     success, wns, prefix = run_x3_guided_place_candidate(
         script_dir, vivado_path, build_dir=build_dir
@@ -2843,6 +2915,14 @@ def run_x3_guided_place_candidate(
             cell_bloat_matches = X3_GUIDED_PLACE_BLOAT_MATCHES
     board_build = build_dir if build_dir is not None else script_dir / "x3"
     work = board_build / "work"
+    try:
+        require_board_gty_rx_eq(work, "x3")
+    except (OSError, ValueError) as error:
+        print(
+            f"Error: cannot resume x3 place: {error}. "
+            "Use the checkpoint's configuration or restart synthesis."
+        )
+        return False, None, ""
     work.mkdir(parents=True, exist_ok=True)
     gate_path = work / "post_place_gate.txt"
     for name in (
@@ -3023,6 +3103,16 @@ def run_step(
     main_work = board_build / "work"
     main_work.mkdir(parents=True, exist_ok=True)
 
+    if step != "synth":
+        try:
+            require_board_gty_rx_eq(main_work, board_name)
+        except (OSError, ValueError) as error:
+            print(
+                f"Error: cannot resume {board_name} {step}: {error}. "
+                "Use the checkpoint's configuration or restart synthesis."
+            )
+            return False, None, ""
+
     if (
         board_name == "x3"
         and step in STEPS[STEPS.index("place") + 1 :]
@@ -3166,6 +3256,11 @@ def run_step(
 
     if step == "synth" and board_name == "vcu118":
         vector = os.environ["FROST_VECTOR"] == "1"
+        vcu118_gty = (
+            selected_gty_rx_eq(os.environ)
+            if board_has_gty(board_name)
+            else GTY_RX_EQ_DEFAULT
+        )
         write_vcu118_netlist_config(
             main_work,
             vector=vector,
@@ -3179,6 +3274,7 @@ def run_step(
             memory_link_stages=int(os.environ.get("FROST_MEMORY_LINK_STAGES", "0")),
             split_cluster_slr1=os.environ.get("FROST_SPLIT_CLUSTER_SLR1") == "1",
             fp_switches=selected_fp_switches(os.environ),
+            gty_rx_eq=vcu118_gty,
         )
     if consumed_lineage is None and not finish_stage(
         main_work, board_name, step, checkpoint_name, work_dir, parent_identity
@@ -3505,6 +3601,7 @@ def retire_image(work: Path, board: str) -> None:
 
 def image_input(work: Path, board: str) -> str:
     """Verify the completed final producer, including the synthesis settings."""
+    require_board_gty_rx_eq(work, board)
     if board == "x3":
         if capture_x3_input_lineage(work, "final.dcp") is None:
             raise ValueError("Unqualified X3 final checkpoint")
@@ -3557,32 +3654,38 @@ def generate_bitstream(
             raise ValueError("Missing image completion or debug probes")
         if not timing_met(extract_timing_from_report(worker / "final_timing.rpt")):
             raise ValueError("Final timing checks failed")
+        gty_mode: str | None = None
         if board_name == "vcu118":
             config = require_vcu118_config(main_work)
+            gty_mode = config["gty_rx_eq"] if board_has_gty(board_name) else None
             reports.append(
                 write_vcu118_bitstream_metadata(
                     image,
                     vector=config["vector"],
                     vlen=config["vlen"],
                     cpu_clock_hz=config["cpu_clock_hz"],
+                    gty_rx_eq=gty_mode,
                 )
             )
+        elif board_name == "x3" and board_has_gty(board_name):
+            gty_mode = read_x3_netlist_config(main_work)["gty_rx_eq"]
         products = [*reports, image]
         for path in products:
             if not path.is_file() or not path.stat().st_size:
                 raise ValueError(f"Missing or empty output {path}")
-        record = image.with_suffix(".complete.json")
-        record.write_text(
-            json.dumps(
-                {
-                    "board": board_name,
-                    "final.dcp": digest,
-                    **{path.name: file_sha256(path) for path in products},
-                },
-                indent=2,
-            )
-            + "\n"
+        config_name = (
+            X3_NETLIST_CONFIG_NAME if board_name == "x3" else VCU118_NETLIST_CONFIG_NAME
         )
+        completion: dict[str, str] = {
+            "board": board_name,
+            "final.dcp": digest,
+            config_name: file_sha256(main_work / config_name),
+            **{path.name: file_sha256(path) for path in products},
+        }
+        if gty_mode is not None:
+            completion["gty_rx_eq"] = gty_mode
+        record = image.with_suffix(".complete.json")
+        record.write_text(json.dumps(completion, indent=2) + "\n")
         for path in [*reports, record]:
             path.replace(main_work / path.name)
         record_reports(main_work, board_name, "final")
@@ -3659,6 +3762,12 @@ Behavior:
     Synthesis stops if the Vivado fileset defines a switch differently.
     A resume must set the same values as the checkpoint. A value that this RTL
     does not read is refused. A build with a non-default value does not update
+    the README utilization table.
+  * FROST_GTY_RX_EQ (or --gty-rx-eq) selects the NIC transceiver receive
+    equalizer on boards with GTY IP: LPM (default, including unset/empty) or
+    DFE (case-sensitive). The resolved mode is recorded in netlist_config.json
+    or vcu118_netlist_config.json and verified before resume, fork, sweep,
+    report promotion, and bitstream generation. A DFE X3 build does not update
     the README utilization table.
   * X3 ignores --place-directive, --route-directive, and --second-route-directive.
     Use --directives for placement and --route-directives for both route stages.
@@ -3881,6 +3990,14 @@ Examples:
         "On resume, omit to inherit or specify the checkpoint setting.",
     )
     parser.add_argument(
+        "--gty-rx-eq",
+        choices=GTY_RX_EQ_MODES,
+        default=None,
+        help="Boards with GTY IP: NIC receive equalizer mode (LPM or DFE; "
+        f"default: {GTY_RX_EQ_ENV} or {GTY_RX_EQ_DEFAULT}). Must match "
+        f"{GTY_RX_EQ_ENV} if both are set and match the checkpoint on resume.",
+    )
+    parser.add_argument(
         "--physopt-directive",
         choices=PHYS_OPT_DIRECTIVES,
         default="AggressiveExplore",
@@ -3915,6 +4032,15 @@ Examples:
         require_rtl_reads_fp_switches(fp_switches)
     except (OSError, ValueError) as error:
         parser.error(str(error))
+    gty_rx_eq: str | None = None
+    if board_has_gty(board_name):
+        try:
+            gty_rx_eq = selected_gty_rx_eq(os.environ, cli_value=args.gty_rx_eq)
+        except ValueError as error:
+            parser.error(str(error))
+        os.environ[GTY_RX_EQ_ENV] = gty_rx_eq
+    elif args.gty_rx_eq is not None:
+        parser.error("--gty-rx-eq is only supported for boards with a GTY transceiver")
     script_dir = Path(__file__).parent.resolve()
     board_build = args.build_dir or script_dir / board_name
     main_work = board_build / "work"
@@ -3961,6 +4087,8 @@ Examples:
             )
         try:
             require_fp_switches(netlist_cfg, fp_switches)
+            if gty_rx_eq is not None:
+                require_gty_rx_eq(netlist_cfg, gty_rx_eq)
         except ValueError as error:
             parser.error(
                 f"cannot resume VCU118: {error}. "
@@ -4056,11 +4184,27 @@ Examples:
         parser.error("FROST_DDR_CAPACITY_LOG2_BYTES conflicts with the board DDR map")
     os.environ["FROST_DDR_CAPACITY_LOG2_BYTES"] = str(board_ddr_log2)
 
-    # Read the verified destination copy even if the producer keeps running.
-    if args.snapshot_physopt_from is not None and not snapshot_x3_physopt(
-        args.snapshot_physopt_from, board_build
-    ):
-        sys.exit(1)
+    # Validate the source checkpoint before copying it into a forked directory,
+    # then re-read the verified destination copy even if the producer keeps running.
+    if args.snapshot_physopt_from is not None:
+        source_config = require_x3_netlist_configuration(
+            args.snapshot_physopt_from,
+            args.cpu_clock_div,
+            board_ddr_log2,
+            args.normal_fetch_lines,
+            perf_counters=args.perf_counters,
+            vector=args.vector is not False,
+            fp_switches=fp_switches,
+            gty_rx_eq=gty_rx_eq,
+        )
+        if source_config is None:
+            sys.exit(1)
+        if args.debug_ila and not source_config["debug_ila"]:
+            parser.error("--debug-ila requires a checkpoint built with --debug-ila")
+        if not snapshot_x3_physopt(
+            args.snapshot_physopt_from, board_build, gty_rx_eq=gty_rx_eq
+        ):
+            sys.exit(1)
     if board_name == "x3" and args.start_at != "synth":
         config = require_x3_netlist_configuration(
             main_work,
@@ -4070,6 +4214,7 @@ Examples:
             perf_counters=args.perf_counters,
             vector=args.vector is not False,
             fp_switches=fp_switches,
+            gty_rx_eq=gty_rx_eq,
         )
         if config is None:
             sys.exit(1)
@@ -4193,6 +4338,8 @@ Examples:
                 if value != FP_SWITCHES[name]
             )
         )
+    if gty_rx_eq is not None and gty_rx_eq != GTY_RX_EQ_DEFAULT:
+        print(f"# GTY RX equalization: {gty_rx_eq} ({GTY_RX_EQ_ENV})")
     if os.environ["FROST_DEBUG_ILA"] == "1":
         print("# Fetch ILA: FROST_DEBUG_FETCH_ILA mirrors + one ILA on main_clock")
     if vcu118_vector:

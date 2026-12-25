@@ -388,3 +388,19 @@ independent savings check with `policy.recovery`. A passed screen is
 limited to the supplied evidence. Missing bindings or receipts leave
 the comparison incomplete. A diagnostic repair or a clean OOC result
 cannot authorize a hardware release.
+
+## Reset and 1G status constraint scope
+
+In `h7_bus`, `fpga/ooc/reset.tcl` checks connectivity and eight MAC preset pins
+per MAC (`u_tx_reset` and `u_rx_reset`, `sync_core` and `sync_req`, two stages
+each). When inactive (`oq::install == 0`) it checks connectivity only; when
+installed (`oq::install == 1`) it installs `set_false_path -to` across all
+eight presets, including `u_tx_reset`. Neither mode establishes TX reset
+transport delay, so OOC `h7_bus` results do not certify TX reset timing.
+
+In `fpga/ooc/levels.tcl`, the dual-MAC 1G checks attribute `u_clk_ok_sync`
+(two bits) and `u_phy_status_sync` bit 1 to `pcs -> sys`, matching the
+PCS-clocked `i_nic_1g_clk_ok_q` input bank in `templates/h7_bus.sv.in`. On
+VCU118, `boards/vcu118/vcu118_eth1g.sv` registers `clk_ok_q` on `i_clk_div4`
+rather than the PCS clock; reconcile that OOC attribution with endpoint-level
+physical evidence before relying on OOC timing for those signals.

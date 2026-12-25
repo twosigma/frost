@@ -38,7 +38,8 @@ VCU118_NETLIST_CONFIG_NAME = "vcu118_netlist_config.json"
 VCU118_PROGRAMMED_METADATA_NAME = "programmed_bitstream.json"
 VCU118_BITSTREAM_SCHEMA = "vcu118_bitstream_v1"
 VCU118_BITSTREAM_UNKNOWN_SCHEMA = "vcu118_bitstream_unknown_v1"
-VCU118_NETLIST_SCHEMA = "vcu118_netlist_config_v1"
+VCU118_NETLIST_SCHEMA = "vcu118_netlist_config_v2"
+VCU118_GTY_RX_EQ_MODES = ("LPM", "DFE")
 
 _ZVL_EXT_RE = re.compile(r"^zvl(\d+)b$")
 # One name of a riscv,isa string, with the version a single letter may carry.
@@ -146,6 +147,18 @@ def validate_vcu118_metadata(
             "VCU118 split_cluster_slr1 needs memory_link_stages of "
             f"{VCU118_SPLIT_MIN_LINK_STAGES} or more"
         )
+    if schema == VCU118_NETLIST_SCHEMA:
+        gty_rx_eq = data.get("gty_rx_eq")
+        if gty_rx_eq is None:
+            raise ValueError(
+                "VCU118 netlist metadata does not record its GTY RX equalization mode"
+            )
+        if not isinstance(gty_rx_eq, str) or gty_rx_eq not in VCU118_GTY_RX_EQ_MODES:
+            raise ValueError(f"VCU118 gty_rx_eq must be LPM or DFE, not {gty_rx_eq!r}")
+    elif "gty_rx_eq" in data:
+        gty_rx_eq = data["gty_rx_eq"]
+        if not isinstance(gty_rx_eq, str) or gty_rx_eq not in VCU118_GTY_RX_EQ_MODES:
+            raise ValueError(f"VCU118 gty_rx_eq must be LPM or DFE, not {gty_rx_eq!r}")
     return dict(data)
 
 
@@ -173,6 +186,7 @@ def write_vcu118_netlist_config(
     memory_link_stages: int = 0,
     split_cluster_slr1: bool = False,
     fp_switches: Mapping[str, int] | None = None,
+    gty_rx_eq: str = "LPM",
 ) -> Path:
     """Persist the VCU118 synthesis settings used to qualify later stages."""
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -184,6 +198,7 @@ def write_vcu118_netlist_config(
         "cpu_clock_hz": cpu_clock_hz,
         "misaligned_hw": misaligned_hw,
         "perf_counters": perf_counters,
+        "gty_rx_eq": gty_rx_eq,
     }
     if ddr_capacity_log2_bytes is not None:
         payload["ddr_capacity_log2_bytes"] = ddr_capacity_log2_bytes
@@ -207,6 +222,7 @@ def write_vcu118_bitstream_metadata(
     vector: bool,
     vlen: int,
     cpu_clock_hz: int,
+    gty_rx_eq: str | None = None,
 ) -> Path:
     """Write ``<bitstream>.json`` beside a generated VCU118 bitstream."""
     digest = file_sha256(bitstream)
@@ -219,6 +235,7 @@ def write_vcu118_bitstream_metadata(
             "vector": vector,
             "vlen": vlen if vector else 0,
             "cpu_clock_hz": cpu_clock_hz,
+            **({"gty_rx_eq": gty_rx_eq} if gty_rx_eq is not None else {}),
         },
         expected_schemas=(VCU118_BITSTREAM_SCHEMA,),
     )

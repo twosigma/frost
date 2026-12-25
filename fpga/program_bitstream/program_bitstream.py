@@ -53,6 +53,10 @@ def check_image_completion(image: Path, board: str) -> None:
         check_recorded_part(record, board)
         if record.get(image.name) != file_sha256(image):
             raise ValueError(f"SHA-256 mismatch for {image.name}")
+        if "gty_rx_eq" in record and record["gty_rx_eq"] not in ("LPM", "DFE"):
+            raise ValueError(
+                f"invalid GTY RX equalization mode {record['gty_rx_eq']!r}"
+            )
         sidecar = image.with_name(image.name + ".json")
         if board == "vcu118" and sidecar.name in record:
             if not sidecar.is_file() or record[sidecar.name] != file_sha256(sidecar):

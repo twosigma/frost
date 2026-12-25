@@ -3925,7 +3925,7 @@ handler reads the successor PC, `vl=10` and `vstart=0`, and all 16 destination
 words retain the expected values, including the entire failed sector.
 Job D runs this bench with a 1,440-second allowance and a 9.0 GB reservation.
 A clean local toggle coverage run of the masked load with four compile jobs took 646.75 seconds
-and peaked at 8.34 GB. Job C runs `nic_pause_gmii`, D also runs
+and peaked at 8.34 GB. Job E runs `nic_pause_gmii`, D also runs
 `coherence_home_progress_full` and E runs `vec_integer_exec_v256`.
 
 `cpu_top_debug_vector` checks Debug Mode against the vector unit through
@@ -7989,8 +7989,13 @@ Unit Tests J continues to run `vec_dot_fp_pair` and `vec_dot_fp_all` with two
 workers (unmeasured in hosted Clang run `51719284497`). Their coverage builds
 need more memory than the 2.0 GB estimate for `vec_unit`, so each has its own.
 The ordinary and toggle plans each total 4,491 seconds including setup and
-coverage uploads. The peak is the largest sum of resident memory over the
-processes of the coverage run.
+coverage uploads. In `ci_toggle_budgets.json`, Unit Tests J points to
+`ci_unit_budgets.json#/local_measurements/41`, which contains both benches; the
+table below preserves that historical local measurement (recorded against
+`verif/cocotb_tests/vector/test_vec_dot_fp_pair.py` SHA-256 prefix `7506327d`)
+and should not be read as a fresh measurement of later test-source revisions
+without re-running the coverage benches. The peak is the largest sum of
+resident memory over the processes of the coverage run.
 
 | Bench | Standard (s) | Full coverage (s) | Peak resident (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |

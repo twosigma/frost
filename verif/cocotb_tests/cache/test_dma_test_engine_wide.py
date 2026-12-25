@@ -175,7 +175,33 @@ async def test_wide_copy_status_and_range(dut: Any) -> None:
     await reject(src, dst, end, 32)
     await reject(src, dst, end - 2, 32)
     # The high address shares the low sentinel's bits below the port width.
-    await reject(src, (1 << len(dut.o_dma_req_addr)) | low_addr, status, 32)
+    addr_width = len(dut.o_dma_req_addr)
+    port_alias = (1 << addr_width) | low_addr
+    await reject(src, port_alias, status, 32)
+    await reject(port_alias, dst, status, 32)
+    await reject(src, dst, port_alias, 32)
+    # When ADDR_WIDTH exceeds the minimum aperture width (e.g. 33 bits at 2 GiB
+    # for the CPU's Svpbmt alias window), an in-width high bit that truncates to
+    # a valid low DDR address must still fail closed before any coherence request.
+    min_aperture_width = (end - 1).bit_length()
+    in_width_alias_checked = addr_width > min_aperture_width
+    if in_width_alias_checked:
+        in_width_alias = (1 << min_aperture_width) | low_addr
+        assert (in_width_alias >> addr_width) == 0
+        await reject(src, in_width_alias, status, 32)
+        await reject(in_width_alias, dst, status, 32)
+        await reject(src, dst, in_width_alias, 32)
+    # Independent 64-bit address + length addition overflow must never wrap into
+    # the DMA aperture.
+    wrap_addr = (1 << 64) - 32
+    await reject(src, wrap_addr, status, 64)
+    await reject(wrap_addr, dst, status, 64)
+    cocotb.log.info(
+        "dma_test_engine wide check: ADDR_WIDTH=%d APERTURE_BYTES=%#x in_width_alias_checked=%s",
+        addr_width,
+        capacity,
+        in_width_alias_checked,
+    )
     # Switching back clears addresses and restores the reset-default ABI.
     await wr32(dut, 0x28, 0)
     assert await rd64(dut, 0x40) == 0

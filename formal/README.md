@@ -785,8 +785,13 @@ windows that all keep the reset frame: `bmc_four_value_1_w0`/`w1` (`<70`,
 `bmc_intervening_same_value_w0a`/`w0b`/`w0c`/`w1` (`<26`, `26..47`, `48..69`,
 `>=70`), and `bmc_intervening_other_value_w0a1a`/`w0a1b`/`w0a2`/`w0b`/`w1`
 (`<13`, `13..25`, `26..47`, `48..69`, `>=70`). The other-sector flow and
-value checks for cycles 26 through 47 have separate limits of 13,800 and
-12,300 seconds. Both are subject to the 16,200-second partition cap.
+value checks for cycles 26 through 47 declare separate timeouts in
+`formal/coherence_store_boundary.sby`: `18,840` seconds for
+`bmc_intervening_other_flow_w0b` (exceeding the historical `16,200`-second
+partition target by `2,640` seconds) and `13,260` seconds for
+`bmc_intervening_other_value_w0a2` (`bmc_intervening_other_flow_w0a` for `<26`
+uses `16,320` seconds and `bmc_intervening_other_value_w0b` for `48..69` uses
+`12,360` seconds). All windows retain the reset frame.
 
 Four records suffice for these programs. The non-`FOUR_STORES` programs
 issue at most three non-zero stores
@@ -2821,23 +2826,24 @@ measurement. The
 records both the as-run allowance and the increased allowance, source hashes,
 and full result.
 
-`check_fetch_pc_controls.py` compares the current IF and its PC controller with
-the merged reference `0e1469953`. It pairs every stored bit and compares every
-output and next-state bit for arbitrary current state, pipeline controls,
-instruction windows, and other child outputs. The PC's prediction qualifiers
-may omit the served-word comparison because a mismatch selects the higher
-F1 resteer arm. Other child input values, request capture, and RAS updates are
-still compared. Its `--mutation` check reverses the span classification in the
-new qualifier and must produce a counterexample.
-Run `--external-tage-fold` to select the production CPU's external TAGE-fold
-setting; the default checks the IF module's internal-fold setting. Both retain
-the real PC controller and compare the inputs sent to every cut child.
-`--fast-btb-index-bits` gives both sides one fast BTB size, as above. The
-comparison last passed at `8f9188a5f`, before `067ef4871` split
-`fetch_pc_decoupled`'s `i_span_btb_fire` input into separate live and collapsed
-spanning requests that the pinned reference does not connect. `prove()` now
-calls `check_reference_interface(ROOT)` ahead of elaboration and fails fast
-with a `RuntimeError` on incompatible checkouts.
+`check_fetch_pc_controls.py` is retained as a historical, obsolete-interface
+fail-closed check (exercised as a fail-closed negative by
+`tests/test_fetch_queue_refinement.py`). Historically it compared IF and its PC
+controller with the merged reference `0e1469953`, pairing every stored bit and
+comparing every output and next-state bit for arbitrary current state, pipeline
+controls, instruction windows, and other child outputs. The PC's prediction
+qualifiers could omit the served-word comparison because a mismatch selects the
+higher F1 resteer arm, while other child input values, request capture, and RAS
+updates were still compared, and its `--mutation` check reversed the span
+classification in the new qualifier. Run `--external-tage-fold` to select the
+production CPU's external TAGE-fold setting; the default checks the IF module's
+internal-fold setting. `--fast-btb-index-bits` gives both sides one fast BTB
+size, as above. The comparison last passed at `8f9188a5f`, before `067ef4871`
+split `fetch_pc_decoupled`'s `i_span_btb_fire` input into separate live and
+collapsed spanning requests that the pinned reference does not connect.
+`prove()` now calls `check_reference_interface(ROOT)` ahead of elaboration and
+fails fast with a `RuntimeError` on current checkouts; the active fetch-owner
+check is `check_fetch_provider_equivalence.py` against `frost_fetch_owner.sv`.
 
 The PD/ID check is
 `check_pd_payload_equivalence.py`, which compares payload whenever its packet is
