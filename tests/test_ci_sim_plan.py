@@ -203,30 +203,50 @@ def _assert_tier1_model_accounting(
         }
 
     expected_configs: dict[str, dict[str, str]] = {}
+    expected_native: dict[str, dict[str, Any]] = {}
     expected_row_keys: dict[str, set[str]] = {}
     counts: Counter[str] = Counter()
     for row in expected_rows:
         label = f"{row['mem_config']}/{row['shard']['name']}"
+        row_env = {
+            **plain_env,
+            "FROST_VERILATOR_THREADS": str(row["verilator_threads"]),
+        }
         row_seq: list[str] = []
         for name in ci_sim_plan.registry_tests(row):
-            cfg = normalize(
-                ci_sim_plan.config_for(TEST_REGISTRY[name], plain_env, profile=profile)
+            case = ci_sim_plan.plan_case_for(
+                name, TEST_REGISTRY[name], row_env, profile=profile
             )
-            key = models.group(cfg)
-            expected_configs[key] = cfg
+            if "native" in case:
+                spec = dict(case["native"])
+                key = ci_sim_plan.native_model_key(spec)
+                expected_native[key] = spec
+            else:
+                cfg = normalize(case)
+                key = models.group(cfg)
+                expected_configs[key] = cfg
             row_seq.append(key)
         counts.update(
             key for idx, key in enumerate(row_seq) if not idx or row_seq[idx - 1] != key
         )
         expected_row_keys[label] = set(row_seq)
 
-    expected_shared = {key for key, count in counts.items() if count > 1}
-    expected_local = {key for key, count in counts.items() if count == 1}
+    expected_shared = {
+        key
+        for key, count in counts.items()
+        if (key in expected_native and count >= 1)
+        or (key in expected_configs and count > 1)
+    }
+    expected_local = {
+        key for key, count in counts.items() if key in expected_configs and count == 1
+    }
     assert expected_shared and expected_local
     assert expected_shared.isdisjoint(expected_local)
-    assert expected_shared | expected_local == set(expected_configs)
+    assert expected_shared | expected_local == (
+        set(expected_configs) | set(expected_native)
+    )
 
-    # Identity model list must match independently derived config map 1:1.
+    # Identity model list must match independently derived cocotb config map 1:1.
     identity_entries = sec["tier1_model_configs"]["models"]
     identity_models = {entry["key"]: entry["config"] for entry in identity_entries}
     assert len(identity_models) == len(identity_entries)
@@ -266,18 +286,24 @@ def _assert_tier1_model_accounting(
     prog_bundles = [b for b in all_bundles if b["artifact"] != tr_artifact]
     assert len(prog_bundles) + len(tr_bundles) == len(all_bundles)
 
-    artifact_models: dict[str, dict[str, dict[str, str]]] = {}
+    artifact_models: dict[str, dict[str, dict[str, Any]]] = {}
     for bundle in prog_bundles:
         art = bundle["artifact"]
         assert art not in artifact_models
-        m_map = {m["key"]: m["config"] for m in bundle["models"]}
+        m_map = {
+            m["key"]: (m["native"] if "native" in m else m["config"])
+            for m in bundle["models"]
+        }
         assert len(m_map) == len(bundle["models"])
         artifact_models[art] = m_map
     bundled_keys = {k for m_map in artifact_models.values() for k in m_map}
     assert bundled_keys == expected_shared
     for m_map in artifact_models.values():
-        for key, cfg in m_map.items():
-            assert cfg == expected_configs[key]
+        for key, payload in m_map.items():
+            if key in expected_native:
+                assert payload == expected_native[key]
+            else:
+                assert payload == expected_configs[key]
 
     # Per-shard DDR consumers must match exact derived shared/local/artifact sets.
     prog_consumers = sec["tier1_sim_consumers"]["test-verilator-tier1"]
@@ -868,7 +894,7 @@ def test_tier0_batching_consolidates_builders_and_supports_rollback(
     sec_rollback = ci_sim_plan.plan_secondary(
         profiles, image_root=image_root, max_builders=0
     )
-    assert len(sec_batched["tier1_sim_matrix"]["include"]) == 2
+    assert len(sec_batched["tier1_sim_matrix"]["include"]) == 3
     assert len(sec_batched["tier1_testrig_sim_matrix"]["include"]) == 1
     assert len(sec_rollback["tier1_sim_matrix"]["include"]) > len(
         sec_batched["tier1_sim_matrix"]["include"]
@@ -901,10 +927,11 @@ def test_positive_max_builders_enforces_hard_bounds_and_rejects_infeasible_caps(
     image_root = Path("/workspace")
     vectors = ci_sim_plan.push_vectors()
 
-    # On full Tier 0, 48 cocotb models need >= 10 builders under <= 5 models/batch,
-    # plus 1 native RVV batch and 3 pinned vector TestRIG builders -> 14 minimum.
-    for infeasible in (1, 10, 13):
-        with pytest.raises(ValueError, match="greedy packing produced 14 batches"):
+    # On full Tier 0, cocotb models need >= 10 builders under <= 5 models/batch,
+    # plus 1 native RVV batch, 1 native scalar benchmark batch, and 3 pinned
+    # vector TestRIG builders -> 15 minimum.
+    for infeasible in (1, 10, 14):
+        with pytest.raises(ValueError, match="greedy packing produced 15 batches"):
             ci_sim_plan.plan(
                 True,
                 vectors,
@@ -920,18 +947,18 @@ def test_positive_max_builders_enforces_hard_bounds_and_rejects_infeasible_caps(
         toggle=False,
         event="push",
         image_root=image_root,
-        max_builders=14,
+        max_builders=15,
     )
-    assert len(feasible_t0) == 14
+    assert len(feasible_t0) == 15
 
     # Tier 1 reserves the scalar TestRIG builder when enforcing positive max_builders.
     profiles = _synthetic_stage1_profiles(supports_vector=False)
-    with pytest.raises(ValueError, match="greedy packing produced 2 batches"):
+    with pytest.raises(ValueError, match="greedy packing produced 3 batches"):
         ci_sim_plan.plan_secondary(profiles, image_root=image_root, max_builders=1)
-    sec_cap2 = ci_sim_plan.plan_secondary(
-        profiles, image_root=image_root, max_builders=2
+    sec_cap3 = ci_sim_plan.plan_secondary(
+        profiles, image_root=image_root, max_builders=3
     )
-    assert len(sec_cap2["tier1_sim_matrix"]["include"]) == 2
+    assert len(sec_cap3["tier1_sim_matrix"]["include"]) == 3
 
     # Tier 3 rejects infeasible positive caps cleanly.
     with pytest.raises(ValueError, match="could not be satisfied"):

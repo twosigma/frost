@@ -77,6 +77,7 @@ CORE_NON_RTL_FILES: tuple[str, ...] = (
     "tests/coverage_toggle.py",
     "tests/coverage_toggle.json",
     "tests/irq_latency_limits.py",
+    "tests/native_benchmark_runner.py",
     "tests/native_result.py",
     "tests/vector_perf.py",
     "tests/vector_perf_shapes.py",

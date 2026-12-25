@@ -82,9 +82,12 @@ CACHE_BUILD_FILES = (
     "tests/ci_sim_models.py",
     "tests/coverage_toggle.py",
     "tests/coverage_toggle.json",
+    "tests/native_benchmark_runner.py",
+    "tests/native_result.py",
     "tests/rvv_simulator.py",
     "tests/test_riscv_vector_tests.py",
 )
+CACHE_NATIVE_BUILD_FILES = ("verif/ddr_timing.py",)
 # Exported for ci_sim_reuse.py (whole-tree static inputs for simulation reuse).
 CACHE_FULL_TREES = ("hw", "asic/sram")
 CACHE_SUFFIX_TREES = ("boards", "tests/fixtures")
@@ -532,6 +535,56 @@ def select_model(top: str, env: dict[str, str]) -> None:
         )
 
 
+def native_sources_digest(model: Mapping[str, Any], root: Path | None = None) -> str:
+    """Hash all checkout files that affect a prebuilt frost-native binary."""
+    repo = (ROOT if root is None else root).resolve()
+    file_hashes = {
+        path.relative_to(repo).as_posix(): checksum(path)
+        for path in verilator_cache_inputs([dict(model)], repo)
+    }
+    return ci_reuse.canonical_digest(file_hashes)
+
+
+def select_native_model(
+    spec: Mapping[str, Any], env: Mapping[str, str] | None = None
+) -> Path | None:
+    """Validate and return a prebuilt frost-native executable, or None if local."""
+    from native_benchmark_runner import native_compiler_env, native_model_key
+
+    plan = selection(STORE / "selection.json")
+    spec_dict = dict(spec)
+    key = native_model_key(spec_dict)
+    if key in plan["shared"]:
+        source = STORE / key
+        _reject_symlinks(source, context=key)
+        manifest = json.loads((source / "manifest.json").read_text())
+        if not isinstance(manifest, dict):
+            raise ValueError(f"{source}: malformed native simulator manifest")
+        if manifest.get("kind") != "native":
+            raise ValueError(f"{source}: expected kind='native' in manifest")
+        if manifest.get("scope") != scope():
+            raise ValueError(f"{source}: incompatible native simulator scope")
+        if manifest.get("native") != spec_dict:
+            raise ValueError(f"{source}: incompatible native simulator spec")
+        if manifest.get("compiler") != native_compiler_env(spec_dict, env):
+            raise ValueError(f"{source}: incompatible native simulator compiler")
+        expected_sources = native_sources_digest({"key": key, "native": spec_dict})
+        if manifest.get("sources") != expected_sources:
+            raise ValueError(f"{source}: native simulator sources differ")
+        files = manifest.get("files")
+        if not isinstance(files, dict):
+            raise ValueError(f"{source}: malformed native manifest files map")
+        for name in ("frost-native", "build-config"):
+            if checksum(source / name) != files[name]:
+                raise ValueError(f"{source / name}: native simulator checksum differs")
+        binary = source / "frost-native"
+        binary.chmod(0o755)
+        return binary
+    if key in plan["local"]:
+        return None
+    raise ValueError(f"unplanned native simulator configuration {key}: {spec_dict}")
+
+
 def compile_command(args: list[str], build_args: str) -> dict:
     """Keep the actual ordered Verilator and C++ options, apart from build paths."""
     # -Mdir is scratch space. Parallel build jobs do not set simulation threads.
@@ -693,6 +746,40 @@ def build(config: dict[str, str], output: Path) -> None:
     (output / "manifest.json").write_text(json.dumps(manifest) + "\n")
 
 
+def build_native(model: dict[str, Any], output: Path) -> None:
+    """Build one frost-native benchmark binary and export its verified manifest."""
+    from native_benchmark_runner import (
+        build_native_binary,
+        native_compiler_env,
+        native_model_key,
+    )
+
+    key = _validate_model_key(model["key"])
+    spec = model.get("native")
+    if not isinstance(spec, dict):
+        raise ValueError(f"{key}: native model specification must be a dict")
+    if native_model_key(spec) != key:
+        raise ValueError(f"{key}: native model key does not match specification")
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=f"frost-native-{key}-") as tmp_dir:
+        binary, stamp = build_native_binary(spec, Path(tmp_dir))
+        shutil.copyfile(binary, output / "frost-native")
+        shutil.copyfile(stamp, output / "build-config")
+    (output / "frost-native").chmod(0o755)
+    manifest = {
+        "scope": scope(),
+        "kind": "native",
+        "native": dict(spec),
+        "sources": native_sources_digest(model),
+        "compiler": native_compiler_env(spec),
+        "files": {
+            "frost-native": checksum(output / "frost-native"),
+            "build-config": checksum(output / "build-config"),
+        },
+    }
+    (output / "manifest.json").write_text(json.dumps(manifest) + "\n")
+
+
 def build_bundle(models: list[dict], output: Path) -> None:
     """Build each configuration requested by this set of consumers."""
     _validate_models_list(models)
@@ -726,6 +813,8 @@ def build_bundle(models: list[dict], output: Path) -> None:
                 },
             }
             (directory / "manifest.json").write_text(json.dumps(record) + "\n")
+        elif "native" in model:
+            build_native(model, directory)
         else:
             build(model["config"], directory)
 
@@ -863,6 +952,20 @@ def receive(request: dict) -> None:
             if f"rvv-{record['vlen']}" != key or record["threads"] != 4:
                 raise ValueError(f"{key}: incompatible native simulator configuration")
             for name in ("frost-native", "frost-native.json"):
+                if checksum(directory / name) != record["files"][name]:
+                    raise ValueError(f"{key}: native simulator checksum differs")
+            (directory / "frost-native").chmod(0o755)
+        elif key.startswith("native-"):
+            from native_benchmark_runner import native_model_key
+
+            spec = record.get("native")
+            if (
+                record.get("kind") != "native"
+                or not isinstance(spec, dict)
+                or native_model_key(spec) != key
+            ):
+                raise ValueError(f"{key}: incompatible native simulator configuration")
+            for name in ("frost-native", "build-config"):
                 if checksum(directory / name) != record["files"][name]:
                     raise ValueError(f"{key}: native simulator checksum differs")
             (directory / "frost-native").chmod(0o755)
@@ -1263,6 +1366,11 @@ def verilator_cache_inputs(
         path = (repo / rel_file).resolve()
         if path.is_file():
             files.add(path)
+    if any("native" in model for model in models):
+        for rel_file in CACHE_NATIVE_BUILD_FILES:
+            path = (repo / rel_file).resolve()
+            if path.is_file():
+                files.add(path)
 
     return sorted(files)
 
@@ -1302,8 +1410,12 @@ def bundle_cache_key(
         "files": ci_reuse.canonical_digest(file_hashes),
     }
     # Per-model FROST_VERILATOR_THREADS is hashed inside payload["models"].
-    # Retain an explicit caller-level override when provided.
-    if env_map.get("FROST_VERILATOR_THREADS", "").strip():
+    # Retain an explicit caller-level override only for cocotb bundles;
+    # native and RVV models encode thread counts directly in their spec.
+    if (
+        any("config" in model for model in normalized)
+        and env_map.get("FROST_VERILATOR_THREADS", "").strip()
+    ):
         payload["frost_verilator_threads"] = env_map["FROST_VERILATOR_THREADS"].strip()
     if any("vlen" in model for model in normalized):
         # Native RVV passes seeded timing at launch. An explicit latency
@@ -1410,6 +1522,28 @@ def _validate_native_cached_model(
     VectorSimulator("native", vlen, ddr_bytes, 1).use_native(binary)
 
 
+def _validate_native_benchmark_model(
+    model: dict[str, Any], dst_dir: Path, manifest: dict[str, Any]
+) -> None:
+    """Check cached frost-native benchmark checksums, compiler, spec, and sources."""
+    from native_benchmark_runner import native_compiler_env, native_model_key
+
+    key = str(model["key"])
+    spec = model.get("native")
+    if not isinstance(spec, dict) or native_model_key(spec) != key:
+        raise ValueError(f"{key}: native model specification mismatch")
+    if manifest.get("kind") != "native" or manifest.get("native") != spec:
+        raise ValueError(f"{key}: cached native configuration mismatch")
+    if manifest.get("compiler") != native_compiler_env(spec):
+        raise ValueError(f"{key}: cached native compiler differs")
+    if manifest.get("sources") != native_sources_digest(model):
+        raise ValueError(f"{key}: cached native simulator sources differ")
+    for name in ("frost-native", "build-config"):
+        if checksum(dst_dir / name) != manifest["files"][name]:
+            raise ValueError(f"{key}/{name}: cached checksum differs")
+    (dst_dir / "frost-native").chmod(0o755)
+
+
 def _validate_cached_model_compiler(
     key: str, model: dict[str, Any], command: dict[str, Any]
 ) -> None:
@@ -1481,6 +1615,8 @@ def restore_cached_bundle(
                     raise ValueError(f"{key}: cached manifest files map is malformed")
                 if "vlen" in model:
                     _validate_native_cached_model(model, dst_dir, manifest)
+                elif "native" in model:
+                    _validate_native_benchmark_model(model, dst_dir, manifest)
                 else:
                     for name in ("Vtop", "Vtop__verFiles.dat"):
                         if checksum(dst_dir / name) != manifest["files"][name]:

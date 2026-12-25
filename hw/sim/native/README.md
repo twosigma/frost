@@ -248,7 +248,9 @@ transmitter to become idle and compares the entire decoded sequence.
 | `APP` | `hello_world` | Application name passed to `sw/apps/compile_app.py` |
 | `MEM_CONFIG` / `--mem-config` | `bram` | Memory tier (`bram` or `ddr`) |
 | `THREADS` / `--threads` | `1` (or compiled partition count when invoking `frost-native` directly) | Verilator partition and worker thread count |
-| `MAX_CYCLES` / `--max-cycles` | `5000000` | Cycle limit (`0` runs without a cycle limit) |
+| `MAX_CYCLES` / `--max-cycles` | `5000000` | Cycle limit per boot (`0` runs without a cycle limit) |
+| `--runs <N>` | `1` | Repeat the workload across `N` boots (`1..100`) with a 20-cycle warm reset between boots (preserving BRAM/DDR images, continuous `i_clk_div4` phase, and armed RTL assertions) and per-boot verdict validation. Disallowed with `--save`, `--restore`, `--stats`, `--regions`, `--startup-smoke`, or empty `--stop`. |
+| `--startup-smoke` | off | Run cold reset plus 300 post-reset cycles on a `RANDOM_START=1 ASSERTIONS=1` build and require armed assertions, `reset_synchronized == 0`, at least two retirements, and the first two retired PCs equal to `0` (`STARTUP_SMOKE_PASS`). |
 | `STOP_MARKER` | `<<PASS>>` (`Hello, world!` for `hello_world`) | UART stop text. Use the default for `hello_world` and `coremark`. For other apps, an empty string captures through `MAX_CYCLES`. |
 | `DRAIN_CYCLES` | `0` (`10000` for `hello_world`) | Extra cycles simulated after `STOP_MARKER` appears |
 | `ASSERTIONS` | `1` | Compile SystemVerilog assertions (`1` or `0`) |
@@ -288,7 +290,11 @@ successful run. `reset_cycles` gives the configured cold reset length.
 `advanced_cycles` excludes the saved prefix. `verdict_check_cycles` counts
 the extra observation edges after the measured endpoint. Checkpoints,
 retirement traces and activity counts stop at the measured endpoint.
-The UART capture and wall time include the observation window.
+The UART capture and wall time include the observation window. Multi-boot runs
+also record `runs_requested`, `runs_completed`, `total_cycles`, and per-boot
+`boots` records alongside the final boot's top-level fields. `--startup-smoke`
+writes `reset_synchronized`, `total_retired`, and `retired_pcs` in its summary
+JSON.
 
 At the end of a run, `frost-native` writes a summary block to standard error
 (leaving standard output clean for raw UART bytes):

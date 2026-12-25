@@ -68,9 +68,17 @@ constexpr bool kAssertionsCompiled = true;
 constexpr bool kAssertionsCompiled = false;
 #endif
 
+#ifdef FROST_NATIVE_RANDOM_START
+constexpr bool kRandomStartCompiled = true;
+#else
+constexpr bool kRandomStartCompiled = false;
+#endif
+
 constexpr uint64_t kCompiledThreads = FROST_COMPILED_THREADS;
 constexpr uint64_t kMaxThreads = 256;
+constexpr uint64_t kMaxRuns = 100;
 constexpr uint64_t kResetCycles = 20;
+constexpr uint64_t kStartupSmokeCycles = 300;
 // Watch for an immediate failure without moving the measured PASS endpoint.
 constexpr uint64_t kVerdictCheckCycles = 32;
 // CoreMark's formatted writes take longer. Require its full CRLF as well.
@@ -143,6 +151,11 @@ void print_usage(const char *prog)
         << "  --mem-dir <dir>       Directory holding sw.mem, sw64.mem, sw_ddr.mem (default: .)\n"
         << "  --threads <N>         Simulation thread count (default: " << kCompiledThreads << ")\n"
         << "  --max-cycles <N>      Maximum simulated cycles, 0 for unlimited (default: 5000000)\n"
+        << "  --runs <N>            Repeat workload across N boots with 20-cycle warm reset "
+           "(1.."
+        << kMaxRuns << ", default: 1)\n"
+        << "  --startup-smoke       Run " << kStartupSmokeCycles
+        << "-cycle post-reset random-start startup smoke check\n"
         << "  --stop <text>         Stop after UART emits <text> (default: " << kPassMarker
         << ", empty disables)\n"
         << "  --drain <N>           Extra cycles to run after --stop matches (default: 0)\n"
@@ -537,14 +550,87 @@ struct Stop {
     {
         return edge && cycles >= edge && cycles - edge >= drain;
     }
+
+    void reset()
+    {
+        edge = 0;
+        end_byte = 0;
+    }
 };
+
+struct BootSummary {
+    uint64_t run = 0;
+    uint64_t cycles = 0;
+    uint64_t marker_cycle = 0;
+    uint64_t verdict_check_cycles = 0;
+    size_t uart_bytes = 0;
+    bool passed = false;
+};
+
+bool write_startup_smoke_summary(const fs::path &summary_json_path,
+                                 const char *stop_reason,
+                                 uint64_t cycles,
+                                 double wall_seconds,
+                                 uint64_t threads_u64,
+                                 bool assertions_compiled,
+                                 bool assertions_armed,
+                                 uint64_t reset_synchronized,
+                                 uint64_t total_retired,
+                                 const std::vector<uint64_t> &retired_pcs,
+                                 bool passed,
+                                 bool failed)
+{
+    if (summary_json_path.empty()) {
+        return true;
+    }
+    std::ofstream json_out(summary_json_path);
+    if (!json_out) {
+        std::cerr << "Error: cannot write --summary-json path " << summary_json_path << "\n";
+        return false;
+    }
+    const double cycles_per_second =
+        wall_seconds > 0.0 ? static_cast<double>(cycles) / wall_seconds : 0.0;
+    json_out << "{\n"
+             << "  \"stop_reason\": \"" << stop_reason << "\",\n"
+             << "  \"reset_cycles\": " << kResetCycles << ",\n"
+             << "  \"cycles\": " << cycles << ",\n"
+             << std::fixed << std::setprecision(6) << "  \"wall_seconds\": " << wall_seconds
+             << ",\n"
+             << "  \"cycles_per_second\": " << cycles_per_second << ",\n"
+             << "  \"threads\": " << threads_u64 << ",\n"
+             << "  \"assertions_compiled\": " << (assertions_compiled ? "true" : "false") << ",\n"
+             << "  \"assertions_armed\": " << (assertions_armed ? "true" : "false") << ",\n"
+             << "  \"reset_synchronized\": " << reset_synchronized << ",\n"
+             << "  \"total_retired\": " << total_retired << ",\n"
+             << "  \"retired_pcs\": [";
+    for (size_t i = 0; i < retired_pcs.size(); ++i) {
+        if (i > 0) {
+            json_out << ", ";
+        }
+        json_out << retired_pcs[i];
+    }
+    json_out << "],\n"
+             << "  \"passed\": " << (passed ? "true" : "false") << ",\n"
+             << "  \"failed\": " << (failed ? "true" : "false") << "\n"
+             << "}\n";
+    json_out.close();
+    if (!json_out) {
+        std::cerr << "Error: incomplete summary " << summary_json_path << "\n";
+        return false;
+    }
+    return true;
+}
 
 bool write_run_outputs(const fs::path &uart_out_path,
                        const fs::path &summary_json_path,
                        const std::string &uart_output,
                        std::optional<uint64_t> coremark_ticks,
                        uint64_t cycles,
+                       uint64_t total_cycles,
                        uint64_t start_cycle,
+                       uint64_t runs_requested,
+                       uint64_t runs_completed,
+                       const std::vector<BootSummary> &boots,
                        const Stop &stop,
                        uint64_t verdict_check_cycles,
                        const char *stop_reason,
@@ -576,7 +662,7 @@ bool write_run_outputs(const fs::path &uart_out_path,
             std::cerr << "Error: cannot write --summary-json path " << summary_json_path << "\n";
             return false;
         }
-        const uint64_t advanced_cycles = cycles - start_cycle;
+        const uint64_t advanced_cycles = total_cycles - start_cycle;
         const double cycles_per_second =
             wall_seconds > 0.0 ? static_cast<double>(advanced_cycles) / wall_seconds : 0.0;
         json_out << "{\n"
@@ -610,7 +696,31 @@ bool write_run_outputs(const fs::path &uart_out_path,
                  << "  \"assertions_armed\": " << (assertions_armed ? "true" : "false") << ",\n"
                  << "  \"unchecked_prefix\": " << (unchecked_prefix ? "true" : "false") << ",\n"
                  << "  \"passed\": " << (passed ? "true" : "false") << ",\n"
-                 << "  \"failed\": " << (failed ? "true" : "false") << "\n"
+                 << "  \"failed\": " << (failed ? "true" : "false") << ",\n"
+                 << "  \"runs_requested\": " << runs_requested << ",\n"
+                 << "  \"runs_completed\": " << runs_completed << ",\n"
+                 << "  \"total_cycles\": " << total_cycles << ",\n"
+                 << "  \"boots\": [";
+        for (size_t i = 0; i < boots.size(); ++i) {
+            const auto &boot = boots[i];
+            if (i > 0) {
+                json_out << ",";
+            }
+            json_out << "\n    {\"run\": " << boot.run << ", \"cycles\": " << boot.cycles
+                     << ", \"marker_cycle\": ";
+            if (boot.marker_cycle) {
+                json_out << boot.marker_cycle;
+            } else {
+                json_out << "null";
+            }
+            json_out << ", \"verdict_check_cycles\": " << boot.verdict_check_cycles
+                     << ", \"uart_bytes\": " << boot.uart_bytes
+                     << ", \"passed\": " << (boot.passed ? "true" : "false") << "}";
+        }
+        if (!boots.empty()) {
+            json_out << "\n  ";
+        }
+        json_out << "]\n"
                  << "}\n";
         json_out.close();
         if (!json_out) {
@@ -999,6 +1109,8 @@ try {
     [[maybe_unused]] bool mem_dir_explicit = false;
     uint64_t threads_u64 = kCompiledThreads;
     uint64_t max_cycles = 5000000;
+    uint64_t runs_requested = 1;
+    bool startup_smoke = false;
     Stop stop;
     std::string expected_app;
     fs::path uart_out_path;
@@ -1050,6 +1162,14 @@ try {
                 std::cerr << "Error: --max-cycles must be a non-negative integer\n";
                 return 2;
             }
+        } else if (arg == "--runs") {
+            if (!parse_u64(require_value("--runs"), &runs_requested) || runs_requested == 0 ||
+                runs_requested > kMaxRuns) {
+                std::cerr << "Error: --runs must be between 1 and " << kMaxRuns << "\n";
+                return 2;
+            }
+        } else if (arg == "--startup-smoke") {
+            startup_smoke = true;
         } else if (arg == "--stop") {
             stop.marker = require_value("--stop");
         } else if (arg == "--expect") {
@@ -1130,6 +1250,50 @@ try {
         if (stop.marker != required_stop) {
             std::cerr << "Error: --expect " << expected_app << " requires --stop '" << required_stop
                       << "'\n";
+            return 2;
+        }
+    }
+
+    if (startup_smoke) {
+        if (!kRandomStartCompiled || !kAssertionsCompiled) {
+            std::cerr
+                << "Error: --startup-smoke requires a build with RANDOM_START=1 and ASSERTIONS=1\n";
+            return 2;
+        }
+        if (!arm_assertions_after_reset) {
+            std::cerr << "Error: --startup-smoke cannot be combined with --no-assert or "
+                         "+verilator+noassert\n";
+            return 2;
+        }
+        if (runs_requested != 1) {
+            std::cerr << "Error: --startup-smoke cannot be combined with --runs\n";
+            return 2;
+        }
+        if (!save_path.empty() || save_at_cycle != 0 || !restore_path.empty()) {
+            std::cerr << "Error: --startup-smoke cannot be combined with --save, --save-at, or "
+                         "--restore\n";
+            return 2;
+        }
+        if (!stats_path.empty() || !regions_path.empty() || !expected_app.empty() ||
+            !retire_trace_path.empty()) {
+            std::cerr << "Error: --startup-smoke cannot be combined with --stats, --regions, "
+                         "--expect, or --retire-trace\n";
+            return 2;
+        }
+    }
+
+    if (runs_requested > 1) {
+        if (!save_path.empty() || save_at_cycle != 0 || !restore_path.empty()) {
+            std::cerr << "Error: --runs > 1 cannot be combined with --save, --save-at, or "
+                         "--restore\n";
+            return 2;
+        }
+        if (!stats_path.empty() || !regions_path.empty()) {
+            std::cerr << "Error: --runs > 1 cannot be combined with --stats or --regions\n";
+            return 2;
+        }
+        if (stop.marker.empty()) {
+            std::cerr << "Error: --runs > 1 requires a non-empty --stop marker\n";
             return 2;
         }
     }
@@ -1381,7 +1545,7 @@ try {
                        uart_output.find("<<TRAP>>") != std::string::npos;
     bool failed = ctx->gotError() || uart_failed;
     bool reached = stop.complete(cycles);
-    if (!failed && reached) {
+    if (!startup_smoke && !failed && reached) {
         std::cerr << "Error: checkpoint stop already complete, no cycles advanced\n";
     }
     bool saved_at_target = false;
@@ -1391,287 +1555,530 @@ try {
 
     const auto sim_start = SteadyClock::now();
 
-    while (!failed && !ctx->gotFinish() && !g_interrupted &&
-           (max_cycles == 0 || cycles + verdict_check_cycles < max_cycles)) {
-        if (reached) {
-            if (cycles == start_cycle || verdict_check_cycles == check_target) {
-                break;
-            }
-            // Freeze counters, checkpoints and traces at the measured endpoint.
-            // Keep checking the actual RTL and collecting every CPU UART write.
-            if (verdict_check_cycles == 0) {
-#ifdef FROST_NATIVE_SAVABLE
-                if (!save_path.empty() && save_at_cycle == 0) {
-                    stage_checkpoint(
-                        implicit_save, save_path, checkpoint, cycles, stop, uart_output, *top);
-                }
-#endif
-                if (retire_fd != 0) {
-                    VL_FCLOSE_I(retire_fd);
-                    retire_fd = 0;
-                }
-            }
-        }
-        const uint64_t n = cycles + verdict_check_cycles;
+    if (startup_smoke) {
+        const uint64_t smoke_limit = kResetCycles + kStartupSmokeCycles;
+        uint64_t smoke_total_retired = 0;
+        std::vector<uint64_t> smoke_retired_pcs;
+        smoke_retired_pcs.reserve(2);
+        bool smoke_failed = ctx->gotError();
 
-        ctx->time(1 + n * kPeriod);
-        if (n >= kResetCycles && root->frost__DOT__uart_write_enable_from_cpu) {
-            char ch = static_cast<char>(root->frost__DOT__uart_write_data_from_cpu);
-            uart_output.push_back(ch);
-            // Search across checkpoint and drain boundaries, including a
-            // failure completed on the very last observation edge.
-            if (uart_output.size() >= 8) {
-                const auto tail = std::string_view(uart_output).substr(uart_output.size() - 8);
-                uart_failed = tail == "<<FAIL>>" || tail == "<<TRAP>>";
-            }
-            std::fwrite(&ch, 1, 1, stdout);
-            std::fflush(stdout);
-            stop.observe(uart_output, n + 1);
-        }
-
-        top->i_clk = 1;
-        top->eval();
-        if (ctx->gotError()) {
-            failed = true;
-            break;
-        }
-        if (ctx->gotFinish()) {
-            break;
-        }
-
-        bool edge_changed = false;
-        if ((n & 1U) == 1U) {
-            top->i_clk_div4 ^= 1;
-            edge_changed = true;
-        }
-        if (n == 0) {
-            top->i_power_on_rst = 1;
-            edge_changed = true;
-        }
-        if (n == 7) {
-            top->i_power_on_rst = 0;
-            edge_changed = true;
-        }
-        if (n == kResetCycles - 1) {
-            top->i_rst_n = 1;
-            edge_changed = true;
-        }
-        if (edge_changed) {
+        for (uint64_t edge = 0;
+             !smoke_failed && !ctx->gotFinish() && !g_interrupted && edge < smoke_limit;
+             ++edge) {
+            ctx->time(1 + edge * kPeriod);
+            top->i_clk = 1;
             top->eval();
             if (ctx->gotError()) {
-                failed = true;
+                smoke_failed = true;
                 break;
             }
             if (ctx->gotFinish()) {
                 break;
             }
-        }
+
+            bool edge_changed = false;
+            if ((edge & 1U) == 1U) {
+                top->i_clk_div4 ^= 1;
+                edge_changed = true;
+            }
+            if (edge == 0) {
+                top->i_power_on_rst = 1;
+                edge_changed = true;
+            }
+            if (edge == 7) {
+                top->i_power_on_rst = 0;
+                edge_changed = true;
+            }
+            if (edge == kResetCycles - 1) {
+                top->i_rst_n = 1;
+                edge_changed = true;
+            }
+            if (edge_changed) {
+                top->eval();
+                if (ctx->gotError()) {
+                    smoke_failed = true;
+                    break;
+                }
+                if (ctx->gotFinish()) {
+                    break;
+                }
+            }
 
 #ifdef FROST_NATIVE_RANDOM_START
-        if (n + 1 == kArmCycle && pending_image_reload) {
-            // Reload data BRAM and behavioral DDR after cold-reset writes drain,
-            // matching load_program_images in verif/cocotb_tests/test_real_program.py.
-            set_cold_reset_image_load(root, 1);
-            top->eval();
-            cleanup_staging();
-            pending_image_reload = false;
-            if (ctx->gotError()) {
-                failed = true;
-                break;
+            if (edge + 1 == kArmCycle && pending_image_reload) {
+                set_cold_reset_image_load(root, 1);
+                top->eval();
+                cleanup_staging();
+                pending_image_reload = false;
+                if (ctx->gotError()) {
+                    smoke_failed = true;
+                    break;
+                }
+                if (ctx->gotFinish()) {
+                    break;
+                }
             }
-            if (ctx->gotFinish()) {
-                break;
-            }
-        }
 #endif
 
 #ifdef FROST_NATIVE_ASSERTIONS
-        if (n + 1 == kArmCycle && arm_assertions_after_reset) {
-            frost_sim_assertions_enable();
-            if (!frost_sim_assertions_enabled()) {
-                std::cerr << "Error: simulation assertions failed to arm after reset\n";
-                return 2;
+            if (edge + 1 == kArmCycle && arm_assertions_after_reset) {
+                frost_sim_assertions_enable();
+                if (!frost_sim_assertions_enabled()) {
+                    std::cerr << "Error: simulation assertions failed to arm after reset\n";
+                    return 2;
+                }
+                assertions_armed_after_reset = true;
             }
-            assertions_armed_after_reset = true;
-        }
 #endif
-        assertions_ever_enabled = assertions_ever_enabled || frost_sim_assertions_enabled();
+            assertions_ever_enabled = assertions_ever_enabled || frost_sim_assertions_enabled();
 
-        if (!reached && stats_file != nullptr && n >= kResetCycles) {
-            const unsigned retired = static_cast<unsigned>(stat_retired) & 3U;
-            activity.instructions += retired;
-            activity.retire_cycles[retired > 2 ? 2 : retired] += 1;
-            activity.branches += static_cast<unsigned>(stat_branches) & 3U;
-            activity.mispredicts += static_cast<unsigned>(stat_mispredicts) & 3U;
-            activity.rob_occupancy_sum += static_cast<unsigned>(stat_rob_count);
-            if (region.enabled && region_state != 2) {
-                // This cycle's counts wait in region_pending until an instruction retires.
-                // The retirement count and the branch events are registered one clock after
-                // the commit enables and the head PCs, so the instructions that account for
-                // this clock's counts are the ones sampled in the previous clock.
+            if (edge >= kResetCycles && !root->frost__DOT__reset_synchronized) {
+                const unsigned retired = static_cast<unsigned>(stat_retired) & 3U;
                 const unsigned slots = retired > 2 ? 2U : retired;
-                region_pending.cycles += 1;
-                region_pending.rob_occupancy_sum += static_cast<unsigned>(stat_rob_count);
-                region_pending.retire_cycles[retired > 2 ? 2 : retired] += 1;
-                if (slots > 0) {
-                    const uint64_t pc1 = region_prev_pc1;
-                    const uint64_t pc2 = region_prev_pc2;
-                    const bool two = slots > 1;
-                    const bool start_hit =
-                        pc1 == region.start_pc || (two && pc2 == region.start_pc);
-                    const bool end_hit = pc1 == region.end_pc || (two && pc2 == region.end_pc);
-                    if (region_state == 0) {
-                        if (start_hit) {
-                            // The cycle of the start PC is not counted; a start and an end that
-                            // retire together bound an empty region.
-                            region_state = end_hit ? 2 : 1;
-                        }
-                    } else {
-                        const bool skip1 = region_skips(region, pc1);
-                        const bool skip2 = two && region_skips(region, pc2);
-                        // Branch events are counts, not tied to a slot. When the two
-                        // instructions of a pair are on different sides of a skipped range,
-                        // two events mean one in each; one event goes with the first.
-                        const unsigned b = static_cast<unsigned>(stat_branches) & 3U;
-                        const unsigned m = static_cast<unsigned>(stat_mispredicts) & 3U;
-                        const bool straddles = two && skip1 != skip2;
-                        region_totals.branches += straddles && b >= 2 ? 1U : (skip1 ? 0U : b);
-                        region_totals.mispredicts += straddles && m >= 2 ? 1U : (skip1 ? 0U : m);
-                        if (!skip1) {
-                            region_totals.cycles += region_pending.cycles;
-                            region_totals.rob_occupancy_sum += region_pending.rob_occupancy_sum;
-                            for (int k = 0; k < 3; ++k) {
-                                region_totals.retire_cycles[k] += region_pending.retire_cycles[k];
-                            }
-                        }
-                        region_totals.instructions += (skip1 ? 0U : 1U) + (two && !skip2 ? 1U : 0U);
-                        if (end_hit) {
-                            region_state = 2; // the cycle of the end PC is the last counted
-                        }
-                    }
-                    region_pending = RegionTotals();
+                smoke_total_retired += slots;
+                if (slots >= 1 && smoke_retired_pcs.size() < 2) {
+                    smoke_retired_pcs.push_back(region_prev_pc1);
+                }
+                if (slots >= 2 && smoke_retired_pcs.size() < 2) {
+                    smoke_retired_pcs.push_back(region_prev_pc2);
                 }
             }
-            // What retires in this clock is counted by the registered bus in the next one.
             region_prev_pc1 = stat_head_pc;
             region_prev_pc2 = stat_head_next_pc;
+
+            ctx->time(kFallingEdge + edge * kPeriod);
+            top->i_clk = 0;
+            top->eval();
+            if (ctx->gotError()) {
+                smoke_failed = true;
+                break;
+            }
+            if (ctx->gotFinish()) {
+                break;
+            }
+            ++cycles;
         }
 
-        ctx->time(kFallingEdge + n * kPeriod);
-        top->i_clk = 0;
-        top->eval();
-        if (ctx->gotError()) {
-            failed = true;
-            break;
+        cleanup_staging();
+
+        if (!smoke_failed && !g_interrupted && ctx->gotFinish()) {
+            smoke_failed = true;
+            std::cerr << "Error: startup smoke terminated early via HDL $finish at cycle "
+                      << format_with_commas(cycles) << "\n";
         }
-        if (ctx->gotFinish()) {
-            break;
+        assertions_ever_enabled = assertions_ever_enabled || frost_sim_assertions_enabled();
+        const bool assertions_armed =
+            kAssertionsCompiled && assertions_armed_after_reset && frost_sim_assertions_enabled();
+        const uint64_t reset_synchronized =
+            static_cast<uint64_t>(root->frost__DOT__reset_synchronized);
+        const double wall_seconds = elapsed_seconds(sim_start);
+        const char *smoke_reason = "startup_smoke";
+        bool smoke_passed = false;
+
+        if (smoke_failed) {
+            smoke_reason = ctx->gotError() ? "hdl_error" : "hdl_finish";
+        } else if (g_interrupted) {
+            smoke_reason = "interrupted";
+            smoke_failed = true;
+        } else if (!assertions_armed) {
+            smoke_reason = "startup_smoke_failed";
+            smoke_failed = true;
+            std::cerr << "Error: startup smoke failed: assertions were not armed\n";
+        } else if (reset_synchronized != 0) {
+            smoke_reason = "startup_smoke_failed";
+            smoke_failed = true;
+            std::cerr << "Error: startup smoke failed: core never left reset "
+                         "(reset_synchronized="
+                      << reset_synchronized << ")\n";
+        } else if (smoke_total_retired < 2 || smoke_retired_pcs.size() < 2 ||
+                   smoke_retired_pcs[0] != 0 || smoke_retired_pcs[1] != 0) {
+            smoke_reason = "startup_smoke_failed";
+            smoke_failed = true;
+            std::cerr << "Error: startup smoke failed: retired=" << smoke_total_retired << " pcs=[";
+            for (size_t i = 0; i < smoke_retired_pcs.size(); ++i) {
+                if (i > 0) {
+                    std::cerr << ", ";
+                }
+                std::cerr << smoke_retired_pcs[i];
+            }
+            std::cerr << "]\n";
+        } else {
+            smoke_passed = true;
+            std::cout << "STARTUP_SMOKE_PASS\n";
+            std::cout.flush();
         }
 
-        failed = uart_failed;
-        if (reached) {
-            ++verdict_check_cycles;
-            continue;
+        if (!write_startup_smoke_summary(summary_json_path,
+                                         smoke_reason,
+                                         cycles,
+                                         wall_seconds,
+                                         threads_u64,
+                                         kAssertionsCompiled,
+                                         assertions_armed,
+                                         reset_synchronized,
+                                         smoke_total_retired,
+                                         smoke_retired_pcs,
+                                         smoke_passed,
+                                         smoke_failed)) {
+            return 2;
         }
-        ++cycles;
+        if (!quiet_summary) {
+            std::cerr << "--- FROST RTL startup smoke summary ---\n"
+                      << "Stop reason      : " << smoke_reason << "\n"
+                      << "Simulated cycles : " << format_with_commas(cycles) << "\n"
+                      << "Total retired    : " << format_with_commas(smoke_total_retired) << "\n"
+                      << std::fixed << std::setprecision(3) << "Wall time        : " << wall_seconds
+                      << " s\n";
+        }
+        top->final();
+        if (g_interrupted) {
+            return 128 + static_cast<int>(g_interrupted);
+        }
+        return smoke_failed ? 1 : 0;
+    }
 
-        if (stats_file != nullptr && cycles % stats_interval == 0) {
-            write_stats_line(
-                stats_file, cycles, activity, uart_output.size(), false, region, region_totals);
+    uint64_t global_edge = cycles;
+    uint64_t total_cycles = 0;
+    uint64_t runs_completed = 0;
+    std::vector<BootSummary> boots;
+    boots.reserve(static_cast<size_t>(runs_requested));
+    std::optional<uint64_t> coremark_ticks;
+    const char *stop_reason = "timeout";
+    bool passed = false;
+    bool missed_save_target = false;
+
+    for (uint64_t run_idx = 1; run_idx <= runs_requested; ++run_idx) {
+        if (run_idx > 1) {
+            uart_output.clear();
+            stop.reset();
+            cycles = 0;
+            check_target = 0;
+            verdict_check_cycles = 0;
+            uart_failed = false;
+            failed = false;
+            reached = false;
+            coremark_ticks.reset();
+            // Assert warm reset between boots without cold-reset power_on_rst,
+            // keeping BRAM/DDR images intact and RTL assertions armed.
+            ctx->time(kFallingEdge + (global_edge - 1) * kPeriod + 1);
+            top->i_rst_n = 0;
+            top->i_power_on_rst = 0;
+            top->i_uart_rx = 1;
+            top->i_external_interrupt = 0;
+            top->eval();
+            if (ctx->gotError()) {
+                failed = true;
+            }
         }
+
+        const uint64_t boot_start_cycle = run_idx == 1 ? start_cycle : 0;
+
+        while (!failed && !ctx->gotFinish() && !g_interrupted &&
+               (max_cycles == 0 || cycles + verdict_check_cycles < max_cycles)) {
+            if (reached) {
+                if (cycles == boot_start_cycle || verdict_check_cycles == check_target) {
+                    break;
+                }
+                // Freeze counters, checkpoints and traces at the measured endpoint.
+                // Keep checking the actual RTL and collecting every CPU UART write.
+                if (verdict_check_cycles == 0) {
+#ifdef FROST_NATIVE_SAVABLE
+                    if (!save_path.empty() && save_at_cycle == 0) {
+                        stage_checkpoint(
+                            implicit_save, save_path, checkpoint, cycles, stop, uart_output, *top);
+                    }
+#endif
+                    if (retire_fd != 0) {
+                        VL_FCLOSE_I(retire_fd);
+                        retire_fd = 0;
+                    }
+                }
+            }
+            const uint64_t boot_edge = cycles + verdict_check_cycles;
+
+            ctx->time(1 + global_edge * kPeriod);
+            if (boot_edge >= kResetCycles && root->frost__DOT__uart_write_enable_from_cpu) {
+                char ch = static_cast<char>(root->frost__DOT__uart_write_data_from_cpu);
+                uart_output.push_back(ch);
+                // Search across checkpoint and drain boundaries, including a
+                // failure completed on the very last observation edge.
+                if (uart_output.size() >= 8) {
+                    const auto tail = std::string_view(uart_output).substr(uart_output.size() - 8);
+                    uart_failed = tail == "<<FAIL>>" || tail == "<<TRAP>>";
+                }
+                std::fwrite(&ch, 1, 1, stdout);
+                std::fflush(stdout);
+                stop.observe(uart_output, boot_edge + 1);
+            }
+
+            top->i_clk = 1;
+            top->eval();
+            if (ctx->gotError()) {
+                failed = true;
+                break;
+            }
+            if (ctx->gotFinish()) {
+                break;
+            }
+
+            bool edge_changed = false;
+            if ((global_edge & 1U) == 1U) {
+                top->i_clk_div4 ^= 1;
+                edge_changed = true;
+            }
+            if (run_idx == 1 && boot_edge == 0) {
+                top->i_power_on_rst = 1;
+                edge_changed = true;
+            }
+            if (run_idx == 1 && boot_edge == 7) {
+                top->i_power_on_rst = 0;
+                edge_changed = true;
+            }
+            if (boot_edge == kResetCycles - 1) {
+                top->i_rst_n = 1;
+                edge_changed = true;
+            }
+            if (edge_changed) {
+                top->eval();
+                if (ctx->gotError()) {
+                    failed = true;
+                    break;
+                }
+                if (ctx->gotFinish()) {
+                    break;
+                }
+            }
+
+#ifdef FROST_NATIVE_RANDOM_START
+            if (run_idx == 1 && boot_edge + 1 == kArmCycle && pending_image_reload) {
+                // Reload data BRAM and behavioral DDR after cold-reset writes drain,
+                // matching load_program_images in verif/cocotb_tests/test_real_program.py.
+                set_cold_reset_image_load(root, 1);
+                top->eval();
+                cleanup_staging();
+                pending_image_reload = false;
+                if (ctx->gotError()) {
+                    failed = true;
+                    break;
+                }
+                if (ctx->gotFinish()) {
+                    break;
+                }
+            }
+#endif
+
+#ifdef FROST_NATIVE_ASSERTIONS
+            if (run_idx == 1 && boot_edge + 1 == kArmCycle && arm_assertions_after_reset) {
+                frost_sim_assertions_enable();
+                if (!frost_sim_assertions_enabled()) {
+                    std::cerr << "Error: simulation assertions failed to arm after reset\n";
+                    return 2;
+                }
+                assertions_armed_after_reset = true;
+            }
+#endif
+            assertions_ever_enabled = assertions_ever_enabled || frost_sim_assertions_enabled();
+
+            if (!reached && stats_file != nullptr && boot_edge >= kResetCycles) {
+                const unsigned retired = static_cast<unsigned>(stat_retired) & 3U;
+                activity.instructions += retired;
+                activity.retire_cycles[retired > 2 ? 2 : retired] += 1;
+                activity.branches += static_cast<unsigned>(stat_branches) & 3U;
+                activity.mispredicts += static_cast<unsigned>(stat_mispredicts) & 3U;
+                activity.rob_occupancy_sum += static_cast<unsigned>(stat_rob_count);
+                if (region.enabled && region_state != 2) {
+                    // This cycle's counts wait in region_pending until an instruction retires.
+                    // The retirement count and the branch events are registered one clock after
+                    // the commit enables and the head PCs, so the instructions that account for
+                    // this clock's counts are the ones sampled in the previous clock.
+                    const unsigned slots = retired > 2 ? 2U : retired;
+                    region_pending.cycles += 1;
+                    region_pending.rob_occupancy_sum += static_cast<unsigned>(stat_rob_count);
+                    region_pending.retire_cycles[retired > 2 ? 2 : retired] += 1;
+                    if (slots > 0) {
+                        const uint64_t pc1 = region_prev_pc1;
+                        const uint64_t pc2 = region_prev_pc2;
+                        const bool two = slots > 1;
+                        const bool start_hit =
+                            pc1 == region.start_pc || (two && pc2 == region.start_pc);
+                        const bool end_hit = pc1 == region.end_pc || (two && pc2 == region.end_pc);
+                        if (region_state == 0) {
+                            if (start_hit) {
+                                // The cycle of the start PC is not counted; a start and an end that
+                                // retire together bound an empty region.
+                                region_state = end_hit ? 2 : 1;
+                            }
+                        } else {
+                            const bool skip1 = region_skips(region, pc1);
+                            const bool skip2 = two && region_skips(region, pc2);
+                            // Branch events are counts, not tied to a slot. When the two
+                            // instructions of a pair are on different sides of a skipped range,
+                            // two events mean one in each; one event goes with the first.
+                            const unsigned b = static_cast<unsigned>(stat_branches) & 3U;
+                            const unsigned m = static_cast<unsigned>(stat_mispredicts) & 3U;
+                            const bool straddles = two && skip1 != skip2;
+                            region_totals.branches += straddles && b >= 2 ? 1U : (skip1 ? 0U : b);
+                            region_totals.mispredicts +=
+                                straddles && m >= 2 ? 1U : (skip1 ? 0U : m);
+                            if (!skip1) {
+                                region_totals.cycles += region_pending.cycles;
+                                region_totals.rob_occupancy_sum += region_pending.rob_occupancy_sum;
+                                for (int k = 0; k < 3; ++k) {
+                                    region_totals.retire_cycles[k] +=
+                                        region_pending.retire_cycles[k];
+                                }
+                            }
+                            region_totals.instructions +=
+                                (skip1 ? 0U : 1U) + (two && !skip2 ? 1U : 0U);
+                            if (end_hit) {
+                                region_state = 2; // the cycle of the end PC is the last counted
+                            }
+                        }
+                        region_pending = RegionTotals();
+                    }
+                }
+                // What retires in this clock is counted by the registered bus in the next one.
+                region_prev_pc1 = stat_head_pc;
+                region_prev_pc2 = stat_head_next_pc;
+            }
+
+            ctx->time(kFallingEdge + global_edge * kPeriod);
+            top->i_clk = 0;
+            top->eval();
+            if (ctx->gotError()) {
+                failed = true;
+                break;
+            }
+            if (ctx->gotFinish()) {
+                break;
+            }
+
+            ++global_edge;
+            failed = uart_failed;
+            if (reached) {
+                ++verdict_check_cycles;
+                continue;
+            }
+            ++cycles;
+
+            if (stats_file != nullptr && cycles % stats_interval == 0) {
+                write_stats_line(
+                    stats_file, cycles, activity, uart_output.size(), false, region, region_totals);
+            }
 
 #ifdef FROST_NATIVE_SAVABLE
-        if (!save_path.empty() && save_at_cycle != 0 && cycles == save_at_cycle) {
-            CheckpointTempFile exact_save;
-            stage_checkpoint(exact_save, save_path, checkpoint, cycles, stop, uart_output, *top);
-            exact_save.publish(save_path);
-            saved_at_target = true;
-        }
+            if (!save_path.empty() && save_at_cycle != 0 && cycles == save_at_cycle) {
+                CheckpointTempFile exact_save;
+                stage_checkpoint(
+                    exact_save, save_path, checkpoint, cycles, stop, uart_output, *top);
+                exact_save.publish(save_path);
+                saved_at_target = true;
+            }
 #endif
-        reached = stop.complete(cycles);
-        if (reached && pass_marker) {
-            const bool coremark =
-                expected_app == "coremark" || frost_coremark::has_report(uart_output);
-            const uint64_t window = coremark ? kCoreMarkCheckCycles : kVerdictCheckCycles;
-            check_target = stop.drain < window ? window - stop.drain : 0;
+            reached = stop.complete(cycles);
+            if (reached && pass_marker) {
+                const bool coremark =
+                    expected_app == "coremark" || frost_coremark::has_report(uart_output);
+                const uint64_t window = coremark ? kCoreMarkCheckCycles : kVerdictCheckCycles;
+                check_target = stop.drain < window ? window - stop.drain : 0;
+            }
         }
+
+        if (!failed && !g_interrupted && ctx->gotFinish()) {
+            failed = true;
+            if (!uart_failed) {
+                std::cerr << "Error: simulation terminated early via HDL $finish at cycle "
+                          << format_with_commas(cycles) << "\n";
+            }
+        }
+
+        missed_save_target = save_at_cycle != 0 && !saved_at_target && !failed && !g_interrupted;
+        const uint64_t boot_advanced_cycles = cycles - boot_start_cycle;
+        const bool stopped_for_checkpoint =
+            saved_at_target && save_at_cycle != 0 && max_cycles == save_at_cycle;
+        passed = false;
+        if (failed) {
+            stop_reason = uart_failed       ? "uart_failure"
+                          : ctx->gotError() ? "hdl_error"
+                                            : "hdl_finish";
+        } else if (g_interrupted) {
+            stop_reason = "interrupted";
+            failed = true;
+        } else if (missed_save_target) {
+            stop_reason = "missed_save";
+            failed = true;
+        } else if (boot_advanced_cycles == 0) {
+            stop_reason = "no_progress";
+            failed = !stop.marker.empty();
+        } else if (!reached || verdict_check_cycles < check_target) {
+            if (stopped_for_checkpoint) {
+                stop_reason = "checkpoint";
+            } else if (stop.marker.empty()) {
+                stop_reason = "capture";
+            } else {
+                stop_reason = "timeout";
+                failed = true;
+                std::cerr << "Error: stop marker '" << stop.marker << "' "
+                          << (reached     ? "verdict observation not completed within "
+                              : stop.edge ? "drain not completed within "
+                                          : "not reached within ")
+                          << format_with_commas(cycles + verdict_check_cycles) << " cycles\n";
+            }
+        } else if (!pass_marker && !hello_marker) {
+            stop_reason = "custom_marker";
+        } else {
+            stop_reason = "marker";
+            if (hello_marker) {
+                passed = uart_output == "[     0 s] Frost: Hello, world!\r\n";
+            } else if (expected_app == "coremark" || frost_coremark::has_report(uart_output)) {
+                constexpr std::string_view banner =
+                    "\r\nBaremetal Coremark 1 iterations, assuming 10000 Hz FPGA clock.\r\n";
+                const auto report = frost_coremark::parse_report(uart_output);
+                passed =
+                    report && report->ticks < cycles && report->iterations == 1 &&
+                    uart_output.find(banner) == 0 &&
+                    uart_output.find("Baremetal Coremark ", banner.size()) == std::string::npos;
+                if (passed) {
+                    coremark_ticks = report->ticks;
+                } else {
+                    std::cerr << "Error: CoreMark validation or reference CRC check failed\n";
+                }
+            } else {
+                passed = frost_coremark::terminal_pass(uart_output) &&
+                         uart_output.find("ERROR!") == std::string::npos;
+            }
+            if (!passed) {
+                failed = true;
+                stop_reason = "invalid_verdict";
+                std::cerr << "Error: invalid or nonterminal workload verdict\n";
+            }
+        }
+
+        assertions_ever_enabled = assertions_ever_enabled || frost_sim_assertions_enabled();
+        if (runs_requested > 1 && !failed &&
+            !(kAssertionsCompiled && assertions_armed_after_reset &&
+              frost_sim_assertions_enabled())) {
+            failed = true;
+            passed = false;
+            stop_reason = "assertions_not_armed";
+            std::cerr << "Error: simulation assertions were not armed for boot " << run_idx << "\n";
+        }
+
+        boots.push_back(BootSummary{
+            run_idx, cycles, stop.edge, verdict_check_cycles, uart_output.size(), passed});
+        total_cycles += cycles;
+        if (failed) {
+            break;
+        }
+        ++runs_completed;
     }
 
     cleanup_staging();
 
-    if (!failed && !g_interrupted && ctx->gotFinish()) {
-        failed = true;
-        if (!uart_failed) {
-            std::cerr << "Error: simulation terminated early via HDL $finish at cycle "
-                      << format_with_commas(cycles) << "\n";
-        }
-    }
-
-    const bool missed_save_target =
-        save_at_cycle != 0 && !saved_at_target && !failed && !g_interrupted;
-
     const double wall_seconds = elapsed_seconds(sim_start);
-    const uint64_t advanced_cycles = cycles - start_cycle;
+    const uint64_t advanced_cycles = total_cycles - start_cycle;
     const double cycles_per_second =
         wall_seconds > 0.0 ? static_cast<double>(advanced_cycles) / wall_seconds : 0.0;
-    std::optional<uint64_t> coremark_ticks;
-    const bool stopped_for_checkpoint =
-        saved_at_target && save_at_cycle != 0 && max_cycles == save_at_cycle;
-    const char *stop_reason;
-    bool passed = false;
-    if (failed) {
-        stop_reason = uart_failed ? "uart_failure" : ctx->gotError() ? "hdl_error" : "hdl_finish";
-    } else if (g_interrupted) {
-        stop_reason = "interrupted";
-        failed = true;
-    } else if (missed_save_target) {
-        stop_reason = "missed_save";
-        failed = true;
-    } else if (advanced_cycles == 0) {
-        stop_reason = "no_progress";
-        failed = !stop.marker.empty();
-    } else if (!reached || verdict_check_cycles < check_target) {
-        if (stopped_for_checkpoint) {
-            stop_reason = "checkpoint";
-        } else if (stop.marker.empty()) {
-            stop_reason = "capture";
-        } else {
-            stop_reason = "timeout";
-            failed = true;
-            std::cerr << "Error: stop marker '" << stop.marker << "' "
-                      << (reached     ? "verdict observation not completed within "
-                          : stop.edge ? "drain not completed within "
-                                      : "not reached within ")
-                      << format_with_commas(cycles + verdict_check_cycles) << " cycles\n";
-        }
-    } else if (!pass_marker && !hello_marker) {
-        stop_reason = "custom_marker";
-    } else {
-        stop_reason = "marker";
-        if (hello_marker) {
-            passed = uart_output == "[     0 s] Frost: Hello, world!\r\n";
-        } else if (expected_app == "coremark" || frost_coremark::has_report(uart_output)) {
-            constexpr std::string_view banner =
-                "\r\nBaremetal Coremark 1 iterations, assuming 10000 Hz FPGA clock.\r\n";
-            const auto report = frost_coremark::parse_report(uart_output);
-            passed = report && report->ticks < cycles && report->iterations == 1 &&
-                     uart_output.find(banner) == 0 &&
-                     uart_output.find("Baremetal Coremark ", banner.size()) == std::string::npos;
-            if (passed) {
-                coremark_ticks = report->ticks;
-            } else {
-                std::cerr << "Error: CoreMark validation or reference CRC check failed\n";
-            }
-        } else {
-            passed = frost_coremark::terminal_pass(uart_output) &&
-                     uart_output.find("ERROR!") == std::string::npos;
-        }
-        if (!passed) {
-            failed = true;
-            stop_reason = "invalid_verdict";
-            std::cerr << "Error: invalid or nonterminal workload verdict\n";
-        }
-    }
 
     assertions_ever_enabled = assertions_ever_enabled || frost_sim_assertions_enabled();
     if ((!kAssertionsCompiled || !arm_assertions_after_reset) && assertions_ever_enabled) {
@@ -1693,6 +2100,12 @@ try {
             coremark_ticks.reset();
             passed = false;
             failed = true;
+            if (!boots.empty()) {
+                boots.back().passed = false;
+            }
+            if (runs_completed > 0) {
+                --runs_completed;
+            }
         } else {
             implicit_save.publish(save_path);
         }
@@ -1703,7 +2116,11 @@ try {
                            uart_output,
                            coremark_ticks,
                            cycles,
+                           total_cycles,
                            start_cycle,
+                           runs_requested,
+                           runs_completed,
+                           boots,
                            stop,
                            verdict_check_cycles,
                            stop_reason,
@@ -1735,11 +2152,16 @@ try {
         rate_text << format_with_commas(static_cast<uint64_t>(cycles_per_second + 0.5));
         std::cerr << "--- FROST RTL simulation summary ---\n";
         std::cerr << "Stop reason      : " << stop_reason << "\n";
+        if (runs_requested > 1) {
+            std::cerr << "Runs completed   : " << runs_completed << " / " << runs_requested << "\n";
+        }
         if (verdict_check_cycles != 0) {
             std::cerr << "Verdict check    : " << verdict_check_cycles << " extra cycles\n";
         }
         std::cerr << "Simulated cycles : " << format_with_commas(cycles);
-        if (start_cycle != 0 && passed && stop.drain > 0) {
+        if (runs_requested > 1) {
+            std::cerr << " (total: " << format_with_commas(total_cycles) << ")";
+        } else if (start_cycle != 0 && passed && stop.drain > 0) {
             std::cerr << " (" << format_with_commas(advanced_cycles) << " advanced; "
                       << format_with_commas(stop.edge) << " to stop marker + "
                       << format_with_commas(stop.drain) << " drain)";
