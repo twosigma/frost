@@ -144,6 +144,13 @@ def pack_lq_addr_update(
     return val
 
 
+def unpack_lq_addr_update(raw: int) -> tuple[bool, int, int]:
+    """Return the valid bit, ROB tag and address of a packed lq_addr_update_t."""
+    address = raw >> (XLEN + 3)
+    tag = address >> XLEN
+    return bool(tag >> ROB_TAG_WIDTH), tag & MASK_TAG, address & MASK_XLEN
+
+
 def pack_sq_forward(
     match: bool = False,
     can_forward: bool = False,
@@ -252,10 +259,11 @@ class LQInterface:
         self.dut.i_sc_clear_reservation.value = 0
         self.dut.i_reservation_snoop_invalidate.value = 0
         self.dut.i_sq_empty.value = 0
-        self.dut.i_sq_exclude_enable.value = 0
         self.dut.i_sq_exclude_live.value = 0
         self.dut.i_sq_exclude_single.value = 0
         self.dut.i_sq_exclude_key.value = 0
+        # The veto keeps the per-load shortcut past the SQ probe off.
+        self.drive_wbuf_beats(block=True)
         self.dut.i_sq_committed_empty.value = 1
         self.dut.i_trap_misaligned_accesses.value = 0
         self.dut.i_amo_mem_write_done.value = 0
@@ -273,6 +281,20 @@ class LQInterface:
         self.dut.i_coherent_block_addr.value = 0
         # This unit fixture grants protection before presenting an atomic read.
         self.dut.i_coherent_atomic_protected.value = 1
+
+    # =========================================================================
+    # Buffered beats
+    # =========================================================================
+
+    def drive_wbuf_beats(self, *keys: int, block: bool = False) -> None:
+        """Present the write buffer's beats, by address bits [8:3], and its veto."""
+        self.dut.i_wbuf_present_a.value = sum(
+            1 << low for low in {k & 15 for k in keys}
+        )
+        self.dut.i_wbuf_present_b.value = sum(
+            1 << group for group in {(k >> 4 & 3) * 4 + (k >> 1 & 3) for k in keys}
+        )
+        self.dut.i_wbuf_block.value = int(block)
 
     # =========================================================================
     # Allocation

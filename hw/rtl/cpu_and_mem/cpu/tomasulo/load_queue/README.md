@@ -304,10 +304,10 @@ write buffer, this check uses the SQ alone. A second case applies to
 naturally aligned LB/LBU, LH/LHU, LW/LWU and LD with `CACHE_NORMAL_MEMORY`.
 The physical address must be eligible for private write-through caching
 or lie in the enabled cached DDR range with cached PMA permission.
-The check requires an empty write buffer at address delivery and capture,
-no address fault and no MMIO classification, including Svpbmt NC and IO.
-Each load fits in one eight-byte beat. Every potentially older store must
-have a known, disjoint beat. Different bytes of the same beat force a probe.
+The check requires no address fault and no MMIO classification, including
+Svpbmt NC and IO. Each load fits in one eight-byte beat. Every potentially
+older store in the SQ must have a known, disjoint beat, and the write buffer
+must not hold the load's beat. Different bytes of the same beat force a probe.
 
 Each LQ row starts with all SQ slots possible. On the first live cycle,
 this includes every older store still pending, even a paired store, a
@@ -331,11 +331,21 @@ Two stores matching different groups can force an unnecessary full probe.
 A known store address cannot change, and later stores are younger, so
 a waiting load can retain a proven miss with its address.
 
+Every store in the write buffer is older than every load, so the buffer
+supplies one pair of sets for all loads, over the same two bit groups. A
+[veto](../store_queue/README.md#write-buffer) covers a zero block, which
+the sets name only in part. The arriving address is looked up in
+the load's own sets and in the buffer's, and must miss in both pairs. A store
+keeps its SQ slot until the buffer's sets or the veto name its beat, so it is
+never missing from both. Capture does not look at the buffer again: an older
+store absorbed in the meantime was in the SQ with a known, different beat when
+the address arrived.
+
 Each row masks the low three address bits by its size to qualify its
 pre-match in parallel with the key lookup. A byte accepts every offset,
 a halfword accepts even offsets, a word accepts 0 or 4 and an LD accepts
 only 0. The arriving address and every possible stored winner must all
-pass. The stored candidates and the arriving load's alignment, beat miss
+pass. The stored candidates and the arriving load's alignment, beat misses
 and fault status are checked in parallel with PMA and MMIO classification.
 The exclusion test runs alongside issue selection.
 It only initializes `sq_check_no_older_store_q` and `sq_check_phase2`
@@ -1117,7 +1127,8 @@ selection picking an older load at a higher physical slot than a younger
 eligible load.
 `coherent_cpu` repeats all five unbounded `coh_lq_*` prove tasks with
 `PROBE_LAUNCH=1`. `lq_sq_commit_window` checks loads around a store's registered
-commit with the production SQ and write buffer and a modeled L1D.
+commit with the production SQ and write buffer and a modeled L1D, and that the
+exclusion check sees each store's beat until its bytes are in an L1D record.
 `coherence_store_boundary` checks composed SQ, router, L1D,
 and LQ ordering with `PROBE_LAUNCH=1` and decoupled `store_ack`
 (`bmc_load_same_probe_launch`, `bmc_probe_kept_other_flow`,

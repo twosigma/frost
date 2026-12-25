@@ -5049,8 +5049,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_wbuf",
         hdl_toplevel_module="store_wbuf",
         description="Post-commit write buffer byte reuse, merging, overlapping and delayed "
-        "drains, aged drain under load pressure, SQ cursor priority, forwarding and "
-        "per-byte order against a byte model, including overlapping hot beats through refill",
+        "drains, aged drain under load pressure, SQ cursor priority, forwarding, the beat "
+        "sets for the load queue's exclusion check and per-byte order against a byte model, "
+        "including overlapping hot beats through refill",
         verilator_extra_args=("--assert",),
     ),
     "store_queue_axi": CocotbRunConfig(
@@ -8753,8 +8754,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.tomasulo.load_queue.test_load_queue_writethrough"
         ),
         hdl_toplevel_module="load_queue",
-        description="Normal read-cache updates, cached and private SQ exclusion, forwarding, "
-        "rejected SC invalidation, SQ and drain fill filtering and concurrent hit/read completions",
+        description="Normal read-cache updates, cached and private exclusion of SQ and "
+        "buffered stores, forwarding, rejected SC invalidation, SQ and drain fill filtering "
+        "and concurrent hit/read completions",
         verilator_extra_args=(
             "-GENABLE_SQ_FORWARD_FAST_PATH=1",
             "-GCACHE_NORMAL_MEMORY=1",
@@ -10329,8 +10331,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "tomasulo_wrapper_wbuf": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_store_buffer",
         hdl_toplevel_module="tomasulo_wrapper",
+        unit_shard="i",
         description="Buffered store forwarding, loads beside a buffered word, partial load "
-        "conflicts and drain ordering for fences, atomics, Zicbom, CBO.ZERO and MMIO stores",
+        "conflicts, loads that skip the store check beside a buffered store and drain ordering "
+        "for fences, atomics, Zicbom, CBO.ZERO and MMIO stores",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_NORMAL_MEMORY=1",
@@ -11456,7 +11460,6 @@ UNIT_TESTS_IN_JOB_E = frozenset(
         "platform_no_cached_tier",
         "pmu_accounting",
         "tomasulo_wrapper_no_perf",
-        "tomasulo_wrapper_wbuf",
         "vec_fp_exec_reg_v512",
         "vec_fp_exec_v256",
         "vec_fp_exec_v512",

@@ -42,7 +42,7 @@ proc oq::memory {cpu coupled} {
         }
     } else {route exclusion.strictBypass}
     if {[dict get $::cfg has_exclusion] && ![dict get $::cfg strict]} {
-        route exclusion.arriving exclusion.stored exclusion.updateClear exclusion.wbufEmpty \
+        route exclusion.arriving exclusion.stored exclusion.updateClear exclusion.wbuf \
             exclusion.sameBeat exclusion.disjointBytes exclusion.pbmt exclusion.alignment
     }
     foreach field {winner error boxing valid tag grant take noWinner} {route lq.cdb.$field}

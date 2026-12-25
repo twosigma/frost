@@ -1779,11 +1779,14 @@ module tomasulo_wrapper #(
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] sq_wr_tag;
   logic sq_store_ready, sq_store_pending;
   logic sq_waits_drain;
-  // Both ways to skip the SQ probe require an empty write buffer.
+  // A load skips the SQ probe when the SQ and the write buffer are empty, or
+  // when neither holds its beat. The SQ names the beat of each live slot and
+  // the buffer supplies its beats as two sets with a veto.
   logic lq_sq_empty;
-  logic lq_wbuf_empty;
   logic [riscv_pkg::SqDepth-1:0] sq_exclude_live, sq_exclude_single;
   logic [riscv_pkg::SqDepth*6-1:0] sq_exclude_key;
+  logic [15:0] wbuf_exclude_present_a, wbuf_exclude_present_b;
+  logic wbuf_exclude_block;
   logic lq_mem_launch_blocked;
   // The buffer holds or absorbs a byte of the staged load's dword: a cached
   // read launched in this cycle must not fill the L0.
@@ -5057,10 +5060,12 @@ module tomasulo_wrapper #(
 
       // SQ empty / committed-empty (for issue gating)
       .i_sq_empty(lq_sq_empty),
-      .i_sq_exclude_enable(lq_wbuf_empty),
       .i_sq_exclude_live(sq_exclude_live),
       .i_sq_exclude_single(sq_exclude_single),
       .i_sq_exclude_key(sq_exclude_key),
+      .i_wbuf_present_a(wbuf_exclude_present_a),
+      .i_wbuf_present_b(wbuf_exclude_present_b),
+      .i_wbuf_block(wbuf_exclude_block),
       .i_wbuf_fill_veto(wbuf_fill_veto),
 `ifdef WBUF_FILL_VETO_PROOF
       .i_f_held_beat(f_held_beat),
@@ -6003,7 +6008,10 @@ module tomasulo_wrapper #(
         .o_drain_write        (wbuf_drain_write),
         .o_drain_addr         (wbuf_drain_addr),
         .o_drain_index_lo     (wbuf_drain_index_lo),
-        .o_drain_writethrough (wbuf_drain_writethrough)
+        .o_drain_writethrough (wbuf_drain_writethrough),
+        .o_exclude_present_a  (wbuf_exclude_present_a),
+        .o_exclude_present_b  (wbuf_exclude_present_b),
+        .o_exclude_block      (wbuf_exclude_block)
     );
     // A drain, or the SQ's own pulse: a pass-through write (the buffer is
     // empty) or a Zicbom pulse (no write on the SQ port). An absorbed write
@@ -6027,7 +6035,6 @@ module tomasulo_wrapper #(
     assign sq_forward.can_forward = sq_forward_sq.match ? sq_forward_sq.can_forward :
         wbuf_forward.can_forward;
     assign sq_forward.data = sq_forward_sq.match ? sq_forward_sq.data : wbuf_forward.data;
-    assign lq_wbuf_empty = wbuf_empty;
     assign lq_sq_empty = o_sq_empty && wbuf_empty;
   end else begin : gen_no_store_wbuf
     assign o_sq_mem_write_en = sq_wr_en;
@@ -6050,8 +6057,10 @@ module tomasulo_wrapper #(
     assign sq_forward = sq_forward_sq;
     assign wbuf_forward = '0;
     assign wbuf_fill_veto = 1'b0;
-    assign lq_wbuf_empty = 1'b1;
     assign lq_sq_empty = o_sq_empty;
+    assign wbuf_exclude_present_a = '0;
+    assign wbuf_exclude_present_b = '0;
+    assign wbuf_exclude_block = 1'b0;
     assign wbuf_drain_write = 1'b0;
     assign wbuf_drain_addr = '0;
     assign wbuf_count = '0;
@@ -7221,7 +7230,9 @@ module tomasulo_wrapper #(
   // dword stops the value checks (f_wb_untracked_q).
   //   - ordering: a load of the byte checked while it is stale matches the
   //     store check. A buffer forward carries the latest value and cannot
-  //     overlap an absorb of the byte on the probe edge.
+  //     overlap an absorb of the byte on the probe edge. A load that skips the
+  //     check does not read the byte's dword while the byte is stale, and its
+  //     read does not fill the L0 with that dword while the byte is stale.
   //   - L0 coherence: no L0 hit returns the byte while it is stale, and no
   //     L0 hit is for the dword (or zero block) of a drain beat on the port;
   //     every drain beat drives the L0 store port with its address, block,
@@ -7338,6 +7349,38 @@ module tomasulo_wrapper #(
       f_wb_chk_latest_q <= f_wb_latest_q;
     end
 
+    // A read of a load that no store check has seen since its allocation. The
+    // load saw an empty SQ and buffer, or neither held its beat when its
+    // address arrived. A checked load is left out: it may read a dword of
+    // which the buffer holds other bytes, and the fill veto keeps that beat out
+    // of the L0. Follow a live read of the byte's dword by its slot until the
+    // response.
+    logic f_wb_checked_q;
+    logic [riscv_pkg::ReorderBufferTagWidth-1:0] f_wb_checked_tag_q;
+    wire [riscv_pkg::ReorderBufferTagWidth-1:0] wb_checked_tag =
+        sq_check_valid ? sq_check_rob_tag : f_wb_checked_tag_q;
+    always_ff @(posedge i_clk) begin
+      f_wb_checked_tag_q <= wb_checked_tag;
+      f_wb_checked_q <= i_rst_n && (sq_check_valid || f_wb_checked_q) &&
+          !(lq_alloc_req.valid && lq_alloc_req.rob_tag == wb_checked_tag) &&
+          !(lq_alloc_req_2.valid && lq_alloc_req_2.rob_tag == wb_checked_tag);
+    end
+    wire wb_unchecked_read = o_lq_mem_read_en && wb_ld_live && !sq_check_valid &&
+        !(f_wb_checked_q && f_wb_checked_tag_q == sq_check_rob_tag);
+    wire wb_read_dword = o_lq_mem_read_addr[riscv_pkg::XLEN-1:3] == f_wb_addr[riscv_pkg::XLEN-1:3];
+    logic [riscv_pkg::CachedLoadSlots-1:0] f_wb_read_q;
+    logic [riscv_pkg::ReorderBufferTagWidth-1:0] f_wb_read_tag_q[riscv_pkg::CachedLoadSlots];
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) f_wb_read_q <= '0;
+      else if (o_lq_mem_read_en)
+        f_wb_read_q[o_lq_mem_read_id] <= wb_unchecked_read && wb_read_dword;
+      if (o_lq_mem_read_en) f_wb_read_tag_q[o_lq_mem_read_id] <= sq_check_rob_tag;
+    end
+    wire [riscv_pkg::ReorderBufferTagWidth-1:0] wb_fill_tag = f_wb_read_tag_q[i_lq_mem_read_id];
+    wire wb_unchecked_fill = lq_l0_fill && i_lq_mem_read_is_cached &&
+        f_wb_read_q[i_lq_mem_read_id] && !rob_entry_done[wb_fill_tag] &&
+        ({1'b0, wb_fill_tag - head_tag} < o_rob_count);
+
     // The dword (a zero beat: the 64-byte block) of the drain beat on the port.
     wire wb_l0_in_beat = o_coherent_write_zero ?
         sq_check_addr[riscv_pkg::XLEN-1:6] == o_sq_mem_write_addr[riscv_pkg::XLEN-1:6] :
@@ -7401,7 +7444,10 @@ module tomasulo_wrapper #(
         if (f_wb_chk_q && sq_forward.can_forward && !sq_forward_sq.match)
           p_wbuf_forward_latest :
           assert (!f_wb_chk_absorb_q && sq_forward.data[f_wb_addr[2:0]*8+:8] == f_wb_chk_latest_q);
+        if (wb_unchecked_read && wb_read_dword)
+          p_wbuf_unchecked_read_current : assert (!f_wb_stale);
         // L0 coherence.
+        if (wb_unchecked_fill) p_wbuf_unchecked_fill_current : assert (!f_wb_stale);
         if (lq_l0_hit && wb_ld_hits && wb_ld_live)
           p_wbuf_l0_hit_not_stale : assert (!f_wb_stale);
         if (lq_l0_hit && wbuf_drain_write) p_wbuf_l0_hit_not_drained : assert (!wb_l0_in_beat);
@@ -7447,6 +7493,7 @@ module tomasulo_wrapper #(
         cover_wbuf_stale_load : cover (f_wb_chk_stale_q);
         cover_wbuf_forward :
         cover (f_wb_chk_q && sq_forward.can_forward && !sq_forward_sq.match);
+        cover_wbuf_unchecked_read : cover (wb_unchecked_read && !wb_read_dword && f_wb_stale);
         cover_wbuf_l0_hit_during_drain : cover (lq_l0_hit && wbuf_drain_write);
         // A stale L0 hit for a load the ROB no longer waits on (unasserted).
         cover_wbuf_l0_hit_stale_dead :
@@ -7669,6 +7716,23 @@ module tomasulo_wrapper #(
                 !u_sq.sq_is_sc[slot] && !u_sq.sq_is_mmio[slot] &&
                 !is_mem_access_misaligned(u_sq.sq_size[slot], u_sq.sq_address[slot]) &&
                 u_sq.sq_address[slot][8:3] != u_lq.issue_mem_addr[8:3]);
+      end
+    end
+  end
+  // Every buffered store is older than the load. Compare whole addresses with
+  // the entries themselves, not with the sets that the shortcut reads.
+  if (STORE_WBUF) begin : gen_check_ld_buffer_exclusion
+    for (genvar entry = 0; entry < riscv_pkg::StoreWbufDepth; entry++) begin : gen_entry
+      wire [riscv_pkg::XLEN-1:5] sector = gen_store_wbuf.u_wbuf.sec_q[entry];
+      wire holds_beat = gen_store_wbuf.u_wbuf.zero_q[entry] ?
+          sector[riscv_pkg::XLEN-1:6] == u_lq.issue_mem_addr[riscv_pkg::XLEN-1:6] :
+          sector == u_lq.issue_mem_addr[riscv_pkg::XLEN-1:5] &&
+          |gen_store_wbuf.u_wbuf.mask_q[entry][u_lq.issue_mem_addr[4:3]];
+      always_ff @(posedge i_clk) begin
+        if (i_rst_n && sc_check_armed && !speculative_flush_all && u_lq.sq_check_payload_en &&
+            u_lq.sq_exclude_hit && gen_store_wbuf.u_wbuf.v_q[entry]) begin
+          p_excluded_buffer_disjoint : assert (!holds_beat);
+        end
       end
     end
   end

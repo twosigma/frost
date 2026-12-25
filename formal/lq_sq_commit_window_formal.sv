@@ -34,6 +34,11 @@
 // unconstrained. The model answers any launch the load queue makes, so the load
 // queue's own holds and fill rules must keep a stale byte out of the results and
 // the L0.
+//
+// A load can also skip the probe, when neither the store queue nor the write
+// buffer holds its beat as its address arrives. The check behind that shortcut
+// must see each store without a gap while it moves from the store queue to the
+// buffer to an L1D record, so its beat is checked to be named in every cycle.
 module lq_sq_commit_window_formal #(
     // 0: stores drain through the write buffer. 1: the direct L1D route.
     parameter bit DIRECT = 1'b0,
@@ -313,6 +318,8 @@ module lq_sq_commit_window_formal #(
   );
 
   logic buffer_ready, buffer_done, buffer_empty, drain_write, drain_writethrough, launch_blocked;
+  logic [15:0] buffer_present_a, buffer_present_b;
+  logic buffer_block;
   logic [2:0] drain_index_lo;
   logic [XLEN-1:0] drain_addr, write_addr;
   logic [63:0] write_data;
@@ -377,7 +384,10 @@ module lq_sq_commit_window_formal #(
       .o_drain_write(drain_write),
       .o_drain_addr(drain_addr),
       .o_drain_index_lo(drain_index_lo),
-      .o_drain_writethrough(drain_writethrough)
+      .o_drain_writethrough(drain_writethrough),
+      .o_exclude_present_a(buffer_present_a),
+      .o_exclude_present_b(buffer_present_b),
+      .o_exclude_block(buffer_block)
   );
   assign forward.match = sq_result.match || buffer_result.match;
   assign forward.can_forward = sq_result.match ? sq_result.can_forward : buffer_result.can_forward;
@@ -593,10 +603,12 @@ module lq_sq_commit_window_formal #(
       .i_sc_clear_reservation(1'b0),
       .i_reservation_snoop_invalidate(1'b0),
       .i_sq_empty(sq_empty && buffer_empty),
-      .i_sq_exclude_enable(buffer_empty),
       .i_sq_exclude_live({{(riscv_pkg::SqDepth - SqDepth) {1'b0}}, exclude_live}),
       .i_sq_exclude_single({{(riscv_pkg::SqDepth - SqDepth) {1'b0}}, exclude_single}),
       .i_sq_exclude_key({{6 * (riscv_pkg::SqDepth - SqDepth) {1'b0}}, exclude_key}),
+      .i_wbuf_present_a(buffer_present_a),
+      .i_wbuf_present_b(buffer_present_b),
+      .i_wbuf_block(buffer_block),
       .i_wbuf_fill_veto(fill_veto),
       .i_sq_committed_empty(committed_empty_lq),
       .i_trap_misaligned_accesses(1'b0),
@@ -671,6 +683,67 @@ module lq_sq_commit_window_formal #(
               !done_q[complete_op] && !lq_complete.exception);
       p_load_bytes_in_program_order :
       assert (!op_covers[complete_op] || result_byte == program_byte);
+    end
+  end
+
+  // From the first cycle in which a load's address can arrive until the cycle
+  // that pushes the checked byte into an L1D record, the shortcut's inputs name
+  // the store's beat: the store queue's slots of the cycle before, or the
+  // buffer's two sets, or its veto. The two stores take the slots in order.
+  logic exclude_ready_q;
+  logic [1:0] recorded_q, slot_names_q;
+  logic [1:0] sets_name, unnamed;
+  wire [1:0][1:0] store_op = {StoreB, StoreA};
+  wire [7:0] store_a_checked = store_a_value[store_a_byte*8+:8];
+  wire [7:0] store_b_checked = store_b_value[store_b_byte*8+:8];
+  // A push that carries the second store's byte also records the first store.
+  wire pushes_b = push_byte && op_covers[StoreB] && push_value == store_b_checked;
+  wire pushes_a = push_byte && op_covers[StoreA] && push_value == store_a_checked;
+  always_ff @(posedge i_clk) begin
+    exclude_ready_q <= !rst && cycle_q != 3'd0;
+    if (rst) recorded_q <= '0;
+    else recorded_q <= recorded_q | {pushes_b, pushes_a || pushes_b};
+  end
+  for (genvar st = 0; st < 2; st++) begin : gen_named
+    wire [5:0] key = {Sector[8:4], op_dword[store_op[st]]};
+    assign sets_name[st] = buffer_present_a[key[3:0]] && buffer_present_b[{key[5:4], key[2:1]}];
+    always_ff @(posedge i_clk)
+      slot_names_q[st] <= exclude_live[st] && (!exclude_single[st] || exclude_key[6*st+:6] == key);
+    assign unnamed[st] = op_covers[store_op[st]] && !recorded_q[st] &&
+        !slot_names_q[st] && !sets_name[st] && !buffer_block;
+  end
+  always_ff @(posedge i_clk)
+    if (!rst && exclude_ready_q)
+      p_store_beat_named : assert (unnamed == '0);
+  if (DIRECT) begin : gen_direct_named
+    // The slot stays live until the direct write's completion.
+    always_ff @(posedge i_clk)
+      if (!rst)
+        c_slot_names_pushed_store : cover (push_byte && slot_names_q[0] && op_covers[StoreA]);
+  end else begin : gen_buffer_named
+    // A load's address arrives while the sets alone name a store that has left
+    // the store queue.
+    wire arrives_beside = load_address.valid && op_covers[StoreA] && !recorded_q[0] &&
+        sets_name[0] && !slot_names_q[0] && !buffer_block;
+    if (WARM) begin : gen_warm
+      always_ff @(posedge i_clk) if (!rst) c_arrives_beside_buffered_store : cover (arrives_beside);
+    end else begin : gen_after_stores
+      // That load then reads the other dword without ever probing. The store has
+      // not drained yet, so an empty buffer cannot be the reason.
+      logic [3:0] beside_q, probed_q;
+      wire [1:0] staged_op = 2'(check_tag - TagW'(FIRST_TAG));
+      always_ff @(posedge i_clk) begin
+        if (rst) begin
+          beside_q <= '0;
+          probed_q <= '0;
+        end else begin
+          if (load_address.valid) beside_q[issue_q] <= arrives_beside;
+          if (check_valid) probed_q[staged_op] <= 1'b1;
+          c_read_beside_buffered_store :
+          cover (read_en && !check_valid && beside_q[staged_op] && !probed_q[staged_op] &&
+                 !recorded_q[0] && read_addr[3] != watch_dword);
+        end
+      end
     end
   end
 
