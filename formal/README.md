@@ -2401,19 +2401,20 @@ agree on outputs and next state, including the first cycle. The in-script
 comparisons hand `prim_twin_done.sv` (also opened with `free_undefined.ys`) to
 SymbiYosys after `equiv_status -assert`.
 
-The ID kill comparisons retain 1,064 paired free cells without vectors and
-1,148 with vectors, 32 of them from the optional BF16 conversions. Each form
-also has 210 or 256 independent free cells, respectively, after opening the
-operand classifiers' undefined values. The scalar-operand classification adds
-only independent cells; the paired cells' names and widths remain unchanged.
-Both comparisons retain the 7,375-point floor and prove every point, including
-all eight stage outputs.
+The ID kill comparisons retain 1,072 paired free cells without vectors and
+1,156 with vectors (eight more paired cells than with BF16 disabled, in
+addition to the 32 shared conversion cells). Each form also has 210 or 256
+independent free cells, respectively, after opening the operand classifiers'
+undefined values, for 1,282 and 1,412 free cells per form. The scalar-operand
+classification adds only independent cells; the paired cells' names and widths
+remain unchanged. Both comparisons retain the 7,375-point floor and prove every
+point, including all eight stage outputs.
 
-These counts hold for the default BF16 switches. With all four set to 1,
-each ID form has eight more paired free cells, 1,072 without vectors and
-1,156 with them. The independent cells do not change, so each form then has
-1,282 and 1,412 free cells. `fp_engine_twin` then has 83 registers and
-`fp_engine_slim_twin` has 65, instead of 60 and 42.
+These counts hold for the default BF16 switches (`FROST_ZFBFMIN=1`,
+`FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1`,
+`FROST_VECTOR_BF16_ROLLING=0`). `fp_engine_twin` has 83 registers and
+`fp_engine_slim_twin` has 65 (with BF16 disabled, 60 and 42 registers, and
+1,064 / 1,148 paired free cells in `id_stage_kill_equiv`).
 
 Every in-script comparison declares its two forms, register and free-cell
 counts, initial-value counts, primitive-cone floor and total point floor in
@@ -5283,9 +5284,8 @@ leaves the vector F/D pipeline and the scalar pipeline as they were before FP16.
 copies from before BF16. Every read in them sets the four BF16 switches to
 0, whatever the package defaults are.
 
-`cpu_ooo` rejects a vector BF16 switch when it has no vector unit. The
-proofs that build it without one set the three vector switches to 0. They
-leave `FROST_ZFBFMIN` at the package default.
+Scalar `cpu_ooo` proofs that disable the vector unit also pin the three vector
+BF16 switches to `0` and leave `FROST_ZFBFMIN` at the package default (`1`).
 
 These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.
 
@@ -5302,7 +5302,7 @@ unresolved.
 | Target | Scope |
 | --- | --- |
 | `bf16_decode_equiv` | Both decoders, all words, independent intervals at three vector lengths, local and registered dispatch, CPU allocation through trap or retirement |
-| `bf16_off_equiv` | Baseline instruction and restart tables, scalar engine and two-lane executor. The two off profiles (no BF16 defines, and all four switches set to 0) accept every instruction word. The enabled profiles exclude, on every offer, prepared candidate and scalar start, the encodings their BF16 switches add. The inductions pair every register of the two copies. |
+| `bf16_off_equiv` | Baseline instruction and restart tables, scalar engine and two-lane executor. The explicit off profile (all four BF16 switches set to 0) accepts every instruction word. The enabled profiles (including `absent`, which exercises the default-on switches) exclude, on every offer, prepared candidate and scalar start, the encodings their BF16 switches add. The inductions pair every register of the two copies. |
 | `bf16_convert_equiv` | Exact widening, independent precision and tininess rounding, low-bit residue classes, scalar boxing and cancellation on kill with both scalar engine specializations |
 | `bf16_mac_equiv` | BF16 multiply-adds on the lane's direct path: operands, result, flags, fixed latency and contention with the older widening path |
 | `bf16_mac_pipe` | A single-precision multiply-add's answer from the lane's pipeline depends only on its own operands and rounding mode, whatever single- and double-precision operations surround it |

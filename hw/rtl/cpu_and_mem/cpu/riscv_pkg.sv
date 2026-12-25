@@ -2642,19 +2642,19 @@ package riscv_pkg;
 `ifdef FROST_ZFBFMIN
   localparam int ZfbfminSetting = `FROST_ZFBFMIN;
 `else
-  localparam int ZfbfminSetting = 0;
+  localparam int ZfbfminSetting = 1;
 `endif
   localparam bit Zfbfmin = ZfbfminSetting == 1;
 `ifdef FROST_VECTOR_ZVFBFMIN
   localparam int VectorZvfbfminSetting = `FROST_VECTOR_ZVFBFMIN;
 `else
-  localparam int VectorZvfbfminSetting = 0;
+  localparam int VectorZvfbfminSetting = 1;
 `endif
   localparam bit VectorZvfbfmin = VectorZvfbfminSetting == 1;
 `ifdef FROST_VECTOR_ZVFBFWMA
   localparam int VectorZvfbfwmaSetting = `FROST_VECTOR_ZVFBFWMA;
 `else
-  localparam int VectorZvfbfwmaSetting = 0;
+  localparam int VectorZvfbfwmaSetting = 1;
 `endif
   localparam bit VectorZvfbfwma = VectorZvfbfwmaSetting == 1;
 `ifdef FROST_VECTOR_BF16_ROLLING

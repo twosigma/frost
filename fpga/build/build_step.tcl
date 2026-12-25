@@ -1209,8 +1209,8 @@ if {$step eq "synth"} {
     # Apply the same package options to every compilation unit. Each takes 0 or 1
     # from the environment, or its default when unset, as build.py records it. A
     # definition already in the fileset must agree.
-    foreach {name default} {FROST_ZFBFMIN 0 FROST_VECTOR_ZVFBFMIN 0
-                            FROST_VECTOR_ZVFBFWMA 0 FROST_VECTOR_BF16_ROLLING 0
+    foreach {name default} {FROST_ZFBFMIN 1 FROST_VECTOR_ZVFBFMIN 1
+                            FROST_VECTOR_ZVFBFWMA 1 FROST_VECTOR_BF16_ROLLING 0
                             FROST_VECTOR_ZVFH 1 FROST_DOT_FP_PAIR 0
                             FROST_VEC_EARLY_LOAD 0 FROST_VEC_STRIDE_SPAN 0
                             FROST_VEC_FAST_TURN 0 FROST_VEC_SUM_UNIT 0} {
