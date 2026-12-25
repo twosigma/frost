@@ -2747,7 +2747,9 @@ def test_reused_job_publishes_only_its_evidence(name: str) -> None:
     for step in steps:
         terms = conjuncts(step.get("if", ""))
         if NOT_REUSED in terms:
-            simulated += "run" in step
+            simulated += (
+                "run" in step or step.get("uses") == "./.github/actions/load-image"
+            )
         elif MANUAL_ONLY in terms or CALIBRATION_ONLY in terms:
             continue
         elif step.get("id") == "results":
@@ -2912,7 +2914,8 @@ def test_checkout_is_checked_between_the_downloads_and_the_simulation(
         index
         for index, step in enumerate(steps)
         if uses[index].startswith(("actions/download-artifact@", "actions/checkout@"))
-        or uses[index] == "./.github/actions/submodules"
+        or uses[index]
+        in ("./.github/actions/submodules", "./.github/actions/load-image")
         or "ci_transfers.py" in step.get("run", "")
         or "docker load" in step.get("run", "")
     ]
@@ -3198,6 +3201,12 @@ def test_scoped_expression_and_action_mutations_are_refused(
         ),
         (
             ".github/actions/sim-record/action.yml",
+            lambda d: d["runs"]["steps"][0].__setitem__(
+                "run", d["runs"]["steps"][0]["run"] + '\necho "$GITHUB_RUN_ID"'
+            ),
+        ),
+        (
+            ".github/actions/load-image/action.yml",
             lambda d: d["runs"]["steps"][0].__setitem__(
                 "run", d["runs"]["steps"][0]["run"] + '\necho "$GITHUB_RUN_ID"'
             ),

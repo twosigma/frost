@@ -100,6 +100,41 @@ def _assert_tar_consumer(
         if s.get("uses", "").startswith("actions/download-artifact@")
         and s.get("with") == {"name": artifact_name, "path": "/tmp"}
     ]
+    load_actions = [s for s in steps if s.get("uses") == "./.github/actions/load-image"]
+    if load_actions:
+        assert compressed and artifact_name == "frost-docker-image", label
+        assert len(load_actions) == 1, label
+        assert not downloads, label
+        assert not any(
+            s.get("run") == "python3 tests/ci_transfers.py image" for s in steps
+        ), label
+        assert not any("docker load" in str(s.get("run", "")) for s in steps), label
+        reuse = any(s.get("uses") == "./.github/actions/sim-reuse" for s in steps)
+        checks = {"checks": "read"} if reuse else {}
+        assert job.get("permissions") == {
+            "contents": "read",
+            "actions": "read",
+            **checks,
+        }, label
+        step = load_actions[0]
+        assert step.get("with") == {
+            "image_sha256": "${{ needs.build-docker.outputs.image_sha256 }}",
+            "image_bytes": "${{ needs.build-docker.outputs.image_bytes }}",
+        }, label
+        assert int(step.get("timeout-minutes", 0)) >= 12, label
+        assert not step.get("continue-on-error"), label
+        if reuse:
+            assert step.get("if") == "steps.reuse.outputs.run != 'false'", label
+        identity = [
+            s
+            for s in steps
+            if "tests/ci_reuse.py image-id --image frost-dev:latest"
+            in str(s.get("run", ""))
+        ]
+        for check in identity:
+            assert steps.index(step) < steps.index(check), label
+            assert step.get("if") == check.get("if"), label
+        return
     if retry:
         assert not downloads and compressed and artifact_name == "frost-docker-image"
         # A job that can reuse a pass also reads how its earlier attempts ended.
@@ -402,21 +437,35 @@ def _step(job: dict[str, Any], needle: str) -> dict[str, Any]:
 
 
 def test_image_guard_rejects_a_load_without_its_download() -> None:
-    """A download that is skipped while its load runs is caught."""
+    """A skipped load or mismatched identity check condition is caught."""
     job = _ci_job("test-formal")
     _assert_tar_consumer(job, "frost-docker-image", "formal", compressed=True)
-    _step(job, "Download Docker image")["if"] = "false"
+    _step(job, "Load Docker image")["if"] = "false"
     with pytest.raises(AssertionError):
         _assert_tar_consumer(job, "frost-docker-image", "formal", compressed=True)
 
+    asic = yaml.safe_load((ROOT / ".github/workflows/asic.yml").read_text())
+    synth = asic["jobs"]["asic-flow-synth"]
+    _assert_tar_consumer(synth, "frost-docker-image", "asic")
+    _step(synth, "Download Docker image")["if"] = "false"
+    with pytest.raises(AssertionError):
+        _assert_tar_consumer(synth, "frost-docker-image", "asic")
+
 
 def test_image_guard_rejects_a_load_before_its_download() -> None:
-    """A consumer that loads the archive before it downloads it is caught."""
-    job = _ci_job("test-verilator")
-    steps = job["steps"]
-    download, load = _step(job, "Download Docker image"), _step(job, "Load Docker")
+    """Out-of-order download/load steps and missing actions:read are caught."""
+    asic = yaml.safe_load((ROOT / ".github/workflows/asic.yml").read_text())
+    synth = asic["jobs"]["asic-flow-synth"]
+    steps = synth["steps"]
+    download, load = _step(synth, "Download Docker image"), _step(synth, "Load Docker")
     first, second = steps.index(download), steps.index(load)
     steps[first], steps[second] = load, download
+    with pytest.raises(AssertionError):
+        _assert_tar_consumer(synth, "frost-docker-image", "asic")
+
+    job = _ci_job("test-verilator")
+    _assert_tar_consumer(job, "frost-docker-image", "verilator", compressed=True)
+    job["permissions"].pop("actions")
     with pytest.raises(AssertionError):
         _assert_tar_consumer(job, "frost-docker-image", "verilator", compressed=True)
 
@@ -558,3 +607,75 @@ def test_frontend_image_rejects_a_shorter_repository_retention(
     assert (result.returncode == 0) is allowed, result.stderr
     if not allowed:
         assert "retention must permit at least 35 days" in result.stderr
+
+
+_STREAMED_CI_IMAGE_JOBS = frozenset(
+    {
+        "build-sim-models",
+        "test-verilator",
+        "test-pa-width",
+        "test-net10g",
+        "test-arch-compliance",
+        "test-riscv-tests",
+        "test-riscv-benchmarks",
+        "test-riscv-torture",
+        "test-testrig",
+        "test-testrig-vector",
+        "coverage-report",
+        "test-synthesis",
+        "test-slang-frontend",
+        "test-pa-synthesis-width",
+        "test-formal",
+        "test-aplic-msi-mutations",
+        "test-cocotb-extended",
+        "lint",
+        "test-service-captures",
+        "test-python",
+        "test-required",
+        "test-native",
+        "test-rvv",
+        "rvv-campaign-report",
+        "test-demo-image",
+        "build-frost-linux-mmu",
+        "linux-boot-qemu-mmu",
+    }
+)
+
+
+def test_ci_streaming_load_image_action_and_permissions() -> None:
+    """Every migrated ci.yml image consumer streams via load-image with actions:read."""
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    image = ci["jobs"]["build-docker"]
+    assert image["outputs"]["image_bytes"] == "${{ steps.compress.outputs.bytes }}"
+    assert "stat -c%s /tmp/frost-dev.tar.zst" in _step(image, "Compress")["run"]
+
+    action = yaml.safe_load(
+        (ROOT / ".github/actions/load-image/action.yml").read_text()
+    )
+    action_steps = action["runs"]["steps"]
+    assert action_steps[0]["run"] == "python3 tests/ci_transfers.py load-image"
+    assert action_steps[0]["env"] == {
+        "GH_TOKEN": "${{ inputs.gh_token || github.token }}",
+        "IMAGE_SHA256": "${{ inputs.image_sha256 }}",
+        "IMAGE_BYTES": "${{ inputs.image_bytes }}",
+    }
+
+    streamed: set[str] = set()
+    for name, job in ci["jobs"].items():
+        load_steps = [
+            s
+            for s in job.get("steps", [])
+            if s.get("uses") == "./.github/actions/load-image"
+        ]
+        if not load_steps:
+            continue
+        assert len(load_steps) == 1, name
+        perms = job.get("permissions") or {}
+        assert perms.get("contents") == "read", name
+        assert perms.get("actions") == "read", name
+        assert load_steps[0].get("with") == {
+            "image_sha256": "${{ needs.build-docker.outputs.image_sha256 }}",
+            "image_bytes": "${{ needs.build-docker.outputs.image_bytes }}",
+        }, name
+        streamed.add(name)
+    assert _STREAMED_CI_IMAGE_JOBS <= streamed

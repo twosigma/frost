@@ -2459,9 +2459,13 @@ def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
     steps = producer["steps"]
     assert "FROST_DDR_MODEL_SEED" not in producer.get("env", {})
     assert all("FROST_DDR_MODEL_SEED" not in step.get("env", {}) for step in steps)
-    assert any(s.get("run") == "python3 tests/ci_transfers.py image" for s in steps)
     assert any(
-        "zstd -dc /tmp/frost-dev.tar.zst | docker load" in str(s.get("run", ""))
+        s.get("uses") == "./.github/actions/load-image"
+        and s.get("with")
+        == {
+            "image_sha256": "${{ needs.build-docker.outputs.image_sha256 }}",
+            "image_bytes": "${{ needs.build-docker.outputs.image_bytes }}",
+        }
         for s in steps
     )
     restore = next(

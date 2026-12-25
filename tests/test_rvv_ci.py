@@ -407,7 +407,7 @@ def test_vector_workflow(tmp_path: Path) -> None:
     assert int(default) == ci.SLICES == 20
     run = next(s for s in job["steps"] if s.get("name") == "Run vector programs")
     setup = [s["timeout-minutes"] for s in job["steps"][: job["steps"].index(run)]]
-    assert setup == [5, 2, 5, 15, 15, 5]
+    assert setup == [5, 2, 5, 30, 5]
     setup_minutes = sum(setup)
     assert ci.FORM_PLANS == {
         128: ci.ShardPlan(4, 92, 147),
@@ -546,7 +546,13 @@ def test_vector_workflow(tmp_path: Path) -> None:
         != 0
     )
     assert any(
-        s.get("with", {}).get("name") == "frost-docker-image" for s in job["steps"]
+        s.get("uses") == "./.github/actions/load-image"
+        and s.get("with")
+        == {
+            "image_sha256": "${{ needs.build-docker.outputs.image_sha256 }}",
+            "image_bytes": "${{ needs.build-docker.outputs.image_bytes }}",
+        }
+        for s in job["steps"]
     )
     assert any(
         s.get("uses") == "./.github/actions/submodules"
@@ -598,17 +604,14 @@ def test_campaign_report_image_lifetime() -> None:
     assert days >= 14
     condition = "inputs.campaign == 'complete' && !inputs.toggle_coverage"
     assert image["retention-days"] == "${{ " + f"{condition} && {days} || 1" + " }}"
-    (download,) = (
-        s["with"]
-        for s in report["steps"]
-        if s.get("uses", "").startswith("actions/download-artifact@")
-        and s["with"].get("name") == image["name"]
+    (load_step,) = (
+        s for s in report["steps"] if s.get("uses") == "./.github/actions/load-image"
     )
-    archive = Path(image["path"])
-    assert download == {"name": image["name"], "path": str(archive.parent)}
-    assert any(
-        f"zstd -dc {archive} | docker load" in s.get("run", "") for s in report["steps"]
-    )
+    assert load_step["with"] == {
+        "image_sha256": "${{ needs.build-docker.outputs.image_sha256 }}",
+        "image_bytes": "${{ needs.build-docker.outputs.image_bytes }}",
+    }
+    assert report["permissions"]["actions"] == "read"
     (collector,) = (
         s for s in report["steps"] if "tests/rvv_ci.py collect" in s.get("run", "")
     )

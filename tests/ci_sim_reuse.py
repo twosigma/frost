@@ -383,9 +383,11 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             "Keep only the files that the simulator builds see",
             "env.PLAN",
         ): {"needs.build-docker.outputs.sim_keys"},
-        ("build-sim-models", "Download Docker image", "env.GH_TOKEN"): {"github.token"},
-        ("build-sim-models", "Download Docker image", "env.IMAGE_SHA256"): {
+        ("build-sim-models", "Load Docker image", "with.image_sha256"): {
             "needs.build-docker.outputs.image_sha256"
+        },
+        ("build-sim-models", "Load Docker image", "with.image_bytes"): {
+            "needs.build-docker.outputs.image_bytes"
         },
         ("build-sim-models", "model-cache-key", "env.TOOLS_ID"): {
             "needs.build-docker.outputs.tools_id"
@@ -446,12 +448,6 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         ("test-riscv-torture", "Upload the job's coverage", "with.name"): {
             "strategy.job-index"
         },
-        ("test-testrig-vector", "Download Docker image", "env.GH_TOKEN"): {
-            "github.token"
-        },
-        ("test-testrig-vector", "Download Docker image", "env.IMAGE_SHA256"): {
-            "needs.build-docker.outputs.image_sha256"
-        },
         (
             "test-testrig-vector",
             "Upload TestRIG counterexamples and logs",
@@ -475,7 +471,29 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         ("test-rvv", "Require the uploaded shard and its digest", "env.EXPECTED"): {
             "steps.results.outputs.sha256"
         },
-        # Local composite actions, including sim-reuse and sim-record.
+        # Local composite actions, including load-image, sim-reuse and sim-record.
+        (".github/actions/load-image", "load", "env.GH_TOKEN"): {
+            "github.token",
+            "inputs.gh_token",
+        },
+        (".github/actions/load-image", "load", "env.IMAGE_SHA256"): {
+            "inputs.image_sha256"
+        },
+        (".github/actions/load-image", "load", "env.IMAGE_BYTES"): {
+            "inputs.image_bytes"
+        },
+        (".github/actions/load-image", "fallback-download", "if"): {
+            "steps.load.outputs.fallback"
+        },
+        (".github/actions/load-image", "fallback-load", "if"): {
+            "steps.load.outputs.fallback"
+        },
+        (".github/actions/load-image", "fallback-load", "env.IMAGE_SHA256"): {
+            "inputs.image_sha256"
+        },
+        (".github/actions/load-image", "fallback-load", "env.IMAGE_BYTES"): {
+            "inputs.image_bytes"
+        },
         (".github/actions/submodules", "fetch", "env.PATHS"): {"inputs.paths"},
         (".github/actions/submodules", "fetch", "env.RECURSIVE"): {"inputs.recursive"},
         (".github/actions/sim-models", "receive", "env.GH_TOKEN"): {"github.token"},
@@ -545,40 +563,33 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
     skip_steps: dict[str, tuple[str, ...]] = {
         "test-verilator": (
             "Fetch the submodules this job builds against",
-            "Download Docker image",
             SEEDED_STEPS["test-verilator"][0],
             "Merge the job's coverage",
         ),
         "test-pa-width": (
-            "Download Docker image",
             SEEDED_STEPS["test-pa-width"][0],
             "Merge the job's coverage",
         ),
         "test-arch-compliance": (
             "Fetch the submodules this job builds against",
-            "Download Docker image",
             SEEDED_STEPS["test-arch-compliance"][0],
             "Merge the job's coverage",
         ),
         "test-riscv-tests": (
             "Fetch the submodules this job builds against",
-            "Download Docker image",
             SEEDED_STEPS["test-riscv-tests"][0],
             "Merge the job's coverage",
         ),
         "test-riscv-benchmarks": (
             "Fetch the submodules this job builds against",
-            "Download Docker image",
             SEEDED_STEPS["test-riscv-benchmarks"][0],
         ),
         "test-riscv-torture": (
             "Fetch the submodules this job builds against",
-            "Download Docker image",
             SEEDED_STEPS["test-riscv-torture"][0],
             "Merge the job's coverage",
         ),
         "test-testrig-vector": (
-            "Download Docker image",
             "Compare seeded and directed vector traces",
             "Compare vector segment traces",
             "Compare vector extension traces",
@@ -590,7 +601,6 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         ),
         "test-rvv": (
             "Fetch the ISA test environment",
-            "actions/download-artifact@v8.0.2",
             "programs",
             "Summarize the shard",
         ),
@@ -616,6 +626,12 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             {"strategy.job-index"} if job in INDEXED_JOBS else set()
         )
         values[(job, "Load Docker image", "if")] = {"steps.reuse.outputs.run"}
+        values[(job, "Load Docker image", "with.image_sha256")] = {
+            "needs.build-docker.outputs.image_sha256"
+        }
+        values[(job, "Load Docker image", "with.image_bytes")] = {
+            "needs.build-docker.outputs.image_bytes"
+        }
         values[(job, "Record the result for later pushes", "if")] = {
             "steps.reuse.outputs.key",
             "steps.reuse.outputs.run",
