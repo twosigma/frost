@@ -6580,7 +6580,8 @@ settings to the tool directly, as in
 | `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` (the default) disables toggle coverage, `1` collects the default set, and `control` selects control signals. Both toggle sets build `frost` with `--public-flat-rw`. |
 | `FROST_COVERAGE_DIR` | Where each run writes its coverage file (default `tests/coverage`; a relative path starts at the repository root) |
 | `NUMBER_OF_CPU_CORES` | Parallel Verilator build jobs (default: every core; a seed sweep divides them among its workers) |
-| `FROST_SIM_CXX` | C++ compiler for `tests/Makefile` cocotb simulation models: one bare executable name or absolute path without spaces or shell metacharacters. Unset or empty selects `clang++` when it is on `PATH`, else `g++`. The [native runner](../hw/sim/native/README.md) and standalone `tests/net10g/` harnesses build with `g++` and do not read it. |
+| `FROST_SIM_CXX` | C++ compiler for `tests/Makefile` cocotb simulation models: one bare executable name or absolute path without spaces or shell metacharacters. Unset or empty selects `clang++` when it is on `PATH`, else `g++`. The [native runner](../hw/sim/native/README.md) reads `FROST_NATIVE_CXX` (or `CXX`) instead, and standalone `tests/net10g/` harnesses build with `g++`. |
+| `FROST_NATIVE_CXX` | C++ compiler for the [native runner](../hw/sim/native/README.md) (`hw/sim/native/Makefile`): one bare executable name or absolute path without spaces or shell metacharacters. Forwarded by `scripts/frost.py` (`FROST_NATIVE_CXX=g++` is the portable rollback). In direct `make` calls, command-line `CXX` overrides an inherited `FROST_NATIVE_CXX` unless a non-empty `FROST_NATIVE_CXX` is also passed on the command line; environment `CXX` applies only when `FROST_NATIVE_CXX` is unset or empty and is not forwarded by `scripts/frost.py`. When both are unset or empty, selects `clang++` if on `PATH`, else `g++`. |
 | `FROST_FULL_VISIBILITY=1` | Build `frost` with `--public-flat-rw` instead of `hw/sim/frost_cocotb_visibility.vlt` |
 | `FROST_VERILATOR_THREADS` | Verilator `--threads` count for selective-visibility `frost` builds without waveforms or coverage (default 1, capped at `NUMBER_OF_CPU_CORES` and Python's available CPU count). `WAVES=1`, `FROST_COVERAGE=1`, full visibility, and unit tops use one thread. |
 | `FROST_RETIRE_TRACE=1` | Enable `tests/retire_trace.log` from the reorder buffer in `frost` runs (default 0). Unit tops that include the reorder buffer enable its writer by default. |
@@ -6638,15 +6639,22 @@ Burst serialization, arbitration and backpressure can postpone transfers.
 
 ### Build products
 
-The image builds `tests/Makefile` cocotb models with `clang++` and the native
-runner with `g++`, so a full CI run compiles the design with both (the
-standalone `tests/net10g/` harnesses keep their own `g++` Makefile).
-`FROST_SIM_CXX=g++` builds the `tests/Makefile` cocotb models with GCC. CI takes
-the value from the workflow's `env`, which the planner, the model producers and
-every `tests/Makefile` consumer read, so one setting there moves all of them
-together with the model bundle keys and the simulation reuse keys.
-`test_run_cocotb.py` cleans a build made by the other compiler. A direct `make`
-does not, so run `make -C tests clean` after switching.
+The image defaults both `tests/Makefile` cocotb models and the native runner
+(`hw/sim/native/Makefile`) to `clang++`. In CI, `test-native` pins
+`FROST_NATIVE_CXX=g++` (and the standalone `tests/net10g/` harnesses keep their
+own `g++` Makefile), so a full CI run still compiles the design with both
+compilers. `FROST_SIM_CXX=g++` builds the `tests/Makefile` cocotb models with
+GCC, and `FROST_NATIVE_CXX=g++` is the portable rollback to GCC for the native
+runner across `scripts/frost.py` and CI (for direct `make -C hw/sim/native`,
+command-line `CXX=g++` overrides an inherited `FROST_NATIVE_CXX`, while
+environment `CXX=g++` has lower precedence and is not forwarded by
+`scripts/frost.py`). CI takes `FROST_SIM_CXX` and `FROST_NATIVE_CXX` from the workflow's `env`,
+which the planner, the model producers and every consumer read, so changing one
+setting there moves all of them together with the model bundle keys and the
+simulation reuse keys. `test_run_cocotb.py` cleans a build made by the other
+compiler (and `hw/sim/native/Makefile` cleans stale objects and precompiled
+headers when `.build-config` changes). A direct `make` in `tests/` does not, so
+run `make -C tests clean` after switching.
 
 Build products go to `tests/sim_build/`, and cocotb writes JUnit results to
 `tests/results.xml`. A `test_run_cocotb.py` run passes only if the simulator

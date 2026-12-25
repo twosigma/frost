@@ -1009,8 +1009,8 @@ BUILD_ARGS += -j$(NUMBER_OF_CPU_CORES)
 # C++ compiler for the Verilator model: one bare executable name or absolute
 # path without spaces or shell metacharacters, taken from FROST_SIM_CXX. Unset
 # or empty means clang++ when it is on PATH and g++ otherwise. FROST_SIM_CXX=g++
-# selects GCC. The native runner (hw/sim/native) builds with g++ and does not
-# read this variable.
+# selects GCC. The native runner (hw/sim/native) uses FROST_NATIVE_CXX (or CXX)
+# instead and does not read this variable.
 override SIM_CXX := $(strip $(value FROST_SIM_CXX))
 ifeq ($(SIM_CXX),)
 override SIM_CXX := $(if $(shell command -v clang++ 2>/dev/null),clang++,g++)

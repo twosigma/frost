@@ -124,9 +124,13 @@ env:
   VERILATOR_VERSION: "5.054"
   YOSYS_VERSION: "0.70"
   SBY_VERSION: "0.70"
-  # C++ compiler of the cocotb simulation models (tests/Makefile). Set g++ to
-  # build them with GCC. The native simulator builds with g++ either way.
+  # C++ compilers for the Verilator simulation models: FROST_SIM_CXX controls
+  # cocotb builds (tests/Makefile) and FROST_NATIVE_CXX controls native builds
+  # (hw/sim/native/Makefile). Set either to g++ to roll back to GCC. The
+  # test-native job pins FROST_NATIVE_CXX=g++ so full CI still builds with both
+  # compilers.
   FROST_SIM_CXX: clang++
+  FROST_NATIVE_CXX: clang++
   # Settings of the formal and synthesis jobs that reuse earlier passes
   # (tests/README.md#reusing-formal-and-synthesis-results). A push to main
   # whose head commit message contains [reprove], or a full manual CI
@@ -4043,6 +4047,9 @@ jobs:
     timeout-minutes: 45
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
+      # Pin the native runner to g++ here so full CI compares a GCC native
+      # build against live clang++ cocotb runs.
+      FROST_NATIVE_CXX: g++
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
