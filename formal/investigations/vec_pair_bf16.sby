@@ -1,0 +1,67 @@
+[tasks]
+pair_first_cover
+pair_last_cover
+
+[options]
+mode cover
+pair_first_cover: depth 104
+pair_last_cover: depth 156
+vcd_sim on
+timeout 7200
+
+[engines]
+btor btormc
+
+[script]
+# vec_pair_walk's harness with BF16, the shared read ports and both read-aheads
+# on. The sharing FP form runs before the two instructions that read ahead, or
+# after them.
+# Run with YOSYS_MAX_THREADS=1. formal/README.md gives the reason.
+pair_first_cover: read_slang --single-unit --top vec_pair_bf16_cover -GFORM=5 -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
+pair_last_cover: read_slang --single-unit --top vec_pair_bf16_cover -GFORM=4 -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_crypto_exec.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_pair_walk_formal.sv
+hierarchy -top vec_pair_bf16_cover
+script free_undefined.ys
+# One trace is a witness, so every free value in it is zero.
+delete t:$anyseq
+setundef -undriven -zero
+prep -top vec_pair_bf16_cover -flatten
+memory_map -keepdc
+opt -keepdc -purge
+setundef -init -zero
+select -assert-count 8 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_int_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_red_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_xbar.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_clmul_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_aes_group.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_sha2_group.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ghash_shared.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ghash_group.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_pair_queue.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_bit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vrf_read_arbiter.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vmt.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv
+vec_pair_walk_formal.sv
+free_undefined.ys
+vec_sector_head.svh
+vec_sector_mask.svh
+vec_sector_memory.svh
+vec_unit_store_walk_inputs.svh

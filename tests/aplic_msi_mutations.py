@@ -142,12 +142,14 @@ def _copy_case(destination: Path, source: str) -> None:
 
 
 def _run(command: str, case: Path, log: str) -> int:
+    # The bench runs without the caller's test settings. FROST_SIM_CXX names
+    # the compiler of the model, so it applies here too.
     env = {
         key: value
         for key, value in os.environ.items()
         if key
         not in {"PYTHONPATH", "PYTHONOPTIMIZE", "SIM_BUILD", "MAKEFLAGS", "WAVES"}
-        and not key.startswith(("COCOTB_", "FROST_"))
+        and (key == "FROST_SIM_CXX" or not key.startswith(("COCOTB_", "FROST_")))
     }
     env["ROOT"] = str(case)
     env.setdefault("NUMBER_OF_CPU_CORES", "8")

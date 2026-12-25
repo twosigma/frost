@@ -20,6 +20,15 @@
 // Register reads and lane results are zero, because issue and port ownership
 // read no data. The simulation checks of the unit, engine and executors are the
 // properties.
+//
+// FORM 4 and 5 add BF16 instructions. In both, two of the six instructions are
+// packed dots, one FP form shares the ports with a dot, another runs alone and
+// can read ahead, and two are BF16. The orders differ:
+//   4  dot, BF16, FP alone, dot, FP sharing, BF16
+//   5  dot, FP sharing, BF16, FP alone, dot, BF16
+// Each instruction writes its own group and reads either groups that no
+// instruction writes or the destination just before it. The BF16 instructions
+// and the FP form that runs alone take 16 elements, enough to read ahead once.
 `undef SYNTHESIS
 `include "vec_int_exec.sv"
 `include "vec_fp_exec.sv"
@@ -98,7 +107,10 @@ module vec_fp_lane #(
     output logic [4:0] o_flags
 );
   logic [17:0] valid_q;
-  assign o_latency = i_kind >= 3'd3 && i_kind <= 3'd5 ? 5'd10 : i_aw != i_dw ? 5'd18 : 5'd9;
+  // Only a BF16 build issues kind 7, a conversion with the latency of a FMA.
+  wire bf16_convert = riscv_pkg::VectorZvfbfmin && i_kind == 3'd7;
+  assign o_latency = i_kind >= 3'd3 && i_kind <= 3'd5 ? 5'd10 :
+      i_aw != i_dw && !bf16_convert ? 5'd18 : 5'd9;
   assign o_pmu_normalize = 1'b0;
   assign o_ready = 1'b1;
   assign o_ready_next = 1'b1;
@@ -131,7 +143,7 @@ module vec_ordered_sum (
 endmodule
 
 module vec_pair_walk_formal #(
-    // 0: vfmacc.vv, 1: vfwmul.vf, 2: vfcvt.f.x.v, otherwise any of them.
+    // 0: vfmacc.vv, 1: vfwmul.vf, 2: vfcvt.f.x.v, 3: any of them, 4 and 5: BF16 too.
     parameter int FORM   = 3,
     // Commit one instruction in every clock, or stall at arbitrary clocks.
     parameter bit STALLS = 1'b1
@@ -140,7 +152,11 @@ module vec_pair_walk_formal #(
     input logic i_commit_ok,
     input logic [5:0][12:0] i_program
 );
-  localparam int TagW = riscv_pkg::ReorderBufferTagWidth;
+  localparam int TagW  = riscv_pkg::ReorderBufferTagWidth;
+  localparam bit Bf16  = FORM >= 4;
+  // Places in the BF16 programs: the first BF16 instruction, which the FP form
+  // that runs alone follows, and the second dot.
+  localparam int First = FORM == 4 ? 1 : 2, Alone = First + 1, Second = FORM == 4 ? 3 : 4;
   typedef enum logic [2:0] {
     DOT,
     DOT_US,
@@ -151,6 +167,8 @@ module vec_pair_walk_formal #(
     SHIFT,
     MOVE
   } form_e;
+  // The BF16 programs have no mask, shift or move, so BF16 takes those codes.
+  localparam form_e BfWiden = MASK, BfNarrow = SHIFT, BfMac = MOVE;
   logic [7:0] t = 8'd0;
   wire rst = t == 8'd0;
   logic [5:0][12:0] program_q;
@@ -162,6 +180,12 @@ module vec_pair_walk_formal #(
 
   function automatic form_e form(input int k, input logic [12:0] raw);
     if (k == 0) return raw[0] ? DOT_US : DOT;
+    if (Bf16) begin
+      if (k == First || k == 5)
+        return raw[1:0] == 2'd0 ? BfWiden : raw[1:0] == 2'd1 ? BfNarrow : BfMac;
+      if (k == Second) return raw[0] ? DOT_US : DOT;
+      return raw[1:0] == 2'd0 ? FMA : raw[1:0] == 2'd1 ? SCALE : CVT;
+    end
     if (k == 1) begin
       if (FORM == 0 || (FORM == 3 && raw[1:0] == 2'd0)) return FMA;
       if (FORM == 1 || (FORM == 3 && raw[1:0] == 2'd1)) return SCALE;
@@ -169,11 +193,20 @@ module vec_pair_walk_formal #(
     end
     return form_e'(raw[2:0]);
   endfunction
+  function automatic logic [12:0] fields(input int k, input logic [12:0] raw);
+    if (!Bf16) return raw;
+    return {1'b0, raw[3] ? 3'(k) : 3'd7, raw[2] ? 3'(k) : 3'd0, 3'(k + 1), 1'b0, raw[1:0]};
+  endfunction
   function automatic logic [31:0] encode(input form_e f, input logic [12:0] raw);
     logic [4:0] vd, vs2, vs1;
     vd  = {raw[5:3], 2'b00};
     vs1 = {raw[8:6], 2'b00};
     vs2 = {raw[11:9], f == SCALE && raw[12], 1'b0};
+    if (Bf16) begin
+      if (f == BfWiden) return {6'h12, 1'b1, vs2, 5'd13, 3'd1, vd, 7'h57};
+      if (f == BfNarrow) return {6'h12, 1'b1, vs2, 5'd29, 3'd1, vd, 7'h57};
+      if (f == BfMac) return {6'h3b, 1'b1, vs2, vs1, 3'd1, vd, 7'h57};
+    end
     case (f)
       DOT: return {6'h2c, 1'b1, vs2, 5'd5, 3'd6, vd, 7'h57};
       DOT_US: return {6'h2e, 1'b1, vs2, 5'd5, 3'd6, vd, 7'h57};
@@ -186,9 +219,11 @@ module vec_pair_walk_formal #(
     endcase
   endfunction
   function automatic logic [8:0] vtype(input form_e f);
+    if (Bf16) return f >= SCALE ? 9'h009 : 9'h012;
     return f == SCALE ? 9'h009 : f == MASK || f == SHIFT ? 9'h002 : 9'h012;
   endfunction
-  function automatic logic [15:0] vl(input form_e f);
+  function automatic logic [15:0] vl(input form_e f, input logic [2:0] k);
+    if (Bf16) return f >= BfWiden || k == 3'(Alone) ? 16'd16 : 16'd32;
     return f == MASK || f == SHIFT ? 16'd128 : 16'd32;
   endfunction
   form_e alloc_form, commit_form;
@@ -216,7 +251,7 @@ module vec_pair_walk_formal #(
       .i_alloc_is_vcfg(0),
       .i_alloc_vtype(vtype(alloc_form)),
       .i_alloc_vmt_idx('0),
-      .i_alloc_insn(encode(alloc_form, program_q[slot])),
+      .i_alloc_insn(encode(alloc_form, fields(int'(slot), program_q[slot]))),
       .i_alloc_2(0),
       .i_alloc_tag_2('0),
       .i_commit_valid(commit),
@@ -224,7 +259,7 @@ module vec_pair_walk_formal #(
       .i_commit_exception(0),
       .i_commit_value('0),
       .i_vcfg_commit_valid(0),
-      .i_vl(vl(commit_form)),
+      .i_vl(vl(commit_form, next_q)),
       .i_vtype(vtype(commit_form)),
       .i_vstart(0),
       .i_vxrm(0),
@@ -261,6 +296,14 @@ module vec_pair_walk_formal #(
       .o_idle(idle),
       .o_fp_flags_valid(flags)
   );
+  // The executor's inputs hold one of the three sharing forms.
+  wire [31:0] fp_insn = u.u_engine.u_fp_exec.i_insn;
+  wire [1:0] fp_sew = u.u_engine.u_fp_exec.i_sew;
+  wire sharing_form = fp_insn[6:0] == 7'h57 && fp_insn[25] && u.u_engine.u_fp_exec.i_vl == 32 &&
+      u.u_engine.u_fp_exec.i_vstart == 0 &&
+      ((fp_sew == 2 && fp_insn[14:12] == 1 && fp_insn[31:26] == 6'h2c) ||
+       (fp_sew == 2 && fp_insn[14:12] == 1 && fp_insn[31:26] == 6'h12 && fp_insn[19:15] == 3) ||
+       (fp_sew == 1 && fp_insn[14:12] == 5 && fp_insn[31:26] == 6'h38));
   logic [1:0] peers_q;
   logic starved_q, joined_q, released_q;
   always_ff @(posedge i_clk) begin
@@ -277,18 +320,78 @@ module vec_pair_walk_formal #(
     if (rst) begin
       // The widening form may overlap only the upper half of its destination.
       for (int k = 0; k < 6; k++) begin
-        assume (form(k, i_program[k]) != SCALE || i_program[k][11:9] != i_program[k][5:3] ||
+        assume (Bf16 || form(k, i_program[k]) != SCALE || i_program[k][11:9] != i_program[k][5:3] ||
                 i_program[k][12]);
       end
     end else begin
       p_starved_stops : assert (!starved_q || !u.pair_fp_q || !u.pop);
+      // No peer of a sharing form follows it in the BF16 programs.
+      if (!Bf16) begin
+        c_hold : cover (u.u_engine.u_fp_exec.pair_wait);
+        c_peer_dot : cover (u.pop_int_exec && u.peer_int && !u.aux_idle);
+        c_peer_group : cover (u.pop_grp && u.peer_group);
+        c_two_peers : cover (peers_q == 2'd2);
+      end
       c_join : cover (u.join_fp);
-      c_hold : cover (u.u_engine.u_fp_exec.pair_wait);
-      c_peer_dot : cover (u.pop_int_exec && u.peer_int && !u.aux_idle);
-      c_peer_group : cover (u.pop_grp && u.peer_group);
-      c_two_peers : cover (peers_q == 2'd2);
       c_deferred : cover (u.pair_fp_q && u.u_engine.fp_we && !u.u_engine.fp_wr_grant);
       c_released : cover (released_q && u.fp_idle);
+      if (vec_pkg::FpRolling) begin
+        c_ahead_after_join : cover (released_q && u.u_engine.u_fp_exec.roll_q);
+      end
     end
   end
+
+  if (Bf16) begin : g_bf16
+    logic bf16_ahead_q, fp_ahead_q;
+    always_ff @(posedge i_clk) begin
+      bf16_ahead_q <= !rst && (bf16_ahead_q || u.u_engine.u_fp_exec.bf_roll_take);
+      fp_ahead_q   <= !rst && (fp_ahead_q || u.u_engine.u_fp_exec.roll_swap);
+      if (!rst) begin
+        // A BF16 instruction is never marked to share the ports and never does,
+        // and the executor's three modes exclude each other.
+        p_bf16_unmarked :
+        assert (!u.head_fp_pair || u.count_q == 0 || !riscv_pkg::vector_bf16(u.e_insn));
+        p_bf16_alone : assert (!u.join_fp || !riscv_pkg::vector_bf16(u.e_insn));
+        p_one_mode :
+        assert ($onehot0(
+            {
+              u.u_engine.u_fp_exec.dot_pair_q,
+              u.u_engine.u_fp_exec.roll_q,
+              u.u_engine.u_fp_exec.bf_roll_q
+            }
+        ));
+        // vec_fp_modes assumes these two facts about its caller.
+        p_offer_ready : assert (!u.u_engine.u_fp_exec.i_valid || u.u_engine.u_fp_exec.o_ready);
+        p_share_form :
+        assert (!u.u_engine.u_fp_exec.i_valid || !u.u_engine.u_fp_exec.i_pair || sharing_form);
+        c_bf16_waits :
+        cover (u.count_q != 0 && riscv_pkg::vector_bf16(u.e_insn) && u.dot_owned_q && !u.aux_idle);
+        c_pair_bars : cover (u.count_q != 0 && riscv_pkg::vector_bf16(u.e_insn) && u.pair_fp_q);
+        c_bf16_ahead : cover (u.u_engine.u_fp_exec.bf_roll_take);
+        c_fp_ahead : cover (u.u_engine.u_fp_exec.roll_swap);
+        c_all_modes : cover (joined_q && bf16_ahead_q && fp_ahead_q);
+      end
+    end
+  end
+endmodule
+
+// Reachability driver for the BF16 programs. One program of each order reaches
+// every state that vec_pair_walk_formal covers: 4 bits of each instruction are
+// chosen here and the rest are 0.
+module vec_pair_bf16_cover #(
+    parameter int FORM = 4
+) (
+    input logic i_clk
+);
+  localparam logic [5:0][3:0] Program = FORM == 4 ? 24'he6459a : 24'h5e1139;
+  logic [5:0][12:0] program_bits;
+  always_comb for (int k = 0; k < 6; k++) program_bits[k] = 13'(Program[k]);
+  vec_pair_walk_formal #(
+      .FORM  (FORM),
+      .STALLS(1'b0)
+  ) walk (
+      .i_clk(i_clk),
+      .i_commit_ok(1'b1),
+      .i_program(program_bits)
+  );
 endmodule

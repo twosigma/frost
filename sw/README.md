@@ -232,8 +232,8 @@ these instruction-copy writes before completing.
 |------------|---------|-------------|
 | UART_TX | `0x40000000` | UART transmit register (write-only) |
 | UART_RX_DATA | `0x40000004` | Pops one byte when `UART_RX_STATUS[0]` indicates data is available |
-| FIFO0 | `0x40000008` | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
-| FIFO1 | `0x4000000C` | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
+| FIFO0 | `0x40000008` | 32-bit FIFO. A word store (or doubleword store's low word) pushes one word. A load pops one word or returns zero when empty. |
+| FIFO1 | `0x4000000C` | 32-bit FIFO. A word store pushes one word. A load pops one word or returns zero when empty. |
 | MTIME_LO | `0x40000010` | Machine timer, low 32 bits |
 | MTIME_HI | `0x40000014` | Machine timer, high 32 bits |
 | MTIMECMP_LO | `0x40000018` | Timer compare, low 32 bits |
@@ -252,12 +252,12 @@ these instruction-copy writes before completing.
 | IMSIC | `0x48000000` | 2 MiB device window; M/S pages at +0/+0x100000 with 4 KiB hart stride and 63 identities |
 | APLIC | `0x44000000` | AIA direct and MSI delivery: 4 MiB window, M domain at +0 and S domain at +0x8000, one IDC each for hart 0 |
 
-Byte, halfword and word stores at a FIFO's register address each push one
-32-bit word. Byte and halfword values repeat across the word. A doubleword
-store at FIFO0 pushes only the low word into FIFO0.
-Each FIFO holds 512 words and exposes no full flag to software. A store to a
+Pushing a 32-bit word requires all four byte strobes of the addressed word to
+be set. Byte and halfword stores do not push. A doubleword store at FIFO0
+pushes only the low word into FIFO0.
+Each FIFO holds 512 words and exposes no full flag to software. A push to a
 full FIFO overwrites the oldest word and increments the count past capacity.
-Further stores can wrap the count to zero. Software must keep at most 512
+Further pushes can wrap the count to zero. Software must keep at most 512
 words queued in each FIFO.
 
 [`mmio.h`](lib/include/mmio.h) defines `volatile` accessors named after the
@@ -503,7 +503,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `vec_index_test/` | Indexed vector loads and stores, ordered and unordered: data SEW 8 to 64 with every legal index width, reversed, scattered, page-crossing and repeated offsets, masks and `vstart`, the permitted and reserved overlaps of the destination and the index group, faults part-way through with resumption, scalar ordering, pointer masking, illegal forms, and timer interrupts, also during a gather into its own index group |
 | `vec_segment_test/` | Segment loads and stores with unit-stride, strided and indexed addressing: NF 2 to 8 at every EEW, single- and multi-register fields, segments across page boundaries, masks and `vstart`, faults reported before any field of the faulting segment with resumption, and the reserved field-group layouts |
 | `vec_ff_test/` | Fault-only-first loads against a mapped page followed by an unmapped one: a fault on element k > 0 sets `vl` to k without a trap, a fault on element 0 traps and keeps `vl`, `vstart` = k loads nothing and sets `vl` to k, masked-off elements on the unmapped page keep `vl`, segment forms, and readers of `vl` right behind the trimming load. Checks all bytes of v8 through v15 across m8 register boundaries at the configured `VEC_VLEN` |
-| `vec_bf16_test/` | Raw scalar and vector BF16 conversions and widening fused MAC. Checks boxing, precise illegal-instruction traps, restart, inactive bytes, high and low overlap and accrued flags under independent build switches. |
+| `vec_bf16_test/` | Raw scalar and vector BF16 conversions and widening fused MAC. Checks boxing, precise illegal-instruction traps, restart, inactive bytes, high and low overlap and accrued flags under independent build switches. The vector cases need `VLEN=256`; at any other width the program reports the mismatch and stops before them. |
 | `vec_fp_test/` | Floating-point arithmetic, fused, compare, min/max, sign-injection, classify, estimate, merge, move, slide, conversion and reduction forms at SEW 16, 32 and 64 through the committed engine, with register images read through scalar moves and `fflags` checked after each instruction. Covers f-register scalar dependencies and discarded consumers, bounded softmax and layer-normalization numerical cases, compares writing their own `v0` mask, `vfmv.f.s` boxing, precise insert restart traps, active-only flags and their order, VS dirtying, FS updates from raised vector flags and `vfmv.f.s`, scalar FP CSR reads that preserve Initial or Clean and writes that set Dirty, and traps for FS or VS Off, reserved dynamic `frm` and unary encodings, widths and geometry. Checks that raising an already-sticky NV dirties Clean FS and that exact addition preserves Clean FS and NV. Inputs vary within each register to expose skipped operations. `VEC_VLEN` selects 128, 256 or 512. |
 | `vec_dot4_test/` | Packed byte dot vv and vx forms, scalar oracle, register overlap, masks, m8 instruction-boundary timer interrupts, explicit `vstart` resume and precise traps. Use `MEM_CONFIG=ddr` for the whole-register sweep. Build with `-DDOT_DISABLED=1` to check a core compiled with `FROST_VECTOR_DOT4=0` |
 | `vec_integer_test/` | 149 integer, fixed-point, mask and permutation forms through the committed engine with register images read through scalar moves. Inputs vary within each register to expose skipped operations. `VEC_VLEN` selects 128, 256 or 512 |

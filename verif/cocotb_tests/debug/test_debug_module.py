@@ -156,6 +156,7 @@ async def test_answers_every_request_the_next_cycle(dut: Any) -> None:
 DM_COMMAND = 0x17
 DEBUG_ABSTRACT_ADDR = 0x17C08
 DEBUG_RESUME_ADDR = 0x17C38
+COMMAND_POSTEXEC = 1 << 18
 
 
 async def _go_edge(dut: Any, **inputs: int) -> tuple[int, int]:
@@ -190,7 +191,9 @@ async def _activate_hart(dut: Any) -> None:
     await _drain_slice(dut)
 
 
-async def _prepare_go(dut: Any, *, resume: bool, publish: bool = True) -> int:
+async def _prepare_go(
+    dut: Any, *, resume: bool, publish: bool = True, command: int = 0
+) -> int:
     await _go_edge(dut, i_slice_all_done=0)
     if resume:
         assert await _request(dut, OP_WRITE, DM_DMCONTROL, (1 << 30) | 1) == (
@@ -199,7 +202,7 @@ async def _prepare_go(dut: Any, *, resume: bool, publish: bool = True) -> int:
         )
         target = DEBUG_RESUME_ADDR
     else:
-        assert await _request(dut, OP_WRITE, DM_COMMAND, 0) == (STATUS_OK, 0)
+        assert await _request(dut, OP_WRITE, DM_COMMAND, command) == (STATUS_OK, 0)
         target = DEBUG_ABSTRACT_ADDR
     await _drain_slice(dut)
     for _ in range(3):
@@ -583,34 +586,121 @@ async def test_program_buffer_byte_lanes(dut: Any) -> None:
         assert await _request(dut, OP_READ, 0x20 + index) == (STATUS_OK, word)
 
 
+RESUME_STAGES = ("sync", "staged", "stalled", "taken")
+
+
+async def _start_resume(dut: Any, stage: str) -> None:
+    """Drive a resume to ``stage``.
+
+    "sync" waits for the slice, "staged" has GO due, "stalled" has GO up and
+    untaken for several clocks, and "taken" has GO accepted.
+    """
+    target = await _prepare_go(dut, resume=True, publish=stage != "sync")
+    if stage in ("stalled", "taken"):
+        for _ in range(3):
+            assert await _go_edge(dut) == (1, target)
+    if stage == "taken":
+        assert (await _go_edge(dut, i_go_taken=1))[0] == 0
+    state = {"sync": 1, "staged": 2, "stalled": 2, "taken": 3}[stage]
+    assert int(dut.res_state_q.value) == state and not int(dut.resumeack_q.value)
+
+
 @cocotb.test()
-@cocotb.parametrize(fatal=(False, True))
-async def test_resume_interrupted_before_dret(dut: Any, fatal: bool) -> None:
-    """Lose Debug Mode on the same edge as reset or a fatal stop, without DRET."""
+@cocotb.parametrize(cause=("reset", "fatal", "deactivate"), stage=RESUME_STAGES)
+async def test_resume_interrupted_before_dret(dut: Any, cause: str, stage: str) -> None:
+    """Lose Debug Mode on the same edge as reset, a fatal stop or deactivation.
+
+    No dret ran, so the interrupted resume is never acknowledged, wherever it is.
+    """
     await _setup(dut)
     await _activate_hart(dut)
-    target = await _prepare_go(dut, resume=True)
-    assert await _go_edge(dut) == (1, target)
-    assert (await _go_edge(dut, i_go_taken=1))[0] == 0
-    assert int(dut.res_state_q.value) == 3 and not int(dut.resumeack_q.value)  # ResWait
-    await _go_edge(
-        dut,
-        i_go_taken=0,
-        i_parked=0,
-        i_debug_mode=0,
-        i_core_in_reset=int(not fatal),
-        i_hart_fatal_stop=int(fatal),
+    await _start_resume(dut, stage)
+    interruption = {
+        "reset": {"i_core_in_reset": 1},
+        "fatal": {"i_hart_fatal_stop": 1},
+        "deactivate": {
+            "i_dmi_req_valid": 1,
+            "i_dmi_req_op": OP_WRITE,
+            "i_dmi_req_addr": DM_DMCONTROL,
+            "i_dmi_req_data": 0,
+        },
+    }[cause]
+    go, _ = await _go_edge(
+        dut, i_go_taken=0, i_parked=0, i_debug_mode=0, **interruption
     )
     ack = int(dut.resumeack_q.value)
-    assert int(dut.unavail.value) and int(dut.res_state_q.value) == 0
+    assert go == 0 and int(dut.res_state_q.value) == 0
+    if cause == "deactivate":
+        assert not int(dut.dmactive_q.value)
+        dut.i_dmi_req_valid.value = 0
+    else:
+        assert int(dut.unavail.value)
     await _go_edge(dut, i_core_in_reset=0)
     status = await _dmstatus(dut)
-    cocotb.log.info(
-        "ResWait fatal=%d reset=%d ack=%d dmstatus=%#x", fatal, not fatal, ack, status
-    )
+    cocotb.log.info("cause=%s stage=%s ack=%d dmstatus=%#x", cause, stage, ack, status)
     assert not ack and not status & (3 << 16), (
         f"aborted resume acknowledged {status:#x}"
     )
+
+
+@cocotb.test()
+@cocotb.parametrize(stage=("sync", "staged", "presented", "stalled"))
+async def test_program_dret_ends_a_pending_resume(dut: Any, stage: str) -> None:
+    """A program that outlived a deactivation returns by its own dret during a resume.
+
+    The resume ends there and is acknowledged. No GO stays pending, so a later
+    halt is not resumed. A GO presented before the dret reads 1 on the first clock
+    outside Debug Mode and is withdrawn on the edge that ends the resume.
+    """
+    await _setup(dut)
+    await _activate_hart(dut)
+    # A postexec command: its GO is taken and the program never parks again.
+    await _prepare_go(dut, resume=False, command=COMMAND_POSTEXEC)
+    assert (await _go_edge(dut))[0] == 1
+    await _go_edge(dut, i_go_taken=1)
+    await _go_edge(dut, i_go_taken=0, i_parked=0)
+    # Deactivation drops the command but not the program.
+    assert await _request(dut, OP_WRITE, DM_DMCONTROL, 0) == (STATUS_OK, 1)
+    assert await _request(dut, OP_WRITE, DM_DMCONTROL, 1) == (STATUS_OK, 0)
+    await _drain_slice(dut)
+    assert int(dut.i_debug_mode.value) and not int(dut.i_parked.value)
+
+    target = await _prepare_go(dut, resume=True, publish=stage != "sync")
+    if stage in ("presented", "stalled"):
+        for _ in range(1 if stage == "presented" else 5):
+            assert await _go_edge(dut) == (1, target)
+    assert int(dut.res_state_q.value) == (1 if stage == "sync" else 2)
+
+    # The program's own dret: the hart leaves Debug Mode without taking GO.
+    await FallingEdge(dut.i_clk)
+    dut.i_debug_mode.value = 0
+    await Timer(1, unit="ns")
+    assert int(dut.o_go.value) == int(stage in ("presented", "stalled"))
+    await RisingEdge(dut.i_clk)
+    await Timer(1, unit="ns")
+    assert int(dut.res_state_q.value) == 0, "the resume stayed pending"
+    assert not int(dut.o_go.value), "GO stayed up outside Debug Mode"
+    assert int(dut.resumeack_q.value), "the dret did not acknowledge the resume"
+    await _go_edge(dut, i_slice_all_done=1)
+    for _ in range(8):
+        assert (await _go_edge(dut))[0] == 0, "GO outside Debug Mode"
+    status = await _dmstatus(dut)
+    assert status & (0b11 << 16) == 0b11 << 16, hex(status)
+    assert status & DMSTATUS_RUNNING == DMSTATUS_RUNNING, hex(status)
+
+    # A later halt must not be resumed by what is left of that request.
+    assert await _request(dut, OP_WRITE, DM_DMCONTROL, (1 << 31) | 1) == (STATUS_OK, 1)
+    assert int(dut.o_haltreq.value)
+    for _ in range(32):
+        assert (await _go_edge(dut, i_debug_mode=1, i_parked=1))[0] == 0, "replayed"
+    assert await _request(dut, OP_WRITE, DM_DMCONTROL, 1) == (STATUS_OK, 1)
+    assert (await _dmstatus(dut)) & DMSTATUS_HALTED == DMSTATUS_HALTED
+    assert await _abstractcs(dut) == (0, 0)
+    # A later resume works as usual.
+    target = await _prepare_go(dut, resume=True)
+    assert await _go_edge(dut) == (1, target)
+    await _complete_go(dut, resume=True)
+    assert (await _dmstatus(dut)) & (0b11 << 16) == 0b11 << 16
 
 
 @cocotb.test()
@@ -832,24 +922,23 @@ async def test_ndmreset_cancels_before_core_reset(
 
 
 @cocotb.test()
-@cocotb.parametrize(write=("resume", "reset_only", "halt"))
-async def test_ndmreset_write_on_resume_completion(dut: Any, write: str) -> None:
+@cocotb.parametrize(write=("resume", "reset_only", "halt"), stage=RESUME_STAGES)
+async def test_ndmreset_write_on_resume_completion(
+    dut: Any, write: str, stage: str
+) -> None:
     """A write that sets ndmreset on the edge where an earlier resume completes.
 
     The hart leaves Debug Mode on that edge, so the sequencer acknowledges the
-    earlier resume there. If the write also has resumereq without haltreq,
-    resumeack stays clear. Without resumereq, or with haltreq overriding it,
-    the earlier resume stays acknowledged.
+    earlier resume there, whether or not its GO was taken. If the write also has
+    resumereq without haltreq, resumeack stays clear. Without resumereq, or with
+    haltreq overriding it, the earlier resume stays acknowledged.
     """
     control = {"resume": 0x4000_0003, "reset_only": 3, "halt": 0xC000_0003}[write]
     haltreq = control >> 31
     ack = 0 if write == "resume" else 1
     await _setup(dut)
     await _activate_hart(dut)
-    await _prepare_go(dut, resume=True)
-    assert await _go_edge(dut) == (1, DEBUG_RESUME_ADDR)
-    assert (await _go_edge(dut, i_go_taken=1))[0] == 0
-    assert int(dut.res_state_q.value) == 3 and not int(dut.resumeack_q.value)  # ResWait
+    await _start_resume(dut, stage)
     go, _ = await _go_edge(
         dut,
         i_go_taken=0,
@@ -874,8 +963,9 @@ async def test_ndmreset_write_on_resume_completion(dut: Any, write: str) -> None
     assert await _request(dut, OP_WRITE, DM_DMCONTROL, release) == (STATUS_OK, 3)
     for _ in range(3):
         assert (await _go_edge(dut))[0] == 0
+    # The slice is published at this point, also for a resume that never saw it.
     for _ in range(4):
-        assert (await _go_edge(dut, i_core_in_reset=0))[0] == 0
+        assert (await _go_edge(dut, i_core_in_reset=0, i_slice_all_done=1))[0] == 0
     status = await _dmstatus(dut)
     assert status & (0b11 << 16) == ack * (0b11 << 16), hex(status)
     assert status & DMSTATUS_RUNNING == DMSTATUS_RUNNING, hex(status)

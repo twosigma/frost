@@ -2230,7 +2230,9 @@ index at the edge that captures each non-final rounded accumulator.
 Ordered and unordered FP32/FP64
 sums and widening sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
 steps within each source snapshot launch every four/five clocks; widening
-prepends exact conversion. See [ordered accumulation](vector/README.md).
+prepends exact conversion. With `FROST_VEC_SUM_UNIT=1` these sums run beside
+the lanes and other FP instructions. See
+[ordered accumulation](vector/README.md).
 Each `vec_fp_lane` shares one
 seven-stage scalar `fp_fma_pipe` among FP16, FP32 and FP64 through `vec_fd_fma`,
 which boxes raw FP32 inputs and strips result boxing. FP16 fields enter at the
@@ -2292,10 +2294,12 @@ which keep the full reservation. All destinations stay reserved through
 the last write. Other integer operations reserve all named registers
 for the duration of execution. Independent `vec_fp_exec` instructions
 can overlap in `vec_fp_contexts` (ordered and iterative FP instructions remain
-exclusive among FP contexts), exporting every live FP context's write and
+exclusive among FP contexts, except for the sums that `FROST_VEC_SUM_UNIT=1`
+runs in their own unit), exporting every live FP context's write and
 read/write masks through `vec_engine` alongside the group pipeline's pending
 write and read reservations so overlapping `vec_vmu` loads and stores preserve
-all RAW, WAW and WAR dependencies.
+all RAW, WAW and WAR dependencies. With that option a context exports its
+read/write mask until it has read its sources, and its write mask after that.
 Element results write only active body bytes, preserving tails and inactive
 elements, and element-at-a-time mask results merge one bit into the previous
 destination byte. The packed mask logical path writes each 64-bit beat whole and

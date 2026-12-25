@@ -90,10 +90,11 @@ slot 2's entry early. All of them are gated by `i_backend_recovery_hold`. Each
 station reports full and full-for-2 status to dispatch; for FP_RS the
 wrapper adds its one-entry dispatch buffer to that count. The LQ and SQ
 allocate from the MEM_RS packets of both slots, slot 1 first.
-The wrapper passes live SQ slots and their beat keys to the
+The wrapper passes live SQ slots with their beat keys, and the post-commit
+write buffer's beat sets and veto, to the
 [LQ capture check](../load_queue/README.md#staging-and-the-sq-check).
-It permits this shortcut only when translation is off and the post-commit
-write buffer is empty. Probe and forwarding results still merge as usual.
+These are physical addresses, so the shortcut also works under translation.
+Probe and forwarding results still merge as usual.
 
 Dispatch checks MEM_RS capacity for `FENCE` and `FENCE.I`. Both are complete
 at ROB allocation and use neither queue. The ROB serializer handles store
@@ -787,7 +788,12 @@ top-level and cache counter blocks. See the
   A word load forwards, while a doubleword load must discard a stale probe
   response and retry. The bench checks FENCE and FENCE.I, LR, AMOADD, SC,
   Zicbom requests and MMIO writes through release. A cached CBO.ZERO
-  can enter the buffer early but must drain alone. At the CPU boundary
+  can enter the buffer early but must drain alone. Short programs against a
+  byte-accurate cache move a load's address across the cycles in which an
+  older store enters the buffer. They check when the load may skip the store
+  check and the bytes it returns, for disjoint, equal and colliding beats,
+  merges, zero blocks and Sv39 aliases. A random program checks every load
+  against program order. At the CPU boundary
   `cpu_top_writethrough` checks a device load that parks in the router
   while the buffer drains and then pops the device exactly once.
 - The `tomasulo_wrapper` formal target checks the combinational commit
