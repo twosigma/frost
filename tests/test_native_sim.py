@@ -123,6 +123,14 @@ EXPECTED_NATIVE_ONLY_VERILATOR_FLAGS = {
     "-o frost-native",
     "--Mdir $(MODEL_DIR)",
     "$(ROOT)/hw/sim/native/frost_native.vlt",
+    "$(RANDOM_START_VLT)",
+    "--x-assign unique",
+    "--x-initial unique",
+    "--x-initial-edge",
+    "+define+FROST_RANDOM_START",
+    "+define+FROST_RUNTIME_DDR",
+    "-GDDR_MODEL_LATENCY_JITTER=$(DDR_MODEL_LATENCY_JITTER_CHECK)",
+    "-GDDR_MODEL_REORDER=$(DDR_MODEL_REORDER_CHECK)",
     "--timescale 1ns/1ps",
     "-O3",
     "--threads $(THREADS)",
@@ -320,6 +328,8 @@ _TWO_TOKEN_VERILATOR_OPTS = {
     "-CFLAGS",
     "-FI",
     "-LDFLAGS",
+    "--x-assign",
+    "--x-initial",
 }
 
 
@@ -2679,6 +2689,20 @@ def test_native_makefile_matches_cocotb_toplevel_parameters(tmp_path: Path) -> N
         assert "--assert" in stamp_first
         assert "+define+FROST_SIM_ASSERTIONS" in stamp_first
         assert "-DFROST_NATIVE_ASSERTIONS" in stamp_first
+        # Default builds (RANDOM_START=0, RUNTIME_DDR=0, unset DDR stress/jitter)
+        # must remain free of opt-in random-start and runtime-DDR flags.
+        for opt_in_token in (
+            "--x-assign",
+            "--x-initial",
+            "--x-initial-edge",
+            "FROST_RANDOM_START",
+            "FROST_NATIVE_RANDOM_START",
+            "frost_native_random_start.vlt",
+            "FROST_RUNTIME_DDR",
+            "DDR_MODEL_LATENCY_JITTER",
+            "DDR_MODEL_REORDER",
+        ):
+            assert opt_in_token not in stamp_first, opt_in_token
         _run_checked(
             [
                 "make",
@@ -2708,11 +2732,10 @@ def test_native_makefile_matches_cocotb_toplevel_parameters(tmp_path: Path) -> N
         assert "-DFROST_NATIVE_ASSERTIONS" not in stamp_a0_text
 
     assert native_defaults.get("CXX_OPT_SLOW") == "-O0"
+    assert native_defaults.get("RANDOM_START") == "0"
+    assert native_defaults.get("RUNTIME_DDR") == "0"
     assert "--public-flat-rw" not in native_text
     assert "--vpi" not in native_text
-    assert "--x-assign" not in native_text
-    assert "--x-initial" not in native_text
-    assert "FROST_RANDOM_START" not in native_text
     assert "tests/sim_build" not in native_text
 
     cflags_lines = [

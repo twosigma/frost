@@ -8593,11 +8593,16 @@ reduce image setup time.
   codes, and `docker image inspect` after both processes exit, and running
   best-effort `docker rmi -f` on any unsuccessful exit after `docker load`
   starts. Transient HTTP (`408, 429, 500, 502, 503, 504`) and transport
-  interruptions allow up to three attempts (210-second socket timeout and polled
-  stream budget per attempt) within a 12-minute step (30 minutes on `test-rvv`),
-  while a missing token or GitHub API HTTP 403 falls back cleanly to
-  `actions/download-artifact` plus `tests/ci_transfers.py load-local` with the
-  same size and digest checks.
+  interruptions allow up to three attempts (180-second per-request socket
+  timeout, 600-second polled stream deadline, and 180-second post-EOF
+  `zstd` and `docker load` finish floor per attempt; three pure 180-second
+  stalls plus 5- and 10-second backoffs total 555 seconds, and the outer
+  720-second (12-minute) workflow step limit caps total wall time when
+  attempts make progress before stalling or child waits extend past the
+  polled deadline, with a 30-minute step limit on `test-rvv`), while a
+  missing token or GitHub API HTTP 403 falls back cleanly to
+  `actions/download-artifact` plus `tests/ci_transfers.py load-local` with
+  the same size and digest checks.
 - The [submodule action](../.github/actions/submodules/action.yml) fetches
   only the named submodules, shallow and up to eight at a time. It checks
   gitlink revisions, including nested ones for riscv-tests. A transport

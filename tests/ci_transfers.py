@@ -36,7 +36,10 @@ import urllib.request
 IMAGE = Path("/tmp/frost-dev.tar.zst")
 ARTIFACT_NAME = "frost-docker-image"
 IMAGE_TAG = "frost-dev:latest"
-IMAGE_TIMEOUT = 210
+IMAGE_TIMEOUT = 600
+IMAGE_READ_TIMEOUT = 180
+IMAGE_DOWNLOAD_TIMEOUT = 210
+DOCKER_LOAD_FINISH_TIMEOUT = 180.0
 SUBMODULE_TIMEOUT = 240
 DELAYS = (5, 10)
 STREAM_CHUNK_BYTES = 1024 * 1024
@@ -103,7 +106,7 @@ def download_image(digest: str) -> None:
                 "--dir",
                 fresh,
             ]
-            if not transfer(command, attempt, timeout=IMAGE_TIMEOUT):
+            if not transfer(command, attempt, timeout=IMAGE_DOWNLOAD_TIMEOUT):
                 continue
             archive = Path(fresh) / IMAGE.name
             with archive.open("rb") as stream:
@@ -365,7 +368,7 @@ def _stream_and_load(
                 pipe_error = exc
         except OSError as exc:
             close_error = exc
-        finish_budget = min(30.0, float(timeout))
+        finish_budget = min(DOCKER_LOAD_FINISH_TIMEOUT, float(timeout))
         zstd_rc: int | None = None
         docker_rc: int | None = None
         try:
@@ -517,10 +520,10 @@ def load_image(
                 repository=repository,
                 run_id=run_id,
                 token=token,
-                timeout=IMAGE_TIMEOUT,
+                timeout=IMAGE_READ_TIMEOUT,
             )
             req = urllib.request.Request(download_url, headers=_github_headers(token))
-            response = opener.open(req, timeout=IMAGE_TIMEOUT)
+            response = opener.open(req, timeout=IMAGE_READ_TIMEOUT)
             primary_exc: BaseException | None = None
             loaded_ok = False
             try:
