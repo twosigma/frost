@@ -2197,7 +2197,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "debug_go_pipeline.sby",
         "Registered debug GO holds its target until acknowledgement, reset, "
-        "deactivation or fatal stop, and the first halt waits for publication",
+        "deactivation, fatal stop or a resume's Debug Mode exit, and the first "
+        "halt waits for publication",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -3983,7 +3984,25 @@ FORMAL_TARGETS = [
             "prove_alignment_direct_cl2",
             "cover_cl2",
             "cover_direct_cl2",
+            "prove_mulw2",
+            "prove_alignment_mulw2",
+            "prove_direct_mulw2",
+            "prove_alignment_direct_mulw2",
+            "cover_mulw2",
+            "cover_direct_mulw2",
+            "prove_mulw2_cl2",
+            "prove_alignment_mulw2_cl2",
+            "prove_direct_mulw2_cl2",
+            "prove_alignment_direct_mulw2_cl2",
+            "cover_mulw2_cl2",
+            "cover_direct_mulw2_cl2",
         ),
+    ),
+    FormalTarget(
+        "mul_low_half.sby",
+        "Two-stage MULW multiplier: the low product word for every operand pair, "
+        "with a latency that depends on neither operand",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "mem_wakeup_merge.sby",
@@ -9938,6 +9957,36 @@ SBY_TASKS = [
     (
         "cover_direct_cl2",
         "Direct completion reachability with two-stage carry-less multiplies",
+    ),
+    ("prove_mulw2", "Unbounded proof with two-stage MULW"),
+    ("cover_mulw2", "Reachability with two-stage MULW"),
+    ("prove_alignment_mulw2", "Unbounded FU alignment with two-stage MULW"),
+    ("prove_direct_mulw2", "Unbounded direct completion control with two-stage MULW"),
+    (
+        "prove_alignment_direct_mulw2",
+        "Unbounded direct completion alignment with two-stage MULW",
+    ),
+    ("cover_direct_mulw2", "Direct completion reachability with two-stage MULW"),
+    (
+        "prove_mulw2_cl2",
+        "Unbounded proof with two-stage MULW and carry-less multiplies",
+    ),
+    ("cover_mulw2_cl2", "Reachability with two-stage MULW and carry-less multiplies"),
+    (
+        "prove_alignment_mulw2_cl2",
+        "Unbounded FU alignment with two-stage MULW and carry-less multiplies",
+    ),
+    (
+        "prove_direct_mulw2_cl2",
+        "Unbounded direct completion control with two-stage MULW and carry-less multiplies",
+    ),
+    (
+        "prove_alignment_direct_mulw2_cl2",
+        "Unbounded direct completion alignment with two-stage MULW and carry-less multiplies",
+    ),
+    (
+        "cover_direct_mulw2_cl2",
+        "Direct completion reachability with two-stage MULW and carry-less multiplies",
     ),
     (
         "prove_pre_match",

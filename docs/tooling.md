@@ -32,6 +32,13 @@ The image supplies clang, clang-format and clang-tidy 23.1.4, plus
 Verible 0.0-4296-g0f262651. The C/C++ format hook uses the image's
 clang-format binary.
 
+Cocotb models built through `tests/Makefile` compile with that `clang++`, and
+the [native runner](../hw/sim/native/README.md) compiles with `g++`, so a full
+CI run builds the design with both compilers. The standalone Ethernet harnesses
+under `tests/net10g/` keep their own `g++` Makefile. `FROST_SIM_CXX=g++` builds
+the `tests/Makefile` cocotb models with GCC (see
+[environment](../tests/README.md#environment-and-output)).
+
 Formal checks use Z3 5.3.2 and Boolector 3.2.4. Boolector links Lingeling
 rel-1.0.0 and btor2tools 1.0.4 at the commits pinned in the Dockerfile.
 
@@ -162,8 +169,8 @@ the language lockfiles consistent. Some constraints that are easy to break:
 - cocotb needs a Python built as a shared library. The image builds one in
   `/usr/local/bin/python3` for repository commands and keeps the
   distribution's Python for system tools.
-- Buildroot needs GNU `install`, and native Clang builds use the GCC installed
-  in `/opt/gcc`.
+- Buildroot needs GNU `install`, and Clang builds, including the
+  `tests/Makefile` cocotb models, use the GCC installed in `/opt/gcc`.
 - Yosys and SymbiYosys versions must stay compatible. The reorder-buffer proof
   uses Boolector's `btormc`. Boolector needs the Dockerfile's CMake policy
   setting, and Lingeling uses C17.

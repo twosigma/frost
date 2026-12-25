@@ -522,6 +522,14 @@ instructions from U-mode with access granted. Missing advertisement, any other
 denial, unexpected signals or missing loader evidence leave Linux qualification
 open. Bare-metal success alone cannot establish Linux process behavior.
 
+Use `tests/rva23_linux.py verify-campaign --campaign CAMPAIGN.json` (optionally
+with `--require-full`) to verify a multi-boot campaign linking `rva23_u_exec`
+and `rva23_u_state` bundles, digests, caller-supplied `boot_id` labels,
+nonces, raw and canonical transcript uniqueness, and non-zero verified record
+counts; see [`linux/README.md`](../linux/README.md#opt-in-rva23-user-state)
+for the exact nested schema, loader live-map rules, and v1 `exec` boot-binding
+scope.
+
 ### RVA23S64 system publication
 
 `parcel_publish_16_32` runs in the same CI selection, memory tiers, reset
@@ -2135,7 +2143,9 @@ adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXE
 selects another path, relative to `tests/` or absolute. ROB allocation maps issue
 tags to program addresses, since arithmetic issue packets omit their PCs. The
 bench checks the program's completion PC and fails on its failure PC or timeout.
-The integer chains check eight-cycle MUL and five-cycle MULW dependent issue.
+The integer chains check eight-cycle MUL dependent issue, and MULW dependent
+issue two cycles after the word multiplier's latency: five cycles, or four with
+`MULW_TWO_STAGE=1`.
 Each selected instruction's unit, adapter and CDB results are checked against
 the integer or exact double-precision vector, including flags and exceptions.
 The `exec_latency_short` variant selects zero, infinity, NaN and cancellation
@@ -2898,19 +2908,22 @@ write following a narrow read. The registered GO tests check slice completion af
 stable targets, acknowledgement, reset and module deactivation. The first halt waits
 for slice publication. The write that activates the module ignores
 `haltreq`, `ndmreset` and `resumereq`, and repeating it applies them.
-Core reset cancels commands and resumes awaiting
-GO acceptance. `ndmreset` cancels them on the clock after its write, with the
-core reset arriving 1, 3 or 9 clocks later, and a resume in the same write never
-raises GO. On the clock where an earlier resume completes, a write with
-`resumereq` and `ndmreset` leaves `resumeack` clear, while `ndmreset` alone or
-with `haltreq` keeps the acknowledgement. A command whose GO the hart takes on
-the `ndmreset` write runs to completion after the reset, and a take one clock
-later is cancelled. Reset and fatal stop leave an interrupted resume
-unacknowledged. The bench also drives the hart's fatal-stop input and checks the unavailable
-`dmstatus` and `haltsum0` report, a refused command with `cmderr` 4, a command
-in flight ending with busy clear, a resume in flight ending without
-acknowledgement, and a lone `resumereq` that clears the acknowledgement
-and starts nothing.
+Core reset cancels commands and resumes awaiting GO acceptance. `ndmreset`
+cancels them on the clock after its write, with the core reset arriving 1, 3 or
+9 clocks later, and a resume in the same write never raises GO. On the clock
+where an earlier resume completes, a write with `resumereq` and `ndmreset`
+leaves `resumeack` clear, while `ndmreset` alone or with `haltreq` keeps the
+acknowledgement, whether or not the earlier resume's GO was taken. A command
+whose GO the hart takes on the `ndmreset` write runs to completion after the
+reset, and a take one clock later is cancelled. Reset, fatal stop and
+deactivation leave an interrupted resume unacknowledged at every stage. A
+program that a deactivation left running returns by its own `dret` while a
+resume waits for the slice or presents GO: the resume is acknowledged, no GO
+stays pending, and a later halt is not resumed. The bench also drives the
+hart's fatal-stop input and checks the unavailable `dmstatus` and `haltsum0`
+report, a refused command with `cmderr` 4, a command in flight ending with busy
+clear, a resume in flight ending without acknowledgement, and a lone
+`resumereq` that clears the acknowledgement and starts nothing.
 `debug_conformance` checks RISC-V External Debug 0.13.2 over JTAG on
 `platform_top` with a BRAM program at `BOOT_ADDR=0x1000`. It checks the
 generic TAP's IDCODE after TAP reset, `dmihardreset` while system reset
@@ -2946,12 +2959,15 @@ further step completes. OpenOCD cannot reach the fatal
 stop in `debug_openocd_test`, whose program raises no memory error, so no
 OpenOCD run covers the unavailable state.
 `debug_test` drives the JTAG debug module directly. It checks the first park
-fetch with the programming port stalled, deactivation and core reset during
-run control, and completion of a program-buffer SYSRESET on re-park. It also
-checks precise halt and resume with a cached store, AMO or device read
-outstanding in each privilege mode. The bench extends DDR latency for a cold
-refill and delays a FIFO reply by clearing and restoring its registered valid
-bit while checking the data stays stable. A halt request that arrives while an
+fetch with the programming port stalled, deactivation and core reset during run
+control, and completion of a program-buffer SYSRESET on re-park. When a program
+that a deactivation left running returns by its own `dret` while a resume waits
+for the slice, the resume is acknowledged, no GO follows and a later halt stays
+halted. It also checks precise halt and resume with a cached store, AMO or
+device read outstanding in each privilege mode. The bench extends DDR latency
+for a cold refill and delays a FIFO reply by clearing and restoring its
+registered valid bit while checking the data stays stable.
+A halt request that arrives while an
 `ebreak` waits for an older store enters Debug Mode first, with `dpc` at the
 `ebreak`, and the next resume reports the breakpoint. When a device read's
 reply is held for longer, `dmstatus` polls still complete and report the hart
@@ -6550,6 +6566,7 @@ settings to the tool directly, as in
 | `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` (the default) disables toggle coverage, `1` collects the default set, and `control` selects control signals. Both toggle sets build `frost` with `--public-flat-rw`. |
 | `FROST_COVERAGE_DIR` | Where each run writes its coverage file (default `tests/coverage`; a relative path starts at the repository root) |
 | `NUMBER_OF_CPU_CORES` | Parallel Verilator build jobs (default: every core; a seed sweep divides them among its workers) |
+| `FROST_SIM_CXX` | C++ compiler for `tests/Makefile` cocotb simulation models: one bare executable name or absolute path without spaces or shell metacharacters. Unset or empty selects `clang++` when it is on `PATH`, else `g++`. The [native runner](../hw/sim/native/README.md) and standalone `tests/net10g/` harnesses build with `g++` and do not read it. |
 | `FROST_FULL_VISIBILITY=1` | Build `frost` with `--public-flat-rw` instead of `hw/sim/frost_cocotb_visibility.vlt` |
 | `FROST_VERILATOR_THREADS` | Verilator `--threads` count for selective-visibility `frost` builds without waveforms or coverage (default 1, capped at `NUMBER_OF_CPU_CORES` and Python's available CPU count). `WAVES=1`, `FROST_COVERAGE=1`, full visibility, and unit tops use one thread. |
 | `FROST_RETIRE_TRACE=1` | Enable `tests/retire_trace.log` from the reorder buffer in `frost` runs (default 0). Unit tops that include the reorder buffer enable its writer by default. |
@@ -6606,6 +6623,16 @@ peers draw 1 through `max_eligibility_delay` cycles to eligibility. Their
 Burst serialization, arbitration and backpressure can postpone transfers.
 
 ### Build products
+
+The image builds `tests/Makefile` cocotb models with `clang++` and the native
+runner with `g++`, so a full CI run compiles the design with both (the
+standalone `tests/net10g/` harnesses keep their own `g++` Makefile).
+`FROST_SIM_CXX=g++` builds the `tests/Makefile` cocotb models with GCC. CI takes
+the value from the workflow's `env`, which the planner, the model producers and
+every `tests/Makefile` consumer read, so one setting there moves all of them
+together with the model bundle keys and the simulation reuse keys.
+`test_run_cocotb.py` cleans a build made by the other compiler. A direct `make`
+does not, so run `make -C tests clean` after switching.
 
 Build products go to `tests/sim_build/`, and cocotb writes JUnit results to
 `tests/results.xml`. A `test_run_cocotb.py` run passes only if the simulator
@@ -7312,8 +7339,10 @@ harnesses are not registered with the test runners or invoked by CI.
 The Build simulator jobs compile the Verilator configurations used more than
 once in the run. The workflow derives them from the selected shards, registry
 arguments, coverage and toggle modes, visibility, retirement-trace and thread
-settings, random-start mode, clock selection and memory geometry. The image
-builder runs `ci_sim_plan.py` through `ci_plan_python.py` on the hosted runner.
+settings, random-start mode, clock selection, memory geometry and compiler. The
+image builder runs `ci_sim_plan.py` through `ci_plan_python.py` on the hosted
+runner, whose compilers are not the image's, so the planner takes the compiler
+from `FROST_SIM_CXX` (`clang++` when unset or empty).
 The launcher takes the image archive, the planner path and its arguments.
 It reads the pip layers of the exported archive into a temporary zip of Python
 sources. Isolated Python with site packages disabled imports the image's pytest
@@ -7327,7 +7356,8 @@ keyed by a canonical SHA-256 over the image content identity (`tools_id`),
 Verilator version, compiler flags, model configurations, `tests/Makefile`, and
 every RTL source, header, `.vlt` file, file list, SRAM macro, board source, and
 C/C++ simulation source. On a cache hit, `restore-cache` verifies every
-binary's checksum, compiler flags, and source digest (or native `use_native`
+binary's checksum, compiler flags, unambiguous `CXX=`/`LINK=` assignments, and
+source digest (or native `use_native`
 verification for `rvv-*` models) before re-stamping the current run's scope; a
 corrupt or mismatched entry falls back cleanly to a fresh build. Jobs that use
 the same set of small benches download those executables together. A

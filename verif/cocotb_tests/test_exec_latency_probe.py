@@ -32,6 +32,9 @@ from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
     unpack_cdb_broadcast,
 )
 from cocotb_tests.tomasulo.fu_shims.fp_shim_interface import unpack_fu_complete
+from cocotb_tests.tomasulo.fu_shims.int_muldiv_shim_interface import (
+    word_multiply_latency,
+)
 from cocotb_tests.tomasulo.reservation_station.rs_interface import unpack_rs_issue
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_interface import (
     unpack_alloc_response,
@@ -273,7 +276,9 @@ async def trace_exec_latency(dut: Any) -> None:
                 assert not pending, pending
                 assert all(count == 64 for count in checks.values()), checks
                 for name, issues in chains.items():
-                    expected_interval = 8 if name == "mul_dep" else 5
+                    latency = 6 if name == "mul_dep" else word_multiply_latency()
+                    # A dependent multiply issues two cycles after the product.
+                    expected_interval = latency + 2
                     assert len(issues) == 64, (name, issues)
                     intervals = [b - a for a, b in zip(issues, issues[1:])]
                     assert intervals == [expected_interval] * 63, (name, intervals)

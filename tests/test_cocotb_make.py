@@ -93,7 +93,11 @@ def test_model_compiles_with_parallel_jobs(tmp_path: Path) -> None:
     build.mkdir()
     (build / "Vtop.mk").write_text("all:\n\t@true\n")
     output = _dry_run([*_make_command(root, build), f"{build}/Vtop"], tmp_path)
-    assert f"-C {build} -j3 -f Vtop.mk" in output
+    # The compiler arguments come between the job count and the makefile.
+    compile_line = next(
+        line for line in output.splitlines() if line.endswith("-f Vtop.mk")
+    )
+    assert f"-C {build} -j3 " in compile_line
 
 
 def _verilator_for(top: str, tmp_path: Path) -> Path | str:
