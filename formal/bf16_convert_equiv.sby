@@ -26,8 +26,8 @@ main: read_slang --single-unit --top bf16_convert_equiv -DSYNTHESIS -DFROST_ZFBF
 top_bf16_convert_equiv: hierarchy -top bf16_convert_equiv
 script free_undefined.ys
 top_bf16_convert_equiv: prep -top bf16_convert_equiv -flatten
-select -assert-count 8 t:$check r:FLAVOR=assert %i
-select -assert-count 6 t:$check r:FLAVOR=cover %i
+select -assert-count 10 t:$check r:FLAVOR=assert %i
+select -assert-count 7 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

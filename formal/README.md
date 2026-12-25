@@ -2412,8 +2412,8 @@ point, including all eight stage outputs.
 
 These counts hold for the default BF16 switches (`FROST_ZFBFMIN=1`,
 `FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1`,
-`FROST_VECTOR_BF16_ROLLING=0`). `fp_engine_twin` has 83 registers and
-`fp_engine_slim_twin` has 65 (with BF16 disabled, 60 and 42 registers, and
+`FROST_VECTOR_BF16_ROLLING=0`). `fp_engine_twin` has 79 registers and
+`fp_engine_slim_twin` has 61 (with BF16 disabled, 60 and 42 registers, and
 1,064 / 1,148 paired free cells in `id_stage_kill_equiv`).
 
 Every in-script comparison declares its two forms, register and free-cell
@@ -5315,7 +5315,7 @@ unresolved.
 | --- | --- |
 | `bf16_decode_equiv` | Both decoders, all words, independent intervals at three vector lengths, local and registered dispatch, CPU allocation through trap or retirement |
 | `bf16_off_equiv` | Baseline instruction and restart tables, scalar engine and two-lane executor. All profiles exclude `start && new_xperm` (`xperm4` and `xperm8`) and check those two encodings against separate expected decoder outcomes (original illegal, current legal as `XPERM4` or `XPERM8`; for example, `0x28004033` with `start=0` is checked and with `start=1` is excluded). Subject to that exclusion, the explicit off profile (all four BF16 switches set to 0) accepts every instruction word, and the enabled profiles (including `absent`, which exercises the default-on switches) additionally exclude, on every offer, prepared candidate and scalar start, the encodings their BF16 switches add. The inductions pair every register of the two copies. |
-| `bf16_convert_equiv` | Exact widening, independent precision and tininess rounding, low-bit residue classes, scalar boxing and cancellation on kill with both scalar engine specializations |
+| `bf16_convert_equiv` | Exact widening, independent precision and tininess rounding, low-bit residue classes, default (`EXTRA_PIPE = 4`) and zero-pad (`EXTRA_PIPE = 0`) standalone converters, scalar boxing, 4-cycle scalar latency and cancellation on kill with both scalar engine specializations |
 | `bf16_mac_equiv` | BF16 multiply-adds on the lane's direct path: operands, result, flags, fixed latency and contention with the older widening path |
 | `bf16_mac_pipe` | A single-precision multiply-add's answer from the lane's pipeline depends only on its own operands and rounding mode, whatever single- and double-precision operations surround it |
 | `bf16_mac_arith` | The lane's multiply-add pipeline against an exact integer sum, for all BF16 factors and all single-precision addends |

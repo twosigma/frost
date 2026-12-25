@@ -15,9 +15,13 @@
  */
 
 // Raw BF16 <-> binary32 conversion. The scalar caller owns NaN boxing.
-// Both directions accept one element per clock. The final four registers
-// align the result with the direct single-precision FMA.
-module bf16_convert (
+// Both directions accept one element per clock. By default (EXTRA_PIPE = 4),
+// four trailing registers align the result with the direct single-precision
+// FMA (7 cycles); callers that do not need that alignment may set
+// EXTRA_PIPE = 0 (3 cycles).
+module bf16_convert #(
+    parameter int unsigned EXTRA_PIPE = 4
+) (
     input  logic        i_clk,
     input  logic        i_rst,
     input  logic        i_valid,
@@ -39,16 +43,16 @@ module bf16_convert (
     endcase
   endfunction
 
-  logic [ 6:0] valid_q;
+  logic [2+EXTRA_PIPE:0] valid_q;
   logic [31:0] x;
   logic [16:0] top_q;
-  logic [ 2:0] rm_q;
+  logic [2:0] rm_q;
   logic narrow_q, special_q, nan_q, tiny_candidate_q, carry_candidate_q;
   logic guard_q, sticky_q;
   assign x = i_narrow ? i_data : {i_data[15:0], 16'd0};
   always_ff @(posedge i_clk) begin
     if (i_rst) valid_q <= '0;
-    else valid_q <= {valid_q[5:0], i_valid};
+    else valid_q <= {valid_q[1+EXTRA_PIPE:0], i_valid};
 
     // Classify before discarding any payload bits.
     top_q <= x[31:15];
@@ -80,17 +84,28 @@ module bf16_convert (
     discarded_q <= top_q[0] || guard_q || sticky_q;
   end
 
-  logic [36:0] pipe_q[5];
+  logic [36:0] stage2_q;
   always_ff @(posedge i_clk) begin
-    if (is_nan_q) pipe_q[0] <= {trunc_q ? 32'h00007fc0 : 32'h7fc00000, !raw_q[6], 4'b0};
-    else if (!trunc_q) pipe_q[0] <= {raw_q, 16'd0, 5'b0};
-    else if (exceptional_q) pipe_q[0] <= {16'd0, raw_q, 5'b0};
-    else if (magnitude_q >= 16'h7f80) pipe_q[0] <= {16'd0, raw_q[15], 15'h7f80, 5'b00101};
+    if (is_nan_q) stage2_q <= {trunc_q ? 32'h00007fc0 : 32'h7fc00000, !raw_q[6], 4'b0};
+    else if (!trunc_q) stage2_q <= {raw_q, 16'd0, 5'b0};
+    else if (exceptional_q) stage2_q <= {16'd0, raw_q, 5'b0};
+    else if (magnitude_q >= 16'h7f80) stage2_q <= {16'd0, raw_q[15], 15'h7f80, 5'b00101};
     else
-      pipe_q[0] <= {16'd0, raw_q[15], magnitude_q[14:0], 3'd0, tiny_q && discarded_q, discarded_q};
-    for (int i = 1; i < 5; i++) pipe_q[i] <= pipe_q[i-1];
+      stage2_q <= {16'd0, raw_q[15], magnitude_q[14:0], 3'd0, tiny_q && discarded_q, discarded_q};
   end
 
-  assign o_valid = valid_q[6];
-  assign {o_result, o_flags} = pipe_q[4];
+  logic [36:0] out_pair;
+  if (EXTRA_PIPE > 0) begin : g_extra_pipe
+    logic [36:0] pipe_q[EXTRA_PIPE];
+    always_ff @(posedge i_clk) begin
+      pipe_q[0] <= stage2_q;
+      for (int unsigned i = 1; i < EXTRA_PIPE; i++) pipe_q[i] <= pipe_q[i-1];
+    end
+    assign out_pair = pipe_q[EXTRA_PIPE-1];
+  end else begin : g_no_extra_pipe
+    assign out_pair = stage2_q;
+  end
+
+  assign o_valid = valid_q[2+EXTRA_PIPE];
+  assign {o_result, o_flags} = out_pair;
 endmodule

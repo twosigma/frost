@@ -15978,7 +15978,7 @@ TWIN_COMPARISONS = {
     ),
     ("fp_engine_twin", "fp_engine_twin"): TwinComparison(
         primitive_points=43,
-        all_points=8281,
+        all_points=8166,
         top="fp_engine",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv "
@@ -15991,7 +15991,7 @@ TWIN_COMPARISONS = {
             "dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 1 fp_engine",
         ),
-        registers=83,
+        registers=79,
         clock="i_clk",
         gold_only_free=768,
         gate_only_free=768,
@@ -15999,7 +15999,7 @@ TWIN_COMPARISONS = {
     ),
     ("fp_engine_twin", "fp_engine_slim_twin"): TwinComparison(
         primitive_points=43,
-        all_points=4560,
+        all_points=4445,
         top="fp_engine",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv "
@@ -16012,7 +16012,7 @@ TWIN_COMPARISONS = {
             "dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv",
             "chparam -set ENABLE_FMA_DIV 0 fp_engine",
         ),
-        registers=65,
+        registers=61,
         clock="i_clk",
         gold_only_free=451,
         gate_only_free=451,
