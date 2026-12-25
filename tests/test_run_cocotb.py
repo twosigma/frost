@@ -12880,7 +12880,7 @@ class CocotbRunner:
         check: bool,
         capture_output: bool,
     ) -> subprocess.CompletedProcess[str]:
-        """Run an eligible coverage-off scalar benchmark on frost-native."""
+        """Run an eligible coverage-off benchmark on frost-native."""
         assert self.app_name is not None
         spec = native_model_spec(env)
         binary = (

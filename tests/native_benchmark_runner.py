@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Run audited coverage-off scalar benchmarks via prebuilt frost-native binaries."""
+"""Run audited coverage-off scalar and vector benchmarks via prebuilt frost-native binaries."""
 
 from __future__ import annotations
 
@@ -85,6 +85,13 @@ NATIVE_SCALAR_TESTS: frozenset[str] = frozenset(
     }
 )
 
+# Audited vector coverage-off benchmarks with zero cocotb watchers or
+# custom testbench drivers. vec_string_sweep shards also validate UART
+# output through check_string_shard().
+NATIVE_VECTOR_TESTS: frozenset[str] = frozenset({"vec_csr_order_test_v256"})
+NATIVE_VECTOR_STRING_PREFIX = "vec_string_"
+NATIVE_VECTOR_STRING_APP = "vec_string_sweep"
+
 DEFAULT_SIM_MEM_SIZE_BYTES = 262144
 DEFAULT_ENABLE_CACHED_TIER = 1
 DEFAULT_DDR_MODEL_BYTES = 67108864
@@ -154,6 +161,26 @@ def native_benchmark_enabled(env: Mapping[str, str] | None = None) -> bool:
     return env_map.get("FROST_NATIVE_BENCHMARKS", "1").strip() != "0"
 
 
+def is_native_benchmark_test(
+    test_name: str | None,
+    *,
+    app_name: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> bool:
+    """Return True when test_name is in the audited frost-native allowlist."""
+    if not test_name:
+        return False
+    if test_name in NATIVE_SCALAR_TESTS or test_name in NATIVE_VECTOR_TESTS:
+        return True
+    if (
+        test_name.startswith(NATIVE_VECTOR_STRING_PREFIX)
+        and app_name == NATIVE_VECTOR_STRING_APP
+    ):
+        env_map = os.environ if env is None else env
+        return bool(env_map.get("FROST_STRING_SHARD", "").strip())
+    return False
+
+
 def use_native_benchmark(
     test_name: str | None,
     *,
@@ -168,7 +195,7 @@ def use_native_benchmark(
     env_map = os.environ if env is None else env
     if not native_benchmark_enabled(env_map):
         return False
-    if not test_name or test_name not in NATIVE_SCALAR_TESTS:
+    if not is_native_benchmark_test(test_name, app_name=app_name, env=env_map):
         return False
     if (
         hdl_toplevel_module != "frost"
@@ -479,6 +506,19 @@ def build_native_run_command(
     ]
 
 
+def _check_string_shard(uart_text: str, shard_name: str) -> None:
+    """Validate vec_string_sweep UART output without importing cocotb."""
+    cocotb_tests_dir = str(ROOT / "verif" / "cocotb_tests")
+    sys.path.insert(0, cocotb_tests_dir)
+    try:
+        from vector.program_results import (  # type: ignore[import-not-found]
+            check_string_shard,
+        )
+    finally:
+        sys.path.pop(0)
+    check_string_shard(uart_text, shard_name)
+
+
 def run_native_benchmark(
     binary: Path,
     *,
@@ -552,6 +592,13 @@ def run_native_benchmark(
             check=VERDICT_CHECK_CYCLES,
             expected_runs=runs,
         )
+        if app_name == NATIVE_VECTOR_STRING_APP:
+            shard_name = env.get("FROST_STRING_SHARD", "").strip()
+            if not shard_name:
+                raise ValueError(
+                    f"{test_name}: {NATIVE_VECTOR_STRING_APP} requires FROST_STRING_SHARD"
+                )
+            _check_string_shard(uart_bytes.decode("latin-1"), shard_name)
         return result
 
 
