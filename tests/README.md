@@ -8116,11 +8116,12 @@ filtering manual-only steps. `RUN_STATEMENTS` likewise scopes the permitted shel
 run-variable statements to their exact `(job or action, step)`. A job reuses and
 records nothing if GitHub gave it another matrix row than the planner.
 
-Before a job simulates, it deletes every other tracked file from its checkout.
-The job that builds the shared simulators does the same. Code that opens, lists
-or imports files can then not reach a file outside the key. Git's own directory
-names every tracked file and holds its contents, so the key does not cover a
-simulation that asks Git for them. These files stay:
+Before a pruned job simulates, it deletes every tracked file outside its
+selected view from its working tree, and the job that builds the shared
+simulators does the same. Code that directly opens, imports or reads a missing
+required tracked file then fails. Git's own directory names every tracked file
+and holds its contents, so the key does not cover a simulation that asks Git
+for them. These files stay:
 
 - `hw/` and `asic/sram/`, the HDL in `boards/`, the shared software,
   `tests/Makefile`, the fixtures, `Dockerfile` and most other files that are
@@ -8129,15 +8130,29 @@ simulation that asks Git for them. These files stay:
 - the directories in `sw/apps` that its tests build and those that their files
   name;
 - the Python files that its workflow steps, Makefiles and benches import or
-  name, and those that these files import or name in turn;
-- all of a directory such as `fpga/` or `verif/smp/model/` if one of those Python
-  files is in it;
+  name (including a heuristic for chained `pathlib` `/` literal expressions
+  such as `ROOT / "fpga" / "debug" / "openocd_sim.cfg"`), and those that these
+  files import or name in turn;
+- all non-Markdown files of a directory in `OTHER_TREES`, expanded in `files()`
+  after `closure()` if one of those selected Python files is in it. `fpga/` is
+  listed by immediate subdirectory (`fpga/build/`, `fpga/common/`,
+  `fpga/ddr_ecc/`, `fpga/debug/`, `fpga/flash/`, `fpga/load_software/`,
+  `fpga/ooc/`, `fpga/program_bitstream/`), so importing `fpga/common/bf16.py`
+  keeps `fpga/common/` rather than all of `fpga/`, and top-level scripts such
+  as `fpga/hw_regression.py` keep only themselves and the files they reference.
+  Non-Python, non-Markdown files placed directly under `fpga/` or inside an
+  unlisted `fpga/` subdirectory enter every key;
 - the runner and the two files of time budgets. They stay whole, so for these
   three files the key depends on the rules that pick the parts that a job uses.
 
-A job that needs a file that these rules miss fails, because the file is not
-there. Name the file in the code that uses it, or extend the rules. The jobs of
-a pull request delete the same files, so the failure shows before the landing.
+A job that must directly open, import or read a file that these rules miss
+fails because the file is not there; name the file in the code that uses it, or
+extend the rules. That check does not cover optional probes, globs, directory
+listings, import fallbacks or existence-dependent configuration, which can
+silently change behavior when a file disappears and still pass. Submodules,
+generated outputs, container image contents and Git's `.git` object store also
+sit outside checkout pruning. The jobs of a pull request delete the same files
+so missing required inputs show before landing.
 
 The job's seeds come from its key. A job with the same key repeats the same
 memory timing, power-up state and cocotb random values. The shards of the
