@@ -24,12 +24,18 @@ module predictor_table_twin_side (
 `ifdef PREDICTOR_TWIN_DIRECTION
   logic [riscv_pkg::TageTables-1:0][riscv_pkg::TageIndexBits-1:0] fold;
   for (genvar t = 0; t < riscv_pkg::TageTables; t++) begin : gen_fold
-    assign fold[t] = predictor_twin_fold_pkg::history_index(i.lookup_hist, t);
+    assign fold[t] = predictor_twin_fold_pkg::history_index_with_lengths(
+        i.lookup_hist, t, 12, 24, 64, 128
+    );
   end
 `ifdef PREDICTOR_TWIN_REFERENCE
   tage_predictor dut (
 `elsif PREDICTOR_TWIN_HALFWORD
   tage_predictor #(
+      .HIST1(12),
+      .HIST2(24),
+      .HIST3(64),
+      .HIST4(128),
       .USE_EXTERNAL_FOLD_INDEX(1'b1),
       .HALFWORD_KEY(1'b1),
       .ALLOC_MAX(1),
@@ -38,9 +44,14 @@ module predictor_table_twin_side (
       .i_lookup_fold_index(fold),
       .o_bank0_upper(o.bank0_upper), .o_bank1_upper(o.bank1_upper),
 `else
-  // The original has one entry per word, allocates at most one table, and
-  // does not update the alternate counter on a weak provider.
+  // The original has one entry per word, hashes (12, 24, 64, 128) history bits,
+  // allocates at most one table, and does not update the alternate counter on a
+  // weak provider.
   tage_predictor #(
+      .HIST1(12),
+      .HIST2(24),
+      .HIST3(64),
+      .HIST4(128),
       .USE_EXTERNAL_FOLD_INDEX(1'b1),
       .HALFWORD_KEY(1'b0),
       .ALLOC_MAX(1),

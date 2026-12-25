@@ -80,6 +80,11 @@ module tage_history #(
     parameter int unsigned DIR_BITS = riscv_pkg::TageDirHistBits,
     parameter int unsigned TAGE_TABLES = riscv_pkg::TageTables,
     parameter int unsigned TAGE_INDEX_BITS = riscv_pkg::TageIndexBits,
+    // Per-table direction history lengths (shortest to longest).
+    parameter int unsigned HIST1 = riscv_pkg::TageHist1Bits,
+    parameter int unsigned HIST2 = riscv_pkg::TageHist2Bits,
+    parameter int unsigned HIST3 = riscv_pkg::TageHist3Bits,
+    parameter int unsigned HIST4 = riscv_pkg::TageHist4Bits,
     // JALs take history-only entries for their early recovery from
     // allocation (riscv_pkg::EarlyJalRecovery).
     parameter bit JAL_ENTRIES = riscv_pkg::EarlyJalRecovery
@@ -199,10 +204,10 @@ module tage_history #(
 
   function automatic int unsigned table_hist_bits(input int unsigned t);
     case (t)
-      0: table_hist_bits = riscv_pkg::TageHist1Bits;
-      1: table_hist_bits = riscv_pkg::TageHist2Bits;
-      2: table_hist_bits = riscv_pkg::TageHist3Bits;
-      default: table_hist_bits = riscv_pkg::TageHist4Bits;
+      0: table_hist_bits = HIST1;
+      1: table_hist_bits = HIST2;
+      2: table_hist_bits = HIST3;
+      default: table_hist_bits = HIST4;
     endcase
   endfunction
 

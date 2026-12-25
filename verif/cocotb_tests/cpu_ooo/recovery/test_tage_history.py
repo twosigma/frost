@@ -33,7 +33,7 @@ HIST_MASK = (1 << HIST_BITS) - 1
 PATH_BITS = 2
 FTQ_MASK = (1 << TAGE_FTQ_IDX_BITS) - 1
 TAGE_INDEX_BITS = 9
-TAGE_TABLE_HIST_BITS = (12, 24, 64, 128)
+TAGE_TABLE_HIST_BITS = (6, 18, 54, 128)
 
 # Bit positions in i_hist_restore_arm, which is indexed from arm 1.
 ARM_TRAP = 0

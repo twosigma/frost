@@ -124,11 +124,16 @@ module pd_history_twin_side #(
   logic [riscv_pkg::PhysAddrBits-2:0] itt_train_target;
   logic itt_train_mispredicted;
 
-  // The reference predates the JAL entries for early JAL recovery, so the
-  // candidate runs with them off; tage_history_recovery checks them.
+  // The reference predates the JAL entries for early JAL recovery and uses the
+  // original (12, 24, 64, 128) TAGE history lengths, so the candidate runs
+  // with those overrides here; tage_history_recovery checks the defaults.
   tage_history
 `ifndef PREDICTOR_TWIN_REFERENCE
   #(
+      .HIST1(12),
+      .HIST2(24),
+      .HIST3(64),
+      .HIST4(128),
       .JAL_ENTRIES(1'b0)
   )
 `endif
