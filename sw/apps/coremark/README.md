@@ -74,8 +74,8 @@ Both data sets passed CRC verification over 20,000 iterations each.
 
 | Data set | `seedcrc` | CoreMark/MHz | UART iterations/s | Cycles/iteration | Total ticks | Elapsed (s) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Performance | `0xe9f5` | 6.13 (6.127555) | 987.350090 | 163,197.24 | 3,263,944,849 | 20.256 |
-| Validation | `0x18f2` | 6.09 (6.086469) | 980.729829 | 164,298.88 | 3,285,977,591 | 20.393 |
+| Performance | `0xe9f5` | 6.15 (6.149606) | 990.903270 | 162,612.05 | 3,252,240,995 | 20.184 |
+| Validation | `0x18f2` | 6.11 (6.113891) | 985.148399 | 163,561.97 | 3,271,239,386 | 20.302 |
 
 The single-iteration Verilator BRAM correctness run for that configuration
-measured 173,160 ticks.
+measured 172,304 ticks.
