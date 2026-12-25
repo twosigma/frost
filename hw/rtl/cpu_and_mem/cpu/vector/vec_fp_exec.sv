@@ -26,8 +26,10 @@
 // Two tagged contexts retain masks and flags until their writes drain. Reductions retain sequential
 // evaluation. FP32/FP64 ordered sums use a dedicated adder, with the rounded
 // result forwarded to the next element within a captured register group.
-// Widening sums convert each source exactly before adding. Decode and scalar
-// preparation precede element launch. A returned
+// Widening sums convert each source exactly before adding. With SUM_UNIT these
+// sums stream their elements to vec_fp_sum and leave the executor, and a context
+// reserves its source registers only until its instruction has read them. Decode
+// and scalar preparation precede element launch. A returned
 // tag and result enter a register before write formatting. Broadcasts copy a
 // prepared register pattern one register at a time. The accumulated flags
 // leave in one registered pulse after the last element, sent only if one is
@@ -49,6 +51,8 @@ module vec_fp_exec #(
     // selected physical rows and ownership from its shared read mux.
     parameter bit EXTERNAL_READ_MUX = 1'b0,
     parameter bit DOT_PAIR = 1'b0,
+    // Run FP32 and FP64 sums in vec_fp_sum, beside the lanes.
+    parameter bit SUM_UNIT = vec_pkg::FpSumUnit,
     localparam int unsigned Bytes = VLEN / 8,
     localparam int unsigned ByteBits = $clog2(Bytes),
     localparam int unsigned MaskBits = $clog2(VLEN)
@@ -140,6 +144,22 @@ module vec_fp_exec #(
   localparam bit Rolling = FP_ROLLING && VLEN == 256 && LANES == 2 && VRF_REG_DATA;
   localparam bit Pair = DOT_PAIR && VLEN == 256 && LANES == 2 && VRF_REG_DATA &&
       EXTERNAL_READ_MUX && REGISTERED_HAZARD;
+  localparam bit Sum = SUM_UNIT && LANES == 2;
+  // A sum streams its elements to its unit instead of the lanes. sum_new_q
+  // marks one that has not opened the unit yet.
+  logic incoming_sum, incoming_consumer, decoded_overlap;
+  logic sum_q, sum_new_q, sum_issue_q, sum_open, sum_step;
+  logic sum_free, sum_ready, sum_done, sum_take, sum_owner, sum_double;
+  logic [4:0] sum_vd, sum_flags;
+  logic [63:0] sum_result;
+  // The unit's operands for the ordered adder.
+  logic sum_add;
+  logic [1:0] sum_aw, sum_dw;
+  logic [2:0] sum_rm;
+  logic [63:0] sum_a, sum_b;
+  // Owner of the write in the serial write registers, and of the writes of an
+  // instruction that shares its ports.
+  logic serial_context;
   // The accepted instruction shares its ports. Each of its four words waits
   // for one read grant, and each destination register for one write grant.
   logic dot_pair_q, dot_pair_d, pair_rd_done_q, pair_wait, pair_take;
@@ -293,7 +313,8 @@ module vec_fp_exec #(
 `endif
   assign stream_launch = issue_q && !stall_beat && (|stream_active_q) && lane_ready &&
       tag_count_q < 6'(TagDepth) && order_ok_q;
-  assign stream_step = issue_q && !stall_beat && (!(|stream_active_q) || stream_launch);
+  assign stream_step = (issue_q && !stall_beat && (!(|stream_active_q) || stream_launch)) ||
+      sum_step;
   // A launch sets return_remaining_q to lane_latency; otherwise it counts down.
   logic [4:0] remaining_next;
   assign remaining_next = return_remaining_q - 5'(return_remaining_q != 0);
@@ -366,23 +387,31 @@ module vec_fp_exec #(
   logic lane_valid;
   logic [63:0] lane_result;
   logic [4:0] lane_flags;
-  assign incoming_stream = vec_pkg::vector_fp_stream(i_insn);
+  assign incoming_sum = Sum && vec_pkg::vector_fp_sum(i_insn, i_sew);
+  assign incoming_stream = vec_pkg::vector_fp_stream(i_insn) || incoming_sum;
   assign incoming_broadcast = i_insn[31:26] == 6'h17 && i_insn[25];
-  assign incoming_overlap = PREDECODED_OVERLAP ? i_overlap : vec_pkg::vector_fp_overlap(i_insn);
+  assign decoded_overlap = vec_pkg::vector_fp_overlap(i_insn) || incoming_sum;
+  assign incoming_overlap = PREDECODED_OVERLAP ? i_overlap : decoded_overlap;
   // Only complete, same-width source groups use beat forwarding. Other
   // geometries retain the register hazard interlock and their snapshot path.
-  assign incoming_forward = !riscv_pkg::vector_bf16(
+  logic forward_shape;
+  assign forward_shape = !riscv_pkg::vector_bf16(
       i_insn
   ) && i_sew >= 2 && i_vstart == 0 && i_vl != 0 && i_vl <= (16'(Bytes) >> i_sew) && i_insn[25] &&
-      i_wr_mask == (32'h1 << i_insn[11:7]) &&
+      i_wr_mask == (32'h1 << i_insn[11:7]);
+  assign incoming_forward = forward_shape &&
       (i_insn[31:26] == 0 || i_insn[31:26] == 2 || i_insn[31:26] == 6'h24 ||
        i_insn[31:26] == 6'h27 || (i_insn[31:26] >= 6'h28 && i_insn[31:26] <= 6'h2f));
+  // A same-width sum can take its elements from a producer in flight. Its own
+  // result is never forwarded.
+  assign incoming_consumer = incoming_forward ||
+      (forward_shape && incoming_sum && i_insn[31:30] == 2'b00);
   for (genvar k = 0; k < 2; k++) begin : g_forward_owner
     assign forward_allowed[k] = prepare_match_q[k];
     always_ff @(posedge i_clk) begin
       if (i_rst || accept_instruction || !i_prepare) prepare_match_q[k] <= 1'b0;
       else
-        prepare_match_q[k] <= incoming_forward && forwardable_q[k] &&
+        prepare_match_q[k] <= incoming_consumer && forwardable_q[k] &&
           i_sew == forward_sew_q[k] && i_vl <= forward_vl_q[k];
       if (accept_instruction && context_id == 1'(k)) begin
         forwardable_q[k] <= incoming_forward;
@@ -392,7 +421,8 @@ module vec_fp_exec #(
     end
   end
   assign operand_idx = state == STREAM ? following_idx : beat_idx;
-  assign operands_ready = !(|forward_sources_q) || forward_ready;
+  // A sum also waits here for the unit to finish an earlier one.
+  assign operands_ready = (!(|forward_sources_q) || forward_ready) && !(sum_new_q && !sum_free);
   // Admission supplies i_prepare only while the FP read ports are owned and
   // the queued instruction has no external register hazard. Require that
   // qualification and the same candidate throughout the complete VRF read.
@@ -429,7 +459,7 @@ module vec_fp_exec #(
     else if (!prepare_match_ok) prefetch_age_q <= 1;
     else if (prefetch_age_q != 3) prefetch_age_q <= prefetch_age_q + 1'b1;
     if (i_rst || accept_instruction || !i_prepare) prepare_forward_q <= 1'b0;
-    else prepare_forward_q <= incoming_forward;
+    else prepare_forward_q <= incoming_consumer;
     // Query the context hazards from a registered descriptor when
     // REGISTERED_HAZARD is disabled; the current descriptor must match before
     // a busy executor can accept the result.
@@ -547,11 +577,12 @@ module vec_fp_exec #(
   // A sharing instruction reserves each packed register write once, with the
   // launch of its last beat, and releases it when port 0 takes the write.
   assign reserve_write = (stream_launch && (!dot_pair_q || group_end)) || broadcast_enqueue ||
-      reserve_serial;
-  assign context_flags_valid = return_valid_q || serial_finish;
-  assign context_flags = return_valid_q ? return_flags_q : acc_flags_q;
+      reserve_serial || sum_open;
+  assign context_flags_valid = return_valid_q || serial_finish || sum_take;
+  assign context_flags = return_valid_q ? return_flags_q : sum_take ? sum_flags : acc_flags_q;
   vec_fp_contexts #(
-      .REGISTERED_HAZARD(REGISTERED_HAZARD)
+      .REGISTERED_HAZARD(REGISTERED_HAZARD),
+      .SOURCE_RELEASE(Sum)
   ) u_contexts (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -582,11 +613,11 @@ module vec_fp_exec #(
       .i_reserve_id(context_q),
       .i_write(dot_pair_q ? pair_q_pop : o_we),
       .i_write_id(stream_we_q ? stream_context_q :
-          broadcast_grant ? broadcast_context_q : context_q),
+          broadcast_grant ? broadcast_context_q : serial_context),
       .i_finish(producer_finish),
       .i_finish_id(context_q),
       .i_flags_valid(context_flags_valid),
-      .i_flags_id(return_valid_q ? return_context_q : context_q),
+      .i_flags_id(return_valid_q ? return_context_q : sum_take ? sum_owner : context_q),
       .i_flags(context_flags),
       .o_done(context_done),
       .o_done_id(context_done_id),
@@ -604,7 +635,7 @@ module vec_fp_exec #(
   logic ordered_next_active_q, ordered_more_q;
   assign ordered_feedback = state == WAIT_RESULT && ordered_more_q;
   assign ordered_continue = ordered_feedback && ordered_valid;
-  assign ordered_launch   = ordered_sum_q && (state == LAUNCH || ordered_continue);
+  assign ordered_launch   = Sum ? sum_add : ordered_sum_q && (state == LAUNCH || ordered_continue);
   // The adder's operand choices, ordered_feedback and ordered_feedback &&
   // active_q, registered a cycle ahead. WAIT_RESULT follows the LAUNCH of a
   // computed element and lasts until a result that does not continue the sum;
@@ -622,15 +653,89 @@ module vec_fp_exec #(
     feedback_active_q <= !i_rst && feedback_d &&
         (ordered_continue ? ordered_next_active_q : active_q);
   end
+  if (Sum) begin : g_sum
+    // The unit opens as the first beat's operands are captured and reserves the
+    // sum's one write. The last beat finishes the producer, so the executor can
+    // accept its next instruction while the unit adds.
+    assign sum_issue_q = state == STREAM && sum_q;
+    assign sum_step = sum_issue_q && sum_ready;
+    assign sum_open = extract_q && sum_new_q && operands_ready;
+    // The result takes the serial write registers and the flag port in a clock
+    // that neither a returned beat nor a broadcast uses. The write follows.
+    assign sum_take = sum_done && !return_valid_q && !bc_port_q && !broadcast_pending_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) sum_new_q <= 1'b0;
+      else if (accept_instruction) sum_new_q <= incoming_sum;
+      else if (sum_open) sum_new_q <= 1'b0;
+      if (accept_instruction) sum_q <= incoming_sum;
+      if (sum_take) serial_context <= sum_owner;
+      else if (state == FORMAT || dot_pair_q) serial_context <= context_q;
+    end
+    vec_fp_sum u_sum (
+        .i_clk(i_clk),
+        .i_rst(i_rst),
+        .i_open(sum_open),
+        .i_aw(aw),
+        .i_dw(dw),
+        .i_rm(rm_q),
+        .i_owner(context_q),
+        .i_vd(vd),
+        .o_free(sum_free),
+        .i_beat(sum_issue_q),
+        .i_last(following_idx >= limit_q),
+        .i_active(stream_active_q),
+        .i_data(stream_a_q),
+        .i_seed(stream_b_q[0]),
+        .o_ready(sum_ready),
+        .o_done(sum_done),
+        .i_take(sum_take),
+        .o_owner(sum_owner),
+        .o_vd(sum_vd),
+        .o_double(sum_double),
+        .o_result(sum_result),
+        .o_flags(sum_flags),
+        .o_add(sum_add),
+        .o_add_aw(sum_aw),
+        .o_add_dw(sum_dw),
+        .o_add_rm(sum_rm),
+        .o_add_a(sum_a),
+        .o_add_b(sum_b),
+        .i_add_valid(ordered_valid),
+        .i_add_result(ordered_result),
+        .i_add_flags(ordered_flags)
+    );
+  end else begin : g_no_sum
+    assign sum_q = 1'b0;
+    assign sum_new_q = 1'b0;
+    assign sum_issue_q = 1'b0;
+    assign sum_step = 1'b0;
+    assign sum_open = 1'b0;
+    assign sum_free = 1'b1;
+    assign sum_ready = 1'b0;
+    assign sum_done = 1'b0;
+    assign sum_take = 1'b0;
+    assign sum_owner = 1'b0;
+    assign sum_vd = '0;
+    assign sum_double = 1'b0;
+    assign sum_result = '0;
+    assign sum_flags = '0;
+    assign sum_add = 1'b0;
+    assign sum_aw = '0;
+    assign sum_dw = '0;
+    assign sum_rm = '0;
+    assign sum_a = '0;
+    assign sum_b = '0;
+    assign serial_context = context_q;
+  end
   vec_ordered_sum u_ordered_sum (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_valid(ordered_launch),
-      .i_aw(aw),
-      .i_dw(dw),
-      .i_rm(lane_rm_q),
-      .i_a(feedback_q ? ordered_next_a_q : a_q),
-      .i_acc(feedback_active_q ? ordered_result : acc_q),
+      .i_aw(Sum ? sum_aw : aw),
+      .i_dw(Sum ? sum_dw : dw),
+      .i_rm(Sum ? sum_rm : lane_rm_q),
+      .i_a(Sum ? sum_a : feedback_q ? ordered_next_a_q : a_q),
+      .i_acc(Sum ? sum_b : feedback_active_q ? ordered_result : acc_q),
       .o_valid(ordered_valid),
       .o_result(ordered_result),
       .o_flags(ordered_flags)
@@ -948,12 +1053,13 @@ module vec_fp_exec #(
   // Count a broadcast at the write grant, once per output register.
   assign o_pmu_fp = (return_valid_q && (|return_active_q)) ||
       (pmu_launch_q && active_q) || (ordered_continue && ordered_next_active_q) ||
-      broadcast_grant;
+      broadcast_grant || (Sum && ordered_launch);
   assign o_pmu_refill = (pmu_refill_q && stream_q) || (|pmu_normalize);
 
   // FORMAT accepts no instruction, so WRITE follows on the next edge with the
-  // same write_q. This register equals the strobe decoded from both.
-  always_ff @(posedge i_clk) serial_we_q <= !i_rst && reserve_serial;
+  // same write_q. This register equals the strobe decoded from both, or the
+  // strobe of a sum's result.
+  always_ff @(posedge i_clk) serial_we_q <= !i_rst && (reserve_serial || sum_take);
 
   if (Rolling) begin : g_phase
     // Keep the two exit predicates separate from the local state fanout.
@@ -968,7 +1074,7 @@ module vec_fp_exec #(
       pre2_q <= !i_rst && state_d == PRE2;
       snap_q <= !i_rst && state_d == SNAP;
       extract_q <= !i_rst && state_d == EXTRACT;
-      issue_q <= !i_rst && state_d == STREAM;
+      issue_q <= !i_rst && state_d == STREAM && !sum_q;
     end
   end else begin : g_original
     assign idle_port_q = state == IDLE;
@@ -977,7 +1083,7 @@ module vec_fp_exec #(
     assign pre2_q = state == PRE2;
     assign snap_q = state == SNAP;
     assign extract_q = state == EXTRACT;
-    assign issue_q = state == STREAM;
+    assign issue_q = state == STREAM && !sum_q;
   end
 
   assign roll_shape = insn_q[6:0] == 7'h57 && (sew_q == 1 || sew_q == 2) &&
@@ -1299,7 +1405,7 @@ module vec_fp_exec #(
       PRE: begin
         scalar_form <= scalar_form_d;
         reduce_op <= reduce_op_d;
-        ordered_sum_q <= reduce_op_d && dw_d >= 2 &&
+        ordered_sum_q <= !Sum && reduce_op_d && dw_d >= 2 &&
             (f6 == 1 || f6 == 3 || f6 == 6'h31 || f6 == 6'h33);
         conversion <= conversion_d;
         mask_dest <= mask_dest_d;
@@ -1477,6 +1583,11 @@ module vec_fp_exec #(
       raddr_q[2] <= i_insn[11:7];
       raddr_q[3] <= 5'd0;
     end
+    if (sum_take) begin
+      serial_waddr_q <= sum_vd;
+      serial_wdata_q <= VLEN'(sum_result);
+      serial_wbe_q   <= sum_double ? Bytes'(8'hff) : Bytes'(8'h0f);
+    end
     // Once the producer's operands are consumed and a prepared candidate is
     // eligible for fast admission, its snapshot and decode registers refresh
     // without waiting for admission. A normal admission replaces these values
@@ -1488,7 +1599,8 @@ module vec_fp_exec #(
       bf_mac_q <= 1'b0;
       expand_q <= 1'b0;
       scalar_form <= prefetch_insn_q[14:12] == 5;
-      reduce_op <= 1'b0;
+      // Among the instructions prepared here only the two sums have these bits.
+      reduce_op <= Sum && prefetch_insn_q[31:28] == 0 && prefetch_insn_q[26];
       ordered_sum_q <= 1'b0;
       conversion <= 1'b0;
       mask_dest <= 1'b0;
@@ -1523,7 +1635,7 @@ module vec_fp_exec #(
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
       assert (!(i_valid && !o_ready));
-      if (PREDECODED_OVERLAP && i_valid) assert (i_overlap == vec_pkg::vector_fp_overlap(i_insn));
+      if (PREDECODED_OVERLAP && i_valid) assert (i_overlap == decoded_overlap);
       if (!REGISTERED_HAZARD && accept_instruction && context_busy) begin
         assert (query_same && query_overlap_q == incoming_overlap);
       end
@@ -1557,6 +1669,7 @@ module vec_fp_exec #(
         assert (lane_neg_prod_q == lane_neg_prod && lane_neg_add_q == lane_neg_add);
         assert (swap_ab_q == swap_ab && dest_a_q == dest_a);
         assert (aw == aw_d && bw == bw_d && dw == dw_d && !ordered_sum_q);
+        assert (reduce_op == reduce_op_d);
       end
     end
   end
@@ -1572,10 +1685,12 @@ module vec_fp_exec #(
       end
       assert (idle_port_q == (state == IDLE));
       assert (bc_port_q == (state == BCAST_FORMAT));
-      assert (serial_we_q == (state == WRITE && write_q));
+      assert (serial_we_q == ((state == WRITE && write_q) || $past(sum_take && !i_rst)));
+      assert (!(serial_we_q && (stream_we_q || broadcast_pending_q)));
+      assert (!(sum_take && (serial_finish || reserve_serial)));
       assert (pre_q == (state == PRE) && pre2_q == (state == PRE2));
       assert (snap_q == (state == SNAP) && extract_q == (state == EXTRACT));
-      assert (issue_q == (state == STREAM));
+      assert (issue_q == (state == STREAM && !sum_q));
       if (roll_q) begin
         if ($past(roll_q)) begin
           assert ($stable({insn_q, context_q, sew_q, scalar_q, vl_q, aw, bw, dw, rm_q}));
@@ -1636,8 +1751,12 @@ module vec_fp_exec #(
       if (state != IDLE) assert (idx_done_q == (idx_q >= limit_q));
       if (state == READ && stream_q) begin
         assert (raddr_q[0] == vs2 + 5'(abyte_addr >> ByteBits));
-        assert (raddr_q[1] == vs1 + 5'(bbyte >> ByteBits));
-        assert (raddr_q[2] == (mask_dest ? vd : vd + 5'(dbyte >> ByteBits)));
+        // A later group of a sum needs its elements alone. The other two
+        // addresses step with them, and what they read is not used.
+        if (!sum_q || idx_q == 0) begin
+          assert (raddr_q[1] == vs1 + 5'(bbyte >> ByteBits));
+          assert (raddr_q[2] == (mask_dest ? vd : vd + 5'(dbyte >> ByteBits)));
+        end
       end
       // The two read-ahead forms share the snapshot and address registers.
       assert (!(roll_q && bf_roll_q));
@@ -1707,6 +1826,8 @@ module vec_fp_exec #(
             assert (return_dw_q == 2 && (&return_active_q) && return_byte_q[2:0] == 0 &&
                     return_byte_q[15:7] == 0 && return_context_q == context_q);
           p_pair_writer : assert (!stream_we_q && !serial_we_q && !broadcast_pending_q);
+          p_pair_no_sum : assert (!sum_q && !sum_done && sum_free);
+          if (pair_q_pop) p_pair_write_owner : assert (serial_context == context_q);
         end
       end
     end

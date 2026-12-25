@@ -4902,14 +4902,15 @@ groups, `fcsr` and `vstart` after each masked operation. The second pass
 seeds DZ and runs the same three instructions without barriers. The
 Spike test in `test_vector_reference.py` checks both passes.
 
-Three more explicit selectors run `test_vec_dot_fp_pair` on `vec_unit` at VLEN
+Four more explicit selectors run `test_vec_dot_fp_pair` on `vec_unit` at VLEN
 256. CI does not run them. `vec_dot_fp_pair` lets packed dots, FP and group
 forms share the register file ports. `vec_dot_fp_serial` runs the same
-programs with the option off. `vec_dot_fp_all` enables port sharing, FP
-read-ahead and the BF16 operations together, but not BF16 read-ahead. An
-in-order reference checks issue order, registers, memory and the flags of each
-FP instruction, with SoftFloat for the FP results and an exact integer model for
-BF16.
+programs with the option off. `vec_dot_fp_pair_sum` runs them with sharing and
+the sum unit, which keeps its own owner for a write. `vec_dot_fp_all` enables
+port sharing, FP read-ahead and the BF16 operations together, but not BF16
+read-ahead. An in-order reference checks issue order, registers, memory and the
+flags of each FP instruction, with SoftFloat for the FP results and an exact
+integer model for BF16.
 
 - Fourteen directed programs place one register conflict or one restarted dot
   at a time, with and without a full flush of a live pair. They check which
@@ -4987,6 +4988,12 @@ after earlier results have accumulated flags; a fresh reduction checks that no
 partial result or flag survives. Widening sums retain exact
 conversion and sequential rounding; inactive elements preserve the accumulator
 and raise no flags.
+`vec_fp_exec_sum_v*` build the executor with `SUM_UNIT=1` and are run by name. A
+sum then launches only its active elements. Same-width additions start four/five
+clocks apart across register boundaries, and only a long run of inactive elements
+may add to that, one clock for each pair and the read time of a new register.
+Two-element widening sums check that their additions start fourteen/fifteen
+clocks apart.
 Each configuration runs 13,300 reference cases, 900 directed sum cases,
 two LMUL=8 widening sums with the only signaling NaN in the last lane of
 v15, and 180 directed widening cases with either `vs1` or `vs2` occupying the
@@ -5084,7 +5091,15 @@ owners, RAW/WAW/WAR stalls,
 masked and widened register groups, mixed return latencies, competing broadcast
 and arithmetic writes, precise flags and reset. FP32/FP64 ordered and unordered
 sums, including widening forms, admit only after older FP work completes and
-hold younger independent work until their own write. Rounded dependent chains
+hold younger independent work until their own write. `vec_fp_overlap_sum_v*`,
+run by name, give sums their own unit. They require
+sums and independent FP work to run side by side, and hold readers and writers
+of a sum's result until its write. They release its sources and mask once the
+elements are read, forward elements and seeds from a producer in flight, move a
+sum's result across lane returns and broadcast writes, run random conflicting
+mixes, and reset at each clock of a multiply, its sum and a younger addition.
+`vec_fp_vmu_sum_v*` repeat the memory hazards below with that unit, where an FP
+instruction holds a load only until it has read its sources. Rounded dependent chains
 sweep FP32/64 arithmetic, vector and scalar forms, all rounding modes,
 exceptional values, scalar NaN boxing, source aliases and repeated destination
 reuse. Prepared candidates check first-beat recurrence, rounded return-to-launch

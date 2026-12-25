@@ -20,6 +20,7 @@ from typing import Any
 import cocotb
 
 from .test_vec_engine import start_clock_in_reset
+from .test_vec_fp_exec import has_sum_unit
 from .test_vec_fp_overlap import Instruction
 from .test_vec_unit_offhead import (
     VecUnitBench,
@@ -385,10 +386,15 @@ async def overlapping_fp_csr_pending(dut: Any) -> None:
 
 @cocotb.test()
 async def overlapping_fp_load_war(dut: Any) -> None:
-    """Keep WAR read reservations for both live FP contexts against overlapping loads."""
+    """Keep WAR read reservations for both live FP contexts against overlapping loads.
+
+    With the sum unit an FP instruction reserves its sources only until it has
+    read them all.
+    """
     start_clock_in_reset(dut, 10)
     b = VecUnitBench(dut)
     early = vector_option(dut, "EARLY_LOAD")
+    sum_unit = has_sum_unit(dut.u_engine.u_fp_exec)
     f64_one = 0x3FF0000000000000
     f64_two = 0x4000000000000000
     f64_three = 0x4008000000000000
@@ -462,6 +468,8 @@ async def overlapping_fp_load_war(dut: Any) -> None:
         saw_war_hold_only_rd = False
         saw_disjoint_overlap = False
         saw_older_release_beside_younger = False
+        finished = 0
+        held_by_finished = False
 
         for cycle in range(600):
             pulses: dict[str, int] = {}
@@ -485,7 +493,11 @@ async def overlapping_fp_load_war(dut: Any) -> None:
             owners = int(dut.u_engine.u_fp_exec.u_contexts.valid_q.value)
             saw_two_fp |= owners == 3
             # Read-only source WAR: held purely by arith_res_rd_q, not arith_res_wr_q.
-            saw_war_hold_only_rd |= _held_by_fp_read(dut, early)
+            held = _held_by_fp_read(dut, early)
+            saw_war_hold_only_rd |= held
+            # The reservation registers follow an owner's finish by one clock.
+            held_by_finished |= held and bool(finished & 1)
+            finished = int(dut.u_engine.u_fp_exec.u_contexts.finished_q.value)
             load_active = _load_is_active(dut, early)
             if owners == 3 and load_active:
                 saw_disjoint_overlap = True
@@ -497,7 +509,15 @@ async def overlapping_fp_load_war(dut: Any) -> None:
             raise AssertionError(f"WAR overlap timeout: {case=}")
 
         assert saw_two_fp, f"{case}: never reached two simultaneous FP contexts"
-        if case in ("older_source", "younger_source"):
+        if case == "older_source" and sum_unit:
+            # Once the older instruction has issued its last beat, only its
+            # destination is reserved. An early load arrives before that.
+            assert early or not saw_war_hold_only_rd, f"{case}: a reader held the load"
+            assert not held_by_finished, f"{case}: a finished reader held the load"
+            assert saw_disjoint_overlap or saw_older_release_beside_younger, (
+                f"{case}: load did not run beside FP work"
+            )
+        elif case in ("older_source", "younger_source"):
             assert saw_war_hold_only_rd, (
                 f"{case}: load was not held by FP read reservation"
             )

@@ -76,6 +76,14 @@ LOCAL_GROUPS = {
         "vec_vmu_fast_turn_v256",
         "vec_vmu_fast_turn_v512",
     ],
+    "Vector FP sums in their own unit, an option that is off by default": [
+        *(
+            f"vec_fp_{bench}_sum_v{vlen}"
+            for bench in ("exec", "overlap", "vmu")
+            for vlen in (128, 256, 512)
+        ),
+        "vec_dot_fp_pair_sum",
+    ],
     "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",
         "platform_fetch_tier_span",
