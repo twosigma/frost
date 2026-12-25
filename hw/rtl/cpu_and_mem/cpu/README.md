@@ -252,7 +252,7 @@ and fetch cycles while computing the lower-priority PC arms independently.
 
 | Structure | Size | Predicts | Trained by |
 |-----------|------|----------|------------|
-| Fast BTB (`fetch_btb_2w`) | 256 entries by default, direct-mapped in two 128-entry even/odd word banks, 2-bit counters; 512 entries as a [build option](#fast-btb-size) | First taken branch, JAL, or JALR across both adjacent words `W` and `W+1` of a 64-bit fetch window; typed as a call, return, or swap | Mispredicted conditional branches, JALs, and JALRs; correctly predicted conditional branches at commit (registered one cycle). With `ColdReturnRedirect` set, the default, a correctly predicted return installs its entry at commit |
+| Fast BTB (`fetch_btb_2w`) | 256 entries by default, direct-mapped in two 128-entry even/odd word banks, 2-bit counters; 512 entries as a [build option](#fast-btb-size) | First taken branch, JAL, or JALR across both adjacent words `W` and `W+1` of a 64-bit fetch window; typed as a call, return, or swap | Mispredicted conditional branches, JALs, and JALRs; correctly predicted conditional branches at commit (registered one cycle). With `ColdReturnRedirect` set, the default, a correctly predicted return or eligible direct jump (`JAL`/`C.J`) installs its entry at commit without strengthening the counter |
 | Backing BTB (`backing_btb`) | 1024 entries, two-way set-associative | Target of a JAL or JALR in any of the window's four halfwords that the fast BTB did not predict taken, through a PD redirect | Mispredicted JALs and JALRs at recovery. Each live qualifying backing hit in PD requests a refresh of replacement state |
 | Return address stack (`return_address_stack`) | 16 entries (`RasDepth`) | Target of a fast-BTB hit typed as a return (`jalr x0, 0(ra)`, `c.jr ra`) or coroutine swap (`jalr t0, 0(ra)`), and of a backing BTB redirect for one. With `ColdReturnRedirect` set, the default, also of one that neither BTB predicts | Speculative F0 calls/returns (registered one cycle); restored uniformly from EX recovery, unstalled PD redirects, or F1 resteers/span-tail faults |
 | Bimodal direction predictor (`fetch_dir_4b`) | 1024 2-bit counters in four halfword banks | Direction of slot-1 conditional branches without a taken BTB prediction or a tagged match, and of slot-2 ones with `Slot2BimodalFallback` set (looked up for all four halfwords in F0 and carried with each parcel) | Each conditional branch at commit |
@@ -332,6 +332,9 @@ misprediction recovery (conditional branches, JALs, and JALRs), and correctly
 predicted conditional branches at commit. With `ColdReturnRedirect` set, the
 third source also installs correctly predicted returns. Whenever the selected
 update comes from the recovery of a JAL or JALR, it also trains the backing BTB.
+With `ColdReturnRedirect` set, correctly predicted JALs at commit also install
+into the fast BTB through the same weak-install path without strengthening an
+existing counter or writing the backing BTB.
 Training before retirement is by
 design: an early recovery writes the fast BTB (and, for a JAL or JALR, the
 backing BTB) as soon as recovery fires, while older instructions in the reorder
@@ -599,11 +602,13 @@ address stack recovery](#return-address-stack-recovery)). Asserting
 `i_disable_branch_prediction` suppresses fast-BTB steering and masks
 backing-BTB hits, ITTAGE hits and cold returns in PD. Debug Mode masks the same
 three in PD but leaves fast-BTB steering on. Bimodal and tagged direction
-predictions can still redirect through PD in both cases. A jump the backing BTB
-predicts is not copied into the BTB: its correct prediction sends no update,
-so the BTB keeps the entry in that slot, and the jump costs the PD redirect
-for as long as that entry stays. A return is the exception when
-`ColdReturnRedirect` is set, as described next.
+predictions can still redirect through PD in both cases. With
+`ColdReturnRedirect` clear, a jump the backing BTB predicts is not copied into
+the fast BTB: its correct prediction sends no update, so the fast BTB keeps the
+entry in that slot and the jump costs the PD redirect for as long as that entry
+stays. With `ColdReturnRedirect` set, correctly predicted returns and eligible
+direct jumps (`JAL`/`C.J`) can install into the fast BTB at commit as described
+next, while correctly predicted non-return JALRs still send no update.
 
 `riscv_pkg::ColdReturnRedirect` (1 by default) adds a PD redirect for a cold
 return: a return or coroutine swap that the fast BTB does not predict and for
@@ -616,13 +621,19 @@ flags, which a flush clears even while a stall holds the packet. A cold return
 uses no backing entry and requests no refresh. With the switch clear, the return
 recovers after execution like any other unpredicted jump.
 
-With the switch set, the commit of a correctly predicted return also writes its
-fast-BTB entry, so later fetches need no PD redirect. A recovery in the same
-cycle can take that write (see [BTB training order](#btb-training-order)), and
-the return then redirects from PD again. IF recognizes the install as a jump
-update without a recovery. It does not train the backing BTB. An entry that
-predicts taken keeps its counter, and any other entry becomes weakly taken,
-because IF reads a strong jump as one that recovered repeatedly.
+With the switch set, the commit of a correctly predicted return or eligible
+checkpointed direct jump (`JAL`/`C.J`) also requests a fast-BTB weak install,
+allowing later fetches to predict at F0 without a PD redirect while the entry
+remains resident. A higher-priority recovery or slot-1 commit in the same cycle
+can take that write (see [BTB training order](#btb-training-order)), and a
+target outside the fast BTB's `2^PhysAddrBits`-byte region cannot be installed;
+in either case the jump redirects from PD again. IF recognizes the install as a
+jump update without a recovery (`branch_taken` clear). It does not train the
+backing BTB. An entry that predicts taken keeps its counter, and any other entry
+becomes weakly taken, because IF reads a strong jump as one that recovered
+repeatedly. Promoted direct calls preserve their call classification for RAS
+pushes and are never marked as returns; correctly predicted non-return JALRs do
+not install.
 
 ### Two-wide fetch and dispatch
 
@@ -2400,7 +2411,8 @@ replaying the discarded head's operation.
 ### BTB training order
 
 BTB writes come from early recovery, commit-time recovery, and the correct
-commits of conditional branches and, with `ColdReturnRedirect` set, of returns.
+commits of conditional branches and, with `ColdReturnRedirect` set, of returns
+and JALs.
 Each is a read-modify-write of a 2-bit counter.
 `ex_comb_synthesizer` picks one per cycle in that priority and `if_stage`
 registers the update by one cycle before writing `fetch_btb_2w`, so training
@@ -2531,7 +2543,7 @@ The fast-lookup training contract is pinned per mechanism:
 | Backing BTB and ITTAGE in Debug Mode | `if_stage` unit bench (no training, and no refresh on either edge of Debug Mode) and `debug_progbuf_btb_test` (no hit reaches PD) |
 | Backing BTB hit vetoes | `pd_backing_redirect` formal proof (`prove_indirect`), `pd_stage` bench (non-jump, illegal, fault, bubble, and size-mismatch vetoes in both slots), and live `p_pd_redirect_registered_veto_exact` and `p_pd_redirect_target_boundary_exact` in `pd_stage` |
 | Halfword key of the tagged direction predictor (`TageHalfwordKey`) | `tage_predictor_twin` (`*_halfword_key` tasks: both halfwords' matches), `if_prediction_walk_past` (`tage_start_prove`: each slot's lookup belongs to its start) and `if_slot2_precompute` (`if_slot2_halfword_bmc`: the precomputed slot-2 selection), the `tage_predictor` and `if_stage` benches against a scalar predictor with the switch off and on (`*_halfword_key`), and the opposite branch pairs of `odd_halfword_pred_test` |
-| Cold return redirect and install (`ColdReturnRedirect`) | `pd_backing_redirect` (`prove_cold_return` and `bmc_cold_return`) and `pd_id_slot2_redirect` (`pd_id_cold_return_bmc`) formal proofs with the switch set, `pd_history_twin` (`prove_cold_return`: outputs unchanged on traces that exclude every cold-return pattern, including one in the data of a slot-2 bubble), `pd_stage_cold_return`, `ex_comb_synthesizer_cold_return` and `if_stage_cold_return` benches (each blocking condition in both slots, the install from either commit slot, and 100 visits to one return), and `cpu_top_boundary` (the return behind an `ECALL`, in either build) |
+| Cold return redirect and commit-time jump install (`ColdReturnRedirect`) | `pd_backing_redirect` (`prove_cold_return` and `bmc_cold_return`) and `pd_id_slot2_redirect` (`pd_id_cold_return_bmc`) formal proofs with the switch set, `pd_history_twin` (`prove_cold_return`: outputs unchanged on traces that exclude every cold-return pattern, including one in the data of a slot-2 bubble), `pd_stage_cold_return`, `ex_comb_synthesizer_cold_return` and `if_stage_cold_return` benches (each blocking condition in both slots, return and JAL weak-installs from either commit slot, 100 visits to one return, and promoted call/non-call JAL installs), and `cpu_top_boundary` (the return behind an `ECALL`, in either build) |
 | ITTAGE overrides of taken fast hits | `pd_backing_redirect` proves the push and pop controls in both slots. `pd_history_twin` checks the replayed link. `cpu_top_boundary` checks the restored stack on a call and a plain jump and the matching RET prediction. |
 
 Most front-end modules and `cpu_ooo` glue submodules have their own cocotb
