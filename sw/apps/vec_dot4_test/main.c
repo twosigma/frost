@@ -15,8 +15,9 @@
  */
 
 
-/* Packed byte dot products, draft 0.7. Use the base assembler and fixed register numbers
- * so this test also builds with a toolchain unaware of the proposal. */
+/* Zvqdotq packed byte dot products (current draft name Zvdot4a8i). Use the base
+ * assembler and fixed register numbers so this test also builds with a
+ * toolchain unaware of the proposal. */
 #include "../vec_common/vec_test.h"
 #include "trap.h"
 
@@ -39,7 +40,8 @@ static unsigned long configure(unsigned long avl, unsigned long type)
     return vl;
 }
 
-static void check_trap(uintptr_t pc, uint32_t word, unsigned start)
+/* The handler records a start of all ones when it cannot read vstart. */
+static void check_trap(uintptr_t pc, uint32_t word, unsigned long start)
 {
     VT_EQ(vt_trap_count, 1, "single exception");
     VT_EQ(vt_trap_epc, pc, "fault PC");
@@ -56,6 +58,17 @@ static void check_trap(uintptr_t pc, uint32_t word, unsigned start)
         __asm__ volatile("lla %0, 1f\n1: .word %1" : "=r"(pc) : "i"(word) : "memory");             \
         check_trap(pc, word, start);                                                               \
     } while (0)
+
+/* All seven encodings with mask setting m, each under check(). */
+#define SEVEN(check, m)                                                                            \
+    check(VV(0x28, m));                                                                            \
+    check(VV(0x2a, m));                                                                            \
+    check(VV(0x2c, m));                                                                            \
+    check(VX(0x28, m));                                                                            \
+    check(VX(0x2a, m));                                                                            \
+    check(VX(0x2c, m));                                                                            \
+    check(VX(0x2e, m))
+#define TRAPS(word) ILLEGAL(word, 0)
 
 /* One complete LMUL8 group at the largest supported VLEN. */
 enum { words = 128 };
@@ -76,8 +89,9 @@ static uint32_t accumulate(unsigned form, uint32_t a, uint32_t b, uint32_t sum)
 }
 
 /* No distinct unsigned/signed vv encoding. Reverse the operands of su. */
-#define ISSUE(word)                                                                                \
-    __asm__ volatile("mv t0, %1\n.word %0" ::"i"(word), "r"(scalar) : "t0", "memory")
+#define ISSUE_RS1(word, value)                                                                     \
+    __asm__ volatile("mv t0, %1\n.word %0" ::"i"(word), "r"(value) : "t0", "memory")
+#define ISSUE(word) ISSUE_RS1(word, scalar)
 #define BOTH(n, m)                                                                                 \
     case (n):                                                                                      \
         ISSUE(VV(0x28, m));                                                                        \
@@ -328,6 +342,159 @@ static void check_m8(unsigned total, int vx)
     resume_dot(total, vx, total - 1, total - 1);
 }
 
+/* Eight elements at e32 m2, so that a 128-bit VLEN holds them all. Each row of
+ * case_want is worked out by hand, apart from accumulate(). In element order:
+ * minimum times minimum, maximum times minimum, all ones, maximum times
+ * maximum, byte lane pairing, a wrap to zero, a wrap past the signed minimum
+ * and disjoint byte lanes. */
+enum { cases = 8 };
+static _Alignas(64) const uint32_t case_vs2[cases] = {0x80808080u,
+                                                      0x7f7f7f7fu,
+                                                      0xffffffffu,
+                                                      0x7f7f7f7fu,
+                                                      0x04030201u,
+                                                      0x00000001u,
+                                                      0x7f7f7f7fu,
+                                                      0xff000000u};
+static _Alignas(64) const uint32_t case_vs1[cases] = {0x80808080u,
+                                                      0x80808080u,
+                                                      0xffffffffu,
+                                                      0x7f7f7f7fu,
+                                                      0x08070605u,
+                                                      0x00000001u,
+                                                      0x80808080u,
+                                                      0x00ffffffu};
+static _Alignas(64) const uint32_t case_old[cases] = {
+    0, 0, 0, 0, 0, 0xffffffffu, 0x80000000u, 0x12345678u};
+/* A .vx form reads only the low word of rs1: bytes 7f, 01, ff and 80. */
+static const unsigned long case_rs1 = 0x7f7f7f7f80ff017ful;
+static const uint32_t case_want[7][cases] = {
+    /* vdot4au.vv */
+    {0x00010000, 0x0000fe00, 0x0003f804, 0x0000fc04, 70, 0, 0x8000fe00, 0x12345678},
+    /* vdot4asu.vv */
+    {0xffff0000, 0x0000fe00, 0xfffffc04, 0x0000fc04, 70, 0, 0x8000fe00, 0x12345678},
+    /* vdot4a.vv */
+    {0x00010000, 0xffff0200, 0x00000004, 0x0000fc04, 70, 0, 0x7fff0200, 0x12345678},
+    /* vdot4au.vx */
+    {0x0000ff80, 0x0000fd81, 0x0001fd01, 0x0000fd81, 0x0000057e, 0x7e, 0x8000fd81, 0x1234d5f8},
+    /* vdot4asu.vx */
+    {0xffff0080, 0x0000fd81, 0xfffffe01, 0x0000fd81, 0x0000057e, 0x7e, 0x8000fd81, 0x123455f8},
+    /* vdot4a.vx */
+    {0x00000080, 0xffffff81, 0x00000001, 0xffffff81, 0xfffffe7e, 0x7e, 0x7fffff81, 0x123456f8},
+    /* vdot4aus.vx */
+    {0xffffff80, 0xffffff81, 0xffffff01, 0xffffff81, 0xfffffe7e, 0x7e, 0x7fffff81, 0x1233d6f8},
+};
+
+static void directed_values(void)
+{
+    VT_EQ(configure(cases, VT_VTYPE(VT_E32, VT_M2, 0)), cases, "directed length");
+    __asm__ volatile(".insn r 0x07, 6, 0x01, x8, %0, x0" : : "r"(case_vs2) : "memory");
+    __asm__ volatile(".insn r 0x07, 6, 0x01, x16, %0, x0" : : "r"(case_vs1) : "memory");
+    for (unsigned form = 0; form < 7; ++form) {
+        __asm__ volatile(".insn r 0x07, 6, 0x01, x24, %0, x0" : : "r"(case_old) : "memory");
+        switch (form) {
+            case 0:
+                ISSUE(VV(0x28, 1));
+                break;
+            case 1:
+                ISSUE(VV(0x2a, 1));
+                break;
+            case 2:
+                ISSUE(VV(0x2c, 1));
+                break;
+            case 3:
+                ISSUE_RS1(VX(0x28, 1), case_rs1);
+                break;
+            case 4:
+                ISSUE_RS1(VX(0x2a, 1), case_rs1);
+                break;
+            case 5:
+                ISSUE_RS1(VX(0x2c, 1), case_rs1);
+                break;
+            default:
+                ISSUE_RS1(VX(0x2e, 1), case_rs1);
+                break;
+        }
+        __asm__ volatile(".insn r 0x27, 6, 0x01, x24, %0, x0" : : "r"(result) : "memory");
+        VT_EQ(vt_trap_count, 0, "legal directed dot");
+        unsigned mismatches = 0;
+        for (unsigned i = 0; i < cases; ++i)
+            mismatches += result[i] != case_want[form][i];
+        /* A failure prints the row of case_want plus one. */
+        VT_EQ(mismatches ? form + 1 : 0, 0, "hand-computed sums");
+    }
+}
+
+/* Rules on v0 as a source, vstart, an empty body, mstatus.VS and vxsat. */
+static void state_rules(unsigned total)
+{
+    unsigned max = (unsigned) configure(~0ul, VT_VTYPE(VT_E32, VT_M1, 0));
+    /* A masked instruction cannot also read v0, its mask, as a source. */
+    ILLEGAL(OP(0x2c, 0, 0, 16, 2, 24), 0);
+    ILLEGAL(OP(0x28, 0, 8, 0, 2, 24), 0);
+    ILLEGAL(OP(0x2e, 0, 0, 5, 6, 24), 0);
+    /* Without a mask, v0 is an ordinary source. */
+    load_v0();
+    __asm__ volatile(".insn r 0x07, 6, 0x01, x16, %0, x0" : : "r"(y) : "memory");
+    __asm__ volatile(".insn r 0x07, 6, 0x01, x24, %0, x0" : : "r"(x) : "memory");
+    ISSUE(OP(0x2c, 1, 0, 16, 2, 24));
+    __asm__ volatile(".insn r 0x27, 6, 0x01, x24, %0, x0" : : "r"(result) : "memory");
+    VT_EQ(vt_trap_count, 0, "legal v0 source");
+    unsigned mismatches = 0;
+    for (unsigned i = 0; i < max; ++i)
+        mismatches += result[i] != accumulate(3, old[i], y[i], x[i]);
+    VT_EQ(mismatches, 0, "v0 source sums");
+
+    /* A start at VLMAX traps for every encoding. */
+#define TRAPS_AT_MAX(word)                                                                         \
+    do {                                                                                           \
+        VT_CSR_WRITE(vstart, max);                                                                 \
+        ILLEGAL(word, max);                                                                        \
+    } while (0)
+    SEVEN(TRAPS_AT_MAX, 1);
+#undef TRAPS_AT_MAX
+    VT_CSR_WRITE(vstart, 0);
+
+    /* An empty body writes nothing and clears vstart. */
+    VT_EQ(configure(0, VT_VTYPE(VT_E32, VT_M1, 0)), 0, "empty length");
+    load_accumulator(sentinel);
+    VT_CSR_WRITE(vstart, 3);
+    ISSUE(VV(0x2c, 1));
+    VT_EQ(VT_CSR_READ(vstart), 0, "empty body clears vstart");
+    store_accumulator();
+    VT_EQ(vt_trap_count, 0, "legal empty dot");
+    VT_EQ(count_mismatches(sentinel, 0, total), 0, "empty body writes nothing");
+
+    /* With mstatus.VS Off every encoding traps and leaves vstart and vd. */
+    configure(~0ul, VT_VTYPE(VT_E32, VT_M1, 0));
+    VT_CSR_WRITE(vstart, 1);
+    __asm__ volatile("csrc mstatus, %0" : : "r"(VT_MSTATUS_VS));
+#define TRAPS_VS_OFF(word) ILLEGAL(word, ~0ul)
+    SEVEN(TRAPS_VS_OFF, 1);
+    TRAPS_VS_OFF(VV(0x2c, 0));
+#undef TRAPS_VS_OFF
+    vt_enable_vector();
+    VT_EQ(VT_CSR_READ(vstart), 1, "VS Off keeps vstart");
+    VT_CSR_WRITE(vstart, 0);
+    store_accumulator();
+    VT_EQ(count_mismatches(sentinel, 0, total), 0, "VS Off keeps vd");
+
+    /* A dot takes mstatus.VS from Initial to Dirty. */
+    __asm__ volatile("csrc mstatus, %0" : : "r"(VT_MSTATUS_VS));
+    __asm__ volatile("csrs mstatus, %0" : : "r"(1ul << 9));
+    VT_EQ(VT_CSR_READ(mstatus) & VT_MSTATUS_VS, 1ul << 9, "initial vector state");
+    ISSUE(VV(0x2c, 1));
+    VT_EQ(VT_CSR_READ(mstatus) & VT_MSTATUS_VS, VT_MSTATUS_VS, "dirty vector state");
+
+    /* A dot neither sets nor clears vxsat. */
+    VT_EQ(VT_CSR_READ(vxsat), 0, "vxsat stays clear");
+    VT_CSR_WRITE(vxsat, 1);
+    ISSUE(VV(0x2c, 1));
+    VT_EQ(VT_CSR_READ(vxsat), 1, "vxsat stays set");
+    VT_CSR_WRITE(vxsat, 0);
+    VT_EQ(vt_trap_count, 0, "legal state dots");
+}
+
 int main(void)
 {
     vt_enable_vector();
@@ -337,28 +504,35 @@ int main(void)
         return 1;
     configure(~0ul, VT_VTYPE(VT_E32, VT_M1, 0));
     ILLEGAL(VV(0x2e, 1), 0);
+    ILLEGAL(VV(0x2e, 0), 0);
     if (DOT_DISABLED) {
-        ILLEGAL(VV(0x28, 1), 0);
-        ILLEGAL(VV(0x2a, 0), 0);
-        ILLEGAL(VV(0x2c, 1), 0);
-        ILLEGAL(VX(0x28, 0), 0);
-        ILLEGAL(VX(0x2a, 1), 0);
-        ILLEGAL(VX(0x2c, 0), 0);
-        ILLEGAL(VX(0x2e, 1), 0);
+        SEVEN(TRAPS, 0);
+        SEVEN(TRAPS, 1);
         return vt_finish("vec_dot4_test disabled");
     }
     for (unsigned sew = 0; sew < 4; sew++) {
         if (sew == VT_E32)
             continue;
         configure(~0ul, VT_VTYPE(sew, VT_M1, 0));
-        ILLEGAL(VV(0x2c, 1), 0);
-        ILLEGAL(VX(0x2e, 1), 0);
+        SEVEN(TRAPS, 0);
+        SEVEN(TRAPS, 1);
     }
     for (unsigned m = 4; m <= VT_MF4; m++) {
         configure(~0ul, VT_VTYPE(VT_E32, m, 0));
         VT_EQ(VT_CSR_READ(vtype) >> 63, 1, "invalid group sets vill");
         ILLEGAL(VV(0x2a, 1), 0);
     }
+    /* vill, left by the mf4 request, rejects every encoding. */
+    SEVEN(TRAPS, 0);
+    SEVEN(TRAPS, 1);
+    configure(~0ul, VT_VTYPE(VT_E32, VT_M2, 0));
+    ILLEGAL(OP(0x2e, 1, 8, 5, 6, 25), 0);
+    ILLEGAL(OP(0x2c, 1, 9, 16, 2, 24), 0);
+    ILLEGAL(OP(0x28, 1, 8, 17, 2, 24), 0);
+    configure(~0ul, VT_VTYPE(VT_E32, VT_M4, 0));
+    ILLEGAL(OP(0x2a, 1, 10, 5, 6, 24), 0);
+    ILLEGAL(OP(0x2a, 1, 8, 16, 2, 26), 0);
+    ILLEGAL(OP(0x2c, 1, 8, 18, 2, 24), 0);
     configure(~0ul, VT_VTYPE(VT_E32, VT_M8, 0));
     ILLEGAL(OP(0x28, 1, 8, 16, 2, 25), 0);
     ILLEGAL(OP(0x2a, 1, 9, 16, 2, 24), 0);
@@ -374,6 +548,9 @@ int main(void)
     for (unsigned i = 0; i < 16; i++)
         mask[i] = 0xa59bc639u;
     VT_CSR_WRITE(vxsat, 0);
+    directed_values();
+    VT_EQ(VT_CSR_READ(vxsat), 0, "directed dots without saturation");
+    state_rules(total);
     overlaps(VT_M1, total / 8);
     overlaps(VT_M4, total / 2);
     VT_EQ(VT_CSR_READ(vxsat), 0, "overlap without saturation");

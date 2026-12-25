@@ -1,0 +1,5 @@
+{
+  "local-write-buffer-exclusion-peaks": {
+    "description": "Memory of passing runs on 2026-12-23 and 2026-12-24 of the beat-set change atop #1197. The two store_wbuf_exclusion tasks ran in the frost:verilator-5.054 container under tests/ci_parallel.py with one worker and nothing else in the container, and each value is the container's memory.peak after the task, plus 10%. tomasulo_wbuf:cover and wbuf_unchecked_bmc ran outside the container with copies of its tools, each in a cgroup of its own, and each value is that group's memory.peak plus 10%."
+  }
+}

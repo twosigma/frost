@@ -491,7 +491,13 @@ def capabilities(root):
         param("coherence_l1d", "WRITE_OVERLAP"),
         "cdc_reset_hold" in modules,
         "gen_sq_exclusion" in body("load_queue")
-        and ".i_sq_exclude_enable(lq_wbuf_empty)" in body("tomasulo_wrapper"),
+        and any(
+            port in body("tomasulo_wrapper")
+            for port in (
+                ".i_wbuf_block(wbuf_exclude_block)",
+                ".i_sq_exclude_enable(lq_wbuf_empty)",
+            )
+        ),
         "o_vec_pmu_pulse_q" in modules["vec_unit"][1],
         "o_uncached_write_pbmt" in modules["cpu_ooo"][1],
         reads(VEC_PKG, "rolling"),

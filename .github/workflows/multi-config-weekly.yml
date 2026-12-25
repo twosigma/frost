@@ -1,0 +1,38 @@
+# Copyright 2026 Two Sigma Open Source, LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Weekly multi-configuration sweep
+
+# Staggered from rvv-weekly.yml (Saturday 03:17 UTC) and
+# yosys-equivalence-weekly.yml (Sunday 04:23 UTC).
+on:
+  schedule:
+    - cron: "41 3 * * 3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: multi-config-weekly
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/multi-config-sweep.yml
+    with:
+      config_profile: all
+      include_purecap: true

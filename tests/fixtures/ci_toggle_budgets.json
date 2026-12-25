@@ -405,37 +405,25 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 9801,
+      "observed_seconds": 2340,
       "old_timeout_minutes": 360,
       "source_runs": [
-        46098319719,
-        46152220109,
-        46209746620
-      ],
-      "coverage_measurements": [
-        "ci_unit_budgets.json#/coverage_measurements",
-        "ci_unit_budgets.json#/local_measurements/18"
+        51719284497
       ]
     },
     "Unit Tests B": {
-      "observed_seconds": 9781,
+      "observed_seconds": 7017,
       "old_timeout_minutes": 360,
       "source_runs": [
-        46098319719,
-        46152220109,
-        46209746620
-      ],
-      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
+        51719284497
+      ]
     },
     "Unit Tests C": {
-      "observed_seconds": 9794,
+      "observed_seconds": 2408,
       "old_timeout_minutes": 360,
       "source_runs": [
-        46098319719,
-        46152220109,
-        46209746620
-      ],
-      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
+        51719284497
+      ]
     },
     "Real Programs (Vector crypto interrupts)": {
       "observed_seconds": 9779,
@@ -454,66 +442,50 @@
       ]
     },
     "Unit Tests D": {
-      "observed_seconds": 9648,
+      "observed_seconds": 2366,
       "old_timeout_minutes": 360,
-      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
+      "source_runs": [
+        51719284497
+      ]
     },
     "Unit Tests E": {
-      "observed_seconds": 9796,
+      "observed_seconds": 2319,
       "old_timeout_minutes": 360,
-      "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
+      "source_runs": [
+        51719284497
+      ]
     },
     "Unit Tests F": {
-      "observed_seconds": 9361,
-      "coverage_measurements": [
-        "ci_unit_budgets.json#/local_measurements/11",
-        "ci_unit_budgets.json#/local_measurements/12",
-        "ci_unit_budgets.json#/local_measurements/19",
-        "ci_unit_budgets.json#/local_measurements/27",
-        "ci_unit_budgets.json#/local_measurements/28",
-        "ci_unit_budgets.json#/local_measurements/29",
-        "ci_unit_budgets.json#/local_measurements/30"
-      ],
-      "projection_note": "The control_hazard_storm allowance uses the slower of the default and random-start runs in ci_unit_budgets.json#/local_measurements/26."
+      "observed_seconds": 6660,
+      "old_timeout_minutes": 360,
+      "source_runs": [
+        51719284497
+      ]
     },
     "Unit Tests G": {
-      "observed_seconds": 9574,
-      "coverage_measurements": [
-        "ci_unit_budgets.json#/local_measurements/11",
-        "ci_unit_budgets.json#/local_measurements/18"
+      "observed_seconds": 2361,
+      "old_timeout_minutes": 360,
+      "source_runs": [
+        51719284497
       ]
     },
     "Unit Tests H": {
-      "observed_seconds": 9355,
-      "coverage_measurements": [
-        "ci_unit_budgets.json#/local_measurements/13",
-        "ci_unit_budgets.json#/local_measurements/14",
-        "ci_unit_budgets.json#/local_measurements/15",
-        "ci_unit_budgets.json#/local_measurements/16",
-        "ci_unit_budgets.json#/local_measurements/17",
-        "ci_unit_budgets.json#/local_measurements/18",
-        "ci_unit_budgets.json#/local_measurements/20",
-        "ci_unit_budgets.json#/local_measurements/21",
-        "ci_unit_budgets.json#/local_measurements/22",
-        "ci_unit_budgets.json#/local_measurements/23"
-      ],
-      "projection_note": "The l0_cached_store_vector allowance uses the standard run and coverage estimate in ci_unit_budgets.json#/local_measurements/24."
+      "observed_seconds": 2353,
+      "old_timeout_minutes": 360,
+      "source_runs": [
+        51719284497
+      ]
     },
     "Unit Tests I": {
-      "observed_seconds": 8786,
-      "coverage_measurements": [
-        "ci_unit_budgets.json#/local_measurements/25",
-        "ci_unit_budgets.json#/local_measurements/31",
-        "ci_unit_budgets.json#/local_measurements/32",
-        "ci_unit_budgets.json#/local_measurements/33",
-        "ci_unit_budgets.json#/local_measurements/34",
-        "ci_unit_budgets.json#/local_measurements/35",
-        "ci_unit_budgets.json#/local_measurements/36",
-        "ci_unit_budgets.json#/local_measurements/37",
-        "ci_unit_budgets.json#/local_measurements/38",
-        "ci_unit_budgets.json#/local_measurements/39"
-      ],
-      "projection_note": "The two large benches measured in ci_unit_budgets.json#/local_measurements/25 and #/local_measurements/32 have allowances from those clean runs and the cpu_top_vector_store_routes coverage floor. The cpu_top_debug_vector allowance uses the clean standard run in ci_unit_budgets.json#/local_measurements/31. The cpu_top_mov_load_steer allowance uses the full coverage run in ci_unit_budgets.json#/local_measurements/34. Each of these four reserves more than half the memory budget, so they run one after the other. The other fifteen benches have full coverage runs in ci_unit_budgets.json#/local_measurements/33, #/local_measurements/35, #/local_measurements/36, #/local_measurements/37, #/local_measurements/38 and #/local_measurements/39, and up to three of them run together."
+      "observed_seconds": 2768,
+      "old_timeout_minutes": 360,
+      "source_runs": [
+        51719284497
+      ]
+    },
+    "Unit Tests J": {
+      "observed_seconds": 4491,
+      "coverage_measurements": "ci_unit_budgets.json#/local_measurements/41"
     },
     "Real Programs (Vector programs, CSR ordering)": {
       "observed_seconds": 0,

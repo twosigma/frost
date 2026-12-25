@@ -9,7 +9,7 @@ VCU118 defaults to scalar. Its optional `--vector` build accepts `--vlen`
 128, 256, or 512 and defaults to 256. The AMD Alveo X3522PV configuration boots
 Debian 13 with Debian's unmodified riscv64 kernel, mounting its root filesystem
 over NFS through its own 10 Gigabit Ethernet NIC. It runs
-[CoreMark](sw/apps/coremark/README.md) at 5.98 CoreMark/MHz.
+[CoreMark](sw/apps/coremark/README.md) at 6.13 CoreMark/MHz.
 
 [![FROST architecture: two-wide out-of-order CPU, Sv39 translation, X3 cache hierarchy, and system peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
 
@@ -229,6 +229,7 @@ through the configured VLEN.
 | **F**            | Single-precision floating-point (32-bit)       |
 | **D**            | Double-precision floating-point (64-bit)       |
 | **Zfhmin**       | Half-precision loads, stores, moves and conversions to and from single and double precision |
+| **Zfbfmin**      | Scalar BF16 conversions to and from single precision (`fcvt.s.bf16`, `fcvt.bf16.s`); enabled by default (`FROST_ZFBFMIN=0` opts out on scalar builds; vector builds also require `FROST_VECTOR_ZVFBFWMA=0`) |
 | **Zfa**          | Additional floating-point instructions: `fli`, `fminm`/`fmaxm`, `fround`/`froundnx`, `fcvtmod.w.d`, `fleq`/`fltq` |
 | **C**            | Compressed instructions (16-bit encodings) |
 | **Zcb**          | Compressed byte/halfword loads and stores, `c.zext.*`, `c.sext.*`, `c.not`, `c.mul`, expanded at instruction fill |
@@ -237,6 +238,8 @@ through the configured VLEN.
 | **V**            | Vector extension (ELEN 64). X3 has VLEN 256 bits. VCU118 vector builds support VLEN 128, 256, or 512 bits (default 256). Integer, fixed-point, floating-point, mask and permutation instructions and every vector load and store form. |
 | **Zvfhmin**      | Vector half-precision floating-point conversions (`vfwcvt.f.f.v`, `vfncvt.f.f.w`) |
 | **Zvfh**         | Vector half-precision floating-point arithmetic, compares, reductions, moves and conversions at SEW 16 |
+| **Zvfbfmin**     | Vector BF16 conversions to and from single precision (`vfwcvtbf16.f.f.v`, `vfncvtbf16.f.f.w`); enabled by default on vector builds (`FROST_VECTOR_ZVFBFMIN=0` with `FROST_VECTOR_ZVFBFWMA=0` opts out) |
+| **Zvfbfwma**     | Vector BF16 widening fused multiply-accumulate (`vfwmaccbf16.vv`, `vfwmaccbf16.vf`); enabled by default on vector builds (`FROST_VECTOR_ZVFBFWMA=0` opts out) |
 | **Zvbb, Zvkb**   | Vector basic bit-manipulation (`vandn`, `vbrev`, `vbrev8`, `vrev8`, `vclz`, `vctz`, `vcpop`, `vrol`, `vror`, `vwsll`) and its cryptography subset (`Zvkb`) |
 | **Zvbc**         | Vector carry-less multiplication (`vclmul`, `vclmulh`) at SEW 64 |
 | **Zvkned**       | Vector AES encryption/decryption rounds and key schedules (`vaes*`) |
@@ -244,6 +247,7 @@ through the configured VLEN.
 | **Zvkg**         | Vector GCM/GMAC carry-less multiply-accumulate (`vghsh.vv`, `vgmul.vv`) |
 | **Zvkt**         | Data-independent execution latency for the Zvkt vector instructions |
 | **Zvkn, Zvknc, Zvkng** | Vector NIST cryptography suites (`Zvkn` = `Zvkned` + `Zvknhb` + `Zvkb` + `Zvkt`, `Zvknc` = `Zvkn` + `Zvbc`, `Zvkng` = `Zvkn` + `Zvkg`) |
+| **Zvqdotq, Zvdot4a8i** | Vector packed 4x8-bit integer dot products with 32-bit accumulation, SEW 32 (`vdot4a*`, also named `vqdot*`); unratified, with Zvdot4a8i the current draft name |
 | **Zicsr**        | CSR access instructions                        |
 | **Zicntr**       | Base counters (cycle, time, instret)           |
 | **Zihpm**        | Performance counters `hpmcounter3`-`10`, gated by `mcounteren`/`scounteren` |
@@ -252,6 +256,7 @@ through the configured VLEN.
 | **Zbkb**         | Bit manipulation for crypto                    |
 | **Zbc**          | Carry-less multiplication (clmul, clmulh, clmulr) |
 | **Zbkc**         | Carry-less multiplication for crypto (clmul, clmulh) |
+| **Zbkx**         | Crossbar permutations of nibbles and bytes (xperm4, xperm8) |
 | **Zihintpause**  | Pause hint for spin-wait loops                 |
 | **Zihintntl**    | Non-temporal locality hints (`ntl.*`, `c.ntl.*`), retired as no-ops |
 | **Zimop**        | May-be-operations `mop.r.n`/`mop.rr.n`, which write zero to rd |
@@ -275,6 +280,60 @@ through the configured VLEN.
 | **Svvptc**       | A PTE changed from invalid to valid becomes visible to the walker within a bounded time without `sfence.vma`; an access right after the store can still take a page fault and must be retried. Every other translation-affecting change whose new value must be observed needs `sfence.vma` ([details](hw/rtl/cpu_and_mem/cpu/README.md#ordering-page-table-stores)) |
 | **Zic64b, Ziccif, Ziccrse, Ziccamoa, Zicclsm, Za64rs, Zkt, Ssccptr, Sstvecd, Sscounterenw** | RVA22 profile properties: 64-byte cache blocks, instruction fetch, LR/SC, AMOs and misaligned loads and stores in cached memory (performed in hardware by default on the X3 and VCU118), reservation sets of at most 64 bytes, data-independent latency for the Zkt instructions, page-table walks of cached memory, direct-mode `stvec`, and a writable `scounteren` bit for each counter that is not read-only zero |
 | **User Mode**    | U-mode privilege and system calls |
+
+### Profile Strings
+
+With default feature switches, these `-march` strings name the ISA of the X3
+and of the VCU118 `--vector` build with VLEN 256 or 512. The user string holds
+on both, and the supervisor strings hold on the X3. They state what the core
+implements; a [verification target](verif/README.md#non-h-rva23-target) tracks
+their qualification on the X3. Using these profile names without experimental
+switches takes GCC 16 or Clang 20 or later. An older compiler needs the
+extensions spelled out, starting from `rv64imafdcv`, and has to recognize each
+of them.
+
+The defaults include
+[`FROST_ZFBFMIN=1`, `FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1` and `FROST_VECTOR_ZVFH=1`](fpga/README.md#vector-and-floating-point-switches),
+hardware [misaligned access](fpga/README.md#misaligned-accesses) on the VCU118
+and the RTL setting `FROST_VECTOR_DOT4=1` for the packed dot products, which
+no string includes. Disabling `FROST_VECTOR_ZVFH=0` or BF16 switches (disabling
+`FROST_ZFBFMIN=0` or `FROST_VECTOR_ZVFBFMIN=0` on a vector build also requires
+`FROST_VECTOR_ZVFBFWMA=0`) removes the corresponding extensions from the strings
+below.
+
+```text
+# User mode
+-march=rva23u64_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc_zbkx
+
+# Supervisor mode, Clang
+-march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbb_zvbc_zvkng_zvknc_zfhmin_zbc_zbkb_zbkc_zbkx_smaia_ssaia_smstateen_ssstateen_ssnpm_supm_svvptc
+
+# Supervisor mode, GCC
+-march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zbc_zbkb_zbkc_zbkx_smaia_ssaia_smstateen_ssstateen_ssnpm_svvptc
+```
+
+User mode is RVA23U64, which includes V, `Zvfhmin`, `Zvbb`, `Zvkt`, `Zfhmin`,
+`Zfa`, `Zicond`, `Zimop`, `Zcmop`, `Zcb`, `Zawrs`, `Zihintntl` and `Supm`. The
+suffixes add a VLEN of at least 256 bits (`Zvl256b`, which VLEN 256 and 512
+meet), BF16 conversions and widening multiply-accumulate (`Zfbfmin`,
+`Zvfbfmin`, `Zvfbfwma`), vector half-precision arithmetic (`Zvfh`), vector
+carry-less multiplication (`Zvbc`), the `Zvkng` and `Zvknc` cryptography suites
+and scalar `Zbc`, `Zbkb`, `Zbkc` and `Zbkx`.
+
+Supervisor mode builds on RVB23S64 because RVA23S64 requires the hypervisor
+extension, which FROST does not implement. RVB23S64 leaves V, `Zvbb`,
+`Zfhmin`, `Supm`, `Ssnpm` and `Svvptc` optional, so the Clang string names
+them beside the user string's suffixes, with AIA (`Smaia`, `Ssaia`) and state
+enables (`Smstateen`, `Ssstateen`). GCC 16's `rvb23s64` includes `Zfhmin`,
+`Zvbb` and `Supm` beyond the profile and GCC rejects a repeated extension, so
+the GCC string leaves those three out.
+
+RVB23S64 also includes `Svpbmt`, which needs an uncached alias of DDR. The
+VCU118's 2 GiB map has none, so the supervisor strings do not hold there. An
+alias above 4 GiB, which needs a physical address wider than 32 bits, is
+[in progress](ROADMAP.md#single-hart-performance-closure-and-profiles). The X3
+`--no-vector` build and the scalar VCU118 build have no vector unit and meet
+none of the strings.
 
 ### Microarchitecture
 

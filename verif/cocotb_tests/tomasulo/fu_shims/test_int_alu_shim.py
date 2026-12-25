@@ -17,6 +17,7 @@
 The ALU is combinational, so results need no polling loop.
 """
 
+import random
 from typing import Any
 
 import cocotb
@@ -866,3 +867,112 @@ async def test_full_shift_rotate_amount_sweep(dut: Any) -> None:
 async def test_word_shift_rotate_amount_sweep(dut: Any) -> None:
     """Word shifts/rotates ignore amount bit 5 and sign-extend bit 31."""
     await _sweep_shift_rotate_amounts(dut, word=True)
+
+
+# ============================================================================
+# Zbkx: each nibble (XPERM4) or byte (XPERM8) of rs2 selects the element of rs1
+# at that index, and an index past the last element gives zero.
+# ============================================================================
+async def _issue_and_check(
+    iface: IntAluShimInterface,
+    op_name: str,
+    src1: int,
+    src2: int,
+    expected: int,
+    rob_tag: int,
+) -> None:
+    """Issue one register-register op and compare its completion."""
+    iface.drive_issue(
+        valid=True,
+        rob_tag=rob_tag,
+        op=_op(op_name),
+        src1_value=src1,
+        src2_value=src2,
+    )
+    await iface.step()
+    result = iface.read_fu_complete()
+    context = f"{op_name} rs1={src1:#018x} rs2={src2:#018x}"
+    assert result["valid"] is True, context
+    assert result["tag"] == rob_tag, context
+    assert result["value"] == expected, (
+        f"{context}: got {result['value']:#018x}, expected {expected:#018x}"
+    )
+
+
+@cocotb.test()
+async def test_xperm_known_answers(dut: Any) -> None:
+    """XPERM4/XPERM8 identity, reversal, broadcast and out-of-range vectors."""
+    iface = await setup(dut)
+    a = 0x0123_4567_89AB_CDEF
+    cases = (
+        ("XPERM4", a, 0xFEDC_BA98_7654_3210, a),
+        ("XPERM4", a, a, 0xFEDC_BA98_7654_3210),
+        ("XPERM4", a, 0, MASK_XLEN),
+        ("XPERM4", a, 0x1111_1111_1111_1111, 0xEEEE_EEEE_EEEE_EEEE),
+        ("XPERM4", a, MASK_XLEN, 0),
+        ("XPERM8", a, 0x0706_0504_0302_0100, a),
+        ("XPERM8", a, 0x0001_0203_0405_0607, 0xEFCD_AB89_6745_2301),
+        ("XPERM8", a, 0, 0xEFEF_EFEF_EFEF_EFEF),
+        ("XPERM8", a, 0x0808_0808_0808_0808, 0),
+        ("XPERM8", a, MASK_XLEN, 0),
+        ("XPERM8", a, 0x8007_4006_2005_1004, 0x0001_0023_0045_0067),
+        ("XPERM8", a, a, 0xCD00_0000_0000_0000),
+    )
+    for tag, (op_name, src1, src2, expected) in enumerate(cases):
+        await _issue_and_check(iface, op_name, src1, src2, expected, tag)
+    iface.clear_issue()
+
+
+@cocotb.test()
+async def test_xperm_every_index_at_every_position(dut: Any) -> None:
+    """Each output element takes each index value while the others stay put."""
+    iface = await setup(dut)
+    operands = (0x0123_4567_89AB_CDEF, 0xFEDC_BA98_7654_3210)
+    case = 0
+    for op_name, width, identity in (
+        ("XPERM4", 4, 0xFEDC_BA98_7654_3210),
+        ("XPERM8", 8, 0x0706_0504_0302_0100),
+    ):
+        mask = (1 << width) - 1
+        for position in range(64 // width):
+            keep = MASK_XLEN ^ (mask << (position * width))
+            for index in range(1 << width):
+                src2 = (identity & keep) | (index << (position * width))
+                for src1 in operands:
+                    element = 0
+                    if index < 64 // width:
+                        element = (src1 >> (index * width)) & mask
+                    expected = (src1 & keep) | (element << (position * width))
+                    await _issue_and_check(
+                        iface, op_name, src1, src2, expected, case & 0x1F
+                    )
+                    case += 1
+    iface.clear_issue()
+
+
+@cocotb.test()
+async def test_xperm_random_with_neighbors(dut: Any) -> None:
+    """Random XPERM4/XPERM8 interleaved with ops that share the ALU merges."""
+    iface = await setup(dut)
+    models = {
+        "XPERM4": alu_model.xperm4,
+        "XPERM8": alu_model.xperm8,
+        "ORC_B": lambda a, b: alu_model.orc_b(a),
+        "REV8": lambda a, b: alu_model.rev8(a),
+        "XOR": alu_model.xor,
+        "ADD": alu_model.add,
+    }
+    # The permutations come up twice as often as each neighbor.
+    names = (*models, "XPERM4", "XPERM8")
+    for case in range(1500):
+        op_name = random.choice(names)
+        src1 = random.getrandbits(64)
+        # Half the XPERM8 index bytes are in range.
+        src2 = random.getrandbits(64)
+        if op_name == "XPERM8":
+            for byte in range(8):
+                if random.getrandbits(1):
+                    src2 &= MASK_XLEN ^ (0xF8 << (byte * 8))
+        expected = models[op_name](src1, src2)
+        await _issue_and_check(iface, op_name, src1, src2, expected, case & 0x1F)
+    iface.clear_issue()

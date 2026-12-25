@@ -41,6 +41,11 @@
 // accepted beside its load waiting for the load's write while an FP context
 // is live, and the older-store summary held by a store that only the
 // memory unit's posted-store record still holds.
+//
+// With FROST_VEC_SUM_UNIT=1 the contexts release an instruction's sources when
+// it finishes, as they do in that build of the engine. The read/write mask of
+// a finished context is then its write mask in every property above, and a
+// cover reaches a load that replaces a released source beside a pending result.
 module vec_fp_mem_overlap_formal #(
     localparam int unsigned SegW = 1 + riscv_pkg::VmtPpnBits + 14
 ) (
@@ -162,8 +167,10 @@ module vec_fp_mem_overlap_formal #(
   logic [4:0] fp_flags;
   logic [31:0] fp_wr_mask, fp_rw_mask;
 
+  localparam bit Release = vec_pkg::FpSumUnit;
   vec_fp_contexts #(
-      .REGISTERED_HAZARD(1'b1)
+      .REGISTERED_HAZARD(1'b1),
+      .SOURCE_RELEASE(Release)
   ) u_fp_ctx (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -199,14 +206,19 @@ module vec_fp_mem_overlap_formal #(
 
   logic [31:0] fp_wr_union, fp_rw_union;
   logic [31:0] older_rw, older_wr, younger_rw, younger_wr;
+  // The registers each context may still read or write
+  logic [1:0][31:0] held_rw;
+  for (genvar k = 0; k < 2; k++) begin : g_held
+    assign held_rw[k] = Release && u_fp_ctx.finished_q[k] ? u_fp_ctx.wr_q[k] : u_fp_ctx.rw_q[k];
+  end
   always_comb begin
     fp_wr_union = (u_fp_ctx.valid_q[0] ? u_fp_ctx.wr_q[0] : 32'd0) |
         (u_fp_ctx.valid_q[1] ? u_fp_ctx.wr_q[1] : 32'd0);
-    fp_rw_union = (u_fp_ctx.valid_q[0] ? u_fp_ctx.rw_q[0] : 32'd0) |
-        (u_fp_ctx.valid_q[1] ? u_fp_ctx.rw_q[1] : 32'd0);
-    older_rw = u_fp_ctx.head_q ? u_fp_ctx.rw_q[1] : u_fp_ctx.rw_q[0];
+    fp_rw_union = (u_fp_ctx.valid_q[0] ? held_rw[0] : 32'd0) |
+        (u_fp_ctx.valid_q[1] ? held_rw[1] : 32'd0);
+    older_rw = u_fp_ctx.head_q ? held_rw[1] : held_rw[0];
     older_wr = u_fp_ctx.head_q ? u_fp_ctx.wr_q[1] : u_fp_ctx.wr_q[0];
-    younger_rw = u_fp_ctx.head_q ? u_fp_ctx.rw_q[0] : u_fp_ctx.rw_q[1];
+    younger_rw = u_fp_ctx.head_q ? held_rw[0] : held_rw[1];
     younger_wr = u_fp_ctx.head_q ? u_fp_ctx.wr_q[0] : u_fp_ctx.wr_q[1];
   end
 
@@ -438,7 +450,17 @@ module vec_fp_mem_overlap_formal #(
       if (past_valid && !i_rst && u_fp_ctx.valid_q[k]) begin
         p_conflict_equiv :
         assert (u_fp_ctx.conflict_q[k] ==
-            |((e_rw_mask & u_fp_ctx.wr_q[k]) | (e_wr_mask & u_fp_ctx.rw_q[k])));
+            |((e_rw_mask & u_fp_ctx.wr_q[k]) |
+              (Release ? 32'd0 : e_wr_mask & u_fp_ctx.rw_q[k])));
+      end
+    end
+  end
+  if (Release) begin : g_release
+    always_ff @(posedge i_clk) begin
+      if (past_valid && !i_rst) begin
+        c_load_replaces_released_source :
+        cover (vmu_xw_en && u_fp_ctx.valid_q[0] && u_fp_ctx.finished_q[0] &&
+               u_fp_ctx.pending_q[0] != 6'd0 && u_fp_ctx.rw_q[0][vmu_xw_addr]);
       end
     end
   end

@@ -2654,6 +2654,7 @@ def test_default_stages_match_board(board: str, board_apps: list[str]) -> None:
         *(
             [
                 "vec_arith_test",
+                "vec_bf16_test",
                 "vec_crypto_exec_test",
                 "vec_dot4_q4_bench",
                 "vec_ff_test",
@@ -2888,6 +2889,30 @@ def test_unsupported_stage_is_rejected_before_board_access(
     error = capsys.readouterr().err
     assert f"unknown stage(s): {app}\n" in error
     assert app not in error.split("valid stages:", 1)[1]
+
+
+@pytest.mark.parametrize("flags", [[], ["--vector"], ["--vector", "--vlen", "512"]])
+def test_vcu118_has_no_bf16_stage(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+) -> None:
+    """A VCU118 run rejects vec_bf16_test, a vector build's run included."""
+    monkeypatch.setattr(
+        hw.sys, "argv", ["runner", "--board", "vcu118", *flags, "vec_bf16_test"]
+    )
+    monkeypatch.setattr(
+        hw, "serial_holders", lambda *args: pytest.fail("serial preflight started")
+    )
+    monkeypatch.setattr(
+        hw, "linux_root_from_env", lambda: pytest.fail("Linux preflight started")
+    )
+    with pytest.raises(SystemExit) as rejected:
+        hw.main()
+    assert rejected.value.code == 2
+    error = capsys.readouterr().err
+    assert "unknown stage(s): vec_bf16_test\n" in error
+    assert "vec_bf16_test" not in error.split("valid stages:", 1)[1]
 
 
 def test_vcu118_accepts_explicit_bootrom_stage(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -6649,7 +6674,10 @@ def test_vcu118_vector_regression_options(
     scalar_stages = hw.regression_stages("vcu118")
     vector_stages = hw.regression_stages("vcu118", vector=True)
     assert not (set(scalar_stages) & hw.VECTOR_UNIT_APPS)
-    assert hw.VECTOR_UNIT_APPS <= set(vector_stages)
+    # vec_bf16_test is the one vector program that only X3 takes.
+    assert hw.VECTOR_UNIT_APPS - {"vec_bf16_test"} <= set(vector_stages)
+    assert "vec_bf16_test" not in vector_stages
+    assert "vec_bf16_test" in hw.regression_stages("x3")
     assert "vec_state_test" in scalar_stages
     assert "vec_state_test" in vector_stages
     assert hw.resolve_isa_vlenb(REPO_ROOT, "vcu118", None) == 32

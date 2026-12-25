@@ -329,7 +329,10 @@ The fast BTB learns from three prioritized sources selected by
 misprediction recovery (conditional branches, JALRs when `EarlyJalrRecovery` is
 set, and allocated JALs when `EarlyJalRecovery` is set), commit-time
 misprediction recovery (conditional branches, JALs, and JALRs), and correctly
-predicted conditional branches at commit. With `ColdReturnRedirect` set, the
+predicted conditional branches at commit. Only taken updates allocate new fast
+BTB entries; a not-taken update steps an existing matching entry's counter down
+(or invalidates it when the target leaves its 4 GiB region) and leaves another
+branch's entry untouched on a tag miss. With `ColdReturnRedirect` set, the
 third source also installs correctly predicted returns. Whenever the selected
 update comes from the recovery of a JAL or JALR, it also trains the backing BTB.
 Training before retirement is by
@@ -2083,9 +2086,11 @@ schedule's two dependent word pairs, take four fixed cycles.
 element for carry-less multiplication. It captures the first scalar AES key
 group once, including after a restart. Each read carries its destination and
 slice through operand extraction, the arithmetic pipeline and byte-enabled
-writeback. Including the arithmetic input registers, SHA-2 and GHASH take
-five stages. Carry-less multiply shares GHASH's prep and output registers.
-AES takes four stages plus one delay register to align all four results. Two adjacent instructions
+writeback. Because `vec_crypto_exec` already registers the launch operands,
+it instantiates `vec_sha2_group` and `vec_ghash_shared` with `REG_INPUT=0`
+(their standalone default `REG_INPUT=1` keeps an extra input stage), so all
+four integrated arithmetic paths take four stages after launch without an
+extra AES delay register. Two adjacent instructions
 can share the [crypto pipeline](vector/README.md#crypto-groups) when the
 issue queue checks their layout and dependencies. SHA-512 at VLEN 128
 captures both source halves before writing either destination register.
@@ -2236,7 +2241,9 @@ index at the edge that captures each non-final rounded accumulator.
 Ordered and unordered FP32/FP64
 sums and widening sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
 steps within each source snapshot launch every four/five clocks; widening
-prepends exact conversion. See [ordered accumulation](vector/README.md).
+prepends exact conversion. With `FROST_VEC_SUM_UNIT=1` these sums run beside
+the lanes and other FP instructions. See
+[ordered accumulation](vector/README.md).
 Each `vec_fp_lane` shares one
 seven-stage scalar `fp_fma_pipe` among FP16, FP32 and FP64 through `vec_fd_fma`,
 which boxes raw FP32 inputs and strips result boxing. FP16 fields enter at the
@@ -2298,10 +2305,12 @@ which keep the full reservation. All destinations stay reserved through
 the last write. Other integer operations reserve all named registers
 for the duration of execution. Independent `vec_fp_exec` instructions
 can overlap in `vec_fp_contexts` (ordered and iterative FP instructions remain
-exclusive among FP contexts), exporting every live FP context's write and
+exclusive among FP contexts, except for the sums that `FROST_VEC_SUM_UNIT=1`
+runs in their own unit), exporting every live FP context's write and
 read/write masks through `vec_engine` alongside the group pipeline's pending
 write and read reservations so overlapping `vec_vmu` loads and stores preserve
-all RAW, WAW and WAR dependencies.
+all RAW, WAW and WAR dependencies. With that option a context exports its
+read/write mask until it has read its sources, and its write mask after that.
 Element results write only active body bytes, preserving tails and inactive
 elements, and element-at-a-time mask results merge one bit into the previous
 destination byte. The packed mask logical path writes each 64-bit beat whole and
@@ -2399,9 +2408,13 @@ shadow bit for non-pure-pop restores (and gates F0 prediction during a pure-pop
 restore while reading the live stack on the next cycle). The `ras_cached_q`
 flip-flops hold one bit per stack entry, its cached-region membership, in
 lockstep with `u_ras` so `fetch_btb_2w`'s bare-mode tier check stays off
-`u_ras` RAM. On a full flush with a live ROB head, `u_ras_flush_checkpoint`
-restores the head's pointer, valid count, and full return address without
-replaying the discarded head's operation.
+`u_ras` RAM. On a full flush, `u_ras_flush_checkpoint` unconditionally takes
+ownership of RAS recovery (suppressing any stale checkpoint restore or
+call/return replay from a coincident commit-time misprediction) and restores
+either the live ROB head's pre-instruction pointer, valid count, and full
+return address or, when the ROB is empty or a trap squashes a retiring ROB
+head, its commit-tracked 16-entry architectural retired RAS pointer, valid
+count, and top return address without replaying any discarded operation.
 
 ### BTB training order
 

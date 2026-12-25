@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_int_idle_prove]": {
+    "seconds": 6.69,
+    "source": "local-vec-fp-options",
+    "memory_peak_bytes": 339779584
+  }
+}

@@ -366,7 +366,9 @@ def install_programs(
 
     divisor = 3
     dividend = (1 << 62) + 0x122
-    quotient = dividend // divisor
+    final_quotient = dividend
+    for _ in range(div_steps):
+        final_quotient //= divisor
 
     s_prog: list[int] = []
     s_prog += load_imm64(A0, target_va)
@@ -396,18 +398,15 @@ def install_programs(
         s_prog.append(encode_jalr(RA, A3, 0))
         s_prog += load_imm64(A3, VA_CROSS0 + 0xFFE)
 
-    # Gate 63-bit divu chain on warmup completion; run_one_case forces prediction off/not-taken.
+    # Gate chained divu delay on warmup completion (each step divides the prior
+    # quotient by 3 so consecutive dividends differ and never hit the divider
+    # memo cache); run_one_case forces prediction off/not-taken.
     s_prog += load_imm64(T5, divisor)
-    s_prog += load_imm64(S1, quotient)
+    s_prog += load_imm64(S1, final_quotient)
     s_prog += load_imm64(T0, dividend)
-    s_prog.append(encode_add(T4, T4, T0))
-    for step_idx in range(div_steps):
-        if step_idx == 0:
-            s_prog.append(encode_divu(T0, T4, T5))
-        else:
-            s_prog.append(encode_xor(T0, T0, S1))
-            s_prog.append(encode_add(T0, T0, T4))
-            s_prog.append(encode_divu(T0, T0, T5))
+    s_prog.append(encode_add(T0, T4, T0))
+    for _ in range(div_steps):
+        s_prog.append(encode_divu(T0, T0, T5))
     s_prog.append(encode_xor(T0, T0, S1))
 
     branch_point_idx = len(s_prog)

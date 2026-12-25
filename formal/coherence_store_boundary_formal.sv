@@ -1151,7 +1151,6 @@ module coherence_store_boundary_formal #(
       .o_sq_check_size(lq_sq_check_size),
       .i_sq_all_older_addrs_known(sq_sq_all_older_addrs_known),
       .i_sq_forward(sq_sq_forward),
-      .i_sq_commit_pending(commit_store || commit_second_store),
       .o_mem_read_en(lq_mem_read_en),
       .o_mem_addr_valid(lq_mem_addr_valid),
       .o_mem_read_addr(lq_mem_read_addr),

@@ -97,6 +97,17 @@ The executor's `i_valid` is an issue pulse already qualified by `o_ready`, as
 checked by its interface assertion. The FSM selects the prepared or normal
 entry state once for that pulse, including admission beside a final broadcast.
 
+Set `FROST_VEC_SUM_UNIT=1` to run FP32 and FP64 sums in their own unit. The
+default is `0`. With this option a finished producer's context reserves only
+its destination registers, because all its sources have been read. A younger
+FP instruction or a vector load may then write those sources while the sum
+still adds. Integer, group and crypto instructions wait until the FP executor
+is idle, and one that shares the register ports with FP work checks the full
+register masks saved for that work. A same-width sum of one register may also
+take its elements and its seed from a prepared producer's rounded beats. The
+[vector unit notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md) describe this
+option.
+
 The vector issue queue qualifies operand preparation with its VMU hazard mask,
 head validity and issue guard. Once the current single-register producer has
 captured its operands, the executor uses the free read addresses for that

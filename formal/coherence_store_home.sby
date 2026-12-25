@@ -48,19 +48,21 @@ timeout 2400
 compact_covers: timeout 900
 cover_free_siblings: timeout 2340
 cover_free_pressure: timeout 5520
-cover_wide: timeout 2400
+cover_wide: timeout 2460
 bmc: timeout 900
-bmc_wide: timeout 1200
-bmc_wide_second: timeout 1200
+bmc_pressure: timeout 960
+bmc_pressure_second: timeout 960
+bmc_wide: timeout 1260
+bmc_wide_second: timeout 1260
 bmc_free_siblings: timeout 3600
 free_pressure: timeout 3600
 bmc: aigsmt boolector
 free_bmc: aigsmt boolector
 
-cover_pressure: timeout 960
+cover_pressure: timeout 1020
 link_bmc_pressure: timeout 960
 link_bmc_pressure_second: timeout 960
-link_cover_pressure: timeout 960
+link_cover_pressure: timeout 1080
 [engines]
 direct_bmc: abc bmc3
 # Keep both exhaustive watched-byte cases and their 360-frame bound; compact

@@ -1902,9 +1902,7 @@
       "Cache stress": 154,
       "CoreMark": 145,
       "CoreMark-PRO / cjpeg, linear_alg, parser, radix2, sha, zip": 130,
-      "CoreMark-PRO / core": 139,
-      "CoreMark-PRO / loops": 287,
-      "CoreMark-PRO / nnet": 219,
+      "CoreMark-PRO / long": 600,
       "DDR probes and fetch fuzz": 163,
       "DDR walk": 600,
       "DMA, NIC and coherence": 156,
@@ -1916,16 +1914,14 @@
       "Fetch and branch prediction, trap pair": 219,
       "Fetch and branch prediction, probes": 219,
       "Fetch and branch prediction, fuzz": 219,
-      "Full-line stores": 122,
       "ISA, NAPOT and pointer masking": 219,
       "Interrupts": 133,
-      "Load queue slots": 139,
+      "Memory and cache benchmarks": 600,
       "Memory link stage, DDR programs": 175,
       "Memory link stage, full-line stores": 157,
       "Memory link stage, other programs": 141,
       "Memory stress": 156,
       "NIC stress": 156,
-      "Node reuse": 144,
       "OpenSBI cold reset": 129,
       "OpenSBI smoke": 135,
       "OpenSBI smoke, no misaligned hardware": 143,
@@ -1965,8 +1961,7 @@
       "Zicboz": 221,
       "Zicboz clearing benchmark": 110,
       "Zicboz eviction": 136,
-      "Zicboz large cache": 129,
-      "Zicboz pages": 225
+      "Zicboz large cache": 129
     },
     "ddr": {
       "32 KiB L1I": 198,
@@ -1977,24 +1972,20 @@
       "Cache stress": 128,
       "CoreMark": 129,
       "CoreMark-PRO / cjpeg, linear_alg, parser, radix2, sha, zip": 331,
-      "CoreMark-PRO / core": 161,
-      "CoreMark-PRO / loops": 140,
-      "CoreMark-PRO / nnet": 126,
+      "CoreMark-PRO / long": 600,
       "DMA, NIC and coherence": 163,
       "Debug and UART": 145,
       "Debug and UART, OpenOCD and GDB": 145,
       "Debug program buffer": 700,
       "FP load squash": 159,
       "Fetch and branch prediction": 130,
-      "Full-line stores": 123,
       "ISA, NAPOT and pointer masking": 130,
       "Interrupts": 178,
-      "Load queue slots": 130,
+      "Memory and cache benchmarks": 600,
       "Memory link stage, full-line stores": 137,
       "Memory link stage, other programs": 113,
       "Memory stress": 134,
       "NIC stress": 134,
-      "Node reuse": 137,
       "Privilege and MMU": 157,
       "RVA23 privilege properties": 600,
       "Runtime and other": 130,
@@ -2006,8 +1997,7 @@
       "Vector programs, CSR ordering": 150,
       "Vector programs, memory and strides": 150,
       "Zicboz": 152,
-      "Zicboz eviction": 136,
-      "Zicboz pages": 154
+      "Zicboz eviction": 136
     }
   },
   "capped_plan_seconds": {
@@ -2277,40 +2267,40 @@
       "build_allowance_seconds": 234
     },
     {
-      "base_commit": "1ed4acec5d91f3232cf98dd7a8b0e7dbec83d2ef",
+      "base_commit": "0fad8a4a6c27ac727e6f0eea8426e6ca46775e67",
       "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
       "test_source_sha256": {
-        "sw/apps/vec_dot4_test/main.c": "b9047c52df5f290a579123f55d060a53b422c0ffe71752acb7fa01a43cd0e7c9"
+        "sw/apps/vec_dot4_test/main.c": "2d88f99e4507f463865576d3ec95631838b056c50a81b79088098084f687bd0d"
       },
       "description": "Two BRAM boots with DOT_DISABLED=1 and FROST_VECTOR_DOT4=0. The BRAM key identifies the matrix axis. The clean build and run used four compiler jobs, one simulation thread and seed 1337, with coverage and compiler caching disabled. Peak bytes are the maximum of cgroup memory.current sampled every 100 ms. Cycles count the longest boot.",
       "program": "vec_dot4_disabled_v256",
       "measured_seconds": {
-        "bram": 247.196
+        "bram": 181.522
       },
       "measured_cycles": {
-        "bram": 4730
+        "bram": 6601
       },
       "clean_peak_bytes": {
-        "bram": 4613021696
+        "bram": 4370006016
       },
       "allowance_multiplier": 2.2
     },
     {
-      "base_commit": "1ed4acec5d91f3232cf98dd7a8b0e7dbec83d2ef",
+      "base_commit": "0fad8a4a6c27ac727e6f0eea8426e6ca46775e67",
       "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
       "test_source_sha256": {
-        "sw/apps/vec_dot4_test/main.c": "b9047c52df5f290a579123f55d060a53b422c0ffe71752acb7fa01a43cd0e7c9"
+        "sw/apps/vec_dot4_test/main.c": "2d88f99e4507f463865576d3ec95631838b056c50a81b79088098084f687bd0d"
       },
       "description": "One cached DDR boot with DOT_DISABLED=0. The BRAM key identifies the matrix axis. The clean build and run used four compiler jobs, one simulation thread and seed 1337, with coverage and compiler caching disabled. Peak bytes are the maximum of cgroup memory.current sampled every 100 ms. Cycles count the longest boot.",
       "program": "vec_dot4_v256",
       "measured_seconds": {
-        "bram": 565.924
+        "bram": 354.969
       },
       "measured_cycles": {
-        "bram": 769031
+        "bram": 467847
       },
       "clean_peak_bytes": {
-        "bram": 4559032320
+        "bram": 4357316608
       },
       "allowance_multiplier": 2.2
     },
@@ -2426,6 +2416,8 @@
     "RVA23 privilege properties": "The programs use job-seeded DDR settings in ordinary CI. The rva23_u_exec allowances retain at least 2.2 times the largest measured build and run costs, including signature and retirement checks. Each 3000-second allowance for the privilege and VM programs is at least 2.2 times the longest measured case plus a full simulator build from the five-latency/jitter-31/reorder-1 qualification and the independent job-seed runs. Four workers, 1.15 serial scaling and 600 seconds setup project 6695 BRAM and 6378 DDR seconds. For rva23_u_state, rva23_u_mem and rva23_u_edge, charge 234 seconds of cold build and setup from the DDR state run plus the slowest rounded-up run with a reused simulator per tier. For parcel_publish_16_32, local_measurements records the cold-build wall times (393 seconds in BRAM and 300 seconds in DDR) alongside the 234-second build allowance. For walk_epoch_cross, local_measurements records the cold-build wall times (327 seconds in BRAM and 272 in DDR) alongside the same 234-second build allowance. For rva23_dma_progress, local_measurements records the cold-build wall times (275 seconds in BRAM and 231 seconds in DDR) and the longest boot (77922 and 75698 cycles) with a 200-second build allowance. The allowances of 1100 and 1000 seconds are 4.0 and 4.3 times those wall times. For operand_retirement, local_measurements records the cold-build wall times (380 seconds in BRAM and 294 seconds in DDR) alongside the 234-second build allowance. The serial baseline and four-worker sweeps cover three job seeds and latencies 38, 40, 44, 80 and 160 with jitter 31 and reordering. Both wall and per-boot cycle limits retain at least 2.2 times these measurements.",
     "Vector crypto interrupts": "Split across VLEN=128/256 and disjoint SHA-512 (0x038) vs AES+SHA-256 (0x1c7) case masks so four workers execute all four slices concurrently on one 4-vCPU runner (peak cgroup RAM 7.51 GiB). Local Verilator builds for the two VLEN configurations are serialized across workers using all four cores and charged in job_overhead_seconds (2452s BRAM with coverage, 1230s DDR without coverage); per-case seconds retain 2.2x the measured 4-worker simulation wall time.",
     "Vector programs": "The BRAM row charges 2.2 times each complete local dot run. The enabled case shares the VLEN 256 model. Reserve another 1226 seconds for the serialized coverage build with dot instructions disabled, half the two-build vector crypto allowance, plus 43 seconds for seven startup seeds and three controls.",
+    "Memory and cache benchmarks": "Packs lq_stale_slot_probe, cbo_zero_pages, full_line_test and node_reuse_test onto four workers sharing the default coverage-off frost simulator build, with 600 seconds reserved for setup and 69 startup samples per DDR-timing configuration.",
+    "CoreMark-PRO / long": "Packs coremark_pro_core, coremark_pro_loops and coremark_pro_nnet onto three workers sharing the default coverage-off frost simulator build, with 600 seconds reserved for setup and submodule fetch; both tiers fit within the default 240-minute job timeout.",
     "parallel_execution": "Multi-case real-program shards run up to four workers concurrently via tests/ci_parallel.py. Cases not directly measured under 4-worker load are scaled by 1.15x (calibrated from the 0.864x pure-simulation ratio measured on four concurrent Verilator processes in a 4-CPU/15 GiB container). OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode main() accounts for 97.0% of total simulation time (744.8s of 767.7s; all eight test sections combined take 22.9s)."
   },
   "measured_vector_seconds": {
@@ -2476,9 +2468,7 @@
       "Cache stress": 1140,
       "CoreMark": 858,
       "CoreMark-PRO / cjpeg, linear_alg, parser, radix2, sha, zip": 1527,
-      "CoreMark-PRO / core": 3222,
-      "CoreMark-PRO / loops": 4432,
-      "CoreMark-PRO / nnet": 2953,
+      "CoreMark-PRO / long": 5366,
       "DDR probes and fetch fuzz": 999,
       "DDR walk": 1200,
       "DMA, NIC and coherence": 2493,
@@ -2490,16 +2480,14 @@
       "Fetch and branch prediction, trap pair": 3849,
       "Fetch and branch prediction, probes": 2072,
       "Fetch and branch prediction, fuzz": 911,
-      "Full-line stores": 3110,
       "ISA, NAPOT and pointer masking": 2658,
       "Interrupts": 2145,
-      "Load queue slots": 2575,
+      "Memory and cache benchmarks": 4036,
       "Memory link stage, DDR programs": 1000,
       "Memory link stage, full-line stores": 3498,
       "Memory link stage, other programs": 3840,
       "Memory stress": 2681,
       "NIC stress": 2061,
-      "Node reuse": 2672,
       "OpenSBI cold reset": 2283,
       "OpenSBI smoke": 10107,
       "OpenSBI smoke, no misaligned hardware": 10058,
@@ -2539,8 +2527,7 @@
       "Zicboz": 828,
       "Zicboz clearing benchmark": 6409,
       "Zicboz eviction": 2442,
-      "Zicboz large cache": 5918,
-      "Zicboz pages": 2384
+      "Zicboz large cache": 5918
     },
     "ddr": {
       "32 KiB L1I": 741,
@@ -2551,24 +2538,20 @@
       "Cache stress": 980,
       "CoreMark": 1137,
       "CoreMark-PRO / cjpeg, linear_alg, parser, radix2, sha, zip": 1537,
-      "CoreMark-PRO / core": 4138,
-      "CoreMark-PRO / loops": 4527,
-      "CoreMark-PRO / nnet": 2860,
+      "CoreMark-PRO / long": 5645,
       "DMA, NIC and coherence": 1955,
       "Debug and UART": 2149,
       "Debug and UART, OpenOCD and GDB": 1485,
       "Debug program buffer": 2310,
       "FP load squash": 302,
       "Fetch and branch prediction": 792,
-      "Full-line stores": 1824,
       "ISA, NAPOT and pointer masking": 913,
       "Interrupts": 2026,
-      "Load queue slots": 3016,
+      "Memory and cache benchmarks": 3918,
       "Memory link stage, full-line stores": 2106,
       "Memory link stage, other programs": 2956,
       "Memory stress": 1039,
       "NIC stress": 851,
-      "Node reuse": 1585,
       "Privilege and MMU": 2858,
       "RVA23 privilege properties": 6378,
       "Runtime and other": 973,
@@ -2580,8 +2563,7 @@
       "Vector programs, CSR ordering": 1950,
       "Vector programs, memory and strides": 2026,
       "Zicboz": 699,
-      "Zicboz eviction": 1029,
-      "Zicboz pages": 1375
+      "Zicboz eviction": 1029
     }
   }
 }

@@ -15,7 +15,9 @@
  */
 
 module bf16_off_equiv #(
-    parameter bit REGISTERED = 1
+    parameter bit REGISTERED = 1,
+    // Pair the registers of both copies, for the induction tasks.
+    parameter bit INDUCTION  = 0
 ) (
     input logic i_clk,
     i_rst,
@@ -86,6 +88,9 @@ module bf16_off_equiv #(
       (Zfbfmin && VectorZvfbfwma && (i_insn & 32'hfc00307f) == 32'hec001057));
   wire new_scalar = Zfbfmin && ((i_insn & 32'hfff0007f) == 32'h40600053 ||
       (i_insn & 32'hfff0007f) == 32'h44800053) && i_insn[14:12] != 5 && i_insn[14:12] != 6;
+  // XPERM4 and XPERM8 are integer operations that the frozen decoder rejects.
+  wire new_xperm = (i_insn & 32'hfe00707f) == 32'h28002033 ||
+      (i_insn & 32'hfe00707f) == 32'h28004033;
   from_id_to_ex_t packet;
   always_comb begin
     packet = '0;
@@ -95,9 +100,16 @@ module bf16_off_equiv #(
     packet.is_fetch_fault = fetch;
     if (!past_valid) assume (i_rst);
     if (offer || i_prepare || start) assume (!(new_vector || new_scalar));
+    // The FP engine starts only for FP operations.
+    if (start) assume (!new_xperm);
     if (!new_vector && !new_scalar) begin
-      assert (bad == original_bad);
-      if (!bad || !Zfbfmin) assert (op == original_op);
+      if (new_xperm) begin
+        assert (original_bad && !bad);
+        assert (op == (i_insn[14] ? XPERM8 : XPERM4));
+      end else begin
+        assert (bad == original_bad);
+        if (!bad || !Zfbfmin) assert (op == original_op);
+      end
       assert (vector_fp_ok(i_insn) == baseline_rules::vector_fp_ok(i_insn));
       assert (geometry_bad == original_geometry_bad);
       assert (vector_arith_illegal(
@@ -245,6 +257,9 @@ module bf16_off_equiv #(
       cover (i_rst && gold.tag_count_q != 0);
       if (!VectorZvfbfmin) cover (i_valid && i_insn == 32'h4a2e90d7 && bad);
     end
+  end
+  if (INDUCTION) begin : g_induction
+    `include "bf16_off_state.svh"
   end
 endmodule
 

@@ -12,7 +12,7 @@
 .noshrink
 # Setup constants, shared Sv39 tables in DDR, and backing pages
 .4byte 0x10000093 # addi x1, x0, 256
-.4byte 0x00100113 # addi x2, x0, 1
+.4byte 0x00300113 # addi x2, x0, 3
 .4byte 0x000021b7 # lui x3, 0x2
 .4byte 0x8001819b # addiw x3, x3, -2048
 .4byte 0x00001237 # lui x4, 0x1
@@ -171,10 +171,25 @@
 .4byte 0x00053b83 # ld x23, 0(x10) (ordered ASID 1: must be D_B)
 # 1b. Delayed-data PTE store PA_B -> PA_C with SFENCE.VMA (va, x0)
 .4byte 0x000489b3 # add x19, x9, x0
-.4byte 0x0229d9b3 # divu x19, x19, x2
-.4byte 0x0229d9b3 # divu x19, x19, x2
-.4byte 0x0229d9b3 # divu x19, x19, x2
-.4byte 0x0229d9b3 # divu x19, x19, x2
+.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x68df8f93 # addi x31, x31, 1677
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x01f9c9b3 # xor x19, x19, x31
+.4byte 0xfff00f93 # addi x31, x0, -1
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01f9c9b3 # xor x19, x19, x31 (restore original value with 152-step /3 dependency)
 .4byte 0x0132bc23 # sd x19, 24(x5) (delayed PTE store: l0_a[3] <- PA_C)
 .4byte 0x12050073 # sfence.vma x10, x0 (va, all ASIDs)
 .4byte 0x00053c03 # ld x24, 0(x10) (ordered ASID 1: must be D_C)
@@ -200,10 +215,25 @@
 .4byte 0x00053b03 # ld x22, 0(x10) (ordered ASID 1: must be D_B)
 # 2b. Delayed-data PTE store PA_B -> PA_C with full Svinval (va, x0)
 .4byte 0x000489b3 # add x19, x9, x0
-.4byte 0x0229d9b3 # divu x19, x19, x2
-.4byte 0x0229d9b3 # divu x19, x19, x2
-.4byte 0x0229d9b3 # divu x19, x19, x2
-.4byte 0x0229d9b3 # divu x19, x19, x2
+.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x68df8f93 # addi x31, x31, 1677
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x01f9c9b3 # xor x19, x19, x31
+.4byte 0xfff00f93 # addi x31, x0, -1
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01f9c9b3 # xor x19, x19, x31 (restore original value with 152-step /3 dependency)
 .4byte 0x0132bc23 # sd x19, 24(x5) (delayed PTE store: l0_a[3] <- PA_C)
 .4byte 0x18000073 # sfence.w.inval
 .4byte 0x16050073 # sinval.vma x10, x0 (va, all ASIDs)
@@ -289,10 +319,25 @@
 .4byte 0x00053b03 # ld x22, 0(x10) (ordered load after fence: must be D_B)
 # 5b. Unordered leaf remap PA_B -> PA_A with delayed PTE store and only sfence.w.inval
 .4byte 0x000389b3 # add x19, x7, x0
-.4byte 0x0229d9b3 # divu x19, x19, x2
-.4byte 0x0229d9b3 # divu x19, x19, x2
-.4byte 0x0229d9b3 # divu x19, x19, x2
-.4byte 0x0229d9b3 # divu x19, x19, x2
+.4byte 0x00200f93 # addi x31, x0, 2 (delay chain: load Q5 = floor((2^64-1)/243) into x31)
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x0dbf8f93 # addi x31, x31, 219
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x105f8f93 # addi x31, x31, 261
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x223f8f93 # addi x31, x31, 547
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x68df8f93 # addi x31, x31, 1677
+.4byte 0x00bf9f93 # slli x31, x31, 11
+.4byte 0x159f8f93 # addi x31, x31, 345
+.4byte 0x01f9c9b3 # xor x19, x19, x31
+.4byte 0xfff00f93 # addi x31, x0, -1
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x022fdfb3 # divu x31, x31, x2
+.4byte 0x01f9c9b3 # xor x19, x19, x31 (restore original value with 152-step /3 dependency)
 .4byte 0x0132bc23 # sd x19, 24(x5) (unordered delayed PTE store: l0_a[3] <- PA_A)
 .4byte 0x18000073 # sfence.w.inval
 .4byte 0x00053003 # ld x0, 0(x10) (unordered load +0 -> x0 (incomplete Svinval: old PA_B or new PA_A legal))

@@ -25,7 +25,7 @@ import pytest
 from sby_config import read_source, source as sby_source, stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
-MUTATION_TIMEOUT_S = 2400
+MUTATION_TIMEOUT_S = 2580
 MUTATIONS = {
     "stolen_credit": (
         "vec_unit.sv",

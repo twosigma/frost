@@ -17,8 +17,8 @@ chparam -set WIDTH 64 divider
 hierarchy -top divider
 script free_undefined.ys
 prep -top divider
-select -assert-count 16 t:$check r:FLAVOR=assert %i
-select -assert-count 12 t:$check r:FLAVOR=cover %i
+select -assert-count 21 t:$check r:FLAVOR=assert %i
+select -assert-count 21 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

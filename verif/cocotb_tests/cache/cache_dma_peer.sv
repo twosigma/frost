@@ -213,7 +213,6 @@ module cache_dma_peer (
       .i_coherent_atomic_protected(1'b1),
       .i_sq_all_older_addrs_known(1'b1),
       .i_sq_forward('0),
-      .i_sq_commit_pending(1'b0),
       .i_sq_empty(i_sq_committed_empty),
       .i_sq_committed_empty,
       .o_mem_read_en,

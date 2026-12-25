@@ -17,9 +17,15 @@
 // A registered queue head and an arbitrary successor on either input.
 // Commands use real m4 descriptors, including legal narrowing and widening
 // aliases. No return, completion, scheduling or data assumption is needed.
+//
+// With WATCH the register file holds one 32-bit word at an arbitrary place and
+// the mask bits in v0. A read returns arbitrary data everywhere else, and the
+// operand checks apply to the elements whose source is the watched word. The
+// place is arbitrary and fixed for a trace, so the checks cover every element.
 module bf16_walk #(
     parameter bit OWNERS   = 0,
-    parameter bit REG_DATA = 1
+    parameter bit REG_DATA = 1,
+    parameter bit WATCH    = 0
 ) (
     input logic clk,
     rst,
@@ -29,7 +35,11 @@ module bf16_walk #(
     input logic [6:0] length,
     input logic [5:0] start,
     input logic [63:0] scalar,
-    input logic [2:0] mode
+    input logic [2:0] mode,
+    // Read only with WATCH.
+    input logic [4:0] any_row,
+    input logic [2:0] any_word,
+    input logic [3:0][255:0] any_read
 );
   typedef struct packed {
     logic [31:0] insn, rw, wr;
@@ -39,7 +49,7 @@ module bf16_walk #(
   } command_t;
   command_t candidate, head, active;
   logic past_valid = 0;
-  logic pending, ready, accept, refill, idle, flags_valid;
+  logic pending, ready, accept, legal, refill, idle, flags_valid;
   logic [31:0] wr, rw;
   logic [4:0] flags;
   logic [3:0][4:0] addresses;
@@ -51,26 +61,32 @@ module bf16_walk #(
   logic [255:0] write_mask;
   typedef logic [31:0][255:0] image_t;
   image_t memory, updated, old;
+  // The watched place, its word and the mask bits, now and at acceptance.
+  logic [4:0] watch_row, row_q;
+  logic [2:0] watch_word, word_place_q;
+  logic [31:0] word_q, word_now, word_next, old_word;
+  logic [63:0] mask_q, mask_next, old_mask;
+  logic [3:0][255:0] watched_read;
   wire narrow = word[31:26] == 18 && word[19:15] == 29;
   wire vv = word[31:26] == 59 && word[14:12] == 1;
   wire [4:0] d = word[11:7], a = word[24:20], b = word[19:15];
   wire [31:0] dst = (narrow ? 32'hf : 32'hff) << d;
   wire [31:0] src = (narrow ? 32'hff : 32'hf) << a;
   wire [31:0] rhs = vv ? 32'hf << b : '0;
-  assign accept = pending && ready && !rst;
-  assign refill = offer && (!pending || accept) && !rst;
+  // The first clock is a reset, and only a legal command enters the queue.
+  // Both are built into the harness, so the safety tasks have no assumption.
+  // The covers assume that their driver offers only legal commands. That keeps
+  // the control of a trace constant, and the search short.
+  wire reset = rst || !past_valid;
+  assign accept = pending && ready && !reset;
+  assign refill = offer && (legal || !WATCH) && (!pending || accept) && !reset;
   always_comb begin
-    if (!past_valid) assume (rst);
-    if (refill) begin
-      assume (length <= 64 && mode < 5);
-      assume (word[6:0] == 7'h57 &&
-          ((word[31:26] == 18 && word[14:12] == 1 && (b == 13 || b == 29)) ||
-           (word[31:26] == 59 && (vv || word[14:12] == 5))));
-      assume (!(|d[1:0]) && !(|a[1:0]) && (narrow ? !a[2] : !d[2]));
-      assume (!vv || (!(|b[1:0]) && !(|(rhs & dst))));
-      assume (word[25] || !(dst[0] || src[0] || rhs[0]));
-      assume (!(|(src & dst)) || (word[31:26] == 18 && (narrow ? d == a : a == d + 4)));
-    end
+    legal = length <= 64 && mode < 5 && word[6:0] == 7'h57 &&
+        ((word[31:26] == 18 && word[14:12] == 1 && (b == 13 || b == 29)) ||
+         (word[31:26] == 59 && (vv || word[14:12] == 5))) &&
+        !(|d[1:0]) && !(|a[1:0]) && (narrow ? !a[2] : !d[2]) &&
+        (!vv || (!(|b[1:0]) && !(|(rhs & dst)))) && (word[25] || !(dst[0] || src[0] || rhs[0])) &&
+        (!(|(src & dst)) || (word[31:26] == 18 && (narrow ? d == a : a == d + 4)));
     candidate = {
       word, dst | src | rhs | 32'(!word[25]), dst, 16'(length), 16'(start), scalar, mode
     };
@@ -79,19 +95,44 @@ module bf16_walk #(
     // each byte would cascade 32 shifts of the entire register image.
     for (int i = 0; i < 32; i++) write_mask[8*i+:8] = {8{be[i]}};
     for (int r = 0; r < 32; r++) begin
-      if (we && addr == 5'(r)) updated[r] = (memory[r] & ~write_mask) | (data & write_mask);
+      if (!WATCH && we && addr == 5'(r))
+        updated[r] = (memory[r] & ~write_mask) | (data & write_mask);
+    end
+    // Free in the first clock, and then held.
+    watch_row = past_valid ? row_q : any_row;
+    watch_word = past_valid ? word_place_q : any_word;
+    // A watched mask word starts as that part of the mask bits.
+    word_now   = !past_valid && watch_row == 0 && watch_word < 2 ?
+        mask_q[32*watch_word[0]+:32] : word_q;
+    word_next = word_now;
+    mask_next = mask_q;
+    if (we && addr == watch_row)
+      word_next = (word_now & ~write_mask[32*watch_word+:32]) |
+          (data[32*watch_word+:32] & write_mask[32*watch_word+:32]);
+    if (we && addr == 0) mask_next = (mask_q & ~write_mask[63:0]) | (data[63:0] & write_mask[63:0]);
+    for (int i = 0; i < 4; i++) begin
+      watched_read[i] = any_read[i];
+      if (addresses[i] == 0) watched_read[i][63:0] = mask_q;
+      if (addresses[i] == watch_row) watched_read[i][32*watch_word+:32] = word_now;
     end
   end
   always_ff @(posedge clk) begin
     past_valid <= 1;
-    pending <= !rst && (refill || (pending && !accept));
+    pending <= !reset && (refill || (pending && !accept));
     if (refill) head <= candidate;
+    if (!WATCH && refill) assume (legal);
     // The physical array is unreset, reads precede same-edge writes.
-    memory <= updated;
-    for (int i = 0; i < 4; i++) read1[i] <= memory[addresses[i]];
+    memory <= WATCH ? '0 : updated;
+    word_q <= word_next;
+    mask_q <= mask_next;
+    row_q <= watch_row;
+    word_place_q <= watch_word;
+    for (int i = 0; i < 4; i++) read1[i] <= WATCH ? watched_read[i] : memory[addresses[i]];
     read2 <= read1;
     if (accept) begin
-      old <= updated;
+      old <= WATCH ? '0 : updated;
+      old_word <= word_next;
+      old_mask <= mask_next;
       active <= head;
     end
   end
@@ -101,7 +142,7 @@ module bf16_walk #(
       .REGISTERED_HAZARD(OWNERS)
   ) dut (
       .i_clk(clk),
-      .i_rst(rst),
+      .i_rst(reset),
       .i_valid(accept),
       .i_prepare(pending),
       .i_overlap(1'b1),
@@ -141,6 +182,7 @@ module bf16_walk #(
   logic [1:0] live;
   logic [1:0][31:0] av, cv;
   logic [1:0][15:0] bv;
+  logic [1:0] known_a, known_b, known_c;  // the source is watched, or every one is
   typedef struct packed {
     logic [1:0] lanes;
     logic slot;
@@ -166,14 +208,27 @@ module bf16_walk #(
     launch.slot = dut.context_q;
     returned = pipe[8];
     for (int l = 0; l < 2; l++) begin
-      int i, offset;
-      i = int'(index) + l;
-      offset = ((int'(index) + l) * (is_n ? 2 : 4)) % 32;
-      live[l] = i >= int'(active.first) && i < int'(active.vl) && (active.insn[25] || old[0][i]);
-      av[l] = is_n ? old[int'(va)+i/8][32*(i%8)+:32] : {16'd0, old[int'(va)+i/16][16*(i%16)+:16]};
-      bv[l] = is_vf ? ((&active.fs[63:16]) ? active.fs[15:0] : 16'h7fc0) :
-          old[int'(vb)+i/16][16*(i%16)+:16];
-      cv[l] = old[int'(vd)+i/8][32*(i%8)+:32];
+      logic [15:0] i;
+      logic [ 4:0] offset;
+      i = index + 16'(l);
+      offset = is_n ? 5'(i << 1) : 5'(i << 2);
+      live[l] = i >= active.first && i < active.vl &&
+          (active.insn[25] || (WATCH ? old_mask[i%64] : old[0][i]));
+      known_a[l] = !WATCH || (is_n ? watch_row == va + 5'(i / 8) && watch_word == 3'(i % 8) :
+                                     watch_row == va + 5'(i / 16) && watch_word == 3'(i % 16 / 2));
+      known_b[l] = !WATCH || is_vf ||
+          (watch_row == vb + 5'(i / 16) && watch_word == 3'(i % 16 / 2));
+      known_c[l] = !WATCH || (watch_row == vd + 5'(i / 8) && watch_word == 3'(i % 8));
+      if (WATCH) begin
+        av[l] = is_n ? old_word : {16'd0, old_word[16*(i%2)+:16]};
+        bv[l] = old_word[16*(i%2)+:16];
+        cv[l] = old_word;
+      end else begin
+        av[l] = is_n ? old[int'(va)+i/8][32*(i%8)+:32] : {16'd0, old[int'(va)+i/16][16*(i%16)+:16]};
+        bv[l] = old[int'(vb)+i/16][16*(i%16)+:16];
+        cv[l] = old[int'(vd)+i/8][32*(i%8)+:32];
+      end
+      if (is_vf) bv[l] = (&active.fs[63:16]) ? active.fs[15:0] : 16'h7fc0;
       launch.lanes[l] = advance && live[l];
       if (launch.lanes[l]) launch.enables |= (is_n ? 32'h3 : 32'hf) << offset;
       if (pipe[8].lanes[l]) returned.raised |= dut.lane_exceptions[l];
@@ -181,14 +236,20 @@ module bf16_walk #(
     // The arithmetic proofs check the data at return. Independently
     // reconstruct the byte order by scattering enabled bytes into W0.
     begin
-      int first_byte, width;
-      width = $countones(pipe[8].enables) == (pipe[8].lanes == 3 ? 4 : 2) ? 2 : 4;
+      logic [5:0] first_byte;
+      logic half, lane;
+      // Two or four bytes for each element.
+      half = $countones(pipe[8].enables) == (pipe[8].lanes == 3 ? 4 : 2);
       first_byte = 0;
-      for (int k = 31; k >= 0; k--) if (pipe[8].enables[k]) first_byte = k;
-      if (!pipe[8].lanes[0]) first_byte -= width;
+      lane = 1'b0;
+      for (int k = 31; k >= 0; k--) if (pipe[8].enables[k]) first_byte = 6'(k);
+      if (!pipe[8].lanes[0]) first_byte -= half ? 6'd2 : 6'd4;
       for (int k = 0; k < 32; k++)
-      if (pipe[8].enables[k])
-        returned.bytes_out[8*k+:8] = dut.lane_results[k-first_byte>=width][8*(k%width)+:8];
+      if (pipe[8].enables[k]) begin
+        lane = 6'(k) - first_byte >= (half ? 6'd2 : 6'd4);
+        returned.bytes_out[8*k+:8] = half ? dut.lane_results[lane][8*(k%2)+:8] :
+                                            dut.lane_results[lane][8*(k%4)+:8];
+      end
     end
     inflight = 0;
     debt = '0;
@@ -201,7 +262,7 @@ module bf16_walk #(
   always_ff @(posedge clk) begin
     if (accept) index <= head.first & 16'hfffe;
     else if (advance) index <= index + 2;
-    if (rst) begin
+    if (reset) begin
       front <= 0;
       back  <= 0;
       for (int t = 0; t < 11; t++) pipe[t] <= '0;
@@ -236,16 +297,15 @@ module bf16_walk #(
         assert (!(dut.lane_neg_prod_q || dut.lane_neg_add_q || dut.swap_ab_q || dut.dest_a_q));
         for (int l = 0; l < 2; l++)
         if (live[l]) begin
-          assert (dut.stream_a[l] == (is_mac ? {32'd0, av[l][15:0], 16'd0} : 64'(av[l])));
-          if (is_mac) begin
-            assert (dut.stream_b[l] == {32'd0, bv[l], 16'd0});
-            assert (dut.stream_c_q[l] == 64'(cv[l]));
-          end
+          if (known_a[l])
+            assert (dut.stream_a[l] == (is_mac ? {32'd0, av[l][15:0], 16'd0} : 64'(av[l])));
+          if (is_mac && known_b[l]) assert (dut.stream_b[l] == {32'd0, bv[l], 16'd0});
+          if (is_mac && known_c[l]) assert (dut.stream_c_q[l] == 64'(cv[l]));
         end
       end
       if (dut.producer_finish) assert ((advance && last) || active.first >= active.vl);
       if (accept) assert (!dut.prefetch_ready && !dut.incoming_forward);
-      if (!$past(rst)) begin
+      if (!$past(reset)) begin
         if ($past(walking && dut.stall_beat))
           assert (walking && $stable(
               dut.regs_q
@@ -270,7 +330,7 @@ module bf16_walk #(
       cover (dut.producer_finish && active.vl == 64 && is_n && va == vd);
       cover (dut.producer_finish && active.vl == 64 && !is_mac && va == vd + 4);
       cover (fire && back == 31 && return_due);
-      cover (rst && return_due && we);
+      cover (reset && return_due && we);
       if (riscv_pkg::VectorBf16Rolling && REG_DATA) begin
 `ifdef BF16_WALK_STRESS
         cover (dut.bf_roll_take && $past(walking && dut.stall_beat));
@@ -311,7 +371,7 @@ module bf16_walk #(
     end
   end
   always_ff @(posedge clk) begin
-    if (rst) begin
+    if (reset) begin
       occupied <= 0;
       finished <= 0;
       oldest <= 0;
@@ -353,13 +413,17 @@ module bf16_walk #(
         end else assert (debt[k] == 0);
       end
       if (OWNERS) begin
-        cover (&occupied && completion && accept && we && !rst);
+        cover (&occupied && completion && accept && we && !reset);
         cover (flags_valid && &occupied && !idle);
         cover (pending && blocked && dut.state == 0 && |(head.wr & rw));
-        cover (accept && refill && source_b && we && !rst);
+        cover (accept && refill && source_b && we && !reset);
         cover (fire && back == 0 && front != 0);
       end
     end
+  end
+
+  if (WATCH) begin : g_state
+    `include "bf16_walk_state.svh"
   end
 endmodule
 
@@ -450,6 +514,9 @@ module bf16_walk_cover #(
       .length(length),
       .start(choice == 6 ? 6'd7 : 6'd0),
       .scalar(64'hffffffffffff7f81),
-      .mode(3'd0)
+      .mode(3'd0),
+      .any_row('0),
+      .any_word('0),
+      .any_read('0)
   );
 endmodule

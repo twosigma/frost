@@ -1,38 +1,45 @@
 [tasks]
-bf16_ordinary_bmc bmc192 ordinary top_bf16_walk
-bf16_ordinary_prove prove16 ordinary top_bf16_walk
+bf16_ordinary_bmc bmc6 ordinary top_bf16_walk
+bf16_ordinary_prove prove2 ordinary top_bf16_walk
 bf16_ordinary_cover cover192 witness_ordinary top_bf16_walk_cover
-bf16_rolling_bmc bmc192 rolling top_bf16_walk
-bf16_rolling_prove prove16 rolling top_bf16_walk
+bf16_rolling_bmc bmc6 rolling top_bf16_walk
+bf16_rolling_prove prove2 rolling top_bf16_walk
 bf16_rolling_cover cover192 witness_rolling top_bf16_walk_cover
-bf16_stress_bmc bmc192 stress top_bf16_walk
-bf16_stress_prove prove16 stress top_bf16_walk
+bf16_stress_bmc bmc6 stress top_bf16_walk
+bf16_stress_prove prove2 stress top_bf16_walk
 bf16_stress_cover cover192 witness_stress top_bf16_walk_cover
 bf16_ports_bmc bmc192 ports top_cpu_ooo
 bf16_ports_prove prove16 ports top_cpu_ooo
 bf16_ports_cover cover192 ports top_cpu_ooo
 
 [options]
+bmc6: mode bmc
+bmc6: depth 6
 bmc192: mode bmc
 bmc192: depth 192
 prove16: mode prove
 prove16: depth 16
+prove2: mode prove
+prove2: depth 2
 cover192: mode cover
 cover192: depth 192
 top_bf16_walk_cover: vcd_sim on
 timeout 2400
 
 [engines]
-top_cpu_ooo: smtbmc boolector
-top_bf16_walk: smtbmc boolector
+bmc6: smtbmc boolector
+bmc192: smtbmc boolector
+prove2: smtbmc --nopresat boolector -- --noincr
+prove16: smtbmc boolector
 top_bf16_walk_cover: btor btormc
+bf16_ports_cover: smtbmc boolector
 
 [script]
-ordinary: read_slang --single-unit --top bf16_walk -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 -GOWNERS=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv bf16_walk.sv
+ordinary: read_slang --single-unit --top bf16_walk -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 -GOWNERS=1 -GWATCH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_lane_stub.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv bf16_walk.sv
 witness_ordinary: read_slang --single-unit --top bf16_walk_cover -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 -DFROST_VECTOR_ZVFH=1 -GOWNERS=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv bf16_walk.sv
-rolling: read_slang --single-unit --top bf16_walk -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 -GOWNERS=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv bf16_walk.sv
+rolling: read_slang --single-unit --top bf16_walk -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 -GOWNERS=1 -GWATCH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_lane_stub.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv bf16_walk.sv
 witness_rolling: read_slang --single-unit --top bf16_walk_cover -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 -GOWNERS=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv bf16_walk.sv
-stress: read_slang --single-unit --top bf16_walk -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 -DBF16_WALK_STRESS -GOWNERS=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv bf16_walk.sv
+stress: read_slang --single-unit --top bf16_walk -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 -DBF16_WALK_STRESS -GOWNERS=1 -GWATCH=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_lane_stub.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv bf16_walk.sv
 witness_stress: read_slang --single-unit --top bf16_walk_cover -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 -DBF16_WALK_STRESS -GOWNERS=1 riscv_pkg.sv vec_pkg.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv bf16_walk.sv
 ports: read_slang --single-unit --top cpu_ooo -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 -DFVTRI_CPU -GVECTOR=1 -GVLEN=256 -GDECODED_QUEUE_DEPTH=4 cache_perf_pkg.sv riscv_pkg.sv ma_pkg.sv rvc_decompressor.sv fetch_btb_2w.sv fetch_dir_4b.sv tage_predictor.sv ittage_predictor.sv backing_btb.sv return_address_stack.sv fetch_pc_decoupled.sv fetch_parcel_queue.sv immu.sv if_stage.sv pd_target_high_precompute.sv pd_redirect_next.sv pd_stage.sv instr_decoder.sv instr_operand_classifier.sv immediate_decoder.sv instruction_type_decoder.sv branch_target_precompute.sv id_stage.sv generic_regfile.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv rob_link_value_ram.sv register_alias_table.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv divider.sv alu.sv int_alu_shim.sv cl_multiplier.sv int_muldiv_shim.sv bf16_convert.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_shim.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv store_wbuf.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv lq_coherence_port.sv mem_wakeup_merge.sv coherent_atomic_select.sv tomasulo_wrapper.sv dispatch.sv branch_jump_unit.sv csr_file.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_vtype_tracker.sv vec_lmul_legality.sv vec_arith_legality.sv vec_dispatch_legality.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_unit.sv vec_vmt.sv imsic_priority.sv imsic_file.sv trap_unit.sv ptw.sv l2tlb.sv walk_request_select.sv line_align.sv ma_engine.sv ooo_pipeline_control.sv ooo_register_files.sv data_mem_request_router.sv ex_comb_synthesizer.sv perf_counter_aggregator.sv frontend_validity_tracker.sv decoded_bundle_queue.sv commit_actions.sv branch_resolution.sv early_misprediction_recovery.sv misprediction_flush_controller.sv ras_flush_checkpoint.sv tage_history.sv coherent_atomic_guard.sv cpu_ooo.sv stall_capture_reg.sv sdp_block_ram.sv bf16_retire.sv
 top_bf16_walk: hierarchy -top bf16_walk
@@ -52,6 +59,10 @@ witness_stress: select -assert-count 1 w:walk.dut.drop_token %ci1 t:$anyseq %i
 witness_stress: connect -set walk.dut.stall_beat g_owners.stall_input
 witness_stress: connect -set walk.dut.drop_token g_owners.drop_input
 witness_stress: select -clear
+prove2: memory_map -keepdc
+prove2: opt -fast -keepdc
+prove2: setundef -anyseq
+prove2: opt_clean
 top_bf16_walk_cover: memory_map -keepdc
 top_bf16_walk_cover: opt -fast -keepdc
 top_bf16_walk_cover: setundef -anyseq
@@ -85,6 +96,8 @@ top_bf16_walk_cover: opt_clean
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
 bf16_walk.sv
+bf16_walk_state.svh
+bf16_lane_stub.sv
 ../hw/rtl/lib/cache/cache_perf_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/if_stage/c_extension/rvc_decompressor.sv

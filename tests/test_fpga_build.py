@@ -4853,7 +4853,7 @@ def test_fp_switch_defaults_match_the_rtl(
     monkeypatch.setattr(fpga_build, "BOARD_DESIGN_DIR", tmp_path / "fpga/build")
     fpga_build.require_rtl_reads_fp_switches(fpga_build.FP_SWITCHES)
     fpga_build.require_rtl_reads_fp_switches(
-        fpga_build.FP_SWITCHES | {"FROST_ZFBFMIN": 1}
+        fpga_build.FP_SWITCHES | {"FROST_ZFBFMIN": 0}
     )
     with pytest.raises(ValueError, match="FROST_DOT_FP_PAIR=1 has no effect"):
         fpga_build.require_rtl_reads_fp_switches(
@@ -5054,8 +5054,8 @@ def test_resume_needs_the_synthesized_fp_switches(
         ),
         ([], "fp_switches record must give an integer"),
         (
-            {**fpga_build.FP_SWITCHES, "FROST_VECTOR_ZVFH": 0, "FROST_ZFBFMIN": 1},
-            "built with FROST_ZFBFMIN=1 (this run selects 0), "
+            {**fpga_build.FP_SWITCHES, "FROST_VECTOR_ZVFH": 0, "FROST_ZFBFMIN": 0},
+            "built with FROST_ZFBFMIN=0 (this run selects 1), "
             "FROST_VECTOR_ZVFH=0 (this run selects 1)",
         ),
     ],
@@ -5105,7 +5105,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/dts/frost_vcu118.dts").read_bytes()
         ).hexdigest()
-        == "eec3762e86b6a1efc0d19e3fa5b8c3f2d0eda969d94efbe13ddedc1186831461"
+        == "e8c49ef57439de48daae657100a0ad4817fcc9bad00083c69cc6fbdcfc602f05"
     )
     assert fpga_build.BOARD_CONFIG["vcu118"] == {
         "clock_freq": 200000000,
@@ -8150,7 +8150,7 @@ def test_single_core_performance_flag_is_not_an_option(
         ({"debug_ila": True}, False),
         ({"perf_counters": 1}, False),
         ({"vector": False}, False),
-        ({"fp_switches": {**fpga_build.FP_SWITCHES, "FROST_ZFBFMIN": 1}}, False),
+        ({"fp_switches": {**fpga_build.FP_SWITCHES, "FROST_ZFBFMIN": 0}}, False),
         ({"fp_switches": None}, False),
         ({"schema": "x3_netlist_config_v1"}, False),
         (None, False),

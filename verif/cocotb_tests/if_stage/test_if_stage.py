@@ -1466,6 +1466,64 @@ async def test_fast_btb_last_row_clear(dut: Any, bank: int) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(early=(False, True), bank=(0, 1))
+async def test_fast_btb_not_taken_miss_preserves_taken_entry(
+    dut: Any, early: bool, bank: int
+) -> None:
+    """A not-taken miss does not allocate or evict a resident taken entry."""
+    await _reset_dut(dut, enable_bp=True)
+    rows = _fast_btb_rows(dut)
+    distance = 8 * rows
+    site = BASE_PC + 8 * (rows - 1) + 4 * bank
+    alias = site + distance
+    empty = BASE_PC + 4 * bank
+    empty_idx = (empty >> 3) & (rows - 1)
+    site_target = 0x8000
+    alias_target = 0x8040
+
+    async def drive_update(pc: int, target: int, *, taken: bool) -> None:
+        _drive_from_ex(
+            dut,
+            {
+                "btb_update": 1,
+                "btb_update_pc": pc,
+                "btb_update_target": target,
+                "btb_update_taken": int(taken),
+            },
+        )
+        dut.i_btb_early_update_active.value = int(early)
+        path = "early" if early else "late"
+        other = "late" if early else "early"
+        getattr(dut, f"i_btb_{path}_update_pc").value = pc
+        getattr(dut, f"i_btb_{path}_update_taken").value = int(taken)
+        getattr(dut, f"i_btb_{other}_update_pc").value = empty
+        getattr(dut, f"i_btb_{other}_update_taken").value = int(not taken)
+        await _step(dut)
+        _drive_from_ex(dut, {})
+        dut.i_btb_early_update_active.value = 0
+        await _step(dut)
+
+    # A not-taken miss in an empty slot does not install a valid entry.
+    await drive_update(empty, alias_target, taken=False)
+    table = dut.u_fetch_btb_2w
+    assert not int(table.btb_valid[bank][empty_idx].value)
+
+    # Train site strongly taken, then send repeated not-taken misses for its alias.
+    for _ in range(2):
+        await drive_update(site, site_target, taken=True)
+    for _ in range(3):
+        await drive_update(alias, alias_target, taken=False)
+        assert await _look_up_fast_btb(dut, site) == (site, site_target)
+
+    # Site's counter must remain strongly taken: one not-taken hit leaves it
+    # predicting taken, and a second stops the prediction.
+    await drive_update(site, site_target, taken=False)
+    assert await _look_up_fast_btb(dut, site) == (site, site_target)
+    await drive_update(site, site_target, taken=False)
+    assert await _look_up_fast_btb(dut, site) is None
+
+
+@cocotb.test()
 async def test_fast_btb_last_word_span(dut: Any) -> None:
     """A 32-bit jump in the table's last halfword takes its tail from the next block.
 

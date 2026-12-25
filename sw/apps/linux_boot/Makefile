@@ -255,8 +255,9 @@ rootfs.uimg: $(INITRD_IMG)
 # Record the selected packing settings and paths. The pack rule tracks input
 # file timestamps through its prerequisites.
 BF16_PROFILE := $(FROST_ZFBFMIN)/$(FROST_VECTOR_ZVFBFMIN)/$(FROST_VECTOR_ZVFBFWMA)/$(FROST_VECTOR_BF16_ROLLING)/$(FROST_VECTOR_ZVFH)
+ENV_STATE = $(if $(filter undefined,$(origin $(1))),unset,set:$($(1)))
 .pack-config.stamp: FORCE_PACK_CONFIG
-	$(file >$@.tmp,$(PAYLOAD) $(PACK_ARGS) $(SHIM_PREFIX) $(BF16_PROFILE))
+	$(file >$@.tmp,$(PAYLOAD) $(PACK_ARGS) $(SHIM_PREFIX) $(BF16_PROFILE) dot4=$(call ENV_STATE,FROST_VECTOR_DOT4) shim_march=$(call ENV_STATE,FROST_SHIM_MARCH) shim_mabi=$(call ENV_STATE,FROST_SHIM_MABI))
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 .PHONY: FORCE_PACK_CONFIG

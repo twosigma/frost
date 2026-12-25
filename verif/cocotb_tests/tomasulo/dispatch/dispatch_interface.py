@@ -162,6 +162,9 @@ CZERO_NEZ = _INSTR_OPS["CZERO_NEZ"]
 PACK = _INSTR_OPS["PACK"]
 PACKH = _INSTR_OPS["PACKH"]
 BREV8 = _INSTR_OPS["BREV8"]
+# Zbkx
+XPERM4 = _INSTR_OPS["XPERM4"]
+XPERM8 = _INSTR_OPS["XPERM8"]
 # RV64 word forms (RV64I, Zba, Zbb, Zbkb)
 ADDIW = _INSTR_OPS["ADDIW"]
 SLLIW = _INSTR_OPS["SLLIW"]
@@ -402,6 +405,8 @@ _HAS_INT_DEST_OPS: frozenset[int] = frozenset(
         PACK,
         PACKH,
         BREV8,
+        XPERM4,
+        XPERM8,
         ADDIW,
         SLLIW,
         SRLIW,
@@ -650,6 +655,8 @@ _USES_INT_RS2_OPS: frozenset[int] = frozenset(
         CZERO_NEZ,
         PACK,
         PACKH,
+        XPERM4,
+        XPERM8,
         ADDW,
         SUBW,
         SLLW,
