@@ -24,7 +24,7 @@ cover_bmc: timeout 360
 # partial first-sector and multi-beat writeback through depth 34. Both BMCs
 # use CaDiCaL (abc bmc3 -c) and fit within the existing shard allowance.
 aligned_bmc: timeout 5880
-misaligned_bmc: timeout 3600
+misaligned_bmc: timeout 3780
 
 [engines]
 bmc: abc bmc3 -c

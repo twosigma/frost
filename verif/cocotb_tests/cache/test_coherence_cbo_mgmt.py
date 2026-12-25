@@ -54,7 +54,8 @@ class CmoCluster(Cluster):
         """Advance, recording writes accepted by memory."""
         for _ in range(count):
             count_before = len(self.mem.writes)
-            self.cmo_dones += self.get("o_cmo_done")
+            if not self.get("i_rst"):
+                self.cmo_dones += self.get("o_cmo_done")
             await super().tick()
             for op in self.mem.writes[count_before:]:
                 self.memory_writes.append((op.cycle, op.address, op.data))

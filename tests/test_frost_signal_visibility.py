@@ -2079,6 +2079,13 @@ def test_package_constants_follow_preprocessor_branches() -> None:
     }
 
 
+def _package_leaks_in_children(
+    children: dict[str, set[str]], packages: set[str]
+) -> set[str]:
+    """Return package names present as a child instance name or child module type."""
+    return packages.intersection(set(children).union(*children.values()))
+
+
 def test_packages_stay_out_of_the_module_hierarchy() -> None:
     """A package is neither a module, a child instance nor part of a DUT path."""
     modules = build_rtl_hierarchy()
@@ -2088,9 +2095,25 @@ def test_packages_stay_out_of_the_module_hierarchy() -> None:
     for name, entry in modules.items():
         children = entry["inst"]
         assert isinstance(children, dict)
-        assert not packages.intersection(children, *children.values()), name
+        assert not _package_leaks_in_children(children, packages), name
     assert not resolve_rtl_path(modules, "riscv_pkg.XLEN")
     assert not resolve_rtl_path(modules, "XLEN", "riscv_pkg")
+
+
+def test_package_leak_check_catches_single_child_key_or_type() -> None:
+    """A leaked package in one child key or module-type set cannot hide behind siblings."""
+    packages = {"riscv_pkg", "vec_pkg"}
+    assert _package_leaks_in_children({}, packages) == set()
+    assert (
+        _package_leaks_in_children({"u_alu": {"alu"}, "u_sub": {"sub"}}, packages)
+        == set()
+    )
+    assert _package_leaks_in_children(
+        {"u_alu": {"alu"}, "riscv_pkg": {"alu"}}, packages
+    ) == {"riscv_pkg"}
+    assert _package_leaks_in_children(
+        {"u_alu": {"alu"}, "u_bad": {"vec_pkg"}}, packages
+    ) == {"vec_pkg"}
 
 
 def _packages_without_anchor(rules: list[tuple[str, str, str, int]]) -> set[str]:
@@ -2848,12 +2871,12 @@ def test_reorder_buffer_preprocessed_views_match_without_guard(
 
 
 def test_ci_workflow_verilator_threads_bounded() -> None:
-    """Check that CI thread settings are 1 everywhere in Part A and forwarded to Docker."""
+    """Check Part B thread policy across CI jobs and test-verilator matrix rows."""
+    from ci_verilator import job_matrix
+
     workflow = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    expected_jobs = (
-        "build-sim-models",
-        "test-verilator",
+    single_thread_jobs = (
         "test-pa-width",
         "test-arch-compliance",
         "test-riscv-tests",
@@ -2864,7 +2887,55 @@ def test_ci_workflow_verilator_threads_bounded() -> None:
         "test-native",
         "test-required",
     )
-    for job_id in expected_jobs:
+
+    # build-sim-models builds per-model configs from matrix.models without a
+    # hardcoded global FROST_VERILATOR_THREADS override.
+    builder = jobs["build-sim-models"]
+    builder_envs = [
+        builder.get("env", {}),
+        *(step.get("env", {}) for step in builder.get("steps", [])),
+    ]
+    assert not any(
+        isinstance(env_map, dict) and "FROST_VERILATOR_THREADS" in env_map
+        for env_map in builder_envs
+    ), "build-sim-models must not hardcode FROST_VERILATOR_THREADS"
+
+    # test-verilator uses the resolved per-row matrix.verilator_threads value.
+    tv_job = jobs["test-verilator"]
+    tv_envs = [
+        env_map
+        for env_map in (
+            tv_job.get("env", {}),
+            *(step.get("env", {}) for step in tv_job.get("steps", [])),
+        )
+        if isinstance(env_map, dict) and "FROST_VERILATOR_THREADS" in env_map
+    ]
+    assert len(tv_envs) == 1, tv_envs
+    assert (
+        str(tv_envs[0]["FROST_VERILATOR_THREADS"]).strip()
+        == "${{ matrix.verilator_threads }}"
+    )
+
+    for coverage_only in (False, True):
+        for row in job_matrix(coverage_only=coverage_only)["include"]:
+            threads = row["verilator_threads"]
+            assert type(threads) is int and threads in (1, 4), row
+            if coverage_only:
+                assert threads == 1, row
+            if threads > 1:
+                assert row["shard"].get("workers", 1) == 1, row
+                assert row["mem_config"] not in row["shard"]["coverage"], row
+                assert row["shard"].get("allow_verilator_threads", False) is True, row
+                assert threads == 4, row
+
+    csr_rows = {
+        row["mem_config"]: row["verilator_threads"]
+        for row in job_matrix(coverage_only=False)["include"]
+        if row["shard"]["name"] == "Real Programs (Vector programs, CSR ordering)"
+    }
+    assert csr_rows == {"bram": 1, "ddr": 4}, csr_rows
+
+    for job_id in single_thread_jobs:
         job = jobs[job_id]
         candidate_envs = [
             job.get("env", {}),
@@ -2879,7 +2950,7 @@ def test_ci_workflow_verilator_threads_bounded() -> None:
         for env_map in env_maps:
             expr = str(env_map["FROST_VERILATOR_THREADS"]).strip()
             assert expr == "1", (
-                f"{job_id} must set FROST_VERILATOR_THREADS to 1 in Part A, got: {expr}"
+                f"{job_id} must keep FROST_VERILATOR_THREADS at 1, got: {expr}"
             )
 
         for step in job.get("steps", []):

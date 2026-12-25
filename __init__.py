@@ -15,7 +15,7 @@
 """FROST RV64GCB processor, verification, build, and software package.
 
 The core implements machine, supervisor, and user modes, Sv39 virtual memory,
-Zicntr, Zicond, Zbc, Zbkb, Zbkc, and Zihintpause. G includes IMAFD, Zicsr, and
+Zicntr, Zicond, Zbc, Zbkb, Zbkc, Zbkx, and Zihintpause. G includes IMAFD, Zicsr, and
 Zifencei; B includes Zba, Zbb, and Zbs.
 """
 

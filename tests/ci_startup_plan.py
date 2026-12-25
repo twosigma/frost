@@ -52,6 +52,7 @@ PINNED_EXPRESSIONS = {
         "(github.event_name == 'workflow_dispatch' && inputs.toggle_coverage && "
         "contains(matrix.shard.coverage, matrix.mem_config))) && '1' || '0' }}"
     ),
+    "FROST_VERILATOR_THREADS": "${{ matrix.verilator_threads }}",
     "FROST_STARTUP_TIMEOUT_SEC": (
         "${{ github.event_name == 'workflow_dispatch' && inputs.toggle_coverage && "
         "contains(matrix.shard.coverage, matrix.mem_config) && "
@@ -114,6 +115,7 @@ def effective_environment(
         "FROST_STARTUP_SEEDS": str(shard.get("startup_seeds", {}).get(tier, "")),
         "FROST_COVERAGE": "1" if covered else "0",
         "FROST_COVERAGE_TOGGLE": "1" if unit or toggle else "0",
+        "FROST_VERILATOR_THREADS": str(row.get("verilator_threads", 1)),
         "FROST_STARTUP_TIMEOUT_SEC": TOGGLE_TIMEOUT_SECONDS
         if toggle and not unit
         else "",

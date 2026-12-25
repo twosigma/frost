@@ -43,7 +43,7 @@ module gold_vec_crypto_exec #(
     output logic [Bytes-1:0] o_wbe
 );
   localparam int unsigned ReadStages = VRF_REG_DATA ? 2 : 1;
-  localparam int unsigned Drain = ReadStages + 1 + 5 + 1;
+  localparam int unsigned Drain = ReadStages + 1 + 4 + 1;
   typedef enum logic [1:0] {
     IDLE,
     READ,
@@ -171,13 +171,13 @@ module gold_vec_crypto_exec #(
   request_t request, read0_q, read1_q, extract, op_q;
   logic [ReadStages-1:0] read_valid_q;
   logic [63:0] scalar_pipe_q[ReadStages];
-  logic [5:0] valid_q;
+  logic [4:0] valid_q;
   // Keep the array elements as vectors. The native Verilog frontend
   // treats an unpacked array of packed structs as a single packed word.
   dest_t penultimate, retiring, write_q;
-  logic [$bits(retiring)-1:0] tag_q[6];
-  assign penultimate = tag_q[4];
-  assign retiring = tag_q[5];
+  logic [$bits(retiring)-1:0] tag_q[5];
+  assign penultimate = tag_q[3];
+  assign retiring = tag_q[4];
   logic write_valid_q;
   logic [255:0] a_q, b_q, d_q;
   logic [127:0] key_q;
@@ -217,13 +217,13 @@ module gold_vec_crypto_exec #(
     end else begin
       read_valid_q[0] <= read_fire;
       for (int i = 1; i < ReadStages; i++) read_valid_q[i] <= read_valid_q[i-1];
-      valid_q <= {valid_q[4:0], launch};
+      valid_q <= {valid_q[3:0], launch};
     end
   end
 
   // The registered VRF returns pre-write data. Compare addresses on the
-  // read edge against the write on that edge and the next two writes.
-  // Those are the only possibly stale e32 groups at extraction. An older
+  // read edge against the write on that edge and the next two writes,
+  // covering read distances of six through eight for e32 groups. An older
   // overlapping producer is at least seven requests ahead, so at most
   // one entry matches. Other widths interlock until the VRF is current.
   logic [2:0][2:0] bypass, bypass_q[ReadStages];
@@ -232,8 +232,8 @@ module gold_vec_crypto_exec #(
   always_comb begin
     for (int p = 0; p < 3; p++) begin
       bypass[p][0]  = write_valid_q && write_q.addr == raddr_q[p] && write_q.lane == lane;
-      bypass[p][1]  = valid_q[5] && retiring.addr == raddr_q[p] && retiring.lane == lane;
-      bypass[p][2]  = valid_q[4] && penultimate.addr == raddr_q[p] && penultimate.lane == lane;
+      bypass[p][1]  = valid_q[4] && retiring.addr == raddr_q[p] && retiring.lane == lane;
+      bypass[p][2]  = valid_q[3] && penultimate.addr == raddr_q[p] && penultimate.lane == lane;
       group_data[p] = i_rdata[p][128*(int'(extract.dest.lane)>>1)+:128];
       if (VRF_REG_DATA && !extract.dest.carry && !extract.dest.wide) begin
         if (bypass_q[ReadStages-1][p][0]) group_data[p] = older_q;
@@ -280,7 +280,7 @@ module gold_vec_crypto_exec #(
       d_q <= 256'(group_data[2]);
     end
     tag_q[0] <= extract.dest;
-    for (int i = 1; i <= 5; i++) tag_q[i] <= tag_q[i-1];
+    for (int i = 1; i <= 4; i++) tag_q[i] <= tag_q[i-1];
   end
   logic av, sv, gv, cv;
   logic [127:0] ar, gr;
@@ -297,7 +297,9 @@ module gold_vec_crypto_exec #(
       .o_valid(av),
       .o_result(ar)
   );
-  vec_sha2_group u_sha (
+  vec_sha2_group #(
+      .REG_INPUT(1'b0)
+  ) u_sha (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_valid(valid_q[0] && op_q.sha),
@@ -309,7 +311,9 @@ module gold_vec_crypto_exec #(
       .o_valid(sv),
       .o_result(sr)
   );
-  gold_vec_ghash_group u_ghash (
+  gold_vec_ghash_group #(
+      .REG_INPUT(1'b0)
+  ) u_ghash (
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_valid(valid_q[0] && op_q.ghash),
@@ -332,39 +336,33 @@ module gold_vec_crypto_exec #(
       .o_product()
   );
 
-  // Equalize the four- and three-stage cores with SHA and GHASH (five).
+  // Equalize the three-stage carry lane with AES, SHA and GHASH (four).
   // The result mux and byte selection end at the write register.
-  logic [127:0] aes_q, split_data_q, split_delay_q;
-  logic [63:0] carry_q, carry_delay_q;
-  logic [5:0] active_q;
-  logic aes_valid_q, carry_valid_q, carry_delay_valid_q;
+  logic [127:0] split_data_q, split_delay_q;
+  logic [63:0] carry_q;
+  logic [4:0] active_q;
+  logic carry_valid_q;
   logic [255:0] result;
-  logic [  1:0] split_q;
+  logic [1:0] split_q;
   logic [4:0] split_addr_q, split_delay_addr_q;
-  assign result = sv ? sr : gv ? 256'(gr) : aes_valid_q ? 256'(aes_q) : 256'(carry_delay_q);
+  assign result = sv ? sr : gv ? 256'(gr) : av ? 256'(ar) : 256'(carry_q);
   assign split_high = VLEN == 128 && split_q[1];
   assign o_we = write_valid_q;
   assign o_waddr = write_q.addr;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
-      aes_valid_q <= 1'b0;
       carry_valid_q <= 1'b0;
-      carry_delay_valid_q <= 1'b0;
       split_q <= '0;
       write_valid_q <= 1'b0;
     end else begin
-      aes_valid_q <= av;
       carry_valid_q <= cv;
-      carry_delay_valid_q <= carry_valid_q;
-      split_q <= {split_q[0], valid_q[5] && retiring.split};
-      write_valid_q <= (valid_q[5] && active_q[5]) || split_high;
+      split_q <= {split_q[0], valid_q[4] && retiring.split};
+      write_valid_q <= (valid_q[4] && active_q[4]) || split_high;
     end
   end
   always_ff @(posedge i_clk) begin
-    aes_q <= ar;
     carry_q <= cr;
-    carry_delay_q <= carry_q;
-    active_q <= {active_q[4:0], active};
+    active_q <= {active_q[3:0], active};
     split_data_q <= sr[255:128];
     split_delay_q <= split_data_q;
     split_addr_q <= retiring.addr;
@@ -425,9 +423,9 @@ module gold_vec_crypto_exec #(
       check_valid_q   <= {check_valid_q[Drain-2:0], read_fire && !split_group};
       addr_check_q[0] <= raddr_q[2];
       for (int i = 1; i < Drain; i++) addr_check_q[i] <= addr_check_q[i-1];
-      assert ($onehot0({aes_valid_q, gv, sv, carry_delay_valid_q}));
-      assert ((aes_valid_q || gv || sv || carry_delay_valid_q) == valid_q[5]);
-      assert (!(split_high && valid_q[5]));
+      assert ($onehot0({av, gv, sv, carry_valid_q}));
+      assert ((av || gv || sv || carry_valid_q) == valid_q[4]);
+      assert (!(split_high && valid_q[4]));
       assert (!o_we || !o_idle);
       if (o_we && !split_group) begin
         assert (check_valid_q[Drain-1] && o_waddr == addr_check_q[Drain-1]);

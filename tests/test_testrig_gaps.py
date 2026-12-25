@@ -344,9 +344,10 @@ class _ExpectedCboInval:
     require_delayed_store: bool
 
 
-# Regression floor equal to the shortest delayed divu chain in
-# cbo_pending_stores.S (4a and 5f#1: 4 chained divu x 30 steps = 120),
-# not a derived microarchitectural minimum.
+# Regression floor preserving the delayed-store requirement (>=120 RUN steps).
+# Each delayed-store chain in cbo_pending_stores.S uses five dependent
+# divu / 3 steps starting from 2^64 - 1 (32+31+30+30+29 = 152 RUN steps cold,
+# and 120 even if the first divide hit the single-entry memo cache).
 _MIN_DELAY_RECURRENCE_STEPS = 120
 
 _EXPECTED_CBO_INVAL_CASES = (
@@ -375,16 +376,34 @@ def _is_low_bram_pa(pa: int) -> bool:
     return 0x0000_0000 <= pa < 0x0004_0000
 
 
-def _divu_recurrence_steps(dividend: int | None, divisor: int | None) -> int:
-    """Return FROST's radix-4 divider recurrence steps (divider.sv:119-123, 162-165).
+def _divu_recurrence_steps(
+    dividend: int | None,
+    divisor: int | None,
+    memo_key: tuple[int, int] | None = None,
+) -> tuple[int, bool]:
+    """Return (radix-4 RUN steps, writes_memo) for unsigned DIVU in divider.sv.
 
-    Unknown operands, division by zero, and dividend < divisor take the fast
-    exit (0 recurrence steps); otherwise leading zero digit pairs are skipped.
+    Unknown operands, division by zero, dividend < divisor, divisor == 1,
+    dividend == divisor, single-entry memo hits, and power-of-two divisors take
+    zero ST_RUN recurrence steps. Power-of-two divisors >= 2 and recurrence
+    completions populate the single-entry magnitude-keyed memo cache.
     """
-    if dividend is None or divisor is None or divisor == 0 or dividend < divisor:
-        return 0
-    lz = 64 - dividend.bit_length()
-    return 32 - (lz >> 1)
+    if (
+        dividend is None
+        or divisor is None
+        or divisor == 0
+        or dividend < divisor
+        or divisor == 1
+        or dividend == divisor
+    ):
+        return 0, False
+    if memo_key is not None and (dividend, divisor) == memo_key:
+        return 0, False
+    if (divisor & (divisor - 1)) == 0:
+        return 0, True
+    lz_a = 64 - dividend.bit_length()
+    lz_b = 64 - divisor.bit_length()
+    return ((lz_b - lz_a) >> 1) + 1, True
 
 
 def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]:
@@ -409,6 +428,7 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
     regs: list[int | None] = [0] * 32
     # Maps register -> (last_divu_idx, accumulated_recurrence_steps) or None.
     reg_div_delay: list[tuple[int, int] | None] = [None] * 32
+    div_memo_key: tuple[int, int] | None = None
     mem: dict[int, int | None] = {}
     pt_pages: set[int] = set()
     pt_dirty = False
@@ -571,11 +591,15 @@ def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]
                 # An older store can drain while a younger multi-cycle divu
                 # holds up retirement of a subsequent cbo.inval.
                 pending_stores.clear()
+                steps, writes_memo = _divu_recurrence_steps(src1, src2, div_memo_key)
+                if writes_memo and src1 is not None and src2 is not None:
+                    div_memo_key = (src1, src2)
+            else:
+                steps = 0
             if rd:
                 regs[rd] = result
                 d1, d2 = reg_div_delay[rs1], reg_div_delay[rs2]
                 if is_divu:
-                    steps = _divu_recurrence_steps(src1, src2)
                     prior_steps = max(
                         (
                             d[1]
@@ -1316,25 +1340,46 @@ def test_cbo_pending_stores_guard_rejects_move_to_low_bram() -> None:
 
 @pytest.mark.parametrize(
     "mode",
-    ("nops", "smaller_dividend_fast_exit", "leading_zero_skip"),
+    (
+        "nops",
+        "smaller_dividend_fast_exit",
+        "leading_zero_skip",
+        "unit_divisor_fast_exit",
+        "pow2_divisor_fast_exit",
+        "memo_hit_repeat",
+    ),
 )
 def test_cbo_pending_stores_guard_rejects_short_divu_delay(mode: str) -> None:
-    """Removing or shortening 5f#0's divu chain (nops, fast exit, or LZ skip) must fail."""
+    """Removing or shortening 5f#0's divu chain via any divider fast path or memo must fail."""
     lines = _cbo_trace_lines()
-    first_divu = _find_section_line(lines, "# 5f. U-mode ", "0x022a5a33")
+    first_divu = _find_section_line(lines, "# 5f. U-mode ", "0x022fdfb3")
     for k in range(5):
-        assert lines[first_divu + k].lstrip().startswith(".4byte 0x022a5a33")
+        assert lines[first_divu + k].lstrip().startswith(".4byte 0x022fdfb3")
     mutated = list(lines)
     if mode == "nops":
         for k in range(5):
             mutated[first_divu + k] = ".4byte 0x00000013 # nop"
     elif mode == "smaller_dividend_fast_exit":
         for k in range(5):
-            mutated[first_divu + k] = ".4byte 0x02205a33 # divu x20, x0, x2 (0 < 1)"
-    else:
+            mutated[first_divu + k] = ".4byte 0x02205fb3 # divu x31, x0, x2 (0 < 3)"
+    elif mode == "leading_zero_skip":
         mutated.insert(
-            first_divu, ".4byte 0x00100a13 # addi x20, x0, 1 (lz=63, 1 step/divu)"
+            first_divu, ".4byte 0x00f00f93 # addi x31, x0, 15 (small quotient)"
         )
+    elif mode == "unit_divisor_fast_exit":
+        # Reproduces the legacy /1 chain: x2=1 triggers 2-cycle unit-divisor exit (0 RUN).
+        mutated.insert(first_divu, ".4byte 0x00100113 # addi x2, x0, 1")
+    elif mode == "pow2_divisor_fast_exit":
+        # Power-of-two divisor triggers 3-cycle ALIGN exit (0 RUN).
+        mutated.insert(first_divu, ".4byte 0x00400113 # addi x2, x0, 4")
+    else:
+        # Restoring x31 = -1 before each divide causes steps 2..5 to hit the
+        # single-entry memo cache (only 32 RUN steps total, below the 120 floor).
+        repeated: list[str] = []
+        for _ in range(5):
+            repeated.append(".4byte 0xfff00f93 # addi x31, x0, -1")
+            repeated.append(".4byte 0x022fdfb3 # divu x31, x31, x2")
+        mutated[first_divu : first_divu + 5] = repeated
     with pytest.raises(
         AssertionError, match=r"case 5f#0.*without a delayed same-line store"
     ):

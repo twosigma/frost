@@ -212,17 +212,17 @@ covermode: depth 80
 covermode: timeout 600
 # The stream witnesses include the eight-endpoint state and need time to
 # serialize after the cover queries complete.
-streamcovers: timeout 1200
+streamcovers: timeout 1260
 borrowcovers: depth 32
 borrowcovers: skip 18
 borrowcovers: vcd_sim on
-borrowcovers: timeout 1920
-widecover: timeout 780
+borrowcovers: timeout 2040
+widecover: timeout 900
 widecover: vcd_sim on
 localcovers: timeout 900
 hintcovers: depth 160
 hintcovers: timeout 1200
-turncovers: timeout 1200
+turncovers: timeout 1260
 ownedcovers: depth 80
 ownedcovers: timeout 600
 ownedprefetch: depth 160
@@ -265,6 +265,7 @@ conflict: timeout 600
 rdmatch: mode prove
 rdmatch: depth 2
 rdmatch: timeout 300
+coh_l1d_rd_match_multi_stream_prove: timeout 600
 # The W-selector check is one-step inductive on the selector registers.
 putselect: mode prove
 putselect: depth 2
@@ -295,14 +296,14 @@ streamprove_ctrl: depth 3
 # A four-record run of the unsplit free stream BMC took 7,626 seconds; the
 # control partition keeps the 18,000-second allowance set from it.
 coh_l1d_stream_free_bmc: timeout 18000
-coh_l1d_stream_free_ep_bmc: timeout 1200
+coh_l1d_stream_free_ep_bmc: timeout 1440
 coh_l1d_stream_free_store_bmc: timeout 7200
-coh_l1d_stream_free_store_acq_bmc: timeout 12600
-coh_l1d_stream_free_grant_bmc: timeout 3600
-coh_l1d_stream_free_data_bmc: timeout 9600
+coh_l1d_stream_free_store_acq_bmc: timeout 15060
+coh_l1d_stream_free_grant_bmc: timeout 3660
+coh_l1d_stream_free_data_bmc: timeout 15960
 # Before the main merge, control/data measured 378/1028 s. On a4323572d,
 # stores measured 169.11 s (183 s process); 420 s gives at least 2.2 times both.
-coh_l1d_stream_store_prove: timeout 660
+coh_l1d_stream_store_prove: timeout 720
 coh_l1d_stream_data_prove: timeout 600
 outlier: timeout 2400
 nostore: timeout 3600
@@ -342,17 +343,17 @@ control_multi: timeout 18000
 coh_l1d_multi_bmc: timeout 14810
 coh_l1d_multi_hold_bmc: timeout 4680
 coh_l1d_multi_atomic_bmc: timeout 13500
-coh_l1d_multi_atomic_phase_bmc: timeout 13800
+coh_l1d_multi_atomic_phase_bmc: timeout 14940
 coh_l1d_multi_store_bmc: timeout 12000
 coh_l1d_multi_store_acq_bmc: timeout 20400
 coh_l1d_multi_grant_bmc: timeout 16620
 coh_l1d_multi_grant_ep0_bmc: timeout 2700
 coh_l1d_multi_grant_ep1_bmc: timeout 17100
-coh_l1d_multi_grant_ep1_store_bmc: timeout 14520
+coh_l1d_multi_grant_ep1_store_bmc: timeout 16620
 coh_l1d_multi_grant_ep2_bmc: timeout 8760
 # The padded case measured 80.41 s including the runner; retain 2.2x margin.
 coh_l1d_multi_grant_ep3_bmc: timeout 240
-coh_l1d_multi_acquire_bmc: timeout 14640
+coh_l1d_multi_acquire_bmc: timeout 16080
 multipath_prefetch: depth 34
 prefetchcovers: skip 4
 prefetchcovers: vcd_sim on
@@ -360,15 +361,15 @@ prefetchcovers: timeout 900
 coh_l1d_multi_prefetch_bmc: timeout 1800
 coh_l1d_multi_path_bmc: timeout 15120
 coh_l1d_multi_path_prove: timeout 300
-coh_l1d_multi_shadow_bmc: timeout 7500
+coh_l1d_multi_shadow_bmc: timeout 8700
 coh_l1d_multi_insert_bmc: timeout 600
-coh_l1d_multi_read_bmc: timeout 6000
+coh_l1d_multi_read_bmc: timeout 6360
 # Single-endpoint data words share an allowance above 2.2 times the largest
 # recorded word result, rounded up to five minutes.
 coh_l1d_data_bmc: timeout 7020
 coh_l1d_data1_bmc: timeout 6660
 coh_l1d_data2_bmc: timeout 6060
-coh_l1d_data3_bmc: timeout 5520
+coh_l1d_data3_bmc: timeout 5700
 coh_l1d_store_payload_bmc: timeout 2460
 coh_l1d_conf1_multi_store_bmc: timeout 12600
 # The zero and full payload BMCs build the L1D with both twin kinds; they
@@ -381,17 +382,17 @@ coh_l1d_full_payload_bmc: timeout 6480
 coh_l1d_withdraw_zero_payload_bmc: timeout 9000
 coh_l1d_withdraw_full_payload_bmc: timeout 5400
 coh_l1d_store_grant_bmc: timeout 3600
-coh_l1d_store_multi_payload_bmc: timeout 4200
+coh_l1d_store_multi_payload_bmc: timeout 4620
 # With the grant launched from Idle, the three-endpoint data BMCs measured
 # 4,352 s (store grant), 4,215 s (the slowest data word) and 6,771 s (ways)
 # beside one other formal job. Each gets about 2.2 times that, rounded up to
 # five minutes; the data words share the slowest word's allowance.
-coh_l1d_store_multi_grant_bmc: timeout 12780
-coh_l1d_multi_data0_bmc: timeout 9300
-coh_l1d_multi_data1_bmc: timeout 9300
-coh_l1d_multi_data2_bmc: timeout 11100
-coh_l1d_multi_data3_bmc: timeout 9540
-coh_l1d_ways_data_bmc: timeout 15900
+coh_l1d_store_multi_grant_bmc: timeout 15360
+coh_l1d_multi_data0_bmc: timeout 12540
+coh_l1d_multi_data1_bmc: timeout 11940
+coh_l1d_multi_data2_bmc: timeout 12360
+coh_l1d_multi_data3_bmc: timeout 12300
+coh_l1d_ways_data_bmc: timeout 16500
 # The zero-write BMC with three endpoints stops short of the control BMC's
 # depth to stay inside its allowance with the extra write kind. With streaming
 # enabled on the same three-endpoint geometry, a prefetch into a cbo.zero twin
@@ -411,7 +412,7 @@ coh_l1d_zero_stream_upper_ep0_bmc: timeout 9000
 coh_l1d_zero_stream_upper_ep1_read_bmc: timeout 4200
 coh_l1d_zero_stream_upper_ep1_store_bmc: timeout 900
 coh_l1d_zero_stream_upper_ep1_lookahead_bmc: timeout 300
-coh_l1d_zero_stream_upper_ep1_prefetch_bmc: timeout 1260
+coh_l1d_zero_stream_upper_ep1_prefetch_bmc: timeout 1380
 coh_l1d_zero_stream_upper_ep1_rest_bmc: timeout 300
 coh_l1d_zero_stream_upper_ep2_bmc: timeout 2700
 zprogress: depth 230
@@ -420,6 +421,7 @@ zprogress: vcd_sim on
 zprogress: skip 192
 zrequest: depth 250
 zrequest: timeout 1200
+coh_l1d_zero_stream_bmc: timeout 1320
 zrequest: vcd_sim on
 zrequestcover: timeout 2400
 zrequestcover: skip 241
@@ -430,7 +432,7 @@ zrequestcover: vcd_sim on
 # stream BMCs are.
 answer: depth 20
 answer: timeout 3600
-coh_l1d_answer_bmc: timeout 6600
+coh_l1d_answer_bmc: timeout 7080
 streamanswer: depth 16
 answercover: depth 64
 answercover: timeout 1200
@@ -447,7 +449,7 @@ buflemmas: timeout 60
 coh_l1d_stream_prove: timeout 3960
 coh_l1d_local_cover: timeout 1560
 coh_l1d_buffer_contract_bmc: timeout 1560
-coh_l1d_cover: timeout 1260
+coh_l1d_cover: timeout 1380
 coh_l1d_perf_prove: timeout 240
 coh_l1d_zero_stream_line_bmc: timeout 5460
 

@@ -15,7 +15,8 @@
 """Per-boot checks for the vector page, MTIME and uncached grant programs.
 
 Run their existing vec_{page_reuse,mem_source_eew,uncached_grant}_test_v{128,256,512}
-keys with test_run_cocotb.py. Each key selects access.vlt and the configured VLEN.
+keys with test_run_cocotb.py. Each key selects the configured VLEN; the required
+read-only visibility rules live in hw/sim/frost_cocotb_visibility.vlt.
 """
 
 import logging

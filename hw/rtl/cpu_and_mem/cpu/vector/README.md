@@ -350,14 +350,18 @@ the converted operands through the seven F/D stages.
 low product with raw `vclmul` and `vclmulh`. GHASH and GMUL reverse the bits
 of each byte before and after the field operation. The raw operations skip
 both reversals and the polynomial fold. Separate valid bits track the two
-uses through prep, three product registers and the output register.
-`vec_aes_group` stores the selected substitution and transform, with the
-top four forward S-box inputs taken from the key for KF1 and KF2.
-Its four stages plus one alignment register match the five-stage paths.
+uses through the three product registers and the output register; when
+`REG_INPUT=1` (standalone default), an input preparation register precedes
+the multipliers, while `vec_crypto_exec` sets `REG_INPUT=0` on both
+`vec_ghash_shared` and `vec_sha2_group` because it already registers the
+launch operands. `vec_aes_group` stores the selected substitution and
+transform, with the top four forward S-box inputs taken from the key for KF1
+and KF2, so all four paths share a four-stage core pipeline without an AES
+alignment register.
 
 The production VRF samples a group before that edge's writes. Two cycles
-later `vec_crypto_exec` selects the operand slices, then five arithmetic
-stages and a write register put the write nine cycles after the address.
+later `vec_crypto_exec` selects the operand slices, then four arithmetic
+stages and a write register put the write eight cycles after the address.
 Consecutive addresses can name different slices of one physical register.
 The first response supplies the mask and, for AES `.vs`, the low key group.
 Masked carry-less multiplies keep their slots and suppress only the write.
@@ -372,12 +376,13 @@ The queue starts a dependency counter only for a streamable instruction.
 An empty body (`vstart >= vl`) leaves no pending write to delay a later stream.
 For 128-bit groups the queue requires at least seven cycles between issues
 with a dependency. The executor compares each read against the write on
-that edge and the following two writes. At extraction those values are in
-the two previous write registers and the current write register. Matching
-both the register and the slice forwards only the required group. A scalar
-key can name an interior register, so it waits for all writes to that
-register to drain. SHA-512 and carry-less multiply require ten cycles on
-a dependency so the VRF is already current.
+that edge and the following two writes (covering read distances of six
+through eight). At extraction those values are in the two previous write
+registers and the current write register. Matching both the register and
+the slice forwards only the required group. A scalar key can name an
+interior register, so it waits for all writes to that register to drain.
+SHA-512 and carry-less multiply require ten cycles on a dependency so the
+VRF is already current.
 
 Only a crypto instruction eligible for streaming can release its source
 registers on the last read. Other crypto instructions keep their source
@@ -512,14 +517,17 @@ can be used independently. FROST already provides F and half-width transfers.
 
 | Switch | Default | Effect |
 | --- | --- | --- |
-| `FROST_ZFBFMIN` | 0 | `fcvt.s.bf16` and `fcvt.bf16.s` through the scalar FP engine |
-| `FROST_VECTOR_ZVFBFMIN` | 0 | `vfwcvtbf16.f.f.v` and `vfncvtbf16.f.f.w` with VECTOR |
-| `FROST_VECTOR_ZVFBFWMA` | 0 | `vfwmaccbf16.vv` and `vfwmaccbf16.vf` with both minima |
+| `FROST_ZFBFMIN` | 1 | `fcvt.s.bf16` and `fcvt.bf16.s` through the scalar FP engine |
+| `FROST_VECTOR_ZVFBFMIN` | 1 | `vfwcvtbf16.f.f.v` and `vfncvtbf16.f.f.w` with VECTOR |
+| `FROST_VECTOR_ZVFBFWMA` | 1 | `vfwmaccbf16.vv` and `vfwmaccbf16.vf` with both minima |
 | `FROST_VECTOR_BF16_ROLLING` | 0 | Look ahead one register group with Zvfbfmin at VLEN 256 |
 | `FROST_VECTOR_ZVFH` | 1 | Binary16 arithmetic and FLI.H, independent of BF16 and Zvfhmin |
 
-Elaboration of `cpu_ooo` fails if a switch is not `0` or `1`, or if a
-prerequisite in the table is missing.
+Elaboration of `cpu_ooo` fails if a switch is not `0` or `1`, if
+`FROST_VECTOR_BF16_ROLLING=1` is requested outside `VECTOR=1` with `VLEN=256`,
+or if a vector build enables a switch without its prerequisites in the table.
+When `VECTOR=0`, vector BF16 instructions trap in decode and dispatch and only
+scalar `FROST_ZFBFMIN` takes effect.
 
 Use e16 with mf4, mf2, m1, m2 or m4. Both MACs accumulate into old FP32
 vd with a single rounding. Neither narrow source may overlap vd. A conversion
@@ -539,8 +547,10 @@ token falls back to the ordinary register read sequence. Restarts, shorter
 streams and other configurations use the ordinary sequence throughout.
 
 `fpga/common/bf16.py` supplies verification profiles and guards device-tree
-publication. No BF16 profile is qualified for publication. These extensions
-use the existing FP and vector CSRs and have no separate misa bit.
+publication. Non-rolling BF16 profiles publish their enabled tokens by default,
+while `FROST_VECTOR_BF16_ROLLING=1` stays unpublished until separately
+qualified. These extensions use the existing FP and vector CSRs and have no
+separate misa bit.
 
 ## Packed byte dot products
 

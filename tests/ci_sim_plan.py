@@ -17,8 +17,9 @@
 
 import argparse
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import astuple, dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,15 +27,26 @@ from typing import Any
 
 from _pytest.mark.expression import Expression
 
+from ci_config import (
+    PROFILES,
+    ConfigProfile,
+    enabled_profiles,
+    profile_verilator_args,
+    resolve_profile,
+    secondary_profile,
+    tier2_profiles,
+    validate_profiles,
+)
 from ci_matrix import expand_matrix, workflow, workflow_jobs
 from ci_sim_models import (
+    CACHE_SLOTS,
     IMAGE_DEFAULT_SIM_CXX,
     group,
     normalize_simulation_compiler,
     settings,
 )
 from ci_sim_reuse import Checkout, KeyMaker, SimulationJob, main_plan, push_context
-from ci_verilator import aperture_matrix, job_matrix
+from ci_verilator import aperture_matrix, job_matrix, tier1_matrix, tier3_matrix
 from rvv_ci import SLICES, matrix as rvv_matrix
 from suite_guard import X3_VECTOR_ARGS
 from test_run_cocotb import (
@@ -113,22 +125,43 @@ def registry_tests(row: dict) -> list[str]:
     return [case.name for case in collected_cases(row) if not case.skipped]
 
 
-def config_for(test: CocotbRunConfig, env: dict[str, str]) -> dict[str, str]:
-    """Apply the registry overrides to the environment of this job.
+def config_for(
+    test: CocotbRunConfig,
+    env: dict[str, str],
+    *,
+    profile: ConfigProfile | None = None,
+) -> dict[str, str]:
+    """Apply the registry (and optional configuration profile) overrides to env.
 
     The plan runs outside the image, so it names the compiler instead of
     looking for one on PATH: FROST_SIM_CXX, or clang++ when unset or empty.
+    When ``profile`` is supplied, ``profile.verilator_extra_args`` is appended
+    after ``test.verilator_extra_args`` to match ``CocotbRunner._raw_arguments``
+    verbatim when CI exports ``FROST_VERILATOR_EXTRA_ARGS`` for the profile.
     """
-    merged = {**env, **dict(test.extra_env)}
+    merged = (
+        {**env, **dict(test.extra_env)}
+        if profile is None
+        else {**dict(profile.env), **env, **dict(test.extra_env)}
+    )
     raw_compiler = merged.get("FROST_SIM_CXX", os.environ.get("FROST_SIM_CXX", ""))
     if isinstance(raw_compiler, str) and not raw_compiler.strip(" \t\n\r\v\f"):
         compiler = IMAGE_DEFAULT_SIM_CXX
     else:
         compiler = normalize_simulation_compiler(raw_compiler)
     merged["FROST_SIM_CXX"] = compiler
-    merged["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
-        (*test.verilator_extra_args, merged.get("FROST_VERILATOR_EXTRA_ARGS", ""))
-    ).strip()
+    if profile is None:
+        merged["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
+            (*test.verilator_extra_args, merged.get("FROST_VERILATOR_EXTRA_ARGS", ""))
+        ).strip()
+    else:
+        merged["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
+            (
+                *test.verilator_extra_args,
+                *profile.verilator_extra_args,
+                merged.get("FROST_VERILATOR_EXTRA_ARGS", ""),
+            )
+        ).strip()
     return settings(test.hdl_toplevel_module, merged)
 
 
@@ -153,6 +186,7 @@ def cocotb_jobs(
                 "FROST_RANDOM_START": "1",
                 "FROST_COVERAGE": str(int(covered)),
                 "FROST_COVERAGE_TOGGLE": str(int(unit or (toggle and covered))),
+                "FROST_VERILATOR_THREADS": str(row["verilator_threads"]),
             }
             yield (
                 "test-verilator",
@@ -228,6 +262,335 @@ def cocotb_jobs(
     )
 
 
+MAX_BATCH_MODELS = CACHE_SLOTS
+MAX_BATCH_MIB = 80.0
+MAX_BATCH_SECONDS = 300.0
+_SOC_TOPLEVELS = frozenset({"frost", "platform_top", "soc_top"})
+_MEDIUM_TOPLEVELS = frozenset(
+    {
+        "vec_unit",
+        "vec_fp_exec",
+        "vec_engine",
+        "tomasulo_wrapper",
+        "tomasulo_coherent_cut_test_harness",
+    }
+)
+_PINNED_SINGLE_MODEL_JOBS = frozenset({"test-testrig-vector"})
+
+
+def resolve_max_builders(
+    cli_value: int | None = None, env: Mapping[str, str] | None = None
+) -> int | None:
+    """Resolve optional builder batch cap from CLI or FROST_SIM_MAX_BUILDERS."""
+    if cli_value is not None:
+        if cli_value < 0:
+            raise ValueError(f"max_builders must be >= 0, got {cli_value}")
+        return cli_value
+    env_map = os.environ if env is None else env
+    raw = env_map.get("FROST_SIM_MAX_BUILDERS", "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = int(raw)
+    except ValueError as error:
+        raise ValueError(
+            f"FROST_SIM_MAX_BUILDERS must be an integer >= 0, got {raw!r}"
+        ) from error
+    if parsed < 0:
+        raise ValueError(f"FROST_SIM_MAX_BUILDERS must be >= 0, got {parsed}")
+    return parsed
+
+
+def _model_batch_cost(model: dict[str, Any]) -> tuple[float, float]:
+    """Estimate (uncompressed_mib, clang_build_seconds) for greedy batch packing."""
+    if "vlen" in model:
+        return (14.0, 90.0)
+    config = model.get("config", {})
+    top = str(config.get("TOPLEVEL", ""))
+    covered = config.get("FROST_COVERAGE") == "1"
+    if top in _SOC_TOPLEVELS:
+        return (16.0, 68.0 if covered else 58.0)
+    if top in _MEDIUM_TOPLEVELS:
+        return (8.0, 40.0)
+    return (5.0, 25.0)
+
+
+def _model_dep_class(model: dict[str, Any]) -> str:
+    """Classify a model by its RTL dependency group to improve cache locality."""
+    if "vlen" in model:
+        return "rvv"
+    top = str(model.get("config", {}).get("TOPLEVEL", ""))
+    if top in ("coherence_cluster_test_harness", "coherence_prefetch_test_harness"):
+        return "coherence"
+    if top == "frost_cache_test_harness":
+        return "cache"
+    if top in ("tomasulo_wrapper", "tomasulo_coherent_cut_test_harness"):
+        return "tomasulo"
+    return "soc"
+
+
+def _consumer_cohort(users: frozenset[tuple[str, str]]) -> str:
+    """Group models by consumer family so unrelated jobs avoid extra downloads."""
+    jobs = {job for job, _ in users}
+    if jobs <= {"test-pa-width", "test-pa-width-tier3"}:
+        return "pa-width"
+    if all(
+        job in ("test-verilator", "test-verilator-tier3") and "Unit Tests" in label
+        for job, label in users
+    ):
+        return "unit"
+    return "programs"
+
+
+def _batch_artifact_name(artifact_prefix: str, models: list[dict[str, Any]]) -> str:
+    """Name a single-model artifact by key and a multi-model batch by key digest."""
+    if len(models) == 1:
+        return f"{artifact_prefix}{models[0]['key']}"
+    digest = hashlib.sha256(
+        json.dumps(sorted(str(m["key"]) for m in models)).encode()
+    ).hexdigest()[:16]
+    return f"{artifact_prefix}batch-{digest}"
+
+
+def _pack_model_batches(
+    producers: list[dict[str, Any]],
+    user_map: dict[str, frozenset[tuple[str, str]]],
+    *,
+    max_models: int = MAX_BATCH_MODELS,
+    max_mib: float = MAX_BATCH_MIB,
+    max_seconds: float = MAX_BATCH_SECONDS,
+    max_builders: int | None = None,
+    reserved_builders: int = 0,
+) -> list[list[dict[str, Any]]]:
+    """Pack shared models into balanced builder batches with consumer affinity."""
+    if max_models < 1:
+        raise ValueError(f"max_models must be >= 1, got {max_models}")
+    if max_mib <= 0:
+        raise ValueError(f"max_mib must be > 0, got {max_mib}")
+    if max_seconds <= 0:
+        raise ValueError(f"max_seconds must be > 0, got {max_seconds}")
+    if reserved_builders < 0:
+        raise ValueError(f"reserved_builders must be >= 0, got {reserved_builders}")
+    for model in producers:
+        mib, sec = _model_batch_cost(model)
+        if mib > max_mib or sec > max_seconds:
+            raise ValueError(
+                f"model {model['key']!r} estimated cost ({mib:g} MiB, {sec:g}s) "
+                f"exceeds batch bounds (<= {max_mib:g} MiB, <= {max_seconds:g}s)"
+            )
+    pinned: list[list[dict[str, Any]]] = []
+    rvv_models: list[dict[str, Any]] = []
+    by_cohort: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
+    for model in producers:
+        users = user_map[str(model["key"])]
+        if any(job in _PINNED_SINGLE_MODEL_JOBS for job, _ in users):
+            pinned.append([model])
+        elif "vlen" in model:
+            rvv_models.append(model)
+        else:
+            by_cohort[_consumer_cohort(users)].append(model)
+
+    # Pack native RVV widths respecting model-count, size, and duration bounds.
+    rvv_bins: list[dict[str, Any]] = []
+    for model in rvv_models:
+        mib, sec = _model_batch_cost(model)
+        placed = False
+        for entry in rvv_bins:
+            if (
+                len(entry["models"]) < max_models
+                and entry["mib"] + mib <= max_mib
+                and entry["sec"] + sec <= max_seconds
+            ):
+                entry["models"].append(model)
+                entry["mib"] += mib
+                entry["sec"] += sec
+                placed = True
+                break
+        if not placed:
+            rvv_bins.append({"models": [model], "mib": mib, "sec": sec})
+    rvv_batches: list[list[dict[str, Any]]] = [entry["models"] for entry in rvv_bins]
+
+    all_bins: list[dict[str, Any]] = []
+    for cohort in ("programs", "pa-width", "unit"):
+        cohort_models = by_cohort.get(cohort, [])
+        exact_groups: dict[frozenset[tuple[str, str]], list[dict[str, Any]]] = (
+            defaultdict(list)
+        )
+        for model in cohort_models:
+            exact_groups[user_map[str(model["key"])]].append(model)
+        ordered: list[dict[str, Any]] = []
+        for users in sorted(
+            exact_groups,
+            key=lambda u: (-len(exact_groups[u]), -len(u), sorted(u)),
+        ):
+            ordered.extend(
+                sorted(
+                    exact_groups[users],
+                    key=lambda m: (
+                        _model_dep_class(m),
+                        -_model_batch_cost(m)[1],
+                        str(m["key"]),
+                    ),
+                )
+            )
+        bins: list[dict[str, Any]] = []
+        for model in ordered:
+            mib, sec = _model_batch_cost(model)
+            users = user_map[str(model["key"])]
+            dep = _model_dep_class(model)
+            best_idx: int | None = None
+            best_score: tuple[int, int, float, int, int, float] | None = None
+            for idx, entry in enumerate(bins):
+                if len(entry["models"]) >= max_models:
+                    continue
+                if entry["mib"] + mib > max_mib or entry["sec"] + sec > max_seconds:
+                    continue
+                exact = int(entry["users"] == users)
+                overlap = len(entry["users"] & users)
+                union = len(entry["users"] | users) or 1
+                jaccard = overlap / union
+                same_dep = int(dep in entry["deps"])
+                score = (
+                    exact,
+                    same_dep if exact else 0,
+                    round(jaccard, 6),
+                    overlap,
+                    same_dep,
+                    -entry["sec"],
+                )
+                if best_score is None or score > best_score:
+                    best_score = score
+                    best_idx = idx
+            if best_idx is None:
+                bins.append(
+                    {
+                        "cohort": cohort,
+                        "models": [model],
+                        "users": set(users),
+                        "mib": mib,
+                        "sec": sec,
+                        "deps": {dep},
+                    }
+                )
+            else:
+                target = bins[best_idx]
+                target["models"].append(model)
+                target["users"].update(users)
+                target["mib"] += mib
+                target["sec"] += sec
+                target["deps"].add(dep)
+        all_bins.extend(bins)
+
+    # Merge tiny leftover bins across cohorts only when it eliminates a builder
+    # while staying within the per-batch model, size, and build-time bounds.
+    all_bins.sort(key=lambda entry: (-entry["sec"], -len(entry["models"])))
+    merged: list[dict[str, Any]] = []
+    for entry in all_bins:
+        if len(entry["models"]) <= 2:
+            best_idx = None
+            best_merge_score: tuple[int, int, float] | None = None
+            for idx, target in enumerate(merged):
+                if len(target["models"]) + len(entry["models"]) > max_models:
+                    continue
+                if (
+                    target["mib"] + entry["mib"] > max_mib
+                    or target["sec"] + entry["sec"] > max_seconds
+                ):
+                    continue
+                same_cohort = int(target["cohort"] == entry["cohort"])
+                overlap = len(target["users"] & entry["users"])
+                merge_score = (same_cohort, overlap, -target["sec"])
+                if best_merge_score is None or merge_score > best_merge_score:
+                    best_merge_score = merge_score
+                    best_idx = idx
+            if best_idx is not None:
+                target = merged[best_idx]
+                target["models"].extend(entry["models"])
+                target["users"].update(entry["users"])
+                target["mib"] += entry["mib"]
+                target["sec"] += entry["sec"]
+                target["deps"].update(entry["deps"])
+                continue
+        merged.append(entry)
+
+    # Optional explicit upper bound on total builders. Never violate the
+    # per-batch model-count, size, or build-time bounds; if the cap cannot be
+    # satisfied after all bound-preserving greedy merges, fail closed reporting
+    # the greedy batch count.
+    if max_builders is not None and max_builders > 0:
+        while (
+            reserved_builders + len(pinned) + len(rvv_batches) + len(merged)
+            > max_builders
+        ):
+            best_pair: tuple[int, int] | None = None
+            best_pair_score: tuple[int, int, float, int] | None = None
+            for i in range(len(merged)):
+                left = merged[i]
+                for j in range(i + 1, len(merged)):
+                    right = merged[j]
+                    combined_models = len(left["models"]) + len(right["models"])
+                    combined_mib = left["mib"] + right["mib"]
+                    combined_sec = left["sec"] + right["sec"]
+                    if (
+                        combined_models > max_models
+                        or combined_mib > max_mib
+                        or combined_sec > max_seconds
+                    ):
+                        continue
+                    same_cohort = int(left["cohort"] == right["cohort"])
+                    overlap = len(left["users"] & right["users"])
+                    pair_score = (
+                        same_cohort,
+                        overlap,
+                        -combined_sec,
+                        -combined_models,
+                    )
+                    if best_pair_score is None or pair_score > best_pair_score:
+                        best_pair_score = pair_score
+                        best_pair = (i, j)
+            if best_pair is None:
+                break
+            left_idx, right_idx = best_pair
+            right = merged.pop(right_idx)
+            target = merged[left_idx]
+            target["models"].extend(right["models"])
+            target["users"].update(right["users"])
+            target["mib"] += right["mib"]
+            target["sec"] += right["sec"]
+            target["deps"].update(right["deps"])
+
+        total_builders = (
+            reserved_builders + len(pinned) + len(rvv_batches) + len(merged)
+        )
+        if total_builders > max_builders:
+            parts = [
+                f"pinned={len(pinned)}",
+                f"native={len(rvv_batches)}",
+                f"cocotb={len(merged)}",
+            ]
+            if reserved_builders:
+                parts.append(f"reserved={reserved_builders}")
+            raise ValueError(
+                f"max_builders={max_builders} could not be satisfied under batch "
+                f"bounds (<= {max_models} models, <= {max_mib:g} MiB, "
+                f"<= {max_seconds:g}s); greedy packing produced "
+                f"{total_builders} batches ({', '.join(parts)})"
+            )
+
+    cocotb_batches = [
+        sorted(entry["models"], key=lambda m: str(m["key"]))
+        for entry in sorted(
+            merged,
+            key=lambda entry: (
+                -entry["sec"],
+                min(str(m["key"]) for m in entry["models"]),
+            ),
+        )
+    ]
+    return [*pinned, *rvv_batches, *cocotb_batches]
+
+
 def plan(
     full: bool,
     vectors: list[dict],
@@ -236,77 +599,19 @@ def plan(
     event: str = "push",
     pa_width_sweep: bool = False,
     image_root: Path | None = None,
+    max_builders: int | None = None,
 ) -> tuple[list[dict], dict]:
-    """Group repeated builds into artifacts downloaded by the same jobs."""
+    """Group repeated builds into balanced artifacts downloaded by consumers."""
     jobs = workflow_jobs()
-    checkout = Path(__file__).resolve().parents[1]
-    configs = {}
-    consumers: dict[str, dict] = defaultdict(dict)
-    counts: Counter[str] = Counter()
-    for job, label, cases in cocotb_jobs(
-        jobs, full=full, toggle=toggle, event=event, pa_width_sweep=pa_width_sweep
-    ):
-        keys = []
-        for config in cases:
-            # TestRIG embeds absolute HDL paths in the Verilator arguments.
-            # Hash and export the paths seen by both builders and consumers.
-            if image_root is not None and image_root != checkout:
-                config = {
-                    key: value.replace(f"{checkout}/", f"{image_root}/")
-                    for key, value in config.items()
-                }
-            key = group(config)
-            configs[key] = config
-            keys.append(key)
-        # Each native comparison cleans first. Other jobs keep matching builds
-        # between cases, including unit benches that only run in their own job.
-        counts.update(
-            key
-            for index, key in enumerate(keys)
-            if job == "test-native" or not index or keys[index - 1] != key
-        )
-        consumers[job][label] = sorted(set(keys))
-    producers = [
-        {"key": key, "config": config}
-        for key, config in configs.items()
-        if counts[key] > 1
-    ]
-    for job_rows in consumers.values():
-        for label, keys in job_rows.items():
-            job_rows[label] = {
-                "shared": [key for key in keys if counts[key] > 1],
-                "local": [key for key in keys if counts[key] == 1],
-            }
-    # The Spike corner shards each build an assertion-enabled simulator locally.
-    regular_counts = Counter(
-        row["vlen"] for row in vectors if row.get("mode") != "corners"
+    matrix, consumers, _ = _bundle_model_jobs(
+        cocotb_jobs(
+            jobs, full=full, toggle=toggle, event=event, pa_width_sweep=pa_width_sweep
+        ),
+        artifact_prefix="sim-",
+        image_root=image_root,
+        vectors=vectors,
+        max_builders=max_builders,
     )
-    for width in dict.fromkeys(row["vlen"] for row in vectors):
-        count = regular_counts[width]
-        key = f"rvv-{width}"
-        consumers["test-rvv"][str(width)] = {
-            "shared": [key] if count > 1 else [],
-            "local": [],
-        }
-        if count > 1:
-            producers.append({"key": key, "vlen": width})
-    # Put configurations used by the same jobs together. The two unit jobs
-    # can exchange their common small benches in one upload and download.
-    bundles: dict[tuple, list] = defaultdict(list)
-    for model in producers:
-        users = tuple(
-            (job, label)
-            for job, labels in consumers.items()
-            for label, request in labels.items()
-            if model["key"] in request["shared"]
-        )
-        bundles[users].append(model)
-    matrix = []
-    for users, models in bundles.items():
-        artifact = "sim-" + models[0]["key"]
-        for job, label in users:
-            consumers[job][label].setdefault("artifacts", []).append(artifact)
-        matrix.append({"artifact": artifact, "models": models})
     return matrix, consumers
 
 
@@ -419,9 +724,575 @@ def parse_vectors(value: str) -> list[dict]:
     return list(json.loads(value)["include"])
 
 
+def _bundle_model_jobs(
+    job_cases: Iterable[tuple[str, str, list[dict[str, str]]]],
+    *,
+    artifact_prefix: str,
+    image_root: Path | None = None,
+    vectors: Sequence[dict[str, Any]] = (),
+    max_builders: int | None = None,
+    reserved_builders: int = 0,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Group shared simulator models into balanced or exact-user builder artifacts."""
+    if max_builders is not None and max_builders < 0:
+        raise ValueError(f"max_builders must be >= 0, got {max_builders}")
+    checkout = Path(__file__).resolve().parents[1]
+    configs: dict[str, dict[str, str]] = {}
+    consumers: dict[str, dict[str, Any]] = defaultdict(dict)
+    counts: Counter[str] = Counter()
+    for job, label, cases in job_cases:
+        keys: list[str] = []
+        for config in cases:
+            # TestRIG embeds absolute HDL paths in the Verilator arguments.
+            # Hash and export the paths seen by both builders and consumers.
+            if image_root is not None and image_root != checkout:
+                config = {
+                    key: value.replace(f"{checkout}/", f"{image_root}/")
+                    for key, value in config.items()
+                }
+            key = group(config)
+            configs[key] = config
+            keys.append(key)
+        # Each native comparison cleans first. Other jobs keep matching builds
+        # between cases, including unit benches that only run in their own job.
+        counts.update(
+            key
+            for index, key in enumerate(keys)
+            if job == "test-native" or not index or keys[index - 1] != key
+        )
+        consumers[job][label] = sorted(set(keys))
+
+    producers: list[dict[str, Any]] = [
+        {"key": key, "config": config}
+        for key, config in configs.items()
+        if counts[key] > 1
+    ]
+    for job_rows in consumers.values():
+        for label, keys in job_rows.items():
+            job_rows[label] = {
+                "shared": [key for key in keys if counts[key] > 1],
+                "local": [key for key in keys if counts[key] == 1],
+            }
+
+    # The Spike corner shards each build an assertion-enabled simulator locally.
+    if vectors:
+        regular_counts = Counter(
+            row["vlen"] for row in vectors if row.get("mode") != "corners"
+        )
+        for width in dict.fromkeys(row["vlen"] for row in vectors):
+            count = regular_counts[width]
+            key = f"rvv-{width}"
+            consumers["test-rvv"][str(width)] = {
+                "shared": [key] if count > 1 else [],
+                "local": [],
+            }
+            if count > 1:
+                producers.append({"key": key, "vlen": width})
+
+    user_tuples: dict[str, tuple[tuple[str, str], ...]] = {}
+    for model in producers:
+        mkey = str(model["key"])
+        user_tuples[mkey] = tuple(
+            (job, label)
+            for job, labels in consumers.items()
+            for label, request in labels.items()
+            if mkey in request["shared"]
+        )
+
+    matrix: list[dict[str, Any]] = []
+    if max_builders == 0:
+        # Rollback mode: emit exact-user-set bundles without batch packing.
+        bundles: dict[tuple[tuple[str, str], ...], list[dict[str, Any]]] = defaultdict(
+            list
+        )
+        for model in producers:
+            bundles[user_tuples[str(model["key"])]].append(model)
+        for users, models in bundles.items():
+            artifact = f"{artifact_prefix}{models[0]['key']}"
+            for job, label in users:
+                consumers[job][label].setdefault("artifacts", []).append(artifact)
+            matrix.append({"artifact": artifact, "models": models})
+    else:
+        user_sets = {key: frozenset(users) for key, users in user_tuples.items()}
+        batches = _pack_model_batches(
+            producers,
+            user_sets,
+            max_builders=max_builders,
+            reserved_builders=reserved_builders,
+        )
+        for models in batches:
+            artifact = _batch_artifact_name(artifact_prefix, models)
+            batch_users: list[tuple[str, str]] = []
+            seen_users: set[tuple[str, str]] = set()
+            for model in models:
+                for user in user_tuples[str(model["key"])]:
+                    if user not in seen_users:
+                        seen_users.add(user)
+                        batch_users.append(user)
+            for job, label in batch_users:
+                consumers[job][label].setdefault("artifacts", []).append(artifact)
+            matrix.append({"artifact": artifact, "models": models})
+
+    distinct_models = [{"key": key, "config": configs[key]} for key in sorted(configs)]
+    return matrix, dict(consumers), distinct_models
+
+
+def plan_secondary(
+    profiles: Sequence[ConfigProfile] = PROFILES,
+    *,
+    image_root: Path | None = None,
+    max_builders: int | None = None,
+) -> dict[str, Any]:
+    """Plan Tier-1 secondary regression and Tier-2 elaboration outputs."""
+    validate_profiles(profiles)
+    t1 = secondary_profile(profiles)
+    t2 = tier2_profiles(profiles)
+
+    t2_rows = [
+        {
+            "config_profile": profile.name,
+            "display_name": profile.display_name,
+            "elab_top": profile.elab_top,
+            "verilator_extra_args": profile_verilator_args(profile),
+            "slang_defines": " ".join(profile.slang_defines).strip(),
+            "profile_env": dict(profile.env),
+        }
+        for profile in t2
+    ]
+    tier2_matrix: dict[str, Any] = {"include": t2_rows} if t2_rows else {}
+
+    if t1 is None:
+        return {
+            "tier1_active": False,
+            "tier1_profile": "",
+            "tier1_identity_check": False,
+            "tier1_verilator_matrix": {},
+            "tier1_testrig_matrix": {},
+            "tier1_unit_matrix": {},
+            "tier1_sim_matrix": {},
+            "tier1_testrig_sim_matrix": {},
+            "tier1_sim_consumers": {},
+            "tier1_model_configs": {},
+            "tier2_matrix": tier2_matrix,
+        }
+
+    t1_verilator = tier1_matrix(t1)
+    t1_extra = profile_verilator_args(t1)
+    t1_env = dict(t1.env)
+    t1_sail = t1_env.get("FROST_SAIL_RISCV_SIM", "")
+    t1_testrig_rows = [
+        {
+            "shard": shard,
+            "coverage": 0,
+            "config_profile": t1.name,
+            "verilator_extra_args": t1_extra,
+            "profile_env": t1_env,
+            "sail_sim": t1_sail,
+        }
+        for shard in (1, 2, 3, 4)
+    ]
+    t1_unit_rows = (
+        [
+            {
+                "config_profile": t1.name,
+                "verilator_extra_args": t1_extra,
+                "profile_env": t1_env,
+                "pytest_mark": t1.tier1_unit_mark,
+            }
+        ]
+        if t1.tier1_unit_mark
+        else []
+    )
+
+    plain_env = {
+        "FROST_RANDOM_START": "1",
+        "FROST_COVERAGE": "0",
+        "FROST_COVERAGE_TOGGLE": "0",
+    }
+    program_jobs = [
+        (
+            "test-verilator-tier1",
+            f"{row['mem_config']}/{row['shard']['name']}",
+            [
+                config_for(TEST_REGISTRY[name], plain_env, profile=t1)
+                for name in registry_tests(row)
+            ],
+        )
+        for row in sorted(
+            t1_verilator["include"], key=lambda item: item["artifact_index"]
+        )
+    ]
+    testrig_env = {"FROST_RANDOM_START": "1", "FROST_COVERAGE": "0"}
+    testrig_jobs = []
+    for row in t1_testrig_rows:
+        cases = [
+            config_for(
+                simulator_config(DEFAULT_DDR_CAPACITY_LOG2_BYTES, None),
+                testrig_env,
+                profile=t1,
+            )
+        ]
+        if row["shard"] == 1:
+            cases.append(
+                config_for(
+                    simulator_config(
+                        DEFAULT_DDR_CAPACITY_LOG2_BYTES,
+                        None,
+                        wfi_timeout_cycles=wfi.DUT_TIMEOUT_CYCLES,
+                    ),
+                    testrig_env,
+                    profile=t1,
+                )
+            )
+        testrig_jobs.append(("test-testrig-tier1", str(row["shard"]), cases))
+
+    prefix = f"sim-t1-{t1.name}-"
+    tr_matrix, tr_consumers, _ = _bundle_model_jobs(
+        testrig_jobs,
+        artifact_prefix=prefix,
+        image_root=image_root,
+        max_builders=max_builders,
+    )
+    prog_matrix, prog_consumers, prog_distinct = _bundle_model_jobs(
+        program_jobs,
+        artifact_prefix=prefix,
+        image_root=image_root,
+        max_builders=max_builders,
+        reserved_builders=len(tr_matrix),
+    )
+
+    t1_apps = sorted(
+        {
+            app_build_directory_name(app)
+            for row in t1_verilator["include"]
+            for name in registry_tests(row)
+            if (app := TEST_REGISTRY[name].app_name)
+        }
+    )
+    t1_tests = sorted(
+        {name for row in t1_verilator["include"] for name in registry_tests(row)}
+    )
+    combined_sim = [*prog_matrix, *tr_matrix]
+    return {
+        "tier1_active": True,
+        "tier1_profile": t1.name,
+        "tier1_identity_check": t1.identity_check,
+        "tier1_verilator_matrix": t1_verilator if t1_verilator["include"] else {},
+        "tier1_testrig_matrix": {"include": t1_testrig_rows},
+        "tier1_unit_matrix": {"include": t1_unit_rows} if t1_unit_rows else {},
+        "tier1_sim_matrix": {"include": combined_sim} if combined_sim else {},
+        "tier1_testrig_sim_matrix": {"include": tr_matrix} if tr_matrix else {},
+        "tier1_sim_consumers": {**prog_consumers, **tr_consumers},
+        "tier1_model_configs": {
+            "models": prog_distinct,
+            "apps": t1_apps,
+            "tests": t1_tests,
+        },
+        "tier2_matrix": tier2_matrix,
+    }
+
+
+def plan_tier3(
+    profiles: Sequence[ConfigProfile] = PROFILES,
+    *,
+    config_profile: str = "all",
+    include_purecap: bool = True,
+    image_root: Path | None = None,
+    max_builders: int | None = None,
+) -> dict[str, Any]:
+    """Plan the standalone weekly/manual Tier-3 and Tier-2 sweep matrices."""
+    validate_profiles(profiles)
+    selected = config_profile.strip() or "all"
+    if selected == "all":
+        scalar_profiles = [p for p in enabled_profiles(profiles) if p.tier == 1]
+        purecap_profiles = (
+            [p for p in enabled_profiles(profiles) if p.tier == 2]
+            if include_purecap
+            else []
+        )
+    else:
+        chosen = resolve_profile(selected, profiles=profiles)
+        if chosen.tier == 2:
+            scalar_profiles = []
+            purecap_profiles = [chosen] if include_purecap else []
+        else:
+            scalar_profiles = [chosen]
+            purecap_profiles = []
+
+    jobs = workflow_jobs()
+    tier0_arch = list(expand_matrix(jobs["test-arch-compliance"]["strategy"]["matrix"]))
+    tier0_riscv_tests = list(
+        expand_matrix(jobs["test-riscv-tests"]["strategy"]["matrix"])
+    )
+    tier0_riscv_bench = list(
+        expand_matrix(jobs["test-riscv-benchmarks"]["strategy"]["matrix"])
+    )
+    tier0_riscv_torture = list(
+        expand_matrix(jobs["test-riscv-torture"]["strategy"]["matrix"])
+    )
+    tier0_testrig = list(expand_matrix(jobs["test-testrig"]["strategy"]["matrix"]))
+
+    verilator_rows: list[dict[str, Any]] = []
+    pa_width_rows: list[dict[str, Any]] = []
+    arch_rows: list[dict[str, Any]] = []
+    riscv_rows: list[dict[str, Any]] = []
+    testrig_rows: list[dict[str, Any]] = []
+    sim_matrix: list[dict[str, Any]] = []
+    sim_consumers: dict[str, dict[str, Any]] = defaultdict(dict)
+
+    default_program = CocotbRunConfig("cocotb_tests.test_real_program", "frost")
+    zfa_h_program = CocotbRunConfig(
+        "cocotb_tests.test_real_program",
+        "frost",
+        verilator_extra_args=X3_VECTOR_ARGS,
+    )
+
+    for profile in scalar_profiles:
+        extra = profile_verilator_args(profile)
+        p_env = dict(profile.env)
+        sail = p_env.get("FROST_SAIL_RISCV_SIM", "")
+        profile_job_cases: list[tuple[str, str, list[dict[str, str]]]] = []
+
+        # 1. Tier-3 Verilator (BRAM scalar + DDR scalar + non-empty unit shards)
+        t3_verilator = tier3_matrix(profile)["include"]
+        verilator_rows.extend(t3_verilator)
+        for row in sorted(t3_verilator, key=lambda item: item["artifact_index"]):
+            tier, shard = row["mem_config"], row["shard"]
+            unit = shard["name"].startswith("Unit Tests")
+            covered = tier in shard["coverage"]
+            env = {
+                "FROST_RANDOM_START": "1",
+                "FROST_COVERAGE": str(int(covered)),
+                "FROST_COVERAGE_TOGGLE": str(int(unit)),
+            }
+            profile_job_cases.append(
+                (
+                    "test-verilator-tier3",
+                    f"{profile.name}/{tier}/{shard['name']}",
+                    [
+                        config_for(TEST_REGISTRY[name], env, profile=profile)
+                        for name in registry_tests(row)
+                    ],
+                )
+            )
+
+        # 2. Tier-3 PA boundary aperture rows (15 rows)
+        for row in aperture_matrix(sweep=False)["include"]:
+            capacity, shard = row["capacity_gib"], row["shard"]
+            pa_width_rows.append(
+                {
+                    **row,
+                    "config_profile": profile.name,
+                    "verilator_extra_args": extra,
+                    "profile_env": p_env,
+                }
+            )
+            env = {
+                "FROST_RANDOM_START": str(int(shard["name"] != "Unit boundaries")),
+                "FROST_COVERAGE": str(int(capacity in shard["coverage"])),
+                "SIM_FAST_MAINT": str(
+                    int((capacity, shard["name"]) != (1, "Bare access"))
+                ),
+            }
+            profile_job_cases.append(
+                (
+                    "test-pa-width-tier3",
+                    f"{profile.name}/{capacity}/{shard['name']}",
+                    [
+                        config_for(TEST_REGISTRY[name], env, profile=profile)
+                        for name in row["tests"]
+                    ],
+                )
+            )
+
+        # 3. Tier-3 Architecture compliance (10 scalar rows; 11 if supports_vector)
+        filtered_arch = [
+            row
+            for row in tier0_arch
+            if profile.supports_vector or row.get("extensions") != "Zfa_H"
+        ]
+        for idx, row in enumerate(filtered_arch):
+            arch_rows.append(
+                {
+                    **row,
+                    "row_index": idx,
+                    "config_profile": profile.name,
+                    "verilator_extra_args": extra,
+                    "profile_env": p_env,
+                }
+            )
+            env = {
+                "FROST_RANDOM_START": "1",
+                "FROST_COVERAGE": str(row.get("coverage", 0)),
+            }
+            cfg = zfa_h_program if row.get("extensions") == "Zfa_H" else default_program
+            profile_job_cases.append(
+                (
+                    "test-arch-tier3",
+                    f"{profile.name}/{idx}",
+                    [config_for(cfg, env, profile=profile)],
+                )
+            )
+
+        # 4. Tier-3 riscv-tests (5) + benchmarks (4) + torture (3) = 12 rows
+        combined_riscv = [
+            *[
+                {
+                    **row,
+                    "kind": "tests",
+                    "display": f"riscv-tests ({row.get('label') or row['suites']} / {row['mem_config']} / {row['env']})",
+                }
+                for row in tier0_riscv_tests
+            ],
+            *[
+                {
+                    **row,
+                    "kind": "benchmarks",
+                    "coverage": 0,
+                    "display": f"riscv-benchmarks ({row['benchmarks']} / {row['mem_config']})",
+                }
+                for row in tier0_riscv_bench
+            ],
+            *[
+                {
+                    **row,
+                    "kind": "torture",
+                    "display": f"riscv-torture ({row['mem_config']}{' / paged' if row.get('paged') else ''})",
+                }
+                for row in tier0_riscv_torture
+            ],
+        ]
+        for idx, row in enumerate(combined_riscv):
+            riscv_rows.append(
+                {
+                    **row,
+                    "row_index": idx,
+                    "config_profile": profile.name,
+                    "verilator_extra_args": extra,
+                    "profile_env": p_env,
+                }
+            )
+            env = {
+                "FROST_RANDOM_START": "1",
+                "FROST_COVERAGE": str(row.get("coverage", 0)),
+            }
+            profile_job_cases.append(
+                (
+                    "test-riscv-tier3",
+                    f"{profile.name}/{idx}",
+                    [config_for(default_program, env, profile=profile)],
+                )
+            )
+
+        # 5. Tier-3 scalar TestRIG (4 shards, 3 covered, base + shard-1 wfi)
+        for row in tier0_testrig:
+            testrig_rows.append(
+                {
+                    **row,
+                    "config_profile": profile.name,
+                    "verilator_extra_args": extra,
+                    "profile_env": p_env,
+                    "sail_sim": sail,
+                }
+            )
+            env = {
+                "FROST_RANDOM_START": "1",
+                "FROST_COVERAGE": str(row["coverage"]),
+            }
+            cases = [
+                config_for(
+                    simulator_config(DEFAULT_DDR_CAPACITY_LOG2_BYTES, None),
+                    env,
+                    profile=profile,
+                )
+            ]
+            if row["shard"] == 1:
+                cases.append(
+                    config_for(
+                        simulator_config(
+                            DEFAULT_DDR_CAPACITY_LOG2_BYTES,
+                            None,
+                            wfi_timeout_cycles=wfi.DUT_TIMEOUT_CYCLES,
+                        ),
+                        env,
+                        profile=profile,
+                    )
+                )
+            profile_job_cases.append(
+                ("test-testrig-tier3", f"{profile.name}/{row['shard']}", cases)
+            )
+
+        p_matrix, p_consumers, _ = _bundle_model_jobs(
+            profile_job_cases,
+            artifact_prefix=f"sim-t3-{profile.name}-",
+            image_root=image_root,
+            max_builders=max_builders,
+            reserved_builders=len(sim_matrix),
+        )
+        sim_matrix.extend(p_matrix)
+        for job_name, labels in p_consumers.items():
+            sim_consumers[job_name].update(labels)
+
+    tier2_weekly_rows = [
+        {
+            "config_profile": profile.name,
+            "display_name": profile.display_name,
+            "elab_top": profile.elab_top,
+            "verilator_extra_args": profile_verilator_args(profile),
+            "slang_defines": " ".join(profile.slang_defines).strip(),
+            "profile_env": dict(profile.env),
+            "software_abi": profile.software_abi,
+            "sail_sim": dict(profile.env).get("FROST_SAIL_RISCV_SIM", ""),
+        }
+        for profile in purecap_profiles
+    ]
+    profile_rows = [
+        {"config_profile": profile.name, "display_name": profile.display_name}
+        for profile in scalar_profiles
+    ]
+
+    return {
+        "tier3_active": bool(scalar_profiles or purecap_profiles),
+        "tier3_sim_matrix": {"include": sim_matrix} if sim_matrix else {},
+        "tier3_sim_consumers": dict(sim_consumers),
+        "tier3_verilator_matrix": {"include": verilator_rows} if verilator_rows else {},
+        "tier3_pa_width_matrix": {"include": pa_width_rows} if pa_width_rows else {},
+        "tier3_arch_matrix": {"include": arch_rows} if arch_rows else {},
+        "tier3_riscv_matrix": {"include": riscv_rows} if riscv_rows else {},
+        "tier3_testrig_matrix": {"include": testrig_rows} if testrig_rows else {},
+        "tier2_weekly_matrix": (
+            {"include": tier2_weekly_rows} if tier2_weekly_rows else {}
+        ),
+        "tier3_profiles": {"include": profile_rows} if profile_rows else {},
+    }
+
+
+def _emit_github_outputs(values: Iterable[tuple[str, Any]]) -> None:
+    """Print GitHub Actions key=value output lines with compact JSON for objects."""
+    for name, value in values:
+        if isinstance(value, bool):
+            encoded = "true" if value else "false"
+        elif isinstance(value, str):
+            encoded = value
+        else:
+            encoded = json.dumps(value, separators=(",", ":"))
+        print(f"{name}={encoded}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--full", choices=["true", "false"], required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--secondary",
+        action="store_true",
+        help="Plan Tier-1 secondary and Tier-2 elaboration outputs",
+    )
+    mode.add_argument(
+        "--tier3",
+        action="store_true",
+        help="Plan standalone weekly/manual Tier-3 and Tier-2 sweep outputs",
+    )
+    parser.add_argument("--full", choices=["true", "false"], default=None)
     parser.add_argument("--toggle", choices=["true", "false"], default="false")
     parser.add_argument("--event", default="push")
     parser.add_argument("--vectors", default="")
@@ -438,39 +1309,74 @@ if __name__ == "__main__":
     parser.add_argument("--tools-id", default="")
     parser.add_argument("--main-lifetime", default="")
     parser.add_argument("--main-block", default="")
+    parser.add_argument(
+        "--config-profile",
+        default="all",
+        help="Target profile slug or 'all' for --tier3",
+    )
+    parser.add_argument(
+        "--include-purecap",
+        choices=["true", "false"],
+        default="true",
+        help="Include enabled Tier-2 purecap profiles for --tier3",
+    )
+    parser.add_argument(
+        "--max-builders",
+        type=int,
+        default=None,
+        help="Cap builder batches (0 disables batching for rollback)",
+    )
     args = parser.parse_args()
-    pa_width_sweep = (
-        args.full == "true"
-        and args.event == "workflow_dispatch"
-        and args.toggle == "false"
-        and args.pa_width_sweep == "true"
-    )
-    matrix, consumers = plan(
-        args.full == "true",
-        parse_vectors(args.vectors),
-        toggle=args.toggle == "true",
-        event=args.event,
-        pa_width_sweep=pa_width_sweep,
-        image_root=args.image_root,
-    )
-    keys: dict[str, Any] = {"planned": False, "enabled": False}
-    reuse = args.reuse == "true"
-    if reuse and (args.event != "push" or args.full != "true"):
-        parser.error("--reuse applies only to a push that runs the full set")
-    if args.full == "true" and args.event in ("push", "pull_request"):
-        # The jobs of a pull request see the same files as those of main.
-        context = push_context(
-            *(
-                (args.tools_id, args.main_lifetime, args.main_block)
-                if reuse
-                else ("none", "none", "0")
-            )
+    max_builders = resolve_max_builders(args.max_builders)
+    if args.secondary:
+        planned_secondary = plan_secondary(
+            image_root=args.image_root, max_builders=max_builders
         )
-        keys = reuse_plan(parse_vectors(args.vectors), context, reuse)
-    for name, value in (
-        ("pa_width_matrix", aperture_matrix(sweep=pa_width_sweep)),
-        ("sim_matrix", {"include": matrix} if matrix else {}),
-        ("sim_consumers", consumers),
-        ("sim_keys", keys),
-    ):
-        print(f"{name}=" + json.dumps(value, separators=(",", ":")))
+        _emit_github_outputs(planned_secondary.items())
+    elif args.tier3:
+        planned_tier3 = plan_tier3(
+            config_profile=args.config_profile,
+            include_purecap=args.include_purecap == "true",
+            image_root=args.image_root,
+            max_builders=max_builders,
+        )
+        _emit_github_outputs(planned_tier3.items())
+    else:
+        if args.full is None:
+            parser.error("--full is required unless --secondary or --tier3 is set")
+        pa_width_sweep = (
+            args.full == "true"
+            and args.event == "workflow_dispatch"
+            and args.toggle == "false"
+            and args.pa_width_sweep == "true"
+        )
+        matrix, consumers = plan(
+            args.full == "true",
+            parse_vectors(args.vectors),
+            toggle=args.toggle == "true",
+            event=args.event,
+            pa_width_sweep=pa_width_sweep,
+            image_root=args.image_root,
+            max_builders=max_builders,
+        )
+        keys: dict[str, Any] = {"planned": False, "enabled": False}
+        reuse = args.reuse == "true"
+        if reuse and (args.event != "push" or args.full != "true"):
+            parser.error("--reuse applies only to a push that runs the full set")
+        if args.full == "true" and args.event in ("push", "pull_request"):
+            # The jobs of a pull request see the same files as those of main.
+            context = push_context(
+                *(
+                    (args.tools_id, args.main_lifetime, args.main_block)
+                    if reuse
+                    else ("none", "none", "0")
+                )
+            )
+            keys = reuse_plan(parse_vectors(args.vectors), context, reuse)
+        for name, value in (
+            ("pa_width_matrix", aperture_matrix(sweep=pa_width_sweep)),
+            ("sim_matrix", {"include": matrix} if matrix else {}),
+            ("sim_consumers", consumers),
+            ("sim_keys", keys),
+        ):
+            print(f"{name}=" + json.dumps(value, separators=(",", ":")))

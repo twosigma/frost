@@ -1,0 +1,76 @@
+name: Restore cached Verilator models
+description: Restore up to five per-model Actions cache slots for a simulator builder batch
+inputs:
+  key_0:
+    description: Cache key for slot 0
+    required: false
+    default: ""
+  key_1:
+    description: Cache key for slot 1
+    required: false
+    default: ""
+  key_2:
+    description: Cache key for slot 2
+    required: false
+    default: ""
+  key_3:
+    description: Cache key for slot 3
+    required: false
+    default: ""
+  key_4:
+    description: Cache key for slot 4
+    required: false
+    default: ""
+outputs:
+  hit_0:
+    description: Whether slot 0 restored an exact cache hit
+    value: ${{ steps.slot-0.outputs.cache-hit }}
+  hit_1:
+    description: Whether slot 1 restored an exact cache hit
+    value: ${{ steps.slot-1.outputs.cache-hit }}
+  hit_2:
+    description: Whether slot 2 restored an exact cache hit
+    value: ${{ steps.slot-2.outputs.cache-hit }}
+  hit_3:
+    description: Whether slot 3 restored an exact cache hit
+    value: ${{ steps.slot-3.outputs.cache-hit }}
+  hit_4:
+    description: Whether slot 4 restored an exact cache hit
+    value: ${{ steps.slot-4.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - id: slot-0
+      if: inputs.key_0 != ''
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: sim-model-cache/slot-0
+        key: ${{ inputs.key_0 }}
+
+    - id: slot-1
+      if: inputs.key_1 != ''
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: sim-model-cache/slot-1
+        key: ${{ inputs.key_1 }}
+
+    - id: slot-2
+      if: inputs.key_2 != ''
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: sim-model-cache/slot-2
+        key: ${{ inputs.key_2 }}
+
+    - id: slot-3
+      if: inputs.key_3 != ''
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: sim-model-cache/slot-3
+        key: ${{ inputs.key_3 }}
+
+    - id: slot-4
+      if: inputs.key_4 != ''
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: sim-model-cache/slot-4
+        key: ${{ inputs.key_4 }}

@@ -60,6 +60,29 @@ from slang_frontend import top_cases, UNROLL_LIMIT  # noqa: E402
 class GeometryError(AssertionError):
     """A side lacks the selected fast BTB size, so no miter is built."""
 
+    def __init__(self, message, *, expected=None, measured=None):
+        """Record the expected and measured fast BTB geometries."""
+        super().__init__(message)
+        self.expected = expected
+        self.measured = measured
+
+
+def expected_fast_btb_geometry(btb_bits):
+    """Return the expected fast BTB geometry for btb_bits."""
+    return {
+        "valid_bits": [1 << (btb_bits - 1)] * 2,
+        "even_row_bits": btb_bits - 1,
+        "ram_address_bits": [btb_bits - 1],
+        # PC[63:btb_bits+2] and PC[1].
+        "ram_tag_bits": [63 - btb_bits],
+    }
+
+
+def mutated_fast_btb_bits(btb_bits):
+    """Return the alternate fast BTB index width used by the btb_geometry mutation."""
+    (other,) = set(FAST_BTB_BITS) - {btb_bits}
+    return other
+
 
 def fast_btb_geometry(module):
     """Measure the fast BTB of an elaborated IF from its state and RAM ports."""
@@ -87,20 +110,16 @@ def fast_btb_geometry(module):
 
 def check_fast_btb_geometry(modules, btb_bits):
     """Require both sides to hold the fast BTB that btb_bits selects."""
-    expected = {
-        "valid_bits": [1 << (btb_bits - 1)] * 2,
-        "even_row_bits": btb_bits - 1,
-        "ram_address_bits": [btb_bits - 1],
-        # PC[63:btb_bits+2] and PC[1].
-        "ram_tag_bits": [63 - btb_bits],
-    }
+    expected = expected_fast_btb_geometry(btb_bits)
     measured = {
         kind: fast_btb_geometry(module)
         for kind, module in zip(("gold", "gate"), modules, strict=True)
     }
     if any(geometry != expected for geometry in measured.values()):
         raise GeometryError(
-            f"fast BTB geometry: expected {expected} on both sides, found {measured}"
+            f"fast BTB geometry: expected {expected} on both sides, found {measured}",
+            expected=expected,
+            measured=measured,
         )
     return measured
 
@@ -250,7 +269,7 @@ def elaborate(
     if mutation == "btb_geometry":
         assert integrated, "only the integrated check compares the fast BTB"
         if kind == "gate":
-            (btb_bits,) = set(FAST_BTB_BITS) - {btb_bits}
+            btb_bits = mutated_fast_btb_bits(btb_bits)
     elif mutation and kind == "gate":
         substitutions = {
             "thermometer": (
@@ -598,6 +617,11 @@ def prove(
     btb_bits=FAST_BTB_BITS[0],
 ):
     """Check reset, one-step closure and output equality with no unmatched state."""
+    if reuse and mutation:
+        raise ValueError(
+            f"--reuse cannot be combined with --mutation {mutation}; "
+            "cached models bypass the mutated elaboration"
+        )
     work = TASK / name
     work.mkdir(parents=True, exist_ok=True)
     witness = work / "counterexample.json"
@@ -638,18 +662,23 @@ def prove(
         try:
             geometry = check_fast_btb_geometry(modules, btb_bits)
         except GeometryError as error:
+            expected_mismatch = mutation == "btb_geometry" and error.measured == {
+                "gold": expected_fast_btb_geometry(btb_bits),
+                "gate": expected_fast_btb_geometry(mutated_fast_btb_bits(btb_bits)),
+            }
             record = dict(
                 name=name,
                 fast_btb_index_bits=btb_bits,
+                fast_btb_geometry=error.measured,
                 proved=False,
-                mutation_caught=mutation == "btb_geometry",
+                mutation_caught=expected_mismatch,
                 rejected=str(error),
                 proof_queries=0,
                 completed_queries=0,
             )
             (work / "result.json").write_text(json.dumps(record, indent=2) + "\n")
             print(json.dumps(record), flush=True)
-            if mutation != "btb_geometry":
+            if not expected_mismatch:
                 raise
             return
         assert mutation != "btb_geometry", "two fast BTB sizes were accepted"
@@ -927,7 +956,11 @@ if __name__ == "__main__":
     p.add_argument("--meta", type=int, default=4)
     p.add_argument("--actual", action="store_true")
     p.add_argument("--integrated", action="store_true")
-    p.add_argument("--reuse", action="store_true")
+    p.add_argument(
+        "--reuse",
+        action="store_true",
+        help="reuse cached gold/gate elaborations (disallowed with --mutation)",
+    )
     p.add_argument("--raw", action="store_true")
     p.add_argument("--native", action="store_true")
     p.add_argument(
@@ -950,6 +983,8 @@ if __name__ == "__main__":
         help="fast BTB size of both IFs: 8 for 256 entries, 9 for 512",
     )
     a = p.parse_args()
+    if a.reuse and a.mutation:
+        p.error(f"--reuse cannot be combined with --mutation {a.mutation}")
     prove(
         a.name,
         a.width,

@@ -15,12 +15,12 @@ prove: smtbmc boolector
 cover: btor btormc
 
 [script]
-prove: read_slang --top vec_int_slot_formal --single-unit -DSYNTHESIS vec_pkg.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_int_slot_formal.sv
-cover: read_slang --top vec_int_slot_formal -GQUIET=1 --single-unit -DSYNTHESIS vec_pkg.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_int_slot_formal.sv
+prove: read_slang --top vec_int_slot_formal --single-unit -DSYNTHESIS --blackboxed-module vec_red_unit --blackboxed-module vec_fixed_lane --blackboxed-module vec_div_lane --blackboxed-module vec_mask_bit vec_pkg.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_int_slot_formal.sv
+cover: read_slang --top vec_int_slot_formal -GQUIET=1 --single-unit -DSYNTHESIS --blackboxed-module vec_red_unit --blackboxed-module vec_fixed_lane --blackboxed-module vec_div_lane --blackboxed-module vec_mask_bit vec_pkg.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_int_slot_formal.sv
 hierarchy -top vec_int_slot_formal
 script free_undefined.ys
 # The dot never starts the other lanes, so their outputs are left free.
-cutpoint vec_mask_unit vec_red_unit vec_fixed_lane vec_div_lane vec_mask_bit
+cutpoint -blackbox
 prep -top vec_int_slot_formal -flatten
 # The induction step would leave the contents of a decode table free.
 memory_map -keepdc

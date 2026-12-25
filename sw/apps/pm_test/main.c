@@ -325,7 +325,7 @@ store_load(int how, unsigned long st_va, unsigned long ld_va, unsigned long val,
     unsigned long out = 0;
     unsigned long mprv = (how == H_MPRV_U) ? MSTATUS_MPRV : 0ul;
     unsigned long to_u = (how == H_U);
-    unsigned long one = 1;
+    unsigned long q2 = ~0ul / 9ul;
     g_cause = NO_TRAP;
     g_tval = NO_TRAP;
     __asm__ volatile("la   t0, 1f\n"
@@ -340,8 +340,12 @@ store_load(int how, unsigned long st_va, unsigned long ld_va, unsigned long val,
                      "3:\n"
                      "mv   t1, %[st]\n"
                      "beqz %[late], 5f\n"
-                     "divu t1, %[st], %[one]\n"
-                     "divu t1, t1, %[one]\n"
+                     "li   t2, -1\n"
+                     "li   t3, 3\n"
+                     "divu t2, t2, t3\n"
+                     "divu t2, t2, t3\n"
+                     "xor  t2, t2, %[q2]\n"
+                     "xor  t1, %[st], t2\n"
                      "5:\n"
                      "sd   %[val], 0(t1)\n"
                      "ld   %[out], 0(%[ld])\n"
@@ -356,7 +360,7 @@ store_load(int how, unsigned long st_va, unsigned long ld_va, unsigned long val,
                        [ld] "r"(ld_va),
                        [val] "r"(val),
                        [late] "r"((unsigned long) late),
-                       [one] "r"(one),
+                       [q2] "r"(q2),
                        [mprv] "r"(mprv),
                        [to_u] "r"(to_u)
                      : "t0", "t1", "t2", "t3", "memory");

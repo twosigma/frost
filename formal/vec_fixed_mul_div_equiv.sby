@@ -31,6 +31,7 @@ w64_bmc: depth 140
 w64_cover: mode cover
 w64_cover: depth 140
 timeout 2400
+w16_bmc: timeout 2520
 
 [engines]
 w8_bmc: btor btormc --checkall

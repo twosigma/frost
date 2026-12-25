@@ -261,7 +261,9 @@ static int libraries_checked(const char *maps)
         printf(",\"%s\"]", value);
         first = 0;
     }
-    fclose(f);
+    int bad = ferror(f);
+    if (fclose(f) || bad)
+        return -1;
     putchar(']');
     return 0;
 }

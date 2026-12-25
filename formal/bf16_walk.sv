@@ -241,6 +241,7 @@ module bf16_walk #(
       // Two or four bytes for each element.
       half = $countones(pipe[8].enables) == (pipe[8].lanes == 3 ? 4 : 2);
       first_byte = 0;
+      lane = 1'b0;
       for (int k = 31; k >= 0; k--) if (pipe[8].enables[k]) first_byte = 6'(k);
       if (!pipe[8].lanes[0]) first_byte -= half ? 6'd2 : 6'd4;
       for (int k = 0; k < 32; k++)

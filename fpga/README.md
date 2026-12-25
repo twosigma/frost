@@ -212,9 +212,9 @@ must be `0` or `1`, and an unset variable has its default:
 | --- | --- |
 | `FROST_VEC_FP_ROLLING` | `0` |
 | `FROST_DOT_FP_PAIR` | `0` |
-| `FROST_ZFBFMIN` | `0` |
-| `FROST_VECTOR_ZVFBFMIN` | `0` |
-| `FROST_VECTOR_ZVFBFWMA` | `0` |
+| `FROST_ZFBFMIN` | `1` |
+| `FROST_VECTOR_ZVFBFMIN` | `1` |
+| `FROST_VECTOR_ZVFBFWMA` | `1` |
 | `FROST_VECTOR_BF16_ROLLING` | `0` |
 | `FROST_VECTOR_ZVFH` | `1` |
 | `FROST_VEC_EARLY_LOAD` | `0` |
@@ -229,13 +229,19 @@ FROST_VEC_FP_ROLLING=1 ./fpga/build/build.py x3 --start-at opt
 
 The `vec_bf16_test` program loads on X3 only: it needs `VLEN=256`, which a
 VCU118 vector build need not select. It expects each BF16 instruction to run or
-trap according to the switches compiled into it, so pass the switches the FPGA
-image was built with in `EXTRA_CFLAGS`. Without them it expects the BF16
-instructions to trap, as on a default build. For an image with the three BF16
-extensions on and the default binary16 support, these three suffice:
+trap according to the switches compiled into it. Without `EXTRA_CFLAGS`, it
+expects the three default BF16 extensions (`Zfbfmin`, `Zvfbfmin`, `Zvfbfwma`)
+and binary16 (`Zvfh`) to be enabled, matching a default X3 image:
 
 ```bash
-EXTRA_CFLAGS="-DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1" \
+./fpga/load_software/load_software.py x3 vec_bf16_test
+```
+
+For an image built with BF16 disabled, pass matching `=0` definitions in
+`EXTRA_CFLAGS`:
+
+```bash
+EXTRA_CFLAGS="-DFROST_ZFBFMIN=0 -DFROST_VECTOR_ZVFBFMIN=0 -DFROST_VECTOR_ZVFBFWMA=0" \
   ./fpga/load_software/load_software.py x3 vec_bf16_test
 ```
 

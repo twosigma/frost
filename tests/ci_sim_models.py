@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from itertools import groupby
@@ -60,9 +60,11 @@ SOURCE_SUFFIXES = (
 )
 CACHE_SCHEMA = "verilator-sim-model-cache-v1"
 CACHE_META_FILE = "cache-meta.json"
+CACHE_SLOTS = 5
 CACHE_COMPILER_ENV_VARS = (
     "CC",
     "CXX",
+    "FROST_NATIVE_CXX",
     "CFLAGS",
     "CPPFLAGS",
     "CXXFLAGS",
@@ -83,10 +85,184 @@ CACHE_BUILD_FILES = (
     "tests/rvv_simulator.py",
     "tests/test_riscv_vector_tests.py",
 )
+# Exported for ci_sim_reuse.py (whole-tree static inputs for simulation reuse).
 CACHE_FULL_TREES = ("hw", "asic/sram")
-CACHE_SUFFIX_TREES = ("boards", "verif", "tests/fixtures")
+CACHE_SUFFIX_TREES = ("boards", "tests/fixtures")
 _CACHE_SKIP_DIRS = frozenset({"sim_build", "__pycache__", ".git"})
 _RVV_DEFAULT_DDR_BYTES = 8 * 1024 * 1024
+
+# Toplevels that reference boards/, tests/fixtures/, or verif/ directly from
+# tests/Makefile (none of the 11 shared CI toplevels read these trees unless
+# named explicitly in FROST_VERILATOR_EXTRA_ARGS).
+_BOARDS_TOPLEVELS = frozenset(
+    {
+        "x3_frost",
+        "vcu118_frost",
+        "bram_ownership_harness",
+        "x3_ddr_init",
+        "vcu118_ddr_init",
+        "vcu118_sgmii_link",
+        "vcu118_phy_mdio",
+        "x3_nic_gty_supervisor",
+        "vcu118_nic_gty_supervisor",
+        "nic_gty_mac_harness",
+        "x3_ecc_consumer",
+        "x3_ecc_reader",
+    }
+)
+_FIXTURES_TOPLEVELS = frozenset(
+    {
+        "x3_frost",
+        "vcu118_frost",
+        "bram_ownership_harness",
+    }
+)
+_MAKEFILE_VERIF_SOURCES_BY_TOP: dict[str, tuple[str, ...]] = {
+    "bram_ownership_harness": ("verif/cocotb_tests/bram_ownership_harness.sv",),
+    "cache_dma_peer": ("verif/cocotb_tests/cache/cache_dma_peer.sv",),
+    "cdc_synchronizers_tb": ("verif/cocotb_tests/lib/cdc_synchronizers_tb.sv",),
+    "imem_sideband_scalar_bank_tb": (
+        "verif/cocotb_tests/predecode/imem_sideband_scalar_bank_tb.sv",
+    ),
+    "nic_gty_mac_harness": (
+        "verif/cocotb_tests/nic/vcu118_nic_gty_wiz.sv",
+        "verif/cocotb_tests/nic/nic_gty_mac_harness.sv",
+    ),
+    "vcu118_frost": (
+        "verif/cocotb_tests/MMCME4_ADV.sv",
+        "verif/cocotb_tests/nic/vcu118_nic_gty_wiz.sv",
+        "verif/cocotb_tests/nic/vcu118_pcs_pma_1g.sv",
+    ),
+    "x3_ecc_consumer": ("verif/cocotb_tests/x3_ecc_consumer.sv",),
+    "x3_frost": (
+        "verif/cocotb_tests/nic/vcu118_nic_gty_wiz.sv",
+        "verif/cocotb_tests/x3_cpu_clock_gty_wiz.sv",
+    ),
+}
+# Exact .f manifests and extra HDL files for the five non-frost.f shared
+# toplevels (kept in lockstep with tests/Makefile).
+_NARROW_TOPLEVEL_MANIFESTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "coherence_cluster_test_harness": (
+        ("hw/rtl/lib/cache/coherence_home.f",),
+        (),
+    ),
+    "coherence_prefetch_test_harness": (
+        ("hw/rtl/lib/cache/coherence_home.f",),
+        (
+            "hw/rtl/lib/cache/l2_stream_prefetcher.sv",
+            "hw/rtl/lib/cache/coherence_prefetch_agent.sv",
+            "hw/rtl/lib/cache/coherence_prefetch_pause.sv",
+            "hw/rtl/lib/cache/coherence_prefetch_test_harness.sv",
+        ),
+    ),
+    "frost_cache_test_harness": (
+        ("hw/rtl/lib/ram/ram.f", "hw/rtl/lib/cache/cache.f"),
+        ("hw/sim/ddr_line_monitor.sv",),
+    ),
+    "tomasulo_wrapper": (
+        ("hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.f",),
+        (),
+    ),
+    "tomasulo_coherent_cut_test_harness": (
+        (
+            "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.f",
+            "hw/rtl/lib/cache/coherence_home.f",
+        ),
+        (
+            "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/"
+            "tomasulo_coherent_cut_test_harness.sv",
+        ),
+    ),
+}
+_FROST_DEFAULT_PARAM_VALUES: dict[str, str] = {
+    "ENABLE_CACHED_TIER": "1",
+    "MEMORY_LINK_STAGES": "0",
+    "MISALIGNED_HW": "1",
+    "SIM_FAST_MAINT": "1",
+}
+_FROST_SIM_ASSERTIONS_DEFINE = "+define+FROST_SIM_ASSERTIONS"
+_HEADER_SUFFIXES = (".svh", ".vh")
+_SAFE_MODEL_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+_RESERVED_MODEL_KEYS = frozenset({".", "..", "selection.json", CACHE_META_FILE})
+_BENIGN_EXTRA_FLAGS = frozenset(
+    {
+        "--assert",
+        "--no-assert",
+        "--noassert",
+        "--timing",
+        "--no-timing",
+        "--trace",
+        "--trace-fst",
+        "--trace-structs",
+        "--public-flat-rw",
+    }
+)
+
+
+def _has_assertions_define_conflict(args: Sequence[str]) -> bool:
+    """Return True if any flag undefines or assigns a value to FROST_SIM_ASSERTIONS."""
+    for index, arg in enumerate(args):
+        if arg == "-UFROST_SIM_ASSERTIONS":
+            return True
+        if (
+            arg == "-U"
+            and index + 1 < len(args)
+            and args[index + 1] == "FROST_SIM_ASSERTIONS"
+        ):
+            return True
+        if arg.startswith("-DFROST_SIM_ASSERTIONS="):
+            return True
+        if (
+            arg == "-D"
+            and index + 1 < len(args)
+            and args[index + 1].startswith("FROST_SIM_ASSERTIONS=")
+        ):
+            return True
+        if arg.startswith("+define+"):
+            for item in arg.removeprefix("+define+").split("+"):
+                if item.startswith("FROST_SIM_ASSERTIONS="):
+                    return True
+    return False
+
+
+def _validate_model_key(key: object, *, label: str = "model key") -> str:
+    """Require a safe single-component model key before any path join."""
+    if (
+        not isinstance(key, str)
+        or not _SAFE_MODEL_KEY_RE.fullmatch(key)
+        or key in _RESERVED_MODEL_KEYS
+    ):
+        raise ValueError(f"invalid {label}: {key!r}")
+    return key
+
+
+def _reject_symlinks(path: Path, *, context: str) -> None:
+    """Refuse a symlink at path or anywhere inside a directory tree."""
+    if path.is_symlink():
+        raise ValueError(f"{context}: refusing symlinked path {path.name!r}")
+    if not path.is_dir():
+        return
+    for root_dir, dirnames, filenames in os.walk(path, followlinks=False):
+        current = Path(root_dir)
+        for name in sorted((*dirnames, *filenames)):
+            child = current / name
+            if child.is_symlink():
+                rel = child.relative_to(path).as_posix()
+                raise ValueError(f"{context}: refusing symlinked payload entry {rel!r}")
+
+
+def _validate_models_list(models: list[dict[str, Any]]) -> None:
+    """Validate every model key and reject duplicates before filesystem access."""
+    if not isinstance(models, list):
+        raise ValueError(f"models must be a list of dicts, got {type(models).__name__}")
+    seen: set[str] = set()
+    for model in models:
+        if not isinstance(model, dict) or "key" not in model:
+            raise ValueError(f"model entry must be a dict with 'key': {model!r}")
+        key = _validate_model_key(model["key"])
+        if key in seen:
+            raise ValueError(f"duplicate model key: {key!r}")
+        seen.add(key)
 
 
 # tests/Makefile turns these environment variables into Verilator arguments:
@@ -236,8 +412,9 @@ def settings(top: str, env: Mapping[str, str]) -> dict[str, str]:
     if top in ("frost", "axi_behavioral_memory"):
         runtime = {arg.split("=")[0] for arg in ddr_timing_args(" ".join(arguments))}
         arguments = [arg for arg in arguments if arg.split("=")[0] not in runtime]
-    # Every top already has --assert. Preserve argument order when other
-    # options could consume a value or override the assertion setting.
+    # Every top already has --assert, and TOPLEVEL=frost emits default -G
+    # parameters plus +define+FROST_SIM_ASSERTIONS. Preserve argument order
+    # when other options could consume a value or override a setting.
     if all(
         arg.startswith(("-G", "-D", "+define+"))
         or arg.endswith((".sv", ".v", ".vlt"))
@@ -245,6 +422,40 @@ def settings(top: str, env: Mapping[str, str]) -> dict[str, str]:
         for arg in arguments
     ):
         arguments = [arg for arg in arguments if arg != "--assert"]
+        if top == "frost":
+            param_counts: dict[str, int] = {}
+            for arg in arguments:
+                if arg.startswith("-G") and "=" in arg:
+                    pname = arg.removeprefix("-G").partition("=")[0]
+                    param_counts[pname] = param_counts.get(pname, 0) + 1
+            assertions_conflict = _has_assertions_define_conflict(arguments)
+            effective_cached = env.get("ENABLE_CACHED_TIER", "1")
+            derived_misaligned = "0" if "0" in effective_cached.split() else "1"
+            effective_defaults = {
+                "ENABLE_CACHED_TIER": effective_cached,
+                "MEMORY_LINK_STAGES": env.get("MEMORY_LINK_STAGES", "0"),
+                "MISALIGNED_HW": (
+                    env["MISALIGNED_HW"]
+                    if "MISALIGNED_HW" in env
+                    else derived_misaligned
+                ),
+                "SIM_FAST_MAINT": env.get("SIM_FAST_MAINT", "1"),
+            }
+            canonical: list[str] = []
+            for arg in arguments:
+                if arg == _FROST_SIM_ASSERTIONS_DEFINE and not assertions_conflict:
+                    continue
+                if arg.startswith("-G") and "=" in arg:
+                    pname, _, pval = arg.removeprefix("-G").partition("=")
+                    if (
+                        pname in _FROST_DEFAULT_PARAM_VALUES
+                        and param_counts.get(pname) == 1
+                        and pval == _FROST_DEFAULT_PARAM_VALUES[pname]
+                        and effective_defaults[pname] == pval
+                    ):
+                        continue
+                canonical.append(arg)
+            arguments = canonical
     config = {
         name: env[name]
         for name in MAKEFILE_BUILD_VARIABLES
@@ -324,19 +535,42 @@ def select_model(top: str, env: dict[str, str]) -> None:
 def compile_command(args: list[str], build_args: str) -> dict:
     """Keep the actual ordered Verilator and C++ options, apart from build paths."""
     # -Mdir is scratch space. Parallel build jobs do not set simulation threads.
-    command = []
+    default_param_values: dict[str, set[str]] = {}
+    for arg in args:
+        if arg.startswith("-G") and "=" in arg:
+            pname, _, pval = arg.removeprefix("-G").partition("=")
+            if pname in _FROST_DEFAULT_PARAM_VALUES:
+                default_param_values.setdefault(pname, set()).add(pval)
+    assertions_conflict = _has_assertions_define_conflict(args)
+    command: list[str] = []
     index = 0
     while index < len(args):
         arg = args[index]
         index += 1
         if arg in ("-Mdir", "-j"):
             index += 1
-        elif (
-            arg != "--assert"
-            or arg not in command
-            or any(a in args for a in ("--no-assert", "--noassert"))
+            continue
+        if (
+            arg == "--assert"
+            and arg in command
+            and not any(a in args for a in ("--no-assert", "--noassert"))
         ):
-            command.append(arg)
+            continue
+        if (
+            arg == _FROST_SIM_ASSERTIONS_DEFINE
+            and arg in command
+            and not assertions_conflict
+        ):
+            continue
+        if arg.startswith("-G") and "=" in arg and arg in command:
+            pname, _, pval = arg.removeprefix("-G").partition("=")
+            if (
+                pname in _FROST_DEFAULT_PARAM_VALUES
+                and pval == _FROST_DEFAULT_PARAM_VALUES[pname]
+                and default_param_values.get(pname) == {pval}
+            ):
+                continue
+        command.append(arg)
     return {
         "verilator": ordered_parameters(command),
         "build": [a for a in shlex.split(build_args) if not re.fullmatch(r"-j\d+", a)],
@@ -404,6 +638,8 @@ def verilate(tool: str, build_args: str, args: list[str]) -> None:
 
     source = Path(os.environ["FROST_SIM_IMPORT"])
     manifest = json.loads((source / "manifest.json").read_text())
+    if not isinstance(manifest, dict):
+        raise ValueError(f"{source}: malformed simulator manifest")
     if manifest["scope"] != scope() or manifest["command"] != command:
         raise ValueError(
             f"{source}: incompatible simulator scope or compiler invocation"
@@ -459,6 +695,7 @@ def build(config: dict[str, str], output: Path) -> None:
 
 def build_bundle(models: list[dict], output: Path) -> None:
     """Build each configuration requested by this set of consumers."""
+    _validate_models_list(models)
     for model in models:
         directory = output / model["key"]
         if "vlen" in model:
@@ -493,9 +730,16 @@ def build_bundle(models: list[dict], output: Path) -> None:
             build(model["config"], directory)
 
 
-def download(artifact: str) -> None:
+def download(artifact: str, *, allowed_keys: Collection[str] | None = None) -> None:
     """Retry failed or stalled transfers without reusing partially extracted files."""
     attempts = len(DOWNLOAD_RETRY_DELAYS) + 1
+    wanted = (
+        None
+        if allowed_keys is None
+        else frozenset(
+            _validate_model_key(key, label="allowed model key") for key in allowed_keys
+        )
+    )
     for attempt in range(attempts):
         print(
             f"{artifact}: download attempt {attempt + 1}/{attempts} "
@@ -518,7 +762,26 @@ def download(artifact: str) -> None:
                     check=True,
                     timeout=DOWNLOAD_TIMEOUT_SECONDS,
                 )
-                shutil.copytree(directory, STORE, dirs_exist_ok=True)
+                src_root = Path(directory)
+                if wanted is None:
+                    _reject_symlinks(src_root, context=artifact)
+                    shutil.copytree(src_root, STORE, symlinks=False, dirs_exist_ok=True)
+                else:
+                    for entry in sorted(src_root.iterdir()):
+                        if entry.name not in wanted:
+                            continue
+                        if entry.is_symlink():
+                            raise ValueError(
+                                f"{artifact}: refusing symlinked model entry {entry.name!r}"
+                            )
+                        if entry.is_dir():
+                            _reject_symlinks(entry, context=f"{artifact}/{entry.name}")
+                            shutil.copytree(
+                                entry,
+                                STORE / entry.name,
+                                symlinks=False,
+                                dirs_exist_ok=False,
+                            )
             return
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             if attempt == attempts - 1:
@@ -536,23 +799,62 @@ def receive(request: dict) -> None:
         or "local" not in request
     ):
         raise ValueError(f"missing simulator selection: {request!r}")
+    shared = request["shared"]
+    local = request["local"]
+    if not isinstance(shared, list):
+        raise ValueError(f"invalid shared simulator selection: {request!r}")
+    shared_validated = [
+        _validate_model_key(key, label="shared model key") for key in shared
+    ]
+    if len(set(shared_validated)) != len(shared_validated):
+        raise ValueError(f"duplicate shared simulator selection: {request!r}")
+    if not isinstance(local, list):
+        raise ValueError(f"invalid local simulator selection: {request!r}")
+    local_validated = [
+        _validate_model_key(key, label="local model key") for key in local
+    ]
+    if len(set(local_validated)) != len(local_validated):
+        raise ValueError(f"duplicate local simulator selection: {request!r}")
+    shared_set = frozenset(shared_validated)
+    if shared_set & frozenset(local_validated):
+        raise ValueError(
+            f"overlapping shared and local simulator selection: {request!r}"
+        )
+    artifacts = request.get("artifacts", [])
+    if not isinstance(artifacts, list) or not all(
+        isinstance(name, str) and name.strip() for name in artifacts
+    ):
+        raise ValueError(f"invalid artifact list in simulator selection: {request!r}")
     if os.environ.get("GITHUB_JOB") == "test-testrig-vector":
-        shared = request["shared"]
         if (
-            len(shared) != 1
-            or request["local"]
-            or request.get("artifacts") != [f"sim-{shared[0]}"]
+            len(shared_validated) != 1
+            or local_validated
+            or artifacts != [f"sim-{shared_validated[0]}"]
         ):
             raise ValueError("vector TestRIG requires its selected simulator artifact")
     # A prior checkout or partial fetch must never supply a missing bundle.
     STORE.mkdir()
+
+    def fetch(artifact: str) -> None:
+        download(artifact, allowed_keys=shared_set)
+
     # Bundles contain disjoint model directories, so two transfers can finish
     # independently while keeping the per-artifact retry allowance unchanged.
     with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as workers:
-        list(workers.map(download, request.get("artifacts", [])))
-    for key in request["shared"]:
+        list(workers.map(fetch, artifacts))
+    unexpected = sorted(
+        entry.name for entry in STORE.iterdir() if entry.name not in shared_set
+    )
+    if unexpected:
+        raise ValueError(
+            f"unexpected entries extracted into simulator store: {unexpected!r}"
+        )
+    for key in shared_validated:
         directory = STORE / key
+        _reject_symlinks(directory, context=key)
         record = json.loads((directory / "manifest.json").read_text())
+        if not isinstance(record, dict):
+            raise ValueError(f"{key}: malformed simulator manifest")
         if record["scope"] != scope():
             raise ValueError(
                 f"{key}: simulator belongs to a different run, checkout or image"
@@ -591,11 +893,198 @@ def _compiler_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
     }
 
 
+def _resolve_extra_path(repo: Path, tests_dir: Path, raw: str) -> Path | None:
+    """Resolve an extra Verilator path token inside repo, expanding $(ROOT)/workspace."""
+    expanded = raw.replace("$(ROOT)", str(repo)).replace("${ROOT}", str(repo))
+    candidates: list[Path] = []
+    if expanded.startswith("/workspace/"):
+        candidates.append(repo / expanded.removeprefix("/workspace/"))
+    path_obj = Path(expanded)
+    if path_obj.is_absolute():
+        candidates.append(path_obj)
+    else:
+        candidates.append(tests_dir / path_obj)
+        candidates.append(repo / path_obj)
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved.is_relative_to(repo) and resolved.exists():
+            return resolved
+    return None
+
+
+def _expand_manifest_inputs(
+    repo: Path,
+    filelists: Sequence[tuple[Path, bool]],
+    extra_files: Sequence[Path] = (),
+) -> tuple[set[Path], bool]:
+    """Return ``(files, complete)`` reached from the given .f manifests.
+
+    Always preserves every reached manifest, explicit source, and in-repository
+    search target in ``files``, even when ``complete`` is ``False`` (signaling
+    the caller to also include full ``hw/``).
+
+    Each ``filelists`` entry is ``(path, relative_to_file)``: ``True`` matches
+    Verilator ``-F`` (relative to the file list's parent) and ``False`` matches
+    ``-f`` (relative to ``repo / "tests"``, where ``tests/Makefile`` invokes
+    Verilator).
+    """
+    tests_dir = repo / "tests"
+    found: set[Path] = set()
+    incdirs: set[Path] = set()
+    visited_lists: set[tuple[Path, bool]] = set()
+    complete = True
+
+    def walk_sources(directory: Path) -> None:
+        if not directory.is_dir():
+            return
+        for entry in sorted(directory.iterdir()):
+            if entry.is_dir():
+                if entry.name in _CACHE_SKIP_DIRS:
+                    continue
+                walk_sources(entry)
+            elif entry.is_file() and entry.suffix in SOURCE_SUFFIXES:
+                found.add(entry.resolve())
+
+    def resolve_token(raw: str, base_dir: Path) -> Path | None:
+        expanded = raw.replace("$(ROOT)", str(repo)).replace("${ROOT}", str(repo))
+        if expanded.startswith("/workspace/"):
+            candidate = repo / expanded.removeprefix("/workspace/")
+        else:
+            candidate = Path(expanded)
+            if not candidate.is_absolute():
+                candidate = base_dir / candidate
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(repo):
+            return None
+        return resolved
+
+    def hash_search_target(raw_arg: str, base_dir: Path) -> None:
+        target = resolve_token(raw_arg, base_dir)
+        if target is None:
+            return
+        if target.is_file():
+            found.add(target)
+        elif target.is_dir():
+            walk_sources(target)
+
+    def expand_filelist(path: Path, *, relative_to_file: bool) -> None:
+        nonlocal complete
+        resolved = path.resolve()
+        if not resolved.is_relative_to(repo) or not resolved.is_file():
+            complete = False
+            return
+        visit_key = (resolved, relative_to_file)
+        if visit_key in visited_lists:
+            return
+        visited_lists.add(visit_key)
+        found.add(resolved)
+        base_dir = resolved.parent if relative_to_file else tests_dir
+        for raw_line in resolved.read_text(encoding="utf-8").splitlines():
+            line = raw_line.split("//", 1)[0].split("#", 1)[0].strip()
+            if not line:
+                continue
+            try:
+                tokens = shlex.split(line)
+            except ValueError:
+                complete = False
+                for raw_tok in line.split():
+                    cleaned = raw_tok.strip("\"'")
+                    if cleaned and not cleaned.startswith(("-", "+")):
+                        src = resolve_token(cleaned, base_dir)
+                        if src is not None and src.is_file():
+                            found.add(src)
+                continue
+            idx = 0
+            while idx < len(tokens):
+                token = tokens[idx]
+                idx += 1
+                if token in ("-f", "-F"):
+                    if idx >= len(tokens):
+                        complete = False
+                        break
+                    sub = resolve_token(tokens[idx], base_dir)
+                    idx += 1
+                    if sub is None:
+                        complete = False
+                    else:
+                        expand_filelist(sub, relative_to_file=(token == "-F"))
+                elif (
+                    len(token) > 2
+                    and token[:2] in ("-f", "-F")
+                    and not token.startswith("--")
+                ):
+                    sub = resolve_token(token[2:], base_dir)
+                    if sub is None:
+                        complete = False
+                    else:
+                        expand_filelist(sub, relative_to_file=token.startswith("-F"))
+                elif token in ("-I", "-y", "-v"):
+                    complete = False
+                    if idx < len(tokens):
+                        hash_search_target(tokens[idx], base_dir)
+                        idx += 1
+                elif (
+                    len(token) > 2
+                    and token[:2] in ("-I", "-y", "-v")
+                    and not token.startswith("--")
+                ):
+                    complete = False
+                    hash_search_target(token[2:], base_dir)
+                elif token.startswith("+incdir+"):
+                    for part in token.removeprefix("+incdir+").split("+"):
+                        if not part:
+                            continue
+                        inc = resolve_token(part, base_dir)
+                        if inc is None or not inc.is_dir():
+                            complete = False
+                        else:
+                            incdirs.add(inc)
+                            if not inc.is_relative_to(repo / "hw/rtl"):
+                                walk_sources(inc)
+                elif token.startswith("+libext+"):
+                    complete = False
+                elif token.startswith(("-", "+")):
+                    # Fail closed to full hw/ on unrecognized manifest flags while
+                    # preserving all explicit files reached in this manifest.
+                    complete = False
+                else:
+                    src = resolve_token(token, base_dir)
+                    if src is None or not src.is_file():
+                        complete = False
+                    else:
+                        found.add(src)
+                        incdirs.add(src.parent)
+
+    for list_path, rel_to_file in filelists:
+        expand_filelist(list_path, relative_to_file=rel_to_file)
+    for extra_path in extra_files:
+        target = extra_path.resolve()
+        if not target.is_relative_to(repo) or not target.is_file():
+            complete = False
+        else:
+            found.add(target)
+            incdirs.add(target.parent)
+
+    # Hash headers in all referenced include directories and anywhere under hw/rtl/.
+    for inc in incdirs:
+        for entry in sorted(inc.iterdir()):
+            if entry.is_file() and entry.suffix in _HEADER_SUFFIXES:
+                found.add(entry.resolve())
+    rtl_root = repo / "hw/rtl"
+    if rtl_root.is_dir():
+        for suffix in _HEADER_SUFFIXES:
+            for header in sorted(rtl_root.rglob(f"*{suffix}")):
+                if header.is_file():
+                    found.add(header.resolve())
+    return found, complete
+
+
 def verilator_cache_inputs(
     models: list[dict[str, Any]], root: Path | None = None
 ) -> list[Path]:
     """Return every checkout file that can affect Verilator model compilation."""
     repo = (ROOT if root is None else root).resolve()
+    tests_dir = repo / "tests"
     files: set[Path] = set()
 
     def walk(directory: Path, *, suffix_filter: tuple[str, ...] | None) -> None:
@@ -610,44 +1099,177 @@ def verilator_cache_inputs(
                 if suffix_filter is None or entry.suffix in suffix_filter:
                     files.add(entry.resolve())
 
-    for rel_tree in CACHE_FULL_TREES:
-        walk(repo / rel_tree, suffix_filter=None)
-    for rel_tree in CACHE_SUFFIX_TREES:
-        walk(repo / rel_tree, suffix_filter=SOURCE_SUFFIXES)
+    def hash_search_target(raw_arg: str) -> None:
+        target = _resolve_extra_path(repo, tests_dir, raw_arg)
+        if target is None:
+            return
+        if target.is_file():
+            files.add(target)
+        elif target.is_dir():
+            walk(target, suffix_filter=SOURCE_SUFFIXES)
+
+    need_full_hw = not models
+    need_sram = False
+    need_boards = False
+    need_fixtures = False
+    narrow_files: set[Path] = set()
+
+    for model in models:
+        config = model.get("config")
+        if not isinstance(config, dict):
+            # Native RVV or non-cocotb model: keep full hw/ conservatively.
+            need_full_hw = True
+            continue
+        top = str(config.get("TOPLEVEL", ""))
+        extra = str(config.get("FROST_VERILATOR_EXTRA_ARGS", ""))
+        # Match tests/Makefile's substring semantics on FROST_SRAM_MACROS.
+        if "FROST_SRAM_MACROS" in extra:
+            need_sram = True
+        if top in _BOARDS_TOPLEVELS:
+            need_boards = True
+        if top in _FIXTURES_TOPLEVELS:
+            need_fixtures = True
+        for rel_verif in _MAKEFILE_VERIF_SOURCES_BY_TOP.get(top, ()):
+            path = (repo / rel_verif).resolve()
+            if path.is_relative_to(repo) and path.is_file():
+                files.add(path)
+        if not need_full_hw:
+            manifest_spec = _NARROW_TOPLEVEL_MANIFESTS.get(top)
+            if manifest_spec is None:
+                need_full_hw = True
+            else:
+                filelists = tuple((repo / rel, False) for rel in manifest_spec[0])
+                extra_paths = tuple(repo / rel for rel in manifest_spec[1])
+                expanded, complete = _expand_manifest_inputs(
+                    repo, filelists, extra_paths
+                )
+                if complete:
+                    narrow_files.update(expanded)
+                else:
+                    need_full_hw = True
+                    files.update(expanded)
+
+        # Parse FROST_VERILATOR_EXTRA_ARGS for extra file lists, search paths,
+        # and explicit source/visibility files; fail closed to full hw/ on
+        # malformed quoting, missing targets, or ambiguous include/search flags
+        # while always retaining reached manifests and explicit files.
+        try:
+            extra_tokens = shlex.split(extra)
+        except ValueError:
+            need_full_hw = True
+            prev_flag = ""
+            for raw_tok in extra.split():
+                cleaned = raw_tok.strip("\"'")
+                if cleaned in ("-f", "-F"):
+                    prev_flag = cleaned
+                    continue
+                if cleaned and not cleaned.startswith(("-", "+")):
+                    resolved = _resolve_extra_path(repo, tests_dir, cleaned)
+                    if resolved is not None and resolved.is_file():
+                        if prev_flag in ("-f", "-F") or resolved.suffix == ".f":
+                            expanded_extra, _ = _expand_manifest_inputs(
+                                repo, ((resolved, prev_flag == "-F"),)
+                            )
+                            files.update(expanded_extra)
+                        else:
+                            files.add(resolved)
+                prev_flag = ""
+            continue
+
+        idx = 0
+        while idx < len(extra_tokens):
+            token = extra_tokens[idx]
+            idx += 1
+            if token in ("-f", "-F"):
+                if idx >= len(extra_tokens):
+                    need_full_hw = True
+                    break
+                raw_list = extra_tokens[idx]
+                idx += 1
+                list_path = _resolve_extra_path(repo, tests_dir, raw_list)
+                if list_path is None or not list_path.is_file():
+                    need_full_hw = True
+                else:
+                    expanded_extra, complete = _expand_manifest_inputs(
+                        repo, ((list_path, token == "-F"),)
+                    )
+                    files.update(expanded_extra)
+                    if not complete:
+                        need_full_hw = True
+            elif (
+                len(token) > 2
+                and token[:2] in ("-f", "-F")
+                and not token.startswith("--")
+            ):
+                list_path = _resolve_extra_path(repo, tests_dir, token[2:])
+                if list_path is None or not list_path.is_file():
+                    need_full_hw = True
+                else:
+                    expanded_extra, complete = _expand_manifest_inputs(
+                        repo, ((list_path, token.startswith("-F")),)
+                    )
+                    files.update(expanded_extra)
+                    if not complete:
+                        need_full_hw = True
+            elif token in ("-I", "-y", "-v"):
+                need_full_hw = True
+                if idx < len(extra_tokens):
+                    hash_search_target(extra_tokens[idx])
+                    idx += 1
+            elif (
+                len(token) > 2
+                and token[:2] in ("-I", "-y", "-v")
+                and not token.startswith("--")
+            ):
+                need_full_hw = True
+                hash_search_target(token[2:])
+            elif token.startswith("+incdir+"):
+                need_full_hw = True
+                for part in token.removeprefix("+incdir+").split("+"):
+                    if part:
+                        hash_search_target(part)
+            elif token.startswith("+libext+"):
+                need_full_hw = True
+            elif (
+                token.startswith(("-G", "-D", "-U", "+define+", "-Wno-"))
+                or token in _BENIGN_EXTRA_FLAGS
+            ):
+                continue
+            elif token.startswith(("-", "+")):
+                need_full_hw = True
+            else:
+                resolved = _resolve_extra_path(repo, tests_dir, token)
+                if resolved is not None and resolved.is_file():
+                    files.add(resolved)
+                else:
+                    need_full_hw = True
+
+    if need_full_hw:
+        walk(repo / "hw", suffix_filter=None)
+    else:
+        files.update(narrow_files)
+        mtask_fixer = (repo / "hw/sim/fix_verilator_mtask_ids.py").resolve()
+        if mtask_fixer.is_file():
+            files.add(mtask_fixer)
+
+    if need_sram:
+        walk(repo / "asic/sram", suffix_filter=None)
+    if need_boards:
+        walk(repo / "boards", suffix_filter=SOURCE_SUFFIXES)
+    if need_fixtures:
+        walk(repo / "tests/fixtures", suffix_filter=SOURCE_SUFFIXES)
+
     for rel_file in CACHE_BUILD_FILES:
         path = (repo / rel_file).resolve()
         if path.is_file():
             files.add(path)
 
-    tests_dir = repo / "tests"
-    for model in models:
-        config = model.get("config")
-        if not isinstance(config, dict):
-            continue
-        extra = str(config.get("FROST_VERILATOR_EXTRA_ARGS", ""))
-        for token in extra.split():
-            if token.startswith(("-", "+")):
-                continue
-            candidates: list[Path] = []
-            if token.startswith("/workspace/"):
-                candidates.append(repo / token.removeprefix("/workspace/"))
-            raw = Path(token)
-            if raw.is_absolute():
-                candidates.append(raw)
-            else:
-                candidates.append(tests_dir / raw)
-                candidates.append(repo / raw)
-            for candidate in candidates:
-                resolved = candidate.resolve()
-                if resolved.is_relative_to(repo) and resolved.is_file():
-                    files.add(resolved)
-                    break
-
     return sorted(files)
 
 
 def _normalize_models(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return a deterministic ordering of bundle models for cache keys and metadata."""
+    """Validate model keys and return a deterministic ordering for cache keys and metadata."""
+    _validate_models_list(models)
     return sorted(models, key=lambda model: str(model["key"]))
 
 
@@ -661,9 +1283,9 @@ def bundle_cache_key(
     """Compute a content-addressed actions/cache key following ci_reuse.py hashing."""
     if not tools_id.strip():
         raise ValueError("tools_id must be non-empty for Verilator model cache keys")
+    normalized = _normalize_models(models)
     repo = (ROOT if root is None else root).resolve()
     env_map = os.environ if env is None else env
-    normalized = _normalize_models(models)
 
     file_hashes = {
         path.relative_to(repo).as_posix(): checksum(path)
@@ -679,6 +1301,8 @@ def bundle_cache_key(
         "models": normalized,
         "files": ci_reuse.canonical_digest(file_hashes),
     }
+    # Per-model FROST_VERILATOR_THREADS is hashed inside payload["models"].
+    # Retain an explicit caller-level override when provided.
     if env_map.get("FROST_VERILATOR_THREADS", "").strip():
         payload["frost_verilator_threads"] = env_map["FROST_VERILATOR_THREADS"].strip()
     if any("vlen" in model for model in normalized):
@@ -700,6 +1324,46 @@ def bundle_cache_key(
     digest = ci_reuse.canonical_digest(payload)
     safe_artifact = re.sub(r"[^A-Za-z0-9_.-]", "_", artifact)
     return f"{CACHE_SCHEMA}-{safe_artifact}-{digest[:32]}"
+
+
+def model_cache_key(
+    model: dict[str, Any],
+    tools_id: str,
+    env: Mapping[str, str] | None = None,
+    root: Path | None = None,
+) -> str:
+    """Compute a batch-independent actions/cache key for one simulator model."""
+    if not isinstance(model, dict) or "key" not in model:
+        raise ValueError(f"model entry must be a dict with 'key': {model!r}")
+    key = _validate_model_key(model["key"])
+    return bundle_cache_key(f"sim-{key}", [model], tools_id, env=env, root=root)
+
+
+def plan_cache_slots(
+    artifact: str,
+    models: list[dict[str, Any]],
+    tools_id: str,
+    env: Mapping[str, str] | None = None,
+    root: Path | None = None,
+    *,
+    slots: int = CACHE_SLOTS,
+) -> dict[str, Any]:
+    """Plan per-model Actions cache slots (falling back to one bundle slot)."""
+    normalized = _normalize_models(models)
+    if len(normalized) <= slots:
+        mode = "models"
+        slot_keys = [
+            model_cache_key(model, tools_id, env=env, root=root) for model in normalized
+        ]
+    else:
+        mode = "bundle"
+        slot_keys = [
+            bundle_cache_key(artifact, normalized, tools_id, env=env, root=root)
+        ]
+    outputs: dict[str, Any] = {"mode": mode, "keys": slot_keys}
+    for index in range(slots):
+        outputs[f"key_{index}"] = slot_keys[index] if index < len(slot_keys) else ""
+    return outputs
 
 
 def save_cached_bundle(
@@ -783,7 +1447,13 @@ def restore_cached_bundle(
     """Validate a restored cache bundle, re-stamp scope, and export it to output."""
     normalized = _normalize_models(models)
     try:
-        meta = json.loads((cache_dir / CACHE_META_FILE).read_text())
+        if cache_dir.is_symlink():
+            raise ValueError(f"{cache_key}: refusing symlinked cache directory")
+        meta_path = cache_dir / CACHE_META_FILE
+        _reject_symlinks(meta_path, context=CACHE_META_FILE)
+        meta = json.loads(meta_path.read_text())
+        if not isinstance(meta, dict):
+            raise ValueError("cache metadata must be a JSON object")
         if (
             meta.get("schema") != CACHE_SCHEMA
             or meta.get("cache_key") != cache_key
@@ -802,8 +1472,13 @@ def restore_cached_bundle(
                 key = str(model["key"])
                 src_dir = cache_dir / key
                 dst_dir = staging / key
-                shutil.copytree(src_dir, dst_dir)
+                _reject_symlinks(src_dir, context=key)
+                shutil.copytree(src_dir, dst_dir, symlinks=False)
                 manifest = json.loads((dst_dir / "manifest.json").read_text())
+                if not isinstance(manifest, dict):
+                    raise ValueError(f"{key}: cached manifest must be a JSON object")
+                if not isinstance(manifest.get("files"), dict):
+                    raise ValueError(f"{key}: cached manifest files map is malformed")
                 if "vlen" in model:
                     _validate_native_cached_model(model, dst_dir, manifest)
                 else:
@@ -844,6 +1519,79 @@ def restore_cached_bundle(
         return False
 
 
+def build_or_restore_bundle(
+    models: list[dict[str, Any]],
+    cache_dir: Path,
+    output: Path,
+    tools_id: str,
+    mode: str,
+    cache_keys: list[str],
+    cache_hits: list[bool],
+    *,
+    slots: int = CACHE_SLOTS,
+) -> dict[str, Any]:
+    """Restore cached slots, compile only missed models, and stage cache saves."""
+    normalized = _normalize_models(models)
+    if output.exists():
+        shutil.rmtree(output)
+    output.mkdir(parents=True, exist_ok=True)
+    save_slots = [False] * slots
+    restored_count = 0
+
+    if mode == "models":
+        if len(cache_keys) != len(normalized) or len(normalized) > slots:
+            raise ValueError(
+                f"cache key count ({len(cache_keys)}) does not match models ({len(normalized)})"
+            )
+        for index, model in enumerate(normalized):
+            slot_dir = cache_dir / f"slot-{index}"
+            key_i = cache_keys[index]
+            hit_i = index < len(cache_hits) and bool(cache_hits[index])
+            restored = False
+            if hit_i and slot_dir.is_dir():
+                stage_dir = cache_dir / f".stage-{index}"
+                if restore_cached_bundle([model], slot_dir, stage_dir, tools_id, key_i):
+                    model_key = str(model["key"])
+                    shutil.move(str(stage_dir / model_key), str(output / model_key))
+                    shutil.rmtree(stage_dir, ignore_errors=True)
+                    restored = True
+                    restored_count += 1
+            if not restored:
+                build_bundle([model], output)
+                save_cached_bundle([model], output, slot_dir, tools_id, key_i)
+                save_slots[index] = not hit_i
+    elif mode == "bundle":
+        if len(cache_keys) != 1:
+            raise ValueError(f"bundle cache mode expects 1 key, got {len(cache_keys)}")
+        slot_dir = cache_dir / "slot-0"
+        hit_0 = bool(cache_hits) and bool(cache_hits[0])
+        restored = False
+        if hit_0 and slot_dir.is_dir():
+            if restore_cached_bundle(
+                normalized, slot_dir, output, tools_id, cache_keys[0]
+            ):
+                restored = True
+                restored_count = len(normalized)
+        if not restored:
+            if output.exists():
+                shutil.rmtree(output)
+            output.mkdir(parents=True, exist_ok=True)
+            build_bundle(normalized, output)
+            save_cached_bundle(normalized, output, slot_dir, tools_id, cache_keys[0])
+            save_slots[0] = not hit_0
+    else:
+        raise ValueError(f"unknown cache mode: {mode!r}")
+
+    result: dict[str, Any] = {
+        "restored": restored_count == len(normalized),
+        "restored_count": restored_count,
+        "built_count": len(normalized) - restored_count,
+    }
+    for index in range(slots):
+        result[f"save_{index}"] = save_slots[index]
+    return result
+
+
 def main() -> None:
     """Run the producer, cache helper, download, or Verilator make recipe."""
     if sys.argv[1] == "verilate":
@@ -854,6 +1602,12 @@ def main() -> None:
         build_bundle(json.loads(sys.argv[2]), Path(sys.argv[3]))
     elif sys.argv[1] == "cache-key":
         print(bundle_cache_key(sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]))
+    elif sys.argv[1] == "cache-keys":
+        planned = plan_cache_slots(sys.argv[2], json.loads(sys.argv[3]), sys.argv[4])
+        print(f"mode={planned['mode']}")
+        print("keys=" + json.dumps(planned["keys"], separators=(",", ":")))
+        for index in range(CACHE_SLOTS):
+            print(f"key_{index}={planned[f'key_{index}']}")
     elif sys.argv[1] == "restore-cache":
         ok = restore_cached_bundle(
             json.loads(sys.argv[2]),
@@ -871,9 +1625,36 @@ def main() -> None:
             sys.argv[5],
             sys.argv[6],
         )
+    elif sys.argv[1] == "build-or-restore":
+        raw_hits = json.loads(sys.argv[8])
+        hits = [str(item).lower() == "true" for item in raw_hits]
+        outcome = build_or_restore_bundle(
+            json.loads(sys.argv[2]),
+            Path(sys.argv[3]),
+            Path(sys.argv[4]),
+            sys.argv[5],
+            sys.argv[6],
+            json.loads(sys.argv[7]),
+            hits,
+        )
+        lines = [
+            f"restored={'true' if outcome['restored'] else 'false'}",
+            *(
+                f"save_{index}={'true' if outcome[f'save_{index}'] else 'false'}"
+                for index in range(CACHE_SLOTS)
+            ),
+        ]
+        encoded = "\n".join(lines) + "\n"
+        if len(sys.argv) > 9:
+            out_file = Path(sys.argv[9])
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            out_file.write_text(encoded, encoding="utf-8")
+        else:
+            print(encoded, end="")
     else:
         raise ValueError(
-            "expected build, receive, verilate, cache-key, restore-cache or save-cache"
+            "expected build, build-or-restore, receive, verilate, cache-key, "
+            "cache-keys, restore-cache or save-cache"
         )
 
 
