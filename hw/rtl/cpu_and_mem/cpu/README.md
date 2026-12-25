@@ -329,7 +329,10 @@ The fast BTB learns from three prioritized sources selected by
 misprediction recovery (conditional branches, JALRs when `EarlyJalrRecovery` is
 set, and allocated JALs when `EarlyJalRecovery` is set), commit-time
 misprediction recovery (conditional branches, JALs, and JALRs), and correctly
-predicted conditional branches at commit. With `ColdReturnRedirect` set, the
+predicted conditional branches at commit. Only taken updates allocate new fast
+BTB entries; a not-taken update steps an existing matching entry's counter down
+(or invalidates it when the target leaves its 4 GiB region) and leaves another
+branch's entry untouched on a tag miss. With `ColdReturnRedirect` set, the
 third source also installs correctly predicted returns. Whenever the selected
 update comes from the recovery of a JAL or JALR, it also trains the backing BTB.
 Training before retirement is by

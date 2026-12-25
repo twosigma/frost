@@ -133,8 +133,9 @@ async def test_install_keeps_a_taken_counter(dut: Any) -> None:
     outcomes: tuple[tuple[tuple[bool, ...], int | None, int], ...] = (
         # Earlier outcomes at this PC, their counter, and the installed counter.
         ((), None, 2),
-        ((False, False), 0, 2),
-        ((False,), 1, 2),
+        ((False,), None, 2),
+        ((True, False, False), 0, 2),
+        ((True, False), 1, 2),
         ((True,), 2, 2),
         ((True, True), 3, 3),
     )

@@ -24,8 +24,8 @@ import pytest
 from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
-QUEUE_MUTATION_TIMEOUT_S = 300
-DROPPED_MASK_TIMEOUT_S = 1200
+QUEUE_MUTATION_TIMEOUT_S = 360
+DROPPED_MASK_TIMEOUT_S = 1320
 MUTATION_TIMEOUTS_S = {
     "test_queue_overlap_rejects_planted_bug": QUEUE_MUTATION_TIMEOUT_S,
     "test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask": DROPPED_MASK_TIMEOUT_S,

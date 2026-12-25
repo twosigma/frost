@@ -17,7 +17,7 @@
 
 import argparse
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import astuple, dataclass
 import json
 import os
@@ -26,6 +26,16 @@ from typing import Any
 
 from _pytest.mark.expression import Expression
 
+from ci_config import (
+    PROFILES,
+    ConfigProfile,
+    enabled_profiles,
+    profile_verilator_args,
+    resolve_profile,
+    secondary_profile,
+    tier2_profiles,
+    validate_profiles,
+)
 from ci_matrix import expand_matrix, workflow, workflow_jobs
 from ci_sim_models import (
     IMAGE_DEFAULT_SIM_CXX,
@@ -34,7 +44,7 @@ from ci_sim_models import (
     settings,
 )
 from ci_sim_reuse import Checkout, KeyMaker, SimulationJob, main_plan, push_context
-from ci_verilator import aperture_matrix, job_matrix
+from ci_verilator import aperture_matrix, job_matrix, tier1_matrix, tier3_matrix
 from rvv_ci import SLICES, matrix as rvv_matrix
 from suite_guard import X3_VECTOR_ARGS
 from test_run_cocotb import (
@@ -113,22 +123,43 @@ def registry_tests(row: dict) -> list[str]:
     return [case.name for case in collected_cases(row) if not case.skipped]
 
 
-def config_for(test: CocotbRunConfig, env: dict[str, str]) -> dict[str, str]:
-    """Apply the registry overrides to the environment of this job.
+def config_for(
+    test: CocotbRunConfig,
+    env: dict[str, str],
+    *,
+    profile: ConfigProfile | None = None,
+) -> dict[str, str]:
+    """Apply the registry (and optional configuration profile) overrides to env.
 
     The plan runs outside the image, so it names the compiler instead of
     looking for one on PATH: FROST_SIM_CXX, or clang++ when unset or empty.
+    When ``profile`` is supplied, ``profile.verilator_extra_args`` is appended
+    after ``test.verilator_extra_args`` to match ``CocotbRunner._raw_arguments``
+    verbatim when CI exports ``FROST_VERILATOR_EXTRA_ARGS`` for the profile.
     """
-    merged = {**env, **dict(test.extra_env)}
+    merged = (
+        {**env, **dict(test.extra_env)}
+        if profile is None
+        else {**dict(profile.env), **env, **dict(test.extra_env)}
+    )
     raw_compiler = merged.get("FROST_SIM_CXX", os.environ.get("FROST_SIM_CXX", ""))
     if isinstance(raw_compiler, str) and not raw_compiler.strip(" \t\n\r\v\f"):
         compiler = IMAGE_DEFAULT_SIM_CXX
     else:
         compiler = normalize_simulation_compiler(raw_compiler)
     merged["FROST_SIM_CXX"] = compiler
-    merged["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
-        (*test.verilator_extra_args, merged.get("FROST_VERILATOR_EXTRA_ARGS", ""))
-    ).strip()
+    if profile is None:
+        merged["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
+            (*test.verilator_extra_args, merged.get("FROST_VERILATOR_EXTRA_ARGS", ""))
+        ).strip()
+    else:
+        merged["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
+            (
+                *test.verilator_extra_args,
+                *profile.verilator_extra_args,
+                merged.get("FROST_VERILATOR_EXTRA_ARGS", ""),
+            )
+        ).strip()
     return settings(test.hdl_toplevel_module, merged)
 
 
@@ -419,9 +450,511 @@ def parse_vectors(value: str) -> list[dict]:
     return list(json.loads(value)["include"])
 
 
+def _bundle_model_jobs(
+    job_cases: Iterable[tuple[str, str, list[dict[str, str]]]],
+    *,
+    artifact_prefix: str,
+    image_root: Path | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Group shared simulator models for secondary/weekly tiers with scoped names."""
+    checkout = Path(__file__).resolve().parents[1]
+    configs: dict[str, dict[str, str]] = {}
+    consumers: dict[str, dict[str, Any]] = defaultdict(dict)
+    counts: Counter[str] = Counter()
+    for job, label, cases in job_cases:
+        keys: list[str] = []
+        for config in cases:
+            if image_root is not None and image_root != checkout:
+                config = {
+                    key: value.replace(f"{checkout}/", f"{image_root}/")
+                    for key, value in config.items()
+                }
+            key = group(config)
+            configs[key] = config
+            keys.append(key)
+        counts.update(
+            key for index, key in enumerate(keys) if not index or keys[index - 1] != key
+        )
+        consumers[job][label] = sorted(set(keys))
+
+    producers = [
+        {"key": key, "config": config}
+        for key, config in configs.items()
+        if counts[key] > 1
+    ]
+    for job_rows in consumers.values():
+        for label, keys in job_rows.items():
+            job_rows[label] = {
+                "shared": [key for key in keys if counts[key] > 1],
+                "local": [key for key in keys if counts[key] == 1],
+            }
+
+    bundles: dict[tuple[tuple[str, str], ...], list[dict[str, Any]]] = defaultdict(list)
+    for model in producers:
+        users = tuple(
+            (job, label)
+            for job, labels in consumers.items()
+            for label, request in labels.items()
+            if model["key"] in request["shared"]
+        )
+        bundles[users].append(model)
+
+    matrix: list[dict[str, Any]] = []
+    for users, models in bundles.items():
+        artifact = f"{artifact_prefix}{models[0]['key']}"
+        for job, label in users:
+            consumers[job][label].setdefault("artifacts", []).append(artifact)
+        matrix.append({"artifact": artifact, "models": models})
+
+    distinct_models = [{"key": key, "config": configs[key]} for key in sorted(configs)]
+    return matrix, dict(consumers), distinct_models
+
+
+def plan_secondary(
+    profiles: Sequence[ConfigProfile] = PROFILES,
+    *,
+    image_root: Path | None = None,
+) -> dict[str, Any]:
+    """Plan Tier-1 secondary regression and Tier-2 elaboration outputs."""
+    validate_profiles(profiles)
+    t1 = secondary_profile(profiles)
+    t2 = tier2_profiles(profiles)
+
+    t2_rows = [
+        {
+            "config_profile": profile.name,
+            "display_name": profile.display_name,
+            "elab_top": profile.elab_top,
+            "verilator_extra_args": profile_verilator_args(profile),
+            "slang_defines": " ".join(profile.slang_defines).strip(),
+            "profile_env": dict(profile.env),
+        }
+        for profile in t2
+    ]
+    tier2_matrix: dict[str, Any] = {"include": t2_rows} if t2_rows else {}
+
+    if t1 is None:
+        return {
+            "tier1_active": False,
+            "tier1_profile": "",
+            "tier1_identity_check": False,
+            "tier1_verilator_matrix": {},
+            "tier1_testrig_matrix": {},
+            "tier1_unit_matrix": {},
+            "tier1_sim_matrix": {},
+            "tier1_testrig_sim_matrix": {},
+            "tier1_sim_consumers": {},
+            "tier1_model_configs": {},
+            "tier2_matrix": tier2_matrix,
+        }
+
+    t1_verilator = tier1_matrix(t1)
+    t1_extra = profile_verilator_args(t1)
+    t1_env = dict(t1.env)
+    t1_sail = t1_env.get("FROST_SAIL_RISCV_SIM", "")
+    t1_testrig_rows = [
+        {
+            "shard": shard,
+            "coverage": 0,
+            "config_profile": t1.name,
+            "verilator_extra_args": t1_extra,
+            "profile_env": t1_env,
+            "sail_sim": t1_sail,
+        }
+        for shard in (1, 2, 3, 4)
+    ]
+    t1_unit_rows = (
+        [
+            {
+                "config_profile": t1.name,
+                "verilator_extra_args": t1_extra,
+                "profile_env": t1_env,
+                "pytest_mark": t1.tier1_unit_mark,
+            }
+        ]
+        if t1.tier1_unit_mark
+        else []
+    )
+
+    plain_env = {
+        "FROST_RANDOM_START": "1",
+        "FROST_COVERAGE": "0",
+        "FROST_COVERAGE_TOGGLE": "0",
+    }
+    program_jobs = [
+        (
+            "test-verilator-tier1",
+            f"{row['mem_config']}/{row['shard']['name']}",
+            [
+                config_for(TEST_REGISTRY[name], plain_env, profile=t1)
+                for name in registry_tests(row)
+            ],
+        )
+        for row in sorted(
+            t1_verilator["include"], key=lambda item: item["artifact_index"]
+        )
+    ]
+    testrig_env = {"FROST_RANDOM_START": "1", "FROST_COVERAGE": "0"}
+    testrig_jobs = []
+    for row in t1_testrig_rows:
+        cases = [
+            config_for(
+                simulator_config(DEFAULT_DDR_CAPACITY_LOG2_BYTES, None),
+                testrig_env,
+                profile=t1,
+            )
+        ]
+        if row["shard"] == 1:
+            cases.append(
+                config_for(
+                    simulator_config(
+                        DEFAULT_DDR_CAPACITY_LOG2_BYTES,
+                        None,
+                        wfi_timeout_cycles=wfi.DUT_TIMEOUT_CYCLES,
+                    ),
+                    testrig_env,
+                    profile=t1,
+                )
+            )
+        testrig_jobs.append(("test-testrig-tier1", str(row["shard"]), cases))
+
+    prefix = f"sim-t1-{t1.name}-"
+    prog_matrix, prog_consumers, prog_distinct = _bundle_model_jobs(
+        program_jobs, artifact_prefix=prefix, image_root=image_root
+    )
+    tr_matrix, tr_consumers, _ = _bundle_model_jobs(
+        testrig_jobs, artifact_prefix=prefix, image_root=image_root
+    )
+
+    t1_apps = sorted(
+        {
+            app_build_directory_name(app)
+            for row in t1_verilator["include"]
+            for name in registry_tests(row)
+            if (app := TEST_REGISTRY[name].app_name)
+        }
+    )
+    t1_tests = sorted(
+        {name for row in t1_verilator["include"] for name in registry_tests(row)}
+    )
+    combined_sim = [*prog_matrix, *tr_matrix]
+    return {
+        "tier1_active": True,
+        "tier1_profile": t1.name,
+        "tier1_identity_check": t1.identity_check,
+        "tier1_verilator_matrix": t1_verilator if t1_verilator["include"] else {},
+        "tier1_testrig_matrix": {"include": t1_testrig_rows},
+        "tier1_unit_matrix": {"include": t1_unit_rows} if t1_unit_rows else {},
+        "tier1_sim_matrix": {"include": combined_sim} if combined_sim else {},
+        "tier1_testrig_sim_matrix": {"include": tr_matrix} if tr_matrix else {},
+        "tier1_sim_consumers": {**prog_consumers, **tr_consumers},
+        "tier1_model_configs": {
+            "models": prog_distinct,
+            "apps": t1_apps,
+            "tests": t1_tests,
+        },
+        "tier2_matrix": tier2_matrix,
+    }
+
+
+def plan_tier3(
+    profiles: Sequence[ConfigProfile] = PROFILES,
+    *,
+    config_profile: str = "all",
+    include_purecap: bool = True,
+    image_root: Path | None = None,
+) -> dict[str, Any]:
+    """Plan the standalone weekly/manual Tier-3 and Tier-2 sweep matrices."""
+    validate_profiles(profiles)
+    selected = config_profile.strip() or "all"
+    if selected == "all":
+        scalar_profiles = [p for p in enabled_profiles(profiles) if p.tier == 1]
+        purecap_profiles = (
+            [p for p in enabled_profiles(profiles) if p.tier == 2]
+            if include_purecap
+            else []
+        )
+    else:
+        chosen = resolve_profile(selected, profiles=profiles)
+        if chosen.tier == 2:
+            scalar_profiles = []
+            purecap_profiles = [chosen] if include_purecap else []
+        else:
+            scalar_profiles = [chosen]
+            purecap_profiles = []
+
+    jobs = workflow_jobs()
+    tier0_arch = list(expand_matrix(jobs["test-arch-compliance"]["strategy"]["matrix"]))
+    tier0_riscv_tests = list(
+        expand_matrix(jobs["test-riscv-tests"]["strategy"]["matrix"])
+    )
+    tier0_riscv_bench = list(
+        expand_matrix(jobs["test-riscv-benchmarks"]["strategy"]["matrix"])
+    )
+    tier0_riscv_torture = list(
+        expand_matrix(jobs["test-riscv-torture"]["strategy"]["matrix"])
+    )
+    tier0_testrig = list(expand_matrix(jobs["test-testrig"]["strategy"]["matrix"]))
+
+    verilator_rows: list[dict[str, Any]] = []
+    pa_width_rows: list[dict[str, Any]] = []
+    arch_rows: list[dict[str, Any]] = []
+    riscv_rows: list[dict[str, Any]] = []
+    testrig_rows: list[dict[str, Any]] = []
+    sim_matrix: list[dict[str, Any]] = []
+    sim_consumers: dict[str, dict[str, Any]] = defaultdict(dict)
+
+    default_program = CocotbRunConfig("cocotb_tests.test_real_program", "frost")
+    zfa_h_program = CocotbRunConfig(
+        "cocotb_tests.test_real_program",
+        "frost",
+        verilator_extra_args=X3_VECTOR_ARGS,
+    )
+
+    for profile in scalar_profiles:
+        extra = profile_verilator_args(profile)
+        p_env = dict(profile.env)
+        sail = p_env.get("FROST_SAIL_RISCV_SIM", "")
+        profile_job_cases: list[tuple[str, str, list[dict[str, str]]]] = []
+
+        # 1. Tier-3 Verilator (BRAM scalar + DDR scalar + non-empty unit shards)
+        t3_verilator = tier3_matrix(profile)["include"]
+        verilator_rows.extend(t3_verilator)
+        for row in sorted(t3_verilator, key=lambda item: item["artifact_index"]):
+            tier, shard = row["mem_config"], row["shard"]
+            unit = shard["name"].startswith("Unit Tests")
+            covered = tier in shard["coverage"]
+            env = {
+                "FROST_RANDOM_START": "1",
+                "FROST_COVERAGE": str(int(covered)),
+                "FROST_COVERAGE_TOGGLE": str(int(unit)),
+            }
+            profile_job_cases.append(
+                (
+                    "test-verilator-tier3",
+                    f"{profile.name}/{tier}/{shard['name']}",
+                    [
+                        config_for(TEST_REGISTRY[name], env, profile=profile)
+                        for name in registry_tests(row)
+                    ],
+                )
+            )
+
+        # 2. Tier-3 PA boundary aperture rows (15 rows)
+        for row in aperture_matrix(sweep=False)["include"]:
+            capacity, shard = row["capacity_gib"], row["shard"]
+            pa_width_rows.append(
+                {
+                    **row,
+                    "config_profile": profile.name,
+                    "verilator_extra_args": extra,
+                    "profile_env": p_env,
+                }
+            )
+            env = {
+                "FROST_RANDOM_START": str(int(shard["name"] != "Unit boundaries")),
+                "FROST_COVERAGE": str(int(capacity in shard["coverage"])),
+                "SIM_FAST_MAINT": str(
+                    int((capacity, shard["name"]) != (1, "Bare access"))
+                ),
+            }
+            profile_job_cases.append(
+                (
+                    "test-pa-width-tier3",
+                    f"{profile.name}/{capacity}/{shard['name']}",
+                    [
+                        config_for(TEST_REGISTRY[name], env, profile=profile)
+                        for name in row["tests"]
+                    ],
+                )
+            )
+
+        # 3. Tier-3 Architecture compliance (10 scalar rows; 11 if supports_vector)
+        filtered_arch = [
+            row
+            for row in tier0_arch
+            if profile.supports_vector or row.get("extensions") != "Zfa_H"
+        ]
+        for idx, row in enumerate(filtered_arch):
+            arch_rows.append(
+                {
+                    **row,
+                    "row_index": idx,
+                    "config_profile": profile.name,
+                    "verilator_extra_args": extra,
+                    "profile_env": p_env,
+                }
+            )
+            env = {
+                "FROST_RANDOM_START": "1",
+                "FROST_COVERAGE": str(row.get("coverage", 0)),
+            }
+            cfg = zfa_h_program if row.get("extensions") == "Zfa_H" else default_program
+            profile_job_cases.append(
+                (
+                    "test-arch-tier3",
+                    f"{profile.name}/{idx}",
+                    [config_for(cfg, env, profile=profile)],
+                )
+            )
+
+        # 4. Tier-3 riscv-tests (5) + benchmarks (4) + torture (3) = 12 rows
+        combined_riscv = [
+            *[
+                {
+                    **row,
+                    "kind": "tests",
+                    "display": f"riscv-tests ({row.get('label') or row['suites']} / {row['mem_config']} / {row['env']})",
+                }
+                for row in tier0_riscv_tests
+            ],
+            *[
+                {
+                    **row,
+                    "kind": "benchmarks",
+                    "coverage": 0,
+                    "display": f"riscv-benchmarks ({row['benchmarks']} / {row['mem_config']})",
+                }
+                for row in tier0_riscv_bench
+            ],
+            *[
+                {
+                    **row,
+                    "kind": "torture",
+                    "display": f"riscv-torture ({row['mem_config']}{' / paged' if row.get('paged') else ''})",
+                }
+                for row in tier0_riscv_torture
+            ],
+        ]
+        for idx, row in enumerate(combined_riscv):
+            riscv_rows.append(
+                {
+                    **row,
+                    "row_index": idx,
+                    "config_profile": profile.name,
+                    "verilator_extra_args": extra,
+                    "profile_env": p_env,
+                }
+            )
+            env = {
+                "FROST_RANDOM_START": "1",
+                "FROST_COVERAGE": str(row.get("coverage", 0)),
+            }
+            profile_job_cases.append(
+                (
+                    "test-riscv-tier3",
+                    f"{profile.name}/{idx}",
+                    [config_for(default_program, env, profile=profile)],
+                )
+            )
+
+        # 5. Tier-3 scalar TestRIG (4 shards, 3 covered, base + shard-1 wfi)
+        for row in tier0_testrig:
+            testrig_rows.append(
+                {
+                    **row,
+                    "config_profile": profile.name,
+                    "verilator_extra_args": extra,
+                    "profile_env": p_env,
+                    "sail_sim": sail,
+                }
+            )
+            env = {
+                "FROST_RANDOM_START": "1",
+                "FROST_COVERAGE": str(row["coverage"]),
+            }
+            cases = [
+                config_for(
+                    simulator_config(DEFAULT_DDR_CAPACITY_LOG2_BYTES, None),
+                    env,
+                    profile=profile,
+                )
+            ]
+            if row["shard"] == 1:
+                cases.append(
+                    config_for(
+                        simulator_config(
+                            DEFAULT_DDR_CAPACITY_LOG2_BYTES,
+                            None,
+                            wfi_timeout_cycles=wfi.DUT_TIMEOUT_CYCLES,
+                        ),
+                        env,
+                        profile=profile,
+                    )
+                )
+            profile_job_cases.append(
+                ("test-testrig-tier3", f"{profile.name}/{row['shard']}", cases)
+            )
+
+        p_matrix, p_consumers, _ = _bundle_model_jobs(
+            profile_job_cases,
+            artifact_prefix=f"sim-t3-{profile.name}-",
+            image_root=image_root,
+        )
+        sim_matrix.extend(p_matrix)
+        for job_name, labels in p_consumers.items():
+            sim_consumers[job_name].update(labels)
+
+    tier2_weekly_rows = [
+        {
+            "config_profile": profile.name,
+            "display_name": profile.display_name,
+            "elab_top": profile.elab_top,
+            "verilator_extra_args": profile_verilator_args(profile),
+            "slang_defines": " ".join(profile.slang_defines).strip(),
+            "profile_env": dict(profile.env),
+            "software_abi": profile.software_abi,
+            "sail_sim": dict(profile.env).get("FROST_SAIL_RISCV_SIM", ""),
+        }
+        for profile in purecap_profiles
+    ]
+    profile_rows = [
+        {"config_profile": profile.name, "display_name": profile.display_name}
+        for profile in scalar_profiles
+    ]
+
+    return {
+        "tier3_active": bool(scalar_profiles or purecap_profiles),
+        "tier3_sim_matrix": {"include": sim_matrix} if sim_matrix else {},
+        "tier3_sim_consumers": dict(sim_consumers),
+        "tier3_verilator_matrix": {"include": verilator_rows} if verilator_rows else {},
+        "tier3_pa_width_matrix": {"include": pa_width_rows} if pa_width_rows else {},
+        "tier3_arch_matrix": {"include": arch_rows} if arch_rows else {},
+        "tier3_riscv_matrix": {"include": riscv_rows} if riscv_rows else {},
+        "tier3_testrig_matrix": {"include": testrig_rows} if testrig_rows else {},
+        "tier2_weekly_matrix": (
+            {"include": tier2_weekly_rows} if tier2_weekly_rows else {}
+        ),
+        "tier3_profiles": {"include": profile_rows} if profile_rows else {},
+    }
+
+
+def _emit_github_outputs(values: Iterable[tuple[str, Any]]) -> None:
+    """Print GitHub Actions key=value output lines with compact JSON for objects."""
+    for name, value in values:
+        if isinstance(value, bool):
+            encoded = "true" if value else "false"
+        elif isinstance(value, str):
+            encoded = value
+        else:
+            encoded = json.dumps(value, separators=(",", ":"))
+        print(f"{name}={encoded}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--full", choices=["true", "false"], required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--secondary",
+        action="store_true",
+        help="Plan Tier-1 secondary and Tier-2 elaboration outputs",
+    )
+    mode.add_argument(
+        "--tier3",
+        action="store_true",
+        help="Plan standalone weekly/manual Tier-3 and Tier-2 sweep outputs",
+    )
+    parser.add_argument("--full", choices=["true", "false"], default=None)
     parser.add_argument("--toggle", choices=["true", "false"], default="false")
     parser.add_argument("--event", default="push")
     parser.add_argument("--vectors", default="")
@@ -438,39 +971,63 @@ if __name__ == "__main__":
     parser.add_argument("--tools-id", default="")
     parser.add_argument("--main-lifetime", default="")
     parser.add_argument("--main-block", default="")
+    parser.add_argument(
+        "--config-profile",
+        default="all",
+        help="Target profile slug or 'all' for --tier3",
+    )
+    parser.add_argument(
+        "--include-purecap",
+        choices=["true", "false"],
+        default="true",
+        help="Include enabled Tier-2 purecap profiles for --tier3",
+    )
     args = parser.parse_args()
-    pa_width_sweep = (
-        args.full == "true"
-        and args.event == "workflow_dispatch"
-        and args.toggle == "false"
-        and args.pa_width_sweep == "true"
-    )
-    matrix, consumers = plan(
-        args.full == "true",
-        parse_vectors(args.vectors),
-        toggle=args.toggle == "true",
-        event=args.event,
-        pa_width_sweep=pa_width_sweep,
-        image_root=args.image_root,
-    )
-    keys: dict[str, Any] = {"planned": False, "enabled": False}
-    reuse = args.reuse == "true"
-    if reuse and (args.event != "push" or args.full != "true"):
-        parser.error("--reuse applies only to a push that runs the full set")
-    if args.full == "true" and args.event in ("push", "pull_request"):
-        # The jobs of a pull request see the same files as those of main.
-        context = push_context(
-            *(
-                (args.tools_id, args.main_lifetime, args.main_block)
-                if reuse
-                else ("none", "none", "0")
-            )
+    if args.secondary:
+        planned_secondary = plan_secondary(image_root=args.image_root)
+        _emit_github_outputs(planned_secondary.items())
+    elif args.tier3:
+        planned_tier3 = plan_tier3(
+            config_profile=args.config_profile,
+            include_purecap=args.include_purecap == "true",
+            image_root=args.image_root,
         )
-        keys = reuse_plan(parse_vectors(args.vectors), context, reuse)
-    for name, value in (
-        ("pa_width_matrix", aperture_matrix(sweep=pa_width_sweep)),
-        ("sim_matrix", {"include": matrix} if matrix else {}),
-        ("sim_consumers", consumers),
-        ("sim_keys", keys),
-    ):
-        print(f"{name}=" + json.dumps(value, separators=(",", ":")))
+        _emit_github_outputs(planned_tier3.items())
+    else:
+        if args.full is None:
+            parser.error("--full is required unless --secondary or --tier3 is set")
+        pa_width_sweep = (
+            args.full == "true"
+            and args.event == "workflow_dispatch"
+            and args.toggle == "false"
+            and args.pa_width_sweep == "true"
+        )
+        matrix, consumers = plan(
+            args.full == "true",
+            parse_vectors(args.vectors),
+            toggle=args.toggle == "true",
+            event=args.event,
+            pa_width_sweep=pa_width_sweep,
+            image_root=args.image_root,
+        )
+        keys: dict[str, Any] = {"planned": False, "enabled": False}
+        reuse = args.reuse == "true"
+        if reuse and (args.event != "push" or args.full != "true"):
+            parser.error("--reuse applies only to a push that runs the full set")
+        if args.full == "true" and args.event in ("push", "pull_request"):
+            # The jobs of a pull request see the same files as those of main.
+            context = push_context(
+                *(
+                    (args.tools_id, args.main_lifetime, args.main_block)
+                    if reuse
+                    else ("none", "none", "0")
+                )
+            )
+            keys = reuse_plan(parse_vectors(args.vectors), context, reuse)
+        for name, value in (
+            ("pa_width_matrix", aperture_matrix(sweep=pa_width_sweep)),
+            ("sim_matrix", {"include": matrix} if matrix else {}),
+            ("sim_consumers", consumers),
+            ("sim_keys", keys),
+        ):
+            print(f"{name}=" + json.dumps(value, separators=(",", ":")))

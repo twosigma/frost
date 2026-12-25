@@ -14,16 +14,21 @@
 
 """Select Cocotb jobs for the CI workflow."""
 
+from __future__ import annotations
+
 import argparse
 from decimal import Decimal
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ci_formal import parallel_plan_seconds
 from real_program_limits import REAL_PROGRAM_PARALLEL_FACTOR
 from vector_string_shards import STRING_CI_GROUPS, STRING_CI_NAMES, STRING_WORKERS
+
+if TYPE_CHECKING:
+    from ci_config import ConfigProfile
 
 REAL_PROGRAM_BUDGET_FILE = (
     Path(__file__).with_name("fixtures") / "ci_real_program_budgets.json"
@@ -1158,13 +1163,152 @@ def extended_job_matrix() -> dict[str, list[dict[str, Any]]]:
     }
 
 
+def test_uses_vector(config: Any) -> bool:
+    """Return whether a registry entry elaborates or exercises vector RTL."""
+    top = str(config.hdl_toplevel_module)
+    if top.startswith("vec_") or "vector" in top:
+        return True
+    return any(
+        arg.startswith(
+            (
+                "-GVECTOR=1",
+                "-GVLEN=",
+                "-GVECTOR_ADVERTISE=1",
+                "-DFROST_VECTOR",
+                "+define+FROST_VECTOR",
+            )
+        )
+        for arg in config.verilator_extra_args
+    )
+
+
+def row_uses_vector(row: dict[str, Any]) -> bool:
+    """Return whether a Verilator matrix row includes any vector test."""
+    if "vector" in str(row["shard"]["name"]).lower():
+        return True
+    from ci_sim_plan import registry_tests
+    from test_run_cocotb import TEST_REGISTRY
+
+    return any(test_uses_vector(TEST_REGISTRY[name]) for name in registry_tests(row))
+
+
+def tier1_matrix(profile: ConfigProfile) -> dict[str, list[dict[str, Any]]]:
+    """Select the Tier-1 scalar DDR program rows for a secondary profile.
+
+    Drops dedicated vector-named DDR rows unconditionally, strips coverage and
+    calibration metadata, excludes rows with any vector test when
+    ``not profile.supports_vector`` (34 rows when False, 35 when True), and
+    preserves longest-first ordering from ``job_matrix``.
+    """
+    excluded_shards = set(profile.tier1_exclude_shards)
+    extra_args = " ".join(profile.verilator_extra_args).strip()
+    profile_env = dict(profile.env)
+    selected: list[dict[str, Any]] = []
+    for row in job_matrix(coverage_only=False)["include"]:
+        if row["mem_config"] != "ddr":
+            continue
+        shard_name = str(row["shard"]["name"])
+        if "vector" in shard_name.lower() or shard_name in excluded_shards:
+            continue
+        if not profile.supports_vector and row_uses_vector(row):
+            continue
+        shard = dict(row["shard"])
+        shard["coverage"] = []
+        shard.pop("calibration_test", None)
+        selected.append(
+            {
+                "mem_config": "ddr",
+                "shard": shard,
+                "artifact_index": row["artifact_index"],
+                "config_profile": profile.name,
+                "verilator_extra_args": extra_args,
+                "profile_env": profile_env,
+            }
+        )
+    return {"include": selected}
+
+
+def tier3_matrix(profile: ConfigProfile) -> dict[str, list[dict[str, Any]]]:
+    """Select the Tier-3 weekly sweep rows for a configuration profile.
+
+    Retains all BRAM unit shards that contain at least one test for the profile
+    (omitting empty unit shards in both scalar and vector-capable modes, and
+    omitting all-vector unit shards and rewriting mixed-shard ``pytest_filter``
+    expressions when ``not profile.supports_vector`` to keep every scalar unit
+    test while omitting vector unit tests) plus non-vector BRAM and DDR program
+    shards with their selective coverage flags intact.
+    """
+    from ci_sim_plan import registry_tests
+    from test_run_cocotb import TEST_REGISTRY
+
+    extra_args = " ".join(profile.verilator_extra_args).strip()
+    profile_env = dict(profile.env)
+    selected: list[dict[str, Any]] = []
+    for row in job_matrix(coverage_only=False)["include"]:
+        shard = dict(row["shard"])
+        shard.pop("calibration_test", None)
+        shard_name = str(shard["name"])
+        if shard_name.startswith("Unit Tests"):
+            shard_tests = registry_tests(row)
+            if not shard_tests:
+                continue
+            if not profile.supports_vector:
+                vec_cases = [
+                    name
+                    for name in shard_tests
+                    if test_uses_vector(TEST_REGISTRY[name])
+                ]
+                if len(vec_cases) == len(shard_tests):
+                    continue
+                if vec_cases:
+                    excluded_expr = " or ".join(f"[{name}]" for name in vec_cases)
+                    shard["pytest_filter"] = f"test_unit and not ({excluded_expr})"
+                    shard.pop("pytest_filter_extra", None)
+        else:
+            if "vector" in shard_name.lower():
+                continue
+            if not profile.supports_vector and row_uses_vector(row):
+                continue
+        selected.append(
+            {
+                "mem_config": row["mem_config"],
+                "shard": shard,
+                "artifact_index": row["artifact_index"],
+                "config_profile": profile.name,
+                "verilator_extra_args": extra_args,
+                "profile_env": profile_env,
+            }
+        )
+    return {"include": selected}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--extended", action="store_true", help="select opt-in shards")
-    args = parser.parse_args()
-    matrix = (
-        extended_job_matrix()
-        if args.extended
-        else job_matrix(coverage_only=os.environ.get("TOGGLE_COVERAGE") == "true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--extended", action="store_true", help="select opt-in shards")
+    mode.add_argument(
+        "--tier1", action="store_true", help="select Tier-1 scalar DDR shards"
     )
+    mode.add_argument(
+        "--tier3", action="store_true", help="select Tier-3 weekly sweep shards"
+    )
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help="configuration profile name for --tier1 or --tier3",
+    )
+    args = parser.parse_args()
+    if args.tier1 or args.tier3:
+        import ci_config
+
+        selected_profile = ci_config.resolve_profile(args.profile)
+        matrix = (
+            tier1_matrix(selected_profile)
+            if args.tier1
+            else tier3_matrix(selected_profile)
+        )
+    elif args.extended:
+        matrix = extended_job_matrix()
+    else:
+        matrix = job_matrix(coverage_only=os.environ.get("TOGGLE_COVERAGE") == "true")
     print(json.dumps(matrix, separators=(",", ":")))
