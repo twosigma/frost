@@ -267,20 +267,21 @@ async def _branch_trial(
         _vv(0, 8, 2, 2),
         addi(2, 0, 0xA6),
         enc_vmv_vx(0, 2),
-        addi(11, 0, 0),
+        addi(11, 0, 7),
         addi(9, 0, 1),
         enc_i(shift, 9, 1, 9),  # slli
-        enc_i(2, 9, 5, 14),  # srli
+        addi(14, 0, (1 << shift) // 3),
     ]
-    # Divide the same power of two by 1, 2, 3, 4. Only the last quotient
-    # matches x14. Its predicted target is the start of the loop.
+    # Divide the same power of two by 6, 5, 4, 3 so the exit iteration divides
+    # by non-power-of-two 3 and varies latency with shift. Only the last
+    # quotient matches x14. Its predicted target is the start of the loop.
     loop = [
         *([NOP] * gap),
         *([move, pop] if move_first else [pop, move]),
         addi(19, 0, 0),
         addi(20, 0, 0x320),
         addi(21, 0, 0x321),
-        addi(11, 11, 1),
+        addi(11, 11, -1),
         csr(0, 11, 0x340),
         enc_r(1, 11, 9, 4, 12),  # div x12,x9,x11
         *([_vv(0, producer, 2, 2)] if producer else []),
@@ -340,16 +341,17 @@ async def _branch_trial(
 async def partial_branch_flush_every_ov_state_q(dut: Any) -> None:
     """Count actual younger cancellations on the trained branch's exit."""
     hits: Counter[str] = Counter()
-    # The divider consumes two significant bits per step. Change its
-    # latency and the first reader, then place a vadd.vv after the divide
-    # to hold either the younger v8 reader or the older v4 reader in CHK.
+    # The divider consumes two quotient-range bits per step. Sweep shift on a
+    # non-power-of-two exit divisor (3) to vary latency (6, 7, 9 cycles) and
+    # place a vadd.vv after the divide to hold either the younger v8 reader or
+    # the older v4 reader in CHK.
     for shift, producer, move_first in [
-        (4, 0, False),
         (6, 0, False),
-        (4, 0, True),
+        (8, 0, False),
         (6, 0, True),
-        (10, 8, False),
-        (10, 4, False),
+        (8, 0, True),
+        (12, 8, False),
+        (12, 4, False),
     ]:
         for gap in range(11):
             await _branch_trial(dut, gap, shift, producer, move_first, hits)
