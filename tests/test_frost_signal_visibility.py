@@ -2079,6 +2079,13 @@ def test_package_constants_follow_preprocessor_branches() -> None:
     }
 
 
+def _package_leaks_in_children(
+    children: dict[str, set[str]], packages: set[str]
+) -> set[str]:
+    """Return package names present as a child instance name or child module type."""
+    return packages.intersection(set(children).union(*children.values()))
+
+
 def test_packages_stay_out_of_the_module_hierarchy() -> None:
     """A package is neither a module, a child instance nor part of a DUT path."""
     modules = build_rtl_hierarchy()
@@ -2088,9 +2095,25 @@ def test_packages_stay_out_of_the_module_hierarchy() -> None:
     for name, entry in modules.items():
         children = entry["inst"]
         assert isinstance(children, dict)
-        assert not packages.intersection(children, *children.values()), name
+        assert not _package_leaks_in_children(children, packages), name
     assert not resolve_rtl_path(modules, "riscv_pkg.XLEN")
     assert not resolve_rtl_path(modules, "XLEN", "riscv_pkg")
+
+
+def test_package_leak_check_catches_single_child_key_or_type() -> None:
+    """A leaked package in one child key or module-type set cannot hide behind siblings."""
+    packages = {"riscv_pkg", "vec_pkg"}
+    assert _package_leaks_in_children({}, packages) == set()
+    assert (
+        _package_leaks_in_children({"u_alu": {"alu"}, "u_sub": {"sub"}}, packages)
+        == set()
+    )
+    assert _package_leaks_in_children(
+        {"u_alu": {"alu"}, "riscv_pkg": {"alu"}}, packages
+    ) == {"riscv_pkg"}
+    assert _package_leaks_in_children(
+        {"u_alu": {"alu"}, "u_bad": {"vec_pkg"}}, packages
+    ) == {"vec_pkg"}
 
 
 def _packages_without_anchor(rules: list[tuple[str, str, str, int]]) -> set[str]:
