@@ -1,0 +1,30 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: depth 6
+
+[engines]
+prove: smtbmc z3
+cover: smtbmc boolector
+
+[script]
+read -formal -sv riscv_pkg.sv
+read -sv dsp_tiled_multiplier_unsigned.sv multiplier.sv
+read -formal -sv mul_low_half_formal.sv
+hierarchy -top mul_low_half_formal
+script free_undefined.ys
+prep -top mul_low_half_formal -flatten
+select -assert-count 6 t:$check r:FLAVOR=assert %i
+select -assert-count 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv
+mul_low_half_formal.sv
+free_undefined.ys

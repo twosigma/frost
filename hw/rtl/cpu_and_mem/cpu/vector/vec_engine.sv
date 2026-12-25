@@ -60,9 +60,11 @@
   group-ALU instruction or a live FP context may still read: for group ALU,
   the caller's i_rd_mask is held until the read address of its last group has
   been sampled; for FP, each live context holds its i_fp_rw_mask until its
-  writes drain. The memory side orders its own VRF accesses against both. The
-  caller reserves integer and crypto operands through the last read and
-  destinations through the last write, including replaced streams.
+  writes drain. With vec_pkg::FpSumUnit it holds that mask until it has read
+  its sources, and its i_fp_wr_mask until its writes drain. The memory side
+  orders its own VRF accesses against both. The caller reserves integer and
+  crypto operands through the last read and destinations through the last
+  write, including replaced streams.
 */
 module vec_engine #(
     parameter  int unsigned VLEN                  = 256,
@@ -634,7 +636,8 @@ module vec_engine #(
   // while the sequencer holds the instruction; the edge that retires its last
   // group samples the last read address, so that reservation ends with
   // seq_valid_q. Live FP contexts export their union read/write masks through
-  // fp_rw_mask until each context drains.
+  // fp_rw_mask until each context drains. With vec_pkg::FpSumUnit a context
+  // that has read its sources exports only its writes.
   assign o_rd_mask = fp_rw_mask | (seq_valid_q ? seq_rd_mask_q : 32'd0);
 
   // Registered source read addresses for the current sequencer group.

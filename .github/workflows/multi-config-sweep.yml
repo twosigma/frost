@@ -1,0 +1,876 @@
+# Copyright 2026 Two Sigma Open Source, LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Multi-Configuration Sweep
+
+# Standalone reusable and dispatchable workflow for Tier-3 full secondary
+# regression and Tier-2 weekly purecap regression. Isolated from ci.yml so
+# scheduled sweeps never perturb Tier-0 reuse keys or launch Tier-0 jobs.
+on:
+  workflow_call:
+    inputs:
+      config_profile:
+        description: Enabled profile slug, or 'all' for all non-default enabled profiles
+        type: string
+        required: false
+        default: all
+      include_purecap:
+        description: Run weekly Tier-2 purecap regression when enabled
+        type: boolean
+        required: false
+        default: true
+  workflow_dispatch:
+    inputs:
+      config_profile:
+        description: Enabled profile slug, or 'all' for all non-default enabled profiles
+        type: string
+        required: false
+        default: all
+      include_purecap:
+        description: Run weekly Tier-2 purecap regression when enabled
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  # Keep in sync with Dockerfile and ci.yml.
+  VERILATOR_VERSION: "5.054"
+  YOSYS_VERSION: "0.70"
+  SBY_VERSION: "0.70"
+  # C++ compiler of the cocotb simulation models (tests/Makefile). Set g++ to
+  # build them with GCC. The native simulator builds with g++ either way.
+  FROST_SIM_CXX: clang++
+
+jobs:
+  build-docker:
+    name: Build Docker Image (Multi-Config Sweep)
+    runs-on: ubuntu-26.04
+    outputs:
+      tools_id: ${{ steps.identity.outputs.tools_id }}
+      image_sha256: ${{ steps.compress.outputs.sha256 }}
+      tier3_active: ${{ steps.models.outputs.tier3_active }}
+      tier3_sim_matrix: ${{ steps.models.outputs.tier3_sim_matrix }}
+      tier3_sim_consumers: ${{ steps.models.outputs.tier3_sim_consumers }}
+      tier3_verilator_matrix: ${{ steps.models.outputs.tier3_verilator_matrix }}
+      tier3_pa_width_matrix: ${{ steps.models.outputs.tier3_pa_width_matrix }}
+      tier3_arch_matrix: ${{ steps.models.outputs.tier3_arch_matrix }}
+      tier3_riscv_matrix: ${{ steps.models.outputs.tier3_riscv_matrix }}
+      tier3_testrig_matrix: ${{ steps.models.outputs.tier3_testrig_matrix }}
+      tier2_weekly_matrix: ${{ steps.models.outputs.tier2_weekly_matrix }}
+      tier3_profiles: ${{ steps.models.outputs.tier3_profiles }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Build and export Docker image
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          tags: frost-dev:latest
+          build-args: |
+            VERILATOR_VERSION=${{ env.VERILATOR_VERSION }}
+            YOSYS_VERSION=${{ env.YOSYS_VERSION }}
+            SBY_VERSION=${{ env.SBY_VERSION }}
+          outputs: type=docker,dest=/tmp/frost-dev.tar
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Compute the image identity
+        id: identity
+        run: |
+          tools_id=$(python3 tests/ci_reuse.py image-id --archive /tmp/frost-dev.tar)
+          [[ "$tools_id" =~ ^image-[0-9a-f]{64}$ ]]
+          echo "tools_id=$tools_id" >> "$GITHUB_OUTPUT"
+
+      - name: Plan multi-configuration sweep matrices
+        id: models
+        env:
+          CONFIG_PROFILE: ${{ inputs.config_profile || 'all' }}
+          INCLUDE_PURECAP: ${{ inputs.include_purecap }}
+        run: |
+          python3 -I -S tests/ci_plan_python.py /tmp/frost-dev.tar \
+            tests/ci_sim_plan.py --tier3 --image-root /workspace \
+            --config-profile "$CONFIG_PROFILE" \
+            --include-purecap "${INCLUDE_PURECAP:-true}" >> "$GITHUB_OUTPUT"
+
+      - name: Compress the image archive
+        id: compress
+        run: |
+          test -s /tmp/frost-dev.tar
+          zstd -3 -T0 -q --rm /tmp/frost-dev.tar -o /tmp/frost-dev.tar.zst
+          test -s /tmp/frost-dev.tar.zst
+          digest=$(sha256sum /tmp/frost-dev.tar.zst)
+          echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Docker image artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp/frost-dev.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  build-sim-models-sweep:
+    permissions:
+      contents: read
+      actions: read
+    name: Build Tier 3 simulator (${{ matrix.artifact }})
+    needs: [build-docker]
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.build-docker.outputs.tier3_sim_matrix != '{}' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.build-docker.outputs.tier3_sim_matrix) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Download Docker image
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_SHA256: ${{ needs.build-docker.outputs.image_sha256 }}
+        run: python3 tests/ci_transfers.py image
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Compute Verilator model cache key
+        id: model-cache-key
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+          MODELS: ${{ toJSON(matrix.models) }}
+          TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
+          VERILATOR_VERSION: ${{ env.VERILATOR_VERSION }}
+          FROST_VERILATOR_THREADS: "1"
+        run: |
+          key=$(python3 tests/ci_sim_models.py cache-key "$ARTIFACT" "$MODELS" "$TOOLS_ID")
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached Verilator models
+        id: model-cache
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: sim-model-cache
+          key: ${{ steps.model-cache-key.outputs.key }}
+
+      - name: Build or restore in the run's image
+        id: build-or-restore
+        env:
+          MODELS: ${{ toJSON(matrix.models) }}
+          TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
+          CACHE_KEY: ${{ steps.model-cache-key.outputs.key }}
+          CACHE_HIT: ${{ steps.model-cache.outputs.cache-hit }}
+          FROST_SKIP_SUBMODULE_INIT: "1"
+          FROST_VERILATOR_THREADS: "1"
+        run: |
+          image_id=$(docker image inspect frost-dev:latest --format '{{.Id}}')
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"
+          restored=false
+          if [ "$CACHE_HIT" = "true" ] && [ -d sim-model-cache ]; then
+            if ./scripts/frost.py --image frost-dev:latest run \
+              python3 tests/ci_sim_models.py restore-cache \
+                "$MODELS" sim-model-cache sim-model-export "$TOOLS_ID" "$CACHE_KEY"; then
+              restored=true
+            fi
+          fi
+          if [ "$restored" != "true" ]; then
+            rm -rf sim-model-export sim-model-cache
+            ./scripts/frost.py --image frost-dev:latest run \
+              python3 tests/ci_sim_models.py build "$MODELS" sim-model-export
+            ./scripts/frost.py --image frost-dev:latest run \
+              python3 tests/ci_sim_models.py save-cache \
+                "$MODELS" sim-model-export sim-model-cache "$TOOLS_ID" "$CACHE_KEY"
+          fi
+          echo "restored=$restored" >> "$GITHUB_OUTPUT"
+
+      - name: Save Verilator model cache
+        if: steps.model-cache.outputs.cache-hit != 'true' && steps.build-or-restore.outputs.restored != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: sim-model-cache
+          key: ${{ steps.model-cache-key.outputs.key }}
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: sim-model-export/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+  test-verilator-tier3:
+    name: Tier 3 [${{ matrix.config_profile }}] Cocotb ${{ matrix.shard.name }} (Verilator / ${{ matrix.mem_config }})
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-26.04
+    needs: [build-docker, build-sim-models-sweep]
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.build-docker.outputs.tier3_verilator_matrix != '{}' }}
+    timeout-minutes: ${{ matrix.shard.timeout_minutes || (startsWith(matrix.shard.name, 'Unit Tests') && 360 || 240) }}
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix: ${{ fromJSON(needs.build-docker.outputs.tier3_verilator_matrix) }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_CI_PROFILE: ${{ matrix.config_profile }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Export profile environment
+        env:
+          PROFILE_ENV: ${{ toJSON(matrix.profile_env) }}
+        run: |
+          python3 tests/ci_config.py write-env \
+            --env-json "$PROFILE_ENV" \
+            --github-env "$GITHUB_ENV"
+
+      - name: Fetch the submodules this job builds against
+        if: matrix.shard.submodules
+        uses: ./.github/actions/submodules
+        with:
+          paths: ${{ matrix.shard.submodules }}
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Fetch the simulators selected for this job
+        uses: ./.github/actions/sim-models
+        with:
+          selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.tier3_sim_consumers)['test-verilator-tier3'][format('{0}/{1}/{2}', matrix.config_profile, matrix.mem_config, matrix.shard.name)]) }}
+
+      - name: Run Tier 3 Cocotb ${{ matrix.shard.name }} with Verilator (${{ matrix.mem_config }})
+        env:
+          FROST_COCOTB_MEM_CONFIG: ${{ matrix.mem_config }}
+          FROST_VERILATOR_EXTRA_ARGS: ${{ matrix.verilator_extra_args }}
+          FROST_REQUIRE_OPENOCD: "1"
+          FROST_DDR_MODEL_SEED: ${{ format('{0}-{1}-{2}-{3}-{4}', github.run_id, github.job, matrix.config_profile, matrix.mem_config, matrix.shard.name) }}
+          FROST_RANDOM_START: "1"
+          FROST_RANDOM_START_SEED: ${{ format('{0}-{1}-{2}-{3}-{4}', github.run_id, github.job, matrix.config_profile, matrix.mem_config, matrix.shard.name) }}
+          FROST_STARTUP_SWEEP: ${{ !startsWith(matrix.shard.name, 'Unit Tests') && '1' || '0' }}
+          FROST_STARTUP_SEEDS: ${{ matrix.shard.startup_seeds[matrix.mem_config] || '' }}
+          FROST_STARTUP_SEED_BASE: ${{ format('{0}-{1}-{2}-{3}-{4}', github.run_id, github.job, matrix.config_profile, matrix.mem_config, matrix.shard.name) }}
+          FROST_COVERAGE: ${{ contains(matrix.shard.coverage, matrix.mem_config) && '1' || '0' }}
+          FROST_COVERAGE_TOGGLE: ${{ startsWith(matrix.shard.name, 'Unit Tests') && '1' || '0' }}
+          FROST_VERILATOR_THREADS: "1"
+          COCOTB_COREMARK_PROGRESS_INTERVAL: ${{ contains(matrix.shard.name, 'CoreMark-PRO') && '0' || '500000' }}
+          PYTEST_MARK: ${{ matrix.shard.pytest_mark }}
+          PYTEST_FILTER: >-
+            ${{ matrix.shard.pytest_filter_extra[matrix.mem_config] &&
+                format('({0}) or ({1})', matrix.shard.pytest_filter, matrix.shard.pytest_filter_extra[matrix.mem_config]) ||
+                matrix.shard.pytest_filter }}
+          COCOTB_WORKERS: ${{ matrix.shard.workers || 1 }}
+          COCOTB_MEMORY_BUDGET_BYTES: ${{ matrix.shard.memory_budget_bytes || 0 }}
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/ci_parallel.py cocotb --workers "$COCOTB_WORKERS" \
+            --memory-budget-bytes "$COCOTB_MEMORY_BUDGET_BYTES" -- \
+            pytest tests/test_run_cocotb.py -m "$PYTEST_MARK" -k "$PYTEST_FILTER" -v --durations=0
+
+      - name: Merge the job's coverage
+        if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.mem_config) }}
+        env:
+          COVERAGE_NAME: tier3 ${{ matrix.config_profile }} cocotb ${{ matrix.shard.name }} ${{ matrix.mem_config }}
+        run: |
+          name=$(printf '%s' "$COVERAGE_NAME" | tr -cs 'A-Za-z0-9' '_')
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/coverage_report.py merge tests/coverage --require-runs --output "coverage-tier3/$name.dat"
+
+      - name: Upload Tier 3 coverage
+        if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.mem_config) }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-tier3-${{ matrix.config_profile }}-verilator-${{ matrix.artifact_index }}
+          path: coverage-tier3/
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+  test-pa-width-tier3:
+    name: Tier 3 [${{ matrix.config_profile }}] Physical address aperture (${{ matrix.capacity_gib }} GiB / ${{ matrix.shard.name }})
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-26.04
+    needs: [build-docker, build-sim-models-sweep]
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.build-docker.outputs.tier3_pa_width_matrix != '{}' }}
+    timeout-minutes: ${{ matrix.shard.timeout_minutes || 360 }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.build-docker.outputs.tier3_pa_width_matrix) }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_CI_PROFILE: ${{ matrix.config_profile }}
+      FROST_VERILATOR_EXTRA_ARGS: ${{ matrix.verilator_extra_args }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Export profile environment
+        env:
+          PROFILE_ENV: ${{ toJSON(matrix.profile_env) }}
+        run: |
+          python3 tests/ci_config.py write-env \
+            --env-json "$PROFILE_ENV" \
+            --github-env "$GITHUB_ENV"
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Fetch the simulators selected for this job
+        uses: ./.github/actions/sim-models
+        with:
+          selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.tier3_sim_consumers)['test-pa-width-tier3'][format('{0}/{1}/{2}', matrix.config_profile, matrix.capacity_gib, matrix.shard.name)]) }}
+
+      - name: Run Tier 3 aperture checks
+        env:
+          PA_TESTS: ${{ join(matrix.tests, ' ') }}
+          PA_WORKERS: ${{ matrix.shard.workers || 4 }}
+          FROST_COCOTB_MEM_CONFIG: bram
+          SIM_FAST_MAINT: ${{ matrix.capacity_gib == 1 && matrix.shard.name == 'Bare access' && '0' || '1' }}
+          FROST_COVERAGE: ${{ contains(matrix.shard.coverage, matrix.capacity_gib) && '1' || '0' }}
+          FROST_VERILATOR_THREADS: "1"
+          FROST_DDR_MODEL_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, strategy.job-index) }}
+          FROST_STARTUP_SWEEP: ${{ matrix.shard.name != 'Unit boundaries' && '1' || '0' }}
+          FROST_STARTUP_SEED_BASE: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, strategy.job-index) }}
+          FROST_RANDOM_START_SEED: ${{ matrix.shard.name != 'Unit boundaries' && format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, strategy.job-index) || '' }}
+        run: |
+          read -r -a tests <<< "$PA_TESTS"
+          (( ${#tests[@]} > 0 ))
+          ./scripts/frost.py --image frost-dev:latest run bash -ec '
+            make -C tests clean
+            workers=$1
+            shift
+            python3 tests/ci_parallel.py cocotb-names --workers "$workers" \
+              --report-json tests/results/pa.json -- "$@"
+          ' aperture "$PA_WORKERS" "${tests[@]}"
+
+      - name: Merge the job's coverage
+        if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.capacity_gib) }}
+        env:
+          COVERAGE_NAME: tier3 ${{ matrix.config_profile }} aperture ${{ matrix.shard.name }} ${{ matrix.capacity_gib }}
+        run: |
+          name=$(printf '%s' "$COVERAGE_NAME" | tr -cs 'A-Za-z0-9' '_')
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/coverage_report.py merge tests/coverage --require-runs --output "coverage-tier3/$name.dat"
+
+      - name: Upload Tier 3 coverage
+        if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.capacity_gib) }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-tier3-${{ matrix.config_profile }}-pa-width-${{ strategy.job-index }}
+          path: coverage-tier3/
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+  test-arch-tier3:
+    name: Tier 3 [${{ matrix.config_profile }}] Arch Tests (${{ matrix.extensions }} / ${{ matrix.mem_config }}${{ matrix.shard && format(' / {0}', matrix.shard) || '' }})
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-26.04
+    needs: [build-docker, build-sim-models-sweep]
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.build-docker.outputs.tier3_arch_matrix != '{}' }}
+    timeout-minutes: ${{ matrix.timeout_minutes || 120 }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.build-docker.outputs.tier3_arch_matrix) }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_CI_PROFILE: ${{ matrix.config_profile }}
+      FROST_VERILATOR_EXTRA_ARGS: ${{ matrix.verilator_extra_args }}
+      FROST_COVERAGE: ${{ matrix.coverage }}
+      FROST_VERILATOR_THREADS: "1"
+      FROST_ARCH_SIM_TIMEOUT_SEC: "1200"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Export profile environment
+        env:
+          PROFILE_ENV: ${{ toJSON(matrix.profile_env) }}
+        run: |
+          python3 tests/ci_config.py write-env \
+            --env-json "$PROFILE_ENV" \
+            --github-env "$GITHUB_ENV" \
+            --docker-env-file .ci-profile.env
+
+      - name: Fetch the submodules this job builds against
+        uses: ./.github/actions/submodules
+        with:
+          paths: sw/apps/arch_test/riscv-arch-test
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Fetch the simulators selected for this job
+        uses: ./.github/actions/sim-models
+        with:
+          selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.tier3_sim_consumers)['test-arch-tier3'][format('{0}/{1}', matrix.config_profile, matrix.row_index)]) }}
+
+      - name: Run Tier 3 arch compliance tests
+        env:
+          FROST_DDR_MODEL_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
+          FROST_RANDOM_START_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
+        run: |
+          docker run --rm --env-file=.ci-profile.env -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_SIM_CXX -e FROST_CI_PROFILE -e FROST_VERILATOR_EXTRA_ARGS -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS -e FROST_ARCH_SIM_TIMEOUT_SEC \
+            -v ${{ github.workspace }}:/workspace frost-dev:latest \
+            python3 tests/test_arch_compliance.py --extensions ${{ matrix.extensions }} \
+              --outcomes architecture.jsonl \
+              --mem-config ${{ matrix.mem_config }} \
+              ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
+
+      - name: Merge the job's coverage
+        if: ${{ !cancelled() && matrix.coverage == 1 }}
+        env:
+          COVERAGE_NAME: tier3 ${{ matrix.config_profile }} arch ${{ matrix.extensions }} ${{ matrix.mem_config }}
+        run: |
+          name=$(printf '%s' "$COVERAGE_NAME" | tr -cs 'A-Za-z0-9' '_')
+          docker run --rm -e FROST_SKIP_SUBMODULE_INIT -v ${{ github.workspace }}:/workspace frost-dev:latest \
+            python3 tests/coverage_report.py merge tests/coverage --require-runs \
+              --output "coverage-tier3/$name.dat"
+
+      - name: Upload Tier 3 coverage
+        if: ${{ !cancelled() && matrix.coverage == 1 }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-tier3-${{ matrix.config_profile }}-arch-${{ matrix.row_index }}
+          path: coverage-tier3/
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+  test-riscv-tier3:
+    name: Tier 3 [${{ matrix.config_profile }}] ${{ matrix.display }}
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-26.04
+    needs: [build-docker, build-sim-models-sweep]
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.build-docker.outputs.tier3_riscv_matrix != '{}' }}
+    timeout-minutes: ${{ matrix.timeout_minutes || 240 }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.build-docker.outputs.tier3_riscv_matrix) }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_CI_PROFILE: ${{ matrix.config_profile }}
+      FROST_VERILATOR_EXTRA_ARGS: ${{ matrix.verilator_extra_args }}
+      FROST_COVERAGE: ${{ matrix.coverage }}
+      FROST_VERILATOR_THREADS: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Export profile environment
+        env:
+          PROFILE_ENV: ${{ toJSON(matrix.profile_env) }}
+        run: |
+          python3 tests/ci_config.py write-env \
+            --env-json "$PROFILE_ENV" \
+            --github-env "$GITHUB_ENV" \
+            --docker-env-file .ci-profile.env
+
+      - name: Fetch the submodules this job builds against
+        uses: ./.github/actions/submodules
+        with:
+          recursive: sw/apps/riscv_tests/riscv-tests
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Fetch the simulators selected for this job
+        uses: ./.github/actions/sim-models
+        with:
+          selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.tier3_sim_consumers)['test-riscv-tier3'][format('{0}/{1}', matrix.config_profile, matrix.row_index)]) }}
+
+      - name: Run Tier 3 riscv-tests ISA suites
+        if: matrix.kind == 'tests'
+        env:
+          FROST_DDR_MODEL_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
+          FROST_RANDOM_START_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
+        run: |
+          docker run --rm --env-file=.ci-profile.env -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_SIM_CXX -e FROST_CI_PROFILE -e FROST_VERILATOR_EXTRA_ARGS -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS \
+            -v ${{ github.workspace }}:/workspace frost-dev:latest \
+            python3 tests/test_riscv_tests.py --suites ${{ matrix.suites }} \
+              --outcomes architecture.jsonl \
+              --mem-config ${{ matrix.mem_config }} --env ${{ matrix.env }}
+
+      - name: Run Tier 3 riscv-tests benchmarks
+        if: matrix.kind == 'benchmarks'
+        env:
+          FROST_DDR_MODEL_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
+          FROST_RANDOM_START_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
+        run: |
+          docker run --rm --env-file=.ci-profile.env -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_SIM_CXX -e FROST_CI_PROFILE -e FROST_VERILATOR_EXTRA_ARGS -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_VERILATOR_THREADS \
+            -v ${{ github.workspace }}:/workspace frost-dev:latest \
+            python3 tests/test_riscv_tests.py --benchmarks ${{ matrix.benchmarks }} \
+              --mem-config ${{ matrix.mem_config }}
+
+      - name: Run Tier 3 riscv-torture tests
+        if: matrix.kind == 'torture'
+        env:
+          FROST_DDR_MODEL_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
+          FROST_RANDOM_START_SEED: ${{ format('{0}-{1}-{2}-{3}', github.run_id, github.job, matrix.config_profile, matrix.row_index) }}
+        run: |
+          docker run --rm --env-file=.ci-profile.env -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_SIM_CXX -e FROST_CI_PROFILE -e FROST_VERILATOR_EXTRA_ARGS -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS \
+            -v ${{ github.workspace }}:/workspace frost-dev:latest \
+            python3 tests/test_riscv_torture.py --all \
+              --mem-config ${{ matrix.mem_config }} ${{ matrix.paged && '--paged' || '' }}
+
+      - name: Merge the job's coverage
+        if: ${{ !cancelled() && matrix.coverage == 1 }}
+        env:
+          COVERAGE_NAME: tier3 ${{ matrix.config_profile }} riscv ${{ matrix.kind }} ${{ matrix.row_index }}
+        run: |
+          name=$(printf '%s' "$COVERAGE_NAME" | tr -cs 'A-Za-z0-9' '_')
+          docker run --rm -e FROST_SKIP_SUBMODULE_INIT -v ${{ github.workspace }}:/workspace frost-dev:latest \
+            python3 tests/coverage_report.py merge tests/coverage --require-runs \
+              --output "coverage-tier3/$name.dat"
+
+      - name: Upload Tier 3 coverage
+        if: ${{ !cancelled() && matrix.coverage == 1 }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-tier3-${{ matrix.config_profile }}-riscv-${{ matrix.row_index }}
+          path: coverage-tier3/
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+  test-testrig-tier3:
+    name: Tier 3 [${{ matrix.config_profile }}] TestRIG (FROST vs Sail / ${{ matrix.shard }}/4)
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-26.04
+    needs: [build-docker, build-sim-models-sweep]
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.build-docker.outputs.tier3_testrig_matrix != '{}' }}
+    timeout-minutes: ${{ matrix.timeout_minutes || 120 }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.build-docker.outputs.tier3_testrig_matrix) }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_CI_PROFILE: ${{ matrix.config_profile }}
+      FROST_VERILATOR_EXTRA_ARGS: ${{ matrix.verilator_extra_args }}
+      FROST_SAIL_RISCV_SIM: ${{ matrix.sail_sim || 'sail_riscv_sim' }}
+      FROST_STARTUP_SWEEP: "1"
+      FROST_STARTUP_SEED_BASE: ${{ github.run_id }}-${{ github.job }}-${{ matrix.config_profile }}-${{ matrix.shard }}
+      FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ matrix.config_profile }}-${{ matrix.shard }}
+      FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ matrix.config_profile }}-${{ matrix.shard }}
+      FROST_COVERAGE: ${{ matrix.coverage }}
+      FROST_VERILATOR_THREADS: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Export profile environment
+        env:
+          PROFILE_ENV: ${{ toJSON(matrix.profile_env) }}
+        run: |
+          python3 tests/ci_config.py write-env \
+            --env-json "$PROFILE_ENV" \
+            --github-env "$GITHUB_ENV"
+
+      - name: Download Docker image
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_SHA256: ${{ needs.build-docker.outputs.image_sha256 }}
+        run: python3 tests/ci_transfers.py image
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Fetch the simulators selected for this job
+        uses: ./.github/actions/sim-models
+        with:
+          selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.tier3_sim_consumers)['test-testrig-tier3'][format('{0}/{1}', matrix.config_profile, matrix.shard)]) }}
+
+      - name: Replay saved TestRIG counterexamples and counter controls
+        if: matrix.shard == 1
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/ci_parallel.py commands --workers 3 -- \
+            "python3 tests/test_testrig.py --trace-dir verif/testrig/traces --continue-on-fail --log-dir tests/testrig_logs/traces --save-dir tests/testrig_failures/traces" \
+            "python3 tests/test_testrig.py --misaligned --continue-on-fail --log-dir tests/testrig_logs/misaligned --save-dir tests/testrig_failures/misaligned" \
+            "python3 tests/test_testrig.py --page-transitions --log-dir tests/testrig_logs/page-transitions --save-dir tests/testrig_failures/page-transitions" \
+            "python3 tests/test_testrig.py --page-transition-controls --log-dir tests/testrig_logs/page-transition-controls --save-dir tests/testrig_failures/page-transition-controls" \
+            "python3 tests/test_testrig.py --crypto 50 --continue-on-fail --log-dir tests/testrig_logs/crypto --save-dir tests/testrig_failures/crypto" \
+            "python3 tests/test_testrig.py --svinval 50 --continue-on-fail --log-dir tests/testrig_logs/svinval --save-dir tests/testrig_failures/svinval" \
+            "python3 tests/test_testrig.py --sscofpmf --log-dir tests/testrig_logs/sscofpmf --save-dir tests/testrig_failures/sscofpmf"
+
+      - name: Compare FROST with Sail on random instruction suites
+        if: ${{ !cancelled() }}
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/ci_parallel.py commands --workers 3 -- \
+            "python3 tests/test_testrig.py --tests 100 --continue-on-fail --log-dir tests/testrig_logs/tests --save-dir tests/testrig_failures/tests" \
+            "python3 tests/test_testrig.py --atomics 200 --continue-on-fail --log-dir tests/testrig_logs/atomics --save-dir tests/testrig_failures/atomics" \
+            "python3 tests/test_testrig.py --mmu 40 --continue-on-fail --log-dir tests/testrig_logs/mmu --save-dir tests/testrig_failures/mmu" \
+            "python3 tests/test_testrig.py --cmo 80 --continue-on-fail --log-dir tests/testrig_logs/cmo --save-dir tests/testrig_failures/cmo" \
+            "python3 tests/test_testrig.py --fp-ext 60 --test-length 250 --continue-on-fail --log-dir tests/testrig_logs/fp-ext --save-dir tests/testrig_failures/fp-ext" \
+            "python3 tests/test_testrig.py --zcb 50 --test-length 200 --continue-on-fail --log-dir tests/testrig_logs/zcb --save-dir tests/testrig_failures/zcb"
+
+      - name: Compare FROST with Sail on directed WFI traces
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        env:
+          FROST_STARTUP_SWEEP: "0"
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run make -C tests clean
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/test_testrig.py --wfi --log-dir tests/testrig_logs/wfi-run
+
+      - name: Verify scalar TestRIG logs
+        run: |
+          suites=(tests atomics mmu cmo fp-ext zcb)
+          if [ "${{ matrix.shard }}" = 1 ]; then
+            suites+=(traces misaligned crypto svinval sscofpmf wfi-run)
+            suites+=(page-transitions page-transition-controls)
+            for suite in page-transitions page-transition-controls; do
+              test -s "tests/testrig_logs/$suite/page_transitions.json"
+            done
+          fi
+          for suite in "${suites[@]}"; do
+            for file in engine.log frost.log frost.xml sail.log; do
+              test -s "tests/testrig_logs/$suite/$file"
+            done
+          done
+
+      - name: Merge the job's coverage
+        if: ${{ !cancelled() && matrix.coverage == 1 }}
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/coverage_report.py merge tests/coverage --require-runs \
+              --output "coverage-tier3/testrig_${{ matrix.config_profile }}_${{ matrix.shard }}.dat"
+
+      - name: Upload Tier 3 coverage
+        if: ${{ !cancelled() && matrix.coverage == 1 }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-tier3-${{ matrix.config_profile }}-testrig-${{ matrix.shard }}
+          path: coverage-tier3/
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+  test-purecap-weekly:
+    name: Tier 2 Weekly [${{ matrix.config_profile }}] Purecap regression
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-26.04
+    needs: [build-docker]
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.build-docker.outputs.tier2_weekly_matrix != '{}' }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.build-docker.outputs.tier2_weekly_matrix) }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_CI_PROFILE: ${{ matrix.config_profile }}
+      FROST_VERILATOR_EXTRA_ARGS: ${{ matrix.verilator_extra_args }}
+      FROST_SAIL_RISCV_SIM: ${{ matrix.sail_sim || 'sail_riscv_sim' }}
+      FROST_VERILATOR_THREADS: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Export profile environment
+        env:
+          PROFILE_ENV: ${{ toJSON(matrix.profile_env) }}
+        run: |
+          python3 tests/ci_config.py write-env \
+            --env-json "$PROFILE_ENV" \
+            --github-env "$GITHUB_ENV"
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Strict SystemVerilog elaboration (yosys-slang)
+        env:
+          TOPLEVEL: ${{ matrix.elab_top }}
+          SLANG_DEFINES: ${{ matrix.slang_defines }}
+        run: |
+          slang_args=()
+          if [ -n "$TOPLEVEL" ]; then
+            slang_args+=(--top "$TOPLEVEL")
+          fi
+          for def in $SLANG_DEFINES; do
+            slang_args+=("--define=$def")
+          done
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/slang_frontend.py ${slang_args[@]+"${slang_args[@]}"}
+
+      - name: Build purecap simulator and run TestRIG regression
+        env:
+          TOPLEVEL: ${{ matrix.elab_top }}
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            make -C tests clean sim_build/Vtop TOPLEVEL="$TOPLEVEL"
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/test_testrig.py --tests 100 --continue-on-fail \
+              --log-dir tests/testrig_logs/purecap \
+              --save-dir tests/testrig_failures/purecap
+
+  coverage-report-tier3:
+    name: Tier 3 [${{ matrix.config_profile }}] Coverage Report
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-26.04
+    needs:
+      - build-docker
+      - test-verilator-tier3
+      - test-pa-width-tier3
+      - test-arch-tier3
+      - test-riscv-tier3
+      - test-testrig-tier3
+    if: >-
+      ${{ !cancelled() && needs.build-docker.result == 'success' &&
+      needs.build-docker.outputs.tier3_profiles != '{}' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.build-docker.outputs.tier3_profiles) }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_CI_PROFILE: ${{ matrix.config_profile }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Download Tier 3 coverage artifacts
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: coverage-tier3-${{ matrix.config_profile }}-*
+          path: coverage-jobs
+
+      - name: Merge and report
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            make -C tests coverage-sources
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/coverage_report.py report coverage-jobs \
+              --output-dir coverage-report --annotate
+
+      - name: Publish the summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f coverage-report/summary.md ]; then
+            cat coverage-report/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Tier 3 coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-report-tier3-${{ matrix.config_profile }}
+          path: coverage-report/
+          retention-days: 14
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
+          overwrite: true

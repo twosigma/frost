@@ -96,9 +96,9 @@ class Mutation:
             "vec_fp_ordered_more_xprop",
         }:
             text = text.replace(prefix + "abc bmc3 -g", prefix + "btor btormc")
-        # Keep looking after helper-invariant failures so the original
-        # assertion is still mandatory and captured in the diagnostic log.
-        if self.name in {"carry-high", "crypto-interlock"}:
+        # Keep looking after helper-invariant or faster-path failures so the
+        # original assertion is still mandatory and captured in the diagnostic log.
+        if self.name in {"carry-high", "cross-term", "crypto-interlock"}:
             text = text.replace(
                 "smtbmc --nopresat boolector -- --noincr",
                 "smtbmc --keep-going boolector",

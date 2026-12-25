@@ -206,6 +206,9 @@ from models.alu_model import (
     pack,
     packh,
     brev8,
+    # Zbkx extension
+    xperm4,
+    xperm8,
     # A extension (atomics)
     amoswap,
     amoadd,
@@ -394,6 +397,9 @@ R_ALU: dict[str, tuple[Callable, Callable]] = {
     # Zbkb extension - bit manipulation for crypto
     "pack": (make_r_encoder(0x04, 0x4), pack),
     "packh": (make_r_encoder(0x04, 0x7), packh),
+    # Zbkx extension - crossbar permutations
+    "xperm4": (make_r_encoder(0x14, 0x2), xperm4),
+    "xperm8": (make_r_encoder(0x14, 0x4), xperm8),
 }
 
 I_ALU: dict[str, tuple[Callable, Callable]] = {

@@ -18,13 +18,13 @@
 #include "../vec_common/vec_test.h"
 
 #ifndef FROST_ZFBFMIN
-#define FROST_ZFBFMIN 0
+#define FROST_ZFBFMIN 1
 #endif
 #ifndef FROST_VECTOR_ZVFBFMIN
-#define FROST_VECTOR_ZVFBFMIN 0
+#define FROST_VECTOR_ZVFBFMIN 1
 #endif
 #ifndef FROST_VECTOR_ZVFBFWMA
-#define FROST_VECTOR_ZVFBFWMA 0
+#define FROST_VECTOR_ZVFBFWMA 1
 #endif
 #ifndef FROST_VECTOR_ZVFH
 #define FROST_VECTOR_ZVFH 1

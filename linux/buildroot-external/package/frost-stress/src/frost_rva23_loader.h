@@ -89,10 +89,8 @@ static int file_checked(const char *path)
 {
     unsigned char data[16384];
     FILE *stream = fopen(path, "rb");
-    if (!stream) {
-        fputs("null", stdout);
-        return 0;
-    }
+    if (!stream)
+        return -1;
     size_t n = fread(data, 1, sizeof(data), stream);
     int bad = ferror(stream) || n == sizeof(data);
     if (fclose(stream) || bad)

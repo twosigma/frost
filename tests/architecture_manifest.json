@@ -885,7 +885,7 @@
         ],
         "reference": "none",
         "outcome": "EXCLUDED",
-        "reason": "X3 supports only the Zbkb subset in the K directory",
+        "reason": "X3 supports only the Zbkb and Zbkx tests in the K directory",
         "sources": [
           "rv64i_m/K/src/aes64ds-01.S",
           "rv64i_m/K/src/aes64ds-rwp1.S",
@@ -933,9 +933,7 @@
           "rv64i_m/K/src/sm4ed-01.S",
           "rv64i_m/K/src/sm4ed-rwp1.S",
           "rv64i_m/K/src/sm4ks-01.S",
-          "rv64i_m/K/src/sm4ks-rwp1.S",
-          "rv64i_m/K/src/xperm4-01.S",
-          "rv64i_m/K/src/xperm8-01.S"
+          "rv64i_m/K/src/sm4ks-rwp1.S"
         ]
       },
       {
@@ -950,7 +948,9 @@
           "rv64i_m/K/src/brev8-01.S",
           "rv64i_m/K/src/pack-01.S",
           "rv64i_m/K/src/packh-01.S",
-          "rv64i_m/K/src/packw-01.S"
+          "rv64i_m/K/src/packw-01.S",
+          "rv64i_m/K/src/xperm4-01.S",
+          "rv64i_m/K/src/xperm8-01.S"
         ]
       },
       {
@@ -4187,24 +4187,12 @@
       {
         "family": "rv64uzbkx",
         "profiles": [
-          "bram/p"
+          "bram/p",
+          "ddr/p",
+          "ddr/v"
         ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "X3 does not implement XPERM4 or XPERM8",
-        "sources": [
-          "rv64uzbkx/xperm4.S",
-          "rv64uzbkx/xperm8.S"
-        ]
-      },
-      {
-        "family": "rv64uzbkx",
-        "profiles": [
-          "ddr/p"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "X3 does not implement XPERM4 or XPERM8",
+        "reference": "self",
+        "outcome": "PASS",
         "sources": [
           "rv64uzbkx/xperm4.S",
           "rv64uzbkx/xperm8.S"
@@ -4363,7 +4351,6 @@
         "rv64si": "Requires privilege unavailable under the user-mode paging harness",
         "rv64mzicbo": "Requires privilege unavailable under the user-mode paging harness",
         "rv64ssvnapot": "Requires privilege unavailable under the user-mode paging harness",
-        "rv64uzbkx": "X3 does not implement XPERM4 or XPERM8",
         "rv64uziccid": "The cache-block eventuality test has no X3 progress bound"
       }
     }

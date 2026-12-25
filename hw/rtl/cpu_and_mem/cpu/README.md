@@ -252,9 +252,9 @@ and fetch cycles while computing the lower-priority PC arms independently.
 
 | Structure | Size | Predicts | Trained by |
 |-----------|------|----------|------------|
-| Fast BTB (`fetch_btb_2w`) | 256 entries by default, direct-mapped in two 128-entry even/odd word banks, 2-bit counters; 512 entries as a [build option](#fast-btb-size) | First taken branch, JAL, or JALR across both adjacent words `W` and `W+1` of a 64-bit fetch window; typed as a call, return, or swap | Mispredicted conditional branches, JALs, and JALRs; correctly predicted conditional branches at commit (registered one cycle). With `ColdReturnRedirect` set, a correctly predicted return installs its entry at commit |
+| Fast BTB (`fetch_btb_2w`) | 256 entries by default, direct-mapped in two 128-entry even/odd word banks, 2-bit counters; 512 entries as a [build option](#fast-btb-size) | First taken branch, JAL, or JALR across both adjacent words `W` and `W+1` of a 64-bit fetch window; typed as a call, return, or swap | Mispredicted conditional branches, JALs, and JALRs; correctly predicted conditional branches at commit (registered one cycle). With `ColdReturnRedirect` set, the default, a correctly predicted return installs its entry at commit |
 | Backing BTB (`backing_btb`) | 1024 entries, two-way set-associative | Target of a JAL or JALR in any of the window's four halfwords that the fast BTB did not predict taken, through a PD redirect | Mispredicted JALs and JALRs at recovery. Each live qualifying backing hit in PD requests a refresh of replacement state |
-| Return address stack (`return_address_stack`) | 16 entries (`RasDepth`) | Target of a fast-BTB hit typed as a return (`jalr x0, 0(ra)`, `c.jr ra`) or coroutine swap (`jalr t0, 0(ra)`), and of a backing BTB redirect for one. With `ColdReturnRedirect` set, also of one that neither BTB predicts | Speculative F0 calls/returns (registered one cycle); restored uniformly from EX recovery, unstalled PD redirects, or F1 resteers/span-tail faults |
+| Return address stack (`return_address_stack`) | 16 entries (`RasDepth`) | Target of a fast-BTB hit typed as a return (`jalr x0, 0(ra)`, `c.jr ra`) or coroutine swap (`jalr t0, 0(ra)`), and of a backing BTB redirect for one. With `ColdReturnRedirect` set, the default, also of one that neither BTB predicts | Speculative F0 calls/returns (registered one cycle); restored uniformly from EX recovery, unstalled PD redirects, or F1 resteers/span-tail faults |
 | Bimodal direction predictor (`fetch_dir_4b`) | 1024 2-bit counters in four halfword banks | Direction of slot-1 conditional branches without a taken BTB prediction or a tagged match, and of slot-2 ones with `Slot2BimodalFallback` set (looked up for all four halfwords in F0 and carried with each parcel) | Each conditional branch at commit |
 | Tagged direction predictor (`tage_predictor`) | Four tables of 1024 entries, hashed with 12, 24, 64 and 128 bits of direction history; 10-bit tags, 3-bit counters, 2-bit usefulness | Direction of conditional branches in either slot whose lookup matches a tag, either way (captured per window in F1 and carried in parcel-queue metadata) | Each conditional branch whose saved lookup covered its word, at commit using the saved indices |
 | Indirect target predictor (`ittage_predictor`) | Three tables of 256 entries, hashed with 8, 24 and 64 bits of path history; 11-bit tags, 2-bit confidence | Target of a non-return JALR in either slot, with a PD redirect on a hit unless a taken fast-BTB prediction matches target bits `[PhysAddrBits-1:1]` | Each non-return JALR whose saved lookup covered its word, at commit using the saved indices |
@@ -329,7 +329,10 @@ The fast BTB learns from three prioritized sources selected by
 misprediction recovery (conditional branches, JALRs when `EarlyJalrRecovery` is
 set, and allocated JALs when `EarlyJalRecovery` is set), commit-time
 misprediction recovery (conditional branches, JALs, and JALRs), and correctly
-predicted conditional branches at commit. With `ColdReturnRedirect` set, the
+predicted conditional branches at commit. Only taken updates allocate new fast
+BTB entries; a not-taken update steps an existing matching entry's counter down
+(or invalidates it when the target leaves its 4 GiB region) and leaves another
+branch's entry untouched on a tag miss. With `ColdReturnRedirect` set, the
 third source also installs correctly predicted returns. Whenever the selected
 update comes from the recovery of a JAL or JALR, it also trains the backing BTB.
 Training before retirement is by
@@ -434,20 +437,19 @@ useful each counts down, which ages out entries that stop being useful (a
 periodic halving of every counter changed no workload by more than 0.04
 mispredictions per 1,000 instructions in the trace model, so there is none).
 
-A tag stands for a word, so two branches that start in the two halfwords of
-one word share entries. Fetched together, they look up with the same history,
-and each trains the other's counter: when they go opposite ways, both keep
-mispredicting. `riscv_pkg::TageHalfwordKey` gives each halfword its own
+Two branches can start in the two halfwords of one word. Fetched together,
+they look up with the same history, so if they shared entries, each would train
+the other's counter, and both would keep mispredicting when they go opposite
+ways. `riscv_pkg::TageHalfwordKey`, 1 by default, gives each halfword its own
 entries. An instruction that starts in the upper halfword, including a 32-bit
 one that ends in the next word, looks up and trains with bit 0 of every
-table's tag inverted. The switch is 0, so both halfwords use the word's tag.
-With it set, the predictor compares each entry it reads with both tags and
-returns two results per word. `if_stage` carries both with the window, in 14
+table's tag inverted. The predictor compares each entry it reads with both tags
+and returns two results per word. `if_stage` carries both with the window, in 14
 more bits, and uses the one of the halfword where an instruction starts. The
 lookup it saves for the branch holds the inverted tag in every table, matching
 or not, so commit trains and allocates that halfword's entries without knowing
 the halfword. Both halfwords use the same index, so they compete for one row
-in each table.
+in each table. With the switch at 0, both use the word's tag.
 The path history: every taken control-flow instruction shifts bits [3:2] of
 its target into a 64-bit history, which the indirect target predictor
 hashes. `tage_history` pushes the target bits the cycle after
@@ -494,9 +496,9 @@ the upper bits from the JALR's own PC, including when the second slot starts
 in the next virtual address region. The entry also holds a 2-bit confidence
 and a usefulness bit, and the longest-history match provides the target.
 When the provider's target is wrong its confidence drops, and at zero
-confidence the new target replaces it; the entry then keeps its usefulness
-unless the predictor's `IttageReplaceClearsUseful` parameter, off by default,
-is set.
+confidence the new target replaces it. The entry then loses its usefulness,
+unless the predictor's `IttageReplaceClearsUseful` parameter, set by default,
+is cleared.
 PD redirects a non-return JALR on an ITTAGE hit unless a taken fast-BTB
 prediction has matching target bits `[PhysAddrBits-1:1]`. PD compares those
 bits in chunks and reduces the registered equality results. At execution,
@@ -606,7 +608,7 @@ so the BTB keeps the entry in that slot, and the jump costs the PD redirect
 for as long as that entry stays. A return is the exception when
 `ColdReturnRedirect` is set, as described next.
 
-`riscv_pkg::ColdReturnRedirect` (0 by default) adds a PD redirect for a cold
+`riscv_pkg::ColdReturnRedirect` (1 by default) adds a PD redirect for a cold
 return: a return or coroutine swap that the fast BTB does not predict and for
 which the backing BTB has no entry at its PC. PD sends it to the top entry of the
 packet's recovery point, at the two-bubble cost of a backing redirect, and
@@ -2078,9 +2080,11 @@ schedule's two dependent word pairs, take four fixed cycles.
 element for carry-less multiplication. It captures the first scalar AES key
 group once, including after a restart. Each read carries its destination and
 slice through operand extraction, the arithmetic pipeline and byte-enabled
-writeback. Including the arithmetic input registers, SHA-2 and GHASH take
-five stages. Carry-less multiply shares GHASH's prep and output registers.
-AES takes four stages plus one delay register to align all four results. Two adjacent instructions
+writeback. Because `vec_crypto_exec` already registers the launch operands,
+it instantiates `vec_sha2_group` and `vec_ghash_shared` with `REG_INPUT=0`
+(their standalone default `REG_INPUT=1` keeps an extra input stage), so all
+four integrated arithmetic paths take four stages after launch without an
+extra AES delay register. Two adjacent instructions
 can share the [crypto pipeline](vector/README.md#crypto-groups) when the
 issue queue checks their layout and dependencies. SHA-512 at VLEN 128
 captures both source halves before writing either destination register.
@@ -2231,7 +2235,9 @@ index at the edge that captures each non-final rounded accumulator.
 Ordered and unordered FP32/FP64
 sums and widening sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
 steps within each source snapshot launch every four/five clocks; widening
-prepends exact conversion. See [ordered accumulation](vector/README.md).
+prepends exact conversion. With `FROST_VEC_SUM_UNIT=1` these sums run beside
+the lanes and other FP instructions. See
+[ordered accumulation](vector/README.md).
 Each `vec_fp_lane` shares one
 seven-stage scalar `fp_fma_pipe` among FP16, FP32 and FP64 through `vec_fd_fma`,
 which boxes raw FP32 inputs and strips result boxing. FP16 fields enter at the
@@ -2293,10 +2299,12 @@ which keep the full reservation. All destinations stay reserved through
 the last write. Other integer operations reserve all named registers
 for the duration of execution. Independent `vec_fp_exec` instructions
 can overlap in `vec_fp_contexts` (ordered and iterative FP instructions remain
-exclusive among FP contexts), exporting every live FP context's write and
+exclusive among FP contexts, except for the sums that `FROST_VEC_SUM_UNIT=1`
+runs in their own unit), exporting every live FP context's write and
 read/write masks through `vec_engine` alongside the group pipeline's pending
 write and read reservations so overlapping `vec_vmu` loads and stores preserve
-all RAW, WAW and WAR dependencies.
+all RAW, WAW and WAR dependencies. With that option a context exports its
+read/write mask until it has read its sources, and its write mask after that.
 Element results write only active body bytes, preserving tails and inactive
 elements, and element-at-a-time mask results merge one bit into the previous
 destination byte. The packed mask logical path writes each 64-bit beat whole and

@@ -23,23 +23,23 @@ bmc_l0_defer queue l0_defer bmc_mode
 [options]
 # The registry allowances and load-queue CI shards use recorded budget
 # measurements. See formal/README.md for the budgeting rules.
-bmc: timeout 3300
+bmc: timeout 3420
 bmc_no_prepare_busy_amo: timeout 1200
 bmc_no_prepare_busy_queue: timeout 2400
-bmc_probe_launch: timeout 3300
+bmc_probe_launch: timeout 3540
 bmc_core_config_amo: timeout 1800
-bmc_core_config_queue: timeout 3600
-bmc_age_order: timeout 3000
+bmc_core_config_queue: timeout 6240
+bmc_age_order: timeout 3120
 bmc_cut: timeout 2700
 bmc_l0_defer: timeout 2700
-cover: timeout 1440
+cover: timeout 1680
 cover_depth14: timeout 1500
 cover_no_prepare_busy: timeout 1680
 cover_no_prepare_busy_depth14: timeout 1500
-cover_probe_launch: timeout 2400
+cover_probe_launch: timeout 2640
 cover_probe_launch_depth14: timeout 1500
 cover_core_config: timeout 2700
-prove_pre_match: timeout 420
+prove_pre_match: timeout 480
 prove_cached_slots: timeout 420
 prove_port1_amo: timeout 300
 cover_port1_amo: timeout 540

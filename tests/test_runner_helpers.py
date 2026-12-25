@@ -14,6 +14,7 @@
 
 """Fast regression tests for standalone simulation-runner result handling."""
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -1626,32 +1627,37 @@ def test_coverage_runs_rebuild_and_write_a_file_each(
     monkeypatch.delenv("FROST_COVERAGE_FILE", raising=False)
     monkeypatch.delenv("FROST_COVERAGE", raising=False)
     monkeypatch.delenv("FROST_COVERAGE_TOGGLE", raising=False)
+    monkeypatch.delenv("FROST_NIC_MAC_CLOCKS", raising=False)
     monkeypatch.setenv("FROST_COVERAGE_DIR", str(tmp_path / "coverage"))
-    runner = test_run_cocotb.CocotbRunner.for_test("dma_torture")
-    plain_signature = runner._verilator_build_signature()
-    assert "FROST_COVERAGE_FILE" not in runner.setup_environment()
+    with contextlib.ExitStack() as stack:
+        runner = test_run_cocotb.CocotbRunner.for_test("dma_torture")
+        stack.callback(runner.restore_environment)
+        plain_signature = runner._verilator_build_signature()
+        assert "FROST_COVERAGE_FILE" not in runner.setup_environment()
 
-    monkeypatch.setenv("FROST_COVERAGE", "1")
-    assert "FROST_COVERAGE=1" in runner._verilator_build_signature()
-    assert runner._verilator_build_signature() != plain_signature
-    signatures = set()
-    for mode in ("0", "1", "control"):
-        monkeypatch.setenv("FROST_COVERAGE_TOGGLE", mode)
-        signatures.add(runner._verilator_build_signature())
-    assert len(signatures) == 3
-    first = Path(runner.setup_environment()["FROST_COVERAGE_FILE"])
-    assert first == tmp_path / "coverage" / "dma_torture_bram.dat"
-    first.write_text("written by the first run")
-    second = Path(runner.setup_environment()["FROST_COVERAGE_FILE"])
-    assert second == tmp_path / "coverage" / "dma_torture_bram-2.dat"
+        monkeypatch.setenv("FROST_COVERAGE", "1")
+        assert "FROST_COVERAGE=1" in runner._verilator_build_signature()
+        assert runner._verilator_build_signature() != plain_signature
+        signatures = set()
+        for mode in ("0", "1", "control"):
+            monkeypatch.setenv("FROST_COVERAGE_TOGGLE", mode)
+            signatures.add(runner._verilator_build_signature())
+        assert len(signatures) == 3
+        first = Path(runner.setup_environment()["FROST_COVERAGE_FILE"])
+        assert first == tmp_path / "coverage" / "dma_torture_bram.dat"
+        first.write_text("written by the first run")
+        second = Path(runner.setup_environment()["FROST_COVERAGE_FILE"])
+        assert second == tmp_path / "coverage" / "dma_torture_bram-2.dat"
 
-    unit_bench = test_run_cocotb.CocotbRunner.for_test("load_queue")
-    assert unit_bench.coverage_label == "load_queue"
-    monkeypatch.setattr(test_run_cocotb, "REPOSITORY_ROOT", tmp_path)
-    monkeypatch.setenv("FROST_COVERAGE_DIR", "relative/runs")
-    assert test_run_cocotb.coverage_file("a b/c") == (
-        tmp_path / "relative" / "runs" / "a_b_c.dat"
-    )
+        unit_bench = test_run_cocotb.CocotbRunner.for_test("load_queue")
+        stack.callback(unit_bench.restore_environment)
+        assert unit_bench.coverage_label == "load_queue"
+        monkeypatch.setattr(test_run_cocotb, "REPOSITORY_ROOT", tmp_path)
+        monkeypatch.setenv("FROST_COVERAGE_DIR", "relative/runs")
+        assert test_run_cocotb.coverage_file("a b/c") == (
+            tmp_path / "relative" / "runs" / "a_b_c.dat"
+        )
+    assert "FROST_NIC_MAC_CLOCKS" not in os.environ
 
 
 def test_calibration_test_limits_the_capture_to_one_test(
@@ -1661,19 +1667,26 @@ def test_calibration_test_limits_the_capture_to_one_test(
     monkeypatch.delenv("FROST_DDR_MODEL_SEED", raising=False)
     monkeypatch.delenv("FROST_COVERAGE", raising=False)
     monkeypatch.delenv("FROST_CALIBRATION_TEST", raising=False)
+    monkeypatch.delenv("COCOTB_NUM_RUNS", raising=False)
+    monkeypatch.delenv("FROST_NIC_MAC_CLOCKS", raising=False)
     # coremark_profile's registry entry sets this when its runner is made.
     monkeypatch.setenv("FROST_EXPECT_PERF_COUNTERS", "")
     outputs = test_run_cocotb.CALIBRATION_OUTPUT_VARIABLES
     for name in outputs:
         monkeypatch.setenv(name, f"tests/calibration/{name}")
-    coremark = test_run_cocotb.CocotbRunner.for_test("coremark")
-    profile = test_run_cocotb.CocotbRunner.for_test("coremark_profile")
-    assert all(name in profile.setup_environment() for name in outputs)
+    with contextlib.ExitStack() as stack:
+        coremark = test_run_cocotb.CocotbRunner.for_test("coremark")
+        stack.callback(coremark.restore_environment)
+        profile = test_run_cocotb.CocotbRunner.for_test("coremark_profile")
+        stack.callback(profile.restore_environment)
+        assert all(name in profile.setup_environment() for name in outputs)
 
-    monkeypatch.setenv("FROST_CALIBRATION_TEST", "coremark")
-    assert all(name in coremark.setup_environment() for name in outputs)
-    assert not any(name in profile.setup_environment() for name in outputs)
-    assert all(os.environ[name] for name in outputs)
+        monkeypatch.setenv("FROST_CALIBRATION_TEST", "coremark")
+        assert all(name in coremark.setup_environment() for name in outputs)
+        assert not any(name in profile.setup_environment() for name in outputs)
+        assert all(os.environ[name] for name in outputs)
+    assert "COCOTB_NUM_RUNS" not in os.environ
+    assert "FROST_NIC_MAC_CLOCKS" not in os.environ
 
 
 def test_real_programs_with_the_same_build_are_collected_together() -> None:

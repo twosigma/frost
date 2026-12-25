@@ -43,7 +43,7 @@ config = importlib.import_module("config")
 
 # (assembly, op_tables table, mnemonic, encoder arguments, word). The words come
 # from GNU as; test_expected_words_match_the_assembler re-assembles them.
-ASSEMBLER_MARCH = "rv64gc_zba_zbb_zbc_zbs_zbkb_zbkc"
+ASSEMBLER_MARCH = "rv64gc_zba_zbb_zbc_zbs_zbkb_zbkc_zbkx"
 ENCODINGS: tuple[tuple[str, str, str, tuple[int, ...], int], ...] = (
     ("slli x1, x2, 40", "I_ALU", "slli", (1, 2, 40), 0x02811093),
     ("slli x1, x2, 8", "I_ALU", "slli", (1, 2, 8), 0x00811093),
@@ -65,6 +65,8 @@ ENCODINGS: tuple[tuple[str, str, str, tuple[int, ...], int], ...] = (
     ("sext.h x1, x2", "I_UNARY", "sext.h", (1, 2), 0x60511093),
     ("pack x1, x2, x3", "R_ALU", "pack", (1, 2, 3), 0x083140B3),
     ("packh x1, x2, x3", "R_ALU", "packh", (1, 2, 3), 0x083170B3),
+    ("xperm4 x1, x2, x3", "R_ALU", "xperm4", (1, 2, 3), 0x283120B3),
+    ("xperm8 x1, x2, x3", "R_ALU", "xperm8", (1, 2, 3), 0x283140B3),
     ("csrrs x5, instret, x0", "CSRS", "csrrs", (5, 0xC02, 0), 0xC02022F3),
     ("csrrc x5, instret, x0", "CSRS", "csrrc", (5, 0xC02, 0), 0xC02032F3),
     ("csrrsi x5, instret, 0", "CSRS", "csrrsi", (5, 0xC02, 0), 0xC02062F3),

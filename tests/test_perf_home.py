@@ -164,7 +164,7 @@ def test_refused_miss_leaves_lookup_port_available() -> None:
 
 def test_store_stream_keeps_lookahead_under_writeback_pressure() -> None:
     """A constrained lookup port must not cure artificial acquisition starvation."""
-    calibration = _load("tools/board_calibration.py", "board_store_calibration")
+    calibration = _load("tools/board_calibration.py", "board_calibration")
     study = _load("tools/residual_study.py", "residual_store_study")
     directory = PERF_MODELING / "results/vcu118_sync10i"
     manifest, _, config = calibration.load_set(directory)
