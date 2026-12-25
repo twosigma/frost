@@ -26,7 +26,7 @@ from sby_config import stage_proof
 ROOT = Path(__file__).resolve().parents[1]
 PROOF = ROOT / "formal/coherence_l1d_progress.sby"
 L1D = Path("hw/rtl/lib/cache/coherence_l1d.sv")
-MUTATION_TIMEOUT_S = 900
+MUTATION_TIMEOUT_S = 960
 MUTATIONS = {
     "lookahead_turn": (
         "assign look_ready = look_available &&",

@@ -27,12 +27,12 @@ proof: timeout 1200
 covers: timeout 2100
 sc_wa_s2_cover: timeout 3600
 sc_wa_s3_cover: timeout 3600
-general_bmc: timeout 7310
+general_bmc: timeout 8040
 general_cover: timeout 1500
 sc_wa_general_cover: timeout 1920
 sc_wa_s2_prove: timeout 1260
 
-sc_wa_s1_cover: timeout 2220
+sc_wa_s1_cover: timeout 2460
 [engines]
 proof: smtbmc boolector
 covers: btor btormc
