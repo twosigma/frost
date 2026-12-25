@@ -36,9 +36,9 @@
 `ifndef FROST_CBO_INVAL_AS_FLUSH
 `define FROST_CBO_INVAL_AS_FLUSH 0
 `endif
-// -DFROST_MOV_LOAD_STEER=1 selects MOV_LOAD_STEER in the same way.
+// -DFROST_MOV_LOAD_STEER=0 clears MOV_LOAD_STEER in the same way.
 `ifndef FROST_MOV_LOAD_STEER
-`define FROST_MOV_LOAD_STEER 0
+`define FROST_MOV_LOAD_STEER 1
 `endif
 module cpu_ooo #(
     // Build this module's reset leaves (the reset-leaf block below); 0 keeps one reset net.
@@ -102,9 +102,9 @@ module cpu_ooo #(
     // Issue an eligible vector FP instruction beside a live packed dot.
     parameter bit VEC_DOT_FP_PAIR = vec_pkg::DotFpPair,
     // Give an LD paired behind ADD rd,x0,rs2 (the expanded C.MV) on its base
-    // rd the move's source as its base (frontend_control README). Off by
-    // default. Needs every register-file read port to return the same value
-    // for a register, written or not.
+    // rd the move's source as its base (frontend_control README). The LD reads
+    // rs2 through its own register-file port, so on a target whose register
+    // RAMs start with unequal contents software must write rs2 first.
     parameter bit MOV_LOAD_STEER = 1'(`FROST_MOV_LOAD_STEER),
     // The walker's line port carries the L1s' 32-byte lines.
     localparam int unsigned WalkLineBytes = 32

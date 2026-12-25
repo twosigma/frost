@@ -36,6 +36,12 @@
  * Exceptions other than ebreak set cmderr 3.
  * Unless haltreq is set in the same write, resumereq redirects a halted
  * hart to the resume word. dret leaves Debug Mode, then resumeack asserts.
+ * The dret can also be that of a program a deactivation left running in Debug
+ * Mode, before the hart takes GO. So a pending resume ends, acknowledged,
+ * whenever the hart is seen outside Debug Mode, unless reset, deactivation or
+ * a fatal stop ends it first. A resume GO can then read 1 for the first clock
+ * outside Debug Mode; the hart takes no GO there, and the next edge withdraws
+ * it.
  *
  * A fatally stopped hart (i_hart_fatal_stop) cannot run Debug Mode code, so
  * it reads as unavailable until the reset that clears the stop: dmstatus
@@ -202,6 +208,12 @@ module debug_module #(
   logic cmd_busy, res_busy;
   assign cmd_busy = (cmd_state_q != CmdIdle);
   assign res_busy = (res_state_q != ResIdle);
+  // A pending resume that sees the hart outside Debug Mode is complete. The
+  // dret that left it may be the resume word's, or that of a program left
+  // running in Debug Mode when the request was made. The hart takes no GO
+  // outside Debug Mode, so there is nothing left to wait for.
+  logic res_exit;
+  assign res_exit = res_busy && !i_debug_mode;
 
   logic halted, unavail;
   // A fatally stopped hart cannot run Debug Mode code (commit and the front
@@ -547,17 +559,15 @@ module debug_module #(
         end
         // Losing Debug Mode to reset or fatal stop is not a DRET.
         res_state_q <= ResIdle;
+      end else if (res_exit) begin
+        if (!ndmreset_resume_write) resumeack_q <= 1'b1;
+        res_state_q <= ResIdle;
       end else begin
         unique case (res_state_q)
           ResIdle: ;
           ResSync: if (slice_clean) res_state_q <= ResGo;
           ResGo:   if (i_go_taken) res_state_q <= ResWait;
-          ResWait: begin
-            if (!i_debug_mode) begin
-              if (!ndmreset_resume_write) resumeack_q <= 1'b1;
-              res_state_q <= ResIdle;
-            end
-          end
+          ResWait: ;  // res_exit ends the wait
           default: res_state_q <= ResIdle;
         endcase
       end
@@ -623,7 +633,9 @@ module debug_module #(
       o_go <= 1'b0;
       o_go_addr <= riscv_pkg::DebugAbstractAddr;
     end else begin
-      o_go <= ((cmd_state_q == CmdGo) || (res_state_q == ResGo)) && !i_go_taken && !unavail;
+      // A resume GO is raised only while the hart is seen in Debug Mode.
+      o_go <= ((cmd_state_q == CmdGo) || ((res_state_q == ResGo) && i_debug_mode)) &&
+          !i_go_taken && !unavail;
       o_go_addr <= (res_state_q == ResGo) ? riscv_pkg::DebugResumeAddr :
                                             riscv_pkg::DebugAbstractAddr;
     end
@@ -632,7 +644,14 @@ module debug_module #(
   assign o_ndmreset = ndmreset_q;
 
 `ifndef SYNTHESIS
+  // A resume GO raised in Debug Mode can read 1 on the first clock outside it,
+  // while the sequencer sees the exit. Any other GO outside Debug Mode is an
+  // error.
+  logic debug_mode_seen_q;  // i_debug_mode on the previous clock
+  logic go_exit_clock;
+  assign go_exit_clock = (res_state_q == ResGo) && debug_mode_seen_q;
   always_ff @(posedge i_clk) begin
+    debug_mode_seen_q <= i_debug_mode;
     if (i_rst || !dmactive_q) reset_seen_q <= 1'b1;
     if (reset_seen_q && !i_rst && dmactive_q) begin
       if ((cmd_state_q == CmdGo) && (res_state_q == ResGo))
@@ -640,7 +659,7 @@ module debug_module #(
         assert (1'b0) else
 `endif
         $error("debug_module: command and resume go requests overlap");
-      if (o_go && !i_debug_mode)
+      if (o_go && !i_debug_mode && !go_exit_clock)
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
@@ -665,13 +684,22 @@ module debug_module #(
       if ($past(i_rst || dm_clear || i_go_taken)) assert (!o_go);
       if ($past(i_go_taken)) assert (cmd_state_q != CmdGo && res_state_q != ResGo);
       // Check both outcomes on every edge, including after a stop or reset.
-      if ($past(o_go && !i_go_taken && !i_rst && !dm_clear)) begin
+      // A resume GO also falls once the hart is seen outside Debug Mode.
+      if ($past(o_go && !i_go_taken && !i_rst && !dm_clear &&
+                !(res_state_q == ResGo && !i_debug_mode))) begin
         assert (o_go == !$past(i_core_in_reset || o_ndmreset || i_hart_fatal_stop));
         assert (o_go_addr == $past(o_go_addr));
       end
-      if ($past((cmd_state_q == CmdGo || res_state_q == ResGo) &&
+      if ($past((cmd_state_q == CmdGo || (res_state_q == ResGo && i_debug_mode)) &&
                 !i_rst && !dm_clear && !i_go_taken))
         assert (o_go == !$past(i_core_in_reset || o_ndmreset || i_hart_fatal_stop));
+      // A resume GO is high only after a Debug Mode clock, so it can read 1
+      // for one clock outside Debug Mode and never for two.
+      if (o_go && res_state_q == ResGo) assert ($past(i_debug_mode));
+      // A pending resume seen outside Debug Mode ends in every state and
+      // drops GO.
+      if ($past(res_busy && !i_debug_mode && !i_rst && !dm_clear))
+        assert (!res_busy && !o_go);
       if ($past(i_hart_fatal_stop)) begin
         assert (cmd_state_q == CmdIdle && res_state_q == ResIdle);
       end
@@ -684,12 +712,15 @@ module debug_module #(
       if ($past(unavail && res_busy)) assert (!resumeack_q);
       // A resumereq that sets ndmreset reads unacknowledged after its edge,
       // also when an earlier resume completes on it. Otherwise a completing
-      // resume is acknowledged.
+      // resume is acknowledged, from whichever state it completes.
       if ($past(dmcontrol_write && wdata[30] && !wdata[31] && wdata[1] && !i_rst && !dm_clear))
         assert (!resumeack_q);
-      if ($past(res_state_q == ResWait && !i_debug_mode && !unavail && !i_rst && !dm_clear &&
+      if ($past(res_busy && !i_debug_mode && !unavail && !i_rst && !dm_clear &&
                 !(dmcontrol_write && wdata[30] && !wdata[31] && wdata[1])))
         assert (resumeack_q);
+      // Only a pending resume seen outside Debug Mode sets resumeack.
+      if (resumeack_q && !$past(resumeack_q))
+        assert ($past(res_busy && !i_debug_mode && !unavail));
       if ($past(dmcontrol_write && !wdata[0])) assert (!dmactive_q);
       if (!dmactive_q) assert (!o_haltreq && !o_ndmreset && !o_go && !cmd_busy && !res_busy);
       if (dmactive_rise) assert (!park_ready_q && !o_haltreq);
@@ -717,6 +748,12 @@ module debug_module #(
       cover ($past(res_state_q == ResWait && !i_debug_mode && !unavail && !i_rst && !dm_clear &&
                    dmcontrol_write && wdata[30] && !wdata[31] && wdata[1]) && !resumeack_q);
       cover ($past(haltreq_q && !o_haltreq && !park_ready_q) && o_haltreq);
+      // A program's own dret ends a resume before the hart takes GO: while the
+      // slice is being published, and with the resume GO up.
+      cover ($past(res_state_q == ResSync && !i_debug_mode && !unavail && !i_rst && !dm_clear) &&
+             resumeack_q);
+      cover ($past(o_go && res_state_q == ResGo && !i_debug_mode && !unavail && !i_go_taken &&
+                   !i_rst && !dm_clear) && resumeack_q && !o_go);
     end
   end
 `endif

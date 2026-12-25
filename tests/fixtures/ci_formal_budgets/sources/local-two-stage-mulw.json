@@ -1,0 +1,5 @@
+{
+  "local-two-stage-mulw": {
+    "description": "Passing tasks in the frost:verilator-5.054 container (image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78) on 2026-12-24, one task at a time, with tests/ci_parallel.py formal --workers 1 --memory-records and no result reuse. Seconds are each task's wall time. Each peak is the task's exact container memory.peak or, after a larger earlier task, that container's peak as an upper bound, plus 10%."
+  }
+}

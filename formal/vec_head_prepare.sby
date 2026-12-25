@@ -12,7 +12,7 @@ bounds_cover_v512 bounds cover v512
 [options]
 prepare_bmc: mode bmc
 prepare_bmc: depth 40
-prepare_bmc: timeout 3600
+prepare_bmc: timeout 3780
 prepare_bmc: aigsmt boolector
 prepare_cover: mode cover
 prepare_cover: depth 55

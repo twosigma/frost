@@ -68,14 +68,14 @@ precede the terminal `<<PASS>>` line.
 
 ## Benchmark results
 
-On X3, CoreMark 1.0 ran with GCC 16.2.0 and PGO, with code and stack in BRAM.
+On X3, CoreMark 1.0 ran with GCC 16.2.0 and PGO, with code and stack in BRAM,
+profiling counters absent, and the default scalar performance switches enabled.
 Both data sets passed CRC verification over 20,000 iterations each.
-[PR #879](https://github.com/twosigma/frost/pull/879)
 
 | Data set | `seedcrc` | CoreMark/MHz | UART iterations/s | Cycles/iteration | Total ticks | Elapsed (s) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Performance | `0xe9f5` | 5.98 (5.977329) | 963.143899 | 167,298.79 | 3,345,975,864 | 20.765 |
-| Validation | `0x18f2` | 5.92 (5.921195) | 954.098815 | 168,884.83 | 3,377,696,507 | 20.962 |
+| Performance | `0xe9f5` | 6.13 (6.127555) | 987.350090 | 163,197.24 | 3,263,944,849 | 20.256 |
+| Validation | `0x18f2` | 6.09 (6.086469) | 980.729829 | 164,298.88 | 3,285,977,591 | 20.393 |
 
-The single-iteration Verilator BRAM correctness run for that change measured
-176,345 ticks.
+The single-iteration Verilator BRAM correctness run for that configuration
+measured 173,160 ticks.

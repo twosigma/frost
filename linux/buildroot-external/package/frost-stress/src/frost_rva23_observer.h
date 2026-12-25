@@ -59,23 +59,34 @@ static unsigned long millis(void)
 }
 
 #define TRACE "/sys/kernel/tracing/"
-static void trace_set(const char *leaf, const char *value)
+static int trace_set_checked(const char *leaf, const char *value)
 {
     char path[128];
-    snprintf(path, sizeof(path), TRACE "%s", leaf);
+    int plen = snprintf(path, sizeof(path), TRACE "%s", leaf);
+    if (plen <= 0 || (size_t) plen >= sizeof(path))
+        return -1;
     int fd = open(path, O_WRONLY | O_TRUNC);
     if (fd < 0)
-        exit(2);
+        return -1;
     /* A write to set_ftrace_filter takes one word, so write the rest until
      * the whole list is accepted. */
     for (size_t left = strlen(value); left;) {
         ssize_t n = write(fd, value, left);
-        if (n <= 0)
-            exit(2);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0) {
+            close(fd);
+            return -1;
+        }
         value += n;
         left -= (size_t) n;
     }
-    if (close(fd))
+    return close(fd) ? -1 : 0;
+}
+
+static void trace_set(const char *leaf, const char *value)
+{
+    if (trace_set_checked(leaf, value))
         exit(2);
 }
 

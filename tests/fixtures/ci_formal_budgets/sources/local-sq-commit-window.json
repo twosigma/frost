@@ -1,0 +1,5 @@
+{
+  "local-sq-commit-window": {
+    "description": "Registered runs in the pinned container on a shared host, up to six at a time, of the commit-window target and of the two forwarding-unit tasks that gained checks."
+  }
+}

@@ -180,9 +180,29 @@ async def test_held_fp_packet_keeps_forwarding_closed(dut: Any) -> None:
         assert allocated == tag
     iface.drive_rs_dispatch(RS_FP, rob_tag=3, op=instr_op_value("FADD_D"), **ready)
     fp = await iface.dispatch(request(3, RS_FP))
+    # The guard closes only while a memory row holds an FP store. This one waits
+    # for the FADD.
+    iface.drive_rs_dispatch(
+        RS_MEM,
+        rob_tag=4,
+        op=instr_op_value("STORE_FP"),
+        src1_ready=True,
+        src1_value=base,
+        src2_ready=False,
+        src2_tag=fp,
+        src3_ready=True,
+        use_imm=True,
+        imm=16,
+        mem_size=3,
+        mem_signed=False,
+    )
+    store = await iface.dispatch(  # FP buffer to resident row
+        AllocationRequest(
+            pc=16, rs_type=RS_MEM, is_fp_store=True, is_fp_instruction=True
+        )
+    )
     iface.clear_rs_dispatch()
-    assert fp == 3 and iface.lq_count == 2
-    await iface.step()  # FP buffer to resident row
+    assert (fp, store) == (3, 4) and iface.lq_count == 2
     await iface.step()  # T, row to stage 2
     assert not dut.int_b2b_allow_q.value
     iface.set_fu_ready(RS_FP, False)
@@ -190,7 +210,7 @@ async def test_held_fp_packet_keeps_forwarding_closed(dut: Any) -> None:
         if cycle == 16:
             iface.set_fu_ready(RS_INT)
         await iface.step()
-        assert dut.u_fp_rs.stage2_valid.value and iface.rs_count_for(RS_MEM) == 2
+        assert dut.u_fp_rs.stage2_valid.value and iface.rs_count_for(RS_MEM) == 3
         assert not dut.fp_all_idle.value and not dut.int_b2b_allow_q.value
         if cycle in (1, 15, 16):
             dut._log.info(

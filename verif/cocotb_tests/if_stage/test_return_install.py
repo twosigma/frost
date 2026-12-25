@@ -17,8 +17,8 @@
 With COLD_RETURN set, a correct return commits a jump update without a recovery.
 The if_stage_cold_return entry runs these cases after the other IF cases. The
 first two cases need COLD_RETURN set. The rules for a return to another 4 GiB
-region and for a return that recovers are the same in the default build, where
-those two cases pass too.
+region and for a return that recovers are the same with it clear, where those
+two cases pass too.
 """
 
 from typing import Any

@@ -377,12 +377,104 @@ def test_added_module_changes_the_key_or_stays_hidden(
 
 
 def test_file_of_another_tree_brings_that_tree(repository: Path) -> None:
-    """A script outside the simulation's directories reads files beside it."""
+    """A script in an OTHER_TREES subdirectory keeps only that subdirectory."""
     edit(repository, "fpga/build/step.tcl", "exit\n")
+    edit(repository, "fpga/ooc/run.tcl", "exit\n")
     assert not any(path.startswith("fpga/") for path in seen(repository))
     edit(repository, "fpga/debug/probe.py", "")
+    edit(repository, "fpga/debug/probe.cfg", "mode=1\n")
     edit(repository, "verif/cocotb_tests/test_cpu.py", "TOOL = 'debug/probe.py'\n")
-    assert {"fpga/debug/probe.py", "fpga/build/step.tcl"} <= seen(repository)
+    files = seen(repository)
+    assert {"fpga/debug/probe.py", "fpga/debug/probe.cfg"} <= files
+    assert "fpga/build/step.tcl" not in files
+    assert "fpga/ooc/run.tcl" not in files
+
+    # Edits, additions and deletions in the referenced subdirectory change the key.
+    before = key(repository)
+    edit(repository, "fpga/debug/probe.cfg", "mode=2\n")
+    assert key(repository) != before
+    before = key(repository)
+    edit(repository, "fpga/debug/helper.tcl", "puts ok\n")
+    assert key(repository) != before
+    before = key(repository)
+    edit(repository, "fpga/debug/helper.tcl", None)
+    assert key(repository) != before
+
+    # Unrelated fpga/ subdirectories leave the key unchanged.
+    before = key(repository)
+    edit(repository, "fpga/build/step.tcl", "puts build\n")
+    edit(repository, "fpga/load_software/load_software.py", "VALUE = 1\n")
+    edit(repository, "fpga/ooc/run.tcl", "puts ooc\n")
+    assert key(repository) == before
+
+
+def test_joined_path_literals_and_top_level_fpga_scripts(repository: Path) -> None:
+    """Chained Path '/' literals keep only the named file; unlisted fpga/ fails safe."""
+    edit(repository, "fpga/debug/openocd_sim.cfg", "adapter speed 1000\n")
+    edit(repository, "fpga/debug/other.py", "VALUE = 1\n")
+    edit(repository, "fpga/build/step.tcl", "exit\n")
+    edit(
+        repository,
+        "verif/cocotb_tests/test_cpu.py",
+        "from pathlib import Path\n"
+        'CFG = Path(__file__).resolve().parents[1] / "fpga" / "debug" / "openocd_sim.cfg"\n',
+    )
+    files = seen(repository)
+    assert "fpga/debug/openocd_sim.cfg" in files
+    assert "fpga/debug/other.py" not in files
+    assert "fpga/build/step.tcl" not in files
+    before = key(repository)
+    edit(repository, "fpga/debug/openocd_sim.cfg", "adapter speed 2000\n")
+    assert key(repository) != before
+    before = key(repository)
+    edit(repository, "fpga/debug/openocd_sim.cfg", None)
+    assert key(repository) != before
+
+    # A top-level script directly under fpga/ keeps its own references only.
+    edit(repository, "fpga/hw_regression.py", "CFG = 'fpga/debug/extra.tcl'\n")
+    edit(repository, "fpga/debug/extra.tcl", "puts ok\n")
+    edit(
+        repository,
+        "verif/cocotb_tests/test_cpu.py",
+        "SCRIPT = 'fpga/hw_regression.py'\n",
+    )
+    files = seen(repository)
+    assert {"fpga/hw_regression.py", "fpga/debug/extra.tcl"} <= files
+    assert "fpga/debug/other.py" not in files
+    assert "fpga/build/step.tcl" not in files
+    before = key(repository)
+    edit(repository, "fpga/hw_regression.py", "CFG = 'fpga/debug/extra.tcl'\nX = 1\n")
+    assert key(repository) != before
+
+    # Non-Python, non-Markdown files outside the listed fpga/ subdirs stay in every key.
+    before = key(repository)
+    edit(repository, "fpga/top.cfg", "flag=1\n")
+    assert key(repository) != before
+    assert "fpga/top.cfg" in seen(repository)
+    before = key(repository)
+    edit(repository, "fpga/new_subdir/settings.tcl", "set x 1\n")
+    assert key(repository) != before
+    assert "fpga/new_subdir/settings.tcl" in seen(repository)
+
+
+def test_optional_probe_negative_case_is_documented_behavior(repository: Path) -> None:
+    """Pruning drops unreferenced files even if code checks their existence optionally."""
+    edit(repository, "fpga/ooc/optional.cfg", "enabled=1\n")
+    edit(
+        repository,
+        "verif/cocotb_tests/test_cpu.py",
+        "from pathlib import Path\n"
+        "def present(root):\n"
+        "    return (root / 'fpga' / 'ooc' / ('opt' + 'ional.cfg')).exists()\n",
+    )
+    before = key(repository)
+    edit(repository, "fpga/ooc/optional.cfg", "enabled=2\n")
+    assert key(repository) == before
+    checkout = reuse.Checkout(repository)
+    files = maker(repository).selected(simulation(repository))[1]["files"]
+    assert "fpga/ooc/optional.cfg" not in files
+    checkout.prune(files)
+    assert not (repository / "fpga/ooc/optional.cfg").exists()
 
 
 @pytest.mark.parametrize("path", ["sw/apps/hello/main.c", *sorted(reuse.BY_VALUE)])
@@ -1084,7 +1176,9 @@ def test_changed_input_runs_the_job_again(
     assert Job(pick(main), cache, run=2).start() is run
 
 
-@pytest.mark.parametrize("name", ["COCOTB_RANDOM_SEED", "PYTEST_ADDOPTS", "WAVES"])
+@pytest.mark.parametrize(
+    "name", ["COCOTB_RANDOM_SEED", "FROST_SIM_CXX", "PYTEST_ADDOPTS", "WAVES"]
+)
 def test_environment_enters_the_key(main: Path, cache: Cache, name: str) -> None:
     """The wrapper passes these variables of the runner to the image."""
     Job(main, cache, run=1).passes()
@@ -1943,6 +2037,18 @@ def push() -> tuple[reuse.KeyMaker, list[reuse.SimulationJob]]:
     return keys, jobs
 
 
+@pytest.mark.parametrize("compiler", ["clang++", "g++"])
+def test_planned_jobs_name_the_compiler(
+    monkeypatch: pytest.MonkeyPatch, compiler: str
+) -> None:
+    """A GCC rollback reaches the model configurations that job keys hold."""
+    monkeypatch.setenv("FROST_SIM_CXX", compiler)
+    jobs = ci_sim_plan.reuse_jobs(CI_JOBS, ci_sim_plan.push_vectors())
+    builds = [config for job in jobs for config in job.settings]
+    assert builds
+    assert all(config["FROST_SIM_CXX"] == compiler for config in builds)
+
+
 def matrix_rows(job: str) -> list[dict[str, Any]]:
     """Return the rows of a job's matrix on a push."""
     if job == "test-verilator":
@@ -2433,7 +2539,11 @@ def test_builder_code_loads_in_the_reduced_checkout(
 ) -> None:
     """The builder keeps its scripts, the Makefile and every listed source."""
     keys, _ = push
-    keep(keys.checkout.files(keys.view(reuse.BUILDER)), tmp_path)
+    builder_files = keys.checkout.files(keys.view(reuse.BUILDER))
+    builder_fpga = {p for p in builder_files if p.startswith("fpga/")}
+    assert builder_fpga
+    assert all(p.startswith("fpga/common/") for p in builder_fpga)
+    keep(builder_files, tmp_path)
     # Verilator writes this file, and make reads it in a dry run too.
     (tmp_path / "tests/sim_build").mkdir()
     (tmp_path / "tests/sim_build/Vtop.mk").write_text("all:\n")
@@ -2447,6 +2557,91 @@ def test_builder_code_loads_in_the_reduced_checkout(
     ):
         result = run_in(tmp_path, *command)
         assert result.returncode == 0, result.stdout[-2000:] + result.stderr
+
+
+def test_fpga_subtree_scoping_and_cross_tree_dependencies(
+    push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]], tmp_path: Path
+) -> None:
+    """Real CI views keep only the fpga/ subtrees and helpers their jobs use."""
+    keys, jobs = push
+    views = {job.name: set(keys.selected(job)[1]["files"]) for job in jobs}
+    assert all("fpga/common/bf16.py" in files for files in views.values())
+    assert not any("fpga/build/build.py" in files for files in views.values())
+    assert not any(
+        p.startswith(("fpga/flash/", "fpga/ooc/", "fpga/program_bitstream/"))
+        for files in views.values()
+        for p in files
+    )
+
+    loader_users = {
+        name
+        for name, files in views.items()
+        if "fpga/load_software/load_software.py" in files
+    }
+    dbg_name = "test-verilator/bram/Real Programs (Cache counters over OpenOCD)"
+    arch_users = {name for name in views if name.startswith("test-arch-compliance/")}
+    assert loader_users == {dbg_name, *arch_users}
+    assert {
+        name for name, files in views.items() if "fpga/hw_regression.py" in files
+    } == {dbg_name}
+
+    # Every job that loads test_debug_openocd.py keeps fpga/debug/openocd_sim.cfg.
+    openocd_jobs = {
+        name
+        for name, files in views.items()
+        if "verif/cocotb_tests/debug/test_debug_openocd.py" in files
+    }
+    assert len(openocd_jobs) == 3
+    for name in openocd_jobs:
+        assert "fpga/debug/openocd_sim.cfg" in views[name], name
+
+    # Cross-tree helpers needed by test_hw_debug_check_openocd.py stay in its view.
+    dbg_files = views[dbg_name]
+    assert {
+        "fpga/hw_regression.py",
+        "fpga/sweep_coremark_pro.py",
+        "fpga/common/hw_defaults.py",
+        "fpga/common/hw_target.py",
+        "fpga/common/vcu118_metadata.py",
+        "fpga/ddr_ecc/ddr_ecc_status.py",
+        "fpga/ddr_ecc/ddr_ecc_status.tcl",
+        "fpga/debug/cache_counters.py",
+        "fpga/debug/cache_counters.tcl",
+        "fpga/debug/hw_debug_check.tcl",
+        "fpga/debug/openocd_bscan_common.cfg",
+        "fpga/debug/openocd_sim.cfg",
+        "fpga/debug/openocd_x3.cfg",
+        "fpga/load_software/load_software.py",
+        "fpga/build/x3_ddr_bd.tcl",
+        "fpga/build/vcu118_ddr_bd.tcl",
+    } <= dbg_files
+
+    # verif/rva23.py keeps its loader, board HDL and X3 DDR address-map inputs.
+    for name in arch_users:
+        assert {
+            "verif/rva23.py",
+            "fpga/load_software/load_software.py",
+            "fpga/build/x3_ddr_bd.tcl",
+            "boards/xilinx_frost_subsystem.sv",
+        } <= views[name], name
+
+    # Loading fpga/hw_regression.py in the pruned debug checkout matches the full tree.
+    keep(dbg_files, tmp_path)
+    script = (
+        "import importlib.util, pathlib\n"
+        "repo = pathlib.Path.cwd()\n"
+        "spec = importlib.util.spec_from_file_location('hw_regression', repo / 'fpga/hw_regression.py')\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "assert (repo / mod.DEBUG_SCRIPT).is_file()\n"
+        "assert (repo / mod.DEBUG_CONFIGS['x3']).is_file()\n"
+        "assert (repo / 'fpga/debug/openocd_bscan_common.cfg').is_file()\n"
+        "assert (repo / 'fpga/debug/openocd_sim.cfg').is_file()\n"
+        "assert (repo / mod.ECC_STAGE_SCRIPT).is_file()\n"
+        "assert hasattr(mod, 'debug_openocd_command')\n"
+    )
+    result = run_in(tmp_path, sys.executable, "-c", script)
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr
 
 
 def test_runner_code_leaves_out_only_test_lists() -> None:
@@ -2552,7 +2747,9 @@ def test_reused_job_publishes_only_its_evidence(name: str) -> None:
     for step in steps:
         terms = conjuncts(step.get("if", ""))
         if NOT_REUSED in terms:
-            simulated += "run" in step
+            simulated += (
+                "run" in step or step.get("uses") == "./.github/actions/load-image"
+            )
         elif MANUAL_ONLY in terms or CALIBRATION_ONLY in terms:
             continue
         elif step.get("id") == "results":
@@ -2717,7 +2914,8 @@ def test_checkout_is_checked_between_the_downloads_and_the_simulation(
         index
         for index, step in enumerate(steps)
         if uses[index].startswith(("actions/download-artifact@", "actions/checkout@"))
-        or uses[index] == "./.github/actions/submodules"
+        or uses[index]
+        in ("./.github/actions/submodules", "./.github/actions/load-image")
         or "ci_transfers.py" in step.get("run", "")
         or "docker load" in step.get("run", "")
     ]
@@ -3003,6 +3201,12 @@ def test_scoped_expression_and_action_mutations_are_refused(
         ),
         (
             ".github/actions/sim-record/action.yml",
+            lambda d: d["runs"]["steps"][0].__setitem__(
+                "run", d["runs"]["steps"][0]["run"] + '\necho "$GITHUB_RUN_ID"'
+            ),
+        ),
+        (
+            ".github/actions/load-image/action.yml",
             lambda d: d["runs"]["steps"][0].__setitem__(
                 "run", d["runs"]["steps"][0]["run"] + '\necho "$GITHUB_RUN_ID"'
             ),

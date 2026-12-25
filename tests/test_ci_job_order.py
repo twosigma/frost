@@ -180,6 +180,9 @@ def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
     assert artifacts["coverage-job-test-verilator-156"] == (
         "test-verilator / Unit Tests I / bram"
     )
+    assert artifacts["coverage-job-test-verilator-158"] == (
+        "test-verilator / Unit Tests J / bram"
+    )
 
 
 @pytest.mark.parametrize("toggle", [False, True])
@@ -290,6 +293,9 @@ def test_jobs_fetch_only_the_submodules_they_build_against() -> None:
             assert fetch and fetch["if"] == (
                 "matrix.shard.submodules && steps.reuse.outputs.run != 'false'"
             )
+            assert fetch["with"] == {"paths": "${{ matrix.shard.submodules }}"}
+        elif name == "test-verilator-tier1":
+            assert fetch and fetch["if"] == "matrix.shard.submodules"
             assert fetch["with"] == {"paths": "${{ matrix.shard.submodules }}"}
         elif fetch:
             assert _fetched(fetch) <= known, (name, _fetched(fetch) - known)

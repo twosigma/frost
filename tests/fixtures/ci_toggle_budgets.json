@@ -405,7 +405,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 9801,
+      "observed_seconds": 9814,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -414,7 +414,8 @@
       ],
       "coverage_measurements": [
         "ci_unit_budgets.json#/coverage_measurements",
-        "ci_unit_budgets.json#/local_measurements/18"
+        "ci_unit_budgets.json#/local_measurements/18",
+        "ci_unit_budgets.json#/local_measurements/40"
       ]
     },
     "Unit Tests B": {
@@ -500,7 +501,7 @@
       "projection_note": "The l0_cached_store_vector allowance uses the standard run and coverage estimate in ci_unit_budgets.json#/local_measurements/24."
     },
     "Unit Tests I": {
-      "observed_seconds": 8786,
+      "observed_seconds": 9032,
       "coverage_measurements": [
         "ci_unit_budgets.json#/local_measurements/25",
         "ci_unit_budgets.json#/local_measurements/31",
@@ -511,9 +512,14 @@
         "ci_unit_budgets.json#/local_measurements/36",
         "ci_unit_budgets.json#/local_measurements/37",
         "ci_unit_budgets.json#/local_measurements/38",
-        "ci_unit_budgets.json#/local_measurements/39"
+        "ci_unit_budgets.json#/local_measurements/39",
+        "ci_unit_budgets.json#/local_measurements/40"
       ],
-      "projection_note": "The two large benches measured in ci_unit_budgets.json#/local_measurements/25 and #/local_measurements/32 have allowances from those clean runs and the cpu_top_vector_store_routes coverage floor. The cpu_top_debug_vector allowance uses the clean standard run in ci_unit_budgets.json#/local_measurements/31. The cpu_top_mov_load_steer allowance uses the full coverage run in ci_unit_budgets.json#/local_measurements/34. Each of these four reserves more than half the memory budget, so they run one after the other. The other fifteen benches have full coverage runs in ci_unit_budgets.json#/local_measurements/33, #/local_measurements/35, #/local_measurements/36, #/local_measurements/37, #/local_measurements/38 and #/local_measurements/39, and up to three of them run together."
+      "projection_note": "The two large benches measured in ci_unit_budgets.json#/local_measurements/25 and #/local_measurements/32 have allowances from those clean runs and the cpu_top_vector_store_routes coverage floor. The cpu_top_debug_vector allowance uses the clean standard run in ci_unit_budgets.json#/local_measurements/31. The cpu_top_mov_load_steer allowance uses the full coverage run in ci_unit_budgets.json#/local_measurements/34. Each of these four reserves more than half the memory budget, so they run one after the other. Fifteen small benches have full coverage runs in ci_unit_budgets.json#/local_measurements/33, #/local_measurements/35, #/local_measurements/36, #/local_measurements/37, #/local_measurements/38 and #/local_measurements/39, and up to three of them run together. The twentieth bench, tomasulo_wrapper_wbuf, has a 309-second allowance and reserves the 3.0 GB tomasulo_wrapper estimate. The allowance is 2.2 times the sum of its clean record in ci_unit_budgets.json#/local_measurements/7 and the extra simulation time of its exclusion cases in ci_unit_budgets.json#/local_measurements/40."
+    },
+    "Unit Tests J": {
+      "observed_seconds": 4491,
+      "coverage_measurements": "ci_unit_budgets.json#/local_measurements/41"
     },
     "Real Programs (Vector programs, CSR ordering)": {
       "observed_seconds": 0,

@@ -1758,6 +1758,98 @@ def test_prebuilt_simulator_identity(
     assert uncached.model_settings["MISALIGNED_HW"] == "0"
 
 
+def test_native_simulator_compiler_resolution_and_manifest_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """rvv_simulator resolves the default compiler like hw/sim/native/Makefile."""
+    with_clang = tmp_path / "with_clang"
+    with_clang.mkdir()
+    clang_bin = with_clang / "clang++"
+    clang_bin.write_text("#!/bin/sh\nexit 0\n")
+    clang_bin.chmod(0o755)
+    without_clang = tmp_path / "without_clang"
+    without_clang.mkdir()
+
+    assert rvv_simulator.native_compiler({"PATH": str(with_clang)}) == "clang++"
+    assert (
+        rvv_simulator.native_compiler({"PATH": str(with_clang), "FROST_NATIVE_CXX": ""})
+        == "clang++"
+    )
+    assert rvv_simulator.native_compiler({"PATH": str(without_clang)}) == "g++"
+    assert (
+        rvv_simulator.native_compiler(
+            {"PATH": str(with_clang), "FROST_NATIVE_CXX": " g++ "}
+        )
+        == "g++"
+    )
+    assert (
+        rvv_simulator.native_compiler({"PATH": str(with_clang), "CXX": "g++"}) == "g++"
+    )
+    assert (
+        rvv_simulator.native_compiler(
+            {"PATH": str(with_clang), "FROST_NATIVE_CXX": "g++", "CXX": "clang++"}
+        )
+        == "g++"
+    )
+    assert (
+        rvv_simulator.native_compiler(
+            {"PATH": str(with_clang), "FROST_NATIVE_CXX": "clang++", "CXX": "g++"}
+        )
+        == "clang++"
+    )
+    for bad in ("clang++ -O2", "bin/clang++", "'g++'", "g++;id"):
+        with pytest.raises(ValueError, match="one compiler executable"):
+            rvv_simulator.native_compiler({"FROST_NATIVE_CXX": bad})
+
+    monkeypatch.delenv("DDR_MODEL_LATENCY", raising=False)
+    monkeypatch.delenv("FROST_DDR_MODEL_SEED", raising=False)
+    monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
+    monkeypatch.delenv("FROST_NATIVE_CXX", raising=False)
+    monkeypatch.delenv("CXX", raising=False)
+    monkeypatch.setenv("PATH", f"{with_clang}{os.pathsep}{os.environ['PATH']}")
+
+    stage = tmp_path / "checkout"
+    hw = stage / "hw"
+    for name in (*rvv_simulator.NATIVE_INPUTS, "rtl/example.sv"):
+        path = hw / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+    monkeypatch.setattr(rvv_simulator, "ROOT", stage)
+    monkeypatch.setattr(
+        subprocess, "check_output", lambda *a, **kw: "Verilator 5.054\n"
+    )
+
+    seen_commands: list[list[str]] = []
+    model = VectorSimulator("native", 128, DEFAULT_DDR_BYTES, 100)
+    assert model.model_settings["FROST_NATIVE_CXX"] == "clang++"
+
+    def fake_make(command: list[str], log: Path) -> None:
+        seen_commands.append(list(command))
+        model.binary.parent.mkdir(parents=True, exist_ok=True)
+        model.binary.write_bytes(b"binary")
+        model.binary.chmod(0o755)
+
+    monkeypatch.setattr(model, "_make", fake_make)
+    model.build(tmp_path / "build")
+    assert "FROST_NATIVE_CXX=clang++" in seen_commands[-1]
+    artifact = tmp_path / "artifact"
+    model.export_native(artifact)
+
+    # Explicit clang++ matches the unset default.
+    with monkeypatch.context() as patch:
+        patch.setenv("FROST_NATIVE_CXX", " clang++ ")
+        VectorSimulator("native", 128, DEFAULT_DDR_BYTES, 100).use_native(artifact)
+
+    # Rolling back via FROST_NATIVE_CXX=g++ or CXX=g++ rejects the clang++ artifact.
+    for var in ("FROST_NATIVE_CXX", "CXX"):
+        with monkeypatch.context() as patch:
+            patch.setenv(var, "g++")
+            with pytest.raises(ValueError, match="model settings"):
+                VectorSimulator("native", 128, DEFAULT_DDR_BYTES, 100).use_native(
+                    artifact
+                )
+
+
 def test_merge_shard_results(tmp_path: Path) -> None:
     """Disjoint shards must identify one profile and cover one complete selection."""
     names = ["vadd_vv-0", "vsub_vv-0"]

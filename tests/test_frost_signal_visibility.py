@@ -21,6 +21,7 @@ import asyncio
 import fnmatch
 import functools
 import importlib.util
+import logging
 import os
 from pathlib import Path
 import re
@@ -28,11 +29,13 @@ import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import yaml  # type: ignore[import-untyped]
 
 from ci_required import AXIL_CHECKER_VIOLATIONS
+from slang_frontend import expand_filelist
 
 ROOT = Path(__file__).resolve().parents[1]
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
@@ -52,6 +55,14 @@ RULE_RE = re.compile(
 )
 MOD_RE = re.compile(r"\b(module|interface)\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)")
 END_RE = re.compile(r"\bend(module|interface)\b")
+PACKAGE_RE = re.compile(
+    r"\bpackage\s+(?:automatic\s+|static\s+)?([A-Za-z_]\w*)\s*;(.*?)\bendpackage\b",
+    re.S,
+)
+SUBPROGRAM_RE = re.compile(r"\b(function|task|class)\b.*?\bend\1\b", re.S)
+CONDITIONAL_RE = re.compile(r"`(ifdef|ifndef|elsif|else|endif)\b")
+CONSTANT_RE = re.compile(r"\b(?:localparam|parameter)\b(?!\s+type\b)([^;]*)")
+BRACKETS_RE = re.compile(r"\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}")
 DOTTED_PATH_RE = re.compile(
     r"^[A-Za-z_]\w*(?:\[\d+\])?(?:\.[A-Za-z_]\w*(?:\[\d+\])?)+$"
 )
@@ -146,30 +157,38 @@ def _skip_balanced_parens(text: str, start: int) -> int:
 
 
 @functools.cache
+def _rtl_sources() -> tuple[str, ...]:
+    """Read every RTL source without its comments and string contents."""
+    return tuple(
+        _strip_sv_comments_and_strings(
+            path.read_text(encoding="utf-8", errors="replace")
+        )
+        for subdir in ("hw", "asic", "verif")
+        for ext in ("*.sv", "*.v", "*.svh")
+        for path in (ROOT / subdir).rglob(ext)
+    )
+
+
+@functools.cache
 def build_rtl_hierarchy() -> dict[str, dict[str, object]]:
     """Parse RTL modules, child instances, generate scopes, and declared identifiers."""
     modules: dict[str, dict[str, object]] = {}
-    for subdir in ("hw", "asic", "verif"):
-        base = ROOT / subdir
-        for ext in ("*.sv", "*.v", "*.svh"):
-            for path in base.rglob(ext):
-                raw = path.read_text(encoding="utf-8", errors="replace")
-                cleaned = _strip_sv_comments_and_strings(raw)
-                pos = 0
-                while True:
-                    match = MOD_RE.search(cleaned, pos)
-                    if match is None:
-                        break
-                    mod_name = match.group(2)
-                    end_match = END_RE.search(cleaned, match.end())
-                    body_end = end_match.start() if end_match else len(cleaned)
-                    body = cleaned[match.end() : body_end]
-                    pos = end_match.end() if end_match else len(cleaned)
-                    entry = modules.setdefault(
-                        mod_name,
-                        {"inst": {}, "gen": set(), "idents": set(), "bodies": []},
-                    )
-                    entry["bodies"].append(body)  # type: ignore[attr-defined]
+    for cleaned in _rtl_sources():
+        pos = 0
+        while True:
+            match = MOD_RE.search(cleaned, pos)
+            if match is None:
+                break
+            mod_name = match.group(2)
+            end_match = END_RE.search(cleaned, match.end())
+            body_end = end_match.start() if end_match else len(cleaned)
+            body = cleaned[match.end() : body_end]
+            pos = end_match.end() if end_match else len(cleaned)
+            entry = modules.setdefault(
+                mod_name,
+                {"inst": {}, "gen": set(), "idents": set(), "bodies": []},
+            )
+            entry["bodies"].append(body)  # type: ignore[attr-defined]
 
     known_modules = set(modules)
     decl_ident_re = re.compile(r"(?<![.:])\b([A-Za-z_]\w*)\b(?!\s*::)")
@@ -213,6 +232,59 @@ def build_rtl_hierarchy() -> dict[str, dict[str, object]]:
     return modules
 
 
+def _declared_constants(text: str) -> set[str]:
+    """Return the names declared by localparam and parameter statements."""
+    names: set[str] = set()
+    for statement in CONSTANT_RE.findall(text):
+        flat = statement
+        while (shorter := BRACKETS_RE.sub(" ", flat)) != flat:
+            flat = shorter
+        for declaration in flat.split(","):
+            if match := re.search(r"([A-Za-z_]\w*)\s*=(?!=)", declaration):
+                names.add(match[1])
+    return names
+
+
+def _package_constants(body: str) -> set[str]:
+    """Return the constants that a package declares in every configuration.
+
+    A constant inside a preprocessor conditional counts only if an `else
+    exists and every branch declares it.
+    """
+    text, *rest = CONDITIONAL_RE.split(SUBPROGRAM_RE.sub(" ", body))
+    names = [_declared_constants(text)]
+    branches: list[list[set[str]]] = []
+    for directive, text in zip(rest[::2], rest[1::2], strict=True):
+        if directive in ("ifdef", "ifndef"):
+            # Until an `else follows, one branch declares nothing.
+            branches.append([set()])
+        else:
+            branches[-1].append(names.pop())
+            if directive == "else":
+                branches[-1].pop(0)
+        if directive == "endif":
+            names[-1] |= set.intersection(*branches.pop())
+        else:
+            names.append(set())
+        names[-1] |= _declared_constants(text)
+    return names[0]
+
+
+@functools.cache
+def build_rtl_packages() -> dict[str, set[str]]:
+    """Map each RTL package to the constants it declares in every configuration.
+
+    Packages have no instances, so they stay out of the module hierarchy that
+    resolves DUT paths.
+    """
+    packages: dict[str, set[str]] = {}
+    for source in _rtl_sources():
+        for name, body in PACKAGE_RE.findall(source):
+            constants = _package_constants(body)
+            packages[name] = packages.get(name, constants) & constants
+    return packages
+
+
 @functools.cache
 def _scalar_replica_names() -> tuple[str, ...]:
     """Load SCALAR_REPLICA_BITS names from generate_imem_predecode_init.py."""
@@ -236,60 +308,63 @@ def parse_vlt_rules(vlt_text: str) -> list[tuple[str, str, str, int]]:
 
 def check_dead_rules(
     modules: dict[str, dict[str, object]],
+    packages: dict[str, set[str]],
     rules: list[tuple[str, str, str, int]],
 ) -> list[str]:
     """Return rules whose -module or -var pattern matches no RTL declaration."""
+    declared: dict[str, set[str]] = {
+        name: entry["idents"]  # type: ignore[misc]
+        for name, entry in modules.items()
+    }
+    for name, constants in packages.items():
+        declared[name] = declared.get(name, set()) | constants
     dead: list[str] = []
     for directive, mod_pat, var_pat, line_no in rules:
-        matched_mods = [m for m in modules if fnmatch.fnmatchcase(m, mod_pat)]
-        matched_vars = [
-            v
-            for m in matched_mods
-            for v in modules[m]["idents"]  # type: ignore[attr-defined]
-            if fnmatch.fnmatchcase(v, var_pat)
-        ]
-        if not matched_mods or not matched_vars:
+        if not any(
+            fnmatch.fnmatchcase(var, var_pat)
+            for scope, names in declared.items()
+            if fnmatch.fnmatchcase(scope, mod_pat)
+            for var in names
+        ):
             dead.append(
                 f'line {line_no}: {directive} -module "{mod_pat}" -var "{var_pat}"'
             )
     return dead
 
 
-def _selective_frost_condition(node: ast.AST) -> bool | None:
-    """Evaluate a direct comparison against the selective frost configuration."""
+def _frost_toplevel_condition(node: ast.AST) -> bool | None:
+    """Evaluate a direct comparison against the active simulation top."""
     if (
         isinstance(node, ast.Compare)
         and len(node.ops) == 1
         and len(node.comparators) == 1
         and isinstance(node.ops[0], (ast.Eq, ast.NotEq))
     ):
-        left_src = ast.unparse(node.left)
         right = node.comparators[0]
-        if left_src in (
-            "os.environ.get('COCOTB_TOPLEVEL')",
-            "os.environ['COCOTB_TOPLEVEL']",
-            "os.getenv('COCOTB_TOPLEVEL')",
+        if (
+            ast.unparse(node.left)
+            in (
+                "os.environ.get('COCOTB_TOPLEVEL')",
+                "os.environ['COCOTB_TOPLEVEL']",
+                "os.getenv('COCOTB_TOPLEVEL')",
+            )
+            and isinstance(right, ast.Constant)
+            and isinstance(right.value, str)
         ):
-            expected = "frost"
-        elif left_src == "os.environ.get('FROST_SELECTIVE_VISIBILITY')":
-            expected = "1"
-        else:
-            return None
-        if isinstance(right, ast.Constant) and isinstance(right.value, str):
-            matches = right.value == expected
+            matches = right.value == "frost"
             return matches if isinstance(node.ops[0], ast.Eq) else not matches
     return None
 
 
 def _frost_bench_tree(path: Path) -> ast.Module:
-    """Resolve module-level configuration before following imports and DUT paths."""
+    """Resolve module-level top selection before following imports and DUT paths."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
 
     def active_statements(statements: list[ast.stmt]) -> list[ast.stmt]:
         active: list[ast.stmt] = []
         for stmt in statements:
             if isinstance(stmt, ast.If):
-                selected = _selective_frost_condition(stmt.test)
+                selected = _frost_toplevel_condition(stmt.test)
                 if selected is not None:
                     active.extend(
                         active_statements(stmt.body if selected else stmt.orelse)
@@ -480,7 +555,7 @@ def extract_bench_dut_paths(
             and len(stmt.targets) == 1
             and isinstance(stmt.targets[0], ast.Name)
         ):
-            val_bool = _selective_frost_condition(stmt.value)
+            val_bool = _frost_toplevel_condition(stmt.value)
             if val_bool is not None:
                 module_bool_consts[stmt.targets[0].id] = val_bool
 
@@ -492,7 +567,7 @@ def extract_bench_dut_paths(
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             inner = _eval_bool_const(node.operand)
             return None if inner is None else not inner
-        return _selective_frost_condition(node)
+        return _frost_toplevel_condition(node)
 
     def _is_skipped_on_frost(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         for dec in fn.decorator_list:
@@ -1151,7 +1226,7 @@ def extract_bench_dut_paths(
             and isinstance(node.args[1].value, str)
         ):
             return bool(resolve_rtl_path(hierarchy, node.args[1].value))
-        return _selective_frost_condition(node)
+        return _frost_toplevel_condition(node)
 
     def visit_expr(expr: ast.AST, aliases: dict[str, set[str]]) -> None:
         if isinstance(expr, ast.IfExp):
@@ -1717,6 +1792,7 @@ def _make_dry_run(tmp_path: Path, toplevel: str, *extra: str) -> str:
         "FROST_FULL_VISIBILITY",
         "FROST_HANG_PROBE",
         "FROST_RETIRE_TRACE",
+        "FROST_SIM_CXX",
         "FROST_VERILATOR_THREADS",
         "FROST_VERILATOR_EXTRA_ARGS",
     ):
@@ -1772,19 +1848,24 @@ def test_visibility_file_well_formed() -> None:
     assert rw_rules == sorted(rw_rules), "public_flat_rw rules are unsorted"
     assert rd_rules == sorted(rd_rules), "public_flat_rd rules are unsorted"
 
-    modules = build_rtl_hierarchy()
-    referenced_modules = {
+    packages = build_rtl_packages()
+    driven_packages = {module for module, _ in rw_rules}.intersection(packages)
+    assert not driven_packages, f"writable package constants: {driven_packages}"
+    known_scopes = {*build_rtl_hierarchy(), *packages}
+    referenced_scopes = {
         module for module, _ in (*rw_rules, *rd_rules) if "*" not in module
     }
-    missing_modules = sorted(referenced_modules - set(modules))
-    assert not missing_modules, f"unknown modules in visibility file: {missing_modules}"
+    missing_scopes = sorted(referenced_scopes - known_scopes)
+    assert not missing_scopes, (
+        f"unknown modules or packages in visibility file: {missing_scopes}"
+    )
 
 
 def test_frost_benches_and_visibility_rules_resolve() -> None:
     """Resolve every path and require rules unless its bench forces full VPI."""
     modules = build_rtl_hierarchy()
     rules = parse_vlt_rules(VISIBILITY_FILE.read_text(encoding="utf-8"))
-    dead = check_dead_rules(modules, rules)
+    dead = check_dead_rules(modules, build_rtl_packages(), rules)
     assert not dead, "dead rules in frost_cocotb_visibility.vlt:\n  " + "\n  ".join(
         dead
     )
@@ -1892,9 +1973,175 @@ def test_visibility_resolver_detects_missing_and_dead_rules() -> None:
     with_dead_rule = (
         vlt_text + '\npublic_flat_rw -module "frost_sram_2rw" -var "memory"\n'
     )
-    dead = check_dead_rules(modules, parse_vlt_rules(with_dead_rule))
+    dead = check_dead_rules(
+        modules, build_rtl_packages(), parse_vlt_rules(with_dead_rule)
+    )
     assert len(dead) == 1
     assert 'public_flat_rw -module "frost_sram_2rw" -var "memory"' in dead[0]
+
+
+@pytest.mark.parametrize(
+    ("package", "constant", "live"),
+    [
+        ("riscv_pkg", "XLEN", True),
+        ("vec_pkg", "FpRolling", True),
+        ("vec_pkg", "FpRoling", False),
+        ("vec_pgk", "FpRolling", False),
+        # Declared only in builds that define FROST_VEC_FP_ROLLING.
+        ("vec_pkg", "RollingValue0Bit", False),
+        # A function and an enum member are not package constants.
+        ("coherence_pkg", "QBits", True),
+        ("coherence_pkg", "is_getm", False),
+        ("coherence_pkg", "GetM", False),
+    ],
+)
+def test_package_rules_name_constants_of_every_configuration(
+    package: str, constant: str, live: bool
+) -> None:
+    """A package rule is dead unless every build declares its constant."""
+    rule = ("public_flat_rd", package, constant, 7)
+    dead = check_dead_rules(build_rtl_hierarchy(), build_rtl_packages(), [rule])
+    assert dead == (
+        []
+        if live
+        else [f'line 7: public_flat_rd -module "{package}" -var "{constant}"']
+    )
+
+
+def test_removed_package_constant_makes_its_rule_dead() -> None:
+    """Deleting or renaming an anchored declaration fails the dead-rule check."""
+    packages = build_rtl_packages()
+    rules = [
+        rule
+        for rule in parse_vlt_rules(VISIBILITY_FILE.read_text(encoding="utf-8"))
+        if rule[1] in packages
+    ]
+    assert rules and not check_dead_rules({}, packages, rules)
+    for rule in rules:
+        _, package, constant, line_no = rule
+        body = next(
+            body
+            for source in _rtl_sources()
+            for name, body in PACKAGE_RE.findall(source)
+            if name == package
+        )
+        renamed = re.sub(rf"\b{constant}\b(?=\s*=)", f"{constant}Renamed", body)
+        assert renamed != body
+        changed = {**packages, package: _package_constants(renamed)}
+        assert check_dead_rules({}, changed, rules) == [
+            f'line {line_no}: public_flat_rd -module "{package}" -var "{constant}"'
+        ]
+
+
+def test_package_constants_follow_preprocessor_branches() -> None:
+    """Only constants declared whichever branches are taken can carry a rule."""
+    body = _strip_sv_comments_and_strings(
+        """
+        // localparam int Commented = 0;
+        localparam int First = 1, Second = f(First, 2);
+        parameter logic [First-1:0][3:0] Table [2] = '{'{1, 2}, '{3, 4}};
+        localparam type word_t = logic [7:0];
+        typedef enum logic {Idle = 1'b0, Busy = 1'b1} state_e;
+        function automatic int f(int a, int b);
+          localparam int Inner = 3;
+          return a == b ? Inner : 0;
+        endfunction
+        `ifdef ONE
+        localparam bit Both = 1'b1;
+        localparam bit OnlyOne = 1'b1;
+        `ifndef TWO
+        localparam bit Nested = 1'b0;
+        `endif
+        `elsif THREE
+        localparam bit Both = 1'b0, Nested = 1'b1;
+        `else
+        localparam bit Both = 1'b0, Nested = 1'b1;
+        `endif
+        `ifdef FOUR
+        localparam bit WithoutElse = 1'b1;
+        `endif
+        localparam bit Selected =
+        `ifdef FIVE
+          1'b1;
+        `else
+          1'b0;
+        `endif
+        localparam string Text = "localparam int Quoted = 1;";
+        """
+    )
+    assert _package_constants(body) == {
+        "First",
+        "Second",
+        "Table",
+        "Both",
+        "Selected",
+        "Text",
+    }
+
+
+def _package_leaks_in_children(
+    children: dict[str, set[str]], packages: set[str]
+) -> set[str]:
+    """Return package names present as a child instance name or child module type."""
+    return packages.intersection(set(children).union(*children.values()))
+
+
+def test_packages_stay_out_of_the_module_hierarchy() -> None:
+    """A package is neither a module, a child instance nor part of a DUT path."""
+    modules = build_rtl_hierarchy()
+    packages = set(build_rtl_packages())
+    assert {"riscv_pkg", "vec_pkg"} <= packages
+    assert not packages.intersection(modules)
+    for name, entry in modules.items():
+        children = entry["inst"]
+        assert isinstance(children, dict)
+        assert not _package_leaks_in_children(children, packages), name
+    assert not resolve_rtl_path(modules, "riscv_pkg.XLEN")
+    assert not resolve_rtl_path(modules, "XLEN", "riscv_pkg")
+
+
+def test_package_leak_check_catches_single_child_key_or_type() -> None:
+    """A leaked package in one child key or module-type set cannot hide behind siblings."""
+    packages = {"riscv_pkg", "vec_pkg"}
+    assert _package_leaks_in_children({}, packages) == set()
+    assert (
+        _package_leaks_in_children({"u_alu": {"alu"}, "u_sub": {"sub"}}, packages)
+        == set()
+    )
+    assert _package_leaks_in_children(
+        {"u_alu": {"alu"}, "riscv_pkg": {"alu"}}, packages
+    ) == {"riscv_pkg"}
+    assert _package_leaks_in_children(
+        {"u_alu": {"alu"}, "u_bad": {"vec_pkg"}}, packages
+    ) == {"vec_pkg"}
+
+
+def _packages_without_anchor(rules: list[tuple[str, str, str, int]]) -> set[str]:
+    """Return compiled packages whose function coverage depends on a missing rule."""
+    needed: set[str] = set()
+    for entry in expand_filelist(ROOT / "hw/rtl/frost.f"):
+        if not entry.endswith((".sv", ".v")):
+            continue
+        source = _strip_sv_comments_and_strings(Path(entry).read_text(encoding="utf-8"))
+        needed.update(
+            name
+            for name, body in PACKAGE_RE.findall(source)
+            if re.search(r"\bfunction\b", body)
+            and _declared_constants(SUBPROGRAM_RE.sub(" ", body))
+        )
+    assert needed, "no package in hw/rtl/frost.f has functions and constants"
+    return needed - {module for _, module, _, _ in rules}
+
+
+def test_every_package_with_functions_keeps_a_coverage_anchor() -> None:
+    """Private constants alone would drop a package's functions from coverage."""
+    rules = parse_vlt_rules(VISIBILITY_FILE.read_text(encoding="utf-8"))
+    assert not _packages_without_anchor(rules)
+    anchors = {rule for rule in rules if rule[1] in build_rtl_packages()}
+    assert anchors
+    for anchor in anchors:
+        others = [rule for rule in rules if rule != anchor]
+        assert _packages_without_anchor(others) == {anchor[1]}
 
 
 def test_forceable_overlays_have_public_flat_rw_rules() -> None:
@@ -2144,21 +2391,49 @@ def test_visibility_resolver_checks_only_active_shared_top_branches(
     ), uncovered
 
 
-def test_visibility_resolver_skips_full_visibility_diagnostics(tmp_path: Path) -> None:
-    """The selective model needs rules only for code it can reach."""
-    source = (
+@pytest.mark.parametrize("mode", ["0", "1"])
+def test_visibility_resolver_checks_code_behind_a_visibility_guard(
+    tmp_path: Path, mode: str
+) -> None:
+    """A check that reads the visibility mode cannot exempt its signals from rules."""
+    bench = tmp_path / "guarded.py"
+    bench.write_text(
+        f'if os.environ.get("FROST_SELECTIVE_VISIBILITY") == "{mode}":\n'
         "    def check(dut):\n"
-        "        return int(dut.cpu_and_memory_subsystem.soc.mtime.value)\n"
+        "        return int(dut.cpu_and_memory_subsystem.soc.mtime.value)\n",
+        encoding="utf-8",
     )
-    for mode in ("0", "1"):
-        bench = tmp_path / f"visibility_{mode}.py"
-        bench.write_text(
-            f'if os.environ.get("FROST_SELECTIVE_VISIBILITY") == "{mode}":\n' + source,
-            encoding="utf-8",
-        )
-        paths, errors = extract_bench_dut_paths(bench)
-        assert not errors
-        assert bool(paths) == (mode == "1")
+    unresolved, uncovered = check_bench_paths_against_rules(
+        build_rtl_hierarchy(), [], (bench,)
+    )
+    assert not unresolved
+    assert len(uncovered) == 1 and "soc_top.mtime" in uncovered[0], uncovered
+
+
+@pytest.mark.parametrize(
+    ("module", "signal"),
+    [
+        ("cpu_ooo", "atomic_drain_wait_q"),
+        ("cpu_ooo", "defer_atomic_start"),
+        ("cpu_ooo", "device_start_hold"),
+        ("cpu_ooo", "uncached_store_pending"),
+        ("tomasulo_wrapper", "lq_reservation_valid"),
+    ],
+)
+def test_deferred_sc_watcher_needs_its_visibility_rules(
+    module: str, signal: str
+) -> None:
+    """The watcher of a deferred SC runs in every build, so each signal is listed."""
+    rules = parse_vlt_rules(VISIBILITY_FILE.read_text(encoding="utf-8"))
+    kept = [rule for rule in rules if rule[1:3] != (module, signal)]
+    assert len(kept) == len(rules) - 1
+    unresolved, uncovered = check_bench_paths_against_rules(
+        build_rtl_hierarchy(),
+        kept,
+        (ROOT / "verif/cocotb_tests/test_real_program.py",),
+    )
+    assert not unresolved
+    assert any(f"leaf {module}.{signal} requires" in item for item in uncovered)
 
 
 @pytest.mark.parametrize("name", ["read", "set"])
@@ -2223,7 +2498,7 @@ def test_visibility_resolver_detects_downgraded_write_rules(
 
 
 def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
-    """Check selective visibility, waveform preservation, full-visibility overrides, and Verilator 5.052 check."""
+    """Check visibility and threads for each build mode, and the Verilator 5.052 check."""
     default_frost = _make_dry_run(tmp_path, "frost")
     assert "--public-flat-rw" not in default_frost
     assert "-fico-change-detect" in default_frost
@@ -2275,13 +2550,27 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
         for line in waves_run.stdout.splitlines()
     ), waves_run.stdout
 
+    # Line, branch, and user coverage keeps the selective build on one thread.
+    coverage_cmd = _make_dry_run(
+        tmp_path, "frost", "FROST_COVERAGE=1", "FROST_VERILATOR_THREADS=4"
+    )
+    assert "--coverage-line --coverage-user +define+FROST_COVERAGE" in coverage_cmd
+    assert "--public-flat-rw" not in coverage_cmd
+    assert "frost_cocotb_visibility.vlt" in coverage_cmd
+    assert "-fico-change-detect" in coverage_cmd
+    assert "-fno-split" in coverage_cmd
+    assert "--threads" not in coverage_cmd
+
     for override in (
-        "FROST_COVERAGE=1",
+        "FROST_COVERAGE=1 FROST_COVERAGE_TOGGLE=1",
+        "FROST_COVERAGE=1 FROST_COVERAGE_TOGGLE=control",
+        "FROST_COVERAGE=1 FROST_FULL_VISIBILITY=1",
+        "FROST_COVERAGE=1 FROST_HANG_PROBE=1",
         "FROST_FULL_VISIBILITY=1",
         "FROST_HANG_PROBE=1",
     ):
         full_cmd = _make_dry_run(
-            tmp_path, "frost", override, "FROST_VERILATOR_THREADS=4"
+            tmp_path, "frost", *override.split(), "FROST_VERILATOR_THREADS=4"
         )
         assert "--public-flat-rw" in full_cmd, override
         assert "frost_cocotb_visibility.vlt" not in full_cmd, override
@@ -2375,6 +2664,54 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
         assert expected in proc.stderr
 
 
+def test_compiler_choice_changes_only_the_compiler_flags(tmp_path: Path) -> None:
+    """Clang adds warning options to verilation and nothing to the simulator run."""
+    if not (shutil.which("clang++") and shutil.which("g++")):
+        pytest.skip("clang++ and g++ are not both on PATH")
+    clang_flags = [
+        "-CFLAGS",
+        "-Wno-unknown-warning-option",
+        "-CFLAGS",
+        "-Wno-parentheses-equality",
+    ]
+    for toplevel in ("frost", "cdb_arbiter"):
+        gcc = _make_dry_run(tmp_path, toplevel, "FROST_SIM_CXX=g++").split()
+        clang = _make_dry_run(tmp_path, toplevel, "FROST_SIM_CXX=clang++").split()
+        start = clang.index("-CFLAGS")
+        end = start + len(clang_flags)
+        assert clang[start:end] == clang_flags, toplevel
+        assert clang[:start] + clang[end:] == gcc, toplevel
+
+    # EXTRA_ARGS also reaches the simulator, so the flags must not be there.
+    build = tmp_path / "run_build"
+    build.mkdir()
+    (build / "Vtop.mk").write_text("", encoding="utf-8")
+    (build / "Vtop").write_text("", encoding="utf-8")
+    run = subprocess.run(
+        [
+            "make",
+            "--no-print-directory",
+            "-f",
+            str(ROOT / "tests" / "Makefile"),
+            f"ROOT={ROOT}",
+            "TOPLEVEL=frost",
+            f"SIM_BUILD={build}",
+            "NUMBER_OF_CPU_CORES=4",
+            *_ensure_verilator_stub_if_needed(tmp_path),
+            "FROST_SIM_CXX=clang++",
+            "results.xml",
+            "-n",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert f"{build}/Vtop " in run.stdout, run.stdout
+    assert not any(flag in run.stdout for flag in clang_flags), run.stdout
+
+
 def test_selective_visibility_error_message_and_probing_helpers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2435,6 +2772,50 @@ def test_selective_visibility_error_message_and_probing_helpers(
     with pytest.raises(AttributeError) as plain_exc:
         _ = fake.unlisted_wire
     assert "hw/sim/frost_cocotb_visibility.vlt" not in str(plain_exc.value)
+
+
+@pytest.mark.parametrize("selective", ["0", "1"])
+def test_deferred_sc_take_is_required_in_every_build(
+    monkeypatch: pytest.MonkeyPatch, selective: str
+) -> None:
+    """irq_take_hold_test always watches for a timer take from a deferred SC."""
+    verif_dir = str(ROOT / "verif")
+    if verif_dir not in sys.path:
+        sys.path.insert(0, verif_dir)
+    from cocotb_tests import test_real_program as bench
+
+    class FirstEdgeError(Exception):
+        """Ends the monitor at its first clock edge."""
+
+    def first_edge(_clock: object) -> None:
+        raise FirstEdgeError
+
+    started: list[Any] = []
+    monkeypatch.setenv("FROST_SELECTIVE_VISIBILITY", selective)
+    monkeypatch.setattr(bench, "_load_symbol_address", lambda *_: 0x80)
+    monkeypatch.setattr(bench, "RisingEdge", first_edge)
+    monkeypatch.setattr(bench.cocotb, "start_soon", started.append)
+    # cocotb creates its logger only inside a simulation.
+    monkeypatch.setattr(bench.cocotb, "log", logging.getLogger(__name__), raising=False)
+    dut = SimpleNamespace(
+        i_clk=None, cpu_and_memory_subsystem=SimpleNamespace(soc=None)
+    )
+    watch = bench.DeferredScCoverage(dut)
+    with pytest.raises(FirstEdgeError):
+        asyncio.run(watch.run())
+    assert [task.__name__ for task in started] == ["_watch_deferred_sc"]
+    started[0].close()
+
+    watch.writes = [0x12345678FFFFFFF0 + index for index in range(385)]
+    for takes, deferred in ((0, False), (0, True), (1, True)):
+        watch.takes, watch.deferred = takes, deferred
+        with pytest.raises(AssertionError, match="no completed timer take"):
+            watch.verify(1)
+    watch.takes, watch.deferred = 1, False
+    watch.verify(1)
+    watch.writes.pop()
+    with pytest.raises(AssertionError, match="BRAM writes including initialization"):
+        watch.verify(1)
 
 
 def test_reorder_buffer_preprocessed_views_match_without_guard(
