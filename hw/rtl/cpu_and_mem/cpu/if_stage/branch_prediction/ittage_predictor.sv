@@ -74,7 +74,7 @@ module ittage_predictor #(
     parameter int unsigned LOOKUP_HI = riscv_pkg::TageLookupHiBit,
     // Clear usefulness when a wrong target at zero confidence replaces the
     // provider's target: the new target has not been useful yet.
-    parameter bit IttageReplaceClearsUseful = 1'b0
+    parameter bit IttageReplaceClearsUseful = 1'b1
 ) (
     input logic i_clk,
 

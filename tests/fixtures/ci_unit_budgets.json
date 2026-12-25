@@ -498,6 +498,8 @@
     "vec_crypto_exec_v256": 97,
     "vec_crypto_exec_v512": 301,
     "vec_div_lane": 49,
+    "vec_dot_fp_all": 1871,
+    "vec_dot_fp_pair": 1575,
     "vec_engine_split_v128": 72,
     "vec_engine_split_v256": 76,
     "vec_engine_split_v512": 109,
@@ -1625,6 +1627,31 @@
       },
       "projection_note": "Add the extra seconds to the earlier clean records of store_wbuf and tomasulo_wrapper_wbuf and multiply by the allowance multiplier. For load_queue_writethrough, add the multiplied extra seconds to the earlier allowance. Round up.",
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "341d63502072e8dd3a294cb307d8bae12208b530",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds on the base_commit tree plus the FP read-ahead changes and the bench registration, in the pinned image with four compiler jobs, one simulation thread and the compiler cache disabled. Another build or bench ran in the same container. Both modes include make clean, compilation and the full bench. The coverage runs use line, branch, cover-point and toggle coverage. The anonymous peaks are the largest sums over the processes of a run, sampled every 0.2 seconds. The resident sums of the coverage runs reached 3.28 GB for vec_dot_fp_all and 3.41 GB for vec_dot_fp_pair, so each bench reserves 3.8 GB instead of the vec_unit estimate.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_dot_fp_pair.py": "7506327dc3f2ff0eb773285553d3eec96bbbea55d5fec56c10147151783e7307"
+      },
+      "measured_seconds": {
+        "vec_dot_fp_all": 850.17,
+        "vec_dot_fp_pair": 715.8
+      },
+      "standard_measured_seconds": {
+        "vec_dot_fp_all": 179.41,
+        "vec_dot_fp_pair": 196.85
+      },
+      "coverage_peak_anon_bytes": {
+        "vec_dot_fp_all": 2821468160,
+        "vec_dot_fp_pair": 2949120000
+      },
+      "standard_peak_anon_bytes": {
+        "vec_dot_fp_all": 1473658880,
+        "vec_dot_fp_pair": 1613033472
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -1722,7 +1749,8 @@
     "Unit Tests F": 9361,
     "Unit Tests G": 9574,
     "Unit Tests H": 9355,
-    "Unit Tests I": 9032
+    "Unit Tests I": 9032,
+    "Unit Tests J": 4491
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1790,7 +1818,9 @@
     "x3_nic_gty": 1600000000,
     "x3_wave1_combo": 10500000000,
     "dma_cdc_reset": 1800000000,
-    "dma_cdc_reset_seeded": 1800000000
+    "dma_cdc_reset_seeded": 1800000000,
+    "vec_dot_fp_all": 3800000000,
+    "vec_dot_fp_pair": 3800000000
   },
   "memory_peak_measurements": {
     "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.9 GB for cluster_alias_read_tb, 1.7 GB for uart_rx, 1.6 GB for cache_dma_peer, dma_test_engine_axi, fetch_dir_4b, imsic_decode, instruction_type_decoder, jtag_tap, uart_tx, eth10g_pcs_rx, eth10g_pcs_tx, nic_desc_fetch, nic_pause_rx, nic_pause_tx, cdc_synchronizers_tb, generic_regfile, imem_sideband_scalar_bank_tb and sdp_dist_ram_init, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",

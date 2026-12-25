@@ -14,11 +14,11 @@
 
 """Integer multiply/divide shim tests.
 
-Full-width MUL takes 6 cycles and the word multiplier 3. The carry-less
-multiplier takes 3, or 2 when riscv_pkg::ClMulTwoStage is set. The radix-4
-divider has three setup cycles and skips leading zero digit pairs. Its result
-stays valid until accepted. Issue a divide only while o_div_busy is low, as
-MUL_RS does.
+Full-width MUL takes 6 cycles. The word multiplier takes 3, or 2 when the
+shim's MULW_TWO_STAGE defaults to 1, and the carry-less multiplier 3, or 2 when
+riscv_pkg::ClMulTwoStage is set. The radix-4 divider has three setup cycles and
+skips leading zero digit pairs. Its result stays valid until accepted. Issue a
+divide only while o_div_busy is low, as MUL_RS does.
 
 Set FROST_TEST_SHORT_WORD_OPS=0 for a DUT built with SHORT_WORD_OPS=0, which
 runs MULW through the full-width multiplier.
@@ -39,7 +39,11 @@ from cocotb_tests.pipeline_timing import check_valid, pulse_train
 from config import XLEN
 
 from .fp_shim_interface import _parse_instr_op_enum
-from .int_muldiv_shim_interface import IntMulDivShimInterface, carryless_latency
+from .int_muldiv_shim_interface import (
+    IntMulDivShimInterface,
+    carryless_latency,
+    word_multiply_latency,
+)
 from models import alu_model
 
 CLOCK_PERIOD_NS = 10
@@ -54,7 +58,7 @@ WORD_DIV_LATENCY = XLEN // 4 + 2
 SHORT_WORD_OPS = os.environ.get("FROST_TEST_SHORT_WORD_OPS", "1") == "1"
 MUL_LATENCIES = {
     **dict.fromkeys(("MUL", "MULH", "MULHSU", "MULHU"), 6),
-    "MULW": 3 if SHORT_WORD_OPS else 6,
+    "MULW": word_multiply_latency() if SHORT_WORD_OPS else 6,
     **dict.fromkeys(("CLMUL", "CLMULH", "CLMULR"), carryless_latency()),
 }
 WORD_LATENCIES = (
@@ -1413,9 +1417,10 @@ async def test_word_completion_slot_collision(dut: Any) -> None:
     """A short multiply waits exactly when an earlier one completes in its cycle.
 
     Present a short multiply three, four and five cycles behind a full-width
-    one, and a carry-less multiply one and two cycles behind a MULW. Repeat with
-    the earlier multiply squashed a cycle before that, which frees its slot, and
-    in that same cycle, when the slot counts as taken.
+    one, and a carry-less multiply one and two cycles behind a MULW, and the
+    other way around. Repeat with the earlier multiply squashed a cycle before
+    that, which frees its slot, and in that same cycle, when the slot counts as
+    taken.
     """
     iface = await setup(dut)
     a, b = 0xFFFF_FFFF_8000_0005, 0x1234_5678_0000_0003
@@ -1425,6 +1430,7 @@ async def test_word_completion_slot_collision(dut: Any) -> None:
             ("MULH", "MULW", (3, 4, 5)),
             ("MULHU", "CLMUL", (3, 4, 5)),
             ("MULW", "CLMULH", (1, 2)),
+            ("CLMULH", "MULW", (1, 2)),
         ),
         (None, -1, 0),
     ):

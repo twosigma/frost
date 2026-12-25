@@ -517,6 +517,10 @@
       ],
       "projection_note": "The two large benches measured in ci_unit_budgets.json#/local_measurements/25 and #/local_measurements/32 have allowances from those clean runs and the cpu_top_vector_store_routes coverage floor. The cpu_top_debug_vector allowance uses the clean standard run in ci_unit_budgets.json#/local_measurements/31. The cpu_top_mov_load_steer allowance uses the full coverage run in ci_unit_budgets.json#/local_measurements/34. Each of these four reserves more than half the memory budget, so they run one after the other. Fifteen small benches have full coverage runs in ci_unit_budgets.json#/local_measurements/33, #/local_measurements/35, #/local_measurements/36, #/local_measurements/37, #/local_measurements/38 and #/local_measurements/39, and up to three of them run together. The twentieth bench, tomasulo_wrapper_wbuf, has a 309-second allowance and reserves the 3.0 GB tomasulo_wrapper estimate. The allowance is 2.2 times the sum of its clean record in ci_unit_budgets.json#/local_measurements/7 and the extra simulation time of its exclusion cases in ci_unit_budgets.json#/local_measurements/40."
     },
+    "Unit Tests J": {
+      "observed_seconds": 4491,
+      "coverage_measurements": "ci_unit_budgets.json#/local_measurements/41"
+    },
     "Real Programs (Vector programs, CSR ordering)": {
       "observed_seconds": 0,
       "projection_note": "No complete toggle measurement yet; retain the existing 2400-second case estimate and reserve a separate simulator build. Ordinary measurements do not calibrate toggle execution.",
