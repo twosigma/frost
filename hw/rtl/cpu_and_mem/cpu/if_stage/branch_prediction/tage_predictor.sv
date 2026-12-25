@@ -54,6 +54,10 @@
  *   - The provider's counter moves toward the outcome if its tag still
  *     matches. Its usefulness counts up when the provider was right and the
  *     alternate wrong, and down in the opposite case.
+ *   - With UPDATE_ALT_ON_WEAK set, when the provider still holds the branch,
+ *     has zero usefulness, and holds a weak counter, the alternate tagged
+ *     provider (if any and still owned) also moves its counter toward the
+ *     outcome without changing its usefulness.
  *   - A provider whose entry in the training copy does not hold the branch has
  *     that entry written back as read. Both copies of a bank take every
  *     write, so while they hold equal contents this rewrites the value both
@@ -62,10 +66,11 @@
  *     the training copy's entry, so no prediction keeps coming from an entry
  *     that training does not see.
  *   - A mispredicted branch whose provider was not the longest table
- *     allocates a weak entry in the shortest table above its provider whose
- *     entry is not useful and does not already hold the branch. If every
- *     candidate is useful, their usefulness counts down instead, so entries
- *     that stop being useful age out.
+ *     allocates weak entries in up to ALLOC_MAX shortest tables above its
+ *     provider whose entries are not useful and do not already hold the
+ *     branch. If no candidate allocates, the usefulness of every candidate
+ *     above the provider counts down instead, so entries that stop being
+ *     useful age out.
  * Each training writes each table at most once.
  */
 module tage_predictor #(
@@ -79,7 +84,12 @@ module tage_predictor #(
     // index instead of folding i_lookup_hist locally.
     parameter bit USE_EXTERNAL_FOLD_INDEX = 1'b0,
     // Match the two halfwords of a word separately, by tag bit 0.
-    parameter bit HALFWORD_KEY = riscv_pkg::TageHalfwordKey
+    parameter bit HALFWORD_KEY = riscv_pkg::TageHalfwordKey,
+    // Maximum number of longer-history tables allocated on one misprediction.
+    parameter int unsigned ALLOC_MAX = 2,
+    // When set, step an owned alternate tagged provider's counter when the
+    // provider is owned, unuseful, and holds a weak counter.
+    parameter bit UPDATE_ALT_ON_WEAK = 1'b1
 ) (
     input logic i_clk,
 
@@ -360,11 +370,15 @@ module tage_predictor #(
   logic [TABLES-1:0][EntryBits-1:0] read_entry;
   logic [TABLES-1:0][EntryBits-1:0] cur;  // the saved entries
   logic [TABLES-1:0] read_provider;
+  logic [TABLES-1:0] read_alt;
   logic [TABLES-1:0] read_above;
   logic [TABLES-1:0] read_owned;
+  logic [TABLES-1:0] read_weak_u0;
   logic read_useful_update;
   logic read_useful_value;
   logic read_found;
+  logic read_alt_found;
+  logic read_prov_weak_u0;
   for (genvar t = 0; t < TABLES; t++) begin : gen_train_read
     entry_t read_entry_s;
     assign read_entry[t] = (write_any[t] && (write_bank == i_train_bank) &&
@@ -372,19 +386,28 @@ module tage_predictor #(
                            i_train_bank ? train_entry[t][1] : train_entry[t][0];
     assign read_entry_s = read_entry[t];
     assign read_owned[t] = read_entry_s.valid && (read_entry_s.tag == i_train_lookup.tag[t]);
+    assign read_weak_u0[t] = read_owned[t] && (read_entry_s.useful == '0) &&
+        ((read_entry_s.ctr == CtrWeakTaken) || (read_entry_s.ctr == CtrWeakNotTaken));
   end
   assign read_useful_update = i_train_lookup.taken != i_train_alt_taken;
   assign read_useful_value  = i_train_lookup.taken == i_train_taken;
   always_comb begin
-    read_provider = '0;
-    read_above    = '0;
-    read_found    = 1'b0;
+    read_provider     = '0;
+    read_alt          = '0;
+    read_above        = '0;
+    read_found        = 1'b0;
+    read_alt_found    = 1'b0;
+    read_prov_weak_u0 = 1'b0;
     for (int t = TABLES - 1; t >= 0; t--) begin
       if (!read_found && i_train_lookup.hit[t]) begin
-        read_provider[t] = 1'b1;
-        read_found       = 1'b1;
+        read_provider[t]  = 1'b1;
+        read_found        = 1'b1;
+        read_prov_weak_u0 = read_weak_u0[t];
       end else if (!read_found) begin
         read_above[t] = 1'b1;
+      end else if (!read_alt_found && i_train_lookup.hit[t]) begin
+        read_alt[t]    = 1'b1;
+        read_alt_found = 1'b1;
       end
     end
   end
@@ -393,22 +416,27 @@ module tage_predictor #(
   // in the read stage so every distributed RAM write port is driven directly
   // from registered flops with no combinational fanout cone.
   logic [TABLES-1:0] read_useful;
+  logic [TABLES-1:0] read_alt_upd;
   logic [TABLES-1:0] read_alloc;
   logic [TABLES-1:0] read_useful_down;
   logic [TABLES-1:0] read_write_any;
   logic [TABLES-1:0][1:0] read_write_we;
   logic [TABLES-1:0][EntryBits-1:0] read_write_entry;
+  logic [2:0] alloc_cnt;
   for (genvar t = 0; t < TABLES; t++) begin : gen_read_useful
     entry_t read_u_s;
     assign read_u_s = read_entry[t];
     assign read_useful[t] = |read_u_s.useful;
   end
   always_comb begin
+    alloc_cnt  = 3'd0;
     read_alloc = '0;
     for (int t = 0; t < TABLES; t++) begin
       if (i_train_mispredicted && read_above[t] && !read_provider[t] && !read_owned[t] &&
-          !read_useful[t] && (read_alloc == '0))
+          !read_useful[t] && (alloc_cnt < 3'(ALLOC_MAX))) begin
         read_alloc[t] = 1'b1;
+        alloc_cnt     = alloc_cnt + 3'd1;
+      end
     end
     read_useful_down = '0;
     if (read_alloc == '0) begin
@@ -420,6 +448,8 @@ module tage_predictor #(
     entry_t r_entry;
     entry_t r_updated;
     assign r_entry = read_entry[t];
+    assign read_alt_upd[t] = UPDATE_ALT_ON_WEAK && read_alt[t] && read_owned[t] &&
+                             read_prov_weak_u0;
     always_comb begin
       r_updated = r_entry;
       if (read_provider[t]) begin
@@ -431,6 +461,8 @@ module tage_predictor #(
             else r_updated.useful = (r_entry.useful == '0) ? r_entry.useful : r_entry.useful - 1'b1;
           end
         end
+      end else if (read_alt_upd[t]) begin
+        r_updated.ctr = counter_step(r_entry.ctr, i_train_taken);
       end else if (read_alloc[t]) begin
         r_updated.valid  = 1'b1;
         r_updated.tag    = i_train_lookup.tag[t];
@@ -442,7 +474,8 @@ module tage_predictor #(
     end
     assign read_write_entry[t] = r_updated;
     // A provider that does not own its entry writes the entry back as read.
-    assign read_write_any[t] = i_train_valid && (read_provider[t] || read_alloc[t] ||
+    assign read_write_any[t] = i_train_valid && (read_provider[t] || read_alt_upd[t] ||
+                                                 read_alloc[t] ||
                                                  (read_useful_down[t] && read_useful[t]));
     assign read_write_we[t][0] = read_write_any[t] && !i_train_bank;
     assign read_write_we[t][1] = read_write_any[t] && i_train_bank;
@@ -457,6 +490,7 @@ module tage_predictor #(
   logic [TABLES-1:0] owned;  // the saved entry still holds the branch
   logic useful_update;
   logic useful_value;
+  logic [TABLES-1:0] alt_upd;
   logic [TABLES-1:0] alloc;
   logic [TABLES-1:0] useful_down;
   always_ff @(posedge i_clk) begin
@@ -471,6 +505,7 @@ module tage_predictor #(
     owned                <= read_owned;
     useful_update        <= read_useful_update;
     useful_value         <= read_useful_value;
+    alt_upd              <= read_alt_upd;
     alloc                <= read_alloc;
     useful_down          <= read_useful_down;
     write_we_q           <= read_write_we;
@@ -497,25 +532,42 @@ module tage_predictor #(
   logic train_qualifiers_armed_q = 1'b0;
   logic train_alt_taken_sim_q;
   logic [TABLES-1:0] ref_provider;
+  logic [TABLES-1:0] ref_alt;
   logic [TABLES-1:0] ref_above;
   logic [TABLES-1:0] ref_owned;
+  logic [TABLES-1:0] ref_weak_u0;
+  logic [TABLES-1:0] ref_alt_upd;
   logic ref_found;
+  logic ref_alt_found;
+  logic ref_prov_weak_u0;
   always_comb begin
-    ref_provider = '0;
-    ref_above    = '0;
-    ref_found    = 1'b0;
-    for (int t = TABLES - 1; t >= 0; t--) begin
-      if (!ref_found && train_lookup_q.hit[t]) begin
-        ref_provider[t] = 1'b1;
-        ref_found       = 1'b1;
-      end else if (!ref_found) begin
-        ref_above[t] = 1'b1;
-      end
-    end
+    ref_provider     = '0;
+    ref_alt          = '0;
+    ref_above        = '0;
+    ref_found        = 1'b0;
+    ref_alt_found    = 1'b0;
+    ref_prov_weak_u0 = 1'b0;
     for (int t = 0; t < TABLES; t++) begin
       entry_t cur_s;
       cur_s = cur[t];
       ref_owned[t] = cur_s.valid && (cur_s.tag == train_lookup_q.tag[t]);
+      ref_weak_u0[t] = ref_owned[t] && (cur_s.useful == '0) &&
+          ((cur_s.ctr == CtrWeakTaken) || (cur_s.ctr == CtrWeakNotTaken));
+    end
+    for (int t = TABLES - 1; t >= 0; t--) begin
+      if (!ref_found && train_lookup_q.hit[t]) begin
+        ref_provider[t]  = 1'b1;
+        ref_found        = 1'b1;
+        ref_prov_weak_u0 = ref_weak_u0[t];
+      end else if (!ref_found) begin
+        ref_above[t] = 1'b1;
+      end else if (!ref_alt_found && train_lookup_q.hit[t]) begin
+        ref_alt[t]    = 1'b1;
+        ref_alt_found = 1'b1;
+      end
+    end
+    for (int t = 0; t < TABLES; t++) begin
+      ref_alt_upd[t] = UPDATE_ALT_ON_WEAK && ref_alt[t] && ref_owned[t] && ref_prov_weak_u0;
     end
   end
   always_ff @(posedge i_clk) begin
@@ -526,11 +578,15 @@ module tage_predictor #(
               provider,
               above,
               owned,
+              alt_upd,
+              alloc,
+              useful_down,
               useful_update,
               useful_value,
               ref_provider,
               ref_above,
               ref_owned,
+              ref_alt_upd,
               train_lookup_q.taken,
               train_alt_taken_sim_q,
               train_taken_q
@@ -539,6 +595,12 @@ module tage_predictor #(
       p_train_provider_matches_lookup : assert (provider == ref_provider);
       p_train_above_matches_lookup : assert (above == ref_above);
       p_train_owned_matches_row : assert (owned == ref_owned);
+      p_train_alt_upd_matches : assert (alt_upd == ref_alt_upd);
+      p_train_alloc_cap : assert ($countones(alloc) <= ALLOC_MAX);
+      p_train_write_sources_disjoint :
+      assert (((provider & alt_upd) == '0) && ((provider & alloc) == '0) &&
+              ((provider & useful_down) == '0) && ((alt_upd & alloc) == '0) &&
+              ((alt_upd & useful_down) == '0) && ((alloc & useful_down) == '0));
       p_train_useful_update_matches :
       assert (useful_update == (train_lookup_q.taken != train_alt_taken_sim_q));
       p_train_useful_value_matches :

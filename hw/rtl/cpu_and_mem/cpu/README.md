@@ -431,11 +431,15 @@ by PC[2], so one lookup reads both words of the fetch window; the lookup
 registers and is compared with the tags the next cycle. The longest-history
 table whose tag matches provides the direction, and the next shorter match
 is the alternate. An entry has a 10-bit tag, a 3-bit counter and a 2-bit
-usefulness counter; a mispredicted branch allocates in the shortest table
-above its provider whose entry is not useful, and when every candidate is
-useful each counts down, which ages out entries that stop being useful (a
+usefulness counter; a mispredicted branch allocates weak entries in up to two
+shortest tables above its provider whose entries are not useful
+(`ALLOC_MAX = 2`), and when no candidate allocates, each candidate's usefulness
+counts down, which ages out entries that stop being useful (a
 periodic halving of every counter changed no workload by more than 0.04
 mispredictions per 1,000 instructions in the trace model, so there is none).
+When a newly allocated provider still holds the branch with zero usefulness and
+a weak counter (`UPDATE_ALT_ON_WEAK = 1`), the owned alternate tagged provider's
+counter also steps toward the outcome without changing its usefulness.
 
 Two branches can start in the two halfwords of one word. Fetched together,
 they look up with the same history, so if they shared entries, each would train
@@ -533,9 +537,11 @@ saved lookups covered their words, one per cycle with the same slot-2 hold,
 and frees JAL entries without training. The provider's direction counter
 moves toward the outcome. When the provider and alternate disagree, the
 two-bit usefulness counter moves up for a correct provider and down for an
-incorrect one, saturating at either end. A misprediction allocates a weak
-entry in the shortest eligible table above the provider whose row is free.
-If allocation fails, each candidate’s
+incorrect one, saturating at either end. When the provider is owned, unuseful,
+and weak, an owned alternate tagged provider's counter also moves toward the
+outcome without changing its usefulness. A misprediction allocates weak
+entries in up to two shortest eligible tables above the provider whose rows
+are free. If no table allocates, each candidate’s
 nonzero usefulness counter decreases by one. Slot-2
 branches are trained the same way, from the prediction left after any PD
 override. Each table bank keeps two copies, one read by lookups and one by

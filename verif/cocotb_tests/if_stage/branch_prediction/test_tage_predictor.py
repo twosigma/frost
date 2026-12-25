@@ -230,7 +230,7 @@ async def test_capture_low_holds_the_registered_lookup(dut: Any) -> None:
 
 @cocotb.test()
 async def test_mispredict_without_provider_allocates_weak_t1_entry(dut: Any) -> None:
-    """A miss that mispredicts allocates T1 weakly in the outcome's direction."""
+    """A miss that mispredicts allocates up to ALLOC_MAX weak entries."""
     await _setup_test(dut)
     hist = _fresh_hist(dut, PC_A)
 
@@ -238,15 +238,18 @@ async def test_mispredict_without_provider_allocates_weak_t1_entry(dut: Any) -> 
     await _train(dut, cold, 0, taken=True, mispredicted=True)
 
     hit = await _lookup_word(dut, PC_A, hist)
-    assert hit["hit1"]
-    assert not hit["hit2"]
+    assert hit["hit1"] and hit["hit2"]
+    assert not hit["hit3"] and not hit["hit4"]
     assert hit["taken"]
+    assert hit["alt_tagged"] and hit["alt_tagged_taken"]
 
-    # Weakly taken: one not-taken outcome flips the direction.
+    # Weakly taken with zero usefulness: one not-taken outcome flips both
+    # provider T2 and alternate T1.
     await _train(dut, hit, 0, taken=False, mispredicted=False)
     flipped = await _lookup_word(dut, PC_A, hist)
-    assert flipped["hit1"]
+    assert flipped["hit1"] and flipped["hit2"]
     assert not flipped["taken"]
+    assert flipped["alt_tagged"] and not flipped["alt_tagged_taken"]
 
 
 @cocotb.test()
@@ -267,52 +270,65 @@ async def test_correct_prediction_without_provider_does_not_allocate(dut: Any) -
 async def test_t1_provider_mispredict_allocates_t2_which_then_provides(
     dut: Any,
 ) -> None:
-    """A T1 provider's misprediction allocates T2; T2 provides with T1 as alternate."""
+    """A provider's misprediction allocates up to two longer tables; the longest provides."""
     await _setup_test(dut)
     hist = _fresh_hist(dut, PC_A)
 
     cold = await _lookup_word(dut, PC_A, hist)
     await _train(dut, cold, 0, taken=True, mispredicted=True)
-    t1 = await _lookup_word(dut, PC_A, hist)
-    assert t1["hit1"] and t1["taken"]
+    first = await _lookup_word(dut, PC_A, hist)
+    assert first["hit1"] and first["hit2"] and not first["hit3"] and first["taken"]
 
-    # T1 said taken; the branch went not-taken.
-    await _train(dut, t1, 0, taken=False, mispredicted=True)
+    # T2 provided taken with T1 as alternate; the branch went not-taken.
+    # T3 and T4 allocate weakly not-taken while weak T2 and its alternate T1 flip.
+    await _train(dut, first, 0, taken=False, mispredicted=True)
     both = await _lookup_word(dut, PC_A, hist)
-    assert both["hit1"]
-    assert both["hit2"]
-    assert not both["taken"]  # T2, weakly not-taken
+    assert all(both[f"hit{n}"] for n in TABLES)
+    assert not both["taken"]  # T4, weakly not-taken
     assert both["alt_tagged"]
-    # T1 moved from weakly taken to weakly not-taken.
-    assert not both["alt_tagged_taken"]
+    assert not both["alt_tagged_taken"]  # T3, weakly not-taken
+    assert _peek_ctr(dut, 2, 0, int(first["index2"])) == CTR_WEAK_NOT_TAKEN
+    assert _peek_ctr(dut, 1, 0, int(first["index1"])) == CTR_WEAK_NOT_TAKEN
 
 
 @cocotb.test()
 async def test_top_provider_mispredict_updates_counter_without_allocating(
     dut: Any,
 ) -> None:
-    """Each misprediction allocates one table higher; with T4 providing it only moves T4."""
+    """Each misprediction allocates up to two tables higher; T4 updates itself and weak alt."""
     await _setup_test(dut)
     hist = _fresh_hist(dut, PC_A)
 
     lookup = await _lookup_word(dut, PC_A, hist)
     taken = True
-    for n in range(1, TAGE_TABLES + 1):
+    for expected_top in (2, 4):
         await _train(dut, lookup, 0, taken=taken, mispredicted=True)
         lookup = await _lookup_word(dut, PC_A, hist)
-        assert all(lookup[f"hit{m}"] for m in range(1, n + 1)), n
-        assert lookup["taken"] == taken, n  # the new top entry, weakly the outcome
+        assert all(lookup[f"hit{m}"] for m in range(1, expected_top + 1)), expected_top
+        assert not any(
+            lookup[f"hit{m}"] for m in range(expected_top + 1, TAGE_TABLES + 1)
+        ), expected_top
+        assert lookup["taken"] == taken, expected_top
         taken = not taken
 
-    # T4 weakly in the last outcome's direction; the opposite outcome flips it.
+    # T4 is weakly not-taken with zero usefulness, and T3 is weakly not-taken:
+    # a taken misprediction flips both T4 and alternate T3 without allocating.
     top = lookup
     await _train(dut, top, 0, taken=taken, mispredicted=True)
     after = await _lookup_word(dut, PC_A, hist)
-    assert all(after[f"hit{m}"] for m in range(1, TAGE_TABLES + 1))
+    assert all(after[f"hit{m}"] for m in TABLES)
     assert after["taken"] == taken
-    # T3, the alternate, is not the provider and stays where it was.
     assert after["alt_tagged"]
-    assert after["alt_tagged_taken"] == top["alt_tagged_taken"]
+    assert after["alt_tagged_taken"] == taken
+
+    # Strengthen T4 so it is no longer weak; a subsequent misprediction moves
+    # only T4 and leaves T3 unchanged.
+    await _train(dut, after, 0, taken=True, mispredicted=False)
+    strong_top = await _lookup_word(dut, PC_A, hist)
+    t3_ctr_before = _peek_ctr(dut, 3, 0, int(strong_top["index3"]))
+    await _train(dut, strong_top, 0, taken=False, mispredicted=True)
+    assert _peek_ctr(dut, 4, 0, int(strong_top["index4"])) == 4
+    assert _peek_ctr(dut, 3, 0, int(strong_top["index3"])) == t3_ctr_before
 
 
 @cocotb.test()
@@ -355,14 +371,14 @@ async def test_banks_follow_word_parity(dut: Any) -> None:
     banks = await _lookup(dut, odd_pc, hist)
     await _train(dut, banks[0], 0, taken=True, mispredicted=True)
 
-    # The next word's own lookup finds the entry in bank 0 ...
+    # The next word's own lookup finds the entries in bank 0 ...
     hit = await _lookup_word(dut, even_pc, hist)
-    assert hit["hit1"] and hit["taken"]
-    # ... and allocating the same keys in bank 1 leaves it alone.
+    assert hit["hit1"] and hit["hit2"] and not hit["hit3"] and hit["taken"]
+    # ... and allocating the same keys in bank 1 leaves bank 0 alone.
     await _train(dut, banks[0], 1, taken=False, mispredicted=True)
     hit_again = await _lookup_word(dut, even_pc, hist)
-    assert hit_again["hit1"] and hit_again["taken"]
-    assert not hit_again["hit2"]
+    assert hit_again["hit1"] and hit_again["hit2"] and hit_again["taken"]
+    assert not hit_again["hit3"] and not hit_again["hit4"]
 
 
 @cocotb.test()
@@ -374,15 +390,18 @@ async def test_provider_replaced_since_lookup_is_not_updated(dut: Any) -> None:
     cold = await _lookup_word(dut, PC_A, hist)
     await _train(dut, cold, 0, taken=True, mispredicted=True)
     owner = await _lookup_word(dut, PC_A, hist)
+    assert owner["hit1"] and owner["hit2"]
 
-    # A saved lookup naming the same T1 entry with another branch's tag.
+    # A saved lookup naming the same T2 provider with another branch's tag
+    # updates neither T2 nor alternate T1.
     stranger = dict(owner)
-    stranger["tag1"] = owner["tag1"] ^ 1
+    stranger["tag2"] = owner["tag2"] ^ 1
     for _ in range(2):
         await _train(dut, stranger, 0, taken=False, mispredicted=False)
 
     result = await _lookup_word(dut, PC_A, hist)
-    assert result["hit1"] and result["taken"]
+    assert result["hit1"] and result["hit2"]
+    assert result["taken"] and result["alt_tagged_taken"]
 
 
 def _poke(
@@ -399,6 +418,12 @@ def _peek_useful(dut: Any, table: int, bank: int, index: int) -> int:
     return (
         int(dut.gen_bank[bank].gen_table[table - 1].u_lookup_copy.ram[index].value) & 3
     )
+
+
+def _peek_ctr(dut: Any, table: int, bank: int, index: int) -> int:
+    return (
+        int(dut.gen_bank[bank].gen_table[table - 1].u_lookup_copy.ram[index].value) >> 2
+    ) & 7
 
 
 @cocotb.test()
@@ -432,11 +457,88 @@ async def test_useful_entries_block_allocation_until_they_count_down(dut: Any) -
     ]
     assert not (await _lookup_word(dut, PC_A, hist))["hit1"]
 
-    # The next allocates in T2, the shortest table no longer useful; T1 keeps its entry.
+    # The next allocates in T2 and T3, the two shortest tables no longer useful;
+    # T1 keeps its useful entry and T4 stays unallocated.
     await _train(dut, cold, 0, taken=True, mispredicted=True)
     after = await _lookup_word(dut, PC_A, hist)
-    assert not after["hit1"] and after["hit2"] and after["taken"]
+    assert not after["hit1"] and after["hit2"] and after["hit3"] and not after["hit4"]
+    assert after["taken"]
     assert _peek_useful(dut, 1, 0, keys["index1"]) == 1
+
+
+@cocotb.test()
+async def test_dual_allocation_skips_useful_and_caps_at_alloc_max(dut: Any) -> None:
+    """Allocation skips useful tables, caps at ALLOC_MAX, and only decays on zero allocs."""
+    await _setup_test(dut)
+    hist = _fresh_hist(dut, PC_A)
+    keys = _expected_keys(_word(PC_A), hist)
+
+    # T2 is useful and owned by another branch; T1, T3, T4 are free.
+    _poke(dut, 2, 0, keys["index2"], tag=keys["tag2"] ^ 1, ctr=4, useful=2)
+    cold = await _lookup_word(dut, PC_A, hist)
+    assert not any(cold[f"hit{n}"] for n in TABLES)
+
+    # Mispredict allocates T1 and T3 (skipping useful T2, leaving T4 free),
+    # and does NOT decrement T2's usefulness because allocation succeeded.
+    await _train(dut, cold, 0, taken=True, mispredicted=True)
+    after = await _lookup_word(dut, PC_A, hist)
+    assert after["hit1"] and not after["hit2"] and after["hit3"] and not after["hit4"]
+    assert after["taken"] and after["alt_tagged"] and after["alt_tagged_taken"]
+    assert _peek_useful(dut, 2, 0, keys["index2"]) == 2
+
+    # When only one candidate is free (T4), only T4 allocates and useful T1..T3 stay intact.
+    hist2 = _fresh_hist(dut, PC_B)
+    keys2 = _expected_keys(_word(PC_B), hist2)
+    for n in (1, 2, 3):
+        _poke(dut, n, 1, keys2[f"index{n}"], tag=keys2[f"tag{n}"] ^ 1, ctr=4, useful=1)
+    cold2 = await _lookup_word(dut, PC_B, hist2)
+    await _train(dut, cold2, 1, taken=False, mispredicted=True)
+    after2 = await _lookup_word(dut, PC_B, hist2)
+    assert not after2["hit1"] and not after2["hit2"] and not after2["hit3"]
+    assert after2["hit4"] and not after2["taken"]
+    assert [_peek_useful(dut, n, 1, keys2[f"index{n}"]) for n in (1, 2, 3)] == [1, 1, 1]
+
+
+@cocotb.test()
+async def test_weak_unuseful_provider_updates_owned_alt_counter_only(dut: Any) -> None:
+    """Weak u=0 provider steps owned alternate counter without changing its usefulness."""
+    await _setup_test(dut)
+    hist = _fresh_hist(dut, PC_A)
+    keys = _expected_keys(_word(PC_A), hist)
+
+    # Plant T1 (ctr=4, u=2), T2 (ctr=4, u=2), T3 (ctr=4, u=0). T3 provides, T2 is alt.
+    _poke(dut, 1, 0, keys["index1"], tag=keys["tag1"], ctr=4, useful=2)
+    _poke(dut, 2, 0, keys["index2"], tag=keys["tag2"], ctr=4, useful=2)
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=4, useful=0)
+    saved = await _lookup_word(dut, PC_A, hist)
+    assert saved["hit1"] and saved["hit2"] and saved["hit3"] and not saved["hit4"]
+
+    # Weak u=0 provider T3 updates T3 and alternate T2 (not T1), keeping T2.useful=2.
+    await _train(dut, saved, 0, taken=False, mispredicted=True, alt_taken=True)
+    assert _peek_ctr(dut, 3, 0, keys["index3"]) == 3
+    assert _peek_ctr(dut, 2, 0, keys["index2"]) == 3
+    assert _peek_useful(dut, 2, 0, keys["index2"]) == 2
+    assert _peek_ctr(dut, 1, 0, keys["index1"]) == 4
+
+    # If provider T3 has u>0 (even with weak ctr=3), alternate T2 is untouched.
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=3, useful=1)
+    await _train(dut, saved, 0, taken=True, mispredicted=False, alt_taken=False)
+    assert _peek_ctr(dut, 3, 0, keys["index3"]) == 4
+    assert _peek_ctr(dut, 2, 0, keys["index2"]) == 3
+
+    # If provider T3 has strong ctr=5 (even with u=0), alternate T2 is untouched.
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=5, useful=0)
+    await _train(dut, saved, 0, taken=True, mispredicted=False, alt_taken=False)
+    assert _peek_ctr(dut, 3, 0, keys["index3"]) == 6
+    assert _peek_ctr(dut, 2, 0, keys["index2"]) == 3
+
+    # If alternate T2 was evicted (tag mismatch), weak u=0 provider T3 does not corrupt T2.
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=4, useful=0)
+    _poke(dut, 2, 0, keys["index2"], tag=keys["tag2"] ^ 1, ctr=6, useful=1)
+    await _train(dut, saved, 0, taken=False, mispredicted=False, alt_taken=True)
+    assert _peek_ctr(dut, 3, 0, keys["index3"]) == 3
+    assert _peek_ctr(dut, 2, 0, keys["index2"]) == 6
+    assert _peek_useful(dut, 2, 0, keys["index2"]) == 1
 
 
 @cocotb.test()
@@ -449,12 +551,14 @@ async def test_usefulness_counts_two_bits(dut: Any) -> None:
     cold = await _lookup_word(dut, PC_A, hist)
     await _train(dut, cold, 0, taken=True, mispredicted=True)
     entry = await _lookup_word(dut, PC_A, hist)
+    assert entry["hit1"] and entry["hit2"]
     for expected in (1, 2, 3, 3):
         await _train(dut, entry, 0, taken=True, mispredicted=False, alt_taken=False)
-        assert _peek_useful(dut, 1, 0, keys["index1"]) == expected
+        assert _peek_useful(dut, 2, 0, keys["index2"]) == expected
+        assert _peek_useful(dut, 1, 0, keys["index1"]) == 0
     # Wrong where the alternate was right: one step down.
     await _train(dut, entry, 0, taken=False, mispredicted=True, alt_taken=False)
-    assert _peek_useful(dut, 1, 0, keys["index1"]) == 2
+    assert _peek_useful(dut, 2, 0, keys["index2"]) == 2
 
 
 @cocotb.test()
@@ -486,21 +590,21 @@ async def test_back_to_back_trainings_of_one_entry_see_each_other(dut: Any) -> N
     hist = _fresh_hist(dut, PC_A)
 
     cold = await _lookup_word(dut, PC_A, hist)
-    # The first allocates weakly taken; the second, the next cycle, finds the
-    # new entry and strengthens it.
+    # The first allocates T1 and T2 weakly taken; the second, the next cycle,
+    # finds the new T2 provider and T1 alternate and strengthens both via forwarding.
     _drive_train(dut, cold, 0, taken=True, mispredicted=True)
     await _cycle(dut)
-    _drive_train(dut, {**cold, "hit1": 1}, 0, taken=True, mispredicted=False)
+    _drive_train(dut, {**cold, "hit1": 1, "hit2": 1}, 0, taken=True, mispredicted=False)
     await _cycle(dut)
     dut.i_train_valid.value = 0
     await _cycle(dut)
 
     # From 5, one not-taken outcome leaves the prediction taken.
     entry = await _lookup_word(dut, PC_A, hist)
-    assert entry["hit1"] and entry["taken"]
+    assert entry["hit1"] and entry["hit2"] and entry["taken"]
     await _train(dut, entry, 0, taken=False, mispredicted=False)
     after = await _lookup_word(dut, PC_A, hist)
-    assert after["hit1"] and after["taken"]
+    assert after["hit1"] and after["hit2"] and after["taken"]
 
 
 def _entry(*, valid: bool, tag: int, ctr: int, useful: int) -> int:
@@ -519,43 +623,43 @@ def _copies(dut: Any, table: int, bank: int, index: int) -> tuple[int, int]:
 
 @cocotb.test()
 async def test_lookup_only_t2_entry_is_replaced_by_its_first_training(dut: Any) -> None:
-    """A T2 entry that only the lookup copy holds stops providing after one training.
+    """A lookup-only higher entry stops providing after its first training.
 
     The copies power up with independent contents. Here the lookup copy alone
-    holds a not-taken T2 entry matching the branch, which overrides the
-    branch's taken T1 entry. Training writes the training copy's entry back,
-    so one misprediction later T1 provides and the copies agree.
+    holds a not-taken T4 entry matching the branch, which overrides the
+    branch's taken T1/T2 entries. Training writes the training copy's entry
+    back, so one misprediction later T2 provides and the copies agree.
     """
     await _setup_test(dut)
     hist = _fresh_hist(dut, PC_A)
 
     cold = await _lookup_word(dut, PC_A, hist)
     await _train(dut, cold, 0, taken=True, mispredicted=True)
-    t1 = await _lookup_word(dut, PC_A, hist)
-    assert t1["hit1"] and t1["taken"] and not t1["hit2"]
+    t12 = await _lookup_word(dut, PC_A, hist)
+    assert t12["hit1"] and t12["hit2"] and t12["taken"] and not t12["hit4"]
 
-    index2 = int(t1["index2"])
-    dut.gen_bank[0].gen_table[1].u_lookup_copy.ram[index2].value = _entry(
-        valid=True, tag=int(t1["tag2"]), ctr=CTR_WEAK_NOT_TAKEN, useful=0
+    index4 = int(t12["index4"])
+    dut.gen_bank[0].gen_table[3].u_lookup_copy.ram[index4].value = _entry(
+        valid=True, tag=int(t12["tag4"]), ctr=CTR_WEAK_NOT_TAKEN, useful=0
     )
     planted = await _lookup_word(dut, PC_A, hist)
-    assert planted["hit1"] and planted["hit2"]
+    assert planted["hit1"] and planted["hit2"] and planted["hit4"]
     assert not planted["taken"]
     assert planted["alt_tagged_taken"]
 
     await _train(dut, planted, 0, taken=True, mispredicted=True)
-    lookup_row, train_row = _copies(dut, 2, 0, index2)
+    lookup_row, train_row = _copies(dut, 4, 0, index4)
     assert lookup_row == train_row
     after = await _lookup_word(dut, PC_A, hist)
-    assert after["hit1"] and not after["hit2"] and after["taken"]
+    assert after["hit1"] and after["hit2"] and not after["hit4"] and after["taken"]
 
 
 @cocotb.test()
 async def test_lookup_only_t1_entry_is_replaced_and_t2_allocated(dut: Any) -> None:
     """A T1 entry that only the lookup copy holds is replaced by its training.
 
-    The misprediction it causes allocates T2 in the same training, so the
-    next lookup predicts the outcome, and the T1 copies agree.
+    The misprediction it causes allocates T2 and T3 in the same training, so
+    the next lookup predicts the outcome, and the T1 copies agree.
     """
     await _setup_test(dut)
     hist = _fresh_hist(dut, PC_A)
@@ -572,7 +676,7 @@ async def test_lookup_only_t1_entry_is_replaced_and_t2_allocated(dut: Any) -> No
     lookup_row, train_row = _copies(dut, 1, 0, index1)
     assert lookup_row == train_row
     after = await _lookup_word(dut, PC_A, hist)
-    assert not after["hit1"] and after["hit2"] and after["taken"]
+    assert not after["hit1"] and after["hit2"] and after["hit3"] and after["taken"]
 
 
 def _start_lookup(dut: Any, pc: int) -> Lookup:
@@ -588,8 +692,13 @@ def _start_lookup(dut: Any, pc: int) -> Lookup:
 
 
 def _scalar_model(dut: Any) -> ScalarTage:
-    """Return a scalar predictor with this build's key and power-up tables."""
-    return ScalarTage(bool(int(dut.HALFWORD_KEY.value)), predictor_row_reader(dut))
+    """Return a scalar predictor with this build's parameters and power-up tables."""
+    return ScalarTage(
+        bool(int(dut.HALFWORD_KEY.value)),
+        predictor_row_reader(dut),
+        alloc_max=int(dut.ALLOC_MAX.value),
+        update_alt_on_weak=bool(int(dut.UPDATE_ALT_ON_WEAK.value)),
+    )
 
 
 def _matches(lookup: Lookup) -> list[int]:
@@ -602,30 +711,32 @@ async def test_opposite_branches_of_one_word(dut: Any) -> None:
     """The halfword key keeps the entries of a word's two branches apart.
 
     The lower branch is taken and the upper one is not. Without the key, the
-    entry the upper branch allocates also provides for the lower one.
+    entries the upper branch allocates also provide for the lower one.
     """
     await _setup_test(dut)
     halfword_key = bool(int(dut.HALFWORD_KEY.value))
     hist = _fresh_hist(dut, PC_A)
     lower_pc, upper_pc = PC_A, PC_A + 2
 
-    # The lower branch's T1 entry becomes useful, so it cannot be replaced.
+    # The lower branch allocates T1 and T2, and its T2 provider becomes useful.
     await _lookup(dut, PC_A, hist)
     await _train(dut, _start_lookup(dut, lower_pc), 0, taken=True, mispredicted=True)
     await _lookup(dut, PC_A, hist)
     lower = _start_lookup(dut, lower_pc)
     upper = _start_lookup(dut, upper_pc)
-    assert _matches(lower) == [1] and lower["taken"]
-    assert _matches(upper) == ([] if halfword_key else [1])
+    assert _matches(lower) == [2, 1] and lower["taken"]
+    assert _matches(upper) == ([] if halfword_key else [2, 1])
     await _train(dut, lower, 0, taken=True, mispredicted=False, alt_taken=False)
 
+    # With HALFWORD_KEY=1, upper allocates T1 and T3 (skipping useful T2);
+    # without it, upper shares T2 as provider and allocates T3 and T4.
     await _train(dut, upper, 0, taken=False, mispredicted=True, alt_taken=True)
     await _lookup(dut, PC_A, hist)
     lower = _start_lookup(dut, lower_pc)
     upper = _start_lookup(dut, upper_pc)
-    assert _matches(upper) == ([2] if halfword_key else [2, 1])
+    assert _matches(upper) == ([3, 1] if halfword_key else [4, 3, 2, 1])
     assert not upper["taken"]
-    assert _matches(lower) == ([1] if halfword_key else [2, 1])
+    assert _matches(lower) == ([2] if halfword_key else [4, 3, 2, 1])
     assert lower["taken"] == halfword_key
 
 
@@ -737,11 +848,14 @@ async def test_training_matches_a_scalar_predictor(dut: Any) -> None:
             _drive_train(dut, saved, bank, **training)
             written = model.train(saved, bank, **training)
             request = (bank, saved, written)
-            for n, row in written.items():
+            for n in model.allocated_tables:
                 entry = (n, bank, int(saved[f"index{n}"]))
-                if n not in tables[:1] and row.tag == saved[f"tag{n}"]:
-                    allocated[entry] = start
-                    seen["allocated after a miss", half] += not tables
+                allocated[entry] = start
+                seen["allocated after a miss", half] += not tables
+            if len(model.allocated_tables) >= 2:
+                seen["dual allocation", half] += 1
+            if len(tables) > 1 and tables[1] in written:
+                seen["weak provider alt update", half] += 1
 
         await _cycle(dut)
         for start, lookup in zip(starts, expected, strict=True):
@@ -777,6 +891,8 @@ async def test_training_matches_a_scalar_predictor(dut: Any) -> None:
     for half in (0, 1):
         for event in (
             "allocated after a miss",
+            "dual allocation",
+            "weak provider alt update",
             "provided by its own entry",
             "lost provider",
         ):
