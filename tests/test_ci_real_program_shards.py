@@ -1748,14 +1748,23 @@ def test_cli_benches_are_never_collected_by_ordinary_ci(
 def test_native_benchmark_allowlist_has_zero_cocotb_watchers(
     real_program_shards: list[ProgramShard],
 ) -> None:
-    """Every frost-native allowlisted scalar benchmark has zero cocotb watchers."""
-    from native_benchmark_runner import NATIVE_SCALAR_TESTS
+    """Every frost-native allowlisted scalar and vector benchmark is watcher-free."""
+    from native_benchmark_runner import (
+        NATIVE_SCALAR_TESTS,
+        NATIVE_VECTOR_STRING_APP,
+        NATIVE_VECTOR_TESTS,
+        use_native_benchmark,
+    )
 
     assert len(NATIVE_SCALAR_TESTS) == 23
+    assert NATIVE_VECTOR_TESTS == frozenset({"vec_csr_order_test_v256"})
     cocotb_tests_dir = WORKFLOW.parents[2] / "verif" / "cocotb_tests"
     cocotb_sources = "\n".join(
         path.read_text(encoding="utf-8", errors="replace")
         for path in sorted(cocotb_tests_dir.rglob("*.py"))
+    )
+    real_program_source = (cocotb_tests_dir / "test_real_program.py").read_text(
+        encoding="utf-8", errors="replace"
     )
     forbidden_env_keys = frozenset(
         {
@@ -1783,7 +1792,8 @@ def test_native_benchmark_allowlist_has_zero_cocotb_watchers(
         for name in shard.selected
     }
 
-    for name in sorted(NATIVE_SCALAR_TESTS):
+    pure_uart_tests = NATIVE_SCALAR_TESTS | NATIVE_VECTOR_TESTS
+    for name in sorted(pure_uart_tests):
         assert name in TEST_REGISTRY, name
         cfg = TEST_REGISTRY[name]
         assert cfg.hdl_toplevel_module == "frost", name
@@ -1806,3 +1816,65 @@ def test_native_benchmark_allowlist_has_zero_cocotb_watchers(
         assert name not in cocotb_sources, (
             f"allowlisted native test {name} is referenced in verif/cocotb_tests/"
         )
+        assert use_native_benchmark(
+            name,
+            hdl_toplevel_module=cfg.hdl_toplevel_module,
+            python_test_module=cfg.python_test_module,
+            app_name=cfg.app_name,
+            verilator_extra_args=cfg.verilator_extra_args,
+            nic_mac_clocks=cfg.nic_mac_clocks,
+            env=env_map,
+        ), name
+
+    # All 1,338 vec_string_sweep CI cases validate strictly via pure-UART check_string_shard.
+    assert real_program_source.count('app_name == "vec_string_sweep"') == 1
+    assert real_program_source.count("vec_string_sweep") == 1
+    vector_string_tests = [
+        (part, width, part.test_name(width))
+        for part in STRING_SHARDS
+        for width in (128, 256, 512)
+    ]
+    assert len(vector_string_tests) == 1338
+    for part, width, name in vector_string_tests:
+        assert name in TEST_REGISTRY, name
+        cfg = TEST_REGISTRY[name]
+        assert cfg.hdl_toplevel_module == "frost", name
+        assert cfg.python_test_module == "cocotb_tests.test_real_program", name
+        assert cfg.app_name == NATIVE_VECTOR_STRING_APP, name
+        assert cfg.rerun_after_reset is False, name
+        assert cfg.nic_mac_clocks is False, name
+        assert name not in calibration_tests, name
+        assert name in cov0_programs, name
+        env_map = dict(cfg.extra_env)
+        assert env_map.get("FROST_STRING_SHARD") == part.name, (name, env_map)
+        assert env_map.get("VLEN") == str(width), (name, env_map)
+        assert env_map.get("FROST_VERILATOR_THREADS") == "1", (name, env_map)
+        assert not (set(env_map) & forbidden_env_keys), (name, env_map)
+        assert name not in cocotb_sources, name
+        assert use_native_benchmark(
+            name,
+            hdl_toplevel_module=cfg.hdl_toplevel_module,
+            python_test_module=cfg.python_test_module,
+            app_name=cfg.app_name,
+            verilator_extra_args=cfg.verilator_extra_args,
+            nic_mac_clocks=cfg.nic_mac_clocks,
+            env=env_map,
+        ), name
+
+    # Verify the full-sweep local vec_string_v* and bf16 legacy entries stay off native.
+    for excluded in (
+        "vec_string_v128",
+        "vec_string_v256",
+        "vec_string_v512",
+        "bf16_legacy_vec_csr_order_test_v256",
+    ):
+        cfg = TEST_REGISTRY[excluded]
+        assert not use_native_benchmark(
+            excluded,
+            hdl_toplevel_module=cfg.hdl_toplevel_module,
+            python_test_module=cfg.python_test_module,
+            app_name=cfg.app_name,
+            verilator_extra_args=cfg.verilator_extra_args,
+            nic_mac_clocks=cfg.nic_mac_clocks,
+            env=dict(cfg.extra_env),
+        ), excluded

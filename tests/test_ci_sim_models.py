@@ -127,21 +127,24 @@ def test_shared_models_match_the_consumers() -> None:
     assert consumers["test-riscv-tests"]["0"]["shared"] == covered
     assert consumers["test-riscv-benchmarks"]["0"]["shared"] == plain
     assert consumers["test-rvv"]["512"]["shared"] == ["rvv-512"]
-    # Each string job uses the same three single-threaded random-start models.
+    # Each string job uses the same three single-threaded random-start native models
+    # packed into one shared artifact bundle (rolling back to cocotb under =0).
     string_models = {
-        models.group(
-            {
-                "TOPLEVEL": "frost",
-                "FROST_RANDOM_START": "1",
-                "FROST_SIM_CXX": "clang++",
-                "FROST_VERILATOR_EXTRA_ARGS": f"-GVECTOR=1 -GVLEN={width}",
-            }
+        native_model_key(
+            native_model_spec(
+                {
+                    "FROST_VERILATOR_THREADS": "1",
+                    "FROST_NATIVE_CXX": "clang++",
+                    "FROST_VERILATOR_EXTRA_ARGS": f"-GVECTOR=1 -GVLEN={width}",
+                }
+            )
         )
         for width in (128, 256, 512)
     }
     for name in STRING_CI_NAMES:
         selection = consumers["test-verilator"][f"bram/Real Programs ({name})"]
         assert set(selection["shared"]) == string_models
+        assert len(selection["artifacts"]) == 1
         assert not selection["local"]
     assert len(consumers["test-testrig"]["1"]["shared"]) == 1
     assert len(consumers["test-testrig"]["1"]["local"]) == 1
