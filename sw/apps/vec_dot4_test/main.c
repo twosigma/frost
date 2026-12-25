@@ -482,10 +482,12 @@ static void state_rules(unsigned total)
     /* A dot takes mstatus.VS from Initial to Dirty. */
     __asm__ volatile("csrc mstatus, %0" : : "r"(VT_MSTATUS_VS));
     __asm__ volatile("csrs mstatus, %0" : : "r"(1ul << 9));
+    VT_EQ(VT_CSR_READ(mstatus) & VT_MSTATUS_VS, 1ul << 9, "initial vector state");
     ISSUE(VV(0x2c, 1));
     VT_EQ(VT_CSR_READ(mstatus) & VT_MSTATUS_VS, VT_MSTATUS_VS, "dirty vector state");
 
-    /* A dot neither clears nor needs vxsat. */
+    /* A dot neither sets nor clears vxsat. */
+    VT_EQ(VT_CSR_READ(vxsat), 0, "vxsat stays clear");
     VT_CSR_WRITE(vxsat, 1);
     ISSUE(VV(0x2c, 1));
     VT_EQ(VT_CSR_READ(vxsat), 1, "vxsat stays set");
@@ -547,6 +549,7 @@ int main(void)
         mask[i] = 0xa59bc639u;
     VT_CSR_WRITE(vxsat, 0);
     directed_values();
+    VT_EQ(VT_CSR_READ(vxsat), 0, "directed dots without saturation");
     state_rules(total);
     overlaps(VT_M1, total / 8);
     overlaps(VT_M4, total / 2);

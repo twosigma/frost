@@ -32,12 +32,17 @@ The image supplies clang, clang-format and clang-tidy 23.1.4, plus
 Verible 0.0-4296-g0f262651. The C/C++ format hook uses the image's
 clang-format binary.
 
-Cocotb models built through `tests/Makefile` compile with that `clang++`, and
-the [native runner](../hw/sim/native/README.md) compiles with `g++`, so a full
-CI run builds the design with both compilers. The standalone Ethernet harnesses
-under `tests/net10g/` keep their own `g++` Makefile. `FROST_SIM_CXX=g++` builds
-the `tests/Makefile` cocotb models with GCC (see
-[environment](../tests/README.md#environment-and-output)).
+Cocotb models built through `tests/Makefile` and the
+[native runner](../hw/sim/native/README.md) (`hw/sim/native/Makefile`) default
+to that `clang++`. In CI, `test-native` pins `FROST_NATIVE_CXX=g++` (and the
+standalone Ethernet harnesses under `tests/net10g/` keep their own `g++`
+Makefile), so a full CI run still builds the design with both compilers.
+`FROST_SIM_CXX=g++` builds the `tests/Makefile` cocotb models with GCC, and
+`FROST_NATIVE_CXX=g++` is the portable rollback to GCC for the native runner
+across `scripts/frost.py` and CI (for direct `make -C hw/sim/native`,
+command-line `CXX=g++` overrides an inherited `FROST_NATIVE_CXX`, while
+environment `CXX=g++` has lower precedence and is not forwarded by
+`scripts/frost.py`; see [environment](../tests/README.md#environment-and-output)).
 
 Formal checks use Z3 5.3.2 and Boolector 3.2.4. Boolector links Lingeling
 rel-1.0.0 and btor2tools 1.0.4 at the commits pinned in the Dockerfile.
@@ -176,7 +181,8 @@ the language lockfiles consistent. Some constraints that are easy to break:
   `/usr/local/bin/python3` for repository commands and keeps the
   distribution's Python for system tools.
 - Buildroot needs GNU `install`, and Clang builds, including the
-  `tests/Makefile` cocotb models, use the GCC installed in `/opt/gcc`.
+  `tests/Makefile` cocotb models and `hw/sim/native` builds, use the GCC
+  installed in `/opt/gcc`.
 - Yosys and SymbiYosys versions must stay compatible. The reorder-buffer proof
   uses Boolector's `btormc`. Boolector needs the Dockerfile's CMake policy
   setting, and Lingeling uses C17.

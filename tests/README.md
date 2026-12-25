@@ -4251,7 +4251,10 @@ faults on the same instruction. The interrupt program measures an empty
 instruction (`vl = 0`) to separate trampoline and timer-arming work from the
 vector body, recording completion before the return from S-mode. Short
 single-interrupt bodies arm at half of the measured vector body instead of a
-quarter.
+quarter. Multi-interrupt cases also measure the empty (`vl = 0`) M-mode
+trap-exit path from `mtimecmp` re-arming through `mret` and add that overhead
+to each re-armed interval so short bodies advance `vstart` between consecutive
+deliveries.
 `vec_debug_partial` also asserts JTAG `haltreq`
 mid-run on strided, indexed, segment, and fault-only-first loads and stores,
 checking `dpc`, `dcsr.cause`, `vstart`, `mstatus.VS`, prestart preservation,
@@ -6577,7 +6580,8 @@ settings to the tool directly, as in
 | `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` (the default) disables toggle coverage, `1` collects the default set, and `control` selects control signals. Both toggle sets build `frost` with `--public-flat-rw`. |
 | `FROST_COVERAGE_DIR` | Where each run writes its coverage file (default `tests/coverage`; a relative path starts at the repository root) |
 | `NUMBER_OF_CPU_CORES` | Parallel Verilator build jobs (default: every core; a seed sweep divides them among its workers) |
-| `FROST_SIM_CXX` | C++ compiler for `tests/Makefile` cocotb simulation models: one bare executable name or absolute path without spaces or shell metacharacters. Unset or empty selects `clang++` when it is on `PATH`, else `g++`. The [native runner](../hw/sim/native/README.md) and standalone `tests/net10g/` harnesses build with `g++` and do not read it. |
+| `FROST_SIM_CXX` | C++ compiler for `tests/Makefile` cocotb simulation models: one bare executable name or absolute path without spaces or shell metacharacters. Unset or empty selects `clang++` when it is on `PATH`, else `g++`. The [native runner](../hw/sim/native/README.md) reads `FROST_NATIVE_CXX` (or `CXX`) instead, and standalone `tests/net10g/` harnesses build with `g++`. |
+| `FROST_NATIVE_CXX` | C++ compiler for the [native runner](../hw/sim/native/README.md) (`hw/sim/native/Makefile`): one bare executable name or absolute path without spaces or shell metacharacters. Forwarded by `scripts/frost.py` (`FROST_NATIVE_CXX=g++` is the portable rollback). In direct `make` calls, command-line `CXX` overrides an inherited `FROST_NATIVE_CXX` unless a non-empty `FROST_NATIVE_CXX` is also passed on the command line; environment `CXX` applies only when `FROST_NATIVE_CXX` is unset or empty and is not forwarded by `scripts/frost.py`. When both are unset or empty, selects `clang++` if on `PATH`, else `g++`. |
 | `FROST_FULL_VISIBILITY=1` | Build `frost` with `--public-flat-rw` instead of `hw/sim/frost_cocotb_visibility.vlt` |
 | `FROST_VERILATOR_THREADS` | Verilator `--threads` count for selective-visibility `frost` builds without waveforms or coverage (default 1, capped at `NUMBER_OF_CPU_CORES` and Python's available CPU count). `WAVES=1`, `FROST_COVERAGE=1`, full visibility, and unit tops use one thread. |
 | `FROST_RETIRE_TRACE=1` | Enable `tests/retire_trace.log` from the reorder buffer in `frost` runs (default 0). Unit tops that include the reorder buffer enable its writer by default. |
@@ -6635,15 +6639,22 @@ Burst serialization, arbitration and backpressure can postpone transfers.
 
 ### Build products
 
-The image builds `tests/Makefile` cocotb models with `clang++` and the native
-runner with `g++`, so a full CI run compiles the design with both (the
-standalone `tests/net10g/` harnesses keep their own `g++` Makefile).
-`FROST_SIM_CXX=g++` builds the `tests/Makefile` cocotb models with GCC. CI takes
-the value from the workflow's `env`, which the planner, the model producers and
-every `tests/Makefile` consumer read, so one setting there moves all of them
-together with the model bundle keys and the simulation reuse keys.
-`test_run_cocotb.py` cleans a build made by the other compiler. A direct `make`
-does not, so run `make -C tests clean` after switching.
+The image defaults both `tests/Makefile` cocotb models and the native runner
+(`hw/sim/native/Makefile`) to `clang++`. In CI, `test-native` pins
+`FROST_NATIVE_CXX=g++` (and the standalone `tests/net10g/` harnesses keep their
+own `g++` Makefile), so a full CI run still compiles the design with both
+compilers. `FROST_SIM_CXX=g++` builds the `tests/Makefile` cocotb models with
+GCC, and `FROST_NATIVE_CXX=g++` is the portable rollback to GCC for the native
+runner across `scripts/frost.py` and CI (for direct `make -C hw/sim/native`,
+command-line `CXX=g++` overrides an inherited `FROST_NATIVE_CXX`, while
+environment `CXX=g++` has lower precedence and is not forwarded by
+`scripts/frost.py`). CI takes `FROST_SIM_CXX` and `FROST_NATIVE_CXX` from the workflow's `env`,
+which the planner, the model producers and every consumer read, so changing one
+setting there moves all of them together with the model bundle keys and the
+simulation reuse keys. `test_run_cocotb.py` cleans a build made by the other
+compiler (and `hw/sim/native/Makefile` cleans stale objects and precompiled
+headers when `.build-config` changes). A direct `make` in `tests/` does not, so
+run `make -C tests clean` after switching.
 
 Build products go to `tests/sim_build/`, and cocotb writes JUnit results to
 `tests/results.xml`. A `test_run_cocotb.py` run passes only if the simulator
@@ -7333,7 +7344,7 @@ initramfs validation logic with fixtures.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 78 jobs use 34 two-worker and 44 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 78 jobs use 71 two-worker and 7 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 44 jobs into a report |
