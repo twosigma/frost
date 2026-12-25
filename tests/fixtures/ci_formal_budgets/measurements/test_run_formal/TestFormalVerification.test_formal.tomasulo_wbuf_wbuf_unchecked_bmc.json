@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wbuf_wbuf_unchecked_bmc]": {
+    "seconds": 5939,
+    "source": "local-write-buffer-exclusion",
+    "memory_peak_bytes": 11053232538,
+    "memory_source": "local-write-buffer-exclusion-peaks",
+    "observations": [
+      {
+        "seconds": 2793,
+        "source": "local-write-buffer-exclusion"
+      }
+    ]
+  }
+}

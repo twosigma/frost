@@ -43,7 +43,7 @@ from ci_startup_plan import workflow_environment
 from ci_verilator import aperture_matrix, job_matrix
 from rvv_ci import matrix
 from test_native_sim import UNSEEDED_COCOTB_STRIP_ENV
-from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig
+from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig, CocotbRunner
 from test_rvv_ci import job_condition
 from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config, wfi
 from vector_string_shards import STRING_CI_NAMES
@@ -420,12 +420,18 @@ def test_runtime_inputs_and_build_modes(monkeypatch: pytest.MonkeyPatch) -> None
     for single_thread_override in (
         {"WAVES": "1"},
         {"FROST_COVERAGE": "1"},
+        {"FROST_COVERAGE": "1", "FROST_COVERAGE_TOGGLE": "1"},
         {"FROST_FULL_VISIBILITY": "1"},
         {"FROST_HANG_PROBE": "1"},
     ):
         assert models.settings(
             "frost", {**env, **single_thread_override, "FROST_VERILATOR_THREADS": "4"}
         ) == models.settings("frost", {**env, **single_thread_override})
+    # A coverage build with every signal is a model of its own.
+    covered = {**env, "FROST_COVERAGE": "1"}
+    assert models.settings("frost", covered) != models.settings(
+        "frost", {**covered, "FROST_FULL_VISIBILITY": "1"}
+    )
     unit_base = models.settings("cdb_arbiter", {})
     assert (
         models.settings(
@@ -1094,7 +1100,7 @@ def test_plan_and_job_keys_match_for_every_ci_job(
         )
     }
     seen: set[tuple[str, str]] = set()
-    checked_cases = 0
+    checked_cases = selective_coverage_cases = 0
     for job, label, runtime_cases in _workflow_runtime_cases(
         jobs, full=full, toggle=toggle, event=event, pa_width_sweep=pa_width_sweep
     ):
@@ -1123,33 +1129,62 @@ def test_plan_and_job_keys_match_for_every_ci_job(
                 assert key in selection["local"]
                 assert "FROST_SIM_IMPORT" not in run_env
             checked_cases += 1
+            if run_env.get("FROST_COVERAGE") == "1":
+                # Covered models run on one thread. A covered SoC model has
+                # every signal only for toggles or when its test asks for it.
+                top = test.hdl_toplevel_module
+                full_visibility = (
+                    top != "frost"
+                    or env.get("FROST_COVERAGE_TOGGLE") == "1"
+                    or dict(test.extra_env).get("FROST_FULL_VISIBILITY") == "1"
+                )
+                assert models.effective_verilator_threads(top, run_env) == 1
+                assert "--threads" not in run_env["FROST_VERILATOR_EXTRA_ARGS"]
+                assert (
+                    models.selective_visibility_enabled(top, run_env)
+                    is not full_visibility
+                )
+                selective_coverage_cases += not full_visibility
     assert seen == set(planned)
     assert bool(checked_cases) == (full or toggle)
+    assert bool(selective_coverage_cases) == full
 
     # Non-default visibility, retire-trace, hang-probe, or thread overrides
     # on a selective frost job must fail visibly as unplanned configurations.
+    # A coverage job uses one thread whatever FROST_VERILATOR_THREADS asks for.
     if full:
         arch_rows = workflow_jobs()["test-arch-compliance"]["strategy"]["matrix"][
             "include"
         ]
-        plain_idx = str(next(i for i, r in enumerate(arch_rows) if r["coverage"] == 0))
-        plain_selection = consumers["test-arch-compliance"][plain_idx]
-        (store / "selection.json").write_text(json.dumps(plain_selection))
-        models.selection.cache_clear()
-        base_env = {
-            "FROST_RANDOM_START_SEED": f"999-test-arch-compliance-{plain_idx}",
-            "FROST_COVERAGE": "0",
-            "FROST_VERILATOR_THREADS": "1",
-        }
-        models.select_model("frost", dict(base_env))
-        for override in (
-            {"FROST_FULL_VISIBILITY": "1"},
-            {"FROST_HANG_PROBE": "1"},
-            {"FROST_RETIRE_TRACE": "1"},
-            {"FROST_VERILATOR_THREADS": "2", "NUMBER_OF_CPU_CORES": "2"},
-        ):
-            with pytest.raises(ValueError, match="unplanned simulator configuration"):
+        threads = {"FROST_VERILATOR_THREADS": "2", "NUMBER_OF_CPU_CORES": "2"}
+        for coverage in (0, 1):
+            index = str(
+                next(i for i, r in enumerate(arch_rows) if r["coverage"] == coverage)
+            )
+            (store / "selection.json").write_text(
+                json.dumps(consumers["test-arch-compliance"][index])
+            )
+            models.selection.cache_clear()
+            base_env = {
+                "FROST_RANDOM_START_SEED": f"999-test-arch-compliance-{index}",
+                "FROST_COVERAGE": str(coverage),
+                "FROST_VERILATOR_THREADS": "1",
+            }
+            unplanned = [
+                {"FROST_FULL_VISIBILITY": "1"},
+                {"FROST_HANG_PROBE": "1"},
+                {"FROST_RETIRE_TRACE": "1"},
+                {"FROST_VERILATOR_EXTRA_ARGS": "--threads 2"},
+            ]
+            planned_overrides: list[dict[str, str]] = [{}]
+            (planned_overrides if coverage else unplanned).append(threads)
+            for override in planned_overrides:
                 models.select_model("frost", {**base_env, **override})
+            for override in unplanned:
+                with pytest.raises(
+                    ValueError, match="unplanned simulator configuration"
+                ):
+                    models.select_model("frost", {**base_env, **override})
     models.selection.cache_clear()
 
 
@@ -1183,6 +1218,11 @@ _MAKEFILE_BUILD_KNOB_PROBES: tuple[tuple[str, dict[str, str], dict[str, str]], .
         {"FROST_COVERAGE": "1", "FROST_COVERAGE_TOGGLE": "1"},
     ),
     ("FROST_FULL_VISIBILITY", {}, {"FROST_FULL_VISIBILITY": "1"}),
+    (
+        "FROST_FULL_VISIBILITY",
+        {"FROST_COVERAGE": "1"},
+        {"FROST_COVERAGE": "1", "FROST_FULL_VISIBILITY": "1"},
+    ),
     ("FROST_HANG_PROBE", {}, {"FROST_HANG_PROBE": "1"}),
     ("FROST_RETIRE_TRACE", {}, {"FROST_RETIRE_TRACE": "1"}),
     (
@@ -1226,10 +1266,10 @@ def _verilator_stub_args(tmp_path: Path) -> list[str]:
     return [f"VERILATOR_BIN_DIR={stub_dir}"]
 
 
-def _makefile_compile_command(
-    tmp_path: Path, env_overrides: dict[str, str], *, top: str = "frost"
-) -> dict:
-    """Return models.compile_command() for the Verilator line tests/Makefile emits."""
+def _makefile_dry_run(
+    tmp_path: Path, env_overrides: dict[str, str], top: str
+) -> tuple[str, str]:
+    """Return tests/Makefile's Verilator line and the visibility benches see."""
     build = tmp_path / "sim_build"
     build.mkdir(exist_ok=True)
     env = {
@@ -1264,7 +1304,10 @@ def _makefile_compile_command(
             f"TOPLEVEL={top}",
             f"SIM_BUILD={build}",
             *_verilator_stub_args(tmp_path),
+            # make runs a recipe line that starts with + even in a dry run.
+            "--eval=_visibility: ; +@echo visibility=$$FROST_SELECTIVE_VISIBILITY",
             f"{build}/Vtop.mk",
+            "_visibility",
             "-n",
         ],
         cwd=tmp_path,
@@ -1274,8 +1317,90 @@ def _makefile_compile_command(
         timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    line = next(raw for raw in result.stdout.splitlines() if " -cc --exe " in raw)
+    lines = result.stdout.splitlines()
+    exported = next(raw for raw in lines if raw.startswith("visibility="))
+    command = next(raw for raw in lines if " -cc --exe " in raw)
+    return command, exported.removeprefix("visibility=")
+
+
+def _makefile_compile_command(
+    tmp_path: Path, env_overrides: dict[str, str], *, top: str = "frost"
+) -> dict:
+    """Return models.compile_command() for the Verilator line tests/Makefile emits."""
+    line, _ = _makefile_dry_run(tmp_path, env_overrides, top)
     return models.compile_command(shlex.split(line), "")
+
+
+@pytest.mark.parametrize(
+    ("top", "mode", "selective", "threaded"),
+    [
+        ("frost", {}, True, True),
+        # The toggle setting counts only in a coverage build.
+        ("frost", {"FROST_COVERAGE_TOGGLE": "1"}, True, True),
+        ("frost", {"FROST_COVERAGE": "1"}, True, False),
+        (
+            "frost",
+            {"FROST_COVERAGE": "1", "FROST_COVERAGE_TOGGLE": "1"},
+            False,
+            False,
+        ),
+        (
+            "frost",
+            {"FROST_COVERAGE": "1", "FROST_COVERAGE_TOGGLE": "control"},
+            False,
+            False,
+        ),
+        ("frost", {"FROST_FULL_VISIBILITY": "1"}, False, False),
+        (
+            "frost",
+            {"FROST_COVERAGE": "1", "FROST_FULL_VISIBILITY": "1"},
+            False,
+            False,
+        ),
+        ("frost", {"FROST_HANG_PROBE": "hang.log"}, False, False),
+        ("frost", {"FROST_COVERAGE": "1", "FROST_HANG_PROBE": "1"}, False, False),
+        ("frost", {"WAVES": "1"}, True, False),
+        ("frost", {"WAVES": "1", "FROST_COVERAGE": "1"}, True, False),
+        ("cdb_arbiter", {}, False, False),
+        ("cdb_arbiter", {"FROST_COVERAGE": "1"}, False, False),
+    ],
+)
+def test_visibility_and_threads_agree_in_every_build_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    top: str,
+    mode: dict[str, str],
+    selective: bool,
+    threaded: bool,
+) -> None:
+    """The model plan, the runner and tests/Makefile make the same choices."""
+    env = {**mode, "FROST_VERILATOR_THREADS": "2", "NUMBER_OF_CPU_CORES": "2"}
+    threads = 2 if threaded and _available_cpu_count() > 1 else 1
+    assert models.selective_visibility_enabled(top, env) is selective
+    assert models.effective_verilator_threads(top, env) == threads
+    assert models.settings(top, env).get("FROST_VERILATOR_THREADS", "1") == str(threads)
+
+    for name in models.MAKEFILE_BUILD_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("FROST_COVERAGE_DIR", str(tmp_path / "coverage"))
+    runner = CocotbRunner("cocotb_tests.test_real_program", top)
+    benches_see = runner.setup_environment()["FROST_SELECTIVE_VISIBILITY"]
+    assert benches_see == str(int(selective))
+
+    if shutil.which("cocotb-config") is None:
+        pytest.skip("cocotb-config is not on PATH")
+    command, exported = _makefile_dry_run(tmp_path, env, top)
+    assert exported == benches_see
+    assert ("frost_cocotb_visibility.vlt" in command) is selective
+    assert ("-fico-change-detect" in command) is selective
+    assert ("--public-flat-rw" in command) is not selective
+    assert ("--threads 2 -Wno-UNOPTTHREADS" in command) is (threads == 2)
+    assert ("--threads" in command) is (threads == 2)
+    coverage = mode.get("FROST_COVERAGE") == "1"
+    assert ("--coverage-line" in command) is coverage
+    assert ("-fno-split" in command) is (selective and coverage)
 
 
 @pytest.mark.parametrize("top", ["cdb_arbiter", "axil_checker", "frost"])

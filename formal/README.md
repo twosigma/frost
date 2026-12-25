@@ -2495,9 +2495,10 @@ Grouped by area; `--list-targets` shows each target's tasks.
 
 ### Additional investigations outside CI
 
-The files under [investigations](investigations/) contain companion tasks
-that still need a completed run and a measured CI budget, or a review of a
-failing trace. Run them from `formal/`, the base for their `[files]` paths.
+The files under [investigations](investigations/) contain companion tasks,
+including completed local checks awaiting CI budgeting, searches that still
+need a completed run and a measured CI budget, and traces awaiting review.
+Run them from `formal/`, the base for their `[files]` paths.
 For example, from the repository root, run
 
 ```sh
@@ -2573,6 +2574,30 @@ with a parallel 64-bit read selector. The 64-bit path accepts the same
 requests through a 74-bit payload and checks its choice against the L1D.
 The endpoint and array interfaces support up to 56 physical address bits.
 
+Two local bounded-safety configurations use `abc bmc3 -g` with
+`aigsmt boolector` and pass without changing assertions, assumptions,
+covers, or frame depths:
+
+- [`rs_fold_delivery_bmc`](investigations/rs_fold_delivery.sby) checks
+  204 model assertions over frames 0–9 (7 `p_fold_*` deferred slot-two
+  delivery assertions plus both-slot delivery checks and the direct
+  pre-issue tag identity check at `reservation_station.sv:2973–2981`),
+  preserving the 9 source assumptions at `reservation_station.sv:6192–6209`
+  (reset, partial-flush dispatch suppression, capacity limits, and slot-1
+  intent; 10 ABC constraints including the generated clock constraint).
+  Because frame 0 resets the rows and slot 1 takes the lowest free row,
+  the two row-15 slot-1 fallback checks (`repair_slot1_target_q[15]` at
+  `reservation_station.sv:6222–6223` and `6229–6230`) can first become
+  enabled at frame 10, outside the 10-frame bound. A separate depth-12
+  `smtbmc boolector` witness run under the same 9 assumptions reached both
+  row-15 enables with matching fallback values at step 10.
+- [`service_live_bmc`](investigations/fp_forward_service_live.sby) checks
+  15 assertions over frames 0–47 with zero source assumptions (1 ABC
+  constraint for the generated clock constraint). `service_live_cover`
+  stays on `btor btormc` and remains open.
+
+Both tasks remain outside CI.
+
 Each row lists only tasks outside the runner. Keep the original proofs and
 bounds in place when promoting a companion into its registered target.
 
@@ -2616,6 +2641,19 @@ an unsupported element width. `drain_cover` retires the widening conversion,
 the narrowing conversion and the vector-vector multiply-add, and then finds
 the vector unit idle. `vec_pair_bf16` reaches a join with a packed dot and
 both read-aheads in one program.
+
+`investigations/coherence_grant_line_history.sby` passes `-D GRANT_LINE_PROOF`
+when reading `coherence_store_buffer.sv`, matching `coherence_grant_line_history.sby`
+and the store-buffer ports connected by `coherence_l1d.sv` under that macro.
+Its nine depth-160 tasks remain outside CI and open after that compilation fix.
+
+`investigations/coherence_grant_stall.sby:stall_bmc` runs `btor btormc` after
+`techmap`, `opt -fast -keepdc`, and `setundef -undriven -anyseq` (matching
+`coherence_grant_history.sby`), passing depth 49 (`k = 0..48`) with 10
+assertions, 67 `$assume` cells (68 BTOR constraints), and 0 covers in 249 s;
+depth 49 clears the one-cycle `async2sync` registration boundary so
+`p_go_schedule_drain` and `p_go_schedule_complete` (`f_go_cycle_q == 46` at
+`k = 47`) are checked at `k = 48`. It remains outside CI.
 
 ### Fetch and branch prediction
 
@@ -3089,20 +3127,23 @@ result reaches the CDB at step 7. Its 2,400-second process
 allowance exceeds eleven times the measured 207-second mapped search.
 
 For `tomasulo_wbuf`, the concrete `bmc` keeps the full output interface.
-The five abstract tasks clear the output port flags before flattening so
-cleanup can discard logic that feeds only unobserved outputs. The two
+The six abstract tasks clear the output port flags before flattening so
+cleanup can discard logic that feeds only unobserved outputs. The three
 ABC checks map the logic to gates. The three BTOR searches keep word-level
 operations and hide internal wire names before cleanup. This prevents
 partly unused buses from aliasing live inputs in the witness map during
-Yosys replay. After preparation `bmc` checks that 63 assumptions remain and
-the abstract tasks check for 64. The runner and SBY enforce the same limits.
+Yosys replay. After preparation `bmc` and `cover` check that 63 assumptions
+remain and the abstract tasks check for 64. The runner and SBY enforce the
+same limits.
 
 | Task | Depth | Assertions | Covers | Allowance (s) |
 | --- | ---: | ---: | ---: | ---: |
 | `bmc` | 4 | 796 | 21 | 2,400 |
-| `wbuf_bmc` | 12 | 13 | 0 | 6,000 |
+| `cover` | 4 | 0 | 9 | 2,400 |
+| `wbuf_bmc` | 12 | 13 | 0 | 14,340 |
+| `wbuf_unchecked_bmc` | 12 | 2 | 0 | 13,080 |
 | `drain_bmc` | 16 | 2 | 0 | 2,400 |
-| `wbuf_cover` | 12 | 0 | 3 | 3,600 |
+| `wbuf_cover` | 12 | 0 | 4 | 3,600 |
 | `wbuf_cover_l0` | 14 | 0 | 2 | 3,300 |
 | `wbuf_cover_drain` | 16 | 0 | 4 | 2,400 |
 
@@ -3160,7 +3201,14 @@ The scalar wrapper runs with translation off. These bounded checks differ
 from the full coherent `cpu_ooo` configuration in several ways.
 
 - `bmc` checks the wrapper and station assertions to depth 4 with the default
-  128-entry L0. The other tasks abstract arithmetic units and use eight L0
+  128-entry L0. It skips the solver's separate query on whether the
+  assumptions can hold together. At step 3 that query has taken 13 seconds in
+  one version of the design and 1,400 seconds in another. `cover` answers the
+  question on the same build. Each of its nine goals needs a trace that
+  satisfies every assumption through step 3. They are a commit, a commit to
+  the FP register file, three commits to the tracked integer register, a
+  completion beside a dispatch, two flushes and a checkpoint restore.
+- The other tasks abstract arithmetic units and use eight L0
   entries. The LQ, SQ and buffer still hash `PA[5:3] ^ PA[8:6]`, but the L0
   uses one RAM bank. The 512-entry configuration uses eight banks and folds
   in `PA[14:12]`. All eight entries in the small cache share one block
@@ -3190,6 +3238,16 @@ A buffer forward must carry the latest byte. If the buffer absorbs that
 byte on the probe edge, even an older entry covering the whole load cannot
 forward. An SQ match retains priority.
 
+`wbuf_unchecked_bmc` checks loads that skip the store check. Such a load does
+not read the byte's dword while the two values differ, and the response to its
+read does not fill the L0 with that dword while they differ. The model differs
+from `wbuf_bmc` in two ways. The operand values that dispatch reads from the
+ROB are free, which allows every behavior of the full model and more, and
+removes six copies of the ROB's value RAM. The branch update port is idle, so
+every load and store completes through its station. Frame 11, the last one, is
+the first in which a load could read a beat that only the buffer holds: with
+the buffer's sets and veto tied low, the read assertion fails there.
+
 Each drain beat requires prior L1D credit and drives the L0 store port with
 its address, block flag, hash and update permission. Outside a coherent cut
 hold, a plain drain beat has update permission exactly when it is
@@ -3218,16 +3276,16 @@ zero. The deadline holds until the buffer has credit and no load or write
 blocks it. A lone open plain entry must also wait for its deadline unless
 age or demand forces a drain.
 
-Both tasks use ABC `bmc3`. The deferred L0 check previously took
-1,199.563 seconds with CaDiCaL. The 6,000-second allowance also covers
-the longer 2,283.36-second forwarding run. The deeper progress check
-uses Glucose. The three BTOR cover searches keep word-level
-operations. For `wbuf_cover_l0`, Yosys propagates the existing
-translation-off assumption before the search.
+All three tasks use ABC `bmc3`. The deferred L0 check previously took
+1,199.563 seconds with CaDiCaL. The allowances of `wbuf_bmc` and
+`wbuf_unchecked_bmc` are at least 2.2 times their slowest recorded runs.
+The deeper progress check uses Glucose. The three BTOR cover searches
+keep word-level operations. For `wbuf_cover_l0`, Yosys propagates the
+existing translation-off assumption before the search.
 
 | Cover task | Depth | Scenarios |
 | --- | ---: | --- |
-| `wbuf_cover` | 12 | A stale load probe, a buffer forward and a stale L0 hit for a retired load allowed by the free branch update |
+| `wbuf_cover` | 12 | A stale load probe, a buffer forward, a stale L0 hit for a retired load allowed by the free branch update and a read of another dword without a store check while the byte is stale |
 | `wbuf_cover_l0` | 14 | L0 hits beside and after a drain |
 | `wbuf_cover_drain` | 16 | SQ pass-through, an empty buffer after a drain and actual drains at both deadlines with credit also available one cycle earlier |
 
@@ -3247,9 +3305,9 @@ buffered byte. Two of the three assumptions are the staged address class that
 
 `bmc` (depth 8) searches the two fill assertions from reset and `cover`
 (depth 10) reaches a vetoed response beside an undrained entry, a vetoed
-response after the buffer emptied, a fill of a cached beat and a fill of an
-uncached beat. These tasks replace the SQ by its registered cached flag,
-which `prove` asserts.
+response when the buffer held no byte in the cycle before, a fill of a cached
+beat and a fill of an uncached beat. These tasks replace the SQ by its
+registered cached flag, which `prove` asserts.
 
 #### Slot-two memory forwarding scope and trigger witnesses
 
@@ -3417,7 +3475,8 @@ to check the cluster's four sources at the home interface. Its
 | `lq_alloc_mask` | The parallel first and second allocation masks equal the reference search and capacity checks at depths 4, 8, and 16 |
 | `lq_cached_flags` | Cached-slot invalidation and LR-suppression next state equals the reference priority equations |
 | `lq_cached_hold` | Cached-slot hold next state equals the reference reduction over the full slot mask |
-| `lq_sq_exclusion` | Unbounded induction for an arbitrary LQ/SQ pair. The dependency lasts through continuous slot validity. A registered miss on a one-hot lookup requires a plain integer load and excludes every tracked unknown or equal beat. Independent virtual addresses and physical page numbers check disjoint byte ranges for single-beat accesses, including Sv39 aliases. The core queue checks the selected load's size, sign control, alignment, memory class and byte exclusion at capture. Covers exercise an alias conflict, a disjoint cached beat on the same physical page and slot reuse. The wrapper independently checks live stores by commit and ROB age in simulation |
+| `lq_sq_exclusion` | Unbounded induction for an arbitrary LQ/SQ pair. The dependency lasts through continuous slot validity. A registered miss on a one-hot lookup requires a plain integer load and excludes every tracked unknown or equal beat. Independent virtual addresses and physical page numbers check disjoint byte ranges for single-beat accesses, including Sv39 aliases. The lookup in the write buffer's sets is checked against one buffered dword with its own virtual address and physical page: a load that passes both lookups does not overlap a dword that the sets name or the veto covers. The core queue checks the selected load's size, sign control, alignment, memory class and byte exclusion at capture. Covers exercise an alias conflict, a disjoint cached beat on the same physical page, slot reuse, a buffered alias, a buffered beat at the same offset of another frame and a load that passes beside a buffered beat. The wrapper independently checks live stores by commit and ROB age, and buffered stores by address, in simulation |
+| `lq_sq_commit_window` | Two stores and two loads in the first two dwords (bytes 0 to 15) of one 32-byte sector, on the production load queue (two entries, eight L0 entries), store queue (two entries) and write buffer (two entries, one gathering cycle), joined as the wrapper joins them. The ROB head passes a retiring store one cycle before the store's registered commit reaches the queues. Access sizes, the dword, naturally aligned offsets, data, load issue, retirement of one or two operations and every memory latency are free, with no assumptions; dispatch and store issue are fixed. Each load returns the bytes program order gives it, checked through one byte of the two dwords whose dword and lane are symbolic, including when its probe, read, verdict or forwarded value meets the commit cycle and when a kept read stays in flight while the store drains. The handoff of each store is checked at the load queue's exclusion inputs: from the first cycle in which a load's address can arrive until the cycle that pushes the checked byte into an L1D record, its store's beat is named by an SQ slot, by both of the buffer's sets or by the buffer's veto. Both loads follow the stores (`bmc`, 17 frames), or the first load precedes them and warms the L0 (`bmc_warm`, 18 frames). The `_direct_drain` tasks send stores to the L1D without the write buffer, for 16 and 18 frames. Covers at the same depths reach a probe beside a commit on the first port, on both ports and (warm) on the second port alone, reads kept in and after the commit cycle, a value forwarded in and after it, and (loads after the stores) a kept read answered after the stored byte has been written to the L1D, followed by a load of that byte. With the buffer they also reach a load whose address arrives while only the buffer's sets name the store and, with both loads after the stores, one that then reads the other dword without ever probing and before the store drains, and on the direct route a push whose store an SQ slot still names. The L1D is a model with two store records and free read data outside the checked byte, so `coherence_store_boundary` covers the production L1D. Flushes, faults, atomics, uncached accesses and the other two dwords of the sector are outside this program |
 | `lq_capacity` | The full and full-for-two flags equal comparisons of the entry count |
 | `lq_l0_cache` | The L0 cache at 128 and 256 entries: MMIO never hits, a hit needs a valid matching tag, an admitted fill then hits with its data, byte-enabled store updates replace exactly the selected bytes and preserve the others, and flush/DMA invalidation clears entries. Store updates take priority over fills; AMO/DMA invalidation overrides them. The balanced store/AMO tag comparisons and preselected update-invalidation predicates equal their direct reference expressions. `bmc`/`bmc_256` check 8 cycles from reset, `prove`/`prove_256` prove all 22 assertions unboundedly by k-induction, and `cover`/`cover_256` run to depth 12 covering fill-hit, partial-store hit, post-reset non-empty flush, DMA lookup suppression, and store and AMO invalidation reachability. With the deferred store write (`*_defer` tasks) each registered verdict matches the entry the launch edge left: nothing means the dword is absent, a partial update means it is present, and a clear leaves it absent; a pending store's dword never hits. |
 | `lq_l0_lookup` | Valid-bit selection and permission equal direct indexed lookup for arbitrary valid bits, index and invalidation inputs at 8, 16, 32, 128, 256 and 512 entries. Portable and primitive (LUT6 with MUXF7, MUXF8 and MUXF9) implementations are proved without state or assumptions |
@@ -3470,9 +3529,10 @@ to check the cluster's four sources at the home interface. Its
 | `sq_repair_mmio` | The own-answer repair's two MMIO flags, formed beside their adders, equal MMIO classification of the full base-plus-immediate sum, including overflow |
 | `store_queue` | Live-count consistency, write prerequisites (committed, address and data valid), in-flight bounds (up to two overlapping cached plain writes, never shared with uncached, SC, `cbo.zero`, Zicbom or MMIO writes), the `o_coherent_write_more` and `o_coherent_next_same` hints, forwarding (including an independent capture-time reference checking that `u_sq_data_fwd` delivers the pre-edge winning payload and byte shift on the consume cycle), and that committed stores survive a partial flush. A cached cbo.zero entry leaves as one write at its block base, marked for the L1D and for a block-wide L0 invalidation, and that write completes it. An uncached entry's beat count belongs to the drain cursor's unsent zero entry; each zero beat writes eight zero bytes with every strobe inside the entry's block, and only the eighth beat completes the entry. A Zicbom entry supplies its underlying physical DDR address to load forwarding and the vector range check. The native frontend check verifies an independent address predicate and enable for each store-queue slot. It issues no scalar data beat; it is released only as the committed drain cursor when not vector-held over its 64-byte block, with no write in flight or on the bus and no sent entry left, and frees on the next cycle; covers reach overlapping cached writes, a Zicbom entry freeing and a flush or inval block pulse. Formal builds of `store_queue` use a linear forwarding selector in place of the shipped fixed-priority newest pick; `sq_forwarding_unit:tree_equiv` proves the shipped pick equivalent to that linear selector through `read_slang`. Assumes, among other input rules, no allocation while the post-flush tail pullback is pending or while the registered full flags are set (which `dispatch_admission` proves of dispatch), and no combinational commit pulse during a flush. `bmc_trusted` and `cover_trusted` build the queue as the core does (`TRUST_DISPATCH_VALID`, `CACHE_NORMAL_MEMORY`, `PRECISE_UNCACHED`, `CMO_HOME`): allocation relies on dispatch for room, and the proof checks that the registered full flags never understate the live window and that the trusted enables equal the room-checked ones; a cover reaches a precise uncached store's completion. For precise uncached stores they assume the core's rule from a launch until the queue reports completion: the ROB head tag and the device shield stay, no full flush arrives, no partial flush kills the store, and an SC with a success permit or in flight is never discarded as failed. The queue's simulation checks `p_uncached_head_holds`, `p_uncached_shield_holds`, `p_uncached_no_flush`, `p_uncached_not_killed` and `p_sc_discard_not_permitted` check the same rule on its inputs in the core. `bmc`, `bmc_trusted`, `bmc_cover`, and `bmc_trusted_cover` run 14 cycles (steps 0–13), with `bmc` and `bmc_trusted` using `abc bmc3` and `-keepdc` memory mapping, while `cover` and `cover_trusted` retain their 20-cycle cover depth; the 31 covers reach a full queue, a partial flush meeting committed entries in slots 14 and 15, a fully dead window (`cover_dead_window_collapse_antecedent`), and a wrapped forwarding winner inside the 14-cycle BMC bound |
 | `store_wbuf` | Committed-store retention and per-byte drain order, newest-value forwarding, a matching load during absorption, pending coverage, drain credit and completion ownership. `bmc` checks depth 14 with ABC `bmc3`. For depth 20, `bmc_deep` uses ABC `dc2` and the CaDiCaL backend of `bmc3` on the same model. The 23 assertions use one symbolic byte and an independent count of router writes awaiting in-order completion. The environment assumes SQ credit, allows arbitrary response delay after launch and excludes pass-through writes. The 11 scenarios in `cover` (depth 24) include two unanswered writes, simultaneous completion and refill, a late final response and an SQ cursor overriding gathering and load priority. `scan_bmc` checks one edge from any buffer state: the winning entry, match, forward, wait, forwarded bytes and `o_fill_veto` equal a byte-by-byte walk of the entries and the absorbed write (six assertions, no assumptions). `scan_cover` (depth 10) reaches a load that passes an undrained entry holding other bytes of its dword, an older entry forwarding past a younger one, a partial entry that makes the load wait, a forward beside an absorbed neighbor and a veto between a drain and its done. The `tomasulo_wrapper_wbuf` cocotb test covers integration, and the `tomasulo_wbuf` and `tomasulo_wbuf_fill` formal targets check the buffer composed in the wrapper. |
+| `store_wbuf_exclusion` | Unbounded induction for the beat sets and the veto that the LQ's exclusion check reads, with no assumption on any input. Whenever an entry holds a byte of a load's 8-byte beat, for any load address, both sets name the beat or the veto is high, except for a write absorbed in the last cycle, where the proof models the store's SQ slot (`lq_sq_commit_window` checks the handoff with the real SQ). The sets equal the entries' key values of the cycle before, for a symbolic key in each group, and differ from the current values only in the cycle after an absorbed write or after an entry frees. The veto equals a zero entry held in the last cycle. Covers start from reset and reach an allocation and a merge that adds a dword, both named only by the SQ, a zero block that the sets alone would miss, and a load allowed past a buffered store |
 | `store_wbuf_claim` | CI checks all 25 assertions with `claim_bmc_d8` and reaches all 13 covers with `claim_cover_d8` in the same eight frames (steps 0 through 7). The 24-frame `claim_cover` runs in CI. Its standalone `claim_bmc` is open at depth 24. A same-sector credit requires a nonzeroing write and the next drain it authorizes must remain in the last drained sector. Covers include a credit spanning a gap and adjacent drains to different sectors despite write-more. |
 | `store_queue_twin` | The write launch, write completion, in-flight special and sent-bit selects, and the same-sector claim's launch copy and final select, equal their portable forms at the module's default settings and at the CPU's (`TRUST_DISPATCH_VALID`, `PRECISE_UNCACHED`, `CACHE_NORMAL_MEMORY`). Both forms open undefined values, preserve matching compiled RAM initializers, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone (see Primitive twins; limits in `formal/store_queue_twin.sby`) |
-| `sq_forwarding_unit` | Store-queue forwarding unit against an independent ring-order scan from `i_sq_head_idx`, unbounded (`prove`, at 8 entries: at the core's 16 the base case does not finish within the task budget; `cover` runs at 16): older-store address-known flag, dword and 64-byte `cbo.zero` conflict detection, Zicbom load conflicts through both views of a DDR block, same-cycle dual commit snoops, Zicbom, `cbo.zero`, MMIO, and SC forwarding vetoes, full byte-lane coverage, and registered winner-index and store-offset payload selection. `tree_equiv` (`read_slang` with `SYNTHESIS` defined and `FORMAL` undefined on the shipped copy, unbounded, assuming only an initial reset with no input assumptions) proves the shipped `ifndef FORMAL` fixed-priority newest pick (the highest-index conflict below the ring head, else the highest-index conflict at or above it) equivalent to the `ifdef FORMAL` linear ring scan, at the core's `SqDepth`. In `prove`, assumes an initial reset, equal replicated probe-address copies, `sq_is_zero` set whenever `sq_is_cmo` is set, write-once forwarding RAM stability across the consume cycle (which `load_queue` and `store_queue` establish), and byte masks formed by a copy of `mem_strobe_for` |
+| `sq_forwarding_unit` | Store-queue forwarding unit against an independent ring-order scan from `i_sq_head_idx`, unbounded (`prove`, at 8 entries: at the core's 16 the base case does not finish within the task budget; `cover` runs at 16): older-store address-known flag, dword and 64-byte `cbo.zero` conflict detection, Zicbom load conflicts through both views of a DDR block, same-cycle dual commit snoops, Zicbom, `cbo.zero`, MMIO, and SC forwarding vetoes, full byte-lane coverage, and registered winner-index and store-offset payload selection. `tree_equiv` (`read_slang` with `SYNTHESIS` defined and `FORMAL` undefined on the shipped copy, unbounded, assuming only an initial reset with no input assumptions) proves the shipped `ifndef FORMAL` fixed-priority newest pick (the highest-index conflict below the ring head, else the highest-index conflict at or above it) equivalent to the `ifdef FORMAL` linear ring scan, at the core's `SqDepth`. Two further checks cover the cycle of a registered store commit without a premise on the ring order: a store named by either commit port ranks older than every load whatever the head reads, and a store the head has just passed ranks older than every live load whatever the commit ports read, given that the head advances by at most two and that the load entered the ROB before the head passed the store. In `prove`, assumes an initial reset, equal replicated probe-address copies, `sq_is_zero` set whenever `sq_is_cmo` is set, write-once forwarding RAM stability across the consume cycle (which `load_queue` and `store_queue` establish), and byte masks formed by a copy of `mem_strobe_for` |
 | `line_align` | Extract and place in `line_align` equal a byte-by-byte reference for arbitrary lines, data, offsets and byte counts, and a placed access reads back unchanged, for 32-byte lines with 8 data bytes (`bmc`), 64-byte lines (`bmc_64x8`) and 32 data bytes (`bmc_32x32`) |
 | `ma_engine` | The misaligned-access engine from reset with an arbitrary walker, register file and line client: registered request controls equal their issue-state decodes, no sector request before both parts pass their checks, the lower sector issued first and an upper one only for a split access, each identity issued once with a stable payload, every check recorded before a request, completion only after every response, a load's response error reported as a load access fault after every response, at most one completion or fault and one register write per access, a store's masks covering exactly its bytes, nothing completed, faulted or requested on the edge that samples a hart stop or receives a failed write, and a failed write or hart stop terminal from the next cycle. The 16-frame BMC and cover tasks assume starts only while idle and one response per issued identity, at least a cycle after its request. The unbounded proof checks the request controls against their issue-state decodes and verifies that a failed write sets `o_fatal_error` until reset, including on a simultaneous hart stop. A stop alone cannot set the flag. The proof assumes an initial reset and leaves every subsequent input free. The full profile tracks distinct split replies through fatal stop, checks the lowest failing load address, and requires a failed store to remain busy and report fatal. It witnesses an upper error before lower success, a distinct late reply in S_FATAL, and restart on the first idle edge after a fault. `ma_request_cover` and `cover` both exercise refusal and acceptance of the upper request at depth 16. |
 | `ma_pkg` | The misaligned-access checks in `ma_pkg` equal direct references for an arbitrary address, size and part verdicts: access size, misalignment, sector and page crossing (agreeing with `line_align`'s crossing flag), the upper part's first byte, which part's verdict decides, the cause and trap value, the loaded register value, the leaf permission rule, superpage PPN composition and the physical-range check |

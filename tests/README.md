@@ -2190,11 +2190,14 @@ shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
 `load_queue_writethrough` checks probe timing and returned values for
 independent aligned integer loads of all four widths. A warm DDR load
-hits one cycle after capture with a disjoint store and two cycles after
-capture with a buffer veto. A matching store forwards over the warm hit.
+hits one cycle after capture with disjoint stores in the SQ and the write
+buffer, and two cycles after capture with a buffer veto. A matching store in
+either place forwards over the warm hit.
 Cases include unknown
 stores, partial-key aliases, PBMT overrides, faults, misaligned loads,
-coherence and commit holds, and tag reuse after a flush.
+a coherence cut and tag reuse after a partial flush. Random queued and
+buffered beats, many one key bit from the load's, check the lookup. A waiting
+load keeps a saved miss when the buffer fills afterwards.
 `cpu_top_writethrough` maps two Sv39 pages to one DDR page. It checks
 forwarding across aliases and an immediate L0 hit on a disjoint beat.
 
@@ -2221,8 +2224,10 @@ Each AMO.W operation checks both word lanes, the write width, the preserved
 neighbor and the signed old value. LWU provides an unsigned control.
 
 `store_wbuf` checks merging, byte ordering and load forwarding while two
-drains can await delayed completions. Its two merge-rate benchmarks keep
-next-cycle acknowledgements for comparable drain counts.
+drains can await delayed completions. In every cycle it compares the beat
+sets and the veto for the load queue's exclusion check with its model. Its two
+merge-rate benchmarks keep next-cycle acknowledgements for comparable drain
+counts.
 `tomasulo_wrapper_wbuf` enables the post-commit buffer, deferred L0 store
 writes and probe-cycle launches. It checks load forwarding and retries
 with stale probe data, then holds a drain response across fences, atomics,
@@ -2230,7 +2235,10 @@ Zicbom, CBO.ZERO and MMIO stores. It also loads the word beside a buffered
 one, before and after the drain, and checks that the load neither waits nor
 leaves its old beat in the L0. The wrapper checks the store port's address,
 width, byte lanes and tag, and checks the full AMOADD.W write payload before
-acknowledging it.
+acknowledging it. Its exclusion tests move a load across the cycles in which
+an older store enters the buffer and check when the load may skip the store
+check. Two random programs, one through Sv39 aliases, compare every load and
+the final memory with program order.
 
 `l1d_lookup_cpu` also races plain cached stores that update or allocate L0
 dwords with coherent DMA writes to their 32-byte sector, started at a range
@@ -2405,15 +2413,19 @@ visibility file, requiring `public_flat_rw` for writes and rejecting unresolvabl
 f-string paths. The file uses one directive per exact module and variable pair.
 `public_flat_rw` covers both reads and writes. For shared modules the test follows
 direct `COCOTB_TOPLEVEL` comparisons when resolving module-level imports and test
-definitions.
+definitions. The test also requires one read-only constant for each package that
+declares both functions and constants, because a coverage build registers the
+points inside a package's functions only if the package has a public variable.
 A bench whose every registry configuration forces full VPI still
 requires valid RTL paths, but does not require selective visibility rules.
-Imported helpers continue to require those rules. Waveform (`WAVES=1`) runs keep
-selective VPI visibility and run single-threaded; coverage (`FROST_COVERAGE=1`), hang-probe
-(`FROST_HANG_PROBE`), `FROST_FULL_VISIBILITY=1`, and default unit-bench builds expose
+Imported helpers continue to require those rules. Waveform (`WAVES=1`) runs and
+line and branch coverage (`FROST_COVERAGE=1` with `FROST_COVERAGE_TOGGLE=0`) keep
+selective VPI visibility and run single-threaded; toggle coverage
+(`FROST_COVERAGE_TOGGLE=1` or `control`), hang-probe (`FROST_HANG_PROBE`),
+`FROST_FULL_VISIBILITY=1`, and default unit-bench builds expose
 every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
-non-waveform selective-visibility `frost` builds (default 1), capped at
+selective-visibility `frost` builds without waveforms or coverage (default 1), capped at
 `NUMBER_OF_CPU_CORES` and Python's available CPU count. That count honors
 `PYTHON_CPU_COUNT` when Python supports the override. Thread counts above 1
 are experimental. Because Verilator 5.054 emits 0-based `Verilated::mtaskId(0)`
@@ -3076,8 +3088,8 @@ simulations. Its value is a seed string; each run prints that string and the
 derived Verilator seed. Repeating the string reproduces the power-up draw
 for the same compiled design. Because Verilator's seeded initialization depends
 on the compiled variable set, `WAVES=1`, `FROST_HANG_PROBE`, `FROST_COVERAGE=1`,
-and `FROST_FULL_VISIBILITY=1` change the draw; reproduce a run with its exact
-model settings and `FROST_VERILATOR_THREADS`. The startup draw is independent
+`FROST_COVERAGE_TOGGLE`, and `FROST_FULL_VISIBILITY=1` change the draw; reproduce
+a run with its exact model settings and `FROST_VERILATOR_THREADS`. The startup draw is independent
 of DDR timing. To vary cocotb stimulus while keeping DDR fixed, set
 `FROST_DDR_MODEL_SEED` explicitly when using `--seed-sweep`.
 
@@ -3310,6 +3322,8 @@ drives an internal RTL signal, list it in `hw/sim/frost_cocotb_visibility.vlt`
 and run `pytest tests/test_frost_signal_visibility.py`. A bench that forces
 `FROST_FULL_VISIBILITY=1` in every registration needs no selective rules for its
 own file; the same check still validates its RTL paths and imported helpers.
+An RTL change that gives a package both functions and constants adds a
+`public_flat_rd` rule for one of the constants.
 
 #### Network block tests
 
@@ -6526,11 +6540,11 @@ settings to the tool directly, as in
 | `FROST_DDR_WATCHDOG` | AR no-progress limit in cycles (default 1024, 0 disables). Deliberate READY stalls, outstanding countdowns and response backpressure do not count. |
 | `WAVES=1` | Write FST waveforms to `tests/dump.fst` |
 | `FROST_COVERAGE=1` | Build with line and branch coverage and the cover points (see [Coverage](#coverage)) |
-| `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` disables toggle coverage, `1` collects the default set, and `control` selects control signals |
+| `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` (the default) disables toggle coverage, `1` collects the default set, and `control` selects control signals. Both toggle sets build `frost` with `--public-flat-rw`. |
 | `FROST_COVERAGE_DIR` | Where each run writes its coverage file (default `tests/coverage`; a relative path starts at the repository root) |
 | `NUMBER_OF_CPU_CORES` | Parallel Verilator build jobs (default: every core; a seed sweep divides them among its workers) |
 | `FROST_FULL_VISIBILITY=1` | Build `frost` with `--public-flat-rw` instead of `hw/sim/frost_cocotb_visibility.vlt` |
-| `FROST_VERILATOR_THREADS` | Verilator `--threads` count for non-waveform selective-visibility `frost` builds (default 1, capped at `NUMBER_OF_CPU_CORES` and Python's available CPU count). `WAVES=1`, full visibility, and unit tops use one thread. |
+| `FROST_VERILATOR_THREADS` | Verilator `--threads` count for selective-visibility `frost` builds without waveforms or coverage (default 1, capped at `NUMBER_OF_CPU_CORES` and Python's available CPU count). `WAVES=1`, `FROST_COVERAGE=1`, full visibility, and unit tops use one thread. |
 | `FROST_RETIRE_TRACE=1` | Enable `tests/retire_trace.log` from the reorder buffer in `frost` runs (default 0). Unit tops that include the reorder buffer enable its writer by default. |
 | `COCOTB_MAX_CYCLES` | Cycle budget per application run (default 500,000); some targets set their own |
 | `COCOTB_COREMARK_MAX_CYCLES` | CoreMark and CoreMark-PRO cycle budget (default 15,000,000; the registry sets 20,000,000 for `coremark_pro_loops`) |
@@ -6999,15 +7013,20 @@ input file once, even when the supplied paths overlap.
 ./scripts/frost.py run python3 tests/coverage_report.py merge tests/coverage --output all.dat
 ```
 
-Coverage builds expose every signal (`--public-flat-rw`) and run
-single-threaded, whereas plain `frost` builds expose only
-`hw/sim/frost_cocotb_visibility.vlt`. Coverage builds can take several times
-longer than plain builds, depending on the workload and host load. The full
-toggle set adds substantially more simulation overhead and can produce
-coverage files of hundreds of megabytes.
+Coverage builds run single-threaded. With `FROST_COVERAGE_TOGGLE=0`, a `frost`
+build exposes only the signals in `hw/sim/frost_cocotb_visibility.vlt`, as a
+plain build does, and keeps each `always` block whole (`-fno-split`). Toggle
+coverage and unit benches expose every signal (`--public-flat-rw`). Both kinds
+of `frost` build register the same line, branch, and user points. Between them,
+compare whether a point was hit, not its count, because each evaluates
+combinational logic on its own schedule. Splitting the blocks would also change
+which branches are counted before the logic settles at time zero.
 
+Coverage builds can take several times longer than plain builds, depending on
+the workload and host load. The full toggle set adds substantially more
+simulation overhead and can produce coverage files of hundreds of megabytes.
 With `FROST_COVERAGE_TOGGLE=control`, CoreMark simulates about a quarter
-slower than with `FROST_COVERAGE=1` alone.
+slower than with `FROST_COVERAGE=1 FROST_FULL_VISIBILITY=1`.
 
 ### Cover points
 
@@ -7269,7 +7288,7 @@ initramfs validation logic with fixtures.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 76 jobs use 34 two-worker and 42 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 78 jobs use 34 two-worker and 44 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 44 jobs into a report |
@@ -7730,7 +7749,7 @@ using the latest standard and coverage measurements for that bench.
 Clean standard and full coverage runs of `uart_rx_backpressure` took
 11.62 and 15.72 seconds. The same runs of `debug_slice_writer` took 13.15
 and 17.03 seconds. Their allowances are 35 seconds in G and 38 in A.
-The plan for A totals 9,801 seconds.
+The plan for A totals 9,814 seconds.
 
 Unit Tests H runs 41 benches with three workers. Under the 11.5 GB memory
 budget, `cpu_top_vector_store_routes` and `l0_cached_store_vector` each
@@ -7787,7 +7806,7 @@ full coverage measurements only.
 | `sdp_dist_ram_init_min` | 13.01 | 15.28 | 0.64 | 34 | 1.6 |
 | `sdp_dist_ram_init_wide` | 11.14 | 15.05 | 0.64 | 34 | 1.6 |
 
-Unit Tests I runs nineteen benches with three workers. Under the 11.5 GB memory
+Unit Tests I runs twenty benches with three workers. Under the 11.5 GB memory
 budget, the three large benches in the table below each reserve 10.5 GB or
 10.0 GB and run alone. Fifteen are small: `bram_ownership`, `x3_nic_gty_mac`,
 `vcu118_nic_gty_mac`, `if_stage_halfword_key`, `tage_predictor_halfword_key`,
@@ -7804,10 +7823,13 @@ allowance uses the same floor. `cpu_top_debug_vector` has clean standard runs
 only (its peak is the sampled container cgroup `memory.current`, which
 includes page cache), so its 469-second allowance stays provisional until a
 full coverage run replaces it. The ordinary and toggle plans each total
-8,786 seconds including setup and coverage uploads. The remaining
-bench, `cpu_top_mov_load_steer`, reserves the 8.1 GB `cpu_top` estimate, so one small
-bench can run beside it. Its 1,347-second allowance is 2.2 times its clean full
-coverage run.
+9,032 seconds including setup and coverage uploads. `cpu_top_mov_load_steer`
+reserves the 8.1 GB `cpu_top` estimate, so one small bench can run beside it.
+Its 1,347-second allowance is 2.2 times its clean full coverage run. The last
+of the twenty benches, `tomasulo_wrapper_wbuf`, has a 309-second allowance,
+reserves the 3.0 GB `tomasulo_wrapper` estimate and is planned beside
+`cpu_top_mov_load_steer`. It adds 246 seconds to the plan, which stays below
+the 9,818-second cap.
 
 The peaks of the two `_halfword_key` and the three `_cold_return` benches in the
 table are the largest sampled sums of resident memory over each bench's
@@ -7857,7 +7879,9 @@ cases. The expanded crypto transfer benches also record local clean-build
 measurements, with a 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases and clean coverage
 runs of `store_wbuf`, `tomasulo_wrapper_wbuf`, `cpu_top_writethrough` and the
-six back-end benches in Unit Tests C and E.
+six back-end benches in Unit Tests C and E. `store_wbuf`,
+`load_queue_writethrough` and `tomasulo_wrapper_wbuf` add 2.2 times the extra
+simulation time of their exclusion cases.
 The expanded `coherence_store_pressure` and `coherence_store_pressure_link1`
 take allowances of 185 and 168 seconds from their clean coverage measurements.
 Unit Tests A runs both store-pressure variants. `cpu_top_writethrough` uses a
@@ -7966,8 +7990,8 @@ with a stalled external DMA read reply and a partial write. It reuses both
 IDs and checks AXI across the clock crossing and DDR contents across reset.
 At boot it waits up to 16 SoC cycles for both the SoC and CPU resets to release.
 Job A runs the split-clock case with a 553-second allowance. Job E runs
-the probe-invalidation case with a 50-second allowance and takes
-`tomasulo_wrapper_wbuf` from Job A to keep the plan within budget.
+the probe-invalidation case with a 50-second allowance. Job I runs
+`tomasulo_wrapper_wbuf`, whose 309-second allowance would not fit in A or E.
 
 ### Reusing formal and synthesis results
 

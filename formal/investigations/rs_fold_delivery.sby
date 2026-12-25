@@ -3,11 +3,12 @@ rs_fold_delivery_bmc
 
 [options]
 rs_fold_delivery_bmc: mode bmc
+aigsmt boolector
 depth 10
 timeout 2400
 
 [engines]
-smtbmc boolector
+abc bmc3 -g
 
 [script]
 # PRETAG excludes the full component proof but retains the direct
