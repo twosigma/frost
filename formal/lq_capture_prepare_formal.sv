@@ -22,8 +22,8 @@ module lq_capture_prepare_formal #(
 );
   (* anyseq *) logic [3:0] i_pending;
   (* anyseq *) logic i_phase2, i_no_older_store, i_is_lr, i_is_amo, i_is_mmio;
-  (* anyseq *) logic i_is_cached, i_cacheable, i_at_head, i_admit, i_hold_valid;
-  (* anyseq *) logic i_sq_empty, i_sq_committed_empty, i_sq_commit_pending;
+  (* anyseq *) logic i_cacheable, i_at_head, i_admit, i_hold_valid;
+  (* anyseq *) logic i_sq_empty, i_sq_committed_empty;
   (* anyseq *) logic i_all_older_known, i_forward_match, i_can_forward;
   (* anyseq *) logic i_mem_busy, i_l0_allowed, i_cached_hold, i_flush_all, i_flush_en;
   (* anyseq *) logic i_address_fault, i_protected, i_cut_hold, i_sector_hold, i_older_amo;
@@ -68,9 +68,7 @@ module lq_capture_prepare_formal #(
   wire local_forward = Forward && need_probe && ordinary && i_all_older_known && i_can_forward;
   logic [1:0] data_class;
   always_comb begin
-    if (!i_phase2 || !i_protected || i_cut_hold || i_address_fault ||
-        (i_is_cached && i_sq_commit_pending))
-      data_class = Never;
+    if (!i_phase2 || !i_protected || i_cut_hold || i_address_fault) data_class = Never;
     else if (local_forward || (memory_ok && port_free)) data_class = Unheld;
     else if (memory_ok && local_hit) data_class = HitOnly;
     else data_class = Never;

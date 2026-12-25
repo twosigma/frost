@@ -1,0 +1,5 @@
+{
+  "local-write-buffer-exclusion-container": {
+    "description": "Registered runs in the pinned container on a busy shared host, up to four proofs at a time, with the write buffer's beat sets in the design. Elapsed runner seconds, to the nearest second."
+  }
+}

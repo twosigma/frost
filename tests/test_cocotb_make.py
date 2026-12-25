@@ -14,9 +14,12 @@
 
 """Exercise the real cocotb make rules with a tiny simulator stand-in."""
 
+import os
 from pathlib import Path
 import subprocess
 import sys
+
+import pytest
 
 
 def test_parallel_make_runs_simulator_with_existing_results(tmp_path: Path) -> None:
@@ -61,15 +64,15 @@ def test_parallel_make_runs_simulator_with_existing_results(tmp_path: Path) -> N
         ] * expected_runs
 
 
-def _make_command(root: Path, build: Path) -> list[str]:
-    """Return a make command for the cdb_arbiter bench, built in ``build``."""
+def _make_command(root: Path, build: Path, top: str = "cdb_arbiter") -> list[str]:
+    """Return a make command for a bench of ``top``, built in ``build``."""
     return [
         "make",
         "--no-print-directory",
         "-f",
         str(root / "tests/Makefile"),
         f"ROOT={root}",
-        "TOPLEVEL=cdb_arbiter",
+        f"TOPLEVEL={top}",
         f"SIM_BUILD={build}",
         "NUMBER_OF_CPU_CORES=3",
     ]
@@ -93,33 +96,68 @@ def test_model_compiles_with_parallel_jobs(tmp_path: Path) -> None:
     assert f"-C {build} -j3 -f Vtop.mk" in output
 
 
-def test_coverage_switches_reach_verilator_and_the_simulator(tmp_path: Path) -> None:
-    """FROST_COVERAGE flags the Verilator build and names the simulator's file."""
+def _verilator_for(top: str, tmp_path: Path) -> Path | str:
+    """Return a Verilator that can build ``top``.
+
+    A selective frost build needs Verilator 5.052 or newer. Hosts with an
+    older one use a stand-in, since these tests compile nothing.
+    """
+    probe = subprocess.run(
+        ["verilator", "-E", "-fico-change-detect", "/dev/null"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+    )
+    if top != "frost" or probe.returncode == 0:
+        return "verilator"
+    stub = tmp_path / "verilator_stub" / "verilator"
+    stub.parent.mkdir()
+    stub.write_text("#!/bin/sh\necho Verilator 5.054\n")
+    stub.chmod(0o755)
+    return stub
+
+
+@pytest.mark.parametrize("top", ["cdb_arbiter", "frost"])
+def test_coverage_switches_reach_verilator_and_the_simulator(
+    tmp_path: Path, top: str
+) -> None:
+    """FROST_COVERAGE flags the Verilator build and names the simulator's file.
+
+    Line, branch and user coverage keeps the selective visibility of frost,
+    toggle coverage exposes every signal, and the benches see which one ran.
+    """
     root = Path(__file__).resolve().parents[1]
     build = tmp_path / "sim_build"
     build.mkdir()
-    make = _make_command(root, build)
+    verilator = _verilator_for(top, tmp_path)
+    make = _make_command(root, build, top)
+    if isinstance(verilator, Path):
+        make.append(f"VERILATOR_BIN_DIR={verilator.parent}")
+    selective = top == "frost"
 
     def verilator_command(*arguments: str) -> str:
         output = _dry_run([*make, *arguments, f"{build}/Vtop.mk"], tmp_path)
         return next(line for line in output.splitlines() if " -cc --exe " in line)
 
-    assert "--coverage" not in verilator_command()
-    assert "FROST_COVERAGE" not in verilator_command()
+    plain = verilator_command()
+    assert "--coverage" not in plain and "FROST_COVERAGE" not in plain
+    assert ("--public-flat-rw" in plain) != selective
     with_coverage = verilator_command("FROST_COVERAGE=1")
     assert "--coverage-line --coverage-user +define+FROST_COVERAGE" in with_coverage
+    assert ("--public-flat-rw" in with_coverage) != selective
+    assert ("frost_cocotb_visibility.vlt" in with_coverage) == selective
     branch_option = subprocess.run(
-        ["verilator", "--coverage-branch", "--version"],
+        [verilator, "--coverage-branch", "--version"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         timeout=30,
     )
     assert ("--coverage-branch" in with_coverage) == (branch_option.returncode == 0)
     assert "--coverage-toggle" not in with_coverage
-    assert "--coverage-toggle" in verilator_command(
-        "FROST_COVERAGE=1", "FROST_COVERAGE_TOGGLE=1"
-    )
+    toggle = verilator_command("FROST_COVERAGE=1", "FROST_COVERAGE_TOGGLE=1")
+    assert "--coverage-toggle" in toggle and "--public-flat-rw" in toggle
     control = verilator_command("FROST_COVERAGE=1", "FROST_COVERAGE_TOGGLE=control")
+    assert "--public-flat-rw" in control
     assert "--coverage-line --coverage-user +define+FROST_COVERAGE" in control
     assert "--coverage-toggle --coverage-max-width 8" in control
     assert control.index("coverage_control.vlt") < control.index(" -f ")
@@ -134,7 +172,7 @@ def test_coverage_switches_reach_verilator_and_the_simulator(tmp_path: Path) -> 
     assert invalid.returncode != 0
     assert "FROST_COVERAGE_TOGGLE must be 0, 1, or control" in invalid.stderr
 
-    # The prebuilt stand-in records the arguments the simulator receives.
+    # The prebuilt stand-in records what the simulator and its benches receive.
     (build / "Vtop.mk").touch()
     simulator = build / "Vtop"
     simulator.write_text(
@@ -142,12 +180,13 @@ def test_coverage_switches_reach_verilator_and_the_simulator(tmp_path: Path) -> 
         "from pathlib import Path\n"
         "import os, sys\n"
         "Path('arguments').write_text('\\n'.join(sys.argv[1:]))\n"
+        "Path('visibility').write_text(os.environ['FROST_SELECTIVE_VISIBILITY'])\n"
         "Path(os.environ['COCOTB_RESULTS_FILE']).write_text(\n"
         "    '<testsuites><testsuite><testcase name=\"stand_in\" '"
         "'classname=\"make_test\"/></testsuite></testsuites>')\n"
     )
     simulator.chmod(0o755)
-    coverage_file = tmp_path / "runs" / "cdb_arbiter.dat"
+    coverage_file = tmp_path / "runs" / f"{top}.dat"
     result = subprocess.run(
         [
             *make,
@@ -157,6 +196,8 @@ def test_coverage_switches_reach_verilator_and_the_simulator(tmp_path: Path) -> 
             "sim",
         ],
         cwd=tmp_path,
+        # The Makefile's own choice replaces a stale value in the environment.
+        env={**os.environ, "FROST_SELECTIVE_VISIBILITY": str(int(not selective))},
         capture_output=True,
         text=True,
         timeout=30,
@@ -164,3 +205,4 @@ def test_coverage_switches_reach_verilator_and_the_simulator(tmp_path: Path) -> 
     assert result.returncode == 0, result.stdout + result.stderr
     arguments = (tmp_path / "arguments").read_text().splitlines()
     assert f"+verilator+coverage+file+{coverage_file}" in arguments
+    assert (tmp_path / "visibility").read_text() == str(int(selective))

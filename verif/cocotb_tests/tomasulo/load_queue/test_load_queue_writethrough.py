@@ -14,6 +14,8 @@
 
 """Normal read-cache ordering, SQ exclusion, rejected SCs and store updates."""
 
+import random
+from collections import Counter
 from typing import Any
 import cocotb
 from cocotb.triggers import Timer
@@ -300,9 +302,16 @@ async def l0_hit_and_older_uncached_reply_keep_both_results(dut: Any) -> None:
     assert seen == {1: 0x55667788, 2: 0x11223344}
 
 
-def live_stores(dut: Any, *keys: int, known: bool = True, enable: bool = True) -> None:
-    """Present live stores before allocation and through capture."""
-    dut.i_sq_exclude_enable.value = enable
+def live_stores(
+    interface: LQInterface,
+    *keys: int,
+    known: bool = True,
+    buffered: tuple[int, ...] = (),
+    block: bool = False,
+) -> None:
+    """Present the SQ's and the write buffer's beats, by address bits [8:3]."""
+    dut = interface.dut
+    interface.drive_wbuf_beats(*buffered, block=block)
     dut.i_sq_exclude_live.value = (1 << len(keys)) - 1
     dut.i_sq_exclude_single.value = (1 << len(keys)) - 1 if known else 0
     dut.i_sq_exclude_key.value = sum(key << (6 * i) for i, key in enumerate(keys))
@@ -352,7 +361,7 @@ async def independent_integer_load_at_capture(dut: Any) -> None:
                     )
                     await interface.reset_dut()
                     key = ld_key if size == MEM_SIZE_DOUBLE else (1 if signed else 2)
-                    live_stores(dut, key)
+                    live_stores(interface, key, buffered=(3 - key,))
                     for tag in (1, 2):
                         interface.drive_alloc(tag, size=size, sign_ext=signed)
                         await interface.step()
@@ -386,12 +395,23 @@ async def independent_integer_load_at_capture(dut: Any) -> None:
 
 @cocotb.test()
 async def cached_exclusion_and_forwarding(dut: Any) -> None:
-    """Compare warm DDR hits at capture and after a probe, then forward over the hit."""
+    """Compare warm DDR hits at capture and after a probe, then forward over the hit.
+
+    Loads 1 and 2 skip the probe beside stores in the SQ and in the write
+    buffer. The buffer's veto stops load 3, an SQ store of the beat load 4 and
+    a buffered store of the beat load 5.
+    """
     interface, _ = await setup(dut)
     addr = 0x80005000
     old, fresh = 0x1122334455667788, 0xFEDCBA9876543210
-    for tag, key, enable in ((1, 1, True), (2, 1, True), (3, 1, False), (4, 0, True)):
-        live_stores(dut, key, enable=enable)
+    for tag, key, buffered, block in (
+        (1, 1, (), False),
+        (2, 1, (2, 3), False),
+        (3, 1, (), True),
+        (4, 0, (2,), False),
+        (5, 1, (0,), False),
+    ):
+        live_stores(interface, key, buffered=buffered, block=block)
         interface.drive_alloc(tag, size=MEM_SIZE_DOUBLE)
         await interface.step()
         interface.clear_alloc()
@@ -411,14 +431,15 @@ async def cached_exclusion_and_forwarding(dut: Any) -> None:
         elif not skip:
             await interface.step()
             interface.drive_sq_all_older_known()
-            interface.drive_sq_forward(match=tag == 4, can_forward=tag == 4, data=fresh)
+            forward = tag in (4, 5)
+            interface.drive_sq_forward(match=forward, can_forward=forward, data=fresh)
             await Timer(1, unit="ns")
             assert bool(dut.o_l0_hit.value) == (tag == 3)
-            assert bool(dut.sq_do_forward.value) == (tag == 4)
+            assert bool(dut.sq_do_forward.value) == forward
             assert not interface.read_mem_request()["en"]
         result = await wait_for_fu_complete(interface)
         assert result.valid and result.tag == tag and not result.exception
-        assert result.value == (fresh if tag == 4 else old)
+        assert result.value == (fresh if tag in (4, 5) else old)
         await accept_fu_complete(interface)
         interface.drive_sq_all_older_known(False)
         interface.clear_sq_forward()
@@ -426,19 +447,14 @@ async def cached_exclusion_and_forwarding(dut: Any) -> None:
 
 @cocotb.test()
 async def cached_exclusion_respects_holds_and_flush(dut: Any) -> None:
-    """Hold a disjoint load through commit and a coherence cut, then squash it."""
+    """Hold a disjoint load through a coherence cut, then squash it."""
     interface, _ = await setup(dut)
-    live_stores(dut, 1)
+    live_stores(interface, 1)
     interface.drive_alloc(3, size=MEM_SIZE_DOUBLE)
     await interface.step()
     interface.clear_alloc()
     await deliver_address(interface, 3, 0x80005000)
     check_capture(dut, 3, True)
-    dut.i_sq_commit_pending.value = 1
-    await Timer(1, unit="ns")
-    assert not interface.read_mem_request()["en"]
-    await interface.step()
-    dut.i_sq_commit_pending.value = 0
     dut.i_coherent_cut_hold.value = 1
     await Timer(1, unit="ns")
     assert not interface.read_mem_request()["en"]
@@ -450,7 +466,7 @@ async def cached_exclusion_respects_holds_and_flush(dut: Any) -> None:
     await interface.step()
     interface.clear_partial_flush()
     assert not dut.sq_check_pending.value
-    live_stores(dut, 0)
+    live_stores(interface, 0)
     interface.drive_alloc(3, size=MEM_SIZE_DOUBLE)
     await interface.step()
     interface.clear_alloc()
@@ -469,7 +485,7 @@ async def exclusion_vetoes(dut: Any) -> None:
             if offset % (1 << size) == 0:
                 continue
             await interface.reset_dut()
-            live_stores(dut, 2)
+            live_stores(interface, 2)
             interface.drive_alloc(3, size=size)
             await interface.step()
             interface.clear_alloc()
@@ -496,7 +512,7 @@ async def exclusion_vetoes(dut: Any) -> None:
     ):
         await interface.reset_dut()
         interface.drive_rob_head_tag(3)
-        live_stores(dut, 2)
+        live_stores(interface, 2)
         interface.drive_alloc(
             3,
             size=MEM_SIZE_WORD,
@@ -522,16 +538,21 @@ async def exclusion_vetoes(dut: Any) -> None:
 async def conservative_beat_probe(dut: Any) -> None:
     """Even a byte at the opposite end of a possible store beat must probe."""
     interface, _ = await setup(dut)
-    for keys, known, enable, base in (
-        ((0,), True, True, 0x5000),  # same beat
-        ((0,), True, True, 0x5200),  # equal six-bit key
-        ((1, 16), True, True, 0x5000),  # different stores match each key group
-        ((2,), False, True, 0x5000),  # unknown or multi-beat store
-        ((2,), True, False, 0x5000),  # write buffer
+    for keys, known, buffered, block, base in (
+        ((0,), True, (), False, 0x5000),  # same beat
+        ((0,), True, (), False, 0x5200),  # equal six-bit key
+        ((1, 16), True, (), False, 0x5000),  # different stores match each key group
+        ((2,), False, (), False, 0x5000),  # unknown or multi-beat store
+        ((2,), True, (0,), False, 0x5000),  # same beat in the write buffer
+        ((2,), True, (3, 0), False, 0x80005200),  # equal key in the buffer
+        ((2,), True, (1, 16), False, 0x5000),  # buffered stores match each group
+        ((2,), True, (), True, 0x5000),  # the buffer's veto alone
+        ((), True, (0,), False, 0x5000),  # only the buffer holds a store
+        ((), True, (), True, 0x5000),
     ):
         for size in (MEM_SIZE_BYTE, MEM_SIZE_HALF, MEM_SIZE_WORD, MEM_SIZE_DOUBLE):
             await interface.reset_dut()
-            live_stores(dut, *keys, known=known, enable=enable)
+            live_stores(interface, *keys, known=known, buffered=buffered, block=block)
             interface.drive_alloc(3, size=size, sign_ext=True)
             await interface.step()
             interface.clear_alloc()
@@ -541,14 +562,76 @@ async def conservative_beat_probe(dut: Any) -> None:
             assert not interface.read_mem_request()["en"]
 
 
+def misses(beat: int, stores: tuple[int, ...]) -> bool:
+    """Report a beat whose bits [6:3], or whose bits {[8:7],[5:4]}, no store has."""
+    return any(all((s ^ beat) & bits for s in stores) for bits in (0b001111, 0b110110))
+
+
+@cocotb.test()
+async def buffered_beats_stop_only_possible_conflicts(dut: Any) -> None:
+    """Compare the shortcut with random SQ and buffered beats around the load's.
+
+    The SQ and the buffer are looked up separately, each with two key groups,
+    so a load must miss one group in each. Many stores are one key bit away
+    from the load, in the private write-through range and in cached DDR.
+    """
+    interface, _ = await setup(dut)
+    rng = random.Random(0x5B0F)
+    seen: Counter[str] = Counter()
+    for _ in range(600):
+        await interface.reset_dut()
+        beat = rng.randrange(64)
+        near = [beat ^ 1 << bit for bit in range(6)]
+        queued = tuple(rng.choices([*near, *range(64)], k=rng.randrange(3)))
+        buffered = tuple(
+            rng.choices([beat, *near, *range(0, 64, 5)], k=rng.randrange(5))
+        )
+        block = rng.randrange(8) == 0
+        size = rng.choice(
+            (MEM_SIZE_BYTE, MEM_SIZE_HALF, MEM_SIZE_WORD, MEM_SIZE_DOUBLE)
+        )
+        address = rng.choice((0x5000, 0x80005000)) + rng.randrange(4) * 0x200
+        address += beat * 8 + rng.randrange(0, 8, 1 << size)
+        live_stores(interface, *queued, buffered=buffered, block=block)
+        interface.drive_alloc(5, size=size)
+        await interface.step()
+        interface.clear_alloc()
+        await deliver_address(interface, 5, address)
+        skip = misses(beat, queued) and misses(beat, buffered) and not block
+        assert not (skip and beat in queued + buffered)
+        check_capture(dut, 5, skip)
+        assert bool(dut.o_sq_check_valid.value) != skip
+        assert interface.read_mem_request()["en"] == skip
+        if skip:
+            seen["skip beside the buffer" if buffered else "skip"] += 1
+        elif misses(beat, queued) and not block:
+            seen["same beat" if beat in buffered else "key groups"] += 1
+        else:
+            seen["veto" if misses(beat, queued + buffered) else "SQ"] += 1
+    dut._log.info(f"Loads by outcome: {dict(seen)}")
+    assert min(seen[k] for k in ("skip beside the buffer", "same beat", "veto")) > 20
+    assert seen["skip"] and seen["key groups"] and seen["SQ"], seen
+
+
 @cocotb.test()
 async def waiting_load_retains_only_its_own_exclusion(dut: Any) -> None:
-    """Check a saved negative, a key collision and a late buffer veto."""
+    """Check a saved negative, a key collision and the buffer at address delivery.
+
+    The buffer's beats count in the cycle the address arrives. A buffer that
+    fills or vetoes afterwards leaves a saved negative alone, and one that
+    empties afterwards does not turn a possible conflict into a negative.
+    """
     interface, _ = await setup(dut)
     for size in (MEM_SIZE_BYTE, MEM_SIZE_HALF, MEM_SIZE_WORD, MEM_SIZE_DOUBLE):
-        for disjoint, enabled in ((True, True), (False, True), (True, False)):
+        for disjoint, arrival, capture, skip in (
+            (True, ((), False), ((), False), True),
+            (False, ((), False), ((), False), False),
+            (True, ((0, 2), False), ((3,), True), True),
+            (True, ((), True), ((), False), False),
+            (True, ((1,), False), ((), False), False),
+        ):
             await interface.reset_dut()
-            live_stores(dut, 0)
+            live_stores(interface, 0, buffered=arrival[0], block=arrival[1])
             # Keep the older load staged behind an unresolved store match.
             interface.drive_alloc(1, size=MEM_SIZE_WORD)
             interface.drive_alloc_2(2, size=size, sign_ext=True)
@@ -567,17 +650,16 @@ async def waiting_load_retains_only_its_own_exclusion(dut: Any) -> None:
             interface.drive_partial_flush(2)
             await interface.step()
             interface.clear_partial_flush()
-            dut.i_sq_exclude_enable.value = enabled
+            live_stores(interface, 0, buffered=capture[0], block=capture[1])
             interface.clear_sq_forward()
             await Timer(1, unit="ns")
             assert interface.read_mem_request()["en"]
             await interface.step()
-            skip = disjoint and enabled
             check_capture(dut, 2, skip)
             assert bool(dut.o_sq_check_valid.value) != skip
             assert interface.read_mem_request()["en"] == skip
 
-            # With the late veto the probe must settle before launch. Return
+            # Without the shortcut the probe must settle before launch. Return
             # consecutive beats with distinct values and check both owners.
             interface.drive_mem_response(0x12345678)
             await interface.step()

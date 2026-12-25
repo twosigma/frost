@@ -992,7 +992,8 @@ export VERILATOR_NUMA_STRATEGY ?= none
 
 # Verilator simulation thread count for selective-visibility frost builds,
 # capped at the available CPU count so a job never runs more worker threads
-# than its cores. Full-visibility and unit builds stay single-threaded.
+# than its cores. Coverage, full-visibility and unit builds stay
+# single-threaded.
 FROST_VERILATOR_THREADS ?= 1
 ifeq ($(FROST_VERILATOR_THREADS),1)
 REQUESTED_VERILATOR_THREADS := 1
@@ -1048,9 +1049,12 @@ endif
 
 # System-build visibility, retirement trace, and multithreading controls.
 # Selective visibility exposes top-level ports and the signals listed in
-# hw/sim/frost_cocotb_visibility.vlt; coverage, hang-probe, and
-# FROST_FULL_VISIBILITY=1 builds expose every signal. Waveform runs (WAVES=1)
-# keep selective VPI visibility and stay single-threaded.
+# hw/sim/frost_cocotb_visibility.vlt; toggle-coverage, hang-probe, and
+# FROST_FULL_VISIBILITY=1 builds expose every signal. Waveform (WAVES=1) and
+# line, branch, and user coverage builds keep selective VPI visibility and
+# stay single-threaded. selective_visibility_enabled() and
+# effective_verilator_threads() in ci_sim_models.py make the same choices for
+# the runner and the CI model plan.
 FROST_FULL_VISIBILITY ?= 0
 ifneq ($(filter-out 0 1,$(FROST_FULL_VISIBILITY)),)
 $(error FROST_FULL_VISIBILITY must be 0 or 1)
@@ -1065,13 +1069,21 @@ ifeq ($(TOPLEVEL),frost)
 ifeq ($(FROST_RETIRE_TRACE),0)
 	COMPILE_ARGS += +define+FROST_NO_RETIRE_TRACE
 endif
-ifeq ($(FROST_COVERAGE):$(FROST_FULL_VISIBILITY):$(strip $(FROST_HANG_PROBE)),0:0:)
+# FROST_COVERAGE_TOGGLE counts only in a coverage build.
+ifeq ($(if $(filter 1,$(FROST_COVERAGE)),$(FROST_COVERAGE_TOGGLE),$(FROST_COVERAGE)):$(FROST_FULL_VISIBILITY):$(strip $(FROST_HANG_PROBE)),0:0:)
 	FROST_VISIBILITY_CONFIG := $(ROOT)/hw/sim/frost_cocotb_visibility.vlt
 	# -fico-change-detect requires Verilator 5.052 or newer (checked after Makefile.sim sets CMD).
 	COMPILE_ARGS := $(FROST_VISIBILITY_CONFIG) $(COMPILE_ARGS) -fico-change-detect
 	CUSTOM_COMPILE_DEPS += $(FROST_VISIBILITY_CONFIG)
 	FROST_SELECTIVE_VISIBILITY := 1
-ifneq ($(WAVES),1)
+ifeq ($(FROST_COVERAGE),1)
+	# How Verilator splits always blocks decides where it cuts the false
+	# combinational loop through the L1D's wb_free. Whole blocks put the cut
+	# where full visibility has it, so both kinds of coverage build count the
+	# same branches before the loop settles at time zero.
+	COMPILE_ARGS += -fno-split
+endif
+ifeq ($(filter 1,$(WAVES) $(FROST_COVERAGE)),)
 	EFFECTIVE_VERILATOR_THREADS := $(REQUESTED_VERILATOR_THREADS)
 endif
 ifneq ($(EFFECTIVE_VERILATOR_THREADS),1)

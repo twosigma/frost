@@ -1,0 +1,5 @@
+{
+  "local-sq-commit-window-wbuf": {
+    "description": "Run of tomasulo_wbuf:wbuf_bmc under the registered runner on 2026-12-24, with the commit-window change atop #1197. It ran outside the container with copies of its Yosys, SBY and solvers, on a busy shared host, alone in a cgroup. Seconds are the wall time of the registered runner. The memory value is that cgroup's memory.peak plus 10%."
+  }
+}
