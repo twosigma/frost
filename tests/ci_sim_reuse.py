@@ -93,7 +93,7 @@ from ci_reuse import (
     environment_origin,
     write_output,
 )
-from ci_sim_models import CACHE_COMPILER_ENV_VARS, CACHE_FULL_TREES
+from ci_sim_models import CACHE_COMPILER_ENV_VARS, CACHE_FULL_TREES, CACHE_SLOTS
 
 # Bump SCHEMA when the meaning of a key or a record changes. Bump SALT to make
 # every key new, for example after a change to an input the key leaves out.
@@ -396,24 +396,38 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         ("build-sim-models", "model-cache-key", "env.TOOLS_ID"): {
             "needs.build-docker.outputs.tools_id"
         },
-        ("build-sim-models", "model-cache", "with.key"): {
-            "steps.model-cache-key.outputs.key"
+        **{
+            ("build-sim-models", "model-cache", f"with.key_{slot}"): {
+                f"steps.model-cache-key.outputs.key_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
         },
-        ("build-sim-models", "build-or-restore", "env.CACHE_HIT"): {
-            "steps.model-cache.outputs.cache-hit"
+        ("build-sim-models", "build-or-restore", "env.CACHE_MODE"): {
+            "steps.model-cache-key.outputs.mode"
         },
-        ("build-sim-models", "build-or-restore", "env.CACHE_KEY"): {
-            "steps.model-cache-key.outputs.key"
+        ("build-sim-models", "build-or-restore", "env.CACHE_KEYS"): {
+            "steps.model-cache-key.outputs.keys"
+        },
+        **{
+            ("build-sim-models", "build-or-restore", f"env.CACHE_HIT_{slot}"): {
+                f"steps.model-cache.outputs.hit_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
         },
         ("build-sim-models", "build-or-restore", "env.TOOLS_ID"): {
             "needs.build-docker.outputs.tools_id"
         },
-        ("build-sim-models", "Save Verilator model cache", "if"): {
-            "steps.build-or-restore.outputs.restored",
-            "steps.model-cache.outputs.cache-hit",
+        **{
+            ("build-sim-models", "Save Verilator model cache", f"with.key_{slot}"): {
+                f"steps.model-cache-key.outputs.key_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
         },
-        ("build-sim-models", "Save Verilator model cache", "with.key"): {
-            "steps.model-cache-key.outputs.key"
+        **{
+            ("build-sim-models", "Save Verilator model cache", f"with.save_{slot}"): {
+                f"steps.build-or-restore.outputs.save_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
         },
         # Job-specific upload/calibration/packaging fields.
         (
@@ -503,6 +517,39 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         (".github/actions/sim-models", "receive", "env.GH_TOKEN"): {"github.token"},
         (".github/actions/sim-models", "receive", "env.SELECTION"): {
             "inputs.selection"
+        },
+        **{
+            (
+                ".github/actions/sim-model-cache-restore",
+                "",
+                f"outputs.hit_{slot}.value",
+            ): {f"steps.slot-{slot}.outputs.cache-hit"}
+            for slot in range(CACHE_SLOTS)
+        },
+        **{
+            (".github/actions/sim-model-cache-restore", f"slot-{slot}", "if"): {
+                f"inputs.key_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
+        },
+        **{
+            (".github/actions/sim-model-cache-restore", f"slot-{slot}", "with.key"): {
+                f"inputs.key_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
+        },
+        **{
+            (".github/actions/sim-model-cache-save", f"slot-{slot}", "if"): {
+                f"inputs.key_{slot}",
+                f"inputs.save_{slot}",
+            }
+            for slot in range(CACHE_SLOTS)
+        },
+        **{
+            (".github/actions/sim-model-cache-save", f"slot-{slot}", "with.key"): {
+                f"inputs.key_{slot}"
+            }
+            for slot in range(CACHE_SLOTS)
         },
         (".github/actions/sim-reuse", "", "outputs.key.value"): {
             "steps.select.outputs.key"

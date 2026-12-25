@@ -90,13 +90,20 @@ def _assert_plan_consistent(
         assert set(counts.values()) == {1}
     for shards in consumers.values():
         for selection in shards.values():
-            assert sorted(selection["shared"]) == sorted(
+            req_shared = set(selection["shared"])
+            provided = [
                 model
                 for artifact in selection.get("artifacts", [])
                 for model in built[artifact]
+            ]
+            assert len(provided) == len(set(provided))
+            assert req_shared <= set(provided)
+            assert all(
+                set(built[artifact]) & req_shared
+                for artifact in selection.get("artifacts", [])
             )
             assert not counts.keys() & set(selection["local"])
-            assert not set(selection["shared"]) & set(selection["local"])
+            assert not req_shared & set(selection["local"])
     return built
 
 
@@ -232,7 +239,7 @@ def test_aperture_sweep_shards_share_one_model_per_capacity() -> None:
         assert not selection["local"]
         (key,) = selection["shared"]
         (artifact,) = selection["artifacts"]
-        assert built[artifact] == [key]
+        assert key in built[artifact]
         models_by_capacity.setdefault(capacity, set()).add(key)
     assert engines == Counter([2, 4, 8, 16, 32])
     assert programs == Counter({size: 3 for size in engines})
@@ -866,7 +873,7 @@ def test_vector_testrig_requires_its_producer(
         with pytest.raises(ValueError, match="selected simulator"):
             models.receive(selection)
     request = {"shared": ["key"], "local": [], "artifacts": ["sim-key"]}
-    monkeypatch.setattr(models, "download", lambda _: None)
+    monkeypatch.setattr(models, "download", lambda _artifact, **_kwargs: None)
     with pytest.raises(FileNotFoundError, match="manifest.json"):
         models.receive(request)
     assert not (models.STORE / "selection.json").exists()
@@ -2012,6 +2019,7 @@ def _make_mini_repo(tmp_path: Path) -> Path:
         "cpp",
         "sram",
         "board",
+        "fixtures",
         "makefile",
         "cxxflags",
         "opt_fast",
@@ -2024,9 +2032,21 @@ def _make_mini_repo(tmp_path: Path) -> Path:
 def test_bundle_cache_key_changes_on_every_verilator_build_input(
     tmp_path: Path, change: str
 ) -> None:
-    """Any RTL, header, .vlt, C++, Makefile, flag, config or tool change invalidates the key."""
+    """Any active RTL, header, .vlt, C++, Makefile, flag, config or tool change invalidates."""
     repo = _make_mini_repo(tmp_path)
-    config = {"TOPLEVEL": "frost", "FROST_COVERAGE": "1", "FROST_SIM_CXX": "clang++"}
+    config: dict[str, str] = {
+        "TOPLEVEL": "frost",
+        "FROST_COVERAGE": "1",
+        "FROST_SIM_CXX": "clang++",
+    }
+    if change == "vlt_verif":
+        config["FROST_VERILATOR_EXTRA_ARGS"] = "../verif/cocotb_tests/extra.vlt"
+    elif change == "sram":
+        config["FROST_VERILATOR_EXTRA_ARGS"] = "+define+FROST_SRAM_MACROS"
+    elif change == "board":
+        config["TOPLEVEL"] = "vcu118_frost"
+    elif change == "fixtures":
+        config["TOPLEVEL"] = "bram_ownership_harness"
     bundle = [{"key": "k1", "config": config}]
     tools_id = "image-" + "1" * 64
     base_env = {
@@ -2051,6 +2071,18 @@ def test_bundle_cache_key_changes_on_every_verilator_build_input(
         )
         == base_key
     )
+    # Plain frost ignores unreferenced verif/, asic/sram/, boards/, and tests/fixtures/.
+    if change == "rtl":
+        (repo / "verif/cocotb_tests/extra.vlt").write_text("`verilator_config\n// x\n")
+        (repo / "asic/sram/frost_sram_1w1r.sv").write_text("module sram_x; endmodule\n")
+        (repo / "boards/vcu118/vcu118_frost.sv").write_text("module bx; endmodule\n")
+        (repo / "tests/fixtures/vcu118/ddr_subsys_wrapper.sv").write_text(
+            "module ddr_x; endmodule\n"
+        )
+        assert (
+            models.bundle_cache_key("sim-k1", bundle, tools_id, env=base_env, root=repo)
+            == base_key
+        )
 
     env = dict(base_env)
     mod_bundle = list(bundle)
@@ -2075,6 +2107,10 @@ def test_bundle_cache_key_changes_on_every_verilator_build_input(
         (repo / "asic/sram/frost_sram_1w1r.sv").write_text("module sram2; endmodule\n")
     elif change == "board":
         (repo / "boards/vcu118/vcu118_frost.sv").write_text("module b2; endmodule\n")
+    elif change == "fixtures":
+        (repo / "tests/fixtures/vcu118/ddr_subsys_wrapper.sv").write_text(
+            "module ddr2; endmodule\n"
+        )
     elif change == "makefile":
         (repo / "tests/Makefile").write_text("TOPLEVEL ?= frost\n# edited\n")
     elif change == "cxxflags":
@@ -2476,36 +2512,104 @@ def test_bundle_cache_key_isolates_per_model_threads_without_global_env(
 
 
 def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
-    """build-sim-models restores and saves compiled bundles via actions/cache."""
+    """Builder jobs restore and save per-model slots via static actions/cache composites."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
-    producer = workflow["jobs"]["build-sim-models"]
-    assert producer["permissions"] == {"contents": "read", "actions": "read"}
-    steps = producer["steps"]
-    assert "FROST_DDR_MODEL_SEED" not in producer.get("env", {})
-    assert all("FROST_DDR_MODEL_SEED" not in step.get("env", {}) for step in steps)
-    assert "FROST_VERILATOR_THREADS" not in producer.get("env", {})
-    assert all("FROST_VERILATOR_THREADS" not in step.get("env", {}) for step in steps)
-    assert any(
-        s.get("uses") == "./.github/actions/load-image"
-        and s.get("with")
-        == {
-            "image_sha256": "${{ needs.build-docker.outputs.image_sha256 }}",
-            "image_bytes": "${{ needs.build-docker.outputs.image_bytes }}",
-        }
-        for s in steps
+    sweep = yaml.safe_load(
+        (models.ROOT / ".github/workflows/multi-config-sweep.yml").read_text()
     )
-    restore = next(
-        s for s in steps if s.get("uses", "").startswith("actions/cache/restore@")
+    restore_action = yaml.safe_load(
+        (models.ROOT / ".github/actions/sim-model-cache-restore/action.yml").read_text()
     )
-    save = next(s for s in steps if s.get("uses", "").startswith("actions/cache/save@"))
-    assert restore["with"]["path"] == save["with"]["path"] == "sim-model-cache"
-    assert restore["with"]["key"] == save["with"]["key"]
-    assert "restore-keys" not in restore["with"]
-    assert "cache-hit != 'true'" in str(save.get("if", ""))
-    scripts = "\n".join(str(s.get("run", "")) for s in steps)
-    assert "tests/ci_sim_models.py cache-key" in scripts
-    assert "tests/ci_sim_models.py restore-cache" in scripts
-    assert "tests/ci_sim_models.py save-cache" in scripts
+    save_action = yaml.safe_load(
+        (models.ROOT / ".github/actions/sim-model-cache-save/action.yml").read_text()
+    )
+    restore_steps = restore_action["runs"]["steps"]
+    save_steps = save_action["runs"]["steps"]
+    assert len(restore_steps) == len(save_steps) == models.CACHE_SLOTS
+    for slot, (r_step, s_step) in enumerate(
+        zip(restore_steps, save_steps, strict=True)
+    ):
+        assert r_step["uses"].startswith("actions/cache/restore@")
+        assert s_step["uses"].startswith("actions/cache/save@")
+        assert (
+            r_step["with"]["path"]
+            == s_step["with"]["path"]
+            == f"sim-model-cache/slot-{slot}"
+        )
+        assert (
+            r_step["with"]["key"]
+            == s_step["with"]["key"]
+            == f"${{{{ inputs.key_{slot} }}}}"
+        )
+        assert "restore-keys" not in r_step["with"]
+        assert f"inputs.save_{slot} == 'true'" in str(s_step["if"])
+
+    for label, producer, uses_load_action in (
+        ("build-sim-models", workflow["jobs"]["build-sim-models"], True),
+        (
+            "build-sim-models-secondary",
+            workflow["jobs"]["build-sim-models-secondary"],
+            False,
+        ),
+        ("build-sim-models-sweep", sweep["jobs"]["build-sim-models-sweep"], False),
+    ):
+        assert producer["permissions"] == {"contents": "read", "actions": "read"}, label
+        steps = producer["steps"]
+        assert "FROST_DDR_MODEL_SEED" not in producer.get("env", {}), label
+        assert all(
+            "FROST_DDR_MODEL_SEED" not in step.get("env", {}) for step in steps
+        ), label
+        if label == "build-sim-models":
+            assert "FROST_VERILATOR_THREADS" not in producer.get("env", {}), label
+            assert all(
+                "FROST_VERILATOR_THREADS" not in step.get("env", {}) for step in steps
+            ), label
+        if uses_load_action:
+            assert any(
+                s.get("uses") == "./.github/actions/load-image"
+                and s.get("with")
+                == {
+                    "image_sha256": "${{ needs.build-docker.outputs.image_sha256 }}",
+                    "image_bytes": "${{ needs.build-docker.outputs.image_bytes }}",
+                }
+                for s in steps
+            ), label
+        else:
+            assert any(
+                s.get("run") == "python3 tests/ci_transfers.py image" for s in steps
+            ), label
+            assert any(
+                "zstd -dc /tmp/frost-dev.tar.zst | docker load" in str(s.get("run", ""))
+                for s in steps
+            ), label
+        restore = next(
+            s
+            for s in steps
+            if s.get("uses") == "./.github/actions/sim-model-cache-restore"
+        )
+        save = next(
+            s
+            for s in steps
+            if s.get("uses") == "./.github/actions/sim-model-cache-save"
+        )
+        uploads = [
+            s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")
+        ]
+        assert len(uploads) == 1, label
+        assert uploads[0]["with"]["name"] == "${{ matrix.artifact }}"
+        for slot in range(models.CACHE_SLOTS):
+            assert restore["with"][f"key_{slot}"] == (
+                f"${{{{ steps.model-cache-key.outputs.key_{slot} }}}}"
+            )
+            assert save["with"][f"key_{slot}"] == (
+                f"${{{{ steps.model-cache-key.outputs.key_{slot} }}}}"
+            )
+            assert save["with"][f"save_{slot}"] == (
+                f"${{{{ steps.build-or-restore.outputs.save_{slot} }}}}"
+            )
+        scripts = "\n".join(str(s.get("run", "")) for s in steps)
+        assert "tests/ci_sim_models.py cache-keys" in scripts, label
+        assert "tests/ci_sim_models.py build-or-restore" in scripts, label
 
 
 def test_receive_downloads_independent_bundles_together(
@@ -2516,7 +2620,7 @@ def test_receive_downloads_independent_bundles_together(
     barrier = threading.Barrier(2)
     finished: list[str] = []
 
-    def download(artifact: str) -> None:
+    def download(artifact: str, **_kwargs: object) -> None:
         barrier.wait(timeout=5)
         finished.append(artifact)
 
@@ -2598,3 +2702,1127 @@ def test_secondary_and_sweep_workflows_forward_compiler_env() -> None:
     assert raw_forwarded == 4
     for key in ("VERILATOR_VERSION", "YOSYS_VERSION", "SBY_VERSION", "FROST_SIM_CXX"):
         assert sweep_workflow["env"][key] == ci_workflow["env"][key], key
+
+
+def test_receive_copies_and_validates_only_requested_shared_keys_from_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multi-model batch artifacts copy and validate only keys in request['shared']."""
+    store = tmp_path / ".ci-sim-models"
+    monkeypatch.setattr(models, "STORE", store)
+    monkeypatch.setenv("GITHUB_RUN_ID", "777")
+    identity = ["777:sha256:img", "cafebabe"]
+    monkeypatch.setattr(models, "scope", lambda: identity)
+    models.selection.cache_clear()
+
+    def fake_download(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        directory = Path(cmd[cmd.index("--dir") + 1])
+        # Requested key k1 is valid; sibling k2 has a corrupt binary and k3 lacks manifest.
+        k1 = directory / "aaaa1111aaaa1111aaaa1111"
+        k1.mkdir()
+        (k1 / "Vtop").write_bytes(b"good-vtop")
+        (k1 / "Vtop__verFiles.dat").write_text("")
+        (k1 / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "scope": identity,
+                    "files": {
+                        "Vtop": models.checksum(k1 / "Vtop"),
+                        "Vtop__verFiles.dat": models.checksum(
+                            k1 / "Vtop__verFiles.dat"
+                        ),
+                    },
+                }
+            )
+        )
+        k2 = directory / "bbbb2222bbbb2222bbbb2222"
+        k2.mkdir()
+        (k2 / "Vtop").write_bytes(b"corrupt")
+        (k2 / "Vtop__verFiles.dat").write_text("")
+        (k2 / "manifest.json").write_text(
+            json.dumps({"scope": identity, "files": {"Vtop": "0" * 64}})
+        )
+        k3 = directory / "cccc3333cccc3333cccc3333"
+        k3.mkdir()
+        (k3 / "extra.txt").write_text("unused")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(models.subprocess, "run", fake_download)
+    request = {
+        "artifacts": ["sim-batch-abcdef0123456789"],
+        "shared": ["aaaa1111aaaa1111aaaa1111"],
+        "local": [],
+    }
+    models.receive(request)
+    assert sorted(p.name for p in store.iterdir()) == [
+        "aaaa1111aaaa1111aaaa1111",
+        "selection.json",
+    ]
+    assert not (store / "bbbb2222bbbb2222bbbb2222").exists()
+    assert not (store / "cccc3333cccc3333cccc3333").exists()
+
+    # Invalid or duplicate shared keys fail closed before creating STORE.
+    monkeypatch.setattr(models, "STORE", tmp_path / ".ci-sim-models-bad")
+    for bad in (
+        {"artifacts": ["sim-a"], "shared": ["../escape"], "local": []},
+        {"artifacts": ["sim-a"], "shared": ["a/b"], "local": []},
+        {"artifacts": ["sim-a"], "shared": ["k1", "k1"], "local": []},
+    ):
+        with pytest.raises(ValueError):
+            models.receive(bad)
+        assert not (tmp_path / ".ci-sim-models-bad").exists()
+
+
+def test_verilator_cache_inputs_narrowing_for_shared_toplevels() -> None:
+    """Non-frost.f shared toplevels hash exact manifests; frost.f tops keep hw/ only."""
+    repo = models.ROOT.resolve()
+    narrow_expectations = {
+        "coherence_cluster_test_harness": (
+            "hw/rtl/lib/cache/coherence_home.f",
+            "hw/rtl/lib/cache/coherence_types.svh",
+            "hw/sim/fix_verilator_mtask_ids.py",
+        ),
+        "coherence_prefetch_test_harness": (
+            "hw/rtl/lib/cache/coherence_home.f",
+            "hw/rtl/lib/cache/l2_stream_prefetcher.sv",
+            "hw/rtl/lib/cache/coherence_prefetch_test_harness.sv",
+        ),
+        "frost_cache_test_harness": (
+            "hw/rtl/lib/ram/ram.f",
+            "hw/rtl/lib/cache/cache.f",
+            "hw/sim/ddr_line_monitor.sv",
+        ),
+        "tomasulo_wrapper": (
+            "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.f",
+            "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
+        ),
+        "tomasulo_coherent_cut_test_harness": (
+            "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.f",
+            "hw/rtl/lib/cache/coherence_home.f",
+            "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/"
+            "tomasulo_coherent_cut_test_harness.sv",
+        ),
+    }
+    for top, required in narrow_expectations.items():
+        inputs = {
+            p.relative_to(repo).as_posix()
+            for p in models.verilator_cache_inputs(
+                [{"key": "k", "config": {"TOPLEVEL": top, "FROST_SIM_CXX": "clang++"}}],
+                root=repo,
+            )
+        }
+        for rel in required:
+            assert rel in inputs, (top, rel)
+        assert "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv" not in inputs, top
+        assert not any(
+            p.startswith(("boards/", "tests/fixtures/", "asic/sram/", "verif/"))
+            for p in inputs
+        ), top
+
+    # All frost.f-based shared toplevels keep full hw/ but exclude boards, fixtures, sram, verif.
+    for top in (
+        "frost",
+        "platform_top",
+        "soc_top",
+        "vec_unit",
+        "vec_engine",
+        "vec_fp_exec",
+    ):
+        inputs = {
+            p.relative_to(repo).as_posix()
+            for p in models.verilator_cache_inputs(
+                [{"key": "k", "config": {"TOPLEVEL": top, "FROST_SIM_CXX": "clang++"}}],
+                root=repo,
+            )
+        }
+        assert "hw/rtl/frost.f" in inputs, top
+        assert "hw/sim/frost_cocotb_visibility.vlt" in inputs, top
+        assert not any(
+            p.startswith(("boards/", "tests/fixtures/", "asic/sram/", "verif/"))
+            for p in inputs
+        ), top
+
+
+def test_verilator_cache_inputs_covers_makefile_special_tree_references() -> None:
+    """Every boards/, tests/fixtures/, verif/, and asic/sram/ Makefile path is covered."""
+    repo = models.ROOT.resolve()
+    text = (repo / "tests/Makefile").read_text(encoding="utf-8")
+    top_stack: list[list[str]] = []
+    seen_special = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        if m := re.match(r"ifeq\s+\(\$\(TOPLEVEL\),([^)]+)\)", stripped):
+            top_stack.append([m.group(1).strip()])
+        elif m := re.match(
+            r"ifneq\s+\(\$\(filter\s+\$\(TOPLEVEL\),([^)]+)\),\)", stripped
+        ):
+            top_stack.append(m.group(1).split())
+        elif m := re.match(
+            r"ifneq\s+\(\$\(filter\s+([^,]+),\$\(TOPLEVEL\)\),\)", stripped
+        ):
+            top_stack.append(m.group(1).split())
+        elif stripped.startswith(("ifeq ", "ifneq ", "ifdef ", "ifndef ")):
+            top_stack.append(top_stack[-1] if top_stack else [])
+        elif m := re.match(r"else\s+ifeq\s+\(\$\(TOPLEVEL\),([^)]+)\)", stripped):
+            if top_stack:
+                top_stack[-1] = [m.group(1).strip()]
+        elif m := re.match(
+            r"else\s+ifneq\s+\(\$\(filter\s+\$\(TOPLEVEL\),([^)]+)\),\)", stripped
+        ):
+            if top_stack:
+                top_stack[-1] = m.group(1).split()
+        elif m := re.match(
+            r"else\s+ifneq\s+\(\$\(filter\s+([^,]+),\$\(TOPLEVEL\)\),\)", stripped
+        ):
+            if top_stack:
+                top_stack[-1] = m.group(1).split()
+        elif stripped == "else":
+            if top_stack:
+                top_stack[-1] = []
+        elif stripped == "endif":
+            if top_stack:
+                top_stack.pop()
+
+        current_tops = top_stack[-1] if top_stack else []
+        if stripped.startswith("$(VCU118_CONE):"):
+            current_tops = ["vcu118_frost"]
+        elif stripped.startswith("$(X3_CONE):"):
+            current_tops = ["x3_frost"]
+
+        for match in re.finditer(
+            r"\$\(ROOT\)/((?:boards|tests/fixtures|verif)/[A-Za-z0-9_./-]+\.(?:sv|v|vlt))",
+            stripped,
+        ):
+            rel = match.group(1)
+            if not current_tops or not (repo / rel).is_file():
+                continue
+            seen_special += 1
+            for top in current_tops:
+                inputs = {
+                    p.relative_to(repo).as_posix()
+                    for p in models.verilator_cache_inputs(
+                        [
+                            {
+                                "key": "k",
+                                "config": {"TOPLEVEL": top, "FROST_SIM_CXX": "clang++"},
+                            }
+                        ],
+                        root=repo,
+                    )
+                }
+                assert rel in inputs, (top, rel)
+    assert seen_special >= 25
+    sram_inputs = {
+        p.relative_to(repo).as_posix()
+        for p in models.verilator_cache_inputs(
+            [
+                {
+                    "key": "k",
+                    "config": {
+                        "TOPLEVEL": "frost",
+                        "FROST_SIM_CXX": "clang++",
+                        "FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_SRAM_MACROS",
+                    },
+                }
+            ],
+            root=repo,
+        )
+    }
+    assert "asic/sram/frost_sram_1w1r.sv" in sram_inputs
+
+
+def test_default_flag_canonicalization_preserves_precedence(tmp_path: Path) -> None:
+    """Redundant frost defaults canonicalize safely without breaking override order."""
+    base = models.settings("frost", {"FROST_RANDOM_START": "1"})
+    for extra in (
+        "+define+FROST_SIM_ASSERTIONS",
+        "-GMEMORY_LINK_STAGES=0",
+        "-GENABLE_CACHED_TIER=1",
+        "-GSIM_FAST_MAINT=1",
+        "-GMISALIGNED_HW=1",
+        "+define+FROST_SIM_ASSERTIONS -GMEMORY_LINK_STAGES=0 -GENABLE_CACHED_TIER=1 "
+        "-GSIM_FAST_MAINT=1 -GMISALIGNED_HW=1",
+    ):
+        assert (
+            models.settings(
+                "frost",
+                {"FROST_RANDOM_START": "1", "FROST_VERILATOR_EXTRA_ARGS": extra},
+            )
+            == base
+        ), extra
+
+    # Repeated/conflicting assignments preserve last-override-wins precedence.
+    override_0_then_1 = models.settings(
+        "frost",
+        {"FROST_VERILATOR_EXTRA_ARGS": "-GENABLE_CACHED_TIER=0 -GENABLE_CACHED_TIER=1"},
+    )
+    override_1_then_0 = models.settings(
+        "frost",
+        {"FROST_VERILATOR_EXTRA_ARGS": "-GENABLE_CACHED_TIER=1 -GENABLE_CACHED_TIER=0"},
+    )
+    assert override_0_then_1 != override_1_then_0
+    assert "-GENABLE_CACHED_TIER=1" in override_0_then_1["FROST_VERILATOR_EXTRA_ARGS"]
+    assert "-GENABLE_CACHED_TIER=0" in override_0_then_1["FROST_VERILATOR_EXTRA_ARGS"]
+
+    # Non-default env values keep explicit -G overrides that undo them.
+    assert (
+        "-GMISALIGNED_HW=1"
+        in models.settings(
+            "frost",
+            {
+                "ENABLE_CACHED_TIER": "0",
+                "FROST_VERILATOR_EXTRA_ARGS": "-GMISALIGNED_HW=1",
+            },
+        )["FROST_VERILATOR_EXTRA_ARGS"]
+    )
+    assert (
+        "-GENABLE_CACHED_TIER=1"
+        in models.settings(
+            "frost",
+            {
+                "ENABLE_CACHED_TIER": "0",
+                "FROST_VERILATOR_EXTRA_ARGS": "-GENABLE_CACHED_TIER=1",
+            },
+        )["FROST_VERILATOR_EXTRA_ARGS"]
+    )
+    assert (
+        "-GMISALIGNED_HW=1"
+        in models.settings(
+            "frost",
+            {"MISALIGNED_HW": "0", "FROST_VERILATOR_EXTRA_ARGS": "-GMISALIGNED_HW=1"},
+        )["FROST_VERILATOR_EXTRA_ARGS"]
+    )
+
+    # Non-frost toplevels never drop frost Makefile defaults.
+    assert (
+        "+define+FROST_SIM_ASSERTIONS"
+        in models.settings(
+            "platform_top",
+            {
+                "FROST_VERILATOR_EXTRA_ARGS": "+define+FROST_SIM_ASSERTIONS -GENABLE_CACHED_TIER=1"
+            },
+        )["FROST_VERILATOR_EXTRA_ARGS"]
+    )
+
+    # compile_command() deduplicates matching defaults while preserving overrides.
+    assert models.compile_command(
+        [
+            "verilator",
+            "+define+FROST_SIM_ASSERTIONS",
+            "-GENABLE_CACHED_TIER=1",
+            "-GMISALIGNED_HW=1",
+            "extra.vlt",
+            "+define+FROST_SIM_ASSERTIONS",
+            "-GENABLE_CACHED_TIER=1",
+            "-GMISALIGNED_HW=1",
+        ],
+        "",
+    ) == models.compile_command(
+        [
+            "verilator",
+            "+define+FROST_SIM_ASSERTIONS",
+            "-GENABLE_CACHED_TIER=1",
+            "-GMISALIGNED_HW=1",
+            "extra.vlt",
+        ],
+        "",
+    )
+    assert models.compile_command(
+        ["verilator", "-GENABLE_CACHED_TIER=0", "-GENABLE_CACHED_TIER=1"], ""
+    ) != models.compile_command(
+        ["verilator", "-GENABLE_CACHED_TIER=1", "-GENABLE_CACHED_TIER=0"], ""
+    )
+
+    if shutil.which("cocotb-config") is not None:
+        default_cmd = _makefile_compile_command(tmp_path, {}, top="frost")
+        explicit_cmd = _makefile_compile_command(
+            tmp_path,
+            {
+                "FROST_VERILATOR_EXTRA_ARGS": (
+                    "+define+FROST_SIM_ASSERTIONS -GMEMORY_LINK_STAGES=0 "
+                    "-GENABLE_CACHED_TIER=1 -GSIM_FAST_MAINT=1 -GMISALIGNED_HW=1"
+                )
+            },
+            top="frost",
+        )
+        assert explicit_cmd == default_cmd
+
+
+def test_per_model_cache_slots_and_partial_hit_build_or_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per-model cache keys ignore batch grouping and rebuild only missed/corrupt slots."""
+    repo = _make_mini_repo(tmp_path)
+    monkeypatch.setattr(models, "ROOT", repo)
+    monkeypatch.setattr(models, "TESTS", repo / "tests")
+    for var in models.CACHE_COMPILER_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+    tools_id = "image-" + "c" * 64
+    m_a = {"key": "aaa1", "config": {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"}}
+    m_b = {
+        "key": "bbb2",
+        "config": {
+            "TOPLEVEL": "frost",
+            "FROST_COVERAGE": "1",
+            "FROST_SIM_CXX": "clang++",
+        },
+    }
+    m_c = {
+        "key": "ccc3",
+        "config": {
+            "TOPLEVEL": "frost",
+            "FROST_RANDOM_START": "1",
+            "FROST_SIM_CXX": "clang++",
+        },
+    }
+    planned = models.plan_cache_slots(
+        "sim-batch-abcdef0123456789", [m_c, m_a, m_b], tools_id, env={}, root=repo
+    )
+    assert planned["mode"] == "models"
+    assert len(planned["keys"]) == 3
+    assert planned["key_3"] == "" and planned["key_4"] == ""
+    # Rebatching under a different artifact name keeps every per-model key identical.
+    rebatched = models.plan_cache_slots(
+        "sim-batch-fedcba9876543210", [m_a, m_b], tools_id, env={}, root=repo
+    )
+    assert rebatched["keys"][:2] == planned["keys"][:2]
+
+    # Over-capacity rollback bundles fall back cleanly to bundle mode in slot 0.
+    many = [
+        {
+            "key": f"m{i:02d}",
+            "config": {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"},
+        }
+        for i in range(models.CACHE_SLOTS + 1)
+    ]
+    fallback = models.plan_cache_slots("sim-m00", many, tools_id, env={}, root=repo)
+    assert fallback["mode"] == "bundle"
+    assert len(fallback["keys"]) == 1
+    assert fallback["key_0"] == fallback["keys"][0]
+    assert fallback["key_1"] == ""
+
+    # Prepare slot 0 (valid hit), slot 1 (cache miss), slot 2 (corrupt hit).
+    cache_dir = tmp_path / "cache"
+    built_keys: list[str] = []
+    new_scope = ["200:sha256:new-img", "new-commit"]
+    monkeypatch.setattr(models, "scope", lambda: new_scope)
+
+    def make_valid_export(model_key: str, dest: Path) -> None:
+        mdir = dest / model_key
+        mdir.mkdir(parents=True, exist_ok=True)
+        binary = mdir / "Vtop"
+        binary.write_bytes(f"vtop-{model_key}".encode())
+        ver_files = mdir / "Vtop__verFiles.dat"
+        ver_files.write_text(f'S 0 "{repo / "hw/rtl/core.sv"}"\n')
+        cmd = models.compile_command(
+            ["verilator", "-cc", "-Mdir", "sim_build", str(repo / "hw/rtl/core.sv")],
+            "-j4 CXX=clang++ LINK=clang++",
+        )
+        manifest = {
+            "scope": ["100:sha256:old-img", "old-commit"],
+            "sources": models.source_digest(ver_files, cmd),
+            "command": cmd,
+            "files": {
+                "Vtop": models.checksum(binary),
+                "Vtop__verFiles.dat": models.checksum(ver_files),
+            },
+        }
+        (mdir / "manifest.json").write_text(json.dumps(manifest) + "\n")
+
+    seed_export = tmp_path / "seed"
+    make_valid_export("aaa1", seed_export)
+    make_valid_export("ccc3", seed_export)
+    models.save_cached_bundle(
+        [m_a], seed_export, cache_dir / "slot-0", tools_id, planned["keys"][0]
+    )
+    models.save_cached_bundle(
+        [m_c], seed_export, cache_dir / "slot-2", tools_id, planned["keys"][2]
+    )
+    (cache_dir / "slot-2" / "ccc3" / "Vtop").write_bytes(b"corrupted-cache")
+
+    def fake_build_bundle(batch: list[dict[str, Any]], output: Path) -> None:
+        for model in batch:
+            key = str(model["key"])
+            built_keys.append(key)
+            make_valid_export(key, output)
+            manifest_path = output / key / "manifest.json"
+            data = json.loads(manifest_path.read_text())
+            data["scope"] = new_scope
+            manifest_path.write_text(json.dumps(data) + "\n")
+
+    monkeypatch.setattr(models, "build_bundle", fake_build_bundle)
+    export_dir = tmp_path / "export"
+    outcome = models.build_or_restore_bundle(
+        [m_c, m_a, m_b],
+        cache_dir,
+        export_dir,
+        tools_id,
+        planned["mode"],
+        planned["keys"],
+        [True, False, True, False, False],
+    )
+    assert built_keys == ["bbb2", "ccc3"]
+    assert outcome["restored"] is False
+    assert outcome["restored_count"] == 1
+    assert outcome["built_count"] == 2
+    assert outcome["save_0"] is False
+    assert outcome["save_1"] is True
+    assert outcome["save_2"] is False
+    assert sorted(p.name for p in export_dir.iterdir()) == ["aaa1", "bbb2", "ccc3"]
+    assert (
+        json.loads((export_dir / "aaa1" / "manifest.json").read_text())["scope"]
+        == new_scope
+    )
+    assert (cache_dir / "slot-1" / "bbb2" / "Vtop").read_bytes() == b"vtop-bbb2"
+
+
+def test_verilator_cache_inputs_sram_variants_extra_filelists_and_fallbacks(
+    tmp_path: Path,
+) -> None:
+    """SRAM macro substrings, extra -f/-F lists, $(ROOT) paths, and fallbacks are complete."""
+    repo = models.ROOT.resolve()
+
+    # SRAM macro matching follows tests/Makefile substring semantics.
+    for extra_args in (
+        "+define+FROST_SRAM_MACROS",
+        "+define+FROST_SRAM_MACROS=1",
+        "+define+FROST_SRAM_MACROS+EXTRA",
+        "+define+X+FROST_SRAM_MACROS",
+        "-DFROST_SRAM_MACROS=1",
+    ):
+        inputs = {
+            p.relative_to(repo).as_posix()
+            for p in models.verilator_cache_inputs(
+                [
+                    {
+                        "key": "k",
+                        "config": {
+                            "TOPLEVEL": "frost",
+                            "FROST_SIM_CXX": "clang++",
+                            "FROST_VERILATOR_EXTRA_ARGS": extra_args,
+                        },
+                    }
+                ],
+                root=repo,
+            )
+        }
+        assert "asic/sram/frost_sram_1w1r.sv" in inputs, extra_args
+        assert "asic/sram/frost_sram_2rw.sv" in inputs, extra_args
+
+    # Extra -f filelist on a narrow toplevel expands recursively without forcing full hw/.
+    cdc_inputs = {
+        p.relative_to(repo).as_posix()
+        for p in models.verilator_cache_inputs(
+            [
+                {
+                    "key": "k",
+                    "config": {
+                        "TOPLEVEL": "coherence_cluster_test_harness",
+                        "FROST_SIM_CXX": "clang++",
+                        "FROST_VERILATOR_EXTRA_ARGS": "-f ../hw/rtl/lib/cdc/cdc.f",
+                    },
+                }
+            ],
+            root=repo,
+        )
+    }
+    for rel in (
+        "hw/rtl/lib/cdc/cdc.f",
+        "hw/rtl/lib/cdc/cdc_sync.sv",
+        "hw/rtl/lib/cdc/cdc_reset_sync.sv",
+        "hw/rtl/lib/cdc/cdc_gray_count.sv",
+        "hw/rtl/lib/cdc/cdc_mailbox.sv",
+        "hw/rtl/lib/cdc/cdc_reset_pair.sv",
+        "hw/rtl/lib/cdc/cdc_reset_hold.sv",
+    ):
+        assert rel in cdc_inputs, rel
+    assert "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv" not in cdc_inputs
+
+    # Literal $(ROOT)/... paths in FROST_VERILATOR_EXTRA_ARGS resolve and hash cleanly.
+    root_overlay_inputs = {
+        p.relative_to(repo).as_posix()
+        for p in models.verilator_cache_inputs(
+            [
+                {
+                    "key": "k",
+                    "config": {
+                        "TOPLEVEL": "frost",
+                        "FROST_SIM_CXX": "clang++",
+                        "FROST_VERILATOR_EXTRA_ARGS": "$(ROOT)/verif/cocotb_tests/fpu_squash.vlt",
+                    },
+                }
+            ],
+            root=repo,
+        )
+    }
+    assert "verif/cocotb_tests/fpu_squash.vlt" in root_overlay_inputs
+
+    # Unterminated quotes in FROST_VERILATOR_EXTRA_ARGS or extra .f lists, and
+    # ambiguous include/search flags, fall back cleanly to full hw/ instead of crashing.
+    mini = _make_mini_repo(tmp_path)
+    (mini / "hw/rtl/extra_other.sv").write_text("module extra_other; endmodule\n")
+    (mini / "hw/rtl/lib/cache").mkdir(parents=True, exist_ok=True)
+    (mini / "hw/rtl/lib/cache/coherence_home.f").write_text(
+        "$(ROOT)/hw/rtl/core.sv\n", encoding="utf-8"
+    )
+    (mini / "hw/rtl/bad_quote.f").write_text('"unterminated\n', encoding="utf-8")
+    (mini / "verif/inc_dir").mkdir(parents=True, exist_ok=True)
+    (mini / "verif/inc_dir/custom_inc.svh").write_text("`define X 1\n")
+    (mini / "hw/rtl/rel_dir").mkdir(parents=True, exist_ok=True)
+    (mini / "hw/rtl/rel_dir/local_unit.sv").write_text("module local_unit; endmodule\n")
+    (mini / "hw/rtl/rel_dir/rel_list.f").write_text("local_unit.sv\n", encoding="utf-8")
+
+    for bad_extra in (
+        '-f "../hw/rtl/bad_quote.f',
+        "-f ../hw/rtl/bad_quote.f",
+        "-f ../hw/rtl/does_not_exist.f",
+        "-I ../verif/inc_dir",
+        "+incdir+../verif/inc_dir",
+        "-y ../verif/inc_dir",
+        "-z",
+        "-f ../hw/rtl/rel_dir/rel_list.f",
+    ):
+        found = {
+            p.relative_to(mini).as_posix()
+            for p in models.verilator_cache_inputs(
+                [
+                    {
+                        "key": "k",
+                        "config": {
+                            "TOPLEVEL": "coherence_cluster_test_harness",
+                            "FROST_SIM_CXX": "clang++",
+                            "FROST_VERILATOR_EXTRA_ARGS": bad_extra,
+                        },
+                    }
+                ],
+                root=mini,
+            )
+        }
+        assert "hw/rtl/extra_other.sv" in found, bad_extra
+        if "inc_dir" in bad_extra:
+            assert "verif/inc_dir/custom_inc.svh" in found, bad_extra
+
+    # -F resolves relative entries against the manifest's directory (matching Verilator).
+    cap_f_found = {
+        p.relative_to(mini).as_posix()
+        for p in models.verilator_cache_inputs(
+            [
+                {
+                    "key": "k",
+                    "config": {
+                        "TOPLEVEL": "coherence_cluster_test_harness",
+                        "FROST_SIM_CXX": "clang++",
+                        "FROST_VERILATOR_EXTRA_ARGS": "-F ../hw/rtl/rel_dir/rel_list.f",
+                    },
+                }
+            ],
+            root=mini,
+        )
+    }
+    assert "hw/rtl/rel_dir/local_unit.sv" in cap_f_found
+    assert "hw/rtl/extra_other.sv" not in cap_f_found
+
+    # Extra -f and -F file lists that also contain search flags (-I, -v, +libext+)
+    # must fall back to full hw/ WITHOUT dropping the list itself, its explicit
+    # overlays, or in-repository search targets.
+    tools_id = "image-" + "e" * 64
+    (mini / "verif/cocotb_tests/cache").mkdir(parents=True, exist_ok=True)
+    overlay = mini / "verif/cocotb_tests/fpu_squash.vlt"
+    overlay.write_text("`verilator_config\n", encoding="utf-8")
+    lib_sv = mini / "verif/cocotb_tests/cache/cache_dma_peer.sv"
+    lib_sv.write_text("module cache_dma_peer; endmodule\n", encoding="utf-8")
+    list_file = mini / "verif/list.f"
+
+    for flag_mode, overlay_entry, search_entries in (
+        (
+            "-f",
+            "../verif/cocotb_tests/fpu_squash.vlt",
+            (
+                "-I ../verif/cocotb_tests",
+                "-I../verif/cocotb_tests",
+                "-v ../verif/cocotb_tests/cache/cache_dma_peer.sv",
+                "+libext+.sv",
+            ),
+        ),
+        (
+            "-F",
+            "cocotb_tests/fpu_squash.vlt",
+            (
+                "-I cocotb_tests",
+                "-Icocotb_tests",
+                "-v cocotb_tests/cache/cache_dma_peer.sv",
+                "+libext+.sv",
+            ),
+        ),
+    ):
+        for search_line in search_entries:
+            base_list_text = f"{overlay_entry}\n{search_line}\n"
+            list_file.write_text(base_list_text, encoding="utf-8")
+            overlay.write_text("`verilator_config\n", encoding="utf-8")
+            lib_sv.write_text("module cache_dma_peer; endmodule\n", encoding="utf-8")
+            model_entry = {
+                "key": "k",
+                "config": {
+                    "TOPLEVEL": "coherence_cluster_test_harness",
+                    "FROST_SIM_CXX": "clang++",
+                    "FROST_VERILATOR_EXTRA_ARGS": f"{flag_mode} ../verif/list.f",
+                },
+            }
+            found_set = {
+                p.relative_to(mini).as_posix()
+                for p in models.verilator_cache_inputs([model_entry], root=mini)
+            }
+            assert "hw/rtl/extra_other.sv" in found_set, (flag_mode, search_line)
+            assert "verif/list.f" in found_set, (flag_mode, search_line)
+            assert "verif/cocotb_tests/fpu_squash.vlt" in found_set, (
+                flag_mode,
+                search_line,
+            )
+            if "-I" in search_line or "-v" in search_line:
+                assert "verif/cocotb_tests/cache/cache_dma_peer.sv" in found_set, (
+                    flag_mode,
+                    search_line,
+                )
+
+            key_before = models.model_cache_key(
+                model_entry, tools_id, env={}, root=mini
+            )
+
+            # Editing the overlay independently changes the cache key.
+            overlay.write_text("`verilator_config\n// overlay edit\n", encoding="utf-8")
+            key_after_overlay = models.model_cache_key(
+                model_entry, tools_id, env={}, root=mini
+            )
+            assert key_after_overlay != key_before, (flag_mode, search_line)
+            overlay.write_text("`verilator_config\n", encoding="utf-8")
+
+            # Editing the external list itself independently changes the cache key.
+            list_file.write_text(
+                base_list_text + "# list comment edit\n", encoding="utf-8"
+            )
+            key_after_list = models.model_cache_key(
+                model_entry, tools_id, env={}, root=mini
+            )
+            assert key_after_list != key_before, (flag_mode, search_line)
+
+
+def test_producer_and_consumer_reject_malformed_keys_and_array_cache_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Malformed, duplicate, or overlapping keys fail before filesystem side effects."""
+    repo = _make_mini_repo(tmp_path)
+    tools_id = "image-" + "d" * 64
+    cfg = {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"}
+
+    bad_lists: list[list[dict[str, Any]]] = [
+        [{"key": "../outside", "config": cfg}],
+        [{"key": "/abs", "config": cfg}],
+        [{"key": "", "config": cfg}],
+        [{"key": "selection.json", "config": cfg}],
+        [{"key": "cache-meta.json", "config": cfg}],
+        [{"key": "dup", "config": cfg}, {"key": "dup", "config": cfg}],
+    ]
+
+    build_calls: list[list[dict[str, Any]]] = []
+    monkeypatch.setattr(
+        models, "build_bundle", lambda batch, _out: build_calls.append(batch)
+    )
+    sentinel_dir = tmp_path / "existing-output"
+    sentinel_dir.mkdir()
+    sentinel_file = sentinel_dir / "keep.txt"
+    sentinel_file.write_text("untouched")
+
+    for bad in bad_lists:
+        with pytest.raises(ValueError):
+            models.bundle_cache_key("sim-bad", bad, tools_id, env={}, root=repo)
+        with pytest.raises(ValueError):
+            models.plan_cache_slots("sim-bad", bad, tools_id, env={}, root=repo)
+        with pytest.raises(ValueError):
+            models.save_cached_bundle(bad, tmp_path, sentinel_dir, tools_id, "k")
+        with pytest.raises(ValueError):
+            models.restore_cached_bundle(bad, tmp_path, sentinel_dir, tools_id, "k")
+        with pytest.raises(ValueError):
+            models.build_or_restore_bundle(
+                bad,
+                tmp_path / "cache",
+                sentinel_dir,
+                tools_id,
+                "models",
+                ["k"],
+                [False],
+            )
+    for bad_key in ("../outside", "/abs", "", "selection.json"):
+        with pytest.raises(ValueError):
+            models.model_cache_key(
+                {"key": bad_key, "config": cfg}, tools_id, env={}, root=repo
+            )
+    assert build_calls == []
+    assert sentinel_file.read_text() == "untouched"
+
+    # bundle_cache_key validates models before calling root.resolve().
+    resolve_calls = 0
+
+    class _SpyRoot:
+        def resolve(self) -> Path:
+            nonlocal resolve_calls
+            resolve_calls += 1
+            return repo
+
+    with pytest.raises(ValueError):
+        models.bundle_cache_key(
+            "sim-k",
+            [{"key": "", "config": cfg}],
+            tools_id,
+            env={},
+            root=_SpyRoot(),  # type: ignore[arg-type]
+        )
+    assert resolve_calls == 0
+
+    # Real build_bundle also rejects malformed/duplicate keys before building.
+    monkeypatch.undo()
+    subprocess_calls: list[object] = []
+    monkeypatch.setattr(
+        models.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess_calls.append(args),
+    )
+    for bad in bad_lists:
+        with pytest.raises(ValueError):
+            models.build_bundle(bad, tmp_path / "out")
+    assert subprocess_calls == []
+
+    # receive() rejects malformed/duplicate local keys, shared/local overlap,
+    # symlinked downloaded entries, and unexpected extra directories in STORE.
+    bad_store = tmp_path / "bad-store"
+    monkeypatch.setattr(models, "STORE", bad_store)
+    for bad_req in (
+        {"artifacts": [], "shared": [], "local": ["../bad"]},
+        {"artifacts": [], "shared": [], "local": ["dup", "dup"]},
+        {"artifacts": [], "shared": ["same"], "local": ["same"]},
+        {"artifacts": [""], "shared": [], "local": []},
+    ):
+        with pytest.raises(ValueError):
+            models.receive(bad_req)
+        assert not bad_store.exists()
+
+    # Unexpected files placed into STORE by a downloader fail closed before selection.json.
+    extra_store = tmp_path / "extra-store"
+    monkeypatch.setattr(models, "STORE", extra_store)
+
+    def dirty_download(_artifact: str, *, allowed_keys: object = None) -> None:
+        (extra_store / "unrequested").mkdir()
+
+    monkeypatch.setattr(models, "download", dirty_download)
+    with pytest.raises(ValueError, match="unexpected entries"):
+        models.receive({"artifacts": ["sim-a"], "shared": [], "local": []})
+    assert not (extra_store / "selection.json").exists()
+
+    # download() refuses symlinked model entries for requested keys.
+    monkeypatch.undo()
+    sym_store = tmp_path / "sym-store"
+    sym_store.mkdir()
+    monkeypatch.setattr(models, "STORE", sym_store)
+    monkeypatch.setenv("GITHUB_RUN_ID", "888")
+    outside_target = tmp_path / "outside-target"
+    outside_target.mkdir()
+
+    def fake_sym_download(
+        cmd: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess:
+        dest = Path(cmd[cmd.index("--dir") + 1])
+        (dest / "symkey").symlink_to(outside_target)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(models.subprocess, "run", fake_sym_download)
+    with pytest.raises(ValueError, match="symlinked"):
+        models.download("sim-sym", allowed_keys={"symkey"})
+    assert not (sym_store / "symkey").exists()
+
+    # Recursive payload symlink refusal on BOTH receive() and restore_cached_bundle()
+    # (including partial-hit rebuild of only the affected slot and sibling filtering).
+    monkeypatch.undo()
+    monkeypatch.setattr(models, "ROOT", repo)
+    monkeypatch.setattr(models, "TESTS", repo / "tests")
+    for var in models.CACHE_COMPILER_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    rec_scope = ["300:sha256:img", "deadbeef"]
+    monkeypatch.setattr(models, "scope", lambda: rec_scope)
+
+    def write_valid_model(base_dir: Path, model_key: str) -> Path:
+        mdir = base_dir / model_key
+        mdir.mkdir(parents=True, exist_ok=True)
+        binary = mdir / "Vtop"
+        binary.write_bytes(f"vtop-{model_key}".encode())
+        ver_files = mdir / "Vtop__verFiles.dat"
+        ver_files.write_text(f'S 0 "{repo / "hw/rtl/core.sv"}"\n')
+        cmd = models.compile_command(
+            ["verilator", "-cc", "-Mdir", "sim_build", str(repo / "hw/rtl/core.sv")],
+            "-j4 CXX=clang++ LINK=clang++",
+        )
+        manifest = {
+            "scope": rec_scope,
+            "sources": models.source_digest(ver_files, cmd),
+            "command": cmd,
+            "files": {
+                "Vtop": models.checksum(binary),
+                "Vtop__verFiles.dat": models.checksum(ver_files),
+            },
+        }
+        (mdir / "manifest.json").write_text(json.dumps(manifest) + "\n")
+        return mdir
+
+    for payload_kind in ("Vtop", "manifest.json"):
+        # 1. download() + receive() refuse payload symlinks, leaving no selection.json,
+        #    while ignoring an unrequested sibling model (even if it contains symlinks).
+        rec_store = tmp_path / f"rec-sym-{payload_kind}"
+        monkeypatch.setattr(models, "STORE", rec_store)
+        monkeypatch.setenv("GITHUB_RUN_ID", "901")
+
+        def make_payload_sym_download(
+            target_file: str,
+        ) -> Any:
+            def _run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
+                dest = Path(cmd[cmd.index("--dir") + 1])
+                mdir = write_valid_model(dest, "goodkey")
+                real_data = mdir / "real_payload"
+                (mdir / target_file).rename(real_data)
+                (mdir / target_file).symlink_to(real_data.name)
+                unreq = dest / "unrequested_sib"
+                unreq.mkdir()
+                (unreq / "bad_link").symlink_to(outside_target)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            return _run
+
+        monkeypatch.setattr(
+            models.subprocess, "run", make_payload_sym_download(payload_kind)
+        )
+        with pytest.raises(ValueError, match="symlinked payload"):
+            models.receive(
+                {
+                    "artifacts": ["sim-batch-0123456789abcdef"],
+                    "shared": ["goodkey"],
+                    "local": [],
+                }
+            )
+        assert not (rec_store / "selection.json").exists()
+        assert not (rec_store / "goodkey").exists()
+        assert not (rec_store / "unrequested_sib").exists()
+
+        # Even with a stubbed download writing directly into STORE, receive()
+        # rejects payload symlinks before writing selection.json.
+        stub_store = tmp_path / f"stub-sym-{payload_kind}"
+        monkeypatch.setattr(models, "STORE", stub_store)
+
+        def make_stub_download(target_file: str) -> Any:
+            def _dl(_artifact: str, *, allowed_keys: object = None) -> None:
+                mdir = write_valid_model(stub_store, "goodkey")
+                real_data = mdir / "real_payload"
+                (mdir / target_file).rename(real_data)
+                (mdir / target_file).symlink_to(real_data.name)
+
+            return _dl
+
+        monkeypatch.setattr(models, "download", make_stub_download(payload_kind))
+        with pytest.raises(ValueError, match="symlinked payload"):
+            models.receive(
+                {
+                    "artifacts": ["sim-goodkey"],
+                    "shared": ["goodkey"],
+                    "local": [],
+                }
+            )
+        assert not (stub_store / "selection.json").exists()
+        monkeypatch.undo()
+        monkeypatch.setattr(models, "ROOT", repo)
+        monkeypatch.setattr(models, "TESTS", repo / "tests")
+        monkeypatch.setattr(models, "scope", lambda: rec_scope)
+
+        # 2. restore_cached_bundle() rejects payload symlinks (returning False), and
+        #    build_or_restore_bundle() rebuilds only the affected slot.
+        m_ok = {"key": "aaa1", "config": cfg}
+        m_sym = {
+            "key": "bbb2",
+            "config": {**cfg, "FROST_COVERAGE": "1"},
+        }
+        slot_plan = models.plan_cache_slots(
+            "sim-batch-abcdef0123456789", [m_ok, m_sym], tools_id, env={}, root=repo
+        )
+        seed = tmp_path / f"seed-sym-{payload_kind}"
+        write_valid_model(seed, "aaa1")
+        write_valid_model(seed, "bbb2")
+        cdir = tmp_path / f"cache-sym-{payload_kind}"
+        models.save_cached_bundle(
+            [m_ok], seed, cdir / "slot-0", tools_id, slot_plan["keys"][0]
+        )
+        models.save_cached_bundle(
+            [m_sym], seed, cdir / "slot-1", tools_id, slot_plan["keys"][1]
+        )
+        sym_mdir = cdir / "slot-1" / "bbb2"
+        real_copy = sym_mdir / "real_payload"
+        (sym_mdir / payload_kind).rename(real_copy)
+        (sym_mdir / payload_kind).symlink_to(real_copy.name)
+
+        single_out = tmp_path / f"single-out-{payload_kind}"
+        assert (
+            models.restore_cached_bundle(
+                [m_sym], cdir / "slot-1", single_out, tools_id, slot_plan["keys"][1]
+            )
+            is False
+        )
+        assert not single_out.exists()
+
+        rebuilt: list[str] = []
+
+        def fake_rebuild(batch: list[dict[str, Any]], out: Path) -> None:
+            for item in batch:
+                rebuilt.append(str(item["key"]))
+                write_valid_model(out, str(item["key"]))
+
+        monkeypatch.setattr(models, "build_bundle", fake_rebuild)
+        export_out = tmp_path / f"export-sym-{payload_kind}"
+        outcome = models.build_or_restore_bundle(
+            [m_ok, m_sym],
+            cdir,
+            export_out,
+            tools_id,
+            slot_plan["mode"],
+            slot_plan["keys"],
+            [True, True, False, False, False],
+        )
+        assert rebuilt == ["bbb2"]
+        assert outcome["restored_count"] == 1
+        assert outcome["built_count"] == 1
+        assert outcome["save_0"] is False
+        assert outcome["save_1"] is False
+        assert not (export_out / "bbb2" / payload_kind).is_symlink()
+        monkeypatch.undo()
+        monkeypatch.setattr(models, "ROOT", repo)
+        monkeypatch.setattr(models, "TESTS", repo / "tests")
+        monkeypatch.setattr(models, "scope", lambda: rec_scope)
+
+    # Symlinked cache-meta.json and nested payload symlinks also fail closed.
+    nested_cache = tmp_path / "nested-sym-cache"
+    m_single = {"key": "ccc3", "config": cfg}
+    nested_key = models.model_cache_key(m_single, tools_id, env={}, root=repo)
+    nested_seed = tmp_path / "nested-sym-seed"
+    write_valid_model(nested_seed, "ccc3")
+    models.save_cached_bundle(
+        [m_single], nested_seed, nested_cache, tools_id, nested_key
+    )
+    nested_sub = nested_cache / "ccc3" / "sub"
+    nested_sub.mkdir()
+    (nested_sub / "link").symlink_to(outside_target)
+    assert (
+        models.restore_cached_bundle(
+            [m_single], nested_cache, tmp_path / "nested-out", tools_id, nested_key
+        )
+        is False
+    )
+    meta_cache = tmp_path / "meta-sym-cache"
+    models.save_cached_bundle([m_single], nested_seed, meta_cache, tools_id, nested_key)
+    real_meta = meta_cache / "real-meta.json"
+    (meta_cache / models.CACHE_META_FILE).rename(real_meta)
+    (meta_cache / models.CACHE_META_FILE).symlink_to(real_meta.name)
+    assert (
+        models.restore_cached_bundle(
+            [m_single], meta_cache, tmp_path / "meta-out", tools_id, nested_key
+        )
+        is False
+    )
+
+    # Unrequested sibling models with symlinks do not block a valid requested model.
+    ok_store = tmp_path / "ok-filter-store"
+    monkeypatch.setattr(models, "STORE", ok_store)
+    monkeypatch.setenv("GITHUB_RUN_ID", "902")
+
+    def fake_filtered_download(
+        cmd: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess:
+        dest = Path(cmd[cmd.index("--dir") + 1])
+        write_valid_model(dest, "wantedkey")
+        sib = dest / "ignored_sib"
+        sib.mkdir()
+        (sib / "Vtop").symlink_to(outside_target)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(models.subprocess, "run", fake_filtered_download)
+    models.receive(
+        {
+            "artifacts": ["sim-batch-0123456789abcdef"],
+            "shared": ["wantedkey"],
+            "local": [],
+        }
+    )
+    assert sorted(p.name for p in ok_store.iterdir()) == ["selection.json", "wantedkey"]
+
+    # Valid JSON non-object ([]) in cache-meta.json cleanly triggers rebuild (returns False).
+    bad_meta_cache = tmp_path / "array-meta-cache"
+    bad_meta_cache.mkdir()
+    (bad_meta_cache / models.CACHE_META_FILE).write_text("[]\n", encoding="utf-8")
+    out_dir = tmp_path / "array-meta-out"
+    assert (
+        models.restore_cached_bundle(
+            [{"key": "aaa1", "config": cfg}],
+            bad_meta_cache,
+            out_dir,
+            tools_id,
+            "cache-key",
+        )
+        is False
+    )
+    assert not out_dir.exists()
+
+
+def test_default_flag_canonicalization_edge_cases() -> None:
+    """Whitespace Make filter semantics and grouped +define+ conflicts stay sound."""
+    # ENABLE_CACHED_TIER="0 " (trailing space) matches Make's $(filter 0,...), so
+    # Make defaults MISALIGNED_HW to 0 and -GMISALIGNED_HW=1 must be preserved.
+    with_trailing_space = models.settings(
+        "frost",
+        {
+            "ENABLE_CACHED_TIER": "0 ",
+            "FROST_VERILATOR_EXTRA_ARGS": "-GMISALIGNED_HW=1",
+        },
+    )
+    assert "-GMISALIGNED_HW=1" in with_trailing_space["FROST_VERILATOR_EXTRA_ARGS"]
+
+    # Grouped +define+X+FROST_SIM_ASSERTIONS=0 conflicts with a later
+    # +define+FROST_SIM_ASSERTIONS in both settings() and compile_command().
+    grouped_conflict = "+define+X+FROST_SIM_ASSERTIONS=0 +define+FROST_SIM_ASSERTIONS"
+    canonical_grouped = models.settings(
+        "frost", {"FROST_VERILATOR_EXTRA_ARGS": grouped_conflict}
+    )
+    assert canonical_grouped["FROST_VERILATOR_EXTRA_ARGS"] == grouped_conflict
+    compiled_grouped = models.compile_command(
+        [
+            "verilator",
+            "+define+FROST_SIM_ASSERTIONS",
+            "+define+X+FROST_SIM_ASSERTIONS=0",
+            "+define+FROST_SIM_ASSERTIONS",
+        ],
+        "",
+    )
+    assert compiled_grouped["verilator"].count("+define+FROST_SIM_ASSERTIONS") == 2
+
+    # Separate -U FROST_SIM_ASSERTIONS also blocks assertion deduplication.
+    compiled_undef = models.compile_command(
+        [
+            "verilator",
+            "+define+FROST_SIM_ASSERTIONS",
+            "-U",
+            "FROST_SIM_ASSERTIONS",
+            "+define+FROST_SIM_ASSERTIONS",
+        ],
+        "",
+    )
+    assert compiled_undef["verilator"].count("+define+FROST_SIM_ASSERTIONS") == 2
+
+    # Repeated non-default -G overrides are not collapsed by compile_command().
+    repeated_non_default = models.compile_command(
+        ["verilator", "-GENABLE_CACHED_TIER=0", "-GENABLE_CACHED_TIER=0"], ""
+    )
+    assert repeated_non_default["verilator"].count("-GENABLE_CACHED_TIER=0") == 2

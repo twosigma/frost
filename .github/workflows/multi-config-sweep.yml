@@ -158,7 +158,7 @@ jobs:
           zstd -dc /tmp/frost-dev.tar.zst | docker load
           rm -f /tmp/frost-dev.tar.zst
 
-      - name: Compute Verilator model cache key
+      - name: Compute Verilator model cache keys
         id: model-cache-key
         env:
           ARTIFACT: ${{ matrix.artifact }}
@@ -167,53 +167,56 @@ jobs:
           VERILATOR_VERSION: ${{ env.VERILATOR_VERSION }}
           FROST_VERILATOR_THREADS: "1"
         run: |
-          key=$(python3 tests/ci_sim_models.py cache-key "$ARTIFACT" "$MODELS" "$TOOLS_ID")
-          echo "key=$key" >> "$GITHUB_OUTPUT"
+          python3 tests/ci_sim_models.py cache-keys "$ARTIFACT" "$MODELS" "$TOOLS_ID" >> "$GITHUB_OUTPUT"
 
       - name: Restore cached Verilator models
         id: model-cache
-        uses: actions/cache/restore@v6.1.0
+        uses: ./.github/actions/sim-model-cache-restore
         with:
-          path: sim-model-cache
-          key: ${{ steps.model-cache-key.outputs.key }}
+          key_0: ${{ steps.model-cache-key.outputs.key_0 }}
+          key_1: ${{ steps.model-cache-key.outputs.key_1 }}
+          key_2: ${{ steps.model-cache-key.outputs.key_2 }}
+          key_3: ${{ steps.model-cache-key.outputs.key_3 }}
+          key_4: ${{ steps.model-cache-key.outputs.key_4 }}
 
       - name: Build or restore in the run's image
         id: build-or-restore
         env:
           MODELS: ${{ toJSON(matrix.models) }}
           TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
-          CACHE_KEY: ${{ steps.model-cache-key.outputs.key }}
-          CACHE_HIT: ${{ steps.model-cache.outputs.cache-hit }}
+          CACHE_MODE: ${{ steps.model-cache-key.outputs.mode }}
+          CACHE_KEYS: ${{ steps.model-cache-key.outputs.keys }}
+          CACHE_HIT_0: ${{ steps.model-cache.outputs.hit_0 }}
+          CACHE_HIT_1: ${{ steps.model-cache.outputs.hit_1 }}
+          CACHE_HIT_2: ${{ steps.model-cache.outputs.hit_2 }}
+          CACHE_HIT_3: ${{ steps.model-cache.outputs.hit_3 }}
+          CACHE_HIT_4: ${{ steps.model-cache.outputs.hit_4 }}
           FROST_SKIP_SUBMODULE_INIT: "1"
           FROST_VERILATOR_THREADS: "1"
         run: |
           image_id=$(docker image inspect frost-dev:latest --format '{{.Id}}')
           [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
           export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"
-          restored=false
-          if [ "$CACHE_HIT" = "true" ] && [ -d sim-model-cache ]; then
-            if ./scripts/frost.py --image frost-dev:latest run \
-              python3 tests/ci_sim_models.py restore-cache \
-                "$MODELS" sim-model-cache sim-model-export "$TOOLS_ID" "$CACHE_KEY"; then
-              restored=true
-            fi
-          fi
-          if [ "$restored" != "true" ]; then
-            rm -rf sim-model-export sim-model-cache
-            ./scripts/frost.py --image frost-dev:latest run \
-              python3 tests/ci_sim_models.py build "$MODELS" sim-model-export
-            ./scripts/frost.py --image frost-dev:latest run \
-              python3 tests/ci_sim_models.py save-cache \
-                "$MODELS" sim-model-export sim-model-cache "$TOOLS_ID" "$CACHE_KEY"
-          fi
-          echo "restored=$restored" >> "$GITHUB_OUTPUT"
+          hits_json="[$(printf '"%s","%s","%s","%s","%s"' "$CACHE_HIT_0" "$CACHE_HIT_1" "$CACHE_HIT_2" "$CACHE_HIT_3" "$CACHE_HIT_4")]"
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/ci_sim_models.py build-or-restore \
+              "$MODELS" sim-model-cache sim-model-export "$TOOLS_ID" \
+              "$CACHE_MODE" "$CACHE_KEYS" "$hits_json" sim-model-cache/outputs.env
+          cat sim-model-cache/outputs.env >> "$GITHUB_OUTPUT"
 
       - name: Save Verilator model cache
-        if: steps.model-cache.outputs.cache-hit != 'true' && steps.build-or-restore.outputs.restored != 'true'
-        uses: actions/cache/save@v6.1.0
+        uses: ./.github/actions/sim-model-cache-save
         with:
-          path: sim-model-cache
-          key: ${{ steps.model-cache-key.outputs.key }}
+          key_0: ${{ steps.model-cache-key.outputs.key_0 }}
+          save_0: ${{ steps.build-or-restore.outputs.save_0 }}
+          key_1: ${{ steps.model-cache-key.outputs.key_1 }}
+          save_1: ${{ steps.build-or-restore.outputs.save_1 }}
+          key_2: ${{ steps.model-cache-key.outputs.key_2 }}
+          save_2: ${{ steps.build-or-restore.outputs.save_2 }}
+          key_3: ${{ steps.model-cache-key.outputs.key_3 }}
+          save_3: ${{ steps.build-or-restore.outputs.save_3 }}
+          key_4: ${{ steps.model-cache-key.outputs.key_4 }}
+          save_4: ${{ steps.build-or-restore.outputs.save_4 }}
 
       - uses: actions/upload-artifact@v7.0.2
         with:
