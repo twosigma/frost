@@ -192,8 +192,6 @@ LOCAL_GROUPS = {
         "bf16_legacy_vec_perf_bench_shapes_v256",
         "bf16_convert_equiv",
         "bf16_scalar_equiv",
-        "vec_bf16_mac",
-        "vec_bf16_widths",
         "vec_bf16_vmu_v256",
         "vec_bf16_stream_rolling_v256",
         "vec_bf16_stream_unreg_v256",
@@ -1193,6 +1191,7 @@ def test_extended_cocotb_job() -> None:
 @pytest.mark.parametrize(
     "key",
     [
+        "bf16_scalar_boxes",
         "tomasulo_wrapper_sc_checker",
         "fetch_prefetch_physical_limit_carry",
         "fetch_prefetch_physical_limit_carry_4g",
@@ -1443,3 +1442,36 @@ def test_secondary_tier_and_sweep_workflow_routes() -> None:
         and "pattern" in s.get("with", {})
     )
     assert dl["with"]["pattern"] == "coverage-tier3-${{ matrix.config_profile }}-*"
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_bf16_default_on_unit_coverage(toggle: bool) -> None:
+    """Keep default-on scalar and vector BF16 unit benches in covered BRAM shards."""
+    expected = {
+        "bf16_scalar_boxes": [("bram", "Unit Tests C")],
+        "vec_bf16_mac": [("bram", "Unit Tests H")],
+        "vec_bf16_widths": [("bram", "Unit Tests H")],
+    }
+    owners: dict[str, list[tuple[str, str]]] = {case: [] for case in expected}
+    for row in job_matrix(coverage_only=toggle)["include"]:
+        shard = row["shard"]
+        if not shard["name"].startswith("Unit Tests"):
+            continue
+        for case in expected.keys() & set(registry_tests(row)):
+            assert row["mem_config"] in shard["coverage"]
+            owners[case].append((row["mem_config"], shard["name"]))
+    assert owners == expected
+    for case in expected:
+        cfg = TEST_REGISTRY[case]
+        assert "--assert" in cfg.verilator_extra_args, case
+        assert not any(
+            arg.startswith(
+                (
+                    "-DFROST_ZFBFMIN",
+                    "-DFROST_VECTOR_ZVFBFMIN",
+                    "-DFROST_VECTOR_ZVFBFWMA",
+                    "-DFROST_VECTOR_BF16_ROLLING",
+                )
+            )
+            for arg in cfg.verilator_extra_args
+        ), (case, cfg.verilator_extra_args)

@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[bf16_mac_arith_sum_bmc]": {
+    "seconds": 3.23,
+    "source": "local-bf16-default-on",
+    "memory_peak_bytes": 200000000
+  }
+}
