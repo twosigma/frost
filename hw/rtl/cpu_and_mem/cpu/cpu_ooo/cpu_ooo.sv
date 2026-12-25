@@ -4693,8 +4693,10 @@ module cpu_ooo #(
             }
         )) begin
       if (mispredict_recovery_pending) begin
+        // A simultaneous full flush suppresses partial flush_en while taking
+        // priority over commit-time recovery (misprediction_flush_controller).
         p_commit_recovery_dispatch_gate_is_direct :
-        assert (!id_valid && !id_valid_2 && dispatch_flush && flush_en &&
+        assert (!id_valid && !id_valid_2 && dispatch_flush && (flush_en || flush_all) &&
                 commit_recovery_flush_after_head);
       end
       if (mispredict_recovery_pending_seen_q && !mispredict_recovery_pending) begin
@@ -4745,8 +4747,19 @@ module cpu_ooo #(
   );
 
   if (riscv_pkg::EarlyJalrRecovery || riscv_pkg::EarlyJalRecovery) begin : gen_full_flush_ras
+    // Record whether the ROB popped its head on the cycle preceding a trap
+    // flush. That instruction is squashed on the registered commit bus, so
+    // head_tag now points to a younger entry whose dispatch snapshot already
+    // includes the squashed instruction; restore the retired RAS instead.
+    logic ras_flush_commit_raw_q;
+    always_ff @(posedge i_clk) begin
+      if (rst_self) ras_flush_commit_raw_q <= 1'b0;
+      else ras_flush_commit_raw_q <= rob_commit_valid_raw;
+    end
+
     ras_flush_checkpoint u_ras_flush_checkpoint (
         .i_clk,
+        .i_rst(rst_leaf[RstLeafTageHistory]),
         .i_allocate({
           rob_alloc_req_2.alloc_valid && rob_alloc_resp_2.alloc_ready,
           rob_alloc_req.alloc_valid && rob_alloc_resp.alloc_ready
@@ -4760,7 +4773,12 @@ module cpu_ooo #(
           from_id_to_ex.ras_checkpoint_valid_count,
           from_id_to_ex.ras_checkpoint_top
         }),
-        .i_restore_head(flush_all && head_valid),
+        .i_commit_valid(tage_commit_valid),
+        .i_commit_push({rob_commit_2.is_call, rob_commit.is_call}),
+        .i_commit_pop({rob_commit_2.is_return, rob_commit.is_return}),
+        .i_commit_link({rob_commit_2.value[XLEN-1:0], rob_commit.value[XLEN-1:0]}),
+        .i_flush_all(flush_all),
+        .i_restore_head(flush_all && head_valid && !(trap_taken_reg && ras_flush_commit_raw_q)),
         .i_head_tag(head_tag),
         .i_recovery(from_ex_branch_recovery),
         .o_recovery(from_ex_comb_synth)

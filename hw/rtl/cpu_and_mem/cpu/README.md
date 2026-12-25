@@ -2402,9 +2402,13 @@ shadow bit for non-pure-pop restores (and gates F0 prediction during a pure-pop
 restore while reading the live stack on the next cycle). The `ras_cached_q`
 flip-flops hold one bit per stack entry, its cached-region membership, in
 lockstep with `u_ras` so `fetch_btb_2w`'s bare-mode tier check stays off
-`u_ras` RAM. On a full flush with a live ROB head, `u_ras_flush_checkpoint`
-restores the head's pointer, valid count, and full return address without
-replaying the discarded head's operation.
+`u_ras` RAM. On a full flush, `u_ras_flush_checkpoint` unconditionally takes
+ownership of RAS recovery (suppressing any stale checkpoint restore or
+call/return replay from a coincident commit-time misprediction) and restores
+either the live ROB head's pre-instruction pointer, valid count, and full
+return address or, when the ROB is empty or a trap squashes a retiring ROB
+head, its commit-tracked 16-entry architectural retired RAS pointer, valid
+count, and top return address without replaying any discarded operation.
 
 ### BTB training order
 
