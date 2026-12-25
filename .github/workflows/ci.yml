@@ -471,7 +471,6 @@ jobs:
           MODELS: ${{ toJSON(matrix.models) }}
           TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
           VERILATOR_VERSION: ${{ env.VERILATOR_VERSION }}
-          FROST_VERILATOR_THREADS: "1"
         run: |
           key=$(python3 tests/ci_sim_models.py cache-key "$ARTIFACT" "$MODELS" "$TOOLS_ID")
           echo "key=$key" >> "$GITHUB_OUTPUT"
@@ -491,7 +490,6 @@ jobs:
           CACHE_KEY: ${{ steps.model-cache-key.outputs.key }}
           CACHE_HIT: ${{ steps.model-cache.outputs.cache-hit }}
           FROST_SKIP_SUBMODULE_INIT: "1"
-          FROST_VERILATOR_THREADS: "1"
         run: |
           image_id=$(docker image inspect frost-dev:latest --format '{{.Id}}')
           [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -622,7 +620,7 @@ jobs:
             ${{ (startsWith(matrix.shard.name, 'Unit Tests') ||
               (github.event_name == 'workflow_dispatch' && inputs.toggle_coverage &&
               contains(matrix.shard.coverage, matrix.mem_config))) && '1' || '0' }}
-          FROST_VERILATOR_THREADS: "1"
+          FROST_VERILATOR_THREADS: ${{ matrix.verilator_threads }}
           # Allow 40 minutes for start-up seeds and controls across all
           # simulator builds in each toggle program job.
           FROST_STARTUP_TIMEOUT_SEC: >-

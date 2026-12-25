@@ -183,6 +183,18 @@ def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
     assert artifacts["coverage-job-test-verilator-158"] == (
         "test-verilator / Unit Tests J / bram"
     )
+    # Retired single-worker shard slots keep their reserved indices; packed
+    # replacements append at 159..162 without renumbering earlier artifacts.
+    active_by_index = {
+        row["artifact_index"]: f"{row['mem_config']}/{row['shard']['name']}"
+        for row in job_matrix(coverage_only=False)["include"]
+    }
+    retired_indices = {18, 23, 26, 27, 48, 57, 66, 68, 75, 77, 79, 80, 95, 105, 120}
+    assert not (retired_indices & active_by_index.keys())
+    assert active_by_index[159] == "bram/Real Programs (Memory and cache benchmarks)"
+    assert active_by_index[160] == "ddr/Real Programs (Memory and cache benchmarks)"
+    assert active_by_index[161] == "bram/Real Programs (CoreMark-PRO / long)"
+    assert active_by_index[162] == "ddr/Real Programs (CoreMark-PRO / long)"
 
 
 @pytest.mark.parametrize("toggle", [False, True])
@@ -661,10 +673,16 @@ def test_startup_model_rejects_a_workflow_expression_it_does_not_know() -> None:
         ci_startup_plan.effective_environment(added, row, "ordinary")
     toggle = ci_startup_plan.effective_environment(settings, row, "toggle")
     assert toggle["FROST_COVERAGE"] == toggle["FROST_COVERAGE_TOGGLE"] == "1"
+    assert toggle["FROST_VERILATOR_THREADS"] == "1"
     assert toggle["FROST_STARTUP_TIMEOUT_SEC"] == "2400"
     ordinary = ci_startup_plan.effective_environment(settings, row, "ordinary")
     assert ordinary["FROST_COVERAGE_TOGGLE"] == "0"
+    assert ordinary["FROST_VERILATOR_THREADS"] == "1"
     assert "FROST_STARTUP_TIMEOUT_SEC" not in ordinary
+    threaded = ci_startup_plan.effective_environment(
+        settings, {**row, "verilator_threads": 4}, "ordinary"
+    )
+    assert threaded["FROST_VERILATOR_THREADS"] == "4"
 
 
 def test_startup_fixture_writer_cannot_lower_a_floor() -> None:

@@ -2429,8 +2429,11 @@ every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
 selective-visibility `frost` builds without waveforms or coverage (default 1), capped at
 `NUMBER_OF_CPU_CORES` and Python's available CPU count. That count honors
-`PYTHON_CPU_COUNT` when Python supports the override. Thread counts above 1
-are experimental. Because Verilator 5.054 emits 0-based `Verilated::mtaskId(0)`
+`PYTHON_CPU_COUNT` when Python supports the override. In CI, `tests/ci_verilator.py`
+sets `verilator_threads` to `4` on eligible indivisible single-worker, coverage-off
+`test-verilator` rows (including the DDR tier of `Vector programs, CSR ordering`,
+while its covered BRAM tier stays at `1`) and `1` on all multi-worker, covered,
+toggle-coverage, and other CI jobs. Because Verilator 5.054 emits 0-based `Verilated::mtaskId(0)`
 in `*_mtask0` while its threaded message queue reserves `0` for calls outside
 any mtask, `tests/Makefile` runs `hw/sim/fix_verilator_mtask_ids.py` after
 verilation on multithreaded local builds to shift 0-based mtask IDs to 1-based
@@ -7330,7 +7333,7 @@ initramfs validation logic with fixtures.
 
 | Suite | Configurations |
 | --- | --- |
-| Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by median hosted duration ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
+| Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by median hosted duration ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads (`core`, `loops`, `nnet`) share the three-worker `CoreMark-PRO / long` shard and the other six share one; `lq_stale_slot_probe`, `cbo_zero_pages`, `full_line_test`, and `node_reuse_test` share the four-worker `Memory and cache benchmarks` shard; eligible indivisible single-worker coverage-off shards run with `FROST_VERILATOR_THREADS=4`; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
 | Cocotb unit benches (ten jobs with up to 3 workers and an 11.5 GB cap each, split by the `cocotb_unit_a` through `cocotb_unit_j` marks and sized by their [measured budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
@@ -7542,7 +7545,8 @@ their shared builds. Vector programs, memory and strides holds the vector
 memory ordering, strided, indexed, segment, fault-only-first, mid-run interrupt
 and debug checks.
 Vector programs, CSR ordering runs `vec_csr_order_test_v256` separately on
-both memory tiers, with BRAM coverage. Its complete local BRAM run took
+both memory tiers, with BRAM coverage (single-threaded) and 4-thread Verilator
+on coverage-off DDR. Its complete local BRAM run took
 1,081 seconds including the simulator build, so its allowance is 2,400
 seconds. The DDR case has a 1,800-second allowance and took 818 seconds in
 that local run. The current plans including setup for these three BRAM
@@ -7582,11 +7586,18 @@ including setup and coverage uploads, unless its shard sets `timeout_minutes`.
 Size the timeout at 1.8 times the planned parallel wall
 time (with every local measurement retaining at least 2.2 times its measured
 4-CPU parallel duration), rounded up to whole minutes. The real-program ceiling
-is 300 minutes. CoreMark-PRO nnet, Vector crypto interrupts, Vector profile
+is 300 minutes. Vector crypto interrupts, Vector profile
 checks, Vector strings and both OpenSBI smoke variants use that ceiling.
+`CoreMark-PRO / long` packs `coremark_pro_core`, `coremark_pro_loops`, and
+`coremark_pro_nnet` onto three workers within the default 240-minute timeout,
+so no real-program shard exceeds the 300-minute ceiling. `Memory and cache
+benchmarks` packs `lq_stale_slot_probe`, `cbo_zero_pages`, `full_line_test`,
+and `node_reuse_test` onto four workers with `startup_seeds: 69` per tier so
+both the default-DDR and pinned latency-150 DDR startup configurations keep
+their 69-sample floor.
 `debug_openocd_test` runs alone in its own 1-worker shard
 (`Debug and UART, OpenOCD and GDB`, 240-minute default
-timeout) so OpenOCD and GDB retain full runner headroom for the 1800-second
+timeout, single-threaded) so OpenOCD and GDB retain full runner headroom for the 1800-second
 real-time GDB session limit, while the remaining 12 Debug and UART tests run at
 four workers under the 240-minute default. Debug program buffer runs
 `debug_progbuf` and `debug_progbuf_btb_test` together in both memory tiers,
@@ -7599,8 +7610,7 @@ the CPU and fetch builds continue to get 33 samples each. Both FP load squash
 jobs download the same simulator artifact from `build-sim-models`. The plan
 rounds up 2.2 times the hosted run step and 2.2 times the remaining job time
 for allowances of 421 seconds in BRAM and 302 seconds in DDR.
-CoreMark-PRO loops has a
-340-minute exception for its single workload. The OpenSBI smoke boots stay
+The OpenSBI smoke boots stay
 single-test shards because cold OpenSBI boot before S-mode `main()` accounts
 for 97 percent of simulation time, so splitting test sections saves under two
 percent of wall time while duplicating the boot across runners.
@@ -8811,8 +8821,8 @@ coverage across every architecture:
 - **Tier 1 (secondary regression, downstream of `plan-configs` in `ci.yml`):**
   When an enabled Tier-1 profile is present (for example `rvy-hybrid`),
   `tests/ci_sim_plan.py --secondary --image-root /workspace` plans the scalar
-  DDR program matrix (`34` strictly scalar rows when `supports_vector=False`,
-  `35` when `supports_vector=True`, plain without coverage), four scalar
+  DDR program matrix (`29` strictly scalar rows when `supports_vector=False`,
+  `30` when `supports_vector=True`, plain without coverage), four scalar
   TestRIG shards (using the profile's `FROST_SAIL_RISCV_SIM` override if set;
   custom `sail_config` paths fail closed in `validate_profiles()` until
   `tests/test_testrig.py` wires per-profile Sail config files), optional
@@ -8846,11 +8856,11 @@ coverage across every architecture:
   (Wednesday 03:41 UTC) invokes the standalone reusable workflow
   `.github/workflows/multi-config-sweep.yml`, which plans via
   `tests/ci_sim_plan.py --tier3 --image-root /workspace` and runs the full
-  scalar BRAM + DDR programs plus all non-empty BRAM unit shards (`91` Verilator
+  scalar BRAM + DDR programs plus all non-empty BRAM unit shards (`81` Verilator
   rows when `supports_vector=False`, omitting all-vector unit shards such as
   `Unit Tests J` and rewriting mixed-shard `pytest_filter` expressions to
   preserve all `477` scalar unit tests across the remaining `9` unit shards;
-  `94` rows including all `10` unit shards when `supports_vector=True`), PA
+  `84` rows including all `10` unit shards when `supports_vector=True`), PA
   boundary checks, scalar architecture compliance
   (`10` rows when `supports_vector=False`, `11` with `Zfa_H` when
   `supports_vector=True`), riscv-tests/benchmarks/torture, scalar TestRIG, and
