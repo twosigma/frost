@@ -805,8 +805,10 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       // (VRF_REG_DATA=1, PREDECODED_OVERLAP=1, REGISTERED_HAZARD=1).
       logic [5:0] init;
       wire loading = init < 32;
-      logic [VLEN-1:0] observed;
-      logic observe, issued, wrote;
+      logic [VLEN-1:0] observed, observed_dut;
+      logic observe, issued, wrote, eng_mask_txn_q;
+      wire eng_mask_unit_issue = (word[6:0] == 7'h57) && (word[14:12] == 3'd2) &&
+          (word[31:26] == 6'h14) && (word[19:15] inside {5'd1, 5'd2, 5'd3, 5'd16, 5'd17});
       wire fp_overlap = vec_pkg::vector_fp_overlap(word);
       gold_vec_engine #(
           .VLEN(VLEN),
@@ -855,21 +857,28 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           .i_xw_data(data[0])
       );
       if (!ENGINE_LOCKSTEP) begin : g_shadow
-        logic [31:0][VLEN-1:0] shadow;
+        logic [31:0][VLEN-1:0] shadow, dut_shadow;
         // Update just the selected register once. Avoid a full packed VRF
         // shift for every enabled byte of the architectural shadow.
-        logic [VLEN-1:0] merged;
+        logic [VLEN-1:0] merged, dut_merged;
         always_comb begin
           merged = shadow[gold.rf_waddr[0]];
-          for (int b = 0; b < Bytes; b++)
-          if (gold.rf_wbe[0][b]) merged[8*b+:8] = gold.rf_wdata[0][8*b+:8];
+          dut_merged = dut_shadow[dut.rf_waddr[0]];
+          for (int b = 0; b < Bytes; b++) begin
+            if (gold.rf_wbe[0][b]) merged[8*b+:8] = gold.rf_wdata[0][8*b+:8];
+            if (dut.rf_wbe[0][b]) dut_merged[8*b+:8] = dut.rf_wdata[0][8*b+:8];
+          end
         end
         always @(posedge i_clk) begin
           if (!i_rst) begin
-            if (loading) shadow[init[4:0]] <= data[0];
-            else begin
+            if (loading) begin
+              shadow[init[4:0]] <= data[0];
+              dut_shadow[init[4:0]] <= data[0];
+            end else begin
               observed <= shadow[i_b[4:0]];
+              observed_dut <= dut_shadow[i_b[4:0]];
               if (gold.rf_we[0]) shadow[gold.rf_waddr[0]] <= merged;
+              if (dut.rf_we[0]) dut_shadow[dut.rf_waddr[0]] <= dut_merged;
             end
           end
         end
@@ -879,6 +888,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         // address i_b[4:0], so port-4 readback shares one symbolic word
         // without elaborating the 32xVLEN architectural shadow array.
         assign observed = data[1];
+        assign observed_dut = data[1];
       end
       always @(posedge i_clk) begin
         if (i_rst) begin
@@ -886,6 +896,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           observe <= 0;
           issued <= 0;
           wrote <= 0;
+          eng_mask_txn_q <= 0;
         end else if (loading) begin
           assume (!i_valid);
           init <= init + 1'b1;
@@ -893,16 +904,24 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           if (i_valid) begin
             assume (gold.o_idle);
             issued <= 1;
-            wrote  <= 0;
+            wrote <= 0;
+            eng_mask_txn_q <= !ENGINE_LOCKSTEP && eng_mask_unit_issue;
+          end else if (gold.o_idle) begin
+            eng_mask_txn_q <= 0;
           end
           observe <= 1;
-          if (observe) assert (gold.o_xr_data == observed && dut.o_xr_data == observed);
+          if (observe) begin
+            assert (gold.o_xr_data == observed && dut.o_xr_data == observed_dut);
+            if (!eng_mask_txn_q || gold.o_idle) assert (observed_dut == observed);
+          end
           if (gold.rf_we[0]) begin
             wrote <= 1;
-            assert (gold.rf_waddr[0] == dut.rf_waddr[0] && gold.rf_wbe[0] == dut.rf_wbe[0]);
-            for (int b = 0; b < Bytes; b++)
-            if (gold.rf_wbe[0][b]) begin
-              assert (gold.rf_wdata[0][8*b+:8] == dut.rf_wdata[0][8*b+:8]);
+            if (!eng_mask_txn_q) begin
+              assert (gold.rf_waddr[0] == dut.rf_waddr[0] && gold.rf_wbe[0] == dut.rf_wbe[0]);
+              for (int b = 0; b < Bytes; b++)
+              if (gold.rf_wbe[0][b]) begin
+                assert (gold.rf_wdata[0][8*b+:8] == dut.rf_wdata[0][8*b+:8]);
+              end
             end
           end
           if (!ENGINE_LOCKSTEP) begin
@@ -912,7 +931,6 @@ module vec_fp_lane_dead_ff_equiv_formal #(
               assert (gold.u_int_exec.u_mask.i_act[63:1] == 0 &&
                       gold.u_int_exec.u_mask.i_a[63:1] == 0 &&
                       gold.u_int_exec.u_mask.i_b[63:1] == 0);
-              assert (dut.u_int_exec.u_mask.i_valid);
             end
             if (gold.u_crypto_exec.valid_q[0])
               assert (!(gold.u_crypto_exec.op_q.dest.carry && gold.u_crypto_exec.op_q.ghash));
@@ -923,6 +941,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             assert (gold.u_crypto_exec.cv4_q == dut.u_crypto_exec.cv4_q);
             if (gold.u_crypto_exec.read_fire) assert (gold.rf_raddr == dut.rf_raddr);
             cover (gold.u_int_exec.u_mask.i_valid);
+            cover (dut.u_int_exec.u_mask.i_valid);
             cover (gold.u_int_exec.state == 29 && gold.rf_we[0]);
             cover (gold.u_crypto_exec.gv);
             cover (dut.u_crypto_exec.cv);
@@ -933,14 +952,19 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           cover (gold.int_we);
         end
         if (seen) begin
-          assert ({gold.o_idle, gold.o_grp_ready, gold.o_fp_ready, gold.o_unsupported, gold.o_sat,
-                   gold.o_flags_valid, gold.o_wr_mask, gold.o_rd_mask, gold.rf_we,
-                   gold.o_int_stream_ready, gold.o_int_final_read, gold.o_int_finishing,
-                   gold.o_crypto_stream_ready, gold.o_crypto_final_read} ==
-                  {dut.o_idle, dut.o_grp_ready, dut.o_fp_ready, dut.o_unsupported, dut.o_sat,
-                   dut.o_flags_valid, dut.o_wr_mask, dut.o_rd_mask, dut.rf_we,
-                   dut.o_int_stream_ready, dut.o_int_final_read, dut.o_int_finishing,
-                   dut.o_crypto_stream_ready, dut.o_crypto_final_read});
+          if (!eng_mask_txn_q || gold.o_idle) begin
+            assert ({gold.o_idle, gold.o_grp_ready, gold.o_fp_ready, gold.o_unsupported, gold.o_sat,
+                     gold.o_flags_valid, gold.o_wr_mask, gold.o_rd_mask, gold.rf_we,
+                     gold.o_int_stream_ready, gold.o_int_final_read, gold.o_int_finishing,
+                     gold.o_crypto_stream_ready, gold.o_crypto_final_read} ==
+                    {dut.o_idle, dut.o_grp_ready, dut.o_fp_ready, dut.o_unsupported, dut.o_sat,
+                     dut.o_flags_valid, dut.o_wr_mask, dut.o_rd_mask, dut.rf_we,
+                     dut.o_int_stream_ready, dut.o_int_final_read, dut.o_int_finishing,
+                     dut.o_crypto_stream_ready, dut.o_crypto_final_read});
+          end else begin
+            assert (!dut.o_unsupported && !dut.o_sat && !dut.o_flags_valid &&
+                    !dut.o_int_stream_ready && !dut.o_int_final_read);
+          end
           if (gold.o_flags_valid) assert (gold.o_flags == dut.o_flags);
         end
       end
@@ -992,6 +1016,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         end
         if (seen) begin
           cover (gold.u_mask.i_valid);
+          cover (dut.u_mask.i_valid);
           cover (gold.state == 5'd29 && gold.o_we);
         end
       end

@@ -31,7 +31,7 @@ CASE(narrow_e16,      C,  GRP, 16,4, 4,8,1, WI,SPLAT(16,1), vnsrl.wi v24,v8,0)
 CASE(compare_e32,     C,  GRP, 32,8, 4,8,1, I, FIRST(~0UL), vmseq.vv v24,v8,v16)
 CASE(mask_half_e8,    C,  GRP,  8,4, 8,4,2, ALT,SPLAT(16,2),vadd.vv v24,v8,v16,v0.t)
 CASE(mask_logic,      C,  GRP,  8,8, 8,4,1, I, FIRST(~0UL), vmand.mm v24,v0,v0)
-CASE(mask_prefix,     C,  GRP,  8,1, 1,32,64,I,FIRST(1),    vmsif.m v24,v0)
+CASE(mask_prefix,     C,  GRP,  8,1, 1, 1, 2,I,FIRST(1),    vmsif.m v24,v0)
 
 // A 64-bit input beat feeds the multiplier; integer reductions follow below.
 CASE(int_mul_e8_m4,   A1, MUL,  8,4,8,16,1, I, SPLAT(8,1),  vmul.vv v24,v8,v16)

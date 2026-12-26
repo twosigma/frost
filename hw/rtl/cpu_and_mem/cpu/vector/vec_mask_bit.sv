@@ -14,7 +14,8 @@
  *    limitations under the License.
  */
 
-// The sequential executor issues one mask element at SEW64 on each launch.
+// Standalone scalar (one-bit, SEW64) mask reference module; production
+// vec_int_exec streams 64-bit beats through vec_mask_unit.
 // Reseed at combine, including on a masked first element of a suffix.
 module vec_mask_bit #(
     parameter int MAX_BITS = 256

@@ -69,14 +69,23 @@ module vec_int_mask_vstart_formal (
       .o_wdata(data),
       .o_wbe(be)
   );
-  wire [3:0] element = start[3:0] + writes + masked;
+  wire [1:0] exp_returns = empty ? 2'd0 : (masked || crossing) ? 2'd2 : 2'd1;
+  wire [1:0] exp_writes = empty ? 2'd0 : crossing ? 2'd2 : 2'd1;
+  wire [4:0] exp_wa = (crossing && writes == 1) ? 5'd9 : 5'd8;
+  wire [15:0] exp_be = scan ? 16'h00ff :
+      !second ? 16'h00ff :
+      masked ? 16'h0f00 :
+      crossing ? (writes == 0 ? 16'hf000 : 16'h000f) : 16'h00f0;
   // The first bad suffix can be a packed scan bit or an element write.
   // Check both encodings at the same architectural data assertion.
-  wire suffix_matches = scan ? data[1:0] == (second ? 2 : 0) :
-      data[32*element[1:0]+:32] == (id_op || !second ? writes : 0);
+  wire suffix_matches = scan ? data[1:0] == (second ? 2'b10 : 2'b00) :
+      !second ? (data[63:0] == {32'd1, 32'd0}) :
+      masked ? (data[95:64] == 32'd0) :
+      crossing ? ((writes == 0 ? data[127:96] : data[31:0]) == 32'd0) :
+      (data[63:32] == (id_op ? 32'd1 : 32'd0));
   always @(posedge clk) begin
     assume (variant <= 6);
-    if (cycle < 112) cycle <= cycle + 1;
+    if (cycle < 32) cycle <= cycle + 1;
     for (int p = 0; p < 4; p++) begin
       case (addr[p])
         0: pipe[p] <= 4;
@@ -101,28 +110,24 @@ module vec_int_mask_vstart_formal (
         returns <= returns + 1;
       end
       if (we) begin
-        assert (running && !empty && element < vl && wa == 8 + element[2]);
+        assert (running && !empty && writes < {2'd0, exp_writes} && wa == exp_wa);
         assert (suffix_matches);
-        if (scan) begin
-          assert (be == 1);
-          dest[7:0] <= data[7:0];
-        end else begin
-          assert (be == (16'hf << (4 * element[1:0])));
-        end
+        assert (be == exp_be);
+        if (scan) dest[63:0] <= data[63:0];
         writes <= writes + 1;
       end
       if (running && idle) begin
-        assert (returns == vl - start && writes == vl - start - masked);
+        assert (returns == {2'd0, exp_returns} && writes == {2'd0, exp_writes});
         if (!second && !scan && !id_op) assert (dut.u_mask.count_q == 2);
         running   <= 0;
         completed <= completed + 1;
       end
-      if (cycle == 110) assert (completed == 2 && idle);
+      if (cycle == 30) assert (completed == 2 && idle);
       cover (issue && !second);
       cover (issue && second);
       cover (dut.mask_valid && !second);
       cover (dut.mask_valid && second);
-      cover (we && !second && writes == 1);
+      cover (we && !second && writes == 0 && be == 16'h00ff);
       cover (we && variant == 0 && second && wa == 8 && be == 16'h00f0 && data[63:32] == 0);
       cover (running && idle && !second);
     end

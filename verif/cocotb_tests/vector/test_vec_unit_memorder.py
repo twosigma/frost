@@ -2110,12 +2110,19 @@ async def test_masked_memory_order(dut: Any, kind: str) -> None:
             and h.events.get("issue") == 1
             and h.events.get("overlap")
         ), f"undecided {kind} v{target}: {h.events}"
-        # Reductions write once. viota.m writes one element at a time.
-        expected = (
-            [0xF << (4 * i) for i in range(vl) if mask >> i & 1]
-            if iota
-            else [0xFF if kind == "vwredsum" else 0xF]
-        )
+        # Reductions write once. viota.m writes active 64-bit beats (two e32 elements each).
+        if iota:
+            expected = []
+            for beat in range(vlen // 64):
+                be = 0
+                for lane in range(2):
+                    idx = 2 * beat + lane
+                    if idx < vl and ((mask >> idx) & 1):
+                        be |= 0xF << (4 * lane)
+                if be:
+                    expected.append(be << (8 * beat))
+        else:
+            expected = [0xFF if kind == "vwredsum" else 0xF]
         assert h.writes == expected, (kind, target, h.writes, expected)
         check_memory(h, ref)
 

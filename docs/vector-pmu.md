@@ -13,7 +13,7 @@ uses the same numbers.
 | Code | Event | One count |
 | --- | --- | --- |
 | 020 | VEC_ACTIVE_CYC | Non-idle arithmetic backend (including queue, push or issue), memory descriptor or busy VMU, active memory head, head check or off-head operation |
-| 021 | VEC_USEFUL_GRP_BEAT | Valid group E2 with a nonempty active mask. Also covers the disjoint non-product integer paths, one active reduction input beat (up to 256 bits; 128 bits at VLEN 128), 64-bit mask logic write or enabled serial element launch |
+| 021 | VEC_USEFUL_GRP_BEAT | Valid group E2 with a nonempty active mask. Also covers the disjoint non-product integer paths, one active reduction input beat (up to 256 bits; 128 bits at VLEN 128), 64-bit mask logic write, active 64-bit mask-unit beat (prefix scans, `viota.m`, `vid.v`) or enabled serial element launch |
 | 022 | VEC_USEFUL_MUL_BEAT | First product stage with any active element, including packed dots and widening products |
 | 023 | VEC_USEFUL_DOT4_BEAT | Subset of 022 with a packed dot tag and an active e32 accumulator |
 | 024 | VEC_USEFUL_FP_BEAT | Active stream return, active serial launch, active ordered feedback launch, addition in the sum unit, active min/max reduction stream beat, or granted register broadcast. Simultaneous ones count once |
@@ -66,7 +66,9 @@ an all-inactive beat contributes zero), while multiply processes 8/4/2/1 input
 elements, dot processes eight byte products, FP streams (including FP compares
 and two-lane min/max reductions) process two elements, serial and ordered
 operations one, crypto one group, and aligned full memory sectors 32 bytes.
-Mask logic processes 64 bits per cycle.
+Mask logic and mask prefix scans (`vmsbf`/`vmsof`/`vmsif`) process 64 bits per
+cycle, while `viota.m` and `vid.v` process 8/4/2/1 elements per cycle for
+e8/16/32/64.
 
 Report 100 × useful slots / (K × elapsed cycles). Test 80% with integer
 cross multiplication. For a known mask or tail, weight beats by the actual

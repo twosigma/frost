@@ -458,8 +458,12 @@ reservations until the engine is idle.
 ## Integer multiply and reduction
 
 `vec_int_exec` sends a 64-bit multiply beat each cycle across register
-boundaries, and a 128-bit (VLEN 128) or 256-bit (VLEN 256/512) reduction beat
-each cycle into the parameterized `vec_red_unit` tree.
+boundaries, a 128-bit (VLEN 128) or 256-bit (VLEN 256/512) reduction beat
+each cycle into the parameterized `vec_red_unit` tree, and (via
+`vec_mask_unit`) 64-bit mask-unit beats for `vmsbf.m`, `vmsof.m`, `vmsif.m`
+(64 mask bits/cycle) and `viota.m`/`vid.v` (`64/SEW` elements/cycle).
+Mask-unit operations snapshot `vs2`, `v0`, and (for scans) old `vd` once before
+their first writeback, preserving prestart, masked-off and tail bits/bytes.
 The VRF output register holds the incoming word while the executor holds
 the current word. The first beat uses that incoming word directly. A
 widening MAC fetches the next old destination at the halfway point of the
