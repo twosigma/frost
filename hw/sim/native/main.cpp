@@ -1450,7 +1450,9 @@ try {
     bool assertions_armed_after_reset = false;
     bool assertions_ever_enabled = false;
 
-    auto top = std::make_unique<Vtop>(ctx.get());
+    // Match cocotb's empty instance name. Verilator mixes the scope name into
+    // random initialization, including predictor write controls at power-up.
+    auto top = std::make_unique<Vtop>(ctx.get(), "");
     auto *root = top->rootp;
 
     // Match the idle port and reset-synchronizer setup of prepare_program_start
@@ -1886,19 +1888,12 @@ try {
             failed = false;
             reached = false;
             coremark_ticks.reset();
-            // Assert warm reset between boots without cold-reset power_on_rst,
-            // keeping BRAM/DDR images intact and RTL assertions armed.
-            ctx->time(kFallingEdge + (global_edge - 1) * kPeriod + 1);
-            top->i_rst_n = 0;
-            top->i_power_on_rst = 0;
-            top->i_uart_rx = 1;
-            top->i_external_interrupt = 0;
-            top->eval();
-            if (ctx->gotError()) {
-                failed = true;
-            }
         }
 
+        // Cocotb drives warm reset in the rising-edge callback after the
+        // previous drain. The next 20 rises sample reset low. Cold reset
+        // is already low before the first rise.
+        const uint64_t reset_end = kResetCycles + (run_idx > 1);
         bool nic_access = false;
         const uint64_t boot_start_cycle = run_idx == 1 ? start_cycle : 0;
 
@@ -1926,7 +1921,7 @@ try {
             const uint64_t boot_edge = cycles + verdict_check_cycles;
 
             ctx->time(1 + global_edge * kPeriod);
-            if (boot_edge >= kResetCycles && root->frost__DOT__uart_write_enable_from_cpu) {
+            if (boot_edge >= reset_end && root->frost__DOT__uart_write_enable_from_cpu) {
                 char ch = static_cast<char>(root->frost__DOT__uart_write_data_from_cpu);
                 uart_output.push_back(ch);
                 // Search across checkpoint and drain boundaries, including a
@@ -1944,7 +1939,7 @@ try {
             top->eval();
             // Program boots hold both MAC clocks low. The SoC registers
             // accesses on this edge and qualifies them with local reset.
-            if (boot_edge >= kResetCycles &&
+            if (global_edge >= kResetCycles &&
                 root->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__nic_access_q) {
                 std::cerr << "Error: soc.nic_access_q asserted without NIC MAC clocks at boot "
                           << run_idx << " cycle " << boot_edge + 1
@@ -1966,15 +1961,19 @@ try {
                 top->i_clk_div4 ^= 1;
                 edge_changed = true;
             }
-            if (run_idx == 1 && boot_edge == 0) {
-                top->i_power_on_rst = 1;
+            if (boot_edge == 0) {
+                if (run_idx == 1) {
+                    top->i_power_on_rst = 1;
+                } else {
+                    top->i_rst_n = 0;
+                }
                 edge_changed = true;
             }
             if (run_idx == 1 && boot_edge == 7) {
                 top->i_power_on_rst = 0;
                 edge_changed = true;
             }
-            if (boot_edge == kResetCycles - 1) {
+            if (boot_edge + 1 == reset_end) {
 #ifdef FROST_NATIVE_CACHED_START
                 if (!reset_seen) {
                     std::cerr << "Error: nic.u_front.reset_seen_q is low before reset release\n";

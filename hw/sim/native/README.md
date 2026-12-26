@@ -119,6 +119,10 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
 - `frost-native` loads `sw.mem`, `sw64.mem`, and `sw_ddr.mem` at time zero via
   the RTL `$readmemh` initial blocks. It asserts `i_power_on_rst` after main
   rising edge 0, clears it after edge 7 and raises `i_rst_n` after edge 19.
+  On a warm boot the first rise schedules assertion of `i_rst_n`. The next
+  20 rises sample it low. The divided clock runs continuously across boots.
+  Program boots hold the external `i_ddr_axi_rst_n` high. The behavioral
+  DDR model uses system reset.
   When built with `RANDOM_START=1`, [`frost_native_random_start.vlt`](frost_native_random_start.vlt)
   exposes `tdp_bram_dc_byte_en.sim_load_image` and
   `axi_behavioral_memory.sim_load_image` so [`main.cpp`](main.cpp) reloads
@@ -155,6 +159,9 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   and accepts `+verilator+rand+reset+<0|1|2>` / `+verilator+seed+<N>` (or
   `FROST_RANDOM_START_SEED` / `FROST_RANDOM_START_VERILATOR_SEED` via `make run`)
   without recompiling across seeds.
+  Both runners pass an empty instance name to Verilator. The scope name
+  contributes to the initial values of randomized registers, including
+  the predictor write controls that can update tables on the first edge.
   Setting `RUNTIME_DDR=1` adds `+define+FROST_RUNTIME_DDR`, tags the model
   directory with `_d1`, and forwards runtime DDR timing/stress plusargs
   (`FROST_DDR_TIMING_ARGS`, `FROST_DDR_PROFILE_ARGS`, or individual `+ddr_*`
@@ -575,6 +582,15 @@ under optimized Python.
 
 ```bash
 ./scripts/frost.py run python3 -m tests.test_native_sim --all
+```
+
+The separate seeded DDR test runs CoreMark with a fixed power-up seed
+and two DDR profiles, one with request stalls and one without. It checks
+the image hash, reset and PASS cycles, observation window, validated ticks
+and CPU UART bytes against a live cocotb run for each profile.
+
+```bash
+./scripts/frost.py run python3 -m pytest tests/test_native_sim.py::test_seeded_ddr_coremark_parity
 ```
 
 Portability scope:
