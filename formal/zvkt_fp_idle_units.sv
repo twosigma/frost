@@ -15,10 +15,10 @@
  */
 
 // Idle stand-ins for the FP lanes and the ordered-sum adder in the FP slide
-// cover tasks of zvkt_exec. A slide launches neither: the slide proofs, which
-// use the real units, check that both lanes stay empty, so the real units
-// never return a result along a slide trace. The executor reads lane readiness
-// only to launch stream beats and results and flags only with valid, so these
+// cover tasks of zvkt_exec. The slide proofs use the real units and check
+// that every lane and the sum unit stay empty. The adder sees no launch
+// and returns no result. The executor reads lane readiness only to launch
+// stream beats. It uses results and flags only with valid, so these
 // constant outputs leave every slide trace unchanged while the cover search
 // carries no arithmetic.
 module vec_fp_lane #(

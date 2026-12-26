@@ -25,8 +25,8 @@ their own operand-independent latency requirement and are included here.
 | `zkt_scalar` | Both ALU shift-hint settings and their production adapter parameters, including ALU2's precomputed flush-age input; scalar multiply with production `VECTOR=1`, direct/buffered output and short/full-width MULW. Compares FU busy, FU completion valid/tag, CDB completion valid/tag and adapter pending. Full/partial flushes, tags, write hints, age hints and grants vary freely but equally. The ALU operation code is unrestricted, also covering Zicond and the other implemented ALU operations. |
 | `zkt_products` | Actual 64-bit signed-correction multiplier, 32-bit word multiplier and carry-less multiplier, the last with three stages and, in the `*_cl2` tasks, with two. Compares result-valid and completion preview between copies and against the exact pipeline delay, including resets and consecutive launches. |
 | `zvkt_lane` | All 32 integer lane operation selectors and SEW 8/16/32/64. Compares valid and proves the three-cycle pipeline delay with independent operands and merge-mask bits. |
-| `zvkt_exec` | Production integer, crypto and floating-point slide-one executors, including their arithmetic children, at VLEN 128/256/512. Compares idle/completion and the register-file write strobe; result values, register addresses and byte masks are outside this latency contract. Uses the registered VRF-read setting used by `vec_engine`. The FP slide tasks issue an instruction only while the executor is ready, as `vec_engine` does; the proved relation keeps both FP lanes and the beat FIFO idle, keeps the executor out of its lane-result and broadcast states, and tracks the slide's single instruction context in each copy. Since slides launch neither FP lane nor the ordered-sum adder, the slide cover tasks replace those units with idle stand-ins (`zvkt_fp_idle_units.sv`) that return nothing; the proofs keep the real units. |
-| `zvkt_group` | Production group sequencer, dependency masks and integer lanes, at VLEN 128/256/512. Compares idle, group-ready, pending destination register masks, VRF write strobes and unsupported indication, including overlapping group instructions. Registered VRF read responses are cut to independent unconstrained values, overapproximating all stored data. Auxiliary execution units are quiescent; their active contracts are checked separately. The proofs also keep the idle FP executor's contexts, beats and lane entries empty, so the cover tasks replace both FP lanes and the ordered-sum adder with the same idle stand-ins. |
+| `zvkt_exec` | Production integer, crypto and floating-point slide-one executors, including their arithmetic children, at VLEN 128/256/512. Compares idle/completion and the register-file write strobe; result values, register addresses and byte masks are outside this latency contract. Uses the registered VRF-read setting used by `vec_engine`. The FP slide tasks issue an instruction only while the executor is ready, as `vec_engine` does. The proof tracks a single slide context in each copy and excludes the lane-result and broadcast states. It proves that every FP lane, the beat FIFO and the separate sum unit stay empty from reset. No sum can reserve a write or return flags, and the ordered adder remains idle. Slide covers use idle stand-ins for the lanes and adder (`zvkt_fp_idle_units.sv`). The proofs use the real units. |
+| `zvkt_group` | Production group sequencer, dependency masks and integer lanes, at VLEN 128/256/512. Compares idle, group-ready, pending destination register masks, VRF write strobes and unsupported indication, including overlapping group instructions. Registered VRF read responses are cut to independent unconstrained values, overapproximating all stored data. Auxiliary execution units are quiescent; their active contracts are checked separately. The proofs also keep the idle FP executor's contexts, beats and lane entries empty, so the cover tasks replace the FP lanes and the ordered-sum adder with the same idle stand-ins. |
 | `zvkt_vtox` | Off-head VMV.X.S at VLEN 128/256/512: oldest-tag selection, older-ROB/backend hazards, the production port-4 arbiter, data capture and CDB grant. Compares state, acceptance, port-4 request/grant, read enable, active read address, completion valid/tag, grant completion and local idle. Independent port-4 data can change every cycle. |
 
 The integer executor proof uses standalone issue. It checks the read
@@ -179,6 +179,10 @@ The 18 `zvkt_exec` tasks were subsequently rerun against the packed mask
 executor. Their table entries retain the larger of the prior and new
 measurements; other entries are from the preceding all-target run. The new
 integer cover runs took 319, 398 and 678 seconds at VLEN 128, 256 and 512.
+With the separate sum unit enabled, all three slide inductions and covers
+passed again. The 512-bit slide proof has a 360-second allowance for a
+139.294-second run, including the two-worker contention factor and the
+required 2.2 times margin.
 
 Elapsed wall seconds below include elaboration. They use the larger of the
 registered runner's wall measurement and SymbiYosys's elapsed report, rounded
@@ -205,9 +209,9 @@ Covers are separate bounded reachability checks.
 | `zvkt_exec` `int128` | 7 | 376 |
 | `zvkt_exec` `int256` | 11 | 405 |
 | `zvkt_exec` `int512` | 13 | 678 |
-| `zvkt_exec` `slide128` | 81 | 38 |
-| `zvkt_exec` `slide256` | 89 | 35 |
-| `zvkt_exec` `slide512` | 84 | 49 |
+| `zvkt_exec` `slide128` | 92 | 95 |
+| `zvkt_exec` `slide256` | 99 | 129 |
+| `zvkt_exec` `slide512` | 140 | 164 |
 | `zvkt_group` `group128` | 104 | 27 |
 | `zvkt_group` `group256` | 124 | 47 |
 | `zvkt_group` `group512` | 102 | 121 |

@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_slide512_prove]": {
-    "seconds": 73.054,
-    "source": "local-vector-fp-owner-admission",
+    "seconds": 139.294,
+    "source": "local-zvkt-slide-sum",
     "memory_peak_bytes": 2004221543,
     "memory_source": "ci-51040281951",
     "previous_measurements": [
@@ -22,6 +22,12 @@
       {
         "seconds": 39,
         "source": "recorded-local"
+      },
+      {
+        "seconds": 139.294,
+        "source": "local-zvkt-slide-sum",
+        "memory_peak_bytes": 847577088,
+        "memory_source": "local-zvkt-slide-sum"
       }
     ]
   }

@@ -2669,40 +2669,6 @@ jobs:
               or test_formal[coherence_l1d_grant_line_cover]
               or test_formal[coherence_l1d_grant_prefetch_cover]
               or test_formal[coherence_l1d_grant_prove]
-          - shard: Coherence system 6
-            memory_index: 17
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[coherence_home_array_
-              or test_formal[coherence_home_coh_home_control64_
-              or test_formal[coherence_home_coh_home_control_
-              or test_formal[coherence_home_coh_home_dispatch_cover]
-              or test_formal[coherence_home_coh_home_error_cover]
-              or test_formal[coherence_home_coh_home_fast_cover]
-              or test_formal[coherence_home_coh_home_fill_
-              or test_formal[coherence_home_coh_home_prefetch_cover]
-              or test_formal[coherence_home_coh_home_victim_cover]
-              or test_formal[coherence_home_coh_home_wb_
-              or test_formal[coherence_store_boundary_bmc_four_value_2_w3]
-              or test_formal[coherence_store_home_bmc_free_siblings]
-          - shard: Coherence L1D 4
-            memory_index: 3
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 330
-            pytest_filter: >-
-              test_formal[coherence_l1d_coh_l1d_full_multi_bmc]
-              or test_formal[coherence_l1d_coh_l1d_stream_answer_
-              or test_formal[coherence_l1d_coh_l1d_stream_data_prove]
-              or test_formal[coherence_l1d_coh_l1d_stream_free_nostore_
-              or test_formal[coherence_l1d_coh_l1d_stream_hold_bmc]
-              or test_formal[coherence_l1d_coh_l1d_stream_outlier_prove]
-              or test_formal[coherence_l1d_coh_l1d_stream_owned_
-              or test_formal[coherence_l1d_coh_l1d_stream_path_slots_prove]
-              or test_formal[coherence_l1d_coh_l1d_withdraw_full_stores_bmc]
-              or test_formal[coherence_l1d_link_s3_routing_prove]
           - shard: Vector and floating-point 4
             memory_index: 32
             workers: 2
@@ -2745,6 +2711,40 @@ jobs:
               or test_formal[vmu_
               or test_formal[zkt_
               or test_formal[zvkt_
+          - shard: Coherence system 6
+            memory_index: 17
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[coherence_home_array_
+              or test_formal[coherence_home_coh_home_control64_
+              or test_formal[coherence_home_coh_home_control_
+              or test_formal[coherence_home_coh_home_dispatch_cover]
+              or test_formal[coherence_home_coh_home_error_cover]
+              or test_formal[coherence_home_coh_home_fast_cover]
+              or test_formal[coherence_home_coh_home_fill_
+              or test_formal[coherence_home_coh_home_prefetch_cover]
+              or test_formal[coherence_home_coh_home_victim_cover]
+              or test_formal[coherence_home_coh_home_wb_
+              or test_formal[coherence_store_boundary_bmc_four_value_2_w3]
+              or test_formal[coherence_store_home_bmc_free_siblings]
+          - shard: Coherence L1D 4
+            memory_index: 3
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 330
+            pytest_filter: >-
+              test_formal[coherence_l1d_coh_l1d_full_multi_bmc]
+              or test_formal[coherence_l1d_coh_l1d_stream_answer_
+              or test_formal[coherence_l1d_coh_l1d_stream_data_prove]
+              or test_formal[coherence_l1d_coh_l1d_stream_free_nostore_
+              or test_formal[coherence_l1d_coh_l1d_stream_hold_bmc]
+              or test_formal[coherence_l1d_coh_l1d_stream_outlier_prove]
+              or test_formal[coherence_l1d_coh_l1d_stream_owned_
+              or test_formal[coherence_l1d_coh_l1d_stream_path_slots_prove]
+              or test_formal[coherence_l1d_coh_l1d_withdraw_full_stores_bmc]
+              or test_formal[coherence_l1d_link_s3_routing_prove]
           - shard: Coherence L1D 2
             memory_index: 1
             workers: 2

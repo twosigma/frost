@@ -689,7 +689,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "slide128_cover"): 600,
     ("zvkt_exec", "slide256_prove"): 240,
     ("zvkt_exec", "slide256_cover"): 600,
-    ("zvkt_exec", "slide512_prove"): 240,
+    ("zvkt_exec", "slide512_prove"): 360,
     ("zvkt_exec", "slide512_cover"): 600,
     ("zvkt_group", "group128_prove"): 600,
     ("zvkt_group", "group128_cover"): 600,

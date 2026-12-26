@@ -30,7 +30,7 @@ int256_cover: timeout 1320
 int512_cover: timeout 2220
 slide128_prove: timeout 240
 slide256_prove: timeout 240
-slide512_prove: timeout 240
+slide512_prove: timeout 360
 
 [engines]
 prove: smtbmc boolector

@@ -3,6 +3,14 @@
     "seconds": 122,
     "source": "recorded-local",
     "memory_peak_bytes": 2004221543,
-    "memory_source": "ci-51040281951"
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 94.712,
+        "source": "local-zvkt-slide-sum",
+        "memory_peak_bytes": 592568320,
+        "memory_source": "local-zvkt-slide-sum"
+      }
+    ]
   }
 }
