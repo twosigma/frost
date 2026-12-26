@@ -3354,15 +3354,6 @@ jobs:
               or test_formal[coherence_l1d_link_s2_endpoints_cover]
               or test_formal[coherence_l1d_link_s2_env_prove]
               or test_formal[coherence_l1d_link_s2_error_cover]
-          - shard: Coherence system serial 9
-            memory_index: 58
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[coherence_store_boundary_bmc_four_control]
-              or test_formal[coherence_store_boundary_bmc_intervening_other_value_w0a1b]
-              or test_formal[coherent_local_atomic_sc_bmc]
           - shard: Vector and floating-point 2
             memory_index: 30
             workers: 2
@@ -3391,6 +3382,15 @@ jobs:
               or test_port4_rejects_capture_grant_theft
               or test_vec_vmu_mutations
               or test_vec_vmu_pipe_mutations
+          - shard: Coherence system serial 9
+            memory_index: 58
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[coherence_store_boundary_bmc_four_control]
+              or test_formal[coherence_store_boundary_bmc_intervening_other_value_w0a1b]
+              or test_formal[coherent_local_atomic_sc_bmc]
           - shard: Load and store queues 1
             memory_index: 24
             workers: 3

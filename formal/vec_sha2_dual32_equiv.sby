@@ -7,7 +7,10 @@ prove: mode prove
 prove: depth 1
 cover: mode cover
 cover: depth 10
-timeout 600
+# Retain the outer runner limit for the carry-cut induction.
+# The proof exceeded 600 s on a loaded host.
+prove: timeout 2400
+cover: timeout 600
 
 [engines]
 smtbmc boolector

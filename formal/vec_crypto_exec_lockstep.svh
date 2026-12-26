@@ -28,8 +28,9 @@
 //   (o_idle -> !o_stream_ready && !o_final_read && !o_we).
 // - Discharges u_aes via vec_aes_group_equiv and u_ghash/u_clmul+delay via
 //   vec_ghash_karatsuba_equiv after asserting exact launch pin equality and
-//   mutual exclusion; unmodified u_sha shares completed payloads under
-//   checked launch pin equality.
+//   mutual exclusion; SHA launches one cycle earlier in the DUT. Check
+//   its registered launch pins against gold and delay the corresponding
+//   symbolic payload by one cycle for the gold return.
 
 localparam int unsigned CrBypW = (VLEN == 128) ? 128 : 256;
 
@@ -37,14 +38,24 @@ localparam int unsigned CrBypW = (VLEN == 128) ? 128 : 256;
 // 1. Leaf & combinational congruence contract wires (connect -nomap in .sby)
 // ---------------------------------------------------------------------------
 wire cr_aes_ret_eq = gold.av && dut.av;
-wire cr_sha_ret_eq = gold.sv && dut.sv;
+wire cr_sha_ret_eq = gold.u_sha.s3_valid && dut.sv;
+logic [255:0] cr_sha_val_q;
+logic [2:0][255:0] cr_operands_q;
+vec_pkg::sha_op_e cr_sha_op_q;
+logic cr_wide_q;
+always_ff @(posedge i_clk) begin
+  cr_sha_val_q <= eng_sha_val;
+  cr_operands_q <= {dut.u_sha.i_vs2, dut.u_sha.i_vs1, dut.u_sha.i_vd};
+  cr_sha_op_q <= dut.u_sha.i_op;
+  cr_wide_q <= dut.u_sha.i_sew64;
+end
 wire cr_gh_ret_eq = gold.gv && dut.gv;
 wire cr_cl_ret_eq = gold.cv && dut.cv;
 
 (* keep *) wire [CrBypW-1:0] cr_aes_gold = eng_aes_val[CrBypW-1:0];
 (* keep *) wire [CrBypW-1:0] cr_aes_dut =
     cr_aes_ret_eq ? eng_aes_val[CrBypW-1:0] : eng_aes_other[CrBypW-1:0];
-(* keep *) wire [255:0] cr_sha_gold = eng_sha_val;
+(* keep *) wire [255:0] cr_sha_gold = cr_sha_val_q;
 (* keep *) wire [255:0] cr_sha_dut = cr_sha_ret_eq ? eng_sha_val : eng_sha_other;
 (* keep *) wire [CrBypW-1:0] cr_gh_gold = eng_gh_val[CrBypW-1:0];
 (* keep *) wire [CrBypW-1:0] cr_gh_dut =
@@ -74,9 +85,7 @@ wire [4:0] d_aes_v = {
 wire [3:0] g_sha_v = {
   gold.u_sha.o_valid, gold.u_sha.s3_valid, gold.u_sha.s2_valid, gold.u_sha.s1_valid
 };
-wire [3:0] d_sha_v = {
-  dut.u_sha.o_valid, dut.u_sha.s3_valid, dut.u_sha.s2_valid, dut.u_sha.s1_valid
-};
+wire [3:0] d_sha_v = {dut.sv_q, dut.u_sha.o_valid, dut.u_sha.s3_valid, dut.u_sha.s2_valid};
 wire [4:0] g_gh_v = {
   gold.gv_q,
   gold.u_ghash.o_valid,
@@ -89,6 +98,49 @@ wire [4:0] g_cl_v = {
   gold.cv4_q, gold.cv, gold.u_clmul.o_valid, gold.u_clmul.s1_valid, gold.u_clmul.s0_valid
 };
 wire [4:0] d_cl_v = {dut.cv4_q, dut.u_ghash.o_carry_valid, dut.u_ghash.c_valid_q};
+
+// KIND 6 accepts only at idle. Each non-split SHA read advances one beat.
+// At VLEN 512 two beats share a register. The four-cycle tap therefore
+// targets a different register from the current destination at every width.
+localparam int unsigned CrBeatsPerReg = VLEN == 512 ? 2 : 1;
+wire [15:0] cr_beat = gold.idx_q >> (gold.dual_op ? 3 : 2);
+wire [15:0] cr_last_reg = (gold.last_idx_q >> (gold.dual_op ? 3 : 2)) / CrBeatsPerReg;
+wire [4:0] cr_vd = gold.insn_q[11:7];
+wire [4:0] cr_vs2 = gold.insn_q[24:20];
+wire [4:0] cr_vs1 = gold.insn_q[19:15];
+wire [4:0] cr_offset = 5'(cr_beat / CrBeatsPerReg);
+wire [3:0] cr_pending = {gold.valid_q[1:0], gold.read_valid_q};
+wire [3:0][4:0] cr_pending_addr = {
+  gold.s4_tag.addr, gold.op_q.dest.addr, gold.read1_q.dest.addr, gold.read0_q.dest.addr
+};
+
+always_comb begin
+  if (seen && cst == 2'd1 && !gold.split_group) begin
+    if (gold.read_valid_q[0]) assert (gold.read0_q.sha == gold.sha);
+    if (gold.read_valid_q[1]) assert (gold.read1_q.sha == gold.sha);
+    if (gold.valid_q[0]) assert (gold.op_q.sha == gold.sha);
+    if (gold.valid_q[1]) assert (gold.sha_pipe_q[1] == gold.sha);
+    if (gold.sha) begin
+      assert (!gold.pause_q && gold.sew_q[1]);
+      assert (gold.idx_q[1:0] == 0 && gold.last_idx_q[1:0] == 0);
+      if (gold.dual_op) assert (!gold.idx_q[2] && !gold.last_idx_q[2]);
+      assert (gold.idx_q <= gold.last_idx_q && cr_last_reg < 8);
+      assert (gold.final_q == (gold.idx_q == gold.last_idx_q));
+      // Neither source group can reach VD, even modulo 32.
+      assert (5'(cr_vd - cr_vs2) > cr_last_reg && 5'(cr_vd - cr_vs1) > cr_last_reg);
+      assert (gold.raddr_q[0] == cr_vs2 + cr_offset);
+      assert (gold.raddr_q[1] == cr_vs1 + cr_offset);
+      assert (gold.raddr_q[2] == cr_vd + cr_offset);
+      if (gold.valid_q[0]) assert (gold.tag_q[0] == gold.op_q.dest);
+      for (int k = 0; k < 4; k++) begin
+        if (cr_pending[k]) begin
+          assert (cr_beat >= k + 1);
+          assert (cr_pending_addr[k] == cr_vd + 5'((cr_beat - (k + 1)) / CrBeatsPerReg));
+        end
+      end
+    end
+  end
+end
 
 always_comb begin
   if (seen) begin
@@ -113,6 +165,10 @@ always_comb begin
     assert (g_aes_v == d_aes_v);
     assert (gold.aes_pipe_q == g_aes_v[2:0]);
     assert (g_sha_v == d_sha_v);
+    if (gold.sv) begin
+      assert (dut.s4_align_q == cr_sha_val_q[CrBypW-1:0]);
+      if (VLEN == 128) assert (dut.split_align_q == cr_sha_val_q[255:128]);
+    end
     assert (g_gh_v == d_gh_v);
     assert (gold.ghash_pipe_q == g_gh_v[2:0]);
     assert (g_cl_v == d_cl_v);
@@ -267,8 +323,8 @@ always_comb begin
         assert (gold.low_q == dut.low_q);
       end
       if (gold.valid_q[0]) begin
-        assert ({gold.op_q, gold.a_q, gold.b_q, gold.d_q, gold.active_q[0], gold.tag_q[0]} ==
-                {dut.op_q, dut.a_q, dut.b_q, dut.d_q, dut.active_q[0], dut.tag_q[0]});
+        assert ({gold.a_q, gold.b_q, gold.d_q, gold.active_q[0], gold.tag_q[0]} ==
+                {cr_operands_q, dut.active_q[0], dut.tag_q[0]});
         if (!gold.clmul && !gold.dual_op)
           assert (gold.active_q[0] == ((VLEN >= 256) ? 4'b1111 : 4'b0011));
         if (!gold.clmul && !gold.dual_op)
@@ -317,12 +373,11 @@ always_comb begin
       assert ({gold.u_aes.i_op, gold.u_aes.i_rnd, gold.u_aes.i_state, gold.u_aes.i_key} ==
               {dut.u_aes.i_op, dut.u_aes.i_rnd, dut.u_aes.i_state, dut.u_aes.i_key});
     end
-    assert (gold.u_sha.i_valid == dut.u_sha.i_valid);
+    if (gold.launch) assert (gold.extract == dut.extract);
+    assert (gold.u_sha.i_valid == dut.u_sha.s1_valid);
     if (gold.u_sha.i_valid) begin
-      assert ({gold.u_sha.i_op, gold.u_sha.i_sew64, gold.u_sha.i_vd, gold.u_sha.i_vs2,
-               gold.u_sha.i_vs1} ==
-              {dut.u_sha.i_op, dut.u_sha.i_sew64, dut.u_sha.i_vd, dut.u_sha.i_vs2,
-               dut.u_sha.i_vs1});
+      assert ({gold.u_sha.i_op, gold.u_sha.i_sew64, gold.u_sha.i_vs2, gold.u_sha.i_vs1,
+               gold.u_sha.i_vd} == {cr_sha_op_q, cr_wide_q, cr_operands_q});
     end
     assert (gold.u_ghash.i_valid == dut.u_ghash.i_valid);
     assert (gold.u_clmul.i_valid == dut.u_ghash.i_carry);

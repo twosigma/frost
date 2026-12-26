@@ -856,8 +856,8 @@ async def stream_bypass_hazards(dut: Any) -> None:
     # 256b AES <-> 256b SHA-256 / 128b GHASH half-forwarding.
     dual_vls = (4, 8, 12, 16) if vlen >= 256 else (4, 8)
     for sha_vl in dual_vls:
-        min_s = max(5, (sha_vl + 7) // 8 if vlen >= 256 else sha_vl // 4)
-        for sep in range(min_s, min_s + 5):
+        min_s = max(4, (sha_vl + 7) // 8 if vlen >= 256 else sha_vl // 4)
+        for sep in range(min_s, min_s + 6):
             for sha_op in ("MS", "CL", "CH"):
                 await run_sequence(
                     [
@@ -865,6 +865,20 @@ async def stream_bypass_hazards(dut: Any) -> None:
                         (sep, sha_op, 32, sha_vl, 0, 1, 0, 16, 16, None, None),
                     ]
                 )
+    # Consecutive round pairs alternate the two SHA state registers.
+    # On the third launch, vs2 needs age four and vd needs age eight.
+    for sew in (32, 64) if vlen >= 256 else (32,):
+        vl = vlen // sew
+        saw_sha = await run_sequence(
+            [
+                (0, "CL", sew, vl, 0, 1, 16, 8, 24, None, None),
+                (4, "CH", sew, vl, 0, 1, 8, 16, 24, None, None),
+                (4, "CL", sew, vl, 0, 1, 16, 8, 28, None, None),
+            ],
+            expect_byp_pattern=(2, 0b00001),
+            expect_byp_hi_pattern=(0, 0b10000) if vlen >= 256 else None,
+        )
+        assert saw_sha, "missing round-state bypass on CL, CH, CL"
     for aes_vl in dual_vls:
         min_s = max(4, (aes_vl + 7) // 8 if vlen >= 256 else aes_vl // 4)
         for sep in range(min_s, min_s + 5):
@@ -907,9 +921,9 @@ async def stream_bypass_hazards(dut: Any) -> None:
                             (sep, gh_op, 32, gh_vl, 0, 1, 20, 16, 16, None, None),
                         ]
                     )
-        # Cross-op 256b SHA-256 -> 256b AES / 256b GHASH at S=5..9 for vl=4,8,12,16.
+        # Cross-op 256b SHA-256 -> 256b AES / 256b GHASH at S=4..9 for vl=4,8,12,16.
         for xvl in (4, 8, 12, 16):
-            for sep in (5, 6, 7, 8, 9):
+            for sep in range(4, 10):
                 for p2_name, p2_vd, p2_vs2, p2_vs1 in (
                     ("EM", 20, 16, 0),
                     ("EM", 16, 8, 0),
@@ -1034,11 +1048,11 @@ async def stream_bypass_hazards(dut: Any) -> None:
                 ]
             )
 
-    # 2. Wide SHA-512: S=5..9 bypass at VLEN>=256 (incl. VLEN=512 lane 4);
+    # 2. Wide SHA-512: S=4..9 bypass at VLEN>=256 (incl. VLEN=512 lane 4);
     # split_group streaming & bypass at VLEN=128 (S=4 independent, S=8..11 dependent).
     if vlen >= 256:
         sha_vl = 8 if vlen == 512 else 4
-        for sep in (5, 6, 7, 8, 9):
+        for sep in range(4, 10):
             for sha_op in ("MS", "CL", "CH"):
                 await run_sequence(
                     [

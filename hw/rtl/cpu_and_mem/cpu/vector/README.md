@@ -417,23 +417,24 @@ element groups) per beat while preserving single-group operation at VLEN 128.
 `vec_sha2_group` packs two independent
 128-bit SHA-256 element groups (`[127:0]` in `[31:0]` and `[255:128]` in
 `[63:32]` of each 64-bit word) inside the existing 256-bit SHA-512 datapath
-using carry-cut 32-bit/64-bit adders (`add_split` and `sum5_split`) and
-lane-split rotations, retiring 256 bits (two SHA-256 element groups) per beat
-at VLEN 256 and 512 while preserving single-group operation at VLEN 128 and
-keeping `REG_INPUT=0` behind `vec_crypto_exec`'s registered launch operands.
+using lane-split rotations and carry-select addition. Each adder computes both
+upper sums in parallel with the lower sum. Only SHA-512 selects the upper sum
+with carry when the lower sum overflows. SHA-256 processes two independent
+groups per beat at VLEN 256 and 512, and one at VLEN 128.
 
-The production VRF samples a group before that edge's writes. Two cycles
-later `vec_crypto_exec` selects the operand slices, then four arithmetic
-stages and a write register put the write eight cycles after the address.
-`vec_aes_group` (with its internal input register, paired with `u_aes_hi` at
-VLEN 256 and 512) and `vec_ghash_shared` (with `REG_INPUT=0`, paired with
-`g_ghash_hi.u_ghash_hi` at VLEN 256 and 512) launch directly
-from extraction, so their results (`ar`, `gr` and `cr`, 128 bits at VLEN 128
-and 256 bits at VLEN 256 and 512) are ready one stage earlier at stage three
-and realigned through the shared stage-4 register (`s4_align_q`, 128 bits at
-VLEN 128 and 256 bits at VLEN 256 and 512) for the shared write port, while
-`vec_sha2_group` returns its 256-bit result (`sr`) at stage four. Consecutive
-addresses can name different slices of one physical register. The first
+The production VRF registers read data before that edge's writes. Two cycles
+later `vec_crypto_exec` selects the operand slices. AES, GHASH, carry-less
+multiply and SHA-2 launch directly from extraction. Both `vec_ghash_shared`
+and `vec_sha2_group` use `REG_INPUT=0`. The four-stage cores return `ar`,
+`gr`, `cr` and `sr` at stage three. The selected result passes through
+`s4_align_q` at stage four and a common write register. Non-split transfers
+write eight cycles after the read address. At VLEN 128, `split_align_q`
+carries the upper half of SHA-512 beside the 128-bit alignment register.
+With low and high read addresses at cycles 0 and 2, the two halves write
+at cycles 10 and 12. Each write is ten cycles after its own address.
+The low write is eight cycles after the high address.
+
+Consecutive addresses can name different slices of one register. The first
 response supplies the mask and, for AES `.vs`, the low key group. Masked
 carry-less multiplies keep their slots and suppress only the write. Dual-group
 AES, SHA-256 and GHASH/GMUL align to eight-element (256-bit) boundaries at
@@ -441,8 +442,7 @@ VLEN 256 and 512 and gate the lower and upper 16-byte write-enable halves
 independently for odd four-element `vstart` or `vl`; 64-bit carry-less
 multiplies align to four-element (256-bit) boundaries at VLEN 256 and 512
 (two-element at VLEN 128) and gate each 8-byte lane independently via 4-bit
-`active`. SHA-512 at VLEN 128 reads the two halves two cycles apart and writes
-them in the same order and spacing.
+`active`.
 
 The issue queue can replace the instruction on its last address (for non-split
 streams) or as its writes drain (including split SHA-512 at VLEN 128 when the
@@ -454,20 +454,18 @@ same relative cycles, even if their lengths differ.
 The queue starts a dependency counter only for a streamable instruction.
 An empty body (`vstart >= vl`) leaves no pending write to delay a later stream.
 For dependent issues with a read-after-write or destructive write-after-write
-dependency, the queue requires at least four cycles after an AES, GHASH/GMUL, or
-carry-less producer across all VLENs (including 256-bit dual AES and dual
-GHASH/GMUL feeding 256-bit AES, SHA-256, or GHASH/GMUL at VLEN 256 and 512, and
-4-lane CLMUL feeding 4-lane CLMUL), five cycles after a non-split SHA-2 producer
-(SHA-256 or 256-bit SHA-512 at VLEN 256 and 512), and eight cycles for split
-SHA-512 at VLEN 128. Non-destructive forms
+dependency, the queue requires four cycles between non-split instructions and eight
+between split SHA-512 instructions at VLEN 128. Transfer size cannot change
+until the executor drains, so the active stream determines the separation
+for all outstanding crypto producers. Non-destructive forms
 (`vclmul`/`vclmulh` and `vaeskf1.vi`) do not consume their old destination, so
 only explicit sources conflict and pure WAW pairs issue without stall. The
 executor compares each read independently across all four 64-bit lanes (two
 128-bit halves for SEW32/SHA-512, four independent 64-bit lanes for carry-less
 multiplies at VLEN 256 and 512 via `bypass`, `bypass_l1`, `bypass_hi`, and
 `bypass_l3`) against five pending write taps: stage-three direct outputs
-(`ar`/`gr`/`cr`, distance four), stage-four aligned/SHA outputs
-(`s4_align_q`/`sr`, distance five), and registered writeback taps (`older_q`,
+(`ar`/`gr`/`cr`/`sr`, distance four), the aligned output
+(`s4_align_q`, distance five), and registered writeback taps (`older_q`,
 `prev_q`, and `o_wdata`, covering distances six through eight for non-split
 streams and eight through ten for split SHA-512 low and high halves), with
 younger entries overriding older ones so chained crypto streams, WAW-exempted
