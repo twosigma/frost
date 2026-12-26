@@ -826,6 +826,30 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description="Validate one CoreMark iteration and final PASS line with profiling counters disabled",
     ),
+    "coremark_ddr_stack": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="coremark",
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        extra_env=(
+            ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+            ("COREMARK_DDR_STACK", "1"),
+        ),
+        description="Validate one CoreMark iteration with code, data and stack in cached DDR",
+    ),
+    "coremark_sv39": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="coremark",
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        extra_env=(
+            ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+            ("COREMARK_SV39", "1"),
+        ),
+        description="Validate one CoreMark iteration in U mode with 4 KiB DDR pages",
+    ),
     "coremark_profile": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -11952,6 +11976,7 @@ UNIT_TEST_PARAMS = [
 #     in cached DDR; moving the driver does not add an invalidation case.
 #   - cache_counters_openocd, hw_debug_check_openocd: their program runs from
 #     low BRAM in either tier, so a ddr-tier run would repeat the bram-tier one.
+#   - coremark_ddr_stack and coremark_sv39 force DDR on the BRAM axis.
 #   - vec_perf_bench, FP shapes and vec_util_matrix force cached DDR. Select once.
 #   - vec_arch_test uses a fixed BRAM signature and cached DDR operands.
 #   - The two packed dot programs select cached DDR and BRAM respectively.
@@ -11966,6 +11991,8 @@ DDR_TIER_EXCLUDE = {
     or name.startswith("vec_string_")
     or name
     in {
+        "coremark_ddr_stack",
+        "coremark_sv39",
         "ecc_scrub_test",
         "cache_counters_openocd",
         "device_shield_test",
