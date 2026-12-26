@@ -579,6 +579,13 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_exclusive", "cover"): 300,
     ("vec_int_idle", "prove"): 300,
     ("vec_int_idle", "cover"): 300,
+    ("vec_fp_lane_caller", "caller128_r0_prove"): 600,
+    ("vec_fp_lane_caller", "caller128_r1_prove"): 600,
+    ("vec_fp_lane_caller", "caller256_r0_prove"): 600,
+    ("vec_fp_lane_caller", "caller256_r1_prove"): 600,
+    ("vec_fp_lane_caller", "caller512_r0_prove"): 600,
+    ("vec_fp_lane_caller", "caller512_r1_prove"): 600,
+    ("vec_fp_lane_caller", "cover"): 600,
     ("vec_fp_due", "prove"): 300,
     ("vec_fp_due", "cover"): 300,
     ("vec_fp_due", "unpaired_prove"): 300,
@@ -5574,11 +5581,24 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "vec_fp_lane_caller.sby",
+        "Executor lane launch widths, ordered returns and exclusive divide or square root",
+        tasks=(
+            "caller128_r0_prove",
+            "caller128_r1_prove",
+            "caller256_r0_prove",
+            "caller256_r1_prove",
+            "caller512_r0_prove",
+            "caller512_r1_prove",
+            "cover",
+        ),
+    ),
+    FormalTarget(
         "vec_fp_lane_dead_ff_equiv.sby",
-        "Widener invalid lemma, skew-matched FP lanes, two-lane caller "
-        "checks at both VRF latencies, integer and crypto control, and engine "
-        "routing with shared completion and enabled writes. FP excludes "
-        "estimates, divide and square root",
+        "Widener invalid lemma, isolated FP transactions in mixed streams, "
+        "two-lane caller checks at both VRF latencies, integer and crypto control, "
+        "and engine routing with shared completion and enabled writes. "
+        "Caller and engine comparisons exclude estimates, divide and square root",
         tasks=(
             "widener_prove",
             "widener_cover",
@@ -5809,9 +5829,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "bf16_lane_timing.sby",
-        "Latency and acceptance of BF16 operations in the FP lane",
-        tasks=("prove",),
-        local_tasks=("cover",),
+        "Standalone BF16 service check also included in the specialized lane induction",
+        tasks=(),
+        local_tasks=("prove", "cover"),
     ),
     FormalTarget(
         "vec_fp_modes.sby",
@@ -14239,7 +14259,15 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "vec_dot_exec": ["bmc", "cover"],
         "bf16_mac_arith": ["sum_bmc"],
         "bf16_mac_pipe": ["prove", "cover"],
-        "bf16_lane_timing": ["prove"],
+        "vec_fp_lane_dead_ff_equiv": [
+            f"{lane}_{mode}"
+            for lane in ("widener", "general", "specialized")
+            for mode in ("prove", "cover")
+        ],
+        "vec_fp_lane_caller": [
+            f"caller{vlen}_r{reg}_prove" for vlen in (128, 256, 512) for reg in (0, 1)
+        ]
+        + ["cover"],
         "vec_fp_exclusive": ["prove", "cover"],
         "vec_int_idle": ["prove", "cover"],
         "l2tlb_scan": ["prove", "cover"],
@@ -28849,13 +28877,13 @@ class FormalRunner:
                 uses_slang=any(cmd.form.id == "read_slang" for cmd in expanded),
                 source_projection=sby_config.store_completion_cone_helper(sby_path),
             )
-            # Both checks emit many wide witnesses in adjacent frames.
+            # These covers emit many wide witnesses in adjacent frames.
             # Bound the number of concurrent Yosys replay processes.
             limit_replays = expected_mode == "cover" and (
                 target.name == "vec_crypto_bypass"
                 or (
                     target.name == "vec_fp_lane_dead_ff_equiv"
-                    and task.startswith(("caller", "engine"))
+                    and task.startswith(("caller", "engine", "general", "specialized"))
                 )
             )
 

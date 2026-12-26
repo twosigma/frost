@@ -1,0 +1,53 @@
+[tasks]
+caller128_r0_prove induction
+caller128_r1_prove induction
+caller256_r0_prove induction
+caller256_r1_prove induction
+caller512_r0_prove induction
+caller512_r1_prove induction
+cover
+
+[options]
+induction: mode prove
+induction: depth 2
+cover: mode cover
+cover: depth 48
+timeout 600
+
+[engines]
+smtbmc boolector
+
+[script]
+caller128_r0_prove: read_slang --single-unit --top vec_fp_lane_caller_formal -GVLEN=128 -GREG_DATA=0 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv vec_f2f_widen.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_lane_caller_formal.sv
+caller128_r1_prove: read_slang --single-unit --top vec_fp_lane_caller_formal -GVLEN=128 -GREG_DATA=1 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv vec_f2f_widen.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_lane_caller_formal.sv
+caller256_r0_prove: read_slang --single-unit --top vec_fp_lane_caller_formal -GVLEN=256 -GREG_DATA=0 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv vec_f2f_widen.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_lane_caller_formal.sv
+caller256_r1_prove: read_slang --single-unit --top vec_fp_lane_caller_formal -GVLEN=256 -GREG_DATA=1 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv vec_f2f_widen.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_lane_caller_formal.sv
+caller512_r0_prove: read_slang --single-unit --top vec_fp_lane_caller_formal -GVLEN=512 -GREG_DATA=0 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv vec_f2f_widen.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_lane_caller_formal.sv
+caller512_r1_prove: read_slang --single-unit --top vec_fp_lane_caller_formal -GVLEN=512 -GREG_DATA=1 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv vec_f2f_widen.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_lane_caller_formal.sv
+cover: read_slang --single-unit --top vec_fp_lane_caller_formal -GCOVER_MODE=1 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=0 -DFROST_VEC_FP_ROLLING=0 -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=0 --blackboxed-module vec_ordered_sum riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv vec_f2f_widen.sv vec_ordered_add.sv vec_ordered_sum.sv vec_fp_format_pkg.sv vec_fdivsqrt_multi.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_lane_caller_formal.sv
+hierarchy -top vec_fp_lane_caller_formal
+script free_undefined.ys
+cutpoint -blackbox
+prep -top vec_fp_lane_caller_formal -flatten
+opt -keepdc -purge
+memory_map -keepdc
+opt -keepdc -purge
+
+select -assert-count 19 t:$check r:FLAVOR=cover %i
+induction: select -assert-min 130 t:$check r:FLAVOR=assert %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f_widen.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_format_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt_multi.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+vec_fp_lane_caller_formal.sv
+vec_fp_lane_protocol.svh
+free_undefined.ys
