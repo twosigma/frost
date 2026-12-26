@@ -140,6 +140,7 @@ def check_completion(
             f"{name}: expected {expected_runs} boot entries, got {boots!r}",
         )
         total_boot_cycles = 0
+        total_uart_bytes = 0
         for run_index, boot in enumerate(boots, start=1):
             require(
                 isinstance(boot, dict), f"{name}: boot {run_index} is not an object"
@@ -171,12 +172,17 @@ def check_completion(
                 f"{name}: boot {run_index} produced empty UART capture",
             )
             total_boot_cycles += boot["cycles"]
+            total_uart_bytes += boot["uart_bytes"]
+        require(
+            total_uart_bytes == len(uart),
+            f"{name}: UART capture does not match sum of boot lengths",
+        )
         require(
             summary["total_cycles"] == total_boot_cycles,
             f"{name}: total_cycles ({summary['total_cycles']}) != sum(boots) ({total_boot_cycles})",
         )
         last_boot = boots[-1]
-        for key in ("cycles", "marker_cycle", "verdict_check_cycles", "uart_bytes"):
+        for key in ("cycles", "marker_cycle", "verdict_check_cycles"):
             require(
                 last_boot[key] == summary[key],
                 f"{name}: final boot {key} ({last_boot[key]}) != top-level ({summary[key]})",

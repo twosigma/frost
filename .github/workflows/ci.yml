@@ -133,7 +133,7 @@ env:
   # Opt in to both image construction and use only for hosted comparisons.
   FROST_VERILATOR_PREBUILT_RT: "0"
   FROST_NATIVE_CXX: clang++
-  # Run audited coverage-off scalar benchmarks on prebuilt frost-native models.
+  # Run eligible coverage-off scalar and vector programs on frost-native.
   # Set to "0" to roll back all migrated rows to cocotb Vtop.
   FROST_NATIVE_BENCHMARKS: "1"
   # Settings of the formal and synthesis jobs that reuse earlier passes

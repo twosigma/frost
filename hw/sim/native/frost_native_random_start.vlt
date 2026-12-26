@@ -18,3 +18,6 @@
 `verilator_config
 public_flat_rw -module "tdp_bram_dc_byte_en" -var "sim_load_image"
 public_flat_rw -module "axi_behavioral_memory" -var "sim_load_image"
+// Assertion controls on the cached tier's NIC and its DMA bridge.
+public_flat_rw -module "line_port_axi_bridge" -var "sim_assertion_probe"
+public_flat_rw -module "nic_engine" -var "sim_assertion_probe"

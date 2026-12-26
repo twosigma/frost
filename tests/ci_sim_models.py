@@ -1115,6 +1115,8 @@ def _expand_manifest_inputs(
     repo: Path,
     filelists: Sequence[tuple[Path, bool]],
     extra_files: Sequence[Path] = (),
+    *,
+    build_dir: Path | None = None,
 ) -> tuple[set[Path], bool]:
     """Return ``(files, complete)`` reached from the given .f manifests.
 
@@ -1124,10 +1126,9 @@ def _expand_manifest_inputs(
 
     Each ``filelists`` entry is ``(path, relative_to_file)``: ``True`` matches
     Verilator ``-F`` (relative to the file list's parent) and ``False`` matches
-    ``-f`` (relative to ``repo / "tests"``, where ``tests/Makefile`` invokes
-    Verilator).
+    ``-f`` (relative to the directory where make invokes Verilator).
     """
-    tests_dir = repo / "tests"
+    build_dir = build_dir or repo / "tests"
     found: set[Path] = set()
     incdirs: set[Path] = set()
     visited_lists: set[tuple[Path, bool]] = set()
@@ -1177,7 +1178,7 @@ def _expand_manifest_inputs(
             return
         visited_lists.add(visit_key)
         found.add(resolved)
-        base_dir = resolved.parent if relative_to_file else tests_dir
+        base_dir = resolved.parent if relative_to_file else build_dir
         for raw_line in resolved.read_text(encoding="utf-8").splitlines():
             line = raw_line.split("//", 1)[0].split("#", 1)[0].strip()
             if not line:
@@ -1299,7 +1300,7 @@ def verilator_cache_inputs(
                     files.add(entry.resolve())
 
     def hash_search_target(raw_arg: str) -> None:
-        target = _resolve_extra_path(repo, tests_dir, raw_arg)
+        target = _resolve_extra_path(repo, build_dir, raw_arg)
         if target is None:
             return
         if target.is_file():
@@ -1314,11 +1315,19 @@ def verilator_cache_inputs(
     narrow_files: set[Path] = set()
 
     for model in models:
+        build_dir = tests_dir
         config = model.get("config")
         if not isinstance(config, dict):
-            # Native RVV or non-cocotb model: keep full hw/ conservatively.
             need_full_hw = True
-            continue
+            native = model.get("native")
+            if not isinstance(native, dict):
+                continue
+            # Native extra files and -f entries start in the native Makefile's
+            # directory. They can refer to benches outside the hardware tree.
+            build_dir = repo / "hw/sim/native"
+            config = {
+                "FROST_VERILATOR_EXTRA_ARGS": native.get("verilator_extra_args", "")
+            }
         if config.get(RUNTIME_SWITCH) == "1":
             files.add(tests_dir / "verilator_runtime.py")
         top = str(config.get("TOPLEVEL", ""))
@@ -1365,11 +1374,13 @@ def verilator_cache_inputs(
                     prev_flag = cleaned
                     continue
                 if cleaned and not cleaned.startswith(("-", "+")):
-                    resolved = _resolve_extra_path(repo, tests_dir, cleaned)
+                    resolved = _resolve_extra_path(repo, build_dir, cleaned)
                     if resolved is not None and resolved.is_file():
                         if prev_flag in ("-f", "-F") or resolved.suffix == ".f":
                             expanded_extra, _ = _expand_manifest_inputs(
-                                repo, ((resolved, prev_flag == "-F"),)
+                                repo,
+                                ((resolved, prev_flag == "-F"),),
+                                build_dir=build_dir,
                             )
                             files.update(expanded_extra)
                         else:
@@ -1387,12 +1398,12 @@ def verilator_cache_inputs(
                     break
                 raw_list = extra_tokens[idx]
                 idx += 1
-                list_path = _resolve_extra_path(repo, tests_dir, raw_list)
+                list_path = _resolve_extra_path(repo, build_dir, raw_list)
                 if list_path is None or not list_path.is_file():
                     need_full_hw = True
                 else:
                     expanded_extra, complete = _expand_manifest_inputs(
-                        repo, ((list_path, token == "-F"),)
+                        repo, ((list_path, token == "-F"),), build_dir=build_dir
                     )
                     files.update(expanded_extra)
                     if not complete:
@@ -1402,12 +1413,14 @@ def verilator_cache_inputs(
                 and token[:2] in ("-f", "-F")
                 and not token.startswith("--")
             ):
-                list_path = _resolve_extra_path(repo, tests_dir, token[2:])
+                list_path = _resolve_extra_path(repo, build_dir, token[2:])
                 if list_path is None or not list_path.is_file():
                     need_full_hw = True
                 else:
                     expanded_extra, complete = _expand_manifest_inputs(
-                        repo, ((list_path, token.startswith("-F")),)
+                        repo,
+                        ((list_path, token.startswith("-F")),),
+                        build_dir=build_dir,
                     )
                     files.update(expanded_extra)
                     if not complete:
@@ -1439,7 +1452,7 @@ def verilator_cache_inputs(
             elif token.startswith(("-", "+")):
                 need_full_hw = True
             else:
-                resolved = _resolve_extra_path(repo, tests_dir, token)
+                resolved = _resolve_extra_path(repo, build_dir, token)
                 if resolved is not None and resolved.is_file():
                     files.add(resolved)
                 else:

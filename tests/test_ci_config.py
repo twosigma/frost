@@ -655,6 +655,7 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
     # and hw/sim/native/Makefile.
     makefile_text = (identity.ROOT / "tests/Makefile").read_text("utf-8")
     for rel in (
+        "hw/sim/ddr_line_monitor.sv",
         "hw/sim/sim_assertions.cpp",
         "hw/sim/fp_softfloat_ref.c",
         "hw/sim/frost_cocotb_visibility.vlt",
@@ -667,6 +668,7 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
     native_makefile_text = (identity.ROOT / "hw/sim/native/Makefile").read_text("utf-8")
     for rel in (
         *identity.NATIVE_NON_RTL_FILES,
+        "hw/sim/ddr_line_monitor.sv",
         "hw/sim/sim_assertions.cpp",
         "hw/sim/fix_verilator_mtask_ids.py",
     ):
@@ -1664,6 +1666,7 @@ def test_tier1_identity_native_mutations_bust_digest_and_prevent_false_skip(
         "hw/sim/native/frost_native.vlt",
         "hw/sim/native/frost_native_random_start.vlt",
         "hw/sim/native/tag_adapter.h",
+        "hw/sim/ddr_line_monitor.sv",
     ):
         target = repo / rel
         target.write_text(f"// mutated {rel}\n", encoding="utf-8")

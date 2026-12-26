@@ -63,6 +63,7 @@ from test_run_cocotb import (
     UNIT_TEST_PARAMS,
     CocotbRunConfig,
     app_build_directory_name,
+    misa_expectations,
 )
 from test_testrig import (
     DEFAULT_DDR_CAPACITY_LOG2_BYTES,
@@ -466,6 +467,8 @@ def plan_case_for(
                 merged.get("FROST_VERILATOR_EXTRA_ARGS", ""),
             )
         ).strip()
+    if test.hdl_toplevel_module == "frost":
+        merged.update(misa_expectations(merged["FROST_VERILATOR_EXTRA_ARGS"]))
     if use_native_benchmark(
         name,
         hdl_toplevel_module=test.hdl_toplevel_module,

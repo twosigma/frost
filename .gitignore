@@ -46,6 +46,7 @@ htmlcov/
 
 # Simulation artifacts
 sim_build/
+sim_build_native/
 results.xml
 *.vcd
 *.fst

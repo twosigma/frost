@@ -928,10 +928,10 @@ def test_positive_max_builders_enforces_hard_bounds_and_rejects_infeasible_caps(
     vectors = ci_sim_plan.push_vectors()
 
     # On full Tier 0, cocotb models need >= 10 builders under <= 5 models/batch,
-    # plus 1 native RVV batch, 1 native scalar benchmark batch, 2 native vector
-    # benchmark batches, and 3 pinned vector TestRIG builders -> 17 minimum.
-    for infeasible in (1, 10, 16):
-        with pytest.raises(ValueError, match="greedy packing produced 17 batches"):
+    # plus 1 native RVV batch, 1 native scalar benchmark batch, 3 native vector
+    # benchmark batches, and 3 pinned vector TestRIG builders -> 18 minimum.
+    for infeasible in (1, 10, 16, 17):
+        with pytest.raises(ValueError, match="greedy packing produced 18 batches"):
             ci_sim_plan.plan(
                 True,
                 vectors,
@@ -947,9 +947,9 @@ def test_positive_max_builders_enforces_hard_bounds_and_rejects_infeasible_caps(
         toggle=False,
         event="push",
         image_root=image_root,
-        max_builders=17,
+        max_builders=18,
     )
-    assert len(feasible_t0) == 17
+    assert len(feasible_t0) == 18
 
     # Tier 1 reserves the scalar TestRIG builder when enforcing positive max_builders.
     profiles = _synthetic_stage1_profiles(supports_vector=False)
@@ -1080,7 +1080,7 @@ def test_real_program_lookups_leave_all_tier_selections_intact(
     lookups = []
     for (builders, rows), counts in zip(
         enabled,
-        [(17, 26, 53, 52, 27), (3, 13, 21, 21, 0), (8, 21, 43, 42, 22)],
+        [(18, 25, 52, 51, 27), (3, 13, 21, 21, 0), (8, 21, 43, 42, 22)],
         strict=True,
     ):
         selected = {}

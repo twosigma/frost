@@ -89,6 +89,8 @@ constexpr uint64_t kRandomStartMinCheckpointCycle = kArmCycle + 1;
 #endif
 constexpr uint64_t kPeriod = 3000;
 constexpr uint64_t kFallingEdge = 1501;
+// start_nic_mac_clocks uses a MAC period of 1.75 system periods.
+constexpr uint64_t kMacHalfPeriod = 7 * kPeriod / 8;
 constexpr const char *kImages[] = {"sw.mem", "sw64.mem", "sw_ddr.mem"};
 constexpr char kPassMarker[] = "<<PASS>>";
 constexpr char kHelloMarker[] = "Hello, world!";
@@ -156,6 +158,7 @@ void print_usage(const char *prog)
         << kMaxRuns << ", default: 1)\n"
         << "  --startup-smoke       Run " << kStartupSmokeCycles
         << "-cycle post-reset random-start startup smoke check\n"
+        << "  --startup-control <bridge|nic_reset|bridge-withheld>  Inject a startup smoke probe\n"
         << "  --stop <text>         Stop after UART emits <text> (default: " << kPassMarker
         << ", empty disables)\n"
         << "  --drain <N>           Extra cycles to run after --stop matches (default: 0)\n"
@@ -444,6 +447,31 @@ template <typename Root> void set_cold_reset_image_load(Root *root, uint8_t valu
     set_direct_ddr_load(root, value, 0);
 }
 #endif
+
+// Models without a cached tier have neither NIC probe. Reject a requested
+// control on such a model instead of accepting a no-op reverse control.
+template <typename Root>
+auto inject_startup_probe(Root *root, bool bridge, int)
+    -> decltype((void) root
+                    ->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__gen_cached_tier__DOT__nic__DOT__sim_assertion_probe,
+                (void) root
+                    ->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__gen_cached_tier__DOT__nic__DOT__u_dma_axi__DOT__sim_assertion_probe,
+                bool())
+{
+    auto &probe =
+        bridge
+            ? root->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__gen_cached_tier__DOT__nic__DOT__u_dma_axi__DOT__sim_assertion_probe
+            : root->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__gen_cached_tier__DOT__nic__DOT__sim_assertion_probe;
+    if (probe) {
+        return false;
+    }
+    probe = 1;
+    return true;
+}
+template <typename Root> bool inject_startup_probe(Root *, bool, ...)
+{
+    return false;
+}
 
 struct StagingGuard {
     fs::path original_cwd;
@@ -1111,6 +1139,7 @@ try {
     uint64_t max_cycles = 5000000;
     uint64_t runs_requested = 1;
     bool startup_smoke = false;
+    std::string startup_control;
     Stop stop;
     std::string expected_app;
     fs::path uart_out_path;
@@ -1170,6 +1199,15 @@ try {
             }
         } else if (arg == "--startup-smoke") {
             startup_smoke = true;
+        } else if (arg == "--startup-control") {
+            const std::string value = require_value("--startup-control");
+            if (!startup_control.empty() ||
+                (value != "bridge" && value != "nic_reset" && value != "bridge-withheld")) {
+                std::cerr << "Error: expected one startup control (bridge, nic_reset or "
+                             "bridge-withheld)\n";
+                return 2;
+            }
+            startup_control = value;
         } else if (arg == "--stop") {
             stop.marker = require_value("--stop");
         } else if (arg == "--expect") {
@@ -1254,6 +1292,22 @@ try {
         }
     }
 
+    const bool withhold = startup_control == "bridge-withheld";
+    if (!startup_control.empty()) {
+        if (!startup_smoke) {
+            std::cerr << "Error: --startup-control requires --startup-smoke\n";
+            return 2;
+        }
+        for (const char *arg : verilator_args) {
+            if (std::string_view(arg).find("+frost_startup_assertion_control=") == 0) {
+                std::cerr << "Error: conflicting startup control plusarg\n";
+                return 2;
+            }
+        }
+        verilator_args.push_back(startup_control == "nic_reset"
+                                     ? "+frost_startup_assertion_control=nic_reset"
+                                     : "+frost_startup_assertion_control=bridge");
+    }
     if (startup_smoke) {
         if (!kRandomStartCompiled || !kAssertionsCompiled) {
             std::cerr
@@ -1416,7 +1470,7 @@ try {
     top->i_jtag_tms = 0;
     top->i_jtag_tdi = 0;
     top->i_jtag_trst_n = 1;
-    top->i_ddr_axi_rst_n = 1;
+    top->i_ddr_axi_rst_n = !startup_smoke;
     top->i_nic_tx_clk = 0;
     top->i_nic_rx_clk = 0;
     top->i_nic_tx_clk_ok = 0;
@@ -1555,19 +1609,57 @@ try {
 
     const auto sim_start = SteadyClock::now();
 
+    bool reset_failed = false;
+#ifdef FROST_NATIVE_CACHED_START
+    auto &reset_seen =
+        root->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__gen_cached_tier__DOT__nic__DOT__u_front__DOT__reset_seen_q;
+    if (cycles == 0) {
+        // Discard settling edges on a fresh boot. Restored history belongs to the checkpoint.
+        reset_seen = 0;
+        if (!root->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__reset_request_soc) {
+            std::cerr << "Error: NIC startup requires system reset\n";
+            reset_failed = true;
+        }
+    }
+#endif
+
     if (startup_smoke) {
         const uint64_t smoke_limit = kResetCycles + kStartupSmokeCycles;
         uint64_t smoke_total_retired = 0;
         std::vector<uint64_t> smoke_retired_pcs;
         smoke_retired_pcs.reserve(2);
         bool smoke_failed = ctx->gotError();
-
-        for (uint64_t edge = 0;
-             !smoke_failed && !ctx->gotFinish() && !g_interrupted && edge < smoke_limit;
-             ++edge) {
-            ctx->time(1 + edge * kPeriod);
-            top->i_clk = 1;
+        bool smoke_trap = false;
+        const auto &trap_taken =
+            root->frost__DOT__cpu_and_memory_subsystem__DOT__cpu__DOT__hart__DOT__cpu_inst__DOT__dbg_trap_taken_q;
+        top->i_nic_tx_clk_ok = 1;
+        top->i_nic_rx_clk_ok = 1;
+        uint64_t next_mac_edge = 1;
+        // The loopback path needs both MAC edges in the same evaluation.
+        // Include the system clock in that evaluation on coincident edges.
+        auto drive_to_edge = [&](uint64_t time_ps, bool high) {
+            while (next_mac_edge <= time_ps) {
+                ctx->time(next_mac_edge);
+                top->i_nic_tx_clk ^= 1;
+                top->i_nic_rx_clk ^= 1;
+                next_mac_edge += kMacHalfPeriod;
+                if (ctx->time() == time_ps) {
+                    break;
+                }
+                top->eval();
+                if (ctx->gotError() || ctx->gotFinish()) {
+                    return;
+                }
+            }
+            ctx->time(time_ps);
+            top->i_clk = high;
             top->eval();
+        };
+
+        for (uint64_t edge = 0; !reset_failed && !smoke_failed && !ctx->gotFinish() &&
+                                !g_interrupted && edge < smoke_limit;
+             ++edge) {
+            drive_to_edge(1 + edge * kPeriod, true);
             if (ctx->gotError()) {
                 smoke_failed = true;
                 break;
@@ -1590,7 +1682,15 @@ try {
                 edge_changed = true;
             }
             if (edge == kResetCycles - 1) {
+#ifdef FROST_NATIVE_CACHED_START
+                if (!reset_seen) {
+                    std::cerr << "Error: nic.u_front.reset_seen_q is low before reset release\n";
+                    reset_failed = true;
+                    break;
+                }
+#endif
                 top->i_rst_n = 1;
+                top->i_ddr_axi_rst_n = 1;
                 edge_changed = true;
             }
             if (edge_changed) {
@@ -1621,7 +1721,7 @@ try {
 #endif
 
 #ifdef FROST_NATIVE_ASSERTIONS
-            if (edge + 1 == kArmCycle && arm_assertions_after_reset) {
+            if (edge + 1 == kArmCycle && !withhold) {
                 frost_sim_assertions_enable();
                 if (!frost_sim_assertions_enabled()) {
                     std::cerr << "Error: simulation assertions failed to arm after reset\n";
@@ -1632,6 +1732,20 @@ try {
 #endif
             assertions_ever_enabled = assertions_ever_enabled || frost_sim_assertions_enabled();
 
+            if (!startup_control.empty() && edge + 1 == kResetCycles + 8) {
+                if (frost_sim_assertions_enabled() == withhold ||
+                    !inject_startup_probe(root, startup_control != "nic_reset", 0)) {
+                    std::cerr << "Error: invalid assertion state or unavailable startup probe\n";
+                    return 2;
+                }
+                std::cerr << "STARTUP_ASSERTION_CONTROL " << startup_control
+                          << (withhold ? " withheld" : " armed") << "\n";
+            }
+
+            // A trap back to zero can separate two retirements at PC zero.
+            if (edge >= kResetCycles && trap_taken) {
+                smoke_trap = true;
+            }
             if (edge >= kResetCycles && !root->frost__DOT__reset_synchronized) {
                 const unsigned retired = static_cast<unsigned>(stat_retired) & 3U;
                 const unsigned slots = retired > 2 ? 2U : retired;
@@ -1646,9 +1760,7 @@ try {
             region_prev_pc1 = stat_head_pc;
             region_prev_pc2 = stat_head_next_pc;
 
-            ctx->time(kFallingEdge + edge * kPeriod);
-            top->i_clk = 0;
-            top->eval();
+            drive_to_edge(kFallingEdge + edge * kPeriod, false);
             if (ctx->gotError()) {
                 smoke_failed = true;
                 break;
@@ -1675,21 +1787,32 @@ try {
         const char *smoke_reason = "startup_smoke";
         bool smoke_passed = false;
 
-        if (smoke_failed) {
+        if (reset_failed) {
+            smoke_failed = true;
+            smoke_reason = "startup_smoke_failed";
+        } else if (smoke_failed) {
             smoke_reason = ctx->gotError() ? "hdl_error" : "hdl_finish";
         } else if (g_interrupted) {
             smoke_reason = "interrupted";
             smoke_failed = true;
-        } else if (!assertions_armed) {
+        } else if (withhold ? assertions_ever_enabled : !assertions_armed) {
             smoke_reason = "startup_smoke_failed";
             smoke_failed = true;
-            std::cerr << "Error: startup smoke failed: assertions were not armed\n";
+            std::cerr << "Error: startup smoke failed: incorrect assertion state\n";
+        } else if (!startup_control.empty() && !withhold) {
+            smoke_reason = "startup_smoke_failed";
+            smoke_failed = true;
+            std::cerr << "Error: startup assertion did not fire\n";
         } else if (reset_synchronized != 0) {
             smoke_reason = "startup_smoke_failed";
             smoke_failed = true;
             std::cerr << "Error: startup smoke failed: core never left reset "
                          "(reset_synchronized="
                       << reset_synchronized << ")\n";
+        } else if (smoke_trap) {
+            smoke_reason = "startup_smoke_failed";
+            smoke_failed = true;
+            std::cerr << "Error: startup smoke failed: trap after reset\n";
         } else if (smoke_total_retired < 2 || smoke_retired_pcs.size() < 2 ||
                    smoke_retired_pcs[0] != 0 || smoke_retired_pcs[1] != 0) {
             smoke_reason = "startup_smoke_failed";
@@ -1704,6 +1827,9 @@ try {
             std::cerr << "]\n";
         } else {
             smoke_passed = true;
+            if (withhold) {
+                std::cout << "STARTUP_WITHHELD_ASSERTIONS_PASS\n";
+            }
             std::cout << "STARTUP_SMOKE_PASS\n";
             std::cout.flush();
         }
@@ -1737,6 +1863,8 @@ try {
         return smoke_failed ? 1 : 0;
     }
 
+    failed = failed || reset_failed;
+    std::string uart_capture;
     uint64_t global_edge = cycles;
     uint64_t total_cycles = 0;
     uint64_t runs_completed = 0;
@@ -1771,6 +1899,7 @@ try {
             }
         }
 
+        bool nic_access = false;
         const uint64_t boot_start_cycle = run_idx == 1 ? start_cycle : 0;
 
         while (!failed && !ctx->gotFinish() && !g_interrupted &&
@@ -1813,6 +1942,17 @@ try {
 
             top->i_clk = 1;
             top->eval();
+            // Program boots hold both MAC clocks low. The SoC registers
+            // accesses on this edge and qualifies them with local reset.
+            if (boot_edge >= kResetCycles &&
+                root->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__nic_access_q) {
+                std::cerr << "Error: soc.nic_access_q asserted without NIC MAC clocks at boot "
+                          << run_idx << " cycle " << boot_edge + 1
+                          << ". Run cocotb with FROST_NIC_MAC_CLOCKS=1\n";
+                nic_access = true;
+                failed = true;
+                break;
+            }
             if (ctx->gotError()) {
                 failed = true;
                 break;
@@ -1835,6 +1975,14 @@ try {
                 edge_changed = true;
             }
             if (boot_edge == kResetCycles - 1) {
+#ifdef FROST_NATIVE_CACHED_START
+                if (!reset_seen) {
+                    std::cerr << "Error: nic.u_front.reset_seen_q is low before reset release\n";
+                    reset_failed = true;
+                    failed = true;
+                    break;
+                }
+#endif
                 top->i_rst_n = 1;
                 edge_changed = true;
             }
@@ -1998,7 +2146,9 @@ try {
             saved_at_target && save_at_cycle != 0 && max_cycles == save_at_cycle;
         passed = false;
         if (failed) {
-            stop_reason = uart_failed       ? "uart_failure"
+            stop_reason = reset_failed      ? "nic_reset"
+                          : nic_access      ? "nic_access"
+                          : uart_failed     ? "uart_failure"
                           : ctx->gotError() ? "hdl_error"
                                             : "hdl_finish";
         } else if (g_interrupted) {
@@ -2066,6 +2216,9 @@ try {
 
         boots.push_back(BootSummary{
             run_idx, cycles, stop.edge, verdict_check_cycles, uart_output.size(), passed});
+        if (runs_requested > 1) {
+            uart_capture.append(uart_output);
+        }
         total_cycles += cycles;
         if (failed) {
             break;
@@ -2113,7 +2266,7 @@ try {
 #endif
     if (!write_run_outputs(uart_out_path,
                            summary_json_path,
-                           uart_output,
+                           runs_requested > 1 ? uart_capture : uart_output,
                            coremark_ticks,
                            cycles,
                            total_cycles,

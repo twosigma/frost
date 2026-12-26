@@ -72,6 +72,7 @@ from ci_sim_models import (
 from native_benchmark_runner import (
     build_native_binary,
     ddr_runtime_plusargs,
+    local_native_model_key,
     native_model_key,
     native_model_spec,
     run_native_benchmark,
@@ -12036,6 +12037,21 @@ def check_simulation_report(
     check_cocotb_report(path, *test_filters, required=required, optional=optional)
 
 
+def misa_expectations(arguments: str) -> dict[str, str]:
+    """Derive the planner and runner's misa checks from the final -G overrides."""
+    parameters = {"VECTOR": 0, "VECTOR_ADVERTISE": 0, "PERF_COUNTERS": 0}
+    for argument in arguments.split():
+        name, _, value = argument.removeprefix("-G").partition("=")
+        if argument.startswith("-G") and name in parameters:
+            parameters[name] = int(value, 0)
+    if parameters["VECTOR_ADVERTISE"] and not parameters["VECTOR"]:
+        raise ValueError("VECTOR_ADVERTISE=1 requires VECTOR=1")
+    return {
+        "FROST_EXPECT_MISA_V": str(int(bool(parameters["VECTOR_ADVERTISE"]))),
+        "FROST_EXPECT_MISA_X": str(int(bool(parameters["PERF_COUNTERS"]))),
+    }
+
+
 class CocotbRunner:
     """Run one cocotb simulation, managing its app build, environment, and images."""
 
@@ -12238,6 +12254,10 @@ class CocotbRunner:
         profile = ddr_timing.Profile.resolve(env, self.hdl_toplevel_module)
         print(f"Effective DDR profile: {profile.metadata()}", flush=True)
         return profile
+
+    def native_ddr_plusargs(self) -> tuple[str, ...]:
+        """Use the same DDR profile for startup planning and execution."""
+        return tuple(ddr_runtime_plusargs(self._ddr_profile))
 
     def _verilator_extra_args_string(self) -> str:
         """Canonicalize winning pins only. Never pass superseded literals to Make."""
@@ -12453,25 +12473,9 @@ class CocotbRunner:
         """Maximum draw in the calibrated IRQ budget, before queueing and service."""
         return ddr_timing.max_delay(self._irq_ddr_parameters())
 
-    def _misa_parameters(self) -> dict[str, int]:
-        """Resolve the frost parameters that affect misa, including external overrides."""
-        parameters = {"VECTOR": 0, "VECTOR_ADVERTISE": 0, "PERF_COUNTERS": 0}
-        arguments = (
-            *self.verilator_extra_args,
-            *os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
-        )
-        for argument in arguments:
-            name, _, value = argument.removeprefix("-G").partition("=")
-            if argument.startswith("-G") and name in parameters:
-                parameters[name] = int(value, 0)
-        return parameters
-
     def _expected_misa_v(self) -> int:
         """Return misa.V from the frost build parameters, including external overrides."""
-        parameters = self._misa_parameters()
-        if parameters["VECTOR_ADVERTISE"] and not parameters["VECTOR"]:
-            raise ValueError("VECTOR_ADVERTISE=1 requires VECTOR=1")
-        return int(bool(parameters["VECTOR_ADVERTISE"]))
+        return int(misa_expectations(self._raw_arguments())["FROST_EXPECT_MISA_V"])
 
     def _compile_app_isolated(self) -> bool:
         """Serialize app compilation per app directory and snapshot outputs into work_directory."""
@@ -12542,10 +12546,7 @@ class CocotbRunner:
         """Return a copy of os.environ with the simulation settings applied."""
         environment_variables = os.environ.copy()
         if self.hdl_toplevel_module == "frost":
-            environment_variables["FROST_EXPECT_MISA_V"] = str(self._expected_misa_v())
-            environment_variables["FROST_EXPECT_MISA_X"] = str(
-                int(bool(self._misa_parameters()["PERF_COUNTERS"]))
-            )
+            environment_variables.update(misa_expectations(self._raw_arguments()))
 
         seed = os.environ.get(RANDOM_START_SEED_VARIABLE, "").strip()
         if seed:
@@ -12611,6 +12612,13 @@ class CocotbRunner:
                 environment_variables["FROST_DDR_TIMING_ARGS"] = " ".join(
                     f"-G{name}={value}" for name, value in profile.timing.items()
                 )
+
+        # Filter job-wide paths before choosing the backend and its model.
+        calibration_test = os.environ.get(CALIBRATION_TEST_VARIABLE)
+        if calibration_test and calibration_test != self.test_name:
+            for name in CALIBRATION_OUTPUT_VARIABLES:
+                environment_variables.pop(name, None)
+
         self._selected_native_binary = None
         if environment_variables.get("FROST_SIM_MODELS") == "1":
             if self.uses_native_benchmark(environment_variables):
@@ -12639,11 +12647,6 @@ class CocotbRunner:
             environment_variables["FROST_COVERAGE_FILE"] = str(
                 coverage_file(self.coverage_label)
             )
-
-        calibration_test = os.environ.get(CALIBRATION_TEST_VARIABLE)
-        if calibration_test and calibration_test != self.test_name:
-            for name in CALIBRATION_OUTPUT_VARIABLES:
-                environment_variables.pop(name, None)
 
         return environment_variables
 
@@ -12897,8 +12900,7 @@ class CocotbRunner:
     def _prepare_local_native_model(
         self, spec: dict[str, Any], env: dict[str, str]
     ) -> Path:
-        """Build or reuse a job-local frost-native binary under lock protection."""
-        model_key = native_model_key(spec)
+        """Publish one complete executable per build identity, even across workers."""
         local_cache_raw = env.get("FROST_COCOTB_LOCAL_CACHE", "").strip()
         cache_root = (
             Path(local_cache_raw).resolve()
@@ -12906,26 +12908,39 @@ class CocotbRunner:
             else (self.work_directory / "sim_build_native").resolve()
         )
         cache_root.mkdir(parents=True, exist_ok=True)
-        cache_dir = cache_root / model_key
-        lock_path = cache_root / f"{model_key}.lock"
+        build_env = self._local_build_env(env)
+        lock_path = cache_root / f"{native_model_key(spec)}.lock"
         with lock_path.open("a+") as lock_file:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-            try:
-                cached_binary = cache_dir / "frost-native"
-                if (cache_dir / "ready").is_file() and cached_binary.is_file():
-                    return cached_binary
+            root = self.repository_root_directory
+            key = local_native_model_key(spec, build_env, root)
+            cache_dir = cache_root / key
+            cached_binary = cache_dir / "frost-native"
+            if all(
+                (cache_dir / name).is_file()
+                for name in ("ready", "build-config", "frost-native")
+            ):
+                return cached_binary
+            # A fresh build directory also prevents make from trusting objects
+            # left by an interrupted build or a checkout with older timestamps.
+            with tempfile.TemporaryDirectory(dir=cache_root) as tmp:
+                stage = Path(tmp)
                 with self._local_frost_build_lock(env):
                     binary, stamp = build_native_binary(
-                        spec, cache_dir / "build", env=self._local_build_env(env)
+                        spec, stage / "build", env=build_env
                     )
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(binary, cached_binary)
-                shutil.copyfile(stamp, cache_dir / "build-config")
-                cached_binary.chmod(0o755)
-                (cache_dir / "ready").write_text("ok\n")
-                return cached_binary
-            finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                if local_native_model_key(spec, build_env, root) != key:
+                    raise RuntimeError("native simulator inputs changed during build")
+                payload = stage / "model"
+                payload.mkdir()
+                shutil.copyfile(binary, payload / "frost-native")
+                shutil.copyfile(stamp, payload / "build-config")
+                (payload / "frost-native").chmod(0o755)
+                (payload / "ready").write_text("ok\n")
+                if cache_dir.exists():
+                    shutil.rmtree(cache_dir)
+                payload.rename(cache_dir)
+            return cached_binary
 
     def _run_native_benchmark(
         self,
@@ -12982,13 +12997,16 @@ class CocotbRunner:
                 startup_sweep_enabled,
             )
 
-            if startup_sweep_enabled(self.hdl_toplevel_module, os.environ):
+            if int(spec["random_start"]) == 1 and startup_sweep_enabled(
+                self.hdl_toplevel_module, env
+            ):
                 check_built_native_model(
                     binary,
                     native_model_key(spec),
                     env,
                     threads=int(spec["threads"]),
-                    ddr_plusargs=ddr_runtime_plusargs(self._ddr_profile),
+                    ddr_plusargs=self.native_ddr_plusargs(),
+                    controls=bool(spec["enable_cached_tier"]),
                 )
         return result
 

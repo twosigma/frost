@@ -117,6 +117,7 @@ CORE_NON_RTL_FILES: tuple[str, ...] = (
     "hw/sim/fix_verilator_mtask_ids.py",
     "hw/sim/fp_softfloat_ref.c",
     "hw/sim/frost_cocotb_visibility.vlt",
+    "hw/sim/ddr_line_monitor.sv",
     "hw/sim/sim_assertions.cpp",
     *NATIVE_NON_RTL_FILES,
     "verif/__init__.py",
@@ -150,6 +151,7 @@ _DOC_EXCLUDED_PREFIXES: tuple[str, ...] = (
 )
 
 _NATIVE_HARNESS_EXTRA_FILES: tuple[str, ...] = (
+    "hw/sim/ddr_line_monitor.sv",
     "hw/sim/sim_assertions.cpp",
     "hw/sim/fix_verilator_mtask_ids.py",
 )

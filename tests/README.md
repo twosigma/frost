@@ -3238,6 +3238,11 @@ share its completed check. By default the planner divides an estimated
 settings, including the capped Verilator thread count, along with runtime
 DDR timing and startup base. It fixes the seed count before the checks run.
 SRAM and large-cache models use their own per-seed cost estimates.
+Mixed jobs size the seed count from the cocotb builds. Native-only jobs
+use the same geometry estimates for seed selection. The reported estimate
+adds 0.25 seconds for each native start, including controls, per model,
+seed base and set of runtime DDR plusargs. In mixed jobs the estimate
+can exceed the seed allocation. The cumulative limit covers both backends.
 The allocation reserves three starts per cached-tier model: two assertion
 controls that must fail after reset with their original diagnostics, and
 one that must complete with arming deliberately withheld. BRAM-tier models
@@ -3293,7 +3298,7 @@ report. Per-seed logs, XML reports, executable digest, failures and elapsed
 time go to `tests/startup_sweep/` (override with `--output`). `--baseline`
 measures a model with checks enabled from its first evaluation.
 
-After the seeded starts, the cached-tier check deliberately violates the
+After the seeded starts, the cached-tier cocotb check deliberately violates the
 NIC AXI single-beat response check and the NIC reset identity assertion in
 separate processes, keeping `+verilator+noassert` so assertions arm only after
 cold reset just like the seeded starts. Each control requires a matching
@@ -3310,6 +3315,18 @@ arming and reads back the disabled simulator switch after reset and after
 the injected violation. This process must complete with a passing cocotb
 report and no assertion diagnostic. Both directions run in the simulator;
 the Python unit tests also use mocked outcomes to check failure classification.
+
+Native startup smoke drives aligned TX and RX MAC clocks with both
+clock-OK inputs high. For each cached-tier native configuration, it
+clears the NIC DMA front's reset history after initial settling and
+requires `reset_seen_q` before reset release. A trap during any of the 300
+post-reset cycles fails the check, even if execution returns to PC zero.
+The sweep runs the same two probes and the withheld bridge control with
+the first seed. It checks the original RTL error after each armed
+injection. The withheld run must finish all 300 cycles with assertions
+disabled and retire the entry jump twice. Native summaries and control
+transcripts go to `tests/startup_sweep/`.
+Calibrated vector runs use `RANDOM_START=0` and skip startup sweeps.
 
 TestRIG shard 3 requires a summary of both assertion failures and the
 withheld-arming completion for its seed base and current fixture. Its final
@@ -4413,13 +4430,11 @@ The prebuilt check verifies the executable's SHA-256, model settings, Verilator
 version and working source tree against the build manifest. The tree SHA-256
 covers relative paths and file contents under `hw`, including uncommitted
 edits. It skips Markdown and the native Makefile's generated
-`hw/sim/native/sim_build` directory. All RTL file lists, modules and
-included headers for this model are under `hw/rtl`. The manifest also lists
+`hw/sim/native/sim_build` directory. The RTL file list under `hw/rtl` is supplemented by
+`hw/sim/ddr_line_monitor.sv` for DDR request checks. The manifest also lists
 individual hashes for the native Makefile, `main.cpp`,
 `coremark_report.h`, `frost_native.vlt`, the DPI glue in
-`hw/sim/sim_assertions.cpp`, and `hw/sim/fix_verilator_mtask_ids.py`. These
-supply the build recipe, C++ harness, CoreMark report parser, signal visibility,
-assertion control, and multithreaded mtask ID normalization. Build and
+`hw/sim/sim_assertions.cpp`, the DDR monitor and `hw/sim/fix_verilator_mtask_ids.py`. Build and
 consume artifacts in the pinned frost image.
 `FROST_DDR_MODEL_SEED` selects repeatable latency, jitter and reordering
 at launch in both backends. The native RVV build can serve different seeds.
@@ -6618,7 +6633,8 @@ settings to the tool directly, as in
 | `FROST_VERILATOR_PREBUILT_RT` | Defaults to `0`. Set to `1` for the [image runtime comparison](#build-products) on clean cocotb builds. |
 | `FROST_SIM_CXX` | C++ compiler for `tests/Makefile` cocotb simulation models: one bare executable name or absolute path without spaces or shell metacharacters. Unset or empty selects `clang++` when it is on `PATH`, else `g++`. The [native runner](../hw/sim/native/README.md) reads `FROST_NATIVE_CXX` (or `CXX`) instead, and standalone `tests/net10g/` harnesses build with `g++`. |
 | `FROST_NATIVE_CXX` | C++ compiler for the [native runner](../hw/sim/native/README.md) (`hw/sim/native/Makefile`): one bare executable name or absolute path without spaces or shell metacharacters. Forwarded by `scripts/frost.py` (`FROST_NATIVE_CXX=g++` is the portable rollback). In direct `make` calls, command-line `CXX` overrides an inherited `FROST_NATIVE_CXX` unless a non-empty `FROST_NATIVE_CXX` is also passed on the command line; environment `CXX` applies only when `FROST_NATIVE_CXX` is unset or empty and is not forwarded by `scripts/frost.py`. When both are unset or empty, selects `clang++` if on `PATH`, else `g++`. |
-| `FROST_NATIVE_BENCHMARKS` | `1` (the default) executes audited coverage-off scalar and vector benchmarks (`tests/native_benchmark_runner.py`, including `Vector strings 001..015` with `check_string_shard()` UART validation and `vec_csr_order_test_v256` on DDR) on prebuilt `frost-native` models (`RANDOM_START=1 RUNTIME_DDR=1 ASSERTIONS=1`) with warm-reset `--runs` and `--startup-smoke` parity. Set to `0` to roll every migrated row back to cocotb `Vtop`. |
+| `FROST_NATIVE_BENCHMARKS` | `1` (default) runs audited coverage-off scalar and vector programs on prebuilt, assertion-enabled `frost-native` models. Set `0` for cocotb. These programs check NIC reset history on the cached tier, guard clockless NIC access and observe 10,000 cycles after each PASS. A label may precede PASS if separated by whitespace. Only CR and LF may follow it. Both BRAM and DDR CoreMark stay on cocotb. Vector strings, performance, utilization and software shapes use the same UART validators as cocotb on every boot. Profiles advertising `misa.V` use cocotb. |
+| `FROST_NATIVE_CAPTURE` | A nonempty directory selects the cocotb Run 1 reference for native parity. Calibration trace paths and watcher requests also select cocotb, including any nonempty `FROST_FULL_LINE_WATCH`, `FROST_BP_COUNT` or branch trace range, skip or cycle setting. |
 | `FROST_FULL_VISIBILITY=1` | Build `frost` with `--public-flat-rw` instead of `hw/sim/frost_cocotb_visibility.vlt` |
 | `FROST_VERILATOR_THREADS` | Verilator `--threads` count for selective-visibility `frost` builds without waveforms or coverage (default 1, capped at `NUMBER_OF_CPU_CORES` and Python's available CPU count). `WAVES=1`, `FROST_COVERAGE=1`, full visibility, and unit tops use one thread. |
 | `FROST_RETIRE_TRACE=1` | Enable `tests/retire_trace.log` from the reorder buffer in `frost` runs (default 0). Unit tops that include the reorder buffer enable its writer by default. |
@@ -6730,8 +6746,15 @@ owner. Confirm that `test_live_runtime` runs and passes. It checks the pin
 before comparing stock, isolated and image builds. Adopt the candidate pin
 only after verifying the three builds and reviewing their inputs.
 
-Build products go to `tests/sim_build/`, and cocotb writes JUnit results to
-`tests/results.xml`. A `test_run_cocotb.py` run passes only if the simulator
+The local native runner caches executables in `tests/sim_build_native/`.
+It uses the CI model key with the checkout sources, build settings and
+local tool versions. A different runtime seed can use the same executable.
+Workers sharing `FROST_COCOTB_LOCAL_CACHE` use the same checks there.
+A build publishes its executable and configuration together under a lock.
+Run `make clean-local` in `tests/` to remove both default build directories.
+
+Cocotb builds go to `tests/sim_build/`, and cocotb writes JUnit results to
+`tests/results.xml`. A cocotb run passes only if the simulator
 exits with status 0 and writes a fresh report with no failures or errors.
 At least one test must run. If you specify `--testcase` or
 `COCOTB_TEST_FILTER`, at least one executed case must match your regex
