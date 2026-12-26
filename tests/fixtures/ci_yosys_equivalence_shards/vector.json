@@ -1040,6 +1040,7 @@
     "vec_i2f-f62df42d70ed56a4": {"memory_complete": true, "peak_bytes": 816326902, "seconds": 7.797, "status": "pass"},
     "vec_i2f-fd9991ae6f976cbd": {"memory_complete": true, "peak_bytes": 816274473, "seconds": 7.568, "status": "pass"},
     "vec_int_exec-c6e69642cbe545d1": {"memory_complete": false, "peak_bytes": 837623480, "seconds": 191.861, "status": "pass"},
+    "vec_int_exec-ef61cf4639299add": {"memory_complete": false, "peak_bytes": 4727332864, "seconds": 2042.25, "status": "pass"},
     "vec_int_lane-01621e96b4ce688e": {"memory_complete": false, "peak_bytes": 835400499, "seconds": 22.324, "status": "pass"},
     "vec_int_lane-2ef7d0973b68e796": {"memory_complete": false, "peak_bytes": 835138355, "seconds": 22.416, "status": "pass"},
     "vec_int_lane-94807a7e17a78ef4": {"memory_complete": false, "peak_bytes": 835306127, "seconds": 22.227, "status": "pass"},
