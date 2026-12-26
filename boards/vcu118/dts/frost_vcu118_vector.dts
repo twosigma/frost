@@ -4,7 +4,8 @@
  * Copyright 2026 Two Sigma Open Source, LLC
  *
  * Device Tree Source for FROST on AMD VCU118 Evaluation Board (vector build)
- * Target: rv64imafdcv (VLEN 256), OpenSBI, U-Boot, Linux
+ * Default: rv64imafdcv (VLEN 256), OpenSBI, U-Boot, Linux.
+ * The U-Boot firmware build sets the CPU ISA properties for its selected VLEN.
  */
 
 /dts-v1/;

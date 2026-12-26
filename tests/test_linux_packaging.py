@@ -1699,8 +1699,8 @@ def test_vcu118_vector_device_tree_names_zvl_up_to_vlen(vlen: int) -> None:
 @pytest.mark.parametrize(
     "argv,expected_err",
     [
-        (["--board", "x3", "--vlen", "512"], "x3 vector length is fixed at 256 bits"),
-        (["--board", "x3", "--vlen", "128"], "x3 vector length is fixed at 256 bits"),
+        (["--board", "x3", "--vlen", "512"], "X3 vector device trees require VLEN 256"),
+        (["--board", "x3", "--vlen", "128"], "X3 vector device trees require VLEN 256"),
         (
             ["--board", "vcu118", "--vlen", "128"],
             "--vlen requires a vector device tree",
@@ -2073,7 +2073,7 @@ def test_loader_rejects_vector_clock_when_vector_flag_is_omitted(
 def test_gen_dts_rejects_invalid_vlen_combinations() -> None:
     """gen_dts enforces board/vector applicability for VLEN."""
     packer = _load_module(SBI_PACKER)
-    with pytest.raises(ValueError, match="fixed at 256 bits"):
+    with pytest.raises(ValueError, match="X3 vector device trees require VLEN 256"):
         packer.gen_dts(
             clk_hz=300_000_000,
             initrd_range=None,

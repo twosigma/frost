@@ -123,6 +123,8 @@ fpga/site.env
 /sw/uboot/build/
 /boards/vcu118/frost.dtb
 /boards/vcu118/frost_vector.dtb
+/boards/vcu118/frost_vector_v128.dtb
+/boards/vcu118/frost_vector_v512.dtb
 
 # Formal and synthesis pass markers and reports of CI reuse (tests/ci_reuse.py)
 .ci-reuse/

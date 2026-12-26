@@ -350,9 +350,12 @@ def test_firmware_vector_selects_162_5mhz_and_vector_dtb(tmp_path: Path) -> None
     )
     assert "--cross selected-" in calls[2]
 
-    for vector_val, expected_src, expected_out in (
-        ("0", "frost_vcu118.dts", "frost.dtb"),
-        ("1", "frost_vcu118_vector.dts", "frost_vector.dtb"),
+    for flags, expected_src, expected_out in (
+        (("VECTOR=0",), "frost_vcu118.dts", "frost.dtb"),
+        (("VECTOR=1",), "frost_vcu118_vector.dts", "frost_vector.dtb"),
+        (("VECTOR=1", "VLEN=128"), "frost_vcu118_vector.dts", "frost_vector_v128.dtb"),
+        (("VECTOR=1", "VLEN=256"), "frost_vcu118_vector.dts", "frost_vector.dtb"),
+        (("VECTOR=1", "VLEN=512"), "frost_vcu118_vector.dts", "frost_vector_v512.dtb"),
     ):
         dry = subprocess.run(
             [
@@ -362,15 +365,16 @@ def test_firmware_vector_selects_162_5mhz_and_vector_dtb(tmp_path: Path) -> None
                 "-f",
                 str(ROOT / "sw/uboot/Makefile"),
                 "dtb",
-                f"VECTOR={vector_val}",
+                *flags,
             ],
             cwd=ROOT / "sw/uboot",
             capture_output=True,
             text=True,
             check=True,
+            timeout=15,
         )
-        assert expected_src in dry.stdout
-        assert expected_out in dry.stdout
+        assert f"dts/{expected_src}" in dry.stdout
+        assert f"boards/vcu118/{expected_out}" in dry.stdout
 
     bad = subprocess.run(
         ["make", "-n", "-f", str(ROOT / "sw/uboot/Makefile"), "dtb", "VECTOR=2"],

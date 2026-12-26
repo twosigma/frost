@@ -115,9 +115,12 @@ def test_profiles() -> None:
             implicit = Profile.from_env(env, True, vlen=vlen)
             assert implicit.published == Profile(row).enabled
             assert implicit.rolling == (vlen == 256 and row[1] == "1")
+            assert [
+                ext for ext in implicit.spike.split("_") if ext.startswith("zvl")
+            ] == [f"zvl{vlen}b"]
             assert Profile.from_env(
                 {**env, "FROST_VECTOR_BF16_ROLLING": "0"}, True, vlen=vlen
-            ) == Profile(row)
+            ) == Profile(row, vlen=vlen)
     with pytest.raises(ValueError, match="rolling needs Zvfbfmin"):
         Profile.from_env(
             {

@@ -202,9 +202,8 @@ vector clock configuration in the MMCM, DDR block design, and boot ROM, and
 runs `AggressiveExplore` first-pass routing followed by up to three
 `AggressiveExplore` physical-optimization passes after routing. Load
 software and run regressions against that FPGA image with `--vector` (and
-`--vlen 128` or `512` when built at a non-default width). Non-default VLEN
-builds (`128`, `512`) are supported over JTAG loading only; SPI flash boot
-supports only scalar and default `VLEN=256` images.
+`--vlen 128` or `512` when built at a non-default width). The VCU118 flash
+tools also support all three vector widths and the scalar configuration.
 See the [VCU118 guide](../boards/vcu118/README.md).
 
 For X3, `--normal-fetch-lines 256` retains the default 8 KiB instruction cache for Normal memory. `--normal-fetch-lines 512` selects 16 KiB without changing the DDR L1I capacity. The capacity is recorded with the synthesized checkpoint; resumed builds must request the same value. Simulation exposes the corresponding `NORMAL_FETCH_LINES` top-level parameter.

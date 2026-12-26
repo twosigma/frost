@@ -3128,7 +3128,10 @@ def test_vcu118_vector_length_selection(
     "argv,message",
     [
         (["build.py", "vcu118", "--vlen", "128"], "--vlen needs --vector"),
-        (["build.py", "x3", "--vlen", "128"], "--vlen is only supported for vcu118"),
+        (
+            ["build.py", "x3", "--vlen", "128"],
+            "X3 vector builds use a fixed length of 256 bits",
+        ),
     ],
 )
 def test_vector_length_option_rejections(

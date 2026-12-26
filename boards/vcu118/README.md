@@ -396,38 +396,37 @@ python3 fpga/flash/program_flash.py --boot-image /path/to/boot.bin \
 
 The U-Boot build fetches its pinned v2026.10 source revision into
 `sw/uboot/build/source`. OpenSBI uses the repository's FROST configuration;
-the device tree is compiled from `dts/frost_vcu118.dts`. For the opt-in vector
-build, pass `VECTOR=1` to build `bootrom` and `fsbl` for the vector clock
-configuration and compile `boards/vcu118/frost_vector.dtb` from
-`dts/frost_vcu118_vector.dts`, then pack with `--vector`:
+the scalar device tree is compiled from `dts/frost_vcu118.dts`. For vector
+firmware, set `VECTOR=1` and choose `VLEN=128`, `256` or `512`. Pass the
+same length to the packer. Both commands default to VLEN 256.
 
 ```bash
-./scripts/frost.py run make -C sw/uboot firmware VECTOR=1
-python3 fpga/flash/make_flash_image.py --vector --output /path/to/boot_vector.bin
+./scripts/frost.py run make -C sw/uboot firmware VECTOR=1 VLEN=512
+python3 fpga/flash/make_flash_image.py --vector --vlen 512 --output /path/to/boot_vector.bin
 ```
 
-Flash boot supports only the scalar build and the default `VLEN=256` vector
-build (`make -C sw/uboot`, `make_flash_image.py`, and `program_flash.py`,
-including `--boot-only`, reject any non-256 VLEN); non-default `--vlen` widths
-(`128`, `512`) are supported over JTAG loading only.
+The vector build uses `dts/frost_vcu118_vector.dts` and sets both ISA
+properties for the selected length. It writes `frost_vector.dtb` at 256,
+`frost_vector_v128.dtb` at 128 and `frost_vector_v512.dtb` at 512 in
+`boards/vcu118/`.
 
 Component overrides on the packer are `--fsbl`, `--opensbi`, `--dtb`, and
 `--uboot`.
 
-The `firmware VECTOR=1` build above, like `make -C sw/uboot dtb VECTOR=1`,
-compiles the checked-in DTS as it is. The resulting `frost_vector.dtb` lists
-both packed dot product names regardless of `FROST_VECTOR_DOT4`. For an FPGA
-image built with `FROST_VECTOR_DOT4=0`, remove both names from `riscv,isa` and
-`riscv,isa-extensions` in a copy of the vector DTS, compile the copy with
-`dtc -I dts -O dtb`, and pass the result to `make_flash_image.py --vector` as
-`--dtb`.
+Use the FPGA configuration's ISA switches when building the vector DTB.
+Setting `FROST_VECTOR_DOT4=0` omits both `zvdot4a8i` and `zvqdotq` from
+`riscv,isa` and `riscv,isa-extensions`. The programmer checks vector presence
+and length in the packed device tree against the configuration record
+adjacent to the `.bit` file. That record is required at VLEN 128 and 512.
+At VLEN 256 and for scalar images, the programmer also accepts configuration
+files without a record.
 
 Remove `--prepare-only` to program the selected VCU118 configuration flash.
 Use `--target-exact` and `--hw-server-url` to select a cable and server.
 `--boot-only` replaces `--fpga-image` when updating the four software
-partitions (for scalar and default `VLEN=256` configurations only). Select the board's SPI configuration boot mode for startup
-from flash. The programmer erases and verifies the ranges in its generated
-configuration-memory file.
+partitions. Supply `--vlen 128` or `--vlen 512` for those vector configurations.
+Select SPI configuration boot mode for startup from flash. The programmer
+erases and verifies the ranges in its generated configuration-memory file.
 
 The mode switch is SW16. Positions 2, 3 and 4 are M2, M1 and M0 (ON = 1);
 position 1 is not a mode bit. Set **ON / OFF / OFF / ON** for Master SPI
@@ -456,8 +455,7 @@ filesystem. The software flash image contains firmware and a DTB, without a
 kernel or root filesystem.
 
 OpenSBI configures the hart from the flash DTB, and Linux reads the DTB that
-`booti` passes, so build both from `dts/frost_vcu118.dts` (or
-`dts/frost_vcu118_vector.dts` for the opt-in vector build) and replace them
+`booti` passes. Use the same device tree profile for both and replace them
 together. OpenSBI sets `menvcfg.CBZE` when the flash DTB lists `zicboz`. Linux
 then zeroes pages with `cbo.zero`, sets `senvcfg.CBZE` for user space and
 reports the extension and its 64-byte block through `riscv_hwprobe`, all from

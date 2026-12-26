@@ -4125,6 +4125,8 @@ Examples:
             parser.error("--vlen needs --vector")
         vcu118_vlen = args.vlen or VCU118_VECTOR_VLEN
         os.environ["FROST_VLEN"] = str(vcu118_vlen)
+    elif args.vlen is not None and board_name == "x3":
+        parser.error("X3 vector builds use a fixed length of 256 bits.")
     elif args.vlen is not None:
         parser.error("--vlen is only supported for vcu118")
     else:
