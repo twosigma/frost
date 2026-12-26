@@ -485,6 +485,8 @@ def test_registered_programs_have_one_ci_shard(
         "c_ext_test_fetch_fuzz",
         "cache_counters_openocd",
         "call_stress_fetch_fuzz",
+        "coremark_ddr_stack",
+        "coremark_sv39",
         "cbo_zero_bench",
         "vec_arch_test_v128",
         "vec_arch_test_v256",

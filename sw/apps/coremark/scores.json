@@ -1,0 +1,594 @@
+{
+  "commit": "2ba8677b1a7e1e6748e590985b0b13e6e87d2030",
+  "board": "x3",
+  "vector": true,
+  "cpu_mhz": 161.132812,
+  "ddr_mhz": 1333.3333333333333,
+  "measurements": [
+    {
+      "variant": "bram-pgo",
+      "dataset": "performance",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"STACK\"' -DPERFORMANCE_RUN=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc",
+      "sha256": {
+        "sw.txt": "85998d62724930fbc25ec3dbc45f8aff358b9ed5555a0ceaa7f42c862fd938b1"
+      },
+      "iterations": 20000,
+      "ticks": 2992886066,
+      "seconds": 18.57403237026609,
+      "crc_valid": true,
+      "crcs": [
+        "e9f5",
+        "e714",
+        "1fd7",
+        "8e3a"
+      ],
+      "final_crc": "382f",
+      "coremark_per_mhz": 6.682512985444198
+    },
+    {
+      "variant": "bram-pgo",
+      "dataset": "validation",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"STACK\"' -DVALIDATION_RUN=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc",
+      "sha256": {
+        "sw.txt": "afd0ad1aef78df1fe2912bc48d2468bd1dfe60ce3594513960ffe4e255ff7984"
+      },
+      "iterations": 20000,
+      "ticks": 3014959292,
+      "seconds": 18.711020149018438,
+      "crc_valid": true,
+      "crcs": [
+        "18f2",
+        "e3c1",
+        "0747",
+        "8d84"
+      ],
+      "final_crc": "d304",
+      "coremark_per_mhz": 6.633588736361619
+    },
+    {
+      "variant": "bram-tuned",
+      "dataset": "performance",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"STACK\"' -DPERFORMANCE_RUN=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc",
+      "sha256": {
+        "sw.txt": "e81b4668393b19cf890a6569da2c495a0b7b99a455419b415c64443deb3fe8e6"
+      },
+      "iterations": 20000,
+      "ticks": 3361414796,
+      "seconds": 20.86114401081761,
+      "crc_valid": true,
+      "crcs": [
+        "e9f5",
+        "e714",
+        "1fd7",
+        "8e3a"
+      ],
+      "final_crc": "382f",
+      "coremark_per_mhz": 5.9498756368299155
+    },
+    {
+      "variant": "bram-tuned",
+      "dataset": "validation",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"STACK\"' -DVALIDATION_RUN=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc",
+      "sha256": {
+        "sw.txt": "a39bfbe9522b1ec589b5ebd21388f35690efb681e134d41d79e1b8be9e3bb82a"
+      },
+      "iterations": 20000,
+      "ticks": 3393621888,
+      "seconds": 21.06102317633481,
+      "crc_valid": true,
+      "crcs": [
+        "18f2",
+        "e3c1",
+        "0747",
+        "8d84"
+      ],
+      "final_crc": "d304",
+      "coremark_per_mhz": 5.893408476271591
+    },
+    {
+      "variant": "bram-o3",
+      "dataset": "performance",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"STACK\"' -DPERFORMANCE_RUN=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc",
+      "sha256": {
+        "sw.txt": "949a7efacd68b75a4c3eeb0bac31a00af558c00311eb1173aaa070ff0b442cac"
+      },
+      "iterations": 20000,
+      "ticks": 3615832176,
+      "seconds": 22.44007369523223,
+      "crc_valid": true,
+      "crcs": [
+        "e9f5",
+        "e714",
+        "1fd7",
+        "8e3a"
+      ],
+      "final_crc": "382f",
+      "coremark_per_mhz": 5.531230164040666
+    },
+    {
+      "variant": "bram-o3",
+      "dataset": "validation",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"STACK\"' -DVALIDATION_RUN=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc",
+      "sha256": {
+        "sw.txt": "3be322b440ec0b5df522b6176b6be03df5017a34c9ba82b2c1bee0b481142ea5"
+      },
+      "iterations": 20000,
+      "ticks": 3638238106,
+      "seconds": 22.579126255178863,
+      "crc_valid": true,
+      "crcs": [
+        "18f2",
+        "e3c1",
+        "0747",
+        "8d84"
+      ],
+      "final_crc": "d304",
+      "coremark_per_mhz": 5.497166325375187
+    },
+    {
+      "variant": "ddr-pgo",
+      "dataset": "performance",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"DDR (stack)\"' -DPERFORMANCE_RUN=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link_ddr.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000",
+      "sha256": {
+        "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+        "sw_ddr.txt": "60d58000aeee92a9138e21b32eb60c521744a1493c0ba87573b4f3b2bb72c159"
+      },
+      "iterations": 20000,
+      "ticks": 3114499845,
+      "seconds": 19.32877485561414,
+      "crc_valid": true,
+      "crcs": [
+        "e9f5",
+        "e714",
+        "1fd7",
+        "8e3a"
+      ],
+      "final_crc": "382f",
+      "coremark_per_mhz": 6.421576816614032
+    },
+    {
+      "variant": "ddr-pgo",
+      "dataset": "validation",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"DDR (stack)\"' -DVALIDATION_RUN=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link_ddr.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000",
+      "sha256": {
+        "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+        "sw_ddr.txt": "230e325f708a4c79384ba8872cd9fe18bb5f9a8cfb7495d4c2b23b3b00c29d60"
+      },
+      "iterations": 20000,
+      "ticks": 3168625122,
+      "seconds": 19.664679606038277,
+      "crc_valid": true,
+      "crcs": [
+        "18f2",
+        "e3c1",
+        "0747",
+        "8d84"
+      ],
+      "final_crc": "d304",
+      "coremark_per_mhz": 6.311885827433013
+    },
+    {
+      "variant": "ddr-tuned",
+      "dataset": "performance",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"DDR (stack)\"' -DPERFORMANCE_RUN=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link_ddr.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000",
+      "sha256": {
+        "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+        "sw_ddr.txt": "e8ab14829ed0f2d68b09ea20cbaadccd4d768c91322a8378a4c6ebb4bbffd94d"
+      },
+      "iterations": 20000,
+      "ticks": 3372772900,
+      "seconds": 20.93163309283028,
+      "crc_valid": true,
+      "crcs": [
+        "e9f5",
+        "e714",
+        "1fd7",
+        "8e3a"
+      ],
+      "final_crc": "382f",
+      "coremark_per_mhz": 5.929838916815301
+    },
+    {
+      "variant": "ddr-tuned",
+      "dataset": "validation",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"DDR (stack)\"' -DVALIDATION_RUN=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link_ddr.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000",
+      "sha256": {
+        "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+        "sw_ddr.txt": "62e85237878227110911f785ee7e1a1216ca74c1612ab456de4c8749d68c0793"
+      },
+      "iterations": 20000,
+      "ticks": 3391372001,
+      "seconds": 21.047060241212694,
+      "crc_valid": true,
+      "crcs": [
+        "18f2",
+        "e3c1",
+        "0747",
+        "8d84"
+      ],
+      "final_crc": "d304",
+      "coremark_per_mhz": 5.897318251758487
+    },
+    {
+      "variant": "ddr-o3",
+      "dataset": "performance",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"DDR (stack)\"' -DPERFORMANCE_RUN=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link_ddr.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000",
+      "sha256": {
+        "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+        "sw_ddr.txt": "3e5fe3ea565d7944a569e90c2c3a13ec93e1fda55c360d6a80c456a098f6f987"
+      },
+      "iterations": 20000,
+      "ticks": 3621944974,
+      "seconds": 22.478010090210553,
+      "crc_valid": true,
+      "crcs": [
+        "e9f5",
+        "e714",
+        "1fd7",
+        "8e3a"
+      ],
+      "final_crc": "382f",
+      "coremark_per_mhz": 5.52189504356617
+    },
+    {
+      "variant": "ddr-o3",
+      "dataset": "validation",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"DDR (stack)\"' -DVALIDATION_RUN=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link_ddr.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000",
+      "sha256": {
+        "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+        "sw_ddr.txt": "1b5e0f6d0a1a1438669981b4eb2e0cf2bd5df0621ff21808a512ebc8b4d2c459"
+      },
+      "iterations": 20000,
+      "ticks": 3645993330,
+      "seconds": 22.627255645485786,
+      "crc_valid": true,
+      "crcs": [
+        "18f2",
+        "e3c1",
+        "0747",
+        "8d84"
+      ],
+      "final_crc": "d304",
+      "coremark_per_mhz": 5.485473556804341
+    },
+    {
+      "variant": "sv39-pgo",
+      "dataset": "performance",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"Sv39 DDR (stack)\"' -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link_ddr.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000",
+      "sha256": {
+        "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+        "sw_ddr.txt": "02e28076ac1a1d2e0bab6f6c257215b5dfcedfeab752d23964fe3948fa789271"
+      },
+      "iterations": 20000,
+      "ticks": 3345596387,
+      "seconds": 20.762974005567532,
+      "crc_valid": true,
+      "crcs": [
+        "e9f5",
+        "e714",
+        "1fd7",
+        "8e3a"
+      ],
+      "final_crc": "382f",
+      "coremark_per_mhz": 5.9780074122850255
+    },
+    {
+      "variant": "sv39-pgo",
+      "dataset": "validation",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"Sv39 DDR (stack)\"' -DVALIDATION_RUN=1 -DCOREMARK_SV39 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link_ddr.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000",
+      "sha256": {
+        "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+        "sw_ddr.txt": "fb46d8cd7dcfc5b56258761544e0c3ea07a63d88fd5d143a08ebbab99717683d"
+      },
+      "iterations": 20000,
+      "ticks": 3388701952,
+      "seconds": 21.030489755246126,
+      "crc_valid": true,
+      "crcs": [
+        "18f2",
+        "e3c1",
+        "0747",
+        "8d84"
+      ],
+      "final_crc": "d304",
+      "coremark_per_mhz": 5.9019649067089155
+    },
+    {
+      "variant": "sv39-tuned",
+      "dataset": "performance",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"Sv39 DDR (stack)\"' -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link_ddr.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000",
+      "sha256": {
+        "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+        "sw_ddr.txt": "11633a7f10c32f4da874b07bf6cbea288aad9f13dc4b1fbb8112ec655d060e35"
+      },
+      "iterations": 20000,
+      "ticks": 3524682786,
+      "seconds": 21.874395054931455,
+      "crc_valid": true,
+      "crcs": [
+        "e9f5",
+        "e714",
+        "1fd7",
+        "8e3a"
+      ],
+      "final_crc": "382f",
+      "coremark_per_mhz": 5.67426949155248
+    },
+    {
+      "variant": "sv39-tuned",
+      "dataset": "validation",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"Sv39 DDR (stack)\"' -DVALIDATION_RUN=1 -DCOREMARK_SV39 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link_ddr.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000",
+      "sha256": {
+        "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+        "sw_ddr.txt": "0f30c34ca8132d87e75785ecc640d62651dbf19930cd139fb778c49450ef9cbc"
+      },
+      "iterations": 20000,
+      "ticks": 3550665991,
+      "seconds": 22.035648400401527,
+      "crc_valid": true,
+      "crcs": [
+        "18f2",
+        "e3c1",
+        "0747",
+        "8d84"
+      ],
+      "final_crc": "d304",
+      "coremark_per_mhz": 5.632746096280167
+    },
+    {
+      "variant": "sv39-o3",
+      "dataset": "performance",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"Sv39 DDR (stack)\"' -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link_ddr.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000",
+      "sha256": {
+        "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+        "sw_ddr.txt": "79be3a257ea249ba91b9792aefeb92dd182c1dc265cada7df1de577819af5fe9"
+      },
+      "iterations": 20000,
+      "ticks": 3760928060,
+      "seconds": 23.340547547820364,
+      "crc_valid": true,
+      "crcs": [
+        "e9f5",
+        "e714",
+        "1fd7",
+        "8e3a"
+      ],
+      "final_crc": "382f",
+      "coremark_per_mhz": 5.317836364038295
+    },
+    {
+      "variant": "sv39-o3",
+      "dataset": "validation",
+      "compiler": "riscv64-linux-gcc.br_real (toolchains.bootlin.com 2026.08-1) 16.2.0",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing",
+      "extra_flags": "-I../../lib/include -I. -I./coremark -DITERATIONS=20000 -DUART_PRINTF_ENABLE_FLOAT=1 -DTOMASULO_PROFILE_UNBOUND -DMEM_METHOD=MEM_STACK '-DMEM_LOCATION=\"Sv39 DDR (stack)\"' -DVALIDATION_RUN=1 -DCOREMARK_SV39 -DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_L2_CACHE_BYTES=2097152u -T ../../common/link_ddr.ld -Wl,--gc-sections -Wl,--defsym=__frost_ddr_usable_bytes=0x40000000 -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000",
+      "sha256": {
+        "sw.txt": "4d143669d3dd2989033fdc7e6c20bde93b4f52beaad34582af397e5529721743",
+        "sw_ddr.txt": "1f7cfe6d72e44296324743c6972da16a7f740e22e0b3a3c2589a5f1e0202f9e2"
+      },
+      "iterations": 20000,
+      "ticks": 3815155791,
+      "seconds": 23.67708813397981,
+      "crc_valid": true,
+      "crcs": [
+        "18f2",
+        "e3c1",
+        "0747",
+        "8d84"
+      ],
+      "final_crc": "d304",
+      "coremark_per_mhz": 5.242249883263025
+    },
+    {
+      "variant": "linux-pgo",
+      "dataset": "performance",
+      "compiler": "GCC16.2.0 (riscv64-buildroot-linux-musl)",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -Wno-error=coverage-mismatch",
+      "extra_flags": "'-DMEM_LOCATION=\"DDR (stack)\"' -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 -I./coremark/posix -I./coremark",
+      "sha256": {
+        "elf": "440fefb986fc645e1b453ec18155eb3b2c2e63cd1200ecd59e332ab90332b1f5"
+      },
+      "iterations": 20000,
+      "ticks": null,
+      "seconds": 21.659,
+      "crc_valid": true,
+      "crcs": [
+        "e9f5",
+        "e714",
+        "1fd7",
+        "8e3a"
+      ],
+      "final_crc": "382f",
+      "coremark_per_mhz": 5.730699132294381
+    },
+    {
+      "variant": "linux-pgo",
+      "dataset": "validation",
+      "compiler": "GCC16.2.0 (riscv64-buildroot-linux-musl)",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -Wno-error=coverage-mismatch",
+      "extra_flags": "'-DMEM_LOCATION=\"DDR (stack)\"' -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 -I./coremark/posix -I./coremark",
+      "sha256": {
+        "elf": "440fefb986fc645e1b453ec18155eb3b2c2e63cd1200ecd59e332ab90332b1f5"
+      },
+      "iterations": 20000,
+      "ticks": null,
+      "seconds": 21.993,
+      "crc_valid": true,
+      "crcs": [
+        "18f2",
+        "e3c1",
+        "0747",
+        "8d84"
+      ],
+      "final_crc": "d304",
+      "coremark_per_mhz": 5.643669008610195
+    },
+    {
+      "variant": "linux-tuned",
+      "dataset": "performance",
+      "compiler": "GCC16.2.0 (riscv64-buildroot-linux-musl)",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo",
+      "extra_flags": "'-DMEM_LOCATION=\"DDR (stack)\"' -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 -I./coremark/posix -I./coremark",
+      "sha256": {
+        "elf": "edeb1005ec0b73140f4dfdaf9111335fbfb051ee34c07966801bb7dde649e598"
+      },
+      "iterations": 20000,
+      "ticks": null,
+      "seconds": 22.786,
+      "crc_valid": true,
+      "crcs": [
+        "e9f5",
+        "e714",
+        "1fd7",
+        "8e3a"
+      ],
+      "final_crc": "382f",
+      "coremark_per_mhz": 5.447257636547178
+    },
+    {
+      "variant": "linux-tuned",
+      "dataset": "validation",
+      "compiler": "GCC16.2.0 (riscv64-buildroot-linux-musl)",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo",
+      "extra_flags": "'-DMEM_LOCATION=\"DDR (stack)\"' -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 -I./coremark/posix -I./coremark",
+      "sha256": {
+        "elf": "edeb1005ec0b73140f4dfdaf9111335fbfb051ee34c07966801bb7dde649e598"
+      },
+      "iterations": 20000,
+      "ticks": null,
+      "seconds": 23.134,
+      "crc_valid": true,
+      "crcs": [
+        "18f2",
+        "e3c1",
+        "0747",
+        "8d84"
+      ],
+      "final_crc": "d304",
+      "coremark_per_mhz": 5.365315661207054
+    },
+    {
+      "variant": "linux-o3",
+      "dataset": "performance",
+      "compiler": "GCC16.2.0 (riscv64-buildroot-linux-musl)",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -fstrict-aliasing",
+      "extra_flags": "'-DMEM_LOCATION=\"DDR (stack)\"' -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 -I./coremark/posix -I./coremark",
+      "sha256": {
+        "elf": "d52a252ef26e126e5f81a13ab2724acda1b6c4f597b958458f0d7fc2aaa59da8"
+      },
+      "iterations": 20000,
+      "ticks": null,
+      "seconds": 24.633,
+      "crc_valid": true,
+      "crcs": [
+        "e9f5",
+        "e714",
+        "1fd7",
+        "8e3a"
+      ],
+      "final_crc": "382f",
+      "coremark_per_mhz": 5.038818353686681
+    },
+    {
+      "variant": "linux-o3",
+      "dataset": "validation",
+      "compiler": "GCC16.2.0 (riscv64-buildroot-linux-musl)",
+      "flags": "-march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -fstrict-aliasing",
+      "extra_flags": "'-DMEM_LOCATION=\"DDR (stack)\"' -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 -I./coremark/posix -I./coremark",
+      "sha256": {
+        "elf": "d52a252ef26e126e5f81a13ab2724acda1b6c4f597b958458f0d7fc2aaa59da8"
+      },
+      "iterations": 20000,
+      "ticks": null,
+      "seconds": 25.045,
+      "crc_valid": true,
+      "crcs": [
+        "18f2",
+        "e3c1",
+        "0747",
+        "8d84"
+      ],
+      "final_crc": "d304",
+      "coremark_per_mhz": 4.955927830160272
+    },
+    {
+      "variant": "linux-o3-rvc",
+      "dataset": "performance",
+      "compiler": "GCC16.2.0 (riscv64-buildroot-linux-musl)",
+      "flags": "-march=rv64imafdc_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -fstrict-aliasing",
+      "extra_flags": "'-DMEM_LOCATION=\"DDR (stack)\"' -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 -I./coremark/posix -I./coremark",
+      "sha256": {
+        "elf": "8a1749a5a1a75da0f7d72b2e53178f911d79548407992b1303d7b16bf6295eab"
+      },
+      "iterations": 20000,
+      "ticks": null,
+      "seconds": 24.199,
+      "crc_valid": true,
+      "crcs": [
+        "e9f5",
+        "e714",
+        "1fd7",
+        "8e3a"
+      ],
+      "final_crc": "382f",
+      "coremark_per_mhz": 5.129187673307326
+    },
+    {
+      "variant": "linux-o3-rvc",
+      "dataset": "validation",
+      "compiler": "GCC16.2.0 (riscv64-buildroot-linux-musl)",
+      "flags": "-march=rv64imafdc_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -fstrict-aliasing",
+      "extra_flags": "'-DMEM_LOCATION=\"DDR (stack)\"' -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 -I./coremark/posix -I./coremark",
+      "sha256": {
+        "elf": "8a1749a5a1a75da0f7d72b2e53178f911d79548407992b1303d7b16bf6295eab"
+      },
+      "iterations": 20000,
+      "ticks": null,
+      "seconds": 24.363,
+      "crc_valid": true,
+      "crcs": [
+        "18f2",
+        "e3c1",
+        "0747",
+        "8d84"
+      ],
+      "final_crc": "d304",
+      "coremark_per_mhz": 5.0946604484818785
+    }
+  ],
+  "complete": true
+}
