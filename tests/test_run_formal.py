@@ -5606,7 +5606,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fdivsqrt_multi_equiv.sby",
-        "Radix-4 vec_fdivsqrt_multi unit proof against an arithmetic oracle (13/20/34 latency, flags and per-format ready prediction).",
+        "Radix-4 vec_fdivsqrt_multi unit proof against an arithmetic oracle "
+        "(13/20/34 cycle upper bounds, early exits for specials, powers and exact "
+        "remainders, flags and per-format ready prediction).",
         tasks=(
             "mixed_prove",
             "mixed_cover",

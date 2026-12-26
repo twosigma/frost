@@ -33,7 +33,7 @@ opt -keepdc -purge
 memory_map -keepdc
 opt -keepdc -purge
 
-select -assert-count 19 t:$check r:FLAVOR=cover %i
+select -assert-count 20 t:$check r:FLAVOR=cover %i
 induction: select -assert-min 130 t:$check r:FLAVOR=assert %i
 
 [files]

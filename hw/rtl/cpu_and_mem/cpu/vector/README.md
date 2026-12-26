@@ -400,9 +400,15 @@ and output registers and counts from input sampling to return consumption.
 | BF16 conversion and BF16 multiply-accumulate | 9 |
 
 Divide and square root report zero fixed latency to reserve the lane.
-`vec_fdivsqrt_multi` takes 13, 20 or 34 unit clocks for FP16, FP32 or FP64,
-giving 15, 22 or 36 clocks at the lane interface. The standalone lane
-accepts an already-wide operand on either input. In the executor, B
+`vec_fdivsqrt_multi` has
+separate radix-4 divide and square-root subtractors. Special cases take three
+unit clocks. Power-of-two divisors and power-of-four radicands take seven.
+An exact remainder can end iteration early if no radicand bits remain.
+FP16, FP32 and FP64 take at most 13, 20 and 34 unit clocks respectively,
+plus two lane clocks. The executor keeps one iterative beat in flight,
+saving early data and flags until the last active lane returns.
+The standalone lane accepts an already-wide operand on either input.
+In the executor, B
 requires conversion on a widening FMA and A can already be wide. A
 single invalid bit follows the converted operands through the seven
 shared arithmetic stages.

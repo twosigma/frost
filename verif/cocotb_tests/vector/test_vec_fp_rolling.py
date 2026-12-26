@@ -179,8 +179,9 @@ class Record:
             else:
                 self.latency = (8 if sub in (2, 3) else 6) + 2
         elif op.name == "div":
-            # Fixed radix-4 iterations in vec_fdivsqrt_multi, even on DZ.
-            self.latency = {16: 13, 32: 20, 64: 34}[op.sew] + 2
+            # Only the divide-by-zero boundary below uses this schedule.
+            # The special result bypasses the radix-4 iterations.
+            self.latency = 2 + 2 + 1
         elif op.name in ("min", "max", "sgnj", "sgnjn", "sgnjx", "class"):
             self.latency = 4
         else:
