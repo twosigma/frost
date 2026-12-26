@@ -3676,6 +3676,7 @@ module reservation_station #(
             .NUM_WRITE_PORTS(2)
         ) reference_store (
             .i_clk,
+            .i_read_check_enable(reset_seen_q),
             .i_write_enable({dispatch_fire_2, dispatch_fire}),
             .i_write_address({alloc_idx_2, free_idx}),
             .i_read_address(issue_idx_2),
@@ -3683,12 +3684,8 @@ module reservation_station #(
             .i_write_data({payload_wr_data_2, payload_wr_data}),
             .o_read_data(reference_payload)
         );
-        // The local guard requires a sampled reset. System simulations also
-        // wait for the testbench's driven reset interval.
-        logic second_payload_reset_seen_q = 1'b0;
-        always_ff @(posedge i_clk) if (!i_rst_n) second_payload_reset_seen_q <= 1'b1;
         always @(posedge i_clk) begin
-          if (second_payload_reset_seen_q && i_rst_n && issue_fire_2) begin
+          if (reset_seen_q && i_rst_n && issue_fire_2) begin
             p_second_payload_mask : assert (issue_sel_2_ohread == (PayloadRows'(1) << issue_idx_2));
             p_second_payload_exact : assert (payload_rd_data_b == reference_payload);
           end
@@ -3704,6 +3701,11 @@ module reservation_station #(
             .NUM_WRITE_PORTS(2)
         ) u_payload_ram_2 (
             .i_clk,
+`ifndef SYNTHESIS
+`ifndef FORMAL
+            .i_read_check_enable(reset_seen_q),
+`endif
+`endif
             .i_write_enable ({dispatch_fire_2, dispatch_fire}),
             .i_write_address({alloc_idx_2, free_idx}),
             .i_read_address (issue_idx_2),
