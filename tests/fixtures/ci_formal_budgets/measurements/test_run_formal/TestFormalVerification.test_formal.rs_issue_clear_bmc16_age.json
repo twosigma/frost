@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_issue_clear_bmc16_age]": {
+    "seconds": 37.35,
+    "source": "local-int-rs-age-branch-b2b",
+    "memory_peak_bytes": 400840001
+  }
+}

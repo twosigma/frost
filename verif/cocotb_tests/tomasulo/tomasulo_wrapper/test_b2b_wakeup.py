@@ -303,12 +303,12 @@ async def test_dependent_chain_issues_back_to_back(dut: Any) -> None:
 
 @cocotb.test()
 async def test_port0_wakes_from_both_lanes(dut: Any) -> None:
-    """Port 0 issues a consumer of either port's producer in the next cycle.
+    """Both issue ports wake from either port's producer in the next cycle.
 
     The producers issue together, p on port 0 and q on port 1. In the next
-    cycle c takes port 0 on one producer's lane; d, which reads the other, is
-    ready only through a lane, so port 1 leaves it and it issues a cycle
-    later from the CDB. The crossed run swaps the producers.
+    cycle c takes port 0 on one producer's lane, and d (a variable SRL whose
+    shift amount comes from src2 via B2B) takes port 1 on the other producer's
+    lane. The crossed run swaps the producers.
     """
     iface, _ = await setup_test(dut)
     for crossed in (False, True):
@@ -325,7 +325,7 @@ async def test_port0_wakes_from_both_lanes(dut: Any) -> None:
         assert first["p"] == (cycle, "int0"), (crossed, first)
         assert first["q"] == (cycle, "int1"), (crossed, first)
         assert first["c"] == (cycle + 1, "int0"), (crossed, first)
-        assert first["d"][0] == cycle + 2, (crossed, first)
+        assert first["d"] == (cycle + 1, "int1"), (crossed, first)
         assert set(results) == computed(program)
 
 

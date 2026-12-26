@@ -1,0 +1,5 @@
+{
+  "local-int-rs-age-branch-b2b": {
+    "description": "Each task ran in a fresh frost:verilator-5.054 container (image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78) with YOSYS_MAX_THREADS=1. Seconds are measured wall clock; memory_peak_bytes are child-tree max RSS bytes plus a 10% safety margin."
+  }
+}

@@ -3203,6 +3203,7 @@ jobs:
               or test_formal[rob_start_cofactor_prove]
               or test_formal[rob_wfi_
               or test_formal[rob_wrap_
+              or test_formal[rs_age_
               or test_formal[rs_alloc_
               or test_formal[rs_b2b_
               or test_formal[rs_dispatch_

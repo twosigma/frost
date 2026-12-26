@@ -1,0 +1,74 @@
+# Compositional proof for the oldest-first, branch-first INT_RS dual-issue
+# selector (rs_age_branch_selector) and its lower-triangular age matrix:
+#   age_order_d*_prove: reset-rooted k-induction proving age_tri stays strictly
+#     transitive on all live entries across 0/1/2-wide allocs, issues, and
+#     partial/full flushes without clearing age_tri.
+#   sel_equiv_*_prove: unbounded equivalence of the production USE_POP1=1,
+#     FAST_VALID=1 selector against a textbook golden reference under exhaustive
+#     all-triples transitivity on i_ready_p0, proving P0/P1 one-hot equivalence,
+#     P0 valid exactness, and dut_p1_valid == |ref_r_p1_cand|.
+#   sel_p1_*_prove: companion prefix-induction proof closing |ref_r_p1_cand| ==
+#     |dut_p1_oh| and dut_p1_idx encoding under the same exhaustive transitivity.
+#   cover: reachability of branch-first + entry-0-on-P1, oldest-beats-lowest,
+#     2-wide alloc ordering, and partial-flush ordering preservation.
+[tasks]
+age_order_d4_prove age_order d4
+age_order_d8_prove age_order d8
+age_order_d16_prove age_order d16
+sel_equiv_d4_b2b0_prove sel_equiv d4 b2b0
+sel_equiv_d8_b2b0_prove sel_equiv d8 b2b0
+sel_equiv_d16_b2b0_prove sel_equiv d16 b2b0
+sel_equiv_d16_b2b1_prove sel_equiv d16 b2b1
+sel_equiv_d16_presplit_prove sel_equiv d16 b2b1 presplit
+sel_p1_d16_b2b0_prove sel_p1 d16 b2b0
+sel_p1_d16_b2b1_prove sel_p1 d16 b2b1
+sel_p1_d16_presplit_prove sel_p1 d16 b2b1 presplit
+cover
+
+[options]
+age_order: mode prove
+age_order: depth 2
+age_order: timeout 90
+sel_equiv: mode prove
+sel_equiv: depth 1
+sel_equiv: timeout 120
+sel_p1: mode prove
+sel_p1: depth 1
+sel_p1: timeout 120
+cover: mode cover
+cover: depth 10
+cover: timeout 90
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv rs_issue2_selector.sv coherent_rs_issue2_selector.sv
+read -formal -sv rs_age_branch_selector_formal.sv
+age_order_d4_prove: chparam -set MODE 0 -set DEPTH 4 rs_age_branch_selector_formal
+age_order_d8_prove: chparam -set MODE 0 -set DEPTH 8 rs_age_branch_selector_formal
+age_order_d16_prove: chparam -set MODE 0 -set DEPTH 16 rs_age_branch_selector_formal
+sel_equiv_d4_b2b0_prove: chparam -set MODE 1 -set DEPTH 4 -set B2B_PORT1 0 -set PRE_SPLIT 0 rs_age_branch_selector_formal
+sel_equiv_d8_b2b0_prove: chparam -set MODE 1 -set DEPTH 8 -set B2B_PORT1 0 -set PRE_SPLIT 0 rs_age_branch_selector_formal
+sel_equiv_d16_b2b0_prove: chparam -set MODE 1 -set DEPTH 16 -set B2B_PORT1 0 -set PRE_SPLIT 0 rs_age_branch_selector_formal
+sel_equiv_d16_b2b1_prove: chparam -set MODE 1 -set DEPTH 16 -set B2B_PORT1 1 -set PRE_SPLIT 0 rs_age_branch_selector_formal
+sel_equiv_d16_presplit_prove: chparam -set MODE 1 -set DEPTH 16 -set B2B_PORT1 1 -set PRE_SPLIT 1 rs_age_branch_selector_formal
+sel_p1_d16_b2b0_prove: chparam -set MODE 3 -set DEPTH 16 -set B2B_PORT1 0 -set PRE_SPLIT 0 rs_age_branch_selector_formal
+sel_p1_d16_b2b1_prove: chparam -set MODE 3 -set DEPTH 16 -set B2B_PORT1 1 -set PRE_SPLIT 0 rs_age_branch_selector_formal
+sel_p1_d16_presplit_prove: chparam -set MODE 3 -set DEPTH 16 -set B2B_PORT1 1 -set PRE_SPLIT 1 rs_age_branch_selector_formal
+cover: chparam -set MODE 2 -set DEPTH 16 -set B2B_PORT1 1 -set PRE_SPLIT 0 rs_age_branch_selector_formal
+hierarchy -top rs_age_branch_selector_formal
+script free_undefined.ys
+prep -flatten -top rs_age_branch_selector_formal
+age_order: select -assert-count 1 t:$check r:FLAVOR=assert %i
+sel_equiv: select -assert-count 11 t:$check r:FLAVOR=assert %i
+sel_p1: select -assert-count 4 t:$check r:FLAVOR=assert %i
+b2b0: select -assert-count 2 t:$check r:FLAVOR=assume %i
+b2b1: select -assert-count 1 t:$check r:FLAVOR=assume %i
+cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_issue2_selector.sv
+rs_age_branch_selector_formal.sv
+free_undefined.ys

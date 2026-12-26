@@ -27,7 +27,9 @@ module rs_b2b_wakeup_formal #(
     parameter int unsigned DEPTH = 8,
     parameter int unsigned STATION = 0,
     parameter bit ONEHOT_INDEX_ISSUE = 1'b0,
-    parameter bit REGISTER_ADMISSION = 1'b0
+    parameter bit REGISTER_ADMISSION = 1'b0,
+    parameter bit AGE_BRANCH_SCHED = 1'b0,
+    parameter bit B2B_PORT1 = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -76,7 +78,8 @@ module rs_b2b_wakeup_formal #(
         .TRACK_INT_WRITEBACK_HINT(1'b1),
         .SPECULATIVE_DATA_WRITES(1'b1),
         .BROADCAST_FREE_SOURCE_VALUES(1'b1),
-        .ISSUE2_WINDOW(DEPTH / 2),
+        .ISSUE2_WINDOW(AGE_BRANCH_SCHED ? DEPTH : (DEPTH / 2)),
+        .AGE_BRANCH_SCHED(AGE_BRANCH_SCHED),
         .ISSUE_CDB_TAG_SHADOW(1'b1),
         .ISSUE_CDB_META_ANCHORS(1'b1),
         .ISSUE_CDB_TAG_BANKS(Banks),
@@ -85,6 +88,7 @@ module rs_b2b_wakeup_formal #(
         .TRUST_DISPATCH_VALID(1'b1),
         .DUAL_ISSUE(1'b1),
         .B2B_WAKEUP(1'b1),
+        .B2B_PORT1(B2B_PORT1),
         .B2B_REGISTER_ADMISSION(REGISTER_ADMISSION),
         .B2B_LANE_EXPORTS(2),
         .TAG_INDEXED_BRANCH_PAYLOAD(1'b1),

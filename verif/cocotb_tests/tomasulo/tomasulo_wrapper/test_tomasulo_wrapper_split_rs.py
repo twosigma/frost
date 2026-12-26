@@ -464,10 +464,11 @@ async def test_split_fences_retain_retirement_ordering(dut: Any) -> None:
 async def test_split_rs_int_pair_at_issue_window_and_capacity(
     dut: Any, filler_count: int
 ) -> None:
-    """Pairs retain exact payloads inside the issue window and at full capacity."""
+    """Pairs retain exact payloads across mid-station and full-depth dual issue."""
     dut_if = await setup_test(dut)
     depth = 16
-    in_second_issue_window = filler_count == 6
+    # u_int_rs uses full-depth ISSUE2_WINDOW = INT_RS_DEPTH under AGE_BRANCH_SCHED.
+    in_second_issue_window = True
 
     # Park unready entries below the boundary pair. Their wait tag must stay
     # distinct from both result tags, so neither completed ADD wakes a filler.
@@ -519,8 +520,8 @@ async def test_split_rs_int_pair_at_issue_window_and_capacity(
     await dut_if.step()
     assert_rs_counts(dut_if, {RS_INT: count})
 
-    # Entries 6 and 7 may issue together. Entries 14 and 15 are outside
-    # ISSUE2_WINDOW and must use port 0 on successive cycles.
+    # Both boundary pairs (entries 6/7 and 14/15) lie inside u_int_rs's
+    # full-depth port-1 window and dual-issue together.
     dut_if.set_fu_ready(RS_INT, True)
     await dut_if.step()
     issue = dut_if.read_rs_issue_for(RS_INT)
