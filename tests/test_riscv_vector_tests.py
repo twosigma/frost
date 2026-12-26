@@ -1694,6 +1694,13 @@ def test_prebuilt_simulator_identity(
     monkeypatch.delenv("DDR_MODEL_LATENCY", raising=False)
     monkeypatch.delenv("FROST_DDR_MODEL_SEED", raising=False)
     monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
+
+    def version(command: list[str], **kwargs: object) -> str:
+        assert command == ["verilator", "--version"]
+        assert kwargs["text"] is True
+        return "Verilator test fixture\n"
+
+    monkeypatch.setattr(subprocess, "check_output", version)
     model = VectorSimulator("native", 128, DEFAULT_DDR_BYTES, 100)
     build_args = model.model_settings["FROST_VERILATOR_EXTRA_ARGS"].split()
     assert "+define+FROST_RUNTIME_DDR" in build_args

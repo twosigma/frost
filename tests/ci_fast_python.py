@@ -155,28 +155,36 @@ def extract_pytest_args(command: Sequence[str]) -> list[str]:
     return args
 
 
+_VALUE_OPTIONS = {
+    "-c",
+    "-k",
+    "-m",
+    "-o",
+    "-p",
+    "-r",
+    "-W",
+    "--basetemp",
+    "--capture",
+    "--color",
+    "--confcutdir",
+    "--durations",
+    "--durations-min",
+    "--ignore",
+    "--ignore-glob",
+    "--import-mode",
+    "--junit-prefix",
+    "--junitxml",
+    "--log-cli-level",
+    "--log-level",
+    "--maxfail",
+    "--override-ini",
+    "--rootdir",
+    "--tb",
+}
+
+
 def split_pytest_args(pytest_args: Sequence[str]) -> tuple[list[str], list[str]]:
     """Separate pytest option flags from positional file/directory targets."""
-    value_options = {
-        "-c",
-        "-k",
-        "-m",
-        "-o",
-        "-p",
-        "-W",
-        "--basetemp",
-        "--color",
-        "--confcutdir",
-        "--durations",
-        "--durations-min",
-        "--ignore",
-        "--ignore-glob",
-        "--junitxml",
-        "--maxfail",
-        "--override-ini",
-        "--rootdir",
-        "--tb",
-    }
     options: list[str] = []
     targets: list[str] = []
     idx = 0
@@ -193,7 +201,7 @@ def split_pytest_args(pytest_args: Sequence[str]) -> tuple[list[str], list[str]]
             continue
         if arg.startswith("-"):
             options.append(arg)
-            if arg in value_options and idx + 1 < len(pytest_args):
+            if arg in _VALUE_OPTIONS and idx + 1 < len(pytest_args):
                 options.append(pytest_args[idx + 1])
                 idx += 2
             else:
@@ -207,30 +215,38 @@ def split_pytest_args(pytest_args: Sequence[str]) -> tuple[list[str], list[str]]
 def _strip_reporting_flags(args: Sequence[str]) -> list[str]:
     """Remove output-only flags that distort --collect-only or worker runs."""
     cleaned: list[str] = []
-    skip_next = False
-    for arg in args:
-        if skip_next:
-            skip_next = False
-            continue
+    remaining = iter(args)
+    for arg in remaining:
+        if arg == "--":
+            cleaned.extend((arg, *remaining))
+            break
         if arg in ("-v", "--verbose", "-vv", "-s"):
             continue
         if arg == "--durations":
-            skip_next = True
+            next(remaining, None)
             continue
         if arg.startswith("--durations="):
             continue
         cleaned.append(arg)
+        if arg in _VALUE_OPTIONS:
+            value = next(remaining, None)
+            if value is not None:
+                cleaned.append(value)
     return cleaned
 
 
-def _rootdir_from_options(option_args: Sequence[str], default: Path) -> Path:
-    """Return the effective pytest rootdir from CLI options, or default."""
-    for idx, arg in enumerate(option_args):
-        if arg == "--rootdir" and idx + 1 < len(option_args):
-            return Path(option_args[idx + 1]).resolve()
-        if arg.startswith("--rootdir="):
-            return Path(arg.split("=", 1)[1]).resolve()
-    return default
+def _rootdir_from_options(option_args: Sequence[str], cwd: Path) -> Path:
+    """Resolve pytest's rootdir relative to the subprocess working directory."""
+    root = cwd
+    args = iter(option_args)
+    for arg in args:
+        if arg in _VALUE_OPTIONS:
+            value = next(args, None)
+            if arg == "--rootdir" and value is not None:
+                root = cwd / value
+        elif arg.startswith("--rootdir="):
+            root = cwd / arg.split("=", 1)[1]
+    return root.resolve()
 
 
 @dataclass(frozen=True)
@@ -324,16 +340,7 @@ def _inspect_test_file(file_path: Path) -> _FileHints:
 def _shard_file_nodes(
     file_path: str, nodes: list[str], num_shards: int
 ) -> list[list[str]]:
-    """Distribute nodes across shards while keeping per-function fixtures grouped."""
-    groups: dict[str, list[str]] = defaultdict(list)
-    order: list[str] = []
-    for nodeid in nodes:
-        tail = nodeid.split("::", 1)[-1]
-        base = tail.split("[", 1)[0]
-        if base not in groups:
-            order.append(base)
-        groups[base].append(nodeid)
-
+    """Distribute nodes round-robin after grouping any shared trace fixtures."""
     shards: list[list[str]] = [[] for _ in range(num_shards)]
     if file_path == "tests/test_smp_order.py":
         # Keep the two trace-module fixture tests in shard 0 so their module
@@ -590,8 +597,10 @@ def _run_unit(
 
     worker_opts = _strip_reporting_flags(option_args)
     file_base = _rootdir_from_options(worker_opts, cwd)
+    # Node IDs refer to the collection root even if the working directory
+    # contains a different test with the same relative path.
     target_files = [
-        str(file_base / f) if not (cwd / f).exists() and (file_base / f).exists() else f
+        str(file_base / f) if file_base != cwd and (file_base / f).exists() else f
         for f in unit.files
     ]
     cmd = [
@@ -956,9 +965,10 @@ class _FastPythonResultRecorder:
             self._emit(nodeid)
 
     def pytest_sessionfinish(self, session: Any) -> None:
-        """Flush any node whose teardown hook did not fire before session end."""
+        """Record an error for any node that did not complete teardown."""
         del session
-        for nodeid in list(self._pending):
+        for nodeid, entry in list(self._pending.items()):
+            entry["outcome"] = "error"
             self._emit(nodeid)
 
 

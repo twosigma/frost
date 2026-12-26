@@ -3832,7 +3832,7 @@ def _host_stem_candidates(
 @functools.lru_cache(maxsize=4096)
 def _tree_problem(root: Path, path: str, tree: str) -> str:
     """Answer for host_test_problem. A tree never changes."""
-    if not git(root, "ls-tree", tree, "--", path):
+    if not git(root, "ls-tree", tree, "--", f":(top,literal){path}"):
         return ""
     stem = Path(path).stem
     candidates: frozenset[str] | None = None
@@ -3850,15 +3850,19 @@ def _tree_problem(root: Path, path: str, tree: str) -> str:
                 stem,
                 tree,
                 "--",
-                *other_files,
+                *(f":(top,literal){name}" for name in other_files),
                 allowed=(0, 1),
             )
             if users:
                 user = users.splitlines()[0].partition(":")[2]
                 return f"{user} names {stem}"
     else:
-        excluded = ("*.md", path, "tests/ci_landing_guard.py")
-        others = (":(top)", *(f":(top,exclude){name}" for name in excluded))
+        others = (
+            ":(top)",
+            ":(top,exclude)*.md",
+            f":(top,exclude,literal){path}",
+            ":(top,exclude,literal)tests/ci_landing_guard.py",
+        )
         # Another file that names it can import it or select it for another job.
         search = ("grep", "-lwF", "-e", stem, tree, "--", *others)
         if users := git(root, *search, allowed=(0, 1)):

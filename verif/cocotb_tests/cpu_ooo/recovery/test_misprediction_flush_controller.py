@@ -839,7 +839,7 @@ async def test_two_consecutive_both_cond_commits_drain_both_slot2_entries(
     )
     dut.i_rob_commit_correct_branch_raw.value = 1
     dut.i_rob_commit_correct_branch_2_raw.value = 1
-    await _advance_cycle(dut)  # C1: A1 trains; B1 frees ckpt 1 and moves to hold
+    await _advance_cycle(dut)  # C1: A1 trains; B1 frees ckpt 1 from the capture
 
     assert dut.o_correct_branch_commit_pending.value
     assert _read_correct_branch_commit_q(dut)["pc"] == 0xA100
@@ -894,9 +894,7 @@ async def test_two_consecutive_both_cond_commits_drain_both_slot2_entries(
     assert dut.o_checkpoint_free.value and int(dut.o_checkpoint_free_id.value) == 2
     assert dut.o_checkpoint_free_2.value and int(dut.o_checkpoint_free_id_2.value) == 3
 
-    await _advance_cycle(
-        dut
-    )  # C3: B1 drains from hold; B2 shifts into hold; no free_2!
+    await _advance_cycle(dut)  # C3: B1 is selected; B2 remains in the capture
     assert not dut.o_correct_branch_commit_pending.value
     assert dut.o_btb_s2_hold_valid.value
     assert int(dut.o_btb_s2_hold_pc.value) == 0xB100
@@ -904,7 +902,7 @@ async def test_two_consecutive_both_cond_commits_drain_both_slot2_entries(
     assert _read_correct_branch_commit_q_2(dut)["pc"] == 0xB200
     assert not dut.o_checkpoint_free_2.value
 
-    await _advance_cycle(dut)  # C4: B2 drains from hold; pending_2 clear; no free_2!
+    await _advance_cycle(dut)  # C4: B2 is selected from the hold; the capture is empty
     assert dut.o_btb_s2_hold_valid.value
     assert int(dut.o_btb_s2_hold_pc.value) == 0xB200
     assert int(dut.o_btb_s2_hold_branch_target.value) == 0xB280
@@ -982,19 +980,35 @@ async def test_btb_s2_hold_survives_commit_recovery_and_clears_on_full_flush_and
         await _lower_full_flush(dut)
         assert not dut.o_btb_s2_hold_valid.value
 
-    # Verify single-cycle reset clears btb_s2_hold cleanly.
-    _clear_inputs(dut)
-    _drive_commit(dut, {"valid": True, "tag": 6, "pc": 0xE100, "is_branch": True})
-    _drive_commit_2(dut, {"valid": True, "tag": 7, "pc": 0xE200, "is_branch": True})
-    dut.i_rob_commit_correct_branch_raw.value = 1
-    dut.i_rob_commit_correct_branch_2_raw.value = 1
-    await _advance_cycle(dut)
-    _clear_inputs(dut)
-    dut.i_rst.value = 1
-    await _advance_cycle(dut)
-    dut.i_rst.value = 0
-    await _settle()
-    assert not dut.o_btb_s2_hold_valid.value
+    # Reset with a pending capture, then with both the hold and capture occupied.
+    for fill_hold in (False, True):
+        _clear_inputs(dut)
+        _drive_commit(dut, {"valid": True, "tag": 6, "pc": 0xE100, "is_branch": True})
+        _drive_commit_2(dut, {"valid": True, "tag": 7, "pc": 0xE200, "is_branch": True})
+        dut.i_rob_commit_correct_branch_raw.value = 1
+        dut.i_rob_commit_correct_branch_2_raw.value = 1
+        await _advance_cycle(dut)
+        assert dut.o_correct_branch_commit_pending_2_raw.value
+        assert not dut.o_btb_s2_hold_valid.value
+        _clear_inputs(dut)
+        if fill_hold:
+            _drive_commit_2(
+                dut, {"valid": True, "tag": 8, "pc": 0xE300, "is_branch": True}
+            )
+            dut.i_rob_commit_correct_branch_2_raw.value = 1
+            await _advance_cycle(dut)
+            assert dut.o_btb_s2_hold_valid.value
+            assert int(dut.o_btb_s2_hold_pc.value) == 0xE200
+            assert dut.o_correct_branch_commit_pending_2_raw.value
+            assert _read_correct_branch_commit_q_2(dut)["pc"] == 0xE300
+            _clear_inputs(dut)
+
+        dut.i_rst.value = 1
+        await _advance_cycle(dut)
+        dut.i_rst.value = 0
+        await _settle()
+        assert not dut.o_btb_s2_hold_valid.value
+        assert not dut.o_correct_branch_commit_pending_2_raw.value
 
 
 @cocotb.test()

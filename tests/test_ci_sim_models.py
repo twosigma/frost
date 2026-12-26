@@ -2760,11 +2760,18 @@ def test_bundle_cache_key_isolates_per_model_threads_without_global_env(
     tools_id = "image-" + "1" * 64
     base_cfg = {"TOPLEVEL": "frost", "FROST_SIM_CXX": "clang++"}
     t1_bundle = [{"key": "k1", "config": base_cfg}]
-    t4_bundle = [{"key": "k4", "config": {**base_cfg, "FROST_VERILATOR_THREADS": "4"}}]
+    t4_bundle = [{"key": "k1", "config": {**base_cfg, "FROST_VERILATOR_THREADS": "4"}}]
     env = {"VERILATOR_VERSION": "5.054"}
     t1_key = models.bundle_cache_key("sim-k1", t1_bundle, tools_id, env=env, root=repo)
-    t4_key = models.bundle_cache_key("sim-k4", t4_bundle, tools_id, env=env, root=repo)
+    t4_key = models.bundle_cache_key("sim-k1", t4_bundle, tools_id, env=env, root=repo)
     assert t1_key != t4_key
+    assert t1_key == models.bundle_cache_key(
+        "sim-k1",
+        t1_bundle,
+        tools_id,
+        env={**env, "FROST_VERILATOR_THREADS": ""},
+        root=repo,
+    )
     # An explicit caller-level FROST_VERILATOR_THREADS override is still respected.
     assert t1_key != models.bundle_cache_key(
         "sim-k1",

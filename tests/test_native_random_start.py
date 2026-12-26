@@ -447,7 +447,7 @@ def test_makefile_rejects_invalid_random_start_and_ddr_parameters(
         ),
     ],
 )
-def test_makefile_rejects_newline_contaminated_env_parameters(
+def test_makefile_rejects_whitespace_contaminated_env_parameters(
     tmp_path: Path,
     env_overrides: dict[str, str],
     cli_args: tuple[str, ...],

@@ -1760,11 +1760,11 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
     s.program([enc_b(0, 0, 0, entry - evict)], evict)
     s.read_latency[0x80000040] = _PD_DELAYS[case]
     # BEQ redirects early. For commit recovery, a slow load holds the ROB head
-    # while a younger cold JAL redirects to site during the older BEQ's
+    # while a younger cold JAL redirects to site - 8 during the older BEQ's
     # resolution window, suppressing early recovery for the BEQ so it recovers
     # at commit once the load retires.
     if commit:
-        # mul s0, x0, x0 (3-cycle latency) schedules BEQ resolution against a
+        # mul s0, x0, x0 schedules BEQ resolution against a
         # younger cold JAL (fetched in the same 8-byte word) that activates
         # early recovery to site - 8 on D+2 (blocking issue) and flushes the
         # backend on D+3 (where the surviving BEQ updates the ROB while early

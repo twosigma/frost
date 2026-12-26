@@ -24,13 +24,19 @@ import pytest
 from test_rva23_u_state import linked
 from cocotb_tests import rva23_common as wire, rva23_dma_progress as dma
 from cocotb_tests.rva23_common import POISON
-from cocotb_tests.rva23_order import ALIAS, MASK, Event, Trial, reject
+from cocotb_tests.rva23_order import ALIAS, MASK, Event, Trial, pack, reject
 from cocotb_tests.rva23_plan import PLANS, inputs, selection
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "rva23_dma_progress"
 TICK = 10_000
 MIP_ALL = dma.MIP_ALL
+
+
+def expected_projection(t: Trial) -> bytes:
+    """Build the portable bytes for the fixture's case, regardless of active slice."""
+    case, phase = t.row.case, t.row.phase
+    return pack(*dma.masked(case, dma.expected_words(case, phase)))
 
 
 class Labels(dict[str, int]):
@@ -265,7 +271,7 @@ def test_selection() -> None:
     assert [(r.case, r.phase, r.size) for r in dma.layout(0)] == [
         (r[0], r[1], r[6]) for r in rows
     ]
-    assert set(dma.EXPECTED) == {f"{r.case}/{r.phase}" for r in dma.layout(0)}
+    assert set(dma.EXPECTED) == {f"{r.case}/{r.phase}" for r in dma.layout(dma.SLICE)}
     assert all(len(v) == 8 * dma.CASE for v in dma.EXPECTED.values())
     for slice_id in "0123":
         assert wire.select_suite(APP, APP, slice_id)
@@ -333,8 +339,9 @@ def test_good_fixture(case: int, phase: int) -> None:
     dma.check(t)
     dma.challenge(t)
     dma.check(t)
-    assert dma.project(t) == dma.EXPECTED.get(t.key, dma.project(t))
-    assert len(dma.project(t)) == 8 * dma.CASE
+    projection = dma.project(t)
+    assert projection == expected_projection(t)
+    assert len(projection) == 8 * dma.CASE
 
 
 # Retirements of an unbounded loop: dropping or repeating one leaves a legal log.
@@ -541,7 +548,7 @@ def test_rendezvous_saved_pc_oracle(case: int, phase: int) -> None:
     t = rendezvous(case, phase, (1, 3, 5))
     dma.check(t)
     dma.challenge(t)
-    assert dma.project(t) == dma.EXPECTED.get(t.key, dma.project(t))
+    assert dma.project(t) == expected_projection(t)
 
     repeated = rendezvous(case, phase, (2, 2, 5))
     dma.check(repeated)
@@ -624,7 +631,7 @@ def test_markers_must_be_monotone(case: int, phase: int) -> None:
     for positions in ((0, 0, 0), (0, 0, 2), (0, 1, 2), (3, 3, 3), (2, 5, 5), (1, 2, 7)):
         ok = rendezvous(case, phase, positions)
         dma.check(ok)
-        assert dma.project(ok) == dma.EXPECTED.get(ok.key, dma.project(ok))
+        assert dma.project(ok) == expected_projection(ok)
     for positions in ((2, 1, 2), (0, 3, 2), (7, 0, 0)):
         with pytest.raises(
             AssertionError, match=f"{case}/{phase} markers not monotone"
@@ -647,4 +654,4 @@ def test_slice_selector(tmp_path: Path) -> None:
 
 def test_linked(tmp_path: Path) -> None:
     """Audit both complete linked layouts against the independent encoders."""
-    linked(dma, tmp_path)
+    linked(dma, tmp_path, slice_id=dma.SLICE)
