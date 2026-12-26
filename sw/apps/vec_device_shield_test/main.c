@@ -15,16 +15,13 @@
  */
 
 /*
- * A device access at the ROB head behind a full vector issue queue, with a
- * machine timer interrupt due.
+ * A device access and a timer interrupt behind a full vector issue queue.
+ * The timer can become pending after the device read shield clears.
  *
- * vdivu.vv takes about 75 cycles per element, 64 of them divide steps. A
- * divide at e8/m8 runs while six short divides fill the vector issue queue.
- * Queue pressure holds only instructions that enter that queue. The device
- * access and the scalar interrupt handler must retire while it is full.
- * A four-byte branch after the access holds a stable interrupt resume PC;
- * the handler advances past that branch. Defining VDS_LONG_DIVIDES=7 makes
- * all seven divides e8/m8 to exercise a longer queue backlog.
+ * A VLMAX divide at e8/m8 runs while six dependent divides fill the vector
+ * issue queue. The FIFO access and the scalar interrupt handler must both
+ * retire before the first divide finishes. A four-byte branch immediately
+ * after the access gives the handler a precise resume PC.
  *
  * Phase 1 does this with a device store (a FIFO0 push) and phase 2 with a
  * device read (a FIFO0 pop). FIFO0's contents show that each access happened
@@ -51,9 +48,10 @@
 
 #define MSTATUS_VS (3ul << 9)
 #define CAUSE_MTI ((1ul << 63) | 7ul)
-/* mtime counts core cycles. The access retires within a few hundred cycles
- * of arming, and the long divide lasts at least 9k. */
-#define ARM_DELAY 2000u
+/* Allow the hot queue-fill and FIFO sequence to retire before MTIP.
+ * At VLEN >= 128 the divider dispatches at least 128 elements, one per
+ * cycle at most, after the timer write. */
+#define ARM_DELAY 112
 #define SPIN_LIMIT 200000u
 /* An e8/m8 register group holds VLEN bytes; VLEN is at most 512. */
 #define MAX_ELEMS 512u
@@ -70,12 +68,17 @@ static unsigned g_failures;
 /* The interruptible loops after the device store and the device read. */
 extern char vds_store_next[];
 extern char vds_load_next[];
+extern char vds_warmup_ecall[];
 
 __attribute__((interrupt("machine"), aligned(4))) static void mtrap(void)
 {
     unsigned long cause, epc;
     __asm__ volatile("csrr %0, mcause" : "=r"(cause));
     __asm__ volatile("csrr %0, mepc" : "=r"(epc));
+    if (cause == 11ul && epc == (unsigned long) vds_warmup_ecall) {
+        __asm__ volatile("csrw mepc, %0" : : "r"(epc + 4ul));
+        return;
+    }
     if (epc == (unsigned long) vds_store_next || epc == (unsigned long) vds_load_next)
         __asm__ volatile("csrw mepc, %0" : : "r"(epc + 4ul));
     g_cause = cause;
@@ -122,14 +125,19 @@ static void store_quotient(void)
     __asm__ volatile(".word " S(VSE8_A0(24))::"r"(a0) : "memory");
 }
 
-static void arm_timer(void)
+__attribute__((noinline)) static void prepare_timer(void)
 {
+    /* Drain operand loads and fetch the trap entry before starting the
+     * timed section. The warm-up exception leaves the IRQ record alone. */
+    __asm__ volatile("fence iorw, iorw\n"
+                     "vds_warmup_ecall: ecall"
+                     :
+                     :
+                     : "memory");
     g_taken = 0u;
     g_cause = 0ul;
     g_mepc = 0ul;
     MTIMECMP_HI = 0xFFFFFFFFu;
-    MTIMECMP_LO = MTIME_LO + ARM_DELAY;
-    MTIMECMP_HI = MTIME_HI;
     enable_timer_interrupt();
     enable_interrupts();
 }
@@ -152,34 +160,51 @@ static void wait_for_interrupt(void)
 #else
 #define SHORT_CONFIG ".insn i 0x57, 7, t0, x0, 5\n"
 #endif
-#define DIVIDES                                                                                    \
-    ".insn i 0x57, 7, t0, x0, 3\n.word " S(VDIVU_V24(8)) "\n" SHORT_CONFIG ".rept 6\n.word " S(    \
-        VDIVU_V24(24)) "\n.endr\n"
+#define THREE_DIVIDES ".rept 3\n.word " S(VDIVU_V24(24)) "\n.endr\n"
+
+/* The entry jump fetches the second 32-byte instruction line before rdtime
+ * starts the window. The branch there runs twice: first to the timer setup,
+ * then through the last three divides and the FIFO access. The compare
+ * store writes both halves, so the deadline also works across a low-word wrap. */
+// clang-format off
+#define FIFO_WINDOW(access, next, insn)                                       \
+    ".option push\n.option norvc\n"                                           \
+    "li t1, 0\n"                                                              \
+    "j 2f\n"                                                                  \
+    "1: li t1, 1\n"                                                           \
+    ".balign 32\n"                                                            \
+    "rdtime t0\n"                                                             \
+    "addi t0, t0, " S(ARM_DELAY) "\n"                                         \
+    "sd t0, 0(%[compare])\n"                                                  \
+    ".word " S(VDIVU_V24(8)) "\n"                                             \
+    SHORT_CONFIG THREE_DIVIDES                                                \
+    ".balign 32\n"                                                            \
+    "2: beqz t1, 1b\n"                                                        \
+    THREE_DIVIDES                                                             \
+    #access ": " insn "\n"                                                    \
+    ".globl " #next "\n"                                                      \
+    #next ": j " #next "\n"                                                   \
+    ".option pop\n"
+// clang-format on
 
 __attribute__((noinline)) static void divides_then_store(uint32_t value)
 {
     register volatile void *a1 __asm__("a1") = &FIFO0;
     register uint32_t a2 __asm__("a2") = value;
-    __asm__ volatile(DIVIDES "vds_store_access:\n  sw a2, 0(a1)\n"
-                             ".globl vds_store_next\n"
-                             "vds_store_next:\n"
-                             ".option push\n.option norvc\nj vds_store_next\n.option pop\n"
+    __asm__ volatile(FIFO_WINDOW(vds_store_access, vds_store_next, "sw a2, 0(a1)")
                      :
-                     : "r"(a1), "r"(a2)
-                     : "t0", "memory");
+                     : "r"(a1), "r"(a2), [compare] "r"(&MTIMECMP_LO)
+                     : "t0", "t1", "memory");
 }
 
 __attribute__((noinline)) static uint32_t divides_then_load(void)
 {
     register volatile void *a1 __asm__("a1") = &FIFO0;
     register uint32_t a2 __asm__("a2");
-    __asm__ volatile(DIVIDES "vds_load_access:\n  lw a2, 0(a1)\n"
-                             ".globl vds_load_next\n"
-                             "vds_load_next:\n"
-                             ".option push\n.option norvc\nj vds_load_next\n.option pop\n"
+    __asm__ volatile(FIFO_WINDOW(vds_load_access, vds_load_next, "lw a2, 0(a1)")
                      : "=r"(a2)
-                     : "r"(a1)
-                     : "t0", "memory");
+                     : "r"(a1), [compare] "r"(&MTIMECMP_LO)
+                     : "t0", "t1", "memory");
     return a2;
 }
 
@@ -234,7 +259,7 @@ int main(void)
     load_operands();
 
     /* Phase 1: a device store waits behind the divides. */
-    arm_timer();
+    prepare_timer();
     divides_then_store(0xA1u);
     wait_for_interrupt();
     check("store phase interrupts taken", g_taken, 1u);
@@ -249,7 +274,7 @@ int main(void)
     FIFO0 = 0xB2u;
     check("load phase vl", setvl_e8m8(), vl);
     load_operands();
-    arm_timer();
+    prepare_timer();
     uint32_t popped = divides_then_load();
     wait_for_interrupt();
     check("load phase interrupts taken", g_taken, 1u);

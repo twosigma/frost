@@ -244,7 +244,7 @@
       "vec_crypto_exec_test_v128": 833,
       "vec_crypto_exec_test_v256": 48,
       "vec_debug_partial": 1400,
-      "vec_device_shield_test_v256": 80,
+      "vec_device_shield_test_v256": 157,
       "vec_dot4_disabled_v256": 544,
       "vec_dot4_v256": 1246,
       "vec_ff_test_v256": 187,
@@ -2399,6 +2399,19 @@
         "bram": 278009
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "fd5606d16c6e43b27d146ecaf52890a50ef07f28",
+      "test_source_sha256": {
+        "sw/apps/vec_device_shield_test/main.c": "ced7f3413bdd3fe67719c0611e56170d00cd3c0debd7f183d1e7009666d520eb"
+      },
+      "description": "Complete pytest call with a shared simulator import, BRAM line and branch coverage, coverage off in DDR, and seed device-shield-308. The startup sweep is charged separately.",
+      "program": "vec_device_shield_test_v256",
+      "measured_seconds": {
+        "bram": 71.13,
+        "ddr": 20.33
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "fetch_bram_call_seconds": {
@@ -2517,7 +2530,7 @@
       "Store-stream benchmark": 3949,
       "Vector crypto interrupts": 9654,
       "Vector profile checks": 9475,
-      "Vector programs": 4526,
+      "Vector programs": 4549,
       "Vector programs, CSR ordering": 2542,
       "Vector programs, FP software shapes VLEN128": 3200,
       "Vector programs, FP software shapes VLEN256": 3260,
