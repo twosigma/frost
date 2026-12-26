@@ -16,12 +16,9 @@
 
 // verilog_syntax: parse-as-module-body
 
-// Register pairs for the induction of bf16_off_equiv. Every register of the
-// reference executor and scalar engine has a register of the same name in the
-// current one. The induction asserts that each pair is equal, so both copies
-// compute the same next state from the same signals and only the logic that
-// differs is left to the solver. A register left out of these lists can only
-// make the proof fail. The reference lanes of these tasks are a copy of the
+// Register pairs for the induction of bf16_off_equiv. The executor's return
+// stage is checked at its capture edge. The induction asserts that the
+// remaining pairs are equal. The reference lanes of these tasks are a copy of the
 // current lane without its BF16 additions (bf16_reference/README.md), so
 // the lane registers pair by name.
 //
@@ -126,7 +123,7 @@
 // vec_fp_exec
 `define EXEC_CLEARED(p) \
   {p.broadcast_pending_q, p.feedback_active_q, p.feedback_q, p.ordered_more_q, \
-   p.prefetch_age_q, p.prepare_forward_q, p.prepare_match_q, p.return_valid_q, p.state, \
+   p.prefetch_age_q, p.prepare_forward_q, p.prepare_match_q, p.state, \
    p.stream_we_q, p.tag_count_q, p.tag_head_q, p.tag_tail_q, p.return_remaining_q}
 `define EXEC_HELD(p) \
   {p.a_q, p.acc_flags_q, p.acc_q, p.active_q, p.aw, p.b_q, p.broadcast_byte_q, \
@@ -137,8 +134,7 @@
    p.lane_neg_prod_q, p.lane_op_q, p.lane_rm_q, p.lane_signed_q, p.limit_q, \
    p.mask_dest, p.mask_q, p.merge_op, p.ordered_next_a_q, p.ordered_next_active_q, \
    p.ordered_sum_q, p.prefetch_insn_q, p.prefetch_rw_q, p.prepare_sew_q, p.raddr_q, p.reduce_op, \
-   p.regs_q, p.result_q, p.return_active_q, p.return_byte_q, p.return_context_q, \
-   p.return_data_q, p.return_dw_q, p.return_flags_q, p.return_vd_q, p.rm_q, p.scalar_element_q, \
+   p.regs_q, p.result_q, p.rm_q, p.scalar_element_q, \
    p.scalar_form, p.scalar_move, p.scalar_q, p.serial_waddr_q, p.serial_wbe_q, p.serial_wdata_q, \
    p.sew_q, p.slide_op, p.source_idx_q, p.stream_a_q, p.stream_active_q, p.stream_b_q, \
    p.stream_c_q, p.stream_context_q, p.stream_offsets_q, p.stream_q, p.stream_waddr_q, \
@@ -244,6 +240,22 @@ always_ff @(posedge i_clk) first_state <= initial_state;
 if (1) begin : g_executor
   `CLEARED(`EXEC_CLEARED(gold), `EXEC_CLEARED(dut))
   `HELD(`EXEC_HELD(gold), `EXEC_HELD(dut))
+  // The reference registers a lane return before packing it. The executor
+  // packs directly from the lanes and the head tag on the capture edge.
+  always_ff @(posedge i_clk) begin
+    if (!initial_state) begin
+      assert (gold.return_valid_q == $past(!i_rst && dut.stream_result));
+      if (gold.return_valid_q) begin
+        assert (gold.return_data_q == $past(dut.lane_results));
+        assert (gold.return_active_q == $past(dut.head_active_q));
+        assert (gold.return_context_q == $past(dut.head_context_q));
+        assert (gold.return_dw_q == $past(dut.head_dw_q));
+        assert (gold.return_flags_q == $past(dut.beat_flags));
+        assert (gold.return_vd_q == $past(dut.tag_vd_q[dut.tag_head_q]));
+        assert (gold.return_byte_q == $past(dut.tags_q[dut.tag_head_q] << dut.head_dw_q));
+      end
+    end
+  end
   for (genvar k = 0; k < 32; k++) begin : g_tag
     `HELD(({
           gold.tags_q[k],

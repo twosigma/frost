@@ -98,9 +98,14 @@ module vec_fp_cut_formal #(
       else
         case (reference_state)
           0: ;
-          1, 2, 5, 6, 7, 12: reference_state <= reference_state + 1;
-          3: reference_state <= dut.broadcast_q ? 17 : dut.first_snapshot_q ? 8 : 4;
+          1, 2, 5, 6, 12: reference_state <= reference_state + 1;
+          3:
+          reference_state <= dut.broadcast_q ? 17 :
+              (dut.stream_q && dut.first_snapshot_q && dut.operands_ready &&
+               (!dut.mask_skip || dut.snap_b0_active)) ? 15 :
+              (dut.first_snapshot_q && (!dut.mask_skip || dut.snap_group_active[0])) ? 8 : 4;
           4: reference_state <= dut.idx_done_q ? 0 : 5;
+          7: reference_state <= (dut.stream_q && dut.operands_ready) ? 15 : 8;
           8: begin
             if (!dut.stream_q) reference_state <= 9;
             else if (dut.operands_ready) reference_state <= 15;
@@ -115,8 +120,12 @@ module vec_fp_cut_formal #(
           15:
           if (dut.redminmax_q ? (!(|dut.stream_active_q) || dut.mm_can_launch) :
               (!(|dut.stream_active_q) || launch)) begin
-            if (dut.following_idx >= dut.limit_q) reference_state <= 0;
-            else if (dut.group_end) reference_state <= increment ? 5 : 4;
+            if (dut.mask_skip ? dut.skip_next_final_q : (dut.following_idx >= dut.limit_q))
+              reference_state <= 0;
+            else if (dut.mask_skip ? dut.skip_next_group_end_q : dut.group_end)
+              reference_state <= (increment &&
+                  (!dut.mask_skip || (4'(dut.skip_next_grp_q) == (4'(dut.cur_grp_q) + 4'd1)))) ?
+                  5 : 4;
             else if (!dut.operands_ready) reference_state <= 8;
           end
           17: if (!dut.broadcast_live_q || (enqueue && dut.broadcast_last_q)) reference_state <= 0;

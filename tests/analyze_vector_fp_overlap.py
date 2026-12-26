@@ -98,7 +98,8 @@ def summarize(rows: list[dict[str, int]], expected: int) -> dict[str, Any]:
             counts["admit_while_fp_live"] += bool(live)
             counts["admit_while_returns_drain"] += bool(
                 row["fp_tag_count_q"]
-                or row["fp_return_valid_q"]
+                or row.get("fp_return_valid_q", 0)
+                or row.get("fp_stream_result", 0)
                 or row["fp_stream_we_q"]
             )
             counts["admit_while_vmu_live"] += memory

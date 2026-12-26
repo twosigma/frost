@@ -17,8 +17,9 @@
 // Drive the caller comparison through both executor interfaces. The first
 // pair of independent adds exercises prepared admission. Delay a four-register
 // broadcast until the preceding half FMA writes back. Then issue the four
-// vector/scalar and wide/narrow A combinations, an all-masked instruction
-// and enough two-lane beats to wrap the tag pointer.
+// vector/scalar and wide/narrow A combinations, an all-masked skipping add,
+// an all-masked non-skipping compare, and enough two-lane beats to wrap the
+// tag pointer.
 module vec_fp_exec_cover #(
     parameter int VLEN = 128,
     parameter bit REG_DATA = 0
@@ -31,14 +32,15 @@ module vec_fp_exec_cover #(
   wire forward_pair = step < 2;
   wire broadcast = step == 3;
   wire widening = step >= 4 && step <= 7;
-  wire wrap = step == 9;
+  wire masked_cmp = step == 9;
+  wire wrap = step == 10;
   wire [5:0] func = broadcast ? 6'h17 : widening ? (step[1] ? 6'h34 : 6'h30) :
-                    step == 2 ? 6'h2c : 0;
+                    masked_cmp ? 6'h18 : step == 2 ? 6'h2c : 0;
   wire scalar = broadcast || (widening && step[0]);
   wire [4:0] vs2 = broadcast ? 0 : step == 1 ? 12 : 8;
   wire [4:0] vs1 = step == 1 ? 28 : 24;
   wire [4:0] vd = broadcast ? 4 : step == 1 ? 20 : 16;
-  wire [31:0] word = {func, step != 8, vs2, vs1, scalar ? 3'd5 : 3'd1, vd, 7'h57};
+  wire [31:0] word = {func, !(step == 8 || masked_cmp), vs2, vs1, scalar ? 3'd5 : 3'd1, vd, 7'h57};
   wire [1:0] sew = forward_pair || broadcast ? 2 : 1;
   wire [2:0] lmul = wrap ? 3 : broadcast ? 2 : 0;
   wire [15:0] vl = wrap ? 64 : broadcast ? VLEN / 8 : forward_pair ? 4 : 2;
@@ -49,7 +51,7 @@ module vec_fp_exec_cover #(
       1: return 32'h00100000;
       3: return 32'h000000f0;
       4, 5, 6, 7: return 32'h00030000;
-      9: return 32'h00ff0000;
+      10: return 32'h00ff0000;
       default: return 32'h00010000;
     endcase
   endfunction
@@ -61,21 +63,21 @@ module vec_fp_exec_cover #(
       5: return 32'h00030100;
       6: return 32'h01030300;
       7: return 32'h00030300;
-      8: return 32'h01010101;
-      9: return 32'hffffff00;
+      8, 9: return 32'h01010101;
+      10: return 32'hffffff00;
       default: return 32'h01010100;
     endcase
   endfunction
 
   // Keep the head stable while waiting for credit. Supply the successor
   // masks on the same edge that consumes the current instruction.
-  wire prepare = !rst && step < 10;
+  wire prepare = !rst && step < 11;
   wire issue = prepare && delay == 0 && model.g_integration.g_caller.gold.o_ready &&
                (step != 2 || model.g_integration.g_caller.gold.o_idle);
   always @(posedge i_clk) begin
     rst <= 0;
     if (issue) step <= step + 1'b1;
-    if (issue && step == 2) delay <= 9;
+    if (issue && step == 2) delay <= 8;
     else if (delay != 0) delay <= delay - 1'b1;
   end
 

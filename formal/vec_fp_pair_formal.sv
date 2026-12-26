@@ -260,7 +260,8 @@ module vec_fp_pair_formal #(
       if (valid) p_ready : assert (ready && idle);
       // Read side.
       if (capture) p_capture : assert (legit_d1_q);
-      if (dut.state == 5'd8) begin
+      if ($past(!rst && capture)) begin
+        p_stream_after_capture : assert (dut.state == 5'd15);
         p_snapshot_a :
         assert (dut.regs_q[0] == row(
             vs2 + (SHAPE == 2 ? 5'(grants_q - 3'd1) >> 1 : 5'(grants_q - 3'd1))

@@ -69,10 +69,10 @@ typedef struct packed {
   logic [4:0] base;
   logic narrow;
 } source_t;
-source_t from[11];
+source_t from[10];
 always_ff @(posedge clk) begin
   from[0] <= '{element: index, base: vd, narrow: is_n};
-  for (int t = 1; t < 11; t++) from[t] <= from[t-1];
+  for (int t = 1; t < 10; t++) from[t] <= from[t-1];
 end
 function automatic logic [31:0] enabled(input logic [15:0] element, input logic narrow,
                                         input logic [1:0] lanes);
@@ -102,7 +102,9 @@ always_ff @(posedge clk)
     assert (!pending || wellformed(head));
     assert (!dut.prepare_forward_q && !dut.broadcast_pending_q && !dut.serial_we_q &&
               dut.prepare_match_q == 0 && !dut.dot_pair_q && dut.return_remaining_q <= 9);
-    assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q);
+    assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q && !dut.mask_skip_q &&
+              !dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
+              !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q);
     if (watch_row == 0 && watch_word < 2) assert (word_q == mask_q[32*watch_word[0]+:32]);
     // Owners.
     assert ((&occupied ? oldest == tail : !(|occupied) ? oldest == tail :
@@ -151,14 +153,14 @@ always_ff @(posedge clk)
                            dut.dw == (is_n ? 1 : 2) && dut.group_width == 2);
       assert (!(dut.reduce_op || dut.ordered_sum_q || dut.mask_dest ||
                             dut.scalar_move || dut.merge_op || dut.slide_op));
-      if (is_vf)
-        assert (dut.scalar_element_q == ((&active.fs[63:16]) ? 64'(active.fs[15:0]) : 64'h7fc0));
-    end
-    if (configured) begin
       assert (dut.expand_q == is_mac && dut.lane_kind_q == (is_mac ? 0 : 7) &&
                          dut.lane_op_q == 4'(is_n) && dut.lane_rm_q == active.rm &&
                          !(dut.lane_neg_prod_q || dut.lane_neg_add_q || dut.swap_ab_q ||
                            dut.dest_a_q));
+      if (is_vf)
+        assert (dut.scalar_element_q == ((&active.fs[63:16]) ? 64'(active.fs[15:0]) : 64'h7fc0));
+    end
+    if (configured) begin
       if (masked) assert (dut.mask_q[63:0] == old_mask);
     end
     // The read pipeline, from the address to the snapshot.
@@ -175,7 +177,7 @@ always_ff @(posedge clk)
       for (int p = 0; p < 3; p++)
       if (used[p] && watch_row == row(p, group + 16'(ahead)))
         assert (dut.regs_q[p][32*watch_word+:32] == old_word);
-    if (snapshot)
+    if (snapshot || (busy && dut.state inside {2, 3, 6, 7}))
       for (int l = 0; l < 2; l++)
       assert (dut.stream_offsets_q[l] == dut.element_offsets(
           index + (walking ? 16'd2 : 16'd0) + 16'(l)
@@ -189,7 +191,7 @@ always_ff @(posedge clk)
           pipe[7].lanes[1], pipe[6].lanes[1], pipe[5].lanes[1], pipe[4].lanes[1],
           pipe[3].lanes[1], pipe[2].lanes[1], pipe[1].lanes[1], pipe[0].lanes[1]});
     for (int t = 0; t < 9; t++) assert (pipe[t].raised == 0);  // Set at the return.
-    for (int t = 10; t >= 0; t--)
+    for (int t = 9; t >= 0; t--)
     if (|pipe[t].lanes) begin
       assert (occupied[pipe[t].slot] && writes[pipe[t].slot][pipe[t].regno] &&
                          !from[t].element[0] &&
@@ -209,20 +211,14 @@ always_ff @(posedge clk)
                   dut.tag_dw_q[tag[t]] == (from[t].narrow ? 1 : 2));
       end
     end
-    if (submit) begin
-      assert (dut.return_byte_q == from[9].element << (from[9].narrow ? 1 : 2) &&
-                           dut.return_vd_q == from[9].base &&
-                           dut.return_dw_q == (from[9].narrow ? 1 : 2) &&
-                           dut.return_active_q == pipe[9].lanes);
-      for (int l = 0; l < 2; l++)
-      if (pipe[9].lanes[l]) begin
-        if (from[9].narrow)
-          assert (dut.return_data_q[l][15:0] ==
-                    pipe[9].bytes_out[16*(from[9].element[3:0]+4'(l))+:16]);
-          else
-            assert (dut.return_data_q[l][31:0] ==
-                    pipe[9].bytes_out[32*(from[9].element[2:0]+3'(l))+:32]);
-      end
+    if (inflight != 0) begin
+      assert (dut.head_idx_q == dut.tags_q[front][7:0] &&
+              dut.head_byte_q == 7'(dut.tags_q[front] << dut.tag_dw_q[front]) &&
+              dut.head_waddr_q == dut.tag_vd_q[front] +
+                  5'((dut.tags_q[front] << dut.tag_dw_q[front]) >> 5) &&
+              dut.head_active_q == dut.tag_active_q[front] &&
+              dut.head_context_q == dut.tag_context_q[front] &&
+              dut.head_dw_q == dut.tag_dw_q[front]);
     end
   end
 
@@ -255,8 +251,9 @@ if (riscv_pkg::VectorBf16Rolling && REG_DATA) begin : g_ahead
         // Both read registers have it before the third beat asks for it.
         if (walking)
           case (index[2:0])
-            0: assert (!age[0]);
-            2, 4: assert (age[2]);
+            0: if (index != 0) assert (!age[0]);
+            2: assert (index == 2 ? !age[0] : age[2]);
+            4: assert (age[2]);
             default: assert (ahead);
           endcase
         for (int p = 0; p < 3; p++) begin

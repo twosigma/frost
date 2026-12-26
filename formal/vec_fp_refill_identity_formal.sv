@@ -48,7 +48,7 @@ module vec_fp_refill_identity_formal #(
   logic [1:0] enable;
   logic [8:0][1:0] due;
   wire [3:0] injection = (t == 39 && !init && fault <= 8) ? fault : 0;
-  wire [1:0] block_next = {2{!init && t >= 4 && t < 28}};
+  wire [1:0] block_next = {2{!init && t >= 3 && t < 28}};
   logic retry;
   logic [4:0] launched, transferred;
 
@@ -181,9 +181,9 @@ module vec_fp_refill_identity_formal #(
   // the local transition rules independently of this test calendar.
   if (!LOCAL_CHECK) begin : g_calendar
     wire expected = EXPECT_ROLLING ?
-        ((t >= 29 && t <= 40) || (retry ? (t >= 46 && t <= 49) : (t >= 41 && t <= 44))) :
-        (t >= 29 && t <= 56 && (t-29)%8 < 4);
-    wire [6:0] last = !EXPECT_ROLLING ? 67 : retry ? 60 : 55;
+        ((t >= 29 && t <= 40) || (retry ? (t >= 45 && t <= 48) : (t >= 41 && t <= 44))) :
+        (t >= 29 && t <= 53 && (t-29)%7 < 4);
+    wire [6:0] last = !EXPECT_ROLLING ? 63 : retry ? 58 : 54;
     wire [4:0] word_offset = launched >> 2;
     for (genvar l = 0; l < 2; l++) begin : g_lane
       always @(posedge clk) begin
@@ -208,7 +208,7 @@ module vec_fp_refill_identity_formal #(
             assert (dut.roll_miss == (injection != 0));
           end
           assert (dut.roll_swap == (t == 31 || t == 35 || (t == 39 && injection == 0)));
-          if (retry && t >= 41 && t <= 45) assert (dut.state == t - 37);
+          if (retry && t >= 41 && t <= 44) assert (dut.state == t - 37);
           if (t == 40) assert (dut.idx_q == 22);
         end else begin
           p_off : assert (!(dut.roll_q || dut.roll_miss || dut.roll_swap || dut.roll_cross));

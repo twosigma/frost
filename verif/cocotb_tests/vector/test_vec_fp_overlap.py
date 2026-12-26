@@ -428,10 +428,10 @@ class OverlapBench:
                     lanes=int(dut.lane_launch.value),
                     index=int(dut.idx_q.value),
                     operand=int(dut.stream_a_q.value),
-                    returned=int(dut.return_valid_q.value),
-                    return_owner=int(dut.return_context_q.value),
-                    return_byte=int(dut.return_byte_q.value),
-                    return_flags=int(dut.return_flags_q.value),
+                    returned=int(dut.stream_result.value),
+                    return_owner=int(dut.head_context_q.value),
+                    return_byte=int(dut.head_byte_q.value),
+                    return_flags=int(dut.beat_flags.value),
                     fast=int(bool(int(dut.fast_accept.value))),
                     age=int(dut.prefetch_age_q.value),
                     hazard=int(dut.prefetch_write_hazard.value),
@@ -1365,14 +1365,18 @@ async def check_flag_pair(b: OverlapBench, case: FlagCase) -> None:
                 break
         else:
             raise AssertionError(f"no forwarded launch for {case}")
-        assert b.completed == before and len(b.expected) == 2, case
+        # Without the extra return register, the producer's final beat writes
+        # and retires on the same edge the consumer launches its forwarded last
+        # beat; earlier beats still leave both instructions live at flush.
+        retired = int(case.last)
+        assert b.completed == before + retired and len(b.expected) == 2 - retired, case
         await b.tick(reset=True)
         assert not int(b.dut.o_flags_valid.value) and not int(b.dut.context_done.value)
-        # Longer than the longest lane latency plus the two return registers.
+        # Longer than the longest lane latency plus the return register.
         for _ in range(24):
             await b.tick()
             assert int(b.dut.o_idle.value), case
-        assert b.completed == before
+        assert b.completed == before + retired
     else:
         await b.drain()
         assert b.completed == before + 2, case
@@ -1443,7 +1447,7 @@ async def test_fp_boundaries(dut: Any) -> None:
     assert checked == set(cases)
     bins = Counter((c.role, c.action) for c in checked)
     flushed = len(b.accepted_cycles) - b.completed
-    assert flushed == 2 * sum(c.action == "flush" for c in checked)
+    assert flushed == sum(1 if c.last else 2 for c in checked if c.action == "flush")
     assert b.forwarded_admissions == 240
     dut._log.info(
         "FP boundaries accepted=%d checked=%d flushed=%d forwarded=%d pairs=%d %s",

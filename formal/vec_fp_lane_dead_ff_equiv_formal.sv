@@ -710,11 +710,11 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             assert ({gold.o_ready, gold.o_idle, gold.o_wr_mask, gold.o_rw_mask, gold.o_we,
                      gold.o_flags_valid, gold.state, gold.fast_accept, gold.lane_launch,
                      gold.lane_returns, gold.tag_count_q, gold.tag_head_q, gold.tag_tail_q,
-                     gold.context_busy, gold.context_done, gold.return_valid_q} ==
+                     gold.context_busy, gold.context_done, gold.stream_result} ==
                     {dut.o_ready, dut.o_idle, dut.o_wr_mask, dut.o_rw_mask, dut.o_we,
                      dut.o_flags_valid, dut.state, dut.fast_accept, dut.lane_launch,
                      dut.lane_returns, dut.tag_count_q, dut.tag_head_q, dut.tag_tail_q,
-                     dut.context_busy, dut.context_done, dut.return_valid_q});
+                     dut.context_busy, dut.context_done, dut.stream_result});
             assert (gold.return_remaining_q == dut.return_remaining_q);
             assert (gold.u_contexts.valid_q == dut.u_contexts.valid_q);
             if (gold.state == 15) begin  // STREAM

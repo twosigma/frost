@@ -200,7 +200,7 @@ module vec_fp_stream_formal #(
   logic [1:0] ordered_pending_q;
   logic [4:0] flags_q, beat_flags;
   logic instruction_q, sent_q;
-  logic tracked_q, selected_return_q, expect_write_q;
+  logic tracked_q, expect_write_q;
   logic [ 6:0] ahead_q;
   logic [15:0] index_q;
   logic [ 1:0] active_lanes_q;
@@ -210,8 +210,7 @@ module vec_fp_stream_formal #(
   logic [15:0] expected_be_q, beat_be;
   logic acc_seen_q, ordered_launch_q;
   logic [63:0] acc_ref_q;
-  wire pick = choose && dut.stream_launch && !dut.cmp_q &&
-      !tracked_q && !selected_return_q && !expect_write_q;
+  wire pick = choose && dut.stream_launch && !dut.cmp_q && !tracked_q && !expect_write_q;
   wire selected_return = tracked_q && returned && ahead_q == 0;
   wire [15:0] selected_byte = index_q << dut.dw;
 
@@ -280,7 +279,7 @@ module vec_fp_stream_formal #(
         dut.mm_flt_q == 0;
     if (!instruction_q) single_instruction &= dut.u_contexts.valid_q == 0 && !flags_valid;
     if (dut.u_contexts.valid_q == 0) begin
-      single_instruction &= dut.state == 0 && dut.tag_count_q == 0 && !dut.return_valid_q &&
+      single_instruction &= dut.state == 0 && dut.tag_count_q == 0 &&
           !dut.stream_we_q && !dut.broadcast_pending_q &&
           !dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
           dut.u_contexts.head_q == dut.u_contexts.tail_q;
@@ -296,22 +295,21 @@ module vec_fp_stream_formal #(
                 !dut.stream_we_q && dut.f6 == 6'h18 &&
                 (!dut.cmp_prod_done_q || (dut.cmp_reserved_q && dut.state == 0)) &&
                 (dut.state != 0 || dut.cmp_prod_done_q) &&
-                ((dut.tag_count_q == 0 && !dut.return_valid_q) || dut.cmp_reserved_q) &&
+                (dut.tag_count_q == 0 || dut.cmp_reserved_q) &&
                 ((!(dut.state inside {5'd1, 5'd2, 5'd3}) &&
                   !(dut.state == 5'd4 && dut.idx_done_q)) ||
-                 (!dut.cmp_reserved_q && dut.tag_count_q == 0 && !dut.return_valid_q))) :
+                 (!dut.cmp_reserved_q && dut.tag_count_q == 0))) :
                (dut.u_contexts.pending_q[dut.context_q] ==
-                6'(dut.tag_count_q) + 6'(dut.return_valid_q) + 6'(dut.stream_we_q) &&
+                6'(dut.tag_count_q) + 6'(dut.stream_we_q) &&
                 !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
                 (dut.f6 != 6'h18 || (dut.state == 0 && dut.tag_count_q == 0 &&
-                                     !dut.return_valid_q && dut.stream_we_q)))) &&
-          flags_q == (dut.u_contexts.flags_q[dut.context_q] |
-                      (dut.return_valid_q ? dut.return_flags_q : 5'd0));
+                                     dut.stream_we_q)))) &&
+          flags_q == dut.u_contexts.flags_q[dut.context_q];
     end
     if (dut.u_contexts.valid_q != 0 && !dut.stream_q) begin
       single_instruction &= dut.u_contexts.pending_q[dut.context_q] ==
           (dut.broadcast_q ? 6'(dut.broadcast_pending_q) : 6'(dut.state == 13 && dut.write_q)) &&
-          dut.tag_count_q == 0 && !dut.return_valid_q && !dut.stream_we_q &&
+          dut.tag_count_q == 0 && !dut.stream_we_q &&
           !dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
           (dut.broadcast_q || !dut.broadcast_pending_q) &&
           (dut.broadcast_q ?
@@ -325,8 +323,14 @@ module vec_fp_stream_formal #(
           (flags_valid == (flags_q != 0) && flags == flags_q);
     end
     single_instruction &= fifo_current &&
-        (!dut.return_valid_q || (dut.return_context_q == dut.context_q &&
-                                 dut.return_vd_q == dut.vd && dut.return_dw_q == dut.dw)) &&
+        (dut.tag_count_q == 0 ||
+         (dut.head_idx_q == dut.tags_q[dut.tag_head_q][6:0] &&
+          dut.head_byte_q == 7'(dut.tags_q[dut.tag_head_q] << dut.tag_dw_q[dut.tag_head_q]) &&
+          dut.head_waddr_q == dut.tag_vd_q[dut.tag_head_q] +
+              5'((dut.tags_q[dut.tag_head_q] << dut.tag_dw_q[dut.tag_head_q]) >> 4) &&
+          dut.head_active_q == dut.tag_active_q[dut.tag_head_q] &&
+          dut.head_context_q == dut.tag_context_q[dut.tag_head_q] &&
+          dut.head_dw_q == dut.tag_dw_q[dut.tag_head_q])) &&
         (!dut.stream_we_q || dut.stream_context_q == dut.context_q) &&
         (!dut.broadcast_pending_q || dut.broadcast_context_q == dut.context_q);
     if (!dut.stream_q) single_instruction &= pending_q == {6'd0, dut.state == 11};
@@ -370,22 +374,45 @@ module vec_fp_stream_formal #(
       end else begin
         single_instruction &= dut.state <= 14;
       end
-      if (dut.state != 1) begin
+      if (dut.state == 1) begin
+        single_instruction &= !dut.mask_skip_q;
+      end else begin
         single_instruction &= dut.scalar_form == dut.scalar_form_d &&
             dut.reduce_op == dut.reduce_op_d && dut.conversion == dut.conversion_d &&
             dut.mask_dest == dut.mask_dest_d && dut.scalar_move == dut.scalar_move_d &&
             dut.merge_op == dut.merge_op_d && dut.slide_op == dut.slide_op_d &&
             dut.aw == dut.aw_d && dut.bw == dut.bw_d && dut.dw == dut.dw_d &&
+            dut.group_width == (dut.aw_d > dut.dw_d ? dut.aw_d : dut.dw_d) &&
+            (dut.state == 0 || dut.mask_skip_q == dut.mask_skip_d) &&
             dut.ordered_sum_q == (dut.reduce_op_d && dut.dw_d >= 2 &&
                                   (dut.f6 == 1 || dut.f6 == 3 || dut.f6 == 6'h31 ||
                                    dut.f6 == 6'h33));
+        if (dut.mask_skip_q && (dut.state inside {5'd4, 5'd5, 5'd6, 5'd7, 5'd8, 5'd15})) begin
+          for (int g = 0; g < 8; g++) begin
+            if (dut.group_active_q[g])
+              single_instruction &= dut.beat_to_elem(3'(g), '0) < dut.limit_q;
+          end
+          if (!dut.idx_done_q && (dut.state inside {5'd4, 5'd5, 5'd6, 5'd7}))
+            single_instruction &= dut.group_active_q[dut.cur_grp_q];
+          if (dut.state inside {5'd6, 5'd7, 5'd8, 5'd15}) begin
+            for (int b = 0; b < 4; b++) begin
+              if (dut.cur_grp_beats_q[b])
+                single_instruction &= dut.beat_to_elem(dut.cur_grp_q, 2'(b)) < dut.limit_q;
+            end
+          end
+          if (dut.state == 15) begin
+            single_instruction &= dut.skip_next_final_q ||
+                (16'(dut.skip_next_idx_q) < dut.limit_q &&
+                 (!dut.skip_next_group_end_q || dut.group_active_q[dut.skip_next_grp_q]));
+          end
+        end
       end
     end
   end
 
   // Ownership conjuncts. The FIFO relations (0-4), the single-instruction
-  // supplement (17) and the selected beat's return and write registers
-  // (18-19) support the output properties: owned returns (5),
+  // supplement (17) and the selected beat's tag-head cache and write
+  // register (18-19) support the output properties: owned returns (5),
   // drained idle (6), one flag notification with the exact accumulated flags
   // (7-9), the selected beat's exact write (10-13), and a sum with one
   // addition in flight whose accumulator register and operand hold the
@@ -412,13 +439,12 @@ module vec_fp_stream_formal #(
     ownership[16] = !(dut.ordered_launch && (ordered_active_return || acc_seen_q)) ||
         dut.u_ordered_sum.i_acc == (ordered_active_return ? dut.ordered_result : acc_ref_q);
     ownership[17] = single_instruction;
-    // The selected beat in the return register, then in the write register.
-    ownership[18] = !selected_return_q ||
-        (!dut.cmp_q && dut.return_valid_q && dut.return_byte_q == selected_byte &&
-         dut.return_dw_q == dut.dw && dut.return_active_q == active_lanes_q &&
-         expected_addr_q == dut.return_vd_q + 5'(dut.return_byte_q >> 4) &&
-         expected_data_q == (128'(dut.packed_result) << (8 * int'(selected_byte[3:0]))) &&
-         expected_be_q == (dut.packed_enable << selected_byte[3:0]));
+    // The selected beat at the head of the tag FIFO, then in the write register.
+    ownership[18] = !(tracked_q && ahead_q == 0) ||
+        (!dut.cmp_q && dut.tag_count_q != 0 &&
+         dut.head_byte_q == selected_byte[6:0] && dut.head_dw_q == dut.dw &&
+         dut.head_active_q == active_lanes_q &&
+         dut.head_waddr_q == dut.vd + 5'(selected_byte >> 4));
     ownership[19] = !expect_write_q ||
         (dut.stream_we_q && dut.stream_waddr_q == expected_addr_q &&
          dut.stream_wdata_q == expected_data_q && dut.stream_wbe_q == expected_be_q);
@@ -461,7 +487,6 @@ module vec_fp_stream_formal #(
       instruction_q <= 0;
       sent_q <= 0;
       tracked_q <= 0;
-      selected_return_q <= 0;
       expect_write_q <= 0;
       acc_seen_q <= 0;
       ordered_launch_q <= 0;
@@ -504,8 +529,7 @@ module vec_fp_stream_formal #(
         if (ahead_q == 0) tracked_q <= 0;
         else ahead_q <= ahead_q - 1'b1;
       end
-      selected_return_q <= selected_return;
-      expect_write_q <= selected_return_q;
+      expect_write_q <= selected_return;
       if (selected_return) begin
         expected_addr_q <= 16 + 5'(selected_byte >> 4);
         expected_data_q <= beat_data << (8 * int'(selected_byte[3:0]));
