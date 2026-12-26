@@ -1348,38 +1348,34 @@ def test_supplied_dtb_bf16_checked_per_property(
         == 0
     )
 
-    # Deleting any published BF16 token from either property alone must fail.
+    # Deleting any published BF16 token from either property must fail at the CLI.
     published = ("zfbfmin", "zvfbfmin", "zvfbfwma") if vector else ("zfbfmin",)
     for ext in published:
         for prop in ("riscv,isa-extensions", "riscv,isa"):
-            mutated = _strip_dts_isa_token(base_dts, prop, ext)
+            bad_path = tmp_path / f"drop_{ext}_{prop}.dtb"
+            changed_dts = _strip_dts_isa_token(base_dts, prop, ext)
+            bad_path.write_bytes(packer.compile_dtb(changed_dts, tmp_path, "dtc"))
             with pytest.raises(
                 ValueError,
                 match=f"DTB {prop} BF16 extensions disagree with the qualified build",
             ):
-                validate(mutated)
-        # Also verify end-to-end CLI rejection when riscv,isa-extensions drops ext.
-        bad_path = tmp_path / f"drop_{ext}.dtb"
-        bad_path.write_bytes(
-            packer.compile_dtb(
-                _strip_dts_isa_token(base_dts, "riscv,isa-extensions", ext),
-                tmp_path,
-                "dtc",
-            )
+                packer.main(
+                    [
+                        *cli_base,
+                        "--dtb",
+                        str(bad_path),
+                        "--out",
+                        str(tmp_path / f"out_bad_{ext}_{prop}"),
+                    ]
+                )
+
+    # The legacy ISA string accepts version suffixes on extension tokens.
+    for ext in (*published, *(("zvfh",) if vector else ())):
+        versioned_isa, count = re.subn(
+            rf'(?<=_){ext}(?=_|")', f"{ext}1p0", base_dts, count=1
         )
-        with pytest.raises(
-            ValueError,
-            match="DTB riscv,isa-extensions BF16 extensions disagree with the qualified build",
-        ):
-            packer.main(
-                [
-                    *cli_base,
-                    "--dtb",
-                    str(bad_path),
-                    "--out",
-                    str(tmp_path / f"out_bad_{ext}"),
-                ]
-            )
+        assert count == 1, ext
+        validate(versioned_isa)
 
     # Single-property DTBs still pass when complete and fail when missing a BF16 token.
     check_ext = "zvfbfwma" if vector else "zfbfmin"
@@ -1410,10 +1406,7 @@ def test_supplied_dtb_bf16_checked_per_property(
         )
         validate(no_dot4)
 
-        # Versioned BF16 token in riscv,isa parses normally; riscv,isa-extensions stays exact.
-        versioned_isa = base_dts.replace("_zvfbfwma_", "_zvfbfwma1p0_", 1)
-        assert versioned_isa != base_dts
-        validate(versioned_isa)
+        # The extension list requires the exact BF16 token.
         versioned_ext = base_dts.replace('"zvfbfwma"', '"zvfbfwma1p0"', 1)
         assert versioned_ext != base_dts
         with pytest.raises(
@@ -1500,12 +1493,13 @@ def test_supplied_dtb_non_bf16_partial_rolling_and_disabled_zvfh_per_property(
     rolling_dts, check_rolling = make_and_check(
         board="x3", vector=True, clk_hz=packer.X3_CLK_HZ
     )
-    for prop in ("riscv,isa", "riscv,isa-extensions"):
-        with pytest.raises(
-            ValueError,
-            match=f"DTB {prop} BF16 extensions disagree with the qualified build",
-        ):
-            check_rolling(_add_dts_isa_token(rolling_dts, prop, "zvfbfwma"))
+    for ext in ("zfbfmin", "zvfbfmin", "zvfbfwma"):
+        for prop in ("riscv,isa", "riscv,isa-extensions"):
+            with pytest.raises(
+                ValueError,
+                match=f"DTB {prop} BF16 extensions disagree with the qualified build",
+            ):
+                check_rolling(_add_dts_isa_token(rolling_dts, prop, ext))
 
     # 4. Partial qualified BF16 (minima only, no MAC): single-property overclaim or drop fails.
     set_env(FROST_VECTOR_ZVFBFWMA="0", FROST_VECTOR_BF16_ROLLING="0")
@@ -2088,21 +2082,21 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
     fake_fw = tmp_path / "fake_fw"
     for stub in (fake_image, fake_initrd, fake_fw):
         stub.touch()
-    for setting, expected_flag in (
-        (None, None),
-        ("0", "--no-vector"),
-        ("1", "--vector"),
-        ("2", "ERROR"),
-    ):
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if k not in ("FROST_LINUX_VECTOR", "FROST_LINUX_BOARD")
+
+    def dry_run(
+        vector_setting: str | None, vlen_setting: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        overrides = {
+            "FROST_LINUX_BOARD": "vcu118",
+            "FROST_LINUX_VECTOR": vector_setting,
+            "FROST_LINUX_VLEN": vlen_setting,
         }
-        env["FROST_LINUX_BOARD"] = "vcu118"
-        if setting is not None:
-            env["FROST_LINUX_VECTOR"] = setting
-        result = subprocess.run(
+        env = {key: value for key, value in os.environ.items() if key not in overrides}
+        env.update(
+            {key: value for key, value in overrides.items() if value is not None}
+        )
+        # Make expands the stamp's file function even during a dry run.
+        return subprocess.run(
             [
                 "make",
                 "-s",
@@ -2116,17 +2110,26 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
                 str(fake_fw),
                 "-f",
                 str(APPS / "linux_boot" / "Makefile"),
+                f"FROST_ROOT={REPO_ROOT}",
                 f"FROST_LINUX_KERNEL={fake_image}",
                 f"FROST_LINUX_INITRD={fake_initrd}",
                 f"FW_JUMP={fake_fw}",
                 "sw_ddr.mem",
             ],
-            cwd=APPS / "linux_boot",
+            cwd=tmp_path,
             env=env,
             capture_output=True,
             text=True,
             timeout=30,
         )
+
+    for setting, expected_flag in (
+        (None, None),
+        ("0", "--no-vector"),
+        ("1", "--vector"),
+        ("2", "ERROR"),
+    ):
+        result = dry_run(setting)
         if expected_flag == "ERROR":
             assert result.returncode != 0
             assert "FROST_LINUX_VECTOR must be 0 or 1" in result.stderr
@@ -2138,47 +2141,14 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
             else:
                 assert expected_flag in result.stdout
 
-    # 4. The Makefile forwards FROST_LINUX_VLEN (build.py --vlen) as the packer's --vlen.
+    # 4. FROST_LINUX_VLEN reaches the packer as --vlen.
     for vlen_setting, expected_vlen in (
         (None, None),
         ("128", "--vlen 128"),
         ("512", "--vlen 512"),
         ("64", "ERROR"),
     ):
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if k not in ("FROST_LINUX_VECTOR", "FROST_LINUX_BOARD", "FROST_LINUX_VLEN")
-        }
-        env["FROST_LINUX_BOARD"] = "vcu118"
-        env["FROST_LINUX_VECTOR"] = "1"
-        if vlen_setting is not None:
-            env["FROST_LINUX_VLEN"] = vlen_setting
-        result = subprocess.run(
-            [
-                "make",
-                "-s",
-                "-n",
-                "-B",
-                "-o",
-                str(fake_image),
-                "-o",
-                str(fake_initrd),
-                "-o",
-                str(fake_fw),
-                "-f",
-                str(APPS / "linux_boot" / "Makefile"),
-                f"FROST_LINUX_KERNEL={fake_image}",
-                f"FROST_LINUX_INITRD={fake_initrd}",
-                f"FW_JUMP={fake_fw}",
-                "sw_ddr.mem",
-            ],
-            cwd=APPS / "linux_boot",
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        result = dry_run("1", vlen_setting)
         if expected_vlen == "ERROR":
             assert result.returncode != 0
             assert "FROST_LINUX_VLEN must be 128, 256 or 512" in result.stderr
@@ -3853,11 +3823,18 @@ def test_make_bf16_stamp_incremental_round_trips(
             assert ("zvfh" in token_set) is expect_zvfh, prop_name
             assert "zvfhmin" in token_set, prop_name
 
+    def assert_stamp_value(value: str) -> None:
+        prefix = f"{stamp_key}="
+        tokens = stamp_path.read_text().split()
+        assert [token for token in tokens if token.startswith(prefix)] == [
+            prefix + value
+        ]
+
     # 1. Unset twice: builds once, second run reuses with unchanged mtime.
     res = run_profile()
     assert res.returncode == 0, res.stdout + res.stderr
     assert len(shim_log.read_text().splitlines()) == 1
-    assert f"{stamp_key}=unset" in stamp_path.read_text()
+    assert_stamp_value("unset")
     assert_dtb(unset_tokens, True)
     mtime = (app_dir / "sw_ddr.mem").stat().st_mtime_ns
 
@@ -3872,15 +3849,14 @@ def test_make_bf16_stamp_incremental_round_trips(
         bad = run_profile(**{switch: ""})
         assert bad.returncode != 0
         assert "BF16 and Zvfh switches must be 0 or 1" in bad.stderr
-        assert f"{stamp_key}=set:" in stamp_path.read_text()
-        assert f"{stamp_key}=unset" not in stamp_path.read_text()
+        assert_stamp_value("set:")
     assert len(shim_log.read_text().splitlines()) == 1
 
     # 3. Restored unset: rebuilds cleanly, then reuses on an identical repeat.
     res_restored = run_profile()
     assert res_restored.returncode == 0, res_restored.stdout + res_restored.stderr
     assert len(shim_log.read_text().splitlines()) == 2
-    assert f"{stamp_key}=unset" in stamp_path.read_text()
+    assert_stamp_value("unset")
     assert_dtb(unset_tokens, True)
     mtime = (app_dir / "sw_ddr.mem").stat().st_mtime_ns
 
@@ -3899,7 +3875,7 @@ def test_make_bf16_stamp_incremental_round_trips(
         assert res_step.returncode == 0, res_step.stdout + res_step.stderr
         expected_calls += 1
         assert len(shim_log.read_text().splitlines()) == expected_calls
-        assert f"{stamp_key}=set:{env_vars[switch]}" in stamp_path.read_text()
+        assert_stamp_value(f"set:{env_vars[switch]}")
         assert_dtb(expected_bf16, expect_zvfh)
         new_mtime = (app_dir / "sw_ddr.mem").stat().st_mtime_ns
         assert new_mtime != mtime

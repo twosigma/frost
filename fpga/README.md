@@ -211,13 +211,13 @@ must be `0` or `1`, and an unset variable has its default:
 
 | Variable | Default |
 | --- | --- |
-| `FROST_VEC_FP_ROLLING` | `1` |
+| `FROST_VEC_FP_ROLLING` | `1` with 256-bit vectors, otherwise `0` |
 | `FROST_VECTOR_DOT4` | `1` |
-| `FROST_DOT_FP_PAIR` | `1` |
+| `FROST_DOT_FP_PAIR` | `1` with 256-bit vectors and `FROST_VECTOR_DOT4=1`, otherwise `0` |
 | `FROST_ZFBFMIN` | `1` |
 | `FROST_VECTOR_ZVFBFMIN` | `1` |
 | `FROST_VECTOR_ZVFBFWMA` | `1` |
-| `FROST_VECTOR_BF16_ROLLING` | `1` (follows `FROST_VECTOR_ZVFBFMIN` at `VLEN=256`) |
+| `FROST_VECTOR_BF16_ROLLING` | `1` with 256-bit vectors and `FROST_VECTOR_ZVFBFMIN=1`, otherwise `0` |
 | `FROST_VECTOR_ZVFH` | `1` |
 | `FROST_VEC_EARLY_LOAD` | `1` |
 | `FROST_VEC_STRIDE_SPAN` | `1` |
@@ -266,16 +266,19 @@ packages in the checkout do not read, since synthesis would ignore it.
 `FROST_DOT_FP_PAIR=1` needs RTL that can run an FP instruction beside packed
 dots.
 
-`build_step.tcl` defines every switch for synthesis with the environment's value
-or its default, and stops if the Vivado fileset already holds another
-definition. The checkpoint therefore records the values synthesis compiled.
+`build_step.tcl` uses the environment value or the default and stops if the
+Vivado fileset holds a conflicting definition. On targets without the required
+hardware, it can omit an unset rolling or pairing macro so the RTL selects
+the effective default.
 
-The synthesized checkpoint records every value, in `netlist_config.json` on
-X3 (`x3_netlist_config_v6`) and `vcu118_netlist_config.json` on VCU118
-(`vcu118_netlist_config_v2`). Both schemas also record the resolved NIC GTY
-receive equalizer (`gty_rx_eq`: `LPM` by default, including unset or empty
-`FROST_GTY_RX_EQ`, or `DFE`, case-sensitive; `--gty-rx-eq` is also accepted and
-must agree with `FROST_GTY_RX_EQ` if both are set). A resume, fork
+The synthesized checkpoint records the resolved values in `netlist_config.json`
+on X3 (`x3_netlist_config_v6`) and `vcu118_netlist_config.json` on VCU118
+(`vcu118_netlist_config_v2`). A switch record missing only
+`FROST_VECTOR_DOT4` uses the historical value `1`. Both schemas also record the
+resolved NIC GTY receive equalizer (`gty_rx_eq`). The mode is `LPM` by default,
+including when `FROST_GTY_RX_EQ` is unset or empty. The mode names `LPM` and
+`DFE` are case-sensitive. `--gty-rx-eq` must agree with `FROST_GTY_RX_EQ` if
+both are set. A resume, fork
 (`--snapshot-physopt-from`), sweep, report promotion, or FPGA image handoff must
 match the checkpoint's switches and `gty_rx_eq` before opening or copying the
 checkpoint or launching Vivado. Older checkpoints without a recorded `gty_rx_eq`

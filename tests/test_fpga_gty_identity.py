@@ -810,6 +810,30 @@ def test_fork_validates_gty_before_copying_and_binds_metadata(
     )
 
 
+@pytest.mark.parametrize("sweep", [False, True], ids=["step", "sweep"])
+def test_missing_resume_config_leaves_no_work_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sweep: bool
+) -> None:
+    """An invalid direct resume leaves the build directory untouched."""
+    monkeypatch.setattr(
+        fpga_build,
+        "run_vivado_step",
+        lambda *a, **k: pytest.fail("unexpected tool launch"),
+    )
+    build = tmp_path / "absent"
+    if sweep:
+        result = fpga_build.run_x3_step_directive_sweep(
+            FPGA_BUILD_DIR, "opt", ["Default"], "opt", "unused", build_dir=build
+        )
+    else:
+        result = fpga_build.run_step(
+            FPGA_BUILD_DIR, "x3", "opt", "Default", "unused", build_dir=build
+        )
+
+    assert result == (False, None, "")
+    assert not build.exists()
+
+
 def test_sweep_promoted_report_and_final_handoff_bind_gty(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
