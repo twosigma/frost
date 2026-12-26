@@ -31,8 +31,8 @@
  *     registered low XLEN bits two cycles before S_final)
  *   MULW -> dedicated unsigned 32-bit multiplier (1 cycle, 3 with
  *     MULW_TWO_STAGE=0)
- *   CLMUL, CLMULH, CLMULR -> carry-less multiplier (2 cycles, 3 with
- *     CL_TWO_STAGE=0)
+ *   CLMUL, CLMULH, CLMULR -> carry-less multiplier (1 cycle, 2 with
+ *     CL_TWO_STAGE=1)
  *   DIV, DIVU, REM, REMU and their W forms -> radix-8 divider, one
  *     operation at a time, with three setup cycles and leading-zero skipping.
  *     Full-width results take at most ceil(XLEN/3) + 3 cycles, W forms ceil(XLEN/6) + 3.
@@ -52,7 +52,7 @@
  * live 6-stage operation is about to shift from stage 1 into stage 2. A MULW
  * or carry-less multiply enters the tracker partway down, at the stage that
  * aligns with its product, and waits while a live operation is about to move
- * into that stage. A one-cycle MULW enters the final stage directly.
+ * into that stage. Both one-cycle operations enter the final stage directly.
  *
  * The divider holds one operation, and then its result until the DIV adapter
  * takes it; o_div_busy is high from the start until then. MUL_RS
@@ -94,7 +94,7 @@ module int_muldiv_shim #(
     // Early multiply wakeup (DIRECT_MUL). o_mul_is_cl marks
     // o_mul_fu_complete as a carry-less product while it is valid.
     // o_mul_next_tag is the tag o_mul_fu_complete carries next cycle, if a
-    // multiply completes then. A vacant slot allows a word launch to supply the preview.
+    // multiply completes then. A vacant slot allows a one-cycle launch to supply the preview.
     output logic                                        o_mul_is_cl,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_mul_next_tag,
 
@@ -243,7 +243,7 @@ module int_muldiv_shim #(
   localparam int unsigned LowMulInsert = MulPipeDepth - LowMulDepth;
   localparam int unsigned WordTileDepth = riscv_pkg::dsp_tiled_stages(32, 32, 27, 35);
   localparam int unsigned WordMulDepth = MULW_TWO_STAGE ? 1 : WordTileDepth;
-  localparam int unsigned ClMulDepth = CL_TWO_STAGE ? 2 : 3;
+  localparam int unsigned ClMulDepth = CL_TWO_STAGE ? 2 : 1;
   localparam int unsigned WordMulInsert = MulPipeDepth - WordMulDepth;
   localparam int unsigned ClMulInsert = MulPipeDepth - ClMulDepth;
 
@@ -425,9 +425,9 @@ module int_muldiv_shim #(
   );
 
   // The penultimate entry wins the next completion slot when live.
-  // Otherwise a one-cycle word multiply can take the slot on this edge.
+  // Otherwise a one-cycle word or carry-less product can take the slot.
   assign o_mul_is_cl = DIRECT_MUL && mul_trk_rsel[MulPipeDepth-1] == MUL_SEL_CL;
-  assign o_mul_next_tag = (SHORT_WORD_OPS && WordMulDepth == 1 &&
+  assign o_mul_next_tag = ((ClMulDepth == 1 || (SHORT_WORD_OPS && WordMulDepth == 1)) &&
       (!mul_trk_valid[MulPipeDepth-2] || mul_trk_flushed[MulPipeDepth-2])) ?
       i_rs_issue.rob_tag : mul_trk_tag[MulPipeDepth-2];
 
@@ -839,7 +839,7 @@ module int_muldiv_shim #(
     end else begin
       f_full_mul <= {f_full_mul[MulPipeDepth-2:0], multiplier_valid_input && !mul_is_short};
       f_word_mul <= (f_word_mul << 1) | WordMulDepth'(multiplier_valid_input && mul_is_short_word);
-      f_cl_mul   <= {f_cl_mul[ClMulDepth-2:0], multiplier_valid_input && mul_is_cl};
+      f_cl_mul   <= (f_cl_mul << 1) | ClMulDepth'(multiplier_valid_input && mul_is_cl);
     end
   end
   // Independent source histories keep squashed operations dead even when a
@@ -1075,13 +1075,20 @@ module int_muldiv_shim #(
       cover (div_kill && !o_div_fu_complete.valid);
       cover (multiplier_valid_input && o_div_busy);
       if (SHORT_WORD_OPS && ClMulInsert > WordMulInsert) begin
-        // A MULW holds off a carry-less multiply for one cycle. The next cycle
-        // takes it, and their products leave the tail in consecutive cycles.
-        cover (mul_is_cl && mul_busy && mul_total_occupancy < 4 && f_word_live[0]);
-        cover (multiplier_valid_input && mul_is_cl && f_word_live[1]);
+        // A word product in the preceding slot blocks a carry-less issue.
+        // The two products can then leave in consecutive cycles.
+        cover (mul_is_cl && mul_busy && mul_total_occupancy < 4 &&
+            f_word_live[WordMulDepth-ClMulDepth-1]);
+        cover (multiplier_valid_input && mul_is_cl && f_word_live[WordMulDepth-ClMulDepth]);
         cover (f_cl_live[ClMulDepth-1] && $past(f_word_live[WordMulDepth-1]));
       end
-      if (SHORT_WORD_OPS && WordMulDepth == 1) begin
+      if (SHORT_WORD_OPS && WordMulDepth == ClMulDepth) begin
+        // Both operations enter the tail directly, in either order.
+        cover (f_word_live[0] && $past(f_cl_live[0]));
+        cover (f_cl_live[0] && $past(f_word_live[0]));
+        cover (f_word_live[0] && $past(f_cl_live[0]) && multiplier_valid_input && mul_is_cl);
+      end
+      if (SHORT_WORD_OPS && WordMulInsert > ClMulInsert) begin
         // A carry-less multiply holds off a MULW for one cycle. The next cycle
         // takes it, and their products leave the tail in consecutive cycles.
         cover (mul_is_short_word && mul_busy && mul_total_occupancy < 4 && f_cl_live[ClMulDepth-2]);

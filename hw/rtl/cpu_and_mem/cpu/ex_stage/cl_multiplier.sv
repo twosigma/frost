@@ -14,13 +14,11 @@
  *    limitations under the License.
  */
 
-// Carry-less multiplier. Reversing both operands lets the low triangular
-// product serve CLMUL, CLMULH, and CLMULR. Each group reduces eight multiplier
-// bits before the final reduction and result reversal.
-//
-// The partial products and the result are registered. TWO_STAGE=0 registers
-// the operands ahead of them and takes three cycles. TWO_STAGE=1 forms the
-// partial products straight from the operand inputs and takes two.
+// Carry-less multiplier. CLMUL, CLMULH, and CLMULR select slices
+// of a full polynomial product. Three shifted AND rows fit in
+// one six-input function. Six triples make a group and four groups cover
+// all 64 rows. TWO_STAGE registers the groups before the final XOR.
+// The result register samples every cycle regardless of data and validity.
 module cl_multiplier #(
     parameter bit TWO_STAGE = 1'b0
 ) (
@@ -34,69 +32,49 @@ module cl_multiplier #(
     output logic [63:0] o_result,
     output logic o_valid_output
 );
-  logic [63:0] operand_a_sel, operand_b_sel;  // After the reversal
-  logic [63:0] operand_a, operand_b;  // As the partial products read them
-  logic reverse, high;  // Aligned with partial_q
-  logic [63:0] partial_q[8];
-  logic [63:0] reduced, reversed;
+  logic [71:0][127:0] rows;
+  (* keep = "true" *)logic [23:0][127:0] triples;
+  (* keep = "true" *)logic [ 3:0][127:0] partial;
+  logic [ 3:0][127:0] aligned;
+  logic reverse, high;
+  (* keep = "true" *) logic [127:0] reduced;
 
-  always_comb begin
-    for (int bit_idx = 0; bit_idx < 64; bit_idx++) begin
-      operand_a_sel[bit_idx] = i_reverse ? i_operand_a[63-bit_idx] : i_operand_a[bit_idx];
-      operand_b_sel[bit_idx] = i_reverse ? i_operand_b[63-bit_idx] : i_operand_b[bit_idx];
-    end
+  // Zero padding keeps every group the same shape.
+  assign rows[71:64] = '0;
+  for (genvar r = 0; r < 64; r++) begin : gen_row
+    assign rows[r] = ({64'b0, i_operand_a} << r) & {128{i_operand_b[r]}};
+  end
+  for (genvar t = 0; t < 24; t++) begin : gen_triple
+    assign triples[t] = rows[3*t] ^ rows[3*t+1] ^ rows[3*t+2];
+  end
+  for (genvar g = 0; g < 4; g++) begin : gen_partial
+    assign partial[g] = (triples[6*g] ^ triples[6*g+1]) ^ (triples[6*g+2] ^ triples[6*g+3]) ^
+        (triples[6*g+4] ^ triples[6*g+5]);
   end
 
   if (TWO_STAGE) begin : gen_two_stage
-    logic reverse_q, high_q;
     logic [1:0] valid_q;
     always_ff @(posedge i_clk) begin
       if (i_rst) valid_q <= '0;
       else valid_q <= {valid_q[0], i_valid_input};
-      reverse_q <= i_reverse;
-      high_q <= i_high;
+      reverse <= i_reverse;
+      high <= i_high;
+      aligned <= partial;
     end
-    assign operand_a = operand_a_sel;
-    assign operand_b = operand_b_sel;
-    assign reverse = reverse_q;
-    assign high = high_q;
     assign o_valid_output = valid_q[1];
-  end else begin : gen_three_stage
-    logic [63:0] operand_a_q, operand_b_q;
-    logic reverse_q, high_q, reverse_qq, high_qq;
-    logic [2:0] valid_q;
+  end else begin : gen_one_stage
+    logic valid_q;
     always_ff @(posedge i_clk) begin
-      if (i_rst) valid_q <= '0;
-      else valid_q <= {valid_q[1:0], i_valid_input};
-      operand_a_q <= operand_a_sel;
-      operand_b_q <= operand_b_sel;
-      reverse_q <= i_reverse;
-      high_q <= i_high;
-      reverse_qq <= reverse_q;
-      high_qq <= high_q;
+      if (i_rst) valid_q <= 1'b0;
+      else valid_q <= i_valid_input;
     end
-    assign operand_a = operand_a_q;
-    assign operand_b = operand_b_q;
-    assign reverse = reverse_qq;
-    assign high = high_qq;
-    assign o_valid_output = valid_q[2];
+    assign reverse = i_reverse;
+    assign high = i_high;
+    assign aligned = partial;
+    assign o_valid_output = valid_q;
   end
 
-  for (genvar group_idx = 0; group_idx < 8; group_idx++) begin : gen_partial
-    logic [63:0] partial;
-    always_comb begin
-      partial = '0;
-      for (int bit_idx = 8 * group_idx; bit_idx < 8 * (group_idx + 1); bit_idx++)
-      partial ^= (operand_a << bit_idx) & {64{operand_b[bit_idx]}};
-    end
-    always_ff @(posedge i_clk) partial_q[group_idx] <= partial;
-  end
-
-  always_comb begin
-    reduced = '0;
-    for (int group_idx = 0; group_idx < 8; group_idx++) reduced ^= partial_q[group_idx];
-    for (int bit_idx = 0; bit_idx < 64; bit_idx++) reversed[bit_idx] = reduced[63-bit_idx];
-  end
+  assign reduced = (aligned[0] ^ aligned[1]) ^ (aligned[2] ^ aligned[3]);
   always_ff @(posedge i_clk)
-    o_result <= reverse ? (high ? {1'b0, reversed[63:1]} : reversed) : reduced;
+    o_result <= reverse ? (high ? reduced[127:64] : reduced[126:63]) : reduced[63:0];
 endmodule : cl_multiplier

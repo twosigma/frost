@@ -123,16 +123,16 @@ async def test_direct_completion_schedule(dut: Any) -> None:
     if (
         MUL_LATENCIES["MUL"] == 4
         and MUL_LATENCIES["MULH"] == 6
-        and MUL_LATENCIES["CLMUL"] == 2
+        and MUL_LATENCIES["CLMUL"] == 1
     ):
         if SHORT_WORD_OPS and MUL_LATENCIES["MULW"] == 1:
-            assert (issued, completed, collisions) == (3088, 2340, 1008), (
+            assert (issued, completed, collisions) == (3273, 2568, 823), (
                 issued,
                 completed,
                 collisions,
             )
         elif not SHORT_WORD_OPS and MUL_LATENCIES["MULW"] == 6:
-            assert (issued, completed, collisions) == (3171, 2276, 925), (
+            assert (issued, completed, collisions) == (3265, 2407, 831), (
                 issued,
                 completed,
                 collisions,
@@ -234,16 +234,17 @@ async def test_direct_collision_gaps_and_retrying_driver(dut: Any) -> None:
             [
                 ("MULH", "MULW", MUL_LATENCIES["MULH"] - MUL_LATENCIES["MULW"]),
                 ("MUL", "MULW", MUL_LATENCIES["MUL"] - MUL_LATENCIES["MULW"]),
-                ("CLMUL", "MULW", MUL_LATENCIES["CLMUL"] - MUL_LATENCIES["MULW"]),
             ]
         )
 
+        # Equal latencies cannot collide. Exercise consecutive issues in
+        # both orders, including tag wrap and all three result slices.
+        for name in ("CLMUL", "CLMULH", "CLMULR"):
+            delta = MUL_LATENCIES[name] - MUL_LATENCIES["MULW"]
+            gap_cases.extend(((name, "MULW", delta), ("MULW", name, -delta)))
+
     for first_op, second_op, collision_gap in gap_cases:
-        if collision_gap <= 0:
-            continue
-        for gap in sorted(
-            {max(1, collision_gap - 1), collision_gap, collision_gap + 1}
-        ):
+        for gap in range(max(1, collision_gap - 1), collision_gap + 2):
             a1, b1 = 0x1234_5678_9ABC_DEF1, 0xFEDC_BA98_7654_3213
             a2, b2 = 0x8000_0000_0000_0007, 0x0000_0000_FFFF_FFFB
             tag1, tag2 = 31, 0  # Wrap 31 -> 0

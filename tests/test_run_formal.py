@@ -4173,7 +4173,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "cl_multiplier.sby",
-        "Carry-less result slices and valid alignment with three stages and with two",
+        "Carry-less result slices and valid alignment with one and two stages",
         tasks=("prove", "cover", "prove2", "cover2"),
     ),
     FormalTarget(

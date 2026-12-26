@@ -22,7 +22,7 @@ module zkt_products_formal #(
 );
   localparam int unsigned Full = riscv_pkg::MulPipeDepth;
   localparam int unsigned Word = riscv_pkg::dsp_tiled_stages(32, 32, 27, 35);
-  localparam int unsigned Cl   = CL_TWO_STAGE ? 2 : 3;
+  localparam int unsigned Cl   = CL_TWO_STAGE ? 2 : 1;
   (* anyseq *) logic rst, valid, high, reverse;
   (* anyseq *) logic [1:0][64:0] a, b;
   logic [1:0] low_valid, fast_valid, full_valid, word_valid, cl_valid, full_next, word_next;
@@ -86,8 +86,8 @@ module zkt_products_formal #(
     if (rst) expected <= '0;
     else expected <= {expected[Full-2:0], valid};
     corner <= {corner[Full-2:0], a[0] == 0 && a[1] == '1 && b[0] != b[1]};
-    launched_reverse <= {launched_reverse[Cl-2:0], reverse};
-    launched_high <= {launched_high[Cl-2:0], high};
+    launched_reverse <= (launched_reverse << 1) | Cl'(reverse);
+    launched_high <= (launched_high << 1) | Cl'(high);
     if (started) begin
       assert (low_valid[0] == low_valid[1]);
       assert (low_valid[0] == expected[Full-3]);

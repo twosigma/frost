@@ -54,7 +54,7 @@ exercise those timing assumptions against the model.
 | MUL | 4 | 6 |
 | MULH, MULHSU, MULHU | 6 | 8 |
 | MULW | 1 | 3 |
-| CLMUL, CLMULH, CLMULR | 2 | 4 |
+| CLMUL, CLMULH, CLMULR | 1 | 3 |
 
 Selection precedes stage-2 launch by one edge and the product traverses
 one registered common data bus (CDB) edge. The product depths are

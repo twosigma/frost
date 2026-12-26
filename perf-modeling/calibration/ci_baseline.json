@@ -44,11 +44,11 @@
     }
   },
   "model": {
-    "cycles": 158076,
+    "cycles": 157336,
     "retired_uops": 226801,
-    "ipc": 1.4347592297375946
+    "ipc": 1.4415073473330962
   },
-  "ipc_delta": 0.006364027429843988,
+  "ipc_delta": 0.011097269537804433,
   "instruction_stream": {
     "sha256": "ff53177c7dcb6836a4e06aef4592b23b0728bcfffdad3e4262a8c7d5b4dc6497",
     "schema": "frost-instructions-v1",
@@ -65,7 +65,7 @@
     "instructions": 226801
   },
   "replay_sources": {
-    "frost_perf_model.py": "5d3ddc18d0beba4ec5593b0e30c56664fd8867195562a4c7ae8d354f6d36a81b",
+    "frost_perf_model.py": "974e9fcb2ac050ba10e4370ab3e90db306f803117ed525b2eb16305041eddf98",
     "fetch_frontend.py": "fade2990fa1296403d2e00ea9f57cabc7a4d0a027a160a268182285f2844753d",
     "instruction_stream.py": "aa1528cf97e112965ed5c1920b940c059734c75fb93771ce04d96bd532c48929"
   }
