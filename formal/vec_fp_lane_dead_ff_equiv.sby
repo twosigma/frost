@@ -345,7 +345,7 @@ int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.beat_c g_integr
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.wide_addend g_integration.g_int_exec.g_contracts.int_wadd_gold
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.wide_addend g_integration.g_int_exec.g_contracts.int_wadd_dut
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.red_act_in g_integration.g_int_exec.g_contracts.int_ract_gold
-int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.red_act_in g_integration.g_int_exec.g_contracts.int_ract_dut
+int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.mul_act_in g_integration.g_int_exec.g_contracts.int_ract_dut
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.beat_be g_integration.g_int_exec.g_contracts.int_bbe_gold
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.beat_be g_integration.g_int_exec.g_contracts.int_bbe_dut
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.gm_wdata_next g_integration.g_int_exec.g_contracts.int_gmwdata_gold

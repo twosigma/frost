@@ -82,7 +82,9 @@ pairs: `dot_i16_wrap_n64` at VLEN 128; `dot_i32_n64`, `dot_i32_vwmul_n64`,
 `dot_f32_fma_n64`, `sum_i32_n64`, `max_i32_n64` and `gemv_f32_8x64` at
 VLEN 256; and `dot_i32_n64`, `dot_i32_vwmul_n64`, `dot_i32_vwmacc_n64`,
 `dot_f64_fma_n64`, `sum_i32_n64`, `max_i32_n64` and `stride2_i32_n64` at
-VLEN 512. That left 34 entries (`17/11/6` by VLEN). Widening `sum_v` and
+VLEN 512. Widening the integer reduction pipeline to 128/256 bits with SEW
+early exit further accelerates `sum_i32_n64` and `max_i32_n64`.
+That left 34 entries (`17/11/6` by VLEN). Widening `sum_v` and
 `max_v` to dual 32-word e32/m8 strips, `stride_v` to e32/m8 (disjoint
 register groups at VLEN 128), and `mac_i16_v` to a single e16/m8 strip,
 together with an aligned 256-byte prefix in `set_v` and store-before-load

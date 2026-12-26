@@ -42,11 +42,19 @@
 //   VRF-timing contracts on fp_sched_changed).
 // - u_int_exec: discharged at its 10-output executor boundary (STREAM_ISSUE=0)
 //   by int_exec{128,256,512}_prove (which discharges u_mask via
-//   vec_mask_bit_equiv_v{128,256,512}_prove and proves i_rdata is never
-//   sampled before age 2). Note: vec_int_exec's SPLIT_ISSUE/STREAM_ISSUE=1
-//   streaming handoff mode is outside this SPLIT_ISSUE=0 engine equivalence
-//   proof (vec_engine.sv itself is unchanged; vec_crypto_bypass covers streamed
-//   crypto pairs).
+//   vec_mask_bit_equiv_v{128,256,512}_prove, discharges the u_red.o_acc
+//   reduction result cut via vec_int_red_equiv_{gold,dut}{128,256,512}_prove,
+//   proves i_rdata is never sampled before age 2, proves cycle-by-cycle
+//   equality of all 10 outputs on all non-reduction integer operations, and
+//   verifies wide reduction transaction control, addressing, ownership,
+//   writeback qualifiers, and local vec_red_unit arithmetic).
+//   Because eng_int_done and the other abstracted boundary outputs are
+//   unconstrained symbolic signals, engine*_prove verifies vec_engine's VRF
+//   routing, mutual exclusion, and writeback forwarding around u_int_exec for
+//   any common symbolic completion latency. Note: vec_int_exec's SPLIT_ISSUE /
+//   STREAM_ISSUE=1 streaming handoff mode is outside this SPLIT_ISSUE=0
+//   engine equivalence proof (vec_engine.sv logic is unchanged;
+//   vec_crypto_bypass covers streamed crypto pairs).
 // - u_crypto_exec: discharged at its 8-output executor boundary by
 //   crypto_exec{128,256,512}_prove (which discharges u_aes via
 //   vec_aes_group_equiv and u_ghash/u_clmul+delay via

@@ -2108,12 +2108,13 @@ for one mask bit per launch on scans, iota and ID. Packed logic still writes
 from both snapshots, using the `vs2` snapshot for both operands when both mask
 sources name one register. The vector unit handles scalar count and first
 separately.
-`vec_red_unit` runs the integer reductions and the widening sums the same way,
-one 64-bit word of elements per step: per-node active flags skip inactive
-elements without widening them to 64-bit identities, lower tree levels carry
-narrowed element widths while sharing one comparator across minimum and maximum
-forms, and a three-level pipelined tree reduces each word before it meets the
-running value.
+`vec_red_unit` runs the integer reductions and the widening sums,
+parameterized over `LANES` 64-bit words per step (`LANES` in `{1, 2, 4}`):
+per-node active flags skip inactive elements without widening them to 64-bit
+identities, lower tree levels carry narrowed element widths while sharing one
+comparator across minimum and maximum forms, and a pipelined tree reduces each
+beat before it meets the running value, exiting early for wider SEWs when
+`LANES` is 2 or 4.
 `vec_xbar` moves bytes within one element group: a crossbar whose output byte
 takes any input byte or zero, for the gathers, slides and compress that the
 sequencer turns into byte indices, and a rotator for slides by whole bytes and
@@ -2221,8 +2222,9 @@ index of the wide group. No extra register file port is needed.
 `vec_int_exec` streams single-width and widening integer multiply,
 multiply-accumulate and packed dots through one shared 64-bit multiply lane in pipelined 64-bit
 beats (skipping register groups and upper beats outside `vstart..vl`), streams
-integer and widening-sum reductions one 64-bit lane per cycle through the
-pipelined reduction tree, runs the mask logical instructions (`vmand.mm`
+integer and widening-sum reductions up to four 64-bit lanes per cycle (128 bits
+at VLEN 128, 256 bits at VLEN 256/512) through the pipelined reduction tree,
+runs the mask logical instructions (`vmand.mm`
 through `vmxnor.mm` and their `vmmv`, `vmclr`, `vmset` and `vmnot` aliases) on
 64 packed mask bits per beat, and executes one element at a time for divide,
 carry and borrow, extension, fixed point,

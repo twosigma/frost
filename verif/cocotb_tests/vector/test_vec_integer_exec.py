@@ -576,7 +576,7 @@ async def continuous_integer_beats(dut: Any) -> None:
             if wide and sew == 64:
                 continue
             per_reg = vlen // sew
-            per_beat = 64 // sew
+            per_beat = (min(vlen, 256) if red else 64) // sew
             size = sew // 8 * (2 if wide else 1)
             for code in (5, 6, 7, 0, 1, 2, 3):
                 lm = 2 ** (code if code < 4 else code - 8)

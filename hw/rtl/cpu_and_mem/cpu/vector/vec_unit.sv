@@ -908,10 +908,10 @@ module vec_unit #(
   // Reserve the destinations of every draining stream through the edge
   // that writes its last beat. Starting at the last VRF address, multiply
   // takes two read stages, seven product registers and the write register,
-  // reduction writes at +9, nonsplit crypto writes at +8 (tail_wr_q[2..9]),
-  // and VLEN=128 split SHA-512 writes its high half at +10 (tail_wr_q[0..9]).
-  // A new stream can replace the current read reservation immediately because
-  // the VRF samples pre-edge contents.
+  // reductions take at most nine cycles (varying by SEW), nonsplit crypto
+  // writes at +8 (tail_wr_q[2..9]), and VLEN=128 split SHA-512 writes its
+  // high half at +10 (tail_wr_q[0..9]). A new stream can replace the current
+  // read reservation immediately because the VRF samples pre-edge contents.
   logic [31:0] tail_wr_q[MulDrain], tail_wr;
   logic stream_read_done, crypto_read_done, crypto_owner_split;
   assign stream_read_done   = active_stream_q.valid && eng_int_final_read;
@@ -956,8 +956,10 @@ module vec_unit #(
   // Keep the mask comparison independent of late FP readiness. Only
   // the final veto depends on this head actually leaving the queue.
   (* keep = "true" *) wire stream_compatible;
-  // A single-beat reduction directly after a product would return on
-  // the same edge. Keep that transition on the final-write path.
+  // Keep single-64-bit-beat reductions directly after a product on the
+  // final-write path (conservative veto using 64-bit single-beat geometry;
+  // vec_int_exec's PRE interlock enforces exact spacing across wide beats
+  // and variable SEW reduction latencies).
   assign stream_compatible = count_q != 0 &&
         active_stream_q.valid && next_stream.valid &&
         !(active_stream_q.mul && !next_stream.mul && next_stream.single) &&

@@ -31,7 +31,8 @@
   used) has a pending write in the pipeline.
 
   vec_int_exec executes integer multiply/MAC (one shared 64-bit lane per
-  pipelined beat), reductions (pipelined 64-bit lane per cycle), packed mask
+  pipelined beat), reductions (pipelined 128-bit lane at VLEN 128 or 256-bit
+  lane at VLEN 256/512 with SEW-aware early exit), packed mask
   logic (64 mask bits per cycle), and fixed-point, extension, divide, mask-scan
   and permutation operations. vec_fp_exec
   sequences FP16/32/64 arithmetic, conversions and reductions. vec_crypto_exec

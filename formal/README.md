@@ -5291,17 +5291,37 @@ precondition checks: `u_fp_exec` (`caller{128,256,512}_r1_prove`, matching
 `o_raddr` equality whenever `!o_idle`, and driving independent `i_rdata`
 during `PRE`, `PRE2`, and non-prepared `IDLE`), `u_int_exec`
 (`int_exec{128,256,512}_prove`, `STREAM_ISSUE=0`, 600-second allowance,
-`vec_int_exec_lockstep.svh`, discharging `u_mask` via
-`vec_mask_bit_equiv`), `u_crypto_exec` (`crypto_exec{128,256,512}_prove`,
+`vec_int_exec_lockstep.svh`, discharging `u_mask` via `vec_mask_bit_equiv` and
+discharging the shared `u_red.o_acc` reduction result cut via
+`vec_int_red_equiv`: retains exact cycle-by-cycle lockstep equality on all
+non-reduction integer operations, repairs the separate 8-bit `mul_act_in`
+product activity cut, and verifies integer reduction transaction control,
+addressing, byte enables, destination tags, and local `vec_red_unit`
+arithmetic; `vec_int_red_equiv` [`{gold,dut}{128,256,512}_prove` and
+`v{128,256,512}_cover`, 600-second allowance, `vec_int_red_equiv_formal.sv`]
+keeps `gold.u_red`, `dut.u_red`, `gold.o_wdata`, and `dut.o_wdata` completely
+concrete and uncut over the same legal integer reduction input domain and a
+common immutable architectural VRF snapshot indexed by 2-cycle registered
+`o_raddr`, independently tracks the seed, active elements, per-stage tree
+reductions, selected early-exit stage, running accumulator, and truncated
+result through both pipelines, verifies `mask0_q` and `VLEN=512` saved high-half
+`regs_q[0]` integrity under noise injection, proves universal width-widening
+lemmas and associative combination over the identical active elements, and
+relates uncut registered `o_wdata` / `u_red.o_acc` and enabled destination
+bytes directly to that independent RVV 1.0 reference at actual return),
+`u_crypto_exec` (`crypto_exec{128,256,512}_prove`,
 600-second allowance, `vec_crypto_exec_lockstep.svh`, discharging `u_aes` /
 `g_aes_hi.u_aes_hi`, `u_ghash` / `g_ghash_hi.u_ghash_hi`, and `u_sha` via
 `vec_aes_group_equiv`, `vec_ghash_karatsuba_equiv`, and
 `vec_sha2_dual32_equiv`), and `gen_lanes[*].u_lane`
 (`vec_int_lane_opt_equiv`). Both standalone executor proofs drive
 independent `i_rdata` before age 2 to prove registered VRF data is never
-sampled early. Unreachable compare-mask accumulator `mres_q` takes
+sampled early. Because `engine*_prove` leaves the abstracted `u_int_exec`
+completion schedule symbolic on a shared done strobe, it verifies
+`vec_engine`'s VRF routing, mutual exclusion, and writeback forwarding for any
+common symbolic completion latency. Unreachable compare-mask accumulator `mres_q` takes
 independent unconstrained inputs on gold and DUT. Production instantiates
-`vec_engine` with `SPLIT_ISSUE=1`; `vec_engine.sv` itself is unchanged,
+`vec_engine` with `SPLIT_ISSUE=1`; `vec_engine.sv` logic is unchanged,
 `caller*_r1_prove` matches the production FP parameters, `vec_crypto_bypass`
 covers streamed crypto pairs through the production queue, and
 `vec_int_exec`'s `STREAM_ISSUE=1` streaming mode is outside this formal
@@ -5337,6 +5357,7 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_fp_estimate_multi_equiv` — Four-stage pipelined vec_fp_estimate_multi IEEE-754/RVV equivalence, o_fmt pipeline and ready contract.
 - `vec_int_lane_opt_equiv` — All three integer lane output ports after fill, including default rotate and narrow packing.
 - `vec_mask_bit_equiv` — One-bit scans, iota and ID versus the general SEW64 mask unit, including reseed and full length.
+- `vec_int_red_equiv` — Concrete wide integer reduction equivalence versus gold over a common VRF snapshot, including early exit and VLEN 512 halves.
 - `vec_aes_group_equiv` — AES substitution, schedule, column transforms and four-stage ownership for every round encoding.
 - `vec_ghash_karatsuba_equiv` — Full carry-less products, Karatsuba before folding and both four- and five-stage return streams.
 - `vec_sha2_dual32_equiv` — Dual-128b packed SHA-256 carry-cut arithmetic and SHA-512 equivalence across both input-register modes.
