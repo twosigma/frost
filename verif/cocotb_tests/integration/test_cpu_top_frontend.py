@@ -832,17 +832,15 @@ async def _interrupt_at_cold_call(dut: Any, *, defer_jal: bool) -> None:
     outer, d2 = s.boot + 0x100, s.boot + 0x200
     callee, handler = s.boot + 0x280, s.boot + 0x300
     ret = enc_i_jalr(0, 1, 0)
-    divu = (
-        (1 << 25) | (22 << 20) | (21 << 15) | (5 << 12) | (23 << 7) | 0x33
-    )  # divu s7, s5, s6
+    blocker = 0x600  # Independent BRAM doubleword.
 
     main_code = [
         0x0000_0297,  # auipc t0, 0
         addi(6, 5, handler - s.boot),
         csr(0, 6, 0x305),  # csrw mtvec, t1
         enc_lui(12, s.device_base >> 12),
-        addi(21, 0, 100),  # s5 = 100
-        addi(22, 0, 3),  # s6 = 3
+        NOP,
+        NOP,  # Keep the outer link at the next cache line.
         addi(10, 0, 0),
         enc_j(1, outer - (s.boot + 28)),  # jal ra, outer (depth 1)
         store(10, 12, 0x18, 3),
@@ -852,11 +850,10 @@ async def _interrupt_at_cold_call(dut: Any, *, defer_jal: bool) -> None:
     s.program(main_code)
 
     device = s.device_base + 8
-    # outer: warm d2's return on trip 1 (s3=1), enable MTIP, then run trip 2
-    # (s3=0) where DIVU holds ROB pressure while lbu + beqz + cold JAL +
-    # wrong-path beqz align the cold call with MTIP release. Both BEQZ
-    # targets are the next instruction, so either direction of the older
-    # branch reaches the same JAL and its return follows the same path.
+    # Warm d2's return on trip 1 (s3=1), enable MTIP, then run trip 2
+    # (s3=0) with the older load held until the cold JAL launches.
+    # Both branches target the next instruction, so either direction
+    # of the older branch reaches the same JAL.
     outer_prefix = [
         addi(18, 1, 0),  # mv s2, ra
         addi(19, 0, 1),  # s3 = 1 (warm-up d2 ret)
@@ -865,35 +862,33 @@ async def _interrupt_at_cold_call(dut: Any, *, defer_jal: bool) -> None:
         csr(0, 6, 0x304),  # csrw mie, MTIE
         addi(6, 0, 0x8),
         csr(0, 6, 0x300),  # csrw mstatus, MIE
-        addi(19, 0, 0),  # s3 = 0 (run slow DIVU in d2)
+        addi(19, 0, 0),  # s3 = 0 (load in d2)
         enc_j(1, d2 - (outer + 32)),  # call d2
-        NOP,  # align {lbu, beqz} to an 8-byte window (+40,+44) and {jal, beqz} to (+48,+52)
+        NOP,  # align {lbu, beqz} and {jal, lbu} to 8-byte windows
         load(13, 12, 8, 4),  # lbu a3, 8(a2): device read
         enc_b(0, 13, 0, 4),  # beqz a3
     ]
     jal_pc = outer + 4 * len(outer_prefix)
     outer_suffix = [
         enc_j(1, callee - jal_pc),  # cold JAL call
-        enc_b(0, 13, 0, 4),  # wrong-path branch
+        # Give the younger branch its own Device read. It cannot take
+        # the recovery port from the call when the older byte arrives.
+        load(14, 12, 0, 4),  # lbu a4, 0(a2)
+        enc_b(0, 14, 1, 4),  # bnez a4
         addi(10, 10, 2),
         addi(1, 18, 0),  # mv ra, s2
         ret,
     ]
     s.program(outer_prefix + outer_suffix, outer)
 
-    # d2: on warm-up (s3=1) skip DIVU and train fast BTB on ret; on trip 2
-    # (s3=0) execute slow DIVU instructions before returning to outer.
+    # Warm the return prediction on trip 1. On trip 2 the return holds
+    # checkpoint zero while the branch and call allocate other slots.
     s.program(
         [
             enc_b(0, 19, 1, 28),  # bnez s3, d2 + 28 (ret)
             *([NOP] * 4),
-            divu,
-            (1 << 25)
-            | (22 << 20)
-            | (23 << 15)
-            | (5 << 12)
-            | (23 << 7)
-            | 0x33,  # divu s7, s7, s6
+            load(23, 0, blocker, 3),
+            NOP,
             ret,
         ],
         d2,
@@ -905,18 +900,19 @@ async def _interrupt_at_cold_call(dut: Any, *, defer_jal: bool) -> None:
     front = cpu.if_stage_inst
     recovery = cpu.early_misprediction_recovery_inst
     trap = cpu.trap_unit_inst
-    irq_raised = held = saw_early = False
+    launched = irq_raised = held = saw_early = False
     trap_cycle: int | None = None
     ras_after_trap: tuple[int, int] | None = None
 
     def observe() -> None:
-        nonlocal irq_raised, held, saw_early, trap_cycle, ras_after_trap
+        nonlocal launched, irq_raised, held, saw_early, trap_cycle, ras_after_trap
         if trap_cycle is None:
             if (
                 int(recovery.i_jal_launch.value)
                 and int(recovery.i_jal_pc.value) == jal_pc
             ):
                 assert int(recovery.i_checkpoint_unresolved.value)
+                launched = True
                 if defer_jal:
                     recovery.jal_q_valid.value = Force(0)
                     held = True
@@ -1013,11 +1009,22 @@ async def _interrupt_at_cold_call(dut: Any, *, defer_jal: bool) -> None:
     s.before_edge = observe
     try:
         if defer_jal:
-            # A mispredicted younger BEQZ would take the recovery port
-            # on the very edge where we need the raw JAL commit miss.
+            # Keep the fall-through path and its checkpoints in the ROB.
             front.dir_taken_f0.value = Force(0)
             front.f1_tage_cov.value = Force(0)
-        assert await s.until_write(s.device_base + 0x18) == 19
+        # Release the older load on launch in both paths. Waiting for
+        # recovery here would block the commit miss we want to exercise.
+        deadline = s.cycle + 20000
+        reply = None
+        while s.cycle < deadline and not (launched and reply):
+            await s.step()
+            if s.accepted_read and s.accepted_read[0] == blocker:
+                assert reply is None
+                reply = s.reads.pop()
+                assert reply[1] == s.accepted_read[1]
+        assert launched and reply, (launched, reply, s.transactions[-10:])
+        s.reads.append(reply)
+        assert await s.until_write(s.device_base + 0x18, deadline - s.cycle) == 19
     finally:
         if defer_jal:
             front.dir_taken_f0.value = Release()
@@ -1026,6 +1033,12 @@ async def _interrupt_at_cold_call(dut: Any, *, defer_jal: bool) -> None:
             recovery.jal_q_valid.value = Release()
         dut.i_interrupts.value = 0
     assert trap_cycle is not None, "did not observe MTIP at the cold JAL"
+    younger_reads = [
+        n
+        for n, op, addr, *_ in s.transactions
+        if op == "read" and addr == s.device_base
+    ]
+    assert len(younger_reads) == 1 and younger_reads[0] > trap_cycle, younger_reads
     assert ras_after_trap == (1, outer_link), (
         f"RAS after MTIP={ras_after_trap}, expected (1, {outer_link:#x})"
     )
