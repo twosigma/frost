@@ -1,0 +1,5 @@
+{
+  "local-admit-stale-clear": {
+    "description": "One pinned-container pytest invocation of stale_clear, including both the ordered-load register conflict and the default early-load address conflict. Both 85-frame checks produced p_selected_owner_clear failures and VCDs. Seconds include pytest startup. The container cgroup reports memory.peak in bytes."
+  }
+}

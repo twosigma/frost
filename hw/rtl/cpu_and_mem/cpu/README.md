@@ -1659,8 +1659,10 @@ instruction for `mstatus.FS` (Off makes it illegal, at ID and again at
 allocation). FROST traps on reserved `frm` for dynamic rounding, including
 sum reductions, square root and reciprocal estimate, even with no active
 elements. Moves, slides, merge, min/max, sign, compares, class, reciprocal
-square-root estimate, fixed RTZ/ROD and exact widening conversions ignore
-`frm`. A `VARITH_F` instruction obtains its f-register operand
+square-root estimate, fixed RTZ/ROD and exact widening conversions other
+than BF16 ignore `frm`. BF16 widening (`vfwcvtbf16.f.f.v`, subcode 13) is
+exact. The specification reserves its use with an invalid `frm`, and FROST
+traps in that case. A `VARITH_F` instruction obtains its f-register operand
 through FP_RS, including ordinary producer dependencies and flush handling. The
 pipelined fast scalar FP path in `fp_shim` returns the raw scalar bits on CDB
 slot 6 with zero flags; retirement carries
