@@ -4001,7 +4001,7 @@ jobs:
         if: matrix.group == 'dependencies'
         uses: ./.github/actions/submodules
         with:
-          paths: sw/apps/coremark_pro/coremark-pro sw/apps/arch_test/riscv-arch-test
+          paths: sw/apps/coremark/coremark sw/apps/coremark_pro/coremark-pro sw/apps/arch_test/riscv-arch-test
       - name: Load Docker image
         timeout-minutes: 12
         uses: ./.github/actions/load-image
