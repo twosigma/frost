@@ -1330,6 +1330,11 @@ def build_linux_firmware(repo: Path) -> None:
         raise LinuxEnvironmentError(f"{ENV_NOT_READY}: dtc is not on PATH")
     if os.environ.get("FROST_LINUX_PREBUILT") == "1":
         return
+    if not (repo / "linux/buildroot/Makefile").is_file():
+        raise LinuxEnvironmentError(
+            f"{ENV_NOT_READY}: buildroot submodule not initialized. "
+            "Run: git submodule update --init linux/buildroot"
+        )
     print("Building or reusing the Linux test userspace and firmware", flush=True)
     firmware = (repo / "linux/build-mmu/images/fw_jump.bin").resolve()
     result = subprocess.run(

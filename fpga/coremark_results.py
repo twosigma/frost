@@ -99,9 +99,10 @@ def _check_flags(variant: str, flags: str, extra: list[str]) -> None:
     plain = mode in ("o3", "o3-rvc")
     arch = "-march=rv64imafdc_" if mode == "o3-rvc" else "-march=rv64imafd_"
     args = shlex.split(flags)
+    combined = args + extra
     targets = [arg for arg in args if arg.startswith("-march=")]
     # The reporting line lists the extra options last. GCC uses the last -O.
-    optimizations = [arg for arg in args + extra if arg.startswith("-O")]
+    optimizations = [arg for arg in combined if arg.startswith("-O")]
     if (
         "-O3" not in args
         or optimizations[-1] != "-O3"
@@ -112,21 +113,72 @@ def _check_flags(variant: str, flags: str, extra: list[str]) -> None:
         or any(arg.startswith("-march=") for arg in extra)
         or (variant.startswith("linux-") and "-static" not in args)
         or ("-fbranch-probabilities" in args) != (mode == "pgo")
-        or "-flto" in args
+        or (mode != "pgo" and "-fbranch-probabilities" in extra)
+        or any(arg == "-flto" or arg.startswith("-flto=") for arg in combined)
         or ("-mtune=generic-ooo" in args) != (not plain)
         or ("-funroll-loops" in args) != (not plain)
     ):
         raise ValueError(f"compiler flags disagree with {variant}")
     if plain and any(
-        arg.startswith(("-mtune", "--param", "-fira-", "-fselective-", "-fprofile-"))
-        for arg in args
+        arg in ("-funroll-loops", "-fbranch-probabilities")
+        or arg.startswith(("-mtune", "--param", "-fira-", "-fselective-", "-fprofile-"))
+        for arg in combined
     ):
         raise ValueError("unexpected tuning in plain -O3")
     aliasing = [
-        arg for arg in args if arg in ("-fstrict-aliasing", "-fno-strict-aliasing")
+        arg for arg in combined if arg in ("-fstrict-aliasing", "-fno-strict-aliasing")
     ]
     if aliasing and aliasing[-1] != "-fstrict-aliasing":
         raise ValueError("strict aliasing disabled")
+
+
+def _compiler_options(flags: str) -> list[str]:
+    """Split build options, joining defines and omitting include paths and scripts."""
+    options = []
+    args = iter(shlex.split(flags))
+    for arg in args:
+        if arg in ("-I", "-T"):
+            if not next(args, None):
+                raise ValueError(f"missing path after {arg}")
+        elif arg == "-D":
+            define = next(args, None)
+            if not define:
+                raise ValueError("missing define after -D")
+            options.append(f"-D{define}")
+        elif not arg.startswith(("-I", "-T")):
+            options.append(arg)
+    return options
+
+
+def _check_defines(
+    variant: str, dataset: str, iterations: int, options: list[str]
+) -> None:
+    """Reject compiler defines that contradict the measurement metadata."""
+    place = variant.split("-", 1)[0]
+    run_selector = f"-D{dataset.upper()}_RUN"
+    seed_selectors: dict[str, str] = {}
+    for arg in options:
+        name, equal, value = arg.partition("=")
+        if not equal:
+            value = "1"
+        if name == "-DITERATIONS":
+            allowed = {str(iterations)}
+            if place != "linux":
+                allowed.add("0")
+            if value not in allowed:
+                raise ValueError(f"compiler iteration count disagrees with {variant}")
+        if name == "-DMEM_METHOD" and value != "MEM_STACK":
+            raise ValueError(f"compiler memory method disagrees with {variant}")
+        if name in ("-DPERFORMANCE_RUN", "-DVALIDATION_RUN"):
+            if value != "0" and (name != run_selector or value != "1"):
+                raise ValueError(f"compiler run selector disagrees with {dataset}")
+            seed_selectors[name] = value
+        if name == "-DCOREMARK_SV39" and place != "sv39":
+            raise ValueError(f"compiler options enable Sv39 on {variant}")
+        if name == "-DMULTITHREAD" and value != "1":
+            raise ValueError(f"compiler thread count disagrees with {variant}")
+    if place != "linux" and seed_selectors and seed_selectors.get(run_selector) != "1":
+        raise ValueError(f"missing active compiler run selector for {dataset}")
 
 
 def _image_names(variant: str) -> tuple[str, ...]:
@@ -201,15 +253,7 @@ class Measurement:
         """Read one line of build options, omitting include paths and linker scripts."""
         if self.extra_flags.splitlines() != [self.extra_flags]:
             raise ValueError("expected one line of extra compiler flags")
-        options = []
-        extra = iter(shlex.split(self.extra_flags))
-        for arg in extra:
-            if arg in ("-I", "-T"):
-                if not next(extra, None):
-                    raise ValueError(f"missing path after {arg}")
-            elif not arg.startswith(("-I", "-T")):
-                options.append(arg)
-        return options
+        return _compiler_options(self.extra_flags)
 
     def check(self, cpu_mhz: float) -> None:
         """Fail closed on invalid or internally inconsistent evidence."""
@@ -218,13 +262,22 @@ class Measurement:
         if (
             not self.compiler
             or not self.extra_flags
+            or self.compiler.splitlines() != [self.compiler]
+            or self.flags.splitlines() != [self.flags]
             or set(self.sha256) != set(_image_names(self.variant))
             or not all(
                 re.fullmatch("[0-9a-f]{64}", digest) for digest in self.sha256.values()
             )
         ):
             raise ValueError("missing CoreMark build identity")
-        _check_flags(self.variant, self.flags, self.extra_options())
+        extra = self.extra_options()
+        _check_flags(self.variant, self.flags, extra)
+        _check_defines(
+            self.variant,
+            self.dataset,
+            self.iterations,
+            _compiler_options(self.flags) + extra,
+        )
         if (
             self.crc_valid is not True
             or tuple(self.crcs) != CRCS[self.dataset]
