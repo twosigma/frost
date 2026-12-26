@@ -25,7 +25,7 @@ cryptography suites and the draft `Zvdot4a8i` integer dot products (formerly
 
 Misaligned loads and stores in cached memory run in hardware. The core
 implements the `Zicbom`, `Zicbop` and `Zicboz` cache-block extensions, scalar
-`Zfh`, `Zbc`, `Zbkb` and `Zbkc`, AIA (`Smaia`, `Ssaia`), state enables,
+`Zfh`, `Zbc`, `Zbkb`, `Zbkc` and `Zbkx`, AIA (`Smaia`, `Ssaia`), state enables,
 `Sscofpmf`, pointer masking (`Ssnpm`, `Supm`), `Svpbmt` (with the VCU118's
 uncached DDR alias above 4 GiB) and `Svvptc`. BF16 (`Zfbfmin`, and on vector
 builds `Zvfbfmin` and `Zvfbfwma`) is on by default, with `=0` build opt-outs.
@@ -53,9 +53,38 @@ and reuses passing simulation and proof results whose inputs are unchanged.
   described under
   [RVA23 profile and the vector extension](#rva23-profile-and-the-vector-extension).
 
+### Vector unit for language-model inference
+
+Inference with quantized weights sets the order of the next vector work. Until
+RVY is integrated, these steps leave the caches, MMU and load-store path as they
+are. Keep matrix tiles in the vector registers and use the existing vector
+load/store path for all tile loads and stores.
+
+1. Measure first. For `Q4_0` and `Q8_0` at VLEN 256 and 512, report useful 8-bit
+   integer multiply-accumulates per cycle next to
+   [tokens per second](#cpu-integrated-ai-isa).
+2. Give VLEN 512 the same support as VLEN 256. Only VLEN 256 can read ahead to
+   the next group of registers during eligible floating-point and BF16
+   operations, or run selected floating-point instructions alongside packed dot
+   products. Extend those features to VLEN 512, close the gaps in its tests,
+   proofs and boot images, and include it in the design of `Zvvm`.
+3. Let the integer multiply lanes grow with VLEN. The same four lanes serve
+   VLEN 256 and 512 today. Try eight for VLEN 512.
+4. [Model two memory channels](#memory-system) with 16 to 48 outstanding reads.
+   Any hardware changes for a second memory channel must wait until RVY is
+   integrated.
+5. Add a build parameter for two or four floating-point lanes on each board. The
+   VCU118 is tight on space.
+6. Start with `Zvvi4i32mm` for four-bit weights, ahead of the other `Zvvm`
+   instructions.
+
+If the measurements support it, a second dot-product pipeline and a larger
+multiply array for `Zvvm` come next. Both would read from and write to the
+vector registers.
+
 ### ISA alignment
 
-- Add conformance tests for `Zvdot4a8i` (draft 0.7, formerly `Zvqdotq`).
+- Extend the conformance tests for `Zvdot4a8i` (draft 0.7).
 - Add the Integrated Matrix Extension (IME),
   [`Zvvm` 0.9.0](https://github.com/riscv/integrated-matrix-extension/tree/v0.9.0):
   the `Zvvi4i32mm`, `Zvvi8i32mm`, `Zvvi16i32mm` and `Zvvbf16fp32mm` matrix
@@ -153,10 +182,11 @@ takes physical addresses outside the PMA map (on the VCU118, a 33rd address
 bit). An internal uncached attribute that keeps the real address would remove
 the alias and that cost; it is deferred.
 
-Cached vector reads train the L2 stream prefetcher. Improve the vector memory
-path with paired 64-byte transfers within one authorized command, full-line
-store allocation without fetching old data, and a filter at the home that skips
-L1D read probes on a proved absence (by default the L1D's own
+Cached vector reads train the L2 stream prefetcher. Once RVY is integrated,
+improve the vector memory path with paired 64-byte transfers within one
+authorized command, full-line store allocation without fetching old data, and a
+filter at the home that skips L1D read probes on a proved absence (by default
+the L1D's own
 [probe page filter](hw/rtl/lib/cache/README.md#probe-page-filter) already
 answers eligible probes for absent pages without an array lookup).
 Keep the 32-byte fallback and preserve ordering and partial faults in paired
@@ -176,10 +206,10 @@ or beat cycles by total lane or beat capacity over the full loop window
 (per-cycle capacity times loop cycles). Include inter-group serialization
 and final drain stalls in the window.
 
-Widen the integer datapath, pipeline admission for auxiliary integer and
-cryptographic operations that wait for an idle engine, and serve vector
-hits from the local L1D with continuous sector delivery and the same
-ownership and invalidation checks as other coherent requests.
+Widen the integer datapath and pipeline admission for auxiliary integer and
+cryptographic operations that wait for an idle engine. Once RVY is integrated,
+serve vector hits from the local L1D with continuous sector delivery and the
+same ownership and invalidation checks as other coherent requests.
 Narrow LMUL-wide dependency reservations to the referenced register for
 single-register mask and selector operands. Include the `vcompress.vm`
 selector, `vs1` and `vs2` of mask-logical instructions, `vs2` of `viota.m`
@@ -188,9 +218,9 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
 ### CPU-integrated AI ISA
 
 1. **Saturate the existing RVV execution and memory path.** Finish the RVV
-   pipeline improvements and vector memory work on prefetch, sector
-   coalescing, full-line vector stores and coherent L1D hits to sustain high
-   lane and memory-beat utilization. Alongside `vec_perf_bench`, profile
+   pipeline improvements to sustain high lane utilization. Vector memory work
+   on prefetch, sector coalescing, full-line vector stores and coherent L1D
+   hits follows once RVY is integrated. Alongside `vec_perf_bench`, profile
    `llama.cpp`/`ggml` with `stories15m` and one worker on physical hardware
    running Linux. Measure compute utilization, DDR traffic and sustained
    DDR bandwidth to distinguish compute limits from bandwidth limits.
@@ -210,18 +240,22 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
 3. **Balance single-core vector width against scalar SMP scaling.** Use
    measured sustained DDR bandwidth to compare a wider single-core vector
    engine with the scalar throughput gained from additional harts before
-   prioritizing SMP for AI workloads. Evaluate wider execution datapaths
-   and memory beats, `VLEN=512`, and the [IME](#isa-alignment) tile loads,
-   stores and multiply-accumulates. Keep tiles in the architectural vector
-   register file and reuse the vector multipliers and memory path. Compare
-   inference throughput per unit area to balance scalar, vector/matrix and
-   memory resources.
+   prioritizing SMP for AI workloads. Evaluate wider execution paths, VLEN 512
+   and the [IME](#isa-alignment) multiply-accumulates. Develop and evaluate tile
+   loads and stores on the existing vector load/store path. This work can proceed
+   before RVY integration if the path stays unchanged. Wait until RVY is
+   integrated to evaluate wider memory transfers in hardware. Keep tiles in the
+   architectural vector register file and reuse the vector multipliers and memory
+   path. Compare inference throughput per unit area to balance scalar,
+   vector/matrix and memory resources.
 
 ## Memory system
 
 Use the [performance model](perf-modeling/README.md) to size outstanding
-reads for a second memory channel, starting with a sweep up to 16 reads in
-flight. Verify the sizing on the hierarchy that will use it.
+reads for a second memory channel. Sweep from 16 to 48 reads in flight with two
+channels. This is a modeling step. Wait until RVY is integrated before making any
+hardware changes for a second channel. If the channel is added, verify the sizing
+on the memory system that will use it.
 
 Alongside [Linux hit-path and streaming-load work](#linux-performance), fill
 or install both 32-byte sectors of a 64-byte line at once on the private path.

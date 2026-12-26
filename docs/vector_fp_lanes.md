@@ -1,10 +1,9 @@
 # Vector floating-point lane expansion
 
 Design checkpoint based on `60f01300b22d0d765a7c31e78ba6da857feb6cdb`.
-The original design below records the planned expansion. The two-lane stage is
-complete. Wider execution and an unordered reduction tree are deferred after
-the measured gains from two lanes; they have not been implemented. The results
-and follow-up priorities are recorded after the design.
+This note records the original design and the results of the two-lane
+implementation. At that point the wider design and the unordered reduction tree
+were deferred.
 
 ## Data movement
 
@@ -107,9 +106,10 @@ admission/service and sequential reduction chains account for more time than
 element launch width. Full beat expansion remains deferred; the committed RTL
 retains two lanes.
 
-## Next implementation sequence
+## Later work
 
-The [shared-arithmetic and overlap design](vector_fp_next.md) supersedes the
-stop-at-profile status: replace the F/D cores first, then overlap independent
-FP instruction contexts after the arithmetic checkpoint passes. Two lanes are
-retained throughout; further lane replication remains deferred.
+The [shared arithmetic and instruction overlap work](vector_fp_next.md) kept two
+lanes. The
+[inference roadmap](../ROADMAP.md#vector-unit-for-language-model-inference)
+calls for a choice of two or four floating-point lanes on each board. The full
+eight-element design remains a separate proposal.
