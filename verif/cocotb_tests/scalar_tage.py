@@ -43,6 +43,23 @@ USE_ALT_IDX_MASK = USE_ALT_ENTRIES - 1
 USE_ALT_MAX = (1 << (USE_ALT_BITS - 1)) - 1
 USE_ALT_MIN = -(1 << (USE_ALT_BITS - 1))
 
+LOOP_SET_BITS = 4
+LOOP_TAG_BITS = 9
+LOOP_ITER_BITS = 10
+LOOP_CONF_BITS = 3
+LOOP_CONF_THRESH = 2
+LOOP_MIN_TRIP = 4
+LOOP_BODY_MARGIN = 1
+LOOP_AGE_BITS = 2
+LOOP_ITER_MAX = (1 << LOOP_ITER_BITS) - 1
+LOOP_CONF_MAX = (1 << LOOP_CONF_BITS) - 1
+LOOP_AGE_MAX = (1 << LOOP_AGE_BITS) - 1
+LOOP_TAG_MASK = (1 << LOOP_TAG_BITS) - 1
+LOOP_ENTRY_BITS = (
+    5 + LOOP_TAG_BITS + 2 * LOOP_ITER_BITS + LOOP_CONF_BITS + LOOP_AGE_BITS + 1
+)
+LOOP_ENTRY_MASK = (1 << LOOP_ENTRY_BITS) - 1
+
 Lookup = dict[str, int | bool]
 
 
@@ -72,6 +89,88 @@ class Row(NamedTuple):
             (bits >> 2) & CTR_MAX,
             bits & USEFUL_MAX,
         )
+
+
+class LoopEntry(NamedTuple):
+    """One loop_predictor way entry, matching loop_entry_t bit-for-bit."""
+
+    valid: int
+    ready: int
+    ov_en: int
+    pred_taken: int
+    body_ok: int
+    tag: int
+    trip: int
+    cur: int
+    conf: int
+    age: int
+    direction: int
+
+    def pack(self) -> int:
+        """Return the 40-bit packed entry."""
+        return (
+            ((self.valid & 1) << 39)
+            | ((self.ready & 1) << 38)
+            | ((self.ov_en & 1) << 37)
+            | ((self.pred_taken & 1) << 36)
+            | ((self.body_ok & 1) << 35)
+            | ((self.tag & LOOP_TAG_MASK) << 26)
+            | ((self.trip & LOOP_ITER_MAX) << 16)
+            | ((self.cur & LOOP_ITER_MAX) << 6)
+            | ((self.conf & LOOP_CONF_MAX) << 3)
+            | ((self.age & LOOP_AGE_MAX) << 1)
+            | (self.direction & 1)
+        )
+
+    @classmethod
+    def unpack(cls, bits: int) -> "LoopEntry":
+        """Split 40 stored bits into fields."""
+        return cls(
+            valid=(bits >> 39) & 1,
+            ready=(bits >> 38) & 1,
+            ov_en=(bits >> 37) & 1,
+            pred_taken=(bits >> 36) & 1,
+            body_ok=(bits >> 35) & 1,
+            tag=(bits >> 26) & LOOP_TAG_MASK,
+            trip=(bits >> 16) & LOOP_ITER_MAX,
+            cur=(bits >> 6) & LOOP_ITER_MAX,
+            conf=(bits >> 3) & LOOP_CONF_MAX,
+            age=(bits >> 1) & LOOP_AGE_MAX,
+            direction=bits & 1,
+        )
+
+
+def loop_extract_set(i0: int, t0: int) -> int:
+    """Extract 4-bit history-free loop set index from TAGE Table 0 index and tag."""
+    s0 = ((i0 >> 0) ^ (i0 >> 1) ^ (t0 >> 1)) & 1
+    s1 = ((i0 >> 1) ^ (i0 >> 2) ^ (t0 >> 2)) & 1
+    s2 = ((i0 >> 2) ^ (i0 >> 3) ^ (t0 >> 3)) & 1
+    s3 = ((i0 >> 3) ^ (i0 >> 4) ^ (t0 >> 4)) & 1
+    return s0 | (s1 << 1) | (s2 << 2) | (s3 << 3)
+
+
+def loop_extract_tag(i0: int, t0: int) -> int:
+    """Extract 9-bit history-free loop tag from TAGE Table 0 index and tag."""
+    b0 = ((i0 >> 0) ^ (t0 >> 0)) & 1
+    b1 = ((i0 >> 4) ^ (i0 >> 5) ^ (t0 >> 5)) & 1
+    b2 = ((i0 >> 5) ^ (t0 >> 6)) & 1
+    b3 = (t0 >> 7) & 1
+    b4 = (t0 >> 8) & 1
+    b5 = (t0 >> 9) & 1
+    b6 = (i0 >> 6) & 1
+    b7 = (i0 >> 7) & 1
+    b8 = (i0 >> 8) & 1
+    return (
+        b0
+        | (b1 << 1)
+        | (b2 << 2)
+        | (b3 << 3)
+        | (b4 << 4)
+        | (b5 << 5)
+        | (b6 << 6)
+        | (b7 << 7)
+        | (b8 << 8)
+    )
 
 
 def fold(hist: int, width: int) -> int:
@@ -133,23 +232,41 @@ class ScalarTage:
         update_alt_on_weak: bool = True,
         use_alt_on_na: bool = True,
         read_use_alt: Callable[[int], int] | None = None,
+        loop_pred_en: bool = True,
+        read_loop_row: Callable[[int, int], int] | None = None,
     ) -> None:
         """Start with every row still to be read."""
         self.halfword_key = halfword_key
         self.alloc_max = alloc_max
         self.update_alt_on_weak = update_alt_on_weak
         self.use_alt_on_na = use_alt_on_na
+        self.loop_pred_en = loop_pred_en
         self._read_row = read_row
         self._read_use_alt = read_use_alt
+        self._read_loop_row = read_loop_row
         self.rows: dict[tuple[str, int, int, int], Row] = {}
         self.use_alt: dict[int, int] = {}
+        self.loop_sets: dict[tuple[int, int], tuple[LoopEntry, LoopEntry]] = {}
         self._landing: dict[tuple[int, int, int], Row] = {}
         # The tables the last training allocated entries in (shortest first),
         # and the shortest of them if any allocated.
         self.allocated_tables: tuple[int, ...] = ()
         self.allocated: int | None = None
-        # Whether the last lookup overrode a weak provider with alt_tagged_taken.
+        # Whether the last lookup overrode via use_alt_on_na or loop_predictor.
         self.last_used_alt: bool = False
+        self.last_used_loop: bool = False
+
+    def loop_row(self, bank: int, set_idx: int) -> tuple[LoopEntry, LoopEntry]:
+        """Return both ways of a loop-predictor set, reading on first use."""
+        key = (bank, set_idx)
+        if key not in self.loop_sets:
+            raw = (
+                0 if self._read_loop_row is None else self._read_loop_row(bank, set_idx)
+            )
+            w0 = LoopEntry.unpack(raw & LOOP_ENTRY_MASK)
+            w1 = LoopEntry.unpack((raw >> LOOP_ENTRY_BITS) & LOOP_ENTRY_MASK)
+            self.loop_sets[key] = (w0, w1)
+        return self.loop_sets[key]
 
     def use_alt_counter(self, idx: int) -> int:
         """Return signed use_alt_on_na counter in [-8, +7], reading on first use."""
@@ -199,7 +316,20 @@ class ScalarTage:
             and self.use_alt_counter(use_alt_idx) >= 0
         )
         self.last_used_alt = override and (alt_tagged_taken != raw_taken)
-        result["taken"] = alt_tagged_taken if override else raw_taken
+        tage_taken = alt_tagged_taken if override else raw_taken
+        self.last_used_loop = False
+        final_taken = tage_taken
+        if self.loop_pred_en and matches:
+            lset = loop_extract_set(int(result["index1"]), int(result["tag1"]))
+            ltag = loop_extract_tag(int(result["index1"]), int(result["tag1"]))
+            w0, w1 = self.loop_row(bank, lset)
+            h0 = bool(w0.valid) and bool(w0.ov_en) and w0.tag == ltag
+            h1 = bool(w1.valid) and bool(w1.ov_en) and w1.tag == ltag
+            if h0 or h1:
+                loop_tk = bool(w0.pred_taken if h0 else w1.pred_taken)
+                self.last_used_loop = loop_tk != tage_taken
+                final_taken = loop_tk
+        result["taken"] = final_taken
         result["alt_tagged"] = alt_tagged
         result["alt_tagged_taken"] = alt_tagged_taken
         return result
@@ -238,13 +368,140 @@ class ScalarTage:
                     CTR_WEAK_NOT_TAKEN,
                     CTR_WEAK_TAKEN,
                 )
+        if self.loop_pred_en:
+            lset = loop_extract_set(int(saved["index1"]), int(saved["tag1"]))
+            ltag = loop_extract_tag(int(saved["index1"]), int(saved["tag1"]))
+            w0, w1 = self.loop_row(bank, lset)
+            m0 = bool(w0.valid) and w0.tag == ltag
+            m1 = bool(w1.valid) and w1.tag == ltag
+            if m0 or m1:
+                hit_way = 0 if m0 else 1
+                le = w0 if hit_way == 0 else w1
+                was_ready = (
+                    bool(le.valid)
+                    and le.conf >= LOOP_CONF_THRESH
+                    and le.trip >= LOOP_MIN_TRIP
+                )
+                cur_val, trip_val, conf_val, age_val, dir_val, body_ok = (
+                    le.cur,
+                    le.trip,
+                    le.conf,
+                    le.age,
+                    le.direction,
+                    le.body_ok,
+                )
+                if int(taken) == dir_val:
+                    cur_val = min(cur_val + 1, LOOP_ITER_MAX)
+                    if was_ready and mispredicted:
+                        conf_val = 0
+                        age_val = max(age_val - 1, 0)
+                    elif trip_val != 0 and cur_val > trip_val:
+                        conf_val = 0
+                        trip_val = 0
+                        age_val = max(age_val - 1, 0)
+                else:
+                    if cur_val == 0:
+                        dir_val = int(taken)
+                        cur_val = 1
+                        conf_val = 0
+                        trip_val = 0
+                        body_ok = 1
+                        age_val = max(age_val - 1, 0)
+                    elif cur_val == LOOP_ITER_MAX:
+                        conf_val = 0
+                        trip_val = 0
+                        cur_val = 0
+                    elif trip_val != 0 and cur_val == trip_val:
+                        if was_ready:
+                            if mispredicted:
+                                body_ok = 0
+                                conf_val = max(conf_val - 2, 0)
+                            else:
+                                conf_val = min(conf_val + 1, LOOP_CONF_MAX)
+                                age_val = LOOP_AGE_MAX
+                        elif mispredicted:
+                            conf_val = min(conf_val + 1, LOOP_CONF_MAX)
+                            age_val = LOOP_AGE_MAX
+                        cur_val = 0
+                    elif conf_val == 0:
+                        if mispredicted:
+                            trip_val = cur_val
+                            conf_val = 1
+                            body_ok = 1
+                            age_val = LOOP_AGE_MAX
+                        cur_val = 0
+                    else:
+                        trip_val = cur_val
+                        conf_val = 0
+                        body_ok = 1
+                        age_val = max(age_val - 1, 0)
+                        cur_val = 0
+                ready_val = int(
+                    bool(le.valid)
+                    and conf_val >= LOOP_CONF_THRESH
+                    and trip_val >= LOOP_MIN_TRIP
+                )
+                safe_body = bool(body_ok) and (cur_val + LOOP_BODY_MARGIN < trip_val)
+                ov_en_val = int(
+                    bool(ready_val) and ((cur_val == trip_val) or safe_body)
+                )
+                pred_val = (1 - dir_val) if (cur_val == trip_val) else dir_val
+                updated = LoopEntry(
+                    valid=le.valid,
+                    ready=ready_val,
+                    ov_en=ov_en_val,
+                    pred_taken=pred_val,
+                    body_ok=body_ok,
+                    tag=le.tag,
+                    trip=trip_val,
+                    cur=cur_val,
+                    conf=conf_val,
+                    age=age_val,
+                    direction=dir_val,
+                )
+                self.loop_sets[bank, lset] = (
+                    (updated, w1) if hit_way == 0 else (w0, updated)
+                )
+            elif mispredicted:
+                fresh = LoopEntry(
+                    valid=1,
+                    ready=0,
+                    ov_en=0,
+                    pred_taken=int(not taken),
+                    body_ok=1,
+                    tag=ltag,
+                    trip=0,
+                    cur=0,
+                    conf=0,
+                    age=LOOP_AGE_MAX,
+                    direction=int(not taken),
+                )
+                if not w0.valid:
+                    self.loop_sets[bank, lset] = (fresh, w1)
+                elif not w1.valid:
+                    self.loop_sets[bank, lset] = (w0, fresh)
+                elif w0.age == 0:
+                    self.loop_sets[bank, lset] = (fresh, w1)
+                elif w1.age == 0:
+                    self.loop_sets[bank, lset] = (w0, fresh)
+                else:
+                    self.loop_sets[bank, lset] = (
+                        w0._replace(age=max(w0.age - 1, 0)),
+                        w1._replace(age=max(w1.age - 1, 0)),
+                    )
+
         raw_prov_taken = (
             prov_ctr_taken
             if (
-                self.use_alt_on_na
-                and prov_owned
-                and bool(saved["alt_tagged"])
-                and (bool(saved["taken"]) == alt_taken)
+                prov_owned
+                and (
+                    self.loop_pred_en
+                    or (
+                        self.use_alt_on_na
+                        and bool(saved["alt_tagged"])
+                        and (bool(saved["taken"]) == alt_taken)
+                    )
+                )
             )
             else bool(saved["taken"])
         )
@@ -339,3 +596,15 @@ def predictor_use_alt_reader(predictor: Any) -> Callable[[int], int]:
         return (packed >> (idx * USE_ALT_BITS)) & ((1 << USE_ALT_BITS) - 1)
 
     return read_use_alt
+
+
+def predictor_loop_reader(predictor: Any) -> Callable[[int, int], int]:
+    """Return a read_loop_row for a tage_predictor instance."""
+
+    def read_loop_row(bank: int, set_idx: int) -> int:
+        if not int(predictor.LOOP_PRED_EN.value):
+            return 0
+        ram = predictor.gen_loop.u_loop_predictor.gen_bank[bank].set_ram
+        return int(ram[set_idx].value)
+
+    return read_loop_row

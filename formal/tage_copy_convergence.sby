@@ -18,8 +18,8 @@ cover_mode: depth 4
 smtbmc boolector
 
 [script]
-equal: read_slang --top tage_copy_convergence_formal --single-unit -GEQUAL_START=1 riscv_pkg.sv sdp_dist_ram.sv tage_predictor.sv tage_copy_convergence_formal.sv
-unequal: read_slang --top tage_copy_convergence_formal --single-unit -GEQUAL_START=0 riscv_pkg.sv sdp_dist_ram.sv tage_predictor.sv tage_copy_convergence_formal.sv
+equal: read_slang --top tage_copy_convergence_formal --single-unit -GEQUAL_START=1 riscv_pkg.sv sdp_dist_ram.sv loop_predictor.sv tage_predictor.sv tage_copy_convergence_formal.sv
+unequal: read_slang --top tage_copy_convergence_formal --single-unit -GEQUAL_START=0 riscv_pkg.sv sdp_dist_ram.sv loop_predictor.sv tage_predictor.sv tage_copy_convergence_formal.sv
 hierarchy -top tage_copy_convergence_formal
 script free_undefined.ys
 # Keep each physical copy as an independent SMT array with unconstrained
@@ -31,16 +31,19 @@ prep -top tage_copy_convergence_formal -flatten
 prove_mode: chformal -cover -remove
 bmc_mode: chformal -cover -remove
 cover_mode: chformal -assert -remove
-# Two banks of four tables with separate lookup and training arrays.
-select -assert-count 16 t:$mem_v2
-prove_mode: select -assert-count 32 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 8 t:$check r:FLAVOR=cover %i
+# Two banks of four TAGE tables (separate lookup and training arrays); equal
+# tasks also inspect lookup outputs, retaining the two loop-predictor arrays.
+equal: select -assert-count 18 t:$mem_v2
+unequal: select -assert-count 16 t:$mem_v2
+prove_mode: select -assert-count 33 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
 cover_unequal: select -assert-count 4 t:$check r:FLAVOR=cover %i
 bmc_mode: select -assert-count 16 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/loop_predictor.sv
 ../hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/tage_predictor.sv
 tage_copy_convergence_formal.sv
 free_undefined.ys

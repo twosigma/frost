@@ -7,6 +7,7 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/fetch_btb_2w.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/fetch_dir_4b.sv
 
 # Tagged, history-based conditional direction for PD redirects
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/loop_predictor.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/tage_predictor.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/ittage_predictor.sv
 

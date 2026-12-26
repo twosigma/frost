@@ -262,8 +262,8 @@ def test_filelist_and_lock(tmp_path):
     f, _, records = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
     for h, count in (
         (1, 5),
-        (2, 217 + f.has_filter),
-        (7, 307 + f.has_reset_hold + f.has_filter),
+        (2, 218 + f.has_filter),
+        (7, 308 + f.has_reset_hold + f.has_filter),
     ):
         src, inc, files = mf.filelist(ROOT, h)
         assert len(src) == len(set(src)) == count

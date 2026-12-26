@@ -242,9 +242,10 @@ module tage_copy_convergence_formal #(
               ((f_tr_ctr == 3'd3) || (f_tr_ctr == 3'd4));
         end
       end
-      f_train_raw_prov = (f_train_prov_owned && i_train_lookup.alt_tagged &&
-                          (i_train_lookup.taken == i_train_alt_taken)) ?
-                         f_train_prov_ctr_taken : i_train_lookup.taken;
+      // Under default LOOP_PRED_EN=1, any owned provider reconstructs its own
+      // direction directly from its training-copy counter, independent of loop
+      // RAM state.
+      f_train_raw_prov = f_train_prov_owned ? f_train_prov_ctr_taken : i_train_lookup.taken;
       f_train_useful_upd = f_train_raw_prov != i_train_alt_taken;
       f_train_useful_val = f_train_raw_prov == i_train_taken;
       f_train_ualt_en = i_train_valid && f_train_prov_weak_u0 && i_train_lookup.alt_tagged &&
@@ -274,7 +275,9 @@ module tage_copy_convergence_formal #(
     logic [1:0][1:0] f_got_taken;
     logic f_b0_overrode;
     logic f_b0_suppressed;
+    logic f_b0_loop_overrode;
     logic f_lk_prov_hit, f_lk_alt_hit, f_lk_raw_tk, f_lk_alt_tk, f_lk_weak_u0;
+    logic f_lk_tage_tk, f_lk_loop_v, f_lk_loop_tk;
     logic [3:0] f_lk_u_idx;
     logic [EntryBits-1:0] f_lk_row_bits;
     logic f_lk_valid;
@@ -286,21 +289,25 @@ module tage_copy_convergence_formal #(
     assign f_got_taken[1][0] = f_bank1.taken;
     assign f_got_taken[1][1] = f_bank1_upper.taken;
     always_comb begin
-      f_exp_taken     = '0;
-      f_b0_overrode   = 1'b0;
-      f_b0_suppressed = 1'b0;
-      f_lk_prov_hit   = 1'b0;
-      f_lk_alt_hit    = 1'b0;
-      f_lk_raw_tk     = 1'b0;
-      f_lk_alt_tk     = 1'b0;
-      f_lk_weak_u0    = 1'b0;
-      f_lk_u_idx      = '0;
-      f_lk_row_bits   = '0;
-      f_lk_valid      = 1'b0;
-      f_lk_tag        = '0;
-      f_lk_want_tag   = '0;
-      f_lk_ctr        = '0;
-      f_lk_u          = '0;
+      f_exp_taken        = '0;
+      f_b0_overrode      = 1'b0;
+      f_b0_suppressed    = 1'b0;
+      f_b0_loop_overrode = 1'b0;
+      f_lk_prov_hit      = 1'b0;
+      f_lk_alt_hit       = 1'b0;
+      f_lk_raw_tk        = 1'b0;
+      f_lk_alt_tk        = 1'b0;
+      f_lk_weak_u0       = 1'b0;
+      f_lk_tage_tk       = 1'b0;
+      f_lk_loop_v        = 1'b0;
+      f_lk_loop_tk       = 1'b0;
+      f_lk_u_idx         = '0;
+      f_lk_row_bits      = '0;
+      f_lk_valid         = 1'b0;
+      f_lk_tag           = '0;
+      f_lk_want_tag      = '0;
+      f_lk_ctr           = '0;
+      f_lk_u             = '0;
       for (int b = 0; b < 2; b++) begin
         for (int h = 0; h < 2; h++) begin
           f_lk_prov_hit = 1'b0;
@@ -326,13 +333,21 @@ module tage_copy_convergence_formal #(
           f_lk_u_idx = dut.lookup_tag_q[0][b][3:0] ^ 4'(h);
           if (f_lk_prov_hit && f_lk_weak_u0 && f_lk_alt_hit &&
               dut.use_alt_allow_presented[f_lk_u_idx]) begin
-            f_exp_taken[b][h] = f_lk_alt_tk;
+            f_lk_tage_tk = f_lk_alt_tk;
             if ((b == 0) && (h == 0) && (f_lk_alt_tk != f_lk_raw_tk)) f_b0_overrode = 1'b1;
           end else begin
-            f_exp_taken[b][h] = f_lk_raw_tk;
+            f_lk_tage_tk = f_lk_raw_tk;
             if ((b == 0) && (h == 0) && f_lk_prov_hit && f_lk_weak_u0 && f_lk_alt_hit &&
                 (f_lk_alt_tk != f_lk_raw_tk) && !dut.use_alt_allow_presented[f_lk_u_idx])
               f_b0_suppressed = 1'b1;
+          end
+          f_lk_loop_v  = (h == 0) ? dut.loop_ov_valid_lower[b] : dut.loop_ov_valid_upper[b];
+          f_lk_loop_tk = (h == 0) ? dut.loop_ov_taken_lower[b] : dut.loop_ov_taken_upper[b];
+          if (f_lk_prov_hit && f_lk_loop_v) begin
+            f_exp_taken[b][h] = f_lk_loop_tk;
+            if ((b == 0) && (h == 0) && (f_lk_loop_tk != f_lk_tage_tk)) f_b0_loop_overrode = 1'b1;
+          end else begin
+            f_exp_taken[b][h] = f_lk_tage_tk;
           end
         end
       end
@@ -343,6 +358,8 @@ module tage_copy_convergence_formal #(
       p_use_alt_raw_prov_training :
       assert ((dut.read_useful_update == f_train_useful_upd) &&
               (dut.read_useful_value == f_train_useful_val));
+      p_loop_raw_prov_owned_independent :
+      assert (!f_train_prov_owned || (dut.read_raw_prov_taken == f_train_prov_ctr_taken));
       if (f_past_valid) begin
         p_use_alt_next_exact : assert (dut.use_alt_on_na_q == f_ualt_expect_q);
         p_use_alt_sat_hold :
@@ -355,6 +372,11 @@ module tage_copy_convergence_formal #(
       cover (i_train_valid && f_train_prov_weak_u0 && i_train_lookup.alt_tagged &&
              (i_train_lookup.taken == i_train_alt_taken) &&
              f_train_useful_upd && f_train_useful_val);
+      c_loop_override : cover (f_b0_loop_overrode);
+      c_loop_raw_prov_useful_up :
+      cover (i_train_valid && f_train_prov_owned && !i_train_lookup.alt_tagged &&
+             (i_train_lookup.taken != f_train_prov_ctr_taken) &&
+             f_train_useful_upd && !f_train_useful_val);
     end
   end
 

@@ -32,16 +32,22 @@ from cocotb_tests.cpu_structs import (
 from cocotb_tests.scalar_tage import (
     CTR_WEAK_NOT_TAKEN,
     CTR_WEAK_TAKEN,
+    LOOP_ENTRY_BITS,
+    LOOP_ENTRY_MASK,
     TABLE_HIST_BITS,
     TABLES,
     USE_ALT_BITS,
     USE_ALT_IDX_MASK,
     WORD_BITS,
     WORD_MASK,
+    LoopEntry,
     Lookup,
     Row,
     ScalarTage,
+    loop_extract_set,
+    loop_extract_tag,
     pc_word as _word,
+    predictor_loop_reader,
     predictor_row_reader,
     predictor_use_alt_reader,
     word_keys as _expected_keys,
@@ -87,6 +93,13 @@ def _fresh_hist(dut: Any, pc: int) -> int:
                     row = copy.ram[index]
                     payload_mask = ((1 << (len(row) - 1)) - 1) & ~3
                     row.value = int(row.value) & payload_mask
+            if int(dut.LOOP_PRED_EN.value):
+                for lookup_word in (word, (word + 1) & WORD_MASK):
+                    lkeys = _expected_keys(lookup_word, hist)
+                    lset = loop_extract_set(int(lkeys["index1"]), int(lkeys["tag1"]))
+                    dut.gen_loop.u_loop_predictor.gen_bank[lookup_word & 1].set_ram[
+                        lset
+                    ].value = 0
             return hist
     raise AssertionError("no history reaches unused entries")
 
@@ -707,7 +720,27 @@ def _scalar_model(dut: Any) -> ScalarTage:
         update_alt_on_weak=bool(int(dut.UPDATE_ALT_ON_WEAK.value)),
         use_alt_on_na=bool(int(dut.USE_ALT_ON_NA.value)),
         read_use_alt=predictor_use_alt_reader(dut),
+        loop_pred_en=bool(int(dut.LOOP_PRED_EN.value)),
+        read_loop_row=predictor_loop_reader(dut),
     )
+
+
+def _peek_loop_ways(dut: Any, bank: int, lset: int) -> tuple[LoopEntry, LoopEntry]:
+    """Return both ways of one loop_predictor set."""
+    raw = predictor_loop_reader(dut)(bank, lset)
+    return (
+        LoopEntry.unpack(raw & LOOP_ENTRY_MASK),
+        LoopEntry.unpack((raw >> LOOP_ENTRY_BITS) & LOOP_ENTRY_MASK),
+    )
+
+
+def _poke_loop_ways(
+    dut: Any, bank: int, lset: int, w0: LoopEntry, w1: LoopEntry
+) -> None:
+    """Write both ways of one loop_predictor set directly."""
+    dut.gen_loop.u_loop_predictor.gen_bank[bank].set_ram[lset].value = (
+        w1.pack() << LOOP_ENTRY_BITS
+    ) | w0.pack()
 
 
 def _peek_use_alt(dut: Any, idx: int) -> int:
@@ -927,6 +960,313 @@ async def test_use_alt_on_na_capture_low_holds_override_decision(dut: Any) -> No
     assert not fresh["taken"] and fresh["alt_tagged_taken"]
 
 
+@cocotb.test()
+async def test_loop_predictor_learns_fixed_trip_overrides_and_trains_raw_prov(
+    dut: Any,
+) -> None:
+    """Loop predictor learns a fixed trip count, overrides exit/body, and preserves TAGE raw_prov."""
+    await _setup_test(dut)
+    assert int(dut.LOOP_PRED_EN.value) == 1
+    hist = _fresh_hist(dut, PC_A)
+    keys = _expected_keys(_word(PC_A), hist)
+    lset = loop_extract_set(int(keys["index1"]), int(keys["tag1"]))
+    ltag = loop_extract_tag(int(keys["index1"]), int(keys["tag1"]))
+
+    # Plant strong taken TAGE top provider T4 (ctr=6, u=1) and not-taken alt T2 (ctr=1, u=2).
+    _poke(dut, 2, 0, keys["index2"], tag=keys["tag2"], ctr=1, useful=2)
+    _poke(dut, 4, 0, keys["index4"], tag=keys["tag4"], ctr=6, useful=1)
+    saved = await _lookup_word(dut, PC_A, hist)
+    assert saved["hit2"] and saved["hit4"] and saved["taken"]
+
+    # First TAGE-missed exit (taken=False) allocates loop entry with dir=1, cur=0, conf=0.
+    await _train(dut, saved, 0, taken=False, mispredicted=True, alt_taken=False)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert w0.valid == 1 and w0.tag == ltag and w0.direction == 1
+    assert w0.trip == 0 and w0.cur == 0 and w0.conf == 0 and w0.ov_en == 0
+
+    # Complete trip=5 (5 taken body iterations + 1 TAGE-missed exit) -> trip=5, conf=1.
+    for _ in range(5):
+        await _train(dut, saved, 0, taken=True, mispredicted=False, alt_taken=False)
+    await _train(dut, saved, 0, taken=False, mispredicted=True, alt_taken=False)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert (
+        w0.trip == 5
+        and w0.cur == 0
+        and w0.conf == 1
+        and w0.ready == 0
+        and w0.ov_en == 0
+    )
+
+    # Second matching TAGE-missed exit -> conf=2, ready=1, safe-body ov_en=1 at cur=0.
+    for _ in range(5):
+        await _train(dut, saved, 0, taken=True, mispredicted=False, alt_taken=False)
+    await _train(dut, saved, 0, taken=False, mispredicted=True, alt_taken=False)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert (
+        w0.trip == 5
+        and w0.cur == 0
+        and w0.conf == 2
+        and w0.ready == 1
+        and w0.ov_en == 1
+    )
+    assert w0.pred_taken == 1
+
+    # Walk cur=0..5 and verify safe-body override (cur 0..3), BODY_MARGIN=1 gap (cur=4),
+    # and exit override (cur=5 predicts taken=False against strongly-taken TAGE ctr=7!).
+    for cur_idx in range(4):
+        _poke(dut, 4, 0, keys["index4"], tag=keys["tag4"], ctr=1, useful=1)
+        lk = await _lookup_word(dut, PC_A, hist)
+        assert lk["taken"], f"safe-body override expected at cur={cur_idx}"
+        await _train(dut, saved, 0, taken=True, mispredicted=False, alt_taken=False)
+
+    # At cur=4 (trip - BODY_MARGIN == 4), ov_en=0 so TAGE's not-taken prediction stands.
+    _poke(dut, 4, 0, keys["index4"], tag=keys["tag4"], ctr=1, useful=1)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert w0.cur == 4 and w0.ov_en == 0
+    lk_margin = await _lookup_word(dut, PC_A, hist)
+    assert not lk_margin["taken"]
+
+    # Advance to cur=5 (exit): restore strongly taken TAGE T4 (ctr=7, u=1), check override -> False.
+    await _train(dut, saved, 0, taken=True, mispredicted=False, alt_taken=False)
+    _poke(dut, 4, 0, keys["index4"], tag=keys["tag4"], ctr=7, useful=1)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert w0.cur == 5 and w0.ov_en == 1 and w0.pred_taken == 0
+    lk_exit = await _lookup_word(dut, PC_A, hist)
+    assert lk_exit["hit4"] and not lk_exit["taken"]
+
+    # Train exit with lk_exit (taken=False == alt_taken=False), actual outcome=False, mp=False.
+    # Reconstructed raw_prov_taken=True (from T4 ctr=7) != alt_taken=False and != outcome=False,
+    # so T4.useful MUST decrement (1 -> 0) and loop conf increments (2 -> 3)!
+    await _train(dut, lk_exit, 0, taken=False, mispredicted=False, alt_taken=False)
+    assert _peek_useful(dut, 4, 0, keys["index4"]) == 0
+    assert _peek_ctr(dut, 4, 0, keys["index4"]) == 6
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert w0.conf == 3 and w0.cur == 0
+
+
+@cocotb.test()
+async def test_loop_predictor_dir_flip_exceeded_trip_self_heal_and_age_evict(
+    dut: Any,
+) -> None:
+    """Verify iter-0 direction flip, exceeded-trip reset, self-healing, and 2-way age eviction."""
+    await _setup_test(dut)
+    hist = _fresh_hist(dut, PC_A)
+    keys = _expected_keys(_word(PC_A), hist)
+    lset = loop_extract_set(int(keys["index1"]), int(keys["tag1"]))
+    ltag = loop_extract_tag(int(keys["index1"]), int(keys["tag1"]))
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=6, useful=2)
+    saved = await _lookup_word(dut, PC_A, hist)
+
+    # 1. Cold taken mispredict seeds dir=0; next taken at cur=0 flips dir -> 1, cur -> 1.
+    await _train(dut, saved, 0, taken=True, mispredicted=True, alt_taken=False)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert w0.valid == 1 and w0.direction == 0 and w0.cur == 0
+    await _train(dut, saved, 0, taken=True, mispredicted=False, alt_taken=False)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert w0.direction == 1 and w0.cur == 1
+
+    # 2. Exceeding a learned trip count clears conf and trip.
+    ready_entry = LoopEntry(
+        valid=1,
+        ready=1,
+        ov_en=1,
+        pred_taken=0,
+        body_ok=1,
+        tag=ltag,
+        trip=6,
+        cur=6,
+        conf=4,
+        age=3,
+        direction=1,
+    )
+    empty = LoopEntry(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    _poke_loop_ways(dut, 0, lset, ready_entry, empty)
+    await _train(dut, saved, 0, taken=True, mispredicted=False, alt_taken=False)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert w0.conf == 0 and w0.trip == 0 and w0.cur == 7 and w0.ov_en == 0
+
+    # 3. False exit override (ready && taken==dir && mispredicted) resets conf to 0.
+    _poke_loop_ways(dut, 0, lset, ready_entry._replace(cur=2), empty)
+    await _train(dut, saved, 0, taken=True, mispredicted=True, alt_taken=False)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert w0.conf == 0 and w0.ready == 0 and w0.ov_en == 0
+
+    # 4. Lagged exit mispredict (ready && cur==trip && taken!=dir && mispredicted)
+    # clears body_ok=0 and backs off conf by 2.
+    _poke_loop_ways(dut, 0, lset, ready_entry, empty)
+    await _train(dut, saved, 0, taken=False, mispredicted=True, alt_taken=False)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert w0.body_ok == 0 and w0.conf == 2 and w0.cur == 0 and w0.ov_en == 0
+
+    # 5. Age-based 2-way eviction: both ways occupied with age=2 -> 2 misses age down,
+    # 3rd miss evicts way 0 (age==0).
+    other_a = ready_entry._replace(tag=ltag ^ 0x10, age=2)
+    other_b = ready_entry._replace(tag=ltag ^ 0x20, age=2)
+    _poke_loop_ways(dut, 0, lset, other_a, other_b)
+    for expected_age in (1, 0):
+        await _train(dut, saved, 0, taken=False, mispredicted=True, alt_taken=False)
+        w0, w1 = _peek_loop_ways(dut, 0, lset)
+        assert w0.tag == (ltag ^ 0x10) and w0.age == expected_age
+        assert w1.tag == (ltag ^ 0x20) and w1.age == expected_age
+    await _train(dut, saved, 0, taken=False, mispredicted=True, alt_taken=False)
+    w0, w1 = _peek_loop_ways(dut, 0, lset)
+    assert w0.tag == ltag and w0.age == 3 and w1.tag == (ltag ^ 0x20)
+
+
+@cocotb.test()
+async def test_loop_predictor_halfword_isolation_and_capture_low_hold(
+    dut: Any,
+) -> None:
+    """Halfwords share a set with independent tag[0] under HALFWORD_KEY=1; capture=0 holds."""
+    await _setup_test(dut)
+    halfword_key = bool(int(dut.HALFWORD_KEY.value))
+    hist = _fresh_hist(dut, PC_A)
+    keys = _expected_keys(_word(PC_A), hist)
+    lset = loop_extract_set(int(keys["index1"]), int(keys["tag1"]))
+    ltag_lo = loop_extract_tag(int(keys["index1"]), int(keys["tag1"]))
+    ltag_hi = ltag_lo ^ 1
+
+    # Plant taken TAGE entries for lower and (if HALFWORD_KEY) upper halfwords.
+    _poke(dut, 3, 0, keys["index3"], tag=keys["tag3"], ctr=6, useful=2)
+    if halfword_key:
+        _poke(dut, 2, 0, keys["index2"], tag=keys["tag2"] ^ 1, ctr=1, useful=2)
+
+    # Lower halfword ready exit -> predicts not-taken; upper halfword ready exit -> taken.
+    e_lo = LoopEntry(
+        valid=1,
+        ready=1,
+        ov_en=1,
+        pred_taken=0,
+        body_ok=1,
+        tag=ltag_lo,
+        trip=5,
+        cur=5,
+        conf=3,
+        age=3,
+        direction=1,
+    )
+    e_hi = LoopEntry(
+        valid=1,
+        ready=1,
+        ov_en=1,
+        pred_taken=1,
+        body_ok=1,
+        tag=ltag_hi,
+        trip=5,
+        cur=5,
+        conf=3,
+        age=3,
+        direction=0,
+    )
+    _poke_loop_ways(dut, 0, lset, e_lo, e_hi)
+
+    await _lookup(dut, PC_A, hist)
+    lo = _start_lookup(dut, PC_A)
+    hi = _start_lookup(dut, PC_A + 2)
+    assert not lo["taken"]
+    if halfword_key:
+        assert hi["taken"]
+    else:
+        assert hi["taken"] == lo["taken"]
+
+    # Hold i_lookup_capture low and train lower exit so loop entry clears ov_en (cur=0, body_ok=0).
+    # Held lookup outputs must remain frozen until the next capture.
+    _poke_loop_ways(dut, 0, lset, e_lo._replace(body_ok=0), e_hi)
+    await _train(dut, lo, 0, taken=False, mispredicted=False, alt_taken=False)
+    assert _start_lookup(dut, PC_A)["taken"] == lo["taken"]
+
+    # Capturing a fresh lookup now sees ov_en=0 -> TAGE's taken prediction (ctr=5) stands.
+    fresh_lo = await _lookup_word(dut, PC_A, hist)
+    assert fresh_lo["taken"]
+
+
+@cocotb.test()
+async def test_loop_predictor_delayed_train_after_conf_clear_and_eviction(
+    dut: Any,
+) -> None:
+    """Owned-counter reconstruction preserves TAGE usefulness after loop conf clear or eviction."""
+    await _setup_test(dut)
+    pc = 0x140
+    hist = 0x3F
+    bank = _word(pc) & 1
+    assert bank == 0
+    keys = _expected_keys(_word(pc), hist)
+    lset = loop_extract_set(int(keys["index1"]), int(keys["tag1"]))
+    ltag = loop_extract_tag(int(keys["index1"]), int(keys["tag1"]))
+    assert keys["index1"] == 0x017 and keys["tag1"] == 0x011
+    assert lset == 4 and ltag == 0x002
+
+    # Clear all 4 TAGE tables for (0x140, 0x3F) so T1 is the sole tagged provider
+    # (no tagged alternate), and seed T1 with ctr=7, useful=1.
+    for table in TABLES:
+        storage = dut.gen_bank[bank].gen_table[table - 1]
+        idx = int(keys[f"index{table}"])
+        for copy in (storage.u_lookup_copy, storage.u_train_copy):
+            copy.ram[idx].value = 0
+    _poke(dut, 1, bank, int(keys["index1"]), tag=int(keys["tag1"]), ctr=7, useful=1)
+
+    empty = LoopEntry(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    ready_exit = LoopEntry(
+        valid=1,
+        ready=1,
+        ov_en=1,
+        pred_taken=0,
+        body_ok=1,
+        tag=ltag,
+        trip=8,
+        cur=8,
+        conf=2,
+        age=3,
+        direction=1,
+    )
+    _poke_loop_ways(dut, bank, lset, ready_exit, empty)
+
+    # 1. Delayed training after an older mispredicted commit clears loop confidence:
+    # both older and younger fetches receive the loop override (saved taken=False, alt_tagged=False).
+    lk_older = await _lookup_word(dut, pc, hist)
+    lk_younger = await _lookup_word(dut, pc, hist)
+    for lk in (lk_older, lk_younger):
+        assert lk["hit1"] and not lk["hit2"] and not lk["hit3"] and not lk["hit4"]
+        assert not lk["alt_tagged"] and not lk["taken"]
+
+    # Older occurrence resolves taken (mispredicted): clears loop conf -> 0 and
+    # increments T1 usefulness 1 -> 2 (owned ctr=7 == taken != alt_taken=False).
+    await _train(dut, lk_older, bank, taken=True, mispredicted=True, alt_taken=False)
+    w0, _ = _peek_loop_ways(dut, bank, lset)
+    assert w0.conf == 0 and w0.ov_en == 0
+    assert _peek_ctr(dut, 1, bank, int(keys["index1"])) == 7
+    assert _peek_useful(dut, 1, bank, int(keys["index1"])) == 2
+
+    # Younger occurrence commits correct not-taken (saved=False, alt_taken=False, no tagged alt).
+    # Even though loop conf is now 0, owned-counter reconstruction sees T1 ctr=7 (taken) != alt=0
+    # and != actual=0, so T1 MUST decrement useful 2 -> 1 and ctr 7 -> 6.
+    await _train(
+        dut, lk_younger, bank, taken=False, mispredicted=False, alt_taken=False
+    )
+    assert _peek_useful(dut, 1, bank, int(keys["index1"])) == 1
+    assert _peek_ctr(dut, 1, bank, int(keys["index1"])) == 6
+
+    # 2. Delayed training after the loop entry is evicted completely before commit:
+    # clear T2..T4 (allocated by lk_older's misprediction) so T1 is again the sole provider.
+    for table in TABLES:
+        storage = dut.gen_bank[bank].gen_table[table - 1]
+        idx = int(keys[f"index{table}"])
+        for copy in (storage.u_lookup_copy, storage.u_train_copy):
+            copy.ram[idx].value = 0
+    _poke(dut, 1, bank, int(keys["index1"]), tag=int(keys["tag1"]), ctr=7, useful=2)
+    _poke_loop_ways(dut, bank, lset, ready_exit, empty)
+    lk_evict = await _lookup_word(dut, pc, hist)
+    assert lk_evict["hit1"] and not lk_evict["alt_tagged"] and not lk_evict["taken"]
+
+    other_a = ready_exit._replace(tag=ltag ^ 0x10)
+    other_b = ready_exit._replace(tag=ltag ^ 0x20)
+    _poke_loop_ways(dut, bank, lset, other_a, other_b)
+
+    await _train(dut, lk_evict, bank, taken=False, mispredicted=False, alt_taken=False)
+    assert _peek_useful(dut, 1, bank, int(keys["index1"])) == 1
+    assert _peek_ctr(dut, 1, bank, int(keys["index1"])) == 6
+
+
 def _matches(lookup: Lookup) -> list[int]:
     """Return the matching tables, longest history first."""
     return [n for n in reversed(TABLES) if lookup[f"hit{n}"]]
@@ -1117,6 +1457,11 @@ async def test_training_matches_a_scalar_predictor(dut: Any) -> None:
     read_row = predictor_row_reader(dut)
     for key, row in model.rows.items():
         assert read_row(*key) == row.pack(), key
+    if model.loop_pred_en:
+        read_loop = predictor_loop_reader(dut)
+        for (bank, lset), (w0, w1) in model.loop_sets.items():
+            expected_raw = (w1.pack() << LOOP_ENTRY_BITS) | w0.pack()
+            assert read_loop(bank, lset) == expected_raw, (bank, lset)
 
     dut._log.info("scenarios: %s", dict(seen))
     for half in (0, 1):

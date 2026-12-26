@@ -28,6 +28,8 @@ module predictor_table_twin_side (
         i.lookup_hist, t, 12, 24, 64, 128
     );
   end
+  // Both candidate configurations disable the loop predictor. The
+  // comparison only needs the tables on the reference side.
 `ifdef PREDICTOR_TWIN_REFERENCE
   tage_predictor dut (
 `elsif PREDICTOR_TWIN_HALFWORD
@@ -40,7 +42,8 @@ module predictor_table_twin_side (
       .HALFWORD_KEY(1'b1),
       .ALLOC_MAX(1),
       .UPDATE_ALT_ON_WEAK(1'b0),
-      .USE_ALT_ON_NA(1'b0)
+      .USE_ALT_ON_NA(1'b0),
+      .LOOP_PRED_EN(1'b0)
   ) dut (
       .i_lookup_fold_index(fold),
       .o_bank0_upper(o.bank0_upper), .o_bank1_upper(o.bank1_upper),
@@ -57,7 +60,8 @@ module predictor_table_twin_side (
       .HALFWORD_KEY(1'b0),
       .ALLOC_MAX(1),
       .UPDATE_ALT_ON_WEAK(1'b0),
-      .USE_ALT_ON_NA(1'b0)
+      .USE_ALT_ON_NA(1'b0),
+      .LOOP_PRED_EN(1'b0)
   ) dut (
       .i_lookup_fold_index(fold), .o_bank0_upper(), .o_bank1_upper(),
 `endif

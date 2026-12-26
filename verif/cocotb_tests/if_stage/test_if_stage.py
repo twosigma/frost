@@ -40,6 +40,7 @@ from cocotb_tests.scalar_tage import (
     Row,
     ScalarTage,
     pc_word,
+    predictor_loop_reader,
     predictor_row_reader,
     predictor_use_alt_reader,
     word_keys,
@@ -6056,6 +6057,8 @@ class _TageStream:
             update_alt_on_weak=bool(int(self.predictor.UPDATE_ALT_ON_WEAK.value)),
             use_alt_on_na=bool(int(self.predictor.USE_ALT_ON_NA.value)),
             read_use_alt=predictor_use_alt_reader(self.predictor),
+            loop_pred_en=bool(int(self.predictor.LOOP_PRED_EN.value)),
+            read_loop_row=predictor_loop_reader(self.predictor),
         )
         self.captures: list[dict[int, Lookup]] = []
         self.bases: list[int] = []  # each capture's first window word

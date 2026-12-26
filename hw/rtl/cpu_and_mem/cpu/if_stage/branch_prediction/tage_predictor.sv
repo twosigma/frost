@@ -65,6 +65,17 @@
  *     training-copy counter whenever an override could have hidden a
  *     provider/alternate disagreement, so both provider usefulness and the
  *     use_alt_on_na counter train against the provider's own direction.
+ *   - With LOOP_PRED_EN set, a post-flop 64-entry 2-way tagged loop predictor
+ *     (loop_predictor.sv, 2 banks x 16 sets x 2 ways) extracts a 13-bit
+ *     history-free PC key (4-bit set + 9-bit tag, with bank supplying PC[2])
+ *     from Table 0's index and tag. It learns fixed trip counts (>= 4) on
+ *     TAGE-mispredicted exits at commit and overrides matched TAGE predictions
+ *     at learned exit iterations (and safe body iterations). Because any
+ *     TAGE-hit branch can be overridden without widening tage_lookup_t,
+ *     training unconditionally reconstructs raw_prov_taken from the owned
+ *     training-copy counter whenever LOOP_PRED_EN && read_prov_owned, keeping
+ *     TAGE usefulness and use_alt_on_na immune to in-flight loop confidence
+ *     clears or evictions.
  *   - With UPDATE_ALT_ON_WEAK set, when the provider still holds the branch,
  *     has zero usefulness, and holds a weak counter, the alternate tagged
  *     provider (if any and still owned) also moves its counter toward the
@@ -108,7 +119,10 @@ module tage_predictor #(
     parameter bit UPDATE_ALT_ON_WEAK = 1'b1,
     // When set, override a weak, unuseful provider with its tagged alternate
     // while the saturating signed use_alt_on_na counter is non-negative.
-    parameter bit USE_ALT_ON_NA = 1'b1
+    parameter bit USE_ALT_ON_NA = 1'b1,
+    // When set, override matched TAGE predictions with a post-flop 64-entry
+    // 2-way tagged loop predictor at learned fixed-trip exit iterations.
+    parameter bit LOOP_PRED_EN = 1'b1
 ) (
     input logic i_clk,
 
@@ -149,6 +163,9 @@ module tage_predictor #(
   localparam int unsigned UseAltEntries = 1 << UseAltIdxBits;
   localparam logic [UseAltBits-1:0] UseAltMax = {1'b0, {(UseAltBits - 1) {1'b1}}};
   localparam logic [UseAltBits-1:0] UseAltMin = {1'b1, {(UseAltBits - 1) {1'b0}}};
+  localparam int unsigned LoopSetBits = 4;
+  localparam int unsigned LoopTagBits = 9;
+  localparam int unsigned LoopConfThresh = 2;
 
   typedef struct packed {
     logic                  valid;
@@ -196,6 +213,31 @@ module tage_predictor #(
                                                          input logic inc);
     if (inc) use_alt_step = (ctr == UseAltMax) ? ctr : ctr + UseAltBits'(1);
     else use_alt_step = (ctr == UseAltMin) ? ctr : ctr - UseAltBits'(1);
+  endfunction
+
+  // Extract 13 history-free PC bits (4-bit set + 9-bit tag; bank supplies PC[2])
+  // from Table 0's index and tag when HIST1 == 6, INDEX_BITS >= 9, TAG_BITS >= 10.
+  // Under HALFWORD_KEY=1, inverting T0[0] flips only tag[0], keeping set[3:0]
+  // and tag[8:1] identical for both halfwords of a word.
+  function automatic logic [LoopSetBits-1:0] loop_extract_set(input logic [INDEX_BITS-1:0] i0,
+                                                              input logic [TAG_BITS-1:0] t0);
+    loop_extract_set[0] = i0[0] ^ i0[1] ^ t0[1];
+    loop_extract_set[1] = i0[1] ^ i0[2] ^ t0[2];
+    loop_extract_set[2] = i0[2] ^ i0[3] ^ t0[3];
+    loop_extract_set[3] = i0[3] ^ i0[4] ^ t0[4];
+  endfunction
+
+  function automatic logic [LoopTagBits-1:0] loop_extract_tag(input logic [INDEX_BITS-1:0] i0,
+                                                              input logic [TAG_BITS-1:0] t0);
+    loop_extract_tag[0] = i0[0] ^ t0[0];
+    loop_extract_tag[1] = i0[4] ^ i0[5] ^ t0[5];
+    loop_extract_tag[2] = i0[5] ^ t0[6];
+    loop_extract_tag[3] = t0[7];
+    loop_extract_tag[4] = t0[8];
+    loop_extract_tag[5] = t0[9];
+    loop_extract_tag[6] = i0[6];
+    loop_extract_tag[7] = i0[7];
+    loop_extract_tag[8] = i0[8];
   endfunction
 
   // ===========================================================================
@@ -316,6 +358,10 @@ module tage_predictor #(
   // shorter match; with no shorter match the consumer supplies the BTB and
   // bimodal direction as the alternate.
   logic [UseAltEntries-1:0] use_alt_allow_presented;
+  logic [1:0] loop_ov_valid_lower;
+  logic [1:0] loop_ov_taken_lower;
+  logic [1:0] loop_ov_valid_upper;
+  logic [1:0] loop_ov_taken_upper;
 
   function automatic riscv_pkg::tage_match_t select_match(
       input logic [TABLES-1:0] hit, input logic [TABLES-1:0] ctr_taken,
@@ -390,22 +436,31 @@ module tage_predictor #(
     end else begin : gen_upper_word
       assign match_upper = match_word;
     end
+    riscv_pkg::tage_match_t match_upper_out;
     always_comb begin
       for (int t = 0; t < TABLES; t++) begin
         result.index[t] = lookup_index_q[t][b];
         result.tag[t]   = lookup_tag_q[t][b];
       end
-      result.hit              = match_word.hit;
-      result.taken            = match_word.taken;
-      result.alt_tagged       = match_word.alt_tagged;
+      result.hit = match_word.hit;
+      result.taken = (LOOP_PRED_EN && (|match_word.hit) && loop_ov_valid_lower[b]) ?
+                     loop_ov_taken_lower[b] : match_word.taken;
+      result.alt_tagged = match_word.alt_tagged;
       result.alt_tagged_taken = match_word.alt_tagged_taken;
+      match_upper_out = match_upper;
+      if (HALFWORD_KEY) begin
+        match_upper_out.taken = (LOOP_PRED_EN && (|match_upper.hit) && loop_ov_valid_upper[b]) ?
+                                loop_ov_taken_upper[b] : match_upper.taken;
+      end else begin
+        match_upper_out.taken = result.taken;
+      end
     end
     if (b == 0) begin : gen_out0
       assign o_bank0       = result;
-      assign o_bank0_upper = match_upper;
+      assign o_bank0_upper = match_upper_out;
     end else begin : gen_out1
       assign o_bank1       = result;
-      assign o_bank1_upper = match_upper;
+      assign o_bank1_upper = match_upper_out;
     end
   end
 
@@ -467,12 +522,16 @@ module tage_predictor #(
       end
     end
   end
-  // When USE_ALT_ON_NA overrides a weak provider with its tagged alternate,
-  // i_train_lookup.taken carries alt_tagged_taken. Reconstruct the provider's
-  // own direction from the owned training-copy counter whenever an override
-  // could have hidden raw_prov_taken != alt_taken.
-  assign read_raw_prov_taken = (USE_ALT_ON_NA && read_prov_owned && i_train_lookup.alt_tagged &&
-                                (i_train_lookup.taken == i_train_alt_taken)) ?
+  // When LOOP_PRED_EN is set, any TAGE-hit branch can be overridden post-flop
+  // without widening tage_lookup_t; reconstruct the provider's own direction
+  // unconditionally from its owned training-copy counter so usefulness and
+  // use_alt_on_na stay immune to in-flight loop confidence clears or evictions.
+  // With LOOP_PRED_EN cleared and USE_ALT_ON_NA set, reconstruct whenever an
+  // alternate-tagged override could have hidden raw_prov_taken != alt_taken.
+  assign read_raw_prov_taken = (read_prov_owned &&
+                                (LOOP_PRED_EN ||
+                                 (USE_ALT_ON_NA && i_train_lookup.alt_tagged &&
+                                  (i_train_lookup.taken == i_train_alt_taken)))) ?
                                read_prov_ctr_taken : i_train_lookup.taken;
   assign read_useful_update = read_raw_prov_taken != i_train_alt_taken;
   assign read_useful_value = read_raw_prov_taken == i_train_taken;
@@ -498,6 +557,46 @@ module tage_predictor #(
     assign use_alt_allow_presented = capture_q ? use_alt_allow_fresh_q : use_alt_allow_held_q;
   end else begin : gen_no_use_alt
     assign use_alt_allow_presented = '0;
+  end
+
+  logic [1:0][LoopSetBits-1:0] loop_lk_set;
+  logic [1:0][LoopTagBits-1:0] loop_lk_tag;
+
+  if (LOOP_PRED_EN) begin : gen_loop
+    logic [LoopSetBits-1:0] loop_tr_set;
+    logic [LoopTagBits-1:0] loop_tr_tag;
+
+    for (genvar b = 0; b < 2; b++) begin : gen_loop_keys
+      assign loop_lk_set[b] = loop_extract_set(lookup_index_q[0][b], lookup_tag_q[0][b]);
+      assign loop_lk_tag[b] = loop_extract_tag(lookup_index_q[0][b], lookup_tag_q[0][b]);
+    end
+    assign loop_tr_set = loop_extract_set(i_train_lookup.index[0], i_train_lookup.tag[0]);
+    assign loop_tr_tag = loop_extract_tag(i_train_lookup.index[0], i_train_lookup.tag[0]);
+
+    loop_predictor #(
+        .HALFWORD_KEY(HALFWORD_KEY),
+        .CONF_THRESH (LoopConfThresh)
+    ) u_loop_predictor (
+        .i_clk,
+        .i_lookup_capture_q(capture_q),
+        .i_lookup_set(loop_lk_set),
+        .i_lookup_tag(loop_lk_tag),
+        .o_override_valid_lower(loop_ov_valid_lower),
+        .o_override_taken_lower(loop_ov_taken_lower),
+        .o_override_valid_upper(loop_ov_valid_upper),
+        .o_override_taken_upper(loop_ov_taken_upper),
+        .i_train_valid,
+        .i_train_bank,
+        .i_train_set(loop_tr_set),
+        .i_train_tag(loop_tr_tag),
+        .i_train_taken,
+        .i_train_mispredicted
+    );
+  end else begin : gen_no_loop
+    assign loop_ov_valid_lower = '0;
+    assign loop_ov_taken_lower = '0;
+    assign loop_ov_valid_upper = '0;
+    assign loop_ov_taken_upper = '0;
   end
 
   // Precompute allocation, usefulness decay, write enables, and updated entries
@@ -613,6 +712,8 @@ module tage_predictor #(
     if (TABLES != 4 || HIST4 > HIST_BITS)
       $error("tage_predictor: expects four tables within HIST_BITS of history");
     if (TAG_BITS < UseAltIdxBits) $error("tage_predictor: TAG_BITS must be at least UseAltIdxBits");
+    if (LOOP_PRED_EN && (HIST1 != 6 || INDEX_BITS < 9 || TAG_BITS < 10))
+      $error("tage_predictor: LOOP_PRED_EN requires HIST1==6, INDEX_BITS>=9, TAG_BITS>=10");
   end
 `ifndef FORMAL
   // Defining-expression checks on registered training qualifiers (active in
@@ -664,8 +765,10 @@ module tage_predictor #(
         ref_alt_found = 1'b1;
       end
     end
-    ref_raw_prov_taken = (USE_ALT_ON_NA && ref_prov_owned && train_lookup_q.alt_tagged &&
-                          (train_lookup_q.taken == train_alt_taken_sim_q)) ?
+    ref_raw_prov_taken = (ref_prov_owned &&
+                          (LOOP_PRED_EN ||
+                           (USE_ALT_ON_NA && train_lookup_q.alt_tagged &&
+                            (train_lookup_q.taken == train_alt_taken_sim_q)))) ?
                          ref_prov_ctr_taken : train_lookup_q.taken;
     for (int t = 0; t < TABLES; t++) begin
       ref_alt_upd[t] = UPDATE_ALT_ON_WEAK && ref_alt[t] && ref_owned[t] && ref_prov_weak_u0;
