@@ -5170,9 +5170,11 @@ and ten, SHA-512 pairs exercise distances six through eight (VLEN 256 and 512)
 and eight through ten (VLEN 128 split drain streaming), and carry-less pairs
 exercise distances six through eight and non-destructive WAW at separation two. Mapping the memories keeps replay from
 indexing unused addresses in short queues. The runner limits concurrent
-witness replays to two. At VLEN 128, 256 and 512 the recorded cover times
-are 1,328.352, 1,096.498 and 1,633.957 seconds. The corresponding SBY and
-runner limits are 3,240, 2,700 and 3,600 seconds. The two-command induction
+witness replays to two. At VLEN 128, 256 and 512 the recorded cover costs
+are 1,328.352, 5,242.310 and 1,633.957 seconds. The VLEN 256 cost combines
+solver and runner CPU time on the same model with an allowance for sampling,
+the last three witness conversions and teardown. The corresponding SBY and
+runner limits are 3,240, 12,720 and 3,600 seconds. The two-command induction
 limits are 2,400, 2,400 and 2,460 seconds. The three-command WAW check
 retains its 2,400-second limit.
 

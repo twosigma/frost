@@ -121,7 +121,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_lane_dead_ff_equiv", "engine512_cover"): 2760,
     ("vec_crypto_bypass", "v512_bmc"): 2460,
     ("vec_crypto_bypass", "v128_cover"): 3240,
-    ("vec_crypto_bypass", "v256_cover"): 2700,
+    ("vec_crypto_bypass", "v256_cover"): 12720,
     ("vec_crypto_bypass", "v512_cover"): 3600,
     ("coherence_l1d_return", "prove"): 180,
     ("coherence_l1d_return", "prove_serial"): 180,

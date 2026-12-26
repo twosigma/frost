@@ -3149,6 +3149,17 @@ jobs:
               or test_formal[vec_unit_prepare_admit_shape_prove]
               or test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask
               or test_vec_sector_rejects_response_class_mutation
+          - shard: Vector and floating-point 5
+            memory_index: 78
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[bf16_walk_v256_
+              or test_formal[bf16_owners_v256_
+              or test_formal[vec_pair_bf16_
+              or test_formal[vec_crypto_bypass_v256_cover]
+              or test_formal[vec_fixed_mul_div_equiv_
           - shard: Coherence L1D serial 14
             memory_index: 47
             workers: 2
@@ -3388,23 +3399,6 @@ jobs:
               or test_formal[ptw_
               or test_formal[stimecmp_
               or test_formal[tlb_
-          - shard: Core and vector serial 7
-            memory_index: 73
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[load_queue_bmc_age_order]
-              or test_formal[load_queue_cover_probe_launch]
-              or test_formal[store_wbuf_bmc]
-              or test_formal[tomasulo_wrapper_fp_repair_bmc_depth6]
-              or test_formal[vec_crypto_bypass_v256_cover]
-              or test_formal[zvkt_exec_int512_cover]
-              or test_formal[vec_head_mmu_index_cover]
-              or test_formal[vec_head_mmu_index_fault_e2_bmc]
-              or test_formal[vec_head_mmu_run_hold_cover]
-              or test_formal[vec_head_mmu_uncached_cover]
-              or test_formal[vec_head_mmu_uncached_irq_bmc]
           - shard: Load and store queues serial 1
             memory_index: 76
             workers: 1
@@ -3471,6 +3465,22 @@ jobs:
               or test_formal[rs_payload_twin_bmc_commit_2]
               or test_formal[csr_file_bmc_perf_off]
               or test_formal[vec_unit_prepare_store_walk_cover]
+          - shard: Core and vector serial 7
+            memory_index: 73
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[load_queue_bmc_age_order]
+              or test_formal[load_queue_cover_probe_launch]
+              or test_formal[store_wbuf_bmc]
+              or test_formal[tomasulo_wrapper_fp_repair_bmc_depth6]
+              or test_formal[zvkt_exec_int512_cover]
+              or test_formal[vec_head_mmu_index_cover]
+              or test_formal[vec_head_mmu_index_fault_e2_bmc]
+              or test_formal[vec_head_mmu_run_hold_cover]
+              or test_formal[vec_head_mmu_uncached_cover]
+              or test_formal[vec_head_mmu_uncached_irq_bmc]
           - shard: Core and vector serial 3
             memory_index: 69
             workers: 2
@@ -3550,16 +3560,6 @@ jobs:
               or test_formal[vec_fp_mem_overlap_queue_bmc]
               or test_formal[vec_vmu_ctx_route_v512_bmc]
               or test_vec_vmu_fwd_rejects_planted_bug[exemption_drops_load_report]
-          - shard: Vector and floating-point 5
-            memory_index: 78
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[bf16_walk_v256_
-              or test_formal[bf16_owners_v256_
-              or test_formal[vec_pair_bf16_
-              or test_formal[vec_fixed_mul_div_equiv_
     # A task whose key has a pass marker is skipped; one in twenty of those
     # is proved again as a canary. The markers are cached per job: a main run
     # reads only main's cache, a pull request also its own.
