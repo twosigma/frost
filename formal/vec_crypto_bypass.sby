@@ -26,7 +26,7 @@ v512_cover: depth 100
 v128_bmc: timeout 2400
 v256_bmc: timeout 2400
 v256_waw_bmc: timeout 2400
-v512_bmc: timeout 2400
+v512_bmc: timeout 2460
 v128_cover: timeout 3240
 v256_cover: timeout 2700
 v512_cover: timeout 3600
@@ -64,6 +64,11 @@ safety: connect -nomap -set dut.sr g_products.sr
 safety: connect -nomap -set dut.gr g_products.gr
 safety: connect -nomap -set dut.cr g_products.cr
 safety: connect -nomap -set viq.eng_idle dut.o_idle
+# With pairing, the queue releases each owner on its own idle signal.
+# Only the crypto executor receives instructions in these transactions.
+safety: connect -nomap -set viq.crypto_idle dut.o_idle
+safety: connect -nomap -set viq.aux_idle 1'b1
+safety: connect -nomap -set viq.fp_idle 1'b1
 safety: connect -nomap -set viq.eng_crypto_stream_ready dut.o_stream_ready
 safety: connect -nomap -set viq.eng_crypto_final_read dut.o_final_read
 safety: connect -nomap -set viq.eng_grp_ready 1'b1

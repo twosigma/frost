@@ -1,0 +1,5 @@
+{
+  "local-vector-waw-pinned": {
+    "description": "Full test_run_formal.py invocation with one Yosys thread and CPU affinity set to four cores in a fresh frost container on a shared host. Wall seconds include the runner. Peak memory is cgroup v2 memory.peak in bytes."
+  }
+}

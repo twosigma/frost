@@ -5076,6 +5076,10 @@ owner, full drain and reset with two owners. Both tasks allow 300 seconds.
 - `vec_opve_head_bounds` — Check OP-VE fast and waited bounds against the saved head, including stalls, flushes and retries.
 - `vec_fixed_mul_div_equiv` — Check byte dot signedness, widening products, division, rounding and sticky saturation through integer writeback.
 - `vec_crypto_bypass` — Check dependent crypto issue timing, registered sources, youngest-wins WAW+RAW bypass and architectural byte retirement through drain.
+  The two-command induction proves that the queue never acquires a packed dot
+  or joined FP owner. The safety tasks model both the engine and crypto idle
+  signals with the crypto executor's idle output. The integer and FP executors
+  stay idle. The harness checks that the queue never issues to them.
 
 The scalar-insert check treats its single-precision stimulus as an invalid
 NaN box at half precision. The expected half result is the canonical NaN.
@@ -5117,21 +5121,24 @@ and `bypass_l3`), and cross-op `256b` dual AES `<->` `256b` dual SHA-256 `<->`
 `256b` dual GHASH independent half-forwarding (including the conservative
 seven-cycle VIQ spacing for `GHASH -> AES/SHA-256`) across `vaesem ->
 vaeskf1 -> vaesem/vghsh`, `vghsh -> vaeskf1 -> vghsh/vaesem`, 4-lane
-`vclmul[h]`, and SHA-256 chains.
-For the 100-frame covers a 5-bit reset-time selector chooses dependent GHASH,
-AES, `vaeskf1.vi`, broadcast-key, SHA and carry-less operations with zero initial data.
+`vclmul[h]`, and SHA-256 chains. Only `v256_waw_bmc` uses
+`vec_crypto_waw_formal.sv`. It runs in BMC mode, so no registered task
+evaluates the 13 cover statements in that harness.
+
+For the two-command 100-frame covers a 5-bit reset-time selector chooses
+dependent GHASH, AES, `vaeskf1.vi`, broadcast-key, SHA and carry-less
+operations with zero initial data.
 The GHASH examples exercise all three source ports at issue separations
 of six, seven, eight and nine cycles, AES pairs exercise distances four, five
 and ten, SHA-512 pairs exercise distances six through eight (VLEN 256 and 512)
 and eight through ten (VLEN 128 split drain streaming), and carry-less pairs
 exercise distances six through eight and non-destructive WAW at separation two. Mapping the memories keeps replay from
 indexing unused addresses in short queues. The runner limits concurrent
-witness replays to two. The VLEN 128 and 256 covers passed locally in 279 and
-621 seconds (SBY elapsed; 281.14 and 623.40 seconds pytest). Historical baseline
-measurements of 1,147.957, 1,096.498 and 1,633.957 seconds (VLEN 128, 256 and
-512) set the allowances at 2,580, 2,460 and 3,600 seconds respectively, rounding
-the required 2.2 times each historical measurement up to the next minute. The BMC
-limits remain 2,400 seconds.
+witness replays to two. At VLEN 128, 256 and 512 the recorded cover times
+are 1,328.352, 1,096.498 and 1,633.957 seconds. The corresponding SBY and
+runner limits are 3,240, 2,700 and 3,600 seconds. The two-command induction
+limits are 2,400, 2,400 and 2,460 seconds. The three-command WAW check
+retains its 2,400-second limit.
 
 The ordered-reduction cover runs the interrupted transaction, records
 each of its six events when it occurs, and queries the record at frame 121.

@@ -1,0 +1,5 @@
+{
+  "local-vector-crypto-owners": {
+    "description": "Full test_run_formal.py invocation per task in a fresh frost container on a shared host with eight build jobs. Wall seconds include the runner. Peak memory is cgroup v2 memory.peak in bytes. The scheduling sample retains the longer completed duration. Observations record the host-load variation."
+  }
+}
