@@ -13,5 +13,6 @@ internal `baseline_vec_cfg_unit` instance name in `baseline_vec_vtype_tracker`
 and `baseline_int_muldiv_shim`).
 
 Keep these snapshots fixed when editing production logic. `zvvm_off_equiv`
-compares them against the current modules across VLEN 128, 256, and 512 with
-all Zvvm switches at their default (0) and explicitly set to 0.
+compares them against the current modules with all Zvvm switches at their
+default (0) at VLEN 128, 256 and 512. The explicit-zero tasks run at VLEN 256
+and 512.

@@ -197,7 +197,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
 .4byte 0x0147bc23 # sd x20, 24(x15) (delayed-data pending sd +24)
 .4byte 0x0017a00f # cbo.clean (x15) (first back-to-back CMO (cbo.clean))
 .4byte 0x0027a00f # cbo.flush (x15) (second back-to-back CMO (cbo.flush))
@@ -281,7 +281,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
 .4byte 0x0147b023 # sd x20, 0(x15) (older delayed-data pending sd +0)
 .4byte 0x0027a00f # cbo.flush (x15) (immediate cbo.flush)
 .4byte 0x0157b023 # sd x21, 0(x15) (younger overwrite sd +0 right behind cbo.flush)
@@ -319,7 +319,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
 .4byte 0x0147b423 # sd x20, 8(x15) (older delayed pending sd A)
 .4byte 0x0007a00f # cbo.inval (x15) (immediate cbo.inval)
 .4byte 0x0157b423 # sd x21, 8(x15) (younger overwrite sd B)
@@ -351,7 +351,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value after five dependent divides by 3)
 .4byte 0x0167b823 # sd x22, 16(x15) (pending store X)
 .4byte 0x0007a00f # cbo.inval (x15) (immediate cbo.inval)
 .4byte 0x0107bc83 # ld x25, 16(x15) (reload X (matches Sail))
@@ -422,7 +422,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
 .4byte 0x01483023 # sd x20, 0(x16) (S-mode delayed pending sd +0)
 .4byte 0x03583023 # sd x21, 32(x16) (S-mode pending sd +32 (sector 1))
 .4byte 0x0008a00f # cbo.inval (x17) (S-mode cbo.inval with CBIE=01 MUST flush, not discard)
@@ -509,7 +509,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
 .4byte 0x01483423 # sd x20, 8(x16) (S-mode delayed pending sd A (+8))
 .4byte 0x0009200f # cbo.inval (x18) (S-mode cbo.inval with menvcfg.CBIE=11 (invalidate))
 .4byte 0x01583423 # sd x21, 8(x16) (S-mode younger overwrite sd B (+8))
@@ -540,7 +540,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value after five dependent divides by 3)
 .4byte 0x01683823 # sd x22, 16(x16) (S-mode delayed pending store X (+16))
 .4byte 0x0008200f # cbo.inval (x16) (S-mode cbo.inval with menvcfg.CBIE=11 (invalidate))
 .4byte 0x01083c83 # ld x25, 16(x16) (S-mode reload X (matches Sail))
@@ -575,7 +575,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
 .4byte 0x01483023 # sd x20, 0(x16) (pending delayed sd +0)
 .4byte 0x03583023 # sd x21, 32(x16) (pending sd +32)
 .4byte 0x0048a00f # cbo.zero (x17) (cbo.zero via VA_RO -> store page fault (15))
@@ -731,7 +731,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
 .4byte 0x0149bc23 # sd x20, 24(x19) (U-mode delayed pending sd A (+24))
 .4byte 0x0009200f # cbo.inval (x18) (U-mode cbo.inval with menvcfg/senvcfg.CBIE=11 (invalidate))
 .4byte 0x0159bc23 # sd x21, 24(x19) (U-mode younger overwrite sd B (+24))
@@ -762,7 +762,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value after five dependent divides by 3)
 .4byte 0x0369b023 # sd x22, 32(x19) (U-mode delayed pending store X (+32))
 .4byte 0x0009a00f # cbo.inval (x19) (U-mode cbo.inval with menvcfg/senvcfg.CBIE=11 (invalidate))
 .4byte 0x0209bc83 # ld x25, 32(x19) (U-mode reload X (matches Sail))

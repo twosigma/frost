@@ -194,7 +194,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
 .4byte 0x0142b423 # sd x20, 8(x5) (delayed-data older store via VA1)
 .4byte 0x00833b03 # ld x22, 8(x6) (immediate load via VA2 sees older delayed store)
 .4byte 0x01533423 # sd x21, 8(x6) (younger store to same PA via VA2)
@@ -228,7 +228,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fc4c33 # xor x24, x24, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fc4c33 # xor x24, x24, x31 (restore original value after five dependent divides by 3)
 .4byte 0x22223ab7 # lui x21, 0x22223
 .4byte 0x333a8a9b # addiw x21, x21, 819
 .4byte 0x020a9a93 # slli x21, x21, 32
@@ -372,7 +372,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fbcbb3 # xor x23, x23, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fbcbb3 # xor x23, x23, x31 (restore original value after five dependent divides by 3)
 .4byte 0x0573b823 # sd x23, 80(x7) (delayed-data sd via VA_NEG)
 .4byte 0x0502bc03 # ld x24, 80(x5) (immediate ld via VA1)
 # 5. 4 KiB leaf VA_4K <-> 2 MiB megapage VA_MEGA alias over PA_MEGA
@@ -408,7 +408,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fb4b33 # xor x22, x22, x31 (restore original value after five dependent divides by 3)
 .4byte 0x0164b023 # sd x22, 0(x9) (delayed-data sd via 2 MiB VA_MEGA)
 .4byte 0x00043b83 # ld x23, 0(x8) (immediate ld via 4 KiB VA_4K)
 .4byte 0x0144a223 # sw x20, 4(x9) (partial sw via 2 MiB VA_MEGA)

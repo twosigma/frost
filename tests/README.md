@@ -2894,9 +2894,11 @@ and reaches a branch that saves while its fall-through instruction renames.
 Fast tests check the controller connections through `tomasulo_wrapper` and
 require matching sources, commands and depths for each safety and cover pair.
 
-The `ras_flush_checkpoint` formal target checks the return stack on a full
-flush against the latest snapshot dispatched to the ROB head. Its covers
-exercise both allocation slots and a head tag that wrapped to zero.
+The `ras_flush_checkpoint` formal target checks that a full flush restores
+the latest snapshot dispatched to a surviving ROB head, or the retired stack
+when the ROB is empty or a trap squashes the head's commit. It checks that the flush
+suppresses push and pop replay regardless of the checkpoint payload. Its
+covers exercise both allocation slots, head-tag wrap and the retired fallback.
 
 `ex_comb_synthesizer` checks the selected BTB update and return-stack
 operation for an early direct or indirect jump, call, return, or coroutine swap,
@@ -3664,9 +3666,10 @@ Enable `arch_ddr` on a regular manual CI run to check the twelve files
 above the case limit (`FD_LONG`) and all fourteen BRAM overflows in DDR.
 Together the BRAM and optional DDR shards cover all 334 supported F/D
 files. Each of the three existing DDR jobs adds one `FD_DDR_SHARDS`
-selection, for 404 DDR files in total (including the DDR samples). The shards have four long files
-each and are balanced by measured wall time. Every named file must pass
-against its complete committed Spike signature. A SKIP fails the shard.
+selection, for 448 DDR files in total including the 26 DDR samples. The shards
+have four long files each and are balanced by measured wall time.
+Every named file must pass against its complete committed Spike signature.
+A SKIP fails the shard.
 Run the same selection locally with
 
 ```bash
@@ -9180,11 +9183,12 @@ bit-exact `verif/models/zvvm_ref.py` reference, `CocotbRunner` and
 ```
 
 `vec_cfg_unit_zvvm_v128` and `vec_cfg_unit_zvvm_v256` exercise `vec_cfg_unit`
-with `FROST_VECTOR_ZVVM_STATE=1` (94 legal `vsetvl` encodings, 88 for
-immediate forms). `vec_vsetvl_test_zvvm_v128` and `vec_vsetvl_test_zvvm_v256`
-run `vec_vsetvl_test` with `FROST_VECTOR_ZVVM_STATE=1`, including the `vtype`
-field transitions and illegal-instruction traps on all matrix and tile words.
-`zvvm_off_equiv` compares the default-off modules against frozen baseline
-copies across VLEN 128, 256, and 512. `zvvm_decode_equiv` proves the package
-decode and legality predicates and the enabled `vec_cfg_unit`/`csr_file`
-`vtype` state rules.
+with `FROST_VECTOR_ZVVM_STATE=1`. The low-byte and single-upper-bit sweep
+accepts 94 sampled `vsetvl` values and 88 for each immediate form.
+`vec_vsetvl_test_zvvm_v128` and `vec_vsetvl_test_zvvm_v256` check `vtype`
+field transitions and eight illegal-instruction trap probes, one per matrix
+or tile mnemonic. `zvvm_decode_equiv` checks every matrix and tile encoding
+against the decoder and proves the enabled `vec_cfg_unit` and `csr_file`
+`vtype` state rules. `zvvm_off_equiv` compares the modules against frozen
+baseline copies with default settings at VLEN 128, 256 and 512 and with
+explicit zeros at VLEN 256 and 512.
