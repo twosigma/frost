@@ -1640,6 +1640,7 @@ module tomasulo_wrapper #(
   // above because the effective CDB packet uses them before this pipeline.
   logic alu_fu_busy;  // always 0 for single-cycle ALU
   logic int_rs_fu_ready;
+  logic int_rs_issue_writes_cdb_hint;
   // Second INT issue pipe (ALU2): its own adapter back-pressure gate.
   riscv_pkg::rs_issue_t int_rs_issue_2_raw;
   riscv_pkg::rs_issue_t int_rs_issue_2_w;
@@ -1648,30 +1649,30 @@ module tomasulo_wrapper #(
   logic int_rs_issue_writes_cdb_hint_2;
   logic alu2_fu_busy;
 
-  // Both INT ports issue from stage2 when ready; the ready base is the part of
-  // their ready terms without the adapters' pending bits.
+  // Both INT ports admit into an empty stage-2 register whenever the ready
+  // base holds, even while an ALU CDB adapter holds a pending result. A
+  // staged conditional branch on port 0 (writeback hint clear and not JALR)
+  // produces no CDB write and issues without waiting on either adapter. A
+  // staged port-0 writer waits on the ALU adapter unless it spills through an
+  // idle ALU2 adapter while port 1 holds no staged packet and port 0 is not a
+  // JALR: a JALR's branch update marks it done, so its link broadcast stays
+  // on the ALU slot where alu_result_held_q guards retirement.
   logic int_rs_issue_ready_base;
   logic int_rs_issue_staged;
   logic int_rs_issue_2_staged;
+  (* keep = "true" *) logic int_rs_port0_admit_ready;
   assign int_rs_issue_ready_base = i_rs_fu_ready && !i_backend_recovery_hold;
 
-  // A result held in the ALU adapter blocks port 0 only while the ALU2 adapter
-  // cannot carry port 0's next result. With the ALU2 adapter idle and port 1
-  // presenting nothing, port 0 keeps issuing and its result passes through
-  // the ALU2 adapter; the held result keeps the ALU slot and its priority.
-  // JALR stays out: its branch update marks it done, so it can retire before
-  // its link broadcast, which must not queue behind later port-0 results in
-  // the lower-priority ALU2 slot.
-  //
-  // Port 1 presents nothing unless stage2b holds a packet and the ready base
-  // is high: its ready is the ready base while the ALU2 adapter is idle, and
-  // the ALU2 adapter's pending bit, which clears this select anyway, joins
-  // last.
-  assign alu_result_via_alu2 = !alu2_adapter_result_pending && alu_adapter_result_pending &&
-      !int_rs_issue_is_jalr && !(int_rs_issue_2_staged && int_rs_issue_ready_base);
-  assign int_rs_fu_ready = int_rs_issue_ready_base &
-      (~alu_adapter_result_pending | alu_result_via_alu2);
-  assign int_rs_fu_ready_2 = int_rs_issue_ready_base & ~alu2_adapter_result_pending;
+  assign alu_result_via_alu2 = alu_adapter_result_pending && !alu2_adapter_result_pending &&
+      int_rs_issue_staged && int_rs_issue_writes_cdb_hint && !int_rs_issue_is_jalr &&
+      !int_rs_issue_2_staged;
+  assign int_rs_port0_admit_ready = !int_rs_issue_staged || !alu_adapter_result_pending ||
+      (!int_rs_issue_is_jalr &&
+       (!int_rs_issue_writes_cdb_hint ||
+        (!alu2_adapter_result_pending && !int_rs_issue_2_staged)));
+  assign int_rs_fu_ready = int_rs_issue_ready_base && int_rs_port0_admit_ready;
+  assign int_rs_fu_ready_2 = int_rs_issue_ready_base &&
+      (!int_rs_issue_2_staged || !alu2_adapter_result_pending);
 
   // ===========================================================================
   // MUL/DIV Pipeline: MUL_RS issue -> shim -> adapters -> CDB arbiter slots 1,2
@@ -2673,13 +2674,16 @@ module tomasulo_wrapper #(
   assign mem_rs_fu_ready = mem_rs_fu_ready_base;
 
   // Port 0's issue valid feeds the ALU shim and branch resolution. At a high
-  // ready base port 0 issues from stage 2 when the ALU adapter is idle or
-  // alu_result_via_alu2 holds, which then reads only registered terms; the
+  // ready base port 0 issues from stage 2 when the ALU adapter is idle, the
+  // staged packet is a non-writing conditional branch (not JALR), or a
+  // non-JALR writer spills through an idle ALU2 adapter with port 1 idle. The
   // kept registered part leaves the ready base for the last gate. This equals
   // the INT RS's issue valid with the recovery hold applied.
   (* keep = "true" *) logic int_rs_issue_staged_ready;
   assign int_rs_issue_staged_ready = int_rs_issue_staged && (!alu_adapter_result_pending ||
-      (!alu2_adapter_result_pending && !int_rs_issue_is_jalr && !int_rs_issue_2_staged));
+      (!int_rs_issue_is_jalr &&
+       (!int_rs_issue_writes_cdb_hint ||
+        (!alu2_adapter_result_pending && !int_rs_issue_2_staged))));
 
   always_comb begin
     int_rs_issue_w = int_rs_issue_raw;
@@ -3107,7 +3111,6 @@ module tomasulo_wrapper #(
   // INT_RS dispatch with routed valid
   riscv_pkg::rs_dispatch_t int_rs_dispatch;
   riscv_pkg::rs_dispatch_t int_rs_dispatch_2;
-  logic                    int_rs_issue_writes_cdb_hint;
   riscv_pkg::cdb_broadcast_t int_rs_wakeup_0, int_rs_wakeup_1;
   riscv_pkg::cdb_broadcast_t int_rs_cdb_0, int_rs_cdb_1;
   riscv_pkg::cdb_broadcast_t int_rs_issue_registered_0, int_rs_issue_registered_1;
@@ -4548,8 +4551,8 @@ module tomasulo_wrapper #(
   logic alu2_input_from_port0;
   assign alu_issue_staged_writes_cdb = int_rs_issue_staged && int_rs_issue_writes_cdb_hint;
   assign alu2_issue_staged_writes_cdb = int_rs_issue_2_staged && int_rs_issue_writes_cdb_hint_2;
-  assign alu2_input_from_port0 = alu_adapter_result_pending && !int_rs_issue_is_jalr &&
-      !int_rs_issue_2_staged;
+  assign alu2_input_from_port0 = alu_adapter_result_pending && alu_issue_staged_writes_cdb &&
+      !int_rs_issue_is_jalr && !int_rs_issue_2_staged;
   // Both ports' stage2 tags against the partial flush, selected like the
   // input valid's port: whenever the ALU2 adapter's input is valid,
   // alu2_input_from_port0 equals alu_result_via_alu2, which selects the tag.
@@ -4606,7 +4609,8 @@ module tomasulo_wrapper #(
   );
 
   fu_cdb_adapter #(
-      // Pending deasserts int_rs_fu_ready_2 and alu_result_via_alu2, so
+      // Pending gates alu2_adapter_in.valid, alu_result_via_alu2, and staged
+      // port-1 issue (empty stage2b refills emit no valid issue), so
       // input-valid and pending are mutually exclusive. The held-payload write
       // enable can omit grant-refill checks.
       .ALLOW_GRANT_REFILL_PAYLOAD_WRITE(1'b0),
@@ -4644,10 +4648,11 @@ module tomasulo_wrapper #(
     end
   end
 
-  // Port 0 presents a result while the ALU adapter holds one only through the
-  // ALU2 adapter, which then carries the whole port-0 packet and nothing from
-  // port 1. alu_result_via_alu2 reads port 0's stage2 packet, whose valid
-  // depends on it, so these checks sample settled values at the clock edge.
+  // Port 0 presents a CDB-writing result while the ALU adapter holds one only
+  // through the ALU2 adapter, which then carries the whole port-0 packet and
+  // nothing from port 1 (pure conditional branches emit alu_shim_out.valid==0).
+  // alu_result_via_alu2 reads registered stage2/adapter state, and these checks
+  // sample settled shim and adapter packets at the clock edge.
   always @(posedge i_clk) begin
     if (i_rst_n && sc_check_armed) begin
       p_alu_held_result_presents_via_alu2 :

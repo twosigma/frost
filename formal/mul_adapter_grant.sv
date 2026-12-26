@@ -67,19 +67,22 @@ module mul_adapter_grant #(
   // The second ALU has separate early age and late payload selectors.
   // Model the wrapper's two stage-2 choices with arbitrary result tags.
   // The input valid and backpressure come from the actual adapter path.
-  (* anyseq *) logic ready_base, first_pending, first_jalr;
+  (* anyseq *) logic ready_base, first_pending, first_jalr, first_writer, second_writer;
   logic second_pending;
   riscv_pkg::fu_complete_t second_input, second_out;
-  wire select_age0 = first_pending && !first_jalr && !alu2.valid;
-  wire select_data0 = !second_pending && first_pending && !first_jalr &&
-      !(alu2.valid && ready_base);
+  wire first_writes = alu.valid && first_writer;
+  wire second_writes = alu2.valid && second_writer;
+  wire select_age0 = first_pending && first_writes && !first_jalr && !alu2.valid;
+  wire select_data0 = first_pending && !second_pending && alu.valid && first_writer &&
+      !first_jalr && !alu2.valid;
   wire [TagBits-1:0] first_age = alu.tag - head_tag;
   wire [TagBits-1:0] second_age = alu2.tag - head_tag;
   wire [TagBits-1:0] selected_age = second_input.tag - head_tag;
   wire second_younger = select_age0 ? first_age > flush_age : second_age > flush_age;
   always_comb begin
     second_input = select_data0 ? alu : alu2;
-    second_input.valid = !second_pending && ready_base && (select_age0 ? alu.valid : alu2.valid);
+    second_input.valid = !second_pending && ready_base &&
+        (select_age0 ? first_writes : second_writes);
   end
   fu_cdb_adapter #(
       .ALLOW_GRANT_REFILL_PAYLOAD_WRITE(1'b0),

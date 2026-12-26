@@ -82,10 +82,14 @@ incoming results, and both still take the real grant for the simulation
 assertion. The `mul_adapter_grant` formal target checks both against the
 real arbiter.
 
-The ALU adapters keep refill enabled, but neither receives an input while it
-is pending: a pending ALU2 adapter deasserts INT RS port 1's ready, and while
-the ALU adapter is pending, port 0's result goes to the idle ALU2 adapter
-instead; the wrapper asserts both. The same guarantee makes
+The ALU adapters keep refill enabled, but neither receives a write while it is
+pending: a pending ALU2 adapter blocks staged port-1 issues from writing ALU2
+(while permitting an empty port-1 stage-2 slot to refill), and while the ALU
+adapter is pending, port 0 writes only through the idle ALU2 adapter when port
+0 holds a non-`JALR` CDB writer and port 1's stage-2 slot is empty (while
+permitting empty port-0 stage-2 refills and non-writing conditional branch
+issues, neither of which writes an adapter); the wrapper asserts both
+mutual-exclusion properties. The same guarantee makes
 `ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0` legal on both ALU adapters.
 
 ## Flushes

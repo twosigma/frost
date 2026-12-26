@@ -715,3 +715,23 @@ def test_store_address_port_priority_and_replacement() -> None:
     assert not waiting.address_known
     pipe._store_ready(waiting)
     assert waiting.address_known
+
+
+def test_stages_refill_behind_held_results() -> None:
+    """Full adapters stop staged writers but allow an empty stage or a branch."""
+    pipe = model.FrostPipeline(model.ModelConfig(), [], scalar_replay=True)
+    held = model.RobEntry(model.MicroOp(0, "alu", 0), 0)
+    other = model.RobEntry(model.MicroOp(1, "alu", 4), 0)
+    pipe.alu_pending = [held, other]
+    pipe._advance_integer_ports()
+    assert pipe.alu_ready == (True, True)
+    branch = model.RobEntry(model.MicroOp(2, "branch", 8, instruction=0x63), 0)
+    writer = model.RobEntry(model.MicroOp(3, "alu", 12), 0)
+    pipe.alu_stage = [branch, writer]
+    pipe._advance_integer_ports()
+    assert pipe.alu_ready == (True, False)
+    assert pipe.alu_stage == [None, writer]
+    assert pipe.alu_pending == [held, other]
+    pipe.loop.cycle += 1
+    pipe.loop.run_ready()
+    assert branch.done and not writer.done

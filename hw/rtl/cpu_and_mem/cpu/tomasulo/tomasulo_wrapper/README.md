@@ -260,26 +260,38 @@ keeps `REGISTER_OUTPUT=0`). The [adapter README](../fu_cdb_adapter/README.md)
 describes each parameter.
 
 A pending ALU adapter receives no input; simulation asserts this for both
-ALUs. A pending ALU2 adapter deasserts port 1's `fu_ready`. While the ALU
-adapter holds a result, port 0 keeps issuing only if the ALU2 adapter is idle,
-port 1 presents nothing that cycle, and port 0's stage 2 holds no JALR
-(`alu_result_via_alu2`); its result then passes through the ALU2 adapter, live
-or held there, while the older held result keeps the ALU slot and its
-priority. Otherwise port 0's `fu_ready` is low. A JALR waits because its
-branch update marks it done before its link broadcast, which must not queue
-behind later port-0 results in the lower-priority ALU2 slot. Waiting also
-keeps every held JALR link in the ALU adapter, the one the held-result mask
-below covers. As a result the ALU adapters never actually refill, their
-holding register can use the result's valid bit alone as its write enable
+ALUs. Both INT_RS port-ready signals are gated by the common ready base
+(`int_rs_issue_ready_base = i_rs_fu_ready && !i_backend_recovery_hold`), so a
+low `i_rs_fu_ready` or an active `i_backend_recovery_hold` blocks both issue
+and empty-slot refill on both ports. While `int_rs_issue_ready_base` is high,
+INT_RS port readiness separates empty-slot refill and non-writing conditional
+branches from result-adapter capacity:
+
+- Port 1's `fu_ready` is low while port 1 holds a staged packet and the ALU2
+  adapter holds an older result, and high otherwise (permitting an empty
+  port-1 stage-2 register to refill even while the ALU2 adapter is pending).
+- Port 0's `fu_ready` is high when port 0's stage-2 register is empty, when
+  the ALU adapter is idle, when port 0 holds a pure conditional branch (which
+  writes no CDB result and is distinct from `JALR`), or when port 0 holds a
+  non-`JALR` writer and the ALU2 adapter and port 1's stage-2 register are
+  both idle (`alu_result_via_alu2`). In the spill case, port 0's result passes
+  through the ALU2 adapter, live or held there, while the older held result
+  keeps the ALU slot and its priority. Otherwise port 0's `fu_ready` is low.
+- A `JALR` waits for the ALU adapter because its branch update marks it done
+  before its link broadcast, which must not queue behind later port-0 results
+  in the lower-priority ALU2 slot. Waiting also keeps every held `JALR` link
+  in the ALU adapter, the one the held-result mask below covers.
+
+As a result the ALU adapters never refill while pending, their holding
+register uses the result's valid bit alone as its write enable
 (`ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0`), and that register holds every valid
-ALU result for the CDB value restore above. The wrapper takes the JALR bit
-from the INT RS's `o_issue_is_jalr`, not from the issue packet, whose valid
-depends on this ready. For the same reason it forms `alu_result_via_alu2`
-and both ALU adapters' input valids from the INT RS's `o_issue_staged` and
-`o_issue_2_staged`, with the adapters' pending bits applied last. Each
-equals its earlier form (for the ALU adapter, the shim's valid with the
-pending bit clear), since the pending bits that the ready terms read are low
-whenever the input can be valid.
+ALU result for the CDB value restore above. The wrapper reads INT_RS's
+registered `o_issue_staged`, `o_issue_2_staged`, `o_issue_writes_cdb_hint`,
+and `o_issue_is_jalr` outputs rather than the issue packets, whose valids
+depend on `fu_ready`. For the same reason it forms `alu_result_via_alu2`,
+`int_rs_port0_admit_ready`, `int_rs_issue_staged_ready`, and both ALU
+adapters' input valids from those registered stage-2 signals with the
+adapters' pending bits and `int_rs_issue_ready_base` applied directly.
 
 While the ALU adapter holds a result, the wrapper marks that entry in the
 ROB's `i_result_held`, a register with one bit per entry beside the adapter's

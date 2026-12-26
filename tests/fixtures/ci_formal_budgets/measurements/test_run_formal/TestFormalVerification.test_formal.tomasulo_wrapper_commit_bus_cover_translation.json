@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wrapper_commit_bus_cover_translation]": {
+    "seconds": 38.579,
+    "source": "local-scalar-forward-progress",
+    "memory_peak_bytes": 533999616,
+    "memory_source": "local-scalar-forward-progress"
+  }
+}

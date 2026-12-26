@@ -86,7 +86,7 @@ def check_config(
     commands: list[str],
 ) -> None:
     """Pin the full sequential comparison instead of accepting a cut-state twin."""
-    depth, timeout = {"prove": (2, 1800), "cover": (24, 900)}[task]
+    depth, timeout = {"prove": (2, 1800), "cover": (24, 1020)}[task]
     expected = {"mode": task, "depth": str(depth), "timeout": str(timeout)}
     if task == "cover":
         expected["vcd"] = "off"

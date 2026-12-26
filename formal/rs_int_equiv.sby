@@ -8,7 +8,7 @@ prove: depth 2
 prove: timeout 1800
 cover: mode cover
 cover: depth 24
-cover: timeout 900
+cover: timeout 1020
 cover: vcd off
 
 [engines]

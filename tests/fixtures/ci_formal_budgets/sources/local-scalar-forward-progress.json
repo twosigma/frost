@@ -1,0 +1,5 @@
+{
+  "local-scalar-forward-progress": {
+    "description": "Full scalar integration checks, each in a dedicated project container (a02697a10cea). Seconds are user and system CPU time for the runner and all children with one thread per solver process. Peak bytes are the container memory high-water marks."
+  }
+}
