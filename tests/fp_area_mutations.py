@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Stage negative controls in private copies of the proofs.
+"""Stage each negative control in a private tree.
 
 The default performs only static checks of the edits and assertion anchors.
 After qualification, use scripts/frost.py run python3 tests/fp_area_mutations.py
@@ -835,6 +835,24 @@ MUTATIONS = (
         "fp_fma_pipe",
         "joined ? {48'hFFFF_FFFF_FFFF, result} : x6_result;",
         "joined ? {48'h0, result} : x6_result;",
+        "assert (dut_result == gold_result);",
+    ),
+    Mutation(
+        "half-tail-format",
+        "fp16_fma_fold_equiv",
+        "scalar_fp16_bmc",
+        "fp_fma_pipe",
+        "joined ? {48'hFFFF_FFFF_FFFF, result} : x6_result;",
+        "joined ? {48'hFFFF_FFFF_FFFF, result ^ 16'(!x0_half)} : x6_result;",
+        "assert (dut_result == gold_result);",
+    ),
+    Mutation(
+        "wide-tail-format",
+        "fp16_fma_fold_equiv",
+        "scalar_bmc",
+        "fp_fma_pipe",
+        "joined ? {48'hFFFF_FFFF_FFFF, result} : x6_result;",
+        "joined ? {48'hFFFF_FFFF_FFFF, result} : (x6_result ^ 64'(x0_half));",
         "assert (dut_result == gold_result);",
     ),
     Mutation(
