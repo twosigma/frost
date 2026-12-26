@@ -97,20 +97,14 @@ inline std::optional<uint64_t> crc(std::string_view uart, std::string_view label
     return number(value.substr(2), 16);
 }
 
-// A verdict starts on its own line. Only its UART terminator can follow.
+// UartMonitor maps each byte with chr(). Match str.isspace() over that range.
 inline bool terminal_pass(std::string_view uart)
 {
     constexpr std::string_view marker = "<<PASS>>";
+    constexpr std::string_view whitespace = " \t\n\v\f\r\x1c\x1d\x1e\x1f\x85\xa0";
     const size_t pos = uart.find(marker);
-    if (pos == uart.npos || (pos != 0 && uart[pos - 1] != '\n')) {
-        return false;
-    }
-    auto tail = uart.substr(pos + marker.size());
-    // The UART can insert a second CR before LF. Observation may end before LF arrives.
-    if (!tail.empty() && tail.back() == '\n') {
-        tail.remove_suffix(1);
-    }
-    return tail.size() <= 2 && tail.find_first_not_of('\r') == tail.npos;
+    return pos != uart.npos && (pos == 0 || whitespace.find(uart[pos - 1]) != uart.npos) &&
+           uart.find_first_not_of("\r\n", pos + marker.size()) == uart.npos;
 }
 
 inline std::optional<Report> parse_report(std::string_view uart)

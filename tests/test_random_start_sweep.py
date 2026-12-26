@@ -944,3 +944,60 @@ def test_load_startup_loop_handles_soc_dii_and_rvfi_memory() -> None:
             assert _immediate_value(
                 getattr(metadata, f"u_{parity}_{name}_bank").u_ram.ram[0]
             ) == ((sideband >> bit) & 1)
+
+
+@pytest.mark.parametrize(
+    ("tier", "shard", "groups", "seeds"),
+    [
+        ("bram", "DDR probes and fetch fuzz", 4, 21),
+        ("bram", "Zicboz", 2, 69),
+        ("ddr", "CoreMark", 2, 33),
+        ("ddr", "Vector programs", 4, 29),
+        ("ddr", "Vector programs, memory and strides", 3, 62),
+        ("ddr", "Zicboz", 2, 69),
+        ("ddr", "Runtime and other", 6, 15),
+    ],
+)
+def test_native_startup_controls_cover_each_cached_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tier: str,
+    shard: str,
+    groups: int,
+    seeds: int,
+) -> None:
+    """Count controls for each cached model, seed base and DDR profile."""
+    from ci_sim_plan import registry_tests
+    from ci_verilator import job_matrix
+
+    row = next(
+        row
+        for row in job_matrix(coverage_only=False)["include"]
+        if row["mem_config"] == tier
+        and row["shard"]["name"] == f"Real Programs ({shard})"
+    )
+    monkeypatch.setattr(sweep, "__file__", str(tmp_path / "random_start_sweep.py"))
+    for key in (
+        "FROST_SIM_MODELS",
+        "FROST_STARTUP_SEEDS",
+        "FROST_VERILATOR_EXTRA_ARGS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    for key in (
+        "FROST_STARTUP_SEED_BASE",
+        "FROST_DDR_MODEL_SEED",
+        "FROST_RANDOM_START_SEED",
+    ):
+        monkeypatch.setenv(key, "seed")
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", tier)
+    monkeypatch.setenv("FROST_VERILATOR_THREADS", str(row.get("verilator_threads", 1)))
+    monkeypatch.setenv("FROST_STARTUP_SWEEP", "1")
+    monkeypatch.setenv("FROST_COVERAGE", "0")
+    monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", "1")
+    sweep.plan_startup_sweeps(registry_tests(row))
+    plan = json.loads((tmp_path / "startup_sweep/plan.json").read_text())
+    assert plan["builds"] == plan["control_builds"] == groups
+    assert plan["count"] == seeds
+    if shard == "Runtime and other":
+        # irq_take_latency uses its own DDR profile on the shared scalar model.
+        assert plan["estimated_seconds"] == 180 + 2 * (15 + 3) * 0.25

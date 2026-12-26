@@ -45,7 +45,7 @@ STARTUP_TIMEOUT_SECONDS = 300
 PROCESS_TIMEOUT_SECONDS = 120
 FULL_SWEEP_TIMEOUT_SECONDS = 1800
 CONTROL_STARTS = 3
-NATIVE_STARTUP_SEED_COST = 0.1
+NATIVE_STARTUP_SEED_COST = 0.25
 STARTUP_FIXTURE_FILES = (
     "test_random_start_smoke.py",
     "test_real_program.py",
@@ -170,7 +170,7 @@ def plan_startup_sweeps(
     from test_run_cocotb import CocotbRunner
 
     cocotb_costs: dict[tuple[str, str, str], tuple[float, float]] = {}
-    native_entries: dict[tuple[str, str, str], float] = {}
+    native_entries: dict[tuple[str, str, tuple[str, ...]], tuple[float, bool]] = {}
     for name in test_names:
         runner = CocotbRunner.for_test(name)
         try:
@@ -181,8 +181,17 @@ def plan_startup_sweeps(
                 continue
             if runner.uses_native_benchmark(environment):
                 spec = native_model_spec(environment)
-                key = (native_model_key(spec), "", startup_base(environment))
-                native_entries[key] = startup_seed_cost(environment)
+                if int(spec["random_start"]) == 0:
+                    continue
+                native_key = (
+                    native_model_key(spec),
+                    startup_base(environment),
+                    runner.native_ddr_plusargs(),
+                )
+                native_entries[native_key] = (
+                    startup_seed_cost(environment),
+                    bool(spec["enable_cached_tier"]),
+                )
                 continue
             model = settings(runner.hdl_toplevel_module, environment)
             key = (
@@ -198,22 +207,33 @@ def plan_startup_sweeps(
             )
         finally:
             runner.restore_environment()
-    costs: dict[tuple[str, str, str], tuple[float, float]] = dict(cocotb_costs)
-    for key, solo_cost in native_entries.items():
-        costs[key] = (NATIVE_STARTUP_SEED_COST if cocotb_costs else solo_cost, 0.0)
-    if costs:
-        seed_cost = sum(value[0] for value in costs.values())
-        control_cost = sum(value[1] for value in costs.values())
+    if cocotb_costs or native_entries:
         workers = (
             startup_parallel_workers() if parallel_workers is None else parallel_workers
         )
-        count = startup_count(seed_cost, control_cost)
+        if cocotb_costs:
+            cocotb_seed_cost = sum(value[0] for value in cocotb_costs.values())
+            control_cost = sum(value[1] for value in cocotb_costs.values())
+            # Size the shared seed count from cocotb builds so adding fast
+            # frost-native --startup-smoke checks to a hybrid job preserves
+            # every cocotb build's random-start sample floor.
+            count = startup_count(cocotb_seed_cost, control_cost)
+            estimated_seconds = count * cocotb_seed_cost + control_cost
+        else:
+            # Keep native-only sample counts tied to model geometry too.
+            count = startup_count(sum(cost for cost, _ in native_entries.values()), 0)
+            estimated_seconds = 0.0
+        native_controls = sum(enabled for _, enabled in native_entries.values())
+        estimated_seconds += NATIVE_STARTUP_SEED_COST * (
+            count * len(native_entries) + CONTROL_STARTS * native_controls
+        )
         plan = {
             "base": startup_base(dict(os.environ)),
             "count": count,
-            "builds": len(costs),
-            "control_builds": sum(value[1] > 0 for value in costs.values()),
-            "estimated_seconds": count * seed_cost + control_cost,
+            "builds": len(cocotb_costs) + len(native_entries),
+            "control_builds": native_controls
+            + sum(value[1] > 0 for value in cocotb_costs.values()),
+            "estimated_seconds": estimated_seconds,
             "parallel_workers": workers,
             "limit_seconds": startup_limits(workers)[1],
             "used_seconds": 0,
@@ -375,8 +395,9 @@ def check_built_native_model(
     *,
     threads: int,
     ddr_plusargs: Sequence[str] = (),
+    controls: bool = True,
 ) -> None:
-    """Run --startup-smoke once per native binary and charge time to the shared plan."""
+    """Check each native binary, seed base and DDR profile under the job deadline."""
     from native_benchmark_runner import run_native_startup_smoke
 
     base = startup_base(environment)
@@ -402,7 +423,7 @@ def check_built_native_model(
         digest = hashlib.file_digest(executable, "sha256").hexdigest()
     identity = hashlib.sha256(
         f"native:{spec_key}:{digest}:{native_startup_fixture_digest()}:{base}:"
-        f"{count}:{threads}:{' '.join(ddr_plusargs)}".encode()
+        f"{count}:{threads}:{controls}:{json.dumps(list(ddr_plusargs))}".encode()
     ).hexdigest()
     output = directory / identity
     marker = output / "passed"
@@ -431,6 +452,7 @@ def check_built_native_model(
                     seeds=startup_seeds(base, count),
                     threads=threads,
                     ddr_plusargs=ddr_plusargs,
+                    controls=controls,
                     budget_seconds=remaining_budget,
                     max_workers=1,
                 )

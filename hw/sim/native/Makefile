@@ -299,6 +299,12 @@ VERILATOR_FLAGS := \
 	-O3 \
 	--threads $(THREADS)
 
+# Match the full-chip cocotb bind before the DDR model drops sidebands.
+VERILATOR_FLAGS += $(ROOT)/hw/sim/ddr_line_monitor.sv
+ifeq ($(filter +define+FROST_RVFI_DII +define+FROST_RVFI_MEMORY,$(FROST_VERILATOR_EXTRA_ARGS)),)
+VERILATOR_FLAGS += +define+FROST_DDR_SOC
+endif
+
 ifneq ($(THREADS),1)
 VERILATOR_FLAGS += -Wno-UNOPTTHREADS
 endif
@@ -325,6 +331,13 @@ ifeq ($(RANDOM_START),1)
 RANDOM_START_VLT := $(ROOT)/hw/sim/native/frost_native_random_start.vlt
 VERILATOR_FLAGS += $(RANDOM_START_VLT) --x-assign unique --x-initial unique --x-initial-edge +define+FROST_RANDOM_START
 NATIVE_DEFINES += -DFROST_NATIVE_RANDOM_START
+endif
+
+# Require the DMA front's reset history whenever the NIC is elaborated.
+CACHED_TIER_ARG := $(lastword -GENABLE_CACHED_TIER=$(ENABLE_CACHED_TIER) \
+	$(filter -GENABLE_CACHED_TIER=%,$(FROST_VERILATOR_EXTRA_ARGS)))
+ifneq ($(CACHED_TIER_ARG),-GENABLE_CACHED_TIER=0)
+NATIVE_DEFINES += -DFROST_NATIVE_CACHED_START
 endif
 
 ifeq ($(EFFECTIVE_RUNTIME_DDR),1)
@@ -490,7 +503,7 @@ $(CONFIG_STAMP): FORCE
 
 MTASK_ID_FIXER := $(ROOT)/hw/sim/fix_verilator_mtask_ids.py
 
-$(MODEL_DIR)/Vtop.mk: $(ROOT)/hw/sim/native/frost_native.vlt $(RANDOM_START_VLT) $(ROOT)/hw/rtl/frost.f $(CONFIG_STAMP) $(MTASK_ID_FIXER)
+$(MODEL_DIR)/Vtop.mk: $(ROOT)/hw/sim/native/frost_native.vlt $(RANDOM_START_VLT) $(ROOT)/hw/rtl/frost.f $(ROOT)/hw/sim/ddr_line_monitor.sv $(CONFIG_STAMP) $(MTASK_ID_FIXER)
 	@mkdir -p "$(MODEL_DIR)"
 	@if [ -n "$(filter $(CONFIG_STAMP),$?)" ]; then \
 		rm -f "$(MODEL_DIR)"/*.o "$(MODEL_DIR)"/*.a "$(MODEL_DIR)"/*.d "$(MODEL_DIR)"/*.gch "$(MODEL_DIR)/Vtop.mk" "$(MODEL_DIR)/frost-native"; \

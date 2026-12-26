@@ -41,6 +41,7 @@ NATIVE_INPUTS = (
     "sim/native/coremark_report.h",
     "sim/native/frost_native.vlt",
     "sim/native/main.cpp",
+    "sim/ddr_line_monitor.sv",
     "sim/sim_assertions.cpp",
     "sim/fix_verilator_mtask_ids.py",
 )

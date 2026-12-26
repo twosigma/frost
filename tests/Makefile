@@ -1273,7 +1273,7 @@ clean:: clean-local
 
 .PHONY: clean-local
 clean-local:
-	@rm -rf dump.vcd dump.fst sw.mem sw64.mem sw_ddr.mem results.xml sim_build
+	@rm -rf dump.vcd dump.fst sw.mem sw64.mem sw_ddr.mem results.xml sim_build sim_build_native
 
 # Keep the physical tops and port connections. The DDR reset tests drive
 # clock outputs directly. FROST_BOARD_CLOCKS replaces just those stubs with

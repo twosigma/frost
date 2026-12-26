@@ -20,7 +20,7 @@ and writes UART bytes to standard output as the CPU produces them.
 [`frost_native.vlt`](frost_native.vlt) exposes only the internal signals that
 [`main.cpp`](main.cpp) accesses: the CPU UART write strobe and byte, three
 reset-synchronizer registers, the reorder buffer's retirement-log file
-descriptor, four read-only activity signals for `--stats`, and two read-only
+descriptor, NIC access and reset signals, four read-only activity signals for `--stats`, and two read-only
 reorder-buffer head PC signals for `--regions` (below).
 Keeping the rest of the hierarchy internal lets Verilator inline and partition
 combinational and sequential logic across C++ translation units without VPI
@@ -48,6 +48,11 @@ the fifth `i_clk_div4` rise overall and the third after power-on reset releases.
 In the native runner, either `--no-assert` or `+verilator+noassert` keeps
 assertions disabled.
 
+Both full-chip builds use `+define+FROST_DDR_SOC` to bind
+[`ddr_line_monitor.sv`](../ddr_line_monitor.sv) to `soc_top`. It checks
+the complete DDR requests, including WLAST, AxSIZE and AxBURST, before
+the memory model discards those signals.
+
 Both Makefiles also run
 [`hw/sim/fix_verilator_mtask_ids.py`](../fix_verilator_mtask_ids.py) after
 verilation on multithreaded builds to shift every 0-based `*_mtaskK` graph's
@@ -74,8 +79,6 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   [`frost_cocotb_visibility.vlt`](../frost_cocotb_visibility.vlt) plus
   `-fico-change-detect` (or `--public-flat-rw` when toggle coverage, the
   hang probe, or `FROST_FULL_VISIBILITY=1` is selected).
-- The full-chip cocotb reference binds the assertions in
-  [`ddr_line_monitor.sv`](../ddr_line_monitor.sv) with `+define+FROST_DDR_SOC`.
 - `hw/sim/native/Makefile` passes `-O3` to Verilator, whereas `tests/Makefile`
   leaves Verilator at its default HDL optimization level.
 - `hw/sim/native/Makefile` passes `--threads $(THREADS)` and adds
@@ -122,8 +125,20 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   `sw64.mem` and `sw_ddr.mem` after cold-reset writes drain at the 18th rising
   edge, matching `load_program_images` in
   [`verif/cocotb_tests/test_real_program.py`](../../../verif/cocotb_tests/test_real_program.py).
+  The same visibility file exposes the simulation-only assertion probes
+  on the cached tier's NIC engine and DMA bridge. The common visibility
+  file exposes the SoC reset request and DMA front's reset history.
   Cocotb drives its own cold reset and loads memory with `sim_load_image`
   and a Python instruction-memory predecode loader.
+- Program boots hold the NIC MAC clocks and clock-OK inputs low. A
+  post-reset `soc.nic_access_q` pulse fails the boot immediately, including
+  during the UART observation window. Programs that need the MAC clocks
+  use cocotb with `FROST_NIC_MAC_CLOCKS=1`.
+  Startup smoke drives both clock-OK inputs high and toggles TX and RX
+  together every 2,625 ps. On the cached tier, startup smoke and program
+  boots clear `nic.u_front.reset_seen_q` after cold-start settling and check
+  the system reset request. The front must see reset before release, even
+  when random initialization is off. Restores preserve the saved history.
 - By default (`RANDOM_START=0`, `RUNTIME_DDR=0`), `frost-native` omits
   `+define+FROST_RUNTIME_DDR` and `+define+FROST_RANDOM_START`, fixing the
   behavioral AXI memory model timing at elaboration (`DDR_MODEL_LATENCY=80`)
@@ -199,7 +214,8 @@ under `hw/sim/native/sim_build`, separate from `tests/sim_build`.
 The Makefile runs `hello_world` through 10,000 drain cycles after
 `Hello, world!`. The runner requires exactly the first timestamped greeting
 line.
-For other applications the default stop is a single final `<<PASS>>` line.
+Other applications must emit one terminal `<<PASS>>` marker. It can start
+the output or follow a whitespace byte, including a space after a label.
 The Makefile and raw demo pass `--expect hello_world` or `--expect coremark`
 to require the corresponding greeting or report. `--expect hello_world`
 requires `--stop 'Hello, world!'` and `--expect coremark` requires
@@ -208,10 +224,9 @@ value exits with status 2 before simulation starts.
 
 A PASS starts a bounded check for immediate trailing output. The window is
 32 cycles for the generic marker and 512 for CoreMark. An explicit drain
-counts toward that window. A generic PASS can end immediately after the
-marker or with up to two CR bytes followed by an optional LF. The UART
-inserts a CR before LF, so a guest that writes CRLF can produce two CRs and
-the observation window can end before LF arrives. CoreMark requires the
+counts toward that window. Only CR and LF bytes may follow a generic
+marker, in any number or order, matching the cocotb program bench.
+CoreMark requires the
 exact `\r\n<<PASS>>\r\n` ending. The runner checks every CPU write and rejects
 any surplus bytes. A failure marker wins even when it starts before a
 checkpoint and ends after restore.
@@ -250,7 +265,8 @@ transmitter to become idle and compares the entire decoded sequence.
 | `THREADS` / `--threads` | `1` (or compiled partition count when invoking `frost-native` directly) | Verilator partition and worker thread count |
 | `MAX_CYCLES` / `--max-cycles` | `5000000` | Cycle limit per boot (`0` runs without a cycle limit) |
 | `--runs <N>` | `1` | Repeat the workload across `N` boots (`1..100`) with a 20-cycle warm reset between boots (preserving BRAM/DDR images, continuous `i_clk_div4` phase, and armed RTL assertions) and per-boot verdict validation. Disallowed with `--save`, `--restore`, `--stats`, `--regions`, `--startup-smoke`, or empty `--stop`. |
-| `--startup-smoke` | off | Run cold reset plus 300 post-reset cycles on a `RANDOM_START=1 ASSERTIONS=1` build and require armed assertions, `reset_synchronized == 0`, at least two retirements, and the first two retired PCs equal to `0` (`STARTUP_SMOKE_PASS`). |
+| `--startup-smoke` | off | Run cold reset plus 300 post-reset cycles on a `RANDOM_START=1 ASSERTIONS=1` build and require armed assertions, `reset_synchronized == 0`, no trap during the 300 cycles, at least two retirements, and the first two retired PCs equal to `0` (`STARTUP_SMOKE_PASS`). |
+| `--startup-control <name>` | off | With `--startup-smoke`, inject the cached tier's `bridge` or `nic_reset` violation eight edges after reset release. Each must trigger its RTL error. Only `bridge-withheld` skips arming and requires the same bridge injection to complete without an error. Missing probes fail the run. |
 | `STOP_MARKER` | `<<PASS>>` (`Hello, world!` for `hello_world`) | UART stop text. Use the default for `hello_world` and `coremark`. For other apps, an empty string captures through `MAX_CYCLES`. |
 | `DRAIN_CYCLES` | `0` (`10000` for `hello_world`) | Extra cycles simulated after `STOP_MARKER` appears |
 | `ASSERTIONS` | `1` | Compile SystemVerilog assertions (`1` or `0`) |
@@ -283,7 +299,7 @@ exit zero with both booleans false and no CoreMark ticks. This includes
 completion (`checkpoint`). A restore that advances no cycles reports
 `no_progress` and fails if a marker was required. Other reasons include
 `timeout`, `missed_save`, `interrupted`, `uart_failure`, `invalid_verdict`,
-`hdl_error` and `hdl_finish`.
+`nic_access`, `nic_reset`, `hdl_error` and `hdl_finish`.
 
 The measured endpoint is `cycles = marker_cycle + drain_cycles` for a
 successful run. `reset_cycles` gives the configured cold reset length.
@@ -291,10 +307,15 @@ successful run. `reset_cycles` gives the configured cold reset length.
 the extra observation edges after the measured endpoint. Checkpoints,
 retirement traces and activity counts stop at the measured endpoint.
 The UART capture and wall time include the observation window. Multi-boot runs
-also record `runs_requested`, `runs_completed`, `total_cycles`, and per-boot
-`boots` records alongside the final boot's top-level fields. `--startup-smoke`
+record `runs_requested`, `runs_completed` and `total_cycles`. The top-level
+`uart_bytes` counts the whole `--uart-out` file. Each entry in `boots` gives
+the length of one consecutive transcript. The top-level marker and cycle
+fields describe the final boot. `--startup-smoke`
 writes `reset_synchronized`, `total_retired`, and `retired_pcs` in its summary
-JSON.
+JSON. The startup control sets the matching RTL plusarg and drives the probe
+after checking the simulator assertion state. The sweep checks each armed
+failure for `hdl_error` and the expected diagnostic. A passing reverse
+control reports `assertions_armed=false` and `STARTUP_WITHHELD_ASSERTIONS_PASS`.
 
 At the end of a run, `frost-native` writes a summary block to standard error
 (leaving standard output clean for raw UART bytes):
