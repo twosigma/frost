@@ -1,0 +1,5 @@
+{
+  "local-vec-lane-returns": {
+    "description": "Full test_run_formal.py invocation in a fresh frost container per task on a shared host with eight build jobs. Elapsed seconds include the runner. Memory is the container cgroup v2 memory.peak in bytes. These observations came from the earlier lane program with 28 general and 25 specialized goals. The mixed-stream program has its own measurements."
+  }
+}

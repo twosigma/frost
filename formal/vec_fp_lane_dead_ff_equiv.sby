@@ -93,7 +93,7 @@ crypto_exec_prove: mode prove
 crypto_exec_prove: depth 1
 widener: timeout 2400
 general: timeout 2400
-general_cover: timeout 2580
+general_cover: timeout 2640
 specialized: timeout 2400
 caller_prove: timeout 2400
 # The 512-bit caller proofs need 2.2 times the recorded wall time

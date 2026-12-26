@@ -1395,7 +1395,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "cover_probe_kept_other"): 2880,
     ("store_wbuf", "bmc"): 2580,
     ("vec_fixed_mul_div_equiv", "w16_bmc"): 2520,
-    ("vec_fp_lane_dead_ff_equiv", "general_cover"): 2580,
+    ("vec_fp_lane_dead_ff_equiv", "general_cover"): 2640,
     ("coherent_cpu", "coh_lq_reg_sector_prove"): 2640,
 }
 

@@ -10,6 +10,12 @@
         "source": "local-fp-area-b5b259d6c5f2",
         "memory_peak_bytes": 2258864538,
         "memory_source": "ci-50897768355"
+      },
+      {
+        "memory_peak_bytes": 3028049920,
+        "memory_source": "local-vec-lane-returns",
+        "seconds": 857.31,
+        "source": "local-vec-lane-returns"
       }
     ]
   }

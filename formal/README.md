@@ -5488,7 +5488,9 @@ equivalence scope.
 The 164-frame lane covers use concrete arithmetic. One program fills
 the widening slots, resets, exercises signaling NaNs and wide B,
 then launches direct FP16 arithmetic at 36 and widening conversion
-at 44. A second program covers consecutive actual returns for every
+at 44. For both of these launches, the cover compares the earlier result
+and its flags with the reference return. The general cover has a 2640 s
+limit. A second program covers consecutive actual returns for every
 ordered pair of fixed latencies A and B in {4, 6, 8, 9, 10, 11} with
 A ≥ B. The second launch must be A − B + 1 clocks after the first.
 These 21 pairs describe the standalone interface. The executor imposes
