@@ -16,6 +16,8 @@
 
 // The exclusive iterative owner reserves only its own projected ready bit.
 // A different width may be probed while this owner is in flight.
+// Unified fixed-latency radix-4 FDIV and FSQRT: 13/20/34 unit cycles
+// (15/22/36 lane cycles) across FP16/FP32/FP64 for all operands.
 module vec_fdivsqrt_multi (
     input logic i_clk,
     i_rst,
@@ -38,7 +40,7 @@ module vec_fdivsqrt_multi (
   localparam int P = 53;
   localparam int W = 64;
   localparam int XW = 15;
-  localparam int CW = 6;
+  localparam int CW = 5;
   localparam int WN = 55;
   localparam int RW = 6;
   localparam int RemW = 57;
@@ -46,18 +48,15 @@ module vec_fdivsqrt_multi (
   wire vec_fp_format_pkg::exp_t min_exp = 15'sd1 - max_exp;
   wire [5:0] native_p = vec_fp_format_pkg::precision_bits(fmt_q);
   wire [5:0] window = native_p + 6'd2;
-  typedef enum logic [3:0] {
+  typedef enum logic [2:0] {
     IDLE,
-    LZ1,
-    LZ2,
+    UNPACK,
     NORM,
     SETUP,
     ITER,
-    R1,
-    R2,
-    R3,
-    R4,
-    R5
+    POST,
+    ROUND,
+    OUT
   } state_e;
   state_e state;
 
@@ -72,8 +71,9 @@ module vec_fdivsqrt_multi (
     assign o_ready[f] = state == IDLE || fmt_q != f[1:0];
     // Each idle format sees its own valid, even when reset cancels a
     // different owner. Only the busy format predicts the last state.
-    assign o_ready_next[f] = o_ready[f] ? !(i_valid && i_fmt == f[1:0]) : state == R5;
+    assign o_ready_next[f] = o_ready[f] ? !(i_valid && i_fmt == f[1:0]) : state == OUT;
   end
+
   vec_fp_format_pkg::operand_t a, b;
   assign a = vec_fp_format_pkg::decode_fp(fmt_q, a_q);
   assign b = vec_fp_format_pkg::decode_fp(fmt_q, b_q);
@@ -102,55 +102,128 @@ module vec_fdivsqrt_multi (
       else spec_hit = 1'b0;
     end
   end
+
   logic sign_q, spec_q;
   logic [ 4:0] spec_flags_q;
   logic [63:0] spec_val_q;
   logic [52:0] sig_a, sig_b;
   vec_fp_format_pkg::exp_t exp_a, exp_b;
-  logic [19:0] blz_a, blz_b;
   logic [5:0] lz_a, lz_b;
 
-  // Recurrence
+  // --------------------------------------------------------------------------
+  // Radix-4 Recurrence (shared 58-bit signed subtractors + incremental 3Q+1)
   // --------------------------------------------------------------------------
   logic [RemW-1:0] rem;
-  logic [P:0] q;  // quotient or root, P + 1 bits
+  logic [P:0] q;  // quotient or root, up to 54 bits (FP32 uses 26 bits)
   logic [P-1:0] divisor;
-  logic [2*P+1:0] rad;  // radicand bits still to bring in, two per step
+  logic [P:0] rad;  // remaining radicand bits, shifted 4 per step
+  logic [P+1:0] q3p1;  // FDIV: 3*divisor (55b); FSQRT: 3*Q + 1 (54b in [53:0])
   logic signed [XW-1:0] exp_r;
   logic signed [XW-1:0] exp_even;  // the square root's exponent made even
   assign exp_even = exp_a[0] ? exp_a - XW'(1) : exp_a;
-  logic [RemW-1:0] step_a, step_b, step_diff;
-  logic step_ge;
+
+  // FDIV tests 4*rem against {2D, 4D, 6D} (D = divisor) so Q_k = floor(N0*4^k/(2D)).
+  // FSQRT tests 16*rem + rad[53:50] against {8Q+1, 16Q+4, 8*(3Q+1)+1}.
+  // 58-bit signed diffs prevent wrap on FSQRT step 27 (c3_max = 0x17ffffffffffff1).
+  logic [RemW-1:0] trial, cand1, cand2, cand3, rem_next;
+  logic [RemW:0] diff1, diff2, diff3;
+  logic ge1, ge2, ge3;
+  logic [1:0] digit;
   always_comb begin
     if (op_sqrt) begin
-      step_a = {rem[RemW-3:0], rad[2*P+1-:2]};
-      step_b = RemW'({q, 2'b01});
+      trial = {rem[52:0], rad[53:50]};
+      cand1 = {2'b0, q[51:0], 3'b001};
+      cand2 = {1'b0, q[51:0], 4'b0100};
+      cand3 = {q3p1[53:0], 3'b001};
     end else begin
-      step_a = rem;
-      step_b = RemW'(divisor);
+      trial = {rem[54:0], 2'b00};
+      cand1 = {3'b0, divisor, 1'b0};
+      cand2 = {2'b0, divisor, 2'b00};
+      cand3 = {1'b0, q3p1, 1'b0};
     end
-    step_ge   = step_a >= step_b;
-    step_diff = step_a - step_b;
+    diff1 = {1'b0, trial} - {1'b0, cand1};
+    diff2 = {1'b0, trial} - {1'b0, cand2};
+    diff3 = {1'b0, trial} - {1'b0, cand3};
+    ge1   = !diff1[RemW];
+    ge2   = !diff2[RemW];
+    ge3   = !diff3[RemW];
+    if (ge3) begin
+      digit    = 2'd3;
+      rem_next = diff3[RemW-1:0];
+    end else if (ge2) begin
+      digit    = 2'd2;
+      rem_next = diff2[RemW-1:0];
+    end else if (ge1) begin
+      digit    = 2'd1;
+      rem_next = diff1[RemW-1:0];
+    end else begin
+      digit    = 2'd0;
+      rem_next = trial;
+    end
+  end
+
+  // Parallel update of 3Q + 1 -> 3(4Q + d) + 1 for d in 0..3.
+  logic [53:0] q3p1_m1, q3p1_p1, q3p1_next;
+  assign q3p1_m1 = q3p1[53:0] - 54'd1;
+  assign q3p1_p1 = q3p1[53:0] + 54'd1;
+  always_comb begin
+    unique case (digit)
+      2'd0:    q3p1_next = {q3p1_m1[51:0], 2'b01};
+      2'd1:    q3p1_next = {q3p1[51:0], 2'b00};
+      2'd2:    q3p1_next = {q3p1[51:0], 2'b11};
+      default: q3p1_next = {q3p1_p1[51:0], 2'b10};
+    endcase
   end
 
   // --------------------------------------------------------------------------
-  // Rounding
+  // Rounding (folded POST -> ROUND -> OUT)
   // --------------------------------------------------------------------------
-  logic [P:0] sig_r;
-  logic carry, hidden, all_ones;
+  logic [P:0] q_aligned;
+  logic rem_nz, all_ones_d, carry_full_d, tiny_d;
+  logic [RW-1:0] rsh_d;
+  logic [WN-1:0] win_in, win_shifted, rmask_d;
+  logic signed [XW-1:0] exp_diff_min, exp_n_d;
   always_comb begin
+    // FP32 produces 26 bits (13 radix-4 steps): align q[25:1] and fold q[0] into sticky.
+    q_aligned = (fmt_q == 2'd2) ? {29'b0, q[25:1]} : q;
+    rem_nz = (rem != '0) || (fmt_q == 2'd2 && q[0]);
+    win_in = {q_aligned, 1'b0};
+    exp_diff_min = min_exp - exp_r;
+    if (exp_r >= min_exp) rsh_d = '0;
+    else if (exp_diff_min > vec_fp_format_pkg::exp_t'(window)) rsh_d = window;
+    else rsh_d = RW'(exp_diff_min);
+    for (int j = 0; j < WN; j++) rmask_d[j] = (32'(rsh_d) > $unsigned(j));
+    win_shifted = win_in >> rsh_d;
     case (fmt_q)
-      1: {carry, hidden, all_ones} = {sig_r[11:10], &q[11:1]};
-      2: {carry, hidden, all_ones} = {sig_r[24:23], &q[24:1]};
-      default: {carry, hidden, all_ones} = {sig_r[53:52], &q[53:1]};
+      1:       all_ones_d = &q[11:1];
+      2:       all_ones_d = &q[25:2];
+      default: all_ones_d = &q[53:1];
     endcase
+    carry_full_d = all_ones_d &&
+        vec_fp_format_pkg::increment(rm, sign_q, q_aligned[1], q_aligned[0], rem_nz);
+    exp_n_d = (exp_r < min_exp) ? min_exp : exp_r;
+    tiny_d = (exp_r < min_exp) && !((exp_r == (min_exp - 15'sd1)) && carry_full_d);
   end
-  logic [WN-1:0] win, rmask;
-  logic xsticky, carry_full, tiny, inexact, up, ovf_gt, ovf_eq;
-  logic [RW-1:0] rsh;
+
+  logic [WN-1:0] win;
+  logic xsticky, tiny, inexact, ovf_gt, ovf_eq;
   logic signed [XW-1:0] exp_n;
   logic [10:0] ef0, ef1;
-  always_comb for (int j = 0; j < WN; j++) rmask[j] = (32'(rsh) > $unsigned(j));
+  logic [P:0] sig_r;
+  logic up_d, inexact_d;
+  assign up_d = vec_fp_format_pkg::increment(
+      rm, sign_q, win[WN-P], win[WN-1-P], (|win[WN-2-P:0]) || xsticky
+  );
+  assign inexact_d = win[WN-1-P] || (|win[WN-2-P:0]) || xsticky;
+
+  logic carry, hidden;
+  always_comb begin
+    case (fmt_q)
+      1:       {carry, hidden} = sig_r[11:10];
+      2:       {carry, hidden} = sig_r[24:23];
+      default: {carry, hidden} = sig_r[53:52];
+    endcase
+  end
 
   always_ff @(posedge i_clk) begin
     o_valid <= 1'b0;
@@ -160,30 +233,25 @@ module vec_fdivsqrt_multi (
       unique case (state)
         IDLE:
         if (i_valid) begin
-          fmt_q <= i_fmt;
+          fmt_q   <= i_fmt;
           op_sqrt <= i_sqrt;
-          rm <= i_rm;
-          a_q <= i_a;
-          b_q <= i_b;
-          state <= LZ1;
+          rm      <= i_rm;
+          a_q     <= i_a;
+          b_q     <= i_b;
+          state   <= UNPACK;
         end
-        LZ1: begin
-          sign_q <= res_sign;
-          spec_q <= spec_hit;
+        UNPACK: begin
+          sign_q       <= res_sign;
+          spec_q       <= spec_hit;
           spec_flags_q <= spec_flags;
-          spec_val_q <= spec_val;
-          sig_a <= a.sig;
-          sig_b <= b.sig;
-          exp_a <= vec_fp_format_pkg::exponent(a, fmt_q);
-          exp_b <= vec_fp_format_pkg::exponent(b, fmt_q);
-          blz_a <= vec_fp_format_pkg::lz_blocks({a.sig, 11'b0});
-          blz_b <= vec_fp_format_pkg::lz_blocks({b.sig, 11'b0});
-          state <= LZ2;
-        end
-        LZ2: begin
-          lz_a  <= vec_fp_format_pkg::lz_total(blz_a);
-          lz_b  <= vec_fp_format_pkg::lz_total(blz_b);
-          state <= NORM;
+          spec_val_q   <= spec_val;
+          sig_a        <= a.sig;
+          sig_b        <= b.sig;
+          exp_a        <= vec_fp_format_pkg::exponent(a, fmt_q);
+          exp_b        <= vec_fp_format_pkg::exponent(b, fmt_q);
+          lz_a         <= vec_fp_format_pkg::lz_total(vec_fp_format_pkg::lz_blocks({a.sig, 11'b0}));
+          lz_b         <= vec_fp_format_pkg::lz_total(vec_fp_format_pkg::lz_blocks({b.sig, 11'b0}));
+          state        <= NORM;
         end
         NORM: begin
           sig_a <= sig_a << lz_a;
@@ -193,70 +261,56 @@ module vec_fdivsqrt_multi (
           state <= SETUP;
         end
         SETUP: begin
-          // Division: a quotient in [1, 2) from a dividend at least the
-          // divisor. Square root: an even exponent and a radicand in [1, 4),
-          // scaled so the root has P + 1 bits.
-          q <= '0;
-          cnt <= '0;
+          // Division: quotient in [1, 2) with D1 = 2*sig_b and rem_0 in [D1/2, D1).
+          // Square root: even exponent, radicand in [1, 4), Q_0 = 0, q3p1 = 1.
+          q       <= '0;
+          cnt     <= (fmt_q == 2'd1) ? 5'd5 : (fmt_q == 2'd2) ? 5'd12 : 5'd26;
           divisor <= sig_b;
           if (op_sqrt) begin
             rem   <= '0;
-            rad   <= {(exp_a[0] ? {sig_a, 1'b0} : {1'b0, sig_a}), 54'b0};
+            rad   <= exp_a[0] ? {sig_a, 1'b0} : {1'b0, sig_a};
+            q3p1  <= 55'd1;
             exp_r <= exp_even >>> 1;
-          end else if (sig_a < sig_b) begin
-            rem   <= RemW'({sig_a, 1'b0});
-            exp_r <= exp_a - exp_b - 1;
           end else begin
-            rem   <= RemW'(sig_a);
-            exp_r <= exp_a - exp_b;
+            rad  <= '0;
+            q3p1 <= {2'b0, sig_b} + {1'b0, sig_b, 1'b0};
+            if (sig_a < sig_b) begin
+              rem   <= RemW'({sig_a, 1'b0});
+              exp_r <= exp_a - exp_b - 15'sd1;
+            end else begin
+              rem   <= RemW'(sig_a);
+              exp_r <= exp_a - exp_b;
+            end
           end
           state <= ITER;
         end
         ITER: begin
-          q <= {q[P-1:0], step_ge};
+          q   <= {q[P-2:0], digit};
+          rem <= rem_next;
           if (op_sqrt) begin
-            rem <= step_ge ? step_diff : step_a;
-            rad <= rad << 2;
-          end else begin
-            rem <= (step_ge ? step_diff : step_a) << 1;
+            rad  <= {rad[P-4:0], 4'b0};
+            q3p1 <= {1'b0, q3p1_next};
           end
-          cnt <= cnt + 1'b1;
-          if (cnt == native_p) state <= R1;
+          if (cnt == 5'd0) state <= POST;
+          else cnt <= cnt - 5'd1;
         end
-        R1: begin
-          // Right shift into the subnormal range, and whether the value
-          // rounded with the exponent unbounded reaches 2^Emin.
-          win <= {q, 1'b0};
-          xsticky <= rem != '0;
-          if (exp_r >= min_exp) rsh <= '0;
-          else if (min_exp - exp_r > vec_fp_format_pkg::exp_t'(window)) rsh <= window;
-          else rsh <= RW'(min_exp - exp_r);
-          carry_full <= all_ones && vec_fp_format_pkg::increment(rm, sign_q, q[1], q[0], rem != '0);
-          state <= R2;
+        POST: begin
+          win     <= win_shifted;
+          xsticky <= rem_nz || |(win_in & rmask_d);
+          exp_n   <= exp_n_d;
+          tiny    <= tiny_d;
+          state   <= ROUND;
         end
-        R2: begin
-          win <= win >> rsh;
-          xsticky <= xsticky || |(win & rmask);
-          exp_n <= (rsh != '0) ? min_exp : exp_r;
-          tiny <= (exp_r < min_exp) && !((exp_r == (min_exp - 15'sd1)) && carry_full);
-          state <= R3;
+        ROUND: begin
+          sig_r   <= {1'b0, win[WN-1-:P]} + (P + 1)'(up_d);
+          inexact <= inexact_d;
+          ovf_gt  <= exp_n > max_exp;
+          ovf_eq  <= exp_n == max_exp;
+          ef0     <= 11'(exp_n + max_exp);
+          ef1     <= 11'(exp_n + (max_exp + 15'sd1));
+          state   <= OUT;
         end
-        R3: begin
-          up <= vec_fp_format_pkg::increment(
-              rm, sign_q, win[WN-P], win[WN-1-P], (|win[WN-2-P:0]) || xsticky
-          );
-          inexact <= win[WN-1-P] || (|win[WN-2-P:0]) || xsticky;
-          ovf_gt <= exp_n > max_exp;
-          ovf_eq <= exp_n == max_exp;
-          ef0 <= 11'(exp_n + max_exp);
-          ef1 <= 11'(exp_n + (max_exp + 15'sd1));
-          state <= R4;
-        end
-        R4: begin
-          sig_r <= {1'b0, win[WN-1-:P]} + (P + 1)'(up);
-          state <= R5;
-        end
-        R5: begin
+        OUT: begin
           o_valid <= 1'b1;
           o_flags <= '0;
           if (spec_q) begin

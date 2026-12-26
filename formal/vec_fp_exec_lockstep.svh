@@ -18,14 +18,15 @@
 
 // Lockstep induction relation for candidate vec_fp_exec caller-contract and
 // VRF read-timing verification across all FP instructions (excluding pipelined
-// estimates). specialized_prove discharges payload equivalence of
-// gold_vec_fp_lane vs vec_fp_lane(.EXECUTOR_ONLY(1)) under the launch domain
-// checked here, and vec_ordered_sum_equiv discharges the ordered sums under the
-// held-input and non-overlap widening contract checked here. Keep all FSMs,
-// context/forward/tag queues, hazard checks, ready prediction and every lane
-// and ordered-sum valid/ready/latency state machine concrete. Share only
-// completed payloads when return strobes match, after asserting identical
-// launch pins and domain legality.
+// estimates and kind-2 radix-4 divide/root operations vfdiv/vfrdiv/vfsqrt).
+// specialized_prove discharges payload equivalence of gold_vec_fp_lane vs
+// vec_fp_lane(.EXECUTOR_ONLY(1)) under the launch domain checked here, and
+// vec_ordered_sum_equiv discharges the ordered sums under the held-input and
+// non-overlap widening contract checked here. Keep all FSMs, context/forward/
+// tag queues, hazard checks, ready prediction and every lane and ordered-sum
+// valid/ready/latency state machine concrete. Share only completed payloads
+// when return strobes match, after asserting identical launch pins and domain
+// legality.
 wire lane0_ret_eq = gold.lane_returns[0] && dut.lane_returns[0];
 wire lane1_ret_eq = gold.lane_returns[1] && dut.lane_returns[1];
 wire ord_ret_eq = gold.ordered_valid && dut.ordered_valid;
@@ -74,7 +75,7 @@ endfunction
                  G_L.entry_dw_q, G_L.entry_signed_q, G_L.entry_rm_q} == \
                 {D_L.entry_kind_q, D_L.entry_op_q, D_L.entry_aw_q, D_L.entry_bw_q, \
                  D_L.entry_dw_q, D_L.entry_signed_q, D_L.entry_rm_q}); \
-        assert (G_L.entry_kind_q < 6); \
+        assert (G_L.entry_kind_q < 6 && G_L.entry_kind_q != 2); \
         if (G_L.entry_kind_q == 0) begin \
           assert (G_L.entry_dw_q != 0); \
           if (G_L.widening) begin \
@@ -90,57 +91,21 @@ endfunction
           if (G_L.entry_kind_q == 5) assert (G_L.entry_dw_q != G_L.entry_aw_q); \
         end \
       end \
-      assert (!(exclusive[K_IDX] && iter_out[K_IDX])); \
+      assert (!exclusive[K_IDX] && !iter_out[K_IDX]); \
       if (iter_ret[K_IDX]) assert (due[K_IDX][0]); \
-      if (exclusive[K_IDX]) begin \
-        assert ($onehot(due[K_IDX][65:1]) && due[K_IDX][remaining[K_IDX]] && \
-                remaining[K_IDX] >= 2); \
-        assert (!G_L.select_valid_q); \
-        if (G_L.accept) begin \
-          assert (G_L.entry_kind_q == 2); \
-          assert (G_L.entry_dw_q != 0); \
-          assert (remaining[K_IDX] == (G_L.entry_dw_q == 1 ? 23 : G_L.entry_dw_q == 2 ? 36 : 65)); \
-        end else begin \
-          assert (G_L.kind_q == D_L.kind_q && G_L.dw_q == D_L.dw_q && G_L.dw_q != 0); \
-          assert (G_L.kind_q == 2); \
-        end \
-      end else if (iter_out[K_IDX]) begin \
-        assert (due[K_IDX][65:2] == 0 && due[K_IDX][1] && remaining[K_IDX] == 1 && !G_L.accept); \
-        assert (!G_L.select_valid_q); \
-        assert (G_L.kind_q == D_L.kind_q && G_L.dw_q == D_L.dw_q && G_L.dw_q != 0); \
-        assert (G_L.kind_q == 2); \
-      end else begin \
-        assert (remaining[K_IDX] <= 10); \
-        assert (due[K_IDX][65:11] == 0); \
-        if (G_L.accept) assert (G_L.entry_kind_q != 2 && G_L.entry_kind_q != 6); \
-        assert (due[K_IDX][10:1] == ({1'b0, G_L.select_valid_q} | \
-                (G_L.accept ? (10'd1 << G_L.accept_depth) : 10'd0))); \
-        assert (!({1'b0, G_L.select_valid_q} & \
-                (G_L.accept ? (10'd1 << G_L.accept_depth) : 10'd0))); \
-        if (G_L.accept) \
-          assert (G_L.accept_depth > 0 && G_L.accept_depth <= 9 && \
-                  remaining[K_IDX] == G_L.accept_depth + 1); \
-      end \
-      assert (G_L.u_div.state <= 10 && G_L.u_div.state == D_L.u_div.state); \
-      assert ((G_L.u_div.state != 0) == \
-              (exclusive[K_IDX] && !G_L.accept && G_L.kind_q == 2)); \
+      assert (remaining[K_IDX] <= 10); \
+      assert (due[K_IDX][65:11] == 0); \
+      if (G_L.accept) assert (G_L.entry_kind_q != 2 && G_L.entry_kind_q != 6); \
+      assert (due[K_IDX][10:1] == ({1'b0, G_L.select_valid_q} | \
+              (G_L.accept ? (10'd1 << G_L.accept_depth) : 10'd0))); \
+      assert (!({1'b0, G_L.select_valid_q} & \
+              (G_L.accept ? (10'd1 << G_L.accept_depth) : 10'd0))); \
+      if (G_L.accept) \
+        assert (G_L.accept_depth > 0 && G_L.accept_depth <= 9 && \
+                remaining[K_IDX] == G_L.accept_depth + 1); \
+      assert (G_L.u_div.state == 0 && D_L.u_div.state == 0); \
       assert (G_L.u_estimate.valid_q == 3'b0 && D_L.u_estimate.valid_q == 3'b0); \
-      assert (G_L.div_v == (iter_out[K_IDX] && G_L.kind_q == 2) && G_L.div_v == D_L.div_v); \
-      assert (!G_L.estimate_v && !D_L.estimate_v); \
-      if (G_L.u_div.state != 0 || G_L.div_v) begin \
-        assert (G_L.u_div.fmt_q == G_L.dw_q && D_L.u_div.fmt_q == G_L.dw_q); \
-      end \
-      if (G_L.u_div.state != 0) begin \
-        if (G_L.u_div.state < 5) \
-          assert (remaining[K_IDX] == (G_L.dw_q == 1 ? 11 : G_L.dw_q == 2 ? 24 : 53) + \
-                  12 - G_L.u_div.state); \
-        else if (G_L.u_div.state == 5) begin \
-          assert (G_L.u_div.cnt <= (G_L.dw_q == 1 ? 11 : G_L.dw_q == 2 ? 24 : 53) && \
-                  G_L.u_div.cnt == D_L.u_div.cnt); \
-          assert (remaining[K_IDX] == (G_L.dw_q == 1 ? 11 : G_L.dw_q == 2 ? 24 : 53) + \
-                  7 - G_L.u_div.cnt); \
-        end else assert (remaining[K_IDX] == 12 - G_L.u_div.state); \
-      end \
+      assert (!G_L.div_v && !D_L.div_v && !G_L.estimate_v && !D_L.estimate_v); \
       assert (G_L.div_ready == D_L.div_ready && G_L.estimate_ready == D_L.estimate_ready); \
       assert (G_L.div_ready_next == D_L.div_ready_next && \
               G_L.estimate_ready_next == D_L.estimate_ready_next); \
@@ -277,7 +242,12 @@ wire [6:0] max_plus = r0_plus >= r1_plus ? r0_plus : r1_plus;
 
 // Decode legality helper on the captured instruction so induction keeps
 // the in-flight instruction inside the legal FP domain.
-wire active_fp_ok = gold.insn_q[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(gold.insn_q);
+wire active_fp_divsqrt = gold.insn_q[6:0] == 7'h57 &&
+    ((gold.insn_q[31:26] inside {6'h20, 6'h21}) ||
+     (gold.insn_q[31:26] == 6'h13 && gold.insn_q[19:15] == 5'd0));
+wire active_fp_ok = gold.insn_q[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(
+    gold.insn_q
+) && !active_fp_divsqrt;
 
 always_comb begin
   logic act_cvt, act_wide, act_narrow, act_int_src, act_fp_dst;

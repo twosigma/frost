@@ -16,14 +16,19 @@
 
 // verilog_syntax: parse-as-module-body
 
-// vec_{fp_misc,fdivsqrt,fp_estimate,f2i,i2f}_multi_equiv prove the
-// payload of each valid return against the per-format bank. Bind only
-// payloads here. Check every launch including data, width and opcode,
-// the one-hot request domain, and admission when all formats are idle.
-// A new, independent arbitrary payload per unit and edge is sufficient:
-// these leaves have one selected format at any valid return. Retain the
-// actual valid and format pipelines, ready prediction, conversion into
-// the FMA, extra exception delay and complete result mux.
+// vec_{fp_misc,fp_estimate,f2i,i2f}_multi_equiv prove the payload of each
+// valid return against the per-format bank. Accepted kind-2 divide/root
+// operations (vfdiv, vfrdiv, vfsqrt) are excluded from this frozen radix-2
+// lane lockstep domain and both dividers stay idle; radix-4
+// vec_fdivsqrt_multi is proved as a standalone unit against an arithmetic
+// oracle in vec_fdivsqrt_multi_equiv (which does not discharge lane launch,
+// multi-lane alignment, or engine writeback for these opcodes). Bind only
+// payloads here. Check every admitted launch including data, width and
+// opcode, the one-hot request domain, and admission when all formats are
+// idle. A new, independent arbitrary payload per unit and edge is
+// sufficient: these leaves have one selected format at any valid return.
+// Retain the actual valid and format pipelines, ready prediction,
+// conversion into the FMA, extra exception delay and complete result mux.
 function automatic logic [68:0] extend_result(input logic [68:0] bits_in, input logic [1:0] fmt);
   case (fmt)
     0: extend_result = {bits_in[68:64], 56'd0, bits_in[7:0]};
@@ -79,9 +84,9 @@ always @(posedge i_clk)
                dut.entry_a_q,dut.entry_b_q,dut.entry_c_q});
     if (gold.accept && !i_rst) begin
       assert (&gold.div_ready[3:1] && &gold.estimate_ready[3:1]);
-      assert (gold.entry_kind_q < 6);
+      assert (gold.entry_kind_q < 6 && gold.entry_kind_q != 2);
       assert ((gold.entry_kind_q == 1) == dut.u_misc.i_valid);
-      assert ((gold.entry_kind_q == 2) == dut.u_div.i_valid);
+      assert (!dut.u_div.i_valid);
       assert ((gold.entry_kind_q == 3) == dut.u_f2i.i_valid);
       assert ((gold.entry_kind_q == 4) == dut.u_i2f.i_valid);
       assert (!dut.u_estimate.i_valid);
@@ -179,7 +184,7 @@ end
 // Link the iterative divide state to the unique outstanding return slot.
 // A launch occupies the input register for one cycle. The final unit
 // result is sampled one cycle before the output register becomes valid.
-wire [3:0] ds = dut.u_div.state;
+wire [2:0] ds = dut.u_div.state;
 always @(posedge i_clk)
   if (seen) begin
     assert (latest <= 65 && (due >> (latest + 1)) == 0);
@@ -188,39 +193,12 @@ always @(posedge i_clk)
     assert ((skew7_due & ~dut_due[10:0]) == 0);
     assert ((skew8_due & ~dut_due[8:0]) == 0);
     assert ((skew7_due[8:0] & skew8_due) == 0);
-    assert (!(exclusive && iter_out));
-    if (exclusive) begin
-      assert ($onehot(due[65:1]) && due[latest] && latest >= 2);
-      assert (dut_due[65:1] == due[65:1] && dut_latest == latest);
-      assert (skew7_due == 0 && skew8_due == 0);
-      assert (s7_v[5:0] == 0 && s8_v[6:0] == 0);
-      assert (dut_wfma_v == 0 && gold_wfma_pipe == 0);
-      if (gold.accept) begin
-        assert (gold.entry_kind_q == 2);
-        assert (gold.entry_dw_q != 0);
-        assert (latest == (gold.entry_dw_q == 1 ? 23 : gold.entry_dw_q == 2 ? 36 : 65));
-      end else begin
-        assert (!s7_v[6] && !s8_v[7] && !due[0] && !dut_due[0]);
-        assert (gold.kind_q == dut.kind_q && gold.dw_q == dut.dw_q && gold.dw_q != 0);
-        assert (gold.kind_q == 2);
-      end
-    end else if (iter_out) begin
-      assert (due[65:2] == 0 && due[1] && latest == 1 && !gold.accept);
-      assert (dut_due[65:1] == due[65:1] && dut_latest == latest);
-      assert (skew7_due == 0 && skew8_due == 0 && s7_v == 0 && s8_v == 0);
-      assert (dut_wfma_v == 0 && gold_wfma_pipe == 0);
-      assert (gold.kind_q == dut.kind_q && gold.dw_q == dut.dw_q && gold.dw_q != 0);
-      assert (gold.kind_q == 2);
-    end else begin
-      assert (latest <= 17 && dut_latest <= 10);
-      if (gold.accept) assert (gold.entry_kind_q != 2 && gold.entry_kind_q != 6);
-    end
-    assert (ds <= 10);
-    assert ((ds != 0) == (exclusive && !gold.accept && gold.kind_q == 2));
+    assert (!exclusive && !iter_out);
+    assert (latest <= 17 && dut_latest <= 10);
+    if (gold.accept) assert (gold.entry_kind_q != 2 && gold.entry_kind_q != 6);
+    assert (ds == 0);
     assert (dut.u_estimate.valid_q == 3'b0);
-    assert (dut.div_v == (iter_out && gold.kind_q == 2));
-    assert (!dut.estimate_v);
-    if (ds || dut.div_v) assert (dut.u_div.fmt_q == gold.dw_q);
+    assert (!dut.div_v && !dut.estimate_v);
     assert (gold.div_ready == dut.div_ready && gold.estimate_ready == dut.estimate_ready);
     assert (gold.div_ready_next == dut.div_ready_next &&
             gold.estimate_ready_next == dut.estimate_ready_next);
@@ -230,18 +208,10 @@ for (genvar w = 1; w <= 3; w++) begin : g_progress
   `define BANK gold.g_format[w].g_units
   always @(posedge i_clk)
     if (seen) begin
-      assert (gold.div_v[w] == (dut.div_v && gold.dw_q == w));
+      assert (!gold.div_v[w]);
       assert (!gold.estimate_v[w]);
-      assert (`BANK.u_div.state == (gold.dw_q == w ? ds : 0));
+      assert (`BANK.u_div.state == 0);
       assert (`BANK.u_estimate.state == 0);
-      if (gold.dw_q == w && ds != 0) begin
-        if (ds < 5)
-          assert (latest == P + 12 - ds);
-          else if (ds == 5) begin
-            assert (dut.u_div.cnt <= P && dut.u_div.cnt == `BANK.u_div.cnt);
-            assert (latest == P + 7 - dut.u_div.cnt);
-          end else assert (latest == 12 - ds);
-      end
     end
   `undef BANK
 end

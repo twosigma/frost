@@ -17,7 +17,12 @@
 // KIND 0 checks exact conversion and addition, 1 and 2 exercise
 // standalone and specialized lanes, 3 the two-lane FP executor, 4 the
 // full engine with VRF, 5 the standalone integer executor, and 6 the
-// standalone crypto executor.
+// standalone crypto executor. Accepted kind-2 divide/root operations
+// (vfdiv, vfrdiv, vfsqrt) are excluded from the frozen KIND 1-4 lane,
+// executor, and engine lockstep domains (holding both dividers idle)
+// because radix-4 vec_fdivsqrt_multi changed latency relative to frozen
+// radix-2 gold_vec_fp_lane; the unit proof vec_fdivsqrt_multi_equiv does
+// not discharge lane launch, multi-lane alignment, or engine writeback.
 module vec_fp_lane_dead_ff_equiv_formal #(
     parameter int KIND = 0,
     parameter int VLEN = 128,
@@ -294,13 +299,14 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     wire wide = i_kind == 0 && (i_aw != i_dw || i_bw != i_dw);
     wire half_fma = i_kind == 0 && !wide && i_dw == 1;
     wire wide_f2f = i_kind == 5 && i_aw < i_dw;
-    wire iterative = i_kind == 2;
+    wire iterative = 1'b0;
     // Candidate protocol readiness derived strictly from prior accepted inputs
     // (never from dr): direct FMA is blocked 2 cycles after a widening FMA.
     wire dut_can_accept = !(i_kind == 0 && !wide && wide_pipe[1]);
     wire fire = i_valid && gr;
-    wire [6:0] depth = i_kind == 2 ? (i_dw == 1 ? 24 : i_dw == 2 ? 37 : 66) : 7'(gl);
-    wire [6:0] dut_depth = i_kind == 2 ? (i_dw == 1 ? 24 : i_dw == 2 ? 37 : 66) : 7'(dl);
+    // Frozen 24/37/66 kind-2 branch is unreachable while kind 2 and kind 6 are excluded.
+    wire [6:0] depth = 7'(gl);
+    wire [6:0] dut_depth = 7'(dl);
     localparam int FmaPinW = 64 + 64 + 64 + 2 + 4 + 1 + 1 + 3;
     logic [65:0] due, dut_due;
     logic [6:0] latest, dut_latest;
@@ -379,7 +385,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         iter_out <= exclusive && due[2];
         if (due[2]) exclusive <= 0;
         if (fire) begin
-          assume (i_kind < 7 && !exclusive &&
+          assume (i_kind < 6 && i_kind != 2 && !exclusive &&
                   (!iterative || (due[65:2] == 0 && dut_due[65:2] == 0)));
           assume (depth > latest && dut_depth > dut_latest);
           case (i_kind)
@@ -496,7 +502,14 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     end
   end else begin : g_integration
     wire [8:0] vt = {4'd0, i_aw, lmul};
-    wire fp = word[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(word);
+    // Exclude vfdiv/vfrdiv/vfsqrt from both KIND 3 (vec_fp_exec) and KIND 4
+    // (vec_engine) FP admission: radix-4 vec_fdivsqrt_multi changed latency vs
+    // frozen radix-2 gold_vec_fp_lane. vec_fdivsqrt_multi_equiv is a unit proof
+    // and does not discharge lane launch, multi-lane alignment, or engine writeback.
+    wire fp_divsqrt = word[6:0] == 7'h57 &&
+        ((word[31:26] inside {6'h20, 6'h21}) ||
+         (word[31:26] == 6'h13 && word[19:15] == 5'd0));
+    wire fp = word[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(word) && !fp_divsqrt;
     wire crypto = riscv_pkg::vector_crypto_ok(word);
     wire group_shift = word[6:0] == 7'h57 && word[14:12] inside {0, 3, 4} &&
         word[31:26] inside {6'h2c, 6'h2d, 6'h35};
@@ -608,6 +621,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       logic [1:0][65:0] due;
       logic [1:0][ 6:0] remaining;
       logic [1:0] exclusive, iter_out, iter_ret;
+      // Frozen 24/37/66 kind-2 branch is unreachable while vfdiv/vfrdiv/vfsqrt are excluded.
       wire [6:0] depth = gold.lane_kind_q == 2 ? (gold.dw == 1 ? 24 : gold.dw == 2 ? 37 : 66) :
                          7'(gold.lane_latency);
       wire iterative = gold.lane_kind_q == 2;

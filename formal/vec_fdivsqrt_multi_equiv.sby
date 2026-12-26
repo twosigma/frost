@@ -12,19 +12,19 @@ double_cover double
 mixed_prove: mode prove
 mixed_prove: depth 5
 mixed_cover: mode cover
-mixed_cover: depth 140
+mixed_cover: depth 90
 half_prove: mode prove
 half_prove: depth 5
 half_cover: mode cover
-half_cover: depth 140
+half_cover: depth 90
 single_prove: mode prove
 single_prove: depth 5
 single_cover: mode cover
-single_cover: depth 140
+single_cover: depth 90
 double_prove: mode prove
 double_prove: depth 5
 double_cover: mode cover
-double_cover: depth 140
+double_cover: depth 90
 timeout 2400
 
 [engines]

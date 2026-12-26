@@ -2323,8 +2323,11 @@ Each physical lane has one `vec_fp_misc_multi`, `vec_fdivsqrt_multi`,
 pipeline accepts a new format every cycle and returns its registered format.
 `vec_fp_estimate_multi` runs as a four-stage fixed-latency pipeline (unit depth
 4, lane latency 6) across FP16, FP32 and FP64 with `o_pmu_normalize` tied low.
-Divide runs exclusively for the original number of steps for that format, and
-probes for other formats retain their independent ready bits.
+`vec_fdivsqrt_multi` runs exclusively with 6, 13 or 27 radix-4 steps for FP16,
+FP32 or FP64 (13, 20 or 34 unit cycles; 15, 22 or 36 lane cycles), and probes
+for other formats retain their independent ready bits. Two `vec_f2f_widen`
+units near the end of the operand line do exact widening of either operand, and
+the `vec_f2f` pairs do rounded narrowing.
 A widening operation carries conversion invalid through the seven F/D stages.
 Only the executor specialization can omit the already-wide B bypass. Widening
 reductions use the ordered adder. The standalone lane keeps both bypasses.

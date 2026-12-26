@@ -5158,18 +5158,26 @@ write-enable byte-index fix in `gold_vec_engine.sv`, pinned by SHA-256 in
 `tests/test_fp_area_references.py`). Common packages, unmodified leaves
 and clocks are shared. The per-format converters, estimate, divide and misc
 units remain available as standalone references. Fixed-depth checks delay
-width and valid with each input. Iterative checks use the reference idle
+width and valid with each input. Estimate checks use the reference idle
 signals for admission, project all three ready bits, and track the remaining
 edges to completion. The full vector comparison seeds the architectural VRF
 through its write port before checking byte-enabled writes and readback.
 
-The estimate and divide proofs use three and five induction frames,
-respectively. Phase, owner and remaining-time invariants link each shared
-unit to the native bank. The next-ready comparison includes a valid on one
-format while reset cancels a different format. The divide recurrence has a
-remainder bound for nonzero divisors. The raw native remainder comparison
-also runs for zero divisors. The estimate proof maps the constant tables
-before induction. Both cover searches retain their 140-frame horizons.
+The estimate proof uses three induction frames with phase, owner and
+remaining-time invariants linking `vec_fp_estimate_multi` to the native bank,
+maps its constant tables before induction, and keeps its 140-frame cover
+horizon. `vec_fdivsqrt_multi_equiv` is a unit proof of the shared radix-4
+divider against an independent arithmetic and 65-bit rounding oracle rather
+than a native per-format bank (the legacy `vec_fdivsqrt.sv` stays on the SBY
+read list for input stability but is not instantiated in the harness). It uses
+five induction frames (`depth 5`) and 90-frame cover searches (`depth 90`),
+verifying exact 13/20/34 unit-cycle schedules, per-format `o_ready` and
+`o_ready_next` prediction (including a valid on one format while reset cancels
+a different format), and reset/restart behavior. For ordinary non-special
+operations (`!sp_hit`), an algebraic radix-4 digit-certificate invariant
+checks each step's subtraction and residual bound; for special cases such as
+zero divisors (`sp_hit`), the harness checks the special return value, flags
+and fixed schedule while skipping the ordinary remainder certificate.
 
 For cover tasks only, the mask checker offers an uninterrupted VLEN-long
 stream of ID or IOTA operations and leaves subsequent reseeding free. The
@@ -5238,7 +5246,14 @@ The unregistered case computes hazards locally. The general lane accepts
 either wide operand. Only the specialized lane assumes narrow B on widening
 arithmetic, an assertion at each of the two executor launch ports. Because an
 iterative unit raises `o_ready` one cycle before `vec_fp_lane.o_valid` fires,
-the iterative-overlap domain check inspects `due[65:2] == 0`. The six caller
+the iterative-overlap domain check inspects `due[65:2] == 0`. Accepted kind-2
+divide/root operations (`vfdiv`, `vfrdiv` and `vfsqrt`) are excluded from the
+frozen lane (`general_prove`, `specialized_prove`), two-lane FP executor
+(`caller*_prove`) and full-engine (`engine*_prove`) lockstep domains—both
+dividers remain idle—because radix-4 `vec_fdivsqrt_multi` changed latency
+relative to frozen radix-2 `gold_vec_fp_lane`; the standalone unit theorem in
+`vec_fdivsqrt_multi_equiv` does not discharge lane launch, multi-lane
+alignment or engine writeback for these opcodes. The six caller
 proofs use one-frame lockstep induction (`vec_fp_exec_lockstep.svh`), keeping
 all FSMs, context/forward/tag queues, hazard checks and lane/ordered-sum
 latency state machines concrete while sharing completed lane and ordered-sum
@@ -5310,7 +5325,7 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_f2i_multi_equiv` — vec_f2i native reference bank, delayed width ownership, mixed formats and all flags.
 - `vec_i2f_multi_equiv` — vec_i2f native reference bank, delayed width ownership, mixed formats and all flags.
 - `vec_fp_misc_multi_equiv` — vec_fp_misc native reference bank, delayed width ownership, mixed formats and all flags.
-- `vec_fdivsqrt_multi_equiv` — vec_fdivsqrt phase, recurrence, result and per-format ready prediction.
+- `vec_fdivsqrt_multi_equiv` — Radix-4 `vec_fdivsqrt_multi` unit proof against an arithmetic oracle (13/20/34 latency, flags and per-format ready prediction).
 - `vec_fp_estimate_multi_equiv` — Four-stage pipelined vec_fp_estimate_multi IEEE-754/RVV equivalence, o_fmt pipeline and ready contract.
 - `vec_int_lane_opt_equiv` — All three integer lane output ports after fill, including default rotate and narrow packing.
 - `vec_mask_bit_equiv` — One-bit scans, iota and ID versus the general SEW64 mask unit, including reseed and full length.
@@ -5319,7 +5334,7 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_sha2_dual32_equiv` — Dual-128b packed SHA-256 carry-cut arithmetic and SHA-512 equivalence across both input-register modes.
 - `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results in single and double precision, excluding `FSQRT`, half precision, `pow2_div_hit` and `rem_zero_exit`.
 - `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO, excluding half-precision arithmetic, fast-path FP-to-integer / normal FP-to-FP conversions, `PIPE=1` `FSQRT`, `SHIM=1, PIPE=1` fast scalar FP operations (verified bit-exact in `fp_shim_fast_pipe_equiv`), and `SHIM=1, PIPE=1` divider early-out exits (`pow2_div_hit` and `rem_zero_exit`).
-- `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, skew-matched general and executor lanes (excluding pipelined estimates), both VRF latencies and complete vector engine writeback.
+- `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, skew-matched general and executor lanes (excluding pipelined estimates and `vfdiv`/`vfrdiv`/`vfsqrt`), both VRF latencies and complete vector engine writeback.
 - `fp16_fma_fold_equiv` — FP16 through the shared multiply-add pipeline versus `vec_fma`, FP16 in its scalar configuration versus the vector one, and unchanged FP32 and FP64 results in both.
 - `vec_f2f_widen_equiv` — One-stage FP16-to-FP32 and FP32-to-FP64 widening versus the `vec_f2f` converters.
 - `vec_ordered_sum_equiv` — Skew-matched shared ordered-sum conversion, request timing and invalid flag versus one converter per format, and both adders.

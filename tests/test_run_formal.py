@@ -5394,7 +5394,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fdivsqrt_multi_equiv.sby",
-        "vec_fdivsqrt phase, recurrence, result and per-format ready prediction.",
+        "Radix-4 vec_fdivsqrt_multi unit proof against an arithmetic oracle (13/20/34 latency, flags and per-format ready prediction).",
         tasks=(
             "mixed_prove",
             "mixed_cover",
@@ -5510,7 +5510,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_lane_dead_ff_equiv.sby",
-        "Widener invalid lemma, skew-matched general and executor lanes (excluding pipelined estimates), both VRF latencies and complete vector engine writeback.",
+        "Widener invalid lemma, skew-matched general and executor lanes (excluding pipelined estimates and vfdiv/vfrdiv/vfsqrt), both VRF latencies and complete vector engine writeback.",
         tasks=(
             "widener_prove",
             "widener_cover",

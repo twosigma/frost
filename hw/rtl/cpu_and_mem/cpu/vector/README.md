@@ -341,7 +341,9 @@ pipeline. The selector keeps 16 reservation slots. Counting the input and
 output registers gives four clocks for misc, eight for FP-to-integer, ten
 for integer-to-FP, eleven for FP-to-FP, nine for native F/D arithmetic,
 seventeen for native H and eighteen for widening arithmetic. Iterative requests
-report zero fixed latency and run exclusively. The standalone lane allows
+report zero fixed latency and run exclusively: `vec_fdivsqrt_multi` implements a
+unified fixed-latency radix-4 divide/sqrt taking 13/20/34 unit cycles (15/22/36
+lane cycles) for FP16/FP32/FP64 across all operands. The standalone lane allows
 either operand to be already wide. In the executor B always needs conversion
 on a widening FMA, while A may already be wide. A single invalid bit follows
 the converted operands through the seven F/D stages.
