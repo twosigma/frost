@@ -4532,6 +4532,13 @@ deadline, and the larger unconstrained searches have no CI budget.
 A failed cover gives a bound on reachability only if the solver completed
 the search. A positive cover alone does not prove a safety property.
 
+The two L1D CPU-boundary and cut-wait diagnostics use a 64-byte, one-way
+cache with the zero and full-line interfaces disabled. Before selecting
+covers, they check the flattened assertion inventories (200 boundary and
+202 cut-wait assertions) and their named contract checks. The boundary
+check pins both store exclusivity and single ownership of an atomic
+operation. Counts alone cannot detect a replacement of an unnamed assertion.
+
 | Target | Scope and reason to run it |
 | --- | --- |
 | `coherence_l1d_arbitration` | Free channels on the original burst. Count arbitration opportunities while another offer is held. Check readiness independently. Cover two distinct pending replies, the first at the age limit, on each of G, U and WA through cycles 156 and 158. |
