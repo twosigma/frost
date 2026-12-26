@@ -2177,6 +2177,10 @@ on, as the core builds it. `load_queue_probe_launch` sets
 set `LQ_PROBE_LAUNCH=1` on their top modules. `probe_zero_twin` loads the
 upper sector of a block whose `cbo.zero` waits for its second store-buffer
 record, and `coremark_profile` runs CoreMark with the profiling counters.
+`coremark_ddr_stack` and `coremark_sv39` each run one iteration with code,
+data and stack in cached DDR. The second uses user mode and 4 KiB pages.
+Both check the standard CRCs and final pass line. They select DDR directly
+and run once in the CoreMark shard on the BRAM axis.
 
 Run these app-free back-end checks with `./scripts/frost.py cocotb <target>`.
 Unit Tests A runs `tomasulo_wrapper_split_rs`, E runs
@@ -2826,7 +2830,7 @@ reset the CPU themselves for each case.
 | `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128_sha512`, `vec_crypto_irq_test_v128_aes_sha256`, `vec_crypto_irq_test_v256_sha512`, `vec_crypto_irq_test_v256_aes_sha256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256`, `zfh_test` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | The shim refuses to re-enter mutable OpenSBI state without a fresh preload |
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset, checks PC zero and waits for the reload request |
-| `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
+| `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_ddr_stack`, `coremark_sv39`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
 | `vec_string_<part>_v128`, `vec_string_<part>_v256`, `vec_string_<part>_v512` | Bounded string-correctness programs; each runs the application once and its cycle ceiling is measured |
 | `nic_dma_stress` | The registry sets `COCOTB_NUM_RUNS=1` and an 800,000-cycle budget. |
 | `sysreset_test` | Its harness reloads the same memories over all three stale markers and checks both reset widths on each load. |
@@ -7372,10 +7376,11 @@ three full vector inventories, including all 20 rotation selections
 at each width. It requires all nine legality comparisons across VLEN 128,
 256 and 512. The `controls` group sets
 `FROST_RVV_TESTS_RTL=1` to check native parity, corrupt data and modified
-RTL. The `dependencies` group fetches CoreMark-PRO, the architecture suite
-and riscv-tests including its environment. It checks the release/debug
-rebuild, image bytes and bounds, references and source inventories. It also
-runs all 17 [benchmark fault-injection cases](test_riscv_benchmark_checks.py)
+RTL. The `dependencies` group fetches CoreMark, CoreMark-PRO, the architecture
+suite and riscv-tests including its environment. It builds all four static
+Linux CoreMark programs and tests rejected profiles on both ports. It checks
+the release/debug rebuild, image bytes and bounds, references and source
+inventories. It also runs all 17 [benchmark fault-injection cases](test_riscv_benchmark_checks.py)
 on Spike. Each case requires the original driver to pass and the driver
 with an injected fault to fail. The Linux producer runs the `kernel` group
 on the actual Debian kernel. Each named pytest ID needs an executed pass.
