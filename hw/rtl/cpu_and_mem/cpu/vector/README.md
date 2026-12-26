@@ -457,13 +457,17 @@ reservations until the engine is idle.
 
 ## Integer multiply and reduction
 
-`vec_int_exec` sends a 64-bit beat each cycle across register boundaries.
+`vec_int_exec` sends a 64-bit multiply beat each cycle across register
+boundaries, and a 128-bit (VLEN 128) or 256-bit (VLEN 256/512) reduction beat
+each cycle into the parameterized `vec_red_unit` tree.
 The VRF output register holds the incoming word while the executor holds
 the current word. The first beat uses that incoming word directly. A
 widening MAC fetches the next old destination at the halfway point of the
 narrow source word. The mask is captured on the first beat. Each product
 carries its destination register, slice, active bytes and any wide addend
-through the multiplier. A reduction starts from the scalar seed and writes
+through the multiplier. A reduction starts from the scalar seed, completes
+wider SEWs early in the reduction tree (3/4/5/6 stages for SEW 64/32/16/8 at
+VLEN 128; 4/5/6/6 stages for SEW 64/32/16/8 at VLEN 256/512), and writes
 only the low element on the final return. The standalone
 executor skips whole input registers on a multiply restart. CPU dispatch
 traps nonzero `vstart` for standard multiplies, MACs and reductions.
@@ -483,11 +487,14 @@ The producer must therefore span at least L + 10 beats. Any older pending
 write to the same group blocks this reuse.
 
 From the last VRF address, a product takes ten cycles to write and a
-reduction takes nine. The queue tracks all draining destinations for
-those intervals, even after another instruction takes over the read
-ports. A one-beat reduction immediately following a multiply waits for
-the final write to avoid a collision. This also keeps writes to the same
-destination in program order. A MAC keeps its combined read and write
+reduction takes at most nine (6..9 cycles depending on VLEN and SEW). The
+queue tracks all draining destinations for those intervals, even after another
+instruction takes over the read ports. Inside `vec_int_exec`, an incoming
+reduction holds in `PRE` if its first beat would catch a longer in-flight
+reduction at the accumulator or if its final write would reach writeback on or
+before an older draining product. This prevents writeback collisions and keeps
+writes to the same destination in program order. A MAC keeps its combined read
+and write
 reservation until another owner replaces it or it completes. Other streams
 release source-only registers after the last read. Draining destinations
 remain protected. Loads, store gathers and vector-to-scalar reads observe

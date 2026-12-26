@@ -1,0 +1,9 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_int_red_equiv_gold512_prove]": {
+    "seconds": 48.354,
+    "source": "recorded-local-vec-int-red-equiv",
+    "memory_peak_bytes": 166060032,
+    "memory_source": "recorded-local-vec-int-red-equiv",
+    "observations": []
+  }
+}

@@ -678,7 +678,7 @@ class Harness:
         """Dispatch, complete and retire the program; wait until the unit drains."""
         b = self.bench
         self.predict(program, lmul)
-        lmul_code = {1: 0, 2: 1, 4: 2}[lmul]
+        lmul_code = {1: 0, 2: 1, 4: 2, 8: 3}[lmul]
         vtype = make_vtype(32, lmul_code=lmul_code)
         b.set_state(i_vl=lmul * (self.vlen // 32), i_vtype=vtype, i_grant=1)
         rob: list[dict[str, Any]] = []
@@ -1410,8 +1410,17 @@ async def test_continuous_integer_issue(dut: Any) -> None:
         await h.run(products + reductions, lmul=lm)
         assert h.flushed
         beats = h.vlen // 64
-        expected = (len(products) + len(reductions)) * lm * beats
-        assert h.feed == list(range(h.feed[0], h.feed[0] + expected)), h.feed
+        red_beats = max(1, h.vlen // 256)
+        prod_beats = len(products) * lm * beats
+        expected = prod_beats + len(reductions) * lm * red_beats
+        assert len(h.feed) == expected, (lm, h.feed)
+        assert h.feed[:prod_beats] == list(range(h.feed[0], h.feed[0] + prod_beats)), (
+            h.feed
+        )
+        if lm == 4:
+            assert h.feed == list(range(h.feed[0], h.feed[0] + expected)), h.feed
+        else:
+            assert all(a < b for a, b in zip(h.feed, h.feed[1:])), h.feed
         assert h.writes == [r for r in range(12, 32) for _ in range(beats)] + [
             op.vd for op in reductions
         ]
@@ -1426,7 +1435,7 @@ async def test_continuous_integer_issue(dut: Any) -> None:
 
 @cocotb.test()
 async def test_one_beat_reduction_after_product(dut: Any) -> None:
-    """Separate returns when a reduction takes one beat less than a product."""
+    """Separate returns when a single-element reduction follows a product."""
     Clock(dut.i_clk, 10, unit="ns").start()
     h = StreamHarness(dut, random.Random(0x51A))
     await h.bench.reset()
@@ -2036,12 +2045,29 @@ async def test_masked_memory_order(dut: Any, kind: str) -> None:
     Clock(dut.i_clk, 10, unit="ns").start()
     vlen = len(dut.u_engine.o_xr_data)
     rng = random.Random(0xED + vlen)
-    # At e32/m4, vle8 has EMUL=1. Overwrite only the last of four vs2
-    # registers. viota.m reads a single mask register and has no vs1.
+    # Wide integer reductions consume 128b/256b beats, so run them at e32/m8
+    # (vle8 has EMUL=2, overwriting the last two of eight vs2 registers) to
+    # keep the reduction reading across the younger memory op's retirement and
+    # flush at every VLEN. At e32/m4, vle8 has EMUL=1 and overwrites only the
+    # last of four vs2 registers. viota.m reads a single mask register and has
+    # no vs1.
     iota = kind == "viota"
-    lmul = 1 if iota else 4
+    int_red = kind in ("vredsum", "vwredsum")
+    lmul = 1 if iota else 8 if int_red else 4
     vl = lmul * (vlen // 32)
-    for target in [0, 8, 24] if iota else [4, 0, 11, 24]:
+    targets = [0, 8, 24] if iota else [4, 0, 14, 24] if int_red else [4, 0, 11, 24]
+    init_regs = (
+        ((0, 0), (8, 1024), (24, 1536))
+        if int_red
+        else (
+            (0, 0),
+            (4, 512),
+            (8, 1024),
+            (24, 1536),
+        )
+    )
+    dump_regs = (0, 8, 24) if int_red else (0, 4, 8, 24)
+    for target in targets:
         mem = initial_fp_memory(rng) if kind == "vfredosum" else initial_memory(rng)
         mask = rng.getrandbits(vl) | 1 | (1 << (vl - 1))
         mask &= ~2
@@ -2049,10 +2075,7 @@ async def test_masked_memory_order(dut: Any, kind: str) -> None:
             mem[BASE + i] = byte
         if iota:
             mem[BASE + 1024] |= 1
-        init = [
-            Op("vle", vd=reg, addr=BASE + offset)
-            for reg, offset in ((0, 0), (4, 512), (8, 1024), (24, 1536))
-        ]
+        init = [Op("vle", vd=reg, addr=BASE + offset) for reg, offset in init_regs]
         pair = [
             Op(kind, vd=24, vs1=4, vs2=8),
             Op(
@@ -2064,7 +2087,7 @@ async def test_masked_memory_order(dut: Any, kind: str) -> None:
         ]
         dump = [
             Op("vse", vd=reg, addr=BASE + 4096 + 512 * i)
-            for i, reg in enumerate((0, 4, 8, 24))
+            for i, reg in enumerate(dump_regs)
         ]
         h = MaskedHarness(dut, rng, mem)
         await h.bench.reset()

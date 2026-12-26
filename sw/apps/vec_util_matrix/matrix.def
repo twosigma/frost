@@ -33,7 +33,7 @@ CASE(mask_half_e8,    C,  GRP,  8,4, 8,4,2, ALT,SPLAT(16,2),vadd.vv v24,v8,v16,v
 CASE(mask_logic,      C,  GRP,  8,8, 8,4,1, I, FIRST(~0UL), vmand.mm v24,v0,v0)
 CASE(mask_prefix,     C,  GRP,  8,1, 1,32,64,I,FIRST(1),    vmsif.m v24,v0)
 
-// A 64-bit input beat feeds the multiplier or reduction.
+// A 64-bit input beat feeds the multiplier; integer reductions follow below.
 CASE(int_mul_e8_m4,   A1, MUL,  8,4,8,16,1, I, SPLAT(8,1),  vmul.vv v24,v8,v16)
 CASE(int_mul_e16_m4,  A1, MUL, 16,4,8,16,1, I, SPLAT(16,1), vmul.vv v24,v8,v16)
 CASE(int_mul_e32_m4,  A1, MUL, 32,4,8,16,1, I, SPLAT(32,1), vmul.vv v24,v8,v16)
@@ -52,11 +52,12 @@ CASE(dot4u_m4,        C,  DOT, 32,4,8,16,1, D, SPLAT(32,4*n),.insn r 0x57,2,0x51
 CASE(dot4su_m4,       C,  DOT, 32,4,8,16,1, D, SPLAT(32,4*n),.insn r 0x57,2,0x55,x24,x16,x8)
 CASE(dot4us_vx_m4,    C,  DOT, 32,4,8,16,1, D, SPLAT(32,4*n),.insn r 0x57,6,0x5d,x24,a3,x8)
 CASE(dot4_ld_m2,      B,  DOT, 32,2,4,16,1, I, PAIR(n),     RELOAD)
-CASE(int_red_e8_m4,   A1, GRP,  8,4,8,16,1, I, FIRST(129),   vredsum.vs v24,v8,v16)
-CASE(int_red_e16_m4,  A1, GRP, 16,4,8,16,1, I, FIRST(65),    vredsum.vs v24,v8,v16)
-CASE(int_red_e32_m4,  A1, GRP, 32,4,8,16,1, I, FIRST(33),    vredsum.vs v24,v8,v16)
-CASE(int_red_e64_m4,  A1, GRP, 64,4,8,16,1, I, FIRST(17),    vredsum.vs v24,v8,v16)
-CASE(wred_e16,        C,  GRP, 16,4,4,16,1, I, FIRST(65537+64),vwredsum.vs v24,v8,v16)
+// Integer reductions stream up to 256 bits (one register at VLEN 256) per beat.
+CASE(int_red_e8_m4,   A1, GRP,  8,4,8, 4,1, I, FIRST(129),   vredsum.vs v24,v8,v16)
+CASE(int_red_e16_m4,  A1, GRP, 16,4,8, 4,1, I, FIRST(65),    vredsum.vs v24,v8,v16)
+CASE(int_red_e32_m4,  A1, GRP, 32,4,8, 4,1, I, FIRST(33),    vredsum.vs v24,v8,v16)
+CASE(int_red_e64_m4,  A1, GRP, 64,4,8, 4,1, I, FIRST(17),    vredsum.vs v24,v8,v16)
+CASE(wred_e16,        C,  GRP, 16,4,4, 4,1, I, FIRST(65537+64),vwredsum.vs v24,v8,v16)
 
 // Element-serial integer paths
 CASE(sat_e8,          C, GRP,  8,1,1,32,1, I, SPLAT(8,2),  vsadd.vv v24,v8,v16)

@@ -41,7 +41,7 @@ def test_matrix_geometry() -> None:
             ("int_alu", 1),
             ("int_mul", 4),
             ("int_mac", 4),
-            ("int_red", 4),
+            ("int_red", 1),
         ):
             case = table[f"{op}_e{sew}_m4"]
             assert case.width == sew and case.beats == case.groups * rate

@@ -1,0 +1,9 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_int_red_equiv_v256_cover]": {
+    "seconds": 35.167,
+    "source": "recorded-local-vec-int-red-equiv",
+    "memory_peak_bytes": 579403776,
+    "memory_source": "recorded-local-vec-int-red-equiv",
+    "observations": []
+  }
+}

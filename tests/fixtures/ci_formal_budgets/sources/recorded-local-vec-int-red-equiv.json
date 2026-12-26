@@ -1,0 +1,5 @@
+{
+  "recorded-local-vec-int-red-equiv": {
+    "description": "Pinned-container sequential single-thread SymbiYosys runs (YOSYS_MAX_THREADS=1) for vec_int_red_equiv.sby."
+  }
+}

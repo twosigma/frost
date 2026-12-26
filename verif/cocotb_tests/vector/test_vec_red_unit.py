@@ -14,10 +14,11 @@
 
 """Check vec_red_unit against a Python model of each reduction.
 
-Random reductions of one to eight steps run in bursts with bubbles; each step's running
-value is compared five cycles after the cycle that takes it. Inactive elements
-must act as the operation's identity, and the scalar operand enters only on an
-instruction's first step.
+Random reductions of one to eight steps run in bursts with bubbles; each step's
+running value is compared at its SEW-dependent pipeline latency after the cycle
+that takes it (fixed 5 cycles for LANES=1; 2..5 cycles for LANES=2 and 3..5
+cycles for LANES=4). Inactive elements must act as the operation's identity,
+and the scalar operand enters only on an instruction's first step.
 """
 
 import random
@@ -49,12 +50,21 @@ def signed(x: int, w: int) -> int:
     return x - (1 << w) if x >> (w - 1) else x
 
 
+def step_latency(lanes: int, sew: int) -> int:
+    """Cycles after the capture edge when o_valid reports a step of width sew."""
+    if lanes == 2:
+        return (5, 4, 3, 2)[sew]
+    if lanes == 4:
+        return (5, 5, 4, 3)[sew]
+    return LATENCY
+
+
 def reduce_steps(
-    op: str, sew: int, init: int, steps: list[tuple[int, int]]
+    op: str, sew: int, init: int, steps: list[tuple[int, int]], lanes: int = 1
 ) -> list[int]:
     """Return the running value after each step."""
     w = 8 << sew
-    n = 64 // w
+    n = (64 * lanes) // w
     widen = op in ("WSUMU", "WSUM")
     aw = 2 * w if widen else w
     sgn = op in ("MIN", "MAX", "WSUM")
@@ -83,19 +93,23 @@ def reduce_steps(
     return out
 
 
-def word_value(rng: random.Random) -> int:
+def word_value(rng: random.Random, lanes: int = 1) -> int:
     """Return an element word with frequent extreme values."""
     if rng.random() < 0.3:
         return int.from_bytes(
-            bytes(rng.choice([0, 0xFF, 0x80, 0x7F]) for _ in range(8)), "little"
+            bytes(rng.choice([0, 0xFF, 0x80, 0x7F]) for _ in range(8 * lanes)),
+            "little",
         )
-    return rng.getrandbits(64)
+    return rng.getrandbits(64 * lanes)
 
 
 @cocotb.test()
 async def test_vec_red_unit_random(dut: Any) -> None:
     """Random reductions in bursts with bubbles."""
-    rng = random.Random(2029)
+    lanes = len(dut.i_word) // 64
+    act_bits = 8 * lanes
+    act_full = (1 << act_bits) - 1
+    rng = random.Random(2029 + lanes)
     Clock(dut.i_clk, 2, unit="ns").start()
     for sig in ("i_valid", "i_first", "i_op", "i_sew", "i_word", "i_act", "i_init"):
         getattr(dut, sig).value = 0
@@ -110,19 +124,47 @@ async def test_vec_red_unit_random(dut: Any) -> None:
     for i in range(1500):
         op = names[i % len(names)] if i < 4 * len(names) else rng.choice(names)
         sew = rng.randrange(3) if op in ("WSUMU", "WSUM") else rng.randrange(4)
-        init = word_value(rng)
+        init = word_value(rng, 1)
         steps = [
-            (word_value(rng), rng.choice([0xFF, rng.getrandbits(8), 0]))
+            (
+                word_value(rng, lanes),
+                rng.choice([act_full, rng.getrandbits(act_bits), 0]),
+            )
             for _ in range(rng.randint(1, 8))
         ]
         for j, ((word, act), acc) in enumerate(
-            zip(steps, reduce_steps(op, sew, init, steps))
+            zip(steps, reduce_steps(op, sew, init, steps, lanes))
         ):
             feed.append((j == 0, op, sew, word, act, init, acc))
 
-    pending = {}
+    pending: dict[int, tuple[str, int, int, int, int, int]] = {}
     checked = 0
-    for cycle, index in enumerate(issue_slots(len(feed), LATENCY)):
+    last_out_cycle = -1
+    if lanes == 1:
+        schedule = list(issue_slots(len(feed), LATENCY))
+    else:
+        # Respect minimum inter-SEW spacing so variable-latency exit taps stay
+        # strictly ordered, matching vec_int_exec's PRE interlock.
+        schedule = []
+        raw_slots = list(issue_slots(len(feed), LATENCY))
+        cur_cycle = 0
+        for index in raw_slots:
+            if index is None:
+                schedule.append(None)
+                cur_cycle += 1
+                continue
+            lat = step_latency(lanes, feed[index][2])
+            while cur_cycle + lat <= last_out_cycle:
+                schedule.append(None)
+                cur_cycle += 1
+            schedule.append(index)
+            last_out_cycle = cur_cycle + lat
+            cur_cycle += 1
+        while cur_cycle <= last_out_cycle + 1:
+            schedule.append(None)
+            cur_cycle += 1
+
+    for cycle, index in enumerate(schedule):
         if index is not None:
             first, op, sew, word, act, init, acc = feed[index]
             dut.i_valid.value = 1
@@ -132,25 +174,26 @@ async def test_vec_red_unit_random(dut: Any) -> None:
             dut.i_word.value = word
             dut.i_act.value = act
             dut.i_init.value = init
-            pending[cycle] = (op, sew, word, act, init, acc)
+            out_cycle = cycle + step_latency(lanes, sew)
+            assert out_cycle not in pending, f"duplicate output cycle {out_cycle}"
+            pending[out_cycle] = (op, sew, word, act, init, acc)
         else:
             dut.i_valid.value = 0
         await RisingEdge(dut.i_clk)
         await ReadOnly()
-        origin = cycle - LATENCY
-        assert int(dut.o_valid.value) == int(origin in pending), (
-            f"cycle {cycle}: incorrect valid for input cycle {origin}"
+        assert int(dut.o_valid.value) == int(cycle in pending), (
+            f"cycle {cycle}: incorrect valid"
         )
-        if origin in pending:
-            op, sew, word, act, init, acc = pending.pop(origin)
+        if cycle in pending:
+            op, sew, word, act, init, acc = pending.pop(cycle)
             got = int(dut.o_acc.value)
             assert got == acc, (
-                f"{op} sew={8 << sew} word={word:#x} act={act:#x} init={init:#x}: {got:#x} want {acc:#x}"
+                f"lanes={lanes} {op} sew={8 << sew} word={word:#x} act={act:#x} init={init:#x}: {got:#x} want {acc:#x}"
             )
             checked += 1
         await FallingEdge(dut.i_clk)
     assert not pending and checked == len(feed)
-    dut._log.info(f"{checked} steps checked")
+    dut._log.info(f"lanes={lanes}: {checked} steps checked")
 
 
 @cocotb.test()
