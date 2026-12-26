@@ -146,7 +146,10 @@ module zvkt_exec_formal #(
         (insn[6:0] == riscv_pkg::OPC_OP_VE && (sew == 2'd2 || sew == 2'd3)) ||
         (insn[6:0] == riscv_pkg::OPC_OP_V && sew == 2'd3));
     // Slot 2 forwards o_wdata (distance 6 non-split, distance 8 VLEN=128 split);
-    // slot 4 forwards u_aes.o_result (ar, distance 4 AES).
+    // slot 4 forwards stage-3 ar/gr/cr (distance 4 AES/GHASH/GMUL/carry).
+    wire prod_is_ghash = (running_insn[6:0] == riscv_pkg::OPC_OP_VE) &&
+        ((running_insn[31:26] == 6'h2c) ||
+         (running_insn[31:26] == 6'h28 && running_insn[19:15] == 5'd17));
     wire bypassed_vs2 = !rst && replacement_q[2] && we[0] &&
         gen_copy[0].gen_crypto.dut.extract.first && (|gen_copy[0].gen_crypto.dut.active) &&
         !gen_copy[0].gen_crypto.dut.extract.key && !gen_copy[0].gen_crypto.dut.extract.dest.split &&
@@ -155,6 +158,40 @@ module zvkt_exec_formal #(
         gen_copy[0].gen_crypto.dut.extract.first && (|gen_copy[0].gen_crypto.dut.active) &&
         !gen_copy[0].gen_crypto.dut.extract.key && !gen_copy[0].gen_crypto.dut.extract.dest.split &&
         gen_copy[0].gen_crypto.dut.bypass_q[1][0][4];
+    // Witness a differing GHASH/GMUL raw VRF operand on the upper 128-bit half
+    // (low half at VLEN=128) with a shared odd/nonzero H multiplier and equal
+    // vs1 (bijection in GF(2^128), guaranteeing distinct gr outputs without
+    // referencing byp_data or the arithmetic feedback loop) forwarded at S=4
+    // to a non-GHASH consumer.
+    logic prod_ghash_diff_d, prod_ghash_diff_q, ghash_s4_hi_tap;
+    wire prod_no_byp = (gen_copy[0].gen_crypto.dut.bypass_q[1] == '0) &&
+        (gen_copy[1].gen_crypto.dut.bypass_q[1] == '0) &&
+        (gen_copy[0].gen_crypto.dut.bypass_hi_q[1] == '0) &&
+        (gen_copy[1].gen_crypto.dut.bypass_hi_q[1] == '0);
+    if (VLEN == 128) begin : gen_ghash_s4_128
+      assign prod_ghash_diff_d = gen_copy[0].gen_crypto.dut.ghash_launch &&
+          gen_copy[0].gen_crypto.dut.extract.first && prod_no_byp &&
+          (operand_data[0][0][127:0] == operand_data[1][0][127:0]) &&
+          operand_data[0][0][0] &&
+          (operand_data[0][1][127:0] == operand_data[1][1][127:0]) &&
+          (operand_data[0][2][127:0] != operand_data[1][2][127:0]);
+      assign ghash_s4_hi_tap = 1'b1;
+    end else begin : gen_ghash_s4_wide
+      assign prod_ghash_diff_d = gen_copy[0].gen_crypto.dut.ghash_launch &&
+          gen_copy[0].gen_crypto.dut.extract.first &&
+          gen_copy[0].gen_crypto.dut.active[2] && prod_no_byp &&
+          (operand_data[0][0][255:128] == operand_data[1][0][255:128]) &&
+          operand_data[0][0][128] &&
+          (operand_data[0][1][255:128] == operand_data[1][1][255:128]) &&
+          (operand_data[0][2][255:128] != operand_data[1][2][255:128]);
+      assign ghash_s4_hi_tap = gen_copy[0].gen_crypto.dut.active[2] &&
+          gen_copy[0].gen_crypto.dut.bypass_hi_q[1][0][4];
+    end
+    wire bypassed_ghash_s4 = bypassed_aes_s4 && prod_is_ghash && prod_ghash_diff_q &&
+        !gen_copy[0].gen_crypto.dut.extract.dest.carry &&
+        !gen_copy[0].gen_crypto.dut.extract.dest.wide &&
+        !gen_copy[0].gen_crypto.dut.extract.ghash &&
+        gen_copy[0].gen_crypto.dut.gv && ghash_s4_hi_tap;
     wire bypassed_split = !rst && replacement_q[2] && we[0] &&
         gen_copy[0].gen_crypto.dut.extract.first && gen_copy[0].gen_crypto.dut.extract.dest.split &&
         gen_copy[0].gen_crypto.dut.bypass_q[1][0][2];
@@ -164,9 +201,15 @@ module zvkt_exec_formal #(
       // read stages take it to extraction, where a zero start selects group 0.
       if (rst) begin
         first_producer_q <= 1'b0;
+        prod_ghash_diff_q <= 1'b0;
         replacement_q <= '0;
       end else begin
-        if (valid && idle[0]) first_producer_q <= !issued;
+        if (valid && idle[0]) begin
+          first_producer_q  <= !issued;
+          prod_ghash_diff_q <= 1'b0;
+        end else if (first_producer_q && prod_ghash_diff_d) begin
+          prod_ghash_diff_q <= 1'b1;
+        end
         replacement_q <= {replacement_q[1:0], replacement};
       end
       // The registered launch confirms the group that consumed the operand.
@@ -183,6 +226,7 @@ module zvkt_exec_formal #(
             !gen_copy[0].gen_crypto.dut.extract.dest.carry &&
             !gen_copy[0].gen_crypto.dut.extract.dest.wide
         ));
+        stream_bypass_ghash_s4 : cover (crypto_launch && $past(bypassed_ghash_s4));
         stream_bypass_carry :
         cover (crypto_launch && $past(
             bypassed_vs2 && gen_copy[0].gen_crypto.dut.extract.dest.carry

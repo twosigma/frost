@@ -2200,8 +2200,8 @@ four clocks later. A shared register aligns these results with SHA-2 for
 five-clock forwarding and writeback. Pending writes extend forwarding through
 eight clocks, or through eight to ten clocks for split SHA-512 at VLEN 128.
 Forwarding selects the most recent matching group, 128-bit half of a split
-SHA-512 group, or carry-less multiply lane. The issue queue keeps a seven-clock minimum
-when GHASH feeds a dual-group AES or SHA-256 instruction. Split SHA-512
+SHA-512 group, or carry-less multiply lane. This includes forwarding from GHASH
+to a dual-group AES or SHA-256 instruction after four clocks. Split SHA-512
 captures both source halves before either result half writes. Adjacent
 instructions can share the [crypto pipeline](vector/README.md#crypto-groups)
 when the issue queue checks their layout and dependencies.

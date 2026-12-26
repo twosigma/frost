@@ -5200,28 +5200,27 @@ registers stay concrete while completed payloads are shared only after exact
 launch pin checks, and non-crypto VIQ sub-units are proved never issued. The
 shadow merges byte strobes within the selected register and checks the second
 register of a split SHA write separately.
-The 35-frame `v256_waw_bmc` task (`vec_crypto_waw_formal.sv`) checks three
-back-to-back committed crypto instructions (`P1 -> P2(nodest) -> P3`) through
-the production VIQ and `vec_crypto_exec` at VLEN 256, proving youngest-wins
-five-tap bypass priority (`bypass_q[1][p] == 5'b10100`, `5'b10001`,
-`5'b00101`, `5'b00001`), mixed-`vl` 4-lane preservation (including partial
-`vl=1,2,3` intra-beat lane splits across `bypass`, `bypass_l1`, `bypass_hi`,
-and `bypass_l3`), and cross-op `256b` dual AES `<->` `256b` dual SHA-256 `<->`
-`256b` dual GHASH independent half-forwarding (including the conservative
-seven-cycle VIQ spacing for `GHASH -> AES/SHA-256`) across `vaesem ->
-vaeskf1 -> vaesem/vghsh`, `vghsh -> vaeskf1 -> vghsh/vaesem`, 4-lane
-`vclmul[h]`, and SHA-256 chains. Only `v256_waw_bmc` uses
-`vec_crypto_waw_formal.sv`. It runs in BMC mode, so no registered task
-evaluates the 13 cover statements in that harness.
+The 35-frame `v256_waw_bmc` task checks three committed m1 instructions
+through the production VIQ and executor at VLEN 256. In the two-writer
+families the last instruction reads the youngest matching value on each
+active lane. The low source can see `10100`, `10010` or `10001`. A shorter
+second write can leave just the older hit on an upper lane. The cases
+include `vaeskf1` overwrites, SHA-256 followed by a key step and another
+consumer, and carry-less writes of one to four lanes. The first SHA-256
+writer reaches the third instruction after six to eight clocks.
+The direct family checks a separation of at least four clocks from
+GHASH or GMUL to AES or SHA-256, including unequal lengths of four and
+eight elements. Its cover statements describe the distance-four hits
+on both halves and the low-only producer case. The registered task
+checks assertions in BMC mode.
 
-For the two-command 100-frame covers a 5-bit reset-time selector chooses
-dependent GHASH, AES, `vaeskf1.vi`, broadcast-key, SHA and carry-less
-operations with zero initial data.
-The GHASH examples exercise all three source ports at issue separations
-of six, seven, eight and nine cycles, AES pairs exercise distances four, five
-and ten, SHA-512 pairs exercise distances six through eight (VLEN 256 and 512)
-and eight through ten (VLEN 128 split drain streaming), and carry-less pairs
-exercise distances six through eight and non-destructive WAW at separation two. Mapping the memories keeps replay from
+For the 100-frame covers a 5-bit reset-time selector chooses dependent GHASH,
+AES, `vaeskf1.vi`, broadcast-key, SHA and carry-less operations with zero initial data.
+The GHASH examples exercise all three source ports at separations of four
+through nine clocks. AES pairs exercise distances four, five and ten,
+SHA-512 pairs five through eight (VLEN 256 and 512) or eight through ten
+(VLEN 128 split drain streaming), and carry-less pairs four through eight
+plus a non-destructive overwrite at separation two. Mapping the memories keeps replay from
 indexing unused addresses in short queues. The runner limits concurrent
 witness replays to two. At VLEN 128, 256 and 512 the recorded cover costs
 are 1,328.352, 5,242.310 and 1,633.957 seconds. The VLEN 256 cost combines

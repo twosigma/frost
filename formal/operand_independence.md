@@ -304,6 +304,12 @@ the producer's destination. Each witness follows the consumer's first response
 through the registered VRF read pipeline, verifies the active VS2 bypass tap
 on the extraction edge, and launches that active group.
 
+The `stream_bypass_ghash_s4` cover selects a GHASH or GMUL producer and an AES or
+SHA-256 consumer at distance four. A common nonzero multiplier and different
+destination operands imply different products. At VLEN 256 and 512 both
+instructions have an active upper group and the consumer selects that
+group's forwarding tap. One witness establishes reachability for one opcode pair at each width.
+
 Crypto covers distinguish all AES round subencodings in both .VV and .VS,
 VAESZ.VS, VGMUL.VV, and each SHA-2 opcode at both SEW32 and SEW64. The VLEN128
 SHA-512 covers require an actual write through `split_group`. Off-head covers
