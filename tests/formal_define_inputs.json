@@ -1571,6 +1571,8 @@
   "fp_shim:cover_launch_squash": [],
   "fp_shim:real_bmc": ["design 0 read 2: read -sv -DSYNTHESIS dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv", "design 0 read 4: read -formal -sv -DFP_SHIM_REAL_ENGINES fp_shim.sv"],
   "fp_shim:real_cover": ["design 0 read 2: read -sv -DSYNTHESIS dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv", "design 0 read 4: read -formal -sv -DFP_SHIM_REAL_ENGINES fp_shim.sv"],
+  "fp_shim_fast_pipe_equiv:bmc": ["design 0 read 1: read_slang -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_engine.sv fp_shim.sv fp_shim_fast_pipe_equiv_formal.sv"],
+  "fp_shim_fast_pipe_equiv:cover": ["design 0 read 1: read_slang -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_engine.sv fp_shim.sv fp_shim_fast_pipe_equiv_formal.sv"],
   "fp_shim_pipe:cover": [],
   "fp_shim_pipe:prove": [],
   "fp_shim_pipe:real_bmc": ["design 0 read 3: read -sv -DSYNTHESIS dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_engine.sv", "design 0 read 5: read -formal -sv -DFP_SHIM_REAL_ENGINES fp_shim.sv"],

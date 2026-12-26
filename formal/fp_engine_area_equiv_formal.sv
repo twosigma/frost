@@ -17,10 +17,12 @@
 // Overapproximate RS opcodes. Require only the appropriate credit. Flush and
 // kill are unrestricted, including launch and DONE. Against the frozen
 // pre-change references, exclude half-precision arithmetic, PIPE=1 valid FSQRT
-// issues (routed to fp_div_unit), and (for SHIM=1, PIPE=1) divider early-out
-// edges (pow2_div_hit in S_SETUP and rem_zero_exit in S_DIV). Excluded scalar
-// FDIV/FSQRT arithmetic (including half precision and early exits, with kill
-// tied low) is verified directly in fp_leaf_ieee_equiv.
+// issues (routed to fp_div_unit), SHIM=1 PIPE=1 fast scalar FP operations
+// (routed to fp_shim's inlined 2-stage fast pipeline), and (for SHIM=1,
+// PIPE=1) divider early-out edges (pow2_div_hit in S_SETUP and rem_zero_exit
+// in S_DIV). Excluded scalar FDIV/FSQRT arithmetic is verified in
+// fp_leaf_ieee_equiv; excluded fast scalar FP operations are verified
+// bit-for-bit against fp_engine in fp_shim_fast_pipe_equiv.
 module fp_engine_area_equiv_formal #(
     parameter bit SHIM = 0,
     parameter bit PIPE = 0,
@@ -116,6 +118,10 @@ module fp_engine_area_equiv_formal #(
   wire sqrt_op = op == FSQRT_S || op == FSQRT_D;
   wire arithmetic = op inside {FADD_S, FSUB_S, FMUL_S, FMADD_S, FMSUB_S, FNMADD_S,
       FNMSUB_S, FADD_D, FSUB_D, FMUL_D, FMADD_D, FMSUB_D, FNMADD_D, FNMSUB_D};
+  wire fast_op = op inside {FSGNJ_S, FSGNJN_S, FSGNJX_S, FSGNJ_D, FSGNJN_D, FSGNJX_D, FMIN_S,
+      FMAX_S, FMIN_D, FMAX_D, FMINM_S, FMAXM_S, FMINM_D, FMAXM_D, FEQ_S, FLT_S, FLE_S, FEQ_D,
+      FLT_D, FLE_D, FLTQ_S, FLEQ_S, FLTQ_D, FLEQ_D, FCLASS_S, FCLASS_D, FMV_X_W, FMV_X_D, FMV_X_H,
+      VARITH_F, FMV_W_X, FMV_D_X, FMV_H_X, FLI_S, FLI_D, FLI_H};
   // The reference has no half-precision arithmetic. The format bit selects it
   // beside the operations listed here. It is free beside all others, where it
   // has no effect.
@@ -184,7 +190,7 @@ module fp_engine_area_equiv_formal #(
     if (!seen) assume (!i_rst_n);
     if (i_rs_issue.valid)
       assume (!(half && has_half) && !is_fast_fcvt_op(op, i_rs_issue.src1_value));
-    if (PIPE && i_rs_issue.valid) assume (!sqrt_op);
+    if (PIPE && i_rs_issue.valid) assume (!sqrt_op && !(SHIM && fast_op));
     seen <= 1;
   end
   if (!SHIM) begin : g_engine
@@ -393,7 +399,7 @@ module fp_engine_area_equiv_formal #(
       end else begin
         if (i_rs_issue.valid) begin
           assume (PIPE && arithmetic ? !gpb : !gb);
-          if (PIPE) assume (!sqrt_op);
+          if (PIPE) assume (!sqrt_op && !fast_op);
         end
         if (gold.kill) begin
           saved_tag <= gold.tag_q;
@@ -408,10 +414,10 @@ module fp_engine_area_equiv_formal #(
                  gold.d_idle, gold.d_done} ==
                 {dut.start, dut.kill, dut.squash_q, dut.e_idle, dut.e_done,
                  dut.d_idle, dut.d_done});
-        assert (dut.is_pipe_op == (PIPE && arithmetic) &&
+        assert (dut.is_pipe_op == (PIPE && (arithmetic || fast_op)) &&
             dut.is_div_op == (PIPE && (divide || sqrt_op)));
         assert (dut.u_engine.i_start == (gold.start && !(PIPE && divide)));
-        if (PIPE && dut.u_engine.i_start) assert (!arithmetic && !divide && !sqrt_op);
+        if (PIPE && dut.u_engine.i_start) assert (!arithmetic && !fast_op && !divide && !sqrt_op);
         if (gc.valid) assert (gc == dc);
         if (gp.valid) assert (gp == dp);
         if (gw) assert (gt == dt);
@@ -432,6 +438,7 @@ module fp_engine_area_equiv_formal #(
         if (seen) begin
           assert (dut.g_div_unit.u_div.i_start == (gold.start && divide));
           assert (dut.g_pipe.pipe_in == (i_rs_issue.valid && arithmetic));
+          assert (dut.g_pipe.fast_trk_valid == '0 && dut.g_pipe.fast_skid_count == '0);
           assert ({dut.g_pipe.trk_valid, dut.g_pipe.fifo_pop, dut.g_pipe.fifo_push,
                  dut.g_pipe.fifo_count, dut.g_pipe.fifo_wr_ptr, dut.g_pipe.fifo_rd_ptr} ==
                 {gold.g_pipe.trk_valid, gold.g_pipe.fifo_pop, gold.g_pipe.fifo_push,

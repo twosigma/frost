@@ -21,7 +21,7 @@ module fp_forward_fifo_formal (
 );
   localparam int TagWidth = riscv_pkg::ReorderBufferTagWidth;
   typedef logic [TagWidth-1:0] tag_t;
-  (* anyseq *) logic launch, accept, choose, full, partial;
+  (* anyseq *) logic launch, launch_fast, accept, choose, full, partial;
   (* anyseq *) tag_t issue_tag, boundary, head;
   (* anyseq *) logic [$clog2(riscv_pkg::FLEN)-1:0] reset_choice;
   logic [$clog2(riscv_pkg::FLEN)-1:0] bit_index;
@@ -40,7 +40,7 @@ module fp_forward_fifo_formal (
     issue = '0;
     issue.valid = launch && !busy;
     issue.rob_tag = issue_tag;
-    issue.op = riscv_pkg::FMADD_D;
+    issue.op = launch_fast ? riscv_pkg::FSGNJ_D : riscv_pkg::FMADD_D;
   end
   fp_shim #(
       .PIPELINE(1),
@@ -97,14 +97,20 @@ module fp_forward_fifo_formal (
   end
 
   wire [PtrWidth-1:0] distance = slot_q - dut.g_pipe.fifo_rd_ptr;
-  wire [6:0] occupancy = 7'(dut.g_pipe.fifo_count) + 7'($countones(dut.g_pipe.trk_valid));
+  wire [6:0] occupancy = 7'(dut.g_pipe.fifo_count) + 7'(dut.g_pipe.fast_skid_count) + 7'($countones(
+      dut.g_pipe.trk_valid
+  )) + 7'($countones(
+      dut.g_pipe.fast_trk_valid
+  ));
   always @(posedge clk)
     if (rst_n) begin
       p_credit : assert (occupancy <= Depth && busy == (occupancy == Depth));
       p_pointers :
       assert (dut.g_pipe.fifo_wr_ptr - dut.g_pipe.fifo_rd_ptr == PtrWidth'(dut.g_pipe.fifo_count));
       if (tail_q)
-        p_tail_progress : assert (dut.g_pipe.fifo_push && dut.g_pipe.trk_tag[PipeDepth-1] == tag_q);
+        p_tail_progress :
+        assert (dut.g_pipe.fma_tail_live && dut.g_pipe.fifo_push &&
+                dut.g_pipe.trk_tag[PipeDepth-1] == tag_q);
       if (queued_q) begin
         p_fifo_position : assert (ahead_q < dut.g_pipe.fifo_count && distance == ahead_q);
         // Every acceptance removes one older entry, even if its tag differs.

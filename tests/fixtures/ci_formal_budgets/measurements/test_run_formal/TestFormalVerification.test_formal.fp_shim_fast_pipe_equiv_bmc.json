@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_shim_fast_pipe_equiv_bmc]": {
+    "seconds": 11,
+    "source": "local-scalar-fp-fast-pipe",
+    "memory_peak_bytes": 125573530,
+    "memory_source": "local-scalar-fp-fast-pipe-peaks"
+  }
+}

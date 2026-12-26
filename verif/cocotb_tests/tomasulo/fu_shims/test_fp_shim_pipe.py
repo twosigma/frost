@@ -19,11 +19,18 @@ from typing import Any
 import cocotb
 
 from cocotb_tests.pipeline_timing import check_valid, pulse_train
-from .fp_shim_interface import unpack_fu_complete
+from .fp_shim_interface import (
+    FP_HALF_FMT_BIT,
+    _parse_instr_op_enum,
+    fp_operation,
+    nan_box_f32,
+    unpack_fu_complete,
+)
 from .test_fp_shim import (
     DP_1_0,
     DP_3_0,
     DP_7_0,
+    FLAG_NV,
     FORMAT_OPERATIONS,
     RM_RNE,
     SP_1_0,
@@ -37,7 +44,27 @@ from .test_fp_shim import (
     run_to_result,
     setup,
 )
-from .fp_shim_interface import nan_box_f32
+
+_OPS = _parse_instr_op_enum()
+_PIPE_OP_PREFIXES = (
+    "FADD",
+    "FSUB",
+    "FMUL",
+    "FMADD",
+    "FMSUB",
+    "FNMADD",
+    "FNMSUB",
+    "FSGNJ",
+    "FMIN",
+    "FMAX",
+    "FEQ",
+    "FLT",
+    "FLE",
+    "FCLASS",
+    "FMV",
+    "FLI",
+    "VARITH_F",
+)
 
 
 @cocotb.test()
@@ -102,7 +129,7 @@ async def test_format_operations(dut: Any) -> None:
         if waiting:
             tag = next(iter(waiting))
             op, funct7, rs2, operands, rm, _, _ = waiting[tag]
-            in_pipe = op.startswith(("FADD", "FSUB", "FMUL", "FMADD"))
+            in_pipe = op.startswith(_PIPE_OP_PREFIXES)
             busy = dut.o_pipe_busy.value if in_pipe else dut.o_fu_busy.value
             if not int(busy):
                 drive(iface, tag, op, *operands, rm, upper=(funct7 << 5) | rs2)
@@ -221,3 +248,148 @@ async def test_div_unit_fsqrt_and_early_out(dut: Any) -> None:
             break
         await iface.step()
     assert seen_pipe and seen_sqrt
+
+
+@cocotb.test()
+async def test_fast_pipe_ops_skid_and_concurrency(dut: Any) -> None:
+    """Verify fast-FP II=1 streaming, non-blocking behind FDIV, 5-entry skid, and flushes."""
+    dut.i_pipe_accepted.value = 1
+    iface = await setup(dut)
+    pipe = dut.g_pipe
+
+    # 1. Back-to-back II=1 streaming through empty-skid direct bypass (3-cycle shim latency).
+    fast_stream = [
+        (1, "FSGNJN_D", DP_3_0, DP_1_0, 0, 0xC008_0000_0000_0000, 0),
+        (2, "FSGNJX_H", box16(0xBC00), box16(0xBC00), 0, box16(0x3C00), 0),
+        (
+            3,
+            "FMIN_S",
+            nan_box_f32(0x0000_0000),
+            nan_box_f32(0x8000_0000),
+            0,
+            nan_box_f32(0x8000_0000),
+            0,
+        ),
+        (4, "FMAXM_D", 0x7FF8_0000_0000_0000, DP_1_0, 0, 0x7FF8_0000_0000_0000, 0),
+        (5, "FLT_D", 0x7FF0_0000_0000_0001, DP_1_0, 0, 0, FLAG_NV),
+        (6, "FLTQ_D", 0x7FF8_0000_0000_0000, DP_1_0, 0, 0, 0),
+        (7, "FCLASS_S", 0x1234_5678_3F80_0000, 0, 0, 1 << 9, 0),  # unboxed -> qNaN
+        (8, "FMV_X_W", 0x0000_0000_8000_0001, 0, 0, 0xFFFF_FFFF_8000_0001, 0),
+        (9, "FMV_X_H", 0x0000_0000_0000_8123, 0, 0, 0xFFFF_FFFF_FFFF_8123, 0),
+        (10, "FMV_W_X", 0x1234_5678_9ABC_DEF0, 0, 0, 0xFFFF_FFFF_9ABC_DEF0, 0),
+        (11, "FLI_H", 0, 0, 2, box16(0x0100), 0),
+        (12, "VARITH_F", 0xDEAD_BEEF_CAFE_BABE, 0, 0, 0xDEAD_BEEF_CAFE_BABE, 0),
+    ]
+    seen: list[tuple[int, int, int, int]] = []
+    for cycle in range(len(fast_stream) + 5):
+        if cycle < len(fast_stream):
+            tag, op, a, b, imm_idx, _, _ = fast_stream[cycle]
+            val, half = fp_operation(_OPS, op)
+            iface.drive_issue(
+                valid=True,
+                rob_tag=tag,
+                op=val,
+                src1_value=a,
+                src2_value=b,
+                imm=imm_idx,
+                jalr_imm=half << FP_HALF_FMT_BIT,
+            )
+        else:
+            iface.clear_issue()
+        await iface.step()
+        assert not iface.read_busy(), f"fast op must not occupy engine on cycle {cycle}"
+        assert int(pipe.fast_skid_count.value) == 0, "empty-skid direct bypass expected"
+        comp = unpack_fu_complete(int(dut.o_pipe_complete.value))
+        if comp["valid"]:
+            seen.append((cycle, comp["tag"], comp["value"], comp["fp_flags"]))
+    assert len(seen) == len(fast_stream)
+    for idx, (cycle, tag, value, flags) in enumerate(seen):
+        exp_tag, op, _, _, _, exp_val, exp_flags = fast_stream[idx]
+        # Launch at cycle idx -> o_pipe_complete valid after edge idx+2 (observed at loop idx+2).
+        assert cycle == idx + 2, f"{op}: expected cycle {idx + 2}, got {cycle}"
+        assert (tag, value, flags) == (exp_tag, exp_val, exp_flags), (
+            op,
+            hex(value),
+            flags,
+        )
+
+    # 2. Fast ops pass an in-flight FDIV_D at II=1 without blocking.
+    exp_div, flg_div = rne_reference("FDIV_D", DP_7_0, DP_3_0, 0)
+    await issue(iface, 20, "FDIV_D", DP_7_0, DP_3_0)
+    await iface.step()
+    assert iface.read_busy()
+    fast_tags = {21, 22, 23, 24}
+    got_fast: dict[int, tuple[int, int]] = {}
+    got_div = False
+    for cyc in range(30):
+        if cyc < 4:
+            drive(iface, 21 + cyc, "FMV_X_D", 0x100 + cyc)
+        else:
+            iface.clear_issue()
+        await iface.step()
+        p = unpack_fu_complete(int(dut.o_pipe_complete.value))
+        f = iface.read_fu_complete()
+        if p["valid"]:
+            assert not got_div, "fast ops must overtake in-flight FDIV_D"
+            got_fast[p["tag"]] = (p["value"], p["fp_flags"])
+        if f["valid"]:
+            assert (f["tag"], f["value"], f["fp_flags"]) == (20, exp_div, flg_div)
+            got_div = True
+        if got_div and len(got_fast) == len(fast_tags):
+            break
+    assert got_div and set(got_fast) == fast_tags
+    for idx in range(4):
+        assert got_fast[21 + idx] == (0x100 + idx, 0)
+
+    # 3. Worst-case 5 FMAs + 5 fast ops saturates fast_skid to its exact bound of 5,
+    #    then drains cleanly without loss or corruption.
+    exp_fma, flg_fma = rne_reference("FADD_D", DP_7_0, DP_3_0, 0)
+    max_skid = 0
+    expected_results: dict[int, tuple[int, int]] = {}
+    received_results: dict[int, tuple[int, int]] = {}
+    for cyc in range(25):
+        if cyc < 5:
+            tag = 1 + cyc
+            drive(iface, tag, "FADD_D", DP_7_0, DP_3_0)
+            expected_results[tag] = (exp_fma, flg_fma)
+        elif cyc < 10:
+            tag = 11 + (cyc - 5)
+            val_in = 0x5500 + (cyc - 5)
+            drive(iface, tag, "FMV_X_D", val_in)
+            expected_results[tag] = (val_in, 0)
+        else:
+            iface.clear_issue()
+        await iface.step()
+        skid_c = int(pipe.fast_skid_count.value)
+        assert skid_c <= 5, f"fast_skid_count {skid_c} exceeded bound 5"
+        max_skid = max(max_skid, skid_c)
+        p = unpack_fu_complete(int(dut.o_pipe_complete.value))
+        if p["valid"]:
+            assert p["tag"] not in received_results, f"duplicate completion {p['tag']}"
+            received_results[p["tag"]] = (p["value"], p["fp_flags"])
+    assert max_skid == 5, f"expected worst-case fast_skid_count == 5, saw {max_skid}"
+    assert received_results == expected_results
+
+    # 4. Selective partial flush kills younger skid/fast_trk entries while preserving older ones.
+    for cyc in range(5):
+        drive(iface, 1 + cyc, "FADD_D", DP_7_0, DP_3_0)
+        await iface.step()
+    for cyc in range(4):
+        drive(iface, 10 + cyc, "FMV_X_D", 0x9000 + cyc)
+        await iface.step()
+    iface.clear_issue()
+    # Let two fast ops enter skid while FMAs drain, then flush everything younger than tag 10.
+    await iface.step()
+    await iface.step()
+    iface.drive_partial_flush(10, 0)  # tags 1..5, 10 survive; tags 11, 12, 13 killed
+    await iface.step()
+    iface.clear_partial_flush()
+    survived: dict[int, int] = {}
+    for _ in range(20):
+        p = unpack_fu_complete(int(dut.o_pipe_complete.value))
+        if p["valid"]:
+            assert p["tag"] <= 10, f"killed tag {p['tag']} leaked past partial flush"
+            survived[p["tag"]] = p["value"]
+        await iface.step()
+    assert 10 in survived and survived[10] == 0x9000
+    assert all(tag not in survived for tag in (11, 12, 13))

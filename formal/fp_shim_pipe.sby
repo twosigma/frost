@@ -36,10 +36,10 @@ chparam -set PIPELINE 1 -set LAUNCH_SQUASH 1 fp_shim
 hierarchy -top fp_shim
 script free_undefined.ys
 prep -top fp_shim
-abs: select -assert-count 38 t:$check r:FLAVOR=assert %i
-abs: select -assert-count 12 t:$check r:FLAVOR=cover %i
-real: select -assert-count 42 t:$check r:FLAVOR=assert %i
-real: select -assert-count 16 t:$check r:FLAVOR=cover %i
+abs: select -assert-count 48 t:$check r:FLAVOR=assert %i
+abs: select -assert-count 17 t:$check r:FLAVOR=cover %i
+real: select -assert-count 52 t:$check r:FLAVOR=assert %i
+real: select -assert-count 21 t:$check r:FLAVOR=cover %i
 real_bmc: memory_map -keepdc
 real_bmc: opt -keepdc
 real_bmc: techmap

@@ -46,18 +46,32 @@
  * and radix-4 square root), which shares the engine's tag, kill, busy and
  * completion: one of the two holds an operation at a time.
  *
- * PIPELINE sends FADD, FSUB, FMUL and the FMA forms (fp_op_pipelined) to
- * fp_fma_pipe instead, one per cycle, and the engine
- * keeps the rest. FP_RS presents an engine operation only while the engine
- * is idle (its divide gate on o_fu_busy and the engine adapter), and a
- * pipelined operation whenever o_pipe_busy is low, so pipelined operations
- * pass a running divide or square root. A tracker as deep as the pipeline
- * (riscv_pkg::FpPipeDepth) carries each operation's valid bit, ROB tag and
- * flushed bit; a flush marks entries and they leave the tail without a
- * completion. Unflushed results enter a 16-entry FIFO (LUTRAM payload) whose
- * head is o_pipe_complete (CDB slot 6); i_pipe_accepted pops it. A registered credit,
- * o_pipe_busy, keeps tracker entries plus FIFO entries within the FIFO depth,
- * so the tail never finds the FIFO full.
+ * PIPELINE sends FADD, FSUB, FMUL and the FMA forms (fp_op_fma) to
+ * fp_fma_pipe and the 2-cycle scalar fast operations (fp_op_fast: FSGNJ/N/X,
+ * FMIN/FMAX/FMINM/FMAXM, FEQ/FLT/FLE/FLTQ/FLEQ, FCLASS, FMV.X.*, FMV.*.X,
+ * FLI.* and VARITH_F across .H/.S/.D) to an inlined 2-stage fast pipeline
+ * (FastDepth = 2), one per cycle, while fp_engine/fp_div_unit keep only the
+ * multi-cycle blocking operations (FDIV, FSQRT, FCVT, FCVTMOD, FROUND).
+ * FP_RS presents an engine operation only while the engine is idle (its
+ * divide gate on o_fu_busy and the engine adapter), and a pipelined operation
+ * whenever o_pipe_busy is low, so both FMA and fast operations pass a running
+ * divide, square root or conversion.
+ *
+ * Separate trackers carry each operation's valid bit, ROB tag and flushed bit
+ * for fp_fma_pipe (PipeDepth = riscv_pkg::FpPipeDepth) and the fast pipeline
+ * (FastDepth = 2); a flush marks entries and they leave the tail without a
+ * completion. Unflushed FMA tail results write directly into the shared
+ * 16-entry result FIFO (LUTRAM payload, CDB slot 6). Unflushed fast-pipe tail
+ * results also write directly into the result FIFO write port when the FMA
+ * tail is not live and the 8-entry fast skid FIFO is empty; otherwise they
+ * enter the fast skid FIFO and drain into the result FIFO write port whenever
+ * the FMA tail is not live. Flushed skid heads drop without pushing the
+ * result FIFO. Because at most one pipelined operation launches per cycle,
+ * skid occupancy never exceeds PipeDepth - FastDepth = 5 entries. Keeping the
+ * merge strictly on the result FIFO write port preserves the registered
+ * o_pipe_complete read path unchanged. A registered credit, o_pipe_busy,
+ * bounds the next-state sum of both trackers, the fast skid FIFO and the
+ * result FIFO within FifoDepth, so neither FIFO can overflow.
  *
  * Forward wake: in the cycle before an operation's result reaches the tail
  * register, o_fwd_wake_valid and o_fwd_wake_tag name it (unflushed), and in
@@ -133,17 +147,314 @@ module fp_shim #(
       i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag
   ));
 
-  // With PIPELINE, the engine takes only the operations the pipeline does not.
-  // FP_RS's engine gate (FP_ENGINE_GATE) uses the same list.
-  function automatic logic fp_op_pipelined(input riscv_pkg::instr_op_e op);
+  // With PIPELINE, the engine takes only the operations the pipelines do not.
+  // FP_RS's engine gate (FP_ENGINE_GATE) uses the same combined list.
+  function automatic logic fp_op_fma(input riscv_pkg::instr_op_e op);
     case (op)
       riscv_pkg::FADD_S, riscv_pkg::FSUB_S, riscv_pkg::FMUL_S, riscv_pkg::FMADD_S,
       riscv_pkg::FMSUB_S, riscv_pkg::FNMADD_S, riscv_pkg::FNMSUB_S, riscv_pkg::FADD_D,
       riscv_pkg::FSUB_D, riscv_pkg::FMUL_D, riscv_pkg::FMADD_D, riscv_pkg::FMSUB_D,
       riscv_pkg::FNMADD_D, riscv_pkg::FNMSUB_D:
-      fp_op_pipelined = 1'b1;
-      default: fp_op_pipelined = 1'b0;
+      fp_op_fma = 1'b1;
+      default: fp_op_fma = 1'b0;
     endcase
+  endfunction
+
+  function automatic logic fp_op_fast(input riscv_pkg::instr_op_e op);
+    case (op)
+      riscv_pkg::FSGNJ_S, riscv_pkg::FSGNJN_S, riscv_pkg::FSGNJX_S,
+      riscv_pkg::FSGNJ_D, riscv_pkg::FSGNJN_D, riscv_pkg::FSGNJX_D,
+      riscv_pkg::FMIN_S, riscv_pkg::FMAX_S, riscv_pkg::FMIN_D, riscv_pkg::FMAX_D,
+      riscv_pkg::FMINM_S, riscv_pkg::FMAXM_S, riscv_pkg::FMINM_D, riscv_pkg::FMAXM_D,
+      riscv_pkg::FEQ_S, riscv_pkg::FLT_S, riscv_pkg::FLE_S,
+      riscv_pkg::FEQ_D, riscv_pkg::FLT_D, riscv_pkg::FLE_D,
+      riscv_pkg::FLTQ_S, riscv_pkg::FLEQ_S, riscv_pkg::FLTQ_D, riscv_pkg::FLEQ_D,
+      riscv_pkg::FCLASS_S, riscv_pkg::FCLASS_D,
+      riscv_pkg::FMV_X_W, riscv_pkg::FMV_X_D, riscv_pkg::FMV_X_H, riscv_pkg::VARITH_F,
+      riscv_pkg::FMV_W_X, riscv_pkg::FMV_D_X, riscv_pkg::FMV_H_X,
+      riscv_pkg::FLI_S, riscv_pkg::FLI_D, riscv_pkg::FLI_H:
+      fp_op_fast = 1'b1;
+      default: fp_op_fast = 1'b0;
+    endcase
+  endfunction
+
+  function automatic logic fp_op_pipelined(input riscv_pkg::instr_op_e op);
+    fp_op_pipelined = fp_op_fma(op) || fp_op_fast(op);
+  endfunction
+
+  typedef enum logic [2:0] {
+    FAST_MVXF   = 3'd0,
+    FAST_MVFX   = 3'd1,
+    FAST_SGNJ   = 3'd2,
+    FAST_CLASS  = 3'd3,
+    FAST_CMP    = 3'd4,
+    FAST_MINMAX = 3'd5
+  } fast_cls_e;
+
+  typedef struct packed {
+    fast_cls_e  cls;
+    logic [1:0] fn;
+    logic       is_d;
+    logic       is_h;
+    logic       int_w;
+    logic       alt;
+  } fast_dec_t;
+
+  typedef struct packed {
+    logic sign;
+    logic zero;
+    logic infinite;
+    logic nan;
+    logic snan;
+    logic exp_zero;
+    logic box_ok;
+  } fast_class_t;
+
+  function automatic fast_dec_t fast_decode_op(input riscv_pkg::instr_op_e op, input logic half);
+    fast_dec_t d;
+    begin
+      d = '0;
+      case (op)
+        riscv_pkg::FSGNJ_S: d.cls = FAST_SGNJ;
+        riscv_pkg::FSGNJN_S: begin
+          d.cls = FAST_SGNJ;
+          d.fn  = 2'd1;
+        end
+        riscv_pkg::FSGNJX_S: begin
+          d.cls = FAST_SGNJ;
+          d.fn  = 2'd2;
+        end
+        riscv_pkg::FSGNJ_D: begin
+          d.cls  = FAST_SGNJ;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FSGNJN_D: begin
+          d.cls  = FAST_SGNJ;
+          d.fn   = 2'd1;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FSGNJX_D: begin
+          d.cls  = FAST_SGNJ;
+          d.fn   = 2'd2;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FMIN_S: d.cls = FAST_MINMAX;
+        riscv_pkg::FMAX_S: begin
+          d.cls = FAST_MINMAX;
+          d.fn  = 2'd1;
+        end
+        riscv_pkg::FMIN_D: begin
+          d.cls  = FAST_MINMAX;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FMAX_D: begin
+          d.cls  = FAST_MINMAX;
+          d.fn   = 2'd1;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FMINM_S: begin
+          d.cls = FAST_MINMAX;
+          d.alt = 1'b1;
+        end
+        riscv_pkg::FMAXM_S: begin
+          d.cls = FAST_MINMAX;
+          d.fn  = 2'd1;
+          d.alt = 1'b1;
+        end
+        riscv_pkg::FMINM_D: begin
+          d.cls  = FAST_MINMAX;
+          d.alt  = 1'b1;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FMAXM_D: begin
+          d.cls  = FAST_MINMAX;
+          d.fn   = 2'd1;
+          d.alt  = 1'b1;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FEQ_S: d.cls = FAST_CMP;
+        riscv_pkg::FLT_S: begin
+          d.cls = FAST_CMP;
+          d.fn  = 2'd1;
+        end
+        riscv_pkg::FLE_S: begin
+          d.cls = FAST_CMP;
+          d.fn  = 2'd2;
+        end
+        riscv_pkg::FEQ_D: begin
+          d.cls  = FAST_CMP;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FLT_D: begin
+          d.cls  = FAST_CMP;
+          d.fn   = 2'd1;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FLE_D: begin
+          d.cls  = FAST_CMP;
+          d.fn   = 2'd2;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FLTQ_S: begin
+          d.cls = FAST_CMP;
+          d.fn  = 2'd1;
+          d.alt = 1'b1;
+        end
+        riscv_pkg::FLEQ_S: begin
+          d.cls = FAST_CMP;
+          d.fn  = 2'd2;
+          d.alt = 1'b1;
+        end
+        riscv_pkg::FLTQ_D: begin
+          d.cls  = FAST_CMP;
+          d.fn   = 2'd1;
+          d.alt  = 1'b1;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FLEQ_D: begin
+          d.cls  = FAST_CMP;
+          d.fn   = 2'd2;
+          d.alt  = 1'b1;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FCLASS_S: d.cls = FAST_CLASS;
+        riscv_pkg::FCLASS_D: begin
+          d.cls  = FAST_CLASS;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FMV_X_W: begin
+          d.cls   = FAST_MVXF;
+          d.int_w = 1'b1;
+        end
+        riscv_pkg::FMV_X_H: begin
+          d.cls  = FAST_MVXF;
+          d.is_h = 1'b1;
+        end
+        riscv_pkg::FMV_X_D, riscv_pkg::VARITH_F: d.cls = FAST_MVXF;
+        riscv_pkg::FMV_W_X: d.cls = FAST_MVFX;
+        riscv_pkg::FMV_D_X: begin
+          d.cls  = FAST_MVFX;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FMV_H_X: begin
+          d.cls  = FAST_MVFX;
+          d.is_h = 1'b1;
+        end
+        riscv_pkg::FLI_S: begin
+          d.cls = FAST_MVFX;
+          d.alt = 1'b1;
+        end
+        riscv_pkg::FLI_D: begin
+          d.cls  = FAST_MVFX;
+          d.alt  = 1'b1;
+          d.is_d = 1'b1;
+        end
+        riscv_pkg::FLI_H: begin
+          d.cls  = FAST_MVFX;
+          d.alt  = 1'b1;
+          d.is_h = 1'b1;
+        end
+        default: ;
+      endcase
+      case (d.cls)
+        FAST_MVXF, FAST_MVFX: ;
+        default: if (half && !d.is_d) d.is_h = 1'b1;
+      endcase
+      fast_decode_op = d;
+    end
+  endfunction
+
+  function automatic logic [10:0] fast_field_exp(input logic [63:0] v, input logic box_ok,
+                                                 input logic is_d, input logic is_h);
+    if (is_d) fast_field_exp = v[62:52];
+    else if (is_h) fast_field_exp = box_ok ? {6'b0, v[14:10]} : 11'h01F;
+    else fast_field_exp = box_ok ? {3'b0, v[30:23]} : 11'h0FF;
+  endfunction
+
+  function automatic logic [51:0] fast_field_frac(input logic [63:0] v, input logic box_ok,
+                                                  input logic is_d, input logic is_h);
+    if (is_d) fast_field_frac = v[51:0];
+    else if (is_h) fast_field_frac = box_ok ? {v[9:0], 42'b0} : {1'b1, 51'b0};
+    else fast_field_frac = box_ok ? {v[22:0], 29'b0} : {1'b1, 51'b0};
+  endfunction
+
+  function automatic fast_class_t fast_classify(input logic [63:0] v, input logic is_d,
+                                                input logic is_h);
+    fast_class_t c;
+    logic [10:0] e;
+    logic [51:0] f;
+    logic e_max;
+    begin
+      c.box_ok = is_h ? (&v[63:16]) : (&v[63:32]);
+      e = fast_field_exp(v, c.box_ok, is_d, is_h);
+      f = fast_field_frac(v, c.box_ok, is_d, is_h);
+      e_max = is_d ? (&e) : (is_h ? (&e[4:0]) : (&e[7:0]));
+      c.sign = is_d ? v[63] : (c.box_ok && (is_h ? v[15] : v[31]));
+      c.exp_zero = (e == '0);
+      c.zero = c.exp_zero && (f == '0);
+      c.infinite = e_max && (f == '0);
+      c.nan = e_max && (f != '0);
+      c.snan = c.nan && !f[51];
+      fast_classify = c;
+    end
+  endfunction
+
+  function automatic logic [63:0] fast_pack_fp(input logic sign, input logic [10:0] expf,
+                                               input logic [51:0] frac, input logic is_d,
+                                               input logic is_h);
+    if (is_d) fast_pack_fp = {sign, expf, frac};
+    else if (is_h) fast_pack_fp = {48'hFFFF_FFFF_FFFF, sign, expf[4:0], frac[51:42]};
+    else fast_pack_fp = {32'hFFFF_FFFF, sign, expf[7:0], frac[51:29]};
+  endfunction
+
+  function automatic logic [63:0] fast_fli_value(input logic [4:0] idx, input logic is_d,
+                                                 input logic is_h);
+    logic signed [7:0] e;
+    logic [1:0] m;
+    begin
+      m = 2'b00;
+      case (idx)
+        5'd2: e = -8'sd16;
+        5'd3: e = -8'sd15;
+        5'd4: e = -8'sd8;
+        5'd5: e = -8'sd7;
+        5'd6: e = -8'sd4;
+        5'd7: e = -8'sd3;
+        5'd8, 5'd9, 5'd10, 5'd11: e = -8'sd2;
+        5'd12, 5'd13, 5'd14, 5'd15: e = -8'sd1;
+        5'd20, 5'd21: e = 8'sd1;
+        5'd22: e = 8'sd1;
+        5'd23: e = 8'sd2;
+        5'd24: e = 8'sd3;
+        5'd25: e = 8'sd4;
+        5'd26: e = 8'sd7;
+        5'd27: e = 8'sd8;
+        5'd28: e = 8'sd15;
+        5'd29: e = 8'sd16;
+        default: e = 8'sd0;
+      endcase
+      if ((idx >= 5'd8 && idx <= 5'd19) || idx == 5'd21) m = idx[1:0];
+      if (idx == 5'd22) m = 2'b10;
+      if (is_d) fast_fli_value = {idx == 5'd0, 11'(12'sd1023 + 12'(e)), m, 50'b0};
+      else if (is_h)
+        fast_fli_value = {48'hFFFF_FFFF_FFFF, idx == 5'd0, 5'(9'sd15 + 9'(e)), m, 8'b0};
+      else fast_fli_value = {32'hFFFF_FFFF, idx == 5'd0, 8'(9'sd127 + 9'(e)), m, 21'b0};
+      case (idx)
+        5'd1:
+        fast_fli_value = is_d ? 64'h0010_0000_0000_0000 :
+            is_h ? 64'hFFFF_FFFF_FFFF_0400 : 64'hFFFF_FFFF_0080_0000;
+        5'd2: if (is_h) fast_fli_value = 64'hFFFF_FFFF_FFFF_0100;
+        5'd3: if (is_h) fast_fli_value = 64'hFFFF_FFFF_FFFF_0200;
+        5'd29: if (is_h) fast_fli_value = 64'hFFFF_FFFF_FFFF_7C00;
+        5'd30:
+        fast_fli_value = is_d ? 64'h7FF0_0000_0000_0000 :
+            is_h ? 64'hFFFF_FFFF_FFFF_7C00 : 64'hFFFF_FFFF_7F80_0000;
+        5'd31:
+        fast_fli_value = is_d ? 64'h7FF8_0000_0000_0000 :
+            is_h ? 64'hFFFF_FFFF_FFFF_7E00 : 64'hFFFF_FFFF_7FC0_0000;
+        default: ;
+      endcase
+    end
   endfunction
 
   // Half precision for an operation with an _S member. The units ignore this
@@ -151,8 +462,10 @@ module fp_shim #(
   logic half_fmt;
   assign half_fmt = i_rs_issue.jalr_imm[riscv_pkg::FpHalfFmtBit];
 
-  logic is_pipe_op, eng_issue;
-  assign is_pipe_op = PIPELINE && fp_op_pipelined(i_rs_issue.op);
+  logic is_fma_op, is_fast_op, is_pipe_op, eng_issue;
+  assign is_fma_op  = PIPELINE && fp_op_fma(i_rs_issue.op);
+  assign is_fast_op = PIPELINE && fp_op_fast(i_rs_issue.op);
+  assign is_pipe_op = is_fma_op || is_fast_op;
   assign eng_issue  = i_rs_issue.valid && !is_pipe_op;
 
   if (LAUNCH_SQUASH) begin : g_launch_squash
@@ -433,18 +746,25 @@ module fp_shim #(
 `endif  // FORMAL
 
   // ===========================================================================
-  // Pipelined path (PIPELINE)
+  // Pipelined paths (PIPELINE): fp_fma_pipe + 2-stage fast scalar FP pipeline
   // ===========================================================================
   localparam int unsigned PipeDepth = riscv_pkg::FpPipeDepth;
+  localparam int unsigned FastDepth = 2;
+  localparam int unsigned FastSkidDepth = 8;
+  localparam int unsigned FastSkidAw = $clog2(FastSkidDepth);
+  localparam int unsigned FastSkidMax = PipeDepth - FastDepth;
   localparam int unsigned FifoDepth = 16;
   localparam int unsigned FifoAw = $clog2(FifoDepth);
 
   if (PIPELINE) begin : g_pipe
-    logic pipe_in;
-    assign pipe_in = i_rs_issue.valid && is_pipe_op;
+    logic fma_in, fast_in, pipe_in;
+    assign fma_in  = i_rs_issue.valid && is_fma_op;
+    assign fast_in = i_rs_issue.valid && is_fast_op;
+    assign pipe_in = fma_in || fast_in;
 
     // The standalone control proofs use arbitrary datapath results to cover
-    // tags, flushes and credits; fp_fma_pipe_equiv covers the arithmetic.
+    // tags, flushes and credits; fp_fma_pipe_equiv and fp_shim_fast_pipe_equiv
+    // cover the arithmetic.
     logic [riscv_pkg::FLEN-1:0] pipe_result;
     riscv_pkg::fp_flags_t pipe_flags;
     logic pipe_valid_unused;
@@ -460,7 +780,7 @@ module fp_shim #(
     ) u_pipe (
         .i_clk   (i_clk),
         .i_rst_n (i_rst_n),
-        .i_valid (pipe_in),
+        .i_valid (fma_in),
         .i_op    (i_rs_issue.op),
         .i_rm    (i_rs_issue.rm),
         .i_src1  (i_rs_issue.src1_value),
@@ -473,7 +793,7 @@ module fp_shim #(
     );
 `endif
 
-    // --- Tracker: entry k is the operation in the pipeline's register k+1 ---
+    // --- FMA Tracker: entry k is the operation in fp_fma_pipe register k+1 ---
     logic [PipeDepth-1:0] trk_valid, trk_flushed;
     logic [TagW-1:0] trk_tag[PipeDepth];
 
@@ -485,8 +805,8 @@ module fp_shim #(
         trk_valid   <= '0;
         trk_flushed <= '0;
       end else begin
-        trk_valid[0] <= pipe_in;
-        trk_flushed[0] <= pipe_in && i_flush_en && is_younger(
+        trk_valid[0] <= fma_in;
+        trk_flushed[0] <= fma_in && i_flush_en && is_younger(
             i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag
         );
         for (int k = 1; k < PipeDepth; k++) begin
@@ -503,31 +823,341 @@ module fp_shim #(
       for (int k = 1; k < PipeDepth; k++) trk_tag[k] <= trk_tag[k-1];
     end
 
-    // Forward wake from the second-to-last entry; its result is the tail
+    // --- Fast-FP Tracker: entry k is in fast-pipe register k+1 (FastDepth=2) ---
+    logic [FastDepth-1:0] fast_trk_valid, fast_trk_flushed;
+    logic [TagW-1:0] fast_trk_tag[FastDepth];
+
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n) begin
+        fast_trk_valid   <= '0;
+        fast_trk_flushed <= '0;
+      end else if (i_flush) begin
+        fast_trk_valid   <= '0;
+        fast_trk_flushed <= '0;
+      end else begin
+        fast_trk_valid[0] <= fast_in;
+        fast_trk_flushed[0] <= fast_in && i_flush_en && is_younger(
+            i_rs_issue.rob_tag, i_flush_tag, i_rob_head_tag
+        );
+        for (int k = 1; k < FastDepth; k++) begin
+          fast_trk_valid[k] <= fast_trk_valid[k-1];
+          fast_trk_flushed[k] <= fast_trk_valid[k-1] && (fast_trk_flushed[k-1] ||
+              (i_flush_en && is_younger(
+              fast_trk_tag[k-1], i_flush_tag, i_rob_head_tag
+          )));
+        end
+      end
+    end
+
+    always_ff @(posedge i_clk) begin
+      fast_trk_tag[0] <= i_rs_issue.rob_tag;
+      for (int k = 1; k < FastDepth; k++) fast_trk_tag[k] <= fast_trk_tag[k-1];
+    end
+
+    // --- 2-Stage Fast Scalar FP Pipeline (matches fp_engine ST_DEC1 bit-for-bit) ---
+    logic [riscv_pkg::FLEN-1:0] fast_result;
+    riscv_pkg::fp_flags_t fast_flags;
+`ifdef FP_SHIM_ABSTRACT_PIPE
+    (* anyseq *) logic [riscv_pkg::FLEN-1:0] f_fast_result;
+    (* anyseq *) logic [4:0] f_fast_flags;
+    assign fast_result = f_fast_result;
+    assign fast_flags  = riscv_pkg::fp_flags_t'(f_fast_flags);
+`else
+    fast_dec_t fast_s1_dec;
+    logic [riscv_pkg::FLEN-1:0] fast_s1_opa, fast_s1_opb;
+    logic [4:0] fast_s1_fli_idx;
+
+    always_ff @(posedge i_clk) begin
+      if (fast_in) begin
+        fast_s1_dec     <= fast_decode_op(i_rs_issue.op, half_fmt);
+        fast_s1_opa     <= i_rs_issue.src1_value;
+        fast_s1_opb     <= i_rs_issue.src2_value;
+        fast_s1_fli_idx <= i_rs_issue.imm[4:0];
+      end
+    end
+
+    fast_class_t fast_ca, fast_cb;
+    assign fast_ca = fast_classify(fast_s1_opa, fast_s1_dec.is_d, fast_s1_dec.is_h);
+    assign fast_cb = fast_classify(fast_s1_opb, fast_s1_dec.is_d, fast_s1_dec.is_h);
+
+    logic [9:0] fast_class_mask;
+    always_comb begin
+      fast_class_mask = '0;
+      if (fast_ca.nan) fast_class_mask[fast_ca.snan ? 8 : 9] = 1'b1;
+      else if (fast_ca.infinite) fast_class_mask[fast_ca.sign ? 0 : 7] = 1'b1;
+      else if (fast_ca.zero) fast_class_mask[fast_ca.sign ? 3 : 4] = 1'b1;
+      else if (fast_ca.exp_zero) fast_class_mask[fast_ca.sign ? 2 : 5] = 1'b1;
+      else fast_class_mask[fast_ca.sign ? 1 : 6] = 1'b1;
+    end
+
+    logic fast_sgnj_sign;
+    always_comb begin
+      unique case (fast_s1_dec.fn)
+        2'd1:    fast_sgnj_sign = !fast_cb.sign;
+        2'd2:    fast_sgnj_sign = fast_ca.sign ^ fast_cb.sign;
+        default: fast_sgnj_sign = fast_cb.sign;
+      endcase
+    end
+
+    logic [63:0] fast_sgnj_res;
+    always_comb begin
+      if (fast_s1_dec.is_d) begin
+        fast_sgnj_res = {fast_sgnj_sign, fast_s1_opa[62:0]};
+      end else begin
+        fast_sgnj_res = fast_pack_fp(
+            fast_sgnj_sign,
+            fast_field_exp(fast_s1_opa, fast_ca.box_ok, 1'b0, fast_s1_dec.is_h),
+            fast_field_frac(fast_s1_opa, fast_ca.box_ok, 1'b0, fast_s1_dec.is_h),
+            1'b0,
+            fast_s1_dec.is_h
+        );
+      end
+    end
+
+    logic [62:0] fast_mag_a, fast_mag_b;
+    always_comb begin
+      if (fast_s1_dec.is_d) begin
+        fast_mag_a = fast_s1_opa[62:0];
+        fast_mag_b = fast_s1_opb[62:0];
+      end else if (fast_s1_dec.is_h) begin
+        fast_mag_a = {48'b0, fast_s1_opa[14:0]};
+        fast_mag_b = {48'b0, fast_s1_opb[14:0]};
+      end else begin
+        fast_mag_a = {32'b0, fast_s1_opa[30:0]};
+        fast_mag_b = {32'b0, fast_s1_opb[30:0]};
+      end
+    end
+    logic fast_mag_lt, fast_mag_eq;
+    assign fast_mag_lt = (fast_mag_a < fast_mag_b);
+    assign fast_mag_eq = (fast_mag_a == fast_mag_b);
+
+    logic fast_a_lt_b, fast_a_eq_b;
+    always_comb begin
+      if (fast_ca.zero && fast_cb.zero) begin
+        fast_a_lt_b = 1'b0;
+        fast_a_eq_b = 1'b1;
+      end else if (fast_ca.sign != fast_cb.sign) begin
+        fast_a_lt_b = fast_ca.sign;
+        fast_a_eq_b = 1'b0;
+      end else begin
+        fast_a_lt_b = fast_ca.sign ? !(fast_mag_lt || fast_mag_eq) : fast_mag_lt;
+        fast_a_eq_b = fast_mag_eq;
+      end
+    end
+
+    logic fast_cmp_bit, fast_cmp_nv;
+    always_comb begin
+      fast_cmp_nv  = 1'b0;
+      fast_cmp_bit = 1'b0;
+      unique case (fast_s1_dec.fn)
+        2'd0: begin
+          fast_cmp_bit = !(fast_ca.nan || fast_cb.nan) && fast_a_eq_b;
+          fast_cmp_nv  = fast_ca.snan || fast_cb.snan;
+        end
+        2'd1: begin
+          fast_cmp_bit = !(fast_ca.nan || fast_cb.nan) && fast_a_lt_b;
+          fast_cmp_nv  = fast_s1_dec.alt ?
+              (fast_ca.snan || fast_cb.snan) : (fast_ca.nan || fast_cb.nan);
+        end
+        default: begin
+          fast_cmp_bit = !(fast_ca.nan || fast_cb.nan) && (fast_a_lt_b || fast_a_eq_b);
+          fast_cmp_nv  = fast_s1_dec.alt ?
+              (fast_ca.snan || fast_cb.snan) : (fast_ca.nan || fast_cb.nan);
+        end
+      endcase
+    end
+
+    logic fast_minmax_pick_b;
+    always_comb begin
+      if (fast_ca.nan) fast_minmax_pick_b = 1'b1;
+      else if (fast_cb.nan) fast_minmax_pick_b = 1'b0;
+      else if (fast_ca.zero && fast_cb.zero)
+        fast_minmax_pick_b = !(fast_ca.sign ^ fast_s1_dec.fn[0]);
+      else fast_minmax_pick_b = !(fast_a_lt_b ^ fast_s1_dec.fn[0]);
+    end
+
+    logic [63:0] fast_minmax_res;
+    always_comb begin
+      if ((fast_ca.nan && fast_cb.nan) ||
+          (fast_s1_dec.alt && (fast_ca.nan || fast_cb.nan))) begin
+        fast_minmax_res = fast_s1_dec.is_d ? 64'h7FF8_0000_0000_0000 :
+            (fast_s1_dec.is_h ? 64'hFFFF_FFFF_FFFF_7E00 : 64'hFFFF_FFFF_7FC0_0000);
+      end else if (fast_minmax_pick_b) begin
+        fast_minmax_res = fast_s1_dec.is_d ? fast_s1_opb : fast_pack_fp(
+            fast_cb.sign,
+            fast_field_exp(fast_s1_opb, fast_cb.box_ok, 1'b0, fast_s1_dec.is_h),
+            fast_field_frac(fast_s1_opb, fast_cb.box_ok, 1'b0, fast_s1_dec.is_h),
+            1'b0,
+            fast_s1_dec.is_h
+        );
+      end else begin
+        fast_minmax_res = fast_s1_dec.is_d ? fast_s1_opa : fast_pack_fp(
+            fast_ca.sign,
+            fast_field_exp(fast_s1_opa, fast_ca.box_ok, 1'b0, fast_s1_dec.is_h),
+            fast_field_frac(fast_s1_opa, fast_ca.box_ok, 1'b0, fast_s1_dec.is_h),
+            1'b0,
+            fast_s1_dec.is_h
+        );
+      end
+    end
+
+    logic [riscv_pkg::FLEN-1:0] fast_s1_res;
+    riscv_pkg::fp_flags_t fast_s1_flags;
+    always_comb begin
+      fast_s1_flags = '0;
+      fast_s1_res   = '0;
+      unique case (fast_s1_dec.cls)
+        FAST_MVXF: begin
+          if (fast_s1_dec.is_h) fast_s1_res = {{48{fast_s1_opa[15]}}, fast_s1_opa[15:0]};
+          else
+            fast_s1_res = fast_s1_dec.int_w ? {{32{fast_s1_opa[31]}}, fast_s1_opa[31:0]} :
+                fast_s1_opa;
+        end
+        FAST_MVFX: begin
+          if (fast_s1_dec.alt)
+            fast_s1_res = fast_fli_value(fast_s1_fli_idx, fast_s1_dec.is_d, fast_s1_dec.is_h);
+          else if (fast_s1_dec.is_d) fast_s1_res = fast_s1_opa;
+          else if (fast_s1_dec.is_h) fast_s1_res = {48'hFFFF_FFFF_FFFF, fast_s1_opa[15:0]};
+          else fast_s1_res = {32'hFFFF_FFFF, fast_s1_opa[31:0]};
+        end
+        FAST_CLASS: fast_s1_res = {54'b0, fast_class_mask};
+        FAST_SGNJ:  fast_s1_res = fast_sgnj_res;
+        FAST_CMP: begin
+          fast_s1_res      = {63'b0, fast_cmp_bit};
+          fast_s1_flags.nv = fast_cmp_nv;
+        end
+        FAST_MINMAX: begin
+          fast_s1_res      = fast_minmax_res;
+          fast_s1_flags.nv = fast_ca.snan || fast_cb.snan;
+        end
+        default: ;
+      endcase
+    end
+
+    logic [riscv_pkg::FLEN-1:0] fast_s2_res;
+    riscv_pkg::fp_flags_t fast_s2_flags;
+    always_ff @(posedge i_clk) begin
+      if (fast_trk_valid[0]) begin
+        fast_s2_res   <= fast_s1_res;
+        fast_s2_flags <= fast_s1_flags;
+      end
+    end
+    assign fast_result = fast_s2_res;
+    assign fast_flags  = fast_s2_flags;
+`endif
+
+    // Forward wake from the second-to-last FMA entry; its result is the tail
     // register on the next cycle.
     assign o_fwd_wake_valid = trk_valid[PipeDepth-2] && !trk_flushed[PipeDepth-2];
     assign o_fwd_wake_tag   = trk_tag[PipeDepth-2];
     assign o_fwd_value      = pipe_result;
 
-    // --- Result FIFO ---
-    logic tail_live;
-    logic tail_flush_young;
-    assign tail_live = trk_valid[PipeDepth-1] && !trk_flushed[PipeDepth-1];
-    assign tail_flush_young = i_flush_en && is_younger(
+    // --- Tail arbitration & 8-entry fast skid FIFO (merges onto FIFO write port) ---
+    logic fma_tail_live, fma_tail_flush_young;
+    assign fma_tail_live = trk_valid[PipeDepth-1] && !trk_flushed[PipeDepth-1];
+    assign fma_tail_flush_young = i_flush_en && is_younger(
         trk_tag[PipeDepth-1], i_flush_tag, i_rob_head_tag
     );
 
+    logic fast_tail_live, fast_tail_flush_young;
+    assign fast_tail_live = fast_trk_valid[FastDepth-1] && !fast_trk_flushed[FastDepth-1];
+    assign fast_tail_flush_young = i_flush_en && is_younger(
+        fast_trk_tag[FastDepth-1], i_flush_tag, i_rob_head_tag
+    );
+
+    logic [TagW-1:0] fast_skid_tag[FastSkidDepth];
+    logic [FastSkidDepth-1:0] fast_skid_flushed;
+    logic [FastSkidAw-1:0] fast_skid_wr_ptr, fast_skid_rd_ptr;
+    logic [FastSkidAw:0] fast_skid_count;
+    logic [riscv_pkg::FLEN+5-1:0] fast_skid_rd_data;
+    logic fast_skid_nonempty, fast_skid_head_flushed, fast_skid_head_flush_young;
+    logic fast_direct_push, fast_skid_push, fast_skid_drain_live, fast_skid_pop;
+
+    assign fast_skid_nonempty = (fast_skid_count != '0);
+    assign fast_skid_head_flushed = fast_skid_flushed[fast_skid_rd_ptr];
+    assign fast_skid_head_flush_young = i_flush_en && is_younger(
+        fast_skid_tag[fast_skid_rd_ptr], i_flush_tag, i_rob_head_tag
+    );
+    // Direct empty-skid entry writes the fast-pipe tail straight into the
+    // shared result FIFO write port whenever the FMA tail is idle and skid is
+    // empty, avoiding an extra skid cycle while keeping o_pipe_complete untouched.
+    assign fast_direct_push = fast_tail_live && !fma_tail_live && !fast_skid_nonempty;
+    assign fast_skid_push = fast_tail_live && !fast_direct_push;
+    assign fast_skid_drain_live = fast_skid_nonempty && !fast_skid_head_flushed && !fma_tail_live;
+    assign fast_skid_pop = fast_skid_nonempty && (fast_skid_head_flushed || !fma_tail_live);
+
+    sdp_dist_ram #(
+        .ADDR_WIDTH(FastSkidAw),
+        .DATA_WIDTH(riscv_pkg::FLEN + 5)
+    ) u_fast_skid_payload (
+        .i_clk,
+        .i_write_enable (fast_skid_push),
+        .i_write_address(fast_skid_wr_ptr),
+        .i_write_data   ({fast_flags, fast_result}),
+        .i_read_address (fast_skid_rd_ptr),
+        .o_read_data    (fast_skid_rd_data)
+    );
+
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n || i_flush) begin
+        fast_skid_flushed <= '0;
+        fast_skid_wr_ptr  <= '0;
+        fast_skid_rd_ptr  <= '0;
+        fast_skid_count   <= '0;
+      end else begin
+        if (i_flush_en) begin
+          for (int i = 0; i < FastSkidDepth; i++) begin
+            if (is_younger(fast_skid_tag[i], i_flush_tag, i_rob_head_tag))
+              fast_skid_flushed[i] <= 1'b1;
+          end
+        end
+        if (fast_skid_push) begin
+          fast_skid_tag[fast_skid_wr_ptr]     <= fast_trk_tag[FastDepth-1];
+          fast_skid_flushed[fast_skid_wr_ptr] <= fast_tail_flush_young;
+          fast_skid_wr_ptr                    <= fast_skid_wr_ptr + 1'b1;
+        end
+        if (fast_skid_pop) fast_skid_rd_ptr <= fast_skid_rd_ptr + 1'b1;
+        case ({
+          fast_skid_push, fast_skid_pop
+        })
+          2'b10:   fast_skid_count <= fast_skid_count + 1'b1;
+          2'b01:   fast_skid_count <= fast_skid_count - 1'b1;
+          default: ;
+        endcase
+      end
+    end
+
+    // --- Shared Result FIFO ---
     logic [TagW-1:0] fifo_tag[FifoDepth];
     logic [FifoDepth-1:0] fifo_flushed;
     logic [FifoAw-1:0] fifo_wr_ptr, fifo_rd_ptr;
     logic [FifoAw:0] fifo_count;
     logic fifo_push, fifo_pop, fifo_head_flushed, fifo_nonempty;
     logic [riscv_pkg::FLEN+5-1:0] fifo_rd_data;
+    logic [TagW-1:0] fifo_wr_tag;
+    logic fifo_wr_flushed;
+    logic [riscv_pkg::FLEN+5-1:0] fifo_wr_data;
 
-    assign fifo_push = tail_live;
+    assign fifo_push = fma_tail_live || fast_skid_drain_live || fast_direct_push;
     assign fifo_nonempty = (fifo_count != '0);
     assign fifo_head_flushed = fifo_flushed[fifo_rd_ptr];
     assign fifo_pop = fifo_nonempty && (i_pipe_accepted || fifo_head_flushed);
+
+    always_comb begin
+      if (fma_tail_live) begin
+        fifo_wr_tag     = trk_tag[PipeDepth-1];
+        fifo_wr_flushed = fma_tail_flush_young;
+        fifo_wr_data    = {pipe_flags, pipe_result};
+      end else if (fast_skid_drain_live) begin
+        fifo_wr_tag     = fast_skid_tag[fast_skid_rd_ptr];
+        fifo_wr_flushed = fast_skid_head_flush_young;
+        fifo_wr_data    = fast_skid_rd_data;
+      end else begin
+        fifo_wr_tag     = fast_trk_tag[FastDepth-1];
+        fifo_wr_flushed = fast_tail_flush_young;
+        fifo_wr_data    = {fast_flags, fast_result};
+      end
+    end
 
     sdp_dist_ram #(
         .ADDR_WIDTH(FifoAw),
@@ -536,7 +1166,7 @@ module fp_shim #(
         .i_clk,
         .i_write_enable (fifo_push),
         .i_write_address(fifo_wr_ptr),
-        .i_write_data   ({pipe_flags, pipe_result}),
+        .i_write_data   (fifo_wr_data),
         .i_read_address (fifo_rd_ptr),
         .o_read_data    (fifo_rd_data)
     );
@@ -554,8 +1184,8 @@ module fp_shim #(
           end
         end
         if (fifo_push) begin
-          fifo_tag[fifo_wr_ptr] <= trk_tag[PipeDepth-1];
-          fifo_flushed[fifo_wr_ptr] <= tail_flush_young;
+          fifo_tag[fifo_wr_ptr] <= fifo_wr_tag;
+          fifo_flushed[fifo_wr_ptr] <= fifo_wr_flushed;
           fifo_wr_ptr <= fifo_wr_ptr + 1'b1;
         end
         if (fifo_pop) fifo_rd_ptr <= fifo_rd_ptr + 1'b1;
@@ -585,16 +1215,22 @@ module fp_shim #(
     end
 `endif
 
-    // --- Credit: tracker entries (flushed or not) plus FIFO entries ---
+    // --- Credit: both trackers (flushed or not) + fast skid + result FIFO ---
     // Registered from next-state counts: an issue is allowed only while the
     // occupancy after the edge leaves room for it, so every entry reaching
-    // the tail finds a free FIFO slot.
-    logic [$clog2(PipeDepth+1)-1:0] trk_next_count;
+    // either tail finds a free FIFO/skid slot.
+    logic [$clog2(PipeDepth+1)-1:0] fma_trk_next_count;
+    logic [$clog2(FastDepth+1)-1:0] fast_trk_next_count;
+    logic [FastSkidAw:0] fast_skid_next_count;
     logic [FifoAw:0] fifo_next_count;
     always_comb begin
-      trk_next_count = $clog2(PipeDepth + 1)'(pipe_in);
+      fma_trk_next_count = $clog2(PipeDepth + 1)'(fma_in);
       for (int k = 0; k < PipeDepth - 1; k++)
-      trk_next_count = trk_next_count + $clog2(PipeDepth + 1)'(trk_valid[k]);
+      fma_trk_next_count = fma_trk_next_count + $clog2(PipeDepth + 1)'(trk_valid[k]);
+      fast_trk_next_count = $clog2(FastDepth + 1)'(fast_in) +
+          $clog2(FastDepth + 1)'(fast_trk_valid[0]);
+      fast_skid_next_count = fast_skid_count + (FastSkidAw + 1)'(fast_skid_push) -
+          (FastSkidAw + 1)'(fast_skid_pop);
       fifo_next_count = fifo_count + (FifoAw + 1)'(fifo_push) - (FifoAw + 1)'(fifo_pop);
     end
     logic pipe_busy_q;
@@ -602,11 +1238,12 @@ module fp_shim #(
       if (!i_rst_n) pipe_busy_q <= 1'b0;
       else
         pipe_busy_q <= !i_flush &&
-            ((FifoAw + 2)'(trk_next_count) + (FifoAw + 2)'(fifo_next_count) >=
+            ((FifoAw + 2)'(fma_trk_next_count) + (FifoAw + 2)'(fast_trk_next_count) +
+             (FifoAw + 2)'(fast_skid_next_count) + (FifoAw + 2)'(fifo_next_count) >=
              (FifoAw + 2)'(FifoDepth));
     end
     assign o_pipe_busy = pipe_busy_q;
-    assign o_pipe_active = (|trk_valid) || fifo_nonempty;
+    assign o_pipe_active = (|trk_valid) || (|fast_trk_valid) || fast_skid_nonempty || fifo_nonempty;
 
     logic unused_pipe;
     assign unused_pipe = pipe_valid_unused;
@@ -619,6 +1256,11 @@ module fp_shim #(
           $error("fp_shim: pipelined issue of tag %0d without a credit", i_rs_issue.rob_tag);
         if (fifo_push && !fifo_pop && fifo_count == (FifoAw + 1)'(FifoDepth))
           $error("fp_shim: result FIFO overflow");
+        if (fast_skid_push && !fast_skid_pop && fast_skid_count == (FastSkidAw + 1)'(FastSkidDepth))
+          $error("fp_shim: fast skid FIFO overflow");
+        if (fast_skid_count > (FastSkidAw + 1)'(FastSkidMax))
+          $error("fp_shim: fast skid occupancy %0d exceeded bound %0d",
+                 fast_skid_count, FastSkidMax);
         if (trk_valid[PipeDepth-1] && !pipe_valid_unused)
           $error("fp_shim: tracker tail without a pipeline result");
       end
@@ -638,17 +1280,33 @@ module fp_shim #(
 `endif
 `ifdef FP_LIVE_TAG_PROOF
     logic [FifoDepth-1:0] f_slot_used;
+    logic [FastSkidDepth-1:0] f_skid_slot_used;
     logic f_tag_live;
-    // Physical owners between the forward-data edge and the FIFO transfer.
+    // Physical owners between the forward-data edge and the FIFO transfer,
+    // plus live fast-pipeline and fast-skid owners for ROB completion tracking.
     // The wrapper joins these to the adapter and both registered CDB lanes.
     logic [riscv_pkg::ReorderBufferDepth-1:0] forward_resident;
     always_comb begin
       f_tag_live = 1'b0;
       forward_resident = '0;
-      if (tail_live) forward_resident[trk_tag[PipeDepth-1]] = 1'b1;
+      if (fma_tail_live) forward_resident[trk_tag[PipeDepth-1]] = 1'b1;
       for (int k = 0; k < PipeDepth; k++)
         if (trk_valid[k] && !trk_flushed[k] && trk_tag[k] == i_rs_issue.rob_tag)
           f_tag_live = 1'b1;
+      for (int k = 0; k < FastDepth; k++)
+        if (fast_trk_valid[k] && !fast_trk_flushed[k]) begin
+          forward_resident[fast_trk_tag[k]] = 1'b1;
+          if (fast_trk_tag[k] == i_rs_issue.rob_tag) f_tag_live = 1'b1;
+        end
+      for (int i = 0; i < FastSkidDepth; i++) begin
+        logic [FastSkidAw-1:0] skid_dist;
+        skid_dist = FastSkidAw'(i) - fast_skid_rd_ptr;
+        f_skid_slot_used[i] = {1'b0, skid_dist} < fast_skid_count;
+        if (f_skid_slot_used[i] && !fast_skid_flushed[i]) begin
+          forward_resident[fast_skid_tag[i]] = 1'b1;
+          if (fast_skid_tag[i] == i_rs_issue.rob_tag) f_tag_live = 1'b1;
+        end
+      end
       for (int i = 0; i < FifoDepth; i++) begin
         logic [FifoAw-1:0] distance;
         distance = FifoAw'(i) - fifo_rd_ptr;
@@ -686,9 +1344,15 @@ module fp_shim #(
 `endif
 
     logic [FifoAw+1:0] f_occupancy;
+    logic [FastSkidAw:0] f_fast_skid_credit;
     always_comb begin
-      f_occupancy = (FifoAw + 2)'(fifo_count);
+      f_occupancy = (FifoAw + 2)'(fifo_count) + (FifoAw + 2)'(fast_skid_count);
       for (int k = 0; k < PipeDepth; k++) f_occupancy = f_occupancy + (FifoAw + 2)'(trk_valid[k]);
+      for (int k = 0; k < FastDepth; k++)
+      f_occupancy = f_occupancy + (FifoAw + 2)'(fast_trk_valid[k]);
+      f_fast_skid_credit = fast_skid_count;
+      for (int k = FastDepth; k < PipeDepth; k++)
+      f_fast_skid_credit = f_fast_skid_credit + (FastSkidAw + 1)'(trk_valid[k]);
     end
 
 `ifdef FP_FULL_REUSE
@@ -702,24 +1366,46 @@ module fp_shim #(
         p_count_bound : assert (fifo_count <= (FifoAw + 1)'(FifoDepth));
         p_pointer_relation : assert (fifo_wr_ptr - fifo_rd_ptr == fifo_count[FifoAw-1:0]);
         p_flushed_only_valid : assert ((trk_flushed & ~trk_valid) == '0);
+        p_fast_flushed_only_valid : assert ((fast_trk_flushed & ~fast_trk_valid) == '0);
+        p_trk_fast_mutex : assert ((trk_valid[FastDepth-1:0] & fast_trk_valid) == '0);
+        p_fast_skid_credit_inv : assert (f_fast_skid_credit <= (FastSkidAw + 1)'(FastSkidMax));
+        p_fast_skid_bound : assert (fast_skid_count <= (FastSkidAw + 1)'(FastSkidMax));
+        p_no_fast_skid_overflow :
+        assert (!(fast_skid_push && !fast_skid_pop &&
+                  fast_skid_count == (FastSkidAw + 1)'(FastSkidDepth)));
+        p_fast_skid_ptr_rel :
+        assert (fast_skid_wr_ptr - fast_skid_rd_ptr == fast_skid_count[FastSkidAw-1:0]);
       end
     end
 
-    // A ghost shift register of issues: every tracker entry is the issue
-    // k + 1 cycles earlier with the same tag, flushed once covered.
+    // Ghost shift registers of FMA and fast issues: every tracker entry is the
+    // issue k + 1 cycles earlier with the same tag, flushed once covered.
     logic [PipeDepth-1:0] f_iss_valid;
     logic [TagW-1:0] f_iss_tag[PipeDepth];
+    logic [FastDepth-1:0] f_fast_iss_valid;
+    logic [TagW-1:0] f_fast_iss_tag[FastDepth];
     always @(posedge i_clk) begin
-      if (!i_rst_n || i_flush) f_iss_valid <= '0;
-      else f_iss_valid <= {f_iss_valid[PipeDepth-2:0], pipe_in};
-      f_iss_tag[0] <= i_rs_issue.rob_tag;
+      if (!i_rst_n || i_flush) begin
+        f_iss_valid      <= '0;
+        f_fast_iss_valid <= '0;
+      end else begin
+        f_iss_valid      <= {f_iss_valid[PipeDepth-2:0], fma_in};
+        f_fast_iss_valid <= {f_fast_iss_valid[FastDepth-2:0], fast_in};
+      end
+      f_iss_tag[0]      <= i_rs_issue.rob_tag;
+      f_fast_iss_tag[0] <= i_rs_issue.rob_tag;
       for (int k = 1; k < PipeDepth; k++) f_iss_tag[k] <= f_iss_tag[k-1];
+      for (int k = 1; k < FastDepth; k++) f_fast_iss_tag[k] <= f_fast_iss_tag[k-1];
     end
     always_comb begin
       if (i_rst_n) begin
         for (int k = 0; k < PipeDepth; k++) begin
-          assert (trk_valid[k] == f_iss_valid[k]);  // tracker valid matches the issue
+          assert (trk_valid[k] == f_iss_valid[k]);  // FMA tracker valid matches the issue
           if (trk_valid[k]) assert (trk_tag[k] == f_iss_tag[k]);  // and its tag
+        end
+        for (int k = 0; k < FastDepth; k++) begin
+          assert (fast_trk_valid[k] == f_fast_iss_valid[k]);  // fast tracker valid matches issue
+          if (fast_trk_valid[k]) assert (fast_trk_tag[k] == f_fast_iss_tag[k]);  // and its tag
         end
       end
     end
@@ -744,7 +1430,8 @@ module fp_shim #(
     assign f_pwatch_live_issue = pipe_in && (i_rs_issue.rob_tag == f_watch_tag);
     assign f_pwatch_squash = (i_flush || (i_flush_en && is_younger(
         f_watch_tag, i_flush_tag, i_rob_head_tag
-    ))) && (f_pwatch_live_issue || (|(trk_valid & ~trk_flushed)) || fifo_nonempty);
+    ))) && (f_pwatch_live_issue || (|(trk_valid & ~trk_flushed)) ||
+            (|(fast_trk_valid & ~fast_trk_flushed)) || fast_skid_nonempty || fifo_nonempty);
     always @(posedge i_clk) begin
       if (!i_rst_n) f_pwatch_dead_q <= 1'b0;
       else if (f_pwatch_squash) f_pwatch_dead_q <= 1'b1;
@@ -782,17 +1469,23 @@ module fp_shim #(
     end
 
     // Inductive strengthening: live (unflushed) entries carrying the watched
-    // tag, in the tracker and in the occupied FIFO slots.
-    logic [4:0] f_live_watch;
+    // tag across both trackers, the fast skid FIFO, and the result FIFO.
+    logic [5:0] f_live_watch;
     always_comb begin
       f_live_watch = '0;
       for (int k = 0; k < PipeDepth; k++)
-      if (trk_valid[k] && !trk_flushed[k] && trk_tag[k] == f_watch_tag) f_live_watch += 5'd1;
+      if (trk_valid[k] && !trk_flushed[k] && trk_tag[k] == f_watch_tag) f_live_watch += 6'd1;
+      for (int k = 0; k < FastDepth; k++)
+      if (fast_trk_valid[k] && !fast_trk_flushed[k] && fast_trk_tag[k] == f_watch_tag)
+        f_live_watch += 6'd1;
+      for (int i = 0; i < FastSkidDepth; i++)
+      if (f_skid_slot_used[i] && !fast_skid_flushed[i] && fast_skid_tag[i] == f_watch_tag)
+        f_live_watch += 6'd1;
       for (int i = 0; i < FifoDepth; i++)
-      if (f_slot_used[i] && !fifo_flushed[i] && fifo_tag[i] == f_watch_tag) f_live_watch += 5'd1;
+      if (f_slot_used[i] && !fifo_flushed[i] && fifo_tag[i] == f_watch_tag) f_live_watch += 6'd1;
     end
     // Live tags are pairwise distinct (the issue assumption keeps them so).
-    localparam int unsigned NLive = PipeDepth + FifoDepth;
+    localparam int unsigned NLive = PipeDepth + FastDepth + FastSkidDepth + FifoDepth;
     logic [NLive-1:0] f_live;
     logic [ TagW-1:0] f_live_tag[NLive];
     always_comb begin
@@ -800,9 +1493,17 @@ module fp_shim #(
         f_live[k] = trk_valid[k] && !trk_flushed[k];
         f_live_tag[k] = trk_tag[k];
       end
+      for (int k = 0; k < FastDepth; k++) begin
+        f_live[PipeDepth+k] = fast_trk_valid[k] && !fast_trk_flushed[k];
+        f_live_tag[PipeDepth+k] = fast_trk_tag[k];
+      end
+      for (int i = 0; i < FastSkidDepth; i++) begin
+        f_live[PipeDepth+FastDepth+i] = f_skid_slot_used[i] && !fast_skid_flushed[i];
+        f_live_tag[PipeDepth+FastDepth+i] = fast_skid_tag[i];
+      end
       for (int i = 0; i < FifoDepth; i++) begin
-        f_live[PipeDepth+i] = f_slot_used[i] && !fifo_flushed[i];
-        f_live_tag[PipeDepth+i] = fifo_tag[i];
+        f_live[PipeDepth+FastDepth+FastSkidDepth+i] = f_slot_used[i] && !fifo_flushed[i];
+        f_live_tag[PipeDepth+FastDepth+FastSkidDepth+i] = fifo_tag[i];
       end
     end
     logic f_live_distinct;
@@ -815,9 +1516,9 @@ module fp_shim #(
     always_comb begin
       if (i_rst_n) begin
         p_live_tags_distinct : assert (f_live_distinct);
-        p_live_watch_unique : assert (f_live_watch <= 5'd1);
+        p_live_watch_unique : assert (f_live_watch <= 6'd1);
         if (f_pwatch_dead_q) p_dead_has_no_live : assert (f_live_watch == '0);
-        if (f_pwatch_open && f_pwatch_done == '0) p_open_is_live : assert (f_live_watch == 5'd1);
+        if (f_pwatch_open && f_pwatch_done == '0) p_open_is_live : assert (f_live_watch == 6'd1);
         if (f_pwatch_done != '0) p_done_has_no_live : assert (f_live_watch == '0);
         if (!f_pwatch_open) p_closed_has_no_done : assert (f_pwatch_done == '0);
         if (!f_pwatch_open) p_closed_has_no_live : assert (f_live_watch == '0);
@@ -826,7 +1527,8 @@ module fp_shim #(
 
     always @(posedge i_clk) begin
       cover_pipe_reset_while_active :
-      cover (f_past_valid && !i_rst_n && (fifo_nonempty || (|trk_valid)));
+      cover (f_past_valid && !i_rst_n &&
+             (fifo_nonempty || fast_skid_nonempty || (|trk_valid) || (|fast_trk_valid)));
       if (i_rst_n) begin
         cover_pipe_complete : cover (o_pipe_complete.valid && i_pipe_accepted);
 `ifndef FP_SHIM_REAL_ENGINES
@@ -838,6 +1540,11 @@ module fp_shim #(
         cover_pipe_wake : cover (o_fwd_wake_valid);
         cover_pipe_once : cover (f_pwatch_done == 2'd1);
         cover_pipe_flushed_head : cover (fifo_nonempty && fifo_head_flushed);
+        cover_fast_direct_push : cover (fast_direct_push);
+        cover_fast_skid_push : cover (fast_skid_push);
+        cover_fast_skid_drain : cover (fast_skid_drain_live);
+        cover_fast_skid_flushed_head : cover (fast_skid_nonempty && fast_skid_head_flushed);
+        cover_fast_skid_max : cover (fast_skid_count == (FastSkidAw + 1)'(FastSkidMax));
       end
     end
 `endif

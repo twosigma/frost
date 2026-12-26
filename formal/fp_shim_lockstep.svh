@@ -56,6 +56,7 @@ wire [5:0] occupancy = `GP.fifo_count + $countones(`GP.trk_valid);
 always @(posedge i_clk)
   if (seen) begin
     assert (occupancy <= 16 && gpb == (occupancy == 16));
+    assert (`DP.fast_trk_valid == '0 && `DP.fast_skid_count == '0);
     assert (`GP.fifo_wr_ptr == 4'(`GP.fifo_rd_ptr + `GP.fifo_count));
     for (int k = 0; k < 16; k++)
     if (4'(k - `GP.fifo_rd_ptr) < `GP.fifo_count) begin

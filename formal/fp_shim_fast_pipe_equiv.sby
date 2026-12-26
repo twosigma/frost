@@ -1,0 +1,49 @@
+# Bit-exact equivalence between fp_shim's inlined 2-stage fast scalar FP
+# pipeline (PIPELINE=1) and fp_engine across all 36 fast opcodes, .H/.S/.D,
+# NaN-boxing, signed zeros, sNaN/qNaN, FLI constants, VARITH_F, and rounding
+# modes, checking both the stage-2 tail output and end-to-end o_pipe_complete.
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 6
+cover: mode cover
+cover: depth 6
+timeout 600
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --top fp_shim_fast_pipe_equiv_formal --single-unit -DSYNTHESIS riscv_pkg.sv sdp_dist_ram.sv dsp_tiled_multiplier_unsigned.sv bf16_convert.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_engine.sv fp_shim.sv fp_shim_fast_pipe_equiv_formal.sv
+hierarchy -top fp_shim_fast_pipe_equiv_formal
+script free_undefined.ys
+setattr -mod -unset keep_hierarchy *
+setattr -unset keep_hierarchy */c:*
+flatten
+setattr -unset keep */w:* */c:*
+opt_clean -purge
+opt -keepdc
+prep -top fp_shim_fast_pipe_equiv_formal
+memory_map -keepdc
+opt_clean
+select -assert-count 0 t:$check r:FLAVOR=assume %i
+select -assert-count 10 t:$check r:FLAVOR=assert %i
+select -assert-count 10 t:$check r:FLAVOR=cover %i
+bmc: chformal -cover -remove
+cover: chformal -assert -remove
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/fp_shim.sv
+fp_shim_fast_pipe_equiv_formal.sv
+free_undefined.ys

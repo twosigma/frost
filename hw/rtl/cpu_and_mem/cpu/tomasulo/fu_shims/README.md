@@ -12,7 +12,7 @@ depends on how many operations its unit can have in flight.
 |------|----|-------|-----------------------|-----------|
 | `int_alu_shim` (two copies) | INT_RS | ALU | 0 (combinational) | n/a |
 | `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-8 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 5 (6 with `MUL_LOW_EARLY=0`), MULH/MULHSU/MULHU 6, MULW 2 (3 with `MULW_TWO_STAGE=0`), CLMUL/CLMULH/CLMULR 2 (3 with `CL_TWO_STAGE=0`), DIV/REM 2 to 24, word DIV/REM 2 to 14, `vset*` 1 | Up to 4 multiplies, 1 divide or `vset*` |
-| `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), `fp_div_unit` (FDIV, FSQRT) and `fp_engine` (the rest) | 7 pipelined; 9 / 12 / 19 for FDIV.H/S/D and 11 / 18 / 32 for FSQRT.H/S/D (5 for power-of-2 divisors or exact power-of-4 roots, 7+ for registered zero-remainder exits); 2 cycles for fast operations, otherwise operand-dependent on the slim engine (see below) | Up to 16 across the pipeline and result FIFO, plus one on the engine or divider |
+| `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), inlined 2-stage fast scalar FP pipeline (FSGNJ, FMIN/FMAX/FMINM/FMAXM, FEQ/FLT/FLE/FLTQ/FLEQ, FCLASS, FMV, FLI, VARITH_F), `fp_div_unit` (FDIV, FSQRT) and `fp_engine` (conversions and FROUND) | 7 FMA pipelined; 2 fast pipelined (plus 1 shared-FIFO write cycle, 0 skid cycles when idle); 9 / 12 / 19 for FDIV.H/S/D and 11 / 18 / 32 for FSQRT.H/S/D (5 for power-of-2 divisors or exact power-of-4 roots, 7+ for registered zero-remainder exits); operand-dependent on the slim engine (see below) | Up to 16 across both trackers, the 8-entry fast skid FIFO and the result FIFO, plus one on the engine or divider |
 
 The wrapper sets `int_muldiv_shim.DIRECT_MUL=1`. Each multiply result reaches
 the adapter in the cycle its arithmetic unit produces it. The registered CDB
@@ -142,21 +142,34 @@ instead; only the tests and formal proofs use it.
 ## fp_shim
 
 With `PIPELINE=1` (the wrapper's setting) `fp_shim` routes each FP_RS issue to
-one of three units:
+one of four paths:
 
 - [`fp_fma_pipe`](../../ex_stage/fpu/fp_fma_pipe.sv): FADD, FSUB, FMUL and the
   four FMA forms in all three precisions, one per cycle, a fixed
   `riscv_pkg::FpPipeDepth` (7) cycles from issue to its result register. Every
   operation is one fused multiply-add with one rounding. A tracker as deep as
   the pipeline carries each operation's valid bit, ROB tag and flushed bit;
-  unflushed results enter a 16-entry FIFO whose head goes to its own CDB adapter
-  on slot 6 (`FU_FP_DIV`), which outranks slot 5 and the engine's slot 4.
-  `o_pipe_active` reports any operation in the tracker or FIFO, including a
-  squashed operation still draining through the tracker. The wrapper uses it
-  to detect FP activity for the early-integer-wakeup guard when at least two
-  MEM_RS rows are occupied.
-  `o_pipe_busy` limits the tracker and FIFO to 16 entries combined, so the
-  tail always finds room. The adapter can hold one more completed result.
+  unflushed results write into the shared 16-entry FIFO whose head goes to its
+  own CDB adapter on slot 6 (`FU_FP_DIV`), which outranks slot 5 and the
+  engine's slot 4.
+- Inlined 2-stage fast scalar FP pipeline (`FastDepth = 2`): FSGNJ/N/X,
+  FMIN/FMAX/FMINM/FMAXM, FEQ/FLT/FLE/FLTQ/FLEQ, FCLASS, FMV.X.*, FMV.*.X,
+  FLI.* and VARITH_F across half, single and double precision, one per cycle
+  without blocking behind FDIV, FSQRT or FCVT. A 2-entry tracker carries its
+  valid, tag and flushed state. When the FMA tail is not live and the 8-entry
+  fast skid FIFO (LUTRAM payload) is empty, unflushed fast results write
+  directly into the shared 16-entry result FIFO write port (zero extra muxes
+  on `o_pipe_complete`); otherwise they enter the fast skid FIFO and drain
+  into the result FIFO write port on any cycle without a live FMA tail.
+  Because at most one pipelined operation launches per cycle, skid occupancy
+  is bounded by `PipeDepth - FastDepth = 5`.
+  `o_pipe_active` reports any operation in either tracker, the fast skid FIFO
+  or the result FIFO, including a squashed operation still draining. The
+  wrapper uses it to detect FP activity for the early-integer-wakeup guard
+  when at least two MEM_RS rows are occupied.
+  `o_pipe_busy` limits both trackers, the fast skid FIFO and the result FIFO
+  to 16 entries combined (computed from next-state occupancy), so neither FIFO
+  can overflow. The adapter can hold one more completed result.
 - [`fp_div_unit`](../../ex_stage/fpu/fp_div_unit.sv): FDIV.H, FDIV.S and FDIV.D
   in radix 16 (four quotient bits per cycle against fifteen precomputed
   multiples of the divisor; 9 cycles half, 12 single and 19 double for general
@@ -168,16 +181,17 @@ one of three units:
   squares in 7+ cycles (7 cycles for 1-step exact exits such as `9.0` or
   non-power-of-2 `x/x`, `6 + k` cycles for `k`-step exact exits plus
   normalization), and special cases finish in 3 cycles.
-- `fp_engine` with `ENABLE_FMA_DIV=0` for the remaining operations. This
+- `fp_engine` with `ENABLE_FMA_DIV=0` for the remaining multi-cycle
+  conversions and rounding (`FCVT*`, `FCVTMOD.W.D`, `FROUND/FROUNDNX`). This
   specialization omits the DSP multiplier, radix-4 divider and radix-2
-  square-root state machine. Fast operations, conversion, rounding and packing
-  retain their state codes. The default engine keeps the full datapath
-  (including radix-2 square root) for `PIPELINE=0`.
+  square-root state machine. The default engine keeps the full datapath
+  (including fast operations and radix-2 square root) for `PIPELINE=0`.
 
 The divider and the engine share one tag register, the kill and the completion
 on slot 4. FP_RS uses `DIVIDE_ISSUE_GATE` with `FP_ENGINE_GATE` to hold back
 engine and divider operations until both units and their shared adapter are
-idle. Pipelined operations can issue during a divide or square root.
+idle. Both FMA and fast pipelined operations can issue during a divide,
+square root or conversion.
 
 The shim also drives a forward wake: in the cycle before an operation's result
 reaches the pipeline's tail register it presents the operation's tag
