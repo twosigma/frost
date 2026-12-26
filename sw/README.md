@@ -3,7 +3,7 @@
 Bare-metal software for FROST's RV64 core: a small freestanding C runtime in
 `lib/`, the shared build rules, linker scripts, and startup code in `common/`,
 and the applications in `apps/`. The applications range from Hello World,
-CoreMark, and CoreMark-PRO to directed tests, many of them minimal
+CoreMark®, and CoreMark-PRO to directed tests, many of them minimal
 reproducers of specific hardware bugs. See [Linux](../linux/README.md) for
 operating-system images and [CONTRIBUTING.md](CONTRIBUTING.md) to add an
 application or library.

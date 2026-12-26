@@ -29,17 +29,37 @@ from sw.apps.coremark_report import CRCS
 
 # The loader is also a standalone script with its own import paths.
 BOARD_CONFIG = importlib.import_module("fpga.load_software.load_software").BOARD_CONFIG
+
+
+@dataclass(frozen=True)
+class _Label:
+    """Describe a placement or compiler mode in the tables and introduction."""
+
+    table: str
+    intro: str
+
+
 ENVIRONMENTS = {
-    "bram": "Bare metal, on-chip memory",
-    "ddr": "Bare metal, DDR",
-    "sv39": "Bare metal, DDR with the MMU on",
-    "linux": "Debian Linux",
+    "bram": _Label("Bare metal, on-chip memory", "on bare metal with on-chip memory"),
+    "ddr": _Label("Bare metal, DDR", "on bare metal with DDR and the MMU off"),
+    "sv39": _Label(
+        "Bare metal, DDR with the MMU on", "on bare metal with DDR and the MMU on"
+    ),
+    "linux": _Label("Debian Linux", "on Debian with cached DDR"),
 }
 MODES = {
-    "pgo": "Tuned flags and a CoreMark profile",
-    "tuned": "Tuned flags, no profile",
-    "o3": "Plain `-O3`",
-    "o3-rvc": "Plain `-O3`, compressed instructions",
+    "pgo": _Label(
+        "Tuned flags and a CoreMark profile",
+        "tuned flags and a CoreMark branch profile",
+    ),
+    "tuned": _Label("Tuned flags, no profile", "tuned flags and no profile"),
+    "o3": _Label(
+        "Plain `-O3`", "plain `-O3` with the C extension disabled for CoreMark"
+    ),
+    "o3-rvc": _Label(
+        "Plain `-O3`, compressed instructions",
+        "plain `-O3` with the C extension enabled for CoreMark",
+    ),
 }
 VARIANTS = tuple(
     f"{place}-{mode}"
@@ -68,16 +88,29 @@ def gcc_version(compiler: str) -> str:
     return version[0]
 
 
-def _check_flags(variant: str, flags: str) -> None:
+def _vector_extension(ext: str) -> bool:
+    """V can follow other single-letter extensions. Vector subsets start with Zv."""
+    return ext.startswith("zv") or (not ext.startswith(("z", "s", "x")) and "v" in ext)
+
+
+def _check_flags(variant: str, flags: str, extra: list[str]) -> None:
     """Reject compiler overrides that would mislabel a comparison."""
     mode = variant.split("-", 1)[1]
     plain = mode in ("o3", "o3-rvc")
     arch = "-march=rv64imafdc_" if mode == "o3-rvc" else "-march=rv64imafd_"
     args = shlex.split(flags)
+    targets = [arg for arg in args if arg.startswith("-march=")]
+    # The reporting line lists the extra options last. GCC uses the last -O.
+    optimizations = [arg for arg in args + extra if arg.startswith("-O")]
     if (
         "-O3" not in args
+        or optimizations[-1] != "-O3"
         or "-mabi=lp64d" not in args
-        or not any(arg.startswith(arch) for arg in args)
+        or len(targets) != 1
+        or not targets[0].startswith(arch)
+        or any(_vector_extension(ext) for ext in targets[0].lower().split("_")[1:])
+        or any(arg.startswith("-march=") for arg in extra)
+        or (variant.startswith("linux-") and "-static" not in args)
         or ("-fbranch-probabilities" in args) != (mode == "pgo")
         or "-flto" in args
         or ("-mtune=generic-ooo" in args) != (not plain)
@@ -164,11 +197,24 @@ class Measurement:
     final_crc: str
     coremark_per_mhz: float
 
+    def extra_options(self) -> list[str]:
+        """Read one line of build options, omitting include paths and linker scripts."""
+        if self.extra_flags.splitlines() != [self.extra_flags]:
+            raise ValueError("expected one line of extra compiler flags")
+        options = []
+        extra = iter(shlex.split(self.extra_flags))
+        for arg in extra:
+            if arg in ("-I", "-T"):
+                if not next(extra, None):
+                    raise ValueError(f"missing path after {arg}")
+            elif not arg.startswith(("-I", "-T")):
+                options.append(arg)
+        return options
+
     def check(self, cpu_mhz: float) -> None:
         """Fail closed on invalid or internally inconsistent evidence."""
         if self.variant not in VARIANTS or self.dataset not in CRCS:
             raise ValueError("unknown CoreMark variant or data set")
-        _check_flags(self.variant, self.flags)
         if (
             not self.compiler
             or not self.extra_flags
@@ -178,6 +224,7 @@ class Measurement:
             )
         ):
             raise ValueError("missing CoreMark build identity")
+        _check_flags(self.variant, self.flags, self.extra_options())
         if (
             self.crc_valid is not True
             or tuple(self.crcs) != CRCS[self.dataset]
@@ -326,10 +373,15 @@ class Record:
             self.ddr_mhz, ddr_mhz, rel_tol=1e-6
         )
 
-    def ranked(self) -> list[Measurement]:
-        """Sort unrounded performance scores with stable variant tie breaks."""
+    def ranked(self, *, summary: bool = False) -> list[Measurement]:
+        """Rank by unrounded score and variant, omitting untranslated DDR in the overview."""
         return sorted(
-            (m for m in self.measurements if m.dataset == "performance"),
+            (
+                m
+                for m in self.measurements
+                if m.dataset == "performance"
+                and not (summary and m.variant.startswith("ddr-"))
+            ),
             key=lambda m: (-m.coremark_per_mhz, m.variant),
         )
 
@@ -347,14 +399,13 @@ class Record:
                 "| --- | --- | ---: | ---: |",
             ]
         scores = {(m.variant, m.dataset): m.coremark_per_mhz for m in self.measurements}
-        for row in self.ranked():
+        for row in self.ranked(summary=summary):
             variant = row.variant
             place, mode = variant.split("-", 1)
-            label = f"{ENVIRONMENTS[place]} | {MODES[mode]}"
+            label = f"{ENVIRONMENTS[place].table} | {MODES[mode].table}"
             performance = scores[variant, "performance"]
             if summary:
-                if place != "ddr":
-                    lines.append(f"| {performance:.2f} | {label} |")
+                lines.append(f"| {performance:.2f} | {label} |")
             else:
                 validation = scores[variant, "validation"]
                 lines.append(f"| {label} | {performance:.2f} | {validation:.2f} |")

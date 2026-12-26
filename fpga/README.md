@@ -163,10 +163,11 @@ a final checkpoint. Divided-clock builds skip the root README utilization update
 
 Loading and hardware regression assume the full-rate clock. For a divided
 build, set `FROST_CPU_CLK_HZ` to the actual clock. This also sets the clock
-in the Linux device tree. [CoreMark comparisons](#coremark-results) use
-the measured clock for workloads that access DDR. Set
-`actual_hz` in Hz from the selected build configuration before running the
-examples below (or replace the parameter expansion with that integer value).
+in the Linux device tree. [CoreMark® comparisons](#coremark-results) for
+DDR workloads use the configured CPU clock and the DDR clock specified by
+the board design. Set `actual_hz` in Hz from the selected build configuration
+before running the examples below (or replace the parameter expansion with
+that integer value).
 
 ```bash
 ./fpga/build/build.py x3 --cpu-clock-div 2
@@ -601,7 +602,7 @@ Set `FROST_CPU_CLK_HZ` to the build's CPU frequency when overriding the
 board default. CoreMark-PRO uses its score threshold at the standard X3
 frequency, whether `FROST_CPU_CLK_HZ` is unset or set to that value.
 
-### CoreMark results
+### CoreMark® results
 
 X3 and both scalar and vector VCU118 configurations run all thirteen
 variants. The
@@ -624,12 +625,10 @@ A console timeout ends the Linux measurements because the runner can no
 longer confirm that the shell is ready. Other stages can still run.
 A failed Debian check prevents all Linux scores. `--skip-coremark` omits
 the thirteen pairs and retains CoreMark-PRO and the usual Debian checks.
-The 26 timed sections take at least 260 seconds in total. Allow about
-25 extra minutes on X3 compared with a single on-chip performance check.
-The 17 extra bare-metal builds, loads and runs account for about 21 minutes.
-The eight Debian measurements add about three minutes at the same clock
-and share the existing boot. The estimate depends on JTAG throughput,
-compiler speed and CPU clock.
+
+The full set has 26 timed sections of at least ten seconds each. Allow
+additional time for compilation, loading and Debian startup. The eight
+Linux measurements share one boot.
 
 Use Buildroot's GCC 16.2 for the static Linux programs. With another GCC
 version, the default selection marks a program that fails to build or install
@@ -639,12 +638,17 @@ Unset compiler, data set and memory overrides for these measurements.
 Use `--skip-coremark` to keep custom settings for other stages.
 
 Both official data sets must pass the reference CRCs and run for at least
-ten seconds each. The runner checks bare-metal CPU ticks against the
-configured clock and Linux elapsed seconds against POSIX milliseconds.
-It compares each duration with host time from the start banner to the
-report. A difference above 20% fails the measurement. Check
-`FROST_CPU_CLK_HZ` if the reported and elapsed times disagree.
-It divides iterations per second by CPU MHz and checks each data set
+ten seconds each. On bare metal the runner checks the reported memory
+placement, build settings and configured CPU clock. On Debian it checks
+the guest executable's digest and reported compiler flags against the build.
+
+The runner checks bare-metal CPU ticks against the configured clock and
+Linux elapsed seconds against POSIX milliseconds. It compares each duration
+with host time from the start banner to the report. A difference above 20%
+fails the measurement. Check `FROST_CPU_CLK_HZ` if the reported and elapsed
+times disagree.
+
+The runner divides iterations per second by CPU MHz and checks each data set
 against its own entry in the [X3 record](../sw/apps/coremark/scores.json).
 The default allowed drop is 0.5% for bare metal and 1% for Debian and
 CoreMark-PRO. `--score-tolerance PCT` overrides all three. It accepts a
@@ -664,12 +668,16 @@ Use `--coremark-baseline PATH` with a complete record from the same target,
 vector configuration and applicable clock to enable these checks on
 VCU118 or at another X3 clock. A mismatched explicit reference is an error.
 
-A complete run writes `sw/apps/coremark/coremark-results-BOARD.json`,
+A successful complete run writes `sw/apps/coremark/coremark-results-BOARD.json`,
 where `BOARD` is the loader target. It prints the ten-row summary and
 the full table of thirteen pairs in Markdown, sorted by performance score.
-`--coremark-json PATH` selects the output location. A partial, interrupted
-or failed run replaces the sibling `*.partial.json` file and leaves previous
-complete results intact. To update the X3 reference and both README files,
+`--coremark-json PATH` selects the output location.
+
+A subset or failed run that reaches the summary writes the sibling
+`*.partial.json` file. An interruption during the stages writes it only
+after a measurement has been collected. Early setup failures can leave
+both files untouched. Only a successful complete run replaces the complete
+record. To update the X3 reference and both README files,
 see the [publication command](../sw/apps/coremark/README.md#measuring).
 
 ### DDR ECC status

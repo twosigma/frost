@@ -418,9 +418,9 @@ file on the root to check that the root is reachable again. It leaves
 Reload the X3 images for a fresh boot: SYSRESET does not restore the mutable
 firmware and kernel images in DDR.
 
-### CoreMark executables
+### CoreMark® executables
 
-The [CoreMark app](../sw/apps/coremark/README.md#linux) uses the upstream
+The [CoreMark® app](../sw/apps/coremark/README.md#linux) uses the upstream
 POSIX port and the Linux cross compiler. The static programs
 `frost_coremark_pgo`, `frost_coremark_tuned`, `frost_coremark_o3` and
 `frost_coremark_o3_rvc` use the same scalar ELF checks and atomic

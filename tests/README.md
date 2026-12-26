@@ -1195,7 +1195,7 @@ The [demo tests](test_demo_show.py) send host-rendered frames and damaged
 streams to both receivers. The presenter applies the same checks to a pipe,
 a live display and a terminal too narrow to draw. Its closing table requires
 final statistics with measured cycles and retired instructions for both
-rendering and CoreMark's timed loop. The loop cycles must equal CoreMark's ticks.
+rendering and the CoreMark® timed loop. The loop cycles must equal CoreMark's ticks.
 The same module follows `hw/rtl/frost.f` and its nested filelists to check that
 inputs outside `hw/rtl/` enter the Docker context and reach their build paths.
 

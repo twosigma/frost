@@ -1,6 +1,6 @@
-# CoreMark under Spike: instruction counts and PGO training
+# CoreMark® instruction counts and profile training
 
-This directory builds the unmodified CoreMark sources in `../coremark/`
+This directory builds the unmodified CoreMark® sources in `../coremark/`
 against a small port layer for [Spike](https://github.com/riscv-software-src/riscv-isa-sim),
 the RISC-V reference simulator, and runs these tools on the result:
 
