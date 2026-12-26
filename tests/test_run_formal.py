@@ -580,7 +580,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_scalar_boundary", "vscalar_two_nc_cover"): 600,
     ("vec_scalar_boundary", "vscalar_two_io_bmc"): 600,
     ("vec_scalar_boundary", "vscalar_two_io_cover"): 600,
-    ("vec_csr_pending", "prove"): 300,
+    ("vec_csr_pending", "prove"): 600,
     ("vec_csr_pending", "cover"): 300,
     ("vec_fp_contexts", "bmc"): 300,
     ("vec_fp_forward", "bmc"): 300,

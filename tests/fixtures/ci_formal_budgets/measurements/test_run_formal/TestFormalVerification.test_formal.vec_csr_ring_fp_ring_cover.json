@@ -1,15 +1,25 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_csr_ring_fp_ring_cover]": {
-    "seconds": 63.354,
-    "source": "ci-50897768355",
     "memory_peak_bytes": 4824889344,
     "memory_source": "ci-50453837634",
-    "parallel_workers": 2,
     "observations": [
       {
         "seconds": 40,
         "source": "local-formal-history"
+      },
+      {
+        "seconds": 63.354,
+        "source": "ci-50897768355",
+        "parallel_workers": 2
+      },
+      {
+        "seconds": 95.848,
+        "source": "local-vec-csr-sum",
+        "memory_peak_bytes": 583774208,
+        "memory_source": "local-vec-csr-sum"
       }
-    ]
+    ],
+    "seconds": 95.848,
+    "source": "local-vec-csr-sum"
   }
 }

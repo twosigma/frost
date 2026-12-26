@@ -43,6 +43,8 @@ module vec_csr_pending_formal (
     viq_wr_mask_q[8],
     input logic [31:0] e_rw_mask,
     e_wr_mask,
+    input logic dot_owned_q,
+    pair_fp_q,
     input logic fp_head_from_push,
     input logic [2:0] following_head,
     input logic [31:0] push_rd_mask,
@@ -123,8 +125,10 @@ module vec_csr_pending_formal (
     p_fp_encoding : assert (riscv_pkg::vector_fp_ok(decode_insn) == reference_fp_ok(decode_insn));
   always_comb
     p_overlap_decode : assert (vec_pkg::vector_fp_overlap(decode_insn) == reference_overlap);
+  localparam bit Release = vec_pkg::FpSumUnit;
   vec_fp_contexts #(
-      .REGISTERED_HAZARD(1'b1)
+      .REGISTERED_HAZARD(1'b1),
+      .SOURCE_RELEASE(Release)
   ) contexts (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -192,6 +196,9 @@ module vec_csr_pending_formal (
       cover ($past(!i_rst && non_grp_busy_q && eng_idle && !issued_non_grp_q && !pop_non_grp));
 `endif
 
+      // Only FP entries can be pushed, so no dot can own the ports
+      // and no FP entry can join one. Prove this even across long stalls.
+      p_no_pair : assert (!dot_owned_q && !pair_fp_q);
       p_fp_pop : assert (pop_non_grp == pop_fp_exec && pop == pop_fp_exec);
       p_queue_count : assert (count_q <= 8);
       p_queue_ring : assert (tail_q == head_q + 3'(count_q));
@@ -217,14 +224,31 @@ module vec_csr_pending_formal (
     end
     if (past_valid) c_reset_overlap : cover (i_rst && &contexts.valid_q);
   end
+  // Only sums with FP32 or FP64 results qualify for queue overlap.
+  // Decode the stored SEW independently of the issue-side predicate.
+  function automatic logic sum_overlap(input logic [31:0] insn, input logic [1:0] sew);
+    if (!vec_pkg::FpSumUnit || insn[14:12] != 3'd1) return 1'b0;
+    case (insn[31:26])
+      6'h01, 6'h03: return sew inside {2'd2, 2'd3};
+      6'h31, 6'h33: return sew inside {2'd1, 2'd2};
+      default: return 1'b0;
+    endcase
+  endfunction
   for (genvar q = 0; q < 8; q++) begin : g_queue
+    wire [31:0] insn = viq_q[q][141-:32];
+    // vtype sits above vstart, vxrm and frm in the queue entry.
+    wire [ 8:0] vtype = viq_q[q][16+2+3+:9];
     always_ff @(posedge i_clk) begin
       if (past_valid && !i_rst)
         p_queue_shape : assert (viq_valid_q[q] == ({1'b0, (3'(q) - head_q)} < count_q));
       if (past_valid && !i_rst && viq_valid_q[q]) begin
         p_queued_class : assert (viq_csr_q[q] == 2'b10 && viq_class_q[q] == 3'b010);
         p_queued_overlap :
-        assert (viq_fp_overlap_q[q] == vec_pkg::vector_fp_overlap(viq_q[q][141-:32]));
+        assert (viq_fp_overlap_q[q] == (vec_pkg::vector_fp_overlap(
+            insn
+        ) || sum_overlap(
+            insn, vtype[4:3]
+        )));
       end
     end
   end
@@ -233,7 +257,7 @@ module vec_csr_pending_formal (
       if (past_valid && !i_rst && contexts.valid_q[k]) begin
         p_conflict_equiv :
         assert (contexts.conflict_q[k] ==
-            |((e_rw_mask & contexts.wr_q[k]) | (e_wr_mask & contexts.rw_q[k])));
+            |((e_rw_mask & contexts.wr_q[k]) | (Release ? 32'd0 : e_wr_mask & contexts.rw_q[k])));
       end
     end
   end
