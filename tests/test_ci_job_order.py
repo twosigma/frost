@@ -18,16 +18,19 @@ from __future__ import annotations
 
 import configparser
 import json
+import math
 import re
 import subprocess
 import sys
 from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml  # type: ignore[import-untyped]
 
+import ci_formal
 import ci_startup_plan
 from ci_landing_guard import HOST_TESTS
 from ci_matrix import workflow_jobs
@@ -105,27 +108,65 @@ def test_shorter_simulation_matrices_leave_room_for_long_jobs_on_main() -> None:
     assert slots < RUNNER_LIMIT
 
 
-def test_formal_shards_are_listed_longest_first_by_hosted_duration() -> None:
-    """List formal shards by decreasing hosted duration estimate."""
+# Each planner input holds the solo and concurrent costs, peak bytes and node ID.
+FormalTasks = dict[str, tuple[Decimal, Decimal, int | None, str]]
+
+
+@pytest.fixture(scope="module")
+def formal_tasks_by_shard() -> dict[str, FormalTasks]:
+    """Select the recorded costs once for dispatch estimates and worker replay."""
+    from _pytest.mark.expression import Expression
+
+    budget = ci_formal.FORMAL_MEMORY_BUDGET_BYTES
+    records = ci_formal.load_formal_budgets()["measurements"]
+    by_shard = {}
+    for shard in workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]:
+        name, workers = shard["shard"], shard["workers"]
+        expression = Expression.compile(shard["pytest_filter"])
+        tasks: FormalTasks = {}
+        for node, record in records.items():
+            if not expression.evaluate(
+                lambda word, /, **kw: not kw and word.casefold() in node.casefold()
+            ):
+                continue
+            peak = ci_formal.recorded_memory_peak_bytes(record)
+            serial = Decimal(str(record["seconds"]))
+            parallel = serial
+            if (
+                peak is not None
+                and peak <= budget
+                and record.get("parallel_workers", 1) < workers
+            ):
+                parallel *= ci_formal.PARALLEL_CONTENTION_FACTOR[workers]
+            tasks[node] = (serial, parallel, peak, node)
+        assert tasks, name
+        by_shard[name] = tasks
+    return by_shard
+
+
+def test_formal_shards_are_listed_longest_first_by_hosted_duration(
+    formal_tasks_by_shard: dict[str, FormalTasks],
+) -> None:
+    """Round each plan up before breaking ties by stable memory index."""
     shards = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
     hosted = json.loads(HOSTED_SECONDS_FILE.read_text())
-    names = [shard["shard"] for shard in shards]
-    missing = [name for name in names if name not in hosted["formal"]]
-    assert not missing, (
-        "add these shards to tests/fixtures/ci_hosted_job_seconds.json "
-        f"(an estimate goes under 'estimated' as well): {missing}"
-    )
-    assert set(hosted["formal"]) == set(names)
-    assert set(hosted["estimated"]) <= set(names)
-    assert len(names) == len(set(names))
-    assert all(
-        type(hosted["formal"][name]) is int and hosted["formal"][name] > 0
-        for name in names
-    )
-    seconds = [hosted["formal"][name] for name in names]
-    assert seconds == sorted(seconds, reverse=True), [
-        (name, second) for name, second in zip(names, seconds, strict=True)
-    ]
+    assert len(formal_tasks_by_shard) == len(shards)
+    assert hosted["formal"].keys() == formal_tasks_by_shard.keys()
+    assert hosted["estimated"].keys() == formal_tasks_by_shard.keys()
+    order = []
+    for shard in shards:
+        name = shard["shard"]
+        plan = ci_formal.SETUP_SECONDS + ci_formal.memory_parallel_plan_seconds(
+            list(formal_tasks_by_shard[name].values()),
+            shard["workers"],
+            ci_formal.FORMAL_MEMORY_BUDGET_BYTES,
+        )
+        seconds = hosted["formal"][name]
+        assert type(seconds) is int and seconds == math.ceil(plan), name
+        total = re.search(r"totals ([0-9.]+) s\.$", hosted["estimated"][name])
+        assert total and Decimal(total[1]) == plan, name
+        order.append((-seconds, shard["memory_index"]))
+    assert order == sorted(order)
 
 
 def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
@@ -137,6 +178,7 @@ def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
     rows = formal["strategy"]["matrix"]["include"]
     indices = {row["shard"]: row["memory_index"] for row in rows}
     assert len(set(indices.values())) == len(rows)
+    assert not {41, 44, 48, 56, 59, 68}.intersection(indices.values())
     assert indices["Coherence L1D 1"] == 0
     assert indices["Other tasks"] == 33
     assert indices["Coherence L1D serial 1"] == 34
@@ -216,7 +258,9 @@ def test_physical_map_units_use_the_budgeted_bram_jobs(toggle: bool) -> None:
     assert owners == expected
 
 
-def test_parallel_formal_jobs_follow_their_memory_plan() -> None:
+def test_parallel_formal_jobs_follow_their_memory_plan(
+    formal_tasks_by_shard: dict[str, FormalTasks],
+) -> None:
     """Replay every parallel job through the worker's own queue.
 
     The planner behind the job budgets and the queue the workers share are
@@ -224,36 +268,19 @@ def test_parallel_formal_jobs_follow_their_memory_plan() -> None:
     time, overlapping tasks must fit the memory budget, and a task above the
     budget must run alone.
     """
-    from decimal import Decimal
-
-    from _pytest.mark.expression import Expression
-
-    import ci_formal
     import ci_parallel
     from ci_parallel_worker import select_next_task
 
     budget = ci_formal.FORMAL_MEMORY_BUDGET_BYTES
-    records = ci_formal.load_formal_budgets()["measurements"]
     estimates = ci_parallel._formal_duration_estimates()
-    peaks: dict[str, int | None] = {**ci_parallel._formal_memory_peaks()}
+    worker_peaks = ci_parallel._formal_memory_peaks()
+    peaks: dict[str, int | None] = {**worker_peaks}
     shards = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
     parallel = [shard for shard in shards if shard["workers"] > 1]
     assert parallel
     for shard in parallel:
         name, workers = shard["shard"], shard["workers"]
-        expression = Expression.compile(shard["pytest_filter"])
-        tasks = {}
-        for node, record in records.items():
-            if not expression.evaluate(
-                lambda word, /, **kw: not kw and word.casefold() in node.casefold()
-            ):
-                continue
-            peak = peaks[node]
-            assert peak is not None, (name, node)
-            serial = Decimal(str(record["seconds"]))
-            alone = peak > budget or record.get("parallel_workers", 1) >= workers
-            factor = 1 if alone else ci_formal.PARALLEL_CONTENTION_FACTOR[workers]
-            tasks[node] = (serial, serial * factor, peak, node)
+        tasks = formal_tasks_by_shard[name]
         pending = ci_parallel._order_longest_first(list(tasks), estimates)
         running: dict[str, dict[str, Any]] = {}
         now = Decimal(0)
@@ -264,9 +291,10 @@ def test_parallel_formal_jobs_follow_their_memory_plan() -> None:
                     break
                 assert index is not None
                 serial, slowed, peak, node = tasks[pending.pop(index)]
+                assert peak is not None and peaks[node] == peak, (name, node)
                 # With nothing left that fits beside it, a task runs alone.
                 alone = not running and all(
-                    peak + tasks[other][2] > budget for other in pending
+                    peak + worker_peaks[other] > budget for other in pending
                 )
                 running[node] = {
                     "memory_bytes": peak,
