@@ -2407,6 +2407,7 @@ def test_save_and_restore_cached_bundle_restamps_scope_and_rejects_mismatch(
         },
     }
     (model_dir / "manifest.json").write_text(json.dumps(manifest) + "\n")
+    monkeypatch.setattr(models, "expected_command", lambda config: command)
 
     cache_dir = tmp_path / "sim-model-cache"
     models.save_cached_bundle(bundle, built_dir, cache_dir, tools_id, cache_key)
@@ -2629,6 +2630,7 @@ def test_restore_cached_bundle_validates_compiler_manifest(
         },
     }
     (model_dir / "manifest.json").write_text(json.dumps(manifest) + "\n")
+    monkeypatch.setattr(models, "expected_command", lambda config: command)
 
     cache_dir = tmp_path / "sim-model-cache"
     models.save_cached_bundle(bundle, built_dir, cache_dir, tools_id, cache_key)
@@ -2730,8 +2732,11 @@ def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
     save_action = yaml.safe_load(
         (models.ROOT / ".github/actions/sim-model-cache-save/action.yml").read_text()
     )
-    restore_steps = restore_action["runs"]["steps"]
-    save_steps = save_action["runs"]["steps"]
+    for action in (restore_action, save_action):
+        assert "action-slots" in action["runs"]["steps"][0]["run"]
+        assert "action-summary" in action["runs"]["steps"][-1]["run"]
+    restore_steps = restore_action["runs"]["steps"][1:-1]
+    save_steps = save_action["runs"]["steps"][1:-1]
     assert len(restore_steps) == len(save_steps) == models.CACHE_SLOTS
     for slot, (r_step, s_step) in enumerate(
         zip(restore_steps, save_steps, strict=True)
@@ -2741,15 +2746,16 @@ def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
         assert (
             r_step["with"]["path"]
             == s_step["with"]["path"]
-            == f"sim-model-cache/slot-{slot}"
+            == f"sim-model-cache/${{{{ steps.slots.outputs.key_{slot} }}}}"
         )
         assert (
             r_step["with"]["key"]
             == s_step["with"]["key"]
-            == f"${{{{ inputs.key_{slot} }}}}"
+            == f"${{{{ steps.slots.outputs.key_{slot} }}}}"
         )
         assert "restore-keys" not in r_step["with"]
-        assert f"inputs.save_{slot} == 'true'" in str(s_step["if"])
+        assert r_step["continue-on-error"] and s_step["continue-on-error"]
+        assert f"steps.slots.outputs.save_{slot} == 'true'" in str(s_step["if"])
 
     for label, producer, uses_load_action in (
         ("build-sim-models", workflow["jobs"]["build-sim-models"], True),
@@ -3342,13 +3348,15 @@ def test_per_model_cache_slots_and_partial_hit_build_or_restore(
     seed_export = tmp_path / "seed"
     make_valid_export("aaa1", seed_export)
     make_valid_export("ccc3", seed_export)
+    expected = json.loads((seed_export / "aaa1/manifest.json").read_text())["command"]
+    monkeypatch.setattr(models, "expected_command", lambda config: expected)
     models.save_cached_bundle(
-        [m_a], seed_export, cache_dir / "slot-0", tools_id, planned["keys"][0]
+        [m_a], seed_export, cache_dir / planned["keys"][0], tools_id, planned["keys"][0]
     )
     models.save_cached_bundle(
-        [m_c], seed_export, cache_dir / "slot-2", tools_id, planned["keys"][2]
+        [m_c], seed_export, cache_dir / planned["keys"][2], tools_id, planned["keys"][2]
     )
-    (cache_dir / "slot-2" / "ccc3" / "Vtop").write_bytes(b"corrupted-cache")
+    (cache_dir / planned["keys"][2] / "ccc3" / "Vtop").write_bytes(b"corrupted-cache")
 
     def fake_build_bundle(batch: list[dict[str, Any]], output: Path) -> None:
         for model in batch:
@@ -3383,7 +3391,9 @@ def test_per_model_cache_slots_and_partial_hit_build_or_restore(
         json.loads((export_dir / "aaa1" / "manifest.json").read_text())["scope"]
         == new_scope
     )
-    assert (cache_dir / "slot-1" / "bbb2" / "Vtop").read_bytes() == b"vtop-bbb2"
+    assert (
+        cache_dir / planned["keys"][1] / "bbb2" / "Vtop"
+    ).read_bytes() == b"vtop-bbb2"
 
 
 def test_verilator_cache_inputs_sram_variants_extra_filelists_and_fallbacks(
@@ -3861,14 +3871,16 @@ def test_producer_and_consumer_reject_malformed_keys_and_array_cache_meta(
         seed = tmp_path / f"seed-sym-{payload_kind}"
         write_valid_model(seed, "aaa1")
         write_valid_model(seed, "bbb2")
+        expected = json.loads((seed / "aaa1/manifest.json").read_text())["command"]
+        monkeypatch.setattr(models, "expected_command", lambda config: expected)
         cdir = tmp_path / f"cache-sym-{payload_kind}"
         models.save_cached_bundle(
-            [m_ok], seed, cdir / "slot-0", tools_id, slot_plan["keys"][0]
+            [m_ok], seed, cdir / slot_plan["keys"][0], tools_id, slot_plan["keys"][0]
         )
         models.save_cached_bundle(
-            [m_sym], seed, cdir / "slot-1", tools_id, slot_plan["keys"][1]
+            [m_sym], seed, cdir / slot_plan["keys"][1], tools_id, slot_plan["keys"][1]
         )
-        sym_mdir = cdir / "slot-1" / "bbb2"
+        sym_mdir = cdir / slot_plan["keys"][1] / "bbb2"
         real_copy = sym_mdir / "real_payload"
         (sym_mdir / payload_kind).rename(real_copy)
         (sym_mdir / payload_kind).symlink_to(real_copy.name)
@@ -3876,7 +3888,11 @@ def test_producer_and_consumer_reject_malformed_keys_and_array_cache_meta(
         single_out = tmp_path / f"single-out-{payload_kind}"
         assert (
             models.restore_cached_bundle(
-                [m_sym], cdir / "slot-1", single_out, tools_id, slot_plan["keys"][1]
+                [m_sym],
+                cdir / slot_plan["keys"][1],
+                single_out,
+                tools_id,
+                slot_plan["keys"][1],
             )
             is False
         )
@@ -4033,3 +4049,489 @@ def test_default_flag_canonicalization_edge_cases() -> None:
         ["verilator", "-GENABLE_CACHED_TIER=0", "-GENABLE_CACHED_TIER=0"], ""
     )
     assert repeated_non_default["verilator"].count("-GENABLE_CACHED_TIER=0") == 2
+
+
+def test_local_lookup_rejects_foreign_and_malformed_descriptors() -> None:
+    """A lookup cannot expand the consumer's selection or include other families."""
+    config = models.settings("frost", {"FROST_SIM_CXX": "clang++"})
+    key = models.group(config)
+    model = dict(key=key, config=config)
+    request = dict(local=[key], shared=[], lookup=[model])
+    assert models.local_lookup(request) == [model]
+    mutations: tuple[dict[str, Any], ...] = (
+        dict(local=[]),
+        dict(shared=[key]),
+        dict(lookup=[model, model]),
+        dict(lookup=[dict(model, native={})]),
+        dict(lookup=[dict(model, config=dict(config, TOPLEVEL="cpu_tb"))]),
+        dict(lookup=[dict(model, config=dict(config, FROST_FULL_VISIBILITY="1"))]),
+    )
+    for changed in mutations:
+        with pytest.raises(ValueError):
+            models.local_lookup({**request, **changed})
+    for invalid in (
+        "../escape",
+        "/absolute",
+        "slot-1",
+        "x\npath=bad",
+        models.CACHE_SCHEMA,
+    ):
+        with pytest.raises(ValueError):
+            models.cache_path(invalid)
+
+
+def test_workflow_variable_comparisons_use_explicit_defaults() -> None:
+    """Missing vars coerce to zero when compared directly to a numeric string."""
+    pattern = re.compile(r"\bvars\.\w+\s*[!=]=\s*'\d*'")
+    for directory in ("workflows", "actions"):
+        for path in (models.ROOT / ".github" / directory).rglob("*"):
+            if path.suffix in {".yml", ".yaml"}:
+                assert not pattern.search(path.read_text()), path
+
+
+def test_real_program_cache_workflows() -> None:
+    """Both workflows use the same image identity and release for model lookups."""
+    for filename, jobs in (
+        ("ci.yml", {"test-verilator", "test-verilator-tier1"}),
+        ("multi-config-sweep.yml", {"test-verilator-tier3"}),
+    ):
+        workflow = load_workflow(WORKFLOW.with_name(filename))
+        assert (
+            workflow["env"]["VERILATOR_VERSION"]
+            == load_workflow(WORKFLOW)["env"]["VERILATOR_VERSION"]
+        )
+        users = set()
+        for job, definition in workflow["jobs"].items():
+            steps = definition.get("steps", [])
+            local = [s for s in steps if "local_tools_id" in s.get("with", {})]
+            if not local:
+                continue
+            users.add(job)
+            restore, save = local
+            assert (
+                restore["with"]
+                == save["with"]
+                == {"local_tools_id": "${{ needs.build-docker.outputs.tools_id }}"}
+            )
+            assert "startsWith(matrix.shard.name, 'Real Programs')" in restore["if"]
+            assert "(vars.FROST_LOCAL_SIM_MODEL_CACHE || '1') != '0'" in restore["if"]
+            assert save["if"].startswith(restore["if"])
+            assert "github.ref == 'refs/heads/main'" in save["if"]
+            assert "github.event_name != 'pull_request'" in save["if"]
+            fetch = next(
+                s for s in steps if s.get("uses") == "./.github/actions/sim-models"
+            )
+            run = next(s for s in steps if "ci_parallel.py cocotb" in s.get("run", ""))
+            assert restore["continue-on-error"] is save["continue-on-error"] is True
+            assert not run.get("continue-on-error") and not definition.get(
+                "continue-on-error"
+            )
+            assert run.get("if") == (
+                "steps.reuse.outputs.run != 'false'"
+                if job == "test-verilator"
+                else None
+            )
+            assert (
+                steps.index(fetch)
+                < steps.index(restore)
+                < steps.index(run)
+                < steps.index(save)
+            )
+        assert users == jobs
+
+
+@pytest.mark.parametrize(
+    "damage", ["none", "source", "command", "profile", "abi", "missing", "service"]
+)
+def test_cross_slot_local_model_lifecycle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    damage: str,
+) -> None:
+    """A real worker lock publishes once. Only an exact validated hit becomes ready."""
+    repo = _make_mini_repo(tmp_path)
+    monkeypatch.setattr(models, "ROOT", repo)
+    monkeypatch.setattr(models, "TESTS", repo / "tests")
+    monkeypatch.setattr(models, "STORE", repo / "push")
+    tools = "image-" + "e" * 64
+    monkeypatch.setenv("LOCAL_TOOLS_ID", tools)
+    monkeypatch.setenv("VERILATOR_VERSION", "5.054")
+    monkeypatch.setenv("FROST_VERILATOR_THREADS", "4")
+    monkeypatch.delenv("FROST_LOCAL_SIM_MODEL_CACHE", raising=False)
+    monkeypatch.setattr(models, "scope", lambda: ["push", "sha1"])
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "Verilator 5.054")
+    configs = [
+        models.settings(
+            "frost", dict(FROST_SIM_CXX="clang++", FROST_VERILATOR_EXTRA_ARGS=arg)
+        )
+        for arg in ("-GTEST=1", "-GTEST=2")
+    ]
+    lookup: list[dict[str, Any]] = [
+        dict(key=models.group(c), config=c) for c in configs
+    ]
+    lookup.sort(key=lambda m: m["key"])
+    unused, target = lookup
+    key = str(target["key"])
+    command = models.compile_command(
+        ["verilator", "-cc", "--top-module", "frost"], "CXX=clang++ LINK=clang++"
+    )
+    monkeypatch.setattr(models, "expected_command", lambda config: command)
+    models.receive(dict(local=[unused["key"], key], shared=[], lookup=lookup))
+    models.action_slots("restore")
+    cold = tmp_path / "cold"
+    cold.mkdir()
+    assert models.seed_local_models(cold) == {unused["key"], key}
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "Vtop").write_bytes(b"model")
+    (build / "Vtop__verFiles.dat").write_text(f'S 0 "{repo}/hw/rtl/core.sv"\n')
+    (build / "command.json").write_text(json.dumps(command))
+    runner = CocotbRunner("test_real_program", "frost")
+    env = {
+        **dict(target["config"]),
+        "FROST_COCOTB_LOCAL_CACHE": str(cold),
+        "FROST_COCOTB_LOCAL_SHARED_KEYS": key,
+        "FROST_COCOTB_LOCK_DIR": str(tmp_path),
+    }
+    monkeypatch.setattr(runner, "_verilator_needs_rebuild", lambda path: False)
+    builds = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: builds.append(kw["env"]))
+    if damage == "none":
+        # A failed export must not discard the worker's successful build.
+        with monkeypatch.context() as patch:
+
+            def fail_export(*args: Any) -> None:
+                raise OSError("export unavailable")
+
+            patch.setattr(models, "export_model", fail_export)
+            assert runner._prepare_local_shared_model(env.copy(), build)
+        assert not (cold / key).exists() and not list(models.STORE.glob("*.save"))
+        builds.clear()
+        # Stop between copying the executable and publishing its cache metadata.
+        with monkeypatch.context() as patch:
+
+            def interrupt(*args: Any) -> None:
+                raise KeyboardInterrupt
+
+            patch.setattr(models, "save_cached_bundle", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                runner._prepare_local_shared_model(env.copy(), build)
+        assert not (cold / key).exists() and not list(models.STORE.glob("*.save"))
+        builds.clear()
+    with ThreadPoolExecutor(2) as pool:
+        calls = [
+            pool.submit(runner._prepare_local_shared_model, env.copy(), build)
+            for _ in range(2)
+        ]
+        assert sorted(c.result() for c in calls) == [False, True]
+    assert len(builds) == 1 and builds[0]["FROST_SIM_EXPORT"] == "1"
+    assert (tmp_path / "heavy-build.lock").exists()
+    assert not (cold / str(unused["key"])).exists()
+    cache_key = models.model_cache_key(
+        target,
+        tools,
+        env={
+            **{
+                k: os.environ[k]
+                for k in models.CACHE_COMPILER_ENV_VARS
+                if k in os.environ
+            },
+            "VERILATOR_VERSION": "5.054",
+        },
+    )
+    assert [p.stem for p in models.STORE.glob("*.save")] == [cache_key]
+    slot = repo / "sim-model-cache" / cache_key
+    assert not (slot / key / "ready").exists()
+    models.action_slots("save")
+    monkeypatch.setattr(models, "STORE", repo / "sweep")
+    monkeypatch.setattr(models, "scope", lambda: ["sweep", "sha2"])
+    models.receive(dict(local=[key], shared=[], lookup=[target]))
+    models.action_slots("restore")
+    assert json.loads((models.STORE / "local-cache.json").read_text())["keys"] == [
+        cache_key
+    ]
+    monkeypatch.setenv("START", "0")
+    monkeypatch.setenv("HIT_0", "" if damage == "service" else "true")
+    models.action_summary("restore")
+    meta = slot / models.CACHE_META_FILE
+    if damage == "source":
+        (repo / "hw/rtl/defs.svh").write_text("changed")
+    elif damage == "command":
+        path = slot / key / "manifest.json"
+        record = json.loads(path.read_text())
+        record["command"]["verilator"].append("--trace")
+        path.write_text(json.dumps(record))
+    elif damage in {"profile", "abi"}:
+        data = json.loads(meta.read_text())
+        if damage == "abi":
+            data["abi"] = "other"
+        else:
+            data["models"][0]["config"]["FROST_VERILATOR_EXTRA_ARGS"] = (
+                "+define+FROST_RVY"
+            )
+        meta.write_text(json.dumps(data))
+    elif damage == "missing":
+        shutil.rmtree(slot)
+    warm = tmp_path / "warm"
+    warm.mkdir()
+    with monkeypatch.context() as patch:
+        patch.setenv("FROST_LOCAL_SIM_MODEL_CACHE", "0")
+        assert not models.seed_local_models(warm)
+        assert not list(warm.iterdir())
+    eligible = models.seed_local_models(warm)
+    if damage == "none":
+        assert (warm / key / "ready").is_file()
+        assert json.loads((warm / key / "manifest.json").read_text())["scope"] == [
+            "sweep",
+            "sha2",
+        ]
+        assert json.loads((slot / key / "manifest.json").read_text())["scope"] == [
+            "push",
+            "sha1",
+        ]
+    else:
+        assert not (warm / key / "ready").exists()
+    env.update(
+        FROST_COCOTB_LOCAL_CACHE=str(warm),
+        FROST_COCOTB_LOCAL_SHARED_KEYS=",".join(eligible),
+    )
+    built = runner._prepare_local_shared_model(env, build)
+    assert ("FROST_SIM_IMPORT" in env) == (damage == "none")
+    assert built == (damage not in {"none", "source"})
+
+
+@pytest.mark.parametrize(
+    "plan,hits",
+    [
+        ("{", "[]"),
+        ("null", "[]"),
+        ("{}", "[]"),
+        ('{"keys":{},"tools_id":"image","version":"5.054"}', "[]"),
+        ('{"keys":[],"tools_id":"image","version":"5.054"}', "{"),
+        ('{"keys":[],"tools_id":"image","version":"5.054"}', '["true"]'),
+    ],
+)
+def test_bad_local_cache_metadata_is_one_cold_rejection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    plan: str,
+    hits: str,
+) -> None:
+    """Broken cache metadata leaves an empty selection usable."""
+    monkeypatch.delenv("FROST_LOCAL_SIM_MODEL_CACHE", raising=False)
+    monkeypatch.setattr(models, "STORE", tmp_path)
+    (tmp_path / "selection.json").write_text('{"shared":[],"local":[]}')
+    (tmp_path / "local-cache.json").write_text(plan)
+    (tmp_path / "local-hits.json").write_text(hits)
+    directory = tmp_path / "workers"
+    directory.mkdir()
+    assert models.seed_local_models(directory) == set()
+    assert not list(directory.iterdir())
+    event = json.loads(capsys.readouterr().out)
+    assert event["event"] == "local_model_restore"
+    assert event["attempts"] == event["rejects"] == 1
+    assert event["hits"] == event["bytes"] == 0
+    assert event["error"]
+
+
+def test_partial_local_seed_is_discarded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A staging error cannot expose earlier slots or count a hit."""
+    monkeypatch.delenv("FROST_LOCAL_SIM_MODEL_CACHE", raising=False)
+    monkeypatch.setattr(models, "STORE", tmp_path)
+    (tmp_path / "local-cache.json").write_text("{}")
+
+    def fail(
+        stage: Path, plan: Path, events: list[dict[str, Any]], workers: Path
+    ) -> set[str]:
+        (stage / "first").mkdir()
+        (stage / "first" / "ready").touch()
+        (stage / "second.miss").touch()
+        events.append(dict(hits=1))
+        raise OSError("staging failed")
+
+    monkeypatch.setattr(models, "_stage_local_models", fail)
+    directory = tmp_path / "workers"
+    directory.mkdir()
+    assert models.seed_local_models(directory) == set()
+    assert not list(directory.iterdir())
+    event = json.loads(capsys.readouterr().out)
+    assert event["hits"] == 0 and event["rejects"] == 1
+    assert "staging failed" in event["error"]
+
+
+@pytest.mark.parametrize("name", ["local-cache.json", "local-hits.json"])
+@pytest.mark.parametrize("damage", ["directory", "symlink", "dangling", "fifo"])
+def test_nonregular_local_metadata_rejects_plan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    damage: str,
+) -> None:
+    """Reject non-regular cache metadata even when a link points to valid JSON."""
+    monkeypatch.delenv("FROST_LOCAL_SIM_MODEL_CACHE", raising=False)
+    monkeypatch.setattr(models, "ROOT", _make_mini_repo(tmp_path))
+    monkeypatch.setattr(models, "STORE", tmp_path / "store")
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "Verilator 5.054")
+    monkeypatch.setenv("LOCAL_TOOLS_ID", "image")
+    monkeypatch.setenv("VERILATOR_VERSION", "5.054")
+    monkeypatch.setenv("START", "0")
+    config = config_for(TEST_REGISTRY["hello_world"], {})
+    key = models.group(config)
+    models.receive(dict(shared=[], local=[key], lookup=[dict(key=key, config=config)]))
+    models.action_slots("restore")
+    (models.STORE / "local-hits.json").write_text("[]")
+    path = models.STORE / name
+    target = tmp_path / "target"
+    path.rename(target)
+    if damage == "directory":
+        path.mkdir()
+    elif damage == "fifo":
+        os.mkfifo(path)
+    else:
+        if damage == "dangling":
+            target.unlink()
+        path.symlink_to(target)
+    with pytest.raises((IsADirectoryError, ValueError), match=name):
+        models.action_summary("restore")
+    capsys.readouterr()
+    with pytest.raises((IsADirectoryError, ValueError), match=name):
+        models.action_slots("save")
+    assert capsys.readouterr().out == ""
+    directory = tmp_path / "workers"
+    directory.mkdir()
+    assert models.seed_local_models(directory) == set()
+    assert not list(directory.iterdir())
+    event = json.loads(capsys.readouterr().out)
+    assert event["rejects"] == 1 and event["hits"] == 0
+    assert name in event["error"]
+
+
+@pytest.mark.parametrize("damage", ["directory", "symlink", "dangling", "fifo"])
+def test_private_miss_marker_rejects_entire_seed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    """A damaged request for the last model rejects the seed before any import."""
+    monkeypatch.setattr(models, "STORE", tmp_path)
+    lookup = [{"key": "first"}, {"key": "last"}]
+    monkeypatch.setattr(models, "selection", lambda path: {})
+    monkeypatch.setattr(models, "local_lookup", lambda request: lookup)
+    monkeypatch.setattr(
+        models,
+        "_read_local_plan",
+        lambda *args: ("image", "5.054", ["slot-a", "slot-b"], [True, False]),
+    )
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    marker = stage / "last.miss"
+    if damage == "directory":
+        marker.mkdir()
+    elif damage == "fifo":
+        os.mkfifo(marker)
+    else:
+        target = tmp_path / "request"
+        if damage == "symlink":
+            target.touch()
+        marker.symlink_to(target)
+    events: list[dict[str, Any]] = []
+    with pytest.raises((IsADirectoryError, ValueError), match=r"last\.miss"):
+        models._stage_local_models(stage, tmp_path / "plan", events, tmp_path)
+    assert not events
+    assert list(stage.iterdir()) == [marker]
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_save_action_only_publishes_complete_output(
+    tmp_path: Path, status: int
+) -> None:
+    """Run the composite shell step with a producer that can fail after writing."""
+    action = yaml.safe_load(
+        (models.ROOT / ".github/actions/sim-model-cache-save/action.yml").read_text()
+    )
+    step = next(s for s in action["runs"]["steps"] if s.get("id") == "slots")
+    producer = tmp_path / "tests/ci_sim_models.py"
+    producer.parent.mkdir()
+    producer.write_text(
+        f'print("key_0=valid")\nprint("save_0=true")\nraise SystemExit({status})\n'
+    )
+    output = tmp_path / "outputs"
+    output.write_text("prior=value\n")
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={**os.environ, "GITHUB_OUTPUT": str(output)},
+        timeout=10,
+    )
+    assert result.returncode == status
+    assert output.read_text() == "prior=value\n" + (
+        "" if status else "key_0=valid\nsave_0=true\n"
+    )
+
+
+def test_cache_event_tolerates_output_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A closed output stream cannot turn a cache event into a job error."""
+
+    def unavailable(*args: Any, **kwargs: Any) -> None:
+        raise OSError("cache reporting sink unavailable")
+
+    monkeypatch.setattr(models, "print", unavailable, raising=False)
+    models.cache_event("local_model_restore", rejects=1)
+    assert not models.restore_cached_bundle(
+        [], tmp_path / "missing", tmp_path / "output", "image", "cache"
+    )
+
+
+def test_failed_publish_and_reporting_preserve_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Record the launch and use the built model if export and reporting fail."""
+    import test_run_cocotb
+
+    monkeypatch.setenv("FROST_COCOTB_WORK_DIR", str(tmp_path))
+    runner = CocotbRunner("test_real_program", "frost")
+    env = {
+        "FROST_COCOTB_LOCAL_CACHE": str(tmp_path / "cache"),
+        "FROST_COCOTB_LOCAL_SHARE_ALL": "1",
+        "FROST_COVERAGE": "1",
+        "FROST_COVERAGE_FILE": str(tmp_path / "program.dat"),
+    }
+    monkeypatch.setattr(runner, "setup_environment", lambda: env)
+    monkeypatch.setattr(runner, "_verilator_needs_rebuild", lambda path: False)
+    monkeypatch.setattr(runner, "_cocotb_libs_dir", lambda: "libs")
+    binary = tmp_path / "sim_build" / "Vtop"
+    steps = []
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if argv[-1] == str(binary):
+            steps.append("build")
+            binary.parent.mkdir()
+            binary.write_bytes(b"built model")
+        else:
+            assert argv[:2] == ["bash", "-c"]
+            assert "COCOTB_TEST_MODULES=" in argv[2]
+            assert (tmp_path / "runs.txt").read_text() == "program.dat\n"
+            assert binary.read_bytes() == b"built model"
+            steps.append("launch")
+            Path("results.xml").write_text(
+                '<testsuite><testcase name="test_real_program"/></testsuite>'
+            )
+        return subprocess.CompletedProcess(argv, 0)
+
+    def fail_publish(*args: Any) -> None:
+        steps.append("publish")
+        raise RuntimeError("export unavailable")
+
+    def broken_sink(event: str, **fields: Any) -> None:
+        steps.append(event)
+        raise OSError("cache reporting sink unavailable")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(test_run_cocotb, "publish_local_model", fail_publish)
+    monkeypatch.setattr(models, "cache_event", broken_sink)
+    assert runner.run_simulation().returncode == 0
+    assert steps == ["build", "publish", "local_model_save", "launch"]

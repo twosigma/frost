@@ -7422,10 +7422,10 @@ exact-user-set bundles.
 Compiled models are cached across runs with `actions/cache` via the
 `sim-model-cache-restore` and `sim-model-cache-save` composite actions
 (`tests/ci_sim_models.py` `cache-keys` and `build-or-restore`). Each batch with
-up to five models uses independent per-model cache slots (`slot-0` through
-`slot-4`, falling back to one whole-bundle key in `slot-0` if a rollback bundle
-exceeds five models). Each cache key hashes the image content identity
-(`tools_id`), Verilator version, compiler flags, model configuration,
+up to five models uses independent per-model cache slots. Larger bundles
+use one whole-bundle key. The v2 path is `sim-model-cache/<cache-key>` in
+every slot and workflow. Only exact hits qualify. Each key hashes the
+image identity (`tools_id`), Verilator release, compiler flags, model configuration,
 `tests/Makefile`, and only the active checkout inputs for that toplevel: the
 five non-`frost.f` shared harnesses hash their exact `.f` manifests and headers
 (failing closed to `hw/` on unrecognized flags or missing inputs), `frost.f`
@@ -7437,8 +7437,32 @@ cached slots after verifying every binary's checksum, compiler flags,
 unambiguous `CXX=`/`LINK=` assignments, and live `source_digest` (or native
 `use_native` verification for `rvv-*` models) before re-stamping the current
 run's scope, and compiles only missed or rejected models; a corrupt or
-mismatched entry falls back cleanly to a fresh build. A configuration used once
-builds in its test job.
+mismatched entry falls back cleanly to a fresh build.
+
+Real Programs jobs on tiers 0, 1 and 3 look up at most the first five sorted
+local `frost` keys after the job's pass decision. The descriptor includes
+effective simulation threads. In the run's image, the runner checks the key,
+target platform, files and expanded make command before giving a cached model
+the current scope and marking it ready. One worker or several use the same
+job-local directory. A missing model builds only on first use under its key
+lock and the heavy build lock. Successful main-branch jobs can save complete
+exports. An absent hit list allows lazy exports. Before staging any model,
+the runner checks the plan, hit list and every slot's `.miss` and `.save`
+paths. Malformed metadata or a non-regular file at any of these paths
+discards all optional imports and export requests. Workers run cold in
+that case. The save action validates every slot before publishing any
+outputs, so one damaged save marker cancels all saves for the job.
+Cache diagnostics are best effort. A failed export leaves the worker's
+executable available for simulation. Test execution, coverage and result
+recording must succeed independently of the cache.
+
+Set the repository variable `FROST_LOCAL_SIM_MODEL_CACHE` to `0` to skip
+local restores and saves on both workflows. The same environment setting
+disables lookup planning and seeding in direct runs. The shared builders,
+pass checks, program runs and coverage requirements are independent of this
+switch. JSON events report lookup attempts, validated hits, rejects, builds
+saved on first use, payload bytes and seconds for validation, staging and
+cache transfers.
 
 Simulator downloads make up to three attempts per artifact, each limited to
 40 seconds, with 5- and 10-second backoffs after transfer errors or timeouts.

@@ -603,6 +603,13 @@ jobs:
         with:
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][format('{0}/{1}', matrix.mem_config, matrix.shard.name)]) }}
 
+      - name: Restore local Real Programs models
+        continue-on-error: true
+        if: steps.reuse.outputs.run != 'false' && startsWith(matrix.shard.name, 'Real Programs') && (vars.FROST_LOCAL_SIM_MODEL_CACHE || '1') != '0'
+        uses: ./.github/actions/sim-model-cache-restore
+        with:
+          local_tools_id: ${{ needs.build-docker.outputs.tools_id }}
+
       - name: Run Cocotb ${{ matrix.shard.name }} with Verilator (${{ matrix.mem_config }})
         if: steps.reuse.outputs.run != 'false'
         env:
@@ -714,6 +721,13 @@ jobs:
           retention-days: 3
           if-no-files-found: error
           overwrite: true
+
+      - name: Save local Real Programs models
+        continue-on-error: true
+        if: steps.reuse.outputs.run != 'false' && startsWith(matrix.shard.name, 'Real Programs') && (vars.FROST_LOCAL_SIM_MODEL_CACHE || '1') != '0' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: ./.github/actions/sim-model-cache-save
+        with:
+          local_tools_id: ${{ needs.build-docker.outputs.tools_id }}
 
       - name: Record the result for later pushes
         if: ${{ always() && steps.reuse.outputs.run == 'true' && steps.reuse.outputs.key != '' }}
@@ -4799,6 +4813,13 @@ jobs:
         with:
           selection: ${{ toJSON(fromJSON(needs.plan-configs.outputs.tier1_sim_consumers)['test-verilator-tier1'][format('{0}/{1}', matrix.mem_config, matrix.shard.name)]) }}
 
+      - name: Restore local Real Programs models
+        continue-on-error: true
+        if: startsWith(matrix.shard.name, 'Real Programs') && (vars.FROST_LOCAL_SIM_MODEL_CACHE || '1') != '0'
+        uses: ./.github/actions/sim-model-cache-restore
+        with:
+          local_tools_id: ${{ needs.build-docker.outputs.tools_id }}
+
       - name: Run Tier 1 Cocotb ${{ matrix.shard.name }} with Verilator (${{ matrix.mem_config }})
         env:
           FROST_COCOTB_MEM_CONFIG: ${{ matrix.mem_config }}
@@ -4826,6 +4847,13 @@ jobs:
             python3 tests/ci_parallel.py cocotb --workers "$COCOTB_WORKERS" \
             --memory-budget-bytes "$COCOTB_MEMORY_BUDGET_BYTES" -- \
             pytest tests/test_run_cocotb.py -m "$PYTEST_MARK" -k "$PYTEST_FILTER" -v --durations=0
+
+      - name: Save local Real Programs models
+        continue-on-error: true
+        if: startsWith(matrix.shard.name, 'Real Programs') && (vars.FROST_LOCAL_SIM_MODEL_CACHE || '1') != '0' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: ./.github/actions/sim-model-cache-save
+        with:
+          local_tools_id: ${{ needs.build-docker.outputs.tools_id }}
 
   test-testrig-tier1:
     name: Tier 1 [${{ matrix.config_profile }}] TestRIG (FROST vs Sail / ${{ matrix.shard }}/4)

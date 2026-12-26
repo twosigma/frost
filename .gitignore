@@ -136,3 +136,4 @@ ci-reuse-*
 # Per-run simulation executables and their build manifests.
 /.ci-sim-models/
 /sim-model-export/
+/sim-model-cache/

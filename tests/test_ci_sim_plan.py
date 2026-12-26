@@ -1049,3 +1049,63 @@ def test_positive_max_builders_enforces_hard_bounds_and_rejects_infeasible_caps(
         assert sum(ci_sim_plan._model_batch_cost(m)[1] for m in batch) <= (
             ci_sim_plan.MAX_BATCH_SECONDS
         )
+
+
+def test_real_program_lookups_leave_all_tier_selections_intact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only Real Programs rows request sorted local frost models, up to five."""
+    profiles = _synthetic_stage1_profiles()
+    root = Path("/workspace")
+    monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", "1")
+    monkeypatch.setenv("FROST_SIM_CXX", "clang++")
+    monkeypatch.setenv("FROST_NATIVE_CXX", "clang++")
+
+    def plans() -> list[tuple[list[dict], dict]]:
+        secondary = ci_sim_plan.plan_secondary(profiles, image_root=root)
+        sweep = ci_sim_plan.plan_tier3(profiles, image_root=root)
+        return [
+            ci_sim_plan.plan(True, ci_sim_plan.push_vectors(), image_root=root),
+            (
+                secondary["tier1_sim_matrix"]["include"],
+                secondary["tier1_sim_consumers"],
+            ),
+            (sweep["tier3_sim_matrix"]["include"], sweep["tier3_sim_consumers"]),
+        ]
+
+    monkeypatch.setenv("FROST_LOCAL_SIM_MODEL_CACHE", "0")
+    off = plans()
+    monkeypatch.delenv("FROST_LOCAL_SIM_MODEL_CACHE")
+    enabled = plans()
+    lookups = []
+    for (builders, rows), counts in zip(
+        enabled,
+        [(17, 26, 53, 52, 27), (3, 13, 21, 21, 0), (8, 21, 43, 42, 22)],
+        strict=True,
+    ):
+        selected = {}
+        jobs = total = covered = 0
+        for job, consumers in rows.items():
+            for label, row in consumers.items():
+                if (
+                    not job.startswith("test-verilator")
+                    or "/Real Programs" not in label
+                ):
+                    assert "lookup" not in row
+                    continue
+                lookup = models.local_lookup(row)
+                assert [m["key"] for m in lookup] == sorted(row["local"])[:5]
+                jobs += bool(lookup)
+                total += len(row["local"])
+                covered += sum(m["config"].get("FROST_COVERAGE") == "1" for m in lookup)
+                selected.update({m["key"]: m for m in lookup})
+                row.pop("lookup", None)
+        assert (len(builders), jobs, total, len(selected), covered) == counts
+        lookups.append(selected)
+    assert enabled == off
+    _, push, sweep = lookups
+    shared = {m["key"]: m for b in enabled[2][0] for m in b["models"]}
+    assert len(push.keys() & sweep.keys()) == 14
+    assert len(push.keys() & shared.keys()) == 7
+    for key, model in push.items():
+        assert (sweep | shared)[key] == model

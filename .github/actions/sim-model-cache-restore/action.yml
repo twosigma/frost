@@ -1,6 +1,10 @@
 name: Restore cached Verilator models
-description: Restore up to five per-model Actions cache slots for a simulator builder batch
+description: Restore up to five per-model Actions cache slots for builders or Real Programs jobs
 inputs:
+  local_tools_id:
+    description: Image identity for the current Real Programs selection
+    required: false
+    default: ""
   key_0:
     description: Cache key for slot 0
     required: false
@@ -40,37 +44,66 @@ outputs:
 runs:
   using: composite
   steps:
+    - id: slots
+      continue-on-error: true
+      shell: bash
+      env:
+        LOCAL_TOOLS_ID: ${{ inputs.local_tools_id }}
+        KEY_0: ${{ inputs.key_0 }}
+        KEY_1: ${{ inputs.key_1 }}
+        KEY_2: ${{ inputs.key_2 }}
+        KEY_3: ${{ inputs.key_3 }}
+        KEY_4: ${{ inputs.key_4 }}
+      run: python3 tests/ci_sim_models.py action-slots restore >> "$GITHUB_OUTPUT"
+
     - id: slot-0
-      if: inputs.key_0 != ''
+      if: steps.slots.outputs.key_0 != ''
+      continue-on-error: true
       uses: actions/cache/restore@v6.1.0
       with:
-        path: sim-model-cache/slot-0
-        key: ${{ inputs.key_0 }}
+        path: sim-model-cache/${{ steps.slots.outputs.key_0 }}
+        key: ${{ steps.slots.outputs.key_0 }}
 
     - id: slot-1
-      if: inputs.key_1 != ''
+      if: steps.slots.outputs.key_1 != ''
+      continue-on-error: true
       uses: actions/cache/restore@v6.1.0
       with:
-        path: sim-model-cache/slot-1
-        key: ${{ inputs.key_1 }}
+        path: sim-model-cache/${{ steps.slots.outputs.key_1 }}
+        key: ${{ steps.slots.outputs.key_1 }}
 
     - id: slot-2
-      if: inputs.key_2 != ''
+      if: steps.slots.outputs.key_2 != ''
+      continue-on-error: true
       uses: actions/cache/restore@v6.1.0
       with:
-        path: sim-model-cache/slot-2
-        key: ${{ inputs.key_2 }}
+        path: sim-model-cache/${{ steps.slots.outputs.key_2 }}
+        key: ${{ steps.slots.outputs.key_2 }}
 
     - id: slot-3
-      if: inputs.key_3 != ''
+      if: steps.slots.outputs.key_3 != ''
+      continue-on-error: true
       uses: actions/cache/restore@v6.1.0
       with:
-        path: sim-model-cache/slot-3
-        key: ${{ inputs.key_3 }}
+        path: sim-model-cache/${{ steps.slots.outputs.key_3 }}
+        key: ${{ steps.slots.outputs.key_3 }}
 
     - id: slot-4
-      if: inputs.key_4 != ''
+      if: steps.slots.outputs.key_4 != ''
+      continue-on-error: true
       uses: actions/cache/restore@v6.1.0
       with:
-        path: sim-model-cache/slot-4
-        key: ${{ inputs.key_4 }}
+        path: sim-model-cache/${{ steps.slots.outputs.key_4 }}
+        key: ${{ steps.slots.outputs.key_4 }}
+
+    - id: summary
+      continue-on-error: true
+      shell: bash
+      env:
+        START: ${{ steps.slots.outputs.start }}
+        HIT_0: ${{ steps.slot-0.outputs.cache-hit }}
+        HIT_1: ${{ steps.slot-1.outputs.cache-hit }}
+        HIT_2: ${{ steps.slot-2.outputs.cache-hit }}
+        HIT_3: ${{ steps.slot-3.outputs.cache-hit }}
+        HIT_4: ${{ steps.slot-4.outputs.cache-hit }}
+      run: python3 tests/ci_sim_models.py action-summary restore

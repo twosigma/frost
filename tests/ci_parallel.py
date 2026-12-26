@@ -617,6 +617,21 @@ def run_pytest_parallel(
                 cleanup_paths.extend([lock_dir, local_cache_dir])
                 test_names = [_node_test_name(n) for n in ordered]
                 shared_set, _distinct_models = _local_model_stats(test_names, env)
+                if env.get("FROST_SIM_MODELS") == "1":
+                    from ci_sim_models import reject_local_cache, seed_local_models
+
+                    try:
+                        eligible = seed_local_models(local_cache_dir)
+                        if eligible:
+                            shared_set = shared_set.union(eligible)
+                        else:
+                            # A rejected directory may contain damaged requests.
+                            local_cache_dir = lock_dir / "cold"
+                    except Exception as error:
+                        # An unexpected seeding failure must not expose partial
+                        # imports, change the queue or suppress worker failures.
+                        local_cache_dir = lock_dir / "cold"
+                        reject_local_cache(error)
                 shared_local_keys = ",".join(sorted(shared_set))
                 per_worker_cores = max(1, available_cpus() // active_workers)
 
