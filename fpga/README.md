@@ -89,7 +89,9 @@ connection does not stop the server or release the cable.
 Run with `--help` for the list of applications. CoreMark-PRO needs `-v1`
 (validation) or `-v0` (performance, with registry-configured iterations).
 VCU118 iteration budgets are estimates derived from the X3 settings. The
-sweep checks each run's reported duration against the score-rule minimum.
+single performance sweep warns if a sample lasts less than ten seconds.
+See [Collecting CoreMark-PRO results](#collecting-coremark-pro-results)
+for the full submission procedure.
 The loader first puts the CPU in reset, then writes DDR and low BRAM, and its
 last write releases the CPU. However long a load takes, the CPU cannot run a
 partial image. A load that fails or is interrupted between those two writes
@@ -157,6 +159,42 @@ through `EXTRA_CFLAGS`, so `.frost-build-config.bin` and its SHA-256 hash
 distinguish each width and advertisement configuration, and `--skip-build`
 rejects mismatched prebuilt images. Conflicting `VEC_VLEN` or `VEC_ADVERTISE`
 definitions in an inherited `EXTRA_CFLAGS` environment variable are rejected.
+
+## Collecting CoreMark-PRO results
+
+Use a clean checkout with the pinned CoreMark-PRO submodule initialized.
+Program the board first. Supply the file that matches the loaded image and
+its source revision (defaults to `HEAD`). The sweep hashes the file. It
+cannot verify which image is running. Check that the board configuration,
+including `FROST_CPU_CLK_HZ` if set, matches that image.
+
+```bash
+./fpga/sweep_coremark_pro.py --board x3 --official ~/private/run1 \
+    --image "$IMAGE" --image-commit "$REVISION" --iteration-multiplier 3
+```
+
+Choose a new directory outside Git. The sweep runs all nine workloads
+from DDR with the full reference data and the original MITH entry point.
+For a VCU118 vector configuration add `--loader-extra=--vector`. Each pass
+runs one verification (`-v1`) followed by three timings (`-v0`) per workload.
+Both SingleCore and MultiCore use one context and one worker on a single
+core. The second pass measures the best available concurrency separately.
+
+The sweep keeps one UART log per workload. Only a complete run writes
+`result.json`, with image and source identifiers, clock, memory, compiler,
+flags, sample rates, medians and both marks. As in the upstream Perl tools,
+rates round to two decimals before taking each median. Keep these files
+private until the owner has submitted the result. Each new figure needs
+its own submission.
+
+Every sample must span at least 1,000 timer ticks. Each timing must also
+last at least ten seconds. Verification always takes one iteration. The
+registry counts suit the regression sweep and are too short for a submission
+on X3, so the example triples them. If a timing is still short, start a fresh
+run with a larger `--iteration-multiplier`.
+`--timeout` covers building, loading and running each sample, including
+untimed input preparation. A loader failure, missing report or validation
+error stops the sweep.
 
 ## Divided-clock builds
 
@@ -403,9 +441,10 @@ image after a debugger crash, or when initialized DDR data must be restored.
 
 The runner selects the bare-metal checks for the target. It runs the
 debug-port check where configured, nine bare-metal CoreMark variants, all
-nine CoreMark-PRO workloads and Debian from an NFS root. Four CoreMark
-variants run after the Debian checks in the same session. The DDR ECC
-check runs last where supported.
+nine CoreMark-PRO workloads and Debian from an NFS root. The CoreMark-PRO
+stage uses one performance sample per workload for regression checks. Four
+CoreMark variants run after the Debian checks in the same session. The DDR
+ECC check runs last where supported.
 Prepare the [Debian export](../docs/debian_nfsroot.md#hardware-regression) and
 describe it in the Git-ignored `fpga/site.env`:
 

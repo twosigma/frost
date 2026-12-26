@@ -15,7 +15,9 @@
 """Tests for the CoreMark-PRO hardware timeout minimums and the sweep that uses them."""
 
 import importlib.util
+import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -342,3 +344,388 @@ def test_workload_perf_reads_a_damaged_value_as_missing(
     ]
     perf = sweep_coremark_pro.parse_workload_perf("\r\n".join(lines) + "\r\n", "core")
     assert (perf["iterations"], perf["secs"]) == expected
+
+
+def _submission_capture(
+    name: str, mode: str, count: int, seconds: float
+) -> dict[str, Any]:
+    verify = mode == "-v1"
+    iterations = 1 if verify else count
+    lines = [
+        f"-- Workload:{name}={sweep_coremark_pro.WORKLOAD_UID[name]}",
+        f"-- {name}:time(ns)={round(seconds * 1e6)}",
+        f"-- {name}:contexts=1",
+        f"-- {name}:workers=1",
+        f"-- {name}:iterations={iterations}",
+        f"-- {name}:time(secs)={seconds:g}",
+        f"-- {name}:secs/workload={seconds / iterations:g}",
+        f"-- {name}:workloads/sec={iterations / seconds:g}",
+    ]
+    if verify:
+        lines.append("Info: This run was executed with verification turned on!")
+        for i in range(7 if name == "cjpeg-rose7-preset" else 1):
+            lines.extend([f"-- item:UID={i}", "-- item:fails=0", "-- item:count=1"])
+        if name.startswith("linear_alg"):
+            lines.extend(["-- linear_alg-mid:v1=23", "-- linear_alg-mid:v2=23"])
+        elif name.startswith("loops"):
+            lines.append("-- loops-all-mid:v4=23")
+    lines.extend(
+        [f"-- Done:{name}={sweep_coremark_pro.WORKLOAD_UID[name]}", "<<PASS>>"]
+    )
+    return {"serial": "\r\n".join(lines) + "\r\n", "status": "PASS", "loader_exit": 0}
+
+
+@pytest.mark.parametrize(
+    ("mode", "before", "after"),
+    [
+        ("-v1", ":fails=0", ":fails=1"),
+        ("-v1", ":fails=0", ":missing=0"),
+        ("-v1", "verification turned on", "performance"),
+        ("-v1", ":count=1", ":count=0"),
+        ("-v0", "core=490760323", "core=24"),
+        ("-v0", ":iterations=3", ":iterations=2"),
+        ("-v0", ":time(ns)=10000000", ":time(ns)=9999999"),
+        ("-v0", ":contexts=1", ":contexts=2"),
+        ("-v0", ":workers=1", ":workers=0"),
+        ("-v0", ":time(secs)=", ":time(damaged)="),
+        ("-v0", ":workloads/sec=", ":workloads/sec=1"),
+        ("-v0", "<<PASS>>", "<<PASS>><<PASS>>"),
+        ("-v0", "-- Done", "-- item:ERRORS=1\n-- Done"),
+        ("-v0", "-- Done", "-- item:fails=0\n-- Done"),
+        ("-v0", "-- Workload", "-- Workload:core=490760323\n-- Workload"),
+        ("-v0", ":time(ns)=10000000", ":time(ns)=20000000"),
+        ("-v0", ":secs/workload=3", ":secs/workload=4"),
+        ("-v1", "-- Done", "-- spare:fails=0\n-- Done"),
+    ],
+)
+def test_submission_rejects_bad_uart(mode: str, before: str, after: str) -> None:
+    """A pass marker cannot rescue an invalid report."""
+    sample = _submission_capture("core", mode, 3, 10)
+    assert before in sample["serial"]
+    sample["serial"] = sample["serial"].replace(before, after)
+    with pytest.raises(ValueError):
+        sweep_coremark_pro.check_sample(sample, "core", mode, 3)
+
+
+def test_submission_rejects_another_iteration_count() -> None:
+    """A consistent report must still match the requested count."""
+    sample = _submission_capture("core", "-v0", 2, 10)
+    with pytest.raises(ValueError):
+        sweep_coremark_pro.check_sample(sample, "core", "-v0", 3)
+
+
+def test_submission_timer_and_item_limits() -> None:
+    """Check both duration floors and all seven JPEG items."""
+    check = sweep_coremark_pro.check_sample
+    for mode, seconds in [("-v1", 0.001), ("-v0", 10.0)]:
+        check(_submission_capture("core", mode, 1, seconds), "core", mode, 1)
+        with pytest.raises(ValueError):
+            check(
+                _submission_capture("core", mode, 1, seconds - 0.00001), "core", mode, 1
+            )
+    jpeg = "cjpeg-rose7-preset"
+    sample = _submission_capture(jpeg, "-v1", 1, 0.2)
+    sample["serial"] = sample["serial"].replace("-- item:fails=0\r\n", "", 1)
+    with pytest.raises(ValueError, match="verification"):
+        check(sample, jpeg, "-v1", 1)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "",
+        "short",
+        "build",
+        "loader",
+        "precision",
+        "identifier",
+        "tuning",
+        "missing",
+        "loaded",
+        "setting",
+        "entry",
+        "timer",
+        "workload",
+        "include",
+        "image",
+    ],
+)
+def test_submission_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """Use scripted UART and real build stamps for two independent passes."""
+    sweep = sweep_coremark_pro
+    root = tmp_path / "checkout"
+    app = root / "sw/apps/coremark_pro"
+    app.mkdir(parents=True)
+    output = tmp_path / "results"
+    image = tmp_path / "image"
+    image.write_bytes(b"example")
+    clock = 1_000_000
+    modes: list[str] = []
+    expected = {}
+    for key in ("sw.elf", "sw.txt", "sw_ddr.txt"):
+        (app / key).write_bytes(b"application")
+
+    def load(
+        repo: Path,
+        fd: int,
+        board: str,
+        alias: str,
+        mode: str,
+        timeout: float,
+        extra: list[str],
+        target: str,
+        *,
+        submission_iters: int,
+    ) -> dict[str, Any]:
+        assert repo == root and extra == ["--ddr"]
+        program = sweep.COREMARK_PRO_PROGRAM_BY_APP[alias]
+        name = program.workload
+        count = program.iterations_for(board) * 2
+        assert count == submission_iters
+        index = len(modes)
+        modes.append(mode)
+        config = {
+            "WORKLOAD": name,
+            "COREMARK_PRO_OFFICIAL": "1",
+            "COREMARK_PRO_RUN_ARGS": f"-c1 -w1 {mode} -i{count}",
+            "FPGA_CPU_CLK_FREQ": str(clock),
+            "MEM_CONFIG": "ddr",
+            "CMP_DIR": "coremark-pro",
+            "WORKLOAD_SRC": f"coremark-pro/workloads/{name}/{name}.c",
+            "FROST_DEBUG": "0",
+            "COREMARK_PRO_CACHE_COUNTERS": "0",
+            "COREMARK_PRO_TRACE": "0",
+            "FROST_MALLOC_DISABLE_FREE": "0",
+            "FROST_MALLOC_GUARD_FREE": "0",
+            "FROST_MALLOC_EVICT_FREE": "0",
+            "FROST_MEMORY_FENCE_WRITES": "0",
+            "CC": sys.executable,
+            "BASE_FLAGS": "-O3",
+            "MITH_CFLAGS": "-DTIMER_RES_DIVIDER=1000",
+            "INTERPOSE_CFLAGS": "-DCOREMARK_PRO_SUBMISSION=1 -DCMP_PGO_TRAINING=0",
+            "LDFLAGS": "-static",
+            "FROST_CFLAGS": "-O3",
+            "ALL_MITH_SRC": "src.c",
+        }
+        if fault != "missing":
+            config["MITH_CFLAGS"] += " " + " ".join(
+                sorted(sweep.WORKLOAD_DEFINES[name])
+            )
+        if fault == "tuning" and index >= 4:
+            config["MITH_CFLAGS"] += " -Ofast"
+        if fault == "workload" and name == "nnet_test":
+            config["MITH_CFLAGS"] += " -ffast-math"
+        if fault == "include" and mode == "-v1":
+            config["MITH_CFLAGS"] += " -Iother"
+        if fault == "setting":
+            config["FROST_DEBUG"] = "1"
+        if fault == "entry":
+            config["INTERPOSE_CFLAGS"] = "-DCMP_PGO_TRAINING=0"
+        if fault == "timer":
+            config["MITH_CFLAGS"] = config["MITH_CFLAGS"].replace("=1000", "=1000000")
+        (app / "sw.elf").write_text(f"temporary name {index}")
+        if fault == "loaded" and index == 2:
+            (app / "sw_ddr.txt").write_bytes(b"different loaded words")
+        if fault == "build" and index == 5:
+            config["LDFLAGS"] = "-flto"
+        (app / ".frost-build-config.bin").write_text(
+            "|".join(f"{k}={v}" for k, v in config.items())
+        )
+        shift = 0 if index < 36 else 3
+        seconds = [0.25, 15, 13, 17][index % 4] + shift
+        if fault == "short" and index == 71:
+            seconds = 9
+        expected[name] = count
+        sample = _submission_capture(name, mode, count, seconds)
+        if fault == "precision" and name.startswith("loops"):
+            sample["serial"] = sample["serial"].replace("v4=23", "v4=47")
+        if fault == "identifier":
+            sample["serial"] = target + sample["serial"]
+        if fault == "loader" and index == 2:
+            sample["loader_exit"] = 1
+        return sample
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "sweep_coremark_pro.py",
+            "--repo",
+            str(root),
+            "--board",
+            "x3",
+            "--official",
+            str(output),
+            "--image",
+            str(image),
+            "--iteration-multiplier",
+            "2",
+            "--target",
+            "private-selector",
+        ],
+    )
+    images = iter(["first", "second" if fault == "image" else "first"])
+    monkeypatch.setattr(
+        sweep,
+        "submission_metadata",
+        lambda _args: {"clock_hz": clock, "image_sha256": next(images)},
+    )
+    monkeypatch.setattr(sweep, "serial_holders", lambda _serial: [])
+    monkeypatch.setattr(
+        sweep, "configure_serial", lambda _serial: os.open(os.devnull, os.O_RDONLY)
+    )
+    monkeypatch.setattr(sweep, "run_one", load)
+    assert sweep.main() == int(bool(fault))
+    result = output / "result.json"
+    if fault:
+        assert all("private-selector" not in p.read_text() for p in output.iterdir())
+        assert not result.exists()
+        return
+    assert modes == ["-v1", "-v0", "-v0", "-v0"] * 18
+    assert len(list(output.glob("*.log"))) == 9
+    assert output.stat().st_mode & 0o777 == 0o700
+    assert all("private-selector" not in p.read_text() for p in output.iterdir())
+    record = json.loads(result.read_text())
+    for label, column, secs in (
+        ("single", "SingleCore", 15),
+        ("best", "MultiCore", 18),
+    ):
+        medians = {name: round(count / secs, 2) for name, count in expected.items()}
+        assert record["passes"][label]["medians"] == medians
+        mark, missing = sweep.coremark_pro_mark(medians)
+        assert not missing and record[column] == round(mark, 2)
+    assert record["SingleCore"] != record["MultiCore"]
+    scaling = record["MultiCore"] / record["SingleCore"]
+    assert record["Scaling"] == pytest.approx(scaling, abs=0.006)
+    assert record["Scaling"] != 1
+
+
+def test_submission_directory_rejects_repo_and_reuse(tmp_path: Path) -> None:
+    """Keep all records outside checkouts, including through symlinks."""
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(repo)
+    (tmp_path / "other/.git").mkdir(parents=True)
+    for path in [
+        repo / "output",
+        alias / "output",
+        tmp_path,
+        tmp_path / "other/output",
+    ]:
+        with pytest.raises(ValueError):
+            sweep_coremark_pro.submission_directory(path, repo)
+
+
+def test_submission_metadata_needs_the_pinned_clean_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse another checkout, local edits and another benchmark revision."""
+    sweep = sweep_coremark_pro
+    repo = tmp_path / "checkout"
+    suite = repo / "sw/apps/coremark_pro/coremark-pro"
+    suite.mkdir(parents=True)
+    image = tmp_path / "image"
+    image.write_bytes(b"example")
+
+    def git(root: Path, *cmd: str) -> None:
+        identity = ["-c", "user.name=test", "-c", "user.email=test@example.com"]
+        subprocess.run(
+            ["git", *identity, *cmd], cwd=root, check=True, capture_output=True
+        )
+
+    (suite / "source.c").write_text("int first;\n")
+    for root in (suite, repo):
+        git(root, "init", "-q")
+        git(root, "add", ".")
+        git(root, "commit", "-qm", "start")
+    args = SimpleNamespace(
+        repo=repo, board="x3", loader_extra=[], image=image, image_commit="HEAD"
+    )
+    monkeypatch.syspath_prepend(str(REPO_ROOT))
+    with pytest.raises(ValueError, match="selected checkout"):
+        sweep.submission_metadata(args)
+    monkeypatch.setattr(sweep, "REPO_DEFAULT", repo)
+    assert sweep.submission_metadata(args)["contexts"] == 1
+    (suite / "source.c").write_text("int second;\n")
+    with pytest.raises(ValueError, match="clean"):
+        sweep.submission_metadata(args)
+    git(suite, "commit", "-qam", "edit")
+    git(repo, "config", "diff.ignoreSubmodules", "all")
+    with pytest.raises(ValueError, match="pinned"):
+        sweep.submission_metadata(args)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--official", "out"],
+        ["--official", "out", "--image", "IMAGE", "coremark_pro_core"],
+        ["--official", "out", "--image", "IMAGE", "--loader-extra=--debug"],
+        ["--official", "out", "--image", "IMAGE", "--iteration-multiplier", "0"],
+        ["--official", "out", "--image", "IMAGE", "--timeout", "nan"],
+        ["-v0", "--image", "IMAGE"],
+    ],
+)
+def test_submission_refuses_options_before_opening_the_uart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str]
+) -> None:
+    """A bad command line ends before any load."""
+    sweep = sweep_coremark_pro
+    image = tmp_path / "image"
+    image.write_bytes(b"example")
+    command = [str(image) if option == "IMAGE" else option for option in options]
+    monkeypatch.setattr(sys, "argv", ["sweep", "--board", "x3", *command])
+    monkeypatch.setattr(sweep, "submission_directory", lambda path, _repo: path)
+    monkeypatch.setattr(sweep, "submission_metadata", lambda _args: {})
+    monkeypatch.setattr(
+        sweep, "serial_holders", lambda _serial: pytest.fail("accepted")
+    )
+    with pytest.raises(SystemExit) as refused:
+        sweep.main()
+    assert refused.value.code == 2
+
+
+def test_submission_serial_capture(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exercise the actual loader boundary with separate UART and loader pipes."""
+    sweep = sweep_coremark_pro
+    serial, transmit = os.pipe()
+    loader, messages = os.pipe()
+    os.set_blocking(serial, False)
+    report = _submission_capture("core", "-v0", 5, 11)["serial"]
+    with os.fdopen(loader, "r") as stream:
+
+        def launch(cmd: list[str], **kwargs: Any) -> SimpleNamespace:
+            assert cmd[-3:] == ["--ddr", "--coremark-pro-submission-iters", "5"]
+            os.write(transmit, b"<<FAIL>>\n")
+            os.write(messages, b"FROST_LOAD_COMPLETE\n")
+
+            def poll() -> int:
+                os.write(transmit, report.encode())
+                return 0
+
+            return SimpleNamespace(stdout=stream, poll=poll, returncode=0)
+
+        monkeypatch.setattr(sweep.subprocess, "Popen", launch)
+        try:
+            sample = sweep.run_one(
+                REPO_ROOT,
+                serial,
+                "x3",
+                "coremark_pro_core",
+                "-v0",
+                3.0,
+                ["--ddr"],
+                "placeholder",
+                submission_iters=5,
+            )
+        finally:
+            for fd in (serial, transmit, messages):
+                os.close(fd)
+    assert sample["serial"] == report
+    assert sweep.check_sample(sample, "core", "-v0", 5)["iterations"] == 5
+    assert capsys.readouterr().out == ""

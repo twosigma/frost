@@ -26,10 +26,9 @@
 # per-workload notes below and frost_mith_main.c.
 #
 # Hardware builds pass COREMARK_PRO_OFFICIAL=1 and COREMARK_PRO_RUN_ARGS:
-# "-v0 -iN" for a score run (verification off, a board-calibrated outer
-# iteration count) or "-v1" for a verification run. Official mode leaves
-# pgo_training_run off and builds the datasets and macros the EEMBC README
-# specifies.
+# "-v0 -iN" for performance or "-v1" for verification. Both leave
+# pgo_training_run off. The submission sweep sets COREMARK_PRO_SUBMISSION
+# to use the full upstream link lists and a direct call into MITH.
 #
 # COREMARK_PRO_CACHE_COUNTERS=1 takes a profiling-counter snapshot at each
 # end of MITH's timed region and prints the cache counters' deltas before
@@ -53,6 +52,7 @@
 WORKLOAD ?= core
 COREMARK_PRO_RUN_ARGS ?=
 COREMARK_PRO_OFFICIAL ?= 0
+COREMARK_PRO_SUBMISSION ?= 0
 COREMARK_PRO_TRACE ?= 0
 COREMARK_PRO_CACHE_COUNTERS ?= 0
 FROST_MALLOC_DISABLE_FREE ?= 0
@@ -454,6 +454,28 @@ MITH_COMPAT := -std=gnu11 -w -fsigned-char \
 MITH_MATH_BUILTINS := -fno-math-errno \
                       -Dsqrtf=__builtin_sqrtf -Dsqrt=__builtin_sqrt
 
+# Match the default upstream kernel makefiles, including the CRC table,
+# the extra JPEG training object (unused) and every FFT reference table.
+# The full tables require DDR execution. Use microsecond ticks so even a
+# single verification iteration can span a thousand timer ticks.
+ifeq ($(COREMARK_PRO_SUBMISSION),1)
+  ifneq ($(COREMARK_PRO_OFFICIAL):$(MEM_CONFIG):$(COREMARK_PRO_CACHE_COUNTERS),1:ddr:0)
+    $(error Submission requires hardware datasets, DDR and no cache counters)
+  endif
+  ifeq ($(WORKLOAD),core)
+    WL_DEFINES += -DUSE_CRC_TABLE=1
+  else ifeq ($(WORKLOAD),cjpeg-rose7-preset)
+    WL_BENCH += $(B)/consumer_v2/cjpeg/data/goose_bmp.c
+  else ifeq ($(WORKLOAD),radix2-big-64k)
+    WL_BENCH := $(F)/fft_radix2/fft_radix2.c \
+                $(addprefix $(F)/fft_radix2/ref/,2K.c 4K.c 32K.c data3_big.c data4_mid.c data5_small.c)
+  endif
+  BASE_FLAGS += -Wall
+  MITH_COMPAT := $(filter-out -w,$(MITH_COMPAT))
+  MITH_MATH_BUILTINS :=
+  MITH_DEFINES += -DTIMER_RES_DIVIDER=1000
+endif
+
 # MITH and workload include paths only. No FROST lib headers here. See the
 # header-shadowing note at the top.
 MITH_INC := -I$(CMP_DIR)/mith/include \
@@ -492,6 +514,9 @@ endif
 # COREMARK_PRO_RUN_ARGS.
 INTERPOSE_CFLAGS := $(MITH_CFLAGS) -DCMP_PGO_TRAINING=$(WL_PGO) \
                     '-DCOREMARK_PRO_RUN_ARGS="$(COREMARK_PRO_RUN_ARGS)"'
+ifeq ($(COREMARK_PRO_SUBMISSION),1)
+  INTERPOSE_CFLAGS += -DCOREMARK_PRO_SUBMISSION=1
+endif
 
 # --- Linker / memory configuration -----------------------------------------
 # MEM_CONFIG selects the linker and image split:
@@ -643,14 +668,16 @@ al_frost.o: al_frost.c
 %.o: %.c
 	$(CC) $(MITH_CFLAGS) $(FROST_DEBUG_FLAGS) -MMD -MP -MF '.frost-deps-$@' -c $< -o $@
 
-# mith_lib.c: rename the harness entry mith_main() -> mith_main_real() so the
+# Outside the submission sweep, rename mith_main() -> mith_main_real() so the
 # FROST interpose (frost_mith_main.c) can wrap it. This explicit rule overrides
 # the generic pattern for this translation unit alone, so the workload's
 # mith_main() call site still resolves to the wrapper. MITH_TIMER_RENAMES
 # likewise routes its timer start and stop through al_frost.c's counter
 # snapshots when COREMARK_PRO_CACHE_COUNTERS=1.
+ifneq ($(COREMARK_PRO_SUBMISSION),1)
 mith_lib.o: $(CMP_DIR)/mith/src/mith_lib.c
 	$(CC) $(MITH_CFLAGS) $(FROST_DEBUG_FLAGS) -Dmith_main=mith_main_real $(MITH_TIMER_RENAMES) -MMD -MP -MF '.frost-deps-$@' -c $< -o $@
+endif
 
 # The workload wrapper (WORKLOAD_SRC): rename its main() -> cmp_workload_main()
 # so the FROST main() in frost_mith_main.c can select a simulation-friendly
@@ -660,7 +687,8 @@ $(WORKLOAD).o: $(WORKLOAD_SRC)
 	$(CC) $(MITH_CFLAGS) $(FROST_DEBUG_FLAGS) -Dmain=cmp_workload_main -MMD -MP -MF '.frost-deps-$@' -c $< -o $@
 
 # FROST interpose (local source, needs the MITH headers and types). Provides the
-# FROST main() and the mith_main() PASS/FAIL wrapper. CMP_PGO_TRAINING selects
+# FROST main() and, outside submission mode, the mith_main() wrapper.
+# CMP_PGO_TRAINING selects
 # whether main() enables pgo_training_run (the minimal-preset selector).
 frost_mith_main.o: frost_mith_main.c
 	$(CC) $(INTERPOSE_CFLAGS) $(FROST_DEBUG_FLAGS) -MMD -MP -MF '.frost-deps-$@' -c $< -o $@

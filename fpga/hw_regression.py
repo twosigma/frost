@@ -4112,7 +4112,7 @@ def run_sweep_stage(
     *,
     vector: bool | None = None,
 ) -> dict[str, Any]:
-    """Run the -v0 CoreMark-PRO sweep and check its status and official mark.
+    """Check the status and estimate from one -v0 CoreMark-PRO sweep.
 
     The sweep holds the UART exclusively. Each workload's registry minimum can
     raise the base timeout; check the printed mark against the board baseline.
@@ -4165,7 +4165,7 @@ def run_sweep_stage(
             "stage": SWEEP_STAGE,
             "status": "FAIL",
             "elapsed": elapsed,
-            "note": "sweep passed but printed no official CoreMark-PRO score",
+            "note": "sweep passed but printed no CoreMark-PRO estimate",
         }
     ok, note = check_score(
         board,
