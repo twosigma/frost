@@ -54,7 +54,7 @@ fourbmc: timeout 7200
 retained: depth 220
 bounded: aigsmt boolector
 coh_hart_maint_free_prove: timeout 14700
-coh_hart_maint_free_owned_prove: timeout 9240
+coh_hart_maint_free_owned_prove: timeout 10800
 coh_hart_maint_four_free_bmc: timeout 5220
 coh_hart_maint_four_free_cover: timeout 2940
 coh_hart_snapshot_bmc: timeout 3060

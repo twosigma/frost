@@ -97,7 +97,7 @@ bmc_four_value_0_w1: timeout 7140
 bmc_four_value_0_w2: timeout 14400
 bmc_four_value_0_w3: timeout 15660
 bmc_four_value_1_w0: timeout 5760
-bmc_four_value_1_w1: timeout 9240
+bmc_four_value_1_w1: timeout 10740
 bmc_four_value_2_w0: timeout 6300
 bmc_four_value_2_w1: timeout 6600
 bmc_four_value_2_w2: timeout 14400
@@ -108,9 +108,9 @@ cover_four: timeout 7200
 bmc_intervening_same_flow: timeout 13080
 bmc_intervening_other_flow_w0a: timeout 16320
 bmc_intervening_other_flow_w0b: timeout 18840
-bmc_intervening_other_flow_w0c: timeout 12660
+bmc_intervening_other_flow_w0c: timeout 14700
 bmc_intervening_other_flow_w1: timeout 8280
-bmc_intervening_same_value_w0a: timeout 4860
+bmc_intervening_same_value_w0a: timeout 5640
 bmc_intervening_same_value_w0b: timeout 4200
 bmc_intervening_same_value_w0c: timeout 3360
 bmc_intervening_same_value_w1: timeout 6600
@@ -128,7 +128,7 @@ bmc_amo_other_home_state: timeout 1380
 bmc_amo_other_home_id: timeout 600
 bmc_amo_other_home_result: timeout 1800
 bmc_amo_other_c2b: timeout 13200
-bmc_amo_same_owner: timeout 12480
+bmc_amo_same_owner: timeout 14520
 bmc_amo_same_fatal: timeout 3900
 bmc_amo_other_fatal: timeout 10500
 bmc_load_same_probe_launch: timeout 9420
@@ -151,7 +151,7 @@ prove_intervening_fatal_sticky: timeout 180
 
 bmc_load_other: timeout 2940
 cover_amo: timeout 3480
-cover_probe_kept_other: timeout 2520
+cover_probe_kept_other: timeout 2880
 [engines]
 regular: abc bmc3 -c
 # Fatal status persists after the initial reset. The induction and frame-139

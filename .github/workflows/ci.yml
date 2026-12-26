@@ -2051,7 +2051,7 @@ jobs:
   # under the 12.0 GB budget in tests/ci_formal.py, which leaves 4 GB of headroom
   # on a 16 GB hosted runner. A parallel job needs a recorded memory_peak_bytes
   # for every task, and a task above 12.0 GB runs alone in it. Of the 72 jobs,
-  # 61 use two workers, 4 use three and 7 use one. The workers field sets
+  # 58 use two workers, 7 use three and 7 use one. The workers field sets
   # concurrency even for jobs with "serial" in their names. Stable names
   # select reuse caches.
   # Each job allows 2.2x its planned wall time within 360 minutes, or 330
@@ -2860,16 +2860,6 @@ jobs:
               or test_formal[coherence_replay_
               or test_formal[coherence_store_boundary_bmc_four_value_0_w2]
               or test_formal[coherence_store_home_bmc_free_pressure]
-          - shard: Coherence system serial 11
-            memory_index: 60
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[coherence_array_equiv_coh_array_equiv4_bmc]
-              or test_formal[coherence_store_boundary_bmc_amo_same_owner]
-              or test_formal[coherence_store_boundary_bmc_intervening_same_value_w0a]
-              or test_formal[coherence_store_boundary_bmc_intervening_other_flow_w0c]
           - shard: Coherence system serial 4
             memory_index: 53
             workers: 2
@@ -3170,6 +3160,16 @@ jobs:
               or test_formal[rs_lq_
               or test_formal[rs_mem_
               or test_formal[tomasulo_wrapper_cover_b2b_reopen]
+          - shard: Coherence system serial 11
+            memory_index: 60
+            workers: 3
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[coherence_array_equiv_coh_array_equiv4_bmc]
+              or test_formal[coherence_store_boundary_bmc_amo_same_owner]
+              or test_formal[coherence_store_boundary_bmc_intervening_same_value_w0a]
+              or test_formal[coherence_store_boundary_bmc_intervening_other_flow_w0c]
           - shard: Coherence L1D 8
             memory_index: 7
             workers: 3
@@ -3259,7 +3259,7 @@ jobs:
               or test_formal[coherence_l1d_link_s2_error_cover]
           - shard: Load and store queues 1
             memory_index: 24
-            workers: 2
+            workers: 3
             budget_convention: measured
             timeout_minutes: 360
             pytest_filter: >-
@@ -3359,16 +3359,6 @@ jobs:
               or test_formal[rs_payload_twin_bmc_commit_2]
               or test_formal[csr_file_bmc_perf_off]
               or test_formal[vec_unit_prepare_store_walk_cover]
-          - shard: Coherence system serial 15
-            memory_index: 64
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[coherence_store_boundary_bmc_four_value_1_w1]
-              or test_formal[coherence_store_boundary_cover_probe_kept_other]
-              or test_formal[coherent_cpu_coh_lq_forward_normal_prove]
-              or test_formal[coherent_hart_cache_coh_hart_maint_free_owned_prove]
           - shard: Core and vector serial 3
             memory_index: 69
             workers: 2
@@ -3435,6 +3425,16 @@ jobs:
               or test_formal[vec_head_mmu_run_hold_cover]
               or test_formal[vec_head_mmu_uncached_cover]
               or test_formal[vec_head_mmu_uncached_irq_bmc]
+          - shard: Coherence system serial 15
+            memory_index: 64
+            workers: 3
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[coherence_store_boundary_bmc_four_value_1_w1]
+              or test_formal[coherence_store_boundary_cover_probe_kept_other]
+              or test_formal[coherent_cpu_coh_lq_forward_normal_prove]
+              or test_formal[coherent_hart_cache_coh_hart_maint_free_owned_prove]
           - shard: Core and vector serial 8
             memory_index: 74
             workers: 2
