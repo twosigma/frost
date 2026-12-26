@@ -1122,7 +1122,12 @@ proc get_property {key object} {
 proc create_hw_axi_txn {name axi args} {
     if {[info exists ::transactions($name)]} {error "transaction $name exists"}
     if {[dict get $args -type] ne "write"} {error "unexpected read $name"}
-    set ::transactions($name) "$axi:[dict get $args -address]:[dict get $args -data]"
+    set data [dict get $args -data]
+    set beats [dict get $args -len]
+    if {[string length $data] != 8 * $beats} {
+        error "burst length mismatch on $name: len=$beats data_chars=[string length $data]"
+    }
+    set ::transactions($name) "$axi:[dict get $args -address]:$data"
 }
 proc get_hw_axi_txns {pattern} {
     return [lsort -dictionary [array names ::transactions $pattern]]
@@ -1495,6 +1500,146 @@ def test_tcl_loader_rejects_blank_bram_image(tmp_path: Path, ddr_words: int) -> 
     assert "BRAM image contains no data words" in result.stderr
     assert "OPEN_MANAGER" not in result.stdout
     assert "FROST_LOAD_COMPLETE" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("total_words", "blank_lines", "blank_pos"),
+    [
+        (1, 0, 0),
+        (1, 255, 0),
+        (1, 256, 0),
+        (257, 256, 256),
+        (1301, 1, 0),
+        (1301, 900, 0),
+        (33_000, 512, 32_768),
+    ],
+)
+def test_tcl_loader_writes_all_ddr_words_around_blank_lines(
+    tmp_path: Path, total_words: int, blank_lines: int, blank_pos: int
+) -> None:
+    """Skip blank DDR lines without losing words or misaligning default bursts."""
+    bram_words = [0x0010_0093, 0x01F0_9093, 0x0000_A103, 0x0000_006F]
+    expected_ddr = {
+        idx: (0x1234_5678 if total_words == 1 else 0x2000_0000 + idx)
+        for idx in range(total_words)
+    }
+    ddr_word_lines = [f"{expected_ddr[idx]:08x}" for idx in range(total_words)]
+    ddr_lines = (
+        ddr_word_lines[:blank_pos] + [""] * blank_lines + ddr_word_lines[blank_pos:]
+    )
+    result = _run_tcl_loader(
+        tmp_path,
+        board=None,
+        app="ddr_test",
+        bram_image="".join(f"{word:08x}\n" for word in bram_words),
+        ddr_image="\n".join(ddr_lines) + "\n",
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"Loaded {total_words} DDR words" in result.stdout
+
+    writes = _completed_writes(result.stdout)
+    ddr_bursts = [(addr, words) for axi, addr, words in writes if axi == "ddr"]
+    written_ddr: dict[int, int] = {}
+    for index, (word_addr, words) in enumerate(ddr_bursts):
+        assert 1 <= len(words) <= 256
+        if index + 1 < len(ddr_bursts):
+            assert len(words) == 256
+        start_byte = 4 * word_addr
+        end_byte = start_byte + 4 * len(words) - 1
+        assert start_byte // 4096 == end_byte // 4096, (
+            f"DDR burst at 0x{start_byte:08x} ({len(words)} words) crosses 4 KiB"
+        )
+        for offset, word in enumerate(words):
+            written_ddr[word_addr + offset] = word
+
+    assert written_ddr == expected_ddr
+    assert writes[-3:] == [
+        ("bram", COMMAND_WORD, [HOLD_COMMAND]),
+        ("bram", 0, [bram_words[0]]),
+        ("bram", COMMAND_WORD, [RELEASE_KEY]),
+    ]
+
+
+def test_tcl_loader_handles_trailing_whitespace_and_checks_ddr_count(
+    tmp_path: Path,
+) -> None:
+    """Whitespace-only and trailing blanks load cleanly; a word-count mismatch aborts."""
+    ddr_lines = [
+        " \t ",
+        "  deadbeef  ",
+        "",
+        "   \t",
+        "cafe0001",
+        *([""] * 300),
+        " \t ",
+    ]
+    good = _run_tcl_loader(
+        tmp_path / "good",
+        app="ddr_test",
+        ddr_image="\n".join(ddr_lines) + "\n",
+    )
+    assert good.returncode == 0, good.stderr
+    ddr_writes = [
+        (addr, words)
+        for axi, addr, words in _completed_writes(good.stdout)
+        if axi == "ddr"
+    ]
+    assert ddr_writes == [(0, [0xDEADBEEF, 0xCAFE0001])]
+
+    mismatch_hook = tmp_path / "mismatch.tcl"
+    mismatch_hook.write_text("proc count_ddr_words {filename} { return 3 }\n")
+    bad = _run_tcl_loader(
+        tmp_path / "bad",
+        app="ddr_test",
+        ddr_image="\n".join(ddr_lines) + "\n",
+        hooks={"FROST_ILA_ARM_HOOK": str(mismatch_hook)},
+    )
+    assert bad.returncode == 1
+    assert "DDR image word count mismatch: wrote 2 of 3 words" in bad.stderr
+    assert "FROST_LOAD_COMPLETE" not in bad.stdout
+    assert all(
+        (axi, addr, words) != ("bram", COMMAND_WORD, [RELEASE_KEY])
+        for axi, addr, words in _completed_writes(bad.stdout)
+    )
+    assert bad.stdout.endswith("CLOSE_TARGET\nDISCONNECT_SERVER\nCLOSE_MANAGER\n")
+
+
+@pytest.mark.parametrize("target_file", ["bram", "ddr"])
+@pytest.mark.parametrize(
+    "bad_word",
+    ["1234", "0123456789abcdef", "fade", "@address", "12345678\x00"],
+)
+def test_tcl_loader_rejects_malformed_image_words(
+    tmp_path: Path, target_file: str, bad_word: str
+) -> None:
+    """Reject any nonblank BRAM or DDR line that is not eight hex digits before release."""
+    valid_bram = "00100093\n0000006f\n"
+    valid_ddr = "12345678\n"
+    malformed = f"00000013\n\n{bad_word}\n87654321\n"
+    result = _run_tcl_loader(
+        tmp_path,
+        board=None,
+        app="ddr_test",
+        bram_image=malformed if target_file == "bram" else valid_bram,
+        ddr_image=malformed if target_file == "ddr" else valid_ddr,
+    )
+    assert result.returncode == 1
+    expected_name = "sw.txt" if target_file == "bram" else "sw_ddr.txt"
+    assert f"{expected_name}:3:" in result.stderr
+    assert "Invalid 32-bit hex word" in result.stderr
+    assert "FROST_LOAD_COMPLETE" not in result.stdout
+    writes = _completed_writes(result.stdout)
+    assert all(
+        (axi, addr, words) != ("bram", COMMAND_WORD, [RELEASE_KEY])
+        for axi, addr, words in writes
+    )
+    if target_file == "bram":
+        assert writes == []
+    else:
+        assert all(axi != "ddr" for axi, _, _ in writes)
+        assert result.stdout.endswith(
+            "CLOSE_TARGET\nDISCONNECT_SERVER\nCLOSE_MANAGER\n"
+        )
 
 
 @pytest.mark.parametrize("name", ["ddr_walk", "x3_ecc_capture_order"])
