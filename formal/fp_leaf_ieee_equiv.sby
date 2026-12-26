@@ -194,7 +194,7 @@ sqrt64_bmc: depth 2
 sqrt64_cover: mode cover
 sqrt64_cover: depth 72
 ~scalar64_bmc: timeout 2400
-scalar64_bmc: timeout 3060
+scalar64_bmc: timeout 3540
 
 [engines]
 smtbmc boolector

@@ -1,0 +1,7 @@
+{
+  "ci-51774734672": {
+    "measurement": "Wall seconds from pytest setup through teardown.",
+    "url": "https://github.com/twosigma/frost/actions/runs/51774734672",
+    "description": "Passing coherence_l1d_home tasks at c405475ab from formal-memory-7. Each recorded max_overlap of 2. The per-task memory bounds come from solo observations."
+  }
+}

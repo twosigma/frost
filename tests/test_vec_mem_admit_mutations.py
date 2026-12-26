@@ -26,7 +26,7 @@ import pytest
 from sby_config import read_source, source as sby_source, stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
-MUTATION_TIMEOUT_S = 2580
+MUTATION_TIMEOUT_S = 3000
 MUTATIONS = {
     "stolen_credit": (
         "vec_unit.sv",
@@ -68,7 +68,15 @@ MUTATIONS = {
 ORDERED_LOAD_MUTATIONS = frozenset({"stolen_credit", "stale_clear"})
 
 
-def full_mutation_script(script: str, *, ordered_loads: bool = False) -> str:
+def mutation_timeout_s(bug: str) -> int:
+    """Only the retired_flush case runs with three workers."""
+    assert bug in MUTATIONS
+    return MUTATION_TIMEOUT_S if bug == "retired_flush" else 2580
+
+
+def full_mutation_script(
+    script: str, timeout_s: int, *, ordered_loads: bool = False
+) -> str:
     """Use the concrete cover model, with its reachability restrictions removed."""
     script = script.replace("admit_cover", "admit_bmc")
     cover_replacement = " -DFROST_VEC_EARLY_LOAD=0" if ordered_loads else ""
@@ -83,7 +91,7 @@ def full_mutation_script(script: str, *, ordered_loads: bool = False) -> str:
         script = script.replace(old, new)
     script, count = re.subn(
         r"^admit_bmc: timeout \d+$",
-        f"admit_bmc: timeout {MUTATION_TIMEOUT_S}",
+        f"admit_bmc: timeout {timeout_s}",
         script,
         flags=re.MULTILINE,
     )
@@ -91,14 +99,19 @@ def full_mutation_script(script: str, *, ordered_loads: bool = False) -> str:
     return script
 
 
-def test_mutation_uses_full_admission_model() -> None:
+@pytest.mark.parametrize("bug", sorted(MUTATIONS))
+def test_mutation_uses_full_admission_model(bug: str) -> None:
     """Negative witnesses cannot inherit a positive proof's assumed lemmas."""
     path = ROOT / "formal/vec_unit_prepare.sby"
-    for ordered_loads in (False, True):
-        config = read_source(
-            path,
-            full_mutation_script(path.read_text(), ordered_loads=ordered_loads),
-        ).task("admit_bmc")
+    timeout_s = mutation_timeout_s(bug)
+    ordered = bug in ORDERED_LOAD_MUTATIONS
+    assert ordered == (bug in {"stolen_credit", "stale_clear"})
+    for ordered_loads in (ordered, False) if bug == "stale_clear" else (ordered,):
+        script = full_mutation_script(
+            path.read_text(), timeout_s, ordered_loads=ordered_loads
+        )
+        config = read_source(path, script).task("admit_bmc")
+        assert config.options["timeout"] == str(timeout_s)
         assert config.options["mode"] == "bmc"
         assert config.options["depth"] == "85"
         assert tuple(map(tuple, config.engines)) == (("smtbmc", "boolector"),)
@@ -247,7 +260,7 @@ def test_admission_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     """Each defect must violate ownership with a named assertion and witness."""
     if shutil.which("sby") is None:
         pytest.skip("SymbiYosys is unavailable")
-    deadline = time.monotonic() + MUTATION_TIMEOUT_S
+    deadline = time.monotonic() + mutation_timeout_s(bug)
     _reject_mutation(
         tmp_path, bug, deadline, ordered_loads=bug in ORDERED_LOAD_MUTATIONS
     )
@@ -260,7 +273,8 @@ def _reject_mutation(
 ) -> None:
     proof = stage_proof(ROOT / "formal/vec_unit_prepare.sby", ROOT, tmp_path)
     script = proof.read_text(encoding="utf-8")
-    script = full_mutation_script(script, ordered_loads=ordered_loads)
+    timeout_s = mutation_timeout_s(bug)
+    script = full_mutation_script(script, timeout_s, ordered_loads=ordered_loads)
     proof.write_text(script, encoding="utf-8")
     filename, old, new, properties = MUTATIONS[bug]
     source = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector" / filename
