@@ -880,6 +880,12 @@ if os.getenv("FROST_TEST_BF16"):
             # descriptor and reservation pins below are post-edge.
             reserved = int(dut.arith_res_rd_q.value) & target
             hold = int(dut.vmu_wb_hold.value)
+            if early and not whole and _held_by_fp_read(dut, early):
+                assert int(dut.vmu_load_mask.value) == target
+                assert reserved
+            sources_free = launched == pairs and (
+                release or not int(fp.u_contexts.valid_q.value)
+            )
             sample = await bench.tick(**pulses)
             owners = int(fp.u_contexts.valid_q.value)
             desc = int(dut.vmem_desc_valid_q.value)
@@ -920,6 +926,7 @@ if os.getenv("FROST_TEST_BF16"):
                 held_request = True
             if sample["vmu_xw_en"]:
                 assert requested and not written and not reserved
+                assert sources_free
                 assert sample["vmu_xw_addr"] == 23
                 written = True
             if sample["comp"]["valid"]:

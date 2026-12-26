@@ -417,7 +417,7 @@ _BF16_ROWS = {
     "": Bf16Profile("111"),
     "_rolling": Bf16Profile("111", rolling=True),
     "_off": Bf16Profile("000"),
-    "_absent": Bf16Profile("111"),
+    "_absent": Bf16Profile.from_env({}, True),
     "_scalar": Bf16Profile("100"),
     "_convert": Bf16Profile("010"),
     "_minima": Bf16Profile("110"),
@@ -2210,7 +2210,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="frost",
             app_name="vec_bf16_test",
             nic_mac_clocks=False,
-            description=f"Raw BF16 words, precise traps, boxes and complete register images ({profile.row})",
+            description=(
+                "Default vector build and firmware with no BF16 overrides"
+                if suffix == "_absent"
+                else f"Raw BF16 words, traps, boxes and register images ({profile.row})"
+            ),
             verilator_extra_args=(
                 f"-GVECTOR={int(profile.vector)}",
                 "-GVLEN=256",
@@ -2228,7 +2232,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 ),
                 ("COCOTB_MAX_CYCLES", "5000000"),
             ),
-            include_in_pytest=False,
+            include_in_pytest=suffix == "_absent",
         )
         for suffix, profile in _BF16_ROWS.items()
     },
@@ -11242,6 +11246,23 @@ for _name, _size in (
             ("COCOTB_TEST_FILTER", f"{_name}$"),
         ),
     )
+
+# Exercise BF16 with the shipped read-ahead, pairing, sum, early load
+# and fast turnaround choices. Keep the explicit opt-out cases above.
+TEST_REGISTRY["vec_bf16_vmu_default_v256"] = replace(
+    TEST_REGISTRY["vec_bf16_vmu_v256"],
+    verilator_extra_args=("--assert", "-GVLEN=256"),
+    description="BF16 source reservations and concurrent loads with default options",
+)
+TEST_REGISTRY["vec_bf16_dot_default_v256"] = replace(
+    TEST_REGISTRY["vec_dot_fp_all"],
+    verilator_extra_args=("--assert", "-GVLEN=256"),
+    description="Default BF16 MAC, FP read-ahead and paired dot with and without flush",
+    extra_env=(("FROST_TEST_BF16", "1"), ("COCOTB_TEST_FILTER", "three_options$")),
+    required_cases=("three_options",),
+    include_in_pytest=False,
+    unit_shard=None,
+)
 
 # Keep the original profile and its test IDs intact. Repeat the same
 # acceptance, memory ordering and retirement checks with BF16 enabled.

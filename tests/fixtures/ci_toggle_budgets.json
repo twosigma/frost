@@ -511,6 +511,19 @@
           }
         }
       ]
+    },
+    "Real Programs (Vector programs, BF16)": {
+      "observed_seconds": 0,
+      "projection_note": "Use the ordinary BF16 allowance and reserve another 1346 seconds for building with toggle coverage, as in CSR ordering.",
+      "parts": [
+        {
+          "startup_seeds": 18,
+          "overhead_seconds": 1346,
+          "case_seconds": {
+            "vec_bf16_test_absent_v256": 6497
+          }
+        }
+      ]
     }
   },
   "ddr": {

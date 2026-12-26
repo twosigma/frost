@@ -93,6 +93,7 @@ VECTOR_SHARDS = frozenset(STRING_CI_NAMES) | frozenset(
         "Vector programs, FP software shapes VLEN256",
         "Vector programs, FP software shapes VLEN512",
         "Vector programs, CSR ordering",
+        "Vector programs, BF16",
     }
 )
 SPLIT_DEFAULT_SHARDS = frozenset(
@@ -109,6 +110,7 @@ SPLIT_DEFAULT_SHARDS = frozenset(
         "Vector programs, FP software shapes VLEN256",
         "Vector programs, FP software shapes VLEN512",
         "Vector programs, CSR ordering",
+        "Vector programs, BF16",
         "NIC stress",
         "Memory stress",
     }
@@ -951,7 +953,11 @@ def test_local_program_measurements_keep_allowance(budgets: dict[str, Any]) -> N
                 allowance_s,
             )
             measured_tiers.setdefault(program, set()).add(tier)
-    for program in ("vec_csr_order_test_v256", "vec_alloc_fault_test_v256"):
+    for program in (
+        "vec_csr_order_test_v256",
+        "vec_alloc_fault_test_v256",
+        "vec_bf16_test_absent_v256",
+    ):
         assert measured_tiers.get(program) == {"bram", "ddr"}, program
     for program in ("vec_dot4_v256", "vec_dot4_disabled_v256"):
         assert measured_tiers.get(program) == {"bram"}, program

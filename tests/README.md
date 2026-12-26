@@ -7505,10 +7505,10 @@ initramfs validation logic with fixtures.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 72 jobs use 58 two-worker, 7 three-worker and 7 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 73 jobs use 59 two-worker, 7 three-worker and 7 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
-| Coverage | One job merges coverage from 44 jobs into a report |
+| Coverage | One job merges coverage from 48 jobs into a report |
 
 On `main`, the simulation jobs other than scalar TestRIG, Ethernet and the
 native runner also [reuse](#reusing-simulation-results) earlier passes.
@@ -7687,7 +7687,7 @@ programs and adding the VLEN 128 sweep. The covered jobs are Arch Tests
 Debug program buffer, both OpenSBI smoke
 configurations, cold and warm OpenSBI reset,
 NIC stress, Memory stress, Cache management and memory errors, Self-modifying code and
-fence.i, Runtime benchmarks, Vector programs (memory and strides, CSR ordering, and the remaining
+fence.i, Runtime benchmarks, Vector programs (memory and strides, CSR ordering, BF16 and the remaining
 vector programs), Vector crypto interrupts, the three Fetch and branch prediction shards,
 ISA, NAPOT and pointer masking,
 Runtime and other, and
@@ -7783,8 +7783,11 @@ both memory tiers, with BRAM coverage (single-threaded) and 4-thread Verilator
 on coverage-off DDR. Its complete local BRAM run took
 1,081 seconds including the simulator build, so its allowance is 2,400
 seconds. The DDR case has a 1,800-second allowance and took 818 seconds in
-that local run. The current plans including setup for these three BRAM
-shards are listed in
+that local run. Vector programs, BF16 runs the default VLEN 256 program
+on one worker and one simulation thread per tier. Its measurements
+include a clean build with two covered BRAM boots or one uncovered DDR
+boot. Each tier reserves 2.2 times its measured time plus setup.
+The current plans including setup are listed in
 [`ci_real_program_budgets.json`](fixtures/ci_real_program_budgets.json).
 Vector crypto interrupts holds the SHA-256, AES and SHA-512 interrupt and
 exception sweeps, split into four slices across `VLEN=128/256` and disjoint
@@ -9040,8 +9043,12 @@ CI covers default-on BF16 in `Unit Tests C` (`bf16_scalar_boxes`, checking
 arithmetic, legacy widening reentry, geometry and restart bounds) without
 explicit `-DFROST_*BF16*` build overrides.
 
-Run `./scripts/frost.py cocotb vec_bf16_test_v256` for full-core raw instruction
-and trap probes. Insert `_absent`, `_off`, `_scalar`, `_convert`, `_minima`,
+The Vector programs, BF16 job runs `vec_bf16_test_absent_v256` in BRAM
+and DDR. Neither the core nor the firmware overrides the BF16 switches.
+The program reports the expected ISA after checking instructions,
+traps and all destination bytes. To repeat with BF16 read-ahead off,
+run `./scripts/frost.py cocotb vec_bf16_test_v256`.
+Insert `_off`, `_scalar`, `_convert`, `_minima`,
 `_nohalf`, `_convert_nohalf`, `_default_half`, `_convert_default_half`,
 `_novector`, `_disabled_novector` or `_rolling` before `_v256` to select
 another profile. The two default half cases omit the Zvfh switch from
@@ -9059,6 +9066,10 @@ read-ahead beyond eight elements even when BF16 read-ahead is disabled.
 Narrowing and BF16 multiply-accumulate need the BF16 option for that
 schedule. Set `FROST_BF16_EXHAUSTIVE=1` for the long
 stream sweep. Conversion tests exhaust widening and sample narrowing.
+Use `vec_bf16_vmu_default_v256` to check memory reservations with the
+shipped early loads and fast turnaround. The local
+`vec_bf16_dot_default_v256` case mixes BF16, packed dots and FP
+read-ahead with and without a flush, with the same default switches.
 The executor checks writes and untouched bytes against an integer model.
 The VMU test checks the v16 through v23 source group of a narrowing
 conversion even at vl=1. A whole-register load waits for backend idle.
@@ -9066,8 +9077,9 @@ With the sum unit, the final pair releases the sources while v8 through
 v11 stay reserved for writes. The load sees this change one cycle later.
 Without the sum unit both masks persist until completion. A full-length
 conversion keeps the read reservation live when a load to v23 arrives.
-An early load can fetch its data but must wait to write v23. With early
-loads disabled the descriptor itself waits. Scalar reads check the loaded
+The bench checks that the held load targets only v23. An early load can
+fetch its data but must wait to write v23. With early loads disabled the
+descriptor itself waits. Scalar reads check the loaded
 word and the first result in each active destination. A slide exposes the
 result from the old v23 in the upper half of v11.
 
@@ -9091,7 +9103,9 @@ preserve the original data.
 After the clean runs, `python3 tests/bf16_mutations.py /tmp/bf16-mutation-logs`
 checks 17 individual RTL faults in a disposable local clone of the current
 commit. The clone copies objects so the temporary directory can be on a
-different filesystem. It invokes `scripts/frost.py` for every cocotb and formal case.
+different filesystem. On the host it invokes `scripts/frost.py` for every case. Inside the
+project image it runs the same test drivers directly, including
+`make clean` before each simulation.
 Use `--case stall` to isolate the rolling swap during a stopped beat.
 The script requires an unmodified baseline for each selected command and
 keeps build failures and inconclusive results separate from detections.

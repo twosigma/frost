@@ -230,7 +230,7 @@ Default scalar configurations advertise `Zfbfmin` in both `riscv,isa` and
 `riscv,isa-extensions`. The X3 device tree and the opt-in VCU118 vector device
 tree (`--vector` on `frost_boot_image.py` and `load_software.py`, and
 `boards/vcu118/dts/frost_vcu118_vector.dts`) advertise V with Zvbb, Zvbc,
-Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh,
+Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfbfmin, Zvfbfwma, Zvfh,
 Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, `zvqdotq`,
 and the `Zvl*b` length guarantees up to the build's `VLEN` (`Zvl32b`, `Zvl64b`,
 `Zvl128b` and `Zvl256b` on X3, the static `frost_vcu118_vector.dts`, and the
@@ -238,13 +238,12 @@ default VCU118 `--vector` build, or up to `Zvl128b` / `Zvl512b` when `--vlen`
 selects 128 or 512 on VCU118). The generated tree omits Zvfh when
 `FROST_VECTOR_ZVFH=0`, omits both dot-product names when `FROST_VECTOR_DOT4=0`,
 omits each BF16 token when its RTL switch is set to `0` (`FROST_ZFBFMIN=0`,
-`FROST_VECTOR_ZVFBFMIN=0`, `FROST_VECTOR_ZVFBFWMA=0`; on vector builds,
-disabling either minimum also requires `FROST_VECTOR_ZVFBFWMA=0`), and withholds
-all BF16 tokens when `FROST_VECTOR_BF16_ROLLING=1`. This is the default
-with Zvfbfmin at VLEN 256, including the static VCU118 vector tree.
-Non-rolling vector builds (the default at VLEN 128 and 512) advertise
-enabled Zfbfmin, Zvfbfmin and Zvfbfwma extensions. Use matching RTL
-switches when packaging.
+`FROST_VECTOR_ZVFBFMIN=0`, `FROST_VECTOR_ZVFBFWMA=0`). Disabling either
+minimum also requires `FROST_VECTOR_ZVFBFWMA=0` on vector builds.
+The default vector trees list Zfbfmin, Zvfbfmin and Zvfbfwma in both
+properties. BF16 read-ahead is enabled by default at VLEN 256 with
+Zvfbfmin. Setting `FROST_VECTOR_BF16_ROLLING=0` keeps the same ISA.
+Use matching RTL switches when packaging.
 
 Those builds set `misa.V` and have `ELEN=64` (with `VLEN=256` on X3 and
 default VCU118 `--vector`, or `VLEN` 128/256/512 with VCU118 `--vlen`). These entries describe the vector capabilities for Linux ISA

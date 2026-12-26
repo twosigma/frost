@@ -25,10 +25,15 @@ SWITCHES = (
     "FROST_VECTOR_ZVFH",
 )
 EXTENSIONS = ("zfbfmin", "zvfbfmin", "zvfbfwma")
-# Only non-rolling profiles qualify for device-tree publication.
+# Read-ahead requires the vector minimum and VLEN 256. from_env checks
+# the width before a build can select one of these profiles.
 QUALIFIED: frozenset[tuple[str, bool, bool]] = frozenset(
-    (row, False, half)
-    for row in ("000", "100", "010", "110", "111")
+    (row, rolling, half)
+    for rolling, rows in (
+        (False, ("000", "100", "010", "110", "111")),
+        (True, ("010", "110", "111")),
+    )
+    for row in rows
     for half in (False, True)
 )
 
@@ -62,6 +67,8 @@ class Profile:
             raise ValueError("BF16 and Zvfh switches must be 0 or 1")
         if "FROST_VECTOR_BF16_ROLLING" not in env:
             bits[3] = bits[1] if vector and vlen == 256 else "0"
+        if bits[3] == "1" and vlen != 256:
+            raise ValueError("FROST_VECTOR_BF16_ROLLING=1 requires VLEN 256")
         return cls("".join(bits[:3]), vector, bits[3] == "1", bits[4] == "1")
 
     @property

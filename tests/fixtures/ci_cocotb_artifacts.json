@@ -161,5 +161,7 @@
   "bram/Real Programs (Memory and cache benchmarks)",
   "ddr/Real Programs (Memory and cache benchmarks)",
   "bram/Real Programs (CoreMark-PRO / long)",
-  "ddr/Real Programs (CoreMark-PRO / long)"
+  "ddr/Real Programs (CoreMark-PRO / long)",
+  "bram/Real Programs (Vector programs, BF16)",
+  "ddr/Real Programs (Vector programs, BF16)"
 ]

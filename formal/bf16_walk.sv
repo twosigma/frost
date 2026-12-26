@@ -349,6 +349,18 @@ module bf16_walk #(
   logic [1:0][31:0] reads, writes;
   logic oldest, tail, completion, done_q, id_q;
   logic [4:0] done_flags;
+  // For the flag witness, require the first scalar MAC to start with
+  // v8[0] = 1 and v0[0] = 0. The signaling NaN in the scalar operand
+  // must raise NV on its own. This is a cover goal, never an assumption
+  // on the initial register file or on the watched-word proofs.
+  logic flag_operands;
+  if (OWNERS && !WATCH) begin : g_flag_operands
+    always_ff @(posedge clk)
+      if (!past_valid)
+        flag_operands <= memory[8][15:0] == 16'h3f80 && memory[0][31:0] == 0;
+  end else begin : g_free_operands
+    assign flag_operands = 1'b1;
+  end
   logic [31:0] expected_rw, expected_wr;
   logic blocked, empty_end;
   assign empty_end = dut.state == 4 && active.first >= active.vl;
@@ -414,7 +426,7 @@ module bf16_walk #(
       end
       if (OWNERS) begin
         cover (&occupied && completion && accept && we && !reset);
-        cover (flags_valid && &occupied && !idle);
+        cover (flags_valid && &occupied && !idle && flag_operands && (WATCH || flags == 5'b10000));
         cover (pending && blocked && dut.state == 0 && |(head.wr & rw));
         cover (accept && refill && source_b && we && !reset);
         cover (fire && back == 0 && front != 0);
@@ -482,7 +494,10 @@ module bf16_walk_cover #(
     logic [2:0] first;
     always_ff @(posedge clk) if (cycle == 0) first <= scenario;
     assign choice = first;
-    assign rst = cycle == 0 || (cycle == 18 && reset_in_flight);
+    // Four beats launch on cycles 6..9 with registered data, 5..8
+    // otherwise. The last return overlaps a write nine cycles later.
+    // Keep cycle 18 available and also offer 17 for the earlier return.
+    assign rst = cycle == 0 || (reset_in_flight && (cycle == 18 || (!REG_DATA && cycle == 17)));
     assign offer = cycle == 1;
   end
   logic [31:0] word;

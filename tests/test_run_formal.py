@@ -240,6 +240,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_stride_span", "decode_prove"): 180,
     ("vec_pair_bf16", "pair_first_bmc"): 7200,
     ("vec_pair_bf16", "pair_last_bmc"): 7200,
+    ("vec_pair_bf16", "pair_first_cover"): 7200,
+    ("vec_pair_bf16", "pair_last_cover"): 7200,
     ("bf16_mac_arith", "place_bmc"): 2430,
     ("bf16_mac_arith", "sum_bmc"): 2430,
     ("bf16_mac_arith", "round_0_bmc"): 2430,
@@ -256,6 +258,16 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("bf16_mac_arith", "align_192_bmc"): 2430,
     ("bf16_mac_pipe", "prove"): 2430,
     ("bf16_mac_pipe", "cover"): 2430,
+    # CI reuse reads this assignment before the local-only overrides below.
+    **{
+        (target, f"bf16_{profile}_{mode}"): 2430
+        for target, extra in (
+            ("bf16_walk_v256", "unregistered"),
+            ("bf16_owners_v256", "ports"),
+        )
+        for profile in ("ordinary", "rolling", "stress", extra)
+        for mode in ("bmc", "prove", "cover")
+    },
     ("bf16_lane_timing", "prove"): 600,
     ("bf16_lane_timing", "cover"): 600,
     ("vec_fp_handoff", "prove"): 600,
@@ -5801,7 +5813,7 @@ FORMAL_TARGETS = [
             "cover",
         ),
     ),
-    # BF16 checks. Fast tasks run in Vector and floating-point 4; remaining tasks stay local.
+    # BF16 arithmetic runs in Vector and floating-point 4. Read-ahead runs in 5.
     FormalTarget(
         "bf16_mac_arith.sby",
         "BF16 multiply-add results of the shared pipeline against exact integer sums",
@@ -5834,6 +5846,46 @@ FORMAL_TARGETS = [
         local_tasks=("prove", "cover"),
     ),
     FormalTarget(
+        "bf16_walk_v256.sby",
+        "VLEN 256 BF16 with one owner, read-ahead, stalls and byte writes",
+        tasks=(
+            "bf16_rolling_bmc",
+            "bf16_rolling_prove",
+            "bf16_rolling_cover",
+            "bf16_stress_bmc",
+            "bf16_stress_prove",
+            "bf16_stress_cover",
+        ),
+        local_tasks=(
+            "bf16_ordinary_bmc",
+            "bf16_ordinary_prove",
+            "bf16_ordinary_cover",
+            "bf16_unregistered_bmc",
+            "bf16_unregistered_prove",
+            "bf16_unregistered_cover",
+        ),
+    ),
+    FormalTarget(
+        "bf16_owners_v256.sby",
+        "VLEN 256 BF16 with two owners, read-ahead, stalls and byte writes",
+        tasks=(
+            "bf16_rolling_bmc",
+            "bf16_rolling_prove",
+            "bf16_rolling_cover",
+            "bf16_stress_bmc",
+            "bf16_stress_prove",
+            "bf16_stress_cover",
+        ),
+        local_tasks=(
+            "bf16_ordinary_bmc",
+            "bf16_ordinary_prove",
+            "bf16_ordinary_cover",
+            "bf16_ports_bmc",
+            "bf16_ports_prove",
+            "bf16_ports_cover",
+        ),
+    ),
+    FormalTarget(
         "vec_fp_modes.sby",
         "One source of register addresses with shared ports and both read-aheads on",
         tasks=(),
@@ -5848,7 +5900,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_pair_bf16.sby",
         "BF16 before and after an FP instruction that shares the read ports",
-        tasks=(),
+        tasks=("pair_first_cover", "pair_last_cover"),
         local_tasks=("pair_first_bmc", "pair_last_bmc"),
     ),
     # Local Zvvm 0.9.0 vtype-state and decode-predicate checks.
@@ -11267,6 +11319,8 @@ SBY_TASKS = [
         "pair_last_bmc",
         "BF16 before an instruction that shares the read ports, bounded checks",
     ),
+    ("pair_first_cover", "A packed dot shares FP ports before BF16 read-ahead"),
+    ("pair_last_cover", "A packed dot shares FP ports after BF16 read-ahead"),
     ("counts_prove", "Counts and control state induction"),
     ("slots_prove", "Waiting beat induction"),
     ("bounds_prove", "Waiting beat bounds induction"),
@@ -11420,42 +11474,6 @@ LOCAL_FORMAL_TARGETS.extend(
             "bf16_mac_equiv.sby",
             "Exact integer results, flags, acceptance, kill and latency for BF16 mac",
             tasks=("bmc1", "bmc", "prove", "cover"),
-        ),
-        FormalTarget(
-            "bf16_walk_v256.sby",
-            "VLEN 256 BF16 walk, registered data, stalls, byte identity and physical writes",
-            tasks=(
-                "bf16_ordinary_bmc",
-                "bf16_ordinary_prove",
-                "bf16_ordinary_cover",
-                "bf16_rolling_bmc",
-                "bf16_rolling_prove",
-                "bf16_rolling_cover",
-                "bf16_stress_bmc",
-                "bf16_stress_prove",
-                "bf16_stress_cover",
-                "bf16_unregistered_bmc",
-                "bf16_unregistered_prove",
-                "bf16_unregistered_cover",
-            ),
-        ),
-        FormalTarget(
-            "bf16_owners_v256.sby",
-            "VLEN 256 BF16 owners, registered data, stalls, byte identity and physical writes",
-            tasks=(
-                "bf16_ordinary_bmc",
-                "bf16_ordinary_prove",
-                "bf16_ordinary_cover",
-                "bf16_rolling_bmc",
-                "bf16_rolling_prove",
-                "bf16_rolling_cover",
-                "bf16_stress_bmc",
-                "bf16_stress_prove",
-                "bf16_stress_cover",
-                "bf16_ports_bmc",
-                "bf16_ports_prove",
-                "bf16_ports_cover",
-            ),
         ),
     ]
 )
@@ -14258,6 +14276,26 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "vec_dot_lane": ["prove", "cover"],
         "vec_dot_exec": ["bmc", "cover"],
         "bf16_mac_arith": ["sum_bmc"],
+        "bf16_walk_v256": [
+            "bf16_rolling_bmc",
+            "bf16_rolling_prove",
+            "bf16_rolling_cover",
+            "bf16_stress_bmc",
+            "bf16_stress_prove",
+            "bf16_stress_cover",
+        ],
+        "bf16_owners_v256": [
+            "bf16_rolling_bmc",
+            "bf16_rolling_prove",
+            "bf16_rolling_cover",
+            "bf16_stress_bmc",
+            "bf16_stress_prove",
+            "bf16_stress_cover",
+        ],
+        "vec_pair_bf16": [
+            "pair_first_cover",
+            "pair_last_cover",
+        ],
         "bf16_mac_pipe": ["prove", "cover"],
         "vec_fp_lane_dead_ff_equiv": [
             f"{lane}_{mode}"
@@ -14586,6 +14624,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     # that show their cases can occur.
     for target_name in (
         "array_held_hit",
+        "bf16_walk_v256",
+        "bf16_owners_v256",
+        "vec_pair_bf16",
         "bf16_mac_pipe",
         "bridge_requests",
         "cache_dma_locks",
@@ -17131,8 +17172,8 @@ def test_registered_formal_input_contracts() -> None:
 def test_bf16_timeout_reporting() -> None:
     """Keep the solver budget and a separate margin for its final summary."""
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
-    for target in LOCAL_FORMAL_TARGETS:
-        if target.name.startswith("bf16_"):
+    for target in all_formal_targets():
+        if target.name.startswith("bf16_") and target.name != "bf16_lane_timing":
             limits = _sby_task_timeouts_s(directory / target.sby_file)
             assert limits == dict.fromkeys(target.tasks, 2400)
             for task in target.tasks:
@@ -31416,12 +31457,12 @@ def test_vector_memory_measured_allowances() -> None:
         in {
             "vec_fp_roll_unit",
             "vec_fp_roll_csr",
-            "vec_pair_bf16",
             "vec_pair_walk",
             "vec_head_stride_span",
         }
         for task in target.tasks
     }
+    connected |= {("vec_pair_bf16", f"pair_{order}_bmc") for order in ("first", "last")}
     # The source release proof reads them in the two tasks beside memory.
     connected |= {("vec_fp_release", f"memory_{mode}") for mode in ("bmc", "cover")}
     # The two bounded checks with early retired loads run only when named.
@@ -31452,7 +31493,9 @@ def test_vector_memory_measured_allowances() -> None:
         assert allowance >= 2.2 * measured[key], (key, measured[key], allowance)
         assert formal_task_timeout_s(*key) >= allowance, key
         if key in SBY_TASK_TIMEOUT_OVERRIDES_S:
-            assert SBY_TASK_TIMEOUT_OVERRIDES_S[key] == allowance, key
+            # The BF16 runner also allows SBY to report its final result.
+            margin = 30 if key[0] == "bf16_owners_v256" else 0
+            assert SBY_TASK_TIMEOUT_OVERRIDES_S[key] == allowance + margin, key
     for row in measurements["mutations"]:
         allowance = collected_case_budget(row["case"]).effective_s
         assert row["seconds"] > 0

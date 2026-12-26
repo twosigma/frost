@@ -373,5 +373,15 @@ int main(void)
     ISSUE(0xee621457, 1, ~0ul);
     ISSUE(0xee405457, 1, ~0ul);
 #endif
+    // Report a capability only after checking both execution and illegal traps.
+    if (!vt_failures) {
+        vt_puts("BF16 ISA zfbfmin=");
+        vt_dec(S);
+        vt_puts(" zvfbfmin=");
+        vt_dec(BF_VECTOR && C);
+        vt_puts(" zvfbfwma=");
+        vt_dec(BF_VECTOR && A);
+        vt_puts("\r\n");
+    }
     return vt_finish("vec_bf16_test");
 }

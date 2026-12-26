@@ -193,6 +193,8 @@ LOCAL_GROUPS = {
         "bf16_convert_equiv",
         "bf16_scalar_equiv",
         "vec_bf16_vmu_v256",
+        "vec_bf16_vmu_default_v256",
+        "vec_bf16_dot_default_v256",
         "vec_bf16_stream_rolling_v256",
         "vec_bf16_stream_unreg_v256",
         *(f"vec_bf16_stream_v{width}" for width in (128, 256, 512)),
@@ -202,7 +204,6 @@ LOCAL_GROUPS = {
                 "",
                 "_rolling",
                 "_off",
-                "_absent",
                 "_scalar",
                 "_convert",
                 "_minima",
@@ -1454,6 +1455,22 @@ def test_secondary_tier_and_sweep_workflow_routes() -> None:
         and "pattern" in s.get("with", {})
     )
     assert dl["with"]["pattern"] == "coverage-tier3-${{ matrix.config_profile }}-*"
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_bf16_default_program_coverage(toggle: bool) -> None:
+    """Run the default RTL and firmware together, preserving both memory tiers."""
+    name = "vec_bf16_test_absent_v256"
+    owners = sorted(
+        (row["mem_config"], row["shard"]["name"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        if name in registry_tests(row)
+    )
+    job = "Real Programs (Vector programs, BF16)"
+    assert owners == ([("bram", job)] if toggle else [("bram", job), ("ddr", job)])
+    config = TEST_REGISTRY[name]
+    assert config.verilator_extra_args == ("-GVECTOR=1", "-GVLEN=256", "--assert")
+    assert dict(config.extra_env)["EXTRA_CFLAGS"] == "-DBF_VECTOR=1"
 
 
 @pytest.mark.parametrize("toggle", [False, True])
