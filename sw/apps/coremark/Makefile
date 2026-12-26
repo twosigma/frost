@@ -69,9 +69,9 @@ COREMARK_LTO_TUNE := -flto --param max-completely-peeled-insns=0 \
 # set (1200 bytes, seeds 8/8/8). Keeping the profile flags in APP_TUNE_FLAGS
 # puts them in the reported compiler flags. -fbranch-probabilities reads edge
 # counts without the extra transformations that -fprofile-use enables. The
-# PGO build uses the out-of-order cost model; its flags are the published
-# configuration (README.md). COREMARK_PGO=0 builds
-# without the profiles, with the static-layout and LTO flags instead.
+# PGO build uses the out-of-order cost model. COREMARK_PGO=0 builds without
+# the profiles, with the static-layout and LTO flags instead. README.md lists
+# the scores of both.
 #
 # iss/generate_profile.py writes profiles for the benchmark sources; the
 # port layer and libraries build without one. The existence check stops a

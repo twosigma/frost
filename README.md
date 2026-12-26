@@ -8,8 +8,9 @@ and Sv39 virtual memory. The X3 configuration adds V with VLEN 256. The
 VCU118 defaults to scalar. Its optional `--vector` build accepts `--vlen`
 128, 256, or 512 and defaults to 256. The AMD Alveo X3522PV configuration boots
 Debian 13 with Debian's unmodified riscv64 kernel, mounting its root filesystem
-over NFS through its own 10 Gigabit Ethernet NIC. It runs
-[CoreMark](sw/apps/coremark/README.md) at 6.15 CoreMark/MHz.
+over NFS through its own 10 Gigabit Ethernet NIC. [CoreMark®](#coremark) scores
+5.07 to 5.14 CoreMark/MHz with plain `-O3` under Linux and up to 6.68 with a
+CoreMark profile on bare metal.
 
 [![FROST architecture: two-wide out-of-order CPU, Sv39 translation, X3 cache hierarchy, and system peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
 
@@ -67,6 +68,39 @@ The diagram shows the X3 configuration; click it for the full-size version.
 - Native SystemVerilog rather than RTL generated from Chisel or SpinalHDL,
   with optional Xilinx primitives and board integration kept separate.
 - The Apache 2.0 license.
+
+## CoreMark
+
+| CoreMark/MHz | Where it runs | How it is compiled |
+| ---: | --- | --- |
+| 6.68 | Bare metal, on-chip memory | Tuned flags and a CoreMark profile |
+| 5.98 | Bare metal, DDR with the MMU on | Tuned flags and a CoreMark profile |
+| 5.95 | Bare metal, on-chip memory | Tuned flags, no profile |
+| 5.73 | Debian Linux | Tuned flags and a CoreMark profile |
+| 5.68 | Bare metal, DDR with the MMU on | Tuned flags, no profile |
+| 5.53 | Bare metal, on-chip memory | Plain `-O3` |
+| 5.42 | Debian Linux | Tuned flags, no profile |
+| 5.30 | Bare metal, DDR with the MMU on | Plain `-O3` |
+| 5.14 | Debian Linux | Plain `-O3`, compressed instructions |
+| 5.07 | Debian Linux | Plain `-O3` |
+
+These are single-threaded CoreMark® 1.0 scores on one X3 hardware build, all
+compiled with GCC 16.2.0, without compressed instructions unless the row says
+so. For an optimized Linux application, the closest comparison is 5.14 if it
+uses compressed instructions and 5.07 if it does not. Both builds run from DDR
+with virtual memory and use GCC's `-O3` without CoreMark-specific tuning or a
+profile. The compressed build also uses a different code model. CoreMark works
+on 2,000 bytes of data, so programs with more code or data can behave
+differently.
+
+The tuned builds enable loop unrolling and change how GCC inlines functions and
+schedules instructions. The profiled builds also use branch counts from
+CoreMark's separate training data. The table leaves out the bare-metal DDR runs
+with the MMU off and the separate `COREMARK_PGO=0` tuning. The
+[CoreMark guide](sw/apps/coremark/README.md#benchmark-results) lists all
+17 measured builds, down to 5.03, with compiler settings, both data sets and
+memory placement. CoreMark is a registered trademark of the Standard Performance
+Evaluation Corporation (SPEC).
 
 ## Quick Start
 
@@ -247,7 +281,7 @@ through the configured VLEN.
 | **Zvkg**         | Vector GCM/GMAC carry-less multiply-accumulate (`vghsh.vv`, `vgmul.vv`) |
 | **Zvkt**         | Data-independent execution latency for the Zvkt vector instructions |
 | **Zvkn, Zvknc, Zvkng** | Vector NIST cryptography suites (`Zvkn` = `Zvkned` + `Zvknhb` + `Zvkb` + `Zvkt`, `Zvknc` = `Zvkn` + `Zvbc`, `Zvkng` = `Zvkn` + `Zvkg`) |
-| **Zvqdotq, Zvdot4a8i** | Vector packed 4x8-bit integer dot products with 32-bit accumulation, SEW 32 (`vdot4a*`, also named `vqdot*`); unratified, with Zvdot4a8i the current draft name |
+| **Zvdot4a8i** | Draft vector packed 4x8-bit integer dot products with 32-bit accumulation at SEW 32 (formerly `Zvqdotq`). The `vdot4a*` mnemonics share encodings with the earlier `vqdot*` mnemonics. |
 | **Zicsr**        | CSR access instructions                        |
 | **Zicntr**       | Base counters (cycle, time, instret)           |
 | **Zihpm**        | Performance counters `hpmcounter3`-`10`, gated by `mcounteren`/`scounteren` |
@@ -412,15 +446,15 @@ See the [board guide](boards/README.md) for pinouts, clocking, and adding a boar
 
 | Resource | Used | Available | Util% |
 |----------|-----:|----------:|------:|
-| CLB LUTs | 412,515 | 1,029,600 | 40.1% |
-|   LUT as Logic | 382,522 | 1,029,600 | 37.1% |
-|   LUT as Distributed RAM | 28,677 | - | - |
-|   LUT as Shift Register | 1,316 | - | - |
-| CLB Registers | 235,441 | 2,059,200 | 11.4% |
-| Block RAM Tile | 284 | 2,112 | 13.4% |
+| CLB LUTs | 459,471 | 1,029,600 | 44.6% |
+|   LUT as Logic | 428,956 | 1,029,600 | 41.7% |
+|   LUT as Distributed RAM | 29,269 | - | - |
+|   LUT as Shift Register | 1,246 | - | - |
+| CLB Registers | 257,534 | 2,059,200 | 12.5% |
+| Block RAM Tile | 290 | 2,112 | 13.7% |
 | URAM | 66 | 352 | 18.8% |
-| DSPs | 73 | 1,320 | 5.5% |
-| CARRY8 | 6,028 | 128,700 | 4.7% |
+| DSPs | 120 | 1,320 | 9.1% |
+| CARRY8 | 6,918 | 128,700 | 5.4% |
 | F7 Muxes | 248 | 514,800 | 0.1% |
 | F8 Muxes | 57 | 257,400 | 0.0% |
 | Bonded IOB | 132 | 364 | 36.3% |
