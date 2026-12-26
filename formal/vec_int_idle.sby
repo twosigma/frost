@@ -4,7 +4,7 @@ cover
 
 [options]
 prove: mode prove
-prove: depth 4
+prove: depth 12
 cover: mode cover
 cover: depth 40
 timeout 300
@@ -18,12 +18,14 @@ hierarchy -top vec_int_exec
 script free_undefined.ys
 cutpoint -blackbox
 prep -top vec_int_exec -flatten
+setattr -unset keep
+delete c:* t:$check %ci* %d
 opt -keepdc -purge
 memory_map -keepdc
 opt -keepdc -purge
-select -assert-count 9 t:$check r:FLAVOR=assert %i
+select -assert-count 14 t:$check r:FLAVOR=assert %i
 select -assert-count 2 t:$check r:FLAVOR=assume %i
-select -assert-count 2 t:$check r:FLAVOR=cover %i
+select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
