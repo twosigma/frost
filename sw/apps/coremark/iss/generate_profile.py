@@ -85,8 +85,8 @@ BASE_FLAGS = (
     "-funroll-loops",
     "-fno-strict-aliasing",
 )
-# The Makefile's COREMARK_BASE_TUNE and COREMARK_CPU_TUNE. The PGO build
-# applies the profiles with COREMARK_PGO_CPU_TUNE (-mtune=generic-ooo).
+# Keep the training cost model used for the committed edge counts.
+# The two tuned benchmark builds both use -mtune=generic-ooo.
 DEFAULT_TUNE_FLAGS = (
     "--param",
     "max-inline-insns-auto=200",
