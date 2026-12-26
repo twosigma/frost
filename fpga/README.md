@@ -92,8 +92,12 @@ FPGA is reprogrammed. An older FPGA image releases the CPU on a timer instead
 (see the [board guide](../boards/README.md#jtag-based-software-loading)).
 The loader tells the two JTAG-AXI masters apart by cell name or protocol,
 without writing, and stops if they do not settle which is which.
-The Tcl loader skips blank lines. Before opening the target it rejects a BRAM
-file that has no data words or more than the low BRAM's 65,536.
+The Tcl loader skips blank lines. Any other line that is not exactly eight hex
+digits stops it with the file name and line number. It checks the whole BRAM
+file before opening the target, and also rejects one that has no data words or
+more than the low BRAM's 65,536. It checks the whole DDR file after putting the
+CPU in reset and before the first DDR write, so a bad DDR file leaves the CPU
+in reset like any other failed load.
 
 | Option | Behavior |
 |--------|----------|

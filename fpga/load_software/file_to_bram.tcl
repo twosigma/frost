@@ -31,20 +31,33 @@ set ::load_hold_command 484F4C44  ;# "HOLD": any value except the key
 set ::load_complete_key 444F4E45  ;# "DONE"
 set ::parked_word 0000006F        ;# jal x0, 0
 
-# Return the next nonblank word, or an empty string at the end of the file.
-proc read_bram_word {channel} {
+# Return the next nonblank 32-bit hex word, or an empty string at EOF.
+# Advances line_var for each line read and aborts with filename and line number
+# if a nonblank line is not exactly eight hexadecimal digits.
+proc read_image_word {channel filename line_var} {
+    upvar 1 $line_var line_num
     while {[gets $channel line] >= 0} {
-        set word [string trim $line]
-        if {$word ne ""} {return $word}
+        incr line_num
+        set word [string trim $line " \t\r"]
+        if {$word eq ""} {continue}
+        if {[string length $word] != 8 || ![regexp {^[0-9A-Fa-f]{8}$} $word]} {
+            set display [string map [list "\x00" "\\x00"] $word]
+            error "Invalid 32-bit hex word at ${filename}:${line_num}: '$display'"
+        }
+        return $word
     }
     return ""
 }
 
 proc count_bram_words {firmware_filename} {
     set file_descriptor [open $firmware_filename r]
+    set line_num 0
     set words 0
-    while {[read_bram_word $file_descriptor] ne ""} {incr words}
-    close $file_descriptor
+    try {
+        while {[read_image_word $file_descriptor $firmware_filename line_num] ne ""} {incr words}
+    } finally {
+        close $file_descriptor
+    }
     return $words
 }
 
@@ -82,25 +95,33 @@ proc release_image_load {axi_interface_name first_word} {
 proc file2bram {base_memory_address firmware_filename {axi_interface_name hw_axi_1} {batch_limit 64}} {
 
     set file_descriptor [open $firmware_filename r]
-    set first_word [read_bram_word $file_descriptor]
+    set line_num 0
     set current_address $base_memory_address
     set batch_word_count 0
     set total_words 1
 
-    while {[set word_hex_value [read_bram_word $file_descriptor]] ne ""} {
-        incr current_address 4
-        create_hw_axi_txn bramwr$batch_word_count [get_hw_axis $axi_interface_name] \
-            -type write -address [format 0x%08x $current_address] -len 1 -data $word_hex_value
-        incr batch_word_count
-        incr total_words
-
-        if {$batch_word_count >= $batch_limit} {
-            run_hw_axi [get_hw_axi_txns bramwr*]
-            delete_hw_axi_txn [get_hw_axi_txns bramwr*]
-            set batch_word_count 0
+    try {
+        set first_word [read_image_word $file_descriptor $firmware_filename line_num]
+        if {$first_word eq ""} {
+            error "BRAM image contains no data words: $firmware_filename"
         }
+
+        while {[set word_hex_value [read_image_word $file_descriptor $firmware_filename line_num]] ne ""} {
+            incr current_address 4
+            create_hw_axi_txn bramwr$batch_word_count [get_hw_axis $axi_interface_name] \
+                -type write -address [format 0x%08x $current_address] -len 1 -data $word_hex_value
+            incr batch_word_count
+            incr total_words
+
+            if {$batch_word_count >= $batch_limit} {
+                run_hw_axi [get_hw_axi_txns bramwr*]
+                delete_hw_axi_txn [get_hw_axi_txns bramwr*]
+                set batch_word_count 0
+            }
+        }
+    } finally {
+        close $file_descriptor
     }
-    close $file_descriptor
 
     if {$batch_word_count > 0} {
         run_hw_axi [get_hw_axi_txns bramwr*]
