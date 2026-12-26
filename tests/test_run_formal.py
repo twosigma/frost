@@ -4535,7 +4535,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rob_bypass_control.sby",
-        "ROB head completion bypass matches the per-lane reference",
+        "ROB head completion and both bypasses match independent full-tag comparisons",
         tasks=("bmc",),
     ),
     FormalTarget(

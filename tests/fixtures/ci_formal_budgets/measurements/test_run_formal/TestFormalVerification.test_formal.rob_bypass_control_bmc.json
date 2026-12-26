@@ -1,13 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_bypass_control_bmc]": {
-    "seconds": 3.691,
-    "source": "ci-50453837634",
-    "memory_peak_bytes": 1945166644,
-    "memory_source": "ci-50661477473",
+    "seconds": 13.47,
+    "source": "local-scalar-regression-cpu",
+    "memory_peak_bytes": 347734016,
+    "memory_source": "local-scalar-forward-progress",
     "observations": [
       {
         "seconds": 2.98,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 3.691,
+        "source": "ci-50453837634",
+        "memory_peak_bytes": 1945166644,
+        "memory_source": "ci-50661477473"
       }
     ]
   }

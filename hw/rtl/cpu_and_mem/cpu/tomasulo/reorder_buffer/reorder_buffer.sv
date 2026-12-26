@@ -978,23 +978,38 @@ module reorder_buffer #(
   // RAM and rob_done update. Branches, serial ops and exceptions keep their
   // branch-update, serializer or trap paths. Plain stores have no bypass.
   // The downstream commit gate already applies i_flush_all.
-  logic head_cdb_match;
-  logic head_cdb_match_l2;  // lane-1 hits the head
   logic head_cdb_bypass;
   logic head_next_cdb_match;
   logic head_next_cdb_match_l2;  // lane-1 hits head+1
   logic head_next_cdb_bypass;
 
-  // Distinct CDB tags allow at most one match per head. The private match
-  // tags must equal the shared tags.
-  assign head_cdb_match = i_cdb_write.valid && (i_cdb_match_tag == head_idx);
-  assign head_cdb_match_l2 = i_cdb_write_2.valid && (i_cdb_match_tag_2 == head_idx);
-  // Per-lane selects forward payloads; completion combines successful matches
-  // separately. The control equations also hold if both lanes match.
+  // Split each head comparison into two parallel six-input terms for a
+  // five-bit tag. The upper two bits share a term with valid and exception.
+  // Both slices must be nonempty, so ReorderBufferTagWidth must be at least two.
+  localparam int unsigned HeadTagSplit = (ReorderBufferTagWidth + 1) / 2;
+  (* keep = "true" *) logic head_match_low, head_match_low_2;
+  (* keep = "true" *) logic head_success_high, head_success_high_2;
+  assign head_match_low = i_cdb_match_tag[HeadTagSplit-1:0] == head_idx[HeadTagSplit-1:0];
+  assign head_match_low_2 = i_cdb_match_tag_2[HeadTagSplit-1:0] == head_idx[HeadTagSplit-1:0];
+  assign head_success_high = i_cdb_write.valid && !i_cdb_write.exception &&
+      i_cdb_match_tag[ReorderBufferTagWidth-1:HeadTagSplit] ==
+          head_idx[ReorderBufferTagWidth-1:HeadTagSplit];
+  assign head_success_high_2 = i_cdb_write_2.valid && !i_cdb_write_2.exception &&
+      i_cdb_match_tag_2[ReorderBufferTagWidth-1:HeadTagSplit] ==
+          head_idx[ReorderBufferTagWidth-1:HeadTagSplit];
+
+  // A successful match on either lane completes a bypass-eligible head.
+  logic head_success_l1, head_success_l2;
+  logic head_successful_cdb;
+  assign head_success_l1 = head_match_low && head_success_high;
+  assign head_success_l2 = head_match_low_2 && head_success_high_2;
+  assign head_successful_cdb = head_success_l1 || head_success_l2;
+
+  // Payload forwarding preserves lane 0 priority.
   logic head_cdb_bypass_l1;
   logic head_cdb_bypass_l2;
-  assign head_cdb_bypass_l1 = head_cdb_match && !i_cdb_write.exception && head_f_cdb_bypass_ok;
-  assign head_cdb_bypass_l2 = head_cdb_match_l2 && !i_cdb_write_2.exception && head_f_cdb_bypass_ok;
+  assign head_cdb_bypass_l1 = head_success_l1 && head_f_cdb_bypass_ok;
+  assign head_cdb_bypass_l2 = head_success_l2 && head_f_cdb_bypass_ok;
   assign head_cdb_bypass = head_cdb_bypass_l1 || head_cdb_bypass_l2;
 
   assign head_next_cdb_match = i_cdb_write.valid && (i_cdb_match_tag == head_next_idx);
@@ -1009,10 +1024,6 @@ module reorder_buffer #(
 
   logic head_done_eff;
   logic head_next_done_eff;
-  // Combine successful CDB matches before qualifying the head class.
-  (* keep = "true" *)logic head_successful_cdb;
-  assign head_successful_cdb = (head_cdb_match && !i_cdb_write.exception) ||
-      (head_cdb_match_l2 && !i_cdb_write_2.exception);
   assign head_done_eff = head_done || (head_f_cdb_bypass_ok && head_successful_cdb);
   assign head_next_done_eff = head_next_done || head_next_cdb_bypass;
 
@@ -4359,7 +4370,17 @@ end
 `endif
 
 `ifdef ROB_BYPASS_CONTROL_LOCAL_PROOF
-  always_comb assert (head_done_eff == (head_done || head_cdb_bypass));
+  // Rebuild the per-lane comparisons from the full tags. Sharing either
+  // split match here would hide a crossed tag or exception input.
+  always_comb begin
+    logic lane0, lane1;
+    lane0 = i_cdb_write.valid && !i_cdb_write.exception && (i_cdb_match_tag == head_idx);
+    lane1 = i_cdb_write_2.valid && !i_cdb_write_2.exception && (i_cdb_match_tag_2 == head_idx);
+    p_head_completion:
+    assert (head_done_eff == (head_done || (head_f_cdb_bypass_ok && (lane0 || lane1))) &&
+            head_cdb_bypass_l1 == (head_f_cdb_bypass_ok && lane0) &&
+            head_cdb_bypass_l2 == (head_f_cdb_bypass_ok && lane1));
+  end
 `endif
 
 `ifdef ROB_RETIRE_SUCCESSOR_PROOF

@@ -9529,7 +9529,10 @@ async def test_direct_mul_full_pipe_and_cdb_contention(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_mixed_products_with_both_integer_adapters_blocked(dut: Any) -> None:
+@cocotb.parametrize(head_lane=[None, 0, 1])
+async def test_mixed_products_with_both_integer_adapters_blocked(
+    dut: Any, head_lane: int | None
+) -> None:
     """Reserve mixed completion slots, fill ALU2, then drain in program order."""
     iface, _ = await setup_test(dut)
     iface.set_commit_hold(True)
@@ -9545,6 +9548,9 @@ async def test_mixed_products_with_both_integer_adapters_blocked(dut: Any) -> No
     ]
     tags = [await iface.dispatch(make_int_req(rd=i + 1)) for i in range(15)]
     mul, alu, mem = tags[:6], tags[6:9], tags[9:]
+    if head_lane == 1:
+        # Put the first memory response at the head instead of the high product.
+        mem, mul, alu = [tags[0], *tags[10:]], tags[1:7], tags[7:10]
     expected = {t: p[4] for t, p in zip(mul, products, strict=True)}
     expected.update(zip(alu, (12, 23, 14), strict=True))
     expected.update({t: 0x100 + t for t in mem})
@@ -9568,6 +9574,9 @@ async def test_mixed_products_with_both_integer_adapters_blocked(dut: Any) -> No
     observed_full = False
     blocked = False
     mem_sent = 0
+    retired = 0
+    if head_lane is not None:
+        iface.set_commit_hold(False)
     for cycle in range(30):
         if cycle < len(mul):
             name, _, a, b, _ = products[cycle]
@@ -9615,13 +9624,38 @@ async def test_mixed_products_with_both_integer_adapters_blocked(dut: Any) -> No
                 assert lane.tag not in seen and not lane.exception
                 assert lane.value == expected[lane.tag], (cycle, lane, expected)
                 seen.add(lane.tag)
+        if head_lane is not None:
+            packets = [
+                unpack_cdb_broadcast(int(signal.value))
+                for signal in (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified)
+            ]
+            matches = [
+                lane
+                for lane, packet in enumerate(packets)
+                if packet.valid
+                and not packet.exception
+                and retired < len(tags)
+                and packet.tag == tags[retired]
+            ]
+            assert bool(dut.u_rob.head_successful_cdb.value) == bool(matches)
+            commit = iface.read_commit()
+            if not retired:
+                assert commit["valid"] == bool(matches)
+                if matches:
+                    assert matches == [head_lane]
+            if commit["valid"]:
+                tag = tags[retired]
+                assert (commit["tag"], commit["value"]) == (tag, expected[tag])
+                retired += 1
         await iface.step()
         iface.clear_rs_dispatch()
         iface.clear_all_fu_completes()
     assert issued == set(mul) and seen == set(tags)
     assert blocked and observed_full, (blocked, observed_full)
+    if head_lane is not None:
+        assert retired == len(tags)
     iface.set_commit_hold(False)
-    for tag in tags:
+    for tag in tags[retired:]:
         commit = await wait_for_commit(iface)
         assert (commit["tag"], commit["value"]) == (tag, expected[tag])
     assert iface.rob_empty
