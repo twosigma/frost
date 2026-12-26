@@ -64,15 +64,16 @@ module vec_csr_pending_formal (
   logic ready, busy, flags_out_valid, done, done_id;
   logic [4:0] flags_out;
   logic overlap_seen_q;
-  // Reference case table for the unchanged FP instruction encodings.
+  // Reference case table for the FP instruction encodings (including BF16 when enabled).
   function automatic logic reference_fp_ok(input logic [31:0] insn);
     logic [5:0] f6;
-    logic vf, vv, vm;
+    logic vf, vv, vm, op_v;
     logic [4:0] sub;
     f6 = insn[31:26];
     vf = insn[14:12] == 5;
     vv = insn[14:12] == 1;
     vm = insn[25];
+    op_v = insn[6:0] == riscv_pkg::OPC_OP_V;
     sub = insn[19:15];
     reference_fp_ok = 1'b0;
     if (vf || vv) begin
@@ -89,8 +90,12 @@ module vec_csr_pending_formal (
         reference_fp_ok = vv && (sub == 0 || sub == 1 || sub == 2 || sub == 3 || sub == 6 ||
             sub == 7 || sub == 8 || sub == 9 || sub == 10 || sub == 11 || sub == 12 ||
             sub == 14 || sub == 15 || sub == 16 || sub == 17 || sub == 18 || sub == 19 ||
-            sub == 20 || sub == 21 || sub == 22 || sub == 23);
+            sub == 20 || sub == 21 || sub == 22 || sub == 23 ||
+            (op_v && riscv_pkg::VectorZvfbfmin && (sub == 13 || sub == 29)));
         6'h13: reference_fp_ok = vv && (sub == 0 || sub == 4 || sub == 5 || sub == 16);
+        6'h3b:
+        reference_fp_ok = op_v && riscv_pkg::Zfbfmin && riscv_pkg::VectorZvfbfmin &&
+            riscv_pkg::VectorZvfbfwma;
         default: ;
       endcase
     end
