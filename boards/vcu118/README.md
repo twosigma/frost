@@ -164,6 +164,20 @@ interface. The sequencer drives MDIO during the startup writes and releases
 it during read turnaround. After startup it polls the PHY's receive-error
 counter and clears it after each acknowledged read.
 
+For both the 10G (`nic_mac`) and 1G (`nic_1g_mac`) MACs, `constr/vcu118.xdc`
+bounds the two TX reset assertion branches independently (`core_clk` to
+`sync_*/chain_q_reg*/PRE` with `3.0 ns -datapath_only`, then `1.0 ns`
+non-datapath-only bounds on `sync_req -> req_sample_q_reg[0]/D`,
+`sync_core -> core_hold_q_reg*/PRE`, and `core_hold_q_reg[2] ->
+core_sample_q_reg[0]/D` so TX-domain hold and removal checks stay active) and
+confines `set_false_path` to `u_rx_reset` presets. On the 1G interface,
+`vcu118_eth1g.sv` registers `clk_ok_q` on `i_clk_div4` (driving `o_tx_clk_ok`,
+`o_rx_clk_ok`, and `o_phy_status[PhyStatusBitGtResetDone]`), and
+`constr/vcu118_cdc.tcl` verifies `div4` launches and rejects PCS launches into
+those synchronizer pins; legacy `-from $pcs_clk` selectors over `u_clk_ok_sync`
+and `u_phy_status_sync[0][1]` in `constr/vcu118.xdc` remain preserved until
+post-implementation endpoint review confirms safe narrowing.
+
 ## Memory and reset
 
 The board has two physical 80-bit DDR4 interfaces. This target uses one

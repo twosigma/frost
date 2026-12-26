@@ -53,9 +53,10 @@ fpga_build: Any = _load_fpga_build()
 
 @pytest.fixture(autouse=True)
 def default_fp_switches(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start each test without the caller's floating-point build switches."""
+    """Start each test without the caller's floating-point or GTY build switches."""
     for name in fpga_build.FP_SWITCHES:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv(fpga_build.GTY_RX_EQ_ENV, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -205,11 +206,12 @@ def _record_stage(work: Path, stage: str) -> None:
     (work / fpga_build.X3_NETLIST_CONFIG_NAME).write_text(
         json.dumps(
             {
-                "schema": "x3_netlist_config_v5",
+                "schema": fpga_build.X3_NETLIST_SCHEMA,
                 "cpu_base_clock_hz": 322265625,
                 "cpu_clock_div": 1,
                 "ddr_capacity_log2_bytes": 30,
                 "fp_switches": fpga_build.FP_SWITCHES,
+                "gty_rx_eq": fpga_build.GTY_RX_EQ_DEFAULT,
             }
         )
     )
@@ -5401,11 +5403,12 @@ def _sweep_input(script_dir: Path, step: str) -> Path:
     (work_dir / fpga_build.X3_NETLIST_CONFIG_NAME).write_text(
         json.dumps(
             {
-                "schema": "x3_netlist_config_v5",
+                "schema": fpga_build.X3_NETLIST_SCHEMA,
                 "cpu_base_clock_hz": 322265625,
                 "cpu_clock_div": 1,
                 "ddr_capacity_log2_bytes": 30,
                 "fp_switches": fpga_build.FP_SWITCHES,
+                "gty_rx_eq": fpga_build.GTY_RX_EQ_DEFAULT,
             }
         )
     )
@@ -6503,6 +6506,18 @@ def test_new_placement_gate_cannot_requalify_the_previous_physopt(
     """A new placement's gate cannot requalify a phys-opt checkpoint of the old one."""
     work = tmp_path / "x3/work"
     work.mkdir(parents=True)
+    (work / fpga_build.X3_NETLIST_CONFIG_NAME).write_text(
+        json.dumps(
+            {
+                "schema": fpga_build.X3_NETLIST_SCHEMA,
+                "cpu_base_clock_hz": 322265625,
+                "cpu_clock_div": 1,
+                "ddr_capacity_log2_bytes": 30,
+                "fp_switches": fpga_build.FP_SWITCHES,
+                "gty_rx_eq": fpga_build.GTY_RX_EQ_DEFAULT,
+            }
+        )
+    )
     monkeypatch.setenv("FROST_CPU_CLK_DIV", "2")
     (work / "post_place.dcp").write_bytes(b"161 MHz placement")
     _write_place_gate(work)
@@ -7590,10 +7605,11 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     fpga_build.copy_results_to_main_work(source, dest, "post_synth.dcp", "post_synth")
     stamp = dest / fpga_build.X3_NETLIST_CONFIG_NAME
     assert json.loads(stamp.read_text()) == {
-        "schema": "x3_netlist_config_v5",
+        "schema": fpga_build.X3_NETLIST_SCHEMA,
         "perf_counters": int(perf_counters),
         "vector": True,
         "fp_switches": fpga_build.FP_SWITCHES,
+        "gty_rx_eq": fpga_build.GTY_RX_EQ_DEFAULT,
         "debug_ila": False,
         "normal_fetch_lines": normal_fetch_lines,
         "cpu_base_clock_hz": 322265625,
@@ -8095,9 +8111,7 @@ def test_snapshot_rejects_incompatible_settings(
         fpga_build.main()
     captured = capsys.readouterr()
     assert diagnostic in captured.out + captured.err
-    assert (fork / "work" / fpga_build.X3_NETLIST_CONFIG_NAME).read_bytes() == (
-        source / fpga_build.X3_NETLIST_CONFIG_NAME
-    ).read_bytes()
+    assert not fork.exists()
 
 
 def test_snapshot_reports_malformed_saved_config(
@@ -8197,6 +8211,7 @@ def test_single_core_performance_flag_is_not_an_option(
     "overrides, publish",
     [
         ({}, True),
+        ({"schema": "x3_netlist_config_v5"}, False),
         ({"schema": "x3_netlist_config_v4"}, False),
         ({"schema": "x3_netlist_config_v2", "single_core_performance": 0}, False),
         ({"schema": "x3_netlist_config_v2", "single_core_performance": 1}, False),
@@ -8208,6 +8223,8 @@ def test_single_core_performance_flag_is_not_an_option(
         ({"vector": False}, False),
         ({"fp_switches": {**fpga_build.FP_SWITCHES, "FROST_ZFBFMIN": 0}}, False),
         ({"fp_switches": None}, False),
+        ({"gty_rx_eq": "DFE"}, False),
+        ({"gty_rx_eq": None}, False),
         ({"schema": "x3_netlist_config_v1"}, False),
         (None, False),
     ],
@@ -8226,11 +8243,12 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
     work = _sweep_input(tmp_path, "place")
     if overrides is not None:
         config = {
-            "schema": "x3_netlist_config_v5",
+            "schema": fpga_build.X3_NETLIST_SCHEMA,
             "cpu_base_clock_hz": 322265625,
             "cpu_clock_div": 1,
             "ddr_capacity_log2_bytes": 30,
             "fp_switches": fpga_build.FP_SWITCHES,
+            "gty_rx_eq": fpga_build.GTY_RX_EQ_DEFAULT,
             **overrides,
         }
         (work / fpga_build.X3_NETLIST_CONFIG_NAME).write_text(json.dumps(config))
@@ -8275,6 +8293,7 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
             "ddr_capacity_log2_bytes",
             "vector",
             "fp_switches",
+            "gty_rx_eq",
         )
     )
     if not incompatible_configuration:

@@ -598,9 +598,10 @@ Recheck the remaining control paths as the design changes.
   invalidations.
 - Recheck the UART status readback and the walker's MMIO classification
   on the integrated build.
-- Enable `MEMORY_LINK_STAGES=1` in the X3 top only if needed to meet the
-  target clock. Check the L2 hit and miss cost and repeat the linked
-  protocol and performance checks.
+- Enable `MEMORY_LINK_STAGES=1` in the X3 top (`boards/x3/x3_frost.sv`) and
+  extend `fpga/build/build.py`'s currently VCU118-only `--memory-link-stages`
+  switch only if needed to meet the target clock. Check the L2 hit and miss
+  cost and repeat the linked protocol and performance checks.
 
 ## SMP
 

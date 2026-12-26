@@ -34,9 +34,10 @@ netlist checkpoint is rejected unless its capacity is recorded and matches
 the board; restart at synthesis after changing the DDR map.
 
 The cache hierarchy uses one coherent hart and an S/M home.
-`netlist_config.json` uses schema `x3_netlist_config_v5`. Checkpoint reuse
-requires this schema and matching CPU clock divider and DDR capacity settings,
-and the same [vector and floating-point switches](#vector-and-floating-point-switches).
+`netlist_config.json` uses schema `x3_netlist_config_v6`. Checkpoint reuse
+requires this schema and matching CPU clock divider, DDR capacity, GTY RX
+equalization (`FROST_GTY_RX_EQ` / `--gty-rx-eq`), and
+[vector and floating-point switches](#vector-and-floating-point-switches).
 
 ## Programming the FPGA
 
@@ -265,12 +266,17 @@ or its default, and stops if the Vivado fileset already holds another
 definition. The checkpoint therefore records the values synthesis compiled.
 
 The synthesized checkpoint records every value, in `netlist_config.json` on
-X3 and `vcu118_netlist_config.json` on VCU118. A resume must set the same
-values at every step, up to the final image. If one differs, `build.py` names it
-with both values and stops before it starts Vivado or moves the current image. A
-checkpoint that does not record the switches needs a new synthesis. An X3 build
-with a non-default value does not refresh the utilization table in the top-level
-README.
+X3 (`x3_netlist_config_v6`) and `vcu118_netlist_config.json` on VCU118
+(`vcu118_netlist_config_v2`). Both schemas also record the resolved NIC GTY
+receive equalizer (`gty_rx_eq`: `LPM` by default, including unset or empty
+`FROST_GTY_RX_EQ`, or `DFE`, case-sensitive; `--gty-rx-eq` is also accepted and
+must agree with `FROST_GTY_RX_EQ` if both are set). A resume, fork
+(`--snapshot-physopt-from`), sweep, report promotion, or FPGA image handoff must
+match the checkpoint's switches and `gty_rx_eq` before opening or copying the
+checkpoint or launching Vivado. Older checkpoints without a recorded `gty_rx_eq`
+are treated as unknown and require a new synthesis. An X3 build with a
+non-default switch or `FROST_GTY_RX_EQ=DFE` does not refresh the utilization
+table in the top-level README.
 
 ## Cluster memory links
 
@@ -799,7 +805,7 @@ final endpoint passes.
 | `FROST_PLACE_CELL_BLOAT` | unset | Use `LOW`, `MEDIUM`, or `HIGH` cell bloat for every grid candidate, or empty for none. Setting this or the next variable selects the grid only and drops the automatic `LOW` variants |
 | `FROST_PLACE_CELL_BLOAT_CELLS` | `*u_tomasulo/u_int_rs` | Cell name patterns to bloat |
 | `FROST_PHYSOPT_SETUP_UNCERTAINTY` | 0.5 ns after placement, 0 after routing | X3 only. Adds setup uncertainty to paths from the CPU clock to itself during each phys_opt step. |
-| `FROST_GTY_RX_EQ` | `LPM` | NIC transceiver receive equalizer (`LPM` or `DFE`) |
+| `FROST_GTY_RX_EQ` | `LPM` | NIC transceiver receive equalizer (`LPM` or `DFE`, case-sensitive; unset or empty selects `LPM`). Persisted in netlist metadata and enforced on resume, fork, sweep, report promotion, and FPGA image handoff (also selectable via `--gty-rx-eq`). |
 
 Promoted reports and checkpoints always use zero added uncertainty. Only
 full-rate reference X3 builds in the default directory update the utilization

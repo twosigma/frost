@@ -597,6 +597,17 @@ uses separate minimum and maximum delays from the falling edge of
 The external controller must meet this window at the interface.
 Power-on reset has its own synchronized release.
 
+**NIC MAC asynchronous reset pins (`constraint.sdc`).** `asic/constraint.sdc`
+enumerates eight MAC asynchronous reset pins (`u_tx_reset` and `u_rx_reset`,
+each with two-stage `sync_core` and `sync_req`) and applies `set_false_path -to`
+to all eight. Because the four `u_tx_reset` preset pins are cut rather than
+bounded, the ASIC flow currently leaves TX reset assertion delay untimed and
+unqualified; closing TX isolation in ASIC signoff requires an approved
+`set_max_delay` bound (or an independently justified reset-width and
+clock-relationship argument) followed by post-implementation physical review of
+exception precedence, actual launch/capture clocks, endpoint cardinalities,
+setup, hold, recovery, and removal.
+
 For the other ports the flow assumes the same nominal external delay for
 minimum and maximum timing, one fifth of their clock period. It times
 the program-loading port on `core_clk_div4`, the raw transceiver data on the
