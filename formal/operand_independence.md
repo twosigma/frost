@@ -145,7 +145,7 @@ functional tests.
 | --- | --- |
 | VANDN.{VV,VX}; VBREV.V, VBREV8.V, VREV8.V, VCLZ.V, VCTZ.V, VCPOP.V; VROL.{VV,VX}, VROR.{VV,VX,VI} | `zvkt_lane`, `zvkt_group` |
 | VWSLL.{VV,VX,VI} | `zvkt_lane`, `zvkt_group` |
-| VCLMUL.{VV,VX}, VCLMULH.{VV,VX} | `zvkt_exec:crypto*` with the real carry-less lane |
+| VCLMUL.{VV,VX}, VCLMULH.{VV,VX} | `zvkt_exec:crypto*` with the real shared dual carry-less lanes (`u_ll` and `u_mid`) |
 | VADD.{VV,VX,VI}, VSUB.{VV,VX}, VRSUB.{VX,VI}; VWADD/U and VWSUB/U in .VV/.VX/.WV/.WX forms | `zvkt_lane`, `zvkt_group` |
 | VADC, VMADC, VSBC, VMSBC in their supported vector/scalar/immediate carry forms | `int*`, with independent carry mask data |
 | VMSEQ, VMSNE, VMSLT/U, VMSLE/U, VMSGT/U in their supported vector/scalar/immediate forms | `zvkt_lane`, `zvkt_group` |

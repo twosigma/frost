@@ -14,7 +14,7 @@
  *    limitations under the License.
  */
 
-// GHASH and raw carry-less multiply share LL. The two independent owner
+// GHASH and raw carry-less multiply share LL and MID. The two independent owner
 // pipes track prep (when REG_INPUT=1) and all three product registers,
 // including bubbles. When REG_INPUT=0, the caller supplies registered inputs
 // directly into the carry-less multiplier input registers (four stages total).
@@ -24,7 +24,7 @@ module vec_ghash_shared #(
     input  logic         i_clk,
     input  logic         i_rst,
     input  logic         i_valid,
-    input  logic         i_gmul,         // vgmul.vv (no X); vghsh.vv otherwise
+    input  logic         i_gmul,          // vgmul.vv (no X); vghsh.vv otherwise
     input  logic [127:0] i_vd,
     input  logic [127:0] i_vs2,
     input  logic [127:0] i_vs1,
@@ -32,8 +32,11 @@ module vec_ghash_shared #(
     i_high,
     input  logic [ 63:0] i_a,
     i_b,
+    input  logic         i_c1_en = 1'b0,
+    input  logic [ 63:0] i_a1 = '0,
+    input  logic [ 63:0] i_b1 = '0,
     output logic         o_carry_valid,
-    output logic [ 63:0] o_carry,
+    output logic [127:0] o_carry,
     output logic         o_valid,
     output logic [127:0] o_result
 );
@@ -47,7 +50,7 @@ module vec_ghash_shared #(
   // or folded into the multiplier input registers when REG_INPUT=0).
   localparam int unsigned ValidW = REG_INPUT ? 4 : 3;
   logic [ValidW-1:0] g_valid_q, c_valid_q;
-  logic s0_g_valid, s0_c_valid, s0_high;
+  logic s0_g_valid, s0_c_valid, s0_c1_en, s0_high;
   logic [127:0] gh_s, gh_h;
   logic [127:0] s0_s, s0_h;
   logic [63:0] mid_a, mid_b, hh_a, hh_b;
@@ -58,14 +61,15 @@ module vec_ghash_shared #(
     always_ff @(posedge i_clk) begin
       g_valid_q <= i_rst ? '0 : {g_valid_q[2:0], i_valid};
       c_valid_q <= i_rst ? '0 : {c_valid_q[2:0], i_carry};
-      s0_s <= i_carry ? 128'(i_a) : gh_s;
-      s0_h <= i_carry ? 128'(i_b) : gh_h;
+      s0_s <= i_carry ? {i_a1, i_a} : gh_s;
+      s0_h <= i_carry ? {i_b1, i_b} : gh_h;
       s0_high <= i_high;
+      s0_c1_en <= i_c1_en;
     end
     assign s0_g_valid = g_valid_q[0];
     assign s0_c_valid = c_valid_q[0];
-    assign mid_a = s0_s[63:0] ^ s0_s[127:64];
-    assign mid_b = s0_h[63:0] ^ s0_h[127:64];
+    assign mid_a = s0_c_valid ? s0_s[127:64] : (s0_s[63:0] ^ s0_s[127:64]);
+    assign mid_b = s0_c_valid ? s0_h[127:64] : (s0_h[63:0] ^ s0_h[127:64]);
     assign hh_a = s0_s[127:64];
     assign hh_b = s0_h[127:64];
   end else begin : g_direct_input
@@ -83,16 +87,16 @@ module vec_ghash_shared #(
     assign s0_high = i_high;
     assign s0_g_valid = i_valid;
     assign s0_c_valid = i_carry;
-    // u_mid and u_hh serve GHASH/GMUL only, keeping the carry mux off their
-    // Karatsuba XOR path into the multiplier input flops.
-    assign mid_a = gh_s[63:0] ^ gh_s[127:64];
-    assign mid_b = gh_h[63:0] ^ gh_h[127:64];
+    assign s0_c1_en = i_c1_en;
+    // u_mid shares carry lane 1 with GHASH Karatsuba; u_hh serves GHASH/GMUL only.
+    assign mid_a = i_carry ? i_a1 : (gh_s[63:0] ^ gh_s[127:64]);
+    assign mid_b = i_carry ? i_b1 : (gh_h[63:0] ^ gh_h[127:64]);
     assign hh_a = gh_s[127:64];
     assign hh_b = gh_h[127:64];
   end
 
   logic [127:0] p_ll, p_mid, p_hh;
-  logic [63:0] selected;
+  logic [63:0] selected, selected1;
   vec_clmul_lane u_ll (
       .i_clk,
       .i_rst,
@@ -107,12 +111,12 @@ module vec_ghash_shared #(
   vec_clmul_lane u_mid (
       .i_clk,
       .i_rst,
-      .i_valid(s0_g_valid),
-      .i_high(1'b0),
+      .i_valid(s0_g_valid || (s0_c_valid && s0_c1_en)),
+      .i_high(s0_high),
       .i_a(mid_a),
       .i_b(mid_b),
       .o_valid(),
-      .o_result(),
+      .o_result(selected1),
       .o_product(p_mid)
   );
   vec_clmul_lane u_hh (
@@ -145,7 +149,7 @@ module vec_ghash_shared #(
     always_ff @(posedge i_clk) begin
       o_valid <= !i_rst && g_valid_q[3];
       o_carry_valid <= !i_rst && c_valid_q[3];
-      o_carry <= selected;
+      o_carry <= {selected1, selected};
       o_result <= brev8(folded[127:0]);
     end
   end else begin : g_direct_output
@@ -157,7 +161,7 @@ module vec_ghash_shared #(
         o_valid <= g_valid_q[2];
         o_carry_valid <= c_valid_q[2];
       end
-      o_carry  <= selected;
+      o_carry  <= {selected1, selected};
       o_result <= brev8(folded[127:0]);
     end
   end

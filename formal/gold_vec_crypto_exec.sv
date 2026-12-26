@@ -14,9 +14,9 @@
  *    limitations under the License.
  */
 
-// Committed crypto stream. One address per group (per element for Zvbc),
-// one registered slice into the cores and one common, ordered write port.
-// The VIQ qualifies replacement on the last address or during drain. See
+// Committed crypto stream. One address per group (per aligned 64-bit pair
+// for Zvbc), one registered slice into the cores and one common, ordered write
+// port. The VIQ qualifies replacement on the last address or during drain. See
 // vec_unit for the matching layout and minimum RAW separation checks.
 module gold_vec_crypto_exec #(
     parameter int unsigned VLEN = 256,
@@ -55,14 +55,16 @@ module gold_vec_crypto_exec #(
   logic [1:0] sew_q;
   logic [15:0] idx_q, last_idx_q;
   logic [63:0] scalar_q;
-  logic first_q, pause_q, final_q;
+  logic first_q, pause_q, final_q, vstart_odd_q, vl_odd_q;
   logic [4:0] offset;
   logic carry, split;
-  logic [15:0] last_idx, next_idx;
+  logic [15:0] vl_m1, start_idx, last_idx, next_idx;
   assign carry = i_insn[6:0] == 7'h57;
   assign split = VLEN == 128 && !carry && i_sew == 3;
   assign offset = 5'(i_vstart >> (i_sew == 3 ? LaneBits : LaneBits + 1));
-  assign last_idx = i_vl - (carry ? 16'd1 : split ? 16'd2 : 16'd4);
+  assign vl_m1 = i_vl - 16'd1;
+  assign start_idx = carry ? {i_vstart[15:1], 1'b0} : i_vstart;
+  assign last_idx = carry ? {vl_m1[15:1], 1'b0} : (i_vl - (split ? 16'd2 : 16'd4));
   logic [Drain+1:0] last_q;
   logic clmul, scalar_key, sha, ghash, split_group;
   logic [5:0] f6;
@@ -80,10 +82,10 @@ module gold_vec_crypto_exec #(
   assign split_group = VLEN == 128 && !clmul && sew_q == 3;
   assign word_q = split_group ? idx_q[1:0] : 2'd0;
   assign lane = sew_q == 3 ? idx_q[LaneBits-1:0] : idx_q[LaneBits:1];
-  assign next_reg = clmul ? &lane : (int'(lane) + (sew_q == 3 ? 4 : 2) >= VLEN / 64);
+  assign next_reg = int'(lane) + ((!clmul && sew_q == 3) ? 4 : 2) >= VLEN / 64;
   assign o_raddr = raddr_q;
   assign read_fire = state == READ && !pause_q;
-  assign next_idx = idx_q + (clmul ? 16'd1 : split_group ? 16'd2 : 16'd4);
+  assign next_idx = idx_q + ((clmul || split_group) ? 16'd2 : 16'd4);
   assign last_read = read_fire && final_q;
   assign o_final_read = last_read;
   assign o_stream_ready = VRF_REG_DATA &&
@@ -115,9 +117,11 @@ module gold_vec_crypto_exec #(
     if (accept) begin
       insn_q <= i_insn;
       sew_q <= i_sew;
-      idx_q <= i_vstart;
+      idx_q <= start_idx;
       last_idx_q <= last_idx;
-      final_q <= i_vstart == last_idx;
+      final_q <= start_idx == last_idx;
+      vstart_odd_q <= i_vstart[0];
+      vl_odd_q <= i_vl[0];
       scalar_q <= i_scalar;
       first_q <= 1'b1;
       pause_q <= 1'b0;
@@ -163,7 +167,7 @@ module gold_vec_crypto_exec #(
   } dest_t;
   typedef struct packed {
     dest_t dest;
-    logic first, high_half, key, masked;
+    logic first, high_half, key, masked, in_range0, in_range1;
     logic [LaneBits+2:0] index;
     logic [3:0] rnd;
     logic ghash, gmul, sha, high, vx;
@@ -183,7 +187,8 @@ module gold_vec_crypto_exec #(
   assign penultimate = tag_q[3];
   assign retiring = tag_q[4];
   logic write_valid_q;
-  logic [4:0] active_q;
+  logic [1:0] write_active_q;
+  logic [4:0][1:0] active_q;
   logic [2:0] aes_pipe_q;
   logic aes_valid_q;
   logic [127:0] ar, aes_q;
@@ -191,8 +196,9 @@ module gold_vec_crypto_exec #(
   logic [4:0] split_addr_q, split_delay_addr_q;
   logic [255:0] a_q, b_q, d_q;
   logic [127:0] key_q;
-  logic [VLEN/8-1:0] mask_q;
-  logic launch, aes_launch, active;
+  logic [VLEN/8-1:0] mask_q, cur_mask;
+  logic launch, aes_launch;
+  logic [1:0] active;
   assign split_high = VLEN == 128 && split_q[1];
 
   always_comb begin
@@ -205,6 +211,8 @@ module gold_vec_crypto_exec #(
     request.high_half = word_q[1];
     request.key = scalar_key;
     request.masked = clmul && !insn_q[25];
+    request.in_range0 = !clmul || !(first_q && vstart_odd_q);
+    request.in_range1 = !clmul || !(final_q && vl_odd_q);
     request.index = idx_q[LaneBits+2:0];
     request.rnd = vs1[3:0];
     request.ghash = ghash;
@@ -216,10 +224,13 @@ module gold_vec_crypto_exec #(
     request.sha_op = sha_op;
   end
   assign extract = VRF_REG_DATA ? read1_q : read0_q;
-  // A masked-off element consumes the same launch slot. Only the write
-  // strobe changes. The first VRF response supplies the entire mask.
-  assign active = !extract.masked || (extract.first ?
-      i_rdata[3][int'(extract.index)] : mask_q[extract.index]);
+  // A masked-off or out-of-range carry element consumes the same launch slot.
+  // Only the per-lane write strobe changes. The first VRF response supplies the mask.
+  assign cur_mask = extract.first ? i_rdata[3][VLEN/8-1:0] : mask_q;
+  assign active[0] = extract.in_range0 &&
+      (!extract.masked || cur_mask[{extract.index[LaneBits+2:1], 1'b0}]);
+  assign active[1] = extract.in_range1 &&
+      (!extract.masked || cur_mask[{extract.index[LaneBits+2:1], 1'b1}]);
   assign launch = read_valid_q[ReadStages-1] && (!extract.dest.split || extract.high_half);
   assign aes_launch = launch && !extract.dest.carry && !extract.sha && !extract.ghash;
   always_ff @(posedge i_clk) begin
@@ -238,6 +249,7 @@ module gold_vec_crypto_exec #(
   // The registered VRF returns pre-write data. Compare addresses on the
   // read edge against pending writes and AES stage-3/4 outputs.
   logic [2:0][4:0] bypass, bypass_q[ReadStages];
+  logic [2:0][2:0] bypass_hi, bypass_hi_q[ReadStages];
   logic [BypW-1:0] prev_q, older_q;
   logic [2:0][BypW-1:0] byp_data;
   logic [2:0][127:0] group_data, low_q;
@@ -247,30 +259,44 @@ module gold_vec_crypto_exec #(
   assign ret_addr = retiring.split ? (retiring.addr - 5'd1) : retiring.addr;
   always_comb begin
     for (int p = 0; p < 3; p++) begin
-      bypass[p][0] = write_valid_q && write_q.addr == raddr_q[p] &&
+      bypass[p][0] = write_active_q[0] && write_q.addr == raddr_q[p] &&
           (write_q.split || write_q.lane == lane);
-      bypass[p][1] = (valid_q[4] && active_q[4] && ret_addr == raddr_q[p] &&
+      bypass[p][1] = (valid_q[4] && active_q[4][0] && ret_addr == raddr_q[p] &&
           (retiring.split || retiring.lane == lane)) ||
           (split_high && split_delay_addr_q == raddr_q[p]);
-      bypass[p][2] = (valid_q[3] && active_q[3] && pen_addr == raddr_q[p] &&
+      bypass[p][2] = (valid_q[3] && active_q[3][0] && pen_addr == raddr_q[p] &&
           (penultimate.split || penultimate.lane == lane)) ||
           (VLEN == 128 && split_q[0] && split_addr_q == raddr_q[p]);
-      bypass[p][3] = valid_q[2] && active_q[2] && aes_pipe_q[2] && !clmul && sew_q == 2'd2 &&
+      bypass[p][3] = valid_q[2] && active_q[2][0] && aes_pipe_q[2] && !clmul && sew_q == 2'd2 &&
           aes_s5_tag.addr == raddr_q[p] && aes_s5_tag.lane == lane;
-      bypass[p][4] = valid_q[1] && active_q[1] && aes_pipe_q[1] && !clmul && sew_q == 2'd2 &&
+      bypass[p][4] = valid_q[1] && active_q[1][0] && aes_pipe_q[1] && !clmul && sew_q == 2'd2 &&
           aes_s4_tag.addr == raddr_q[p] && aes_s4_tag.lane == lane;
-      if (extract.dest.carry) byp_data[p] = BypW'(i_rdata[p][64*extract.dest.lane+:64]);
-      else if (extract.dest.wide && VLEN > 128)
+      bypass_hi[p][0] = clmul && write_active_q[1] && write_q.addr == raddr_q[p] &&
+          (write_q.split || write_q.lane == lane);
+      bypass_hi[p][1] = clmul && valid_q[4] && active_q[4][1] && ret_addr == raddr_q[p] &&
+          (retiring.split || retiring.lane == lane);
+      bypass_hi[p][2] = clmul && valid_q[3] && active_q[3][1] && pen_addr == raddr_q[p] &&
+          (penultimate.split || penultimate.lane == lane);
+      if (extract.dest.wide && VLEN > 128)
         byp_data[p] = BypW'(i_rdata[p] >> (256 * (int'(extract.dest.lane) >> 2)));
       else byp_data[p] = BypW'(i_rdata[p][128*(int'(extract.dest.lane)>>1)+:128]);
       if (VRF_REG_DATA) begin
         // Priority oldest -> youngest so AES chains and WAW-exempted
         // carry/vaeskf1 followed by RAW select the youngest matching producer.
-        if (bypass_q[ReadStages-1][p][0]) byp_data[p] = older_q;
-        if (bypass_q[ReadStages-1][p][1]) byp_data[p] = prev_q;
-        if (bypass_q[ReadStages-1][p][2]) byp_data[p] = BypW'(o_wdata);
-        if (bypass_q[ReadStages-1][p][3]) byp_data[p] = BypW'(aes_q);
-        if (bypass_q[ReadStages-1][p][4]) byp_data[p] = BypW'(ar);
+        if (extract.dest.carry) begin
+          if (bypass_q[ReadStages-1][p][0]) byp_data[p][63:0] = older_q[63:0];
+          if (bypass_q[ReadStages-1][p][1]) byp_data[p][63:0] = prev_q[63:0];
+          if (bypass_q[ReadStages-1][p][2]) byp_data[p][63:0] = o_wdata[63:0];
+          if (bypass_hi_q[ReadStages-1][p][0]) byp_data[p][127:64] = older_q[127:64];
+          if (bypass_hi_q[ReadStages-1][p][1]) byp_data[p][127:64] = prev_q[127:64];
+          if (bypass_hi_q[ReadStages-1][p][2]) byp_data[p][127:64] = o_wdata[127:64];
+        end else begin
+          if (bypass_q[ReadStages-1][p][0]) byp_data[p] = older_q;
+          if (bypass_q[ReadStages-1][p][1]) byp_data[p] = prev_q;
+          if (bypass_q[ReadStages-1][p][2]) byp_data[p] = BypW'(o_wdata);
+          if (bypass_q[ReadStages-1][p][3]) byp_data[p] = BypW'(aes_q);
+          if (bypass_q[ReadStages-1][p][4]) byp_data[p] = BypW'(ar);
+        end
       end
       group_data[p] = byp_data[p][127:0];
     end
@@ -282,9 +308,11 @@ module gold_vec_crypto_exec #(
     read1_q <= read0_q;
     scalar_pipe_q[0] <= scalar_q;
     bypass_q[0] <= bypass;
+    bypass_hi_q[0] <= bypass_hi;
     for (int i = 1; i < ReadStages; i++) begin
       scalar_pipe_q[i] <= scalar_pipe_q[i-1];
       bypass_q[i] <= bypass_q[i-1];
+      bypass_hi_q[i] <= bypass_hi_q[i-1];
     end
     prev_q  <= BypW'(o_wdata);
     older_q <= prev_q;
@@ -295,8 +323,8 @@ module gold_vec_crypto_exec #(
     if (read_valid_q[ReadStages-1] && !extract.high_half) low_q <= group_data;
     op_q <= extract;
     if (extract.dest.carry) begin
-      a_q <= 256'(byp_data[0][63:0]);
-      b_q <= 256'(extract.vx ? scalar_pipe_q[ReadStages-1] : byp_data[1][63:0]);
+      a_q <= {128'b0, byp_data[0][127:0]};
+      b_q <= {128'b0, extract.vx ? {2{scalar_pipe_q[ReadStages-1]}} : byp_data[1][127:0]};
       d_q <= '0;
     end else if (extract.dest.wide) begin
       if (VLEN == 128) begin
@@ -319,7 +347,7 @@ module gold_vec_crypto_exec #(
   logic av, sv, gv, cv;
   logic [127:0] gr;
   logic [255:0] sr;
-  logic [ 63:0] cr;
+  logic [63:0] cr, cr1;
   gold_vec_aes_group u_aes (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -369,11 +397,22 @@ module gold_vec_crypto_exec #(
       .o_result(cr),
       .o_product()
   );
+  gold_vec_clmul_lane u_clmul1 (
+      .i_clk(i_clk),
+      .i_rst(i_rst),
+      .i_valid(valid_q[0] && op_q.dest.carry && op_q.in_range1),
+      .i_high(op_q.high),
+      .i_a(a_q[127:64]),
+      .i_b(b_q[127:64]),
+      .o_valid(),
+      .o_result(cr1),
+      .o_product()
+  );
 
   // Equalize carry and stage-3 AES with SHA and GHASH (four stages).
   // The result mux and byte selection end at the write register.
   logic [127:0] split_data_q, split_delay_q;
-  logic [63:0] carry_q;
+  logic [127:0] carry_q;
   logic carry_valid_q;
   logic [255:0] result;
   assign result = sv ? sr : gv ? 256'(gr) : aes_valid_q ? 256'(aes_q) : 256'(carry_q);
@@ -385,16 +424,18 @@ module gold_vec_crypto_exec #(
       carry_valid_q <= 1'b0;
       split_q <= '0;
       write_valid_q <= 1'b0;
+      write_active_q <= 2'b00;
     end else begin
       aes_valid_q <= av;
       carry_valid_q <= cv;
       split_q <= {split_q[0], valid_q[4] && retiring.split};
-      write_valid_q <= (valid_q[4] && active_q[4]) || split_high;
+      write_valid_q <= (valid_q[4] && (|active_q[4])) || split_high;
+      write_active_q <= ({2{valid_q[4]}} & active_q[4]) | {2{split_high}};
     end
   end
   always_ff @(posedge i_clk) begin
     aes_q <= ar;
-    carry_q <= cr;
+    carry_q <= {cr1, cr};
     active_q <= {active_q[3:0], active};
     split_data_q <= sr[255:128];
     split_delay_q <= split_data_q;
@@ -412,8 +453,8 @@ module gold_vec_crypto_exec #(
         o_wdata[64*k+:64] <= split_delay_q[64*(k%2)+:64];
         o_wbe[8*k+:8] <= '1;
       end else if (retiring.carry) begin
-        o_wdata[64*k+:64] <= result[63:0];
-        o_wbe[8*k+:8] <= {8{int'(retiring.lane) == k}};
+        o_wdata[64*k+:64] <= result[64*(k%2)+:64];
+        o_wbe[8*k+:8] <= {8{((int'(retiring.lane) >> 1) == k / 2) && active_q[4][k%2]}};
       end else if (retiring.wide) begin
         o_wdata[64*k+:64] <= result[64*(k%4)+:64];
         o_wbe[8*k+:8] <= {8{(int'(retiring.lane) >> 2) == k / 4}};
@@ -453,7 +494,8 @@ module gold_vec_crypto_exec #(
         end
       end
       if (read_fire) begin
-        assert (idx_q >= start_check_q && idx_q < vl_check_q);
+        assert (idx_q >= (clmul ? {start_check_q[15:1], 1'b0} : start_check_q) &&
+                idx_q < vl_check_q);
         assert (clmul || idx_q + (split_group ? 16'd1 : 16'd3) < vl_check_q);
         assert (!scalar_key || raddr_q[2] != insn_q[24:20]);
       end

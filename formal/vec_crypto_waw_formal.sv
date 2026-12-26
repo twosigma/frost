@@ -33,6 +33,8 @@ module vec_crypto_waw_formal #(
     other_sha,
     input logic [63:0] raw_cl,
     other_cl,
+    raw_cl_hi,
+    other_cl_hi,
     input logic raw_family,
     input logic [1:0] raw_p3_mode,
     input logic [2:0] raw_vl1,
@@ -242,6 +244,7 @@ module vec_crypto_waw_formal #(
 
   // Per-op decode of the instruction currently reading in dut (m1, single reg per operand).
   wire [31:0] cur_insn = issued == 2'd1 ? insn1 : issued == 2'd2 ? insn2 : insn3;
+  wire [15:0] cur_vl = issued == 2'd1 ? vl1 : issued == 2'd2 ? vl2 : vl3;
   wire [4:0] src_a = cur_insn[24:20];
   wire [4:0] src_b = cur_insn[19:15];
   wire [4:0] dest = cur_insn[11:7];
@@ -251,19 +254,21 @@ module vec_crypto_waw_formal #(
   wire cur_kf1 = !carry && (cur_insn[31:26] == 6'h22);
   wire [2:0] cur_op = carry ? (cur_hi ? 3'd4 : 3'd3) : cur_gh ? 3'd2 : cur_kf1 ? 3'd1 : 3'd0;
   wire read = dut.read_fire;
+  wire c1_in_range = !carry || ((dut.idx_q + 16'd1) < cur_vl);
   wire [8:0] bitpos = 9'((dut.idx_q << (carry ? 6 : 5)) % VLEN);
 
   logic [127:0] aes, gh;
   logic [255:0] digest;
-  logic [63:0] cl, cl1;
-  logic [7:0] token;
+  logic [63:0] cl, cl_hi;
+  logic [127:0] cl1;
+  logic [7:0] token, token_c1;
   logic [2:0] op_pipe[8];
   logic [4:0] tag[8];
   logic [8:0] pos[8];
   logic [127:0] result[4], sa[3], sb[3], sd[3];
 
-  wire [127:0] value = (op_pipe[3] >= 3'd3) ? {64'd0, cl1} : (op_pipe[3] == 3'd2) ? gh : aes;
-  wire [127:0] group_mask = carry ? {64'd0, {64{1'b1}}} : {128{1'b1}};
+  wire [127:0] value = (op_pipe[3] >= 3'd3) ? cl1 : (op_pipe[3] == 3'd2) ? gh : aes;
+  wire [127:0] group_mask = carry ? {{64{token_c1[3]}}, {64{1'b1}}} : {128{1'b1}};
   wire [VLEN-1:0] shadow_mask = VLEN'(group_mask) << {pos[3][8:6], 6'd0};
   wire [VLEN-1:0] shadow_data = VLEN'(value) << {pos[3][8:6], 6'd0};
   // Forward same-cycle token[3] architectural updates so S=4 AES consumers read the new value.
@@ -271,9 +276,8 @@ module vec_crypto_waw_formal #(
       ((watch_arch & ~shadow_mask) | (shadow_data & shadow_mask)) : watch_arch;
 
   wire [127:0] a_e32 = bitpos[7] ? watch_arch_cur[255:128] : watch_arch_cur[127:0];
-  wire [63:0] a_cl = watch_arch_cur[64*bitpos[7:6]+:64];
-  wire [127:0] a = carry ? {64'd0, a_cl} : a_e32;
-  wire [127:0] b = carry ? {64'd0, cur_vx ? scalar_val : a_cl} : a_e32;
+  wire [127:0] a = a_e32;
+  wire [127:0] b = (carry && cur_vx) ? {scalar_val, scalar_val} : a_e32;
   wire [127:0] d = a_e32;
 
   wire w_a_lo_d = (watch_r == src_a);
@@ -330,6 +334,17 @@ module vec_crypto_waw_formal #(
       .o_result(cl),
       .o_product()
   );
+  gold_vec_clmul_lane cl_ref1 (
+      .i_clk(clk),
+      .i_rst(rst),
+      .i_valid(read && c1_in_range),
+      .i_high(cur_hi),
+      .i_a(a[127:64]),
+      .i_b(b[127:64]),
+      .o_valid(),
+      .o_result(cl_hi),
+      .o_product()
+  );
 
   if (1'b1) begin : g_products
     wire is_em1 = op_pipe[1] == 3'd0;
@@ -350,12 +365,16 @@ module vec_crypto_waw_formal #(
         (!w_b_lo[2] || dut.u_ghash.i_vs1 == sb[2]);
     wire match_cl = dut.u_ghash.i_carry && !dut.u_ghash.i_valid &&
         dut.u_ghash.i_high == (op_pipe[2] == 3'd4) &&
+        dut.u_ghash.i_c1_en == token_c1[2] &&
         (!w_a_lo[2] || dut.u_ghash.i_a == sa[2][63:0]) &&
-        (!w_b_lo[2] || dut.u_ghash.i_b == sb[2][63:0]);
+        (!w_b_lo[2] || dut.u_ghash.i_b == sb[2][63:0]) &&
+        (!token_c1[2] ||
+         ((!w_a_lo[2] || dut.u_ghash.i_a1 == sa[2][127:64]) &&
+          (!w_b_lo[2] || dut.u_ghash.i_b1 == sb[2][127:64])));
     logic [3:0] aligned;
     logic [2:0] al_op[4];
     logic [127:0] ar_delay[3], gr_delay[3];
-    logic [63:0] cr_delay[4];
+    logic [127:0] cr_delay[4];
     always @(posedge clk) begin
       aligned  <= rst ? 4'd0 : {aligned[2:0], token[2]};
       al_op[0] <= op_pipe[2];
@@ -378,7 +397,7 @@ module vec_crypto_waw_formal #(
       end
       ar_delay[0] <= raw_aes;
       gr_delay[0] <= raw_gh;
-      cr_delay[0] <= raw_cl;
+      cr_delay[0] <= {raw_cl_hi, raw_cl};
       for (int i = 1; i < 3; i++) begin
         ar_delay[i] <= ar_delay[i-1];
         gr_delay[i] <= gr_delay[i-1];
@@ -389,7 +408,8 @@ module vec_crypto_waw_formal #(
     (* keep *)wire [127:0] ar = aligned[2] && (al_op[2] <= 3'd1) ? ar_delay[1] : other_aes;
     (* keep *)wire [127:0] gr = aligned[3] && (al_op[3] == 3'd2) ? gr_delay[2] : other_gh;
     (* keep *)wire [255:0] sr = other_sha;
-    (* keep *)wire [ 63:0] cr = aligned[3] && (al_op[3] >= 3'd3) ? cr_delay[3] : other_cl;
+    wire [127:0] other_cr = {other_cl_hi, other_cl};
+    (* keep *)wire [127:0] cr = aligned[3] && (al_op[3] >= 3'd3) ? cr_delay[3] : other_cr;
   end
 
   function automatic logic [VLEN-1:0] write_bytes(input logic [VLEN-1:0] old_data,
@@ -399,8 +419,9 @@ module vec_crypto_waw_formal #(
     write_bytes[8*j+:8] = strobes[j] ? new_data[8*j+:8] : old_data[8*j+:8];
   endfunction
 
-  wire [Bytes-1:0] enable = (carry ? Bytes'(8'hff) : Bytes'(16'hffff)) << {pos[7][8:6], 3'd0};
-  wire [ VLEN-1:0] expected = VLEN'(result[3]) << {pos[7][8:6], 6'd0};
+  wire [Bytes-1:0] enable = (carry ? Bytes'({{8{token_c1[7]}}, 8'hff}) : Bytes'(16'hffff)) <<
+      {pos[7][8:6], 3'd0};
+  wire [VLEN-1:0] expected = VLEN'(result[3]) << {pos[7][8:6], 6'd0};
 
   always @(posedge clk) begin
     assume (p3_mode <= 2'd2);
@@ -414,7 +435,7 @@ module vec_crypto_waw_formal #(
     pipe[3] <= raw_free_rd[0];
     for (int p = 0; p < 4; p++) rd[p] <= pipe[p];
 
-    cl1   <= cl;
+    cl1   <= {cl_hi, cl};
     sa[0] <= a;
     sb[0] <= b;
     sd[0] <= d;
@@ -441,12 +462,14 @@ module vec_crypto_waw_formal #(
       w_b_lo <= '0;
       w_d_lo <= '0;
       token <= '0;
+      token_c1 <= '0;
       issued <= '0;
     end else begin
       w_a_lo <= {w_a_lo[1:0], w_a_lo_d};
       w_b_lo <= {w_b_lo[1:0], w_b_lo_d};
       w_d_lo <= {w_d_lo[1:0], w_d_lo_d};
-      token  <= {token[6:0], read};
+      token <= {token[6:0], read};
+      token_c1 <= {token_c1[6:0], read && c1_in_range};
 
       if (token[3] && tag[3] == watch_r) begin
         for (int l = 0; l < VLEN / 64; l++)
@@ -464,10 +487,14 @@ module vec_crypto_waw_formal #(
 
       assert (dut.valid_q[0] == token[2]);
       if (token[2]) begin
-        assert (dut.active_q[0]);
+        assert (dut.active_q[0] == {token_c1[2], 1'b1});
         if (carry) begin
           if (w_a_lo[2]) assert (dut.a_q[63:0] == sa[2][63:0]);
           if (w_b_lo[2]) assert (dut.b_q[63:0] == sb[2][63:0]);
+          if (token_c1[2]) begin
+            if (w_a_lo[2]) assert (dut.a_q[127:64] == sa[2][127:64]);
+            if (w_b_lo[2]) assert (dut.b_q[127:64] == sb[2][127:64]);
+          end
         end else begin
           if (w_a_lo[2]) assert (dut.a_q[127:0] == sa[2]);
           if (op_pipe[2] != 3'd1 && w_d_lo[2]) assert (dut.d_q[127:0] == sd[2]);
@@ -487,7 +514,7 @@ module vec_crypto_waw_formal #(
 
       // Witness multi-hit youngest-wins bypass on e32 AES S=4 WAW+RAW
       // (P1 in o_wdata + P2 in ar: 5'b10100; P1 in older_q + P2 in ar: 5'b10001)
-      // and carry partial-vl mixed RAW (5'b00101 and 5'b00001).
+      // and carry partial-vl mixed RAW (intra-pair split and cross-beat).
       cover (!carry && p3_mode == 2'd0 && issued == 2'd3 && dut.launch &&
              dut.bypass_q[1][2] == 5'b10100);
       cover (!carry && p3_mode == 2'd0 && issued == 2'd3 && dut.launch &&
@@ -495,7 +522,9 @@ module vec_crypto_waw_formal #(
       cover (carry && p3_mode == 2'd0 && issued == 2'd3 && dut.launch &&
              dut.bypass_q[1][0] == 5'b00101);
       cover (carry && vl1 == 16'd2 && vl2 == 16'd1 && vl3 == 16'd2 && issued == 2'd3 &&
-             dut.launch && dut.bypass_q[1][0] == 5'b00001);
+             dut.launch && dut.bypass_q[1][0] == 5'b00101 && dut.bypass_hi_q[1][0] == 3'b001);
+      cover (carry && vl1 == 16'd4 && vl2 == 16'd2 && vl3 == 16'd4 && issued == 2'd3 &&
+             dut.launch && dut.bypass_q[1][0] == 5'b00001 && dut.bypass_hi_q[1][0] == 3'b001);
     end
   end
 endmodule

@@ -259,18 +259,35 @@ async def crypto_families(dut: Any) -> None:
                                 ((1 << vlen) - 1) if sample else 0
                             )
                         expected_writes = []
-                        beat_elements = 1 if carry else min(4, vlen // sew)
-                        for element in range(start, vl, beat_elements):
-                            if carry and not vm and not (memory[0] >> element & 1):
-                                continue
-                            byte = element * sew // 8
-                            expected_writes.append(
-                                (
-                                    vd + byte // (vlen // 8),
-                                    ((1 << (beat_elements * sew // 8)) - 1)
-                                    << (byte % (vlen // 8)),
+                        if carry:
+                            if start < vl:
+                                for pair_base in range(start & ~1, vl, 2):
+                                    act0 = pair_base >= start and (
+                                        vm or bool(memory[0] >> pair_base & 1)
+                                    )
+                                    act1 = (pair_base + 1) < vl and (
+                                        vm or bool(memory[0] >> (pair_base + 1) & 1)
+                                    )
+                                    if not (act0 or act1):
+                                        continue
+                                    byte = pair_base * 8
+                                    be = (
+                                        (0xFF if act0 else 0) | (0xFF00 if act1 else 0)
+                                    ) << (byte % (vlen // 8))
+                                    expected_writes.append(
+                                        (vd + byte // (vlen // 8), be)
+                                    )
+                        else:
+                            beat_elements = min(4, vlen // sew)
+                            for element in range(start, vl, beat_elements):
+                                byte = element * sew // 8
+                                expected_writes.append(
+                                    (
+                                        vd + byte // (vlen // 8),
+                                        ((1 << (beat_elements * sew // 8)) - 1)
+                                        << (byte % (vlen // 8)),
+                                    )
                                 )
-                            )
                         writes.clear()
                         execute(
                             model,
@@ -341,7 +358,12 @@ async def crypto_families(dut: Any) -> None:
                             raise AssertionError("timeout")
                         cycles.append(step)
                         context = f"{name} sew={sew} lm={lm} vl={vl} start={start} vm={vm} field={field} sample={sample}"
-                        groups = max(0, vl - start) // unit
+                        if carry:
+                            groups = (
+                                ((vl - 1) // 2) - (start // 2) + 1 if start < vl else 0
+                            )
+                        else:
+                            groups = max(0, vl - start) // unit
                         split = not carry and sew == 64 and vlen == 128
                         expected_cycles = 0
                         if groups:
@@ -707,7 +729,7 @@ async def stream_bypass_hazards(dut: Any) -> None:
                 await FallingEdge(dut.i_clk)
             else:
                 raise AssertionError(f"VRF_REG_DATA=0 timeout on {name}")
-            groups = vl if name == "clmul" else vl // 4
+            groups = (vl + 1) // 2 if name == "clmul" else vl // 4
             split = name == "MS" and vlen == 128
             expected = 8 + (4 * groups if split else groups - 1)
             assert step == expected, (name, step, expected)
@@ -835,72 +857,118 @@ async def stream_bypass_hazards(dut: Any) -> None:
                         ]
                     )
 
-    # 3. Carry-less multiply: S=6..9 on p0/p1, vx scalar ignores raddr[1] match, masked inactive.
+    # 3. Carry-less multiply: S=6..9 on p0/p1, vx scalar ignores raddr[1] match,
+    # odd vl / odd vstart / masked half-lane / aliasing / LMUL=1..8 back-to-back.
     for sep in (6, 7, 8, 9):
         for cl_name in ("clmul", "clmulh"):
+            for cl_vl in (1, 2, 3, min(4, vlen // 64)):
+                await run_sequence(
+                    [
+                        (0, cl_name, 64, cl_vl, 0, 1, 16, 8, 24, 2, None),
+                        (sep, cl_name, 64, cl_vl, 0, 1, 20, 16, 16, 2, None),
+                    ]
+                )
+            # Odd-vl producer (vl=1) followed by vl=2 consumer: lane 0 bypassed, lane 1 from VRF.
             await run_sequence(
                 [
-                    (0, cl_name, 64, min(4, vlen // 64), 0, 1, 16, 8, 24, 2, None),
-                    (sep, cl_name, 64, min(4, vlen // 64), 0, 1, 20, 16, 16, 2, None),
+                    (0, cl_name, 64, 1, 0, 1, 16, 8, 24, 2, None),
+                    (sep, cl_name, 64, 2, 0, 1, 20, 16, 24, 2, None),
                 ]
             )
             # vclmul.vx with rs1 field == 16 (matching producer vd): scalar must win over byp_data[1].
             await run_sequence(
                 [
-                    (0, cl_name, 64, 2, 0, 1, 16, 8, 24, 2, None),
-                    (sep, cl_name, 64, 2, 0, 1, 20, 16, 16, 6, None),
+                    (0, cl_name, 64, 3, 0, 1, 16, 8, 24, 2, None),
+                    (sep, cl_name, 64, 3, 0, 1, 20, 16, 16, 6, None),
                 ]
             )
-    # Masked carry with all elements inactive (v0=0): active_q gating suppresses bypass.
-    for sep in (6, 7, 8):
-        for r in range(32):
-            memory[r] = model.regs[r] = 0 if r == 0 else rng.getrandbits(vlen)
-        ops_masked = [
-            (0, "clmul", 64, 2, 0, 0, 16, 8, 24, 2, None),
-            (sep, "clmul", 64, 2, 0, 1, 20, 16, 24, 2, None),
-        ]
-        for _, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub in ops_masked:
-            _, f6, used_f3, used_sub, model_name = encode_op(
-                name, vd, vs2, vs1, vm, f3, sub
+    # Multi-LMUL (m1, m2, m4, m8) back-to-back streaming, odd vstart/vl, aliasing, and half-lane masks.
+    elems_per_reg = vlen // 64
+    for lm in (1, 2, 4, 8):
+        vlmax = lm * elems_per_reg
+        for cl_name, f3 in (("clmul", 2), ("clmul", 6), ("clmulh", 2), ("clmulh", 6)):
+            # Streaming full-LMUL pair at S=max(6, ceil(vl/2)) and odd-vl pair.
+            for cl_vl in (vlmax, max(1, vlmax - 1)):
+                sep = max(6, (cl_vl + 1) // 2)
+                vd2 = 0 if lm == 8 else 24
+                await run_sequence(
+                    [
+                        (0, cl_name, 64, cl_vl, 0, 1, 16, 8, 0, f3, None),
+                        (sep, cl_name, 64, cl_vl, 0, 1, vd2, 16, 16, f3, None),
+                    ]
+                )
+            # Standalone odd-vstart / odd-vl / vd==vs2 / vd==vs1 / alternating mask cases.
+            for start_v, vl_v in (
+                (1, 2),
+                (1, min(3, vlmax)),
+                (1, vlmax),
+                (max(1, vlmax - 1), vlmax),
+            ):
+                if start_v < vl_v:
+                    await run_sequence(
+                        [(0, cl_name, 64, vl_v, start_v, 1, 8, 8, 16, f3, None)]
+                    )
+                    if f3 == 2:
+                        await run_sequence(
+                            [(0, cl_name, 64, vl_v, start_v, 1, 16, 8, 16, f3, None)]
+                        )
+    # Half-lane masked carry (even-only 0x55..., odd-only 0xAA..., all-zero 0x0) + bypass check.
+    even_mask = sum(1 << i for i in range(0, vlen // 8, 2))
+    odd_mask = sum(1 << i for i in range(1, vlen // 8, 2))
+    for mask_val in (0, even_mask, odd_mask, (1 << (vlen // 8)) - 1):
+        for sep in (6, 7, 8):
+            for r in range(32):
+                memory[r] = model.regs[r] = (
+                    mask_val if r == 0 else rng.getrandbits(vlen)
+                )
+            ops_masked = [
+                (0, "clmul", 64, min(4, elems_per_reg), 0, 0, 16, 8, 24, 2, None),
+                (sep, "clmulh", 64, min(4, elems_per_reg), 0, 1, 20, 16, 24, 2, None),
+            ]
+            for _, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub in ops_masked:
+                _, f6, used_f3, used_sub, model_name = encode_op(
+                    name, vd, vs2, vs1, vm, f3, sub
+                )
+                execute(
+                    model,
+                    model_name,
+                    sew,
+                    vl,
+                    start,
+                    vm,
+                    vd,
+                    vs2,
+                    vs1,
+                    0,
+                    f6,
+                    used_f3,
+                    used_sub,
+                )
+            issue_at = {0: 0, sep: 1}
+            for cyc in range(60):
+                if cyc in issue_at:
+                    _, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub = ops_masked[
+                        issue_at[cyc]
+                    ]
+                    insn, _, _, _, _ = encode_op(name, vd, vs2, vs1, vm, f3, sub)
+                    dut.i_insn.value = insn
+                    dut.i_sew.value = 3
+                    dut.i_vl.value = vl
+                    dut.i_vstart.value = 0
+                    dut.i_scalar.value = 0
+                    dut.i_valid.value = 1
+                else:
+                    dut.i_valid.value = 0
+                await FallingEdge(dut.i_clk)
+                if cyc > sep and int(dut.o_idle.value):
+                    break
+            assert memory == model.regs, (
+                f"masked carry corrupted bypass at mask={mask_val:#x} sep={sep}"
             )
-            execute(
-                model,
-                model_name,
-                sew,
-                vl,
-                start,
-                vm,
-                vd,
-                vs2,
-                vs1,
-                0,
-                f6,
-                used_f3,
-                used_sub,
-            )
-        issue_at = {0: 0, sep: 1}
-        for cyc in range(60):
-            if cyc in issue_at:
-                _, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub = ops_masked[
-                    issue_at[cyc]
-                ]
-                insn, _, _, _, _ = encode_op(name, vd, vs2, vs1, vm, f3, sub)
-                dut.i_insn.value = insn
-                dut.i_sew.value = 3
-                dut.i_vl.value = vl
-                dut.i_vstart.value = 0
-                dut.i_scalar.value = 0
-                dut.i_valid.value = 1
-            else:
-                dut.i_valid.value = 0
-            await FallingEdge(dut.i_clk)
-            if cyc > sep and int(dut.o_idle.value):
-                break
-        assert memory == model.regs, (
-            f"masked inactive carry corrupted bypass at sep={sep}"
-        )
 
     # 4. 3-op WAW-then-RAW youngest-wins priority & 3-op S=4 AES chain.
+    # P1(vl=2) -> P2(vl=1) -> P3(vl=2) exercises intra-pair split bypass:
+    # lane 0 takes P2 (5'b00101), lane 1 takes P1 (bypass_hi == 3'b001).
     saw_cl_101 = await run_sequence(
         [
             (0, "clmul", 64, 2, 0, 1, 24, 8, 16, 2, None),
@@ -910,6 +978,15 @@ async def stream_bypass_hazards(dut: Any) -> None:
         expect_byp_pattern=(0, 0b00101),
     )
     assert saw_cl_101, "expected 5'b00101 multi-hit bypass on 3-op vclmul WAW+RAW"
+    if elems_per_reg >= 4:
+        # Cross-beat partial-vl WAW+RAW: P1(vl=4) -> P2(vl=2) -> P3(vl=4).
+        await run_sequence(
+            [
+                (0, "clmul", 64, 4, 0, 1, 24, 8, 16, 2, None),
+                (2, "clmulh", 64, 2, 0, 1, 24, 10, 12, 2, None),
+                (6, "clmul", 64, 4, 0, 1, 28, 24, 16, 2, None),
+            ]
+        )
 
     saw_aes_10100 = await run_sequence(
         [
