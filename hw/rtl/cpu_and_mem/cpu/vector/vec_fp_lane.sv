@@ -19,8 +19,7 @@
 // caller orders fixed-latency returns using o_latency; iterative operations
 // remain exclusive. Latency counts from input sampling to return consumption.
 // An input register separates operand selection from the arithmetic units.
-// Divide and reciprocal estimates reserve it while an accepted element enters
-// the iterative unit.
+// Divide reserves it while an accepted element enters the iterative unit.
 // kind: 0 FMA, 1 miscellaneous, 2 divide/sqrt, 3 FP-to-integer,
 // 4 integer-to-FP, 5 FP-to-FP, 6 reciprocal estimate, 7 BF16 conversion.
 // FP16 and FP32 widening arithmetic converts each narrow operand exactly before launching the wider FMA.
@@ -110,14 +109,13 @@ module vec_fp_lane #(
       3: unit_depth = 5'd6;
       4: unit_depth = 5'd8;
       5: unit_depth = 5'd9;
+      6: unit_depth = 5'd4;
       7: unit_depth = riscv_pkg::VectorZvfbfmin ? 5'd7 : 5'd0;
       default: unit_depth = '0;
     endcase
   endfunction
   assign accept_depth = unit_depth(entry_kind_q, entry_aw_q, entry_bw_q, entry_dw_q);
-  assign o_latency = i_kind == 2 || i_kind == 6 ? 5'd0 : unit_depth(
-      i_kind, i_aw, i_bw, i_dw
-  ) + 5'd2;
+  assign o_latency = i_kind == 2 ? 5'd0 : unit_depth(i_kind, i_aw, i_bw, i_dw) + 5'd2;
   assign select_head = select_q[0];
   assign result_kind = select_valid_q[0] ? select_head.kind : kind_q;
   assign result_aw = select_valid_q[0] ? select_head.aw : aw_q;
@@ -165,13 +163,13 @@ module vec_fp_lane #(
   assign widening = entry_kind_q == 0 && (entry_aw_q != entry_dw_q || entry_bw_q != entry_dw_q);
   assign half = entry_kind_q == 0 && !widening && entry_dw_q == 1;
   assign o_ready = i_kind == 2 ? div_ready[i_dw] && !entry_valid_q :
-      i_kind == 6 ? estimate_ready[i_dw] && !entry_valid_q :
+      i_kind == 6 ? estimate_ready[i_dw] :
       !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && wide_valid_q[7]);
   // The same choice from the input register and the units after this edge.
   logic entry_next;
   assign entry_next = i_valid && o_ready;
   assign o_ready_next = i_kind == 2 ? div_ready_next[i_dw] && !entry_next :
-      i_kind == 6 ? estimate_ready_next[i_dw] && !entry_next :
+      i_kind == 6 ? estimate_ready_next[i_dw] :
       !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && wide_valid_q[6]);
 
   // Both conversions read the line's seventh register. Each has one register
@@ -529,7 +527,7 @@ module vec_fp_lane #(
       end
       default: ;
     endcase
-    if (!select_valid_q[0] && result_kind != 2 && result_kind != 6) result_valid = 1'b0;
+    if (!select_valid_q[0] && result_kind != 2) result_valid = 1'b0;
   end
   always_ff @(posedge i_clk) begin
     if (i_rst) o_valid <= 1'b0;
@@ -555,7 +553,7 @@ module vec_fp_lane #(
       if (accept && EXECUTOR_ONLY && widening)
         assert (entry_bw_q + 2'd1 == entry_dw_q && entry_dw_q >= 2 &&
                 (entry_aw_q == entry_bw_q || entry_aw_q == entry_dw_q));
-      if (accept) assert (&div_idle[3:1] && &estimate_idle[3:1]);
+      if (accept) assert (&div_idle[3:1]);
     end
   end
   always_ff @(posedge i_clk) begin

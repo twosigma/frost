@@ -47,7 +47,10 @@ async def check_busy_then_reset(
     first_result: tuple[int, int],
     fresh_result: tuple[int, int],
 ) -> None:
-    """Exercise the handshake shared by the iterative divide and estimate units."""
+    """Exercise the iterative divide handshake.
+
+    The estimate bench uses its own four-stage pipeline driver.
+    """
 
     def drive(inputs: dict[str, int]) -> None:
         for pin, value in inputs.items():

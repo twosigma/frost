@@ -70,10 +70,13 @@
 
 // vec_fp_estimate_multi
 `define ESTIMATE_CLEARED(p) \
-  {p.state, p.o_valid}
+  {p.valid_q, p.o_valid}
 `define ESTIMATE_HELD(p) \
-  {p.count_q, p.estimate_q, p.exp_q, p.fmt_q, p.inf_q, p.nan_q, p.o_flags, p.o_result, \
-   p.out_exp_q, p.rm_q, p.sig_q, p.sign_q, p.snan_q, p.sqrt_q, p.zero_q}
+  {p.ef_s0_q, p.estimate_s2_q, p.exp_s1_q, p.fmt_s0_q, p.fmt_s1_q, p.fmt_s2_q, p.frac_s0_q, \
+   p.inf_s0_q, p.inf_s1_q, p.inf_s2_q, p.lz_s0_q, p.nan_s0_q, p.nan_s1_q, p.nan_s2_q, \
+   p.o_flags, p.o_fmt, p.o_result, p.out_exp_s2_q, p.rm_s0_q, p.rm_s1_q, p.rm_s2_q, \
+   p.rsqrt_s0_q, p.rsqrt_s1_q, p.rsqrt_s2_q, p.sig7_s1_q, p.sign_s0_q, p.sign_s1_q, \
+   p.sign_s2_q, p.snan_s0_q, p.snan_s1_q, p.snan_s2_q, p.zero_s0_q, p.zero_s1_q, p.zero_s2_q}
 
 // vec_f2i_multi
 `define F2I_CLEARED(p) \

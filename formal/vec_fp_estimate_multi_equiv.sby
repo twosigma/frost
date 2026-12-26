@@ -10,21 +10,21 @@ double_cover double
 
 [options]
 mixed_prove: mode prove
-mixed_prove: depth 3
+mixed_prove: depth 5
 mixed_cover: mode cover
-mixed_cover: depth 140
+mixed_cover: depth 20
 half_prove: mode prove
-half_prove: depth 3
+half_prove: depth 5
 half_cover: mode cover
-half_cover: depth 140
+half_cover: depth 20
 single_prove: mode prove
-single_prove: depth 3
+single_prove: depth 5
 single_cover: mode cover
-single_cover: depth 140
+single_cover: depth 20
 double_prove: mode prove
-double_prove: depth 3
+double_prove: depth 5
 double_cover: mode cover
-double_cover: depth 140
+double_cover: depth 20
 timeout 2400
 
 [engines]

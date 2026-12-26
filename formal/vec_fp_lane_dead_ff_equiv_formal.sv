@@ -292,9 +292,8 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     );
     wire fire = i_valid && gr;
     wire wide = i_kind == 0 && (i_aw != i_dw || i_bw != i_dw);
-    wire iterative = i_kind == 2 || i_kind == 6;
-    wire [6:0] depth = i_kind == 2 ? (i_dw == 1 ? 24 : i_dw == 2 ? 37 : 66) :
-                       i_kind == 6 ? (i_dw == 1 ? 16 : i_dw == 2 ? 29 : 58) : 7'(gl);
+    wire iterative = i_kind == 2;
+    wire [6:0] depth = i_kind == 2 ? (i_dw == 1 ? 24 : i_dw == 2 ? 37 : 66) : 7'(gl);
     logic [65:0] due;
     logic [6:0] latest;
     logic exclusive, iter_out, killed, blocked;
@@ -303,6 +302,10 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       return w == 1 ? (&x[14:10] && !x[9] && |x[8:0]) : (&x[30:23] && !x[22] && |x[21:0]);
     endfunction
     always @(posedge i_clk) begin
+      // Reciprocal estimates (kind == 6) are four-stage pipelined in the
+      // design (verified by vec_fp_estimate_multi_equiv), whereas the frozen
+      // gold_vec_fp_lane reference remains iterative.
+      assume (i_kind != 3'd6);
       if (i_rst) begin
         due <= 0;
         latest <= 0;
@@ -422,9 +425,12 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     wire illegal = riscv_pkg::vector_arith_illegal(vt, word, VLEN, vl, start);
     wire fp_reduce = fp && word[14:12] == 3'd1 &&
         (word[31:26] inside {6'h01, 6'h03, 6'h05, 6'h07, 6'h31, 6'h33});
+    wire fp_estimate = fp && word[14:12] == 3'd1 && word[31:26] == 6'h13 &&
+        (word[19:15] == 5'd4 || word[19:15] == 5'd5);
     always @(posedge i_clk)
       if (!i_rst && i_valid) begin
         assume (lmul != 4 && max_vl != 0 && vl <= max_vl && !illegal);
+        assume (!fp_estimate);
         assume ((KIND == 3 && fp) ||
                 (KIND == 4 && (fp || crypto || group_shift || integer_op)) ||
                 (KIND == 5 && integer_op) ||
@@ -508,9 +514,8 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       logic [1:0][ 6:0] remaining;
       logic [1:0] exclusive, iter_out, iter_ret;
       wire [6:0] depth = gold.lane_kind_q == 2 ? (gold.dw == 1 ? 24 : gold.dw == 2 ? 37 : 66) :
-                         gold.lane_kind_q == 6 ? (gold.dw == 1 ? 16 : gold.dw == 2 ? 29 : 58) :
                          7'(gold.lane_latency);
-      wire iterative = gold.lane_kind_q == 2 || gold.lane_kind_q == 6;
+      wire iterative = gold.lane_kind_q == 2;
       always @(posedge i_clk) begin
         if (i_valid && !i_rst) assume (gold.o_ready);
         for (int k = 0; k < 2; k++) begin

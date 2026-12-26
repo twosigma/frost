@@ -82,12 +82,12 @@ always @(posedge i_clk)
                dut.entry_a_q,dut.entry_b_q,dut.entry_c_q});
     if (gold.accept && !i_rst) begin
       assert (&gold.div_ready[3:1] && &gold.estimate_ready[3:1]);
-      assert (gold.entry_kind_q < 7);
+      assert (gold.entry_kind_q < 6);
       assert ((gold.entry_kind_q == 1) == dut.u_misc.i_valid);
       assert ((gold.entry_kind_q == 2) == dut.u_div.i_valid);
       assert ((gold.entry_kind_q == 3) == dut.u_f2i.i_valid);
       assert ((gold.entry_kind_q == 4) == dut.u_i2f.i_valid);
-      assert ((gold.entry_kind_q == 6) == dut.u_estimate.i_valid);
+      assert (!dut.u_estimate.i_valid);
     end
     assert (gold.u_fd_fma.i_valid == (dut.u_fd_fma.i_valid && !dut.u_fd_fma.i_half));
     if (gold.u_fd_fma.i_valid) begin
@@ -184,11 +184,10 @@ for (genvar s = 0; s <= 3; s++) begin : g_src
   end
 end
 
-// Link each iterative state to the unique outstanding return slot.
+// Link the iterative divide state to the unique outstanding return slot.
 // A launch occupies the input register for one cycle. The final unit
 // result is sampled one cycle before the output register becomes valid.
 wire [3:0] ds = dut.u_div.state;
-wire [2:0] es = dut.u_estimate.state;
 always @(posedge i_clk)
   if (seen) begin
     assert (latest <= 65 && (due >> (latest + 1)) == 0);
@@ -196,30 +195,27 @@ always @(posedge i_clk)
     if (exclusive) begin
       assert ($onehot(due[65:1]) && due[latest] && latest >= 2);
       if (gold.accept) begin
-        assert (gold.entry_kind_q == 2 || gold.entry_kind_q == 6);
+        assert (gold.entry_kind_q == 2);
         assert (gold.entry_dw_q != 0);
-        if (gold.entry_kind_q == 2)
-          assert (latest == (gold.entry_dw_q == 1 ? 23 : gold.entry_dw_q == 2 ? 36 : 65));
-          else assert (latest == (gold.entry_dw_q == 1 ? 15 : gold.entry_dw_q == 2 ? 28 : 57));
+        assert (latest == (gold.entry_dw_q == 1 ? 23 : gold.entry_dw_q == 2 ? 36 : 65));
       end else begin
         assert (gold.kind_q == dut.kind_q && gold.dw_q == dut.dw_q && gold.dw_q != 0);
-        assert (gold.kind_q == 2 || gold.kind_q == 6);
+        assert (gold.kind_q == 2);
       end
     end else if (iter_out) begin
       assert (due[65:2] == 0 && due[1] && latest == 1 && !gold.accept);
       assert (gold.kind_q == dut.kind_q && gold.dw_q == dut.dw_q && gold.dw_q != 0);
-      assert (gold.kind_q == 2 || gold.kind_q == 6);
+      assert (gold.kind_q == 2);
     end else begin
       assert (latest <= 17);
       if (gold.accept) assert (gold.entry_kind_q != 2 && gold.entry_kind_q != 6);
     end
-    assert (ds <= 10 && es <= 4);
+    assert (ds <= 10);
     assert ((ds != 0) == (exclusive && !gold.accept && gold.kind_q == 2));
-    assert ((es != 0) == (exclusive && !gold.accept && gold.kind_q == 6));
+    assert (dut.u_estimate.valid_q == 3'b0);
     assert (dut.div_v == (iter_out && gold.kind_q == 2));
-    assert (dut.estimate_v == (iter_out && gold.kind_q == 6));
+    assert (!dut.estimate_v);
     if (ds || dut.div_v) assert (dut.u_div.fmt_q == gold.dw_q);
-    if (es || dut.estimate_v) assert (dut.u_estimate.fmt_q == gold.dw_q);
     assert (gold.div_ready == dut.div_ready && gold.estimate_ready == dut.estimate_ready);
     assert (gold.div_ready_next == dut.div_ready_next &&
             gold.estimate_ready_next == dut.estimate_ready_next);
@@ -230,9 +226,9 @@ for (genvar w = 1; w <= 3; w++) begin : g_progress
   always @(posedge i_clk)
     if (seen) begin
       assert (gold.div_v[w] == (dut.div_v && gold.dw_q == w));
-      assert (gold.estimate_v[w] == (dut.estimate_v && gold.dw_q == w));
+      assert (!gold.estimate_v[w]);
       assert (`BANK.u_div.state == (gold.dw_q == w ? ds : 0));
-      assert (`BANK.u_estimate.state == (gold.dw_q == w ? es : 0));
+      assert (`BANK.u_estimate.state == 0);
       if (gold.dw_q == w && ds != 0) begin
         if (ds < 5)
           assert (latest == P + 12 - ds);
@@ -240,13 +236,6 @@ for (genvar w = 1; w <= 3; w++) begin : g_progress
             assert (dut.u_div.cnt <= P && dut.u_div.cnt == `BANK.u_div.cnt);
             assert (latest == P + 7 - dut.u_div.cnt);
           end else assert (latest == 12 - ds);
-      end
-      if (gold.dw_q == w && es != 0) begin
-        if (es == 1) begin
-          assert (dut.u_estimate.count_q <= P - 2);
-          assert (dut.u_estimate.count_q == `BANK.u_estimate.count_q);
-          assert (latest == P + 3 - dut.u_estimate.count_q);
-        end else assert (latest == 6 - es);
       end
     end
   `undef BANK

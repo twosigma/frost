@@ -108,12 +108,10 @@ async def mixed_returns(dut: Any) -> None:
         "cvt15",
         "cvt22",
         "cvt23",
+        "rec7",
+        "rsqrt7",
     ]
-    iterative_cases = [
-        (name, sew)
-        for sew in (16, 32, 64)
-        for name in ("div", "sqrt", "rec7", "rsqrt7")
-    ]
+    iterative_cases = [(name, sew) for sew in (16, 32, 64) for name in ("div", "sqrt")]
     mixed_end = 36040
     # Allow the longest divide to return, followed by a FMA in the same format.
     iterative_spacing = 80
@@ -214,16 +212,16 @@ async def mixed_returns(dut: Any) -> None:
             getattr(dut, pin).value = val
         wide = kind == 0 and (aw != dw or bw != dw)
         direct = kind == 0 and not wide
-        iterative = kind in {2, 6}
+        iterative = kind == 2
         if iterative:
             assert not pending, f"{name}: iterative launch requires an empty lane"
             latency = 0
             frac = {16: 10, 32: 23, 64: 52}[sew]
-            unit_latency = frac + (11 if kind == 2 else 3)
+            unit_latency = frac + 11
             # The lane registers the request and the return around the unit.
             return_delay = unit_latency + 2
         else:
-            latency = {1: 4, 3: 8, 4: 10, 5: 11}.get(
+            latency = {1: 4, 3: 8, 4: 10, 5: 11, 6: 6}.get(
                 kind, 18 if wide else 17 if dw == 16 else 9
             )
             return_delay = latency - 1
@@ -291,7 +289,7 @@ async def mixed_returns(dut: Any) -> None:
     assert accepted == required, required - accepted
     assert not pending
     assert checked > 6000
-    assert latencies == {0, 4, 8, 9, 10, 11, 17, 18}
+    assert latencies == {0, 4, 6, 8, 9, 10, 11, 17, 18}
     assert kinds == set(range(7))
     assert formats == {8, 16, 32, 64}
     assert iterative_forms == set(iterative_cases)
@@ -338,6 +336,10 @@ async def test_mixed_formats(dut: Any) -> None:
         (4, 2, 1, 1, 0, 65520, 0, 0x7C00, 5),
         (4, 3, 3, 3, 0, (1 << 53) + 1, 0, 0x4340000000000000, 1),
         (4, 3, 3, 3, 0, 1 << 63, 0, 0xC3E0000000000000, 0),
+        (6, 1, 1, 1, 0, 0x0100, 0, 0x7BF8, 0),
+        (6, 1, 1, 1, 1, 0x0080, 0, 0x7BFF, 5),
+        (6, 2, 2, 2, 0, 0x00200000, 0, 0x7F7F0000, 0),
+        (6, 3, 3, 3, 0, 0x0004000000000000, 0, 0x7FEFE00000000000, 0),
     ]
     pending: dict[int, tuple[int, int]] = {}
     cycle = 0
@@ -357,7 +359,7 @@ async def test_mixed_formats(dut: Any) -> None:
             "i_neg_add": 0,
         }.items():
             getattr(dut, pin).value = value
-        delay = {3: 7, 4: 9}.get(kind, 16 if dw == 1 else 17)
+        delay = {3: 7, 4: 9, 6: 5}.get(kind, 16 if dw == 1 else 17)
         for _ in range(24):
             await Timer(1, unit="ns")
             due = cycle + delay

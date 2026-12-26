@@ -172,10 +172,12 @@ module bf16_mac_equiv #(
               !dut.fma_neg_prod && !dut.fma_neg_add && !dut.wide_a_nv_q &&
               !dut.wide_b_nv_q && dut.wide_nv_q == 0 &&
               dut.fma_a == 64'h3f800000 && dut.fma_b == 64'h40000000 && dut.fma_c == 64'h3f800000);
-        // No iterative unit is running or has a result pending. Their ready
-        // bits do not show this: a unit is ready for every format it is not
-        // running, so all three bits are also high for an unused format code.
-        assert (dut.u_div.state == 0 && dut.u_estimate.state == 0 && !dut.div_v && !dut.estimate_v);
+        // The iterative divider FSM is idle and the four-stage estimate valid
+        // pipeline is empty, with neither unit returning a result. Divider
+        // ready bits do not show idleness on their own: the divider stays ready
+        // for formats it is not running, including an unused format code.
+        assert (dut.u_div.state == 0 && dut.u_estimate.valid_q == 0 &&
+                !dut.div_v && !dut.estimate_v);
         // The lane's pipeline gets the operands of a direct operation unchanged.
         if (direct[0])
           assert (dut.u_fd_fma.u_pipe.i_valid && dut.u_fd_fma.u_pipe.i_rm == mode &&

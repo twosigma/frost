@@ -74,7 +74,7 @@ endfunction
                  G_L.entry_dw_q, G_L.entry_signed_q, G_L.entry_rm_q} == \
                 {D_L.entry_kind_q, D_L.entry_op_q, D_L.entry_aw_q, D_L.entry_bw_q, \
                  D_L.entry_dw_q, D_L.entry_signed_q, D_L.entry_rm_q}); \
-        assert (G_L.entry_kind_q < 7); \
+        assert (G_L.entry_kind_q < 6); \
         if (G_L.entry_kind_q == 0) begin \
           assert (G_L.entry_dw_q != 0); \
           if (G_L.widening) begin \
@@ -97,21 +97,18 @@ endfunction
                 remaining[K_IDX] >= 2); \
         assert (!G_L.select_valid_q); \
         if (G_L.accept) begin \
-          assert (G_L.entry_kind_q == 2 || G_L.entry_kind_q == 6); \
+          assert (G_L.entry_kind_q == 2); \
           assert (G_L.entry_dw_q != 0); \
-          if (G_L.entry_kind_q == 2) \
-            assert (remaining[K_IDX] == (G_L.entry_dw_q == 1 ? 23 : G_L.entry_dw_q == 2 ? 36 : 65)); \
-          else \
-            assert (remaining[K_IDX] == (G_L.entry_dw_q == 1 ? 15 : G_L.entry_dw_q == 2 ? 28 : 57)); \
+          assert (remaining[K_IDX] == (G_L.entry_dw_q == 1 ? 23 : G_L.entry_dw_q == 2 ? 36 : 65)); \
         end else begin \
           assert (G_L.kind_q == D_L.kind_q && G_L.dw_q == D_L.dw_q && G_L.dw_q != 0); \
-          assert (G_L.kind_q == 2 || G_L.kind_q == 6); \
+          assert (G_L.kind_q == 2); \
         end \
       end else if (iter_out[K_IDX]) begin \
         assert (due[K_IDX][65:2] == 0 && due[K_IDX][1] && remaining[K_IDX] == 1 && !G_L.accept); \
         assert (!G_L.select_valid_q); \
         assert (G_L.kind_q == D_L.kind_q && G_L.dw_q == D_L.dw_q && G_L.dw_q != 0); \
-        assert (G_L.kind_q == 2 || G_L.kind_q == 6); \
+        assert (G_L.kind_q == 2); \
       end else begin \
         assert (remaining[K_IDX] <= 17); \
         if (G_L.accept) assert (G_L.entry_kind_q != 2 && G_L.entry_kind_q != 6); \
@@ -121,15 +118,13 @@ endfunction
                 (G_L.accept ? (17'd1 << G_L.accept_depth) : 17'd0))); \
         if (G_L.accept) assert (G_L.accept_depth > 0 && remaining[K_IDX] == G_L.accept_depth + 1); \
       end \
-      assert (D_L.u_div.state <= 10 && D_L.u_estimate.state <= 4); \
+      assert (D_L.u_div.state <= 10); \
       assert ((D_L.u_div.state != 0) == \
               (exclusive[K_IDX] && !G_L.accept && G_L.kind_q == 2)); \
-      assert ((D_L.u_estimate.state != 0) == \
-              (exclusive[K_IDX] && !G_L.accept && G_L.kind_q == 6)); \
+      assert (D_L.u_estimate.valid_q == 3'b0); \
       assert (D_L.div_v == (iter_out[K_IDX] && G_L.kind_q == 2)); \
-      assert (D_L.estimate_v == (iter_out[K_IDX] && G_L.kind_q == 6)); \
+      assert (!D_L.estimate_v); \
       if (D_L.u_div.state != 0 || D_L.div_v) assert (D_L.u_div.fmt_q == G_L.dw_q); \
-      if (D_L.u_estimate.state != 0 || D_L.estimate_v) assert (D_L.u_estimate.fmt_q == G_L.dw_q); \
       assert (G_L.div_ready == D_L.div_ready && G_L.estimate_ready == D_L.estimate_ready); \
       assert (G_L.div_ready_next == D_L.div_ready_next && \
               G_L.estimate_ready_next == D_L.estimate_ready_next); \
@@ -139,7 +134,7 @@ endfunction
         assert (G_L.entry_kind_q != 0 || G_L.widening); \
       for (int w = 1; w <= 3; w++) begin \
         assert (G_L.div_v[w] == (D_L.div_v && G_L.dw_q == w)); \
-        assert (G_L.estimate_v[w] == (D_L.estimate_v && G_L.dw_q == w)); \
+        assert (!G_L.estimate_v[w]); \
       end \
     end
 
@@ -153,8 +148,7 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
         if (seen) begin
           assert (gold.u_lane.g_format[w].g_units.u_div.state ==
                   (gold.u_lane.dw_q == w ? dut.u_lane.u_div.state : 0));
-          assert (gold.u_lane.g_format[w].g_units.u_estimate.state ==
-                  (gold.u_lane.dw_q == w ? dut.u_lane.u_estimate.state : 0));
+          assert (gold.u_lane.g_format[w].g_units.u_estimate.state == 0);
           if (gold.u_lane.dw_q == w && dut.u_lane.u_div.state != 0) begin
             if (dut.u_lane.u_div.state < 5)
               assert (remaining[0] == P + 12 - dut.u_lane.u_div.state);
@@ -163,14 +157,6 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
                       dut.u_lane.u_div.cnt == gold.u_lane.g_format[w].g_units.u_div.cnt);
                 assert (remaining[0] == P + 7 - dut.u_lane.u_div.cnt);
               end else assert (remaining[0] == 12 - dut.u_lane.u_div.state);
-          end
-          if (gold.u_lane.dw_q == w && dut.u_lane.u_estimate.state != 0) begin
-            if (dut.u_lane.u_estimate.state == 1) begin
-              assert (dut.u_lane.u_estimate.count_q <= P - 2);
-              assert (dut.u_lane.u_estimate.count_q ==
-                      gold.u_lane.g_format[w].g_units.u_estimate.count_q);
-              assert (remaining[0] == P + 3 - dut.u_lane.u_estimate.count_q);
-            end else assert (remaining[0] == 6 - dut.u_lane.u_estimate.state);
           end
         end
     end
@@ -213,8 +199,8 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
         always_comb
           if (seen) begin
             assert (gold.u_lane.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
-            if (j >= 7) assert (dut.u_lane.half_valid_q[j >= 7 ? 14 - j : 0] == half);
-            if (j >= 7 && half) assert (dut.u_lane.wide_dw_q[j >= 7 ? 14 - j : 0] == 1);
+            if (j >= 7) assert (dut.u_lane.half_valid_q[j>=7?14-j : 0] == half);
+            if (j >= 7 && half) assert (dut.u_lane.wide_dw_q[j>=7?14-j : 0] == 1);
           end
       end
       if (j < 7) begin : g_fd
@@ -238,7 +224,7 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
               assert (gold.u_lane.wide_dw_q[A] == dw && gold.u_lane.wide_aw_q[A] == aw);
               assert (gold.u_lane.wide_b_narrow_q[A]);
               assert (gold.u_lane.wide_a_narrow_q[A] == (aw != dw));
-              if (A < 8) assert (dut.u_lane.wide_a_narrow_q[A < 8 ? A : 0] == (aw != dw));
+              if (A < 8) assert (dut.u_lane.wide_a_narrow_q[A<8?A : 0] == (aw != dw));
               assert (gold.u_lane.wide_dw_q[A] == dut.u_lane.wide_dw_q[A]);
             end
           end
@@ -316,8 +302,7 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
         if (seen) begin
           assert (gold.g_lane[1].u_lane.g_format[w].g_units.u_div.state ==
                   (gold.g_lane[1].u_lane.dw_q == w ? dut.g_lane[1].u_lane.u_div.state : 0));
-          assert (gold.g_lane[1].u_lane.g_format[w].g_units.u_estimate.state ==
-                  (gold.g_lane[1].u_lane.dw_q == w ? dut.g_lane[1].u_lane.u_estimate.state : 0));
+          assert (gold.g_lane[1].u_lane.g_format[w].g_units.u_estimate.state == 0);
           if (gold.g_lane[1].u_lane.dw_q == w && dut.g_lane[1].u_lane.u_div.state != 0) begin
             if (dut.g_lane[1].u_lane.u_div.state < 5)
               assert (remaining[1] == P + 12 - dut.g_lane[1].u_lane.u_div.state);
@@ -327,14 +312,6 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
                       gold.g_lane[1].u_lane.g_format[w].g_units.u_div.cnt);
                 assert (remaining[1] == P + 7 - dut.g_lane[1].u_lane.u_div.cnt);
               end else assert (remaining[1] == 12 - dut.g_lane[1].u_lane.u_div.state);
-          end
-          if (gold.g_lane[1].u_lane.dw_q == w && dut.g_lane[1].u_lane.u_estimate.state != 0) begin
-            if (dut.g_lane[1].u_lane.u_estimate.state == 1) begin
-              assert (dut.g_lane[1].u_lane.u_estimate.count_q <= P - 2);
-              assert (dut.g_lane[1].u_lane.u_estimate.count_q ==
-                      gold.g_lane[1].u_lane.g_format[w].g_units.u_estimate.count_q);
-              assert (remaining[1] == P + 3 - dut.g_lane[1].u_lane.u_estimate.count_q);
-            end else assert (remaining[1] == 6 - dut.g_lane[1].u_lane.u_estimate.state);
           end
         end
     end
@@ -377,8 +354,8 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
         always_comb
           if (seen) begin
             assert (gold.g_lane[1].u_lane.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
-            if (j >= 7) assert (dut.g_lane[1].u_lane.half_valid_q[j >= 7 ? 14 - j : 0] == half);
-            if (j >= 7 && half) assert (dut.g_lane[1].u_lane.wide_dw_q[j >= 7 ? 14 - j : 0] == 1);
+            if (j >= 7) assert (dut.g_lane[1].u_lane.half_valid_q[j>=7?14-j : 0] == half);
+            if (j >= 7 && half) assert (dut.g_lane[1].u_lane.wide_dw_q[j>=7?14-j : 0] == 1);
           end
       end
       if (j < 7) begin : g_fd
@@ -403,7 +380,7 @@ for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
                       gold.g_lane[1].u_lane.wide_aw_q[A] == aw);
               assert (gold.g_lane[1].u_lane.wide_b_narrow_q[A]);
               assert (gold.g_lane[1].u_lane.wide_a_narrow_q[A] == (aw != dw));
-              if (A < 8) assert (dut.g_lane[1].u_lane.wide_a_narrow_q[A < 8 ? A : 0] == (aw != dw));
+              if (A < 8) assert (dut.g_lane[1].u_lane.wide_a_narrow_q[A<8?A : 0] == (aw != dw));
               assert (gold.g_lane[1].u_lane.wide_dw_q[A] == dut.g_lane[1].u_lane.wide_dw_q[A]);
             end
           end
@@ -722,6 +699,8 @@ always_comb begin
       assert (gold.u_contexts.valid_q[gold.context_q]);
       assert (!gold.u_contexts.finished_q[gold.context_q]);
       assert (active_fp_ok);
+      assert (!(gold.insn_q[14:12] == 3'd1 && gold.insn_q[31:26] == 6'h13 &&
+                (gold.insn_q[19:15] == 5'd4 || gold.insn_q[19:15] == 5'd5)));
       assert (act_ae <= 3'd3 && act_de <= 3'd3);
       if (act_cvt) begin
         if (!act_int_src) assert (act_ae >= 3'd1);
@@ -795,7 +774,7 @@ always_comb begin
                 {gold.lane_kind, gold.lane_op,
                  gold.lane_neg_prod, gold.lane_neg_add, gold.swap_ab, gold.dest_a});
         if (gold.conversion) assert (gold.lane_signed_q == gold.lane_signed);
-        assert (gold.lane_kind_q < 7);
+        assert (gold.lane_kind_q < 6);
         if (gold.lane_kind_q == 0 && !gold.ordered_sum_q) begin
           assert (gold.dw > 0);
           if (gold.aw != gold.dw || gold.bw != gold.dw) begin
@@ -809,9 +788,8 @@ always_comb begin
           if (gold.lane_kind_q != 3) assert (gold.dw != 0);
           if (gold.lane_kind_q == 5) assert (gold.aw != gold.dw);
         end
-        if (gold.lane_kind_q inside {1, 2, 6}) assert (gold.dw != 0);
-        if (gold.lane_kind_q == 2 || gold.lane_kind_q == 6)
-          assert (!gold.u_contexts.overlap_q[gold.context_q]);
+        if (gold.lane_kind_q inside {1, 2}) assert (gold.dw != 0);
+        if (gold.lane_kind_q == 2) assert (!gold.u_contexts.overlap_q[gold.context_q]);
       end
       if (gst == 17) begin
         assert (gold.broadcast_q);
@@ -946,7 +924,7 @@ always_comb begin
         if (!has0) assert (due[0][65:1] == 0);
         if (!has1) assert (due[1][65:1] == 0);
         if (gst inside {4, 5, 6, 7, 8, 15}) begin
-          assert (gold.lane_kind_q == 2 || gold.lane_kind_q == 6);
+          assert (gold.lane_kind_q == 2);
           if (has0) begin
             assert (gold.u_lane.accept ?
                     (gold.u_lane.entry_kind_q == gold.lane_kind_q &&
@@ -998,7 +976,7 @@ always_comb begin
           end
         end
         assert (gold.tag_count_q == rank);
-        if (gst == 15 && (gold.lane_kind_q == 2 || gold.lane_kind_q == 6)) begin
+        if (gst == 15 && gold.lane_kind_q == 2) begin
           assert (beat_union == 0 && gold.tag_count_q == 0);
         end
       end

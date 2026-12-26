@@ -5408,7 +5408,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_estimate_multi_equiv.sby",
-        "vec_fp_estimate phase, recurrence, result and per-format ready prediction.",
+        "Four-stage pipelined vec_fp_estimate_multi IEEE-754/RVV equivalence, o_fmt pipeline and ready contract.",
         tasks=(
             "mixed_prove",
             "mixed_cover",
@@ -5510,7 +5510,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_lane_dead_ff_equiv.sby",
-        "Widener invalid lemma, general and executor lanes, both VRF latencies and complete vector engine writeback.",
+        "Widener invalid lemma, general and executor lanes (excluding pipelined estimates), both VRF latencies and complete vector engine writeback.",
         tasks=(
             "widener_prove",
             "widener_cover",

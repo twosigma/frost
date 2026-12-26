@@ -5560,14 +5560,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
         f"vec_fp_estimate{width}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_fp_estimate",
-            hdl_toplevel_module="vec_fp_estimate",
+            hdl_toplevel_module="vec_fp_estimate_multi",
             description=(
-                f"FP{width} estimates: every table index, subnormal boundaries, flags and "
-                "fixed latency"
+                f"FP{width} pipelined estimates: every table index, subnormal blz "
+                "boundaries, mixed-format o_fmt, flags and fixed 4-cycle throughput"
             ),
-            verilator_extra_args=(f"-GEXP={exp}", f"-GFRAC={frac}"),
+            verilator_extra_args=("--assert",),
+            extra_env=(("FROST_ESTIMATE_WIDTH", str(width)),),
         )
-        for width, exp, frac in ((16, 5, 10), (32, 8, 23), (64, 11, 52))
+        for width in (16, 32, 64)
     },
     **{
         f"vec_ordered_add{width}": CocotbRunConfig(

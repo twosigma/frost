@@ -4895,16 +4895,6 @@
         "peak_cgroup_bytes": 3400000000,
         "planned_peak_bytes": 800000000
       },
-      "vec_fp_estimate": {
-        "case": "vec_fp_estimate64",
-        "run": 51719284497,
-        "job_id": 159922364426,
-        "compiler": "clang++",
-        "wall_seconds": 81.76,
-        "peak_rss_bytes": 370000000,
-        "peak_cgroup_bytes": 3010000000,
-        "planned_peak_bytes": 1200000000
-      },
       "vec_fp_exec": {
         "case": "vec_fp_exec_v512",
         "run": 51719284497,
@@ -5892,9 +5882,9 @@
       "bytes": 800000000,
       "source": "measured"
     },
-    "vec_fp_estimate": {
-      "bytes": 1200000000,
-      "source": "measured"
+    "vec_fp_estimate_multi": {
+      "bytes": 2000000000,
+      "source": "assumed"
     },
     "vec_fp_exec": {
       "bytes": 800000000,
