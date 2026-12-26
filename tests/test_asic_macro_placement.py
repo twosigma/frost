@@ -782,7 +782,8 @@ def test_predictor_memories_reach_asic_size_selection(
     netlist = tmp_path / "predictor.json"
     script = [
         f"read_verilog -sv -DSYNTHESIS -DFROST_SRAM_MACROS {cpu}/riscv_pkg.sv "
-        f"{ROOT}/hw/rtl/lib/ram/sdp_dist_ram.sv {cpu}/{source}.sv",
+        f"{ROOT}/hw/rtl/lib/ram/sdp_dist_ram.sv "
+        f"{cpu}/if_stage/branch_prediction/loop_predictor.sv {cpu}/{source}.sv",
         f"hierarchy -check -top {top}",
         "proc",
         "flatten",

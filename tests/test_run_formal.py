@@ -4806,6 +4806,20 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover", "bmc_unequal", "cover_unequal"),
     ),
     FormalTarget(
+        "loop_predictor.sby",
+        "Post-flop 64-entry 2-way tagged loop predictor training, override, "
+        "self-healing, and halfword consistency",
+        tasks=(),
+        local_tasks=(
+            "prove",
+            "bmc",
+            "cover",
+            "prove_halfword_key",
+            "bmc_halfword_key",
+            "cover_halfword_key",
+        ),
+    ),
+    FormalTarget(
         "pd_backing_redirect.sby",
         "PD backing, indirect and direction redirects require a live slot; each "
         "indirect candidate and target selection matches the compare-before-register "

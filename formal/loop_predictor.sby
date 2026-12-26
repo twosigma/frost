@@ -1,0 +1,48 @@
+[tasks]
+prove prove_mode word
+bmc bmc_mode word
+cover cover_mode word
+prove_halfword_key prove_mode halfword
+bmc_halfword_key bmc_mode halfword
+cover_halfword_key cover_mode halfword
+
+[options]
+prove_mode: mode prove
+prove_mode: depth 2
+bmc_mode: mode bmc
+bmc_mode: depth 8
+cover_mode: mode cover
+cover_mode: depth 4
+
+[engines]
+smtbmc boolector
+
+[script]
+prove: read_slang --top loop_predictor_formal --single-unit -GHALFWORD_KEY=0 -GFREE_INIT=1 loop_predictor.sv loop_predictor_formal.sv
+bmc: read_slang --top loop_predictor_formal --single-unit -GHALFWORD_KEY=0 -GFREE_INIT=0 loop_predictor.sv loop_predictor_formal.sv
+cover: read_slang --top loop_predictor_formal --single-unit -GHALFWORD_KEY=0 -GFREE_INIT=1 loop_predictor.sv loop_predictor_formal.sv
+prove_halfword_key: read_slang --top loop_predictor_formal --single-unit -GHALFWORD_KEY=1 -GFREE_INIT=1 loop_predictor.sv loop_predictor_formal.sv
+bmc_halfword_key: read_slang --top loop_predictor_formal --single-unit -GHALFWORD_KEY=1 -GFREE_INIT=0 loop_predictor.sv loop_predictor_formal.sv
+cover_halfword_key: read_slang --top loop_predictor_formal --single-unit -GHALFWORD_KEY=1 -GFREE_INIT=1 loop_predictor.sv loop_predictor_formal.sv
+hierarchy -top loop_predictor_formal
+script free_undefined.ys
+prove_mode: select -assert-min 1 t:$meminit t:$meminit_v2
+prove_mode: delete t:$meminit t:$meminit_v2
+cover_mode: select -assert-min 1 t:$meminit t:$meminit_v2
+cover_mode: delete t:$meminit t:$meminit_v2
+prep -top loop_predictor_formal -flatten
+prove_mode: chformal -cover -remove
+bmc_mode: chformal -cover -remove
+cover_mode: chformal -assert -remove
+select -assert-count 2 t:$mem_v2
+prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 6 t:$check r:FLAVOR=assert %i
+prove_halfword_key: select -assert-count 5 t:$check r:FLAVOR=assert %i
+bmc_halfword_key: select -assert-count 5 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
+cover_halfword_key: select -assert-count 10 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/if_stage/branch_prediction/loop_predictor.sv
+loop_predictor_formal.sv
+free_undefined.ys

@@ -456,6 +456,26 @@ intervening write (for example an older branch stepping an owned alternate via
 training-time estimate can mis-attribute usefulness or selector credit without
 affecting architectural correctness.
 
+Beside `select_match`, `tage_predictor` instantiates a post-flop 64-entry
+two-way tagged loop predictor (`loop_predictor.sv`, 2 banks × 16 sets × 2 ways;
+`LOOP_PRED_EN = 1`). It extracts a 13-bit history-free PC key (4-bit set and
+9-bit tag, with the bank supplying `PC[2]`) from table 0's index and tag, using
+tag bit 0 to separate lower and upper halfwords when `HALFWORD_KEY` is set.
+Commit training follows the same two-stage read-then-registered-write pipeline
+with write-through bypass as the TAGE tables: it allocates on mispredictions
+into an invalid or zero-age way (otherwise decrementing both ways' 2-bit age),
+learns fixed trip counts (`>= 4`) on TAGE-mispredicted loop exits, precomputes
+override enable and direction at write time, overrides matched TAGE predictions
+at learned exit iterations (and safe body iterations), and self-heals on
+mispredicted overrides or exceeded trip counts. Because any TAGE-hit branch can
+be overridden without widening the FTQ, training with `LOOP_PRED_EN = 1`
+unconditionally estimates the provider's own direction from its current owned
+training-copy counter (`read_entry[prov].ctr[2]`), keeping TAGE usefulness and
+`use_alt_on_na` immune to in-flight loop confidence clears or evictions; as
+with `use_alt_on_na`, an intervening commit that flips a weak `3 <-> 4` counter
+before a younger re-fetched instance commits can mis-attribute heuristic
+usefulness credit without affecting architectural correctness.
+
 Two branches can start in the two halfwords of one word. Fetched together,
 they look up with the same history, so if they shared entries, each would train
 the other's counter, and both would keep mispredicting when they go opposite

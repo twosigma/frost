@@ -571,6 +571,7 @@ def check_lock(root, lock):
                     "ddr_axi_isolation",
                     "eth10g_clock_watch",
                     "eth10g_rx_recovery",
+                    "loop_predictor",
                     "nic_pause_endpoint",
                     "nic_pause_recovery",
                 ),
