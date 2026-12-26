@@ -16,10 +16,10 @@
 
 // Three back-to-back committed crypto instructions through the production VIQ
 // and vec_crypto_exec at VLEN=256 (VRF_REG_DATA=1). Proves youngest-wins
-// five-tap bypass priority when P1 and P2 both match P3's read, and direct
+// seven-tap bypass priority when P1 and P2 both match P3's read, and direct
 // S=4 cross-sub-engine GHASH/GMUL -> AES/SHA-256 handoffs across:
-//   family == 0: e32 256b dual AES / 256b dual GHASH WAW+RAW (S=4 for all
-//                256b AES/GHASH -> AES/GHASH transitions and split lo/hi
+//   family == 0: e32 256b dual AES / 256b dual GHASH WAW+RAW (S=2 for AES
+//                and S=4 for GHASH producers and split lo/hi
 //                half-forwarding when vl2=4 overwrites lo only)
 //   family == 1: e64 4-lane Zvbc carry S=4 WAW+RAW (5'b10100) and mixed-vl
 //                4-lane preservation (all vl1,vl2,vl3 in 1..4)
@@ -322,16 +322,36 @@ module vec_crypto_waw_formal #(
   logic [8:0] pos[8];
   logic [255:0] result[4], sa[3], sb[3], sd[3];
 
+  // The symbolic AES product is available to a dependent read at age two.
+  // Advance a separate copy to age four for the ordered shadow update.
+  logic [255:0] aes_at3, aes_at4;
+  always @(posedge clk) begin
+    aes_at3 <= 256'(aes);
+    aes_at4 <= aes_at3;
+  end
   wire [255:0] value = (op_pipe[3] >= 3'd5) ? digest :
-      (op_pipe[3] >= 3'd3) ? cl1 : (op_pipe[3] == 3'd2) ? gh : aes;
+      (op_pipe[3] >= 3'd3) ? cl1 : (op_pipe[3] == 3'd2) ? gh : aes_at4;
   wire [255:0] group_mask = {
     {64{token_ir[3][3]}}, {64{token_ir[3][2]}}, {64{token_ir[3][1]}}, {64{token_ir[3][0]}}
   };
   wire [VLEN-1:0] shadow_mask = VLEN'(group_mask);
   wire [VLEN-1:0] shadow_data = VLEN'(value);
   // Forward same-cycle token[3] architectural updates so S=4 consumers read the new value.
-  wire [VLEN-1:0] watch_arch_cur = (token[3] && tag[3] == watch_r) ?
+  wire [VLEN-1:0] committed = (token[3] && tag[3] == watch_r) ?
       ((watch_arch & ~shadow_mask) | (shadow_data & shadow_mask)) : watch_arch;
+
+  // Overlay both younger AES writes in program order. Each half can
+  // have a different producer when the second writer has a shorter vl.
+  logic [255:0] watch_arch_cur;
+  always_comb begin
+    watch_arch_cur = committed;
+    for (int h = 0; h < 2; h++) begin
+      if (token[2] && op_pipe[2] <= 1 && tag[2] == watch_r && token_ir[2][2*h])
+        watch_arch_cur[128*h+:128] = aes_at3[128*h+:128];
+      if (token[1] && op_pipe[1] <= 1 && tag[1] == watch_r && token_ir[1][2*h])
+        watch_arch_cur[128*h+:128] = aes[128*h+:128];
+    end
+  end
 
   wire [255:0] a = watch_arch_cur;
   wire [255:0] b = (carry && cur_vx) ? {scalar_val, scalar_val, scalar_val, scalar_val} :
@@ -535,10 +555,10 @@ module vec_crypto_waw_formal #(
       end
       if (!rst && token[2]) begin
         assert (is_cl2 ? dut.u_ghash.c_valid_q[0] : is_sha2 ? dut.u_sha.s1_valid :
-                is_gh2 ? dut.u_ghash.g_valid_q[0] : dut.u_aes.s0_valid);
+                is_gh2 ? dut.u_ghash.g_valid_q[0] : dut.u_aes.s1_valid);
         assert ($onehot(
             {
-              dut.u_aes.s0_valid,
+              dut.u_aes.s1_valid,
               dut.u_ghash.g_valid_q[0],
               dut.u_ghash.c_valid_q[0],
               dut.u_sha.s1_valid
@@ -557,7 +577,7 @@ module vec_crypto_waw_formal #(
       for (int i = 1; i < 4; i++) cr_delay[i] <= cr_delay[i-1];
     end
     (* keep *) wire [63:0] zero64 = 64'd0;
-    (* keep *) wire [255:0] ar = aligned[2] && (al_op[2] <= 3'd1) ? ar_delay[1] : other_aes;
+    (* keep *) wire [255:0] ar = aligned[0] && (al_op[0] <= 3'd1) ? ar_delay[1] : other_aes;
     (* keep *) wire [255:0] gr = aligned[2] && (al_op[2] == 3'd2) ? gr_delay[1] : other_gh;
     (* keep *) wire [255:0] sr = aligned[2] && (al_op[2] >= 3'd5) ? sr_delay[1] : other_sha;
     (* keep *)
@@ -646,6 +666,9 @@ module vec_crypto_waw_formal #(
         else if (issued == 2'd1) begin
           issue2_cyc <= cycle;
           if (gh_direct) assert (cycle - issue1_cyc >= 6'd4);
+          assert (cycle - issue1_cyc >= 6'd2);
+        end else begin
+          assert (cycle - issue2_cyc >= 6'd2);
         end
         issued <= issued + 2'd1;
       end
@@ -684,6 +707,9 @@ module vec_crypto_waw_formal #(
         end
       end
 
+      if (dut.launch)
+        for (int p = 0; p < 3; p++)
+        for (int w = 0; w < 4; w++) assert ($onehot(dut.select_q[p][w]));
       assert (we == token[7]);
       if (we) begin
         assert (wa == tag[7] && be == enable);
@@ -694,6 +720,10 @@ module vec_crypto_waw_formal #(
         assert (issued == 2'd3 && idle && watch_phys == watch_arch);
       end
 
+      c_two_ages :
+      cover (!carry && issued == 3 && dut.launch && dut.aes_now_q[1][0] == 2'b01 &&
+             dut.bypass_q[1][0][4] && dut.bypass_hi_q[1][0][4] &&
+             dut.select_q[0][0][7] && dut.select_q[0][2][5]);
       // Witness multi-hit youngest-wins bypass on e32 dual-AES/GHASH WAW+RAW,
       // 4-lane carry S=4 partial-vl mixed RAW, and S=4 VIQ handoff from dual
       // GHASH/GMUL to dual AES/SHA-256 (both direct and 3-op split lo/hi).

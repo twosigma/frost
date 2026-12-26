@@ -5207,9 +5207,12 @@ cycle. The crypto shadow samples the VRF seed during reset only.
 
 The three two-op crypto bypass safety tasks retain their historical `_bmc`
 identifiers and prove every assertion by unbounded one-frame induction across
-AES, GHASH, SHA-2 and carry-less multiply. Non-split results forward at
-distance four from stage three (`ar`, `gr`, `sr` or `cr`), at distance five
-from `s4_align_q` and at distances six through eight from the write taps.
+AES, GHASH, SHA-2 and carry-less multiply. AES forwards at distances
+two and three from `ar` and `aes_mid_q`. The shadow overlays these early
+writes per active half, youngest first in priority. The shared path sees
+the same AES result two cycles later. All non-split results forward at
+distance four from stage three (`aes_align_q`, `gr`, `sr` or `cr`), five
+from `s4_align_q` and six through eight from the write taps.
 The VLEN 128 split SHA-512 path uses only the write taps at distances eight
 through ten. The 2/4-lane `vclmul` and `vclmulh` operations select each
 64-bit lane independently. The data, seed, register choice and issue schedule are
@@ -5227,36 +5230,64 @@ same instruction kind on both sides. The SHA case uses `vsha2ms`.
 Simulation also checks compression rounds and direct four-clock
 SHA-256 to AES or GHASH handoffs.
 
+In the two-op broadcast case the key may occupy any register in the
+producer group. A directed m2 cover uses v17 after a write to v16-v17.
+The two- and three-op checks require a one-hot source selection for each
+64-bit word of all three inputs on every launch. The paired executions
+in `zvkt_exec` compare the read histories and the registered selectors
+on occupied reads. That relation includes the tags which pass through
+bubbles before the second write of a split instruction.
+
 The 35-frame `v256_waw_bmc` task checks three committed m1 instructions
-through the production VIQ and executor at VLEN 256. In the two-writer
-families the last instruction reads the youngest matching value on each
-active lane. The low source can see `10100`, `10010` or `10001`. A shorter
-second write can leave just the older hit on an upper lane. The cases
-include `vaeskf1` overwrites, SHA-256 followed by a key step and another
-consumer, and carry-less writes of one to four lanes. The first SHA-256
-writer reaches the third instruction after six to eight clocks.
+through the production VIQ and executor at VLEN 256. Where two writers
+match, the reader takes the youngest active value per word. A shorter
+second write may supply the low half while the older writer supplies the
+high half. The cases include `vaeskf1` overwrites, a SHA-256 write followed
+by a key step and another consumer, and carry-less writes of one to four
+lanes. Two instructions separated by two clocks each can place the first
+writer four clocks before the third instruction.
 The direct family checks a separation of at least four clocks from
 GHASH or GMUL to AES or SHA-256, including unequal lengths of four and
-eight elements. Its cover statements describe the distance-four hits
-on both halves and the low-only producer case. The registered task
-checks assertions in BMC mode.
+eight elements. The local `v256_waw_cover` task reaches the mixed-age
+AES case, the distance-four hits on both halves and the low-only
+producer case. The CI task checks assertions in BMC mode.
 
 For the 100-frame covers a 5-bit reset-time selector chooses dependent GHASH,
 AES, `vaeskf1.vi`, broadcast-key, SHA and carry-less operations with zero initial data.
 The GHASH examples exercise all three source ports at issue separations
-of four through nine cycles. AES pairs exercise distances four, five and
+of four through nine cycles. AES pairs exercise distances two through five and
 ten. SHA-256 pairs exercise four and five. SHA-512 pairs exercise four
 through eight (VLEN 256 and 512) and eight through ten (VLEN 128).
 Carry-less pairs exercise four through eight and non-destructive WAW
-at separation two. Mapping the memories keeps replay from
-indexing unused addresses in short queues. The runner limits concurrent
-witness replays to two. At VLEN 128, 256 and 512 the recorded cover costs
-are 1,328.352, 5,242.310 and 1,633.957 seconds. The VLEN 256 cost combines
-solver and runner CPU time on the same model with an allowance for sampling,
-the last three witness conversions and teardown. The corresponding SBY and
-runner limits are 3,240, 12,720 and 3,600 seconds. The two-command induction
-limits are 2,400, 2,400 and 2,460 seconds. The three-command WAW check
-retains its 2,400-second limit.
+at separation two. The width covers map the memories to registers
+and keep BTOR witnesses without generating VCD waveforms. The runner limits
+concurrent replays to two. Only the safety and three-command WAW runs
+substitute product payloads.
+
+At VLEN 512 the AES task selects the eight AES examples and checks
+11 goals, including both broadcast key positions. The other task checks
+52 goals for GHASH, both SHA widths, carry-less multiplication, all four
+LMUL values and writes to a different lane. Those shared goals retain
+the complete selector. Both tasks have the same 100-frame depth.
+Run `v512_aes_cover` locally. Its measured 15.94 GB peak leaves too
+little memory for other processes on a hosted worker.
+
+CPU time includes the runner and its children from elaboration through
+witness processing. For each CPU measurement the limits allow at least
+2.2 times the recorded time with a 1.10 factor for two workers, rounded
+up to whole minutes.
+A dash marks an earlier limit without a CPU measurement.
+
+| Bypass check | CPU seconds | SBY and runner limit (s) |
+| --- | ---: | ---: |
+| `v128_bmc` | 527.963 | 2,400 |
+| `v256_bmc` | 763.966 | 3,120 |
+| `v512_bmc` | 1,414.282 | 6,240 |
+| `v256_waw_bmc` | 459.377 | 2,400 |
+| `v128_cover` | — | 3,240 |
+| `v256_cover` | 2,988.594 | 7,260 |
+| `v512_cover` | 2,593.505 | 6,300 |
+| `v512_aes_cover` | 5,887.976 | 14,280 |
 
 The ordered-reduction cover runs the interrupted transaction, records
 each of its six events when it occurs, and queries the record at frame 121.
@@ -5647,7 +5678,12 @@ The other shared engine boundaries are `u_crypto_exec` (`crypto_exec{128,256,512
 `vec_sha2_dual32_equiv`), and `gen_lanes[*].u_lane`
 (`vec_int_lane_opt_equiv`). The standalone integer and crypto checks
 drive independent read data before age two. The subsequent shared data
-can vary between cycles. Because `engine*_prove` leaves the abstracted `u_int_exec`
+can vary between cycles. The crypto monitor delays the symbolic AES result by two
+cycles for gold, checks both intermediate registers and compares the launch
+pins directly. It computes aliases on unused AES ports from gold tags.
+The standalone AES proof aligns the two-stage core with the four-stage
+reference by registering the monitor input and output once each.
+Because `engine*_prove` leaves the abstracted `u_int_exec`
 completion schedule symbolic on a shared done strobe, it verifies
 `vec_engine`'s VRF routing, mutual exclusion, and writeback forwarding for any
 common symbolic completion latency. Unreachable compare-mask accumulator `mres_q` takes
@@ -5690,7 +5726,9 @@ observation edge. The two scalar divider probes check exponent-bias capture in
 `UNPACK` and the zero-trial digit selector. The ordered reduction checks the first feedback sample.
 The iterative vector tests use half precision for the shortest witness,
 including an exact 1/1 quotient for the mixed-format ready check. The scalar engine, divider, GHASH,
-integer writeback and crypto probes use directed inputs. Widening probes
+integer writeback and crypto probes use directed inputs. In addition to
+the AES issue interlock, `aes-early-data` checks the selected operand
+by suppressing a live match on the two-clock path. Widening probes
 reuse the lane cover sequence. The `adjacent-flags`, `adjacent-merge`,
 `adjacent-width` and `adjacent-hold` replays require the same two live
 selector entries. They move invalid in either direction, use the next
@@ -5709,7 +5747,7 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_int_lane_opt_equiv` — All three integer lane output ports after fill, including default rotate and narrow packing.
 - `vec_mask_bit_equiv` — Scalar `vec_mask_bit` versus SEW64 `vec_mask_unit`, plus full 64-bit packed `vec_mask_unit` across `SEW8/16/32/64`, all five mask operations, reseeds, and multi-beat carries against a per-element RVV 1.0 reference.
 - `vec_int_red_equiv` — Concrete wide integer reduction equivalence versus gold over a common VRF snapshot, including early exit and VLEN 512 halves.
-- `vec_aes_group_equiv` — AES substitution, schedule, column transforms and four-stage ownership for every round encoding.
+- `vec_aes_group_equiv` — AES substitution, schedule, column transforms and two-stage ownership for every round encoding.
 - `vec_ghash_karatsuba_equiv` — Full carry-less products, Karatsuba before folding and both four- and five-stage return streams.
 - `vec_sha2_dual32_equiv` — Dual-128b packed SHA-256 carry-cut arithmetic and SHA-512 equivalence across both input-register modes.
 - `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results in single and double precision, excluding `FSQRT`, half precision, `pow2_div_hit` and `rem_zero_exit`.

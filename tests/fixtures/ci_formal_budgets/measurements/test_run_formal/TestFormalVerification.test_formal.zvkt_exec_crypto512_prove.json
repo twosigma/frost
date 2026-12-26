@@ -1,13 +1,21 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_crypto512_prove]": {
-    "seconds": 23.0,
-    "source": "local-vector-merged",
-    "memory_peak_bytes": 1857956250,
-    "memory_source": "ci-50453837634",
+    "seconds": 25.961,
+    "source": "local-vector-forwarding-cpu",
+    "memory_peak_bytes": 394043392,
+    "memory_source": "local-vector-forwarding-cpu",
     "previous_measurements": [
       {
         "seconds": 17,
         "source": "recorded-local"
+      }
+    ],
+    "observations": [
+      {
+        "seconds": 23.0,
+        "source": "local-vector-merged",
+        "memory_peak_bytes": 1857956250,
+        "memory_source": "ci-50453837634"
       }
     ]
   }

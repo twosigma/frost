@@ -80,11 +80,11 @@ class Mutation:
                 raise ValueError(anchor)
             text = text.replace(anchor, pair + anchor)
         if self.name == "aes-dm":
-            anchor = "default: s2_data <= added;"
+            anchor = "added = ((s1_op == vec_pkg::VA_Z) ? s1_state : shifted) ^ s1_key;"
             if text.count(anchor) != 1:
                 raise ValueError(anchor)
             text = text.replace(
-                anchor, "vec_pkg::VA_DM: s2_data <= shifted;\n      " + anchor
+                anchor, anchor + "\n    if (s1_op == vec_pkg::VA_DM) added = shifted;"
             )
         return text
 
@@ -110,7 +110,13 @@ class Mutation:
             text = text.replace(prefix + "abc bmc3 -g", prefix + "btor btormc")
         # Keep looking after helper-invariant or faster-path failures so the
         # original assertion is still mandatory and captured in the diagnostic log.
-        if self.name in {"carry-high", "cross-term", "crypto-interlock"}:
+        if self.name in {
+            "carry-high",
+            "cross-term",
+            "crypto-interlock",
+            "aes-interlock",
+            "aes-early-data",
+        }:
             text = text.replace(
                 "smtbmc --nopresat boolector -- --noincr",
                 "smtbmc --keep-going boolector",
@@ -236,8 +242,9 @@ class Mutation:
     assume (a == {a} && b == {b} && c == 0 && rm == 1);
   end"""
         if self.target == "vec_crypto_bypass":
-            return """always @(posedge clk) begin
-    assume (kind == 0 && gap == 0 && lmul == 0 && vl == 4);
+            kind = 0 if self.name in {"aes-interlock", "aes-early-data"} else 1
+            return f"""always @(posedge clk) begin
+    assume (kind == {kind} && gap == 0 && lmul == 0 && vl == 4);
     assume (dependency == 1 && seed == 0 && key == 0);
   end"""
         if self.target == "fp_div_unit_opt_equiv":
@@ -432,12 +439,30 @@ MUTATIONS = (
         "assert (dut.group_fast",
     ),
     Mutation(
+        "aes-early-data",
+        "vec_crypto_bypass",
+        "v128_bmc",
+        "vec_crypto_exec",
+        "aes_now[p] = {active[2], active[0]};",
+        "aes_now[p] = {active[2], 1'b0};",
+        "assert (match_aes)",
+    ),
+    Mutation(
+        "aes-interlock",
+        "vec_crypto_bypass",
+        "v128_bmc",
+        "vec_unit",
+        "crypto_left_q[i] <= crypto_next.valid ? (crypto_aes ? 3'd5 : 3'd7) : 3'd0;",
+        "crypto_left_q[i] <= crypto_next.valid ? (crypto_aes ? 3'd6 : 3'd7) : 3'd0;",
+        "assert (viq.crypto_left_q[0] < 6)",
+    ),
+    Mutation(
         "crypto-interlock",
         "vec_crypto_bypass",
         "v128_bmc",
         "vec_unit",
-        "crypto_left_q[i] <= crypto_next.valid ? 3'd7 : 3'd0;",
-        "crypto_left_q[i] <= crypto_next.valid ? 3'd6 : 3'd0;",
+        "crypto_left_q[i] <= crypto_next.valid ? (crypto_aes ? 3'd5 : 3'd7) : 3'd0;",
+        "crypto_left_q[i] <= crypto_next.valid ? (crypto_aes ? 3'd5 : 3'd6) : 3'd0;",
         "assert (cycle - first_cycle",
     ),
     Mutation(
@@ -724,8 +749,8 @@ MUTATIONS = (
         "vec_aes_group_equiv",
         "prove",
         "vec_aes_group",
-        "sub_input[127:96] = s0_key[127:96]",
-        "sub_input[127:96] = s0_state[127:96]",
+        "sub_input[127:96] = i_key[127:96]",
+        "sub_input[127:96] = i_state[127:96]",
         "assert (dut.s1_sub[127:96]",
     ),
     Mutation(
@@ -735,7 +760,7 @@ MUTATIONS = (
         "vec_aes_group",
         "s1_rnd[0] ? s1_key_sub",
         "!s1_rnd[0] ? s1_key_sub",
-        "assert (dut.s2_data == gold.s2_sched)",
+        "assert (result == gold.s2_sched)",
     ),
     Mutation(
         "aes-dm",
@@ -743,8 +768,8 @@ MUTATIONS = (
         "prove",
         "vec_aes_group",
         "VA_DM: o_result <= inv_mixed;",
-        "VA_DM: o_result <= inv_mixed ^ s2_key;",
-        "assert (dut.s2_data == gold.s2_added)",
+        "VA_DM: o_result <= inv_mixed ^ s1_key;",
+        "assert (result == gold.inv_mixed)",
     ),
     Mutation(
         "id-inactive",

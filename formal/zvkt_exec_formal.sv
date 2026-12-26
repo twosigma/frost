@@ -222,6 +222,14 @@ module zvkt_exec_formal #(
             !gen_copy[0].gen_crypto.dut.extract.dest.carry &&
             !gen_copy[0].gen_crypto.dut.extract.dest.wide
         ));
+        stream_bypass_aes_s2 :
+        cover (crypto_launch && $past(
+            replacement_q[2] && gen_copy[0].gen_crypto.dut.aes_launch &&
+            gen_copy[0].gen_crypto.dut.aes_ready && gen_copy[0].gen_crypto.dut.extract.first &&
+            !gen_copy[0].gen_crypto.dut.extract.key &&
+            gen_copy[0].gen_crypto.dut.aes_now_q[1][0][0] &&
+            gen_copy[0].gen_crypto.dut.select_q[0][0][7]
+        ));
         stream_bypass_aes_s4 :
         cover (crypto_launch && $past(
             bypassed_aes_s4 &&
@@ -560,12 +568,12 @@ module zvkt_exec_formal #(
         if (!issued)
           assert (gen_copy[0].gen_crypto.dut.state == 0 && gen_copy[1].gen_crypto.dut.state == 0);
         assert (
-            gen_copy[0].gen_crypto.dut.u_aes.s0_valid
-            == gen_copy[1].gen_crypto.dut.u_aes.s0_valid
-        );
-        assert (
             gen_copy[0].gen_crypto.dut.u_aes.s1_valid
             == gen_copy[1].gen_crypto.dut.u_aes.s1_valid
+        );
+        assert (
+            gen_copy[0].gen_crypto.dut.aes_ready
+            == gen_copy[1].gen_crypto.dut.aes_ready
         );
         assert (
             gen_copy[0].gen_crypto.dut.u_sha.s0_valid
@@ -688,17 +696,54 @@ module zvkt_exec_formal #(
           assert (gen_copy[0].gen_crypto.dut.o_waddr == gen_copy[1].gen_crypto.dut.o_waddr);
           assert (gen_copy[0].gen_crypto.dut.o_wbe == gen_copy[1].gen_crypto.dut.o_wbe);
         end
-        assert (gen_copy[0].gen_crypto.dut.u_aes.s2_valid ==
-                gen_copy[1].gen_crypto.dut.u_aes.s2_valid);
-        // Unreset control tags matter only for occupied slots.
-        for (int j = 0; j < 5; j++) begin
-          if (gen_copy[0].gen_crypto.dut.valid_q[j]) begin
-            assert (gen_copy[0].gen_crypto.dut.active_q[j] ==
-                    gen_copy[1].gen_crypto.dut.active_q[j]);
-            assert (gen_copy[0].gen_crypto.dut.tag_q[j] ==
-                    gen_copy[1].gen_crypto.dut.tag_q[j]);
+        assert (gen_copy[0].gen_crypto.dut.aes_mid_valid_q ==
+                gen_copy[1].gen_crypto.dut.aes_mid_valid_q);
+        for (int j = 0; j < (REG_DATA ? 2 : 1); j++) begin
+          if (gen_copy[0].gen_crypto.dut.read_valid_q[j]) begin
+            assert (gen_copy[0].gen_crypto.dut.bypass_q[j] ==
+                    gen_copy[1].gen_crypto.dut.bypass_q[j]);
+            assert (gen_copy[0].gen_crypto.dut.bypass_l1_q[j] ==
+                    gen_copy[1].gen_crypto.dut.bypass_l1_q[j]);
+            assert (gen_copy[0].gen_crypto.dut.bypass_hi_q[j] ==
+                    gen_copy[1].gen_crypto.dut.bypass_hi_q[j]);
+            assert (gen_copy[0].gen_crypto.dut.bypass_l3_q[j] ==
+                    gen_copy[1].gen_crypto.dut.bypass_l3_q[j]);
+            assert (gen_copy[0].gen_crypto.dut.aes_now_q[j] ==
+                    gen_copy[1].gen_crypto.dut.aes_now_q[j]);
+            assert (gen_copy[0].gen_crypto.dut.aes_hit_q[j] ==
+                    gen_copy[1].gen_crypto.dut.aes_hit_q[j]);
           end
         end
+        if (REG_DATA && gen_copy[0].gen_crypto.dut.read_valid_q[1])
+          assert (gen_copy[0].gen_crypto.dut.select_q == gen_copy[1].gen_crypto.dut.select_q);
+        // Tags shift through bubbles too. A split high write can draw
+        // carry from a newer tag. After the first read, relate that
+        // control even in the two slots following the split launch.
+        begin
+          logic live;
+          live = |gen_copy[0].gen_crypto.dut.split_q;
+          for (int j = 4; j >= 0; j--) begin
+            live |= gen_copy[0].gen_crypto.dut.valid_q[j];
+            if (live)
+              assert (gen_copy[0].gen_crypto.dut.tag_q[j] ==
+                      gen_copy[1].gen_crypto.dut.tag_q[j]);
+            if (gen_copy[0].gen_crypto.dut.valid_q[j])
+              assert (gen_copy[0].gen_crypto.dut.active_q[j] ==
+                      gen_copy[1].gen_crypto.dut.active_q[j]);
+          end
+          live |= gen_copy[0].gen_crypto.dut.read_valid_q[REG_DATA ? 1 : 0];
+          if (live)
+            assert (gen_copy[0].gen_crypto.dut.extract.dest ==
+                    gen_copy[1].gen_crypto.dut.extract.dest);
+          if (live || gen_copy[0].gen_crypto.dut.read_valid_q[0])
+            assert (gen_copy[0].gen_crypto.dut.read0_q.dest ==
+                    gen_copy[1].gen_crypto.dut.read0_q.dest);
+          if (live || gen_copy[0].gen_crypto.dut.read_valid_q[0])
+            assert (issued);
+        end
+        assert ((|gen_copy[0].gen_crypto.dut.write_active_q) == we[0]);
+        if (we[0])
+          assert (gen_copy[0].gen_crypto.dut.write_q == gen_copy[1].gen_crypto.dut.write_q);
         if (gen_copy[0].gen_crypto.dut.launch)
           assert (gen_copy[0].gen_crypto.dut.extract == gen_copy[1].gen_crypto.dut.extract);
         if (issued) begin
@@ -743,9 +788,9 @@ module zvkt_exec_formal #(
     for (genvar c = 0; c < 2; c++) begin : gen_slot_owner
       wire [3:0] aes = {
         gen_copy[c].gen_crypto.dut.av,
-        gen_copy[c].gen_crypto.dut.u_aes.s2_valid,
-        gen_copy[c].gen_crypto.dut.u_aes.s1_valid,
-        gen_copy[c].gen_crypto.dut.u_aes.s0_valid
+        gen_copy[c].gen_crypto.dut.aes_mid_valid_q,
+        gen_copy[c].gen_crypto.dut.aes_ready,
+        gen_copy[c].gen_crypto.dut.u_aes.s1_valid
       };
       wire [3:0] sha = {
         gen_copy[c].gen_crypto.dut.sv,

@@ -2177,8 +2177,9 @@ reversal.
 `vec_ghash_group` wraps the same implementation for standalone group users.
 `vec_aes_group` runs the Zvkned operations on one 128-bit element group: the
 encryption and decryption rounds, round zero, and both key-schedule steps,
-with S-box lookups, ShiftRows and the round key, and MixColumns or
-InvMixColumns in three fixed cycles, so the timing does not depend on the data.
+in two fixed stages. The first registers the S-box results. The second
+combines byte permutation with round-key addition and the column transforms,
+or produces the next key. All operands follow the same schedule.
 `vec_sha2_group` runs `vsha2ms`, `vsha2cl` and `vsha2ch` on one element group of
 four 32-bit (SHA-256) or 64-bit (SHA-512) words: each round's sums use
 carry-save adders and one carry adder, and the two rounds, like the message
@@ -2191,8 +2192,9 @@ or four at VLEN 256 or 512, with independent lane enables for range and mask.
 The executor captures the scalar AES key group from the instruction's first
 read response, including after a restart.
 Each read carries its destination and slice through extraction, arithmetic
-and byte-enabled writeback. AES, GHASH, carry-less multiply and SHA-2
-capture operands at extraction and forward results after four clocks.
+and byte-enabled writeback. All four cores launch from extraction.
+AES forwards at distances two and three. GHASH, carry-less multiply
+and non-split SHA-2 forward after four clocks.
 A shared register aligns their results for writeback. Pending writes
 extend forwarding through eight clocks. Split SHA-512 at VLEN 128
 forwards after eight to ten clocks and captures both source halves

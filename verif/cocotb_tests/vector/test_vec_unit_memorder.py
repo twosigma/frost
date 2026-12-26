@@ -1241,7 +1241,7 @@ async def test_crypto_empty_issue(dut: Any) -> None:
             64, 4, [vclmul(12, 16), vclmul(12, 18), vclmul(24, 12)], False
         ) == [0, 2, 6]
 
-    # 4. vaeskf1 WAW-only pair, 3-op vaesem -> vaeskf1 -> vaesem ([0, 2, 6], bypass 5'b10100),
+    # 4. vaeskf1 WAW-only pair, 3-op vaesem -> vaeskf1 -> vaesem ([0, 2, 4], distances two and four),
     # and vaesem.vs scalar-key hazard waiting for full tail_wr drain.
     def enc_vaeskf1(vd: int, vs2: int) -> int:
         return 0x8A00A077 | vs2 << 20 | vd << 7
@@ -1262,7 +1262,7 @@ async def test_crypto_empty_issue(dut: Any) -> None:
     assert len(key_feed) == 2 and key_feed[1] >= 10, key_feed
 
     # Queue vaesem -> vaeskf1 -> vaesem behind a vmacc so all three sit in VIQ together:
-    # confirms exact [0, 2, 6] spacing and multi-hit bypass_q[1][2] == 5'b10100.
+    # check the distance-two and distance-four hits together.
     def enc_vghsh_vv(vd: int, vs2: int, vs1: int) -> int:
         return 0xB2002077 | vs2 << 20 | vs1 << 15 | vd << 7
 
@@ -1349,14 +1349,23 @@ async def test_crypto_empty_issue(dut: Any) -> None:
                 ghash_operands.append(int(cq.i_rdata.value) & ((1 << 256) - 1))
             if expect_byp is not None and int(cq.launch.value):
                 port, pat = expect_byp
-                if ((int(cq.bypass_q[1].value) >> (5 * port)) & 31) == pat:
+                # Bits 6 and 5 are the AES taps at distances two and three.
+                hits = (int(cq.bypass_q[1].value) >> (5 * port)) & 31
+                hits |= ((int(cq.aes_now_q[1].value) >> (2 * port)) & 1) << 6
+                hits |= ((int(cq.aes_hit_q[1].value) >> (2 * port)) & 1) << 5
+                if hits == pat:
                     if expect_byp_hi is None:
                         saw = True
                     else:
                         hi_port, hi_pat = expect_byp_hi
-                        if (
-                            (int(cq.bypass_hi_q[1].value) >> (5 * hi_port)) & 31
-                        ) == hi_pat:
+                        hi = (int(cq.bypass_hi_q[1].value) >> (5 * hi_port)) & 31
+                        hi |= (
+                            (int(cq.aes_now_q[1].value) >> (2 * hi_port + 1)) & 1
+                        ) << 6
+                        hi |= (
+                            (int(cq.aes_hit_q[1].value) >> (2 * hi_port + 1)) & 1
+                        ) << 5
+                        if hi == hi_pat:
                             saw = True
             if s["idle"]:
                 break
@@ -1365,43 +1374,32 @@ async def test_crypto_empty_issue(dut: Any) -> None:
         assert hq.writes == [t + 5 for t in hq.feed]
         return [t - hq.feed[0] for t in hq.feed], saw
 
-    feed_waw, saw_10100 = await run_queued_opve(
-        [enc_vaesem_vv(8, 16), enc_vaeskf1(8, 20), enc_vaesem_vv(8, 24)],
-        expect_byp=(2, 0b10100),
-    )
-    assert feed_waw == [0, 2, 6], feed_waw
-    assert saw_10100, (
-        "expected bypass_q[1][2] == 5'b10100 on 3-op vaesem -> vaeskf1 -> vaesem"
-    )
+    # The youngest write supplies the low half in each chain.
+    for middle in (enc_vaeskf1(8, 20), enc_vaesem_vv(8, 20), enc_vaeskf1(8, 8)):
+        feed, saw = await run_queued_opve(
+            [enc_vaesem_vv(8, 16), middle, enc_vaesem_vv(8, 24)],
+            expect_byp=(2, 0b1010000),
+        )
+        assert feed == [0, 2, 4] and saw, (middle, feed, saw)
 
-    # 3-op S=4 AES round chain: [0, 4, 8] with multi-hit bypass_q[1][2] == 5'b10001.
-    feed_chain, saw_10001 = await run_queued_opve(
-        [enc_vaesem_vv(8, 16), enc_vaesem_vv(8, 20), enc_vaesem_vv(8, 24)],
-        expect_byp=(2, 0b10001),
-    )
-    assert feed_chain == [0, 4, 8], feed_chain
-    assert saw_10001, "expected bypass_q[1][2] == 5'b10001 on 3-op S=4 AES round chain"
-
-    # Broadcast vaesem.vs RAW on vd (disjoint vs2) streams at S=4; AES->GHASH,
-    # GHASH/GMUL->GHASH, and GHASH/GMUL->AES/SHA-256 all stream at S=4 across
-    # all VLENs, as do SHA-256 chains and SHA-256->AES/GHASH.
+    # AES producers supply all e32 consumers at S=2. GHASH and SHA use S=4.
     vlen_crypto = len(dut.u_engine.u_crypto_exec.o_wdata)
     feed_vs_vd, _ = await run_queued_opve([enc_vaesem_vs(8, 16), enc_vaesem_vs(8, 20)])
-    assert feed_vs_vd == [0, 4], feed_vs_vd
+    assert feed_vs_vd == [0, 2], feed_vs_vd
     feed_aes_gh, _ = await run_queued_opve(
         [enc_vaesem_vv(8, 16), enc_vghsh_vv(12, 8, 24)]
     )
-    assert feed_aes_gh == [0, 4], feed_aes_gh
+    assert feed_aes_gh == [0, 2], feed_aes_gh
     feed_gh_aes, _ = await run_queued_opve(
         [enc_vghsh_vv(8, 16, 20), enc_vaesem_vv(12, 8)]
     )
     assert feed_gh_aes == [0, 4], feed_gh_aes
-    feed_gh_waw, saw_gh_10100 = await run_queued_opve(
+    feed_gh_waw, saw_gh_waw = await run_queued_opve(
         [enc_vghsh_vv(8, 16, 20), enc_vaeskf1(8, 20), enc_vghsh_vv(8, 24, 28)],
-        expect_byp=(2, 0b10100),
+        expect_byp=(2, 0b1010000),
     )
-    assert feed_gh_waw == [0, 2, 6], feed_gh_waw
-    assert saw_gh_10100, "expected bypass_q[1][2] == 5'b10100 on vghsh WAW+RAW"
+    assert feed_gh_waw == [0, 2, 4], feed_gh_waw
+    assert saw_gh_waw, "expected two matching writers on vghsh WAW+RAW"
     feed_sha_sha, _ = await run_queued_opve(
         [enc_vsha2cl_vv(8, 16, 20), enc_vsha2ch_vv(12, 8, 24)]
     )
@@ -1432,15 +1430,15 @@ async def test_crypto_empty_issue(dut: Any) -> None:
         feed_aes_aes_dual, _ = await run_queued_opve(
             [enc_vaesem_vv(8, 16), enc_vaesem_vv(12, 8)], vl_val=8
         )
-        assert feed_aes_aes_dual == [0, 4], feed_aes_aes_dual
+        assert feed_aes_aes_dual == [0, 2], feed_aes_aes_dual
         feed_aes_sha_dual, _ = await run_queued_opve(
             [enc_vaesem_vv(8, 16), enc_vsha2cl_vv(12, 8, 24)], vl_val=8
         )
-        assert feed_aes_sha_dual == [0, 4], feed_aes_sha_dual
+        assert feed_aes_sha_dual == [0, 2], feed_aes_sha_dual
         feed_aes_gh_dual, _ = await run_queued_opve(
             [enc_vaesem_vv(8, 16), enc_vghsh_vv(12, 8, 24)], vl_val=8
         )
-        assert feed_aes_gh_dual == [0, 4], feed_aes_gh_dual
+        assert feed_aes_gh_dual == [0, 2], feed_aes_gh_dual
         feed_gh_gh_dual, _ = await run_queued_opve(
             [enc_vghsh_vv(8, 16, 20), enc_vghsh_vv(12, 8, 24)], vl_val=8
         )
@@ -1507,19 +1505,18 @@ async def test_crypto_empty_issue(dut: Any) -> None:
             lmul_code=lm_16,
         )
         assert feed_12_16 == [0, 1, 4, 5], feed_12_16
-        # 3-op GHASH(vl=8) -> KF1(vl=4, WAW lo only) -> EM/CL(vl=8): D=[0,2,6] with
-        # bypass_q[1][0]==5'b10100 (younger KF1 lo) and bypass_hi_q[1][0]==5'b00100 (older GHASH hi).
+        # The low half sees both writers, the high half only GHASH.
         for p3_insn in (enc_vaesem_vv(12, 8), enc_vsha2cl_vv(12, 8, 24)):
             feed_3op, saw_3op = await run_queued_opve(
                 [enc_vghsh_vv(8, 16, 20), enc_vaeskf1(8, 24), p3_insn],
                 vl_val=8,
                 vl_vals=[8, 4, 8],
-                expect_byp=(0, 0b10100),
-                expect_byp_hi=(0, 0b00100),
+                expect_byp=(0, 0b1010000),
+                expect_byp_hi=(0, 0b10000),
             )
-            assert feed_3op == [0, 2, 6] and saw_3op, (hex(p3_insn), feed_3op, saw_3op)
+            assert feed_3op == [0, 2, 4] and saw_3op, (hex(p3_insn), feed_3op, saw_3op)
         # Alternating dependent GHASH -> AES -> GHASH -> AES train:
-        # 4-op m1 (vl=8) runs at [0, 4, 8, 12]; 4-op m4 (vl=32, B=4) has zero read bubbles.
+        # 4-op m1 (vl=8) runs at [0, 4, 6, 10]; 4-op m4 (vl=32, B=4) has zero read bubbles.
         feed_alt_m1, _ = await run_queued_opve(
             [
                 enc_vghsh_vv(8, 16, 20),
@@ -1529,7 +1526,7 @@ async def test_crypto_empty_issue(dut: Any) -> None:
             ],
             vl_val=8,
         )
-        assert feed_alt_m1 == [0, 4, 8, 12], feed_alt_m1
+        assert feed_alt_m1 == [0, 4, 6, 10], feed_alt_m1
         feed_alt_m4, _ = await run_queued_opve(
             [
                 enc_vghsh_vv(8, 16, 20),
@@ -1541,7 +1538,7 @@ async def test_crypto_empty_issue(dut: Any) -> None:
             lmul_code=2 if vlen_crypto == 256 else 1,
         )
         assert feed_alt_m4 == list(range(16)), feed_alt_m4
-        # Zvkt fixed-control differing-data timing check on GHASH -> AES/SHA at S=4.
+        # Zvkt fixed-control differing-data timing check on GHASH -> AES -> SHA.
         feed_ct0, _ = await run_queued_opve(
             [enc_vghsh_vv(8, 16, 20), enc_vaesem_vv(12, 8), enc_vsha2cl_vv(24, 12, 8)],
             vl_val=8,
@@ -1553,7 +1550,7 @@ async def test_crypto_empty_issue(dut: Any) -> None:
             seed=909,
         )
         assert len(ghash_operands) == 2 and ghash_operands[0] != ghash_operands[1]
-        assert feed_ct0 == [0, 4, 8] and feed_ct0 == feed_ct1, (feed_ct0, feed_ct1)
+        assert feed_ct0 == [0, 4, 6] and feed_ct0 == feed_ct1, (feed_ct0, feed_ct1)
 
 
 @cocotb.test()

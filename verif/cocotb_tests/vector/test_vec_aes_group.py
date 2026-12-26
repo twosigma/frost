@@ -18,7 +18,7 @@ The model's own round functions first reproduce the FIPS-197 examples (an
 AES-128 encryption and decryption, and the AES-128 and AES-256 key
 expansions), built only from the operations the block implements. Then random
 states, keys and round numbers, including out-of-range ones, run through every
-operation in bursts with bubbles; each result is compared three cycles after the cycle
+operation in bursts with bubbles; each result is compared one cycle after the cycle
 that takes the input.
 """
 
@@ -31,7 +31,7 @@ from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
 from .pipeline import issue_slots
 
-LATENCY = 3
+LATENCY = 1
 OPS = {"EF": 0, "EM": 1, "DF": 2, "DM": 3, "Z": 4, "KF1": 5, "KF2": 6}
 RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36]
 

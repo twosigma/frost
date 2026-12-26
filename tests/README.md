@@ -5399,7 +5399,12 @@ elements and tails must receive no write enables. The
 `vec_crypto_exec_reg_v*` variants repeat these checks with the engine's extra
 VRF output register. Every case checks the exact latency for its active
 group count, including empty bodies, masked elements and split SHA-512
-transfers. `stream_bypass_hazards` checks non-split SHA producers from
+transfers. `stream_bypass_hazards` exercises dependent AES rounds, initial
+key XOR and both key schedules at distance two, including repeated chains.
+Pairs also exercise the distance-three and shared taps. Queue tests check
+that a low-half key expansion and an older full-width producer can supply
+different halves at issue offsets 0, 2 and 4. The executor checks non-split
+SHA producers from
 distance four through nine and split SHA-512 from eight through eleven.
 An alternating `vsha2cl`, `vsha2ch`, `vsha2cl` chain reads the preceding
 result at distance four and the other state register at distance eight.
@@ -5847,8 +5852,7 @@ SystemVerilog parser.
 
 Yosys 0.70 can also reject a multidimensional packed local in an unnamed
 procedural block. The integer executor declares its three multiply operand
-views at module scope. The wide crypto bypass uses an unpacked array of
-three-bit selectors and assigns and reads each selector by index.
+views at module scope.
 Fast Python Tests runs `test_yosys_native_read.py` in the project image.
 It uses `read_verilog -sv -DSYNTHESIS` to read the two vector executors,
 their direct execution units and selected SoC modules outside the default

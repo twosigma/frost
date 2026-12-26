@@ -429,10 +429,10 @@ uses through the three product registers and the output register; when
 `REG_INPUT=1` (standalone default), an input preparation register precedes
 the multipliers, while `vec_crypto_exec` sets `REG_INPUT=0` on `vec_ghash_shared`
 and launches it directly from extraction so GHASH, GMUL and carry-less results
-return at stage three alongside AES. `vec_aes_group` stores the selected
-substitution and transform, with the top four forward S-box inputs taken from
-the key for KF1 and KF2, so all four paths share a four-stage core pipeline
-without an AES alignment register; at VLEN 256 and 512, `vec_crypto_exec`
+return at stage three. The first AES stage registers the substitution,
+taking the top four forward S-box inputs from the key for KF1 and KF2.
+The second stage permutes bytes and produces the round or key schedule
+result. At VLEN 256 and 512, `vec_crypto_exec`
 instantiates a second `vec_aes_group` (`u_aes_hi`) driven by the upper 128-bit
 half (sharing the broadcast key on `.vs` forms) to retire 256 bits (two AES
 element groups) per beat while preserving single-group operation at VLEN 128.
@@ -447,8 +447,9 @@ groups per beat at VLEN 256 and 512, and one at VLEN 128.
 The production VRF registers read data before that edge's writes. Two cycles
 later `vec_crypto_exec` selects the operand slices. AES, GHASH, carry-less
 multiply and SHA-2 launch directly from extraction. Both `vec_ghash_shared`
-and `vec_sha2_group` use `REG_INPUT=0`. The four-stage cores return `ar`,
-`gr`, `cr` and `sr` at stage three. The selected result passes through
+and `vec_sha2_group` use `REG_INPUT=0`. AES returns `ar` at stage one.
+Two registers (`aes_mid_q` and `aes_align_q`) line it up with `gr`, `cr`
+and `sr` at stage three. The selected result passes through
 `s4_align_q` at stage four and a common write register. Non-split transfers
 write eight cycles after the read address. At VLEN 128, `split_align_q`
 carries the upper half of SHA-512 beside the 128-bit alignment register.
@@ -476,24 +477,25 @@ same relative cycles, even if their lengths differ.
 The queue starts a dependency counter only for a streamable instruction.
 An empty body (`vstart >= vl`) leaves no pending write to delay a later stream.
 For dependent issues with a read-after-write or destructive write-after-write
-dependency, the queue requires four cycles between non-split instructions and eight
-between split SHA-512 instructions at VLEN 128. Transfer size cannot change
-until the executor drains, so the active stream determines the separation
+dependency, each producer sets its own minimum issue distance. AES needs
+two cycles, other non-split operations need four and split SHA-512 needs
+eight at VLEN 128. A younger AES write cannot shorten the wait for an
+older GHASH result. The queue checks the remaining distance independently
 for all outstanding crypto producers. Non-destructive forms
 (`vclmul`/`vclmulh` and `vaeskf1.vi`) do not consume their old destination, so
 only explicit sources conflict and pure WAW pairs issue without stall. The
 executor compares each read independently across all four 64-bit lanes (two
 128-bit halves for SEW32/SHA-512, four independent 64-bit lanes for carry-less
 multiplies at VLEN 256 and 512 via `bypass`, `bypass_l1`, `bypass_hi`, and
-`bypass_l3`) against five pending write taps: stage-three direct outputs
-(`ar`/`gr`/`cr`/`sr`, distance four), the aligned output
-(`s4_align_q`, distance five), and registered writeback taps (`older_q`,
-`prev_q`, and `o_wdata`, covering distances six through eight for non-split
-streams and eight through ten for split SHA-512 low and high halves), with
-younger entries overriding older ones so chained crypto streams, WAW-exempted
-producers followed by a RAW consumer, and cross-op `256b` AES/SHA-256 `<->`
-GHASH chains always forward the youngest matching slice without cross-half or
-cross-lane aliasing. A scalar key can name an interior register, so it waits
+`bypass_l3`). AES has two early taps, `ar` at distance two and
+`aes_mid_q` at three. All non-split operations can forward at distance
+four from stage three and five from `s4_align_q`. The write taps
+(`o_wdata`, `prev_q` and `older_q`) cover distances six through eight
+for non-split streams and eight through ten for split SHA-512. A registered
+one-hot select chooses the youngest matching writer for each word before
+the VRF response. A short key expansion can therefore replace the low half
+while the upper half still comes from an older write.
+A scalar key can name an interior register, so it waits
 for all writes to that register to drain.
 
 Only a crypto instruction eligible for streaming can release its source

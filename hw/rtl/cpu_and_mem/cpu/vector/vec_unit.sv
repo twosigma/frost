@@ -1012,14 +1012,16 @@ module vec_unit #(
   // clocks after their read. VLEN=128 split SHA-512 writes its low and high
   // halves eight and ten clocks after the high read, respectively.
   // The executor's bypass taps cover:
-  // - read distances 4..8 for all non-split producers (ar/gr/cr/sr,
+  // - read distances 2..3 for AES only;
+  // - read distances 4..8 for all non-split producers (aes_align_q/gr/cr/sr,
   //   s4_align_q, o_wdata, prev_q, older_q);
   // - read distances 8..10 for VLEN=128 split SHA-512 (o_wdata, prev_q, older_q).
   // Non-destructive forms (vclmul/vclmulh and vaeskf1.vi) do not read their
   // old destination, so only explicit sources conflict. The registered verdict
-  // is for the following edge, so block left >= 6 (S=4) or >= 2 (S=8).
-  // Only matching transfer sizes can stream, so the owner determines the
-  // distance for all live producers. An incompatible owner drains first.
+  // is for the following edge. An AES slot starts at 5, already below
+  // the non-split threshold of 6. The issue gap alone enforces S=2.
+  // Other non-split producers start at 7 for S=4. Split SHA-512 can
+  // only stream with itself and blocks left >= 2 (S=8).
   // This history gates only crypto RAWs. tail_wr independently protects
   // every draining destination against all other clients.
   // Aligned groups of equal LMUL either share their base or are
@@ -1031,6 +1033,12 @@ module vec_unit #(
   // (and split SHA-512 reads span at least four clocks), so at most four
   // producers can be live in the seven-clock window.
   // The fifth issue may replace the oldest on its last check cycle.
+  // Charge each producer separately. A younger AES instruction can
+  // coexist with an older GHASH or SHA producer in the same stream.
+  logic crypto_aes;
+  assign crypto_aes = !crypto_next.carry &&
+      (e_insn[31:26] == 6'h22 || e_insn[31:26] == 6'h29 || e_insn[31:26] == 6'h2a ||
+       (e_insn[31:26] == 6'h28 && e_insn[19:15] != 5'd17));
   logic [1:0] crypto_slot_q;
   logic [4:0] crypto_vd_q[4];
   logic [2:0] crypto_left_q[4];
@@ -1058,7 +1066,7 @@ module vec_unit #(
       for (int i = 0; i < 4; i++) begin
         if (pop_crypto_exec && crypto_slot_q == 2'(i)) begin
           crypto_vd_q[i]   <= e_insn[11:7];
-          crypto_left_q[i] <= crypto_next.valid ? 3'd7 : 3'd0;
+          crypto_left_q[i] <= crypto_next.valid ? (crypto_aes ? 3'd5 : 3'd7) : 3'd0;
         end else if (crypto_left_q[i] != 0) crypto_left_q[i] <= crypto_left_q[i] - 1'b1;
       end
     end

@@ -38,16 +38,36 @@ module vec_aes_group_equiv_formal (
       .o_valid (rv),
       .o_result(r)
   );
+  // Align the two-stage DUT with the four-stage reference. One monitor
+  // register precedes substitution and one follows the result.
+  logic [127:0] state_q, key_q, result;
+  logic [3:0] rnd_q;
+  vec_pkg::aes_op_e op_q;
+  logic valid_q, ready;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      valid_q <= 1'b0;
+      v <= 1'b0;
+    end else begin
+      valid_q <= i_valid;
+      v <= ready;
+    end
+    state_q <= i_state;
+    key_q <= i_key;
+    op_q <= i_op;
+    rnd_q <= i_rnd;
+    y <= result;
+  end
   vec_aes_group dut (
       .i_clk,
       .i_rst,
-      .i_valid,
-      .i_op,
-      .i_rnd,
-      .i_state,
-      .i_key,
-      .o_valid (v),
-      .o_result(y)
+      .i_valid(valid_q),
+      .i_op(op_q),
+      .i_rnd(rnd_q),
+      .i_state(state_q),
+      .i_key(key_q),
+      .o_valid(ready),
+      .o_result(result)
   );
   logic [11:0] ops;
   logic [15:0] rounds;
@@ -56,13 +76,13 @@ module vec_aes_group_equiv_formal (
     ops <= {ops[8:0], i_op};
     rounds <= {rounds[11:0], i_rnd};
     if (seen) begin
-      assert ({dut.s2_valid, dut.s1_valid, dut.s0_valid} == due[2:0]);
+      assert ({ready, dut.s1_valid, valid_q} == due[2:0]);
       assert ({gold.s2_valid, gold.s1_valid, gold.s0_valid} == due[2:0]);
       // Data advances on bubbles too. Relate every populated stage so the
       // unqualified comparison after pipeline fill is inductive.
       if (due[0] || filled[0]) begin
-        assert ({dut.s0_op, dut.s0_rnd} == {gold.s0_op, gold.s0_rnd});
-        assert ({dut.s0_state, dut.s0_key} == {gold.s0_state, gold.s0_key});
+        assert ({op_q, dut.rnd} == {gold.s0_op, gold.s0_rnd});
+        assert ({state_q, key_q} == {gold.s0_state, gold.s0_key});
       end
       if (due[1] || filled[1]) begin
         assert ({dut.s1_state, dut.s1_key} == {gold.s1_state, gold.s1_key});
@@ -74,11 +94,11 @@ module vec_aes_group_equiv_formal (
         endcase
       end
       if (due[2] || filled[2]) begin
-        assert (dut.s2_op == gold.s2_op && dut.s2_key == gold.s2_key);
         case (gold.s2_op)
-          vec_pkg::VA_EM: assert (dut.s2_data == gold.s2_shifted);
-          vec_pkg::VA_KF1, vec_pkg::VA_KF2: assert (dut.s2_data == gold.s2_sched);
-          default: assert (dut.s2_data == gold.s2_added);
+          vec_pkg::VA_EM: assert (result == gold.mixed);
+          vec_pkg::VA_DM: assert (result == gold.inv_mixed);
+          vec_pkg::VA_KF1, vec_pkg::VA_KF2: assert (result == gold.s2_sched);
+          default: assert (result == gold.s2_added);
         endcase
       end
       cover (&due && ops == {vec_pkg::VA_KF1, vec_pkg::VA_EM, vec_pkg::VA_KF2, vec_pkg::VA_DM});

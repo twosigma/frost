@@ -24,13 +24,10 @@
   Round numbers outside 1..10 (vaeskf1) or 2..14 (vaeskf2) are replaced by the
   number with bit 3 inverted, as the specification requires.
 
-  S-box lookups take the first cycle; ShiftRows, the key-schedule words and
-  the round-key addition the second; MixColumns (followed by the round key,
-  as vaesem orders them) or InvMixColumns (after the round key, as vaesdm
-  orders them) the third. The
-  result appears a fixed three cycles after the cycle that takes the input, for
-  every operation and value, so the timing is independent of the data
-  (Zvkt).
+  The S-box stage feeds parallel key expansion, final-round addition
+  and column transforms. Decryption adds the key before InvMixColumns,
+  encryption after MixColumns. All operations have the same fixed
+  latency of two register stages (Zvkt).
 */
 module vec_aes_group (
     input  logic                     i_clk,
@@ -591,31 +588,21 @@ module vec_aes_group (
     endcase
   endfunction
 
-  // Stage 0: input registers.
-  logic s0_valid;
-  vec_pkg::aes_op_e s0_op;
-  logic [3:0] s0_rnd;
-  logic [127:0] s0_state, s0_key;
-  always_ff @(posedge i_clk) begin
-    if (i_rst) s0_valid <= 1'b0;
-    else s0_valid <= i_valid;
-    s0_op <= i_op;
-    s0_state <= i_state;
-    s0_key <= i_key;
+  logic [3:0] rnd;
+  always_comb begin
     // Out-of-range round numbers have bit 3 inverted.
-    if (i_op == vec_pkg::VA_KF1)
-      s0_rnd <= (i_rnd == 4'd0 || i_rnd > 4'd10) ? (i_rnd ^ 4'd8) : i_rnd;
-    else s0_rnd <= (i_rnd < 4'd2 || i_rnd > 4'd14) ? (i_rnd ^ 4'd8) : i_rnd;
+    if (i_op == vec_pkg::VA_KF1) rnd = (i_rnd == 4'd0 || i_rnd > 4'd10) ? (i_rnd ^ 4'd8) : i_rnd;
+    else rnd = (i_rnd < 4'd2 || i_rnd > 4'd14) ? (i_rnd ^ 4'd8) : i_rnd;
   end
 
   // The key schedule substitutes the high word of the key. The remaining
   // operations substitute state bytes in the selected direction.
   logic [127:0] sub_input, sub_result;
   always_comb begin
-    sub_input = s0_state;
-    if (s0_op == vec_pkg::VA_KF1 || s0_op == vec_pkg::VA_KF2) sub_input[127:96] = s0_key[127:96];
+    sub_input = i_state;
+    if (i_op == vec_pkg::VA_KF1 || i_op == vec_pkg::VA_KF2) sub_input[127:96] = i_key[127:96];
     for (int j = 0; j < 16; j++)
-    sub_result[8*j+:8] = (s0_op == vec_pkg::VA_DF || s0_op == vec_pkg::VA_DM) ?
+    sub_result[8*j+:8] = (i_op == vec_pkg::VA_DF || i_op == vec_pkg::VA_DM) ?
         sbox_inv(sub_input[8*j+:8]) : sbox_fwd(sub_input[8*j+:8]);
   end
 
@@ -626,11 +613,11 @@ module vec_aes_group (
   wire [31:0] s1_key_sub = s1_sub[127:96];
   always_ff @(posedge i_clk) begin
     if (i_rst) s1_valid <= 1'b0;
-    else s1_valid <= s0_valid;
-    s1_op <= s0_op;
-    s1_rnd <= s0_rnd;
-    s1_state <= s0_state;
-    s1_key <= s0_key;
+    else s1_valid <= i_valid;
+    s1_op <= i_op;
+    s1_rnd <= rnd;
+    s1_state <= i_state;
+    s1_key <= i_key;
     s1_sub <= sub_result;
   end
 
@@ -669,47 +656,31 @@ module vec_aes_group (
     sched = {w3, w2, w1, w0};
   end
 
-  logic s2_valid;
-  vec_pkg::aes_op_e s2_op;
-  logic [127:0] s2_data, s2_key;
-  always_ff @(posedge i_clk) begin
-    if (i_rst) s2_valid <= 1'b0;
-    else s2_valid <= s1_valid;
-    s2_op  <= s1_op;
-    s2_key <= s1_key;
-    case (s1_op)
-      vec_pkg::VA_EM: s2_data <= shifted;
-      vec_pkg::VA_KF1, vec_pkg::VA_KF2: s2_data <= sched;
-      default: s2_data <= added;
-    endcase
-  end
-
-  // Stage 3: MixColumns of the shifted state, then the round key, for
-  // vaesem; InvMixColumns of the key-added state for vaesdm.
+  // The two column transforms consume different inputs in parallel.
   logic [127:0] mixed, inv_mixed;
   always_comb begin
     for (int c = 0; c < 4; c++) begin
       logic [7:0] e0, e1, e2, e3, f0, f1, f2, f3;
-      e0 = s2_data[32*c+:8];
-      e1 = s2_data[32*c+8+:8];
-      e2 = s2_data[32*c+16+:8];
-      e3 = s2_data[32*c+24+:8];
+      e0 = shifted[32*c+:8];
+      e1 = shifted[32*c+8+:8];
+      e2 = shifted[32*c+16+:8];
+      e3 = shifted[32*c+24+:8];
       f0 = xtime(e0);
       f1 = xtime(e1);
       f2 = xtime(e2);
       f3 = xtime(e3);
-      mixed[32*c+:8] = f0 ^ f1 ^ e1 ^ e2 ^ e3 ^ s2_key[32*c+:8];
-      mixed[32*c+8+:8] = e0 ^ f1 ^ f2 ^ e2 ^ e3 ^ s2_key[32*c+8+:8];
-      mixed[32*c+16+:8] = e0 ^ e1 ^ f2 ^ f3 ^ e3 ^ s2_key[32*c+16+:8];
-      mixed[32*c+24+:8] = f0 ^ e0 ^ e1 ^ e2 ^ f3 ^ s2_key[32*c+24+:8];
+      mixed[32*c+:8] = f0 ^ f1 ^ e1 ^ e2 ^ e3 ^ s1_key[32*c+:8];
+      mixed[32*c+8+:8] = e0 ^ f1 ^ f2 ^ e2 ^ e3 ^ s1_key[32*c+8+:8];
+      mixed[32*c+16+:8] = e0 ^ e1 ^ f2 ^ f3 ^ e3 ^ s1_key[32*c+16+:8];
+      mixed[32*c+24+:8] = f0 ^ e0 ^ e1 ^ e2 ^ f3 ^ s1_key[32*c+24+:8];
     end
     for (int c = 0; c < 4; c++) begin
       logic [7:0] a0, a1, a2, a3;
       logic [7:0] x0, x1, x2, x3, y0, y1, y2, y3, z0, z1, z2, z3;
-      a0 = s2_data[32*c+:8];
-      a1 = s2_data[32*c+8+:8];
-      a2 = s2_data[32*c+16+:8];
-      a3 = s2_data[32*c+24+:8];
+      a0 = added[32*c+:8];
+      a1 = added[32*c+8+:8];
+      a2 = added[32*c+16+:8];
+      a3 = added[32*c+24+:8];
       x0 = xtime(a0);
       x1 = xtime(a1);
       x2 = xtime(a2);
@@ -733,11 +704,12 @@ module vec_aes_group (
 
   always_ff @(posedge i_clk) begin
     if (i_rst) o_valid <= 1'b0;
-    else o_valid <= s2_valid;
-    unique case (s2_op)
+    else o_valid <= s1_valid;
+    unique case (s1_op)
       vec_pkg::VA_EM: o_result <= mixed;
       vec_pkg::VA_DM: o_result <= inv_mixed;
-      default: o_result <= s2_data;
+      vec_pkg::VA_KF1, vec_pkg::VA_KF2: o_result <= sched;
+      default: o_result <= added;
     endcase
   end
 
