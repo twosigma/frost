@@ -2696,8 +2696,16 @@ bounds in place when promoting a companion into its registered target.
 | F068 | [`coherence_l1d_selection`](investigations/coherence_l1d_selection.sby) | `l1d_forward_32_rtl_bmc`, `l1d_forward_32_rtl_cover`, `l1d_forward_32_xilinx_bmc`, `l1d_forward_32_xilinx_cover`, `l1d_forward_64_rtl_bmc`, `l1d_forward_64_rtl_cover`, `l1d_forward_64_xilinx_bmc`, `l1d_forward_64_xilinx_cover`, `l1d_reuse_1_bmc`, `l1d_reuse_1_cover`, `l1d_reuse_3_bmc`, `l1d_reuse_3_cover`, `l1d_reuse_4_bmc`, `l1d_reuse_4_cover`, `l1d_reuse_8_bmc`, `l1d_reuse_8_cover` |
 | F071 | [`rob_replay_history`](investigations/rob_replay_history.sby) | `f071_local_bmc` |
 | F071 | [`rob_replay_source`](investigations/rob_replay_source.sby) | `f071_source_bmc`, `f071_source_cover` |
+| Vector division | [`vec_div_lane_radix4`](investigations/vec_div_lane_radix4.sby) | `prove_64`, `bmc_sew8`, `cover_64` |
 | BF16 | [`bf16_retire_program`](investigations/bf16_retire_program.sby) | `retire_cover`, `drain_cover` |
 | BF16 | [`vec_pair_bf16`](investigations/vec_pair_bf16.sby) | `pair_first_cover`, `pair_last_cover` |
+
+In the local radix-4 divider investigation, `prove_64` checks the controller,
+each digit decision and the updates to the remainder and quotient registers
+after alignment and each division step. It does not prove the end-to-end
+64-bit quotient and remainder against a division operator. `bmc_sew8`
+checks that relation and latency for 8-bit operands within its bound.
+`cover_64` exercises the fast paths, long divisions, resets and reuse.
 
 The four BF16 tasks are examples, not proofs. They fix the program and set
 every other free value to zero, except that `retire_cover` chooses a scenario
