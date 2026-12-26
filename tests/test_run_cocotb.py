@@ -5213,9 +5213,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_ordered_sum": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_ordered_sum",
         hdl_toplevel_module="vec_ordered_sum",
-        description="Native and widening FP32/64 reduction steps, timing and cumulative flags against SoftFloat",
+        description="FP16/32/64 pipelined adds and ordered reductions, widening steps and cumulative flags against SoftFloat",
         verilator_extra_args=("--assert",),
-        required_cases=("ordered_reductions",),
+        required_cases=("ordered_reductions", "pipelined_same_width_adds"),
         unit_shard="f",
     ),
     "vec_int_lane": CocotbRunConfig(
