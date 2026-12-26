@@ -112,7 +112,7 @@ class Mutation:
             "vec_aes_group_equiv": 4,
             "vec_ghash_karatsuba_equiv": 5,
             "vec_fp_estimate_multi_equiv": 4,
-            "vec_fdivsqrt_multi_equiv": 22,
+            "vec_fdivsqrt_multi_equiv": 13,
         }.get(self.target)
         if latency is not None:
             depth = latency + 3
@@ -173,13 +173,20 @@ class Mutation:
 
     def replay_inputs(self) -> str:
         """Drive the same diagnostic transaction in both private copies."""
-        if self.name == "last-busy":
-            # The mixed-format bank must predict availability on the
-            # last busy edge, even for an exact half-precision quotient.
-            return """always @(posedge i_clk) begin
+        if self.target == "vec_fdivsqrt_multi_equiv":
+            # Concrete half-precision transactions keep BMC fast on the
+            # radix-4 recurrence while triggering each intended fault.
+            sqrt, rm, lhs, rhs = {
+                "sqrt-pair": (1, 0, "16'h4000", "16'h0000"),
+                "div-count": (0, 0, "16'h3c00", "16'h3c00"),
+                "div-sticky": (0, 0, "16'h3c00", "16'h4200"),
+                "div-carry": (1, 3, "16'h43ff", "16'h0000"),
+                "last-busy": (0, 0, "16'h3c00", "16'h3c00"),
+            }[self.name]
+            return f"""always @(posedge i_clk) begin
     assume (i_rst == !seen && i_valid == (seen && !pending));
-    assume (i_fmt == 1 && !i_sqrt && i_rm == 0);
-    assume (i_a == 16'h3c00 && i_b == 16'h3c00);
+    assume (i_fmt == 1 && i_sqrt == {sqrt} && i_rm == {rm});
+    assume (i_a == {lhs} && i_b == {rhs});
   end"""
         if self.target == "vec_fixed_mul_div_equiv":
             # Unsigned dot with bit 7 set, half an LSB rounded to even,
@@ -516,8 +523,8 @@ MUTATIONS = (
         "vec_fdivsqrt_multi_equiv",
         "half_prove",
         "vec_fdivsqrt_multi",
-        "54'b0};",
-        "54'b0} >> 1;",
+        "rad   <= exp_a[0] ? {sig_a, 1'b0} : {1'b0, sig_a};",
+        "rad   <= exp_a[0] ? {1'b0, sig_a} : {sig_a, 1'b0};",
         "assert (dut.rad",
     ),
     Mutation(
@@ -525,34 +532,34 @@ MUTATIONS = (
         "vec_fdivsqrt_multi_equiv",
         "half_prove",
         "vec_fdivsqrt_multi",
-        "if (cnt == native_p)",
-        "if (cnt == native_p-1)",
-        "dut.state == gold.state",
+        "if (cnt == 5'd0) state <= POST;",
+        "if (cnt == 5'd1) state <= POST;",
+        "assert (remaining == 6'd3);",
     ),
     Mutation(
         "div-sticky",
         "vec_fdivsqrt_multi_equiv",
         "half_prove",
         "vec_fdivsqrt_multi",
-        "xsticky <= rem != '0;",
-        "xsticky <= 1'b0;",
-        "assert (dut.win",
+        "rem_nz = (rem != '0) || (fmt_q == 2'd2 && q[0]);",
+        "rem_nz = 1'b0;",
+        "assert ((dut.win[0] || dut.xsticky)",
     ),
     Mutation(
         "div-carry",
         "vec_fdivsqrt_multi_equiv",
         "half_prove",
         "vec_fdivsqrt_multi",
-        "carry_full <= all_ones &&",
-        "carry_full <= 1'b0 &&",
-        "assert (dut.rsh",
+        "carry ? ef1 :",
+        "1'b0 ? ef1 :",
+        "assert (result == oracle_res",
     ),
     Mutation(
         "last-busy",
         "vec_fdivsqrt_multi_equiv",
         "mixed_prove",
         "vec_fdivsqrt_multi",
-        ": state == R5;",
+        ": state == OUT;",
         ": 1'b0;",
         "assert (ready ==",
     ),

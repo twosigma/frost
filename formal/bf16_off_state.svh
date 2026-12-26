@@ -63,10 +63,10 @@
 `define DIV_CLEARED(p) \
   {p.state, p.o_valid}
 `define DIV_HELD(p) \
-  {p.a_q, p.b_q, p.blz_a, p.blz_b, p.carry_full, p.cnt, p.divisor, p.ef0, p.ef1, p.exp_a, \
-   p.exp_b, p.exp_n, p.exp_r, p.fmt_q, p.inexact, p.lz_a, p.lz_b, p.o_flags, p.o_result, \
-   p.op_sqrt, p.ovf_eq, p.ovf_gt, p.q, p.rad, p.rem, p.rm, p.rsh, p.sig_a, p.sig_b, p.sig_r, \
-   p.sign_q, p.spec_flags_q, p.spec_q, p.spec_val_q, p.tiny, p.up, p.win, p.xsticky}
+  {p.a_q, p.b_q, p.cnt, p.divisor, p.ef0, p.ef1, p.exp_a, p.exp_b, p.exp_n, p.exp_r, p.fmt_q, \
+   p.inexact, p.lz_a, p.lz_b, p.o_flags, p.o_result, p.op_sqrt, p.ovf_eq, p.ovf_gt, p.q, p.q3p1, \
+   p.rad, p.rem, p.rm, p.sig_a, p.sig_b, p.sig_r, p.sign_q, p.spec_flags_q, p.spec_q, \
+   p.spec_val_q, p.tiny, p.win, p.xsticky}
 
 // vec_fp_estimate_multi
 `define ESTIMATE_CLEARED(p) \
