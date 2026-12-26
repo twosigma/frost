@@ -211,8 +211,8 @@ Covers are separate bounded reachability checks.
 | `zvkt_exec` `crypto256` | 10 | 54 |
 | `zvkt_exec` `crypto512` | 12 | 64 |
 | `zvkt_exec` `int128` | 69 | 571 |
-| `zvkt_exec` `int256` | 129 | 996 |
-| `zvkt_exec` `int512` | 306 | 1700 |
+| `zvkt_exec` `int256` | 129 | 1133 |
+| `zvkt_exec` `int512` | 306 | 1731 |
 | `zvkt_exec` `slide128` | 92 | 122 |
 | `zvkt_exec` `slide256` | 199 | 129 |
 | `zvkt_exec` `slide512` | 259 | 164 |

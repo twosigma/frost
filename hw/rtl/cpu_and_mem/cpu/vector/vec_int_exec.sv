@@ -329,6 +329,20 @@ module vec_int_exec #(
     endcase
   endfunction
 
+  function automatic logic [Bytes-1:0] perm_byte_en(input logic [ByteBits-1:0] boff,
+                                                    input logic [1:0] w);
+    for (int b = 0; b < Bytes; b++) begin
+      logic [ByteBits-1:0] bv;
+      bv = ByteBits'(b);
+      unique case (w)
+        2'd0:    perm_byte_en[b] = bv == boff;
+        2'd1:    perm_byte_en[b] = bv[ByteBits-1:1] == boff[ByteBits-1:1];
+        2'd2:    perm_byte_en[b] = bv[ByteBits-1:2] == boff[ByteBits-1:2];
+        default: perm_byte_en[b] = bv[ByteBits-1:3] == boff[ByteBits-1:3];
+      endcase
+    end
+  endfunction
+
   // Extract one destination register's execution-mask bits replicated per byte.
   function automatic logic [Bytes-1:0] reg_mask_bytes(input logic [VLEN-1:0] v0,
                                                       input logic [2:0] g, input logic [1:0] w);
@@ -529,10 +543,23 @@ module vec_int_exec #(
     if (reduce_op) bw = dw;
     abyte = idx_q << aw;
     bbyte = idx_q << bw;
-    dbyte = idx_q << dw_q;
+    // Keep the destination offset independent of state-selected read
+    // addresses. It also controls the full-width result shift in FORMAT.
+    unique case (dw_q)
+      2'd0:    dbyte = idx_q;
+      2'd1:    dbyte = idx_q << 1;
+      2'd2:    dbyte = idx_q << 2;
+      default: dbyte = idx_q << 3;
+    endcase
     abyte_addr = idx_q << aw;
     bbyte_addr = idx_q << bw;
-    dbyte_addr = idx_q << dw_q;
+    // Address generation stays concrete when the format offset is abstract.
+    unique case (dw_q)
+      2'd0:    dbyte_addr = idx_q;
+      2'd1:    dbyte_addr = idx_q << 1;
+      2'd2:    dbyte_addr = idx_q << 2;
+      default: dbyte_addr = idx_q << 3;
+    endcase
   end
   assign o_raddr = raddr_q;
 
@@ -953,15 +980,15 @@ module vec_int_exec #(
   logic [VLEN+55:0] sl_s1_next;
   logic [VLEN-1:0] sl_s2_shifted;
   logic [Bytes-1:0] sl_s1_wbe_d, sl_s1_zero_d, sl_s1_ins_d;
-  logic [Bytes-1:0] perm_mbytes, ga_sc_wbe, perm_elem_be;
+  logic [Bytes-1:0] perm_mbytes, ga_sc_wbe, ga_elem_be, cp_elem_be;
   logic [2:0] perm_mbytes_g;
   logic sl_ex_gt_roff, sl_ex_eq_roff, sl_ex_gt_dlim, sl_ex_eq_dlim;
 
   logic [MaskBits-1:0] perm_next_idx, ga_wb_idx;
   logic [MaskBits+2:0] ga_wb_dbyte, cp_out_dbyte;
-  logic [63:0] ga_ex_val, perm_src_elem, perm_rep_in;
-  logic [VLEN-1:0] perm_src_vec, perm_rep_word, perm_wdata_d;
-  logic [ByteBits-1:0] perm_src_boff, ga_src_byte_d, ga_wb_byte, perm_be_boff;
+  logic [63:0] ga_ex_val, ga_src_elem, cp_src_elem;
+  logic [VLEN-1:0] ga_src_vec, ga_rep_word, cp_rep_word, sl_rep_word, perm_wdata_d;
+  logic [ByteBits-1:0] ga_src_byte_d, ga_wb_byte;
   logic [4:0] ga_src_reg_d, perm_waddr_d;
   logic [Bytes-1:0] perm_wbe_d;
   logic ga_src_valid_d, ga_wb_v, ga_wb_valid, ga_wb_act, ga_wb_last;
@@ -1073,31 +1100,22 @@ module vec_int_exec #(
         (!ga_iss_q && !ga_r1_v_q && !ga_ex_v_q && !ga_g3_v_q && !ga_g4_v_q);
 
     cp_out_dbyte = (MaskBits + 3)'(out_idx_q[MaskBits-1:0]) << sew_q;
-    perm_be_boff = (state == COMP_RUN) ? cp_out_dbyte[ByteBits-1:0] : ga_wb_dbyte[ByteBits-1:0];
-    for (int b = 0; b < Bytes; b++) begin
-      logic [ByteBits-1:0] bv;
-      bv = ByteBits'(b);
-      unique case (sew_q)
-        2'd0:    perm_elem_be[b] = bv == perm_be_boff;
-        2'd1:    perm_elem_be[b] = bv[ByteBits-1:1] == perm_be_boff[ByteBits-1:1];
-        2'd2:    perm_elem_be[b] = bv[ByteBits-1:2] == perm_be_boff[ByteBits-1:2];
-        default: perm_elem_be[b] = bv[ByteBits-1:3] == perm_be_boff[ByteBits-1:3];
-      endcase
-    end
+    ga_elem_be = perm_byte_en(ga_wb_dbyte[ByteBits-1:0], sew_q);
+    cp_elem_be = perm_byte_en(cp_out_dbyte[ByteBits-1:0], sew_q);
 
-    perm_src_vec = ((state == GATHER_RUN) && !ga_sc_q && ga_single_q) ? regs_q[0] : i_rdata[0];
-    perm_src_boff = (state == COMP_RUN) ? ByteBits'(perm_ex_idx_q << sew_q) :
-        (ga_sc_q ? ga_sc_byte_q : ga_wb_byte);
-    perm_src_elem = extract_elem64(perm_src_vec, perm_src_boff, sew_q);
-    perm_rep_in = (state == SLIDE_RUN) ? scalar_q :
-        ((state == GATHER_RUN) && ga_sc_q) ? a_q :
-        ((state == GATHER_RUN) && !ga_wb_valid) ? 64'd0 : perm_src_elem;
-    perm_rep_word = {Lanes{replicate64(perm_rep_in, sew_q)}};
+    // Each operation formats its source independently. The state selects
+    // complete bytes after lane selection, element extraction and replication.
+    ga_src_vec = (!ga_sc_q && ga_single_q) ? regs_q[0] : i_rdata[0];
+    ga_src_elem = extract_elem64(ga_src_vec, ga_sc_q ? ga_sc_byte_q : ga_wb_byte, sew_q);
+    cp_src_elem = extract_elem64(i_rdata[0], ByteBits'(perm_ex_idx_q << sew_q), sew_q);
+    ga_rep_word = {Lanes{replicate64(ga_sc_q ? a_q : ga_wb_valid ? ga_src_elem : 64'd0, sew_q)}};
+    cp_rep_word = {Lanes{replicate64(cp_src_elem, sew_q)}};
+    sl_rep_word = {Lanes{replicate64(scalar_q, sew_q)}};
 
     cp_m1 = mask1_q[perm_ex_idx_q];
     cp_sel = cp_m1 && (insn_q[25] || mask0_q[perm_ex_idx_q]);
-    cp_next_be = cp_be_q | (cp_sel ? perm_elem_be : '0);
-    cp_full = cp_m1 && perm_elem_be[Bytes-1];
+    cp_next_be = cp_be_q | (cp_sel ? cp_elem_be : '0);
+    cp_full = cp_m1 && cp_elem_be[Bytes-1];
     cp_last = perm_ex_idx_q == vl_m1[MaskBits-1:0];
 
     perm_wb_fire = ((state == SLIDE_RUN) && sl_s1_v_q) ||
@@ -1109,16 +1127,15 @@ module vec_int_exec #(
         ga_sc_q ? (vd + {2'b00, sl_g_q}) : (vd + 5'(ga_wb_dbyte >> ByteBits));
     perm_wbe_d = (state == SLIDE_RUN) ? sl_s1_wbe_q :
         (state == COMP_RUN) ? cp_next_be :
-        ga_sc_q ? ga_sc_wbe : perm_elem_be;
+        ga_sc_q ? ga_sc_wbe : ga_elem_be;
     for (int b = 0; b < Bytes; b++) begin
       if (state == SLIDE_RUN) begin
-        perm_wdata_d[8*b+:8] = sl_s1_ins_q[b] ? perm_rep_word[8*b+:8] :
+        perm_wdata_d[8*b+:8] = sl_s1_ins_q[b] ? sl_rep_word[8*b+:8] :
             (sl_s1_zero_q[b] ? 8'd0 : sl_s2_shifted[8*b+:8]);
       end else if (state == COMP_RUN) begin
-        perm_wdata_d[8*b+:8] = (cp_sel && perm_elem_be[b]) ? perm_rep_word[8*b+:8] :
-            cp_buf_q[8*b+:8];
+        perm_wdata_d[8*b+:8] = (cp_sel && cp_elem_be[b]) ? cp_rep_word[8*b+:8] : cp_buf_q[8*b+:8];
       end else begin
-        perm_wdata_d[8*b+:8] = perm_rep_word[8*b+:8];
+        perm_wdata_d[8*b+:8] = ga_rep_word[8*b+:8];
       end
     end
   end
@@ -1951,7 +1968,7 @@ module vec_int_exec #(
             if (ga_sc_phase_q == 2'd1) begin
               mask0_q <= i_rdata[3];
             end else if (ga_sc_phase_q == 2'd2) begin
-              a_q <= ga_sc_valid_q ? perm_src_elem : 64'd0;
+              a_q <= ga_sc_valid_q ? ga_src_elem : 64'd0;
             end else if (ga_sc_phase_q == 2'd3) begin
               if (sl_g_q != sl_last_g_q) sl_g_q <= sl_g_q + 3'd1;
             end
@@ -2009,7 +2026,7 @@ module vec_int_exec #(
             cp_be_q <= '0;
           end else begin
             for (int b = 0; b < Bytes; b++) begin
-              if (cp_sel && perm_elem_be[b]) cp_buf_q[8*b+:8] <= perm_rep_word[8*b+:8];
+              if (cp_sel && cp_elem_be[b]) cp_buf_q[8*b+:8] <= cp_rep_word[8*b+:8];
             end
             cp_be_q <= cp_next_be;
           end
