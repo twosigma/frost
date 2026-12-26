@@ -4104,7 +4104,7 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself.
-The list now retains 34 (17/11/6). Enabling early retired loads, single-span
+The list contains 28 exceptions (14/9/5). Enabling early retired loads, single-span
 stride-8 word loads, and one-cycle-faster VMU context turnaround by default
 recovers 14 additional pairs from the prior 48 (18/17/13) count. Continuous integer multiply and reduction
 feed recovers `dot_i32_wrap_n64` and `dot_i32_vmacc_n64` at VLEN 128
@@ -4895,11 +4895,13 @@ NaNs, unchanged masked bits and FROST's preservation of neighbouring tail bits.
 
 Four explicit cocotb selectors check within-instruction FP read-ahead at
 VLEN 256. Run each once with `FROST_VEC_FP_ROLLING=0` and again with
-`FROST_VEC_FP_ROLLING=1`. The default is zero. The runner rejects empty,
+`FROST_VEC_FP_ROLLING=1`. The default is `1` (auto-gated off on scalar or
+non-256-bit vector cores). The runner rejects empty,
 bare, conflicting and nonnumeric settings before invoking Verilator.
 `test_vec_fp_rolling.py` checks those rejections. It also elaborates `cpu_ooo`
-with read-ahead, port sharing and BF16 read-ahead set on cores that have no
-hardware for them, and requires one error for each option.
+with default settings and with explicit read-ahead, port sharing and BF16
+read-ahead overrides on cores that have no hardware for them, requiring clean
+auto-gating by default and one error for each explicit override.
 
 * `vec_fp_random` checks SoftFloat results, write strobes, return ownership,
   mask and tail preservation, launch dates and completion flags. It sweeps
@@ -4926,9 +4928,10 @@ Four more selectors run `test_vec_dot_fp_pair` on `vec_unit` at VLEN 256.
 ports. `vec_dot_fp_all` enables port sharing, FP read-ahead and the BF16
 operations together, but not BF16 read-ahead. CI runs both in Unit Tests J.
 `vec_dot_fp_serial` runs the same programs with port sharing off and is a local
-control. `vec_dot_fp_pair_sum` runs them locally with sharing and the sum unit,
-which keeps its own owner for a write. `FROST_VEC_FP_ROLLING=1` adds read-ahead
-to `vec_dot_fp_pair` and `vec_dot_fp_serial`. An in-order reference checks
+control. `vec_dot_fp_pair_sum` runs them locally with sharing and explicit
+`-DFROST_VEC_SUM_UNIT=1` (now the default), which keeps its own owner for a
+write. `FROST_VEC_FP_ROLLING=0` disables read-ahead on `vec_dot_fp_pair` and
+`vec_dot_fp_serial`. An in-order reference checks
 issue order, registers, memory and the flags of each FP instruction, with
 SoftFloat for the FP results and an exact integer model for BF16.
 

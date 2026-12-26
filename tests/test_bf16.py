@@ -96,7 +96,33 @@ def test_profiles() -> None:
         )
         assert ("zvfh" in profile.spike.split("_")) == (half and vector)
         assert ("zvl256b" in profile.spike) == vector
-    assert Profile.from_env({}, True) == Profile("111", True, False, True)
+    default = Profile.from_env({}, True)
+    assert default == Profile("111", True, True, True)
+    assert default == Profile.from_env({"FROST_VECTOR_BF16_ROLLING": "1"}, True)
+    assert default.published == ()
+    for vlen in (128, 256, 512):
+        for row in ("000", "100", "010", "110", "111"):
+            env = dict(
+                zip(
+                    ("FROST_ZFBFMIN", "FROST_VECTOR_ZVFBFMIN", "FROST_VECTOR_ZVFBFWMA"),
+                    row,
+                    strict=True,
+                )
+            )
+            implicit = Profile.from_env(env, True, vlen=vlen)
+            assert implicit.rolling == (vlen == 256 and row[1] == "1")
+            assert Profile.from_env(
+                {**env, "FROST_VECTOR_BF16_ROLLING": "0"}, True, vlen=vlen
+            ) == Profile(row)
+    with pytest.raises(ValueError, match="rolling needs Zvfbfmin"):
+        Profile.from_env(
+            {
+                "FROST_VECTOR_ZVFBFMIN": "0",
+                "FROST_VECTOR_ZVFBFWMA": "0",
+                "FROST_VECTOR_BF16_ROLLING": "1",
+            },
+            True,
+        )
     assert Profile.from_env({}, False) == Profile("100", False, False, True)
     assert Profile.from_env({"FROST_ZFBFMIN": "0"}, False) == Profile(
         "000", False, False, True

@@ -135,7 +135,10 @@ def core_errors(vector: int, vlen: int, defines: tuple[str, ...]) -> list[str]:
 
 @pytest.mark.parametrize("vector,vlen", [(0, 256), (1, 128), (1, 512)])
 def test_options_need_vlen_256(vector: int, vlen: int) -> None:
-    """Reject each option on a core that would leave out its hardware."""
+    """Auto-gate defaults on other cores, while rejecting explicit overrides."""
+    assert core_errors(vector, vlen, ()) == []
+    if vector:
+        assert core_errors(vector, vlen, (BF16,)) == []
     assert core_errors(vector, vlen, (f"{SWITCH}=0", f"{PAIR}=0")) == []
     for name in (SWITCH, PAIR, BF16_ROLLING):
         errors = core_errors(vector, vlen, (f"{name}=1",))
@@ -145,8 +148,11 @@ def test_options_need_vlen_256(vector: int, vlen: int) -> None:
 
 
 def test_option_prerequisites() -> None:
-    """At VLEN 256, reject only a missing packed dot or BF16 prerequisite."""
+    """At VLEN 256, auto-gate defaults and reject explicit missing prerequisites."""
     assert core_errors(1, 256, ()) == []
+    assert core_errors(1, 256, (DOTS_OFF,)) == []
+    assert core_errors(1, 256, (BF16,)) == []
+    assert core_errors(1, 256, (BF16, f"{BF16_ROLLING}=0")) == []
     both = (f"{SWITCH}=1", f"{PAIR}=1")
     assert core_errors(1, 256, (f"{BF16_ROLLING}=1",)) == []
     assert core_errors(1, 256, (*both, BF16, f"{BF16_ROLLING}=1")) == []

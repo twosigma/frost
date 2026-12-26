@@ -33,17 +33,18 @@ GTY_RX_EQ_MODES = ("LPM", "DFE")
 # they are unset. build.py records each from the environment, or that default,
 # and build_step.tcl defines the same value for synthesis on both boards.
 FP_SWITCHES = {
-    "FROST_VEC_FP_ROLLING": 0,
-    "FROST_DOT_FP_PAIR": 0,
+    "FROST_VEC_FP_ROLLING": 1,
+    "FROST_VECTOR_DOT4": 1,
+    "FROST_DOT_FP_PAIR": 1,
     "FROST_ZFBFMIN": 1,
     "FROST_VECTOR_ZVFBFMIN": 1,
     "FROST_VECTOR_ZVFBFWMA": 1,
-    "FROST_VECTOR_BF16_ROLLING": 0,
+    "FROST_VECTOR_BF16_ROLLING": 1,
     "FROST_VECTOR_ZVFH": 1,
     "FROST_VEC_EARLY_LOAD": 1,
     "FROST_VEC_STRIDE_SPAN": 1,
     "FROST_VEC_FAST_TURN": 1,
-    "FROST_VEC_SUM_UNIT": 0,
+    "FROST_VEC_SUM_UNIT": 1,
     "FROST_VECTOR_ZVVM_STATE": 0,
     "FROST_VECTOR_ZVVM_TILE": 0,
     "FROST_VECTOR_ZVVM_INT": 0,
@@ -158,14 +159,43 @@ def timing_met(summary: TimingSummary) -> bool:
     )
 
 
-def selected_fp_switches(env: Mapping[str, str]) -> dict[str, int]:
+def selected_fp_switches(
+    env: Mapping[str, str],
+    *,
+    vector: bool | None = None,
+    vlen: int | None = None,
+    dot4: bool | None = None,
+) -> dict[str, int]:
     """Read the switches in FP_SWITCHES with build_step.tcl's rule for each value."""
-    selected = {}
+    if vector is None:
+        vector = env.get("FROST_VECTOR", "") != "0"
+    if vlen is None:
+        raw_vlen = env.get("FROST_VLEN", "")
+        vlen = int(raw_vlen) if raw_vlen.isdigit() else (256 if raw_vlen == "" else 0)
+    target_v256 = bool(vector) and vlen == 256
+
+    selected: dict[str, int] = {}
     for name, default in FP_SWITCHES.items():
-        value = env.get(name, str(default))
-        if value not in ("0", "1"):
-            raise ValueError(f"{name} must be 0 or 1, not {value!r}")
-        selected[name] = int(value)
+        if name in env:
+            value = env[name]
+            if value not in ("0", "1"):
+                raise ValueError(f"{name} must be 0 or 1, not {value!r}")
+            selected[name] = int(value)
+        else:
+            selected[name] = default
+
+    if dot4 is not None and "FROST_VECTOR_DOT4" not in env:
+        selected["FROST_VECTOR_DOT4"] = int(dot4)
+    effective_dot4 = selected["FROST_VECTOR_DOT4"] == 1
+
+    if "FROST_VEC_FP_ROLLING" not in env and not target_v256:
+        selected["FROST_VEC_FP_ROLLING"] = 0
+    if "FROST_DOT_FP_PAIR" not in env and not (target_v256 and effective_dot4):
+        selected["FROST_DOT_FP_PAIR"] = 0
+    if "FROST_VECTOR_BF16_ROLLING" not in env:
+        selected["FROST_VECTOR_BF16_ROLLING"] = (
+            1 if target_v256 and selected["FROST_VECTOR_ZVFBFMIN"] == 1 else 0
+        )
     return selected
 
 
@@ -176,19 +206,32 @@ def require_fp_switches(config: Mapping[str, Any], selected: Mapping[str, int]) 
         raise ValueError(
             "the checkpoint does not record its vector and floating-point switches"
         )
+    if not isinstance(recorded, Mapping):
+        raise ValueError(
+            "the checkpoint's fp_switches record must give an integer for each of "
+            + ", ".join(selected)
+        )
+    # Legacy checkpoints written before FROST_VECTOR_DOT4 was recorded built
+    # with its RTL default (1). Fill that default in memory only when all other
+    # switch keys match.
+    effective_recorded: Mapping[str, Any] = recorded
     if (
-        not isinstance(recorded, Mapping)
-        or recorded.keys() != selected.keys()
-        or any(type(value) is not int for value in recorded.values())
+        "FROST_VECTOR_DOT4" in selected
+        and "FROST_VECTOR_DOT4" not in recorded
+        and recorded.keys() == selected.keys() - {"FROST_VECTOR_DOT4"}
+    ):
+        effective_recorded = {**recorded, "FROST_VECTOR_DOT4": 1}
+    if effective_recorded.keys() != selected.keys() or any(
+        type(value) is not int for value in effective_recorded.values()
     ):
         raise ValueError(
             "the checkpoint's fp_switches record must give an integer for each of "
             + ", ".join(selected)
         )
     conflicts = [
-        f"{name}={recorded[name]} (this run selects {value})"
+        f"{name}={effective_recorded[name]} (this run selects {value})"
         for name, value in selected.items()
-        if recorded[name] != value
+        if effective_recorded[name] != value
     ]
     if conflicts:
         raise ValueError("the checkpoint was built with " + ", ".join(conflicts))

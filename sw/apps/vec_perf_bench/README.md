@@ -88,8 +88,9 @@ register groups at VLEN 128), and `mac_i16_v` to a single e16/m8 strip,
 together with an aligned 256-byte prefix in `set_v` and store-before-load
 first-byte hit handling in `strchr_v`, recovers `sum_i32_n64`,
 `max_i32_n64`, and `stride2_i32_n64` at VLEN 128 and `stride2_i32_n64`
-at VLEN 256. The list now has 30 entries (`14/10/6` by VLEN). Sector runs
-recover
+at VLEN 256. The FP sum unit recovers `dot_f32_ord_n64` at VLEN 256 and
+`dot_f64_ord_n64` at VLEN 512. The list has 28 entries (`14/9/5` by VLEN).
+Sector runs recover
 `strlen_255`, `strcpy_255`, `strchr_miss_255` and `strchr_last_255` at every
 VLEN. The earlier pipeline also dropped `memset_256` at VLEN 128 beyond the
 prior vector floating-point and integer recoveries.

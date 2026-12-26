@@ -15,7 +15,7 @@ prove: smtbmc --nopresat boolector -- --noincr
 cover: btor btormc
 
 [script]
-read_slang --single-unit --top vec_fp_modes_formal -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_modes_formal.sv
+read_slang --single-unit --top vec_fp_modes_formal -DSYNTHESIS -DFROST_ZFBFMIN=1 -DFROST_VECTOR_ZVFBFMIN=1 -DFROST_VECTOR_ZVFBFWMA=1 -DFROST_VECTOR_BF16_ROLLING=1 -DFROST_VECTOR_ZVFH=1 -DFROST_VEC_FP_ROLLING=1 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_pair_queue.sv vec_fp_sum.sv vec_fp_exec.sv vec_fp_modes_formal.sv
 hierarchy -top vec_fp_modes_formal
 script free_undefined.ys
 prep -top vec_fp_modes_formal -flatten
@@ -32,6 +32,7 @@ cover: opt_clean
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_pair_queue.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_sum.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
 vec_fp_modes_formal.sv
 free_undefined.ys

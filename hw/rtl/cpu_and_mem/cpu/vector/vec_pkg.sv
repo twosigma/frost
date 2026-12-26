@@ -26,9 +26,11 @@ package vec_pkg;
   localparam bit RollingValue1Bit = 1'b1;
   `define FROST_ROLLING_LITERAL(x) RollingValue``x``Bit
   localparam bit FpRolling = `FROST_ROLLING_LITERAL(`FROST_VEC_FP_ROLLING);
+  localparam bit FpRollingExplicit = 1'b1;
   `undef FROST_ROLLING_LITERAL
 `else
-  localparam bit FpRolling = 1'b0;
+  localparam bit FpRolling = 1'b1;
+  localparam bit FpRollingExplicit = 1'b0;
 `endif
 
   // FP32 and FP64 sums run in their own unit beside other FP instructions.
@@ -39,7 +41,7 @@ package vec_pkg;
   localparam bit FpSumUnit = `FROST_SUM_UNIT_LITERAL(`FROST_VEC_SUM_UNIT);
   `undef FROST_SUM_UNIT_LITERAL
 `else
-  localparam bit FpSumUnit = 1'b0;
+  localparam bit FpSumUnit = 1'b1;
 `endif
 
   // The same literal check selects FP and packed dot port sharing.
@@ -48,9 +50,11 @@ package vec_pkg;
   localparam bit DotFpPairValue1Bit = 1'b1;
   `define FROST_DOT_FP_PAIR_LITERAL(x) DotFpPairValue``x``Bit
   localparam bit DotFpPair = `FROST_DOT_FP_PAIR_LITERAL(`FROST_DOT_FP_PAIR);
+  localparam bit DotFpPairExplicit = 1'b1;
   `undef FROST_DOT_FP_PAIR_LITERAL
 `else
-  localparam bit DotFpPair = 1'b0;
+  localparam bit DotFpPair = 1'b1;
+  localparam bit DotFpPairExplicit = 1'b0;
 `endif
 
   // The same literal check selects the faster turnaround of memory contexts.

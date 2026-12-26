@@ -364,10 +364,11 @@ module bf16_walk #(
     blocked = 0;
     for (int k = 0; k < 2; k++)
     if (occupied[k]) begin
-      expected_rw |= reads[k];
+      expected_rw |= (vec_pkg::FpSumUnit && finished[k]) ? writes[k] : reads[k];
       expected_wr |= writes[k];
       if (!(completion && oldest == 1'(k)))
-        blocked |= tail == 1'(k) || |(head.rw & writes[k]) || |(head.wr & reads[k]);
+        blocked |= tail == 1'(k) || |(head.rw & writes[k]) ||
+            (!vec_pkg::FpSumUnit && |(head.wr & reads[k]));
     end
   end
   always_ff @(posedge clk) begin

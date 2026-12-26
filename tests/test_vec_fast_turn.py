@@ -198,7 +198,7 @@ LOOP_SWITCHES = (SWITCH, PAIR, "FROST_ZFBFMIN")
 
 def loop_cases(name: str, default: str) -> list[tuple[str | None, str, str]]:
     """Return (environment value or None, fileset definitions, expected result)."""
-    other = "1" if default == "0" else "0"
+    other = "0" if default == "1" else "1"
     cases: list[tuple[str | None, str, str]] = [
         # Without the environment variable the default is defined, and a
         # fileset definition must agree with it.
@@ -217,15 +217,15 @@ def loop_cases(name: str, default: str) -> list[tuple[str | None, str, str]]:
         (None, f"{name}={default} {name}={other}", "error"),
         # Other definitions, also with a longer name, pass through.
         (None, f"OTHER {name}X=2", f"OTHER {name}X=2 {name}={default}"),
-        ("1", "OTHER", f"OTHER {name}=1"),
+        (other, "OTHER", f"OTHER {name}={other}"),
         # With the environment variable both sources must agree.
         ("0", "", f"{name}=0"),
         ("1", "", f"{name}=1"),
-        ("1", f"{name}=1", f"{name}=1"),
-        ("1", f"{name}=0", "error"),
-        ("0", f"{name}=1", "error"),
-        ("1", name, "error"),
-        ("1", f"{name}=1 {name}=0", "error"),
+        (other, f"{name}={other}", f"{name}={other}"),
+        (other, f"{name}={default}", "error"),
+        (default, f"{name}={other}", "error"),
+        (other, name, "error"),
+        (other, f"{name}={other} {name}={default}", "error"),
     ]
     cases += [(value, "", "error") for value in BAD_VALUES]
     return cases

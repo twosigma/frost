@@ -38,6 +38,8 @@ module vec_fp_due_formal (
     input logic stream,
     input logic stream_next,
     input logic roll_d,
+    input logic roll_q,
+    input logic sum_q,
     input logic [2:0] group_d,
     input logic [2:0] last_group_q,
     input logic [2:0] pair_d,
@@ -63,6 +65,7 @@ module vec_fp_due_formal (
       p_prepare : assert (pre_q == prepare);
       p_extract : assert (extract_q == extract);
       p_stream : assert (issue_q == stream);
+      p_roll_not_sum : assert (!(roll_q && sum_q));
       if (!i_rst) begin
         p_due : assert (due_d == position_next);
         c_accept_in_broadcast : cover (accept_instruction && broadcast);
@@ -92,9 +95,11 @@ bind vec_fp_exec vec_fp_due_formal due_position_check (
     .broadcast(state == BCAST_FORMAT),
     .prepare(state == PRE),
     .extract(state == EXTRACT),
-    .stream(state == STREAM),
+    .stream(state == STREAM && !sum_q),
     .stream_next(state_d == STREAM),
     .roll_d,
+    .roll_q,
+    .sum_q,
     .group_d,
     .last_group_q,
     .pair_d,

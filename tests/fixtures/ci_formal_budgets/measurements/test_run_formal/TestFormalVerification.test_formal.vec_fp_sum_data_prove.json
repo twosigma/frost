@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_sum_data_prove]": {
+    "seconds": 12.79,
+    "source": "local-vec-fp-sum-release",
+    "memory_peak_bytes": 89014272
+  }
+}

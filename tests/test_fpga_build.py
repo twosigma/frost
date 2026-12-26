@@ -3344,7 +3344,12 @@ def test_vcu118_vector_selection(
             "the checkpoint does not record its vector and floating-point switches",
         ),
         (
-            {"fp_switches": {**fpga_build.FP_SWITCHES, "FROST_VEC_FP_ROLLING": 1}},
+            {
+                "fp_switches": {
+                    **fpga_build.selected_fp_switches({}, vector=False, vlen=0),
+                    "FROST_VEC_FP_ROLLING": 1,
+                }
+            },
             [],
             "built with FROST_VEC_FP_ROLLING=1 (this run selects 0)",
         ),
@@ -3406,7 +3411,7 @@ def test_vcu118_resume_preserves_earlier_v1_records(
         vlen=0,
         cpu_clock_hz=fpga_build.VCU118_SCALAR_CLOCK_FREQ,
         misaligned_hw=True,
-        fp_switches=fpga_build.FP_SWITCHES,
+        fp_switches=fpga_build.selected_fp_switches({}, vector=False, vlen=0),
     )
     record = json.loads(stamp.read_text())
     del record["perf_counters"]
@@ -3465,7 +3470,7 @@ def test_vcu118_vector_route_directive_selection(
         vlen=256,
         cpu_clock_hz=162500000 if vector else 200000000,
         misaligned_hw=True,
-        fp_switches=fpga_build.FP_SWITCHES,
+        fp_switches=fpga_build.selected_fp_switches({}, vector=vector, vlen=256),
     )
     _qualify_chain(work, "vcu118", "post_place_physopt")
     monkeypatch.setattr(
@@ -4729,6 +4734,9 @@ def test_x3_resume_continues_with_the_recorded_vector_setting(
     stamp = work / fpga_build.X3_NETLIST_CONFIG_NAME
     record = json.loads(stamp.read_text())
     record["vector"] = recorded
+    record["fp_switches"] = fpga_build.selected_fp_switches(
+        {}, vector=recorded, vlen=256
+    )
     stamp.write_text(json.dumps(record))
     _qualify_chain(work, "x3", "place")
     monkeypatch.setenv("FROST_VECTOR", "0" if recorded else "1")
@@ -4749,22 +4757,39 @@ def test_x3_resume_continues_with_the_recorded_vector_setting(
 
 
 def _synthesis_fp_defines(
-    tmp_path: Path, selected: dict[str, str], fileset: str = ""
+    tmp_path: Path,
+    selected: dict[str, str],
+    fileset: str = "",
+    *,
+    board: str = "x3",
+    board_has_ddr: bool = False,
 ) -> subprocess.CompletedProcess[str]:
-    """Run build_step.tcl's define block under tclsh and print the definitions."""
+    """Run build_step.tcl's complete define block under tclsh and print the definitions."""
     tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
+    helpers_start = tcl.index("proc getenv_default ")
+    helpers_end = tcl.index("\n# build.py --memory-link-stages", helpers_start)
+    helpers = tcl[helpers_start:helpers_end]
     start = tcl.index("    set current_verilog_defines [get_property verilog_define")
-    block = tcl[start : tcl.index("    if {$board_has_ddr} {", start)]
-    names = set(re.findall(r"\bFROST_\w+", block))
+    end_marker = (
+        "    set_property verilog_define $current_verilog_defines [current_fileset]"
+    )
+    block = tcl[start : tcl.index(end_marker, start) + len(end_marker)]
+    pre_ddr = block[: block.index("    if {$board_has_ddr} {")]
+    names = set(re.findall(r"\bFROST_\w+", pre_ddr))
     # A switch that synthesis reads but no record names could not be checked.
     assert names - {"FROST_XILINX_PRIMS", "FROST_VIVADO_SYNTH"} == set(
         fpga_build.FP_SWITCHES
     )
     harness = tmp_path / "defines.tcl"
     harness.write_text(
+        f"{helpers}\n"
+        f"set board_name {board}\n"
+        f"set board_has_ddr {int(board_has_ddr)}\n"
         "proc current_fileset {} {}\n"
         f"proc get_property {{args}} {{return {{{fileset}}}}}\n"
-        f'{block}\nputs "DEFINES=$current_verilog_defines"\n'
+        'proc set_property {prop val obj} {if {$prop eq "verilog_define"} '
+        "{set ::final_defines $val}}\n"
+        f'{block}\nputs "DEFINES=$::final_defines"\n'
     )
     environment = {
         key: value for key, value in os.environ.items() if not key.startswith("FROST_")
@@ -4798,8 +4823,395 @@ def test_recorded_fp_switches_are_the_ones_synthesis_uses(
     result = _synthesis_fp_defines(tmp_path, selected)
     assert result.returncode == 0, result.stderr
     used = _defined_switches(result)
-    assert used == fpga_build.selected_fp_switches(selected)
-    assert name is None or used != fpga_build.FP_SWITCHES
+    recorded = fpga_build.selected_fp_switches(selected)
+    if name == "FROST_VECTOR_DOT4":
+        assert "FROST_DOT_FP_PAIR" not in used
+        assert (used | {"FROST_DOT_FP_PAIR": 0}) == recorded
+    else:
+        assert used == recorded
+    assert name is None or recorded != fpga_build.FP_SWITCHES
+
+
+def test_fp_switch_auto_gating_and_explicit_preservation(tmp_path: Path) -> None:
+    """Complete Tcl define block and selected_fp_switches agree across targets and filesets."""
+    # 1. X3 vector + ZVFBFMIN=1 automatically activates BF16 rolling when unset,
+    #    while preserving an explicit 0 override.
+    res = _synthesis_fp_defines(tmp_path, {"FROST_VECTOR_ZVFBFMIN": "1"}, board="x3")
+    assert res.returncode == 0, res.stderr
+    used = _defined_switches(res)
+    assert used["FROST_VECTOR_ZVFBFMIN"] == 1
+    assert used["FROST_VECTOR_BF16_ROLLING"] == 1
+    assert used == fpga_build.selected_fp_switches({"FROST_VECTOR_ZVFBFMIN": "1"})
+
+    res = _synthesis_fp_defines(
+        tmp_path,
+        {"FROST_VECTOR_ZVFBFMIN": "1"},
+        fileset="FROST_VECTOR_ZVFBFMIN=1",
+        board="x3",
+    )
+    assert res.returncode == 0, res.stderr
+    assert _defined_switches(res)["FROST_VECTOR_BF16_ROLLING"] == 1
+
+    env_opt_out = {
+        "FROST_VECTOR_ZVFBFMIN": "1",
+        "FROST_VECTOR_BF16_ROLLING": "0",
+    }
+    res = _synthesis_fp_defines(tmp_path, env_opt_out, board="x3")
+    assert res.returncode == 0, res.stderr
+    used = _defined_switches(res)
+    assert used["FROST_VECTOR_BF16_ROLLING"] == 0
+    assert used == fpga_build.selected_fp_switches(env_opt_out)
+
+    # Non-256 vector targets with ZVFBFMIN=1 omit unset VLEN-256 auto-defaults,
+    # keep FROST_VEC_SUM_UNIT=1, and preserve explicit BF16_ROLLING=1 (env or fileset).
+    for vlen in ("128", "512"):
+        env_v = {
+            "FROST_VECTOR": "1",
+            "FROST_VLEN": vlen,
+            "FROST_VECTOR_ZVFBFMIN": "1",
+        }
+        res = _synthesis_fp_defines(tmp_path, env_v, board="vcu118")
+        assert res.returncode == 0, res.stderr
+        used = _defined_switches(res)
+        assert "FROST_VEC_FP_ROLLING" not in used
+        assert "FROST_DOT_FP_PAIR" not in used
+        assert "FROST_VECTOR_BF16_ROLLING" not in used
+        assert used["FROST_VEC_SUM_UNIT"] == 1
+        assert used["FROST_VECTOR_ZVFBFMIN"] == 1
+        recorded = fpga_build.selected_fp_switches(env_v)
+        assert recorded["FROST_VEC_FP_ROLLING"] == 0
+        assert recorded["FROST_DOT_FP_PAIR"] == 0
+        assert recorded["FROST_VECTOR_BF16_ROLLING"] == 0
+        assert recorded["FROST_VEC_SUM_UNIT"] == 1
+
+        res = _synthesis_fp_defines(
+            tmp_path, env_v | {"FROST_VECTOR_BF16_ROLLING": "1"}, board="vcu118"
+        )
+        assert res.returncode == 0, res.stderr
+        assert _defined_switches(res)["FROST_VECTOR_BF16_ROLLING"] == 1
+        assert (
+            fpga_build.selected_fp_switches(env_v | {"FROST_VECTOR_BF16_ROLLING": "1"})[
+                "FROST_VECTOR_BF16_ROLLING"
+            ]
+            == 1
+        )
+
+        res = _synthesis_fp_defines(
+            tmp_path, env_v, fileset="FROST_VECTOR_BF16_ROLLING=1", board="vcu118"
+        )
+        assert res.returncode == 0, res.stderr
+        assert _defined_switches(res)["FROST_VECTOR_BF16_ROLLING"] == 1
+
+    # 2. X3 scalar omits unset VLEN-256 auto-defaults, but preserves pre-existing
+    #    fileset and explicit env settings so cpu_ooo legality guards still fire.
+    res = _synthesis_fp_defines(tmp_path, {"FROST_VECTOR": "0"}, board="x3")
+    assert res.returncode == 0, res.stderr
+    used = _defined_switches(res)
+    assert "FROST_VEC_FP_ROLLING" not in used
+    assert "FROST_DOT_FP_PAIR" not in used
+    assert used["FROST_VEC_SUM_UNIT"] == 1
+    recorded = fpga_build.selected_fp_switches({"FROST_VECTOR": "0"})
+    assert recorded["FROST_VEC_FP_ROLLING"] == 0
+    assert recorded["FROST_DOT_FP_PAIR"] == 0
+    assert recorded["FROST_VECTOR_BF16_ROLLING"] == 0
+    assert recorded["FROST_VEC_SUM_UNIT"] == 1
+
+    res = _synthesis_fp_defines(
+        tmp_path,
+        {"FROST_VECTOR": "0"},
+        fileset="FROST_VEC_FP_ROLLING=1",
+        board="x3",
+    )
+    assert res.returncode == 0, res.stderr
+    used = _defined_switches(res)
+    assert used["FROST_VEC_FP_ROLLING"] == 1
+    assert "FROST_DOT_FP_PAIR" not in used
+
+    res = _synthesis_fp_defines(
+        tmp_path,
+        {"FROST_VECTOR": "0", "FROST_VEC_FP_ROLLING": "1"},
+        board="x3",
+    )
+    assert res.returncode == 0, res.stderr
+    assert _defined_switches(res)["FROST_VEC_FP_ROLLING"] == 1
+    assert (
+        fpga_build.selected_fp_switches(
+            {"FROST_VECTOR": "0", "FROST_VEC_FP_ROLLING": "1"}
+        )["FROST_VEC_FP_ROLLING"]
+        == 1
+    )
+
+    res = _synthesis_fp_defines(
+        tmp_path,
+        {"FROST_VECTOR": "0"},
+        fileset="FROST_DOT_FP_PAIR=1",
+        board="x3",
+    )
+    assert res.returncode == 0, res.stderr
+    used = _defined_switches(res)
+    assert used["FROST_DOT_FP_PAIR"] == 1
+    assert "FROST_VEC_FP_ROLLING" not in used
+
+    # Default scalar VCU118 also omits VLEN-256 auto-defaults, while VCU118 --vector
+    # at VLEN=256 defines them.
+    res = _synthesis_fp_defines(tmp_path, {}, board="vcu118")
+    assert res.returncode == 0, res.stderr
+    used = _defined_switches(res)
+    assert "FROST_VEC_FP_ROLLING" not in used
+    assert "FROST_DOT_FP_PAIR" not in used
+    assert used["FROST_VEC_SUM_UNIT"] == 1
+    res = _synthesis_fp_defines(
+        tmp_path, {"FROST_VECTOR": "1", "FROST_VLEN": "256"}, board="vcu118"
+    )
+    assert res.returncode == 0, res.stderr
+    used = _defined_switches(res)
+    assert used["FROST_VEC_FP_ROLLING"] == 1
+    assert used["FROST_DOT_FP_PAIR"] == 1
+    assert used["FROST_VEC_SUM_UNIT"] == 1
+
+    # 3. FROST_VECTOR_DOT4 uses the same numeric agreement rule as the other
+    #    switches: contradictory, invalid, or unrecorded fileset-only overrides
+    #    fail before synthesis, while env DOT4=0 omits unset FROST_DOT_FP_PAIR
+    #    and preserves explicit FROST_DOT_FP_PAIR=1 (env or fileset).
+    for bad_fileset in (
+        "FROST_VECTOR_DOT4=0",
+        "FROST_VECTOR_DOT4=0 FROST_VECTOR_DOT4=1",
+        "FROST_VECTOR_DOT4=2",
+        "FROST_VECTOR_DOT4",
+        "FROST_VECTOR_DOT4=",
+    ):
+        assert (
+            _synthesis_fp_defines(
+                tmp_path, {}, fileset=bad_fileset, board="x3"
+            ).returncode
+            != 0
+        ), bad_fileset
+
+    res = _synthesis_fp_defines(
+        tmp_path,
+        {"FROST_VECTOR_DOT4": "0", "FROST_DDR_CAPACITY_LOG2_BYTES": "30"},
+        board="x3",
+        board_has_ddr=True,
+    )
+    assert res.returncode == 0, res.stderr
+    used = _defined_switches(res)
+    assert used["FROST_VECTOR_DOT4"] == 0
+    assert used["FROST_DDR_CAPACITY_LOG2_BYTES"] == 30
+    assert "FROST_DOT_FP_PAIR" not in used
+    assert used["FROST_VEC_FP_ROLLING"] == 1
+    assert used["FROST_VEC_SUM_UNIT"] == 1
+    recorded = fpga_build.selected_fp_switches({"FROST_VECTOR_DOT4": "0"})
+    assert recorded["FROST_VECTOR_DOT4"] == 0
+    assert recorded["FROST_DOT_FP_PAIR"] == 0
+    assert fpga_build.selected_fp_switches({}, dot4=False)["FROST_DOT_FP_PAIR"] == 0
+    assert (
+        _synthesis_fp_defines(
+            tmp_path, {"FROST_VECTOR_DOT4": "yes"}, board="x3"
+        ).returncode
+        != 0
+    )
+    with pytest.raises(ValueError, match="FROST_VECTOR_DOT4 must be 0 or 1"):
+        fpga_build.selected_fp_switches({"FROST_VECTOR_DOT4": "yes"})
+
+    res = _synthesis_fp_defines(
+        tmp_path,
+        {"FROST_VECTOR_DOT4": "0"},
+        fileset="FROST_VECTOR_DOT4=0 FROST_DOT_FP_PAIR=1",
+        board="x3",
+    )
+    assert res.returncode == 0, res.stderr
+    assert _defined_switches(res)["FROST_DOT_FP_PAIR"] == 1
+
+    res = _synthesis_fp_defines(
+        tmp_path,
+        {"FROST_VECTOR_DOT4": "0", "FROST_DOT_FP_PAIR": "1"},
+        board="x3",
+    )
+    assert res.returncode == 0, res.stderr
+    assert _defined_switches(res)["FROST_DOT_FP_PAIR"] == 1
+    recorded_explicit = fpga_build.selected_fp_switches(
+        {"FROST_VECTOR_DOT4": "0", "FROST_DOT_FP_PAIR": "1"}
+    )
+    assert recorded_explicit["FROST_VECTOR_DOT4"] == 0
+    assert recorded_explicit["FROST_DOT_FP_PAIR"] == 1
+
+
+@pytest.mark.parametrize(
+    "board, vector_args, vlen",
+    [
+        ("x3", [], 256),
+        ("vcu118", ["--vector", "--vlen", "256"], 256),
+        ("vcu118", ["--vector", "--vlen", "128"], 128),
+        ("vcu118", ["--vector", "--vlen", "512"], 512),
+    ],
+    ids=["x3-v256", "vcu118-v256", "vcu118-v128", "vcu118-v512"],
+)
+def test_dot4_checkpoint_identity_and_resume_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    board: str,
+    vector_args: list[str],
+    vlen: int,
+) -> None:
+    """FROST_VECTOR_DOT4 is recorded in checkpoint metadata and validated on resume."""
+    monkeypatch.setattr(fpga_build, "compile_hello_world", lambda *_a, **_k: True)
+    monkeypatch.setattr(fpga_build, "require_rtl_reads_fp_switches", lambda _s: None)
+    monkeypatch.setitem(
+        sys.modules, "extract_timing_and_util_summary", timing_util_summary
+    )
+    fileset = ""
+    compiled: list[dict[str, int]] = []
+    steps: list[str] = []
+
+    def run_vivado(command: list[str], work: Path) -> int:
+        step = command[command.index("-tclargs") + 2]
+        steps.append(step)
+        if step == "synth":
+            environment = {
+                key: os.environ[key]
+                for key in (
+                    *fpga_build.FP_SWITCHES,
+                    "FROST_VECTOR",
+                    "FROST_VLEN",
+                    "FROST_DDR_CAPACITY_LOG2_BYTES",
+                )
+                if key in os.environ
+            }
+            result = _synthesis_fp_defines(
+                tmp_path, environment, fileset, board=board, board_has_ddr=True
+            )
+            if result.returncode:
+                return result.returncode
+            compiled.append(_defined_switches(result))
+        prefix = fpga_build.STEP_REPORT_PREFIX[step]
+        (work / f"{prefix}.dcp").write_text(prefix)
+        _write_stage_utilization(work, prefix, 42)
+        return 0
+
+    monkeypatch.setattr(fpga_build, "run_vivado_step", run_vivado)
+    record_name = (
+        fpga_build.X3_NETLIST_CONFIG_NAME
+        if board == "x3"
+        else fpga_build.VCU118_NETLIST_CONFIG_NAME
+    )
+
+    # 1. Conflicting or unrecorded fileset DOT4 definitions fail before creating a checkpoint.
+    for index, bad_fileset in enumerate(
+        (
+            "FROST_VECTOR_DOT4=0",
+            "FROST_VECTOR_DOT4=0 FROST_VECTOR_DOT4=1",
+            "FROST_VECTOR_DOT4=2",
+        )
+    ):
+        fileset = bad_fileset
+        monkeypatch.delenv("FROST_VECTOR_DOT4", raising=False)
+        monkeypatch.delenv("FROST_DOT_FP_PAIR", raising=False)
+        bad_dir = tmp_path / f"bad_{index}"
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "build.py",
+                board,
+                *vector_args,
+                "--build-dir",
+                str(bad_dir),
+                "--stop-after",
+                "synth",
+            ],
+        )
+        compiled.clear()
+        with pytest.raises(SystemExit) as stopped:
+            fpga_build.main()
+        assert stopped.value.code == 1
+        assert not compiled
+        assert not (bad_dir / "work" / record_name).exists()
+
+    # 2. Synthesize with FROST_VECTOR_DOT4=0 (pair unset): Tcl omits pair and records DOT4=0.
+    fileset = ""
+    build_dir = tmp_path / "dot4_off"
+    command = ["build.py", board, *vector_args, "--build-dir", str(build_dir)]
+    monkeypatch.setenv("FROST_VECTOR_DOT4", "0")
+    monkeypatch.delenv("FROST_DOT_FP_PAIR", raising=False)
+    monkeypatch.setattr(sys, "argv", [*command, "--stop-after", "synth"])
+    compiled.clear()
+    capsys.readouterr()
+    fpga_build.main()
+    synth_out = capsys.readouterr().out
+    assert compiled[0]["FROST_VECTOR_DOT4"] == 0
+    assert "FROST_DOT_FP_PAIR" not in compiled[0]
+    stamp = build_dir / "work" / record_name
+    recorded = json.loads(stamp.read_text())["fp_switches"]
+    assert recorded["FROST_VECTOR_DOT4"] == 0
+    assert recorded["FROST_DOT_FP_PAIR"] == 0
+    expected_banner = (
+        "# Vector and floating-point switches: FROST_VECTOR_DOT4=0 FROST_DOT_FP_PAIR=0\n"
+        if vlen == 256
+        else "# Vector and floating-point switches: FROST_VECTOR_DOT4=0\n"
+    )
+    assert expected_banner in synth_out
+
+    # 3. Same-env resume succeeds cleanly.
+    resume = [*command, "--start-at", "opt", "--stop-after", "opt"]
+    monkeypatch.setattr(sys, "argv", resume)
+    steps.clear()
+    fpga_build.main()
+    assert steps == ["opt"]
+
+    # 4. Mismatched DOT4=1 + pair=0 (same pair=0, different DOT4 hardware) is rejected.
+    monkeypatch.setenv("FROST_VECTOR_DOT4", "1")
+    monkeypatch.setenv("FROST_DOT_FP_PAIR", "0")
+    steps.clear()
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == (1 if board == "x3" else 2)
+    captured = capsys.readouterr()
+    assert (
+        "the checkpoint was built with FROST_VECTOR_DOT4=0 (this run selects 1)"
+        in captured.out + captured.err
+    )
+    assert not steps
+
+    # 5. Default env (DOT4 unset -> 1, pair unset) is also rejected.
+    monkeypatch.delenv("FROST_VECTOR_DOT4", raising=False)
+    monkeypatch.delenv("FROST_DOT_FP_PAIR", raising=False)
+    steps.clear()
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == (1 if board == "x3" else 2)
+    assert not steps
+
+    # 6. Legacy checkpoints predating the FROST_VECTOR_DOT4 key default to DOT4=1 on resume.
+    legacy_dir = tmp_path / "legacy_dot4"
+    legacy_cmd = ["build.py", board, *vector_args, "--build-dir", str(legacy_dir)]
+    monkeypatch.setattr(sys, "argv", [*legacy_cmd, "--stop-after", "synth"])
+    fpga_build.main()
+    legacy_stamp = legacy_dir / "work" / record_name
+    legacy_cfg = json.loads(legacy_stamp.read_text())
+    del legacy_cfg["fp_switches"]["FROST_VECTOR_DOT4"]
+    legacy_stamp.write_text(json.dumps(legacy_cfg))
+    _qualify_chain(legacy_dir / "work", board, "synth")
+
+    legacy_resume = [*legacy_cmd, "--start-at", "opt", "--stop-after", "opt"]
+    monkeypatch.setattr(sys, "argv", legacy_resume)
+    steps.clear()
+    fpga_build.main()
+    assert steps == ["opt"]
+
+    monkeypatch.setenv("FROST_VECTOR_DOT4", "0")
+    steps.clear()
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == (1 if board == "x3" else 2)
+    captured = capsys.readouterr()
+    assert (
+        "the checkpoint was built with FROST_VECTOR_DOT4=1 (this run selects 0)"
+        in captured.out + captured.err
+    )
+    assert not steps
 
 
 @pytest.mark.parametrize("value", ["", "2", "01", " 1", "true"])
@@ -4842,7 +5254,13 @@ def test_fp_switch_defaults_match_the_rtl(
             with pytest.raises(ValueError, match=f"{name}={1 - default} has no effect"):
                 fpga_build.require_rtl_reads_fp_switches(opposite)
             continue
-        assert re.search(rf"= (?:1'b)?{default};$", branch[1].splitlines()[0]), name
+        default_line = branch[1].splitlines()[0]
+        if name == "FROST_VECTOR_BF16_ROLLING" and re.search(
+            r"= VectorZvfbfmin \? 1 : 0;$", default_line
+        ):
+            assert default == fpga_build.FP_SWITCHES["FROST_VECTOR_ZVFBFMIN"], name
+        else:
+            assert re.search(rf"= (?:1'b)?{default};$", default_line), name
         fpga_build.require_rtl_reads_fp_switches(opposite)
 
     # The same rule in a checkout whose packages read only one of the switches.
@@ -4857,9 +5275,9 @@ def test_fp_switch_defaults_match_the_rtl(
     fpga_build.require_rtl_reads_fp_switches(
         fpga_build.FP_SWITCHES | {"FROST_ZFBFMIN": 0}
     )
-    with pytest.raises(ValueError, match="FROST_DOT_FP_PAIR=1 has no effect"):
+    with pytest.raises(ValueError, match="FROST_DOT_FP_PAIR=0 has no effect"):
         fpga_build.require_rtl_reads_fp_switches(
-            fpga_build.FP_SWITCHES | {"FROST_DOT_FP_PAIR": 1}
+            fpga_build.FP_SWITCHES | {"FROST_DOT_FP_PAIR": 0}
         )
 
 
@@ -4890,10 +5308,10 @@ def test_checkpoint_records_what_synthesis_compiled(
         if step == "synth":
             environment = {
                 key: os.environ[key]
-                for key in fpga_build.FP_SWITCHES
+                for key in (*fpga_build.FP_SWITCHES, "FROST_VECTOR", "FROST_VLEN")
                 if key in os.environ
             }
-            result = _synthesis_fp_defines(tmp_path, environment, fileset)
+            result = _synthesis_fp_defines(tmp_path, environment, fileset, board=board)
             if result.returncode:
                 return result.returncode
             compiled.append(_defined_switches(result))
@@ -4925,6 +5343,8 @@ def test_checkpoint_records_what_synthesis_compiled(
         fileset = f"{name}={present}"
         work = tmp_path / str(index) / "work"
         command = ["build.py", board, "--build-dir", str(work.parent)]
+        if board == "vcu118":
+            command.append("--vector")
         monkeypatch.setattr(sys, "argv", [*command, "--stop-after", "synth"])
         compiled.clear()
         if expected is None:
@@ -4937,7 +5357,12 @@ def test_checkpoint_records_what_synthesis_compiled(
             continue
         fpga_build.main()
         assert compiled[0][name] == expected
-        assert json.loads((work / record).read_text())["fp_switches"] == compiled[0]
+        recorded_switches = json.loads((work / record).read_text())["fp_switches"]
+        if name == "FROST_VECTOR_DOT4" and expected == 0:
+            assert "FROST_DOT_FP_PAIR" not in compiled[0]
+            assert recorded_switches == (compiled[0] | {"FROST_DOT_FP_PAIR": 0})
+        else:
+            assert recorded_switches == compiled[0]
 
         # A resume continues only with the compiled value.
         resume = [*command, "--start-at", "opt", "--stop-after", "opt"]
@@ -4970,7 +5395,11 @@ def test_resume_needs_the_synthesized_fp_switches(
     name: str,
 ) -> None:
     """A checkpoint continues only with the value each switch had at synthesis."""
-    default = fpga_build.FP_SWITCHES[name]
+    target_vector = board == "x3"
+    target_defaults = fpga_build.selected_fp_switches(
+        {}, vector=target_vector, vlen=256
+    )
+    default = target_defaults[name]
     other = 1 - default
     monkeypatch.setattr(fpga_build, "compile_hello_world", lambda *_a, **_k: True)
     # The dot-product pair can be selected only on RTL that has it.
@@ -5004,10 +5433,17 @@ def test_resume_needs_the_synthesized_fp_switches(
         monkeypatch.setenv(name, str(synthesized))
         monkeypatch.setattr(sys, "argv", [*command, "--stop-after", "synth"])
         fpga_build.main()
-        selected = fpga_build.FP_SWITCHES | {name: synthesized}
+        selected = fpga_build.selected_fp_switches(
+            {name: str(synthesized)}, vector=target_vector, vlen=256
+        )
         assert json.loads(stamp.read_text())["fp_switches"] == selected
-        banner = f"# Vector and floating-point switches: {name}={other}\n"
-        assert (banner in capsys.readouterr().out) == (synthesized == other)
+        changed = " ".join(
+            f"{key}={val}"
+            for key, val in selected.items()
+            if val != target_defaults[key]
+        )
+        banner = f"# Vector and floating-point switches: {changed}\n"
+        assert (banner in capsys.readouterr().out) == bool(changed)
 
         original = stamp.read_bytes()
         monkeypatch.setattr(sys, "argv", resume)
@@ -7659,6 +8095,9 @@ def test_x3_netlist_records_the_vector_setting(
     record = json.loads(stamp.read_text())
     assert record["vector"] is (vector == "1")
     matching = vector == "1"
+    assert record["fp_switches"] == fpga_build.selected_fp_switches(
+        {}, vector=matching, vlen=256
+    )
     assert fpga_build.require_x3_netlist_configuration(dest, 1, 30, vector=matching)
     assert not fpga_build.require_x3_netlist_configuration(
         dest, 1, 30, vector=not matching
@@ -7666,11 +8105,12 @@ def test_x3_netlist_records_the_vector_setting(
     assert fpga_build.is_reference_x3_netlist(dest) is matching
 
     # A record without the key is from a build that included the unit.
-    del record["vector"]
-    stamp.write_text(json.dumps(record))
+    legacy = {**record, "fp_switches": fpga_build.FP_SWITCHES}
+    del legacy["vector"]
+    stamp.write_text(json.dumps(legacy))
     assert fpga_build.require_x3_netlist_configuration(dest, 1, 30)
     assert fpga_build.is_reference_x3_netlist(dest)
-    stamp.write_text(json.dumps({**record, "vector": 1}))
+    stamp.write_text(json.dumps({**legacy, "vector": 1}))
     assert not fpga_build.require_x3_netlist_configuration(dest, 1, 30)
     assert not fpga_build.is_reference_x3_netlist(dest)
 

@@ -131,6 +131,7 @@ def test_options_match_the_board_build():
     macros = [macro for option in OPTIONS.values() for macro in option]
     # These have no option here. Zvfh is on by default alongside the three BF16 ISA switches.
     other = [
+        "FROST_VECTOR_DOT4",
         "FROST_VECTOR_ZVFH",
         "FROST_VEC_EARLY_LOAD",
         "FROST_VEC_STRIDE_SPAN",
@@ -149,7 +150,7 @@ def test_options_match_the_board_build():
         )
         profile = Profile.from_env(settings, vector=True)
         assert profile.row == ("000", "010", "111")[level]
-        assert profile.rolling == bool(rolling)
+        assert profile.rolling == (level != 0 if rolling is None else bool(rolling))
 
 
 @pytest.mark.parametrize("h", [h for h in range(1, 10) if h != 6])

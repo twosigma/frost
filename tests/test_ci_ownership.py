@@ -74,7 +74,7 @@ LOCAL_GROUPS = {
         "vec_vmu_fast_turn_v256",
         "vec_vmu_fast_turn_v512",
     ],
-    "Vector FP sums in their own unit, an option that is off by default": [
+    "Explicit sum-unit bench selectors (now enabled by default)": [
         *(
             f"vec_fp_{bench}_sum_v{vlen}"
             for bench in ("exec", "overlap", "vmu")

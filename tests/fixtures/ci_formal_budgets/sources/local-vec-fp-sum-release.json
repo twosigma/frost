@@ -1,0 +1,5 @@
+{
+  "local-vec-fp-sum-release": {
+    "description": "Measured in frost:verilator-5.054 (16 GiB cap, YOSYS_MAX_THREADS=1) via tests/test_run_formal.py --target/--task; seconds cover the full task invocation and memory_peak_bytes records child ru_maxrss in bytes."
+  }
+}

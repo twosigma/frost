@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_release_rolling_prove]": {
+    "seconds": 3.63,
+    "source": "local-vec-fp-sum-release",
+    "memory_peak_bytes": 91512832
+  }
+}

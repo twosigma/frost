@@ -944,6 +944,54 @@
       "task": "v256_waw_bmc",
       "seconds": 141.69,
       "source": "local-vec-crypto-bypass-waw"
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "prove",
+      "seconds": 2.87,
+      "source": "local-vec-fp-sum-release"
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "wire_prove",
+      "seconds": 2.74,
+      "source": "local-vec-fp-sum-release"
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "rolling_prove",
+      "seconds": 3.63,
+      "source": "local-vec-fp-sum-release"
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "pair_prove",
+      "seconds": 3.0,
+      "source": "local-vec-fp-sum-release"
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "bmc",
+      "seconds": 15.22,
+      "source": "local-vec-fp-sum-release"
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "cover",
+      "seconds": 4.59,
+      "source": "local-vec-fp-sum-release"
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "rolling_cover",
+      "seconds": 8.66,
+      "source": "local-vec-fp-sum-release"
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "pair_cover",
+      "seconds": 7.65,
+      "source": "local-vec-fp-sum-release"
     }
   ],
   "mutations": [

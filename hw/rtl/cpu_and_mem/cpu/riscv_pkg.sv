@@ -2677,9 +2677,11 @@ package riscv_pkg;
 `endif
   localparam bit VectorZvfbfwma = VectorZvfbfwmaSetting == 1;
 `ifdef FROST_VECTOR_BF16_ROLLING
-  localparam int VectorBf16RollingSetting = `FROST_VECTOR_BF16_ROLLING;
+  localparam int VectorBf16RollingSetting  = `FROST_VECTOR_BF16_ROLLING;
+  localparam bit VectorBf16RollingExplicit = 1'b1;
 `else
-  localparam int VectorBf16RollingSetting = 0;
+  localparam int VectorBf16RollingSetting  = VectorZvfbfmin ? 1 : 0;
+  localparam bit VectorBf16RollingExplicit = 1'b0;
 `endif
   localparam bit VectorBf16Rolling = VectorBf16RollingSetting == 1;
 `ifdef FROST_VECTOR_ZVFH

@@ -14,8 +14,8 @@
 
 """Check that every SymbiYosys config reads the design modules that it can need.
 
-A generate block guarded by an off-by-default build switch such as
-`if (riscv_pkg::VectorBf16Rolling)` is empty with the default build switches. A
+A generate block such as `if (riscv_pkg::VectorBf16Rolling)` is empty when
+the proof sets `FROST_VECTOR_BF16_ROLLING=0`. A
 config that leaves out a module inside it still works, and stops at an unknown
 module once somebody turns the switch on. No CI job runs the configs in the
 subfolders, so one of those can miss any module unnoticed.
