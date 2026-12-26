@@ -89,6 +89,7 @@ perf-modeling/
 │   ├── summarize_recall.py      # Checks recall ownership, local turns and home admission
 │   ├── summarize_schedule.py    # Checks home/L1D schedule spans and forward-before-update rules
 │   ├── schedule_bound.py        # Computes ROB-aware lower bounds for dependent chase loops
+│   ├── sweep_read_credits.py    # Sweeps read credits, channel rates and vector group sizes
 │   └── sweep_memory.py          # Sweeps cache resources and physical-channel service with explicit configurations
 ├── rtl/
 │   └── frost_perf_probe.sv      # Simulation-only Verilog event monitor mapping RTL handshakes to JSONL
@@ -106,6 +107,7 @@ perf-modeling/
     ├── frost_perf_selftest.json              # Model self-test verification artifact (14/14 checks pass)
     ├── frost_perf_rtl_alignment.json         # Static RTL alignment audit artifact
     ├── frost_perf_sweep.json                 # Baseline configuration parameter sweep
+    ├── read_credits/                         # Read-window bandwidth and saturation estimates
     ├── coremark/                             # Complete CoreMark RTL calibration evidence package
     │   ├── manifest.json                     # Git commit, toolchain, binary checksums, and timing
     │   ├── coremark_timed.jsonl              # 20 MB cycle-accurate JSONL execution trace
@@ -543,7 +545,14 @@ not take the load's completion slot.
 
 `DdrConfig(controller="interleaved")` selects physical channels with address interleaving. `channels` sets their count, and `interleave_bytes` sets the stripe size. The channel is `(DDR_offset // interleave_bytes) % channels`. Each channel has `num_slots` read entries and `num_slots` write entries, independently of the cache resources. Reads and writes share one line of service every `cycles_per_line` core cycles after `latency_cycles` has elapsed. Jitter and reordering use the same controls as the behavioral endpoint.
 
-The shared AXI return port carries at most one read response and one write response per cycle across all physical channels. A second physical channel can increase aggregate service bandwidth only within this port limit. The interleaved controller has no bank, row, refresh, or bus-turnaround model. Its service rate is an explicit experiment input, not a board measurement.
+The shared AXI return port carries at most one read response and one write
+response per cycle across all physical channels. The optional
+`read_credits` field limits accepted reads across all channels until
+response, independently of writes, per-channel queues, and AXI ID capacity.
+When supplied together, `row_hit_rate` and `row_miss_cycles` add latency
+to reads classified as row misses by a deterministic address sample.
+Service rate and row hit rate are experiment inputs. Bank scheduling,
+refresh, and direction changes are outside this endpoint abstraction.
 
 `write_latency_cycles` optionally separates write responses from read service;
 `null` retains the common latency. The
@@ -665,7 +674,9 @@ Calibration events contain dispatch and retirement counts and AXI handshakes. Th
 
 ## 11. Model experiment commands
 
-Run Python commands in the repository's `frost` Docker image. Store experimental measurements and generated reports outside versioned documentation.
+Run Python commands in the repository's `frost` Docker image. The committed
+sweep records reside under `results/`. Use a scratch directory for other
+experiment outputs.
 
 ```bash
 python3 perf-modeling/frost_perf_model.py run --workload coremark --out /tmp/coremark.json
@@ -689,6 +700,218 @@ cover each profile's miss slots. These are trial configurations;
 `ModelConfig` defaults and the other sweep groups are independent of them.
 
 The `controller` group drives a balanced sequential read stream directly through the AXI bridge and memory endpoint. It isolates the outstanding-transaction budget from CPU dependencies and cache misses. Each read owns an ID until completion. The probe reports average throughput between the first and last response, peak occupancy, and integrated occupancy. It requires at least 256 transactions and eight times the outstanding budget. The complete controller grid requires at least 1,024 transactions per point. Finite response windows can end within a channel burst, so throughput is an estimate of sustained service. Its ideal throughput is `min(1, channels / cycles_per_line)` lines per cycle. The latency-bandwidth product is a lower bound on the required outstanding reads. Channel imbalance, queueing, writes, and CPU issue limits can require a different budget. The `all` group includes the `x3`, `channels`, and `controller` groups.
+
+### Read credits and memory channels
+
+The Q4 kernels load weights with register groups of 8 and 4 (LMUL 8 and 4). The
+vector memory unit turns each such load into one command and requests it as
+32-byte sectors, half of a 64-byte line. It holds at most six sectors in flight,
+each under a sector ID, and two commands at a time, each in a command slot. In
+the model, the "feeder" stands in for that unit and the "home" is the L2's
+coherence controller, which has eight fill slots (miss-status registers). An
+LMUL 8 load, or an LMUL 4 load at VLEN 512, can use all six IDs. At the model's
+default 80-clock read latency those cases wait longest for a free ID, and LMUL 4
+at VLEN 256 and LMUL 1 wait longest for a command slot; on the LMUL 8 and 4
+scans, changing fill slots and lookup spacing together then gains far more than
+changing any one limit. More than eight DDR reads in flight change nothing while
+the home has eight fill slots, because every read holds one.
+[Weight loads](../sw/apps/vec_dot4_q4_bench/q4_kernels.S#L86)
+[Vector issue and allocation](../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv#L52)
+
+Lookup spacing is the minimum number of clocks between two tag lookups in the
+home. The current UltraRAM home takes four in a directed probe without conflicts
+(`tests/test_capture_home_lookup.py:119`,
+`hw/rtl/lib/cache/coherence_home_array.sv:615`); the same probe of the `699b7068`
+RTL took five (`results/vcu118_sync10i/home_lookup.json:21`). The table gives
+five, four and three clocks, and one clock as an idealized bound. The study runs
+the home at the core clock.
+[Historical capture](results/vcu118_sync10i/home_lookup.json#L21)
+
+For later work on the memory path, compare the lookup, fill-slot and vector-unit
+limits before sizing the channel interface. The table gives modeled baseline DDR
+bandwidth and useful throughput gains for the four-stream Q4_0 scan at five /
+four / three clocks per lookup, one channel, 16 bytes per core clock of channel
+service and the model's default 80-clock read latency. Gains use the same amount
+of program data. In the 16- and 64-slot columns a prefetch still starts only
+while more than a quarter of the fill slots are free, as at eight, and 64 DDR
+reads are allowed, so DDR reads do not limit the added slots.
+
+Baseline: two command slots, six sector IDs and eight fill slots. Each column
+changes one of these or the lookup spacing; the last changes fill slots and
+lookup together.
+
+| LMUL | VLEN | Base DDR B/core clock | 8 command slots | 12 sector IDs | 16 fill slots | 64 fill slots | 1-clock lookup | 64 fill slots and 1-clock lookup |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 256 | 3.10 / 3.23 / 3.36 | +0.7% / +3.8% / +3.1% | +5.2% / +8.0% / +11.2% | +3.6% / +20.4% / +46.3% | +3.6% / +20.4% / +46.3% | +14.3% / +9.3% / +5.3% | +98.6% / +89.9% / +83.0% |
+| 8 | 512 | 3.14 / 3.29 / 3.39 | 0.0% / 0.0% / 0.0% | +7.5% / +13.9% / +18.6% | +2.1% / +18.1% / +43.6% | +2.1% / +18.1% / +43.9% | +15.5% / +9.6% / +5.9% | +95.6% / +85.6% / +79.4% |
+| 4 | 256 | 2.83 / 3.01 / 3.08 | +10.8% / +10.8% / +14.6% | +2.2% / +1.5% / −4.2% | +15.1% / +30.5% / +49.0% | +15.1% / +31.0% / +55.6% | +16.7% / +9.6% / +6.2% | +100.9% / +88.6% / +82.8% |
+| 4 | 512 | 3.10 / 3.23 / 3.36 | +0.7% / +3.8% / +3.1% | +5.2% / +8.0% / +11.2% | +3.6% / +20.4% / +46.3% | +3.6% / +20.4% / +46.3% | +14.3% / +9.3% / +5.3% | +98.6% / +89.9% / +83.0% |
+| 1 | 256 | 2.61 / 2.72 / 2.77 | +28.2% / +29.6% / +31.0% | 0.0% / 0.0% / 0.0% | +11.6% / +6.0% / +5.9% | +11.0% / +8.4% / +8.6% | +4.9% / +0.7% / −1.2% | +15.9% / +11.2% / +9.1% |
+| 1 | 512 | 2.76 / 2.85 / 2.98 | +14.1% / +18.3% / +16.5% | 0.0% / 0.0% / 0.0% | +13.6% / +8.2% / +11.9% | +13.6% / +10.8% / +16.8% | +9.4% / +5.9% / +1.1% | +28.7% / +24.6% / +19.0% |
+
+A few entries are negative: the added resource changes the order of requests, and
+the model's stream prefetcher then fetches fewer lines ahead.
+
+These rankings are for 80-clock reads, which is an assumption and not a
+measurement, and they change with it. At today's four clocks per lookup, more
+fill slots are the best single step for this scan at LMUL 8 and 4 (18.1% to
+31.0%); faster lookups add 9.3% to 9.6%. At five clocks faster lookups are the
+better step (14.3% to 16.7%), and at three clocks more fill slots win by more
+(43.9% to 55.6%). At LMUL 1, eight command slots give the best single gain,
+except at three clocks and VLEN 512, where 64 fill slots edge them out. For LMUL
+8 copy and mixed traffic on one channel, 12 sector IDs give the best single gain
+at all three spacings, 24.2% to 49.9%. With 41-clock reads, the shorter of the
+two fitted values quoted below, the order at four clocks per lookup reverses:
+the one-clock lookup is worth far more than more fill slots for this scan at
+LMUL 8 and 4. With 115-clock reads fill slots lead by more at that spacing, and
+they become the best step at LMUL 1 as well. Know the read latency of the target
+system before choosing between the two, and confirm the choice in RTL simulation.
+
+With 64 fill slots and a one-clock lookup together, the LMUL 8 and 4 Q4_0 scans
+gain 94–101% over five clocks per lookup, 84–94% over four and 74–83% over
+three, across one and two channels, with 12–15 reads in flight. Even then,
+allowing 64 DDR reads instead of eight adds only 0.8–6.1%. These figures too are
+for 80-clock reads: with 115-clock reads eight DDR reads do limit this case, and
+allowing more raises its throughput substantially.
+
+A second channel on the eight-fill path changes vector cycles by −3.5% to +4.9%
+(negative is faster) at 16 bytes per core clock per channel and all three lookup
+spacings. No vector run moves more than 6.3 DDR bytes per core clock, less than
+half of one channel's 16, so a second channel pays off only with a unit that
+requests much faster.
+
+The scalar replays gain at most 4.8% in cycles, with 56 of 58 comparisons
+within 2%.
+
+#### Transport sizing for a fully fed path
+
+These **model extrapolations** use a synthetic stream that offers one 64-byte
+read every core clock. Each entry is the smallest number of reads in flight that
+reaches 95% of the attainable rate (the channels' combined rate, capped at the
+model's one 64-byte response per clock), with the bytes per core clock reached in
+brackets. Read latency is 80 core clocks, the simulator default and not a
+measurement, and the counts grow with it: at the 41- and 115-clock values fitted
+elsewhere in this directory (`results/x3_copy_pair`,
+`configs/vcu118_sync10i_measured_ddr.json`), the 16-byte row becomes 12 and 30
+reads for one channel and 24–25 and 60–61 for two.
+
+The two-channel entries list 64-byte then 256-byte stripes.
+
+| Service per channel (B/core clock) | One channel, reads (B/core clock) | Two channels, reads (B/core clock) |
+| ---: | ---: | ---: |
+| 16 | 21 (15.26) | 43 / 44 (31.01 / 30.71) |
+| 32 | 43 (30.99) | 86 / 87 (61.31 / 60.89) |
+| 64 | 86 (61.31) | 85 / 86 (60.88 / 61.38), shared read port |
+
+Estimate the credits as
+`ceil(mean read latency * attainable rate / 64)`. At the nominal mean of
+82 core clocks (80, plus 8 more on the quarter of reads that miss an
+open row) it gives 21, 41 or 82 credits for 16, 32 or 64 attainable
+bytes per core clock. The exact model thresholds also include FIFO row
+delays, stripe imbalance, and startup and drain. At 16 bytes per core
+clock per channel and a 75% assumed row hit rate, at 60 clocks the
+thresholds move to 17 on one channel and 33–34 on two, and at 100 clocks
+to 26 and 52–53. Changing the row hit rate alone at nominal latency
+gives 21 on one channel and moves each two-channel threshold by at most
+one read.
+
+The CPU-facing port is 512 bits, one 64-byte beat per read. Its AXI address
+register takes a new read only when empty, so it issues at most one read every
+two core clocks (32 bytes per core clock), and the interconnect allows 16
+outstanding reads, below every count in the table. The DRAM moves a 64-byte burst
+in 0.48 core clocks, about 132 bytes per core clock at the clock ratio of the
+DDR4 calibration; the fill slots, the 16-read limit, the issue rate and the DRAM
+controller keep sustained reads below that.
+[CPU port width](../fpga/build/x3_ddr_bd.tcl#L60)
+[AXI read issue](../hw/rtl/cpu_top/cpu_axi_master.sv#L172)
+[Interface capacity](../boards/README.md#architecture-overview)
+[DDR4 burst setting](configs/ddr4_service_experiment.json#L15)
+
+#### Experiment and calibration
+
+Run in the repository image. The first command regenerates the committed
+transport points and saturation records. The second also writes the full
+transport and workload point tables, including the vector controls and
+the workload latency and row-rate grid.
+
+```bash
+python3 perf-modeling/tools/sweep_read_credits.py --jobs 8 --out perf-modeling/results/read_credits
+python3 perf-modeling/tools/sweep_read_credits.py --jobs 8 --workload-points --out /tmp/read-credits
+```
+
+A 64-byte stripe alternates lines between channels. A 256-byte stripe
+alternates groups of four lines. The channel is
+`(DDR_offset // stripe_bytes) % channels`, so the two stripes coincide
+on one channel. The transport probe offers 4,096 consecutive lines and
+uses 128 controller entries per direction per channel and 8-bit AXI IDs.
+It runs every integer budget from 1 to 64 at 16 bytes per core clock per
+channel and from 1 to 128 at the two faster rates. Below the nominal
+thresholds, the global read window limits transport. Above them, channel
+service limits the first two rate rows. At 64 bytes per core clock per
+channel, two channels meet the shared-port limit at about half their
+aggregate channel peak.
+
+The [committed transport points](results/read_credits/points-transport.csv)
+cover each threshold and the budget just below it, the best run, the
+largest budget, and the test inputs. They give DDR bandwidth in bytes
+per core clock and as percentages of channel service, the shared-path
+ceiling, and theoretical pin rate. The optional full table includes
+every tested integer budget.
+The [saturation records](results/read_credits/knees.csv) distinguish the
+first read budget at 95% of the best observed work rate from the first
+at 95% of the modeled service ceilings. The workload entries retain model
+cycles, traffic, high-water marks and stall counters at the smallest
+tested budget for the reference 16-byte service rate. With an eight-fill
+home, every larger vector budget follows the same schedule. The archived
+runs establish the same invariance by checking for zero read-credit stalls.
+The optional point files mark the derived workload rows and include the
+feeder controls.
+
+The vector feeder uses aligned LMUL 8, 4 and 1 spans at VLEN 256 and 512.
+The read-only scans stream 512 packed blocks per stream, with 32 weights
+and an FP16 scale per block. Q4_0 uses 18 bytes per block and Q8_0 uses 34.
+Copy issues four source groups then their dependent destination stores.
+The mix sends two load groups per independent store. A captured retired
+store can move into one posted-store record, freeing its command slot
+while its sector identities stay live through acknowledgment. A captured
+store waits in its slot if the record is busy. Both store workloads prime
+dirty victims. A dependent pointer chase reads one eight-byte
+pointer per random line and carries one read in flight at both vector
+widths. Its cycle count is identical across channel counts, stripes and
+credit budgets for each fixed service assumption.
+
+The vector proxy takes translated addresses, uses the generic home stream
+prefetcher and abstracts vector arithmetic, front-end scheduling and VRF
+writeback. It measures each run through the final drain. The 29 scalar
+workloads use the stored synthetic inputs, sealed copy instruction stream,
+VCU118 Linux bodies with cache preparation, and DDR benchmark loops at
+`scale_shift=5`. The DDR MLP loops also use 4 KiB L1D and L2 caches. Each
+archived replay covers retirement of its scaled body. All 29 plateau by
+eight read credits at every tested geometry at 16 bytes per core clock
+per channel, with their archived cache and issue configuration.
+
+The 80-cycle read-hit latency is the simulation default
+(`frost_perf_model.py:176`). Nominal write latency is 60 cycles. The
+read and write latency sensitivity uses 60/80/100 and 45/60/75 core
+clocks at 16 bytes per core clock per channel. Row hit rates are
+56.25%, 75% and 93.75%. The address-fixed sample gives a row miss eight
+extra cycles of latency and uses the same channel service cadence.
+At an 80-cycle hit latency, changing the hit rate moves the mean only
+from 80.5 to 83.5 cycles. The experiment models latency sensitivity with
+fixed service and omits row scheduling, bank conflicts, turnaround and
+refresh.
+
+Hardware comparisons cover scalar workloads on one DDR channel and an
+eight-fill home. They used the behavioral and DDR4 endpoints. Peak DDR
+read occupancy at the pins was unavailable from the recorded counters.
+The closest end-to-end DDR4 candidate was rejected. It missed at least one
+accuracy limit in 27 of 38 capture groups and was off by more than 25% in
+cycles in 23. It predicted streaming reads at 1.92–1.96 times and copies
+at 1.38–1.57 times the measured cycles. Every interleaved result here,
+including one-channel results, is an extrapolation without an interleaved
+hardware comparison.
+[Capture constraints](results/x3_copy_pair/README.md#calibration-boundary)
+[Candidate accuracy](results/memory_service_r6/acceptance.md)
 
 ## 12. Model tests and calibration scope
 

@@ -251,11 +251,16 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
 
 ## Memory system
 
-Use the [performance model](perf-modeling/README.md) to size outstanding
-reads for a second memory channel. Sweep from 16 to 48 reads in flight with two
-channels. This is a modeling step. Wait until RVY is integrated before making any
-hardware changes for a second channel. If the channel is added, verify the sizing
-on the memory system that will use it.
+The [performance model](perf-modeling/README.md#read-credits-and-memory-channels)
+finds large inference loads limited by the vector unit's six sector IDs and two
+command slots and by the L2 home's eight fill slots and lookup rate; which limit
+matters most depends on read latency. While the home has eight fill slots, more
+than eight DDR reads in flight change nothing. For later memory-path work it
+sizes the read window of a unit that can offer a read every clock at 21 reads
+for one channel and 43–44 for two, at 16 bytes per core clock per channel and an
+assumed 80-clock read latency; the counts grow with latency. Wait until RVY is
+integrated before making any hardware changes for a second channel. If the
+channel is added, verify the sizing on the memory system that will use it.
 
 Alongside [Linux hit-path and streaming-load work](#linux-performance), fill
 or install both 32-byte sectors of a 64-byte line at once on the private path.

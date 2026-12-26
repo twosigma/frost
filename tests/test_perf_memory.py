@@ -15,11 +15,16 @@
 """Memory-controller service, backpressure, and transaction ownership tests."""
 
 from dataclasses import replace
+import csv
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from test_perf_model import model
+from test_perf_model import RESULTS, _load, model
+
+read_sweep: Any = _load("tools/sweep_read_credits.py", "frost_read_sweep_test")
 
 
 def advance(loop: Any, cycle: int) -> None:
@@ -87,6 +92,220 @@ def test_channel_queues_backpressure_independently() -> None:
     advance(loop, 35)
     assert {slot for slot, _, _ in results} == {0, 1}
     assert controller.submit(transaction(loop, results, 0, 256))
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+def test_read_credits_span_channels_without_charging_writes(channels: int) -> None:
+    """A full read window rejects a new read until a response releases credit."""
+    loop = model.EventLoop()
+    controller = model.InterleavedDdrController(
+        loop,
+        model.DdrConfig(
+            controller="interleaved",
+            channels=channels,
+            num_slots=4,
+            read_credits=2,
+            latency_cycles=6,
+            write_latency_cycles=2,
+            row_hit_rate=1.0,
+            row_miss_cycles=4,
+        ),
+    )
+    results: list[tuple[int, int, bool]] = []
+    assert controller.submit(transaction(loop, results, 0, 0))
+    assert controller.submit(transaction(loop, results, 1, 64))
+    assert controller.submit(transaction(loop, results, 3, 192, write=True))
+    advance(loop, 4)
+    assert results == [(3, 2, True)]
+    assert not controller.submit(transaction(loop, results, 2, 128))
+    assert controller.stats["assumed_row_hits"] == 2
+    advance(loop, 6)
+    assert controller.submit(transaction(loop, results, 2, 128))
+    advance(loop, 20)
+    assert [slot for slot, _, _ in results] == [3, 0, 1, 2]
+    assert controller.stats["max_pending_reads"] == 2
+    assert controller.stats["read_credit_backpressure"] == 1
+    assert controller.summary()["pending_reads"] == 0
+
+
+def test_row_sensitivity_delays_a_read_with_the_same_address() -> None:
+    """A row miss adds latency to a read without altering the channel stripe."""
+    cycles = []
+    for hit_rate in (1.0, 0.0):
+        loop = model.EventLoop()
+        controller = model.InterleavedDdrController(
+            loop,
+            model.DdrConfig(
+                controller="interleaved",
+                channels=2,
+                interleave_bytes=256,
+                latency_cycles=6,
+                row_hit_rate=hit_rate,
+                row_miss_cycles=4,
+            ),
+        )
+        results: list[tuple[int, int, bool]] = []
+        assert controller.submit(transaction(loop, results, 0, 256))
+        advance(loop, 12)
+        cycles.append(results[0][1])
+        assert controller.channel_stats[0]["completed"] == 0
+        assert controller.channel_stats[1]["completed"] == 1
+    assert cycles == [6, 10]
+
+
+@pytest.mark.parametrize("vlen", [256, 512])
+def test_read_sweep_cannot_speed_up_a_dependent_chase(vlen: int) -> None:
+    """Independent channel queues leave the latency of one dependent chain intact."""
+    workload = "pointer_chase"
+    commands = read_sweep.vector_commands(workload, vlen)[:32]
+    cycles = set()
+    for reads, channels, stripe in ((8, 1, 64), (48, 2, 256)):
+        cfg = read_sweep.configuration(reads, channels, stripe, *read_sweep.NOMINAL)
+        window = read_sweep.vector_home(
+            read_sweep.vector_configuration(cfg, workload), commands
+        )
+        cycles.add(window.cycles)
+        assert window.ddr["stats"]["max_pending_reads"] == 1
+        assert window.ddr["stats"]["read_completed"] == len(commands)
+    assert len(cycles) == 1
+
+
+def test_read_sweep_reproduces_the_stored_transport_grid_slice() -> None:
+    """Run both channels at the endpoints of the shared read-window sweep."""
+    with (RESULTS / "read_credits/points-transport.csv").open(newline="") as stream:
+        stored = {
+            (
+                int(row["channel_B_per_cycle"]),
+                int(row["read_credits"]),
+                int(row["channels"]),
+            ): row
+            for row in csv.DictReader(stream)
+            if row["profile"] == "transport"
+            and row["stripe_bytes"] == "64"
+            and row["read_hit_cycles"] == "80"
+            and float(row["assumed_row_hit_rate"]) == 0.75
+        }
+    bandwidth = {}
+    for rate, reads, channels in (
+        (16, 8, 1),
+        (16, 8, 2),
+        (16, 48, 1),
+        (16, 48, 2),
+        (64, 128, 1),
+        (64, 128, 2),
+    ):
+        cfg = read_sweep.configuration(
+            reads, channels, 64, *read_sweep.NOMINAL, rate=rate
+        )
+        window = read_sweep.transport(cfg)
+        point = read_sweep.point(cfg, window, "transport", "sequential_lines", None)
+        recorded = stored[rate, reads, channels]
+        assert point["cycles"] == int(recorded["cycles"])
+        assert point["channel_beats"] == ("4096" if channels == 1 else "2048/2048")
+        assert point["peak_reads_in_flight"] <= reads
+        bandwidth[rate, reads, channels] = point["ddr_B_per_cycle"]
+    assert bandwidth[16, 8, 2] == pytest.approx(bandwidth[16, 8, 1], rel=0.1)
+    assert bandwidth[16, 48, 2] > 1.9 * bandwidth[16, 48, 1]
+    assert bandwidth[64, 128, 2] == pytest.approx(bandwidth[64, 128, 1], rel=0.01)
+
+
+def test_read_sweep_recomputes_the_stored_knees(tmp_path: Path) -> None:
+    """Rebuild the report from exact integer-window points and workload counters."""
+    folder = RESULTS / "read_credits"
+    with (folder / "points-transport.csv").open(newline="") as stream:
+        transport = list(csv.DictReader(stream))
+    with (folder / "knees.csv").open(newline="") as stream:
+        workload = [
+            row for row in csv.DictReader(stream) if row["profile"] != "transport"
+        ]
+
+    points = []
+    for row in transport + workload:
+        raw: dict[str, int | float | str | None] = {}
+        for key in (*read_sweep.CASE_FIELDS, *read_sweep.WINDOW_FIELDS):
+            value = row.get(key, "0")
+            if key in {"profile", "workload", "channel_beats"}:
+                raw[key] = value
+            elif key == "assumed_row_hit_rate":
+                raw[key] = float(value)
+            else:
+                raw[key] = int(value) if value else None
+        points.append(read_sweep.with_rates(raw))
+
+    rebuilt = tmp_path / "knees.csv"
+    read_sweep.write_table(rebuilt, read_sweep.knees(points))
+    assert rebuilt.read_bytes() == (folder / "knees.csv").read_bytes()
+
+
+def test_read_sweep_reproduces_a_large_group_feeder_row() -> None:
+    """Check both issue gates on a Q4 scan whose loads can hold all six IDs."""
+    with (RESULTS / "read_credits/knees.csv").open(newline="") as stream:
+        expected = next(
+            row
+            for row in csv.DictReader(stream)
+            if row["profile"] == "vector"
+            and row["workload"] == "Q4_0_4streams"
+            and row["vlen"] == "256"
+            and row["lmul"] == "8"
+            and row["channels"] == "1"
+            and row["stripe_bytes"] == "64"
+            and row["channel_B_per_cycle"] == "16"
+            and row["lookup_cycles"] == "4"
+        )
+    workload = expected["workload"]
+    cfg = read_sweep.configuration(8, 1, 64, *read_sweep.NOMINAL)
+    home = read_sweep.vector_configuration(cfg, workload)
+    assert home.l2_lookup_interval_cycles == 4
+    commands = read_sweep.vector_commands(workload, vlen=256, lmul=8)
+    window = read_sweep.vector_home(home, commands)
+    point = read_sweep.point(home, window, "vector", workload, 256, lmul=8)
+    assert point["peak_command_sectors"] == 6
+    assert point["vector_contexts"] > 0 and point["vector_sectors"] > 0
+    for field in (
+        "cycles",
+        "read_beats",
+        "peak_reads_in_flight",
+        "vector_contexts",
+        "vector_sectors",
+    ):
+        assert point[field] == int(expected[field]), field
+
+
+def test_vector_store_posts_before_acknowledgment() -> None:
+    """A captured store releases its slot while its sector and dependency stay live."""
+    cfg = read_sweep.configuration(8, 1, 64, *read_sweep.NOMINAL)
+    home = read_sweep.vector_configuration(cfg, "copy")
+    base = read_sweep.BUFFER
+    commands = [
+        read_sweep.Command(base, 32, write=True),
+        read_sweep.Command(base + 64, 32, write=True),
+        read_sweep.Command(base + 128, 32, after=0),
+    ]
+    window = read_sweep.vector_home(home, commands, contexts=1, sectors=2)
+    assert window.pressure["peak_vector_contexts"] == 1
+    assert window.pressure["peak_vector_sectors"] == 2
+    assert window.pressure["posted_stores"] == 2
+    assert window.pressure["deferred_store_posts"] == 1
+    assert window.pressure["dependency"] > 0
+
+
+def test_read_sweep_fields_preserve_the_lookahead_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The full archived configuration keeps its DDR fields and null values."""
+    monkeypatch.syspath_prepend(str(RESULTS.parent / "tools"))
+    lookahead = _load("tools/lookahead_validation.py", "frost_lookahead_schema_test")
+    stored = json.loads(
+        (RESULTS / "memory_service_r6/model_validation.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    for latency in (80, 160):
+        existing = stored["configurations"][str(latency)]["ddr"]
+        record = model.configuration_record(
+            lookahead.config(latency), include_defaults=True
+        )
+        assert record["ddr"] == existing
 
 
 def test_shared_return_port_serializes_reads() -> None:
@@ -170,6 +389,13 @@ def test_behavioral_reschedules_earlier_response(
         {"interleave_bytes": 96},
         {"interleave_bytes": 0},
         {"controller": "behavioral", "channels": 2},
+        {"controller": "behavioral", "read_credits": 8},
+        {"read_credits": 0},
+        {"read_credits": 48},
+        {"read_credits": 8.5},
+        {"row_hit_rate": 0.75},
+        {"row_hit_rate": 1.1, "row_miss_cycles": 8},
+        {"row_hit_rate": 0.75, "row_miss_cycles": 0.5},
     ],
 )
 def test_invalid_channel_settings(changes: dict[str, Any]) -> None:
