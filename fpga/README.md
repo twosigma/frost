@@ -158,8 +158,9 @@ A second route can run if optimization after the first route fails to produce
 a final checkpoint. Divided-clock builds skip the root README utilization update.
 
 Loading and hardware regression assume the full-rate clock. For a divided
-build, set `FROST_CPU_CLK_HZ` to the actual clock; this also sets the clock in
-the Linux device tree and turns off the full-rate benchmark score gates. Set
+build, set `FROST_CPU_CLK_HZ` to the actual clock. This also sets the clock
+in the Linux device tree. [CoreMark comparisons](#coremark-results) use
+the measured clock for workloads that access DDR. Set
 `actual_hz` in Hz from the selected build configuration before running the
 examples below (or replace the parameter expansion with that integer value).
 
@@ -386,8 +387,10 @@ image after a debugger crash, or when initialized DDR data must be restored.
 ## Hardware regression
 
 The runner selects the bare-metal checks for the target. It runs the
-debug-port check where configured, all nine CoreMark-PRO workloads, and
-Debian from an NFS root, then checks DDR ECC where supported.
+debug-port check where configured, nine bare-metal CoreMark variants, all
+nine CoreMark-PRO workloads and Debian from an NFS root. Four CoreMark
+variants run after the Debian checks in the same session. The DDR ECC
+check runs last where supported.
 Prepare the [Debian export](../docs/debian_nfsroot.md#hardware-regression) and
 describe it in the Git-ignored `fpga/site.env`:
 
@@ -415,8 +418,9 @@ write access to its `usr/local/bin`, and a Linux cross compiler
 (`FROST_LINUX_CROSS_COMPILE` overrides discovery). It boots the pinned Debian
 kernel with the matching initramfs from the export. `FROST_LINUX_KERNEL`,
 `FROST_LINUX_INITRD` and `FROST_LINUX_DTB` (or `--linux-dtb`) override the
-packed inputs. Environment variables override `site.env`. Before the first stage the runner
-checks the NFS setup and any supplied DTB's header and size. A preflight failure
+packed inputs. Environment variables override `site.env`. Before the first
+stage the runner builds or reuses the test userspace and firmware and checks
+`dtc`, the NFS setup and any supplied DTB's header and size. A preflight failure
 exits with status 1. With `--keep-going`, other stages run and `linux_boot`
 reports `ENV_FAIL`. A supplied DTB's vector settings are checked when the
 runner reaches `linux_boot`. A mismatch stops the run there. The runner also
@@ -587,17 +591,81 @@ and timeouts show the captured loader output. The summary shows the
 the loader.
 
 Set `FROST_CPU_CLK_HZ` to the build's CPU frequency when overriding the
-board default. The runner checks functional results and reports CoreMark
-and CoreMark-PRO scores. It applies both score thresholds at the standard
-X3 frequency, whether `FROST_CPU_CLK_HZ` is unset or set to that value.
-For CoreMark, the runner requires the selected data set's
-validation line and CRCs and checks the ten-second minimum using CPU ticks.
-It reports throughput from the performance data set. To qualify a score,
-run both data sets as described in the
-[CoreMark measurement instructions](../sw/apps/coremark/README.md#measuring).
-CoreMark must report exactly one complete positive 64-bit tick count.
-The percentage supplied to `--score-tolerance` must be finite, at least
-zero and less than 100 so the minimum accepted score stays positive.
+board default. CoreMark-PRO uses its score threshold at the standard X3
+frequency, whether `FROST_CPU_CLK_HZ` is unset or set to that value.
+
+### CoreMark results
+
+X3 and both scalar and vector VCU118 configurations run all thirteen
+variants. The
+[CoreMark guide](../sw/apps/coremark/README.md#measuring) lists the
+environment and compiler options for each pair.
+
+```bash
+./fpga/hw_regression.py --board x3 coremark
+./fpga/hw_regression.py --board x3 --coremark-variant sv39-tuned
+./fpga/hw_regression.py --board vcu118 --coremark-variant linux-o3
+./fpga/hw_regression.py --board x3 --skip-coremark
+```
+
+`coremark` selects the full table including one Debian boot and its checks.
+Use `--coremark-variant bram-pgo` for the on-chip check alone or
+`--coremark-variant linux-o3-rvc` for plain GCC optimization with compressed
+instructions under Debian. Repeat the option for more pairs. With `--keep-going`
+each failed pair appears by name in the summary and other pairs still run.
+A console timeout ends the Linux measurements because the runner can no
+longer confirm that the shell is ready. Other stages can still run.
+A failed Debian check prevents all Linux scores. `--skip-coremark` omits
+the thirteen pairs and retains CoreMark-PRO and the usual Debian checks.
+The 26 timed sections take at least 260 seconds in total. Allow about
+25 extra minutes on X3 compared with a single on-chip performance check.
+The 17 extra bare-metal builds, loads and runs account for about 21 minutes.
+The eight Debian measurements add about three minutes at the same clock
+and share the existing boot. The estimate depends on JTAG throughput,
+compiler speed and CPU clock.
+
+Use Buildroot's GCC 16.2 for the static Linux programs. With another GCC
+version, the default selection marks a program that fails to build or install
+`SKIPPED` and continues. With the reference's version or an explicit
+`coremark` or `--coremark-variant` selection, this is a failure.
+Unset compiler, data set and memory overrides for these measurements.
+Use `--skip-coremark` to keep custom settings for other stages.
+
+Both official data sets must pass the reference CRCs and run for at least
+ten seconds each. The runner checks bare-metal CPU ticks against the
+configured clock and Linux elapsed seconds against POSIX milliseconds.
+It compares each duration with host time from the start banner to the
+report. A difference above 20% fails the measurement. Check
+`FROST_CPU_CLK_HZ` if the reported and elapsed times disagree.
+It divides iterations per second by CPU MHz and checks each data set
+against its own entry in the [X3 record](../sw/apps/coremark/scores.json).
+The default allowed drop is 0.5% for bare metal and 1% for Debian and
+CoreMark-PRO. `--score-tolerance PCT` overrides all three. It accepts a
+finite percentage from zero up to but excluding 100. Raise it for a run that
+replaces the reference after an intended change, because a missed threshold
+leaves only a partial record.
+
+On-chip RAM runs at the CPU clock, so the on-chip thresholds apply at
+any CPU clock for the same target. DDR latency in cycles depends on the
+ratio of the CPU and memory clocks. Cached DDR, Sv39 and Debian therefore
+require the same clocks as the reference within one part per million.
+The runner reports changes in the compiler or program hash even when it
+cannot compare the rates. Linux also includes time
+spent on interrupts and scheduling. Without a comparable entry the
+runner reports the score and explains why it skips that comparison.
+Use `--coremark-baseline PATH` with a complete record from the same target,
+vector configuration and applicable clock to enable these checks on
+VCU118 or at another X3 clock. A mismatched explicit reference is an error.
+
+A complete run writes `sw/apps/coremark/coremark-results-BOARD.json`,
+where `BOARD` is the loader target. It prints the ten-row summary and
+the full table of thirteen pairs in Markdown, sorted by performance score.
+`--coremark-json PATH` selects the output location. A partial, interrupted
+or failed run replaces the sibling `*.partial.json` file and leaves previous
+complete results intact. To update the X3 reference and both README files,
+see the [publication command](../sw/apps/coremark/README.md#measuring).
+
+### DDR ECC status
 
 `ddr_ecc/ddr_ecc_status.py [x3|vcu118]` reads the DDR controller's ECC
 registers. It takes the DDR JTAG window from the selected board's DDR block
