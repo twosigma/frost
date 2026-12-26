@@ -279,10 +279,13 @@ def _assert_tier1_model_accounting(
     tr_bundles = sec["tier1_testrig_sim_matrix"]["include"]
     all_bundles = sec["tier1_sim_matrix"]["include"]
     assert len(tr_bundles) == 1
-    assert {m["key"]: m["config"] for m in tr_bundles[0]["models"]} == {
-        expected_tr_base_key: expected_tr_base
-    }
+    assert tr_bundles[0]["models"] == [
+        {"key": expected_tr_base_key, "config": expected_tr_base}
+    ]
     tr_artifact = tr_bundles[0]["artifact"]
+    assert [b for b in all_bundles if b["artifact"] == tr_artifact] == tr_bundles, (
+        "combined Tier-1 TestRIG bundle differs from the TestRIG-only bundle"
+    )
     prog_bundles = [b for b in all_bundles if b["artifact"] != tr_artifact]
     assert len(prog_bundles) + len(tr_bundles) == len(all_bundles)
 
@@ -389,6 +392,22 @@ def test_tier1_matrix_selects_strict_scalar_and_full_ddr_rows() -> None:
     scalar_models = _assert_tier1_model_accounting(
         sec_scalar, scalar_profile, expected_ddr_scalar, image_root=image_root
     )
+    tr_artifact = sec_scalar["tier1_testrig_sim_matrix"]["include"][0]["artifact"]
+    missing_model = {
+        **sec_scalar,
+        "tier1_sim_matrix": {
+            "include": [
+                {**bundle, "models": []}
+                if bundle["artifact"] == tr_artifact
+                else bundle
+                for bundle in sec_scalar["tier1_sim_matrix"]["include"]
+            ]
+        },
+    }
+    with pytest.raises(AssertionError, match="combined Tier-1 TestRIG bundle"):
+        _assert_tier1_model_accounting(
+            missing_model, scalar_profile, expected_ddr_scalar, image_root=image_root
+        )
 
     # Tier-2 elaboration matrix carries profile_env and slang_defines; no dead sail_config.
     assert len(sec_scalar["tier2_matrix"]["include"]) == 1

@@ -93,7 +93,7 @@ class Case:
     skipped: bool
 
 
-_EXPR_TOKEN_RE = re.compile(r"\s*(?:(\()|(\))|((?:\w|:|\+|-|\.|\[|\]|\\|/)+))")
+_EXPR_TOKEN_RE = re.compile(r"(?:(\()|(\))|((?:\w|:|\+|-|\.|\[|\]|\\|/)+))")
 _ORIG_REAL_PROGRAM_TEST_PARAMS = REAL_PROGRAM_TEST_PARAMS
 _ORIG_UNIT_TEST_PARAMS = UNIT_TEST_PARAMS
 _ORIG_DDR_TIER_EXCLUDE = DDR_TIER_EXCLUDE

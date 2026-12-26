@@ -656,6 +656,9 @@ def digest_native_harness_sources(root: Path) -> str:
     """Hash all non-Markdown native harness and build sources on disk under ``root``."""
     repo = root.resolve()
     native_root = repo / "hw/sim/native"
+    for directory in (repo / "hw", repo / "hw/sim", native_root):
+        if directory.is_symlink():
+            raise ValueError(f"refusing symlinked native directory: {directory}")
     if not native_root.is_dir():
         raise ValueError(f"missing native simulator directory: {native_root}")
     file_hashes: dict[str, str] = {}
@@ -1484,16 +1487,20 @@ def parse_model_configs_payload(raw: Any) -> ParsedModelConfigs:
             native_list = raw["native_models"]
         apps_raw = None
         if "apps" in raw:
-            if not isinstance(raw["apps"], list):
+            if not isinstance(raw["apps"], list) or not all(
+                isinstance(name, str) for name in raw["apps"]
+            ):
                 raise ValueError(
-                    "invalid tier1_model_configs payload: 'apps' must be a list"
+                    "invalid tier1_model_configs payload: 'apps' must be a list of strings"
                 )
             apps_raw = raw["apps"]
         tests_raw = None
         if "tests" in raw:
-            if not isinstance(raw["tests"], list):
+            if not isinstance(raw["tests"], list) or not all(
+                isinstance(name, str) for name in raw["tests"]
+            ):
                 raise ValueError(
-                    "invalid tier1_model_configs payload: 'tests' must be a list"
+                    "invalid tier1_model_configs payload: 'tests' must be a list of strings"
                 )
             tests_raw = raw["tests"]
     else:
@@ -1524,15 +1531,13 @@ def parse_model_configs_payload(raw: Any) -> ParsedModelConfigs:
                 )
             native_models[key] = payload
 
-    apps = [str(a) for a in apps_raw] if apps_raw is not None else []
-    tests = [str(t) for t in tests_raw] if tests_raw is not None else []
     return ParsedModelConfigs(
         cocotb_models=dict(sorted(cocotb_models.items())),
         native_models=dict(sorted(native_models.items())),
         native_models_explicit=(native_list is not None) or saw_native_in_models,
-        app_dirs=apps,
+        app_dirs=list(apps_raw or ()),
         apps_explicit=apps_raw is not None,
-        test_names=tests,
+        test_names=list(tests_raw or ()),
         tests_explicit=tests_raw is not None,
     )
 

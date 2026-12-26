@@ -71,7 +71,7 @@ def check_selection(suite: Any) -> None:
             decode(bad_data)
 
 
-def linked(suite: Any, tmp_path: Path) -> None:
+def linked(suite: Any, tmp_path: Path, *, slice_id: int = 0) -> None:
     """Audit both complete linked layouts with the pinned compiler."""
     if not shutil.which("riscv64-linux-gcc") and not os.environ.get("CI"):
         pytest.skip("requires the pinned cross compiler")
@@ -93,11 +93,11 @@ def linked(suite: Any, tmp_path: Path) -> None:
             timeout=30,
         )
         image = wire.Image(app / "sw.elf")
-        image.check_map(suite.NUMBER)
+        image.check_map(suite.NUMBER, slice_id)
         suite.audit(image)
         image.pc["rva23_suite"] = 0
         with pytest.raises(AssertionError):
-            image.check_map(suite.NUMBER)
+            image.check_map(suite.NUMBER, slice_id)
 
 
 def test_shared_inputs_exclude_tier_outputs(tmp_path: Path) -> None:

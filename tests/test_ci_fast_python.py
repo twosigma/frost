@@ -19,6 +19,8 @@ from __future__ import annotations
 from collections import Counter
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 from _pytest.mark.expression import Expression
 import pytest
@@ -46,6 +48,37 @@ def test_extract_and_split_pytest_args() -> None:
     )
     assert opts == ["-m", "not slow", "-v", "--rootdir", "/tmp/x"]
     assert targets == ["tests", "tests/b.py"]
+    opts, targets = ci_fast_python.split_pytest_args(
+        ["-r", "a", "tests", "--log-level", "INFO", "--junit-prefix", "worker"]
+    )
+    assert opts == ["-r", "a", "--log-level", "INFO", "--junit-prefix", "worker"]
+    assert targets == ["tests"]
+
+
+def test_option_operands(tmp_path: Path) -> None:
+    """Keep pytest option operands distinct from options and test paths."""
+    opts = ["--capture", "fd", "--import-mode", "importlib", "--log-cli-level", "INFO"]
+    assert ci_fast_python.split_pytest_args([*opts, "suite"]) == (opts, ["suite"])
+    assert (
+        ci_fast_python._rootdir_from_options(["-k", "--rootdir", "sub"], tmp_path)
+        == tmp_path.resolve()
+    )
+    assert ci_fast_python._strip_reporting_flags(["-k", "-v", "-v"]) == ["-k", "-v"]
+
+
+@pytest.mark.parametrize("rootdir", [("--rootdir", "suite"), ("--rootdir=suite",)])
+def test_runner_relative_rootdir(tmp_path: Path, rootdir: tuple[str, ...]) -> None:
+    """Collection and worker file paths resolve from the same subprocess cwd."""
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (tmp_path / "test_relative.py").write_text("def test_wrong(): assert False\n")
+    (suite / "test_relative.py").write_text("def test_ok():\n    pass\n")
+    assert (
+        ci_fast_python.run_fast_python_parallel(
+            1, [*rootdir, "suite", "-r", "a", "--log-level", "INFO"], cwd=tmp_path
+        )
+        == 0
+    )
 
 
 def test_plan_work_units_slots_sharding_and_batching(tmp_path: Path) -> None:
@@ -170,6 +203,9 @@ def test_runner_executes_all_nodes_isolates_tmp_and_forwards_env(
         "        'tmp': os.environ['TMPDIR'],\n"
         "        'home': os.environ['HOME'],\n"
         "        'base': os.environ.get('FROST_VEC_PERF_BASE', ''),\n"
+        "        'userbase': os.environ['PYTHONUSERBASE'],\n"
+        "        'no_submodules': os.environ['FROST_SKIP_SUBMODULE_INIT'],\n"
+        "        'cache': os.environ['XDG_CACHE_HOME'],\n"
         "    }\n"
         "    with open(LOG, 'a', encoding='utf-8') as f:\n"
         "        fcntl.flock(f.fileno(), fcntl.LOCK_EX)\n"
@@ -193,6 +229,9 @@ def test_runner_executes_all_nodes_isolates_tmp_and_forwards_env(
     )
 
     monkeypatch.setenv("FROST_VEC_PERF_BASE", "deadbeef1234")
+    monkeypatch.setenv("PYTHONUSERBASE", str(tmp_path / "userbase"))
+    monkeypatch.setenv("FROST_SKIP_SUBMODULE_INIT", "1")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "ambient_cache"))
     report = tmp_path / "report.json"
     rc = ci_fast_python.main(
         [
@@ -225,6 +264,9 @@ def test_runner_executes_all_nodes_isolates_tmp_and_forwards_env(
     ]
     assert sorted(entry["idx"] for entry in logged) == list(range(6))
     assert all(entry["base"] == "deadbeef1234" for entry in logged)
+    assert {entry["userbase"] for entry in logged} == {str(tmp_path / "userbase")}
+    assert {entry["no_submodules"] for entry in logged} == {"1"}
+    assert all(Path(entry["cache"]) == Path(entry["tmp"]) / "cache" for entry in logged)
     # Sharded alpha ran across multiple isolated TMPDIR/HOME directories.
     assert len({entry["tmp"] for entry in logged}) >= 2
     assert len({entry["home"] for entry in logged}) >= 2
@@ -293,6 +335,60 @@ def test_runner_propagates_failure_and_detects_worker_crash(
     assert any(node.endswith("::test_hard_exit") for node in crash_data["missing"])
 
 
+def test_session_finish_does_not_credit_incomplete_tests(tmp_path: Path) -> None:
+    """A session that stops after setup has no passing verdict for that node."""
+    path = tmp_path / "outcomes.jsonl"
+    recorder = ci_fast_python._FastPythonResultRecorder(path)
+    recorder.pytest_runtest_logreport(
+        SimpleNamespace(
+            nodeid="test_example.py::test_interrupted",
+            when="setup",
+            failed=False,
+            skipped=False,
+            duration=0.1,
+        )
+    )
+    recorder.pytest_sessionfinish(None)
+    assert json.loads(path.read_text()) == {
+        "nodeid": "test_example.py::test_interrupted",
+        "outcome": "error",
+        "seconds": 0.1,
+    }
+
+
+def test_runner_rejects_duplicate_completions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two reported passes for the same collected test cannot satisfy parity."""
+    test = tmp_path / "test_duplicate.py"
+    test.write_text("def test_ok():\n    pass\n")
+    nodeid = f"{test.name}::test_ok"
+
+    def double_report(
+        _index: int, unit: ci_fast_python.WorkUnit, *_: Any
+    ) -> dict[str, Any]:
+        return {
+            "label": unit.label,
+            "files": list(unit.files),
+            "slots": unit.slots,
+            "expected_nodes": 1,
+            "returncode": 0,
+            "seconds": 0.0,
+            "records": [{"nodeid": nodeid, "outcome": "passed", "seconds": 0.0}] * 2,
+            "parse_errors": [],
+        }
+
+    monkeypatch.setattr(ci_fast_python, "_run_unit", double_report)
+    report = tmp_path / "report.json"
+    rc = ci_fast_python.run_fast_python_parallel(
+        1, [test.name], report_json=str(report), cwd=tmp_path
+    )
+    assert rc == 1
+    data = json.loads(report.read_text())
+    assert data["missing"] == []
+    assert data["extra"] == [nodeid]
+
+
 def test_runner_returns_exit_5_when_no_tests_collected(tmp_path: Path) -> None:
     """An empty pytest selection returns exit code 5 just like pytest."""
     suite = tmp_path / "empty_suite"
@@ -355,6 +451,11 @@ def test_compiled_keyword_matcher_matches_pytest_expression_on_all_ci_filters() 
     assert ci_sim_plan.compile_keyword_matcher("alpha(flag=True)")("alpha") is False
     with pytest.raises(SyntaxError):
         ci_sim_plan.compile_keyword_matcher("(unclosed")
+    for malformed in ("a\nor\nb", "a\ror b", "a\vor b"):
+        with pytest.raises(SyntaxError):
+            Expression.compile(malformed)
+        with pytest.raises(SyntaxError):
+            ci_sim_plan.compile_keyword_matcher(malformed)
 
 
 def test_workflow_cache_returns_isolated_copies() -> None:

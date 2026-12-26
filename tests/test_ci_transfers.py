@@ -383,13 +383,17 @@ class _LocalHTTPServer:
                     + "".join(f"{k}: {v}\r\n" for k, v in all_headers.items())
                     + "\r\n"
                 )
-                conn.sendall(response_head.encode("latin-1"))
-                if self._chunk_size is None:
-                    if body:
-                        conn.sendall(body)
-                else:
-                    for offset in range(0, len(body), self._chunk_size):
-                        conn.sendall(body[offset : offset + self._chunk_size])
+                try:
+                    conn.sendall(response_head.encode("latin-1"))
+                    if self._chunk_size is None:
+                        if body:
+                            conn.sendall(body)
+                    else:
+                        for offset in range(0, len(body), self._chunk_size):
+                            conn.sendall(body[offset : offset + self._chunk_size])
+                except (BrokenPipeError, ConnectionResetError):
+                    # The loader may close after consuming the trusted payload.
+                    continue
 
     def close(self) -> None:
         self._stop.set()
@@ -1832,6 +1836,59 @@ def test_load_image_hash_init_errno_fails_fast_with_zero_spawns(
     assert events == []
 
 
+@pytest.mark.parametrize("api_error", ["invalid_json", "http_404"])
+def test_api_close_fault_preserves_the_primary_error(
+    monkeypatch: pytest.MonkeyPatch, api_error: str
+) -> None:
+    """List decoding and HTTP errors take precedence over response close faults."""
+    delays: list[int] = []
+    closed: list[str] = []
+    url = "https://api.example.test/repos/org/repo/actions/runs/42/artifacts"
+
+    class BadList:
+        def read(self) -> bytes:
+            return b"{invalid JSON"
+
+        def close(self) -> None:
+            closed.append("list")
+            raise ConnectionResetError(errno.ECONNRESET, "list close failed")
+
+    def close_missing() -> None:
+        closed.append("404")
+        raise OSError(errno.EIO, "HTTP error close failed")
+
+    missing = urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+    monkeypatch.setattr(missing, "close", close_missing)
+
+    class Opener:
+        def open(self, request: urllib.request.Request, timeout: int) -> BadList:
+            assert request.full_url.startswith(url + "?")
+            if api_error == "http_404":
+                raise missing
+            return BadList()
+
+    def unexpected(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("image load started after a failed artifact list request")
+
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_API_URL", "https://api.example.test")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    monkeypatch.setattr(ci, "build_no_auth_opener", Opener)
+    monkeypatch.setattr(ci.time, "sleep", delays.append)
+    monkeypatch.setattr(ci.subprocess, "Popen", unexpected)
+    if api_error == "http_404":
+        with pytest.raises(urllib.error.HTTPError) as error:
+            ci.load_image("1" * 64, 2, allow_fallback=True)
+        assert error.value is missing
+        assert closed == ["404"]
+    else:
+        with pytest.raises(json.JSONDecodeError):
+            ci.load_image("1" * 64, 2, allow_fallback=True)
+        assert closed == ["list"]
+    assert delays == []
+
+
 @pytest.mark.parametrize("close_err_name", ["econnreset", "etimedout", "eio"])
 @pytest.mark.parametrize(
     "primary_kind",
@@ -2649,6 +2706,7 @@ def test_load_image_retries_stream_timeout_across_attempts(
     delays: list[int] = []
     received = bytearray()
     archive_responses: list[_TimeoutResponse] = []
+    closed_lists: list[int] = []
 
     class _TimeoutResponse:
         def __init__(
@@ -2691,7 +2749,16 @@ def test_load_image_retries_stream_timeout_across_attempts(
             assert timeout == ci.IMAGE_READ_TIMEOUT
             if "/artifacts?" in req.full_url:
                 counts["list"] += 1
-                return _make_http_response(ok_list_raw)
+                list_response = _make_http_response(ok_list_raw)
+                close = list_response.close
+                attempt = counts["list"]
+
+                def close_list() -> None:
+                    closed_lists.append(attempt)
+                    close()
+
+                monkeypatch.setattr(list_response, "close", close_list)
+                return list_response
             counts["archive"] += 1
             fail_this_attempt = exhaust_all or counts["archive"] <= len(ci.DELAYS)
             resp = _TimeoutResponse(
@@ -2751,3 +2818,4 @@ def test_load_image_retries_stream_timeout_across_attempts(
         assert bytes(received) == payload
     assert len(archive_responses) == 3
     assert all(resp.closed for resp in archive_responses)
+    assert closed_lists == [1, 2, 3]

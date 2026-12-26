@@ -611,7 +611,6 @@ def run_simulation(
     )
     runner.coverage_label = coverage_label
 
-    os.environ["SIM"] = "verilator"
     env = runner.setup_environment()
     env.setdefault("FROST_NIC_MAC_CLOCKS", "0")
     # One run: the real-program jobs reset and rerun the BRAM programs, and
@@ -2609,7 +2608,6 @@ class TestArchCompliance:
         Parametrized by extension (not individual test) for manageable pytest output.
         The memory config defaults to ddr; override with FROST_ARCH_MEM_CONFIG.
         """
-        os.environ["SIM"] = "verilator"
         mem_config = os.environ.get("FROST_ARCH_MEM_CONFIG", DEFAULT_MEM_CONFIG)
         with capsys.disabled():
             print(
@@ -2622,6 +2620,48 @@ class TestArchCompliance:
         if failed:
             msg = "\n".join(f"  {r.test_name}: {r.message}" for r in failed)
             pytest.fail(f"{len(failed)} arch test(s) failed:\n{msg}")
+
+
+@pytest.mark.parametrize("ambient_sim", [None, "icarus"])
+def test_arch_simulator_setting_is_child_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: Any,
+    ambient_sim: str | None,
+) -> None:
+    """The arch entry point selects Verilator without changing the caller's SIM."""
+    module = sys.modules[__name__]
+    monkeypatch.setattr(os, "environ", {})
+    if ambient_sim is not None:
+        monkeypatch.setenv("SIM", ambient_sim)
+    monkeypatch.setattr(module, "TESTS_DIR", tmp_path)
+    monkeypatch.setattr(module, "ARCH_TEST_APP_DIR", tmp_path / "app")
+    monkeypatch.setattr(module, "SIGNATURE_FILE", tmp_path / "signature")
+    monkeypatch.setattr(module, "signature_location", lambda _: (0x1000, 4))
+    monkeypatch.setattr(module, "record_run", lambda _: None)
+    monkeypatch.setattr(CocotbRunner, "_get_sim_build_dir", lambda *_: tmp_path)
+    monkeypatch.setattr(CocotbRunner, "_verilator_needs_rebuild", lambda *_: False)
+    monkeypatch.setattr(
+        CocotbRunner, "_update_verilator_toplevel_marker", lambda *_: None
+    )
+
+    def sim(
+        command: list[str], *, env: dict[str, str], timeout: int
+    ) -> subprocess.CompletedProcess[str]:
+        assert env["SIM"] == "verilator"
+        assert os.environ.get("SIM") == ambient_sim
+        return subprocess.CompletedProcess(command, 0)
+
+    def extension(extension: str, *, mem_config: str) -> list[Any]:
+        assert os.environ.get("SIM") == ambient_sim
+        result = run_simulation()
+        assert result is not None and result.returncode == 0
+        return []
+
+    monkeypatch.setattr(module, "run_in_process_group", sim)
+    monkeypatch.setattr(module, "run_extension_tests", extension)
+    TestArchCompliance().test_arch_compliance("I", capsys)
+    assert os.environ.get("SIM") == ambient_sim
 
 
 # =============================================================================

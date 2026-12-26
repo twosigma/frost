@@ -247,8 +247,8 @@ async def test_capture_low_holds_the_registered_lookup(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_mispredict_without_provider_allocates_weak_t1_entry(dut: Any) -> None:
-    """A miss that mispredicts allocates up to ALLOC_MAX weak entries."""
+async def test_miss_allocates_weak_t1_and_t2_entries(dut: Any) -> None:
+    """A cold misprediction allocates weak entries in T1 and T2."""
     await _setup_test(dut)
     hist = _fresh_hist(dut, PC_A)
 
@@ -285,10 +285,8 @@ async def test_correct_prediction_without_provider_does_not_allocate(dut: Any) -
 
 
 @cocotb.test()
-async def test_t1_provider_mispredict_allocates_t2_which_then_provides(
-    dut: Any,
-) -> None:
-    """A provider's misprediction allocates up to two longer tables; the longest provides."""
+async def test_t2_mispredict_allocates_t3_and_t4(dut: Any) -> None:
+    """A T2 misprediction allocates in T3 and T4, with T4 then providing."""
     await _setup_test(dut)
     hist = _fresh_hist(dut, PC_A)
 

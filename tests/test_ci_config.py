@@ -1823,6 +1823,9 @@ def test_tier1_identity_fails_closed_on_unrecognized_or_mismatched_descriptors(
     # Unknown top-level keys and duplicate model keys fail closed.
     with pytest.raises(ValueError, match="top-level keys"):
         identity.parse_model_configs_payload({"models": [], "rvv_models": []})
+    for field in ("apps", "tests"):
+        with pytest.raises(ValueError, match=f"'{field}' must be a list of strings"):
+            identity.parse_model_configs_payload({"models": [], field: ["valid", 42]})
     with pytest.raises(ValueError, match="duplicate"):
         identity.parse_model_configs_payload(
             {
@@ -1913,8 +1916,17 @@ def test_tier1_identity_fails_closed_on_unrecognized_or_mismatched_descriptors(
             env={"FROST_NATIVE_BENCHMARKS": "0"},
         )
 
-    # Symlink under hw/sim/native/ and missing required native file fail closed.
+    # Symlinks in or at the native source directory and missing files fail closed.
     sym_repo = _make_git_repo_for_non_rtl(tmp_path / "sym")
+    native = sym_repo / "hw/sim/native"
+    moved = tmp_path / "native-sources"
+    for directory in (native, native.parent, native.parent.parent):
+        directory.rename(moved)
+        directory.symlink_to(moved, target_is_directory=True)
+        with pytest.raises(ValueError, match="symlinked native directory"):
+            identity.digest_native_harness_sources(sym_repo)
+        directory.unlink()
+        moved.rename(directory)
     (sym_repo / "hw/sim/native/evil.h").symlink_to(sym_repo / "hw/sim/native/main.cpp")
     with pytest.raises(ValueError, match="symlinked"):
         identity.digest_native_harness_sources(sym_repo)

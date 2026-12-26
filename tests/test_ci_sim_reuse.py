@@ -32,7 +32,6 @@ import itertools
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -171,7 +170,8 @@ _MODULE_BYTES: dict[str, bytes] = {
     name: (ROOT / "tests" / name).read_bytes() for name in MODULES
 }
 _VERIFIED_BASH_STEPS: set[str] = set()
-_SHELL_VAR_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)$")
+_SHELL_VAR_RE = re.compile(r'"\$([A-Za-z_][A-Za-z0-9_]*)"')
+_SHELL_LITERAL_RE = re.compile(r"[A-Za-z0-9_./:=+-]+")
 SUBMODULE = "linux/opensbi"
 NAME = "test-verilator/bram/CPU"
 JOB = "Cocotb CPU (Verilator / bram)"
@@ -1028,12 +1028,11 @@ class Job:
         self, command: str, env: Mapping[str, str]
     ) -> list[str] | None:
         """Parse simple ``python3 tests/ci_sim_reuse.py ...`` steps into argv."""
-        if any(tok in command for tok in ("\n", ";", "|", "&", ">", "<", "`", "$(")):
+        if "PYTHONPATH" in env or any(
+            ch.isspace() and ch not in " \t" for ch in command
+        ):
             return None
-        try:
-            tokens = shlex.split(command)
-        except ValueError:
-            return None
+        tokens = command.split()
         if (
             len(tokens) < 3
             or tokens[0] != "python3"
@@ -1042,13 +1041,13 @@ class Job:
             return None
         argv: list[str] = []
         for tok in tokens[2:]:
-            match = _SHELL_VAR_RE.match(tok)
+            match = _SHELL_VAR_RE.fullmatch(tok)
             if match is not None:
                 argv.append(env.get(match.group(1), ""))
-            elif "$" in tok:
-                return None
-            else:
+            elif _SHELL_LITERAL_RE.fullmatch(tok):
                 argv.append(tok)
+            else:
+                return None
         return argv
 
     def _modules_match_source(self) -> bool:
@@ -1068,7 +1067,8 @@ class Job:
         if command in _VERIFIED_BASH_STEPS and self._modules_match_source():
             argv = self._parse_inprocess_sim_reuse(command, step_env)
             if argv is not None:
-                buf = io.StringIO()
+                stdout = io.StringIO()
+                stderr = io.StringIO()
                 orig_env = os.environ.copy()
                 orig_cwd = os.getcwd()
                 orig_root = reuse.ROOT
@@ -1079,8 +1079,8 @@ class Job:
                     os.chdir(self.root)
                     reuse.ROOT = self.root
                     with (
-                        contextlib.redirect_stdout(buf),
-                        contextlib.redirect_stderr(buf),
+                        contextlib.redirect_stdout(stdout),
+                        contextlib.redirect_stderr(stderr),
                     ):
                         rc = reuse.main(argv)
                 except SystemExit as exc:
@@ -1089,17 +1089,17 @@ class Job:
                     elif isinstance(exc.code, int):
                         rc = exc.code
                     else:
-                        buf.write(f"{exc.code}\n")
+                        stderr.write(f"{exc.code}\n")
                         rc = 1
                 except Exception:  # noqa: BLE001
-                    buf.write(traceback.format_exc())
+                    stderr.write(traceback.format_exc())
                     rc = 1
                 finally:
                     reuse.ROOT = orig_root
                     os.chdir(orig_cwd)
                     os.environ.clear()
                     os.environ.update(orig_env)
-                self.output += buf.getvalue()
+                self.output += stdout.getvalue() + stderr.getvalue()
                 return rc
         result = subprocess.run(
             ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", command],
@@ -1109,7 +1109,10 @@ class Job:
             text=True,
         )
         self.output += result.stdout + result.stderr
-        if self._parse_inprocess_sim_reuse(command, step_env) is not None:
+        if (
+            result.returncode == 0
+            and self._parse_inprocess_sim_reuse(command, step_env) is not None
+        ):
             _VERIFIED_BASH_STEPS.add(command)
         return result.returncode
 
@@ -2064,6 +2067,47 @@ def test_job_with_another_matrix_row_reuses_nothing(main: Path, cache: Cache) ->
     assert not Job(main, cache, run=3).start(matrix=same)
 
 
+def test_inprocess_action_requires_a_successful_bash_run(
+    main: Path, cache: Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed Bash step cannot authorize its in-process shortcut."""
+    job = Job(main, cache, 2)
+    monkeypatch.setattr(sys.modules[__name__], "_VERIFIED_BASH_STEPS", set())
+    command = 'python3 tests/ci_sim_reuse.py record --status "$STATUS"'
+    step = {"shell": "bash", "run": command, "env": {"STATUS": "two words"}}
+    for arg in ("$STATUS", "'$STATUS'", '"$STATUS"x', r"\$STATUS", "a*"):
+        assert (
+            job._parse_inprocess_sim_reuse(
+                f"python3 tests/ci_sim_reuse.py record --status {arg}",
+                {"STATUS": "two words"},
+            )
+            is None
+        )
+    assert job._parse_inprocess_sim_reuse(command, {"PYTHONPATH": "/other"}) is None
+    assert job._parse_inprocess_sim_reuse(command, {}) == ["record", "--status", ""]
+
+    exits = iter((2, 0))
+
+    def bash(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert argv[-1] == command
+        return subprocess.CompletedProcess(argv, next(exits), "out\n", "err\n")
+
+    def inprocess(argv: list[str]) -> int:
+        assert argv == ["record", "--status", "two words"]
+        print("err", file=sys.stderr)
+        print("out")
+        return 0
+
+    monkeypatch.setattr(subprocess, "run", bash)
+    monkeypatch.setattr(reuse, "main", inprocess)
+    assert job.shell(step) == 2
+    assert command not in _VERIFIED_BASH_STEPS
+    assert job.shell(step) == 0
+    assert command in _VERIFIED_BASH_STEPS
+    assert job.shell(step) == 0
+    assert job.output == "out\nerr\n" * 3
+
+
 def test_actions_without_a_key(main: Path, cache: Cache) -> None:
     """Without reuse a job sees the same files, except the calibration row."""
     job = Job(main, cache, run=1, reuse_on=False)
@@ -3009,14 +3053,14 @@ def test_jobs_ask_for_their_own_attempts_leaves_ci_jobs_unchanged(
     """Repeated attempt checks preserve CI_JOBS across interleaved orderings."""
     before = copy.deepcopy(CI_JOBS)
 
-    # Order 1: push-plan and matrix-row checks -> attempts -> checks -> attempts -> checks.
+    # Order 1 checks the plan and rows before checking attempts.
     test_plan_lists_every_row_of_a_push(plan)
     for job in reuse.JOBS:
         test_job_checks_its_whole_matrix_row(plan, job)
     test_jobs_ask_for_their_own_attempts()
     assert CI_JOBS == before
 
-    # Order 2: attempts first -> push-plan and matrix-row checks -> attempts again.
+    # Order 2 checks attempts before checking the plan and rows.
     test_jobs_ask_for_their_own_attempts()
     test_plan_lists_every_row_of_a_push(plan)
     for job in reuse.JOBS:

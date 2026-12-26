@@ -4677,6 +4677,37 @@ def test_host_test_is_named_nowhere_else(main: Main) -> None:
     assert main.check() == 0
 
 
+def test_host_test_literal_exclusion(
+    main: Main, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wildcard in the test name must not hide another file that calls it."""
+    path = "tests/test_a*.py"
+    monkeypatch.setattr(guard, "HOST_TESTS", {path})
+    commit = main.commit(
+        "Reference a test", {path: TEST, "tests/test_abc.py": f"# pytest {path}\n"}
+    )
+    assert (
+        guard.host_test_problem(main.root, path, commit)
+        == "tests/test_abc.py names test_a*"
+    )
+
+
+def test_host_test_from_literal_git_path(
+    main: Main, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The batched search treats a colon-prefixed repository filename literally."""
+    monkeypatch.setattr(
+        guard,
+        "HOST_TESTS",
+        guard.HOST_TESTS | {f"tests/test_other_{i}.py" for i in range(11)},
+    )
+    user = ":(literal)caller.sh"
+    commit = main.commit("Name a host test", {user: "pytest tests/test_host.py\n"})
+    assert guard.host_test_problem(main.root, "tests/test_host.py", commit) == (
+        f"{user} names test_host"
+    )
+
+
 def test_host_tests_of_this_repository() -> None:
     """Each listed file keeps to the rules, so a marked push can change it."""
     listed = sorted(guard.HOST_TESTS)
