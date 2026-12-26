@@ -11427,6 +11427,16 @@ TEST_REGISTRY["hart_mixed_page_word1"] = replace(
     nic_mac_clocks=False,
 )
 
+TEST_REGISTRY["split_fetch_stall_test"] = CocotbRunConfig(
+    python_test_module="cocotb_tests.test_split_fetch_stall",
+    hdl_toplevel_module="frost",
+    app_name="split_fetch_stall_test",
+    description="Full fetch queue at the end of a page that precedes a page in the other memory tier",
+    extra_env=(("FROST_COCOTB_MEM_CONFIG", "ddr"),),
+    rerun_after_reset=False,
+    nic_mac_clocks=False,
+)
+
 # Independent CPU clocks use each program's checks and peripheral settings.
 for _program, _period in (
     ("hello_world", 3000),
@@ -12049,7 +12059,8 @@ UNIT_TEST_PARAMS = [
 #   - ddr_*: already DDR-focused (execute-from-DDR, SMC, cached-region writes at
 #     CACHED_BASE). A whole-program DDR relocation would be redundant or would
 #     clobber their fixed-address writes, so they run in the bram-tier job only.
-#   - rvfi_memory* and the mixed-page programs already select their memory tier.
+#   - rvfi_memory*, the mixed-page programs and split_fetch_stall_test already
+#     select their memory tier.
 #   - vec_string_*: the string correctness shards run once in the bram tier.
 #   - device_shield_test: the driver starts in BRAM during the L2 reset sweep
 #     to exercise a stalled device store.
@@ -12083,6 +12094,7 @@ DDR_TIER_EXCLUDE = {
         "hart_mixed_page_word1",
         "hw_debug_check_openocd",
         "presenter_mixed_page_word1",
+        "split_fetch_stall_test",
         "vec_dot4_v256",
         "vec_dot4_disabled_v256",
         "zfh_test",

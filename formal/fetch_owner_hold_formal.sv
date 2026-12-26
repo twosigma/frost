@@ -14,14 +14,17 @@
  *    limitations under the License.
  */
 
-// Late F1 ownership: an owed single-provider F1 window keeps its registered
-// owner and retires on that owner's reply whatever the live translation
-// selects; F0 launch keeps the live-owner form; a split owner never
-// bypasses. The abstract IF owes at most one window; launch needs the
+// Late F1 ownership: an owed F1 window launched under a single owner keeps its
+// registered owner and retires on that owner's reply whatever the live
+// translation selects; F0 launch keeps the live-owner form; a split owner
+// never bypasses. The abstract IF owes at most one window; launch needs the
 // live-owner valid and retires the previous window on the same edge.
 // Bounded non-deadlock: when the held owner's provider replies within
 // FairWait cycles of the window becoming owed, the window retires within
 // FairWait cycles, so the held owner can never stall fetch by itself.
+// A window launched under a split owner never holds the owner, even after the
+// owner becomes single. The owner follows the live selection, and a reply for
+// a selection that has been steady for two cycles retires the window.
 module fetch_owner_hold_formal (
     input logic i_clk
 );
@@ -34,14 +37,23 @@ module fetch_owner_hold_formal (
   logic f_owe_q;
   logic [1:0] f_owner_q;
   logic [2:0] f_wait_q;
+  // Live selection one and two cycles ago, and the owner one cycle ago.
+  logic [1:0] f_sel_q, f_sel_prev_q, f_provider_prev_q;
 
   wire f_retire = f_owe_q && (instruction_valid || f1_bypass);
   wire f_launch = !rst && !redirect && pa_valid && launch_req && instruction_valid;
   wire f1_owner_wait = f_owe_q && !redirect;
   wire f_response_live = fetch_valid[provider_q[0]] && fetch_valid[provider_q[1]] &&
       !split_retarget_q && !fatal;
-  wire f_hold = f1_owner_wait && !(^provider_q) && !f_response_live;
+  // Only a window launched under a single owner may hold the owner copies.
+  wire f_hold = f1_owner_wait && !(^f_owner_q) && !f_response_live;
   wire f_single_owed = f_owe_q && !(^f_owner_q);
+  wire f_split_owed = f_owe_q && (^f_owner_q);
+  // The providers of a live selection that has been steady for two cycles reply.
+  wire f_steady_reply = pa_valid && fetch_valid[provider_sel[0]] && fetch_valid[provider_sel[1]] &&
+      !fatal && provider_sel == f_sel_q && provider_sel == f_sel_prev_q;
+  // The owner has moved from one single provider to the other.
+  wire f_owner_crossed = !(^provider_q) && provider_q == ~f_provider_prev_q;
 
   frost_fetch_owner dut (
       .i_clk,
@@ -69,6 +81,9 @@ module fetch_owner_hold_formal (
     // Cycles the current window has been owed without retiring.
     if (rst || redirect || f_launch || !f_owe_q || f_retire) f_wait_q <= '0;
     else if (f_wait_q != 3'd7) f_wait_q <= f_wait_q + 3'd1;
+    f_sel_q <= provider_sel;
+    f_sel_prev_q <= f_sel_q;
+    f_provider_prev_q <= provider_q;
   end
 
   always_comb begin
@@ -104,6 +119,13 @@ module fetch_owner_hold_formal (
             (provider_q != provider_sel) && ((^provider_q) || (^provider_sel))
         ));
       if (f_single_owed) p_held_owner_wait_bounded : assert (f_wait_q <= FairWait);
+      if ($past(f_split_owed))
+        p_split_launch_never_held :
+        assert ({provider_q, provider_ctl_q, provider_btb_q} == {3{$past(provider_sel)}});
+      if (f_split_owed && f_steady_reply) begin
+        p_split_launch_reply_retires : assert (instruction_valid);
+        c_split_launch_reply : cover (!(^provider_q) && $past(f_split_owed, 2));
+      end
       c_late_reply_owner_changed : cover (f_retire && f1_bypass && provider_sel[0] != f_owner_q[0]);
       c_late_reply_after_wait :
       cover (f_retire && f1_bypass && $past(f_owe_q && !f_retire && !redirect));
@@ -113,6 +135,10 @@ module fetch_owner_hold_formal (
       cover ($past(f_retire && f1_bypass && (^provider_sel)) && split_retarget_q);
       c_held_owner_fair_wait :
       cover (f_single_owed && f_wait_q == FairWait && f_retire && f1_bypass);
+      // The window stays owed while its owner crosses, and the new owner's
+      // reply retires it.
+      c_split_launch_owner_follows :
+      cover (f_split_owed && $past(f_split_owed) && f_owner_crossed && f_retire);
     end
   end
 endmodule

@@ -817,6 +817,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("fetch_sideband_delivery", "cover"): 180,
     ("fetch_sideband_delivery", "prove_pair_uncached"): 180,
     ("fetch_sideband_delivery", "cover_pair_uncached"): 180,
+    ("fetch_owner_lead", "prove"): 300,
+    ("fetch_owner_lead", "cover"): 480,
+    ("fetch_owner_lead", "prove_pair_uncached"): 300,
+    ("fetch_owner_lead", "cover_pair_uncached"): 480,
     ("fetch_parcel_delivery", "bmc"): 180,
     ("fetch_parcel_delivery", "cover"): 180,
     ("fetch_parcel_queue", "bmc"): 5220,
@@ -3244,8 +3248,15 @@ FORMAL_TARGETS = [
         "In both hart configurations each required clean IF word and its sideband match "
         "the output of that word's registered provider; a clean ready word 1, and a "
         "clean word 0 from a leading provider, also match that provider's bank or strict "
-        "uncached slot; the storage match is not proved for word 0 of a split reply from "
-        "a single owner that does not lead the request",
+        "uncached slot (fetch_owner_lead separately proves that word 0's provider leads "
+        "its held request under the core's translation-context and redirect rules)",
+        tasks=("prove", "cover", "prove_pair_uncached", "cover_pair_uncached"),
+    ),
+    FormalTarget(
+        "fetch_owner_lead.sby",
+        "In both hart configurations every non-faulting F1 or collapsed IF accept takes "
+        "word 0 from a provider that leads its held request, under six core-level "
+        "translation-context, redirect, debug-mode, and fatal-stop assumptions",
         tasks=("prove", "cover", "prove_pair_uncached", "cover_pair_uncached"),
     ),
     FormalTarget(
@@ -5049,9 +5060,10 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "fetch_owner_hold.sby",
-        "An owed single-provider fetch window keeps its registered owner and "
-        "retires on that owner's reply within a bounded wait; launch keeps the "
-        "live-owner check and a split owner never bypasses it",
+        "An owed fetch window launched under a single owner keeps that owner and "
+        "retires on its reply within a bounded wait; a window launched under a "
+        "split owner never holds the owner; launch keeps the live-owner check and "
+        "a split owner never bypasses it",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
@@ -13825,6 +13837,15 @@ def test_dot_and_wrap_check_counts(
             1,
             6,
         ),
+        ("fetch_owner_lead", "prove", "cover", 34, 8, 3),
+        (
+            "fetch_owner_lead",
+            "prove_pair_uncached",
+            "cover_pair_uncached",
+            34,
+            8,
+            3,
+        ),
         ("fetch_parcel_delivery", "bmc", "cover", 9, 2, 9),
     ],
 )
@@ -13867,6 +13888,38 @@ def test_fetch_sideband_delivery(
         rows = "256" if check == "prove_direct" else "64"
         assert any(f"-set VICTIM_LINES {rows} " in " ".join(cmd) for cmd in commands)
         assert ["select", "-assert-count", "1", "t:$anyconst"] in commands
+        return
+
+    if name == "fetch_owner_lead":
+        reader = commands[0]
+        kept = {
+            "cpu_ooo",
+            "fetch_provider",
+            "immu",
+            "fetch_pc_decoupled",
+            "if_stage",
+            "frost_fetch_owner",
+        }
+        cuts = [cmd[1:] for cmd in commands if cmd[0] == "cutpoint"]
+        cached = check == "prove"
+        assert f"-GCACHE_NORMAL_MEMORY={int(cached)}" in reader
+        banks = ["cached_fetch"] + (["uncached_fetch"] if cached else [])
+        assert cuts == [
+            ["-blackbox"],
+            [
+                "w:cpu_inst.if_stage_inst.u_immu.res0",
+                "w:cpu_inst.if_stage_inst.u_immu.res1",
+            ],
+            *[
+                [
+                    f"w:{bank}.{wire}"
+                    for wire in ("direct_bank_data", "direct_bank_sb", "vs_valid_q")
+                ]
+                for bank in banks
+            ],
+            ["w:cpu_inst.if_stage_inst.q_stop_fetch"],
+        ]
+        assert all(f"{module}.sv" in reader and module not in reader for module in kept)
         return
 
     assert safety.files["fetch_window_contract.svh"] == "fetch_window_contract.svh"
@@ -14402,6 +14455,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "fetch_parcel_delivery": ["bmc", "cover"],
         "fetch_error_ownership": ["prove", "cover", "prove_direct", "cover_direct"],
         "fetch_owner_hold": ["bmc", "prove", "cover"],
+        "fetch_owner_lead": [
+            "prove",
+            "cover",
+            "prove_pair_uncached",
+            "cover_pair_uncached",
+        ],
         "predictor_fetch_contract": [
             "prove_buffer_source",
             "prove_queue_sideband",
@@ -14696,6 +14755,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "decode_targets",
         "eth10g_stop_fault",
         "fetch_owner_hold",
+        "fetch_owner_lead",
         "flush_controller_contract",
         "flush_rat_bridge",
         "fp_pipe_lzc",

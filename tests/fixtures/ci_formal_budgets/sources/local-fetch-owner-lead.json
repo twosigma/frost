@@ -1,0 +1,8 @@
+{
+  "local-fetch-owner-lead": {
+    "description": "Successful SBY tasks on 2026-12-26 in the pinned frost container (Yosys 0.70, SBY v0.70, Boolector). Elapsed wall seconds measured per task; peak bytes come from child max RSS for that task.",
+    "sby_sha256": {
+      "fetch_owner_lead": "51663625c848baf9cfbc62ce86570b32acd593af382c83e19ec546e50e7eb3dd"
+    }
+  }
+}
