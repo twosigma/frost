@@ -70,6 +70,10 @@ def test_stack_placement() -> None:
     assert stack in _options("MEM_CONFIG=ddr", "COREMARK_DDR_STACK=1")
     assert _options()[-1] == "STACK"
     assert _options("MEM_CONFIG=ddr", "COREMARK_DDR_STACK=1")[-1] == "DDR (stack)"
+    translated = _options("MEM_CONFIG=ddr", "COREMARK_SV39=1")
+    assert translated[-1] == "Sv39 DDR (stack)"
+    assert stack in translated
+    assert "-Wl,--wrap=main" in translated
 
 
 @pytest.mark.parametrize(
@@ -78,6 +82,8 @@ def test_stack_placement() -> None:
         ("COREMARK_PLAIN=2",),
         ("COREMARK_PLAIN=1", "COREMARK_PGO=1"),
         ("COREMARK_DDR_STACK=1",),
+        ("COREMARK_SV39=1",),
+        ("MEM_CONFIG=ddr", "COREMARK_SV39=1", "COREMARK_DDR_STACK=0"),
     ],
 )
 def test_bad_options(variables: tuple[str, ...]) -> None:
