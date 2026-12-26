@@ -105,13 +105,21 @@ module zvkt_exec_formal #(
     localparam int unsigned R = REG_DATA ? 1 : 0;
     wire [$clog2(
 VLEN/64
-)-1:0] lane = gen_copy[0].gen_crypto.dut.extract.key ? '0 :
+)-1:0] base_lane = gen_copy[0].gen_crypto.dut.extract.key ? '0 :
         gen_copy[0].gen_crypto.dut.extract.dest.lane;
+    wire [$clog2(
+VLEN/64
+)-1:0] lane = (!gen_copy[0].gen_crypto.dut.active[0] && gen_copy[0].gen_crypto.dut.active[1]) ?
+        (base_lane | $clog2(
+        VLEN / 64
+    )'(1)) : base_lane;
     wire [2:0][4:0] bypass0 = gen_copy[0].gen_crypto.dut.bypass_q[R];
     wire [2:0][4:0] bypass1 = gen_copy[1].gen_crypto.dut.bypass_q[R];
+    wire [2:0][2:0] bypass_hi0 = gen_copy[0].gen_crypto.dut.bypass_hi_q[R];
+    wire [2:0][2:0] bypass_hi1 = gen_copy[1].gen_crypto.dut.bypass_hi_q[R];
     assign crypto_operand_different = gen_copy[0].gen_crypto.dut.read_valid_q[R] &&
-        gen_copy[0].gen_crypto.dut.extract.first && gen_copy[0].gen_crypto.dut.active &&
-        !(|bypass0[0]) && !(|bypass1[0]) &&
+        gen_copy[0].gen_crypto.dut.extract.first && (|gen_copy[0].gen_crypto.dut.active) &&
+        !(|bypass0[0]) && !(|bypass1[0]) && !(|bypass_hi0[0]) && !(|bypass_hi1[0]) &&
         operand_data[0][0][64*lane+:64] != operand_data[1][0][64*lane+:64];
   end else begin : gen_no_crypto_witness
     assign crypto_operand_different = 1'b0;
@@ -138,11 +146,11 @@ VLEN/64
     // Slot 2 forwards o_wdata (distance 6 non-split, distance 8 VLEN=128 split);
     // slot 4 forwards u_aes.o_result (ar, distance 4 AES).
     wire bypassed_vs2 = !rst && replacement_q[2] && we[0] &&
-        gen_copy[0].gen_crypto.dut.extract.first && gen_copy[0].gen_crypto.dut.active &&
+        gen_copy[0].gen_crypto.dut.extract.first && (|gen_copy[0].gen_crypto.dut.active) &&
         !gen_copy[0].gen_crypto.dut.extract.key && !gen_copy[0].gen_crypto.dut.extract.dest.split &&
         gen_copy[0].gen_crypto.dut.bypass_q[1][0][2];
     wire bypassed_aes_s4 = !rst && replacement_q[2] &&
-        gen_copy[0].gen_crypto.dut.extract.first && gen_copy[0].gen_crypto.dut.active &&
+        gen_copy[0].gen_crypto.dut.extract.first && (|gen_copy[0].gen_crypto.dut.active) &&
         !gen_copy[0].gen_crypto.dut.extract.key && !gen_copy[0].gen_crypto.dut.extract.dest.split &&
         gen_copy[0].gen_crypto.dut.bypass_q[1][0][4];
     wire bypassed_split = !rst && replacement_q[2] && we[0] &&
@@ -433,6 +441,12 @@ VLEN/64
                 gen_copy[1].gen_crypto.dut.u_ghash.u_ll.s1_valid);
         assert (gen_copy[0].gen_crypto.dut.u_ghash.u_ll.o_valid ==
                 gen_copy[1].gen_crypto.dut.u_ghash.u_ll.o_valid);
+        assert (gen_copy[0].gen_crypto.dut.u_ghash.u_mid.s0_valid ==
+                gen_copy[1].gen_crypto.dut.u_ghash.u_mid.s0_valid);
+        assert (gen_copy[0].gen_crypto.dut.u_ghash.u_mid.s1_valid ==
+                gen_copy[1].gen_crypto.dut.u_ghash.u_mid.s1_valid);
+        assert (gen_copy[0].gen_crypto.dut.u_ghash.u_mid.o_valid ==
+                gen_copy[1].gen_crypto.dut.u_ghash.u_mid.o_valid);
         assert (!(gen_copy[0].gen_crypto.dut.valid_q[0] &&
                   gen_copy[0].gen_crypto.dut.op_q.ghash &&
                   gen_copy[0].gen_crypto.dut.op_q.dest.carry));
@@ -503,6 +517,8 @@ VLEN/64
         assert (gen_copy[0].gen_crypto.dut.read_valid_q == gen_copy[1].gen_crypto.dut.read_valid_q);
         assert (gen_copy[0].gen_crypto.dut.valid_q == gen_copy[1].gen_crypto.dut.valid_q);
         assert (gen_copy[0].gen_crypto.dut.last_q == gen_copy[1].gen_crypto.dut.last_q);
+        assert (gen_copy[0].gen_crypto.dut.write_active_q ==
+                gen_copy[1].gen_crypto.dut.write_active_q);
         assert (gen_copy[0].gen_crypto.dut.split_q == gen_copy[1].gen_crypto.dut.split_q);
         if (gen_copy[0].gen_crypto.dut.split_q[0])
           assert (gen_copy[0].gen_crypto.dut.split_addr_q ==
@@ -533,6 +549,9 @@ VLEN/64
           assert (gen_copy[0].gen_crypto.dut.idx_q == gen_copy[1].gen_crypto.dut.idx_q);
           assert (gen_copy[0].gen_crypto.dut.last_idx_q == gen_copy[1].gen_crypto.dut.last_idx_q);
           assert (gen_copy[0].gen_crypto.dut.final_q == gen_copy[1].gen_crypto.dut.final_q);
+          assert (gen_copy[0].gen_crypto.dut.vstart_odd_q ==
+                  gen_copy[1].gen_crypto.dut.vstart_odd_q);
+          assert (gen_copy[0].gen_crypto.dut.vl_odd_q == gen_copy[1].gen_crypto.dut.vl_odd_q);
           assert (gen_copy[0].gen_crypto.dut.first_q == gen_copy[1].gen_crypto.dut.first_q);
           assert (gen_copy[0].gen_crypto.dut.pause_q == gen_copy[1].gen_crypto.dut.pause_q);
           assert (gen_copy[0].gen_crypto.dut.raddr_q == gen_copy[1].gen_crypto.dut.raddr_q);

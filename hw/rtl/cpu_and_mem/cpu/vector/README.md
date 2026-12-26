@@ -346,8 +346,10 @@ the converted operands through the seven F/D stages.
 
 ## Crypto groups
 
-`vec_ghash_shared` uses three 64-bit carry-less multipliers. It shares the
-low product with raw `vclmul` and `vclmulh`. GHASH and GMUL reverse the bits
+`vec_ghash_shared` uses three 64-bit carry-less multipliers. It shares both
+the low (`u_ll`) and middle (`u_mid`) lanes with raw `vclmul` and `vclmulh`
+to retire two aligned 64-bit elements per cycle (`128` bits per beat, matching
+AES, GHASH and SHA-256). GHASH and GMUL reverse the bits
 of each byte before and after the field operation. The raw operations skip
 both reversals and the polynomial fold. Separate valid bits track the two
 uses through the three product registers and the output register; when

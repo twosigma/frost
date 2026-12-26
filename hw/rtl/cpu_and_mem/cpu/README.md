@@ -2122,7 +2122,9 @@ the alignment of unit-stride data to and from memory.
 `vclmulh`. Each registered byte product uses 71 bits before alignment.
 `vec_ghash_shared` combines three lanes with Karatsuba multiplication and
 folds the 256-bit product modulo the GCM polynomial for `vghsh.vv` and
-`vgmul.vv`. Raw carry operations use the low product without byte reversal.
+`vgmul.vv`. Raw carry operations reuse the low and middle lanes (`u_ll` and
+`u_mid`) to execute two independent 64-bit products per cycle without byte
+reversal.
 `vec_ghash_group` wraps the same implementation for standalone group users.
 `vec_aes_group` runs the Zvkned operations on one 128-bit element group: the
 encryption and decryption rounds, round zero, and both key-schedule steps,
@@ -2132,8 +2134,9 @@ InvMixColumns in three fixed cycles, so the timing does not depend on the data.
 four 32-bit (SHA-256) or 64-bit (SHA-512) words: each round's sums use
 carry-save adders and one carry adder, and the two rounds, like the message
 schedule's two dependent word pairs, take four fixed cycles.
-`vec_crypto_exec` issues one registered VRF read per group, or per 64-bit
-element for carry-less multiplication. It captures the first scalar AES key
+`vec_crypto_exec` issues one registered VRF read per group, or per aligned pair
+of 64-bit elements for carry-less multiplication (with independent per-lane
+range and mask write enables). It captures the first scalar AES key
 group once, including after a restart. Each read carries its destination and
 slice through operand extraction, the arithmetic pipeline and byte-enabled
 writeback. Because `vec_crypto_exec` already registers the launch operands,
@@ -2143,7 +2146,8 @@ launches `vec_aes_group` directly from operand extraction into its own
 input register stage. AES results are therefore available at stage three
 for four-cycle dependent bypass and realigned through `aes_q` at stage four
 for five-cycle bypass and the shared write port. Non-split streams (128-bit
-groups, 256-bit SHA-512 at VLEN 256 and 512, and 64-bit carry-less multiply)
+groups, 256-bit SHA-512 at VLEN 256 and 512, and dual-lane 64-bit carry-less
+multiply with independent per-lane bypass)
 bypass results across read distances of six through eight (four through eight
 for AES producers) with youngest-wins priority, and split SHA-512 at VLEN 128
 streams during drain with bypass across distances eight through ten, so

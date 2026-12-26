@@ -5058,7 +5058,8 @@ identifiers and prove every assertion by unbounded one-frame induction across
 e32 groups (including stage-three `ar` bypass at distance four and `aes_q` at
 distance five for AES producers), `vaeskf1.vi`, 256-bit SHA-512 (VLEN 256 and
 512), streaming split SHA-512 at distances eight through ten (VLEN 128), and
-`vclmul`/`vclmulh` with symbolic data, seed, register choice and issue
+dual-lane `vclmul`/`vclmulh` (with independent per-lane bypass via
+`bypass_hi`) with symbolic data, seed, register choice and issue
 schedule. In safety mode,
 the VRF tracks one universally quantified constant register alongside the
 concrete `v0` mask register, leaving reads of other registers unconstrained;
@@ -5067,14 +5068,15 @@ register selects it. Each crypto core's valid chain, select and result
 registers stay concrete while completed payloads are shared only after exact
 launch pin checks, and non-crypto VIQ sub-units are proved never issued. The
 shadow merges byte strobes within the selected register and checks the second
-register of a split SHA write separately. The VLEN 128 and 256 safety proofs
-passed in 173 and 285 seconds locally.
+register of a split SHA write separately. The VLEN 256 safety proof passed in
+249 seconds locally.
 The 35-frame `v256_waw_bmc` task (`vec_crypto_waw_formal.sv`) checks three
 back-to-back committed crypto instructions (`P1 -> P2(nodest) -> P3`) through
 the production VIQ and `vec_crypto_exec` at VLEN 256, proving youngest-wins
 five-tap bypass priority (`bypass_q[1][p] == 5'b10100`, `5'b10001`,
-`5'b00101`, `5'b00001`) and mixed-`vl` lane preservation for both
-`vaesem -> vaeskf1 -> vaesem/vghsh` and `vclmul[h]` chains; it passed in 165
+`5'b00101`, `5'b00001`) and mixed-`vl` lane preservation (including intra-pair
+split and cross-beat `bypass_hi` selection) for both
+`vaesem -> vaeskf1 -> vaesem/vghsh` and `vclmul[h]` chains; it passed in 144
 seconds locally.
 For the 100-frame covers a 5-bit reset-time selector chooses dependent GHASH,
 AES, `vaeskf1.vi`, broadcast-key, SHA and carry-less operations with zero initial data.

@@ -43,6 +43,8 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     eng_aes_other,
     eng_gh_val,
     eng_gh_other,
+    eng_cl2_val,
+    eng_cl2_other,
     input logic [255:0] eng_sha_val,
     eng_sha_other,
     input logic [831:0] eng_lane_val,

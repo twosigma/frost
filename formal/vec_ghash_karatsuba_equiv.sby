@@ -34,6 +34,7 @@ prove: connect -nomap -set shared_fast.p_ll g_rows.low_fast
 prove: connect -nomap -set shared_fast.p_mid g_rows.mid_fast
 prove: connect -nomap -set shared_fast.p_hh g_rows.upper_fast
 prove: connect -nomap -set shared_fast.selected g_rows.sel_fast
+prove: connect -nomap -set shared_fast.selected1 g_rows.sel1_fast
 prep -top vec_ghash_karatsuba_equiv_formal -flatten
 select -assert-min 1 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i

@@ -1217,11 +1217,14 @@ async def test_crypto_empty_issue(dut: Any) -> None:
         0,
         2,
     ]
-    # 2. vclmul m1 full-register WAW-only pair: zero stall across beats.
+    # 2. vclmul m1 full-register WAW-only pair: zero stall across 2-wide beats.
     full_cl = len(dut.u_engine.u_crypto_exec.o_wdata) // 64
-    assert await run_crypto_spacing(
-        64, full_cl, [vclmul(12, 16), vclmul(12, 18)], False
-    ) == list(range(2 * full_cl))
+    cl_beats = full_cl // 2
+    expected_full_cl = [0, 2] if cl_beats == 1 else list(range(2 * cl_beats))
+    assert (
+        await run_crypto_spacing(64, full_cl, [vclmul(12, 16), vclmul(12, 18)], False)
+        == expected_full_cl
+    )
     # 3. 3-op vclmul WAW+RAW (P1 vl=1 -> P2 vl=1 -> P3 reads v12): [0, 2, 8] (bypass 5'b00101).
     assert await run_crypto_spacing(
         64, 1, [vclmul(12, 16), vclmul(12, 18), vclmul(24, 12)], False
