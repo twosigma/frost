@@ -134,7 +134,8 @@ The common linker scripts place the stack in low BRAM by default. With
 `MEM_CONFIG=ddr`, `common.mk` reserves `FROST_DDR_STACK_BYTES` (1 MiB by
 default) between the cached DDR program and heap if
 `FROST_MARCH_EXTENSIONS` has `v` in its single-letter extensions or includes
-a `zve` subset. The common DDR linker script puts the stack in that space.
+a `zve` subset. Scalar CoreMark requests the same reservation with
+`COREMARK_DDR_STACK=1`. The common DDR linker script puts the stack in that space.
 The Makefile uses `FROST_MARCH_EXTENSIONS` to make this decision even when
 `APP_TUNE_FLAGS` overrides `-march`. The custom `vec_perf_bench` linker
 script places some code in the reservation and requires at least 64 KiB of

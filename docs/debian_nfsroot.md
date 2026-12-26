@@ -350,9 +350,10 @@ Beyond a root that boots by hand, the stage needs:
 | A fresh initramfs after driver changes | The initramfs carries the DKMS build from step 3. After editing `linux/frost-net10g`, repeat step 3. Preflight unpacks the early section and first compressed archive with `unmkinitramfs`. It requires at least one `frost_net10g.ko` (including `.xz`, `.zst`, and `.gz` copies) and uses `modinfo -F version` to check each copy against `MODULE_VERSION` in `linux/frost-net10g/frost_net10g.c`. For a mismatch it names the file and both versions. If the module is missing or a tool fails, it reports the problem and the required version. The Linux stage checks the loaded driver's version after boot through `/sys/module/frost_net10g/version`. Raise `MODULE_VERSION` and `PACKAGE_VERSION` in `dkms.conf` with every driver change. |
 | `unmkinitramfs` and `modinfo` on the loading host | Required on `PATH` (`initramfs-tools-core` and `kmod`) so the preflight can unpack the initramfs (early section and first compressed archive) and check every unpacked copy of `frost_net10g`. |
 
-Before any stage touches the board, a preflight checks the export, the NFS
-server, the kernel and initramfs files, the driver version in the initramfs,
-the autologin, and the cross build. It reports a problem as `ENV_FAIL`, not as
+Before any stage touches the board, a preflight builds or reuses the test
+userspace and firmware and checks `dtc`, the export, the NFS server, the
+kernel and initramfs files, the driver version in the initramfs, the
+autologin, and the cross build. It reports a problem as `ENV_FAIL`, not as
 a failure of the design under test. Without `--keep-going`, the run prints the
 problem as `ERROR: linux_boot: ...` and stops before the first stage, with no
 summary. With `--keep-going`, the other stages run, and the summary lists
@@ -416,6 +417,34 @@ file on the root to check that the root is reachable again. It leaves
 `frost_memerr.ko` in `/usr/local/bin`.
 Reload the X3 images for a fresh boot: SYSRESET does not restore the mutable
 firmware and kernel images in DDR.
+
+### CoreMark executables
+
+The [CoreMark app](../sw/apps/coremark/README.md#linux) uses the upstream
+POSIX port and the Linux cross compiler. The static programs
+`frost_coremark_pgo`, `frost_coremark_tuned`, `frost_coremark_o3` and
+`frost_coremark_o3_rvc` use the same scalar ELF checks and atomic
+installation in `/usr/local/bin` as the stress program. The profiled build needs a GCC version compatible
+with the app's branch profiles. Use the pinned musl compiler for static
+builds. The ELF checks reject even unused vector routines in the C library.
+The record includes the GCC target triple so builds with different C
+libraries can be identified.
+
+The default run and the `coremark` group build and install these programs
+during preflight. With another GCC version than the reference's, a build
+failure skips that program in the default selection. Otherwise it is a
+failure. Use Buildroot's GCC 16.2 for these builds. After all Debian checks
+pass, the same shell runs each selected program on CPU 0 with the performance
+and validation seeds.
+Each invocation prints its SHA-256 and flags. The runner checks the
+guest digest against the installed executable, checks the reported flags,
+and requires a zero exit status, matching CRCs and at least ten seconds.
+
+Use `./fpga/hw_regression.py --board x3 --coremark-variant linux-o3` for
+just the Debian checks and the plain `-O3` pair. The other Linux selectors
+are `linux-pgo`, `linux-tuned` and `linux-o3-rvc`. The last adds the C extension
+to `linux-o3`. Both use `-mcmodel=medany`. Running `linux_boot` alone or passing
+`--skip-coremark` omits these builds and measurements.
 
 ## Operation
 
