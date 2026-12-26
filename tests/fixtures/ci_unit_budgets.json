@@ -3183,6 +3183,36 @@
       "container_memory_peak_bytes": {
         "vec_bf16_vmu_default_v256": 863432704
       }
+    },
+    {
+      "base_commit": "5e08f200f340531640100da928e8f096bf8bfafd",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BF16-VMU simulation with FROST_RANDOM_START_SEED=1 and four build jobs. Wall seconds include compilation and all test cases. The container memory peak includes file cache. Hosted scheduling uses separate measurements.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_fp_vmu.py": "18a95a39ffc9dc07b7a4ecbf9cee9a16ebbd0c89707f01862de51b3c6f5cd256",
+        "tests/test_run_cocotb.py": "fd6212b91d12f470a097c90f5096375d2e0aa88cb8dc9e0736860e66368d16c3"
+      },
+      "measured_seconds": {
+        "vec_bf16_vmu_default_v256": 56.0207
+      },
+      "container_memory_peak_bytes": {
+        "vec_bf16_vmu_default_v256": 848261120
+      }
+    },
+    {
+      "base_commit": "5e08f200f340531640100da928e8f096bf8bfafd",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BF16-VMU simulation with FROST_RANDOM_START_SEED=1 and four build jobs. Wall seconds include compilation and all test cases. The container memory peak includes file cache. Hosted scheduling uses separate measurements.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_fp_vmu.py": "18a95a39ffc9dc07b7a4ecbf9cee9a16ebbd0c89707f01862de51b3c6f5cd256",
+        "tests/test_run_cocotb.py": "fd6212b91d12f470a097c90f5096375d2e0aa88cb8dc9e0736860e66368d16c3"
+      },
+      "measured_seconds": {
+        "vec_bf16_vmu_v256": 56.2046
+      },
+      "container_memory_peak_bytes": {
+        "vec_bf16_vmu_v256": 820211712
+      }
     }
   ],
   "hosted_measurements": [
