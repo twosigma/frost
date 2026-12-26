@@ -73,8 +73,9 @@ CASE(vdiv_e16,        C, GRP, 16,1,1,16,1, I, SPLAT(16,1), vdiv.vv v24,v8,v16)
 CASE(vdiv_e32,        C, GRP, 32,1,1, 8,1, I, SPLAT(32,1), vdiv.vv v24,v8,v16)
 CASE(vdiv_e64,        C, GRP, 64,1,1, 4,1, I, SPLAT(64,1), vdiv.vv v24,v8,v16)
 CASE(vrem_e32,        C, GRP, 32,1,1, 8,1, I, SPLAT(32,0), vrem.vv v24,v8,v16)
+// Beat-parallel slides (full VLEN register/beat) and pipelined gather/compress (1 elem/beat).
 CASE(gather_e32,      C, GRP, 32,4,1,32,1, I, SPLAT(32,1), vrgather.vv v24,v8,v16)
-CASE(slide_e32,       C, GRP, 32,4,1,32,1, I, SPLAT(32,1), vslide1down.vx v24,v8,t3)
+CASE(slide_e32,       C, GRP, 32,4,1, 4,1, I, SPLAT(32,1), vslide1down.vx v24,v8,t3)
 CASE(compress_e32,    C, GRP, 32,4,1,32,1, I, SPLAT(32,1), vcompress.vm v24,v8,v0)
 
 // FP rates are two active elements for a stream and one for serial operations.

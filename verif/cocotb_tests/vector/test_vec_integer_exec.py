@@ -1787,3 +1787,407 @@ async def mask_unit_64b_stream(dut: Any) -> None:
         scan_overheads,
         iota_overheads,
     )
+
+
+@cocotb.test()
+async def perm_slide_gather_compress_pipe(dut: Any) -> None:
+    """Verify beat-parallel vslide*, pipelined vrgather*, and vcompress.vm."""
+    rng = random.Random(0x511DE6A)
+    vlen = len(dut.i_xw_data)
+    full = (1 << vlen) - 1
+    model = Model(vlen)
+    await start_integer(dut)
+    for reg in range(32):
+        model.regs[reg] = rng.getrandbits(vlen)
+        dut.i_xw_en.value = 1
+        dut.i_xw_addr.value = reg
+        dut.i_xw_data.value = model.regs[reg]
+        await FallingEdge(dut.i_clk)
+    dut.i_xw_en.value = 0
+
+    lm_table = [(5, 0.125), (6, 0.25), (7, 0.5), (0, 1), (1, 2), (2, 4), (3, 8)]
+
+    async def run_perm_op(
+        name: str,
+        f6: int,
+        f3: int,
+        sew: int,
+        lm_code: int,
+        lm: float,
+        vl: int,
+        start: int,
+        vm: int,
+        vd: int,
+        vs2: int,
+        vs1: int,
+        scalar: int,
+        *,
+        v0_val: int | None = None,
+        vs1_vals: dict[int, int] | None = None,
+        vs2_vals: dict[int, int] | None = None,
+        check_all_regs: bool = True,
+    ) -> tuple[int, list[tuple[int, int]]]:
+        updates: dict[int, int] = {}
+        if v0_val is not None:
+            updates[0] = v0_val & full
+        if vs1_vals is not None:
+            for r, val in vs1_vals.items():
+                updates[r] = val & full
+        if vs2_vals is not None:
+            for r, val in vs2_vals.items():
+                updates[r] = val & full
+        nregs = max(1, int(lm))
+        for off in range(nregs):
+            if (vd + off) not in updates:
+                updates[vd + off] = rng.getrandbits(vlen)
+        for reg, val in sorted(updates.items()):
+            model.regs[reg] = val
+            dut.i_xw_en.value = 1
+            dut.i_xw_addr.value = reg
+            dut.i_xw_data.value = val
+            await FallingEdge(dut.i_clk)
+        dut.i_xw_en.value = 0
+
+        field = (scalar & 0x1F) if f3 == 3 else vs1
+        eff_scalar = field if f3 == 3 else (scalar & ((1 << 64) - 1))
+        execute(
+            model,
+            name,
+            sew,
+            lm,
+            vl,
+            vm,
+            vd,
+            vs1,
+            vs2,
+            eff_scalar,
+            f3 in (3, 4, 6),
+            0,
+            start,
+        )
+        dut.i_vsew.value = sew.bit_length() - 4
+        dut.i_vlmul.value = lm_code
+        dut.i_vl.value = vl
+        dut.i_vstart.value = start
+        dut.i_rs1.value = rng.getrandbits(64) if f3 == 3 else eff_scalar
+        dut.i_vxrm.value = 0
+        dut.i_insn.value = (
+            f6 << 26 | vm << 25 | vs2 << 20 | field << 15 | f3 << 12 | vd << 7 | 0x57
+        )
+        assert int(dut.o_idle.value)
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+
+        ctx = (
+            f"{name} f3={f3} sew={sew} lm={lm} vl={vl} start={start} "
+            f"vm={vm} vd={vd} vs2={vs2} vs1={vs1} sc={eff_scalar:#x}"
+        )
+        writes: list[tuple[int, int]] = []
+        for cycles in range(vlen + 64):
+            assert not int(dut.o_unsupported.value), ctx
+            assert not int(dut.o_sat.value), ctx
+            assert not int(dut.u_int_exec.o_pmu_iter.value), f"iter pulse: {ctx}"
+            if int(dut.aux_we.value):
+                waddr = int(dut.aux_waddr.value)
+                wbe = int(dut.aux_wbe.value)
+                assert wbe != 0, f"zero byte enable write: {ctx}"
+                writes.append((waddr, wbe))
+            if int(dut.o_idle.value):
+                break
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(f"timeout: {ctx}")
+
+        regs_to_check = (
+            range(32)
+            if check_all_regs
+            else sorted(
+                {0, (vd - 1) & 31, (vd + nregs) & 31}
+                | {vd + off for off in range(nregs)}
+                | ({vs2 + off for off in range(nregs)} if vs2_vals else set())
+            )
+        )
+        for reg in regs_to_check:
+            dut.i_xr_addr.value = reg
+            await FallingEdge(dut.i_clk)
+            got = int(dut.o_xr_data.value)
+            assert got == model.regs[reg], (
+                f"{ctx} v{reg}: got={got:#x} exp={model.regs[reg]:#x}"
+            )
+        return cycles + 1, writes
+
+    checked = 0
+
+    # 1. All 6 vslide* forms: SEW=8..64, LMUL=1/8..8, aliasing vd==vs2,
+    #    vstart/vl boundaries, masking, out-of-range offsets, and fixed
+    #    constant latency per register count regardless of offset/data.
+    slide_forms = [
+        ("slideup", 0x0E, 4),
+        ("slideup", 0x0E, 3),
+        ("slidedown", 0x0F, 4),
+        ("slidedown", 0x0F, 3),
+        ("slide1up", 0x0E, 6),
+        ("slide1down", 0x0F, 6),
+    ]
+    for sew in (8, 16, 32, 64):
+        epr = vlen // sew
+        for lm_code, lm in lm_table:
+            if sew > 64 * lm:
+                continue
+            vlmax = int(epr * lm)
+            nregs = max(1, int(lm))
+            bounds = sorted(
+                {
+                    (0, 0),
+                    (1, 1),
+                    (1, 0),
+                    (vlmax, 0),
+                    (max(1, vlmax - 1), min(1, max(0, vlmax - 2))),
+                    (vlmax, min(epr, max(0, vlmax - 1))),
+                }
+            )
+            for name, f6, f3 in slide_forms:
+                for b_idx, (vl, start) in enumerate(bounds):
+                    offsets = (
+                        [0, 1, 31]
+                        if f3 == 3
+                        else [0, 1, epr - 1, epr, vlmax, (1 << 64) - 1]
+                        if f3 == 4
+                        else [0, rng.getrandbits(64)]
+                    )
+                    vm = b_idx & 1
+                    vd = 8
+                    # Test both disjoint vd!=vs2 and overlapping vd==vs2.
+                    vs2 = 8 if (b_idx % 2 == 0) else 16
+                    v0_val = (
+                        full if vm else rng.choice([0, full, rng.getrandbits(vlen)])
+                    )
+                    src_map = {vs2 + off: rng.getrandbits(vlen) for off in range(nregs)}
+                    latencies: set[int] = set()
+                    for off_idx, off in enumerate(offsets):
+                        cyc, _ = await run_perm_op(
+                            name,
+                            f6,
+                            f3,
+                            sew,
+                            lm_code,
+                            lm,
+                            vl,
+                            start,
+                            vm,
+                            vd,
+                            vs2,
+                            0,
+                            off,
+                            v0_val=v0_val,
+                            vs2_vals=src_map,
+                            check_all_regs=(off_idx == 0 and b_idx in (0, 3)),
+                        )
+                        latencies.add(cyc)
+                        checked += 1
+                    assert len(latencies) == 1, (
+                        f"non-constant slide latency {name} f3={f3} sew={sew} "
+                        f"lm={lm} vl={vl} start={start}: {latencies}"
+                    )
+                    expected_cyc = (
+                        2 if start >= vl else 6 + ((vl - 1) // epr - start // epr + 1)
+                    )
+                    assert next(iter(latencies)) == expected_cyc, (
+                        f"slide latency mismatch {name} sew={sew} lm={lm} "
+                        f"vl={vl} start={start}: got {latencies} exp {expected_cyc}"
+                    )
+
+    # 2. All 4 vrgather* forms (vrgather.vv/.vx/.vi, vrgatherei16.vv):
+    #    SEW=8..64, LMUL=1/8..8, out-of-range indices, masking, vstart,
+    #    single-reg fast path (LMUL <= 1) vs pipelined multi-reg path,
+    #    and constant operand-independent latency.
+    gather_forms = [
+        ("rgather", 0x0C, 0),
+        ("rgather", 0x0C, 4),
+        ("rgather", 0x0C, 3),
+        ("rgatherei16", 0x0E, 0),
+    ]
+    for sew in (8, 16, 32, 64):
+        epr = vlen // sew
+        for lm_code, lm in lm_table:
+            if sew > 64 * lm:
+                continue
+            vlmax = int(epr * lm)
+            nregs = max(1, int(lm))
+            for name, f6, f3 in gather_forms:
+                if name == "rgatherei16":
+                    emul_idx = lm * 16 / sew
+                    if not (0.125 <= emul_idx <= 8):
+                        continue
+                    idx_regs = max(1, int(emul_idx))
+                    bw = 16
+                else:
+                    idx_regs = nregs
+                    bw = sew
+                vd = 8
+                vs2 = 16
+                vs1 = 24
+                if (f3 in (3, 4) or lm <= 1) and (lm_code & 1):
+                    vs2 = vd  # Single-reg / scalar gather alias safety
+                bounds = sorted(
+                    {
+                        (0, 0),
+                        (1, 1),
+                        (1, 0),
+                        (min(epr + 1, vlmax), 0),
+                        (vlmax, max(0, vlmax - 3)),
+                    }
+                )
+                for b_idx, (vl, start) in enumerate(bounds):
+                    vm = b_idx & 1
+                    v0_val = (
+                        full if vm else rng.choice([0, full, rng.getrandbits(vlen)])
+                    )
+                    vs2_map = {vs2 + off: rng.getrandbits(vlen) for off in range(nregs)}
+                    latencies = set()
+                    for trial in range(2):
+                        if f3 == 3:
+                            sc = 0 if trial == 0 else 31
+                            vs1_map = None
+                        elif f3 == 4:
+                            sc = (
+                                0
+                                if trial == 0
+                                else rng.choice([vlmax - 1, vlmax, (1 << 64) - 1])
+                            )
+                            vs1_map = None
+                        else:
+                            sc = 0
+                            vs1_map = {vs1 + off: 0 for off in range(idx_regs)}
+                            tmp = Model(vlen)
+                            for elem_i in range(vlmax):
+                                idx_val = (
+                                    0
+                                    if trial == 0
+                                    else rng.choice(
+                                        [
+                                            0,
+                                            vlmax - 1,
+                                            vlmax,
+                                            (1 << bw) - 1,
+                                            rng.randrange(vlmax),
+                                        ]
+                                    )
+                                )
+                                tmp.set_elem(vs1, elem_i, bw, idx_val & ((1 << bw) - 1))
+                            for off in range(idx_regs):
+                                vs1_map[vs1 + off] = tmp.regs[vs1 + off]
+                        cyc, _ = await run_perm_op(
+                            name,
+                            f6,
+                            f3,
+                            sew,
+                            lm_code,
+                            lm,
+                            vl,
+                            start,
+                            vm,
+                            vd,
+                            vs2,
+                            vs1,
+                            sc,
+                            v0_val=v0_val,
+                            vs1_vals=vs1_map,
+                            vs2_vals=vs2_map,
+                            check_all_regs=(trial == 0 and b_idx == 0),
+                        )
+                        latencies.add(cyc)
+                        checked += 1
+                    assert len(latencies) == 1, (
+                        f"non-constant gather latency {name} f3={f3} sew={sew} "
+                        f"lm={lm} vl={vl} start={start}: {latencies}"
+                    )
+                    if start >= vl:
+                        exp_cyc = 2
+                    elif f3 in (3, 4):
+                        exp_cyc = 6 + ((vl - 1) // epr - start // epr + 1)
+                    else:
+                        exp_cyc = (6 if lm <= 1 else 8) + (vl - start)
+                    assert next(iter(latencies)) == exp_cyc, (
+                        f"gather latency mismatch {name} f3={f3} sew={sew} lm={lm} "
+                        f"vl={vl} start={start}: got {latencies} exp {exp_cyc}"
+                    )
+
+    # 3. vcompress.vm: SEW=8..64, LMUL=1/8..8, all-0/all-1/alternating/edge
+    #    masks, vstart>0, vl=0, tail undisturbed, vd==vs2 / vd==vs1 safety,
+    #    and pipelined 1 source element/cycle cadence.
+    for sew in (8, 16, 32, 64):
+        epr = vlen // sew
+        for lm_code, lm in lm_table:
+            if sew > 64 * lm:
+                continue
+            vlmax = int(epr * lm)
+            nregs = max(1, int(lm))
+            bounds = sorted(
+                {
+                    (0, 0),
+                    (1, 1),
+                    (1, 0),
+                    (vlmax, 0),
+                    (vlmax, min(3, max(0, vlmax - 1))),
+                    (max(1, vlmax - 1), 1 if vlmax > 2 else 0),
+                }
+            )
+            mask_pats = [
+                0,
+                full,
+                int("55" * (vlen // 8), 16),
+                1 | (1 << max(0, vlmax - 1)),
+                (1 << min(epr - 1, vlmax - 1)) | (1 << min(epr, vlmax - 1)),
+                rng.getrandbits(vlen),
+            ]
+            for b_idx, (vl, start) in enumerate(bounds):
+                vd = 8
+                vs2 = 8 if (b_idx == 1) else 16
+                vs1 = 8 if (b_idx == 2) else 24
+                vs2_map = {vs2 + off: rng.getrandbits(vlen) for off in range(nregs)}
+                for mpat in mask_pats:
+                    vs1_map = {vs1: mpat & full}
+                    cyc, writes = await run_perm_op(
+                        "compress",
+                        0x17,
+                        2,
+                        sew,
+                        lm_code,
+                        lm,
+                        vl,
+                        start,
+                        1,
+                        vd,
+                        vs2,
+                        vs1,
+                        0,
+                        vs1_vals=vs1_map,
+                        vs2_vals=vs2_map,
+                        check_all_regs=(mpat == 0 and b_idx == 0),
+                    )
+                    checked += 1
+                    sel_count = (
+                        0
+                        if start >= vl
+                        else ((mpat >> start) & ((1 << (vl - start)) - 1)).bit_count()
+                    )
+                    exp_writes = (sel_count + epr - 1) // epr if sel_count else 0
+                    assert len(writes) == exp_writes, (
+                        f"compress write count sew={sew} lm={lm} vl={vl} start={start} "
+                        f"sel={sel_count}: got {len(writes)} exp {exp_writes}"
+                    )
+                    if start >= vl:
+                        assert cyc == 2
+                    else:
+                        n_el = vl - start
+                        assert cyc in (4 + n_el, 5 + n_el), (
+                            f"compress latency sew={sew} lm={lm} n={n_el}: got {cyc}"
+                        )
+
+    dut._log.info(
+        "perm_slide_gather_compress_pipe VLEN=%d: %d cases matched",
+        vlen,
+        checked,
+    )

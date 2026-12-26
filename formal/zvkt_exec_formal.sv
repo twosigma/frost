@@ -341,6 +341,10 @@ module zvkt_exec_formal #(
         assert (!gen_copy[0].gen_int.dut.red_last_sr_q && !gen_copy[1].gen_int.dut.red_last_sr_q);
         assert (gen_copy[0].gen_int.dut.state <= 25 ||
             gen_copy[0].gen_int.dut.state == 29);
+        if (gen_copy[0].gen_int.dut.state == 5'd22)
+          assert (gen_copy[0].gen_int.dut.slide_op);
+        if (gen_copy[0].gen_int.dut.state == 5'd23)
+          assert (gen_copy[0].gen_int.dut.gather_op);
         if (gen_copy[0].gen_int.dut.state inside {5'd24, 5'd25})
           assert (gen_copy[0].gen_int.dut.grp_mul_op);
         if (gen_copy[0].gen_int.dut.state == 29)
@@ -357,11 +361,91 @@ module zvkt_exec_formal #(
               && !gen_copy[0].gen_int.dut.compress
               && !gen_copy[0].gen_int.dut.reduce_op
               && !gen_copy[0].gen_int.dut.fractional
+              && !gen_copy[0].gen_int.dut.mask_unit_op
           );
           assert (riscv_pkg::vector_int_exec_ok(running_insn));
           assert (gen_copy[0].gen_int.dut.lmul_q == gen_copy[1].gen_int.dut.lmul_q);
           assert (gen_copy[0].gen_int.dut.vstart_q == gen_copy[1].gen_int.dut.vstart_q);
           assert (gen_copy[0].gen_int.dut.vlmax_q == gen_copy[1].gen_int.dut.vlmax_q);
+          if (gen_copy[0].gen_int.dut.state == 5'd22) begin
+            assert (gen_copy[0].gen_int.dut.sl_iss_q == gen_copy[1].gen_int.dut.sl_iss_q);
+            assert (gen_copy[0].gen_int.dut.sl_cap_v0_q == gen_copy[1].gen_int.dut.sl_cap_v0_q);
+            assert (gen_copy[0].gen_int.dut.sl_rd_v_q == gen_copy[1].gen_int.dut.sl_rd_v_q);
+            assert (gen_copy[0].gen_int.dut.sl_s1_v_q == gen_copy[1].gen_int.dut.sl_s1_v_q);
+            assert (gen_copy[0].gen_int.dut.sl_done_q == gen_copy[1].gen_int.dut.sl_done_q);
+            assert (gen_copy[0].gen_int.dut.sl_up_q == gen_copy[1].gen_int.dut.sl_up_q);
+            assert (gen_copy[0].gen_int.dut.sl_1_q == gen_copy[1].gen_int.dut.sl_1_q);
+            assert (gen_copy[0].gen_int.dut.sl_off_oob_q == gen_copy[1].gen_int.dut.sl_off_oob_q);
+            assert (gen_copy[0].gen_int.dut.sl_first_g_q == gen_copy[1].gen_int.dut.sl_first_g_q);
+            assert (gen_copy[0].gen_int.dut.sl_last_g_q == gen_copy[1].gen_int.dut.sl_last_g_q);
+            assert (gen_copy[0].gen_int.dut.sl_g_q == gen_copy[1].gen_int.dut.sl_g_q);
+            assert (gen_copy[0].gen_int.dut.sl_reg_off_q == gen_copy[1].gen_int.dut.sl_reg_off_q);
+            assert (gen_copy[0].gen_int.dut.sl_byte_off_q == gen_copy[1].gen_int.dut.sl_byte_off_q);
+            assert (gen_copy[0].gen_int.dut.sl_vstart_blo_q ==
+                    gen_copy[1].gen_int.dut.sl_vstart_blo_q);
+            assert (gen_copy[0].gen_int.dut.sl_vlm1_bhi_q ==
+                    gen_copy[1].gen_int.dut.sl_vlm1_bhi_q);
+            if (gen_copy[0].gen_int.dut.sl_rd_v_q[0])
+              assert (gen_copy[0].gen_int.dut.sl_r1_g_q == gen_copy[1].gen_int.dut.sl_r1_g_q);
+            if (gen_copy[0].gen_int.dut.sl_rd_v_q[1])
+              assert (gen_copy[0].gen_int.dut.sl_ex_g_q == gen_copy[1].gen_int.dut.sl_ex_g_q);
+            if (gen_copy[0].gen_int.dut.sl_s1_v_q) begin
+              assert (gen_copy[0].gen_int.dut.sl_s1_g_q == gen_copy[1].gen_int.dut.sl_s1_g_q);
+              assert (gen_copy[0].gen_int.dut.sl_s1_wbe_q == gen_copy[1].gen_int.dut.sl_s1_wbe_q);
+            end
+            if (gen_copy[0].gen_int.dut.sl_cap_v0_q)
+              assert (!gen_copy[0].gen_int.dut.sl_rd_v_q[1] &&
+                      !gen_copy[0].gen_int.dut.sl_s1_v_q &&
+                      !gen_copy[0].gen_int.dut.sl_done_q);
+            else
+              assert (gen_copy[0].gen_int.dut.mask0_q == gen_copy[1].gen_int.dut.mask0_q);
+          end
+          if (gen_copy[0].gen_int.dut.state == 5'd23) begin
+            assert (gen_copy[0].gen_int.dut.ga_sc_q == gen_copy[1].gen_int.dut.ga_sc_q);
+            assert (gen_copy[0].gen_int.dut.ga_single_q == gen_copy[1].gen_int.dut.ga_single_q);
+            assert (gen_copy[0].gen_int.dut.ga_iss_q == gen_copy[1].gen_int.dut.ga_iss_q);
+            assert (gen_copy[0].gen_int.dut.ga_cap_q == gen_copy[1].gen_int.dut.ga_cap_q);
+            assert (gen_copy[0].gen_int.dut.ga_r1_v_q == gen_copy[1].gen_int.dut.ga_r1_v_q);
+            assert (gen_copy[0].gen_int.dut.ga_ex_v_q == gen_copy[1].gen_int.dut.ga_ex_v_q);
+            assert (gen_copy[0].gen_int.dut.ga_g3_v_q == gen_copy[1].gen_int.dut.ga_g3_v_q);
+            assert (gen_copy[0].gen_int.dut.ga_g4_v_q == gen_copy[1].gen_int.dut.ga_g4_v_q);
+            assert (gen_copy[0].gen_int.dut.ga_g5_v_q == gen_copy[1].gen_int.dut.ga_g5_v_q);
+            assert (gen_copy[0].gen_int.dut.ga_done_q == gen_copy[1].gen_int.dut.ga_done_q);
+            assert (gen_copy[0].gen_int.dut.ga_sc_phase_q == gen_copy[1].gen_int.dut.ga_sc_phase_q);
+            if (gen_copy[0].gen_int.dut.ga_sc_q) begin
+              assert (gen_copy[0].gen_int.dut.sl_first_g_q == gen_copy[1].gen_int.dut.sl_first_g_q);
+              assert (gen_copy[0].gen_int.dut.sl_last_g_q == gen_copy[1].gen_int.dut.sl_last_g_q);
+              assert (gen_copy[0].gen_int.dut.sl_g_q == gen_copy[1].gen_int.dut.sl_g_q);
+              assert (gen_copy[0].gen_int.dut.sl_vstart_blo_q ==
+                      gen_copy[1].gen_int.dut.sl_vstart_blo_q);
+              assert (gen_copy[0].gen_int.dut.sl_vlm1_bhi_q ==
+                      gen_copy[1].gen_int.dut.sl_vlm1_bhi_q);
+              if (gen_copy[0].gen_int.dut.ga_sc_phase_q >= 2'd2)
+                assert (gen_copy[0].gen_int.dut.mask0_q == gen_copy[1].gen_int.dut.mask0_q);
+            end else begin
+              assert (gen_copy[0].gen_int.dut.perm_idx_q == gen_copy[1].gen_int.dut.perm_idx_q);
+              if (gen_copy[0].gen_int.dut.ga_r1_v_q)
+                assert (gen_copy[0].gen_int.dut.perm_r1_idx_q ==
+                        gen_copy[1].gen_int.dut.perm_r1_idx_q);
+              if (gen_copy[0].gen_int.dut.ga_ex_v_q)
+                assert (gen_copy[0].gen_int.dut.perm_ex_idx_q ==
+                        gen_copy[1].gen_int.dut.perm_ex_idx_q);
+              if (gen_copy[0].gen_int.dut.ga_g3_v_q)
+                assert (gen_copy[0].gen_int.dut.ga_g3_idx_q == gen_copy[1].gen_int.dut.ga_g3_idx_q);
+              if (gen_copy[0].gen_int.dut.ga_g4_v_q)
+                assert (gen_copy[0].gen_int.dut.ga_g4_idx_q == gen_copy[1].gen_int.dut.ga_g4_idx_q);
+              if (gen_copy[0].gen_int.dut.ga_g5_v_q)
+                assert (gen_copy[0].gen_int.dut.ga_g5_idx_q == gen_copy[1].gen_int.dut.ga_g5_idx_q);
+              if (gen_copy[0].gen_int.dut.ga_cap_q)
+                assert (!gen_copy[0].gen_int.dut.ga_ex_v_q &&
+                        !gen_copy[0].gen_int.dut.ga_g3_v_q &&
+                        !gen_copy[0].gen_int.dut.ga_g4_v_q &&
+                        !gen_copy[0].gen_int.dut.ga_g5_v_q &&
+                        !gen_copy[0].gen_int.dut.ga_done_q);
+              else
+                assert (gen_copy[0].gen_int.dut.mask0_q == gen_copy[1].gen_int.dut.mask0_q);
+            end
+          end
           if (gen_copy[0].gen_int.dut.state inside {5'd24, 5'd25}) begin
             assert (gen_copy[0].gen_int.dut.rd_beat_q == gen_copy[1].gen_int.dut.rd_beat_q);
             assert (gen_copy[0].gen_int.dut.rd_last_q == gen_copy[1].gen_int.dut.rd_last_q);
