@@ -5447,7 +5447,7 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_fp_lane_dead_ff_equiv` checks widener invalid flags, skew-matched FP lanes, two-lane callers at both VRF latencies, integer and crypto control, and engine routing with shared completion and enabled writes. FP excludes estimates, divide and square root.
 - `fp16_fma_fold_equiv` — FP16 through the shared multiply-add pipeline versus `vec_fma`, FP16 in its scalar configuration versus the vector one, and unchanged FP32 and FP64 results in both.
 - `vec_f2f_widen_equiv` — One-stage FP16-to-FP32 and FP32-to-FP64 widening versus the `vec_f2f` converters.
-- `vec_ordered_sum_equiv` — Skew-matched shared ordered-sum conversion, request timing and invalid flag versus one converter per format, and both adders.
+- `vec_ordered_sum_equiv` checks the shared ordered-sum conversion, request timing and invalid flag against one converter per format. For each of FP16, FP32 and FP64, two adders with unrelated initial state share reset and the first request. The result, flags and valid at its return age must agree even with independent later operands, rounding modes and valid inputs.
 
 The lane proof relies on the first two of these three. The frozen reference lane
 keeps a separate 15-stage FP16 `vec_fma` and nine-register widening converters.

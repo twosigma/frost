@@ -1,0 +1,5 @@
+{
+  "local-vec-fp-transactions": {
+    "description": "Wall time for a full test_run_formal.py invocation per task on a shared host with eight build jobs. Each task ran in a fresh frost container. Memory is the cgroup v2 memory.peak in bytes."
+  }
+}

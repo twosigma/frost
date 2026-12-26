@@ -37,9 +37,11 @@ module vec_ordered_sum_equiv_formal #(
     input logic i_clk,
     i_rst,
     i_valid,
+    i_other_valid,
     input logic [1:0] i_aw,
     i_dw,
     input logic [2:0] i_rm,
+    i_other_rm,
     input logic [63:0] i_a,
     i_acc,
     i_other_a,
@@ -182,7 +184,8 @@ module vec_ordered_sum_equiv_formal #(
     logic [1:0][W-1:0] result;
     logic [1:0][4:0] flags;
     logic live;
-    // Two adders with unrelated state take one operation in common.
+    // Two adders share only reset and the first request. Subsequent
+    // bubbles, rounding modes and operands are independent.
     for (genvar k = 0; k < 2; k++) begin : g_copy
       vec_ordered_add #(
           .EXP (EXP),
@@ -190,8 +193,8 @@ module vec_ordered_sum_equiv_formal #(
       ) u_add (
           .i_clk,
           .i_rst,
-          .i_valid(i_valid),
-          .i_rm,
+          .i_valid(age == 0 || k == 0 ? i_valid : i_other_valid),
+          .i_rm(age == 0 || k == 0 ? i_rm : i_other_rm),
           .i_a(age == 0 || k == 0 ? i_a[W-1:0] : i_other_a[W-1:0]),
           .i_b(age == 0 || k == 0 ? i_acc[W-1:0] : i_other_acc[W-1:0]),
           .o_valid(valid[k]),
