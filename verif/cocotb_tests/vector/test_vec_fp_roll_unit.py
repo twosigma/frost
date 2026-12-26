@@ -119,7 +119,8 @@ async def committed_streams(dut: Any) -> None:
             return make_vtype(op.sew, int(op.lm).bit_length() - 1)
 
         physical = model.regs.copy()
-        refs = [Record(model, op, i, 0) for i, op in enumerate(seq)]
+        rolling = bool(read(fp.Rolling))
+        refs = [Record(model, op, i, 0, rolling=rolling) for i, op in enumerate(seq)]
         b.set_state(i_head_tag=0, i_rob_empty=0, i_vtype=vt(seq[0]), i_vl=seq[0].vl)
         for tag, op in enumerate(seq):
             await b.tick(
@@ -203,10 +204,17 @@ async def committed_streams(dut: Any) -> None:
                 and not read(fp.context_done)
             )
         if not case.endswith("flush"):
-            assert pops[1][0] - pops[0][0] == 19
+            # Four setup cycles, four beats, final return and write.
+            assert pops[1][0] - pops[0][0] == 4 + 4 + refs[0].latency
             assert pops[1][1:] == [0x30330, 0x30000]
         else:
-            assert pops[1][0] - pops[0][0] == (29 if read(fp.Rolling) else 54)
+            # An independent multiply issues after the last pair. With
+            # read-ahead off, skip empty pairs and refill each further
+            # live FP32 row via ADDRESS, READ, READ2 and CAPTURE.
+            first = refs[0]
+            rows = {index // 8 for index in first.expected_beats}
+            refill = 0 if rolling else 4 * (len(rows) - 1)
+            assert pops[1][0] - pops[0][0] == 4 + first.expect_steps() + refill
             assert flags == [0x10, 0]
             assert pops[0][1:] == [0xFF0F01, 0xFF0000]
             assert pops[1][1:] == [0xFF000F01, 0xFF000000]
@@ -391,7 +399,7 @@ async def mixed_retirement(dut: Any) -> None:
                         and read(fp.rm_q) == current.op.rm
                     ), where
                     if read(fp.state) == 15:
-                        base = 2 * current.steps
+                        base = current.expected_beats[current.steps]
                         assert read(fp.idx_q) == base, where
                         lanes = current.active.get(base, 0)
                         assert read(fp.stream_active_q) == lanes, where
@@ -402,7 +410,7 @@ async def mixed_retirement(dut: Any) -> None:
                             end = t + current.latency
                             assert end not in due, where
                             due[end] = (current, base, lanes)
-                            promised[end + 2] = current
+                            promised[end + 1] = current
                             current.debt += 1
                             for lane in range(2):
                                 if not lanes >> lane & 1:
@@ -440,7 +448,9 @@ async def mixed_retirement(dut: Any) -> None:
                         pins[pop],
                     )
                     assert read(dut.e_wr_mask) == pins[pop]["i_wr_mask"], where
-                    current = Record(model, op, issued, t)
+                    current = Record(
+                        model, op, issued, t, rolling=bool(read(fp.Rolling))
+                    )
                     pending.append(current)
                     issued += 1
                     pop += 1

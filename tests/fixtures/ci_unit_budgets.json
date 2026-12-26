@@ -3082,6 +3082,47 @@
         "vec_dot_fp_pair": 728350720,
         "vec_dot_fp_serial": 772386816
       }
+    },
+    {
+      "base_commit": "ac1db3a45f8e71f018dadf4f9590a41717c30e19",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean standard runs on a shared host with eight build jobs. Includes simulator compilation and all tests. The container peak includes file cache. Keep hosted scheduling estimates separate.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_fp_refill_identity.py": "a6d2ce835fc5894ede98a1aeb175571bcdc7a2906bf1326b63f35d261254f723",
+        "verif/cocotb_tests/vector/test_vec_fp_roll_stall.py": "ec175e031ded38eb61471fff6c2689a4d53c2d2e2910d78974f00598ec80ccf2",
+        "verif/cocotb_tests/vector/test_vec_fp_roll_unit.py": "6c0e783c38d4f08adb25ece1cc012e07ffad9ed5148a232ca73c1171538d9b3d",
+        "verif/cocotb_tests/vector/test_vec_fp_rolling.py": "798d6c932f3a2f2991cc7a2e0d698a57e0b1278f8db2e984987c63303abf4bc9"
+      },
+      "measured_seconds": {
+        "vec_fp_random": 260.404,
+        "vec_fp_refill_identity": 23.589,
+        "vec_fp_roll_stall": 27.5695,
+        "vec_fp_roll_unit": 202.347
+      },
+      "container_memory_peak_bytes": {
+        "vec_fp_random": 591286272,
+        "vec_fp_refill_identity": 551809024,
+        "vec_fp_roll_stall": 535916544,
+        "vec_fp_roll_unit": 755302400
+      },
+      "read_ahead_disabled_seconds": {
+        "vec_fp_random": 340.111,
+        "vec_fp_refill_identity": 19.8205,
+        "vec_fp_roll_stall": 36.3006,
+        "vec_fp_roll_unit": 224.775
+      },
+      "read_ahead_disabled_memory_peak_bytes": {
+        "vec_fp_random": 641429504,
+        "vec_fp_refill_identity": 518529024,
+        "vec_fp_roll_stall": 604172288,
+        "vec_fp_roll_unit": 771739648
+      },
+      "sum_unit_disabled_seconds": {
+        "vec_fp_refill_identity": 19.4582
+      },
+      "sum_unit_disabled_memory_peak_bytes": {
+        "vec_fp_refill_identity": 546250752
+      }
     }
   ],
   "hosted_measurements": [

@@ -4936,10 +4936,19 @@ auto-gating by default and one error for each explicit override.
   mask and tail preservation, launch dates and completion flags. It sweeps
   fractional and whole groups, boundary lengths, alternating empty pairs,
   first- and last-active masks and restarts at the execution interface.
+  The expected lane latency includes both interface registers. Native
+  FP16/32/64 multiply-add takes nine clocks and widening takes eleven.
+  The checker follows source release at the final stream beat with the
+  sum unit enabled. It matches writes by owner even if a younger result
+  passes a sum, then checks completions in order.
 * `vec_fp_roll_stall` reduces lane readiness with its matching prediction
-  and checks cancellation and retention of the last pair.
+  and checks cancellation and retention of the last pair. The first
+  pair issues four clocks after acceptance. Two-pair read-ahead needs
+  one more clock for extraction.
 * `vec_fp_refill_identity` perturbs a response only at consumption and
   checks the veto, fresh read, ordered sum and dependent reduction.
+  With the separate sum unit, fetching the next register overlaps
+  feedback. Set `FROST_VEC_SUM_UNIT=0` to check the serial path.
 * `vec_fp_roll_unit` uses the committed vector queue and physical VRF to
   check complete register masks, final writes and flags across redirects.
   Four more seeds each retire 1,024 mixed FP operations and 128 delayed

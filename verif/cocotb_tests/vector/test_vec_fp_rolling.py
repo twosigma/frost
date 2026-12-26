@@ -28,7 +28,7 @@ from cocotb.triggers import Timer
 
 from cocotb_tests.vector.test_vec_engine import Model
 from cocotb_tests.vector.test_vec_fcvt import fp_value
-from cocotb_tests.vector.test_vec_fp_exec import element, geometry, unbox
+from cocotb_tests.vector.test_vec_fp_exec import element, geometry, has_sum_unit, unbox
 from cocotb_tests.vector.test_vec_fp_overlap import Instruction, Producer
 
 MASK64 = (1 << 64) - 1
@@ -162,15 +162,19 @@ class Record:
         aw, dw, wide, _ = geometry(op.name, op.sew)
         if op.name.startswith("cvt"):
             sub = int(op.name[3:]) & 7
-            self.latency = 11 if sub in (4, 5) else 10 if sub in (2, 3) else 8
+            # vec_fp_lane adds input and output registers to unit_depth.
+            if sub in (4, 5):
+                self.latency = (2 if aw < dw else 9) + 2
+            else:
+                self.latency = (8 if sub in (2, 3) else 6) + 2
+        elif op.name == "div":
+            # Fixed radix-4 iterations in vec_fdivsqrt_multi, even on DZ.
+            self.latency = {16: 13, 32: 20, 64: 34}[op.sew] + 2
         elif op.name in ("min", "max", "sgnj", "sgnjn", "sgnjx", "class"):
             self.latency = 4
-        elif wide:
-            self.latency = 18
-        elif op.sew == 16:
-            self.latency = 17
         else:
-            self.latency = 9
+            # Native H/S/D share FpPipeDepth. Widening adds two stages.
+            self.latency = 7 + 2 * int(wide) + 2
         acc = old.elem(op.vs1, 0, dw)
         assert not (self.red and op.start)
         for i in range(op.start, op.vl):
@@ -200,7 +204,7 @@ class Record:
             model.set_elem(op.vd, 0, dw, acc)
         self.writes = Producer.from_result(self.owner, op, model, self.mask).writes
         self.mask_skip = not self.red and not op.vm and not (rolling and op.rolls())
-        if self.red or self.op.start >= self.last:
+        if (self.red and not op.sum_unit) or self.op.start >= self.last:
             self.expected_beats: list[int] = []
         elif self.mask_skip:
             self.expected_beats = sorted(self.active)
@@ -244,6 +248,8 @@ class Bench:
         self.digest = sha256()
         self.delay = Timer(1, unit="ns")
         self.rolling = bool(read(dut.Rolling))
+        self.sum_unit = has_sum_unit(dut)
+        Op.sum_unit = self.sum_unit
         self.adapter = hasattr(dut, "i_block_next")
         self.current: Op | None = None
 
@@ -273,6 +279,7 @@ class Bench:
         pending: deque[Record] = deque()
         returns: dict[int, tuple[Record, int, int]] = {}
         writes: dict[int, Record] = {}
+        sum_write: Record | None = None
         current = None
         p = 0
         post = 0
@@ -392,6 +399,10 @@ class Bench:
                 self.captures.append((t, self.samples[t - 2]))
             self.samples[t] = addresses
             if not reset:
+                if ordered and self.sum_unit:
+                    owner = next(r for r in pending if r.owner == read(d.sum_owner))
+                    assert owner.red
+                    owner.launches.append(t)
                 if current:
                     self.current = current.op
                     assert read(d.context_q) == current.owner, (t, self.current)
@@ -415,7 +426,20 @@ class Bench:
                         if read(d.roll_cancel):
                             current.canceled = True
                             self.cancels.append(t)
-                    if state == 15:
+                    if state == 15 and current.red:
+                        assert self.sum_unit and not lane
+                        beat = current.expected_beats[current.steps]
+                        assert idx & ~1 == beat
+                        assert active == current.active.get(beat, 0)
+                        for lane_index in range(2):
+                            if active >> lane_index & 1:
+                                assert (
+                                    read(d.stream_a_q) >> (64 * lane_index) & MASK64
+                                    == current.operands[beat + lane_index][0]
+                                )
+                        if step:
+                            current.steps += 1
+                    elif state == 15:
                         beat = current.expected_beats[current.steps]
                         assert idx & ~1 == beat, (
                             t,
@@ -445,14 +469,10 @@ class Bench:
                             assert slots
                             self.total_stalls += 1
                         if lane:
-                            # An exclusive divide has an iterative return contract.
-                            last = (
-                                -1 if current.op.name == "div" else t + current.latency
-                            )
+                            last = t + current.latency
                             assert last not in returns
                             returns[last] = (current, beat, lane)
-                            if last != -1:
-                                writes[last + 1] = current
+                            writes[last + 1] = current
                             current.debt += 1
                             for lane_index in range(2):
                                 if lane >> lane_index & 1:
@@ -500,7 +520,7 @@ class Bench:
                                         assert (
                                             read(d.stream_c_q) >> shift & MASK64 == ec
                                         ), (t, idx, current.op, lane_index, ec)
-                    if lane or ordered:
+                    if lane or (ordered and not self.sum_unit):
                         current.launches.append(t)
                     if read(d.producer_finish):
                         assert current.steps == current.expect_steps(), (
@@ -508,12 +528,12 @@ class Bench:
                             current.op,
                             current.steps,
                         )
-                        if current.red:
+                        if current.red and not self.sum_unit:
                             assert len(current.launches) == current.last
                         current.finished = True
                         current = None
                 else:
-                    assert not lane and not ordered and not step
+                    assert not lane and not step and (self.sum_unit or not ordered)
                 if take:
                     assert current is None
                     current = Record(self.model, ops[p], p, t, rolling=self.rolling)
@@ -524,12 +544,10 @@ class Bench:
                 assert read(d.tag_count_q) == len(returns) - int(
                     bool(lane and state == 15)
                 )
-                if -1 in returns and read(d.lane_returns):
-                    assert len(returns) == 1
-                    returns[t] = returns.pop(-1)
-                    writes[t + 1] = returns[t][0]
                 if t in returns:
                     item, beat, slots = returns.pop(t)
+                    if item.op.name == "div":
+                        assert not returns
                     assert read(d.lane_returns) == slots
                     flags = 0
                     for lane_index in range(2):
@@ -556,6 +574,9 @@ class Bench:
                 else:
                     assert not read(d.stream_result)
                 assert read(d.stream_we_q) == (t in writes)
+                if self.sum_unit:
+                    assert read(d.serial_we_q) == (sum_write is not None)
+                    assert we == (int(t in writes) + int(sum_write is not None))
             if we:
                 addr, be, data = read(d.o_waddr), read(d.o_wbe), read(d.o_wdata)
                 byte_mask = enabled_bytes(be)
@@ -564,12 +585,21 @@ class Bench:
                 if reset:
                     self.reset_writes += 1
                 else:
-                    item = pending[0]
-                    if not item.red:
-                        assert writes.pop(t) is item
+                    # Lane writes can pass an older detached sum. Match
+                    # each port to its scheduled owner, then retire in order.
+                    if t in writes:
+                        item = writes.pop(t)
+                        assert item in pending and not item.red
+                        assert item is pending[0] or (self.sum_unit and pending[0].red)
                         assert read(d.stream_context_q) == item.owner
                         item.debt -= 1
                         assert item.debt >= 0
+                    else:
+                        item = pending[0] if sum_write is None else sum_write
+                        assert item.red and item in pending
+                        assert read(d.serial_context) == item.owner
+                        if self.sum_unit:
+                            assert len(item.launches) == len(item.operands)
                     addr_ref, be_ref, data_ref = item.writes.popleft()
                     assert (addr, be) == (addr_ref, be_ref), (
                         t,
@@ -587,6 +617,11 @@ class Bench:
                         (diff & -diff).bit_length() // 8,
                     )
                     item.write_edges.append(t)
+            sum_write = None
+            if self.sum_unit and not reset and read(d.sum_take):
+                sum_write = next(r for r in pending if r.owner == read(d.sum_owner))
+                assert sum_write.red and sum_write.finished
+                assert read(d.sum_flags) == sum_write.flags
             if reset:
                 current = None
                 self.model.regs = memory.copy()
@@ -617,8 +652,15 @@ class Bench:
             if pending:
                 wr = rw = 0
                 for r in pending:
-                    rw |= pins[r.number]["i_rw_mask"]
-                    wr |= pins[r.number]["i_wr_mask"]
+                    # A finished producer releases its sources. Its
+                    # destination stays reserved through the final write.
+                    mask = pins[r.number]["i_wr_mask"]
+                    wr |= mask
+                    rw |= (
+                        mask
+                        if self.sum_unit and r.finished
+                        else pins[r.number]["i_rw_mask"]
+                    )
                 assert (read(d.o_rw_mask), read(d.o_wr_mask)) == (rw, wr)
             if p == len(ops) and not pending and (reset_at is None or t >= reset_at):
                 assert not returns and not writes
@@ -683,7 +725,13 @@ async def measure(
     first = records[0]
     op = first.op
     if op.vm and op.vl and not op.start and first.launches:
-        if first.red:
+        if first.red and b.sum_unit:
+            # Beat zero transfers at +4. The adder accepts the first
+            # element one clock later. vec_ordered_sum feeds back after
+            # three, four or five clocks for H, S and D respectively.
+            gap = {16: 3, 32: 4, 64: 5}[op.sew]
+            expected = [5 + gap * i for i in range(op.vl)]
+        elif first.red:
             gap, extra = (20, 4) if op.sew == 16 else (4, 7)
             expected = [
                 10 + gap * i + extra * (i // (256 // op.sew)) for i in range(op.vl)
@@ -1038,7 +1086,7 @@ async def boundaries(dut: Any) -> None:
     words[5], words[9] = 0x4000 << 240, 0x7BFF << 240
     words[12], words[14] = 1, 0x3800
     words[2] = 0x3F800000
-    await b.run(
+    mul_a, mul_b, add, div = await b.run(
         [
             Op("mul", sew=16, vl=32, lm=2, vs1=4, vs2=8),
             Op("mul", sew=16, vl=32, lm=2, vs1=14, vs2=12, vd=24),
@@ -1048,9 +1096,17 @@ async def boundaries(dut: Any) -> None:
         words,
     )
     assert [f for _, f in b.reports] == [5, 3, 0, 8]
-    assert [t for t, _ in b.reports] == (
-        [37, 57, 61, 103] if b.rolling else [40, 63, 67, 109]
-    )
+    # Four clocks to the first pair, sixteen pairs and one optional
+    # same-width refill. The exclusive divide waits for the add write.
+    span = 4 + 16 + (0 if b.rolling else 3)
+    add_done = 2 * span + 4 + 4 + add.latency
+    assert [r.edge for r in (mul_a, mul_b, add, div)] == [0, span, 2 * span, add_done]
+    assert [t for t, _ in b.reports] == [
+        span + mul_a.latency,
+        2 * span + mul_b.latency,
+        add_done,
+        add_done + 4 + div.latency + 1,
+    ]
     emit("flags", reports=b.reports)
     words = [0] * 32
     words[0] = 1
