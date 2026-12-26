@@ -166,9 +166,8 @@ class Mutation:
             # failing assertion individually for the diagnostic trace.
             width = self.task.split("_")[0]
             text = text.replace(
-                f"{self.task} {width} split narrow", f"{self.task} {width}"
+                f"{self.task} {width} split narrow", f"{self.task} {width} replay"
             )
-            text = re.sub(rf"(?m)^{prefix}connect -nomap .*\n", "", text)
             text = text.replace(
                 prefix + "read_slang --single-unit --top vec_fixed_mul_div_cases",
                 prefix
@@ -177,7 +176,7 @@ class Mutation:
             text = text.replace(
                 prefix + "btor btormc --checkall", prefix + "btor btormc"
             )
-            # Division takes 64 iterations after issue, including a zero divisor.
+            # Keep the longer window for the concrete divider replay.
             depth = 96 if self.name == "div-zero" else 24
         elif self.target == "vec_crypto_bypass":
             depth = 20

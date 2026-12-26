@@ -20,6 +20,7 @@ module vec_fixed_mul_div_cases #(
     parameter int W = 32
 ) (
     input logic clk,
+    input logic [3:0] select_op,
     input logic [263:0] arbitrary_quad,
     input logic [127:0] arbitrary_bytes,
     input logic source_vx,
@@ -45,57 +46,56 @@ module vec_fixed_mul_div_cases #(
       assign signed_quad[k] = arbitrary_quad[66*k+:66];
     end
   end
-  // Prove all instruction classes together. Each instance has exactly
-  // the same decoder and scoreboards as the cover and replay tasks.
-  // A constant opcode permits folding the variable-length divider out
-  // of the other cases. All instances share arbitrary data, mask and
-  // rounding inputs. No property or premise relates two instances.
-  for (genvar op = 32; op <= 63; op++) begin : g_op
-    // These are exactly the two domains checked in the transaction below.
-    // This partition takes 46 and 63 only with a scalar and includes
-    // reserved 62.vv. See vec_mixed_mac for the legal forms of 62 and 63.
-    if (op <= 35 || op == 39 || op == 42 || op == 43 ||
-      (W < 64 && (op == 46 || op == 47))) begin : g_fixed
-      vec_fixed_mul_div_equiv_formal #(
-          .W(W)
-      ) check_op (
-          .clk,
-          .source_integer_form(1'b1),
-          .source_f(6'(op)),
-          .source_vx,
-          .source_active,
-          .source_rm,
-          .source_a,
-          .source_b,
-          .source_c,
-          .arbitrary_quad,
-          .arbitrary_bytes
-      );
-    end
-    if (op <= 35 || (W < 64 && op >= 56 && op != 57) ||
-      (W == 32 && op >= 40 && op <= 46 && !(op % 2))) begin : g_muldiv
-      vec_fixed_mul_div_equiv_formal #(
-          .W(W),
-          .DOT_PARTIALS(W == 32 && op >= 40 && op <= 46)
-      ) check_op (
-          .clk,
-          .source_integer_form(1'b0),
-          .source_f(6'(op)),
-          .source_vx(op == 46 || op == 63 || source_vx),
-          .source_active,
-          .source_rm,
-          .source_a,
-          .source_b,
-          .source_c,
-          .arbitrary_quad,
-          .arbitrary_bytes
-      );
-    end
+  // Each selector covers a whole opcode family. The two checkers share
+  // free operands but have independent assertions and no assumptions.
+  wire [5:0] fixed_op = !select_op[3] ? {4'b1000, select_op[1:0]} :
+                        !select_op[2] ? {5'b10101, select_op[0]} :
+                        W < 64 && select_op[1] ? {5'b10111, select_op[0]} : 6'd39;
+  vec_fixed_mul_div_equiv_formal #(
+      .W(W),
+      .PARTITION(1)
+  ) fixed_case (
+      .clk,
+      .source_integer_form(1'b1),
+      .source_f(fixed_op),
+      .source_vx,
+      .source_active,
+      .source_rm,
+      .source_a,
+      .source_b,
+      .source_c,
+      .arbitrary_quad,
+      .arbitrary_bytes
+  );
+
+  if (W < 64) begin : g_products
+    // Keep 62.vv in the checked set and include 63.vv as well. Only
+    // dot opcode 46 requires a scalar here.
+    wire [5:0] widen_op = select_op[2:0] == 1 ? 6'd56 : {3'b111, select_op[2:0]};
+    wire [5:0] product_op = W == 32 && select_op[3] ? {3'b101, select_op[1:0], 1'b0} : widen_op;
+    vec_fixed_mul_div_equiv_formal #(
+        .W(W),
+        .PARTITION(1),
+        .DOT_PARTIALS(W == 32)
+    ) product_case (
+        .clk,
+        .source_integer_form(1'b0),
+        .source_f(product_op),
+        .source_vx(product_op == 46 || source_vx),
+        .source_active,
+        .source_rm,
+        .source_a,
+        .source_b,
+        .source_c,
+        .arbitrary_quad,
+        .arbitrary_bytes
+    );
   end
 endmodule
 
 module vec_fixed_mul_div_equiv_formal #(
     parameter int W = 32,
+    parameter bit PARTITION = 0,
     parameter bit DOT_PARTIALS = 0,
     parameter bit COVER_MODE = 0
 ) (
@@ -155,7 +155,7 @@ module vec_fixed_mul_div_equiv_formal #(
   wire [31:0] word = {f, 1'b0, 5'd8, 5'd24, form, 5'd16, 7'h57};
   wire dot = f >= 40 && f <= 46 && !integer_form;
   wire wide = f >= 56;
-  wire divop = !integer_form && f >= 32 && f < 36;
+  wire divop = !PARTITION && !integer_form && f >= 32 && f < 36;
   wire clip = integer_form && (f == 46 || f == 47);
   wire [15:0] vl = wide ? 128 / W : 1;
   logic [3:0][4:0] addr;
@@ -168,7 +168,7 @@ module vec_fixed_mul_div_equiv_formal #(
   // read_slang leaves undriven anyconst wires free to change each cycle.
   always @(posedge clk)
     if (cycle != 0)
-      assume ($stable({f, vx, active, integer_form, rm, a, b, c}));
+      assert ($stable({f, vx, active, integer_form, rm, a, b, c}));
 
   logic [31:0] written;
   wire rst = cycle == 0;
@@ -279,12 +279,26 @@ module vec_fixed_mul_div_equiv_formal #(
     end
     enables = active ? (wide ? '1 : (32'd1 << (W / 8)) - 1) : 0;
   end
+  wire [ 15:0] eligible = wa[0] ? enables[31:16] : enables[15:0];
+  wire [ 15:0] already = wa[0] ? written[31:16] : written[15:0];
+  wire [127:0] reference_data = wa[0] ? expected[255:128] : expected[127:0];
+  wire [ 15:0] byte_matches;
+  for (genvar k = 0; k < 16; k++) begin : g_checked_byte
+    assign byte_matches[k] = data[8*k+:8] == reference_data[8*k+:8];
+  end
   always @(posedge clk) begin
-    if (integer_form)
-      assume ((f >= 32 && f <= 35) || f == 39 || f == 42 || f == 43 || (clip && W < 64));
-      else
+    if (PARTITION) begin
+      if (integer_form) begin
+        assert ((f >= 32 && f <= 35) || f == 39 || f == 42 || f == 43 || (clip && W < 64));
+      end else assert ((wide && W < 64 && f != 57) || (dot && W == 32 && !f[0] && (f != 46 || vx)));
+      if (!rst) assert (!dut.div_valid && !dut.u_div.i_valid);
+    end else begin
+      if (integer_form) begin
+        assume ((f >= 32 && f <= 35) || f == 39 || f == 42 || f == 43 || (clip && W < 64));
+      end else
         assume (divop || (wide && W<64 && f!=57 && (f!=63 || vx)) ||
                  (dot && W==32 && !f[0] && (f!=46 || vx)));
+    end
     assert (!riscv_pkg::vector_dot4({6'h2e, 1'b1, 5'd8, 5'd24, 3'd2, 5'd16, 7'h57}));
     if (dot) assert (riscv_pkg::vector_dot4(word));
     if (cycle < 140) cycle <= cycle + 1;
@@ -308,12 +322,10 @@ module vec_fixed_mul_div_equiv_formal #(
       end
       if (we && |be) begin
         assert (wa == 16 || (wide && wa == 17));
-        for (int i = 0; i < 16; i++)
-        if (be[i]) begin
-          assert (enables[16*wa[0]+i] && !written[16*wa[0]+i]);
-          assert (data[8*i+:8] == expected[128*wa[0]+8*i+:8]);
-          written[16*wa[0]+i] <= 1;
-        end
+        assert ((be & (~eligible | already)) == 0);
+        assert ((be & ~byte_matches) == 0);
+        if (wa[0]) written[31:16] <= written[31:16] | be;
+        else written[15:0] <= written[15:0] | be;
       end
       if (dut.mul_ovalid && dot) begin
         assert (dut.mul_result[31:0] == first[31:0]);

@@ -5221,15 +5221,33 @@ a scalar cannot witness the vector form. The six tasks run in Core and
 vector serial 1. Each 180-second limit exceeds 2.2 × 1.10 times the
 longest measured run of 34.272 CPU seconds including the runner.
 
-The 140-frame `vec_fixed_mul_div_equiv` covers select dot products,
-widening forms, minimum signed products and exceptional division operands
-at reset. Completion persists after retirement, so the cover search
-queries frame 139. BMC checks every frame with shared source values,
-activity and rounding mode. Its multiply partition takes function 63
-only with a scalar and also includes the reserved vector form of 62.
-The division check covers fast exits and power-of-two divisors, then
-checks alignment and each radix-4 step against two radix-2 restoring
-steps. It checks the signed result or zero-divisor rule at retirement.
+The four width checks in `vec_fixed_mul_div_equiv` run for 140 frames
+at VLEN 128. Each checks saturating add and subtract, rounding shifts
+and signed fractional multiply. Widths 8, 16 and 32 also check narrowing
+clips, widening multiplies and widening multiply-accumulates. Width 32
+adds all four byte dot products. The opcode selectors span both vector
+and scalar forms, including both forms of function 63 and the reserved
+vector form of 62. Unsigned-by-signed dot takes only a scalar. The
+checkers share arbitrary data, activity and rounding inputs. Widening
+fills two destination registers. Other operations use one element.
+The four width covers retain concrete examples including exceptional
+divides and query the sticky completion flags at frame 139.
+
+`div_bmc` checks a single active or masked divide or remainder through
+the integer executor for 140 frames. Width, signedness, operation,
+operands and vector or scalar form are symbolic. It checks the extended
+lane inputs at cycle 6, allows any 64-bit answer after any delay from
+2 through 36 clocks, and checks the returned data, registered write
+two cycles later, byte enables and return to idle. A masked instruction
+must issue no lane request and write no bytes.
+
+`div_prove` establishes that response window by induction on the uncut
+lane. A request passes through preparation and can also use alignment,
+up to 32 radix-4 steps and sign restoration. The proof checks fast
+exits, powers of two, the alignment preload, each digit against two
+radix-2 restoring steps and the signed or zero-divisor result.
+`div_cover` witnesses all 32 steps for the largest unsigned dividend
+divided by three. The executor and lane checks have no assumptions.
 
 For widening and fractional products in this partition a concrete
 multiplier checks the signed partial-product equations. The executor
