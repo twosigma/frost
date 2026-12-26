@@ -12,9 +12,15 @@
         "source": "local-vec-int-control",
         "memory_peak_bytes": 2001113088,
         "memory_source": "local-vec-int-control"
+      },
+      {
+        "seconds": 2846.727,
+        "source": "local-permute-decode",
+        "memory_peak_bytes": 2068369408,
+        "memory_source": "local-permute-decode"
       }
     ],
-    "seconds": 2487.304,
-    "source": "local-vec-int-control"
+    "seconds": 2846.727,
+    "source": "local-permute-decode"
   }
 }

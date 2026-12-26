@@ -5454,7 +5454,7 @@ registered reads. No caller row proves lockstep for the complete
 production configuration or for a four-lane executor at these widths.
 
 The standalone integer tasks (`int_exec{128,256,512}_prove`) use
-`STREAM_ISSUE=0` and allowances of 1,200, 2,700 and 6,300 seconds.
+`STREAM_ISSUE=0` and allowances of 1,500, 3,000 and 6,900 seconds.
 `vec_int_exec_lockstep.svh` keeps `dut.u_mask` (`vec_mask_unit`) and the
 slide, gather and compress datapaths concrete. `vec_mask_bit_equiv`
 checks packed mask arithmetic across all SEWs and carries.
@@ -5486,8 +5486,10 @@ beat-parallel `vslide*`, pipelined `vrgather*`, and pipelined `vcompress.vm`
 stage-by-stage with independent age-2 `v0`/`vs1`/`vs2` capture, two-stage
 barrel-shifter and staging-buffer invariants, exact two-way boundary `o_we`,
 `o_waddr`, `o_wbe`, and enabled `o_wdata` against a per-element reference
-that uses executor decode signals such as the EI16 gather selector, and
-strict earlier completion. It checks integer reduction transaction
+and strict earlier completion. The reference decodes the instruction captured
+on acceptance. It checks slide direction, one-element slides, scalar and
+immediate gathers and the 16-bit index width of `vrgatherei16.vv` independently
+of the executor decoder. It checks integer reduction transaction
 control, addressing, byte enables and destination tags.
 `vec_int_red_equiv` [`{gold,dut}{128,256,512}_prove` and
 `v{128,256,512}_cover`, 600-second allowance, `vec_int_red_equiv_formal.sv`]
