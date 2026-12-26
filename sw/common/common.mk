@@ -281,13 +281,21 @@ all: $(EXECUTABLE_ELF_FILE) $(VERILOG_HEX_FILE) $(DWORD_HEX_FILE) $(RAW_BINARY_F
 FORCE:
 
 $(BUILD_CONFIG_FILE): FORCE
-	@tmp='$@.$$$$.tmp'; \
+	@set -e; \
+	tmp=''; \
+	trap '[ -z "$$tmp" ] || rm -f -- "$$tmp"' EXIT; \
+	for sig in HUP INT QUIT TERM; do \
+	    trap '[ -z "$$tmp" ] || rm -f -- "$$tmp"; trap - '"$$sig"'; kill -'"$$sig"' $$$$' "$$sig"; \
+	done; \
+	tmp=$$(mktemp -- $(call shell_quote,$@).XXXXXX); \
+	chmod "$$(printf '%03o' $$((0666 & ~0$$(umask))))" -- "$$tmp"; \
 	printf '%s\n' $(call shell_quote,$(EFFECTIVE_BUILD_CONFIG)) > "$$tmp"; \
-	if cmp -s "$$tmp" '$@'; then \
-	    rm -f "$$tmp"; \
+	if cmp -s -- "$$tmp" $(call shell_quote,$@); then \
+	    rm -f -- "$$tmp"; \
 	else \
-	    mv "$$tmp" '$@'; \
-	fi
+	    mv -f -- "$$tmp" $(call shell_quote,$@); \
+	fi; \
+	tmp=''
 
 # Link sources into the ELF; MAKEFILE_LIST makes build-logic changes relink it.
 # Linking straight from source leaves no per-object .d files, so the recipe
@@ -295,14 +303,22 @@ $(BUILD_CONFIG_FILE): FORCE
 # -MP tolerates headers that were removed.
 $(EXECUTABLE_ELF_FILE): $(SRC_C) $(DDR_BOOT_STUB) $(ASSEMBLY_STARTUP_FILE) $(EXTRA_ASM_SRC) $(LINKER_SCRIPT) \
                         $(MAKEFILE_LIST) $(BUILD_CONFIG_FILE)
-	@tmp='$(DEPENDENCY_FILE).$$$$.tmp'; \
-	if $(CC) $(CFLAGS) -MM -MP -MT '$@' \
-	        $(DDR_BOOT_STUB) $(ASSEMBLY_STARTUP_FILE) $(EXTRA_ASM_SRC) $(SRC_C) > "$$tmp"; then \
-	    mv "$$tmp" '$(DEPENDENCY_FILE)'; \
+	@set -e; \
+	tmp=''; \
+	trap '[ -z "$$tmp" ] || rm -f -- "$$tmp"' EXIT; \
+	for sig in HUP INT QUIT TERM; do \
+	    trap '[ -z "$$tmp" ] || rm -f -- "$$tmp"; trap - '"$$sig"'; kill -'"$$sig"' $$$$' "$$sig"; \
+	done; \
+	tmp=$$(mktemp -- $(call shell_quote,$(DEPENDENCY_FILE)).XXXXXX); \
+	chmod "$$(printf '%03o' $$((0666 & ~0$$(umask))))" -- "$$tmp"; \
+	$(CC) $(CFLAGS) -MM -MP -MT $(call shell_quote,$@) \
+	        $(DDR_BOOT_STUB) $(ASSEMBLY_STARTUP_FILE) $(EXTRA_ASM_SRC) $(SRC_C) > "$$tmp"; \
+	if cmp -s -- "$$tmp" $(call shell_quote,$(DEPENDENCY_FILE)); then \
+	    rm -f -- "$$tmp"; \
 	else \
-	    rm -f "$$tmp"; \
-	    exit 1; \
-	fi
+	    mv -f -- "$$tmp" $(call shell_quote,$(DEPENDENCY_FILE)); \
+	fi; \
+	tmp=''
 	$(CC) $(CFLAGS) $(DDR_BOOT_STUB) $(ASSEMBLY_STARTUP_FILE) $(EXTRA_ASM_SRC) $(SRC_C) $(LDFLAGS) $(APP_TUNE_FLAGS) $(FROST_DEBUG_FLAGS) -o $@
 
 $(DISASSEMBLY_FILE): $(EXECUTABLE_ELF_FILE)
@@ -332,29 +348,49 @@ $(RAW_BINARY_FILE): $(EXECUTABLE_ELF_FILE)
 # write through a temporary file to preserve the previous image on failure.
 $(DDR_HEX_FILE): $(EXECUTABLE_ELF_FILE)
 	@set -e; \
-	tmp='$@.$$$$.tmp'; \
-	trap 'rm -f "$$tmp"' 0 1 2 3 15; \
+	tmp=''; \
+	trap '[ -z "$$tmp" ] || rm -f -- "$$tmp"' EXIT; \
+	for sig in HUP INT QUIT TERM; do \
+	    trap '[ -z "$$tmp" ] || rm -f -- "$$tmp"; trap - '"$$sig"'; kill -'"$$sig"' $$$$' "$$sig"; \
+	done; \
+	tmp=$$(mktemp -- $(call shell_quote,$@).XXXXXX); \
 	$(OBJCOPY) -O verilog --verilog-data-width 4 $(addprefix -j ,$(DDR_SPLIT_SECTIONS)) \
-	      --change-addresses -0x80000000 '$<' "$$tmp"; \
+	      --change-addresses -0x80000000 $(call shell_quote,$<) "$$tmp"; \
 	if [ ! -s "$$tmp" ]; then printf '00000000\n' > "$$tmp"; fi; \
-	mv "$$tmp" '$@'
+	chmod "$$(printf '%03o' $$((0666 & ~0$$(umask))))" -- "$$tmp"; \
+	mv -f -- "$$tmp" $(call shell_quote,$@); \
+	tmp=''
 
 # JTAG DDR image: dense 32-bit words starting at 0x8000_0000. With no DDR
 # sections, emit an empty file, which the loader skips. Temporary files
 # preserve the previous image on failure.
 $(DDR_TXT_FILE): $(EXECUTABLE_ELF_FILE)
 	@set -e; \
-	bin_tmp='$(DDR_BINARY_FILE).$$$$.tmp'; \
-	txt_tmp='$@.$$$$.tmp'; \
-	trap 'rm -f "$$bin_tmp" "$$txt_tmp"' 0 1 2 3 15; \
-	$(OBJCOPY) -O binary $(addprefix -j ,$(DDR_SPLIT_SECTIONS)) '$<' "$$bin_tmp"; \
+	bin_tmp=''; txt_tmp=''; xxd_tmp=''; \
+	cleanup() { \
+	    [ -z "$$bin_tmp" ] || rm -f -- "$$bin_tmp"; \
+	    [ -z "$$txt_tmp" ] || rm -f -- "$$txt_tmp"; \
+	    [ -z "$$xxd_tmp" ] || rm -f -- "$$xxd_tmp"; \
+	}; \
+	trap 'cleanup' EXIT; \
+	for sig in HUP INT QUIT TERM; do \
+	    trap 'cleanup; trap - '"$$sig"'; kill -'"$$sig"' $$$$' "$$sig"; \
+	done; \
+	bin_tmp=$$(mktemp -- $(call shell_quote,$(DDR_BINARY_FILE)).XXXXXX); \
+	txt_tmp=$$(mktemp -- $(call shell_quote,$@).XXXXXX); \
+	$(OBJCOPY) -O binary $(addprefix -j ,$(DDR_SPLIT_SECTIONS)) $(call shell_quote,$<) "$$bin_tmp"; \
 	if [ -s "$$bin_tmp" ]; then \
-	    xxd -e -g4 -c4 "$$bin_tmp" | awk '{printf "%08x\n", strtonum("0x" $$2)}' > "$$txt_tmp"; \
+	    xxd_tmp=$$(mktemp -- $(call shell_quote,$@).xxd.XXXXXX); \
+	    xxd -e -g4 -c4 "$$bin_tmp" > "$$xxd_tmp"; \
+	    awk '{printf "%08x\n", strtonum("0x" $$2)}' "$$xxd_tmp" > "$$txt_tmp"; \
+	    rm -f -- "$$xxd_tmp"; xxd_tmp=''; \
 	else \
 	    : > "$$txt_tmp"; \
 	fi; \
-	mv "$$bin_tmp" '$(DDR_BINARY_FILE)'; \
-	mv "$$txt_tmp" '$@'
+	mode=$$(printf '%03o' $$((0666 & ~0$$(umask)))); \
+	chmod "$$mode" -- "$$bin_tmp" "$$txt_tmp"; \
+	mv -f -- "$$bin_tmp" $(call shell_quote,$(DDR_BINARY_FILE)); bin_tmp=''; \
+	mv -f -- "$$txt_tmp" $(call shell_quote,$@); txt_tmp=''
 
 # Vivado BRAM initialization file: 8 hex digits per line, zero-padded.
 $(VIVADO_BRAM_FILE): $(RAW_BINARY_FILE)

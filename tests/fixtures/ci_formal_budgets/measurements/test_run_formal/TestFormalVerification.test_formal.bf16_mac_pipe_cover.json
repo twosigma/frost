@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[bf16_mac_pipe_cover]": {
+    "seconds": 37.22,
+    "source": "local-bf16-default-on",
+    "memory_peak_bytes": 500000000
+  }
+}

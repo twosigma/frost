@@ -15,14 +15,18 @@
 
 """Fail-closed multi-model Verilator C++ identity check for Tier-1 CI.
 
-Elaborates every distinct Tier-1 model configuration through ``tests/Makefile``
-(stopping at ``Vtop.mk`` + ``fix_verilator_mtask_ids.py`` without running C++
-compilation), computes a line-number-normalized digest over all generated C++
-sources plus a closed non-RTL input digest, and validates any restored pass
+Elaborates every distinct Tier-1 Cocotb model configuration through
+``tests/Makefile`` and every distinct Tier-1 native model specification through
+``hw/sim/native/Makefile`` (stopping at ``Vtop.mk`` +
+``fix_verilator_mtask_ids.py`` without running C++ compilation), computes
+line-number-normalized digests over all generated C++ sources plus a closed
+non-RTL input digest covering both Cocotb and native harnesses, reconciles the
+planned Tier-1 DDR model set fail-closed, and validates any restored pass
 marker against GitHub Actions history on ``main``.
 
-Pure standard-library module runnable both on bare hosted runners and inside
-the FROST container image.
+Pure standard-library module at top-level import so ``decide`` and ``record``
+run directly on bare hosted runners while ``compute`` runs inside the FROST
+container image.
 """
 
 from __future__ import annotations
@@ -45,13 +49,23 @@ import ci_config
 import ci_main_runs
 import ci_reuse
 import ci_sim_models
+import native_benchmark_runner
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA = 1
-CACHE_PREFIX = "ci-config-id-v1"
+SCHEMA = 2
+CACHE_PREFIX = "ci-config-id-v2"
 MARKER_FILE = "identity-marker.json"
 DEFAULT_WORKERS = 4
 RECORD_JOB_NAME = "Record Tier 1 config identity"
+
+NATIVE_NON_RTL_FILES: tuple[str, ...] = (
+    "hw/sim/native/Makefile",
+    "hw/sim/native/checkpoint_serializers.h",
+    "hw/sim/native/coremark_report.h",
+    "hw/sim/native/frost_native.vlt",
+    "hw/sim/native/frost_native_random_start.vlt",
+    "hw/sim/native/main.cpp",
+)
 
 CORE_NON_RTL_FILES: tuple[str, ...] = (
     "pyproject.toml",
@@ -60,6 +74,7 @@ CORE_NON_RTL_FILES: tuple[str, ...] = (
     "tests/conftest.py",
     "tests/test_run_cocotb.py",
     "tests/ci_sim_models.py",
+    "tests/ci_sim_plan.py",
     "tests/ci_sim_reuse.py",
     "tests/ci_reuse.py",
     "tests/ci_main_runs.py",
@@ -69,6 +84,7 @@ CORE_NON_RTL_FILES: tuple[str, ...] = (
     "tests/ci_transfers.py",
     "tests/ci_parallel.py",
     "tests/ci_parallel_worker.py",
+    "tests/ci_verilator.py",
     "tests/ci_config.py",
     "tests/ci_config_identity.py",
     "tests/random_start_sweep.py",
@@ -102,6 +118,7 @@ CORE_NON_RTL_FILES: tuple[str, ...] = (
     "hw/sim/fp_softfloat_ref.c",
     "hw/sim/frost_cocotb_visibility.vlt",
     "hw/sim/sim_assertions.cpp",
+    *NATIVE_NON_RTL_FILES,
     "verif/__init__.py",
     "verif/config.py",
     "verif/ddr_timing.py",
@@ -117,6 +134,7 @@ CORE_NON_RTL_FILES: tuple[str, ...] = (
 )
 
 CORE_NON_RTL_TREES: tuple[str, ...] = (
+    "hw/sim/native",
     "verif/cocotb_tests",
     "verif/utils",
     "verif/encoders",
@@ -124,6 +142,49 @@ CORE_NON_RTL_TREES: tuple[str, ...] = (
     "verif/targets",
     "sw/common",
     "sw/lib",
+)
+
+_DOC_EXCLUDED_PREFIXES: tuple[str, ...] = (
+    "verif/cocotb_tests/",
+    "hw/sim/native/",
+)
+
+_NATIVE_HARNESS_EXTRA_FILES: tuple[str, ...] = (
+    "hw/sim/sim_assertions.cpp",
+    "hw/sim/fix_verilator_mtask_ids.py",
+)
+_NATIVE_HARNESS_SKIP_DIRS: frozenset[str] = frozenset(
+    {"sim_build", "__pycache__", ".git"}
+)
+_NATIVE_SPEC_INT_FIELDS: frozenset[str] = frozenset(
+    {
+        "threads",
+        "assertions",
+        "random_start",
+        "runtime_ddr",
+        "portable",
+        "static_runtime",
+        "sim_mem_size_bytes",
+        "sim_fast_maint",
+        "memory_link_stages",
+        "ddr_model_bytes",
+        "enable_cached_tier",
+        "misaligned_hw",
+    }
+)
+_NATIVE_SPEC_BINARY_FIELDS: frozenset[str] = frozenset(
+    {
+        "assertions",
+        "random_start",
+        "runtime_ddr",
+        "portable",
+        "static_runtime",
+    }
+)
+_NATIVE_SPEC_STR_FIELDS: frozenset[str] = frozenset({"verilator_extra_args", "cxx"})
+_NATIVE_SPEC_FIELDS: frozenset[str] = _NATIVE_SPEC_INT_FIELDS | _NATIVE_SPEC_STR_FIELDS
+_ALLOWED_MODEL_PAYLOAD_KEYS: frozenset[str] = frozenset(
+    {"models", "native_models", "apps", "tests"}
 )
 
 TIER1_SUBMODULES: tuple[str, ...] = (
@@ -157,6 +218,29 @@ class IdentityDecision:
 
     run_programs: bool
     reason: str
+
+
+@dataclass(frozen=True)
+class ParsedModelConfigs:
+    """Validated cocotb and native model descriptors parsed from a JSON payload."""
+
+    cocotb_models: dict[str, dict[str, str]]
+    native_models: dict[str, dict[str, Any]]
+    native_models_explicit: bool
+    app_dirs: list[str]
+    apps_explicit: bool
+    test_names: list[str]
+    tests_explicit: bool
+
+
+@dataclass(frozen=True)
+class PlannedTier1Models:
+    """Authoritative cocotb and native models planned for a Tier-1 DDR matrix."""
+
+    cocotb_models: dict[str, dict[str, str]]
+    native_models: dict[str, dict[str, Any]]
+    app_dirs: list[str]
+    test_names: list[str]
 
 
 def _is_ident_char(ch: str) -> bool:
@@ -481,6 +565,216 @@ def elaborate_model_config(
     return model_key, digest_sim_build_cpp(sim_build)
 
 
+def _validate_cocotb_config(key: str, raw_cfg: Any) -> dict[str, str]:
+    """Validate one cocotb model configuration mapping."""
+    if not isinstance(raw_cfg, Mapping) or not raw_cfg:
+        raise ValueError(f"model {key!r} is missing non-empty config mapping")
+    cleaned: dict[str, str] = {}
+    for cfg_key, cfg_val in raw_cfg.items():
+        if not isinstance(cfg_key, str) or not isinstance(cfg_val, str):
+            raise ValueError(
+                f"model {key!r} config entry ({cfg_key!r}: {cfg_val!r}) must be strings"
+            )
+        cleaned[cfg_key] = cfg_val
+    return cleaned
+
+
+def validate_native_spec(key: str, raw_spec: Any) -> dict[str, Any]:
+    """Validate one frost-native build specification and verify its model key."""
+    ci_sim_models._validate_model_key(key, label="native model key")
+    if not isinstance(raw_spec, Mapping):
+        raise ValueError(f"native model {key!r} is missing spec mapping")
+    spec_keys = set(raw_spec.keys())
+    if spec_keys != _NATIVE_SPEC_FIELDS:
+        missing = sorted(_NATIVE_SPEC_FIELDS - spec_keys)
+        extra = sorted(spec_keys - _NATIVE_SPEC_FIELDS)
+        raise ValueError(
+            f"native model {key!r} has invalid spec fields "
+            f"(missing={missing}, unexpected={extra})"
+        )
+    spec: dict[str, Any] = {}
+    for field in sorted(_NATIVE_SPEC_INT_FIELDS):
+        value = raw_spec[field]
+        if type(value) is not int or value < 0:
+            raise ValueError(
+                f"native model {key!r} field {field!r} must be a non-negative int, "
+                f"got {value!r}"
+            )
+        if field == "threads" and value < 1:
+            raise ValueError(
+                f"native model {key!r} field 'threads' must be >= 1, got {value!r}"
+            )
+        if field in _NATIVE_SPEC_BINARY_FIELDS and value not in (0, 1):
+            raise ValueError(
+                f"native model {key!r} field {field!r} must be 0 or 1, got {value!r}"
+            )
+        spec[field] = value
+    for field in sorted(_NATIVE_SPEC_STR_FIELDS):
+        value = raw_spec[field]
+        if not isinstance(value, str):
+            raise ValueError(
+                f"native model {key!r} field {field!r} must be a string, got {value!r}"
+            )
+        spec[field] = value
+    normalized_cxx = ci_sim_models.normalize_simulation_compiler(spec["cxx"])
+    if spec["cxx"] != normalized_cxx:
+        raise ValueError(f"native model {key!r} has non-normalized cxx {spec['cxx']!r}")
+    expected_key = native_benchmark_runner.native_model_key(spec)
+    if key != expected_key:
+        raise ValueError(
+            f"native model key mismatch: got {key!r}, expected {expected_key!r}"
+        )
+    return spec
+
+
+def _classify_model_entry(
+    entry: Any,
+    *,
+    allow_config: bool = True,
+    allow_native: bool = True,
+) -> tuple[str, str, dict[str, Any]]:
+    """Classify one model descriptor strictly as cocotb or native; fail closed otherwise."""
+    if not isinstance(entry, Mapping):
+        raise ValueError(f"model descriptor must be a mapping, got {entry!r}")
+    if "key" not in entry or not isinstance(entry["key"], str):
+        raise ValueError(f"model descriptor is missing string 'key': {entry!r}")
+    key = ci_sim_models._validate_model_key(entry["key"])
+    payload_keys = set(entry.keys()) - {"key"}
+    if payload_keys == {"config"} and allow_config:
+        return "config", key, _validate_cocotb_config(key, entry["config"])
+    if payload_keys == {"native"} and allow_native:
+        return "native", key, validate_native_spec(key, entry["native"])
+    raise ValueError(
+        f"unsupported or malformed model descriptor {key!r}: "
+        f"keys={sorted(entry.keys())}"
+    )
+
+
+def digest_native_harness_sources(root: Path) -> str:
+    """Hash all non-Markdown native harness and build sources on disk under ``root``."""
+    repo = root.resolve()
+    native_root = repo / "hw/sim/native"
+    if not native_root.is_dir():
+        raise ValueError(f"missing native simulator directory: {native_root}")
+    file_hashes: dict[str, str] = {}
+    for current_dir, dirnames, filenames in os.walk(native_root, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d not in _NATIVE_HARNESS_SKIP_DIRS)
+        base = Path(current_dir)
+        for dname in dirnames:
+            child_dir = base / dname
+            if child_dir.is_symlink():
+                raise ValueError(f"refusing symlinked native directory: {child_dir}")
+        for fname in sorted(filenames):
+            path = base / fname
+            if path.is_symlink():
+                raise ValueError(f"refusing symlinked native file: {path}")
+            if path.suffix == ".md":
+                continue
+            rel = path.relative_to(repo).as_posix()
+            file_hashes[rel] = ci_sim_models.checksum(path)
+    for rel in _NATIVE_HARNESS_EXTRA_FILES:
+        path = repo / rel
+        if path.is_symlink():
+            raise ValueError(f"refusing symlinked native harness file: {path}")
+        if not path.is_file():
+            raise ValueError(f"missing native harness file: {rel}")
+        file_hashes[rel] = ci_sim_models.checksum(path)
+    missing = [
+        rel
+        for rel in (*NATIVE_NON_RTL_FILES, *_NATIVE_HARNESS_EXTRA_FILES)
+        if rel not in file_hashes
+    ]
+    if missing:
+        raise ValueError(f"missing required native simulator files: {missing}")
+    return ci_reuse.canonical_digest(file_hashes)
+
+
+def _normalize_native_build_config(
+    raw_config: str, *, root: Path, sim_build: Path
+) -> str:
+    """Replace temporary ``SIM_BUILD`` and checkout ``ROOT`` paths in ``.build-config``."""
+    text = raw_config.strip()
+    replacements = sorted(
+        (
+            (str(sim_build.resolve()), "<sim_build>"),
+            (str(sim_build), "<sim_build>"),
+            (str(root.resolve()), "<root>"),
+            (str(root), "<root>"),
+        ),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+    for src, dst in replacements:
+        if src:
+            text = text.replace(src, dst)
+    return text
+
+
+def elaborate_native_model(
+    model_key: str,
+    spec: Mapping[str, Any],
+    work_dir: Path,
+    *,
+    root: Path = ROOT,
+    base_env: Mapping[str, str] | None = None,
+) -> tuple[str, str]:
+    """Run hw/sim/native/Makefile through Vtop.mk (+ mtask fixer) and hash its identity."""
+    validated = validate_native_spec(model_key, spec)
+    sim_build = (work_dir / model_key).resolve()
+    if sim_build.exists():
+        shutil.rmtree(sim_build)
+    sim_build.mkdir(parents=True, exist_ok=True)
+    model_dir = (
+        sim_build / f"model_{native_benchmark_runner.native_model_tag(validated)}"
+    )
+    vtop_mk = model_dir / "Vtop.mk"
+
+    cmd = native_benchmark_runner.native_make_command(validated, sim_build)
+    if cmd[:4] != ["make", "-C", str(native_benchmark_runner.NATIVE_DIR), "build"]:
+        raise ValueError(f"unexpected native_make_command prefix: {cmd[:4]!r}")
+    native_dir = (root / "hw/sim/native").resolve()
+    cmd[2] = str(native_dir)
+    cmd[3] = str(vtop_mk)
+
+    env = native_benchmark_runner.isolated_native_build_env(base_env)
+    env["FROST_SKIP_SUBMODULE_INIT"] = "1"
+    subprocess.run(cmd, env=env, check=True)
+
+    extra_args = str(validated["verilator_extra_args"])
+    if int(validated["threads"]) == 1 and "--threads" in extra_args:
+        fixer = root / "hw/sim/fix_verilator_mtask_ids.py"
+        subprocess.run(
+            [sys.executable, str(fixer), str(model_dir)],
+            env=env,
+            check=True,
+        )
+
+    config_stamp = model_dir / ".build-config"
+    if not vtop_mk.is_file() or not config_stamp.is_file():
+        raise ValueError(
+            f"native elaboration for {model_key!r} did not produce Vtop.mk and .build-config"
+        )
+    cpp_digest = digest_sim_build_cpp(model_dir)
+    build_config = _normalize_native_build_config(
+        config_stamp.read_text(encoding="utf-8"),
+        root=root,
+        sim_build=sim_build,
+    )
+    harness_digest = digest_native_harness_sources(root)
+    compiler_env = native_benchmark_runner.native_compiler_env(validated, base_env)
+    digest = ci_reuse.canonical_digest(
+        {
+            "kind": "native",
+            "spec": validated,
+            "compiler": compiler_env,
+            "build_config": build_config,
+            "harness_digest": harness_digest,
+            "cpp_digest": cpp_digest,
+        }
+    )
+    return model_key, digest
+
+
 def elaborate_all_models(
     model_configs: Sequence[Mapping[str, Any]],
     work_dir: Path,
@@ -489,31 +783,52 @@ def elaborate_all_models(
     workers: int = DEFAULT_WORKERS,
     base_env: Mapping[str, str] | None = None,
     elaborator: Callable[[str, Mapping[str, str], Path], tuple[str, str]] | None = None,
+    native_elaborator: (
+        Callable[[str, Mapping[str, Any], Path], tuple[str, str]] | None
+    ) = None,
 ) -> dict[str, str]:
-    """Elaborate every distinct Tier-1 model config in parallel and return digests."""
-    by_key: dict[str, Mapping[str, str]] = {}
+    """Elaborate every distinct Tier-1 cocotb and native model in parallel."""
+    cocotb_by_key: dict[str, dict[str, str]] = {}
+    native_by_key: dict[str, dict[str, Any]] = {}
     for entry in model_configs:
-        key = str(entry["key"])
-        cfg = entry["config"]
-        if not isinstance(cfg, Mapping):
-            raise ValueError(f"model {key!r} is missing config mapping")
-        by_key[key] = {str(k): str(v) for k, v in cfg.items()}
-    if not by_key:
+        kind, key, payload = _classify_model_entry(entry)
+        if key in cocotb_by_key or key in native_by_key:
+            raise ValueError(f"duplicate model key in tier1_model_configs: {key!r}")
+        if kind == "config":
+            cocotb_by_key[key] = payload
+        else:
+            native_by_key[key] = payload
+    total_models = len(cocotb_by_key) + len(native_by_key)
+    if total_models == 0:
         raise ValueError("tier1_model_configs must contain at least one model")
 
     work_dir.mkdir(parents=True, exist_ok=True)
-    fn = (
+    cocotb_fn = (
         elaborator
         if elaborator is not None
         else lambda k, c, d: elaborate_model_config(
             k, c, d, root=root, base_env=base_env
         )
     )
-    max_workers = max(1, min(workers, len(by_key)))
+    native_fn = (
+        native_elaborator
+        if native_elaborator is not None
+        else lambda k, s, d: elaborate_native_model(
+            k, s, d, root=root, base_env=base_env
+        )
+    )
+    max_workers = max(1, min(workers, total_models))
     digests: dict[str, str] = {}
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [
-            pool.submit(fn, key, cfg, work_dir) for key, cfg in sorted(by_key.items())
+            *(
+                pool.submit(cocotb_fn, key, cfg, work_dir)
+                for key, cfg in sorted(cocotb_by_key.items())
+            ),
+            *(
+                pool.submit(native_fn, key, spec, work_dir)
+                for key, spec in sorted(native_by_key.items())
+            ),
         ]
         for fut in futures:
             key, digest = fut.result()
@@ -656,7 +971,7 @@ def tier1_non_rtl_inputs_digest(
     filtered_tree = {
         path: meta
         for path, meta in sorted(tracked.items())
-        if not (path.startswith("verif/cocotb_tests/") and path.endswith(".md"))
+        if not (path.startswith(_DOC_EXCLUDED_PREFIXES) and path.endswith(".md"))
     }
 
     rows = tier1_verilator_matrix.get("include", [])
@@ -689,13 +1004,41 @@ def compute_identity_key(
     main_lifetime: str,
     main_block: str,
     env: Mapping[str, str] | None = None,
+    native_models: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> str:
-    """Compute the full Tier-1 identity key binding all models and non-RTL inputs."""
+    """Compute the full Tier-1 identity key binding cocotb, native, and non-RTL inputs."""
     if not tools_id.strip():
         raise ValueError("tools_id must be non-empty")
     if not models_cpp_digests:
         raise ValueError("models_cpp_digests must be non-empty")
     env_map = os.environ if env is None else env
+    native_enabled = native_benchmark_runner.native_benchmark_enabled(env_map)
+    native_digest_keys = {
+        str(k) for k in models_cpp_digests if str(k).startswith("native-")
+    }
+    validated_native: dict[str, dict[str, Any]] = {}
+    if native_models is None:
+        if native_digest_keys:
+            raise ValueError(
+                "native_models mapping is required when models_cpp_digests "
+                f"includes native models: {sorted(native_digest_keys)}"
+            )
+    else:
+        for key, spec in native_models.items():
+            validated_native[key] = validate_native_spec(key, spec)
+            if key not in models_cpp_digests:
+                raise ValueError(
+                    f"native model {key!r} is missing from models_cpp_digests"
+                )
+        if not native_enabled and validated_native:
+            raise ValueError(
+                "native_models must be empty when FROST_NATIVE_BENCHMARKS=0"
+            )
+        extra_native_digests = sorted(native_digest_keys - set(validated_native))
+        if extra_native_digests:
+            raise ValueError(
+                f"native digests missing from native_models: {extra_native_digests}"
+            )
     compiler_env = {
         key: env_map[key]
         for key in ci_sim_models.CACHE_COMPILER_ENV_VARS
@@ -709,12 +1052,21 @@ def compute_identity_key(
         "tools_id": tools_id,
         "verilator_version": env_map.get("VERILATOR_VERSION", ""),
         "frost_sim_cxx": env_map.get("FROST_SIM_CXX", ""),
+        "frost_native_cxx": native_benchmark_runner.native_compiler(env_map),
+        "frost_native_benchmarks": "1" if native_enabled else "0",
         "compiler_env": compiler_env,
         "frost_verilator_threads": env_map.get("FROST_VERILATOR_THREADS", "1"),
         "frost_random_start": env_map.get("FROST_RANDOM_START", "1"),
         "main_lifetime": main_lifetime,
         "main_block": main_block,
         "models_cpp_digests": dict(sorted(models_cpp_digests.items())),
+        "native_models": {
+            key: {
+                "spec": spec,
+                "compiler": native_benchmark_runner.native_compiler_env(spec, env_map),
+            }
+            for key, spec in sorted(validated_native.items())
+        },
         "tier1_non_rtl_inputs": non_rtl_digest,
     }
     return ci_reuse.canonical_digest(payload)
@@ -1103,23 +1455,314 @@ def build_marker(
     }
 
 
-def _parse_model_configs_payload(
-    raw: Any,
-) -> tuple[list[dict[str, Any]], list[str], list[str]]:
-    """Accept either a list of model dicts or a dict with models/apps/tests."""
+def parse_model_configs_payload(raw: Any) -> ParsedModelConfigs:
+    """Parse and strictly validate cocotb and native model descriptors."""
     if isinstance(raw, list):
-        return raw, [], []
-    if isinstance(raw, Mapping):
-        models = raw.get("models", [])
-        apps = raw.get("apps", [])
-        tests = raw.get("tests", [])
+        models_list = raw
+        native_list: list[Any] | None = None
+        apps_raw: list[Any] | None = None
+        tests_raw: list[Any] | None = None
+    elif isinstance(raw, Mapping):
+        unknown_top = sorted(set(raw.keys()) - _ALLOWED_MODEL_PAYLOAD_KEYS)
+        if unknown_top:
+            raise ValueError(
+                f"invalid tier1_model_configs top-level keys: {unknown_top}"
+            )
+        if "models" not in raw or not isinstance(raw["models"], list):
+            raise ValueError(
+                "invalid tier1_model_configs payload: missing list 'models'"
+            )
+        models_list = raw["models"]
+        native_list = None
+        if "native_models" in raw:
+            if not isinstance(raw["native_models"], list):
+                raise ValueError(
+                    "invalid tier1_model_configs payload: 'native_models' must be a list"
+                )
+            native_list = raw["native_models"]
+        apps_raw = None
+        if "apps" in raw:
+            if not isinstance(raw["apps"], list):
+                raise ValueError(
+                    "invalid tier1_model_configs payload: 'apps' must be a list"
+                )
+            apps_raw = raw["apps"]
+        tests_raw = None
+        if "tests" in raw:
+            if not isinstance(raw["tests"], list):
+                raise ValueError(
+                    "invalid tier1_model_configs payload: 'tests' must be a list"
+                )
+            tests_raw = raw["tests"]
+    else:
+        raise ValueError("invalid tier1_model_configs payload")
+
+    cocotb_models: dict[str, dict[str, str]] = {}
+    native_models: dict[str, dict[str, Any]] = {}
+    saw_native_in_models = False
+
+    for entry in models_list:
+        kind, key, payload = _classify_model_entry(entry)
+        if key in cocotb_models or key in native_models:
+            raise ValueError(f"duplicate model key in tier1_model_configs: {key!r}")
+        if kind == "config":
+            cocotb_models[key] = payload
+        else:
+            native_models[key] = payload
+            saw_native_in_models = True
+
+    if native_list is not None:
+        for entry in native_list:
+            _kind, key, payload = _classify_model_entry(
+                entry, allow_config=False, allow_native=True
+            )
+            if key in cocotb_models or key in native_models:
+                raise ValueError(
+                    f"duplicate native model key in tier1_model_configs: {key!r}"
+                )
+            native_models[key] = payload
+
+    apps = [str(a) for a in apps_raw] if apps_raw is not None else []
+    tests = [str(t) for t in tests_raw] if tests_raw is not None else []
+    return ParsedModelConfigs(
+        cocotb_models=dict(sorted(cocotb_models.items())),
+        native_models=dict(sorted(native_models.items())),
+        native_models_explicit=(native_list is not None) or saw_native_in_models,
+        app_dirs=apps,
+        apps_explicit=apps_raw is not None,
+        test_names=tests,
+        tests_explicit=tests_raw is not None,
+    )
+
+
+def plan_tier1_models(
+    profile: ci_config.ConfigProfile,
+    tier1_verilator_matrix: Mapping[str, Any],
+    *,
+    env: Mapping[str, str] | None = None,
+    image_root: Path | None = None,
+) -> PlannedTier1Models:
+    """Derive the complete cocotb and native model closure for a Tier-1 DDR matrix.
+
+    Covers both shared and local cocotb configurations and both shared and local
+    frost-native specifications across every test in ``tier1_verilator_matrix``.
+    Lazily imports ``ci_sim_plan`` and ``test_run_cocotb`` so bare-host
+    ``decide``/``record`` invocations remain pure standard library.
+    """
+    import ci_sim_plan
+    import test_run_cocotb
+
+    rows = tier1_verilator_matrix.get("include")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("tier1_verilator_matrix['include'] must be a non-empty list")
+
+    env_map = os.environ if env is None else env
+    native_enabled = native_benchmark_runner.native_benchmark_enabled(env_map)
+    raw_sim_cxx = env_map.get("FROST_SIM_CXX", "")
+    sim_cxx = (
+        ci_sim_models.normalize_simulation_compiler(raw_sim_cxx)
+        if isinstance(raw_sim_cxx, str) and raw_sim_cxx.strip(" \t\n\r\v\f")
+        else ci_sim_models.IMAGE_DEFAULT_SIM_CXX
+    )
+    native_cxx = native_benchmark_runner.native_compiler(env_map)
+    expected_extra = ci_config.profile_verilator_args(profile)
+    expected_profile_env = dict(profile.env)
+    checkout = Path(__file__).resolve().parents[1]
+
+    cocotb_models: dict[str, dict[str, str]] = {}
+    native_models: dict[str, dict[str, Any]] = {}
+    app_dirs: set[str] = set()
+    test_names: set[str] = set()
+
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise ValueError(f"tier1_verilator_matrix row must be a mapping: {row!r}")
+        if "config_profile" in row and row["config_profile"] != profile.name:
+            raise ValueError(
+                f"tier1_verilator_matrix row targets profile {row['config_profile']!r}, "
+                f"expected {profile.name!r}"
+            )
         if (
-            isinstance(models, list)
-            and isinstance(apps, list)
-            and isinstance(tests, list)
+            "verilator_extra_args" in row
+            and row["verilator_extra_args"] != expected_extra
         ):
-            return models, [str(a) for a in apps], [str(t) for t in tests]
-    raise ValueError("invalid tier1_model_configs payload")
+            raise ValueError(
+                "tier1_verilator_matrix row verilator_extra_args does not match profile"
+            )
+        if "profile_env" in row and (
+            not isinstance(row["profile_env"], Mapping)
+            or dict(row["profile_env"]) != expected_profile_env
+        ):
+            raise ValueError(
+                "tier1_verilator_matrix row profile_env does not match profile"
+            )
+        shard = row.get("shard")
+        if (
+            "mem_config" not in row
+            or "verilator_threads" not in row
+            or not isinstance(shard, Mapping)
+            or "name" not in shard
+            or "pytest_mark" not in shard
+            or "pytest_filter" not in shard
+        ):
+            raise ValueError(
+                f"tier1_verilator_matrix row is missing required selector fields: {row!r}"
+            )
+        if row["mem_config"] != "ddr":
+            raise ValueError(
+                f"tier1_verilator_matrix row {shard['name']!r} has non-DDR "
+                f"mem_config={row['mem_config']!r}"
+            )
+        if shard.get("coverage"):
+            raise ValueError(
+                f"tier1_verilator_matrix row {shard['name']!r} unexpectedly "
+                f"enables coverage={shard['coverage']!r}"
+            )
+        row_tests = ci_sim_plan.registry_tests(dict(row))
+        if not row_tests:
+            raise ValueError(
+                f"tier1_verilator_matrix row {shard['name']!r} selected zero tests"
+            )
+        row_env = {
+            "FROST_RANDOM_START": "1",
+            "FROST_COVERAGE": "0",
+            "FROST_COVERAGE_TOGGLE": "0",
+            "FROST_VERILATOR_THREADS": str(row["verilator_threads"]),
+            "FROST_NATIVE_BENCHMARKS": "1" if native_enabled else "0",
+            "FROST_SIM_CXX": sim_cxx,
+            "FROST_NATIVE_CXX": native_cxx,
+        }
+        for name in row_tests:
+            test_cfg = test_run_cocotb.TEST_REGISTRY[name]
+            test_names.add(name)
+            if app := test_cfg.app_name:
+                app_dirs.add(test_run_cocotb.app_build_directory_name(app))
+            planned_case = ci_sim_plan.plan_case_for(
+                name, test_cfg, row_env, profile=profile
+            )
+            if not isinstance(planned_case, Mapping):
+                raise ValueError(
+                    f"plan_case_for({name!r}) returned non-mapping {planned_case!r}"
+                )
+            if "native" in planned_case:
+                if set(planned_case.keys()) != {"native"}:
+                    raise ValueError(
+                        f"plan_case_for({name!r}) returned unrecognized native "
+                        f"descriptor keys: {sorted(planned_case.keys())}"
+                    )
+                if not native_enabled:
+                    raise ValueError(
+                        f"plan_case_for({name!r}) returned a native model while "
+                        "FROST_NATIVE_BENCHMARKS=0"
+                    )
+                raw_spec = planned_case["native"]
+                if not isinstance(raw_spec, Mapping):
+                    raise ValueError(
+                        f"plan_case_for({name!r}) native spec must be a mapping"
+                    )
+                spec_dict = dict(raw_spec)
+                key = native_benchmark_runner.native_model_key(spec_dict)
+                native_models[key] = validate_native_spec(key, spec_dict)
+                continue
+            if "TOPLEVEL" not in planned_case:
+                raise ValueError(
+                    f"plan_case_for({name!r}) returned unrecognized descriptor keys: "
+                    f"{sorted(planned_case.keys())}"
+                )
+            cfg = _validate_cocotb_config(name, planned_case)
+            if image_root is not None and image_root != checkout:
+                cfg = {
+                    cfg_key: cfg_val.replace(f"{checkout}/", f"{image_root}/")
+                    for cfg_key, cfg_val in cfg.items()
+                }
+            key = ci_sim_models.group(cfg)
+            cocotb_models[key] = cfg
+
+    return PlannedTier1Models(
+        cocotb_models=dict(sorted(cocotb_models.items())),
+        native_models=dict(sorted(native_models.items())),
+        app_dirs=sorted(app_dirs),
+        test_names=sorted(test_names),
+    )
+
+
+def reconcile_tier1_models(
+    parsed: ParsedModelConfigs,
+    planned: PlannedTier1Models,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> PlannedTier1Models:
+    """Reconcile supplied ``tier1_model_configs`` against the planned Tier-1 closure.
+
+    Fails closed on any cocotb config mismatch, missing/extra/mismatched
+    explicit native spec, native-flag disagreement, or app/test list drift.
+    When the supplied payload omits native entries (cocotb-only legacy
+    ``distinct_models``), augments with the complete planned native closure so
+    every planned native model is still elaborated and digested.
+    """
+    native_enabled = native_benchmark_runner.native_benchmark_enabled(env)
+    if parsed.cocotb_models != planned.cocotb_models:
+        missing = sorted(set(planned.cocotb_models) - set(parsed.cocotb_models))
+        extra = sorted(set(parsed.cocotb_models) - set(planned.cocotb_models))
+        changed = sorted(
+            key
+            for key in set(planned.cocotb_models) & set(parsed.cocotb_models)
+            if parsed.cocotb_models[key] != planned.cocotb_models[key]
+        )
+        raise ValueError(
+            "tier1_model_configs cocotb models do not match planned Tier-1 DDR "
+            f"matrix (missing={missing}, extra={extra}, changed={changed})"
+        )
+    if not native_enabled:
+        if planned.native_models or parsed.native_models:
+            raise ValueError(
+                "unexpected native models while FROST_NATIVE_BENCHMARKS=0 "
+                f"(planned={sorted(planned.native_models)}, "
+                f"supplied={sorted(parsed.native_models)})"
+            )
+    elif parsed.native_models_explicit:
+        if parsed.native_models != planned.native_models:
+            missing = sorted(set(planned.native_models) - set(parsed.native_models))
+            extra = sorted(set(parsed.native_models) - set(planned.native_models))
+            changed = sorted(
+                key
+                for key in set(planned.native_models) & set(parsed.native_models)
+                if parsed.native_models[key] != planned.native_models[key]
+            )
+            raise ValueError(
+                "tier1_model_configs native models do not match planned Tier-1 DDR "
+                f"matrix (missing={missing}, extra={extra}, changed={changed})"
+            )
+    if parsed.apps_explicit and sorted(set(parsed.app_dirs)) != planned.app_dirs:
+        raise ValueError(
+            "tier1_model_configs apps list does not match planned Tier-1 DDR matrix"
+        )
+    if parsed.tests_explicit and sorted(set(parsed.test_names)) != planned.test_names:
+        raise ValueError(
+            "tier1_model_configs tests list does not match planned Tier-1 DDR matrix"
+        )
+    if not planned.cocotb_models and not planned.native_models:
+        raise ValueError("resolved Tier-1 model set must be non-empty")
+    return planned
+
+
+def resolve_tier1_models(
+    profile: ci_config.ConfigProfile,
+    models_raw: Any,
+    tier1_verilator_matrix: Mapping[str, Any],
+    *,
+    env: Mapping[str, str] | None = None,
+    image_root: Path | None = None,
+) -> PlannedTier1Models:
+    """Parse, independently plan, and fail-closed reconcile Tier-1 DDR models."""
+    parsed = parse_model_configs_payload(models_raw)
+    planned = plan_tier1_models(
+        profile,
+        tier1_verilator_matrix,
+        env=env,
+        image_root=image_root,
+    )
+    return reconcile_tier1_models(parsed, planned, env=env)
 
 
 def _write_step_output(name: str, value: str, output_file: str | None = None) -> None:
@@ -1140,14 +1783,32 @@ def _cmd_compute(args: argparse.Namespace) -> int:
     matrix_raw = json.loads(
         Path(args.verilator_matrix_file).read_text(encoding="utf-8")
     )
-    model_configs, app_dirs, test_names = _parse_model_configs_payload(models_raw)
     env = dict(os.environ)
     if args.verilator_version:
         env["VERILATOR_VERSION"] = args.verilator_version
+    image_root = Path(args.image_root) if args.image_root else None
+
+    resolved = resolve_tier1_models(
+        profile,
+        models_raw,
+        matrix_raw,
+        env=env,
+        image_root=image_root,
+    )
+    all_models: list[dict[str, Any]] = [
+        *(
+            {"key": key, "config": cfg}
+            for key, cfg in sorted(resolved.cocotb_models.items())
+        ),
+        *(
+            {"key": key, "native": spec}
+            for key, spec in sorted(resolved.native_models.items())
+        ),
+    ]
 
     with tempfile.TemporaryDirectory(prefix="ci-config-id-") as tmp:
         models_digests = elaborate_all_models(
-            model_configs,
+            all_models,
             Path(tmp),
             root=root,
             workers=args.workers,
@@ -1156,13 +1817,14 @@ def _cmd_compute(args: argparse.Namespace) -> int:
     non_rtl = tier1_non_rtl_inputs_digest(
         root,
         matrix_raw,
-        app_dirs=app_dirs,
-        test_names=test_names,
+        app_dirs=resolved.app_dirs,
+        test_names=resolved.test_names,
     )
     identity_key = compute_identity_key(
         profile,
         tools_id=args.tools_id,
         models_cpp_digests=models_digests,
+        native_models=resolved.native_models,
         non_rtl_digest=non_rtl,
         main_lifetime=args.main_lifetime,
         main_block=args.main_block,
@@ -1173,7 +1835,8 @@ def _cmd_compute(args: argparse.Namespace) -> int:
     _write_step_output("cache_prefix", prefix, args.output_file)
     print(
         f"Tier-1 identity key for {profile.name} "
-        f"({len(models_digests)} models): {identity_key}",
+        f"({len(resolved.cocotb_models)} cocotb, "
+        f"{len(resolved.native_models)} native models): {identity_key}",
         flush=True,
     )
     return 0
@@ -1273,6 +1936,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     compute_p.add_argument("--verilator-version", default="")
     compute_p.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     compute_p.add_argument("--root", default=str(ROOT))
+    compute_p.add_argument("--image-root", default="")
     compute_p.add_argument("--output-file", default="")
     compute_p.set_defaults(func=_cmd_compute)
 

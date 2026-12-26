@@ -39,38 +39,61 @@ from encoders.instruction_encode import (
 )
 
 
-def _program(recover: bool, *, refill: bool) -> tuple[list[int], int]:
+SQRT2_BITS = 0x3FF6_A09E_667F_3BCD
+
+
+def _program(
+    recover: bool, *, refill: bool, age_sched: bool = False
+) -> tuple[list[int], int]:
     """Return the program and the index of the long-latency instruction."""
     # Offset the refill program so its PCs stay distinct from the FP test.
     # Recovery runs also force both direction predictors low across random start.
     words = [0x13] * 16 if refill else []
-    # Enable FS and convert 4 to double. Leave time for both to retire.
+    # Enable FS and convert 2 to double (irrational sqrt(2.0), avoiding the
+    # exact-power-of-four and zero-remainder early exits in fp_div_unit).
     words += [
         enc_lui(1, 6),
         enc_csrrs(0, CSRAddress.MSTATUS, 1),
-        enc_i(4, 0, 0, 2),
+        enc_i(2, 0, 0, 2),
         enc_fcvt_d_w(1, 2, 0),
     ] + [0x13] * 12
     sqrt_index = len(words)
     words.append(enc_fsqrt_d(2, 1, 0))
-    # The tenth multiply wakes a burst of independent consumers just as
-    # the square root reaches slot 4. Taken branches discard younger adds.
-    for i in range(10):
-        if recover and i in (3, 7):
-            words.extend([enc_b(2, 2, 0, 8), enc_i(0x777, 2, 0, 31)])
-        words.append(enc_r(1, 2, 3 if i else 2, 0, 3))
-    words += [enc_i(i + 42, 3, 0, 6 + i) for i in range(12)]
-    words += [
-        enc_i(42, 3, 0, 6),
-        enc_i(43, 3, 0, 7),
-        enc_r(1, 2, 3, 0, 8),
-        enc_i_load(0, 0, 3, 9),
-    ] * (2 if refill else 10)
     if refill:
-        # The chain keeps port 0 busy while low rows refill. Independent
-        # adds then contend on both ports, with more than a ROB left to fetch.
-        words += [enc_i(1, 6, 0, 6)] * 15
+        # Hold x3 across ten multiplies so both recoveries finish and all 16
+        # INT_RS rows populate before waking together.
+        for i in range(10):
+            if recover and i in (3, 7):
+                words.extend([enc_b(2, 2, 0, 8), enc_i(0x777, 2, 0, 31)])
+            words.append(enc_r(1, 2, 3 if i else 2, 0, 3))
+        words += [enc_i(i + 42, 3, 0, 6 + i) for i in range(12)]
+        words += [
+            enc_i(42, 3, 0, 6),
+            enc_i(43, 3, 0, 7),
+            enc_r(1, 2, 3, 0, 8),
+            enc_i_load(0, 0, 3, 9),
+        ] * 2
+        if not age_sched:
+            # The chain keeps port 0 busy while low rows refill. Independent
+            # adds then contend on both ports, with more than a ROB left to fetch.
+            words += [enc_i(1, 6, 0, 6)] * 15
+        # Under oldest-first scheduling, refill freed low rows immediately with
+        # ready younger adds so they actively compete against older row 15.
         words += [enc_i(42, 3, 0, 6), enc_i(43, 3, 0, 7)] * 40
+    else:
+        # Four dependent multiplies produce x3 = 16 (8-byte aligned) and wake a
+        # burst across INT_RS, MUL_RS, and MEM_RS just as radix-4 fsqrt.d(2.0)
+        # reaches CDB slot 4. Taken branches discard younger adds.
+        for i in range(4):
+            if recover and i in (1, 2):
+                words.extend([enc_b(2, 2, 0, 8), enc_i(0x777, 2, 0, 31)])
+            words.append(enc_r(1, 2, 3 if i else 2, 0, 3))
+        words += [
+            enc_i(42, 3, 0, 6),
+            enc_i(43, 3, 0, 7),
+            enc_r(1, 2, 3, 0, 8),
+            enc_i_load(0, 3, 3, 9),
+        ] * 12
     return words, sqrt_index
 
 
@@ -145,9 +168,7 @@ async def test_cdb_oldest_fp_add_progress(dut: Any, recover: bool) -> None:
                     assert raw == held
                 if req["valid"]:
                     assert granted is None and req["tag"] == head
-                    assert (
-                        req["value"] == 0x4000_0000_0000_0000 and not req["exception"]
-                    )
+                    assert req["value"] == SQRT2_BITS and not req["exception"]
                     if held is None:
                         first_request = cycle
                     held = raw
@@ -232,14 +253,16 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
     await cpu.reset_dut()
     b = dut.device_under_test.u_tomasulo
     rs = b.u_int_rs
-    last = len(rs.entry_ready) - 1
+    age_sched = bool(hasattr(rs, "AGE_BRANCH_SCHED") and int(rs.AGE_BRANCH_SCHED.value))
+    ready_sig = rs.entry_ready_unranked
+    last = len(ready_sig) - 1
     start = int(dut.o_pc.value)
-    words, _ = _program(recover, refill=True)
-    tag = head_cycle = selected = None
+    words, _ = _program(recover, refill=True, age_sched=age_sched)
+    tag = head_cycle = selected = sel_port = delivered_cycle = prev_dist = None
     ready_cycle = -1
     passed: set[int] = set()
     rows: set[int] = set()
-    dual = recoveries = 0
+    dual = recoveries = deliveries = beaten_younger_lower = 0
     front = dut.device_under_test.if_stage_inst
     if recover:
         front.dir_taken_f0.value = Force(0)
@@ -249,33 +272,74 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
             index = (int(dut.o_pc.value) - start) // 4
             cpu.instruction = words[index] if 0 <= index < len(words) else 0x13
             await ReadOnly()
-            ready = int(rs.entry_ready.value)
+            ready = int(ready_sig.value)
+            head = int(b.o_head_tag.value)
             if selected is not None:
-                packet = unpack_rs_issue(int(rs.o_issue.value))
+                if not age_sched:
+                    packet = unpack_rs_issue(int(rs.o_issue.value))
+                    matches = packet["valid"] and packet["rob_tag"] == tag
+                    assert matches == (cycle == selected + 1)
+                    if head == tag:
+                        await FallingEdge(dut.i_clk)
+                        continue
+                    assert not b.i_flush_all.value
+                    assert (
+                        head_cycle is not None and dual > 0 and len(rows) < len(passed)
+                    )
+                    assert len(passed) <= 31 and dual <= 15
+                    assert selected - head_cycle == len(passed) - dual
+                    dut._log.info(
+                        "recoveries=%d row=%d tag=%d ready=%d head=%d selected=%d delivered=%d "
+                        "younger issues=%d dual losses=%d distinct lower rows=%d",
+                        recoveries,
+                        last,
+                        tag,
+                        ready_cycle,
+                        head_cycle,
+                        selected,
+                        selected + 1,
+                        len(passed),
+                        dual,
+                        len(rows),
+                    )
+                    return
+                port_sig = rs.o_issue if sel_port == 0 else rs.o_issue_2
+                staged_sig = rs.o_issue_staged if sel_port == 0 else rs.o_issue_2_staged
+                packet = unpack_rs_issue(int(port_sig.value))
                 matches = packet["valid"] and packet["rob_tag"] == tag
-                assert matches == (cycle == selected + 1)
-                if int(b.o_head_tag.value) == tag:
-                    await FallingEdge(dut.i_clk)
-                    continue
-                assert not b.i_flush_all.value
-                assert head_cycle is not None and dual > 0 and len(rows) < len(passed)
-                assert len(passed) <= 31 and dual <= 15
-                assert selected - head_cycle == len(passed) - dual
-                dut._log.info(
-                    "recoveries=%d row=%d tag=%d ready=%d head=%d selected=%d delivered=%d "
-                    "younger issues=%d dual losses=%d distinct lower rows=%d",
-                    recoveries,
-                    last,
-                    tag,
-                    ready_cycle,
-                    head_cycle,
-                    selected,
-                    selected + 1,
-                    len(passed),
-                    dual,
-                    len(rows),
-                )
-                return
+                if delivered_cycle is None:
+                    assert int(staged_sig.value) == 1 and packet["rob_tag"] == tag
+                    if matches:
+                        delivered_cycle = cycle
+                        deliveries += 1
+                else:
+                    assert not matches
+                assert not b.i_flush_all.value and not b.i_early_recovery_flush.value
+                assert tag is not None and prev_dist is not None
+                dist = (tag - head) % 32
+                if dist > prev_dist or dist >= int(b.o_rob_count.value):
+                    assert deliveries == 1 and delivered_cycle is not None
+                    assert dual > 0 and len(passed) <= last
+                    assert beaten_younger_lower > 0
+                    assert selected - ready_cycle == len(passed) - dual
+                    dut._log.info(
+                        "recoveries=%d row=%d tag=%d ready=%d selected=%d port=%d delivered=%d "
+                        "older issues=%d dual issues=%d beaten younger lower=%d",
+                        recoveries,
+                        last,
+                        tag,
+                        ready_cycle,
+                        selected,
+                        sel_port,
+                        delivered_cycle,
+                        len(passed),
+                        dual,
+                        beaten_younger_lower,
+                    )
+                    return
+                prev_dist = dist
+                await FallingEdge(dut.i_clk)
+                continue
             if tag is None:
                 recoveries += int(b.i_early_recovery_flush.value)
                 if ready == (1 << (last + 1)) - 1:
@@ -287,27 +351,68 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
             if tag is not None:
                 assert ready & (1 << last) and int(rs.rs_rob_tag[last].value) == tag
                 assert not rs.i_flush_all.value and not rs.i_flush_en.value
-                if int(b.o_head_tag.value) == tag:
-                    if head_cycle is None:
-                        head_cycle = cycle
-                    # From here retirement cannot recycle even one younger tag.
+                if not age_sched:
+                    if head == tag:
+                        if head_cycle is None:
+                            head_cycle = cycle
+                        # From here retirement cannot recycle even one younger tag.
+                        assert rs.issue_fire.value
+                        first = int(rs.issue_idx.value)
+                        if first == last:
+                            selected = cycle
+                            sel_port = 0
+                        else:
+                            winners = [first]
+                            if rs.issue_fire_2.value:
+                                winners.append(int(rs.issue_idx_2.value))
+                                dual += 1
+                            for row in winners:
+                                other = int(rs.rs_rob_tag[row].value)
+                                assert (
+                                    row < last and other != tag and other not in passed
+                                )
+                                passed.add(other)
+                                rows.add(row)
+                    else:
+                        assert head_cycle is None
+                        assert (
+                            not rs.issue_fire.value or int(rs.issue_idx.value) != last
+                        )
+                else:
+                    # Under oldest-first scheduling (with no younger branches),
+                    # row `last` progresses continuously behind only strictly
+                    # older entries and beats ready younger refills in lower rows.
                     assert rs.issue_fire.value
+                    tag_age = (tag - head) % 32
+                    for row in range(last):
+                        if ready & (1 << row):
+                            other = int(rs.rs_rob_tag[row].value)
+                            if (other - head) % 32 > tag_age:
+                                beaten_younger_lower += 1
                     first = int(rs.issue_idx.value)
+                    second = int(rs.issue_idx_2.value) if rs.issue_fire_2.value else -1
+                    assert not (first == last and second == last)
                     if first == last:
                         selected = cycle
+                        sel_port = 0
+                        prev_dist = tag_age
+                    elif second == last:
+                        selected = cycle
+                        sel_port = 1
+                        prev_dist = tag_age
+                        other = int(rs.rs_rob_tag[first].value)
+                        assert (other - head) % 32 < tag_age and other not in passed
+                        passed.add(other)
+                        dual += 1
                     else:
                         winners = [first]
-                        if rs.issue_fire_2.value:
-                            winners.append(int(rs.issue_idx_2.value))
+                        if second >= 0:
+                            winners.append(second)
                             dual += 1
                         for row in winners:
                             other = int(rs.rs_rob_tag[row].value)
-                            assert row < last and other != tag and other not in passed
+                            assert (other - head) % 32 < tag_age and other not in passed
                             passed.add(other)
-                            rows.add(row)
-                else:
-                    assert head_cycle is None
-                    assert not rs.issue_fire.value or int(rs.issue_idx.value) != last
             await FallingEdge(dut.i_clk)
         raise AssertionError("Last INT row did not reach the head and issue")
     finally:

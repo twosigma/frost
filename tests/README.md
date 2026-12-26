@@ -7813,12 +7813,12 @@ shard checks require each unit bench to appear once.
 | --- | ---: | ---: | ---: | --- |
 | Unit Tests A | 4 | 76 | 2,340 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
-| Unit Tests C | 4 | 15 | 2,408 | Includes `coherent_cpu_faults` |
+| Unit Tests C | 4 | 16 | 2,408 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,366 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
 | Unit Tests E | 4 | 26 | 2,319 | Includes `dmmu_pa56` |
 | Unit Tests F | 4 | 120 | 6,660 | Retains conservative prior budgets for failed `coherent_zero_c0*` |
 | Unit Tests G | 4 | 92 | 2,361 | Scalar-only; coalesces `platform_dma_reset_async` + `memory_cdc_late_alias_core_reset` |
-| Unit Tests H | 4 | 123 | 2,353 | Includes `cpu_top_vector_store_routes`, `l0_cached_store_vector` |
+| Unit Tests H | 4 | 125 | 2,390 | Includes `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 47 | 2,768 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
 
@@ -8814,18 +8814,24 @@ part. Its 1,250-second program estimate retains the same allowance as before
 the split, while the state/restart part stays below the 216-minute split
 threshold with room for changes to the other programs.
 
-### Optional BF16 checks
+### BF16 checks
 
-Run `./scripts/frost.py cocotb vec_bf16_test_v256` for raw instruction
+CI covers default-on BF16 in `Unit Tests C` (`bf16_scalar_boxes`, checking
+`Zfbfmin` scalar conversions, NaN-boxing and 4-cycle latency) and `Unit Tests H`
+(`vec_bf16_mac` and `vec_bf16_widths`, checking `Zvfbfmin`/`Zvfbfwma` lane
+arithmetic, legacy widening reentry, geometry and restart bounds) without
+explicit `-DFROST_*BF16*` build overrides.
+
+Run `./scripts/frost.py cocotb vec_bf16_test_v256` for full-core raw instruction
 and trap probes. Insert `_absent`, `_off`, `_scalar`, `_convert`, `_minima`,
 `_nohalf`, `_convert_nohalf`, `_default_half`, `_convert_default_half`,
 `_novector`, `_disabled_novector` or `_rolling` before `_v256` to select
 another profile. The two default half cases omit the Zvfh switch from
 both RTL and firmware. Prefix a listed legacy vector
 case in the BF16 registry loop with `bf16_legacy_` to repeat it with all
-three BF16 extensions enabled. These profiles are local.
+three BF16 extensions enabled. These extended and opt-out profiles remain local.
 
-Use the same wrapper for `bf16_scalar_equiv`, `bf16_convert_equiv`,
+Use the same wrapper locally for `bf16_scalar_equiv`, `bf16_convert_equiv`,
 `vec_bf16_mac`, `vec_bf16_widths`, `vec_bf16_vmu_v256` and
 `vec_bf16_stream_v256`. The last test has ordinary VLEN 128 and 512
 controls, plus `vec_bf16_stream_rolling_v256` and
@@ -8888,20 +8894,27 @@ coverage across every architecture:
   the profile's `profile_env` via `tests/ci_config.py write-env` so build and
   runtime environments stay identical.
 - **Multi-model Tier-1 identity check (`tests/ci_config_identity.py`):** When
-  `identity_check=True`, `check-config-identity` runs Verilator-only
-  elaboration through `tests/Makefile` (stopping before C++ compilation) across
-  every distinct Tier-1 model configuration, hashes single-pass lexically
-  normalized generated C++ (preserving ordinary and C++ raw string literals
-  verbatim) together with a closed non-RTL input digest (runner and compiler
-  scripts, cocotb tests, runtime libraries, apps, production DDR budgets,
-  workflow/action definitions, submodule commit SHAs, and compiler settings),
-  and validates any restored pass marker against complete GitHub Actions
-  history on `main` through the current run (requiring explicit completed
-  `SUCCESS`/`SKIPPED` evidence on intervening push runs and failing closed on
-  pull requests, missing `main_run` or current-run history, force flags, canary
-  triggers, `FULL_RUN_PERIOD` boundaries, or any non-passing attempt). Pass
-  markers are recorded only by the push-only `record-config-identity` job after
-  all Tier-1 DDR shards succeed on `main`.
+  `identity_check=True`, `check-config-identity` reconciles every distinct
+  Tier-1 DDR model configuration (both shared and local Cocotb configurations
+  and, under `FROST_NATIVE_BENCHMARKS=1`, both shared and local `frost-native`
+  specifications) against `tier1_verilator_matrix`, failing closed on any
+  unrecognized descriptor key, spec mismatch, or `FROST_NATIVE_BENCHMARKS`
+  drift. It runs Verilator-only elaboration through `tests/Makefile` (Cocotb)
+  and `hw/sim/native/Makefile` (native), stopping before C++ compilation,
+  hashes single-pass lexically normalized generated C++ (preserving ordinary
+  and C++ raw string literals verbatim) plus each native spec's normalized
+  `.build-config`, compiler settings, and native harness sources together with
+  a closed non-RTL input digest (runner and compiler scripts, cocotb tests,
+  `hw/sim/native/` non-Markdown sources, runtime libraries, apps, production
+  DDR budgets, workflow/action definitions, submodule commit SHAs, and
+  compiler settings), and validates any restored `ci-config-id-v2` pass marker
+  against complete GitHub Actions history on `main` through the current run
+  (requiring explicit completed `SUCCESS`/`SKIPPED` evidence on intervening
+  push runs and failing closed on pull requests, missing `main_run` or
+  current-run history, force flags, canary triggers, `FULL_RUN_PERIOD`
+  boundaries, or any non-passing attempt). Pass markers are recorded only by
+  the push-only `record-config-identity` job after all Tier-1 DDR shards
+  succeed on `main`.
 - **Tier 2 (purecap elaboration + weekly regression):** On every push and
   `run-ci` PR, `test-purecap-elab` runs strict `yosys-slang` elaboration
   (`tests/slang_frontend.py --top <elab_top> --define ...`) and a Verilator

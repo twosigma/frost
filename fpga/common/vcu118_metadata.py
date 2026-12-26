@@ -599,10 +599,19 @@ def fdt_cpu_isa_info(blob: bytes) -> dict[str, Any]:
         if extensions is not None
         else None
     )
+    properties = {
+        label: tokens
+        for label, tokens in (
+            ("riscv,isa", isa_tokens),
+            ("riscv,isa-extensions", ext_tokens),
+        )
+        if tokens is not None
+    }
     return {
         "has_cpu_isa": bool(isa_tokens or ext_tokens),
         "isa_tokens": isa_tokens,
         "ext_tokens": ext_tokens,
+        "properties": properties,
     }
 
 
@@ -617,14 +626,14 @@ def _summarize_zvl_and_v(tokens: list[str]) -> tuple[bool, int | None]:
     return has_v, (max(zvl_bits) if zvl_bits else None)
 
 
-def verify_dtb_vector_config(
+def verify_dtb_vector_properties(
     blob: bytes,
     *,
     expected_vector: bool | None,
     expected_vlen: int,
     source: str,
-) -> set[str]:
-    """Validate hart 0's vector configuration and return its advertised extensions."""
+) -> dict[str, set[str]]:
+    """Validate hart 0's vector configuration and return per-property ISA tokens."""
     try:
         info = fdt_cpu_isa_info(blob)
     except ValueError as error:
@@ -634,17 +643,10 @@ def verify_dtb_vector_config(
             f"{source}: DTB hart 0 lacks riscv,isa and riscv,isa-extensions"
         )
 
-    token_sets = [
-        (label, tokens)
-        for label, tokens in (
-            ("riscv,isa", info["isa_tokens"]),
-            ("riscv,isa-extensions", info["ext_tokens"]),
-        )
-        if tokens is not None
-    ]
+    properties: dict[str, list[str]] = info["properties"]
     if expected_vector is None:
-        expected_vector = any("v" in tokens for _, tokens in token_sets)
-    for label, tokens in token_sets:
+        expected_vector = any("v" in tokens for tokens in properties.values())
+    for label, tokens in properties.items():
         has_v, max_zvl = _summarize_zvl_and_v(tokens)
         if not expected_vector:
             if has_v or any(token.startswith("zv") for token in tokens):
@@ -662,7 +664,24 @@ def verify_dtb_vector_config(
                     f"{source}: DTB {label} advertises VLEN {max_zvl}, "
                     f"expected VLEN {expected_vlen}"
                 )
-    return {token for _, tokens in token_sets for token in tokens}
+    return {label: set(tokens) for label, tokens in properties.items()}
+
+
+def verify_dtb_vector_config(
+    blob: bytes,
+    *,
+    expected_vector: bool | None,
+    expected_vlen: int,
+    source: str,
+) -> set[str]:
+    """Validate hart 0's vector configuration and return its advertised extensions."""
+    properties = verify_dtb_vector_properties(
+        blob,
+        expected_vector=expected_vector,
+        expected_vlen=expected_vlen,
+        source=source,
+    )
+    return {token for tokens in properties.values() for token in tokens}
 
 
 def extract_dtb_from_flash_image(flash_image: Path) -> bytes:
