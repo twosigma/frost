@@ -754,7 +754,8 @@ def test_scalar_replay_matches_elaborated_cpu(tmp_path: Path) -> None:
         shim,
         DIRECT_MUL=1,
         SHORT_WORD_OPS=1,
-        MulFifoDepth=model.MUL_CREDITS,
+        # Only the buffered configuration needs the four FIFO credits.
+        MulFifoDepth=4,
         CL_TWO_STAGE=param(package, "ClMulTwoStage"),
     )
     # Selection precedes launch by one edge. The granted product crosses

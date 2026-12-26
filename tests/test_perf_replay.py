@@ -759,3 +759,33 @@ def test_second_adapter_grants_the_oldest_result_first(spill: bool) -> None:
     pipe.loop.cycle += 1
     pipe.loop.run_ready()
     assert new.done and not any(pipe.alu_pending)
+
+
+@pytest.mark.parametrize("collision", [False, True])
+def test_direct_multiply_reserves_a_result_cycle(collision: bool) -> None:
+    """Four live products leave room for another with a distinct due cycle."""
+    pipe = model.FrostPipeline(model.ModelConfig(), [], scalar_replay=True)
+    op = model.MicroOp(0, "alu", 0, instruction=0x0200003B)
+    entry = model.RobEntry(op, 0, rs_slot=0)
+    pipe.mul_slots[0] = entry
+    pipe.mul_rs_in_use = 1
+    due = model.instruction_execution_cycles(op.instruction) - model.CDB_REGISTER
+    pipe.mul_results.update({4, 5, 6, due if collision else 1})
+    pipe._issue()
+    assert entry.issued != collision
+    assert len(pipe.mul_results) == (4 if collision else 5)
+
+
+def test_direct_multiply_accepts_five_consecutive_high_products() -> None:
+    """Each high product has a distinct future completion, even after four starts."""
+    pipe = model.FrostPipeline(model.ModelConfig(), [], scalar_replay=True)
+    for cycle in range(5):
+        pipe.loop.cycle = cycle
+        pipe.loop.run_ready()
+        op = model.MicroOp(cycle, "alu", cycle * 4, instruction=0x02001033)
+        entry = model.RobEntry(op, 0, rs_slot=0)
+        pipe.mul_slots[0] = entry
+        pipe.mul_rs_in_use = 1
+        pipe._issue()
+        assert entry.issued
+    assert pipe.mul_results == set(range(7, 12))

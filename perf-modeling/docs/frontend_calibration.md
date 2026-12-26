@@ -61,8 +61,8 @@ one registered common data bus (CDB) edge. See `riscv_pkg.sv` lines
 3081–3109, `int_muldiv_shim.sv` lines 72–78 and 238–245,
 `fu_cdb_adapter.sv` lines 21–23 and 41, and `tomasulo_wrapper.sv`
 lines 1166–1174, 4789–4792 and 4900–4905. The multiply station issues
-one operation per cycle subject to four live credits and collisions
-at the result slot (`int_muldiv_shim.sv` lines 397 and 552–564).
+one operation per cycle unless the result slot is already reserved.
+Direct products bypass the result FIFO (`int_muldiv_shim.sv`, `DIRECT_MUL`).
 A granted product can wake an integer consumer one edge before broadcast.
 
 | Mechanism | Replay rule | RTL source |

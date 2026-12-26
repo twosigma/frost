@@ -4278,7 +4278,6 @@ MUL_DEPTH = 5
 MULH_DEPTH = 6
 MULW_DEPTH = 2
 CLMUL_DEPTH = 2
-MUL_CREDITS = 4
 L0_HIT_CYCLES = 3  # Resident dependent chase, including the early load token.
 LOCAL_LOOKUP_CYCLES = 2  # MEM_RS selection to AGU to the SQ/L0 stage.
 EXECUTE_REDIRECT_CYCLES = 2
@@ -4785,9 +4784,10 @@ class FrostPipeline:
                 mul.op.instruction
             )
             result_cycle = self.loop.cycle + cycles - CDB_REGISTER
-            # int_muldiv_shim counts live credits and vetoes a tracker collision.
-            if len(self.mul_results) >= MUL_CREDITS or result_cycle in self.mul_results:
-                self.stats["mul_credit_or_collision_stall"] += 1
+            # Direct products have priority and bypass the output FIFO.
+            # Only an earlier reservation of the same result cycle blocks.
+            if result_cycle in self.mul_results:
+                self.stats["mul_collision_stall"] += 1
                 return
             mul.issued = True
             self.mul_slots[mul.rs_slot] = None
@@ -5790,7 +5790,7 @@ def run_instruction_stream(
             0x0A001033
         ),
         "alu2_depth": ALU2_DEPTH,
-        "multiply_credits": MUL_CREDITS,
+        "direct_multiply": True,
         "instruction_provider_hit_cycles": 1,
         "instruction_provider_lines": config.normal_fetch_lines,
         "instruction_provider_line_bytes": config.l1_line_bytes,
