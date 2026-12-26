@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_packed_w8_bmc]": {
+    "seconds": 116.488,
+    "source": "local-vector-packed-fixed",
+    "memory_peak_bytes": 891355136,
+    "memory_source": "local-vector-packed-fixed"
+  }
+}

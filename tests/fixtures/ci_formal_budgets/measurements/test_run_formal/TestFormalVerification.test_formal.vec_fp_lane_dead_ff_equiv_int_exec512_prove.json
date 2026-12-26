@@ -1,26 +1,56 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_int_exec512_prove]": {
-    "memory_peak_bytes": 2084921344,
-    "memory_source": "ci-51040281951",
+    "memory_peak_bytes": 11728449536,
+    "memory_source": "local-integer-transaction",
     "observations": [
       {
         "seconds": 85.563,
         "source": "local-fp-area-engine-comp"
       },
       {
-        "seconds": 2487.304,
-        "source": "local-vec-int-control",
         "memory_peak_bytes": 2001113088,
-        "memory_source": "local-vec-int-control"
+        "memory_source": "local-vec-int-control",
+        "seconds": 2487.304,
+        "source": "local-vec-int-control"
       },
       {
-        "seconds": 2846.727,
-        "source": "local-permute-decode",
         "memory_peak_bytes": 2068369408,
-        "memory_source": "local-permute-decode"
+        "memory_source": "local-permute-decode",
+        "seconds": 2846.727,
+        "source": "local-permute-decode"
+      },
+      {
+        "memory_peak_bytes": 2084921344,
+        "memory_source": "ci-51040281951",
+        "seconds": 2846.727,
+        "source": "local-permute-decode"
+      },
+      {
+        "memory_peak_bytes": 2084921344,
+        "memory_source": "ci-51040281951",
+        "seconds": 85.563,
+        "source": "local-fp-area-engine-comp"
+      },
+      {
+        "memory_peak_bytes": 11728449536,
+        "memory_source": "local-integer-transaction",
+        "seconds": 2543.575478,
+        "source": "local-integer-transaction"
+      },
+      {
+        "memory_peak_bytes": 8046587904,
+        "memory_source": "local-integer-transaction",
+        "seconds": 2969.620725,
+        "source": "local-integer-transaction"
+      },
+      {
+        "memory_peak_bytes": 9507844096,
+        "memory_source": "local-integer-transaction",
+        "seconds": 3026.691188,
+        "source": "local-integer-transaction"
       }
     ],
-    "seconds": 2846.727,
-    "source": "local-permute-decode"
+    "seconds": 3026.691188,
+    "source": "local-integer-transaction"
   }
 }

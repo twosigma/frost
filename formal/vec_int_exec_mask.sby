@@ -5,6 +5,8 @@ cover
 [options]
 bmc: mode bmc
 cover: mode cover
+# Preserve all 24 witnesses without formatting the whole executor as VCD.
+cover: vcd off
 depth 12
 bmc: timeout 600
 cover: timeout 300
@@ -16,6 +18,8 @@ smtbmc boolector
 read_slang --top vec_int_exec_mask_formal --single-unit -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_int_exec_mask_formal.sv
 hierarchy -top vec_int_exec_mask_formal
 script free_undefined.ys
+cover: setattr -unset keep
+cover: opt_clean -purge
 prep -top vec_int_exec_mask_formal -flatten
 select -assert-count 3 t:$check r:FLAVOR=assume %i
 select -assert-count 11 t:$check r:FLAVOR=assert %i

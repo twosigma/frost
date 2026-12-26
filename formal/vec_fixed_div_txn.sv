@@ -101,7 +101,7 @@ module vec_fixed_div_txn (
     end
     assert (dut.u_div.i_rst == rst);
     if (!rst) begin
-      assert (!sat && !dut.fixed_valid && !dut.mul_ovalid);
+      assert (!sat && !dut.fixed_valid && !dut.mul_ovalid && !dut.fx_valid_q);
       assert (dut.div_lane_ivalid == 4'(active && cycle == 6));
       assert (dut.u_div.i_valid == (active && cycle == 6));
       if (dut.u_div.i_valid) begin

@@ -103,11 +103,11 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_lane_dead_ff_equiv", "caller128_fp16sum_r1_prove"): 600,
     ("vec_fp_lane_dead_ff_equiv", "caller512_r0_prove"): 3720,
     ("vec_fp_lane_dead_ff_equiv", "caller512_r1_prove"): 3720,
-    ("vec_fp_lane_dead_ff_equiv", "int_exec128_prove"): 1500,
+    ("vec_fp_lane_dead_ff_equiv", "int_exec128_prove"): 1320,
     ("vec_fp_lane_dead_ff_equiv", "crypto_exec128_prove"): 600,
-    ("vec_fp_lane_dead_ff_equiv", "int_exec256_prove"): 3000,
+    ("vec_fp_lane_dead_ff_equiv", "int_exec256_prove"): 2880,
     ("vec_fp_lane_dead_ff_equiv", "crypto_exec256_prove"): 600,
-    ("vec_fp_lane_dead_ff_equiv", "int_exec512_prove"): 6900,
+    ("vec_fp_lane_dead_ff_equiv", "int_exec512_prove"): 7380,
     ("vec_fp_lane_dead_ff_equiv", "crypto_exec512_prove"): 600,
     ("vec_int_red_equiv", "gold128_prove"): 600,
     ("vec_int_red_equiv", "dut128_prove"): 600,
@@ -622,6 +622,19 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_forward", "cover"): 300,
     ("vec_fp_exclusive", "prove"): 300,
     ("vec_fp_exclusive", "cover"): 300,
+    ("vec_fixed_owner", "v128_prove"): 300,
+    ("vec_fixed_owner", "v256_prove"): 300,
+    ("vec_fixed_owner", "v512_prove"): 300,
+    ("vec_fixed_packed", "v128_prove"): 600,
+    ("vec_fixed_packed", "v256_prove"): 600,
+    ("vec_fixed_packed", "v512_prove"): 600,
+    ("vec_fixed_packed", "product_bmc"): 600,
+    ("vec_fixed_packed", "w8_bmc"): 600,
+    ("vec_fixed_packed", "w16_bmc"): 600,
+    ("vec_fixed_packed", "w32_bmc"): 600,
+    ("vec_fixed_packed", "w64_bmc"): 600,
+    ("vec_int_idle", "v128_prove"): 300,
+    ("vec_int_idle", "v512_prove"): 300,
     ("vec_int_idle", "prove"): 300,
     ("vec_int_idle", "cover"): 300,
     ("vec_fp_lane_caller", "caller128_r0_prove"): 600,
@@ -3803,10 +3816,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_int_idle.sby",
-        "The vector integer executor stays idle until it accepts an instruction and "
-        "offers a handoff only while busy. The last reduction read schedules a "
-        "write at the selected element width even across a stream handoff",
-        tasks=("prove", "cover"),
+        "The integer executor drains its write tags before handoff and stays idle until issue. "
+        "The last reduction read schedules a write even across a stream handoff",
+        tasks=("prove", "cover", "v128_prove", "v512_prove"),
     ),
     FormalTarget(
         "vec_fp_due.sby",
@@ -5560,7 +5572,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fixed_mul_div_equiv.sby",
-        "Check byte dot signedness, widening products, division, rounding and sticky saturation through integer writeback.",
+        "Check widening products, byte dots, division and remainder through integer "
+        "writeback and prove the divider service and result",
         tasks=(
             "w8_bmc",
             "w8_cover",
@@ -5586,6 +5599,26 @@ FORMAL_TARGETS = [
             "w16_mixed_cover",
             "w32_mixed_bmc",
             "w32_mixed_cover",
+        ),
+    ),
+    FormalTarget(
+        "vec_fixed_owner.sby",
+        "Check the queued integer handoff condition at the live executor inputs",
+        tasks=("v128_prove", "v256_prove", "v512_prove"),
+    ),
+    FormalTarget(
+        "vec_fixed_packed.sby",
+        "Check every fixed-point beat from issue through writeback, signed product "
+        "assembly, rounding and per-byte saturation",
+        tasks=(
+            "v128_prove",
+            "v256_prove",
+            "v512_prove",
+            "product_bmc",
+            "w8_bmc",
+            "w16_bmc",
+            "w32_bmc",
+            "w64_bmc",
         ),
     ),
     FormalTarget(
@@ -5666,7 +5699,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_int_red_equiv.sby",
-        "Concrete wide integer reduction equivalence versus gold over a common VRF snapshot, including early exit and VLEN 512 halves.",
+        "Wide integer reduction equivalence for every VRF snapshot, including early exit and VLEN 512 halves with arbitrary source returns.",
         tasks=(
             "gold128_prove",
             "dut128_prove",
@@ -11950,12 +11983,6 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 SKIP_PINNED: dict[tuple[str, str], int] = {
     # The six reduction events are latched over the entire replay.
     ("vec_fp_ordered_more_xprop", "cover"): 121,
-    # All integer completion predicates hold through the final frame.
-    # Keep every transition, including reset, and query the covers there.
-    ("vec_fixed_mul_div_equiv", "w8_cover"): 139,
-    ("vec_fixed_mul_div_equiv", "w16_cover"): 139,
-    ("vec_fixed_mul_div_equiv", "w32_cover"): 139,
-    ("vec_fixed_mul_div_equiv", "w64_cover"): 139,
     ("nic_dma_hold", "hold_cover"): 75,
     # Wait for overlapping vector writes and a flag pulse. All transitions
     # from reset remain in the model and all cover expressions are checked.
@@ -14666,7 +14693,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ]
         + ["cover"],
         "vec_fp_exclusive": ["prove", "cover"],
-        "vec_int_idle": ["prove", "cover"],
+        "vec_int_idle": ["prove", "cover", "v128_prove", "v512_prove"],
         "l2tlb_scan": ["prove", "cover"],
         "trap_unit": ["bmc", "cover", "cover_d20", "prove"],
         "lq_l0_store_update": ["bmc", "cover"],

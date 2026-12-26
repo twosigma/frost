@@ -40,13 +40,16 @@
 //   and payloads. int_exec{128,256,512}_prove uses STREAM_ISSUE=0.
 //   It checks matching cycles for the unchanged schedules. For reductions,
 //   mask scans, slides, gathers and compress it checks transactions at
-//   their respective latencies. Gather width depends on executor decode.
+//   their respective latencies. The reference decodes gather width.
 //   vec_int_red_equiv separately checks the reduction accumulator.
 //   Group multiplies, MACs and dots check beat bounds, addressing,
-//   occupancy and progress. Serial and pooled division can finish in
+//   occupancy and progress. Fixed-point beats predict the read stream,
+//   target registers, enabled bytes, saturation qualification and drain.
+//   The vec_fixed_packed tasks check per-element arithmetic separately.
+//   Serial and pooled division can finish in
 //   either order. That comparison checks control with symbolic divider
-//   results, replicated data, masks and nonzero element enables. Neither
-//   changed arithmetic schedule establishes the common write stream used
+//   results, replicated data, masks and nonzero element enables. These
+//   changed schedules do not establish the common write stream used
 //   here. Streaming handoff is outside this engine configuration.
 // - u_crypto_exec: discharged at its 8-output executor boundary by
 //   crypto_exec{128,256,512}_prove (which discharges u_aes via

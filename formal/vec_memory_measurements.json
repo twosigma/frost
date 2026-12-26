@@ -84,6 +84,24 @@
       "source": "local-vector-perf-defaults"
     },
     {
+      "target": "vec_fixed_owner",
+      "task": "v128_prove",
+      "seconds": 22.688,
+      "source": "local-vector-packed-fixed"
+    },
+    {
+      "target": "vec_fixed_owner",
+      "task": "v256_prove",
+      "seconds": 32.816,
+      "source": "local-vector-packed-fixed"
+    },
+    {
+      "target": "vec_fixed_owner",
+      "task": "v512_prove",
+      "seconds": 41.75,
+      "source": "local-vector-packed-fixed"
+    },
+    {
       "target": "vec_fp_exclusive",
       "task": "prove",
       "seconds": 10.98,

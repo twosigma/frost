@@ -13,7 +13,7 @@ uses the same numbers.
 | Code | Event | One count |
 | --- | --- | --- |
 | 020 | VEC_ACTIVE_CYC | Non-idle arithmetic backend (including queue, push or issue), memory descriptor or busy VMU, active memory head, head check or off-head operation |
-| 021 | VEC_USEFUL_GRP_BEAT | Valid group E2 with a nonempty active mask. Also covers the disjoint non-product integer paths, one active reduction input beat (up to 256 bits; 128 bits at VLEN 128), 64-bit mask logic write, active 64-bit mask-unit beat (prefix scans, `viota.m`, `vid.v`), active full-`VLEN` slide or scalar-gather beat, active pipelined vector-gather or `vcompress.vm` element, collected integer divide element, or enabled serial element launch |
+| 021 | VEC_USEFUL_GRP_BEAT | Valid group E2 with a nonempty active mask. Also covers the disjoint non-product integer paths, one active reduction input beat (up to 256 bits; 128 bits at VLEN 128), 64-bit mask logic write, active 64-bit mask-unit beat (prefix scans, `viota.m`, `vid.v`), active full-`VLEN` slide or scalar-gather beat, active pipelined vector-gather or `vcompress.vm` element, active fixed-point beat (including fractional multiply), collected integer divide element, or enabled serial element launch |
 | 022 | VEC_USEFUL_MUL_BEAT | First product stage with any active element, including packed dots and widening products |
 | 023 | VEC_USEFUL_DOT4_BEAT | Subset of 022 with a packed dot tag and an active e32 accumulator |
 | 024 | VEC_USEFUL_FP_BEAT | Active stream return, active serial launch, active ordered feedback launch, addition in the sum unit, active min/max reduction stream beat, or granted register broadcast. Simultaneous ones count once |
@@ -60,11 +60,14 @@ different questions.
 
 For a full homogeneous train, each useful beat occupies K slots. The
 four-number entries give the element counts for e8, e16, e32 and e64 in
-that order. For mixed-width groups, use the larger element width.
+that order. For mixed-width group ALU operations, use the larger element
+width. Packed fixed-point operations use the destination width even when
+a narrowing instruction reads two source registers in one beat.
 
 | Operation | Slot unit | K at VLEN 256 | K at VLEN 512 |
 | --- | --- | ---: | ---: |
 | Group ALU, slides and scalar-index gathers | Elements | 32/16/8/4 | 64/32/16/8 |
+| Packed fixed point, including fractional multiply | Destination elements | 32/16/8/4 | 32/16/8/4 |
 | Integer reductions | Input elements | 32/16/8/4 | 32/16/8/4 |
 | Ordinary multiply on the four-lane product path | Elements | 32/16/8/4 | 32/16/8/4 |
 | Widening multiply on the four-lane product path | Input elements at e8/e16/e32 | 16/8/4 | 16/8/4 |
@@ -81,7 +84,9 @@ that order. For mixed-width groups, use the larger element width.
 | `viota.m` and `vid.v` | Elements | 8/4/2/1 | 8/4/2/1 |
 | Aligned full vector memory sectors | Bytes | 32 | 32 |
 
-Each packed dot beat produces eight e32 accumulators. Group beats can span
+Fractional multiply contributes to event `021` only. A packed fixed-point
+beat covers up to 128 destination bits at VLEN 128 and 256 bits at VLEN 256
+or 512. Each packed dot beat produces eight e32 accumulators. Group beats can span
 a full destination register for `vslideup`, `vslidedown`,
 `vslide1up`, `vslide1down` and `vrgather.vx` or `vrgather.vi`.
 A vector-index gather (`vrgather.vv` or `vrgatherei16.vv`) processes an

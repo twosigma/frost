@@ -195,6 +195,11 @@ class Op:
             return enc_vle32(self.vd) | (16 << 20)
         if self.kind == "vlse":
             return enc_vle32(self.vd) | (2 << 26) | (11 << 20)
+        if self.kind in ("vsaddu", "vrgather"):
+            op = 0x20 if self.kind == "vsaddu" else 0x0C
+            return (
+                (op << 26) | (1 << 25) | self.vs2 << 20 | 4 << 12 | self.vd << 7 | 0x57
+            )
         if self.kind == "vadd":
             return enc_vadd_vx(self.vd, self.vs2)
         if self.kind == "vdot4a":
@@ -314,6 +319,18 @@ class Reference:
                     else:
                         reduction += ctypes.c_int32(value).value
             self.regs[op.vd] = (self.regs[op.vd] & ~mask) | (reduction & mask)
+        elif op.kind == "vsaddu":
+            self.put(
+                op.vd, [min(e + op.scalar, 0xFFFF_FFFF) for e in self.elems(op.vs2)]
+            )
+        elif op.kind == "vrgather":
+            values = self.elems(op.vs2)
+            self.put(op.vd, [values[op.scalar]] * len(values))
+        elif op.kind == "vfdiv_mixed":
+            # Exactly 1/2 on even lanes and 1/3 rounded to nearest on odd lanes.
+            x, y = self.elems(op.vs2), self.elems(op.vs1)
+            assert set(x) == {0x3F800000} and set(y) == {0x40000000, 0x40400000}
+            self.put(op.vd, [0x3F000000 if v == 0x40000000 else 0x3EAAAAAB for v in y])
         elif op.kind == "vadd":
             self.put(op.vd, [e + op.scalar for e in self.elems(op.vs2)])
         elif op.kind in ("vwaddu", "vwmul", "vwmacc"):
@@ -2042,7 +2059,7 @@ async def test_register_hazards_through_memory(dut: Any) -> None:
 
 @dataclass(frozen=True)
 class FpDivide(Op):
-    """An unmasked e32 divide whose zero divisor raises DZ."""
+    """An unmasked e32 divide for exception and mixed-return tests."""
 
     def insn(self) -> int:
         """Encode vfdiv.vv vd, vs2, vs1."""
@@ -2369,6 +2386,39 @@ async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
         else "vle_war_held_by_fp"
     )
     assert total_events.get(held, 0) > 0, total_events
+
+    # Observe full register groups through memory after clients exchange
+    # ownership. A load reuses the divide source while its early lane waits.
+    # Two fast AES handoffs are bracketed by four-clock families. A packed
+    # saturating write feeds a gather, then a store snapshots that result
+    # before the next packed write reuses its destination.
+    mem = initial_memory(random.Random(0xB34))
+    for i, byte in enumerate(struct.pack("<ff", 2.0, 3.0) * (r // 4)):
+        mem[BASE + i] = byte
+    mixed = [
+        Op("vmv", vd=2, scalar=0x3F800000),
+        Op("vle", vd=4, addr=BASE),
+        Op("vle", vd=8, addr=BASE + 256),
+        Op("vle", vd=10, addr=BASE + 512),
+        Op("vle", vd=12, addr=BASE + 768),
+        FpDivide("vfdiv_mixed", vd=6, vs2=2, vs1=4),
+        Op("vle", vd=4, addr=BASE + 1024),
+        Op("vfadd", vd=14, vs2=6, vs1=2),
+        Op("vse", vd=14, addr=BASE + 4096),
+        Op("vsha2cl", vd=8, vs2=10, vs1=12),
+        Op("vghsh", vd=10, vs2=12, vs1=8),
+        Op("vaesem.vv", vd=4, vs2=10),
+        Op("vaesem.vv", vd=12, vs2=4),
+        Op("vghsh", vd=8, vs2=12, vs1=10),
+        Op("vsaddu", vd=10, vs2=8, scalar=0x70000000),
+        Op("vrgather", vd=12, vs2=10, scalar=vlen // 16 - 1),
+        Op("vse", vd=12, addr=BASE + 4352),
+        Op("vsaddu", vd=12, vs2=6, scalar=0xD0000000),
+        Op("vse", vd=10, addr=BASE + 4608),
+        Op("vse", vd=12, addr=BASE + 4864),
+        Op("vse", vd=8, addr=BASE + 5120),
+    ]
+    await check_program(dut, 0xB34, mixed, lmul=2, mem=mem, response_delay=11)
 
 
 @cocotb.test()

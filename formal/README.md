@@ -105,7 +105,8 @@ Retaining tail bits is this implementation's permitted tail-agnostic choice.
 All eight operations (`vmandn`, `vmand`, `vmor`, `vmxor`, `vmorn`, `vmnand`,
 `vmnor`, `vmxnor`) and the equal-source aliases (`vmmv`, `vmclr`, `vmset`,
 `vmnot`) are included. This checks the executor's use of `vstart`; the
-architectural CSR clear belongs to its caller.
+architectural CSR clear belongs to its caller. The 24 cover goals
+produce Yosys witnesses. Waveform formatting is disabled for that task.
 
 The harness issues one instruction after reset. Register addresses and all
 32 initial register images are symbolic. A byte-write register file with
@@ -3669,7 +3670,7 @@ to check the cluster's four sources at the home interface. Its
 | `vec_fp_contexts` | Two committed FP instruction owners interlock RAW/WAW/WAR hazards unless the executor qualifies rounded operand forwarding from a finished producer. They keep read/write masks live through ordered completion and publish each owner's accumulated flags precisely. Completion may coincide with the final actual write. Seven-bit ghost balances prove the six-bit pending-write counters count every reservation and actual write without wrap, including simultaneous allocation, reservation, write, finish, flags and completion. Assumes an initial reset, allocation only when the independent reference admits it, an allocation matching the prepared hazard query while owners remain live, a read/write union containing the destination mask, events naming live owners, writes consuming reserved credits and finish occurring once with no later reservation. Admission uses registered finish state; an empty owner completing on its finish edge becomes available after that edge. Reset may recur at any cycle. BMC checks 16 frames; SMT k-induction proves the properties without a time bound. Thirteen covers reach two live owners, each dependency block, qualified forwarding, completion on the final write, reuse of a completing owner, younger completion held behind older writes, simultaneous events and reset with both owners pending. Each task allows 300 seconds in both SBY and the runner. These tasks check the combinational hazard; `vec_unit` uses the registered conflict verdicts (`REGISTERED_HAZARD`), which `vec_fp_mem_overlap` and `vec_csr_pending` compose with the production queue |
 | `vec_fp_forward` | A symbolic owner and beat prove rounded data identity through direct return forwarding, stored reads, allocation invalidation and synchronous reset. Other owners and beats cannot corrupt the selected beat. The producer must not return into an owner allocated on the same edge. BMC and covers use 12 frames; k-induction uses four. Six covers exercise direct and stored reads, another owner returning, replacement, concurrent allocation/return and reset. Each task allows 300 seconds; runs in Vector and floating-point 2 |
 | `vec_fp_exclusive` | Port sharing and FP read-ahead exclude each other in `vec_unit` at VLEN 256 with both options enabled. For any program, stall, flush and memory traffic, induction shows that an FP instruction that joined a packed dot does not read ahead, that nothing issues beside an instruction that reads ahead, and that an FP instruction that did not join runs without integer, group or crypto work in the engine. The integer executor, register file, FP lanes and memory units have free outputs. The proof assumes the integer executor's contract, which `vec_int_idle` proves, and room in the queue for every arrival. It also assumes that a committed instruction carries the class recorded at dispatch, and `p_class` checks that each recorded class names at most one executor. A paired FP operation cannot be a divide or square root. On an iterative relaunch the FP executor owns the arithmetic ports alone. Covers reach a join, a dot beside a joined instruction, read-ahead and a relaunch with an outstanding tag. |
-| `vec_int_idle` | For every instruction that `vec_int_exec` can be given at VLEN 256 with streaming issue, induction shows that an idle executor stays idle until it accepts an instruction, and that it offers a handoff only while it is busy. It assumes that an instruction arrives only at an idle or finishing executor, or as a stream that replaces one whose last read is under way. `vec_fp_exclusive` proves that rule in `vec_unit`. Both sides read registered outputs, so the two proofs do not depend on each other within a clock. The proof follows the last read through the two read stages and the arithmetic countdown. From the element width it independently predicts the final write seven, eight or nine clocks after that read, including through a handoff. The 12-frame base spans even the longest single-read return. Four covers reach a replacement stream, drain and single-read reductions at SEW 8 and 64. Two final reduction reads cannot reserve the same write cycle. |
+| `vec_int_idle` | At VLEN 128, 256 and 512, induction proves the integer executor drains its write tags before handoff, stays idle until issue and offers handoff only when busy. Only stream instructions may replace a stream early. `vec_fixed_owner` checks this at the issue pins. The 14-frame base includes even the longest single-read reduction. The last read schedules a final write six to nine clocks later based on the vector and element widths. Two final reads cannot reserve the same cycle. The 256-bit covers reach a replacement, drain and both short and long reduction returns. |
 | `vec_fp_due` | FP read-ahead registers a clock early that the operand registers will load the next group. Induction shows that this decode equals the position computed from the next state, group and pair of `vec_fp_exec`, for every instruction, stall and reset. All three configurations use VLEN 256 and the default four lanes. They enable general FP read-ahead, including for both BF16 conversions. The dedicated BF16 path requires two lanes and is inactive here. The default tasks enable port sharing, the `unpaired_` tasks disable it and the `bf16_` tasks explicitly disable dedicated BF16 read-ahead. All three configurations check narrowing admission, row bounds and both read address strides. Eight covers per configuration reach a narrowing group crossing and each way into, through and out of the load position. `tests/test_vec_fp_options_mutations.py` plants bugs that this proof, `vec_fp_exclusive` and `vec_int_idle` must reject. All of them run in Vector and floating-point 3. |
 | `vec_fp_mem_overlap` | Composes production `vec_unit`, production two-context `vec_vmu` and production two-owner `vec_fp_contexts` (with the registered conflict verdicts `vec_unit` uses) at VLEN 128 over registers v8..v11 under arbitrary FP execution schedules, line-client backpressure and out-of-order memory replies. The harness retains the ordered empty-VIQ descriptor launch restriction (`count_q == 0 && !cpush_valid_q`), so launched loads always carry zero older queued arithmetic here (nonzero-age early admission under production `span_admit_q` is proved separately in `vec_issue_admission` and `vec_unit_prepare`). Ten assertions prove that every live FP context exports its read and write masks into `vec_unit`'s arithmetic reservations, no `vec_vmu` load writes a register read or written by either live FP context (actual access), no `vec_vmu` store gathers a register written by either live FP context (actual access), write-eligible loads (excluding `vmu_wb_hold` early loads) and live stores stay disjoint from conflicting arithmetic reservations, registered `conflict_q[k]` matches `conflicts(...)` for every live owner, registered `vmu_hazard_q` matches the age-qualified live verdict (`older_load_mask` excluding younger loads plus `vmu_store_mask`, which equals raw VMU occupancy under this harness's empty-VIQ launch restriction) whenever the VIQ is non-empty, `pop_fp_exec` admits only conflict-free FP operations against those older loads and active stores when `vec_fp_contexts` is ready, and FP issues keep `non_grp_*_mask_q` clear so each owner releases independently. Depth-20 BMC (`abc bmc3`, 1,800-second allowance) and 24-frame coverage (300-second allowance) with five covers reaching WAR holds on older and younger FP sources, per-context release of a held load beside a remaining FP context, disjoint load execution beside two live FP contexts, and a third FP blocked by `vmu_hazard_q`. A negative mutation (`tests/test_vec_fp_mem_overlap_mutations.py::test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask`, 1,320-second allowance) drops `eng_rd_mask` and removes `p_fp_masks_in_arith_res`, using the SMT engine to require a counterexample witness on `p_no_vmu_load_write_fp_rw`. `queue_bmc`, `queue_cover` and `queue_cover_release` let a retired span enter the second retired descriptor entry behind a waiting one, as admission allows (the `vec_unit_prepare` admission proofs check that capacity), so older FP work, two queued descriptors and both memory contexts overlap. The ten assertions then cover both entries, and two more check the summaries the head and the off-head read path consume: a store keeps `older_vec_store_busy_q` set from retirement until its write is acknowledged, and a load that has not yet written a watched register keeps an off-head read of that register blocked (`backend_vload_live`, its one-cycle copy or `backend_wr_mask_q`). Seven more covers reach two queued descriptors beside two live FP contexts with the second load naming a live FP register, a load promoted from the second entry and held only by FP sources (tracked per VMU context under `EARLY_LOAD=1`), release of that same promoted load's WAR hold beside a remaining FP context, a store or a load in the second entry behind the other kind for two cycles, a store the memory unit accepted beside its load waiting for the load's write while an FP context is live, and the older-store summary held by a store that only the memory unit's posted-store record still holds. Depth-20 BMC (3,960-second allowance) and 28-frame coverage split across `queue_cover` (the other 11 covers, 900-second allowance) and `queue_cover_release` (`c_q_promoted_war_release` with `skip 17` and all transitions from reset preserved, 360-second allowance). `tests/test_vec_fp_mem_overlap_mutations.py` also plants three second-entry bugs, each with a 360-second allowance, that must fail with a named assertion and a VCD trace: a store in the second entry missing from the older-store summary (`p_q_store_summary`), a load there missing from the off-head pending flag (`p_q_load_summary`), and an arithmetic check of the newest entry instead of the one the memory unit is offered, which lets a waiting load or store launch over live FP registers (`p_reservations_disjoint`). The last runs a second time with that assertion removed, when a memory access must use a register a live FP context has not finished with (`p_no_vmu_load_write_fp_rw` or `p_no_vmu_store_read_fp_wr`). `tests/test_vec_vmu_fwd_mutations.py` plants a load-to-store forwarding exemption granted by dropping the live load's report, which the reservation rule must reject in `queue_bmc` |
 | `vec_vtype_tracker` | A surviving allocation of a vector instruction other than configuration (arithmetic, floating point, cryptographic element groups, a vector-to-scalar move, a load or a store) keeps its predicted vstart clear through delayed architectural reload, including checkpoints saved while vtype is unknown. A later retiring CSR supersedes the prediction; full flush discards it, and partial recovery restores the saved ownership. The tracked vtype follows its rule in every cycle: reset, a full flush and a retiring CSR make it unknown; vsetvli and vsetivli install the vtype of their immediate, compared with the specification's rule (vill for a reserved setting or a SEW above LMUL * 64); vsetvl makes it unknown; any other cycle keeps a known vtype; an unknown vtype reloads the architectural vtype exactly when the last three cycles had no reset and no configuration instruction allocating or in flight, and none is in flight now; and a restore returns the vtype that its checkpoint's allocation produced, for one arbitrary watched checkpoint. Assumes an initial reset, no allocation during reset/recovery/CSR retirement, no checkpoint save during recovery, a checkpoint save only while slot 1 allocates (bundles dispatch whole; the core asserts it), restore only of a checkpoint saved since the last full flush, and no restore during reset, a full flush or an architectural reload. Architectural values and the delayed configuration indication are otherwise free. Bounded to 12 frames, and unbounded by property-directed reachability; covers reach reload with older nonzero architectural vstart, checkpoint restore and later CSR retirement, a legal and a vill immediate configuration, a known vtype held, a register-form configuration reloaded with a different vtype, and a restore that makes the vtype known |
@@ -5195,7 +5196,9 @@ two owners. Induction allows 600 seconds and cover allows 300 seconds.
 - `restart_dispatch` — Check actual local, registered and queued restart faults through the ROB.
 - `fp_leaf_ieee_equiv` — Independent normalized integer, ratio, root bracket and midpoint table checks for all production formats.
 - `vec_opve_head_bounds` — Check OP-VE fast and waited bounds against the saved head, including stalls, flushes and retries.
-- `vec_fixed_mul_div_equiv` — Check byte dot signedness, widening products, division, rounding and sticky saturation through integer writeback.
+- `vec_fixed_mul_div_equiv` checks widening products, packed byte dots, division and remainder through integer writeback and proves the divider service and result.
+- `vec_fixed_packed` checks every fixed-point beat from issue through writeback, signed product assembly, rounding and per-byte saturation.
+- `vec_fixed_owner` checks the queued integer handoff condition at the live executor inputs.
 - `vec_mixed_mac` — Check signed and unsigned widening multiply-accumulate operands, returns and masked writes for vwmaccus.vx and vwmaccsu.vv/vx.
 - `vec_crypto_bypass` — Check dependent crypto issue timing, registered sources, youngest-wins WAW+RAW bypass and architectural byte retirement through drain.
   The two-command induction proves that the queue never acquires a packed dot
@@ -5345,47 +5348,84 @@ a scalar cannot witness the vector form. The six tasks run in Core and
 vector serial 1. Each 180-second limit exceeds 2.2 × 1.10 times the
 longest measured run of 34.272 CPU seconds including the runner.
 
-The four width checks in `vec_fixed_mul_div_equiv` run for 140 frames
-at VLEN 128. Each checks saturating add and subtract, rounding shifts
-and signed fractional multiply. Widths 8, 16 and 32 also check narrowing
-clips, widening multiplies and widening multiply-accumulates. Width 32
-adds all four byte dot products. The opcode selectors span both vector
-and scalar forms, including both forms of function 63 and the reserved
-vector form of 62. Unsigned-by-signed dot takes only a scalar. The
-checkers share arbitrary data, activity and rounding inputs. Widening
-fills two destination registers. Other operations use one element.
-The four width covers retain concrete examples including exceptional
-divides and query the sticky completion flags at frame 139.
+### Integer writeback and packed fixed point
 
-`div_bmc` checks a single active or masked divide or remainder through
-the integer executor for 140 frames. Width, signedness, operation,
-operands and vector or scalar form are symbolic. It checks the extended
-lane inputs at cycle 6, allows any 64-bit answer after any delay from
-2 through 36 clocks, and checks the returned data, registered write
-two cycles later, byte enables and return to idle. A masked instruction
-must issue no lane request and write no bytes.
+`vec_fixed_mul_div_equiv` retains 140 clocks for each executor transaction.
+The 8-, 16- and 32-bit safety tasks select widening multiplies and MACs.
+The 32-bit task also checks the four packed byte dots. Both mixed-sign
+`vwmaccsu` forms and `vwmaccus.vx` are included. Each instance samples
+the source registers, the operand form, a single active bit repeated
+across the mask and one 128-bit accumulator value for both old rows.
+This check cannot distinguish a swap of the two old rows. The separate
+`vec_mixed_mac` checks use independent mask bits and accumulator rows
+for the mixed-sign forms. Check both writes and the byte positions
+through the last frame.
+BTORMC checks the disjunction of the violations at each frame. The four
+concrete cover tasks search all 140 frames starting at reset. They can
+record a witness as soon as it reaches the same persistent completion
+condition. The instruction and inputs are sampled once. Done, sticky
+saturation and the written mask are latched. A full widening write fixes
+the signs of the neighboring products, since the safety check forbids
+writing a byte twice. The examples include minimum signed products,
+exceptional division operands and opposite-signed widening products.
 
-`div_prove` establishes that response window by induction on the uncut
-lane. A request passes through preparation and can also use alignment,
-up to 32 radix-4 steps and sign restoration. The proof checks fast
-exits, powers of two, the alignment preload, each digit against two
-radix-2 restoring steps and the signed or zero-divisor result.
-`div_cover` witnesses all 32 steps for the largest unsigned dividend
-divided by three. The executor and lane checks have no assumptions.
+The `w64_bmc` task checks 64-bit saturating add and subtract, rounding
+shifts and signed fractional multiply from issue through the registered
+write. The high-half product lies in the signed 32-bit product interval.
+The other three partial products remain arbitrary.
 
-For widening and fractional products in this partition a concrete
-multiplier checks the signed partial-product equations. The executor
-checks the operand pins, packing, accumulation, rounding, saturation and
-byte writes using arbitrary partial products. The signed high-half
-product for SEW 64 is bounded by the product of two 32-bit signed
-magnitudes. Dot checks compare the signed byte inputs and use arbitrary
-byte products after checking their equations separately. A widening byte
-index must be unsigned so slots four through seven address the upper
-half of the activity vector. Both production `vec_int_exec.sv` and the
-frozen reference `gold_vec_int_exec.sv` include this one-line
-`int unsigned b` fix, which `vec_fixed_mul_div_equiv` covers directly.
+The `div_bmc` task selects **all four** dividend widths at the common
+64-bit lane with free rounding inputs on every edge. It checks launch,
+argument extension, quotient/remainder selection, return, enabled
+bytes and idle with an arbitrary response word for every latency
+from two through 36 edges. In `div_prove` the
+uncut lane accepts arbitrary traffic including reset while busy. Check
+both magnitudes, early exits, the alignment identity and every radix-4
+digit against two binary restoring steps, then sign, remainder and
+zero-divisor rules. A launch enters preparation, then at most one
+alignment, 32 digit steps and sign restoration precede the response.
+`div_cover` exercises the long path.
 
-These are qualification targets. Collect passing time and peak-memory records before enabling result reuse or parallel workers.
+`vec_fixed_packed` composes three checks at named data interfaces.
+
+1. At VLEN 128, 256 and 512, one-step induction observes the production
+   streaming executor. A saved issue predicts the first register, last
+   beat and every read. Two clocks later the checker compares the operand
+   buses against the returning read ports, the saved low-beat snapshot
+   for upper halves, and the architecturally extended scalar or immediate.
+   The read tags carry independently calculated byte masks and positions.
+   Fixed-point result and saturation inputs to writeback are arbitrary.
+   Every registered write, including its data, destination register, half
+   and saturation pulse, must follow this calendar through idle. Empty
+   intervals, masked beats, any restart, arbitrary resets and back-to-back
+   handoff are included.
+2. `product_bmc` checks every signed multiplier input at stage two and the
+   complete result at stage seven. Partial products are free. For 64 bits,
+   write each input as its unsigned low half plus its signed high half
+   times 2^32. Weight the two cross products by 2^32 and the high product
+   by 2^64. For all product tasks the concrete certificate in
+   `vec_fixed_digits.svh` checks the signed partial multipliers with
+   independent uninitialized inputs on the first edge.
+3. The four width tasks sample arbitrary beat data in arbitrary initial
+   state at each vector length. With the instruction, SEW and rounding
+   mode held as proved by the transaction checker, compare every output
+   and every saturation bit four clocks later. The reference uses extended
+   signed integers, a single arithmetic shift, discarded bits, rounding
+   and a range comparison. Fractional multiply uses the product arriving
+   one edge before this comparison. Signed W-bit products lie between
+   −2^(2W−2) and +2^(2W−2) inclusive. The checker spans the entire interval.
+   These five- and eight-frame windows cover the full dependency of a
+   beat, with fresh surrounding inputs. They can start at any clock.
+
+The streaming executor has no write backpressure. Pair requests and grants
+are free on every clock. `vec_fixed_owner` checks the issue rule through
+the queue and engine for every history since reset within the queue
+capacity checked by `vec_unit`. `vec_int_idle` proves that no old read or
+write tag remains on idle or finishing. The idle induction allows
+arbitrary unrelated byte masks, element write qualification and divider
+readiness. Its covers retain the concrete decisions. Neither check
+requires a gap.
+See [operand independence](operand_independence.md) for the timing scope.
 
 ## Vector and floating-point area checks
 
@@ -5635,58 +5675,59 @@ production configuration or for a four-lane executor at these widths.
 At VLEN 256 and 512 the default executor uses four lanes, while these
 caller checks keep two.
 
-The standalone integer tasks (`int_exec{128,256,512}_prove`) use
-`STREAM_ISSUE=0` and allowances of 1,500, 3,000 and 6,900 seconds.
-`vec_int_exec_lockstep.svh` keeps `dut.u_mask` (`vec_mask_unit`) and the
-slide, gather and compress datapaths concrete. `vec_mask_bit_equiv`
-checks packed mask arithmetic across all SEWs and carries.
-`vec_int_mask_vstart` checks concrete `vstart` and reseed sequences.
-The reduction control check shares the final accumulator value.
+The `u_int_exec` checks (`int_exec{128,256,512}_prove`, `STREAM_ISSUE=0`,
+`vec_int_exec_lockstep.svh`) retain `dut.u_mask` and all slide, gather and
+compress data paths. `vec_mask_bit_equiv` checks standalone packed
+`vec_mask_unit` arithmetic across all SEWs and carries.
+`vec_int_mask_vstart` exercises concrete restart and reseed sequences.
+`vec_int_red_equiv` discharges the shared `u_red.o_acc` reduction cut.
+The integer limits use the larger whole-runner CPU cost for the existing
+and packed schedules, with factors of 1.10 for two workers and 2.2 for
+timeout headroom, rounded up to the next minute. The integer checker compares matching schedules cycle by
+cycle. For packed multiply and fixed point it checks the beat schedule,
+pipeline occupancy and write qualification separately from arithmetic.
+For division the serial executor and the four-lane pool may sample
+different data. Either can finish first. The comparison checks both
+ranges through joint release with abstract divider results, masks and
+nonzero element enables. `vec_fixed_mul_div_equiv` separately checks
+one-element arithmetic and retirement. These checks do not establish
+data equivalence for every lane of a multi-register divide.
 
-Exact cycle equality in the standalone integer check excludes nonempty
-reductions, mask-unit operations, permutes, compression, group products
-and division. Group products (including MACs, dots and widening forms)
-check decode, beat bounds, register addressing, active elements, occupancy,
-progress and absence of false forwarding. They do not compare final
-enabled data. The serial divider and four-lane pool sample ports on
-different cycles and may finish in either order. Checks include the
-index and group ranges, lane occupancy, write address and joint release.
-Results, pool mask, replicated data and nonzero element byte enables are
-symbolic. Arithmetic, byte selection, matching writes and eventual
-completion remain separate obligations. The engine assumes a common
-completion and write stream even for these changed schedules.
+At age two (`SNAP`) the integer checker captures `vs2`, `v0` and old
+`vd` independently from `dut_rdata`. It checks the concrete mask
+pipeline and its carry state for `vmsbf`, `vmsof`, `vmsif`, `viota.m`
+and `vid.v`. The per-element RVV 1.0 reference predicts both missing
+and spurious `o_we`, registered `o_waddr`, shifted `o_wbe`, enabled
+`o_wdata`, beat completion at `o_idle` and strictly earlier completion
+than the frozen executor. CPU dispatch traps `vid.v` with nonzero
+`vstart`. On that direct input the production executor reports index
+`i` and the frozen executor reports `i - vstart`.
+Stage-by-stage checks for `vslide*`, `vrgather*` and `vcompress.vm`
+use independent age-two capture of `v0`, `vs1` and `vs2`, two-stage
+barrel shifter and staging buffer invariants, the same writeback
+checks and strictly earlier completion. The reference independently
+decodes slide direction, one-element slides, scalar and immediate
+gathers and the 16-bit indices of `vrgatherei16.vv` at acceptance.
 
-For mask operations the standalone check captures `vs2`, `v0`, and old `vd` independently from `dut_rdata` at age-2
-`SNAP` and verifies concrete `dut.u_mask` pipeline stages, carry state, exact
-two-way boundary `o_we` (catching both omitted and spurious writes), registered
-`o_waddr`, shifted `o_wbe`, enabled `o_wdata`, beat completion at `o_idle`, and
-strict earlier completion against an independent per-element RVV 1.0 reference
-on `vmsbf`/`vmsof`/`vmsif`/`viota.m`/`vid.v` (noting that on direct-input
-`vid.v` with `vstart > 0`, which CPU dispatch traps, `dut` produces
-architectural indices `i` rather than `gold`'s 0-based `i - vstart`), verifies
-beat-parallel `vslide*`, pipelined `vrgather*`, and pipelined `vcompress.vm`
-stage-by-stage with independent age-2 `v0`/`vs1`/`vs2` capture, two-stage
-barrel-shifter and staging-buffer invariants, exact two-way boundary `o_we`,
-`o_waddr`, `o_wbe`, and enabled `o_wdata` against a per-element reference
-and strict earlier completion. The reference decodes the instruction captured
-on acceptance. It checks slide direction, one-element slides, scalar and
-immediate gathers and the 16-bit index width of `vrgatherei16.vv` independently
-of the executor decoder. It checks integer reduction transaction
-control, addressing, byte enables and destination tags.
-`vec_int_red_equiv` [`{gold,dut}{128,256,512}_prove` and
-`v{128,256,512}_cover`, 600-second allowance, `vec_int_red_equiv_formal.sv`]
+For integer reductions the checker verifies control, addressing,
+byte enables, destination tags and local `vec_red_unit` arithmetic.
+`vec_int_red_equiv` (`{gold,dut}{128,256,512}_prove` and
+`v{128,256,512}_cover`, 600 seconds, `vec_int_red_equiv_formal.sv`)
 keeps `gold.u_red`, `dut.u_red`, `gold.o_wdata`, and `dut.o_wdata` completely
 concrete and uncut over the same legal integer reduction input domain and a
-common immutable architectural VRF snapshot indexed by 2-cycle registered
-`o_raddr`, independently tracks the seed, active elements, per-stage tree
-reductions, selected early-exit stage, running accumulator, and truncated
-result through both pipelines, verifies `mask0_q` and `VLEN=512` saved high-half
-`regs_q[0]` integrity under noise injection, proves universal width-widening
-lemmas and associative combination over the identical active elements, and
-relates uncut registered `o_wdata` / `u_red.o_acc` and enabled destination
-bytes directly to that independent RVV 1.0 reference at actual return.
-
-The other shared engine boundaries are `u_crypto_exec` (`crypto_exec{128,256,512}_prove`,
+common architectural VRF snapshot indexed by the two-cycle registered
+`o_raddr`. The VLEN 512 DUT induction admits arbitrary source data at
+each return. It checks the register address, beat number and half
+independently, saves the even response in the reference, checks the
+whole saved register and takes its upper half on the odd beat with
+unrelated data on the live port. This includes responses from any fixed
+snapshot. The joint covers retain the common snapshot.
+Both sides independently track the seed, mask, active elements, tree
+stages, early exit, accumulator and truncation. The checks include
+width extension and associativity over identical active elements, mask
+retention under noise, and comparison of `u_red.o_acc`, `o_wdata` and
+enabled bytes against the RVV 1.0 reference at return.
+The other executor checks cover `u_crypto_exec` (`crypto_exec{128,256,512}_prove`,
 600-second allowance, `vec_crypto_exec_lockstep.svh`, discharging `u_aes` /
 `g_aes_hi.u_aes_hi`, `u_ghash` / `g_ghash_hi.u_ghash_hi`, and `u_sha` via
 `vec_aes_group_equiv`, `vec_ghash_karatsuba_equiv`, and
@@ -5707,8 +5748,8 @@ independent unconstrained inputs on gold and DUT. Production instantiates
 two-lane option at all three widths. Four-lane execution has separate
 [FP checks](#local-fp-lane-checks). The `vec_crypto_bypass` proof
 covers streamed crypto pairs through the production queue, and
-`vec_int_exec`'s `STREAM_ISSUE=1` streaming mode is outside this formal
-equivalence scope.
+the separate `vec_fixed_packed` induction checks the `STREAM_ISSUE=1`
+fixed-point transaction boundary.
 
 The 164-frame lane covers use concrete arithmetic. One program fills
 the widening slots, resets, exercises signaling NaNs and wide B,
@@ -5763,7 +5804,7 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_fp_estimate_multi_equiv` — Four-stage pipelined vec_fp_estimate_multi IEEE-754/RVV equivalence, o_fmt pipeline and ready contract.
 - `vec_int_lane_opt_equiv` — All three integer lane output ports after fill, including default rotate and narrow packing.
 - `vec_mask_bit_equiv` — Scalar `vec_mask_bit` versus SEW64 `vec_mask_unit`, plus full 64-bit packed `vec_mask_unit` across `SEW8/16/32/64`, all five mask operations, reseeds, and multi-beat carries against a per-element RVV 1.0 reference.
-- `vec_int_red_equiv` — Concrete wide integer reduction equivalence versus gold over a common VRF snapshot, including early exit and VLEN 512 halves.
+- `vec_int_red_equiv` — Wide integer reduction equivalence for every VRF snapshot, including early exit and VLEN 512 halves with arbitrary source returns.
 - `vec_aes_group_equiv` — AES substitution, schedule, column transforms and two-stage ownership for every round encoding.
 - `vec_ghash_karatsuba_equiv` — Full carry-less products, Karatsuba before folding and both four- and five-stage return streams.
 - `vec_sha2_dual32_equiv` — Dual-128b packed SHA-256 carry-cut arithmetic and SHA-512 equivalence across both input-register modes.

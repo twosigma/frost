@@ -273,7 +273,8 @@ module vec_int_slot_formal #(
       if (cur_q.valid) h_no_final : assert (dut.final_read_q == '0);
       h_valid :
       assert (dut.gm_read_q == {live[1], live[0]} && dut.red_read_q == '0 &&
-                        dut.gm_valid_q == live[8:2] && dut.red_last_sr_q == '0);
+                        dut.gm_valid_q == live[8:2] && dut.red_last_sr_q == '0 &&
+                        dut.fx_pipe_q == '0 && !dut.fx_valid_q);
       for (int k = 0; k < 9; k++) begin
         if (dut.state == 5'd25)
           assert (dut.final_read_q[k] == (live[k] && (live & ((10'd1 << k) - 10'd1)) == '0));

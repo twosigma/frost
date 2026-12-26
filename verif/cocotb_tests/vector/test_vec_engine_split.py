@@ -1052,7 +1052,7 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
     ]
     await run_stream(seq_swap_ac, "vmadd_vnmsub_non_bypass")
 
-    # 5. Interleaved red->mul non-poisoning and serial lane-0 vsmul non-poisoning
+    # 5. Neither a reduction nor a packed vsmul may enter the MAC bypass ring.
     seq_poison = [
         (enc_opm(0x25, 2, 32, 0, epr32, 1, 8, 16, 24), 0, True),
         # Reduction writes v8 after idle, then vmacc streams immediately on v9 then v8

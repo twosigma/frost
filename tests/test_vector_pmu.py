@@ -66,6 +66,8 @@ def test_matrix_geometry(vlen: int, lanes: int) -> None:
         assert case.beats == case.groups * vlen // (lanes * case.width)
     assert table["vfcvt_fx_e32_m8"].beats == 32 * sectors_per_reg
     assert table["vfdiv_e64"].beats == 8 * sectors_per_reg
+    for name in ("sat_e8", "sat_e16", "sat_e32", "sat_e64", "clip_e16", "frac_e16"):
+        assert table[name].beats == sectors_per_reg
     assert table["mask_half_e8"].divisor == 2
     assert table["mask_logic"].beats == vlen // 64
     assert (

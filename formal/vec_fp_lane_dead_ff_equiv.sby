@@ -108,10 +108,10 @@ engine512_prove: timeout 1320
 engine128_cover: timeout 2400
 engine256_cover: timeout 2400
 # Each limit covers 2.2 times the completed duration with a 1.10
-# contention factor for two workers, rounded up to five minutes.
-int_exec128_prove: timeout 1500
-int_exec256_prove: timeout 3000
-int_exec512_prove: timeout 6900
+# contention factor for two workers, rounded up to the next minute.
+int_exec128_prove: timeout 1320
+int_exec256_prove: timeout 2880
+int_exec512_prove: timeout 7380
 t600: timeout 600
 engine512_cover: timeout 2760
 
@@ -335,6 +335,7 @@ engine_prove: connect -nomap -set g_integration.g_engine.dut.e0_gmask_full g_int
 engine_prove: connect -nomap -set g_integration.g_engine.gold.mres_q g_integration.g_engine.g_contracts.mres_gold
 engine_prove: connect -nomap -set g_integration.g_engine.dut.mres_q g_integration.g_engine.g_contracts.mres_dut
 # Standalone integer control and data checks (see vec_int_exec_lockstep.svh).
+int_exec_prove: cutpoint w:g_integration.g_int_exec.dut.fx_result w:g_integration.g_int_exec.dut.fx_sat
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul_gold[63:0]
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_mul.o_wide g_integration.g_int_exec.g_contracts.int_mul_gold[191:64]
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_mul.o_result g_integration.g_int_exec.g_contracts.int_mul_dut[63:0]
@@ -350,8 +351,6 @@ int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_red.o_acc g_
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_red.o_acc g_integration.g_int_exec.g_contracts.int_red_dut
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_fixed.o_result g_integration.g_int_exec.g_contracts.int_fix_gold[63:0]
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_fixed.o_sat g_integration.g_int_exec.g_contracts.int_fix_gold[64]
-int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_fixed.o_result g_integration.g_int_exec.g_contracts.int_fix_dut[63:0]
-int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_fixed.o_sat g_integration.g_int_exec.g_contracts.int_fix_dut[64]
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.u_div.o_result g_integration.g_int_exec.g_contracts.int_div_gold
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.u_div.o_result g_integration.g_int_exec.g_contracts.int_div_dut
 int_exec_prove: connect -nomap -set \g_integration.g_int_exec.dut.gen_div[1].u_div.o_result g_integration.g_int_exec.g_contracts.int_div1_dut
@@ -362,12 +361,6 @@ int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.div_grp_mask g_
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.div_wb_elem_be g_integration.g_int_exec.g_contracts.int_div_wbbe_dut
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.ml_merged g_integration.g_int_exec.g_contracts.int_ml_merged_gold
 int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.ml_merged g_integration.g_int_exec.g_contracts.int_ml_merged_dut
-int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.abyte g_integration.g_int_exec.g_contracts.int_abyte_gold
-int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.abyte g_integration.g_int_exec.g_contracts.int_abyte_dut
-int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.bbyte g_integration.g_int_exec.g_contracts.int_bbyte_gold
-int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.bbyte g_integration.g_int_exec.g_contracts.int_bbyte_dut
-int_exec_prove: connect -nomap -set g_integration.g_int_exec.gold.dbyte g_integration.g_int_exec.g_contracts.int_dbyte_gold
-int_exec_prove: connect -nomap -set g_integration.g_int_exec.dut.dbyte g_integration.g_int_exec.g_contracts.int_dbyte_dut
 # Standalone u_crypto_exec equivalence obligations (see vec_crypto_exec_lockstep.svh).
 crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.group_data g_integration.g_crypto_exec.g_contracts.cr_grp_gold
 crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.dut.group_data g_integration.g_crypto_exec.g_contracts.cr_grp_dut
@@ -427,6 +420,10 @@ eng_l8: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[7].u_lane.o_m
 eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[7].u_lane.o_result g_integration.g_engine.g_contracts.gl_dut[791:728]
 eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[7].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_dut[823:792]
 eng_l8: connect -nomap -set \g_integration.g_engine.dut.gen_lanes[7].u_lane.o_mask g_integration.g_engine.g_contracts.gl_dut[831:824]
+# The combinational payload cuts disconnect large, unobserved cones.
+# Prune these before memory expansion. No state or undefined bit is fixed.
+int_exec_prove: setattr -unset keep
+int_exec_prove: opt_clean -purge
 ~directed: prep -top vec_fp_lane_dead_ff_equiv_formal -flatten
 caller_example: prep -top vec_fp_exec_cover -flatten
 engine_example: prep -top vec_fp_engine_cover -flatten
@@ -441,9 +438,11 @@ caller_prove: delete c:* t:$check %ci* %d
 caller_prove: opt_clean -purge
 exec_prove: memory_map -keepdc
 exec_prove: setattr -unset keep
-exec_prove: delete c:* t:$check %ci* %d
+engine_prove: delete c:* t:$check %ci* %d
+crypto_exec_prove: delete c:* t:$check %ci* %d
 exec_prove: opt -fast -keepdc -purge
-exec_prove: delete c:* t:$check %ci* %d
+engine_prove: delete c:* t:$check %ci* %d
+crypto_exec_prove: delete c:* t:$check %ci* %d
 exec_prove: opt_clean -purge
 directed: memory_map -keepdc
 directed: opt_clean

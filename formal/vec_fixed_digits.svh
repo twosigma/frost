@@ -35,20 +35,21 @@ vec_mul_lane certificate (
     .o_result(),
     .o_wide()
 );
-always @(posedge clk) begin
-  for (int k = 0; k < 4; k++)
-  assert (certificate.m_comb[k] == $signed(certificate.sa_ax[k]) * $signed(certificate.sa_ay[k]));
-  for (int k = 0; k < 8; k++)
-  assert (certificate.p8_comb[16*k+:16] == 16'($signed(
-      certificate.sa_a8x[k]
-  ) * $signed(
-      certificate.sa_a8y[k]
-  )));
-end
+always @(posedge clk)
+  if (rst) begin
+    for (int k = 0; k < 4; k++)
+    assert (certificate.m_comb[k] == $signed(certificate.sa_ax[k]) * $signed(certificate.sa_ay[k]));
+    for (int k = 0; k < 8; k++)
+    assert (certificate.p8_comb[16*k+:16] == 16'($signed(
+        certificate.sa_a8x[k]
+    ) * $signed(
+        certificate.sa_a8y[k]
+    )));
+  end
 // Each p8 output above is the low 16 bits of a 9x9 signed product.
 // One arbitrary pair on the first edge suffices to check all combinations
 // of signed and unsigned bytes, including the reversed mixed-sign product.
-if (DOT_PARTIALS) begin : g_byte_lemma
+if (PRODUCTS && W == 32) begin : g_byte_lemma
   wire signed [8:0] x = certificate.sa_a8x[0];
   wire signed [8:0] y = certificate.sa_a8y[0];
   wire [15:0] p = certificate.p8_comb[15:0];
@@ -78,10 +79,8 @@ always_comb begin
   if (dot || W == 8) begin
     beat = `MUL.p8_comb;
   end else if (W == 64) begin
-    logic signed [127:0] cross_a, cross_b;
-    cross_a = $signed(quad[2]);
-    cross_b = $signed(quad[3]);
-    beat = {quad[1][63:0], quad[0][63:0]} + ((cross_a + cross_b) << 32);
+    beat = {64'b0, quad[0][63:0]} + (128'($signed(quad[1])) << 64) +
+        (128'($signed(quad[2])) << 32) + (128'($signed(quad[3])) << 32);
   end else begin
     for (int k = 0; k < 64 / W; k++) beat[2*W*k+:2*W] = (2 * W)'(quad[k]);
   end
@@ -93,7 +92,7 @@ always @(posedge clk) begin
     if (wide) second <= 1;
     if (second) products[255:128] <= beat;
     else products[127:0] <= beat;
-    if (dot && DOT_PARTIALS) begin
+    if (dot) begin
       for (int j = 0; j < 4; j++) begin
         assert ($signed(`MUL.sa_a8x[j]) == ext(a >> (8 * j), 8, f == 42 || f == 44));
         assert ($signed(`MUL.sa_a8y[j]) == ext(b >> (8 * j), 8, f == 44 || f == 46));
@@ -122,21 +121,13 @@ always @(posedge clk) begin
 end
 `undef MUL
 
-// Only covers and directed mutation replays use the concrete divider
-// here. Share the step checks with the induction on the uncut lane.
 `define DIV dut.u_div
+wire signed [128:0] dividend = ext(a, W, f[0]);
+wire signed [128:0] divisor = ext(b, W, f[0]);
+wire [63:0] num = dividend < 0 ? -dividend : dividend;
+wire [63:0] den = divisor < 0 ? -divisor : divisor;
 logic [63:0] quo_mag, rem_mag;
-if (!PARTITION) begin : g_replay
-  wire signed [128:0] dividend = ext(a, W, f[0]);
-  wire signed [128:0] divisor = ext(b, W, f[0]);
-  wire [63:0] num = dividend < 0 ? -dividend : dividend;
-  wire [63:0] den = divisor < 0 ? -divisor : divisor;
+if (!PRODUCTS) begin : g_replay
   `include "vec_fixed_div_steps.svh"
-  always @(posedge clk)
-    if (!rst && `DIV.i_valid) begin
-      assert (divop && !`DIV.busy_q && left == 0);
-      assert (`DIV.i_signed == f[0] && `DIV.i_rem == f[1]);
-      assert (`DIV.i_a == dividend[63:0] && `DIV.i_b == divisor[63:0]);
-    end
 end
 `undef DIV

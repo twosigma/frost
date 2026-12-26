@@ -1,0 +1,5 @@
+{
+  "local-vector-packed-cpu": {
+    "description": "CPU seconds of the whole registered runner and descendants in frost. Memory retains the largest measured cgroup peak, including a shared upper bound for concurrent tests."
+  }
+}

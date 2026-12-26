@@ -2275,6 +2275,14 @@ Widening multiply uses one source lane at VLEN 128 or two at VLEN 256 and 512.
 Multiply-accumulates can forward active destination bytes over ten clocks. The
 multiply stream bounds register groups and high beats using `vstart` and `vl`.
 
+Averaging, saturation, scaling shifts, narrowing clips and fractional
+multiply process one 128-bit destination beat at VLEN 128 or one 256-bit
+beat at VLEN 256 and 512. Each enabled byte contributes to writeback
+and only enabled elements can set saturation. The fixed-point path
+drains before the next instruction can use the executor. Fractional
+multiply reuses the packed multiply lanes. Carry, borrow, extension and
+scalar insert use the element path.
+
 Integer and widening-sum reductions use a pipelined tree with two 64-bit lanes
 at VLEN 128 or four at VLEN 256 and 512. Packed mask logical forms from
 `vmand.mm` through `vmxnor.mm` and their aliases (`vmmv`, `vmclr`, `vmset`,
@@ -2293,12 +2301,11 @@ Slides and scalar gathers produce one destination register per clock once
 their pipelines are full. Vector-indexed gathers and `vcompress.vm` process
 one element per clock. Vector-indexed gathers can reuse a source snapshot for
 LMUL up to one. Compress visits every source element in range and packs the
-selected ones. Divide and remainder use four divider lanes. Carry, borrow,
-extension and fixed-point operations run one element at a time.
-`vec_fixed_lane` separates arithmetic, shifts, rounding and saturation into
-registered stages; `vec_div_lane` runs radix-4 restoring division with
-leading-zero quotient-length skipping. Fast paths take two cycles, powers of
-two take three and the remaining cases take 5 to 36.
+selected ones. Divide and remainder use four divider lanes.
+`vec_fixed_lane` serves the reference executor in formal comparisons and
+has its own arithmetic tests. `vec_div_lane` uses radix-4 restoring division
+with leading-zero quotient-length skipping. Fast paths take two cycles,
+powers of two take three and the remaining cases take 5 to 36.
 
 `vec_fp_exec` snapshots operand registers and streams independent elements
 through two full `vec_fp_lane` instances. With `VECTOR_FP_LANES=4` at

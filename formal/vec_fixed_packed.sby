@@ -1,0 +1,95 @@
+[tasks]
+v128_prove stream
+v256_prove stream
+v512_prove stream
+product_bmc
+w8_bmc arithmetic
+w16_bmc arithmetic
+w32_bmc arithmetic
+w64_bmc arithmetic
+
+[options]
+~stream: mode bmc
+stream: mode prove
+stream: depth 1
+arithmetic: depth 5
+product_bmc: depth 8
+timeout 600
+vcd_sim on
+
+[engines]
+~stream: btor btormc
+stream: smtbmc --nopresat boolector -- --noincr
+
+[script]
+v128_prove: read_slang --single-unit --top vec_fixed_stream_formal -GVLEN=128 -DSYNTHESIS --blackboxed-module vec_div_lane --blackboxed-module vec_mask_bit --blackboxed-module vec_mask_unit --blackboxed-module vec_red_unit riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_stream_formal.sv
+v256_prove: read_slang --single-unit --top vec_fixed_stream_formal -GVLEN=256 -DSYNTHESIS --blackboxed-module vec_div_lane --blackboxed-module vec_mask_bit --blackboxed-module vec_mask_unit --blackboxed-module vec_red_unit riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_stream_formal.sv
+v512_prove: read_slang --single-unit --top vec_fixed_stream_formal -GVLEN=512 -DSYNTHESIS --blackboxed-module vec_div_lane --blackboxed-module vec_mask_bit --blackboxed-module vec_mask_unit --blackboxed-module vec_red_unit riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_stream_formal.sv
+stream: hierarchy -top vec_fixed_stream_formal
+product_bmc: read_slang --single-unit --top vec_fixed_product_formal -DSYNTHESIS riscv_pkg.sv vec_pkg.sv vec_mul_lane.sv vec_fixed_product_formal.sv
+product_bmc: hierarchy -top vec_fixed_product_formal
+w8_bmc: read_slang --single-unit --top vec_fixed_packed_formal -GW=8 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_packed_formal.sv
+w16_bmc: read_slang --single-unit --top vec_fixed_packed_formal -GW=16 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_packed_formal.sv
+w32_bmc: read_slang --single-unit --top vec_fixed_packed_formal -GW=32 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_packed_formal.sv
+w64_bmc: read_slang --single-unit --top vec_fixed_packed_formal -GW=64 -DSYNTHESIS riscv_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_fixed_packed_formal.sv
+arithmetic: hierarchy -top vec_fixed_packed_formal
+script free_undefined.ys
+stream: cutpoint -blackbox
+# Leave multiplier pins visible. Product formation and fixed arithmetic
+# are independent checks. All return buses can vary on every edge.
+stream: cutpoint w:dut.*u_mul.o_wide w:dut.*u_mul.o_result w:dut.fx_result w:dut.fx_sat
+stream: cutpoint w:dut.perm_wdata_d w:dut.perm_wbe_d w:dut.perm_waddr_d w:dut.gm_wdata_next w:dut.ml_merged w:dut.fixed_result w:dut.div_result
+product_bmc: select -assert-count 2 w:dut.m_comb w:dut.p8_comb
+product_bmc: cutpoint w:dut.m_comb w:dut.p8_comb
+# Transaction checks drive these boundaries in the opposite direction.
+# Keep every operand free and hold the instruction, width and mode.
+arithmetic: connect -nomap -set \g_vlen[0].dut.insn_q word
+arithmetic: connect -nomap -set \g_vlen[0].dut.sew_q size
+arithmetic: connect -nomap -set \g_vlen[0].dut.rm_q rm
+arithmetic: connect -nomap -set \g_vlen[0].dut.fx_src source[255:0]
+arithmetic: connect -nomap -set \g_vlen[0].dut.beat_a left[127:0]
+arithmetic: connect -nomap -set \g_vlen[0].dut.beat_b right[127:0]
+arithmetic: connect -nomap -set \g_vlen[0].dut.fx_products products[255:0]
+arithmetic: connect -nomap -set \g_vlen[1].dut.insn_q word
+arithmetic: connect -nomap -set \g_vlen[1].dut.sew_q size
+arithmetic: connect -nomap -set \g_vlen[1].dut.rm_q rm
+arithmetic: connect -nomap -set \g_vlen[1].dut.fx_src source[511:0]
+arithmetic: connect -nomap -set \g_vlen[1].dut.beat_a left[255:0]
+arithmetic: connect -nomap -set \g_vlen[1].dut.beat_b right[255:0]
+arithmetic: connect -nomap -set \g_vlen[1].dut.fx_products products[511:0]
+arithmetic: connect -nomap -set \g_vlen[2].dut.insn_q word
+arithmetic: connect -nomap -set \g_vlen[2].dut.sew_q size
+arithmetic: connect -nomap -set \g_vlen[2].dut.rm_q rm
+arithmetic: connect -nomap -set \g_vlen[2].dut.fx_src source[511:0]
+arithmetic: connect -nomap -set \g_vlen[2].dut.beat_a left[255:0]
+arithmetic: connect -nomap -set \g_vlen[2].dut.beat_b right[255:0]
+arithmetic: connect -nomap -set \g_vlen[2].dut.fx_products products[511:0]
+setattr -unset keep
+opt_clean -purge
+product_bmc: prep -top vec_fixed_product_formal -flatten
+stream: prep -top vec_fixed_stream_formal -flatten
+arithmetic: prep -top vec_fixed_packed_formal -flatten
+memory_map -keepdc
+opt -fast -keepdc -purge
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-count 0 t:$check r:FLAVOR=assume %i
+select -assert-count 0 t:$check r:FLAVOR=cover %i
+
+[files]
+vec_stream_form.svh
+vec_fixed_stream_formal.sv
+vec_fixed_product_formal.sv
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_int_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mul_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_red_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_bit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv
+vec_fixed_packed_formal.sv
+free_undefined.ys

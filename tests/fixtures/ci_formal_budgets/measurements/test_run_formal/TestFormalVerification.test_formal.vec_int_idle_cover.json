@@ -1,26 +1,31 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_int_idle_cover]": {
-    "memory_peak_bytes": 428146688,
+    "memory_peak_bytes": 499826688,
+    "memory_source": "local-vector-packed-fixed",
     "observations": [
       {
         "seconds": 7.16,
         "source": "local-vec-fp-options"
       },
       {
-        "seconds": 49.223,
-        "source": "local-vec-int-reduction-drain",
         "memory_peak_bytes": 360992768,
-        "memory_source": "local-vec-int-reduction-drain"
+        "memory_source": "local-vec-int-reduction-drain",
+        "seconds": 49.223,
+        "source": "local-vec-int-reduction-drain"
       },
       {
-        "seconds": 49.399,
-        "source": "local-vec-options-duration",
         "memory_peak_bytes": 428146688,
-        "memory_source": "local-vec-options-duration"
+        "memory_source": "local-vec-options-duration",
+        "seconds": 49.399,
+        "source": "local-vec-options-duration"
+      },
+      {
+        "memory_peak_bytes": 335900672,
+        "seconds": 7.16,
+        "source": "local-vec-fp-options"
       }
     ],
-    "memory_source": "local-vec-options-duration",
-    "seconds": 49.399,
-    "source": "local-vec-options-duration"
+    "seconds": 60.863,
+    "source": "local-vector-packed-fixed"
   }
 }

@@ -520,6 +520,30 @@ atomically into a `tail_wr_q` reservation slot through its final write
 SHA-512). Other crypto instructions keep their source and destination
 reservations until the engine is idle.
 
+## Integer fixed point
+
+After setup, the executor reads one destination beat each cycle for
+saturating add/subtract, averaging add/subtract, scaling shifts, narrowing
+clips and fractional multiply. Each beat holds 128 bits at VLEN 128 and
+256 bits at VLEN 256 or 512. At VLEN 512 the two beats write disjoint halves
+of a register. The executor retains the instruction until the last result
+drains. Fixed-point instructions do not use the early stream handoff.
+
+For `vnclip[u]`, ports 0 and 2 read adjacent wide source registers at
+VLEN 128 and 256. At VLEN 512 port 0 supplies a whole wide register per
+beat. Ascending reads consume each source before a low-part overlapping
+destination can overwrite it. Shift stages preserve the guard bit and
+accumulate discarded low bits for all four `vxrm` modes. `vsmul` reuses the
+packed multiply lanes and bypasses the MAC forwarding ring. Only enabled
+bytes contribute to the saturation pulse, so prestart, masked and tail
+elements retain their old values and cannot set `vxsat`. The integer PMU
+counts a beat with any active element. Carry, borrow and extension step
+through individual elements.
+
+The `vec_fixed_bench` application checks results and saturation with a
+scalar reference and reports cycles for each operation and element width.
+It also measures ordinary multiply, reduction and slide controls.
+
 ## Integer multiply and reduction
 
 `vec_int_exec` sends up to four 64-bit multiply lanes (`128` bits/beat at VLEN

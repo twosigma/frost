@@ -1,26 +1,50 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_int512_prove]": {
-    "seconds": 305.614,
-    "source": "local-zvkt-integer",
     "memory_peak_bytes": 1519765914,
     "memory_source": "ci-50661477473",
-    "previous_measurements": [
-      {
-        "seconds": 12,
-        "source": "recorded-local"
-      }
-    ],
     "observations": [
       {
         "seconds": 17.0,
         "source": "local-vector-merged"
       },
       {
-        "seconds": 305.614,
-        "source": "local-zvkt-integer",
         "memory_peak_bytes": 1176178688,
-        "memory_source": "local-zvkt-integer"
+        "memory_source": "local-zvkt-integer",
+        "seconds": 305.614,
+        "source": "local-zvkt-integer"
+      },
+      {
+        "memory_peak_bytes": 1519765914,
+        "memory_source": "ci-50661477473",
+        "previous_measurements": [
+          {
+            "seconds": 12,
+            "source": "recorded-local"
+          }
+        ],
+        "seconds": 305.614,
+        "source": "local-zvkt-integer"
+      },
+      {
+        "memory_peak_bytes": 883077120,
+        "memory_source": "local-vector-packed-fixed",
+        "seconds": 58.409,
+        "source": "local-vector-packed-fixed"
+      },
+      {
+        "memory_peak_bytes": 1519765914,
+        "memory_source": "ci-50661477473",
+        "previous_measurements": [
+          {
+            "seconds": 12,
+            "source": "recorded-local"
+          }
+        ],
+        "seconds": 17.0,
+        "source": "local-vector-merged"
       }
-    ]
+    ],
+    "seconds": 58.409,
+    "source": "local-vector-packed-fixed"
   }
 }
