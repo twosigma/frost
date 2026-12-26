@@ -944,7 +944,7 @@ def test_vcu118_image_handoff_binds_dfe(
         cpu_clock_hz=fpga_build.VCU118_SCALAR_CLOCK_FREQ,
         misaligned_hw=True,
         ddr_capacity_log2_bytes=31,
-        fp_switches=fpga_build.FP_SWITCHES,
+        fp_switches=fpga_build.selected_fp_switches({}, vector=False, vlen=0),
         gty_rx_eq="DFE",
     )
     _qualify_chain(work, "vcu118", "route", final=True)

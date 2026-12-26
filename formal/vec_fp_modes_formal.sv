@@ -157,7 +157,7 @@ module vec_fp_modes_formal (
                (i_sew == 2 && i_insn[14:12] == 1 && i_insn[31:26] == 6'h12 && i_insn[19:15] == 3) ||
                (i_sew == 1 && i_insn[14:12] == 5 && i_insn[31:26] == 6'h38)));
     if (past_valid && !i_rst) begin
-      p_one_mode : assert ($onehot0({x.dot_pair_q, x.roll_q, x.bf_roll_q}));
+      p_one_mode : assert ($onehot0({x.dot_pair_q, x.roll_q, x.bf_roll_q, x.sum_q}));
       p_pair_form : assert (!x.dot_pair_q || !bf16);
       p_roll_form : assert (!x.roll_q || (x.roll_shape && !bf16));
       p_bf_roll_form : assert (!x.bf_roll_q || bf16);
@@ -172,7 +172,7 @@ module vec_fp_modes_formal (
       p_phase :
       assert (x.pre_q == (x.state == 1) && x.pre2_q == (x.state == 2) &&
                         x.snap_q == (x.state == 3) && x.extract_q == (x.state == 8) &&
-                        x.issue_q == (x.state == Stream));
+                        x.issue_q == (x.state == Stream && !x.sum_q));
       c_pair : cover (x.dot_pair_q && x.state == Stream);
       c_roll : cover (x.roll_q && x.request_next);
       c_bf_roll : cover (x.bf_roll_q && x.bf_roll_request);

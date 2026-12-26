@@ -7395,13 +7395,15 @@ module cpu_ooo #(
   // These options have hardware only in a 256-bit vector unit. Any other core
   // would leave them out silently, so reject the request.
   localparam bit VectorFpOptions = VECTOR && VLEN == 256;
-  if (VEC_FP_ROLLING && !VectorFpOptions) begin : gen_bad_fp_rolling
+  if (VEC_FP_ROLLING && vec_pkg::FpRollingExplicit && !VectorFpOptions) begin : gen_bad_fp_rolling
     $fatal(1, "FROST_VEC_FP_ROLLING=1 requires the vector unit at VLEN 256");
   end
-  if (VEC_DOT_FP_PAIR && !(VectorFpOptions && riscv_pkg::VectorDot4)) begin : gen_bad_dot_fp_pair
+  if (VEC_DOT_FP_PAIR && vec_pkg::DotFpPairExplicit &&
+      !(VectorFpOptions && riscv_pkg::VectorDot4)) begin : gen_bad_dot_fp_pair
     $fatal(1, "FROST_DOT_FP_PAIR=1 requires packed dots and the vector unit at VLEN 256");
   end
-  if (riscv_pkg::VectorBf16Rolling && !VectorFpOptions) begin : gen_bad_bf16_rolling
+  if (riscv_pkg::VectorBf16Rolling && riscv_pkg::VectorBf16RollingExplicit &&
+      !VectorFpOptions) begin : gen_bad_bf16_rolling
     $fatal(1, "FROST_VECTOR_BF16_ROLLING=1 requires the vector unit at VLEN 256");
   end
   if (riscv_pkg::ZvvmState && !VECTOR) begin : gen_bad_zvvm_vector
@@ -7506,7 +7508,7 @@ module cpu_ooo #(
     assign vec_vtype_valid = vec_tracker_valid && vec_arith_ready;
     vec_unit #(
         .FP_ROLLING    (VECTOR && VLEN == 256 && VEC_FP_ROLLING),
-        .DOT_FP_PAIR   (VECTOR && VLEN == 256 && VEC_DOT_FP_PAIR),
+        .DOT_FP_PAIR   (VECTOR && VLEN == 256 && riscv_pkg::VectorDot4 && VEC_DOT_FP_PAIR),
         .VLEN          (VLEN),
         .CACHED_TIER_EN(CACHED_TIER_EN)
     ) u_vec_unit (

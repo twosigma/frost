@@ -34,7 +34,7 @@
   },
   "device_tree": {
     "source": "linux/buildroot-external/board/frost/frost_boot_image.py",
-    "isa": "rv64imafdcv_zfa_zfbfmin_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs_zcb_zcmop_zkt_zvbb_zvbc_zvdot4a8i_zve32f_zve32x_zve64d_zve64f_zve64x_zvfbfmin_zvfbfwma_zvfh_zvfhmin_zvkb_zvkg_zvkn_zvknc_zvkned_zvkng_zvknha_zvknhb_zvkt_zvqdotq_zvl32b_zvl64b_zvl128b_zvl256b_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc",
+    "isa": "rv64imafdcv_zfa_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs_zcb_zcmop_zkt_zvbb_zvbc_zvdot4a8i_zve32f_zve32x_zve64d_zve64f_zve64x_zvfh_zvfhmin_zvkb_zvkg_zvkn_zvknc_zvkned_zvkng_zvknha_zvknhb_zvkt_zvqdotq_zvl32b_zvl64b_zvl128b_zvl256b_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc",
     "isa_extensions": [
       "i",
       "m",
@@ -44,7 +44,6 @@
       "c",
       "v",
       "zfa",
-      "zfbfmin",
       "zfh",
       "zfhmin",
       "zic64b",
@@ -83,8 +82,6 @@
       "zve64d",
       "zve64f",
       "zve64x",
-      "zvfbfmin",
-      "zvfbfwma",
       "zvfh",
       "zvfhmin",
       "zvkb",
@@ -3092,10 +3089,8 @@
         ]
       },
       "advertisement": {
-        "isa_tokens": [
-          "zfbfmin"
-        ],
-        "discovery": "riscv,isa and riscv,isa-extensions"
+        "isa_tokens": [],
+        "discovery": "Withheld for the default rolling BF16 profile."
       },
       "sail": {
         "path": "extensions.Zfbfmin.supported",
@@ -3131,10 +3126,8 @@
         ]
       },
       "advertisement": {
-        "isa_tokens": [
-          "zvfbfmin"
-        ],
-        "discovery": "riscv,isa and riscv,isa-extensions"
+        "isa_tokens": [],
+        "discovery": "Withheld for the default rolling BF16 profile."
       },
       "sail": {
         "path": "extensions.Zvfbfmin.supported",
@@ -3170,10 +3163,8 @@
         ]
       },
       "advertisement": {
-        "isa_tokens": [
-          "zvfbfwma"
-        ],
-        "discovery": "riscv,isa and riscv,isa-extensions"
+        "isa_tokens": [],
+        "discovery": "Withheld for the default rolling BF16 profile."
       },
       "sail": {
         "path": "extensions.Zvfbfwma.supported",

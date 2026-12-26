@@ -70,17 +70,17 @@ The reduction finishes its owner with that write and supplies its
 complete accumulated flags at the same edge. The context releases only after
 the write drains, and keeps its final exception pulse visible before idle.
 
-The numeric build option `FROST_VEC_SUM_UNIT` defaults to `0`, which gives the
-exclusive sums described above. Set it to `1` to run FP32 and FP64 sums,
-widening ones included, in `vec_fp_sum` beside the lanes. This needs two
-lanes. The unit then supplies the operands of `vec_ordered_sum`. A sum streams
-its source registers like a lane instruction, two elements a clock, and opens
-the unit as it captures its first beat. That also reserves its one write. Its
-last beat finishes the producer, so the executor accepts the next instruction
-while the unit adds. A second sum waits at operand extraction until the unit
-is free. A same-width sum of one register can take its elements and its seed
-from the rounded beats of a prepared producer, under the same rules as lane
-forwarding. Its own result is not forwarded.
+The numeric build option `FROST_VEC_SUM_UNIT` defaults to `1`, running FP32 and
+FP64 sums, widening ones included, in `vec_fp_sum` beside the lanes (set it to
+`0` to select the exclusive sums described above). This needs two lanes. The
+unit then supplies the operands of `vec_ordered_sum`. A sum streams its source
+registers like a lane instruction, two elements a clock, and opens the unit as
+it captures its first beat. That also reserves its one write. Its last beat
+finishes the producer, so the executor accepts the next instruction while the
+unit adds. A second sum waits at operand extraction until the unit is free. A
+same-width sum of one register can take its elements and its seed from the
+rounded beats of a prepared producer, under the same rules as lane forwarding.
+Its own result is not forwarded.
 
 The unit adds the active elements in index order and skips inactive ones, so
 the sum, its rounding and its flags are those of the exclusive path. A beat
@@ -112,11 +112,12 @@ every older instruction has issued and released the load's registers.
 FP16 sums and the minimum and maximum reductions keep the exclusive serial
 path.
 
-The numeric build option `FROST_VEC_FP_ROLLING` defaults to `0`. Set it to
-`1` to read ahead within one instruction. The production engine also
+The numeric build option `FROST_VEC_FP_ROLLING` defaults to `1` (set it to `0`
+to disable read-ahead within one instruction). The production engine also
 requires split issue, predecoded overlap, registered hazards, two lanes,
-VLEN 256 and registered VRF data. Elaboration of `cpu_ooo` fails if the
-option is set without the vector unit or at another VLEN. The register file
+VLEN 256 and registered VRF data. On cores without a vector unit or at another
+VLEN, the default cleanly gates read-ahead off while an explicit
+`FROST_VEC_FP_ROLLING=1` fails elaboration of `cpu_ooo`. The register file
 keeps its five reads and two writes. A nonempty stream must start at element
 zero. This applies to FP16 and FP32 `vfadd`, `vfmul`, `vfmacc`, `vfwmul`,
 `vfwmacc` and FP16 to FP32 `vfwcvt.f.f.v` when overlap is allowed, the widest
@@ -477,12 +478,14 @@ the outstanding destination reservations. Retired work survives a flush.
 
 ## Packed dots beside FP
 
-The numeric build option `FROST_DOT_FP_PAIR` defaults to `0`. Set it to `1`
-to let one FP instruction execute beside packed dots at VLEN 256. The
-register file keeps its five reads and two writes, and the FP executor uses
-the ports in clocks the integer side leaves free. The cocotb runner and the
-FPGA build accept only an explicit `0` or `1`. Elaboration of `cpu_ooo` fails
-if the option is set without the vector unit, packed dots or VLEN 256.
+The numeric build option `FROST_DOT_FP_PAIR` defaults to `1`, letting one FP
+instruction execute beside packed dots at VLEN 256 (set it to `0` to disable
+port sharing). The register file keeps its five reads and two writes, and the
+FP executor uses the ports in clocks the integer side leaves free. The cocotb
+runner and the FPGA build accept only an explicit `0` or `1`. On cores without
+the vector unit, packed dots or VLEN 256, the default cleanly gates port
+sharing off while an explicit `FROST_DOT_FP_PAIR=1` fails elaboration of
+`cpu_ooo`.
 
 These unmasked forms share the ports when they start at zero and fill their
 register groups:
@@ -568,7 +571,7 @@ can be used independently. F and the half-width transfers they need are always p
 | `FROST_ZFBFMIN` | 1 | `fcvt.s.bf16` and `fcvt.bf16.s` through the scalar FP engine |
 | `FROST_VECTOR_ZVFBFMIN` | 1 | `vfwcvtbf16.f.f.v` and `vfncvtbf16.f.f.w` with VECTOR |
 | `FROST_VECTOR_ZVFBFWMA` | 1 | `vfwmaccbf16.vv` and `vfwmaccbf16.vf` with both minima |
-| `FROST_VECTOR_BF16_ROLLING` | 0 | Look ahead one register group with Zvfbfmin at VLEN 256 |
+| `FROST_VECTOR_BF16_ROLLING` | follows `FROST_VECTOR_ZVFBFMIN` | Look ahead one register group with Zvfbfmin at VLEN 256 (auto-gated off on other cores) |
 | `FROST_VECTOR_ZVFH` | 1 | Vector binary16 arithmetic, independent of BF16 and Zvfhmin |
 
 Elaboration of `cpu_ooo` fails if a switch is not `0` or `1`, if

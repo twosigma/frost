@@ -171,11 +171,11 @@ def parameters(module: str) -> list[tuple[str, str]]:
 
 
 def test_parameter_path() -> None:
-    """The option is off by default and reaches the executor from the package."""
+    """The option is on by default and reaches the executor from the package."""
     package = (VECTOR / "vec_pkg.sv").read_text()
     option = package[package.index(f"`ifdef {SWITCH}\n") :]
     default = option[option.index("`else\n") : option.index("`endif\n")]
-    assert default == "`else\n  localparam bit FpSumUnit = 1'b0;\n"
+    assert default == "`else\n  localparam bit FpSumUnit = 1'b1;\n"
     # Both parameters come last, so positional overrides keep their meaning.
     assert parameters("vec_fp_exec")[-1] == ("SUM_UNIT", "vec_pkg::FpSumUnit")
     assert parameters("vec_fp_contexts")[-1] == ("SOURCE_RELEASE", "1'b0")
@@ -189,9 +189,8 @@ def test_parameter_path() -> None:
 LOOP_SWITCHES = (SWITCH, PAIR, "FROST_ZFBFMIN")
 
 
-def loop_cases(name: str) -> list[tuple[str | None, str, str]]:
+def loop_cases(name: str, default: str) -> list[tuple[str | None, str, str]]:
     """Return (environment value or None, fileset definitions, expected result)."""
-    default = "1" if name == "FROST_ZFBFMIN" else "0"
     other = "0" if default == "1" else "1"
     cases: list[tuple[str | None, str, str]] = [
         # Without the environment variable the default is defined, and a
@@ -208,18 +207,18 @@ def loop_cases(name: str) -> list[tuple[str | None, str, str]]:
         (None, f"{name}=", "error"),
         (None, f"{name}=2", "error"),
         (None, f"{name}=01", "error"),
-        (None, f"{name}=0 {name}=1", "error"),
+        (None, f"{name}={default} {name}={other}", "error"),
         # Other definitions, also with a longer name, pass through.
         (None, f"OTHER {name}X=2", f"OTHER {name}X=2 {name}={default}"),
-        ("1", "OTHER", f"OTHER {name}=1"),
+        (other, "OTHER", f"OTHER {name}={other}"),
         # With the environment variable both sources must agree.
         ("0", "", f"{name}=0"),
         ("1", "", f"{name}=1"),
-        ("1", f"{name}=1", f"{name}=1"),
-        ("1", f"{name}=0", "error"),
-        ("0", f"{name}=1", "error"),
-        ("1", name, "error"),
-        ("1", f"{name}=1 {name}=0", "error"),
+        (other, f"{name}={other}", f"{name}={other}"),
+        (other, f"{name}={default}", "error"),
+        (default, f"{name}={other}", "error"),
+        (other, name, "error"),
+        (other, f"{name}={other} {name}={default}", "error"),
     ]
     cases += [(value, "", "error") for value in BAD_VALUES]
     return cases
@@ -236,7 +235,7 @@ def test_fpga_build_option(tmp_path: Path, name: str) -> None:
     words = loops[0].split("{name default} {")[1].split("}")[0].split()
     defaults = dict(zip(words[::2], words[1::2]))
     assert set(LOOP_SWITCHES) <= defaults.keys()
-    cases = loop_cases(name)
+    cases = loop_cases(name, defaults[name])
     harness = tmp_path / "options.tcl"
     harness.write_text(
         f"proc apply_options {{current_verilog_defines}} {{\n{loops[0]}\n"

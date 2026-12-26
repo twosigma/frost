@@ -79,10 +79,13 @@ unchanged.
 The scalar VCU118 device tree advertises Zfbfmin by default. The opt-in VCU118
 vector device trees (`dts/frost_vcu118_vector.dts` and `--vector` on
 `frost_boot_image.py` and `load_software.py`) advertise V, Zvbb, Zvbc,
-Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfbfmin, Zvfbfwma, Zvfh,
+Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh,
 Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, Zvqdotq,
 Zvl32b, Zvl64b, Zvl128b and Zvl256b. The scalar and vector trees both list
-`svpbmt`.
+`svpbmt`. At VLEN 256 the default rolling profile withholds all three BF16
+tokens. Non-rolling vector builds, including the defaults at VLEN 128 and
+512, advertise enabled Zfbfmin, Zvfbfmin and Zvfbfwma extensions in the
+generated tree.
 
 ### Cluster memory in SLR1
 

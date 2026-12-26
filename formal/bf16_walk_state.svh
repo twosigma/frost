@@ -115,9 +115,12 @@ always_ff @(posedge clk)
                           dut.u_contexts.wr_q[k] == writes[k]);
       assert (finished[k] == !(busy && dut.context_q == 1'(k)));
       if (OWNERS && pending)
-        assert (dut.u_contexts.conflict_q[k] == (|(head.rw & writes[k]) || |(head.wr & reads[k])));
+        assert (dut.u_contexts.conflict_q[k] ==
+            (|(head.rw & writes[k]) || (!vec_pkg::FpSumUnit && |(head.wr & reads[k]))));
     end
-    if (&occupied) assert (!(|(writes[0] & reads[1])) && !(|(writes[1] & reads[0])));
+    if (&occupied)
+      assert (!(|(writes[oldest] & reads[!oldest])) &&
+              (vec_pkg::FpSumUnit || !(|(writes[!oldest] & reads[oldest]))));
     if (|occupied) assert (dut.context_q == !tail && !dut.forwardable_q[dut.context_q]);
     // The accepted command.
     if (busy) begin
@@ -222,6 +225,12 @@ always_ff @(posedge clk)
       end
     end
   end
+
+if (vec_pkg::FpSumUnit) begin : g_no_sum
+  always_ff @(posedge clk)
+    if (past_valid)
+      assert (!dut.sum_q && !dut.sum_new_q && !dut.g_sum.u_sum.busy_q);
+end
 
 // Read-ahead. The request, its age and the installed snapshot name the group
 // after the one being consumed.

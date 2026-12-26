@@ -1517,10 +1517,12 @@ def require_x3_netlist_configuration(
     normal_fetch_lines: int = 256,
     perf_counters: int | None = None,
     vector: bool = True,
-    fp_switches: Mapping[str, int] = FP_SWITCHES,
+    fp_switches: Mapping[str, int] | None = None,
     gty_rx_eq: str | None = None,
 ) -> dict[str, Any] | None:
     """Return the synthesis settings if they match all requested resume options."""
+    if fp_switches is None:
+        fp_switches = selected_fp_switches({}, vector=vector, vlen=256)
     try:
         config = read_x3_netlist_config(main_work)
         if (
@@ -1693,7 +1695,7 @@ def copy_results_to_main_work(
         # or resume safely.
         vector = os.environ.get("FROST_VECTOR", "1") != "0"
         perf_counters = int(os.environ.get("FROST_PERF_COUNTERS", "0") == "1")
-        fp_switches = selected_fp_switches(os.environ)
+        fp_switches = selected_fp_switches(os.environ, vector=vector, vlen=256)
         payload: dict[str, Any] = {
             "schema": X3_NETLIST_SCHEMA,
             "perf_counters": perf_counters,
@@ -3273,7 +3275,9 @@ def run_step(
             ddr_capacity_log2_bytes=int(os.environ["FROST_DDR_CAPACITY_LOG2_BYTES"]),
             memory_link_stages=int(os.environ.get("FROST_MEMORY_LINK_STAGES", "0")),
             split_cluster_slr1=os.environ.get("FROST_SPLIT_CLUSTER_SLR1") == "1",
-            fp_switches=selected_fp_switches(os.environ),
+            fp_switches=selected_fp_switches(
+                os.environ, vector=vector, vlen=int(os.environ["FROST_VLEN"])
+            ),
             gty_rx_eq=vcu118_gty,
         )
     if consumed_lineage is None and not finish_stage(
@@ -3750,11 +3754,15 @@ Behavior:
     same choice as the checkpoint, and such a build does not update the README
     utilization table.
   * These environment variables select vector and floating-point hardware at
-    synthesis on both boards. Each is 0 or 1. FROST_ZFBFMIN,
-    FROST_VECTOR_ZVFBFMIN, FROST_VECTOR_ZVFBFWMA, FROST_VECTOR_ZVFH,
-    FROST_VEC_EARLY_LOAD, FROST_VEC_STRIDE_SPAN and FROST_VEC_FAST_TURN default
-    to 1 and the others to 0:
-      FROST_VEC_FP_ROLLING  FROST_DOT_FP_PAIR  FROST_ZFBFMIN
+    synthesis on both boards. Each is 0 or 1. FROST_VEC_FP_ROLLING,
+    FROST_VECTOR_DOT4, FROST_DOT_FP_PAIR, FROST_ZFBFMIN,
+    FROST_VECTOR_ZVFBFMIN, FROST_VECTOR_ZVFBFWMA, FROST_VECTOR_BF16_ROLLING,
+    FROST_VECTOR_ZVFH, FROST_VEC_EARLY_LOAD, FROST_VEC_STRIDE_SPAN,
+    FROST_VEC_FAST_TURN and FROST_VEC_SUM_UNIT default to 1 on 256-bit vector
+    targets (with FROST_VECTOR_BF16_ROLLING following FROST_VECTOR_ZVFBFMIN,
+    and the 256-bit options auto-gating off on scalar, non-256-bit, or
+    packed-dot-disabled targets) and the others to 0:
+      FROST_VEC_FP_ROLLING  FROST_VECTOR_DOT4  FROST_DOT_FP_PAIR  FROST_ZFBFMIN
       FROST_VECTOR_ZVFBFMIN  FROST_VECTOR_ZVFBFWMA  FROST_VECTOR_BF16_ROLLING
       FROST_VECTOR_ZVFH  FROST_VEC_EARLY_LOAD  FROST_VEC_STRIDE_SPAN
       FROST_VEC_FAST_TURN  FROST_VEC_SUM_UNIT  FROST_VECTOR_ZVVM_STATE
@@ -4085,8 +4093,13 @@ Examples:
                 "--split-cluster-slr1 setting conflicts with the synthesized VCU118 "
                 "checkpoint"
             )
+        resumed_fp_switches = selected_fp_switches(
+            os.environ,
+            vector=netlist_cfg["vector"],
+            vlen=netlist_cfg["vlen"] or VCU118_VECTOR_VLEN,
+        )
         try:
-            require_fp_switches(netlist_cfg, fp_switches)
+            require_fp_switches(netlist_cfg, resumed_fp_switches)
             if gty_rx_eq is not None:
                 require_gty_rx_eq(netlist_cfg, gty_rx_eq)
         except ValueError as error:
@@ -4122,6 +4135,20 @@ Examples:
         parser.error("--vlen is only supported for vcu118")
     else:
         vcu118_vlen = VCU118_VECTOR_VLEN
+    target_vector = (
+        vcu118_vector if board_name == "vcu118" else (args.vector is not False)
+    )
+    target_vlen = vcu118_vlen if board_name == "vcu118" else 256
+    default_fp_switches = selected_fp_switches(
+        {}, vector=target_vector, vlen=target_vlen
+    )
+    try:
+        fp_switches = selected_fp_switches(
+            os.environ, vector=target_vector, vlen=target_vlen
+        )
+        require_rtl_reads_fp_switches(fp_switches)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     memory_link_stages = args.memory_link_stages or 0
     if board_name != "vcu118" and memory_link_stages:
         parser.error("--memory-link-stages is only supported for vcu118")
@@ -4329,13 +4356,13 @@ Examples:
         print("# Profiling counters included (PERF_COUNTERS generic)")
     if board_name == "x3" and args.vector is False:
         print("# Vector unit omitted (--no-vector)")
-    if fp_switches != FP_SWITCHES:
+    if fp_switches != default_fp_switches:
         print(
             "# Vector and floating-point switches: "
             + " ".join(
                 f"{name}={value}"
                 for name, value in fp_switches.items()
-                if value != FP_SWITCHES[name]
+                if value != default_fp_switches[name]
             )
         )
     if gty_rx_eq is not None and gty_rx_eq != GTY_RX_EQ_DEFAULT:

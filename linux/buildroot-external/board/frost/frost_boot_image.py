@@ -134,18 +134,21 @@ ISA_STRING = "rv64imafdc_zfa_zfbfmin_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_zicc
 X3_VECTOR_EXTENSIONS = (
     "zvbb", "zvbc", "zvdot4a8i",
     "zve32f", "zve32x", "zve64d", "zve64f", "zve64x",
-    "zvfbfmin", "zvfbfwma",
     "zvfh", "zvfhmin",
     "zvkb", "zvkg", "zvkn", "zvknc", "zvkned", "zvkng", "zvknha", "zvknhb",
     "zvkt", "zvqdotq",
     "zvl32b", "zvl64b", "zvl128b", "zvl256b",
 )  # fmt: skip
-X3_ISA_EXTENSIONS = (
-    *ISA_EXTENSIONS[:6],
-    "v",
-    *ISA_EXTENSIONS[6 : ISA_EXTENSIONS.index("smaia")],
-    *X3_VECTOR_EXTENSIONS,
-    *ISA_EXTENSIONS[ISA_EXTENSIONS.index("smaia") :],
+# Default VLEN 256 uses rolling BF16. Select discovery independently of
+# the scalar extension list and of any environment overrides at import.
+X3_ISA_EXTENSIONS = Bf16Profile.from_env({}, True).device_tree(
+    (
+        *ISA_EXTENSIONS[:6],
+        "v",
+        *ISA_EXTENSIONS[6 : ISA_EXTENSIONS.index("smaia")],
+        *X3_VECTOR_EXTENSIONS,
+        *ISA_EXTENSIONS[ISA_EXTENSIONS.index("smaia") :],
+    )
 )
 X3_ISA_STRING = "rv64imafdcv_" + "_".join(X3_ISA_EXTENSIONS[7:])
 
@@ -376,9 +379,9 @@ def gen_dts(
         isa_extensions = tuple(
             ext for ext in isa_extensions if ext not in DOT4_EXTENSIONS
         )
-    isa_extensions = Bf16Profile.from_env(os.environ, has_vector).device_tree(
-        isa_extensions
-    )
+    isa_extensions = Bf16Profile.from_env(
+        os.environ, has_vector, vlen=vlen
+    ).device_tree(isa_extensions)
     base = 7 if has_vector else 6
     isa_string = (
         "rv64" + "".join(isa_extensions[:base]) + "_" + "_".join(isa_extensions[base:])
@@ -934,7 +937,7 @@ def validate_platform_dtb(
                     )
                 flag = "--zvqdotq" if zvqdotq else "--no-zvqdotq"
                 raise ValueError(f"{source}: DTB {name} does not match {flag}")
-    profile = Bf16Profile.from_env(os.environ, vector)
+    profile = Bf16Profile.from_env(os.environ, vector, vlen=vlen)
     expected_bf16 = set(profile.published)
     for name, tokens in isa_properties.items():
         if tokens.intersection(BF16_EXTENSIONS) != expected_bf16:

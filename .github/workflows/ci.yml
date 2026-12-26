@@ -2240,7 +2240,9 @@ jobs:
               or test_formal[vec_fp_mem_overlap_queue_cover_release]
               or test_formal[vec_fp_misc_
               or test_formal[vec_fp_ordered_
+              or test_formal[vec_fp_release_
               or test_formal[vec_fp_stream_
+              or test_formal[vec_fp_sum_
               or test_formal[vec_ghash_
               or test_formal[vec_head_admission_
               or test_formal[vec_head_mmu_bmc]

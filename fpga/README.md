@@ -211,26 +211,31 @@ must be `0` or `1`, and an unset variable has its default:
 
 | Variable | Default |
 | --- | --- |
-| `FROST_VEC_FP_ROLLING` | `0` |
-| `FROST_DOT_FP_PAIR` | `0` |
+| `FROST_VEC_FP_ROLLING` | `1` |
+| `FROST_VECTOR_DOT4` | `1` |
+| `FROST_DOT_FP_PAIR` | `1` |
 | `FROST_ZFBFMIN` | `1` |
 | `FROST_VECTOR_ZVFBFMIN` | `1` |
 | `FROST_VECTOR_ZVFBFWMA` | `1` |
-| `FROST_VECTOR_BF16_ROLLING` | `0` |
+| `FROST_VECTOR_BF16_ROLLING` | `1` (follows `FROST_VECTOR_ZVFBFMIN` at `VLEN=256`) |
 | `FROST_VECTOR_ZVFH` | `1` |
 | `FROST_VEC_EARLY_LOAD` | `1` |
 | `FROST_VEC_STRIDE_SPAN` | `1` |
 | `FROST_VEC_FAST_TURN` | `1` |
-| `FROST_VEC_SUM_UNIT` | `0` |
+| `FROST_VEC_SUM_UNIT` | `1` |
 | `FROST_VECTOR_ZVVM_STATE` | `0` |
 | `FROST_VECTOR_ZVVM_TILE` | `0` |
 | `FROST_VECTOR_ZVVM_INT` | `0` |
 | `FROST_VECTOR_ZVVM_BF16` | `0` |
 
 ```bash
-FROST_VEC_FP_ROLLING=1 ./fpga/build/build.py x3 --stop-after synth
-FROST_VEC_FP_ROLLING=1 ./fpga/build/build.py x3 --start-at opt
+FROST_VEC_FP_ROLLING=0 ./fpga/build/build.py x3 --stop-after synth
+FROST_VEC_FP_ROLLING=0 ./fpga/build/build.py x3 --start-at opt
 ```
+
+The generated device tree withholds BF16 tokens for rolling profiles,
+including the VLEN 256 vector default. With `FROST_VECTOR_BF16_ROLLING=0`
+in both build and packaging, the tree lists the enabled BF16 extensions.
 
 The `vec_bf16_test` program loads on X3 only: it needs `VLEN=256`, which a
 VCU118 vector build need not select. It expects each BF16 instruction to run or

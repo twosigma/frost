@@ -25,8 +25,7 @@ SWITCHES = (
     "FROST_VECTOR_ZVFH",
 )
 EXTENSIONS = ("zfbfmin", "zvfbfmin", "zvfbfwma")
-# Non-rolling BF16 profiles are qualified for publication; BF16 rolling remains
-# opt-in and unpublished until separately qualified.
+# Only non-rolling profiles qualify for device-tree publication.
 QUALIFIED: frozenset[tuple[str, bool, bool]] = frozenset(
     (row, False, half)
     for row in ("000", "100", "010", "110", "111")
@@ -53,12 +52,16 @@ class Profile:
             raise ValueError("rolling needs Zvfbfmin")
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str], vector: bool) -> "Profile":
-        """Parse the numeric RTL options with the package defaults."""
-        defaults = "11101" if vector else "10001"
+    def from_env(
+        cls, env: Mapping[str, str], vector: bool, *, vlen: int = 256
+    ) -> "Profile":
+        """Resolve build defaults for the selected vector geometry."""
+        defaults = "11111" if vector else "10001"
         bits = [env.get(k, d) for k, d in zip(SWITCHES, defaults, strict=True)]
         if any(b not in ("0", "1") for b in bits):
             raise ValueError("BF16 and Zvfh switches must be 0 or 1")
+        if "FROST_VECTOR_BF16_ROLLING" not in env:
+            bits[3] = bits[1] if vector and vlen == 256 else "0"
         return cls("".join(bits[:3]), vector, bits[3] == "1", bits[4] == "1")
 
     @property

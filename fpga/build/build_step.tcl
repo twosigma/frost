@@ -1182,9 +1182,13 @@ if {$step eq "synth"} {
     if {$current_verilog_defines eq ""} {
         set current_verilog_defines [list]
     }
+    set pre_existing_define_names [list]
+    foreach existing_define $current_verilog_defines {
+        lappend pre_existing_define_names [lindex [split $existing_define =] 0]
+    }
     # The vector FP read schedule is a numeric option. An explicit empty
     # setting must fail before the Verilog preprocessor runs.
-    set rolling 0
+    set rolling 1
     if {[info exists ::env(FROST_VEC_FP_ROLLING)]} {
         set rolling $::env(FROST_VEC_FP_ROLLING)
     }
@@ -1210,13 +1214,17 @@ if {$step eq "synth"} {
     # from the environment, or its default when unset, as build.py records it. A
     # definition already in the fileset must agree.
     foreach {name default} {FROST_ZFBFMIN 1 FROST_VECTOR_ZVFBFMIN 1
-                            FROST_VECTOR_ZVFBFWMA 1 FROST_VECTOR_BF16_ROLLING 0
-                            FROST_VECTOR_ZVFH 1 FROST_DOT_FP_PAIR 0
-                            FROST_VEC_EARLY_LOAD 1 FROST_VEC_STRIDE_SPAN 1
-                            FROST_VEC_FAST_TURN 1 FROST_VEC_SUM_UNIT 0
+                            FROST_VECTOR_ZVFBFWMA 1 FROST_VECTOR_BF16_ROLLING 1
+                            FROST_VECTOR_ZVFH 1 FROST_VECTOR_DOT4 1
+                            FROST_DOT_FP_PAIR 1 FROST_VEC_EARLY_LOAD 1
+                            FROST_VEC_STRIDE_SPAN 1 FROST_VEC_FAST_TURN 1
+                            FROST_VEC_SUM_UNIT 1
                             FROST_VECTOR_ZVVM_STATE 0 FROST_VECTOR_ZVVM_TILE 0
                             FROST_VECTOR_ZVVM_INT 0 FROST_VECTOR_ZVVM_BF16 0} {
         set value $default
+        if {$name eq "FROST_VECTOR_BF16_ROLLING"} {
+            set value [expr {[lsearch -exact $current_verilog_defines FROST_VECTOR_ZVFBFMIN=1] >= 0 ? 1 : 0}]
+        }
         if {[info exists ::env($name)]} {
             set value $::env($name)
         }
@@ -1251,6 +1259,31 @@ if {$step eq "synth"} {
     if {[getenv_default FROST_DEBUG_ILA 0] eq "1" &&
         [lsearch -exact $current_verilog_defines FROST_DEBUG_FETCH_ILA] < 0} {
         lappend current_verilog_defines FROST_DEBUG_FETCH_ILA
+    }
+    # On targets without matching hardware, omit auto-default VLEN-256 or
+    # packed-dot macros unless explicitly set in the environment or already
+    # present on the fileset, so cpu_ooo auto-gates defaults while still
+    # rejecting explicit incompatible overrides.
+    set target_v256 0
+    if {$board_name eq "x3" && [getenv_default FROST_VECTOR 1] eq "1"} {
+        set target_v256 1
+    } elseif {$board_name eq "vcu118" && [vcu118_vector_enabled] eq "1" &&
+              [getenv_default FROST_VLEN 256] eq "256"} {
+        set target_v256 1
+    }
+    set effective_dot4 [expr {[lsearch -exact $current_verilog_defines FROST_VECTOR_DOT4=1] >= 0}]
+    foreach {opt_name supported} [list \
+        FROST_VEC_FP_ROLLING $target_v256 \
+        FROST_DOT_FP_PAIR [expr {$target_v256 && $effective_dot4}] \
+        FROST_VECTOR_BF16_ROLLING $target_v256] {
+        if {!$supported &&
+            ![info exists ::env($opt_name)] &&
+            [lsearch -exact $pre_existing_define_names $opt_name] < 0} {
+            set idx [lsearch -exact $current_verilog_defines "${opt_name}=1"]
+            if {$idx >= 0} {
+                set current_verilog_defines [lreplace $current_verilog_defines $idx $idx]
+            }
+        }
     }
     set_property verilog_define $current_verilog_defines [current_fileset]
 

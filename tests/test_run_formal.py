@@ -3708,13 +3708,10 @@ FORMAL_TARGETS = [
         "and reset through a symbolic owner and beat",
         tasks=("bmc", "prove", "cover"),
     ),
-    # These check the build with the FP sum unit, which CI does not run. Select
-    # them with --target; an empty tasks tuple keeps them out of the CI matrix.
     FormalTarget(
         "vec_fp_sum.sby",
         "Every FP sum addition gets the next active element and the result before it",
-        tasks=(),
-        local_tasks=(
+        tasks=(
             "cover",
             "prove",
             "counts_prove",
@@ -3729,8 +3726,7 @@ FORMAL_TARGETS = [
         "vec_fp_release.sby",
         "With the FP sum unit, the executor reads no register for an instruction that "
         "has released its sources, and no vector load writes one before that",
-        tasks=(),
-        local_tasks=(
+        tasks=(
             "prove",
             "wire_prove",
             "rolling_prove",
@@ -3739,6 +3735,8 @@ FORMAL_TARGETS = [
             "cover",
             "rolling_cover",
             "pair_cover",
+        ),
+        local_tasks=(
             "memory_bmc",
             "memory_cover",
         ),
@@ -14479,6 +14477,8 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "vec_dot_lane",
         "vec_fp_due",
         "vec_fp_exclusive",
+        "vec_fp_release",
+        "vec_fp_sum",
         "vec_head_mmu_pm",
         "vec_hold_reuse",
         "vec_int_idle",

@@ -16,12 +16,13 @@ A fully masked pair advances without a launch. The mask covers the whole
 instruction. Restarted streams and other operations use a separate read and
 capture sequence at register boundaries.
 
-Set `FROST_VEC_FP_ROLLING=1` to enable read-ahead. The default is `0`.
-The cocotb runner and synthesis build accept only an explicit `0` or `1`
-when set. Leave the option unset to use the default. The production path
-passes the option through the CPU, unit, split engine and executor.
-Elaboration of the core fails if the option is set without the vector unit
-or at a VLEN other than 256. The engine requires predecoded overlap and
+`FROST_VEC_FP_ROLLING` defaults to `1` on 256-bit vector cores (set it to `0`
+to disable read-ahead). The cocotb runner and synthesis build accept only an
+explicit `0` or `1` when set. Leave the option unset to use the default. The
+production path passes the option through the CPU, unit, split engine and
+executor. On cores without a vector unit or at a VLEN other than 256, the
+default cleanly gates read-ahead off while an explicit `FROST_VEC_FP_ROLLING=1`
+fails elaboration of `cpu_ooo`. The engine requires predecoded overlap and
 registered conflict tracking.
 The option has no effect on dot capability or the five-read, two-write VRF.
 
@@ -97,14 +98,15 @@ The executor's `i_valid` is an issue pulse already qualified by `o_ready`, as
 checked by its interface assertion. The FSM selects the prepared or normal
 entry state once for that pulse, including admission beside a final broadcast.
 
-Set `FROST_VEC_SUM_UNIT=1` to run FP32 and FP64 sums in their own unit. The
-default is `0`. With this option a finished producer's context reserves only
-its destination registers, because all its sources have been read. A younger
-FP instruction or a vector load may then write those sources while the sum
-still adds. Integer, group and crypto instructions wait until the FP executor
-is idle, and one that shares the register ports with FP work checks the full
-register masks saved for that work. A same-width sum of one register may also
-take its elements and its seed from a prepared producer's rounded beats. The
+`FROST_VEC_SUM_UNIT` defaults to `1`, running FP32 and FP64 sums in their own
+unit (set it to `0` to fall back to exclusive serial sums). With this option a
+finished producer's context reserves only its destination registers, because
+all its sources have been read. A younger FP instruction or a vector load may
+then write those sources while the sum still adds. Integer, group and crypto
+instructions wait until the FP executor is idle, and one that shares the
+register ports with FP work checks the full register masks saved for that work.
+A same-width sum of one register may also take its elements and its seed from a
+prepared producer's rounded beats. The
 [vector unit notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md) describe this
 option.
 

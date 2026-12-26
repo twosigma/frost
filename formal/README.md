@@ -423,9 +423,11 @@ designs can be hit has been established here.
 
 ### FP sums in their own unit
 
-CI does not run these local targets. `./scripts/frost.py formal --target
-vec_fp_sum` runs every task of the first, and `--target vec_fp_release` those
-of the second.
+CI runs all eight tasks of `vec_fp_sum` and the eight executor tasks of
+`vec_fp_release` in `Vector and floating-point 3`. The two bounded memory tasks
+of `vec_fp_release` (`memory_bmc`, `memory_cover`) remain local targets and pin
+`-DFROST_VEC_EARLY_LOAD=0`. `./scripts/frost.py formal --target vec_fp_sum`
+runs every task of the first, and `--target vec_fp_release` those of the second.
 
 | Target | Tasks and depths | Scope |
 | --- | --- | --- |
