@@ -576,7 +576,9 @@ station does:
   under its own tag. `rs_mem_cooldown` proves the same bounds for a ready FP
   store in the wrapper, with the real guard and lanes at either reopening delay.
 - `rs_int_equiv` compares every output and all stored state with the frozen
-  original INT station at its full 16-row, four-bank, two-export configuration.
+  original INT station at 16 rows, four banks and two exports, with an
+  eight-entry second-port window, age scheduling disabled and `B2B_PORT1=0`.
+  The core enables both and uses the full 16-entry window.
   The opcode/hint and lane-valid relations are assertions proved from reset,
   with no issue delay or validity masking of idle output payloads. Its covers
   include lane consumers, stalls, deferred delivery, both flush kinds, full
@@ -585,8 +587,10 @@ station does:
   of `age_tri` from reset across 0/1/2-wide allocations, issues, and flushes,
   and proves unbounded equivalence of `rs_age_branch_selector` (`USE_POP1=1`,
   `FAST_VALID=1`, `B2B_PORT1=0/1`, `PRE_SPLIT=0/1`) against a golden reference
-  at up to 16 entries, with covers for branch preemption, oldest-first ordering,
-  2-wide allocation order, and partial-flush preservation. The `rs_age_branch_b2b`
+  at up to 16 entries. Selector equivalence assumes transitivity on port 0's
+  ready rows and, with `B2B_PORT1=0`, that port 1's ready rows are a subset of
+  port 0's. Covers reach branch preemption, oldest-first ordering, 2-wide
+  allocation order and partial-flush preservation. The `rs_age_branch_b2b`
   cocotb bench exercises the same four behaviors and port-1 back-to-back wakeup
   (both lanes, both sources, and variable/immediate shifts) on the 16-entry
   INT_RS configuration.
@@ -628,8 +632,10 @@ station does:
 - `rs_issue_tag_banks` (formal) proves that INT_RS with four issue-tag
   copies, each driven by its lane's tag, has the same outputs and next state
   as INT_RS with the single tags, for any state and input, in the portable
-  and the Xilinx-primitive builds. The `tomasulo_wrapper` target asserts that
-  the wrapper's copies equal the tags, and `rs_issue_tag_copies` proves by
+  and the Xilinx-primitive builds. Both use an eight-entry second-port
+  window with age scheduling and back-to-back wakeup disabled. The core enables
+  both and uses the full 16-entry window. The `tomasulo_wrapper` target asserts
+  that the wrapper's copies equal the tags, and `rs_issue_tag_copies` proves by
   induction that each copy equals its tag after one clock edge, from any
   initial state.
 
