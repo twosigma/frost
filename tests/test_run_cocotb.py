@@ -5391,7 +5391,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_exec",
             description=(
                 f"Independent and rounded dependent FP chains, prepared operands, register "
-                f"hazards, mixed returns, exclusive sums, first/last beat flags, masks and reset at VLEN {vlen}"
+                f"hazards, mixed returns, sum dependencies, first/last beat flags, masks and reset at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
