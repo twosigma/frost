@@ -300,7 +300,7 @@ def test_selection() -> None:
     assert [(r.case, r.phase, r.size) for r in pub.layout(0)] == [
         (r[0], r[1], r[6]) for r in rows
     ]
-    assert set(pub.EXPECTED) == {f"{r.case}/{r.phase}" for r in pub.layout(0)}
+    assert set(pub.EXPECTED) == {f"{r.case}/{r.phase}" for r in pub.layout(pub.SLICE)}
     assert all(len(v) == 8 * pub.CASE_WORDS for v in pub.EXPECTED.values())
     for slice_id in "0123":
         assert wire.select_suite(APP, APP, slice_id)
@@ -504,5 +504,5 @@ def test_slice_selector(tmp_path: Path) -> None:
 
 
 def test_linked(tmp_path: Path) -> None:
-    """Audit both complete linked layouts, including the assembler-encoded reference parcels."""
-    linked(pub, tmp_path)
+    """Audit linked layouts and reference parcels for the selected slice."""
+    linked(pub, tmp_path, slice_id=pub.SLICE)

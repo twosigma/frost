@@ -697,6 +697,8 @@ when the log is parsed. CI uses only slice 0. Slices 1 to 3 are manual runs on t
 DDR tier that need their own images and are not budgeted in CI. The trailer poison
 check runs when the first probe instruction retires at either alias, so slices 1
 and 2, which run no user-mode probe, are checked like the others.
+The DMA progress and parcel publication host tests check the expectations
+and both linked layouts for the selected slice.
 
 - Slice 1 repeats the handoff with the engine in burst mode, and with
   single-beat transfers and a relaxed `LW` poll followed by `FENCE R,R` (4 trials).
