@@ -21,9 +21,9 @@ module zvkt_exec_formal #(
     parameter int unsigned KIND = 0,
     parameter int unsigned VLEN = 256,
     parameter bit REG_DATA = 1'b1,
-    // The FP slide cover tasks read idle stand-ins for both FP lanes and the
+    // The FP slide cover tasks read idle stand-ins for the FP lanes and the
     // ordered-sum adder (zvkt_fp_idle_units.sv); the slide proofs use the real
-    // units and check that slides leave both lanes empty.
+    // units and check that slides leave every lane empty.
     parameter bit IDLE_FP_UNITS = 1'b0
 ) (
     input logic i_clk
@@ -790,33 +790,70 @@ module zvkt_exec_formal #(
         end
       end
     end
-    // FP slides use neither lane, the ordered adder nor the beat FIFO, and
-    // own one context from acceptance through their final write.
+    // Each lane has an entry, a return selector and a result strobe. Full
+    // lanes also have independent divide and estimate state.
+`define ZVKT_LANE_EMPTY(lane) \
+    assert (!lane.entry_valid_q && lane.select_valid_q == 0 && !lane.o_valid)
     if (!IDLE_FP_UNITS) begin : gen_lanes_empty
       for (genvar c = 0; c < 2; c++) begin : gen_copy_lanes
         always_ff @(posedge i_clk) begin
           if (started && !rst) begin
+            `ZVKT_LANE_EMPTY(gen_copy[c].gen_fp_slide.dut.u_lane);
+            `ZVKT_LANE_EMPTY(gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane);
             assert (
-                !gen_copy[c].gen_fp_slide.dut.u_lane.entry_valid_q
-                && gen_copy[c].gen_fp_slide.dut.u_lane.select_valid_q == 0
-                && !gen_copy[c].gen_fp_slide.dut.u_lane.o_valid
-                && gen_copy[c].gen_fp_slide.dut.u_lane.u_div.state == 0
+                gen_copy[c].gen_fp_slide.dut.u_lane.u_div.state == 0
                 && gen_copy[c].gen_fp_slide.dut.u_lane.u_estimate.valid_q == 0
                 && !gen_copy[c].gen_fp_slide.dut.u_lane.u_estimate.o_valid
-                && !gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.entry_valid_q
-                && gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.select_valid_q == 0
-                && !gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.o_valid
                 && gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.u_div.state == 0
                 && gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.u_estimate.valid_q == 0
                 && !gen_copy[c].gen_fp_slide.dut.g_lane[1].u_lane.u_estimate.o_valid
             );
+            assert (gen_copy[c].gen_fp_slide.dut.u_ordered_sum.widen_valid_q == 0);
+          end
+        end
+        for (genvar d = 1; d <= 3; d++) begin : gen_adder_empty
+          always_ff @(posedge i_clk) begin
+            if (started && !rst)
+              assert (gen_copy[c].gen_fp_slide.dut.u_ordered_sum.g_format[d].u_add.valid_q == 0);
           end
         end
       end
     end
+`undef ZVKT_LANE_EMPTY
+    // A slide owns one context. No sum opens, so the reset-empty queue
+    // cannot feed the adder or return a write to the shared serial port.
     for (genvar c = 0; c < 2; c++) begin : gen_slide_owner
+      if (vec_pkg::FpSumUnit) begin : gen_sum_empty
+        always_ff @(posedge i_clk) begin
+          if (started && !rst) begin
+            assert (
+                gen_copy[c].gen_fp_slide.dut.g_sum.u_sum.count_q == 0
+                && !gen_copy[c].gen_fp_slide.dut.g_sum.u_sum.unordered_q
+                && !gen_copy[c].gen_fp_slide.dut.g_sum.u_sum.a_valid_q
+                && !gen_copy[c].gen_fp_slide.dut.g_sum.u_sum.b_valid_q
+                && gen_copy[c].gen_fp_slide.dut.g_sum.u_sum.in_flight_q == 0
+            );
+          end
+        end
+      end
       always_ff @(posedge i_clk) begin
         if (started && !rst) begin
+          // sum_q has no reset and gets its first value on acceptance.
+          if (issued) assert (!gen_copy[c].gen_fp_slide.dut.sum_q);
+          assert (
+              !gen_copy[c].gen_fp_slide.dut.sum_new_q
+              && !gen_copy[c].gen_fp_slide.dut.sum_open
+              && !gen_copy[c].gen_fp_slide.dut.sum_issue_q
+              && gen_copy[c].gen_fp_slide.dut.sum_free
+              && !gen_copy[c].gen_fp_slide.dut.sum_ready
+              && !gen_copy[c].gen_fp_slide.dut.sum_done
+              && !gen_copy[c].gen_fp_slide.dut.sum_take
+          );
+          assert (
+              gen_copy[c].gen_fp_slide.dut.lane_launch == 0
+              && !gen_copy[c].gen_fp_slide.dut.ordered_launch
+              && !gen_copy[c].gen_fp_slide.dut.ordered_valid
+          );
           assert (
               gen_copy[c].gen_fp_slide.dut.tag_count_q == 0
               && !gen_copy[c].gen_fp_slide.dut.stream_we_q
