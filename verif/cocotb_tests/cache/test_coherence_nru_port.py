@@ -364,6 +364,20 @@ async def last_cold_promotion_keeps_history(dut: Any) -> None:
 
 
 @cocotb.test()
+async def upgrade_promotion_keeps_history(dut: Any) -> None:
+    """Keep the other ways when an upgrade promotes a resident line above way 0."""
+    arr = NruPortArray(dut)
+    for hot in (0b1110, 0b1111):
+        for way in range(1, arr.ways):
+            await arr.set_history(hot)
+            address = arr.addr(0, way + 1)
+            hit = await arr.lookup(address, skip=False, no_bank=False)
+            assert hit == (1, way, 3)
+            await arr.write_line(address, way, insert=1, touch=1)
+            assert await arr.history() == hot, f"history {hot:04b}, way {way}"
+
+
+@cocotb.test()
 async def hit_port_touch_outside_controller_history(dut: Any) -> None:
     """Check the next miss after a touch that the controller's copy omits.
 
