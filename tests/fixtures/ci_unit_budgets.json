@@ -3213,6 +3213,21 @@
       "container_memory_peak_bytes": {
         "vec_bf16_vmu_v256": 820211712
       }
+    },
+    {
+      "base_commit": "cdf630fd93a0e44d83eb839467cd4bd8f62d6def",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean resident-upgrade simulation with FROST_RANDOM_START_SEED=1 and four build jobs. Wall seconds include compilation and all test cases. The container memory peak includes file cache. Hosted scheduling uses separate measurements.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/cache/test_coherence_nru_port.py": "9c32bbdeaad681bf78714f25ceed52e2482738c6104d52e127a0e42555c55e67",
+        "tests/test_run_cocotb.py": "984ba217f7644ea5f0260f687bbfd5c449f2771cf5232da5d0ba87bb0674f043"
+      },
+      "measured_seconds": {
+        "coherence_array_nru_hit_port": 12.7914
+      },
+      "container_memory_peak_bytes": {
+        "coherence_array_nru_hit_port": 383234048
+      }
     }
   ],
   "hosted_measurements": [
