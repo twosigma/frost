@@ -1629,7 +1629,7 @@ the next grant, keeping the circular age comparison outside CDB selection.
 The ROB records an allocation fault and waits for completion before taking
 the exception. The fault clears the VIQ consumer flag. FP scalar-operand
 arithmetic (`VARITH_F`) captures its scalar through FP_RS and completes on
-CDB slot 4. Crypto element groups (`VARITH_C`) use the vector unit's head
+CDB slot 6 through `fp_shim`'s pipelined fast scalar FP path. Crypto element groups (`VARITH_C`) use the vector unit's head
 service, and `VTOX` and `VTOF` use off-head service. `VARITH` and
 `VARITH_X`, including vector-vector FP, complete through the integer
 reservation station even when allocation has recorded a fault.
@@ -1661,8 +1661,9 @@ sum reductions, square root and reciprocal estimate, even with no active
 elements. Moves, slides, merge, min/max, sign, compares, class, reciprocal
 square-root estimate, fixed RTZ/ROD and exact widening conversions ignore
 `frm`. A `VARITH_F` instruction obtains its f-register operand
-through FP_RS, including ordinary producer dependencies and flush handling. The FP engine
-returns the raw scalar bits on CDB slot 4 with zero flags; retirement carries
+through FP_RS, including ordinary producer dependencies and flush handling. The
+pipelined fast scalar FP path in `fp_shim` returns the raw scalar bits on CDB
+slot 6 with zero flags; retirement carries
 that value into the committed vector queue. The vector lane applies NaN boxing
 and raises flags only for active elements. `vfmv.f.s`
 executes off the ROB head like `vmv.x.s` and returns element zero on CDB slot 6,

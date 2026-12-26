@@ -5031,9 +5031,15 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "fp_shim_pipe.sby",
-        "Pipelined FP tracker, forward wake, result FIFO and credits: no stale or "
-        "duplicate completion through flushes",
+        "Pipelined FP FMA and fast-op trackers, write-port skid FIFO, forward wake, "
+        "result FIFO and credits: no stale or duplicate completion through flushes",
         tasks=("prove", "cover", "real_bmc", "real_cover"),
+    ),
+    FormalTarget(
+        "fp_shim_fast_pipe_equiv.sby",
+        "Bit-exact equivalence between fp_shim's inlined 2-stage fast scalar FP "
+        "pipeline and fp_engine across all 36 fast opcodes and .H/.S/.D formats",
+        tasks=("bmc", "cover"),
     ),
     FormalTarget(
         "fp_launch_squash.sby",
@@ -5450,7 +5456,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "fp_engine_area_equiv.sby",
-        "Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO (excluding half precision, PIPE=1 FSQRT, and SHIM=1 PIPE=1 divider early-out exits).",
+        "Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO (excluding half precision, PIPE=1 FSQRT, SHIM=1 PIPE=1 fast scalar FP ops, and SHIM=1 PIPE=1 divider early-out exits).",
         tasks=(
             "full_prove",
             "full_cover",

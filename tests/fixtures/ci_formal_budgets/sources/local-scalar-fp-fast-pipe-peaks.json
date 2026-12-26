@@ -1,0 +1,5 @@
+{
+  "local-scalar-fp-fast-pipe-peaks": {
+    "description": "Peak resident set size (kernel wait4 ru_maxrss plus 20 percent margin) for one passing run of each task in the frost:verilator-5.054 container (image a02697a10cea) on 2026-12-25, on the change that adds the tasks. One proof ran at a time."
+  }
+}

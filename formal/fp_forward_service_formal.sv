@@ -36,7 +36,7 @@ module fp_forward_service_formal (
   localparam int ServiceLimit = 2 * (Depth + 1) + 2;
   typedef logic [TagWidth-1:0] tag_t;
 
-  (* anyseq *) logic launch, choose, full, raw_partial;
+  (* anyseq *) logic launch, launch_fast, choose, full, raw_partial;
   (* anyseq *) tag_t issue_tag, boundary, head;
   (* anyseq *) riscv_pkg::fu_complete_t in0, in1, in2, in3, in4, in5, in6, in7;
 
@@ -53,7 +53,7 @@ module fp_forward_service_formal (
     issue = '0;
     issue.valid = launch && !fp_pipe_busy;
     issue.rob_tag = issue_tag;
-    issue.op = riscv_pkg::FMADD_D;
+    issue.op = launch_fast ? riscv_pkg::FSGNJ_D : riscv_pkg::FMADD_D;
   end
 
   fp_shim #(
@@ -216,8 +216,11 @@ module fp_forward_service_formal (
   end
 
   wire [PtrWidth-1:0] distance = slot_q - u_fp_shim.g_pipe.fifo_rd_ptr;
-  wire [6:0] occupancy = 7'(u_fp_shim.g_pipe.fifo_count) + 7'($countones(
+  wire [6:0] occupancy = 7'(u_fp_shim.g_pipe.fifo_count) + 7'(u_fp_shim.g_pipe.fast_skid_count) +
+      7'($countones(
       u_fp_shim.g_pipe.trk_valid
+  )) + 7'($countones(
+      u_fp_shim.g_pipe.fast_trk_valid
   ));
 
   always @(posedge clk)
@@ -248,7 +251,8 @@ module fp_forward_service_formal (
       p_phase_onehot : assert ($onehot0({tail_q, queued_q, held_q, bcast_q}));
       if (tail_q) begin
         p_tail_progress :
-        assert (u_fp_shim.g_pipe.fifo_push && u_fp_shim.g_pipe.trk_tag[PipeDepth-1] == tag_q &&
+        assert (u_fp_shim.g_pipe.fma_tail_live && u_fp_shim.g_pipe.fifo_push &&
+                u_fp_shim.g_pipe.trk_tag[PipeDepth-1] == tag_q &&
                 !u_fp_shim.g_pipe.trk_flushed[PipeDepth-1]);
         p_tail_services : assert (services_q == '0);
       end

@@ -358,6 +358,7 @@ class FpShimInterface:
         src1_value: int,
         src2_value: int,
         src3_value: int = 0,
+        imm: int = 0,
         rm: int = 0,
         jalr_imm: int = 0,
     ) -> None:
@@ -374,6 +375,7 @@ class FpShimInterface:
             src1_value=src1_value,
             src2_value=src2_value,
             src3_value=src3_value,
+            imm=imm,
             rm=rm,
             jalr_imm=jalr_imm,
         )

@@ -1027,12 +1027,22 @@ module reservation_station #(
   // the gate) holds an operation or an untaken result.
   function automatic logic rs_is_divide_op(riscv_pkg::instr_op_e op);
     if (FP_ENGINE_GATE) begin
-      // fp_engine operations: everything but the pipelined FP list (fp_shim).
+      // fp_engine/fp_div_unit operations: everything but the pipelined FP list
+      // (FMA and fast scalar FP ops in fp_shim).
       case (op)
         riscv_pkg::FADD_S, riscv_pkg::FSUB_S, riscv_pkg::FMUL_S, riscv_pkg::FMADD_S,
         riscv_pkg::FMSUB_S, riscv_pkg::FNMADD_S, riscv_pkg::FNMSUB_S, riscv_pkg::FADD_D,
         riscv_pkg::FSUB_D, riscv_pkg::FMUL_D, riscv_pkg::FMADD_D, riscv_pkg::FMSUB_D,
-        riscv_pkg::FNMADD_D, riscv_pkg::FNMSUB_D:
+        riscv_pkg::FNMADD_D, riscv_pkg::FNMSUB_D, riscv_pkg::FSGNJ_S, riscv_pkg::FSGNJN_S,
+        riscv_pkg::FSGNJX_S, riscv_pkg::FSGNJ_D, riscv_pkg::FSGNJN_D, riscv_pkg::FSGNJX_D,
+        riscv_pkg::FMIN_S, riscv_pkg::FMAX_S, riscv_pkg::FMIN_D, riscv_pkg::FMAX_D,
+        riscv_pkg::FMINM_S, riscv_pkg::FMAXM_S, riscv_pkg::FMINM_D, riscv_pkg::FMAXM_D,
+        riscv_pkg::FEQ_S, riscv_pkg::FLT_S, riscv_pkg::FLE_S, riscv_pkg::FEQ_D,
+        riscv_pkg::FLT_D, riscv_pkg::FLE_D, riscv_pkg::FLTQ_S, riscv_pkg::FLEQ_S,
+        riscv_pkg::FLTQ_D, riscv_pkg::FLEQ_D, riscv_pkg::FCLASS_S, riscv_pkg::FCLASS_D,
+        riscv_pkg::FMV_X_W, riscv_pkg::FMV_X_D, riscv_pkg::FMV_X_H, riscv_pkg::VARITH_F,
+        riscv_pkg::FMV_W_X, riscv_pkg::FMV_D_X, riscv_pkg::FMV_H_X, riscv_pkg::FLI_S,
+        riscv_pkg::FLI_D, riscv_pkg::FLI_H:
         rs_is_divide_op = 1'b0;
         default: rs_is_divide_op = 1'b1;
       endcase
