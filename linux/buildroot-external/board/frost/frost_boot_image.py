@@ -41,8 +41,8 @@ Outputs in --out:
 --nfsroot selects an NFS export (nfsroot_bootargs). With --initrd, use
 initramfs-tools' NFS boot, required when the kernel lacks NFS-root support.
 --mac replaces local-mac-address; boards on one network need distinct values.
-A generated vector tree advertises the packed byte dot products (Zvqdotq, also
-listed as Zvdot4a8i) unless --no-zvqdotq or FROST_VECTOR_DOT4=0 is given.
+A generated vector tree advertises Zvdot4a8i unless --no-zvdot4a8i or
+FROST_VECTOR_DOT4=0 is given.
 """
 
 import argparse
@@ -117,9 +117,8 @@ CBOZ_BLOCK_BYTES = 64
 # Zicbop block size: the prefetch hints name the same 64-byte block (they
 # execute as no-ops).
 CBOP_BLOCK_BYTES = 64
-# The packed byte dot products (riscv_pkg::VectorDot4). The unratified draft
-# calls the extension Zvdot4a8i; Zvqdotq is its earlier name. A tree that
-# advertises the instructions lists both.
+# Zvdot4a8i (formerly `Zvqdotq`) covers the packed byte dot products
+# (riscv_pkg::VectorDot4). List both names for software that checks either.
 DOT4_EXTENSIONS = ("zvdot4a8i", "zvqdotq")
 ISA_STRING = "rv64imafdc_zfa_zfbfmin_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs_zcb_zcmop_zkt_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc"
 
@@ -349,7 +348,7 @@ def gen_dts(
     board: str = "x3",
     vector: bool | None = None,
     vlen: int = 256,
-    zvqdotq: bool | None = None,
+    dot4: bool | None = None,
 ) -> str:
     """Return the FROST device tree source for the OpenSBI + Sv39 boot.
 
@@ -357,7 +356,7 @@ def gen_dts(
     mem_size is the size of the memory node at DDR_BASE; vector overrides
     whether the CPU node advertises V (default: True for x3, False for vcu118);
     vlen is the vector register length, which bounds the Zvl*b names.
-    zvqdotq selects the DOT4_EXTENSIONS names; None lists them with V unless
+    dot4 selects the DOT4_EXTENSIONS names; None lists them with V unless
     FROST_VECTOR_DOT4=0.
     """
     has_vector = (board == "x3") if vector is None else vector
@@ -365,17 +364,17 @@ def gen_dts(
         raise ValueError(f"vlen must be 128, 256 or 512 (got {vlen})")
     if not has_vector and vlen != 256:
         raise ValueError("--vlen requires a vector device tree (--vector)")
-    if zvqdotq and not has_vector:
-        raise ValueError("--zvqdotq requires a vector device tree (--vector)")
+    if dot4 and not has_vector:
+        raise ValueError("--zvdot4a8i requires a vector device tree (--vector)")
     built = dot4_built(os.environ)
-    if zvqdotq and not built:
-        raise ValueError("--zvqdotq contradicts FROST_VECTOR_DOT4=0")
+    if dot4 and not built:
+        raise ValueError("--zvdot4a8i contradicts FROST_VECTOR_DOT4=0")
     if board == "x3" and vlen != 256:
         raise ValueError("x3 vector length is fixed at 256 bits")
     isa_extensions = X3_ISA_EXTENSIONS if has_vector else ISA_EXTENSIONS
     if has_vector and vlen != 256:
         isa_extensions = vector_length_extensions(isa_extensions, vlen)
-    if not (built if zvqdotq is None else zvqdotq):
+    if not (built if dot4 is None else dot4):
         isa_extensions = tuple(
             ext for ext in isa_extensions if ext not in DOT4_EXTENSIONS
         )
@@ -911,11 +910,11 @@ def validate_platform_dtb(
     clk_hz: int,
     mem_limit: int,
     source: str,
-    zvqdotq: bool | None = None,
+    dot4: bool | None = None,
 ) -> int:
     """Check the platform, DDR limit, DOT4, BF16, and disabled-Zvfh claims.
 
-    zvqdotq True requires a DOT4_EXTENSIONS name in each ISA property present
+    dot4 True requires a DOT4_EXTENSIONS name in each ISA property present
     and False requires neither name. None accepts both outcomes, except that
     FROST_VECTOR_DOT4=0 requires neither name. Each present ISA property must
     also match the qualified BF16 extensions and omit disabled Zvfh.
@@ -925,17 +924,17 @@ def validate_platform_dtb(
     )
     isa = {token for tokens in isa_properties.values() for token in tokens}
     built = dot4_built(os.environ)
-    if zvqdotq and not built:
-        raise ValueError("--zvqdotq contradicts FROST_VECTOR_DOT4=0")
-    claim = zvqdotq if built else False
+    if dot4 and not built:
+        raise ValueError("--zvdot4a8i contradicts FROST_VECTOR_DOT4=0")
+    claim = dot4 if built else False
     if claim is not None:
         for name, tokens in isa_properties.items():
             if any(ext in tokens for ext in DOT4_EXTENSIONS) != claim:
-                if zvqdotq is None:
+                if dot4 is None:
                     raise ValueError(
-                        f"{source}: DTB {name} advertises disabled Zvqdotq"
+                        f"{source}: DTB {name} advertises disabled Zvdot4a8i"
                     )
-                flag = "--zvqdotq" if zvqdotq else "--no-zvqdotq"
+                flag = "--zvdot4a8i" if dot4 else "--no-zvdot4a8i"
                 raise ValueError(f"{source}: DTB {name} does not match {flag}")
     profile = Bf16Profile.from_env(os.environ, vector, vlen=vlen)
     expected_bf16 = set(profile.published)
@@ -1217,14 +1216,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="vector register length in bits; names Zvl*b up to it (default: 256)",
     )
     parser.add_argument(
-        "--zvqdotq",
         "--zvdot4a8i",
+        "--zvqdotq",
         action=argparse.BooleanOptionalAction,
+        dest="dot4",
         default=None,
-        help="advertise the packed byte dot products (zvqdotq and zvdot4a8i) with "
-        "V (default: on unless FROST_VECTOR_DOT4=0). With --dtb, check the "
-        "supplied ISA if a flag is given; without one, FROST_VECTOR_DOT4=0 "
-        "rejects a tree that lists either name",
+        help="advertise Zvdot4a8i packed byte dot products under both names "
+        "(zvdot4a8i and zvqdotq) with V "
+        "(default: on unless FROST_VECTOR_DOT4=0). With --dtb, check the supplied "
+        "ISA if a flag is given; without one, FROST_VECTOR_DOT4=0 rejects a tree "
+        "that lists either name",
     )
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument(
@@ -1250,14 +1251,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--ip applies only with --nfsroot")
     if args.vector is None:
         args.vector = args.board == "x3"
-    if args.zvqdotq and not args.vector:
-        parser.error("--zvqdotq requires a vector device tree (--vector)")
+    if args.dot4 and not args.vector:
+        parser.error("--zvdot4a8i requires a vector device tree (--vector)")
     try:
         built = dot4_built(os.environ)
     except ValueError as error:
         parser.error(str(error))
-    if args.zvqdotq and not built:
-        parser.error("--zvqdotq contradicts FROST_VECTOR_DOT4=0")
+    if args.dot4 and not built:
+        parser.error("--zvdot4a8i contradicts FROST_VECTOR_DOT4=0")
     if args.vlen is not None:
         if not args.vector:
             parser.error("--vlen requires a vector device tree (--vector)")
@@ -1317,7 +1318,7 @@ def main(argv: list[str] | None = None) -> int:
             clk_hz=args.clk,
             mem_limit=args.mem_size,
             source=args.dtb,
-            zvqdotq=args.zvqdotq,
+            dot4=args.dot4,
         )
     else:
         dtb = compile_dtb(
@@ -1331,7 +1332,7 @@ def main(argv: list[str] | None = None) -> int:
                 board=args.board,
                 vector=args.vector,
                 vlen=args.vlen,
-                zvqdotq=args.zvqdotq,
+                dot4=args.dot4,
             ),
             out_dir,
             args.dtc,
