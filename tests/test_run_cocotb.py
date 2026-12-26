@@ -10965,7 +10965,10 @@ TEST_REGISTRY["cpu_top_memory_errors"] = replace(
 TEST_REGISTRY["memory_late_alias_core_reset"] = replace(
     TEST_REGISTRY["platform_dma_reset"],
     python_test_module="cocotb_tests.integration.test_memory_late_alias_core_reset",
-    description="Cold DDR alias doubleword reads across common-clock CPU resets",
+    description=(
+        "Cold DDR alias doubleword reads and narrow byte stores across "
+        "common-clock CPU resets"
+    ),
     include_in_pytest=False,
     required_cases=(
         "no_reset",
@@ -10973,6 +10976,11 @@ TEST_REGISTRY["memory_late_alias_core_reset"] = replace(
         "memory_late_alias_core_reset",
         "multi_cycle_reset_at_acceptance/reset_cycles=2",
         "multi_cycle_reset_at_acceptance/reset_cycles=20",
+        "store_no_reset",
+        "store_reset_during_alias",
+        "store_late_alias_core_reset",
+        "store_multi_cycle_reset_at_acceptance/reset_cycles=2",
+        "store_multi_cycle_reset_at_acceptance/reset_cycles=20",
     ),
 )
 

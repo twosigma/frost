@@ -7197,16 +7197,20 @@ merge the byte once. Only the old B response can retire stale ID 32.
 The test checks that the master discards it, the rebooted hart issues
 no write and its load returns `0xd239` without another fill of that line.
 
-`./scripts/frost.py cocotb memory_late_alias_core_reset` uses a 10 ns
-common clock and external DDR. It issues a cold doubleword load at
-`0xC000_0000` with AXI ID 32. A one-edge CPU reset at master acceptance
-lets the stale alias fill the line at `0x8000_0000`. The master discards
-the old reply before reboot, and the rebooted load returns the full
-doubleword from the line filled by the old alias. The two- and twenty-edge
-acceptance resets and the active-alias reset check that the aborted reply
-drains and the load succeeds after reboot. The no-reset control completes
-the original load. The split-clock cases run in Unit Tests G. The common-clock
-cases run in the [Extended Cocotb alias-core-reset shard](#extended-cocotb-cache-checks).
+`./scripts/frost.py cocotb memory_late_alias_core_reset` runs cold loads
+and byte stores through the DDR alias with an external DDR model and a
+shared CPU and SoC clock. A one-edge reset at master acceptance lets
+the old access fill the line. The active-alias reset and the two- and
+twenty-edge acceptance resets abort the old access before it reaches
+the coherent home. The old reply drains before the restarted core
+fetches instructions. The controls run without reset.
+
+On restart, a BRAM marker skips the store. The first alias read checks
+the merged word after a completed store and the original word after an
+abort. Short pulses exercise behavior below the platform's 20-clock
+reset minimum. The common-clock cases run in the manual
+[Extended Cocotb alias-core-reset shard](#extended-cocotb-cache-checks).
+The split-clock cases run in Unit Tests G.
 
 ### Board PHY interfaces
 
@@ -8044,7 +8048,7 @@ whole second, plus setup and upload.
 | `coherence_full_line_perf_on`, `coherence_full_line_perf_off` | Pair hinted and unhinted stores with full-line stores and home service events enabled or disabled. Both builds check the written data and the DMA acceptance pulses. The enabled build also runs the full-line functional cases. |
 | `fence_speed_slow`, `fence_speed_fast` | At full cache sizes, check writeback and invalidation intervals, tagged instruction refetches and idle state after maintenance. |
 | `l2_slots_8x2`, `l2_slots_16x4` | Hold the downstream port while cold misses accumulate, then check data, IDs, the 1,000-cycle wait bound and quiescence. |
-| `memory_late_alias_core_reset` | Check stale-response drain and reload with a CPU-only reset on a common clock. |
+| `memory_late_alias_core_reset` | Check stale-response drain, merged cold-line store and reload with a CPU-only reset on a common clock. |
 | `vcu118_boot_chain` | Boot through OpenSBI and check the complete reload across SYSRESET. |
 | `vcu118_boot_checks` | Check both SPI startup profiles, SRAM programming and FSBL rejection of bad CRCs and lengths. |
 | `compressed`, `directed_atomics`, `tomasulo_wrapper_sc_checker` | Check compressed retirement, LR/SC and the filtered SC success flow. |
