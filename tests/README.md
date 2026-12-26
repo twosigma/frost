@@ -1987,18 +1987,35 @@ Successful local atomic cases inject interrupt and debug requests at every
 ownership phase, check a younger exception, and compare warm, fresh-sector and
 SC latency after a DMA read of a Modified sector.
 Every AMO operator runs at W/D widths, both word offsets and all aq/rl encodings.
-`coherent_cpu_local_contention` times a younger load's memory response to
-produce a same-set grant during local SC ownership. The grant and a DMA probe remain held
-through installation while an interrupt or debug request waits. The CPU
-retires SC and supplies its tagged write without waiting for either contender.
-A second case holds a DMA write's invalidating probe behind a local SC in
-`LocalWaitWrite`. It releases a held read when the L1D accepts the SC so younger
-aligned load access faults or registered misaligned store faults deny the first
-SC result slot. With and without a machine software interrupt (MSIP) drain, the
+
+`coherent_cpu_local_contention` holds an older load from a different set
+until the younger load has an outstanding read. The older reply lets SC
+reach the ROB head. The bench offers DMA when SC arms and returns the
+younger read when the L1D accepts SC. With an interrupt or debug request
+pending, the same-set grant and DMA probe must stay blocked in `Update`,
+`UpdateWait` and `LocalRelease` (phases 5, 6 and 13). The CPU retires SC
+and supplies its tagged write before control entry.
+
+A second case also waits for the dependent loads or stores to queue
+before returning the older read. It holds a DMA write's invalidating
+probe behind a local SC in `LocalWaitWrite`. It releases the younger read
+when the L1D accepts the SC. Aligned load access faults or registered
+misaligned store faults then deny the first SC result slot.
+With and without a machine software interrupt (MSIP) drain, the
 case checks that the held probe overlaps the slot denial and that the tagged
 write completes before the cache captures the probe and returns `R` within
 bounded cycles. With MSIP pending, it also checks that the drain overlaps the
 held-probe denial and protected SC commit before trap entry.
+
+The same-address control writes the operand by DMA for 256 clocks and
+checks the order of the DMA and SC writes against a full-sector read.
+Instruction fetches after the initial LR gate receive normal service,
+including speculative requests during a replay. A Device read supplies
+the next PC. It points back to the wait loop until DMA has drained and
+the first increment has been checked. The same hart must then complete
+a second LR/SC loop on a different code page and increment the value
+read back after the first loop.
+
 The fault bench checks exact address and W/D size matching for both cached and
 uncached SC, including the stored value after each operation.
 It checks architectural trap cause, EPC and virtual fault address with and without
@@ -2363,9 +2380,13 @@ continued retirement. With the older prediction correct, PD must redirect
 once and the call must retire.
 
 At a cold JAL behind a device read, the bench checks the timer interrupt
-at the head of the ROB in two ways. The device supplies a byte that
-makes the older branch correct for either predicted direction. With
-normal early recovery the call redirects past this unresolved branch
+at the head of the ROB in two ways. An older BRAM load keeps the preceding
+return in the ROB until the cold JAL launches. This keeps the return's
+checkpoint occupied while the call allocates its own. The device supplies
+a byte that makes the older branch correct for either predicted direction.
+A younger branch depends on a separate Device read so it cannot take
+the recovery port from the call. That read must occur once, after the trap.
+With normal early recovery the call redirects past the unresolved branch
 and has no commit miss. For the collision case the bench holds the
 conditional predictions low and the early JAL slot empty. The interrupt
 and commit miss must coincide. A raw commit moves the head to a younger

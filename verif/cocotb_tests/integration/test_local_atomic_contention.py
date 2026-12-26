@@ -14,6 +14,7 @@
 
 """Exercise CPU SC completion while the cache defers competing home work."""
 
+from collections.abc import Callable
 from typing import Any
 
 import cocotb
@@ -49,19 +50,53 @@ from cocotb_tests.integration.test_cpu_top import (
     store,
     trap_program,
 )
+from encoders.instruction_encode import enc_fence, enc_i_jalr, enc_lui
+
+
+# The older load and the LR occupy different L1D and home sets.
+_BLOCK_OFFSET = 64
+_SC_TIMEOUT = 20000
 
 
 def local_sc_sequence() -> list[int]:
-    """Issue LR.D and SC.D at x4 with dependent divides in between."""
-    lr_d = (2 << 27) | (4 << 15) | (3 << 12) | (6 << 7) | 0x2F
-    divu = (1 << 25) | (10 << 20) | (9 << 15) | (5 << 12) | (9 << 7) | 0x33
-    sc_d = (3 << 27) | (7 << 20) | (4 << 15) | (3 << 12) | (6 << 7) | 0x2F
-    return (
-        literal(9, 0x123456789ABCDEF)
-        + [addi(10, 0, 3), lr_d]
-        + [divu] * 3
-        + [addi(7, 0, 99), sc_d]
-    )
+    """Keep SC off the ROB head with an older load from a different set."""
+    return [
+        atomic(2, 6, 4, 0, 3),
+        load(9, 4, _BLOCK_OFFSET, 3),
+        addi(7, 0, 99),
+        atomic(3, 6, 4, 7, 3),
+        load(8, 5, 0, 3),
+    ]
+
+
+async def _stage_sc(
+    s: System,
+    address: int,
+    younger: int,
+    ready: Callable[[], bool] | None = None,
+) -> tuple[int, int, int]:
+    """Hold retirement until the younger response can compete with SC.
+
+    The two AXI reads can arrive in either order. Return the older one
+    to let SC arm and leave the younger one for the SC lookup handshake.
+    """
+    older = address + _BLOCK_OFFSET
+    pending: dict[int, tuple[int, int, int]] = {}
+    cpu = s.dut.hart.cpu_inst
+    while s.cycle < _SC_TIMEOUT:
+        await s.step()
+        if s.accepted_read and s.accepted_read[0] in (older, younger):
+            addr, ident = s.accepted_read
+            assert addr not in pending
+            # System.step appends the response for the accepted AR.
+            _, rid, value, status = s.reads.pop()
+            assert rid == ident
+            pending[addr] = (rid, value, status)
+        if len(pending) == 2 and (ready is None or ready()):
+            s.reads.append((s.cycle, *pending[older]))
+            return pending[younger]
+        assert not int(cpu.coherent_arm_valid.value)
+    raise AssertionError(f"SC setup did not finish: {pending=} {s.transactions[-20:]}")
 
 
 @cocotb.test()
@@ -76,56 +111,51 @@ async def sc_retires_with_held_probe_grant_and_control_entry(dut: Any) -> None:
         body = literal(4, address) + literal(5, other)
         body += [addi(7, 0, 11), store(7, 4, 0, 3)]
         body += [addi(2, 0, 8), csr(0, 2, 0x304), csr(0, 2, 0x300)]
-        body += local_sc_sequence()
-        body += [load(8, 5, 0, 3), 0x0000006F]
+        body += local_sc_sequence() + [SPIN]
         trap_program(s, body)
         await s.reset()
-        other_ids: set[int] = set()
-        held_reads: list[tuple[int, int, int, int]] = []
         arm_cycle: int | None = None
         dma_offered = False
         control_offered = False
-        overlap = False
         local_seen = False
         writes = 0
-        release_memory = False
+        sc_tag: int | None = None
+        committed = False
         overlap_phases: set[int] = set()
 
         def observe() -> None:
-            nonlocal overlap, local_seen, writes
-            if int(dut.o_axi_arvalid.value) and int(dut.i_axi_arready.value):
-                if int(dut.o_axi_araddr.value) == other:
-                    other_ids.add(int(dut.o_axi_arid.value))
+            nonlocal local_seen, writes, sc_tag, committed, arm_cycle
+            if arm_cycle is None and int(cpu.coherent_arm_valid.value):
+                arm_cycle = s.cycle
+            if int(cache.i_sc_valid.value) and int(cache.o_sc_ready.value):
+                assert arm_cycle is not None and sc_tag is None
+                sc_tag = int(cache.i_sc_tag.value)
+            if int(cpu.o_coherent_sc_commit.value):
+                assert not committed and int(cpu.head_tag.value) == sc_tag
+                committed = True
             local = bool(int(cache.atomic_local_q.value))
             local_seen |= local
             if local and int(cache.i_p_valid.value) and int(cache.grant_valid.value):
+                ep = int(cache.grant_pick.value)
+                assert ep and int(cache.ld_line_q[ep].value) == other >> 5
                 assert not int(cache.o_p_ready.value)
                 assert not int(cache.o_cut_hold.value)
                 assert not int(cache.grant_ready.value)
-                overlap = True
+                assert control_offered
                 overlap_phases.add(int(cache.phase_q.value))
-            writes += int(cache.atomic_done_q.value)
+            if int(cache.atomic_done_q.value):
+                assert committed and int(cache.o_sc_write_tag.value) == sc_tag
+                writes += 1
             if int(cpu.coherent_atomic_active.value):
                 assert not int(cpu.trap_taken.value) and not int(dut.o_dbg_parked.value)
 
         s.before_edge = observe
-        for _ in range(20000):
-            if arm_cycle is None and int(cpu.coherent_arm_valid.value):
-                arm_cycle = s.cycle
-            # Complete the younger fill just after the SC arms. Its forwarded
-            # grant then reaches the cache beside the SC's local ownership.
-            if arm_cycle is not None and s.cycle >= arm_cycle + 8:
-                release_memory = True
-            if not release_memory:
-                held_reads.extend(r for r in s.reads if r[1] in other_ids)
-                s.reads = [r for r in s.reads if r[1] not in other_ids]
-            elif held_reads:
-                s.reads.extend(
-                    (s.cycle, ident, value, status)
-                    for _, ident, value, status in held_reads
-                )
-                held_reads.clear()
-            if arm_cycle is not None and s.cycle >= arm_cycle and not dma_offered:
+        held_read: tuple[int, int, int] | None = await _stage_sc(s, address, other)
+        while s.cycle < _SC_TIMEOUT:
+            if sc_tag is not None and held_read is not None:
+                s.reads.append((s.cycle, *held_read))
+                held_read = None
+            if arm_cycle is not None and not dma_offered:
                 dut.i_coherent_req_addr.value = address
                 dut.i_coherent_req_id.value = 3
                 dut.i_coherent_req_write.value = 0
@@ -149,16 +179,16 @@ async def sc_retires_with_held_probe_grant_and_control_entry(dut: Any) -> None:
             await s.step()
         else:
             raise AssertionError(
-                f"SC contention did not finish: {arm_cycle=} {other_ids=} {local_seen=} "
-                f"{overlap=} {writes=} requests={s.coherent_requests} responses={s.coherent_responses}"
+                f"SC contention did not finish: {arm_cycle=} {sc_tag=} {local_seen=} "
+                f"{overlap_phases=} {writes=} requests={s.coherent_requests} responses={s.coherent_responses}"
             )
         dut._log.info(
             "SC contention debug=%s overlap_phases=%s", debug, sorted(overlap_phases)
         )
-        assert (
-            other_ids and local_seen and overlap and control_offered and writes == 1
-        ), overlap_phases
+        assert committed and local_seen and control_offered and writes == 1
         assert {5, 6, 13} <= overlap_phases, overlap_phases
+        if not debug:
+            assert [v for _, a, v in s.effects if a == 0x40000010] == [(1 << 63) | 3]
         assert s.coherent_responses == [(3, 99, 0)]
         assert not int(cache.o_atomic_live.value)
 
@@ -651,17 +681,31 @@ async def _write_stream(
     s, c = t.s, t.cache
     addr = BASE + delta
     again = None
+    wait = s.boot + 0x200
+    resume = s.device_base + 8
     if delta:
         put(s, addr, sector(addr, 3, 0), 32)
     else:
-        # The control may win while same-address writes are still in flight.
-        # Keep a second copy behind a fetch gate in the same running hart.
-        again = Loop(s, sc=s.boot + 0x208)
-        s.program([_jal_x0(again.lr - loop.exit - 4)], loop.exit + 4)
+        # A cold jump may fetch the wait loop before a replay redirects
+        # to the first LR. Answer every fetch. A Device register supplies
+        # the next PC only after the first result has been checked.
+        again = Loop(s, sc=loop.sc + 0x1000)
+        put(s, resume, wait)
+        s.program([_jal_x0(wait - loop.exit - 4)], loop.exit + 4)
+        s.program(
+            [
+                enc_lui(12, resume >> 12),
+                load(12, 12, resume & 0xFFF, 3),
+                enc_i_jalr(0, 12, 0),
+            ],
+            wait,
+        )
     writes: list[tuple[int, int, int]] = []
     phases: list[tuple[int, ...]] = []
 
     def observe() -> None:
+        if int(t.cpu.trap_taken.value):
+            assert int(t.cpu.trap_target.value) == int(t.cpu.rob_trap_pc.value)
         commit = _dma_install(t)
         if commit:
             writes.append(commit)
@@ -681,7 +725,6 @@ async def _write_stream(
 
     loop.extra = observe
     entry = gate.release(fetch_delay)
-    second = FetchGate(t, again.lr, delay) if again else None
     while True:
         if delta and loop.winner and t.done:
             break
@@ -707,7 +750,7 @@ async def _write_stream(
         assert await t.dma(BASE) == sector(BASE, 3, 9)
         assert await t.dma(addr) == sector(addr, 3, writes[-1][2])
     else:
-        assert second and again
+        assert again
         while not loop.loads:
             await t.tick(drained + 4096, "control LR")
         while not loop.winner and loop.loads[-1].cycle <= drained:
@@ -725,19 +768,33 @@ async def _write_stream(
                 assert loop.loads[-1].value == expected
             expected = byte
         assert await t.dma(BASE) == sector(BASE, 3, expected)
-        await second.ready()
+        assert not any(r.pc == again.lr for r in t.commits)
         t.installs.clear()
         t.done.clear()
         t.selections.clear()
         again.cursor = len(t.commits)
         again.attach(t)
-        restart = second.release()
+        restart = s.cycle
+        put(s, resume, again.lr)
         while not again.loads:
             await t.tick((restart if fresh else drained) + 4096, "post-drain LR")
+        assert any(
+            r.pc == wait + 4 and r.value == again.lr and r.cycle > restart
+            for r in t.commits
+        )
         assert again.loads[0].value == expected
         await again.finish(t, again.loads[0].cycle + 32768)
         assert again.value == expected + 1
         assert await t.dma(BASE) == sector(BASE, 3, again.value)
+        dut._log.info(
+            "same-address delay=%d drained=%d first=%s resume=%d second=%s value=%d",
+            delay,
+            drained,
+            loop.winner,
+            restart,
+            again.winner,
+            again.value,
+        )
     dut._log.info(
         "byte stream B=%#x initial=%064x addr=%#x gap=%d offset=%d delay=%d entry=%d stop=%d drained=%d "
         "fetch_delay=%d home=%s LR=%s SC=%s cut/admit/hold/staged/LR/replay/SC=%s pre-edge=%s",
@@ -810,32 +867,30 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                 msip_cause if drain else (4 if mode == "load_completion" else 6)
             )
 
-            lr_d = (2 << 27) | (4 << 15) | (3 << 12) | (6 << 7) | 0x2F
-            divu = (1 << 25) | (10 << 20) | (9 << 15) | (5 << 12) | (9 << 7) | 0x33
-            sc_d = (3 << 27) | (7 << 20) | (4 << 15) | (3 << 12) | (6 << 7) | 0x2F
-
             body = literal(4, address) + literal(5, gate_addr)
             body += [addi(7, 0, 11), store(7, 4, 0, 3)]
             if drain:
                 body += [addi(2, 0, 8), csr(0, 2, 0x304), csr(0, 2, 0x300)]
-            body += [addi(9, 0, -1), addi(10, 0, 3), lr_d] + [divu] * 16
-            body += [addi(7, 0, 99), sc_d, load(11, 5, 0, 3)]
+            # Drain the setup store before filling the queues behind SC.
+            body += [enc_fence()]
+            body += local_sc_sequence()
+            faults = 7
             if mode == "load_completion":
                 # The older misaligned load supplies the synchronous trap.
                 # Aligned loads outside the memory map supply completions
                 # while the SC owns a cache sector.
                 put(s, gate_addr, 0x200000)
                 body += [load(12, 5, 1, 3)]
-                body += [load(13 + idx, 11, 0, 3) for idx in range(7)]
+                body += [load(13 + idx, 8, 0, 3) for idx in range(faults)]
             else:
-                add_x12 = (11 << 20) | (5 << 15) | (12 << 7) | 0x33
-                body += [add_x12] + [store(7, 12, 1, 3) for _ in range(7)]
+                add_x12 = (8 << 20) | (5 << 15) | (12 << 7) | 0x33
+                body += [add_x12] + [store(7, 12, 1, 3) for _ in range(faults)]
 
-            trap_program(s, body)
+            # Keep the trap program's fall-through store out of contention.
+            trap_program(s, body + [enc_fence()])
             await s.reset()
 
-            gate_ids: set[int] = set()
-            held_reads: list[tuple[int, int, int, int]] = []
+            gate_read: tuple[int, int, int] | None = None
             gate_held_at_release: bool | None = None
             arm_cycle: int | None = None
             sc_request_cycle: int | None = None
@@ -868,10 +923,6 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                 nonlocal probe_captured_cycle, reply_cycle, reply_opcode
                 nonlocal dma_response_cycle
 
-                if int(dut.o_axi_arvalid.value) and int(dut.i_axi_arready.value):
-                    if int(dut.o_axi_araddr.value) == gate_addr:
-                        gate_ids.add(int(dut.o_axi_arid.value))
-
                 # Return the held read as the L1D starts the SC lookup. The
                 # dependent accesses then reach MEM alongside the SC result.
                 if (
@@ -880,7 +931,7 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                     and int(l1d.o_sc_ready.value)
                 ):
                     sc_request_cycle = s.cycle
-                    gate_held_at_release = bool(held_reads)
+                    gate_held_at_release = gate_read is not None
 
                 if arm_cycle is None and int(cpu.coherent_arm_valid.value):
                     arm_cycle = s.cycle
@@ -986,17 +1037,28 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                         dut.o_dbg_parked.value
                     )
 
-            s.before_edge = observe
-            for _ in range(20000):
-                if sc_request_cycle is None:
-                    held_reads.extend(r for r in s.reads if r[1] in gate_ids)
-                    s.reads = [r for r in s.reads if r[1] not in gate_ids]
-                elif held_reads:
-                    s.reads.extend(
-                        (s.cycle, ident, value, status)
-                        for _, ident, value, status in held_reads
+            def contenders_queued() -> bool:
+                # The two held loads take LQ slots. A pair of loads can
+                # stall at dispatch with one slot free. The SQ has room
+                # for the SC and all seven dependent stores.
+                if mode == "load_completion":
+                    lq = wrapper.u_lq
+                    return bool(int(lq.o_full_for_2.value)) or (
+                        int(lq.lq_valid.value).bit_count() >= 2 + faults
                     )
-                    held_reads.clear()
+                return int(wrapper.u_sq.sq_valid.value).bit_count() >= 1 + faults
+
+            s.before_edge = observe
+            gate_read = await _stage_sc(s, address, gate_addr, contenders_queued)
+            while s.cycle < _SC_TIMEOUT:
+                # Give this read the first free R beat after SC acceptance.
+                if (
+                    sc_request_cycle is not None
+                    and gate_read is not None
+                    and s.r is None
+                ):
+                    s.r = (s.cycle + 1, *gate_read)
+                    gate_read = None
 
                 if arm_cycle is not None and not dma_offered:
                     dut.i_coherent_req_addr.value = address
@@ -1066,7 +1128,7 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                 )
                 raise AssertionError(
                     f"SC slot contention did not finish for {mode=} {drain=}: "
-                    f"{arm_cycle=} {gate_ids=} {sc_request_cycle=} "
+                    f"{arm_cycle=} {gate_read=} {sc_request_cycle=} "
                     f"{gate_held_at_release=} {local_seen=} {writes=} "
                     f"{result_offered_cycle=} {slot_denied_cycles=} "
                     f"{probe_offered_cycle=} {probe_captured_cycle=} {reply_cycle=} "
@@ -1088,8 +1150,7 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                     gate_held_at_release,
                     "\n".join(trace),
                 )
-            assert gate_ids, (mode, drain)
-            assert gate_held_at_release, (mode, drain, gate_ids)
+            assert gate_held_at_release, (mode, drain)
             assert local_seen and writes == 1, (mode, drain, writes)
             assert result_offered_cycle is not None, (mode, drain)
             assert slot_denied_cycles and slot_denied_cycles[0] == (

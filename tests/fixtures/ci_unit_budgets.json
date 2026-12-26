@@ -3228,6 +3228,23 @@
       "container_memory_peak_bytes": {
         "coherence_array_nru_hit_port": 383234048
       }
+    },
+    {
+      "base_commit": "84386c40dceb0c62bdddc8d2888d3fdf8db8b8fe",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean runs with FROST_RANDOM_START_SEED=sim-fe4e31a5f954c8cb16be145e62d4435a on a shared host with six build jobs. Elapsed time includes compilation and all cases. The container peak includes file cache. Hosted estimates use separate measurements.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/integration/test_local_atomic_contention.py": "a00d79d6e42013469491624722f4d5a82dce2c21a6c825ddaefd67ced53bf9c2",
+        "verif/cocotb_tests/integration/test_cpu_top_frontend.py": "f9ff23d46b5a38e7c3af5567d037fcc11723bdc939cd2d738dfdb3bfc6267d11"
+      },
+      "measured_seconds": {
+        "coherent_cpu_local_contention": 780.23,
+        "cpu_top_boundary": 450.5
+      },
+      "container_memory_peak_bytes": {
+        "coherent_cpu_local_contention": 2304110592,
+        "cpu_top_boundary": 2254462976
+      }
     }
   ],
   "hosted_measurements": [
