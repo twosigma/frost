@@ -5310,7 +5310,7 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_i2f_multi_equiv` — vec_i2f native reference bank, delayed width ownership, mixed formats and all flags.
 - `vec_fp_misc_multi_equiv` — vec_fp_misc native reference bank, delayed width ownership, mixed formats and all flags.
 - `vec_fdivsqrt_multi_equiv` — vec_fdivsqrt phase, recurrence, result and per-format ready prediction.
-- `vec_fp_estimate_multi_equiv` — vec_fp_estimate phase, recurrence, result and per-format ready prediction.
+- `vec_fp_estimate_multi_equiv` — Four-stage pipelined vec_fp_estimate_multi IEEE-754/RVV equivalence, o_fmt pipeline and ready contract.
 - `vec_int_lane_opt_equiv` — All three integer lane output ports after fill, including default rotate and narrow packing.
 - `vec_mask_bit_equiv` — One-bit scans, iota and ID versus the general SEW64 mask unit, including reseed and full length.
 - `vec_aes_group_equiv` — AES substitution, schedule, column transforms and four-stage ownership for every round encoding.
@@ -5318,7 +5318,7 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_sha2_dual32_equiv` — Dual-128b packed SHA-256 carry-cut arithmetic and SHA-512 equivalence across both input-register modes.
 - `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results in single and double precision, excluding `FSQRT`, half precision, `pow2_div_hit` and `rem_zero_exit`.
 - `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO, excluding half-precision arithmetic, fast-path FP-to-integer / normal FP-to-FP conversions, `PIPE=1` `FSQRT`, `SHIM=1, PIPE=1` fast scalar FP operations (verified bit-exact in `fp_shim_fast_pipe_equiv`), and `SHIM=1, PIPE=1` divider early-out exits (`pow2_div_hit` and `rem_zero_exit`).
-- `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, general and executor lanes, both VRF latencies and complete vector engine writeback.
+- `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, general and executor lanes (excluding pipelined estimates), both VRF latencies and complete vector engine writeback.
 - `fp16_fma_fold_equiv` — FP16 through the shared multiply-add pipeline versus `vec_fma`, FP16 in its scalar configuration versus the vector one, and unchanged FP32 and FP64 results in both.
 - `vec_f2f_widen_equiv` — One-stage FP16-to-FP32 and FP32-to-FP64 widening versus the `vec_f2f` converters.
 - `vec_ordered_sum_equiv` — Shared ordered-sum conversion, request timing and invalid flag versus one converter per format, and both adders.
@@ -5348,7 +5348,11 @@ copies from before BF16. Every read in them sets the four BF16 switches to
 arithmetic and use the iterative shifter for finite FP-to-integer and normal
 FP-to-FP conversions, so `fp_engine_area_equiv` excludes those launches
 while retaining special operands, `FCVTMOD.W.D`, and subnormal format
-conversions (including tininess after rounding).
+conversions (including tininess after rounding). Because the frozen lane
+snapshot predates pipelined estimates, `vec_fp_lane_dead_ff_equiv` excludes
+estimates from frozen lockstep (`i_kind != 6` in lane tasks and `!fp_estimate`
+in caller and engine tasks) and asserts empty estimate stages;
+`vec_fp_estimate_multi_equiv` covers the four-stage estimate leaf directly.
 
 Scalar `cpu_ooo` proofs that disable the vector unit also pin the three vector
 BF16 switches to `0` and leave `FROST_ZFBFMIN` at the package default (`1`).

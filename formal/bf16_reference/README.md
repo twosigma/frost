@@ -18,15 +18,20 @@ The induction tasks of `bf16_off_equiv` read `current_vec_fp_lane.sv` in place
 of the lane snapshot. It is the current lane without its BF16 additions, under
 the snapshot's module name, so its registers pair with the production lane's.
 It was derived from `hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv` of
-`0fad8a4a6c27ac727e6f0eea8426e6ca46775e67`. Apart from the header comment and
-the module name, three edits separate the two: `unit_depth` has no arm for
-kind 7, the BF16 converter and its signals are gone, and the result selection
-has no arm for kind 7.
+`0fad8a4a6c27ac727e6f0eea8426e6ca46775e67` and incorporates the four-stage
+pipelined estimate changes (fixed unit depth 4, lane latency 6, pipelined
+ready/selector contract). Apart from the header comment and the module name,
+three edits separate the two: `unit_depth` has no arm for kind 7, the BF16
+converter and its signals are gone, and the result selection has no arm for
+kind 7.
 
 The induction offers any instruction. The shared pipeline and the separate
 FP16 unit answer a widening operation at SEW=8 differently. Dispatch rejects
-that reserved form, but this harness offers it. The bounded and cover tasks
-still read the snapshot.
+that reserved form, but this harness offers it. The single reset-frame bounded
+check and directed cover tasks still read the frozen `baseline_vec_fp_lane.sv`
+snapshot; the directed covers do not exercise estimates, and a multi-cycle
+comparison against that frozen lane covering estimates would require a
+latency-aware reference.
 
 Keep the snapshots fixed when editing production logic. A comparison with
 the half switch off uses that same switch on both sides. The comparison

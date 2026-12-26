@@ -5080,8 +5080,9 @@ formats, rounding modes, exceptional values, bubbles and reset. Its 1,160
 directed cases cover negated zero products, signaling NaNs in ignored operands,
 all four FP32 upper-half boundary patterns on each input, and asymmetric
 seven-to-one FP32/64 format runs. `vec_fp_lane`
-mixes arithmetic and conversion returns, including widened arithmetic reentry,
-with exclusive divide, square root and estimate returns at all three FP widths.
+mixes arithmetic, conversion and pipelined fixed-latency-6 estimate returns,
+including widened arithmetic reentry, with exclusive divide and square-root
+returns at all three FP widths.
 It predicts return cycles, ready and next-ready signals, exact results and flags.
 It checks consecutive launches and issues an FMA on the first cycle after each
 iterative return. All nine widening operations draw their inputs and accumulator
@@ -5151,12 +5152,15 @@ netlist's stage-9 right-shift amount against signed integer arithmetic for
 FP16, FP32 and FP64. It checks a zero head explicitly and proves the clamp
 for every head value, including the negative saturation boundary. Run it with
 `./scripts/frost.py run pytest tests/test_yosys_equivalence.py -k vec_fma_normalizing_shift -v`.
-`vec_fp_estimate16`, `vec_fp_estimate32` and `vec_fp_estimate64` cover every
-reciprocal-estimate table index, normal and subnormal exponent boundaries,
-special values, flags and the fixed latency. `vec_fdivsqrt16`, `vec_fdivsqrt32`
-and `vec_fdivsqrt64` compare division and square root against SoftFloat.
-Both sets of benches change inputs while busy, launch again at first readiness,
-reset on the second return edge and check a fresh result at the documented latency.
+`vec_fp_estimate16`, `vec_fp_estimate32` and `vec_fp_estimate64` drive
+`vec_fp_estimate_multi` back-to-back at one operation per cycle (4-cycle fixed
+latency), covering every reciprocal-estimate table index, normal and subnormal
+exponent boundaries (including `L=1..3`), mixed-format interleaved `o_fmt`,
+special values, flags, all five rounding modes and mid-flight pipeline reset.
+`vec_fdivsqrt16`, `vec_fdivsqrt32` and `vec_fdivsqrt64` compare division and
+square root against SoftFloat, changing inputs while busy, launching again at
+first readiness, resetting on the second return edge and checking a fresh
+result at the documented latency.
 
 The `vec_alloc_fault_test_v128/v256/v512` programs exercise vector allocation
 exceptions through the full core on BRAM or DDR. Sixteen cases cover integer,
@@ -7831,6 +7835,11 @@ shard checks require each unit bench to appear once.
 | Unit Tests H | 4 | 126 | 2,446 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 47 | 2,768 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
+
+The estimate benches in F and H share a 2 GB reservation for
+`vec_fp_estimate_multi`. This conservative estimate allows for the wider
+pipeline above the 1.2 GB allowance of the single-format top. The hosted
+case times and RSS samples describe the single-format measurements.
 
 #### Historical pre-Clang (`g++`, three-worker) calibration notes for F through I
 

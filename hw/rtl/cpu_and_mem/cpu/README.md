@@ -2314,8 +2314,10 @@ line after eight and widening after nine, so both keep their latencies.
 Each physical lane has one `vec_fp_misc_multi`, `vec_fdivsqrt_multi`,
 `vec_fp_estimate_multi`, `vec_f2i_multi` and `vec_i2f_multi`. Each fixed
 pipeline accepts a new format every cycle and returns its registered format.
-Divide and estimates run exclusively for the original number of steps for
-that format. Probes for other formats retain their independent ready bits.
+`vec_fp_estimate_multi` runs as a four-stage fixed-latency pipeline (unit depth
+4, lane latency 6) across FP16, FP32 and FP64 with `o_pmu_normalize` tied low.
+Divide runs exclusively for the original number of steps for that format, and
+probes for other formats retain their independent ready bits.
 Two `vec_f2f_widen` units near the end of the operand line do exact widening of
 either operand, and the `vec_f2f` pairs do rounded narrowing.
 A widening operation carries conversion invalid through the seven F/D stages.
@@ -2330,8 +2332,8 @@ three VLENs, including preserved destinations and flags.
 Both sum reductions use the ordered evaluation, which the unordered form
 permits; the widening reductions accumulate at twice SEW. Compares merge their
 result bit into the destination mask. `vec_fp_estimate_multi` computes `vfrec7` and
-`vfrsqrt7` from the specification's 128-entry tables after normalizing
-subnormal inputs with a fixed number of steps. Inactive elements raise no
+`vfrsqrt7` from the specification's 128-entry tables in a four-stage pipeline
+that normalizes subnormal inputs via leading-zero count without a multiplier. Inactive elements raise no
 flags. Only `riscv_pkg::VectorZvfh` enables half arithmetic, estimates
 and half/integer conversions. It also makes SEW=16 FP arithmetic
 legal; the FP16/FP32 conversions of Zvfhmin are always present.
