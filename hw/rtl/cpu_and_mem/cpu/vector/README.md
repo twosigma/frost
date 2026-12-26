@@ -129,8 +129,7 @@ every older instruction has issued and released the load's registers.
 With `SUM_UNIT=0`, FP16 sums use the exclusive serial `vec_ordered_sum` path
 (with `SUM_UNIT=1`, FP16 sums execute in `vec_fp_sum` while still keeping
 FP-context issue exclusivity). FP compares (`vmfeq`..`vmfge`)
-stream up to `LANES` elements per cycle (four by default at `VLEN >= 256`, two
-at `VLEN == 128`) into a snapshot of old `vd` and emit one final mask write
+stream up to `LANES` elements per cycle into a snapshot of old `vd` and emit one final mask write
 if any element is active.
 With two or four lanes, `vfredmin.vs` and `vfredmax.vs` stream up to `LANES`
 elements per cycle across all miscellaneous lanes using a bounded
@@ -139,11 +138,17 @@ remaining partials, and emit one final write when `vstart < vl`. Masking every
 element preserves raw `vs1[0]` with zero flags. Both remain exclusive among FP
 contexts.
 
+`VECTOR_FP_LANES` selects the executor's `LANES` at elaboration. VLEN 128
+requires two. VLEN 256 and 512 allow two or four. X3 defaults to four
+and VCU118 to two with vectors enabled. Simulation defaults to four at the
+larger widths. Both full lanes handle every operation. The optional two
+`vec_fp_fma_lite_lane` instances handle FMA and miscellaneous operations.
+See [lane selection and resource use](../../../../../docs/vector_fp_lanes.md).
+
 The numeric build option `FROST_VEC_FP_ROLLING` defaults to `1` at VLEN 256. Set it
 to `0` to disable read-ahead within one instruction. The production engine also
 requires split issue, predecoded overlap, registered hazards, two or four
-lanes (default four at `VLEN >= 256` via two full lanes plus two reduced
-FMA/misc lanes `vec_fp_fma_lite_lane`), VLEN 256 and registered VRF data.
+lanes, VLEN 256 and registered VRF data.
 Elaboration of `cpu_ooo` fails if the option is set without the vector unit or
 at another VLEN. The register file keeps its five reads and two writes. A
 nonempty stream must start at element zero. This applies to same-width
@@ -153,7 +158,7 @@ same-width `vfcvt` and `vfclass` at FP16, FP32 and FP64, widening arithmetic
 (`vfwadd`, `vfwsub`, `vfwadd.w`, `vfwsub.w`, `vfwmul` and `vfwmacc` through
 `vfwnmsac`) and widening `vfwcvt` at FP16 and FP32, and FP16 `vfwcvtbf16.f.f.v`
 and `vfwmaccbf16.{vv,vf}` when `Zvfbfmin`/`Zvfbfwma` is enabled and
-`Bf16Rolling` is `0` (including the default 4-lane VLEN 256 build), whenever
+`Bf16Rolling` is `0` (including four lanes at VLEN 256), whenever
 overlap is allowed, the widest operand spans multiple registers and neither
 side uses forwarding. Operations outside FMA/misc (`vfdiv`, `vfsqrt`, `vfcvt`,
 `vfrec7`, `vfrsqrt7`, and BF16 conversions) dynamically step at `beat_width=2`
@@ -695,14 +700,13 @@ for the mask. Each vector form checks frm and vstart even with no active
 elements. A restart below VLMAX is legal. Successful retirement clears
 vstart. Only active elements write bytes or contribute flags.
 
-The FMA lanes expand raw multiplicands at the direct FP32 FMA input (all four
-lanes at `VLEN >= 256`, two lanes at `VLEN == 128`). The executor retains
+All configured FMA lanes expand raw multiplicands at the direct FP32 FMA input. The executor retains
 16-bit source strides. A separate converter on the two full lanes rounds from
 the original input for both the stored result and tininess (BF16 conversions
 step at `beat_width=2`). Both paths return nine clocks after lane acceptance.
 The dedicated `Bf16Rolling` path applies to registered two-lane VLEN 256
-streams starting at zero with more than eight elements. With four
-lanes (the default at VLEN 256 and 512), `Bf16Rolling` is disabled and `vfwmaccbf16.{vv,vf}`
+streams starting at zero with more than eight elements. With four lanes at
+VLEN 256, `Bf16Rolling` is disabled and `vfwmaccbf16.{vv,vf}`
 and `vfwcvtbf16.f.f.v` use the ordinary `FROST_VEC_FP_ROLLING` path when
 enabled. Narrowing cannot use this path. At VLEN 256 a 64-element
 `vfncvtbf16.f.f.w` takes 74 clocks with four lanes versus 46 with two

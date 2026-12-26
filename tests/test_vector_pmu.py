@@ -25,9 +25,10 @@ from vector_pmu import APP, cases, check_output
 
 
 @pytest.mark.parametrize("vlen", (256, 512))
-def test_matrix_geometry(vlen: int) -> None:
+@pytest.mark.parametrize("lanes", (2, 4))
+def test_matrix_geometry(vlen: int, lanes: int) -> None:
     """Check full-lane rates independently against VLEN and element width."""
-    table = cases(vlen)
+    table = cases(vlen, fp_lanes=lanes)
     sectors_per_reg = vlen // 256
     assert {c.event for c in table.values()} == {
         "GRP",
@@ -51,9 +52,20 @@ def test_matrix_geometry(vlen: int) -> None:
             for op in ("fma_m8", "add", "mul"):
                 case = table[f"fp{sew}_{op}"]
                 assert case.width == sew and case.beats == case.groups * vlen // (
-                    4 * sew
+                    lanes * sew
                 )
         assert table[f"vdiv_e{sew}"].beats == vlen // sew
+    for name in (
+        "fp16w32_fma_m4",
+        "fp32w64_fma_m4",
+        "vfmin_e32",
+        "vmfeq_e32",
+        "fp32_redmax",
+    ):
+        case = table[name]
+        assert case.beats == case.groups * vlen // (lanes * case.width)
+    assert table["vfcvt_fx_e32_m8"].beats == 32 * sectors_per_reg
+    assert table["vfdiv_e64"].beats == 8 * sectors_per_reg
     assert table["mask_half_e8"].divisor == 2
     assert table["mask_logic"].beats == vlen // 64
     assert (
@@ -111,10 +123,11 @@ def test_crypto_checksums(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("vlen", (256, 512))
-def test_telemetry_checks(vlen: int) -> None:
+@pytest.mark.parametrize("lanes", (2, 4))
+def test_telemetry_checks(vlen: int, lanes: int) -> None:
     """Reject missing, duplicated, misgraded, misrouted and dead PMU samples."""
     rows: list[str] = []
-    for name, case in cases(vlen).items():
+    for name, case in cases(vlen, fp_lanes=lanes).items():
         gate = case.tier == "A1"
         work = case.repeat * case.beats
         trips = 33 if gate else 9
@@ -129,9 +142,13 @@ def test_telemetry_checks(vlen: int) -> None:
             )
         )
     output = "\n".join(rows)
-    assert check_output(output, vlen=vlen) == len(cases(vlen))
+    assert check_output(output, vlen=vlen, fp_lanes=lanes) == len(
+        cases(vlen, fp_lanes=lanes)
+    )
+    with pytest.raises(AssertionError, match="fp16_fma_m8"):
+        check_output(output, vlen=vlen, fp_lanes=4 if lanes == 2 else 2)
     with pytest.raises(AssertionError):
-        check_output(output, vlen=512 if vlen == 256 else 256)
+        check_output(output, vlen=512 if vlen == 256 else 256, fp_lanes=lanes)
     for invalid in (
         "\n".join(rows[1:]),
         output + "\n" + rows[0],
@@ -142,7 +159,7 @@ def test_telemetry_checks(vlen: int) -> None:
         output.replace("B0,33,2112,2112,2112,100.00", "B0,33,2641,2112,2112,79.97", 1),
     ):
         with pytest.raises(AssertionError):
-            check_output(invalid, vlen=vlen)
+            check_output(invalid, vlen=vlen, fp_lanes=lanes)
 
 
 def test_perf_group_read(tmp_path: Path) -> None:

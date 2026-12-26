@@ -34,8 +34,8 @@ netlist checkpoint is rejected unless its capacity is recorded and matches
 the board; restart at synthesis after changing the DDR map.
 
 The cache hierarchy uses one coherent hart and an S/M home.
-`netlist_config.json` uses schema `x3_netlist_config_v7`. Checkpoint reuse
-requires this schema and matching CPU clock divider, DDR capacity, GTY RX
+`netlist_config.json` uses schema `x3_netlist_config_v8`. Checkpoint reuse
+requires this schema and matching FP lane count, CPU clock divider, DDR capacity, GTY RX
 equalization (`FROST_GTY_RX_EQ` / `--gty-rx-eq`), and
 [vector and floating-point switches](#vector-and-floating-point-switches).
 
@@ -239,6 +239,11 @@ does not refresh the utilization table in the top-level README. The loader and
 vector configuration, including the device tree they build for Linux, so use
 the default image for vector applications and Linux.
 
+The [build options](build/README.md) include `--vector-fp-lanes 2` and
+`--vector-fp-lanes 4` for vector builds at VLEN 256 and 512. X3 defaults to
+four lanes at VLEN 256. VCU118 defaults to two at every width and requires
+two at VLEN 128. Changing the lane count leaves the ISA and VLEN unchanged.
+
 VCU118 leaves the vector unit off by default; `./fpga/build/build.py vcu118 --vector`
 enables it (`VLEN=256`, `VECTOR=1`, `VECTOR_ADVERTISE=1`), places
 `gen_vector_unit.u_vec_unit` in its own SLR1 pblock (`pblock_vec_slr1`, via
@@ -283,8 +288,8 @@ FROST_VEC_FP_ROLLING=0 ./fpga/build/build.py x3 --start-at opt
 ```
 
 The generated tree lists each enabled BF16 extension in both ISA
-properties. BF16 read-ahead requires VLEN 256 and a two-lane FP executor.
-The default VLEN 256 vector build enables it with Zvfbfmin.
+properties with either lane count. At VLEN 256, two lanes have dedicated
+BF16 read-ahead and four lanes can use general FP read-ahead.
 Setting `FROST_VECTOR_BF16_ROLLING=0` changes only the read schedule.
 Use the same switches for the build and packaging.
 
@@ -323,19 +328,20 @@ hardware, it can omit an unset rolling or pairing macro so the RTL selects
 the effective default.
 
 The synthesized checkpoint records the resolved values in `netlist_config.json`
-on X3 (`x3_netlist_config_v7`) and `vcu118_netlist_config.json` on VCU118
-(`vcu118_netlist_config_v2`). A switch record missing only
+on X3 (`x3_netlist_config_v8`) and `vcu118_netlist_config.json` on VCU118
+(`vcu118_netlist_config_v3`). Both record `vector_fp_lanes` as 2 or 4 for a
+vector build and 0 for a scalar build. A switch record missing only
 `FROST_VECTOR_DOT4` uses the historical value `1`. Both schemas also record the
 resolved NIC GTY receive equalizer (`gty_rx_eq`). The mode is `LPM` by default,
 including when `FROST_GTY_RX_EQ` is unset or empty. The mode names `LPM` and
 `DFE` are case-sensitive. `--gty-rx-eq` must agree with `FROST_GTY_RX_EQ` if
 both are set. A resume, fork
 (`--snapshot-physopt-from`), sweep, report promotion, or FPGA image handoff must
-match the checkpoint's switches and `gty_rx_eq` before opening or copying the
+match the checkpoint's FP lane count, switches and `gty_rx_eq` before opening or copying the
 checkpoint or launching Vivado. Older checkpoints without a recorded `gty_rx_eq`
 are treated as unknown and require a new synthesis. An X3 build with a
-non-default switch or `FROST_GTY_RX_EQ=DFE` does not refresh the utilization
-table in the top-level README.
+non-default switch, `--vector-fp-lanes 2` or `FROST_GTY_RX_EQ=DFE` does
+not refresh the utilization table in the top-level README.
 
 ## Cluster memory links
 

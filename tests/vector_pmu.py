@@ -34,9 +34,10 @@ class Case:
     divisor: int
 
 
-def cases(vlen: int = 256) -> dict[str, Case]:
+def cases(vlen: int = 256, *, fp_lanes: int = 4) -> dict[str, Case]:
     """Read only constant fields, leaving assembly and reference expressions alone."""
     assert vlen in (256, 512), f"unsupported matrix VLEN {vlen}"
+    assert fp_lanes in (2, 4)
     wide = int(vlen == 512)
     result = {}
     for line in (APP / "matrix.def").read_text().splitlines():
@@ -47,21 +48,27 @@ def cases(vlen: int = 256) -> dict[str, Case]:
             if name == "vle32_m8_stream_2m":
                 continue  # full-size bare-metal and Linux builds only
             assert name not in result, name
+            beats = (b256, b512)[wide]
+            if beats.startswith("FP_BEATS("):
+                elements = int(beats.removeprefix("FP_BEATS(").removesuffix(")"))
+                beats = str(elements // fp_lanes)
             result[name] = Case(
                 tier,
                 event,
                 int(sew),
                 int(groups),
                 int(unroll),
-                int((b256, b512)[wide]),
+                int(beats),
                 int((d256, d512)[wide]),
             )
     return result
 
 
-def check_output(output: str, page: str = "", *, vlen: int = 256) -> int:
+def check_output(
+    output: str, page: str = "", *, vlen: int = 256, fp_lanes: int = 4
+) -> int:
     """Require exact integer grades, full coverage and representative stall pulses."""
-    expected = cases(vlen)
+    expected = cases(vlen, fp_lanes=fp_lanes)
     if page:
         assert page in {"bare", "4k", "2m"}
         expected = {"vle32_m8_warm": expected["vle32_m8_warm"]}

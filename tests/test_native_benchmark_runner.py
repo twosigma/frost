@@ -1038,7 +1038,7 @@ def test_ci_sim_plan_native_batching_and_zero_rollback(
     )
     # X3 adds one shared hardware sweep and one local unit build.
     assert shared_on == 64
-    assert local_on == 584
+    assert local_on == 586
 
     # All 15 Vector strings shards share one 3-model vector native artifact;
     # CSR ordering DDR uses one 4-thread vector native artifact while BRAM stays cocotb;
@@ -1117,7 +1117,7 @@ def test_ci_sim_plan_native_batching_and_zero_rollback(
             for rows in consumers_off.values()
             for sel in rows.values()
         )
-        == 587
+        == 589
     )
     assert not any("native" in m for bundle in matrix_off for m in bundle["models"])
     assert not any(
@@ -1479,13 +1479,65 @@ Path(flag_val("--summary-json")).write_text(json.dumps(summary), encoding="utf-8
     )
 
 
+def _util_matrix_lines(fp_lanes: int) -> list[str]:
+    import vector_pmu
+
+    util_lines: list[str] = []
+    for name, case in vector_pmu.cases(fp_lanes=fp_lanes).items():
+        trips = 33 if case.tier == "A1" else 9
+        per_trip = case.repeat * case.beats
+        beats = trips * per_trip
+        cycles = max(beats, (beats + case.divisor - 1) // case.divisor)
+        active = cycles
+        capacity = cycles * case.divisor
+        bp = (10000 * beats + capacity // 2) // capacity
+        pct = f"{bp // 100}.{bp % 100:02d}"
+        bar, status = ("80", "PASS") if case.tier == "A1" else ("0", "INFO")
+        stalls = [0, 0, 0, 0, 0, 0]
+        if name == "vle32_m8_warm":
+            stalls[4] = 5
+        elif name == "int_chain_e32_m1":
+            stalls[1] = 5
+        elif name == "vdiv_e32":
+            stalls[5] = 5
+        reason = (
+            vector_pmu.REASONS[stalls.index(max(stalls))] if any(stalls) else "none"
+        )
+        memory = [0, 0, 0, 0, 2 if name == "dot4_ld_m2" else 0, 3]
+        util_lines.append(f"DELTA,{cycles - 1},{active - 1},{beats - per_trip}")
+        util_lines.append(f"B,{cycles},{active}," + ",".join(map(str, stalls)))
+        util_lines.append(f"C,{cycles},100," + ",".join(map(str, memory)))
+        util_lines.append(
+            f"VECUTIL_CSV,{name},{case.tier},B0,{trips},{cycles},{active},{beats},"
+            f"{pct},{bar},{reason},{status}"
+        )
+    return util_lines
+
+
+def test_native_utilization_fp_lanes() -> None:
+    """Use the build's lane count when checking the program's reported beats."""
+    env = {"FROST_VECTOR_FP_LANES": "2"}
+    runner._validate_native_uart(
+        test_name="vec_util_matrix",
+        app_name="vec_util_matrix",
+        uart_text="\r\n".join(_util_matrix_lines(2)) + "\r\n<<PASS>>\r\n",
+        env=env,
+    )
+    with pytest.raises(AssertionError, match="fp16_fma_m8"):
+        runner._validate_native_uart(
+            test_name="vec_util_matrix",
+            app_name="vec_util_matrix",
+            uart_text="\r\n".join(_util_matrix_lines(4)) + "\r\n<<PASS>>\r\n",
+            env=env,
+        )
+
+
 def test_run_native_benchmark_validates_calibrated_vector_and_coremark_uart(
     tmp_path: Path,
 ) -> None:
     """Every new pure-UART validator passes valid transcripts and fails closed on corruption."""
     import vector_perf
     import vector_perf_shapes
-    import vector_pmu
 
     mem_dir = tmp_path / "mem"
     runner.write_startup_smoke_images(mem_dir)
@@ -1641,35 +1693,7 @@ def test_run_native_benchmark_validates_calibrated_vector_and_coremark_uart(
         )
 
     # 3. vec_util_matrix (vector_pmu.check_output)
-    util_lines: list[str] = []
-    for name, case in vector_pmu.cases().items():
-        trips = 33 if case.tier == "A1" else 9
-        per_trip = case.repeat * case.beats
-        beats = trips * per_trip
-        cycles = max(beats, (beats + case.divisor - 1) // case.divisor)
-        active = cycles
-        capacity = cycles * case.divisor
-        bp = (10000 * beats + capacity // 2) // capacity
-        pct = f"{bp // 100}.{bp % 100:02d}"
-        bar, status = ("80", "PASS") if case.tier == "A1" else ("0", "INFO")
-        stalls = [0, 0, 0, 0, 0, 0]
-        if name == "vle32_m8_warm":
-            stalls[4] = 5
-        elif name == "int_chain_e32_m1":
-            stalls[1] = 5
-        elif name == "vdiv_e32":
-            stalls[5] = 5
-        reason = (
-            vector_pmu.REASONS[stalls.index(max(stalls))] if any(stalls) else "none"
-        )
-        memory = [0, 0, 0, 0, 2 if name == "dot4_ld_m2" else 0, 3]
-        util_lines.append(f"DELTA,{cycles - 1},{active - 1},{beats - per_trip}")
-        util_lines.append(f"B,{cycles},{active}," + ",".join(map(str, stalls)))
-        util_lines.append(f"C,{cycles},100," + ",".join(map(str, memory)))
-        util_lines.append(
-            f"VECUTIL_CSV,{name},{case.tier},B0,{trips},{cycles},{active},{beats},"
-            f"{pct},{bar},{reason},{status}"
-        )
+    util_lines = _util_matrix_lines(4)
     good_util_uart = "\r\n".join(util_lines) + "\r\n<<PASS>>\r\n"
     bad_util_uart = "\r\n".join(util_lines[:-4]) + "\r\n<<PASS>>\r\n"
     util_spec = runner.native_model_spec(

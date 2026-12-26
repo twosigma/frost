@@ -256,6 +256,7 @@ def vector_cases(root: Path = ROOT) -> list[SlangCase]:
             ),
             parameters=board_parameters
             + (
+                ("VECTOR_FP_LANES", "2"),
                 ("CLK_FREQ_HZ", "162500000"),
                 ("L1I_CACHE_BYTES", "32768"),
                 ("L2_CACHE_BYTES", "4194304"),

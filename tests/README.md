@@ -5323,7 +5323,11 @@ coverage and release after drain. Additional directed WAR cases hold loads
 targeting either live FP context's read-only source, including an LMUL-4
 widening-FMA plus `vfmin.vv` sequence where delayed younger source reads
 expose a missing read reservation as corrupted architectural data. These
-composed checks run at VLEN 128, 256 and 512.
+composed checks run at VLEN 128, 256 and 512. The same models check BF16
+widening and multiply-accumulate across multiple registers, including the
+launch masks and every destination byte. In addition to the default widths,
+`vec_fp_vmu_two_v256` and `vec_fp_vmu_two_v512` require two FP lanes at the
+executor. At VLEN 256 both variants check which read-ahead path advances.
 The synthesis test `test_vec_fma_normalizing_shift` checks the native Yosys
 netlist's stage-9 right-shift amount against signed integer arithmetic for
 FP16, FP32 and FP64. It checks a zero head explicitly and proves the clamp
@@ -8182,7 +8186,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 599 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 26 in E,
+The ten jobs run 601 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 28 in E,
 120 in F, 93 in G, 126 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
@@ -8210,7 +8214,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,408 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 68 | 2,366 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
-| Unit Tests E | 4 | 26 | 2,320 | Includes `dmmu_pa56` |
+| Unit Tests E | 4 | 28 | 2,462 | Includes `dmmu_pa56` |
 | Unit Tests F | 4 | 120 | 6,660 | Retains conservative prior budgets for failed `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,377 | Scalar-only; coalesces `platform_dma_reset_async` + `memory_cdc_late_alias_core_reset` |
 | Unit Tests H | 4 | 126 | 2,446 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |

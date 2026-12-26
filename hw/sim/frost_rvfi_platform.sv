@@ -127,6 +127,7 @@ module frost_rvfi_platform #(
     parameter int unsigned EXT_DMA_ID_BITS = 3,
     parameter int unsigned EXTERNAL_MAC = 0,
     parameter int unsigned EXT_AXIL_WINDOW = 0,
+    parameter int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2,
     localparam int unsigned ExtDmaPortCount = (EXT_DMA_PORTS > 0) ? EXT_DMA_PORTS : 1
 ) (
     input logic i_clk,
@@ -1043,6 +1044,7 @@ module frost_rvfi_platform #(
       .PERF_COUNTERS(PERF_COUNTERS),
       .VECTOR(VECTOR),
       .VLEN(VLEN),
+      .VECTOR_FP_LANES(VECTOR_FP_LANES),
       .VECTOR_ADVERTISE(VECTOR_ADVERTISE),
       .MISALIGNED_HW(MISALIGNED_HW),
       .L0_CACHE_DEPTH(L0_CACHE_DEPTH),

@@ -137,6 +137,7 @@ module frost #(
     // 1 exposes a 16 KiB external AXI4-Lite master window at
     // 0x4002_4000-0x4002_7FFF behind an axil_register_slice; 0 omits it.
     parameter int unsigned EXT_AXIL_WINDOW = 0,
+    parameter int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2,
     localparam int unsigned ExtDmaPortCount = (EXT_DMA_PORTS > 0) ? EXT_DMA_PORTS : 1
 ) (
     input logic i_clk,
@@ -538,6 +539,7 @@ module frost #(
       .PERF_COUNTERS(PERF_COUNTERS),
       .VECTOR(VECTOR),
       .VLEN(VLEN),
+      .VECTOR_FP_LANES(VECTOR_FP_LANES),
       .VECTOR_ADVERTISE(VECTOR_ADVERTISE),
       .MISALIGNED_HW(MISALIGNED_HW),
       .L0_CACHE_DEPTH(L0_CACHE_DEPTH),

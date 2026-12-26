@@ -1372,6 +1372,19 @@ if {$step eq "synth"} {
             puts "VCU118 vector unit included (CPU_CLK_HZ=162500000, VECTOR=1, VLEN=$vector_vlen, VECTOR_ADVERTISE=1)"
         }
     }
+    # build.py resolves the board default and omits this generic on scalar builds.
+    set fp_lanes [getenv_default FROST_VECTOR_FP_LANES ""]
+    if {$fp_lanes ne ""} {
+        if {($board_name eq "x3" && !$x3_vector) ||
+            ($board_name eq "vcu118" && ![vcu118_vector_enabled])} {
+            error "FROST_VECTOR_FP_LANES requires the vector unit"
+        }
+        if {$fp_lanes ni {2 4} ||
+            ($board_name eq "vcu118" && $vector_vlen == 128 && $fp_lanes != 2)} {
+            error "FROST_VECTOR_FP_LANES must be 2 at VLEN 128 or 2 or 4 at VLEN 256 or 512"
+        }
+        lappend synth_args -generic VECTOR_FP_LANES=$fp_lanes
+    }
     set link_stages [memory_link_stages $board_name]
     if {$link_stages ne "0"} {
         lappend synth_args -generic MEMORY_LINK_STAGES=$link_stages

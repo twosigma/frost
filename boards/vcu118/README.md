@@ -63,6 +63,11 @@ region. Configuration primitives remain at their fixed device sites. Peripheral
 pins span multiple SLRs; top-level reset and status logic is outside that
 hierarchy selection.
 
+The vector unit defaults to two floating-point lanes at all three register
+lengths. With `--vector --vlen 256` or `--vector --vlen 512`, add
+`--vector-fp-lanes 4` to issue up to four independent arithmetic elements
+together. VLEN 128 requires two. See the [area comparison](../../docs/vector_fp_lanes.md).
+
 The opt-in vector build (`./fpga/build/build.py vcu118 --vector`) includes the
 256-bit vector unit (`VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, advertising
 `misa.V`) and selects its MMCM clock configuration in synthesis, the DDR block
@@ -84,13 +89,14 @@ Zvfbfmin, Zvfbfwma, Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng,
 Zvknha, Zvknhb, Zvkt, `zvqdotq`, Zvl32b, Zvl64b, Zvl128b and Zvl256b. Both
 `riscv,isa` and `riscv,isa-extensions` list the draft packed dot products
 under the current name `Zvdot4a8i` and the former name `Zvqdotq`. Generated
-trees omit both dot-product names when advertisement is disabled. They list
-Zvl32b, Zvl64b and Zvl128b, and include Zvl256b and Zvl512b up to the
-selected VLEN. The scalar and vector trees both list `svpbmt` and Zfbfmin.
-
-The default vector trees list all three BF16 extensions at VLEN 128, 256
-and 512. BF16 read-ahead requires VLEN 256 and a two-lane FP executor.
-At VLEN 256, switching off BF16 read-ahead leaves the extension list unchanged.
+trees list length guarantees up to the selected VLEN and omit both dot-product
+names when advertisement is disabled. The scalar and vector trees both list
+`svpbmt` and Zfbfmin.
+The default vector tree lists all three BF16
+extensions at VLEN 128, 256 and 512. At VLEN 256, the two-lane default
+uses dedicated BF16 read-ahead. Four lanes use general FP read-ahead for
+eligible streams. Both settings advertise the same extensions, even if
+read-ahead is disabled.
 
 ### Cluster memory in SLR1
 

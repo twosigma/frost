@@ -1006,6 +1006,30 @@
       "source": "local-vec-fp-sum-release"
     },
     {
+      "target": "vec_fp_release",
+      "task": "two256_prove",
+      "seconds": 14.726,
+      "source": "local-vec-fp-lane-choice"
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "two256_cover",
+      "seconds": 58.759,
+      "source": "local-vec-fp-lane-choice"
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "two512_prove",
+      "seconds": 19.262,
+      "source": "local-vec-fp-lane-choice"
+    },
+    {
+      "target": "vec_fp_release",
+      "task": "two512_cover",
+      "seconds": 58.145,
+      "source": "local-vec-fp-lane-choice"
+    },
+    {
       "target": "bf16_owners_v256",
       "task": "bf16_rolling_bmc",
       "seconds": 40.99,

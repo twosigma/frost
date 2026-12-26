@@ -487,5 +487,109 @@ def test_slang_reads_the_rtl() -> None:
     assert slang.check() == 0
 
 
+@pytest.mark.parametrize(
+    "board,vlen,override,expected",
+    (
+        ("x3", 256, None, 4),
+        ("x3", 256, 2, 2),
+        ("vcu118", 128, None, 2),
+        ("vcu118", 256, None, 2),
+        ("vcu118", 256, 4, 4),
+        ("vcu118", 512, None, 2),
+        ("vcu118", 512, 4, 4),
+        ("rvfi", 256, 2, 2),
+    ),
+)
+def test_board_fp_lanes(
+    tmp_path: Path, board: str, vlen: int, override: int | None, expected: int
+) -> None:
+    """Check the executor reached from both boards and the RVFI memory platform."""
+    top = "frost" if board == "rvfi" else f"{board}_frost"
+    settings = [f".VLEN({vlen})"]
+    if board != "x3":
+        settings.extend((".VECTOR(1)", ".VECTOR_ADVERTISE(1)"))
+    if override is not None:
+        settings.append(f".VECTOR_FP_LANES({override})")
+    if board == "rvfi":
+        parent = "dut.cpu_and_memory_subsystem"
+    else:
+        subsystem = "subsystem" if board == "x3" else "u_frost_subsystem"
+        parent = f"dut.{subsystem}.frost_processor.cpu_and_memory_subsystem.cpu.hart"
+    fp = f"{parent}.cpu_inst.gen_vector_unit.u_vec_unit.u_engine.u_fp_exec"
+    probe = tmp_path / "check_lanes.sv"
+    probe.write_text(
+        f"""
+module check_lanes;
+  {top} #({", ".join(settings)}) dut ();
+  if ({fp}.VLEN != {vlen} || {fp}.LANES != {expected})
+    $error("wrong FP lane configuration at executor");
+  if ({fp}.Bf16Rolling != {int(vlen == 256 and expected == 2)})
+    $error("wrong BF16 read-ahead at executor");
+endmodule
+"""
+    )
+    if board == "x3":
+        board_unit = slang.x3_board_cases()[0].units[0]
+    elif board == "rvfi":
+        sim = slang.profile_top_cases("frost")[1].units[0]
+        board_unit = slang.ReadUnit(
+            (*sim.options, "-DFROST_RVFI_MEMORY"),
+            (*sim.sources, str(slang.ROOT / "hw/sim/frost_rvfi_platform.sv")),
+        )
+    else:
+        entries = slang.expand_filelist(slang.ROOT / "boards/vcu118/vcu118_frost.f")
+        stubs = (
+            "tests/slang/x3_board_ip.sv",
+            "tests/fixtures/jtag_write_model.sv",
+            "tests/fixtures/x3/BUFGCE_DIV.sv",
+            "tests/fixtures/vcu118/ddr_subsys_wrapper.sv",
+            "verif/cocotb_tests/MMCME4_ADV.sv",
+            "verif/cocotb_tests/nic/vcu118_nic_gty_wiz.sv",
+            "verif/cocotb_tests/nic/vcu118_pcs_pma_1g.sv",
+            "tests/slang/STARTUPE3.sv",
+        )
+        board_unit = slang.ReadUnit(
+            (
+                "-DSYNTHESIS",
+                "-DFROST_XILINX_PRIMS",
+                *(p for p in entries if p.startswith("-I")),
+            ),
+            (
+                *(p for p in entries if not p.startswith("-I")),
+                str(slang.PRIMITIVES),
+                *(str(slang.ROOT / p) for p in stubs),
+            ),
+        )
+    unit = slang.ReadUnit(
+        (
+            *board_unit.options,
+            "--allow-hierarchical-const",
+            "-Wno-unconnected-input-port",
+            "-Wno-unconnected-output-port",
+            "-Wno-unconnected-inout-port",
+        ),
+        (*board_unit.sources, str(probe)),
+    )
+    result = slang.run_case(slang.SlangCase(board, "check_lanes", (unit,)))
+    assert result["returncode"] == 0, result["output"][-3000:]
+
+
+@pytest.mark.parametrize(
+    "vlen,lanes", ((128, 4), (256, 0), (512, 1), (256, 3), (512, 8), (192, 2))
+)
+def test_invalid_fp_lanes(vlen: int, lanes: int) -> None:
+    """Unsupported widths fail even when simulation assertions are absent."""
+    case = slang.SlangCase(
+        "invalid vector FP lanes",
+        "vec_fp_exec",
+        slang.vector_cases()[0].units,
+        parameters=(("VLEN", str(vlen)), ("LANES", str(lanes))),
+    )
+    result = slang.run_case(case)
+    assert (
+        result["returncode"] and "vec_fp_exec requires 2 FP lanes" in result["output"]
+    ), result["output"][-3000:]
+
+
 if __name__ == "__main__":
     raise SystemExit(slang.main())

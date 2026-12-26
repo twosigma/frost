@@ -101,7 +101,10 @@ caller_prove: timeout 2400
 caller512_r0_prove: timeout 3720
 caller512_r1_prove: timeout 3720
 caller_example: timeout 2400
-engine_prove: timeout 2400
+engine128_prove: timeout 2400
+# Two-lane inductions use runner CPU seconds with the two-worker margin.
+engine256_prove: timeout 720
+engine512_prove: timeout 1320
 engine128_cover: timeout 2400
 engine256_cover: timeout 2400
 # Each limit covers 2.2 times the completed duration with a 1.10

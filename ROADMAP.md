@@ -73,10 +73,11 @@ load/store path for all tile loads and stores.
 4. [Model two memory channels](#memory-system) with 16 to 48 outstanding reads.
    Any hardware changes for a second memory channel must wait until RVY is
    integrated.
-5. Add a build parameter for two or four floating-point lanes on each board. The
-   VCU118 is tight on space.
-6. Start with `Zvvi4i32mm` for four-bit weights, ahead of the other `Zvvm`
+5. Start with `Zvvi4i32mm` for four-bit weights, ahead of the other `Zvvm`
    instructions.
+
+The [FP lane choice](docs/vector_fp_lanes.md) lets VCU118 use two lanes
+by default to save space while X3 keeps four.
 
 If the measurements support it, a second dot-product pipeline and a larger
 multiply array for `Zvvm` come next. Both would read from and write to the

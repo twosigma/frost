@@ -648,7 +648,9 @@
     "x3_nic_gty_mac": 112,
     "x3_nic_gty_supervisor": 13,
     "x3_wave1_combo": 344,
-    "fu_cdb_adapter_2e": 20
+    "fu_cdb_adapter_2e": 20,
+    "vec_fp_vmu_two_v256": 110,
+    "vec_fp_vmu_two_v512": 128
   },
   "hosted_parallel_measurements": {
     "run": 51719284497,
@@ -3382,7 +3384,7 @@
     "Unit Tests B": 7017,
     "Unit Tests C": 2408,
     "Unit Tests D": 2366,
-    "Unit Tests E": 2320,
+    "Unit Tests E": 2462,
     "Unit Tests F": 6660,
     "Unit Tests G": 2377,
     "Unit Tests H": 2446,
@@ -6288,6 +6290,17 @@
     "x3_nic_gty_supervisor": {
       "bytes": 1200000000,
       "source": "measured"
+    }
+  },
+  "two_lane_fp_measurements": {
+    "description": "Cold vec_unit builds with eight Clang jobs and randomized startup. The plan reserves twice the observed wall time before worker scaling. Each build uses the vec_unit memory allowance.",
+    "wall_seconds": {
+      "vec_fp_vmu_two_v256": 55,
+      "vec_fp_vmu_two_v512": 64
+    },
+    "memory_peak_bytes": {
+      "vec_fp_vmu_two_v256": 763457536,
+      "vec_fp_vmu_two_v512": 925605888
     }
   }
 }

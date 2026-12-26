@@ -21,6 +21,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "common"))
 from hw_target import (
@@ -37,13 +38,14 @@ from vcu118_metadata import (
 )
 
 
-def check_image_completion(image: Path, board: str) -> None:
-    """Check the board and selected file digest when a completion record exists."""
+def check_image_completion(image: Path, board: str) -> dict[str, Any] | None:
+    """Check the image and its completion record and return any VCU118 profile."""
     path = image.with_suffix(".complete.json")
+    sidecar = image.with_name(image.name + ".json")
     try:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return
+        return read_image_sidecar(sidecar) if board == "vcu118" else None
     try:
         record = json.loads(raw)
         if not isinstance(record, dict):
@@ -57,10 +59,17 @@ def check_image_completion(image: Path, board: str) -> None:
             raise ValueError(
                 f"invalid GTY RX equalization mode {record['gty_rx_eq']!r}"
             )
-        sidecar = image.with_name(image.name + ".json")
         if board == "vcu118" and sidecar.name in record:
             if not sidecar.is_file() or record[sidecar.name] != file_sha256(sidecar):
                 raise ValueError(f"SHA-256 mismatch for {sidecar.name}")
+        profile = read_image_sidecar(sidecar) if board == "vcu118" else None
+        if "vector_fp_lanes" in record:
+            lanes = record["vector_fp_lanes"]
+            if type(lanes) is not int or lanes not in (0, 2, 4):
+                raise ValueError(f"invalid vector_fp_lanes {lanes!r}")
+            if profile is not None and profile.get("vector_fp_lanes", lanes) != lanes:
+                raise ValueError(f"vector_fp_lanes disagrees with {sidecar.name}")
+        return profile
     except ValueError as error:
         raise ValueError(f"invalid completion record {path}: {error}") from error
 
@@ -126,16 +135,13 @@ def main() -> None:
             / f"{args.board}_frost.bit"
         )
     ).resolve()
-    profile = None
     try:
         if image.suffix.lower() != ".bit" or not image.is_file():
             parser.error(f"expected an existing .bit file: {image}")
         with image.open("rb") as stream:
             if not stream.read(1):
                 parser.error(f"empty .bit file: {image}")
-        check_image_completion(image, args.board)
-        if args.board == "vcu118":
-            profile = read_image_sidecar(image.with_name(image.name + ".json"))
+        profile = check_image_completion(image, args.board)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

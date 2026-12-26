@@ -1517,6 +1517,7 @@ def require_x3_netlist_configuration(
     normal_fetch_lines: int = 256,
     perf_counters: int | None = None,
     vector: bool = True,
+    vector_fp_lanes: int = 4,
     fp_switches: Mapping[str, int] | None = None,
     gty_rx_eq: str | None = None,
 ) -> dict[str, Any] | None:
@@ -1540,6 +1541,8 @@ def require_x3_netlist_configuration(
                 if config["vector"]
                 else "the checkpoint omits the vector unit; pass --no-vector"
             )
+        if vector and config["vector_fp_lanes"] != vector_fp_lanes:
+            raise ValueError("--vector-fp-lanes conflicts with the X3 checkpoint")
         require_fp_switches(config, fp_switches)
         if board_has_gty("x3"):
             expected_gty = (
@@ -1700,6 +1703,9 @@ def copy_results_to_main_work(
             "schema": X3_NETLIST_SCHEMA,
             "perf_counters": perf_counters,
             "vector": vector,
+            "vector_fp_lanes": int(os.environ.get("FROST_VECTOR_FP_LANES", "4"))
+            if vector
+            else 0,
             "fp_switches": fp_switches,
             "debug_ila": os.environ.get("FROST_DEBUG_ILA") == "1",
             "normal_fetch_lines": int(
@@ -3265,6 +3271,7 @@ def run_step(
             main_work,
             vector=vector,
             vlen=int(os.environ["FROST_VLEN"]),
+            vector_fp_lanes=int(os.environ.get("FROST_VECTOR_FP_LANES", "2")),
             cpu_clock_hz=VCU118_VECTOR_CLOCK_FREQ
             if vector
             else BOARD_CONFIG[board_name]["clock_freq"],
@@ -3665,12 +3672,15 @@ def generate_bitstream(
                     image,
                     vector=config["vector"],
                     vlen=config["vlen"],
+                    vector_fp_lanes=config["vector_fp_lanes"],
                     cpu_clock_hz=config["cpu_clock_hz"],
                     gty_rx_eq=gty_mode,
                 )
             )
-        elif board_name == "x3" and board_has_gty(board_name):
-            gty_mode = read_x3_netlist_config(main_work)["gty_rx_eq"]
+        else:
+            config = read_x3_netlist_config(main_work)
+            if board_has_gty(board_name):
+                gty_mode = config["gty_rx_eq"]
         products = [*reports, image]
         for path in products:
             if not path.is_file() or not path.stat().st_size:
@@ -3678,8 +3688,9 @@ def generate_bitstream(
         config_name = (
             X3_NETLIST_CONFIG_NAME if board_name == "x3" else VCU118_NETLIST_CONFIG_NAME
         )
-        completion: dict[str, str] = {
+        completion: dict[str, str | int] = {
             "board": board_name,
+            "vector_fp_lanes": config["vector_fp_lanes"],
             "final.dcp": digest,
             config_name: file_sha256(main_work / config_name),
             **{path.name: file_sha256(path) for path in products},
@@ -3974,6 +3985,14 @@ Examples:
         f"(default: {VCU118_VECTOR_VLEN})",
     )
     parser.add_argument(
+        "--vector-fp-lanes",
+        type=int,
+        choices=(2, 4),
+        help="Floating-point lanes in the vector unit (default 4 on x3, 2 on "
+        "vcu118 --vector). VLEN 128 requires 2. Repeat a non-default choice "
+        "when resuming x3.",
+    )
+    parser.add_argument(
         "--memory-link-stages",
         type=int,
         choices=VCU118_MEMORY_LINK_STAGES,
@@ -4055,6 +4074,11 @@ Examples:
             parser.error(
                 "--vector setting conflicts with the synthesized VCU118 checkpoint"
             )
+        if args.vector_fp_lanes not in (None, netlist_cfg["vector_fp_lanes"]):
+            parser.error(
+                "--vector-fp-lanes conflicts with the synthesized VCU118 checkpoint"
+            )
+        args.vector_fp_lanes = netlist_cfg["vector_fp_lanes"] or None
         if args.vlen is not None and args.vlen != netlist_cfg["vlen"]:
             parser.error(
                 f"--vlen {args.vlen} conflicts with synthesized VCU118 VLEN {netlist_cfg['vlen']}"
@@ -4135,6 +4159,15 @@ Examples:
         vcu118_vector if board_name == "vcu118" else (args.vector is not False)
     )
     target_vlen = vcu118_vlen if board_name == "vcu118" else 256
+    if args.vector_fp_lanes is not None and not target_vector:
+        parser.error("--vector-fp-lanes requires the vector unit")
+    if args.vector_fp_lanes == 4 and target_vlen == 128:
+        parser.error("VLEN 128 requires --vector-fp-lanes 2")
+    vector_fp_lanes = args.vector_fp_lanes or (4 if board_name == "x3" else 2)
+    if target_vector:
+        os.environ["FROST_VECTOR_FP_LANES"] = str(vector_fp_lanes)
+    else:
+        os.environ.pop("FROST_VECTOR_FP_LANES", None)
     default_fp_switches = selected_fp_switches(
         {}, vector=target_vector, vlen=target_vlen
     )
@@ -4217,6 +4250,7 @@ Examples:
             args.normal_fetch_lines,
             perf_counters=args.perf_counters,
             vector=args.vector is not False,
+            vector_fp_lanes=vector_fp_lanes,
             fp_switches=fp_switches,
             gty_rx_eq=gty_rx_eq,
         )
@@ -4236,6 +4270,7 @@ Examples:
             args.normal_fetch_lines,
             perf_counters=args.perf_counters,
             vector=args.vector is not False,
+            vector_fp_lanes=vector_fp_lanes,
             fp_switches=fp_switches,
             gty_rx_eq=gty_rx_eq,
         )
@@ -4352,6 +4387,8 @@ Examples:
         print("# Profiling counters included (PERF_COUNTERS generic)")
     if board_name == "x3" and args.vector is False:
         print("# Vector unit omitted (--no-vector)")
+    if target_vector:
+        print(f"# Vector floating-point lanes: {vector_fp_lanes}")
     if fp_switches != default_fp_switches:
         print(
             "# Vector and floating-point switches: "

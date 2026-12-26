@@ -2298,7 +2298,8 @@ leading-zero quotient-length skipping (`1..32` steps) and two-/three-cycle
 fast paths.
 
 `vec_fp_exec` snapshots operand registers and streams independent elements
-through two full `vec_fp_lane` instances. At VLEN 256 and above, two
+through two full `vec_fp_lane` instances. With `VECTOR_FP_LANES=4` at
+VLEN 256 or 512, two
 `vec_fp_fma_lite_lane` instances join them for arithmetic, miscellaneous
 operations, comparisons and min/max reductions. These accept up to four
 elements per beat. Conversions, estimates, divide and square root use the

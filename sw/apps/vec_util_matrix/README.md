@@ -6,6 +6,13 @@ counter, a reference result and the number of occupied slots in its beats.
 The bare-metal and Linux builds assemble the same `kernels.S` with scalar
 control code compiled with `-fno-tree-vectorize`.
 
+The expected beat count for arithmetic that uses the whole FP bank depends
+on the hardware. The default is four lanes. For a two-lane unit, set
+`FROST_VECTOR_FP_LANES=2` for the bare-metal or Linux build. Clean before
+switching configurations. When running the simulator, also set
+`FROST_VERILATOR_EXTRA_ARGS=-GVECTOR_FP_LANES=2` to select matching hardware.
+Division, square root, estimates and conversions use two lanes either way.
+
 ## Bare metal
 
 From the repository root run these commands in the FROST image.

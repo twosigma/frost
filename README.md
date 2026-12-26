@@ -283,6 +283,10 @@ IMAFD, Zicsr, and Zifencei. The Linux device tree for a vector build advertises
 `Zve32x`, `Zve32f`, `Zve64x`, `Zve64f`, `Zve64d`, and the `Zvl*b` extensions
 through the configured VLEN.
 
+X3 uses four vector floating-point lanes by default. VCU118 uses two
+when vectors are enabled. The [FP lane setting](fpga/build/README.md)
+controls how many elements can run together at a given VLEN.
+
 | Extension        | Description                                    |
 |------------------|------------------------------------------------|
 | **RV64I**        | Base 64-bit integer instruction set |
