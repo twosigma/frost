@@ -64,6 +64,7 @@ class Instruction:
     next_pc: int
     prediction: Prediction | None
     depends_on: tuple[int, ...]
+    store_base: int | None = None  # Producer of rs1, independent of store data.
 
     @property
     def length(self) -> int:
@@ -80,8 +81,18 @@ class Instruction:
 
     @property
     def allows_pair(self) -> bool:
-        """Slot 1 control flow and serializing instructions end a bundle."""
-        return self.kind != "branch" and not self.serializing
+        """Only a sequential conditional prediction can keep a control's partner."""
+        if self.kind != "branch":
+            return not self.serializing
+        # A taken F0 ends the window. A taken PD or execute redirect
+        # discards the partner. Replay contains only surviving instructions.
+        return (
+            self.instruction & 127 == 0x63
+            and self.prediction is not None
+            and not self.prediction.f0_taken
+            and not self.prediction.pd_taken
+            and not self.prediction.execute_redirect
+        )
 
 
 @dataclass
@@ -198,6 +209,7 @@ def read_stream(
                     next_pc,
                     prediction,
                     deps,
+                    last_writer.get((insn >> 15) & 31) if kind == "store" else None,
                 )
             )
             if destination:

@@ -371,11 +371,18 @@ against the manifest's binary hashes, run, memory tier, and window PCs. It
 checks the RTL commit and retirement count across the streams, requires
 dispatch, retirement, and AXI events, and checks aggregate totals against
 the counters. Replay IPC must be within 10% of measured RTL IPC.
-The baseline retains its measured ten-cycle dependent local-BRAM load path
-and production 512-entry L0.
-Two cycles occupy the local port and eight account for the remaining pipeline
-stages. For a validated capture the check prints current and stored figures
-and deltas with the IPC verdict. To check a local capture:
+The baseline selects the full 16-entry integer issue window, branch-first
+age scheduling, both ALU bypass ports, a 16-entry store queue and a
+512-entry L0. Two of the ten measured dependent BRAM load cycles occupy
+the local port. The fast test `test_scalar_replay_matches_elaborated_cpu`
+elaborates `frost_hart` with normal-memory caching enabled. It checks
+resolved queue and station depths, port counts, multiply depths and
+selected issue, recovery, fetch and memory switches. It also checks the
+standalone CPU's decoded queue default. The [timing guide](docs/frontend_calibration.md)
+separates these parameter checks from the replay timing assumptions.
+For a validated capture the calibration command prints
+current and stored figures and deltas with the IPC verdict. Run the
+following command to check a local capture.
 
 ```bash
 ./scripts/frost.py run python3 perf-modeling/tools/run_calibration.py \
@@ -419,6 +426,7 @@ assumptions expressed in core cycles.
 | Dispatch, retirement, CDB width | 2 |
 | ROB / integer RS / memory RS entries | 32 / 16 / 8 |
 | Load / store queue entries | 8 / 8 |
+| Second integer issue window / branch-first age scheduling / second-port ALU bypass | 8 / off / off |
 | L0 data entries | 256 dwords |
 | L1I / L1D / L2 capacity | 16 KiB / 128 KiB / 2 MiB |
 | Cache associativity | 4 ways |
@@ -449,7 +457,17 @@ Note on physical address width (`SocConfig.phys_addr_bits` vs. `riscv_pkg::PhysA
 
 Caches reserve a victim way while a fill is pending. Same-line requests share a bounded miss record. The coherent L1D sends GetS/GetM first, then freezes a modified victim during grant installation after the acquisition response. Only endpoint 0 reserves writeback credit at acquisition, including upgrades and clean victims. A head store that finds no credit pays only for its initial lookup and sets a pending-miss flag; it yields the controller until a slot frees, allowing younger store look-ahead acquisitions. Nonzero endpoints acquire without that credit and wait for a free slot before starting GrantOp; a dirty victim takes the slot then. PutM retains the victim address and slot until acknowledgement. Endpoint 0 also retains its reserved credit through installation if PutM acknowledges sooner, and releases unused credit at installation. The home overlaps the replacement read with recalls, then sends a dirty victim after Detach. L1D victims remain visible to probes and the hit port until installation. Ordinary controller reads still exclude reserved ways, an earlier exclusion than in RTL. Cache responses are pipelined at one per cycle after their configured latency.
 
-MEM_RS frees an entry when it issues one load or store per cycle (`reservation_station.sv`), and the LQ frees an entry when its result reaches the CDB stage (`load_queue.sv`). An ordinary store is done at issue and retires without waiting for memory. A committed store keeps its SQ entry until it drains: cached stores launch one at a time, at most every `store_drain_cycles`, into the L1D's store records, and the L1D's acknowledgement a cycle later frees the entry (`store_queue.sv`). Full L1D records can stall the drain. Dispatch stalls for SQ capacity when the SQ itself fills. Full-line mode can combine a matching store into the youngest unsealed record even when all four modeled records are occupied. The RTL has eight records and can lend up to three load endpoints to stores. The model defaults to four records and lends at most one endpoint.
+MEM_RS frees an entry when it selects one load or store per cycle
+(`reservation_station.sv`). The LQ frees an entry when its result reaches
+the CDB stage (`load_queue.sv`). An ordinary store can retire before
+memory acknowledges it. It keeps its SQ entry until acknowledgement.
+Cached stores launch one at a time, at most every `store_drain_cycles`,
+into the L1D's store records. The model releases the SQ entry a cycle
+after capture. Full L1D records can stall the drain. Dispatch stalls
+when the SQ fills. Full-line mode can combine a matching store into the
+youngest unsealed record even when all four modeled records are occupied.
+The RTL has eight records and can lend up to three load endpoints to
+stores. The model defaults to four records and lends at most one endpoint.
 
 The L1D follows `coherence_l1d.sv` with `l1d_hit_path=true` by default. Eight `l1d_read_slots` accept at most one new load per cycle, independently of the controller. A load is offered once to the hit port in the following cycle; it samples a tag copy and every way's data together, completes a hit's read slot four cycles after arrival, and uses the normal serialized response port. The port refuses active probe service, a controller data-bank claim, a same-set array update, or a sector held by buffered stores or frozen writebacks. A refused offer falls back to the controller, except that the RTL retries a bank refusal during a non-read controller lookup when no new read arrives; the model does not retry. The path can answer hits while a miss or store occupies the controller. A hit-port replacement touch yields to an array replacement write, even to another set. `l1d_request_cycles=1` covers MEM_RS launch to L1D arrival, `l1d_response_cycles=2` covers a ready slot to the read response, and `l1d_return_cycles=2` covers the response to the CDB. Thus a dependent cached hit takes nine launch-to-launch cycles, including the four-cycle hit path. These stages apply to cached loads only; BRAM and L0 bypass them.
 
@@ -505,10 +523,10 @@ The `699b7068` validation reference still uses tree-PLRU and 1-in-32 insertion. 
 
 With `early_load_wakeup`, an eligible load in synthetic execution can use
 one idle registered CDB lane to wake a dependent memory operation early.
-Scalar replay uses that lane-limited merge for integer issue and a separate
-early-load path for memory issue. The memory path can wake with both CDB
-lanes occupied, subject to local store completion ownership. Multiply uses
-registered broadcasts.
+Scalar replay uses that merge for integer and multiply issue. Memory
+pre-issue has a third token, so it can see a staged load with both
+registered lanes occupied. A buffered BRAM store acknowledgement does
+not take the load's completion slot.
 
 `axi_id_pool_size` limits the total outstanding AXI transactions. Read and write transactions share this ownership pool. `axi_id_bits` sets the DDR port width and must cover `l2_id_bits`. The bridge carries each internal cache ID unchanged, as `line_port_axi_bridge.sv` does, and releases it on its response, including an error response. It does not renumber IDs. Cache slot counts and internal ID widths are separate fields. Widths beyond the production defaults describe architectural experiments and require corresponding RTL changes.
 
@@ -572,9 +590,11 @@ F1 validation preserves older parcels. Refills retain predictor results and
 accept on the returning-data cycle. BRAM cache hits supply a window in one cycle; a 256-line direct cache
 services misses through the shared SoC local port.
 
-The replay ends a bundle at any slot-1 branch. The RTL can pair a
-conditional branch with its sequential successor when PD predicts it
-not taken. Use RTL measurements to assess the effect of that pairing.
+Replay can pair a conditional branch with a sequential, non-serializing
+successor when F0 and PD both predict fall-through and execution keeps
+the pair. Each bundle contains at most one control transfer. An eligible
+same-bundle LD can use the source of ADDI rd,rs,0 directly, including
+when rd equals rs. ADD rd,x0,rs requires distinct registers.
 
 The replay still packs fixed eight-byte windows. It does not model the RTL's
 short window at a fetch line's last word or the following four-byte step,
@@ -583,27 +603,48 @@ so use RTL measurements to assess the gain from odd-word entry realignment.
 Recorded F0, PD direction/backing/ITTAGE/cold-return, and execution decisions
 determine when the correct-path successor can be fetched. Execution recovery
 waits for the branch's dependencies and the RTL stage-2/registered-recovery
-path. The replay does not execute wrong-path instructions or model their cache
+path. The redirect holds the staged ALUs for one cycle. New issue and
+dispatch also wait through the following partial flush.
+The replay does not execute wrong-path instructions or model their cache
 pollution. It starts with empty pipeline and data-cache state at the window
-boundary. These limits remain visible in the residual; the comparison does not
-establish exact cycle equivalence or DDR fetch accuracy.
+boundary.
 
-The real dependency stream also requires scalar execution stages absent from
-the pressure generators: a combinational ALU plus registered RS stage 2 takes
-two selection-to-wakeup cycles, full-width multiply takes eight, word multiply
-five and carry-less multiply four (including the registered CDB edge). Resident L0 dependent loads take three cycles,
-as measured by the directed chase. Synthetic workloads retain their existing
-abstract execution settings. A completed producer still live in the ROB needs
-registered operand repair when its consumer dispatches: selection waits until
-the second cycle after dispatch. A resident consumer can still issue on a live
-CDB broadcast, and a retired producer supplies the register-file value directly.
-Branches use integer issue port 0; port 1 accepts only non-branches in the
-lowest eight INT_RS slots. Conditional branches bypass CDB, JAL has no station,
-and multiply uses its own four-entry station. Entries release at issue;
-dispatch admits a complete bundle using registered resource availability.
-Replay rejects operand-dependent division until
-that service is implemented. The [calibration evidence](docs/frontend_calibration.md)
-records the before/after comparison and source references; tolerance remains 10%.
+Calibration covers CoreMark in block RAM only. Use RTL simulation to size,
+rank or approve hardware changes. A replay difference cannot establish the
+gain of a hardware change. In one test of this approach, replay predicted
+about three times the measured gain. A 5% increase in RTL cycles would
+move the IPC error from +0.69% to +5.72%. A 5% decrease would move it to
+−4.35%. Both would pass the 10% IPC check. In the calibrated run, integer
+ROB-head wait is 3,040 vs. 4,580 RTL cycles (33.6% low), load wait is
+16,860 vs. 17,219 (2.08% low) and store wait is 200 vs. 812 (75.4% low).
+The second list search loop (`list_find_inf`) is 415 cycles short (3.43%).
+
+Scalar replay distinguishes selection, execution, result arbitration and
+registered broadcast. Resident dependents can issue on either staged ALU
+result. An integer consumer can also take a granted product early if the
+second registered lane is idle and the load path leaves the tag available.
+An operand already done in the ROB at dispatch needs a registered repair,
+so selection waits until the second cycle after dispatch. Resident L0
+dependent loads take three cycles in the directed chase.
+
+Scalar memory issue selects the lowest ready station slot. The store
+queue can receive an address before the data, so a disjoint load may
+proceed. On local BRAM, a possible match in both address groups adds
+a registered store probe. An overlapping load needs full byte coverage
+and valid data from the youngest matching store to forward. Stores remain
+visible through write completion. Uncontended local data requests can
+start five cycles apart, including two cycles of BRAM service and three
+for the reply and next request. The deferred L0 store update takes one
+cycle.
+
+The CI configuration gives port 0 the oldest ready branch or else the
+oldest ready ALU operation. Port 1 selects the oldest other ready ALU
+operation. A restricted second-port window uses the index selector.
+Conditional branches bypass the CDB, JAL has no station and multiply
+uses a four-entry station. Dispatch admits whole bundles using registered
+resource availability. Replay rejects division because the instruction
+stream lacks operand values. See [scalar timing and calibration](docs/frontend_calibration.md)
+for the cycle counts, RTL sources and capture procedure.
 
 `memory_workloads.py` supplies the three timed bodies of `ddr_mlp_test` and all nine `ddr_bench` kernels. It preserves their data addresses, strides, address-generator seeds, record sectors, accumulator chains, copy dependencies, and serialized chase dependencies. Arithmetic and loop-control operations are representative, not a compiled instruction trace. The MLP ring is prepared and evicted before the modeled region. The DDR bench seeds and flushes the input blocks before timing. Each chase hop mixes in the low 32 bits of the doubleword address index multiplied by `0x9e3779b97f4a7c15`. Setup, eviction, profiling, UART, and verification are outside the modeled region.
 
@@ -680,10 +721,8 @@ identity with a 10% tolerance. `tools/refresh_baseline.py` recaptures and
 compares before updating any figures. A passing check calibrates this
 workload in the BRAM configuration.
 
-For the current 226,801-instruction capture, RTL takes 200,797 cycles
-(IPC 1.1295) and replay takes 190,556 cycles (IPC 1.1902), a +5.37% IPC gap.
-The reviewed implementation was +9.78% on its previous capture.
-The former 3,128-operation synthetic BRAM workload missed this RTL by -13.71%.
+The [CI baseline](calibration/ci_baseline.json) records the RTL commit,
+binary identity, event counts, replay source hashes and signed IPC error.
 The separate synthetic `coremark` workload remains in the DDR sweeps.
 
 ```bash
@@ -699,11 +738,12 @@ python3 perf-modeling/frost_perf_model.py run --workload coremark_bram \
     --config-file /tmp/ci-replay-config.json --out /tmp/coremark_replay.json
 ```
 
-The standalone replay config equivalent to CI is
-`{"soc":{"local_turnaround_cycles":1},"local_load_pipeline_cycles":8,"l0_cache_depth":512}`. CI captures
-predictions anew as RTL changes; a standalone stream retains its recorded
-predictor behavior. The generic instruction replay and synthetic sweeps do
-not acquire this calibration automatically.
+For the standalone command, put the baseline's `model_config` in
+`/tmp/ci-replay-config.json`, nesting the `soc.` fields under `soc`.
+For example, `"soc.local_turnaround_cycles": 1` becomes
+`"soc": {"local_turnaround_cycles": 1}`. CI captures predictions anew
+as RTL changes. A standalone replay uses the recorded predictions.
+The generic replay and synthetic sweeps use their own defaults.
 
 ### L1D hit-path RTL calibration
 

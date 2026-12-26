@@ -45,6 +45,11 @@ class Parcel:
 class ParcelQueue:
     """16 parcels / eight metadata records, with registered 8/7 stop thresholds."""
 
+    DEPTH = 16
+    META_DEPTH = 8
+    STOP_PARCEL_THRESH = 8
+    STOP_META_THRESH = 7
+
     def __init__(self) -> None:
         """Start with empty parcel and metadata rings."""
         self.parcels: deque[Parcel] = deque()
@@ -63,7 +68,10 @@ class ParcelQueue:
         if incoming:
             if len(incoming) > 4 or not incoming[-1].last:
                 raise ValueError("a fetch push must end one window of 1..4 parcels")
-            if len(self.parcels) + len(incoming) > 16 or self.metadata_count == 8:
+            if (
+                len(self.parcels) + len(incoming) > self.DEPTH
+                or self.metadata_count == self.META_DEPTH
+            ):
                 raise OverflowError("fetch parcel or metadata capacity exceeded")
             self.parcels.extend(incoming)
         self._metadata_before_pop = self.metadata_count
@@ -74,7 +82,10 @@ class ParcelQueue:
         fetch_parcel_queue.sv stop_fetch_p/stop_fetch_np deliberately do not
         subtract meta_freed when registering the metadata stop threshold.
         """
-        self.stop = len(self.parcels) >= 8 or self._metadata_before_pop >= 7
+        self.stop = (
+            len(self.parcels) >= self.STOP_PARCEL_THRESH
+            or self._metadata_before_pop >= self.STOP_META_THRESH
+        )
         self.max_parcels = max(self.max_parcels, len(self.parcels))
         self.max_metadata = max(self.max_metadata, self.metadata_count)
         self._metadata_before_pop = self.metadata_count
@@ -243,7 +254,11 @@ class FetchFrontend:
                 other = view[used + half]
                 if (other.instruction, other.half) != (insn.index, half):
                     raise AssertionError("noncontiguous instruction parcels")
-            if bundle and insn.serializing:
+            # if_stage.prepare_delivery permits one control per pair.
+            if bundle and (
+                insn.serializing
+                or (bundle[0].kind == "branch" and insn.kind == "branch")
+            ):
                 break
             bundle.append(insn)
             used += count
@@ -252,6 +267,8 @@ class FetchFrontend:
         for _ in range(used):
             self.queue.parcels.popleft()
         self.stats["drained_parcels"] += used
+        if len(bundle) == 2 and bundle[0].kind == "branch":
+            self.stats["branch_fallthrough_pairs"] += 1
         return tuple(bundle)
 
     def step(self, cycle: int, decode_ready: bool = True) -> None:

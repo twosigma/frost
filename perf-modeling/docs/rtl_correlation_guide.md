@@ -145,10 +145,11 @@ The default behavioral DDR endpoint represents the RTL simulation endpoint. The 
 The AXI bridge preserves internal cache IDs until completion. Its pool size bounds live transactions independently of cache miss slots and wire width. It does not renumber or truncate IDs. A width comparison must specify which additional internal IDs can be issued. Production widths are four bits for L1D and five bits for L2 and the DDR port.
 
 In synthetic execution, an eligible load can use an idle registered CDB
-lane for early memory wakeup. During scalar replay, integer issue uses
-that lane-limited path. Memory issue has a separate early-load path that
-can work with both lanes occupied, subject to local store completion
-ownership. Multiply uses registered broadcasts.
+lane for early memory wakeup. Scalar replay uses that lane-limited path
+for integer and multiply issue. Memory pre-issue has a third load token
+even with both registered lanes occupied. A granted product can also wake
+integer consumers before broadcast. See [scalar replay timing](frontend_calibration.md)
+for lane priority and the hardware parameters used by CI.
 
 Cache replacement in the model uses the `frost_cache.sv` tree-PLRU victim
 walk and skips reserved ways. Hits update replacement state. In caches
