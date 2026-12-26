@@ -1,7 +1,5 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_csr_pending_cover]": {
-    "seconds": 20,
-    "source": "local-vector-sectors",
     "memory_peak_bytes": 1655582720,
     "memory_source": "ci-50661477473",
     "previous_measurements": [
@@ -29,6 +27,20 @@
         "seconds": 20,
         "source": "local-vector-sectors"
       }
-    ]
+    ],
+    "observations": [
+      {
+        "seconds": 20,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 40.571,
+        "source": "local-vec-csr-sum",
+        "memory_peak_bytes": 366014464,
+        "memory_source": "local-vec-csr-sum"
+      }
+    ],
+    "seconds": 40.571,
+    "source": "local-vec-csr-sum"
   }
 }

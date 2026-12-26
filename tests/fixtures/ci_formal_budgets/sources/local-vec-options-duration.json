@@ -1,0 +1,5 @@
+{
+  "local-vec-options-duration": {
+    "description": "Completed frost runs for the vector queue, idle checks and early return mutations. Retain longer independent measurements including solver CPU time."
+  }
+}

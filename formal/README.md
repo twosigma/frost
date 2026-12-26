@@ -5068,13 +5068,20 @@ case table (including BF16 encodings when enabled) and overlap classification
 with the original expression for every instruction encoding. The legality groups
 use constant function-code and subcode masks.
 The 12-frame induction also checks that every live queue entry retains its
-instruction's overlap classification, that the current read and write masks
-equal the head entry's masks, and that registered `conflict_q[k]` matches
-`conflicts(...)` for every live owner. It proves that queued and active effects stay
-pending, including flags after the final owner leaves, and that the pending bits
-release after drain. Six covers within 24 frames reach two owners, younger
-completion first, flags with a new admission, final flags without a live
-owner, full drain and reset with two owners. Both tasks allow 300 seconds.
+instruction's overlap classification. With the separate sum unit enabled,
+the queue also permits overlap for ordinary FP32 and FP64 sums and
+widening sums from FP16 and FP32. An independent case table checks
+the queued instruction and SEW. The proof checks that no packed dot owns the
+ports in this FP-only queue, that the current masks equal the head entry's
+masks and that registered `conflict_q[k]` matches the live owner conflict.
+With source release enabled, the read/write mask drops sources on
+finish. The registered conflict check always omits owner sources.
+It relies on the FP executor reading them before the next allocation.
+Queued and active effects stay pending, including flags after the final
+owner leaves. The pending bits clear after drain. Six covers within 24
+frames reach two owners, younger completion first, flags with a new
+admission, final flags without a live owner, full drain and reset with
+two owners. Induction allows 600 seconds and cover allows 300 seconds.
 
 ## Vector and floating-point policy checks
 
