@@ -3847,7 +3847,7 @@ jobs:
         run: |
           docker run --rm -e FROST_SKIP_SUBMODULE_INIT=1 \
             -v ${{ github.workspace }}:/workspace frost-dev:latest \
-            pre-commit run --all-files
+            bash -ec 'python3 tests/ci_transfers.py hooks; exec pre-commit run --all-files'
 
   # Each mask has its own firmware, disassembly, verdict and wall-clock limit.
   test-service-captures:
@@ -3965,8 +3965,8 @@ jobs:
 
       - name: Install Icarus Verilog and pytest
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends iverilog python3-pytest
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -o Acquire::Retries=5 -y --no-install-recommends iverilog python3-pytest
 
       - name: Require all eight four-state cases to pass
         run: /usr/bin/python3 tests/ci_required.py axi-four-state
@@ -4217,7 +4217,7 @@ jobs:
       - name: Upload the shard results
         id: upload
         if: ${{ !cancelled() && steps.results.outcome == 'success' }}
-        timeout-minutes: 5
+        timeout-minutes: 10
         uses: ./.github/actions/rvv-upload
         with:
           path: ${{ steps.results.outputs.archive }}
@@ -4595,8 +4595,8 @@ jobs:
 
       - name: Install planner host packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-pytest python3-yaml
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -o Acquire::Retries=5 -y --no-install-recommends python3-pytest python3-yaml
 
       - name: Plan secondary tier matrices
         id: plan

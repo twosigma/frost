@@ -509,6 +509,8 @@ payload reports cycle, instruction, time, and IPC deltas for its own workload.
 
 [`debian_kernel.py`](debian_kernel.py) downloads Debian's riscv64 kernel and
 headers from snapshot.debian.org and checks their sizes and SHA-256 sums.
+Transient transfer errors, including a response that ends before all bytes
+arrive, allow two retries after 20 and 110 seconds.
 On both fresh extraction and cache reuse, it checks that all 19 options in
 `REQUIRED_KERNEL_CONFIG` are built in (`=y`). They cover APLIC and IMSIC
 interrupts, RISC-V ISA and SBI PMU support, the serial console, syscon reset,

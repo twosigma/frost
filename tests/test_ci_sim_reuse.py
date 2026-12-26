@@ -165,7 +165,13 @@ FILES = {
     "verif/models/bus.py": "",
 }
 # The runner host imports these from the checkout.
-MODULES = ("ci_main_runs.py", "ci_reuse.py", "ci_sim_models.py", "ci_sim_reuse.py")
+MODULES = (
+    "ci_main_runs.py",
+    "ci_reuse.py",
+    "ci_sim_models.py",
+    "ci_sim_reuse.py",
+    "ci_transfers.py",
+)
 _MODULE_BYTES: dict[str, bytes] = {
     name: (ROOT / "tests" / name).read_bytes() for name in MODULES
 }

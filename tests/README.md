@@ -4650,9 +4650,10 @@ upload remains required on every non-cancelled job.
 
 The [upload action](../.github/actions/rvv-upload/index.js) checks the
 commit-pinned `actions/upload-artifact` distribution against its SHA-256.
-The client download can retry twice, including on connection resets.
-The five-minute upload step allows up to 140 seconds per attempt so the
-client can use its own HTTP backoff of up to 120 seconds.
+The client download allows six 20-second attempts, with 5-, 10-, 20-, 40-
+and 80-second pauses after transient failures. A checksum mismatch fails
+immediately. The ten-minute step also allows up to 140 seconds per upload
+attempt so the client can use its own HTTP backoff.
 It sends the ZIP directly and can repeat the transfer once after a
 recognized network error. It checks the ZIP before each attempt. CI
 requires an artifact ID and a returned digest matching the original ZIP.
@@ -7609,8 +7610,11 @@ switch. JSON events report lookup attempts, validated hits, rejects, builds
 saved on first use, payload bytes and seconds for validation, staging and
 cache transfers.
 
-Simulator downloads make up to three attempts per artifact, each limited to
-40 seconds, with 5- and 10-second backoffs after transfer errors or timeouts.
+Simulator downloads make up to four attempts per artifact, each limited to
+40 seconds, with 10-, 30- and 80-second backoffs. GitHub rate limits can
+retry, including rate-limit responses with HTTP 403. Errors such as missing
+artifacts, unavailable credentials, denied access and local disk failures
+stop the download immediately.
 Each attempt extracts into a fresh temporary directory; only a completed
 download is copied into the model store. Retry allowances fit within the
 existing job setup budgets, including the vector job's five-minute fetch step.
@@ -8827,7 +8831,7 @@ reduce image setup time.
   interruptions allow up to three attempts (180-second per-request socket
   timeout, 600-second polled stream deadline, and 180-second post-EOF
   `zstd` and `docker load` finish floor per attempt; three pure 180-second
-  stalls plus 5- and 10-second backoffs total 555 seconds, and the outer
+  stalls plus 20- and 110-second backoffs total 670 seconds, and the outer
   720-second (12-minute) workflow step limit caps total wall time when
   attempts make progress before stalling or child waits extend past the
   polled deadline, with a 30-minute step limit on `test-rvv`), while a
@@ -8838,10 +8842,14 @@ reduce image setup time.
   only the named submodules, shallow and up to eight at a time. It checks
   gitlink revisions, including nested ones for riscv-tests. A transport
   error, including Git's low-speed abort, allows up to two retries. Each
-  fetch has a 240-second limit including clone helpers, subject to the
-  enclosing step's deadline. Each retry clears the partial checkout and its
-  object store using the logical name in `.gitmodules`. Both this action
-  and the image download wait 5 and 10 seconds between attempts.
+  fetch has a 240-second limit including clone helpers, within a 285-second
+  total allowance. Each retry clears the partial checkout and its object
+  store using the logical name in `.gitmodules`. This action and the image
+  transfers wait 20 and 110 seconds between attempts. The staged image
+  download limits transfers to 650 seconds of the 12-minute step, leaving
+  70 seconds for hashing and publishing. Lint allows 240 seconds per
+  attempt to install hook dependencies. It uses the same pauses after
+  transient installation errors, then runs the hooks once.
   Real Programs shards request FreeRTOS, CoreMark, CoreMark-PRO or OpenSBI
   only when their applications use it. Unit and aperture jobs need none.
   Arch Tests alone fetch riscv-arch-test. The riscv-tests, benchmark,

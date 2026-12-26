@@ -41,7 +41,10 @@ IMAGE_READ_TIMEOUT = 180
 IMAGE_DOWNLOAD_TIMEOUT = 210
 DOCKER_LOAD_FINISH_TIMEOUT = 180.0
 SUBMODULE_TIMEOUT = 240
-DELAYS = (5, 10)
+IMAGE_DOWNLOAD_BUDGET = 650
+SUBMODULE_BUDGET = 285
+HOOK_TIMEOUT = 240
+DELAYS = (20, 110)
 STREAM_CHUNK_BYTES = 1024 * 1024
 ZIP_LFH_STRUCT = struct.Struct("<4sHHHHHIIIHH")
 ZIP_LFH_SIGNATURE = b"PK\x03\x04"
@@ -53,43 +56,108 @@ DEFAULT_API_URL = "https://api.github.com"
 TRANSIENT = re.compile(
     r"early EOF|unexpected EOF|connection (?:reset|timed out)|i/o timeout|operation too slow\b|"
     r"curl (?:18|28|52|55|56|92)\b|HTTP(?:/\S+)?[ :]+(?:408|429|500|502|503|504)\b|"
-    r"returned error: (?:408|429|500|502|503|504)\b|temporary failure in name resolution",
+    r"returned error: (?:408|429|500|502|503|504)\b|"
+    r"(?:408|429|500|502|503|504) (?:Server Error|error responses)|"
+    r"temporary failure in name resolution|TLS handshake timeout|\bGet [^\r\n]+: EOF\b|"
+    r"stream error: stream ID \d+; INTERNAL_ERROR|Client\.Timeout exceeded while awaiting headers|"
+    r"lookup [^\r\n]+ server misbehaving|could not resolve host|failed to connect to \S+ port \d+|"
+    r"GnuTLS recv error \(-54\)|the remote end hung up unexpectedly|Max retries exceeded|"
+    r"read timed out|connection broken[^\r\n]*IncompleteRead|UNEXPECTED_EOF_WHILE_READING|"
+    r"socket hang up|SSL_ERROR_SYSCALL|"
+    r"HTTP error (?:408|429|500|502|503|504)\b|\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED)\b",
+    re.IGNORECASE,
+)
+PERMANENT_ARTIFACT_DOWNLOAD_ERROR = re.compile(
+    r"no (?:valid )?artifacts? (?:found|match(?:es|ed)?|to download)|no valid artifacts|"
+    r"artifact (?:not found|has expired)|"
+    r"(?:HTTP(?:/\S+)?(?: error)?|status(?: code)?)[ :]+(?:401|403|404|410)\b|"
+    r"\b(?:401 Unauthorized|403 Forbidden|404 Not Found|410 Gone)\b|"
+    r"authentication required|bad credentials|permission denied|resource not accessible|"
+    r"no space left on device|disk (?:is )?full|read-only file system|"
+    r"(?:checksum|digest|hash) mismatch|invalid (?:argument|configuration|run ID|token)|bad config|"
+    r"set (?:the )?GH_TOKEN environment variable|missing GH_TOKEN|GH_TOKEN (?:is )?(?:not set|required)",
+    re.IGNORECASE,
+)
+HTTP_FORBIDDEN = re.compile(
+    r"(?:HTTP(?:/\S+)?(?: error)?|status(?: code)?)[ :]+403\b|\b403 Forbidden\b",
     re.IGNORECASE,
 )
 
 
-def transfer(command: list[str], attempt: int, *, timeout: int | None = None) -> bool:
+def artifact_download_can_retry(message: str) -> bool:
+    """Retry bounded gh transfers unless their diagnostic names a permanent failure."""
+    if HTTP_FORBIDDEN.search(message) and re.search(
+        r"\brate[- ]limit\b", message, re.I
+    ):
+        return True
+    return not PERMANENT_ARTIFACT_DOWNLOAD_ERROR.search(message)
+
+
+def transfer(
+    command: list[str],
+    attempt: int,
+    *,
+    deadline: float | None = None,
+    timeout: int | None = None,
+    capture_stdout: bool = False,
+) -> bool:
     """Return False only when another transfer attempt is warranted."""
+    delay = DELAYS[attempt] if attempt < len(DELAYS) else 0
     try:
         result = subprocess.run(
-            command, stderr=subprocess.PIPE, text=True, timeout=timeout
+            command,
+            stdout=subprocess.PIPE if capture_stdout else None,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        if attempt == len(DELAYS):
+        if not delay or (
+            deadline is not None and time.monotonic() + delay + 1 >= deadline
+        ):
             raise
         print(f"Transfer timed out after {timeout}s", file=sys.stderr)
     else:
+        if capture_stdout and result.stdout:
+            print(result.stdout, end="")
         print(result.stderr, end="", file=sys.stderr)
         if result.returncode == 0:
             return True
         timed_out = command[0] == "timeout" and result.returncode == 124
         if timed_out:
             print(
-                f"Submodule transfer timed out after {SUBMODULE_TIMEOUT}s",
+                f"Transfer timed out ({command[2]})",
                 file=sys.stderr,
             )
-        if attempt == len(DELAYS) or not (timed_out or TRANSIENT.search(result.stderr)):
+        retryable = (
+            artifact_download_can_retry
+            if command[:3] == ["gh", "run", "download"]
+            else TRANSIENT.search
+        )
+        if (
+            not delay
+            or (deadline is not None and time.monotonic() + delay + 1 >= deadline)
+            or not (timed_out or retryable(f"{result.stdout or ''}\n{result.stderr}"))
+        ):
             result.check_returncode()
-    delay = DELAYS[attempt]
     print(f"Transient transfer failure, retrying in {delay}s", flush=True)
     time.sleep(delay)
     return False
+
+
+def budgeted_timeout(deadline: float, maximum: int) -> int:
+    """Limit an attempt to the whole seconds remaining in its retry window."""
+    remaining = int(deadline - time.monotonic())
+    if remaining < 1:
+        raise TimeoutError("transfer retry budget exhausted")
+    return min(maximum, remaining)
 
 
 def download_image(digest: str) -> None:
     """Publish only a complete archive matching the image built by this run."""
     if not re.fullmatch("[0-9a-f]{64}", digest):
         raise ValueError("missing or invalid image SHA-256")
+    deadline = time.monotonic() + IMAGE_DOWNLOAD_BUDGET
     for attempt in range(len(DELAYS) + 1):
         print(
             f"Downloading frost-docker-image, attempt {attempt + 1}/{len(DELAYS) + 1}",
@@ -106,7 +174,8 @@ def download_image(digest: str) -> None:
                 "--dir",
                 fresh,
             ]
-            if not transfer(command, attempt, timeout=IMAGE_DOWNLOAD_TIMEOUT):
+            timeout = budgeted_timeout(deadline, IMAGE_DOWNLOAD_TIMEOUT)
+            if not transfer(command, attempt, deadline=deadline, timeout=timeout):
                 continue
             archive = Path(fresh) / IMAGE.name
             with archive.open("rb") as stream:
@@ -714,13 +783,15 @@ def fetch_submodules(paths: list[str], *, recursive: bool = False) -> None:
         ["git", "diff", "--cached", "--exit-code", "HEAD", "--", *paths], check=True
     )
     flags = ["--recursive"] if recursive else []
+    deadline = time.monotonic() + SUBMODULE_BUDGET
     for attempt in range(len(DELAYS) + 1):
         # Bound the whole Git process group, including parallel clone helpers.
         # Killing just the parent could leave a clone writing during cleanup.
+        timeout = budgeted_timeout(deadline, SUBMODULE_TIMEOUT)
         command = [
             "timeout",
             "--kill-after=5s",
-            f"{SUBMODULE_TIMEOUT}s",
+            f"{timeout}s",
             "git",
             "-c",
             "protocol.version=2",
@@ -740,13 +811,27 @@ def fetch_submodules(paths: list[str], *, recursive: bool = False) -> None:
             "--",
             *paths,
         ]
-        if transfer(command, attempt):
+        if transfer(command, attempt, deadline=deadline):
             check_submodules(paths, recursive)
             return
         for path in paths:
             for partial in (Path(path), stores[path]):
                 if partial.exists():
                     shutil.rmtree(partial)
+
+
+def install_hooks() -> None:
+    """Install pinned lint dependencies with retries limited to their setup."""
+    for attempt in range(len(DELAYS) + 1):
+        command = [
+            "timeout",
+            "--kill-after=5s",
+            f"{HOOK_TIMEOUT}s",
+            "pre-commit",
+            "install-hooks",
+        ]
+        if transfer(command, attempt, capture_stdout=True):
+            return
 
 
 if __name__ == "__main__":
@@ -768,5 +853,7 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["submodules"]:
         fetch_submodules(os.environ["PATHS"].split())
         fetch_submodules(os.environ["RECURSIVE"].split(), recursive=True)
+    elif sys.argv[1:] == ["hooks"]:
+        install_hooks()
     else:
-        sys.exit("expected image, load-image, load-local or submodules")
+        sys.exit("expected image, load-image, load-local, submodules or hooks")

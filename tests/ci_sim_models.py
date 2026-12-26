@@ -38,12 +38,13 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import ci_reuse
+from ci_transfers import artifact_download_can_retry
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 STORE = ROOT / ".ci-sim-models"
 DOWNLOAD_TIMEOUT_SECONDS = 40
-DOWNLOAD_RETRY_DELAYS = (5, 10)
+DOWNLOAD_RETRY_DELAYS = (10, 30, 80)
 DOWNLOAD_WORKERS = 2
 DDR_PARAMETERS = ("DDR_MODEL_LATENCY", "DDR_MODEL_LATENCY_JITTER", "DDR_MODEL_REORDER")
 SOURCE_SUFFIXES = (
@@ -929,7 +930,7 @@ def build_bundle(models: list[dict], output: Path) -> None:
 
 
 def download(artifact: str, *, allowed_keys: Collection[str] | None = None) -> None:
-    """Retry failed or stalled transfers without reusing partially extracted files."""
+    """Retry transfers unless the failure is permanent, using fresh storage."""
     attempts = len(DOWNLOAD_RETRY_DELAYS) + 1
     wanted = (
         None
@@ -958,6 +959,8 @@ def download(artifact: str, *, allowed_keys: Collection[str] | None = None) -> N
                         directory,
                     ],
                     check=True,
+                    stderr=subprocess.PIPE,
+                    text=True,
                     timeout=DOWNLOAD_TIMEOUT_SECONDS,
                 )
                 src_root = Path(directory)
@@ -982,6 +985,11 @@ def download(artifact: str, *, allowed_keys: Collection[str] | None = None) -> N
                             )
             return
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            if isinstance(error, subprocess.CalledProcessError):
+                if error.stderr:
+                    print(error.stderr.rstrip(), file=sys.stderr)
+                if not artifact_download_can_retry(error.stderr or ""):
+                    raise
             if attempt == attempts - 1:
                 raise
             delay = DOWNLOAD_RETRY_DELAYS[attempt]

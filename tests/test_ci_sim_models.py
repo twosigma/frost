@@ -755,7 +755,7 @@ def test_workflow_consumers_do_not_skip_when_shared_build_fails() -> None:
     assert job_condition(jobs["test-verilator"]["if"], toggle_context)
 
 
-@pytest.mark.parametrize("failure", ("exit", "timeout"))
+@pytest.mark.parametrize("failure", ("http", "rate-limit", "unclassified", "timeout"))
 def test_receive_retries_with_clean_downloads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
@@ -771,7 +771,7 @@ def test_receive_retries_with_clean_downloads(
     directories: list[Path] = []
 
     def fake_download(
-        cmd: list[str], *, check: bool, timeout: int
+        cmd: list[str], *, check: bool, timeout: int, **kwargs: object
     ) -> subprocess.CompletedProcess:
         assert check and timeout == models.DOWNLOAD_TIMEOUT_SECONDS
         assert cmd[:4] == ["gh", "run", "download", "999"]
@@ -789,7 +789,11 @@ def test_receive_retries_with_clean_downloads(
                 (dest / "partial").write_text("incomplete transfer")
                 if failure == "timeout":
                     raise subprocess.TimeoutExpired(cmd, timeout)
-                raise subprocess.CalledProcessError(1, cmd, stderr="HTTP 503")
+                message = {
+                    "http": "HTTP 503",
+                    "rate-limit": "HTTP 403: API rate limit exceeded",
+                }.get(failure, "unexpected transfer error")
+                raise subprocess.CalledProcessError(1, cmd, stderr=message)
         (dest / "Vtop").write_bytes(b"vtop-bin")
         (dest / "Vtop__verFiles.dat").write_text("")
         files = {file.name: models.checksum(file) for file in dest.iterdir()}
@@ -807,7 +811,7 @@ def test_receive_retries_with_clean_downloads(
     models.receive(request)
     assert (store / "first" / "Vtop").read_bytes() == b"vtop-bin"
     assert attempts == {"sim-first": 1, "sim-second": 3}
-    assert delays == list(models.DOWNLOAD_RETRY_DELAYS)
+    assert delays == list(models.DOWNLOAD_RETRY_DELAYS[:2])
     assert all(not path.exists() for path in directories)
     assert not (store / "second" / "partial").exists()
     assert json.loads((store / "selection.json").read_text()) == request
@@ -817,6 +821,7 @@ def test_receive_retries_with_clean_downloads(
     "failure_mode",
     (
         "download_failed",
+        "download_missing_token",
         "download_timeout",
         "download_cancelled",
         "null_selection",
@@ -862,6 +867,10 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
                 raise KeyboardInterrupt
             if failure_mode == "download_timeout":
                 raise subprocess.TimeoutExpired(cmd, models.DOWNLOAD_TIMEOUT_SECONDS)
+            if failure_mode == "download_missing_token":
+                raise subprocess.CalledProcessError(
+                    1, cmd, stderr="set the GH_TOKEN environment variable"
+                )
             raise subprocess.CalledProcessError(1, cmd, stderr="artifact not found")
 
         monkeypatch.setattr(models.subprocess, "run", fail_download)
@@ -869,6 +878,7 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
             "download_timeout": subprocess.TimeoutExpired,
             "download_cancelled": KeyboardInterrupt,
             "download_failed": subprocess.CalledProcessError,
+            "download_missing_token": subprocess.CalledProcessError,
         }[failure_mode]
         with pytest.raises(error):
             models.receive(
@@ -879,9 +889,9 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
                 }
             )
         expected = (
-            []
-            if failure_mode == "download_cancelled"
-            else list(models.DOWNLOAD_RETRY_DELAYS)
+            list(models.DOWNLOAD_RETRY_DELAYS)
+            if failure_mode == "download_timeout"
+            else []
         )
         assert attempts == len(expected) + 1
         assert delays == expected
