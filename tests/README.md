@@ -9034,9 +9034,16 @@ Narrowing and BF16 multiply-accumulate need the BF16 option for that
 schedule. Set `FROST_BF16_EXHAUSTIVE=1` for the long
 stream sweep. Conversion tests exhaust widening and sample narrowing.
 The executor checks writes and untouched bytes against an integer model.
-The VMU test checks both serialization of a whole-register load and a
-read reservation blocking an ordinary load to v23 while a narrowing
-conversion at vl=1 still owns the full v16 through v23 group.
+The VMU test checks the v16 through v23 source group of a narrowing
+conversion even at vl=1. A whole-register load waits for backend idle.
+With the sum unit, the final pair releases the sources while v8 through
+v11 stay reserved for writes. The load sees this change one cycle later.
+Without the sum unit both masks persist until completion. A full-length
+conversion keeps the read reservation live when a load to v23 arrives.
+An early load can fetch its data but must wait to write v23. With early
+loads disabled the descriptor itself waits. Scalar reads check the loaded
+word and the first result in each active destination. A slide exposes the
+result from the old v23 in the upper half of v11.
 
 ```sh
 ./scripts/frost.py run python3 -m pytest -q tests/test_bf16.py
