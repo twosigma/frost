@@ -284,7 +284,7 @@ module vec_fp_stream_formal #(
       if (pending_q == 0) assert (dut.lane_returns == 0);
       if (ordered_pending_q == 0 || ordered_launch_q) assert (!dut.ordered_valid);
       if (pending_q != 0 && dut.stream_q) begin
-        if (dut.iter_flight_q) begin
+        if (dut.lane_kind_q == 2) begin
           assert ((dut.lane_returns & ~head_mask) == 2'b00);
           assert ((dut.lane_returns & g_iter_done_q) == 2'b00);
         end else begin
@@ -301,7 +301,7 @@ module vec_fp_stream_formal #(
       if (pending_q == 0) assume (dut.lane_returns == 0);
       if (ordered_pending_q == 0 || ordered_launch_q) assume (!dut.ordered_valid);
       if (pending_q != 0 && dut.stream_q) begin
-        if (dut.iter_flight_q) begin
+        if (dut.lane_kind_q == 2) begin
           assume ((dut.lane_returns & ~head_mask) == 2'b00);
           assume ((dut.lane_returns & g_iter_done_q) == 2'b00);
         end else begin
@@ -325,7 +325,7 @@ module vec_fp_stream_formal #(
     fifo_current = 1'b1;
     for (int i = 0; i < 32; i++) begin
       if (5'(i - int'(dut.tag_head_q)) < dut.tag_count_q) begin
-        fifo_current &= dut.tag_context_q[i] == dut.context_q &&
+        fifo_current &= (|dut.tag_active_q[i]) && dut.tag_context_q[i] == dut.context_q &&
             dut.tag_vd_q[i] == dut.vd && dut.tag_dw_q[i] == dut.dw;
       end
     end
@@ -353,9 +353,15 @@ module vec_fp_stream_formal #(
     if (!dut.iter_flight_q) begin
       single_instruction &= g_iter_done_q == 2'b00;
     end else begin
-      single_instruction &= dut.tag_count_q == 6'd1 &&
+      if (dut.iter_ready_q) single_instruction &= pending_q == 1 && (&dut.lane_ready_q);
+      // Deliberately allow the older return to wait arbitrarily long.
+      // The lane caller proves the tighter one-clock bound on real units.
+      single_instruction &= (dut.tag_count_q == 1 || dut.tag_count_q == 2) &&
           (g_iter_done_q & ~dut.head_active_q) == 2'b00 &&
           g_iter_done_q != dut.head_active_q;
+      if (dut.stream_launch)
+        single_instruction &= (&dut.lane_ready_q) && pending_q == 1 &&
+            dut.head_context_q == dut.context_q && dut.head_dw_q == dut.dw;
       for (int l = 0; l < 2; l++) begin
         if (g_iter_done_q[l]) begin
           single_instruction &= dut.iter_res_q[l] == g_iter_res_q[l] &&
@@ -469,7 +475,7 @@ module vec_fp_stream_formal #(
             dut.merge_op == dut.merge_op_d && dut.slide_op == dut.slide_op_d &&
             dut.aw == dut.aw_d && dut.bw == dut.bw_d && dut.dw == dut.dw_d &&
             dut.lane_kind_q == dut.lane_kind &&
-            (dut.lane_kind_q != 3'd2 || dut.tag_count_q <= 6'd1) &&
+            (dut.lane_kind_q != 3'd2 || dut.tag_count_q <= 6'd2) &&
             dut.group_width == (dut.aw_d > dut.dw_d ? dut.aw_d : dut.dw_d) &&
             (dut.state == 0 || dut.mask_skip_q == dut.mask_skip_d) &&
             dut.ordered_sum_q == (dut.reduce_op_d && dut.dw_d >= 1 &&
@@ -586,7 +592,7 @@ module vec_fp_stream_formal #(
       ordered_launch_q <= 0;
     end else begin
       if (beat_complete) g_iter_done_q <= 2'b00;
-      else if (dut.iter_flight_q) begin
+      else if (dut.stream_q && dut.lane_kind_q == 2) begin
         for (int l = 0; l < 2; l++) begin
           if (dut.lane_returns[l]) begin
             g_iter_done_q[l]  <= 1'b1;
@@ -713,9 +719,19 @@ module vec_fp_stream_formal #(
         c_slide_up_write : cover (we && dut.f6 == 6'h0e);
         c_slide_down_write : cover (we && dut.f6 == 6'h0f);
         c_ordered_feedback : cover (dut.ordered_continue && dut.active_q);
+        c_split_reuse :
+        cover (dut.iter_flight_q && (|g_iter_done_q) &&
+            dut.stream_launch && beat_complete && beat_flags != 0);
+        c_two_tags :
+        cover (dut.iter_flight_q && pending_q == 2 && beat_complete &&
+            (|g_iter_done_q) && beat_flags != 0);
+        c_mask_wait :
+        cover (dut.iter_flight_q && dut.issue_q && dut.lane_ready &&
+            (|dut.stream_active_q) && !(&dut.lane_ready_q) && !dut.stream_launch);
       end
       if (past_valid) begin
         c_reset_live : cover (rst && pending_q >= 4);
+        c_reset_iter : cover (rst && dut.iter_flight_q && pending_q == 2);
       end
     end
   end

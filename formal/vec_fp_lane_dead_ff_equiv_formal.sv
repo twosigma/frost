@@ -193,10 +193,12 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         example_kind = 7;
         example_dw   = 2;
       end
-      94: begin
+      94, 102: begin
+        // Relaunch on the seven-cycle shortcut's unit response.
+        example_valid = cycle == 94 || raw_i_valid;
         example_kind = 2;
-        example_dw   = raw_i_dw == 0 ? 1 : raw_i_dw;
-        example_aw   = example_dw;
+        example_dw = raw_i_dw == 0 ? 1 : raw_i_dw;
+        example_aw = example_dw;
       end
       default: example_valid = 0;
     endcase
@@ -215,7 +217,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
   wire i_neg_add = COVER_MODE ? 1'b0 : raw_i_neg_add;
   wire [2:0] i_kind = !COVER_MODE ? raw_i_kind : examples ? example_kind : cycle == 44 ? 5 : 0;
   wire [2:0] i_rm = COVER_MODE ? 0 : raw_i_rm;
-  wire [3:0] i_op = !COVER_MODE ? raw_i_op : examples && cycle == 94 ?
+  wire [3:0] i_op = !COVER_MODE ? raw_i_op : examples && example_kind == 2 ?
       {3'd0, raw_i_op[0]} : cycle == 36 ? 0 : 2;
   wire [1:0] i_dw = !COVER_MODE ? raw_i_dw : examples ? example_dw :
       cycle == 36 ? 1 : from_single ? 3 : 2;
@@ -428,9 +430,9 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     wire [8:0] slots = dut.select_valid_q;
     wire [9:0] entering = dut.accept && dut.accept_depth != 0 ? 10'd1 << dut.accept_depth : 0;
     wire [15:0] ref_slots = gold.select_valid_q;
-    // vec_fp_exec gates stream_launch on predicted ready and the countdown
-    // (369-379, 1788-1789). The exclusive divide instruction can reuse the
-    // input on the unit return. Its lane output follows one clock later.
+    // vec_fp_exec gates stream_launch on predicted ready and the countdown.
+    // A divide can reuse the input on the unit return if both units are
+    // free. Its lane output follows one clock later.
     always @(posedge i_clk) begin
       if (fire) begin
         assume (lane_shape(KIND == 2, i_kind, i_aw, i_bw, i_dw));
@@ -574,6 +576,10 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         ));
         c_estimate : cover (cycle == 43 && gv && kind == 6 && {gf, gy} == dut_matched);
         c_bf : cover (sample_now && kind == 7 && dv);
+        c_div_reuse :
+        cover (dv && div_out && dut.accept && dut.entry_kind_q == 2 && $past(
+            fire && iterative && dut.div_v && div_width == i_dw
+        ));
         c_preserved : cover (cycle == 20 && gv && reset_after && {gf, gy} == saved);
         for (int w = 1; w <= 3; w++)
         cover (cycle == (w == 1 ? 118 : w == 2 ? 131 : 160) && gv &&

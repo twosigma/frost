@@ -14,7 +14,8 @@
  *    limitations under the License.
  */
 
-// Only one iterative request may be outstanding. Prove exact IEEE-754 + fflags
+// The unit can accept a request on the edge that samples its valid result.
+// Prove exact IEEE-754 + fflags
 // equivalence, variable-latency early-out schedules (3-cycle special, 7-cycle
 // power-of-2/power-of-4, exact-remainder ITER exit, 13/20/34 max), per-format
 // ready prediction, and reset handling via a multiplier-free radix-4 algebraic
@@ -420,6 +421,13 @@ module vec_fdivsqrt_multi_equiv_formal #(
       assert (ready == idle && prediction == next_idle);
       assert (valid == g_valid_q && (!valid || fmt == owner));
       assert ((&idle[3:1]) == (g_state == 3'd0));
+      // The executor may have another beat in the lane entry register
+      // while the older result leaves. Even the shortest path goes through
+      // UNPACK and OUT before asserting valid.
+      if (valid) assert (&ready[3:1]);
+      if ($past(seen && !i_rst && i_valid))
+        assert (!valid && dut.state == 1 && fmt == $past(i_fmt));
+      if ($past(seen && !i_rst && dut.state == 1)) assert (!valid && dut.state inside {2, 7});
       assert (dut.state == g_state);
       assert (dut.early_exact_q == g_early);
       if (g_state == 3'd0) assert (!g_early);
@@ -515,6 +523,7 @@ module vec_fdivsqrt_multi_equiv_formal #(
         cover (g_state == 3'd4 && i_rst);
       end
       cover (valid && restarted);
+      c_same_width : cover (!i_rst && valid && i_valid && i_fmt == fmt);
       cover (killed && valid);
       cover (!pending && !i_valid && !valid);
     end

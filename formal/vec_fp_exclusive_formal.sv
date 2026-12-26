@@ -60,7 +60,12 @@ module vec_fp_exclusive_formal (
     input logic pair_fp_q,
     input logic dot_pair_q,
     // The instruction in the FP executor reads ahead.
-    input logic roll_q
+    input logic roll_q,
+    input logic [4:0] fp_state,
+    input logic [5:0] fp_op,
+    input logic [2:0] lane_kind,
+    input logic iter_flight,
+    input logic launch
 );
   `include "vec_stream_form.svh"
   // The queue's three records, laid out as in vec_unit.
@@ -93,7 +98,8 @@ module vec_fp_exclusive_formal (
       form[i] = stream_form(entry.insn, entry.vl, entry.vstart);
       entry_ok[i] = $onehot0(viq_class_q[i]) && (!stream.valid || form[i]) &&
           (!pair.dot || viq_class_q[i] == ClassInt) &&
-          (!(pair.cvt || pair.fma || pair.scale) || viq_class_q[i] == ClassFp) &&
+          (!(pair.cvt || pair.fma || pair.scale) ||
+           (viq_class_q[i] == ClassFp && entry.insn[31:26] inside {6'h12, 6'h2c, 6'h38})) &&
           (!pair.grp || viq_class_q[i] == ClassGroup);
     end
   end
@@ -132,6 +138,16 @@ module vec_fp_exclusive_formal (
         p_roll_alone : assert (!roll_q || !(pop_grp || pop_int_exec || pop_crypto_exec || join_fp));
       end
       p_roll_unpaired : assert (!(roll_q && dot_pair_q));
+      if (dot_pair_q && fp_state != 0) begin
+        p_pair_op : assert (fp_op inside {6'h12, 6'h2c, 6'h38});
+        p_pair_kind : assert (fp_state == 1 || lane_kind != 2);
+      end
+      if (iter_flight && launch && lane_kind == 2) begin
+        p_iter_alone :
+        assert (!fp_idle && !pair_fp_q && !dot_pair_q &&
+            !(pop_grp || pop_int_exec || pop_crypto_exec || join_fp));
+        c_iter_overlap : cover (!i_rst);
+      end
       c_int : cover (push && push_class == ClassInt);
       c_roll : cover (!fp_idle && roll_q);
       c_join : cover (join_fp);
@@ -166,5 +182,10 @@ bind vec_unit vec_fp_exclusive_formal exclusive (
     .int_stream_ready(eng_int_stream_ready),
     .pair_fp_q,
     .dot_pair_q(u_engine.u_fp_exec.dot_pair_q),
-    .roll_q(u_engine.u_fp_exec.roll_q)
+    .roll_q(u_engine.u_fp_exec.roll_q),
+    .fp_state(u_engine.u_fp_exec.state),
+    .fp_op(u_engine.u_fp_exec.f6),
+    .lane_kind(u_engine.u_fp_exec.lane_kind_q),
+    .iter_flight(u_engine.u_fp_exec.iter_flight_q),
+    .launch(u_engine.u_fp_exec.stream_launch)
 );

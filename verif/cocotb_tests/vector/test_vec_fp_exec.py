@@ -2756,6 +2756,8 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
         scalar: int = 0,
         start: int = 0,
         prepare_after: bool = False,
+        interval: int | None = None,
+        reset_overlap: bool = False,
         tag: str = "",
     ) -> tuple[int, int, int]:
         vl = len(a_elems)
@@ -2812,6 +2814,7 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
         read_pipe = [0] * (reg_data + 1)
         got_flags = 0
         pmu_beats = 0
+        launches: list[int] = []
         saw_partial_join = 0
         for cyc in range(1200):
             await RisingEdge(dut.i_clk)
@@ -2819,6 +2822,24 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
             raddrs = [(int(dut.o_raddr.value) >> (5 * p)) & 0x1F for p in range(4)]
             sampled = sum(memory[a] << (vlen * p) for p, a in enumerate(raddrs))
             partial = int(dut.iter_done_q.value)
+            pending = len(launches) - pmu_beats
+            assert int(dut.tag_count_q.value) == pending
+            assert int(dut.iter_flight_q.value) == int(pending != 0)
+            if pending == 2:
+                assert int(dut.o_pmu_fp.value)
+                if reset_overlap:
+                    await FallingEdge(dut.i_clk)
+                    dut.i_rst.value = 1
+                    await FallingEdge(dut.i_clk)
+                    dut.i_rst.value = 0
+                    assert int(dut.o_idle.value)
+                    assert not int(dut.o_we.value) and not int(dut.o_flags_valid.value)
+                    assert not int(dut.iter_done_q.value)
+                    return cyc, pmu_beats, saw_partial_join
+            if int(dut.lane_launch.value):
+                if launches and interval is not None:
+                    assert cyc - launches[-1] == interval, (tag, sew, launches, cyc)
+                launches.append(cyc)
             if partial:
                 saw_partial_join += 1
             draining = int(dut.iter_flight_q.value) and int(dut.idle_port_q.value)
@@ -2848,7 +2869,9 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
                 prepare_after
                 and draining
                 and not prepared
-                and (not require_partial or partial)
+                # With two tags the hold still belongs to the older pair.
+                # Wait for the final pair's own saved divide-by-zero.
+                and (not require_partial or (pending == 1 and partial))
             ):
                 assert int(dut.lane_kind_q.value) == 2
                 prepared = True
@@ -2868,6 +2891,7 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
         else:
             raise AssertionError(f"timeout on {tag or name} sew={sew} vl={vl}")
         dut.i_prepare.value = 0
+        assert not reset_overlap, "expected two live divide tags before reset"
         if prepare_after:
             assert refreshed, f"{tag} sew={sew}: no decode refresh during drain"
         if require_partial:
@@ -2909,6 +2933,62 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
         #    beat 2 (vl=5): single active lane 0 exact-rem (1.5 / 1.5)
         a_asym = [c["p0"], c["gen_a"], c["gen_a"], c["gen_a"], c["one_half"]]
         b_asym = [c["p0"], c["gen_b"], c["gen_b"], c["two"], c["one_half"]]
+        if lanes >= 2:
+            gap = {16: 14, 32: 21, 64: 35}[sew]
+            for op, f6 in (("div", 0x20), ("sqrt", 0x13)):
+                await run_case(
+                    op,
+                    f6,
+                    1,
+                    sew,
+                    [c["gen_a"]] * 7,
+                    [c["gen_b"]] * 7,
+                    start=1,
+                    interval=gap,
+                    tag="full_iterations",
+                )
+                checked += 1
+            # Only the early lane participates in the second beat. The
+            # exact long quotient in the other lane contributes no flags.
+            for early in (0, 1):
+                for num, den in (("min_norm_p1", "two"), ("max_fin", "half")):
+                    a = [c["three"] + 6] * 2 + [c["one"]] * 2
+                    b = [c["three"]] * 2 + [c["one"]] * 2
+                    a[early], b[early] = c[num], c[den]
+                    _, _, held = await run_case(
+                        "div",
+                        0x20,
+                        1,
+                        sew,
+                        a,
+                        b,
+                        vm=0,
+                        v0=3 | (4 << early),
+                        tag="held_range_flags",
+                    )
+                    assert held
+                    checked += 1
+            await run_case(
+                "div",
+                0x20,
+                1,
+                sew,
+                [c["p0"]] * 6,
+                [c["p0"]] * 6,
+                interval=4,
+                tag="special_reuse",
+            )
+            await run_case(
+                "div",
+                0x20,
+                1,
+                sew,
+                a_asym,
+                b_asym,
+                reset_overlap=True,
+                tag="reset_overlap",
+            )
+            checked += 2
         for vl in (3, 5):
             _, _, pj = await run_case(
                 "div",
@@ -2968,14 +3048,14 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
         # Only the early lane contributes flags. Six ulps above 3, divided
         # by 3, gives an exact quotient four ulps above 1. The late set
         # bit keeps the other lane busy after the power-of-two shortcut.
-        for num, den, tag in (
+        for dividend, divisor, tag in (
             (c["min_norm_p1"], c["two"], "underflow"),
             (c["max_fin"], c["half"], "overflow"),
         ):
             for early in (0, 1):
                 numerators = [c["three"] + 6] * 2
                 denominators = [c["three"]] * 2
-                numerators[early], denominators[early] = num, den
+                numerators[early], denominators[early] = dividend, divisor
                 for mask in (0b11, 0b01, 0b10):
                     _, _, pj = await run_case(
                         "div",

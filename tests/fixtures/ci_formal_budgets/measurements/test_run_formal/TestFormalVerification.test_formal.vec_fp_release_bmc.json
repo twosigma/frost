@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_release_bmc]": {
-    "seconds": 15.22,
-    "source": "local-vec-fp-sum-release",
-    "memory_peak_bytes": 113008640
+    "seconds": 154.775478,
+    "source": "local-vec-divide-release",
+    "memory_peak_bytes": 645672960,
+    "observations": [
+      {
+        "seconds": 15.22,
+        "source": "local-vec-fp-sum-release",
+        "memory_peak_bytes": 113008640
+      }
+    ],
+    "memory_source": "local-vec-divide-release"
   }
 }

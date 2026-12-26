@@ -505,6 +505,13 @@ always @(posedge i_clk)
         end
     end
     if (div_out) assert (!due[0]);
+    // On immediate reuse the registered answer belongs to the old
+    // operation while the entry and divider owner describe its successor.
+    if ($past(seen && fire && iterative && dut.div_v)) begin
+      assert (div_entry && div_out && dv && !dut.div_v);
+      assert (div_width == $past(i_dw));
+      assert ({df, dy} == $past(div_data));
+    end
     if (state == 4) assert (dut.u_div.cnt <= limit - 8);
     if ($past(seen && !i_rst && state != 0)) begin
       assert (rank < $past(rank));

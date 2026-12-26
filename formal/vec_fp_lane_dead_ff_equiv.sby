@@ -456,8 +456,8 @@ select -assert-min 1 t:$check r:FLAVOR=assert %i
 # and (at VLEN 256 and 512) c_full_byte_beat.
 int_exec128_prove: select -assert-min 5 t:$check r:FLAVOR=cover %i
 int_m4: select -assert-count 6 t:$check r:FLAVOR=cover %i
-general_cover: select -assert-count 57 t:$check r:FLAVOR=cover %i
-specialized_cover: select -assert-count 56 t:$check r:FLAVOR=cover %i
+general_cover: select -assert-count 58 t:$check r:FLAVOR=cover %i
+specialized_cover: select -assert-count 57 t:$check r:FLAVOR=cover %i
 caller_example: select -assert-count 24 t:$check r:FLAVOR=cover %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
 

@@ -1,0 +1,5 @@
+{
+  "local-vec-divide-release": {
+    "description": "Full registered task in an isolated project container. Seconds include setup and use cgroup CPU time. The memory peak is the cgroup high water mark in bytes."
+  }
+}

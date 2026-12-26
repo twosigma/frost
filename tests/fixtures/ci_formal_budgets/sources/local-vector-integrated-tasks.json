@@ -1,0 +1,5 @@
+{
+  "local-vector-integrated-tasks": {
+    "description": "Registered tasks in the project image. Seconds are user and system CPU time for the runner and its children, including setup. Repeated checks use the higher cost. Memory keeps the recorded peak or the larger observed maximum resident set size in bytes."
+  }
+}

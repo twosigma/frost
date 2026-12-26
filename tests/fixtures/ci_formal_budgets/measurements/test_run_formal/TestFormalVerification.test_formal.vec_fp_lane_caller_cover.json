@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_caller_cover]": {
-    "seconds": 42.974,
-    "source": "local-vec-fp-transactions",
-    "memory_peak_bytes": 375304192,
-    "memory_source": "local-vec-fp-transactions"
+    "seconds": 106.927,
+    "source": "local-vec-fp-reuse",
+    "memory_peak_bytes": 767410176,
+    "memory_source": "local-vec-fp-reuse",
+    "observations": [
+      {
+        "seconds": 42.974,
+        "source": "local-vec-fp-transactions",
+        "memory_peak_bytes": 375304192,
+        "memory_source": "local-vec-fp-transactions"
+      }
+    ]
   }
 }

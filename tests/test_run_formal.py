@@ -219,7 +219,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_release", "wire_prove"): 300,
     ("vec_fp_release", "rolling_prove"): 300,
     ("vec_fp_release", "pair_prove"): 300,
-    ("vec_fp_release", "bmc"): 300,
+    ("vec_fp_release", "bmc"): 420,
     ("vec_fp_release", "cover"): 300,
     ("vec_fp_release", "rolling_cover"): 300,
     ("vec_fp_release", "pair_cover"): 300,
@@ -640,7 +640,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_mem_overlap", "bmc"): 1800,
     ("vec_fp_mem_overlap", "cover"): 300,
     ("vec_fp_mem_overlap", "queue_bmc"): 3960,
-    ("vec_fp_mem_overlap", "queue_cover"): 600,
+    ("vec_fp_mem_overlap", "queue_cover"): 900,
     ("vec_fp_mem_overlap", "queue_cover_release"): 360,
     ("vec_ordered_add", "add16_bmc"): 600,
     ("vec_ordered_add", "add32_bmc"): 600,
@@ -718,7 +718,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "crypto256_cover"): 600,
     ("zvkt_exec", "crypto512_prove"): 180,
     ("zvkt_exec", "crypto512_cover"): 600,
-    ("zvkt_exec", "slide128_prove"): 240,
+    ("zvkt_exec", "slide128_prove"): 360,
     ("zvkt_exec", "slide128_cover"): 600,
     ("zvkt_exec", "slide256_prove"): 600,
     ("zvkt_exec", "slide256_cover"): 600,
@@ -909,9 +909,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file_twin", "csr_twin_vector"): 60,
     ("fp_engine_twin", "fp_engine_twin"): 60,
     ("fp_engine_twin", "fp_engine_slim_twin"): 60,
-    ("vec_fp_stream", "prove"): 240,
+    ("vec_fp_stream", "prove"): 420,
     ("vec_fp_stream", "cover"): 120,
-    ("vec_fp_stream", "prove_reg"): 240,
+    ("vec_fp_stream", "prove_reg"): 420,
     ("vec_fp_stream", "cover_reg"): 120,
     ("vec_fp_stream", "ring_cover"): 300,
     ("vec_fp_stream", "ring_cover_reg"): 300,
@@ -3798,7 +3798,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_fp_exclusive.sby",
         "An FP instruction that shares register ports with a packed dot never reads "
-        "ahead, and nothing issues beside one that does",
+        "ahead. Read-ahead and iterative relaunches have exclusive port use",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -5427,7 +5427,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_stream.sby",
-        "Vector FP phase registers agree with control state. Destination tags, write data, byte enables and flags remain owned through drain and reset with both VRF read latencies.",
+        "Vector FP phase registers agree with control state. Destination tags, write data, byte enables and flags remain owned through iterative reuse, drain and reset with both VRF read latencies.",
         tasks=(
             "prove",
             "cover",
@@ -5621,7 +5621,7 @@ FORMAL_TARGETS = [
         "vec_fdivsqrt_multi_equiv.sby",
         "Radix-4 vec_fdivsqrt_multi unit proof against an arithmetic oracle "
         "(13/20/34 cycle upper bounds, early exits for specials, powers and exact "
-        "remainders, flags and per-format ready prediction).",
+        "remainders, flags, per-format ready prediction and immediate restart).",
         tasks=(
             "mixed_prove",
             "mixed_cover",
@@ -5758,7 +5758,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_lane_caller.sby",
-        "Executor lane launch widths, ordered returns and exclusive divide or square root",
+        "Executor lane launch widths, ordered returns and same-width divide and root reuse",
         tasks=(
             "caller128_r0_prove",
             "caller128_r1_prove",

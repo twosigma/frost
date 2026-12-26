@@ -19,7 +19,7 @@ queue_bmc: timeout 3960
 queue_bmc: aigsmt boolector
 queue_cover: mode cover
 queue_cover: depth 28
-queue_cover: timeout 600
+queue_cover: timeout 900
 queue_cover_release: mode cover
 queue_cover_release: depth 28
 queue_cover_release: skip 17
