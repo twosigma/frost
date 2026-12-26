@@ -3054,6 +3054,34 @@
       "container_memory_peak_bytes": {
         "vec_bf16_stream_v256": 514609152
       }
+    },
+    {
+      "base_commit": "ac1db3a45f8e71f018dadf4f9590a41717c30e19",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean runs on a shared host with eight build jobs. The pair and combined selectors use FROST_RANDOM_START_SEED=1. The other selectors and read-ahead controls use standard startup. Includes simulator compilation and all tests. The container peak includes file cache. Keep hosted scheduling estimates separate.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_dot_fp_pair.py": "2f5d1ef8a199463a54846154091ba3f03d1e7024184fcf9e143d06960969e776"
+      },
+      "measured_seconds": {
+        "vec_dot_fp_all": 218.154,
+        "vec_dot_fp_pair": 188.768,
+        "vec_dot_fp_pair_sum": 144.098,
+        "vec_dot_fp_serial": 183.276
+      },
+      "container_memory_peak_bytes": {
+        "vec_dot_fp_all": 800247808,
+        "vec_dot_fp_pair": 732172288,
+        "vec_dot_fp_pair_sum": 795521024,
+        "vec_dot_fp_serial": 809193472
+      },
+      "read_ahead_disabled_seconds": {
+        "vec_dot_fp_pair": 194.343,
+        "vec_dot_fp_serial": 154.342
+      },
+      "read_ahead_disabled_memory_peak_bytes": {
+        "vec_dot_fp_pair": 728350720,
+        "vec_dot_fp_serial": 772386816
+      }
     }
   ],
   "hosted_measurements": [

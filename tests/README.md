@@ -4977,16 +4977,22 @@ SoftFloat for the FP results and an exact integer model for BF16.
 - A trap flushes younger instructions while an FP result waits for the write
   port, at five points of that wait. The program then restarts a dot at a
   nonzero `vstart`, which must run without sharing.
-- Eight programs delay an FP instruction clock by clock against the dots around
-  it. In one of them the 32-clock limit must hold a dot, in one a dot must
-  issue in the first clock of the limit, and in one a load must start while the
-  limit holds. The four-entry write queue must fill.
-- An FP instruction arrives in each of the first 27 clocks of a dot with a
-  second FP instruction behind it. The bench pins the issue clocks of both for
-  each joining form, with and without a dependency between them, and logs how
-  much a join delays the second. With read-ahead enabled, a multiply must not
-  join in the last ten of these clocks. With a second dot or a load in place of
-  the second FP instruction, it must join in all of them.
+- Nine programs delay an FP instruction clock by clock against the dots around
+  it. They hit a held dot, a dot issued at the 32-clock limit and a load
+  started while the limit holds. At least one completed write must queue
+  and no more than two may wait in these programs.
+- A dot alone blocks the first FP issue for 15 clocks. An FP instruction
+  can join at offsets 2 through 14. The bench sweeps those 13 offsets and
+  two solo controls. With read-ahead enabled, a multiply followed by FP
+  work cannot join at offsets 5 through 14. With a second dot or a load
+  in place of the second FP instruction, it must join at all ten offsets.
+- The first FP operation launches at +4 and uses 16 two-lane beats.
+  Without read-ahead each of the three refills takes three clocks,
+  or four for widening. A dependent follower waits for writeback, adding
+  ten clocks for conversion, nine for FP32 multiply-accumulate or eleven
+  for widening multiply. A joined instruction always refills and holds
+  the pair through writeback and any flag pulse. The bench also checks
+  the lost read grant for the first two join offsets.
 - In `vec_dot_fp_all`, `vfwmul.vf`, a `vfmacc.vv` that reads ahead and a BF16
   accumulate follow one dot in each order, with and without dependencies and a
   full flush. `vfwmul.vf` or `vfmacc.vv` joins the dot when it comes first. The
