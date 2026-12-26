@@ -375,6 +375,7 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             "inputs.arch_zvk",
         },
         ("test-rvv", "", "strategy.matrix"): {"needs.build-docker.outputs.rvv_matrix"},
+        ("test-rvv", "", "strategy.max-parallel"): {"inputs.campaign"},
         ("build-sim-models", "", "strategy.matrix"): {
             "needs.build-docker.outputs.sim_matrix"
         },

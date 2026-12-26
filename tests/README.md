@@ -4543,12 +4543,18 @@ inner deadline is 1.8 times its longest modeled inner time, rounded up to
 a whole minute.
 The vector step gets three additional minutes for container startup and
 saving partial results. The job limit is the vector step limit plus 47
-minutes for the six setup steps (5, 2, 5, 15, 15 and 5 minutes) and five
+minutes for the five setup steps (5, 2, 5, 30 and 5 minutes) and five
 minutes for the summary and artifact upload. Actual times depend on the
 runner and DDR seed.
 
-The complete campaign assigns all 9,051 programs to 44 vector jobs, with
-at least three waves on 20 runners.
+The complete campaign assigns all 9,051 programs to 44 vector jobs.
+The weekly and manual complete campaigns run at most nine shards at
+a time, leaving eleven of the account's 20 runner slots available
+for pushes and other jobs.
+The recorded shard profile estimates about 14 hours for the matrix.
+Allowing 55 minutes of setup and reporting per shard gives 18 hours
+30 minutes to finish and 14 hours 50 minutes to start the last shard,
+within the 24-hour queue window when slots are available.
 
 | Complete VLEN | Jobs | Inner deadline (min) | Step limit (min) | Job limit (min) |
 | ---: | ---: | ---: | ---: | ---: |

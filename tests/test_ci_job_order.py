@@ -101,8 +101,14 @@ def test_shorter_simulation_matrices_leave_room_for_long_jobs_on_main() -> None:
             )
             slots += 2
             continue
+        complete_campaign = (
+            r"inputs\.campaign == 'complete' && 9 \|\| " if name == "test-rvv" else ""
+        )
         match = re.fullmatch(
-            r"\$\{\{ github\.event_name == 'push' && ([1-9]\d*) \|\| 256 \}\}", limit
+            r"\$\{\{ github\.event_name == 'push' && ([1-9]\d*) \|\| "
+            + complete_campaign
+            + r"256 \}\}",
+            limit,
         )
         assert match, (name, limit)
         slots += int(match[1])
