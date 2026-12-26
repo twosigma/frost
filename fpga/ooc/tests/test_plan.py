@@ -1003,6 +1003,7 @@ def test_default_scalars_are_unchanged(c, later, sealed):
         has_overlap=True,
         has_reset_hold=True,
         has_exclusion=True,
+        has_ddr31_alias=True,
         **dict.fromkeys(later, True),
     )
     defines, params = c.flags(f)
@@ -1027,6 +1028,65 @@ def test_default_scalars_are_unchanged(c, later, sealed):
     )
     scalars = mf.projections(case, "discover")["variant"]
     assert mf.lines(scalars) == sealed.encode()
+
+
+def test_ddr31_alias_projection_uses_the_staged_package(tmp_path):
+    """Rebuild a missing capability and reject one that disagrees with RTL."""
+    case = staged_case(tmp_path, Case(1, ddr=31))
+    scalars = mf.projections(case, "discover")["variant"]
+    assert case["capabilities"].pop("has_ddr31_alias")
+    current = mf.normalized_case(case, tmp_path)
+    assert current["capabilities"]["has_ddr31_alias"]
+    assert mf.projections(current, "discover")["variant"] == scalars
+    case["capabilities"]["has_ddr31_alias"] = False
+    with pytest.raises(ValueError, match="DDR 31 alias capability"):
+        mf.normalized_case(case, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("enable_expression", "enabled"),
+    [
+        ("1'b0", False),
+        ("1'b1", True),
+        ("PmaUsesFrostMap && DdrCapacityLog2Bytes >= 32", False),
+    ],
+)
+def test_ddr31_alias_checks_the_enable_expression(enable_expression, enabled):
+    """Detect the alias only when the receiver enables it at DDR 31."""
+    package = (ROOT / mf.NARROW[0]).read_text()
+    package, replaced = re.subn(
+        r"\bPbmtAliasEnabled\s*=[^;]*;",
+        f"PbmtAliasEnabled = {enable_expression};",
+        package,
+    )
+    assert replaced == 1
+    assert mf.has_ddr31_alias(package) is enabled
+
+
+@pytest.mark.parametrize(
+    ("pattern", "replacement", "enabled"),
+    [
+        (r"PmaUsesFrostMap\s*=[^;]+;", "PmaUsesFrostMap = 1'b0;", False),
+        (r"PmaUsesFrostMap\s*=[^;]+;", "PmaUsesFrostMap = 1'b1;", True),
+        (
+            r"FROST_PMA_LEGACY_DEVICE_STORES 1",
+            "FROST_PMA_LEGACY_DEVICE_STORES 0",
+            False,
+        ),
+        (r"PmaDevice0Bytes == 64'h31000", "PmaDevice0Bytes == 64'h21000", False),
+        (
+            r"PbmtAliasBit = \(DdrCapacityLog2Bytes <= 30\) \? 30",
+            "PbmtAliasBit = (DdrCapacityLog2Bytes <= 31) ? 31",
+            False,
+        ),
+    ],
+)
+def test_ddr31_alias_requires_reachable_bit(pattern, replacement, enabled):
+    """A disabled address map or an earlier matching arm can hide the alias."""
+    package = (ROOT / mf.NARROW[0]).read_text()
+    package, count = re.subn(pattern, replacement, package)
+    assert count == 1
+    assert mf.has_ddr31_alias(package) is enabled
 
 
 def test_option_projection(tmp_path):
@@ -1324,7 +1384,7 @@ def test_stage_before_depth_needs_eight_entries(tmp_path, h):
 
 
 def test_stage_before_depth_rejects_other_gaps(tmp_path):
-    """Only has_deep_ras may be absent, and the recorded counts stay checked."""
+    """Require the recorded capabilities and bit totals for an older case."""
     case = stage_before_depth(tmp_path, 8)
     older = case["capabilities"]
     for name in older:
