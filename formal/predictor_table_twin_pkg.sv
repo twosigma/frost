@@ -28,7 +28,12 @@ package predictor_table_twin_pkg;
   localparam int unsigned IndexBits = riscv_pkg::IttIndexBits;
   localparam int unsigned TagBits = riscv_pkg::IttTagBits;
   localparam int unsigned HistBits = riscv_pkg::TageHistBits;
-  localparam int unsigned EntryBits = TagBits + riscv_pkg::PhysAddrBits + 3;
+`ifdef PREDICTOR_TWIN_REFERENCE
+  localparam int unsigned TargetBits = riscv_pkg::Sv39VaBits;
+`else
+  localparam int unsigned TargetBits = riscv_pkg::IttAddrBits;
+`endif
+  localparam int unsigned EntryBits   = TagBits + TargetBits + 3;
   localparam int unsigned WordRegBits = 0;
   typedef riscv_pkg::itt_lookup_t lookup_t;
 `endif
@@ -48,7 +53,7 @@ package predictor_table_twin_pkg;
     logic train_alt_taken;
     logic train_taken;
 `else
-    logic [riscv_pkg::PhysAddrBits-2:0] train_target;
+    logic [TargetBits-2:0] train_target;
 `endif
     ram_rows_t read_rows;
   } inputs_t;
@@ -73,7 +78,7 @@ package predictor_table_twin_pkg;
     logic [riscv_pkg::TageLookupHiBit:2] lookup_word, lookup_word_next;
 `else
     logic [1:0] hit;
-    logic [1:0][riscv_pkg::PhysAddrBits-2:0] target;
+    logic [1:0][TargetBits-2:0] target;
 `endif
     logic [Tables-1:0][1:0][1:0] write_enable;
     ram_indices_t read_index, write_index;
@@ -92,7 +97,7 @@ package predictor_table_twin_pkg;
 `ifdef PREDICTOR_TWIN_DIRECTION
     logic taken, useful_update, useful_value;
 `else
-    logic [riscv_pkg::PhysAddrBits-2:0] target;
+    logic [TargetBits-2:0] target;
     logic [Tables-1:0] correct;
 `endif
   } state_t;

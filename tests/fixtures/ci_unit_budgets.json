@@ -3274,6 +3274,21 @@
         "data_mem_request_router": 395489280,
         "data_mem_request_router_axi": 362872832
       }
+    },
+    {
+      "base_commit": "6e0c488b8424f376bbfbd389170f30a5b0deb876",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Full clean builds and tests with four compiler jobs, assertions, coverage and one simulator thread. Random start seeds use ittage-full- followed by the case name. Elapsed seconds include container startup and the memory peak includes file cache. Keep the hosted scheduling estimates.",
+      "measured_seconds": {
+        "ittage_predictor": 34,
+        "pd_stage": 30,
+        "tage_history": 27
+      },
+      "container_memory_peak_bytes": {
+        "ittage_predictor": 419401728,
+        "pd_stage": 409124864,
+        "tage_history": 449753088
+      }
     }
   ],
   "hosted_measurements": [

@@ -294,7 +294,7 @@ ohp_case4c_train:
 
 /* --------------------------------------------------------------------------
  * Case 3b: static 4 KiB Sv39 pages for page-end spanning call at +0xffe.
- *   ohp_page_caller: S-mode driver (+0x000), trampoline (+0x0c0), and S-mode
+ *   ohp_page_caller: S-mode driver (+0x000), trampoline (+0x120), and S-mode
  *                    page-fault handler (+0x200).
  *   ohp_page0:       +0xfe8 jal to +0xff0 (4-byte fetch lead); +0xffe low half of jal ra.
  *   ohp_page1:       +0x000 high half of jal ra; +0x002 link return path;
@@ -428,6 +428,61 @@ ohp_s_page_fault_handler:
 9:
     ecall
 
+    /* Case 6 uses two separate pages with identical low virtual addresses.
+     * a5 points to the context. Test first a fixed call, then one call site
+     * alternating by region. The two paths into the latter give the predictor
+     * different taken-target histories. Both callees return through ra, with
+     * an extra indirect jump back to this page from the far callee. */
+    .org 0b + 0x400
+    ld      t1, 136(a5)             /* local callee */
+    ld      t2, 144(a5)             /* far callee */
+    addi    a6, t1, 0x40            /* return stub */
+    li      a1, 0
+    li      a2, 0
+    li      a3, 0
+    ld      t0, 152(a5)
+    csrr    s1, hpmcounter4
+    rdcycle s2
+1:
+    jalr    ra, 0(t2)
+    addi    t0, t0, -1
+    bnez    t0, 1b
+    rdcycle s3
+    csrr    t3, hpmcounter4
+    sub     s3, s3, s2
+    sub     t3, t3, s1
+    sd      s3, 160(a5)
+    sd      t3, 168(a5)
+    ld      t0, 152(a5)
+    csrr    s1, hpmcounter4
+    rdcycle s2
+2:
+    andi    t3, t0, 1
+    mv      t4, t1
+    beqz    t3, 3f
+    mv      t4, t2
+3:
+    jalr    ra, 0(t4)
+    addi    t0, t0, -1
+    bnez    t0, 2b
+    rdcycle s3
+    csrr    t3, hpmcounter4
+    sub     s3, s3, s2
+    sub     t3, t3, s1
+    sd      s3, 176(a5)
+    sd      t3, 184(a5)
+    sd      a1, 192(a5)
+    sd      a2, 200(a5)
+    sd      a3, 208(a5)
+    ecall
+
+    .org 0b + 0x600
+    addi    a1, a1, 1
+    ret
+    .org 0b + 0x640
+    addi    a3, a3, 1
+    ret
+
     .org 0b + 4096
     .option pop
 
@@ -497,6 +552,12 @@ ohp_page1:
     addi    a3, a3, 11
     .option rvc
     c.jr    ra
+
+    /* Case 6 far callee, at the same offset as the local callee. */
+    .org 0b + 0x600
+    .option norvc
+    addi    a2, a2, 1
+    jr      a6
 
     .org 0b + 4096
     .option pop

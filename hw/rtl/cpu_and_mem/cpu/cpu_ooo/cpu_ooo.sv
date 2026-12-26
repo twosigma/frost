@@ -1044,7 +1044,7 @@ module cpu_ooo #(
   // Indirect target predictor: IF's per-slot results and saved lookups, PD's
   // registered-packet history outputs, and the training port from tage_history.
   logic [1:0] if_itt_hit;
-  logic [1:0][riscv_pkg::PhysAddrBits-2:0] if_itt_target;
+  logic [1:0][riscv_pkg::IttAddrBits-2:0] if_itt_target;
   riscv_pkg::itt_lookup_t itt_slot_lookup;
   riscv_pkg::itt_lookup_t itt_slot_lookup_2;
   logic [1:0] pd_q_cond_branch;
@@ -1059,7 +1059,7 @@ module cpu_ooo #(
   logic itt_train_valid;
   riscv_pkg::itt_lookup_t itt_train_lookup;
   logic itt_train_bank;
-  logic [riscv_pkg::PhysAddrBits-2:0] itt_train_target;
+  logic [riscv_pkg::IttAddrBits-2:0] itt_train_target;
   logic itt_train_mispredicted;
   logic fetch_trap_hold_q;
 
@@ -4589,14 +4589,14 @@ module cpu_ooo #(
   logic [1:0] tage_commit_cf;
   assign tage_commit_cf[0] = rob_commit.is_branch;
   assign tage_commit_cf[1] = rob_commit_2.is_branch;
-  logic [1:0][riscv_pkg::PhysAddrBits-2:0] tage_commit_target;
+  logic [1:0][riscv_pkg::IttAddrBits-2:0] tage_commit_target;
   assign tage_commit_jalr[0] = rob_commit.is_branch && rob_commit.is_jalr;
   assign tage_commit_jalr[1] = rob_commit_2.is_branch && rob_commit_2.is_jalr;
   logic [1:0] tage_commit_jal;
   assign tage_commit_jal[0] = rob_commit.is_branch && rob_commit.is_jal;
   assign tage_commit_jal[1] = rob_commit_2.is_branch && rob_commit_2.is_jal;
-  assign tage_commit_target[0] = rob_commit.branch_target[riscv_pkg::PhysAddrBits-1:1];
-  assign tage_commit_target[1] = rob_commit_2.branch_target[riscv_pkg::PhysAddrBits-1:1];
+  assign tage_commit_target[0] = rob_commit.branch_target[riscv_pkg::IttAddrBits-1:1];
+  assign tage_commit_target[1] = rob_commit_2.branch_target[riscv_pkg::IttAddrBits-1:1];
 
   tage_history u_tage_history (
       .i_clk,

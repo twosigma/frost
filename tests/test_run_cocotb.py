@@ -1302,7 +1302,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Odd-halfword slot-1 fast-BTB predictions, +4 odd-target handoffs, "
             "line/page-end spanning calls with a faulting second page, overlapping encodings, "
-            "and compressed branches of one word that go opposite ways"
+            "opposite compressed branches in one word and indirect calls across Sv39 regions"
         ),
     ),
     "ifread_test": CocotbRunConfig(
@@ -4858,7 +4858,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Odd-halfword slot-1 fast-BTB predictions, spanning page faults, "
-            "overlapping encodings and opposite compressed branches of one word with "
+            "overlapping encodings, opposite compressed branches and cross-region Sv39 calls with "
             "randomized fetch latency"
         ),
         verilator_extra_args=("-GFETCH_VALID_FUZZ=1",),
@@ -10423,7 +10423,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "ittage_predictor": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_ittage_predictor",
         hdl_toplevel_module="ittage_predictor",
-        description="Indirect target prediction, allocation, confidence and replacement",
+        description="Full Sv39 indirect targets, allocation, confidence and region-only replacement",
     ),
     "dmmu": CocotbRunConfig(
         python_test_module="cocotb_tests.test_dmmu",

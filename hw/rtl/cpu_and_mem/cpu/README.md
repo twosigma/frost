@@ -257,7 +257,7 @@ and fetch cycles while computing the lower-priority PC arms independently.
 | Return address stack (`return_address_stack`) | 16 entries (`RasDepth`) | Target of a fast-BTB hit typed as a return (`jalr x0, 0(ra)`, `c.jr ra`) or coroutine swap (`jalr t0, 0(ra)`), and of a backing BTB redirect for one. With `ColdReturnRedirect` set, the default, also of one that neither BTB predicts | Speculative F0 calls/returns (registered one cycle); restored uniformly from EX recovery, unstalled PD redirects, or F1 resteers/span-tail faults |
 | Bimodal direction predictor (`fetch_dir_4b`) | 1024 2-bit counters in four halfword banks | Direction of slot-1 conditional branches without a taken BTB prediction or a tagged match, and of slot-2 ones with `Slot2BimodalFallback` set (looked up for all four halfwords in F0 and carried with each parcel) | Each conditional branch at commit |
 | Tagged direction predictor (`tage_predictor`) | Four tables of 1024 entries, hashed with 6, 18, 54 and 128 bits of direction history; 10-bit tags, 3-bit counters, 2-bit usefulness | Direction of conditional branches in either slot whose lookup matches a tag, either way (captured per window in F1 and carried in parcel-queue metadata) | Each conditional branch whose saved lookup covered its word, at commit using the saved indices |
-| Indirect target predictor (`ittage_predictor`) | Three tables of 256 entries, hashed with 8, 24 and 64 bits of path history; 11-bit tags, 2-bit confidence | Target of a non-return JALR in either slot, with a PD redirect on a hit unless a taken fast-BTB prediction matches target bits `[PhysAddrBits-1:1]` | Each non-return JALR whose saved lookup covered its word, at commit using the saved indices |
+| Indirect target predictor (`ittage_predictor`) | Three tables of 256 entries, hashed with 8, 24 and 64 bits of path history; 11-bit tags, 2-bit confidence | Target of a non-return JALR in either slot, with a PD redirect on a hit unless a taken fast-BTB prediction matches the full indirect target | Each non-return JALR whose saved lookup covered its word, at commit using the saved indices |
 
 A return is predicted like any BTB hit, from the lookup at its fetch window, but
 its entry is typed, so its target is the top of the return address stack
@@ -567,17 +567,19 @@ tables hash a JALR's word address with the newest 8, 24 and 64 bits of the
 64-bit path history; each table is two 128-entry banks split by
 PC[2] and is looked up, registered and checked together with the tagged
 predictor, so the same coverage check applies. An entry holds a tag and
-target bits `[PhysAddrBits-1:1]`. For a redirect, PD clears bit 0 and takes
-the upper bits from the JALR's own PC, including when the second slot starts
-in the next virtual address region. The entry also holds a 2-bit confidence
-and a usefulness bit, and the longest-history match provides the target.
+target bits `[IttAddrBits-1:1]`. By default this stores bits 38 through 1,
+including the Sv39 sign bit. PD sign-extends the target and clears bit 0.
+`IttAddrBits` is the larger of 39 and `PhysAddrBits + 1`, so even the
+widest bare or M-mode physical address keeps a zero above its top bit.
+Each entry also holds a 2-bit confidence counter and a usefulness bit.
+The longest-history match provides the target.
 When the provider's target is wrong its confidence drops, and at zero
 confidence the new target replaces it. The entry then loses its usefulness,
 unless the predictor's `IttageReplaceClearsUseful` parameter, set by default,
 is cleared.
 PD redirects a non-return JALR on an ITTAGE hit unless a taken fast-BTB
-prediction has matching target bits `[PhysAddrBits-1:1]`. PD compares those
-bits in chunks and reduces the registered equality results. At execution,
+prediction matches bits `[IttAddrBits-1:1]`. PD compares up to three bits
+at a time and reduces the registered equality results. At execution,
 `branch_resolution.sv` compares the full resolved and predicted targets
 for a JALR predicted taken.
 
@@ -585,8 +587,8 @@ The redirect costs two bubbles and ID gives the JALR the new target to check.
 IF restores the pre-window return stack, discarding any speculative push by
 the fast BTB. It then pushes the link once for a call and leaves the checkpoint
 unchanged for a plain indirect jump. An eligible hit supplies the jump's
-history bit directly because the comparison includes bit 2. At commit a correct
-target raises the provider's confidence. A wrong prediction lowers confidence
+history bit directly because the comparison includes bit 2. At commit the provider's confidence
+rises only when all stored target bits match the resolved target. A wrong prediction lowers confidence
 or replaces the target if confidence is zero. A mispredicted JALR allocates in the
 shortest table above its provider whose entry is not useful. If the training
 row belongs to another tag, both copies receive that row. Because the BTB
@@ -2588,17 +2590,18 @@ retirement.
 
 ### Target region limit
 
-The BTB stores the low `PhysAddrBits` bits of each target (32 bits at the
-default 1 GiB DDR aperture, 33 with 2 GiB or 4 GiB, and wider from 8 GiB up)
-and takes the
-upper bits from the branch's own PC, so a stored target is usable only if the
-branch and its target share a `2^PhysAddrBits`-byte region (4 GiB by default).
-Training with a target in another region invalidates the entry, so the BTB
-never supplies a wrong target: a taken
-crossing conditional branch can still be predicted by the PD redirect, and a
-crossing JAL mispredicts. A return that hits a valid entry predicts from the
-return address stack while the stack holds an entry, and the stack holds
-full-width addresses, so a crossing return can still be predicted.
+The fast and backing BTBs store the low `PhysAddrBits` bits of a target
+(32 bits at the default 1 GiB DDR aperture, 33 with 2 GiB or 4 GiB, and
+wider from 8 GiB up). They supply the upper bits from the PC, so they
+cannot install targets outside the branch's `2^PhysAddrBits`-byte region
+(4 GiB by default). ITTAGE can predict a non-return JALR across that
+boundary, for example a call through the procedure linkage table into a
+shared library. The correction arrives in PD and costs two bubbles.
+A matching low address in a different region still needs that correction.
+
+A taken crossing conditional branch can also be predicted in PD. A
+crossing JAL mispredicts. The return address stack holds full addresses
+and can predict a crossing return.
 Conditional branches (offsets up to ±4 KiB) and JALs (up to ±1 MiB) cross a
 boundary only near one.
 
@@ -2699,6 +2702,7 @@ The fast-lookup training contract is pinned per mechanism:
 | Backing BTB hit vetoes | `pd_backing_redirect` formal proof (`prove_indirect`), `pd_stage` bench (non-jump, illegal, fault, bubble, and size-mismatch vetoes in both slots), and live `p_pd_redirect_registered_veto_exact` and `p_pd_redirect_target_boundary_exact` in `pd_stage` |
 | Halfword key of the tagged direction predictor (`TageHalfwordKey`) | `tage_predictor_twin` (`*_halfword_key` tasks: both halfwords' matches), `if_prediction_walk_past` (`tage_start_prove`: each slot's lookup belongs to its start) and `if_slot2_precompute` (`if_slot2_halfword_bmc`: the precomputed slot-2 selection), the `tage_predictor` and `if_stage` benches against a scalar predictor with the switch off and on (`*_halfword_key`), and the opposite branch pairs of `odd_halfword_pred_test` |
 | Cold return redirect and commit-time jump install (`ColdReturnRedirect`) | `pd_backing_redirect` (`prove_cold_return` and `bmc_cold_return`) and `pd_id_slot2_redirect` (`pd_id_cold_return_bmc`) formal proofs with the switch set, `pd_history_twin` (`prove_cold_return`: outputs unchanged on traces that exclude every cold-return pattern, including one in the data of a slot-2 bubble), `pd_stage_cold_return`, `ex_comb_synthesizer_cold_return` and `if_stage_cold_return` benches (each blocking condition in both slots, return and JAL weak-installs from either commit slot, 100 visits to one return, and promoted call/non-call JAL installs), and `cpu_top_boundary` (the return behind an `ECALL`, in either build) |
+| Indirect jumps between Sv39 regions | `odd_halfword_pred_test` counts misses and cycles for fixed and alternating calls with equal low addresses and a jump back to the caller's region. |
 | ITTAGE overrides of taken fast hits | `pd_backing_redirect` proves the push and pop controls in both slots. `pd_history_twin` checks the replayed link. `cpu_top_boundary` checks the restored stack on a call and a plain jump and the matching RET prediction. |
 
 Most front-end modules and `cpu_ooo` glue submodules have their own cocotb

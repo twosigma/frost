@@ -172,7 +172,7 @@
       "ns16550_irq_console_test": 13,
       "ns16550_test": 41,
       "odd_halfword_pred_test": 460,
-      "odd_halfword_pred_test_fetch_fuzz": 180,
+      "odd_halfword_pred_test_fetch_fuzz": 388,
       "opensbi_reset_cold": 2154,
       "opensbi_reset_warm": 1808,
       "opensbi_smoke": 9972,
@@ -1782,7 +1782,7 @@
       "node_reuse_test": 1448,
       "ns16550_irq_console_test": 12,
       "ns16550_test": 29,
-      "odd_halfword_pred_test": 120,
+      "odd_halfword_pred_test": 183,
       "packet_parser": 79,
       "pause_test": 246,
       "pd_itt_slot2": 88,
@@ -2539,6 +2539,49 @@
         "bram": 270.025
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "6e0c488b8424f376bbfbd389170f30a5b0deb876",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "program": "odd_halfword_pred_test_fetch_fuzz",
+      "test_source_sha256": {
+        "sw/apps/odd_halfword_pred_test/main.c": "1aaaaa474eaf9b94b8914ae6cabef03faa2ae2a591f8e7fdf840c36dc43b9a33",
+        "sw/apps/odd_halfword_pred_test/cases.S": "82412c3d04bd15f25bed3852f39dd99f9233990cab89beccad43544dd85d7c56"
+      },
+      "description": "Elapsed test seconds reported by cocotb across the complete guest runs. The CI job builds the shared simulation models separately. Container peak includes any local build and file cache. Random start seeds use ittage-sv39- followed by the tier, or fuzz for randomized fetch latency.",
+      "measured_seconds": {
+        "bram": 175.99
+      },
+      "boots": {
+        "bram": 2
+      },
+      "container_memory_peak_bytes": {
+        "bram": 1584803840
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "6e0c488b8424f376bbfbd389170f30a5b0deb876",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "program": "odd_halfword_pred_test",
+      "test_source_sha256": {
+        "sw/apps/odd_halfword_pred_test/main.c": "1aaaaa474eaf9b94b8914ae6cabef03faa2ae2a591f8e7fdf840c36dc43b9a33",
+        "sw/apps/odd_halfword_pred_test/cases.S": "82412c3d04bd15f25bed3852f39dd99f9233990cab89beccad43544dd85d7c56"
+      },
+      "description": "Elapsed test seconds reported by cocotb across the complete guest runs. The CI job builds the shared simulation models separately. Container peak includes any local build and file cache. Random start seeds use ittage-sv39- followed by the tier, or fuzz for randomized fetch latency.",
+      "measured_seconds": {
+        "bram": 136.7,
+        "ddr": 82.86
+      },
+      "boots": {
+        "bram": 2,
+        "ddr": 1
+      },
+      "container_memory_peak_bytes": {
+        "bram": 1537290240,
+        "ddr": 1574998016
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "fetch_bram_call_seconds": {
@@ -2651,7 +2694,7 @@
       "OpenSBI warm reset": 1953,
       "Privilege and MMU": 2318,
       "RVA23 privilege properties": 6695,
-      "Runtime and other": 3879,
+      "Runtime and other": 3938,
       "Runtime benchmarks": 1052,
       "SRAM macros": 1554,
       "Self-modifying code and fence.i": 5659,
@@ -2702,7 +2745,7 @@
       "Debug and UART, OpenOCD and GDB": 1485,
       "Debug program buffer": 2310,
       "FP load squash": 302,
-      "Fetch and branch prediction": 792,
+      "Fetch and branch prediction": 810,
       "ISA, NAPOT and pointer masking": 918,
       "Interrupts": 2026,
       "Memory and cache benchmarks": 3918,

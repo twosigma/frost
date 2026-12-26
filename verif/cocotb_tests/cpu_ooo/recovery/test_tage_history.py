@@ -1226,7 +1226,7 @@ async def test_indirect_training_uses_its_saved_slot_and_target(dut: Any) -> Non
         await _allocate(dut, tag, index, slot=slot, cond=False, jalr=True)
         dut.i_pd_q_jalr.value = 0
         dut.i_pd_q_itt_eligible.value = 0
-    targets = [0x12345, 0x45678]
+    targets = [0x2A_8000_0246 >> 1, 0x40_8000_0246 >> 1]
     await _commit(
         dut,
         [

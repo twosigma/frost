@@ -492,7 +492,7 @@ The asynchronous predictor memories below exceed the
 
 | Module | Memories | Rows per memory | Bits per row |
 | --- | ---: | ---: | ---: |
-| `ittage_predictor` lookup and training copies | 12 | 128 | 46 |
+| `ittage_predictor` lookup and training copies | 12 | 128 | 53 |
 | `tage_predictor` lookup and training copies | 16 | 512 | 16 |
 | `tage_history` early-recovery and training copies | 2 | 64 | 337 |
 

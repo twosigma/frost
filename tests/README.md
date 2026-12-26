@@ -2607,7 +2607,9 @@ sides one fast BTB size, 256 entries unless `--fast-btb-index-bits 9` selects
 frontend modes, the selected arrival-shape proof, and negative controls are
 described in `formal/README.md`. A supplied queue snapshot with the same state
 encoding can additionally be compared over all states and inputs using
-`formal/check_fetch_queue_transition.py`.
+`formal/check_fetch_queue_transition.py`. With `--actual`, this check reads
+parcel and metadata widths from the elaborated fetch stage and verifies
+both standalone queues use those widths.
 
 Applications run from low BRAM by default. To run them from cached DDR:
 

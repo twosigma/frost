@@ -116,7 +116,7 @@ cover_backing: connect -set u_if_stage.u_ittage_predictor.f_hit 0
 cover_backing: connect -set u_if_stage.u_ittage_predictor.f_target 0
 cover_backing: cd ..
 prep -flatten -top if_prediction_walk_past_formal
-select -assert-count 29 t:$check r:FLAVOR=assert %i
+select -assert-count 33 t:$check r:FLAVOR=assert %i
 select -assert-count 1 t:$check r:FLAVOR=assume %i
 select -assert-count 6 t:$check r:FLAVOR=cover %i
 prove_order: select -set queue_inv c:p_queue_source_on_use c:p_queue_sideband
@@ -150,8 +150,8 @@ prove_slot2_sources: chformal -assert2assume @queue_source
 prove_slot2_sources: select -assert-count 3 t:$check r:FLAVOR=assume %i
 prove_slot2_sources: select -set obligations c:contract.p_s2_size c:contract.p_s2_expansion c:contract.p_s2_branch c:contract.p_s2_hot c:contract.p_s2_rs1 c:contract.p_s2_rs2 c:contract.p_s2_rs1_hot
 prove_slot2_sources: select -assert-count 7 @obligations t:$check %i r:FLAVOR=assert %i
-prove_targets: select -set obligations c:contract.p_s1_native* c:contract.p_s2_native* c:contract.p_s1_compressed* c:contract.p_s2_compressed*
-prove_targets: select -assert-count 8 @obligations t:$check %i r:FLAVOR=assert %i
+prove_targets: select -set obligations c:contract.p_s1_native* c:contract.p_s2_native* c:contract.p_s1_compressed* c:contract.p_s2_compressed* c:p_itt_hold c:p_itt_banks c:p_itt_s1 c:p_itt_s2
+prove_targets: select -assert-count 12 @obligations t:$check %i r:FLAVOR=assert %i
 induction: chformal -assert -remove t:$check r:FLAVOR=assert %i @obligations %d
 ~covers: chformal -cover -remove
 covers: chformal -assert -remove

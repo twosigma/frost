@@ -15,7 +15,8 @@
 """Prove the composed PD/ID transition under the invalid-payload relation.
 
 All control and unchanged PD storage is shared. Changed PD payload and ID
-payload can differ arbitrarily while their packet is invalid. Compare every next
+payload can differ while invalid. The second fast-taken bit is shared when
+either slot is valid because it feeds the first slot's history. Compare every next
 state bit, qualifying only packet payload by its *next* validity. Compare the
 PD packets and all eight ID packet views while valid, plus PD redirect/history
 outputs under their actual enables. This is an inductive relation, not a
@@ -35,9 +36,12 @@ TASK = ROOT / "sim_build/pd_payload_equivalence"
 REFERENCE = "2c162d85ef7d04c591f8a1238ab6e58685209bc7"
 PD = "hw/rtl/cpu_and_mem/cpu/pd_stage/pd_stage.sv"
 ID = "hw/rtl/cpu_and_mem/cpu/id_stage/id_stage.sv"
-# PD inputs that the reference does not have, and the value that each one is held
-# at. The two views share one interface, which leaves these ports out.
-LATER_PD_INPUTS = {"i_jump_predict_ok": "1'b1"}
+PAYLOAD_CHANGE = "cc822d4bc28eba243a2a53ce93f3da08141c61be"
+LATER_CONTROLS = "eb3c2a8ef89eced06702b0c09f98a30d790ba8a0"
+REFERENCE_HASHES = {
+    PD: "3b8fa06e95777f50b568a494e4e1c3d70c26c90cd59ac89b950e0afab1ee172d",
+    ID: "a3acbe560ad3aeec4545e32d769cffb88274e062d9d0719a7d264949f8e4f940",
+}
 sys.path.insert(0, str(ROOT / "tests"))
 from slang_frontend import UNROLL_LIMIT, top_cases  # noqa: E402
 from test_yosys_equivalence import (  # noqa: E402
@@ -69,8 +73,6 @@ def wrapper(pd, decode, unmask=False):
     header, pd_ports = declarations(pd, "pd_stage")
     _, id_ports = declarations(decode, "id_stage")
     header = header.replace("module pd_stage", "module pd_payload_view", 1)
-    for name in LATER_PD_INPUTS:
-        header = re.sub(rf"\n *input logic {name},", "", header)
     extra, body, connections = (
         ["input riscv_pkg::pipeline_ctrl_t i_id_pipeline_ctrl"],
         [],
@@ -81,7 +83,7 @@ def wrapper(pd, decode, unmask=False):
             body.append(f"{kind} raw_{name};")
             connections.append(f".{name}(raw_{name})")
         else:
-            connections.append(f".{name}({LATER_PD_INPUTS.get(name, name)})")
+            connections.append(f".{name}({name})")
     body.append("pd_stage #(.XLEN(XLEN)) u_pd (" + ",".join(connections) + ");")
     masks = {
         "o_pd_redirect_taken": "raw_o_pd_redirect",
@@ -166,26 +168,89 @@ def wrapper(pd, decode, unmask=False):
     return header + "\n" + "\n".join(body) + "\nendmodule\n", groups
 
 
+def reference_source(work: Path, path: str) -> str:
+    """Replay later controls on the pre-split payload registers."""
+    # The old reference lacks the cold-return register, fault decode and
+    # ITTAGE push repair. Apply only the changes *after* the payload split.
+    # Use the newer fault masks and PD assertion at the three overlaps.
+    # Pin both results before adapting the target format. No candidate
+    # source participates in constructing this side of the comparison.
+    files = []
+    for revision in (REFERENCE, PAYLOAD_CHANGE, LATER_CONTROLS):
+        snapshot = work / f"{revision}_{Path(path).name}"
+        snapshot.write_bytes(
+            subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=ROOT)
+        )
+        files.append(snapshot)
+    source = subprocess.check_output(
+        ["git", "merge-file", "-p", "--theirs", *files], cwd=ROOT
+    )
+    assert hashlib.sha256(source).hexdigest() == REFERENCE_HASHES[path]
+    return source.decode()
+
+
+def with_full_indirect_targets(source: str) -> str:
+    """Give the pre-payload reference the same ITTAGE pins and comparator state."""
+    for suffix in ("i_itt_target,", "pd_itt_slot_target_r;"):
+        old = "[riscv_pkg::PhysAddrBits-2:0] " + suffix
+        assert source.count(old) == 1
+        source = source.replace(old, old.replace("PhysAddrBits", "IttAddrBits"))
+    source = source.replace(
+        "IttTargetBits = riscv_pkg::PhysAddrBits - 1",
+        "IttTargetBits = riscv_pkg::IttAddrBits - 1",
+    ).replace(
+        "[IttTargetBits-1:0] pd_backing_target_r",
+        "[riscv_pkg::PhysAddrBits-2:0] pd_backing_target_r",
+    )
+    # Match each registered group. Check the ungrouped comparison separately
+    # in pd_backing_redirect, including disagreement only in the region.
+    source = source.replace("(IttTargetBits + 1) / 2", "(IttTargetBits + 2) / 3")
+    start = source.index("    if (2 * c + 1 < IttTargetBits)")
+    end = source.index("\n  end\n", start)
+    source = (
+        source[:start]
+        + """    localparam int N = (c == IttEqChunks - 1) ? IttTargetBits - 3*c : 3;
+    assign pd_itt_eq_chunk_next[0][c] =
+        i_from_if_to_pd.btb_predicted_target[3*c+1+:N] == i_itt_target[0][3*c+:N];
+    assign pd_itt_eq_chunk_next[1][c] =
+        i_from_if_to_pd_2.btb_predicted_target[3*c+1+:N] == i_itt_target[1][3*c+:N];"""
+        + source[end:]
+    )
+    for slot, suffix in enumerate(("", "_2")):
+        old = (
+            f"o_from_pd_to_id{suffix}.program_counter[XLEN-1:riscv_pkg::PhysAddrBits], "
+            f"pd_itt_slot_target_r[{slot}]"
+        )
+        assert source.count(old) == 1
+        target = f"pd_itt_slot_target_r[{slot}]"
+        source = source.replace(
+            old,
+            "{(XLEN-riscv_pkg::IttAddrBits){"
+            + target
+            + "[IttTargetBits-1]}}, "
+            + target,
+        )
+    return source
+
+
 def prove(vector, mutation=None):
     """Prove one arbitrary-state transition and its observable outputs."""
     name = f"vector{vector}" + ("_" + mutation if mutation else "")
     work = TASK / name
     work.mkdir(parents=True, exist_ok=True)
-    old = {
-        path: subprocess.check_output(
-            ["git", "show", f"{REFERENCE}:{path}"], cwd=ROOT, text=True
-        )
-        for path in [PD, ID]
-    }
-    # The pre-payload reference predates ITTAGE call replay. Remove just
-    # its two fast-taken vetoes, keeping the original registers and masks.
-    # Comparing the uncorrected reference must expose the lost push.
-    if mutation != "lost_push":
+    old = {path: reference_source(work, path) for path in (PD, ID)}
+    old[PD] = with_full_indirect_targets(old[PD])
+    if mutation == "lost_push":
+        # Restore the two fast-taken vetoes from before call replay.
+        start = old[PD].index("  assign o_pd_redirect_ras_push =")
+        end = old[PD].index(";", start)
+        push = old[PD][start:end]
         for suffix in ("", "_2"):
             redirect = f"pd_itt_redirect{suffix}_r"
             veto = f"({redirect} && !o_from_pd_to_id{suffix}.btb_predicted_taken)"
-            assert old[PD].count(veto) == 1
-            old[PD] = old[PD].replace(veto, redirect)
+            assert push.count(redirect) == 1
+            push = push.replace(redirect, veto)
+        old[PD] = old[PD][:start] + push + old[PD][end:]
     new = {path: (ROOT / path).read_text() for path in [PD, ID]}
     if mutation == "payload":
         needle = r"o_from_pd_to_id_2\.is_compressed\s*<=\s*pd_sel_compressed_2;"
@@ -317,6 +382,15 @@ def prove(vector, mutation=None):
             )
             return out
 
+        # The last field of relation_payload_pd1 is btb_predicted_taken.
+        # Even when slot 2 is a bubble, its cold-return candidate selects a
+        # history bit for an unpredicted slot-1 jump. The reference clears
+        # that bit only on reset or a squash of both slots. Pair it whenever
+        # either slot is valid, and prove this same condition on the next D.
+        names = module["netnames"]
+        slot2_taken = names["relation_payload_pd1"]["bits"][0]
+        slot1_invalid = names["relation_control_pd0"]["bits"][0]
+        assert slot2_taken in payload and slot1_invalid in state
         free = allocate(free_count)
         add_port(module, "invalid_payload_free", "input", free)
         index = 0
@@ -325,6 +399,10 @@ def prove(vector, mutation=None):
                 continue
             ctl, invalid = payload[bit]
             next_ctl = state[ctl].data
+            if bit == slot2_taken:
+                assert invalid == 1 and ctl == names["relation_control_pd1"]["bits"][0]
+                ctl = mux("0", ctl, slot1_invalid)
+                next_ctl = mux("0", next_ctl, state[slot1_invalid].data)
             d = state[bit].data
             masked_d = mux(d, "0", next_ctl) if invalid else mux("0", d, next_ctl)
             module["ports"]["frost_state_d"]["bits"][position] = masked_d
@@ -378,6 +456,8 @@ def prove(vector, mutation=None):
     assert (not passed and witness.exists()) if mutation else passed, tail
     result = dict(
         reference=REFERENCE,
+        controls=LATER_CONTROLS,
+        reference_id_sha256=hashlib.sha256(old[ID].encode()).hexdigest(),
         reference_pd_sha256=hashlib.sha256(old[PD].encode()).hexdigest(),
         vector=vector,
         mutation=mutation,
@@ -389,7 +469,10 @@ def prove(vector, mutation=None):
         hashes={
             p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in [PD, ID]
         },
-        relation="payload independent only while its own packet is invalid; next payload compared when next valid; all other state exact",
+        relation=(
+            "Payload may differ while invalid. Slot 2 fast-taken may differ only "
+            "when both PD slots are invalid. Apply the same relation to next state."
+        ),
     )
     (work / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)

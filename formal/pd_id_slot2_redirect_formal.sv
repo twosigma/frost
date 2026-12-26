@@ -54,7 +54,7 @@ module pd_id_slot2_redirect_formal #(
     input logic [1:0] i_backing_slot2_return_by_size,
     input logic [1:0][riscv_pkg::PhysAddrBits-2:0] i_backing_slot2_target_by_size,
     input logic [1:0] i_itt_hit,
-    input logic [1:0][riscv_pkg::PhysAddrBits-2:0] i_itt_target,
+    input logic [1:0][riscv_pkg::IttAddrBits-2:0] i_itt_target,
     input logic i_jump_predict_ok,
     input logic i_mstatus_fs_off,
     input logic i_mstatus_vs_off,
@@ -204,7 +204,9 @@ module pd_id_slot2_redirect_formal #(
   always_ff @(posedge i_clk) begin
     if (!i_pipeline_ctrl.stall)
       slot2_itt_target_q <= {
-        i_from_if_to_pd_2.program_counter[XLEN-1:riscv_pkg::PhysAddrBits], i_itt_target[1], 1'b0
+        {(XLEN - riscv_pkg::IttAddrBits) {i_itt_target[1][riscv_pkg::IttAddrBits-2]}},
+        i_itt_target[1],
+        1'b0
       };
   end
   assign fallthrough_pc = pd_redirect_slot2 ? from_pd_to_id_2.program_counter :

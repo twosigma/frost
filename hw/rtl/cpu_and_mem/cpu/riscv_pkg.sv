@@ -2309,6 +2309,10 @@ package riscv_pkg;
   // Indirect target predictor (ittage_predictor): per-bank index and tag
   // widths, and each table's history length in bits of the tagged
   // predictor's lookup history.
+  // Sign extension reconstructs the full indirect target in either mode.
+  // Above a wide bare physical address, keep one zero so its top bit is
+  // never mistaken for the sign of a translated address.
+  localparam int unsigned IttAddrBits = PhysAddrBits < Sv39VaBits ? Sv39VaBits : PhysAddrBits + 1;
   localparam int unsigned IttIndexBits = 7;
   localparam int unsigned IttTagBits = 11;
   localparam int unsigned IttHist1Bits = 8;

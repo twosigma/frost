@@ -82,12 +82,12 @@ module h8_fetch_pc (
     input logic i_itt_train_valid,
     input logic [$bits(riscv_pkg::itt_lookup_t)-1:0] i_itt_train_lookup,
     input logic i_itt_train_bank,
-    input logic [riscv_pkg::PhysAddrBits-2:0] i_itt_train_target,
+    input logic [riscv_pkg::IttAddrBits-2:0] i_itt_train_target,
     input logic i_itt_train_mispredicted,
     output logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup,
     output logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup_2,
     output logic [1:0] o_itt_hit,
-    output logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_itt_target,
+    output logic [1:0][riscv_pkg::IttAddrBits-2:0] o_itt_target,
     input logic i_fetch_req_ready,
     output logic o_fetch_req_valid,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_req_addr,
@@ -208,7 +208,7 @@ module h8_fetch_pc (
   (* dont_touch = "true", shreg_extract = "no" *) logic i_itt_train_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::itt_lookup_t)-1:0] i_itt_train_lookup_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_itt_train_bank_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-2:0] i_itt_train_target_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::IttAddrBits-2:0] i_itt_train_target_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_itt_train_mispredicted_q;
   logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup_q;
@@ -216,8 +216,8 @@ module h8_fetch_pc (
   (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup_2_q;
   logic [1:0] o_itt_hit_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_itt_hit_q;
-  logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_itt_target_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_itt_target_q;
+  logic [1:0][riscv_pkg::IttAddrBits-2:0] o_itt_target_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0][riscv_pkg::IttAddrBits-2:0] o_itt_target_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_req_ready_q;
   logic o_fetch_req_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_fetch_req_valid_q;

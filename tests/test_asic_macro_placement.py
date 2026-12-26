@@ -765,7 +765,7 @@ def test_l1d_array_sram_macro_names_match_floorplan(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "source,rows,width,copies",
     [
-        ("if_stage/branch_prediction/ittage_predictor", 128, 46, 12),
+        ("if_stage/branch_prediction/ittage_predictor", 128, 53, 12),
         ("if_stage/branch_prediction/tage_predictor", 512, 16, 16),
         ("cpu_ooo/branch_recovery/tage_history", 64, 337, 2),
     ],

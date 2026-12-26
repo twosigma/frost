@@ -71,9 +71,9 @@ module pd_stage #(
     input logic [1:0] i_backing_slot2_return_by_size,
     input logic [1:0][riscv_pkg::PhysAddrBits-2:0] i_backing_slot2_target_by_size,
     // IF's indirect target predictor result for each slot: a hit and target
-    // bits [PhysAddrBits-1:1]; the upper bits come from the JALR's own PC.
+    // bits [IttAddrBits-1:1], including the sign.
     input logic [1:0] i_itt_hit,
-    input logic [1:0][riscv_pkg::PhysAddrBits-2:0] i_itt_target,
+    input logic [1:0][riscv_pkg::IttAddrBits-2:0] i_itt_target,
     // High when the backing and indirect hits above are not masked. A cold
     // return needs it: a masked backing hit must not look like a miss.
     input logic i_jump_predict_ok,
@@ -373,7 +373,7 @@ module pd_stage #(
   //
   // IF carries both low sums and {sign, carry} selects in each slot's packet.
   // PD registers each slot's raw candidates, the raw backing BTB and indirect
-  // target responses, 2-bit indirect target equality chunks, and slot 1's
+  // target responses, indirect target equality chunks, and slot 1's
   // PC_high with its +/-1 corrections on the packet edge. The next cycle
   // decodes the registered instructions, qualifies redirects, selects the
   // winning target, and forms the registered-packet history outputs. The full
@@ -783,7 +783,7 @@ module pd_stage #(
   logic [1:0] pd_itt_available;
   logic [1:0] pd_itt_available_r;
   logic [1:0] pd_itt_fast_taken_r;
-  logic [1:0][riscv_pkg::PhysAddrBits-2:0] pd_itt_slot_target_r;
+  logic [1:0][riscv_pkg::IttAddrBits-2:0] pd_itt_slot_target_r;
   logic [1:0] pd_itt_override_r;
   logic pd_itt_candidate_r;
   logic pd_itt_candidate_2_r;
@@ -848,10 +848,10 @@ module pd_stage #(
   logic pd_itt_candidate_2;
   assign pd_itt_candidate = pd_itt_eligible[0] && i_itt_hit[0] &&
       !(i_from_if_to_pd.btb_predicted_taken &&
-        (i_from_if_to_pd.btb_predicted_target[riscv_pkg::PhysAddrBits-1:1] == i_itt_target[0]));
+        (i_from_if_to_pd.btb_predicted_target[riscv_pkg::IttAddrBits-1:1] == i_itt_target[0]));
   assign pd_itt_candidate_2 = pd_itt_eligible[1] && i_itt_hit[1] &&
       !(i_from_if_to_pd_2.btb_predicted_taken &&
-        (i_from_if_to_pd_2.btb_predicted_target[riscv_pkg::PhysAddrBits-1:1] == i_itt_target[1]));
+        (i_from_if_to_pd_2.btb_predicted_target[riscv_pkg::IttAddrBits-1:1] == i_itt_target[1]));
   logic pd_backing_target_select;
   logic pd_backing_target_return;
   logic [XLEN-1:0] pd_backing_target;
@@ -878,10 +878,10 @@ module pd_stage #(
   // Register each predictor source, each slot's unqualified control-flow class,
   // and each branch-target candidate directly at the PD edge without bubble,
   // fault, or cross-source priority muxing. Compare the indirect target
-  // against the fast BTB target in 2-bit chunks before the edge and reduce
-  // the chunk bits after the edge.
-  localparam int unsigned IttTargetBits = riscv_pkg::PhysAddrBits - 1;
-  localparam int unsigned IttEqChunks   = (IttTargetBits + 1) / 2;
+  // against the fast BTB target in chunks of up to three bits (six inputs)
+  // before the edge. The 38 stored bits give 13 registered comparisons.
+  localparam int unsigned IttTargetBits = riscv_pkg::IttAddrBits - 1;
+  localparam int unsigned IttEqChunks   = (IttTargetBits + 2) / 3;
 
   logic [1:0][31:0] pd_raw_instr;
   logic [1:0] pd_raw_op_cf_hi;
@@ -915,7 +915,7 @@ module pd_stage #(
   logic pd_cold_ok_r;
   logic [1:0] pd_backing_compressed_r;
   logic [1:0] pd_backing_return_r;
-  logic [1:0][IttTargetBits-1:0] pd_backing_target_r;
+  logic [1:0][riscv_pkg::PhysAddrBits-2:0] pd_backing_target_r;
   logic [1:0] pd_itt_hit_r;
   (* keep = "true" *) logic [1:0][IttEqChunks-1:0] pd_itt_eq_chunk_next;
   logic [1:0][IttEqChunks-1:0] pd_itt_eq_chunk_r;
@@ -990,17 +990,12 @@ module pd_stage #(
                                        !i_from_if_to_pd_2.tage_taken;
 
   for (genvar c = 0; c < IttEqChunks; c++) begin : gen_itt_eq_chunk
-    if (2 * c + 1 < IttTargetBits) begin : gen_pair
-      assign pd_itt_eq_chunk_next[0][c] =
-          i_from_if_to_pd.btb_predicted_target[1+2*c+:2] == i_itt_target[0][2*c+:2];
-      assign pd_itt_eq_chunk_next[1][c] =
-          i_from_if_to_pd_2.btb_predicted_target[1+2*c+:2] == i_itt_target[1][2*c+:2];
-    end else begin : gen_single
-      assign pd_itt_eq_chunk_next[0][c] =
-          i_from_if_to_pd.btb_predicted_target[1+2*c] == i_itt_target[0][2*c];
-      assign pd_itt_eq_chunk_next[1][c] =
-          i_from_if_to_pd_2.btb_predicted_target[1+2*c] == i_itt_target[1][2*c];
-    end
+    localparam int unsigned Lo = 3 * c;
+    localparam int unsigned Size = (IttTargetBits - Lo < 3) ? IttTargetBits - Lo : 3;
+    assign pd_itt_eq_chunk_next[0][c] =
+        i_from_if_to_pd.btb_predicted_target[1+Lo+:Size] == i_itt_target[0][Lo+:Size];
+    assign pd_itt_eq_chunk_next[1][c] =
+        i_from_if_to_pd_2.btb_predicted_target[1+Lo+:Size] == i_itt_target[1][Lo+:Size];
   end
 
   // Unqualified control-flow class registers reset to non-control-flow and
@@ -1266,12 +1261,8 @@ module pd_stage #(
     1'b0
   };
 
-  assign pd_itt_target_0_r = {
-    o_from_pd_to_id.program_counter[XLEN-1:riscv_pkg::PhysAddrBits], pd_itt_slot_target_r[0], 1'b0
-  };
-  assign pd_itt_target_1_r = {
-    o_from_pd_to_id_2.program_counter[XLEN-1:riscv_pkg::PhysAddrBits], pd_itt_slot_target_r[1], 1'b0
-  };
+  assign pd_itt_target_0_r = XLEN'(signed'({pd_itt_slot_target_r[0], 1'b0}));
+  assign pd_itt_target_1_r = XLEN'(signed'({pd_itt_slot_target_r[1], 1'b0}));
   assign pd_itt_target_select_r = pd_itt_redirect_r || pd_itt_redirect_2_r;
   assign pd_non_itt_backing_sel_r = pd_bc_redirect_r ||
       (!pd_dir_redirect_1_r && !pd_dir_redirect_2_raw_r && pd_bc_redirect_2_r);
@@ -1428,10 +1419,10 @@ module pd_stage #(
                (pd_s2_br_hs == pd_s2_br_hs_reference_r)));
       p_pd_itt_override_split_exact :
       assert ((pd_itt_override_r[0] == (!pd_itt_fast_taken_r[0] ||
-                   (o_from_pd_to_id.btb_predicted_target[riscv_pkg::PhysAddrBits-1:1] !=
+                   (o_from_pd_to_id.btb_predicted_target[riscv_pkg::IttAddrBits-1:1] !=
                     pd_itt_slot_target_r[0]))) &&
               (pd_itt_override_r[1] == (!pd_itt_fast_taken_r[1] ||
-                   (o_from_pd_to_id_2.btb_predicted_target[riscv_pkg::PhysAddrBits-1:1] !=
+                   (o_from_pd_to_id_2.btb_predicted_target[riscv_pkg::IttAddrBits-1:1] !=
                     pd_itt_slot_target_r[1]))));
     end
     if (pd_reset_seen_q && !i_pipeline_ctrl.reset
@@ -1782,12 +1773,8 @@ module pd_stage #(
       if (!i_pipeline_ctrl.stall) begin
         pd_slot1_redirect_target_reference_q <= pd_slot1_redirect_target_next_reference;
         pd_slot2_redirect_target_reference_q <= pd_slot2_redirect_target_next_reference;
-        pd_itt_target_reference_q <= {
-          pd_itt_reference_next ? i_from_if_to_pd.program_counter[XLEN-1:riscv_pkg::PhysAddrBits] :
-                                  i_from_if_to_pd_2.program_counter[XLEN-1:riscv_pkg::PhysAddrBits],
-          pd_itt_eligible[0] ? i_itt_target[0] : i_itt_target[1],
-          1'b0
-        };
+        pd_itt_target_reference_q <= pd_itt_eligible[0] ?
+            XLEN'(signed'({i_itt_target[0], 1'b0})) : XLEN'(signed'({i_itt_target[1], 1'b0}));
         pd_itt_select_reference_q <= pd_itt_reference_next || pd_itt_reference_next_2;
         pd_redirect_target_reference_armed <= 1'b1;
       end
@@ -2122,10 +2109,10 @@ module pd_stage #(
     if (formal_itt_payload_loaded) begin
       p_formal_itt_override_split_exact :
       assert ((pd_itt_override_r[0] == (!pd_itt_fast_taken_r[0] ||
-                   (o_from_pd_to_id.btb_predicted_target[riscv_pkg::PhysAddrBits-1:1] !=
+                   (o_from_pd_to_id.btb_predicted_target[riscv_pkg::IttAddrBits-1:1] !=
                     pd_itt_slot_target_r[0]))) &&
               (pd_itt_override_r[1] == (!pd_itt_fast_taken_r[1] ||
-                   (o_from_pd_to_id_2.btb_predicted_target[riscv_pkg::PhysAddrBits-1:1] !=
+                   (o_from_pd_to_id_2.btb_predicted_target[riscv_pkg::IttAddrBits-1:1] !=
                     pd_itt_slot_target_r[1]))));
     end
     if (formal_past_valid && !i_pipeline_ctrl.reset && formal_q_accept_q) begin
@@ -2185,8 +2172,7 @@ module pd_stage #(
       formal_backing_compressed_q <= i_backing_compressed;
       for (int slot = 0; slot < 2; slot++)
       formal_itt_slot_target_q[slot] <= {
-        slot == 0 ? i_from_if_to_pd.program_counter[XLEN-1:riscv_pkg::PhysAddrBits] :
-                    i_from_if_to_pd_2.program_counter[XLEN-1:riscv_pkg::PhysAddrBits],
+        {(XLEN - riscv_pkg::IttAddrBits){i_itt_target[slot][IttTargetBits-1]}},
         i_itt_target[slot],
         1'b0
       };

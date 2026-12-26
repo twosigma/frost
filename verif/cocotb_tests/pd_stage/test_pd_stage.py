@@ -2557,11 +2557,43 @@ async def test_itt_hit_requires_a_live_nonreturn_jalr_in_its_slot(dut: Any) -> N
 
 
 @cocotb.test()
-async def test_slot2_indirect_target_uses_its_own_pc_region(dut: Any) -> None:
-    """A slot-2 JALR can begin just beyond the range stored in an ITT entry."""
+async def test_itt_region_overrides_matching_fast_low_bits(dut: Any) -> None:
+    """Both slots compare the region and extend the predicted sign, even on a fast hit."""
+    await _setup_test(dut)
+    width = len(dut.i_itt_target) // 2
+    jalr = _pack_i(imm=0, rs1=7, funct3=0, rd=1, opcode=OPC_JALR)
+    # Toggle each region bit separately. Bit 38 carries its sign copies.
+    region_diffs = (0, *(1 << bit for bit in range(32, 38)), 0xFFFF_FFC0_0000_0000)
+    for slot in range(2):
+        for target in (0x2A_8000_0062, 0xFFFF_FFC0_8000_0062, 0x8000_0062):
+            for diff in region_diffs:
+                fast = target ^ diff
+                pc = (fast & ~0xFFFF_FFFF) | 0x8000_0200
+                if slot:
+                    _drive_if_packet(dut, _packet(pc, NOP_INSTR))
+                packet = _packet(
+                    pc + slot * 4,
+                    jalr,
+                    btb_predicted_taken=True,
+                    btb_predicted_target=fast,
+                )
+                _drive_if_packet(dut, packet, slot2=bool(slot))
+                dut.i_itt_hit.value = 1 << slot
+                dut.i_itt_target.value = ((target >> 1) & ((1 << width) - 1)) << (
+                    width * slot
+                )
+                redirect, taken, dest, second = await _backing_redirect(dut)
+                assert redirect == (target != fast)
+                if redirect:
+                    assert taken and dest == target and second == bool(slot)
+
+
+@cocotb.test()
+async def test_slot2_indirect_target_across_pc_region_boundary(dut: Any) -> None:
+    """A slot-2 JALR can start in another BTB region and jump back to the first."""
     await _setup_test(dut)
     target_bits = len(dut.i_itt_target) // 2
-    region = 1 << (target_bits + 1)
+    region = 1 << (len(dut.i_backing_target) // 2 + 1)
     low_target = 0x1000
     addi = _pack_i(imm=1, rs1=1, funct3=0, rd=1, opcode=OPC_OP_IMM)
     jalr = _pack_i(imm=0, rs1=12, funct3=0, rd=1, opcode=OPC_JALR)
@@ -2581,7 +2613,7 @@ async def test_slot2_indirect_target_uses_its_own_pc_region(dut: Any) -> None:
         dut.i_itt_target.value = (low_target >> 1) << target_bits
         redirect, taken, target, second = await _backing_redirect(dut)
         assert redirect and taken and second
-        assert target == region + low_target
+        assert target == low_target
 
 
 @cocotb.test()

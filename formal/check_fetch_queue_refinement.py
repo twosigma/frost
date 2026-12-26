@@ -41,9 +41,8 @@ FRONTEND_REFERENCE = "9173f2a991a928cea75acc8d52ee9eb2a6076874"
 SCALAR_DRAIN_REFERENCE = "0ada53f595328d074d83c487d42dd1b1cb53c904"
 # Fast BTB index widths that if_stage accepts: 256 entries, the default, and 512.
 FAST_BTB_BITS = (8, 9)
-# if_stage parcel_t and meta_t with halfword TAGE and both F0 history folds.
+# Width used by the parcel control projection. Metadata comes from the instance.
 PARCEL_BITS = 94
-META_BITS = 698
 FAULT_BIT = 37  # BackingTargetBits + 6
 REFERENCE_BY_PATH = {
     IF: FRONTEND_REFERENCE,
@@ -712,7 +711,7 @@ def prove(
     ]
     prefix = "u_parcel_queue." if integrated else ""
     if actual or integrated:
-        width, meta = PARCEL_BITS, META_BITS
+        width = PARCEL_BITS
         rawlow, fault, allows, start = width - 16, FAULT_BIT, width - 17, width - 18
     else:
         rawlow, fault, allows, start = 0, 2, 3, 3
