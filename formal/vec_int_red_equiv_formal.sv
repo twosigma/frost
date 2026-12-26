@@ -83,6 +83,7 @@ module vec_int_red_equiv_formal #(
     input logic [64:0] dead_fix_d,
     input logic [63:0] dead_div_g,
     input logic [63:0] dead_div_d,
+    input logic [191:0] dead_div_extra_d,
     input logic [63:0] dead_ml_g,
     input logic [63:0] dead_ml_d,
     input logic [127:0] dead_bc_g,
@@ -846,8 +847,8 @@ module vec_int_red_equiv_formal #(
     if (SIDE == 1) begin : g_dut_master
       assign master_idle       = dut.o_idle;
       assign master_accept     = dut.accept;
-      assign master_pre_launch = (dut.state == 5'd1) && dut.reduce_op && dut.body;
-      assign master_done       = (dut.state == 5'd0) && dut.we_q;
+      assign master_pre_launch = (dut.state == 6'd1) && dut.reduce_op && dut.body;
+      assign master_done       = (dut.state == 6'd0) && dut.we_q;
       assign master_insn_q     = dut.insn_q;
       assign master_sew_q      = dut.sew_q;
       assign master_lmul_q     = dut.lmul_q;
@@ -1445,20 +1446,20 @@ module vec_int_red_equiv_formal #(
                 !dut.u_fixed.i_valid && !dut.u_div.i_valid && !dut.o_sat);
         if (SIDE == 1) begin
           assert (int_age_q <= 2'd2);
-          if (dut.state == 5'd1) assert (int_age_q == 2'd0);
-          if (!dut.o_idle && int_age_q == 2'd0) assert (dut.state == 5'd1);
+          if (dut.state == 6'd1) assert (int_age_q == 2'd0);
+          if (!dut.o_idle && int_age_q == 2'd0) assert (dut.state == 6'd1);
           if (!dut.o_idle && int_age_q == 2'd1)
-            assert ((dut.state inside {5'd27, 5'd28}) && !dut.red_read_q[1]);
+            assert ((dut.state inside {6'd27, 6'd28}) && !dut.red_read_q[1]);
         end
 
         if (!red_txn_q) begin
-          assert (dut.state inside {5'd0, 5'd1});
+          assert (dut.state inside {6'd0, 6'd1});
           assert (!dut.we_q && !red_dut_wrote_q && !ref_d_ingested_q);
           assert (ref_d_v_q == 5'd0 && !ref_d_o_valid_q && !ref_d_o_last_q && !ref_d_acc_valid_q);
           assert (dut.red_read_q == 2'd0 && dut.red_last_sr_q == 6'd0 && $onehot0(
               dut.final_read_q
           ) && dut.final_read_q[5:0] == 6'd0 && d_red_v == 6'd0 && dut.red_rem_q == 4'd0);
-          if (dut.state == 5'd1) begin
+          if (dut.state == 6'd1) begin
             assert (dut.final_read_q == 9'd0);
             assert (dut.insn_q[6:0] == 7'h57 && riscv_pkg::vector_int_exec_ok(dut.insn_q));
             assert (dut.reduce_op && !dut.grp_mul_op);
@@ -1495,8 +1496,8 @@ module vec_int_red_equiv_formal #(
           assert (dut.rd_last_q < 7'(MaxDutBeats) &&
                   (gold_rd_last_exp >> RedLaneBits) == dut.rd_last_q);
 
-          assert (dut.state inside {5'd0, 5'd27, 5'd28});
-          if (dut.state == 5'd27) begin
+          assert (dut.state inside {6'd0, 6'd27, 6'd28});
+          if (dut.state == 6'd27) begin
             assert (!dut.we_q && !red_dut_wrote_q);
             assert (dut.final_read_q == 9'd0 && dut.red_last_sr_q == 6'd0);
             assert (dut.red_rem_q == {1'b0, d_stages} + 4'd1);
@@ -1505,7 +1506,7 @@ module vec_int_red_equiv_formal #(
             assert (dut.red_read_q[0] && (dut_r1_beat_q + 7'd1 == dut.rd_beat_q) && !dut.r1_q.last);
             if (dut.red_read_q[1])
               assert ((dut_ex_beat_q + 7'd1 == dut_r1_beat_q) && !dut.ex_q.last);
-          end else if (dut.state == 5'd28) begin
+          end else if (dut.state == 6'd28) begin
             assert (!dut.we_q && !red_dut_wrote_q);
             assert ($onehot(
                 dut.final_read_q

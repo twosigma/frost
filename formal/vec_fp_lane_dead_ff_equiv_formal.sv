@@ -815,7 +815,8 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           ((word[14:12] == 3'd0) && (word[31:26] == 6'h0e)) ||
           ((word[14:12] == 3'd2) && (word[31:26] == 6'h17)) ||
           ((word[14:12] inside {3'd2, 3'd6}) &&
-           (word[31:28] == 4'b1001 || word[31:29] == 3'b101 || word[31:29] == 3'b111)));
+           (word[31:28] == 4'b1000 || word[31:28] == 4'b1001 ||
+            word[31:29] == 3'b101 || word[31:29] == 3'b111)));
       wire fp_overlap = vec_pkg::vector_fp_overlap(word);
       gold_vec_engine #(
           .VLEN(VLEN),
@@ -980,7 +981,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       end
     end else if (KIND == 5) begin : g_int_exec
       logic [1:0] int_age_q;
-      wire [3:0][VLEN-1:0] dut_rdata = (!gold.o_idle && int_age_q == 2'd2) ? data : eng_vrf_other;
+      wire [3:0][VLEN-1:0] dut_rdata = (!dut.o_idle && int_age_q == 2'd2) ? data : eng_vrf_other;
       gold_vec_int_exec #(
           .VLEN(VLEN),
           .STREAM_ISSUE(1'b0)
@@ -1017,8 +1018,8 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         if (i_rst) begin
           int_age_q <= 2'd0;
         end else begin
-          if (i_valid) assume (gold.o_idle);
-          if (gold.o_idle) int_age_q <= 2'd0;
+          if (i_valid) assume (gold.o_idle && dut.o_idle);
+          if (gold.o_idle && dut.o_idle) int_age_q <= 2'd0;
           else if (int_age_q != 2'd2) int_age_q <= int_age_q + 2'd1;
         end
         if (seen) begin

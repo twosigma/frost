@@ -65,6 +65,9 @@ dut: connect -nomap -set g_dut.dut.u_mask.o_result dead_mask_d
 dut: connect -nomap -set g_dut.dut.u_fixed.o_result dead_fix_d[63:0]
 dut: connect -nomap -set g_dut.dut.u_fixed.o_sat dead_fix_d[64]
 dut: connect -nomap -set g_dut.dut.u_div.o_result dead_div_d
+dut: connect -nomap -set \g_dut.dut.gen_div[1].u_div.o_result dead_div_extra_d[63:0]
+dut: connect -nomap -set \g_dut.dut.gen_div[2].u_div.o_result dead_div_extra_d[127:64]
+dut: connect -nomap -set \g_dut.dut.gen_div[3].u_div.o_result dead_div_extra_d[191:128]
 dut: connect -nomap -set g_dut.dut.ml_merged dead_ml_d
 dut: connect -nomap -set g_dut.dut.beat_a dead_beat_a_d
 dut: connect -nomap -set g_dut.dut.beat_b dead_beat_b_d
@@ -105,6 +108,9 @@ both: connect -nomap -set g_dut.dut.u_mask.o_result dead_mask_d
 both: connect -nomap -set g_dut.dut.u_fixed.o_result dead_fix_d[63:0]
 both: connect -nomap -set g_dut.dut.u_fixed.o_sat dead_fix_d[64]
 both: connect -nomap -set g_dut.dut.u_div.o_result dead_div_d
+both: connect -nomap -set \g_dut.dut.gen_div[1].u_div.o_result dead_div_extra_d[63:0]
+both: connect -nomap -set \g_dut.dut.gen_div[2].u_div.o_result dead_div_extra_d[127:64]
+both: connect -nomap -set \g_dut.dut.gen_div[3].u_div.o_result dead_div_extra_d[191:128]
 both: connect -nomap -set g_dut.dut.ml_merged dead_ml_d
 both: connect -nomap -set g_dut.dut.beat_a dead_beat_a_d
 both: connect -nomap -set g_dut.dut.beat_b dead_beat_b_d

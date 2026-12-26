@@ -2335,3 +2335,203 @@ async def mul_4x_edge_cases(dut: Any) -> None:
     await run_one("macc", 0x2D, 2, 16, 0, vlen // 16, 1, 8, 16, 24)
     checked += 4
     dut._log.info("mul_4x_edge_cases VLEN=%d: %d cases matched", vlen, checked)
+
+
+@cocotb.test()
+async def div_pool_4x(dut: Any) -> None:
+    """Exercise 4-lane concurrent divide pool, hold-buffer stress, vd==v0, masks, vstart, and corners."""
+    vlen = len(dut.i_xw_data)
+    rng = random.Random(0xD174 + vlen)
+    model = Model(vlen)
+    full_be = (1 << (vlen // 8)) - 1
+    dut.i_xw_be.value = full_be
+    await reset_engine(dut, cycles=1)
+
+    async def load_regs() -> None:
+        dut.i_xw_en.value = 1
+        for r, val in enumerate(model.regs):
+            dut.i_xw_addr.value = r
+            dut.i_xw_data.value = val
+            await FallingEdge(dut.i_clk)
+        dut.i_xw_en.value = 0
+
+    async def run_div(
+        name: str,
+        f6: int,
+        f3: int,
+        sew: int,
+        lm_code: int,
+        vl: int,
+        vm: int,
+        vd: int,
+        vs2: int,
+        vs1: int,
+        scalar: int = 0,
+        start: int = 0,
+    ) -> tuple[int, int]:
+        lm = 2 ** (lm_code if lm_code < 4 else lm_code - 8)
+        check_operands(name, f3, f6, None, vm, vd, vs1, vs2, sew, lm)
+        await load_regs()
+        exp_sat = execute(
+            model, name, sew, lm, vl, vm, vd, vs1, vs2, scalar, f3 == 6, 0, start
+        )
+        assert not exp_sat
+        dut.i_insn.value = (
+            (f6 << 26)
+            | (vm << 25)
+            | (vs2 << 20)
+            | (vs1 << 15)
+            | (f3 << 12)
+            | (vd << 7)
+            | 0x57
+        )
+        dut.i_vsew.value = sew.bit_length() - 4
+        dut.i_vlmul.value = lm_code
+        dut.i_vl.value = vl
+        dut.i_vstart.value = start
+        dut.i_rs1.value = scalar
+        dut.i_vxrm.value = 0
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        writes = 0
+        for cyc in range(60000):
+            assert not dut.o_unsupported.value, (name, sew, lm)
+            assert not dut.o_sat.value, (name, sew, lm)
+            if dut.aux_we.value:
+                writes += 1
+            if dut.o_idle.value:
+                break
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(
+                f"timeout in div_pool_4x: {name} sew={sew} lm={lm} vl={vl} start={start}"
+            )
+        for r in range(32):
+            dut.i_xr_addr.value = r
+            await FallingEdge(dut.i_clk)
+            got = int(dut.o_xr_data.value)
+            assert got == model.regs[r], (
+                f"div_pool_4x {name} f3={f3} sew={sew} lm={lm} vl={vl} "
+                f"start={start} vm={vm} vd=v{vd} v{r}: got={got:#x} exp={model.regs[r]:#x}"
+            )
+        return cyc + 1, writes
+
+    div_ops = (
+        ("divu", 0x20, 2),
+        ("div", 0x21, 2),
+        ("remu", 0x22, 2),
+        ("rem", 0x23, 2),
+        ("divu", 0x20, 6),
+        ("div", 0x21, 6),
+        ("remu", 0x22, 6),
+        ("rem", 0x23, 6),
+    )
+    checked = 0
+
+    # 1. All 4 SEWs with corner operands (div-by-zero, signed overflow -2^(SEW-1)/-1,
+    #    powers of two, equal, smaller, and random) + 4-lane concurrency speedup check.
+    for sew in (8, 16, 32, 64):
+        epr = vlen // sew
+        sign = 1 << (sew - 1)
+        all1 = (1 << sew) - 1
+        corners_a = [0, 1, sign, all1, sign - 1, 0x55 & all1, 17 & all1, sign | 1]
+        corners_b = [0, all1, 1, 2, sign, 3 & all1, all1 - 1, 0]
+        model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+        for i in range(epr):
+            model.set_elem(8, i, sew, corners_a[i % len(corners_a)])
+            model.set_elem(16, i, sew, corners_b[i % len(corners_b)])
+        for name, f6, f3 in div_ops:
+            scalar = all1 if name in ("div", "rem") else 0
+            cyc, w = await run_div(name, f6, f3, sew, 0, epr, 1, 24, 8, 16, scalar)
+            assert w == 1, (name, sew, w)
+            if epr >= 4 and f3 == 2 and name == "div":
+                # 4 lanes run in parallel: total cycles must be well below 2x serial (75*epr)
+                # and strictly below 40*epr for epr >= 4.
+                assert cyc < 30 * epr, (
+                    f"expected 4-lane speedup at sew={sew} epr={epr}, got {cyc} cyc"
+                )
+            checked += 1
+
+    # 2. Simultaneous 4-lane wave completion / hold-buffer stress across m2 & SEW=8/32
+    #    (identical divisors force back-to-back lane completions across multiple waves).
+    for sew in (8, 32):
+        epr = vlen // sew
+        vl = 2 * epr
+        model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+        for i in range(vl):
+            model.set_elem(8, i, sew, (i * 13 + 7) & ((1 << sew) - 1))
+            model.set_elem(16, i, sew, 3)
+        cyc, w = await run_div("div", 0x21, 2, sew, 1, vl, 1, 24, 8, 16)
+        assert w == 2, (sew, w)
+        assert cyc < 25 * vl, (
+            f"4-lane wave stress too slow: sew={sew} vl={vl} cyc={cyc}"
+        )
+        checked += 1
+
+    # 3. vd == v0 across m4 and m8 (masked vm=0): overwriting v0 in group 0 MUST NOT
+    #    corrupt mask bits used by groups 1..3 (m4) and 1..7 (m8).
+    for lm_code, lm in ((2, 4), (3, 8)):
+        sew = 32
+        epr = vlen // sew
+        vl = epr * lm
+        model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+        # Non-trivial mask across all groups; group 0 will overwrite v0 with ~old_v0 bits.
+        mask_pattern = 0
+        for i in range(vl):
+            if (i % 3) != 1:
+                mask_pattern |= 1 << i
+        model.regs[0] = mask_pattern
+        # Place zeros in vs2[0] and vs1[0] so vdivu writes 0xffff_ffff into v0's active lanes,
+        # flipping masked-off bits if mask0_q were mistakenly re-latched on later groups.
+        for i in range(vl):
+            model.set_elem(8, i, sew, 0 if i < epr else (0x10000001 + i * 97))
+            model.set_elem(16, i, sew, 0 if i < epr else ((i % 7) + 1))
+        cyc, w = await run_div("divu", 0x20, 2, sew, lm_code, vl, 0, 0, 8, 16)
+        assert w == lm, (lm, w)
+        checked += 1
+
+    # 4. All-masked registers (0-cycle skip, 0 writes) + sparse mask speedup.
+    epr32 = vlen // 32
+    model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+    model.regs[0] = 0
+    cyc_all0, w_all0 = await run_div("divu", 0x20, 2, 32, 2, 4 * epr32, 0, 24, 8, 16)
+    assert w_all0 == 0, f"all-masked m4 must emit 0 writes, got {w_all0}"
+    assert cyc_all0 <= 24, f"all-masked m4 must skip in 0 div cycles, got {cyc_all0}"
+    checked += 1
+
+    # Middle registers all-masked (only reg 0 elem 1 and reg 3 last elem active).
+    model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+    model.regs[0] = (1 << 1) | (1 << (4 * epr32 - 1))
+    cyc_sparse, w_sparse = await run_div("rem", 0x23, 2, 32, 2, 4 * epr32, 0, 24, 8, 16)
+    assert w_sparse == 2, f"sparse m4 expected 2 reg writes, got {w_sparse}"
+    assert cyc_sparse < 200, f"sparse 2-elem m4 expected fast skip, got {cyc_sparse}"
+    checked += 1
+
+    # 5. vstart > 0 (mid-reg, later group first_g > 0, last elem, empty vstart >= vl)
+    #    plus fractional LMUL and source/destination register aliasing (vd == vs2 == vs1).
+    model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+    for start, vl, exp_w in (
+        (1, epr32 - 1, 1),
+        (2 * epr32 + 1, 4 * epr32 - 1, 2),
+        (4 * epr32 - 1, 4 * epr32, 1),
+        (4 * epr32, 4 * epr32, 0),
+        (3, 2, 0),
+    ):
+        cyc, w = await run_div("div", 0x21, 2, 32, 2, vl, 1, 24, 8, 16, start=start)
+        assert w == exp_w, (start, vl, w, exp_w)
+        if start >= vl:
+            assert cyc <= 4, f"empty divide body expected immediate exit, got {cyc}"
+        checked += 1
+
+    # Source/dest aliasing: vd == vs2, vd == vs1, vd == vs2 == vs1, plus fractional LMUL.
+    model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+    await run_div("div", 0x21, 2, 16, 1, 2 * (vlen // 16), 1, 8, 8, 16)
+    await run_div("remu", 0x22, 2, 16, 1, 2 * (vlen // 16), 1, 16, 8, 16)
+    await run_div("divu", 0x20, 2, 64, 0, vlen // 64, 1, 8, 8, 8)
+    await run_div(
+        "rem", 0x23, 6, 8, 5, max(1, (vlen // 8) // 8), 1, 24, 8, 16, scalar=7
+    )
+    checked += 4
+
+    dut._log.info("div_pool_4x VLEN=%d: %d directed cases matched", vlen, checked)
