@@ -5056,12 +5056,14 @@ cycle. The crypto shadow samples the VRF seed during reset only.
 The three two-op crypto bypass safety tasks retain their historical `_bmc`
 identifiers and prove every assertion by unbounded one-frame induction across
 e32 groups (including stage-three `ar`/`gr`/`cr` bypass at distance four and
-shared stage-four `s4_align_q` at distance five for dual-128b AES, GHASH, and
-carry-less producers), `vaeskf1.vi`, dual-128b packed AES (`u_aes` +
-`g_aes_hi.u_aes_hi` at VLEN 256 and 512), dual-128b packed SHA-256 and 256-bit
+shared stage-four `s4_align_q` at distance five for dual-128b AES, dual-128b
+GHASH, and 4-lane carry-less producers at VLEN 256 and 512), `vaeskf1.vi`,
+dual-128b packed AES (`u_aes` + `g_aes_hi.u_aes_hi`), dual-128b GHASH
+(`u_ghash` + `g_ghash_hi.u_ghash_hi`), dual-128b packed SHA-256 and 256-bit
 SHA-512 at distance five via stage-four `sr` (VLEN 256 and 512), streaming
-split SHA-512 at distances eight through ten (VLEN 128), and dual-lane
-`vclmul`/`vclmulh` (with independent per-half/per-lane bypass via `bypass_hi`)
+split SHA-512 at distances eight through ten (VLEN 128), and 2/4-lane
+`vclmul`/`vclmulh` (with independent per-64-bit-lane bypass via `bypass`,
+`bypass_l1`, `bypass_hi`, and `bypass_l3`)
 with symbolic data, seed, register choice and issue schedule. In safety mode,
 the VRF tracks one universally quantified constant register alongside the
 concrete `v0` mask register, leaving reads of other registers unconstrained;
@@ -5075,11 +5077,13 @@ The 35-frame `v256_waw_bmc` task (`vec_crypto_waw_formal.sv`) checks three
 back-to-back committed crypto instructions (`P1 -> P2(nodest) -> P3`) through
 the production VIQ and `vec_crypto_exec` at VLEN 256, proving youngest-wins
 five-tap bypass priority (`bypass_q[1][p] == 5'b10100`, `5'b10001`,
-`5'b00101`, `5'b00001`), mixed-`vl` lane preservation (including intra-pair
-split and cross-beat `bypass_hi` selection), and cross-op `256b` dual AES `<->`
-`256b` dual SHA-256 and `128b` GHASH/CLMUL independent half-forwarding
-(including the seven-cycle `128b -> 256b` hazard interlock) across `vaesem ->
-vaeskf1 -> vaesem/vghsh`, `vclmul[h]`, and SHA-256 chains.
+`5'b00101`, `5'b00001`), mixed-`vl` 4-lane preservation (including partial
+`vl=1,2,3` intra-beat lane splits across `bypass`, `bypass_l1`, `bypass_hi`,
+and `bypass_l3`), and cross-op `256b` dual AES `<->` `256b` dual SHA-256 `<->`
+`256b` dual GHASH independent half-forwarding (including the conservative
+seven-cycle VIQ spacing for `GHASH -> AES/SHA-256`) across `vaesem ->
+vaeskf1 -> vaesem/vghsh`, `vghsh -> vaeskf1 -> vghsh/vaesem`, 4-lane
+`vclmul[h]`, and SHA-256 chains.
 For the 100-frame covers a 5-bit reset-time selector chooses dependent GHASH,
 AES, `vaeskf1.vi`, broadcast-key, SHA and carry-less operations with zero initial data.
 The GHASH examples exercise all three source ports at issue separations
@@ -5264,9 +5268,10 @@ during `PRE`, `PRE2`, and non-prepared `IDLE`), `u_int_exec`
 (`int_exec{128,256,512}_prove`, `STREAM_ISSUE=0`, 600-second allowance,
 `vec_int_exec_lockstep.svh`, discharging `u_mask` via
 `vec_mask_bit_equiv`), `u_crypto_exec` (`crypto_exec{128,256,512}_prove`,
-600-second allowance, `vec_crypto_exec_lockstep.svh`, discharging `u_aes`,
-`u_ghash`/`u_clmul`, and `u_sha` via `vec_aes_group_equiv`,
-`vec_ghash_karatsuba_equiv`, and `vec_sha2_dual32_equiv`), and `gen_lanes[*].u_lane`
+600-second allowance, `vec_crypto_exec_lockstep.svh`, discharging `u_aes` /
+`g_aes_hi.u_aes_hi`, `u_ghash` / `g_ghash_hi.u_ghash_hi`, and `u_sha` via
+`vec_aes_group_equiv`, `vec_ghash_karatsuba_equiv`, and
+`vec_sha2_dual32_equiv`), and `gen_lanes[*].u_lane`
 (`vec_int_lane_opt_equiv`). Both standalone executor proofs drive
 independent `i_rdata` before age 2 to prove registered VRF data is never
 sampled early. Unreachable compare-mask accumulator `mres_q` takes

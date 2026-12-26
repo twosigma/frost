@@ -102,24 +102,26 @@ module zvkt_exec_formal #(
     // pulling the entire arithmetic feedback loop into each cover.
     // Scalar keys always use lane zero, even on a restart. A split
     // SHA-512 transfer captures this word in the low half.
-    localparam int unsigned R = REG_DATA ? 1 : 0;
-    wire [$clog2(
-VLEN/64
-)-1:0] base_lane = gen_copy[0].gen_crypto.dut.extract.key ? '0 :
+    localparam int unsigned R  = REG_DATA ? 1 : 0;
+    localparam int unsigned LW = $clog2(VLEN / 64);
+    wire [LW-1:0] base_lane = gen_copy[0].gen_crypto.dut.extract.key ? '0 :
         gen_copy[0].gen_crypto.dut.extract.dest.lane;
-    wire [$clog2(
-VLEN/64
-)-1:0] lane = (!gen_copy[0].gen_crypto.dut.active[0] && gen_copy[0].gen_crypto.dut.active[1]) ?
-        (base_lane | $clog2(
-        VLEN / 64
-    )'(gen_copy[0].gen_crypto.dut.extract.dest.dual ? 2 : 1)) : base_lane;
+    wire [3:0] act0 = gen_copy[0].gen_crypto.dut.active;
+    wire [LW-1:0] lane = act0[0] ? base_lane :
+        act0[1] ? (base_lane | LW'(1)) :
+        act0[2] ? (base_lane | LW'(2)) : (base_lane | LW'(3));
     wire [2:0][4:0] bypass0 = gen_copy[0].gen_crypto.dut.bypass_q[R];
     wire [2:0][4:0] bypass1 = gen_copy[1].gen_crypto.dut.bypass_q[R];
+    wire [2:0][4:0] bypass_l1_0 = gen_copy[0].gen_crypto.dut.bypass_l1_q[R];
+    wire [2:0][4:0] bypass_l1_1 = gen_copy[1].gen_crypto.dut.bypass_l1_q[R];
     wire [2:0][4:0] bypass_hi0 = gen_copy[0].gen_crypto.dut.bypass_hi_q[R];
     wire [2:0][4:0] bypass_hi1 = gen_copy[1].gen_crypto.dut.bypass_hi_q[R];
+    wire [2:0][4:0] bypass_l3_0 = gen_copy[0].gen_crypto.dut.bypass_l3_q[R];
+    wire [2:0][4:0] bypass_l3_1 = gen_copy[1].gen_crypto.dut.bypass_l3_q[R];
     assign crypto_operand_different = gen_copy[0].gen_crypto.dut.read_valid_q[R] &&
-        gen_copy[0].gen_crypto.dut.extract.first && (|gen_copy[0].gen_crypto.dut.active) &&
-        !(|bypass0[0]) && !(|bypass1[0]) && !(|bypass_hi0[0]) && !(|bypass_hi1[0]) &&
+        gen_copy[0].gen_crypto.dut.extract.first && (|act0) &&
+        !(|bypass0[0]) && !(|bypass1[0]) && !(|bypass_l1_0[0]) && !(|bypass_l1_1[0]) &&
+        !(|bypass_hi0[0]) && !(|bypass_hi1[0]) && !(|bypass_l3_0[0]) && !(|bypass_l3_1[0]) &&
         operand_data[0][0][64*lane+:64] != operand_data[1][0][64*lane+:64];
   end else begin : gen_no_crypto_witness
     assign crypto_operand_different = 1'b0;
@@ -554,9 +556,10 @@ VLEN/64
           assert (gen_copy[0].gen_crypto.dut.idx_q == gen_copy[1].gen_crypto.dut.idx_q);
           assert (gen_copy[0].gen_crypto.dut.last_idx_q == gen_copy[1].gen_crypto.dut.last_idx_q);
           assert (gen_copy[0].gen_crypto.dut.final_q == gen_copy[1].gen_crypto.dut.final_q);
-          assert (gen_copy[0].gen_crypto.dut.vstart_odd_q ==
-                  gen_copy[1].gen_crypto.dut.vstart_odd_q);
-          assert (gen_copy[0].gen_crypto.dut.vl_odd_q == gen_copy[1].gen_crypto.dut.vl_odd_q);
+          assert (gen_copy[0].gen_crypto.dut.vstart_lo_q ==
+                  gen_copy[1].gen_crypto.dut.vstart_lo_q);
+          assert (gen_copy[0].gen_crypto.dut.vl_m1_lo_q ==
+                  gen_copy[1].gen_crypto.dut.vl_m1_lo_q);
           assert (gen_copy[0].gen_crypto.dut.first_q == gen_copy[1].gen_crypto.dut.first_q);
           assert (gen_copy[0].gen_crypto.dut.pause_q == gen_copy[1].gen_crypto.dut.pause_q);
           assert (gen_copy[0].gen_crypto.dut.raddr_q == gen_copy[1].gen_crypto.dut.raddr_q);
