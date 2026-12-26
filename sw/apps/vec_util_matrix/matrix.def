@@ -108,15 +108,15 @@ CASE(fp32_red,        C,  FP,32,8,1,64,1, F, FIRST(fp(32,65)),  vfredusum.vs v24
 CASE(fp64_red,        C,  FP,64,8,1,32,1, F, FIRST(fp(64,33)),  vfredosum.vs v24,v8,v16)
 CASE(fp32_redmax,     C,  FP,32,8,1,64,1, F, FIRST(fp(32,1)),   vfredmax.vs v24,v8,v16)
 
-// One beat per core input (256-bit dual groups for AES and SHA-256). Crypto references use eight operations per trip.
+// One beat per core input (256-bit dual groups for AES, SHA-256 and GHASH; 4-lane Zvbc). Crypto references use eight operations per trip.
 CASE(aes_e32_m2,      A2, CRYPTO,32,2,8,2,1, I, FIRST(aes[ref]),   vaesem.vv v24,v8)
 CASE(aes_e32_m4,      A1, CRYPTO,32,4,8,4,1, I, FIRST(aes[ref]),   vaesem.vv v24,v8)
-CASE(aes_gcm_m4,      A1, CRYPTO,32,4,8,12,1,I, FIRST(aes[ref]),   GCM)
+CASE(aes_gcm_m4,      A1, CRYPTO,32,4,8,8,1, I, FIRST(aes[ref]),   GCM)
 CASE(sha256_e32_m4,   A2, CRYPTO,32,4,8,4,1, I, FIRST(sha256[ref]),vsha2cl.vv v24,v8,v16)
 CASE(sha512_e64_m8,   A2, CRYPTO,64,8,8,8,1, I, FIRST(sha512[ref]),vsha2cl.vv v24,v8,v16)
-CASE(ghash_e32_m4,    A1, CRYPTO,32,4,8,8,1, I, FIRST(ghash[ref]), vghsh.vv v24,v8,v16)
-CASE(clmul_e64_m2,    A2, CRYPTO,64,2,8,4,1, I, SPLAT(64,1),      vclmul.vv v24,v8,v16)
-CASE(clmul_e64_m4,    A1, CRYPTO,64,4,8,8,1, I, SPLAT(64,1),      vclmul.vv v24,v8,v16)
+CASE(ghash_e32_m4,    A1, CRYPTO,32,4,8,4,1, I, FIRST(ghash[ref]), vghsh.vv v24,v8,v16)
+CASE(clmul_e64_m2,    A2, CRYPTO,64,2,8,2,1, I, SPLAT(64,1),      vclmul.vv v24,v8,v16)
+CASE(clmul_e64_m4,    A1, CRYPTO,64,4,8,4,1, I, SPLAT(64,1),      vclmul.vv v24,v8,v16)
 
 // The buffer contains e32 ones. Unit stride and whole-register beats are full.
 // The narrower transfers below carry 16 or 4 useful bytes per write.

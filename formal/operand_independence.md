@@ -145,7 +145,7 @@ functional tests.
 | --- | --- |
 | VANDN.{VV,VX}; VBREV.V, VBREV8.V, VREV8.V, VCLZ.V, VCTZ.V, VCPOP.V; VROL.{VV,VX}, VROR.{VV,VX,VI} | `zvkt_lane`, `zvkt_group` |
 | VWSLL.{VV,VX,VI} | `zvkt_lane`, `zvkt_group` |
-| VCLMUL.{VV,VX}, VCLMULH.{VV,VX} | `zvkt_exec:crypto*` with the real shared dual carry-less lanes (`u_ll` and `u_mid`) |
+| VCLMUL.{VV,VX}, VCLMULH.{VV,VX} | `zvkt_exec:crypto*` with the real shared 2/4-lane carry-less units (`u_ghash` and, at VLEN 256/512, `g_ghash_hi.u_ghash_hi`) |
 | VADD.{VV,VX,VI}, VSUB.{VV,VX}, VRSUB.{VX,VI}; VWADD/U and VWSUB/U in .VV/.VX/.WV/.WX forms | `zvkt_lane`, `zvkt_group` |
 | VADC, VMADC, VSBC, VMSBC in their supported vector/scalar/immediate carry forms | `int*`, with independent carry mask data |
 | VMSEQ, VMSNE, VMSLT/U, VMSLE/U, VMSGT/U in their supported vector/scalar/immediate forms | `zvkt_lane`, `zvkt_group` |
@@ -271,10 +271,11 @@ and carry-less units holds each launched slot, from the unit's input through
 core return and the separate write register. SHA-2 returns at age four (`sv`/`sr`,
 supporting five-cycle RAW bypass), while `vec_aes_group` (paired with a second
 upper-half `vec_aes_group` at VLEN 256 and 512) and `vec_ghash_shared`
-(serving both GHASH and carry-less multiplies) launch directly from extraction,
-return at age three (`av`/`ar`, `gv`/`gr`, `cv`/`cr`) for direct four-cycle
-bypass, and realign at age four through the shared `s4_align_q` register
-(128 bits at VLEN 128, 256 bits at VLEN 256 and 512;
+(paired with a second upper-half `vec_ghash_shared` at VLEN 256 and 512,
+serving both GHASH and 2/4-lane carry-less multiplies) launch directly from
+extraction, return at age three (`av`/`ar`, `gv`/`gr`, `cv`/`cr`) for direct
+four-cycle bypass, and realign at age four through the shared `s4_align_q`
+register (128 bits at VLEN 128, 256 bits at VLEN 256 and 512;
 `aes_valid_q`/`gv_q`/`cv4_q`) before the write register commits (checked
 alongside owner invariants at ages zero through three across the induction
 window). A check at the write port alone would admit unreachable start states in
@@ -283,8 +284,9 @@ which a unit returns a result for an empty slot.
 At VLEN 128, 256 and 512, streaming witnesses issue a legal producer first
 after reset and accept a legal same-width consumer on stream-ready across
 SEW32 groups (including distance-four direct stage-three bypass via `ar`/`gr`/`cr`
-and dual-128b AES at VLEN 256 and 512),
-64-bit carry-less multiplies (`vclmul`/`vclmulh`), dual-128b SHA-256 and wide
+and dual-128b AES and GHASH at VLEN 256 and 512),
+64-bit carry-less multiplies (`vclmul`/`vclmulh`, 2-lane at VLEN 128 and 4-lane
+at VLEN 256 and 512), dual-128b SHA-256 and wide
 SEW64 SHA-512 groups at VLEN 256 and 512 (distance-five bypass via `sr`), and
 split SEW64 SHA-512 drain streaming at VLEN 128.
 Both start at zero with the same LMUL, and the consumer's vector VS2 names
