@@ -96,6 +96,7 @@ async def _start_dma(
     core_clk: Any,
     *,
     clock: Clock | None = None,
+    div4_clock: Clock | None = None,
     cpu_clock: Clock | None = None,
     image: list[tuple[int, int]] | None = None,
     reset_ddr: bool = False,
@@ -139,7 +140,7 @@ async def _start_dma(
     if wrapped:
         cocotb.start_soon(generate_divided_clock(dut, image_loader=lambda _: None))
     else:
-        Clock(dut.i_clk_div4, 40, unit="ns").start()
+        (div4_clock or Clock(dut.i_clk_div4, 40, unit="ns")).start()
     if CPU_PERIOD_PS:
         await Timer(500, unit="ps")
         (cpu_clock or Clock(core_clk, CPU_PERIOD_PS, unit="ps")).start()
@@ -163,19 +164,23 @@ async def _start_dma(
         if reset_ddr
         else None,
     )
-    for _ in range(4):
-        await RisingEdge(dut.i_clk_div4)
-    if not wrapped:
-        dut.i_power_on_rst.value = 0
-    for _ in range(4):
-        await RisingEdge(dut.i_clk_div4)
-    assert not int(platform.soc.power_on_rst_div4.value)
-    if image is None:
-        image = [(pc * 4, word) for pc, word in enumerate(_dma_copy_program())]
-    await program_bram_image(dut, image)
-    await FallingEdge(dut.i_clk)
-    ddr_reset.value = int(wrapped)
-    reset.value = int(wrapped)
+    try:
+        for _ in range(4):
+            await RisingEdge(dut.i_clk_div4)
+        if not wrapped:
+            dut.i_power_on_rst.value = 0
+        for _ in range(4):
+            await RisingEdge(dut.i_clk_div4)
+        assert not int(platform.soc.power_on_rst_div4.value)
+        if image is None:
+            image = [(pc * 4, word) for pc, word in enumerate(_dma_copy_program())]
+        await program_bram_image(dut, image)
+        await FallingEdge(dut.i_clk)
+        ddr_reset.value = int(wrapped)
+        reset.value = int(wrapped)
+    except BaseException:
+        ram._task.cancel()
+        raise
 
     return ram
 
