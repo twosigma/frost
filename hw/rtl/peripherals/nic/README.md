@@ -119,13 +119,20 @@ transceiver, wrapped by `boards/x3/x3_nic_gty.sv`:
 
 The supervisor's clock-OK means its user clock is running and no reset that
 stops that clock is pending (an RX PCS reset leaves it up); every low
-interval lasts at least 1 ms, so the NIC's synchronizers see it. Any drop of
-the RX reset done takes RX clock-OK down without waiting for a clock edge,
-even one too short for the supervisor to sample. When a stopped receive clock
-returns, the MAC can still finish a frame it held before the loss. The core
-side of the receive FIFO is in reset by the time such a word could arrive, and
-READY returns only after a new reset handshake. The X3 and VCU118 constraints
-bound that path so that the core samples the loss within two core clocks.
+interval lasts at least 1 ms, so the NIC's synchronizers see it whenever the
+core clock runs during that stretched low (a subsystem reset on clock return
+resets the core side directly instead). Any drop of the RX reset done takes
+RX clock-OK down without waiting for a clock edge, even one too short for
+the supervisor to sample. When a stopped receive clock returns, the MAC can
+still finish a frame it held before the loss. With a running core clock
+during that stretched low (or a subsystem reset on return), the core side of
+the receive FIFO is in reset by the time such a word could arrive, and READY
+returns only after a new reset handshake. The X3 and VCU118 constraints
+bound that path so that the core samples the loss within two core clocks,
+and both wrappers assert subsystem reset on monitored CPU clock lock loss; a
+reusable integration that parks the core clock without reset across the
+entire 1 ms stretched low can miss a short RX loss once the supervisor
+finishes stretching it.
 RX_SIGNAL_OK means the transceiver's RX reset is done and no loopback change
 or reset is in progress; it drops before any reset that can stop the RX
 clock.
@@ -221,8 +228,11 @@ The core probes both raw MAC clocks separately with held, alternating
 challenges. Each clock-OK bit in LINK requires both its synchronized pin
 and measured progress. A TX-clocked probe of RX also holds a trip until
 the core has seen it and revoked PAUSE. This drops RX clock-OK even if
-RX recovered while the core was stopped. The registered block-lock
-diagnostic still goes to the PHY supervisor independently.
+RX recovered while the core was stopped, once the RX gap is long enough to
+expire that TX-clocked watch; a shorter RX loss captured only by the
+supervisor's stretched clock-OK low still requires a running core sampling
+clock during that low or a subsystem reset on clock return. The registered
+block-lock diagnostic still goes to the PHY supervisor independently.
 
 After priming, two alternating replies qualify each clock. Expiry takes
 128 unmatched reference edges. Choose periods so that 128 reference
@@ -249,15 +259,23 @@ stopped. Neither a reset nor the return of clock-OK alone restores carrier.
 Both domains must be READY and report a healthy link before CARRIER rises again.
 
 From reset with both MAC clocks absent and their clock-OK levels low, as on
-a board with no link clock, both domains stay in reset with their requests
-up, and neither direction becomes READY. The register block works: STATUS
-shows both directions idle and not READY, LINK shows neither clock and no
-carrier, an enable is refused with CONFIG_ERR and DESC_ERR, and RESET
-completes. The engines and the DMA front end stay idle, the interrupt rises
-only for an event that software unmasks, such as that DESC_ERR, and nothing
-else in the SoC waits for the NIC. Full-system simulations of applications
-that never use the NIC run it this way
-([tests/README.md](../../../../tests/README.md#test_run_cocotbpy)).
+a board with no link clock, the core sides of both domains stay in reset with
+their requests pending and neither direction becomes READY. While a MAC clock
+is stopped, a subsystem reset still clears `o_applied_valid` in
+`nic_domain_reset` without a clock edge (a clock loss or a software RESET
+alone does not). `o_domain_rst` (a register) and `o_isolate` (the OR of its
+local synchronous reset and sample registers) retain their prior values (or
+uninitialized cold state) until that MAC clock returns; the first two returning
+MAC edges sample the reset or request, raising `o_isolate` on the second
+returning edge, and the third raises `o_domain_rst`. A word already staged
+at the TX output before the stop may still be presented before isolation
+takes effect. The register block works: STATUS shows both directions idle
+and not READY, LINK shows neither clock and no carrier, an enable is refused
+with CONFIG_ERR and DESC_ERR, and RESET completes. The engines and the DMA
+front end stay idle, the interrupt rises only for an event that software
+unmasks, such as that DESC_ERR, and nothing else in the SoC waits for the
+NIC. Full-system simulations of applications that never use the NIC run it
+this way ([tests/README.md](../../../../tests/README.md#test_run_cocotbpy)).
 
 RESET (the CTRL bit) stops the engines, waits until the DMA front end owes no
 response, pulses the core-domain reset, and starts a new generation in both
