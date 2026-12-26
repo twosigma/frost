@@ -1,8 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_int128_prove]": {
-    "seconds": 10,
-    "source": "recorded-local-main",
+    "seconds": 68.256,
+    "source": "local-zvkt-integer",
     "memory_peak_bytes": 487186023,
-    "memory_source": "ci-50897768355"
+    "memory_source": "ci-50897768355",
+    "observations": [
+      {
+        "seconds": 10,
+        "source": "recorded-local-main"
+      },
+      {
+        "seconds": 68.256,
+        "source": "local-zvkt-integer",
+        "memory_peak_bytes": 461012992,
+        "memory_source": "local-zvkt-integer"
+      }
+    ]
   }
 }
