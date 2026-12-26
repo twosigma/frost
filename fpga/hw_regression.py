@@ -40,6 +40,7 @@ See ``fpga/README.md`` and ``docs/debian_nfsroot.md`` for setup and limits.
 import argparse
 import collections
 import fcntl
+import hashlib
 import ipaddress
 import os
 import re
@@ -1214,21 +1215,77 @@ def install_root_programs(repo: Path, export: Path, cross: str) -> str:
                     f"{ENV_NOT_READY}: {' '.join(command)} exited "
                     f"{done.returncode}:\n{done.stderr.strip()[-1000:]}"
                 )
-            _check_scalar_static_binary(cross, built, name)
-            # A unique name beside the target: the rename is atomic, and two
-            # regressions installing at once cannot write each other's file.
-            handle, staged_name = tempfile.mkstemp(dir=target, prefix=f".{name}.")
-            os.close(handle)
-            staged = Path(staged_name)
-            try:
-                shutil.copyfile(built, staged)
-                staged.chmod(0o755)
-                staged.replace(target / name)
-            except OSError:
-                staged.unlink(missing_ok=True)
-                raise
+            _install_root_binary(cross, built, target)
             names.append(name)
     return f"installed {', '.join(names)} in {target} ({cross}gcc, static)"
+
+
+def coremark_build_options(mode: str) -> dict[str, str]:
+    """Map a compiler setting to the app options shared by both ports."""
+    if mode not in ("pgo", "tuned", "o3", "o3-rvc"):
+        raise ValueError(f"unknown CoreMark compiler setting: {mode}")
+    return {
+        "COREMARK_PGO": "1" if mode == "pgo" else "0",
+        "COREMARK_PLAIN": "1" if mode in ("o3", "o3-rvc") else "0",
+        "COREMARK_COMPRESSED": "1" if mode == "o3-rvc" else "0",
+        "FROST_DEBUG": "0",
+    }
+
+
+def _install_root_binary(cross: str, built: Path, target: Path) -> None:
+    """Check one scalar program and atomically replace the copy in the export."""
+    _check_scalar_static_binary(cross, built, built.name)
+    handle, staged_name = tempfile.mkstemp(dir=target, prefix=f".{built.name}.")
+    os.close(handle)
+    staged = Path(staged_name)
+    try:
+        shutil.copyfile(built, staged)
+        staged.chmod(0o755)
+        staged.replace(target / built.name)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+@dataclass(frozen=True)
+class LinuxCoreMark:
+    """Identity of a static CoreMark executable installed in the Debian root."""
+
+    name: str
+    sha256: str
+    flags: str
+
+
+def install_linux_coremark(
+    repo: Path, export: Path, cross: str, mode: str
+) -> LinuxCoreMark:
+    """Build the POSIX port and install it with the other static programs."""
+    with tempfile.TemporaryDirectory() as scratch:
+        built = Path(scratch) / f"frost_coremark_{mode.replace('-', '_')}"
+        command = [
+            "make",
+            "-s",
+            "--no-print-directory",
+            "linux",
+            f"RISCV_PREFIX={cross}",
+            f"COREMARK_LINUX_OUTPUT={built}",
+            *(f"{key}={value}" for key, value in coremark_build_options(mode).items()),
+        ]
+        result = subprocess.run(
+            command,
+            cwd=repo / "sw/apps/coremark",
+            text=True,
+            capture_output=True,
+            timeout=180,
+        )
+        flags = result.stdout.strip()
+        if result.returncode or not flags or "\n" in flags:
+            raise LinuxEnvironmentError(
+                f"{ENV_NOT_READY}: {built.name} build failed: {result.stderr[-1000:]}"
+            )
+        _install_root_binary(cross, built, export / LINUX_ROOT_BIN.lstrip("/"))
+        return LinuxCoreMark(
+            built.name, hashlib.sha256(built.read_bytes()).hexdigest(), flags
+        )
 
 
 def install_root_module(

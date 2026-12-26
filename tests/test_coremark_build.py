@@ -95,7 +95,8 @@ def test_bad_options(variables: tuple[str, ...]) -> None:
 @pytest.mark.skipif(
     not (APP / "coremark/core_main.c").is_file(), reason="needs CoreMark sources"
 )
-def test_refused_profile(tmp_path: Path) -> None:
+@pytest.mark.parametrize("target", ["sw.elf", "linux"])
+def test_refused_profile(tmp_path: Path, target: str) -> None:
     """GCC warns but returns success for a mismatched gcda version."""
     app = tmp_path / "sw/apps/coremark"
     for src in (APP, APP.parents[1] / "common", APP.parents[1] / "lib"):
@@ -108,7 +109,7 @@ def test_refused_profile(tmp_path: Path) -> None:
         profile.seek(4)
         profile.write(b"BAD!")
     result = subprocess.run(
-        ["make", "-s", "sw.elf"],
+        ["make", "-s", target],
         cwd=app,
         capture_output=True,
         text=True,
@@ -118,3 +119,4 @@ def test_refused_profile(tmp_path: Path) -> None:
     assert "core_state.gcda" in result.stderr and "version" in result.stderr
     assert "CoreMark profile rejected" in result.stderr
     assert not (app / "sw.elf").exists()
+    assert not (app / "coremark-linux.elf").exists()

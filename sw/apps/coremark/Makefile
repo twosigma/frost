@@ -173,3 +173,31 @@ ifneq ($(COREMARK_PGO_PROFILES),)
 $(EXECUTABLE_ELF_FILE): check_profile.sh
 $(EXECUTABLE_ELF_FILE): private override CC := sh check_profile.sh $(CC)
 endif
+
+# The POSIX port reads the seeds and iteration count from argv. Build in a
+# separate directory with the same source and output names GCC uses to look
+# up branch profiles. The POSIX main takes arguments, unlike the target port.
+COREMARK_LINUX_OUTPUT ?= coremark-linux.elf
+LINUX_FLAGS := $(strip -march=$(FROST_XLEN_PREFIX)$(FROST_MARCH_EXTENSIONS) \
+               -mabi=$(MABI) $(FROST_CMODEL) -static $(OPT_LEVEL) $(UNROLL_LOOPS) \
+               $(APP_TUNE_FLAGS) $(if $(COREMARK_PGO_PROFILES),-Wno-error=coverage-mismatch))
+LINUX_SOURCES := $(addprefix coremark/,$(addsuffix .c,$(COREMARK_SOURCE_ORDER))) coremark/posix/core_portme.c
+
+.PHONY: linux
+linux: $(COREMARK_PGO_PROFILES) $(LINUX_SOURCES)
+	@set -eu; \
+	work=$$(mktemp -d); \
+	trap 'rm -rf -- "$$work"' 0 1 2 15; \
+	ln -s "$(CURDIR)/coremark" "$$work/coremark"; \
+	$(if $(COREMARK_PGO_PROFILES),cp $(COREMARK_PGO_PROFILES) "$$work";) \
+	cd "$$work"; \
+	$(if $(COREMARK_PGO_PROFILES),sh "$(CURDIR)/check_profile.sh" --posix) $(CC) $(LINUX_FLAGS) '-DCOMPILER_FLAGS="$(LINUX_FLAGS)"' \
+	    '-DMEM_LOCATION="DDR (stack)"' -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 \
+	    -I./coremark/posix -I./coremark $(LINUX_SOURCES) -o sw.elf; \
+	mv sw.elf $(call shell_quote,$(abspath $(COREMARK_LINUX_OUTPUT))); \
+	printf '%s\n' $(call shell_quote,$(LINUX_FLAGS))
+
+clean: clean-linux
+.PHONY: clean-linux
+clean-linux:
+	$(RM) coremark-linux.elf

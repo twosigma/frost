@@ -1,7 +1,8 @@
 # CoreMark®
 
 [EEMBC® CoreMark®](https://github.com/eembc/coremark), unmodified in `coremark/`,
-with FROST's port layer in `core_portme.c` and `core_portme.h`.
+with FROST's bare-metal port in `core_portme.c` and `core_portme.h` or the
+upstream POSIX port on Linux.
 
 ## Build
 
@@ -46,6 +47,31 @@ snapshots in this mode. A trap prints the cause, PC, trap value and
 
 For a one-iteration CRC check, run `./scripts/frost.py cocotb coremark_ddr_stack`
 or `./scripts/frost.py cocotb coremark_sv39` from the repository root.
+
+## Linux
+
+From the repository root, `make -C sw/apps/coremark linux` builds a static
+`coremark-linux.elf` with the same architecture, ABI and optimization options.
+Set `RISCV_PREFIX` to the Linux toolchain prefix. Select `COREMARK_PGO=0` or
+`COREMARK_PLAIN=1` as for bare metal. Add `COREMARK_COMPRESSED=1` to the
+plain build to enable the C extension. Both plain builds use
+`-mcmodel=medany`. The POSIX entry point takes arguments,
+so GCC reports a source location mismatch for `main` with branch profiles.
+The build rejects profile mismatches in the timed functions.
+
+Run the following commands on Debian in the directory containing the executable.
+The first three arguments select the seeds. The fourth sets the iteration
+count. Increase it if either run takes less than ten seconds. The last three
+arguments select all algorithms, one context and the standard 2,000 bytes
+on the stack.
+
+```bash
+./coremark-linux.elf 0 0 0x66 30000 7 1 2000
+./coremark-linux.elf 0x3415 0x3415 0x66 30000 7 1 2000
+```
+
+The POSIX port counts milliseconds. Use its elapsed seconds for throughput
+and the CPU frequency for normalization.
 
 ## Measuring
 

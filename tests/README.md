@@ -7338,10 +7338,11 @@ three full vector inventories, including all 20 rotation selections
 at each width. It requires all nine legality comparisons across VLEN 128,
 256 and 512. The `controls` group sets
 `FROST_RVV_TESTS_RTL=1` to check native parity, corrupt data and modified
-RTL. The `dependencies` group fetches CoreMark-PRO, the architecture suite
-and riscv-tests including its environment. It checks the release/debug
-rebuild, image bytes and bounds, references and source inventories. It also
-runs all 17 [benchmark fault-injection cases](test_riscv_benchmark_checks.py)
+RTL. The `dependencies` group fetches CoreMark, CoreMark-PRO, the architecture
+suite and riscv-tests including its environment. It builds all four static
+Linux CoreMark programs and tests rejected profiles on both ports. It checks
+the release/debug rebuild, image bytes and bounds, references and source
+inventories. It also runs all 17 [benchmark fault-injection cases](test_riscv_benchmark_checks.py)
 on Spike. Each case requires the original driver to pass and the driver
 with an injected fault to fail. The Linux producer runs the `kernel` group
 on the actual Debian kernel. Each named pytest ID needs an executed pass.
