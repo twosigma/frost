@@ -261,20 +261,24 @@ VCU118 device tree describes its scalar configuration.
 
 The draft `Zvdot4a8i` extension (formerly `Zvqdotq`) defines the packed byte dot
 products. Its `vdot4a*` mnemonics share the earlier `vqdot*` encodings.
-FROST vector device trees list both names in `riscv,isa` and
-`riscv,isa-extensions` so software can look up either spelling.
+By default, FROST vector device trees list both `zvdot4a8i` and `zvqdotq` in
+`riscv,isa` and `riscv,isa-extensions` so software can look up either
+spelling.
 
-`frost_boot_image.py --no-zvdot4a8i` omits both names, as does
-`FROST_VECTOR_DOT4=0`. `--zvdot4a8i` requires a vector device tree and
-conflicts with `FROST_VECTOR_DOT4=0`. The aliases are `--zvqdotq` and
-`--no-zvqdotq` for the respective flags. X3 selects V by default, and VCU118
-requires `--vector`. With a supplied `--dtb`, `--zvdot4a8i` requires at least
-one name and `--no-zvdot4a8i` requires neither, in each ISA property present.
-Without either flag the supplied tree may list the names or omit them, except
-that `FROST_VECTOR_DOT4=0` requires neither. In `riscv,isa` these checks ignore
-version numbers and accept a first multi-letter name that follows the single
-letters without an underscore. A `riscv,isa-extensions` entry counts only as the
-bare name, with no version.
+In `frost_boot_image.py`, use `--zvdot4a8i` (alias `--zvqdotq`) to advertise
+both names in a generated vector tree. This requires V and conflicts with
+`FROST_VECTOR_DOT4=0`. X3 selects V by default. On VCU118, use `--vector`. To
+omit both names from a generated tree, use `--no-zvdot4a8i` (alias
+`--no-zvqdotq`) or set `FROST_VECTOR_DOT4=0`.
+
+With `--dtb`, the packer checks each ISA property present on hart 0. For a
+vector tree, `--zvdot4a8i` requires at least one of the two names in each
+property and `--no-zvdot4a8i` requires neither. With neither option, a
+supplied vector tree may list either name, both or neither unless
+`FROST_VECTOR_DOT4=0`, which forbids both. A scalar tree must omit both names.
+In `riscv,isa`, the packer ignores versions and accepts a first multi-letter
+name immediately after the single letters. In `riscv,isa-extensions`, only a
+bare name counts.
 
 The [pinned Debian kernel](#kernel) recognizes neither name, so
 `/proc/cpuinfo` does not list the dot products and `riscv_hwprobe` has no bit

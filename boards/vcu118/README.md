@@ -76,15 +76,17 @@ default VCU118 build omits the vector unit and leaves `constr/vcu118.xdc`, the
 default scalar clock configuration, and the default implementation directives
 unchanged.
 
-The scalar VCU118 device tree advertises Zfbfmin by default. The opt-in VCU118
-vector device trees (`dts/frost_vcu118_vector.dts` and `--vector` on
-`frost_boot_image.py` and `load_software.py`) advertise V, Zvbb, Zvbc,
-Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfbfmin, Zvfbfwma, Zvfh,
-Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, `zvqdotq`,
-Zvl32b, Zvl64b, Zvl128b and Zvl256b. Both `riscv,isa` and
-`riscv,isa-extensions` list both names for the draft packed dot products
-(`Zvdot4a8i`, formerly `Zvqdotq`) so software can look up either spelling. The
-scalar and vector trees both list `svpbmt` and Zfbfmin.
+The scalar VCU118 device tree advertises Zfbfmin by default. The checked-in
+vector tree (`dts/frost_vcu118_vector.dts`) and the default VLEN 256 trees
+generated with `--vector` on `frost_boot_image.py` or `load_software.py`
+advertise V, Zvbb, Zvbc, Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x,
+Zvfbfmin, Zvfbfwma, Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng,
+Zvknha, Zvknhb, Zvkt, `zvqdotq`, Zvl32b, Zvl64b, Zvl128b and Zvl256b. Both
+`riscv,isa` and `riscv,isa-extensions` list the draft packed dot products
+under the current name `Zvdot4a8i` and the former name `Zvqdotq`. Generated
+trees list length guarantees up to the selected VLEN and omit both dot-product
+names when advertisement is disabled. The scalar and vector trees both list
+`svpbmt` and Zfbfmin.
 The default vector tree lists all three BF16
 extensions at VLEN 128, 256 and 512. At VLEN 256, switching off BF16
 read-ahead leaves the extension list unchanged.
