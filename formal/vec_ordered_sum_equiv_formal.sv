@@ -30,7 +30,8 @@
 // and replaces their results by one arbitrary value for both. The adder run
 // shows that such a result depends on the launch alone.
 module vec_ordered_sum_equiv_formal #(
-    // 0 follows a request, 1 checks the FP32 adder, 2 the FP64 adder.
+    // 0 follows a request, 1 checks the FP32 adder, 2 the FP64 adder,
+    // 3 the FP16 adder, 4 checks FP16 and pipelined same-width sum routing.
     parameter int KIND = 0
 ) (
     input logic i_clk,
@@ -105,6 +106,7 @@ module vec_ordered_sum_equiv_formal #(
         assume (gold.widening == (i_aw != i_dw) && dut.widening == (i_aw != i_dw));
         assume (gold.g_format[2].u_widen.v == 0 && gold.g_format[3].u_widen.v == 0);
         assume (dut.widen_valid_q == 0);
+        assume (dut.g_format[1].u_add.valid_q[1:0] == 0);
         assume (gold.g_format[2].u_add.valid_q[2:0] == 0);
         assume (dut.g_format[2].u_add.valid_q[2:0] == 0);
         assume (gold.g_format[3].u_add.valid_q[3:0] == 0);
@@ -119,6 +121,7 @@ module vec_ordered_sum_equiv_formal #(
         if (wide && age > dut_due) assume ($stable(add32_value) && $stable(add64_value));
       end
       if (age == dut_launch && (age == 0 ? i_valid : live)) begin
+        assert (!dut.g_format[1].u_add.i_valid);
         assert (dut.g_format[2].u_add.i_valid == (dw == 2));
         assert (dut.g_format[3].u_add.i_valid == (dw == 3));
         if (dw == 2) begin
@@ -170,11 +173,11 @@ module vec_ordered_sum_equiv_formal #(
     end
     // Nothing returns early.
     always @(posedge i_clk) if (age != 0 && age < dut_due) assert (!dut_valid);
-  end else begin : g_adder
-    localparam int EXP = KIND == 1 ? 8 : 11;
-    localparam int FRAC = KIND == 1 ? 23 : 52;
+  end else if (KIND <= 3) begin : g_adder
+    localparam int EXP = KIND == 3 ? 5 : (KIND == 1 ? 8 : 11);
+    localparam int FRAC = KIND == 3 ? 10 : (KIND == 1 ? 23 : 52);
     localparam int W = 1 + EXP + FRAC;
-    localparam int Stages = KIND == 1 ? 4 : 5;
+    localparam int Stages = KIND == 3 ? 3 : (KIND == 1 ? 4 : 5);
     logic [1:0] valid;
     logic [1:0][W-1:0] result;
     logic [1:0][4:0] flags;
@@ -204,6 +207,84 @@ module vec_ordered_sum_equiv_formal #(
         cover (live && flags[0] == 5'h01);
         cover (live && flags[0] == 5'h05);
         cover (live && flags[0] == 5'h10);
+      end
+    end
+  end else begin : g_pipe
+    // Back-to-back pipelined same-width requests across FP16, FP32, and FP64
+    // (used by unordered sums and FP16 ordered sums). Verify exact latency
+    // (3/4/5 stages), exact operand routing to g_format[dw].u_add, and zero
+    // cross-format interference.
+    logic dut_valid;
+    logic [63:0] dut_result;
+    logic [4:0] dut_flags;
+    logic [1:0] dw_q;
+    logic [4:0] pipe_v_q;
+    vec_ordered_sum dut (
+        .i_clk,
+        .i_rst,
+        .i_valid,
+        .i_aw,
+        .i_dw,
+        .i_rm,
+        .i_a,
+        .i_acc,
+        .o_valid (dut_valid),
+        .o_result(dut_result),
+        .o_flags (dut_flags)
+    );
+    always @(posedge i_clk) begin
+      if (age == 0) begin
+        assume (i_rst);
+        assume (i_dw >= 1 && i_dw <= 3 && i_aw == i_dw);
+        dw_q <= i_dw;
+        pipe_v_q <= '0;
+      end else begin
+        assume (!i_rst);
+        assume (i_dw == dw_q && i_aw == dw_q);
+        pipe_v_q <= {pipe_v_q[3:0], i_valid};
+        assert (!dut.widening && dut.widen_valid_q == 0);
+        if (i_valid) begin
+          assert (dut.g_format[1].u_add.i_valid == (dw_q == 2'd1));
+          assert (dut.g_format[2].u_add.i_valid == (dw_q == 2'd2));
+          assert (dut.g_format[3].u_add.i_valid == (dw_q == 2'd3));
+          case (dw_q)
+            2'd1: begin
+              assert (dut.g_format[1].u_add.i_rm == i_rm);
+              assert (dut.g_format[1].u_add.i_a == i_a[15:0]);
+              assert (dut.g_format[1].u_add.i_b == i_acc[15:0]);
+            end
+            2'd2: begin
+              assert (dut.g_format[2].u_add.i_rm == i_rm);
+              assert (dut.g_format[2].u_add.i_a == i_a[31:0]);
+              assert (dut.g_format[2].u_add.i_b == i_acc[31:0]);
+            end
+            default: begin
+              assert (dut.g_format[3].u_add.i_rm == i_rm);
+              assert (dut.g_format[3].u_add.i_a == i_a);
+              assert (dut.g_format[3].u_add.i_b == i_acc);
+            end
+          endcase
+        end
+        case (dw_q)
+          2'd1: begin
+            assert (dut_valid == pipe_v_q[2]);
+            if (dut_valid)
+              assert (dut_result == {48'd0, add32_value[15:0]} && dut_flags == add32_value[68:64]);
+          end
+          2'd2: begin
+            assert (dut_valid == pipe_v_q[3]);
+            if (dut_valid)
+              assert (dut_result == {32'd0, add32_value[31:0]} && dut_flags == add32_value[68:64]);
+          end
+          default: begin
+            assert (dut_valid == pipe_v_q[4]);
+            if (dut_valid)
+              assert (dut_result == add64_value[63:0] && dut_flags == add64_value[68:64]);
+          end
+        endcase
+        cover (dw_q == 2'd1 && dut_valid && i_valid && pipe_v_q[1:0] == 2'b11);
+        cover (dw_q == 2'd2 && dut_valid && i_valid && pipe_v_q[2:0] == 3'b111);
+        cover (dw_q == 2'd3 && dut_valid && i_valid && pipe_v_q[3:0] == 4'b1111);
       end
     end
   end

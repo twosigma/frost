@@ -4104,7 +4104,7 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself.
-The list contains 28 exceptions (14/9/5). Enabling early retired loads, single-span
+The list contains 27 exceptions (14/8/5). Enabling early retired loads, single-span
 stride-8 word loads, and one-cycle-faster VMU context turnaround by default
 recovers 14 additional pairs from the prior 48 (18/17/13) count. Continuous integer multiply and reduction
 feed recovers `dot_i32_wrap_n64` and `dot_i32_vmacc_n64` at VLEN 128

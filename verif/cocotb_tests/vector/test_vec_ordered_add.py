@@ -26,7 +26,7 @@ from .test_vec_fma import functions, reference, special
 
 def pairs(width: int) -> list[tuple[int, int, int]]:
     """Cover signed specials, each alignment distance, ties and cancellation."""
-    frac = 23 if width == 32 else 52
+    frac = 10 if width == 16 else 23 if width == 32 else 52
     exp = width - frac - 1
     bias = (1 << (exp - 1)) - 1
     sign = 1 << (width - 1)
@@ -50,7 +50,7 @@ def pairs(width: int) -> list[tuple[int, int, int]]:
     values += [x | sign for x in values]
     cases = [(a, b, rm) for rm in range(5) for a in values for b in values]
     for rm in range(5):
-        for distance in range(frac + 9):
+        for distance in range(min(frac + 9, bias + 1)):
             for tail in (0, 1, (1 << frac) - 1):
                 a = one | tail
                 b = ((bias - distance) << frac) | tail
@@ -86,7 +86,7 @@ def pairs(width: int) -> list[tuple[int, int, int]]:
 async def test_ordered_add(dut: Any) -> None:
     """All results and flags match; bubbles and resets cancel exactly their pairs."""
     width = len(dut.i_a)
-    latency = 3 if width == 32 else 4
+    latency = 2 if width == 16 else 3 if width == 32 else 4
     fns = functions(width)
     cases = pairs(width)
     expected: dict[int, tuple[int, int, str]] = {}

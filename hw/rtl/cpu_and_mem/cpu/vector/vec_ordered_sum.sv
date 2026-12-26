@@ -14,15 +14,16 @@
  *    limitations under the License.
  */
 
-// One sequential reduction step. Width codes are log2(bytes); i_dw is FP32
-// or FP64 and i_aw is either i_dw or one size smaller. Widths remain fixed
-// from the cycle before a request until its result returns, so their
-// comparison is registered. A widening request also holds its operands and
-// rounding mode through the cycle that returns its result. Its addition starts
-// two cycles after the request, once the element passes through vec_f2f_widen
-// and the conversion output register, and the conversion's signaling-NaN flag
-// joins the addition's flags. A same-width request adds at once and needs its
-// operands for that cycle only.
+// One reduction step. Width codes are log2(bytes); i_dw is FP16, FP32 or FP64
+// and i_aw is either i_dw or one size smaller (FP16->FP32, FP32->FP64). Widths
+// remain fixed from the cycle before a request until its result returns, so
+// their comparison is registered. A widening request also holds its operands
+// and rounding mode through the cycle that returns its result. Its addition
+// starts two cycles after the request, once the element passes through
+// vec_f2f_widen and the conversion output register, and the conversion's
+// signaling-NaN flag joins the addition's flags. A same-width request adds at
+// once (fully pipelined at 1 op/cycle) and needs its operands for that cycle
+// only.
 module vec_ordered_sum (
     input logic i_clk,
     i_rst,
@@ -58,18 +59,17 @@ module vec_ordered_sum (
     signaling_q <= signaling;
   end
 
-  logic [1:0] result_valid;
-  logic [1:0][63:0] result;
-  logic [1:0][4:0] flags;
+  logic [2:0] result_valid;
+  logic [2:0][63:0] result;
+  logic [2:0][4:0] flags;
   logic add_valid;
   assign add_valid = widening ? widen_valid_q[1] : i_valid;
-  for (genvar d = 2; d <= 3; d++) begin : g_format
+  for (genvar d = 1; d <= 3; d++) begin : g_format
     localparam int DW = 8 << d;
-    localparam int DE = d == 2 ? 8 : 11;
-    localparam int Stages = d == 2 ? 4 : 5;
+    localparam int DE = d == 1 ? 5 : (d == 2 ? 8 : 11);
+    localparam int Stages = d == 1 ? 3 : (d == 2 ? 4 : 5);
     logic [DW-1:0] add_result;
     logic [4:0] add_flags;
-    logic [Stages-1:0] invalid_q;
     vec_ordered_add #(
         .EXP (DE),
         .FRAC(DW - DE - 1)
@@ -78,21 +78,26 @@ module vec_ordered_sum (
         .i_rst(i_rst),
         .i_valid(add_valid && i_dw == 2'(d)),
         .i_rm(i_rm),
-        .i_a(widening ? converted_q[DW-1:0] : i_a[DW-1:0]),
+        .i_a((d > 1 && widening) ? converted_q[DW-1:0] : i_a[DW-1:0]),
         .i_b(i_acc[DW-1:0]),
-        .o_valid(result_valid[d-2]),
+        .o_valid(result_valid[d-1]),
         .o_result(add_result),
         .o_flags(add_flags)
     );
-    always_ff @(posedge i_clk) begin
-      invalid_q <= {invalid_q[Stages-2:0], widen_valid_q[1] && signaling_q};
+    if (d > 1) begin : g_widen_invalid
+      logic [Stages-1:0] invalid_q;
+      always_ff @(posedge i_clk) begin
+        invalid_q <= {invalid_q[Stages-2:0], widen_valid_q[1] && signaling_q};
+      end
+      assign flags[d-1] = add_flags | {invalid_q[Stages-1], 4'b0};
+    end else begin : g_native_flags
+      assign flags[d-1] = add_flags;
     end
-    assign result[d-2] = 64'(add_result);
-    assign flags[d-2]  = add_flags | {invalid_q[Stages-1], 4'b0};
+    assign result[d-1] = 64'(add_result);
   end
   assign o_valid  = |result_valid;
-  assign o_result = i_dw == 3 ? result[1] : result[0];
-  assign o_flags  = i_dw == 3 ? flags[1] : flags[0];
+  assign o_result = i_dw == 2'd3 ? result[2] : (i_dw == 2'd2 ? result[1] : result[0]);
+  assign o_flags  = i_dw == 2'd3 ? flags[2] : (i_dw == 2'd2 ? flags[1] : flags[0]);
 `ifndef SYNTHESIS
   // From the first reset (registers start arbitrary in random-start simulation).
   // A widening request is in flight from the cycle after it through the cycle

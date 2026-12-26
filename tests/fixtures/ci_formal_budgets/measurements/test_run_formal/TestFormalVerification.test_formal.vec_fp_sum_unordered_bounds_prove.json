@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_sum_unordered_bounds_prove]": {
+    "seconds": 16.61,
+    "source": "local-vec-fp-sum-unordered",
+    "memory_peak_bytes": 89268224
+  }
+}

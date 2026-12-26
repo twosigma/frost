@@ -17,6 +17,7 @@
 import ctypes
 import os
 import random
+from collections import Counter
 from functools import cache
 from typing import Any
 
@@ -284,8 +285,76 @@ def element(name: str, sew: int, a: int, b: int, c: int, rm: int) -> tuple[int, 
 
 
 def has_sum_unit(dut: Any) -> bool:
-    """Whether FP32 and FP64 sums have their own unit."""
+    """Whether FP sums have their own dedicated unit."""
     return int(dut.SUM_UNIT.value) == 1 and int(dut.LANES.value) == 2
+
+
+class UnorderedSumOracle:
+    """Exact SoftFloat multiset-tree oracle for RVV vfredusum/vfwredusum."""
+
+    def __init__(
+        self,
+        seed: int,
+        active_elems: list[int],
+        aw: int,
+        dw: int,
+        rm: int,
+        vd: int = 0,
+        owner: int = 0,
+    ) -> None:
+        """Seed the multiset with the initial accumulator and active inputs."""
+        self.aw = aw
+        self.dw = dw
+        self.rm = rm
+        self.vd = vd
+        self.owner = owner
+        self.mask = (1 << dw) - 1
+        self.expected_launches = len(active_elems)
+        self.launches = 0
+        self.flags = 0
+        self.tokens: Counter[int] = Counter()
+        self.tokens[seed & self.mask] += 1
+        for x in active_elems:
+            if aw != dw:
+                ROUNDING.value = 0
+                TININESS.value = 1
+                FLAGS.value = 0
+                x = convert(x, aw, dw, "ff", False, 0)
+                self.flags |= int(FLAGS.value)
+            self.tokens[x & self.mask] += 1
+
+    def launch(self, a: int, b: int) -> None:
+        """Consume two live tokens and insert their SoftFloat sum."""
+        a &= self.mask
+        b &= self.mask
+        assert self.tokens[a] > 0, (
+            f"unordered sum launch operand a={a:#x} not in pool {self.tokens}"
+        )
+        self.tokens[a] -= 1
+        if self.tokens[a] == 0:
+            del self.tokens[a]
+        assert self.tokens[b] > 0, (
+            f"unordered sum launch operand b={b:#x} not in pool {self.tokens}"
+        )
+        self.tokens[b] -= 1
+        if self.tokens[b] == 0:
+            del self.tokens[b]
+        ROUNDING.value = self.rm
+        TININESS.value = 1
+        FLAGS.value = 0
+        res = fp_call(self.dw, "add", a, b) & self.mask
+        self.flags |= int(FLAGS.value)
+        self.tokens[res] += 1
+        self.launches += 1
+
+    def finish(self) -> tuple[int, int]:
+        """Return final (result, flags) after verifying zero synthetic zeros."""
+        assert self.launches == self.expected_launches, (
+            f"launch count {self.launches} != active count {self.expected_launches}"
+        )
+        assert sum(self.tokens.values()) == 1, f"pool did not collapse: {self.tokens}"
+        (val,) = self.tokens.keys()
+        return val, self.flags
 
 
 def execute(
@@ -388,8 +457,16 @@ async def two_element_widening_sums(
             assert memory == model.regs, f"{name}/{sew}: wrong two-element sum"
             assert len(launch_cycles) == 2, f"{name}/{sew}: {launch_cycles}"
             if has_sum_unit(dut):
-                # Nine cycles to convert, four or five to add, one to launch.
-                assert launch_cycles[1] - launch_cycles[0] == (14 if sew == 16 else 15)
+                if name == "wredosum":
+                    # Nine cycles to convert, four or five to add, one to launch.
+                    assert launch_cycles[1] - launch_cycles[0] == (
+                        14 if sew == 16 else 15
+                    )
+                else:
+                    # Unordered widening pipelines u_widen and launches same-width adds.
+                    assert launch_cycles[1] - launch_cycles[0] == (
+                        5 if sew == 16 else 6
+                    )
 
 
 @cocotb.test()
@@ -411,6 +488,7 @@ async def floating_point_families(dut: Any) -> None:
     register_boundary_checks = 0
     reduction_checks: dict[tuple[str, int, int], int] = {}
     ordered_launch_cycles: list[int] = []
+    ordered_launch_pairs: list[tuple[int, int]] = []
 
     async def memory_port() -> None:
         stage1 = 0
@@ -434,6 +512,12 @@ async def floating_point_families(dut: Any) -> None:
             )
             if ordered_launch and not int(dut.i_rst.value):
                 ordered_launch_cycles.append(clock_count)
+                ordered_launch_pairs.append(
+                    (
+                        int(dut.u_ordered_sum.i_a.value),
+                        int(dut.u_ordered_sum.i_acc.value),
+                    )
+                )
             if int(dut.i_rst.value):
                 activity.update({key: 0 for key in activity})
             else:
@@ -587,6 +671,18 @@ async def floating_point_families(dut: Any) -> None:
             and model.elem(8, 10, 16) == 1
         )
         added = [i for i in range(vl) if vm or (model.regs[0] >> i) & 1]
+        unordered_pipelined = sum_unit and name in {"redusum", "wredusum"}
+        usum_oracle = (
+            UnorderedSumOracle(
+                model.elem(vs1, 0, dw),
+                [model.elem(vs2, i, aw) for i in added],
+                aw,
+                dw,
+                rm,
+            )
+            if unordered_pipelined and vl > 0
+            else None
+        )
         expected_flags = execute(
             model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, rm, start
         )
@@ -609,6 +705,7 @@ async def floating_point_families(dut: Any) -> None:
         dut.i_frm.value = rm
         activity.update({key: 0 for key in activity})
         ordered_launch_cycles.clear()
+        ordered_launch_pairs.clear()
         dut.i_valid.value = 1
         await FallingEdge(dut.i_clk)
         dut.i_valid.value = 0
@@ -623,28 +720,39 @@ async def floating_point_families(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
         else:
             raise AssertionError(f"timeout {name}")
+        if usum_oracle is not None:
+            for la, lb in ordered_launch_pairs:
+                usum_oracle.launch(la, lb)
+            u_val, expected_flags = usum_oracle.finish()
+            model.set_elem(vd, 0, dw, u_val)
         context = (
             f"{name} f3={f3} sew={sew} lmul={lm} vl={vl} start={start} vm={vm} rm={rm} "
             f"overlap={overlap}"
         )
         assert activity["inflight"] == 0, f"{context}: idle before lane drained"
-        if name in {"redosum", "redusum", "wredosum", "wredusum"}:
+        if name in {"redosum", "wredosum"} or (
+            not sum_unit and name in {"redusum", "wredusum"}
+        ):
             assert activity["peak"] <= 1, f"{context}: overlapping ordered additions"
+        if unordered_pipelined and vm and vl >= 8:
+            assert activity["peak"] >= 2, (
+                f"{context}: unordered sum did not interleave in adder pipeline"
+            )
         if name in {"redosum", "redusum", "wredosum", "wredusum"}:
             key = (name, sew, vm)
             reduction_checks[key] = reduction_checks.get(key, 0) + 1
-            if dw >= 32:
+            if dw >= 16:
                 # The unit skips an inactive element.
                 additions = len(added) if sum_unit else vl
                 assert len(ordered_launch_cycles) == additions, (
                     f"{context}: missing dedicated sum additions"
                 )
-        if sum_unit and name in {"redosum", "redusum"} and sew >= 32:
+        if sum_unit and name == "redosum" and sew >= 16:
             # The queue hides register boundaries. A pair of elements with neither
             # active takes one clock, so after a long run of them the next active
             # element can come late. The queue is then empty, and a new register
             # adds its read time.
-            interval = 4 if sew == 32 else 5
+            interval = 3 if sew == 16 else 4 if sew == 32 else 5
             for k in range(1, len(added)):
                 gap = ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
                 skipped = max(added[k] // 2 - added[k - 1] // 2 - 1, 0)
@@ -655,8 +763,13 @@ async def floating_point_families(dut: Any) -> None:
                 ordered_checks += 1
                 masked_ordered_checks += int(not vm)
             register_boundary_checks += int(vl > vlen // sew)
-        elif name in {"redosum", "redusum"} and sew in (32, 64) and vl > 1:
-            interval = 4 if sew == 32 else 5
+        elif (
+            not sum_unit
+            and name in {"redosum", "redusum"}
+            and sew in (16, 32, 64)
+            and vl > 1
+        ):
+            interval = 3 if sew == 16 else 4 if sew == 32 else 5
             for k in range(1, vl):
                 gap = ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
                 if k % (vlen // sew):
@@ -839,14 +952,18 @@ async def floating_point_families(dut: Any) -> None:
                 dut.i_valid.value = 1
                 await FallingEdge(dut.i_clk)
                 dut.i_valid.value = 0
+                flags = dut.g_sum.u_sum.flags_q if sum_unit else dut.acc_flags_q
                 for _ in range(300):
-                    if activity["launches"] >= 3 and activity["inflight"] == 1:
+                    if (
+                        activity["launches"] >= 3
+                        and activity["inflight"] >= 1
+                        and (int(flags.value) & 0x10)
+                    ):
                         break
                     await FallingEdge(dut.i_clk)
                 else:
                     raise AssertionError(f"{name}/{sew}/{vm}: no pending third sum")
                 assert not activity["writes"]
-                flags = dut.g_sum.u_sum.flags_q if sum_unit else dut.acc_flags_q
                 assert int(flags.value) & 0x10
                 dut.i_rst.value = 1
                 for _ in range(2):
@@ -1605,4 +1722,380 @@ async def zerobubble_and_maskskip_corners(dut: Any) -> None:
         "%d zero-bubble, sparse/all-zero mask-skip & Zvkt slide checks passed (VLEN=%d)",
         checked,
         vlen,
+    )
+
+
+@cocotb.test()
+async def interleaved_usum_corners(dut: Any) -> None:
+    """Directed vfredosum/vfredusum/vfwredosum/vfwredusum corner & signed-zero suite."""
+    vlen = len(dut.o_wdata)
+    reg_data = int(dut.VRF_REG_DATA.value) == 1
+    sum_unit = has_sum_unit(dut)
+    model = Model(vlen)
+    memory = [0] * 32
+    launches: list[tuple[int, int]] = []
+    peak_inflight = [0]
+    cur_inflight = [0]
+    writes_seen = [0]
+
+    async def memory_port() -> None:
+        stage1 = 0
+        while True:
+            await FallingEdge(dut.i_clk)
+            addresses = int(dut.o_raddr.value)
+            reads = sum(
+                memory[(addresses >> (5 * k)) & 31] << (vlen * k) for k in range(4)
+            )
+            we = int(dut.o_we.value)
+            addr = int(dut.o_waddr.value)
+            data = int(dut.o_wdata.value)
+            enable = int(dut.o_wbe.value)
+            ol = int(dut.ordered_launch.value)
+            ov = int(dut.ordered_valid.value)
+            if int(dut.i_rst.value):
+                cur_inflight[0] = 0
+                peak_inflight[0] = 0
+                writes_seen[0] = 0
+            else:
+                if ol:
+                    launches.append(
+                        (
+                            int(dut.u_ordered_sum.i_a.value),
+                            int(dut.u_ordered_sum.i_acc.value),
+                        )
+                    )
+                cur_inflight[0] += ol - ov
+                peak_inflight[0] = max(peak_inflight[0], cur_inflight[0])
+                writes_seen[0] += we
+            await RisingEdge(dut.i_clk)
+            await Timer(1, unit="ns")
+            if we:
+                for byte in range(vlen // 8):
+                    if enable >> byte & 1:
+                        m = 255 << (8 * byte)
+                        memory[addr] = (memory[addr] & ~m) | (data & m)
+            if reg_data:
+                dut.i_rdata.value = stage1
+                stage1 = reads
+            else:
+                dut.i_rdata.value = reads
+
+    start_clock_in_reset(dut, 10)
+    dut.i_valid.value = 0
+    dut.i_prepare.value = 0
+    dut.i_rw_mask.value = 0xFFFFFFFF
+    dut.i_wr_mask.value = 0xFFFFFFFF
+    dut.i_insn.value = 0
+    dut.i_sew.value = 1
+    dut.i_vl.value = 0
+    dut.i_vstart.value = 0
+    dut.i_scalar.value = 0
+    dut.i_frm.value = 0
+    dut.i_rdata.value = 0
+    cocotb.start_soon(memory_port())
+    for _ in range(3):
+        await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+
+    def fp_consts(w: int) -> dict[str, int]:
+        if w == 16:
+            return dict(
+                p0=0x0000,
+                n0=0x8000,
+                one=0x3C00,
+                none=0xBC00,
+                pinf=0x7C00,
+                ninf=0xFC00,
+                snan=0x7C01,
+                qnan=0x7E00,
+                half=0x1000,
+            )
+        if w == 32:
+            return dict(
+                p0=0x0000_0000,
+                n0=0x8000_0000,
+                one=0x3F80_0000,
+                none=0xBF80_0000,
+                pinf=0x7F80_0000,
+                ninf=0xFF80_0000,
+                snan=0x7F80_0001,
+                qnan=0x7FC0_0000,
+                half=0x3380_0000,
+            )
+        return dict(
+            p0=0x0000_0000_0000_0000,
+            n0=0x8000_0000_0000_0000,
+            one=0x3FF0_0000_0000_0000,
+            none=0xBFF0_0000_0000_0000,
+            pinf=0x7FF0_0000_0000_0000,
+            ninf=0xFFF0_0000_0000_0000,
+            snan=0x7FF0_0000_0000_0001,
+            qnan=0x7FF8_0000_0000_0000,
+            half=0x3CA0_0000_0000_0000,
+        )
+
+    async def run_red(
+        name: str,
+        f6: int,
+        sew: int,
+        vl: int,
+        vm: int,
+        rm: int,
+        seed: int,
+        elems: list[int],
+        v0: int = 0,
+        vstart: int = 0,
+        tag: str = "",
+    ) -> tuple[int, int, int]:
+        aw, dw, _, _ = geometry(name, sew)
+        vd, vs2, vs1 = 5, 8, 3
+        for r in range(32):
+            model.regs[r] = 0xA5A5_5A5A_A5A5_5A5A % (1 << vlen)
+        model.regs[0] = v0 & ((1 << vlen) - 1)
+        model.set_elem(vs1, 0, dw, seed)
+        for i, val in enumerate(elems):
+            model.set_elem(vs2, i, aw, val)
+        memory[:] = model.regs
+        added = [i for i in range(vstart, vl) if vm or (model.regs[0] >> i) & 1]
+        unordered_pipe = sum_unit and name in {"redusum", "wredusum"}
+        oracle = (
+            UnorderedSumOracle(seed, [elems[i] for i in added], aw, dw, rm)
+            if unordered_pipe and vstart < vl
+            else None
+        )
+        exp_flags = (
+            execute(model, name, sew, vl, vm, vd, vs2, vs1, 0, False, rm, vstart)
+            if vstart < vl
+            else 0
+        )
+        launches.clear()
+        peak_inflight[0] = 0
+        cur_inflight[0] = 0
+        writes_seen[0] = 0
+        dut.i_insn.value = (
+            f6 << 26 | vm << 25 | vs2 << 20 | vs1 << 15 | 1 << 12 | vd << 7 | 0x57
+        )
+        dut.i_sew.value = sew.bit_length() - 4
+        dut.i_vl.value = vl
+        dut.i_vstart.value = vstart
+        dut.i_frm.value = rm
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        got_flags = 0
+        pulses = 0
+        for _ in range(10000):
+            if int(dut.o_flags_valid.value):
+                got_flags |= int(dut.o_flags.value)
+                pulses += 1
+            if int(dut.o_idle.value):
+                break
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(f"timeout {tag}")
+        if oracle is not None:
+            for la, lb in launches:
+                oracle.launch(la, lb)
+            u_val, exp_flags = oracle.finish()
+            model.set_elem(vd, 0, dw, u_val)
+        assert got_flags == exp_flags, f"{tag}: flags {got_flags:#x} != {exp_flags:#x}"
+        assert pulses == (1 if exp_flags else 0), f"{tag}: pulses={pulses}"
+        assert writes_seen[0] == (1 if vstart < vl else 0), (
+            f"{tag}: writes={writes_seen[0]}"
+        )
+        assert memory == model.regs, (
+            f"{tag}: vd={memory[vd]:#x} expected={model.regs[vd]:#x}"
+        )
+        return (
+            memory[vd] & ((1 << dw) - 1),
+            got_flags,
+            peak_inflight[0],
+        )
+
+    checked = 0
+    ops = [
+        ("redosum", 0x03, 16),
+        ("redusum", 0x01, 16),
+        ("redosum", 0x03, 32),
+        ("redusum", 0x01, 32),
+        ("redosum", 0x03, 64),
+        ("redusum", 0x01, 64),
+        ("wredosum", 0x33, 16),
+        ("wredusum", 0x31, 16),
+        ("wredosum", 0x33, 32),
+        ("wredusum", 0x31, 32),
+    ]
+    for name, f6, sew in ops:
+        aw, dw, _, _ = geometry(name, sew)
+        ca, cd = fp_consts(aw), fp_consts(dw)
+        per_reg = vlen // aw
+        vl_long = min(4 * per_reg, 32)
+        for rm in range(5):
+            # 1. All -0.0 with -0.0 seed MUST produce -0.0 in ALL 5 rounding modes
+            # (proves zero synthetic +0.0 is ever injected!).
+            res, fl, peak = await run_red(
+                name,
+                f6,
+                sew,
+                vl_long,
+                1,
+                rm,
+                cd["n0"],
+                [ca["n0"]] * vl_long,
+                tag=f"all_n0_{name}_e{sew}_rm{rm}",
+            )
+            assert res == cd["n0"] and fl == 0, (name, sew, rm, hex(res), fl)
+            if sum_unit and name in {"redusum", "wredusum"} and vl_long >= 8:
+                assert peak >= 2, (name, sew, rm, peak)
+            checked += 1
+
+            # 2. Mixed -0.0 and +0.0: RDN (rm=2) produces -0.0; others produce +0.0.
+            mixed = [ca["n0"] if k % 2 == 0 else ca["p0"] for k in range(vl_long)]
+            res, fl, _ = await run_red(
+                name,
+                f6,
+                sew,
+                vl_long,
+                1,
+                rm,
+                cd["n0"],
+                mixed,
+                tag=f"mixed_zero_{name}_e{sew}_rm{rm}",
+            )
+            want_zero = cd["n0"] if rm == 2 else cd["p0"]
+            assert res == want_zero and fl == 0, (
+                name,
+                sew,
+                rm,
+                hex(res),
+                hex(want_zero),
+            )
+            checked += 1
+
+            # 3. Single active element (vl=1, and masked sole active in middle/end).
+            res, fl, _ = await run_red(
+                name,
+                f6,
+                sew,
+                1,
+                1,
+                rm,
+                cd["n0"],
+                [ca["p0"]],
+                tag=f"vl1_n0p0_{name}_e{sew}_rm{rm}",
+            )
+            assert res == want_zero and fl == 0
+            checked += 1
+
+            mid = vl_long // 2
+            elems_s = [ca["snan"]] * vl_long
+            elems_s[mid] = ca["n0"]
+            res, fl, _ = await run_red(
+                name,
+                f6,
+                sew,
+                vl_long,
+                0,
+                rm,
+                cd["n0"],
+                elems_s,
+                v0=(1 << mid),
+                tag=f"single_masked_{name}_e{sew}_rm{rm}",
+            )
+            assert res == cd["n0"] and fl == 0, (name, sew, rm, hex(res), fl)
+            checked += 1
+
+        # 4. vl == 0, vstart > 0 (vstart >= vl), and all-masked preserve seed/vd with 0 flags.
+        await run_red(name, f6, sew, 0, 1, 0, cd["snan"], [], tag=f"vl0_{name}_e{sew}")
+        await run_red(
+            name,
+            f6,
+            sew,
+            0,
+            1,
+            0,
+            cd["snan"],
+            [],
+            vstart=1,
+            tag=f"vl0_vstart1_{name}_e{sew}",
+        )
+        await run_red(
+            name,
+            f6,
+            sew,
+            4,
+            1,
+            0,
+            cd["snan"],
+            [ca["snan"]] * 4,
+            vstart=4,
+            tag=f"vstart_eq_vl_{name}_e{sew}",
+        )
+        res, fl, _ = await run_red(
+            name,
+            f6,
+            sew,
+            vl_long,
+            0,
+            2,
+            cd["snan"],
+            [ca["snan"]] * vl_long,
+            v0=0,
+            tag=f"all_masked_snan_{name}_e{sew}",
+        )
+        assert res == cd["snan"] and fl == 0
+        checked += 4
+
+        # 5. Active sNaN vs masked sNaN, and +Inf + (-Inf) -> qNaN + NV.
+        elems_inf = [ca["p0"]] * vl_long
+        elems_inf[1] = ca["pinf"]
+        elems_inf[vl_long - 2] = ca["ninf"]
+        res, fl, _ = await run_red(
+            name,
+            f6,
+            sew,
+            vl_long,
+            1,
+            0,
+            cd["p0"],
+            elems_inf,
+            tag=f"inf_cancel_{name}_e{sew}",
+        )
+        assert res == cd["qnan"] and (fl & 0x10), (name, sew, hex(res), fl)
+        elems_snan = [ca["one"]] * vl_long
+        elems_snan[vl_long - 1] = ca["snan"]
+        res, fl, _ = await run_red(
+            name,
+            f6,
+            sew,
+            vl_long,
+            1,
+            0,
+            cd["p0"],
+            elems_snan,
+            tag=f"active_snan_{name}_e{sew}",
+        )
+        assert res == cd["qnan"] and (fl & 0x10), (name, sew, hex(res), fl)
+        # Non-associative tie pattern across multi-register vl.
+        elems_tie = [ca["one"], ca["half"], ca["none"], ca["half"]] * (vl_long // 4)
+        for rm in range(5):
+            await run_red(
+                name,
+                f6,
+                sew,
+                len(elems_tie),
+                1,
+                rm,
+                cd["one"],
+                elems_tie,
+                tag=f"tie_{name}_e{sew}_rm{rm}",
+            )
+            checked += 1
+        checked += 2
+
+    dut._log.info(
+        "%d interleaved usum / FP16 sum corner checks passed (VLEN=%d SUM_UNIT=%d)",
+        checked,
+        vlen,
+        int(sum_unit),
     )

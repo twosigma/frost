@@ -4695,7 +4695,7 @@ def test_vector_ext_replay_and_coverage(tmp_path: Path) -> None:
     assert plan.command == ["-d", str(ext_dir)]
     assert (plan.traces, plan.instructions) == (
         8,
-        738 + 1260 + 1370 + 1129 + 2138 + 688 + 1318 + 1212,
+        738 + 1260 + 1370 + 1129 + 2138 + 693 + 1318 + 1212,
     )
 
     zvfhmin_trace = ext_dir / "vector_zvfhmin.S"
@@ -5132,7 +5132,7 @@ def test_vector_ext_replay_and_coverage(tmp_path: Path) -> None:
     misc_trace = ext_dir / "vector_zvfh_cmp_misc_red.S"
     assert (
         sum(line.startswith(".4byte ") for line in misc_trace.read_text().splitlines())
-        == 688
+        == 693
     )
     assert (
         sum(line.startswith(".assert ") for line in misc_trace.read_text().splitlines())

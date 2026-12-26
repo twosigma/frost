@@ -17,8 +17,9 @@
 // Add two values of one format, rounding once. This unit serves the sequential
 // accumulator of ordered vector reductions. It accepts an independent pair on
 // every edge; a dependent pair may use the registered result on the next edge.
-// FP32 has four registers (sort, align/add, normalize, round/pack); FP64 has
-// five, separating alignment from addition. Reset discards all pending pairs.
+// FP16 has three registers (sort, align/add, normalize/round/pack); FP32 has
+// four (adding a normalize register); FP64 has five (separating alignment from
+// addition). Reset discards all pending pairs.
 // The interface carries raw FP bits, canonical NaNs and RISC-V fflags.
 module vec_ordered_add #(
     parameter int unsigned EXP = 8,
@@ -38,7 +39,7 @@ module vec_ordered_add #(
   localparam int P = FRAC + 1;
   localparam int S = P + 3;  // significand, guard, round and sticky
   localparam int ShiftW = $clog2(S + 1);
-  localparam int Stages = FRAC > 23 ? 5 : 4;
+  localparam int Stages = FRAC > 23 ? 5 : (FRAC < 23 ? 3 : 4);
   localparam logic [W-1:0] CanonicalNan = {1'b0, {EXP{1'b1}}, 1'b1, {(FRAC - 1) {1'b0}}};
 
   typedef struct packed {
@@ -190,11 +191,20 @@ module vec_ordered_add #(
   logic [EXP:0] norm_exp_q;
   logic zero_q;
   meta_t norm_meta_q;
-  always_ff @(posedge i_clk) begin
-    norm_q <= normalized;
-    norm_exp_q <= normalized_exp;
-    zero_q <= sum_q == 0;
-    norm_meta_q <= sum_meta_q;
+  if (Stages == 3) begin : g_norm_direct
+    always_comb begin
+      norm_q = normalized;
+      norm_exp_q = normalized_exp;
+      zero_q = sum_q == 0;
+      norm_meta_q = sum_meta_q;
+    end
+  end else begin : g_norm_register
+    always_ff @(posedge i_clk) begin
+      norm_q <= normalized;
+      norm_exp_q <= normalized_exp;
+      zero_q <= sum_q == 0;
+      norm_meta_q <= sum_meta_q;
+    end
   end
 
   // The incremented significand and exponent, the carry out of the increment
