@@ -1147,12 +1147,26 @@ def _bundle_model_jobs(
         if counts[key] >= 1:
             producers.append({"key": key, "native": spec})
     shared_keys = {str(model["key"]) for model in producers}
-    for job_rows in consumers.values():
+    for job, job_rows in consumers.items():
         for label, keys in job_rows.items():
             job_rows[label] = {
                 "shared": [key for key in keys if key in shared_keys],
                 "local": [key for key in keys if key not in shared_keys],
             }
+
+            if (
+                job
+                in {"test-verilator", "test-verilator-tier1", "test-verilator-tier3"}
+                and "/Real Programs" in label
+                and os.environ.get("FROST_LOCAL_SIM_MODEL_CACHE") != "0"
+            ):
+                local = job_rows[label]["local"]
+                eligible = [key for key in local if configs[key]["TOPLEVEL"] == "frost"]
+                if eligible:
+                    job_rows[label]["lookup"] = [
+                        {"key": key, "config": configs[key]}
+                        for key in eligible[:CACHE_SLOTS]
+                    ]
 
     # The Spike corner shards each build an assertion-enabled simulator locally.
     if vectors:

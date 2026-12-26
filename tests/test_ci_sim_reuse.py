@@ -1999,6 +1999,18 @@ def test_submodules_of_a_checkout(tmp_path: Path) -> None:
         assert checkout.altered(checkout.entries) == altered
 
 
+def test_model_cache_slot_preserves_the_pass(main: Path, cache: Cache) -> None:
+    """A restored or published slot can appear after the pre-run check."""
+    edit(main, ".gitignore", (ROOT / ".gitignore").read_text())
+    job = Job(pick(main), cache, run=1)
+    assert job.start(), job.output
+    slot = job.root / "sim-model-cache/verilator-sim-model-cache-v2-sim-key"
+    slot.mkdir(parents=True)
+    (slot / "Vtop").write_bytes(b"model")
+    job.finish()
+    assert job.entry() in cache.names, job.output
+
+
 def test_listed_outputs_are_the_ones_of_the_workflow() -> None:
     """Each upload of a job is named by a .gitignore or by OUTPUTS, not by both."""
     uploads = {"rvv-v128-0.zip", "rvv-results/results.jsonl", ".ci-cocotb-w0-1/x"}
@@ -2554,7 +2566,7 @@ def test_simulations_do_not_read_the_run_variables(
         "tests/ci_sim_models.py": {"FROST_SIM_SCOPE"},
         "tests/ci_sim_reuse.py": reuse.RUN_VARIABLES,
         # The scope names the simulators that belong to this run.
-        "tests/ci_parallel.py": {"FROST_SIM_SCOPE"},
+        "tests/ci_parallel.py": {"FROST_SIM_MODELS", "FROST_SIM_SCOPE"},
         reuse.RUNNER: {"FROST_SIM_MODELS", "FROST_SIM_SCOPE"},
     }
     paths = {path for job in jobs for path in keys.selected(job)[1]["files"]}
@@ -2839,8 +2851,15 @@ def test_reused_job_publishes_only_its_evidence(name: str) -> None:
         rows = [{**row, "index": index} for index, row in enumerate(rows)]
     simulated = 0
     for step in (checkout, lookup, *steps, record):
-        # A failure that leaves the job's status alone would be recorded as a pass.
-        assert "continue-on-error" not in step
+        # Only optional model transfers may fail without affecting pass evidence.
+        if step.get("uses") in {
+            "./.github/actions/sim-model-cache-restore",
+            "./.github/actions/sim-model-cache-save",
+        }:
+            assert name == "test-verilator" and "local_tools_id" in step["with"]
+            assert step["continue-on-error"] is True
+        else:
+            assert "continue-on-error" not in step
         # The job's checkout lacks files, so these would report them as deleted.
         assert not re.search(r"\bgit (?:status|diff)\b", step.get("run", ""))
     for step in steps:
@@ -3809,3 +3828,71 @@ def test_malformed_nested_or_mixed_if_expressions_are_refused(
     keys = reuse.KeyMaker(push[0].checkout, changed, CONTEXT, {})
     with pytest.raises(ci_reuse.ReuseKeyError):
         keys.view("test-verilator")
+
+
+def test_local_model_cache_is_downstream_of_pass_decisions() -> None:
+    """The switch and service outputs cannot select, seed or skip a test."""
+    job = CI_JOBS["test-verilator"]
+    steps = job["steps"]
+    restore, save = [s for s in steps if "sim-model-cache-" in s.get("uses", "")]
+    simulate = next(s for s in steps if "ci_parallel.py cocotb" in s.get("run", ""))
+    assert steps.index(restore) > next(
+        i for i, s in enumerate(steps) if s.get("id") == "reuse"
+    )
+    assert steps.index(restore) < steps.index(simulate) < steps.index(save)
+    for step in (restore, save):
+        assert NOT_REUSED in conjuncts(step["if"])
+        assert "(vars.FROST_LOCAL_SIM_MODEL_CACHE || '1') != '0'" in conjuncts(
+            step["if"]
+        )
+    for field in ("vars.FROST_LOCAL_SIM_MODEL_CACHE", "steps.slots.outputs.key_0"):
+        with pytest.raises(ci_reuse.ReuseKeyError):
+            reuse.check_fields(
+                "test-verilator", {"env": {"SEED": "${{ " + field + " }}"}}
+            )
+
+
+@pytest.mark.parametrize("test_status", [0, 1])
+def test_local_cache_helper_failures_preserve_job_result(
+    main: Path, cache: Cache, monkeypatch: pytest.MonkeyPatch, test_status: int
+) -> None:
+    """Both composite actions tolerate failed planning and bookkeeping."""
+    job = Job(main, cache, run=1)
+    assert job.start()
+    shell = job.shell
+    executed = []
+
+    def fail_helpers(step: Mapping[str, Any]) -> int:
+        if "tests/ci_sim_models.py action-" in step["run"]:
+            executed.append(step["id"])
+            return 1
+        return shell(step)
+
+    monkeypatch.setattr(job, "shell", fail_helpers)
+
+    def transfer(mode: str) -> None:
+        action = f"sim-model-cache-{mode}"
+        inputs = workflow(ROOT / ".github/actions" / action / "action.yml")["inputs"]
+        defaults = {key: field["default"] for key, field in inputs.items()}
+        job.action(action, **{**defaults, "local_tools_id": "image-1"})
+        assert not job.failed
+        assert executed == ["slots", "summary"]
+        executed.clear()
+
+    transfer("restore")
+    status = job.shell(
+        {
+            "shell": "bash",
+            "run": f"mkdir coverage-job && echo simulated > {EVIDENCE} && exit {test_status}",
+        }
+    )
+    assert status == test_status
+    assert (job.root / EVIDENCE).read_text() == "simulated\n"
+    if status == 0:
+        transfer("save")
+    job.finish("success" if status == 0 else "failure")
+    next_job = Job(main, cache, run=2)
+    assert next_job.start() == (test_status != 0), next_job.output
+    assert not next_job.failed
+    if test_status == 0:
+        assert (next_job.root / EVIDENCE).read_text() == "simulated\n"

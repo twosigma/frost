@@ -36,7 +36,6 @@ by name with the same shortcut for the CLI-only configurations.
 
 import contextlib
 import fcntl
-import json
 import os
 import random
 import re
@@ -62,14 +61,13 @@ from irq_latency_limits import stream_limit as irq_stream_limit
 
 from ci_sim_models import (
     MAKEFILE_BUILD_VARIABLES,
-    checksum as sim_checksum,
     group as sim_group,
-    scope as sim_scope,
+    publish_local_model,
+    report_cache_event,
     select_model,
     select_native_model,
     selective_visibility_enabled,
     settings,
-    source_digest as sim_source_digest,
 )
 from native_benchmark_runner import (
     build_native_binary,
@@ -12748,6 +12746,18 @@ class CocotbRunner:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
             try:
                 if (cache_dir / "ready").is_file():
+                    warm = cache_root / f"{model_key}.warm"
+                    if warm.is_file():
+                        try:
+                            warm.unlink()
+                        except OSError as error:
+                            report_cache_event(
+                                "local_model_use", model=model_key, error=error
+                            )
+                        else:
+                            report_cache_event(
+                                "local_model_use", model=model_key, saved_builds=1
+                            )
                     env["FROST_SIM_IMPORT"] = str(cache_dir)
                     return False
                 if self._verilator_needs_rebuild(sim_build_dir):
@@ -12763,22 +12773,14 @@ class CocotbRunner:
                         env=export_env,
                         check=True,
                     )
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                files: dict[str, str] = {}
-                for name in ("Vtop", "Vtop__verFiles.dat"):
-                    shutil.copyfile(sim_build_dir / name, cache_dir / name)
-                    files[name] = sim_checksum(cache_dir / name)
-                command = json.loads((sim_build_dir / "command.json").read_text())
-                manifest = {
-                    "scope": sim_scope(),
-                    "sources": sim_source_digest(
-                        cache_dir / "Vtop__verFiles.dat", command
-                    ),
-                    "command": command,
-                    "files": files,
-                }
-                (cache_dir / "manifest.json").write_text(json.dumps(manifest) + "\n")
-                (cache_dir / "ready").write_text("ok\n")
+                # The build succeeded. A failed export leaves this worker's
+                # executable available for the normal simulation and checks.
+                try:
+                    publish_local_model(sim_build_dir, cache_root, model_key)
+                except Exception as error:
+                    report_cache_event(
+                        "local_model_save", model=model_key, rejects=1, error=error
+                    )
                 return True
             finally:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)

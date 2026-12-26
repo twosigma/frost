@@ -527,27 +527,8 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             for slot in range(CACHE_SLOTS)
         },
         **{
-            (".github/actions/sim-model-cache-restore", f"slot-{slot}", "if"): {
-                f"inputs.key_{slot}"
-            }
-            for slot in range(CACHE_SLOTS)
-        },
-        **{
-            (".github/actions/sim-model-cache-restore", f"slot-{slot}", "with.key"): {
-                f"inputs.key_{slot}"
-            }
-            for slot in range(CACHE_SLOTS)
-        },
-        **{
-            (".github/actions/sim-model-cache-save", f"slot-{slot}", "if"): {
-                f"inputs.key_{slot}",
-                f"inputs.save_{slot}",
-            }
-            for slot in range(CACHE_SLOTS)
-        },
-        **{
-            (".github/actions/sim-model-cache-save", f"slot-{slot}", "with.key"): {
-                f"inputs.key_{slot}"
+            (".github/actions/sim-model-cache-restore", "summary", f"env.HIT_{slot}"): {
+                f"steps.slot-{slot}.outputs.cache-hit"
             }
             for slot in range(CACHE_SLOTS)
         },
@@ -656,6 +637,26 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             "Summarize the shard",
         ),
     }
+    for mode in ("restore", "save"):
+        action = f".github/actions/sim-model-cache-{mode}"
+        step = f"{mode.title()} local Real Programs models"
+        values["test-verilator", step, "if"] = {
+            "steps.reuse.outputs.run",
+            "vars.FROST_LOCAL_SIM_MODEL_CACHE",
+        }
+        values["test-verilator", step, "with.local_tools_id"] = {
+            "needs.build-docker.outputs.tools_id"
+        }
+        values[action, "slots", "env.LOCAL_TOOLS_ID"] = {"inputs.local_tools_id"}
+        values[action, "summary", "env.START"] = {"steps.slots.outputs.start"}
+        for i in range(CACHE_SLOTS):
+            values[action, "slots", f"env.KEY_{i}"] = {f"inputs.key_{i}"}
+            key = f"steps.slots.outputs.key_{i}"
+            for field in ("with.path", "with.key", "if"):
+                values[action, f"slot-{i}", field] = {key}
+            if mode == "save":
+                values[action, "slots", f"env.SAVE_{i}"] = {f"inputs.save_{i}"}
+                values[action, f"slot-{i}", "if"].add(f"steps.slots.outputs.save_{i}")
     for job in JOBS:
         values[(job, "", "if")] = (
             {"needs.build-docker.result", "inputs.toggle_coverage"}

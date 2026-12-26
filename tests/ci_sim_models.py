@@ -23,11 +23,14 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
+import sysconfig
 import time
 from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from functools import cache
 from itertools import groupby
 from pathlib import Path
@@ -58,7 +61,7 @@ SOURCE_SUFFIXES = (
     ".hh",
     ".hpp",
 )
-CACHE_SCHEMA = "verilator-sim-model-cache-v1"
+CACHE_SCHEMA = "verilator-sim-model-cache-v2"
 CACHE_META_FILE = "cache-meta.json"
 CACHE_SLOTS = 5
 CACHE_COMPILER_ENV_VARS = (
@@ -711,9 +714,8 @@ def verilate(tool: str, build_args: str, args: list[str]) -> None:
     print(f"Restoring simulator {source.name}", flush=True)
 
 
-def build(config: dict[str, str], output: Path) -> None:
-    """Export the executable, startup build record and compatibility manifest."""
-    directory = TESTS / "sim_build"
+def _build_env(config: dict[str, str], directory: Path) -> dict[str, str]:
+    """Use only the descriptor for the model-specific make variables."""
     env = {
         key: value
         for key, value in os.environ.items()
@@ -729,8 +731,36 @@ def build(config: dict[str, str], output: Path) -> None:
     }
     env.update(config)
     env.update(FROST_SIM_EXPORT="1", ROOT=str(ROOT), SIM_BUILD=str(directory))
+    return env
+
+
+def expected_command(config: dict[str, str]) -> dict:
+    """Expand the image's actual cocotb recipe without compiling anything."""
+    directory = TESTS / "sim_build"
+    recipe = subprocess.check_output(
+        ["make", "-nB", str(directory / "Vtop.mk")],
+        cwd=TESTS,
+        env=_build_env(config, directory),
+        text=True,
+        timeout=30,
+    )
+    prefix = f"python3 {TESTS}/ci_sim_models.py verilate "
+    (line,) = [line for line in recipe.splitlines() if line.startswith(prefix)]
+    tool, build_args, *args = shlex.split(line.removeprefix(prefix))
+    return compile_command([tool, *args], build_args)
+
+
+def build(config: dict[str, str], output: Path) -> None:
+    """Build a producer's model in a clean directory."""
+    directory = TESTS / "sim_build"
+    env = _build_env(config, directory)
     subprocess.run(["make", "clean"], cwd=TESTS, env=env, check=True)
     subprocess.run(["make", str(directory / "Vtop")], cwd=TESTS, env=env, check=True)
+    export_model(directory, output)
+
+
+def export_model(directory: Path, output: Path) -> None:
+    """Export the executable, startup build record and compatibility manifest."""
     output.mkdir(parents=True, exist_ok=True)
     files = {}
     for name in ("Vtop", "Vtop__verFiles.dat"):
@@ -909,6 +939,7 @@ def receive(request: dict) -> None:
         raise ValueError(
             f"overlapping shared and local simulator selection: {request!r}"
         )
+    # The optional cache actions and launcher validate lookup at point of use.
     artifacts = request.get("artifacts", [])
     if not isinstance(artifacts, list) or not all(
         isinstance(name, str) and name.strip() for name in artifacts
@@ -1478,6 +1509,288 @@ def plan_cache_slots(
     return outputs
 
 
+def local_lookup(request: dict) -> list[dict[str, Any]]:
+    """Accept only bounded, normalized frost descriptors owned by this row."""
+    models = request.get("lookup", [])
+    if models != _normalize_models(models) or len(models) > CACHE_SLOTS:
+        raise ValueError("invalid local model lookup order or size")
+    for model in models:
+        config = model.get("config")
+        if (
+            set(model) != {"key", "config"}
+            or model["key"] not in request["local"]
+            or model["key"] in request["shared"]
+            or not isinstance(config, dict)
+            or not all(isinstance(value, str) for value in config.values())
+            or config != settings("frost", config)
+            or model["key"] != group(config)
+        ):
+            raise ValueError(f"invalid local simulator descriptor: {model!r}")
+    return models
+
+
+def cache_path(key: str) -> str:
+    """Use the same safe relative path component in every Actions slot."""
+    if not re.fullmatch(rf"{CACHE_SCHEMA}-[A-Za-z0-9_.-]+-[0-9a-f]{{32}}", key):
+        raise ValueError(f"invalid simulator cache key: {key!r}")
+    return key
+
+
+def _local_keys(models: list[dict], tools_id: str, version: str) -> list[str]:
+    # The builder has no job-level thread override. Effective threads belong
+    # to each descriptor, even if the worker requests a different count.
+    env = {k: os.environ[k] for k in CACHE_COMPILER_ENV_VARS if k in os.environ}
+    env["VERILATOR_VERSION"] = version
+    return [model_cache_key(model, tools_id, env=env) for model in models]
+
+
+def _cache_file_present(path: Path) -> bool:
+    """Only absence permits the default. Never follow a cache metadata link."""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if stat.S_ISDIR(mode):
+        raise IsADirectoryError(path)
+    if not stat.S_ISREG(mode):
+        raise ValueError(f"expected a regular cache file: {path}")
+    return True
+
+
+def _read_local_plan(
+    plan: Path, models: list[dict]
+) -> tuple[str, str, list[str], list[bool]]:
+    """Apply the same metadata checks before seeding and saving."""
+    data = json.loads(plan.read_text())
+    tools_id = data["tools_id"]
+    keys = data["keys"]
+    hits_path = STORE / "local-hits.json"
+    hits = json.loads(hits_path.read_text()) if _cache_file_present(hits_path) else []
+    if (
+        not isinstance(tools_id, str)
+        or not tools_id.strip()
+        or not isinstance(data["version"], str)
+        or not isinstance(keys, list)
+        or len(keys) != len(models)
+        or not isinstance(hits, list)
+        or len(hits) > CACHE_SLOTS
+        or not all(isinstance(hit, bool) for hit in hits)
+    ):
+        raise ValueError("invalid local simulator cache metadata")
+    return tools_id, data["version"], [cache_path(key) for key in keys], hits
+
+
+def _action_keys(mode: str, tools_id: str | None) -> list[str]:
+    if not tools_id:
+        return [os.environ.get(f"KEY_{i}", "") for i in range(CACHE_SLOTS)]
+    if os.environ.get("FROST_LOCAL_SIM_MODEL_CACHE") == "0":
+        return []
+    models = local_lookup(selection(STORE / "selection.json"))
+    if not models:
+        return []
+    plan = STORE / "local-cache.json"
+    _cache_file_present(plan)
+    if mode == "restore":
+        version = os.environ["VERILATOR_VERSION"]
+        keys = _local_keys(models, tools_id, version)
+        plan.write_text(json.dumps(dict(keys=keys, tools_id=tools_id, version=version)))
+    else:
+        image, _, keys, _ = _read_local_plan(plan, models)
+        if image != tools_id:
+            raise ValueError("local cache image changed")
+    return keys
+
+
+def action_slots(mode: str) -> None:
+    """Emit step outputs only after every slot and save marker passes validation."""
+    lines = [f"start={time.monotonic()}"]
+    tools_id = os.environ.get("LOCAL_TOOLS_ID")
+    keys = _action_keys(mode, tools_id)
+    for i, key in enumerate(keys):
+        if not key:
+            continue
+        lines.append(f"key_{i}={cache_path(key)}")
+        if mode == "save":
+            save = (
+                _cache_file_present(STORE / f"{key}.save")
+                if tools_id
+                else os.environ.get(f"SAVE_{i}") == "true"
+            )
+            if save:
+                _reject_symlinks(ROOT / "sim-model-cache" / key, context=key)
+                lines.append(f"save_{i}=true")
+    print("\n".join(lines))
+
+
+def cache_event(event: str, **fields: Any) -> None:
+    """Drop the measurement if encoding or writing it fails."""
+    with suppress(Exception):
+        print(json.dumps({"event": event, **fields}), flush=True)
+
+
+def report_cache_event(event: str, **fields: Any) -> None:
+    """Isolate error formatting and the reporting sink from worker decisions."""
+    with suppress(Exception):
+        error = fields.get("error")
+        if isinstance(error, Exception):
+            fields["error"] = f"{type(error).__name__}: {error}"
+        cache_event(event, **fields)
+
+
+def action_summary(mode: str) -> None:
+    """Time the actual cache service steps and pass only exact hits to workers."""
+    if mode == "restore" and _cache_file_present(STORE / "local-cache.json"):
+        hits = [os.environ.get(f"HIT_{i}") == "true" for i in range(CACHE_SLOTS)]
+        hits_path = STORE / "local-hits.json"
+        _cache_file_present(hits_path)
+        hits_path.write_text(json.dumps(hits))
+    if not os.environ.get("START"):
+        return  # A failed planner emits no outputs.
+    elapsed = time.monotonic() - float(os.environ["START"])
+    report_cache_event("sim_cache_transfer", **{f"{mode}_seconds": elapsed})
+
+
+def reject_local_cache(error: Exception) -> None:
+    """Count a failed lookup plan once, even when its slots cannot be read."""
+    report_cache_event(
+        "local_model_restore",
+        attempts=1,
+        hits=0,
+        rejects=1,
+        bytes=0,
+        error=error,
+    )
+
+
+def seed_local_models(directory: Path) -> set[str]:
+    """Publish a complete seed into the empty worker directory or leave it cold."""
+    if os.environ.get("FROST_LOCAL_SIM_MODEL_CACHE") == "0":
+        return set()
+    events: list[dict[str, Any]] = []
+    try:
+        plan = STORE / "local-cache.json"
+        if not _cache_file_present(plan):
+            return set()
+        # Workers may share a key even without cross-run caching. Keep partial
+        # ready files and export requests out of their directory on failure.
+        with TemporaryDirectory(dir=directory.parent) as tmp:
+            stage = Path(tmp) / "models"
+            stage.mkdir()
+            eligible = _stage_local_models(stage, plan, events, directory)
+            stage.replace(directory)
+    except (
+        OSError,
+        ValueError,
+        LookupError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+        subprocess.SubprocessError,
+    ) as error:
+        reject_local_cache(error)
+        return set()
+    for event in events:
+        report_cache_event("local_model_restore", **event)
+    return eligible
+
+
+def _stage_local_models(
+    directory: Path, plan: Path, events: list[dict[str, Any]], workers: Path
+) -> set[str]:
+    """Validate the host plan and stage exact hits and lazy exports together."""
+    models = local_lookup(selection(STORE / "selection.json"))
+    tools_id, planned_version, keys, hits = _read_local_plan(plan, models)
+    # Check the destination and private staging tree before importing any slot.
+    for model, cache_key in zip(models, keys, strict=True):
+        miss = f"{model['key']}.miss"
+        _cache_file_present(workers / miss)
+        _cache_file_present(directory / miss)
+        _cache_file_present(STORE / f"{cache_key}.save")
+    version = subprocess.check_output(["verilator", "--version"], text=True).split()[1]
+    eligible = set()
+    for i, model in enumerate(models):
+        started = time.monotonic()
+        key = model["key"]
+        cache_key = keys[i]
+        slot = ROOT / "sim-model-cache" / cache_key
+        hit = i < len(hits) and hits[i] is True
+        restored = False
+        size = 0
+        if version == planned_version and _local_keys([model], tools_id, version) == [
+            cache_key
+        ]:
+            eligible.add(key)
+            if hit and not slot.parent.is_symlink():
+                with TemporaryDirectory(dir=directory) as tmp:
+                    stage = Path(tmp) / "validated"
+                    if restore_cached_bundle([model], slot, stage, tools_id, cache_key):
+                        payload = stage / key
+                        size = sum(p.stat().st_size for p in payload.iterdir())
+                        (payload / "ready").write_text("ok\n")
+                        payload.rename(directory / key)
+                        (directory / f"{key}.warm").touch()
+                        restored = True
+            elif not hit:
+                request = dict(model=model, cache_key=cache_key, tools_id=tools_id)
+                with (directory / f"{key}.miss").open("x") as stream:
+                    json.dump(request, stream)
+        events.append(
+            dict(
+                model=key,
+                attempts=1,
+                hits=int(restored),
+                rejects=int(not restored and (hit or key not in eligible)),
+                bytes=size,
+                restore_seconds=time.monotonic() - started,
+            )
+        )
+    return eligible
+
+
+def publish_local_model(build_dir: Path, directory: Path, key: str) -> None:
+    """Publish only complete models under the worker's per-key lock."""
+    started = time.monotonic()
+    miss = directory / f"{key}.miss"
+    with TemporaryDirectory(dir=directory) as tmp:
+        stage = Path(tmp)
+        payload = stage / key
+        export_model(build_dir, payload)
+        try:
+            if _cache_file_present(miss):
+                data = json.loads(miss.read_text())
+                model = data["model"]
+                cache_key = cache_path(data["cache_key"])
+                slot = ROOT / "sim-model-cache" / cache_key
+                save = STORE / f"{cache_key}.save"
+                if _cache_file_present(save):
+                    raise FileExistsError(save)
+                # A failed transfer may have left a partial directory. Never
+                # publish over it or save files supplied by a restore.
+                manifest = json.loads((payload / "manifest.json").read_text())
+                if (
+                    not slot.parent.is_symlink()
+                    and not slot.is_symlink()
+                    and not slot.exists()
+                    and manifest["command"] == expected_command(model["config"])
+                ):
+                    save_cached_bundle(
+                        [model], stage, stage / "slot", data["tools_id"], cache_key
+                    )
+                    slot.parent.mkdir(exist_ok=True)
+                    (stage / "slot").rename(slot)
+                    save.touch(exist_ok=False)
+                    report_cache_event(
+                        "local_model_save",
+                        model=key,
+                        bytes=sum(p.stat().st_size for p in payload.iterdir()),
+                        save_seconds=time.monotonic() - started,
+                    )
+        except Exception as error:
+            report_cache_event("local_model_save", model=key, rejects=1, error=error)
+        (payload / "ready").write_text("ok\n")
+        payload.rename(directory / key)
+
+
 def save_cached_bundle(
     models: list[dict[str, Any]],
     source: Path,
@@ -1487,6 +1800,8 @@ def save_cached_bundle(
 ) -> None:
     """Copy a freshly built bundle and its cache metadata for actions/cache/save."""
     normalized = _normalize_models(models)
+    if cache_dir.parent.is_symlink() or cache_dir.is_symlink():
+        raise ValueError("refusing symlinked cache directory")
     if cache_dir.exists():
         shutil.rmtree(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -1497,6 +1812,7 @@ def save_cached_bundle(
         "schema": CACHE_SCHEMA,
         "cache_key": cache_key,
         "tools_id": tools_id,
+        "abi": sysconfig.get_platform(),
         "models": normalized,
     }
     (cache_dir / CACHE_META_FILE).write_text(
@@ -1581,10 +1897,15 @@ def restore_cached_bundle(
     """Validate a restored cache bundle, re-stamp scope, and export it to output."""
     normalized = _normalize_models(models)
     try:
-        if cache_dir.is_symlink():
+        if cache_dir.parent.is_symlink() or cache_dir.is_symlink():
             raise ValueError(f"{cache_key}: refusing symlinked cache directory")
         meta_path = cache_dir / CACHE_META_FILE
         _reject_symlinks(meta_path, context=CACHE_META_FILE)
+        if not meta_path.is_file() or {p.name for p in cache_dir.iterdir()} != {
+            CACHE_META_FILE,
+            *(m["key"] for m in normalized),
+        }:
+            raise ValueError("incomplete or unexpected cache entries")
         meta = json.loads(meta_path.read_text())
         if not isinstance(meta, dict):
             raise ValueError("cache metadata must be a JSON object")
@@ -1592,6 +1913,7 @@ def restore_cached_bundle(
             meta.get("schema") != CACHE_SCHEMA
             or meta.get("cache_key") != cache_key
             or meta.get("tools_id") != tools_id
+            or meta.get("abi") != sysconfig.get_platform()
             or meta.get("models") != normalized
         ):
             raise ValueError("cache metadata does not match requested bundle")
@@ -1607,6 +1929,12 @@ def restore_cached_bundle(
                 src_dir = cache_dir / key
                 dst_dir = staging / key
                 _reject_symlinks(src_dir, context=key)
+                if "config" in model:
+                    names = {"manifest.json", "Vtop", "Vtop__verFiles.dat"}
+                    if {p.name for p in src_dir.iterdir()} != names or not all(
+                        (src_dir / name).is_file() for name in names
+                    ):
+                        raise ValueError(f"{key}: unexpected simulator payload")
                 shutil.copytree(src_dir, dst_dir, symlinks=False)
                 manifest = json.loads((dst_dir / "manifest.json").read_text())
                 if not isinstance(manifest, dict):
@@ -1627,6 +1955,9 @@ def restore_cached_bundle(
                     if command.get("compiler", {}) != expected_compiler:
                         raise ValueError(f"{key}: cached compiler flags differ")
                     _validate_cached_model_compiler(key, model, command)
+                    if model["config"].get("TOPLEVEL") == "frost":
+                        if command != expected_command(model["config"]):
+                            raise ValueError(f"{key}: cached make recipe differs")
                     if (
                         source_digest(dst_dir / "Vtop__verFiles.dat", command)
                         != manifest["sources"]
@@ -1639,17 +1970,26 @@ def restore_cached_bundle(
             if output.exists():
                 shutil.rmtree(output)
             shutil.move(str(staging), str(output))
-        print(
-            f"Restored cached Verilator bundle ({len(normalized)} models) "
-            f"for {cache_key}.",
-            flush=True,
-        )
+        with suppress(Exception):
+            print(
+                f"Restored cached Verilator bundle ({len(normalized)} models) "
+                f"for {cache_key}.",
+                flush=True,
+            )
         return True
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        print(
-            f"Verilator model cache miss/rejected ({error}); rebuilding bundle.",
-            flush=True,
-        )
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+        subprocess.SubprocessError,
+    ) as error:
+        with suppress(Exception):
+            print(
+                f"Verilator model cache miss/rejected ({error}); rebuilding bundle.",
+                flush=True,
+            )
         if output.exists():
             shutil.rmtree(output)
         return False
@@ -1680,8 +2020,8 @@ def build_or_restore_bundle(
                 f"cache key count ({len(cache_keys)}) does not match models ({len(normalized)})"
             )
         for index, model in enumerate(normalized):
-            slot_dir = cache_dir / f"slot-{index}"
             key_i = cache_keys[index]
+            slot_dir = cache_dir / cache_path(key_i)
             hit_i = index < len(cache_hits) and bool(cache_hits[index])
             restored = False
             if hit_i and slot_dir.is_dir():
@@ -1694,12 +2034,17 @@ def build_or_restore_bundle(
                     restored_count += 1
             if not restored:
                 build_bundle([model], output)
-                save_cached_bundle([model], output, slot_dir, tools_id, key_i)
-                save_slots[index] = not hit_i
+                if (
+                    not hit_i
+                    and not slot_dir.is_symlink()
+                    and not cache_dir.is_symlink()
+                ):
+                    save_cached_bundle([model], output, slot_dir, tools_id, key_i)
+                    save_slots[index] = True
     elif mode == "bundle":
         if len(cache_keys) != 1:
             raise ValueError(f"bundle cache mode expects 1 key, got {len(cache_keys)}")
-        slot_dir = cache_dir / "slot-0"
+        slot_dir = cache_dir / cache_path(cache_keys[0])
         hit_0 = bool(cache_hits) and bool(cache_hits[0])
         restored = False
         if hit_0 and slot_dir.is_dir():
@@ -1713,8 +2058,11 @@ def build_or_restore_bundle(
                 shutil.rmtree(output)
             output.mkdir(parents=True, exist_ok=True)
             build_bundle(normalized, output)
-            save_cached_bundle(normalized, output, slot_dir, tools_id, cache_keys[0])
-            save_slots[0] = not hit_0
+            if not hit_0 and not slot_dir.is_symlink() and not cache_dir.is_symlink():
+                save_cached_bundle(
+                    normalized, output, slot_dir, tools_id, cache_keys[0]
+                )
+                save_slots[0] = True
     else:
         raise ValueError(f"unknown cache mode: {mode!r}")
 
@@ -1736,6 +2084,10 @@ def main() -> None:
         receive(json.loads(sys.argv[2]))
     elif sys.argv[1] == "build":
         build_bundle(json.loads(sys.argv[2]), Path(sys.argv[3]))
+    elif sys.argv[1] == "action-slots":
+        action_slots(sys.argv[2])
+    elif sys.argv[1] == "action-summary":
+        action_summary(sys.argv[2])
     elif sys.argv[1] == "cache-key":
         print(bundle_cache_key(sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]))
     elif sys.argv[1] == "cache-keys":
@@ -1790,7 +2142,7 @@ def main() -> None:
     else:
         raise ValueError(
             "expected build, build-or-restore, receive, verilate, cache-key, "
-            "cache-keys, restore-cache or save-cache"
+            "cache-keys, action-slots, action-summary, restore-cache or save-cache"
         )
 
 

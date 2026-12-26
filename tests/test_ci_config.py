@@ -1392,6 +1392,10 @@ def test_tier1_identity_resolves_native_and_cocotb_in_both_native_modes(
             )
             covered_keys = set(resolved.cocotb_models) | set(resolved.native_models)
             assert covered_keys == consumed_keys
+            for row in prog_consumers.values():
+                for model in ci_sim_models.local_lookup(row):
+                    assert model["key"] in resolved.cocotb_models
+                    assert model["key"] not in resolved.native_models
             assert set(resolved.cocotb_models).isdisjoint(set(resolved.native_models))
 
             sim_native = {
