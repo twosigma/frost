@@ -693,7 +693,7 @@ def test_dot4_device_tree_is_default_on(
     """Vector trees list both dot product names; opting out removes only those two."""
     packer = _load_module(SBI_PACKER)
 
-    def extensions(zvqdotq: bool | None) -> list[str]:
+    def extensions(dot4: bool | None) -> list[str]:
         dts = packer.gen_dts(
             clk_hz=1,
             initrd_range=None,
@@ -702,7 +702,7 @@ def test_dot4_device_tree_is_default_on(
             board=board,
             vector=True,
             vlen=vlen,
-            zvqdotq=zvqdotq,
+            dot4=dot4,
         )
         dtb = packer.compile_dtb(dts, tmp_path, "dtc")
         cpu = packer.fdt_nodes(dtb)[("", "cpus", "cpu@0")]
@@ -738,7 +738,7 @@ def test_dot4_requires_vector(board: str, capsys: pytest.CaptureFixture[str]) ->
         vector=False,
     )
     assert "zvdot4a8i" not in scalar and "zvqdotq" not in scalar
-    error = "--zvqdotq requires a vector device tree"
+    error = "--zvdot4a8i requires a vector device tree"
     with pytest.raises(ValueError, match=error):
         packer.gen_dts(
             clk_hz=1,
@@ -747,9 +747,9 @@ def test_dot4_requires_vector(board: str, capsys: pytest.CaptureFixture[str]) ->
             model="t",
             board=board,
             vector=False,
-            zvqdotq=True,
+            dot4=True,
         )
-    for flag in ("--zvqdotq", "--zvdot4a8i"):
+    for flag in ("--zvdot4a8i", "--zvqdotq"):
         args = ["--board", board, flag]
         if board == "x3":
             args.append("--no-vector")
@@ -759,6 +759,20 @@ def test_dot4_requires_vector(board: str, capsys: pytest.CaptureFixture[str]) ->
         assert error in capsys.readouterr().err
 
 
+def test_dot4_help_lists_current_flags_first(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Put the current option names before their compatibility aliases."""
+    packer = _load_module(SBI_PACKER)
+    with pytest.raises(SystemExit) as stopped:
+        packer.parse_args(["--help"])
+    assert stopped.value.code == 0
+    assert (
+        "--zvdot4a8i, --no-zvdot4a8i, --zvqdotq, --no-zvqdotq"
+        in capsys.readouterr().out
+    )
+
+
 def test_dot4_build_switch(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -766,14 +780,16 @@ def test_dot4_build_switch(
     packer = _load_module(SBI_PACKER)
     args = ["--firmware", "fw", "--payload", "img"]
     monkeypatch.setenv("FROST_VECTOR_DOT4", "0")
-    with pytest.raises(ValueError, match="contradicts FROST_VECTOR_DOT4=0"):
-        packer.gen_dts(
-            clk_hz=1, initrd_range=None, bootargs="", model="t", zvqdotq=True
-        )
-    with pytest.raises(SystemExit):
-        packer.parse_args([*args, "--zvqdotq"])
-    assert "contradicts FROST_VECTOR_DOT4=0" in capsys.readouterr().err
-    assert packer.parse_args([*args, "--no-zvqdotq"]).zvqdotq is False
+    error = "--zvdot4a8i contradicts FROST_VECTOR_DOT4=0"
+    with pytest.raises(ValueError, match=error):
+        packer.gen_dts(clk_hz=1, initrd_range=None, bootargs="", model="t", dot4=True)
+    for flag in ("--zvdot4a8i", "--zvqdotq"):
+        with pytest.raises(SystemExit) as stopped:
+            packer.parse_args([*args, flag])
+        assert stopped.value.code == 2
+        assert error in capsys.readouterr().err
+    for flag in ("--no-zvdot4a8i", "--no-zvqdotq"):
+        assert packer.parse_args([*args, flag]).dot4 is False
     monkeypatch.setenv("FROST_VECTOR_DOT4", "yes")
     with pytest.raises(SystemExit):
         packer.parse_args(args)
@@ -800,22 +816,22 @@ def test_packer_dot4_flags_with_supplied_dtb(
 
     default = pack("default")
     enabled = default.read_bytes()
-    assert b"zvqdotq\0" in enabled and b"zvdot4a8i\0" in enabled
-    assert pack("on", "--zvqdotq").read_bytes() == enabled
-    assert pack("on-alias", "--zvdot4a8i").read_bytes() == enabled
-    plain = pack("off", "--no-zvqdotq")
+    assert b"zvdot4a8i\0" in enabled and b"zvqdotq\0" in enabled
+    assert pack("on", "--zvdot4a8i").read_bytes() == enabled
+    assert pack("on-alias", "--zvqdotq").read_bytes() == enabled
+    plain = pack("off", "--no-zvdot4a8i")
     disabled = plain.read_bytes()
-    assert b"zvqdotq" not in disabled and b"zvdot4a8i" not in disabled
-    assert pack("off-alias", "--no-zvdot4a8i").read_bytes() == disabled
+    assert b"zvdot4a8i" not in disabled and b"zvqdotq" not in disabled
+    assert pack("off-alias", "--no-zvqdotq").read_bytes() == disabled
     assert pack("auto", "--dtb", str(default)).read_bytes() == enabled
     assert pack("auto-off", "--dtb", str(plain)).read_bytes() == disabled
-    assert pack("match", "--dtb", str(default), "--zvqdotq").read_bytes() == enabled
-    match_off = pack("match-off", "--dtb", str(plain), "--no-zvqdotq")
+    assert pack("match", "--dtb", str(default), "--zvdot4a8i").read_bytes() == enabled
+    match_off = pack("match-off", "--dtb", str(plain), "--no-zvdot4a8i")
     assert match_off.read_bytes() == disabled
-    with pytest.raises(ValueError, match="does not match --no-zvqdotq"):
-        pack("wrong-off", "--dtb", str(default), "--no-zvqdotq")
-    with pytest.raises(ValueError, match="does not match --zvqdotq"):
-        pack("wrong-on", "--dtb", str(plain), "--zvqdotq")
+    with pytest.raises(ValueError, match="does not match --no-zvdot4a8i"):
+        pack("wrong-off", "--dtb", str(default), "--no-zvdot4a8i")
+    with pytest.raises(ValueError, match="does not match --zvdot4a8i"):
+        pack("wrong-on", "--dtb", str(plain), "--zvdot4a8i")
 
     def supplied(name: str, *edits: tuple[str, str], base: Path = default) -> str:
         dts = base.with_suffix(".dts").read_text()
@@ -827,31 +843,31 @@ def test_packer_dot4_flags_with_supplied_dtb(
         return str(tmp_path / name / "frost.dtb")
 
     # Either name is a claim.
-    for kept, dropped in (("zvqdotq", "zvdot4a8i"), ("zvdot4a8i", "zvqdotq")):
+    for kept, dropped in (("zvdot4a8i", "zvqdotq"), ("zvqdotq", "zvdot4a8i")):
         one = supplied(f"only-{kept}", (f"_{dropped}", ""), (f'"{dropped}"', '"x"'))
-        pack(f"only-{kept}-on", "--dtb", one, "--zvqdotq")
-        with pytest.raises(ValueError, match="does not match --no-zvqdotq"):
-            pack(f"only-{kept}-off", "--dtb", one, "--no-zvqdotq")
+        pack(f"only-{kept}-on", "--dtb", one, "--zvdot4a8i")
+        with pytest.raises(ValueError, match="does not match --no-zvdot4a8i"):
+            pack(f"only-{kept}-off", "--dtb", one, "--no-zvdot4a8i")
 
     # A claim in riscv,isa must not hide an omission in riscv,isa-extensions.
     mixed = supplied("mixed", ('"zvqdotq"', '"x"'), ('"zvdot4a8i"', '"y"'))
     with pytest.raises(ValueError, match="riscv,isa-extensions does not match"):
-        pack("mixed-on", "--dtb", mixed, "--zvqdotq")
+        pack("mixed-on", "--dtb", mixed, "--zvdot4a8i")
     with pytest.raises(ValueError, match="riscv,isa does not match"):
-        pack("mixed-off", "--dtb", mixed, "--no-zvqdotq")
+        pack("mixed-off", "--dtb", mixed, "--no-zvdot4a8i")
 
     # A versioned name in riscv,isa alone is a claim.
     versioned = supplied("versioned", ("_zvbc_", "_zvbc_zvdot4a8i0p7_"), base=plain)
-    with pytest.raises(ValueError, match="riscv,isa does not match --no-zvqdotq"):
-        pack("versioned-off", "--dtb", versioned, "--no-zvqdotq")
+    with pytest.raises(ValueError, match="riscv,isa does not match --no-zvdot4a8i"):
+        pack("versioned-off", "--dtb", versioned, "--no-zvdot4a8i")
 
     # FROST_VECTOR_DOT4=0 omits both names and rejects a tree that lists them.
     monkeypatch.setenv("FROST_VECTOR_DOT4", "0")
     assert pack("switch").read_bytes() == disabled
     assert pack("switch-plain", "--dtb", str(plain)).read_bytes() == disabled
-    with pytest.raises(ValueError, match="advertises disabled Zvqdotq"):
+    with pytest.raises(ValueError, match="advertises disabled Zvdot4a8i"):
         pack("switch-claim", "--dtb", str(default))
-    with pytest.raises(ValueError, match="riscv,isa advertises disabled Zvqdotq"):
+    with pytest.raises(ValueError, match="riscv,isa advertises disabled Zvdot4a8i"):
         pack("switch-versioned", "--dtb", versioned)
     with pytest.raises(ValueError, match="contradicts FROST_VECTOR_DOT4=0"):
         packer.validate_platform_dtb(
@@ -862,7 +878,7 @@ def test_packer_dot4_flags_with_supplied_dtb(
             clk_hz=packer.X3_CLK_HZ,
             mem_limit=packer.MEM_SIZE,
             source="t",
-            zvqdotq=True,
+            dot4=True,
         )
 
 
@@ -961,7 +977,7 @@ def test_dot4_claim_in_one_isa_property(
         initrd_range=None,
         bootargs="",
         model="t",
-        zvqdotq=False,
+        dot4=False,
     )
     assert plain.count(old) == 1
     edited = plain.replace(old, new)
@@ -974,7 +990,7 @@ def test_dot4_claim_in_one_isa_property(
     paired = edited.replace(*other)
     assert paired != edited
 
-    def check(dts: str, zvqdotq: bool | None = None) -> None:
+    def check(dts: str, dot4: bool | None = None) -> None:
         packer.validate_platform_dtb(
             packer.compile_dtb(dts, tmp_path, "dtc"),
             board="x3",
@@ -983,21 +999,21 @@ def test_dot4_claim_in_one_isa_property(
             clk_hz=packer.X3_CLK_HZ,
             mem_limit=packer.MEM_SIZE,
             source="t",
-            zvqdotq=zvqdotq,
+            dot4=dot4,
         )
 
     check(edited)
     if claims:
         check(paired, True)
-        with pytest.raises(ValueError, match=f"{prop} does not match --no-zvqdotq"):
+        with pytest.raises(ValueError, match=f"{prop} does not match --no-zvdot4a8i"):
             check(edited, False)
     else:
         check(edited, False)
-        with pytest.raises(ValueError, match=f"{prop} does not match --zvqdotq"):
+        with pytest.raises(ValueError, match=f"{prop} does not match --zvdot4a8i"):
             check(paired, True)
     monkeypatch.setenv("FROST_VECTOR_DOT4", "0")
     if claims:
-        with pytest.raises(ValueError, match=f"{prop} advertises disabled Zvqdotq"):
+        with pytest.raises(ValueError, match=f"{prop} advertises disabled Zvdot4a8i"):
             check(edited)
     else:
         check(edited)
@@ -2294,6 +2310,11 @@ def test_advertised_isa_lists_agree() -> None:
         r"^\|\s*\*\*([^*]+)\*\*\s*\|\s*(.*?)\s*\|$", ext_section, re.M
     ):
         names, desc = match[1], match[2]
+        # The extension table names a compatible former spelling in the description.
+        readme_exts.update(
+            alias.lower()
+            for alias in re.findall(r"\(formerly `([A-Za-z][A-Za-z0-9]*)`\)", desc)
+        )
         for raw_token in names.split(","):
             token = raw_token.strip().lower()
             if token == "rv64i":
@@ -3537,7 +3558,8 @@ def test_linux_boot_make_repacks_for_the_dot4_switch(tmp_path: Path) -> None:
     app = _linux_boot_tree(tmp_path)
     result = _make_linux_boot(app)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert b"zvqdotq\0" in (app / "frost.dtb").read_bytes()
+    original = (app / "frost.dtb").read_bytes()
+    assert b"zvdot4a8i\0" in original and b"zvqdotq\0" in original
     result = subprocess.run(
         ["make", "-C", str(app)],
         env=_linux_boot_env(app, FROST_VECTOR_DOT4="0"),
@@ -3546,7 +3568,8 @@ def test_linux_boot_make_repacks_for_the_dot4_switch(tmp_path: Path) -> None:
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert b"zvqdotq" not in (app / "frost.dtb").read_bytes()
+    repacked = (app / "frost.dtb").read_bytes()
+    assert b"zvdot4a8i" not in repacked and b"zvqdotq" not in repacked
 
 
 def test_linux_boot_make_repacks_for_shim_flags_and_rejects_empty_dot4(
@@ -3934,7 +3957,7 @@ def test_make_bf16_stamp_rejects_mac_without_minima(tmp_path: Path, app: str) ->
 def test_validate_platform_dtb_rejects_nul_separated_riscv_isa(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Multi-string riscv,isa cannot smuggle zvqdotq past FROST_VECTOR_DOT4=0."""
+    """Reject a multi-string riscv,isa that advertises the draft dot products."""
     packer = _load_module(SBI_PACKER)
     plain = packer.gen_dts(
         clk_hz=packer.X3_CLK_HZ,
@@ -3943,7 +3966,7 @@ def test_validate_platform_dtb_rejects_nul_separated_riscv_isa(
         model="x3",
         board="x3",
         vector=True,
-        zvqdotq=False,
+        dot4=False,
     )
     assert 'riscv,isa = "' in plain
     edited = re.sub(
