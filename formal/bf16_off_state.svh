@@ -296,8 +296,11 @@ if (1) begin : g_executor
         }), ({
         dut.u_ordered_sum.widening, dut.u_ordered_sum.converted_q, dut.u_ordered_sum.signaling_q}))
   `HELD(`WIDEN_HELD(gold.u_ordered_sum.u_widen), `WIDEN_HELD(dut.u_ordered_sum.u_widen))
-  for (genvar w = 2; w <= 3; w++) begin : g_width
-    `HELD(gold.u_ordered_sum.g_format[w].invalid_q, dut.u_ordered_sum.g_format[w].invalid_q)
+  for (genvar w = 1; w <= 3; w++) begin : g_width
+    if (w > 1) begin : g_widen
+      `HELD(gold.u_ordered_sum.g_format[w].g_widen_invalid.invalid_q,
+            dut.u_ordered_sum.g_format[w].g_widen_invalid.invalid_q)
+    end
     `CLEARED(`ADD_CLEARED(gold.u_ordered_sum.g_format[w].u_add),
              `ADD_CLEARED(dut.u_ordered_sum.g_format[w].u_add))
     `HELD(`ADD_HELD(gold.u_ordered_sum.g_format[w].u_add),

@@ -24,7 +24,7 @@ module vec_ordered_add_formal #(
 ) (
     input logic i_clk
 );
-  localparam int Stages = FRAC > 23 ? 5 : 4;
+  localparam int Stages = FRAC > 23 ? 5 : (FRAC < 23 ? 3 : 4);
   localparam int Delay  = 15 - Stages;
   logic initial_reset = 1'b1;
   always_ff @(posedge i_clk) initial_reset <= 1'b0;

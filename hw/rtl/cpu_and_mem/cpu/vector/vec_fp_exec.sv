@@ -156,7 +156,7 @@ module vec_fp_exec #(
   localparam bit RedMinMax = LANES == 2;
   // A sum streams its elements to its unit instead of the lanes. sum_new_q
   // marks one that has not opened the unit yet.
-  logic incoming_sum, incoming_consumer, decoded_overlap;
+  logic incoming_sum, incoming_sum_fp16, incoming_consumer, decoded_overlap;
   logic incoming_cmp, incoming_redminmax;
   logic cmp_q, cmp_reserved_q, cmp_prod_done_q, cmp_ne_q, cmp_emit_write;
   logic [ VLEN-1:0] mask_accum_q;
@@ -443,7 +443,9 @@ module vec_fp_exec #(
   logic lane_valid;
   logic [63:0] lane_result;
   logic [4:0] lane_flags;
-  assign incoming_sum = Sum && vec_pkg::vector_fp_sum(i_insn, i_sew);
+  assign incoming_sum_fp16 = Sum && i_insn[14:12] == 3'd1 && i_sew == 2'd1 &&
+      (i_insn[31:26] == 6'h01 || i_insn[31:26] == 6'h03);
+  assign incoming_sum = (Sum && vec_pkg::vector_fp_sum(i_insn, i_sew)) || incoming_sum_fp16;
   assign incoming_cmp = i_insn[31:26] >= 6'h18 && i_insn[31:26] <= 6'h1f;
   assign incoming_redminmax = RedMinMax && i_insn[14:12] != 5 &&
       (i_insn[31:26] == 6'h05 || i_insn[31:26] == 6'h07);
@@ -451,7 +453,11 @@ module vec_fp_exec #(
       i_insn
   ) || incoming_sum || incoming_cmp || incoming_redminmax;
   assign incoming_broadcast = i_insn[31:26] == 6'h17 && i_insn[25];
-  assign decoded_overlap = vec_pkg::vector_fp_overlap(i_insn) || incoming_sum;
+  assign decoded_overlap = vec_pkg::vector_fp_overlap(
+      i_insn
+  ) || (Sum && vec_pkg::vector_fp_sum(
+      i_insn, i_sew
+  ));
   assign incoming_overlap = PREDECODED_OVERLAP ? i_overlap : decoded_overlap;
   // Only complete, same-width source groups use beat forwarding. Other
   // geometries retain the register hazard interlock and their snapshot path.
@@ -927,7 +933,7 @@ module vec_fp_exec #(
         .i_vd(vd),
         .o_free(sum_free),
         .i_beat(sum_issue_q),
-        .i_last(following_idx >= limit_q),
+        .i_last(sum_open ? (f6 == 6'h01 || f6 == 6'h31) : (following_idx >= limit_q)),
         .i_active(stream_active_q),
         .i_data(stream_a_q),
         .i_seed(stream_b_q[0]),
@@ -1241,7 +1247,7 @@ module vec_fp_exec #(
     assign mm_base_val = 64'd0;
   end
 
-  // Serial results come from lane 0, or from the dedicated adder for FP32/FP64 sums.
+  // Serial results come from lane 0, or from the dedicated adder for FP sums.
   assign lane_valid = ordered_sum_q ? ordered_valid : lane_returns[0];
   assign lane_result = ordered_sum_q ? ordered_result : lane_results[0];
   assign lane_flags = ordered_sum_q ? ordered_flags : lane_exceptions[0];
@@ -2026,7 +2032,7 @@ module vec_fp_exec #(
       PRE: begin
         scalar_form <= scalar_form_d;
         reduce_op <= reduce_op_d;
-        ordered_sum_q <= !Sum && reduce_op_d && dw_d >= 2 &&
+        ordered_sum_q <= !Sum && reduce_op_d && dw_d >= 1 &&
             (f6 == 1 || f6 == 3 || f6 == 6'h31 || f6 == 6'h33);
         conversion <= conversion_d;
         mask_dest <= mask_dest_d;
@@ -2233,7 +2239,7 @@ module vec_fp_exec #(
     if (sum_take) begin
       serial_waddr_q <= sum_vd;
       serial_wdata_q <= VLEN'(sum_result);
-      serial_wbe_q   <= sum_double ? Bytes'(8'hff) : Bytes'(8'h0f);
+      serial_wbe_q <= sum_double ? Bytes'(8'hff) : (sum_dw == 2'd2 ? Bytes'(8'h0f) : Bytes'(8'h03));
     end
     // Once the producer's operands are consumed and a prepared candidate is
     // eligible for fast admission, its snapshot and decode registers refresh

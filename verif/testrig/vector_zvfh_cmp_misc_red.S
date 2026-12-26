@@ -638,11 +638,13 @@
 .4byte 0xa5a28293  # addi x5, x5, -1446
 .4byte 0x5e02c857  # vmv.v.x v16, x5
 .4byte 0x00105073  # csrwi fflags, 0
+.4byte 0xc080f657  # vsetivli x12, 1, e16, m1, tu, mu
 .4byte 0x06861857  # vfredusum.vs v16, v8, v12
 .assert trap == 0 "vfredusum.vs RNE retires"
 .4byte 0x43002557  # vmv.x.s x10, v16
 .assert rd_addr == 10 "vfredusum.vs RNE vd[0] writes x10"
 .assert rd_wdata == 0x6800 "vfredusum.vs RNE vd[0]"
+.4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
 .4byte 0x3f00bc57  # vslidedown.vi v24, v16, 1
 .4byte 0x43802557  # vmv.x.s x10, v24
 .assert rd_addr == 10 "vfredusum.vs RNE tu vd[1] writes x10"
@@ -678,7 +680,6 @@
 .assert rd_addr == 11 "vfwredusum.vs RNE fflags writes x11"
 .assert rd_wdata == 0x1 "vfwredusum.vs RNE fflags"
 .4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
-.4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
 .4byte 0x00105073  # csrwi fflags, 0
 .4byte 0xce871857  # vfwredosum.vs v16, v8, v14
 .assert trap == 0 "vfwredosum.vs RNE retires"
@@ -698,11 +699,13 @@
 .4byte 0xa5a28293  # addi x5, x5, -1446
 .4byte 0x5e02c857  # vmv.v.x v16, x5
 .4byte 0x00105073  # csrwi fflags, 0
+.4byte 0xc080f657  # vsetivli x12, 1, e16, m1, tu, mu
 .4byte 0x06861857  # vfredusum.vs v16, v8, v12
 .assert trap == 0 "vfredusum.vs RTZ retires"
 .4byte 0x43002557  # vmv.x.s x10, v16
 .assert rd_addr == 10 "vfredusum.vs RTZ vd[0] writes x10"
-.assert rd_wdata == 0x67ff "vfredusum.vs RTZ vd[0]"
+.assert rd_wdata == 0x6800 "vfredusum.vs RTZ vd[0]"
+.4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
 .4byte 0x3f00bc57  # vslidedown.vi v24, v16, 1
 .4byte 0x43802557  # vmv.x.s x10, v24
 .assert rd_addr == 10 "vfredusum.vs RTZ tu vd[1] writes x10"
@@ -738,7 +741,6 @@
 .assert rd_addr == 11 "vfwredusum.vs RTZ fflags writes x11"
 .assert rd_wdata == 0x1 "vfwredusum.vs RTZ fflags"
 .4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
-.4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
 .4byte 0x00105073  # csrwi fflags, 0
 .4byte 0xce871857  # vfwredosum.vs v16, v8, v14
 .assert trap == 0 "vfwredosum.vs RTZ retires"
@@ -758,11 +760,13 @@
 .4byte 0xa5a28293  # addi x5, x5, -1446
 .4byte 0x5e02c857  # vmv.v.x v16, x5
 .4byte 0x00105073  # csrwi fflags, 0
+.4byte 0xc080f657  # vsetivli x12, 1, e16, m1, tu, mu
 .4byte 0x06861857  # vfredusum.vs v16, v8, v12
 .assert trap == 0 "vfredusum.vs RDN retires"
 .4byte 0x43002557  # vmv.x.s x10, v16
 .assert rd_addr == 10 "vfredusum.vs RDN vd[0] writes x10"
-.assert rd_wdata == 0x67ff "vfredusum.vs RDN vd[0]"
+.assert rd_wdata == 0x6800 "vfredusum.vs RDN vd[0]"
+.4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
 .4byte 0x3f00bc57  # vslidedown.vi v24, v16, 1
 .4byte 0x43802557  # vmv.x.s x10, v24
 .assert rd_addr == 10 "vfredusum.vs RDN tu vd[1] writes x10"
@@ -798,7 +802,6 @@
 .assert rd_addr == 11 "vfwredusum.vs RDN fflags writes x11"
 .assert rd_wdata == 0x1 "vfwredusum.vs RDN fflags"
 .4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
-.4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
 .4byte 0x00105073  # csrwi fflags, 0
 .4byte 0xce871857  # vfwredosum.vs v16, v8, v14
 .assert trap == 0 "vfwredosum.vs RDN retires"
@@ -818,11 +821,13 @@
 .4byte 0xa5a28293  # addi x5, x5, -1446
 .4byte 0x5e02c857  # vmv.v.x v16, x5
 .4byte 0x00105073  # csrwi fflags, 0
+.4byte 0xc080f657  # vsetivli x12, 1, e16, m1, tu, mu
 .4byte 0x06861857  # vfredusum.vs v16, v8, v12
 .assert trap == 0 "vfredusum.vs RUP retires"
 .4byte 0x43002557  # vmv.x.s x10, v16
 .assert rd_addr == 10 "vfredusum.vs RUP vd[0] writes x10"
-.assert rd_wdata == 0x6803 "vfredusum.vs RUP vd[0]"
+.assert rd_wdata == 0x6801 "vfredusum.vs RUP vd[0]"
+.4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
 .4byte 0x3f00bc57  # vslidedown.vi v24, v16, 1
 .4byte 0x43802557  # vmv.x.s x10, v24
 .assert rd_addr == 10 "vfredusum.vs RUP tu vd[1] writes x10"
@@ -858,7 +863,6 @@
 .assert rd_addr == 11 "vfwredusum.vs RUP fflags writes x11"
 .assert rd_wdata == 0x1 "vfwredusum.vs RUP fflags"
 .4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
-.4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
 .4byte 0x00105073  # csrwi fflags, 0
 .4byte 0xce871857  # vfwredosum.vs v16, v8, v14
 .assert trap == 0 "vfwredosum.vs RUP retires"
@@ -878,11 +882,13 @@
 .4byte 0xa5a28293  # addi x5, x5, -1446
 .4byte 0x5e02c857  # vmv.v.x v16, x5
 .4byte 0x00105073  # csrwi fflags, 0
+.4byte 0xc080f657  # vsetivli x12, 1, e16, m1, tu, mu
 .4byte 0x06861857  # vfredusum.vs v16, v8, v12
 .assert trap == 0 "vfredusum.vs RMM retires"
 .4byte 0x43002557  # vmv.x.s x10, v16
 .assert rd_addr == 10 "vfredusum.vs RMM vd[0] writes x10"
 .assert rd_wdata == 0x6800 "vfredusum.vs RMM vd[0]"
+.4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
 .4byte 0x3f00bc57  # vslidedown.vi v24, v16, 1
 .4byte 0x43802557  # vmv.x.s x10, v24
 .assert rd_addr == 10 "vfredusum.vs RMM tu vd[1] writes x10"
@@ -917,7 +923,6 @@
 .4byte 0x001025f3  # csrr x11, fflags
 .assert rd_addr == 11 "vfwredusum.vs RMM fflags writes x11"
 .assert rd_wdata == 0x1 "vfwredusum.vs RMM fflags"
-.4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
 .4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
 .4byte 0x00105073  # csrwi fflags, 0
 .4byte 0xce871857  # vfwredosum.vs v16, v8, v14

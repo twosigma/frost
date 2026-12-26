@@ -29,7 +29,8 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     parameter bit REG_DATA = 0,
     parameter bit COVER_MODE = 0,
     parameter bit CALLER_LOCKSTEP = 0,
-    parameter bit ENGINE_LOCKSTEP = 0
+    parameter bit ENGINE_LOCKSTEP = 0,
+    parameter bit CHANGED_MODE = 0
 ) (
     input logic [5:0][68:0] cv_value,
     input logic [68:0] misc_value,
@@ -523,13 +524,12 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         (word[19:15] == 5'd4 || word[19:15] == 5'd5);
     // Pad-free FP16 FMA/sum, widening FP arithmetic, widening vfwcvt.f.f, and
     // widening ordered sums return earlier than the frozen pre-pad gold engine
-    // snapshot, and streamed two-lane FP compares (vmfeq..vmfge) and pipelined
-    // two-lane vfredmin.vs/vfredmax.vs intentionally execute on a faster
-    // schedule than frozen gold_vec_fp_exec. KIND == 4 (gold_vec_engine vs
-    // vec_engine cycle-lockstep) excludes fp_pad_changed and fp_sched_changed,
-    // while KIND == 3 (caller proofs) verifies both exact lockstep on
-    // !fp_sched_changed and the full caller/REG_DATA=1 contract on
-    // fp_sched_changed (keeping FP16 and widening operations in scope).
+    // snapshot; streamed two-lane FP compares (vmfeq..vmfge), pipelined
+    // two-lane vfredmin.vs/vfredmax.vs, and FP16 vfredosum/vfredusum routed
+    // through vec_ordered_sum intentionally execute on faster schedules than
+    // frozen gold_vec_fp_exec. KIND == 4 excludes all changed schedules, while
+    // KIND == 3 verifies lockstep on unchanged ops plus dedicated contracts
+    // for CHANGED_MODE == 1 (FP16 sums) and symbolic cmp/redminmax mode.
     wire [5:0] fp_f6 = word[31:26];
     wire fp_pad_changed = fp && (
         fp_f6 >= 6'h30 ||
@@ -538,21 +538,32 @@ module vec_fp_lane_dead_ff_equiv_formal #(
                           fp_f6 == 6'h27 || (fp_f6 >= 6'h28 && fp_f6 <= 6'h2f) ||
                           (word[14:12] == 3'd1 && (fp_f6 == 6'h01 || fp_f6 == 6'h03))))
     );
-    wire fp_sched_changed = fp && ((fp_f6 >= 6'h18 && fp_f6 <= 6'h1f) ||
+    wire fp_cmp_mm_changed = fp && ((fp_f6 >= 6'h18 && fp_f6 <= 6'h1f) ||
         (word[14:12] == 3'd1 && (fp_f6 == 6'h05 || fp_f6 == 6'h07)));
-    // Latch symbolic mode on reset for KIND == 3 CALLER_LOCKSTEP (raw_i_signed
-    // is unused in KIND == 3 and tied to 0 in vec_fp_exec_cover).
+    wire fp_fp16sum_changed = fp && word[14:12] == 3'd1 && i_aw == 2'd1 &&
+        (fp_f6 == 6'h01 || fp_f6 == 6'h03);
+    wire fp_sched_changed = fp_cmp_mm_changed || fp_fp16sum_changed;
+    localparam bit ChangedFp16Sum = (KIND == 3 && CALLER_LOCKSTEP && CHANGED_MODE);
+    // Latch symbolic cmp/redminmax mode on reset when CHANGED_MODE == 0.
     logic changed_mode_q;
     always @(posedge i_clk) begin
-      if (i_rst) changed_mode_q <= (KIND == 3 && CALLER_LOCKSTEP) ? raw_i_signed : 1'b0;
+      if (i_rst)
+        changed_mode_q <= (KIND == 3 && CALLER_LOCKSTEP && !CHANGED_MODE) ? raw_i_signed : 1'b0;
     end
-    wire changed_mode = (KIND == 3 && CALLER_LOCKSTEP) && changed_mode_q;
+    wire changed_cmp_mm = (KIND == 3 && CALLER_LOCKSTEP && !CHANGED_MODE) && changed_mode_q;
+    wire changed_fp16sum = ChangedFp16Sum;
+    wire changed_mode = changed_cmp_mm || changed_fp16sum;
     always @(posedge i_clk)
       if (!i_rst && i_valid) begin
         assume (lmul != 4 && max_vl != 0 && vl <= max_vl && !illegal);
         assume (!fp_estimate);
-        if (KIND == 3 && CALLER_LOCKSTEP)
-          assume (changed_mode ? fp_sched_changed : !fp_sched_changed);
+        if (KIND == 3 && CALLER_LOCKSTEP) begin
+          if (changed_fp16sum)
+            assume (fp_fp16sum_changed);
+            else if (changed_cmp_mm)
+              assume (fp_cmp_mm_changed);
+              else assume (!fp_sched_changed);
+        end
         if (KIND == 4) assume (!fp_pad_changed && !fp_sched_changed);
         assume ((KIND == 3 && fp) ||
                 (KIND == 4 && (fp || crypto || group_shift || integer_op)) ||
@@ -566,16 +577,18 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       // can be replaced by a push (A) or a pop (B). The two ports carry the
       // same symbolic next masks as only the selected pair is consumed.
       // Under REG_DATA=1, VRF read data is registered and not valid until age 2
-      // (SNAP); drive independent data into dut during PRE, PRE2, and non-
-      // prepared IDLE so caller*_r1_prove proves i_rdata is never sampled early.
+      // (SNAP/CAPTURE); drive independent data into dut during PRE, PRE2,
+      // READ, READ2 (in changed_mode), and non-prepared IDLE so caller*_r1_prove
+      // proves i_rdata is never sampled early.
       wire overlap = vec_pkg::vector_fp_overlap(word);
       wire [3:0][VLEN-1:0] caller_dut_rdata =
           (REG_DATA && (changed_mode ?
                         (dut.state == 5'd1 || dut.state == 5'd2 ||
                          dut.state == 5'd5 || dut.state == 5'd6 ||
-                         dut.state == 5'd0) :
+                         (dut.state == 5'd0 && !dut.prepare_forward_q)) :
                         (gold.state == 5'd1 || gold.state == 5'd2 ||
-                         (gold.state == 5'd0 && !gold.prepare_forward_q)))) ? eng_vrf_other : data;
+                         (gold.state == 5'd0 && !gold.prepare_forward_q)))) ?
+          eng_vrf_other : data;
       always @(posedge i_clk) begin
         if (REG_DATA && seen && !i_rst && !$past(i_rst)) begin
           assume ({rw, wr} == $past((next_a || next_b) ? {next_rw, next_wr} : {rw, wr}));
@@ -664,7 +677,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             exclusive[k] <= 0;
             iter_out[k] <= 0;
             iter_ret[k] <= 0;
-          end else begin
+          end else if (!changed_mode) begin
             due[k] <= due[k] >> 1;
             if (remaining[k] != 0) remaining[k] <= remaining[k] - 1'b1;
             iter_ret[k] <= iter_out[k];
@@ -695,9 +708,9 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             end
           end
           if (seen) begin
-            if (changed_mode) begin
+            if (changed_cmp_mm) begin
               assert (dut.lane_returns[k] == due[k][0]);
-            end else begin
+            end else if (!changed_mode) begin
               assert (gold.lane_returns[k] == due[k][0]);
               if (gold.lane_returns[k])
                 assert ({gold.lane_results[k], gold.lane_exceptions[k]} ==
@@ -750,17 +763,23 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             cover (gold.o_we && !(&gold.o_wbe));
             cover (gold.o_idle && !i_valid);
           end else begin
-            if (dut.state == 15) begin  // STREAM
-              assert (dut.lane_ready_q == dut.lane_readies && dut.lane_readies == 2'b11);
-              assert (dut.lane_readies_next == 2'b11 && dut.order_ok_q);
+            if (changed_cmp_mm) begin
+              if (dut.state == 15) begin  // STREAM
+                assert (dut.lane_ready_q == dut.lane_readies && dut.lane_readies == 2'b11);
+                assert (dut.lane_readies_next == 2'b11 && dut.order_ok_q);
+              end
+              if (dut.stream_result) begin
+                assert (dut.cmp_q && dut.tag_count_q != 0 &&
+                        dut.tag_active_q[dut.tag_head_q] == dut.lane_returns);
+              end
+              cover (dut.cmp_q && dut.lane_launch == 2'b11);
+              cover (dut.mm_active_q && dut.lane_launch == 2'b11);
+              cover (dut.mm_active_q && dut.mm_cnt_q == 2'd3);
+            end else begin
+              cover (dut.ordered_launch && dut.dw == 2'd1);
+              cover (dut.ordered_valid && dut.dw == 2'd1);
+              cover (dut.o_we && dut.o_wbe[1:0] == 2'b11);
             end
-            if (dut.stream_result) begin
-              assert (dut.cmp_q && dut.tag_count_q != 0 &&
-                      dut.tag_active_q[dut.tag_head_q] == dut.lane_returns);
-            end
-            cover (dut.cmp_q && dut.lane_launch == 2'b11);
-            cover (dut.mm_active_q && dut.lane_launch == 2'b11);
-            cover (dut.mm_active_q && dut.mm_cnt_q == 2'd3);
           end
         end
       end

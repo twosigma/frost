@@ -57,6 +57,7 @@ endfunction
 // Active lane-control lockstep for both candidate lanes (u_lane and g_lane[1].u_lane).
 // Reuses the exact control/timing invariants verified in specialized_prove.
 wire lock_en = seen && !changed_mode;
+
 `define LANE_CTRL_LOCKSTEP(G_L, D_L, K_IDX) \
   always_comb \
     if (lock_en) begin \
@@ -420,6 +421,8 @@ always_comb begin
 
     // Ordered-sum valid pipelines, launch pin equality, and widening held-input
     // contract (discharging vec_ordered_sum_equiv for 2-cycle widening).
+    assert (gold.u_ordered_sum.g_format[1].u_add.valid_q == 3'd0 &&
+            dut.u_ordered_sum.g_format[1].u_add.valid_q == 3'd0);
     assert (gold.u_ordered_sum.widen_valid_q == dut.u_ordered_sum.widen_valid_q);
     assert (gold.u_ordered_sum.g_format[2].u_add.valid_q ==
             dut.u_ordered_sum.g_format[2].u_add.valid_q);
@@ -505,6 +508,8 @@ always_comb begin
       assert (active_fp_ok && !gold_sched_changed);
       assert (!(gold.insn_q[14:12] == 3'd1 && gold.insn_q[31:26] == 6'h13 &&
                 (gold.insn_q[19:15] == 5'd4 || gold.insn_q[19:15] == 5'd5)));
+      assert (!(gold.insn_q[14:12] == 3'd1 && gold.sew_q == 2'd1 &&
+                (gold.insn_q[31:26] == 6'h01 || gold.insn_q[31:26] == 6'h03)));
       assert (act_ae <= 3'd3 && act_de <= 3'd3);
       if (act_cvt) begin
         if (!act_int_src) assert (act_ae >= 3'd1);
@@ -889,7 +894,7 @@ always_comb begin
       assert (gold.lane_ready_q == gold.lane_readies);
       assert (dut.lane_ready_q == dut.lane_readies);
     end
-  end else if (seen && changed_mode) begin
+  end else if (seen && changed_cmp_mm) begin
     // Changed-schedule inductive caller contract: streamed two-lane FP
     // compares (vmfeq..vmfge) and pipelined two-lane vfredmin.vs/vfredmax.vs.
     assert (dst <= 5'd15 && !(dst inside {5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14}));
@@ -900,6 +905,7 @@ always_comb begin
             !dut.ordered_more_q && !dut.feedback_q && !dut.feedback_active_q &&
             dut.prefetch_age_q == 2'd0 &&
             dut.u_ordered_sum.widen_valid_q == 0 &&
+            dut.u_ordered_sum.g_format[1].u_add.valid_q == 0 &&
             dut.u_ordered_sum.g_format[2].u_add.valid_q == 0 &&
             dut.u_ordered_sum.g_format[3].u_add.valid_q == 0 &&
             dut.u_forward.valid_q[0] == 0 && dut.u_forward.valid_q[1] == 0);
@@ -1006,6 +1012,81 @@ always_comb begin
       end else begin
         assert (dut.u_contexts.valid_q == 2'b00);
       end
+    end
+  end else if (seen && changed_fp16sum) begin
+    // Full caller, ordered-sum, and REG_DATA=1 invariants for FP16 sum
+    // reductions (vfredosum.vs, vfredusum.vs) executing in vec_ordered_sum.
+    assert (dut.state <= 5'd13);
+    if (!REG_DATA) assert (dut.state != 5'd2 && dut.state != 5'd6);
+    assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q);
+    assert (!dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
+            !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q &&
+            dut.mm_flt_q == 4'd0 && !dut.mask_skip_q && !dut.stream_we_q &&
+            !dut.broadcast_pending_q && dut.tag_count_q == 6'd0 &&
+            dut.return_remaining_q == 5'd0 && dut.lane_launch == 2'b00);
+    assert (dut.idle_port_q == (dut.state == 5'd0) &&
+            dut.bc_port_q == (dut.state == 5'd16) &&
+            dut.pre_q == (dut.state == 5'd1) &&
+            dut.pre2_q == (dut.state == 5'd2) &&
+            dut.snap_q == (dut.state == 5'd3) &&
+            dut.extract_q == (dut.state == 5'd8) &&
+            !dut.issue_q);
+    assert (dut.serial_we_q == (dut.state == 5'd13 && dut.write_q));
+    assert (dut.feedback_q == dut.ordered_feedback &&
+            dut.feedback_active_q == (dut.ordered_feedback && dut.active_q));
+    assert (dut.u_ordered_sum.widen_valid_q == 2'd0 &&
+            dut.u_ordered_sum.g_format[2].u_add.valid_q == 4'd0 &&
+            dut.u_ordered_sum.g_format[3].u_add.valid_q == 5'd0 &&
+            $onehot0(
+        dut.u_ordered_sum.g_format[1].u_add.valid_q
+    ));
+    if (dut.u_ordered_sum.g_format[1].u_add.valid_q != 3'd0)
+      assert (dut.state == 5'd11 && dut.ordered_sum_q);
+    if (dut.ordered_launch)
+      assert (dut.u_ordered_sum.i_aw == 2'd1 && dut.u_ordered_sum.i_dw == 2'd1 &&
+              dut.u_ordered_sum.g_format[1].u_add.valid_q[1:0] == 2'b00);
+    assert (dut.u_forward.valid_q[0] == '0 && dut.u_forward.valid_q[1] == '0 &&
+            !dut.prefetch_window && !dut.prefetch_candidate &&
+            dut.prefetch_age_q == 2'd0 && !dut.fast_accept);
+    if (dut.state != 5'd11) assert (!dut.ordered_more_q);
+    if (dut.state == 5'd11 && dut.u_ordered_sum.g_format[1].u_add.valid_q[2:1] != 2'b00)
+      assert (dut.ordered_more_q == dut.ordered_more_d);
+    if (dut.query_valid_q)
+      assert (dut.query_overlap_q == vec_pkg::vector_fp_overlap(dut.prefetch_insn_q));
+    if (dut.o_idle)
+      assert (dut.o_ready && !dut.o_we && !dut.o_flags_valid &&
+              dut.o_wr_mask == 32'd0 && dut.o_rw_mask == 32'd0);
+    if (dut.state == 5'd0) begin
+      assert (dut.u_contexts.valid_q == 2'b00 &&
+              dut.u_contexts.head_q == dut.u_contexts.tail_q &&
+              !dut.o_we && dut.o_wr_mask == 32'd0 && dut.o_rw_mask == 32'd0);
+    end else begin
+      assert (!dut.stream_q && !dut.broadcast_q && dut.forward_sources_q == 3'd0);
+      assert (dut.u_contexts.valid_q == (2'b01 << dut.context_q) &&
+              !dut.u_contexts.finished_q[dut.context_q] &&
+              !dut.u_contexts.overlap_q[dut.context_q] &&
+              !dut.forwardable_q[dut.context_q] &&
+              dut.u_contexts.head_q == dut.context_q &&
+              dut.u_contexts.tail_q == !dut.context_q &&
+              dut.u_contexts.pending_q[dut.context_q] == 6'(dut.state == 5'd13 && dut.write_q));
+      if (REG_DATA && !i_rst)
+        assert (dut.u_contexts.conflict_q[dut.context_q] == ctx_conflicts(
+            rw, wr, dut.u_contexts.rw_q[dut.context_q], dut.u_contexts.wr_q[dut.context_q]
+        ));
+      assert (dut.insn_q[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(
+          dut.insn_q
+      ) && dut.insn_q[14:12] == 3'd1 && dut.sew_q == 2'd1 &&
+          (dut.insn_q[31:26] == 6'h01 || dut.insn_q[31:26] == 6'h03));
+      assert (dut.idx_done_q == (dut.idx_q >= dut.limit_q));
+      if (dut.state inside {5'd1, 5'd2, 5'd3}) assert (dut.idx_q == 16'd0 && !dut.first_snapshot_q);
+      if (dut.state >= 5'd5) assert (!dut.idx_done_q);
+      if (dut.state != 5'd1)
+        assert (dut.reduce_op && dut.ordered_sum_q && !dut.conversion && !dut.mask_dest &&
+                !dut.scalar_move && !dut.merge_op && !dut.slide_op && !dut.scalar_form &&
+                dut.aw == 2'd1 && dut.bw == 2'd1 && dut.dw == 2'd1 &&
+                dut.group_width == 2'd1);
+      if (dut.state >= 5'd4) assert (!dut.u_ordered_sum.widening);
+      if (dut.state == 5'd11) assert ($onehot(dut.u_ordered_sum.g_format[1].u_add.valid_q));
     end
   end
 end

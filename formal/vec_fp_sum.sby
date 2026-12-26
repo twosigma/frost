@@ -1,35 +1,51 @@
 [tasks]
-cover small
-prove small
-counts_prove full
-slots_prove full
-bounds_prove full
-order_prove full
-data_prove full
-ports_prove full
+cover small ordered anycover
+prove small ordered oprove
+counts_prove full ordered oprove
+slots_prove full ordered oprove
+bounds_prove full ordered oprove
+order_prove full ordered oprove
+data_prove full ordered oprove
+ports_prove full ordered oprove
+unordered_cover usmall unordered anycover
+unordered_prove usmall unordered uprove
+unordered_counts_prove ufull unordered uprove
+unordered_slots_prove ufull unordered uprove
+unordered_bounds_prove ufull unordered uprove
+unordered_order_prove ufull unordered uprove
+unordered_data_prove ufull unordered uprove
+unordered_ports_prove ufull unordered uprove
 
 [options]
-cover: mode cover
-cover: depth 24
-~cover: mode prove
-~cover: depth 3
+anycover: mode cover
+anycover: depth 24
+~anycover: mode prove
+oprove: depth 3
+uprove: depth 2
 timeout 1800
 
 [engines]
-cover: smtbmc boolector
+anycover: smtbmc boolector
 # Check the whole induction window in one query.
-~cover: smtbmc boolector -- --noincr -t 0:3:3
+oprove: smtbmc boolector -- --noincr -t 0:3:3
+uprove: smtbmc --nopresat boolector -- --noincr
 
 [script]
-small: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=4 vec_fp_sum.sv vec_fp_sum_formal.sv
-full: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=32 vec_fp_sum.sv vec_fp_sum_formal.sv
+small: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=4 -GUNORDERED=0 vec_f2f_widen.sv vec_fp_sum.sv vec_fp_sum_formal.sv
+full: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=32 -GUNORDERED=0 vec_f2f_widen.sv vec_fp_sum.sv vec_fp_sum_formal.sv
+usmall: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=4 -GUNORDERED=1 vec_f2f_widen.sv vec_fp_sum.sv vec_fp_sum_formal.sv
+ufull: read_slang --top vec_fp_sum_formal --single-unit -DSYNTHESIS -GDEPTH=32 -GUNORDERED=1 vec_f2f_widen.sv vec_fp_sum.sv vec_fp_sum_formal.sv
 hierarchy -top vec_fp_sum_formal
 script free_undefined.ys
 prep -top vec_fp_sum_formal -flatten
 small: select -assert-count 57 t:$check r:FLAVOR=assert %i
 full: select -assert-count 169 t:$check r:FLAVOR=assert %i
-select -assert-count 5 t:$check r:FLAVOR=assume %i
-select -assert-count 7 t:$check r:FLAVOR=cover %i
+ordered: select -assert-count 5 t:$check r:FLAVOR=assume %i
+ordered: select -assert-count 7 t:$check r:FLAVOR=cover %i
+usmall: select -assert-count 54 t:$check r:FLAVOR=assert %i
+ufull: select -assert-count 166 t:$check r:FLAVOR=assert %i
+unordered: select -assert-count 5 t:$check r:FLAVOR=assume %i
+unordered: select -assert-count 7 t:$check r:FLAVOR=cover %i
 # With the full queue each group is proved on its own. It assumes only groups
 # before it, which other tasks prove. The rest is left out.
 counts_prove: chformal -assert -remove c:s_* c:*.s_* c:b_* c:*.b_* c:o_* c:*.o_* c:d_* c:*.d_* c:p_* c:*.p_*
@@ -54,8 +70,31 @@ data_prove: select -assert-count 151 t:$check r:FLAVOR=assume %i
 ports_prove: chformal -assert2assume c:n_* c:*.n_* c:s_* c:*.s_* c:b_* c:*.b_* c:o_* c:*.o_* c:d_* c:*.d_*
 ports_prove: select -assert-count 17 t:$check r:FLAVOR=assert %i
 ports_prove: select -assert-count 157 t:$check r:FLAVOR=assume %i
+unordered_counts_prove: chformal -assert -remove c:s_* c:*.s_* c:b_* c:*.b_* c:o_* c:*.o_* c:d_* c:*.d_* c:p_* c:*.p_*
+unordered_counts_prove: select -assert-count 11 t:$check r:FLAVOR=assert %i
+unordered_counts_prove: select -assert-count 5 t:$check r:FLAVOR=assume %i
+unordered_slots_prove: chformal -assert -remove c:b_* c:*.b_* c:o_* c:*.o_* c:d_* c:*.d_* c:p_* c:*.p_*
+unordered_slots_prove: chformal -assert2assume c:n_* c:*.n_*
+unordered_slots_prove: select -assert-count 64 t:$check r:FLAVOR=assert %i
+unordered_slots_prove: select -assert-count 16 t:$check r:FLAVOR=assume %i
+unordered_bounds_prove: chformal -assert -remove c:s_* c:*.s_* c:o_* c:*.o_* c:d_* c:*.d_* c:p_* c:*.p_*
+unordered_bounds_prove: chformal -assert2assume c:n_* c:*.n_*
+unordered_bounds_prove: select -assert-count 64 t:$check r:FLAVOR=assert %i
+unordered_bounds_prove: select -assert-count 16 t:$check r:FLAVOR=assume %i
+unordered_order_prove: chformal -assert -remove c:d_* c:*.d_* c:p_* c:*.p_*
+unordered_order_prove: chformal -assert2assume c:n_* c:*.n_* c:s_* c:*.s_* c:b_* c:*.b_*
+unordered_order_prove: select -assert-count 7 t:$check r:FLAVOR=assert %i
+unordered_order_prove: select -assert-count 144 t:$check r:FLAVOR=assume %i
+unordered_data_prove: chformal -assert -remove c:p_* c:*.p_*
+unordered_data_prove: chformal -assert2assume c:n_* c:*.n_* c:s_* c:*.s_* c:b_* c:*.b_* c:o_* c:*.o_*
+unordered_data_prove: select -assert-count 9 t:$check r:FLAVOR=assert %i
+unordered_data_prove: select -assert-count 151 t:$check r:FLAVOR=assume %i
+unordered_ports_prove: chformal -assert2assume c:n_* c:*.n_* c:s_* c:*.s_* c:b_* c:*.b_* c:o_* c:*.o_* c:d_* c:*.d_*
+unordered_ports_prove: select -assert-count 11 t:$check r:FLAVOR=assert %i
+unordered_ports_prove: select -assert-count 160 t:$check r:FLAVOR=assume %i
 
 [files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f_widen.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_sum.sv
 vec_fp_sum_formal.sv
 free_undefined.ys

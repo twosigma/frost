@@ -384,7 +384,7 @@ module vec_fp_stream_formal #(
             dut.aw == dut.aw_d && dut.bw == dut.bw_d && dut.dw == dut.dw_d &&
             dut.group_width == (dut.aw_d > dut.dw_d ? dut.aw_d : dut.dw_d) &&
             (dut.state == 0 || dut.mask_skip_q == dut.mask_skip_d) &&
-            dut.ordered_sum_q == (dut.reduce_op_d && dut.dw_d >= 2 &&
+            dut.ordered_sum_q == (dut.reduce_op_d && dut.dw_d >= 1 &&
                                   (dut.f6 == 1 || dut.f6 == 3 || dut.f6 == 6'h31 ||
                                    dut.f6 == 6'h33));
         if (dut.mask_skip_q && (dut.state inside {5'd4, 5'd5, 5'd6, 5'd7, 5'd8, 5'd15})) begin

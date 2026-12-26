@@ -29,15 +29,17 @@
 //   ports 0..3 share symbolic read data only when prior-cycle i_raddr matched.
 // - u_fp_exec: discharged at its 11-output executor boundary for all
 //   unchanged-schedule FP operations (!fp_sched_changed, which excludes
-//   streamed vmfeq..vmfge compares and pipelined two-lane vfredmin/vfredmax
-//   whose schedules intentionally outpace frozen gold_vec_fp_exec) by
-//   caller{128,256,512}_r1_prove (exact matching VRF_REG_DATA=1,
+//   streamed vmfeq..vmfge compares, pipelined two-lane vfredmin/vfredmax, and
+//   FP16 vfredosum/vfredusum routed through the 3-stage FP16 adder in
+//   vec_ordered_sum whose schedules intentionally outpace frozen
+//   gold_vec_fp_exec) by caller{128,256,512}_r1_prove and
+//   caller128_fp16sum_r{0,1}_prove (exact matching VRF_REG_DATA=1,
 //   PREDECODED_OVERLAP=1, REGISTERED_HAZARD=1 configuration; SPLIT_ISSUE=0
 //   drives i_prepare=0, constant all-ones masks, predecoded i_overlap, and
 //   idle-gated single-context issue; caller*_r1_prove asserts o_raddr equality
 //   whenever !o_idle and drives independent i_rdata during PRE/PRE2/non-prepared
-//   IDLE, and separately verifies the full caller and REG_DATA=1 VRF-timing
-//   contract on fp_sched_changed).
+//   IDLE, and separately verifies the full caller, ordered-sum, and REG_DATA=1
+//   VRF-timing contracts on fp_sched_changed).
 // - u_int_exec: discharged at its 10-output executor boundary (STREAM_ISSUE=0)
 //   by int_exec{128,256,512}_prove (which discharges u_mask via
 //   vec_mask_bit_equiv_v{128,256,512}_prove and proves i_rdata is never
@@ -485,7 +487,9 @@ always_comb begin
       assert (gold.u_fp_exec.i_overlap == vec_pkg::vector_fp_overlap(gold.u_fp_exec.i_insn));
       assert (gold.u_fp_exec.i_insn[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(
           gold.u_fp_exec.i_insn
-      ) && !(gold.u_fp_exec.i_insn[14:12] == 3'd1 && gold.u_fp_exec.i_insn[31:26] == 6'h10));
+      ) && !(gold.u_fp_exec.i_insn[14:12] == 3'd1 && gold.u_fp_exec.i_insn[31:26] == 6'h10) &&
+          !(gold.u_fp_exec.i_insn[14:12] == 3'd1 && gold.u_fp_exec.i_sew == 2'd1 &&
+            (gold.u_fp_exec.i_insn[31:26] == 6'h01 || gold.u_fp_exec.i_insn[31:26] == 6'h03)));
     end
   end
 end

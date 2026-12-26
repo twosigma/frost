@@ -26,9 +26,10 @@ from cocotb.triggers import FallingEdge
 from .test_vec_fcvt import FRAC, fp_value
 from .test_vec_fp_exec import element
 
-FORMATS = ((32, 32), (16, 32), (64, 64), (32, 64))
+FORMATS = ((16, 16), (32, 32), (16, 32), (64, 64), (32, 64))
 # Exactly half of one destination ulp at 1.0, encoded in the source format.
 HALF_ULP = {
+    (16, 16): 0x1000,
     (32, 32): 0x33800000,
     (16, 32): 1,
     (64, 64): 0x3CA0000000000000,
@@ -90,7 +91,7 @@ async def ordered_reductions(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
             assert not int(dut.o_valid.value), key
             native = aw == dw
-            latency = (3 if dw == 32 else 4) + (0 if native else 2)
+            latency = (2 if dw == 16 else 3 if dw == 32 else 4) + (0 if native else 2)
             actual_acc = expected_acc = seed
             actual_flags = expected_flags = 0
             for index, a in enumerate(values):
@@ -147,7 +148,58 @@ async def ordered_reductions(dut: Any) -> None:
         # A tiny positive addend at the largest destination value can
         # overflow even a widening sum when rounding toward +infinity.
         assert seen[aw, dw, rm] == (0b10101 if aw == dw or rm == 3 else 0b10001)
-    assert accepted == checked == 5 * 4 * (10 * 4 + 32 * 8)
+    assert accepted == checked == 5 * len(FORMATS) * (10 * 4 + 32 * 8)
     dut._log.info(
         "accepted=%d checked=%d sticky NV+NX groups=%d", accepted, checked, len(sticky)
     )
+
+
+@cocotb.test()
+async def pipelined_same_width_adds(dut: Any) -> None:
+    """Back-to-back 1 op/cycle same-width launches across FP16, FP32 and FP64."""
+    rng = random.Random(0x51A9)
+    Clock(dut.i_clk, 2, unit="ns").start()
+    dut.i_rst.value = 1
+    dut.i_valid.value = 0
+    dut.i_aw.value = 1
+    dut.i_dw.value = 1
+    dut.i_rm.value = 0
+    dut.i_a.value = 0
+    dut.i_acc.value = 0
+    for _ in range(3):
+        await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    checked = 0
+    for width, enc, latency in ((16, 1, 3), (32, 2, 4), (64, 3, 5)):
+        dut.i_aw.value = enc
+        dut.i_dw.value = enc
+        await FallingEdge(dut.i_clk)
+        pending: dict[int, tuple[int, int, str]] = {}
+        stream = [
+            (fp_value(rng, width), fp_value(rng, width), k % 5) for k in range(256)
+        ]
+        for cyc in range(len(stream) + latency + 4):
+            reset = cyc == 120
+            valid = not reset and cyc < len(stream) and (cyc % 19 != 18)
+            dut.i_rst.value = int(reset)
+            dut.i_valid.value = int(valid)
+            if reset:
+                pending.clear()
+            if valid:
+                a, acc, rm = stream[cyc]
+                dut.i_a.value = a
+                dut.i_acc.value = acc
+                dut.i_rm.value = rm
+                res, fl = element("redosum", width, a, acc, 0, rm)
+                pending[cyc + latency] = (res, fl, f"FP{width} c={cyc} rm={rm}")
+            await FallingEdge(dut.i_clk)
+            want = cyc + 1 in pending
+            assert int(dut.o_valid.value) == int(want), (width, cyc)
+            if want:
+                res, fl, ctx = pending.pop(cyc + 1)
+                got = (int(dut.o_result.value), int(dut.o_flags.value))
+                assert got == (res, fl), f"{ctx}: got {got} expected {(res, fl)}"
+                checked += 1
+        assert not pending
+    assert checked > 700
+    dut._log.info("pipelined same-width FP16/32/64 checks=%d", checked)

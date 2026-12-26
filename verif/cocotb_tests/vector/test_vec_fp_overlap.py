@@ -28,7 +28,13 @@ from cocotb.triggers import FallingEdge, RisingEdge, Timer
 from ..fp_boundaries import Format, boundary_rng
 from .test_vec_engine import Model, start_clock_in_reset
 from .test_vec_fcvt import fp_value
-from .test_vec_fp_exec import SPECS, execute, geometry, has_sum_unit
+from .test_vec_fp_exec import (
+    SPECS,
+    UnorderedSumOracle,
+    execute,
+    geometry,
+    has_sum_unit,
+)
 
 
 def vector_fp_stream(bits: int) -> bool:
@@ -228,6 +234,8 @@ class OverlapBench:
         self.observations: list[dict[str, int]] = []
         self.last = Instruction("add").encoded(self.vlen)[0]
         self.registered_head: Instruction | None = None
+        self.pending_usums: deque[UnorderedSumOracle] = deque()
+        self.active_usum: UnorderedSumOracle | None = None
 
     def score_write(self, addr: int, enable: int, data: int) -> None:
         """Match in-order arithmetic, allowing a disjoint broadcast to pass.
@@ -260,7 +268,9 @@ class OverlapBench:
         self.visible[reg] = (self.visible[reg] & ~mask) | (value & mask)
         if producer.op.name == "mv_v_f":
             assert int(self.dut.broadcast_context_q.value) == producer.owner
-        elif producer.op.detached():
+        elif producer.op.detached() or (
+            self.sum_unit and producer.op.name.endswith("sum")
+        ):
             assert int(self.dut.serial_context.value) == producer.owner
         elif "red" not in producer.op.name:
             assert int(self.dut.stream_context_q.value) == producer.owner
@@ -339,10 +349,37 @@ class OverlapBench:
         if reset:
             self.expected.clear()
             self.producers.clear()
+            self.pending_usums.clear()
+            self.active_usum = None
             self.allocate = 0
             self.first_forward_cycle = None
             self.registered_head = None
         else:
+            if self.sum_unit:
+                if int(dut.sum_open.value) and int(dut.f6.value) in (0x01, 0x31):
+                    assert self.active_usum is None and self.pending_usums
+                    self.active_usum = self.pending_usums.popleft()
+                if int(dut.ordered_launch.value) and int(
+                    dut.g_sum.u_sum.unordered_q.value
+                ):
+                    assert self.active_usum is not None
+                    self.active_usum.launch(
+                        int(dut.u_ordered_sum.i_a.value),
+                        int(dut.u_ordered_sum.i_acc.value),
+                    )
+                if int(dut.sum_take.value) and int(dut.g_sum.u_sum.unordered_q.value):
+                    assert self.active_usum is not None
+                    oracle = self.active_usum
+                    self.active_usum = None
+                    u_val, u_flags = oracle.finish()
+                    self.model.set_elem(oracle.vd, 0, oracle.dw, u_val)
+                    for idx, prod in enumerate(self.producers):
+                        if prod.owner == oracle.owner and prod.writes:
+                            reg, be, _ = prod.writes[0]
+                            prod.writes[0] = (reg, be, self.model.regs[reg])
+                            _, op_exp = self.expected[idx]
+                            self.expected[idx] = (u_flags, op_exp)
+                            break
             if not self.producers:
                 self.visible = self.model.regs.copy()
             if we:
@@ -369,6 +406,28 @@ class OverlapBench:
             self.overlapped += int(not int(dut.o_idle.value))
             self.accepted_cycles.append(self.cycle)
             mask_before = self.model.regs[0]
+            if (
+                self.sum_unit
+                and insn.name in {"redusum", "wredusum"}
+                and insn.vl > insn.start
+            ):
+                aw_u, dw_u, _, _ = geometry(insn.name, insn.sew)
+                active_u = [
+                    self.model.elem(insn.vs2, i, aw_u)
+                    for i in range(insn.start, insn.vl)
+                    if insn.vm or (mask_before >> i) & 1
+                ]
+                self.pending_usums.append(
+                    UnorderedSumOracle(
+                        self.model.elem(insn.vs1, 0, dw_u),
+                        active_u,
+                        aw_u,
+                        dw_u,
+                        insn.rm,
+                        vd=insn.vd,
+                        owner=self.allocate,
+                    )
+                )
             flags = execute(
                 self.model,
                 insn.name,
