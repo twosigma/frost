@@ -1,0 +1,5 @@
+{
+  "local-fp-forward-fresh-tag": {
+    "description": "One passing invocation of the fresh-tag mutation in the project image (a02697a10cea). Wall seconds include pytest and exclude container startup. Peak bytes are the container memory high-water mark. The scheduler keeps the larger historical memory peak."
+  }
+}
