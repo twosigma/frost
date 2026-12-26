@@ -248,8 +248,8 @@ module fp16_fma_fold_equiv_formal #(
   endfunction
 
   if (KIND == 0) begin : g_half
-    // The lane holds an FP16 operation for eight cycles and then launches it
-    // here, so both sides answer fifteen cycles after the start.
+    // Only this comparison delays the shared pipeline's launch by eight
+    // cycles to align its seven stages with the reference's fifteen.
     localparam int Launch = 8;
     localparam int Due = Launch + Depth;
     logic valid, neg_prod, neg_add, gold_live, live;
