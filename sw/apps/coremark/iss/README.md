@@ -75,13 +75,11 @@ Regenerate the five committed profiles with `generate_profile.py` whenever
 the compiler or training flags change. Its `EXTENSIONS` value matches the
 Makefile's `FROST_MARCH_EXTENSIONS` with compressed instructions disabled.
 After changing either ISA string, update the other and run the script.
-Arguments after `--` replace the script's default tuning flags, the
-Makefile's `COREMARK_BASE_TUNE` and `COREMARK_CPU_TUNE`
-(`-mtune=sifive-7-series`).
-The PGO build, which is the default ([CoreMark README](../README.md)),
-uses `COREMARK_PGO_CPU_TUNE` (`-mtune=generic-ooo`). Commit `a6b1bd595`
-records matching training counts and benchmark images for both tunes on the
-previous GCC release.
+Arguments after `--` replace the training flags. The committed profiles
+use `COREMARK_BASE_TUNE` and `-mtune=sifive-7-series` for training.
+The [two tuned benchmark builds](../README.md) use the same
+`COREMARK_BASE_TUNE` with `-mtune=generic-ooo`. Only the default
+build reads the profiles.
 
 These details of the training build are easy to get wrong:
 
