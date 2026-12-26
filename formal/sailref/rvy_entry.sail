@@ -16,7 +16,7 @@
 // the sail-riscv model with RVY. Do not edit; edit the template or the
 // script and run `extract_clauses.py generate`. `extract_clauses.py check`
 // fails if this file is not what the model at the commit below gives.
-// rvy-model-commit: 419db92af22416ddfad0c13ccf9d951ffdb1d2f7
+// rvy-model-commit: 27083b38e7142e9f1702196df6e256b08729219d
 // rvy-model-file: model/cheri/cheri_insts.sail sha256 057072d8e5fa64f59705d532ee37eef84920f31839cc025c89aab7becdb26b2a
 // rvy-template: rvy_entry.sail.in sha256 4232376d01e649232dbd06fc9679db3578a440fc37b0de48be9db802b81abb99
 // rvy-clauses: YBASER YTOPR YLENR YPERMR YTAGR YTYPER YHIR YEQ YSS YAMASK YPERMC YHIW YBNDSW YBNDSWI YBNDSRW YBLD YSEALE YUNSEALS YMODER YMODEW YADD YADDRW

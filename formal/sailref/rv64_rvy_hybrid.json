@@ -430,7 +430,8 @@
     },
     "Y": {
       "supported": true,
-      "mutable_misa": false
+      "mutable_misa": false,
+      "invalidate_ddc_with_invalid_addr": false
     },
     "Zyhybrid": {
       "supported": true
