@@ -29,6 +29,8 @@ from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
 )
 from cocotb_tests.tomasulo.fu_shims.int_muldiv_shim_interface import (
     carryless_latency,
+    mul_low_latency,
+    word_multiply_latency,
 )
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
     AllocationRequest,
@@ -165,7 +167,10 @@ async def test_consumer_issues_on_the_granted_product(dut: Any) -> None:
 async def test_integer_multiplies_wake_early_and_mul_rs_waits(dut: Any) -> None:
     """Integer multiplies wake INT_RS early, while MUL_RS consumers wait."""
     iface = await split_setup(dut)
-    for name, early_latency in (("MULW", 4), ("MUL", 7)):
+    for name, early_latency in (
+        ("MULW", word_multiply_latency() + 1),
+        ("MUL", mul_low_latency() + 1),
+    ):
         await iface.reset_dut()
         program = {"p": Op(name, A, B), "x": Op("XOR", "p", 0x33)}
         issues, results, _ = await run_program(iface, dut, program, {})
@@ -183,7 +188,11 @@ async def test_integer_multiplies_wake_early_and_mul_rs_waits(dut: Any) -> None:
 async def test_occupied_lanes_refuse_the_product(dut: Any) -> None:
     """An idle lane 1 accepts early wakeup while lane 0 is busy; two busy lanes refuse it."""
     iface = await split_setup(dut)
-    for name, grant_lat in (("CLMULR", GRANT), ("MULW", 3), ("MUL", 6)):
+    for name, grant_lat in (
+        ("CLMULR", GRANT),
+        ("MULW", word_multiply_latency()),
+        ("MUL", mul_low_latency()),
+    ):
         early_lat, reg_lat = grant_lat + 1, grant_lat + 2
         for when in range(-1, grant_lat + 2):
             await iface.reset_dut()
@@ -222,7 +231,7 @@ async def test_second_product_in_a_row_wakes_on_idle_lane1(dut: Any) -> None:
     iface = await split_setup(dut)
     for op1, op2, grant_lat in (
         ("CLMUL", "CLMULH", GRANT),
-        ("MULW", "MULW", 3),
+        ("MULW", "MULW", word_multiply_latency()),
     ):
         early_lat, reg_lat = grant_lat + 1, grant_lat + 2
         await iface.reset_dut()
@@ -774,7 +783,11 @@ async def test_random_programs_match_the_reference(dut: Any) -> None:
     rng = random.Random(0xC1_0B5)
     early_cl = 0
     early_int_mul = 0
-    mul_early_gap = {**dict.fromkeys(CARRYLESS, EARLY), "MULW": 4, "MUL": 7}
+    mul_early_gap = {
+        **dict.fromkeys(CARRYLESS, EARLY),
+        "MULW": word_multiply_latency() + 1,
+        "MUL": mul_low_latency() + 1,
+    }
     names = ("ADD", "XOR", "SRL", "SLL", "MULW", "MUL", *CARRYLESS, *CARRYLESS)
     for _ in range(60):
         await iface.reset_dut()

@@ -30,6 +30,8 @@
  *   S0:         register low operands and correction terms sb*lo_a, sa*lo_b.
  *   tiled core: multiply 27x35 tiles and reduce through registered pairwise
  *               sums. Sum correction terms on entry and delay alongside it.
+ *               o_product_low_early taps the registered low XLEN bits here,
+ *               one cycle ahead of S_final alongside o_completing_next_cycle.
  *   S_final:    register the product with the upper-half correction applied.
  *
  * Latency is 1 + dsp_tiled_stages(XLEN, XLEN, 27, 35) + 1 cycles and must match
@@ -50,6 +52,7 @@ module multiplier #(
     input logic signed [XLEN:0] i_operand_b,  // (XLEN+1)-bit signed input
     input logic i_valid_input,  // Start multiplication (1 cycle pulse)
     output logic [2*XLEN-1:0] o_product_result,  // 2*XLEN product (registered)
+    output logic [XLEN-1:0] o_product_low_early,  // Low XLEN product (1 cycle early)
     output logic o_valid_output,  // Result ready (MulPipeDepth cycles after input)
     output logic o_completing_next_cycle  // 1 cycle before o_valid_output
 );
@@ -124,6 +127,7 @@ module multiplier #(
   end
 
   assign o_product_result        = prod_final_reg;
+  assign o_product_low_early     = uprod[XLEN-1:0];
   assign o_valid_output          = vld_final_reg;
   assign o_completing_next_cycle = uprod_valid;
 

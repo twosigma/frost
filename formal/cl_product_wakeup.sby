@@ -56,7 +56,7 @@ cl2: select -assert-count 1 t:*cl_multiplier*TWO_STAGE=1*1
 delete t:commit_bus_pipeline t:dispatch_rs_router t:coherent_atomic_select t:lq_coherence_port t:sc_pending_unit
 delete t:reorder_buffer t:register_alias_table t:reservation_station t:int_alu_shim
 delete t:load_queue t:store_queue t:sq_early_addr_pipeline t:dmmu t:sdp_dist_ram t:fp_shim t:tomasulo_perf_counters
-delete t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier t:$paramod*cl_multiplier* t:divider
+delete t:multiplier t:dsp_tiled_multiplier_unsigned t:mul_low_half t:cl_multiplier t:$paramod*cl_multiplier* t:divider
 flatten
 setundef -undriven -anyseq
 prep -top tomasulo_wrapper

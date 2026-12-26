@@ -38,6 +38,7 @@ from cocotb_tests.directed import CheckedBins, integer_edges
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
     unpack_cdb_broadcast,
 )
+from cocotb_tests.tomasulo.fu_shims.int_muldiv_shim_interface import mul_low_latency
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
     AllocationRequest,
     BranchUpdate,
@@ -800,13 +801,14 @@ async def test_live_integer_wake_at_fp_guard_reopen(dut: Any, late: int) -> None
             use_imm=True,
         )
 
-    # MUL issues eight edges before the reopening edge. Its six-stage result
-    # reaches the registered CDB one edge before it, putting ADD on a live lane
-    # on the reopening edge with XOR waiting.
+    # MUL issues mul_low_latency() + 2 edges before the reopening edge. Its
+    # result reaches the registered CDB one edge before it, putting ADD on a
+    # live lane on the reopening edge with XOR waiting.
+    mul_dispatch = reopen - (mul_low_latency() + 3)
     chain = {
-        reopen - 9: (RS_MUL, mul, "MUL", None, 3),
-        reopen - 8: (RS_INT, producer, "ADD", mul, 7),
-        reopen - 7: (RS_INT, consumer, "XOR", producer, 0x55),
+        mul_dispatch: (RS_MUL, mul, "MUL", None, 3),
+        mul_dispatch + 1: (RS_INT, producer, "ADD", mul, 7),
+        mul_dispatch + 2: (RS_INT, consumer, "XOR", producer, 0x55),
     }
 
     def enter_chain(edge: int) -> None:

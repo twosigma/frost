@@ -2143,9 +2143,9 @@ adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXE
 selects another path, relative to `tests/` or absolute. ROB allocation maps issue
 tags to program addresses, since arithmetic issue packets omit their PCs. The
 bench checks the program's completion PC and fails on its failure PC or timeout.
-The integer chains check eight-cycle MUL dependent issue, and MULW dependent
-issue two cycles after the word multiplier's latency: five cycles, or four with
-`MULW_TWO_STAGE=1`.
+The integer chains check dependent issue two cycles after each multiply's
+latency: seven cycles for 64-bit `MUL` (eight with `MUL_LOW_EARLY=0`) and four
+cycles for `MULW` (five with `MULW_TWO_STAGE=0`).
 Each selected instruction's unit, adapter and CDB results are checked against
 the integer or exact double-precision vector, including flags and exceptions.
 The `exec_latency_short` variant selects zero, infinity, NaN and cancellation

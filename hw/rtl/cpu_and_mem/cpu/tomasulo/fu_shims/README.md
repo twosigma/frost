@@ -11,20 +11,20 @@ depends on how many operations its unit can have in flight.
 | Shim | RS | Units | Unit latency (cycles) | In flight |
 |------|----|-------|-----------------------|-----------|
 | `int_alu_shim` (two copies) | INT_RS | ALU | 0 (combinational) | n/a |
-| `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-4 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 6, MULW 3 (2 with `MULW_TWO_STAGE=1`), CLMUL/CLMULH/CLMULR 2 (3 with `CL_TWO_STAGE=0`), DIV/REM 2 to 35, word DIV/REM 2 to 19, `vset*` 1 | Up to 4 multiplies, 1 divide or `vset*` |
+| `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-4 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 5 (6 with `MUL_LOW_EARLY=0`), MULH/MULHSU/MULHU 6, MULW 2 (3 with `MULW_TWO_STAGE=0`), CLMUL/CLMULH/CLMULR 2 (3 with `CL_TWO_STAGE=0`), DIV/REM 2 to 35, word DIV/REM 2 to 19, `vset*` 1 | Up to 4 multiplies, 1 divide or `vset*` |
 | `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), `fp_div_unit` (FDIV, FSQRT) and `fp_engine` (the rest) | 7 pipelined; 9 / 12 / 19 for FDIV.H/S/D and 11 / 18 / 32 for FSQRT.H/S/D (5 for power-of-2 divisors or exact power-of-4 roots, 7+ for registered zero-remainder exits); 2 cycles for fast operations, otherwise operand-dependent on the slim engine (see below) | Up to 16 across the pipeline and result FIFO, plus one on the engine or divider |
 
 The wrapper sets `int_muldiv_shim.DIRECT_MUL=1`. Each multiply result reaches
 the adapter in the cycle its arithmetic unit produces it. The registered CDB
-and consumer issue stage add two cycles: dependent MUL issues are eight cycles
-apart, dependent MULW operations five and dependent carry-less operations four.
-An INT_RS consumer of a carry-less product can issue three cycles after it: the
-shim marks such a completion (`o_mul_is_cl`) and names the next completion's
-tag a cycle ahead (`o_mul_next_tag`), which the wrapper uses for its
+and consumer issue stage add two cycles: dependent MUL issues are seven cycles
+apart (eight with `MUL_LOW_EARLY=0`), dependent MULH/MULHSU/MULHU issues eight,
+dependent MULW operations four (five with `MULW_TWO_STAGE=0`), and dependent
+carry-less operations four. An INT_RS consumer of a carry-less product can
+issue three cycles after it: the shim marks such a completion (`o_mul_is_cl`)
+and names the next completion's tag a cycle ahead (`o_mul_next_tag`), which the
+wrapper uses for its
 [early product wakeup](../tomasulo_wrapper/README.md#early-carry-less-products).
 With `CL_TWO_STAGE=0` both carry-less distances are one cycle longer.
-With `MULW_TWO_STAGE=1` a dependent operation can issue four cycles after a
-MULW.
 The standalone default, `DIRECT_MUL=0`, stores results in a four-entry FIFO,
 which adds at least one cycle and supports downstream back-pressure.
 
@@ -68,26 +68,31 @@ hint must equal the amount the ALU would have selected.
 
 One MUL_RS issue port drives the multipliers and the divider. The full-width
 multiplier accepts one operation per cycle and takes `riscv_pkg::MulPipeDepth`
-cycles (6 at XLEN=64). A dedicated 32-bit unit computes MULW in 3 cycles;
-its first stage registers the operands (`INPUT_REGISTER`). With
-`MULW_TWO_STAGE=1` it is `mul_low_half`, which takes 2 cycles: it registers
-three 16x16 products of the station's operands in the issue cycle, then their
-sum. The fourth product starts at bit 32 and is not needed. The parameter
-defaults to 0 and has no effect with `SHORT_WORD_OPS=0`. The carry-less
-multiplier computes CLMUL, CLMULH, and CLMULR in 2 cycles. It reduces groups of
-eight multiplier bits in the issue cycle and combines those partial products in
-the next. Operand and result reversal select the high or reversed result
-through the same low-product datapath. `CL_TWO_STAGE=0` registers the operands
-first, for 3 cycles. The parameter defaults to `riscv_pkg::ClMulTwoStage`,
-which is 1.
+cycles (6 at XLEN=64). With `MUL_LOW_EARLY=1` (the default), 64-bit `MUL` taps
+`u_multiplier.o_product_low_early` (the tiled core's registered low XLEN bits)
+one cycle before `S_final`, completing in 5 cycles. A dedicated 32-bit unit
+computes MULW in 2 cycles with `MULW_TWO_STAGE=1` (the default) via
+`mul_low_half`, which registers three 16x16 products of the station's operands
+in the issue cycle, then their sum. The fourth product starts at bit 32 and is
+not needed. With `MULW_TWO_STAGE=0`, MULW uses a 3-cycle unsigned tiled core
+whose first stage registers the operands (`INPUT_REGISTER`). `MULW_TWO_STAGE`
+has no effect with `SHORT_WORD_OPS=0`. The carry-less multiplier computes
+CLMUL, CLMULH, and CLMULR in 2 cycles. It reduces groups of eight multiplier
+bits in the issue cycle and combines those partial products in the next.
+Operand and result reversal select the high or reversed result through the same
+low-product datapath. `CL_TWO_STAGE=0` registers the operands first, for 3
+cycles. The parameter defaults to `riscv_pkg::ClMulTwoStage`, which is 1.
 
 The multiply path has one tag tracker, a shift register as deep as the
 full-width unit. MULW and carry-less operations enter the tracker partway
-down to align their data with the shared tail. If a live operation is about
-to enter that stage, the short operation waits.
-Full-width operations enter the head. A 3-cycle operation therefore waits when
-a full-width multiply issued three cycles before it. A 2-cycle operation enters
-one stage further down and waits when a full-width multiply issued four cycles
+down to align their data with the shared tail, and with `MUL_LOW_EARLY=1`
+64-bit `MUL` enters at stage 1. If a live operation is about to enter the
+target stage, the shorter operation waits.
+Six-stage operations enter the head (stage 0), so a 5-stage `MUL` waits when a
+6-stage multiply issued one cycle before it. A 3-cycle operation waits when a
+6-stage multiply issued three cycles before it or a 5-stage `MUL` two cycles
+before it. A 2-cycle operation enters one stage further down and waits when a
+6-stage multiply issued four cycles before it, a 5-stage `MUL` three cycles
 before it, or a 3-cycle short multiply of the other kind one cycle before it.
 MULW and carry-less multiplies that both take 2 cycles never wait for each
 other. This busy term depends on the opcode; the RS presents its registered
@@ -305,15 +310,17 @@ pipelines under arbitrary flushes and back-pressure. It also checks carry-less
 tracker tags and FIFO input data, credit bounds, and divide cancellation.
 The direct-mode tasks check each source's complete surviving issue history,
 output tags and result selection. The `*_cl2` tasks repeat the buffered and
-direct checks with `CL_TWO_STAGE=1`, and the `*_mulw2` tasks with
-`MULW_TWO_STAGE=1`; in both, carry-less and MULW operations enter the tracker at
-different stages. The `*_mulw2_cl2` tasks set both, so they enter at the same
-stage. The base tasks clear `CL_TWO_STAGE`. `mul_low_half` proves the two-stage
-MULW product for every operand pair.
+direct checks with `CL_TWO_STAGE=1`, `MULW_TWO_STAGE=0`, and `MUL_LOW_EARLY=0`.
+The `*_mulw2` tasks run with `MULW_TWO_STAGE=1`, `CL_TWO_STAGE=0`, and
+`MUL_LOW_EARLY=1`, and the `*_mulw2_cl2` tasks set all three (`MULW_TWO_STAGE=1`,
+`CL_TWO_STAGE=1`, `MUL_LOW_EARLY=1`), matching the core defaults and covering
+the 6-stage-to-5-stage `MUL` collision guard. The base tasks clear all three
+switches. `mul_low_half` proves the two-stage MULW product for every operand
+pair.
 `int_muldiv_shim_direct` checks exact result cycles, mixed operations, flushes,
-and tag reuse against integer models. The benches take MULW's latency from the
-shim's default and the carry-less latency from `riscv_pkg::ClMulTwoStage`, so
-they also check the shim with either set.
+and tag reuse against integer models. The benches take MUL and MULW latencies
+from the shim's defaults and the carry-less latency from
+`riscv_pkg::ClMulTwoStage`, so they check either setting.
 `int_muldiv_shim_direct_full_width` exercises direct delivery with the
 full-width MULW fallback. `mul_adapter_grant` proves the integrated acceptance
 and same-cycle flush contract with the arbiter.

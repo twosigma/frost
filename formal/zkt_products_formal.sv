@@ -38,6 +38,7 @@ module zkt_products_formal #(
         .i_operand_a(a[c]),
         .i_operand_b(b[c]),
         .o_product_result(),
+        .o_product_low_early(),
         .o_valid_output(full_valid[c]),
         .o_completing_next_cycle(full_next[c])
     );

@@ -547,7 +547,9 @@ def run_case(case: SlangCase, yosys: str = "yosys") -> SlangResult:
             )
             options += ["-C", str(path)]
         for module in case.abstracts:
-            sources = list((ROOT / "hw/rtl").rglob(module + ".sv"))
+            # The word multiplier shares its source file with the full multiplier.
+            filename = "multiplier.sv" if module == "mul_low_half" else module + ".sv"
+            sources = list((ROOT / "hw/rtl").rglob(filename))
             if len(sources) != 1:
                 raise ValueError(
                     f"{case.name}: cannot resolve abstracted module {module}"
