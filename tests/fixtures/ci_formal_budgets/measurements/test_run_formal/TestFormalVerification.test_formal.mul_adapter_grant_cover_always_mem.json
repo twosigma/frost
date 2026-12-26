@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[mul_adapter_grant_cover_always_mem]": {
-    "seconds": 2.211,
-    "source": "ci-51040281951",
+    "seconds": 4.901,
+    "source": "local-scalar-regression-elapsed",
     "memory_peak_bytes": 1945166644,
     "memory_source": "ci-50661477473",
     "observations": [

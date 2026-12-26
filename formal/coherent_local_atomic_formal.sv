@@ -208,6 +208,7 @@ module coherent_local_completion_formal (
       .o_held_value       (),
       .i_grant            (o_cdb_grant[3]),
       .o_result_pending   (mem_adapter_result_pending),
+      .o_result_full      (),
       .i_flush            (speculative_flush_all),
       .i_flush_en         (speculative_flush_en),
       .i_flush_tag        (i_flush_tag),

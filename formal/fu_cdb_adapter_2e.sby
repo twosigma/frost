@@ -1,0 +1,47 @@
+[tasks]
+prove
+bmc
+cover
+prove_precomputed
+bmc_precomputed
+cover_precomputed
+
+[options]
+prove: mode prove
+prove: depth 3
+bmc: mode bmc
+bmc: depth 12
+cover: mode cover
+cover: depth 12
+prove_precomputed: mode prove
+prove_precomputed: depth 3
+bmc_precomputed: mode bmc
+bmc_precomputed: depth 12
+cover_precomputed: mode cover
+cover_precomputed: depth 12
+
+[engines]
+smtbmc boolector
+
+[script]
+read -formal -sv riscv_pkg.sv
+read -formal -sv fu_cdb_adapter.sv
+chparam -set DEPTH 2 fu_cdb_adapter
+prove_precomputed: chparam -set INPUT_YOUNGER_PRECOMPUTED 1 fu_cdb_adapter
+bmc_precomputed: chparam -set INPUT_YOUNGER_PRECOMPUTED 1 fu_cdb_adapter
+cover_precomputed: chparam -set INPUT_YOUNGER_PRECOMPUTED 1 fu_cdb_adapter
+hierarchy -top fu_cdb_adapter
+script free_undefined.ys
+prep -top fu_cdb_adapter
+prove: select -assert-count 20 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 20 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 20 t:$check r:FLAVOR=assert %i
+prove_precomputed: select -assert-count 21 t:$check r:FLAVOR=assert %i
+bmc_precomputed: select -assert-count 21 t:$check r:FLAVOR=assert %i
+cover_precomputed: select -assert-count 21 t:$check r:FLAVOR=assert %i
+select -assert-count 15 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv
+free_undefined.ys

@@ -182,7 +182,7 @@ def test_stage_admission_matches_wrapper() -> None:
         "int_rs_issue_writes_cdb_hint_2": "wr1",
         "int_rs_issue_is_jalr": "is_jalr0",
         "alu_adapter_result_pending": "pending0",
-        "alu2_adapter_result_pending": "pending1",
+        "alu2_adapter_full": "full1",
         "int_rs_port0_admit_ready": "port0_admit_ready",
         "int_rs_issue_w": "issue_w",
     }
@@ -199,7 +199,7 @@ def test_stage_admission_matches_wrapper() -> None:
         "alu_shim": "alu_shim_out",
         "alu2_shim": "alu2_shim_out",
     }
-    for signal in ("pending0", "pending1", "v0", "v1", "wr0", "wr1", "is_jalr0"):
+    for signal in ("pending0", "full1", "v0", "v1", "wr0", "wr1", "is_jalr0"):
         comb_names[f"i_{signal}"] = signal
 
     def equations(source: str, names: dict[str, str]) -> dict[str, str]:

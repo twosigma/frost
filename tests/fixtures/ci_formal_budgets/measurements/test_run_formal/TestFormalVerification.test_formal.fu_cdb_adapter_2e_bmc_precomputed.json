@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fu_cdb_adapter_2e_bmc_precomputed]": {
+    "seconds": 23.997,
+    "source": "local-alu2-cdb-adapter-2e",
+    "memory_peak_bytes": 263241728,
+    "memory_source": "local-alu2-cdb-adapter-2e"
+  }
+}

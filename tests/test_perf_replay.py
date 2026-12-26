@@ -271,7 +271,7 @@ def test_only_ordinary_alu_writer_can_borrow_an_idle_adapter(jalr: bool) -> None
         1, "branch" if jalr else "alu", 4, instruction=0x67 if jalr else 0x13
     )
     writer = model.RobEntry(op, 0)
-    pipe.alu_pending[0] = held
+    pipe.alu_pending[0].append(held)
     pipe.alu_stage[0] = writer
     pipe._drain_cdb()
     assert pipe.alu_ready[0] != jalr
@@ -416,7 +416,7 @@ def test_alu_forwarding_lasts_only_while_staged(port: int) -> None:
         ]
     )
     pipe._drain_cdb()
-    assert pipe.alu_pending[port] is producer
+    assert pipe.alu_pending[port][0] is producer
     assert all(pipe._deps_ready(c) for c in consumers)
     pipe.loop.cycle += 1
     pipe.loop.run_ready()
@@ -722,7 +722,9 @@ def test_stages_refill_behind_held_results() -> None:
     pipe = model.FrostPipeline(model.ModelConfig(), [], scalar_replay=True)
     held = model.RobEntry(model.MicroOp(0, "alu", 0), 0)
     other = model.RobEntry(model.MicroOp(1, "alu", 4), 0)
-    pipe.alu_pending = [held, other]
+    back = model.RobEntry(model.MicroOp(4, "alu", 16), 0)
+    pipe.alu_pending[0].append(held)
+    pipe.alu_pending[1].extend([other, back])
     pipe._advance_integer_ports()
     assert pipe.alu_ready == (True, True)
     branch = model.RobEntry(model.MicroOp(2, "branch", 8, instruction=0x63), 0)
@@ -731,7 +733,29 @@ def test_stages_refill_behind_held_results() -> None:
     pipe._advance_integer_ports()
     assert pipe.alu_ready == (True, False)
     assert pipe.alu_stage == [None, writer]
-    assert pipe.alu_pending == [held, other]
+    assert list(pipe.alu_pending[0]) == [held]
+    assert list(pipe.alu_pending[1]) == [other, back]
     pipe.loop.cycle += 1
     pipe.loop.run_ready()
     assert branch.done and not writer.done
+
+
+@pytest.mark.parametrize("spill", [False, True])
+def test_second_adapter_grants_the_oldest_result_first(spill: bool) -> None:
+    """A simultaneous push and pop grants the held result once."""
+    pipe = model.FrostPipeline(model.ModelConfig(), [], scalar_replay=True)
+    first, front, new = [
+        model.RobEntry(model.MicroOp(i, "alu", i * 4), 0) for i in range(3)
+    ]
+    pipe.alu_pending[0].append(first)
+    pipe.alu_pending[1].append(front)
+    pipe.alu_stage[0 if spill else 1] = new
+    pipe._drain_cdb()
+    assert list(pipe.alu_pending[1]) == [new]
+    pipe.loop.cycle += 1
+    pipe.loop.run_ready()
+    assert first.done and front.done and not new.done
+    pipe._drain_cdb()
+    pipe.loop.cycle += 1
+    pipe.loop.run_ready()
+    assert new.done and not any(pipe.alu_pending)

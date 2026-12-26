@@ -43,7 +43,7 @@ cover_registered: chparam -set REGISTER_OUTPUT 1 -set ALLOW_GRANT_REFILL 0 fu_cd
 # The FP pipe's adapter: no grant refill, combinational output.
 bmc_no_refill: chparam -set ALLOW_GRANT_REFILL 0 fu_cdb_adapter
 cover_no_refill: chparam -set ALLOW_GRANT_REFILL 0 fu_cdb_adapter
-# The second ALU's adapter: unqualified payload write, precomputed age.
+# One-entry unqualified payload write with precomputed age.
 bmc_precomputed: chparam -set ALLOW_GRANT_REFILL_PAYLOAD_WRITE 0 -set INPUT_YOUNGER_PRECOMPUTED 1 fu_cdb_adapter
 cover_precomputed: chparam -set ALLOW_GRANT_REFILL_PAYLOAD_WRITE 0 -set INPUT_YOUNGER_PRECOMPUTED 1 fu_cdb_adapter
 # The memory adapter: always granted, precomputed age.
@@ -63,9 +63,9 @@ cover_precomputed: select -assert-count 22 t:$check r:FLAVOR=assert %i
 bmc_always_granted: select -assert-count 25 t:$check r:FLAVOR=assert %i
 cover_always_granted: select -assert-count 25 t:$check r:FLAVOR=assert %i
 # In cover_precomputed, a_no_input_while_pending forbids result_pending && i_fu_result.valid.
-cover_precomputed: chformal -cover -remove c:cover_back_to_back c:cover_watch_squashed_refill
+cover_precomputed: chformal -cover -remove c:*cover_back_to_back c:*cover_watch_squashed_refill
 # In cover_always_granted, result_pending is hardwired 0 and a_always_granted forces i_grant=1.
-cover_always_granted: chformal -cover -remove c:cover_passthrough_not_granted c:cover_grant_clears c:cover_back_to_back c:cover_flush_pending c:cover_coincident_full_and_partial_flush c:cover_partial_flush_pending c:cover_reset_while_pending c:cover_partial_flush_held_offered c:cover_watch_squashed_held c:cover_watch_squashed_refill c:cover_multi_cycle_pending
+cover_always_granted: chformal -cover -remove c:*cover_passthrough_not_granted c:*cover_grant_clears c:*cover_back_to_back c:*cover_flush_pending c:*cover_coincident_full_and_partial_flush c:*cover_partial_flush_pending c:*cover_reset_while_pending c:*cover_partial_flush_held_offered c:*cover_watch_squashed_held c:*cover_watch_squashed_refill c:*cover_multi_cycle_pending
 bmc: select -assert-count 15 t:$check r:FLAVOR=cover %i
 cover: select -assert-count 15 t:$check r:FLAVOR=cover %i
 bmc_no_refill: select -assert-count 15 t:$check r:FLAVOR=cover %i

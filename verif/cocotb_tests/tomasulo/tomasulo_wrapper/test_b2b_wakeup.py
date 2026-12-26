@@ -1710,10 +1710,11 @@ async def test_decoupled_stage_admission_both_adapters_pending(dut: Any) -> None
     iface.set_commit_hold(True)
     iface.set_fu_ready(RS_INT, False)
 
-    blockers = [await iface.dispatch(make_int_req(rd=2)) for _ in range(10)]
+    blockers = [await iface.dispatch(make_int_req(rd=2)) for _ in range(12)]
     blocker_pairs = iter(zip(blockers[0::2], blockers[1::2], strict=True))
     p0_old = await iface.dispatch(make_int_req(rd=3))
     p1_old = await iface.dispatch(make_int_req(rd=4))
+    back = await iface.dispatch(make_int_req(rd=8))
     br_cond = await iface.dispatch(
         make_branch_req(pc=0x2000, predicted_taken=True, predicted_target=0x2040)
     )
@@ -1747,6 +1748,17 @@ async def test_decoupled_stage_admission_both_adapters_pending(dut: Any) -> None
     await iface.step()
     iface.drive_rs_dispatch(
         RS_INT,
+        rob_tag=back,
+        op=OPS["ADD"],
+        src1_ready=True,
+        src1_value=0x5000,
+        src2_ready=True,
+        src2_value=0x55,
+        src3_ready=True,
+    )
+    await iface.step()
+    iface.drive_rs_dispatch(
+        RS_INT,
         rob_tag=dep_w0,
         op=OPS["ADD"],
         src1_ready=False,
@@ -1760,7 +1772,22 @@ async def test_decoupled_stage_admission_both_adapters_pending(dut: Any) -> None
     iface.set_fu_ready(RS_INT, True)
     await iface.step()
 
-    # Cycle T: p0_old and p1_old issue and lose both CDB lanes to MUL+MEM.
+    # The first pair loses both CDB lanes. The third writer enters port 0.
+    mul_t, mem_t = next(blocker_pairs)
+    iface.drive_fu_complete(FU_MUL, mul_t, value=0xA001)
+    iface.drive_fu_complete(FU_MEM, mem_t, value=0xA002)
+    await Timer(1, unit="ps")
+    assert iface.read_rs_issue()["valid"] and iface.read_rs_issue()["rob_tag"] == p0_old
+    assert (
+        iface.read_int_rs_issue_2()["valid"]
+        and iface.read_int_rs_issue_2()["rob_tag"] == p1_old
+    )
+    assert not (iface.read_cdb_grant() & ((1 << FU_ALU) | (1 << FU_ALU2)))
+    await iface.step()
+    iface.clear_rs_dispatch()
+    iface.clear_all_fu_completes()
+
+    # Cycle T: port 0 spills into the available back slot behind p1_old.
     # Dispatch ready BEQ into INT_RS on the same cycle.
     mul_t, mem_t = next(blocker_pairs)
     iface.drive_fu_complete(FU_MUL, mul_t, value=0xB001)
@@ -1780,17 +1807,16 @@ async def test_decoupled_stage_admission_both_adapters_pending(dut: Any) -> None
         predicted_target_ok=True,
     )
     await Timer(1, unit="ps")
-    assert iface.read_rs_issue()["valid"] and iface.read_rs_issue()["rob_tag"] == p0_old
-    assert (
-        iface.read_int_rs_issue_2()["valid"]
-        and iface.read_int_rs_issue_2()["rob_tag"] == p1_old
-    )
-    assert not (iface.read_cdb_grant() & ((1 << FU_ALU) | (1 << FU_ALU2)))
+    assert iface.read_rs_issue()["valid"] and iface.read_rs_issue()["rob_tag"] == back
+    assert int(dut.alu2_adapter_result_pending.value)
+    assert not int(dut.alu2_adapter_full.value)
+    assert int(dut.alu_result_via_alu2.value)
+    assert unpack_fu_complete(int(dut.alu2_adapter_in.value))["valid"]
     await iface.step()
     iface.clear_rs_dispatch()
     iface.clear_all_fu_completes()
 
-    # Cycle T+1: both adapters pending, both stage-2 slots empty -> both refill
+    # Cycle T+1: both adapters full, both empty stage-2 slots allow refill
     # without emitting valid issue packets or touching either pending adapter.
     mul_t, mem_t = next(blocker_pairs)
     iface.drive_fu_complete(FU_MUL, mul_t, value=0xB003)
@@ -1807,7 +1833,7 @@ async def test_decoupled_stage_admission_both_adapters_pending(dut: Any) -> None
     )
     await Timer(1, unit="ps")
     assert int(dut.alu_adapter_result_pending.value) == 1
-    assert int(dut.alu2_adapter_result_pending.value) == 1
+    assert int(dut.alu2_adapter_full.value) == 1
     assert int(dut.int_rs_issue_staged.value) == 0
     assert int(dut.int_rs_issue_2_staged.value) == 0
     assert int(dut.int_rs_fu_ready.value) == 1
@@ -1837,7 +1863,7 @@ async def test_decoupled_stage_admission_both_adapters_pending(dut: Any) -> None
     )
     await Timer(1, unit="ps")
     assert int(dut.alu_adapter_result_pending.value) == 1
-    assert int(dut.alu2_adapter_result_pending.value) == 1
+    assert int(dut.alu2_adapter_full.value) == 1
     assert int(dut.int_rs_issue_staged.value) == 1
     assert int(dut.int_rs_issue_writes_cdb_hint.value) == 0
     assert int(dut.int_rs_issue_is_jalr.value) == 0
@@ -1853,13 +1879,13 @@ async def test_decoupled_stage_admission_both_adapters_pending(dut: Any) -> None
 
     # Cycle T+3: w0 refilled stage 2 on the same edge BEQ consumed. Both
     # adapters remain pending: port 0 holds writer w0 (whose B2B lane wakes
-    # dep_w0 in INT_RS) while empty port 1 refills w1 alongside dep_w0.
+    # dep_w0 in INT_RS) while empty port 1 can take a ready writer.
     mul_t, mem_t = next(blocker_pairs)
     iface.drive_fu_complete(FU_MUL, mul_t, value=0xB007)
     iface.drive_fu_complete(FU_MEM, mem_t, value=0xB008)
     await Timer(1, unit="ps")
     assert int(dut.alu_adapter_result_pending.value) == 1
-    assert int(dut.alu2_adapter_result_pending.value) == 1
+    assert int(dut.alu2_adapter_full.value) == 1
     assert int(dut.int_rs_issue_staged.value) == 1
     assert iface.read_rs_issue()["rob_tag"] == w0
     assert int(dut.int_rs_issue_writes_cdb_hint.value) == 1
@@ -1887,7 +1913,7 @@ async def test_decoupled_stage_admission_both_adapters_pending(dut: Any) -> None
     iface.clear_all_fu_completes()
 
     # Release contention and collect all CDB broadcasts and dependent issue.
-    watched = {p0_old, p1_old, br_cond, w0, w1, dep_w0}
+    watched = {p0_old, p1_old, back, br_cond, w0, w1, dep_w0}
     broadcasts: dict[int, list[int]] = {tag: [] for tag in watched}
     dep_operands: list[tuple[int, int]] = []
     for _ in range(12):
@@ -1904,6 +1930,7 @@ async def test_decoupled_stage_admission_both_adapters_pending(dut: Any) -> None
 
     assert broadcasts[p0_old] == [0x1011], broadcasts
     assert broadcasts[p1_old] == [0x2022], broadcasts
+    assert broadcasts[back] == [0x5055], broadcasts
     assert broadcasts[br_cond] == [], broadcasts
     assert broadcasts[w0] == [0x3033], broadcasts
     assert broadcasts[w1] == [0x4044], broadcasts

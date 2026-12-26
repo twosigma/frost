@@ -647,7 +647,8 @@
     "x3_nic_gty": 78,
     "x3_nic_gty_mac": 112,
     "x3_nic_gty_supervisor": 13,
-    "x3_wave1_combo": 344
+    "x3_wave1_combo": 344,
+    "fu_cdb_adapter_2e": 20
   },
   "hosted_parallel_measurements": {
     "run": 51719284497,
@@ -3368,7 +3369,7 @@
     "Unit Tests D": 2366,
     "Unit Tests E": 2320,
     "Unit Tests F": 6660,
-    "Unit Tests G": 2361,
+    "Unit Tests G": 2377,
     "Unit Tests H": 2446,
     "Unit Tests I": 2925,
     "Unit Tests J": 4491
@@ -3406,6 +3407,7 @@
     "coherent_zero_c0": 8100000000,
     "coherent_zero_c0_link1": 8100000000,
     "control_hazard_storm": 6500000000,
+    "fu_cdb_adapter_2e": 1200000000,
     "cpu_top_debug_vector": 6500000000,
     "cpu_top_memory_errors": 6500000000,
     "cpu_top_vec_ff_irq": 6500000000,

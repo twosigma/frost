@@ -8003,6 +8003,9 @@ module cpu_ooo #(
     completion_owner_fu |= completion_packet_owner(u_tomasulo.fp_pipe_out);
     completion_owner_fu |= completion_packet_owner(u_tomasulo.alu_adapter_to_arbiter);
     completion_owner_fu |= completion_packet_owner(u_tomasulo.alu2_adapter_to_arbiter);
+    if (u_tomasulo.u_alu2_adapter.slot1_valid &&
+        !u_tomasulo.u_alu2_adapter.partial_flush_slot1)
+      completion_owner_fu[u_tomasulo.u_alu2_adapter.slot1_result.tag] = 1'b1;
     completion_owner_fu |= completion_packet_owner(u_tomasulo.mul_adapter_to_arbiter);
     completion_owner_fu |= completion_packet_owner(u_tomasulo.div_adapter_to_arbiter);
     completion_owner_fu |= completion_packet_owner(u_tomasulo.vcfg_adapter_to_arbiter);

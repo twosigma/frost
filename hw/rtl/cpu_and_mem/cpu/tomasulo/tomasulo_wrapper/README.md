@@ -234,7 +234,8 @@ every valid ALU result, which follows from the rule in the next section. The
 
 | Slot | Adapter | `ALLOW_GRANT_REFILL` | `REGISTER_OUTPUT` | Other |
 |------|---------|----------------------|-------------------|-------|
-| 0, 7 | ALU, ALU2 | 1 (default) | 0 | `ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0` |
+| 0 | ALU | 1 (default) | 0 | `ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0` |
+| 7 | ALU2 | 1 (default) | 0 | `DEPTH=2` two-entry FIFO with `INPUT_YOUNGER_PRECOMPUTED=1`; `o_result_pending` marks occupancy >= 1 and `o_result_full` marks occupancy 2 |
 | 1 | MUL | 0 | 0 | `ALWAYS_GRANTED=1`: highest priority; pending is constant zero; `DIRECT_MUL=1` presents the tracker tail without a FIFO (see the [adapter proof](../fu_cdb_adapter/README.md)) |
 | 2 | DIV | 0 | 1 | |
 | 3 | MEM | 0 | 0 | `ALWAYS_GRANTED=1`: second priority on a two-lane bus; pending is constant zero |
@@ -259,39 +260,28 @@ every DIV, FP engine/divider, and vector-config result (the FP pipeline adapter
 keeps `REGISTER_OUTPUT=0`). The [adapter README](../fu_cdb_adapter/README.md)
 describes each parameter.
 
-A pending ALU adapter receives no input; simulation asserts this for both
-ALUs. Both INT_RS port-ready signals are gated by the common ready base
-(`int_rs_issue_ready_base = i_rs_fu_ready && !i_backend_recovery_hold`), so a
-low `i_rs_fu_ready` or an active `i_backend_recovery_hold` blocks both issue
-and empty-slot refill on both ports. While `int_rs_issue_ready_base` is high,
-INT_RS port readiness separates empty-slot refill and non-writing conditional
-branches from result-adapter capacity:
+A pending ALU adapter and a full ALU2 adapter receive no input. The
+common enable `int_rs_issue_ready_base` requires `i_rs_fu_ready` and
+no `i_backend_recovery_hold`. It gates both issue and refill on both ports.
+When enabled, either empty stage-2 register can refill regardless of
+adapter occupancy.
 
-- Port 1's `fu_ready` is low while port 1 holds a staged packet and the ALU2
-  adapter holds an older result, and high otherwise (permitting an empty
-  port-1 stage-2 register to refill even while the ALU2 adapter is pending).
-- Port 0's `fu_ready` is high when port 0's stage-2 register is empty, when
-  the ALU adapter is idle, when port 0 holds a pure conditional branch (which
-  writes no CDB result and is distinct from `JALR`), or when port 0 holds a
-  non-`JALR` writer and the ALU2 adapter and port 1's stage-2 register are
-  both idle (`alu_result_via_alu2`). In the spill case, port 0's result passes
-  through the ALU2 adapter, live or held there, while the older held result
-  keeps the ALU slot and its priority. Otherwise port 0's `fu_ready` is low.
-- A `JALR` waits for the ALU adapter because its branch update marks it done
-  before its link broadcast, which must not queue behind later port-0 results
-  in the lower-priority ALU2 slot. Waiting also keeps every held `JALR` link
-  in the ALU adapter, the one the held-result mask below covers.
+- Port 1 can issue a staged packet at ALU2 occupancy zero or one.
+- Port 0 can issue if the ALU adapter is idle or the packet is a
+  non-writing conditional branch. When the ALU adapter is pending,
+  a non-`JALR` writer can issue through ALU2 if port 1 is empty and ALU2
+  has space (`alu_result_via_alu2`). The older result keeps the ALU slot.
+- A `JALR` waits for the ALU adapter because its branch update marks it
+  done before its link broadcast. Keeping its link in the ALU slot lets
+  the held-result mask below guard retirement.
 
-As a result the ALU adapters never refill while pending, their holding
-register uses the result's valid bit alone as its write enable
-(`ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0`), and that register holds every valid
-ALU result for the CDB value restore above. The wrapper reads INT_RS's
-registered `o_issue_staged`, `o_issue_2_staged`, `o_issue_writes_cdb_hint`,
-and `o_issue_is_jalr` outputs rather than the issue packets, whose valids
-depend on `fu_ready`. For the same reason it forms `alu_result_via_alu2`,
-`int_rs_port0_admit_ready`, `int_rs_issue_staged_ready`, and both ALU
-adapters' input valids from those registered stage-2 signals with the
-adapters' pending bits and `int_rs_issue_ready_base` applied directly.
+The wrapper uses the registered stage valid, writeback and JALR signals
+to select the port and form admission and adapter input valids. The issue
+packets depend on ready. The ALU adapter uses
+`ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0` and captures each valid result.
+ALU2 captures idle arrivals for live restore. At occupancy one or two
+the arbiter takes the held front value through its fallback tree so a
+replacement on grant cannot disturb the registered broadcast.
 
 While the ALU adapter holds a result, the wrapper marks that entry in the
 ROB's `i_result_held`, a register with one bit per entry beside the adapter's

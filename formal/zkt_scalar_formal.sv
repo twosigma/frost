@@ -30,11 +30,12 @@ module zkt_scalar_formal #(
   (* anyseq *) logic [1:0][riscv_pkg::FLEN-1:0] src1, src2, src3;
   (* anyseq *)logic [1:0][63:0] immediate;
   (* anyseq *)logic [1:0][ 5:0] shift_hint;
-  logic [1:0] busy, pending;
+  localparam bit Alu2Depth2 = !MULTIPLY && HINT;
+  logic [1:0] busy, pending, full;
   riscv_pkg::fu_complete_t result[2], complete[2];
   logic started = 1'b0;
   logic different_q, issued_q, completed_q;
-  logic buffered_different_q, stalled_q, result_different, granted;
+  logic buffered_different_q, slot1_different_q, stalled_q, result_different, granted;
   assign result_different = MULTIPLY ? (issued_q && different_q) :
       (control.op == riscv_pkg::ADD && control.valid && writes_hint && result[0].valid &&
        src1[0] != src1[1] && src2[0] != src2[1]);
@@ -95,9 +96,10 @@ module zkt_scalar_formal #(
       );
     end
     fu_cdb_adapter #(
+        .DEPTH(Alu2Depth2 ? 2 : 1),
         .ALLOW_GRANT_REFILL(!MULTIPLY),
-        .ALLOW_GRANT_REFILL_PAYLOAD_WRITE(MULTIPLY),
-        .INPUT_YOUNGER_PRECOMPUTED(!MULTIPLY && HINT),
+        .ALLOW_GRANT_REFILL_PAYLOAD_WRITE(MULTIPLY || Alu2Depth2),
+        .INPUT_YOUNGER_PRECOMPUTED(Alu2Depth2),
         .ALWAYS_GRANTED(MULTIPLY && DIRECT)
     ) adapter (
         .i_clk(i_clk),
@@ -108,6 +110,7 @@ module zkt_scalar_formal #(
         .o_held_value(),
         .i_grant(DIRECT || grant),
         .o_result_pending(pending[c]),
+        .o_result_full(full[c]),
         .i_flush(flush),
         .i_flush_en(flush_en),
         .i_flush_tag(flush_tag),
@@ -122,9 +125,10 @@ module zkt_scalar_formal #(
       completed_q <= 1'b0;
       seen_ops <= '0;
       buffered_different_q <= 1'b0;
+      slot1_different_q <= 1'b0;
       stalled_q <= 1'b0;
     end else begin
-      if (control.valid && !busy[0] && !pending[0] && !flush && !flush_en) begin
+      if (control.valid && !busy[0] && !full[0] && !flush && !flush_en) begin
         different_q <= src1[0] != src1[1] && src2[0] != src2[1];
         issued_q <= 1'b1;
       end
@@ -132,18 +136,42 @@ module zkt_scalar_formal #(
       if (flush || flush_en) begin
         issued_q <= 1'b0;
         buffered_different_q <= 1'b0;
+        slot1_different_q <= 1'b0;
         stalled_q <= 1'b0;
       end else begin
-        if (!pending[0] || grant) begin
-          buffered_different_q <= result[0].valid && result_different;
-          stalled_q <= 1'b0;
-        end
-        if (pending[0] && !grant && buffered_different_q) stalled_q <= 1'b1;
-        // The ALU adapter writes its payload on every valid FU input, even
-        // while pending. Discard the old witness on an overwrite or refill.
-        if (!MULTIPLY && pending[0] && result[0].valid) begin
-          buffered_different_q <= 1'b0;
-          stalled_q <= 1'b0;
+        if (Alu2Depth2) begin
+          if (!pending[0]) begin
+            buffered_different_q <= result[0].valid && !grant && result_different;
+            slot1_different_q <= 1'b0;
+            stalled_q <= 1'b0;
+          end else if (!full[0]) begin
+            if (grant) begin
+              buffered_different_q <= result[0].valid && result_different;
+              slot1_different_q <= 1'b0;
+              stalled_q <= 1'b0;
+            end else begin
+              if (buffered_different_q) stalled_q <= 1'b1;
+              if (result[0].valid) slot1_different_q <= result_different;
+            end
+          end else if (grant) begin
+            buffered_different_q <= slot1_different_q;
+            slot1_different_q <= 1'b0;
+            stalled_q <= slot1_different_q;
+          end else if (buffered_different_q) begin
+            stalled_q <= 1'b1;
+          end
+        end else begin
+          if (!pending[0] || grant) begin
+            buffered_different_q <= result[0].valid && result_different;
+            stalled_q <= 1'b0;
+          end
+          if (pending[0] && !grant && buffered_different_q) stalled_q <= 1'b1;
+          // The single-entry ALU adapter writes its payload on every valid FU
+          // input, even while pending. Discard the old witness on overwrite/refill.
+          if (!MULTIPLY && pending[0] && result[0].valid) begin
+            buffered_different_q <= 1'b0;
+            stalled_q <= 1'b0;
+          end
         end
         if (granted && (pending[0] ? buffered_different_q : result_different)) completed_q <= 1'b1;
       end
@@ -152,6 +180,7 @@ module zkt_scalar_formal #(
     if (started && !rst) begin
       assert (busy[0] == busy[1]);
       assert (pending[0] == pending[1]);
+      assert (full[0] == full[1]);
       assert (result[0].valid == result[1].valid);
       assert (complete[0].valid == complete[1].valid);
       if (result[0].valid) assert (result[0].tag == result[1].tag);
@@ -172,6 +201,10 @@ module zkt_scalar_formal #(
         cover (pending[0] && !grant && completed_q && !flush && !flush_en);
         cover (granted && pending[0] && stalled_q && buffered_different_q &&
             (MULTIPLY || complete[0].value != complete[1].value));
+      end
+      if (Alu2Depth2) begin
+        cover (granted && full[0] && buffered_different_q && slot1_different_q &&
+            complete[0].value != complete[1].value);
       end
       if (MULTIPLY) begin
         cover (seen_ops[1]);
