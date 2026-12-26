@@ -635,14 +635,9 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         (word[31:26] inside {6'h01, 6'h03, 6'h05, 6'h07, 6'h31, 6'h33});
     wire fp_estimate = fp && word[14:12] == 3'd1 && word[31:26] == 6'h13 &&
         (word[19:15] == 5'd4 || word[19:15] == 5'd5);
-    // Pad-free FP16 FMA/sum, widening FP arithmetic, widening vfwcvt.f.f, and
-    // widening ordered sums return earlier than the frozen pre-pad gold engine
-    // snapshot; streamed two-lane FP compares (vmfeq..vmfge), pipelined
-    // two-lane vfredmin.vs/vfredmax.vs, and FP16 vfredosum/vfredusum routed
-    // through vec_ordered_sum intentionally execute on faster schedules than
-    // frozen gold_vec_fp_exec. KIND == 4 excludes all changed schedules, while
-    // KIND == 3 verifies lockstep on unchanged ops plus dedicated contracts
-    // for CHANGED_MODE == 1 (FP16 sums) and symbolic cmp/redminmax mode.
+    // Engine comparison excludes the earlier FP returns, compares and
+    // min/max reductions. The caller checks two production instances
+    // in ordinary mode and just the DUT for changed schedules.
     wire [5:0] fp_f6 = word[31:26];
     wire fp_pad_changed = fp && (
         fp_f6 >= 6'h30 ||

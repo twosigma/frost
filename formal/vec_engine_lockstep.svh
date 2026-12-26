@@ -31,8 +31,8 @@
 //   admitted operations. Exclude compares, min/max reductions, FP16
 //   sums, earlier FP returns, estimates, divide and square root. The
 //   engine reference contains gold_vec_fp_exec with the masked-beat
-//   scan. The caller tests use two current copies of the executor.
-//   This comparison cannot establish equivalence
+//   scan. The caller tests use two current copies and check the
+//   initial mask scan separately. They cannot establish equivalence
 //   to older control. At VLEN 256 and 512 the engine assumes equal
 //   executor timing. The caller checks use two lanes at every width.
 // - u_int_exec: the engine shares completion, write enables, byte masks
@@ -456,7 +456,7 @@ always_comb begin
 end
 
 // ---------------------------------------------------------------------------
-// 7. u_fp_exec executor-boundary contract (discharged by caller*_r1_prove)
+// 7. Inputs and launch conditions for the shared FP executor outputs
 // ---------------------------------------------------------------------------
 always_comb begin
   if (seen) begin

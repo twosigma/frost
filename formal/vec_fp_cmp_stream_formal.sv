@@ -14,7 +14,7 @@
  *    limitations under the License.
  */
 
-// Exact 4-cycle misc-lane model for streamed 2-lane FP compares.
+// Four-cycle misc-lane model for streamed two-lane FP compares.
 // Models quiet vs signaling NaN semantics, swap_ab ordering, and 4-cycle fixed
 // latency using a compact 4-bit element payload:
 // bit[3]=is_nan, bit[2]=is_snan, bits[1:0]=ordered magnitude.
@@ -105,10 +105,9 @@ module vec_ordered_sum (
   assign o_flags  = 5'd0;
 endmodule
 
-// Prove exact mask-bit accumulation, vmfne inversion on active elements only,
-// operand swap for vmfgt.vf/vmfge.vf, undisturbed prestart/masked/tail bits,
-// active-only NV fflags, single VRF write, and bounded completion across all
-// six FP compare opcodes (.vv and .vf) and SEW=16/32/64 at VLEN=128.
+// At VLEN 128 check mask bits, operand swap, flags and completion for
+// one compare using the four-bit model above. BMC covers 26 frames.
+// The 28-frame witnesses use the same bounds on vl and vstart.
 // verilog_lint: waive module-filename
 module vec_fp_cmp_stream_formal (
     input logic clk,

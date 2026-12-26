@@ -5895,7 +5895,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_cmp_stream.sby",
-        "Streamed two-lane FP compare mask-bit accumulation, swap, and active-only NV flags",
+        "Bounded two-lane compares with four-bit elements at VLEN 128, "
+        "including mask accumulation, operand swap and active-only NV",
         tasks=(),
         local_tasks=("bmc", "cover"),
     ),
