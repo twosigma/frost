@@ -1,0 +1,31 @@
+[tasks]
+prove_64
+bmc_sew8
+cover_64
+
+[options]
+prove_64: mode prove
+prove_64: depth 4
+bmc_sew8: mode bmc
+bmc_sew8: depth 12
+cover_64: mode cover
+cover_64: depth 42
+timeout 600
+
+[engines]
+smtbmc boolector
+
+[script]
+prove_64: read_slang --single-unit --top vec_div_lane_radix4_formal -GMODE=0 -DSYNTHESIS vec_div_lane.sv vec_div_lane_radix4_formal.sv
+bmc_sew8: read_slang --single-unit --top vec_div_lane_radix4_formal -GMODE=1 -GSEW=8 -DSYNTHESIS vec_div_lane.sv vec_div_lane_radix4_formal.sv
+cover_64: read_slang --single-unit --top vec_div_lane_radix4_formal -GMODE=2 -DSYNTHESIS vec_div_lane.sv vec_div_lane_radix4_formal.sv
+hierarchy -top vec_div_lane_radix4_formal
+script free_undefined.ys
+prep -top vec_div_lane_radix4_formal -flatten
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+select -assert-min 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
+investigations/vec_div_lane_radix4_formal.sv
+free_undefined.ys

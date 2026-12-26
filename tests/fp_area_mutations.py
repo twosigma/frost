@@ -379,8 +379,8 @@ MUTATIONS = (
         "vec_fixed_mul_div_equiv",
         "w32_bmc",
         "vec_div_lane",
-        "if (zero_q) o_result <= rem_q ? dividend_q : '1;",
-        "if (zero_q) o_result <= rem_q ? dividend_q : '0;",
+        "if (is_div_by_zero) o_result <= rem_q ? dividend_q : '1;",
+        "if (is_div_by_zero) o_result <= rem_q ? dividend_q : '0;",
         "assert (dut.div_result",
     ),
     Mutation(
