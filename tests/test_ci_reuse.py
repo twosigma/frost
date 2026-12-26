@@ -1797,20 +1797,28 @@ def test_plan_skips_the_image_only_when_every_task_is_reusable(
 def test_image_identity_from_archive(tmp_path: Path) -> None:
     """The archive identity reads the layers and environment of its one image."""
     config = {
-        "rootfs": {"type": "layers", "diff_ids": ["sha256:aa", "sha256:bb"]},
-        "config": {"Env": ["PATH=/usr/bin"]},
+        "rootfs": {
+            "type": "layers",
+            "diff_ids": ["sha256:" + "a" * 64, "sha256:" + "b" * 64],
+        },
+        "config": {"Env": ["PATH=/usr/bin", "CXXFLAGS=-O3"]},
         "created": "2026-01-01T00:00:00Z",
     }
     archive = tmp_path / "image.tar"
+    data_sha = ci_reuse.digest(json.dumps(config).encode())
+    blob_name = "blobs/sha256/" + data_sha
     with tarfile.open(archive, "w") as tar:
         for name, data in (
-            ("manifest.json", json.dumps([{"Config": "blobs/sha256/c", "Layers": []}])),
-            ("blobs/sha256/c", json.dumps(config)),
+            ("manifest.json", json.dumps([{"Config": blob_name, "Layers": []}])),
+            (blob_name, json.dumps(config)),
         ):
             info = tarfile.TarInfo(name)
             payload = data.encode()
             info.size = len(payload)
             tar.addfile(info, io.BytesIO(payload))
+    details = ci_reuse.archive_details(archive)
+    assert details.image_id == "sha256:" + data_sha
+    assert details.compiler_env == {"CXXFLAGS": "-O3"}
     identity = ci_reuse.archive_identity(archive)
     assert identity == ci_reuse.image_identity(config)
     later = dict(config, created="2026-02-01T00:00:00Z")
@@ -1882,7 +1890,7 @@ def test_reuse_off_when_the_count_could_not_be_kept(
     )
 
 
-@pytest.mark.parametrize("lookup", ["return 1", "return 0", "echo nonsense"])
+@pytest.mark.parametrize("lookup", ["exit 1", "exit 0", "echo nonsense"])
 def test_failed_image_identity_never_exports_a_scope(
     tmp_path: Path, lookup: str
 ) -> None:
@@ -1898,25 +1906,139 @@ def test_failed_image_identity_never_exports_a_scope(
         if any(
             needle in s.get("run", "")
             for needle in (
-                "ci_reuse.py image-id",
+                "ci_reuse.py image-id --image",
                 "docker image inspect frost-dev:latest",
             )
         )
     ]
-    assert len(scripts) == 7
+    assert len(scripts) == 6
+    docker = tmp_path / "docker"
+    docker.write_text(f"#!/bin/sh\n{lookup}\n")
+    docker.chmod(0o755)
     for script in scripts:
-        start = re.search(r"^(?:tools|image)_id=\$\(", script, re.MULTILINE)
-        assert start
-        # Evaluate the assignment and validation, without loading a real archive.
-        lines = script[start.start() :].splitlines()
+        # Exercise the real CLI with a failed or malformed daemon response.
+        check = script.partition("export FROST_SIM_SCOPE=")[0]
         result = subprocess.run(
-            [
-                "bash",
-                "-eu",
-                "-c",
-                f"python3() {{ {lookup}; }}\ndocker() {{ {lookup}; }}\n"
-                + "\n".join(lines[:2]),
-            ],
-            cwd=tmp_path,
+            ["bash", "-eu", "-o", "pipefail", "-c", check],
+            cwd=ROOT,
+            env={
+                **os.environ,
+                "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                "EXPECTED_IMAGE_ID": "sha256:" + "1" * 64,
+                "EXPECTED_MANIFEST_ID": "sha256:" + "2" * 64,
+                "FROST_REUSE_TOOLS_ID": "image-" + "0" * 64,
+            },
+            timeout=10,
         )
         assert result.returncode != 0
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "oci",
+        "bad_manifest_digest",
+        "two_images",
+        "no_image",
+        "duplicate_config",
+        "duplicate_manifest",
+        "bad_digest",
+        "symlink",
+        "missing",
+        "malformed",
+        "duplicate_env",
+        "oci_conflict",
+        "duplicate_field",
+    ],
+)
+def test_exact_image_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Only unambiguous, content-verified archives can supply a simulator scope."""
+    output = tmp_path / "outputs"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    env = ["CXX=clang++", "PATH=/opt/tools"]
+    if case == "duplicate_env":
+        env.append("CXX=g++")
+    config = {"config": {"Env": env}, "rootfs": {"diff_ids": ["sha256:" + "a" * 64]}}
+    blob = json.dumps(config, indent=2).encode() + b"\n"
+    if case == "malformed":
+        blob = b"bad"
+    digest = ci_reuse.digest(blob)
+    name = "blobs/sha256/" + ("0" * 64 if case == "bad_digest" else digest)
+    entry = {"Config": name, "Layers": []}
+    entries = {"two_images": [entry, entry], "no_image": []}.get(case, [entry])
+    manifest = json.dumps(entries).encode()
+    if case == "duplicate_field":
+        manifest = manifest.replace(b'{"Config":', b'{"Config":"other","Config":')
+    archive = tmp_path / "archive.tar"
+    with tarfile.open(archive, "w") as tar:
+
+        def add(path: str, data: bytes) -> None:
+            info = tarfile.TarInfo(path)
+            if case == "symlink" and path == name:
+                info.type = tarfile.SYMTYPE
+                info.linkname = "manifest.json"
+            else:
+                info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+        add("manifest.json", manifest)
+        if case != "missing":
+            add(name, blob)
+        if case == "duplicate_config":
+            add(name, blob)
+        if case == "duplicate_manifest":
+            add("manifest.json", manifest)
+        manifest_id = ""
+        if case in ("oci", "oci_conflict", "bad_manifest_digest"):
+            ref = "wrong" if case == "oci_conflict" else digest
+            data = json.dumps({"config": {"digest": "sha256:" + ref}}).encode()
+            sha = ci_reuse.digest(data)
+            manifest_id = "sha256:" + sha
+            index = {"manifests": [{"digest": manifest_id}]}
+            add("index.json", json.dumps(index).encode())
+            add(
+                "blobs/sha256/" + sha,
+                data + b" " if case == "bad_manifest_digest" else data,
+            )
+    args = ["image-id", "--archive", str(archive), "--export"]
+    if case not in ("ok", "oci"):
+        with pytest.raises(ci_reuse.ReuseKeyError):
+            ci_reuse.main(args)
+        assert not output.exists()
+        return
+    assert ci_reuse.main(args) == 0
+    assert output.read_text().splitlines() == [
+        "tools_id=" + ci_reuse.image_identity(config),
+        "image_id=sha256:" + digest,
+        "manifest_id=" + manifest_id,
+        'compiler_env={"CXX": "clang++"}',
+    ]
+    expected = ["sha256:" + digest, manifest_id]
+    for loaded in (expected[0], manifest_id, "sha256:" + "0" * 64):
+        inspected = json.dumps(dict(config, id=loaded))
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda *a, output=inspected, **kw: subprocess.CompletedProcess(
+                a, 0, output
+            ),
+        )
+        if loaded and loaded in expected:
+            assert ci_reuse.docker_identity(
+                "test", expected
+            ) == ci_reuse.image_identity(config)
+        else:
+            with pytest.raises(ci_reuse.ReuseKeyError, match="differs from exported"):
+                ci_reuse.docker_identity("test", expected)
+    for invalid in (
+        [],
+        [""],
+        ["", expected[0]],
+        [expected[0], "invalid"],
+        [*expected, expected[0]],
+    ):
+        with pytest.raises(ci_reuse.ReuseKeyError):
+            ci_reuse.docker_identity("test", invalid)

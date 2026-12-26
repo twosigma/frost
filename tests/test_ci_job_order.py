@@ -796,6 +796,72 @@ def test_host_tests_have_no_mark_of_another_job() -> None:
     assert re.search(r"no tests collected \((\d{3,}) deselected\)", result.stdout)
 
 
+@pytest.mark.parametrize(
+    ("workflow", "job"),
+    [
+        ("ci", "build-sim-models"),
+        ("ci", "build-sim-models-secondary"),
+        ("multi-config-sweep", "build-sim-models-sweep"),
+    ],
+)
+def test_model_hit_precedes_every_image_transfer(workflow: str, job: str) -> None:
+    """Only a published batch bypasses all transfers. Cancellation cannot upload."""
+    plan = yaml.safe_load((ROOT / f".github/workflows/{workflow}.yml").read_text())[
+        "jobs"
+    ][job]
+    assert plan["timeout-minutes"] == 90
+    steps = plan["steps"]
+    assert steps[0]["uses"].startswith("actions/checkout@")
+    tier_zero = job == "build-sim-models"
+    if tier_zero:
+        assert "ci_sim_reuse.py prune" in steps[1]["run"]
+    keys, restore, check, *fallback, upload = steps[2 if tier_zero else 1 :]
+    assert [s["id"] for s in (keys, restore, check)] == [
+        "model-cache-key",
+        "model-cache",
+        "allhit",
+    ]
+    assert (
+        check["run"]
+        == "python3 tests/ci_sim_models.py restore-allhit sim-model-cache sim-model-export"
+    )
+    assert check["env"]["CACHE_HITS"] == "${{ toJSON(steps.model-cache.outputs) }}"
+    assert check["env"]["IMAGE_ID"] == "${{ needs.build-docker.outputs.image_id }}"
+    assert (
+        check["env"]["IMAGE_COMPILER_ENV"]
+        == "${{ needs.build-docker.outputs.compiler_env }}"
+    )
+    assert (
+        "vars.FROST_SKIP_IMAGE_ON_ALLHIT" in check["env"]["FROST_SKIP_IMAGE_ON_ALLHIT"]
+    )
+    assert [s["name"] for s in fallback] == [
+        *([] if tier_zero else ["Download Docker image"]),
+        "Load Docker image",
+        "Build or restore in the run's image",
+        "Save Verilator model cache",
+    ]
+    assert fallback[0]["timeout-minutes"] == 12
+    # A nonzero probe exit leaves outcome=failure even when continue-on-error
+    # lets the job proceed. Ignore a stale ready=true in that case.
+    assert check["if"] == "steps.model-cache.outcome == 'success'"
+    for step in steps:
+        optional = step in (restore, check, fallback[-1])
+        assert step.get("continue-on-error", False) is optional
+    guard = (
+        "${{ !cancelled() && success() && "
+        "!(steps.allhit.outcome == 'success' && steps.allhit.outputs.ready == 'true') }}"
+    )
+    assert all(step["if"] == guard for step in fallback)
+    build = fallback[-2]["run"]
+    assert "sim-model-cache/outputs.env" not in build
+    assert '"$hits_json" sim-model-step/outputs.env' in build
+    assert 'cat sim-model-step/outputs.env >> "$GITHUB_OUTPUT"' in build
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["if"] == "${{ !cancelled() && success() }}"
+    assert upload["with"]["path"] == "sim-model-export/"
+    assert upload["with"]["if-no-files-found"] == "error"
+
+
 if __name__ == "__main__":
     # Add new programs to the fixture: python3 tests/test_ci_job_order.py
     # A program that plans fewer samples than its floor is refused unless

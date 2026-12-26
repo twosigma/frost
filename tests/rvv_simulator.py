@@ -314,6 +314,8 @@ class VectorSimulator:
         if not os.access(path, os.X_OK):
             raise ValueError(f"{path}: prebuilt simulator must be executable")
         manifest = json.loads(Path(f"{path}.json").read_text())
+        if not isinstance(manifest, dict):
+            raise ValueError(f"{path}: malformed prebuilt simulator manifest")
         if manifest.get("settings") != self.model_settings or manifest.get(
             "sha256"
         ) != file_sha256(path):

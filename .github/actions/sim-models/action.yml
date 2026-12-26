@@ -1,6 +1,12 @@
 name: Fetch simulation models
 description: Download this shard's simulator executables from the current run
 inputs:
+  image_id:
+    description: SHA-256 of the exported image configuration
+    required: true
+  manifest_id:
+    description: SHA-256 of the image manifest when the archive has an OCI index
+    required: true
   selection:
     description: Models selected for this shard
     required: true
@@ -10,12 +16,14 @@ runs:
     - id: receive
       shell: bash
       env:
+        EXPECTED_IMAGE_ID: ${{ inputs.image_id }}
+        EXPECTED_MANIFEST_ID: ${{ inputs.manifest_id }}
         SELECTION: ${{ inputs.selection }}
         GH_TOKEN: ${{ github.token }}
       run: |
-        image_id=$(docker image inspect frost-dev:latest --format '{{.Id}}')
-        [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
-        export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"
+        python3 tests/ci_reuse.py image-id --image frost-dev:latest \
+          --expect-id "$EXPECTED_IMAGE_ID" --expect-id "$EXPECTED_MANIFEST_ID"
+        export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$EXPECTED_IMAGE_ID"
         python3 tests/ci_sim_models.py receive "$SELECTION"
         echo "FROST_SIM_SCOPE=$FROST_SIM_SCOPE" >> "$GITHUB_ENV"
         if [ "$GITHUB_JOB" != test-rvv ]; then

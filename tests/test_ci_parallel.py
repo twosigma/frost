@@ -1464,6 +1464,15 @@ def _local_cache_plan(
     """Plan real registry models with a small, manifest-backed build."""
     import ci_sim_models as models
 
+    for name in (
+        "tests/Makefile",
+        "hw/sim/fix_verilator_mtask_ids.py",
+        "hw/rtl/core.sv",
+        "verif/cocotb_tests/debug_fatal_stop.vlt",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
     monkeypatch.setattr(models, "ROOT", tmp_path)
     monkeypatch.setattr(models, "TESTS", tmp_path / "tests")
     monkeypatch.setenv("LOCAL_TOOLS_ID", "image")
@@ -1475,14 +1484,57 @@ def _local_cache_plan(
     keys = _local_cache_selection(tmp_path, monkeypatch, count)
     models.action_slots("restore")
     slots = json.loads((models.STORE / "local-cache.json").read_text())["keys"]
-    command = models.compile_command(
-        ["verilator", "-cc", "--top-module", "frost"], "CXX=clang++ LINK=clang++"
-    )
-    monkeypatch.setattr(models, "expected_command", lambda config: command)
+    first = models.local_lookup(models.selection(models.STORE / "selection.json"))[0]
+    extra = first["config"]["FROST_VERILATOR_EXTRA_ARGS"].split()
     build = tmp_path / "build"
     build.mkdir()
-    (build / "Vtop").write_bytes(b"model")
-    (build / "Vtop__verFiles.dat").write_text("")
+    # Match a worker export with coverage and random startup enabled.
+    source = "/workspace/hw/rtl/core.sv"
+    args = [
+        "-cc",
+        "--exe",
+        "-Mdir",
+        "/workspace/.ci-cocotb-w1-123_456/sim_build",
+        "--top-module",
+        "frost",
+        "--assert",
+        "-j",
+        "4",
+        "+define+FROST_DDR_SOC",
+        "+define+FROST_SIM_ASSERTIONS",
+        "+define+FROST_RUNTIME_DDR",
+        "+define+FROST_NO_RETIRE_TRACE",
+        "-fico-change-detect",
+        "-fno-split",
+        "--x-assign",
+        "unique",
+        "--x-initial",
+        "unique",
+        "--x-initial-edge",
+        "+define+FROST_RANDOM_START",
+        "--coverage-line",
+        "--coverage-user",
+        "--coverage-branch",
+        "+define+FROST_COVERAGE",
+        "-GMEM_SIZE_BYTES=262144",
+        "-GENABLE_CACHED_TIER=1",
+        "-GDDR_MODEL_BYTES=67108864",
+        "-GDDR_MODEL_LATENCY=80",
+        "-GSIM_FAST_MAINT=1",
+        "-GMEMORY_LINK_STAGES=0",
+        "-GMISALIGNED_HW=1",
+        *extra,
+        source,
+        "/usr/local/lib/python3.14/site-packages/cocotb/share/lib/verilator/verilator.cpp",
+    ]
+    command = models.compile_command(
+        ["/usr/local/bin/verilator", *args], "CXX=clang++ LINK=clang++"
+    )
+    monkeypatch.setattr(models, "expected_command", lambda config: command)
+    (build / "Vtop").write_bytes(b"\x7fELF\x02\x01" + bytes(58))
+    (build / "Vtop__verFiles.dat").write_text(
+        f'C "{" ".join(args)}"\nS 1 2 3 4 5 6 "hash" "{source}"\n'
+    )
     (build / "command.json").write_text(json.dumps(command))
     return keys, slots, build
 
@@ -1580,7 +1632,7 @@ def test_local_save_plan_is_atomic(
     _damage_marker(marker, damage, target, b"")
     models.publish_local_model(build, cold, keys[2])
     assert (cold / keys[2] / "ready").is_file()
-    assert (cold / keys[2] / "Vtop").read_bytes() == b"model"
+    assert (cold / keys[2] / "Vtop").read_bytes() == (build / "Vtop").read_bytes()
     assert '"rejects": 1' in capsys.readouterr().out
     with pytest.raises((IsADirectoryError, ValueError), match=marker.name):
         models.action_slots("save")

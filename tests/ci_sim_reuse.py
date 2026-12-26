@@ -407,20 +407,46 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             }
             for slot in range(CACHE_SLOTS)
         },
-        ("build-sim-models", "build-or-restore", "env.CACHE_MODE"): {
-            "steps.model-cache-key.outputs.mode"
+        **{
+            (BUILDER, step, "if"): {
+                "steps.allhit.outcome",
+                "steps.allhit.outputs.ready",
+            }
+            for step in (
+                "Load Docker image",
+                "build-or-restore",
+                "Save Verilator model cache",
+            )
         },
-        ("build-sim-models", "build-or-restore", "env.CACHE_KEYS"): {
-            "steps.model-cache-key.outputs.keys"
+        (BUILDER, "allhit", "if"): {"steps.model-cache.outcome"},
+        (BUILDER, "allhit", "env.FROST_SKIP_IMAGE_ON_ALLHIT"): {
+            "vars.FROST_SKIP_IMAGE_ON_ALLHIT"
+        },
+        (BUILDER, "allhit", "env.IMAGE_ID"): {"needs.build-docker.outputs.image_id"},
+        (BUILDER, "allhit", "env.IMAGE_COMPILER_ENV"): {
+            "needs.build-docker.outputs.compiler_env"
+        },
+        (BUILDER, "allhit", "env.CACHE_HITS"): {"steps.model-cache.outputs"},
+        (BUILDER, "build-or-restore", "env.EXPECTED_IMAGE_ID"): {
+            "needs.build-docker.outputs.image_id"
+        },
+        (BUILDER, "build-or-restore", "env.EXPECTED_MANIFEST_ID"): {
+            "needs.build-docker.outputs.manifest_id"
+        },
+        **{
+            (BUILDER, step, f"env.{field}"): {value}
+            for step in ("allhit", "build-or-restore")
+            for field, value in (
+                ("CACHE_MODE", "steps.model-cache-key.outputs.mode"),
+                ("CACHE_KEYS", "steps.model-cache-key.outputs.keys"),
+                ("TOOLS_ID", "needs.build-docker.outputs.tools_id"),
+            )
         },
         **{
             ("build-sim-models", "build-or-restore", f"env.CACHE_HIT_{slot}"): {
                 f"steps.model-cache.outputs.hit_{slot}"
             }
             for slot in range(CACHE_SLOTS)
-        },
-        ("build-sim-models", "build-or-restore", "env.TOOLS_ID"): {
-            "needs.build-docker.outputs.tools_id"
         },
         **{
             ("build-sim-models", "Save Verilator model cache", f"with.key_{slot}"): {
@@ -520,6 +546,12 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         (".github/actions/submodules", "fetch", "env.PATHS"): {"inputs.paths"},
         (".github/actions/submodules", "fetch", "env.RECURSIVE"): {"inputs.recursive"},
         (".github/actions/sim-models", "receive", "env.GH_TOKEN"): {"github.token"},
+        (".github/actions/sim-models", "receive", "env.EXPECTED_IMAGE_ID"): {
+            "inputs.image_id"
+        },
+        (".github/actions/sim-models", "receive", "env.EXPECTED_MANIFEST_ID"): {
+            "inputs.manifest_id"
+        },
         (".github/actions/sim-models", "receive", "env.SELECTION"): {
             "inputs.selection"
         },
@@ -682,6 +714,12 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         ] = {"needs.build-docker.outputs.sim_consumers"} | (
             {"strategy.job-index"} if job in INDEXED_JOBS else set()
         )
+        values[(job, "Fetch the simulators selected for this job", "with.image_id")] = {
+            "needs.build-docker.outputs.image_id"
+        }
+        values[
+            (job, "Fetch the simulators selected for this job", "with.manifest_id")
+        ] = {"needs.build-docker.outputs.manifest_id"}
         values[(job, "Load Docker image", "if")] = {"steps.reuse.outputs.run"}
         values[(job, "Load Docker image", "with.image_sha256")] = {
             "needs.build-docker.outputs.image_sha256"
@@ -746,10 +784,10 @@ CONSTANT_ENVIRONMENT = {
 }
 RUN_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     ("build-sim-models", "build-or-restore"): (
-        'export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"',
+        'export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$EXPECTED_IMAGE_ID"',
     ),
     (".github/actions/sim-models", "receive"): (
-        'export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"',
+        'export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$EXPECTED_IMAGE_ID"',
     ),
     (".github/actions/sim-reuse", "decide"): ('--force "$FROST_SIM_REUSE_FORCE"',),
     ("test-verilator", SEEDED_STEPS["test-verilator"][0]): (
