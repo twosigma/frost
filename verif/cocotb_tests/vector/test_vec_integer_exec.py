@@ -2196,7 +2196,7 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
 
 @cocotb.test()
 async def mul_4x_edge_cases(dut: Any) -> None:
-    """Check 4x/2x mul cadence, m1/m2/m4/m8 MAC/dot4/vwmacc chains, masking, vmadd and vsmul."""
+    """Check drained multiply and MAC results, write counts, masking and rounding."""
     vlen = len(dut.i_xw_data)
     rng = random.Random(0x4444 + vlen)
     model = Model(vlen)
@@ -2368,6 +2368,7 @@ async def div_pool_4x(dut: Any) -> None:
         vs1: int,
         scalar: int = 0,
         start: int = 0,
+        check_return_wave: bool = False,
     ) -> tuple[int, int]:
         lm = 2 ** (lm_code if lm_code < 4 else lm_code - 8)
         check_operands(name, f3, f6, None, vm, vd, vs1, vs2, sew, lm)
@@ -2395,6 +2396,11 @@ async def div_pool_4x(dut: Any) -> None:
         await FallingEdge(dut.i_clk)
         dut.i_valid.value = 0
         writes = 0
+        launches: list[tuple[int, int]] = []
+        returns: list[int] = []
+        held: list[int] = []
+        drained: set[int] = set()
+        unit = dut.u_int_exec
         for cyc in range(60000):
             assert not dut.o_unsupported.value, (name, sew, lm)
             assert not dut.o_sat.value, (name, sew, lm)
@@ -2402,6 +2408,22 @@ async def div_pool_4x(dut: Any) -> None:
                 writes += 1
             if dut.o_idle.value:
                 break
+            if check_return_wave:
+                if int(unit.div_launch_valid_q.value):
+                    launches.append((cyc, int(unit.div_launch_lane_q.value)))
+                if returned := int(unit.div_lane_ovalid.value):
+                    returns.append(returned)
+                if waiting := int(unit.div_lane_done_q.value):
+                    held.append(waiting.bit_count())
+                    assert int(unit.div_wb_valid.value)
+                    lane = int(unit.div_wb_lane.value)
+                    elem = int(unit.div_wb_elem.value)
+                    assert waiting & (1 << lane), (waiting, lane)
+                    # Elements 0..3 issue in order. Tie each selected result
+                    # back to the launch without fixing a drain priority.
+                    assert lane not in drained and elem < len(launches), (lane, elem)
+                    assert launches[elem][1] == lane, (launches, lane, elem)
+                    drained.add(lane)
             await FallingEdge(dut.i_clk)
         else:
             raise AssertionError(
@@ -2415,6 +2437,13 @@ async def div_pool_4x(dut: Any) -> None:
                 f"div_pool_4x {name} f3={f3} sew={sew} lm={lm} vl={vl} "
                 f"start={start} vm={vm} vd=v{vd} v{r}: got={got:#x} exp={model.regs[r]:#x}"
             )
+        if check_return_wave:
+            assert sorted(lane for _, lane in launches) == list(range(4)), launches
+            first = launches[0][0]
+            assert [cycle for cycle, _ in launches] == list(range(first, first + 4))
+            assert returns == [0b1111], returns
+            assert held == [4, 3, 2, 1], held
+            assert drained == set(range(4)), drained
         return cyc + 1, writes
 
     div_ops = (
@@ -2430,7 +2459,7 @@ async def div_pool_4x(dut: Any) -> None:
     checked = 0
 
     # 1. All 4 SEWs with corner operands (div-by-zero, signed overflow -2^(SEW-1)/-1,
-    #    powers of two, equal, smaller, and random) + 4-lane concurrency speedup check.
+    #    powers of two, equal, smaller, and ordinary divisors).
     for sew in (8, 16, 32, 64):
         epr = vlen // sew
         sign = 1 << (sew - 1)
@@ -2446,15 +2475,13 @@ async def div_pool_4x(dut: Any) -> None:
             cyc, w = await run_div(name, f6, f3, sew, 0, epr, 1, 24, 8, 16, scalar)
             assert w == 1, (name, sew, w)
             if epr >= 4 and f3 == 2 and name == "div":
-                # 4 lanes run in parallel: total cycles must be well below 2x serial (75*epr)
-                # and strictly below 40*epr for epr >= 4.
+                # Bound service for the corner vector separately from lane overlap.
                 assert cyc < 30 * epr, (
-                    f"expected 4-lane speedup at sew={sew} epr={epr}, got {cyc} cyc"
+                    f"corner divide too slow at sew={sew} epr={epr}, got {cyc} cyc"
                 )
             checked += 1
 
-    # 2. Simultaneous 4-lane wave completion / hold-buffer stress across m2 & SEW=8/32
-    #    (identical divisors force back-to-back lane completions across multiple waves).
+    # 2. Mixed dividend lengths also exercise writeback across two registers.
     for sew in (8, 32):
         epr = vlen // sew
         vl = 2 * epr
@@ -2465,7 +2492,7 @@ async def div_pool_4x(dut: Any) -> None:
         cyc, w = await run_div("div", 0x21, 2, sew, 1, vl, 1, 24, 8, 16)
         assert w == 2, (sew, w)
         assert cyc < 25 * vl, (
-            f"4-lane wave stress too slow: sew={sew} vl={vl} cyc={cyc}"
+            f"mixed-latency divide too slow: sew={sew} vl={vl} cyc={cyc}"
         )
         checked += 1
 
@@ -2533,5 +2560,27 @@ async def div_pool_4x(dut: Any) -> None:
         "rem", 0x23, 6, 8, 5, max(1, (vlen // 8) // 8), 1, 24, 8, 16, scalar=7
     )
     checked += 4
+
+    # 6. Signed overflow must be exercised even when e64/m1 only holds two elements.
+    model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+    model.set_elem(8, 0, 64, 1 << 63)
+    model.set_elem(16, 0, 64, (1 << 64) - 1)
+    for name, f6 in (("div", 0x21), ("rem", 0x23)):
+        _, w = await run_div(name, f6, 2, 64, 0, 1, 1, 24, 8, 16)
+        assert w == 1, (name, w)
+        checked += 1
+
+    # 7. Four consecutive launches whose radix-4 step counts are 4, 3, 2, 1.
+    #    They return together and occupy every result hold buffer.
+    for sew in (8, 32):
+        model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+        for i, dividend in enumerate((128, 32, 8, 4)):
+            model.set_elem(8, i, sew, dividend)
+            model.set_elem(16, i, sew, 3)
+        _, w = await run_div(
+            "divu", 0x20, 2, sew, 0, 4, 1, 24, 8, 16, check_return_wave=True
+        )
+        assert w == 1, (sew, w)
+        checked += 1
 
     dut._log.info("div_pool_4x VLEN=%d: %d directed cases matched", vlen, checked)
