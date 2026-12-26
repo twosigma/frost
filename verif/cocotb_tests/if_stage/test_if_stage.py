@@ -35,11 +35,14 @@ from cocotb_tests.cpu_structs import (
     TAGE_LOOKUP_FIELDS,
 )
 from cocotb_tests.scalar_tage import (
+    LOOP_ENTRY_BITS,
     TABLES,
     WORD_BITS,
     Lookup,
     Row,
     ScalarTage,
+    loop_extract_set,
+    loop_extract_tag,
     pc_word,
     predictor_loop_reader,
     predictor_row_reader,
@@ -6700,6 +6703,15 @@ async def test_ghr_pc_only_alternate_and_usefulness(
     assert _tage_matches(lookup) == [1] and not lookup["alt_tagged"]
     assert lookup["taken"] != raw
     alternate = (int(dut.o_tage_base_taken.value) >> slot) & 1
+    # Start the loop table empty, including when a previous test trained
+    # this PC. A correct provider needs no new loop entry.
+    predictor = dut.u_tage_predictor
+    assert int(predictor.LOOP_PRED_EN.value)
+    loop_set = loop_extract_set(int(lookup["index1"]), int(lookup["tag1"]))
+    loop_tag = loop_extract_tag(int(lookup["index1"]), int(lookup["tag1"]))
+    for bank in range(2):
+        predictor.gen_loop.u_loop_predictor.gen_bank[bank].set_ram[loop_set].value = 0
+    read_loop = predictor_loop_reader(predictor)
     _drive_pipeline_ctrl(dut, {})
     await _step(dut)
     dut.i_tage_train_lookup.value = saved
@@ -6714,6 +6726,33 @@ async def test_ghr_pc_only_alternate_and_usefulness(
     for copy in (storage.u_lookup_copy, storage.u_train_copy):
         row = Row.unpack(int(copy.ram[int(lookup["index1"])].value))
         assert row == Row(1, int(lookup["tag1"]), 1 if raw else 6, 1)
+    assert read_loop(slot, loop_set) == 0
+
+    # Train three retired instances with the same saved lookup. The first
+    # actual direction agrees with the PC-only alternate but disagrees with
+    # the final direction. Two consecutive hits must see the pending write.
+    model = ScalarTage(
+        bool(int(dut.TAGE_HALFWORD_KEY.value)),
+        predictor_row_reader(predictor),
+        read_loop_row=read_loop,
+        read_use_alt=predictor_use_alt_reader(predictor),
+    )
+    for actual in (raw, not raw, not raw):
+        missed = actual != bool(lookup["taken"])
+        model.train(
+            lookup, slot, taken=actual, mispredicted=missed, alt_taken=bool(alternate)
+        )
+        dut.i_tage_train_valid.value = 1
+        dut.i_tage_train_taken.value = int(actual)
+        dut.i_tage_train_mispredicted.value = int(missed)
+        await _step(dut)
+    dut.i_tage_train_valid.value = 0
+    dut.i_tage_train_mispredicted.value = 0
+    await _step(dut)
+    way0, way1 = model.loop_row(slot, loop_set)
+    assert way0.valid and way0.tag == loop_tag and way0.cur == 2
+    assert read_loop(slot, loop_set) == (way0.pack() | (way1.pack() << LOOP_ENTRY_BITS))
+    assert read_loop(1 - slot, loop_set) == 0
 
 
 @cocotb.test()
