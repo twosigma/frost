@@ -46,6 +46,7 @@ class Profile:
     vector: bool = True
     rolling: bool = False
     half: bool = True
+    vlen: int = 256
 
     def __post_init__(self) -> None:
         """Reject configurations without the required operands or transports."""
@@ -55,6 +56,8 @@ class Profile:
             raise ValueError("Zvfbfmin needs VECTOR")
         if self.rolling and self.row[1] != "1":
             raise ValueError("rolling needs Zvfbfmin")
+        if self.vector and self.vlen not in (128, 256, 512):
+            raise ValueError("vector VLEN must be 128, 256 or 512")
 
     @classmethod
     def from_env(
@@ -69,7 +72,7 @@ class Profile:
             bits[3] = bits[1] if vector and vlen == 256 else "0"
         if bits[3] == "1" and vlen != 256:
             raise ValueError("FROST_VECTOR_BF16_ROLLING=1 requires VLEN 256")
-        return cls("".join(bits[:3]), vector, bits[3] == "1", bits[4] == "1")
+        return cls("".join(bits[:3]), vector, bits[3] == "1", bits[4] == "1", vlen)
 
     @property
     def defines(self) -> tuple[str, ...]:
@@ -113,9 +116,11 @@ class Profile:
 
     @property
     def spike(self) -> str:
-        """Select the reference ISA for the scalar or VLEN 256 probes."""
+        """Select the reference ISA for the profile's register length."""
         isa = "rv64gcv" if self.vector else "rv64gc"
         isa += "_zfa_zfhmin"
         if self.vector:
-            isa += "_zve64d_zvfhmin" + ("_zvfh" if self.half else "") + "_zvl256b"
+            isa += (
+                "_zve64d_zvfhmin" + ("_zvfh" if self.half else "") + f"_zvl{self.vlen}b"
+            )
         return "_".join((isa, *self.enabled))

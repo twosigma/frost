@@ -171,6 +171,30 @@ def dot4_built(environ: Mapping[str, str]) -> bool:
     return value == "1"
 
 
+def dts_isa_properties(vector: bool, vlen: int, dot4: bool | None = None) -> str:
+    """Render both ISA properties for the same hardware profile."""
+    if dot4 and not vector:
+        raise ValueError("--zvdot4a8i requires a vector device tree (--vector)")
+    built = dot4_built(os.environ)
+    if dot4 and not built:
+        raise ValueError("--zvdot4a8i contradicts FROST_VECTOR_DOT4=0")
+    extensions = X3_ISA_EXTENSIONS if vector else ISA_EXTENSIONS
+    if vector and vlen != 256:
+        extensions = vector_length_extensions(extensions, vlen)
+    if not (built if dot4 is None else dot4):
+        extensions = tuple(ext for ext in extensions if ext not in DOT4_EXTENSIONS)
+    extensions = Bf16Profile.from_env(os.environ, vector, vlen=vlen).device_tree(
+        extensions
+    )
+    base = 7 if vector else 6
+    isa = "rv64" + "".join(extensions[:base]) + "_" + "_".join(extensions[base:])
+    extension_list = ",\n\t\t\t\t".join(
+        ", ".join(f'"{ext}"' for ext in extensions[i : i + 6])
+        for i in range(0, len(extensions), 6)
+    )
+    return f'\t\t\triscv,isa = "{isa}";\n\t\t\triscv,isa-extensions = {extension_list};'
+
+
 # Disable IPv6 autoconfiguration traffic, which returns through NIC loopback
 # and fails frost_nettest's idle checks. The initramfs needs no IPv6.
 DEFAULT_BOOTARGS = "earlycon console=ttyS0 rdinit=/sbin/init ipv6.disable=1"
@@ -365,31 +389,9 @@ def gen_dts(
         raise ValueError(f"vlen must be 128, 256 or 512 (got {vlen})")
     if not has_vector and vlen != 256:
         raise ValueError("--vlen requires a vector device tree (--vector)")
-    if dot4 and not has_vector:
-        raise ValueError("--zvdot4a8i requires a vector device tree (--vector)")
-    built = dot4_built(os.environ)
-    if dot4 and not built:
-        raise ValueError("--zvdot4a8i contradicts FROST_VECTOR_DOT4=0")
     if board == "x3" and vlen != 256:
-        raise ValueError("x3 vector length is fixed at 256 bits")
-    isa_extensions = X3_ISA_EXTENSIONS if has_vector else ISA_EXTENSIONS
-    if has_vector and vlen != 256:
-        isa_extensions = vector_length_extensions(isa_extensions, vlen)
-    if not (built if dot4 is None else dot4):
-        isa_extensions = tuple(
-            ext for ext in isa_extensions if ext not in DOT4_EXTENSIONS
-        )
-    isa_extensions = Bf16Profile.from_env(
-        os.environ, has_vector, vlen=vlen
-    ).device_tree(isa_extensions)
-    base = 7 if has_vector else 6
-    isa_string = (
-        "rv64" + "".join(isa_extensions[:base]) + "_" + "_".join(isa_extensions[base:])
-    )
-    ext_list = ",\n\t\t\t\t".join(
-        ", ".join(f'"{e}"' for e in isa_extensions[i : i + 6])
-        for i in range(0, len(isa_extensions), 6)
-    )
+        raise ValueError("X3 vector device trees require VLEN 256.")
+    isa_properties = dts_isa_properties(has_vector, vlen, dot4)
     chosen = [f'\t\tstdout-path = "/soc@0/serial@{UART_BASE:x}:{UART_BAUD}n8";']
     if bootargs:
         chosen.append(f'\t\tbootargs = "{bootargs}";')
@@ -450,8 +452,7 @@ def gen_dts(
 \t\t\tcompatible = "riscv";
 \t\t\tmmu-type = "riscv,sv39";
 \t\t\triscv,isa-base = "{ISA_BASE}";
-\t\t\triscv,isa = "{isa_string}";
-\t\t\triscv,isa-extensions = {ext_list};
+{isa_properties}
 \t\t\triscv,cbom-block-size = <{CBOM_BLOCK_BYTES}>;
 \t\t\triscv,cboz-block-size = <{CBOZ_BLOCK_BYTES}>;
 \t\t\triscv,cbop-block-size = <{CBOP_BLOCK_BYTES}>;
@@ -1271,7 +1272,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         if not args.vector:
             parser.error("--vlen requires a vector device tree (--vector)")
         if args.board == "x3" and args.vlen != 256:
-            parser.error("x3 vector length is fixed at 256 bits")
+            parser.error("X3 vector device trees require VLEN 256.")
     args.vlen = 256 if args.vlen is None else args.vlen
     if args.board == "vcu118":
         clock = VCU118_VECTOR_CLK_HZ if args.vector else VCU118_CLK_HZ

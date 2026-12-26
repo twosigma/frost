@@ -24,11 +24,12 @@ VLEN ?=
 
 ifeq ($(VECTOR),1)
 VCU118_CLK_ARG := FPGA_CPU_CLK_FREQ=162500000
-ifneq ($(or $(VLEN),256),256)
-$(error VLEN=$(VLEN) is not supported for flash builds; flash supports only default VLEN 256 (non-default VLENs are supported over JTAG loading only))
+VCU118_VLEN := $(or $(strip $(VLEN)),256)
+ifneq ($(strip $(filter-out 128 256 512,$(VCU118_VLEN)) $(word 2,$(VCU118_VLEN))),)
+$(error VLEN must be 128, 256 or 512 (got '$(VLEN)'))
 endif
 VCU118_DTS := ../../boards/vcu118/dts/frost_vcu118_vector.dts
-VCU118_DTB := ../../boards/vcu118/frost_vector.dtb
+VCU118_DTB := ../../boards/vcu118/frost_vector$(if $(filter-out 256,$(VCU118_VLEN)),_v$(VCU118_VLEN)).dtb
 else ifeq ($(VECTOR),0)
 ifneq ($(filter command line override,$(origin VLEN)),)
 ifneq ($(VLEN),)
@@ -82,5 +83,12 @@ firmware: all dtb
 
 
 dtb: $(VCU118_DTB)
+ifeq ($(VECTOR),1)
+# The ISA properties also depend on environment switches.
+.PHONY: $(VCU118_DTB)
+$(VCU118_DTB): $(VCU118_DTS) build_vector_dtb.py
+	python3 build_vector_dtb.py "$<" "$@" --vlen $(VCU118_VLEN)
+else
 $(VCU118_DTB): $(VCU118_DTS)
 	dtc -I dts -O dtb -o "$@" "$<"
+endif

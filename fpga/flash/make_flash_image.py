@@ -37,6 +37,7 @@ sys.path.insert(
 from frost_boot_image import DDR_BASE, dtb_memory_size  # type: ignore[import-not-found]  # noqa: E402
 from vcu118_metadata import (  # type: ignore[import-not-found]  # noqa: E402
     VCU118_DEFAULT_VECTOR_VLEN,
+    VCU118_VECTOR_VLENS,
     verify_dtb_vector_config,
 )
 
@@ -80,7 +81,11 @@ PARTITIONS: list[dict[str, str | int]] = [
     },
 ]
 
-VECTOR_DTB_FILE = "boards/vcu118/frost_vector.dtb"
+VECTOR_DTB_FILES = {
+    128: "boards/vcu118/frost_vector_v128.dtb",
+    256: "boards/vcu118/frost_vector.dtb",
+    512: "boards/vcu118/frost_vector_v512.dtb",
+}
 
 
 def make_header(load_addr: int, entry_addr: int, payload_len: int, crc32: int) -> bytes:
@@ -107,23 +112,18 @@ def build_flash_image(
     vlen: int | None = None,
 ) -> None:
     """Pack validated payloads into four nonoverlapping flash partitions."""
-    if vlen is not None:
-        if not vector:
-            raise ValueError(
-                "--vlen requires --vector; flash supports only default VLEN 256 "
-                "(non-default VLENs are supported over JTAG loading only)"
-            )
-        if vlen != VCU118_DEFAULT_VECTOR_VLEN:
-            raise ValueError(
-                f"--vlen {vlen} is not supported in flash images; flash supports "
-                "only default VLEN 256 (non-default VLENs are supported over JTAG loading only)"
-            )
-    effective_vlen = VCU118_DEFAULT_VECTOR_VLEN if vector else 0
+    if vlen is not None and not vector:
+        raise ValueError("--vlen requires --vector")
+    if vlen is not None and vlen not in VCU118_VECTOR_VLENS:
+        raise ValueError("VLEN must be 128, 256 or 512")
+    effective_vlen = (vlen or VCU118_DEFAULT_VECTOR_VLEN) if vector else 0
     image = bytearray(b"\xff" * 0x400000)
     for part in PARTITIONS:
         name = str(part["name"])
         default_file = (
-            VECTOR_DTB_FILE if name == "DTB" and vector else str(part["default_file"])
+            VECTOR_DTB_FILES[effective_vlen]
+            if name == "DTB" and vector
+            else str(part["default_file"])
         )
         source = (components or {}).get(name, repo_root / default_file)
         payload = source.read_bytes()
@@ -138,17 +138,12 @@ def build_flash_image(
             memory = dtb_memory_size(payload, 2 << 30)
             if int(part["load_addr"]) + capacity > DDR_BASE + memory:
                 raise ValueError("DTB: memory bank does not cover the flash DTB slot")
-            try:
-                verify_dtb_vector_config(
-                    payload,
-                    expected_vector=vector,
-                    expected_vlen=effective_vlen,
-                    source=str(source),
-                )
-            except ValueError as error:
-                raise ValueError(
-                    f"{error} (non-default VLENs are supported over JTAG loading only)"
-                ) from error
+            verify_dtb_vector_config(
+                payload,
+                expected_vector=vector,
+                expected_vlen=effective_vlen,
+                source=str(source),
+            )
         header = make_header(
             int(part["load_addr"]),
             int(part["entry_addr"]),
@@ -172,25 +167,15 @@ def main() -> None:
     parser.add_argument(
         "--vector",
         action="store_true",
-        help="Use the opt-in VCU118 VLEN-256 vector DTB (boards/vcu118/frost_vector.dtb) when --dtb is omitted",
+        help="Use the VCU118 vector DTB for the selected VLEN when --dtb is omitted",
     )
     parser.add_argument(
         "--vlen",
         type=int,
-        default=None,
-        help="Vector register length in bits (flash supports only default VLEN 256; non-default VLENs are supported over JTAG loading only)",
+        choices=VCU118_VECTOR_VLENS,
+        help="Vector register length in bits (default: 256 with --vector)",
     )
     args = parser.parse_args()
-    if args.vlen is not None and not args.vector:
-        parser.error(
-            "--vlen requires --vector; flash supports only default VLEN 256 "
-            "(non-default VLENs are supported over JTAG loading only)"
-        )
-    if args.vlen is not None and args.vlen != VCU118_DEFAULT_VECTOR_VLEN:
-        parser.error(
-            f"--vlen {args.vlen} is not supported in flash images; flash supports "
-            "only default VLEN 256 (non-default VLENs are supported over JTAG loading only)"
-        )
     components = {
         name: path
         for name, path in (
@@ -202,14 +187,12 @@ def main() -> None:
         if path is not None
     }
     try:
-        kwargs: dict[str, object] = {"vector": args.vector}
-        if args.vlen is not None:
-            kwargs["vlen"] = args.vlen
         build_flash_image(
             Path(__file__).resolve().parents[2],
             args.output,
             components,
-            **kwargs,  # type: ignore[arg-type]
+            vector=args.vector,
+            vlen=args.vlen,
         )
     except (ValueError, OSError) as error:
         parser.error(str(error))

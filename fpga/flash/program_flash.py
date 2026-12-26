@@ -24,33 +24,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 from hw_target import add_target_args, select_target, validate_target_args
 from vcu118_metadata import (
     VCU118_DEFAULT_VECTOR_VLEN,
+    VCU118_VECTOR_VLENS,
     extract_dtb_from_flash_image,
     read_bitstream_sidecar,
     verify_dtb_vector_config,
 )
-
-
-def _check_flash_boot_vlen(
-    boot: Path,
-    *,
-    expected_vector: bool | None = None,
-    expected_vlen: int | None = None,
-) -> None:
-    """Verify the flash boot image's packed DTB does not use a non-256 VLEN."""
-    dtb_blob = extract_dtb_from_flash_image(boot)
-    try:
-        verify_dtb_vector_config(
-            dtb_blob,
-            expected_vector=expected_vector,
-            expected_vlen=expected_vlen
-            if expected_vlen is not None
-            else VCU118_DEFAULT_VECTOR_VLEN,
-            source=f"flash boot image {boot}",
-        )
-    except ValueError as error:
-        raise ValueError(
-            f"{error} (non-default VLENs are supported over JTAG loading only)"
-        ) from error
 
 
 def main() -> None:
@@ -63,8 +41,8 @@ def main() -> None:
     parser.add_argument(
         "--vlen",
         type=int,
-        default=None,
-        help="Vector register length in bits (flash supports only default VLEN 256; non-default VLENs are supported over JTAG loading only)",
+        choices=VCU118_VECTOR_VLENS,
+        help="Expected vector length in bits, inferred from configuration metadata when available",
     )
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--prepare-only", action="store_true")
@@ -72,12 +50,6 @@ def main() -> None:
     add_target_args(parser, managed=True)
     args = parser.parse_args()
     validate_target_args(parser, args)
-    if args.vlen is not None and args.vlen != VCU118_DEFAULT_VECTOR_VLEN:
-        parser.error(
-            f"--vlen {args.vlen} is not supported for flash; flash supports only "
-            f"default VLEN {VCU118_DEFAULT_VECTOR_VLEN} "
-            "(non-default VLENs are supported over JTAG loading only)"
-        )
     if args.list_targets:
         select_target(
             args.vivado_path,
@@ -102,33 +74,28 @@ def main() -> None:
         parser.error("--fpga-image must be a nonempty .bit file")
     try:
         bit_meta = read_bitstream_sidecar(bit) if bit is not None else None
-    except ValueError as error:
+    except (OSError, ValueError) as error:
         parser.error(str(error))
-    if (
-        bit_meta is not None
-        and bool(bit_meta["vector"])
-        and int(bit_meta["vlen"]) != VCU118_DEFAULT_VECTOR_VLEN
-    ):
+    expected_vector = True if args.vlen is not None else None
+    expected_vlen = args.vlen or VCU118_DEFAULT_VECTOR_VLEN
+    if bit_meta is not None:
+        expected_vector = bool(bit_meta["vector"])
+        expected_vlen = int(bit_meta["vlen"])
+        if args.vlen is not None and args.vlen != expected_vlen:
+            profile = f"VLEN {expected_vlen}" if expected_vector else "a scalar core"
+            parser.error(
+                f"--vlen {args.vlen} conflicts with configuration metadata for {profile}"
+            )
+    elif bit is not None and expected_vlen != VCU118_DEFAULT_VECTOR_VLEN:
         parser.error(
-            f"bitstream {bit} has VLEN {bit_meta['vlen']}; flash supports only "
-            f"default VLEN {VCU118_DEFAULT_VECTOR_VLEN} "
-            "(non-default VLENs are supported over JTAG loading only)"
+            f"VCU118 configuration metadata is required for VLEN {expected_vlen}"
         )
-    if args.vlen is not None and bit_meta is not None and not bit_meta["vector"]:
-        parser.error("--vlen 256 cannot be used with a scalar VCU118 bitstream")
     try:
-        _check_flash_boot_vlen(
-            boot,
-            expected_vector=(
-                bool(bit_meta["vector"])
-                if bit_meta is not None
-                else (True if args.vlen is not None else None)
-            ),
-            expected_vlen=(
-                int(bit_meta["vlen"])
-                if bit_meta is not None
-                else (VCU118_DEFAULT_VECTOR_VLEN if args.vlen is not None else None)
-            ),
+        verify_dtb_vector_config(
+            extract_dtb_from_flash_image(boot),
+            expected_vector=expected_vector,
+            expected_vlen=expected_vlen,
+            source=f"flash boot image {boot}",
         )
     except (OSError, ValueError) as error:
         parser.error(str(error))

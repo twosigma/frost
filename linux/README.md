@@ -232,10 +232,12 @@ tree (`--vector` on `frost_boot_image.py` and `load_software.py`, and
 `boards/vcu118/dts/frost_vcu118_vector.dts`) advertise V with Zvbb, Zvbc,
 Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfbfmin, Zvfbfwma, Zvfh,
 Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, `zvqdotq`,
-and the `Zvl*b` length guarantees up to the build's `VLEN` (`Zvl32b`, `Zvl64b`,
-`Zvl128b` and `Zvl256b` on X3, the static `frost_vcu118_vector.dts`, and the
-default VCU118 `--vector` build, or up to `Zvl128b` / `Zvl512b` when `--vlen`
-selects 128 or 512 on VCU118). The generated tree omits Zvfh when
+and the `Zvl*b` length guarantees up to the build's `VLEN`. The vector trees
+list `Zvl32b`, `Zvl64b` and `Zvl128b`, plus `Zvl256b` and `Zvl512b` at the
+corresponding widths. X3 and the default VCU118 vector tree advertise
+through `Zvl256b`. For VCU118,
+`frost_boot_image.py --vlen` and the U-Boot `VLEN` build variable select the
+length for Linux and flash device trees. The generated tree omits Zvfh when
 `FROST_VECTOR_ZVFH=0`, omits both dot-product names when `FROST_VECTOR_DOT4=0`,
 omits each BF16 token when its RTL switch is set to `0` (`FROST_ZFBFMIN=0`,
 `FROST_VECTOR_ZVFBFMIN=0`, `FROST_VECTOR_ZVFBFWMA=0`). Disabling either
