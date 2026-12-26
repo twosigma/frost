@@ -243,9 +243,10 @@ omits each BF16 token when its RTL switch is set to `0` (`FROST_ZFBFMIN=0`,
 `FROST_VECTOR_ZVFBFMIN=0`, `FROST_VECTOR_ZVFBFWMA=0`). Disabling either
 minimum also requires `FROST_VECTOR_ZVFBFWMA=0` on vector builds.
 The default vector trees list Zfbfmin, Zvfbfmin and Zvfbfwma in both
-properties. BF16 read-ahead is enabled by default at VLEN 256 with
-Zvfbfmin. Setting `FROST_VECTOR_BF16_ROLLING=0` keeps the same ISA.
-Use matching RTL switches when packaging.
+properties at VLEN 128, 256 and 512. BF16 read-ahead requires VLEN 256 and
+a two-lane FP executor. The default 256-bit profile enables it with Zvfbfmin.
+Setting `FROST_VECTOR_BF16_ROLLING=0` keeps the same ISA. Use matching RTL
+switches when packaging.
 
 Those builds set `misa.V` and have `ELEN=64` (with `VLEN=256` on X3 and
 default VCU118 `--vector`, or `VLEN` 128/256/512 with VCU118 `--vlen`). These entries describe the vector capabilities for Linux ISA

@@ -17,7 +17,7 @@ uses the same numbers.
 | 022 | VEC_USEFUL_MUL_BEAT | First product stage with any active element, including packed dots and widening products |
 | 023 | VEC_USEFUL_DOT4_BEAT | Subset of 022 with a packed dot tag and an active e32 accumulator |
 | 024 | VEC_USEFUL_FP_BEAT | Active stream return, active serial launch, active ordered feedback launch, addition in the sum unit, active min/max reduction stream beat, or granted register broadcast. Simultaneous ones count once |
-| 025 | VEC_USEFUL_CRYPTO_BEAT | Active first-stage element group (one carry-less multiply, AES, GHASH or SHA-2 input) |
+| 025 | VEC_USEFUL_CRYPTO_BEAT | Active first-stage beat for carry-less multiply, AES, GHASH or SHA-2 |
 | 026 | VEC_USEFUL_VMU_LD_BEAT | Enabled VMU write to the VRF with at least one byte enabled |
 | 027 | VEC_USEFUL_VMU_ST_BEAT | Accepted coherent store sector at the line client, regardless of response time |
 | 028 | VEC_STALL_ISSUE_FE | Queue pressure holding commit, head X_WAIT, or an empty queue with a previously live arithmetic ROB head and no pending push |
@@ -58,25 +58,36 @@ observation and one after inhibiting before reading. Use counter 9 selector
 9 for elapsed cycles and 020 for active cycles. These denominators answer
 different questions.
 
-For a full homogeneous train, each useful beat occupies K slots. At VLEN 256
-the group rate is 32/16/8/4 elements per cycle for e8/16/32/64, using the
-wider width for mixed-width groups. Integer reductions also process 32/16/8/4
-input elements per beat for e8/16/32/64 (a partial beat counts once if active;
-an all-inactive beat contributes zero), while non-widening multiply processes
-32/16/8/4 input elements (widening multiply processes 16/8/4 input elements to
-produce 256 destination bits), dot processes 32 byte products (8 e32
-accumulators), FP streams (including FP compares and two-lane min/max
-reductions) process two elements, serial and ordered operations one, crypto one
-group, and aligned full memory sectors 32 bytes. For integer divides, event
-`021` counts at most one collected element per cycle even if all four lanes
-return together. Mask logic and mask prefix
-scans (`vmsbf`/`vmsof`/`vmsif`) process 64 bits per cycle, while `viota.m` and
-`vid.v` process 8/4/2/1 elements per cycle for e8/16/32/64. Vector slides
-(`vslideup`/`vslidedown`/`vslide1up`/
-`vslide1down`) and scalar gathers (`vrgather.vx`/`vrgather.vi`) process one full
-`VLEN`-bit destination register per cycle (32/16/8/4 elements at VLEN 256), while
-pipelined vector gathers (`vrgather.vv`/`vrgatherei16.vv`) and `vcompress.vm`
-process one element per cycle.
+For a full homogeneous train, each useful beat occupies K slots. The
+four-number entries give the element counts for e8, e16, e32 and e64 in
+that order. For mixed-width groups, use the larger element width.
+
+| Operation | Slot unit | K at VLEN 256 | K at VLEN 512 |
+| --- | --- | ---: | ---: |
+| Group ALU, slides and scalar-index gathers | Elements | 32/16/8/4 | 64/32/16/8 |
+| Integer reductions | Input elements | 32/16/8/4 | 32/16/8/4 |
+| Ordinary multiply on the four-lane product path | Elements | 32/16/8/4 | 32/16/8/4 |
+| Widening multiply on the four-lane product path | Input elements at e8/e16/e32 | 16/8/4 | 16/8/4 |
+| Packed dot products on the four-lane product path | Byte products | 32 | 32 |
+| Streams on the two-lane FP executor | Elements | 2 | 2 |
+| FP register broadcasts | Elements at e16/e32/e64 | 16/8/4 | 32/16/8 |
+| Serial integer and FP, ordered FP feedback, vector-index gathers and compress | Elements | 1 | 1 |
+| Integer divide and remainder | Collected elements | 1 | 1 |
+| Crypto AES, GHASH and SHA-256 | 128-bit groups | 2 | 2 |
+| SHA-512 | 256-bit groups | 1 | 1 |
+| Carry-less multiply | 64-bit elements | 4 | 4 |
+| Mask logic and prefix scans | Mask bits | 64 | 64 |
+| `viota.m` and `vid.v` | Elements | 8/4/2/1 | 8/4/2/1 |
+| Aligned full vector memory sectors | Bytes | 32 | 32 |
+
+Each packed dot beat produces eight e32 accumulators. Group beats can span
+a full destination register for `vslideup`, `vslidedown`,
+`vslide1up`, `vslide1down` and `vrgather.vx` or `vrgather.vi`.
+A vector-index gather (`vrgather.vv` or `vrgatherei16.vv`) processes an
+element per beat.
+For integer divides, event `021` counts at most one collected element per
+cycle even if all four lanes return together. An integer reduction with any
+active input counts a partial beat once.
 
 Report 100 × useful slots / (K × elapsed cycles). Test 80% with integer
 cross multiplication. For a known mask or tail, weight beats by the actual

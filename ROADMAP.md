@@ -240,13 +240,15 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
 3. **Balance single-core vector width against scalar SMP scaling.** Use
    measured sustained DDR bandwidth to compare a wider single-core vector
    engine with the scalar throughput gained from additional harts before
-   prioritizing SMP for AI workloads. Evaluate wider execution paths, VLEN 512
-   and the [IME](#isa-alignment) multiply-accumulates. Develop and evaluate tile
-   loads and stores on the existing vector load/store path. This work can proceed
-   before RVY integration if the path stays unchanged. Wait until RVY is
-   integrated to evaluate wider memory transfers in hardware. Keep tiles in the
-   architectural vector register file and reuse the vector multipliers and memory
-   path. Compare inference throughput per unit area to balance scalar,
+   prioritizing SMP for AI workloads. VCU118 can use 512-bit registers.
+   Evaluate wider execution paths at that width and the [IME](#isa-alignment)
+   tile loads, stores and multiply-accumulates. The optional Zvvm `vtype`
+   state accepts VLEN 128 and 256 today. Develop the tile loads and stores on
+   the existing vector load/store path. That work can proceed before RVY
+   integration if the path stays unchanged. Wait until RVY is integrated to
+   evaluate wider memory transfers in hardware. Keep tiles in the architectural
+   vector register file and reuse the vector multipliers and memory path.
+   Compare inference throughput per unit area to balance scalar,
    vector/matrix and memory resources.
 
 ## Memory system

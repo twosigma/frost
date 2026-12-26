@@ -326,6 +326,17 @@ experimental switches takes GCC 16 or Clang 20 or later. An older compiler needs
 the extensions spelled out, starting from `rv64imafdcv`, and has to recognize
 each of them.
 
+On VCU118, Linux and flash device trees for VLEN 512 advertise `Zvl512b`.
+The packed Q4 benchmark and vector utilization matrix accept this width.
+Execution width varies by instruction, and the vector memory path transfers
+32-byte sectors. FP read-ahead, port sharing between packed dots and FP,
+and BF16 read-ahead require VLEN 256. The optional Zvvm `vtype` state
+accepts VLEN 128 and 256. Matrix and tile datapaths remain future work.
+The registered BRAM tests for the architecture profile use VLEN 128 and 256.
+See the [vector performance events](docs/vector-pmu.md)
+for the work per beat and the [simulation guide](tests/README.md) for coverage
+by width.
+
 The defaults include
 [`FROST_ZFBFMIN=1`, `FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1` and `FROST_VECTOR_ZVFH=1`](fpga/README.md#vector-and-floating-point-switches),
 hardware [misaligned access](fpga/README.md#misaligned-accesses) on the VCU118

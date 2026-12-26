@@ -66,12 +66,14 @@ that build their own flags take the names from `common/arch.mk`:
 The vector crypto interrupt application compares AES, CLMUL and SHA results
 against independent expected values while sweeping the interrupt boundary.
 
-The X3 and the opt-in VCU118 `--vector` build include the vector unit with
-`VLEN=256` and advertise it through `misa.V`. Their device trees list V, Zvbb,
+X3 and the default VCU118 `--vector` build include a 256-bit vector unit.
+VCU118 also accepts `--vlen 128` or `--vlen 512`. The vector unit is
+advertised through `misa.V`. The device trees list V, Zvbb,
 Zvbc, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn,
-Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, Zvl32b, Zvl64b, Zvl128b and
-Zvl256b. Vector code enables `mstatus.VS` before using the vector registers or
-CSRs.
+Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt and the `Zvl*b` guarantees
+through the configured width. A 512-bit VCU118 tree lists `Zvl512b` as well
+as the shorter lengths. Vector code enables `mstatus.VS` before using the
+vector registers or CSRs.
 The `vec_smoke` and `vec_state_test` programs use `VEC_ADVERTISE` for the
 expected `misa.V` bit; the simulation runner supplies it from `VECTOR` and
 `VECTOR_ADVERTISE`. Direct builds default to advertised V for `vec_smoke`
