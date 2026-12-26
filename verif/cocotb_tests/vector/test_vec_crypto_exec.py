@@ -563,11 +563,17 @@ async def stream_bypass_hazards(dut: Any) -> None:
         vm: int = 1,
         f3: int | None = None,
         sub: int | None = None,
-    ) -> tuple[int, int, int, int]:
+    ) -> tuple[int, int, int, int, str]:
         spec_map = {
+            "DM": (0x28, 0, 2, 0x77),
+            "DF": (0x28, 1, 2, 0x77),
             "EM": (0x28, 2, 2, 0x77),
             "EF": (0x28, 3, 2, 0x77),
+            "EM_VS": (0x29, 2, 2, 0x77),
+            "EF_VS": (0x29, 3, 2, 0x77),
+            "Z_VS": (0x29, 7, 2, 0x77),
             "KF1": (0x22, 1, 2, 0x77),
+            "KF2": (0x2A, 2, 2, 0x77),
             "GHSH": (0x2C, None, 2, 0x77),
             "MS": (0x2D, None, 2, 0x77),
             "CL": (0x2F, None, 2, 0x77),
@@ -575,6 +581,7 @@ async def stream_bypass_hazards(dut: Any) -> None:
             "clmul": (12, None, 2, 0x57),
             "clmulh": (13, None, 2, 0x57),
         }
+        model_name = name.removesuffix("_VS")
         f6, def_sub, def_f3, opcode = spec_map[name]
         used_f3 = def_f3 if f3 is None else f3
         used_sub = def_sub if sub is None else sub
@@ -588,7 +595,7 @@ async def stream_bypass_hazards(dut: Any) -> None:
             | vd << 7
             | opcode
         )
-        return insn, f6, used_f3, used_sub or 0
+        return insn, f6, used_f3, used_sub or 0, model_name
 
     async def run_sequence(
         ops: list[
@@ -611,10 +618,12 @@ async def stream_bypass_hazards(dut: Any) -> None:
             issue_times.append(t)
         scalars = [rng.getrandbits(64) for _ in ops]
         for idx, (_, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub) in enumerate(ops):
-            _, f6, used_f3, used_sub = encode_op(name, vd, vs2, vs1, vm, f3, sub)
+            _, f6, used_f3, used_sub, model_name = encode_op(
+                name, vd, vs2, vs1, vm, f3, sub
+            )
             execute(
                 model,
-                name,
+                model_name,
                 sew,
                 vl,
                 start,
@@ -630,7 +639,7 @@ async def stream_bypass_hazards(dut: Any) -> None:
         for _ in range(400):
             if next_issue < len(ops) and cycle == issue_times[next_issue]:
                 _, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub = ops[next_issue]
-                insn, _, _, _ = encode_op(name, vd, vs2, vs1, vm, f3, sub)
+                insn, _, _, _, _ = encode_op(name, vd, vs2, vs1, vm, f3, sub)
                 assert int(dut.o_idle.value) or int(dut.o_stream_ready.value), (
                     f"op {next_issue} ({name}) not accepted at cycle {cycle}"
                 )
@@ -646,7 +655,7 @@ async def stream_bypass_hazards(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
             if expect_byp_pattern is not None and int(dut.launch.value):
                 port, pat = expect_byp_pattern
-                byp = (int(dut.bypass_q[1].value) >> (3 * port)) & 7
+                byp = (int(dut.bypass_q[1].value) >> (5 * port)) & 31
                 if byp == pat:
                     saw_pattern = True
             cycle += 1
@@ -666,10 +675,22 @@ async def stream_bypass_hazards(dut: Any) -> None:
         for name, sew, vl in (("EM", 32, 4), ("MS", 64, 4), ("clmul", 64, 2)):
             for r in range(32):
                 memory[r] = model.regs[r] = rng.getrandbits(vlen)
-            insn, f6, used_f3, used_sub = encode_op(name, 16, 8, 24)
+            insn, f6, used_f3, used_sub, model_name = encode_op(name, 16, 8, 24)
             scalar = rng.getrandbits(64)
             execute(
-                model, name, sew, vl, 0, 1, 16, 8, 24, scalar, f6, used_f3, used_sub
+                model,
+                model_name,
+                sew,
+                vl,
+                0,
+                1,
+                16,
+                8,
+                24,
+                scalar,
+                f6,
+                used_f3,
+                used_sub,
             )
             dut.i_insn.value = insn
             dut.i_sew.value = sew.bit_length() - 4
@@ -711,7 +732,40 @@ async def stream_bypass_hazards(dut: Any) -> None:
                 ]
             )
 
-    # 2. Wide SHA-512: S=6..9 bypass at VLEN>=256 (incl. VLEN=512 lane 4); split at VLEN=128.
+    # 1b. AES stage-3/stage-4 early bypass across S=4,5,6,7,8 on vd/vs2/vs1,
+    # including AES->AES (.vv, .vs on vd, vaeskf1, vaeskf2) and AES->GHASH/SHA-256.
+    for sep in (4, 5):
+        for p1_name in ("EM", "EF", "DM", "KF1", "KF2", "EM_VS", "Z_VS"):
+            for p2_name, p2_vd, p2_vs2, p2_vs1 in (
+                ("EM", 16, 8, 0),  # port 2 (vd)
+                ("EM", 20, 16, 0),  # port 0 (vs2)
+                ("EM_VS", 16, 8, 0),  # broadcast vs2=8 (disjoint), RAW on vd=16
+                ("KF1", 20, 16, 0),  # vaeskf1 reading vs2=16
+                ("KF2", 16, 16, 0),  # vaeskf2 reading both vd and vs2
+                ("GHSH", 20, 16, 16),  # AES -> GHASH on vs2 and vs1
+                ("CL", 0, 16, 24),  # AES -> SHA-256 on vs2
+            ):
+                await run_sequence(
+                    [
+                        (0, p1_name, 32, e32_vl, 0, 1, 16, 8, 24, None, None),
+                        (
+                            sep,
+                            p2_name,
+                            32,
+                            e32_vl,
+                            0,
+                            1,
+                            p2_vd,
+                            p2_vs2,
+                            p2_vs1,
+                            None,
+                            None,
+                        ),
+                    ]
+                )
+
+    # 2. Wide SHA-512: S=6..9 bypass at VLEN>=256 (incl. VLEN=512 lane 4);
+    # split_group streaming & bypass at VLEN=128 (S=4 independent, S=8..11 dependent).
     if vlen >= 256:
         sha_vl = 8 if vlen == 512 else 4
         for sep in (6, 7, 8, 9):
@@ -723,10 +777,11 @@ async def stream_bypass_hazards(dut: Any) -> None:
                     ]
                 )
     else:
+        # Confirm o_stream_ready during DRAIN requires incoming split==1.
         for r in range(32):
             memory[r] = model.regs[r] = rng.getrandbits(vlen)
-        insn, f6, used_f3, used_sub = encode_op("MS", 16, 8, 24)
-        execute(model, "MS", 64, 4, 0, 1, 16, 8, 24, 0, f6, used_f3, used_sub)
+        insn, f6, used_f3, used_sub, model_name = encode_op("MS", 16, 8, 24)
+        execute(model, model_name, 64, 4, 0, 1, 16, 8, 24, 0, f6, used_f3, used_sub)
         dut.i_insn.value = insn
         dut.i_sew.value = 3
         dut.i_vl.value = 4
@@ -734,12 +789,51 @@ async def stream_bypass_hazards(dut: Any) -> None:
         dut.i_valid.value = 1
         await FallingEdge(dut.i_clk)
         dut.i_valid.value = 0
-        for _ in range(30):
-            assert int(dut.o_stream_ready.value) == 0, "split SHA-512 must not stream"
+        saw_split_ready = False
+        for step in range(30):
+            if step == 4:
+                # In DRAIN with i_sew=3 (split==1), o_stream_ready must assert.
+                assert int(dut.o_stream_ready.value) == 1, (
+                    "split SHA-512 DRAIN must stream"
+                )
+                saw_split_ready = True
+                # Switching incoming i_sew to 2 (non-split) must suppress o_stream_ready.
+                dut.i_sew.value = 2
+                await Timer(1, unit="ns")
+                assert int(dut.o_stream_ready.value) == 0, (
+                    "non-split must not stream into split DRAIN"
+                )
+                dut.i_sew.value = 3
             if int(dut.o_idle.value):
                 break
             await FallingEdge(dut.i_clk)
-        assert memory == model.regs
+        assert saw_split_ready and memory == model.regs
+        # Independent back-to-back split SHA-512 during DRAIN (S=4 for vl=4, S=8 for vl=8).
+        for sha_vl, sep in ((4, 4), (8, 8)):
+            await run_sequence(
+                [
+                    (0, "CL", 64, sha_vl, 0, 1, 16, 8, 24, None, None),
+                    (sep, "CH", 64, sha_vl, 0, 1, 0, 8, 24, None, None),
+                ]
+            )
+        # Dependent split SHA-512 across S=8,9,10,11 (vl=4 and vl=8) on vd, vs2, vs1.
+        for sha_vl in (4, 8):
+            for sep in (8, 9, 10, 11):
+                for sha_op in ("MS", "CL", "CH"):
+                    # RAW on vs2 and vs1 (disjoint vd=0)
+                    await run_sequence(
+                        [
+                            (0, sha_op, 64, sha_vl, 0, 1, 16, 8, 24, None, None),
+                            (sep, sha_op, 64, sha_vl, 0, 1, 0, 16, 16, None, None),
+                        ]
+                    )
+                    # RAW on vd (in-place vsha2cl -> vsha2ch)
+                    await run_sequence(
+                        [
+                            (0, "CL", 64, sha_vl, 0, 1, 16, 8, 24, None, None),
+                            (sep, "CH", 64, sha_vl, 0, 1, 16, 8, 24, None, None),
+                        ]
+                    )
 
     # 3. Carry-less multiply: S=6..9 on p0/p1, vx scalar ignores raddr[1] match, masked inactive.
     for sep in (6, 7, 8, 9):
@@ -766,9 +860,23 @@ async def stream_bypass_hazards(dut: Any) -> None:
             (sep, "clmul", 64, 2, 0, 1, 20, 16, 24, 2, None),
         ]
         for _, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub in ops_masked:
-            _, f6, used_f3, used_sub = encode_op(name, vd, vs2, vs1, vm, f3, sub)
+            _, f6, used_f3, used_sub, model_name = encode_op(
+                name, vd, vs2, vs1, vm, f3, sub
+            )
             execute(
-                model, name, sew, vl, start, vm, vd, vs2, vs1, 0, f6, used_f3, used_sub
+                model,
+                model_name,
+                sew,
+                vl,
+                start,
+                vm,
+                vd,
+                vs2,
+                vs1,
+                0,
+                f6,
+                used_f3,
+                used_sub,
             )
         issue_at = {0: 0, sep: 1}
         for cyc in range(60):
@@ -776,7 +884,7 @@ async def stream_bypass_hazards(dut: Any) -> None:
                 _, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub = ops_masked[
                     issue_at[cyc]
                 ]
-                insn, _, _, _ = encode_op(name, vd, vs2, vs1, vm, f3, sub)
+                insn, _, _, _, _ = encode_op(name, vd, vs2, vs1, vm, f3, sub)
                 dut.i_insn.value = insn
                 dut.i_sew.value = 3
                 dut.i_vl.value = vl
@@ -792,27 +900,39 @@ async def stream_bypass_hazards(dut: Any) -> None:
             f"masked inactive carry corrupted bypass at sep={sep}"
         )
 
-    # 4. 3-op WAW-then-RAW youngest-wins priority (bypass_q[1][p] == 3'b101) & partial-vl mix.
+    # 4. 3-op WAW-then-RAW youngest-wins priority & 3-op S=4 AES chain.
     saw_cl_101 = await run_sequence(
         [
             (0, "clmul", 64, 2, 0, 1, 24, 8, 16, 2, None),
             (2, "clmul", 64, 1, 0, 1, 24, 10, 12, 2, None),
             (6, "clmul", 64, 2, 0, 1, 28, 24, 16, 2, None),
         ],
-        expect_byp_pattern=(0, 0b101),
+        expect_byp_pattern=(0, 0b00101),
     )
-    assert saw_cl_101, "expected 3'b101 multi-hit bypass on 3-op vclmul WAW+RAW"
+    assert saw_cl_101, "expected 5'b00101 multi-hit bypass on 3-op vclmul WAW+RAW"
 
-    saw_aes_101 = await run_sequence(
+    saw_aes_10100 = await run_sequence(
         [
             (0, "EM", 32, 4, 0, 1, 24, 8, 0, None, None),
             (2, "KF1", 32, 4, 0, 1, 24, 12, 0, None, 1),
-            (6, "EM", 32, 4, 0, 1, 24, 16, 0, None, None),
+            (4, "EM", 32, 4, 0, 1, 24, 16, 0, None, None),
         ],
-        expect_byp_pattern=(2, 0b101),
+        expect_byp_pattern=(2, 0b10100),
     )
-    assert saw_aes_101, (
-        "expected 3'b101 multi-hit bypass on 3-op vaesem/vaeskf1 WAW+RAW"
+    assert saw_aes_10100, (
+        "expected 5'b10100 multi-hit bypass on 3-op vaesem -> vaeskf1 -> vaesem at [0,2,6]"
+    )
+
+    saw_aes_10001 = await run_sequence(
+        [
+            (0, "EM", 32, 4, 0, 1, 24, 8, 0, None, None),
+            (4, "EM", 32, 4, 0, 1, 24, 12, 0, None, None),
+            (4, "EM", 32, 4, 0, 1, 24, 16, 0, None, None),
+        ],
+        expect_byp_pattern=(2, 0b10001),
+    )
+    assert saw_aes_10001, (
+        "expected 5'b10001 multi-hit bypass on 3-op S=4 AES chain at [0,4,8]"
     )
 
     # 5. Empty body (vl=0 / vstart>=vl) and nonzero vstart fallback.

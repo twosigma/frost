@@ -899,7 +899,7 @@ module vec_unit #(
   end
 
   typedef struct packed {
-    logic valid, carry, wide, key, nodest;
+    logic valid, carry, wide, key, nodest, aes;
     logic [2:0] lmul;
   } crypto_t;
   crypto_t crypto_push, crypto_next, crypto_owner_q;
@@ -907,20 +907,23 @@ module vec_unit #(
   // Reserve the destinations of every draining stream through the edge
   // that writes its last beat. Starting at the last VRF address, multiply
   // takes two read stages, seven product registers and the write register,
-  // reduction writes at +9, and nonsplit crypto writes at +8, held in an
-  // eight-cycle tail_wr_q[2..9] reservation slot. A new stream can replace
-  // the current read reservation immediately because the VRF samples pre-edge contents.
+  // reduction writes at +9, nonsplit crypto writes at +8 (tail_wr_q[2..9]),
+  // and VLEN=128 split SHA-512 writes its high half at +10 (tail_wr_q[0..9]).
+  // A new stream can replace the current read reservation immediately because
+  // the VRF samples pre-edge contents.
   logic [31:0] tail_wr_q[MulDrain], tail_wr;
-  logic stream_read_done, crypto_read_done;
-  assign stream_read_done = active_stream_q.valid && eng_int_final_read;
-  assign crypto_read_done = crypto_owner_q.valid && eng_crypto_final_read;
+  logic stream_read_done, crypto_read_done, crypto_owner_split;
+  assign stream_read_done   = active_stream_q.valid && eng_int_final_read;
+  assign crypto_read_done   = crypto_owner_q.valid && eng_crypto_final_read;
+  assign crypto_owner_split = (VLEN == 128) && crypto_owner_q.wide && !crypto_owner_q.carry;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       for (int i = 0; i < MulDrain; i++) tail_wr_q[i] <= '0;
     end else begin
-      tail_wr_q[0] <= stream_read_done && active_stream_q.mul ? non_grp_wr_mask_q : '0;
+      tail_wr_q[0] <= ((stream_read_done && active_stream_q.mul) ||
+          (crypto_read_done && crypto_owner_split)) ? non_grp_wr_mask_q : '0;
       tail_wr_q[1] <= stream_read_done && !active_stream_q.mul ? non_grp_wr_mask_q : tail_wr_q[0];
-      tail_wr_q[2] <= crypto_read_done ? non_grp_wr_mask_q : tail_wr_q[1];
+      tail_wr_q[2] <= (crypto_read_done && !crypto_owner_split) ? non_grp_wr_mask_q : tail_wr_q[1];
       for (int i = 3; i < MulDrain; i++) tail_wr_q[i] <= tail_wr_q[i-1];
     end
   end
@@ -982,19 +985,23 @@ module vec_unit #(
     crypto_push.wide = vtype[4:3] == 3;
     crypto_push.key = insn[31:26] == 6'h29;
     crypto_push.nodest = crypto_push.carry || (insn[31:26] == 6'h22);
+    crypto_push.aes = !crypto_push.carry && (insn[31:26] < 6'h2c) &&
+        !(insn[31:26] == 6'h28 && insn[19:15] == 5'd17);
     crypto_push.lmul = vtype[2:0];
-    crypto_push.valid = push_class[2] && start == 0 && vl != 0 && insn[25] &&
-        !(VLEN == 128 && crypto_push.wide && !crypto_push.carry);
+    crypto_push.valid = push_class[2] && start == 0 && vl != 0 && insn[25];
   end
   assign crypto_next = viq_crypto_q[head_q];
 
   // The first read follows issue by one clock, and writes eight clocks
-  // after that read. The executor's three bypass taps cover read distances
-  // of six through eight for every non-split stream (e32, wide SHA-512,
-  // and carry-less multiply), so the queue keeps a minimum dependent
-  // spacing of six. Non-destructive forms (vclmul/vclmulh and vaeskf1.vi)
-  // do not read their old destination, so only explicit sources conflict.
-  // The registered verdict is for the following edge, so check ages 1..4 now.
+  // after that read (ten for the high half of VLEN=128 split SHA-512).
+  // The executor's bypass taps cover:
+  // - read distances 4..8 for AES producers (ar, aes_q, o_wdata, prev_q, older_q);
+  // - read distances 6..8 for non-AES non-split streams (o_wdata, prev_q, older_q);
+  // - read distances 8..10 for VLEN=128 split SHA-512 (o_wdata, prev_q, older_q).
+  // Non-destructive forms (vclmul/vclmulh and vaeskf1.vi) do not read their
+  // old destination, so only explicit sources conflict. The registered verdict
+  // is for the following edge, so block left >= 6 (AES S=4), left >= 4
+  // (non-AES non-split S=6), and left >= 2 (VLEN=128 split SHA-512 S=8).
   // This history gates only crypto RAWs. tail_wr independently protects
   // every draining destination against all other clients.
   // Aligned groups of equal LMUL either share their base or are
@@ -1002,18 +1009,21 @@ module vec_unit #(
   // Only streamable producers need this history. Empty bodies never
   // write, and other nonstreaming instructions drain before replacement.
   // A broadcast key has a separate full-register check below.
-  // issued_non_grp_q leaves at least two clocks between issues, so
-  // at most four producers can be live in the seven-clock window.
+  // issued_non_grp_q leaves at least two clocks between non-split issues
+  // (and split SHA-512 reads span at least four clocks), so at most four
+  // producers can be live in the seven-clock window.
   // The fifth issue may replace the oldest on its last check cycle.
   logic [1:0] crypto_slot_q;
   logic [4:0] crypto_vd_q[4];
   logic [2:0] crypto_left_q[4];
+  logic [3:0] crypto_aes_q;
   logic [3:0] crypto_conflict;
   always_comb begin
     for (int i = 0; i < 4; i++) begin
       crypto_conflict[i] =
           (crypto_next.nodest ? head_src_mask_q[crypto_vd_q[i]] : e_rw_mask[crypto_vd_q[i]]) &&
-          crypto_left_q[i][2];
+          (crypto_aes_q[i] ? (crypto_left_q[i][2] && crypto_left_q[i][1]) :
+           crypto_owner_split ? (|crypto_left_q[i][2:1]) : crypto_left_q[i][2]);
     end
   end
   always_ff @(posedge i_clk) begin
@@ -1021,6 +1031,7 @@ module vec_unit #(
     if (i_rst) begin
       crypto_owner_q <= '0;
       crypto_slot_q  <= '0;
+      crypto_aes_q   <= '0;
       for (int i = 0; i < 4; i++) crypto_left_q[i] <= '0;
     end else begin
       if (pop_crypto_exec) begin
@@ -1030,6 +1041,7 @@ module vec_unit #(
       for (int i = 0; i < 4; i++) begin
         if (pop_crypto_exec && crypto_slot_q == 2'(i)) begin
           crypto_vd_q[i]   <= e_insn[11:7];
+          crypto_aes_q[i]  <= crypto_next.aes;
           crypto_left_q[i] <= crypto_next.valid ? 3'd7 : 3'd0;
         end else if (crypto_left_q[i] != 0) crypto_left_q[i] <= crypto_left_q[i] - 1'b1;
       end
@@ -1204,7 +1216,8 @@ module vec_unit #(
       non_grp_wr_mask_q <= pop_fp_exec ? 32'd0 : e_wr_mask;
       non_grp_rw_mask_q <= pop_fp_exec ? 32'd0 : e_rw_mask;
     end else if (crypto_read_done) begin
-      // Destination ownership moves atomically into tail_wr_q[2..9].
+      // Destination ownership moves atomically into tail_wr_q (2..9 non-split,
+      // 0..9 for VLEN=128 split SHA-512).
       non_grp_wr_mask_q <= 32'd0;
       non_grp_rw_mask_q <= 32'd0;
     end else if (stream_read_done && !active_stream_q.mac) begin
@@ -1256,7 +1269,8 @@ module vec_unit #(
   // and the live FP context masks. The MAC owner retains its sources
   // until replacement or idle. Integer streams keep their writes in
   // non_grp_wr_mask_q until replacement or idle; streamable crypto moves
-  // its destination ownership into tail_wr_q[2..9] on the last VRF read.
+  // its destination ownership into tail_wr_q[2..9] (or tail_wr_q[0..9] for
+  // VLEN=128 split SHA-512) on the last VRF read.
   // Older stream writes remain in tail_wr.
   // The VIQ orders its own entries, including old destination reads.
   // With vec_pkg::FpSumUnit an FP owner reserves its sources only until it has

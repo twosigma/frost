@@ -1222,12 +1222,12 @@ async def test_crypto_empty_issue(dut: Any) -> None:
     assert await run_crypto_spacing(
         64, full_cl, [vclmul(12, 16), vclmul(12, 18)], False
     ) == list(range(2 * full_cl))
-    # 3. 3-op vclmul WAW+RAW (P1 vl=1 -> P2 vl=1 -> P3 reads v12): [0, 2, 8] (bypass 3'b101).
+    # 3. 3-op vclmul WAW+RAW (P1 vl=1 -> P2 vl=1 -> P3 reads v12): [0, 2, 8] (bypass 5'b00101).
     assert await run_crypto_spacing(
         64, 1, [vclmul(12, 16), vclmul(12, 18), vclmul(24, 12)], False
     ) == [0, 2, 8]
 
-    # 4. vaeskf1 WAW-only pair, 3-op vaesem -> vaeskf1 -> vaesem ([0, 2, 8], bypass 3'b101),
+    # 4. vaeskf1 WAW-only pair, 3-op vaesem -> vaeskf1 -> vaesem ([0, 2, 6], bypass 5'b10100),
     # and vaesem.vs scalar-key hazard waiting for full tail_wr drain.
     def enc_vaeskf1(vd: int, vs2: int) -> int:
         return 0x8A00A077 | vs2 << 20 | vd << 7
@@ -1248,55 +1248,87 @@ async def test_crypto_empty_issue(dut: Any) -> None:
     assert len(key_feed) == 2 and key_feed[1] >= 10, key_feed
 
     # Queue vaesem -> vaeskf1 -> vaesem behind a vmacc so all three sit in VIQ together:
-    # confirms exact [0, 2, 8] spacing and multi-hit bypass_q[1][2] == 3'b101.
-    h3 = CryptoHarness(dut, random.Random(733))
-    b3 = h3.bench
-    await b3.reset()
-    vt32 = make_vtype(32)
-    b3.set_state(i_vtype=vt32, i_vl=4, i_vstart=0, i_rob_empty=0)
-    words3 = [
-        enc_vmacc_vv(4, 16, 20),
-        enc_vaesem_vv(8, 16),
-        enc_vaeskf1(8, 20),
-        enc_vaesem_vv(8, 24),
-    ]
-    for tag, word in enumerate(words3):
-        await b3.tick(
-            i_alloc=1,
-            i_alloc_tag=tag,
-            i_alloc_insn=word,
-            i_alloc_is_varith=1,
-            i_alloc_vtype=vt32,
-        )
-    saw_101 = False
-    for tag in range(len(words3)):
-        b3.set_state(i_head_tag=tag, i_rob_empty=0)
-        if tag >= 1:
-            for _ in range(16):
-                s = await h3.step({})
-                if s["comp"]["valid"]:
-                    assert s["comp"]["tag"] == tag
-                    break
-            else:
-                raise AssertionError("3-op OP-VE head check timeout")
-            await h3.step({})
-        b3.set_state(i_head_tag=tag + 1, i_rob_empty=int(tag == len(words3) - 1))
-        s = await h3.step(dict(i_commit_valid=1, i_commit_tag=tag))
-        assert not s["commit_hold"]
-    c3 = dut.u_engine.u_crypto_exec
-    for _ in range(64):
-        s = await h3.step({})
-        if int(c3.launch.value) and ((int(c3.bypass_q[1].value) >> 6) & 7) == 0b101:
-            saw_101 = True
-        if s["idle"]:
-            break
-    else:
-        raise AssertionError("3-op vaesem/vaeskf1 sequence did not drain")
-    assert [t - h3.feed[0] for t in h3.feed] == [0, 2, 8], h3.feed
-    assert saw_101, (
-        "expected bypass_q[1][2] == 3'b101 on 3-op vaesem -> vaeskf1 -> vaesem"
+    # confirms exact [0, 2, 6] spacing and multi-hit bypass_q[1][2] == 5'b10100.
+    def enc_vghsh_vv(vd: int, vs2: int, vs1: int) -> int:
+        return 0xB2002077 | vs2 << 20 | vs1 << 15 | vd << 7
+
+    async def run_queued_opve(
+        words_after_vmacc: list[int],
+        *,
+        expect_byp: tuple[int, int] | None = None,
+    ) -> tuple[list[int], bool]:
+        hq = CryptoHarness(dut, random.Random(733))
+        bq = hq.bench
+        await bq.reset()
+        vt32 = make_vtype(32)
+        bq.set_state(i_vtype=vt32, i_vl=4, i_vstart=0, i_rob_empty=0)
+        all_words = [enc_vmacc_vv(4, 16, 20), *words_after_vmacc]
+        for tag, word in enumerate(all_words):
+            await bq.tick(
+                i_alloc=1,
+                i_alloc_tag=tag,
+                i_alloc_insn=word,
+                i_alloc_is_varith=1,
+                i_alloc_vtype=vt32,
+            )
+        for tag in range(len(all_words)):
+            bq.set_state(i_head_tag=tag, i_rob_empty=0)
+            if tag >= 1:
+                for _ in range(16):
+                    s = await hq.step({})
+                    if s["comp"]["valid"]:
+                        assert s["comp"]["tag"] == tag
+                        break
+                else:
+                    raise AssertionError("queued OP-VE head check timeout")
+                await hq.step({})
+            bq.set_state(i_head_tag=tag + 1, i_rob_empty=int(tag == len(all_words) - 1))
+            s = await hq.step(dict(i_commit_valid=1, i_commit_tag=tag))
+            assert not s["commit_hold"]
+        cq = dut.u_engine.u_crypto_exec
+        saw = False
+        for _ in range(64):
+            s = await hq.step({})
+            if expect_byp is not None and int(cq.launch.value):
+                port, pat = expect_byp
+                if ((int(cq.bypass_q[1].value) >> (5 * port)) & 31) == pat:
+                    saw = True
+            if s["idle"]:
+                break
+        else:
+            raise AssertionError("queued OP-VE sequence did not drain")
+        assert hq.writes == [t + 5 for t in hq.feed]
+        return [t - hq.feed[0] for t in hq.feed], saw
+
+    feed_waw, saw_10100 = await run_queued_opve(
+        [enc_vaesem_vv(8, 16), enc_vaeskf1(8, 20), enc_vaesem_vv(8, 24)],
+        expect_byp=(2, 0b10100),
     )
-    assert h3.writes == [t + 5 for t in h3.feed]
+    assert feed_waw == [0, 2, 6], feed_waw
+    assert saw_10100, (
+        "expected bypass_q[1][2] == 5'b10100 on 3-op vaesem -> vaeskf1 -> vaesem"
+    )
+
+    # 3-op S=4 AES round chain: [0, 4, 8] with multi-hit bypass_q[1][2] == 5'b10001.
+    feed_chain, saw_10001 = await run_queued_opve(
+        [enc_vaesem_vv(8, 16), enc_vaesem_vv(8, 20), enc_vaesem_vv(8, 24)],
+        expect_byp=(2, 0b10001),
+    )
+    assert feed_chain == [0, 4, 8], feed_chain
+    assert saw_10001, "expected bypass_q[1][2] == 5'b10001 on 3-op S=4 AES round chain"
+
+    # Broadcast vaesem.vs RAW on vd (disjoint vs2) streams at S=4; AES->GHASH streams
+    # at S=4; GHASH->AES remains at S=6.
+    feed_vs_vd, _ = await run_queued_opve([enc_vaesem_vs(8, 16), enc_vaesem_vs(8, 20)])
+    assert feed_vs_vd == [0, 4], feed_vs_vd
+    feed_aes_gh, _ = await run_queued_opve(
+        [enc_vaesem_vv(8, 16), enc_vghsh_vv(12, 8, 24)]
+    )
+    assert feed_aes_gh == [0, 4], feed_aes_gh
+    feed_gh_aes, _ = await run_queued_opve(
+        [enc_vghsh_vv(8, 16, 20), enc_vaesem_vv(12, 8)]
+    )
+    assert feed_gh_aes == [0, 6], feed_gh_aes
 
 
 @cocotb.test()

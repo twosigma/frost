@@ -362,37 +362,45 @@ alignment register.
 The production VRF samples a group before that edge's writes. Two cycles
 later `vec_crypto_exec` selects the operand slices, then four arithmetic
 stages and a write register put the write eight cycles after the address.
-Consecutive addresses can name different slices of one physical register.
+`vec_aes_group` keeps its own input register stage and is launched directly
+from extraction, so its 128-bit result (`ar`) is ready one stage earlier at
+stage three and realigned through `aes_q` at stage four for the shared write
+port. Consecutive addresses can name different slices of one physical register.
 The first response supplies the mask and, for AES `.vs`, the low key group.
 Masked carry-less multiplies keep their slots and suppress only the write.
 SHA-512 at VLEN 128 reads the two halves two cycles apart and writes them
-in the same order and spacing. It reserves the executor through both writes.
+in the same order and spacing.
 
-The issue queue can replace the instruction on its last address or as its
-writes drain. Both streams must be unmasked, nonempty, start at zero and
-match in LMUL and transfer size. Aligned overlapping groups then visit
-the same slices at the same relative cycles, even if their lengths differ.
+The issue queue can replace the instruction on its last address (for non-split
+streams) or as its writes drain (including split SHA-512 at VLEN 128 when the
+next instruction is also split SHA-512). Both streams must be unmasked,
+nonempty, start at zero and match in LMUL and transfer size. Aligned
+overlapping groups then visit the same slices at the same relative cycles,
+even if their lengths differ.
 The queue starts a dependency counter only for a streamable instruction.
 An empty body (`vstart >= vl`) leaves no pending write to delay a later stream.
-For every non-split stream (128-bit groups, 256-bit SHA-512 groups at VLEN 256
-and 512, and 64-bit carry-less multiply elements) the queue requires at least
-six cycles between issues with a read-after-write or destructive
-write-after-write dependency. Non-destructive forms (`vclmul`/`vclmulh` and
+For dependent issues with a read-after-write or destructive write-after-write
+dependency, the queue requires at least four cycles after an AES producer,
+six cycles after a non-AES non-split producer (GHASH, 256-bit SHA-512 at
+VLEN 256 and 512, or 64-bit carry-less multiply), and eight cycles for split
+SHA-512 at VLEN 128. Non-destructive forms (`vclmul`/`vclmulh` and
 `vaeskf1.vi`) do not consume their old destination, so only explicit sources
 conflict and pure WAW pairs issue without stall. The executor compares each
-read against the write on that edge and the following two active writes
-(covering read distances of six through eight). At extraction those values are
-in the two previous write registers (`older_q`, `prev_q`, 128 bits at VLEN 128
-and 256 bits at VLEN 256/512) and the current write register (`o_wdata`), with
-younger entries overriding older ones so a WAW-exempted producer followed by a
-RAW consumer always forwards the youngest matching result. Matching both the
-register and the slice forwards only the required slice. A scalar key can name
-an interior register, so it waits for all writes to that register to drain.
+read against pending writes (`older_q`, `prev_q`, and `o_wdata`, covering
+read distances six through eight for non-split streams and eight through ten
+for split SHA-512 low and high halves) and, for AES producers, the stage-four
+alignment register (`aes_q`, distance five) and direct stage-three AES output
+(`ar`, distance four), with younger entries overriding older ones so chained
+AES streams and WAW-exempted producers followed by a RAW consumer always
+forward the youngest matching result. Matching both the register and the slice
+forwards only the required slice. A scalar key can name an interior register,
+so it waits for all writes to that register to drain.
 
 Only a crypto instruction eligible for streaming can release its source
 and active destination masks on the last read, moving destination ownership
-atomically into an eight-cycle `tail_wr_q[2..9]` reservation slot through its
-final write. Other crypto instructions keep their source and destination
+atomically into a `tail_wr_q` reservation slot through its final write
+(`tail_wr_q[2..9]` for non-split streams, `tail_wr_q[0..9]` for VLEN 128 split
+SHA-512). Other crypto instructions keep their source and destination
 reservations until the engine is idle.
 
 ## Integer multiply and reduction

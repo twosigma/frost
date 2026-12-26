@@ -5055,9 +5055,11 @@ cycle. The crypto shadow samples the VRF seed during reset only.
 
 The three two-op crypto bypass safety tasks retain their historical `_bmc`
 identifiers and prove every assertion by unbounded one-frame induction across
-e32 groups, `vaeskf1.vi`, 256-bit SHA-512 (VLEN 256 and 512), split SHA-512
-(VLEN 128), and `vclmul`/`vclmulh` with symbolic data, seed, register choice
-and issue schedule. In safety mode,
+e32 groups (including stage-three `ar` bypass at distance four and `aes_q` at
+distance five for AES producers), `vaeskf1.vi`, 256-bit SHA-512 (VLEN 256 and
+512), streaming split SHA-512 at distances eight through ten (VLEN 128), and
+`vclmul`/`vclmulh` with symbolic data, seed, register choice and issue
+schedule. In safety mode,
 the VRF tracks one universally quantified constant register alongside the
 concrete `v0` mask register, leaving reads of other registers unconstrained;
 any mismatch on any architectural register is preserved when the watched
@@ -5065,25 +5067,29 @@ register selects it. Each crypto core's valid chain, select and result
 registers stay concrete while completed payloads are shared only after exact
 launch pin checks, and non-crypto VIQ sub-units are proved never issued. The
 shadow merges byte strobes within the selected register and checks the second
-register of a split SHA write separately. The VLEN 128, 256 and 512 safety
-proofs passed in 95.148, 129.874 and 237.618 seconds locally.
+register of a split SHA write separately. The VLEN 128 and 256 safety proofs
+passed in 173 and 285 seconds locally.
 The 35-frame `v256_waw_bmc` task (`vec_crypto_waw_formal.sv`) checks three
 back-to-back committed crypto instructions (`P1 -> P2(nodest) -> P3`) through
 the production VIQ and `vec_crypto_exec` at VLEN 256, proving youngest-wins
-bypass priority (`bypass_q[1][p] == 3'b101`) and mixed-`vl` lane preservation
-for both `vaesem -> vaeskf1 -> vaesem/vghsh` and `vclmul[h]` chains; it passed
-in 134.495 seconds locally (`memory_peak_bytes` 936,517,632).
-For the 100-frame covers a reset-time selector chooses dependent GHASH,
+five-tap bypass priority (`bypass_q[1][p] == 5'b10100`, `5'b10001`,
+`5'b00101`, `5'b00001`) and mixed-`vl` lane preservation for both
+`vaesem -> vaeskf1 -> vaesem/vghsh` and `vclmul[h]` chains; it passed in 165
+seconds locally.
+For the 100-frame covers a 5-bit reset-time selector chooses dependent GHASH,
 AES, `vaeskf1.vi`, broadcast-key, SHA and carry-less operations with zero initial data.
 The GHASH examples exercise all three source ports at issue separations
-of six, seven, eight and nine cycles, while SHA-512 (VLEN 256 and 512) and
-carry-less pairs exercise distances six through eight and non-destructive WAW
-at separation two. Mapping the memories keeps replay from
+of six, seven, eight and nine cycles, AES pairs exercise distances four, five
+and ten, SHA-512 pairs exercise distances six through eight (VLEN 256 and 512)
+and eight through ten (VLEN 128 split drain streaming), and carry-less pairs
+exercise distances six through eight and non-destructive WAW at separation two. Mapping the memories keeps replay from
 indexing unused addresses in short queues. The runner limits concurrent
-witness replays to two. The VLEN 128, 256 and 512 covers took 1,147.957,
-1,096.498 and 1,633.957 seconds locally. Their allowances are 2,580, 2,460
-and 3,600 seconds respectively, rounding the required 2.2 times each
-measurement up to the next minute. The BMC limits remain 2,400 seconds.
+witness replays to two. The VLEN 128 and 256 covers passed locally in 279 and
+621 seconds (SBY elapsed; 281.14 and 623.40 seconds pytest). Historical baseline
+measurements of 1,147.957, 1,096.498 and 1,633.957 seconds (VLEN 128, 256 and
+512) set the allowances at 2,580, 2,460 and 3,600 seconds respectively, rounding
+the required 2.2 times each historical measurement up to the next minute. The BMC
+limits remain 2,400 seconds.
 
 The ordered-reduction cover runs the interrupted transaction, records
 each of its six events when it occurs, and queries the record at frame 121.
