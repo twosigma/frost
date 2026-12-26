@@ -47,7 +47,7 @@ module vec_fixed_mul_div_cases #(
   end
   // Prove all instruction classes together. Each instance has exactly
   // the same decoder and scoreboards as the cover and replay tasks.
-  // A constant opcode permits folding the 64-step divide schedule out
+  // A constant opcode permits folding the variable-length divider out
   // of the other cases. All instances share arbitrary data, mask and
   // rounding inputs. No property or premise relates two instances.
   for (genvar op = 32; op <= 63; op++) begin : g_op

@@ -5367,16 +5367,21 @@ requires one broadcast, retirement and CSR update, then reuse of the discarded
 tag by the correct-path consumer. The program checks both destinations, the
 consumer, `vl`, `vtype`, `vstart` and VS Dirty.
 
-The `vec_device_shield_test_v*` programs run one `vdivu.vv` at e8/m8 in the
-engine while six short divides queue behind it, then issue a FIFO0 push
-or pop. Each divide consumes the previous quotient. The monitor checks all
-seven queue admissions, issues and completions per phase. It requires six
-waiting divides (the pressure threshold, with two slots reserved for the
-commit pipeline) and a busy engine at FIFO and handler retirement. A four-byte
-branch after the access supplies a stable interrupt resume PC. The handler
-advances past it. The program checks FIFO0 and every quotient element. Both
-timer traps must occur in the arming cycle, with the first handler instruction
-and CSR retiring within 256 cycles.
+The `vec_device_shield_test_v*` programs drain the operand loads and warm
+the trap entry before arming a timer in the instruction sequence that fills
+the vector issue queue. One `vdivu.vv` at e8/m8 runs while six dependent
+divides queue behind it. The sequence ends with a FIFO0 push or pop followed
+by a four-byte branch that holds the interrupt resume PC. The handler
+advances past the branch. The program checks FIFO0 and every quotient
+element. The monitor checks all seven queue admissions, issues and
+completions per phase. It requires six waiting divides and a busy engine
+at FIFO retirement, first handler retirement and first handler CSR
+retirement. The six entries reach the pressure threshold because the commit
+pipeline reserves two slots. Each timer trap coincides with interrupt
+arming, with the first handler instruction and CSR retiring within 256
+cycles. The interrupt can become pending after the device read shield
+clears. `device_shield_test` and `device_shield_stall_probe` exercise
+deferral while the shield is active.
 CI runs VLEN 256. VLEN 128 and 512 are also registered. This
 command forwards the build flag into the image to make all seven divides long.
 

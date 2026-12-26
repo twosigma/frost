@@ -2439,8 +2439,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 "A device store and a device read at the ROB head behind a full vector "
                 f"issue queue retire without waiting for the vector commit hold at VLEN "
-                f"{vlen}, once each, and a timer interrupt due meanwhile is taken at the "
-                "loop after the access. Check all seven dependent divides and queue pressure "
+                f"{vlen}, once each. Take a timer interrupt at the loop after each access. "
+                "Check all seven dependent divides and queue pressure "
                 "at access and handler retirement within 256 cycles"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
