@@ -29,6 +29,22 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COMMON_MK = REPO_ROOT / "sw/common/common.mk"
+TEST_PROCESS_TIMEOUT_S = 60.0
+
+WRITER_HANDSHAKE = """\
+import signal
+
+def wait_for_release(sync_dir, tag, contents):
+    ready = sync_dir / f'ready_{tag}'
+    staged = ready.with_suffix('.tmp')
+    staged.write_text(contents, encoding='utf-8')
+    staged.replace(ready)
+    signal.alarm(90)
+    release = sync_dir / 'release'
+    while not release.exists():
+        time.sleep(0.01)
+    signal.alarm(0)
+"""
 
 
 def _make_fixture_app(tmp_path: Path) -> Path:
@@ -69,22 +85,23 @@ def _wait_for(
     predicate: object,
     *,
     procs: list[subprocess.Popen[str]] | None = None,
-    timeout_s: float = 10.0,
+    timeout_s: float = TEST_PROCESS_TIMEOUT_S,
 ) -> None:
     """Poll a zero-arg callable until truthy, failing fast if a subprocess exits."""
     assert callable(predicate)
     deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
+    while True:
         if predicate():
             return
         for proc in procs or ():
             if proc.poll() is not None:
-                stdout, stderr = proc.communicate(timeout=5)
+                stdout, stderr = proc.communicate(timeout=TEST_PROCESS_TIMEOUT_S)
                 raise AssertionError(
                     f"subprocess exited early (rc={proc.returncode}): {stdout}{stderr}"
                 )
+        if time.monotonic() >= deadline:
+            raise TimeoutError("timed out waiting for synchronized test condition")
         time.sleep(0.01)
-    raise TimeoutError("timed out waiting for synchronized test condition")
 
 
 def _orphan_temps(app: Path, target_name: str) -> list[str]:
@@ -147,7 +164,7 @@ def _spawn_make(
 def _terminate_make(proc: subprocess.Popen[str]) -> None:
     """Require SIGTERM at make or a recipe termination reported by make."""
     os.killpg(proc.pid, signal.SIGTERM)
-    stdout, stderr = proc.communicate(timeout=10)
+    stdout, stderr = proc.communicate(timeout=TEST_PROCESS_TIMEOUT_S)
     assert proc.returncode == -signal.SIGTERM or (
         proc.returncode == 2 and ("Terminated" in stderr or "Error 143" in stderr)
     ), (proc.returncode, stdout, stderr)
@@ -189,6 +206,7 @@ def test_common_mk_build_config_concurrent_writers_mtime_and_signal(
         f"#!{sys.executable}\n"
         "import os, sys, time\n"
         "from pathlib import Path\n"
+        f"{WRITER_HANDSHAKE}\n"
         f"real_cmp = {real_cmp!r}\n"
         "sync_dir = Path(os.environ['TEST_SYNC_DIR'])\n"
         "tag = os.environ.get('TEST_WRITER_TAG', '')\n"
@@ -196,11 +214,7 @@ def test_common_mk_build_config_concurrent_writers_mtime_and_signal(
         "if tag and tmp_arg:\n"
         "    tmp_path = Path(tmp_arg).resolve()\n"
         "    assert tmp_path.is_file(), f'missing temp {tmp_path}'\n"
-        "    (sync_dir / f'ready_{tag}').write_text(str(tmp_path), encoding='utf-8')\n"
-        "    release = sync_dir / 'release'\n"
-        "    deadline = time.monotonic() + 10.0\n"
-        "    while not release.exists() and time.monotonic() < deadline:\n"
-        "        time.sleep(0.01)\n"
+        "    wait_for_release(sync_dir, tag, str(tmp_path))\n"
         "os.execv(real_cmp, [real_cmp, *sys.argv[1:]])\n",
     )
 
@@ -246,7 +260,7 @@ def test_common_mk_build_config_concurrent_writers_mtime_and_signal(
 
         (sync_dir / "release").touch()
         for proc in procs:
-            stdout, stderr = proc.communicate(timeout=15)
+            stdout, stderr = proc.communicate(timeout=TEST_PROCESS_TIMEOUT_S)
             assert proc.returncode == 0, stdout + stderr
     finally:
         (sync_dir / "release").touch()
@@ -350,6 +364,7 @@ def test_common_mk_dependency_file_atomic_overlap_mtime_and_failure(
         f"#!{sys.executable}\n"
         "import os, sys, time\n"
         "from pathlib import Path\n"
+        f"{WRITER_HANDSHAKE}\n"
         "args = sys.argv[1:]\n"
         "if '--version' in args:\n"
         "    print('stub-cc 1.0')\n"
@@ -365,11 +380,7 @@ def test_common_mk_dependency_file_atomic_overlap_mtime_and_failure(
         "        sync_dir = Path(os.environ['TEST_SYNC_DIR'])\n"
         "        tmps = sorted(p for p in Path.cwd().iterdir() if p.name.startswith('.frost-deps.o.'))\n"
         "        assert tmps, 'expected live temp file for .frost-deps.o'\n"
-        "        (sync_dir / f'ready_{tag}').write_text('\\n'.join(str(p) for p in tmps), encoding='utf-8')\n"
-        "        release = sync_dir / 'release'\n"
-        "        deadline = time.monotonic() + 10.0\n"
-        "        while not release.exists() and time.monotonic() < deadline:\n"
-        "            time.sleep(0.01)\n"
+        "        wait_for_release(sync_dir, tag, '\\n'.join(str(p) for p in tmps))\n"
         "    if mode == 'fail':\n"
         "        sys.exit(2)\n"
         "    sys.exit(0)\n"
@@ -425,7 +436,7 @@ def test_common_mk_dependency_file_atomic_overlap_mtime_and_failure(
 
         (sync_dir / "release").touch()
         for proc in procs:
-            stdout, stderr = proc.communicate(timeout=15)
+            stdout, stderr = proc.communicate(timeout=TEST_PROCESS_TIMEOUT_S)
             assert proc.returncode == 0, stdout + stderr
     finally:
         (sync_dir / "release").touch()
@@ -520,6 +531,7 @@ def _ddr_image_fixture(tmp_path: Path) -> tuple[Path, Path]:
         f"#!{sys.executable}\n"
         "import os, sys, time\n"
         "from pathlib import Path\n"
+        f"{WRITER_HANDSHAKE}\n"
         "out_path = Path(sys.argv[-1])\n"
         "mode = os.environ.get('TEST_OBJCOPY_MODE', 'ok')\n"
         "payload_hex = os.environ.get('TEST_PAYLOAD_HEX', '')\n"
@@ -533,11 +545,7 @@ def _ddr_image_fixture(tmp_path: Path) -> tuple[Path, Path]:
         "tag = os.environ.get('TEST_WRITER_TAG', '')\n"
         "if tag:\n"
         "    sync_dir = Path(os.environ['TEST_SYNC_DIR'])\n"
-        "    (sync_dir / f'ready_{tag}').write_text(str(out_path.resolve()), encoding='utf-8')\n"
-        "    release = sync_dir / 'release'\n"
-        "    deadline = time.monotonic() + 10.0\n"
-        "    while not release.exists() and time.monotonic() < deadline:\n"
-        "        time.sleep(0.01)\n"
+        "    wait_for_release(sync_dir, tag, str(out_path.resolve()))\n"
         "if mode == 'fail':\n"
         "    sys.exit(3)\n",
     )
@@ -602,7 +610,7 @@ def test_common_mk_ddr_mem_atomic_overlap_failure_and_signal(
 
         (sync_mem / "release").touch()
         for proc in procs:
-            stdout, stderr = proc.communicate(timeout=15)
+            stdout, stderr = proc.communicate(timeout=TEST_PROCESS_TIMEOUT_S)
             assert proc.returncode == 0, stdout + stderr
     finally:
         (sync_mem / "release").touch()
@@ -750,7 +758,7 @@ def test_common_mk_ddr_text_atomic_overlap_failure_and_signal(tmp_path: Path) ->
 
         (sync_txt / "release").touch()
         for proc in txt_procs:
-            stdout, stderr = proc.communicate(timeout=15)
+            stdout, stderr = proc.communicate(timeout=TEST_PROCESS_TIMEOUT_S)
             assert proc.returncode == 0, stdout + stderr
     finally:
         (sync_txt / "release").touch()

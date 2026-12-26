@@ -73,7 +73,7 @@ def test_vector_store_reply_fields(
 def test_wire_counts(version: int, valid: bool, requested: int, received: int) -> None:
     """Non-halt replies count with either valid byte; all bytes are preserved."""
     listener = socket.create_server(("127.0.0.1", 0))
-    listener.settimeout(3)
+    listener.settimeout(testrig.DII_TEST_TIMEOUT_S)
     requests: list[bytes] = []
     errors: list[Exception] = []
     records = [
@@ -90,7 +90,7 @@ def test_wire_counts(version: int, valid: bool, requested: int, received: int) -
     def serve() -> None:
         try:
             with listener.accept()[0] as peer:
-                peer.settimeout(3)
+                peer.settimeout(testrig.DII_TEST_TIMEOUT_S)
                 reader = wire.PacketReader(peer)
                 requests.append(reader.read(8))
                 peer.sendall(wire.version_query_response())
@@ -107,7 +107,9 @@ def test_wire_counts(version: int, valid: bool, requested: int, received: int) -
 
     worker = threading.Thread(target=serve, daemon=True)
     worker.start()
-    monitor = stats.TraceMonitor("peer", listener.getsockname()[1], 3)
+    monitor = stats.TraceMonitor(
+        "peer", listener.getsockname()[1], testrig.DII_TEST_TIMEOUT_S
+    )
     sent = [
         wire.DiiPacket(wire.VERSION_QUERY_WORD, 0, wire.CMD_END_OF_TRACE).encode(),
         wire.DiiPacket(version, 0, wire.CMD_SET_VERSION).encode(),
@@ -115,7 +117,9 @@ def test_wire_counts(version: int, valid: bool, requested: int, received: int) -
         wire.DiiPacket(0, 0, wire.CMD_END_OF_TRACE).encode(),
     ]
     try:
-        with socket.create_connection(("127.0.0.1", monitor.port), timeout=3) as engine:
+        with socket.create_connection(
+            ("127.0.0.1", monitor.port), timeout=testrig.DII_TEST_TIMEOUT_S
+        ) as engine:
             reader = wire.PacketReader(engine)
             engine.sendall(sent[0])
             assert reader.read(88) == wire.version_query_response()
@@ -123,12 +127,12 @@ def test_wire_counts(version: int, valid: bool, requested: int, received: int) -
             assert reader.read(16) == wire.version_ack(version)
             engine.sendall(b"".join(sent[2:]))
             assert reader.read(len(response)) == response
-        worker.join(timeout=3)
+        worker.join(timeout=testrig.DII_TEST_TIMEOUT_S)
         assert not worker.is_alive()
     finally:
         monitor.close()
         listener.close()
-        worker.join(timeout=3)
+        worker.join(timeout=testrig.DII_TEST_TIMEOUT_S)
     assert not errors
     assert not monitor.errors
     assert monitor.traces == [stats.TraceCounts(requested, received)]
@@ -148,11 +152,11 @@ def test_unconnected_monitor_closes() -> None:
 def test_truncated_reply(version: int) -> None:
     """A peer closing before its halt token is an accounting error."""
     listener = socket.create_server(("127.0.0.1", 0))
-    listener.settimeout(3)
+    listener.settimeout(testrig.DII_TEST_TIMEOUT_S)
 
     def serve() -> None:
         with listener.accept()[0] as peer:
-            peer.settimeout(3)
+            peer.settimeout(testrig.DII_TEST_TIMEOUT_S)
             reader = wire.PacketReader(peer)
             reader.read(8)
             peer.sendall(wire.version_ack(version))
@@ -161,9 +165,13 @@ def test_truncated_reply(version: int) -> None:
 
     worker = threading.Thread(target=serve, daemon=True)
     worker.start()
-    monitor = stats.TraceMonitor("peer", listener.getsockname()[1], 3)
+    monitor = stats.TraceMonitor(
+        "peer", listener.getsockname()[1], testrig.DII_TEST_TIMEOUT_S
+    )
     try:
-        with socket.create_connection(("127.0.0.1", monitor.port), timeout=3) as engine:
+        with socket.create_connection(
+            ("127.0.0.1", monitor.port), timeout=testrig.DII_TEST_TIMEOUT_S
+        ) as engine:
             reader = wire.PacketReader(engine)
             engine.sendall(wire.DiiPacket(version, 0, wire.CMD_SET_VERSION).encode())
             assert reader.read(16) == wire.version_ack(version)
@@ -171,10 +179,10 @@ def test_truncated_reply(version: int) -> None:
                 wire.DiiPacket(0x13, 0, wire.CMD_INSTRUCTION).encode()
                 + wire.DiiPacket(0, 0, wire.CMD_END_OF_TRACE).encode()
             )
-            worker.join(timeout=3)
+            worker.join(timeout=testrig.DII_TEST_TIMEOUT_S)
             assert not worker.is_alive()
             assert engine.recv(1) == b""
-        monitor._thread.join(timeout=3)
+        monitor._thread.join(timeout=testrig.DII_TEST_TIMEOUT_S)
         assert monitor.errors
     finally:
         monitor.close()

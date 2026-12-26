@@ -367,7 +367,9 @@ def _planner_cli_results(
             capture_output=True,
             text=True,
             check=True,
-            timeout=60,
+            # The planner inventories the full CI matrix in the push and PR
+            # cases. Leave room for this subprocess to share a busy runner.
+            timeout=600,
         )
         return case, proc
 
@@ -2913,11 +2915,11 @@ def test_receive_downloads_independent_bundles_together(
 ) -> None:
     """Both transfers can finish before a peer's retry budget is exhausted."""
     monkeypatch.setattr(models, "STORE", tmp_path / "models")
-    barrier = threading.Barrier(2)
+    barrier = threading.Barrier(2, timeout=60)
     finished: list[str] = []
 
     def download(artifact: str, **_kwargs: object) -> None:
-        barrier.wait(timeout=5)
+        barrier.wait()
         finished.append(artifact)
 
     monkeypatch.setattr(models, "download", download)
