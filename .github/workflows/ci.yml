@@ -297,6 +297,9 @@ jobs:
       needs.gate.outputs.full == 'true')) }}
     outputs:
       tools_id: ${{ steps.identity.outputs.tools_id }}
+      image_id: ${{ steps.identity.outputs.image_id }}
+      manifest_id: ${{ steps.identity.outputs.manifest_id }}
+      compiler_env: ${{ steps.identity.outputs.compiler_env }}
       image_sha256: ${{ steps.compress.outputs.sha256 }}
       image_bytes: ${{ steps.compress.outputs.bytes }}
       formal_rosters: ${{ steps.formal.outputs.rosters }}
@@ -387,10 +390,7 @@ jobs:
       # its identity; reuse keys include it.
       - name: Compute the image identity
         id: identity
-        run: |
-          tools_id=$(python3 tests/ci_reuse.py image-id --archive /tmp/frost-dev.tar)
-          [[ "$tools_id" =~ ^image-[0-9a-f]{64}$ ]]
-          echo "tools_id=$tools_id" >> "$GITHUB_OUTPUT"
+        run: python3 tests/ci_reuse.py image-id --archive /tmp/frost-dev.tar --export
 
       - name: Group the selected simulations by build configuration
         id: models
@@ -463,13 +463,6 @@ jobs:
         env:
           PLAN: ${{ needs.build-docker.outputs.sim_keys }}
         run: python3 tests/ci_sim_reuse.py prune --plan "$PLAN"
-      - name: Load Docker image
-        timeout-minutes: 12
-        uses: ./.github/actions/load-image
-        with:
-          image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
-          image_bytes: ${{ needs.build-docker.outputs.image_bytes }}
-
       - name: Compute Verilator model cache keys
         id: model-cache-key
         env:
@@ -482,6 +475,7 @@ jobs:
 
       - name: Restore cached Verilator models
         id: model-cache
+        continue-on-error: true
         uses: ./.github/actions/sim-model-cache-restore
         with:
           key_0: ${{ steps.model-cache-key.outputs.key_0 }}
@@ -490,9 +484,39 @@ jobs:
           key_3: ${{ steps.model-cache-key.outputs.key_3 }}
           key_4: ${{ steps.model-cache-key.outputs.key_4 }}
 
+      - name: Validate a complete cocotb cache hit
+        id: allhit
+        if: steps.model-cache.outcome == 'success'
+        continue-on-error: true
+        env:
+          FROST_SKIP_IMAGE_ON_ALLHIT: ${{ vars.FROST_SKIP_IMAGE_ON_ALLHIT || '1' }}
+          IMAGE_ID: ${{ needs.build-docker.outputs.image_id }}
+          IMAGE_COMPILER_ENV: ${{ needs.build-docker.outputs.compiler_env }}
+          MODELS: ${{ toJSON(matrix.models) }}
+          TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
+          CACHE_MODE: ${{ steps.model-cache-key.outputs.mode }}
+          CACHE_KEYS: ${{ steps.model-cache-key.outputs.keys }}
+          CACHE_HITS: ${{ toJSON(steps.model-cache.outputs) }}
+        run: python3 tests/ci_sim_models.py restore-allhit sim-model-cache sim-model-export
+
+      - name: Load Docker image
+        if: >-
+          ${{ !cancelled() && success() &&
+          !(steps.allhit.outcome == 'success' && steps.allhit.outputs.ready == 'true') }}
+        timeout-minutes: 12
+        uses: ./.github/actions/load-image
+        with:
+          image_sha256: ${{ needs.build-docker.outputs.image_sha256 }}
+          image_bytes: ${{ needs.build-docker.outputs.image_bytes }}
+
       - name: Build or restore in the run's image
         id: build-or-restore
+        if: >-
+          ${{ !cancelled() && success() &&
+          !(steps.allhit.outcome == 'success' && steps.allhit.outputs.ready == 'true') }}
         env:
+          EXPECTED_IMAGE_ID: ${{ needs.build-docker.outputs.image_id }}
+          EXPECTED_MANIFEST_ID: ${{ needs.build-docker.outputs.manifest_id }}
           MODELS: ${{ toJSON(matrix.models) }}
           TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
           CACHE_MODE: ${{ steps.model-cache-key.outputs.mode }}
@@ -504,17 +528,21 @@ jobs:
           CACHE_HIT_4: ${{ steps.model-cache.outputs.hit_4 }}
           FROST_SKIP_SUBMODULE_INIT: "1"
         run: |
-          image_id=$(docker image inspect frost-dev:latest --format '{{.Id}}')
-          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
-          export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"
+          python3 tests/ci_reuse.py image-id --image frost-dev:latest \
+            --expect-id "$EXPECTED_IMAGE_ID" --expect-id "$EXPECTED_MANIFEST_ID"
+          export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$EXPECTED_IMAGE_ID"
           hits_json="[$(printf '"%s","%s","%s","%s","%s"' "$CACHE_HIT_0" "$CACHE_HIT_1" "$CACHE_HIT_2" "$CACHE_HIT_3" "$CACHE_HIT_4")]"
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/ci_sim_models.py build-or-restore \
               "$MODELS" sim-model-cache sim-model-export "$TOOLS_ID" \
-              "$CACHE_MODE" "$CACHE_KEYS" "$hits_json" sim-model-cache/outputs.env
-          cat sim-model-cache/outputs.env >> "$GITHUB_OUTPUT"
+              "$CACHE_MODE" "$CACHE_KEYS" "$hits_json" sim-model-step/outputs.env
+          cat sim-model-step/outputs.env >> "$GITHUB_OUTPUT"
 
       - name: Save Verilator model cache
+        if: >-
+          ${{ !cancelled() && success() &&
+          !(steps.allhit.outcome == 'success' && steps.allhit.outputs.ready == 'true') }}
+        continue-on-error: true
         uses: ./.github/actions/sim-model-cache-save
         with:
           key_0: ${{ steps.model-cache-key.outputs.key_0 }}
@@ -529,6 +557,7 @@ jobs:
           save_4: ${{ steps.build-or-restore.outputs.save_4 }}
 
       - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && success() }}
         with:
           name: ${{ matrix.artifact }}
           path: sim-model-export/
@@ -604,6 +633,8 @@ jobs:
         if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
+          image_id: ${{ needs.build-docker.outputs.image_id }}
+          manifest_id: ${{ needs.build-docker.outputs.manifest_id }}
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][format('{0}/{1}', matrix.mem_config, matrix.shard.name)]) }}
 
       - name: Restore local Real Programs models
@@ -785,6 +816,8 @@ jobs:
         if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
+          image_id: ${{ needs.build-docker.outputs.image_id }}
+          manifest_id: ${{ needs.build-docker.outputs.manifest_id }}
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][format('{0}/{1}', matrix.capacity_gib, matrix.shard.name)]) }}
 
       - name: Run aperture checks
@@ -999,6 +1032,8 @@ jobs:
         if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
+          image_id: ${{ needs.build-docker.outputs.image_id }}
+          manifest_id: ${{ needs.build-docker.outputs.manifest_id }}
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][strategy.job-index]) }}
 
       - name: Run arch compliance tests (${{ matrix.extensions }} / ${{ matrix.mem_config }}${{ matrix.shard && format(' / {0}', matrix.shard) || '' }})
@@ -1128,6 +1163,8 @@ jobs:
         if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
+          image_id: ${{ needs.build-docker.outputs.image_id }}
+          manifest_id: ${{ needs.build-docker.outputs.manifest_id }}
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][strategy.job-index]) }}
 
       - name: Run riscv-tests ISA suites (${{ matrix.label || matrix.suites }} / ${{ matrix.mem_config }} / ${{ matrix.env }})
@@ -1241,6 +1278,8 @@ jobs:
         if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
+          image_id: ${{ needs.build-docker.outputs.image_id }}
+          manifest_id: ${{ needs.build-docker.outputs.manifest_id }}
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][strategy.job-index]) }}
 
       - name: Run riscv-tests benchmarks (${{ matrix.benchmarks }} / ${{ matrix.mem_config }})
@@ -1316,6 +1355,8 @@ jobs:
         if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
+          image_id: ${{ needs.build-docker.outputs.image_id }}
+          manifest_id: ${{ needs.build-docker.outputs.manifest_id }}
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][strategy.job-index]) }}
 
       - name: Run riscv-torture tests (${{ matrix.mem_config }}${{ matrix.paged && ' / paged' || '' }})
@@ -1409,6 +1450,8 @@ jobs:
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
         with:
+          image_id: ${{ needs.build-docker.outputs.image_id }}
+          manifest_id: ${{ needs.build-docker.outputs.manifest_id }}
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][matrix.shard]) }}
 
       - name: Replay saved TestRIG counterexamples and counter controls
@@ -1551,6 +1594,8 @@ jobs:
         if: steps.reuse.outputs.run != 'false'
         uses: ./.github/actions/sim-models
         with:
+          image_id: ${{ needs.build-docker.outputs.image_id }}
+          manifest_id: ${{ needs.build-docker.outputs.manifest_id }}
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][format('{0}/{1}', matrix.vlen, matrix.shard)]) }}
 
       - name: Compare seeded and directed vector traces
@@ -1917,8 +1962,12 @@ jobs:
           image_bytes: ${{ needs.build-docker.outputs.image_bytes }}
 
       - name: Verify Docker image identity
+        env:
+          EXPECTED_IMAGE_ID: ${{ needs.build-docker.outputs.image_id }}
+          EXPECTED_MANIFEST_ID: ${{ needs.build-docker.outputs.manifest_id }}
         run: |
-          tools_id=$(python3 tests/ci_reuse.py image-id --image frost-dev:latest)
+          tools_id=$(python3 tests/ci_reuse.py image-id --image frost-dev:latest \
+            --expect-id "$EXPECTED_IMAGE_ID" --expect-id "$EXPECTED_MANIFEST_ID")
           [[ "$tools_id" =~ ^image-[0-9a-f]{64}$ ]]
           test "$tools_id" = "$FROST_REUSE_TOOLS_ID"
 
@@ -2039,8 +2088,12 @@ jobs:
           image_bytes: ${{ needs.build-docker.outputs.image_bytes }}
 
       - name: Verify Docker image identity
+        env:
+          EXPECTED_IMAGE_ID: ${{ needs.build-docker.outputs.image_id }}
+          EXPECTED_MANIFEST_ID: ${{ needs.build-docker.outputs.manifest_id }}
         run: |
-          tools_id=$(python3 tests/ci_reuse.py image-id --image frost-dev:latest)
+          tools_id=$(python3 tests/ci_reuse.py image-id --image frost-dev:latest \
+            --expect-id "$EXPECTED_IMAGE_ID" --expect-id "$EXPECTED_MANIFEST_ID")
           [[ "$tools_id" =~ ^image-[0-9a-f]{64}$ ]]
           test "$tools_id" = "$FROST_REUSE_TOOLS_ID"
 
@@ -3552,8 +3605,12 @@ jobs:
 
       - name: Verify Docker image identity
         if: steps.plan.outputs.need_image != 'false'
+        env:
+          EXPECTED_IMAGE_ID: ${{ needs.build-docker.outputs.image_id }}
+          EXPECTED_MANIFEST_ID: ${{ needs.build-docker.outputs.manifest_id }}
         run: |
-          tools_id=$(python3 tests/ci_reuse.py image-id --image frost-dev:latest)
+          tools_id=$(python3 tests/ci_reuse.py image-id --image frost-dev:latest \
+            --expect-id "$EXPECTED_IMAGE_ID" --expect-id "$EXPECTED_MANIFEST_ID")
           [[ "$tools_id" =~ ^image-[0-9a-f]{64}$ ]]
           test "$tools_id" = "$FROST_REUSE_TOOLS_ID"
 
@@ -4007,6 +4064,8 @@ jobs:
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
         with:
+          image_id: ${{ needs.build-docker.outputs.image_id }}
+          manifest_id: ${{ needs.build-docker.outputs.manifest_id }}
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job]['live']) }}
 
       - name: Compare live cocotb hello_world and check native simulator
@@ -4069,6 +4128,8 @@ jobs:
         uses: ./.github/actions/sim-models
         timeout-minutes: 5
         with:
+          image_id: ${{ needs.build-docker.outputs.image_id }}
+          manifest_id: ${{ needs.build-docker.outputs.manifest_id }}
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][matrix.vlen]) }}
       - name: Run vector programs
         id: programs
@@ -4681,19 +4742,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - name: Download Docker image
-        timeout-minutes: 12
-        env:
-          GH_TOKEN: ${{ github.token }}
-          IMAGE_SHA256: ${{ needs.build-docker.outputs.image_sha256 }}
-        run: python3 tests/ci_transfers.py image
-
-      - name: Load Docker image
-        run: |
-          set -o pipefail
-          zstd -dc /tmp/frost-dev.tar.zst | docker load
-          rm -f /tmp/frost-dev.tar.zst
-
       - name: Compute Verilator model cache keys
         id: model-cache-key
         env:
@@ -4706,6 +4754,7 @@ jobs:
 
       - name: Restore cached Verilator models
         id: model-cache
+        continue-on-error: true
         uses: ./.github/actions/sim-model-cache-restore
         with:
           key_0: ${{ steps.model-cache-key.outputs.key_0 }}
@@ -4714,9 +4763,48 @@ jobs:
           key_3: ${{ steps.model-cache-key.outputs.key_3 }}
           key_4: ${{ steps.model-cache-key.outputs.key_4 }}
 
+      - name: Validate a complete cocotb cache hit
+        id: allhit
+        if: steps.model-cache.outcome == 'success'
+        continue-on-error: true
+        env:
+          FROST_SKIP_IMAGE_ON_ALLHIT: ${{ vars.FROST_SKIP_IMAGE_ON_ALLHIT || '1' }}
+          IMAGE_ID: ${{ needs.build-docker.outputs.image_id }}
+          IMAGE_COMPILER_ENV: ${{ needs.build-docker.outputs.compiler_env }}
+          MODELS: ${{ toJSON(matrix.models) }}
+          TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
+          CACHE_MODE: ${{ steps.model-cache-key.outputs.mode }}
+          CACHE_KEYS: ${{ steps.model-cache-key.outputs.keys }}
+          CACHE_HITS: ${{ toJSON(steps.model-cache.outputs) }}
+        run: python3 tests/ci_sim_models.py restore-allhit sim-model-cache sim-model-export
+
+      - name: Download Docker image
+        if: >-
+          ${{ !cancelled() && success() &&
+          !(steps.allhit.outcome == 'success' && steps.allhit.outputs.ready == 'true') }}
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_SHA256: ${{ needs.build-docker.outputs.image_sha256 }}
+        run: python3 tests/ci_transfers.py image
+
+      - name: Load Docker image
+        if: >-
+          ${{ !cancelled() && success() &&
+          !(steps.allhit.outcome == 'success' && steps.allhit.outputs.ready == 'true') }}
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
       - name: Build or restore in the run's image
         id: build-or-restore
+        if: >-
+          ${{ !cancelled() && success() &&
+          !(steps.allhit.outcome == 'success' && steps.allhit.outputs.ready == 'true') }}
         env:
+          EXPECTED_IMAGE_ID: ${{ needs.build-docker.outputs.image_id }}
+          EXPECTED_MANIFEST_ID: ${{ needs.build-docker.outputs.manifest_id }}
           MODELS: ${{ toJSON(matrix.models) }}
           TOOLS_ID: ${{ needs.build-docker.outputs.tools_id }}
           CACHE_MODE: ${{ steps.model-cache-key.outputs.mode }}
@@ -4728,17 +4816,21 @@ jobs:
           CACHE_HIT_4: ${{ steps.model-cache.outputs.hit_4 }}
           FROST_SKIP_SUBMODULE_INIT: "1"
         run: |
-          image_id=$(docker image inspect frost-dev:latest --format '{{.Id}}')
-          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
-          export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"
+          python3 tests/ci_reuse.py image-id --image frost-dev:latest \
+            --expect-id "$EXPECTED_IMAGE_ID" --expect-id "$EXPECTED_MANIFEST_ID"
+          export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$EXPECTED_IMAGE_ID"
           hits_json="[$(printf '"%s","%s","%s","%s","%s"' "$CACHE_HIT_0" "$CACHE_HIT_1" "$CACHE_HIT_2" "$CACHE_HIT_3" "$CACHE_HIT_4")]"
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/ci_sim_models.py build-or-restore \
               "$MODELS" sim-model-cache sim-model-export "$TOOLS_ID" \
-              "$CACHE_MODE" "$CACHE_KEYS" "$hits_json" sim-model-cache/outputs.env
-          cat sim-model-cache/outputs.env >> "$GITHUB_OUTPUT"
+              "$CACHE_MODE" "$CACHE_KEYS" "$hits_json" sim-model-step/outputs.env
+          cat sim-model-step/outputs.env >> "$GITHUB_OUTPUT"
 
       - name: Save Verilator model cache
+        if: >-
+          ${{ !cancelled() && success() &&
+          !(steps.allhit.outcome == 'success' && steps.allhit.outputs.ready == 'true') }}
+        continue-on-error: true
         uses: ./.github/actions/sim-model-cache-save
         with:
           key_0: ${{ steps.model-cache-key.outputs.key_0 }}
@@ -4753,6 +4845,7 @@ jobs:
           save_4: ${{ steps.build-or-restore.outputs.save_4 }}
 
       - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && success() }}
         with:
           name: ${{ matrix.artifact }}
           path: sim-model-export/
@@ -4814,6 +4907,8 @@ jobs:
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
         with:
+          image_id: ${{ needs.build-docker.outputs.image_id }}
+          manifest_id: ${{ needs.build-docker.outputs.manifest_id }}
           selection: ${{ toJSON(fromJSON(needs.plan-configs.outputs.tier1_sim_consumers)['test-verilator-tier1'][format('{0}/{1}', matrix.mem_config, matrix.shard.name)]) }}
 
       - name: Restore local Real Programs models
@@ -4913,6 +5008,8 @@ jobs:
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models
         with:
+          image_id: ${{ needs.build-docker.outputs.image_id }}
+          manifest_id: ${{ needs.build-docker.outputs.manifest_id }}
           selection: ${{ toJSON(fromJSON(needs.plan-configs.outputs.tier1_sim_consumers)['test-testrig-tier1'][matrix.shard]) }}
 
       - name: Replay saved TestRIG counterexamples and counter controls

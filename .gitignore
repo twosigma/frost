@@ -137,3 +137,4 @@ ci-reuse-*
 /.ci-sim-models/
 /sim-model-export/
 /sim-model-cache/
+/sim-model-step/

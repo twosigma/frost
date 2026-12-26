@@ -706,23 +706,131 @@ def image_identity(config: dict[str, Any]) -> str:
     return "image-" + canonical_digest({"layers": layers, "env": environment})
 
 
-def archive_identity(path: Path) -> str:
-    """Return the identity of the image in a docker-archive tar."""
+# Variables captured by the Verilator make recipe. The host must take these
+# from the exported image, independently of the runner's own environment.
+SIM_COMPILER_VARS = (
+    "CC",
+    "CXX",
+    "CFLAGS",
+    "CPPFLAGS",
+    "CXXFLAGS",
+    "LDFLAGS",
+    "OPT_FAST",
+    "OPT_SLOW",
+    "OPT_GLOBAL",
+)
+
+
+def unique_json(data: bytes | str) -> Any:
+    """Refuse ambiguous fields in an archive or cache record."""
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate JSON field")
+        return result
+
+    return json.loads(data, object_pairs_hook=unique)
+
+
+@dataclass(frozen=True)
+class ArchiveIdentity:
+    """Cache identity and verified image digests from the same export."""
+
+    tools_id: str
+    image_id: str
+    manifest_id: str
+    compiler_env: dict[str, str]
+
+
+def archive_details(path: Path) -> ArchiveIdentity:
+    """Read one Docker config blob, including its exact (unparsed) digest."""
     with tarfile.open(path) as archive:
-        manifest_member = archive.extractfile("manifest.json")
-        assert manifest_member is not None
-        manifest = json.load(manifest_member)
-        if len(manifest) != 1:
-            raise ReuseKeyError("archive holds more than one image")
-        config_member = archive.extractfile(manifest[0]["Config"])
-        assert config_member is not None
-        return image_identity(json.load(config_member))
+        members: dict[str, tarfile.TarInfo] = {}
+        for member in archive:
+            name = member.name
+            if (
+                name in members
+                or Path(name).as_posix() != name
+                or ".." in Path(name).parts
+            ):
+                raise ReuseKeyError("ambiguous archive member")
+            members[name] = member
+
+        def read(name: str) -> bytes:
+            entry = members.get(name)
+            if entry is None or not entry.isfile() or entry.size > 16 * 1024 * 1024:
+                raise ReuseKeyError("invalid image metadata member")
+            stream = archive.extractfile(entry)
+            assert stream is not None
+            return stream.read()
+
+        try:
+            manifest = unique_json(read("manifest.json"))
+            if not isinstance(manifest, list) or len(manifest) != 1:
+                raise ReuseKeyError("archive must hold exactly one image")
+            name = manifest[0]["Config"]
+            blob = read(name)
+            sha = digest(blob)
+            if name not in (f"blobs/sha256/{sha}", f"{sha}.json"):
+                raise ReuseKeyError("image config digest mismatch")
+            # A daemon may read the OCI index when both formats are present.
+            manifest_id = ""
+            if "index.json" in members:
+                index = unique_json(read("index.json"))
+                (descriptor,) = index["manifests"]
+                algorithm, value = descriptor["digest"].split(":")
+                data = read(f"blobs/sha256/{value}")
+                if (
+                    algorithm != "sha256"
+                    or digest(data) != value
+                    or unique_json(data)["config"]["digest"] != f"sha256:{sha}"
+                ):
+                    raise ReuseKeyError("OCI and Docker image identities differ")
+                manifest_id = f"sha256:{value}"
+            config = unique_json(blob)
+            layers = config["rootfs"]["diff_ids"]
+            if not isinstance(layers, list) or not all(
+                re.fullmatch(r"sha256:[0-9a-f]{64}", layer) for layer in layers
+            ):
+                raise ReuseKeyError("invalid image layers")
+            env: dict[str, str] = {}
+            environment = config["config"].get("Env", [])
+            if not isinstance(environment, list):
+                raise ReuseKeyError("invalid image environment")
+            for item in environment:
+                key, value = item.split("=", 1)
+                if key in env:
+                    raise ReuseKeyError("ambiguous image environment")
+                env[key] = value
+            return ArchiveIdentity(
+                image_identity(config),
+                f"sha256:{sha}",
+                manifest_id,
+                {k: env[k] for k in SIM_COMPILER_VARS if k in env},
+            )
+        except (AttributeError, TypeError, ValueError, KeyError) as error:
+            raise ReuseKeyError("invalid image metadata") from error
 
 
-def docker_identity(image: str) -> str:
-    """Return the identity of a loaded Docker image."""
+def archive_identity(path: Path) -> str:
+    """Return the layer and environment identity used for reuse keys."""
+    return archive_details(path).tools_id
+
+
+def docker_identity(image: str, expected_ids: list[str]) -> str:
+    """Verify the loaded ID and return a fingerprint for comparison only.
+
+    The classic store reports the config digest and containerd can report
+    the manifest digest. Only the export supplies scope and reuse inputs.
+    """
+    if not expected_ids or len(expected_ids) > 2 or not expected_ids[0]:
+        raise ReuseKeyError("expected an exported config and optional manifest digest")
+    expected = [value for value in expected_ids if value]
+    if any(not re.fullmatch(r"sha256:[0-9a-f]{64}", value) for value in expected):
+        raise ReuseKeyError(f"invalid exported image digests: {expected!r}")
     template = (
-        '{"rootfs":{"diff_ids":{{json .RootFS.Layers}}},'
+        '{"id":{{json .Id}},"rootfs":{"diff_ids":{{json .RootFS.Layers}}},'
         '"config":{"Env":{{json .Config.Env}}}}'
     )
     output = subprocess.run(
@@ -731,7 +839,13 @@ def docker_identity(image: str) -> str:
         capture_output=True,
         text=True,
     ).stdout
-    return image_identity(json.loads(output))
+    inspected = json.loads(output)
+    if inspected["id"] not in expected:
+        raise ReuseKeyError(
+            f"loaded {image} ID {inspected['id']!r} differs from exported "
+            f"config {expected[0]} and manifest {expected[1] if len(expected) > 1 else '(absent)'}"
+        )
+    return image_identity(inspected)
 
 
 # ---------------------------------------------------------------------------
@@ -962,9 +1076,16 @@ def command_summary(arguments: argparse.Namespace) -> int:
 def command_image_id(arguments: argparse.Namespace) -> int:
     """Print the tool image identity."""
     if arguments.archive:
-        print(archive_identity(Path(arguments.archive)))
+        identity = archive_details(Path(arguments.archive))
+        if arguments.export:
+            write_output("tools_id", identity.tools_id)
+            write_output("image_id", identity.image_id)
+            write_output("manifest_id", identity.manifest_id)
+            write_output("compiler_env", json.dumps(identity.compiler_env))
+        else:
+            print(identity.tools_id)
     else:
-        print(docker_identity(arguments.image))
+        print(docker_identity(arguments.image, arguments.expect_id))
     return 0
 
 
@@ -977,6 +1098,13 @@ def main(argv: Iterable[str] | None = None) -> int:
     source = image.add_mutually_exclusive_group(required=True)
     source.add_argument("--archive", help="docker-archive tar of the image")
     source.add_argument("--image", help="name of a loaded image")
+    image.add_argument("--export", action="store_true", help="set archive step outputs")
+    image.add_argument(
+        "--expect-id",
+        action="append",
+        default=[],
+        help="exported config digest, repeat for the optional manifest digest",
+    )
     image.set_defaults(handler=command_image_id)
 
     plan = commands.add_parser(

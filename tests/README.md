@@ -6634,7 +6634,8 @@ settings to the tool directly, as in
 | `FROST_ASYNC_CPU_CLOCK` | `1` enables the independent CPU boundary in `test_run_yosys.py` synthesis tests |
 | `FROST_YOSYS_EQUIV_DIR` | Empty directory for frontend equivalence scripts, logs and witnesses (default is a pytest temporary directory) |
 | `FROST_REUSE_DIR` | Turns on [reuse](#reusing-formal-and-synthesis-results) of formal and synthesis passes, with pass markers in this directory (a relative path starts at the repository root); unset or empty, every task runs and no marker is read or written |
-| `FROST_REUSE_TOOLS_ID` | The tool image's identity, required with `FROST_REUSE_DIR` (`python3 tests/ci_reuse.py image-id --image <image>`) |
+| `FROST_SKIP_IMAGE_ON_ALLHIT` | Set the Actions repository variable to `0` to load the image for every simulator producer. The default is `1`. |
+| `FROST_REUSE_TOOLS_ID` | The tool image's identity, required with `FROST_REUSE_DIR` (`python3 tests/ci_reuse.py image-id --archive <archive.tar>`) |
 | `FROST_REUSE_FORCE` | `true` or `1` runs every task and refreshes its marker |
 | `FROST_REUSE_MAIN_RUN` | The count of `main` runs; markers are reused only within a block of ten counts, and not in its first run |
 | `FROST_REUSE_MAIN_LIFETIME` | The run that started the count of `main` runs; markers of another lifetime are not reused |
@@ -7469,19 +7470,49 @@ five non-`frost.f` shared harnesses hash their exact `.f` manifests and headers
 and native `rvv-*` builds hash `hw/`, explicit `FROST_VERILATOR_EXTRA_ARGS`
 sources and file lists are hashed directly, and `boards/`, `tests/fixtures/`,
 and `asic/sram/` enter the key only when selected by the toplevel or
-`FROST_SRAM_MACROS`. Inside the container, `build-or-restore` restores valid
-cached slots after verifying every binary's checksum, compiler flags,
-unambiguous `CXX=`/`LINK=` assignments, and live `source_digest` (or native
-`use_native` verification for `rvv-*` models) before re-stamping the current
-run's scope, and compiles only missed or rejected models; a corrupt or
-mismatched entry falls back cleanly to a fresh build.
+`FROST_SRAM_MACROS`.
+
+Tier 0, Tier 1 and sweep producers restore the slots before transferring the
+image. When every requested slot is an exact hit for a normalized cocotb
+configuration, `restore-allhit` validates private copies on the runner.
+It never runs a restored executable. The image builder exports the compiler
+environment and the SHA-256 digests of the configuration and its enclosing
+manifest, when present. Docker can identify the loaded image by either
+digest, depending on its image store. Producers and consumers verify this
+match before using the image. The run scope always uses the exported
+configuration digest. Reuse keys use the layers and environment from that
+same configuration.
+
+Both paths check the cache schema, key, platform, models, file hashes,
+compiler settings, recorded Verilator command and checkout sources. Each
+command must include the Makefile parameters and planned overrides in the
+order used by the consumer after normalization. Paths under `/workspace`
+refer to the checkout and relative paths start in `tests/`. Only
+`fp_engine_equiv_harness` and `fp_fma_pipe_equiv_harness` may use the exact
+SoftFloat include and linker options from the image recipe. The runner
+publishes the whole batch by renaming a staged directory after validation
+and stamping each manifest with the run, image ID and revision. Only a
+successful probe with `ready=true` skips image transfer. A failed probe
+or missing output selects the image. Cancellation stops both paths.
+Set the Actions variable `FROST_SKIP_IMAGE_ON_ALLHIT=0` to bypass the probe.
+
+For a miss, a failed check, a whole-bundle key or a batch containing native
+or RVV models, `build-or-restore` runs in the image. It validates each restored
+slot, checks native configurations and compares each restored `frost` command
+with the expanded make recipe. It compiles only missing or
+rejected slots. Only fresh builds without an exact cache hit request a cache
+save. The step writes its outputs in `sim-model-step/`, separate from the
+optional cache. A cache save failure leaves the fresh artifact available for
+upload.
 
 Real Programs jobs on tiers 0, 1 and 3 look up at most the first five sorted
 local `frost` keys after the job's pass decision. The descriptor includes
 effective simulation threads. In the run's image, the runner checks the key,
 target platform, files and expanded make command before giving a cached model
-the current scope and marking it ready. One worker or several use the same
-job-local directory. A missing model builds only on first use under its key
+the current scope and marking it ready. The recorded build directory must be
+`/workspace/tests/sim_build` or the `sim_build` directory in a numbered
+`/workspace/.ci-cocotb-w<worker>-<pid>_<timestamp>` worktree. One worker or
+several use the same job-local directory. A missing model builds only on first use under its key
 lock and the heavy build lock. Successful main-branch jobs can save complete
 exports. An absent hit list allows lazy exports. Before staging any model,
 the runner checks the plan, hit list and every slot's `.miss` and `.save`
