@@ -523,9 +523,13 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         (word[19:15] == 5'd4 || word[19:15] == 5'd5);
     // Pad-free FP16 FMA/sum, widening FP arithmetic, widening vfwcvt.f.f, and
     // widening ordered sums return earlier than the frozen pre-pad gold engine
-    // snapshot, so KIND == 4 (gold_vec_engine vs vec_engine cycle-lockstep)
-    // excludes fp_pad_changed while KIND == 3 (caller contract proof on
-    // candidate vec_fp_exec) keeps all FP16 and widening operations in scope.
+    // snapshot, and streamed two-lane FP compares (vmfeq..vmfge) and pipelined
+    // two-lane vfredmin.vs/vfredmax.vs intentionally execute on a faster
+    // schedule than frozen gold_vec_fp_exec. KIND == 4 (gold_vec_engine vs
+    // vec_engine cycle-lockstep) excludes fp_pad_changed and fp_sched_changed,
+    // while KIND == 3 (caller proofs) verifies both exact lockstep on
+    // !fp_sched_changed and the full caller/REG_DATA=1 contract on
+    // fp_sched_changed (keeping FP16 and widening operations in scope).
     wire [5:0] fp_f6 = word[31:26];
     wire fp_pad_changed = fp && (
         fp_f6 >= 6'h30 ||
@@ -534,11 +538,22 @@ module vec_fp_lane_dead_ff_equiv_formal #(
                           fp_f6 == 6'h27 || (fp_f6 >= 6'h28 && fp_f6 <= 6'h2f) ||
                           (word[14:12] == 3'd1 && (fp_f6 == 6'h01 || fp_f6 == 6'h03))))
     );
+    wire fp_sched_changed = fp && ((fp_f6 >= 6'h18 && fp_f6 <= 6'h1f) ||
+        (word[14:12] == 3'd1 && (fp_f6 == 6'h05 || fp_f6 == 6'h07)));
+    // Latch symbolic mode on reset for KIND == 3 CALLER_LOCKSTEP (raw_i_signed
+    // is unused in KIND == 3 and tied to 0 in vec_fp_exec_cover).
+    logic changed_mode_q;
+    always @(posedge i_clk) begin
+      if (i_rst) changed_mode_q <= (KIND == 3 && CALLER_LOCKSTEP) ? raw_i_signed : 1'b0;
+    end
+    wire changed_mode = (KIND == 3 && CALLER_LOCKSTEP) && changed_mode_q;
     always @(posedge i_clk)
       if (!i_rst && i_valid) begin
         assume (lmul != 4 && max_vl != 0 && vl <= max_vl && !illegal);
         assume (!fp_estimate);
-        if (KIND == 4) assume (!fp_pad_changed);
+        if (KIND == 3 && CALLER_LOCKSTEP)
+          assume (changed_mode ? fp_sched_changed : !fp_sched_changed);
+        if (KIND == 4) assume (!fp_pad_changed && !fp_sched_changed);
         assume ((KIND == 3 && fp) ||
                 (KIND == 4 && (fp || crypto || group_shift || integer_op)) ||
                 (KIND == 5 && integer_op) ||
@@ -555,8 +570,12 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       // prepared IDLE so caller*_r1_prove proves i_rdata is never sampled early.
       wire overlap = vec_pkg::vector_fp_overlap(word);
       wire [3:0][VLEN-1:0] caller_dut_rdata =
-          (REG_DATA && (gold.state == 5'd1 || gold.state == 5'd2 ||
-                        (gold.state == 5'd0 && !gold.prepare_forward_q))) ? eng_vrf_other : data;
+          (REG_DATA && (changed_mode ?
+                        (dut.state == 5'd1 || dut.state == 5'd2 ||
+                         dut.state == 5'd5 || dut.state == 5'd6 ||
+                         dut.state == 5'd0) :
+                        (gold.state == 5'd1 || gold.state == 5'd2 ||
+                         (gold.state == 5'd0 && !gold.prepare_forward_q)))) ? eng_vrf_other : data;
       always @(posedge i_clk) begin
         if (REG_DATA && seen && !i_rst && !$past(i_rst)) begin
           assume ({rw, wr} == $past((next_a || next_b) ? {next_rw, next_wr} : {rw, wr}));
@@ -571,9 +590,9 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           .REGISTERED_HAZARD(REG_DATA)
       ) gold (
           .i_clk,
-          .i_rst,
-          .i_valid,
-          .i_prepare,
+          .i_rst(i_rst || changed_mode),
+          .i_valid(i_valid && !changed_mode),
+          .i_prepare(i_prepare && !changed_mode),
           .i_overlap(overlap),
           .i_next_a(next_a),
           .i_next_a_rw_mask(next_rw),
@@ -621,12 +640,23 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       logic [1:0][65:0] due;
       logic [1:0][ 6:0] remaining;
       logic [1:0] exclusive, iter_out, iter_ret;
-      // Frozen 24/37/66 kind-2 branch is unreachable while vfdiv/vfrdiv/vfsqrt are excluded.
-      wire [6:0] depth = gold.lane_kind_q == 2 ? (gold.dw == 1 ? 24 : gold.dw == 2 ? 37 : 66) :
-                         7'(gold.lane_latency);
-      wire iterative = gold.lane_kind_q == 2;
+      logic prev_rst_q, prev_changed_q;
+      logic [4:0] prev_dut_state_q;
+      logic [3:0][4:0] prev_dut_raddr_q;
+      wire [1:0] trk_launch = changed_mode ? dut.lane_launch : gold.lane_launch;
+      wire [2:0] trk_kind = changed_mode ? dut.lane_kind_q : gold.lane_kind_q;
+      wire [1:0] trk_dw = changed_mode ? dut.dw : gold.dw;
+      wire [4:0] trk_lat = changed_mode ? dut.lane_latency : gold.lane_latency;
+      // Frozen 24/37/66 kind-2 branch is unreachable while vfdiv/vfrdiv/vfsqrt
+      // and pipelined estimates are excluded.
+      wire [6:0] depth = 7'(trk_lat);
+      wire iterative = 1'b0;
       always @(posedge i_clk) begin
-        if (i_valid && !i_rst) assume (gold.o_ready);
+        prev_rst_q <= i_rst;
+        prev_changed_q <= changed_mode;
+        prev_dut_state_q <= dut.state;
+        prev_dut_raddr_q <= dut.o_raddr;
+        if (i_valid && !i_rst) assume (changed_mode ? dut.o_ready : gold.o_ready);
         for (int k = 0; k < 2; k++) begin
           if (i_rst) begin
             remaining[k] <= 0;
@@ -640,17 +670,24 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             iter_ret[k] <= iter_out[k];
             iter_out[k] <= exclusive[k] && due[k][2];
             if (due[k][2]) exclusive[k] <= 0;
-            if (gold.lane_launch[k]) begin
-              assert (gold.lane_readies[k] && dut.lane_readies[k]);
-              assert (!exclusive[k] && (!iterative || due[k][65:2] == 0));
-              assert (depth > remaining[k] && depth <= 66);
-              if (gold.lane_kind_q == 0 && (gold.aw != gold.dw || gold.bw != gold.dw)) begin
-                assert (gold.dw == gold.sew_q + 1 && gold.dw >= 2 && gold.bw == gold.sew_q);
-                assert (gold.aw == gold.bw || gold.aw == gold.dw);
-                cover (gold.scalar_form && gold.aw == gold.dw);
-                cover (!gold.scalar_form && gold.aw == gold.dw);
-                cover (gold.scalar_form && gold.aw != gold.dw);
-                cover (!gold.scalar_form && gold.aw != gold.dw);
+            if (trk_launch[k]) begin
+              if (changed_mode) begin
+                assert (dut.lane_readies[k]);
+                assert (!exclusive[k] && !iterative);
+                assert (dut.lane_kind_q == 3'd1 && dut.lane_latency == 5'd4 && dut.dw != 2'd0);
+                assert (depth == 7'd4 && depth > remaining[k]);
+              end else begin
+                assert (gold.lane_readies[k] && dut.lane_readies[k]);
+                assert (!exclusive[k] && (!iterative || due[k][65:2] == 0));
+                assert (depth > remaining[k] && depth <= 66);
+                if (gold.lane_kind_q == 0 && (gold.aw != gold.dw || gold.bw != gold.dw)) begin
+                  assert (gold.dw == gold.sew_q + 1 && gold.dw >= 2 && gold.bw == gold.sew_q);
+                  assert (gold.aw == gold.bw || gold.aw == gold.dw);
+                  cover (gold.scalar_form && gold.aw == gold.dw);
+                  cover (!gold.scalar_form && gold.aw == gold.dw);
+                  cover (gold.scalar_form && gold.aw != gold.dw);
+                  cover (!gold.scalar_form && gold.aw != gold.dw);
+                end
               end
               remaining[k] <= depth - 1'b1;
               due[k][depth-1] <= 1;
@@ -658,55 +695,85 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             end
           end
           if (seen) begin
-            assert (gold.lane_returns[k] == due[k][0]);
-            if (gold.lane_returns[k])
-              assert ({gold.lane_results[k], gold.lane_exceptions[k]} ==
-                {dut.lane_results[k], dut.lane_exceptions[k]});
+            if (changed_mode) begin
+              assert (dut.lane_returns[k] == due[k][0]);
+            end else begin
+              assert (gold.lane_returns[k] == due[k][0]);
+              if (gold.lane_returns[k])
+                assert ({gold.lane_results[k], gold.lane_exceptions[k]} ==
+                  {dut.lane_results[k], dut.lane_exceptions[k]});
+            end
           end
         end
         if (seen) begin
-          assert ({gold.o_ready, gold.o_idle, gold.o_wr_mask, gold.o_rw_mask, gold.o_we,
-                   gold.o_flags_valid, gold.state, gold.fast_accept, gold.lane_launch,
-                   gold.lane_returns, gold.tag_count_q, gold.tag_head_q, gold.tag_tail_q,
-                   gold.context_busy, gold.context_done, gold.return_valid_q} ==
-                  {dut.o_ready, dut.o_idle, dut.o_wr_mask, dut.o_rw_mask, dut.o_we,
-                   dut.o_flags_valid, dut.state, dut.fast_accept, dut.lane_launch,
-                   dut.lane_returns, dut.tag_count_q, dut.tag_head_q, dut.tag_tail_q,
-                   dut.context_busy, dut.context_done, dut.return_valid_q});
-          assert (gold.return_remaining_q == dut.return_remaining_q);
-          assert (gold.u_contexts.valid_q == dut.u_contexts.valid_q);
-          if (gold.state == 15) begin  // STREAM
-            assert (gold.lane_ready_q == gold.lane_readies);
-            assert (dut.lane_ready_q == dut.lane_readies);
-            assert (gold.order_ok_q == dut.order_ok_q);
-            assert (gold.lane_readies_next == dut.lane_readies_next);
-            assert (gold.stream_active_q == dut.stream_active_q);
-            cover (gold.stream_step && !gold.stream_launch);
+          if (!changed_mode) begin
+            assert ({gold.o_ready, gold.o_idle, gold.o_wr_mask, gold.o_rw_mask, gold.o_we,
+                     gold.o_flags_valid, gold.state, gold.fast_accept, gold.lane_launch,
+                     gold.lane_returns, gold.tag_count_q, gold.tag_head_q, gold.tag_tail_q,
+                     gold.context_busy, gold.context_done, gold.return_valid_q} ==
+                    {dut.o_ready, dut.o_idle, dut.o_wr_mask, dut.o_rw_mask, dut.o_we,
+                     dut.o_flags_valid, dut.state, dut.fast_accept, dut.lane_launch,
+                     dut.lane_returns, dut.tag_count_q, dut.tag_head_q, dut.tag_tail_q,
+                     dut.context_busy, dut.context_done, dut.return_valid_q});
+            assert (gold.return_remaining_q == dut.return_remaining_q);
+            assert (gold.u_contexts.valid_q == dut.u_contexts.valid_q);
+            if (gold.state == 15) begin  // STREAM
+              assert (gold.lane_ready_q == gold.lane_readies);
+              assert (dut.lane_ready_q == dut.lane_readies);
+              assert (gold.order_ok_q == dut.order_ok_q);
+              assert (gold.lane_readies_next == dut.lane_readies_next);
+              assert (gold.stream_active_q == dut.stream_active_q);
+              cover (gold.stream_step && !gold.stream_launch);
+            end
+            if (|gold.lane_launch) begin
+              assert ({gold.aw, gold.bw, gold.dw, gold.lane_kind_q, gold.lane_latency} ==
+                      {dut.aw, dut.bw, dut.dw, dut.lane_kind_q, dut.lane_latency});
+            end
+            if (gold.stream_result) begin
+              assert (gold.tag_count_q != 0 &&
+                      gold.tag_active_q[gold.tag_head_q] == gold.lane_returns);
+              assert (gold.tag_context_q[gold.tag_head_q] == dut.tag_context_q[dut.tag_head_q]);
+            end
+            if (gold.o_flags_valid) assert (gold.o_flags == dut.o_flags);
+            if (gold.o_we) begin
+              assert ({gold.o_waddr, gold.o_wbe} == {dut.o_waddr, dut.o_wbe});
+              for (int b = 0; b < Bytes; b++)
+              if (gold.o_wbe[b]) assert (gold.o_wdata[8*b+:8] == dut.o_wdata[8*b+:8]);
+            end
+            cover (gold.fast_accept);
+            cover (gold.u_contexts.valid_q == 2'b11);
+            cover (gold.broadcast_grant);
+            cover (gold.broadcast_pending_q && gold.stream_we_q);
+            cover (gold.tag_tail_q == 31 && gold.stream_launch);
+            cover (gold.stream_launch && gold.stream_result);
+            cover (gold.o_flags_valid && gold.o_flags[4]);
+            cover (gold.o_we && !(&gold.o_wbe));
+            cover (gold.o_idle && !i_valid);
+          end else begin
+            if (dut.state == 15) begin  // STREAM
+              assert (dut.lane_ready_q == dut.lane_readies && dut.lane_readies == 2'b11);
+              assert (dut.lane_readies_next == 2'b11 && dut.order_ok_q);
+            end
+            if (dut.stream_result) begin
+              assert (dut.cmp_q && dut.tag_count_q != 0 &&
+                      dut.tag_active_q[dut.tag_head_q] == dut.lane_returns);
+            end
+            cover (dut.cmp_q && dut.lane_launch == 2'b11);
+            cover (dut.mm_active_q && dut.lane_launch == 2'b11);
+            cover (dut.mm_active_q && dut.mm_cnt_q == 2'd3);
           end
-          if (|gold.lane_launch) begin
-            assert ({gold.aw, gold.bw, gold.dw, gold.lane_kind_q, gold.lane_latency} ==
-                    {dut.aw, dut.bw, dut.dw, dut.lane_kind_q, dut.lane_latency});
-          end
-          if (gold.stream_result) begin
-            assert (gold.tag_count_q != 0 &&
-                    gold.tag_active_q[gold.tag_head_q] == gold.lane_returns);
-            assert (gold.tag_context_q[gold.tag_head_q] == dut.tag_context_q[dut.tag_head_q]);
-          end
-          if (gold.o_flags_valid) assert (gold.o_flags == dut.o_flags);
-          if (gold.o_we) begin
-            assert ({gold.o_waddr, gold.o_wbe} == {dut.o_waddr, dut.o_wbe});
-            for (int b = 0; b < Bytes; b++)
-            if (gold.o_wbe[b]) assert (gold.o_wdata[8*b+:8] == dut.o_wdata[8*b+:8]);
-          end
-          cover (gold.fast_accept);
-          cover (gold.u_contexts.valid_q == 2'b11);
-          cover (gold.broadcast_grant);
-          cover (gold.broadcast_pending_q && gold.stream_we_q);
-          cover (gold.tag_tail_q == 31 && gold.stream_launch);
-          cover (gold.stream_launch && gold.stream_result);
-          cover (gold.o_flags_valid && gold.o_flags[4]);
-          cover (gold.o_we && !(&gold.o_wbe));
-          cover (gold.o_idle && !i_valid);
+        end
+      end
+      always_comb begin
+        if (seen && changed_mode && REG_DATA && !prev_rst_q && prev_changed_q) begin
+          if (prev_dut_state_q == 5'd1)
+            assert (dut.state == 5'd2 && dut.o_raddr == prev_dut_raddr_q);
+          if (prev_dut_state_q == 5'd2)
+            assert (dut.state == 5'd3 && dut.o_raddr == prev_dut_raddr_q);
+          if (prev_dut_state_q == 5'd5)
+            assert (dut.state == 5'd6 && dut.o_raddr == prev_dut_raddr_q);
+          if (prev_dut_state_q == 5'd6)
+            assert (dut.state == 5'd7 && dut.o_raddr == prev_dut_raddr_q);
         end
       end
       if (CALLER_LOCKSTEP) begin : g_contracts

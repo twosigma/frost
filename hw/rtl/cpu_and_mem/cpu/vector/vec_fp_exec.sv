@@ -20,12 +20,18 @@
 // reductions use the permitted ordered evaluation; inactive elements
 // contribute no exception flags.
 // Independent elements stream from register snapshots into parallel lanes.
+// FP compares stream two elements per cycle, gather active mask bits into a
+// snapshot of old vd, and emit one final VRF write. FP min/max reductions
+// stream two elements per cycle into a bounded partial-accumulator pool across
+// both misc lanes, collapse remaining partials, and emit one final write.
 // A rolling stream replaces one word while saving its last pair and
 // keeps the instruction mask for every group.
 // A FIFO carries each beat's destination and active slots until packed writeback.
-// Two tagged contexts retain masks and flags until their writes drain. Reductions retain sequential
-// evaluation. FP32/FP64 ordered sums use a dedicated adder, with the rounded
-// result forwarded to the next element within a captured register group.
+// Two tagged contexts retain masks and flags until their writes drain. Sum
+// reductions (and single-lane min/max reductions when LANES == 1) retain
+// sequential evaluation. FP32/FP64 ordered sums use a dedicated adder, with
+// the rounded result forwarded to the next element within a captured register
+// group.
 // Widening sums convert each source exactly before adding. With SUM_UNIT these
 // sums stream their elements to vec_fp_sum and leave the executor, and a context
 // reserves its source registers only until its instruction has read them. Decode
@@ -145,9 +151,25 @@ module vec_fp_exec #(
   localparam bit Pair = DOT_PAIR && VLEN == 256 && LANES == 2 && VRF_REG_DATA &&
       EXTERNAL_READ_MUX && REGISTERED_HAZARD;
   localparam bit Sum = SUM_UNIT && LANES == 2;
+  localparam bit RedMinMax = LANES == 2;
   // A sum streams its elements to its unit instead of the lanes. sum_new_q
   // marks one that has not opened the unit yet.
   logic incoming_sum, incoming_consumer, decoded_overlap;
+  logic incoming_cmp, incoming_redminmax;
+  logic cmp_q, cmp_reserved_q, cmp_prod_done_q, cmp_ne_q, cmp_emit_write;
+  logic [MaskBits-1:0] return_mask_idx_q;
+  logic [VLEN-1:0] mask_accum_q;
+  logic [Bytes-1:0] mask_wbe_q;
+  logic redminmax_q, mm_active_q, mm_prod_done_q, mm_pmu_q;
+  logic [1:0] mm_cnt_q, mm_cnt_next, mm_pop, mm_rem;
+  logic [3:0] mm_flt_q, mm_flt_next;
+  logic [2:0][63:0] mm_acc_q, mm_acc_next;
+  logic [4:0] mm_flags_q, mm_ret_flags;
+  logic mm_open, mm_can_launch, mm_step, mm_has_stream, mm_s_two, mm_s_one;
+  logic [1:0] mm_s_act, mm_l_launch;
+  logic [63:0] mm_s_only, mm_l0_a, mm_l0_b, mm_l1_a, mm_l1_b;
+  logic mm_push_s, mm_keep, mm_base_v, mm_r0_v, mm_r1_v, mm_emit_write;
+  logic [63:0] mm_keep_val, mm_base_val;
   logic sum_q, sum_new_q, sum_issue_q, sum_open, sum_step;
   logic sum_free, sum_ready, sum_done, sum_take, sum_owner, sum_double;
   logic [4:0] sum_vd, sum_flags;
@@ -313,10 +335,10 @@ module vec_fp_exec #(
   wire stall_beat = 1'b0;
   wire drop_token = 1'b0;
 `endif
-  assign stream_launch = issue_q && !stall_beat && (|stream_active_q) && lane_ready &&
-      tag_count_q < 6'(TagDepth) && order_ok_q;
-  assign stream_step = (issue_q && !stall_beat && (!(|stream_active_q) || stream_launch)) ||
-      sum_step;
+  assign stream_launch = issue_q && !redminmax_q && !stall_beat && (|stream_active_q) &&
+      lane_ready && tag_count_q < 6'(TagDepth) && order_ok_q;
+  assign stream_step = (issue_q && !redminmax_q && !stall_beat &&
+      (!(|stream_active_q) || stream_launch)) || sum_step || mm_step;
   // A launch sets return_remaining_q to lane_latency; otherwise it counts down.
   logic [4:0] remaining_next;
   assign remaining_next = return_remaining_q - 5'(return_remaining_q != 0);
@@ -390,7 +412,12 @@ module vec_fp_exec #(
   logic [63:0] lane_result;
   logic [4:0] lane_flags;
   assign incoming_sum = Sum && vec_pkg::vector_fp_sum(i_insn, i_sew);
-  assign incoming_stream = vec_pkg::vector_fp_stream(i_insn) || incoming_sum;
+  assign incoming_cmp = i_insn[31:26] >= 6'h18 && i_insn[31:26] <= 6'h1f;
+  assign incoming_redminmax = RedMinMax && i_insn[14:12] != 5 &&
+      (i_insn[31:26] == 6'h05 || i_insn[31:26] == 6'h07);
+  assign incoming_stream = vec_pkg::vector_fp_stream(
+      i_insn
+  ) || incoming_sum || incoming_cmp || incoming_redminmax;
   assign incoming_broadcast = i_insn[31:26] == 6'h17 && i_insn[25];
   assign decoded_overlap = vec_pkg::vector_fp_overlap(i_insn) || incoming_sum;
   assign incoming_overlap = PREDECODED_OVERLAP ? i_overlap : decoded_overlap;
@@ -503,7 +530,7 @@ module vec_fp_exec #(
   // Outside a rolling stream, advance equal-width data ports together.
   // Use the general address stage for mixed widths and for a context
   // whose ports may already be preparing another head.
-  wire step_registers = LANES * 64 <= VLEN && aw == dw && bw == dw && !mask_dest &&
+  wire step_registers = LANES * 64 <= VLEN && aw == dw && bw == dw &&
       !forwardable_q[context_q] && !roll_q && !force_addr_q;
   // At VLEN 256 each wide register spans four pairs. Hold one read
   // request through both VRF registers until pair 2 steps. On that edge
@@ -578,10 +605,13 @@ module vec_fp_exec #(
   assign reserve_serial = state == FORMAT && write_q;
   // A sharing instruction reserves each packed register write once, with the
   // launch of its last beat, and releases it when port 0 takes the write.
-  assign reserve_write = (stream_launch && (!dot_pair_q || group_end)) || broadcast_enqueue ||
-      reserve_serial || sum_open;
-  assign context_flags_valid = return_valid_q || serial_finish || sum_take;
-  assign context_flags = return_valid_q ? return_flags_q : sum_take ? sum_flags : acc_flags_q;
+  // Streamed compares reserve one write on the first active beat; pipelined
+  // min/max reductions reserve one write at SNAP when vstart < vl.
+  assign reserve_write = (stream_launch && (!dot_pair_q || group_end) &&
+      (!cmp_q || !cmp_reserved_q)) || broadcast_enqueue || reserve_serial || sum_open || mm_open;
+  assign context_flags_valid = return_valid_q || serial_finish || sum_take || mm_emit_write;
+  assign context_flags = return_valid_q ? return_flags_q :
+      sum_take ? sum_flags : mm_emit_write ? mm_flags_q : acc_flags_q;
   vec_fp_contexts #(
       .REGISTERED_HAZARD(REGISTERED_HAZARD),
       .SOURCE_RELEASE(Sum)
@@ -821,12 +851,190 @@ module vec_fp_exec #(
       end
     end
   end
+  // Pipelined 2-lane vfredmin.vs / vfredmax.vs token-pool reducer.
+  // Seeds acc[0] with vs1[0] at SNAP (zero synthetic identities), streams 2
+  // active elements/cycle across both vec_fp_misc_multi lanes, and collapses
+  // the bounded pool (at most 3 stored partials) to one final write.
+  if (RedMinMax) begin : g_redminmax
+    assign mm_open = snap_q && redminmax_q && !idx_done_q;
+    assign mm_can_launch = (&lane_ready_q) && (mm_flt_q <= 4'd13);
+    assign mm_step = issue_q && redminmax_q && !stall_beat &&
+        (!(|stream_active_q) || mm_can_launch);
+    assign mm_has_stream = issue_q && redminmax_q && !stall_beat && mm_can_launch;
+    assign mm_s_act = mm_has_stream ? stream_active_q : 2'b00;
+    assign mm_s_two = mm_s_act == 2'b11;
+    assign mm_s_one = mm_s_act[0] ^ mm_s_act[1];
+    assign mm_s_only = mm_s_act[0] ? stream_a_q[0] : stream_a_q[1];
+    assign mm_r0_v = mm_active_q && lane_returns[0];
+    assign mm_r1_v = mm_active_q && lane_returns[1];
+    assign mm_ret_flags = (mm_r0_v ? lane_exceptions[0] : 5'd0) |
+        (mm_r1_v ? lane_exceptions[1] : 5'd0);
+    assign mm_emit_write = mm_active_q && mm_prod_done_q && mm_flt_q == 4'd0 && mm_cnt_q == 2'd1;
+
+    always_comb begin
+      mm_l_launch = 2'b00;
+      mm_l0_a = 64'd0;
+      mm_l0_b = 64'd0;
+      mm_l1_a = 64'd0;
+      mm_l1_b = 64'd0;
+      mm_pop = 2'd0;
+      mm_push_s = 1'b0;
+      if (mm_active_q && mm_can_launch) begin
+        if (mm_s_two) begin
+          if (mm_cnt_q >= 2'd2) begin
+            mm_l_launch = 2'b11;
+            mm_l0_a = stream_a_q[0];
+            mm_l0_b = mm_acc_q[0];
+            mm_l1_a = stream_a_q[1];
+            mm_l1_b = mm_acc_q[1];
+            mm_pop = 2'd2;
+          end else begin
+            mm_l_launch = 2'b01;
+            mm_l0_a = stream_a_q[0];
+            mm_l0_b = stream_a_q[1];
+            mm_pop = 2'd0;
+          end
+        end else if (mm_s_one) begin
+          if (mm_cnt_q == 2'd3) begin
+            mm_l_launch = 2'b11;
+            mm_l0_a = mm_s_only;
+            mm_l0_b = mm_acc_q[0];
+            mm_l1_a = mm_acc_q[1];
+            mm_l1_b = mm_acc_q[2];
+            mm_pop = 2'd3;
+          end else if (mm_cnt_q >= 2'd1) begin
+            mm_l_launch = 2'b01;
+            mm_l0_a = mm_s_only;
+            mm_l0_b = mm_acc_q[0];
+            mm_pop = 2'd1;
+          end else begin
+            mm_push_s = 1'b1;
+          end
+        end else if (mm_cnt_q >= 2'd2) begin
+          mm_l_launch = 2'b01;
+          mm_l0_a = mm_acc_q[0];
+          mm_l0_b = mm_acc_q[1];
+          mm_pop = 2'd2;
+        end
+      end
+    end
+
+    assign mm_rem = mm_cnt_q - mm_pop;
+    assign mm_keep = mm_rem != 2'd0;
+    assign mm_keep_val = mm_pop == 2'd0 ? mm_acc_q[0] : mm_pop == 2'd1 ? mm_acc_q[1] : mm_acc_q[2];
+    assign mm_base_v = mm_keep || mm_push_s;
+    assign mm_base_val = mm_push_s ? mm_s_only : mm_keep_val;
+    assign mm_flt_next = mm_flt_q + 4'(mm_l_launch[0]) + 4'(mm_l_launch[1]) -
+        4'(mm_r0_v) - 4'(mm_r1_v);
+
+    always_comb begin
+      mm_acc_next = mm_acc_q;
+      mm_cnt_next = 2'(mm_base_v) + 2'(mm_r0_v) + 2'(mm_r1_v);
+      if (mm_base_v) mm_acc_next[0] = mm_base_val;
+      else if (mm_r0_v) mm_acc_next[0] = lane_results[0];
+      else if (mm_r1_v) mm_acc_next[0] = lane_results[1];
+      case ({
+        mm_base_v, mm_r0_v, mm_r1_v
+      })
+        3'b110, 3'b111: mm_acc_next[1] = lane_results[0];
+        3'b101, 3'b011: mm_acc_next[1] = lane_results[1];
+        default: ;
+      endcase
+      if (mm_base_v && mm_r0_v && mm_r1_v) mm_acc_next[2] = lane_results[1];
+    end
+
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        redminmax_q <= 1'b0;
+        mm_active_q <= 1'b0;
+        mm_prod_done_q <= 1'b0;
+        mm_cnt_q <= 2'd0;
+        mm_flt_q <= 4'd0;
+        mm_pmu_q <= 1'b0;
+      end else begin
+        mm_pmu_q <= issue_q && redminmax_q && mm_step && (|stream_active_q);
+        if (accept_instruction) begin
+          redminmax_q <= incoming_redminmax;
+          mm_active_q <= 1'b0;
+          mm_prod_done_q <= 1'b0;
+          mm_cnt_q <= 2'd0;
+          mm_flt_q <= 4'd0;
+        end else if (mm_open) begin
+          mm_active_q <= 1'b1;
+          mm_prod_done_q <= 1'b0;
+          mm_cnt_q <= 2'd1;
+          mm_flt_q <= 4'd0;
+        end else if (mm_emit_write) begin
+          redminmax_q <= 1'b0;
+          mm_active_q <= 1'b0;
+          mm_prod_done_q <= 1'b0;
+          mm_cnt_q <= 2'd0;
+          mm_flt_q <= 4'd0;
+        end else begin
+          if (state == ADDRESS && idx_done_q && redminmax_q) redminmax_q <= 1'b0;
+          if (mm_active_q) begin
+            if (final_stream && redminmax_q) mm_prod_done_q <= 1'b1;
+            mm_cnt_q <= mm_cnt_next;
+            mm_flt_q <= mm_flt_next;
+          end
+        end
+      end
+    end
+
+    always_ff @(posedge i_clk) begin
+      if (mm_open) begin
+        mm_acc_q[0] <= cut(64'(i_rdata[1]), dw);
+        mm_flags_q  <= 5'd0;
+      end else if (mm_active_q) begin
+        mm_acc_q   <= mm_acc_next;
+        mm_flags_q <= mm_flags_q | mm_ret_flags;
+      end
+    end
+  end else begin : g_no_redminmax
+    assign redminmax_q = 1'b0;
+    assign mm_active_q = 1'b0;
+    assign mm_prod_done_q = 1'b0;
+    assign mm_pmu_q = 1'b0;
+    assign mm_cnt_q = 2'd0;
+    assign mm_cnt_next = 2'd0;
+    assign mm_pop = 2'd0;
+    assign mm_rem = 2'd0;
+    assign mm_flt_q = 4'd0;
+    assign mm_flt_next = 4'd0;
+    assign mm_acc_q = '0;
+    assign mm_acc_next = '0;
+    assign mm_flags_q = 5'd0;
+    assign mm_ret_flags = 5'd0;
+    assign mm_open = 1'b0;
+    assign mm_can_launch = 1'b0;
+    assign mm_step = 1'b0;
+    assign mm_has_stream = 1'b0;
+    assign mm_s_two = 1'b0;
+    assign mm_s_one = 1'b0;
+    assign mm_s_act = 2'b00;
+    assign mm_l_launch = 2'b00;
+    assign mm_s_only = 64'd0;
+    assign mm_l0_a = 64'd0;
+    assign mm_l0_b = 64'd0;
+    assign mm_l1_a = 64'd0;
+    assign mm_l1_b = 64'd0;
+    assign mm_push_s = 1'b0;
+    assign mm_keep = 1'b0;
+    assign mm_base_v = 1'b0;
+    assign mm_r0_v = 1'b0;
+    assign mm_r1_v = 1'b0;
+    assign mm_emit_write = 1'b0;
+    assign mm_keep_val = 64'd0;
+    assign mm_base_val = 64'd0;
+  end
+
   // Serial results come from lane 0, or from the dedicated adder for FP32/FP64 sums.
   assign lane_valid = ordered_sum_q ? ordered_valid : lane_returns[0];
   assign lane_result = ordered_sum_q ? ordered_result : lane_results[0];
   assign lane_flags = ordered_sum_q ? ordered_flags : lane_exceptions[0];
   assign serial_start = state == LAUNCH && !ordered_sum_q && !scalar_move && !merge_op && !slide_op;
-  assign lane_launch[0] = stream_q ? stream_launch && stream_active_q[0] : serial_start;
+  assign lane_launch[0] = redminmax_q ? mm_l_launch[0] :
+      stream_q ? stream_launch && stream_active_q[0] : serial_start;
   logic [LANES-1:0] pmu_normalize;
   // Addressing and return tags use architectural widths. Expand only
   // the two lane inputs, retaining signaling payloads through FMA classify.
@@ -855,8 +1063,8 @@ module vec_fp_exec #(
       .i_signed(lane_signed_q),
       .i_neg_prod(lane_neg_prod_q),
       .i_neg_add(lane_neg_add_q),
-      .i_a(stream_q ? stream_a[0] : lane_a),
-      .i_b(stream_q ? stream_b[0] : lane_b),
+      .i_a(redminmax_q ? mm_l0_a : stream_q ? stream_a[0] : lane_a),
+      .i_b(redminmax_q ? mm_l0_b : stream_q ? stream_b[0] : lane_b),
       .i_c(stream_q ? stream_c_q[0] : lane_c),
       .o_pmu_normalize(pmu_normalize[0]),
       .o_ready(real_ready[0]),
@@ -867,7 +1075,8 @@ module vec_fp_exec #(
       .o_flags(lane_exceptions[0])
   );
   for (genvar l = 1; l < LANES; l++) begin : g_lane
-    assign lane_launch[l] = stream_launch && stream_active_q[l];
+    assign lane_launch[l] = (RedMinMax && l == 1 && redminmax_q) ? mm_l_launch[1] :
+        stream_launch && stream_active_q[l];
     vec_fp_lane #(
         .EXECUTOR_ONLY(1'b1)
     ) u_lane (
@@ -883,8 +1092,8 @@ module vec_fp_exec #(
         .i_signed(lane_signed_q),
         .i_neg_prod(lane_neg_prod_q),
         .i_neg_add(lane_neg_add_q),
-        .i_a(stream_a[l]),
-        .i_b(stream_b[l]),
+        .i_a((RedMinMax && l == 1 && redminmax_q) ? mm_l1_a : stream_a[l]),
+        .i_b((RedMinMax && l == 1 && redminmax_q) ? mm_l1_b : stream_b[l]),
         .i_c(stream_c_q[l]),
         .o_pmu_normalize(pmu_normalize[l]),
         .o_ready(real_ready[l]),
@@ -1052,10 +1261,11 @@ module vec_fp_exec #(
 
   // Stream returns already carry the matching active mask. The ordered
   // feedback launch consumes the NEXT element, including across mask holes.
-  // Count a broadcast at the write grant, once per output register.
+  // Count a broadcast at the write grant, once per output register, and a
+  // pipelined min/max reduction once per active two-element stream beat.
   assign o_pmu_fp = (return_valid_q && (|return_active_q)) ||
       (pmu_launch_q && active_q) || (ordered_continue && ordered_next_active_q) ||
-      broadcast_grant || (Sum && ordered_launch);
+      broadcast_grant || (Sum && ordered_launch) || mm_pmu_q;
   assign o_pmu_refill = (pmu_refill_q && stream_q) || (|pmu_normalize);
 
   // FORMAT accepts no instruction, so WRITE follows on the next edge with the
@@ -1297,6 +1507,42 @@ module vec_fp_exec #(
     always_ff @(posedge i_clk) if (capture) regs_q <= i_rdata[2:0];
   end
 
+  // Streamed FP compare mask-bit accumulation and single final write trigger.
+  // Emitting one cycle after the last returning beat keeps mask_accum_q updates
+  // purely registered and strictly disjoint from return_valid_q.
+  assign cmp_emit_write = cmp_q && cmp_prod_done_q && tag_count_q == 0 && !stream_result &&
+      !return_valid_q;
+  if (LANES == 2) begin : g_cmp_accum2
+    always_ff @(posedge i_clk) begin
+      if (state == SNAP && cmp_q) begin
+        mask_accum_q <= i_rdata[2];
+        mask_wbe_q <= '0;
+        cmp_ne_q <= f6 == 6'h1c;
+      end else if (return_valid_q && cmp_q) begin
+        for (int k = 0; k < VLEN / 2; k++) begin
+          if (return_mask_idx_q[MaskBits-1:1] == (MaskBits - 1)'(k)) begin
+            if (return_active_q[0]) mask_accum_q[2*k] <= return_data_q[0][0] ^ cmp_ne_q;
+            if (return_active_q[1]) mask_accum_q[2*k+1] <= return_data_q[1][0] ^ cmp_ne_q;
+          end
+        end
+        if (|return_active_q) mask_wbe_q[return_mask_idx_q[MaskBits-1:3]] <= 1'b1;
+      end
+    end
+  end else begin : g_cmp_accum1
+    always_ff @(posedge i_clk) begin
+      if (state == SNAP && cmp_q) begin
+        mask_accum_q <= i_rdata[2];
+        mask_wbe_q <= '0;
+        cmp_ne_q <= f6 == 6'h1c;
+      end else if (return_valid_q && cmp_q) begin
+        if (return_active_q[0]) begin
+          mask_accum_q[return_mask_idx_q] <= return_data_q[0][0] ^ cmp_ne_q;
+          mask_wbe_q[return_mask_idx_q[MaskBits-1:3]] <= 1'b1;
+        end
+      end
+    end
+  end
+
   // Each accepted beat owns one destination and a mask until its results return.
   // The producer may release its snapshots while older tagged writes remain live.
   always_ff @(posedge i_clk) begin
@@ -1308,9 +1554,12 @@ module vec_fp_exec #(
       stream_we_q <= 1'b0;
       broadcast_pending_q <= 1'b0;
       return_remaining_q <= '0;
+      cmp_q <= 1'b0;
+      cmp_reserved_q <= 1'b0;
+      cmp_prod_done_q <= 1'b0;
     end else begin
       return_valid_q <= stream_result;
-      stream_we_q <= return_valid_q && !dot_pair_q;
+      stream_we_q <= (return_valid_q && !dot_pair_q && !cmp_q) || cmp_emit_write || mm_emit_write;
       if (broadcast_grant) broadcast_pending_q <= 1'b0;
       if (broadcast_enqueue) broadcast_pending_q <= 1'b1;
       if (stream_launch) return_remaining_q <= lane_latency;
@@ -1324,6 +1573,23 @@ module vec_fp_exec #(
       endcase
       if (stream_launch) tag_tail_q <= tag_tail_q + 1'b1;
       if (stream_result) tag_head_q <= tag_head_q + 1'b1;
+      if (accept_instruction) begin
+        cmp_q <= incoming_cmp;
+        cmp_reserved_q <= 1'b0;
+        cmp_prod_done_q <= 1'b0;
+      end else if (cmp_emit_write) begin
+        cmp_q <= 1'b0;
+        cmp_reserved_q <= 1'b0;
+        cmp_prod_done_q <= 1'b0;
+      end else if (cmp_q) begin
+        if (stream_launch) cmp_reserved_q <= 1'b1;
+        if (final_stream) begin
+          if (cmp_reserved_q || stream_launch) cmp_prod_done_q <= 1'b1;
+          else cmp_q <= 1'b0;
+        end else if (state == ADDRESS && idx_done_q) begin
+          cmp_q <= 1'b0;
+        end
+      end
     end
     if (stream_launch) begin
       tags_q[tag_tail_q] <= beat_idx;
@@ -1334,6 +1600,7 @@ module vec_fp_exec #(
     end
     if (stream_result) begin
       return_byte_q <= tags_q[tag_head_q] << tag_dw_q[tag_head_q];
+      return_mask_idx_q <= tags_q[tag_head_q][MaskBits-1:0];
       return_context_q <= tag_context_q[tag_head_q];
       return_vd_q <= tag_vd_q[tag_head_q];
       return_dw_q <= tag_dw_q[tag_head_q];
@@ -1341,7 +1608,17 @@ module vec_fp_exec #(
       return_active_q <= tag_active_q[tag_head_q];
       return_flags_q <= beat_flags;
     end
-    if (return_valid_q) begin
+    if (cmp_emit_write) begin
+      stream_context_q <= context_q;
+      stream_waddr_q <= vd;
+      stream_wdata_q <= mask_accum_q;
+      stream_wbe_q <= mask_wbe_q;
+    end else if (mm_emit_write) begin
+      stream_context_q <= context_q;
+      stream_waddr_q <= vd;
+      stream_wdata_q <= VLEN'(mm_acc_q[0]);
+      stream_wbe_q <= (Bytes'(1) << (4'd1 << dw)) - Bytes'(1);
+    end else if (return_valid_q) begin
       stream_context_q <= return_context_q;
       stream_waddr_q <= return_vd_q + 5'(return_byte_q >> ByteBits);
       stream_wdata_q <= VLEN'(packed_result) << (8 * int'(return_byte_q[ByteBits-1:0]));
@@ -1512,7 +1789,6 @@ module vec_fp_exec #(
           write_q <= following_idx + 16'd1 == limit_q;
         end
         result_q <= reduce_op && !active_q ? acc_q : lane_result;
-        if (mask_dest && f6 == 6'h1c) result_q <= lane_result ^ 64'd1;
         if (reduce_op && active_q) acc_q <= lane_result;
         flags_q <= active_q ? lane_flags : 5'b0;
         // Include the final active element here too. FORMAT repeats its OR,
@@ -1522,12 +1798,7 @@ module vec_fp_exec #(
       FORMAT: begin
         serial_waddr_q <= vd + 5'(dbyte >> ByteBits);
         serial_wdata_q <= VLEN'(result_q) << (8 * int'(dbyte[ByteBits-1:0]));
-        serial_wbe_q   <= ((Bytes'(1) << (4'd1 << dw)) - Bytes'(1)) << int'(dbyte[ByteBits-1:0]);
-        if (mask_dest) begin
-          serial_waddr_q <= vd;
-          serial_wdata_q <= (regs_q[2] & ~(VLEN'(1) << idx_q)) | (VLEN'(result_q[0]) << idx_q);
-          serial_wbe_q   <= Bytes'(1) << (idx_q >> 3);
-        end
+        serial_wbe_q <= ((Bytes'(1) << (4'd1 << dw)) - Bytes'(1)) << int'(dbyte[ByteBits-1:0]);
         acc_flags_q <= acc_flags_q | flags_q;
       end
       STREAM:
@@ -1535,7 +1806,9 @@ module vec_fp_exec #(
         idx_q <= following_idx;
         if (group_end && step_registers && !final_stream) begin
           source_idx_q <= following_idx;
-          for (int r = 0; r < 3; r++) raddr_q[r] <= raddr_q[r] + 5'd1;
+          raddr_q[0]   <= raddr_q[0] + 5'd1;
+          if (!reduce_op) raddr_q[1] <= raddr_q[1] + 5'd1;
+          if (!mask_dest && !reduce_op) raddr_q[2] <= raddr_q[2] + 5'd1;
         end
         for (int l = 0; l < LANES; l++) begin
           stream_active_q[l] <= lane_active(following_idx + 16'(l), 16'd0);
@@ -1610,8 +1883,10 @@ module vec_fp_exec #(
     // Once the producer's operands are consumed and a prepared candidate is
     // eligible for fast admission, its snapshot and decode registers refresh
     // without waiting for admission. A normal admission replaces these values
-    // in PRE/SNAP; a prepared one uses them in EXTRACT.
-    if (state == IDLE && prepare_forward_q) begin
+    // in PRE/SNAP; a prepared one uses them in EXTRACT. Guard against active
+    // min/max collapse or compare drain in IDLE, which never fast-accept and
+    // still rely on the live instruction's decode registers.
+    if (state == IDLE && prepare_forward_q && !mm_active_q && !cmp_q) begin
       mask_q <= '1;
       source_idx_q <= '0;
       bf_q <= 1'b0;
@@ -1681,7 +1956,20 @@ module vec_fp_exec #(
       end
       if (o_idle)
         assert (tag_count_q == 0 && !return_valid_q && !stream_we_q && !broadcast_pending_q &&
-                !pair_q_valid);
+                !pair_q_valid && !cmp_q && !cmp_reserved_q && !cmp_prod_done_q &&
+                !redminmax_q && !mm_active_q && !mm_prod_done_q && mm_flt_q == 0);
+      if (cmp_q || redminmax_q) assert (!dot_pair_q && !roll_q && !bf_roll_q && !sum_q);
+      assert (!(cmp_q && redminmax_q));
+      if (cmp_q) begin
+        assert (!(cmp_emit_write && !cmp_reserved_q));
+        if (return_valid_q) assert (LANES == 1 || !return_mask_idx_q[0]);
+      end
+      if (mm_active_q) begin
+        assert (redminmax_q && !stream_launch && tag_count_q == 0 && !return_valid_q);
+        assert (mm_pop <= mm_cnt_q && (!mm_can_launch || mm_rem <= 2'd1));
+        assert (!(mm_keep && mm_push_s));
+        assert (!(mm_emit_write && (mm_r0_v || mm_r1_v || (|mm_l_launch))));
+      end
       if (stream_launch) assert (idx_q < limit_q && (|stream_active_q));
       if ($past(fast_accept && !i_rst)) begin
         assert (lane_kind_q == lane_kind && lane_op_q == lane_op && lane_rm_q == lane_rm);
@@ -1699,6 +1987,7 @@ module vec_fp_exec #(
         assert (dw == sew_q + 2'd1 && dw >= 2 && bw == sew_q && (aw == sew_q || aw == dw));
       if ($past(i_rst)) begin
         assert (!roll_q && !swapped_q && !force_addr_q && !context_busy && !o_we);
+        assert (!cmp_q && !cmp_reserved_q && !cmp_prod_done_q && !redminmax_q && !mm_active_q);
         assert (!addr_tag_q.valid && !rf_tag_q.valid && !data_tag_q.valid);
         assert (!o_flags_valid && !context_done && !stream_result);
       end

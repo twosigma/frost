@@ -1,0 +1,33 @@
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 26
+cover: mode cover
+cover: depth 28
+timeout 300
+
+[engines]
+bmc: smtbmc --nopresat boolector
+cover: smtbmc --nopresat boolector
+
+[script]
+read_slang --single-unit --top vec_fp_cmp_stream_formal -DSYNTHESIS -DFROST_VEC_FP_ROLLING=0 -DFROST_VEC_SUM_UNIT=0 -DFROST_DOT_FP_PAIR=0 riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_cmp_stream_formal.sv
+hierarchy -top vec_fp_cmp_stream_formal
+script free_undefined.ys
+prep -top vec_fp_cmp_stream_formal -flatten
+memory_map -keepdc
+opt -noff -keepdc
+select -assert-count 14 t:$check r:FLAVOR=assert %i
+select -assert-count 7 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+vec_fp_cmp_stream_formal.sv
+free_undefined.ys

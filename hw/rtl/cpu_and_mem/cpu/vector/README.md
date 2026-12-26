@@ -110,8 +110,15 @@ descriptor launches only once the issue queue is empty, so every older FP
 instruction then has an owner whose registers the load is checked against. With
 early loads a retired load may launch sooner, but it writes no register before
 every older instruction has issued and released the load's registers.
-FP16 sums and the minimum and maximum reductions keep the exclusive serial
-path.
+FP16 sums keep the exclusive serial path. FP compares (`vmfeq`..`vmfge`)
+stream two elements per cycle across both lanes into a snapshot of old `vd`
+and emit one final mask write when at least one element is active (and none
+when empty or fully masked). With two lanes, `vfredmin.vs` and `vfredmax.vs`
+stream two elements per cycle across both miscellaneous lanes using a
+three-entry partial-accumulator pool seeded with raw `vs1[0]`, collapse
+remaining partials, and emit one final write when `vstart < vl` (preserving raw
+`vs1[0]` with zero flags when all elements are masked, and emitting no write
+when `vl == 0`); both remain exclusive among FP contexts.
 
 The numeric build option `FROST_VEC_FP_ROLLING` defaults to `1` (set it to `0`
 to disable read-ahead within one instruction). The production engine also

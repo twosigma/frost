@@ -236,7 +236,7 @@ module vec_fp_roll_formal #(
         p_accept : assert (!valid || dut.state == 0);
         p_phase : assert (dut.pre_q == (dut.state == 1) && dut.snap_q == (dut.state == 3));
         p_size : assert (!dut.roll_q || dut.last_pair_q inside {1, 3, 7});
-        p_retry : assert (!dut.pre_q || !dut.force_addr_q);
+        p_retry : assert ((!dut.pre_q || !dut.force_addr_q) && !dut.redminmax_q);
       end
     end
   end

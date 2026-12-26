@@ -4998,9 +4998,10 @@ The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
 active elements only, and one flags pulse per instruction that raises a flag
 and none for one that raises none. They also check simultaneous two-lane
-launches, consecutive beats, one packed write per active beat, register-wide
-broadcasts without lane transactions, legal widening
-and narrowing aliases, sequential reductions, and reset with live elements
+launches, consecutive beats, one packed write per active beat for element-wise
+streams (and one final write when nonempty for streamed compares and min/max
+reductions), register-wide broadcasts without lane transactions, legal widening
+and narrowing aliases, sequential sum reductions, and reset with live elements
 followed by a new instruction, with both VRF read configurations. FP32/FP64
 ordered and unordered sums additionally check four/five clocks between dependent
 launches within each captured register group, including masked reductions.

@@ -2288,16 +2288,27 @@ A per-lane metadata calendar selects each fixed-latency result. The executor
 reserves strictly increasing return positions, preserving FIFO order across
 mixed units and formats while equal-latency streams keep one beat per cycle.
 When an equal-width FP stream finishes a register and its ports are free
-of operand preparation, the final beat advances all three data addresses
-for the next register read. Mixed widths use the general address stage.
+of operand preparation, the final beat advances `vs2`, `vs1` and `vd`
+addresses for general element-wise streams, `vs2` and `vs1` only for
+streamed mask comparisons (`vmfeq`..`vmfge`), and `vs2` only for
+two-lane `vfredmin.vs`/`vfredmax.vs` reductions. Mixed widths use the
+general address stage.
 
 Unmasked `vfmv.v.f` broadcasts copy a prepared register pattern per transfer;
 `vl` and `vstart` bound the byte enables. A tagged pending broadcast write waits
 behind packed arithmetic writes. The final formatting edge can admit an
-independent instruction while the old payload drains. Masked `vfmerge.vfm`,
-slides, mask comparisons and reductions retain sequential
-service. Reductions reuse each source snapshot and advance the source
-index at the edge that captures each non-final rounded accumulator.
+independent instruction while the old payload drains. FP mask comparisons
+stream two elements per cycle across both lanes, gather active bits into a
+snapshot of old `vd`, and emit one final write when at least one element is
+active (and no write when empty or fully masked). With two lanes, `vfredmin.vs`
+and `vfredmax.vs` stream two elements per cycle across both miscellaneous lanes
+into a three-entry partial pool seeded from raw `vs1[0]`, collapse remaining
+partials, and emit one final write when `vstart < vl` (preserving raw `vs1[0]`
+with zero flags when all elements are masked, and writing nothing for
+`vl == 0`). Masked `vfmerge.vfm`, slides, single-lane min/max reductions, and
+ordered/unordered sum reductions retain sequential service. Sequential sum
+reductions reuse each source snapshot and advance the source index at the edge
+that captures each non-final rounded accumulator.
 Ordered and unordered FP32/FP64
 sums and widening sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
 steps within each source snapshot launch every four/five clocks; widening

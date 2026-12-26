@@ -5756,6 +5756,12 @@ FORMAL_TARGETS = [
         local_tasks=("prove", "cover"),
     ),
     FormalTarget(
+        "vec_fp_cmp_stream.sby",
+        "Streamed two-lane FP compare mask-bit accumulation, swap, and active-only NV flags",
+        tasks=(),
+        local_tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
         "vec_pair_bf16.sby",
         "BF16 before and after an FP instruction that shares the read ports",
         tasks=(),

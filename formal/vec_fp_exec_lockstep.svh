@@ -55,9 +55,11 @@ function automatic logic ctx_conflicts(input logic [31:0] a_rw, input logic [31:
 endfunction
 
 // Active lane-control lockstep for both candidate lanes (u_lane and g_lane[1].u_lane).
+// Reuses the exact control/timing invariants verified in specialized_prove.
+wire lock_en = seen && !changed_mode;
 `define LANE_CTRL_LOCKSTEP(G_L, D_L, K_IDX) \
   always_comb \
-    if (seen) begin \
+    if (lock_en) begin \
       assert (G_L.o_valid == D_L.o_valid); \
       assert (G_L.o_valid == due[K_IDX][0]); \
       if (gold.state >= 4) \
@@ -130,7 +132,7 @@ endfunction
     wire half = live && kind == 0 && dw == 1; \
     wire fd = live && kind == 0 && dw >= 2; \
     always_comb \
-      if (seen && live) begin \
+      if (lock_en && live) begin \
         assert (misc || to_int || to_fp || cv || half || fd); \
         if (misc) assert (j < 2 && dw > 0); \
         if (to_int) assert (j < 6 && aw > 0 && aw + 1 >= dw && dw + 1 >= aw); \
@@ -145,7 +147,7 @@ endfunction
       wire [1:0] g_mf = j == 0 ? G_L.misc_fmt : G_L.u_misc.fmt; \
       wire [1:0] d_mf = j == 0 ? D_L.misc_fmt : D_L.u_misc.fmt; \
       always_comb \
-        if (seen) begin \
+        if (lock_en) begin \
           assert (g_mv == misc && d_mv == misc); \
           if (misc) assert (g_mf == dw && d_mf == dw); \
         end \
@@ -153,7 +155,7 @@ endfunction
     if (j < 7) begin : g_fd \
       localparam int A = 6 - j; \
       always_comb \
-        if (seen) begin \
+        if (lock_en) begin \
           assert (G_L.u_fd_fma.u_pipe.valid_q[A] == (fd || half)); \
           assert (D_L.u_fd_fma.u_pipe.valid_q[A] == (fd || half)); \
           if (fd || half) begin \
@@ -165,7 +167,7 @@ endfunction
     end else begin : g_wide \
       localparam int WIdx = 8 - j; \
       always_comb \
-        if (seen) begin \
+        if (lock_en) begin \
           assert (G_L.wide_valid_q[WIdx] == fd && D_L.wide_valid_q[WIdx] == fd); \
           if (fd) assert (G_L.wide_dw_q[WIdx] == dw && D_L.wide_dw_q[WIdx] == dw); \
         end \
@@ -173,7 +175,7 @@ endfunction
     if (j < 6) begin : g_f2i \
       if (j == 0) begin : g_out \
         always_comb \
-          if (seen) begin \
+          if (lock_en) begin \
             assert (G_L.f2i_v == to_int && D_L.f2i_v == to_int); \
             if (to_int) \
               assert (G_L.f2i_fmt == aw && G_L.f2i_iw == dw && \
@@ -182,7 +184,7 @@ endfunction
       end else begin : g_mid \
         localparam int A = 5 - j; \
         always_comb \
-          if (seen) begin \
+          if (lock_en) begin \
             assert (G_L.u_f2i.valid_q[A] == to_int && D_L.u_f2i.valid_q[A] == to_int); \
             if (to_int) \
               assert (G_L.u_f2i.fmt_q[A] == aw && G_L.u_f2i.iw_q[A] == dw && \
@@ -193,7 +195,7 @@ endfunction
     if (j < 8) begin : g_i2f \
       if (j == 0) begin : g_out \
         always_comb \
-          if (seen) begin \
+          if (lock_en) begin \
             assert (G_L.i2f_v == to_fp && D_L.i2f_v == to_fp); \
             if (to_fp) \
               assert (G_L.i2f_fmt == dw && G_L.i2f_iw == aw && \
@@ -202,7 +204,7 @@ endfunction
       end else begin : g_mid \
         localparam int A = 7 - j; \
         always_comb \
-          if (seen) begin \
+          if (lock_en) begin \
             assert (G_L.u_i2f.valid_q[A] == to_fp && D_L.u_i2f.valid_q[A] == to_fp); \
             if (to_fp) \
               assert (G_L.u_i2f.fmt_q[A] == dw && G_L.u_i2f.iw_q[A] == aw && \
@@ -212,7 +214,7 @@ endfunction
     end \
     for (genvar s = 2; s <= 3; s++) begin : g_narrow \
       always_comb \
-        if (seen && cv && aw == s && dw == s - 1) begin \
+        if (lock_en && cv && aw == s && dw == s - 1) begin \
           assert (G_L.g_source[s].g_dest[s-1].g_f2f.u_convert.v[8-j]); \
           assert (D_L.g_source[s].g_dest[s-1].g_f2f.u_convert.v[8-j]); \
         end \
@@ -233,6 +235,16 @@ end
 
 // Executor-level lockstep, ordered-sum pin/valid lockstep, and tag-to-lane alignment.
 wire [4:0] gst = gold.state;
+wire gold_sched_changed = (gold.insn_q[31:26] >= 6'h18 && gold.insn_q[31:26] <= 6'h1f) ||
+    (gold.insn_q[14:12] == 3'd1 && (gold.insn_q[31:26] == 6'h05 || gold.insn_q[31:26] == 6'h07));
+wire [4:0] dst = dut.state;
+wire d_ctx = dut.context_q;
+wire [5:0] d_f6 = dut.insn_q[31:26];
+wire d_fp_ok = dut.insn_q[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(dut.insn_q);
+wire d_is_cmp = d_fp_ok && d_f6 >= 6'h18 && d_f6 <= 6'h1f;
+wire d_is_mm = d_fp_ok && dut.insn_q[14:12] == 3'd1 && (d_f6 == 6'h05 || d_f6 == 6'h07);
+wire [3:0] mm_due_pop = 4'(due[0][0]) + 4'(due[0][1]) + 4'(due[0][2]) + 4'(due[0][3]) +
+    4'(due[1][0]) + 4'(due[1][1]) + 4'(due[1][2]) + 4'(due[1][3]);
 wire [65:0] beat_union = due[0] | due[1];
 wire [1:0] iter_busy = exclusive | iter_out | iter_ret;
 wire serial_wait = gst == 11 && !gold.ordered_sum_q && !gold.stream_q;
@@ -270,7 +282,7 @@ always_comb begin
   has0 = 1'b0;
   has1 = 1'b0;
   h = 1'b0;
-  if (seen) begin
+  if (lock_en) begin
     // State bounds and always-live control registers.
     assert (gst <= 17 && gst != 16);
     if (!REG_DATA) assert (gst != 2 && gst != 6);
@@ -282,6 +294,9 @@ always_comb begin
     // reset, so every register boundary takes the original address stages.
     assert (!gold.roll_q && !gold.force_addr_q && !gold.swapped_q &&
             !dut.roll_q && !dut.force_addr_q && !dut.swapped_q);
+    assert (!dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
+            !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q &&
+            dut.mm_flt_q == 4'd0);
     if (!gold.o_idle) assert (gold.o_raddr == dut.o_raddr);
     if (gold.o_idle)
       assert (gold.o_ready && !gold.o_we && !gold.o_flags_valid &&
@@ -472,7 +487,7 @@ always_comb begin
           {2'b0, act_narrow || gold.insn_q[31:26] == 6'h34 || gold.insn_q[31:26] == 6'h36};
       assert (gold.u_contexts.valid_q[gold.context_q]);
       assert (!gold.u_contexts.finished_q[gold.context_q]);
-      assert (active_fp_ok);
+      assert (active_fp_ok && !gold_sched_changed);
       assert (!(gold.insn_q[14:12] == 3'd1 && gold.insn_q[31:26] == 6'h13 &&
                 (gold.insn_q[19:15] == 5'd4 || gold.insn_q[19:15] == 5'd5)));
       assert (act_ae <= 3'd3 && act_de <= 3'd3);
@@ -765,6 +780,126 @@ always_comb begin
     if (gst == 15) begin
       assert (gold.lane_ready_q == gold.lane_readies);
       assert (dut.lane_ready_q == dut.lane_readies);
+    end
+  end else if (seen && changed_mode) begin
+    // Changed-schedule inductive caller contract: streamed two-lane FP
+    // compares (vmfeq..vmfge) and pipelined two-lane vfredmin.vs/vfredmax.vs.
+    assert (dst <= 5'd15 && !(dst inside {5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14}));
+    if (!REG_DATA) assert (dst != 5'd2 && dst != 5'd6);
+    assert (dut.tag_count_q <= 6'd32 && dut.tag_tail_q == 5'(dut.tag_head_q + dut.tag_count_q));
+    assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q &&
+            !dut.broadcast_pending_q && !dut.serial_we_q &&
+            !dut.ordered_more_q && !dut.feedback_q && !dut.feedback_active_q &&
+            dut.prefetch_age_q == 2'd0 &&
+            dut.u_ordered_sum.widen_valid_q == 0 &&
+            dut.u_ordered_sum.g_format[2].u_add.valid_q == 0 &&
+            dut.u_ordered_sum.g_format[3].u_add.valid_q == 0 &&
+            dut.u_forward.valid_q[0] == 0 && dut.u_forward.valid_q[1] == 0);
+    assert (dut.u_contexts.valid_q != 2'b11);
+    if (dut.u_contexts.valid_q == 2'b00) assert (dut.u_contexts.head_q == dut.u_contexts.tail_q);
+    if (dut.u_contexts.valid_q == 2'b01) assert (!dut.u_contexts.head_q && dut.u_contexts.tail_q);
+    if (dut.u_contexts.valid_q == 2'b10) assert (dut.u_contexts.head_q && !dut.u_contexts.tail_q);
+    for (int k = 0; k < 2; k++) begin
+      if (dut.u_contexts.valid_q[k]) begin
+        assert (!dut.u_contexts.overlap_q[k] && !dut.forwardable_q[k] && !dut.prepare_match_q[k]);
+      end
+    end
+    if (|dut.u_contexts.valid_q) begin
+      assert (dut.u_contexts.valid_q == (2'b01 << d_ctx));
+      assert (dut.u_contexts.finished_q[d_ctx] == (dst == 5'd0));
+    end
+    if (dut.o_idle)
+      assert (dut.o_ready && !dut.o_we && !dut.o_flags_valid &&
+              dut.o_wr_mask == 32'd0 && dut.o_rw_mask == 32'd0);
+    if (dut.o_we) assert (dut.stream_we_q && dut.o_waddr == dut.vd);
+
+    if (dst != 5'd0) begin
+      assert (dut.u_contexts.valid_q == (2'b01 << d_ctx));
+      assert (d_is_cmp || d_is_mm);
+      assert (dut.cmp_q == d_is_cmp && dut.redminmax_q == d_is_mm);
+      assert (dut.stream_q && !dut.broadcast_q && !dut.stream_we_q && dut.sew_q >= 2'd1 &&
+              dut.forward_sources_q == 3'd0);
+      assert (dut.idx_done_q == (dut.idx_q >= dut.limit_q));
+      if (d_is_mm && dst inside {5'd1, 5'd2, 5'd3}) assert (dut.idx_q == 16'd0);
+      if (dst inside {5'd1, 5'd2, 5'd3})
+        assert (dut.limit_q == dut.vl_q &&
+                dut.first_snapshot_q == (dut.idx_q == 16'd0 && dut.vl_q != 16'd0));
+      if (dst != 5'd1) begin
+        assert (dut.reduce_op == d_is_mm && dut.mask_dest == d_is_cmp &&
+                !dut.ordered_sum_q && !dut.conversion && !dut.scalar_move &&
+                !dut.merge_op && !dut.slide_op &&
+                dut.scalar_form == dut.scalar_form_d &&
+                dut.aw == dut.sew_q && dut.bw == dut.sew_q && dut.dw == dut.sew_q &&
+                dut.group_width == dut.sew_q);
+      end
+      if (dst >= 5'd4) begin
+        assert (dut.lane_kind_q == 3'd1 && dut.lane_op_q == dut.lane_op &&
+                dut.swap_ab_q == dut.swap_ab && !dut.dest_a_q &&
+                dut.lane_latency == 5'd4 && dut.lane_readies == 2'b11 &&
+                dut.lane_readies_next == 2'b11 && dut.lane_ready_q == 2'b11);
+      end
+      if (dst == 5'd15) assert (dut.order_ok_q);
+    end
+
+    if (dut.cmp_q) begin
+      assert (!dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q &&
+              dut.mm_flt_q == 4'd0 && !dut.stream_we_q && d_is_cmp);
+      assert (dut.u_contexts.valid_q == (2'b01 << d_ctx));
+      assert (dut.u_contexts.pending_q[d_ctx] == 6'(dut.cmp_reserved_q));
+      assert (dut.cmp_prod_done_q == (dst == 5'd0));
+      if (dst == 5'd0) assert (dut.cmp_reserved_q);
+      if (dst inside {5'd1, 5'd2, 5'd3} || (dst == 5'd4 && dut.idx_done_q))
+        assert (!dut.cmp_reserved_q);
+      if (!dut.cmp_reserved_q)
+        assert (dut.tag_count_q == 6'd0 && !dut.return_valid_q &&
+                dut.return_remaining_q == 5'd0 && beat_union == 66'd0);
+      assert (dut.return_remaining_q == max_plus[4:0]);
+      if (dut.return_valid_q) assert (dut.return_context_q == d_ctx);
+      rank = 6'd0;
+      for (int b = 0; b < 4; b++) begin
+        if (beat_union[b]) begin
+          assert (dut.tag_active_q[5'(dut.tag_head_q+rank)] == {due[1][b], due[0][b]});
+          assert (dut.tag_context_q[5'(dut.tag_head_q+rank)] == d_ctx);
+          rank = rank + 6'd1;
+        end
+      end
+      assert (dut.tag_count_q == rank);
+    end else if (dut.redminmax_q) begin
+      assert (!dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
+              !dut.stream_we_q && d_is_mm &&
+              dut.tag_count_q == 6'd0 && !dut.return_valid_q &&
+              dut.return_remaining_q == 5'd0);
+      assert (dut.u_contexts.valid_q == (2'b01 << d_ctx));
+      assert (dut.u_contexts.pending_q[d_ctx] == 6'(dut.mm_active_q));
+      assert (dut.mm_prod_done_q == (dst == 5'd0));
+      if (dut.mm_active_q) begin
+        assert (!(dst inside {5'd1, 5'd2, 5'd3, 5'd4}));
+        assert (dut.dw >= 2'd1 && dut.lane_kind_q == 3'd1 && dut.lane_op_q == dut.lane_op &&
+                dut.lane_latency == 5'd4 && dut.lane_readies == 2'b11 &&
+                dut.lane_readies_next == 2'b11 && dut.lane_ready_q == 2'b11);
+        assert (dut.mm_cnt_q <= 2'd3 && dut.mm_rem <= 2'd1 &&
+                dut.mm_flt_q == mm_due_pop &&
+                (dut.mm_cnt_q != 2'd0 || dut.mm_flt_q != 4'd0));
+      end else begin
+        assert (dst inside {5'd1, 5'd2, 5'd3, 5'd4});
+        if (dst == 5'd4) assert (dut.idx_done_q);
+        assert (!dut.mm_prod_done_q && dut.mm_cnt_q == 2'd0 &&
+                dut.mm_flt_q == 4'd0 && beat_union == 66'd0);
+      end
+    end else begin
+      assert (dst == 5'd0 && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
+              !dut.mm_active_q && !dut.mm_prod_done_q && dut.mm_flt_q == 4'd0 &&
+              dut.tag_count_q == 6'd0 && !dut.return_valid_q &&
+              dut.return_remaining_q == 5'd0 && beat_union == 66'd0);
+      if (dut.stream_we_q) begin
+        assert (dut.u_contexts.valid_q == (2'b01 << d_ctx) &&
+                dut.stream_context_q == d_ctx &&
+                dut.stream_waddr_q == dut.vd &&
+                dut.u_contexts.pending_q[d_ctx] == 6'd1 &&
+                dut.u_contexts.finished_q[d_ctx]);
+      end else begin
+        assert (dut.u_contexts.valid_q == 2'b00);
+      end
     end
   end
 end
