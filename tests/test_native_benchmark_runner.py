@@ -1036,8 +1036,9 @@ def test_ci_sim_plan_native_batching_and_zero_rollback(
     local_on = sum(
         len(sel["local"]) for rows in consumers_on.values() for sel in rows.values()
     )
-    assert shared_on == 63
-    assert local_on == 582
+    # X3 adds one shared hardware sweep and one local unit build.
+    assert shared_on == 64
+    assert local_on == 583
 
     # All 15 Vector strings shards share one 3-model vector native artifact;
     # CSR ordering DDR uses one 4-thread vector native artifact while BRAM stays cocotb;
@@ -1109,14 +1110,14 @@ def test_ci_sim_plan_native_batching_and_zero_rollback(
         True, ci_sim_plan.push_vectors(), event="push"
     )
     assert len(matrix_off) == 15
-    assert sum(len(b["models"]) for b in matrix_off) == 58
+    assert sum(len(b["models"]) for b in matrix_off) == 59
     assert (
         sum(
             len(sel["local"])
             for rows in consumers_off.values()
             for sel in rows.values()
         )
-        == 585
+        == 586
     )
     assert not any("native" in m for bundle in matrix_off for m in bundle["models"])
     assert not any(

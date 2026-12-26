@@ -338,6 +338,7 @@ X3_VM_ARGS = (
     "-GVECTOR_ADVERTISE=1",
     "-GMISALIGNED_HW=1",
     "-GENABLE_CACHED_TIER=1",
+    "-GL1I_CACHE_BYTES=65536",
     "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
     "-GDDR_MODEL_BYTES=1073741824",
     "-DFROST_WIDE_DDR_TEST",
@@ -1573,6 +1574,39 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("-GL1I_CACHE_BYTES=32768",),
         extra_env=(
             ("L1I_TEST_BYTES", "32768"),
+            ("SIM_FAST_MAINT", "0"),
+            ("COCOTB_MAX_CYCLES", "4000000"),
+        ),
+    ),
+    # Exercise the X3's 512-set hardware reset sweep before the first
+    # cached fetch in each program. All three share one Verilator build.
+    "smc_fencei_test_l1i64": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="smc_fencei_test",
+        nic_mac_clocks=False,
+        description="Self-modifying DDR code across fence.i with the X3's 64 KiB L1I",
+        verilator_extra_args=("-GL1I_CACHE_BYTES=65536",),
+        extra_env=(("SIM_FAST_MAINT", "0"), ("COCOTB_MAX_CYCLES", "10000000")),
+    ),
+    "ifread_test_l1i64": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_ifread_program",
+        hdl_toplevel_module="frost",
+        app_name="ifread_test",
+        nic_mac_clocks=False,
+        description="Instruction reader protocol with the X3's 64 KiB L1I",
+        verilator_extra_args=("-GL1I_CACHE_BYTES=65536",),
+        extra_env=(("SIM_FAST_MAINT", "0"),),
+    ),
+    "l1i_set_test_l1i64_hw_sweep": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="l1i_set_test",
+        nic_mac_clocks=False,
+        description="X3 hardware reset sweep, 512 L1I sets and Sv39 PA[13:12] aliases",
+        verilator_extra_args=("-GL1I_CACHE_BYTES=65536",),
+        extra_env=(
+            ("L1I_TEST_BYTES", "65536"),
             ("SIM_FAST_MAINT", "0"),
             ("COCOTB_MAX_CYCLES", "4000000"),
         ),
@@ -6713,6 +6747,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "--assert",
             "-GENABLE_COHERENCE=1",
             "-GENABLE_CACHED_TIER=1",
+            "-GL1I_CACHE_BYTES=65536",
             "-GMISALIGNED_HW=1",
             "-GVECTOR=1",
             "-GVLEN=256",
@@ -6735,6 +6770,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "--assert",
             "-GENABLE_COHERENCE=1",
             "-GENABLE_CACHED_TIER=1",
+            "-GL1I_CACHE_BYTES=65536",
             "-GMISALIGNED_HW=1",
             "-GVECTOR=1",
             "-GVLEN=256",
@@ -6757,6 +6793,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "--assert",
             "-GENABLE_COHERENCE=1",
             "-GENABLE_CACHED_TIER=1",
+            "-GL1I_CACHE_BYTES=65536",
             "-GMISALIGNED_HW=1",
             "-GVECTOR=1",
             "-GVLEN=256",
@@ -6800,6 +6837,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "--assert",
             "-GENABLE_COHERENCE=1",
             "-GENABLE_CACHED_TIER=1",
+            "-GL1I_CACHE_BYTES=65536",
             "-GMISALIGNED_HW=1",
             "-GVECTOR=1",
             "-GVLEN=256",
@@ -6991,6 +7029,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "--assert",
             "-GENABLE_COHERENCE=1",
             "-GENABLE_CACHED_TIER=1",
+            "-GL1I_CACHE_BYTES=65536",
             "-GCACHE_NORMAL_MEMORY=1",
             "-GL2_PREFETCH=1",
             "-GL2_LINE_BYTES=64",
@@ -8024,6 +8063,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="L1/L2/DDR data integrity and hardware sweep with a 32 KiB L1I",
         verilator_extra_args=("-GL1I_CACHE_BYTES=32768",),
     ),
+    "frost_cache_l1i64": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_frost_cache",
+        hdl_toplevel_module="frost_cache_test_harness",
+        description="L1/L2/DDR data integrity and hardware sweep with a 64 KiB L1I",
+        verilator_extra_args=("-GL1I_CACHE_BYTES=65536",),
+    ),
     # Same suites with the memory model completing transactions of different
     # ids out of issue order, which the tagged fabric must tolerate.
     "frost_cache_reorder": CocotbRunConfig(
@@ -8494,6 +8539,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=(
             "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
             "-GUSE_BEHAVIORAL_DDR=0",
+            "-GL1I_CACHE_BYTES=65536",
         ),
         extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "30"),),
     ),
@@ -11345,7 +11391,7 @@ for _legacy in (
         include_in_pytest=False,
     )
 
-# Exercise both supported instruction-cache geometries without instruction injection.
+# Check the default and VCU118 instruction caches without instruction injection.
 TEST_REGISTRY["rvfi_memory_l1i32"] = replace(
     TEST_REGISTRY["rvfi_memory"],
     description="RVFI CLINT aliases and cached fetch with a 32 KiB four-way L1I",
@@ -11946,6 +11992,7 @@ UNIT_TESTS_IN_JOB_I = frozenset(
         "frost_cache_dma_equal_lines",
         "frost_cache_equal_lines",
         "frost_cache_l1i32",
+        "frost_cache_l1i64",
         "frost_cache_l2_lines_16x4",
         "imsic_limits",
         "nic_rx_fifo_limit",

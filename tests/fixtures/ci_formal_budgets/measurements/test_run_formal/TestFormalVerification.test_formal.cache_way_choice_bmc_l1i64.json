@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_way_choice_bmc_l1i64]": {
+    "seconds": 134.08,
+    "source": "local-l1i64",
+    "memory_peak_bytes": 3260694528,
+    "memory_source": "local-l1i64"
+  }
+}

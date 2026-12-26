@@ -46,7 +46,7 @@
     a direct-mapped 512-entry L0 cache with eight-byte granules and receives
     store forwarding. Matching I, D and V badges connect the CPU to the system
     view below. Cached instruction fetch uses a 64-line direct-mapped fetch
-    store and a 16 KiB BRAM L1I with two miss slots. Cached data uses a 128 KiB
+    store and a 64 KiB BRAM L1I with two miss slots. Cached data uses a 128 KiB
     MSI L1D with eight read slots, eight request endpoints
     (seven available for ordinary load misses, four supporting stream prefetch),
     eight ordered store records and a Zicbom CMO requester. A read-hit pipeline
@@ -430,7 +430,7 @@
     <rect x="64" y="1498" width="244" height="100" rx="12" class="memory"/>
     <text x="186" y="1530" class="heading">Fetch buf. → L1I</text>
     <text x="186" y="1557" class="small">64 direct-mapped lines</text>
-    <text x="186" y="1582" class="xs">16 KiB · 4-way · 2 miss slots</text>
+    <text x="186" y="1582" class="xs">64 KiB · 4-way · 2 miss slots</text>
     <rect x="340" y="1498" width="244" height="100" rx="12" class="memory"/>
     <text x="462" y="1530" class="heading">L2 TLB → Sv39 PTW</text>
     <text x="462" y="1557" class="xs">2,048 entries (4-way) + 32 SP</text>

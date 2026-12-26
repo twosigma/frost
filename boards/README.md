@@ -1,7 +1,7 @@
 # FPGA Board Support
 
 The supported boards are Alveo X3522PV (X3) and VCU118. Both have 256 KiB
-BRAM and 128 KiB L1D. X3 has a 16 KiB L1I and a 2 MiB URAM L2 and exposes
+BRAM and 128 KiB L1D. X3 has a 64 KiB L1I and a 2 MiB URAM L2 and exposes
 1 GiB of DDR4; VCU118 has a 32 KiB L1I and a 4 MiB URAM L2 and exposes 2 GiB
 of DDR4. Both L2s are
 four-way with 64-byte lines. X3 has 10GBASE-R Ethernet; VCU118 has a 1 Gb/s
@@ -11,6 +11,12 @@ DDR in hardware by default (`MISALIGNED_HW`). VCU118 also has SPI flash boot
 into OpenSBI and U-Boot. See the
 [FPGA guide](../fpga/README.md) for X3 usage
 and the [VCU118 guide](vcu118/README.md) for its board integration and usage.
+
+The X3 instruction cache has four ways, 512 sets and 32-byte lines.
+It selects the set with bits 13 through 5 of the translated address, so
+two virtual addresses for one physical line use the same set. The deeper
+banks fit in the same block RAMs as the 16 KiB default. The loader sets
+`L1I_TEST_BYTES=65536` for X3 unless the environment overrides it.
 
 The X3 has eight L1D read slots and eight L1D request endpoints, so up to
 seven load misses and one store or LR acquisition are in flight to the L2 at
@@ -269,7 +275,8 @@ To support another Xilinx FPGA board:
    port to it, and pass `ENABLE_CACHED_TIER=1` and `USE_BEHAVIORAL_DDR=0`.
    Hold the CPU in reset until DDR calibration (`mem_ok`) and, if the memory
    has ECC, until the region has been written. The cached tier includes a
-   configurable UltraRAM L2 (`L2_CACHE_BYTES`, 2 MiB by default), so the FPGA
+   configurable instruction cache (`L1I_CACHE_BYTES`, 16 KiB by default)
+   and a configurable UltraRAM L2 (`L2_CACHE_BYTES`, 2 MiB by default), so the FPGA
    needs enough UltraRAM for its selected capacity. A BRAM-only board
    leaves the cached tier off and needs no DDR block design.
 5. Write a constraint file with the board's pin assignments, including the

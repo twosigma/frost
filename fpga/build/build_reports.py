@@ -23,7 +23,7 @@ import re
 from typing import Any, TypedDict
 
 X3_NETLIST_CONFIG_NAME = "netlist_config.json"
-X3_NETLIST_SCHEMA = "x3_netlist_config_v6"
+X3_NETLIST_SCHEMA = "x3_netlist_config_v7"
 X3_BASE_CLOCK = 322265625
 GTY_RX_EQ_ENV = "FROST_GTY_RX_EQ"
 GTY_RX_EQ_DEFAULT = "LPM"

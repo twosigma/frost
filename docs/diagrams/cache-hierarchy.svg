@@ -7,7 +7,7 @@
     a read-hit pipeline, eight CPU read slots, eight ordered combining store
     records, eight request endpoints (four supporting stream prefetch), cbo.zero
     and Zicbom CMO support, a 64-line direct-mapped fetch_provider feeding
-    the 16 KiB four-way read-only L1I with two miss slots and one-cycle flash
+    the 64 KiB four-way read-only L1I with two miss slots and one-cycle flash
     invalidation, a shared 2,048-entry four-way L2 TLB with a 32-entry superpage
     side array and Sv39 pointer-walk-cache PTW over two ReadOncePTW bridge
     slots, and an eight-ID coherent hart line client shared by the vector
@@ -149,7 +149,7 @@
     <rect x="334" y="210" width="258" height="154" rx="12" class="memory"/>
     <text x="463" y="238" class="heading">Fetch buf. → L1I</text>
     <text x="463" y="263" class="xs">Fetch: 64 direct-mapped lines</text>
-    <text x="463" y="284" class="xs">L1I: 16 KiB · 4-way BRAM</text>
+    <text x="463" y="284" class="xs">L1I: 64 KiB · 4-way BRAM</text>
     <text x="463" y="305" class="xs">Read-only · 2 miss slots</text>
     <text x="463" y="326" class="xs">1-cycle flash invalidate</text>
     <text x="463" y="348" class="xs accent-mint">2 bridge slots · ReadOnceIF</text>

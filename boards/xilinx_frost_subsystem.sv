@@ -29,7 +29,7 @@ module xilinx_frost_subsystem #(
     // 0 = it ends at the o_ddr_axi_*/i_ddr_axi_* ports below, wired to the
     // board's DDR controller subsystem (hardware board tops drive 0).
     parameter int unsigned USE_BEHAVIORAL_DDR = 1,
-    // L1 instruction-cache bytes; defaults to the X3 configuration.
+    // L1 instruction-cache bytes. Each board top selects its capacity.
     parameter int unsigned L1I_CACHE_BYTES = 16 * 1024,
     // Number of 32-byte Normal-memory instruction-cache lines.
     parameter int unsigned NORMAL_FETCH_LINES = 256,

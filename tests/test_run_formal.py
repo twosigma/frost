@@ -3492,7 +3492,7 @@ FORMAL_TARGETS = [
         "A completing allocation avoids the owned-way mask, the factored completion "
         "matches its reference, a touched way is not the next victim, and the "
         "restricted victim walk keeps the pseudo-LRU way when it is unowned",
-        tasks=("bmc", "bmc_ways1", "bmc_delayed"),
+        tasks=("bmc", "bmc_l1i64", "bmc_ways1", "bmc_delayed"),
     ),
     FormalTarget(
         "cache_flash_valid.sby",
@@ -3502,9 +3502,11 @@ FORMAL_TARGETS = [
             "bmc_fast",
             "bmc_fast_ways1",
             "bmc_hw",
+            "bmc_hw_l1i64",
             "cover_fast",
             "cover_fast_ways1",
             "cover_hw",
+            "cover_hw_l1i64",
         ),
     ),
     FormalTarget(
@@ -9499,6 +9501,7 @@ SBY_TASKS = [
     ("prove_narrow_oh", "Unbounded narrow-link memory equivalence with one-hot reads"),
     ("bmc_mshr8", "Bounded check with eight miss-status slots"),
     ("bmc_ways1", "Bounded check of a direct-mapped cache"),
+    ("bmc_l1i64", "Four-way choice with 512 sets and 18-bit tags"),
     ("bmc_delayed", "Bounded check with delayed (UltraRAM) tags"),
     ("bmc_fast", "Bounded check with the simulation bulk clear"),
     (
@@ -9506,9 +9509,11 @@ SBY_TASKS = [
         "Bounded check of a direct-mapped cache with the simulation bulk clear",
     ),
     ("bmc_hw", "Bounded check of the hardware maintenance path"),
+    ("bmc_hw_l1i64", "Hardware flash invalidation with four ways and 18-bit tags"),
     ("cover_fast", "Reachability covers with the simulation bulk clear"),
     ("cover_fast_ways1", "Watched-line covers for the direct-mapped flash cache"),
     ("cover_hw", "Watched-line covers for the hardware flash-invalidate path"),
+    ("cover_hw_l1i64", "Watched-line covers with four ways and 18-bit tags"),
     ("bmc_free_bin", "Bounded shared-link memory equivalence with free binary reads"),
     ("bmc_free_oh", "Bounded shared-link memory equivalence with free one-hot reads"),
     (
@@ -15055,7 +15060,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "cache_flash_valid": (
         "runs memory_map and opt without -keepdc after the opening",
         {
-            "bmc_fast bmc_fast_ways1 bmc_hw cover_fast cover_fast_ways1 cover_hw": [
+            "bmc_fast bmc_fast_ways1 bmc_hw bmc_hw_l1i64 cover_fast cover_fast_ways1 cover_hw cover_hw_l1i64": [
                 "memory_map",
                 "opt",
             ],
@@ -15070,7 +15075,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "cache_way_choice": (
         "not converted: memory_map and opt without -keepdc; no setundef",
         {
-            "bmc bmc_ways1 bmc_delayed": ["memory_map", "opt"],
+            "bmc bmc_l1i64 bmc_ways1 bmc_delayed": ["memory_map", "opt"],
         },
     ),
     "cached_tier_adapter_twin": (

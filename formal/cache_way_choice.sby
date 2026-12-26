@@ -1,5 +1,8 @@
+# Match the X3's 512 sets and 18-bit tags with 8-byte lines and 30-bit
+# addresses. All six tag groups are full, so valid qualifies the final AND.
 [tasks]
 bmc
+bmc_l1i64
 bmc_ways1
 bmc_delayed
 
@@ -14,6 +17,7 @@ smtbmc boolector
 read -sv cache_perf_pkg.sv sdp_block_ram.sv sdp_ram_byte_en.sv sdp_packed_tag_uram.sv
 read -formal -D SYNTHESIS -D CACHE_WAY_PROOF -sv frost_cache.sv
 bmc: chparam -set CACHE_SIZE_BYTES 256 -set LINE_BYTES 8 -set WAYS 4 -set NUM_PROBE 2 frost_cache
+bmc_l1i64: chparam -set ADDR_WIDTH 30 -set CACHE_SIZE_BYTES 16384 -set LINE_BYTES 8 -set WAYS 4 -set FLASH_INVALIDATE 1 frost_cache
 bmc_ways1: chparam -set CACHE_SIZE_BYTES 256 -set LINE_BYTES 8 -set WAYS 1 -set NUM_PROBE 2 frost_cache
 bmc_delayed: chparam -set CACHE_SIZE_BYTES 256 -set LINE_BYTES 8 -set WAYS 4 -set TAG_MEMORY_PRIMITIVE "ultra" -set TAG_READ_LATENCY 3 -set DATA_MEMORY_PRIMITIVE "ultra" -set DATA_READ_LATENCY 6 -set DATA_WRITE_LATENCY 2 frost_cache
 hierarchy -top frost_cache
@@ -24,6 +28,7 @@ opt
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
 bmc: select -assert-count 6 t:$check r:FLAVOR=assert %i
+bmc_l1i64: select -assert-count 6 t:$check r:FLAVOR=assert %i
 bmc_ways1: select -assert-count 3 t:$check r:FLAVOR=assert %i
 bmc_delayed: select -assert-count 6 t:$check r:FLAVOR=assert %i
 

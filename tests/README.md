@@ -285,8 +285,8 @@ Ssu64xl and Sscounterenw. The translation cases cover Ssccptr, Svade,
 Sstvala and Svinval ordering, using cached DDR page tables in both tiers.
 
 The measured privilege and translation matrix covers the first two programs.
-The manual `x3-vm-ddr` shard runs two additional X3 tests with a 1 GiB
-DDR model. Both select DDR automatically. Run them separately with
+The manual `x3-vm-ddr` shard runs two additional X3 tests with a 64 KiB
+L1I and a 1 GiB DDR model. Both select DDR automatically. Run them separately with
 `./scripts/frost.py cocotb vm_retry_test` and
 `./scripts/frost.py cocotb rv64ssvnapot_ddr`. A UART completion marker
 triggers an independent [low RAM signature check](../verif/cocotb_tests/vm_signature.py).
@@ -450,6 +450,8 @@ S traps and 52 final M entries. The split LW at B+29 uses the same high-bit
 word as the aligned control. The checker verifies all 64 result bits,
 all 18 selected AMO words, bounded LR/SC success, cache controls, both
 DMA transfers at the SoC edge and both RX executions through one alias.
+The `cpu_top` companions `rva23_cached_memory`, `rva23_parcel_edges`,
+`rva23_atomic_edges` and `rva23_walk_edges` select the X3's 64 KiB L1I.
 The separate `rva23_cached_memory` selection requires seven passing DDR
 cases, including both byte-interference checks. Those cases supply
 external cache, DMA, refill and reservation observations.
@@ -1002,7 +1004,8 @@ while the import omits initial state and image-loading work.
 The X3 and opt-in VCU118 `frost` views both enable the vector unit
 (`VECTOR=1`, `VLEN=256`) and advertise `misa.V` (`VECTOR_ADVERTISE=1`).
 Both use Xilinx primitives, the external DDR port, BSCAN debug, and hardware
-support for misaligned accesses. The VCU118 view adds a 32 KiB L1I, a 4 MiB
+support for misaligned accesses. The X3 view selects a 64 KiB L1I.
+The VCU118 view selects a 32 KiB L1I, a 4 MiB
 L2, a 2 GiB DDR aperture, and 1 Gb/s Ethernet. Simulation cases cover VLEN
 128, 256, and 512. All these cases elaborate the vector engine with the same
 declaration rules as the default tops. They check FROST's RTL without
@@ -1131,7 +1134,7 @@ show a drain in progress from the cycle the vector unit commits to the store
 until its descriptor is admitted, and the drain must finish before that commit.
 
 `./scripts/frost.py cocotb x3_wave1_combo` runs three cases at VLEN 256
-with coherent cached memory and 64-byte L2 lines. The first checks the
+with a 64 KiB L1I, coherent cached memory and 64-byte L2 lines. The first checks the
 data in every vector lane across a page boundary, then exercises prefetch
 aging and rearming. The second streams up to the last DDR line and checks
 accepted AXI reads and responses. The third checks that coherent DMA,
@@ -2598,6 +2601,17 @@ Applications run from low BRAM by default. To run them from cached DDR:
 ```bash
 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world
 ```
+
+The `32 and 64 KiB L1I` job runs in both tiers. The `ifread_test` and
+`smc_fencei_test` variants use `_l1i32` for VCU118 and `_l1i64` for X3.
+The X3 cases use the hardware reset sweep. Run
+`./scripts/frost.py cocotb l1i_set_test_l1i64_hw_sweep` to check all 512
+sets, a 48 KiB warm footprint, a five-line conflict at set 389 and two
+Sv39 aliases of physical set 426. The 32 KiB cases are
+`l1i_set_test_l1i32` and `l1i_set_test_l1i32_hw_sweep`. The unsuffixed
+programs retain the 16 KiB default. Unit Tests I checks the same board
+capacities with `frost_cache_l1i32` and `frost_cache_l1i64`, including
+hardware initialization and instruction invalidation.
 
 Block benches ignore this setting, and so do applications with a fixed
 layout, such as `opensbi_smoke`. In the DDR tier, pytest skips the programs
@@ -5520,7 +5534,7 @@ run the corresponding command.
 ./scripts/frost.py cocotb vec_arch_test_v128
 ```
 
-The first selects the advertised X3 parameters and 1 GiB DDR aperture.
+The first selects the advertised X3 vector parameters and 1 GiB DDR aperture.
 The second changes VLEN to 128 for cross-register groups. The program
 records `misa.V`, `vlenb` and LMUL=1 VLMAX for e8/e16/e32/e64. The X3
 checker requires 32 bytes and capacities 32/16/8/4, and checks the
@@ -7052,8 +7066,9 @@ stop with the corresponding clock module's diagnostic.
 
 `frost_reset_release` checks the reset pipelines in FROST. Its explicit
 external-DDR variants `frost_reset_release_x3` and
-`frost_reset_release_vcu118` exercise the 30- and 31-bit apertures with
-the core held during scrub responses. BRAM programs then demand a line,
+`frost_reset_release_vcu118` use the respective 64 and 32 KiB instruction
+caches. They exercise the 30- and 31-bit apertures with the core held
+during scrub responses. BRAM programs then demand a line,
 dirty it and force its eviction. The X3 variant also replays short pulses
 directly at FROST, checking the first BRAM byte delivered to the UART
 with initially empty FIFOs. The VCU118 variant holds a read SLVERR and
@@ -8077,8 +8092,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 597 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 26 in E,
-120 in F, 92 in G, 126 in H, 47 in I and two in J. Hosted Clang CI run
+The ten jobs run 598 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 26 in E,
+120 in F, 92 in G, 126 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
 random start) measured all 591 benches in Unit Tests A through I (589 passing;
@@ -8109,7 +8124,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests F | 4 | 120 | 6,660 | Retains conservative prior budgets for failed `coherent_zero_c0*` |
 | Unit Tests G | 4 | 92 | 2,361 | Scalar-only; coalesces `platform_dma_reset_async` + `memory_cdc_late_alias_core_reset` |
 | Unit Tests H | 4 | 126 | 2,446 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
-| Unit Tests I | 4 | 47 | 2,768 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
+| Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
 
 The estimate benches in F and H share a 2 GB reservation for

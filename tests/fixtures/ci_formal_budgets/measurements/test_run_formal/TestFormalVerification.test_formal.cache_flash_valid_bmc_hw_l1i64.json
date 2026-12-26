@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_flash_valid_bmc_hw_l1i64]": {
+    "seconds": 63.85,
+    "source": "local-l1i64",
+    "memory_peak_bytes": 274788352,
+    "memory_source": "local-l1i64"
+  }
+}

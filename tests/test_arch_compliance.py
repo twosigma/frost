@@ -1397,10 +1397,11 @@ def test_vm_signature_selection(monkeypatch: pytest.MonkeyPatch) -> None:
         env = dict(config.extra_env)
         assert config.hdl_toplevel_module == "frost"
         assert config.python_test_module == "cocotb_tests.test_real_program"
-        assert config.verilator_extra_args == (
-            *target.simulator_args(manifest),
-            "--assert",
-        )
+        # The VM tests also select the X3 cache size, outside the ISA profile.
+        args = list(config.verilator_extra_args)
+        assert args.count("-GL1I_CACHE_BYTES=65536") == 1
+        args.remove("-GL1I_CACHE_BYTES=65536")
+        assert args == [*target.simulator_args(manifest), "--assert"]
         assert env["FROST_COCOTB_MEM_CONFIG"] == selection["tier"]
         assert env["FROST_VM_SIGNATURE"] == item["signature"]
         assert (REPO_ROOT / item["source"]).parent == REPO_ROOT / "sw/apps" / str(

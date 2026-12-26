@@ -56,6 +56,8 @@ def test_vector_views_cover_build_and_simulation_settings() -> None:
     for name in ("VECTOR", "VLEN", "VECTOR_ADVERTISE"):
         assert f".{name}({name})" in board
     assert dict(x3.parameters)["VLEN"] == board_vlen[1]
+    assert ".L1I_CACHE_BYTES(64 * 1024)" in board
+    assert dict(x3.parameters)["L1I_CACHE_BYTES"] == str(64 * 1024)
     for hardware in (x3, vcu118):
         assert hardware.name.startswith("synthesis/")
         assert "-DFROST_XILINX_PRIMS" in hardware.units[0].options

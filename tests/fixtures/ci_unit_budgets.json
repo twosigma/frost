@@ -294,6 +294,7 @@
     "frost_cache_fast": 47,
     "frost_cache_hierarchy_errors": 60,
     "frost_cache_l1i32": 130,
+    "frost_cache_l1i64": 305,
     "frost_cache_l2_lines": 64,
     "frost_cache_l2_lines_16x4": 122,
     "frost_cache_l2_lines_fast": 83,
@@ -3231,6 +3232,17 @@
     },
     {
       "base_commit": "84386c40dceb0c62bdddc8d2888d3fdf8db8b8fe",
+      "description": "Total CPU seconds for a clean Clang build and all cache cases with line, branch, user and toggle coverage and randomized startup.",
+      "measured_seconds": {
+        "frost_cache_l1i64": 138.34
+      },
+      "container_memory_peak_bytes": {
+        "frost_cache_l1i64": 645844992
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "84386c40dceb0c62bdddc8d2888d3fdf8db8b8fe",
       "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
       "description": "Clean runs with FROST_RANDOM_START_SEED=sim-fe4e31a5f954c8cb16be145e62d4435a on a shared host with six build jobs. Elapsed time includes compilation and all cases. The container peak includes file cache. Hosted estimates use separate measurements.",
       "test_source_sha256": {
@@ -3342,7 +3354,7 @@
     "Unit Tests F": 6660,
     "Unit Tests G": 2361,
     "Unit Tests H": 2446,
-    "Unit Tests I": 2768,
+    "Unit Tests I": 2925,
     "Unit Tests J": 4491
   },
   "parallel_benchmark": {
