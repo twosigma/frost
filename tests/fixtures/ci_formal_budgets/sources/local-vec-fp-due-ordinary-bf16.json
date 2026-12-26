@@ -1,0 +1,5 @@
+{
+  "local-vec-fp-due-ordinary-bf16": {
+    "description": "SBY elapsed wall seconds for the ordinary FP read-ahead configuration with dedicated BF16 read-ahead disabled. All six vec_fp_due tasks passed serially in the project image. The container peak across the six tasks bounds each task individually."
+  }
+}

@@ -3648,7 +3648,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "ras_flush_checkpoint.sby",
-        "A full flush restores the return stack to the oldest discarded checkpoint",
+        "A full flush restores the return stack from the live head or retired stack and clears replay",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -3720,8 +3720,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_fp_due.sby",
-        "The registered load position of FP read-ahead matches the next state, with "
-        "port sharing, without it and with BF16",
+        "The registered FP read-ahead load position matches the next state, "
+        "with both read-ahead paths, without port sharing, and without BF16 read-ahead",
         tasks=(
             "prove",
             "cover",
@@ -11492,7 +11492,7 @@ LOCAL_FORMAL_TARGETS.extend(
         ),
         FormalTarget(
             "divider_reach.sby",
-            "64-bit radix-4 digit arithmetic, maximum recurrence, fast exits, kills and reset recovery",
+            "64-bit radix-8 digit arithmetic, maximum recurrence, fast exits, kills and reset recovery",
             tasks=("prove", "cover"),
         ),
         FormalTarget(
