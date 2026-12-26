@@ -1059,10 +1059,10 @@ Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 | Target | Checks |
 | --- | --- |
 | [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags at half, single and double precision against Berkeley SoftFloat, including boxed neighbors of exact cancellation, each upper bit of a half box, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits, including seven cycles for normal H-to-S, H-to-D and S-to-D conversions. |
-| [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar FDIV and FSQRT routed to the unified radix-16/radix-4 `fp_div_unit`. |
+| [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar FDIV and FSQRT routed to the unified radix-16/radix-8 `fp_div_unit`, including root digit transitions and cancellation during subnormal normalization. |
 | [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Half-, single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench checks result bits, flags and seven-cycle slot order across a bubble and a reset with two operations in flight. |
 | [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags, flush handling and the format each unit takes from the instruction bits. |
-| [`fplat_probe`](../sw/apps/fplat_probe) | Dependent chains, independent streams and pointer walks check results, retired instructions and minimum cycles in the full processor. The registered build bounds dependent and independent add, multiply and FMA, dependent divide at both precisions, and double-precision load-to-use. |
+| [`fplat_probe`](../sw/apps/fplat_probe) | Dependent chains (including H/S/D square root), independent streams and pointer walks check results, retired instructions and minimum cycles in the full processor. The registered build bounds dependent and independent add, multiply and FMA, dependent divide at both precisions, and double-precision load-to-use. |
 
 Both FP equivalence targets exercise kill and reset and change the live opcode, rounding mode and
 operands after launch. They check one completion from the selected unit

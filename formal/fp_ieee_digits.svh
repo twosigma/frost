@@ -334,14 +334,14 @@ end else if (K == 5 && !SCALAR_ROOT) begin : g_hex
     end
   end
   `undef DIV
-end else if (K == 5 && SCALAR_ROOT) begin : g_sqrt_r4
-  // Radix-4 square root: each two-bit root digit d in 0..3 is an untrusted
-  // certificate. Checking 0 <= rem_sh - (8*Q*d + d^2) <= 2*(4*Q + d) at every
-  // step uniquely determines floor(sqrt(X)) without any multiplier.
+end else if (K == 5 && SCALAR_ROOT) begin : g_sqrt_r8
+  // Radix-8 square root: each three-bit root digit d in 0..7 is an untrusted
+  // certificate. Checking 0 <= rem_sh - (16*Q*d + d^2) <= 2*(8*Q + d) at every
+  // step uniquely determines floor(sqrt(X)) using only constant multiples.
   `define DIV g_scalar.u
-  localparam int NS = W == 64 ? 27 : W == 16 ? 6 : 13;
+  localparam int NS = W == 64 ? 18 : W == 16 ? 4 : 8;
   localparam int TOP = W == 64 ? 55 : 27;
-  localparam int RadSteps = W == 64 ? 13 : W == 32 ? 6 : 3;
+  localparam int RadSteps = (F + 5) / 6;
   wire [W-1:0] a = boxed(x) ? x[W-1:0] : Nan;
   wire special = !a[W-2:0] || &a[F+:E] || a[W-1];
   wire norm = !special && !a[F+:E];
@@ -351,7 +351,8 @@ end else if (K == 5 && SCALAR_ROOT) begin : g_sqrt_r4
   wire odd = ea[0];
   wire pow4 = !special && !odd && (ma[51:0] == 52'b0);
   wire [53:0] rad_init = odd ? {ma, 1'b0} : {1'b0, ma};
-  wire [6:0] start = 4 + norm;
+  // Normal roots seed in UNPACK. Subnormals visit both NORM and SETUP.
+  wire [6:0] start = norm ? 5 : 3;
   wire signed [31:0] e = ea >>> 1;
   wire neg = a[W-1];
   wire [64:0] mantissa = rounded(digits, 64 - F, residue, neg, rm);
@@ -361,19 +362,20 @@ end else if (K == 5 && SCALAR_ROOT) begin : g_sqrt_r4
   logic [51:0] rad;
   logic loop_done;
   logic [2:0] post_age;
-  wire [1:0] d = `DIV.d_sqrt;
-  wire [58:0] rem_sh = {remainder[54:0], rad[51:48]};
-  wire [58:0] sub_d = (d == 2'd0) ? 59'd0 :
-      (d == 2'd1) ? {3'b0, prefix[52:0], 3'b001} :
-      (d == 2'd2) ? {2'b0, prefix[52:0], 4'b0100} :
-      ({2'b0, prefix[52:0], 4'b0} + {3'b0, prefix[52:0], 3'b0} + 59'd9);
+  wire [2:0] d = `DIV.d_sqrt;
+  wire [58:0] rem_sh = {remainder[52:0], rad[51:46]};
+  wire [58:0] cost[8];
+  for (genvar k = 0; k < 8; k++) begin : g_cost
+    assign cost[k] = 59'(k) * ((59'(prefix) << 4) + 59'(k));
+  end
+  wire [58:0] sub_d = cost[d];
   wire [58:0] next_rem = rem_sh - sub_d;
   wire in_div = !special && !loop_done && cycle >= start;
   wire [4:0] steps_exp = 5'(start + NS - cycle);
   wire rem_zero_now = (remainder == 0) && (rad == 0);
-  wire [5:0] shift_exp = W == 16 ? ({steps_exp, 1'b0} + 6'd15) : ({steps_exp, 1'b0} + 6'd1);
-  wire [6:0] used = 7'd1 + 2 * (cycle - start);
-  wire [54:0] q3p1_exp = {2'b0, prefix[52:0]} + {1'b0, prefix[52:0], 1'b0} + 55'd1;
+  localparam int Pad = TOP - 3 * NS;
+  wire [5:0] shift_exp = 6'(3 * steps_exp + Pad);
+  wire [6:0] used = 7'd1 + 3 * (cycle - start);
   assign digits  = 65'(prefix) << (W == 64 ? 9 : 37);
   assign residue = remainder != 0;
   always @(posedge clk) begin
@@ -402,14 +404,13 @@ end else if (K == 5 && SCALAR_ROOT) begin : g_sqrt_r4
           post_age  <= 1;
         end else begin
           remainder <= next_rem;
-          rad       <= {rad[47:0], 4'b0};
+          rad       <= {rad[45:0], 6'b0};
           if (steps_exp == 5'd1) begin
-            prefix <= (W == 64) ? {prefix[52:0], d, 1'b0} :
-                (W == 16) ? {28'b0, prefix[10:0], d, 15'b0} : {28'b0, prefix[24:0], d, 1'b0};
+            prefix <= {prefix[52:0], d} << Pad;
             loop_done <= 1;
             post_age <= 1;
           end else begin
-            prefix <= {prefix[53:0], d};
+            prefix <= {prefix[52:0], d};
           end
         end
       end else if (loop_done && post_age < 3'd4) begin
@@ -473,7 +474,7 @@ end else if (K == 5 && SCALAR_ROOT) begin : g_sqrt_r4
         assert (!pow4 && cycle < start + NS);
         assert (`DIV.quo == prefix && `DIV.rem == remainder);
         assert (`DIV.mult[2] == {7'b0, rad});
-        assert (`DIV.mult[3] == {4'b0, q3p1_exp});
+        assert (prefix[55:52] == 0 && remainder[58:53] == 0);
         assert (int'(`DIV.eq) == e + B);
         assert (`DIV.steps == steps_exp);
         assert (prefix[used-1] == 1'b1 && (prefix >> used) == 0);
@@ -483,10 +484,11 @@ end else if (K == 5 && SCALAR_ROOT) begin : g_sqrt_r4
                   rad == rad_init[51:0]);
         if (cycle >= start + RadSteps)
           assert (rad == 52'b0);
-          else assert (rad == (rad_init[51:0] << (4 * (cycle - start))));
+          else assert (rad == (rad_init[51:0] << (6 * (cycle - start))));
         if (!rem_zero_now) begin
           assert (rem_sh >= sub_d);
-          assert (next_rem <= ({3'b0, prefix[52:0], 3'b0} + {56'b0, d, 1'b0}));
+          assert (next_rem <= {3'b0, prefix[51:0], d, 1'b0});
+          for (int k = 1; k < 8; k++) assert (`DIV.sqrt_nonneg[k] == (rem_sh >= cost[k]));
         end
       end
       if (post_age == 3'd1) begin
@@ -494,7 +496,7 @@ end else if (K == 5 && SCALAR_ROOT) begin : g_sqrt_r4
         assert (int'(`DIV.eq) == e + B);
         assert (prefix[TOP] == 1'b1);
         if (W != 64) assert (prefix[55:28] == 0);
-        if (W == 16) assert (prefix[14:0] == 0);
+        assert (prefix[Pad-1:0] == 0);
         assert (e >= 1 - B && e <= B);
       end
       if (post_age == 3'd2) begin

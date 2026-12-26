@@ -43,7 +43,7 @@
  * unit below to compute them at half precision.
  *
  * PIPELINE also sends every FDIV and FSQRT to fp_div_unit (radix-16 divide
- * and radix-4 square root), which shares the engine's tag, kill, busy and
+ * and radix-8 square root), which shares the engine's tag, kill, busy and
  * completion: one of the two holds an operation at a time.
  *
  * PIPELINE sends FADD, FSUB, FMUL and the FMA forms (fp_op_fma) to

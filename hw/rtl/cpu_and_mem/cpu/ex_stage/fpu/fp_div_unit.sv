@@ -3,8 +3,8 @@
 /*
   FDIV.H/S/D and FSQRT.H/S/D, one operation at a time.
   Division uses radix 16 (four quotient bits per cycle); square root uses
-  radix 4 (two root bits per cycle), reusing mult[2] for the remaining
-  radicand bits and mult[3] for 3Q + 1.
+  radix 8 (three root bits per cycle), reusing mult[2] for the remaining
+  radicand bits.
 
   The interface follows fp_engine: i_start is sampled while o_idle is high,
   i_half beside FDIV_S/FSQRT_S selects half precision, o_done pulses for one
@@ -14,15 +14,16 @@
   States (cycles after the start sample):
     UNPACK  classify; special results (NaN, infinity, zero, division by zero,
             negative square root) go straight to ROUND. Capture exponent
-            difference (with bias) and leading zeros.
+            difference (with bias) and leading zeros. Normal square roots
+            initialize here and go to DIV or directly to POST for powers of 4.
     NORM    normalize subnormal significands (only with a subnormal operand)
     SETUP   for division: D = 2 * Mb and its multiples 2D..15D, remainder
             R = Ma, and power-of-2 divisor early-out straight to POST;
-            for square root: leading root bit 1, initial remainder, radicand
-            shift register, 3Q + 1 = 4, and exact power-of-4 early-out
+            for subnormal square root: leading root bit 1, initial remainder,
+            radicand shift register, and exact power-of-4 early-out
             straight to POST.
     DIV     n steps of radix-16 division (n = 4 half, 7 single, 14 double) or
-            radix-4 square root (n = 6 half, 13 single, 27 double), with
+            radix-8 square root (n = 4 half, 8 single, 18 double), with
             registered zero-remainder early-out straight to POST.
     POST    normalize the quotient by one column, round and sticky bits,
             tininess, and the right shift of a subnormal result
@@ -30,7 +31,7 @@
     DONE    o_done
   Latency for normal operands (start sample to DONE):
     FDIV:  9 half, 12 single, 19 double (5 for power-of-2 divisor, 7+ for exact)
-    FSQRT: 11 half, 18 single, 32 double (5 for exact power-of-4, 7+ for exact)
+    FSQRT:  8 half, 12 single, 22 double (4 for exact power-of-4, 6+ for exact)
 */
 module fp_div_unit (
     input logic i_clk,
@@ -62,7 +63,7 @@ module fp_div_unit (
   } state_e;
   state_e state;
 
-  localparam int unsigned RW = 59;  // remainder and multiple width (16R < 16D < 2^59)
+  localparam int unsigned RW = 59;  // remainder and multiple width (16R < 16D or 64R < 2^59)
   localparam int unsigned EW = 14;  // signed biased exponent
 
   // ===========================================================================
@@ -123,15 +124,22 @@ module fp_div_unit (
   assign ma_raw = {ea_f != '0, fa};
   assign mb_raw = {eb_f != '0, fb};
 
-  logic [5:0] lz_a, lz_b;
-  always_comb begin
-    lz_a = 6'd0;
-    lz_b = 6'd0;
-    for (int i = 0; i <= 52; i++) begin
-      if (ma_raw[i]) lz_a = 6'(52 - i);
-      if (mb_raw[i]) lz_b = 6'(52 - i);
+  // Encode the leading one within each byte in parallel with byte priority.
+  function automatic logic [5:0] leading_zeros(input logic [52:0] m);
+    logic [55:0] padded;
+    logic [ 2:0] offset;
+    padded = {m, 3'b0};
+    leading_zeros = '0;
+    for (int i = 0; i < 7; i++) begin
+      offset = '0;
+      for (int j = 0; j < 8; j++) if (padded[8*i+j]) offset = 3'(7 - j);
+      if (|padded[8*i+:8]) leading_zeros = {3'(6 - i), offset};
     end
-  end
+  endfunction
+
+  logic [5:0] lz_a, lz_b;
+  assign lz_a = leading_zeros(ma_raw);
+  assign lz_b = leading_zeros(mb_raw);
 
   // Normal and subnormal operands use max(exponent field, 1). Special
   // results bypass the quotient exponent.
@@ -151,7 +159,8 @@ module fp_div_unit (
   assign sp_dz = !is_sqrt && !sp_nan && b_zero && !a_inf;
   assign sp_inf = is_sqrt ? (!a_nan && !sign_a && a_inf) : (!sp_nan && (a_inf || b_zero));
   assign sp_zero = is_sqrt ? (!a_nan && a_zero) : (!sp_nan && !sp_inf && (a_zero || b_inf));
-  assign special = sp_nan || sp_inf || sp_zero;
+  // Route special operands independently of the result and flag priority.
+  assign special = a_zero || (ea_f == emax_f) || (is_sqrt ? sign_a : (b_zero || (eb_f == emax_f)));
   assign need_norm = is_sqrt ? a_sub : (a_sub || b_sub);
 
   // ===========================================================================
@@ -162,7 +171,7 @@ module fp_div_unit (
   logic signed [EW-1:0] exp_diff_q;
   logic signed [EW-1:0] eq;
   logic [RW-1:0] rem;
-  logic [RW-1:0] mult[1:15];  // FDIV: m * D (D = 2*Mb); FSQRT: [2]=rad_shift, [3]=3Q+1
+  logic [RW-1:0] mult[1:15];  // FDIV: m * D (D = 2*Mb); FSQRT: [2]=rad_shift
   logic [55:0] quo;
   logic [4:0] steps;
   logic sp_nan_q, sp_nv_q, sp_dz_q, sp_inf_q, sp_zero_q;
@@ -170,35 +179,27 @@ module fp_div_unit (
   // ===========================================================================
   // SETUP helpers: exponent sum, early-out predicates, initial radicand
   // ===========================================================================
-  logic signed [EW-1:0] sqrt_esum, div_eq;
+  logic signed [EW-1:0] sqrt_base, sqrt_esum, div_eq;
+  logic [52:0] sqrt_ma;
   logic sqrt_odd;
   logic [53:0] sqrt_rad_init;
   logic pow2_div_hit, pow4_sqrt_hit, setup_fast_exit;
 
   // sqrt_esum = ea_unbiased + 2*bias, so LSB matches ea_unbiased[0] and
   // (sqrt_esum >>> 1) == (ea_unbiased >>> 1) + bias.
-  assign sqrt_esum       = exp_diff_q - $signed(EW'(lza_q));
+  assign sqrt_base       = $signed(EW'(ea_base)) + $signed(bias_ew);
+  assign sqrt_esum       = state == S_UNPACK ? sqrt_base : exp_diff_q - $signed(EW'(lza_q));
+  assign sqrt_ma         = state == S_UNPACK ? ma_raw : ma;
   assign sqrt_odd        = sqrt_esum[0];
-  assign sqrt_rad_init   = sqrt_odd ? {ma, 1'b0} : {1'b0, ma};
+  assign sqrt_rad_init   = sqrt_odd ? {sqrt_ma, 1'b0} : {1'b0, sqrt_ma};
   assign div_eq          = exp_diff_q + $signed(EW'(lzb_q)) - $signed(EW'(lza_q));
   assign pow2_div_hit    = !is_sqrt && (mb[51:0] == 52'b0);
-  assign pow4_sqrt_hit   = is_sqrt && !sqrt_odd && (ma[51:0] == 52'b0);
+  assign pow4_sqrt_hit   = is_sqrt && !sqrt_odd && (sqrt_ma[51:0] == 52'b0);
   assign setup_fast_exit = pow2_div_hit || pow4_sqrt_hit;
 
   // ===========================================================================
-  // DIV / SQRT step: parallel radix-16 divide and radix-4 square-root paths
+  // DIV / SQRT step: parallel radix-16 divide and radix-8 square-root paths
   // ===========================================================================
-  logic [51:0] sqrt_rad;
-  logic [54:0] sqrt_q3p1;
-  assign sqrt_rad  = mult[2][51:0];
-  assign sqrt_q3p1 = mult[3][54:0];
-
-  // Radix-4 square-root thresholds: 8Q+1, 16Q+4, and 24Q+9 = 8(3Q+1)+1.
-  logic [RW-1:0] sqrt_t1, sqrt_t2, sqrt_t3;
-  assign sqrt_t1 = {3'b0, quo[52:0], 3'b001};
-  assign sqrt_t2 = {2'b0, quo[52:0], 4'b0100};
-  assign sqrt_t3 = {1'b0, sqrt_q3p1, 3'b001};
-
   // Radix-16 divide trials: all fifteen multiples in parallel.
   logic [RW-1:0] rem16;
   logic [  RW:0] trial        [16];
@@ -220,36 +221,36 @@ module fp_div_unit (
   end
   assign div_rem_next = trial[digit][RW-1:0];
 
-  // Dedicated radix-4 square-root trials decoupled from the divide array.
-  logic [RW-1:0] sqrt_rem16;
-  logic [  RW:0] sqrt_trial    [4];
-  logic [   3:1] sqrt_nonneg;
-  logic [   1:0] d_sqrt;
+  // Append six radicand bits and choose the largest d for which
+  // (8Q + d)^2 - (8Q)^2 = 16Q*d + d^2 fits. Before the last step Q has
+  // at most 52 bits and R <= 2Q, so 64R plus six bits fits in RW.
+  // Keep these trials separate from the divisor multiples and subtractors.
+  logic [51:0] sqrt_rad;
+  logic [RW:0] sqrt_rem64, q16;
+  logic [RW:0] sqrt_trial[8];
+  logic [7:1] sqrt_nonneg;
+  logic [2:0] d_sqrt;
   logic [RW-1:0] sqrt_rem_next;
 
-  assign sqrt_rem16 = {rem[RW-5:0], sqrt_rad[51:48]};
-  assign sqrt_trial[0] = {1'b0, sqrt_rem16};
-  assign sqrt_trial[1] = {1'b0, sqrt_rem16} - {1'b0, sqrt_t1};
-  assign sqrt_trial[2] = {1'b0, sqrt_rem16} - {1'b0, sqrt_t2};
-  assign sqrt_trial[3] = {1'b0, sqrt_rem16} - {1'b0, sqrt_t3};
-  assign sqrt_nonneg[1] = !sqrt_trial[1][RW];
-  assign sqrt_nonneg[2] = !sqrt_trial[2][RW];
-  assign sqrt_nonneg[3] = !sqrt_trial[3][RW];
-  assign d_sqrt = sqrt_nonneg[3] ? 2'd3 : (sqrt_nonneg[2] ? 2'd2 : (sqrt_nonneg[1] ? 2'd1 : 2'd0));
-  assign sqrt_rem_next = sqrt_trial[d_sqrt][RW-1:0];
-
-  // Parallel update of 3Q + 1 -> 3(4Q + d) + 1 for d in 0..3.
-  logic [54:0] q3p1_m1, q3p1_p1, q3p1_next;
-  assign q3p1_m1 = sqrt_q3p1 - 55'd1;
-  assign q3p1_p1 = sqrt_q3p1 + 55'd1;
-  always_comb begin
-    unique case (d_sqrt)
-      2'd0:    q3p1_next = {q3p1_m1[52:0], 2'b01};
-      2'd1:    q3p1_next = {sqrt_q3p1[52:0], 2'b00};
-      2'd2:    q3p1_next = {sqrt_q3p1[52:0], 2'b11};
-      default: q3p1_next = {q3p1_p1[52:0], 2'b10};
-    endcase
+  assign sqrt_rad = mult[2][51:0];
+  assign sqrt_rem64 = {1'b0, rem[52:0], sqrt_rad[51:46]};
+  assign q16 = {4'b0, quo[51:0], 4'b0};
+  assign sqrt_trial[0] = sqrt_rem64;
+  assign sqrt_trial[1] = sqrt_rem64 - (q16 | 60'd1);
+  assign sqrt_trial[2] = sqrt_rem64 - ((q16 << 1) | 60'd4);
+  assign sqrt_trial[3] = sqrt_rem64 - ((q16 << 1) | 60'd9) - q16;
+  assign sqrt_trial[4] = sqrt_rem64 - ((q16 << 2) | 60'd16);
+  assign sqrt_trial[5] = sqrt_rem64 - ((q16 << 2) | 60'd25) - q16;
+  assign sqrt_trial[6] = sqrt_rem64 - ((q16 << 2) | 60'd36) - (q16 << 1);
+  assign sqrt_trial[7] = sqrt_rem64 - ((q16 << 3) | 60'd49) + q16;
+  for (genvar k = 1; k < 8; k++) begin : gen_sqrt_trial
+    assign sqrt_nonneg[k] = !sqrt_trial[k][RW];
   end
+  // The nonnegative trials form a thermometer code.
+  assign d_sqrt[2] = sqrt_nonneg[4];
+  assign d_sqrt[1] = sqrt_nonneg[2] ^ sqrt_nonneg[4] ^ sqrt_nonneg[6];
+  assign d_sqrt[0] = ^sqrt_nonneg;
+  assign sqrt_rem_next = sqrt_trial[d_sqrt][RW-1:0];
 
   // Registered zero-remainder early-out and single-cycle alignment shift.
   logic rem_zero_exit;
@@ -257,7 +258,7 @@ module fp_div_unit (
 
   logic [5:0] shift_rem;
   assign shift_rem = is_sqrt ?
-      (is_h ? ({steps, 1'b0} + 6'd15) : ({steps, 1'b0} + 6'd1)) :
+      ({steps, 1'b0} + 6'(steps) + (is_d ? 6'd1 : (is_h ? 6'd15 : 6'd3))) :
       (is_h ? ({steps[3:0], 2'b0} + 6'd12) : {steps[3:0], 2'b0});
 
   // ===========================================================================
@@ -426,12 +427,17 @@ module fp_div_unit (
       state <= S_IDLE;
     end else begin
       case (state)
-        S_IDLE: if (i_start) state <= S_UNPACK;
-        S_UNPACK: state <= special ? S_ROUND : (need_norm ? S_NORM : S_SETUP);
-        S_NORM: state <= S_SETUP;
+        S_IDLE:  if (i_start) state <= S_UNPACK;
+        S_UNPACK: begin
+          if (special) state <= S_ROUND;
+          else if (need_norm) state <= S_NORM;
+          else if (is_sqrt) state <= pow4_sqrt_hit ? S_POST : S_DIV;
+          else state <= S_SETUP;
+        end
+        S_NORM:  state <= S_SETUP;
         S_SETUP: state <= setup_fast_exit ? S_POST : S_DIV;
-        S_DIV: if (rem_zero_exit || (steps == 5'd1)) state <= S_POST;
-        S_POST: state <= S_ROUND;
+        S_DIV:   if (rem_zero_exit || (steps == 5'd1)) state <= S_POST;
+        S_POST:  state <= S_ROUND;
         S_ROUND: state <= S_DONE;
         default: state <= S_IDLE;  // S_DONE
       endcase
@@ -453,11 +459,7 @@ module fp_div_unit (
         mb <= mb_raw;
         lza_q <= lz_a;
         lzb_q <= lz_b;
-        exp_diff_q <= is_sqrt ? ($signed(
-            EW'(ea_base)
-        ) + $signed(
-            bias_ew
-        )) : ($signed(
+        exp_diff_q <= is_sqrt ? sqrt_base : ($signed(
             EW'(ea_base)
         ) - $signed(
             EW'(eb_base)
@@ -477,9 +479,9 @@ module fp_div_unit (
       end
       S_SETUP: begin
         // D = 2 Mb; one level of three-input adds forms every multiple.
-        mult[1]  <= d1;
-        mult[2]  <= is_sqrt ? {7'b0, sqrt_rad_init[51:0]} : d2;
-        mult[3]  <= is_sqrt ? 59'd4 : (d2 + d1);
+        mult[1] <= d1;
+        if (!is_sqrt) mult[2] <= d2;
+        mult[3]  <= d2 + d1;
         mult[4]  <= d4;
         mult[5]  <= d4 + d1;
         mult[6]  <= d4 + d2;
@@ -496,16 +498,7 @@ module fp_div_unit (
           eq  <= div_eq;
           rem <= '0;
           quo <= is_d ? {ma, 3'b0} : {28'b0, ma[52:29], 4'b0};
-        end else if (pow4_sqrt_hit) begin
-          eq  <= sqrt_esum >>> 1;
-          rem <= '0;
-          quo <= is_d ? 56'h8000_0000_0000_00 : 56'h0000_0008_0000_00;
-        end else if (is_sqrt) begin
-          eq    <= sqrt_esum >>> 1;
-          rem   <= {57'b0, sqrt_rad_init[53:52] - 2'd1};
-          quo   <= 56'd1;
-          steps <= is_d ? 5'd27 : (is_h ? 5'd6 : 5'd13);
-        end else begin
+        end else if (!is_sqrt) begin
           eq    <= div_eq;
           rem   <= RW'(ma);
           quo   <= '0;
@@ -519,14 +512,14 @@ module fp_div_unit (
           rem   <= is_sqrt ? sqrt_rem_next : div_rem_next;
           steps <= steps - 5'd1;
           if (is_sqrt) begin
-            mult[2] <= {7'b0, sqrt_rad[47:0], 4'b0};
-            mult[3] <= {4'b0, q3p1_next};
+            mult[2] <= {7'b0, sqrt_rad[45:0], 6'b0};
+            // Align the leading one to bit 55 (D) or bit 27 (H/S).
             if (steps == 5'd1) begin
-              if (is_d) quo <= {quo[52:0], d_sqrt, 1'b0};
-              else if (is_h) quo <= {28'b0, quo[10:0], d_sqrt, 15'b0};
-              else quo <= {28'b0, quo[24:0], d_sqrt, 1'b0};
+              if (is_d) quo <= {quo[51:0], d_sqrt, 1'b0};
+              else if (is_h) quo <= {28'b0, quo[9:0], d_sqrt, 15'b0};
+              else quo <= {28'b0, quo[21:0], d_sqrt, 3'b0};
             end else begin
-              quo <= {quo[53:0], d_sqrt};
+              quo <= {quo[52:0], d_sqrt};
             end
           end else begin
             if ((steps == 5'd1) && is_h) quo <= {28'b0, quo[11:0], digit, 12'b0};
@@ -536,6 +529,20 @@ module fp_div_unit (
       end
       default: ;
     endcase
+
+    // Subnormal roots replace the provisional seed after normalization.
+    if (is_sqrt && (state == S_UNPACK || state == S_SETUP)) begin
+      eq <= sqrt_esum >>> 1;
+      mult[2] <= {7'b0, sqrt_rad_init[51:0]};
+      steps <= is_d ? 5'd18 : (is_h ? 5'd4 : 5'd8);
+      if (pow4_sqrt_hit) begin
+        rem <= '0;
+        quo <= is_d ? 56'h8000_0000_0000_00 : 56'h0000_0008_0000_00;
+      end else begin
+        rem <= {57'b0, sqrt_rad_init[53:52] - 2'd1};
+        quo <= 56'd1;
+      end
+    end
   end
 
   // POST registers and the result register.

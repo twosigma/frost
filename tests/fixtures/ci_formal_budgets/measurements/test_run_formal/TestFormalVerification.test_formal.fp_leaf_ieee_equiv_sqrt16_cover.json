@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_leaf_ieee_equiv_sqrt16_cover]": {
-    "seconds": 6,
-    "source": "local-scalar-sqrt-r4",
+    "seconds": 10,
+    "source": "local-scalar-regression-cpu",
     "memory_peak_bytes": 128616038,
     "memory_source": "local-scalar-sqrt-r4-peaks"
   }
