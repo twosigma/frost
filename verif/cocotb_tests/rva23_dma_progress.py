@@ -460,6 +460,7 @@ def round_path(t: Trial, user: bool) -> list[tuple[int, str | int, int | None]]:
     kind = "u" if user else "s"
     base = t.addr(f"{pre}site_c{kind}0")
     assert t.addr(f"{pre}site_c{kind}7") == base + 4 * 7, t.key + " markers"
+    assert len(t.traps) >= 3, t.key + " take count"
     taken = t.traps[:3]
     positions = [(e.pc - base) // 4 for e in taken]
     assert all(
@@ -498,6 +499,7 @@ def check_round(t: Trial) -> None:
     # instruction that runs before it.
     last = at(t, "site_stopei")
     equal(t.key + " one stopei read", len(last), 1)
+    assert len(t.traps) >= 3, t.key + " take count"
     assert t.traps[0].cycle > last[0].cycle, t.key + " delivery before the SRET"
     equal(t.key + " pending", words[0] & MIP_ALL, MIP_ALL)
     path = round_path(t, user)
@@ -510,6 +512,8 @@ def check_round(t: Trial) -> None:
             [k + 1],
         )
     t.ledger(path, supervisor=not user)
+    for k in range(3):
+        equal(f"{t.key} saved PC {k}", words[16 + 12 * k + 1], t.traps[k].pc)
     assert [e.cycle for e in t.traps[:3]] == sorted(e.cycle for e in t.traps[:3])
     mode = MODE_IRQ
     written = fill_bytes(t, FLGN + FLAG, mode)
@@ -562,6 +566,8 @@ def challenge(t: Trial) -> None:
     if g in (502, 503, 530, 531):
         reject(module, t, flip(t, 160 + 8 * 16))
         reject(module, t, flip(t, 160 + 8 * (16 + 12 + 6)))
+        for k in range(3):
+            reject(module, t, flip(t, 160 + 8 * (16 + 12 * k + 1)), f"saved PC {k}")
 
 
 def takes(trials: list[Trial]) -> int:

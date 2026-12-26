@@ -183,26 +183,301 @@ def test_nonzero_exit_is_never_waived(
     assert "yosys exited with status 3" in result["errors"]
 
 
+def _assert_negative_diagnostic(
+    tmp_path: Path, source: str, expected_line: int, expected_pattern: str
+) -> None:
+    """Require a known-good unit to pass first, then match exact diagnostic location and kind."""
+    good_path = tmp_path / "good.sv"
+    good_path.write_text(
+        "module dut(output logic [3:0] y);\n"
+        "  logic ok;\n"
+        "  assign ok = 1'b1;\n"
+        "  assign y = {3'b0, ok};\n"
+        "endmodule\n"
+    )
+    good_case = slang.SlangCase(
+        "synthesis/mutation/good", "dut", (slang.ReadUnit((), (str(good_path),)),)
+    )
+    good_result = slang.run_case(good_case)
+    assert good_result["returncode"] == 0, good_result["errors"]
+    assert good_result["errors"] == []
+
+    bad_path = tmp_path / "dut.sv"
+    bad_path.write_text(source)
+    bad_case = slang.SlangCase(
+        "synthesis/mutation/dut", "dut", (slang.ReadUnit((), (str(bad_path),)),)
+    )
+    result = slang.run_case(bad_case)
+    assert result["returncode"] != 0
+    assert result["errors"]
+    location_and_kind = re.compile(
+        rf"(?:^|[/\\]){re.escape(bad_path.name)}:{expected_line}:\s*ERROR:.*{expected_pattern}"
+    )
+    assert any(location_and_kind.search(line) for line in result["errors"]), (
+        f"expected diagnostic matching {location_and_kind.pattern!r}, "
+        f"got {result['errors']!r}"
+    )
+
+
+def test_formal_fetch_sideband_store_stages_reference_header(tmp_path: Path) -> None:
+    """fetch_sideband_store.sby stages fetch_store_reference/fetch_accepted.svh, not formal/fetch_accepted.svh."""
+    ref_header = (
+        slang.ROOT / "formal/fetch_store_reference/fetch_accepted.svh"
+    ).resolve()
+    port_header = (slang.ROOT / "formal/fetch_accepted.svh").resolve()
+    ref_bytes = ref_header.read_bytes()
+    port_bytes = port_header.read_bytes()
+    assert ref_bytes != port_bytes
+    assert (
+        ref_header.read_text().splitlines()[18]
+        != port_header.read_text().splitlines()[18]
+    )
+
+    sideband_cases = [
+        case
+        for case in slang.formal_cases(slang.ROOT)
+        if case.name.startswith("formal/fetch_sideband_store/")
+    ]
+    assert sideband_cases
+    for case in sideband_cases:
+        staged_map = dict(case.staged_files)
+        assert staged_map["fetch_accepted.svh"] == ref_header
+        assert port_header not in staged_map.values()
+        for unit in case.units:
+            assert not any(opt.startswith("-I") for opt in unit.options), unit.options
+
+        includes, by_source, by_dest = slang.stage_files(
+            case.staged_files, tmp_path / case.name.replace("/", "_")
+        )
+        assert len(includes) == 1
+        assert by_dest["fetch_accepted.svh"].read_bytes() == ref_bytes
+        assert by_dest["fetch_accepted.svh"].read_bytes() != port_bytes
+        assert by_source[ref_header] == by_dest["fetch_accepted.svh"]
+
+    # Confirm the reverse staging (formal/fetch_accepted.svh) materializes its own bytes.
+    _, _, rev_dest = slang.stage_files(
+        (("fetch_accepted.svh", port_header),), tmp_path / "port_stage"
+    )
+    assert rev_dest["fetch_accepted.svh"].read_bytes() == port_bytes
+    assert rev_dest["fetch_accepted.svh"].read_bytes() != ref_bytes
+
+
+def test_ambiguous_staged_same_basename_destinations_are_rejected(
+    tmp_path: Path,
+) -> None:
+    """Duplicate or same-basename staged destinations and escaping paths fail closed."""
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    hdr_a = dir_a / "shared.svh"
+    hdr_b = dir_b / "shared.svh"
+    hdr_a.write_text("localparam int S = 1;\n")
+    hdr_b.write_text("localparam int S = 2;\n")
+
+    with pytest.raises(ValueError, match="ambiguous staged destination"):
+        slang.validate_staged_files((("shared.svh", hdr_a), ("shared.svh", hdr_b)))
+
+    with pytest.raises(ValueError, match="ambiguous staged basename"):
+        slang.validate_staged_files((("a/shared.svh", hdr_a), ("b/shared.svh", hdr_b)))
+
+    with pytest.raises(ValueError, match="ambiguous staged basename"):
+        slang.run_case(
+            slang.SlangCase(
+                "formal/ambiguous/default",
+                "dut",
+                (),
+                staged_files=(("a/shared.svh", hdr_a), ("b/shared.svh", hdr_b)),
+            )
+        )
+
+    for bad_dest in ("", "/abs/shared.svh", "../shared.svh", "a/../shared.svh"):
+        with pytest.raises(ValueError, match="invalid staged destination"):
+            slang.validate_staged_files(((bad_dest, hdr_a),))
+
+    # A .sby listing two same-basename headers in [files] is rejected during extraction.
+    formal = tmp_path / "formal"
+    formal.mkdir()
+    (formal / "dut.sv").write_text("module dut; endmodule\n")
+    (formal / "dup.sby").write_text(
+        "[tasks]\ndefault\n[script]\nread -sv dut.sv\nprep -top dut\n"
+        "[files]\ndut.sv\n../dir_a/shared.svh\n../dir_b/shared.svh\n"
+    )
+    with pytest.raises(
+        slang.sby_config.ConfigError, match="duplicate file destination"
+    ):
+        slang.formal_cases(tmp_path)
+
+
 @pytest.mark.parametrize(
-    "source",
+    ("staged_dir_name", "decoy_dir_name"),
     [
-        "module dut(output logic y); assign y = later; logic later; endmodule",
-        "module dut(output wire y); assign y = undeclared; endmodule",
-        "module dut(output logic [3:0] y); assign y = 4'b1 << 4; endmodule",
+        ("z_staged", "a_decoy"),
+        ("a_staged", "z_decoy"),
+    ],
+)
+def test_staged_include_lookup_ignores_dir_order_and_unstaged_decoys(
+    tmp_path: Path, staged_dir_name: str, decoy_dir_name: str
+) -> None:
+    """Opposing-sentinel headers resolve strictly from the staged destination map in any dir order."""
+    formal = tmp_path / "formal"
+    staged_dir = formal / staged_dir_name
+    decoy_dir = formal / decoy_dir_name
+    staged_dir.mkdir(parents=True)
+    decoy_dir.mkdir(parents=True)
+
+    # Put a decoy header both in decoy_dir AND directly in formal/ (sby.parent)
+    # and beside dut.sv to verify neither sby.parent nor source-parent leaks.
+    good_header = staged_dir / "sentinel.svh"
+    bad_header = decoy_dir / "sentinel.svh"
+    parent_decoy = formal / "sentinel.svh"
+    good_text = "localparam logic SENTINEL_GOOD = 1'b1;\nassign y = SENTINEL_GOOD;\n"
+    bad_text = "assign y = opposing_bad_sentinel_undeclared;\n"
+    good_header.write_text(good_text)
+    bad_header.write_text(bad_text)
+    parent_decoy.write_text(bad_text)
+
+    dut_sv = decoy_dir / "dut.sv"
+    dut_sv.write_text(
+        'module dut(output logic y);\n  `include "sentinel.svh"\nendmodule\n'
+    )
+
+    sby_good = formal / "pick_good.sby"
+    sby_good.write_text(
+        "[tasks]\nprove\n[script]\nread -formal -sv dut.sv\nprep -top dut\n"
+        f"[files]\n{decoy_dir_name}/dut.sv\n{staged_dir_name}/sentinel.svh\n"
+    )
+    sby_bad = formal / "pick_bad.sby"
+    sby_bad.write_text(
+        "[tasks]\nprove\n[script]\nread -formal -sv dut.sv\nprep -top dut\n"
+        f"[files]\n{decoy_dir_name}/dut.sv\n{decoy_dir_name}/sentinel.svh\n"
+    )
+
+    extracted = {c.name: c for c in slang.formal_cases(tmp_path)}
+    good_case = extracted["formal/pick_good/prove"]
+    bad_case = extracted["formal/pick_bad/prove"]
+    assert dict(good_case.staged_files)["sentinel.svh"] == good_header.resolve()
+    assert dict(bad_case.staged_files)["sentinel.svh"] == bad_header.resolve()
+    assert not any(opt.startswith("-I") for opt in good_case.units[0].options)
+
+    _, _, good_staged = slang.stage_files(
+        good_case.staged_files, tmp_path / "stage_good"
+    )
+    _, _, bad_staged = slang.stage_files(bad_case.staged_files, tmp_path / "stage_bad")
+    assert good_staged["sentinel.svh"].read_text() == good_text
+    assert bad_staged["sentinel.svh"].read_text() == bad_text
+
+    # Run real read_slang on both opposing-sentinel cases.
+    good_res = slang.run_case(good_case)
+    assert good_res["returncode"] == 0, good_res["errors"]
+    assert good_res["errors"] == []
+
+    bad_res = slang.run_case(bad_case)
+    assert bad_res["returncode"] != 0
+    assert any(
+        "sentinel.svh:1:" in line and "opposing_bad_sentinel_undeclared" in line
+        for line in bad_res["errors"]
+    ), bad_res["errors"]
+
+
+def test_negative_diagnostic_checker_rejects_tool_failure_timeout_and_wrong_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Missing frontend, timeout, wrong line or unrelated parse errors fail the negative test."""
+    sample = "module dut(output wire y);\n  assign y = undeclared;\nendmodule\n"
+    pattern = r"use of undeclared identifier 'undeclared'"
+
+    # 1. Missing/broken frontend fails on the known-good baseline unit.
+    monkeypatch.setattr(
+        slang,
+        "run_case",
+        lambda case: {
+            "name": case.name,
+            "tasks": (),
+            "returncode": 1,
+            "seconds": 0.0,
+            "errors": ["ERROR: No such command: read_slang"],
+            "output": "",
+        },
+    )
+    with pytest.raises(AssertionError):
+        _assert_negative_diagnostic(tmp_path, sample, 2, pattern)
+
+    # 2. Timeout fails the test instead of passing as a negative.
+    def timeout_on_bad(case: slang.SlangCase) -> slang.SlangResult:
+        if case.name.endswith("/good"):
+            return {
+                "name": case.name,
+                "tasks": (),
+                "returncode": 0,
+                "seconds": 0.0,
+                "errors": [],
+                "output": "",
+            }
+        raise subprocess.TimeoutExpired(["yosys"], slang.TIMEOUT_SECONDS)
+
+    monkeypatch.setattr(slang, "run_case", timeout_on_bad)
+    with pytest.raises(subprocess.TimeoutExpired):
+        _assert_negative_diagnostic(tmp_path, sample, 2, pattern)
+
+    # 3. Unrelated parse error or wrong line number fails even when good unit passes.
+    for wrong_error in (
+        "dut.sv:2: ERROR: expected ';'",
+        "dut.sv:99: ERROR: use of undeclared identifier 'undeclared'",
+        "ERROR: No such command: read_slang",
+    ):
+
+        def wrong_diag(
+            case: slang.SlangCase, msg: str = wrong_error
+        ) -> slang.SlangResult:
+            if case.name.endswith("/good"):
+                return {
+                    "name": case.name,
+                    "tasks": (),
+                    "returncode": 0,
+                    "seconds": 0.0,
+                    "errors": [],
+                    "output": "",
+                }
+            return {
+                "name": case.name,
+                "tasks": (),
+                "returncode": 1,
+                "seconds": 0.0,
+                "errors": [msg],
+                "output": msg,
+            }
+
+        monkeypatch.setattr(slang, "run_case", wrong_diag)
+        with pytest.raises(AssertionError, match="expected diagnostic matching"):
+            _assert_negative_diagnostic(tmp_path, sample, 2, pattern)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_line", "expected_pattern"),
+    [
+        (
+            "module dut(output logic y);\n  assign y = later;\n  logic later;\nendmodule\n",
+            2,
+            r"identifier 'later' used before its declaration",
+        ),
+        (
+            "module dut(output wire y);\n  assign y = undeclared;\nendmodule\n",
+            2,
+            r"use of undeclared identifier 'undeclared'",
+        ),
+        (
+            "module dut(output logic [3:0] y);\n  assign y = 4'b1 << 4;\nendmodule\n",
+            2,
+            r"shift count of '4' overflows 4-bit operand \[-Wshift-count-overflow\]",
+        ),
     ],
 )
 def test_rejects_semantic_errors_and_promoted_warnings(
-    tmp_path: Path, source: str
+    tmp_path: Path, source: str, expected_line: int, expected_pattern: str
 ) -> None:
-    """Real frontend diagnostics reject bad source and overflow warnings."""
-    path = tmp_path / "dut.sv"
-    path.write_text(source)
-    case = slang.SlangCase(
-        "synthesis/mutation/dut", "dut", (slang.ReadUnit((), (str(path),)),)
-    )
-    result = slang.run_case(case)
-    assert result["returncode"] != 0
-    assert result["errors"]
+    """Real frontend diagnostics accept a good unit, then match exact location and error kind."""
+    _assert_negative_diagnostic(tmp_path, source, expected_line, expected_pattern)
 
 
 def test_slang_reads_the_rtl() -> None:

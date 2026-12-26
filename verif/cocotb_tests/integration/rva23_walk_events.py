@@ -930,6 +930,13 @@ def reject(check: Callable[[], object], reason: str) -> str:
 def challenge() -> int:
     """Mutate one field of a valid fixture per named negative and require the right rejection."""
     count = 0
+
+    def check_reject(check: Callable[[], object], reason: str) -> str:
+        nonlocal count
+        message = reject(check, reason)
+        count += 1
+        return message
+
     for level in LEVELS:
         for end in ENDS:
             for client in CLIENTS:
@@ -937,10 +944,10 @@ def challenge() -> int:
                 good = synthetic_publish(case)
                 check_publish(case, good)
                 # Exchange the first and final entries.
-                reject(
+                check_reject(
                     lambda: check_publish(exchange_entries(case), good), "entry line"
                 )
-                reject(
+                check_reject(
                     lambda: check_publish(case, replace(good, lines={})),
                     "was not read back",
                 )
@@ -952,8 +959,8 @@ def challenge() -> int:
                         replace(good.walks[1], data=good.walks[0].data),
                     ],
                 )
-                reject(lambda: check_publish(case, stale), "stale entry")
-                reject(
+                check_reject(lambda: check_publish(case, stale), "stale entry")
+                check_reject(
                     lambda: check_publish(
                         case,
                         replace(
@@ -963,7 +970,7 @@ def challenge() -> int:
                     ),
                     "not the new frame",
                 )
-                reject(
+                check_reject(
                     lambda: check_publish(
                         case, replace(good, axi_writes=[(50, case.pte & ~(BLOCK - 1))])
                     ),
@@ -972,22 +979,23 @@ def challenge() -> int:
                 lines = dict(good.lines)
                 other = case.other_pte & ~(LINE - 1)
                 lines[other] = bytes(LINE)
-                reject(
+                check_reject(
                     lambda: check_publish(case, replace(good, lines=lines)),
                     "opposite end",
                 )
-                count += 5
                 dcase = Case(level, end, client, "discard")
                 dgood = synthetic_discard(dcase)
                 check_discard(dcase, dgood)
                 # Tag a discarded response as the fresh one.
                 tagged = tag_discarded_as_fresh(dgood, dcase)
-                reject(lambda: check_discard(dcase, tagged), "tagged as the fresh one")
-                reject(
+                check_reject(
+                    lambda: check_discard(dcase, tagged), "tagged as the fresh one"
+                )
+                check_reject(
                     lambda: check_discard(exchange_entries(dcase), dgood), "entry line"
                 )
                 # The fresh use reaches the old frame when the old reply is taken as fresh.
-                reject(
+                check_reject(
                     lambda: check_discard(
                         dcase,
                         replace(dgood, values={"use": expected_value(dcase, "old")}),
@@ -1002,6 +1010,5 @@ def challenge() -> int:
                         replace(dgood.walks[1], data=dgood.walks[0].data),
                     ],
                 )
-                reject(lambda: check_discard(dcase, bad), "stale or wrong entry")
-                count += 4
+                check_reject(lambda: check_discard(dcase, bad), "stale or wrong entry")
     return count
