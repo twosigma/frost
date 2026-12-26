@@ -1721,15 +1721,15 @@ async def test_decoupled_stage_admission_both_adapters_pending(dut: Any) -> None
     p0_old = await iface.dispatch(make_int_req(rd=3))
     p1_old = await iface.dispatch(make_int_req(rd=4))
     back = await iface.dispatch(make_int_req(rd=8))
+    w1 = await iface.dispatch(make_int_req(rd=6))
     br_cond = await iface.dispatch(
         make_branch_req(pc=0x2000, predicted_taken=True, predicted_target=0x2040)
     )
     w0 = await iface.dispatch(make_int_req(rd=5))
-    w1 = await iface.dispatch(make_int_req(rd=6))
     dep_w0 = await iface.dispatch(make_int_req(rd=7))
 
-    # Stage p0_old on port 0 and p1_old on port 1, while dep_w0 waits in INT_RS
-    # for w0 so it can wake from held w0's B2B lane later.
+    # Insert in ROB order. Hold w1 on the multiply result at T+2 so that it
+    # becomes ready alongside the dependent without displacing the branch.
     iface.drive_rs_dispatch(
         RS_INT,
         rob_tag=p0_old,
@@ -1765,12 +1765,12 @@ async def test_decoupled_stage_admission_both_adapters_pending(dut: Any) -> None
     await iface.step()
     iface.drive_rs_dispatch(
         RS_INT,
-        rob_tag=dep_w0,
-        op=OPS["ADD"],
+        rob_tag=w1,
+        op=OPS["XOR"],
         src1_ready=False,
-        src1_tag=w0,
+        src1_tag=blockers[6],
         src2_ready=True,
-        src2_value=0x7,
+        src2_value=0x44,
         src3_ready=True,
     )
     await iface.step()
@@ -1854,17 +1854,18 @@ async def test_decoupled_stage_admission_both_adapters_pending(dut: Any) -> None
 
     # Cycle T+2: BEQ is staged on port 0 while both adapters remain pending.
     # Port 0 issues BEQ and refills w0 into stage 2 on the same clock edge.
+    # Insert its consumer now so the held writer can wake it on the next cycle.
     mul_t, mem_t = next(blocker_pairs)
-    iface.drive_fu_complete(FU_MUL, mul_t, value=0xB005)
+    iface.drive_fu_complete(FU_MUL, mul_t, value=0x4000)
     iface.drive_fu_complete(FU_MEM, mem_t, value=0xB006)
     iface.drive_rs_dispatch(
         RS_INT,
-        rob_tag=w1,
-        op=OPS["XOR"],
-        src1_ready=True,
-        src1_value=0x4000,
+        rob_tag=dep_w0,
+        op=OPS["ADD"],
+        src1_ready=False,
+        src1_tag=w0,
         src2_ready=True,
-        src2_value=0x44,
+        src2_value=0x7,
         src3_ready=True,
     )
     await Timer(1, unit="ps")

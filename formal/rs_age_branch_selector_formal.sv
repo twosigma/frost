@@ -411,7 +411,7 @@ module rs_age_branch_selector_formal #(
           f_two_wide_q <= 1'b1;
           f_tw_s1_q    <= i_alloc1_idx;
           f_tw_s2_q    <= i_alloc2_idx;
-        end else if (i_flush_all || i_flush_en) begin
+        end else begin
           f_two_wide_q <= 1'b0;
         end
 
@@ -424,7 +424,7 @@ module rs_age_branch_selector_formal #(
           f_pflush_q   <= 1'b1;
           f_pf_old_q   <= IdxWidth'(12);
           f_pf_young_q <= IdxWidth'(3);
-        end else if (i_flush_all) begin
+        end else begin
           f_pflush_q <= 1'b0;
         end
       end
@@ -443,12 +443,12 @@ module rs_age_branch_selector_formal #(
         // Simultaneous 2-wide alloc (slot 1 at higher index than slot 2) issues slot 1 on P0
         // and slot 2 on P1.
         c_two_wide_alloc_order :
-        cover (f_two_wide_q && dut_p0_valid && dut_p1_valid &&
+        cover (f_two_wide_q && !i_flush_all && !i_flush_en && dut_p0_valid && dut_p1_valid &&
                dut_p0_oh[f_tw_s1_q] && dut_p1_oh[f_tw_s2_q]);
         // Partial flush kills younger entries without clearing age_tri; surviving older entry 12
         // still issues on P0 ahead of surviving younger entry 3 on P1.
         c_partial_flush_order_kept :
-        cover (f_pflush_q && dut_p0_valid && dut_p1_valid &&
+        cover (f_pflush_q && !i_flush_all && !i_flush_en && dut_p0_valid && dut_p1_valid &&
                dut_p0_oh[f_pf_old_q] && dut_p1_oh[f_pf_young_q]);
       end
     end

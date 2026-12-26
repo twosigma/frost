@@ -1,7 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_age_branch_selector_sel_p1_d16_b2b1_prove]": {
-    "seconds": 13.79,
-    "source": "local-int-rs-age-branch-b2b",
-    "memory_peak_bytes": 134217728
+    "seconds": 58.64,
+    "source": "local-scalar-regression-elapsed",
+    "memory_peak_bytes": 134217728,
+    "memory_source": "local-int-rs-age-branch-b2b"
   }
 }

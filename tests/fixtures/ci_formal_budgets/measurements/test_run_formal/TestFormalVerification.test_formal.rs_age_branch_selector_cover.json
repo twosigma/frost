@@ -1,7 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_age_branch_selector_cover]": {
-    "seconds": 2.8,
-    "source": "local-int-rs-age-branch-b2b",
-    "memory_peak_bytes": 134217728
+    "seconds": 11.774,
+    "source": "local-station-vector-recovery",
+    "memory_peak_bytes": 295178240,
+    "observations": [
+      {
+        "seconds": 2.8,
+        "source": "local-int-rs-age-branch-b2b",
+        "memory_peak_bytes": 134217728
+      }
+    ]
   }
 }

@@ -979,6 +979,38 @@ module int_muldiv_shim #(
     if (f_past_valid && i_rst_n) assume (!(is_div && i_rs_issue.valid) || div_idle);
   end
 
+  if (VECTOR) begin : gen_f_vcfg
+    // Track the outstanding issue at the port, independently of the unit's
+    // start, kill, held and busy signals. A partial flush can kill either
+    // the incoming instruction or the one waiting for acceptance.
+    logic f_vcfg_issue, f_vcfg_held;
+    logic [TagW-1:0] f_vcfg_tag, f_vcfg_age, f_flush_age;
+    assign f_vcfg_issue = i_rs_issue.valid && (i_rs_issue.op == riscv_pkg::VSETVLI ||
+        i_rs_issue.op == riscv_pkg::VSETIVLI || i_rs_issue.op == riscv_pkg::VSETVL);
+    assign f_vcfg_age = (f_vcfg_issue ? i_rs_issue.rob_tag : f_vcfg_tag) - i_rob_head_tag;
+    assign f_flush_age = i_flush_tag - i_rob_head_tag;
+
+    always @(posedge i_clk) begin
+      if (f_vcfg_issue) f_vcfg_tag <= i_rs_issue.rob_tag;
+      if (!i_rst_n) f_vcfg_held <= 1'b0;
+      else if (i_flush || (i_flush_en && f_vcfg_age > f_flush_age)) f_vcfg_held <= 1'b0;
+      else f_vcfg_held <= f_vcfg_issue || (f_vcfg_held && !i_vcfg_accepted);
+
+      if (f_past_valid && i_rst_n) begin
+        // MUL_RS gates VSET with divider busy. The wrapper only accepts
+        // a valid completion when the configuration adapter has room.
+        assume (!f_vcfg_issue || !o_div_busy);
+        assume (!i_vcfg_accepted || o_vcfg_fu_complete.valid);
+        p_vcfg_record_valid : assert (o_vcfg_record.valid == f_vcfg_held);
+        p_vcfg_complete_valid : assert (o_vcfg_fu_complete.valid == f_vcfg_held);
+        if (f_vcfg_held) begin
+          p_vcfg_record_tag : assert (o_vcfg_record.tag == f_vcfg_tag);
+          p_vcfg_complete_tag : assert (o_vcfg_fu_complete.tag == f_vcfg_tag);
+        end
+      end
+    end
+  end
+
   // Divider flushed-tag discipline: once a flush squashes the watched divide,
   // held or issuing, its tag does not appear on a valid DIV completion again
   // until a new divide starts with the same tag value (a reallocated ROB
@@ -1021,7 +1053,8 @@ module int_muldiv_shim #(
                 !mul_trk_valid[WordMulInsert-1] || mul_trk_flushed[WordMulInsert-1]);
       // Divider: busy until its result is taken, a completion carries the tag
       // of the divide that started last, and a squashed divide never completes.
-      assert (o_div_busy == !div_idle);
+      // A held vector configuration also blocks issue on this port.
+      p_div_busy : assert (o_div_busy == (!div_idle || o_vcfg_record.valid));
       assert (!o_div_fu_complete.valid || o_div_busy);
       if ($past(i_rst_n) && $past(div_kill)) assert (div_idle);
       if (!div_idle) assert (div_tag_q == f_started_tag);
@@ -1074,6 +1107,19 @@ module int_muldiv_shim #(
       cover (o_div_fu_complete.valid && !i_div_accepted);
       cover (div_kill && !o_div_fu_complete.valid);
       cover (multiplier_valid_input && o_div_busy);
+      if (VECTOR) begin
+        c_vcfg_stalled :
+        cover (div_idle && o_div_busy && o_vcfg_record.valid && !i_vcfg_accepted &&
+               !i_flush && !i_flush_en && $past(
+            i_rst_n && o_vcfg_record.valid && !i_vcfg_accepted && !i_flush && !i_flush_en
+        ));
+        c_vcfg_handoff :
+        cover (div_idle && o_div_busy && o_vcfg_record.valid && i_vcfg_accepted &&
+               !i_flush && !i_flush_en && $past(
+            i_rst_n && i_rs_issue.valid &&
+               i_rs_issue.op == riscv_pkg::VSETVL && !o_div_busy && !i_flush && !i_flush_en
+        ));
+      end
       if (SHORT_WORD_OPS && ClMulInsert > WordMulInsert) begin
         // A word product in the preceding slot blocks a carry-less issue.
         // The two products can then leave in consecutive cycles.

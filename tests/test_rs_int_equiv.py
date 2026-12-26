@@ -230,3 +230,25 @@ def test_stage_admission_matches_wrapper() -> None:
     actual = equations(wrapper, rtl_names)
     assert equations(comb, comb_names) == actual
     assert equations(seq, {}) == actual
+
+
+def test_age_insertions_match_station() -> None:
+    """Check both the transitivity proof and the selector cover against the RTL."""
+    station = ROOT / "hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station"
+    proof = ROOT / "formal/rs_age_branch_selector_formal.sv"
+
+    def insertions(path: Path) -> list[str]:
+        source = re.sub(r"//[^\n]*|/\*.*?\*/", "", path.read_text(), flags=re.S)
+        # Include slot priority, both loop bounds and the triangular index.
+        loops = re.findall(
+            r"for\(inti=1;i<int'\(DEPTH\);i\+\+\)begin"
+            r"for\(intj=0;j<i;j\+\+\)begin"
+            r"(if\(age_d2_oh\[i\]\).*?)endend",
+            "".join(source.split()),
+        )
+        for body in loops:
+            assert body.count("age_tri[") == 4
+        return loops
+
+    (update,) = insertions(station / "reservation_station.sv")
+    assert insertions(proof) == [update, update]

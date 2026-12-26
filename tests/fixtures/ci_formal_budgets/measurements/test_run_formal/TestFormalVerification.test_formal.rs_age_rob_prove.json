@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_age_rob_prove]": {
+    "seconds": 122.858,
+    "source": "local-station-vector-recovery",
+    "memory_peak_bytes": 571834368
+  }
+}

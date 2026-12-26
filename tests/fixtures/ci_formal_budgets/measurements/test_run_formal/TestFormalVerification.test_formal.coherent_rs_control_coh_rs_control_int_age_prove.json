@@ -1,7 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_rs_control_coh_rs_control_int_age_prove]": {
-    "seconds": 44.95,
-    "source": "local-int-rs-age-branch-b2b",
-    "memory_peak_bytes": 475750001
+    "seconds": 110.13,
+    "source": "local-scalar-regression-cpu",
+    "memory_peak_bytes": 475750001,
+    "memory_source": "local-int-rs-age-branch-b2b"
   }
 }
