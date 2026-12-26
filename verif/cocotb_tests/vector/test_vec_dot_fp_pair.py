@@ -121,6 +121,7 @@ class PairReference(Reference):
         """Start with no FP instruction executed."""
         super().__init__(vlen, mem)
         self.flags: list[int] = []
+        self.fp_flags: list[int] = []  # Include exact results for issue timing.
 
     def run(self, op: Op) -> None:
         """Execute one instruction in program order."""
@@ -141,6 +142,7 @@ class PairReference(Reference):
                 op.kind == "scale",
                 self.rounding,
             )
+            self.fp_flags.append(flags)
             if flags:
                 self.flags.append(flags)
         elif op.kind in BF16:
@@ -660,24 +662,48 @@ async def write_limit(dut: Any) -> None:
         assert bool(total["memory_before_limit"]) == h.paired, total
 
 
-# A dot by itself holds back an FP instruction for 15 clocks. In each of the
-# last 13 of them the instruction can join instead. With read-ahead enabled, a
-# multiply does not join in the last ten of those if an FP instruction is next.
-ALONE = 15
-JOINS = 13
-LATE = 10
-# Clocks between the issues of two FP instructions, for each first one without
-# and with read-ahead. When the first runs by itself, the second waits longer if
-# it reads the result. When the first has joined a dot, any second one waits
-# until the first has drained.
-SPACING = {
-    ("cvt", 0): {"dependent": 42, "independent": 32, "joined": 42},
-    ("cvt", 1): {"dependent": 30, "independent": 20, "joined": 42},
-    ("vfmacc", 0): {"dependent": 41, "independent": 32, "joined": 41},
-    ("vfmacc", 1): {"dependent": 29, "independent": 20, "joined": 41},
-    ("scale", 0): {"dependent": 46, "independent": 35, "joined": 45},
-    ("scale", 1): {"dependent": 31, "independent": 20, "joined": 45},
-}
+# Each LMUL=4 dot reads one VLEN register per clock. The last read
+# traverses gm_read_q, MulStages and we_q. Issue resumes after the write.
+DOT_READS = 4
+ALONE = DOT_READS + 2 + 7 + 1 + 1
+# allow_join_q needs a stable head after the pop. late_join blocks a
+# multiply with an FP follower starting one clock after the last read.
+FIRST_JOIN = 2
+JOINS = ALONE - FIRST_JOIN
+LATE = ALONE - (DOT_READS + 1)
+
+
+def fp_spacing(
+    kind: str,
+    *,
+    rolling: bool,
+    dependent: bool,
+    join_at: int | None = None,
+    flags: int = 0,
+) -> int:
+    """Count clocks from the first FP issue until the second can issue."""
+    # vec_fp_lane wraps unit_depth in input and output registers. Integer
+    # conversion uses eight stages. FMA uses FpPipeDepth, plus two for
+    # the widening multiply.
+    wide = kind == "scale"
+    lane = 1 + (8 if kind == "cvt" else 7 + 2 * int(wide)) + 1
+    # PRE, PRE2 and SNAP put the first launch at +4. Two lanes consume
+    # 32 elements. Without read-ahead each further register costs READ,
+    # READ2 and CAPTURE, plus ADDRESS when the operand widths differ.
+    registers = 4
+    beats = registers * (256 // 32) // 2
+    refill = (registers - 1) * (3 + int(wide))
+    next_issue = 4 + beats
+    if not rolling or join_at is not None:
+        next_issue += refill
+    if join_at is None:
+        # A reader must wait for the last return and its registered write.
+        return next_issue + (lane if dependent else 0)
+    # A joined PRE can lose its first grant to the remaining dot read.
+    # The pair holds both readers and independent followers through the
+    # last write, any flags pulse, fp_idle and release of pair_fp_q.
+    lost_grant = int(join_at < DOT_READS)
+    return next_issue + lost_grant + lane + int(bool(flags)) + 2
 
 
 @cocotb.test()
@@ -686,7 +712,7 @@ async def join_times(dut: Any) -> None:
     start(dut)
     rng = random.Random(0x701)
     dot = PairOp("dot_ss", vd=0, vs2=20, scalar=0x80817F01)
-    # Subnormal FP16 operands would add clocks, so give the source of vfwmul ones.
+    # Make the widening product exact so it drains without a flags pulse.
     ones = PairOp("vmv", vd=28, scalar=0x3C003C00)
     drain: list[Op] = [PairOp("scalar")] * 140
     for first in (
@@ -694,9 +720,8 @@ async def join_times(dut: Any) -> None:
         PairOp("vfmacc", vd=8, vs1=4, vs2=12),
         PairOp("scale", vd=12, vs2=28, scalar=0xFFFFFFFFFFFF3555),
     ):
-        read_ahead = int(dut.FP_ROLLING.value)
+        read_ahead = bool(int(dut.FP_ROLLING.value))
         guarded = int(read_ahead and first.kind != "cvt")
-        spacing = SPACING[first.kind, read_ahead]
         for relation, source in (("dependent", first.vd), ("independent", 24)):
             second = PairOp("cvt", vd=24, vs2=source)
             program: list[Op] = [ones, *drain]
@@ -704,16 +729,30 @@ async def join_times(dut: Any) -> None:
                 # Each scalar instruction delays the first FP one by a clock.
                 program += [dot, *[PairOp("scalar")] * scalars, first, second, *drain]
             h = await execute(dut, rng, program, delay=0)
+            dependent = source == first.vd
+            solo = fp_spacing(first.kind, rolling=read_ahead, dependent=dependent)
             delays = []
             for scalars in range(JOINS + 2):
                 a, b, c = h.issued[1 + 3 * scalars :][:3]
                 joins = h.paired and scalars < JOINS - LATE * guarded
                 assert (a.joins, b.joins, c.joins) == (False, joins, False)
-                assert b.cycle - a.cycle == (scalars + 2 if joins else ALONE)
-                # A joined instruction can lose one clock to a read of the dot.
-                extra = c.cycle - b.cycle - spacing["joined" if joins else relation]
-                assert extra in ((0, 1) if joins else (0,)), (scalars, extra)
-                delays.append(c.cycle - a.cycle - ALONE - spacing[relation])
+                offset = scalars + FIRST_JOIN
+                assert b.cycle - a.cycle == (offset if joins else ALONE)
+                spacing = fp_spacing(
+                    first.kind,
+                    rolling=read_ahead,
+                    dependent=dependent,
+                    join_at=offset if joins else None,
+                    flags=h.ref.fp_flags[2 * scalars],
+                )
+                assert c.cycle - b.cycle == spacing, (
+                    first.kind,
+                    relation,
+                    scalars,
+                    c.cycle - b.cycle,
+                    spacing,
+                )
+                delays.append(c.cycle - a.cycle - ALONE - solo)
             dut._log.info("%s, %s: next delayed by %s", first.kind, relation, delays)
         # Any other next instruction leaves the last ten clocks as they are: a
         # second dot in the queue, or a load, which waits outside it.
@@ -726,7 +765,9 @@ async def join_times(dut: Any) -> None:
             for index, scalars in enumerate(range(JOINS - LATE, JOINS)):
                 a, b = h.issued[1 + length * index :][:2]
                 assert (a.joins, b.joins) == (False, h.paired), (other.kind, scalars)
-                assert b.cycle - a.cycle == (scalars + 2 if h.paired else ALONE)
+                assert b.cycle - a.cycle == (
+                    scalars + FIRST_JOIN if h.paired else ALONE
+                )
 
 
 @cocotb.test(skip=not BF16_BUILD)
