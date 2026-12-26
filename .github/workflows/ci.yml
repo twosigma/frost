@@ -2120,8 +2120,8 @@ jobs:
   # SymbiYosys formal verification. tests/ci_parallel.py runs each job's tasks
   # under the 12.0 GB budget in tests/ci_formal.py, which leaves 4 GB of headroom
   # on a 16 GB hosted runner. A parallel job needs a recorded memory_peak_bytes
-  # for every task, and a task above 12.0 GB runs alone in it. Of the 72 jobs,
-  # 58 use two workers, 7 use three and 7 use one. The workers field sets
+  # for every task, and a task above 12.0 GB runs alone in it. Of the 73 jobs,
+  # 59 use two workers, 7 use three and 7 use one. The workers field sets
   # concurrency even for jobs with "serial" in their names. Stable names
   # select reuse caches.
   # Each job allows 2.2x its planned wall time within 360 minutes, or 330
@@ -2709,7 +2709,7 @@ jobs:
             budget_convention: measured
             timeout_minutes: 360
             pytest_filter: >-
-              test_formal[bf16_
+              test_formal[bf16_mac_
               or test_formal[fp_forward_wake_bmc]
               or test_formal[vec_ordered_sum_equiv_
               or test_formal[vec_pmu_prove]
@@ -3553,6 +3553,15 @@ jobs:
               or test_formal[vec_fp_mem_overlap_queue_bmc]
               or test_formal[vec_vmu_ctx_route_v512_bmc]
               or test_vec_vmu_fwd_rejects_planted_bug[exemption_drops_load_report]
+          - shard: Vector and floating-point 5
+            memory_index: 78
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[bf16_walk_v256_
+              or test_formal[bf16_owners_v256_
+              or test_formal[vec_pair_bf16_
     # A task whose key has a pass marker is skipped; one in twenty of those
     # is proved again as a canary. The markers are cached per job: a main run
     # reads only main's cache, a pull request also its own.

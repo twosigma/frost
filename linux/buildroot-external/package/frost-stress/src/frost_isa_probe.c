@@ -716,14 +716,40 @@ static uint64_t parse_zvl_bits(const char *tok)
     return (uint64_t) bits;
 }
 
-static bool
-parse_isa_string(const char *raw, bool *has_v, bool *has_zve, uint64_t *max_zvl_bits_out)
+enum { ZFBFMIN = 1, ZVFBFMIN = 2, ZVFBFWMA = 4 };
+
+/* Only riscv,isa permits a version suffix on an extension name. */
+static unsigned bf16_token(const char *tok, bool versioned)
+{
+    static const char *const names[] = {"zfbfmin", "zvfbfmin", "zvfbfwma"};
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        size_t n = strlen(names[i]);
+        if (strncmp(tok, names[i], n) != 0)
+            continue;
+        const char *suffix = tok + n;
+        if (versioned && isdigit((unsigned char) *suffix)) {
+            suffix += strspn(suffix, "0123456789");
+            if (*suffix == 'p' && isdigit((unsigned char) suffix[1])) {
+                suffix++;
+                suffix += strspn(suffix, "0123456789");
+            }
+        }
+        if (*suffix == '\0')
+            return 1U << i;
+    }
+    return 0;
+}
+
+static bool parse_isa_string(
+    const char *raw, bool *has_v, bool *has_zve, uint64_t *max_zvl_bits_out, unsigned *bf16)
 {
     *has_v = false;
     *has_zve = false;
     uint64_t max_zvl = 0;
     if (max_zvl_bits_out != NULL)
         *max_zvl_bits_out = 0;
+    if (bf16)
+        *bf16 = 0;
     if (raw == NULL)
         return false;
     while (*raw != '\0' && isspace((unsigned char) *raw))
@@ -752,6 +778,8 @@ parse_isa_string(const char *raw, bool *has_v, bool *has_zve, uint64_t *max_zvl_
             *has_v = true;
         if (is_zve_token(tok))
             *has_zve = true;
+        if (bf16 && n < sizeof(tok) - 1)
+            *bf16 |= bf16_token(tok, true);
         uint64_t zvl = parse_zvl_bits(tok);
         if (zvl > max_zvl)
             max_zvl = zvl;
@@ -765,6 +793,7 @@ struct dt_extensions {
     bool v;
     bool zve;
     bool dot4;
+    unsigned bf16;
     size_t count;
     uint64_t max_zvl_bits;
 };
@@ -790,6 +819,7 @@ static struct dt_extensions parse_dt_ext_list(const char *buf, size_t len)
                 dt.zve = true;
             if (strcmp(tok, "zvdot4a8i") == 0 || strcmp(tok, "zvqdotq") == 0)
                 dt.dot4 = true;
+            dt.bf16 |= bf16_token(tok, false);
             uint64_t zvl = parse_zvl_bits(tok);
             if (zvl > dt.max_zvl_bits)
                 dt.max_zvl_bits = zvl;
@@ -799,6 +829,12 @@ static struct dt_extensions parse_dt_ext_list(const char *buf, size_t len)
             off++;
     }
     return dt;
+}
+
+static bool bf16_matches(struct dt_extensions dt, unsigned isa)
+{
+    return dt.bf16 == isa && (!(isa & ZVFBFMIN) || dt.v) &&
+           (!(isa & ZVFBFWMA) || ((isa & ZFBFMIN) && (isa & ZVFBFMIN)));
 }
 
 static bool parse_cpuinfo_buf(const char *buf,
@@ -1113,15 +1149,18 @@ static int run_selftest(void)
     /* 2. ISA string parser must not confuse rv64 or sv* extensions with V. */
     bool has_v = true, has_zve = true;
     uint64_t max_zvl = 0;
-    const char *stock_isa = "rv64imafdc_zfa_zfh_zfhmin_zicboz_svade_svinval_svnapot_svpbmt_svvptc";
-    if (!parse_isa_string(stock_isa, &has_v, &has_zve, &max_zvl) || has_v || has_zve ||
-        max_zvl != 0) {
+    unsigned bf16;
+    const char *stock_isa =
+        "rv64imafdc_zfa_zfbfmin_zfh_zfhmin_zicboz_svade_svinval_svnapot_svpbmt_svvptc";
+    if (!parse_isa_string(stock_isa, &has_v, &has_zve, &max_zvl, &bf16) || has_v || has_zve ||
+        max_zvl != 0 || bf16 != ZFBFMIN) {
         printf("FROST_ISA_SELFTEST isa-stock: FAIL has_v=%d has_zve=%d\n", has_v, has_zve);
         return 1;
     }
-    const char *present_isa = "rv64imafdcv_zfa_zvl128b_zvl512b_svade_svvptc";
-    if (!parse_isa_string(present_isa, &has_v, &has_zve, &max_zvl) || !has_v || has_zve ||
-        max_zvl != 512) {
+    const char *present_isa =
+        "rv64imafdcv_zfa_zfbfmin1p0_zvfbfmin_zvfbfwma_zvl128b_zvl512b_svade_svvptc";
+    if (!parse_isa_string(present_isa, &has_v, &has_zve, &max_zvl, &bf16) || !has_v || has_zve ||
+        max_zvl != 512 || bf16 != (ZFBFMIN | ZVFBFMIN | ZVFBFWMA)) {
         printf("FROST_ISA_SELFTEST isa-present: FAIL has_v=%d has_zve=%d zvl=%llu\n",
                has_v,
                has_zve,
@@ -1129,11 +1168,29 @@ static int run_selftest(void)
         return 1;
     }
     const char *zve_isa = "rv64imafdc_zve32x_svade";
-    if (!parse_isa_string(zve_isa, &has_v, &has_zve, &max_zvl) || has_v || !has_zve) {
+    if (!parse_isa_string(zve_isa, &has_v, &has_zve, &max_zvl, NULL) || has_v || !has_zve) {
         printf("FROST_ISA_SELFTEST isa-zve: FAIL has_v=%d has_zve=%d\n", has_v, has_zve);
         return 1;
     }
     printf("FROST_ISA_SELFTEST isa-parser: pass\n");
+
+    const char dt_bf16[] = "v\0zfbfmin\0zvfbfmin\0zvfbfwma\0";
+    const char other[] = "xzfbfmin\0zvfbfmin1p0\0zvfbfwmax\0";
+    struct dt_extensions full = parse_dt_ext_list(dt_bf16, sizeof(dt_bf16));
+    if (!bf16_matches(full, bf16) || parse_dt_ext_list(other, sizeof(other)).bf16 ||
+        bf16_token("zfbfmin1p", true) || bf16_token("zvfbfwma1p0x", true)) {
+        printf("FROST_ISA_SELFTEST bf16-token: FAIL\n");
+        return 1;
+    }
+    for (unsigned row = 0; row < 8; row++) {
+        struct dt_extensions partial = {.v = true, .bf16 = row};
+        if (bf16_matches(partial, row) != (row < 4 || row == 7) ||
+            bf16_matches(full, row) != (row == 7) || bf16_matches(partial, bf16) != (row == 7)) {
+            printf("FROST_ISA_SELFTEST bf16: FAIL row=%u\n", row);
+            return 1;
+        }
+    }
+    printf("FROST_ISA_SELFTEST bf16: pass\n");
 
     /* 3. DT NUL-delimited extension parser. */
     const char dt_stock[] = "i\0m\0a\0f\0d\0c\0svade\0svvptc\0";
@@ -1622,10 +1679,12 @@ run_discover(const char *run_id, enum expect_mode expect, uint64_t expected_vlen
     bool dt_ext_ok = dt.count > 0;
 
     bool dt_isa_ok = false, dt_isa_v = false, dt_isa_zve = false;
+    unsigned dt_isa_bf16 = 0;
     uint64_t dt_isa_zvl_bits = 0;
     if (dt_isa_len > 0) {
         dt_isa_buf[dt_isa_len] = '\0';
-        dt_isa_ok = parse_isa_string(dt_isa_buf, &dt_isa_v, &dt_isa_zve, &dt_isa_zvl_bits);
+        dt_isa_ok =
+            parse_isa_string(dt_isa_buf, &dt_isa_v, &dt_isa_zve, &dt_isa_zvl_bits, &dt_isa_bf16);
     } else {
         dt_isa_buf[0] = '\0';
     }
@@ -1642,8 +1701,8 @@ run_discover(const char *run_id, enum expect_mode expect, uint64_t expected_vlen
         ci_ok = parse_cpuinfo_buf(
             cpuinfo_buf, cpu, ci_isa, sizeof(ci_isa), ci_hart_isa, sizeof(ci_hart_isa));
         if (ci_ok) {
-            ci_ok = parse_isa_string(ci_isa, &ci_isa_v, &ci_isa_zve, NULL) &&
-                    parse_isa_string(ci_hart_isa, &ci_hart_v, &ci_hart_zve, NULL);
+            ci_ok = parse_isa_string(ci_isa, &ci_isa_v, &ci_isa_zve, NULL, NULL) &&
+                    parse_isa_string(ci_hart_isa, &ci_hart_v, &ci_hart_zve, NULL, NULL);
         }
     }
 
@@ -1731,6 +1790,21 @@ run_discover(const char *run_id, enum expect_mode expect, uint64_t expected_vlen
         return out;
     }
 
+    printf("%s id=%s case=discover zfbfmin=%d zvfbfmin=%d zvfbfwma=%d\n",
+           TOKEN_INFO,
+           run_id,
+           !!(dt.bf16 & ZFBFMIN),
+           !!(dt.bf16 & ZVFBFMIN),
+           !!(dt.bf16 & ZVFBFWMA));
+    if (!bf16_matches(dt, dt_isa_bf16)) {
+        snprintf(out.reason,
+                 sizeof(out.reason),
+                 "bf16_disagreement(ext=%u,isa=%u)",
+                 dt.bf16,
+                 dt_isa_bf16);
+        printf("%s id=%s case=discover verdict=FAIL reason=%s\n", TOKEN_PREFIX, run_id, out.reason);
+        return out;
+    }
     if (hwp_all_rc != 0 || hwp_hart_rc != 0 ||
         pairs_all[0].key != RISCV_HWPROBE_KEY_BASE_BEHAVIOR ||
         pairs_all[1].key != RISCV_HWPROBE_KEY_IMA_EXT_0 ||

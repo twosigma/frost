@@ -233,9 +233,10 @@ FROST_VEC_FP_ROLLING=0 ./fpga/build/build.py x3 --stop-after synth
 FROST_VEC_FP_ROLLING=0 ./fpga/build/build.py x3 --start-at opt
 ```
 
-The generated device tree withholds BF16 tokens for rolling profiles,
-including the VLEN 256 vector default. With `FROST_VECTOR_BF16_ROLLING=0`
-in both build and packaging, the tree lists the enabled BF16 extensions.
+The generated tree lists each enabled BF16 extension in both ISA
+properties. The default VLEN 256 vector build uses BF16 read-ahead.
+Setting `FROST_VECTOR_BF16_ROLLING=0` changes only the read schedule.
+Use the same switches for the build and packaging.
 
 The `vec_bf16_test` program loads on X3 only: it needs `VLEN=256`, which a
 VCU118 vector build need not select. It expects each BF16 instruction to run or

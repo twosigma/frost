@@ -1643,7 +1643,8 @@
       "vec_string_dispatch_386_511_v512": 390,
       "vec_string_dispatch_512_513_v128": 720,
       "vec_string_dispatch_512_513_v256": 720,
-      "vec_string_dispatch_512_513_v512": 720
+      "vec_string_dispatch_512_513_v512": 720,
+      "vec_bf16_test_absent_v256": 6497
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -1889,7 +1890,8 @@
       "vec_crypto_irq_test_v128_sha512": 1405,
       "vec_crypto_irq_test_v128_aes_sha256": 1278,
       "vec_crypto_irq_test_v256_sha512": 797,
-      "vec_crypto_irq_test_v256_aes_sha256": 1351
+      "vec_crypto_irq_test_v256_aes_sha256": 1351,
+      "vec_bf16_test_absent_v256": 547
     }
   },
   "job_overhead_seconds": {
@@ -1962,7 +1964,8 @@
       "Zicboz": 221,
       "Zicboz clearing benchmark": 110,
       "Zicboz eviction": 136,
-      "Zicboz large cache": 129
+      "Zicboz large cache": 129,
+      "Vector programs, BF16": 142
     },
     "ddr": {
       "32 KiB L1I": 198,
@@ -1998,7 +2001,8 @@
       "Vector programs, CSR ordering": 150,
       "Vector programs, memory and strides": 150,
       "Zicboz": 152,
-      "Zicboz eviction": 136
+      "Zicboz eviction": 136,
+      "Vector programs, BF16": 150
     }
   },
   "capped_plan_seconds": {
@@ -2412,6 +2416,28 @@
         "ddr": 20.33
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "fd5606d16c6e43b27d146ecaf52890a50ef07f28",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "program": "vec_bf16_test_absent_v256",
+      "test_source_sha256": {
+        "sw/apps/vec_bf16_test/main.c": "c16fa1c6892b3d664214cc62d9a3316ba3e718e8246e1d4ed1cc10ccc1373e50"
+      },
+      "description": "Default VLEN 256 BF16 with no ISA overrides. Clean full-core builds and runs with the BRAM coverage and DDR settings. Build and run with eight compiler jobs, one simulation thread and seed 2173. BRAM uses line, branch and user coverage and boots twice. DDR boots once. Each peak covers the whole container and cycles count the longest boot.",
+      "measured_seconds": {
+        "bram": 2952.82,
+        "ddr": 248.19
+      },
+      "clean_peak_bytes": {
+        "bram": 3540525056,
+        "ddr": 2330488832
+      },
+      "measured_cycles": {
+        "bram": 1381199,
+        "ddr": 158213
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "fetch_bram_call_seconds": {
@@ -2556,7 +2582,8 @@
       "Zicboz": 828,
       "Zicboz clearing benchmark": 6409,
       "Zicboz eviction": 2442,
-      "Zicboz large cache": 5918
+      "Zicboz large cache": 5918,
+      "Vector programs, BF16": 6639
     },
     "ddr": {
       "32 KiB L1I": 741,
@@ -2592,7 +2619,8 @@
       "Vector programs, CSR ordering": 1950,
       "Vector programs, memory and strides": 2026,
       "Zicboz": 699,
-      "Zicboz eviction": 1029
+      "Zicboz eviction": 1029,
+      "Vector programs, BF16": 697
     }
   }
 }

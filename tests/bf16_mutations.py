@@ -12,12 +12,13 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check single RTL faults in a disposable checkout using the repository launcher."""
+"""Check single RTL faults in a disposable checkout of the committed tree."""
 
 import argparse
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +27,7 @@ EXEC = "vector/vec_fp_exec.sv"
 FMA = "ex_stage/fpu/fp_fma_pipe.sv"
 STREAM = "cocotb vec_bf16_stream_v256"
 MAC = "cocotb vec_bf16_mac"
-STRESS = "formal --target bf16_walk_v256 --task bf16_stress_prove"
+STRESS = "formal --target bf16_walk_v256 --task bf16_stress_prove -v"
 
 # Each change must match exactly once. A positive run in the same checkout
 # precedes each family. Refuse missing tools, compilation errors and timeouts.
@@ -47,14 +48,14 @@ CASES = {
     "add": (
         STREAM,
         EXEC,
-        "if (!bf_mac_q) begin",
-        "if (bf_mac_q) lane_op = 2; else begin",
+        "if (!bf_mac_d) begin",
+        "if (bf_mac_d) lane_op = 2; else begin",
     ),
     "negate": (
         STREAM,
         EXEC,
-        "if (!bf_mac_q) begin",
-        "if (bf_mac_q) lane_neg_prod = 1; else begin",
+        "if (!bf_mac_d) begin",
+        "if (bf_mac_d) lane_neg_prod = 1; else begin",
     ),
     "box": (STREAM, EXEC, "64'h7fc0)", "64'h7e00)"),
     "quiet": (
@@ -138,16 +139,35 @@ def main() -> None:
         )
         (args.logs / "commit").write_text(sha + "\n")
 
-        def run(label: str, command: str) -> tuple[int, str]:
+        def run(label: str, command: str) -> tuple[int, bool]:
             path = args.logs / (label + ".log")
+            kind, *options = command.split()
+            cwd = tree
+            commands = [["./scripts/frost.py", kind, *options]]
+            if Path("/.dockerenv").exists():
+                # Already in the project image. Keep the launcher's fresh
+                # build for every fault, including consecutive stream tests.
+                cwd = tree / "tests"
+                commands = [[sys.executable, f"test_run_{kind}.py", *options]]
+                if kind == "cocotb":
+                    commands.insert(0, ["make", "clean"])
             with path.open("wb") as output:
-                proc = subprocess.run(
-                    ["./scripts/frost.py", *command.split()],
-                    cwd=tree,
-                    stdout=output,
-                    stderr=subprocess.STDOUT,
+                for argv in commands:
+                    proc = subprocess.run(
+                        argv,
+                        cwd=cwd,
+                        stdout=output,
+                        stderr=subprocess.STDOUT,
+                        timeout=2700,
+                    )
+                    if proc.returncode:
+                        break
+            with path.open(errors="replace") as log:
+                detected = any(
+                    re.search(r"AssertionError|Assertion failed|Assert failed", line)
+                    for line in log
                 )
-            return proc.returncode, path.read_text(errors="replace")
+            return proc.returncode, detected
 
         clean = set()
         failures = []
@@ -164,12 +184,10 @@ def main() -> None:
                 clean.add(command)
             try:
                 rtl.write_text(before.replace(source, mutation))
-                code, log = run(name, command)
+                code, detected = run(name, command)
             finally:
                 rtl.write_text(before)
-            if code and re.search(
-                r"AssertionError|Assertion failed|Assert failed", log
-            ):
+            if code and detected:
                 print(name, "detected", flush=True)
             else:
                 failures.append(name)

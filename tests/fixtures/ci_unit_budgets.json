@@ -3168,6 +3168,21 @@
       "container_memory_peak_bytes": {
         "vec_fp_overlap_reg_v256": 461950976
       }
+    },
+    {
+      "base_commit": "b78f8c17776e2088242f91de31e08a3c77ea5619",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean default-BF16 simulation with FROST_RANDOM_START_SEED=1 and four build jobs. Wall seconds include compilation and all test cases. The container memory peak includes file cache. Hosted scheduling uses separate measurements.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_fp_vmu.py": "755248722dacb9992f451d7336eea0043eb4083bdeef3d9874de884e71275830",
+        "tests/test_run_cocotb.py": "90cafb7750868d71d495d1084e8f3bede84b7ca004d592a402cb04a90a6c2540"
+      },
+      "measured_seconds": {
+        "vec_bf16_vmu_default_v256": 58.1616
+      },
+      "container_memory_peak_bytes": {
+        "vec_bf16_vmu_default_v256": 863432704
+      }
     }
   ],
   "hosted_measurements": [

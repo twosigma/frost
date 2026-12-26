@@ -1965,7 +1965,7 @@ that lengthen the boundary tasks. The `test-formal` matrix in
 to exactly one job. Keep a job's name when its tasks change, because the name
 selects its reuse cache.
 
-The `test-formal` matrix has 72 jobs. Of these, 58 use two workers, 7 use
+The `test-formal` matrix has 73 jobs. Of these, 59 use two workers, 7 use
 three and 7 use one. The `workers` field controls concurrency. Of the jobs
 with `serial` in their names, 26 use two workers, 4 use three and 7 use one.
 
@@ -2698,7 +2698,6 @@ bounds in place when promoting a companion into its registered target.
 | F071 | [`rob_replay_source`](investigations/rob_replay_source.sby) | `f071_source_bmc`, `f071_source_cover` |
 | Vector division | [`vec_div_lane_radix4`](investigations/vec_div_lane_radix4.sby) | `prove_64`, `bmc_sew8`, `cover_64` |
 | BF16 | [`bf16_retire_program`](investigations/bf16_retire_program.sby) | `retire_cover`, `drain_cover` |
-| BF16 | [`vec_pair_bf16`](investigations/vec_pair_bf16.sby) | `pair_first_cover`, `pair_last_cover` |
 
 In the local radix-4 divider investigation, `prove_64` checks the controller,
 each digit decision and the updates to the remainder and quotient registers
@@ -2707,7 +2706,7 @@ after alignment and each division step. It does not prove the end-to-end
 checks that relation and latency for 8-bit operands within its bound.
 `cover_64` exercises the fast paths, long divisions, resets and reuse.
 
-The four BF16 tasks are examples, not proofs. They fix the program and set
+The two BF16 retirement covers give examples. They fix the program and set
 every other free value to zero, except that `retire_cover` chooses a scenario
 of `bf16_retire_program.sv` (six are named; the other two values put the
 multiply-add first at SEW 32) and how long scenario 3's mispredicted branch
@@ -2717,8 +2716,7 @@ retires with a nonzero `vstart`, a mispredicted branch while a retired one
 enters the vector queue, and the traps of a conversion and a multiply-add at
 an unsupported element width. `drain_cover` retires the widening conversion,
 the narrowing conversion and the vector-vector multiply-add, and then finds
-the vector unit idle. `vec_pair_bf16` reaches a join with a packed dot and
-both read-aheads in one program.
+the vector unit idle.
 
 `investigations/coherence_grant_line_history.sby` passes `-D GRANT_LINE_PROOF`
 when reading `coherence_store_buffer.sv`, matching `coherence_grant_line_history.sby`
@@ -5557,6 +5555,10 @@ These are qualification targets. Collect passing time and peak-memory records be
 
 ## Optional BF16 configurations
 
+Vector and floating-point 5 runs the `rolling` and `stress` profiles
+of `bf16_walk_v256` and `bf16_owners_v256` in CI. Each has a bounded
+check, an induction and a real-lane cover. It also runs both
+`vec_pair_bf16` covers. The whole-CPU port checks stay local.
 CI runs three fast BF16 tasks in Vector and floating-point 4,
 `bf16_mac_pipe` (`prove`, `cover`) and `bf16_mac_arith` (`sum_bmc`).
 The specialized lane induction checks the nine-clock BF16 service
@@ -5633,6 +5635,12 @@ whole register file, and assume that their driver offers only legal commands.
 The `ordinary`, `rolling`, `stress` and `unregistered` `bmc` tasks of the two
 targets search only the first six clocks, from reset, to keep them short; the
 matching `prove` tasks check the same assertions on every clock.
+Ordinary tests explicitly disable both read-aheads. The general one
+can handle widening when only the BF16 one is off. The rolling and
+stress tasks leave general FP read-ahead enabled. Prove the phase
+registers agree and the general enables cannot overwrite a BF16
+snapshot. The sum instruction bit is meaningful while busy. Check
+the sum request and accumulator even between commands.
 
 The inductions of `bf16_off_equiv` compare the paired registers of both
 copies. For the baseline executor's extra return stage they compare its
@@ -5662,18 +5670,39 @@ grants, and assumes two facts about the caller. An instruction arrives only
 when the executor is ready, and only the forms that `vec_unit` allows share
 the ports. `vec_pair_bf16` checks both for its programs.
 
-Run both `vec_pair_bf16` scripts on one Yosys thread. Their design has 106
-memories. With that number, `opt_clean` of Yosys 0.70 can remove write ports
-that are in use when it runs on several threads, and the task then checks a
-different design.
+The `vec_pair_bf16` covers use fixed six-instruction programs in the two
+orders. `pair_first_cover` has 104 frames and `pair_last_cover` has 156.
+Each task must reach all nine covers. Its original program must show
+a join with a packed dot and both kinds of read-ahead. The first-pair
+program reaches eight covers and the last-pair program seven.
+
+Both tasks can select the same second sequence at reset. Two more dots
+after a paired FMA force a deferred FP write (`c_deferred`), which
+neither original program reaches. Another FMA reads ahead after the
+pair releases the ports (`c_ahead_after_join`), which the last-pair
+program also misses. A BF16 MAC runs last. Undefined values remain
+free. The two BMC tasks vary the programs within the original
+families and check 104 frames. The lane model uses 9 cycles for BF16
+and FMA, 10 for integer conversion and 11 for widening multiply.
+
+The script sets one Yosys thread for every task. With multiple threads, `opt_clean` of Yosys 0.70 can remove write ports
+that are in use, changing the design under test.
 
 ```bash
-./scripts/frost.py run env YOSYS_MAX_THREADS=1 python3 tests/test_run_formal.py --target vec_pair_bf16
+./scripts/frost.py formal --target vec_pair_bf16
 ```
 
+The single-owner driver can reset on cycle 18, or also on cycle 17
+with unregistered reads. Removing a read stage advances the first
+four-beat burst and its last return by one cycle. The reset cover
+requires a write and a return on that same edge.
+
 The three executor owner covers use a 192-frame witness driver. Short MACs
-exercise both owners, a blocked destination and slot reuse on W0. After
-reset a full group fills the tag ring and a disjoint successor wraps it.
+exercise both owners, a blocked destination and slot reuse on W0.
+For the flag witness the first MAC starts with 1 in v8 and 0 in v0.
+The scalar signaling NaN must raise invalid with both owners occupied.
+This is part of that cover goal. The initial register file stays free.
+After reset a full group fills the tag ring and a disjoint successor wraps it.
 The last reset overlaps a return and a write. Only the stress cover schedules
 the two free stress inputs at the first rolling swap of the full group.
 It checks that both sources are `$anyseq` before driving them. Separate

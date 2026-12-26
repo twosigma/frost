@@ -133,6 +133,7 @@ ISA_STRING = "rv64imafdc_zfa_zfbfmin_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_zicc
 X3_VECTOR_EXTENSIONS = (
     "zvbb", "zvbc", "zvdot4a8i",
     "zve32f", "zve32x", "zve64d", "zve64f", "zve64x",
+    "zvfbfmin", "zvfbfwma",
     "zvfh", "zvfhmin",
     "zvkb", "zvkg", "zvkn", "zvknc", "zvkned", "zvkng", "zvknha", "zvknhb",
     "zvkt", "zvqdotq",

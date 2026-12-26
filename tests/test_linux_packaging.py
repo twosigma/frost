@@ -607,6 +607,149 @@ def test_vcu118_device_tree_isa_matches_the_boot_packer() -> None:
         assert int(block[1]) == packer.CBOZ_BLOCK_BYTES == int(rtl_block[1])
 
 
+@pytest.mark.parametrize(
+    "board,vector,vlen",
+    [
+        ("x3", True, 256),
+        ("vcu118", False, 256),
+        ("vcu118", True, 128),
+        ("vcu118", True, 256),
+        ("vcu118", True, 512),
+    ],
+)
+def test_default_optional_isa(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, board: str, vector: bool, vlen: int
+) -> None:
+    """Compare both CPU properties to hardware, independently of publication policy."""
+    build = _load_script(
+        "linux_packaging_fpga_build", REPO_ROOT / "fpga/build/build.py"
+    )
+    ddr_log2 = build.board_ddr_capacity_log2_bytes(
+        build.BOARD_DESIGN_DIR / f"{board}_ddr_bd.tcl"
+    )
+    # Keep the mapping independent of the packer's token lists and qualification
+    # tables. A new switch must be classified even when it defaults to zero.
+    extensions = {
+        "FROST_ZFBFMIN": ("Zfbfmin", "zfbfmin"),
+        "FROST_VECTOR_ZVFBFMIN": ("VectorZvfbfmin", "zvfbfmin"),
+        "FROST_VECTOR_ZVFBFWMA": ("Bf16Mac", "zvfbfwma"),
+        "FROST_VECTOR_ZVFH": ("VectorZvfh", "zvfh"),
+        "FROST_VECTOR_DOT4": ("VectorDot4", "zvdot4a8i zvqdotq"),
+        "FROST_VECTOR_ZVVM_TILE": ("ZvvmTileEnabled", "zvvmtls zvvmttls"),
+        "FROST_VECTOR_ZVVM_INT": (
+            "ZvvmIntEnabled",
+            "zvvi16i32mm zvvi8i32mm zvvi4i32mm",
+        ),
+        "FROST_VECTOR_ZVVM_BF16": ("ZvvmBf16Enabled", "zvvbf16fp32mm"),
+    }
+    internal = {
+        "FROST_VEC_FP_ROLLING",
+        "FROST_DOT_FP_PAIR",
+        "FROST_VECTOR_BF16_ROLLING",
+        "FROST_VEC_EARLY_LOAD",
+        "FROST_VEC_STRIDE_SPAN",
+        "FROST_VEC_FAST_TURN",
+        "FROST_VEC_SUM_UNIT",
+        "FROST_VECTOR_ZVVM_STATE",
+    }
+    defaults = build.selected_fp_switches({}, vector=vector, vlen=vlen)
+    assert defaults.keys() == extensions.keys() | internal
+    package = REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+    board_config = {
+        "FROST_CPU_CONFIG",
+        "FROST_CPU_DEBUG_BASE",
+        "FROST_DDR_CAPACITY_LOG2_BYTES",
+        "FROST_PMA_CACHED_BASE",
+        "FROST_PMA_UNCACHED_BASE",
+        "FROST_PMA_UNCACHED_BYTES",
+        "FROST_PMA_UNCACHED_EXEC_BYTES",
+        "FROST_PMA_DEVICE0_BASE",
+        "FROST_PMA_DEVICE0_BYTES",
+        "FROST_PMA_DEVICE1_BASE",
+        "FROST_PMA_DEVICE1_BYTES",
+        "FROST_PMA_DEVICE2_BASE",
+        "FROST_PMA_DEVICE2_BYTES",
+        "FROST_PMA_LEGACY_DEVICE_STORES",
+    }
+    vector_package = package.parent / "vector/vec_pkg.sv"
+    switches = set(
+        re.findall(
+            r"^\s*`(?:ifn?def|elsif)\s+(FROST_\w+)",
+            package.read_text() + "\n" + vector_package.read_text(),
+            re.M,
+        )
+    )
+    assert switches - defaults.keys() == board_config
+    for name in defaults:
+        monkeypatch.delenv(name, raising=False)
+    # VECTOR also controls these subsets as a group, including the
+    # minimum length promises appropriate to this particular core.
+    vector_group = set(
+        "v zvbb zvbc zve32f zve32x zve64d zve64f zve64x zvfhmin "
+        "zvkb zvkg zvkn zvknc zvkned zvkng zvknha zvknhb zvkt".split()
+    )
+    lengths = (32, 64, 128, 256, 512)
+    # The FROST memory map provides the Svpbmt alias from 1 GiB of DDR.
+    pbmt = ddr_log2 >= 30
+    expected = {"svpbmt"} if pbmt else set()
+    if vector:
+        expected.update(vector_group)
+        expected.update(f"zvl{bits}b" for bits in lengths if bits <= vlen)
+    optional = {"svpbmt"} | vector_group | {f"zvl{bits}b" for bits in lengths}
+    checks = [
+        f'if (riscv_pkg::DdrCapacityLog2Bytes != {ddr_log2}) $error("DDR capacity");',
+        f'if (riscv_pkg::PbmtAliasEnabled != {int(pbmt)}) $error("svpbmt");',
+    ]
+    for switch, (param, names) in extensions.items():
+        optional.update(names.split())
+        if switch.startswith("FROST_VECTOR_") and not vector:
+            continue
+        if defaults[switch]:
+            expected.update(names.split())
+        checks.append(
+            f'if (riscv_pkg::{param} != {defaults[switch]}) $error("{switch}");'
+        )
+    # Use the board's DDR aperture and leave all ISA switches at their RTL defaults.
+    check = tmp_path / "isa_defaults.sv"
+    check.write_text("module isa_defaults;\n" + "\n".join(checks) + "\nendmodule\n")
+    subprocess.run(
+        [
+            "verilator",
+            "--lint-only",
+            "--top-module",
+            "isa_defaults",
+            f"-DFROST_DDR_CAPACITY_LOG2_BYTES={ddr_log2}",
+            package,
+            check,
+        ],
+        check=True,
+        cwd=tmp_path,
+        timeout=30,
+    )
+    packer = _load_module(SBI_PACKER)
+    sources = {
+        "generated": packer.gen_dts(
+            clk_hz=1,
+            initrd_range=None,
+            bootargs="",
+            model="test",
+            board=board,
+            vector=True if board == "vcu118" and vector else None,
+            vlen=vlen,
+        )
+    }
+    if board == "vcu118" and vlen == 256:
+        suffix = "_vector" if vector else ""
+        path = REPO_ROOT / f"boards/vcu118/dts/frost_vcu118{suffix}.dts"
+        sources[path.name] = path.read_text()
+    for source, dts in sources.items():
+        dtb = packer.compile_dtb(dts, tmp_path, "dtc")
+        properties = packer.fdt_cpu_isa_info(dtb)["properties"]
+        assert set(properties) == {"riscv,isa", "riscv,isa-extensions"}
+        for name, tokens in properties.items():
+            assert optional.intersection(tokens) == expected, (source, name)
+
+
 @pytest.mark.parametrize("board", ["x3", "vcu118"])
 def test_vector_device_tree_matches_board(board: str, tmp_path: Path) -> None:
     """Compiled DT properties describe X3's vector subsets and VCU118's scalar core."""
@@ -639,6 +782,8 @@ def test_vector_device_tree_matches_board(board: str, tmp_path: Path) -> None:
         "zve64d",
         "zve64f",
         "zve64x",
+        "zvfbfmin",
+        "zvfbfwma",
         "zvfh",
         "zvfhmin",
         "zvkb",
@@ -1087,14 +1232,14 @@ def test_implicit_bf16_rolling_matches_explicit(
     props = packer.fdt_cpu_isa_info(dtb)["properties"]
     assert set(props) == {"riscv,isa", "riscv,isa-extensions"}
     for tokens in props.values():
-        assert set(packer.BF16_EXTENSIONS).isdisjoint(tokens)
+        assert set(packer.BF16_EXTENSIONS).issubset(tokens)
     monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", "0")
-    assert implicit != tree()
+    assert implicit == tree()
 
 
 @pytest.mark.parametrize("rolling", ["0", "1"])
 def test_bf16_device_tree(monkeypatch: pytest.MonkeyPatch, rolling: str) -> None:
-    """Both ISA properties publish qualified BF16 tokens and withhold rolling."""
+    """Both ISA properties list BF16 with either read schedule and Zvfh off."""
     for name in ("FROST_ZFBFMIN", "FROST_VECTOR_ZVFBFMIN", "FROST_VECTOR_ZVFBFWMA"):
         monkeypatch.setenv(name, "1")
     monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", rolling)
@@ -1115,10 +1260,7 @@ def test_bf16_device_tree(monkeypatch: pytest.MonkeyPatch, rolling: str) -> None
     for tokens in (isa[1].split("_"), re.findall(r'"([^"]+)"', extensions[1])):
         assert {"zfh", "zfhmin", "zvfhmin"}.issubset(tokens)
         assert "zvfh" not in tokens
-        if rolling == "0":
-            assert bf16.issubset(tokens)
-        else:
-            assert bf16.isdisjoint(tokens)
+        assert bf16.issubset(tokens)
 
     # Explicit opt-out strips all BF16 tokens from both ISA properties.
     for name in ("FROST_ZFBFMIN", "FROST_VECTOR_ZVFBFMIN", "FROST_VECTOR_ZVFBFWMA"):
@@ -1224,8 +1366,6 @@ def test_vcu118_metadata_per_property_isa_view(
         "FROST_VECTOR_ZVFH",
     ):
         monkeypatch.delenv(name, raising=False)
-    # Check omissions on the publishable profile.
-    monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", "0")
     packer = _load_module(SBI_PACKER)
     meta = _load_module(REPO_ROOT / "fpga/common/vcu118_metadata.py")
     base_dts = packer.gen_dts(
@@ -1290,8 +1430,6 @@ def test_supplied_dtb_bf16_checked_per_property(
         "FROST_VECTOR_ZVFH",
     ):
         monkeypatch.delenv(name, raising=False)
-    # Check omissions on the publishable profile.
-    monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", "0")
     packer = _load_module(SBI_PACKER)
     monkeypatch.setattr(packer, "build_shim", lambda *args: b"\x13\x00\x00\x00")
     monkeypatch.setattr(packer, "write_images", lambda *args: 0)
@@ -1488,7 +1626,7 @@ def test_supplied_dtb_non_bf16_partial_rolling_and_disabled_zvfh_per_property(
         ):
             check_scalar_off(_add_dts_isa_token(scalar_off_dts, prop, "zfbfmin"))
 
-    # 3. Rolling BF16 (unpublished): any BF16 token in one property alone fails.
+    # 3. Read-ahead requires the same tokens in both properties.
     set_env(FROST_VECTOR_BF16_ROLLING="1")
     rolling_dts, check_rolling = make_and_check(
         board="x3", vector=True, clk_hz=packer.X3_CLK_HZ
@@ -1499,10 +1637,10 @@ def test_supplied_dtb_non_bf16_partial_rolling_and_disabled_zvfh_per_property(
                 ValueError,
                 match=f"DTB {prop} BF16 extensions disagree with the qualified build",
             ):
-                check_rolling(_add_dts_isa_token(rolling_dts, prop, ext))
+                check_rolling(_strip_dts_isa_token(rolling_dts, prop, ext))
 
     # 4. Partial qualified BF16 (minima only, no MAC): single-property overclaim or drop fails.
-    set_env(FROST_VECTOR_ZVFBFWMA="0", FROST_VECTOR_BF16_ROLLING="0")
+    set_env(FROST_VECTOR_ZVFBFWMA="0")
     minima_dts, check_minima = make_and_check(
         board="x3", vector=True, clk_hz=packer.X3_CLK_HZ
     )
@@ -1552,10 +1690,7 @@ def test_vcu118_vector_device_tree_names_zvl_up_to_vlen(vlen: int) -> None:
         for ext in packer.X3_ISA_STRING.split("_")
         if not re.fullmatch(r"zvl\d+b", ext)
     ]
-    if vlen != 256:
-        # These widths use the non-rolling profile.
-        assert set(packer.BF16_EXTENSIONS) <= set(plain)
-        plain = [ext for ext in plain if ext not in packer.BF16_EXTENSIONS]
+    assert set(packer.BF16_EXTENSIONS) <= set(plain)
     assert plain == base
     if vlen == 256:
         assert isa == packer.X3_ISA_STRING
@@ -1979,7 +2114,7 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
         assert "_svpbmt" in isa_str
         zv_slice = tuple(ext for ext in ext_tokens if ext.startswith("zv"))
         assert zv_slice == packer.X3_VECTOR_EXTENSIONS
-        assert len(zv_slice) == 24
+        assert len(zv_slice) == 26
         zv_binding = [ext for ext in zv_slice if not ext.startswith("zvl")]
         assert zv_binding == sorted(zv_binding)
         assert ext_tokens[ext_tokens.index("zkt") + 1] == "zvbb"
@@ -2351,8 +2486,7 @@ def test_advertised_isa_lists_agree() -> None:
                 readme_exts.add(token)
     # Supm is an execution-environment / user-ABI extension supplied by ssnpm
     # rather than a separate device-tree riscv,isa-extensions token.
-    # The RTL supports BF16 but the rolling profile withholds its tokens.
-    readme_non_dt_exts = {"supm", *packer.BF16_EXTENSIONS}
+    readme_non_dt_exts = {"supm"}
     assert readme_non_dt_exts <= readme_exts
     assert not (readme_non_dt_exts & x3_advertised)
     assert readme_exts - readme_non_dt_exts == x3_advertised
@@ -2383,6 +2517,8 @@ def test_advertised_isa_lists_agree() -> None:
     for zv_ext in (
         "Zvbb",
         "Zvbc",
+        "Zvfbfmin",
+        "Zvfbfwma",
         "Zvfh",
         "Zvfhmin",
         "Zvkb",
@@ -2457,7 +2593,7 @@ def test_advertised_isa_lists_agree() -> None:
         | x3_v_implied
         | {"zvkb", "zvkn", "zvknc", "zvkng"}
         | unmodeled
-        == (x3_advertised | set(packer.BF16_EXTENSIONS)) - advertised
+        == x3_advertised - advertised
     )
 
     predecode = _load_module(
@@ -3799,7 +3935,11 @@ def _setup_incremental_pack_app(
             "FROST_VECTOR_BF16_ROLLING",
             "bf16_rolling",
             (
-                ({"FROST_VECTOR_BF16_ROLLING": "1"}, set(), True),
+                (
+                    {"FROST_VECTOR_BF16_ROLLING": "1"},
+                    {"zfbfmin", "zvfbfmin", "zvfbfwma"},
+                    True,
+                ),
                 (
                     {"FROST_VECTOR_BF16_ROLLING": "0"},
                     {"zfbfmin", "zvfbfmin", "zvfbfwma"},
@@ -3835,15 +3975,6 @@ def test_make_bf16_stamp_incremental_round_trips(
     bf16_all = {"zfbfmin", "zvfbfmin", "zvfbfwma"}
     app_dir, stamp_path, shim_log, run_make = _setup_incremental_pack_app(tmp_path, app)
 
-    # Hold the read schedule fixed when testing each ISA switch in isolation.
-    schedule = "FROST_VECTOR_BF16_ROLLING"
-    unset_tokens = set() if switch == schedule else bf16_all
-
-    def run_profile(**kwargs: str) -> subprocess.CompletedProcess[str]:
-        if switch != schedule:
-            kwargs[schedule] = "0"
-        return run_make(**kwargs)
-
     def assert_dtb(expected_bf16: set[str], expect_zvfh: bool) -> None:
         props = packer.fdt_cpu_isa_info((app_dir / "frost.dtb").read_bytes())[
             "properties"
@@ -3863,14 +3994,14 @@ def test_make_bf16_stamp_incremental_round_trips(
         ]
 
     # 1. Unset twice: builds once, second run reuses with unchanged mtime.
-    res = run_profile()
+    res = run_make()
     assert res.returncode == 0, res.stdout + res.stderr
     assert len(shim_log.read_text().splitlines()) == 1
     assert_stamp_value("unset")
-    assert_dtb(unset_tokens, True)
+    assert_dtb(bf16_all, True)
     mtime = (app_dir / "sw_ddr.mem").stat().st_mtime_ns
 
-    res_repeat = run_profile()
+    res_repeat = run_make()
     assert res_repeat.returncode == 0, res_repeat.stdout + res_repeat.stderr
     assert len(shim_log.read_text().splitlines()) == 1
     assert (app_dir / "sw_ddr.mem").stat().st_mtime_ns == mtime
@@ -3878,21 +4009,21 @@ def test_make_bf16_stamp_incremental_round_trips(
     # 2. Empty twice: stamp does not alias unset; both invocations fail validation.
     _wait_fs_tick(tmp_path, mtime)
     for _ in range(2):
-        bad = run_profile(**{switch: ""})
+        bad = run_make(**{switch: ""})
         assert bad.returncode != 0
         assert "BF16 and Zvfh switches must be 0 or 1" in bad.stderr
         assert_stamp_value("set:")
     assert len(shim_log.read_text().splitlines()) == 1
 
     # 3. Restored unset: rebuilds cleanly, then reuses on an identical repeat.
-    res_restored = run_profile()
+    res_restored = run_make()
     assert res_restored.returncode == 0, res_restored.stdout + res_restored.stderr
     assert len(shim_log.read_text().splitlines()) == 2
     assert_stamp_value("unset")
-    assert_dtb(unset_tokens, True)
+    assert_dtb(bf16_all, True)
     mtime = (app_dir / "sw_ddr.mem").stat().st_mtime_ns
 
-    res_restored_repeat = run_profile()
+    res_restored_repeat = run_make()
     assert res_restored_repeat.returncode == 0, (
         res_restored_repeat.stdout + res_restored_repeat.stderr
     )
@@ -3903,7 +4034,7 @@ def test_make_bf16_stamp_incremental_round_trips(
     expected_calls = 2
     for env_vars, expected_bf16, expect_zvfh in transitions:
         _wait_fs_tick(tmp_path, mtime)
-        res_step = run_profile(**env_vars)
+        res_step = run_make(**env_vars)
         assert res_step.returncode == 0, res_step.stdout + res_step.stderr
         expected_calls += 1
         assert len(shim_log.read_text().splitlines()) == expected_calls
@@ -3913,7 +4044,7 @@ def test_make_bf16_stamp_incremental_round_trips(
         assert new_mtime != mtime
         mtime = new_mtime
 
-        res_step_repeat = run_profile(**env_vars)
+        res_step_repeat = run_make(**env_vars)
         assert res_step_repeat.returncode == 0, (
             res_step_repeat.stdout + res_step_repeat.stderr
         )
@@ -3959,7 +4090,7 @@ def test_make_bf16_stamp_rejects_mac_without_minima(tmp_path: Path, app: str) ->
     assert len(shim_log.read_text().splitlines()) == 2
     props = packer.fdt_cpu_isa_info((app_dir / "frost.dtb").read_bytes())["properties"]
     for tokens in props.values():
-        assert set(tokens).isdisjoint(bf16_all)
+        assert set(tokens) & bf16_all == bf16_all
 
 
 def test_validate_platform_dtb_rejects_nul_separated_riscv_isa(

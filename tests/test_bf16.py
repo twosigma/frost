@@ -72,7 +72,7 @@ def test_profiles() -> None:
                 Profile(row, vector, rolling, half)
             continue
         profile = Profile(row, vector, rolling, half)
-        expected_published = () if rolling else profile.enabled
+        expected_published = profile.enabled
         assert profile.published == expected_published
         base: tuple[str, ...] = ("i", "m", "a", "f", "d", "c", "zfhmin")
         if vector:
@@ -99,8 +99,11 @@ def test_profiles() -> None:
     default = Profile.from_env({}, True)
     assert default == Profile("111", True, True, True)
     assert default == Profile.from_env({"FROST_VECTOR_BF16_ROLLING": "1"}, True)
-    assert default.published == ()
+    assert default.published == ("zfbfmin", "zvfbfmin", "zvfbfwma")
     for vlen in (128, 256, 512):
+        if vlen != 256:
+            with pytest.raises(ValueError, match="requires VLEN 256"):
+                Profile.from_env({"FROST_VECTOR_BF16_ROLLING": "1"}, True, vlen=vlen)
         for row in ("000", "100", "010", "110", "111"):
             env = dict(
                 zip(
@@ -110,6 +113,7 @@ def test_profiles() -> None:
                 )
             )
             implicit = Profile.from_env(env, True, vlen=vlen)
+            assert implicit.published == Profile(row).enabled
             assert implicit.rolling == (vlen == 256 and row[1] == "1")
             assert Profile.from_env(
                 {**env, "FROST_VECTOR_BF16_ROLLING": "0"}, True, vlen=vlen

@@ -238,6 +238,8 @@ def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
     assert active_by_index[160] == "ddr/Real Programs (Memory and cache benchmarks)"
     assert active_by_index[161] == "bram/Real Programs (CoreMark-PRO / long)"
     assert active_by_index[162] == "ddr/Real Programs (CoreMark-PRO / long)"
+    assert active_by_index[163] == "bram/Real Programs (Vector programs, BF16)"
+    assert active_by_index[164] == "ddr/Real Programs (Vector programs, BF16)"
 
 
 @pytest.mark.parametrize("toggle", [False, True])
@@ -278,7 +280,7 @@ def test_parallel_formal_jobs_follow_their_memory_plan(
     peaks: dict[str, int | None] = {**worker_peaks}
     shards = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
     parallel = [shard for shard in shards if shard["workers"] > 1]
-    assert Counter(row["workers"] for row in shards) == {1: 7, 2: 58, 3: 7}
+    assert Counter(row["workers"] for row in shards) == {1: 7, 2: 59, 3: 7}
     assert {
         row["memory_index"]: (row["shard"], row["timeout_minutes"])
         for row in parallel

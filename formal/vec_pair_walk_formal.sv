@@ -111,8 +111,14 @@ module vec_fp_lane #(
   logic [17:0] valid_q;
   // Only a BF16 build issues kind 7, a conversion with the latency of a FMA.
   wire bf16_convert = riscv_pkg::VectorZvfbfmin && i_kind == 3'd7;
+`ifdef BF16_PAIR
+  // The two BF16 programs use FMACC and BF16 (9), I2F (10) and
+  // widening MUL (the 9-cycle FMA path plus two widening stages).
+  assign o_latency = i_kind == 3'd4 ? 5'd10 : i_aw != i_dw && !bf16_convert ? 5'd11 : 5'd9;
+`else
   assign o_latency = i_kind >= 3'd3 && i_kind <= 3'd5 ? 5'd10 :
       i_aw != i_dw && !bf16_convert ? 5'd18 : 5'd9;
+`endif
   assign o_pmu_normalize = 1'b0;
   assign o_ready = 1'b1;
   assign o_ready_next = 1'b1;
@@ -146,9 +152,10 @@ endmodule
 
 module vec_pair_walk_formal #(
     // 0: vfmacc.vv, 1: vfwmul.vf, 2: vfcvt.f.x.v, 3: any of them, 4 and 5: BF16 too.
-    parameter int FORM   = 3,
+    parameter int FORM = 3,
     // Commit one instruction in every clock, or stall at arbitrary clocks.
-    parameter bit STALLS = 1'b1
+    parameter bit STALLS = 1'b1,
+    parameter bit BF16_COVER = 1'b0
 ) (
     input logic i_clk,
     input logic i_commit_ok,
@@ -174,6 +181,9 @@ module vec_pair_walk_formal #(
   logic [7:0] t = 8'd0;
   wire rst = t == 8'd0;
   logic [5:0][12:0] program_q;
+  // The BF16 cover driver may select a second program on the reset
+  // edge. Keep all six instructions in each original program intact.
+  wire contended = BF16_COVER && program_q[0][12];
   logic [2:0] next_q;
   wire [2:0] slot = 3'(t - 8'd1);
   wire alloc = !rst && t <= 8'd6;
@@ -181,6 +191,13 @@ module vec_pair_walk_formal #(
       (i_commit_ok || !STALLS);
 
   function automatic form_e form(input int k, input logic [12:0] raw);
+    if (contended) begin
+      case (k)
+        1, 4: return FMA;
+        5: return BfMac;
+        default: return DOT;
+      endcase
+    end
     if (k == 0) return raw[0] ? DOT_US : DOT;
     if (Bf16) begin
       if (k == First || k == 5)
@@ -225,6 +242,7 @@ module vec_pair_walk_formal #(
     return f == SCALE ? 9'h009 : f == MASK || f == SHIFT ? 9'h002 : 9'h012;
   endfunction
   function automatic logic [15:0] vl(input form_e f, input logic [2:0] k);
+    if (contended) return k >= 4 ? 16'd16 : 16'd32;
     if (Bf16) return f >= BfWiden || k == 3'(Alone) ? 16'd16 : 16'd32;
     return f == MASK || f == SHIFT ? 16'd128 : 16'd32;
   endfunction
@@ -327,7 +345,7 @@ module vec_pair_walk_formal #(
       end
     end else begin
       p_starved_stops : assert (!starved_q || !u.pair_fp_q || !u.pop);
-      // No peer of a sharing form follows it in the BF16 programs.
+      // The standalone BF16 programs exercise their own ordering covers.
       if (!Bf16) begin
         c_hold : cover (u.u_engine.u_fp_exec.pair_wait);
         c_peer_dot : cover (u.pop_int_exec && u.peer_int && !u.aux_idle);
@@ -371,26 +389,32 @@ module vec_pair_walk_formal #(
         c_pair_bars : cover (u.count_q != 0 && riscv_pkg::vector_bf16(u.e_insn) && u.pair_fp_q);
         c_bf16_ahead : cover (u.u_engine.u_fp_exec.bf_roll_take);
         c_fp_ahead : cover (u.u_engine.u_fp_exec.roll_swap);
-        c_all_modes : cover (joined_q && bf16_ahead_q && fp_ahead_q);
+        c_all_modes : cover (!contended && joined_q && bf16_ahead_q && fp_ahead_q);
       end
     end
   end
 endmodule
 
-// Reachability driver for the BF16 programs. One program of each order reaches
-// every state that vec_pair_walk_formal covers: 4 bits of each instruction are
-// chosen here and the rest are 0.
+// Keep the two BF16 orders. Also offer a dot and FMA followed by
+// two more dots, a standalone FMA and a BF16 MAC. With four multiply lanes
+// one dot can drain before the FMA writes. Its peers keep the write
+// port busy, and the FMA can read ahead after the pair releases the ports.
 module vec_pair_bf16_cover #(
     parameter int FORM = 4
 ) (
-    input logic i_clk
+    input logic i_clk,
+    input logic i_peers
 );
   localparam logic [5:0][3:0] Program = FORM == 4 ? 24'he6459a : 24'h5e1139;
   logic [5:0][12:0] program_bits;
-  always_comb for (int k = 0; k < 6; k++) program_bits[k] = 13'(Program[k]);
+  always_comb begin
+    for (int k = 0; k < 6; k++) program_bits[k] = i_peers ? '0 : 13'(Program[k]);
+    program_bits[0][12] = i_peers;
+  end
   vec_pair_walk_formal #(
-      .FORM  (FORM),
-      .STALLS(1'b0)
+      .FORM(FORM),
+      .STALLS(1'b0),
+      .BF16_COVER(1'b1)
   ) walk (
       .i_clk(i_clk),
       .i_commit_ok(1'b1),

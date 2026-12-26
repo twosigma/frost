@@ -624,10 +624,10 @@ token falls back to the ordinary register read sequence. Restarts, shorter
 streams and other configurations use the ordinary sequence throughout.
 
 `fpga/common/bf16.py` supplies verification profiles and guards device-tree
-publication. Non-rolling BF16 profiles publish their enabled tokens by default,
-while `FROST_VECTOR_BF16_ROLLING=1` stays unpublished until separately
-qualified. These extensions use the existing FP and vector CSRs and have no
-separate misa bit.
+publication. Every BF16 profile publishes its enabled tokens in both ISA
+properties. BF16 read-ahead needs VLEN 256 and does not change the list.
+These extensions use the existing FP and vector CSRs and have no separate
+misa bit.
 
 ## Integrated Matrix Extension switches and `vtype` state
 

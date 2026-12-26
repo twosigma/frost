@@ -458,6 +458,14 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_filter": "[vec_csr_order_test_v256]",
         },
         {
+            "name": "Real Programs (Vector programs, BF16)",
+            "workers": 1,
+            "coverage": ["bram"],
+            "startup_seeds": {"bram": 7, "ddr": 13},
+            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+            "pytest_filter": "[vec_bf16_test_absent_v256]",
+        },
+        {
             "name": "Real Programs (Vector programs)",
             "workers": 4,
             "coverage": ["bram"],
@@ -470,7 +478,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "or [vec_ptw_bus_error_test_v256] "
                 "or [vec_segment_test_v256] or [vec_stride_test_v256] or "
                 "[vec_vstart_irq_test_v256] or [vec_debug_partial] or "
-                "[vec_csr_order_test_v256] or "
+                "[vec_csr_order_test_v256] or [vec_bf16_test_absent_v256] or "
                 "[vec_crypto_irq_test_v128_sha512] or [vec_crypto_irq_test_v128_aes_sha256] or "
                 "[vec_crypto_irq_test_v256_sha512] or [vec_crypto_irq_test_v256_aes_sha256] or "
                 "[vec_arch_test_ or [vec_perf_bench_ or [vec_util_matrix] or [vec_string_)"

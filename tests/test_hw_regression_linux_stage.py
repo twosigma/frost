@@ -6319,7 +6319,7 @@ def test_frost_isa_probe_dot4_encoding(tmp_path: Path) -> None:
 
 
 def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
-    """Build and run the parser and dot product verdict checks on the host."""
+    """Exercise the ISA parsers, BF16 property checks and dot product verdicts."""
     assert ISA_PROBE_SOURCE.is_file() and ISA_PROBE_ASM.is_file()
     compiler = next(
         (hw.shutil.which(name) for name in ("cc", "gcc") if hw.shutil.which(name)), None
@@ -6353,6 +6353,7 @@ def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
         "sha256",
         "isa-parser",
         "dt-parser",
+        "bf16",
         "dot4",
         "core-valid",
         "core-scalar",

@@ -99,12 +99,22 @@ end
 always_ff @(posedge clk)
   if (past_valid) begin
     assert (dut.state <= 8 || walking);
+    // With general FP read-ahead the phase decodes have their own
+    // registers. Prove that they stay aligned with the local state.
+    assert (dut.idle_port_q == !busy && !dut.bc_port_q);
+    assert (dut.pre_q == (dut.state == 1) && dut.pre2_q == (dut.state == 2));
+    assert (dut.snap_q == (dut.state == 3) && dut.extract_q == (dut.state == 8));
+    assert (dut.issue_q == walking);
     assert (!pending || wellformed(head));
     assert (!dut.prepare_forward_q && !dut.broadcast_pending_q && !dut.serial_we_q &&
               dut.prepare_match_q == 0 && !dut.dot_pair_q && dut.return_remaining_q <= 9);
     assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q && !dut.mask_skip_q &&
               !dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
               !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q);
+    // Each 32-bit slice has a separate registered enable for general FP
+    // read-ahead. A BF16 snapshot must be loaded only by its own capture.
+    assert (dut.slice_due_q == '0);
+    assert (dut.slice_load == (dut.capture ? '1 : '0));
     if (watch_row == 0 && watch_word < 2) assert (word_q == mask_q[32*watch_word[0]+:32]);
     // Owners.
     assert ((&occupied ? oldest == tail : !(|occupied) ? oldest == tail :
@@ -223,9 +233,13 @@ always_ff @(posedge clk)
   end
 
 if (vec_pkg::FpSumUnit) begin : g_no_sum
+  // sum_q is instruction payload, loaded on acceptance and unreset.
+  // The open request and the accumulator must be idle even between commands.
   always_ff @(posedge clk)
-    if (past_valid)
-      assert (!dut.sum_q && !dut.sum_new_q && !dut.g_sum.u_sum.busy_q);
+    if (past_valid) begin
+      if (busy) assert (!dut.sum_q);
+      assert (!dut.sum_new_q && !dut.sum_open && !dut.g_sum.u_sum.busy_q);
+    end
 end
 
 // Read-ahead. The request, its age and the installed snapshot name the group

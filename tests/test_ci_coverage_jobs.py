@@ -43,8 +43,8 @@ from coverage_report import HEADER, ci_coverage_files, main, report as run_repor
 from test_rvv_ci import job_condition
 from vector_string_shards import STRING_CI_NAMES
 
-EXPECTED_COVERAGE_JOBS = 47
-EXPECTED_TOGGLE_JOBS = 48
+EXPECTED_COVERAGE_JOBS = 48
+EXPECTED_TOGGLE_JOBS = 49
 
 
 @pytest.mark.parametrize("toggle", (False, True))
@@ -245,7 +245,7 @@ def test_cocotb_matrix_output(tmp_path: Path, toggle: bool) -> None:
         if row["shard"]["name"] == "Real Programs (Vector profile checks)"
     ] == ([] if toggle else ["bram"])
     assert len(matrix["include"]) == (
-        EXPECTED_TOGGLE_JOBS if toggle else 98 + len(STRING_CI_NAMES)
+        EXPECTED_TOGGLE_JOBS if toggle else 100 + len(STRING_CI_NAMES)
     )
 
 
