@@ -5318,8 +5318,14 @@ VRF output register. Every case checks the exact latency for its active
 group count, including empty bodies, masked elements and split SHA-512
 transfers. Single SHA-256 groups exercise reset and reuse at each active
 cycle. The split-engine tests put dependent crypto and ALU operations
-immediately after those writes.
-They are built with assertions on, so the engine's element-group bounds and
+immediately after those writes. `stream_bypass_hazards` compares overlapping
+AES, GHASH, carry-less multiply and SHA operations with an independent model.
+It issues two writes to the same register two clocks apart. When the second
+write covers only part of the register, the test checks that a later read uses
+the newest value for each part. It also checks dependent split SHA-512
+operations issued eight to eleven clocks apart. The direct-VRF case checks the
+register image and requires stream readiness to stay low.
+The benches build with assertions on, so the engine's element-group bounds and
 key-register checks run against every case, and all three run in CI.
 
 The `vec_crypto_irq_test_v*` programs arm a machine-timer interrupt at each
