@@ -653,5 +653,5 @@ def test_slice_selector(tmp_path: Path) -> None:
 
 
 def test_linked(tmp_path: Path) -> None:
-    """Audit both complete linked layouts against the independent encoders."""
+    """Audit both linked layouts of the selected slice against the encoders."""
     linked(dma, tmp_path, slice_id=dma.SLICE)
