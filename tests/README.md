@@ -4864,6 +4864,10 @@ including the width that cannot be a narrowing destination.
 For all 46 multiply, MAC, packed dot and reduction forms,
 they check consecutive lane launches, tagged write addresses and byte
 enables, including fractional groups, restart boundaries and legal overlap.
+The divide-pool cases drive four consecutive launches with staggered radix-4
+step counts. They require all four lanes to return in the same cycle,
+track each result from its launch lane to the element selected as the
+buffers drain, and compare all registers with the element model.
 
 The `vec_vrf` and `vec_vrf_3w` benches start with `unwritten_reads`.
 Every subset of two or more readers addresses the same unwritten entry

@@ -13,7 +13,7 @@ uses the same numbers.
 | Code | Event | One count |
 | --- | --- | --- |
 | 020 | VEC_ACTIVE_CYC | Non-idle arithmetic backend (including queue, push or issue), memory descriptor or busy VMU, active memory head, head check or off-head operation |
-| 021 | VEC_USEFUL_GRP_BEAT | Valid group E2 with a nonempty active mask. Also covers the disjoint non-product integer paths, one active reduction input beat (up to 256 bits; 128 bits at VLEN 128), 64-bit mask logic write, active 64-bit mask-unit beat (prefix scans, `viota.m`, `vid.v`), active full-`VLEN` slide or scalar-gather beat, active pipelined vector-gather or `vcompress.vm` element, retired divide element, or enabled serial element launch |
+| 021 | VEC_USEFUL_GRP_BEAT | Valid group E2 with a nonempty active mask. Also covers the disjoint non-product integer paths, one active reduction input beat (up to 256 bits; 128 bits at VLEN 128), 64-bit mask logic write, active 64-bit mask-unit beat (prefix scans, `viota.m`, `vid.v`), active full-`VLEN` slide or scalar-gather beat, active pipelined vector-gather or `vcompress.vm` element, collected integer divide element, or enabled serial element launch |
 | 022 | VEC_USEFUL_MUL_BEAT | First product stage with any active element, including packed dots and widening products |
 | 023 | VEC_USEFUL_DOT4_BEAT | Subset of 022 with a packed dot tag and an active e32 accumulator |
 | 024 | VEC_USEFUL_FP_BEAT | Active stream return, active serial launch, active ordered feedback launch, addition in the sum unit, active min/max reduction stream beat, or granted register broadcast. Simultaneous ones count once |
@@ -25,7 +25,7 @@ uses the same numbers.
 | 02a | VEC_STALL_W0_PORT_CONFLICT | Stalled queue with a different class occupying the engine, a compare blocking a group, a non-group issue interlock, or a denied port 4 request (even without a queued instruction) |
 | 02b | VEC_STALL_MEM_HAZARD_DESC | Stalled queue with a VMU register conflict or an older waiting descriptor without a group bypass |
 | 02c | VEC_STALL_MEM_STARVE_VMU | Outstanding load sector without a writeback candidate, head waiting for span admission, or page 0/1 walk request or wait |
-| 02d | VEC_STALL_EXEC_REFILL_ITER | Streaming FP address/read/capture/extract, integer serial loop (ADDRESS through ADVANCE or DIV_ADDR through DIV_WRITE) or head memory HM_RUN state |
+| 02d | VEC_STALL_EXEC_REFILL_ITER | Streaming FP address/read/capture/extract, integer serial loop (ADDRESS through ADVANCE), integer divide pool (DIV_ADDR through DIV_WRITE), or head memory HM_RUN state |
 | 02e | VEC_VRF_W0_W1_CONCURRENT | Both VRF write strobes on the same edge |
 | 02f | VEC_VS_CFG_OR_TRAP_EVENT | Configuration commit, explicit vstart write, VS Off to Initial or transition into Dirty, or M/S illegal instruction trap with OP-V, OP-VE or vector memory encoding in tval |
 
@@ -67,7 +67,9 @@ an all-inactive beat contributes zero), while non-widening multiply processes
 produce 256 destination bits), dot processes 32 byte products (8 e32
 accumulators), FP streams (including FP compares and two-lane min/max
 reductions) process two elements, serial and ordered operations one, crypto one
-group, and aligned full memory sectors 32 bytes. Mask logic and mask prefix
+group, and aligned full memory sectors 32 bytes. For integer divides, event
+`021` counts at most one collected element per cycle even if all four lanes
+return together. Mask logic and mask prefix
 scans (`vmsbf`/`vmsof`/`vmsif`) process 64 bits per cycle, while `viota.m` and
 `vid.v` process 8/4/2/1 elements per cycle for e8/16/32/64. Vector slides
 (`vslideup`/`vslidedown`/`vslide1up`/
