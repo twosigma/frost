@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -62,13 +63,19 @@ MUTATIONS = {
 }
 
 
-def full_mutation_script(script: str) -> str:
+# Hold the second load behind the first through a register conflict in
+# the disjoint-address trace. Early loads can occupy both contexts.
+ORDERED_LOAD_MUTATIONS = frozenset({"stolen_credit", "stale_clear"})
+
+
+def full_mutation_script(script: str, *, ordered_loads: bool = False) -> str:
     """Use the concrete cover model, with its reachability restrictions removed."""
     script = script.replace("admit_cover", "admit_bmc")
+    cover_replacement = " -DFROST_VEC_EARLY_LOAD=0" if ordered_loads else ""
     replacements = {
         "admit_bmc admit full cover": "admit_bmc admit full bmc",
         "admit_bmc: depth 110": "admit_bmc: depth 85",
-        " -DVEC_UNIT_ADMIT_COVER": "",
+        " -DVEC_UNIT_ADMIT_COVER": cover_replacement,
         "[engines]": "[engines]\nadmit_bmc: smtbmc boolector",
     }
     for old, new in replacements.items():
@@ -87,18 +94,24 @@ def full_mutation_script(script: str) -> str:
 def test_mutation_uses_full_admission_model() -> None:
     """Negative witnesses cannot inherit a positive proof's assumed lemmas."""
     path = ROOT / "formal/vec_unit_prepare.sby"
-    config = read_source(path, full_mutation_script(path.read_text())).task("admit_bmc")
-    assert config.options["mode"] == "bmc"
-    assert config.options["depth"] == "85"
-    assert tuple(map(tuple, config.engines)) == (("smtbmc", "boolector"),)
-    commands = [" ".join(command.args) for command in config.parsed(path.parent)]
-    assert not any(
-        command.startswith(("connect ", "delete ", "chformal ")) for command in commands
-    )
-    defines = " ".join(commands)
-    for flag in ("CONTRACT", "ABSTRACT", "QUEUE", "OWNER", "COVER"):
-        assert f"-DVEC_UNIT_ADMIT_{flag}" not in defines
-    assert "select -assert-count 14 t:$check r:FLAVOR=assert %i" in commands
+    for ordered_loads in (False, True):
+        config = read_source(
+            path,
+            full_mutation_script(path.read_text(), ordered_loads=ordered_loads),
+        ).task("admit_bmc")
+        assert config.options["mode"] == "bmc"
+        assert config.options["depth"] == "85"
+        assert tuple(map(tuple, config.engines)) == (("smtbmc", "boolector"),)
+        commands = [" ".join(command.args) for command in config.parsed(path.parent)]
+        assert not any(
+            command.startswith(("connect ", "delete ", "chformal "))
+            for command in commands
+        )
+        defines = " ".join(commands)
+        for flag in ("CONTRACT", "ABSTRACT", "QUEUE", "OWNER", "COVER"):
+            assert f"-DVEC_UNIT_ADMIT_{flag}" not in defines
+        assert ("-DFROST_VEC_EARLY_LOAD=0" in defines) == ordered_loads
+        assert "select -assert-count 14 t:$check r:FLAVOR=assert %i" in commands
 
 
 def test_admission_dependency_graph() -> None:
@@ -234,9 +247,20 @@ def test_admission_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     """Each defect must violate ownership with a named assertion and witness."""
     if shutil.which("sby") is None:
         pytest.skip("SymbiYosys is unavailable")
+    deadline = time.monotonic() + MUTATION_TIMEOUT_S
+    _reject_mutation(
+        tmp_path, bug, deadline, ordered_loads=bug in ORDERED_LOAD_MUTATIONS
+    )
+    if bug == "stale_clear":
+        _reject_mutation(tmp_path / "early", bug, deadline, ordered_loads=False)
+
+
+def _reject_mutation(
+    tmp_path: Path, bug: str, deadline: float, *, ordered_loads: bool
+) -> None:
     proof = stage_proof(ROOT / "formal/vec_unit_prepare.sby", ROOT, tmp_path)
     script = proof.read_text(encoding="utf-8")
-    script = full_mutation_script(script)
+    script = full_mutation_script(script, ordered_loads=ordered_loads)
     proof.write_text(script, encoding="utf-8")
     filename, old, new, properties = MUTATIONS[bug]
     source = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector" / filename
@@ -244,7 +268,7 @@ def test_admission_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     assert original.count(old) == 1, bug
     original = original.replace(old, new)
     source.write_text(original, encoding="utf-8")
-    # A stalled memory service exposes these three ownership defects without
+    # A stalled memory service exposes the ownership defects without
     # unrelated retries. Positive proofs retain arbitrary responses and cancels.
     witness = (
         "assume (i_rst == !f_admit_past);\n"
@@ -256,6 +280,20 @@ def test_admission_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     assert original.count("assume (i_rst == !f_admit_past);") == 1
     original = original.replace("assume (i_rst == !f_admit_past);", witness)
     harness.write_text(original, encoding="utf-8")
+    if bug == "stale_clear" and not ordered_loads:
+        # Alternate loads and stores at one address. The store conflicts
+        # with the outstanding load even when early loads are enabled.
+        # Match both the concrete port drivers and the DUT assumptions.
+        for path, prefix in (
+            (tmp_path / "formal/vec_unit_admit_formal.sv", "dut."),
+            (harness, ""),
+        ):
+            text = path.read_text(encoding="utf-8")
+            kind = f"{prefix}f_alloc_count[1]"
+            address = f"64'h80000100 + (64'({prefix}f_retired_count) << 5)"
+            assert text.count(kind) == 2 and text.count(address) == 1, path
+            text = text.replace(kind, f"{prefix}f_alloc_count[0]")
+            path.write_text(text.replace(address, "64'h80000100"), encoding="utf-8")
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
         result = subprocess.run(
@@ -263,7 +301,7 @@ def test_admission_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=MUTATION_TIMEOUT_S,
+            timeout=deadline - time.monotonic(),
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:

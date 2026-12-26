@@ -3782,12 +3782,19 @@ cover's traffic restrictions.
 Four mutations steal reserved capacity, retain a stale clear verdict, discard
 retired work on a younger flush, and leave an armed head in place across a
 full flush (`p_armed_flush_released`). Each must fail a named ownership
-assertion and produce a witness within 2,400 seconds; the slowest took 1,061
-seconds in a loaded run. They derive an 85-cycle bounded check from the
-concrete cover model, remove its cover-only restrictions and use no
-substituted registers or assumed lemmas. Their negative witnesses hold
-responses and disable preparation retries; positive safety keeps both
-arbitrary.
+assertion and produce a witness. Each case allows 2,580 seconds.
+The 85-cycle bounded checks use the concrete cover model without its
+cover-only restrictions. They use no substituted registers or assumed
+lemmas. The negative witnesses hold responses and disable preparation
+retries. Positive safety checks keep both arbitrary.
+
+The disjoint-address witnesses for `stolen_credit` and `stale_clear` set
+`FROST_VEC_EARLY_LOAD=0` so that two loads to the same register conflict.
+With the default `FROST_VEC_EARLY_LOAD=1`, both loads can occupy memory
+contexts. A second `stale_clear` witness uses that default and follows an
+outstanding load with a store to the same address. Both `stale_clear`
+witnesses must fail `p_selected_owner_clear` within the shared case limit.
+The two flush mutations use the default configuration.
 
 `tests/test_vec_vmu_fwd_mutations.py` plants the bugs of the memory unit's
 load-to-store forwarding and posted-store record in private copies of the

@@ -50,14 +50,17 @@ module dispatch_vfp_frm_formal #(
   wire [5:0] f = word[31:26];
   wire [2:0] form = word[14:12];
   wire [4:0] sub = word[19:15];
-  // Independent positive list of operations that consume the mode.
+  // Operations for which dispatch checks frm. BF16 widening (subcode 13)
+  // is exact, but dispatch traps on a reserved frm for this encoding.
   logic dynamic_mode;
   always_comb begin
     case (f)
       0, 1, 2, 3, 32, 33, 36, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-      48, 49, 50, 51, 52, 54, 56, 60, 61, 62, 63:
+      48, 49, 50, 51, 52, 54, 56, 59, 60, 61, 62, 63:
       dynamic_mode = 1;
-      18: dynamic_mode = sub <= 3 || sub == 8 || sub == 9 || (sub >= 16 && sub <= 20);
+      18:
+      dynamic_mode = sub <= 3 || sub == 8 || sub == 9 || sub == 13 ||
+          (sub >= 16 && sub <= 20) || sub == 29;
       19: dynamic_mode = sub == 0 || sub == 5;
       default: dynamic_mode = 0;
     endcase
@@ -428,6 +431,18 @@ module dispatch_vfp_frm_formal #(
       cover (committed && !scalar && f == 6'h13 && sub == 4);
       cover (committed && !scalar && f == 6'h13 && sub == 5);
       cover (committed && !scalar && f == 6'h13 && sub == 16);
+    end
+    if (Bf16Mac) begin : g_bf16_mac_cover
+      always @(posedge clk) begin
+        cover (committed && f == 6'h3b && form == 1 && !scalar);
+        cover (committed && f == 6'h3b && form == 5 && !scalar);
+      end
+    end
+    if (VectorZvfbfmin) begin : g_bf16_cvt_cover
+      always @(posedge clk) begin
+        cover (committed && !scalar && f == 6'h12 && sub == 13);
+        cover (committed && !scalar && f == 6'h12 && sub == 29);
+      end
     end
   end else begin : g_restart
     for (genvar k = 0; k < 12; k++)
