@@ -44,6 +44,8 @@ module vec_mul_lane (
     input  logic             [ 63:0] i_x,
     input  logic             [ 63:0] i_y,
     input  logic             [ 63:0] i_z,
+    input  logic             [  7:0] i_late_z_en = 8'd0,
+    input  logic             [ 63:0] i_late_z = 64'd0,
     output logic                     o_valid,
     output logic             [ 63:0] o_result,
     output logic             [127:0] o_wide
@@ -280,14 +282,15 @@ module vec_mul_lane (
     endcase
   end
   logic sub;
-  logic [63:0] acc_y;
+  logic [63:0] acc_y, eff_z;
   logic [71:0] ext_x, ext_y, ext_sum;
   logic [63:0] acc;
   assign sub   = (s2_op == vec_pkg::VM_NMSAC);
   assign acc_y = sub ? ~lo : lo;
   always_comb begin
     for (int i = 0; i < 8; i++) begin
-      ext_x[9*i+:8] = s2_z[8*i+:8];
+      eff_z[8*i+:8] = i_late_z_en[i] ? i_late_z[8*i+:8] : s2_z[8*i+:8];
+      ext_x[9*i+:8] = eff_z[8*i+:8];
       ext_y[9*i+:8] = acc_y[8*i+:8];
       ext_x[9*i+8]  = tops[i] ? sub : 1'b1;
       ext_y[9*i+8]  = tops[i] ? sub : 1'b0;

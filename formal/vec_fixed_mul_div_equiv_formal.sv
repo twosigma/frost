@@ -330,7 +330,7 @@ module vec_fixed_mul_div_equiv_formal #(
         end
       end
       if (dut.mul_ovalid && wide)
-        assert (dut.wide_res_128 == (dut.wb.vd == 16 ? expected[127:0] : expected[255:128]));
+        assert (dut.wide_res[127:0] == (dut.wb.vd == 16 ? expected[127:0] : expected[255:128]));
       if (dut.div_valid) assert (dut.div_result[W-1:0] == first[W-1:0]);
       if (dut.fixed_valid) assert (dut.fixed_result[W-1:0] == first[W-1:0]);
       if (cycle > 1 && idle) begin

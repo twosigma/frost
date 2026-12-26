@@ -62,13 +62,15 @@ For a full homogeneous train, each useful beat occupies K slots. At VLEN 256
 the group rate is 32/16/8/4 elements per cycle for e8/16/32/64, using the
 wider width for mixed-width groups. Integer reductions also process 32/16/8/4
 input elements per beat for e8/16/32/64 (a partial beat counts once if active;
-an all-inactive beat contributes zero), while multiply processes 8/4/2/1 input
-elements, dot processes eight byte products, FP streams (including FP compares
-and two-lane min/max reductions) process two elements, serial and ordered
-operations one, crypto one group, and aligned full memory sectors 32 bytes.
-Mask logic and mask prefix scans (`vmsbf`/`vmsof`/`vmsif`) process 64 bits per
-cycle, while `viota.m` and `vid.v` process 8/4/2/1 elements per cycle for
-e8/16/32/64. Vector slides (`vslideup`/`vslidedown`/`vslide1up`/
+an all-inactive beat contributes zero), while non-widening multiply processes
+32/16/8/4 input elements (widening multiply processes 16/8/4 input elements to
+produce 256 destination bits), dot processes 32 byte products (8 e32
+accumulators), FP streams (including FP compares and two-lane min/max
+reductions) process two elements, serial and ordered operations one, crypto one
+group, and aligned full memory sectors 32 bytes. Mask logic and mask prefix
+scans (`vmsbf`/`vmsof`/`vmsif`) process 64 bits per cycle, while `viota.m` and
+`vid.v` process 8/4/2/1 elements per cycle for e8/16/32/64. Vector slides
+(`vslideup`/`vslidedown`/`vslide1up`/
 `vslide1down`) and scalar gathers (`vrgather.vx`/`vrgather.vi`) process one full
 `VLEN`-bit destination register per cycle (32/16/8/4 elements at VLEN 256), while
 pipelined vector gathers (`vrgather.vv`/`vrgatherei16.vv`) and `vcompress.vm`

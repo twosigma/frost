@@ -65,6 +65,8 @@ module vec_mul_lane (
     input  logic             [ 63:0] i_x,
     input  logic             [ 63:0] i_y,
     input  logic             [ 63:0] i_z,
+    input  logic             [  7:0] i_late_z_en = 8'd0,
+    input  logic             [ 63:0] i_late_z = 64'd0,
     output logic                     o_valid,
     output logic             [ 63:0] o_result,
     output logic             [127:0] o_wide

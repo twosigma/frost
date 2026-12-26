@@ -30,9 +30,10 @@
   granularity, stalling only when a source register (or v0 / old vd when
   used) has a pending write in the pipeline.
 
-  vec_int_exec executes integer multiply/MAC (one shared 64-bit lane per
-  pipelined beat), reductions (pipelined 128-bit lane at VLEN 128 or 256-bit
-  lane at VLEN 256/512 with SEW-aware early exit), packed mask
+  vec_int_exec executes integer multiply/MAC/packed dot (up to four 64-bit
+  lanes per pipelined beat with Stage-5/Stage-6 late-z accumulator bypass),
+  reductions (pipelined 128-bit lane at VLEN 128 or 256-bit lane at VLEN
+  256/512 with SEW-aware early exit), packed mask
   logic (64 mask bits per cycle), and fixed-point, extension, divide, mask-scan
   and permutation operations. vec_fp_exec
   sequences FP16/32/64 arithmetic, conversions and reductions. vec_crypto_exec
@@ -187,6 +188,13 @@ module vec_engine #(
   assign rf_wdata[1] = i_xw_data;
   assign rf_wbe[1]   = i_xw_be;
 
+  // Only the production split caller supplies registered hazard lookahead.
+  localparam bit Rolling = FP_ROLLING && VLEN == 256 && SPLIT_ISSUE &&
+      FP_PREDECODED_OVERLAP && FP_REGISTERED_HAZARD;
+  localparam bit Pair = DOT_FP_PAIR && VLEN == 256 && riscv_pkg::VectorDot4 && SPLIT_ISSUE &&
+      FP_PREDECODED_OVERLAP && FP_REGISTERED_HAZARD;
+  // Owners of read ports 0..3 and of write port 0.
+  logic fp_rd_sel, fp_wr_sel, fp_rd_grant, fp_wr_grant, fp_rd_req_next;
   logic pmu_integer, pmu_iter, pmu_refill;
   logic aux_idle, aux_we;
   logic [3:0][4:0] aux_raddr, int_raddr;
@@ -209,6 +217,8 @@ module vec_engine #(
       .i_vstart(i_vstart),
       .i_scalar(i_rs1),
       .i_vxrm(i_vxrm),
+      .i_pair_yield(Pair && i_pair_fp && fp_rd_req_next),
+      .i_pair_grant(Pair && i_pair_fp && fp_rd_grant),
       .o_stream_ready(o_int_stream_ready),
       .o_final_read(o_int_final_read),
       .o_finishing(o_int_finishing),
@@ -233,14 +243,7 @@ module vec_engine #(
   logic [VLEN-1:0] fp_wdata;
   logic [Bytes-1:0] fp_wbe;
   assign d_fp = riscv_pkg::vector_fp_ok(i_insn) && !(i_insn[14:12] == 1 && i_insn[31:26] == 6'h10);
-  // Only the production split caller supplies registered hazard lookahead.
-  localparam bit Rolling = FP_ROLLING && VLEN == 256 && SPLIT_ISSUE &&
-      FP_PREDECODED_OVERLAP && FP_REGISTERED_HAZARD;
-  localparam bit Pair = DOT_FP_PAIR && VLEN == 256 && riscv_pkg::VectorDot4 && SPLIT_ISSUE &&
-      FP_PREDECODED_OVERLAP && FP_REGISTERED_HAZARD;
   logic fp_read_selected;
-  // Owners of read ports 0..3 and of write port 0.
-  logic fp_rd_sel, fp_wr_sel, fp_rd_grant, fp_wr_grant, fp_rd_req_next;
   vec_fp_exec #(
       .FP_ROLLING(Rolling),
       .DOT_PAIR(Pair),
@@ -322,10 +325,14 @@ module vec_engine #(
       .o_wbe(crypto_wbe)
   );
   if (Pair) begin : gen_pair_ports
-    // One flop owns read ports 0..3 for a sharing FP instruction. It names FP
-    // only when FP asks for the clock and the integer executor samples no
-    // operand in it. Any other clock belongs to the integer side, which never
-    // waits. The integer side also keeps write port 0 whenever it writes.
+    // One flop owns read ports 0..3 for a sharing FP instruction. Once
+    // i_pair_fp is active, i_pair_yield suppresses aux_rd_slot_next when FP
+    // asks for the next clock so FP wins fp_rd_grant_q on that edge and
+    // i_pair_grant pauses the integer multiplier read for that clock (on the
+    // initial FP join, if a dot already reserved that clock before pair_fp_q
+    // makes yield effective, the first PRE request can wait once). Every other
+    // clock belongs to the integer side, which also keeps write port 0 whenever
+    // it writes.
     logic fp_rd_grant_q;
     // Clocks for which a complete FP register has waited for port 0.
     logic [5:0] starve_q;

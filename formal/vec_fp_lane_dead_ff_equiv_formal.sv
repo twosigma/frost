@@ -813,7 +813,9 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           ((word[14:12] inside {3'd3, 3'd4, 3'd6}) && (word[31:26] inside {6'h0e, 6'h0f})) ||
           ((word[14:12] inside {3'd0, 3'd3, 3'd4}) && (word[31:26] == 6'h0c)) ||
           ((word[14:12] == 3'd0) && (word[31:26] == 6'h0e)) ||
-          ((word[14:12] == 3'd2) && (word[31:26] == 6'h17)));
+          ((word[14:12] == 3'd2) && (word[31:26] == 6'h17)) ||
+          ((word[14:12] inside {3'd2, 3'd6}) &&
+           (word[31:28] == 4'b1001 || word[31:29] == 3'b101 || word[31:29] == 3'b111)));
       wire fp_overlap = vec_pkg::vector_fp_overlap(word);
       gold_vec_engine #(
           .VLEN(VLEN),

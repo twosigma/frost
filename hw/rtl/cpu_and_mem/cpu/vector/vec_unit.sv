@@ -842,7 +842,7 @@ module vec_unit #(
   // Only MACs (including packed dots) consume the old destination. Ordered byte writes alone
   // need no WAW stall.
   typedef struct packed {
-    logic valid, mul, mac, wide, long_run, single;
+    logic valid, mul, mac, late_z_mac, wide, single;
     logic [4:0] vd;
   } stream_t;
   stream_t push_stream, next_stream, active_stream_q;
@@ -876,10 +876,12 @@ module vec_unit #(
     push_stream.valid = push_class[0] && (mul || red) && start == 0 && vl != 0;
     push_stream.mul = mul;
     push_stream.mac = mul && (f6[5:3] == 3'b101 || f6[5:2] == 4'b1111);
+    push_stream.late_z_mac = mul &&
+        (f6[5:2] == 4'b1111 || f6 == 6'h2d || f6 == 6'h2f ||
+         f6 == 6'h28 || f6 == 6'h2a || f6 == 6'h2c || f6 == 6'h2e);
     push_stream.wide = f6[5:3] == 3'b111;
     push_stream.vd = insn[11:7];
     push_stream.single = beats_m1 == 0;
-    push_stream.long_run = beats_m1 >= 16'(MulDrain + VLEN / 64 - 1);
     // Every sharing form is unmasked and starts at zero. All but the byte
     // AND, the byte shift and the FP16 product run at e32, m4, vl 32.
     eligible = Pair && insn[6:0] == riscv_pkg::OPC_OP_V && insn[25] && !vtype[8] && start == 0 &&
@@ -887,7 +889,7 @@ module vec_unit #(
     full32 = vtype[5:0] == 6'b010_010 && vl == 32;
     push_pair.dot = eligible && push_class == 3'b001 && full32 && f3 == 6 &&
         (f6 == 6'h2c || f6 == 6'h2e) && push_stream.valid && push_stream.mul &&
-        push_stream.mac && !push_stream.wide && push_stream.long_run;
+        push_stream.late_z_mac && !push_stream.wide;
     push_pair.cvt = eligible && push_class == 3'b010 && full32 && f3 == 1 && f6 == 6'h12 &&
         insn[19:15] == 5'd3;
     push_pair.fma = eligible && push_class == 3'b010 && full32 && f3 == 1 && f6 == 6'h2c;
@@ -912,7 +914,8 @@ module vec_unit #(
   // writes at +8 (tail_wr_q[2..9]), and VLEN=128 split SHA-512 writes its
   // high half at +10 (tail_wr_q[0..9]). A new stream can replace the current
   // read reservation immediately because the VRF samples pre-edge contents.
-  logic [31:0] tail_wr_q[MulDrain], tail_wr;
+  logic [31:0] tail_wr_q[MulDrain], tail_wr, tail_wr_non_mul;
+  logic [MulDrain-1:0] tail_wr_is_mul_q;
   logic stream_read_done, crypto_read_done, crypto_owner_split;
   assign stream_read_done   = active_stream_q.valid && eng_int_final_read;
   assign crypto_read_done   = crypto_owner_q.valid && eng_crypto_final_read;
@@ -920,29 +923,41 @@ module vec_unit #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       for (int i = 0; i < MulDrain; i++) tail_wr_q[i] <= '0;
+      tail_wr_is_mul_q <= '0;
     end else begin
       tail_wr_q[0] <= ((stream_read_done && active_stream_q.mul) ||
           (crypto_read_done && crypto_owner_split)) ? non_grp_wr_mask_q : '0;
+      tail_wr_is_mul_q[0] <= stream_read_done && active_stream_q.mul;
       tail_wr_q[1] <= stream_read_done && !active_stream_q.mul ? non_grp_wr_mask_q : tail_wr_q[0];
+      tail_wr_is_mul_q[1] <= (stream_read_done && !active_stream_q.mul) ?
+          1'b0 : tail_wr_is_mul_q[0];
       tail_wr_q[2] <= (crypto_read_done && !crypto_owner_split) ? non_grp_wr_mask_q : tail_wr_q[1];
-      for (int i = 3; i < MulDrain; i++) tail_wr_q[i] <= tail_wr_q[i-1];
+      tail_wr_is_mul_q[2] <= (crypto_read_done && !crypto_owner_split) ? 1'b0 : tail_wr_is_mul_q[1];
+      for (int i = 3; i < MulDrain; i++) begin
+        tail_wr_q[i] <= tail_wr_q[i-1];
+        tail_wr_is_mul_q[i] <= tail_wr_is_mul_q[i-1];
+      end
     end
   end
   always_comb begin
     tail_wr = '0;
-    for (int i = 0; i < MulDrain; i++) tail_wr |= tail_wr_q[i];
+    tail_wr_non_mul = '0;
+    for (int i = 0; i < MulDrain; i++) begin
+      tail_wr |= tail_wr_q[i];
+      if (!tail_wr_is_mul_q[i]) tail_wr_non_mul |= tail_wr_q[i];
+    end
   end
 
   // The verdict is usable only for a stationary VIQ head. The prior
   // issue interlock gives the newly installed owner a full check cycle.
-  // For an in-place MAC traversal, corresponding words are read in the
-  // same order. With N beats between first reads and at most L beats per
-  // register, the producer's last write is at most L-1+MulDrain cycles
-  // after its first read. Require N >= L+MulDrain for the old-vd port.
-  // This exemption never applies to either explicit source or the mask.
+  // For an in-place late-z MAC (vmacc/vnmsac/vdot4*/vwmacc*), vec_int_exec's
+  // 10-deep dedicated multiplier bypass ring forwards draining multiplier
+  // writes on old-vd across distances 1..10 (while distance >= 11 reads VRF).
+  // This exemption never applies to vmadd/vnmsub, explicit sources, the mask,
+  // or draining non-multiplier writes.
   logic aligned_mac, stream_clear_q;
   assign next_stream = viq_stream_q[head_q];
-  assign aligned_mac = active_stream_q.mul && active_stream_q.long_run &&
+  assign aligned_mac = active_stream_q.mul && next_stream.late_z_mac &&
       active_stream_q.wide == next_stream.wide && active_stream_q.vd == next_stream.vd;
   always_ff @(posedge i_clk) begin
     if (push) begin
@@ -964,8 +979,9 @@ module vec_unit #(
         active_stream_q.valid && next_stream.valid &&
         !(active_stream_q.mul && !next_stream.mul && next_stream.single) &&
         !(|(viq_src_mask_q[head_q] & (non_grp_wr_mask_q | tail_wr))) &&
-        !(next_stream.mac && (|(e_wr_mask & tail_wr) ||
-          (!aligned_mac && |(e_wr_mask & non_grp_wr_mask_q))));
+        !(next_stream.mac &&
+          (|(e_wr_mask & (next_stream.late_z_mac ? tail_wr_non_mul : tail_wr)) ||
+           (!aligned_mac && |(e_wr_mask & non_grp_wr_mask_q))));
   always_ff @(posedge i_clk) begin
     stream_clear_q <= !i_rst && stream_compatible && !pop;
   end

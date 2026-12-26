@@ -76,6 +76,7 @@ module vec_int_red_equiv_formal #(
     input logic [63:0] arb_c,
     input logic [191:0] dead_mul_g,
     input logic [191:0] dead_mul_d,
+    input logic [575:0] dead_mul_extra_d,
     input logic [63:0] dead_mask_g,
     input logic [63:0] dead_mask_d,
     input logic [64:0] dead_fix_g,
@@ -85,15 +86,19 @@ module vec_int_red_equiv_formal #(
     input logic [63:0] dead_ml_g,
     input logic [63:0] dead_ml_d,
     input logic [127:0] dead_bc_g,
-    input logic [127:0] dead_bc_d,
+    input logic [((VLEN/64>=4)?4 : (VLEN/64))*64-1:0] dead_beat_a_d,
+    input logic [((VLEN/64>=4)?4 : (VLEN/64))*64-1:0] dead_beat_b_d,
+    input logic [((VLEN/64>=4)?4 : (VLEN/64))*64-1:0] dead_beat_c_d,
     input logic [127:0] dead_wadd_g,
-    input logic [127:0] dead_wadd_d,
+    input logic [(((VLEN/64>=4)?2 : 1)*128)-1:0] dead_wadd_d,
     input logic [VLEN-1:0] dead_gmwdata_g,
     input logic [VLEN-1:0] dead_gmwdata_d,
     input logic [VLEN/8-1:0] dead_gmwbe_g,
     input logic [VLEN/8-1:0] dead_gmwbe_d,
     input logic [63:0] dead_misc_g,
-    input logic [63:0] dead_misc_d
+    input logic [63:0] dead_misc_d,
+    input logic [((VLEN/64>=4)?4 : (VLEN/64))*8-1:0] dead_mul_act_d,
+    input logic [((VLEN/64>=4)?4 : (VLEN/64))*8-1:0] dead_beat_be_d
 );
 
   localparam int Bytes = VLEN / 8;

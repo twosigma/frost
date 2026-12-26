@@ -438,6 +438,7 @@ _DOT_FP_CASES = (
     "write_limit",
     "join_times",
     "random_programs",
+    "late_z_bypass_unit_chains",
 )
 
 

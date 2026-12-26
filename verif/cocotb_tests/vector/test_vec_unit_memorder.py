@@ -1409,14 +1409,19 @@ async def test_continuous_integer_issue(dut: Any) -> None:
         h.flush_tail = True
         await h.run(products + reductions, lmul=lm)
         assert h.flushed
-        beats = h.vlen // 64
+        beats = max(1, h.vlen // 256)
         red_beats = max(1, h.vlen // 256)
         prod_beats = len(products) * lm * beats
         expected = prod_beats + len(reductions) * lm * red_beats
         assert len(h.feed) == expected, (lm, h.feed)
-        assert h.feed[:prod_beats] == list(range(h.feed[0], h.feed[0] + prod_beats)), (
-            h.feed
-        )
+        if lm * beats >= 2:
+            assert h.feed[:prod_beats] == list(
+                range(h.feed[0], h.feed[0] + prod_beats)
+            ), h.feed
+        else:
+            assert all(
+                a < b for a, b in zip(h.feed[:prod_beats], h.feed[1:prod_beats])
+            ), h.feed
         if lm == 4:
             assert h.feed == list(range(h.feed[0], h.feed[0] + expected)), h.feed
         else:
@@ -1476,13 +1481,14 @@ async def test_integer_stream_dependencies(dut: Any) -> None:
         h.flush_tail = True
         await h.run([dot] * 4, lmul=lm)
         assert h.flushed
+        beats = max(1, h.vlen // 256)
         if lm == 4 and h.vlen >= 256:
-            assert h.feed[-1] - h.feed[0] + 1 == 4 * lm * h.vlen // 64, h.feed
+            assert h.feed[-1] - h.feed[0] + 1 == 4 * lm * beats, h.feed
         h.feed.clear()
         mac = Op("vmacc", vd=12, vs1=4, vs2=8)
         await h.run([mac] * 4, lmul=lm)
         if lm == 4 and h.vlen >= 256:
-            assert h.feed[-1] - h.feed[0] + 1 == 4 * lm * h.vlen // 64, h.feed
+            assert h.feed[-1] - h.feed[0] + 1 == 4 * lm * beats, h.feed
         await h.run(
             [
                 Op("vmul", vd=0, vs1=4, vs2=8),

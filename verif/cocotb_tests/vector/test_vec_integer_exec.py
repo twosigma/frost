@@ -576,7 +576,8 @@ async def continuous_integer_beats(dut: Any) -> None:
             if wide and sew == 64:
                 continue
             per_reg = vlen // sew
-            per_beat = (min(vlen, 256) if red else 64) // sew
+            beat_bits = min(vlen, 256) // (2 if (wide and not red) else 1)
+            per_beat = beat_bits // sew
             size = sew // 8 * (2 if wide else 1)
             for code in (5, 6, 7, 0, 1, 2, 3):
                 lm = 2 ** (code if code < 4 else code - 8)
@@ -2191,3 +2192,146 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
         vlen,
         checked,
     )
+
+
+@cocotb.test()
+async def mul_4x_edge_cases(dut: Any) -> None:
+    """Check 4x/2x mul cadence, m1/m2/m4/m8 MAC/dot4/vwmacc chains, masking, vmadd and vsmul."""
+    vlen = len(dut.i_xw_data)
+    rng = random.Random(0x4444 + vlen)
+    model = Model(vlen)
+    full_be = (1 << (vlen // 8)) - 1
+    dut.i_xw_be.value = full_be
+    await reset_engine(dut, cycles=1)
+
+    model.regs = [rng.getrandbits(vlen) for _ in range(32)]
+    dut.i_xw_en.value = 1
+    for r, val in enumerate(model.regs):
+        dut.i_xw_addr.value = r
+        dut.i_xw_data.value = val
+        await FallingEdge(dut.i_clk)
+    dut.i_xw_en.value = 0
+
+    async def run_one(
+        name: str,
+        f6: int,
+        f3: int,
+        sew: int,
+        lm_code: int,
+        vl: int,
+        vm: int,
+        vd: int,
+        vs2: int,
+        vs1: int,
+        scalar: int = 0,
+        rm: int = 0,
+    ) -> tuple[int, int]:
+        lm = 2 ** (lm_code if lm_code < 4 else lm_code - 8)
+        check_operands(name, f3, f6, None, vm, vd, vs1, vs2, sew, lm)
+        exp_sat = execute(
+            model, name, sew, lm, vl, vm, vd, vs1, vs2, scalar, f3 in (4, 6), rm, 0
+        )
+        dut.i_insn.value = (
+            (f6 << 26)
+            | (vm << 25)
+            | (vs2 << 20)
+            | (vs1 << 15)
+            | (f3 << 12)
+            | (vd << 7)
+            | 0x57
+        )
+        dut.i_vsew.value = sew.bit_length() - 4
+        dut.i_vlmul.value = lm_code
+        dut.i_vl.value = vl
+        dut.i_vstart.value = 0
+        dut.i_rs1.value = scalar
+        dut.i_vxrm.value = rm
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        sat_seen = False
+        writes = 0
+        for cyc in range(1200):
+            assert not dut.o_unsupported.value, (name, sew, lm)
+            if dut.o_sat.value:
+                sat_seen = True
+            if dut.aux_we.value:
+                writes += 1
+            if dut.o_idle.value:
+                break
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(f"timeout in mul_4x_edge_cases: {name}")
+        assert sat_seen == exp_sat, (name, sat_seen, exp_sat)
+        for r in range(32):
+            dut.i_xr_addr.value = r
+            await FallingEdge(dut.i_clk)
+            got = int(dut.o_xr_data.value)
+            assert got == model.regs[r], (
+                f"mul_4x_edge_cases {name} sew={sew} lm={lm} v{r}: "
+                f"got={got:#x} exp={model.regs[r]:#x}"
+            )
+        return cyc + 1, writes
+
+    # 1. Isolated drained m1/m2/m4/m8 instruction checks (run_one waits for
+    #    o_idle and reads all 32 registers between calls; streaming back-to-back
+    #    bypass chains are exercised in test_vec_engine_split.py and
+    #    test_vec_dot_fp_pair.py): vmul/vmacc/vnmsac/vmadd/vnmsub/vdot4*/vwmacc,
+    #    masked partial-byte updates, interleaved redsum, and serial lane-0 vsmul.
+    mul_beats_per_reg = max(1, vlen // 256)
+    wide_beats_per_src = max(2, vlen // 128)
+    checked = 0
+    for lm_code, lm in ((0, 1), (1, 2), (2, 4), (3, 8)):
+        epr32 = vlen // 32
+        vl32 = epr32 * lm
+        # vmul -> vmacc -> vnmsac -> dotss -> dotuu -> dotsu -> dotus.vx
+        for name, f6, f3 in (
+            ("mul", 0x25, 2),
+            ("macc", 0x2D, 2),
+            ("nmsac", 0x2F, 2),
+            ("madd", 0x29, 2),
+            ("nmsub", 0x2B, 2),
+            ("dotss", 0x2C, 2),
+            ("dotuu", 0x28, 2),
+            ("dotsu", 0x2A, 2),
+            ("dotus", 0x2E, 6),
+        ):
+            _, w = await run_one(
+                name, f6, f3, 32, lm_code, vl32, 1, 8, 16, 24, rng.getrandbits(64)
+            )
+            assert w == lm * mul_beats_per_reg, (name, lm, w)
+            checked += 1
+        # Masked partial-byte MAC + dot4
+        for name, f6, f3 in (("macc", 0x2D, 2), ("dotss", 0x2C, 2), ("madd", 0x29, 2)):
+            await run_one(
+                name, f6, f3, 32, lm_code, vl32, 0, 8, 16, 24, rng.getrandbits(64)
+            )
+            checked += 1
+        # Widening vwmul -> vwmacc -> vwmaccu -> vwmaccsu -> vwmaccus.vx (up to m4)
+        if lm <= 4:
+            epr16 = vlen // 16
+            vl16 = epr16 * lm
+            for name, f6, f3 in (
+                ("wmul", 0x3B, 2),
+                ("wmacc", 0x3D, 2),
+                ("wmaccu", 0x3C, 2),
+                ("wmaccsu", 0x3F, 2),
+                ("wmaccus", 0x3E, 6),
+            ):
+                _, w = await run_one(
+                    name, f6, f3, 16, lm_code, vl16, 1, 8, 16, 24, rng.getrandbits(64)
+                )
+                assert w == lm * wide_beats_per_src, (name, lm, w)
+                checked += 1
+            # Masked widening MAC
+            await run_one("wmacc", 0x3D, 2, 16, lm_code, vl16, 0, 8, 16, 24)
+            checked += 1
+
+    # 2. Interleaved reduction -> MAC non-poisoning + serial lane-0 vsmul
+    epr32 = vlen // 32
+    await run_one("redsum", 0x00, 2, 32, 0, epr32, 1, 8, 16, 24)
+    await run_one("macc", 0x2D, 2, 32, 0, epr32, 1, 8, 16, 24)
+    await run_one("smul", 0x27, 0, 16, 0, vlen // 16, 1, 8, 16, 24, rm=1)
+    await run_one("macc", 0x2D, 2, 16, 0, vlen // 16, 1, 8, 16, 24)
+    checked += 4
+    dut._log.info("mul_4x_edge_cases VLEN=%d: %d cases matched", vlen, checked)
