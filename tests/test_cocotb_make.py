@@ -210,3 +210,21 @@ def test_coverage_switches_reach_verilator_and_the_simulator(
     arguments = (tmp_path / "arguments").read_text().splitlines()
     assert f"+verilator+coverage+file+{coverage_file}" in arguments
     assert (tmp_path / "visibility").read_text() == str(int(selective))
+
+
+def test_runtime_only_wraps_opted_in_local_submake(tmp_path: Path) -> None:
+    """A downloaded binary and the default build keep their submake recipes."""
+    root = Path(__file__).resolve().parents[1]
+    build = tmp_path / "sim_build"
+    build.mkdir()
+    (build / "Vtop.mk").write_text("all:\n\t@true\n")
+    command = [*_make_command(root, build), str(build / "Vtop")]
+    switch = "FROST_VERILATOR_PREBUILT_RT"
+    assert "verilator_runtime.py" not in _dry_run([*command, f"{switch}=0"], tmp_path)
+    opted_in = [*command, f"{switch}=1"]
+    output = _dry_run(opted_in, tmp_path)
+    assert "verilator_runtime.py make -C" in output
+    assert f"{switch}=1 -f Vtop.mk" in output
+    assert "verilator_runtime.py" not in _dry_run(
+        [*opted_in, "FROST_SIM_IMPORT=/model"], tmp_path
+    )

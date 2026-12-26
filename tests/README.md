@@ -6615,6 +6615,7 @@ settings to the tool directly, as in
 | `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` (the default) disables toggle coverage, `1` collects the default set, and `control` selects control signals. Both toggle sets build `frost` with `--public-flat-rw`. |
 | `FROST_COVERAGE_DIR` | Where each run writes its coverage file (default `tests/coverage`; a relative path starts at the repository root) |
 | `NUMBER_OF_CPU_CORES` | Parallel Verilator build jobs (default: every core; a seed sweep divides them among its workers) |
+| `FROST_VERILATOR_PREBUILT_RT` | Defaults to `0`. Set to `1` for the [image runtime comparison](#build-products) on clean cocotb builds. |
 | `FROST_SIM_CXX` | C++ compiler for `tests/Makefile` cocotb simulation models: one bare executable name or absolute path without spaces or shell metacharacters. Unset or empty selects `clang++` when it is on `PATH`, else `g++`. The [native runner](../hw/sim/native/README.md) reads `FROST_NATIVE_CXX` (or `CXX`) instead, and standalone `tests/net10g/` harnesses build with `g++`. |
 | `FROST_NATIVE_CXX` | C++ compiler for the [native runner](../hw/sim/native/README.md) (`hw/sim/native/Makefile`): one bare executable name or absolute path without spaces or shell metacharacters. Forwarded by `scripts/frost.py` (`FROST_NATIVE_CXX=g++` is the portable rollback). In direct `make` calls, command-line `CXX` overrides an inherited `FROST_NATIVE_CXX` unless a non-empty `FROST_NATIVE_CXX` is also passed on the command line; environment `CXX` applies only when `FROST_NATIVE_CXX` is unset or empty and is not forwarded by `scripts/frost.py`. When both are unset or empty, selects `clang++` if on `PATH`, else `g++`. |
 | `FROST_NATIVE_BENCHMARKS` | `1` (the default) executes audited coverage-off scalar and vector benchmarks (`tests/native_benchmark_runner.py`, including `Vector strings 001..015` with `check_string_shard()` UART validation and `vec_csr_order_test_v256` on DDR) on prebuilt `frost-native` models (`RANDOM_START=1 RUNTIME_DDR=1 ASSERTIONS=1`) with warm-reset `--runs` and `--startup-smoke` parity. Set to `0` to roll every migrated row back to cocotb `Vtop`. |
@@ -6691,6 +6692,42 @@ simulation reuse keys. `test_run_cocotb.py` cleans a build made by the other
 compiler (and `hw/sim/native/Makefile` cleans stale objects and precompiled
 headers when `.build-config` changes). A direct `make` in `tests/` does not, so
 run `make -C tests clean` after switching.
+
+The CI and multi-config sweep workflows pass `FROST_VERILATOR_PREBUILT_RT`
+to both the image build and the simulation jobs. Leave it at `0` until hosted
+comparisons include image build and transfer costs and cold simulation keys.
+With `1`, the image builds six individual Verilator runtime objects in an
+empty directory. The [runtime helper](verilator_runtime.py) checks the pinned
+manifest, object bytes and ordered compiler arguments. Clang must select the
+recorded target, resource directory, GCC installation and ordered include
+paths after the clean model directory. Dependencies, symlinks and their
+ancestors must match the recorded paths, belong to root and exclude group
+and world writes. Direct CI consumers run as the checkout owner.
+
+Only clean Clang `-Os` GNU C++17 coverage builds with VPI can use the objects.
+The generated link order, model, harness and precompiled headers belong to
+each build. The helper checks the values and origins of `SHELL` and
+`.SHELLFLAGS` with the build's make flags before previewing compiler commands
+with `make -n`. The default goal, `Vtop` and all six runtime targets must use
+GNU make's defaults. The generated fragment checks them again before
+installation. The only inherited assignments allowed in `MAKEFLAGS` are the exact
+`frost` and `cocotb_tests.test_real_program` pair from the architecture
+runners. The seeded DDR parameters are runtime inputs when they exactly
+match the three timing settings filtered out of the Verilator command.
+Additional make options, missing objects, writable paths, extra
+inputs, trace, SystemC and scheduled delays use the stock generated rules.
+The switch participates in the model and simulation reuse keys. Run
+`make -C tests clean` when changing modes.
+
+To qualify a tool update, use a scratch checkout and an image built with
+`--build-arg FROST_VERILATOR_PREBUILT_RT=1`. Inside that image, review the
+recipe, input paths and dependency and object digests. Run
+`sha256sum /opt/frost-verilator-rt/v2/manifest.json` and set `MANIFEST` in the
+scratch copy of `tests/verilator_runtime.py` to the candidate digest before
+running `pytest tests/test_verilator_runtime.py` as the non-root checkout
+owner. Confirm that `test_live_runtime` runs and passes. It checks the pin
+before comparing stock, isolated and image builds. Adopt the candidate pin
+only after verifying the three builds and reviewing their inputs.
 
 Build products go to `tests/sim_build/`, and cocotb writes JUnit results to
 `tests/results.xml`. A `test_run_cocotb.py` run passes only if the simulator
