@@ -762,6 +762,24 @@ def _make_git_repo_for_non_rtl(tmp_path: Path) -> Path:
     return repo
 
 
+@pytest.mark.parametrize("subdirectory", ["hw", "hw/sim", "hw/sim/native"])
+def test_native_harness_rejects_symlinked_root_chain(
+    tmp_path: Path, subdirectory: str
+) -> None:
+    """Reject relocation of the harness tree through a directory symlink."""
+    repo = _make_git_repo_for_non_rtl(tmp_path)
+    assert identity.digest_native_harness_sources(repo)
+    original = repo / subdirectory
+    moved = tmp_path / "moved"
+    original.rename(moved)
+    original.symlink_to(moved, target_is_directory=True)
+
+    with pytest.raises(
+        ValueError, match=re.escape(f"symlinked native directory: {original}")
+    ):
+        identity.digest_native_harness_sources(repo)
+
+
 def _attempt(
     attempt_id: int,
     status: str,

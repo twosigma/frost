@@ -55,13 +55,13 @@ def test_extract_and_split_pytest_args() -> None:
     assert targets == ["tests"]
 
 
-def test_option_operands(tmp_path: Path) -> None:
+def test_option_operands() -> None:
     """Keep pytest option operands distinct from options and test paths."""
     opts = ["--capture", "fd", "--import-mode", "importlib", "--log-cli-level", "INFO"]
     assert ci_fast_python.split_pytest_args([*opts, "suite"]) == (opts, ["suite"])
-    assert (
-        ci_fast_python._rootdir_from_options(["-k", "--rootdir", "sub"], tmp_path)
-        == tmp_path.resolve()
+    assert ci_fast_python.split_pytest_args(["-k", "--rootdir", "sub"]) == (
+        ["-k", "--rootdir"],
+        ["sub"],
     )
     assert ci_fast_python._strip_reporting_flags(["-k", "-v", "-v"]) == ["-k", "-v"]
 
@@ -79,6 +79,68 @@ def test_runner_relative_rootdir(tmp_path: Path, rootdir: tuple[str, ...]) -> No
         )
         == 0
     )
+
+
+def test_split_pytest_logging_capture_and_import_options() -> None:
+    """Preserve separate logging, capture and import-mode option values."""
+    args = [
+        "--config-file",
+        "pytest.ini",
+        "--show-capture",
+        "no",
+        "--pdbcls",
+        "debugger:Debugger",
+        "--junitprefix",
+        "tests",
+        "--lfnf",
+        "all",
+        "--last-failed-no-failures",
+        "none",
+        "--log-disable",
+        "example",
+        "--log-cli-level",
+        "INFO",
+        "--capture",
+        "sys",
+        "--import-mode",
+        "importlib",
+    ]
+    assert ci_fast_python.split_pytest_args([*args, "tests"]) == (args, ["tests"])
+
+
+@pytest.mark.parametrize(
+    "root_option", [(), ("--rootdir", "suite"), ("--rootdir=suite",)]
+)
+def test_worker_uses_the_collected_root(
+    tmp_path: Path, root_option: tuple[str, ...]
+) -> None:
+    """Execute the collected file when an identically named file exists in cwd."""
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (suite / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (suite / "test_same.py").write_text("def test_in_suite(): pass\n", encoding="utf-8")
+    (tmp_path / "test_same.py").write_text(
+        "def test_in_cwd(): raise AssertionError('wrong test file')\n", encoding="utf-8"
+    )
+
+    rc = ci_fast_python.run_fast_python_parallel(
+        1, [*root_option, "suite/test_same.py"], cwd=tmp_path
+    )
+    assert rc == 0
+
+
+def test_worker_runs_bare_target_outside_rootdir(tmp_path: Path) -> None:
+    """An empty node path must not select the suite's same-named file."""
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (suite / "test_same.py").write_text(
+        "def test_suite(): assert False\n", encoding="utf-8"
+    )
+    (tmp_path / "test_same.py").write_text("def test_cwd(): pass\n", encoding="utf-8")
+    rc = ci_fast_python.run_fast_python_parallel(
+        2, ["--rootdir", "suite", "--show-capture", "no", "test_same.py"], cwd=tmp_path
+    )
+    assert rc == 0
 
 
 def test_plan_work_units_slots_sharding_and_batching(tmp_path: Path) -> None:
