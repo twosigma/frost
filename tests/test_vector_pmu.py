@@ -24,9 +24,11 @@ import pytest
 from vector_pmu import APP, cases, check_output
 
 
-def test_matrix_geometry() -> None:
+@pytest.mark.parametrize("vlen", (256, 512))
+def test_matrix_geometry(vlen: int) -> None:
     """Check full-lane rates independently against VLEN and element width."""
-    table = cases()
+    table = cases(vlen)
+    sectors_per_reg = vlen // 256
     assert {c.event for c in table.values()} == {
         "GRP",
         "MUL",
@@ -39,26 +41,33 @@ def test_matrix_geometry() -> None:
     for sew in (8, 16, 32, 64):
         for op, rate in (
             ("int_alu", 1),
-            ("int_mul", 1),
-            ("int_mac", 1),
-            ("int_red", 1),
+            ("int_mul", sectors_per_reg),
+            ("int_mac", sectors_per_reg),
+            ("int_red", sectors_per_reg),
         ):
             case = table[f"{op}_e{sew}_m4"]
             assert case.width == sew and case.beats == case.groups * rate
         if sew != 8:
             for op in ("fma_m8", "add", "mul"):
                 case = table[f"fp{sew}_{op}"]
-                assert case.width == sew and case.beats == case.groups * 256 // (
+                assert case.width == sew and case.beats == case.groups * vlen // (
                     2 * sew
                 )
-        assert table[f"vdiv_e{sew}"].beats == 256 // sew
+        assert table[f"vdiv_e{sew}"].beats == vlen // sew
     assert table["mask_half_e8"].divisor == 2
-    assert table["mask_logic"].beats == 4
-    assert table["mask_prefix"].beats == 1 and table["mask_prefix"].divisor == 2
+    assert table["mask_logic"].beats == vlen // 64
+    assert (
+        table["mask_prefix"].beats == 1 and table["mask_prefix"].divisor == 512 // vlen
+    )
     assert table["slide_e32"].beats == 4 and table["slide_e32"].divisor == 1
-    assert table["gather_e32"].beats == 32 and table["gather_e32"].divisor == 1
-    assert table["compress_e32"].beats == 32 and table["compress_e32"].divisor == 1
-    assert table["dot4_m4_chain"].beats == 4
+    assert (
+        table["gather_e32"].beats == 4 * vlen // 32 and table["gather_e32"].divisor == 1
+    )
+    assert (
+        table["compress_e32"].beats == 4 * vlen // 32
+        and table["compress_e32"].divisor == 1
+    )
+    assert table["dot4_m4_chain"].beats == 4 * sectors_per_reg
     for name in (
         "vle32_m8_warm",
         "vse32_m8_warm",
@@ -68,7 +77,7 @@ def test_matrix_geometry() -> None:
         "vlseg4e32",
     ):
         case = table[name]
-        assert case.beats * 32 // case.divisor == 32 * case.groups * (
+        assert case.beats * 32 // case.divisor == (vlen // 8) * case.groups * (
             4 if name == "vlseg4e32" else 1
         )
 
@@ -101,10 +110,11 @@ def test_crypto_checksums(monkeypatch: pytest.MonkeyPatch) -> None:
         assert [int(v, 16) for v in re.findall(r"0x[0-9a-f]+", block)] == words
 
 
-def test_telemetry_checks() -> None:
+@pytest.mark.parametrize("vlen", (256, 512))
+def test_telemetry_checks(vlen: int) -> None:
     """Reject missing, duplicated, misgraded, misrouted and dead PMU samples."""
     rows: list[str] = []
-    for name, case in cases().items():
+    for name, case in cases(vlen).items():
         gate = case.tier == "A1"
         work = case.repeat * case.beats
         trips = 33 if gate else 9
@@ -119,7 +129,9 @@ def test_telemetry_checks() -> None:
             )
         )
     output = "\n".join(rows)
-    assert check_output(output) == len(cases())
+    assert check_output(output, vlen=vlen) == len(cases(vlen))
+    with pytest.raises(AssertionError):
+        check_output(output, vlen=512 if vlen == 256 else 256)
     for invalid in (
         "\n".join(rows[1:]),
         output + "\n" + rows[0],
@@ -130,7 +142,7 @@ def test_telemetry_checks() -> None:
         output.replace("B0,33,2112,2112,2112,100.00", "B0,33,2641,2112,2112,79.97", 1),
     ):
         with pytest.raises(AssertionError):
-            check_output(invalid)
+            check_output(invalid, vlen=vlen)
 
 
 def test_perf_group_read(tmp_path: Path) -> None:

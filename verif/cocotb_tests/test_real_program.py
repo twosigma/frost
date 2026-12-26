@@ -7090,7 +7090,9 @@ async def test_real_program(dut: Any) -> None:
             from vector_pmu import check_output as check_utilization
 
             rows_checked = check_utilization(
-                uart_monitor.get_output(), os.environ.get("FROST_VEC_UTIL_PAGE", "")
+                uart_monitor.get_output(),
+                os.environ.get("FROST_VEC_UTIL_PAGE", ""),
+                vlen=int(os.environ["VLEN"]),
             )
             cocotb.log.info("Checked %d vector utilization rows", rows_checked)
         elif app_name == "vec_perf_bench":

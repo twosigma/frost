@@ -557,9 +557,8 @@ To place the program in cached DDR as well, select the stage with
 `vec_state_test` is registered for both X3 and VCU118. Pass `--vector` with
 `--board vcu118` for a VCU118 vector image. The runner adds vector-unit
 stages, except `vec_bf16_test`, which only X3 takes, and uses the vector
-build's CPU clock. The default includes `vec_dot4_q4_bench`, which fails
-unless `VLEN` is 256, so on a 128-bit or 512-bit build name the stages to
-run, for example
+build's CPU clock. The default list includes `vec_dot4_q4_bench`, which runs
+at VLEN 256 and 512. On a 128-bit build, name the stages to run, for example
 `./fpga/hw_regression.py --board vcu118 --vector hello_world vec_state_test`.
 Run the CoreMark-PRO sweep directly with
 `./fpga/sweep_coremark_pro.py --board vcu118 -v0 --loader-extra=--vector`.

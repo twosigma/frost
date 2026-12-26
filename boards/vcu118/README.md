@@ -316,9 +316,9 @@ and regression commands.
 ./fpga/build/build.py vcu118 --vector
 ```
 
-Repeat the programming command above before loading applications. On a
-128-bit or 512-bit build, name the stages to run, because `vec_dot4_q4_bench`
-in the default list needs VLEN 256. See
+Repeat the programming command above before loading applications. The
+default list includes `vec_dot4_q4_bench`, which uses VLEN 256 or 512. On a
+128-bit build, select the stages explicitly. See
 [stage selection](../../fpga/README.md#hardware-regression) for the standalone
 CoreMark-PRO sweep.
 

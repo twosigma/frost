@@ -111,10 +111,13 @@ static int init(int argc, char **argv)
     }
     unsigned long bytes_per_reg;
     __asm__ volatile("csrr %0, vlenb" : "=r"(bytes_per_reg));
-    if (bytes_per_reg == 32)
-        return 1;
-    fprintf(stderr, "Requires VLEN 256\n");
-    return 0;
+    if (bytes_per_reg != 32 && bytes_per_reg != 64) {
+        fprintf(stderr, "Requires VLEN 256 or 512\n");
+        free(data);
+        return 0;
+    }
+    register_words = bytes_per_reg / sizeof(uint64_t);
+    return 1;
 usage:
     fprintf(stderr,
             "vec_util_matrix [--kernel NAME] [--mode persistent|oneshot|syscall] "

@@ -4840,7 +4840,9 @@ outside the range that vector configuration can produce. The
 `vec_unit_memorder_v*` tests include dependent dot accumulations and a
 flush while committed work drains.
 
-`vec_dot4_q4_bench_v256` is CLI-only. It runs the two
+`vec_dot4_q4_bench_v256` is CLI-only. The firmware also accepts VLEN 512
+and selects the shared 32-output panel kernel at that width. The registered
+VLEN 256 case runs the two
 [packed 4-bit kernels](../sw/README.md#packed-4-bit-kernels) from cached DDR,
 compares them with a scalar reference and prints their cycle counts. No fixed
 cycle count is required. With `FROST_Q4_KERNEL=both` it does compare the two:

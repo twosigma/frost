@@ -12,10 +12,10 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Two packed 4-bit matrix-vector kernels, checked against a scalar reference
-# and timed on two matrices in cached DDR. Needs VLEN 256.
+# Packed 4-bit matrix-vector benchmark with two kernels at VLEN 256 and one
+# at VLEN 512. The benchmark checks scalar results and times two matrices in DDR.
 SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c
-EXTRA_ASM_SRC := q4_kernels.S
+EXTRA_ASM_SRC := q4_kernels.S ../vec_dot_macs/panels.S
 INCLUDE_DIR := ../vec_common
 FROST_MARCH_EXTENSIONS := imafdcv_zicsr_zicntr_zifencei_zfhmin_zvfh_zvl256b
 # The reference stays scalar.
@@ -29,9 +29,10 @@ FROST_Q4_KERNEL ?= auto
 ifeq ($(FROST_Q4_KERNEL),auto)
 else ifeq ($(FROST_Q4_KERNEL),dot4_32)
 else ifeq ($(FROST_Q4_KERNEL),dot4_split)
+else ifeq ($(FROST_Q4_KERNEL),mv4_512)
 else ifeq ($(FROST_Q4_KERNEL),both)
 else
-$(error FROST_Q4_KERNEL must be auto, dot4_32, dot4_split or both (got '$(FROST_Q4_KERNEL)'))
+$(error FROST_Q4_KERNEL must be auto, dot4_32, dot4_split, mv4_512 or both (got '$(FROST_Q4_KERNEL)'))
 endif
 override EXTRA_CFLAGS += '-DFROST_Q4_KERNEL="$(FROST_Q4_KERNEL)"'
 
