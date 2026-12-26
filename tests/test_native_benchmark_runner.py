@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import json
+import os
 from pathlib import Path
 import random
 import stat
@@ -300,8 +301,11 @@ def test_use_native_benchmark_fail_closed_exclusions() -> None:
     )
 
 
-def test_native_model_spec_canonicalization_and_lq_probe_sharing() -> None:
+def test_native_model_spec_canonicalization_and_lq_probe_sharing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Decimal DDR pins strip cleanly so lq_stale_slot_probe shares scalar_t1."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     env_base = {
         "FROST_VERILATOR_THREADS": "1",
         "FROST_NATIVE_CXX": "clang++",
@@ -1015,6 +1019,7 @@ def test_ci_sim_plan_native_batching_and_zero_rollback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Scalar and vector native benchmarks pack into 4 batches and roll back cleanly."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", "1")
     monkeypatch.delenv("FROST_NATIVE_CXX", raising=False)
     matrix_on, consumers_on = ci_sim_plan.plan(

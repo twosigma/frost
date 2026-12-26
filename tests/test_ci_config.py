@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -1381,6 +1382,7 @@ def test_tier1_identity_resolves_native_and_cocotb_in_both_native_modes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Tier-1 identity covers every shared and local cocotb/native model for native=0 and 1."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     for supports_vector in (False, True):
         profiles = _synthetic_hybrid_profiles(supports_vector=supports_vector)
         profile = ci_config.secondary_profile(profiles)
@@ -1812,6 +1814,7 @@ def test_tier1_identity_fails_closed_on_unrecognized_or_mismatched_descriptors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Unknown descriptors, spec tampering, flag drift, and missing specs fail closed."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     native_key, native_spec = _sample_native_spec()
 
     # Unrecognized or malformed descriptors fail closed in both parser and elaborator.
@@ -2105,6 +2108,7 @@ def test_tier1_identity_cli_compute_end_to_end_both_native_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """CLI compute covers all cocotb + native models under native=1 and cocotb-only under 0."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     profiles = _synthetic_hybrid_profiles(supports_vector=False)
     orig_resolve = ci_config.resolve_profile
     monkeypatch.setattr(

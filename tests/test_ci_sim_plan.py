@@ -939,10 +939,11 @@ def test_tier0_batching_consolidates_builders_and_supports_rollback(
         ci_sim_plan.resolve_max_builders(-2)
 
 
-def test_positive_max_builders_enforces_hard_bounds_and_rejects_infeasible_caps() -> (
-    None
-):
+def test_positive_max_builders_enforces_hard_bounds_and_rejects_infeasible_caps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Positive --max-builders never breaks model, size, or duration limits."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     image_root = Path("/workspace")
     vectors = ci_sim_plan.push_vectors()
 
@@ -1074,6 +1075,7 @@ def test_real_program_lookups_leave_all_tier_selections_intact(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Only Real Programs rows request sorted local frost models, up to five."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     profiles = _synthetic_stage1_profiles()
     root = Path("/workspace")
     monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", "1")
