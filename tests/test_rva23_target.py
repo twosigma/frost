@@ -32,6 +32,9 @@ target = importlib.import_module("rva23")
 def default_dot4_build(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ignore the caller's switch; the inventory describes the default build."""
     monkeypatch.delenv("FROST_VECTOR_DOT4", raising=False)
+    monkeypatch.delenv("FROST_LINUX_ZVVM", raising=False)
+    for key in ("STATE", "TILE", "INT", "BF16"):
+        monkeypatch.delenv("FROST_VECTOR_ZVVM_" + key, raising=False)
 
 
 def test_target_agrees_with_build_and_verification() -> None:

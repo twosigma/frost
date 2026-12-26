@@ -64,6 +64,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+import suite_guard
+
 from coverage_report import record_run
 
 from test_run_cocotb import (
@@ -393,7 +395,14 @@ def simulator_config(
     """Return the RVFI-DII elaboration selected for the Sail comparison."""
     base_config = TEST_REGISTRY["rvfi_dii"]
     vector_args = (
-        ("-GVECTOR=1", f"-GVLEN={vlen}", "-GVECTOR_ADVERTISE=1") if vlen else ()
+        (
+            "-GVECTOR=1",
+            f"-GVLEN={vlen}",
+            "-GVECTOR_ADVERTISE=1",
+            *suite_guard.BASE_RVV_ARGS,
+        )
+        if vlen
+        else ()
     )
     wfi_args = (
         (f"-DFROST_RVFI_DII_WFI_TIMEOUT={wfi_timeout_cycles}",)

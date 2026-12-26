@@ -315,6 +315,9 @@ controls how many elements can run together at a given VLEN.
 | **Zvkt**         | Data-independent execution latency for the Zvkt vector instructions |
 | **Zvkn, Zvknc, Zvkng** | Vector NIST cryptography suites (`Zvkn` = `Zvkned` + `Zvknhb` + `Zvkb` + `Zvkt`, `Zvknc` = `Zvkn` + `Zvbc`, `Zvkng` = `Zvkn` + `Zvkg`) |
 | **Zvdot4a8i** | Draft vector packed 4x8-bit integer dot products with 32-bit accumulation at SEW 32 (formerly `Zvqdotq`). The `vdot4a*` mnemonics share encodings with the earlier `vqdot*` mnemonics. |
+| **Zvvmtls, Zvvmttls** | Order-preserving and transposing vector tile loads and stores (`vmtl.v`, `vmts.v`, `vmttl.v`, `vmtts.v`) |
+| **Zvvi16i32mm, Zvvi8i32mm, Zvvi4i32mm** | Integer matrix multiply-accumulate with 32-bit results (`vwmmacc.vv`, `vqmmacc.vv`, `v8wmmacc.vv`) |
+| **Zvvbf16fp32mm** | BF16 matrix multiply-accumulate with FP32 results (`vfwmmacc.vv`) |
 | **Zicsr**        | CSR access instructions                        |
 | **Zicntr**       | Base counters (cycle, time, instret)           |
 | **Zihpm**        | Performance counters `hpmcounter3`-`10`, gated by `mcounteren`/`scounteren` |
@@ -350,10 +353,10 @@ controls how many elements can run together at a given VLEN.
 
 ### Profile Strings
 
-With default feature switches, these `-march` strings name the ISA of the X3
-and of the VCU118 `--vector` build with VLEN 256 or 512. They state what the
-core implements; a [verification target](verif/README.md#non-h-rva23-target)
-tracks their qualification on the X3. Using these profile names without
+These `-march` strings select the standard profile and the listed
+extensions for vector builds at VLEN 256 or 512. The
+[verification target](verif/README.md#non-h-rva23-target) tracks profile
+qualification. Using these profile names without
 experimental switches takes GCC 16 or Clang 20 or later. An older compiler needs
 the extensions spelled out, starting from `rv64imafdcv`, and has to recognize
 each of them.
@@ -362,11 +365,7 @@ On VCU118, Linux and flash device trees for VLEN 512 advertise `Zvl512b`.
 The packed Q4 benchmark and vector utilization matrix accept this width.
 Execution width varies by instruction, and the vector memory path transfers
 32-byte sectors. FP read-ahead, port sharing between packed dots and FP,
-and BF16 read-ahead require VLEN 256. The optional Zvvm `vtype` state,
-tile transfers and integer and BF16 matrix products support VLEN 128 and 256.
-The ISA table lists
-the default extensions. See the [vector unit](hw/rtl/cpu_and_mem/cpu/vector/README.md)
-for optional configurations.
+and BF16 read-ahead require VLEN 256.
 The registered BRAM tests for the architecture profile use VLEN 128 and 256.
 See the [vector performance events](docs/vector-pmu.md)
 for the work per beat and the [simulation guide](tests/README.md) for coverage
@@ -375,11 +374,13 @@ by width.
 The defaults include
 [`FROST_ZFBFMIN=1`, `FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1` and `FROST_VECTOR_ZVFH=1`](fpga/README.md#vector-and-floating-point-switches),
 hardware [misaligned access](fpga/README.md#misaligned-accesses) on the VCU118
-and the RTL setting `FROST_VECTOR_DOT4=1` for the packed dot products, which
-no string includes. Disabling `FROST_VECTOR_ZVFH=0` or BF16 switches (disabling
-`FROST_ZFBFMIN=0` or `FROST_VECTOR_ZVFBFMIN=0` on a vector build also requires
-`FROST_VECTOR_ZVFBFWMA=0`) removes the corresponding extensions from the strings
-below.
+and the RTL setting `FROST_VECTOR_DOT4=1` for packed dot products.
+The draft dot products and the [Integrated Matrix Extension](hw/rtl/cpu_and_mem/cpu/vector/README.md#integrated-matrix-extension-switches-and-vtype-state)
+are outside these compiler strings. Vector builds at VLEN 128 and 256
+enable all six Zvvm 0.9.0 extensions by default. Setting
+`FROST_VECTOR_ZVFH` or a BF16 switch to zero removes the corresponding
+extension from the strings below. Vector builds with `FROST_ZFBFMIN=0`
+or `FROST_VECTOR_ZVFBFMIN=0` also require `FROST_VECTOR_ZVFBFWMA=0`.
 
 ```text
 # User mode

@@ -52,6 +52,7 @@ from native_benchmark_runner import (
     use_native_benchmark,
 )
 from rvv_ci import matrix
+from suite_guard import X3_VECTOR_ARGS
 from test_native_sim import UNSEEDED_COCOTB_STRIP_ENV
 from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig, CocotbRunner
 from test_rvv_ci import job_condition
@@ -1117,9 +1118,7 @@ def _workflow_runtime_cases(
             if "coverage" in row:
                 env["FROST_COVERAGE"] = str(row["coverage"])
             if row.get("extensions") == "Zfa_H":
-                env["FROST_VERILATOR_EXTRA_ARGS"] = (
-                    "-GVECTOR=1 -GVLEN=256 -GVECTOR_ADVERTISE=1"
-                )
+                env["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(X3_VECTOR_ARGS)
             yield job_name, str(index), [(None, default, env)]
     tr_threads = _workflow_job_threads(jobs["test-testrig"])
     for index, row in enumerate(

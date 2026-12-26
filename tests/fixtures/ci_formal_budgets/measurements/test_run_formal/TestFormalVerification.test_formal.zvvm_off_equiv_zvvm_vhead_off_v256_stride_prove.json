@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvvm_off_equiv_zvvm_vhead_off_v256_stride_prove]": {
+    "seconds": 58.26,
+    "source": "local-zvvm-default",
+    "memory_peak_bytes": 12281647104
+  }
+}

@@ -48,6 +48,11 @@ from frost_boot_image import (  # noqa: E402
 from debian_kernel import kernel_image  # noqa: E402
 from hw_defaults import CPU_ECC_READER_BOARDS  # noqa: E402
 from hw_target import add_target_args, select_target, validate_target_args  # noqa: E402
+from zvvm import (  # noqa: E402
+    SWITCHES as MATRIX_SWITCHES,
+    Profile as MatrixProfile,
+    recorded_switches,
+)
 from vcu118_metadata import (  # noqa: E402
     VCU118_DEFAULT_VECTOR_VLEN,
     Vcu118Target,
@@ -202,6 +207,17 @@ VEC_VLEN_APPS = frozenset(
     }
 )
 VEC_ADVERTISE_APPS = frozenset({"vec_state_test"})
+# The CSR checks and reserved-word probes depend on the effective build.
+MATRIX_APPS = frozenset(
+    {
+        "vec_bf16_test",
+        "vec_mem_reserved_forms_test",
+        "vec_state_test",
+        "vec_vsetvl_test",
+        "vec_vstart_reload_test",
+        "vec_vtype_handoff_test",
+    }
+)
 
 # The vector-only test programs require the X3's vector unit; vec_state_test
 # runs on both scalar and vector boards with each board's vector configuration.
@@ -753,15 +769,18 @@ def vector_app_make_vars(
         vector=vector,
         project_root=project_root,
     )
-    if resolved is None:
+    if resolved is None and app_name not in MATRIX_APPS:
         return {}
 
-    effective_vlen, effective_advertise = resolved
+    # The BF16 test has a fixed VLEN 256 image.
+    effective_vlen, effective_advertise = resolved or (256, None)
     managed = (
         frozenset({"VEC_VLEN", "VEC_ADVERTISE"})
         if effective_advertise is not None
         else frozenset({"VEC_VLEN"})
     )
+    if app_name in MATRIX_APPS:
+        managed = managed.union(MATRIX_SWITCHES)
     inherited = environment.get("EXTRA_CFLAGS", "")
     other_tokens, inherited_values = _parse_cflag_macro_tokens(
         inherited, managed, source="EXTRA_CFLAGS"
@@ -775,7 +794,7 @@ def vector_app_make_vars(
             f"which conflicts with selected VEC_VLEN={effective_vlen}; "
             f"pass --vlen {inherited_values['VEC_VLEN']} or unset EXTRA_CFLAGS"
         )
-    defines = [f"-DVEC_VLEN={effective_vlen}"]
+    defines = [f"-DVEC_VLEN={effective_vlen}"] if resolved is not None else []
     if effective_advertise is not None:
         want_adv = int(effective_advertise)
         if (
@@ -793,6 +812,21 @@ def vector_app_make_vars(
                 f"pass {flag} or unset EXTRA_CFLAGS"
             )
         defines.append(f"-DVEC_ADVERTISE={want_adv}")
+    if app_name in MATRIX_APPS:
+        profile = MatrixProfile.from_env(
+            environment, bool(effective_vlen), effective_vlen or 256
+        )
+        for key, value in zip(
+            MATRIX_SWITCHES,
+            (profile.has_state, profile.tile, profile.integer, profile.bf16),
+            strict=True,
+        ):
+            if key in inherited_values and inherited_values[key] != int(value):
+                raise ValueError(
+                    f"EXTRA_CFLAGS conflicts with selected {key}={int(value)}"
+                )
+            if value:
+                defines.append(f"-D{key}=1")
     return {"EXTRA_CFLAGS": shlex.join([*other_tokens, *defines])}
 
 
@@ -1241,6 +1275,20 @@ def validate_prebuilt_app(
             raise ValueError(
                 "prebuilt vector length or advertisement differs; run --build-only first"
             )
+    if app_name in MATRIX_APPS:
+        managed = frozenset(MATRIX_SWITCHES)
+        _, expected = _parse_cflag_macro_tokens(
+            (make_vars or {}).get("EXTRA_CFLAGS", ""),
+            managed,
+            source="vector make_vars",
+        )
+        _, actual = _parse_cflag_macro_tokens(
+            config.get("CFLAGS", ""), managed, source="prebuilt CFLAGS"
+        )
+        if any(expected.get(key, 0) != actual.get(key, 0) for key in managed):
+            raise ValueError(
+                "prebuilt Zvvm configuration differs, run --build-only first"
+            )
     entry, has_main, writable_ddr = inspect_debug_elf(
         (app_dir / "sw.elf").read_bytes(),
         debug,
@@ -1626,10 +1674,17 @@ def main() -> None:
             hw_server_url=args.hw_server_url,
         ).read()
 
+    image_switches: dict[str, str] = {}
+
     def check_vcu118_image(target: str | None) -> int | None:
         """Check the selected image profile and return its vector width."""
         try:
             vcu118_meta = read_profile(target)
+            if vcu118_meta is not None:
+                for name, value in recorded_switches(vcu118_meta).items():
+                    if os.environ.get(name, value) != value:
+                        parser.error(f"{name} disagrees with the recorded VCU118 image")
+                    image_switches[name] = value
         except (OSError, ValueError) as error:
             parser.error(str(error))
         if vcu118_meta is not None:
@@ -1744,6 +1799,7 @@ def main() -> None:
             vlen=app_vlen,
             vec_advertise=args.vec_advertise,
             vector=vcu118_vector,
+            environment={**os.environ, **image_switches},
         )
     except (OSError, ValueError) as error:
         parser.error(str(error))
@@ -1794,6 +1850,11 @@ def main() -> None:
                 "board": args.board,
                 "vector": expected_linux_vector,
                 "vlen": expected_linux_vlen,
+                "matrix": MatrixProfile.from_env(
+                    image_switches or os.environ,
+                    expected_linux_vector,
+                    expected_linux_vlen or 256,
+                ),
                 "clk_hz": clock_freq,
                 "mem_limit": mem_limit,
             }
@@ -1869,6 +1930,8 @@ def main() -> None:
         make_vars["FROST_MEMORY_FENCE_WRITES"] = "1"
     if args.coremark_pro_trace:
         make_vars["COREMARK_PRO_TRACE"] = "1"
+    if args.software_app in {"linux_boot", "opensbi_smoke"}:
+        make_vars.update(image_switches)
     if vector_make_vars:
         make_vars.update(vector_make_vars)
     if is_coremark_pro:

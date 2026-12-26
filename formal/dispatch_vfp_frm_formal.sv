@@ -167,7 +167,7 @@ module dispatch_vfp_frm_formal #(
       .i_vec_restart_ok(ok),
       .i_slot1_rs_select(4'b0001 << d.rs_type),
       .i_vec_lmul_illegal('0),
-      .i_vec_restart_forbidden(vector_restart_forbidden(d, Vector)),
+      .i_vec_restart_forbidden(vector_restart_forbidden(d, Vector, 256)),
       .i_vec_vstart_nonzero(start != 0),
       .i_slot2_is_vector('0),
       .i_copy_ld('0),

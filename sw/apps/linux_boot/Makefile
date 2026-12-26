@@ -255,9 +255,10 @@ rootfs.uimg: $(INITRD_IMG)
 # Record the selected packing settings and paths. The pack rule tracks input
 # file timestamps through its prerequisites.
 ENV_STATE = $(if $(filter undefined,$(origin $(1))),unset,set:$($(1)))
+MATRIX_PROFILE := $(foreach k,STATE TILE INT BF16,$(k)=$(call ENV_STATE,FROST_VECTOR_ZVVM_$(k))) discovery=$(call ENV_STATE,FROST_LINUX_ZVVM)
 BF16_PROFILE := zfbfmin=$(call ENV_STATE,FROST_ZFBFMIN) zvfbfmin=$(call ENV_STATE,FROST_VECTOR_ZVFBFMIN) zvfbfwma=$(call ENV_STATE,FROST_VECTOR_ZVFBFWMA) bf16_rolling=$(call ENV_STATE,FROST_VECTOR_BF16_ROLLING) zvfh=$(call ENV_STATE,FROST_VECTOR_ZVFH)
 .pack-config.stamp: FORCE_PACK_CONFIG
-	$(file >$@.tmp,$(PAYLOAD) $(PACK_ARGS) $(SHIM_PREFIX) $(BF16_PROFILE) dot4=$(call ENV_STATE,FROST_VECTOR_DOT4) shim_march=$(call ENV_STATE,FROST_SHIM_MARCH) shim_mabi=$(call ENV_STATE,FROST_SHIM_MABI))
+	$(file >$@.tmp,$(PAYLOAD) $(PACK_ARGS) $(SHIM_PREFIX) $(BF16_PROFILE) $(MATRIX_PROFILE) dot4=$(call ENV_STATE,FROST_VECTOR_DOT4) shim_march=$(call ENV_STATE,FROST_SHIM_MARCH) shim_mabi=$(call ENV_STATE,FROST_SHIM_MABI))
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 .PHONY: FORCE_PACK_CONFIG
@@ -270,7 +271,7 @@ FORCE_PACK_CONFIG:
 sw_ddr.mem sw.mem sw_ddr.txt sw.txt &: $(PAYLOAD) $(PACK_INITRD) $(FW_JUMP) \
     $(FROST_LINUX_DTB) $(BOARD_DIR)/frost_boot_image.py \
     $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py) \
-    $(wildcard $(FROST_ROOT)/fpga/common/bf16.py) .pack-config.stamp
+    $(wildcard $(FROST_ROOT)/fpga/common/bf16.py $(FROST_ROOT)/fpga/common/zvvm.py) .pack-config.stamp
 	$(SHIM_CROSS) \
 	  python3 "$(BOARD_DIR)/frost_boot_image.py" \
 	    --firmware "$(FW_JUMP)" --payload "$(PAYLOAD)" $(PACK_ARGS) \

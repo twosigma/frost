@@ -1428,14 +1428,15 @@ def test_tier1_identity_resolves_native_and_cocotb_in_both_native_modes(
             }
             # The three 64 KiB L1I programs share one additional hardware
             # sweep configuration in both native modes.
+            # Vector jobs also separate standard and matrix vtype profiles.
             if native_flag == "1":
                 assert len(resolved.native_models) == 2
                 assert resolved.native_models == sim_native
-                assert len(resolved.cocotb_models) == (26 if supports_vector else 25)
+                assert len(resolved.cocotb_models) == (27 if supports_vector else 25)
             else:
                 assert resolved.native_models == {}
                 assert sim_native == {}
-                assert len(resolved.cocotb_models) == (27 if supports_vector else 26)
+                assert len(resolved.cocotb_models) == (28 if supports_vector else 26)
 
             # Typed payloads carrying explicit native entries in either "models"
             # or "native_models" reconcile identically.

@@ -1160,7 +1160,9 @@ def run_zvk_shard(shard: str, vlen: int) -> int:
     sources = {p.name: p for p in discover_tests("Zvk", counted_zvk=True)}
     if not names or len(set(names)) != len(names) or not set(names) <= sources.keys():
         raise ValueError(f"Empty, duplicate or unavailable Zvk selection: {names}")
-    os.environ["FROST_VERILATOR_EXTRA_ARGS"] = f"-GVECTOR=1 -GVLEN={vlen}"
+    os.environ["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
+        ("-GVECTOR=1", f"-GVLEN={vlen}", *suite_guard.BASE_RVV_ARGS)
+    )
     os.environ["FROST_RETIRE_TRACE"] = "1"
     print(f"Zvk {shard}, DDR, VECTOR=1, VLEN={vlen}, {len(names)} cases", flush=True)
     passed = []
@@ -1721,7 +1723,9 @@ def test_zvk_combined_dispatch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
 
     def run(source: Path, vlen: int) -> TestResult:
         assert vlen == 256 and os.environ["FROST_RETIRE_TRACE"] == "1"
-        assert os.environ["FROST_VERILATOR_EXTRA_ARGS"] == "-GVECTOR=1 -GVLEN=256"
+        assert os.environ["FROST_VERILATOR_EXTRA_ARGS"] == " ".join(
+            ("-GVECTOR=1", "-GVLEN=256", *suite_guard.BASE_RVV_ARGS)
+        )
         seen.append(source.name)
         return TestResult(source.stem, "Zvk", "SKIP" if source.name == skip else "PASS")
 

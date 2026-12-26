@@ -94,6 +94,8 @@ def compile_app(
     clean_first: bool = False,
     simulation_memory: dict[str, int] | None = None,
     opensbi_vector: bool = False,
+    matrix_switches: dict[str, str] | None = None,
+    native: bool = False,
 ) -> bool:
     """Compile an application for simulation.
 
@@ -107,6 +109,8 @@ def compile_app(
         simulation_memory: Explicit simulator overrides, including the PMA
             width when using full-width sparse DDR.
         opensbi_vector: Build the smoke payload and DT for the simulator's misa.V.
+        matrix_switches: Resolved hardware options for the image and device tree.
+        native: Take vector parameters and matrix switches from the native model.
 
     Returns:
         Whether compilation succeeded.
@@ -138,6 +142,17 @@ def compile_app(
         return False
 
     env = os.environ.copy()
+    if native:
+        sys.path.insert(0, str(apps_dir.parents[1]))
+        try:
+            from fpga.common.zvvm import native_firmware
+
+            opensbi_vector = native_firmware(app_name, env)
+        except ValueError as error:
+            print(f"Native application configuration: {error}", file=sys.stderr)
+            return False
+        finally:
+            sys.path.pop(0)
     if "RISCV_PREFIX" not in env:
         env["RISCV_PREFIX"] = default_riscv_prefix(apps_dir.parents[1])
 
@@ -191,6 +206,7 @@ def compile_app(
         # DDR model holds: never a board's size exported for load_software.py;
         # DDR_MODEL_BYTES when it is set, else the packer's default, which is
         # the model's default size.
+        env.update(matrix_switches or {})
         env.pop(LINUX_MEM_SIZE_VAR, None)
         env.pop("FROST_LINUX_VECTOR", None)
         env["FROST_LINUX_BOARD"] = "x3"
@@ -210,7 +226,15 @@ def compile_app(
         ]
         try:
             packer = import_module("frost_boot_image")
-            packer.read_prebuilt_dtb(app_dir / "sw_ddr.mem", model_bytes)
+            dtb = packer.read_prebuilt_dtb(app_dir / "sw_ddr.mem", model_bytes)
+            packer.verify_dtb_vector_properties(
+                dtb,
+                expected_vector=True,
+                expected_vlen=256,
+                source="prebuilt linux_boot",
+                matrix=packer.MatrixProfile.from_env(env),
+                zvvm_policy=packer.publication_policy(env),
+            )
         except (OSError, ValueError) as error:
             print(f"Error: {error}", file=sys.stderr)
             return False
@@ -311,6 +335,9 @@ def main(argv: list[str] | None = None) -> int:
         default="bram",
         help="Memory tier: bram (low BRAM, default) or ddr (cached DDR region)",
     )
+    parser.add_argument(
+        "--native", action="store_true", help="Match the native Verilator model"
+    )
     args = parser.parse_args(argv)
 
     success = compile_app(
@@ -318,6 +345,7 @@ def main(argv: list[str] | None = None) -> int:
         verbose=args.verbose,
         mem_config=args.mem_config,
         clean_first=True,
+        native=args.native,
     )
     return 0 if success else 1
 

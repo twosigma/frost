@@ -52,6 +52,7 @@ module vec_vtype_tracker #(
     output logic [8:0] o_vtype,
     output logic o_valid
 );
+  localparam bit ZvvmComputeEnabled = riscv_pkg::zvvm_compute_enabled(1'b1, VLEN);
 
   logic imm_vill;
   logic [7:0] imm_vtype;
@@ -95,7 +96,7 @@ module vec_vtype_tracker #(
   assign clears_start = cfg_imm || cfg_reg || (i_alloc_op == riscv_pkg::VARITH) ||
       (i_alloc_op == riscv_pkg::VARITH_X) || (i_alloc_op == riscv_pkg::VARITH_F) ||
       (i_alloc_op == riscv_pkg::VARITH_C) ||
-      (riscv_pkg::ZvvmComputeEnabled && (i_alloc_op == riscv_pkg::VARITH_M)) ||
+      (ZvvmComputeEnabled && (i_alloc_op == riscv_pkg::VARITH_M)) ||
       (i_alloc_op == riscv_pkg::VTOX) ||
       (i_alloc_op == riscv_pkg::VTOF) ||
       (i_alloc_op == riscv_pkg::VLOAD) || (i_alloc_op == riscv_pkg::VSTORE);

@@ -694,7 +694,7 @@ module int_muldiv_shim #(
         held_vl_q <= vl;
       end
     end
-    if (riscv_pkg::ZvvmState) begin : gen_vcfg_zvvm
+    if (riscv_pkg::zvvm_state_enabled(VECTOR, VLEN)) begin : gen_vcfg_zvvm
       logic [3:0] held_zvvm_q;
       always_ff @(posedge i_clk) begin
         if (vcfg_start && !held_valid_q)

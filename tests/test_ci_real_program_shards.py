@@ -1611,10 +1611,14 @@ def test_userspace_shard(
         and not entry.nic_mac_clocks
         and entry.rerun_after_reset
     )
-    assert (
-        entry.verilator_extra_args
-        == TEST_REGISTRY["rva23_vm_test"].verilator_extra_args
-    )
+    expected = TEST_REGISTRY["rva23_vm_test"].verilator_extra_args
+    if key in ("rva23_u_state", "rva23_u_edge"):
+        # These two signatures include Spike's complete base vtype.
+        from suite_guard import BASE_RVV_ARGS
+
+        i = expected.index("-GVECTOR=1")
+        expected = (*expected[:i], *BASE_RVV_ARGS, *expected[i:])
+    assert entry.verilator_extra_args == expected
     assert entry.verilator_extra_args.count("--assert") == 1
     assert dict(entry.extra_env) == {
         "COCOTB_MAX_CYCLES": str(PROFILE_LIMITS[key]),

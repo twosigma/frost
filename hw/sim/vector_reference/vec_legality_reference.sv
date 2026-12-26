@@ -30,6 +30,7 @@ module vec_legality_reference #(
   riscv_pkg::instr_op_e op;
   logic decode_illegal;
   instr_decoder #(
+      .VLEN  (VLEN),
       .VECTOR(1'b1)
   ) decoder (
       .i_instr(riscv_pkg::instr_t'(i_insn)),

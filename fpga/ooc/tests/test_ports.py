@@ -982,7 +982,9 @@ puts $reason
 
 def check_projection(tmp_path, h, options, defines):
     """Run the flow's own checks on a case with these scalars and definitions."""
-    scalars = dict(h=h, split=0, dual=0, por=0, div=1, has_reset_hold=1, **options)
+    scalars = (
+        dict(h=h, split=0, dual=0, por=0, div=1, has_reset_hold=1, width=256) | options
+    )
     for name, values in (
         ("settings", [2, h, TOPS[h], 0, 0, 0, 1, 1]),
         ("action", ["verify"]),
@@ -1013,6 +1015,7 @@ ALL = Features(**{name: True for name in Features.__dataclass_fields__})
         {"bf16": 1},
         {"bf16": 2},
         {"bf16": 1, "bf16_rolling": 0},
+        {"zvvm_state": 0, "zvvm_tile": 1, "zvvm_int": 0, "zvvm_bf16": 1},
         {"rolling": 1, "dot_pair": 1, "bf16": 2, "bf16_rolling": 1},
     ],
 )
@@ -1025,6 +1028,7 @@ def test_flow_accepts_option_defines(tmp_path, options):
 @pytest.mark.parametrize(
     "h,options,macros,reason",
     [
+        (6, {"zvvm_int": 1}, ["FROST_VECTOR_ZVVM_INT=0"], "floating-point options"),
         (6, {"rolling": 1}, [], "floating-point options"),
         (6, {}, ["FROST_VEC_FP_ROLLING=1"], "floating-point options"),
         (6, {"rolling": 0}, ["FROST_VEC_FP_ROLLING=1"], "floating-point options"),

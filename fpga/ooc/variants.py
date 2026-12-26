@@ -50,6 +50,13 @@ OPTIONS = {
 }
 
 
+MATRIX_OPTIONS = {
+    f"zvvm_{field}": {f"FROST_VECTOR_ZVVM_{field.upper()}": (1,)}
+    for field in ("state", "tile", "int", "bf16")
+}
+ALL_OPTIONS = OPTIONS | MATRIX_OPTIONS
+
+
 def require(condition, detail):
     """Reject a malformed or incomplete record even under python -O."""
     if not condition:
@@ -74,6 +81,7 @@ class Features:
     has_dot_pair: bool = False
     has_bf16: bool = False
     has_ddr31_alias: bool = False
+    has_zvvm: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,6 +112,10 @@ class Case:
     dot_pair: int | None = None
     bf16: int | None = None
     bf16_rolling: int | None = None
+    zvvm_state: int | None = None
+    zvvm_tile: int | None = None
+    zvvm_int: int | None = None
+    zvvm_bf16: int | None = None
 
     @property
     def top(self):
@@ -129,7 +141,7 @@ class Case:
                 "pairing",
                 "probe",
                 "overlap",
-                *OPTIONS,
+                *ALL_OPTIONS,
             ):
                 continue
             require(type(value) is expected, name)
@@ -170,6 +182,14 @@ class Case:
             ("dot_pair", f.has_dot_pair and h == 6 and self.width == 256, (0, 1)),
             ("bf16", f.has_bf16 and h == 6, (0, 1, 2)),
             ("bf16_rolling", self.bf16 in (1, 2) and self.width == 256, (0, 1)),
+            *(
+                (
+                    name,
+                    f.has_zvvm and 2 <= h <= 7,
+                    (0, 1) if self.width != 512 else (0,),
+                )
+                for name in MATRIX_OPTIONS
+            ),
         ):
             value = getattr(self, key)
             require(
@@ -192,6 +212,13 @@ class Case:
         h = self.h
         cache = h in (3, 4, 7, 9)
         agent = h in (4, 5, 7)
+        matrix = {}
+        if f.has_zvvm and 2 <= h <= 7:
+            for name in MATRIX_OPTIONS:
+                matrix[name] = option(
+                    name, True, True, int(self.width != 512 and name != "zvvm_state")
+                )
+            matrix["zvvm_state"] = int(any(matrix.values()))
         return dict(
             keys="na" if h in (6, 9) else (self.keys or (2 if f.has_keys else 1)),
             fill=option("fill", f.has_vector, agent, 6),
@@ -204,6 +231,7 @@ class Case:
             reset_hold=int(self.split and f.has_reset_hold) if h == 7 else "na",
             exclusion=int(f.has_exclusion) if h not in (1, 6, 8, 9) else "na",
             frequency=self.frequency if h == 7 else "na",
+            **matrix,
         )
 
     def flags(self, f):
@@ -245,7 +273,7 @@ class Case:
                     params.update(V_FILL=self.fill, V_CROSS=self.cross)
         if self.probe is not None:
             defines.append(f"FROST_L1D_PROBE_FILTER={self.probe}")
-        for option, macros in OPTIONS.items():
+        for option, macros in ALL_OPTIONS.items():
             value = getattr(self, option)
             if value is not None:
                 defines.extend(f"{m}={int(value in on)}" for m, on in macros.items())

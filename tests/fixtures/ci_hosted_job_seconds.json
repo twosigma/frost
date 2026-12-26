@@ -17,7 +17,8 @@
     "Unit Tests D": "Use the four-worker Clang parallel plan derived from hosted run 51719284497 until a hosted four-worker run measures the rebalanced shard.",
     "Unit Tests E": "The four-worker parallel plan combines recorded Clang runs and measured matrix extension cases.",
     "Vector programs, BF16": "Use the clean single-worker plan including the build, both covered BRAM boots or one DDR boot, and setup.",
-    "32 and 64 KiB L1I": "Use the four-worker plan for both cache sizes, including setup and the hardware reset sweep."
+    "32 and 64 KiB L1I": "Use the four-worker plan for both cache sizes, including setup and the hardware reset sweep.",
+    "Vector programs, memory and strides": "The four-worker memory program plan includes tile transfers and the isolated tile encoding sweep."
   },
   "cocotb": {
     "bram": {
@@ -65,7 +66,7 @@
       "Unit Tests B": 7017,
       "Unit Tests C": 2408,
       "Unit Tests D": 2366,
-      "Unit Tests E": 2579,
+      "Unit Tests E": 3211,
       "Unit Tests F": 6660,
       "Unit Tests G": 2361,
       "Unit Tests H": 2390,
@@ -79,7 +80,7 @@
       "Vector programs, FP software shapes VLEN256": 194,
       "Vector programs, utilization": 3500,
       "Vector programs, FP software shapes VLEN512": 212,
-      "Vector programs, memory and strides": 5302,
+      "Vector programs, memory and strides": 5930,
       "Vector programs, scalar comparisons": 1320,
       "Vector strings 001": 9889,
       "Vector strings 002": 9889,
@@ -134,7 +135,7 @@
       "Vector crypto interrupts": 1494,
       "Vector programs": 805,
       "Vector programs, CSR ordering": 500,
-      "Vector programs, memory and strides": 1556,
+      "Vector programs, memory and strides": 3083,
       "Zicboz": 206,
       "Zicboz eviction": 454,
       "Vector programs, BF16": 697
@@ -213,7 +214,7 @@
     "Scheduling and commit 1": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 8240.23736144480 s.",
     "Payload twin and retire": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 4266.7180 s.",
     "Coherence L1D serial 7": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 7844.9168 s.",
-    "Vector and floating-point 5": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 10025.10948580 s."
+    "Vector and floating-point 5": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 10780.23318580 s."
   },
   "formal": {
     "Coherence L1D serial 1": 9812,
@@ -288,7 +289,7 @@
     "Scheduling and commit 1": 8241,
     "Payload twin and retire": 4267,
     "Coherence L1D serial 7": 7845,
-    "Vector and floating-point 5": 10026
+    "Vector and floating-point 5": 10781
   },
   "source": "Hosted job seconds including setup. Cocotb uses the median of successful jobs in main runs 48847619461, 48930055604, 48957806028 and 48973327847, rounded up. FP load squash uses main run 49905458299. Unit Tests A through I use four-worker Clang parallel plans derived from main run 51719284497 until measured separately. The Debug program buffer rows use the ordinary wall-time plans until a hosted run measures them. The three BRAM Fetch and branch prediction jobs and the DDR walk use planned seconds until measured separately. Formal ordering uses the ci_formal_budgets plan of each job including setup, rounded up, until hosted runs measure the jobs. The estimated entries give each plan."
 }

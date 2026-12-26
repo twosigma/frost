@@ -144,7 +144,13 @@ experiments, selected recovery and subsequent landing deltas distinct.
   One miss serializes naturally. Both `--pairing 0|1` use 86-bit metadata.
   On h3, h4, h7 and h9 compare `--probe 0|1|2` (off, observe, answer) and the
   untouched supported default. A missing feature is a separate state.
-* h6 selects the vector floating-point options, which are off by default:
+* On h2 through h7, `--zvvm-state 0|1`, `--zvvm-tile 0|1`,
+  `--zvvm-int 0|1` and `--zvvm-bf16 0|1` select the upper fields and three
+  datapaths on sources that implement them. By default the three datapaths
+  are enabled at widths 128 and 256. At 512 only zero is valid. The plan
+  records both the request and the resolved values. Any enabled datapath
+  enables state. Set all four to zero to compare against base vector state.
+* h6 selects vector floating-point options. Omitted options use the source defaults.
   `--rolling 0|1`, `--dot-pair 0|1`, `--bf16 0|1|2` (off, vector conversions,
   conversions with multiply-accumulate) and `--bf16-rolling 0|1`. Rolling and
   pairing need `--width 256`, and BF16 rolling also needs `--bf16 1` or `2`.

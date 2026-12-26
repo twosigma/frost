@@ -21,7 +21,8 @@
 // flag, and ID's mstatus.FS=Off check. VECTOR adds the vector floating-point
 // classes.
 module instr_operand_classifier #(
-    parameter bit VECTOR = 1'b0
+    parameter bit VECTOR = 1'b0,
+    parameter int unsigned VLEN = 256
 ) (
     input riscv_pkg::instr_t i_instr,
     input logic i_inject_nop,
@@ -46,6 +47,7 @@ module instr_operand_classifier #(
     output logic o_needs_lq,
     output logic o_needs_sq
 );
+  localparam logic [2:0] ZvvmEnabled = riscv_pkg::zvvm_datapaths(VECTOR, VLEN);
   typedef struct packed {
     logic has_int_dest, has_fp_dest;
     logic uses_int_rs1, uses_int_rs2, uses_fp_rs1, uses_fp_rs2, uses_fp_rs3;
@@ -222,7 +224,7 @@ module instr_operand_classifier #(
         raw_class.has_int_dest = 1'b1;
         raw_class.rs_type = riscv_pkg::RS_NONE;
       end else if (VECTOR && riscv_pkg::vector_matrix_ok(
-              32'(i_instr), riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled
+              32'(i_instr), ZvvmEnabled[1], ZvvmEnabled[2]
           )) begin
         raw_class.rs_type = riscv_pkg::RS_NONE;
         raw_class.has_fp_flags = (i_instr.funct3 == 3'b001);

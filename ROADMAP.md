@@ -22,6 +22,10 @@ The VCU118 is scalar by default, and its `--vector` build takes VLEN 128, 256
 or 512. Vector builds include `Zvfh`, `Zvbc`, the `Zvkng` and `Zvknc`
 cryptography suites and the draft `Zvdot4a8i` integer dot products (formerly
 `Zvqdotq`). The default vector device trees advertise both names.
+At VLEN 128 and 256 they also list the six extensions of the
+[Integrated Matrix Extension 0.9.0](https://github.com/riscv/integrated-matrix-extension/tree/v0.9.0).
+Tile transfers use the vector memory path. Integer and BF16 products
+accumulate in the vector register file.
 
 Misaligned loads and stores in cached memory run in hardware. The core
 implements the `Zicbom`, `Zicbop` and `Zicboz` cache-block extensions, scalar
@@ -240,7 +244,7 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
    engine with the throughput gained from a second hart before prioritizing
    a second hart for AI workloads. VCU118 can use 512-bit registers.
    Evaluate wider execution paths at that width and the [IME](#isa-alignment)
-   tile loads, stores and multiply-accumulates. The optional Zvvm `vtype`
+   tile loads, stores and multiply-accumulates. The extended Zvvm `vtype`
    state, tile transfers and integer and BF16 products support VLEN 128 and
    256. Tile transfers use the vector memory path. Wait until RVY is integrated to
    evaluate wider memory transfers in hardware. Keep tiles in the architectural

@@ -97,13 +97,13 @@ def audit(image: Image) -> None:
     assert image.pc["site_vfp"] == image.pc["site_dirty"] + 4
 
 
-def owner_bytes(j: int, vlenb: int = 32) -> bytes:
+def owner_bytes(j: int, vlenb: int = 32, *, matrix_state: bool = False) -> bytes:
     """Predict six control fields, raw FPRs and the entire vector file."""
     return pack(
         (1, 72, 144)[j],
         (1, 3, 2)[j],
         min((5, 9, 7)[j], vlenb // 4 * (2 if j == 1 else 1)),
-        16 + int(j == 1),
+        (int(matrix_state) << 60) | (16 + int(j == 1)),
         (0, 3, 6)[j],
         vlenb,
         *(0x3FF0000000000015 | (j << 20) | (i << 8) for i in range(32)),

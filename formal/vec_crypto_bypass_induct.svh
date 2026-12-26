@@ -63,7 +63,7 @@ function automatic logic [31:0] ind_aligned_mask(input logic [4:0] reg_base,
   endcase
 endfunction
 
-localparam int unsigned IndClassW = riscv_pkg::ZvvmComputeEnabled ? 4 : 3;
+localparam int unsigned IndClassW = riscv_pkg::zvvm_compute_enabled(1'b1, VLEN) ? 4 : 3;
 localparam logic [IndClassW-1:0] IndCrypto = 4;
 function automatic logic [16+IndClassW:0] ind_meta(input logic [31:0] insn, input logic [1:0] lm,
                                                    input logic [2:0] k, input logic rev,

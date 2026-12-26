@@ -712,7 +712,7 @@ def test_copied_manifest_with_other_checkpoint_hash_rejected(
             cpu_clock_hz=fpga_build.VCU118_SCALAR_CLOCK_FREQ,
             misaligned_hw=True,
             ddr_capacity_log2_bytes=31,
-            fp_switches=fpga_build.FP_SWITCHES,
+            fp_switches=fpga_build.selected_fp_switches({}, vector=False, vlen=0),
             gty_rx_eq="LPM",
         )
         fpga_build.write_vcu118_netlist_config(
@@ -722,7 +722,7 @@ def test_copied_manifest_with_other_checkpoint_hash_rejected(
             cpu_clock_hz=fpga_build.VCU118_SCALAR_CLOCK_FREQ,
             misaligned_hw=True,
             ddr_capacity_log2_bytes=31,
-            fp_switches=fpga_build.FP_SWITCHES,
+            fp_switches=fpga_build.selected_fp_switches({}, vector=False, vlen=0),
             gty_rx_eq="DFE",
         )
         cfg_name = fpga_build.VCU118_NETLIST_CONFIG_NAME

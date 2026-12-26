@@ -35,8 +35,11 @@ from fpga.common.zvvm import (  # noqa: E402
     SWITCHES,
     TILE_FORMS,
     VILL,
+    ZVVM_STATE_APPS,
     Profile,
     elaboration_oracle,
+    native_defines,
+    native_firmware,
     parse_verilator_switches,
     sync_cflags,
 )
@@ -104,9 +107,7 @@ def _independent_base_legal(
     dot_fp_pair: int,
 ) -> bool:
     """Independent base-option acceptance predicate from cpu_ooo.sv."""
-    if zvfbfmin and not vector:
-        return False
-    if zvfbfwma and not (zfbfmin and zvfbfmin):
+    if vector and zvfbfwma and not (zfbfmin and zvfbfmin):
         return False
     if fp_rolling and not (vector and vlen == 256):
         return False
@@ -196,17 +197,26 @@ def test_complete_option_acceptance_oracle() -> None:
                     off_total_by_vlen[vlen] += 1
                     off_legal_by_vlen[vlen] += int(got.accepted)
 
+    for width, vector in product((128, 256, 512), (0, 1)):
+        auto = elaboration_oracle(vector=vector, vlen=width)
+        enabled = bool(vector) and width in (128, 256)
+        assert auto.accepted and auto.has_zvvm_state == enabled
+        assert auto.decoded_forms == (
+            TILE_FORMS | INT_FORMS | BF16_FORMS if enabled else frozenset()
+        )
     assert checked == 36864
-    assert accepted == 2132
+    assert accepted == 2348
     assert off_total_by_vlen == {128: 768, 256: 768, 512: 768}
-    assert off_legal_by_vlen == {128: 84, 256: 204, 512: 84}
+    assert off_legal_by_vlen == {128: 156, 256: 276, 512: 156}
 
     # Independent landing orders without tile datapath still reject TILE=1.
     for mask in extra_masks:
         assert not elaboration_oracle(
             vlen=256, vector=1, landed_mask=mask, zvvm_tile=1
         ).accepted
-        int_only = elaboration_oracle(vlen=256, vector=1, landed_mask=mask, zvvm_int=1)
+        int_only = elaboration_oracle(
+            vlen=256, vector=1, landed_mask=mask, zvvm_int=1, zvvm_tile=0, zvvm_bf16=0
+        )
         assert int_only.accepted and int_only.decoded_forms == INT_FORMS
         bf16_res = elaboration_oracle(vlen=256, vector=1, landed_mask=mask, zvvm_bf16=1)
         assert bf16_res.accepted == bool(mask & 4)
@@ -221,6 +231,8 @@ def test_complete_option_acceptance_oracle() -> None:
             vlen=256,
             vector=1,
             landed_mask=0b111,
+            zvvm_tile=0,
+            zvvm_int=0,
             zvvm_bf16=1,
             zfbfmin=s,
             zvfbfmin=v,
@@ -237,14 +249,33 @@ def test_complete_option_acceptance_oracle() -> None:
 
 
 def test_profile_and_vtype_conversion() -> None:
-    """Validate Profile rules, defaults, non-publication, and vtype helpers."""
+    """Validate Profile rules, defaults, discovery, and vtype helpers."""
     assert LANDED_MASK == 0b111
     for switch in SWITCHES:
         for bad in ("", "true", "-1", "2", "01"):
             with pytest.raises(ValueError):
                 Profile.from_env({switch: bad})
 
-    default = Profile.from_env({})
+    off = dict.fromkeys(SWITCHES, "0")
+    for vector, vlen in product((False, True), (128, 256, 512)):
+        supported = vector and vlen != 512
+        for settings in product((None, "0", "1"), repeat=4):
+            env = {
+                k: v for k, v in zip(SWITCHES, settings, strict=True) if v is not None
+            }
+            if not supported and "1" in settings:
+                with pytest.raises(ValueError, match="requires"):
+                    Profile.from_env(env, vector, vlen)
+                continue
+            p = Profile.from_env(env, vector, vlen)
+            want = tuple(supported and val != "0" for val in settings[1:])
+            assert (p.tile, p.integer, p.bf16) == want
+            assert p.has_state == (settings[0] == "1" or any(want))
+            assert p.published == tuple(sorted(p.enabled))
+            assert len(p.published) == sum(
+                n * yes for n, yes in zip((2, 3, 1), want, strict=True)
+            )
+    default = Profile.from_env(off)
     assert not default.has_state
     assert default.defines == tuple(f"{s}=0" for s in SWITCHES)
     assert default.enabled == ()
@@ -269,6 +300,7 @@ def test_profile_and_vtype_conversion() -> None:
         for int_en, bf16_en in ((0, 0), (1, 0), (0, 1), (1, 1)):
             prof = Profile.from_env(
                 {
+                    "FROST_VECTOR_ZVVM_TILE": "0",
                     "FROST_VECTOR_ZVVM_INT": str(int_en),
                     "FROST_VECTOR_ZVVM_BF16": str(bf16_en),
                 },
@@ -278,7 +310,7 @@ def test_profile_and_vtype_conversion() -> None:
             assert prof.integer == bool(int_en)
             assert prof.bf16 == bool(bf16_en)
             assert not prof.tile
-            assert prof.published == ()
+            assert prof.published == tuple(sorted(prof.enabled))
             want_enabled: list[str] = []
             want_forms: set[str] = set()
             if int_en:
@@ -300,7 +332,7 @@ def test_profile_and_vtype_conversion() -> None:
 
     # State-only and tile-enabled profiles are accepted at VLEN 128 and 256.
     for vlen in (128, 256):
-        state_only = Profile.from_env({"FROST_VECTOR_ZVVM_STATE": "1"}, vlen=vlen)
+        state_only = Profile.from_env(off | {"FROST_VECTOR_ZVVM_STATE": "1"}, vlen=vlen)
         assert state_only.has_state
         assert state_only.enabled == ()
         assert state_only.published == ()
@@ -316,10 +348,10 @@ def test_profile_and_vtype_conversion() -> None:
         with pytest.raises(ValueError):
             state_only.convert_base_vtype(0x100)
 
-        tile_on = Profile.from_env({"FROST_VECTOR_ZVVM_TILE": "1"}, vlen=vlen)
+        tile_on = Profile.from_env(off | {"FROST_VECTOR_ZVVM_TILE": "1"}, vlen=vlen)
         assert tile_on.has_state and tile_on.tile
         assert tile_on.enabled == ("zvvmtls", "zvvmttls")
-        assert tile_on.published == ()
+        assert tile_on.published == tile_on.enabled
         assert tile_on.decoded_forms == TILE_FORMS
         assert tile_on.expected_vtype(0x10) == 0x1000000000000010
 
@@ -622,7 +654,18 @@ def test_zvvm_runner_syncs_firmware_and_unit_oracle(
         for name in (*SWITCHES, "FROST_VERILATOR_EXTRA_ARGS", "EXTRA_CFLAGS"):
             monkeypatch.delenv(name, raising=False)
 
-        # (a) Default-off leaves EXTRA_CFLAGS unchanged and unit oracle off.
+        # With no overrides the RTL chooses the geometry defaults. The
+        # software and oracle see all three groups at both supported widths.
+        for width in (128, 256):
+            rtl, cflags, env = record_compile(f"vec_vsetvl_test_v{width}")
+            assert not any(name in rtl for name in SWITCHES)
+            assert cflags == f"-DVEC_VLEN={width} " + " ".join(
+                f"-D{name}=1" for name in SWITCHES
+            )
+            assert all(env[name] == "1" for name in SWITCHES)
+        for key in SWITCHES[1:]:
+            monkeypatch.setenv(key, "0")
+        # Explicit datapath opt-out leaves EXTRA_CFLAGS and base state unchanged.
         rtl, cflags, env = record_compile("vec_vsetvl_test_v256")
         assert "-DFROST_VECTOR_ZVVM_STATE=1" not in rtl.split()
         assert cflags == "-DVEC_VLEN=256"
@@ -647,7 +690,8 @@ def test_zvvm_runner_syncs_firmware_and_unit_oracle(
         assert cflags_rec == "-DFROST_VECTOR_ZVVM_STATE=1"
         assert env_rec["FROST_VECTOR_ZVVM_STATE"] == "1"
 
-        unit_env = CocotbRunner.for_test("vec_cfg_unit_v256").setup_environment()
+        with patch.dict(os.environ):
+            unit_env = CocotbRunner.for_test("vec_cfg_unit_v256").setup_environment()
         assert (
             "-DFROST_VECTOR_ZVVM_STATE=1"
             in unit_env["FROST_VERILATOR_EXTRA_ARGS"].split()
@@ -662,6 +706,7 @@ def test_zvvm_runner_syncs_firmware_and_unit_oracle(
         monkeypatch.delenv("FROST_VECTOR_ZVVM_STATE", raising=False)
         for raw_flag in (
             "-DFROST_VECTOR_ZVVM_STATE=1",
+            "--DFROST_VECTOR_ZVVM_STATE=1",
             "+define+FROST_VECTOR_ZVVM_STATE=1",
             "+define+FOO=1+FROST_VECTOR_ZVVM_STATE=1",
             "'-DFROST_VECTOR_ZVVM_STATE=1'",
@@ -680,7 +725,10 @@ def test_zvvm_runner_syncs_firmware_and_unit_oracle(
             assert cflags_rec == "-DFROST_VECTOR_ZVVM_STATE=1"
             assert env_rec["FROST_VECTOR_ZVVM_STATE"] == "1"
 
-            unit_env = CocotbRunner.for_test("vec_cfg_unit_v256").setup_environment()
+            with patch.dict(os.environ):
+                unit_env = CocotbRunner.for_test(
+                    "vec_cfg_unit_v256"
+                ).setup_environment()
             assert unit_env["FROST_VECTOR_ZVVM_STATE"] == "1"
             # Direct unit-oracle check even if FROST_VECTOR_ZVVM_STATE is stripped from env.
             raw_only_env = {
@@ -720,24 +768,28 @@ def test_zvvm_runner_syncs_firmware_and_unit_oracle(
             assert cflags == f"-DVEC_VLEN={vlen} -DFROST_VECTOR_ZVVM_STATE=1"
             assert env["FROST_VECTOR_ZVVM_STATE"] == "1"
 
-            unit_env = CocotbRunner.for_test(
-                f"vec_cfg_unit_zvvm_v{vlen}"
-            ).setup_environment()
+            with patch.dict(os.environ):
+                unit_env = CocotbRunner.for_test(
+                    f"vec_cfg_unit_zvvm_v{vlen}"
+                ).setup_environment()
             assert (
                 "-DFROST_VECTOR_ZVVM_STATE=1"
                 in unit_env["FROST_VERILATOR_EXTRA_ARGS"].split()
             )
             assert unit_env["FROST_VECTOR_ZVVM_STATE"] == "1"
 
-            tile_rtl, tile_cflags, tile_env = record_compile(
-                f"vec_tile_lsu_test_v{vlen}"
-            )
-            assert "-DFROST_VECTOR_ZVVM_TILE=1" in tile_rtl.split()
-            assert (
-                tile_cflags
-                == f"-DVEC_VLEN={vlen} -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
-            )
-            assert tile_env["FROST_VECTOR_ZVVM_TILE"] == "1"
+            with patch.dict(os.environ):
+                for key in SWITCHES:
+                    os.environ.pop(key, None)
+                tile_rtl, tile_cflags, tile_env = record_compile(
+                    f"vec_tile_lsu_test_v{vlen}"
+                )
+                assert not any(key in tile_rtl for key in SWITCHES)
+                assert tile_cflags == f"-DVEC_VLEN={vlen} " + " ".join(
+                    f"-D{k}=1" for k in SWITCHES
+                )
+                assert all(tile_env[k] == "1" for k in SWITCHES)
+        monkeypatch.delenv("FROST_VECTOR_ZVVM_TILE")
 
         res_rtl, res_cflags, res_env = record_compile(
             "vec_mem_reserved_forms_test_zvvm_tile_v256"
@@ -768,6 +820,7 @@ def test_zvvm_runner_syncs_firmware_and_unit_oracle(
         ).tile
         monkeypatch.delenv("FROST_VECTOR_ZVVM_TILE", raising=False)
 
+        monkeypatch.setenv("FROST_VECTOR_ZVVM_TILE", "0")
         # (e) Explicit zero via env or raw -D/+define+ agrees with off firmware/oracle.
         for env_val, raw_val in (
             ("0", None),
@@ -824,6 +877,8 @@ def test_zvvm_runner_rejects_conflicting_and_illegal_overrides(
                 CocotbRunner.for_test("vec_cfg_unit_zvvm_v256").setup_environment()
 
         # Conflicting explicit EXTRA_CFLAGS (both before for_test and post-init).
+        for key in SWITCHES[1:]:
+            monkeypatch.setenv(key, "0")
         monkeypatch.delenv("FROST_VECTOR_ZVVM_STATE", raising=False)
         monkeypatch.setenv("EXTRA_CFLAGS", "-DVEC_VLEN=256 -DFROST_VECTOR_ZVVM_STATE=1")
         with patch.dict(os.environ):
@@ -853,6 +908,8 @@ def test_zvvm_runner_rejects_conflicting_and_illegal_overrides(
             with pytest.raises(ValueError, match="FROST_VECTOR_ZVVM_STATE"):
                 sync_cflags(Profile(state=True), bad_cflag, emit=True)
 
+        for key in SWITCHES[1:]:
+            monkeypatch.delenv(key)
         # Unsupported VLEN=512, VECTOR=0, or unlanded datapath switch rejected early.
         monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
         monkeypatch.setenv("FROST_VECTOR_ZVVM_STATE", "1")
@@ -879,6 +936,8 @@ def test_zvvm_runner_rejects_conflicting_and_illegal_overrides(
 
         # B1a: raw Verilator -U undefines (attached, separated, quoted, after +define+ or pinned entry).
         for bad_undef in (
+            "--UFROST_VECTOR_ZVVM_STATE",
+            "--DFROST_VECTOR_ZVVM_STATE=1 --U FROST_VECTOR_ZVVM_STATE",
             "-DFROST_VECTOR_ZVVM_STATE=1 -UFROST_VECTOR_ZVVM_STATE",
             "+define+FROST_VECTOR_ZVVM_STATE=1 -UFROST_VECTOR_ZVVM_STATE",
             "-DFROST_VECTOR_ZVVM_STATE=1 -U FROST_VECTOR_ZVVM_STATE",
@@ -903,6 +962,7 @@ def test_zvvm_runner_rejects_conflicting_and_illegal_overrides(
 
         # B1c: separated -D NAME=VAL spellings and malformed/unclosed quotes rejected.
         for bad_sep in (
+            "--D FROST_VECTOR_ZVVM_STATE=1",
             "-D FROST_VECTOR_ZVVM_STATE=1",
             "-D FROST_VECTOR_ZVVM_STATE=0",
             "-D FROST_VECTOR_ZVVM_STATE",
@@ -934,7 +994,7 @@ def test_zvvm_runner_rejects_conflicting_and_illegal_overrides(
                 CocotbRunner.for_test("vec_vsetvl_test_v256").setup_environment()
         monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "'-GVLEN=512'")
         with patch.dict(os.environ):
-            with pytest.raises(ValueError, match="requires VLEN 128 or 256"):
+            with pytest.raises(ValueError, match="Conflicting VLEN"):
                 CocotbRunner.for_test("vec_vsetvl_test_v256").setup_environment()
         monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
         monkeypatch.delenv("FROST_VECTOR_ZVVM_STATE", raising=False)
@@ -950,7 +1010,7 @@ def test_zvvm_runner_rejects_conflicting_and_illegal_overrides(
 
 @pytest.mark.parametrize("switch", SWITCHES)
 def test_fpga_build_step_tcl_includes_zvvm_switches(switch: str) -> None:
-    """build_step.tcl defines every Zvvm switch with default 0."""
+    """Check the four supported-vector defaults before the geometry guard."""
     script = (ROOT / "fpga/build/build_step.tcl").read_text()
     loops = re.findall(
         r"(?ms)^    foreach \{name default\} \{FROST_ZFBFMIN .*?^    \}$", script
@@ -958,7 +1018,71 @@ def test_fpga_build_step_tcl_includes_zvvm_switches(switch: str) -> None:
     assert len(loops) == 1
     words = loops[0].split("{name default} {")[1].split("}")[0].split()
     defaults = dict(zip(words[::2], words[1::2], strict=True))
-    assert defaults[switch] == "0"
+    assert defaults[switch] == ("0" if switch.endswith("STATE") else "1")
+
+
+def test_runner_matrix_geometry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check parameter parsing and protect the firmware and unit test widths."""
+    for name in SWITCHES:
+        monkeypatch.delenv(name, raising=False)
+    for vector, width in product((0, 1), (128, 256, 512)):
+        raw = f"""-GVECTOR="1'b{vector}" -GVLEN="32'd{width}" """
+        monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", raw)
+        with patch.dict(os.environ):
+            runner = CocotbRunner.for_test("hello_world")
+            p = runner._zvvm_profile()
+            assert p.vlen == width and p.has_state == bool(vector and width != 512)
+            args = runner.setup_environment()["FROST_VERILATOR_EXTRA_ARGS"].split()
+            assert f"-GVLEN={width}" in args and f"-GVECTOR={vector}" in args
+    monkeypatch.setenv("FROST_VECTOR_ZVVM_STATE", "1")
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "-GVLEN=128")
+    for name in ("vec_vsetvl_test_v256", "vec_cfg_unit_v256"):
+        with (
+            patch.dict(os.environ),
+            pytest.raises(ValueError, match="Conflicting VLEN"),
+        ):
+            CocotbRunner.for_test(name).setup_environment()
+
+
+def test_native_firmware_uses_the_model_configuration() -> None:
+    """Model flags and the C expectations must agree even without cocotb."""
+    args = "FROST_VERILATOR_EXTRA_ARGS"
+    flags = "-GVECTOR=1 -GVLEN=128 -GVECTOR_ADVERTISE=1"
+    for app in ZVVM_STATE_APPS:
+        env = {args: flags.replace("128", "256") if app == "opensbi_smoke" else flags}
+        assert native_firmware(app, env)
+        for name in SWITCHES:
+            assert f"-D{name}=1" in env["EXTRA_CFLAGS"]
+        if app == "opensbi_smoke":
+            assert env[SWITCHES[0]] == "0"  # No separate state-only request.
+            assert all(env[name] == "1" for name in SWITCHES[1:])
+            assert Profile.from_env(env).has_state
+        else:
+            assert "-DVEC_VLEN=128" in env["EXTRA_CFLAGS"]
+    env = dict.fromkeys(SWITCHES, "0")
+    env[args] = flags + f" +define+{SWITCHES[1]}=0"
+    assert set(native_defines(env)) == {
+        f"-D{k}=0" for k in SWITCHES if k != SWITCHES[1]
+    }
+    assert native_firmware("vec_smoke", env)
+    assert "FROST_VECTOR_ZVVM" not in env["EXTRA_CFLAGS"]
+    env[SWITCHES[1]] = "1"
+    with pytest.raises(ValueError, match=SWITCHES[1]):
+        native_defines(env)
+    with pytest.raises(ValueError, match=SWITCHES[1]):
+        native_firmware("vec_smoke", env)
+    for parameters in ("", "-GVECTOR=1 -GVLEN=512"):
+        env = {args: parameters}
+        assert not native_firmware("vec_smoke", env)
+        assert "FROST_VECTOR_ZVVM" not in env.get("EXTRA_CFLAGS", "")
+    with pytest.raises(ValueError, match="VLEN 256"):
+        native_firmware("opensbi_smoke", {args: flags})
+    hidden = {args: flags + " -GVECTOR_ADVERTISE=0"}
+    assert not native_firmware("opensbi_smoke", hidden)
+    assert all(hidden[name] == "0" for name in SWITCHES)
+    scalar = {args: flags + " -GVECTOR_ADVERTISE=0 -GVECTOR=0"}
+    assert not native_firmware("vec_smoke", scalar)
+    assert "FROST_VECTOR_ZVVM" not in scalar.get("EXTRA_CFLAGS", "")
 
 
 def _zvvm_parallel_workers(limit: int = 4) -> int:
@@ -1046,6 +1170,29 @@ def _zvvm_elaboration_results(
     "flags,expect_ok,match_text",
     [
         (["-GVECTOR=1", "-GVLEN=512"], True, ""),
+        *[
+            (
+                ["-GVECTOR=1", f"-GVLEN={width}", f"-GVECTOR_FP_LANES={lanes}"],
+                True,
+                "",
+            )
+            for width, lanes in ((128, 2), (256, 2), (256, 4), (512, 2), (512, 4))
+        ],
+        (
+            [
+                "-GVECTOR=0",
+                "-GVLEN=256",
+                "-DFROST_ZFBFMIN=1",
+                "-DFROST_VECTOR_ZVFBFMIN=1",
+                "-DFROST_VECTOR_ZVFBFWMA=1",
+                "-DFROST_VECTOR_BF16_ROLLING=0",
+                "-DFROST_VEC_FP_ROLLING=0",
+                "-DFROST_DOT_FP_PAIR=0",
+            ],
+            True,
+            "",
+        ),
+        *[([f"-GVLEN={vlen}", "-GVECTOR=1"], True, "") for vlen in (128, 256)],
         (
             [
                 "-GVECTOR=1",

@@ -1650,7 +1650,10 @@
       "vec_string_dispatch_512_513_v256": 720,
       "vec_string_dispatch_512_513_v512": 720,
       "vec_bf16_test_absent_v256": 6497,
-      "split_fetch_stall_test": 900
+      "split_fetch_stall_test": 900,
+      "vec_tile_lsu_test_v128": 1886,
+      "vec_tile_lsu_test_v256": 4384,
+      "vec_mem_reserved_forms_test_zvvm_tile_v256": 4350
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -1900,7 +1903,10 @@
       "vec_crypto_irq_test_v128_aes_sha256": 1278,
       "vec_crypto_irq_test_v256_sha512": 797,
       "vec_crypto_irq_test_v256_aes_sha256": 1351,
-      "vec_bf16_test_absent_v256": 547
+      "vec_bf16_test_absent_v256": 547,
+      "vec_tile_lsu_test_v128": 553,
+      "vec_tile_lsu_test_v256": 735,
+      "vec_mem_reserved_forms_test_zvvm_tile_v256": 2531
     }
   },
   "job_overhead_seconds": {
@@ -2582,6 +2588,48 @@
         "ddr": 1574998016
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "description": "One simulator thread with at least four concurrent workers. Both BRAM boots and the DDR boot include the firmware build and all serial checks.",
+      "program": "vec_tile_lsu_test_v128",
+      "parallel_workers": 4,
+      "measured_seconds": {
+        "bram": 857.12,
+        "ddr": 251.14
+      },
+      "peak_rss_bytes": {
+        "bram": 420098048,
+        "ddr": 421978112
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "description": "One simulator thread with at least four concurrent workers. Both BRAM boots and the DDR boot include the firmware build and all serial checks.",
+      "program": "vec_tile_lsu_test_v256",
+      "parallel_workers": 4,
+      "measured_seconds": {
+        "bram": 1992.31,
+        "ddr": 333.96
+      },
+      "peak_rss_bytes": {
+        "bram": 1670135808,
+        "ddr": 424521728
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "description": "One simulator thread with at least four concurrent workers. Both BRAM boots and the DDR boot include the firmware build and all serial checks.",
+      "program": "vec_mem_reserved_forms_test_zvvm_tile_v256",
+      "parallel_workers": 4,
+      "measured_seconds": {
+        "bram": 1977.18,
+        "ddr": 1150.24
+      },
+      "peak_rss_bytes": {
+        "bram": 1650262016,
+        "ddr": 1643675648
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "fetch_bram_call_seconds": {
@@ -2707,7 +2755,7 @@
       "Vector programs, FP software shapes VLEN256": 3260,
       "Vector programs, utilization": 3500,
       "Vector programs, FP software shapes VLEN512": 3740,
-      "Vector programs, memory and strides": 3040,
+      "Vector programs, memory and strides": 5930,
       "Vector programs, scalar comparisons": 7526,
       "Vector strings 001": 9889,
       "Vector strings 002": 9889,
@@ -2762,7 +2810,7 @@
       "Vector crypto interrupts": 2635,
       "Vector programs": 1369,
       "Vector programs, CSR ordering": 1950,
-      "Vector programs, memory and strides": 2026,
+      "Vector programs, memory and strides": 3083,
       "Zicboz": 699,
       "Zicboz eviction": 1029,
       "Vector programs, BF16": 697

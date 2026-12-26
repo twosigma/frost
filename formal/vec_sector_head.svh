@@ -39,8 +39,11 @@ always_ff @(posedge i_clk) begin
   if (!i_rst) begin
     p_config_metadata :
     assert (head_tag_q == 5'd3 && head_insn_q == i_head_insn && head_vmt_idx_q == VmtIdxW'(2));
+    // Ordinary operations never enter the tile span or restart path.
+    // Decode can still describe the previous head while idle.
     p_config_preparation :
     assert (!preparing_q && state_q != HM_PREPARED &&
+          !tile_mode && !tile_span_ok && (state_q == HM_IDLE || !dec_tile) &&
           (FSecStride || (state_q != HM_STRIDE_RD && state_q != HM_STRIDE_CAP)));
     // The scalar address is registered with the candidate. A stalled wait
     // must keep the base selected until decode switches to the stride.

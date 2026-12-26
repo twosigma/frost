@@ -184,11 +184,13 @@ module vec_unit #(
     output logic                    [                      15:0] o_vec_pmu_pulse_q,
     output logic                                                 o_idle
 );
+  localparam logic [2:0] ZvvmEnabled = riscv_pkg::zvvm_datapaths(1'b1, VLEN);
+  localparam bit ZvvmComputeEnabled = riscv_pkg::zvvm_compute_enabled(1'b1, VLEN);
 
   localparam int unsigned Depth = 8;
   localparam int unsigned VlenBytes = VLEN / 8;
   localparam int unsigned ByteBits = $clog2(VlenBytes);
-  localparam int unsigned ClassW = riscv_pkg::ZvvmComputeEnabled ? 4 : 3;
+  localparam int unsigned ClassW = ZvvmComputeEnabled ? 4 : 3;
 
   function automatic logic [31:0] vec_grp_mask(input logic [4:0] base, input logic [3:0] cnt);
     logic [31:0] m;
@@ -300,8 +302,7 @@ module vec_unit #(
     is_extra = riscv_pkg::vector_int_exec_ok(insn);
     is_fp_exec = riscv_pkg::vector_fp_ok(insn) && !(f3 == 3'd1 && f6 == 6'h10);
     is_crypto = riscv_pkg::vector_crypto_ok(insn);
-    is_mx =
-        riscv_pkg::vector_matrix_ok(insn, riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled);
+    is_mx = riscv_pkg::vector_matrix_ok(insn, ZvvmEnabled[1], ZvvmEnabled[2]);
     rd_v0 = !is_opve && !vm;
 
     if (is_whole) wr_log2 = pwhole;
@@ -319,7 +320,7 @@ module vec_unit #(
     else if (is_int_red || is_fp_red) vs1_log2 = 2'd0;
     else vs1_log2 = p0;
 
-    if (riscv_pkg::ZvvmComputeEnabled && is_mx) begin
+    if (ZvvmComputeEnabled && is_mx) begin
       wr_log2    = (VLEN == 128) ? 2'd2 : 2'd3;
       vs2_log2   = p0;
       vs1_log2   = p0;
@@ -333,7 +334,7 @@ module vec_unit #(
 
     meta_class = '0;
     meta_class[2:0] = {is_crypto, is_fp_exec, is_extra};
-    if (riscv_pkg::ZvvmComputeEnabled) meta_class[ClassW-1] = is_mx;
+    if (ZvvmComputeEnabled) meta_class[ClassW-1] = is_mx;
     vec_arith_meta = {meta_class, rd_v0, !no_vs2, vs2_log2, has_vs1, vs1_log2, wr_log2};
   endfunction
 
@@ -446,11 +447,10 @@ module vec_unit #(
   end
 
   logic alloc_is_mx;
-  assign alloc_is_mx = riscv_pkg::ZvvmComputeEnabled && i_alloc_is_varith &&
-      riscv_pkg::vector_matrix_ok(
-      i_alloc_insn, riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled
+  assign alloc_is_mx = ZvvmComputeEnabled && i_alloc_is_varith && riscv_pkg::vector_matrix_ok(
+      i_alloc_insn, ZvvmEnabled[1], ZvvmEnabled[2]
   );
-  if (riscv_pkg::ZvvmComputeEnabled) begin : gen_head_mx
+  if (ZvvmComputeEnabled) begin : gen_head_mx
     always_ff @(posedge i_clk) begin
       if (i_rst) begin
         head_mx_q <= '0;
@@ -822,7 +822,7 @@ module vec_unit #(
   assign {e_insn, e_scalar, e_vl, e_vtype, e_vstart, e_vxrm, e_frm} = viq_q[head_q];
   assign e_class = viq_class_q[head_q];
   assign {e_is_crypto, e_is_fp, e_is_extra} = e_class[2:0];
-  assign e_is_mx = riscv_pkg::ZvvmComputeEnabled ? e_class[ClassW-1] : 1'b0;
+  assign e_is_mx = ZvvmComputeEnabled ? e_class[ClassW-1] : 1'b0;
   assign e_is_grp_alu = (e_class == '0);
   assign e_rw_mask = head_rw_mask_q;
   assign e_wr_mask = head_wr_mask_q;
@@ -1246,8 +1246,7 @@ module vec_unit #(
   assign pop_fp_exec = solo_fp_pop || join_fp;
   assign pop_crypto_exec = pop_non_grp_base && e_is_crypto && !pair_fp_q &&
       (eng_idle || (eng_crypto_stream_ready && crypto_clear_q));
-  assign pop_mx_exec = riscv_pkg::ZvvmComputeEnabled && pop_non_grp_base && e_is_mx &&
-      !pair_fp_q && eng_idle;
+  assign pop_mx_exec = ZvvmComputeEnabled && pop_non_grp_base && e_is_mx && !pair_fp_q && eng_idle;
   assign pop_non_grp = pop_int_exec || pop_fp_exec || pop_crypto_exec || pop_mx_exec;
   assign pop = pop_grp || pop_non_grp;
   // Select the next head's masks before the final read hazard resolves.
@@ -2455,7 +2454,7 @@ module vec_unit #(
   end
   // Build the matrix footprints independently of the dispatch and VIQ
   // metadata. The destination holds old C as well as the final result.
-  if (riscv_pkg::ZvvmComputeEnabled) begin : gen_mx_reservation_check
+  if (ZvvmComputeEnabled) begin : gen_mx_reservation_check
     logic [31:0] c_mask_q, ab_mask_q;
     always @(posedge i_clk) begin
       if (x_reset_seen_q && !i_rst && pop_mx_exec) begin
@@ -2517,8 +2516,8 @@ module vec_unit #(
               x_group_vstart_q
           );
       end
-      if (varith_commit_only && riscv_pkg::ZvvmComputeEnabled && riscv_pkg::vector_matrix_ok(
-              insn_q[i_commit_tag], riscv_pkg::ZvvmIntEnabled, riscv_pkg::ZvvmBf16Enabled
+      if (varith_commit_only && ZvvmComputeEnabled && riscv_pkg::vector_matrix_ok(
+              insn_q[i_commit_tag], ZvvmEnabled[1], ZvvmEnabled[2]
           )) begin
         assert (!riscv_pkg::matrix_head_illegal(
             insn_q[i_commit_tag], i_vl[2:0], i_vtype[1:0], |i_vstart, i_altfmt

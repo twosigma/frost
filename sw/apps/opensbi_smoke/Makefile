@@ -59,9 +59,10 @@ FORCE_CONFIG:
 # so the payload and packed images are rebuilt exactly when one of them changes
 # between invocations.
 ENV_STATE    = $(if $(filter undefined,$(origin $(1))),unset,set:$($(1)))
+MATRIX_PROFILE := $(foreach k,STATE TILE INT BF16,$(k)=$(call ENV_STATE,FROST_VECTOR_ZVVM_$(k))) discovery=$(call ENV_STATE,FROST_LINUX_ZVVM)
 BF16_PROFILE := zfbfmin=$(call ENV_STATE,FROST_ZFBFMIN) zvfbfmin=$(call ENV_STATE,FROST_VECTOR_ZVFBFMIN) zvfbfwma=$(call ENV_STATE,FROST_VECTOR_ZVFBFWMA) bf16_rolling=$(call ENV_STATE,FROST_VECTOR_BF16_ROLLING) zvfh=$(call ENV_STATE,FROST_VECTOR_ZVFH)
 CONFIG_STAMP := .config.stamp
-CONFIG_TEXT  := board=$(FROST_LINUX_BOARD) vector=$(FROST_LINUX_VECTOR) vlen=$(FROST_LINUX_VLEN) dot4=$(call ENV_STATE,FROST_VECTOR_DOT4) shim_march=$(call ENV_STATE,FROST_SHIM_MARCH) shim_mabi=$(call ENV_STATE,FROST_SHIM_MABI) memory=$(FROST_LINUX_MEM_SIZE) clock=$(FPGA_CPU_CLK_FREQ) payload=$(OPENSBI_SMOKE_PAYLOAD_SRC) packer=$(OPENSBI_SMOKE_PACKER) $(BF16_PROFILE) cflags=$(EXTRA_CFLAGS)
+CONFIG_TEXT  := board=$(FROST_LINUX_BOARD) vector=$(FROST_LINUX_VECTOR) vlen=$(FROST_LINUX_VLEN) dot4=$(call ENV_STATE,FROST_VECTOR_DOT4) shim_march=$(call ENV_STATE,FROST_SHIM_MARCH) shim_mabi=$(call ENV_STATE,FROST_SHIM_MABI) memory=$(FROST_LINUX_MEM_SIZE) clock=$(FPGA_CPU_CLK_FREQ) payload=$(OPENSBI_SMOKE_PAYLOAD_SRC) packer=$(OPENSBI_SMOKE_PACKER) $(BF16_PROFILE) $(MATRIX_PROFILE) cflags=$(EXTRA_CFLAGS)
 
 $(CONFIG_STAMP): FORCE_CONFIG
 	$(file >$@.tmp,$(CONFIG_TEXT))
@@ -70,8 +71,9 @@ $(CONFIG_STAMP): FORCE_CONFIG
 $(FW_BIN): FORCE_OPENSBI
 	python3 $(FROST_ROOT)/linux/opensbi_build.py --out $(OPENSBI_OUT)
 
-payload.elf: start.S $(OPENSBI_SMOKE_PAYLOAD_SRC) link.ld ../../lib/include/aplic.h $(CONFIG_STAMP)
-	$(CC) $(CFLAGS) -T link.ld -Wl,--gc-sections -o $@ start.S $(OPENSBI_SMOKE_PAYLOAD_SRC)
+payload.elf: $(wildcard $(FROST_ROOT)/fpga/common/zvvm.py $(FROST_ROOT)/sw/apps/vec_common/vec_vtype.h) start.S $(OPENSBI_SMOKE_PAYLOAD_SRC) link.ld ../../lib/include/aplic.h $(CONFIG_STAMP)
+	@matrix=$$(python3 $(FROST_ROOT)/fpga/common/zvvm.py --state $(FROST_LINUX_VECTOR) $(or $(FROST_LINUX_VLEN),256)) && \
+	$(CC) $(CFLAGS) -DFROST_SMOKE_ZVVM=$$matrix -T link.ld -Wl,--gc-sections -o $@ start.S $(OPENSBI_SMOKE_PAYLOAD_SRC)
 
 payload.bin: payload.elf
 	$(OBJCOPY) -O binary $< $@
@@ -83,7 +85,7 @@ payload.S: payload.elf
 # launch competing packers that overwrite the shared DTS/DTB and shim files.
 sw.mem sw.txt sw_ddr.mem sw_ddr.txt &: payload.bin $(FW_BIN) $(OPENSBI_SMOKE_PACKER) \
     $(BOARD_DIR)/frost_boot_image.py $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py) \
-    $(wildcard $(FROST_ROOT)/fpga/common/bf16.py) $(CONFIG_STAMP)
+    $(wildcard $(FROST_ROOT)/fpga/common/bf16.py $(FROST_ROOT)/fpga/common/zvvm.py) $(CONFIG_STAMP)
 	python3 $(OPENSBI_SMOKE_PACKER) \
 	    --board $(FROST_LINUX_BOARD) --mem-size $(FROST_LINUX_MEM_SIZE) \
 	    $(if $(filter 1,$(FROST_LINUX_VECTOR)),--vector,--no-vector) \

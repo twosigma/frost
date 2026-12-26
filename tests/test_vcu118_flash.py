@@ -426,21 +426,29 @@ def test_flash_packer_vector_selects_vector_dtb(
     assert out_vector.read_bytes()[dtb_off : dtb_off + len(vector_dtb)] == vector_dtb
     assert out_override.read_bytes()[dtb_off : dtb_off + len(custom_dtb)] == custom_dtb
 
-    captured: list[tuple[dict[str, Path], bool, int | None]] = []
-    monkeypatch.setattr(
-        packer,
-        "build_flash_image",
-        lambda _root, _out, comps, *, vector=False, vlen=None: captured.append(
-            (comps, vector, vlen)
-        ),
-    )
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["make_flash_image.py", "-o", str(tmp_path / "cli.bin"), "--vector"],
-    )
-    packer.main()
-    assert captured == [({}, True, None)]
+    captured: list[tuple[dict[str, Path], bool, int | None, bool | None]] = []
+
+    def capture(
+        _root: Path,
+        _out: Path,
+        comps: dict[str, Path],
+        *,
+        vector: bool,
+        vlen: int | None,
+        zvvm: bool | None,
+    ) -> None:
+        captured.append((comps, vector, vlen, zvvm))
+
+    monkeypatch.setattr(packer, "build_flash_image", capture)
+    argv = ["make_flash_image.py", "-o", str(tmp_path / "cli.bin"), "--vector"]
+    for extra in ([], ["--zvvm"], ["--vlen", "128", "--no-zvvm"]):
+        monkeypatch.setattr(sys, "argv", [*argv, *extra])
+        packer.main()
+    assert captured == [
+        ({}, True, None, None),
+        ({}, True, None, True),
+        ({}, True, 128, False),
+    ]
 
 
 def test_vector_dtb_rebuilds_for_isa_switches(tmp_path: Path) -> None:
@@ -944,3 +952,75 @@ def test_boot_chain_parameters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         (params.marker, flash.KEEP),
         (flash.OPENSBI, flash.POISON),
     ]
+
+
+def test_dtb_reselects_matrix_groups(tmp_path: Path) -> None:
+    """A change in hardware or publication settings must rebuild both ISA properties."""
+    dtb = tmp_path / "tree.dtb"
+    options = [
+        "make",
+        "-C",
+        str(ROOT / "sw/uboot"),
+        "dtb",
+        f"VCU118_DTB={dtb}",
+        f"BUILD_DIR={tmp_path / 'build'}",
+    ]
+    clean = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("FROST_VECTOR_ZVVM_")
+        and k not in {"FROST_LINUX_ZVVM", "VLEN", "MAKEFLAGS", "MAKEOVERRIDES"}
+    }
+    names = {
+        "zvvmtls",
+        "zvvmttls",
+        "zvvi16i32mm",
+        "zvvi8i32mm",
+        "zvvi4i32mm",
+        "zvvbf16fp32mm",
+    }
+
+    def check(expected: set[str], *settings: str, vector: int = 1) -> None:
+        subprocess.run(
+            [*options, f"VECTOR={vector}", *settings],
+            check=True,
+            timeout=30,
+            env=clean,
+        )
+        for prop, sep in (("riscv,isa", "_"), ("riscv,isa-extensions", " ")):
+            data = subprocess.check_output(
+                ["fdtget", "-t", "s", str(dtb), "/cpus/cpu@0", prop],
+                text=True,
+                timeout=10,
+            )
+            assert names.intersection(data.strip().split(sep)) == expected
+
+    check(names)
+    check(names, "VLEN=128")
+    check(set(), "VLEN=512")
+    check(set(), "VLEN=128", "FROST_LINUX_ZVVM=0")
+    check(set(), "FROST_LINUX_ZVVM=0")
+    check(
+        {"zvvmtls", "zvvmttls"}, "FROST_VECTOR_ZVVM_INT=0", "FROST_VECTOR_ZVVM_BF16=0"
+    )
+    check(names)
+    check(set(), vector=0)
+
+
+def test_matrix_profile_in_image_metadata() -> None:
+    """Use a complete hardware selection and reject partial or impossible profiles."""
+    from fpga.common.zvvm import SWITCHES, recorded_switches
+
+    metadata: dict[str, object] = {"vlen": 128, "vector": True}
+    assert recorded_switches(metadata) == {}
+    bits = dict.fromkeys(SWITCHES, 0)
+    metadata["fp_switches"] = bits
+    bits["FROST_VECTOR_ZVVM_BF16"] = 1
+    assert recorded_switches(metadata) == {k: str(v) for k, v in bits.items()}
+    with pytest.raises(ValueError, match="VLEN"):
+        recorded_switches({**metadata, "vlen": 512})
+    with pytest.raises(ValueError, match="VECTOR"):
+        recorded_switches({**metadata, "vector": False})
+    del bits["FROST_VECTOR_ZVVM_STATE"]
+    with pytest.raises(ValueError, match="four integer"):
+        recorded_switches(metadata)

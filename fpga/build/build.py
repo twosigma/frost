@@ -3675,6 +3675,7 @@ def generate_bitstream(
                     vector_fp_lanes=config["vector_fp_lanes"],
                     cpu_clock_hz=config["cpu_clock_hz"],
                     gty_rx_eq=gty_mode,
+                    fp_switches=config.get("fp_switches"),
                 )
             )
         else:
@@ -3766,8 +3767,10 @@ Behavior:
     FROST_VECTOR_DOT4, FROST_ZFBFMIN, FROST_VECTOR_ZVFBFMIN,
     FROST_VECTOR_ZVFBFWMA, FROST_VECTOR_ZVFH, FROST_VEC_EARLY_LOAD,
     FROST_VEC_STRIDE_SPAN, FROST_VEC_FAST_TURN and FROST_VEC_SUM_UNIT default
-    to 1 at every width. FROST_VECTOR_ZVVM_STATE, FROST_VECTOR_ZVVM_TILE,
-    FROST_VECTOR_ZVVM_INT and FROST_VECTOR_ZVVM_BF16 default to 0.
+    to 1 at every width. FROST_VECTOR_ZVVM_TILE, FROST_VECTOR_ZVVM_INT and
+    FROST_VECTOR_ZVVM_BF16 default to 1 for vector builds at VLEN
+    128 and 256, and 0 elsewhere. Each enables the matrix vtype fields.
+    FROST_VECTOR_ZVVM_STATE defaults to 0 and can request those fields alone.
     FROST_VEC_FP_ROLLING defaults to 1 on 256-bit vector targets and 0
     elsewhere. FROST_DOT_FP_PAIR additionally needs FROST_VECTOR_DOT4=1
     for that default. FROST_VECTOR_BF16_ROLLING defaults to 1 on 256-bit
@@ -4048,11 +4051,6 @@ Examples:
     if board_name != "x3" and args.normal_fetch_lines != 256:
         parser.error("--normal-fetch-lines is only supported for x3")
     os.environ["FROST_NORMAL_FETCH_LINES"] = str(args.normal_fetch_lines)
-    try:
-        fp_switches = selected_fp_switches(os.environ)
-        require_rtl_reads_fp_switches(fp_switches)
-    except (OSError, ValueError) as error:
-        parser.error(str(error))
     gty_rx_eq: str | None = None
     if board_has_gty(board_name):
         try:
@@ -4111,12 +4109,12 @@ Examples:
                 "--split-cluster-slr1 setting conflicts with the synthesized VCU118 "
                 "checkpoint"
             )
-        resumed_fp_switches = selected_fp_switches(
-            os.environ,
-            vector=netlist_cfg["vector"],
-            vlen=netlist_cfg["vlen"] or VCU118_VECTOR_VLEN,
-        )
         try:
+            resumed_fp_switches = selected_fp_switches(
+                os.environ,
+                vector=netlist_cfg["vector"],
+                vlen=netlist_cfg["vlen"] or VCU118_VECTOR_VLEN,
+            )
             require_fp_switches(netlist_cfg, resumed_fp_switches)
             if gty_rx_eq is not None:
                 require_gty_rx_eq(netlist_cfg, gty_rx_eq)

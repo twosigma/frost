@@ -147,7 +147,8 @@ module vec_fp_exclusive_formal #(
         p_exclusive : assert (!(pair_fp_q && roll_q));
         p_alone_beside_dot :
         assert (mx_idle && (pair_fp_q || (aux_idle && crypto_idle && group_empty)));
-        p_peers_idle : assert (crypto_idle && mx_idle && !pop_mx_exec);
+        p_no_matrix : assert (mx_idle && !pop_mx_exec);
+        p_no_crypto : assert (crypto_idle);
         p_roll_alone :
         assert (!roll_q || !(pop_grp || pop_int_exec || pop_crypto_exec || pop_mx_exec || join_fp));
       end
@@ -164,6 +165,7 @@ module vec_fp_exclusive_formal #(
         c_iter_overlap : cover (!i_rst);
         c_iter_disjoint : cover (!i_rst && (|owned) && (|active));
       end
+      if (ClassW == 4) c_matrix : cover (pop_mx_exec);
       c_int : cover (push && push_class == ClassInt);
       c_roll : cover (!fp_idle && roll_q);
       c_join : cover (join_fp);

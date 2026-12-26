@@ -384,6 +384,7 @@ module cpu_ooo #(
     output logic [31:0] o_dbg_bram_store_addr,
     output logic [ 7:0] o_dbg_bram_store_strb
 );
+  localparam bit ZvvmComputeEnabled = riscv_pkg::zvvm_compute_enabled(VECTOR, VLEN);
   // RESET_LEAVES gives the core and the child reset groups local registers from i_rst. IF, PD and ID share the
   // pipeline control leaf via pipeline_ctrl.reset. With cpu_top's RESET_NEXT, i_rst here runs one edge ahead of
   // cpu_top's i_rst so the leaves track cpu_top's i_rst. In the standalone tile the leaves load cpu_top's reset
@@ -1493,6 +1494,7 @@ module cpu_ooo #(
   end
 
   id_stage #(
+      .VLEN(VLEN),
       .XLEN  (XLEN),
       .VECTOR(VECTOR)
   ) id_stage_inst (
@@ -1658,13 +1660,13 @@ module cpu_ooo #(
       /* verilator lint_off UNUSEDSIGNAL */
       logic queue_vec_exc_next, queue_copy_ld_next;
       /* verilator lint_on UNUSEDSIGNAL */
-      assign producer_vec_exc = riscv_pkg::vector_restart_forbidden(decoded_packet, VECTOR);
+      assign producer_vec_exc = riscv_pkg::vector_restart_forbidden(decoded_packet, VECTOR, VLEN);
       assign producer_vec_exc_next = riscv_pkg::vector_restart_forbidden(
-          decoded_packet_next, VECTOR);
+          decoded_packet_next, VECTOR, VLEN);
       assign producer_vec_exc_next_go = riscv_pkg::vector_restart_forbidden(
-          decoded_packet_next_go, VECTOR);
+          decoded_packet_next_go, VECTOR, VLEN);
       assign producer_vec_exc_next_hold = riscv_pkg::vector_restart_forbidden(
-          decoded_packet_next_hold, VECTOR);
+          decoded_packet_next_hold, VECTOR, VLEN);
       assign dispatch_vec_restart_forbidden = queue_vec_exc;
       logic producer_s2_vec, producer_s2_vec_next;
       logic producer_s2_vec_next_go, producer_s2_vec_next_hold;
@@ -2104,15 +2106,15 @@ module cpu_ooo #(
       always_ff @(posedge i_clk) begin
         if (reset_seen_q && !rst_self) begin
           assert (producer_vec_exc_next == riscv_pkg::vector_restart_forbidden(
-              decoded_packet_next, VECTOR));
+              decoded_packet_next, VECTOR, VLEN));
           assert (producer_vec_exc_next_go == riscv_pkg::vector_restart_forbidden(
-              decoded_packet_next_go, VECTOR));
+              decoded_packet_next_go, VECTOR, VLEN));
           assert (producer_vec_exc_next_hold == riscv_pkg::vector_restart_forbidden(
-              decoded_packet_next_hold, VECTOR));
+              decoded_packet_next_hold, VECTOR, VLEN));
         end
         if (reset_seen_q && !rst_self && queue_valid) begin
           p_queue_exception_classes_exact :
-          assert (queue_vec_exc == riscv_pkg::vector_restart_forbidden(queue_packet, VECTOR));
+          assert (queue_vec_exc == riscv_pkg::vector_restart_forbidden(queue_packet, VECTOR, VLEN));
         end
       end
       // The shadow moves whole words, so its legality and slot-2 vector bits
@@ -3705,6 +3707,7 @@ module cpu_ooo #(
 `endif
 
   dispatch #(
+      .VLEN(VLEN),
       .VECTOR(VECTOR),
       .SLOT2_VALID_FROM_BUNDLE(DECODED_QUEUE_DEPTH > 0),
       .REGISTERED_QUEUE_CLASSES(VECTOR && DECODED_QUEUE_DEPTH > 0),
@@ -7411,19 +7414,19 @@ module cpu_ooo #(
       !VectorFpOptions) begin : gen_bad_bf16_rolling
     $fatal(1, "FROST_VECTOR_BF16_ROLLING=1 requires the vector unit at VLEN 256");
   end
-  if (riscv_pkg::ZvvmState && !VECTOR) begin : gen_bad_zvvm_vector
+  if (riscv_pkg::ZvvmRequired && !VECTOR) begin : gen_bad_zvvm_vector
     $fatal(1, "FROST_VECTOR_ZVVM_* requires VECTOR=1");
   end
-  if (riscv_pkg::ZvvmState && !(VLEN == 128 || VLEN == 256)) begin : gen_bad_zvvm_vlen
+  if (riscv_pkg::ZvvmRequired && !(VLEN == 128 || VLEN == 256)) begin : gen_bad_zvvm_vlen
     $fatal(1, "FROST_VECTOR_ZVVM_* requires VLEN 128 or 256");
   end
-  if (riscv_pkg::VectorZvvmTile && !riscv_pkg::ZvvmLanded[0]) begin : gen_bad_zvvm_tile_unlanded
+  if (riscv_pkg::ZvvmExplicitOn[0] && !riscv_pkg::ZvvmLanded[0]) begin : gen_bad_zvvm_tile_unlanded
     $fatal(1, "FROST_VECTOR_ZVVM_TILE=1 requires the tile load/store datapath");
   end
-  if (riscv_pkg::VectorZvvmInt && !riscv_pkg::ZvvmLanded[1]) begin : gen_bad_zvvm_int_unlanded
+  if (riscv_pkg::ZvvmExplicitOn[1] && !riscv_pkg::ZvvmLanded[1]) begin : gen_bad_zvvm_int_unlanded
     $fatal(1, "FROST_VECTOR_ZVVM_INT=1 requires the integer matrix multiply datapath");
   end
-  if (riscv_pkg::VectorZvvmBf16 && !riscv_pkg::ZvvmLanded[2]) begin : gen_bad_zvvm_bf16_unlanded
+  if (riscv_pkg::ZvvmExplicitOn[2] && !riscv_pkg::ZvvmLanded[2]) begin : gen_bad_zvvm_bf16_unlanded
     $fatal(1, "FROST_VECTOR_ZVVM_BF16=1 requires the BF16 matrix multiply datapath");
   end
   if (VECTOR) begin : gen_vector_unit
@@ -7456,7 +7459,7 @@ module cpu_ooo #(
          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_X) ||
          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_F) ||
          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C) ||
-         (riscv_pkg::ZvvmComputeEnabled &&
+         (ZvvmComputeEnabled &&
           (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_M)));
     assign vec_alloc_is_vtox = vec_eff_valid &&
         ((from_id_to_ex.instruction_operation == riscv_pkg::VTOX) ||
@@ -7730,7 +7733,7 @@ module cpu_ooo #(
                           (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_X) ||
                           (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_F) ||
                           (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C) ||
-                          (riscv_pkg::ZvvmComputeEnabled &&
+                          (ZvvmComputeEnabled &&
                            (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_M)) ||
                           (from_id_to_ex.instruction_operation == riscv_pkg::VTOF))) begin
           p_vec_arith_alloc_ready : assert (vec_arith_ready && vec_tracker_valid);
@@ -7783,7 +7786,7 @@ module cpu_ooo #(
     logic [11:0] fv80_expected;
     logic fv80_check, fv80_released, fv80_reg, fv80_reused, fv80_redirect;
     logic [8:0] fv80_old;
-    wire [2:0] fv80_cls = riscv_pkg::vector_exception_checks(from_id_to_ex, 1'b1);
+    wire [2:0] fv80_cls = riscv_pkg::vector_exception_checks(from_id_to_ex, 1'b1, VLEN);
     wire [31:0] fv80_insn = 32'(from_id_to_ex.instruction);
     wire fv80_widen = vec_alloc_is_varith && !vec_vtype_spec[8] &&
         vec_vtype_spec[5:0] == 6'h17 && !vec_vstart_nonzero &&
@@ -8086,7 +8089,7 @@ module cpu_ooo #(
         completion_owner_vec[gen_vector_unit.u_vec_unit.vtox_tag_q] = 1'b1;
       completion_owner_vec |= completion_packet_owner(vec_vtox_complete);
     end
-    assign completion_owner_mx = riscv_pkg::ZvvmComputeEnabled ?
+    assign completion_owner_mx = ZvvmComputeEnabled ?
         gen_vector_unit.u_vec_unit.head_mx_q : '0;
   end else begin : gen_completion_owner_no_vector
     assign completion_owner_vec = '0;

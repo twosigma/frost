@@ -1903,7 +1903,7 @@ module csr_file #(
     logic [7:0] vtype_low_q;
     logic [XLEN-1:0] vec_current_value, vec_new_value, vtype_value;
     logic vec_addr_writable;
-    if (riscv_pkg::ZvvmState) begin : gen_zvvm_vtype
+    if (riscv_pkg::zvvm_state_enabled(VECTOR, VLEN)) begin : gen_zvvm_vtype
       logic vtype_bs_q;
       logic vtype_altfmt_a_q;
       logic vtype_altfmt_b_q;
@@ -2788,6 +2788,9 @@ module csr_file #(
 
   initial assume (i_rst);
 
+  // Sample the plain SEW wire so that AIG witness replay and the
+  // SystemVerilog property use the same three bits of the commit.
+  wire [2:0] f_vcfg_sew = i_vcfg_commit.vtype[5:3];
   reg f_past_valid;
   initial f_past_valid = 1'b0;
   always @(posedge i_clk) f_past_valid <= 1'b1;
@@ -3406,10 +3409,10 @@ module csr_file #(
         // vl and vtype were just reset (p_reset_vl_vtype).
       end else if ($past(VECTOR && i_vcfg_commit.valid)) begin
         p_vtype_vcfg :
-        assert (vec_vtype == (!riscv_pkg::ZvvmState ?
+        assert (vec_vtype == (!riscv_pkg::zvvm_state_enabled(VECTOR, VLEN) ?
             {$past(i_vcfg_commit.vill), 55'b0, $past(i_vcfg_commit.vtype)} :
             $past(i_vcfg_commit.vill) ? {1'b1, {(XLEN - 1) {1'b0}}} :
-            {1'b0, riscv_pkg::zvvm_lambda_code($past(i_vcfg_commit.vtype[5:3])),
+            {1'b0, riscv_pkg::zvvm_lambda_code($past(f_vcfg_sew)),
              ($past(i_vcfg_commit.written) ?
                  {$past(i_vcfg_commit.bs), $past(i_vcfg_commit.altfmt_a),
                   $past(i_vcfg_commit.altfmt_b)} :

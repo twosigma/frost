@@ -175,6 +175,8 @@ module zvkt_group_formal #(
       assert (gen_copy[0].dut.u_fp_exec.state == 0);
       assert (gen_copy[0].dut.u_fp_exec.o_flags_valid == 0);
       assert (gen_copy[0].dut.u_crypto_exec.state == 0);
+      assert (gen_copy[0].dut.mx_idle);
+      assert (gen_copy[1].dut.mx_idle);
       assert (gen_copy[1].dut.u_int_exec.state == 0);
       assert (gen_copy[1].dut.u_int_exec.we_q == 0);
       assert (gen_copy[1].dut.u_fp_exec.state == 0);

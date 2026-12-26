@@ -202,7 +202,7 @@ module bf16_off_equiv #(
       ));
       assert (vector_restart_ok(i_insn) == baseline_rules::vector_restart_ok(i_insn));
       assert (vector_exception_checks(
-          packet, 1
+          packet, 1, 256
       ) == baseline_rules::vector_exception_checks(
           packet, 1
       ));

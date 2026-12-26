@@ -51,17 +51,18 @@ def _failed_simulation() -> subprocess.CompletedProcess[str]:
 
 @pytest.mark.parametrize("app", ["vec_smoke", "vec_state_test"])
 @pytest.mark.parametrize(
-    ("arguments", "external", "expected"),
+    ("arguments", "external", "expected", "has_matrix"),
     [
-        ((), "", 0),
-        (("-GVECTOR=1",), "", 0),
-        (("-GVECTOR=1", "-GVECTOR_ADVERTISE=1"), "", 1),
-        (("-GVECTOR=1", "-GVECTOR_ADVERTISE=1"), "-GVECTOR_ADVERTISE=0", 0),
-        (("-GVECTOR=1",), "-GVECTOR_ADVERTISE=1", 1),
+        ((), "", 0, False),
+        (("-GVECTOR=1",), "", 0, True),
+        (("-GVECTOR=1", "-GVECTOR_ADVERTISE=1"), "", 1, True),
+        (("-GVECTOR=1", "-GVECTOR_ADVERTISE=1"), "-GVECTOR_ADVERTISE=0", 0, True),
+        (("-GVECTOR=1",), "-GVECTOR_ADVERTISE=1", 1, True),
         (
             ("-GVECTOR=1", "-GVECTOR_ADVERTISE=1"),
             "-GVECTOR=0 -GVECTOR_ADVERTISE=0",
             0,
+            False,
         ),
     ],
 )
@@ -71,6 +72,7 @@ def test_misa_expectation_follows_simulation_parameters(
     arguments: tuple[str, ...],
     external: str,
     expected: int,
+    has_matrix: bool,
 ) -> None:
     """Program builds and debugger checks agree with the final vector parameters."""
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "sw/apps"))
@@ -91,7 +93,14 @@ def test_misa_expectation_follows_simulation_parameters(
     try:
         assert runner.setup_environment()["FROST_EXPECT_MISA_V"] == str(expected)
         assert runner._compile_app()
-        assert observed == [f"-DVEC_VLEN=256 -DVEC_ADVERTISE={expected}"]
+        flags = f"-DVEC_VLEN=256 -DVEC_ADVERTISE={expected}"
+        if has_matrix:
+            # Disabling misa.V advertisement leaves the vector hardware enabled.
+            flags += (
+                " -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+                " -DFROST_VECTOR_ZVVM_INT=1 -DFROST_VECTOR_ZVVM_BF16=1"
+            )
+        assert observed == [flags]
         assert os.environ["EXTRA_CFLAGS"] == "-DVEC_VLEN=256"
     finally:
         runner.restore_environment()

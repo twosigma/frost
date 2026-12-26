@@ -56,6 +56,11 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "fpga/common"))
+from zvvm import (
+    EXTENSIONS as ZVVM_EXTENSIONS,
+    Profile as MatrixProfile,
+    publication_policy,
+)  # noqa: E402
 from bf16 import EXTENSIONS as BF16_EXTENSIONS, Profile as Bf16Profile  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
     fdt_cpu_isa_info as fdt_cpu_isa_info,
@@ -126,7 +131,7 @@ ISA_STRING = "rv64imafdc_zfa_zfbfmin_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_zicc
 # with --vlen) implement V with ELEN 64 and the same vector sub-extensions
 # (Zvfbfmin, Zvfbfwma, Zvfhmin, Zvfh, Zvbb/Zvkb, Zvbc, Zvkned, Zvknha, Zvknhb,
 # Zvkg, Zvkt, the NIST aggregates Zvkn, Zvknc and Zvkng, and the
-# DOT4_EXTENSIONS names).
+# DOT4_EXTENSIONS names). VLEN 128 and 256 also support the Zvvm groups.
 # Default VCU118 builds are scalar. Both boards' DDR maps carry an uncached
 # alias for Svpbmt, so the boards share the scalar and the vector extension
 # lists.
@@ -136,7 +141,7 @@ X3_VECTOR_EXTENSIONS = (
     "zvfbfmin", "zvfbfwma",
     "zvfh", "zvfhmin",
     "zvkb", "zvkg", "zvkn", "zvknc", "zvkned", "zvkng", "zvknha", "zvknhb",
-    "zvkt", "zvqdotq",
+    "zvkt", "zvqdotq", *ZVVM_EXTENSIONS,
     "zvl32b", "zvl64b", "zvl128b", "zvl256b",
 )  # fmt: skip
 # Default VLEN 256 uses rolling BF16. Select discovery independently of
@@ -171,7 +176,9 @@ def dot4_built(environ: Mapping[str, str]) -> bool:
     return value == "1"
 
 
-def dts_isa_properties(vector: bool, vlen: int, dot4: bool | None = None) -> str:
+def dts_isa_properties(
+    vector: bool, vlen: int, dot4: bool | None = None, zvvm: bool | None = None
+) -> str:
     """Render both ISA properties for the same hardware profile."""
     if dot4 and not vector:
         raise ValueError("--zvdot4a8i requires a vector device tree (--vector)")
@@ -183,6 +190,11 @@ def dts_isa_properties(vector: bool, vlen: int, dot4: bool | None = None) -> str
         extensions = vector_length_extensions(extensions, vlen)
     if not (built if dot4 is None else dot4):
         extensions = tuple(ext for ext in extensions if ext not in DOT4_EXTENSIONS)
+    matrix = MatrixProfile.from_env(os.environ, vector, vlen)
+    published = matrix.advertised(publication_policy(os.environ, zvvm))
+    extensions = tuple(
+        name for name in extensions if name not in ZVVM_EXTENSIONS or name in published
+    )
     extensions = Bf16Profile.from_env(os.environ, vector, vlen=vlen).device_tree(
         extensions
     )
@@ -374,6 +386,7 @@ def gen_dts(
     vector: bool | None = None,
     vlen: int = 256,
     dot4: bool | None = None,
+    zvvm: bool | None = None,
 ) -> str:
     """Return the FROST device tree source for the OpenSBI + Sv39 boot.
 
@@ -382,7 +395,8 @@ def gen_dts(
     whether the CPU node advertises V (default: True for x3, False for vcu118);
     vlen is the vector register length, which bounds the Zvl*b names.
     dot4 selects the DOT4_EXTENSIONS names; None lists them with V unless
-    FROST_VECTOR_DOT4=0.
+    FROST_VECTOR_DOT4=0. The zvvm option selects all or no matrix names.
+    With neither override the tree follows the hardware switches.
     """
     has_vector = (board == "x3") if vector is None else vector
     if vlen not in (128, 256, 512):
@@ -391,7 +405,7 @@ def gen_dts(
         raise ValueError("--vlen requires a vector device tree (--vector)")
     if board == "x3" and vlen != 256:
         raise ValueError("X3 vector device trees require VLEN 256.")
-    isa_properties = dts_isa_properties(has_vector, vlen, dot4)
+    isa_properties = dts_isa_properties(has_vector, vlen, dot4, zvvm)
     chosen = [f'\t\tstdout-path = "/soc@0/serial@{UART_BASE:x}:{UART_BAUD}n8";']
     if bootargs:
         chosen.append(f'\t\tbootargs = "{bootargs}";')
@@ -913,8 +927,10 @@ def validate_platform_dtb(
     mem_limit: int,
     source: str,
     dot4: bool | None = None,
+    zvvm: bool | None = None,
+    matrix: MatrixProfile | None = None,
 ) -> int:
-    """Check the platform, DDR limit, DOT4, BF16, and disabled-Zvfh claims.
+    """Check the platform, DDR limit and vector extension claims.
 
     dot4 True requires a DOT4_EXTENSIONS name in each ISA property present
     and False requires neither name. None accepts both outcomes, except that
@@ -923,7 +939,13 @@ def validate_platform_dtb(
     When Svpbmt identifies an unnamed platform, the ISA properties must agree.
     """
     isa_properties = verify_dtb_vector_properties(
-        dtb, expected_vector=vector, expected_vlen=vlen, source=source
+        dtb,
+        expected_vector=vector,
+        expected_vlen=vlen,
+        source=source,
+        matrix=matrix
+        or MatrixProfile.from_env(os.environ, vector, vlen if vector else 256),
+        zvvm_policy=publication_policy(os.environ, zvvm),
     )
     built = dot4_built(os.environ)
     if dot4 and not built:
@@ -1225,6 +1247,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="vector register length in bits; names Zvl*b up to it (default: 256)",
     )
     parser.add_argument(
+        "--zvvm",
+        action=argparse.BooleanOptionalAction,
+        help="Require all or none of the six matrix extensions. By default generate "
+        "the implemented groups and accept consistent subsets in supplied trees.",
+    )
+    parser.add_argument(
         "--zvdot4a8i",
         "--zvqdotq",
         action=argparse.BooleanOptionalAction,
@@ -1260,6 +1288,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--ip applies only with --nfsroot")
     if args.vector is None:
         args.vector = args.board == "x3"
+    try:
+        args.zvvm = publication_policy(os.environ, args.zvvm)
+        MatrixProfile.from_env(os.environ, args.vector, args.vlen or 256).advertised(
+            args.zvvm
+        )
+    except ValueError as error:
+        parser.error(str(error))
     if args.dot4 and not args.vector:
         parser.error("--zvdot4a8i requires a vector device tree (--vector)")
     try:
@@ -1328,6 +1363,7 @@ def main(argv: list[str] | None = None) -> int:
             mem_limit=args.mem_size,
             source=args.dtb,
             dot4=args.dot4,
+            zvvm=args.zvvm,
         )
     else:
         dtb = compile_dtb(
@@ -1342,6 +1378,7 @@ def main(argv: list[str] | None = None) -> int:
                 vector=args.vector,
                 vlen=args.vlen,
                 dot4=args.dot4,
+                zvvm=args.zvvm,
             ),
             out_dir,
             args.dtc,
