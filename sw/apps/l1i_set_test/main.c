@@ -24,6 +24,8 @@
  *      fence.i and check which values remain resident. The 24 KiB footprint
  *      fits a 32 KiB cache but overflows a 16 KiB cache. At 64 KiB use 48 KiB
  *      to exercise all 512 sets and distinguish it from a 32 KiB cache.
+ *      Then call a fourth region twice and check its values. At 32 and 64 KiB
+ *      that fills the fourth way.
  *   W  Five lines in one upper set. At 64 KiB they are 16 KiB apart in
  *      set 389 (PA[13:12] = 3). At 32 KiB they are 8 KiB apart in set 133.
  *   V  Execute across two Sv39 pages, then prime a line at virtual set 42.
@@ -412,7 +414,7 @@ int main(void)
     expect("first cached fetch after reset", first, 0x5A);
 
     for (unsigned long round = 0; round < 3; round++) {
-        for (unsigned long r = 0; r < 3; r++)
+        for (unsigned long r = 0; r < 4; r++)
             for (unsigned long i = 0; i < LINES; i++)
                 write_line(round, r, i);
         /* The cold count opens before fence.i, so that it holds every refill
@@ -453,6 +455,15 @@ int main(void)
             }
         }
         check_residence(round, target_bytes);
+
+        /* A fourth region, read twice. At 32 and 64 KiB it fills the fourth
+         * way. */
+        unsigned long bad_fourth = 0;
+        for (int k = 0; k < 2; k++)
+            for (unsigned long i = 0; i < LINES; i++)
+                if (call_line(3, i) != value(round, 3, i))
+                    bad_fourth++;
+        expect("R fourth region wrong values", bad_fourth, 0);
 
         for (unsigned long r = 0; r < 5; r++)
             write_line(round, r, UPPER_LINE);

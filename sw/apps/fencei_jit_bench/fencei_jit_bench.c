@@ -32,7 +32,8 @@
  *   chgfcall  write P (alternating immediate), fence.i, call     [JIT loop, result checked]
  *   fcall     fence.i, call (nothing written: pure refetch)
  *
- * Also: fence.i alone with an empty L1I, a clean L1D and a full L1I.
+ * Also: fence.i alone with a clean L1D, and with the L1I empty or holding
+ * 4 or 16 KiB of code.
  */
 
 #include <stdint.h>
@@ -221,7 +222,7 @@ static void bench_fence_alone(void)
     for (unsigned s = 0; s < 2; s++) {
         (void) emit_region(0, sizes[s], LAY_SEQ, 1, 1);
         fence_i();
-        (void) fn(0); /* fill the L1I with sizes[s] bytes of code */
+        (void) fn(0); /* fetch sizes[s] bytes of code into the L1I */
         (void) fn(0);
         t0 = rdcycle64();
         fence_i();
