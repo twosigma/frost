@@ -106,9 +106,9 @@ engine128_cover: timeout 2400
 engine256_cover: timeout 2400
 # Each limit covers 2.2 times the completed duration with a 1.10
 # contention factor for two workers, rounded up to five minutes.
-int_exec128_prove: timeout 1200
-int_exec256_prove: timeout 2700
-int_exec512_prove: timeout 6300
+int_exec128_prove: timeout 1500
+int_exec256_prove: timeout 3000
+int_exec512_prove: timeout 6900
 t600: timeout 600
 engine512_cover: timeout 2760
 

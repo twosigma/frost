@@ -2972,6 +2972,25 @@ jobs:
               or test_formal[coherence_array_coh_array4_uram_
               or test_formal[coherence_array_coh_array_
               or test_formal[coherence_store_boundary_bmc_probe_kept_other_value]
+          - shard: Core and vector serial 8
+            memory_index: 74
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[fp_forward_wake_slot2_program_bmc]
+              or test_formal[vec_fp_lane_dead_ff_equiv_int_
+              or test_formal[vec_fp_lane_dead_ff_equiv_specialized_
+              or test_formal[vec_crypto_bypass_v512_bmc]
+              or test_formal[vec_fp_lane_caller_
+              or test_formal[if_slot2_precompute_if_slot2_precompute_bmc]
+              or test_formal[vec_fixed_mul_div_equiv_w16_bmc]
+              or test_formal[vec_fp_lane_dead_ff_equiv_general_cover]
+              or test_formal[vec_head_mmu_uncached_fault_bmc]
+              or test_formal[vec_sector_
+              or test_formal[vec_unit_prepare_admit_shape_prove]
+              or test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask
+              or test_vec_sector_rejects_response_class_mutation
           - shard: Coherence L1D serial 10
             memory_index: 43
             workers: 2
@@ -3037,25 +3056,6 @@ jobs:
               or test_formal[coherence_l1d_coh_l1d_stream_store_prove]
               or test_formal[coherence_l1d_coh_l1d_ways_data_bmc]
               or test_formal[coherence_l1d_coh_l1d_wide_cover]
-          - shard: Core and vector serial 8
-            memory_index: 74
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[fp_forward_wake_slot2_program_bmc]
-              or test_formal[vec_fp_lane_dead_ff_equiv_int_
-              or test_formal[vec_fp_lane_dead_ff_equiv_specialized_
-              or test_formal[vec_crypto_bypass_v512_bmc]
-              or test_formal[vec_fp_lane_caller_
-              or test_formal[if_slot2_precompute_if_slot2_precompute_bmc]
-              or test_formal[vec_fixed_mul_div_equiv_w16_bmc]
-              or test_formal[vec_fp_lane_dead_ff_equiv_general_cover]
-              or test_formal[vec_head_mmu_uncached_fault_bmc]
-              or test_formal[vec_sector_
-              or test_formal[vec_unit_prepare_admit_shape_prove]
-              or test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask
-              or test_vec_sector_rejects_response_class_mutation
           - shard: Coherence system serial 5
             memory_index: 54
             workers: 2

@@ -70,8 +70,8 @@
 //   index lookup and source addressing, and compress staging buffer), and
 //   checks every cycle's registered executor boundary outputs (exact two-way
 //   o_we, o_waddr, o_wbe, and enabled o_wdata) plus complete coverage at
-//   o_idle. The reference uses executor decode signals, including the
-//   index width for gathers.
+//   o_idle. The reference decodes the accepted word independently, including
+//   the slide direction, one-element slides, scalar gathers and EI16 width.
 
 localparam int IntLanes = VLEN / 64;
 localparam int IntLaneBits = $clog2(IntLanes);
@@ -436,10 +436,22 @@ logic mask_exp_we_q;
 logic [4:0] mask_exp_waddr_q;
 logic [Bytes-1:0] mask_exp_wbe_q;
 logic [63:0] mask_exp_wdata_q;
-logic perm_txn_q, perm_empty_q, perm_slide_q, perm_gather_q, perm_compress_q;
-logic perm_sl_up_q, perm_sl_1_q, perm_ga_sc_q, perm_ga_single_q;
+logic perm_txn_q, perm_empty_q, perm_ga_single_q;
 logic [31:0] perm_insn_q;
-logic [1:0] perm_sew_q, perm_ga_bw_q;
+logic [1:0] perm_sew_q;
+// Decode the word captured on acceptance. In particular funct6 0x0e
+// selects a 16-bit gather index in OPIVV and an upward slide otherwise.
+wire [5:0] perm_f6 = perm_insn_q[31:26];
+wire [2:0] perm_f3 = perm_insn_q[14:12];
+wire perm_vx_vi = perm_f3 inside {3'd4, 3'd3};
+wire perm_slide = (perm_f6 inside {6'h0e, 6'h0f}) && (perm_vx_vi || perm_f3 == 3'd6);
+wire perm_sl_up = perm_slide && perm_f6 == 6'h0e;
+wire perm_sl_1 = perm_slide && perm_f3 == 3'd6;
+wire perm_ei16 = perm_f6 == 6'h0e && perm_f3 == 3'd0;
+wire perm_ga_sc = perm_f6 == 6'h0c && perm_vx_vi;
+wire perm_gather = perm_ga_sc || perm_ei16 || (perm_f6 == 6'h0c && perm_f3 == 3'd0);
+wire [1:0] perm_ga_bw = perm_ei16 ? 2'd1 : perm_sew_q;
+wire perm_compress = perm_f6 == 6'h17 && perm_f3 == 3'd2;
 logic [2:0] perm_lmul_q;
 logic [15:0] perm_vl_q, perm_vstart_q;
 logic [IntMaskBits:0] perm_vlmax_q;
@@ -513,14 +525,14 @@ always_comb begin
   logic [63:0] ga_elem_c, cp_elem_c;
   logic [IntMaskBits+2:0] ga_dbyte_c, cp_dbyte_c;
   vl_m1_c = perm_vl_q - 16'd1;
-  perm_sl_off_c = perm_sl_1_q ? 64'd1 : perm_scalar_q;
+  perm_sl_off_c = perm_sl_1 ? 64'd1 : perm_scalar_q;
   perm_sl_oob_c = perm_sl_off_c >= 64'(perm_vlmax_q);
   perm_sl_off_bytes_c = perm_sl_off_c[IntMaskBits-1:0] << perm_sew_q;
   perm_sl_dlim_c = (perm_vlmax_q << perm_sew_q) - {1'b0, perm_sl_off_bytes_c};
   perm_sl_roff_c = perm_sl_off_bytes_c[IntMaskBits-1:IntByteBits];
   perm_sl_boff_c = perm_sl_off_bytes_c[IntByteBits-1:0];
   perm_sl_bzero_c = perm_sl_boff_c == '0;
-  perm_sl_rshift_c = perm_sl_up_q ? (IntByteBits'(1'b0) - perm_sl_boff_c) : perm_sl_boff_c;
+  perm_sl_rshift_c = perm_sl_up ? (IntByteBits'(1'b0) - perm_sl_boff_c) : perm_sl_boff_c;
   perm_vstart_blo_c = IntByteBits'(perm_vstart_q << perm_sew_q);
   perm_vlm1_blo_c = IntByteBits'(vl_m1_c << perm_sew_q);
   perm_vlm1_bhi_c = perm_vlm1_blo_c | ((IntByteBits'(1'b1) << perm_sew_q) - IntByteBits'(1'b1));
@@ -561,16 +573,16 @@ always_comb begin
       endcase
       unmasked_c = perm_insn_q[25] || mbit_c;
       perm_ga_sc_wbe_c[b] = in_body_c && unmasked_c;
-      if (perm_sl_up_q) begin
+      if (perm_sl_up) begin
         perm_sl_s1_wbe_c[b] = in_body_c && unmasked_c &&
-            (perm_sl_1_q || (!perm_sl_oob_c && ({1'b0, elem_m_c} >= sl_off_lo_c)));
+            (perm_sl_1 || (!perm_sl_oob_c && ({1'b0, elem_m_c} >= sl_off_lo_c)));
         perm_sl_s1_zero_c[b] = 1'b0;
-        perm_sl_s1_ins_c[b] = perm_sl_1_q && (elem_m_c == '0);
+        perm_sl_s1_ins_c[b] = perm_sl_1 && (elem_m_c == '0);
       end else begin
         perm_sl_s1_wbe_c[b] = in_body_c && unmasked_c;
         perm_sl_s1_zero_c[b] = perm_sl_oob_c ||
             (({2'b00, elem_m_c} + {1'b0, sl_off_lo_c}) >= {1'b0, perm_vlmax_q});
-        perm_sl_s1_ins_c[b] = perm_sl_1_q && (elem_idx_c == vl_m1_c);
+        perm_sl_s1_ins_c[b] = perm_sl_1 && (elem_idx_c == vl_m1_c);
       end
       perm_sl_wb_wdata_c[8*b+:8] = perm_sl_s1_ins_c[b] ? sl_rep_c[8*b+:8] :
           (perm_sl_s1_zero_c[b] ? 8'd0 : sl_fine_c[8*b+:8]);
@@ -578,7 +590,7 @@ always_comb begin
   end
 
   perm_ga_ex_val_c =
-      ref_perm_elem64(dut_rdata[1], IntByteBits'(dut.perm_ex_idx_q << perm_ga_bw_q), perm_ga_bw_q);
+      ref_perm_elem64(dut_rdata[1], IntByteBits'(dut.perm_ex_idx_q << perm_ga_bw), perm_ga_bw);
   perm_ga_wb_v_c = perm_ga_single_q ? dut.ga_g3_v_q : dut.ga_g5_v_q;
   perm_ga_wb_idx_c = perm_ga_single_q ? dut.ga_g3_idx_q : dut.ga_g5_idx_q;
   perm_ga_wb_valid_c = perm_ga_single_q ? perm_ga_g3_valid_q : perm_ga_g5_valid_q;
@@ -802,16 +814,9 @@ always @(posedge i_clk) begin
     mask_exp_wdata_q <= 64'd0;
     perm_txn_q <= 1'b0;
     perm_empty_q <= 1'b0;
-    perm_slide_q <= 1'b0;
-    perm_gather_q <= 1'b0;
-    perm_compress_q <= 1'b0;
-    perm_sl_up_q <= 1'b0;
-    perm_sl_1_q <= 1'b0;
-    perm_ga_sc_q <= 1'b0;
     perm_ga_single_q <= 1'b0;
     perm_insn_q <= 32'd0;
     perm_sew_q <= 2'd0;
-    perm_ga_bw_q <= 2'd0;
     perm_lmul_q <= 3'd0;
     perm_vl_q <= 16'd0;
     perm_vstart_q <= 16'd0;
@@ -893,6 +898,7 @@ always @(posedge i_clk) begin
     div_pend_lo_q <= '0;
   end else begin
     if (gold.accept) begin
+      perm_insn_q <= word;
       int_stream_seen <= 1'b0;
     end else if (gold.gm_read_q[1] && gold.ex_q.first) begin
       int_stream_seen <= 1'b1;
@@ -991,16 +997,8 @@ always @(posedge i_clk) begin
     if (perm_pre_launch) begin
       perm_txn_q <= 1'b1;
       perm_empty_q <= !gold.body;
-      perm_slide_q <= dut.slide_op;
-      perm_gather_q <= dut.gather_op;
-      perm_compress_q <= gold.compress;
-      perm_sl_up_q <= dut.slide_up;
-      perm_sl_1_q <= dut.slide1;
-      perm_ga_sc_q <= dut.gather_scalar;
       perm_ga_single_q <= (gold.lmul_q == 3'd0) || gold.lmul_q[2];
-      perm_insn_q <= gold.insn_q;
       perm_sew_q <= gold.sew_q;
-      perm_ga_bw_q <= dut.gather_ei16 ? 2'd1 : gold.sew_q;
       perm_lmul_q <= gold.lmul_q;
       perm_vl_q <= gold.vl_q;
       perm_vstart_q <= gold.vstart_q;
@@ -1011,9 +1009,9 @@ always @(posedge i_clk) begin
       perm_vs2_q <= gold.raddr_q[0];
       perm_first_g_q <= gold.first_g_raw[2:0];
       perm_last_g_q <= gold.last_g_raw[2:0];
-      perm_start_g_q <= dut.slide_up ? gold.last_g_raw[2:0] : gold.first_g_raw[2:0];
-      perm_end_g_q <= dut.slide_up ? gold.first_g_raw[2:0] : gold.last_g_raw[2:0];
-      perm_exp_sl_g_q <= dut.slide_up ? gold.last_g_raw[2:0] : gold.first_g_raw[2:0];
+      perm_start_g_q <= perm_sl_up ? gold.last_g_raw[2:0] : gold.first_g_raw[2:0];
+      perm_end_g_q <= perm_sl_up ? gold.first_g_raw[2:0] : gold.last_g_raw[2:0];
+      perm_exp_sl_g_q <= perm_sl_up ? gold.last_g_raw[2:0] : gold.first_g_raw[2:0];
       perm_v0_cap_q <= 1'b0;
       perm_vs2_cap_q <= 1'b0;
       perm_wb_done_q <= !gold.body;
@@ -1035,7 +1033,7 @@ always @(posedge i_clk) begin
     end else if (perm_txn_q) begin
       perm_exp_we_q <= 1'b0;
       if (!perm_empty_q) begin
-        if (perm_slide_q && dut.state == 6'd22) begin
+        if (perm_slide && dut.state == 6'd22) begin
           if (dut.sl_rd_v_q[0] && dut.sl_cap_v0_q) begin
             perm_v0_cap_q  <= 1'b1;
             perm_snap_v0_q <= dut_rdata[3];
@@ -1051,9 +1049,9 @@ always @(posedge i_clk) begin
             perm_exp_wdata_q <= perm_sl_wb_wdata_c;
             if (perm_exp_sl_g_q == perm_end_g_q) perm_wb_done_q <= 1'b1;
             else
-              perm_exp_sl_g_q <= perm_sl_up_q ? (perm_exp_sl_g_q - 3'd1) : (perm_exp_sl_g_q + 3'd1);
+              perm_exp_sl_g_q <= perm_sl_up ? (perm_exp_sl_g_q - 3'd1) : (perm_exp_sl_g_q + 3'd1);
           end
-        end else if (perm_gather_q && perm_ga_sc_q && dut.state == 6'd23 && !dut.ga_done_q) begin
+        end else if (perm_gather && perm_ga_sc && dut.state == 6'd23 && !dut.ga_done_q) begin
           if (dut.ga_sc_phase_q == 2'd1) begin
             perm_v0_cap_q  <= 1'b1;
             perm_snap_v0_q <= dut_rdata[3];
@@ -1070,7 +1068,7 @@ always @(posedge i_clk) begin
             if (perm_exp_sl_g_q == perm_last_g_q) perm_wb_done_q <= 1'b1;
             else perm_exp_sl_g_q <= perm_exp_sl_g_q + 3'd1;
           end
-        end else if (perm_gather_q && !perm_ga_sc_q && dut.state == 6'd23 && !dut.ga_done_q) begin
+        end else if (perm_gather && !perm_ga_sc && dut.state == 6'd23 && !dut.ga_done_q) begin
           if (dut.ga_r1_v_q && dut.ga_cap_q) begin
             perm_v0_cap_q   <= 1'b1;
             perm_snap_v0_q  <= dut_rdata[3];
@@ -1097,7 +1095,7 @@ always @(posedge i_clk) begin
             perm_exp_wdata_q <= perm_ga_wb_wdata_c;
             if (perm_ga_wb_last_c) perm_wb_done_q <= 1'b1;
           end
-        end else if (perm_compress_q && dut.state == 6'd26) begin
+        end else if (perm_compress && dut.state == 6'd26) begin
           if (dut.cp_r1_v_q && dut.cp_cap_q) begin
             perm_v0_cap_q   <= 1'b1;
             perm_snap_vs1_q <= dut_rdata[1];
@@ -1426,7 +1424,7 @@ always_comb begin
       5'd4: g_perm_rem = 16'd1;
       default: g_perm_rem = 16'd0;
     endcase
-  end else if (!perm_compress_q) begin
+  end else if (!perm_compress) begin
     case (gold.state)
       5'd2: g_perm_rem = (g_perm_rem_e * 16'd14) + 16'd3;
       5'd3: g_perm_rem = (g_perm_rem_e * 16'd14) + 16'd2;
@@ -1469,21 +1467,21 @@ always_comb begin
   if (!perm_empty_q) begin
     if (dut.state == 6'd0) begin
       d_perm_rem = dut.we_q ? 16'd1 : 16'd0;
-    end else if (perm_slide_q) begin
-      rem_iss_c = 16'(perm_sl_up_q ? (dut.sl_g_q - perm_end_g_q) : (perm_end_g_q - dut.sl_g_q)) +
+    end else if (perm_slide) begin
+      rem_iss_c = 16'(perm_sl_up ? (dut.sl_g_q - perm_end_g_q) : (perm_end_g_q - dut.sl_g_q)) +
           16'd1;
       if (dut.sl_iss_q) d_perm_rem = rem_iss_c + 16'd4;
       else if (dut.sl_rd_v_q[0]) d_perm_rem = 16'd4;
       else if (dut.sl_rd_v_q[1]) d_perm_rem = 16'd3;
       else if (dut.sl_s1_v_q) d_perm_rem = 16'd2;
       else d_perm_rem = 16'd1;
-    end else if (perm_gather_q && perm_ga_sc_q) begin
+    end else if (perm_gather && perm_ga_sc) begin
       if (dut.ga_done_q) d_perm_rem = 16'd1;
       else if (dut.ga_sc_phase_q == 2'd0) d_perm_rem = 16'(perm_last_g_q - perm_first_g_q) + 16'd5;
       else if (dut.ga_sc_phase_q == 2'd1) d_perm_rem = 16'(perm_last_g_q - perm_first_g_q) + 16'd4;
       else if (dut.ga_sc_phase_q == 2'd2) d_perm_rem = 16'(perm_last_g_q - perm_first_g_q) + 16'd3;
       else d_perm_rem = 16'(perm_last_g_q - perm_exp_sl_g_q) + 16'd2;
-    end else if (perm_gather_q) begin
+    end else if (perm_gather) begin
       rem_iss_c = (perm_vl_q - 16'd1) - 16'(dut.perm_idx_q) + 16'd1;
       if (perm_ga_single_q) begin
         if (dut.ga_iss_q) d_perm_rem = rem_iss_c + 16'd4;
@@ -1798,6 +1796,10 @@ always_comb begin
                     gold.raddr_q[1] == gold.vs1 && gold.raddr_q[0] == gold.vs2);
           end
           if (perm_pre_launch) begin
+            assert (gold.insn_q == perm_insn_q);
+            assert (dut.gather_ei16 == perm_ei16 && dut.gather_scalar == perm_ga_sc);
+            assert (dut.slide_up == perm_sl_up && dut.slide_down == (perm_slide && !perm_sl_up));
+            assert (dut.slide1 == perm_sl_1);
             assert ((dut.slide_op || dut.gather_op || dut.compress) &&
                     gold.compress == dut.compress &&
                     (gold.permute == (dut.slide_op || dut.gather_op)));
@@ -2451,7 +2453,7 @@ always_comb begin
       assert (perm_vlmax_q != '0 && 16'(perm_vlmax_q) <= (16'(VLEN) >> perm_sew_q));
       assert (perm_vl_q <= 16'(perm_vlmax_q) && perm_vl_q <= 16'(VLEN));
       assert (perm_empty_q == (perm_vstart_q >= perm_vl_q));
-      assert ($onehot({perm_slide_q, perm_gather_q, perm_compress_q}));
+      assert ($onehot({perm_slide, perm_gather, perm_compress}));
       assert (gold.insn_q == perm_insn_q && dut.insn_q == perm_insn_q);
       assert (gold.sew_q == perm_sew_q && dut.sew_q == perm_sew_q);
       assert (gold.lmul_q == perm_lmul_q && dut.lmul_q == perm_lmul_q);
@@ -2463,13 +2465,14 @@ always_comb begin
       assert (gold.vd == perm_vd_q && dut.vd == perm_vd_q);
       assert (gold.vs1 == perm_vs1_q && dut.vs1 == perm_vs1_q);
       assert (gold.vs2 == perm_vs2_q && dut.vs2 == perm_vs2_q);
-      assert (gold.compress == perm_compress_q && dut.compress == perm_compress_q);
-      assert (gold.permute == (perm_slide_q || perm_gather_q));
-      assert (dut.slide_op == perm_slide_q && dut.gather_op == perm_gather_q);
-      assert (dut.slide_up == perm_sl_up_q && dut.slide1 == perm_sl_1_q);
-      assert (dut.gather_scalar == perm_ga_sc_q);
+      assert (gold.compress == perm_compress && dut.compress == perm_compress);
+      assert (gold.permute == (perm_slide || perm_gather));
+      assert (dut.slide_op == perm_slide && dut.gather_op == perm_gather);
+      assert (dut.slide_up == perm_sl_up && dut.slide1 == perm_sl_1);
+      assert (dut.slide_down == (perm_slide && !perm_sl_up));
+      assert (dut.gather_scalar == perm_ga_sc && dut.gather_ei16 == perm_ei16);
       assert (perm_ga_single_q == ((perm_lmul_q == 3'd0) || perm_lmul_q[2]));
-      assert (perm_ga_bw_q == (dut.gather_ei16 ? 2'd1 : perm_sew_q));
+      assert (perm_ga_bw == (dut.gather_ei16 ? 2'd1 : perm_sew_q));
       assert (g_perm_rem >= 16'd1 && d_perm_rem < g_perm_rem);
 
       // Complete registered executor boundary writeback verification on EVERY
@@ -2494,12 +2497,12 @@ always_comb begin
         assert (perm_first_g_q == 3'((perm_vstart_q << perm_sew_q) >> IntByteBits));
         assert (perm_last_g_q == 3'(((perm_vl_q - 16'd1) << perm_sew_q) >> IntByteBits));
         assert (perm_first_g_q <= perm_last_g_q);
-        assert (perm_start_g_q == (perm_sl_up_q ? perm_last_g_q : perm_first_g_q));
-        assert (perm_end_g_q == (perm_sl_up_q ? perm_first_g_q : perm_last_g_q));
+        assert (perm_start_g_q == (perm_sl_up ? perm_last_g_q : perm_first_g_q));
+        assert (perm_end_g_q == (perm_sl_up ? perm_first_g_q : perm_last_g_q));
         assert (16'(perm_last_g_q - perm_first_g_q) < (perm_vl_q - perm_vstart_q));
 
         // Gold element-by-element state invariants.
-        if (perm_compress_q)
+        if (perm_compress)
           assert (ist inside {5'd2, 5'd3, 5'd4, 5'd5, 5'd6, 5'd7, 5'd8, 5'd9,
                               5'd14, 5'd19, 5'd20, 5'd21});
           else
@@ -2516,12 +2519,12 @@ always_comb begin
         if (ist inside {5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14, 5'd19}) assert (!gold.sat_q);
         if (ist != 5'd20) assert (!gold.we_q);
 
-        if (perm_slide_q) begin
+        if (perm_slide) begin
           // Full-VLEN beat-parallel 2-stage barrel-shifted slide invariants.
           assert (dut.state inside {6'd0, 6'd22});
           assert (perm_wb_done_q == (dut.state == 6'd0 || dut.sl_done_q));
           assert (perm_exp_sl_g_q >= perm_first_g_q && perm_exp_sl_g_q <= perm_last_g_q);
-          assert (dut.sl_up_q == perm_sl_up_q && dut.sl_1_q == perm_sl_1_q &&
+          assert (dut.sl_up_q == perm_sl_up && dut.sl_1_q == perm_sl_1 &&
                   dut.sl_off_oob_q == perm_sl_oob_c && dut.sl_byte_zero_q == perm_sl_bzero_c &&
                   dut.sl_first_g_q == perm_first_g_q && dut.sl_last_g_q == perm_last_g_q &&
                   dut.sl_reg_off_q == perm_sl_roff_c && dut.sl_byte_off_q == perm_sl_boff_c &&
@@ -2552,7 +2555,7 @@ always_comb begin
             if (dut.sl_iss_q) begin
               assert (dut.sl_g_q >= perm_first_g_q && dut.sl_g_q <= perm_last_g_q);
               assert (dut.raddr_q[1:0] == ref_perm_sl_pair(
-                  perm_vs2_q, dut.sl_g_q, perm_sl_up_q, perm_sl_roff_c, perm_sl_bzero_c
+                  perm_vs2_q, dut.sl_g_q, perm_sl_up, perm_sl_roff_c, perm_sl_bzero_c
               ));
             end
             if (dut.sl_rd_v_q[0]) begin
@@ -2561,7 +2564,7 @@ always_comb begin
               if (dut.sl_iss_q)
                 assert (dut.sl_r1_g_q != perm_end_g_q &&
                         dut.sl_r1_g_q ==
-                        (perm_sl_up_q ? (dut.sl_g_q + 3'd1) : (dut.sl_g_q - 3'd1)));
+                        (perm_sl_up ? (dut.sl_g_q + 3'd1) : (dut.sl_g_q - 3'd1)));
                 else assert (dut.sl_r1_g_q == perm_end_g_q);
             end
             if (dut.sl_rd_v_q[1]) begin
@@ -2570,7 +2573,7 @@ always_comb begin
               if (dut.sl_rd_v_q[0])
                 assert (dut.sl_ex_g_q != perm_end_g_q &&
                         dut.sl_ex_g_q ==
-                        (perm_sl_up_q ? (dut.sl_r1_g_q + 3'd1) : (dut.sl_r1_g_q - 3'd1)));
+                        (perm_sl_up ? (dut.sl_r1_g_q + 3'd1) : (dut.sl_r1_g_q - 3'd1)));
                 else assert (!dut.sl_iss_q && dut.sl_ex_g_q == perm_end_g_q);
             end
             if (dut.sl_s1_v_q) begin
@@ -2580,7 +2583,7 @@ always_comb begin
               if (dut.sl_rd_v_q[1])
                 assert (dut.sl_s1_g_q != perm_end_g_q &&
                         dut.sl_s1_g_q ==
-                        (perm_sl_up_q ? (dut.sl_ex_g_q + 3'd1) : (dut.sl_ex_g_q - 3'd1)));
+                        (perm_sl_up ? (dut.sl_ex_g_q + 3'd1) : (dut.sl_ex_g_q - 3'd1)));
                 else assert (!dut.sl_iss_q && !dut.sl_rd_v_q[0] && dut.sl_s1_g_q == perm_end_g_q);
               assert (dut.sl_s1_q == ref_perm_sl_coarse(
                   perm_sl_hi_q, perm_sl_lo_q, perm_sl_rshift_c
@@ -2593,7 +2596,7 @@ always_comb begin
             assert (!dut.we_q && !perm_exp_we_q && !dut.sl_done_q &&
                     perm_exp_sl_g_q == perm_end_g_q);
           end
-        end else if (perm_gather_q && perm_ga_sc_q) begin
+        end else if (perm_gather && perm_ga_sc) begin
           // Full-VLEN beat-parallel scalar gather (vrgather.vx/.vi).
           assert (dut.state inside {6'd0, 6'd23});
           assert (perm_wb_done_q == (dut.state == 6'd0 || dut.ga_done_q));
@@ -2631,13 +2634,13 @@ always_comb begin
             assert (!dut.we_q && !perm_exp_we_q && !dut.ga_done_q &&
                     perm_exp_sl_g_q == perm_last_g_q);
           end
-        end else if (perm_gather_q) begin
+        end else if (perm_gather) begin
           // Pipelined 1-element/cycle vector gather (vrgather.vv/.ei16.vv).
           assert (dut.state inside {6'd0, 6'd23});
           assert (perm_wb_done_q == (dut.state == 6'd0 || dut.ga_done_q));
           if (dut.state == 6'd23) begin
             assert (!dut.ga_sc_q && dut.ga_single_q == perm_ga_single_q &&
-                    dut.ga_bw_q == perm_ga_bw_q);
+                    dut.ga_bw_q == perm_ga_bw);
             if (perm_ga_single_q) assert (!dut.ga_g4_v_q && !dut.ga_g5_v_q);
             assert (dut.ga_iss_q || dut.ga_r1_v_q || dut.ga_ex_v_q || dut.ga_g3_v_q ||
                     dut.ga_g4_v_q || dut.ga_g5_v_q || dut.ga_done_q);
@@ -2660,7 +2663,7 @@ always_comb begin
             if (dut.ga_iss_q) begin
               assert (16'(dut.perm_idx_q) >= perm_vstart_q && 16'(dut.perm_idx_q) < perm_vl_q);
               assert (dut.raddr_q[1] ==
-                      perm_vs1_q + 5'((16'(dut.perm_idx_q) << perm_ga_bw_q) >> IntByteBits));
+                      perm_vs1_q + 5'((16'(dut.perm_idx_q) << perm_ga_bw) >> IntByteBits));
             end
             if (dut.ga_r1_v_q) begin
               assert (int_age_q == 2'd2);
