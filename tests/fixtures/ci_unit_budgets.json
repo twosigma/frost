@@ -3123,6 +3123,21 @@
       "sum_unit_disabled_memory_peak_bytes": {
         "vec_fp_refill_identity": 546250752
       }
+    },
+    {
+      "base_commit": "67d8b375c09a1f1bba39457b587c38a20aa7eed5",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean simulation with FROST_RANDOM_START_SEED=1 and four build jobs. Wall seconds include compilation and all test cases. The container memory peak includes file cache. Hosted scheduling uses separate measurements.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_ordered_sum.py": "b94c624d52b80b39d9823940fab1cfc39e7d68f40e268a2fdd6841af5559e281",
+        "tests/test_run_cocotb.py": "f9c4a3c6952def05e29c3db9b56730d3ae7b8ac9a9ab978975aa3bddb4568245"
+      },
+      "measured_seconds": {
+        "vec_ordered_sum": 17.2146
+      },
+      "container_memory_peak_bytes": {
+        "vec_ordered_sum": 391819264
+      }
     }
   ],
   "hosted_measurements": [
