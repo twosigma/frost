@@ -49,7 +49,7 @@ measurements dropped `dot_su8_n64` (`349` vs `309`) and `dot_u8_n64` (`350` vs
 512 (`168` vs `169`), and `dot_i32_n64` (`290` vs `365`) and
 `dot_i32_vwmacc_n64` (`290` vs `349`) at VLEN 512 moved into the losing set once
 cold scalar penalties were removed (`96` total: `36`, `31` and `29` at VLEN 128,
-256 and 512). `memset_256` beats scalar at all three widths once warmed with the
+256 and 512). In that comparison, warmed `memset_256` beat scalar at all three widths with the
 vector memory pipeline (`128` vs `115` at VLEN 256 and `128` vs `113` at VLEN
 512 on main; pipelined sector production with streaming store gather removes
 `memset_256` at VLEN 128 as well).
@@ -82,7 +82,13 @@ pairs: `dot_i16_wrap_n64` at VLEN 128; `dot_i32_n64`, `dot_i32_vwmul_n64`,
 `dot_f32_fma_n64`, `sum_i32_n64`, `max_i32_n64` and `gemv_f32_8x64` at
 VLEN 256; and `dot_i32_n64`, `dot_i32_vwmul_n64`, `dot_i32_vwmacc_n64`,
 `dot_f64_fma_n64`, `sum_i32_n64`, `max_i32_n64` and `stride2_i32_n64` at
-VLEN 512. The list now has 34 entries (`17/11/6` by VLEN). Sector runs
+VLEN 512. That left 34 entries (`17/11/6` by VLEN). Widening `sum_v` and
+`max_v` to dual 32-word e32/m8 strips, `stride_v` to e32/m8 (disjoint
+register groups at VLEN 128), and `mac_i16_v` to a single e16/m8 strip,
+together with an aligned 256-byte prefix in `set_v` and store-before-load
+first-byte hit handling in `strchr_v`, recovers `sum_i32_n64`,
+`max_i32_n64`, and `stride2_i32_n64` at VLEN 128 and `stride2_i32_n64`
+at VLEN 256. The list now has 30 entries (`14/10/6` by VLEN). Sector runs
 recover
 `strlen_255`, `strcpy_255`, `strchr_miss_255` and `strchr_last_255` at every
 VLEN. The earlier pipeline also dropped `memset_256` at VLEN 128 beyond the
@@ -131,9 +137,9 @@ softmax and layer normalization, popcount, AES, GHASH, GCM and SHA-256. They
 link the shared implementations from `vec_string`, `vec_dot_int`,
 `vec_dot_fp` and `vec_crypto`. The explicit m8 copy uses the shared LMUL-8
 64-bit-element `memcpy_m8_rvv` with an aligned 64-bit scalar tail (and an
-LMUL-8 byte-element loop fallback). Scalar first-byte callbacks and callable
-bulk entries are shared with main's string library. String correctness runs
-separately in `vec_string_sweep` against those same source files.
+LMUL-8 byte-element loop fallback). Benchmark callbacks can handle
+the first byte locally and then call the shared bulk entries.
+`vec_string_sweep` separately checks the shared string routines.
 
 Scalar C uses `-O2` with automatic vectorization and forced loop unrolling
 disabled. Inputs and accumulators are ordinary objects. Both sides use fused
@@ -165,6 +171,26 @@ cycles divided by scalar cycles, rounded to three decimals; the gate compares
 integer counts. Setup and call costs are included, and equality fails a strict
 comparison.
 
+The stride-two copy uses e32/m8 for all 64 elements: a single strip at
+VLEN 256 and 512, and two strips with disjoint register groups at VLEN
+128. The wrapping 16-bit dot product (`dot_i16_wrap_n64`) uses a single
+e16/m8 strip across all 64 elements (`vmul.vv` followed by `vredsum.vs`
+and zero-extension to 16 bits).
+
+The 64-element integer sum and signed maximum each load two 32-word
+halves into disjoint e32/m8 groups. A single configuration covers both
+halves at every supported VLEN. The second reduction takes the first
+result as its seed. The sum wraps modulo 2^32 and the maximum uses the
+first input as the initial seed.
+
+For the aligned 256-byte fill, the callback writes an unrolled 256-byte
+doubleword prefix before vector admission (matching the medium-size
+prefix in `memcmp_rvv_bulk`) and tail-calls `memset_rvv` for any
+remaining bytes or shorter lengths. The shorter memory probes use the
+shared `memset_rvv` loop. The search callback starts the first-byte hit
+store before the input load, returns directly on a hit, and checks for
+NUL before the bulk search on other inputs.
+
 The DDR linker keeps the string fast paths in `.text.vstr_early`.
 Additional kernels, callbacks and constants occupy
 `.text.vperf_extra` and `.text.vdot_acc2`. The added workload driver runs
@@ -172,7 +198,12 @@ after the admitted rows. Existing i16 and half-FMA entries can call appended
 bodies before it. Their changed instruction traces can affect later cache
 and predictor state even when every string instruction retains its address.
 Both row kinds use the same compiled measurement function. Linker assertions
-leave at least 64 KiB of stack. For controlled layout comparisons use
+leave at least 64 KiB of stack. The sum, maximum, stride, wrapping
+16-bit dot and fill callbacks occupy `.vperf_short` at the end of
+`.text.vdot_acc2`. Use
+`python3 sw/apps/vec_perf_bench/check_layout.py reference.elf candidate.elf`
+to verify callback placement, retained entry slots and unrelated code.
+For comparisons that also freeze the whole string section use
 `python3 sw/apps/vec_perf_bench/check_layout.py --main-layout reference.elf candidate.elf`.
 It requires every original symbol's address and size, and the original
 string, scalar callback and measurement instructions, to remain unchanged.

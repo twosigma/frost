@@ -17,6 +17,8 @@
 
 from collections import Counter
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+import functools
 import json
 import os
 from pathlib import Path
@@ -31,7 +33,7 @@ from typing import Any
 import pytest
 import yaml  # type: ignore[import-untyped]
 
-from ci_matrix import expand_matrix, workflow_jobs
+from ci_matrix import expand_matrix, workflow as load_workflow, workflow_jobs
 import ci_sim_models as models
 import ci_sim_plan
 from ci_sim_plan import (
@@ -57,6 +59,7 @@ from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config, wfi
 from vector_string_shards import STRING_CI_NAMES
 
 WORKFLOW = models.ROOT / ".github/workflows/ci.yml"
+FAST_PYTHON_WEIGHT = 55.0
 CONSUMER_JOBS = (
     "test-verilator",
     "test-pa-width",
@@ -206,7 +209,7 @@ def _planned_case_key(case: dict[str, Any]) -> str:
 
 def test_every_full_push_cocotb_execution_is_assigned_once() -> None:
     """Every planned cocotb execution maps to one shared or local configuration."""
-    workflow = yaml.safe_load(WORKFLOW.read_text())
+    workflow = load_workflow(WORKFLOW)
     jobs = workflow["jobs"]
     producers, consumers = plan(True, matrix("rotation", 1, "", 20), event="push")
     shared_keys = {m["key"] for bundle in producers for m in bundle["models"]}
@@ -273,6 +276,104 @@ def test_aperture_sweep_shards_share_one_model_per_capacity() -> None:
     )
 
 
+def _planner_cli_vectors(event: str, vectors_json: str | None) -> str:
+    """Build the JSON vectors argument for the planner CLI test cases."""
+    if vectors_json is None:
+        rows = matrix(
+            "rotation",
+            1,
+            "",
+            20 if event == "push" else 1,
+            crypto=event == "pull_request",
+        )
+        return json.dumps({"include": rows}, separators=(",", ":"))
+    if vectors_json == "slice":
+        return json.dumps(
+            {"include": matrix("rotation", 1, "0")}, separators=(",", ":")
+        )
+    if vectors_json == "complete":
+        return json.dumps({"include": matrix("complete", 1, "")}, separators=(",", ":"))
+    return vectors_json
+
+
+@pytest.fixture(scope="module")
+def _planner_cli_results(
+    request: pytest.FixtureRequest,
+) -> dict[tuple[str, str, str, str | None, bool], subprocess.CompletedProcess[str]]:
+    """Run selected read-only planner CLI invocations concurrently."""
+    selected: list[tuple[str, str, str, str | None, bool]] = []
+    for item in request.session.items:
+        if not isinstance(item, pytest.Function):
+            continue
+        if (
+            item.path != Path(__file__)
+            or item.originalname != "test_planner_cli_outputs_valid_github_step_outputs"
+        ):
+            continue
+        try:
+            params = item.callspec.params
+        except AttributeError:
+            continue
+        vec_raw = params["vectors_json"]
+        key = (
+            str(params["full"]),
+            str(params["toggle"]),
+            str(params["event"]),
+            None if vec_raw is None else str(vec_raw),
+            bool(params["pa_width_sweep"]),
+        )
+        if key not in selected:
+            selected.append(key)
+    if not selected:
+        return {}
+
+    def _run_one(
+        case: tuple[str, str, str, str | None, bool],
+    ) -> tuple[
+        tuple[str, str, str, str | None, bool], subprocess.CompletedProcess[str]
+    ]:
+        full_s, toggle_s, event_s, vec_json, pa_sweep = case
+        vectors = _planner_cli_vectors(event_s, vec_json)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(models.TESTS / "ci_sim_plan.py"),
+                "--image-root",
+                "/ci-planner-test",
+                "--full",
+                full_s,
+                "--toggle",
+                toggle_s,
+                "--event",
+                event_s,
+                "--vectors",
+                vectors,
+                "--pa-width-sweep",
+                str(pa_sweep).lower(),
+            ],
+            cwd=models.ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        return case, proc
+
+    workers = _make_probe_workers(4)
+    results: dict[
+        tuple[str, str, str, str | None, bool], subprocess.CompletedProcess[str]
+    ] = {}
+    if workers > 1 and len(selected) > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(selected))) as pool:
+            for case, proc in pool.map(_run_one, selected):
+                results[case] = proc
+    else:
+        for case in selected:
+            _, proc = _run_one(case)
+            results[case] = proc
+    return results
+
+
 @pytest.mark.parametrize(
     ("full", "toggle", "event", "vectors_json", "expect_matrix", "pa_width_sweep"),
     [
@@ -293,51 +394,14 @@ def test_planner_cli_outputs_valid_github_step_outputs(
     vectors_json: str | None,
     expect_matrix: bool,
     pa_width_sweep: bool,
+    _planner_cli_results: dict[
+        tuple[str, str, str, str | None, bool], subprocess.CompletedProcess[str]
+    ],
 ) -> None:
     """The build-docker planner CLI produces valid outputs under every trigger."""
-    if vectors_json is None:
-        rows = matrix(
-            "rotation",
-            1,
-            "",
-            20 if event == "push" else 1,
-            crypto=event == "pull_request",
-        )
-        vectors = json.dumps({"include": rows}, separators=(",", ":"))
-    elif vectors_json == "slice":
-        vectors = json.dumps(
-            {"include": matrix("rotation", 1, "0")}, separators=(",", ":")
-        )
-    elif vectors_json == "complete":
-        vectors = json.dumps(
-            {"include": matrix("complete", 1, "")}, separators=(",", ":")
-        )
-    else:
-        vectors = vectors_json
+    vectors = _planner_cli_vectors(event, vectors_json)
     assert parse_vectors(vectors) == (json.loads(vectors)["include"] if vectors else [])
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(models.TESTS / "ci_sim_plan.py"),
-            "--image-root",
-            "/ci-planner-test",
-            "--full",
-            full,
-            "--toggle",
-            toggle,
-            "--event",
-            event,
-            "--vectors",
-            vectors,
-            "--pa-width-sweep",
-            str(pa_width_sweep).lower(),
-        ],
-        cwd=models.ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=60,
-    )
+    result = _planner_cli_results[(full, toggle, event, vectors_json, pa_width_sweep)]
     outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
     assert set(outputs) == {
         "pa_width_matrix",
@@ -626,7 +690,7 @@ def test_restore_requires_the_matching_build(
 
 def test_workflow_consumers_do_not_skip_when_shared_build_fails() -> None:
     """When build-sim-models fails, every consumer runs and reaches its Fetch check."""
-    workflow = yaml.safe_load(WORKFLOW.read_text())
+    workflow = load_workflow(WORKFLOW)
     jobs = workflow["jobs"]
     producer = jobs["build-sim-models"]
     assert producer["strategy"]["fail-fast"] is False
@@ -946,7 +1010,7 @@ def _workflow_job_threads(job: dict) -> str:
 
 def test_verilator_random_start_includes_unit_shards() -> None:
     """Every shard needs a power-up seed, even when its startup sweep is off."""
-    env = workflow_environment(yaml.safe_load(WORKFLOW.read_text()))
+    env = workflow_environment(load_workflow(WORKFLOW))
     assert env["FROST_RANDOM_START"] == "1"
     assert env["FROST_RANDOM_START_SEED"] == (
         "${{ steps.reuse.outputs.seed || format('{0}-{1}-{2}-{3}', github.run_id, "
@@ -1136,7 +1200,7 @@ def test_plan_and_job_keys_match_for_every_ci_job(
     compiler: str,
 ) -> None:
     """Every CI job's runtime env produces the exact key planned by ci_sim_plan.py."""
-    workflow = yaml.safe_load(WORKFLOW.read_text())
+    workflow = load_workflow(WORKFLOW)
     jobs = workflow["jobs"]
     store = tmp_path / ".ci-sim-models"
     store.mkdir()
@@ -1329,17 +1393,34 @@ _MAKEFILE_BUILD_KNOB_PROBES: tuple[tuple[str, dict[str, str], dict[str, str]], .
 )
 
 
+@functools.cache
+def _verilator_supports_fico(verilator_path: str) -> bool:
+    """Probe once per Verilator path whether -fico-change-detect is supported."""
+    probe = subprocess.run(
+        [verilator_path, "-E", "-fico-change-detect", "/dev/null"],
+        capture_output=True,
+        timeout=15,
+    )
+    return probe.returncode == 0
+
+
+def _make_probe_workers(limit: int = 4) -> int:
+    """Return bounded worker count for independent read-only Makefile dry-runs."""
+    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return min(limit, int(raw))
+    cpus = os.cpu_count() or 1
+    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
+    if env_cores.isdigit() and int(env_cores) >= 1:
+        cpus = min(cpus, int(env_cores))
+    return max(1, min(limit, cpus))
+
+
 def _verilator_stub_args(tmp_path: Path) -> list[str]:
     """Use the host Verilator if it supports -fico-change-detect, else a stub."""
     verilator = shutil.which("verilator")
-    if verilator is not None:
-        probe = subprocess.run(
-            [verilator, "-E", "-fico-change-detect", "/dev/null"],
-            capture_output=True,
-            timeout=15,
-        )
-        if probe.returncode == 0:
-            return []
+    if verilator is not None and _verilator_supports_fico(verilator):
+        return []
     stub_dir = tmp_path / "verilator_stub"
     stub_dir.mkdir(exist_ok=True)
     stub = stub_dir / "verilator"
@@ -1508,8 +1589,24 @@ def test_makefile_and_model_settings_select_the_same_compiler(
         ({"PATH": with_clang, "FROST_SIM_CXX": renamed}, (), renamed, True),
         ({"PATH": with_clang, "FROST_SIM_CXX": impostor}, (), impostor, False),
     )
-    for env, cli_args, compiler, clang in cases:
-        command = _makefile_compile_command(tmp_path, env, top=top, goals=cli_args)
+
+    def _run_case(
+        item: tuple[int, tuple[dict[str, str], tuple[str, ...], str, bool]],
+    ) -> dict[str, Any]:
+        idx, (env, cli_args, _compiler, _clang) = item
+        work = tmp_path / f"case_{idx}"
+        work.mkdir()
+        return _makefile_compile_command(work, env, top=top, goals=cli_args)
+
+    indexed = list(enumerate(cases))
+    workers = _make_probe_workers(4)
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            commands = list(pool.map(_run_case, indexed))
+    else:
+        commands = [_run_case(item) for item in indexed]
+
+    for (env, cli_args, compiler, clang), command in zip(cases, commands, strict=True):
         assert [t for t in command["build"] if t.startswith("CXX=")] == [
             f"CXX={compiler}"
         ], (env, cli_args)
@@ -1563,7 +1660,6 @@ def test_makefile_rejects_an_unusable_compiler(tmp_path: Path) -> None:
     """Invalid names, relative paths, quotes, or failing probes stop before verilation."""
     if shutil.which("cocotb-config") is None:
         pytest.skip("cocotb-config is not on PATH")
-    build = tmp_path / "sim_build"
     # Even an existing relative executable must be rejected because recursive
     # make runs under -C $(SIM_BUILD).
     rel_dir = tmp_path / "bin"
@@ -1592,41 +1688,65 @@ def test_makefile_rejects_an_unusable_compiler(tmp_path: Path) -> None:
         "/",
         "-E",
     )
-    for value in invalid_syntax:
+
+    def _probe_bad(
+        item: tuple[int, str],
+    ) -> tuple[
+        subprocess.CompletedProcess[str],
+        subprocess.CompletedProcess[str],
+        subprocess.CompletedProcess[str],
+    ]:
+        idx, value = item
+        work = tmp_path / f"bad_{idx}"
+        work.mkdir()
+        sub_build = work / "sim_build"
         env = {"FROST_SIM_CXX": value}
-        result = _make_dry_run(tmp_path, env, f"{build}/Vtop.mk", top="cdb_arbiter")
-        assert result.returncode != 0, value
-        assert "must name one compiler executable" in result.stderr, (
+        r_build = _make_dry_run(work, env, f"{sub_build}/Vtop.mk", top="cdb_arbiter")
+        r_clean = _make_dry_run(work, env, "clean")
+        r_both = _make_dry_run(
+            work, env, "clean", f"{sub_build}/Vtop.mk", top="cdb_arbiter"
+        )
+        return r_build, r_clean, r_both
+
+    unusable = (
+        str(tmp_path / "missing-c++"),
+        str(bad_exit),
+        str(extra_tok),
+    )
+    all_bad = list(enumerate((*invalid_syntax, *unusable)))
+    workers = _make_probe_workers(4)
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            bad_results = list(pool.map(_probe_bad, all_bad))
+    else:
+        bad_results = [_probe_bad(item) for item in all_bad]
+
+    for value, (r_build, r_clean, r_both) in zip(
+        invalid_syntax, bad_results[: len(invalid_syntax)], strict=True
+    ):
+        env = {"FROST_SIM_CXX": value}
+        assert r_build.returncode != 0, value
+        assert "must name one compiler executable" in r_build.stderr, (
             value,
-            result.stderr,
+            r_build.stderr,
         )
         # Cleaning needs no compiler.
-        assert _make_dry_run(tmp_path, env, "clean").returncode == 0, value
+        assert r_clean.returncode == 0, value
         # A build goal beside it does.
-        result = _make_dry_run(
-            tmp_path, env, "clean", f"{build}/Vtop.mk", top="cdb_arbiter"
-        )
-        assert "must name one compiler executable" in result.stderr, (
+        assert "must name one compiler executable" in r_both.stderr, (
             value,
-            result.stderr,
+            r_both.stderr,
         )
         with pytest.raises(ValueError, match="one compiler executable"):
             models.settings("cdb_arbiter", env)
 
-    for value in (
-        str(tmp_path / "missing-c++"),
-        str(bad_exit),
-        str(extra_tok),
+    for value, (r_build, r_clean, r_both) in zip(
+        unusable, bad_results[len(invalid_syntax) :], strict=True
     ):
-        env = {"FROST_SIM_CXX": value}
-        result = _make_dry_run(tmp_path, env, f"{build}/Vtop.mk", top="cdb_arbiter")
-        assert result.returncode != 0, value
-        assert "did not preprocess C++" in result.stderr, (value, result.stderr)
-        assert _make_dry_run(tmp_path, env, "clean").returncode == 0, value
-        result = _make_dry_run(
-            tmp_path, env, "clean", f"{build}/Vtop.mk", top="cdb_arbiter"
-        )
-        assert "did not preprocess C++" in result.stderr, (value, result.stderr)
+        assert r_build.returncode != 0, value
+        assert "did not preprocess C++" in r_build.stderr, (value, r_build.stderr)
+        assert r_clean.returncode == 0, value
+        assert "did not preprocess C++" in r_both.stderr, (value, r_both.stderr)
 
 
 def test_config_for_defaults_empty_overrides_without_host_path_probe(
@@ -1760,7 +1880,7 @@ def test_local_build_is_cleaned_when_the_compiler_changes(
 
 def test_workflow_compiler_reaches_every_simulation_build() -> None:
     """One workflow setting chooses the compiler of every tests/Makefile model in CI."""
-    workflow = yaml.safe_load(WORKFLOW.read_text())
+    workflow = load_workflow(WORKFLOW)
     assert workflow["env"]["FROST_SIM_CXX"] in ("clang++", "g++")
     forwarding = 0
     for name, job in workflow["jobs"].items():
@@ -1971,10 +2091,34 @@ def test_makefile_build_variables_cover_every_verilator_build_knob(
     )
     if shutil.which("cocotb-config") is None:
         pytest.skip("cocotb-config is not on PATH")
+    unique_envs: list[tuple[tuple[str, str], ...]] = []
+    seen_envs: set[tuple[tuple[str, str], ...]] = set()
+    for _name, base_env, toggled_env in _MAKEFILE_BUILD_KNOB_PROBES:
+        for candidate in (base_env, toggled_env):
+            key = tuple(sorted(candidate.items()))
+            if key not in seen_envs:
+                seen_envs.add(key)
+                unique_envs.append(key)
+
+    def _run_knob_env(
+        item: tuple[int, tuple[tuple[str, str], ...]],
+    ) -> tuple[tuple[tuple[str, str], ...], dict[str, Any]]:
+        idx, key = item
+        work = tmp_path / f"knob_{idx}"
+        work.mkdir()
+        return key, _makefile_compile_command(work, dict(key))
+
+    workers = _make_probe_workers(4)
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            cmds_by_env = dict(pool.map(_run_knob_env, enumerate(unique_envs)))
+    else:
+        cmds_by_env = dict(map(_run_knob_env, enumerate(unique_envs)))
+
     available_cpus = _available_cpu_count()
     for name, base_env, toggled_env in _MAKEFILE_BUILD_KNOB_PROBES:
-        base_cmd = _makefile_compile_command(tmp_path, base_env)
-        toggled_cmd = _makefile_compile_command(tmp_path, toggled_env)
+        base_cmd = cmds_by_env[tuple(sorted(base_env.items()))]
+        toggled_cmd = cmds_by_env[tuple(sorted(toggled_env.items()))]
         if name == "FROST_VERILATOR_THREADS" and available_cpus == 1:
             assert "--threads" not in toggled_cmd["verilator"]
             assert toggled_cmd == base_cmd
@@ -2576,7 +2720,7 @@ def test_bundle_cache_key_isolates_per_model_threads_without_global_env(
 
 def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
     """Builder jobs restore and save per-model slots via static actions/cache composites."""
-    workflow = yaml.safe_load(WORKFLOW.read_text())
+    workflow = load_workflow(WORKFLOW)
     sweep = yaml.safe_load(
         (models.ROOT / ".github/workflows/multi-config-sweep.yml").read_text()
     )
@@ -2744,8 +2888,8 @@ def test_bundle_cache_key_isolates_config_profiles(tmp_path: Path) -> None:
 def test_secondary_and_sweep_workflows_forward_compiler_env() -> None:
     """No secondary or sweep job overrides FROST_SIM_CXX; raw docker runs forward it."""
     sweep_path = models.ROOT / ".github/workflows/multi-config-sweep.yml"
-    ci_workflow = yaml.safe_load(WORKFLOW.read_text())
-    sweep_workflow = yaml.safe_load(sweep_path.read_text())
+    ci_workflow = load_workflow(WORKFLOW)
+    sweep_workflow = load_workflow(sweep_path)
     for label, wf in (
         ("ci.yml", ci_workflow),
         ("multi-config-sweep.yml", sweep_workflow),

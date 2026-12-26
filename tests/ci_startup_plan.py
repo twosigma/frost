@@ -176,6 +176,9 @@ def _program_count(name: str, stored: dict[str, object]) -> int:
         runner.restore_environment()
 
 
+_PLAN_JOB_CACHE: dict[Any, dict[str, int]] = {}
+
+
 def plan_job(
     row: dict[str, Any],
     environment: dict[str, str],
@@ -185,9 +188,23 @@ def plan_job(
     """Return the samples per build of each program of a job, 0 for none."""
     import ci_sim_plan
     import random_start_sweep as sweep
+    from test_run_cocotb import TEST_REGISTRY
 
     shard = row["shard"]
     names = ci_sim_plan.registry_tests(row)
+    workers = min(int(shard.get("workers", 1)), len(names))
+    if environment.get("FROST_STARTUP_SWEEP") != "1":
+        return dict.fromkeys(names, 0)
+    cache_key = (
+        tuple(names),
+        workers,
+        tuple(sorted(environment.items())),
+        tuple((name, TEST_REGISTRY[name]) for name in names),
+        sweep.STARTUP_BUDGET_SECONDS,
+    )
+    cached = _PLAN_JOB_CACHE.get(cache_key)
+    if cached is not None:
+        return dict(cached)
     for key in list(os.environ):
         if key.startswith(PREFIXES):
             patch.delenv(key)
@@ -196,15 +213,15 @@ def plan_job(
     patch.setattr(sweep, "__file__", str(scratch / "random_start_sweep.py"))
     plan_path = scratch / "startup_sweep/plan.json"
     plan_path.unlink(missing_ok=True)
-    workers = min(int(shard.get("workers", 1)), len(names))
     patch.setenv("FROST_PARALLEL_WORKERS", str(workers))
-    if environment.get("FROST_STARTUP_SWEEP") != "1":
-        return dict.fromkeys(names, 0)
     sweep.plan_startup_sweeps(names, parallel_workers=workers)
     if not plan_path.exists():
-        return dict.fromkeys(names, 0)
-    stored = json.loads(plan_path.read_text())
-    return {name: _program_count(name, stored) for name in names}
+        result = dict.fromkeys(names, 0)
+    else:
+        stored = json.loads(plan_path.read_text())
+        result = {name: _program_count(name, stored) for name in names}
+    _PLAN_JOB_CACHE[cache_key] = result
+    return dict(result)
 
 
 def current_plans(

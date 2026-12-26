@@ -88,6 +88,7 @@
     "axil_register_slice": 18,
     "backing_btb": 26,
     "backing_btb_four_way": 24,
+    "bf16_scalar_boxes": 20,
     "bram_ownership": 134,
     "branch_jump_unit": 14,
     "branch_resolution": 21,
@@ -523,6 +524,8 @@
     "vcu118_phy_mdio": 24,
     "vcu118_sgmii_link": 18,
     "vec_aes_group": 34,
+    "vec_bf16_mac": 60,
+    "vec_bf16_widths": 47,
     "vec_cfg_unit_v128": 10,
     "vec_cfg_unit_v256": 13,
     "vec_cfg_unit_v512": 11,
@@ -2978,6 +2981,27 @@
         "vec_dot_fp_pair": 1613033472
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "ff88a7c79aaeb9aa9e2547e7cf9aae4484971b9b",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean BRAM builds of the three default-on BF16 unit benches (bf16_scalar_boxes, vec_bf16_mac, vec_bf16_widths) in the pinned Verilator 5.054 image with clang++, assertions, random start, one simulation thread and full line, branch, cover-point and toggle coverage. Each peak RSS stays below 0.70 GB (well within the existing measured toplevel reservations for fp_engine_equiv_harness, vec_fp_lane and vec_arith_legality).",
+      "test_source_sha256": {
+        "verif/cocotb_tests/ex_stage/test_fp_engine.py": "267ce2297cf5134f88ad593d4119f9ec4f90af521b1a814356733f37fdd36637",
+        "verif/cocotb_tests/vector/test_bf16_lane.py": "3c6f79429afdb012064e351059522610f5100675833dc1112d1046373ded31cb",
+        "verif/cocotb_tests/vector/test_vec_operand_widths.py": "d4c437f508dedfb3c2f711e190ad36c06882f8155bd0f3f64581551392848fc7"
+      },
+      "measured_seconds": {
+        "bf16_scalar_boxes": 9.05,
+        "vec_bf16_mac": 26.96,
+        "vec_bf16_widths": 21.31
+      },
+      "coverage_peak_rss_bytes": {
+        "bf16_scalar_boxes": 623902720,
+        "vec_bf16_mac": 728550605,
+        "vec_bf16_widths": 724670874
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -3074,7 +3098,7 @@
     "Unit Tests E": 2319,
     "Unit Tests F": 6660,
     "Unit Tests G": 2361,
-    "Unit Tests H": 2353,
+    "Unit Tests H": 2390,
     "Unit Tests I": 2768,
     "Unit Tests J": 4491
   },

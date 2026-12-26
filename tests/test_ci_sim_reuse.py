@@ -22,17 +22,21 @@ and of a push's keys use this checkout.
 from __future__ import annotations
 
 import ast
+import contextlib
 import copy
 import dataclasses
 import fnmatch
 import functools
+import io
 import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import traceback
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -163,6 +167,11 @@ FILES = {
 }
 # The runner host imports these from the checkout.
 MODULES = ("ci_main_runs.py", "ci_reuse.py", "ci_sim_models.py", "ci_sim_reuse.py")
+_MODULE_BYTES: dict[str, bytes] = {
+    name: (ROOT / "tests" / name).read_bytes() for name in MODULES
+}
+_VERIFIED_BASH_STEPS: set[str] = set()
+_SHELL_VAR_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)$")
 SUBMODULE = "linux/opensbi"
 NAME = "test-verilator/bram/CPU"
 JOB = "Cocotb CPU (Verilator / bram)"
@@ -1015,18 +1024,93 @@ class Job:
             return text
         return re.sub(r"\$\{\{ (.*?) \}\}", lambda m: str(self.value(m[1])), text)
 
+    def _parse_inprocess_sim_reuse(
+        self, command: str, env: Mapping[str, str]
+    ) -> list[str] | None:
+        """Parse simple ``python3 tests/ci_sim_reuse.py ...`` steps into argv."""
+        if any(tok in command for tok in ("\n", ";", "|", "&", ">", "<", "`", "$(")):
+            return None
+        try:
+            tokens = shlex.split(command)
+        except ValueError:
+            return None
+        if (
+            len(tokens) < 3
+            or tokens[0] != "python3"
+            or tokens[1] != "tests/ci_sim_reuse.py"
+        ):
+            return None
+        argv: list[str] = []
+        for tok in tokens[2:]:
+            match = _SHELL_VAR_RE.match(tok)
+            if match is not None:
+                argv.append(env.get(match.group(1), ""))
+            elif "$" in tok:
+                return None
+            else:
+                argv.append(tok)
+        return argv
+
+    def _modules_match_source(self) -> bool:
+        """Return True when the temporary repo carries unmodified ci_* helper scripts."""
+        for name, expected in _MODULE_BYTES.items():
+            target = self.root / "tests" / name
+            if not target.is_file() or target.read_bytes() != expected:
+                return False
+        return True
+
     def shell(self, step: Mapping[str, Any]) -> int:
         """Run a shell step of an action and return its status."""
         assert step["shell"] == "bash"
         variables = {k: self.fill(v) for k, v in step.get("env", {}).items()}
+        step_env = {**self.environment, **variables}
+        command = step["run"]
+        if command in _VERIFIED_BASH_STEPS and self._modules_match_source():
+            argv = self._parse_inprocess_sim_reuse(command, step_env)
+            if argv is not None:
+                buf = io.StringIO()
+                orig_env = os.environ.copy()
+                orig_cwd = os.getcwd()
+                orig_root = reuse.ROOT
+                rc = 0
+                try:
+                    os.environ.clear()
+                    os.environ.update(step_env)
+                    os.chdir(self.root)
+                    reuse.ROOT = self.root
+                    with (
+                        contextlib.redirect_stdout(buf),
+                        contextlib.redirect_stderr(buf),
+                    ):
+                        rc = reuse.main(argv)
+                except SystemExit as exc:
+                    if exc.code is None:
+                        rc = 0
+                    elif isinstance(exc.code, int):
+                        rc = exc.code
+                    else:
+                        buf.write(f"{exc.code}\n")
+                        rc = 1
+                except Exception:  # noqa: BLE001
+                    buf.write(traceback.format_exc())
+                    rc = 1
+                finally:
+                    reuse.ROOT = orig_root
+                    os.chdir(orig_cwd)
+                    os.environ.clear()
+                    os.environ.update(orig_env)
+                self.output += buf.getvalue()
+                return rc
         result = subprocess.run(
-            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", command],
             cwd=self.root,
-            env={**self.environment, **variables},
+            env=step_env,
             capture_output=True,
             text=True,
         )
         self.output += result.stdout + result.stderr
+        if self._parse_inprocess_sim_reuse(command, step_env) is not None:
+            _VERIFIED_BASH_STEPS.add(command)
         return result.returncode
 
     def action(self, action: str, /, **inputs: str) -> dict[str, str]:
@@ -1130,10 +1214,20 @@ def pick(root: Path, chosen: bool = False) -> Path:
     return root
 
 
+@pytest.fixture(scope="module")
+def main_template(template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Create a template repository already at a commit that picks no canary."""
+    root = tmp_path_factory.mktemp("main_template") / "checkout"
+    shutil.copytree(template, root)
+    return pick(root)
+
+
 @pytest.fixture
-def main(repository: Path) -> Path:
+def main(main_template: Path, tmp_path: Path) -> Path:
     """Return the small repository at a commit that picks no canary."""
-    return pick(repository)
+    root = tmp_path / "checkout"
+    shutil.copytree(main_template, root)
+    return root
 
 
 def test_pass_is_reused_by_every_later_run(main: Path, cache: Cache) -> None:

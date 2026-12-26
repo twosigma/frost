@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[bf16_lane_timing_prove]": {
+    "seconds": 9.48,
+    "source": "local-bf16-default-on",
+    "memory_peak_bytes": 350000000
+  }
+}
