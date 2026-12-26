@@ -212,16 +212,6 @@ VERILATOR_MATRIX: dict[str, Any] = {
     "mem_config": ["bram", "ddr"],
     "shard": [
         {
-            "name": "Real Programs (CoreMark)",
-            "submodules": "sw/apps/coremark/coremark",
-            "workers": 2,
-            "coverage": [],
-            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
-            "pytest_filter": "[coremark] or [coremark_profile]",
-            # The BRAM run records a performance model calibration trace.
-            "calibration_test": "coremark",
-        },
-        {
             "name": "Real Programs (AMO and timer torture)",
             "workers": 2,
             "coverage": [],
@@ -550,7 +540,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
                 "not ([rva23_priv_test] or [rva23_vm_test] or [rva23_u_exec] or [rva23_u_state] or [rva23_u_mem] or [rva23_u_edge] or [walk_epoch_cross] or [parcel_publish_16_32] or [rva23_dma_progress] or [operand_retirement] or "
-                "[coremark] or [coremark_profile] or [amo_irq_torture_sim] or "
+                "[coremark] or [coremark_profile] or [coremark_ddr_stack] or "
+                "[coremark_sv39] or [amo_irq_torture_sim] or "
                 "[tick_torture_sim] or [drain_trapframe_test] or "
                 "[restore_window_stress] or [mret_drain_deadlock] or "
                 "[linux_clksrc_faithful] or [trap_s2l_fwd] or [pde_return_hazard] or "
@@ -658,6 +649,25 @@ VERILATOR_MATRIX: dict[str, Any] = {
         },
     ],
     "include": [
+        *(
+            {
+                "mem_config": tier,
+                "shard": {
+                    "name": "Real Programs (CoreMark)",
+                    "submodules": "sw/apps/coremark/coremark",
+                    "workers": 4 if tier == "bram" else 2,
+                    "coverage": [],
+                    "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                    "pytest_filter": "[coremark] or [coremark_profile]" + extra,
+                    # Only the BRAM run of coremark records a calibration trace.
+                    "calibration_test": "coremark",
+                },
+            }
+            for tier, extra in (
+                ("bram", " or [coremark_ddr_stack] or [coremark_sv39]"),
+                ("ddr", ""),
+            )
+        ),
         *(
             {
                 "mem_config": tier,
