@@ -572,12 +572,13 @@ This is safe because:
 
 ## Early carry-less products
 
-With `CL_PRODUCT_WAKEUP=1`, any completing multiply result (`MUL`, `MULH*`,
+With `CL_PRODUCT_WAKEUP=1` and `EARLY_LOAD_WAKEUP=1`, any completing multiply result (`MUL`, `MULH*`,
 `MULW`, `CLMUL`, `CLMULH`, or `CLMULR`) wakes its INT_RS dependents in the
 cycle the CDB arbiter grants it, one cycle before the registered broadcast. A
 dependent ALU operation resident in INT_RS is then eligible to issue one cycle
-sooner (three cycles after a two-stage carry-less multiply, four cycles after a
-three-stage `MULW`, seven cycles after a six-stage `MUL`). Whether it issues
+sooner (three cycles after a two-stage carry-less multiply or `MULW`, four
+after a three-stage `MULW` with `MULW_TWO_STAGE=0`, six after a five-stage
+`MUL`, seven after `MULH*` or `MUL` with `MUL_LOW_EARLY=0`). Whether it issues
 then depends on selection priority and port availability. Every other station
 and the ROB keep the registered broadcast.
 

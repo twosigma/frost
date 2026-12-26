@@ -16,9 +16,9 @@ The X3 has eight L1D read slots and eight L1D request endpoints, so up to
 seven load misses and one store or LR acquisition are in flight to the L2 at
 once, and eight load queue entries. Its L2 coherence home has eight fills
 with three demand seats each. A demand fill uses one seat for its initiating
-request; a prefetch fill starts with all three seats free. The home has two
-writeback slots and a stream prefetcher that reads ahead of the hart's data
-and instruction miss streams.
+request. A prefetch fill starts with all three seats free. The home has four
+writeback slots and a stream prefetcher that reads ahead of the hart's
+data and instruction miss streams.
 
 ## Architecture Overview
 

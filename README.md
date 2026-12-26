@@ -372,26 +372,38 @@ none of the strings.
 - Tomasulo out-of-order execution with two-wide decode, rename, and commit, a
   32-entry reorder buffer, and precise exceptions.
 - Four reservation stations, two integer ALUs, and an integer multiply/divide
-  unit with carry-less multiplication. Full-width multiplies take eight
-  cycles to a dependent use. The radix-4 divider takes up to 35 cycles,
-  or 19 for W forms. A load result can wake dependent integer, memory, and
-  floating-point operations a cycle before the common data bus broadcasts it.
-- Single- and double-precision floating point on three units. A seven-stage
-  pipeline runs add, subtract, multiply, and fused multiply-add and accepts
-  one operation per cycle. It wakes dependents a cycle before the result
-  reaches the final register, so they can read the operand from that register.
-  For normal operands, a unified divider/square-root unit runs radix-16
-  division in 9, 12, and 19 cycles (half, single, and double precision) and
-  radix-4 square root in 11, 18, and 32 cycles, with 5-cycle shortcuts for
-  power-of-2 divisors and exact power-of-4 radicands and 7+-cycle registered
-  zero-remainder exits. An engine handles conversions and miscellaneous
-  operations, with dedicated two-cycle paths for compares, moves, min/max,
-  FCLASS, and sign injection. Integer-to-FP conversion takes four cycles, or
-  two for zero.
+  unit with carry-less multiplication. With the default multiply pipelines, a
+  dependent instruction can issue through the registered result bus after
+  seven cycles for `MUL`, eight for `MULH*`, or four for `MULW` and carry-less
+  multiply. An eligible integer ALU consumer can issue one cycle sooner for
+  each. Disabling `MUL_LOW_EARLY` adds one cycle for `MUL`. The radix-8
+  divider takes up to 24 cycles, or 14 for W forms. A load result can wake
+  dependent integer, multiply, memory, and floating-point operations a cycle
+  before the common data bus broadcasts it.
+- Half-, single-, and double-precision floating point on four paths. A
+  seven-stage pipeline runs add, subtract, multiply, and fused multiply-add
+  and accepts one operation per cycle. It wakes dependents a cycle before the
+  result reaches the final register, so they can read the operand from that
+  register. A two-stage scalar pipeline accepts one operation per cycle. It
+  handles comparisons, moves, min/max, classification, sign injection and
+  floating-point constants encoded in instructions. It also supplies the scalar
+  FP operand for vector instructions. For normal operands, a unified
+  divider/square-root unit runs
+  radix-16 division in 9, 12, and 19 cycles (half, single, and double
+  precision) and radix-4 square root in 11, 18, and 32 cycles, with 5-cycle
+  shortcuts for power-of-2 divisors and exact power-of-4 radicands and
+  7+-cycle registered zero-remainder exits. The engine handles conversions and
+  rounding. Integer-to-FP conversion takes four cycles, or two for zero.
+  FP-to-integer conversion takes three cycles for zero, NaN, infinity and
+  inputs rejected by the exponent and sign check. Other inputs take five
+  cycles, including overflows detected after rounding. `FCVTMOD.W.D` uses a
+  separate path. Normal FP-to-FP widening takes three cycles, and normal-range
+  narrowing takes four.
 - Branch prediction with a 256-entry BTB, a 1024-entry two-way backing BTB
   whose jump, call and return predictions redirect fetch from predecode, a
-  bimodal and a tagged global direction-history predictor, a tagged
-  path-history indirect target predictor, and a 16-entry return stack. A
+  bimodal and a tagged global direction-history predictor with an alternate
+  selector and a 64-entry two-way loop predictor, a tagged path-history
+  indirect target predictor, and a 16-entry return stack. A
   mispredicted conditional branch or JALR redirects fetch and
   restores the rename tables the cycle after it resolves. A mispredicted JAL
   can recover early once the recovery path is free, without waiting for older
@@ -419,8 +431,9 @@ none of the strings.
   and can use another way if hits keep pinning it. Hits can use any way.
 - X3 has 256 KiB of on-chip BRAM and a 1 GiB cached DDR4 aperture. The default
   dense cocotb DDR model uses the X3 [memory map](sw/README.md#memory-map) with
-  64 MiB of backing storage. Addresses beyond the modeled backing wrap within
-  it. Increase `DDR_MODEL_BYTES` for a larger simulated working set.
+  64 MiB of backing storage. Reads beyond the backing return zero and may warn.
+  A strobed write beyond the backing fails simulation. Increase
+  `DDR_MODEL_BYTES` for a larger dense working set.
 - UART, CLINT-compatible timer, an APLIC interrupt controller that delivers
   interrupts directly or as MSIs to the CPU's IMSIC files, a memory error
   unit, and 10GBASE-R Ethernet.

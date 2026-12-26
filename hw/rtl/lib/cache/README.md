@@ -2310,8 +2310,10 @@ writeback: if the level below accepts slowly, fills that complete and
 reallocate between its acceptances keep a fill pending at every load of the
 register. So a writeback that has lost `WbStarveLimit` (3) loads to fills
 takes the next one, and the writeback slots take turns. A pending writeback
-is loaded within 4 loads of the register, and any given slot within
-`NUM_WB` times 4 (8 with two slots), however slowly the level below accepts.
+is loaded within 4 loads of the register. Any given slot waits at most
+`NUM_WB` times 4 loads, however slowly the level below accepts. That gives
+8 loads for the line cache's default two slots and 16 when configured
+with four. The separate L2 coherence home defaults to four writeback slots.
 
 The miss slots take turns too. The fill pick starts from the slot after the
 last one it loaded, so a fill that can issue is loaded within `NUM_MSHR`

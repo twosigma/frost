@@ -98,15 +98,15 @@ The executor's `i_valid` is an issue pulse already qualified by `o_ready`, as
 checked by its interface assertion. The FSM selects the prepared or normal
 entry state once for that pulse, including admission beside a final broadcast.
 
-`FROST_VEC_SUM_UNIT` defaults to `1`, running FP32 and FP64 sums in their own
-unit (set it to `0` to fall back to exclusive serial sums). With this option a
-finished producer's context reserves only its destination registers, because
-all its sources have been read. A younger FP instruction or a vector load may
-then write those sources while the sum still adds. Integer, group and crypto
-instructions wait until the FP executor is idle, and one that shares the
-register ports with FP work checks the full register masks saved for that work.
-A same-width sum of one register may also take its elements and its seed from a
-prepared producer's rounded beats. The
+With two lanes, the default `FROST_VEC_SUM_UNIT=1` runs FP16, FP32 and FP64
+sums in their own unit. Setting it to `0` selects exclusive serial
+accumulation. A sum releases its source registers once its last operand beat is
+read, so an eligible younger load can write them while it accumulates. Sums with
+an FP32 or FP64 result can overlap younger FP instructions. Same-width FP16
+sums keep exclusive FP context ownership. An eligible same-width FP32 or FP64
+sum of one register can take elements and its seed from a prepared producer's
+rounded beats. Integer, group and crypto operations wait for FP idle, or follow
+the saved register masks when sharing ports. The
 [vector unit notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md) describe this
 option.
 

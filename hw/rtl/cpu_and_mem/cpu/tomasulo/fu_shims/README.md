@@ -19,11 +19,12 @@ the adapter in the cycle its arithmetic unit produces it. The registered CDB
 and consumer issue stage add two cycles: dependent MUL issues are seven cycles
 apart (eight with `MUL_LOW_EARLY=0`), dependent MULH/MULHSU/MULHU issues eight,
 dependent MULW operations four (five with `MULW_TWO_STAGE=0`), and dependent
-carry-less operations four. An INT_RS consumer of a carry-less product can
-issue three cycles after it: the shim marks such a completion (`o_mul_is_cl`)
-and names the next completion's tag a cycle ahead (`o_mul_next_tag`), which the
-wrapper uses for its
-[early product wakeup](../tomasulo_wrapper/README.md#early-carry-less-products).
+carry-less operations four. Early multiply wakeup can let an eligible
+`INT_RS` consumer issue one cycle sooner for any multiply. With the default
+pipelines that is three cycles after `MULW` or a carry-less multiply, six
+after `MUL`, and seven after `MULH*`. The shim supplies the next result's tag
+a cycle early (`o_mul_next_tag`). See
+[early multiply wakeup](../tomasulo_wrapper/README.md#early-carry-less-products).
 With `CL_TWO_STAGE=0` both carry-less distances are one cycle longer.
 The standalone default, `DIRECT_MUL=0`, stores results in a four-entry FIFO,
 which adds at least one cycle and supports downstream back-pressure.
@@ -217,12 +218,11 @@ The engine's latency, from issue to the result cycle, depends on the operation
 and its operands. Moves, sign injection, FCLASS, comparisons and min/max take
 two cycles. Integer-to-FP conversion takes four cycles for a nonzero integer:
 operand capture, magnitude, leading-zero count and normalization, then rounding
-and packing. Zero integer conversions take two cycles. Arithmetic special
-results resolved during decode, including NaN, infinity, zero, invalid
-operations, divide by zero and FP-to-integer special/saturation cases take
-three cycles. Finite FP-to-integer conversions (excluding `FCVTMOD.W.D`) take
-five cycles on a dedicated barrel-shifted path that also handles post-round
-range checks and saturation; `FCVTMOD.W.D` remains on the iterative path.
+and packing. Zero integer conversions take two cycles. Arithmetic special results resolved during decode take three cycles. For
+FP-to-integer conversion, zero, NaN, infinity and inputs rejected by the
+exponent and sign check take three cycles. The five-cycle path handles all
+other inputs, including saturation after rounding. `FCVTMOD.W.D` uses the
+iterative path for nonzero finite inputs.
 Normal FP-to-FP widening (`FCVT.D.S`, `FCVT.S.H`, `FCVT.D.H`) completes in
 three cycles and normal-range narrowing (`FCVT.S.D`, `FCVT.H.S`, `FCVT.H.D`
 with unbiased exponent at or above destination minimum normal) completes in
@@ -237,7 +237,7 @@ use the single-precision iteration counts. For normal operands:
 | FMADD, FMSUB, FNMADD, FNMSUB | 14 to 37 | 14 to 37 |
 | FDIV | 27 to 28 | 41 to 42 |
 | FSQRT | 58 to 59 | 79 to 80 |
-| FP-to-integer conversions (excl. FCVTMOD.W.D) | 5 | 5 |
+| FP-to-integer conversions (excl. FCVTMOD.W.D) | 3 or 5 | 3 or 5 |
 | Integer-to-FP conversions | 2 or 4 | 2 or 4 |
 | FCVT.S.D, FCVT.D.S (by destination, normal range) | 4 | 3 |
 | FCVT.S.H, FCVT.D.H (normal source) | 3 | 3 |

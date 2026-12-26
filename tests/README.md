@@ -5160,14 +5160,14 @@ against a queue model.
 The `vec_fp_overlap_v*` and `vec_fp_overlap_reg_v*` benches exercise two live
 owners, RAW/WAW/WAR stalls,
 masked and widened register groups, mixed return latencies, competing broadcast
-and arithmetic writes, precise flags and reset. With `FROST_VEC_SUM_UNIT=0`,
-FP32/FP64 ordered and unordered sums, including widening forms, wait for
-older FP work to complete and hold younger work until their own write.
-The default and the explicit `vec_fp_overlap_sum_v*` configurations give sums
-their own unit. They require sums and independent FP work to run side by
-side, and hold readers and writers
-of a sum's result until its write. They release its sources and mask once the
-elements are read, forward elements and seeds from a producer in flight, move a
+and arithmetic writes, precise flags and reset. Both the default two-lane
+benches and the explicit `vec_fp_overlap_sum_v*` variants use the dedicated
+sum unit. With `FROST_VEC_SUM_UNIT=0`, FP32 and FP64 sums, including widening
+forms, wait for older FP work and hold younger instructions until the sum
+writes. With the unit enabled, sums must overlap independent FP work.
+Readers and writers of a sum's result wait for its write. The benches with
+the sum unit also check that sums release their sources and mask once the
+elements are read. They forward elements and seeds from a producer in flight, move a
 sum's result across lane returns and broadcast writes, run random conflicting
 mixes, and reset at each clock of a multiply, its sum and a younger addition.
 `vec_fp_vmu_sum_v*` repeat the memory hazards below with that unit, where an FP
