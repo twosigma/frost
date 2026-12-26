@@ -5257,11 +5257,13 @@ reset, kill and pin conditions for `fp_div_unit_opt_equiv` before sharing
 completed divider payloads. Covers use the concrete arithmetic.
 
 The two standalone engine cover tasks issue a sequence of operations
-within 512 frames. They exercise every supported class, normal and
-subnormal roots (on the full engine; the slim engine uses `FCVT_W_D` for the
-shift-cancellation witness), negative zero, modular conversion and cancellation
-followed by a new issue. The engine proofs and all shim tasks retain
-symbolic stimulus.
+within 512 frames. They exercise every supported class, negative zero,
+modular conversion and cancellation followed by a new issue. The full engine
+also covers normal and subnormal square roots. To reach the iterative right
+shift in the slim engine, example 19 converts 1.5 with `FCVTMOD_W_D` and
+rounding toward zero. Both copies cancel the shift and accept `FCLASS_D`
+on the next clock. The engine proofs and all shim tasks retain symbolic
+stimulus.
 
 Before qualifying either primitive twin, run
 `./scripts/frost.py run python3 tests/measure_fp_engine_twin.py` and review
