@@ -3040,6 +3040,20 @@
       "container_memory_peak_bytes": {
         "cpu_top_boundary": 2432413696
       }
+    },
+    {
+      "base_commit": "ac1db3a45f8e71f018dadf4f9590a41717c30e19",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean runs with FROST_RANDOM_START_SEED=1 on a shared host with eight build jobs. Includes simulator compilation and all tests. The container peak includes file cache. Keep hosted scheduling estimates separate.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_bf16_stream.py": "06ff3a32cc3acb7534a051f9f60dafe69c8f3a445def9f22e671b8d61af79aac"
+      },
+      "measured_seconds": {
+        "vec_bf16_stream_v256": 168.69
+      },
+      "container_memory_peak_bytes": {
+        "vec_bf16_stream_v256": 514609152
+      }
     }
   ],
   "hosted_measurements": [
