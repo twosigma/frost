@@ -1471,8 +1471,8 @@ bool Show::act_coremark(std::string *failure)
     }
     /* What this run establishes: the iterations ran and CoreMark's own result
        checks all passed, in this many cycles by CoreMark's own count. The
-       score is the project's published one, measured on hardware over many
-       more iterations, so the run does not compute one. */
+       demo shows no score. The top-level README lists the published scores,
+       measured on hardware over many more iterations. */
     para(with_commas(iterations) + (iterations == 1 ? " iteration" : " iterations") +
              ", every CRC correct (validated by CoreMark)",
          2,
@@ -1486,7 +1486,7 @@ bool Show::act_coremark(std::string *failure)
              2,
              0);
     }
-    para("FROST's published CoreMark score is in its README.", 2, 0);
+    para("FROST's published CoreMark scores are in its README.", 2, 0);
     flush();
     return true;
 }
