@@ -5668,7 +5668,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_bf16_vmu_v256": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fp_vmu",
         hdl_toplevel_module="vec_unit",
-        description="BF16 source reservations, conversion readback and load writeback",
+        description="BF16 source reservations with full conversion and load readback",
         verilator_extra_args=("--assert", "-GVLEN=256", *_BF16_ARGS),
         extra_env=(("FROST_TEST_BF16", "1"),),
         include_in_pytest=False,
@@ -11258,7 +11258,7 @@ for _name, _size in (
 TEST_REGISTRY["vec_bf16_vmu_default_v256"] = replace(
     TEST_REGISTRY["vec_bf16_vmu_v256"],
     verilator_extra_args=("--assert", "-GVLEN=256"),
-    description="BF16 source reservations and concurrent loads with default options",
+    description="Default BF16 source reservations with full conversion and load readback",
 )
 TEST_REGISTRY["vec_bf16_dot_default_v256"] = replace(
     TEST_REGISTRY["vec_dot_fp_all"],

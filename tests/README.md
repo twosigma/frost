@@ -9120,9 +9120,10 @@ Without the sum unit both masks persist until completion. A full-length
 conversion keeps the read reservation live when a load to v23 arrives.
 The bench checks that the held load targets only v23. An early load can
 fetch its data but must wait to write v23. With early loads disabled the
-descriptor itself waits. Scalar reads check the loaded
-word and the first result in each active destination. A slide exposes the
-result from the old v23 in the upper half of v11.
+descriptor itself waits. After each case slides and scalar reads check
+every word of v8 through v11 and v23. Distinct FP32 inputs, nonzero load
+data and seeded tails check both operations and untouched elements,
+including the result from the old v23 in the upper half of v11.
 
 ```sh
 ./scripts/frost.py run python3 -m pytest -q tests/test_bf16.py

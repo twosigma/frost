@@ -796,7 +796,7 @@ if os.getenv("FROST_TEST_BF16"):
 
     @cocotb.test()
     async def narrow_high_source(dut: Any) -> None:
-        """Protect v23 until the older narrowing conversion releases its sources."""
+        """Protect v23 until source release and read back both operations."""
         start_clock_in_reset(dut, 10)
         for whole in (True, False):
             await _check_high_source(dut, whole=whole)
@@ -807,18 +807,21 @@ if os.getenv("FROST_TEST_BF16"):
     async def _check_high_source(dut: Any, *, whole: bool, full: bool = False) -> None:
         bench = VecUnitBench(dut)
         await bench.reset()
-        # Eight distinct FP32 inputs, each exactly representable in BF16.
-        values = [0x3F80 + 0x10 * i for i in range(8)]
-        for reg, value in enumerate(values, 16):
-            await bench.write_vreg_splat(reg, value << 16, sew=32)
-        for reg in range(8, 12):
-            await bench.write_vreg_splat(reg, 0, sew=16)
-        loaded = 0x1357
         fp = dut.u_engine.u_fp_exec
         release = has_sum_unit(fp)
         early = vector_option(dut, "EARLY_LOAD")
         vl = 4 * bench.vlen // 16 if full else 1
         vt = make_vtype(16, lmul_code=2)
+        # Distinct, exactly representable powers of two cover both halves
+        # of each destination register. Seed the inactive tails as well.
+        sources = [0x3F800000 + (index << 23) for index in range(8)]
+        tail = 0xC120
+        for reg, value in enumerate(sources, 16):
+            await bench.write_vreg_splat(reg, value, sew=32)
+        for reg in range(8, 12):
+            await bench.write_vreg_splat(reg, tail, sew=16)
+        load_data = bytes(range(1, 33))
+        load_line = int.from_bytes(load_data, "little")
         bench.set_state(i_head_tag=0, i_rob_empty=0, i_vl=vl, i_vtype=vt)
         await bench.tick(
             i_alloc=1,
@@ -867,7 +870,7 @@ if os.getenv("FROST_TEST_BF16"):
                 pulses.update(
                     i_lc_resp_valid=1,
                     i_lc_resp_id=response.pop(0),
-                    i_lc_resp_data=loaded,
+                    i_lc_resp_data=load_line,
                 )
             if cycle == commit_at:
                 pulses.update(
@@ -944,41 +947,51 @@ if os.getenv("FROST_TEST_BF16"):
         if full:
             assert held_request == early
 
-        # Read the loaded word and the first converted element in each
-        # active destination through the integer result port.
-        got = await bench.run_vtox_expect(enc_vmv_xs(23), sew=16, vl=1, tag=4)
-        assert got == loaded, (whole, full, got)
-        for index in range(4 if full else 1):
-            got = await bench.run_vtox_expect(
-                enc_vmv_xs(8 + index), sew=16, vl=1, tag=4
-            )
-            assert got == values[2 * index], (index, got)
-        if full:
-            # vslidedown.vi v24, v11, 8 exposes the first result from
-            # v23, the element overwritten by the younger load.
-            offset = bench.vlen // 32
-            slide = (
-                (0x0F << 26)
-                | (1 << 25)
-                | (11 << 20)
-                | (offset << 15)
-                | (3 << 12)
-                | (24 << 7)
-                | 0x57
-            )
-            vt = make_vtype(16)
-            bench.set_state(i_head_tag=4, i_rob_empty=0, i_vl=1, i_vtype=vt)
+        vl_bytes = bench.vlen // 8
+        narrowed = b"".join(
+            (value >> 16).to_bytes(2, "little") * (bench.vlen // 32)
+            for value in sources
+        )
+        tail_count = len(narrowed) // 2 - vl
+        dest = narrowed[: 2 * vl] + tail.to_bytes(2, "little") * tail_count
+        loaded_bytes = vl_bytes if whole else 2
+        old_source = sources[-1].to_bytes(4, "little") * (bench.vlen // 32)
+        expected = {
+            reg: dest[index * vl_bytes : (index + 1) * vl_bytes]
+            for index, reg in enumerate(range(8, 12))
+        }
+        expected[23] = load_data[:loaded_bytes] + old_source[loaded_bytes:]
+        for reg, data in expected.items():
+            for word in range(bench.vlen // 64):
+                got = await _read_register_word(bench, reg, word)
+                want = int.from_bytes(data[8 * word : 8 * (word + 1)], "little")
+                assert got == want, (
+                    f"BF16/VMU {whole=} {full=} v{reg} word {word}: "
+                    f"got {got:#018x}, expected {want:#018x}"
+                )
+
+    async def _read_register_word(bench: VecUnitBench, reg: int, word: int) -> int:
+        """Move one 64-bit word to element zero for a scalar readback."""
+        tag = 4
+        if word:
+            scratch = 24
+            vt = make_vtype(64)
+            # vslidedown.vi puts the requested element in v24[0].
+            slide = (0x0F << 26) | (1 << 25) | (reg << 20) | (word << 15)
+            slide |= (3 << 12) | (scratch << 7) | 0x57
+            bench.set_state(i_head_tag=tag, i_rob_empty=0, i_vl=1, i_vtype=vt)
             await bench.tick(
                 i_alloc=1,
-                i_alloc_tag=4,
+                i_alloc_tag=tag,
                 i_alloc_is_varith=1,
-                i_alloc_insn=slide,
                 i_alloc_vtype=vt,
+                i_alloc_insn=slide,
             )
             await bench.tick()
             await bench.tick(
-                i_commit_valid=1, i_commit_tag=4, i_head_tag=5, i_rob_empty=1
+                i_commit_valid=1, i_commit_tag=tag, i_head_tag=tag + 1, i_rob_empty=1
             )
             await bench.wait_idle()
-            got = await bench.run_vtox_expect(enc_vmv_xs(24), sew=16, vl=1, tag=5)
-            assert got == values[7], got
+            reg = scratch
+            tag += 1
+        return await bench.run_vtox_expect(enc_vmv_xs(reg), sew=64, vl=1, tag=tag)
