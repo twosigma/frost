@@ -2922,7 +2922,6 @@ jobs:
               or test_formal[vec_fp_lane_dead_ff_equiv_engine256_
               or test_formal[vec_fp_lane_dead_ff_equiv_engine512_
               or test_formal[vec_fp_lane_dead_ff_equiv_general_prove]
-              or test_formal[vec_fp_lane_dead_ff_equiv_int_
               or test_formal[vec_sha2_
               or test_port4_rejects_capture_grant_theft
               or test_vec_vmu_mutations
@@ -3038,6 +3037,25 @@ jobs:
               or test_formal[coherence_l1d_coh_l1d_stream_store_prove]
               or test_formal[coherence_l1d_coh_l1d_ways_data_bmc]
               or test_formal[coherence_l1d_coh_l1d_wide_cover]
+          - shard: Core and vector serial 8
+            memory_index: 74
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[fp_forward_wake_slot2_program_bmc]
+              or test_formal[vec_fp_lane_dead_ff_equiv_int_
+              or test_formal[vec_fp_lane_dead_ff_equiv_specialized_
+              or test_formal[vec_crypto_bypass_v512_bmc]
+              or test_formal[vec_fp_lane_caller_
+              or test_formal[if_slot2_precompute_if_slot2_precompute_bmc]
+              or test_formal[vec_fixed_mul_div_equiv_w16_bmc]
+              or test_formal[vec_fp_lane_dead_ff_equiv_general_cover]
+              or test_formal[vec_head_mmu_uncached_fault_bmc]
+              or test_formal[vec_sector_
+              or test_formal[vec_unit_prepare_admit_shape_prove]
+              or test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask
+              or test_vec_sector_rejects_response_class_mutation
           - shard: Coherence system serial 5
             memory_index: 54
             workers: 2
@@ -3457,24 +3475,6 @@ jobs:
               or test_formal[rs_payload_twin_bmc_commit_2]
               or test_formal[csr_file_bmc_perf_off]
               or test_formal[vec_unit_prepare_store_walk_cover]
-          - shard: Core and vector serial 8
-            memory_index: 74
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[fp_forward_wake_slot2_program_bmc]
-              or test_formal[vec_fp_lane_dead_ff_equiv_specialized_
-              or test_formal[vec_crypto_bypass_v512_bmc]
-              or test_formal[vec_fp_lane_caller_
-              or test_formal[if_slot2_precompute_if_slot2_precompute_bmc]
-              or test_formal[vec_fixed_mul_div_equiv_w16_bmc]
-              or test_formal[vec_fp_lane_dead_ff_equiv_general_cover]
-              or test_formal[vec_head_mmu_uncached_fault_bmc]
-              or test_formal[vec_sector_
-              or test_formal[vec_unit_prepare_admit_shape_prove]
-              or test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask
-              or test_vec_sector_rejects_response_class_mutation
           - shard: Core and vector serial 3
             memory_index: 69
             workers: 2

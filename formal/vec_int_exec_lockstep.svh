@@ -16,15 +16,18 @@
 
 // verilog_syntax: parse-as-module-body
 
-// Standalone one-frame inductive equivalence proving gold_vec_int_exec vs
-// vec_int_exec (KIND == 5, STREAM_ISSUE == 0) at VLEN = 128, 256, 512.
-// Discharges the u_int_exec executor-boundary abstraction in engine*_prove for
-// non-multiply operations and provides a conditional control/address/progress
-// proof for group multiplies (without comparing final enabled multiply data):
-// - Drives independent i_rdata on gold vs dut before age 2, proving
-//   u_int_exec never samples registered VRF data earlier than two cycles
-//   after instruction acceptance (for both non-reductions and reductions).
-// - For all non-reduction, non-mask-unit, non-permute, non-group-multiply
+// One-frame induction for gold_vec_int_exec and vec_int_exec (KIND == 5,
+// STREAM_ISSUE == 0) at VLEN = 128, 256, 512. The engine check assumes
+// a common completion and write interface. Different schedules below
+// need separate transaction checks.
+// - Drives independent i_rdata before age 2. Later reads share a port
+//   value each cycle. Values may change between the two sampling cycles.
+// - For divides, check the serial and pooled control paths, including
+//   the group range and joint release after either side finishes first.
+//   Divider results, mask, replicated data and nonzero element byte
+//   enables are symbolic. This does not prove arithmetic, selection of
+//   enabled bytes, equality of write streams or eventual completion.
+// - For non-divide, non-reduction, non-mask-unit, non-permute, non-group-multiply
 //   integer operations (and empty reductions), proves exact cycle-by-cycle
 //   equality of all 10 u_int_exec outputs (o_idle, o_stream_ready,
 //   o_final_read, o_finishing, o_sat, o_we every cycle; o_raddr whenever
@@ -36,14 +39,10 @@
 //   late-z forwarding in STREAM_ISSUE=0 (concrete arithmetic and late-z
 //   forwarding data checks live in vec_dot_lane, vec_dot_exec,
 //   vec_fixed_mul_div_equiv, and cocotb).
-// - For nonempty integer reductions (where dut intentionally uses 128/256-bit
-//   wide beats and SEW-aware early exit), proves transactional equivalence at
-//   gold's and dut's respective return times (dut completes <= gold, single
-//   writeback with matching o_waddr/o_wbe/o_wdata, o_sat==0, legal o_raddr,
-//   exact active-element bitmask over [vstart, vl) & v0, idle-output
-//   invariants) AND proves stage-by-stage inductive arithmetic equivalence of
-//   dut.u_red (LANES=2 at VLEN 128; LANES=4 at VLEN 256/512) against an
-//   independent RVV 1.0 reference across all 10 reduction ops and 4 SEWs.
+// - For nonempty reductions check control, active elements, addressing
+//   and writeback with a common symbolic accumulator result on the
+//   respective final returns. vec_int_red_equiv checks the arithmetic
+//   with an immutable register file.
 // - For mask prefix scans (vmsbf/vmsof/vmsif), viota.m, and vid.v (where dut
 //   streams 64-bit beats through concrete, uncut vec_mask_unit in
 //   MS_FEED/MS_WAIT and exits empty bodies in PRE), captures vs2, v0, and old
@@ -71,8 +70,8 @@
 //   index lookup and source addressing, and compress staging buffer), and
 //   checks every cycle's registered executor boundary outputs (exact two-way
 //   o_we, o_waddr, o_wbe, and enabled o_wdata) plus complete coverage at
-//   o_idle. Unmodified identical leaves (u_mul, u_fixed, u_div) share
-//   completed payloads under checked launch input equality.
+//   o_idle. The reference uses executor decode signals, including the
+//   index width for gathers.
 
 localparam int IntLanes = VLEN / 64;
 localparam int IntLaneBits = $clog2(IntLanes);
@@ -1230,9 +1229,9 @@ wire [63:0] int_red_gold =
 (* keep *) wire [63:0] int_div1_dut = eng_lane_other[63:0];
 (* keep *) wire [63:0] int_div2_dut = eng_lane_other[127:64];
 (* keep *) wire [63:0] int_div3_dut = eng_lane_other[191:128];
-// Sound over-approximations for divider pool datapath (hold buffers, mask
-// barrel-shifter, and non-zero byte-enable decoder); arithmetic equivalence
-// is checked in vec_fixed_mul_div_equiv and cocotb div_pool_4x.
+// Abstract pool data replication, mask selection and element enables.
+// The separate arithmetic check does not connect a result to its byte
+// position in a pool write.
 (* keep *) wire [VLEN-1:0] int_div_wbrep_dut = eng_int_wdata_other;
 (* keep *) wire [Bytes-1:0] int_div_gmask_dut = eng_int_wbe_other;
 (* keep *) wire [Bytes-1:0] int_div_wbbe_dut = (|eng_cr_wbe_other) ? eng_cr_wbe_other : Bytes'(1);
@@ -2965,9 +2964,13 @@ always_comb begin
         for (int l = 0; l < IntMulLanes; l++) begin
           assert (dut.mul_lane_valid[l] == ((l == 0) || (l < IntWideMulLanes) || !mul_wide_q));
         end
-        for (int k = 0; k < IntMulActW; k++) begin
+        if (IntMulActW == 32 && !i_rst)
+          c_full_byte_beat : cover (!mul_wide_q && mul_sew_q == 0 && &dut.mul_act_in);
+        // A full byte beat can have 32 elements, which exceeds the
+        // positive range of a signed six-bit count.
+        for (int unsigned k = 0; k < IntMulActW; k++) begin
           e_idx = dut.ex_q.base + 16'(k);
-          exp_act = (6'(k) < ((mul_wide_q ? 6'(IntWideActW) : 6'(IntMulActW)) >> mul_sew_q)) &&
+          exp_act = (k < ((mul_wide_q ? IntWideActW : IntMulActW) >> mul_sew_q)) &&
               (e_idx < mul_vl_q) && (e_idx >= mul_vstart_q) &&
               (mul_insn_q[25] ||
                (dut.ex_q.first ? dut.i_rdata[3][e_idx[IntMaskBits-1:0]] :
@@ -3029,7 +3032,11 @@ always_comb begin
       // ---------------------------------------------------------------------
       assert (!red_dut_wrote_q);
       assert (int_age_q >= 2'd1);
-      assert (!gold.o_idle);
+      // The two schedules sample the same port on different cycles.
+      // Either may take the fast path. A finished side must have
+      // traversed its entire range and wait for its peer.
+      if (gold.o_idle) p_serial_complete : assert (gold.idx_q == div_vl_q);
+      if (dut.o_idle && !div_empty_q) p_pool_complete : assert (dut.div_g_q == div_last_g_q);
       if (!i_rst) assert (!gold.accept && !dut.accept);
       assert (!gold.o_sat && !dut.o_sat);
       assert (!gold.o_stream_ready && !dut.o_stream_ready);
@@ -3067,7 +3074,11 @@ always_comb begin
       assert (gold.vs1 == div_vs1_q && dut.vs1 == div_vs1_q);
       assert (gold.vs2 == div_vs2_q && dut.vs2 == div_vs2_q);
       assert (gold.raddr_q[3] == 5'd0 && dut.raddr_q[3] == 5'd0);
-      assert (!gold.o_idle || !dut.o_idle);
+      p_joint_busy : assert (!gold.o_idle || !dut.o_idle);
+      if (!i_rst && !div_empty_q) begin
+        c_serial_first : cover (gold.o_idle && !dut.o_idle);
+        c_pool_first : cover (dut.o_idle && !gold.o_idle);
+      end
       assert ((g_div_rem != 16'd0) == !gold.o_idle);
       assert ((d_div_rem != 16'd0) == !dut.o_idle);
 

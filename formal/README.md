@@ -5433,16 +5433,28 @@ addresses, valid flags and enabled writes on both sides.
 registered reads. No caller row proves lockstep for the complete
 production configuration or for a four-lane executor at these widths.
 
-Additional checks cover `u_int_exec`
-(`int_exec{128,256,512}_prove`, `STREAM_ISSUE=0`, 600-second allowance,
-`vec_int_exec_lockstep.svh`, keeping `dut.u_mask` (`vec_mask_unit`) and all
-slide/gather/compress datapaths concrete and uncut, checking standalone packed
-`vec_mask_unit` arithmetic across all SEWs and carries in `vec_mask_bit_equiv`
-and concrete `vstart`/reseed sequences in `vec_int_mask_vstart`, and
-discharging the shared `u_red.o_acc` reduction result cut via `vec_int_red_equiv`: retains exact cycle-by-cycle lockstep
-equality on all non-reduction, non-mask-unit, non-permute/compress integer
-operations, repairs the separate 8-bit `mul_act_in` product activity cut,
-captures `vs2`, `v0`, and old `vd` independently from `dut_rdata` at age-2
+The standalone integer tasks (`int_exec{128,256,512}_prove`) use
+`STREAM_ISSUE=0` and allowances of 1,200, 2,700 and 6,300 seconds.
+`vec_int_exec_lockstep.svh` keeps `dut.u_mask` (`vec_mask_unit`) and the
+slide, gather and compress datapaths concrete. `vec_mask_bit_equiv`
+checks packed mask arithmetic across all SEWs and carries.
+`vec_int_mask_vstart` checks concrete `vstart` and reseed sequences.
+The reduction control check shares the final accumulator value.
+
+Exact cycle equality in the standalone integer check excludes nonempty
+reductions, mask-unit operations, permutes, compression, group products
+and division. Group products (including MACs, dots and widening forms)
+check decode, beat bounds, register addressing, active elements, occupancy,
+progress and absence of false forwarding. They do not compare final
+enabled data. The serial divider and four-lane pool sample ports on
+different cycles and may finish in either order. Checks include the
+index and group ranges, lane occupancy, write address and joint release.
+Results, pool mask, replicated data and nonzero element byte enables are
+symbolic. Arithmetic, byte selection, matching writes and eventual
+completion remain separate obligations. The engine assumes a common
+completion and write stream even for these changed schedules.
+
+For mask operations the standalone check captures `vs2`, `v0`, and old `vd` independently from `dut_rdata` at age-2
 `SNAP` and verifies concrete `dut.u_mask` pipeline stages, carry state, exact
 two-way boundary `o_we` (catching both omitted and spurious writes), registered
 `o_waddr`, shifted `o_wbe`, enabled `o_wdata`, beat completion at `o_idle`, and
@@ -5453,10 +5465,11 @@ architectural indices `i` rather than `gold`'s 0-based `i - vstart`), verifies
 beat-parallel `vslide*`, pipelined `vrgather*`, and pipelined `vcompress.vm`
 stage-by-stage with independent age-2 `v0`/`vs1`/`vs2` capture, two-stage
 barrel-shifter and staging-buffer invariants, exact two-way boundary `o_we`,
-`o_waddr`, `o_wbe`, and enabled `o_wdata` against an independent RVV 1.0
-reference, and strict earlier completion, and verifies integer reduction
-transaction control, addressing, byte enables, destination tags, and local
-`vec_red_unit` arithmetic; `vec_int_red_equiv` [`{gold,dut}{128,256,512}_prove` and
+`o_waddr`, `o_wbe`, and enabled `o_wdata` against a per-element reference
+that uses executor decode signals such as the EI16 gather selector, and
+strict earlier completion. It checks integer reduction transaction
+control, addressing, byte enables and destination tags.
+`vec_int_red_equiv` [`{gold,dut}{128,256,512}_prove` and
 `v{128,256,512}_cover`, 600-second allowance, `vec_int_red_equiv_formal.sv`]
 keeps `gold.u_red`, `dut.u_red`, `gold.o_wdata`, and `dut.o_wdata` completely
 concrete and uncut over the same legal integer reduction input domain and a
@@ -5467,15 +5480,16 @@ result through both pipelines, verifies `mask0_q` and `VLEN=512` saved high-half
 `regs_q[0]` integrity under noise injection, proves universal width-widening
 lemmas and associative combination over the identical active elements, and
 relates uncut registered `o_wdata` / `u_red.o_acc` and enabled destination
-bytes directly to that independent RVV 1.0 reference at actual return),
-`u_crypto_exec` (`crypto_exec{128,256,512}_prove`,
+bytes directly to that independent RVV 1.0 reference at actual return.
+
+The other shared engine boundaries are `u_crypto_exec` (`crypto_exec{128,256,512}_prove`,
 600-second allowance, `vec_crypto_exec_lockstep.svh`, discharging `u_aes` /
 `g_aes_hi.u_aes_hi`, `u_ghash` / `g_ghash_hi.u_ghash_hi`, and `u_sha` via
 `vec_aes_group_equiv`, `vec_ghash_karatsuba_equiv`, and
 `vec_sha2_dual32_equiv`), and `gen_lanes[*].u_lane`
-(`vec_int_lane_opt_equiv`). Both standalone executor proofs drive
-independent `i_rdata` before age 2 to prove registered VRF data is never
-sampled early. Because `engine*_prove` leaves the abstracted `u_int_exec`
+(`vec_int_lane_opt_equiv`). The standalone integer and crypto checks
+drive independent read data before age two. The subsequent shared data
+can vary between cycles. Because `engine*_prove` leaves the abstracted `u_int_exec`
 completion schedule symbolic on a shared done strobe, it verifies
 `vec_engine`'s VRF routing, mutual exclusion, and writeback forwarding for any
 common symbolic completion latency. Unreachable compare-mask accumulator `mres_q` takes

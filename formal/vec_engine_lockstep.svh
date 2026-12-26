@@ -35,37 +35,18 @@
 //   This comparison cannot establish equivalence
 //   to older control. At VLEN 256 and 512 the engine assumes equal
 //   executor timing. The caller checks use two lanes at every width.
-// - u_int_exec: discharged at its 10-output executor boundary (STREAM_ISSUE=0)
-//   for non-multiply operations by int_exec{128,256,512}_prove (which keeps
-//   dut.u_mask and all slide/gather/compress datapaths concrete and uncut,
-//   discharges standalone packed vec_mask_unit arithmetic in
-//   vec_mask_bit_equiv_v{128,256,512}_prove and concrete vstart/reseed in
-//   vec_int_mask_vstart, discharges the u_red.o_acc reduction result cut via
-//   vec_int_red_equiv_{gold,dut}{128,256,512}_prove, proves i_rdata is never
-//   sampled before age 2, proves cycle-by-cycle equality of all 10 outputs on
-//   all non-reduction, non-mask-unit, non-permute/compress, non-group-multiply
-//   integer operations, verifies wide reduction transaction control,
-//   addressing, ownership, writeback qualifiers, and local vec_red_unit
-//   arithmetic, verifies 64-bit vec_mask_unit streaming end-to-end against an
-//   independent RVV 1.0 reference with independent SNAP capture and exact
-//   two-way boundary o_we, o_waddr, shifted o_wbe, and enabled o_wdata checks,
-//   and verifies beat-parallel slides, pipelined gathers, and pipelined
-//   vcompress.vm end-to-end against an independent RVV 1.0 reference with
-//   independent age-2 operand capture, stage-by-stage barrel-shifter/staging
-//   checks, exact two-way boundary o_we/o_waddr/o_wbe/o_wdata checks, and
-//   strict earlier completion; note that direct-input vid.v with vstart > 0
-//   intentionally writes architectural index i on dut rather than gold's
-//   0-based i - vstart). For group multiplies/MACs/dots/widening multiplies,
-//   int_exec*_prove verifies decode, beat bounds, VRF addressing, lane
-//   occupancy, zero-hole contiguity, progress, and absence of false late-z
-//   forwarding with STREAM_ISSUE=0, without comparing final enabled multiply
-//   data. Because eng_int_done and the other abstracted u_int_exec boundary
-//   outputs are unconstrained shared symbolic signals in engine*_prove, the
-//   engine routing proof around u_int_exec is conditional on shared symbolic
-//   completion and enabled writes rather than discharging final enabled
-//   multiply data equality. Note: vec_int_exec's SPLIT_ISSUE / STREAM_ISSUE=1
-//   streaming handoff mode is outside this SPLIT_ISSUE=0 engine equivalence
-//   proof (vec_crypto_bypass covers streamed crypto pairs).
+// - u_int_exec: the engine shares completion, write enables, byte masks
+//   and payloads. int_exec{128,256,512}_prove uses STREAM_ISSUE=0.
+//   It checks matching cycles for the unchanged schedules. For reductions,
+//   mask scans, slides, gathers and compress it checks transactions at
+//   their respective latencies. Gather width depends on executor decode.
+//   vec_int_red_equiv separately checks the reduction accumulator.
+//   Group multiplies, MACs and dots check beat bounds, addressing,
+//   occupancy and progress. Serial and pooled division can finish in
+//   either order. That comparison checks control with symbolic divider
+//   results, replicated data, masks and nonzero element enables. Neither
+//   changed arithmetic schedule establishes the common write stream used
+//   here. Streaming handoff is outside this engine configuration.
 // - u_crypto_exec: discharged at its 8-output executor boundary by
 //   crypto_exec{128,256,512}_prove (which discharges u_aes via
 //   vec_aes_group_equiv and u_ghash/u_clmul+delay via
@@ -421,7 +402,7 @@ for (genvar l = 0; l < EngLanes; l++) begin : g_gl
 end
 
 // ---------------------------------------------------------------------------
-// 5. u_int_exec executor-boundary contract (discharged by int_exec*_prove)
+// 5. Inputs and launch conditions for the shared integer executor outputs
 // ---------------------------------------------------------------------------
 always_comb begin
   if (seen) begin

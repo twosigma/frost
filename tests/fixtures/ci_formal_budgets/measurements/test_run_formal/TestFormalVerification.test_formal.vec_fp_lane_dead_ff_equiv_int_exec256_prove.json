@@ -1,14 +1,24 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_int_exec256_prove]": {
-    "seconds": 34.903,
-    "source": "ci-51040281951",
     "memory_peak_bytes": 1941170176,
     "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 31.486,
         "source": "local-fp-area-engine-comp"
+      },
+      {
+        "seconds": 34.903,
+        "source": "ci-51040281951"
+      },
+      {
+        "seconds": 1028.355,
+        "source": "local-vec-int-control",
+        "memory_peak_bytes": 1201491968,
+        "memory_source": "local-vec-int-control"
       }
-    ]
+    ],
+    "seconds": 1028.355,
+    "source": "local-vec-int-control"
   }
 }
