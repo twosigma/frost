@@ -202,6 +202,7 @@ always_comb begin
     end
 
     // 2. Inactive VIQ units remain quiescent.
+    assert (!viq.pair_fp_q && !viq.dot_owned_q);
     assert (viq.is_vmem_q == '0);
     assert (!viq.vmem_desc_valid_q && !viq.vmem_tail_valid_q && !viq.waiting_group_clear_q &&
             viq.arith_may_issue);
