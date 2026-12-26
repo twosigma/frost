@@ -58,11 +58,15 @@ wire cr_grp_eq = gold.read_valid_q[1] && dut.read_valid_q[1];
 // 2. One-frame lockstep and leaf/boundary assertions
 // ---------------------------------------------------------------------------
 wire [1:0] cst = gold.state;
-wire [3:0] g_aes_v = {
-  gold.u_aes.o_valid, gold.u_aes.s2_valid, gold.u_aes.s1_valid, gold.u_aes.s0_valid
+wire [4:0] g_aes_v = {
+  gold.aes_valid_q,
+  gold.u_aes.o_valid,
+  gold.u_aes.s2_valid,
+  gold.u_aes.s1_valid,
+  gold.u_aes.s0_valid
 };
-wire [3:0] d_aes_v = {
-  dut.u_aes.o_valid, dut.u_aes.s2_valid, dut.u_aes.s1_valid, dut.u_aes.s0_valid
+wire [4:0] d_aes_v = {
+  dut.aes_valid_q, dut.u_aes.o_valid, dut.u_aes.s2_valid, dut.u_aes.s1_valid, dut.u_aes.s0_valid
 };
 wire [3:0] g_sha_v = {
   gold.u_sha.o_valid, gold.u_sha.s3_valid, gold.u_sha.s2_valid, gold.u_sha.s1_valid
@@ -94,18 +98,22 @@ always_comb begin
               gold.split_q == 2'd0 && !gold.write_valid_q);
 
     assert (cst <= 2'd2);
-    assert ({gold.state, gold.last_q, gold.read_valid_q, gold.valid_q,
+    assert ({gold.state, gold.last_q, gold.read_valid_q, gold.valid_q, gold.aes_pipe_q,
              gold.split_q, gold.write_valid_q} ==
-            {dut.state, dut.last_q, dut.read_valid_q, dut.valid_q,
+            {dut.state, dut.last_q, dut.read_valid_q, dut.valid_q, dut.aes_pipe_q,
              dut.split_q, dut.write_valid_q});
     assert (g_aes_v == d_aes_v);
+    assert (gold.aes_pipe_q == g_aes_v[2:0]);
     assert (g_sha_v == d_sha_v);
     assert (g_gh_v == d_gh_v);
     assert (g_cl_v == d_cl_v);
     for (int k = 0; k < 4; k++) begin
-      assert ($onehot0({g_aes_v[k], g_sha_v[k], g_gh_v[k], g_cl_v[k]}));
-      assert ((g_aes_v[k] || g_sha_v[k] || g_gh_v[k] || g_cl_v[k]) == gold.valid_q[k+1]);
+      assert ($onehot0({g_aes_v[k+1], g_sha_v[k], g_gh_v[k], g_cl_v[k]}));
+      assert ((g_aes_v[k+1] || g_sha_v[k] || g_gh_v[k] || g_cl_v[k]) == gold.valid_q[k+1]);
     end
+    assert (g_aes_v[0] == (gold.valid_q[0] && !gold.op_q.dest.carry &&
+                           !gold.op_q.sha && !gold.op_q.ghash));
+    if (gold.aes_valid_q) assert (gold.aes_q == dut.aes_q);
 
     // Executor boundary output obligations discharged for engine_prove.
     assert ({gold.o_idle, gold.o_stream_ready, gold.o_final_read, gold.o_we} ==
@@ -152,14 +160,16 @@ always_comb begin
         assert (!(gold.read0_q.dest.carry && gold.read0_q.sha));
         assert (!(gold.read0_q.ghash && gold.read0_q.sha));
         assert (gold.read0_q.aes_op <= vec_pkg::VA_KF2);
-        if (!gold.read0_q.dest.split) begin
-          assert (gold.bypass_q[0] == dut.bypass_q[0]);
-          for (int p = 0; p < 3; p++) begin
-            if (gold.bypass_q[0][p][0]) assert (gold.prev_q == dut.prev_q);
-            if (gold.bypass_q[0][p][1])
-              assert (gold.write_valid_q && gold.o_wdata[CrBypW-1:0] == dut.o_wdata[CrBypW-1:0]);
-            if (gold.bypass_q[0][p][2]) assert (gold.valid_q[4] && gold.active_q[4]);
-          end
+        assert (gold.bypass_q[0] == dut.bypass_q[0]);
+        for (int p = 0; p < 3; p++) begin
+          if (gold.bypass_q[0][p][0]) assert (gold.prev_q == dut.prev_q);
+          if (gold.bypass_q[0][p][1])
+            assert (gold.write_valid_q && gold.o_wdata[CrBypW-1:0] == dut.o_wdata[CrBypW-1:0]);
+          if (gold.bypass_q[0][p][2])
+            assert ((gold.valid_q[4] && gold.active_q[4]) || gold.split_high);
+          if (gold.bypass_q[0][p][3]) assert (gold.av && gold.valid_q[3] && gold.active_q[3]);
+          if (gold.bypass_q[0][p][4])
+            assert (gold.aes_pipe_q[2] && gold.valid_q[2] && gold.active_q[2]);
         end
       end
       if (gold.read_valid_q[1]) begin
@@ -174,14 +184,14 @@ always_comb begin
         assert (!(gold.read1_q.dest.carry && gold.read1_q.sha));
         assert (!(gold.read1_q.ghash && gold.read1_q.sha));
         assert (gold.read1_q.aes_op <= vec_pkg::VA_KF2);
-        if (!gold.read1_q.dest.split) begin
-          assert (gold.bypass_q[1] == dut.bypass_q[1]);
-          for (int p = 0; p < 3; p++) begin
-            if (gold.bypass_q[1][p][0]) assert (gold.older_q == dut.older_q);
-            if (gold.bypass_q[1][p][1]) assert (gold.prev_q == dut.prev_q);
-            if (gold.bypass_q[1][p][2])
-              assert (gold.write_valid_q && gold.o_wdata[CrBypW-1:0] == dut.o_wdata[CrBypW-1:0]);
-          end
+        assert (gold.bypass_q[1] == dut.bypass_q[1]);
+        for (int p = 0; p < 3; p++) begin
+          if (gold.bypass_q[1][p][0]) assert (gold.older_q == dut.older_q);
+          if (gold.bypass_q[1][p][1]) assert (gold.prev_q == dut.prev_q);
+          if (gold.bypass_q[1][p][2])
+            assert (gold.write_valid_q && gold.o_wdata[CrBypW-1:0] == dut.o_wdata[CrBypW-1:0]);
+          if (gold.bypass_q[1][p][3]) assert (gold.aes_valid_q && gold.aes_q == dut.aes_q);
+          if (gold.bypass_q[1][p][4]) assert (gold.av);
         end
       end
       if (gold.first_q) assert (gold.read_valid_q == 2'd0);
@@ -227,8 +237,9 @@ always_comb begin
                 {dut.split_delay_q, dut.split_delay_addr_q});
       end
       if (gold.write_valid_q) begin
-        assert ({gold.write_q.addr, gold.o_wdata, gold.o_wbe} ==
-                {dut.write_q.addr, dut.o_wdata, dut.o_wbe});
+        assert (gold.write_q.split == gold.split_group);
+        assert ({gold.write_q.addr, gold.write_q.split, gold.o_wdata, gold.o_wbe} ==
+                {dut.write_q.addr, dut.write_q.split, dut.o_wdata, dut.o_wbe});
         if (!gold.split_group) assert (gold.write_q.lane == dut.write_q.lane);
       end
     end

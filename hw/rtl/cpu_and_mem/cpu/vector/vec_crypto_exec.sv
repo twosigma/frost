@@ -86,8 +86,9 @@ module vec_crypto_exec #(
   assign read_fire = state == READ && !pause_q;
   assign next_idx = idx_q + (clmul ? 16'd1 : split_group ? 16'd2 : 16'd4);
   assign last_read = read_fire && final_q;
-  assign o_final_read = last_read && !split_group;
-  assign o_stream_ready = VRF_REG_DATA && !split_group && (last_read || state == DRAIN);
+  assign o_final_read = last_read;
+  assign o_stream_ready = VRF_REG_DATA &&
+      (split_group ? (state == DRAIN && split) : (last_read || state == DRAIN));
   assign o_idle = state == IDLE;
   assign accept = i_valid && (o_idle || o_stream_ready);
 
@@ -176,16 +177,24 @@ module vec_crypto_exec #(
   logic [4:0] valid_q;
   // Keep the array elements as vectors. The native Verilog frontend
   // treats an unpacked array of packed structs as a single packed word.
-  dest_t penultimate, retiring, write_q;
+  dest_t aes_s4_tag, aes_s5_tag, penultimate, retiring, write_q;
   logic [$bits(retiring)-1:0] tag_q[5];
+  assign aes_s4_tag = tag_q[1];
+  assign aes_s5_tag = tag_q[2];
   assign penultimate = tag_q[3];
   assign retiring = tag_q[4];
   logic write_valid_q;
   logic [4:0] active_q;
+  logic [2:0] aes_pipe_q;
+  logic aes_valid_q;
+  logic [127:0] ar, aes_q;
+  logic [1:0] split_q;
+  logic [4:0] split_addr_q, split_delay_addr_q;
   logic [255:0] a_q, b_q, d_q;
   logic [127:0] key_q;
   logic [VLEN/8-1:0] mask_q;
-  logic launch, active;
+  logic launch, aes_launch, active;
+  assign split_high = VLEN == 128 && split_q[1];
 
   always_comb begin
     request.dest.addr = raddr_q[2];
@@ -213,48 +222,65 @@ module vec_crypto_exec #(
   assign active = !extract.masked || (extract.first ?
       i_rdata[3][int'(extract.index)] : mask_q[extract.index]);
   assign launch = read_valid_q[ReadStages-1] && (!extract.dest.split || extract.high_half);
+  assign aes_launch = launch && !extract.dest.carry && !extract.sha && !extract.ghash;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       read_valid_q <= '0;
       valid_q <= '0;
+      aes_pipe_q <= '0;
     end else begin
       read_valid_q[0] <= read_fire;
       for (int i = 1; i < ReadStages; i++) read_valid_q[i] <= read_valid_q[i-1];
       valid_q <= {valid_q[3:0], launch};
+      aes_pipe_q <= {aes_pipe_q[1:0], aes_launch};
     end
   end
 
   // The registered VRF returns pre-write data. Compare addresses on the
-  // read edge against the write on that edge and the next two writes,
-  // covering read distances of six through eight for every non-split stream
-  // (e32, wide SHA-512 at VLEN>=256, and carry-less multiply). Younger
-  // entries override older ones so a non-destructive WAW followed by a RAW
-  // forwards the youngest matching producer. Split SHA-512 interlocks until
-  // the VRF is current.
-  logic [2:0][2:0] bypass, bypass_q[ReadStages];
+  // read edge against pending writes and AES stage-3/4 outputs:
+  // - taps 0..2 cover distances 6..8 for non-split streams and 8..10 for
+  //   VLEN=128 split SHA-512 (reusing older_q, prev_q, and o_wdata);
+  // - taps 3..4 cover distances 5 and 4 for AES producers (aes_q and ar).
+  // Younger entries override older ones so a back-to-back AES chain or a
+  // non-destructive WAW followed by a RAW always forwards the youngest match.
+  logic [2:0][4:0] bypass, bypass_q[ReadStages];
   logic [BypW-1:0] prev_q, older_q;
   logic [2:0][BypW-1:0] byp_data;
   logic [2:0][127:0] group_data, low_q;
+  logic [4:0] pen_addr, ret_addr;
+  logic [127:0] aes_key_in;
+  assign pen_addr = penultimate.split ? (penultimate.addr - 5'd1) : penultimate.addr;
+  assign ret_addr = retiring.split ? (retiring.addr - 5'd1) : retiring.addr;
   always_comb begin
     for (int p = 0; p < 3; p++) begin
-      bypass[p][0] = write_valid_q && write_q.addr == raddr_q[p] && write_q.lane == lane;
-      bypass[p][1] = valid_q[4] && active_q[4] && retiring.addr == raddr_q[p] &&
-          retiring.lane == lane;
-      bypass[p][2] = valid_q[3] && active_q[3] && penultimate.addr == raddr_q[p] &&
-          penultimate.lane == lane;
+      bypass[p][0] = write_valid_q && write_q.addr == raddr_q[p] &&
+          (write_q.split || write_q.lane == lane);
+      bypass[p][1] = (valid_q[4] && active_q[4] && ret_addr == raddr_q[p] &&
+          (retiring.split || retiring.lane == lane)) ||
+          (split_high && split_delay_addr_q == raddr_q[p]);
+      bypass[p][2] = (valid_q[3] && active_q[3] && pen_addr == raddr_q[p] &&
+          (penultimate.split || penultimate.lane == lane)) ||
+          (VLEN == 128 && split_q[0] && split_addr_q == raddr_q[p]);
+      bypass[p][3] = valid_q[2] && active_q[2] && aes_pipe_q[2] && !clmul && sew_q == 2'd2 &&
+          aes_s5_tag.addr == raddr_q[p] && aes_s5_tag.lane == lane;
+      bypass[p][4] = valid_q[1] && active_q[1] && aes_pipe_q[1] && !clmul && sew_q == 2'd2 &&
+          aes_s4_tag.addr == raddr_q[p] && aes_s4_tag.lane == lane;
       if (extract.dest.carry) byp_data[p] = BypW'(i_rdata[p][64*extract.dest.lane+:64]);
       else if (extract.dest.wide && VLEN > 128)
         byp_data[p] = BypW'(i_rdata[p] >> (256 * (int'(extract.dest.lane) >> 2)));
       else byp_data[p] = BypW'(i_rdata[p][128*(int'(extract.dest.lane)>>1)+:128]);
-      if (VRF_REG_DATA && !extract.dest.split) begin
-        // Priority oldest -> youngest so WAW-exempted carry/vaeskf1 followed
-        // by RAW always selects the youngest matching producer.
+      if (VRF_REG_DATA) begin
+        // Priority oldest -> youngest so AES chains and WAW-exempted
+        // carry/vaeskf1 followed by RAW select the youngest matching producer.
         if (bypass_q[ReadStages-1][p][0]) byp_data[p] = older_q;
         if (bypass_q[ReadStages-1][p][1]) byp_data[p] = prev_q;
         if (bypass_q[ReadStages-1][p][2]) byp_data[p] = BypW'(o_wdata);
+        if (bypass_q[ReadStages-1][p][3]) byp_data[p] = BypW'(aes_q);
+        if (bypass_q[ReadStages-1][p][4]) byp_data[p] = BypW'(ar);
       end
       group_data[p] = byp_data[p][127:0];
     end
+    aes_key_in = extract.key ? (extract.first ? i_rdata[0][127:0] : key_q) : group_data[0];
   end
 
   always_ff @(posedge i_clk) begin
@@ -289,7 +315,7 @@ module vec_crypto_exec #(
         d_q <= 256'(byp_data[2]);
       end
     end else begin
-      a_q <= {128'b0, extract.key ? (extract.first ? i_rdata[0][127:0] : key_q) : group_data[0]};
+      a_q <= {128'b0, aes_key_in};
       b_q <= 256'(group_data[1]);
       d_q <= 256'(group_data[2]);
     end
@@ -297,17 +323,20 @@ module vec_crypto_exec #(
     for (int i = 1; i <= 4; i++) tag_q[i] <= tag_q[i-1];
   end
   logic av, sv, gv, cv4;
-  logic [127:0] ar, gr;
+  logic [127:0] gr;
   logic [255:0] sr;
   logic [ 63:0] cr;
+  // vec_aes_group carries its own s0 input register, so launch directly from
+  // extraction to obtain av/ar at stage 3 (valid_q[3]) for S=4 bypass and
+  // realign via aes_q/aes_valid_q at stage 4 (valid_q[4]) for S=5 and writes.
   vec_aes_group u_aes (
       .i_clk(i_clk),
       .i_rst(i_rst),
-      .i_valid(valid_q[0] && !op_q.dest.carry && !op_q.sha && !op_q.ghash),
-      .i_op(op_q.aes_op),
-      .i_rnd(op_q.rnd),
-      .i_state(d_q[127:0]),
-      .i_key(a_q[127:0]),
+      .i_valid(aes_launch),
+      .i_op(extract.aes_op),
+      .i_rnd(extract.rnd),
+      .i_state(group_data[2]),
+      .i_key(aes_key_in),
       .o_valid(av),
       .o_result(ar)
   );
@@ -345,27 +374,27 @@ module vec_crypto_exec #(
       .o_carry(cr)
   );
 
-  // All cores share a four-stage latency from the registered launch slice.
-  // The result mux and byte selection end at the write register.
+  // SHA, GHASH and carry complete at stage 4; AES completes at stage 3 (av/ar)
+  // and realigns to stage 4 via aes_valid_q/aes_q for the shared write port.
   logic [127:0] split_data_q, split_delay_q;
   logic [255:0] result;
-  logic [  1:0] split_q;
-  logic [4:0] split_addr_q, split_delay_addr_q;
-  assign result = sv ? sr : gv ? 256'(gr) : av ? 256'(ar) : 256'(cr);
+  assign result = sv ? sr : gv ? 256'(gr) : aes_valid_q ? 256'(aes_q) : 256'(cr);
   assign o_pmu_crypto = valid_q[0] && active_q[0];
-  assign split_high = VLEN == 128 && split_q[1];
   assign o_we = write_valid_q;
   assign o_waddr = write_q.addr;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
+      aes_valid_q <= 1'b0;
       split_q <= '0;
       write_valid_q <= 1'b0;
     end else begin
+      aes_valid_q <= av;
       split_q <= {split_q[0], valid_q[4] && retiring.split};
       write_valid_q <= (valid_q[4] && active_q[4]) || split_high;
     end
   end
   always_ff @(posedge i_clk) begin
+    aes_q <= ar;
     active_q <= {active_q[3:0], active};
     split_data_q <= sr[255:128];
     split_delay_q <= split_data_q;
@@ -373,7 +402,11 @@ module vec_crypto_exec #(
     split_delay_addr_q <= split_addr_q;
     write_q <= retiring;
     if (retiring.split) write_q.addr <= retiring.addr - 5'd1;
-    if (split_high) write_q.addr <= split_delay_addr_q;
+    if (split_high) begin
+      write_q.addr  <= split_delay_addr_q;
+      write_q.split <= 1'b1;
+      write_q.lane  <= '0;
+    end
     for (int k = 0; k < VLEN / 64; k++) begin
       if (VLEN == 128 && split_high) begin
         o_wdata[64*k+:64] <= split_delay_q[64*(k%2)+:64];
@@ -427,8 +460,9 @@ module vec_crypto_exec #(
       check_valid_q   <= {check_valid_q[Drain-2:0], read_fire && !split_group};
       addr_check_q[0] <= raddr_q[2];
       for (int i = 1; i < Drain; i++) addr_check_q[i] <= addr_check_q[i-1];
-      assert ($onehot0({av, gv, sv, cv4}));
-      assert ((av || gv || sv || cv4) == valid_q[4]);
+      assert ($onehot0({aes_valid_q, gv, sv, cv4}));
+      assert ((aes_valid_q || gv || sv || cv4) == valid_q[4]);
+      assert (!av || valid_q[3]);
       assert (!(split_high && valid_q[4]));
       assert (!o_we || !o_idle);
       if (o_we && !split_group) begin

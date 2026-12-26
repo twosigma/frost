@@ -2138,11 +2138,15 @@ group once, including after a restart. Each read carries its destination and
 slice through operand extraction, the arithmetic pipeline and byte-enabled
 writeback. Because `vec_crypto_exec` already registers the launch operands,
 it instantiates `vec_sha2_group` and `vec_ghash_shared` with `REG_INPUT=0`
-(their standalone default `REG_INPUT=1` keeps an extra input stage), so all
-four integrated arithmetic paths take four stages after launch without an
-extra AES delay register. Non-split streams (128-bit groups, 256-bit SHA-512
-at VLEN 256 and 512, and 64-bit carry-less multiply) bypass writeback results
-across read distances of six through eight with youngest-wins priority so
+(their standalone default `REG_INPUT=1` keeps an extra input stage) and
+launches `vec_aes_group` directly from operand extraction into its own
+input register stage. AES results are therefore available at stage three
+for four-cycle dependent bypass and realigned through `aes_q` at stage four
+for five-cycle bypass and the shared write port. Non-split streams (128-bit
+groups, 256-bit SHA-512 at VLEN 256 and 512, and 64-bit carry-less multiply)
+bypass results across read distances of six through eight (four through eight
+for AES producers) with youngest-wins priority, and split SHA-512 at VLEN 128
+streams during drain with bypass across distances eight through ten, so
 adjacent instructions can share the [crypto pipeline](vector/README.md#crypto-groups)
 when the issue queue checks their layout and dependencies. SHA-512 at VLEN 128
 captures both source halves before writing either destination register.
@@ -2352,9 +2356,10 @@ Integer multiply, MAC, packed dot and reduction instructions can share
 [`vec_int_exec`'s pipeline](vector/README.md#integer-multiply-and-reduction)
 in issue order. Each MAC reserves its inputs until replacement or
 completion. Other streams release their inputs on the last VRF read.
-Crypto moves a streamable instruction's destination ownership into an
-eight-cycle `tail_wr` slot on its last VRF read and clears its active source
-and write masks on that edge; split SHA-512 and non-streaming crypto keep their
+Crypto moves a streamable instruction's destination ownership into a
+`tail_wr` slot on its last VRF read (`tail_wr_q[2..9]` for non-split streams
+and `tail_wr_q[0..9]` for VLEN 128 split SHA-512) and clears its active source
+and write masks on that edge; non-streaming crypto instructions keep their
 full reservation until idle. All destinations stay reserved through
 the last write. Other integer operations reserve all named registers
 for the duration of execution. Independent `vec_fp_exec` instructions

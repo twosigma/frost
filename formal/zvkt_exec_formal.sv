@@ -107,8 +107,8 @@ module zvkt_exec_formal #(
 VLEN/64
 )-1:0] lane = gen_copy[0].gen_crypto.dut.extract.key ? '0 :
         gen_copy[0].gen_crypto.dut.extract.dest.lane;
-    wire [2:0][2:0] bypass0 = gen_copy[0].gen_crypto.dut.bypass_q[R];
-    wire [2:0][2:0] bypass1 = gen_copy[1].gen_crypto.dut.bypass_q[R];
+    wire [2:0][4:0] bypass0 = gen_copy[0].gen_crypto.dut.bypass_q[R];
+    wire [2:0][4:0] bypass1 = gen_copy[1].gen_crypto.dut.bypass_q[R];
     assign crypto_operand_different = gen_copy[0].gen_crypto.dut.read_valid_q[R] &&
         gen_copy[0].gen_crypto.dut.extract.first && gen_copy[0].gen_crypto.dut.active &&
         !(|bypass0[0]) && !(|bypass1[0]) &&
@@ -133,13 +133,20 @@ VLEN/64
         lmul == running_lmul && sew == running_sew && insn[6:0] == running_insn[6:0] &&
         insn[24:20] == running_insn[11:7];
     wire replacement = replacement_base && (
-        (insn[6:0] == riscv_pkg::OPC_OP_VE && (sew == 2'd2 || (VLEN > 128 && sew == 2'd3))) ||
+        (insn[6:0] == riscv_pkg::OPC_OP_VE && (sew == 2'd2 || sew == 2'd3)) ||
         (insn[6:0] == riscv_pkg::OPC_OP_V && sew == 2'd3));
-    // Slot 2 forwards the current write (distance 6) to the active first vector VS2
-    // across e32, wide SHA-512 (VLEN>=256) and carry-less multiply streams.
+    // Slot 2 forwards o_wdata (distance 6 non-split, distance 8 VLEN=128 split);
+    // slot 4 forwards u_aes.o_result (ar, distance 4 AES).
     wire bypassed_vs2 = !rst && replacement_q[2] && we[0] &&
         gen_copy[0].gen_crypto.dut.extract.first && gen_copy[0].gen_crypto.dut.active &&
         !gen_copy[0].gen_crypto.dut.extract.key && !gen_copy[0].gen_crypto.dut.extract.dest.split &&
+        gen_copy[0].gen_crypto.dut.bypass_q[1][0][2];
+    wire bypassed_aes_s4 = !rst && replacement_q[2] &&
+        gen_copy[0].gen_crypto.dut.extract.first && gen_copy[0].gen_crypto.dut.active &&
+        !gen_copy[0].gen_crypto.dut.extract.key && !gen_copy[0].gen_crypto.dut.extract.dest.split &&
+        gen_copy[0].gen_crypto.dut.bypass_q[1][0][4];
+    wire bypassed_split = !rst && replacement_q[2] && we[0] &&
+        gen_copy[0].gen_crypto.dut.extract.first && gen_copy[0].gen_crypto.dut.extract.dest.split &&
         gen_copy[0].gen_crypto.dut.bypass_q[1][0][2];
 
     always_ff @(posedge i_clk) begin
@@ -160,6 +167,12 @@ VLEN/64
             !gen_copy[0].gen_crypto.dut.extract.dest.carry &&
             !gen_copy[0].gen_crypto.dut.extract.dest.wide
         ));
+        stream_bypass_aes_s4 :
+        cover (crypto_launch && $past(
+            bypassed_aes_s4 &&
+            !gen_copy[0].gen_crypto.dut.extract.dest.carry &&
+            !gen_copy[0].gen_crypto.dut.extract.dest.wide
+        ));
         stream_bypass_carry :
         cover (crypto_launch && $past(
             bypassed_vs2 && gen_copy[0].gen_crypto.dut.extract.dest.carry
@@ -169,6 +182,9 @@ VLEN/64
           cover (crypto_launch && $past(
               bypassed_vs2 && gen_copy[0].gen_crypto.dut.extract.dest.wide
           ));
+        end else begin
+          stream_bypass_split :
+          cover (gen_copy[0].gen_crypto.dut.read_valid_q[1] && bypassed_split);
         end
       end
     end
@@ -441,10 +457,10 @@ VLEN/64
                   !gen_copy[0].gen_crypto.dut.u_ghash.c_valid_q[2]) ==
                 gen_copy[0].gen_crypto.dut.u_ghash.g_valid_q[2]);
         assert ($onehot0({gen_copy[0].gen_crypto.dut.sv, gen_copy[0].gen_crypto.dut.gv,
-                           gen_copy[0].gen_crypto.dut.av,
+                           gen_copy[0].gen_crypto.dut.aes_valid_q,
                   gen_copy[0].gen_crypto.dut.cv4}));
         assert ((gen_copy[0].gen_crypto.dut.sv || gen_copy[0].gen_crypto.dut.gv ||
-                 gen_copy[0].gen_crypto.dut.av ||
+                 gen_copy[0].gen_crypto.dut.aes_valid_q ||
                   gen_copy[0].gen_crypto.dut.cv4) == gen_copy[0].gen_crypto.dut.valid_q[4]);
         assert (!(gen_copy[1].gen_crypto.dut.valid_q[0] &&
                   gen_copy[1].gen_crypto.dut.op_q.ghash &&
@@ -470,12 +486,14 @@ VLEN/64
                   !gen_copy[1].gen_crypto.dut.u_ghash.c_valid_q[2]) ==
                 gen_copy[1].gen_crypto.dut.u_ghash.g_valid_q[2]);
         assert ($onehot0({gen_copy[1].gen_crypto.dut.sv, gen_copy[1].gen_crypto.dut.gv,
-                           gen_copy[1].gen_crypto.dut.av,
+                           gen_copy[1].gen_crypto.dut.aes_valid_q,
                   gen_copy[1].gen_crypto.dut.cv4}));
         assert ((gen_copy[1].gen_crypto.dut.sv || gen_copy[1].gen_crypto.dut.gv ||
-                 gen_copy[1].gen_crypto.dut.av ||
+                 gen_copy[1].gen_crypto.dut.aes_valid_q ||
                   gen_copy[1].gen_crypto.dut.cv4) == gen_copy[1].gen_crypto.dut.valid_q[4]);
         assert (gen_copy[0].gen_crypto.dut.av == gen_copy[1].gen_crypto.dut.av);
+        assert (gen_copy[0].gen_crypto.dut.aes_valid_q == gen_copy[1].gen_crypto.dut.aes_valid_q);
+        assert (gen_copy[0].gen_crypto.dut.aes_pipe_q == gen_copy[1].gen_crypto.dut.aes_pipe_q);
         assert (gen_copy[0].gen_crypto.dut.sv == gen_copy[1].gen_crypto.dut.sv);
         assert (gen_copy[0].gen_crypto.dut.gv == gen_copy[1].gen_crypto.dut.gv);
         assert (gen_copy[0].gen_crypto.dut.cv4 == gen_copy[1].gen_crypto.dut.cv4);
@@ -546,10 +564,10 @@ VLEN/64
     // shorter than that, so relate the units to the slots at ages 0 to 3 too.
     for (genvar c = 0; c < 2; c++) begin : gen_slot_owner
       wire [3:0] aes = {
+        gen_copy[c].gen_crypto.dut.av,
         gen_copy[c].gen_crypto.dut.u_aes.s2_valid,
         gen_copy[c].gen_crypto.dut.u_aes.s1_valid,
-        gen_copy[c].gen_crypto.dut.u_aes.s0_valid,
-        gen_copy[c].gen_crypto.dut.u_aes.i_valid
+        gen_copy[c].gen_crypto.dut.u_aes.s0_valid
       };
       wire [3:0] sha = {
         gen_copy[c].gen_crypto.dut.u_sha.s3_valid,
@@ -568,6 +586,7 @@ VLEN/64
           for (int age = 0; age < 4; age++)
             assert ($onehot0({aes[age], sha[age], ghash[age], carry[age]}));
           assert ((aes | sha | ghash | carry) == gen_copy[c].gen_crypto.dut.valid_q[3:0]);
+          assert (gen_copy[c].gen_crypto.dut.aes_pipe_q == aes[2:0]);
         end
       end
     end
