@@ -547,6 +547,25 @@ def test_one_variant_and_fail_fast(rig: SimpleNamespace) -> None:
     assert rig.events[-1] == "bram-o3-performance"
 
 
+def _reporting_lines(text: str) -> list[str]:
+    return [line for line in text.splitlines() if line.startswith("CoreMark/MHz 1.0")]
+
+
+def _check_overview(root: str, guide: str) -> None:
+    """Match the collapsed disclosure to the full list without using the renderer."""
+    start = "<details><summary>Full reporting lines</summary>\n\n"
+    end = "\n\n</details>\n\nCoreMark is a registered trademark"
+    assert root.count(start) == 1
+    block, stop, _ = root.split(start)[1].partition(end)
+    assert stop
+    reports = _reporting_lines(root)
+    assert len(reports) == 10
+    assert block.endswith("\n\n```text\n" + "\n".join(reports) + "\n```")
+    assert reports == [
+        line for line in _reporting_lines(guide) if "MMU off" not in line
+    ]
+
+
 def test_published_coremark_measurements() -> None:
     """Require identical comparisons, reporting lines, details and sorted tables."""
     record = cm.Record.read(REPO_ROOT / cm.BASELINE)
@@ -557,7 +576,8 @@ def test_published_coremark_measurements() -> None:
         assert path.read_text() == expected
     best = max(
         scores[variant, "performance"]
-        for variant in ("bram-pgo", "ddr-pgo", "sv39-pgo")
+        for variant in cm.VARIANTS
+        if not variant.startswith("ddr-")
     )
     root = (REPO_ROOT / "README.md").read_text()
     intro = root.split("\n## ", 1)[0]
@@ -572,8 +592,10 @@ def test_published_coremark_measurements() -> None:
         f"{best:.2f}",
     ]
     guide = (REPO_ROOT / cm.BASELINE.with_name("README.md")).read_text()
+    _check_overview(root, guide)
+    assert guide.count("<!-- /coremark-details -->") == 1
     for summary, doc, heading, count in (
-        (True, root, "## CoreMark", 10),
+        (True, root, "## CoreMark®", 10),
         (False, guide, "## Benchmark results", 13),
     ):
         assert doc.count(heading + "\n") == 1
@@ -585,11 +607,15 @@ def test_published_coremark_measurements() -> None:
         rows = [line.strip("|").split(" | ") for line in lines[2:]]
         values = [float(row[0 if summary else 2]) for row in rows]
         assert values == sorted(values, reverse=True)
+        reports = _reporting_lines(section)
+        assert len(reports) == count
+        for line, score in zip(reports, values, strict=True):
+            assert line.startswith(f"CoreMark/MHz 1.0 : {score:.2f} / GCC ")
         for variant in cm.VARIANTS:
             place, mode = variant.split("-", 1)
             if summary and place == "ddr":
                 continue
-            label = f"{cm.ENVIRONMENTS[place]} | {cm.MODES[mode]}"
+            label = f"{cm.ENVIRONMENTS[place].table} | {cm.MODES[mode].table}"
             perf = scores[variant, "performance"]
             valid = scores[variant, "validation"]
             expected = (
@@ -894,12 +920,113 @@ def test_record_matches_guide_description(fault: str) -> None:
         coremark_docs.documents(run, REPO_ROOT)
 
 
-def test_publish_updates_all_views(tmp_path: Path) -> None:
-    """Exercise the publication command with a different clock, flags and ordering."""
+@pytest.mark.parametrize(
+    ("leader", "rival", "rival_iterations"),
+    [
+        *((v, None, 0) for v in cm.VARIANTS if not v.startswith("ddr-")),
+        pytest.param("bram-tuned", "linux-pgo", 24008, id="exact-tie"),
+        pytest.param("linux-pgo", "bram-tuned", 24002, id="rounded-tie"),
+    ],
+)
+def test_publish_overview_leader(
+    leader: str, rival: str | None, rival_iterations: int
+) -> None:
+    """Check the first row and its description even when two scores print alike."""
+    run = _reference()
+    counts = {leader: 24008, rival: rival_iterations}
+    # Reverse input order so an exact tie needs the variant name to break it.
+    run.measurements = [
+        replace(
+            row,
+            iterations=counts[row.variant],
+            coremark_per_mhz=counts[row.variant] / row.seconds / run.cpu_mhz,
+        )
+        if row.dataset == "performance" and row.variant in counts
+        else row
+        for row in reversed(run.measurements)
+    ]
+    docs = coremark_docs.documents(run, REPO_ROOT)
+    root = docs[REPO_ROOT / "README.md"]
+    guide = docs[REPO_ROOT / cm.BASELINE.with_name("README.md")]
+    intro = " ".join(root.split("\n## ", 1)[0].split())
+    place, mode = leader.split("-", 1)
+    where = {
+        "bram": "on bare metal with on-chip memory",
+        "sv39": "on bare metal with DDR and the MMU on",
+        "linux": "on Debian with cached DDR",
+    }[place]
+    how = {
+        "pgo": "tuned flags and a CoreMark branch profile",
+        "tuned": "tuned flags and no profile",
+        "o3": "plain `-O3` with the C extension disabled for CoreMark",
+        "o3-rvc": "plain `-O3` with the C extension enabled for CoreMark",
+    }[mode]
+    assert f"reaches 12.00 CoreMark/MHz {where}. That build uses {how}." in intro
+    label = f"{cm.ENVIRONMENTS[place].table} | {cm.MODES[mode].table}"
+    assert (
+        root.split("| ---: | --- | --- |\n")[1].splitlines()[0]
+        == f"| 12.00 | {label} |"
+    )
+    assert (
+        guide.split("| --- | --- | ---: | ---: |\n")[1].splitlines()[0]
+        == f"| {label} | 12.00 | 10.00 |"
+    )
+    _check_overview(root, guide)
+
+
+def _copy_guides(tmp_path: Path) -> list[Path]:
     paths = [Path("README.md"), cm.BASELINE.with_name("README.md")]
     for path in paths:
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO_ROOT / path, tmp_path / path)
+    return paths
+
+
+@pytest.mark.parametrize(
+    ("field", "old", "new"),
+    [
+        ("variant", "linux-o3", "linux-unknown"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -I"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -T"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK\n-DOTHER"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK\r"),
+        ("flags", "-march=rv64imafd_zicsr", ""),
+        ("flags", "-O3", "-O3 -march=rv64imafdc_zicsr"),
+        ("flags", "_zicsr", "_zicsr_v"),
+        ("flags", "_zicsr", "_v1p0_zicsr"),
+        ("flags", "_zicsr", "_bv_zicsr"),
+        ("flags", "_zicsr", "_zve64d"),
+        ("flags", "_zicsr", "_zicsr_zvl128b"),
+        ("flags", "-O3", ""),
+        ("flags", "-O3", "-O3 -O2"),
+        ("flags", "-O3", "-O3 -Os"),
+        ("flags", "-static", ""),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -march=rv64imafd_zicsr"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -O0"),
+    ],
+)
+def test_publish_rejects_bad_record(
+    tmp_path: Path, field: str, old: str, new: str
+) -> None:
+    """Corrupt both data sets alike so the pair check cannot mask the defect."""
+    paths = _copy_guides(tmp_path)
+    source = _reference().write(tmp_path / "bad.json", success=True)
+    data = json.loads(source.read_text())
+    for row in data["measurements"]:
+        if row["variant"] == "linux-o3":
+            assert old in row[field]
+            row[field] = row[field].replace(old, new)
+    source.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        coremark_docs.publish(source, tmp_path)
+    assert not (tmp_path / cm.BASELINE).exists()
+    for path in paths:
+        assert (tmp_path / path).read_bytes() == (REPO_ROOT / path).read_bytes()
+
+
+def test_publish_updates_all_views(tmp_path: Path) -> None:
+    """Exercise the publication command with a different clock, flags and ordering."""
+    paths = _copy_guides(tmp_path)
     run = _reference()
     equal = coremark_docs.documents(run, tmp_path)[tmp_path / "README.md"]
     assert "10.00 CoreMark/MHz" in equal and "10.00 to 10.00" not in equal
@@ -907,8 +1034,9 @@ def test_publish_updates_all_views(tmp_path: Path) -> None:
     run.measurements = [
         replace(
             m,
+            flags=m.flags.replace("-O3", "-O2 -O3"),
             extra_flags=m.extra_flags
-            + " -DCOREMARK_SV39 -I. -T link.ld -DUART_PRINTF_ENABLE_FLOAT=1",
+            + " -DCOREMARK_SV39 -I. -I include -T link.ld -DUART_PRINTF_ENABLE_FLOAT=1",
         )
         if m.variant.startswith("sv39-")
         else replace(m, seconds=20, coremark_per_mhz=5)
@@ -922,21 +1050,91 @@ def test_publish_updates_all_views(tmp_path: Path) -> None:
     coremark_docs.publish(source, tmp_path)
     assert cm.Record.read(tmp_path / cm.BASELINE) == run
     root, guide = ((tmp_path / path).read_text() for path in paths)
-    assert "5.00 to 10.00 CoreMark/MHz" in root and "up to 12.00" in root
-    assert "closest comparison is 5.00" in root and "and 10.00 if it does not" in root
+    assert "5.00 to 10.00 CoreMark/MHz" in root and "reaches 10.00" in root
+    assert "| Bare metal, DDR | Tuned flags and a CoreMark profile | 12.00 |" in guide
+    assert "reaches 12.00" not in root
+    assert "scored 5.00 with the C extension enabled" in root
+    assert "and 10.00 with it disabled" in root
+    assert "cached DDR4 (5.0:1)" in root
+    assert "Bare-metal DDR and Debian scores depend on that ratio." in root
+    assert "The X3 iteration counts vary." in guide
+    assert "Check the count for each data set in the record." in guide
+    assert "CPU clock divider" not in guide
+    assert "Export `FROST_CPU_CLK_HZ` with that CPU clock in Hz." in " ".join(
+        guide.split()
+    )
+    _check_overview(root, guide)
     assert run.table(summary=True) in root and run.table() in guide
     assert "5.0 times the core clock" in guide
-    reports = [
-        line for line in guide.splitlines() if line.startswith("CoreMark/MHz 1.0")
-    ]
+    reports = _reporting_lines(guide)
     assert len(reports) == 13 and sum("-DCOREMARK_SV39" in s for s in reports) == 3
     assert all(
-        "-I." not in s and "link.ld" not in s and "-DUART_" not in s for s in reports
+        "-I" not in s
+        and "include" not in s
+        and "link.ld" not in s
+        and "-DUART_" not in s
+        for s in reports
     )
     assert reports[-1].endswith("5.0:1 memory, 1:1 cache")
     assert guide.count("100,000.00 | 2,000,000,000 | 10.000 |") == 2
+    assert coremark_docs.documents(run, tmp_path) == {
+        tmp_path / paths[0]: root,
+        tmp_path / paths[1]: guide,
+    }
     partial = _reference().write(source, success=False)
     with pytest.raises(ValueError):
         coremark_docs.publish(partial, tmp_path)
     assert cm.Record.read(tmp_path / cm.BASELINE) == run
     assert [root, guide] == [(tmp_path / path).read_text() for path in paths]
+
+
+@pytest.mark.parametrize("divider", [1, 2, 3])
+def test_publish_reference_settings(divider: int) -> None:
+    """Follow the CPU divider and an explicit iteration count in a replacement record."""
+    run = _reference()
+    hz = hw.board_clock_freq("x3", {})[0] // divider
+    run.cpu_mhz = hz / 1e6
+    run.measurements = [
+        replace(
+            row,
+            iterations=31000,
+            ticks=20 * hz if row.ticks is not None else None,
+            seconds=20,
+            coremark_per_mhz=31000 / 20 / run.cpu_mhz,
+        )
+        for row in run.measurements
+    ]
+    docs = coremark_docs.documents(run, REPO_ROOT)
+    guide = docs[REPO_ROOT / cm.BASELINE.with_name("README.md")]
+    assert "The X3 record uses 31,000." in guide
+    assert "Use 31,000 iterations per data set." in guide
+    if divider == 1:
+        assert "Leave `FROST_CPU_CLK_HZ` unset." in guide
+        assert "only the on-chip" not in guide
+    else:
+        assert f"#divided-clock-builds) to {divider}\n" in guide
+        assert "Export `FROST_CPU_CLK_HZ`" in guide
+        assert "only the on-chip" in guide
+
+
+@pytest.mark.parametrize(
+    ("path", "marker"),
+    [
+        (Path("README.md"), "CoreMark is a registered trademark"),
+        (cm.BASELINE.with_name("README.md"), "<!-- /coremark-details -->"),
+    ],
+)
+def test_publish_requires_end_marker(tmp_path: Path, path: Path, marker: str) -> None:
+    """A lost delimiter must stop publication before either guide or record changes."""
+    files = {}
+    for rel in (Path("README.md"), cm.BASELINE.with_name("README.md")):
+        dest = tmp_path / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        text = (REPO_ROOT / rel).read_text()
+        files[dest] = text.replace(marker, "") if rel == path else text
+        dest.write_text(files[dest])
+    source = _reference().write(tmp_path / "new.json", success=True)
+    with pytest.raises(ValueError, match="missing end of CoreMark section"):
+        coremark_docs.publish(source, tmp_path)
+    assert not (tmp_path / cm.BASELINE).exists()
+    assert all(dest.read_text() == text for dest, text in files.items())

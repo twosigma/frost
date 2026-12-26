@@ -15,10 +15,20 @@
 """Publish a complete X3 CoreMark record and its two README views."""
 
 import argparse
+import importlib
 from pathlib import Path
 import shlex
 
-from fpga.coremark_results import BASELINE, Measurement, Record, gcc_version
+from fpga.coremark_results import (
+    BASELINE,
+    BOARD_CONFIG,
+    ENVIRONMENTS,
+    MODES,
+    Measurement,
+    Record,
+    ddr_clock_mhz,
+    gcc_version,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -44,14 +54,9 @@ def _report_line(row: Measurement, ratio: str) -> str:
         "linux": f"DDR4 code, data and stack, Debian Linux, {ratio}:1 memory",
     }[place]
     options = shlex.split(row.flags)
-    extra = iter(shlex.split(row.extra_flags))
-    for arg in extra:
-        if arg in ("-I", "-T"):
-            next(extra)
-        elif not arg.startswith(
+    for arg in row.extra_options():
+        if not arg.startswith(
             (
-                "-I",
-                "-T",
                 "-DUART_",
                 "-DTOMASULO_",
                 "-DMEM_LOCATION=",
@@ -66,8 +71,45 @@ def _report_line(row: Measurement, ratio: str) -> str:
     )
 
 
+def _reports(rows: list[Measurement], ratio: str) -> str:
+    """Give each table row its reporting line in the same order."""
+    lines = "\n".join(_report_line(row, ratio) for row in rows)
+    return f"""Each line gives the performance score, compiler options, memory placement
+and clock ratios. It omits include paths (`-I`), linker scripts (`-T`), UART
+and profiling counter settings, the CPU clock, capacity defines, the DDR
+capacity symbol and the strings that the port prints about itself.
+
+```text
+{lines}
+```"""
+
+
+def _reference_settings(record: Record, iterations: str) -> str:
+    """Recommend a divider only when both clocks match the X3 design."""
+    rated = BOARD_CONFIG["x3"]["clock_freq"]
+    ddr = ddr_clock_mhz("x3")
+    build = importlib.import_module("fpga.build.build")
+    for divider in build.CPU_CLOCK_DIV_CHOICES:
+        if not record.same_clocks((rated // divider) / 1e6, ddr):
+            continue
+        if divider == 1:
+            return f"""use the default X3 clocks and turn profiling
+counters off. Leave `FROST_CPU_CLK_HZ` unset. {iterations}"""
+        settings = f"""set the
+[CPU clock divider](../../../fpga/README.md#divided-clock-builds) to {divider}
+and turn profiling counters off. Export `FROST_CPU_CLK_HZ` with the
+value printed for that build."""
+        break
+    else:
+        settings = """use the CPU and DDR clocks in the
+[record](scores.json) and turn profiling counters off.
+Export `FROST_CPU_CLK_HZ` with that CPU clock in Hz."""
+    return f"""{settings} {iterations}
+At the default X3 clock only the on-chip thresholds apply."""
+
+
 def _details(record: Record) -> str:
-    """Keep the two long-run measurements distinct from the simulation."""
+    """Give the full performance and validation figures for the on-chip build."""
     rows = {m.dataset: m for m in record.measurements if m.variant == "bram-pgo"}
     lines = [
         "Only the run with the performance data gives a CoreMark score.",
@@ -103,33 +145,77 @@ def documents(record: Record, root: Path) -> dict[Path, str]:
     scores = {row.variant: row.coremark_per_mhz for row in ranked}
     plain, compressed = scores["linux-o3"], scores["linux-o3-rvc"]
     span = " to ".join(sorted({f"{plain:.2f}", f"{compressed:.2f}"}, key=float))
-    best = max(scores[f"{place}-pgo"] for place in ("bram", "ddr", "sv39"))
+    overview = record.ranked(summary=True)
+    best = overview[0]
+    place, mode = best.variant.split("-", 1)
     readme = root / "README.md"
     guide = root / BASELINE.with_name("README.md")
     summary = _section(
         readme.read_text(),
         "[CoreMark®](#coremark) scores\n",
         "\n\n",
-        f"{span} CoreMark/MHz with plain `-O3` under Linux and up to "
-        f"{best:.2f} with a\nCoreMark profile on bare metal.",
+        f"{span} CoreMark/MHz on Debian with plain GCC `-O3`. The table\n"
+        f"below reaches {best.coremark_per_mhz:.2f} CoreMark/MHz {ENVIRONMENTS[place].intro}.\n"
+        f"That build uses {MODES[mode].intro}.",
     )
     summary = _section(
         summary,
-        "## CoreMark\n\n",
-        " Both builds run from DDR",
+        "## CoreMark®\n\n",
+        "\n\nCoreMark is a registered trademark",
         f"""{record.table(summary=True)}
 
-These are single-threaded CoreMark® 1.0 scores on one X3 hardware build, all
-compiled with GCC {gcc}, without compressed instructions unless the row says
-so. For an optimized Linux application, the closest comparison is {compressed:.2f} if it
-uses compressed instructions and {plain:.2f} if it does not.""",
+These single-threaded CoreMark® 1.0 results use GCC {gcc} on one X3 build.
+Code, data and stack are together in on-chip memory (1:1 memory/core) or
+cached DDR4 ({ratio}:1). Bare-metal DDR and Debian scores depend on that ratio.
+The caches run at 1:1. Both DDR environments shown here use virtual memory.
+The bare-metal user-mode program sets up Sv39 itself. Debian runs the static
+POSIX program.
+
+With plain `-O3` on Debian, CoreMark scored {compressed:.2f} with the C extension enabled
+for its sources and {plain:.2f} with it disabled. All other rows use the latter
+setting for the benchmark sources. CoreMark uses a 2,000-byte work buffer.
+These results cannot predict your program's throughput.
+
+Tuned builds enable loop unrolling and change inlining, register allocation
+and scheduling. Profile-guided builds also use branch counts from CoreMark's
+separate training data. The overview compares on-chip execution with two
+user-mode environments. The [full guide](sw/apps/coremark/README.md#benchmark-results)
+adds the three bare-metal DDR builds with translation off and gives validation
+throughput for all {len(ranked)} configurations. The [record](sw/apps/coremark/scores.json)
+includes flags, image hashes and timings.
+
+<details><summary>Full reporting lines</summary>
+
+{_reports(overview, ratio)}
+
+</details>""",
     )
+    counts = {row.iterations for row in record.measurements}
+    if len(counts) == 1:
+        count = counts.pop()
+        example = f"The X3 record uses {count:,}."
+        instruction = f"Use {count:,} iterations per data set."
+    else:
+        example = "The X3 iteration counts vary."
+        instruction = "Check the count for each data set in the record."
     full = _section(
         guide.read_text(),
+        "These examples use 30,000 iterations. ",
+        "\nIncrease the count",
+        example,
+    )
+    full = _section(
+        full,
+        "To match the X3 record, ",
+        "\n\nFrom the repository root, run the first command",
+        _reference_settings(record, instruction),
+    )
+    full = _section(
+        full,
         "## Benchmark results\n\n",
         "\n\nHow it is compiled",
         f"""The [CoreMark® 1.0 record](scores.json) covers one complete run of the
-regression on the X3 (Alveo X3522PV). All {len(ranked)} builds use the same hardware
+CoreMark group on the X3 (Alveo X3522PV). All {len(ranked)} builds use the same hardware
 without the optional profiling counters, one benchmark thread and GCC {gcc}.
 The table sorts the scores by throughput on the performance data, divided by
 the CPU clock in MHz. The last column gives the validation throughput on the
@@ -138,17 +224,16 @@ same scale. Each run lasts at least ten seconds and passes validation.
 {record.table()}""",
     )
     full = _section(full, "The DDR4 memory clock is ", " times the core clock.", ratio)
-    reports = "\n".join(_report_line(row, ratio) for row in ranked)
     full = _section(
         full,
-        "<!-- coremark-reports -->\n",
-        "\n</details>",
-        f"\n```text\n{reports}\n```\n",
+        "<!-- coremark-reports -->\n\n",
+        "\n\n</details>",
+        _reports(ranked, ratio),
     )
     full = _section(
         full,
         "The default build in on-chip memory in detail\n\n",
-        "\n\nThe single-iteration Verilator",
+        "\n\n<!-- /coremark-details -->",
         _details(record),
     )
     return {readme: summary, guide: full}

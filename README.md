@@ -9,8 +9,9 @@ VCU118 defaults to scalar. Its optional `--vector` build accepts `--vlen`
 128, 256, or 512 and defaults to 256. The AMD Alveo X3522PV configuration boots
 Debian 13 with Debian's unmodified riscv64 kernel, mounting its root filesystem
 over NFS through its own 10 Gigabit Ethernet NIC. [CoreMark®](#coremark) scores
-5.04 to 5.13 CoreMark/MHz with plain `-O3` under Linux and up to 6.68 with a
-CoreMark profile on bare metal.
+5.04 to 5.13 CoreMark/MHz on Debian with plain GCC `-O3`. The table
+below reaches 6.68 CoreMark/MHz on bare metal with on-chip memory.
+That build uses tuned flags and a CoreMark branch profile.
 
 [![FROST architecture: two-wide out-of-order CPU, Sv39 translation, X3 cache hierarchy, and system peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
 
@@ -69,7 +70,7 @@ The diagram shows the X3 configuration; click it for the full-size version.
   with optional Xilinx primitives and board integration kept separate.
 - The Apache 2.0 license.
 
-## CoreMark
+## CoreMark®
 
 | CoreMark/MHz | Where it runs | How it is compiled |
 | ---: | --- | --- |
@@ -84,21 +85,47 @@ The diagram shows the X3 configuration; click it for the full-size version.
 | 5.13 | Debian Linux | Plain `-O3`, compressed instructions |
 | 5.04 | Debian Linux | Plain `-O3` |
 
-These are single-threaded CoreMark® 1.0 scores on one X3 hardware build, all
-compiled with GCC 16.2.0, without compressed instructions unless the row says
-so. For an optimized Linux application, the closest comparison is 5.13 if it
-uses compressed instructions and 5.04 if it does not. Both builds run from DDR
-with virtual memory and use GCC's `-O3` without CoreMark-specific tuning or a
-profile. CoreMark works on 2,000 bytes of data, so programs with more code
-or data can behave differently.
+These single-threaded CoreMark® 1.0 results use GCC 16.2.0 on one X3 build.
+Code, data and stack are together in on-chip memory (1:1 memory/core) or
+cached DDR4 (8.3:1). Bare-metal DDR and Debian scores depend on that ratio.
+The caches run at 1:1. Both DDR environments shown here use virtual memory.
+The bare-metal user-mode program sets up Sv39 itself. Debian runs the static
+POSIX program.
 
-The tuned builds enable loop unrolling and change how GCC inlines functions and
-schedules instructions. The profiled builds also use branch counts from
-CoreMark's separate training data. The table leaves out the bare-metal DDR runs
-with the MMU off. The [CoreMark guide](sw/apps/coremark/README.md#benchmark-results)
-lists every configuration, both data sets and the memory placement. The
-[record](sw/apps/coremark/scores.json) includes build flags, executable hashes
-and elapsed times.
+With plain `-O3` on Debian, CoreMark scored 5.13 with the C extension enabled
+for its sources and 5.04 with it disabled. All other rows use the latter
+setting for the benchmark sources. CoreMark uses a 2,000-byte work buffer.
+These results cannot predict your program's throughput.
+
+Tuned builds enable loop unrolling and change inlining, register allocation
+and scheduling. Profile-guided builds also use branch counts from CoreMark's
+separate training data. The overview compares on-chip execution with two
+user-mode environments. The [full guide](sw/apps/coremark/README.md#benchmark-results)
+adds the three bare-metal DDR builds with translation off and gives validation
+throughput for all 13 configurations. The [record](sw/apps/coremark/scores.json)
+includes flags, image hashes and timings.
+
+<details><summary>Full reporting lines</summary>
+
+Each line gives the performance score, compiler options, memory placement
+and clock ratios. It omits include paths (`-I`), linker scripts (`-T`), UART
+and profiling counter settings, the CPU clock, capacity defines, the DDR
+capacity symbol and the strings that the port prints about itself.
+
+```text
+CoreMark/MHz 1.0 : 6.68 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.98 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -Wl,--gc-sections -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.95 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.73 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -Wno-error=coverage-mismatch -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.67 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -Wl,--gc-sections -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.53 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.45 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.32 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -Wl,--gc-sections -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.13 / GCC 16.2.0 -march=rv64imafdc_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -fstrict-aliasing -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.04 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -fstrict-aliasing -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
+```
+
+</details>
 
 CoreMark is a registered trademark of the Standard Performance
 Evaluation Corporation (SPEC).

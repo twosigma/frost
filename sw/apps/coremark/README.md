@@ -7,10 +7,10 @@ upstream POSIX port on Linux.
 ## Build
 
 The default bare-metal build runs from on-chip RAM (BRAM) with its workspace on
-the stack and without compressed instructions. The compiler is Bootlin's GCC
-16.2.0 (2026.08-1 bleeding-edge bundle), pinned in the Docker image, at `-O3`
-with the RV64 hard-float ABI. The build uses branch profiles trained on the
-official profile data set (1,200 bytes, seeds 8/8/8) and these tuning flags:
+the stack and without compressed instructions. The project image pins
+Bootlin GCC 16.2.0 (2026.08-1). The build uses `-O3` and the RV64 hard-float
+ABI. It uses branch profiles trained on the official profile data set
+(1,200 bytes, seeds 8/8/8) and these tuning flags:
 
 ```text
 --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo
@@ -22,7 +22,7 @@ architecture and ABI, along with the tuning and debug flags. The build
 command also includes `EXTRA_CFLAGS`. Retain the compiler and linker
 command lines for the run defines, any extra C flags and the linker options.
 The build fails if GCC refuses a branch profile, including one from an
-incompatible compiler version. See the [Spike guide](iss/README.md) for profile training.
+incompatible compiler version. See the [profile training guide](iss/README.md).
 
 | Build variable | Purpose |
 | --- | --- |
@@ -31,7 +31,7 @@ incompatible compiler version. See the [Spike guide](iss/README.md) for profile 
 | `MEM_CONFIG=ddr` | Place code and static data in cached DDR. The default scalar stack stays in BRAM |
 | `COREMARK_DDR_STACK=1` | Place the stack and workspace in cached DDR too. Requires `MEM_CONFIG=ddr`. The program reports `DDR (stack)`. The reservation is `FROST_DDR_STACK_BYTES` (default 1 MiB) |
 | `COREMARK_SV39=1` | Run in user mode with Sv39 translation. Requires `MEM_CONFIG=ddr` and selects the DDR stack |
-| `APP_TUNE_FLAGS` | Replace the tuning flags |
+| `APP_TUNE_FLAGS` | Replace the entire tuning and profile flag list. For a profiled build, retain the profile flags shown above. Plain builds ignore this variable. |
 | `COREMARK_SEED_SET` | `performance` (default) or `validation`, the two official seed sets |
 | `COREMARK_COMPRESSED=1` | Build with compressed instructions |
 | `COREMARK_SOURCE_ORDER` | Reorder the benchmark's translation units |
@@ -61,9 +61,11 @@ The build rejects profile mismatches in the timed functions.
 
 Run the following commands on Debian in the directory containing the executable.
 The first three arguments select the seeds. The fourth sets the iteration
-count. Increase it if either run takes less than ten seconds. The last three
-arguments select all algorithms, one context and the standard 2,000 bytes
-on the stack.
+count. These examples use 30,000 iterations. The X3 record uses 20,000.
+Increase the count if either run takes less than ten seconds. The fifth
+argument, `7`, enables all three algorithms. This build fixes one context
+and a 2,000-byte stack buffer at compile time and ignores the last two
+arguments.
 
 ```bash
 ./coremark-linux.elf 0 0 0x66 30000 7 1 2000
@@ -82,13 +84,21 @@ that score by the CPU clock in MHz for CoreMark/MHz. The CPU-facing code and
 data BRAM ports run at the same clock as the CPU (1:1). Use a hardware build
 without the optional profiling counters.
 
-Set up the [FPGA runner](../../../fpga/README.md#hardware-regression).
-Run the following commands from the repository root. The first runs every
-pair. The second runs only Debian with plain GCC `-O3`.
+Set up the [FPGA runner](../../../fpga/README.md#hardware-regression)
+and the [Debian NFS root](../../../docs/debian_nfsroot.md#coremark-executables).
+To match the X3 record, set the
+[CPU clock divider](../../../fpga/README.md#divided-clock-builds) to 2
+and turn profiling counters off. Export `FROST_CPU_CLK_HZ` with the
+value printed for that build. Use 20,000 iterations per data set.
+At the default X3 clock only the on-chip thresholds apply.
+
+From the repository root, run the first command for all 13 pairs or the
+second for the Debian checks and the plain `-O3` pair with the C extension
+disabled for the benchmark sources.
 
 ```bash
-./fpga/hw_regression.py --board x3 coremark
-./fpga/hw_regression.py --board x3 --coremark-variant linux-o3
+./fpga/hw_regression.py --board x3 --timeout 4200 --linux-timeout 3600 coremark
+./fpga/hw_regression.py --board x3 --timeout 4200 --linux-timeout 3600 --coremark-variant linux-o3
 ```
 
 Use any entry in this table with `--coremark-variant`. Repeat the option
@@ -107,29 +117,32 @@ The last Debian row adds compressed instructions to the plain Linux build. Both 
 the [NFS root](../../../docs/debian_nfsroot.md#coremark-executables).
 Selecting only bare-metal variants requires no Linux setup.
 
-The runner sets the memory and compiler options and runs both data sets.
-Leave the build variables unset when using these selectors.
-Set `FROST_CPU_CLK_HZ` to the actual CPU clock if it differs from the target
-default. The runner chooses enough iterations for ten seconds at eight
-iterations per second per MHz or the board's usual iteration count, whichever
-is larger. To reproduce a particular duration, set `ITERATIONS` to the count
-in the record for that program at the same clock. Both ports use this count.
+Leave compiler, memory and data set overrides unset. The runner uses the
+larger of the board's usual iteration count and the count needed for ten
+seconds at eight iterations/s/MHz. Set `ITERATIONS` to override the count
+on both ports. Elapsed time can vary between runs.
 
 The [X3 record](scores.json) gives the commit of the checkout that built
 the programs, the target, CPU and DDR clocks, compiler, flags, image hashes,
 iterations, time and CRCs. The four reference
 CRCs cover the seed, list, matrix and state in that order. The final CRC
 also depends on the iteration count. The [runner options](../../../fpga/README.md#coremark-results)
-cover comparisons and partial records. To replace the record and regenerate
-both README files from a successful complete X3 run, use
+cover comparisons and partial records.
+
+The full X3 command writes `sw/apps/coremark/coremark-results-x3.json` on
+success. The single-pair command writes
+`sw/apps/coremark/coremark-results-x3.partial.json` and leaves any earlier
+complete file in place. To update the reference and both README files,
+confirm that the full run just wrote the complete file, then run
 `python3 -m fpga.coremark_docs sw/apps/coremark/coremark-results-x3.json`.
 
 `scripts/coremark_sweep.py` runs and archives cycle-exact simulations across
 seed sets, link orders, compressed code and memory tiers. Each simulation
 uses one iteration and a synthetic timer. The sweep compares the cycle
 counts of validated runs. These diagnostics are ineligible for benchmark
-scoring. The sweep option `--pgo 0` uses the same tuning as the profiled
-build. Compare sweeps only when the recorded compiler flags match.
+scoring. By default, `--pgo 0` keeps the tuned optimization flags and omits
+branch profiles. If you use `--tune-flags`, check the recorded flags to see
+which options were active.
 
 The native simulator and demo require the UART log to open with the port's
 blank line and a single startup banner. The banner must agree with the
@@ -139,7 +152,7 @@ precede the terminal `<<PASS>>` line.
 ## Benchmark results
 
 The [CoreMark® 1.0 record](scores.json) covers one complete run of the
-regression on the X3 (Alveo X3522PV). All 13 builds use the same hardware
+CoreMark group on the X3 (Alveo X3522PV). All 13 builds use the same hardware
 without the optional profiling counters, one benchmark thread and GCC 16.2.0.
 The table sorts the scores by throughput on the performance data, divided by
 the CPU clock in MHz. The last column gives the validation throughput on the
@@ -161,7 +174,8 @@ same scale. Each run lasts at least ten seconds and passes validation.
 | Debian Linux | Plain `-O3`, compressed instructions | 5.13 | 5.09 |
 | Debian Linux | Plain `-O3` | 5.04 | 4.96 |
 
-How it is compiled, without compressed instructions unless the row says so:
+How it is compiled. Only the row marked "compressed instructions" enables
+the C extension for the benchmark sources.
 
 - **Tuned flags and a CoreMark profile:** the tuning flags of the default build
   described above. GCC uses the same training profile for the Linux build and
@@ -198,12 +212,12 @@ ratio.
 <details>
 <summary>The same results in CoreMark's reporting format</summary>
 
+<!-- coremark-reports -->
+
 Each line gives the performance score, compiler options, memory placement
 and clock ratios. It omits include paths (`-I`), linker scripts (`-T`), UART
 and profiling counter settings, the CPU clock, capacity defines, the DDR
 capacity symbol and the strings that the port prints about itself.
-
-<!-- coremark-reports -->
 
 ```text
 CoreMark/MHz 1.0 : 6.68 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
@@ -236,5 +250,4 @@ Only the run with the performance data gives a CoreMark score.
 | Performance | `0xe9f5` | 20,000 | 6.68 (6.682513) | 1076.772109 | 149,644.30 | 2,992,886,066 | 18.574 |
 | Validation | `0x18f2` | 20,000 | 6.63 (6.633589) | 1068.888807 | 150,747.96 | 3,014,959,292 | 18.711 |
 
-The single-iteration Verilator BRAM correctness run for that configuration
-measured 157,726 ticks.
+<!-- /coremark-details -->
