@@ -123,9 +123,11 @@ will be limited to them.
 The following wait for RVY integration, so that the units they add or rewrite
 support capabilities from the start.
 
-- A second hart ([SMP](#smp)), the proposed next major architecture step after
-  RVY. It is subject to a single-hart checkpoint at which performance work,
-  cleanup, CI and closure at the target clock are complete.
+- A second hart, the proposed next major architecture step after RVY. Work on
+  it does not start until RVY has landed and the single-hart checkpoint—with
+  performance work, cleanup, CI and closure at the target clock—is complete.
+  Whether to proceed, and in what form, is
+  [decided at that checkpoint](#second-hart).
 - Three-wide superscalar issue.
 - Major restructuring of the caches, MMU or load-store path.
 
@@ -169,8 +171,9 @@ Check the shared-memory contracts on the real X3 hierarchy.
 - Check publication of dirty page tables to instruction and data walkers
   after the required fences, including ASID and global matches, NAPOT
   subpages, stale responses, PMA and A/D failures, and invalid-to-valid
-  visibility. Extend the checks to remote instruction synchronization,
-  shootdowns and inter-hart interference during two-hart bring-up.
+  visibility. If a second hart proceeds, extend the applicable checks to remote
+  instruction synchronization, shootdowns and inter-hart interference during
+  bring-up.
 
 Optional profile work includes SM3 and SM4 for `Zvksg` and reserved-encoding
 and contained-trap qualification for `Ssstrict`. Other optional choices are
@@ -237,10 +240,10 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
    kernels. Route all operands and results through the CPU's coherent vector
    load/store path.
    [RISC-V integer dot-product proposal](https://github.com/riscv/riscv-isa-manual/pull/2576)
-3. **Balance single-core vector width against scalar SMP scaling.** Use
+3. **Balance single-core vector width against multi-hart scaling.** Use
    measured sustained DDR bandwidth to compare a wider single-core vector
-   engine with the scalar throughput gained from additional harts before
-   prioritizing SMP for AI workloads. VCU118 can use 512-bit registers.
+   engine with the throughput gained from a second hart before prioritizing
+   a second hart for AI workloads. VCU118 can use 512-bit registers.
    Evaluate wider execution paths at that width and the [IME](#isa-alignment)
    tile loads, stores and multiply-accumulates. The optional Zvvm `vtype`
    state accepts VLEN 128 and 256 today. Develop the tile loads and stores on
@@ -559,10 +562,10 @@ arithmetic in Linux workloads.
 
 ## Core area
 
-A second hart duplicates the core and its L0 and L1 caches and shares the L2,
-DDR controller, NIC and DMA engine. Measure and reduce the remaining area
-in fetch and its predictors, the integer reservation station, the ROB and
-both ALUs.
+If a second hart is added, it adds a second core (matching the first or
+smaller) and its own L0 and L1 caches while sharing the L2, DDR controller,
+NIC and DMA engine. Measure and reduce the remaining area in fetch and its
+predictors, the integer reservation station, the ROB and both ALUs.
 
 Reduce DMA byte-mask logic by comparing line address prefixes once and
 decoding the first and last byte offsets within the line. Preserve the
@@ -640,16 +643,29 @@ Recheck the remaining control paths as the design changes.
   switch only if needed to meet the target clock. Check the L2 hit and miss
   cost and repeat the linked protocol and performance checks.
 
-## SMP
+## Second hart
 
-A second X3 hart is the proposed next major step after RVY integration,
-subject to a single-hart checkpoint at which performance work, cleanup, CI and
-closure at the target clock are complete. It also follows single-hart profile
-qualification, vector memory work and hardware misaligned-access
-qualification. Before changing SMP RTL, rerun the vector comparisons and
+Work on a second hart starts only after RVY integration has landed and the
+single-hart checkpoint—with performance work, cleanup, CI and closure at the
+target clock—is complete. It also waits for single-hart profile qualification,
+vector memory work and hardware misaligned-access qualification. Before
+changing RTL for any second-hart design, rerun the vector comparisons,
 reconcile the exception list, and freeze the requester's line-client IDs,
 masks, errors and backpressure contract. Keep the single-hart build
 cycle-identical through bring-up.
+
+Both whether to add a second hart and which form it takes remain open at that
+checkpoint: two matching harts under one shared kernel (SMP), a separate kernel
+on each hart, two unequal harts (for example, only one with the
+vector and matrix units, with one running Linux and the other a single
+dedicated program), or staying with one hart. That choice depends on the
+workloads and the isolation they need, which memory the harts must share,
+single-hart latency and throughput measurements, and whether the design fits
+and meets the target clock.
+
+### SMP
+
+The plan below describes the SMP option on the X3.
 
 Use one shared L2 and DDR interface at the
 [CPU boundary](hw/rtl/cpu_top/README.md). Put shared data, atomics, stacks,
