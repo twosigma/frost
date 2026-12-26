@@ -2356,6 +2356,18 @@ checks PC selection, exactly one retirement at the correct successor and
 continued retirement. With the older prediction correct, PD must redirect
 once and the call must retire.
 
+At a cold JAL behind a device read, the bench checks the timer interrupt
+at the head of the ROB in two ways. The device supplies a byte that
+makes the older branch correct for either predicted direction. With
+normal early recovery the call redirects past this unresolved branch
+and has no commit miss. For the collision case the bench holds the
+conditional predictions low and the early JAL slot empty. The interrupt
+and commit miss must coincide. A raw commit moves the head to a younger
+entry, so the bench checks that the trap selects the retired stack even
+if that entry has an identical snapshot. It must ignore the freed
+checkpoint, any data in an empty return stack and the squashed push.
+Both paths restore the caller's retired link and return the same result.
+
 A [return behind an ECALL](../verif/cocotb_tests/integration/test_cpu_top_frontend.py)
 runs in a system-call stub that neither BTB has seen, while the trap handler
 makes a call of its own. No PD redirect precedes the trap. PD sends the handler's

@@ -13,6 +13,8 @@
 //    limitations under the License.
 
 `verilator_config
-// Hold conditional direction predictions low during the backing-BTB collision test.
+// Hold conditional direction predictions low for BTB and JAL collisions.
 forceable -module "if_stage" -var "f1_tage_cov"
 forceable -module "if_stage" -var "dir_taken_f0"
+// Defer direct jumps to commit during the interrupt collision test.
+forceable -module "early_misprediction_recovery" -var "jal_q_valid"
