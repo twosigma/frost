@@ -122,9 +122,11 @@ async def canceled_producer(dut: Any) -> None:
     )
     assert bench.cancels == ([5] if bench.rolling else [])
     # Two-pair read-ahead needs EXTRACT after SNAP. Account for both
-    # stalls and three ADDRESS/READ/READ2/CAPTURE refills after cancel.
+    # stalls. After one ADDRESS/READ/READ2/CAPTURE refill the last
+    # three groups stream continuously when read-ahead is enabled.
     start = 5 if bench.rolling else 4
-    last = start + 2 + 3 * (2 + 4) + 1 + first.latency + 1
+    refills = 1 if bench.rolling else 3
+    last = start + 2 + 7 + 4 * refills + first.latency + 1
     assert first.write_edges[-2:] == [last - 1, last]
     assert second.edge == last
     if bench.sum_unit:

@@ -92,11 +92,9 @@ async def short_group(dut: Any) -> None:
             assert [b.samples[i] for i in (1, 3, 5)] == words[:3]
             if stalls == (5, 6):
                 assert b.cancels == [5]
-                # Two pairs followed by ADDRESS, READ, READ2, CAPTURE.
-                assert [t for t, state, *_ in b.trace if state == 4] == [9, 15, 21]
-                assert rec.launches == [
-                    7 + 6 * g + j for g in range(4) for j in range(2)
-                ]
+                # Refill once through ADDRESS, READ, READ2 and CAPTURE.
+                assert [t for t, state, *_ in b.trace if state == 4] == [9]
+                assert rec.launches == [7, 8, *range(13, 19)]
             else:
                 assert not b.cancels
                 delta = int(bool(stalls))

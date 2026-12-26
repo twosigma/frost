@@ -1,0 +1,5 @@
+{
+  "local-vec-fp-refill": {
+    "description": "Each test_run_formal.py task ran alone in a fresh frost container with four build jobs. Seconds are cgroup v2 CPU usage over the complete invocation on a shared machine. Peaks are memory.peak in bytes. Earlier records retain their original measurements."
+  }
+}

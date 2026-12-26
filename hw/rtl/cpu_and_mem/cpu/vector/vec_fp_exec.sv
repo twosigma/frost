@@ -1857,10 +1857,19 @@ module vec_fp_exec #(
   assign roll_cross = roll_single ? roll_swap :
       (roll_q && swapped_q && roll_more && pair_q == last_pair_q && stream_step);
   assign roll_cancel = roll_due && (roll_short || roll_single) && !stream_step;
-  assign roll_d = pre_q ? roll_eligible :
+  // A stalled beat loses the optional responses already in flight.
+  // Rebuild the first missing row through ADDRESS. Its registered read
+  // then has the same lead time as the first read of an instruction.
+  logic roll_retry_q;
+  wire  roll_restart = roll_retry_q && state == ADDRESS;
+  always_ff @(posedge i_clk) begin
+    if (!Rolling || i_rst || accept_instruction || state == ADDRESS) roll_retry_q <= 1'b0;
+    else if (roll_cancel) roll_retry_q <= 1'b1;
+  end
+  assign roll_d = pre_q ? roll_eligible : roll_restart ||
       roll_q && !roll_cancel && !roll_miss && !final_stream && !accept_instruction;
-  assign group_d = pre_q ? '0 : group_q + 3'(roll_cross);
-  assign pair_d = pre_q || roll_cross ? '0 :
+  assign group_d = pre_q ? '0 : group_q + 3'(roll_cross || roll_restart);
+  assign pair_d = pre_q || roll_cross || roll_restart ? '0 :
       pair_q + 3'(roll_q && !roll_single && stream_step && !final_stream);
   // Only predecode the position. Qualify the bank enables with the step
   // on the actual capture edge, so a stalled last beat can wait in place.
@@ -1880,15 +1889,18 @@ module vec_fp_exec #(
   // PRE2, 3 at SNAP, and g+4 at each crossing. For two-beat groups request 1
   // at PRE2, 2 at EXTRACT and g+3 at each crossing. A missed step in either
   // short regime discards lookahead because the following word may overtake
-  // it. Longer groups request 1 at SNAP and g+2 at each swap.
-  assign request_next = (pre_q && roll_eligible && last_pair == 3'd0) ||
-      (roll_q && (roll_single ?
-          ((pre2_q && last_group_q >= 3'd2) || (snap_q && last_group_q >= 3'd3) ||
-           (roll_cross && 4'(group_q) + 4'd4 <= 4'(last_group_q))) :
-          roll_short ?
-          (pre2_q || (extract_q && last_group_q >= 3'd2) ||
-           (roll_cross && 4'(group_q) + 4'd3 <= 4'(last_group_q))) :
-          (snap_q || (roll_swap && 4'(group_q) + 4'd2 <= 4'(last_group_q)))));
+  // it. On a refill, request the next row at READ. Single-beat rows also
+  // request at READ2 and CAPTURE, two-beat rows at CAPTURE. Longer groups
+  // request 1 at SNAP and g+2 at each swap.
+  // The address tag is the leading request. Compare its registered
+  // position once for all schedules, including a restart midway through.
+  wire refill_read = state == READ || state == CAPTURE || (roll_single && state == READ2);
+  wire lead_read = roll_single ? pre2_q || snap_q || roll_cross :
+      roll_short ? pre2_q || extract_q || roll_cross : snap_q || roll_swap;
+  // Resolve the running schedule in parallel with first-row admission.
+  (* keep = "true" *) logic advance_read;
+  assign advance_read = roll_q && addr_tag_q.word_idx < last_group_q && (refill_read || lead_read);
+  assign request_next = (pre_q && roll_eligible && last_pair == 3'd0) || advance_read;
   wire use_b_d = !scalar_form_d && !conversion_d && f6 != 6'h13;
   wire use_b_req = pre_q ? use_b_d : use_b_q;
   // Each group is one register of the wider operand. Narrowing uses a
@@ -1904,7 +1916,7 @@ module vec_fp_exec #(
   logic [2:0] next_word;
   assign next_word = pre_q ? 3'd1 : group_q + 3'd2;
   always_ff @(posedge i_clk) begin
-    if (pre_q || (roll_cross && group_d < last_group_q)) begin
+    if (pre_q || roll_restart || (roll_cross && group_d < last_group_q)) begin
       expected_word_q <= next_word;
       expected_q[0] <= vs2 + (5'(next_word) >> (widest_d - aw_d));
       expected_q[1] <= vs1 + (5'(next_word) >> (dw_d - bw_d));
@@ -1967,7 +1979,7 @@ module vec_fp_exec #(
         last_group_q <= last_group[2:0];
         last_pair_q  <= last_pair;
         pairs_left_q <= pair_count[6:0];
-      end else if (roll_q && stream_step) pairs_left_q <= pairs_left_q - 1'b1;
+      end else if ((roll_q || roll_retry_q) && stream_step) pairs_left_q <= pairs_left_q - 1'b1;
     end
   end
 
@@ -1982,6 +1994,12 @@ module vec_fp_exec #(
       addr_tag_q.valid <= incoming_stream && i_vstart == 0 && i_vl != 0 && !prefetch_ready;
       addr_tag_q.owner <= context_id;
       addr_tag_q.word_idx <= '0;
+      rf_tag_q.valid <= 1'b0;
+      data_tag_q.valid <= 1'b0;
+    end else if (roll_restart) begin
+      addr_tag_q.valid <= 1'b1;
+      addr_tag_q.owner <= context_q;
+      addr_tag_q.word_idx <= group_d;
       rf_tag_q.valid <= 1'b0;
       data_tag_q.valid <= 1'b0;
     end else if (!roll_d) begin
@@ -2008,7 +2026,8 @@ module vec_fp_exec #(
         (* keep = "true" *) always_ff @(posedge i_clk) begin
           if (i_rst) due_local_q <= 1'b0;
           else due_local_q <= due_d;
-          if (pre_q || (roll_cross && group_d < last_group_q)) word_local_q <= next_word;
+          if (pre_q || roll_restart || (roll_cross && group_d < last_group_q))
+            word_local_q <= next_word;
         end
         (* max_fanout = 32 *) wire load;
         assign load = capture || (due_local_q && stream_step && packet_match &&
@@ -2806,7 +2825,12 @@ module vec_fp_exec #(
       assert ((due_q & {3{stream_step && current_match}}) == {3{roll_swap}});
       if ((Rolling || Pair) && state == SNAP) assert (data_fp_q && data_rows_q[3] == 0);
       if ((Rolling || Pair) && state == CAPTURE) begin
-        p_capture_rows : assert (data_fp_q && data_rows_q == raddr_q);
+        p_capture_rows : assert (data_fp_q && data_rows_q == $past(raddr_q, 2));
+        if (!roll_q) assert (data_rows_q == raddr_q);
+        if (roll_q) begin
+          assert (data_tag_q.valid && data_tag_q.owner == context_q);
+          assert (data_tag_q.word_idx == group_q);
+        end
       end
       if (ordered_sum_q && (state == WAIT_RESULT || state == LAUNCH))
         assert (!roll_q && !request_next && !roll_swap);

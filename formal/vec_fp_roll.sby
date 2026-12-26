@@ -30,7 +30,8 @@ original_single_bmc: depth 160
 original_wide_half_bmc: depth 160
 original_wide_single_bmc: depth 160
 original_cover: depth 192
-timeout 600
+stall_cover: timeout 1800
+prove_mode: timeout 1800
 bmc_mode: timeout 3600
 cover: timeout 3600
 original_cover: timeout 3600

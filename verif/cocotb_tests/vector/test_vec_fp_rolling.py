@@ -229,6 +229,7 @@ class Record:
             self.expected_beats = list(range(self.start, self.last, self.beat_width))
         self.finished = False
         self.canceled = False
+        self.restart = False
 
     def expect_steps(self) -> int:
         """Count pairs visited by STREAM (skipping empty masked beats when enabled)."""
@@ -424,6 +425,9 @@ class Bench:
                     self.current = current.op
                     assert read(d.context_q) == current.owner, (t, self.current)
                     assert read(d.rm_q) == current.op.rm
+                    if self.rolling and current.restart and state == 4:
+                        current.canceled = False
+                        current.restart = False
                     if self.rolling and state in (2, 3, 8, 15):
                         expected = current.op.rolls() and not current.canceled
                         assert read(d.roll_q) == expected, (
@@ -442,6 +446,7 @@ class Bench:
                             self.misses.append(t)
                         if read(d.roll_cancel):
                             current.canceled = True
+                            current.restart = True
                             self.cancels.append(t)
                     if state == 15 and current.red:
                         assert self.sum_unit and not lane

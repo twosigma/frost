@@ -197,6 +197,9 @@ module vec_fp_modes_formal #(
   // Every write of raddr_q other than the load at acceptance.
   localparam int Address = 4, Stream = 15;
   wire bf16 = riscv_pkg::vector_bf16(x.insn_q);
+  // While rebuilding a stalled read, keep the same instruction eligible
+  // and exclude every other owner of the address ports.
+  wire read_ahead = x.roll_q || x.roll_retry_q;
   wire step = x.state == Stream && x.stream_step && x.eff_group_end && x.step_registers &&
       !x.eff_final_stream && (!x.mask_skip || (4'(x.skip_next_grp_q) == (4'(x.cur_grp_q) + 4'd1)));
   wire [4:0] sources = {
@@ -213,18 +216,18 @@ module vec_fp_modes_formal #(
                (i_sew == 2 && i_insn[14:12] == 1 && i_insn[31:26] == 6'h12 && i_insn[19:15] == 3) ||
                (i_sew == 1 && i_insn[14:12] == 5 && i_insn[31:26] == 6'h38)));
     if (past_valid && !i_rst) begin
-      p_one_mode : assert ($onehot0({x.dot_pair_q, x.roll_q, x.bf_roll_q, x.sum_q}));
+      p_one_mode : assert ($onehot0({x.dot_pair_q, read_ahead, x.bf_roll_q, x.sum_q}));
       p_pair_form : assert (!x.dot_pair_q || !bf16);
-      p_roll_form : assert (!x.roll_q || (x.roll_shape && (!x.Bf16Rolling || !bf16)));
+      p_roll_form : assert (!read_ahead || (x.roll_shape && (!x.Bf16Rolling || !bf16)));
       p_bf_roll_form : assert (!x.bf_roll_q || bf16);
       // Only same-width arithmetic lets a successor read ahead of it.
       p_forwardable :
-      assert (!x.forwardable_q[x.context_q] || !(x.roll_q || x.dot_pair_q ||
+      assert (!x.forwardable_q[x.context_q] || !(read_ahead || x.dot_pair_q ||
                                                                  (bf16 && x.state != 0)));
       p_one_source : assert ($onehot0(sources));
       p_accept_alone : assert (!x.accept_instruction || !(x.bf_roll_request || x.request_next));
       p_pair_source : assert (!x.dot_pair_q || !(|sources[4:2]));
-      p_installed : assert (!x.bf_roll_installed_q || (bf16 && !x.roll_q && !x.dot_pair_q));
+      p_installed : assert (!x.bf_roll_installed_q || (bf16 && !read_ahead && !x.dot_pair_q));
       p_phase :
       assert (x.pre_q == (x.state == 1) && x.pre2_q == (x.state == 2) &&
                         x.snap_q == (x.state == 3) && x.extract_q == (x.state == 8) &&

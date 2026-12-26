@@ -61,6 +61,7 @@ module vec_fp_exclusive_formal (
     input logic dot_pair_q,
     // The instruction in the FP executor reads ahead.
     input logic roll_q,
+    input logic roll_retry_q,
     input logic [4:0] fp_state,
     input logic [5:0] fp_op,
     input logic [2:0] lane_kind,
@@ -139,7 +140,7 @@ module vec_fp_exclusive_formal (
         p_no_crypto : assert (crypto_idle);
         p_roll_alone : assert (!roll_q || !(pop_grp || pop_int_exec || pop_crypto_exec || join_fp));
       end
-      p_roll_unpaired : assert (!(roll_q && dot_pair_q));
+      p_roll_unpaired : assert (!((roll_q || roll_retry_q) && dot_pair_q));
       if (dot_pair_q && fp_state != 0) begin
         p_pair_op : assert (fp_op inside {6'h12, 6'h2c, 6'h38});
         p_pair_kind : assert (fp_state == 1 || lane_kind != 2);
@@ -187,6 +188,7 @@ bind vec_unit vec_fp_exclusive_formal exclusive (
     .pair_fp_q,
     .dot_pair_q(u_engine.u_fp_exec.dot_pair_q),
     .roll_q(u_engine.u_fp_exec.roll_q),
+    .roll_retry_q(u_engine.u_fp_exec.roll_retry_q),
     .fp_state(u_engine.u_fp_exec.state),
     .fp_op(u_engine.u_fp_exec.f6),
     .lane_kind(u_engine.u_fp_exec.lane_kind_q),
