@@ -380,7 +380,7 @@ two programs in BRAM, each in its own `frost-native` process with `--stats`:
 2. CoreMark runs one iteration; once CoreMark has validated its results,
    `frost-show` prints the iteration count, that every CRC was correct, and
    the cycle count by CoreMark's own tick count. It computes no score: the
-   published score is in the top-level README.
+   published scores are in the top-level README.
 
 A table of what the core did in each program (instructions, cycles,
 instructions per cycle, dual-retirement share, average reorder-buffer

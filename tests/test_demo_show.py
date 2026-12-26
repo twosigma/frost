@@ -413,7 +413,7 @@ def test_frost_show_presents_both_programs(frost_show: Path, tmp_path: Path) -> 
     flat = " ".join(out.split())
     assert "Counted while rendering and inside CoreMark's timed loop;" in flat
     assert "start-up and character output are left out" in flat
-    assert "published CoreMark score is in its README" in out
+    assert "published CoreMark scores are in its README" in out
     assert "CoreMark/MHz" not in out
     assert "Both programs verified their own results." in out
     for marker in ("<<PASS>>", "Total ticks", "10000 Hz", "seedcrc"):

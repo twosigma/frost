@@ -3741,11 +3741,11 @@
       }
     },
     {
-      "name": "Zvqdotq",
+      "name": "Zvdot4a8i",
       "category": "additional",
       "profiles": [],
       "status": "implemented",
-      "note": "Additional implemented feature; not a separate profile option. Unratified draft; the device tree also lists it as zvdot4a8i.",
+      "note": "Draft packed byte dot products (formerly `Zvqdotq`). Device trees advertise both names for compatibility.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
