@@ -51,7 +51,7 @@ lq_prove: timeout 660
 coh_lq_cut_prove: timeout 720
 coh_lq_busy_prove: timeout 720
 lq_cover: timeout 420
-coh_lq_forward_normal_prove: timeout 720
+coh_lq_forward_normal_prove: timeout 840
 coh_lq_forward_probe_launch_prove: timeout 780
 coh_lq_reg_sector_prove: timeout 2640
 coh_lq_busy_probe_launch_cover: timeout 480

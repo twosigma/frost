@@ -1,13 +1,18 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[data_mem_response_mux_generic64]": {
-    "seconds": 1.23,
-    "source": "ci-50453837634",
-    "memory_peak_bytes": 1945166644,
-    "memory_source": "ci-50661477473",
+    "seconds": 1.387,
+    "source": "ci-51774734672",
+    "parallel_workers": 2,
     "observations": [
       {
         "seconds": 0.79,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 1.23,
+        "source": "ci-50453837634",
+        "memory_peak_bytes": 1945166644,
+        "memory_source": "ci-50661477473"
       }
     ]
   }
