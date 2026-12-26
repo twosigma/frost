@@ -29,13 +29,17 @@ transition logic.
 
 import argparse
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import platform
 import resource
 import shutil
+import socket
 import subprocess
+import time
 from typing import Any
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -45,6 +49,8 @@ SV2V_URL = (
     f"https://github.com/zachjs/sv2v/releases/download/{SV2V_VERSION}/sv2v-Linux.zip"
 )
 SV2V_SHA256 = "552799a1d76cd177b9b4cc63a3e77823a3d2a6eb4ec006569288abeff28e1ff8"
+DOWNLOAD_DELAYS = (20, 110)
+TRANSIENT_HTTP = frozenset({408, 429, 500, 502, 503, 504})
 TOP = "eth10g_mac_pcs"
 MAX_FRAME_BYTES = 9216
 
@@ -55,15 +61,37 @@ def fetch_frontend(directory: Path) -> Path:
     The release's LICENSE and NOTICE files are extracted with it.
     """
     archive = directory / "sv2v-Linux.zip"
-    if not archive.exists():
+    if archive.exists():
+        payload = archive.read_bytes()
+    else:
         print(f"Downloading sv2v {SV2V_VERSION}", flush=True)
-        with urllib.request.urlopen(SV2V_URL, timeout=60) as response:
-            archive.write_bytes(response.read())
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        for delay in (*DOWNLOAD_DELAYS, None):
+            try:
+                with urllib.request.urlopen(SV2V_URL, timeout=60) as response:
+                    payload = response.read()
+            except urllib.error.HTTPError as error:
+                error.close()
+                if delay is None or error.code not in TRANSIENT_HTTP:
+                    raise
+            except urllib.error.URLError as error:
+                if delay is None or not isinstance(
+                    error.reason, (ConnectionError, TimeoutError, socket.gaierror)
+                ):
+                    raise
+            except (ConnectionError, TimeoutError, http.client.IncompleteRead):
+                if delay is None:
+                    raise
+            else:
+                break
+            print(f"Transient sv2v transfer failure, retrying in {delay}s", flush=True)
+            time.sleep(delay)
+    digest = hashlib.sha256(payload).hexdigest()
     if digest != SV2V_SHA256:
         raise SystemExit(
             f"sv2v archive SHA256 mismatch: {digest}; expected {SV2V_SHA256}"
         )
+    if not archive.exists():
+        archive.write_bytes(payload)
     binary = directory / "sv2v"
     with zipfile.ZipFile(archive) as release:
         binary.write_bytes(release.read("sv2v-Linux/sv2v"))

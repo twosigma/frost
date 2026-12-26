@@ -72,6 +72,7 @@ Packet clock-domain crossing belongs to the enclosing
 sv2v, pinned in the image, converts the sources, and Yosys runs coarse
 synthesis. If the image lacks the pinned sv2v, the script downloads its
 release archive, checks the SHA-256, and caches it in `sim_build/synthesis/`.
+Transient transfer errors allow two retries after 20 and 110 seconds.
 
 The check fails on latches, blackboxes, structural errors, and out-of-range
 bit selects. Logs, source hashes, the converted Verilog, a JSON netlist, and

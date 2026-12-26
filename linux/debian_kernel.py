@@ -34,14 +34,18 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import io
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -50,6 +54,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+DOWNLOAD_DELAYS = (20, 110)
+TRANSIENT_HTTP = frozenset({408, 429, 500, 502, 503, 504})
 
 
 def log(message: str) -> None:
@@ -396,8 +402,8 @@ def manifest_holds(root: Path) -> bool:
 def download(package: DebianPackage, dl_dir: Path) -> Path:
     """Return a cached or downloaded .deb with the pinned size and SHA-256.
 
-    Download to a per-process temporary file and rename only after validation,
-    so readers cannot see partial files.
+    Retry transient transfers into a temporary file. Publish the file only
+    after validating the pinned size and checksum.
     """
     dl_dir.mkdir(parents=True, exist_ok=True)
     path = dl_dir / package.filename
@@ -406,15 +412,43 @@ def download(package: DebianPackage, dl_dir: Path) -> Path:
             return path
     log(f"fetching {package.filename}")
     temporary = dl_dir / f".{package.filename}.{os.getpid()}.{uuid.uuid4().hex[:8]}"
-    digest = hashlib.sha256()
-    size = 0
     try:
-        with urllib.request.urlopen(package.url, timeout=120) as response:
-            with temporary.open("wb") as out:
-                while chunk := response.read(1 << 20):
-                    digest.update(chunk)
-                    size += len(chunk)
-                    out.write(chunk)
+        for delay in (*DOWNLOAD_DELAYS, None):
+            digest = hashlib.sha256()
+            size = 0
+            try:
+                with urllib.request.urlopen(package.url, timeout=120) as response:
+                    length = getattr(response, "length", None)
+                    expected = package.size if length is None else length
+                    with temporary.open("wb") as out:
+                        while chunk := response.read(1 << 20):
+                            digest.update(chunk)
+                            size += len(chunk)
+                            out.write(chunk)
+                    # A sized HTTP read can return EOF without raising on a
+                    # truncated response. A complete response still needs the pin.
+                    if size < expected:
+                        raise ConnectionError(
+                            f"short transfer: expected {expected} bytes, got {size}"
+                        )
+            except urllib.error.HTTPError as error:
+                error.close()
+                if delay is None or error.code not in TRANSIENT_HTTP:
+                    raise
+            except urllib.error.URLError as error:
+                if delay is None or not isinstance(
+                    error.reason, (ConnectionError, TimeoutError, socket.gaierror)
+                ):
+                    raise
+            except (ConnectionError, TimeoutError, http.client.IncompleteRead):
+                if delay is None:
+                    raise
+            else:
+                break
+            log(
+                f"transient transfer error for {package.filename}, retrying in {delay}s"
+            )
+            time.sleep(delay)
         if size != package.size or digest.hexdigest() != package.sha256:
             raise RuntimeError(
                 f"{package.url}: expected {package.size} bytes sha256 "

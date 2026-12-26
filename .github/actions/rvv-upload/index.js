@@ -4,7 +4,7 @@
 // The upload action exposes no failure code to a subsequent workflow step.
 // Run its pinned distribution as a child so only its final transport error
 // can authorize another upload. Never run a shell or a test in this loop.
-const {execFileSync, spawnSync} = require('node:child_process')
+const {spawnSync} = require('node:child_process')
 const {createHash} = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -12,10 +12,42 @@ const path = require('node:path')
 // actions/upload-artifact v7.0.2, dist/upload/index.js (ES module).
 const revision = 'cf430e030ddbb5b0abf93d22962f4752f3646cd9'
 const checksum = 'c0e58b240360573e6d6c82ea1bb22deff4f85883e00211a52bd27822c3a22617'
+const clientUrl = `https://raw.githubusercontent.com/actions/upload-artifact/${revision}/dist/upload/index.js`
+const downloadDelays = [5000, 10000, 20000, 40000, 80000]
+const retryStatuses = new Set([408, 429, 500, 502, 503, 504])
+const retryCurlExits = new Set([5, 6, 7, 18, 28, 35, 52, 55, 56, 92])
+
+function wait(milliseconds) {
+  return new Promise(resolve => setTimeout(resolve, milliseconds))
+}
 
 function verify(file, expected) {
   const actual = createHash('sha256').update(fs.readFileSync(file)).digest('hex')
   if (actual !== expected) throw new Error(`SHA-256 mismatch for ${file}`)
+}
+
+async function downloadClient(file, url, expected, sleep) {
+  for (let attempt = 0; ; attempt++) {
+    const result = spawnSync('curl', [
+      '--disable', '-fsS', '--connect-timeout', '10', '--max-time', '20',
+      '--write-out', '%{http_code}', '-o', file, url,
+    ], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']})
+    if (result.error) throw new Error(`Cannot run curl for the pinned upload-artifact client: ${result.error.message}`)
+
+    const http = Number(result.stdout)
+    if (result.status === 0 && http === 200) {
+      verify(file, expected)
+      return
+    }
+    const retry = retryCurlExits.has(result.status) ||
+      (result.status === 22 && retryStatuses.has(http))
+    if (!retry || attempt === downloadDelays.length) {
+      const reason = result.stderr.trim().replace(/\s+/g, ' ') ||
+        (http ? `HTTP ${http}` : `curl exit ${result.status}`)
+      throw new Error(`Pinned upload-artifact client download failed after ${attempt + 1} attempt(s): ${reason}`)
+    }
+    await sleep(downloadDelays[attempt])
+  }
 }
 
 function transientCode(log) {
@@ -53,7 +85,7 @@ async function upload(client, temp) {
     const code = result.status === 1 && transientCode(result.stdout)
     if (attempt === 1 && code) {
       console.warn(`::warning::Artifact transfer failed (${code}). Retrying the same ZIP in five seconds.`)
-      await new Promise(resolve => setTimeout(resolve, 5000))
+      await wait(5000)
       continue
     }
     process.stdout.write(result.stdout)
@@ -63,13 +95,11 @@ async function upload(client, temp) {
   }
 }
 
-async function main() {
+async function main({url = clientUrl, expected = checksum, sleep = wait} = {}) {
   const temp = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'rvv-upload-'))
   try {
     const client = path.join(temp, 'upload.mjs')
-    execFileSync('curl', ['-fsS', '--max-time', '15', '--retry', '2', '--retry-all-errors', '-o', client,
-      `https://raw.githubusercontent.com/actions/upload-artifact/${revision}/dist/upload/index.js`])
-    verify(client, checksum)
+    await downloadClient(client, url, expected, sleep)
     await upload(client, temp)
   } finally {
     fs.rmSync(temp, {recursive: true, force: true})
@@ -80,4 +110,4 @@ if (require.main === module) main().catch(error => {
   console.error(error.message)
   process.exitCode = 1
 })
-module.exports = {upload}
+module.exports = {main, upload}

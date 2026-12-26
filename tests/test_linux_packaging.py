@@ -4478,12 +4478,14 @@ def test_debian_kernel_publishes_whole_entries(
 def test_debian_kernel_download_rejects_a_wrong_payload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A truncated or substituted download is refused and leaves nothing behind."""
+    """A complete but substituted download fails validation without retrying."""
     helper = _load_module(DEBIAN_KERNEL)
     package = helper.KERNEL_PACKAGE
     dl_dir = tmp_path / "dl"
 
     class Response(io.BytesIO):
+        length = len(b"not it")
+
         def __enter__(self) -> "Response":
             return self
 
@@ -4493,9 +4495,12 @@ def test_debian_kernel_download_rejects_a_wrong_payload(
     monkeypatch.setattr(
         helper.urllib.request, "urlopen", lambda url, timeout=0: Response(b"not it")
     )
+    delays: list[int] = []
+    monkeypatch.setattr(helper.time, "sleep", delays.append)
     with pytest.raises(RuntimeError, match=f"expected {package.size} bytes"):
         helper.download(package, dl_dir)
     assert list(dl_dir.iterdir()) == []
+    assert not delays
 
 
 def test_debian_kernel_verifies_the_module_it_builds(
