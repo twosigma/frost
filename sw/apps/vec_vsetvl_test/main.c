@@ -410,12 +410,15 @@ int main(void)
      * wait for that register. Here they name s3 (x19). An older divide keeps
      * the s3 write in the ROB while nine compressed nops give it time to
      * broadcast its result before the configuration instruction dispatches.
+     * Drain earlier operations first so an older producer cannot delay
+     * the broadcast into the dispatch cycle in either vtype mode.
      * Align each divide to a 32-byte I-cache line so a refill cannot split
      * the sequence. The consumer starts at byte 24, leaving room for a full
      * eight-byte fetch in the same line. */
     {
         unsigned long rd, q;
-        __asm__ volatile("li t1, 1000000007\n"
+        __asm__ volatile("fence.i\n"
+                         "li t1, 1000000007\n"
                          "li t2, 3\n"
                          ".balign 32\n"
                          "div %1, t1, t2\n"
@@ -431,7 +434,8 @@ int main(void)
                          : "t1", "t2", "s3", "memory");
         check_state(
             "vsetvli behind a done producer of its vtypei bits", rd, ref_vlmax(0x013), 0x013);
-        __asm__ volatile("li t1, 1000000007\n"
+        __asm__ volatile("fence.i\n"
+                         "li t1, 1000000007\n"
                          "li t2, 3\n"
                          ".balign 32\n"
                          "div %1, t1, t2\n"
