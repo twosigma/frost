@@ -29,11 +29,23 @@ incompatible compiler version. See the [Spike guide](iss/README.md) for profile 
 | `COREMARK_PLAIN=1` | Use GCC's `-O3` without tuning, profiles or explicit loop unrolling. The final `-fstrict-aliasing` cancels the common flags' `-fno-strict-aliasing` |
 | `MEM_CONFIG=ddr` | Place code and static data in cached DDR. The default scalar stack stays in BRAM |
 | `COREMARK_DDR_STACK=1` | Place the stack and workspace in cached DDR too. Requires `MEM_CONFIG=ddr`. The program reports `DDR (stack)`. The reservation is `FROST_DDR_STACK_BYTES` (default 1 MiB) |
+| `COREMARK_SV39=1` | Run in user mode with Sv39 translation. Requires `MEM_CONFIG=ddr` and selects the DDR stack |
 | `APP_TUNE_FLAGS` | Replace the tuning flags |
 | `COREMARK_SEED_SET` | `performance` (default) or `validation`, the two official seed sets |
 | `COREMARK_COMPRESSED=1` | Build with compressed instructions |
 | `COREMARK_SOURCE_ORDER` | Reorder the benchmark's translation units |
 | `ITERATIONS` | Timed iterations (default 20,000) |
+
+The Sv39 entry maps the first 2 MiB of DDR and the UART page at their
+physical addresses with 4 KiB pages, except for one probe page. A read through
+this alias of the root page table checks that translation works before timing
+starts. The program reports `Sv39 DDR (stack)`. It enables user access to `cycle` and
+enters the benchmark with `mret`. The port omits the machine profiling
+snapshots in this mode. A trap prints the cause, PC, trap value and
+`<<FAIL>>`. The code, data and stack must fit in the mapped DDR range.
+
+For a one-iteration CRC check, run `./scripts/frost.py cocotb coremark_ddr_stack`
+or `./scripts/frost.py cocotb coremark_sv39` from the repository root.
 
 ## Measuring
 

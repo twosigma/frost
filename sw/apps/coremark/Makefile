@@ -24,7 +24,7 @@ endif
 ifneq ($(words $(COREMARK_SOURCE_ORDER)),5)
 $(error COREMARK_SOURCE_ORDER must contain five sources)
 endif
-SRC_C := ../../lib/src/uart.c $(addprefix coremark/,$(addsuffix .c,$(COREMARK_SOURCE_ORDER))) core_portme.c ../../lib/src/tomasulo_profile_cache.c
+SRC_C := ../../lib/src/uart.c $(addprefix coremark/,$(addsuffix .c,$(COREMARK_SOURCE_ORDER))) core_portme.c
 INCLUDE_DIR = ./coremark
 
 # Use the RV64 hard-float ABI.
@@ -115,7 +115,6 @@ ITERATIONS ?= 20000
 # CoreMark allocates its workspace on the stack. Both settings stay
 # overridable so a targeted reproducer run can place it elsewhere.
 COREMARK_MEM_METHOD ?= MEM_STACK
-COREMARK_MEM_LOCATION ?= "$(if $(filter 1,$(COREMARK_DDR_STACK)),DDR (stack),STACK)"
 
 COREMARK_EXTRA_CFLAGS ?=
 COREMARK_EXTRA_LDFLAGS ?=
@@ -130,15 +129,36 @@ EXTRA_LDFLAGS = -lgcc $(COREMARK_EXTRA_LDFLAGS)
 
 # In the DDR tier the default scalar stack is in low BRAM. For a fully
 # cached workload, reserve the stack between the program and the DDR heap.
+COREMARK_SV39 ?= 0
+ifeq ($(COREMARK_SV39),1)
+COREMARK_DDR_STACK ?= 1
+ifneq ($(COREMARK_DDR_STACK),1)
+$(error COREMARK_SV39=1 requires the DDR stack)
+endif
+COREMARK_MEM_LOCATION ?= "Sv39 DDR (stack)"
+SRC_C += sv39.c
+EXTRA_CFLAGS += -DCOREMARK_SV39
+EXTRA_LDFLAGS += -Wl,--wrap=main
+else ifeq ($(COREMARK_SV39),0)
+SRC_C += ../../lib/src/tomasulo_profile_cache.c
+else
+$(error COREMARK_SV39 must be 0 or 1)
+endif
+
 COREMARK_DDR_STACK ?= 0
 ifeq ($(COREMARK_DDR_STACK),1)
+ifneq ($(MAKECMDGOALS),clean)
 ifneq ($(MEM_CONFIG),ddr)
 $(error COREMARK_DDR_STACK=1 requires MEM_CONFIG=ddr)
 endif
+endif
+COREMARK_MEM_LOCATION ?= "DDR (stack)"
 EXTRA_LDFLAGS += -Wl,--defsym=__frost_ddr_stack_bytes=$(FROST_DDR_STACK_BYTES)
 else ifneq ($(COREMARK_DDR_STACK),0)
 $(error COREMARK_DDR_STACK must be 0 or 1)
 endif
+
+COREMARK_MEM_LOCATION ?= "STACK"
 
 include ../../common/common.mk
 
