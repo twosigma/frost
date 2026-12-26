@@ -493,6 +493,12 @@ class OverlapBench:
                     return_owner=int(dut.head_context_q.value),
                     return_byte=int(dut.head_byte_q.value),
                     return_flags=int(dut.beat_flags.value),
+                    return_lanes=int(dut.lane_returns.value),
+                    lane_zero=int(dut.lane_results.value) & ((1 << 64) - 1),
+                    lane_zero_flags=int(dut.lane_exceptions.value) & 31,
+                    write_be=enable,
+                    flag_pulse=int(dut.o_flags_valid.value),
+                    flags=int(dut.o_flags.value),
                     fast=int(bool(int(dut.fast_accept.value))),
                     age=int(dut.prefetch_age_q.value),
                     hazard=int(dut.prefetch_write_hazard.value),
@@ -594,6 +600,57 @@ class OverlapBench:
             )
         self.memory[0] = int("a5" * (self.vlen // 8), 16)
         self.model.regs = self.memory.copy()
+
+
+@cocotb.test()
+async def half_add_then_widen(dut: Any) -> None:
+    """Only the instruction that consumed the signaling NaN may raise invalid."""
+    start_clock_in_reset(dut, 10)
+    dut.i_rdata.value = 0
+    for invalid_add in (False, True):
+        await _check_adjacent_returns(dut, invalid_add=invalid_add)
+
+
+async def _check_adjacent_returns(dut: Any, *, invalid_add: bool) -> None:
+    """Move the signaling NaN between the two instructions with no timing change."""
+    b = OverlapBench(dut)
+    b.memory[8] = 0x7C01 if invalid_add else 0x3C00
+    b.memory[16] = 0x4000
+    b.memory[10] = 0x3C00 if invalid_add else 0x7C01
+    add_result, add_flags = (0x7E00, 0x10) if invalid_add else (0x4200, 0)
+    wide_result, wide_flags = (0x3F800000, 0) if invalid_add else (0x7FC00000, 0x10)
+    await b.tick(reset=True)
+    await b.tick(reset=True)
+    b.observe = True
+    await b.send_queue(
+        [
+            Instruction("add", sew=16, vl=1, vd=24, vs2=8, vs1=16),
+            Instruction("cvt12", sew=16, vl=1, vd=26, vs2=10),
+        ]
+    )
+    await b.drain()
+    await b.tick()
+    # Label the first acceptance 2, independent of queue setup. Observations
+    # sample pins before each rising edge, including the registered flag pulse.
+    first = next(i for i, row in enumerate(b.observations) if row["accepted"])
+    rows = list(enumerate(b.observations[first:], start=2))
+    assert [t for t, r in rows if r["accepted"]] == [2, 7]
+    # A launch at 11 would collide with the add at 15.
+    assert [(t, r["lanes"]) for t, r in rows if r["lanes"]] == [(6, 1), (12, 1)]
+    assert [
+        (t, r["return_lanes"], r["lane_zero"], r["lane_zero_flags"])
+        for t, r in rows
+        if r["return_lanes"]
+    ] == [(15, 1, add_result, add_flags), (16, 1, wide_result, wide_flags)]
+    assert [(t, r["write_addr"], r["write_be"]) for t, r in rows if r["write"]] == [
+        (16, 24, 0x03),
+        (17, 26, 0x0F),
+    ]
+    assert b.memory[24] == add_result and b.memory[26] == wide_result
+    invalid_clock = 17 if invalid_add else 18
+    assert [(t, r["flags"]) for t, r in rows if r["flag_pulse"]] == [
+        (invalid_clock, 0x10)
+    ]
 
 
 @cocotb.test()

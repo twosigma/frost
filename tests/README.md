@@ -5169,9 +5169,13 @@ random initial clock edge from triggering assertions on uninitialized FP state.
 writes, owner reuse on the final write, and ordered per-instruction completion
 against a queue model.
 The `vec_fp_overlap_v*` and `vec_fp_overlap_reg_v*` benches exercise two live
-owners, RAW/WAW/WAR stalls,
-masked and widened register groups, mixed return latencies, competing broadcast
-and arithmetic writes, precise flags and reset. Both the default two-lane
+owners, RAW/WAW/WAR stalls, and a half add followed by a widening
+conversion. A signaling NaN in either instruction checks both directions
+of flag isolation. Each case checks the blocked launch, consecutive lane
+results, enabled write bytes and the clock of the single invalid pulse.
+The benches also check masked and widened register groups, mixed return
+latencies, competing broadcast and arithmetic writes, precise flags and
+reset. Both the default two-lane
 benches and the explicit `vec_fp_overlap_sum_v*` variants use the dedicated
 sum unit. With `FROST_VEC_SUM_UNIT=0`, FP32 and FP64 sums, including widening
 forms, wait for older FP work and hold younger instructions until the sum

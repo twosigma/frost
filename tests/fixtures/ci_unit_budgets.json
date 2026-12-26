@@ -3153,6 +3153,21 @@
       "container_memory_peak_bytes": {
         "vec_bf16_vmu_v256": 833523712
       }
+    },
+    {
+      "base_commit": "abf5ae7869d9ff594a5c2a63559bd039e856b6a0",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "description": "Clean adjacent-return simulation with FROST_RANDOM_START_SEED=1 and four build jobs. Wall seconds include compilation and all test cases. The container memory peak includes file cache. Hosted scheduling uses separate measurements.",
+      "test_source_sha256": {
+        "verif/cocotb_tests/vector/test_vec_fp_overlap.py": "a29ee1d1c7e409074cb222598d708aa21b340261ac9b8a608219139db722de43",
+        "tests/test_run_cocotb.py": "ab154b59bb0ec50574a27e332d91587221eba212fc09106a9152790c50ae2314"
+      },
+      "measured_seconds": {
+        "vec_fp_overlap_reg_v256": 81.0492
+      },
+      "container_memory_peak_bytes": {
+        "vec_fp_overlap_reg_v256": 461950976
+      }
     }
   ],
   "hosted_measurements": [
