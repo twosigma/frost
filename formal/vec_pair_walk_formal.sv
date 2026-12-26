@@ -14,12 +14,16 @@
  *    limitations under the License.
  */
 
-// Six vector instructions through the real issue queue, engine and executors.
+// Normally six vector instructions through the real issue queue, engine and executors.
 // The first is a packed dot and the second an FP form that can join it. The
 // rest are any mix of the sharing forms, and every register group is free.
 // Register reads and lane results are zero, because issue and port ownership
 // read no data. The simulation checks of the unit, engine and executors are the
 // properties.
+//
+// STARVE sends one full dot, a disjoint vfmacc.vv and 24 more full dots.
+// Five competing commands in the short walk can deny at most 20 clocks.
+// The longer stream can cross the 32-clock port starvation threshold.
 //
 // FORM 4 and 5 add BF16 instructions. In both, two of the six instructions are
 // packed dots, one FP form shares the ports with a dot, another runs alone and
@@ -148,6 +152,7 @@ module vec_pair_walk_formal #(
     parameter int FORM = 3,
     // Commit one instruction in every clock, or stall at arbitrary clocks.
     parameter bit STALLS = 1'b1,
+    parameter bit STARVE = 1'b0,
     parameter bit BF16_COVER = 1'b0
 ) (
     input logic i_clk,
@@ -177,11 +182,17 @@ module vec_pair_walk_formal #(
   // The BF16 cover driver may select a second program on the reset
   // edge. Keep all six instructions in each original program intact.
   wire contended = BF16_COVER && program_q[0][12];
-  logic [2:0] next_q;
-  wire [2:0] slot = 3'(t - 8'd1);
-  wire alloc = !rst && t <= 8'd6;
-  wire commit = t >= 8'd4 && next_q < 3'd6 && {5'd0, next_q} + 8'd4 <= t &&
-      (i_commit_ok || !STALLS);
+  localparam int Commands = STARVE ? 26 : 6;
+  localparam int CountW   = $clog2(Commands + 1);
+  logic [CountW-1:0] next_q;
+  logic hold_q;
+  wire [CountW-1:0] slot = CountW'(t - 8'd1);
+  wire alloc = !rst && t <= Commands;
+  // The long walk can fill the queue. The hold applies to the commit
+  // reported on the next clock over the registered bus.
+  wire commit = t >= 8'd4 && next_q < Commands && 8'(next_q) + 8'd4 <= t &&
+      (i_commit_ok || !STALLS) && (!STARVE || !hold_q);
+  wire [CountW-1:0] head = next_q + CountW'(commit);
 
   function automatic form_e form(input int k, input logic [12:0] raw);
     if (contended) begin
@@ -240,8 +251,20 @@ module vec_pair_walk_formal #(
     return f == MASK || f == SHIFT ? 16'd128 : 16'd32;
   endfunction
   form_e alloc_form, commit_form;
-  assign alloc_form  = form(int'(slot), program_q[slot]);
-  assign commit_form = form(int'(next_q), program_q[next_q]);
+  logic [31:0] alloc_insn;
+  if (STARVE) begin : g_stream
+    // All groups have four rows. The dots read v20 and accumulate into v0.
+    // The FMA reads v4 and v12 and accumulates into v8.
+    assign alloc_form = slot == 1 ? FMA : DOT;
+    assign commit_form = next_q == 1 ? FMA : DOT;
+    assign alloc_insn = encode(
+        alloc_form, slot == 1 ? {1'b0, 3'd3, 3'd1, 3'd2, 3'd0} : {1'b0, 3'd5, 3'd0, 3'd0, 3'd0}
+    );
+  end else begin : g_program
+    assign alloc_form  = form(int'(slot), program_q[slot]);
+    assign commit_form = form(int'(next_q), program_q[next_q]);
+    assign alloc_insn  = encode(alloc_form, fields(int'(slot), program_q[slot]));
+  end
   logic idle, flags;
   logic [1:0] pending;
 
@@ -264,7 +287,7 @@ module vec_pair_walk_formal #(
       .i_alloc_is_vcfg(0),
       .i_alloc_vtype(vtype(alloc_form)),
       .i_alloc_vmt_idx('0),
-      .i_alloc_insn(encode(alloc_form, fields(int'(slot), program_q[slot]))),
+      .i_alloc_insn(alloc_insn),
       .i_alloc_2(0),
       .i_alloc_tag_2('0),
       .i_commit_valid(commit),
@@ -272,15 +295,15 @@ module vec_pair_walk_formal #(
       .i_commit_exception(0),
       .i_commit_value('0),
       .i_vcfg_commit_valid(0),
-      .i_vl(vl(commit_form, next_q)),
+      .i_vl(vl(commit_form, next_q[2:0])),
       .i_vtype(vtype(commit_form)),
       .i_vstart(0),
       .i_vxrm(0),
       .i_frm(0),
       .i_alloc_is_vfscalar(0),
       .i_fp_read_data('0),
-      .i_head_tag(TagW'(next_q + 3'(commit))),
-      .i_rob_empty(next_q == 3'd6),
+      .i_head_tag(TagW'(head)),
+      .i_rob_empty((STARVE ? head : next_q) == Commands),
       .i_head_safe(1),
       .i_flush_all(0),
       .i_flush_spec(0),
@@ -329,7 +352,8 @@ module vec_pair_walk_formal #(
     if (rst) begin
       program_q <= i_program;
       next_q <= '0;
-    end else if (commit) next_q <= next_q + 3'd1;
+    end else if (commit) next_q <= head;
+    hold_q <= !rst && u.o_commit_hold;
     if (rst || !u.pair_fp_q) scale_q <= 0;
     if (!rst && u.join_fp) scale_q <= fp_insn[31:26] == 6'h38;
     starved_q  <= !rst && u.eng_pair_starved;
@@ -340,8 +364,8 @@ module vec_pair_walk_formal #(
     if (rst) begin
       // The widening form may overlap only the upper half of its destination.
       for (int k = 0; k < 6; k++) begin
-        assume (Bf16 || form(k, i_program[k]) != SCALE || i_program[k][11:9] != i_program[k][5:3] ||
-                i_program[k][12]);
+        assume (STARVE || Bf16 || form(k, i_program[k]) != SCALE ||
+                i_program[k][11:9] != i_program[k][5:3] || i_program[k][12]);
       end
     end else begin
       p_starved_stops : assert (!starved_q || !u.pair_fp_q || !u.pop);
@@ -350,7 +374,7 @@ module vec_pair_walk_formal #(
         cover (scale_q && u.pair_fp_q && u.u_engine.fp_we && !u.u_engine.fp_wr_grant);
       if (first_fma) begin
         // The standalone BF16 programs exercise their own ordering covers.
-        if (!Bf16) begin
+        if (!Bf16 && !STARVE) begin
           c_hold : cover (u.u_engine.u_fp_exec.pair_wait);
           c_peer_dot : cover (u.pop_int_exec && u.peer_int && !u.aux_idle);
           c_peer_group : cover (u.pop_grp && u.peer_group);
@@ -359,8 +383,56 @@ module vec_pair_walk_formal #(
         c_join : cover (u.join_fp);
         c_deferred : cover (u.pair_fp_q && u.u_engine.fp_we && !u.u_engine.fp_wr_grant);
         c_released : cover (released_q && u.fp_idle);
-        if (vec_pkg::FpRolling) begin
+        if (vec_pkg::FpRolling && !STARVE) begin
           c_ahead_after_join : cover (released_q && u.u_engine.u_fp_exec.roll_q);
+        end
+      end
+    end
+  end
+
+  if (STARVE) begin : g_starve
+    // Count consecutive denials independently. Until grant the next word
+    // must still be offered. All four writes go to consecutive full rows.
+    logic [7:0] denied_q;
+    logic [2:0] writes_q;
+    logic eligible_q, veto_q, served_q;
+    wire waiting = u.pair_fp_q && u.u_engine.fp_we;
+    wire denied = waiting && !u.u_engine.fp_wr_grant;
+    wire granted = waiting && u.u_engine.fp_wr_grant;
+    // Reconstruct dot permission without the starvation veto. The registered
+    // verdict needs a stable, disjoint head on the preceding edge.
+    wire stable_dot = u.count_q != 0 && !u.pop && u.head_pair.dot;
+    wire ready_dot = eligible_q && u.pop_non_grp_base && u.e_is_extra && u.pair_fp_q &&
+        u.head_pair.dot && u.group_empty && u.crypto_idle &&
+        (u.aux_idle || (u.dot_owned_q && u.local_stream));
+    wire veto = denied && starved_q && u.eng_pair_starved && ready_dot && !u.pop;
+    always_ff @(posedge i_clk) begin
+      if (rst) begin
+        denied_q <= '0;
+        writes_q <= '0;
+        eligible_q <= 1'b0;
+        veto_q <= 1'b0;
+        served_q <= 1'b0;
+      end else begin
+        denied_q   <= denied ? denied_q + 8'd1 : '0;
+        eligible_q <= stable_dot && u.pair_fp_q && u.peer_hit == '0;
+        p_cutoff : assert (u.eng_pair_starved == (denied_q >= 8'd32));
+        p_keep_waiting : assert (denied_q == 0 || waiting);
+        if (waiting) begin
+          p_next_word : assert (writes_q < 4 && u.u_engine.fp_waddr == 5'd8 + 5'(writes_q));
+        end
+        if (veto) veto_q <= 1'b1;
+        if (granted) begin
+          writes_q <= writes_q + 3'd1;
+          p_write_port :
+          assert (u.u_engine.rf_we[0] && u.u_engine.rf_waddr[0] == u.u_engine.fp_waddr &&
+                  (&u.u_engine.rf_wbe[0]));
+          if (veto_q) served_q <= 1'b1;
+        end
+        c_veto : cover (veto);
+        c_grant : cover (veto_q && granted);
+        if (t == 8'd160) begin
+          p_service : assert (served_q && writes_q == 4 && next_q == Commands && idle);
         end
       end
     end
