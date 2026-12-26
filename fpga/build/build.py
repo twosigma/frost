@@ -2318,8 +2318,6 @@ def run_x3_step_directive_sweep(
     tcl_report_prefix = _TCL_REPORT_PREFIX[step]
     board_build = build_dir if build_dir is not None else script_dir / board_name
     main_work = board_build / "work"
-    main_work.mkdir(parents=True, exist_ok=True)
-
     # Validate the input checkpoint and GTY mode before mutating files or launching Vivado.
     try:
         require_board_gty_rx_eq(main_work, board_name)
@@ -2329,6 +2327,7 @@ def run_x3_step_directive_sweep(
             "Use the checkpoint's configuration or restart synthesis."
         )
         return False, None, ""
+    main_work.mkdir(parents=True, exist_ok=True)
     if step in STEPS[STEPS.index("place") + 1 :] and not require_x3_post_place_gate(
         main_work
     ):
@@ -3103,8 +3102,6 @@ def run_step(
     """
     board_build = build_dir if build_dir is not None else script_dir / board_name
     main_work = board_build / "work"
-    main_work.mkdir(parents=True, exist_ok=True)
-
     if step != "synth":
         try:
             require_board_gty_rx_eq(main_work, board_name)
@@ -3115,6 +3112,7 @@ def run_step(
             )
             return False, None, ""
 
+    main_work.mkdir(parents=True, exist_ok=True)
     if (
         board_name == "x3"
         and step in STEPS[STEPS.index("place") + 1 :]
@@ -3753,20 +3751,16 @@ Behavior:
   * X3 includes the vector unit unless --no-vector omits it. A resume must give the
     same choice as the checkpoint, and such a build does not update the README
     utilization table.
-  * These environment variables select vector and floating-point hardware at
-    synthesis on both boards. Each is 0 or 1. FROST_VEC_FP_ROLLING,
-    FROST_VECTOR_DOT4, FROST_DOT_FP_PAIR, FROST_ZFBFMIN,
-    FROST_VECTOR_ZVFBFMIN, FROST_VECTOR_ZVFBFWMA, FROST_VECTOR_BF16_ROLLING,
-    FROST_VECTOR_ZVFH, FROST_VEC_EARLY_LOAD, FROST_VEC_STRIDE_SPAN,
-    FROST_VEC_FAST_TURN and FROST_VEC_SUM_UNIT default to 1 on 256-bit vector
-    targets (with FROST_VECTOR_BF16_ROLLING following FROST_VECTOR_ZVFBFMIN,
-    and the 256-bit options auto-gating off on scalar, non-256-bit, or
-    packed-dot-disabled targets) and the others to 0:
-      FROST_VEC_FP_ROLLING  FROST_VECTOR_DOT4  FROST_DOT_FP_PAIR  FROST_ZFBFMIN
-      FROST_VECTOR_ZVFBFMIN  FROST_VECTOR_ZVFBFWMA  FROST_VECTOR_BF16_ROLLING
-      FROST_VECTOR_ZVFH  FROST_VEC_EARLY_LOAD  FROST_VEC_STRIDE_SPAN
-      FROST_VEC_FAST_TURN  FROST_VEC_SUM_UNIT  FROST_VECTOR_ZVVM_STATE
-      FROST_VECTOR_ZVVM_TILE  FROST_VECTOR_ZVVM_INT  FROST_VECTOR_ZVVM_BF16
+  * Use 0 or 1 for the vector and floating-point synthesis switches.
+    FROST_VECTOR_DOT4, FROST_ZFBFMIN, FROST_VECTOR_ZVFBFMIN,
+    FROST_VECTOR_ZVFBFWMA, FROST_VECTOR_ZVFH, FROST_VEC_EARLY_LOAD,
+    FROST_VEC_STRIDE_SPAN, FROST_VEC_FAST_TURN and FROST_VEC_SUM_UNIT default
+    to 1 at every width. FROST_VECTOR_ZVVM_STATE, FROST_VECTOR_ZVVM_TILE,
+    FROST_VECTOR_ZVVM_INT and FROST_VECTOR_ZVVM_BF16 default to 0.
+    FROST_VEC_FP_ROLLING defaults to 1 on 256-bit vector targets and 0
+    elsewhere. FROST_DOT_FP_PAIR additionally needs FROST_VECTOR_DOT4=1
+    for that default. FROST_VECTOR_BF16_ROLLING defaults to 1 on 256-bit
+    vector targets with FROST_VECTOR_ZVFBFMIN=1 and 0 elsewhere.
     Synthesis stops if the Vivado fileset defines a switch differently.
     A resume must set the same values as the checkpoint. A value that this RTL
     does not read is refused. A build with a non-default value does not update

@@ -135,13 +135,22 @@ def _spawn_make(
             *args,
         ],
         cwd=app,
-        env=env,
+        env={**env, "LC_ALL": "C"},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         start_new_session=True,
         umask=umask,
     )
+
+
+def _terminate_make(proc: subprocess.Popen[str]) -> None:
+    """Require SIGTERM at make or a recipe termination reported by make."""
+    os.killpg(proc.pid, signal.SIGTERM)
+    stdout, stderr = proc.communicate(timeout=10)
+    assert proc.returncode == -signal.SIGTERM or (
+        proc.returncode == 2 and ("Terminated" in stderr or "Error 143" in stderr)
+    ), (proc.returncode, stdout, stderr)
 
 
 def _cleanup_procs(procs: list[subprocess.Popen[str]]) -> None:
@@ -301,15 +310,25 @@ def test_common_mk_build_config_concurrent_writers_mtime_and_signal(
         _wait_for(ready_sig.is_file, procs=sig_procs)
         live_tmp = Path(ready_sig.read_text(encoding="utf-8"))
         assert live_tmp.is_file()
-        os.killpg(proc.pid, signal.SIGTERM)
-        proc.wait(timeout=10)
-        assert proc.returncode != 0
+        _terminate_make(proc)
     finally:
         _cleanup_procs(sig_procs)
 
     assert not live_tmp.exists()
     assert _orphan_temps(app, ".frost-build-config.bin") == []
     assert target.read_text(encoding="utf-8") == sentinel
+
+    readonly = _run_make(
+        app,
+        f"EXTRA_CFLAGS={winner_flag}",
+        target.name,
+        env=plain_env,
+        umask=0o200,
+    )
+    assert readonly.returncode == 0, readonly.stdout + readonly.stderr
+    assert target.read_text(encoding="utf-8") == final_text
+    assert stat.S_IMODE(target.stat().st_mode) == 0o466
+    assert _orphan_temps(app, target.name) == []
 
 
 def test_common_mk_dependency_file_atomic_overlap_mtime_and_failure(
@@ -468,28 +487,33 @@ def test_common_mk_dependency_file_atomic_overlap_mtime_and_failure(
         sig_procs.append(proc)
         _wait_for((sig_sync / "ready_sig").is_file, procs=sig_procs)
         assert len(_orphan_temps(app, ".frost-deps.o")) == 1
-        os.killpg(proc.pid, signal.SIGTERM)
-        proc.wait(timeout=10)
-        assert proc.returncode != 0
+        _terminate_make(proc)
     finally:
         _cleanup_procs(sig_procs)
 
     assert _orphan_temps(app, ".frost-deps.o") == []
     assert deps_file.read_text(encoding="utf-8") == sentinel
 
+    stable_deps = "sw.elf: main.c\n"
+    readonly = _run_make(
+        app,
+        "-o",
+        ".frost-build-config.bin",
+        f"CC={stub_cc}",
+        "sw.elf",
+        env=_clean_make_env(TEST_DEPS_PAYLOAD=stable_deps),
+        umask=0o200,
+    )
+    assert readonly.returncode == 0, readonly.stdout + readonly.stderr
+    assert deps_file.read_text(encoding="utf-8") == stable_deps
+    assert stat.S_IMODE(deps_file.stat().st_mode) == 0o466
+    assert _orphan_temps(app, deps_file.name) == []
 
-def test_common_mk_ddr_images_atomic_overlap_failure_and_signal(
-    tmp_path: Path,
-) -> None:
-    """DDR image rules publish atomically with unique temps and clean up on errors."""
-    if shutil.which("make") is None or shutil.which("mktemp") is None:
-        pytest.skip("requires make and mktemp")
 
+def _ddr_image_fixture(tmp_path: Path) -> tuple[Path, Path]:
+    """Create a minimal ELF and an objcopy stub for image-rule tests."""
     app = _make_fixture_app(tmp_path)
     (app / "sw.elf").write_text("dummy-elf\n", encoding="utf-8")
-    ddr_mem = app / "sw_ddr.mem"
-    ddr_txt = app / "sw_ddr.txt"
-    ddr_bin = app / "sw_ddr.bin"
 
     stub_objcopy = _write_executable(
         tmp_path / "stub_objcopy.py",
@@ -517,6 +541,19 @@ def test_common_mk_ddr_images_atomic_overlap_failure_and_signal(
         "if mode == 'fail':\n"
         "    sys.exit(3)\n",
     )
+
+    return app, stub_objcopy
+
+
+def test_common_mk_ddr_mem_atomic_overlap_failure_and_signal(
+    tmp_path: Path,
+) -> None:
+    """DDR image rules publish atomically with unique temps and clean up on errors."""
+    if shutil.which("make") is None or shutil.which("mktemp") is None:
+        pytest.skip("requires make and mktemp")
+
+    app, stub_objcopy = _ddr_image_fixture(tmp_path)
+    ddr_mem = app / "sw_ddr.mem"
 
     # 1. Two synchronized writers on sw_ddr.mem with disjoint payloads.
     sync_mem = tmp_path / "sync_mem"
@@ -628,9 +665,7 @@ def test_common_mk_ddr_images_atomic_overlap_failure_and_signal(
         _wait_for((sig_mem / "ready_sig").is_file, procs=sig_procs)
         live_tmp = Path((sig_mem / "ready_sig").read_text(encoding="utf-8"))
         assert live_tmp.is_file()
-        os.killpg(proc.pid, signal.SIGTERM)
-        proc.wait(timeout=10)
-        assert proc.returncode != 0
+        _terminate_make(proc)
     finally:
         _cleanup_procs(sig_procs)
 
@@ -638,9 +673,29 @@ def test_common_mk_ddr_images_atomic_overlap_failure_and_signal(
     assert ddr_mem.read_text(encoding="utf-8") == sentinel_mem
     assert _orphan_temps(app, "sw_ddr.mem") == []
 
-    # 4. sw_ddr.txt + sw_ddr.bin overlap, empty fallback, failing xxd, and SIGTERM.
-    if shutil.which("xxd") is None or shutil.which("awk") is None:
-        return
+    readonly = _run_make(
+        app,
+        "-B",
+        "-o",
+        "sw.elf",
+        f"OBJCOPY={stub_objcopy}",
+        ddr_mem.name,
+        env=_clean_make_env(),
+        umask=0o200,
+    )
+    assert readonly.returncode == 0, readonly.stdout + readonly.stderr
+    assert ddr_mem.read_text(encoding="utf-8") == "00000000\n"
+    assert stat.S_IMODE(ddr_mem.stat().st_mode) == 0o466
+
+
+def test_common_mk_ddr_text_atomic_overlap_failure_and_signal(tmp_path: Path) -> None:
+    """DDR text and binary products preserve their contents on failure."""
+    if any(shutil.which(tool) is None for tool in ("make", "mktemp", "xxd", "awk")):
+        pytest.skip("requires make, mktemp, xxd and awk")
+
+    app, stub_objcopy = _ddr_image_fixture(tmp_path)
+    ddr_txt = app / "sw_ddr.txt"
+    ddr_bin = app / "sw_ddr.bin"
     sync_txt = tmp_path / "sync_txt"
     sync_txt.mkdir()
     # Two disjoint 8-byte little-endian binary payloads.
@@ -662,6 +717,7 @@ def test_common_mk_ddr_images_atomic_overlap_failure_and_signal(
                     TEST_WRITER_TAG="alpha",
                     TEST_PAYLOAD_HEX=hex_alpha,
                 ),
+                umask=0o027,
             )
         )
         txt_procs.append(
@@ -676,6 +732,7 @@ def test_common_mk_ddr_images_atomic_overlap_failure_and_signal(
                     TEST_WRITER_TAG="beta",
                     TEST_PAYLOAD_HEX=hex_beta,
                 ),
+                umask=0o027,
             )
         )
         _wait_for(
@@ -703,8 +760,8 @@ def test_common_mk_ddr_images_atomic_overlap_failure_and_signal(
     assert _orphan_temps(app, "sw_ddr.txt") == []
     assert ddr_txt.read_text(encoding="utf-8") in (txt_alpha, txt_beta)
     assert ddr_bin.read_bytes() in (bytes.fromhex(hex_alpha), bytes.fromhex(hex_beta))
-    assert stat.S_IMODE(ddr_txt.stat().st_mode) == 0o644
-    assert stat.S_IMODE(ddr_bin.stat().st_mode) == 0o644
+    assert stat.S_IMODE(ddr_txt.stat().st_mode) == 0o640
+    assert stat.S_IMODE(ddr_bin.stat().st_mode) == 0o640
 
     # Failing xxd must fail the rule, leave old sw_ddr.txt/sw_ddr.bin intact, and clean up.
     bad_bin_dir = tmp_path / "bad_xxd"
@@ -771,9 +828,7 @@ def test_common_mk_ddr_images_atomic_overlap_failure_and_signal(
         _wait_for((sig_txt / "ready_sig").is_file, procs=sig_txt_procs)
         assert len(_orphan_temps(app, "sw_ddr.bin")) == 1
         assert len(_orphan_temps(app, "sw_ddr.txt")) == 1
-        os.killpg(proc.pid, signal.SIGTERM)
-        proc.wait(timeout=10)
-        assert proc.returncode != 0
+        _terminate_make(proc)
     finally:
         _cleanup_procs(sig_txt_procs)
 
@@ -782,6 +837,66 @@ def test_common_mk_ddr_images_atomic_overlap_failure_and_signal(
     assert _orphan_temps(app, "sw_ddr.bin") == []
     assert _orphan_temps(app, "sw_ddr.txt") == []
 
+    readonly = _run_make(
+        app,
+        "-B",
+        "-o",
+        "sw.elf",
+        f"OBJCOPY={stub_objcopy}",
+        ddr_txt.name,
+        env=_clean_make_env(TEST_PAYLOAD_HEX=hex_alpha),
+        umask=0o200,
+    )
+    assert readonly.returncode == 0, readonly.stdout + readonly.stderr
+    assert ddr_txt.read_text(encoding="utf-8") == txt_alpha
+    assert ddr_bin.read_bytes() == bytes.fromhex(hex_alpha)
+    assert stat.S_IMODE(ddr_txt.stat().st_mode) == 0o466
+    assert stat.S_IMODE(ddr_bin.stat().st_mode) == 0o466
+    assert _orphan_temps(app, ddr_bin.name) == []
+    assert _orphan_temps(app, ddr_txt.name) == []
+
     # Ensure sw/common/common.mk itself contains no single-quoted literal $$$$ temps.
     common_text = COMMON_MK.read_text(encoding="utf-8")
     assert ".$$$$.tmp" not in common_text
+
+
+def test_common_mk_bram_text_preserves_previous_image_on_converter_error(
+    tmp_path: Path,
+) -> None:
+    """Publish BRAM hex only when both conversion commands succeed."""
+    if any(shutil.which(tool) is None for tool in ("make", "mktemp", "xxd", "awk")):
+        pytest.skip("requires make, mktemp, xxd and awk")
+
+    app = _make_fixture_app(tmp_path)
+    (app / "sw.bin").write_bytes(bytes.fromhex("78563412f0debc9a"))
+    target = app / "sw.txt"
+    old_image = "deadbeef\n"
+    target.write_text(old_image, encoding="utf-8")
+    pinned_ns = 1_700_000_000_000_000_000
+    os.utime(target, ns=(pinned_ns, pinned_ns))
+    bad_bin = tmp_path / "bad_xxd"
+    bad_bin.mkdir()
+    _write_executable(bad_bin / "xxd", "#!/bin/sh\nprintf 'partial\\n'\nexit 7\n")
+
+    failed = _run_make(
+        app, "-B", "-o", "sw.bin", target.name, env=_clean_make_env(bad_bin)
+    )
+    assert failed.returncode != 0, failed.stdout + failed.stderr
+    assert target.read_text(encoding="utf-8") == old_image
+    assert target.stat().st_mtime_ns == pinned_ns
+    assert _orphan_temps(app, target.name) == []
+
+    good = _run_make(
+        app, "-B", "-o", "sw.bin", target.name, env=_clean_make_env(), umask=0o027
+    )
+    assert good.returncode == 0, good.stdout + good.stderr
+    assert target.read_text(encoding="utf-8") == "12345678\n9abcdef0\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    assert _orphan_temps(app, target.name) == []
+
+    target.unlink()
+    target.mkdir()
+    failed = _run_make(app, "-B", "-o", "sw.bin", target.name, env=_clean_make_env())
+    assert failed.returncode != 0, failed.stdout + failed.stderr
+    assert not list(target.iterdir())
+    assert _orphan_temps(app, target.name) == []

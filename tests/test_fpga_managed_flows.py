@@ -2940,6 +2940,22 @@ def test_board_vector_config_reads_rtl_defaults_and_variants(tmp_path: Path) -> 
         loader.board_vector_config("x3", project_root=bad_vlen)
 
 
+def test_board_vector_config_respects_explicit_sv_width(tmp_path: Path) -> None:
+    """Accept a representable VLEN and reject values that need more bits."""
+    _write_vector_board_repo(tmp_path)
+    top = tmp_path / "boards/x3/x3_frost.sv"
+    original = top.read_text(encoding="utf-8")
+    assert ".VLEN(256)" in original
+    top.write_text(original.replace(".VLEN(256)", ".VLEN(9'd256)"), encoding="utf-8")
+    assert loader.board_vector_config("x3", project_root=tmp_path) == (256, True)
+    for literal in ("4'd256", "8'h100", "0'd256"):
+        top.write_text(
+            original.replace(".VLEN(256)", f".VLEN({literal})"), encoding="utf-8"
+        )
+        with pytest.raises(ValueError, match="cannot parse VLEN parameter expression"):
+            loader.board_vector_config("x3", project_root=tmp_path)
+
+
 @pytest.mark.parametrize(
     "board,app,argv_extra,expected_cflags",
     [

@@ -27,6 +27,13 @@ import reset_timing_audit as rta
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_preset_selector_boundary() -> None:
+    """Only the preset pin name selects this unrelated hierarchy for checking."""
+    preset = "set_false_path -to [get_pins */PRE]"
+    unrelated = "set_false_path -to [get_pins */PRELOAD]"
+    assert rta._extract_xdc_reset_statements(f"{unrelated}\n{preset}") == preset
+
+
 def test_per_flow_manifest_covers_all_four_flows() -> None:
     """Every flow has an explicit manifest and requires post-impl physical review."""
     assert set(rta.FLOW_MANIFESTS) == {"asic", "ooc_h7", "x3", "vcu118"}
@@ -290,6 +297,19 @@ def test_fpga_xdc_negative_controls_deleted_duplicate_domain_and_overlap(
         "overlapping set_false_path" in e for e in overlap.errors
     )
     assert overlap.cut_tx_endpoints
+
+    # A broad selector can hit those same endpoints without naming the reset instance.
+    broad = rta.audit_fpga_xdc_tx_reset(
+        REPO_ROOT,
+        flow,
+        xdc_text=original
+        + (
+            "\nset_false_path -to [get_pins -hierarchical -filter "
+            '{NAME =~ "*chain_q_reg*/PRE"}]\n'
+        ),
+    )
+    assert any("overlapping set_false_path" in error for error in broad.errors)
+    assert broad.cut_tx_endpoints
 
     # 6. Adding -datapath_only to a TX-clock 1.0 ns segment drops hold/removal checks.
     bad_dp_text = original.replace(

@@ -409,7 +409,9 @@ def linux_ddr_limit(ddr_bytes: int, override: str | None) -> int:
 
 
 _SV_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
-_SV_LITERAL_RE = re.compile(r"^(?:\d+)?'([sS]?)([bBdDhHoO])([0-9a-fA-F_]+)$")
+_SV_LITERAL_RE = re.compile(
+    r"^(?P<width>\d+)?'[sS]?(?P<radix>[bBdDhHoO])(?P<digits>[0-9a-fA-F_]+)$"
+)
 # The spellings _parse_sv_int reads. A SystemVerilog width, value or plain number
 # never starts with "_" ("_256" is a name), but "_" may repeat or trail after the
 # first digit. 0x, 0b and 0o are Python notation: int() says where "_" may go.
@@ -461,7 +463,7 @@ def _split_sv_top_level_commas(text: str) -> list[str]:
 
 
 def _parse_sv_int(expression: str) -> int:
-    """Parse an unsigned SystemVerilog integer literal or decimal/hex integer."""
+    """Parse an integer literal, rejecting digits that overflow an explicit SV width."""
     token = expression.strip()
     number = _SV_NUMBER_RE.fullmatch(token)
     if number is None:
@@ -472,7 +474,14 @@ def _parse_sv_int(expression: str) -> int:
     match = _SV_LITERAL_RE.match(cleaned)
     if match is not None:
         base_map = {"b": 2, "d": 10, "h": 16, "o": 8}
-        return int(match.group(3), base_map[match.group(2).lower()])
+        value = int(match["digits"], base_map[match["radix"].lower()])
+        if match["width"] is not None:
+            width = int(match["width"])
+            if width == 0 or value.bit_length() > width:
+                raise ValueError(
+                    f"integer literal does not fit its width: {expression!r}"
+                )
+        return value
     return int(cleaned, 0)
 
 
@@ -519,7 +528,8 @@ def board_vector_config(
     A scalar board (``VECTOR=0``) returns ``(0, False)``; a vector board
     (``VECTOR=1``) returns ``(VLEN, bool(VECTOR_ADVERTISE))``. When ``vector``
     is true on ``vcu118``, applies the opt-in ``VECTOR=1`` / ``VECTOR_ADVERTISE=1``
-    synthesis generics to the top module.
+    synthesis generics to the top module. Sized parameter literals must fit
+    their declared width.
     """
     if board not in BOARD_CONFIG:
         raise ValueError(f"Unknown board: {board}")

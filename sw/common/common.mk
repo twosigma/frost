@@ -269,6 +269,11 @@ EFFECTIVE_BUILD_CONFIG = MEM_CONFIG=$(MEM_CONFIG)|FROST_DEBUG=$(FROST_DEBUG)|FPG
 # Quote a single-line make value; CFLAGS contains literal single quotes.
 shell_quote = '$(subst ','"'"',$(1))'
 
+# Keep temporary files writable by their owner until they are published.
+# Reject a directory at the output path. Only the temporary file gets the
+# optional second argument, used to distinguish the intermediate xxd output.
+private_temp = $$(test ! -d $(call shell_quote,$(1)) && umask 077 && mktemp -- $(call shell_quote,$(1)$(2)).XXXXXX)
+
 # Build targets
 all: $(EXECUTABLE_ELF_FILE) $(VERILOG_HEX_FILE) $(DWORD_HEX_FILE) $(RAW_BINARY_FILE) $(VIVADO_BRAM_FILE) $(DDR_HEX_FILE) \
      $(DDR_TXT_FILE) $(DISASSEMBLY_FILE) $(IMEM_INIT_TARGETS)
@@ -287,12 +292,12 @@ $(BUILD_CONFIG_FILE): FORCE
 	for sig in HUP INT QUIT TERM; do \
 	    trap '[ -z "$$tmp" ] || rm -f -- "$$tmp"; trap - '"$$sig"'; kill -'"$$sig"' $$$$' "$$sig"; \
 	done; \
-	tmp=$$(mktemp -- $(call shell_quote,$@).XXXXXX); \
-	chmod "$$(printf '%03o' $$((0666 & ~0$$(umask))))" -- "$$tmp"; \
+	tmp=$(call private_temp,$@); \
 	printf '%s\n' $(call shell_quote,$(EFFECTIVE_BUILD_CONFIG)) > "$$tmp"; \
 	if cmp -s -- "$$tmp" $(call shell_quote,$@); then \
 	    rm -f -- "$$tmp"; \
 	else \
+	    chmod "$$(printf '%03o' $$((0666 & ~0$$(umask))))" -- "$$tmp"; \
 	    mv -f -- "$$tmp" $(call shell_quote,$@); \
 	fi; \
 	tmp=''
@@ -309,13 +314,13 @@ $(EXECUTABLE_ELF_FILE): $(SRC_C) $(DDR_BOOT_STUB) $(ASSEMBLY_STARTUP_FILE) $(EXT
 	for sig in HUP INT QUIT TERM; do \
 	    trap '[ -z "$$tmp" ] || rm -f -- "$$tmp"; trap - '"$$sig"'; kill -'"$$sig"' $$$$' "$$sig"; \
 	done; \
-	tmp=$$(mktemp -- $(call shell_quote,$(DEPENDENCY_FILE)).XXXXXX); \
-	chmod "$$(printf '%03o' $$((0666 & ~0$$(umask))))" -- "$$tmp"; \
+	tmp=$(call private_temp,$(DEPENDENCY_FILE)); \
 	$(CC) $(CFLAGS) -MM -MP -MT $(call shell_quote,$@) \
 	        $(DDR_BOOT_STUB) $(ASSEMBLY_STARTUP_FILE) $(EXTRA_ASM_SRC) $(SRC_C) > "$$tmp"; \
 	if cmp -s -- "$$tmp" $(call shell_quote,$(DEPENDENCY_FILE)); then \
 	    rm -f -- "$$tmp"; \
 	else \
+	    chmod "$$(printf '%03o' $$((0666 & ~0$$(umask))))" -- "$$tmp"; \
 	    mv -f -- "$$tmp" $(call shell_quote,$(DEPENDENCY_FILE)); \
 	fi; \
 	tmp=''
@@ -353,7 +358,7 @@ $(DDR_HEX_FILE): $(EXECUTABLE_ELF_FILE)
 	for sig in HUP INT QUIT TERM; do \
 	    trap '[ -z "$$tmp" ] || rm -f -- "$$tmp"; trap - '"$$sig"'; kill -'"$$sig"' $$$$' "$$sig"; \
 	done; \
-	tmp=$$(mktemp -- $(call shell_quote,$@).XXXXXX); \
+	tmp=$(call private_temp,$@); \
 	$(OBJCOPY) -O verilog --verilog-data-width 4 $(addprefix -j ,$(DDR_SPLIT_SECTIONS)) \
 	      --change-addresses -0x80000000 $(call shell_quote,$<) "$$tmp"; \
 	if [ ! -s "$$tmp" ]; then printf '00000000\n' > "$$tmp"; fi; \
@@ -376,11 +381,11 @@ $(DDR_TXT_FILE): $(EXECUTABLE_ELF_FILE)
 	for sig in HUP INT QUIT TERM; do \
 	    trap 'cleanup; trap - '"$$sig"'; kill -'"$$sig"' $$$$' "$$sig"; \
 	done; \
-	bin_tmp=$$(mktemp -- $(call shell_quote,$(DDR_BINARY_FILE)).XXXXXX); \
-	txt_tmp=$$(mktemp -- $(call shell_quote,$@).XXXXXX); \
+	bin_tmp=$(call private_temp,$(DDR_BINARY_FILE)); \
+	txt_tmp=$(call private_temp,$@); \
 	$(OBJCOPY) -O binary $(addprefix -j ,$(DDR_SPLIT_SECTIONS)) $(call shell_quote,$<) "$$bin_tmp"; \
 	if [ -s "$$bin_tmp" ]; then \
-	    xxd_tmp=$$(mktemp -- $(call shell_quote,$@).xxd.XXXXXX); \
+	    xxd_tmp=$(call private_temp,$@,.xxd); \
 	    xxd -e -g4 -c4 "$$bin_tmp" > "$$xxd_tmp"; \
 	    awk '{printf "%08x\n", strtonum("0x" $$2)}' "$$xxd_tmp" > "$$txt_tmp"; \
 	    rm -f -- "$$xxd_tmp"; xxd_tmp=''; \
@@ -393,8 +398,25 @@ $(DDR_TXT_FILE): $(EXECUTABLE_ELF_FILE)
 	mv -f -- "$$txt_tmp" $(call shell_quote,$@); txt_tmp=''
 
 # Vivado BRAM initialization file: 8 hex digits per line, zero-padded.
+# Publish the converted image only after both xxd and awk succeed.
 $(VIVADO_BRAM_FILE): $(RAW_BINARY_FILE)
-	xxd -e -g4 -c4 $< | awk '{printf "%08x\n", strtonum("0x" $$2)}' > $@
+	@set -e; \
+	xxd_tmp=''; txt_tmp=''; \
+	cleanup() { \
+	    [ -z "$$xxd_tmp" ] || rm -f -- "$$xxd_tmp"; \
+	    [ -z "$$txt_tmp" ] || rm -f -- "$$txt_tmp"; \
+	}; \
+	trap 'cleanup' EXIT; \
+	for sig in HUP INT QUIT TERM; do \
+	    trap 'cleanup; trap - '"$$sig"'; kill -'"$$sig"' $$$$' "$$sig"; \
+	done; \
+	xxd_tmp=$(call private_temp,$@,.xxd); \
+	txt_tmp=$(call private_temp,$@); \
+	xxd -e -g4 -c4 $(call shell_quote,$<) > "$$xxd_tmp"; \
+	awk '{printf "%08x\n", strtonum("0x" $$2)}' "$$xxd_tmp" > "$$txt_tmp"; \
+	chmod "$$(printf '%03o' $$((0666 & ~0$$(umask))))" -- "$$txt_tmp"; \
+	mv -f -- "$$txt_tmp" $(call shell_quote,$@); \
+	txt_tmp=''
 
 # Generate direct Vivado init files for the split instruction memory banks.
 # The instruction memory holds the first 128 KiB (32768 words) of the 256 KiB
