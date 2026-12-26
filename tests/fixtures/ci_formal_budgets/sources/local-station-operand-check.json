@@ -1,0 +1,5 @@
+{
+  "local-station-operand-check": {
+    "description": "Five-frame operand check on the integrated reservation stations with the arithmetic input comparisons. Seconds are user plus system CPU time for the registered task and its children. The memory estimate retains the earlier measured peak."
+  }
+}

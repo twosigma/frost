@@ -2573,11 +2573,10 @@ the data of a bubble too. Those bits can choose the history bit of a slot-1 jump
 that nothing predicted, which the jump's recovery replaces. The cover requires a
 backing return to pop the stack under the assumption.
 
-`rs_payload_twin` also uses a
-two-instance assertion harness. It checks wrapper outputs and valid issue
-packets to depth 5, with depth 6 for `bmc_commit_2` and `cover_cmo_request`.
-The remaining twin scripts require the declared full comparison described
-above.
+`rs_payload_twin` uses a two-instance assertion harness. It checks wrapper
+outputs and valid issue packets to depth 5, with depth 6 for `bmc_commit_2`
+and `cover_cmo_request`. The remaining twin scripts require the declared
+full comparison described above.
 
 `tests/test_prim_twins.py` requires each `FROST_XILINX_PRIMS` block in
 `hw/rtl` to have a registered comparison or a reason in `NOT_COVERED` or
@@ -2598,6 +2597,64 @@ CI runs these primitive-twin comparisons, the INT_RS issue-tag copy proofs
 (`tage_copy_convergence`), `rs_payload_twin`, and `tomasulo_wrapper` across
 the parallel `test-formal` matrix in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+
+### Arithmetic in the reservation-station payload twin
+
+The six safety tasks replace only combinational data at five points in
+each wrapper. The two integer ALUs have separate result words. The word
+multiplier has three partial products, the full multiplier has four tile
+products, and the carry-less unit has one polynomial product before slice
+selection. Before removing the arithmetic drivers, the script checks
+the port counts, input widths, registers and drivers. It rejects undefined
+values in the shared functions and storage in the logic feeding each
+replaced product. The script connects the replacements after flattening. The simultaneous CMO request cover uses the original
+arithmetic so that a free value cannot manufacture a witness.
+
+For each point and frame, A gets a fresh arbitrary vector. B gets that
+vector if the actual arguments match, and a separate fresh vector otherwise.
+The ALU comparison includes the instruction and operation, both operands,
+the shift hint, both immediates, link and side result. The full multiplier
+uses both 65-bit operands at launch, including their sign or zero extensions.
+The tile comparison uses the two registered 64-bit inputs to the tiles.
+The word comparison uses both low words in full. Separate vectors let
+different units produce different results even for identical operands.
+There is no assumption about agreement, valid, or the result.
+
+To replay a concrete trace, start with its identical explicit and zero
+initial values and choose the same inputs, undefined bits and independent
+idle payloads. At each cut choose A's concrete result and, on a mismatch,
+B's concrete result too. Equal arguments to these stateless functions give
+equal results, including during a bubble. All dependent logic therefore
+sees the concrete values for this frame. The real flops take the same
+steps, which repeats the argument through the last frame. This includes a
+result feeding a branch, a load address, an exception or another operation.
+The replay preserves every assumption. Extra result choices can produce
+spurious failures. Every concrete failure has a replay provided the
+shared functions are combinational and defined on their compared pins.
+
+All six tasks keep the 126 assumptions. The 176 existing comparisons
+keep their owners. The general task adds 16 checks for the multiply/divide
+issue packet while valid, each launch signal, each unit's inputs on launch,
+and both ALU tags while valid. The issue packet includes the operation,
+ROB tag and full source words, including bits ignored by word operations.
+The pin checks see the extensions and operation selects actually used.
+Sharing depends on the inputs in each frame, so even the sixth frame is
+covered without extending the five-frame launch checks.
+
+The real product registers sample data even on invalid cycles. A bubble
+can write unequal data, and a faulty hold can expose it later. Tags, valid
+bits, flushes, tracker movement, slice selection, adapters and arbitration
+remain in the RTL. A killed product can arrive after a flush. A select
+that depends on an idle bit can choose different units in the twins. The
+divider keeps its operand-dependent completion, kill and result hold.
+For instance, a memo hit can finish sooner than an ordinary divide.
+The first launch can occur in frame 3, counting from zero. The five-frame
+bus checks can see the inputs of a full multiply or divide but end before
+those results reach a bus. The floating-point multiply-add path uses
+abstract data.
+Like the wrapper comparison, this tests independence from idle payloads.
+An identical arithmetic error or fixed exchange of two results in both
+copies need not cause a difference.
 
 ## Targets
 
@@ -3148,7 +3205,7 @@ runner allowances are 3,000 seconds, retaining the same 100-cycle bound.
 | `rob_link_dispatch` | In all four bundle-valid and register-value configurations, dispatch admits a ready writer after a predicted-not-taken conditional, assigns the checkpoint to slot 1 and allocates at most one branch or jump per pair |
 | `sq_live_result_select` | The early store address and MMIO flag equal the reference priority of the fresh sum, the hold and the own-answer sum |
 | `sq_early_sq_copy` | Both per-half address copies and the MMIO copy equal the untranslated packet or zero; the instantiated wrapper's final packets, upper-half address copies, and capture enables equal the translation select for arbitrary state, reset, flush and translation inputs; depth-6 covers reach both translation transitions, fresh, held and own-answer addresses, MMIO and reset |
-| `rs_payload_twin` | Two `tomasulo_wrapper` copies receive the same inputs, including PMM. Both start with the RTL's explicit initial values and zero in otherwise undefined initial bits. Each station's stage2/stage2b payload is arbitrary and independent while the stage holds no packet. Every wrapper output (including head-retirement and vector-configuration status) is equal, and payload outputs (issue packets, CDB, commit, memory and walk requests, trap value) are equal while their valid is set. The twin enables the coherent CMO requester, shares its ready and done inputs, and compares valid on every cycle and kind and address while valid. The other wrapper parameters have their defaults, which differ from the core's: `SPLIT_RS_DISPATCH`, `ENABLE_DISPATCH_DONE_REPAIR`, `ROB_SHARED_LINK_BANK`, `REGISTERED_SECTOR_MATCH`, `MEM_RESPONSE_ERRORS` and `CACHE_NORMAL_MEMORY` are 0, `L0_CACHE_DEPTH` is 128 and `PERF_COUNTERS` is 1; `VECTOR` is 0. Address translation is off (the wrapper's formal assumption). Independent undefined operands in the two wrappers make the wide packet comparisons expensive. Four tasks check the two CDB and two combinational commit packets, one checks the bypass and register-read operands, and one checks the remaining outputs. Five tasks use depth 5 to cover dispatch, issue and an ALU result. The second commit task also checks the three CMO outputs at depth 6. A committed store-queue entry first raises CMO valid in frame 5, counting the initial frame as 0. The registered `cover_cmo_request` task requires both copies to raise valid within the same six frames on the second commit model. `rs_stage2_payload_equiv` is the unbounded proof that a held payload is unchanged. After a deliberate change to the script, harness or other proof inputs outside the design RTL, run `python3 tests/rs_payload_twin_partition.py` in the formal image. The command also runs the registered request cover. Review the guarded comparisons and their compiled enables and operands for each task, then update the expected comparisons and SHA-256 hashes in `test_rs_payload_twin_assertion_groups` |
+| `rs_payload_twin` | Two `tomasulo_wrapper` copies receive the same inputs, including PMM. Both start with the RTL's explicit initial values and zero in otherwise undefined initial bits. While a stage holds no packet, the stage2/stage2b fields selected by `RS_STAGE2_PAYLOAD_HAVOC` are arbitrary and independent. The MUL station retains its last issued operation because it also controls readiness. The comparison includes head retirement and vector configuration. It checks payloads (issue packets, CDB, commit, memory and walk requests, trap value) while valid. It omits `o_perf_event_pulse_q`, `o_coherent_write_more` and `o_coherent_next_same`. The performance counter snapshot is a separate comparison. The twin enables the coherent CMO requester, shares its ready and done inputs, and compares valid on every cycle and kind and address while valid. The other wrapper parameters have their defaults, which differ from the core's: `SPLIT_RS_DISPATCH`, `ENABLE_DISPATCH_DONE_REPAIR`, `ROB_SHARED_LINK_BANK`, `REGISTERED_SECTOR_MATCH`, `MEM_RESPONSE_ERRORS` and `CACHE_NORMAL_MEMORY` are 0, `L0_CACHE_DEPTH` is 128 and `PERF_COUNTERS` is 1; `VECTOR` is 0. Address translation is off (the wrapper's formal assumption). The safety tasks share free combinational results on equal inputs as described in [Arithmetic in the reservation-station payload twin](#arithmetic-in-the-reservation-station-payload-twin). Four tasks check the two CDB and two combinational commit packets, one checks the bypass and register-read operands, and one checks the remaining outputs and arithmetic launches. Five tasks use depth 5 to cover dispatch, issue and an ALU result. The second commit task also checks the three CMO outputs at depth 6. A committed store-queue entry first raises CMO valid in frame 5, counting the initial frame as 0. The registered `cover_cmo_request` task requires both copies to raise valid within the same six frames with the second commit assertions and concrete integer arithmetic. `rs_stage2_payload_equiv` is the unbounded proof that a held payload is unchanged. After a deliberate change to the script, harness or other proof inputs outside the design RTL, run `python3 tests/rs_payload_twin_partition.py` in the formal image. The command also runs the registered request cover. Review the guarded comparisons and their compiled enables and operands for each task, then update the expected comparisons and SHA-256 hashes in `test_rs_payload_twin_assertion_groups` |
 | `rs_stage2_payload_equiv` | Unbounded induction across the INT (both legacy lowest-index and oldest-first branch-first `int_age_prove`/`int_age_cover` with `AGE_BRANCH_SCHED=1`, `B2B_PORT1=1`, full 16-entry window), MUL and MEM (each with back-to-back wakeup, INT with dual issue) and FP station configurations: whenever `stage2_valid` or `stage2b_valid` holds, the FU-ready-loaded payload registers equal an `issue_fire`/`issue_fire_2`-gated reference across stalls, partial and full flushes, back-to-back issues, and mid-run resets, with `o_issue_is_jalr` and `MUL_RS` `o_issue.op` hold checks and reachability covers. The six-entry FP configuration checks each forward select, each operand's next-cycle value on a forward without a matching CDB lane, operand stability while held, and each resident source's deferred capture |
 | `store_completion_cofactor` | Unbounded proof of the direct ROB store-completion assertion from `tomasulo_wrapper` and the live `coherent_store_pm_select` equations. The runner extracts the named cone from the staged production wrapper. Translation mode, issue qualifiers, CMO flags, DMMU address, RS base and immediate, PMM mode, the shared PMA verdict, both memory flags and the 64-bit cached base and size are free. The effective address uses the wrapper's pointer mask and sum. The proof selects the split or full completion body using the production width rule and checks the assertion with zero assumptions. A depth-9 cover uses the DMMU and DTLB with a held MEM_RS stage and matching walk responses. It reaches completion, deferral, faults, stalls, kills, and overlapping RS issue and DMMU return. |
 | `rs_primary_payload` | INT_RS's grouped port-0 payload read, address, and entry clear equal indexed selection at depths 4, 8, and 16; an unbounded proof compares grouped payload RAMs, opcode registers, and a single-bit register copy with a single RAM, including simultaneous writes to the same row |
@@ -4653,7 +4710,7 @@ operation. Counts alone cannot detect a replacement of an unnamed assertion.
 | `coherence_l1d_page_filter` | The L1D probe page filter. On a four-set, two-way filter with four buckets of two-bit counts, k-induction proves that a clear query has no valid tag and no live entry in its bucket, that no decrement underflows, that the block RAM read with forwarding returns the replaced way's entry and that saturation clears only when the filter is empty; a cover reaches a clear query with valid tags, saturation and its clearing. On the two-set, one-way L1D with its own environment assumptions, a depth-30 BMC, which has a 3,600 s budget, checks that filter answers come only from snapshots and ProbeReads with reason Replace, reply on the next cycle with ProbeAck and Invalid while the array sees no request, and leave ProbeInvalidate's cut intact; that after a reply accepted while local work is ready, local work gets an Idle selection P does not hold, or is already in the controller, before another such reply, including a filter reply that R accepts late while the next probe waits; and that a stopped controller gives no turn. Covers reach an accepted filter answer and a late one with a probe waiting. `tests/test_coherence_l1d_page_filter_mutations.py` removes the pending-write, saturation and decrement guards, admits ProbeInvalidate or any ProbeRead, lets the filter's Lookup cycle request the array, drops the turn after a late filter reply and lets a stopped controller give a turn, and requires each to fail. |
 | `coherent_hart_cache_publication` | Production caches with both DMA requesters. Check and witness all four symbolic RSW values on the finite schedule, including a PTW access-fault exit. Require IF, line and walk completion by frame 199 on that schedule. Trace four records, accepted DMA and the fence separately, and search through frame 239 for late responses. `bmc_free_channels` uses the free driver and retains the original four-record assertion even if early service may drain a record. |
 | `coherence_sc_wa_overlap` | The public `bmc` task uses two-step induction with no assumptions. It excludes engine decisions on fill tokens 2–3 and put tokens 4–7 and tracks each SC through the probe, acknowledgement, engine result and buffered grant to endpoint zero. The `cover` task reads the same model behind `coherence_sc_wa_overlap_cover`, because a search with every input free does not finish within the time limit. The wrapper drives only the model's input ports. It scripts five stores, the SC and two DMA reads, and leaves the put slot and a delay of 4 to 11 cycles to the solver. The delay sets how long after the SC is accepted the first read may enter DMA's C phase; the C and U handshakes can follow later. That script is the prefix that produces the witnesses. The SC request stays raised after it. The search runs to depth 272. Each slot must witness both an ordinary and an absorbed acknowledgement followed by GrantM on the same SC attempt. Both paths require a waiting SC with same-sector ownership while DMA is active and a DMA or memory link stalls. Ordinary writes also require a blocked home put decision. |
-| `rs_payload_first_use` | Keep both sets of assumptions, common zero start, FMA abstraction and all 176 comparisons. Cover the two CDB lanes, commit, SC, reservation and FP and memory issue at depth five. Include the second commit at depth six and test a divergent idle memory payload followed by valid issue. |
+| `rs_payload_first_use` | Keep both sets of assumptions, common zero start, FMA abstraction and the original 176 comparisons. Use concrete integer arithmetic. Search for both CDB lanes, commit, SC, reservation, FP and memory issue, and a divergent idle memory payload followed by valid issue. Repeat the depth-five goals and include the second commit at depth six. The reservation and SC goals remain unreached at both bounds. |
 
 The publication driver can also suppress its own post-fence traffic.
 Before the first reset edge, `fence_seen_q` can be high. With both ready

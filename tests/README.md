@@ -6488,7 +6488,11 @@ Fast checks require disjoint, exhaustive placement of CI cases across the `test-
 matrix in `.github/workflows/ci.yml` and enforce at least 2.2 times the
 measured runtime under parallel load, as documented in the formal guide.
 `rs_payload_twin:cover_cmo_request` requires a simultaneous CMO request from
-both copies at the second commit comparison’s depth.
+both copies at the second commit comparison’s depth. The cover uses the
+real integer arithmetic. The six safety tasks share free arithmetic values
+only for matching inputs. The general task also checks the operation, tag
+and operand connections at issue. Run `python3 tests/rs_payload_twin_partition.py`
+in the formal image to inspect the compiled comparisons and run the cover.
 
 In formal CI, `test_predictor_mutations.py` changes one
 expression, condition, or register assignment in a private copy of the RTL for
