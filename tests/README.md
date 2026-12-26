@@ -7061,6 +7061,19 @@ CPU held until a new command. A release command whose response stays waiting
 must hold the CPU until that response is accepted. A write above the image must
 not reach the BRAM, and the release key at an address that differs from the
 command's in any upper bit must not end the hold.
+Two more cases (`test_reset_during_write_after_key_keeps_hold` and
+`test_reset_during_half_write_after_key_keeps_hold`) model skewed asynchronous
+reset arrival during a full or single-channel write directly behind the release
+key and verify that the CPU remains held until a fresh release key. In addition,
+`tests/test_image_load_hold.py` runs an unbounded SBY ABC PDR proof
+(`test_hold_survives_reset_skew_proof`) across every skewed reset arrival order
+within one CPU/4 clock. It proves that the hold survives, and that an
+uninterrupted key with no new write offered ends it exactly two CPU/4 edges
+after the key's response. Only a write offer can restore the hold after
+release. The proof rejects design logic outside the reset synchronizer
+and startup timer that reads an unskewed reset at any of its three stages.
+Planted-fault negative controls
+(`test_hold_proof_catches_planted_faults`) check the proof itself.
 `bram_ownership` connects the loader, at its default quiet time, to `soc_top`
 and the CPU's AXI master. It holds a CPU store to low BRAM behind a cache
 writeback whose DDR address, data or both stall for 4,500 or 9,000 CPU clocks,
