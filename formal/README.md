@@ -5291,22 +5291,26 @@ precondition checks: `u_fp_exec` (`caller{128,256,512}_r1_prove`, matching
 `o_raddr` equality whenever `!o_idle`, and driving independent `i_rdata`
 during `PRE`, `PRE2`, and non-prepared `IDLE`), `u_int_exec`
 (`int_exec{128,256,512}_prove`, `STREAM_ISSUE=0`, 600-second allowance,
-`vec_int_exec_lockstep.svh`, keeping `dut.u_mask` (`vec_mask_unit`) concrete
-and uncut, checking standalone packed `vec_mask_unit` arithmetic across all
-SEWs and carries in `vec_mask_bit_equiv` and concrete `vstart`/reseed sequences
-in `vec_int_mask_vstart`, and discharging the shared `u_red.o_acc` reduction
-result cut via `vec_int_red_equiv`: retains exact cycle-by-cycle lockstep
-equality on all non-reduction, non-mask-unit integer operations, repairs the
-separate 8-bit `mul_act_in` product activity cut, captures `vs2`, `v0`, and
-old `vd` independently from `dut_rdata` at age-2 `SNAP` and verifies concrete
-`dut.u_mask` pipeline stages, carry state, exact two-way boundary `o_we`
-(catching both omitted and spurious writes), registered `o_waddr`, shifted
-`o_wbe`, enabled `o_wdata`, beat completion at `o_idle`, and strict earlier
-completion against an independent per-element RVV 1.0 reference on
-`vmsbf`/`vmsof`/`vmsif`/`viota.m`/`vid.v` (noting that on direct-input `vid.v`
-with `vstart > 0`, which CPU dispatch traps, `dut` produces architectural
-indices `i` rather than `gold`'s 0-based `i - vstart`), and verifies integer
-reduction
+`vec_int_exec_lockstep.svh`, keeping `dut.u_mask` (`vec_mask_unit`) and all
+slide/gather/compress datapaths concrete and uncut, checking standalone packed
+`vec_mask_unit` arithmetic across all SEWs and carries in `vec_mask_bit_equiv`
+and concrete `vstart`/reseed sequences in `vec_int_mask_vstart`, and
+discharging the shared `u_red.o_acc` reduction result cut via `vec_int_red_equiv`: retains exact cycle-by-cycle lockstep
+equality on all non-reduction, non-mask-unit, non-permute/compress integer
+operations, repairs the separate 8-bit `mul_act_in` product activity cut,
+captures `vs2`, `v0`, and old `vd` independently from `dut_rdata` at age-2
+`SNAP` and verifies concrete `dut.u_mask` pipeline stages, carry state, exact
+two-way boundary `o_we` (catching both omitted and spurious writes), registered
+`o_waddr`, shifted `o_wbe`, enabled `o_wdata`, beat completion at `o_idle`, and
+strict earlier completion against an independent per-element RVV 1.0 reference
+on `vmsbf`/`vmsof`/`vmsif`/`viota.m`/`vid.v` (noting that on direct-input
+`vid.v` with `vstart > 0`, which CPU dispatch traps, `dut` produces
+architectural indices `i` rather than `gold`'s 0-based `i - vstart`), verifies
+beat-parallel `vslide*`, pipelined `vrgather*`, and pipelined `vcompress.vm`
+stage-by-stage with independent age-2 `v0`/`vs1`/`vs2` capture, two-stage
+barrel-shifter and staging-buffer invariants, exact two-way boundary `o_we`,
+`o_waddr`, `o_wbe`, and enabled `o_wdata` against an independent RVV 1.0
+reference, and strict earlier completion, and verifies integer reduction
 transaction control, addressing, byte enables, destination tags, and local
 `vec_red_unit` arithmetic; `vec_int_red_equiv` [`{gold,dut}{128,256,512}_prove` and
 `v{128,256,512}_cover`, 600-second allowance, `vec_int_red_equiv_formal.sv`]

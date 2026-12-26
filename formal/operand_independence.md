@@ -92,7 +92,8 @@ Production `FORMAL` assumptions are disabled, and the normal undefined-value
 handling is retained. No arithmetic module is replaced by a latency stub.
 
 The integer executor's packed mask-logical path uses `ML_WRITE` (state 29),
-after the grouped multiply states 22..25 and excluded reduction states 26..28.
+after the pipelined slide/gather states 22..23, grouped multiply states 24..25,
+compress state 26, and excluded reduction states 27..28.
 The older harness rejected every state above 25 and classified every state
 at or above 22 as grouped multiply. On the packed executor, its induction
 trace for VMXOR.MM (`0x6e48abd7`) reached state 29 in both copies, with equal

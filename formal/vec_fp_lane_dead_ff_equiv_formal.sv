@@ -807,8 +807,13 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       wire loading = init < 32;
       logic [VLEN-1:0] observed, observed_dut;
       logic observe, issued, wrote, eng_mask_txn_q;
-      wire eng_mask_unit_issue = (word[6:0] == 7'h57) && (word[14:12] == 3'd2) &&
-          (word[31:26] == 6'h14) && (word[19:15] inside {5'd1, 5'd2, 5'd3, 5'd16, 5'd17});
+      wire eng_mask_unit_issue = (word[6:0] == 7'h57) && (
+          ((word[14:12] == 3'd2) && (word[31:26] == 6'h14) &&
+           (word[19:15] inside {5'd1, 5'd2, 5'd3, 5'd16, 5'd17})) ||
+          ((word[14:12] inside {3'd3, 3'd4, 3'd6}) && (word[31:26] inside {6'h0e, 6'h0f})) ||
+          ((word[14:12] inside {3'd0, 3'd3, 3'd4}) && (word[31:26] == 6'h0c)) ||
+          ((word[14:12] == 3'd0) && (word[31:26] == 6'h0e)) ||
+          ((word[14:12] == 3'd2) && (word[31:26] == 6'h17)));
       wire fp_overlap = vec_pkg::vector_fp_overlap(word);
       gold_vec_engine #(
           .VLEN(VLEN),

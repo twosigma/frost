@@ -464,6 +464,19 @@ each cycle into the parameterized `vec_red_unit` tree, and (via
 (64 mask bits/cycle) and `viota.m`/`vid.v` (`64/SEW` elements/cycle).
 Mask-unit operations snapshot `vs2`, `v0`, and (for scans) old `vd` once before
 their first writeback, preserving prestart, masked-off and tail bits/bytes.
+Vector slides (`vslideup`, `vslidedown`, `vslide1up`, `vslide1down`) stream one
+full `VLEN`-bit destination register per cycle across adjacent source register
+pairs through a two-stage registered coarse-then-fine byte barrel shifter
+(descending order for slide-up, ascending order for slide-down, keeping
+overlapping `vd == vs2` groups hazard-free and preserving undisturbed elements
+via byte enables). Scalar gathers (`vrgather.vx`, `vrgather.vi`) fetch the
+indexed element once and broadcast one full `VLEN`-bit register per cycle;
+vector gathers (`vrgather.vv`, `vrgatherei16.vv`) pipeline index extraction
+with source gather reads at one element per cycle (using a snapshotted single
+`vs2` register at `LMUL <= 1`), with constant operand-independent latency across
+slides and gathers. `vcompress.vm` captures `vs1` once and scans one `vs2`
+element per cycle into a `VLEN`-bit staging buffer, flushing each full or final
+partial destination register with exact non-zero byte enables.
 The VRF output register holds the incoming word while the executor holds
 the current word. The first beat uses that incoming word directly. A
 widening MAC fetches the next old destination at the halfway point of the

@@ -23,10 +23,17 @@
 // Mask-register logical operations write 64 packed bits per cycle.
 // Mask prefix scans (vmsbf/vmsof/vmsif), viota.m and vid.v stream through
 // the pipelined 64-bit vec_mask_unit (64 mask bits or 64/SEW elements per
-// cycle). Fixed-point, carry/borrow, extensions, divide and permutations
-// execute one element at a time. Register-file read
-// addresses, read data (two cycles via vec_engine's registered VRF output)
-// and write outputs are registered. Inactive bytes are held.
+// cycle). Vector slides (vslideup/down, vslide1up/down) and scalar gathers
+// (vrgather.vx/.vi) stream one full VLEN-bit destination register per cycle
+// (slides via a two-stage registered coarse-then-fine byte barrel shifter).
+// Vector gathers (vrgather.vv, vrgatherei16.vv) pipeline index lookup with
+// source gather reads at one element per cycle (plus a single-register vs2
+// snapshot fast path at LMUL <= 1), and vcompress.vm scans one source element
+// per cycle into a VLEN-bit destination staging buffer. Fixed-point,
+// carry/borrow, extensions and divide execute one element at a time.
+// Register-file read addresses, read data (two cycles via vec_engine's
+// registered VRF output) and write outputs are registered. Inactive bytes are
+// held.
 module vec_int_exec #(
     parameter int unsigned VLEN = 256,
     // Split issue can replace a stream once the last read is sampled.
@@ -93,8 +100,11 @@ module vec_int_exec #(
     FORMAT,
     WRITE,
     ADVANCE,
+    SLIDE_RUN,
+    GATHER_RUN,
     GM_LAUNCH = 24,
     GM_WAIT,
+    COMP_RUN = 26,
     GR_FEED = 27,
     GR_WAIT,
     ML_WRITE,
@@ -115,8 +125,7 @@ module vec_int_exec #(
   logic [2:0][VLEN-1:0] regs_q;
   logic [63:0] a_q, b_q, c_q, result_q;
   logic [127:0] product_q;
-  logic active_q, sat_q, source_valid_q, insert_q, write_element_q;
-  logic [15:0] source_idx_q;
+  logic active_q, sat_q, write_element_q;
   logic [3:0][4:0] raddr_q;
   logic we_q;
   logic [4:0] waddr_q;
@@ -200,7 +209,7 @@ module vec_int_exec #(
   end
 
   // Latched decode flags for writeback/extraction paths (captured in PRE).
-  logic mask_dest_q, compress_q;
+  logic mask_dest_q;
   logic [1:0] dw_q;
 
   logic [1:0] aw, bw, dw;
@@ -212,6 +221,8 @@ module vec_int_exec #(
   logic iv, mv, scalar_move, mask_logic, mask_scan, iota, id_op, mask_unit_op;
   logic reduce_op, wide_reduce, narrow, extend_op, mask_dest;
   logic multiply_op, wide_mul, wide_mac, fractional, grp_mul_op, divide_op, permute, compress;
+  logic slide_up, slide_down, slide_op, slide1;
+  logic gather_op, gather_ei16, gather_scalar;
   logic carry_op, use_scalar;
   assign f6 = insn_q[31:26];
   assign f3 = insn_q[14:12];
@@ -240,8 +251,132 @@ module vec_int_exec #(
   assign divide_op = mv && (f6 >= 6'h20) && (f6 <= 6'h23);
   assign permute = (iv && (f6 == 6'h0c || f6 == 6'h0e || f6 == 6'h0f)) ||
       (f3 == 6 && (f6 == 6'h0e || f6 == 6'h0f));
+  assign slide_up = (f6 == 6'h0e) && ((f3 == 3'd3) || (f3 == 3'd4) || (f3 == 3'd6));
+  assign slide_down = (f6 == 6'h0f) && ((f3 == 3'd3) || (f3 == 3'd4) || (f3 == 3'd6));
+  assign slide_op = slide_up || slide_down;
+  assign slide1 = f3 == 3'd6;
+  assign gather_op = (iv && (f6 == 6'h0c)) || ((f3 == 3'd0) && (f6 == 6'h0e));
+  assign gather_ei16 = (f3 == 3'd0) && (f6 == 6'h0e);
+  assign gather_scalar = gather_op && use_scalar;
   assign compress = (f3 == 2) && (f6 == 6'h17);
   assign use_scalar = (f3 == 3) || (f3 == 4) || (f3 == 6);
+
+  function automatic logic [63:0] extract_elem64(
+      input logic [VLEN-1:0] vec, input logic [ByteBits-1:0] boff, input logic [1:0] w);
+    logic [Lanes-1:0][63:0] lane_arr;
+    logic [63:0] lane;
+    logic [7:0] b0;
+    logic [15:0] h0;
+    logic [31:0] w0;
+    lane_arr = vec;
+    lane = lane_arr[boff[ByteBits-1:3]];
+    unique case (boff[2:0])
+      3'd0:    b0 = lane[7:0];
+      3'd1:    b0 = lane[15:8];
+      3'd2:    b0 = lane[23:16];
+      3'd3:    b0 = lane[31:24];
+      3'd4:    b0 = lane[39:32];
+      3'd5:    b0 = lane[47:40];
+      3'd6:    b0 = lane[55:48];
+      default: b0 = lane[63:56];
+    endcase
+    unique case (boff[2:1])
+      2'd0:    h0 = lane[15:0];
+      2'd1:    h0 = lane[31:16];
+      2'd2:    h0 = lane[47:32];
+      default: h0 = lane[63:48];
+    endcase
+    w0 = boff[2] ? lane[63:32] : lane[31:0];
+    unique case (w)
+      2'd0:    extract_elem64 = 64'(b0);
+      2'd1:    extract_elem64 = 64'(h0);
+      2'd2:    extract_elem64 = 64'(w0);
+      default: extract_elem64 = lane;
+    endcase
+  endfunction
+
+  // Extract one destination register's execution-mask bits replicated per byte.
+  function automatic logic [Bytes-1:0] reg_mask_bytes(input logic [VLEN-1:0] v0,
+                                                      input logic [2:0] g, input logic [1:0] w);
+    logic [  Bytes-1:0] m0;
+    logic [Bytes/2-1:0] m1;
+    logic [Bytes/4-1:0] m2;
+    logic [Bytes/8-1:0] m3;
+    unique case (g)
+      3'd0: begin
+        m0 = v0[0+:Bytes];
+        m1 = v0[0+:(Bytes/2)];
+        m2 = v0[0+:(Bytes/4)];
+        m3 = v0[0+:(Bytes/8)];
+      end
+      3'd1: begin
+        m0 = v0[Bytes+:Bytes];
+        m1 = v0[(Bytes/2)+:(Bytes/2)];
+        m2 = v0[(Bytes/4)+:(Bytes/4)];
+        m3 = v0[(Bytes/8)+:(Bytes/8)];
+      end
+      3'd2: begin
+        m0 = v0[2*Bytes+:Bytes];
+        m1 = v0[2*(Bytes/2)+:(Bytes/2)];
+        m2 = v0[2*(Bytes/4)+:(Bytes/4)];
+        m3 = v0[2*(Bytes/8)+:(Bytes/8)];
+      end
+      3'd3: begin
+        m0 = v0[3*Bytes+:Bytes];
+        m1 = v0[3*(Bytes/2)+:(Bytes/2)];
+        m2 = v0[3*(Bytes/4)+:(Bytes/4)];
+        m3 = v0[3*(Bytes/8)+:(Bytes/8)];
+      end
+      3'd4: begin
+        m0 = v0[4*Bytes+:Bytes];
+        m1 = v0[4*(Bytes/2)+:(Bytes/2)];
+        m2 = v0[4*(Bytes/4)+:(Bytes/4)];
+        m3 = v0[4*(Bytes/8)+:(Bytes/8)];
+      end
+      3'd5: begin
+        m0 = v0[5*Bytes+:Bytes];
+        m1 = v0[5*(Bytes/2)+:(Bytes/2)];
+        m2 = v0[5*(Bytes/4)+:(Bytes/4)];
+        m3 = v0[5*(Bytes/8)+:(Bytes/8)];
+      end
+      3'd6: begin
+        m0 = v0[6*Bytes+:Bytes];
+        m1 = v0[6*(Bytes/2)+:(Bytes/2)];
+        m2 = v0[6*(Bytes/4)+:(Bytes/4)];
+        m3 = v0[6*(Bytes/8)+:(Bytes/8)];
+      end
+      default: begin
+        m0 = v0[7*Bytes+:Bytes];
+        m1 = v0[7*(Bytes/2)+:(Bytes/2)];
+        m2 = v0[7*(Bytes/4)+:(Bytes/4)];
+        m3 = v0[7*(Bytes/8)+:(Bytes/8)];
+      end
+    endcase
+    unique case (w)
+      2'd0: reg_mask_bytes = m0;
+      2'd1: for (int b = 0; b < Bytes; b++) reg_mask_bytes[b] = m1[b>>1];
+      2'd2: for (int b = 0; b < Bytes; b++) reg_mask_bytes[b] = m2[b>>2];
+      default: for (int b = 0; b < Bytes; b++) reg_mask_bytes[b] = m3[b>>3];
+    endcase
+  endfunction
+
+  // Adjacent source register pair {hi_raddr, lo_raddr} for destination group g.
+  function automatic logic [9:0] slide_src_pair(input logic [4:0] base_vs2, input logic [2:0] g,
+                                                input logic up, input logic [2:0] roff,
+                                                input logic bzero);
+    logic [4:0] r0, r1;
+    if (!up) begin
+      r0 = base_vs2 + {2'b00, g} + {2'b00, roff};
+      r1 = base_vs2 + {2'b00, g} + {2'b00, roff} + 5'd1;
+    end else if (bzero) begin
+      r0 = base_vs2 + {2'b00, g} - {2'b00, roff};
+      r1 = r0;
+    end else begin
+      r0 = base_vs2 + {2'b00, g} - {2'b00, roff} - 5'd1;
+      r1 = base_vs2 + {2'b00, g} - {2'b00, roff};
+    end
+    slide_src_pair = {r1, r0};
+  endfunction
 
   function automatic logic [63:0] cut(input logic [63:0] x, input logic [1:0] w);
     case (w)
@@ -293,12 +428,12 @@ module vec_int_exec #(
     bw = (f3 == 0 && f6 == 6'h0e) ? 2'd1 : sew_q;
     dw = sew_q + 2'(wide_mul || wide_reduce);
     if (reduce_op) bw = dw;
-    abyte = source_idx_q << aw;
+    abyte = idx_q << aw;
     bbyte = idx_q << bw;
-    dbyte = (compress_q ? out_idx_q : idx_q) << dw_q;
+    dbyte = idx_q << dw_q;
     abyte_addr = idx_q << aw;
     bbyte_addr = idx_q << bw;
-    dbyte_addr = (compress_q ? out_idx_q : idx_q) << dw_q;
+    dbyte_addr = idx_q << dw_q;
   end
   assign o_raddr = raddr_q;
 
@@ -519,6 +654,222 @@ module vec_int_exec #(
     ms_a = mask_scan ? mask2_q[64*int'(ms_beat_q[LaneBits-1:0])+:64] : {56'd0, ms_elem_a};
     ms_act = mask_scan ? ms_scan_act : {56'd0, ms_elem_act};
     ms_wb_merged = (mask_result & ms_wb_scan_act) | (ms_wb_old & ~ms_wb_scan_act);
+  end
+
+  // Beat-parallel vslide*, pipelined vrgather*, and pipelined vcompress.vm.
+  // Slide control flops (reset in control block).
+  logic sl_iss_q, sl_cap_v0_q, sl_s1_v_q, sl_done_q;
+  logic [1:0] sl_rd_v_q;
+  // Slide datapath flops (reset-free).
+  logic sl_up_q, sl_1_q, sl_off_oob_q, sl_byte_zero_q;
+  logic [2:0] sl_first_g_q, sl_last_g_q, sl_g_q, sl_r1_g_q, sl_ex_g_q, sl_s1_g_q, sl_reg_off_q;
+  logic [3:0] sl_dlim_reg_q;
+  logic [ByteBits-1:0] sl_rshift_q, sl_byte_off_q, sl_dlim_byte_q;
+  logic [ByteBits-1:0] sl_vstart_blo_q, sl_vlm1_blo_q, sl_vlm1_bhi_q;
+  logic [VLEN+55:0] sl_s1_q;
+  logic [Bytes-1:0] sl_s1_wbe_q, sl_s1_zero_q, sl_s1_ins_q;
+
+  // Gather control flops (reset in control block).
+  logic ga_sc_q, ga_single_q, ga_iss_q, ga_cap_q, ga_done_q;
+  logic ga_r1_v_q, ga_ex_v_q, ga_g3_v_q, ga_g4_v_q, ga_g5_v_q;
+  logic [1:0] ga_sc_phase_q;
+  // Shared gather/compress index pipeline + gather datapath flops (reset-free).
+  logic [1:0] ga_bw_q;
+  logic ga_sc_valid_q;
+  logic [ByteBits-1:0] ga_sc_byte_q;
+  logic [MaskBits-1:0] perm_idx_q, perm_r1_idx_q, perm_ex_idx_q;
+  logic [MaskBits-1:0] ga_g3_idx_q, ga_g4_idx_q, ga_g5_idx_q;
+  logic [ByteBits-1:0] ga_g3_byte_q, ga_g4_byte_q, ga_g5_byte_q;
+  logic ga_g3_valid_q, ga_g4_valid_q, ga_g5_valid_q;
+
+  // Compress control flops (reset in control block).
+  logic cp_iss_q, cp_cap_q, cp_r1_v_q, cp_ex_v_q;
+  // Compress datapath flops (reset-free).
+  logic [VLEN-1:0] cp_buf_q;
+  logic [Bytes-1:0] cp_be_q;
+
+  // Combinational slide/gather/compress datapath helpers.
+  logic [63:0] sl_off_val_d;
+  logic sl_off_oob_d, sl_byte_zero_d;
+  logic [MaskBits-1:0] sl_off_bytes_d;
+  logic [MaskBits:0] sl_vlmax_bytes_d, sl_down_lim_d;
+  logic [2:0] sl_reg_off_d, sl_start_g_d, sl_end_g, sl_next_g;
+  logic [ByteBits-1:0] sl_byte_off_d, sl_rshift_d, sl_vstart_blo_d, sl_vlm1_blo_d, sl_vlm1_bhi_d;
+  logic [9:0] sl_pre_pair, sl_next_pair;
+  logic [2*VLEN-1:0] sl_comb_in;
+  logic [LaneBits-1:0] sl_coarse;
+  logic [2:0] sl_fine;
+  logic [VLEN+55:0] sl_s1_next;
+  logic [VLEN-1:0] sl_s2_shifted;
+  logic [Bytes-1:0] sl_s1_wbe_d, sl_s1_zero_d, sl_s1_ins_d;
+  logic [Bytes-1:0] perm_mbytes, ga_sc_wbe, perm_elem_be;
+  logic [2:0] perm_mbytes_g;
+  logic sl_ex_gt_roff, sl_ex_eq_roff, sl_ex_gt_dlim, sl_ex_eq_dlim;
+
+  logic [MaskBits-1:0] perm_next_idx, ga_wb_idx;
+  logic [MaskBits+2:0] ga_wb_dbyte, cp_out_dbyte;
+  logic [63:0] ga_ex_val, perm_src_elem, perm_rep_in;
+  logic [VLEN-1:0] perm_src_vec, perm_rep_word, perm_wdata_d;
+  logic [ByteBits-1:0] perm_src_boff, ga_src_byte_d, ga_wb_byte, perm_be_boff;
+  logic [4:0] ga_src_reg_d, perm_waddr_d;
+  logic [Bytes-1:0] perm_wbe_d;
+  logic ga_src_valid_d, ga_wb_v, ga_wb_valid, ga_wb_act, ga_wb_last;
+
+  logic cp_m1, cp_sel, cp_full, cp_last;
+  logic [Bytes-1:0] cp_next_be;
+  logic perm_wb_fire;
+
+  if (Lanes == 2) begin : gen_sl_coarse_l2
+    assign sl_s1_next = sl_coarse[0] ? sl_comb_in[64+:(VLEN+56)] : sl_comb_in[0+:(VLEN+56)];
+  end else if (Lanes == 4) begin : gen_sl_coarse_l4
+    always_comb begin
+      unique case (sl_coarse)
+        2'd0:    sl_s1_next = sl_comb_in[0+:(VLEN+56)];
+        2'd1:    sl_s1_next = sl_comb_in[64+:(VLEN+56)];
+        2'd2:    sl_s1_next = sl_comb_in[128+:(VLEN+56)];
+        default: sl_s1_next = sl_comb_in[192+:(VLEN+56)];
+      endcase
+    end
+  end else begin : gen_sl_coarse_l8
+    always_comb begin
+      unique case (sl_coarse)
+        3'd0:    sl_s1_next = sl_comb_in[0+:(VLEN+56)];
+        3'd1:    sl_s1_next = sl_comb_in[64+:(VLEN+56)];
+        3'd2:    sl_s1_next = sl_comb_in[128+:(VLEN+56)];
+        3'd3:    sl_s1_next = sl_comb_in[192+:(VLEN+56)];
+        3'd4:    sl_s1_next = sl_comb_in[256+:(VLEN+56)];
+        3'd5:    sl_s1_next = sl_comb_in[320+:(VLEN+56)];
+        3'd6:    sl_s1_next = sl_comb_in[384+:(VLEN+56)];
+        default: sl_s1_next = sl_comb_in[448+:(VLEN+56)];
+      endcase
+    end
+  end
+
+  always_comb begin
+    sl_off_val_d = slide1 ? 64'd1 : scalar_q;
+    sl_off_oob_d = sl_off_val_d >= 64'(vlmax_q);
+    sl_off_bytes_d = sl_off_val_d[MaskBits-1:0] << sew_q;
+    sl_vlmax_bytes_d = vlmax_q << sew_q;
+    sl_down_lim_d = sl_vlmax_bytes_d - {1'b0, sl_off_bytes_d};
+    sl_reg_off_d = sl_off_bytes_d[MaskBits-1:ByteBits];
+    sl_byte_off_d = sl_off_bytes_d[ByteBits-1:0];
+    sl_byte_zero_d = sl_byte_off_d == '0;
+    sl_rshift_d = slide_up ? (ByteBits'(1'b0) - sl_byte_off_d) : sl_byte_off_d;
+    sl_vstart_blo_d = ByteBits'(vstart_q << sew_q);
+    sl_vlm1_blo_d = ByteBits'(vl_m1 << sew_q);
+    sl_vlm1_bhi_d = sl_vlm1_blo_d | ((ByteBits'(1'b1) << sew_q) - ByteBits'(1'b1));
+    sl_start_g_d = slide_up ? last_g_raw[2:0] : first_g_raw[2:0];
+    sl_end_g = sl_up_q ? sl_first_g_q : sl_last_g_q;
+    sl_next_g = sl_up_q ? (sl_g_q - 3'd1) : (sl_g_q + 3'd1);
+    sl_pre_pair = slide_src_pair(vs2, sl_start_g_d, slide_up, sl_reg_off_d, sl_byte_zero_d);
+    sl_next_pair = slide_src_pair(vs2, sl_next_g, sl_up_q, sl_reg_off_q, sl_byte_zero_q);
+
+    sl_comb_in = {i_rdata[1], i_rdata[0]};
+    sl_coarse = sl_rshift_q[ByteBits-1:3];
+    sl_fine = sl_rshift_q[2:0];
+    unique case (sl_fine)
+      3'd0:    sl_s2_shifted = sl_s1_q[0+:VLEN];
+      3'd1:    sl_s2_shifted = sl_s1_q[8+:VLEN];
+      3'd2:    sl_s2_shifted = sl_s1_q[16+:VLEN];
+      3'd3:    sl_s2_shifted = sl_s1_q[24+:VLEN];
+      3'd4:    sl_s2_shifted = sl_s1_q[32+:VLEN];
+      3'd5:    sl_s2_shifted = sl_s1_q[40+:VLEN];
+      3'd6:    sl_s2_shifted = sl_s1_q[48+:VLEN];
+      default: sl_s2_shifted = sl_s1_q[56+:VLEN];
+    endcase
+
+    perm_mbytes_g = (state == SLIDE_RUN) ? sl_ex_g_q : sl_g_q;
+    perm_mbytes   = reg_mask_bytes(mask0_q, perm_mbytes_g, sew_q);
+
+    sl_ex_gt_roff = sl_ex_g_q > sl_reg_off_q;
+    sl_ex_eq_roff = sl_ex_g_q == sl_reg_off_q;
+    sl_ex_gt_dlim = {1'b0, sl_ex_g_q} > sl_dlim_reg_q;
+    sl_ex_eq_dlim = {1'b0, sl_ex_g_q} == sl_dlim_reg_q;
+
+    for (int unsigned b = 0; b < Bytes; b++) begin
+      logic [ByteBits-1:0] bv, elem_bytes;
+      logic ge_vs, lt_vl, up_ok;
+      bv = ByteBits'(b);
+      elem_bytes = ByteBits'(1'b1) << sew_q;
+      ge_vs = (sl_ex_g_q != sl_first_g_q) || (bv >= sl_vstart_blo_q);
+      lt_vl = (sl_ex_g_q != sl_last_g_q) || (bv <= sl_vlm1_bhi_q);
+      up_ok = !sl_up_q || sl_1_q ||
+          (!sl_off_oob_q && (sl_ex_gt_roff || (sl_ex_eq_roff && (bv >= sl_byte_off_q))));
+      sl_s1_wbe_d[b] = ge_vs && lt_vl && (insn_q[25] || perm_mbytes[b]) && up_ok;
+      sl_s1_zero_d[b] = !sl_up_q &&
+          (sl_off_oob_q || sl_ex_gt_dlim || (sl_ex_eq_dlim && (bv >= sl_dlim_byte_q)));
+      sl_s1_ins_d[b] = sl_1_q && (sl_up_q ?
+          ((sl_ex_g_q == 3'd0) && (bv < elem_bytes)) :
+          ((sl_ex_g_q == sl_last_g_q) && (bv >= sl_vlm1_blo_q) && (bv <= sl_vlm1_bhi_q)));
+      ga_sc_wbe[b] = ((sl_g_q != sl_first_g_q) || (bv >= sl_vstart_blo_q)) &&
+          ((sl_g_q != sl_last_g_q) || (bv <= sl_vlm1_bhi_q)) &&
+          (insn_q[25] || perm_mbytes[b]);
+    end
+
+    perm_next_idx = perm_idx_q + MaskBits'(1);
+    ga_ex_val = extract_elem64(i_rdata[1], ByteBits'(perm_ex_idx_q << ga_bw_q), ga_bw_q);
+    ga_src_valid_d = ga_ex_val < 64'(vlmax_q);
+    ga_src_byte_d = ByteBits'(ga_ex_val[ByteBits-1:0] << sew_q);
+    ga_src_reg_d = vs2 + 5'((ga_ex_val[MaskBits-1:0] << sew_q) >> ByteBits);
+
+    ga_wb_v = ga_single_q ? ga_g3_v_q : ga_g5_v_q;
+    ga_wb_idx = ga_single_q ? ga_g3_idx_q : ga_g5_idx_q;
+    ga_wb_byte = ga_single_q ? ga_g3_byte_q : ga_g5_byte_q;
+    ga_wb_valid = ga_single_q ? ga_g3_valid_q : ga_g5_valid_q;
+    ga_wb_act = insn_q[25] || mask0_q[ga_wb_idx];
+    ga_wb_dbyte = (MaskBits + 3)'(ga_wb_idx) << sew_q;
+    ga_wb_last = ga_single_q ? (!ga_iss_q && !ga_r1_v_q && !ga_ex_v_q) :
+        (!ga_iss_q && !ga_r1_v_q && !ga_ex_v_q && !ga_g3_v_q && !ga_g4_v_q);
+
+    cp_out_dbyte = (MaskBits + 3)'(out_idx_q[MaskBits-1:0]) << sew_q;
+    perm_be_boff = (state == COMP_RUN) ? cp_out_dbyte[ByteBits-1:0] : ga_wb_dbyte[ByteBits-1:0];
+    for (int b = 0; b < Bytes; b++) begin
+      logic [ByteBits-1:0] bv;
+      bv = ByteBits'(b);
+      unique case (sew_q)
+        2'd0:    perm_elem_be[b] = bv == perm_be_boff;
+        2'd1:    perm_elem_be[b] = bv[ByteBits-1:1] == perm_be_boff[ByteBits-1:1];
+        2'd2:    perm_elem_be[b] = bv[ByteBits-1:2] == perm_be_boff[ByteBits-1:2];
+        default: perm_elem_be[b] = bv[ByteBits-1:3] == perm_be_boff[ByteBits-1:3];
+      endcase
+    end
+
+    perm_src_vec = ((state == GATHER_RUN) && !ga_sc_q && ga_single_q) ? regs_q[0] : i_rdata[0];
+    perm_src_boff = (state == COMP_RUN) ? ByteBits'(perm_ex_idx_q << sew_q) :
+        (ga_sc_q ? ga_sc_byte_q : ga_wb_byte);
+    perm_src_elem = extract_elem64(perm_src_vec, perm_src_boff, sew_q);
+    perm_rep_in = (state == SLIDE_RUN) ? scalar_q :
+        ((state == GATHER_RUN) && ga_sc_q) ? a_q :
+        ((state == GATHER_RUN) && !ga_wb_valid) ? 64'd0 : perm_src_elem;
+    perm_rep_word = {Lanes{replicate64(perm_rep_in, sew_q)}};
+
+    cp_m1 = mask1_q[perm_ex_idx_q];
+    cp_sel = cp_m1 && (insn_q[25] || mask0_q[perm_ex_idx_q]);
+    cp_next_be = cp_be_q | (cp_sel ? perm_elem_be : '0);
+    cp_full = cp_m1 && perm_elem_be[Bytes-1];
+    cp_last = perm_ex_idx_q == vl_m1[MaskBits-1:0];
+
+    perm_wb_fire = ((state == SLIDE_RUN) && sl_s1_v_q) ||
+        ((state == GATHER_RUN) && !ga_done_q &&
+         (ga_sc_q ? (ga_sc_phase_q == 2'd3) : ga_wb_v)) ||
+        ((state == COMP_RUN) && cp_ex_v_q && (cp_full || cp_last));
+    perm_waddr_d = (state == SLIDE_RUN) ? (vd + {2'b00, sl_s1_g_q}) :
+        (state == COMP_RUN) ? (vd + 5'(cp_out_dbyte >> ByteBits)) :
+        ga_sc_q ? (vd + {2'b00, sl_g_q}) : (vd + 5'(ga_wb_dbyte >> ByteBits));
+    perm_wbe_d = (state == SLIDE_RUN) ? sl_s1_wbe_q :
+        (state == COMP_RUN) ? cp_next_be :
+        ga_sc_q ? ga_sc_wbe : perm_elem_be;
+    for (int b = 0; b < Bytes; b++) begin
+      if (state == SLIDE_RUN) begin
+        perm_wdata_d[8*b+:8] = sl_s1_ins_q[b] ? perm_rep_word[8*b+:8] :
+            (sl_s1_zero_q[b] ? 8'd0 : sl_s2_shifted[8*b+:8]);
+      end else if (state == COMP_RUN) begin
+        perm_wdata_d[8*b+:8] = (cp_sel && perm_elem_be[b]) ? perm_rep_word[8*b+:8] :
+            cp_buf_q[8*b+:8];
+      end else begin
+        perm_wdata_d[8*b+:8] = perm_rep_word[8*b+:8];
+      end
+    end
   end
 
   // Sample both narrow sources at each group start. The third port
@@ -752,29 +1103,6 @@ module vec_int_exec #(
       .o_result(div_result)
   );
 
-  logic [63:0] source_index_d;
-  logic source_valid_d, insert_d, write_d;
-  always_comb begin
-    source_index_d = 64'(idx_q);
-    source_valid_d = 1'b1;
-    insert_d = 1'b0;
-    write_d = 1'b1;
-    if (permute) begin
-      if (f6 == 6'h0c || (f6 == 6'h0e && f3 == 0)) begin
-        source_index_d = use_scalar ? scalar_q : b_q;
-      end else if (f6 == 6'h0e) begin
-        source_index_d = 64'(idx_q) - ((f3 == 6) ? 64'd1 : scalar_q);
-        if (f3 == 6 && idx_q == 0) insert_d = 1'b1;
-        else write_d = 64'(idx_q) >= scalar_q || f3 == 6;
-      end else begin
-        source_index_d = 64'(idx_q) + ((f3 == 6) ? 64'd1 : scalar_q);
-        if (f3 == 6 && idx_q + 1 == vl_q) insert_d = 1'b1;
-        if (source_index_d < 64'(idx_q)) source_valid_d = 1'b0;
-      end
-      source_valid_d = source_valid_d && (source_index_d < 64'(vlmax_q));
-    end
-    if (compress) write_d = mask1_q[MaskBits'(idx_q)];
-  end
   // Address to writeback is two VRF stages, the arithmetic pipeline
   // and a registered write. Only the newest final read controls idle.
   // Older results write in issue order, even during a later PRE.
@@ -826,17 +1154,23 @@ module vec_int_exec #(
 
   // act_q follows ex_q. Keep the operation tag beside it even when the
   // next instruction is already reading. A reduction has no gm_valid tag.
-  logic pmu_dot_q, pmu_red_q, pmu_mask_q;
+  logic pmu_dot_q, pmu_red_q, pmu_mask_q, pmu_perm_q;
   always_ff @(posedge i_clk) begin
-    pmu_dot_q  <= ex_q.mul_op[3];
-    pmu_red_q  <= !i_rst && red_read_q[1] && (|red_act_in);
+    pmu_dot_q <= ex_q.mul_op[3];
+    pmu_red_q <= !i_rst && red_read_q[1] && (|red_act_in);
     pmu_mask_q <= !i_rst && (state == MS_FEED) && (|ms_act);
+    pmu_perm_q <= !i_rst && (
+        ((state == SLIDE_RUN) && sl_s1_v_q && (|sl_s1_wbe_q)) ||
+        ((state == GATHER_RUN) && !ga_done_q &&
+            (ga_sc_q ? ((ga_sc_phase_q == 2'd3) && (|ga_sc_wbe)) : (ga_wb_v && ga_wb_act))) ||
+        ((state == COMP_RUN) && cp_ex_v_q && cp_sel));
   end
   assign o_pmu_mul = gm_valid_q[0] && (|act_q);
   assign o_pmu_dot = gm_valid_q[0] && pmu_dot_q && (|act_q[1:0]);
   // These non-product operations share the integer event with the group
-  // pipeline. One active reduction input, mask word or serial element.
-  assign o_pmu_integer = pmu_red_q || pmu_mask_q || state == ML_WRITE ||
+  // pipeline. One active reduction input, mask word, slide/gather/compress
+  // beat or serial element.
+  assign o_pmu_integer = pmu_red_q || pmu_mask_q || pmu_perm_q || state == ML_WRITE ||
       (state == LAUNCH && write_element_q);
   assign o_pmu_iter = state >= ADDRESS && state <= ADVANCE;
 
@@ -850,8 +1184,28 @@ module vec_int_exec #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       state <= IDLE;
-      we_q  <= 1'b0;
+      we_q <= 1'b0;
       o_sat <= 1'b0;
+      sl_iss_q <= 1'b0;
+      sl_cap_v0_q <= 1'b0;
+      sl_rd_v_q <= 2'b00;
+      sl_s1_v_q <= 1'b0;
+      sl_done_q <= 1'b0;
+      ga_sc_q <= 1'b0;
+      ga_single_q <= 1'b0;
+      ga_iss_q <= 1'b0;
+      ga_cap_q <= 1'b0;
+      ga_r1_v_q <= 1'b0;
+      ga_ex_v_q <= 1'b0;
+      ga_g3_v_q <= 1'b0;
+      ga_g4_v_q <= 1'b0;
+      ga_g5_v_q <= 1'b0;
+      ga_done_q <= 1'b0;
+      ga_sc_phase_q <= 2'd0;
+      cp_iss_q <= 1'b0;
+      cp_cap_q <= 1'b0;
+      cp_r1_v_q <= 1'b0;
+      cp_ex_v_q <= 1'b0;
     end else begin
       we_q  <= gm_valid_q[MulStages-1] || red_last_sr_q[0];
       o_sat <= 1'b0;
@@ -866,10 +1220,100 @@ module vec_int_exec #(
             end else if (reduce_op) begin
               if (!body) state <= IDLE;
               else if (!red_stall) state <= rd_last ? GR_WAIT : GR_FEED;
+            end else if (slide_op) begin
+              if (!body) state <= IDLE;
+              else begin
+                state <= SLIDE_RUN;
+                sl_iss_q <= 1'b1;
+                sl_cap_v0_q <= 1'b1;
+                sl_rd_v_q <= 2'b00;
+                sl_s1_v_q <= 1'b0;
+                sl_done_q <= 1'b0;
+              end
+            end else if (gather_op) begin
+              if (!body) state <= IDLE;
+              else begin
+                state <= GATHER_RUN;
+                ga_sc_q <= gather_scalar;
+                ga_single_q <= (lmul_q == 3'd0) || lmul_q[2];
+                ga_iss_q <= !gather_scalar;
+                ga_cap_q <= !gather_scalar;
+                ga_r1_v_q <= 1'b0;
+                ga_ex_v_q <= 1'b0;
+                ga_g3_v_q <= 1'b0;
+                ga_g4_v_q <= 1'b0;
+                ga_g5_v_q <= 1'b0;
+                ga_done_q <= 1'b0;
+                ga_sc_phase_q <= 2'd0;
+              end
+            end else if (compress) begin
+              if (!body) state <= IDLE;
+              else begin
+                state <= COMP_RUN;
+                cp_iss_q <= 1'b1;
+                cp_cap_q <= 1'b1;
+                cp_r1_v_q <= 1'b0;
+                cp_ex_v_q <= 1'b0;
+              end
             end else if ((mask_logic || mask_unit_op) && !body) begin
               state <= IDLE;
             end else begin
               state <= PRE_RD;
+            end
+          end
+          SLIDE_RUN: begin
+            if (sl_iss_q && (sl_g_q == sl_end_g)) sl_iss_q <= 1'b0;
+            if (sl_rd_v_q[0] && sl_cap_v0_q) sl_cap_v0_q <= 1'b0;
+            sl_rd_v_q <= {sl_rd_v_q[0], sl_iss_q};
+            sl_s1_v_q <= sl_rd_v_q[1];
+            if (sl_s1_v_q) begin
+              we_q <= |sl_s1_wbe_q;
+              if (!sl_iss_q && (sl_rd_v_q == 2'b00)) sl_done_q <= 1'b1;
+            end
+            if (sl_done_q) begin
+              sl_done_q <= 1'b0;
+              state <= IDLE;
+            end
+          end
+          GATHER_RUN: begin
+            if (ga_done_q) begin
+              ga_done_q <= 1'b0;
+              ga_sc_q <= 1'b0;
+              ga_single_q <= 1'b0;
+              ga_sc_phase_q <= 2'd0;
+              state <= IDLE;
+            end else if (ga_sc_q) begin
+              if (ga_sc_phase_q != 2'd3) begin
+                ga_sc_phase_q <= ga_sc_phase_q + 2'd1;
+              end else begin
+                we_q <= |ga_sc_wbe;
+                if (sl_g_q == sl_last_g_q) ga_done_q <= 1'b1;
+              end
+            end else begin
+              if (ga_iss_q && (perm_idx_q == vl_m1[MaskBits-1:0])) ga_iss_q <= 1'b0;
+              if (ga_r1_v_q && ga_cap_q) ga_cap_q <= 1'b0;
+              ga_r1_v_q <= ga_iss_q;
+              ga_ex_v_q <= ga_r1_v_q;
+              ga_g3_v_q <= ga_ex_v_q;
+              ga_g4_v_q <= !ga_single_q && ga_g3_v_q;
+              ga_g5_v_q <= !ga_single_q && ga_g4_v_q;
+              if (ga_wb_v) begin
+                we_q <= ga_wb_act;
+                if (ga_wb_last) ga_done_q <= 1'b1;
+              end
+            end
+          end
+          COMP_RUN: begin
+            if (cp_iss_q && (perm_idx_q == vl_m1[MaskBits-1:0])) cp_iss_q <= 1'b0;
+            if (cp_r1_v_q && cp_cap_q) cp_cap_q <= 1'b0;
+            cp_r1_v_q <= cp_iss_q;
+            cp_ex_v_q <= cp_r1_v_q;
+            if (cp_ex_v_q) begin
+              if (cp_full || cp_last) we_q <= |cp_next_be;
+              if (cp_last) begin
+                cp_ex_v_q <= 1'b0;
+                state <= IDLE;
+              end
             end
           end
           GM_LAUNCH: if (rd_last) state <= GM_WAIT;
@@ -897,11 +1341,7 @@ module vec_int_exec #(
           READ2: state <= CAPTURE;
           CAPTURE: state <= EXTRACT;
           EXTRACT: state <= INDEX;
-          INDEX: state <= permute ? GREAD : LAUNCH;
-          GREAD: state <= GREAD2;
-          GREAD2: state <= GCAP;
-          GCAP: state <= GEXTRACT;
-          GEXTRACT: state <= LAUNCH;
+          INDEX: state <= LAUNCH;
           LAUNCH: state <= simple_op ? FORMAT : WAIT_RESULT;
           WAIT_RESULT: begin
             if (mul_ovalid) state <= PRODUCT;
@@ -938,6 +1378,10 @@ module vec_int_exec #(
       waddr_q <= red_vd_q[0];
       wbe_q   <= Bytes'(red_be_q[0]);
       wdata_q <= VLEN'(red_result);
+    end else if (perm_wb_fire) begin
+      waddr_q <= perm_waddr_d;
+      wbe_q   <= perm_wbe_d;
+      wdata_q <= perm_wdata_d;
     end
 
     if (accept) begin
@@ -987,7 +1431,6 @@ module vec_int_exec #(
         rd_last_q       <= last_beat;
         red_stages_q    <= red_stages_cur;
         mask_dest_q     <= mask_dest;
-        compress_q      <= compress;
         dw_q            <= dw;
         ml_beat_q       <= LaneBits'(vstart_q >> 6);
         ml_first_beat_q <= LaneBits'(vstart_q >> 6);
@@ -1006,6 +1449,137 @@ module vec_int_exec #(
           raddr_q[0] <= vs2 + 5'(first_g_raw);
           raddr_q[1] <= vs1 + 5'(first_g_raw);
           raddr_q[2] <= vd + (5'(first_g_raw) << wide_mul);
+        end
+        if (slide_op && body) begin
+          sl_up_q <= slide_up;
+          sl_1_q <= slide1;
+          sl_off_oob_q <= sl_off_oob_d;
+          sl_byte_zero_q <= sl_byte_zero_d;
+          sl_first_g_q <= first_g_raw[2:0];
+          sl_last_g_q <= last_g_raw[2:0];
+          sl_g_q <= sl_start_g_d;
+          sl_reg_off_q <= sl_reg_off_d;
+          sl_byte_off_q <= sl_byte_off_d;
+          sl_dlim_reg_q <= sl_down_lim_d[MaskBits:ByteBits];
+          sl_dlim_byte_q <= sl_down_lim_d[ByteBits-1:0];
+          sl_rshift_q <= sl_rshift_d;
+          sl_vstart_blo_q <= sl_vstart_blo_d;
+          sl_vlm1_blo_q <= sl_vlm1_blo_d;
+          sl_vlm1_bhi_q <= sl_vlm1_bhi_d;
+          raddr_q[0] <= sl_pre_pair[4:0];
+          raddr_q[1] <= sl_pre_pair[9:5];
+        end else if (gather_op && body) begin
+          ga_bw_q <= gather_ei16 ? 2'd1 : sew_q;
+          ga_sc_valid_q <= scalar_q < 64'(vlmax_q);
+          ga_sc_byte_q <= ByteBits'(scalar_q[ByteBits-1:0] << sew_q);
+          perm_idx_q <= vstart_q[MaskBits-1:0];
+          sl_first_g_q <= first_g_raw[2:0];
+          sl_last_g_q <= last_g_raw[2:0];
+          sl_g_q <= first_g_raw[2:0];
+          sl_vstart_blo_q <= sl_vstart_blo_d;
+          sl_vlm1_bhi_q <= sl_vlm1_bhi_d;
+          if (gather_scalar) begin
+            raddr_q[0] <= vs2 + 5'((scalar_q[MaskBits-1:0] << sew_q) >> ByteBits);
+          end else begin
+            raddr_q[1] <= vs1 + 5'((vstart_q << (gather_ei16 ? 2'd1 : sew_q)) >> ByteBits);
+          end
+        end else if (compress && body) begin
+          perm_idx_q <= vstart_q[MaskBits-1:0];
+          cp_be_q <= '0;
+          out_idx_q <= 16'd0;
+          raddr_q[0] <= vs2 + 5'((vstart_q << sew_q) >> ByteBits);
+        end
+      end
+      SLIDE_RUN: begin
+        if (sl_iss_q) begin
+          sl_r1_g_q <= sl_g_q;
+          if (sl_g_q != sl_end_g) begin
+            sl_g_q <= sl_next_g;
+            raddr_q[0] <= sl_next_pair[4:0];
+            raddr_q[1] <= sl_next_pair[9:5];
+          end
+        end
+        if (sl_rd_v_q[0]) begin
+          sl_ex_g_q <= sl_r1_g_q;
+          if (sl_cap_v0_q) mask0_q <= i_rdata[3];
+        end
+        if (sl_rd_v_q[1]) begin
+          sl_s1_q <= sl_s1_next;
+          sl_s1_g_q <= sl_ex_g_q;
+          sl_s1_wbe_q <= sl_s1_wbe_d;
+          sl_s1_zero_q <= sl_s1_zero_d;
+          sl_s1_ins_q <= sl_s1_ins_d;
+        end
+      end
+      GATHER_RUN: begin
+        if (!ga_done_q) begin
+          if (ga_sc_q) begin
+            if (ga_sc_phase_q == 2'd1) begin
+              mask0_q <= i_rdata[3];
+            end else if (ga_sc_phase_q == 2'd2) begin
+              a_q <= ga_sc_valid_q ? perm_src_elem : 64'd0;
+            end else if (ga_sc_phase_q == 2'd3) begin
+              if (sl_g_q != sl_last_g_q) sl_g_q <= sl_g_q + 3'd1;
+            end
+          end else begin
+            if (ga_iss_q) begin
+              perm_r1_idx_q <= perm_idx_q;
+              if (perm_idx_q != vl_m1[MaskBits-1:0]) begin
+                perm_idx_q <= perm_next_idx;
+                raddr_q[1] <= vs1 + 5'(((16'(perm_next_idx)) << ga_bw_q) >> ByteBits);
+              end
+            end
+            if (ga_r1_v_q) begin
+              perm_ex_idx_q <= perm_r1_idx_q;
+              if (ga_cap_q) begin
+                mask0_q   <= i_rdata[3];
+                regs_q[0] <= i_rdata[0];
+              end
+            end
+            if (ga_ex_v_q) begin
+              ga_g3_idx_q   <= perm_ex_idx_q;
+              ga_g3_byte_q  <= ga_src_byte_d;
+              ga_g3_valid_q <= ga_src_valid_d;
+              if (!ga_single_q) raddr_q[0] <= ga_src_reg_d;
+            end
+            if (!ga_single_q && ga_g3_v_q) begin
+              ga_g4_idx_q   <= ga_g3_idx_q;
+              ga_g4_byte_q  <= ga_g3_byte_q;
+              ga_g4_valid_q <= ga_g3_valid_q;
+            end
+            if (!ga_single_q && ga_g4_v_q) begin
+              ga_g5_idx_q   <= ga_g4_idx_q;
+              ga_g5_byte_q  <= ga_g4_byte_q;
+              ga_g5_valid_q <= ga_g4_valid_q;
+            end
+          end
+        end
+      end
+      COMP_RUN: begin
+        if (cp_iss_q) begin
+          perm_r1_idx_q <= perm_idx_q;
+          if (perm_idx_q != vl_m1[MaskBits-1:0]) begin
+            perm_idx_q <= perm_next_idx;
+            raddr_q[0] <= vs2 + 5'(((16'(perm_next_idx)) << sew_q) >> ByteBits);
+          end
+        end
+        if (cp_r1_v_q) begin
+          perm_ex_idx_q <= perm_r1_idx_q;
+          if (cp_cap_q) begin
+            mask1_q <= i_rdata[1];
+            mask0_q <= i_rdata[3];
+          end
+        end
+        if (cp_ex_v_q) begin
+          if (cp_full || cp_last) begin
+            cp_be_q <= '0;
+          end else begin
+            for (int b = 0; b < Bytes; b++) begin
+              if (cp_sel && perm_elem_be[b]) cp_buf_q[8*b+:8] <= perm_rep_word[8*b+:8];
+            end
+            cp_be_q <= cp_next_be;
+          end
+          if (cp_m1) out_idx_q <= out_idx_q + 16'd1;
         end
       end
       SNAP: begin
@@ -1038,11 +1612,10 @@ module vec_int_exec #(
         end
       end
       ADDRESS: begin
-        source_idx_q <= idx_q;
-        raddr_q[0]   <= vs2 + 5'(abyte_addr >> ByteBits);
-        raddr_q[1]   <= vs1 + 5'(bbyte_addr >> ByteBits);
-        raddr_q[2]   <= mask_dest_q ? vd : (vd + 5'(dbyte_addr >> ByteBits));
-        raddr_q[3]   <= 5'd0;
+        raddr_q[0] <= vs2 + 5'(abyte_addr >> ByteBits);
+        raddr_q[1] <= vs1 + 5'(bbyte_addr >> ByteBits);
+        raddr_q[2] <= mask_dest_q ? vd : (vd + 5'(dbyte_addr >> ByteBits));
+        raddr_q[3] <= 5'd0;
       end
       CAPTURE: regs_q <= i_rdata[2:0];
       EXTRACT: begin
@@ -1052,19 +1625,8 @@ module vec_int_exec #(
         active_q <= scalar_move || carry_op || insn_q[25] || mask0_q[MaskBits'(idx_q)];
         sat_q <= 1'b0;
       end
-      INDEX: begin
-        source_idx_q <= source_index_d[15:0];
-        source_valid_q <= source_valid_d;
-        insert_q <= insert_d;
-        write_element_q <= active_q && write_d;
-        if (permute) raddr_q[0] <= vs2 + 5'((source_index_d[15:0] << aw) >> ByteBits);
-      end
-      GCAP: regs_q[0] <= i_rdata[0];
-      GEXTRACT: begin
-        a_q <= insert_q ? cut(scalar_q, sew_q) :
-            (source_valid_q ? cut(64'(regs_q[0] >> (8 * int'(abyte[ByteBits-1:0]))), aw) : 64'd0);
-      end
-      LAUNCH: if (simple_op) result_q <= scalar_move ? cut(scalar_q, sew_q) : a_q;
+      INDEX:   write_element_q <= active_q;
+      LAUNCH:  if (simple_op) result_q <= cut(scalar_q, sew_q);
       WAIT_RESULT: begin
         if (mul_ovalid) begin
           result_q  <= mul_result;
@@ -1099,10 +1661,7 @@ module vec_int_exec #(
           wbe_q   <= Bytes'(1) << (idx_q >> 3);
         end
       end
-      ADVANCE: begin
-        if (compress && mask1_q[MaskBits'(idx_q)]) out_idx_q <= out_idx_q + 1;
-        idx_q <= idx_q + 1;
-      end
+      ADVANCE: idx_q <= idx_q + 1;
       default: ;
     endcase
   end
@@ -1127,14 +1686,29 @@ module vec_int_exec #(
       end
       assert (!(state == LAUNCH && mask_op_sel))
       else $error("vec_int_exec: mask_op_sel reached LAUNCH");
+      assert (!(state == LAUNCH && (slide_op || gather_op || compress)))
+      else $error("vec_int_exec: slide/gather/compress reached LAUNCH");
+      if (state == SLIDE_RUN)
+        assert (slide_op)
+        else $error("vec_int_exec: non-slide op in SLIDE_RUN");
+      if (state == GATHER_RUN)
+        assert (gather_op)
+        else $error("vec_int_exec: non-gather op in GATHER_RUN");
+      if (state == COMP_RUN)
+        assert (compress)
+        else $error("vec_int_exec: non-compress op in COMP_RUN");
       if (state == MS_FEED || state == MS_WAIT)
         assert (mask_unit_op)
         else $error("vec_int_exec: non-mask op in MS_FEED/MS_WAIT");
       assert (!mask_valid || state == MS_FEED || state == MS_WAIT)
       else $error("vec_int_exec: unexpected u_mask.o_valid outside MS_FEED/MS_WAIT");
-      assert (!((state == MS_FEED || state == MS_WAIT) &&
+      assert (!((state == MS_FEED || state == MS_WAIT ||
+                 state == SLIDE_RUN || state == GATHER_RUN || state == COMP_RUN) &&
                 (gm_valid_q[MulStages-1] || red_last_sr_q[0])))
-      else $error("vec_int_exec: mask write collided with product/reduction write");
+      else $error("vec_int_exec: mask/perm write collided with product/reduction write");
+      assert (!((state == SLIDE_RUN || state == GATHER_RUN || state == COMP_RUN) &&
+                we_q && (wbe_q == '0)))
+      else $error("vec_int_exec: permute/compress write with zero byte enables");
       assert (!(red_read_q[1] && ex_q.last && (ex_red_stages < 3'(RedStages)) &&
                 red_last_sr_q[ex_red_stages]))
       else $error("vec_int_exec: reduction final countdown collision");

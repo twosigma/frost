@@ -55,6 +55,9 @@ def test_matrix_geometry() -> None:
     assert table["mask_half_e8"].divisor == 2
     assert table["mask_logic"].beats == 4
     assert table["mask_prefix"].beats == 1 and table["mask_prefix"].divisor == 2
+    assert table["slide_e32"].beats == 4 and table["slide_e32"].divisor == 1
+    assert table["gather_e32"].beats == 32 and table["gather_e32"].divisor == 1
+    assert table["compress_e32"].beats == 32 and table["compress_e32"].divisor == 1
     assert table["dot4_m4_chain"].beats == 16
     for name in (
         "vle32_m8_warm",

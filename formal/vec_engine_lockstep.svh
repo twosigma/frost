@@ -41,20 +41,25 @@
 //   IDLE, and separately verifies the full caller, ordered-sum, and REG_DATA=1
 //   VRF-timing contracts on fp_sched_changed).
 // - u_int_exec: discharged at its 10-output executor boundary (STREAM_ISSUE=0)
-//   by int_exec{128,256,512}_prove (which keeps dut.u_mask concrete and uncut,
-//   discharges standalone packed vec_mask_unit arithmetic in
-//   vec_mask_bit_equiv_v{128,256,512}_prove and concrete vstart/reseed in
-//   vec_int_mask_vstart, discharges the u_red.o_acc reduction result cut via
+//   by int_exec{128,256,512}_prove (which keeps dut.u_mask and all
+//   slide/gather/compress datapaths concrete and uncut, discharges standalone
+//   packed vec_mask_unit arithmetic in vec_mask_bit_equiv_v{128,256,512}_prove
+//   and concrete vstart/reseed in vec_int_mask_vstart, discharges the
+//   u_red.o_acc reduction result cut via
 //   vec_int_red_equiv_{gold,dut}{128,256,512}_prove, proves i_rdata is never
 //   sampled before age 2, proves cycle-by-cycle equality of all 10 outputs on
-//   all non-reduction, non-mask-unit integer operations, verifies wide
-//   reduction transaction control, addressing, ownership, writeback
-//   qualifiers, and local vec_red_unit arithmetic, and verifies 64-bit
+//   all non-reduction, non-mask-unit, non-permute/compress integer operations,
+//   verifies wide reduction transaction control, addressing, ownership,
+//   writeback qualifiers, and local vec_red_unit arithmetic, verifies 64-bit
 //   vec_mask_unit streaming end-to-end against an independent RVV 1.0
 //   reference with independent SNAP capture and exact two-way boundary o_we,
-//   o_waddr, shifted o_wbe, and enabled o_wdata checks; note that direct-input
-//   vid.v with vstart > 0 intentionally writes architectural index i on dut
-//   rather than gold's 0-based i - vstart).
+//   o_waddr, shifted o_wbe, and enabled o_wdata checks, and verifies
+//   beat-parallel slides, pipelined gathers, and pipelined vcompress.vm
+//   end-to-end against an independent RVV 1.0 reference with independent age-2
+//   operand capture, stage-by-stage barrel-shifter/staging checks, exact
+//   two-way boundary o_we/o_waddr/o_wbe/o_wdata checks, and strict earlier
+//   completion; note that direct-input vid.v with vstart > 0 intentionally
+//   writes architectural index i on dut rather than gold's 0-based i - vstart).
 //   Because eng_int_done and the other abstracted boundary outputs are
 //   unconstrained symbolic signals, engine*_prove verifies vec_engine's VRF
 //   routing, mutual exclusion, and writeback forwarding around u_int_exec for
