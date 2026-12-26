@@ -5730,11 +5730,14 @@ The standalone Ethernet MAC/PCS has its own
 
 The Generic and checks synthesis shard compares the portable flow
 (`read_verilog`, with sv2v for the NIC and MAC) with `read_slang` on
-the generic `SYNTHESIS` view of `hw/rtl/frost.f`. Both elaborate the
-default `platform_top`. Before loading the cuts, each case checks both
-elaboration logs for their respective Verilog-2005 and SLANG frontend
-execution headers. The cases cover `soc_top`, `tage_history`, `dmmu`, `branch_jump_unit`,
-`axi_mux`, `fetch_btb_2w`, `lq_coherence_port`, `store_queue`,
+the generic `SYNTHESIS` view of `hw/rtl/frost.f`. The native read defers
+elaboration to `hierarchy`, which builds the reachable parameterizations.
+The eager read in `test_run_yosys.py` covers modules outside that hierarchy
+and the defaults of modules instantiated with parameter overrides.
+Both frontends elaborate the default `platform_top`. Before loading the cuts,
+each case checks both elaboration logs for their respective Verilog-2005 and
+SLANG frontend execution headers. The cases cover `soc_top`, `tage_history`,
+`dmmu`, `branch_jump_unit`, `axi_mux`, `fetch_btb_2w`, `lq_coherence_port`, `store_queue`,
 `coherence_home_completions`, `cpu_ooo`, `coherence_l1d`, `load_queue`, and
 `coherence_home`. Each case selects an instance from that hierarchy to
 use its elaborated parameters. The comparison includes the selected module's
