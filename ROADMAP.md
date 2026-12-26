@@ -20,8 +20,8 @@ extensions and the [profile strings](README.md#profile-strings).
 The X3 has VLEN 256 and can be built without the vector unit (`--no-vector`).
 The VCU118 is scalar by default, and its `--vector` build takes VLEN 128, 256
 or 512. Vector builds include `Zvfh`, `Zvbc`, the `Zvkng` and `Zvknc`
-cryptography suites and the draft `Zvdot4a8i` integer dot products, which
-device trees do not advertise by default.
+cryptography suites and the draft `Zvdot4a8i` integer dot products (formerly
+`Zvqdotq`). The default vector device trees advertise both names.
 
 Misaligned loads and stores in cached memory run in hardware. The core
 implements the `Zicbom`, `Zicbop` and `Zicboz` cache-block extensions, scalar
@@ -55,8 +55,6 @@ and reuses passing simulation and proof results whose inputs are unchanged.
 
 ### ISA alignment
 
-- Advertise `Zvdot4a8i` (draft 0.7, formerly `Zvqdotq`) in device trees by
-  default and add conformance tests.
 - Add the scalar crossbar permutations (`Zbkx`).
 - Add the Integrated Matrix Extension (IME),
   [`Zvvm` 0.9.0](https://github.com/riscv/integrated-matrix-extension/tree/v0.9.0):
