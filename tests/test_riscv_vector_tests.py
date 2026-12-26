@@ -20,8 +20,10 @@ The suite's Go generator splits each instruction form into assembly programs.
 Spike then runs each test once to record the expected results,
 the merger folds them into the test, and the finished test checks itself. The
 image carries the generator, merger and patcher in /opt/riscv-vector-tests
-(override with RISCV_VECTOR_TESTS_DIR). Run in the frost image from the
-repository root:
+(override with RISCV_VECTOR_TESTS_DIR). The unordered FP sums may add in any
+order, so before Spike records their results rvv_sum_operands.py gives them
+operands for which every order has one answer, and a check of fflags. Run in
+the frost image from the repository root:
 
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --pattern '^vadd\.vv$'
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --vlen 256 --shard 1/20
@@ -48,6 +50,7 @@ import hashlib
 import heapq
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -58,11 +61,13 @@ import zlib
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
+from functools import cache
 from pathlib import Path
 
 import pytest
 
 import rvv_simulator
+import rvv_sum_operands
 from rvv_simulator import IMAGE_FILES, VectorSimulator, VectorTestResult, image_hash
 
 TESTS_DIR = Path(__file__).parent.resolve()
@@ -626,6 +631,10 @@ def prepare(
         cycle_profile=cycle_profile,
         test_name=test_name,
     )
+    # After the selection, so that shard weights stay those of the generator.
+    for name in names:
+        if name.rsplit("-", 1)[0] in rvv_sum_operands.FORMS:
+            rvv_sum_operands.rewrite(workdir / "stage1" / f"{name}.S", vlen, name)
     failures: list[VectorTestResult] = []
     march = RTL_MARCH if rtl else MARCH
     with ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -1434,6 +1443,176 @@ def test_conversion_operands(tmp_path: Path, vlen: int) -> None:
             faulty = source.replace(store, "vmv.s.x v9, zero\n" + store, 1)
         source_path.write_text(faulty)
         broken = run_on_spike(tmp_path, name, vlen)
+        assert not broken.passed and broken.message.startswith("spike exit"), broken
+
+
+def _exact_add(a: int, b: int, width: int, rm: int) -> tuple[int, int]:
+    """IEEE addition of two bit patterns with RISC-V flags, from integers."""
+    exponent_bits, fraction_bits = rvv_sum_operands.FORMATS[width]
+    sign_bit = 1 << (width - 1)
+    all_ones = (1 << exponent_bits) - 1
+    infinite = all_ones << fraction_bits
+    canonical = infinite | 1 << (fraction_bits - 1)
+    fields = [
+        ((x >> fraction_bits) & all_ones, x & ((1 << fraction_bits) - 1))
+        for x in (a, b)
+    ]
+    nans = [f for e, f in fields if e == all_ones and f]
+    if nans:
+        signaling = any(not f >> (fraction_bits - 1) for f in nans)
+        return canonical, 0x10 if signaling else 0
+    if all_ones in (fields[0][0], fields[1][0]):
+        if fields[0][0] == fields[1][0] and (a ^ b) & sign_bit:
+            return canonical, 0x10
+        return (a if fields[0][0] == all_ones else b), 0
+    total = 0  # in units of the smallest subnormal
+    for x, (e, f) in zip((a, b), fields, strict=True):
+        magnitude = (f | (e > 0) << fraction_bits) << max(e - 1, 0)
+        total += -magnitude if x & sign_bit else magnitude
+    if not total:  # an exact zero sum
+        if (a ^ b) & sign_bit:
+            return (sign_bit if rm == 2 else 0), 0
+        return a & sign_bit, 0
+    negative = total < 0
+    shift = max(abs(total).bit_length() - fraction_bits - 1, 0)
+    kept, rest = abs(total) >> shift, abs(total) & ((1 << shift) - 1)
+    if rest:
+        half = 1 << (shift - 1)
+        kept += [
+            rest > half or (rest == half and kept & 1),  # RNE
+            False,  # RTZ
+            negative,  # RDN
+            not negative,  # RUP
+            rest >= half,  # RMM
+        ][rm]
+    if kept >> (fraction_bits + 1):
+        kept, shift = kept >> 1, shift + 1
+    exponent = shift + 1 if kept >> fraction_bits else 0
+    sign = sign_bit if negative else 0
+    if exponent >= all_ones:
+        away = rm in (0, 4) or rm == (2 if negative else 3)
+        return sign | (infinite if away else infinite - 1), 0x05
+    fraction = kept & ((1 << fraction_bits) - 1)
+    return sign | exponent << fraction_bits | fraction, 0x01 if rest else 0
+
+
+def _sum_leaves(
+    seed: int, elements: list[int], sew: int, dw: int
+) -> tuple[list[int], int]:
+    """Return the seed and the widened elements, and the widening's flags."""
+    values, flags = [seed], 0
+    exponent_bits, fraction_bits = rvv_sum_operands.FORMATS[sew]
+    all_ones = (1 << exponent_bits) - 1
+    for x in elements:
+        if sew != dw:
+            sign, e, f = x >> (sew - 1), (x >> fraction_bits) & all_ones, x
+            f &= (1 << fraction_bits) - 1
+            if e == all_ones and f:
+                flags |= 0 if f >> (fraction_bits - 1) else 0x10
+                wide_exponent, wide_fraction = rvv_sum_operands.FORMATS[dw]
+                x = ((1 << wide_exponent) - 1) << wide_fraction
+                x |= 1 << (wide_fraction - 1)
+            elif e == all_ones:
+                x = rvv_sum_operands.infinity(sign, dw)
+            else:
+                magnitude = (f | (e > 0) << fraction_bits) << max(e - 1, 0)
+                smallest = 2 - (1 << (exponent_bits - 1)) - fraction_bits
+                x = rvv_sum_operands.encode(magnitude, smallest, dw)
+                x |= sign << (dw - 1)
+        values.append(x)
+    return values, flags
+
+
+def _every_tree(values: list[int], width: int, rm: int) -> set[tuple[int, int]]:
+    """Every (value, flags) that some binary tree over the values can give."""
+
+    @cache
+    def solve(mask: int) -> frozenset[tuple[int, int]]:
+        if not mask & (mask - 1):
+            return frozenset({(values[mask.bit_length() - 1], 0)})
+        low, part, results = mask & -mask, (mask - 1) & mask, set()
+        while part:
+            if part & low:  # each split once
+                for x, fx in solve(part):
+                    for y, fy in solve(mask ^ part):
+                        value, flags = _exact_add(x, y, width, rm)
+                        results.add((value, fx | fy | flags))
+            part = (part - 1) & mask
+        return frozenset(results)
+
+    return set(solve((1 << len(values)) - 1))
+
+
+def _random_tree(
+    values: list[int], width: int, rm: int, rng: random.Random
+) -> tuple[int, int]:
+    pool, flags = list(values), 0
+    while len(pool) > 1:
+        a = pool.pop(rng.randrange(len(pool)))
+        b = pool.pop(rng.randrange(len(pool)))
+        value, new = _exact_add(a, b, width, rm)
+        flags |= new
+        pool.append(value)
+    return pool[0], flags
+
+
+@pytest.mark.parametrize("sew,dw", [(16, 16), (32, 32), (64, 64), (16, 32), (32, 64)])
+def test_sum_operands_have_one_answer(sew: int, dw: int) -> None:
+    """Every binary tree over a case's operands gives one value and flag set."""
+    rng = random.Random(f"sum operands {sew} {dw}")
+    exponent_bits, fraction_bits = rvv_sum_operands.FORMATS[dw]
+    canonical = ((1 << (exponent_bits + 1)) - 1) << (fraction_bits - 1)
+    # The flags that each kind of operands must raise with an element active.
+    raised = {"sticky": 0x01, "tie": 0x01, "invalid": 0x10, "signaling_nan": 0x10}
+    for kind in rvv_sum_operands.KINDS:
+        for rm in range(5):
+            for count in (0, 1, 2, 3, 5, 6, 17, 64):
+                seed, elements = rvv_sum_operands.operands(
+                    kind, rng, sew, dw, count, rm
+                )
+                assert len(elements) == count
+                values, base = _sum_leaves(seed, elements, sew, dw)
+                if count <= 6:
+                    results = _every_tree(values, dw, rm)
+                else:
+                    results = {_random_tree(values, dw, rm, rng) for _ in range(12)}
+                    for order in (values, values[::-1]):  # and both folds
+                        total, flags = order[0], 0
+                        for value in order[1:]:
+                            total, new = _exact_add(total, value, dw, rm)
+                            flags |= new
+                        results.add((total, flags))
+                what = (kind, rm, count, seed, elements)
+                assert len(results) == 1, what
+                ((value, flags),) = results
+                flags |= base
+                if not count:
+                    assert (value, flags) == (seed, 0), what
+                    continue
+                if kind in ("invalid", "quiet_nan", "signaling_nan"):
+                    assert value == canonical, what
+                if kind == "overflow":
+                    assert flags == 0x05 if sew == dw else flags & 0x01, what
+                else:
+                    assert flags == raised.get(kind, 0), what
+
+
+@needs_suite
+def test_sum_tests_check_fflags(tmp_path: Path) -> None:
+    """The rewritten sum tests pass on Spike, and their flag checks are live."""
+    names, failures = prepare(
+        tmp_path, 128, r"^vfw?redusum\.vs$", None, 2, one=True, rtl=True
+    )
+    assert not failures and len(names) == 2
+    for name in names:
+        result = run_on_spike(tmp_path, name, 128)
+        assert result.passed, result.message
+        source_path = tmp_path / "stage2" / f"{name}.S"
+        source = source_path.read_text()
+        assert "csrwi fflags, 0\n" in source
+        # Raise DZ, which no sum raises, before the sums of the merged test.
+        source_path.write_text(source.replace("csrwi fflags, 0\n", "csrwi fflags, 8\n"))
+        broken = run_on_spike(tmp_path, name, 128)
         assert not broken.passed and broken.message.startswith("spike exit"), broken
 
 

@@ -4442,6 +4442,20 @@ twice VLMAX can affect these comparisons. The generated memory tests include
 fault-only-first instructions. Directed tests also exercise faults, `vstart`,
 and register overlap.
 
+The unordered floating-point sums, `vfredusum.vs` and `vfwredusum.vs`, may
+add the seed and the active elements along any binary tree, rounding at each
+node, so most operands have several legal results. Spike adds in element order
+and FROST in a tree. Before Spike records the results of these two
+instructions, [`rvv_sum_operands.py`](rvv_sum_operands.py) replaces their
+operands (for `vl > 0`) with ones that every tree adds to one value with one
+set of flags: exact sums, one tiny or half-ulp operand for the rounding modes,
+overflow (range-end inexact for widening), infinities, NaNs, signed zeros and
+subnormals, with signaling NaNs in the inactive and tail elements. It also
+makes each program check `fflags` after each sum.
+`pytest tests/test_riscv_vector_tests.py -k sum_` checks small sums against
+every binary tree, larger sums against sampled trees and both folds, and the
+flag checks on Spike.
+
 ```bash
 # Run one class in full on the native RTL simulator.
 ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py \
