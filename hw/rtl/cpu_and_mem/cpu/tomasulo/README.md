@@ -251,8 +251,10 @@ pre-issue candidates to the LQ (see the wrapper's
 [memory issue selection](tomasulo_wrapper/README.md#memory-issue-selection)).
 
 `INT_RS_DEPTH` must be a power of two from 2 to 32. Under `AGE_BRANCH_SCHED=1`,
-the INT RS's second issue port considers all `INT_RS_DEPTH` entries (legacy
-lowest-index configurations cap port 1 at `riscv_pkg::IntRsIssue2Window`).
+the INT RS's second issue port considers all `INT_RS_DEPTH` entries (in
+lowest-index mode, a nonzero `ISSUE2_WINDOW` can limit port 1 to the lowest
+entries; zero or a value at least as large as `INT_RS_DEPTH` scans the full
+station).
 
 Mixed INT/FP instructions such as FCVT.W.S, FMV.X.W, and FLW with an INT base
 read each source from the RAT that matches that source slot.

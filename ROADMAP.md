@@ -34,7 +34,7 @@ The SoC has a coherent 10GbE NIC, and Debian 13 boots from an NFS root. A
 [standalone C++ Verilator runner](hw/sim/native/README.md) simulates the RTL
 and has a demo container. A
 [two-hart coherence protocol model](verif/smp/model/README.md) checks the
-rules that a shared home has to keep. CI splits the formal proofs into 76 jobs
+rules that a shared home has to keep. CI splits formal proofs across jobs
 and reuses passing simulation and proof results whose inputs are unchanged.
 
 ## Near-term work
@@ -55,7 +55,7 @@ and reuses passing simulation and proof results whose inputs are unchanged.
 
 ### ISA alignment
 
-- Add the scalar crossbar permutations (`Zbkx`).
+- Add conformance tests for `Zvdot4a8i` (draft 0.7, formerly `Zvqdotq`).
 - Add the Integrated Matrix Extension (IME),
   [`Zvvm` 0.9.0](https://github.com/riscv/integrated-matrix-extension/tree/v0.9.0):
   the `Zvvi4i32mm`, `Zvvi8i32mm`, `Zvvi16i32mm` and `Zvvbf16fp32mm` matrix
@@ -143,11 +143,10 @@ Check the shared-memory contracts on the real X3 hierarchy.
   visibility. Extend the checks to remote instruction synchronization,
   shootdowns and inter-hart interference during two-hart bring-up.
 
-The optional work includes SM3 and SM4 for `Zvksg` and reserved-encoding and
-contained-trap qualification for `Ssstrict`;
-[ISA alignment](#isa-alignment) covers BF16. Other optional choices
-are `Zabha`, `Zacas`, `Ziccamoc`, `Zama16b`, `Zicfilp`, `Zicfiss`, `Sv48`,
-`Sv57`, `Zkr`, `Svadu`, `Sdtrig`, and `Sspm`.
+Optional profile work includes SM3 and SM4 for `Zvksg` and reserved-encoding
+and contained-trap qualification for `Ssstrict`. Other optional choices are
+`Zabha`, `Zacas`, `Ziccamoc`, `Zama16b`, `Zicfilp`, `Zicfiss`, `Sv48`, `Sv57`,
+`Zkr`, `Svadu`, `Sdtrig` and `Sspm`.
 
 Svpbmt: NC and IO mappings over DDR reach it through an alias region, which
 takes physical addresses outside the PMA map (on the VCU118, a 33rd address
@@ -392,12 +391,10 @@ passing CRCs for both official seed sets. Record the compiler flags, the
 `sw.bin` hash, and memory and cache settings as described in the
 [CoreMark README](sw/apps/coremark/README.md).
 
-1. Branch prediction. Reduce the remaining mispredictions. On a full flush
-   with no live ROB head, restore the return-address stack to its retired
-   state by undoing speculative front-end pushes and pops and suppressing
-   restores from freed checkpoints. Check predictions after interrupt and
-   fence flushes, including an interrupt coinciding with a commit-time jump
-   miss.
+1. Branch prediction. Reduce the remaining mispredictions. A full flush
+   without a live ROB head restores the retired return stack and clears
+   speculative push/pop replay. Check predictions after interrupt and fence
+   flushes, including an interrupt coinciding with a commit-time jump miss.
 2. Lower pointer-chasing latency. Take a cycle out of load-to-use latency,
    then evaluate associativity where conflict counters show collisions in
    the hashed, direct-mapped L0 (512 entries with Normal caching and a 128-entry
@@ -408,15 +405,16 @@ passing CRCs for both official seed sets. Record the compiler flags, the
    fill can leave that doubleword missing while other sector entries remain
    valid. Evaluate an earlier lookup from the store queue's next drain
    address if the current lookup limits the clock.
-3. Back-to-back integer issue. Let INT_RS port 1 issue ALU operations woken
-   from the stage-2 ALU results, fitting its selection and operand capture to
-   the target clock. Evaluate earlier wakeup for integer ALU results consumed
-   by FP_RS, which already uses the registered CDB, eligible staged loads
-   and early pipelined FP tags. The guard closes early integer ALU wakeup
-   when FP work or pending results overlap two or more resident MEM_RS
-   entries. It reopens after 16 consecutive cycles without overlap and uses
-   a separate enable from early load wakeup. Preserve memory issue order
-   around FP stores while removing that guard.
+3. Back-to-back integer issue. `INT_RS` port 1 issues ALU operations woken
+   from both stage-2 ALU results by default (`B2B_PORT1=INT_B2B_WAKEUP`).
+   Evaluate earlier wakeup for integer ALU results consumed by FP_RS, which
+   already uses the registered CDB, eligible staged loads and early pipelined
+   FP tags. The guard closes early integer ALU wakeup when FP work or pending
+   results overlap two or more resident MEM_RS entries while MEM_RS holds an
+   FP store (`MemRsFpStoreScope=1'b1`). It reopens after 16 consecutive cycles
+   without overlap (`MemRsFpCooldownShort=1'b0`) and uses a separate enable
+   from early load wakeup. Preserve memory issue order around FP stores while
+   removing that guard.
    Recover the scalar strided, one-word copy and half-precision dot-product
    loops affected by the guard.
 4. Fewer front-end bubbles. The 16-halfword parcel queue can pair instructions
@@ -547,9 +545,9 @@ Start with the independent grant, credit and control paths.
    credits for push and no push from registered occupancy. Select the credit
    with the push enable and update pending dwords locally at acceptance.
    Preserve merge claims, twin allocation, zero stores and atomic exclusion.
-3. Predecode vector source masks and prepare the pop and stay conflict
-   choices for FP contexts before vector sequence completion selects the
-   next queue head.
+3. The vector issue queue predecodes source masks at insertion. FP contexts
+   compute separate conflicts for the current, arriving and next queued head
+   before head selection. Check the remaining paths into vector issue.
 4. Form home victim protection per engine and way, then use the late veto
    only to select the matching Put entry's state and lookup action.
 5. After the store-credit change, remeasure the drain paths. Where they
@@ -733,5 +731,4 @@ exercises.
 - A redesign three or four instructions wide, after RVY integration, sized
   first with a performance model
 - The hypervisor (H) extension
-- Complete scalar Zkn and Zks with Zknh, Zkne, Zknd, Zksh and Zksed, after
-  [`Zbkx`](#isa-alignment).
+- Complete scalar Zkn and Zks with Zknh, Zkne, Zknd, Zksh and Zksed.

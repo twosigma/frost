@@ -441,9 +441,9 @@ shortest tables above its provider whose entries are not useful
 counts down, which ages out entries that stop being useful (a
 periodic halving of every counter changed no workload by more than 0.04
 mispredictions per 1,000 instructions in the trace model, so there is none).
-When a newly allocated provider still holds the branch with zero usefulness and
-a weak counter (`UPDATE_ALT_ON_WEAK = 1`), the owned alternate tagged provider's
-counter also steps toward the outcome without changing its usefulness. A
+With `UPDATE_ALT_ON_WEAK=1`, commit also trains the alternate tagged counter
+if both entries still match the branch and the provider has a weak counter and
+zero usefulness. The update applies only to the alternate's direction counter. A
 16-entry bank of 4-bit saturating signed `use_alt_on_na` counters (`[-8, +7]`,
 indexed by bits `[3:0]` of table 0's tag; `USE_ALT_ON_NA = 1`) tracks whether
 shorter tagged alternates outperform weak, unuseful providers: when the counter
@@ -462,10 +462,16 @@ two-way tagged loop predictor (`loop_predictor.sv`, 2 banks × 16 sets × 2 ways
 `LOOP_PRED_EN = 1`). It extracts a 13-bit history-free PC key (4-bit set and
 9-bit tag, with the bank supplying `PC[2]`) from table 0's index and tag, using
 tag bit 0 to separate lower and upper halfwords when `HALFWORD_KEY` is set.
-Commit training follows the same two-stage read-then-registered-write pipeline
-with write-through bypass as the TAGE tables: it allocates on mispredictions
-into an invalid or zero-age way (otherwise decrementing both ways' 2-bit age),
-learns fixed trip counts (`>= 4`) on TAGE-mispredicted loop exits, precomputes
+Commit training uses the TAGE tables' two-stage read and registered write
+pipeline with write-through bypass. On a misprediction with no matching entry,
+it allocates an invalid or zero-age way. If neither way qualifies, it
+decrements both ways' 2-bit age counters. A mispredicted exit can establish a
+trip count for a matching entry when confidence is zero. A
+matching exit raises confidence up to its limit on a misprediction while
+learning or on a correct prediction once ready. A different nonzero,
+nonsaturated trip replaces the old count and clears nonzero confidence. An
+override requires a trip of at least four and confidence at or above the
+threshold. The loop predictor precomputes
 override enable and direction at write time, overrides matched TAGE predictions
 at learned exit iterations (and safe body iterations), and self-heals on
 mispredicted overrides or exceeded trip counts. Because any TAGE-hit branch can
@@ -2138,26 +2144,28 @@ InvMixColumns in three fixed cycles, so the timing does not depend on the data.
 four 32-bit (SHA-256) or 64-bit (SHA-512) words: each round's sums use
 carry-save adders and one carry adder, and the two rounds, like the message
 schedule's two dependent word pairs, take four fixed cycles.
-`vec_crypto_exec` issues one registered VRF read per group, or per aligned pair
-of 64-bit elements for carry-less multiplication (with independent per-lane
-range and mask write enables). It captures the first scalar AES key
-group once, including after a restart. Each read carries its destination and
-slice through operand extraction, the arithmetic pipeline and byte-enabled
-writeback. Because `vec_crypto_exec` already registers the launch operands,
-it instantiates `vec_sha2_group` and `vec_ghash_shared` with `REG_INPUT=0`
-(their standalone default `REG_INPUT=1` keeps an extra input stage) and
-launches `vec_aes_group` directly from operand extraction into its own
-input register stage. AES results are therefore available at stage three
-for four-cycle dependent bypass and realigned through `aes_q` at stage four
-for five-cycle bypass and the shared write port. Non-split streams (128-bit
-groups, 256-bit SHA-512 at VLEN 256 and 512, and dual-lane 64-bit carry-less
-multiply with independent per-lane bypass)
-bypass results across read distances of six through eight (four through eight
-for AES producers) with youngest-wins priority, and split SHA-512 at VLEN 128
-streams during drain with bypass across distances eight through ten, so
-adjacent instructions can share the [crypto pipeline](vector/README.md#crypto-groups)
-when the issue queue checks their layout and dependencies. SHA-512 at VLEN 128
-captures both source halves before writing either destination register.
+The executor reads a 128-bit AES, SHA-256 or GHASH group per beat at VLEN 128
+and two such groups per aligned 256-bit beat at VLEN 256 or 512. A 256-bit
+SHA-512 group takes one read at VLEN 256 or 512 and two 128-bit reads at
+VLEN 128. Each carry-less multiply beat reads two 64-bit elements at VLEN 128
+or four at VLEN 256 or 512, with independent lane enables for range and mask.
+The executor captures the scalar AES key group from the instruction's first
+read response, including after a restart.
+Each read carries its destination and slice through operand extraction, the
+arithmetic pipeline and byte-enabled writeback. SHA-2 takes registered launch
+operands from the executor. AES and GHASH/carry-less multiply capture operands
+directly from extraction in their first pipeline registers. The standalone
+SHA-2 and GHASH modules default to an extra input stage, which the executor
+omits. AES, GHASH and carry-less multiply results can feed a dependent read
+four clocks later. A shared register aligns these results with SHA-2 for
+five-clock forwarding and writeback. Pending writes extend forwarding through
+eight clocks, or through eight to ten clocks for split SHA-512 at VLEN 128.
+Forwarding selects the most recent matching group, 128-bit half of a split
+SHA-512 group, or carry-less multiply lane. The issue queue keeps a seven-clock minimum
+when GHASH feeds a dual-group AES or SHA-256 instruction. Split SHA-512
+captures both source halves before either result half writes. Adjacent
+instructions can share the [crypto pipeline](vector/README.md#crypto-groups)
+when the issue queue checks their layout and dependencies.
 `vec_vrf` is the vector register file: its depth, width and numbers of read and
 write ports are parameters, so it serves an architectural file or a larger
 physical one. Every write port has its own storage copy for every read port,
@@ -2222,32 +2230,36 @@ halves for expansion into the existing lanes. Narrowing packs the low
 half of each shifted element and enables bytes in just the corresponding
 half of the destination. Mask, tail and restart checks use the element
 index of the wide group. No extra register file port is needed.
-`vec_int_exec` streams single-width and widening integer multiply,
-multiply-accumulate and packed dots through one shared 64-bit multiply lane in pipelined 64-bit
-beats (skipping register groups and upper beats outside `vstart..vl`), streams
-integer and widening-sum reductions up to four 64-bit lanes per cycle (128 bits
-at VLEN 128, 256 bits at VLEN 256/512) through the pipelined reduction tree,
-runs the mask logical instructions (`vmand.mm`
-through `vmxnor.mm` and their `vmmv`, `vmclr`, `vmset` and `vmnot` aliases) on
-64 packed mask bits per beat, streams mask prefix scans (`vmsbf.m`, `vmsif.m`,
-`vmsof.m`) at 64 mask bits per beat and `viota.m`/`vid.v` at one 64-bit
-destination word (`64/SEW` elements) per beat through `vec_mask_unit`, and
-executes one element at a time for divide, carry and borrow, extension, fixed
-point and permutations.
-When both mask sources name one register, the packed logic uses the
-`vs2` snapshot for both operands. This makes `vmset` and `vmclr` independent
-of the initial contents of the register file's read-port copies.
+`vec_int_exec` streams integer multiplies, multiply-accumulates and packed
+dots through two 64-bit lanes at VLEN 128 or four at VLEN 256 and 512.
+Widening multiply uses one source lane at VLEN 128 or two at VLEN 256 and 512.
+Multiply-accumulates can forward active destination bytes over ten clocks. The
+multiply stream bounds register groups and high beats using `vstart` and `vl`.
+
+Integer and widening-sum reductions use a pipelined tree with two 64-bit lanes
+at VLEN 128 or four at VLEN 256 and 512. Packed mask logical forms from
+`vmand.mm` through `vmxnor.mm` and their aliases (`vmmv`, `vmclr`, `vmset`,
+`vmnot`) process 64 mask bits per beat, as do the three prefix scans.
+`viota.m` and `vid.v` produce one 64-bit destination word per beat. When both
+mask sources name one register, the packed logic uses the `vs2` snapshot for
+both operands. This makes `vmset` and `vmclr` independent of the initial
+contents of the register file's read-port copies.
 The VLEN-128 `vec_int_exec_mask` formal target compares the packed mask path
 with per-bit truth tables, checking restart and tail preservation, empty
 bodies and source/destination overlap; its covers require every logical
 opcode and assembler alias to complete (see the
 [formal guide](../../../../formal/README.md)).
-`vec_fixed_lane` separates arithmetic, shifts, rounding and
-saturation into registered stages; `vec_div_lane` uses 64 restoring steps. The
-multiply, mask and reduction units supply their respective results. Gathers and
-slides read the selected source element in a separate registered step. Compress
-visits every source element, including unselected elements, and advances a
-packed destination cursor.
+
+Slides and scalar gathers produce one destination register per clock once
+their pipelines are full. Vector-indexed gathers and `vcompress.vm` process
+one element per clock. Vector-indexed gathers can reuse a source snapshot for
+LMUL up to one. Compress visits every source element in range and packs the
+selected ones. Divide and remainder use four divider lanes. Carry, borrow,
+extension and fixed-point operations run one element at a time.
+`vec_fixed_lane` separates arithmetic, shifts, rounding and saturation into
+registered stages; `vec_div_lane` runs radix-4 restoring division with
+leading-zero quotient-length skipping (`1..32` steps) and two-/three-cycle
+fast paths.
 
 `vec_fp_exec` snapshots operand registers and streams independent elements
 through two `vec_fp_lane` instances. Pipelined arithmetic and conversions accept one
@@ -2312,21 +2324,20 @@ and `vfredmax.vs` stream two elements per cycle across both miscellaneous lanes
 into a three-entry partial pool seeded from raw `vs1[0]`, collapse remaining
 partials, and emit one final write when `vstart < vl` (preserving raw `vs1[0]`
 with zero flags when all elements are masked, and writing nothing for
-`vl == 0`). Masked `vfmerge.vfm`, slides, single-lane min/max reductions, and
-ordered/unordered sum reductions retain sequential service. Sequential sum
-reductions reuse each source snapshot and advance the source index at the edge
-that captures each non-final rounded accumulator.
-Ordered and unordered FP32/FP64
-sums and widening sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
-steps within each source snapshot launch every four/five clocks; widening
-prepends exact conversion. By default (`FROST_VEC_SUM_UNIT=1`) these sums run
-beside the lanes and other FP instructions; set `FROST_VEC_SUM_UNIT=0` for the
-exclusive serial path. See [ordered accumulation](vector/README.md).
+`vl == 0`). Masked `vfmerge.vfm`, slides and single-lane min/max reductions
+use sequential service. With `FROST_VEC_SUM_UNIT=0`, sums also execute
+serially. With the default sum unit, FP16, FP32, FP64 and widening sums use
+their own unit. After their operands have been read, sums with an FP32 or FP64
+result can accumulate beside other FP instructions. Same-width FP16 sums keep
+exclusive FP context ownership. Ordered sums feed back each rounded result.
+Unordered sums combine partial accumulators. Widening sums accumulate at twice
+SEW. See [ordered accumulation](vector/README.md).
 Each `vec_fp_lane` shares one
 seven-stage scalar `fp_fma_pipe` among FP16, FP32 and FP64 through `vec_fd_fma`,
 which boxes raw FP32 inputs and strips result boxing. FP16 fields enter at the
 FP32 positions with their own bias, and `ENABLE_FP16` adds a rounder for them
-beside the last stage. The scalar pipeline leaves it out. Direct FP16, FP32 and
+beside the last stage. The core's scalar FMA pipeline also enables the
+half-precision rounder. Direct FP16, FP32 and
 FP64 multiply-add operations launch immediately on accept (unit depth 7, lane
 latency 9). Widening arithmetic uses a two-register line with two
 `vec_f2f_widen` units reading the entry register directly beside stage 0 before
@@ -2366,10 +2377,10 @@ legal; the FP16/FP32 conversions of Zvfhmin are always present.
 
 Group ALU instructions, including whole moves and mixed-width add, subtract
 and shift operations, stream through `vec_engine` back to back. They stall
-on RAW hazards and while a compare builds its mask. The next setup can
-overlap the compare's last accumulation and mask write. A reader of that
-mask waits for the write, including a masked operation reading `v0` and a
-compare merging its result into the same destination. Register-independent
+on RAW hazards and while a compare builds its mask. Compares merge active result bits into the destination mask. The next
+instruction can start setup during the compare's final accumulation and mask
+write. A masked instruction reading that mask or a compare merging into the
+same destination waits for the write before reading it. Register-independent
 instructions pop from the VIQ and run concurrently with `vec_vmu`. A load
 reserves its destination against reads and writes, and a store reserves its
 source against writes. Whole moves reserve both encoded groups, and each
@@ -2394,11 +2405,12 @@ and `tail_wr_q[0..9]` for VLEN 128 split SHA-512) and clears its active source
 and write masks on that edge; non-streaming crypto instructions keep their
 full reservation until idle. All destinations stay reserved through
 the last write. Other integer operations reserve all named registers
-for the duration of execution. Independent `vec_fp_exec` instructions
-can overlap in `vec_fp_contexts` (ordered and iterative FP instructions remain
-exclusive among FP contexts, except for the FP32/FP64 sums that the default
-`FROST_VEC_SUM_UNIT=1` runs in their own unit), exporting every live FP context's write and
-read/write masks through `vec_engine` alongside the group pipeline's pending
+for the duration of execution. Independent FP instructions can overlap in
+`vec_fp_contexts`. The default sum unit can finish a sum with an FP32 or FP64
+result beside a younger FP instruction. Other exclusive reductions and
+iterative FP instructions hold their context until completion. The executor
+exports every live FP context's write and read/write masks through `vec_engine`
+alongside the group pipeline's pending
 write and read reservations so overlapping `vec_vmu` loads and stores preserve
 all RAW, WAW and WAR dependencies. With `FROST_VEC_SUM_UNIT=1` a context exports its
 read/write mask until it has read its sources, and its write mask after that.
