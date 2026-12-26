@@ -1,10 +1,12 @@
 # Ordered floating-point accumulation
 
-`vec_ordered_add` adds two raw FP16, FP32 or FP64 operands with one rounding.
-It uses three registers for FP16, four for FP32 and five for FP64.
-Independent pairs can arrive every clock. A dependent pair can use the
-registered result on the next edge, so dependent additions are three, four or
-five clocks apart. Reset clears the valid pipeline.
+`vec_ordered_add` adds a pair of raw FP16, FP32 or FP64 values with one
+rounding. FP16 uses three registers for magnitude sorting, alignment and
+addition, and combined normalization and rounding/packing. FP32 separates
+normalization into a fourth register. FP64 separates alignment from addition
+for five registers. A dependent operation may consume the output on the next
+edge, giving three, four or five clocks per step. Independent pairs can
+arrive each clock. Reset clears the valid pipeline.
 Magnitude ordering selects the significands, sign and maximum exponent.
 FP64 registers both directional exponent distances, each saturated to the
 alignment width, alongside the magnitude ordering. Its alignment stage chooses
@@ -34,16 +36,30 @@ rounding mode that long. One `vec_f2f_widen` serves both source formats: the
 exact conversion passes through two register stages (`u_widen` plus
 `converted_q`/`signaling_q`), the add starts two cycles after
 the request, and the conversion's NV flag follows the result. This gives
-six/seven cycles through the widening unit before executor state overhead. Same-width operations bypass
-conversion. The other reductions and all other arithmetic use `vec_fp_lane`.
+six or seven clocks through the widening unit before executor state
+overhead. Same-width operations bypass conversion. Other reductions use
+`vec_fp_lane`.
 
-With `FROST_VEC_SUM_UNIT=0`, sums use the exclusive serial path. Both
-encodings accumulate in element order. Within a source-register snapshot a
-same-width step can take the previous rounded result. The next source register
-is read at a boundary. Masked elements preserve the accumulator and raise no
-flags. Younger FP instructions wait for the sum to complete its write. The
-executor requests one-hot synthesis encoding for its control state,
-preserving its transition schedule. The VIQ stores FP overlap eligibility
+With one lane or `FROST_VEC_SUM_UNIT=0`, `vec_fp_exec` evaluates both sum
+forms in element order through `vec_ordered_sum`. This applies to native FP16,
+FP32 and FP64 sums and to widening sums. It forwards each rounded result
+directly to the next same-width step within the current source-register
+snapshot. A non-final reduction advances the source index on the edge that
+accepts the rounded result. At a register boundary it goes directly to the
+read sequence. Within a snapshot a serial reduction goes directly to operand
+extraction. The next source and continuation decision are registered while the
+current add is in flight, which needs at least two adder clocks. The adder has
+three, four or five clocks for native operations and six or seven when
+widening. Masked elements retain the previous accumulator and contribute no
+flags. Operand and result selection use the stable width and continuation
+state, and the adder's operand choices and width comparison are registered a
+cycle ahead. Result valid qualifies the next launch. Widening steps use the
+serial launch sequence. No reduction step moves ahead of its predecessor. A
+serial sum occupies the executor exclusively. It starts after older FP
+instructions complete their writes, and younger FP instructions wait for its
+single write, so the two parallel lanes never run beside it. The executor
+requests one-hot synthesis encoding for its control state, preserving its
+transition schedule. The VIQ stores FP overlap eligibility
 with each instruction, using
 the same classification as the standalone executor, so admission reads a stored
 bit. The current head's read and write masks are also registered. They
@@ -56,21 +72,39 @@ The reduction finishes its owner with that write and supplies its
 complete accumulated flags at the same edge. The context releases only after
 the write drains, and keeps its final exception pulse visible before idle.
 
-With two lanes, `FROST_VEC_SUM_UNIT=1` routes FP16, FP32 and FP64 sums and
-the widening sums to `vec_fp_sum`. This is the default. After the last operand
-beat, a sum with an FP32 or FP64 result can accumulate beside a younger FP
-instruction. A same-width FP16 sum keeps exclusive FP context ownership. A
-second sum waits for the unit. An eligible same-width FP32 or FP64 sum of one
-register can take elements and its seed from a prepared producer. The sum's
-own result writes through the serial write port.
+With two lanes and `FROST_VEC_SUM_UNIT=1` (the default), `vec_fp_sum` runs
+native FP16, FP32 and FP64 sums and widening sums beside the lanes. It
+supplies operands to `vec_ordered_sum`. Sums with FP32 or FP64 results qualify
+for overlap at admission. Native FP16 sums use the same sum unit but retain
+exclusive FP context ownership. A sum streams its source registers two
+elements a clock and opens the unit when it captures its first beat. That also
+reserves its one write. The last beat finishes the producer. For sums eligible
+for overlap, the executor can then accept a younger instruction while the unit
+adds. A second sum waits at operand extraction until the unit is free. A
+same-width FP32 or FP64 sum of one register can take its elements and seed
+from the rounded beats of a prepared producer under the lane forwarding rules.
+Its own result is not forwarded.
 
-Ordered sums add active elements in index order. Same-width steps can launch
-every three, four or five clocks for FP16, FP32 or FP64. Ordered widening adds
-can launch every seven or eight clocks with active elements queued. Unordered
-sums combine active elements and partial results in a two-slot pool. Widening
-unordered sums convert each element before pairing. Independent pairs can
-enter the adder on successive clocks. Inactive elements are skipped. The
-result and flags use the serial write path when it is free.
+For `vfredosum` and `vfwredosum`, the unit adds each active element to the
+running sum in index order. The rounded same-width result feeds the next
+addition three, four or five clocks later, according to its width. An ordered
+widening step holds its operands through the return and starts the next step
+after taking the result. With active elements queued, these widening
+steps can launch every seven or eight clocks.
+
+For `vfredusum` and `vfwredusum`, the seed enters a two-entry pool of partial
+sums. The unit pairs active elements and available partials, queues returning
+results in the pool, and combines the remaining partials when the stream
+drains. The adder can take an independent pair each clock. A widening
+unordered sum widens each element before pairing it at the accumulator
+width. Inactive elements contribute no operations or flags. For example,
+with FP16 RNE, a seed of +0 and active elements -2048, 2048 and 1, an
+ordered sum produces 1 exactly. An unordered grouping can round 2048 + 1
+to 2048 before cancellation, yielding +0 with NX.
+
+The result uses the serial write registers and flag port in a cycle free
+of lane returns and broadcasts. The write follows on the next edge and
+releases the sum's context.
 
 Once the sum has sent its last operand beat, its context holds only the
 destination registers. An eligible younger vector load can write a source-only
@@ -321,19 +355,30 @@ store and a scalar extraction at each supported VLEN.
 
 ## Lane return ownership
 
-Each lane has its own shared H/S/D conversion, miscellaneous, estimate and
-divide/sqrt units. A fixed result carries its accepted width through the
-pipeline. The selector keeps 9 reservation slots. Counting the input and
-output registers gives four clocks for misc, six for estimates, eight for
-FP-to-integer, ten for integer-to-FP, four for widening and eleven for
-narrowing FP-to-FP, nine for native H, F and D arithmetic (and BF16
-conversions when `VectorZvfbfmin` is set), and eleven for widening arithmetic. Iterative requests
-report zero fixed latency and run exclusively: `vec_fdivsqrt_multi` implements a
-unified fixed-latency radix-4 divide/sqrt taking 13/20/34 unit cycles (15/22/36
-lane cycles) for FP16/FP32/FP64 across all operands. The standalone lane allows
-either operand to be already wide. In the executor B always needs conversion
-on a widening FMA, while A may already be wide. A single invalid bit follows
-the converted operands through the seven F/D stages.
+Each lane shares conversion, miscellaneous, estimate and divide/square-root
+units across FP16, FP32 and FP64. A fixed result carries its accepted width
+through one of nine return-selection slots. The latency includes the input
+and output registers and counts from input sampling to return consumption.
+
+| Fixed-latency operation | Lane clocks |
+| --- | ---: |
+| Miscellaneous | 4 |
+| Reciprocal and reciprocal-square-root estimate | 6 |
+| FP to integer | 8 |
+| Integer to FP | 10 |
+| Native FP16, FP32 or FP64 multiply-add | 9 |
+| Widening multiply-add | 11 |
+| Widening FP-to-FP conversion | 4 |
+| Narrowing FP-to-FP conversion | 11 |
+| BF16 conversion and BF16 multiply-accumulate | 9 |
+
+Divide and square root report zero fixed latency to reserve the lane.
+`vec_fdivsqrt_multi` takes 13, 20 or 34 unit clocks for FP16, FP32 or FP64,
+giving 15, 22 or 36 clocks at the lane interface. The standalone lane
+accepts an already-wide operand on either input. In the executor, B
+requires conversion on a widening FMA and A can already be wide. A
+single invalid bit follows the converted operands through the seven
+shared arithmetic stages.
 
 ## Crypto groups
 

@@ -2325,28 +2325,24 @@ into a three-entry partial pool seeded from raw `vs1[0]`, collapse remaining
 partials, and emit one final write when `vstart < vl` (preserving raw `vs1[0]`
 with zero flags when all elements are masked, and writing nothing for
 `vl == 0`). Masked `vfmerge.vfm`, slides and single-lane min/max reductions
-use sequential service. With `FROST_VEC_SUM_UNIT=0`, sums also execute
-serially. With the default sum unit, FP16, FP32, FP64 and widening sums use
-their own unit. After their operands have been read, sums with an FP32 or FP64
-result can accumulate beside other FP instructions. Same-width FP16 sums keep
-exclusive FP context ownership. Ordered sums feed back each rounded result.
-Unordered sums combine partial accumulators. Widening sums accumulate at twice
-SEW. See [ordered accumulation](vector/README.md).
-Each `vec_fp_lane` shares one
-seven-stage scalar `fp_fma_pipe` among FP16, FP32 and FP64 through `vec_fd_fma`,
-which boxes raw FP32 inputs and strips result boxing. FP16 fields enter at the
-FP32 positions with their own bias, and `ENABLE_FP16` adds a rounder for them
-beside the last stage. The core's scalar FMA pipeline also enables the
-half-precision rounder. Direct FP16, FP32 and
-FP64 multiply-add operations launch immediately on accept (unit depth 7, lane
-latency 9). Widening arithmetic uses a two-register line with two
-`vec_f2f_widen` units reading the entry register directly beside stage 0 before
-entering the shared multiply-add pipeline (unit depth 9, lane latency 11);
-widening FP-to-FP conversions (`vfwcvt.f.f`) return from stage 1 (unit depth 2,
-lane latency 4), while narrowing conversions (`vfncvt.f.f`) use `vec_f2f` (unit
-depth 9, lane latency 11). Widening ordered sums in `vec_ordered_sum` likewise
-use a two-cycle exact conversion (`vec_f2f_widen` plus registered output,
-six/seven clocks total).
+retain sequential service. Sum reductions use the exclusive serial path
+with one lane or `FROST_VEC_SUM_UNIT=0`. With two lanes, the default
+`FROST_VEC_SUM_UNIT=1` routes FP16, FP32 and FP64 sums, including widening
+forms, to the dedicated unit. After the operand reads, sums with FP32 or
+FP64 results can accumulate beside younger FP instructions. Same-width FP16
+sums keep exclusive FP context ownership. Ordered sums follow element order.
+Unordered sums pair elements and partial accumulators. See
+[ordered accumulation](vector/README.md) for routing and source ownership.
+
+Each `vec_fp_lane` shares one seven-stage `fp_fma_pipe` across FP16, FP32
+and FP64 through `vec_fd_fma`, which boxes raw FP32 inputs and strips
+result boxing. FP16 fields enter at the FP32 positions with their own
+bias. Both the vector lane and the pipelined scalar shim enable the
+`ENABLE_FP16` rounder and supply the half-format qualifier. Widening
+arithmetic adds two stages before the shared multiply-add pipeline.
+See [lane return ownership](vector/README.md#lane-return-ownership) for
+the arithmetic and conversion latencies at the lane interface.
+
 Each physical lane has one `vec_fp_misc_multi`, `vec_fdivsqrt_multi`,
 `vec_fp_estimate_multi`, `vec_f2i_multi` and `vec_i2f_multi`. Each fixed
 pipeline accepts a new format every cycle and returns its registered format.
