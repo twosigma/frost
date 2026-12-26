@@ -27,10 +27,10 @@
 // (two full lanes plus two reduced FMA/misc lanes when LANES=4; ops outside
 // FMA/misc dynamically step at beat width 2 on the full lanes).
 // FP compares stream up to LANES elements per cycle, gather active mask bits
-// into a snapshot of old vd, and emit one final VRF write. FP min/max
-// reductions stream up to LANES elements per cycle into a bounded
-// partial-accumulator pool across all misc lanes, collapse remaining partials,
-// and emit one final write.
+// into a snapshot of old vd, and emit one final VRF write. With two or four
+// lanes, min/max reductions stream into a pool of partial results across the
+// miscellaneous lanes, combine the partials and emit one final write.
+// Single-lane min/max reductions evaluate in element order.
 // A rolling stream replaces one word while saving its last beat (or reads
 // ahead three words in single-beat FP64 mode) and keeps the instruction mask
 // for every group.

@@ -19,6 +19,8 @@
 // and is then free for its next instruction. Beats wait in a queue for the
 // adder; one that finds the queue empty goes straight to the operand register.
 //
+// On i_open, i_last selects ordered (0) or unordered (1) evaluation.
+// On a data beat, i_last marks the final beat.
 // Ordered sums fold the active elements into the seed in index order.
 // Unordered sums feed one position per turn to a two-entry FIFO of partials.
 // An arriving position pairs with the oldest partial, or waits if none is
@@ -45,7 +47,7 @@ module vec_fp_sum #(
     input logic [4:0] i_vd,
     output logic o_free,
     // A beat transfers while o_ready. The first one, at least a clock after
-    // i_open, carries the seed.
+    // i_open, carries the seed. The final beat asserts i_last.
     input logic i_beat,
     i_last,
     input logic [LANES-1:0] i_active,

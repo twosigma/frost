@@ -36,7 +36,7 @@
  *   - On a hit where taken != dir:
  *       * If cur == 0, flips dir to taken and sets cur = 1 (self-aligning a
  *         cold first-iteration allocation to the loop's true body direction).
- *       * If cur == trip (with trip != 0), increments confidence on TAGE-missed
+ *       * If cur == trip (with trip != 0), increments confidence on mispredicted
  *         exits during learning or on correct ready exits; a ready exit that
  *         still mispredicts (e.g. tight-loop in-flight lag) clears body_ok and
  *         backs off confidence by 2.

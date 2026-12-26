@@ -950,7 +950,7 @@ module vec_unit #(
 
   // The verdict is usable only for a stationary VIQ head. The prior
   // issue interlock gives the newly installed owner a full check cycle.
-  // For an in-place late-z MAC (vmacc/vnmsac/vdot4*/vwmacc*), vec_int_exec's
+  // For an in-place late-z MAC (vmacc/vnmsac/vdot4a*/vwmacc*), vec_int_exec's
   // 10-deep dedicated multiplier bypass ring forwards draining multiplier
   // writes on old-vd across distances 1..10 (while distance >= 11 reads VRF).
   // This exemption never applies to vmadd/vnmsub, explicit sources, the mask,

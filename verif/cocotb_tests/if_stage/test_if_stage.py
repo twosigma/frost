@@ -1439,10 +1439,13 @@ async def test_fast_btb_last_row_counter(dut: Any, early: bool, bank: int) -> No
 @cocotb.test()
 @cocotb.parametrize(bank=(0, 1))
 async def test_fast_btb_last_row_clear(dut: Any, bank: int) -> None:
-    """A target in another 4 GiB region and an invalidation each clear the entry."""
+    """A target in another 4 GiB region and an invalidation each clear the row.
+
+    A cross-region update clears the indexed row's valid bit without tag compare.
+    """
     await _reset_dut(dut, enable_bp=True)
     site, target = BASE_PC + 8 * (_fast_btb_rows(dut) - 1) + 4 * bank, 0x8000
-    # A not-taken update leaves a strongly taken entry predicting, so only the
+    # A same-region not-taken update would leave this entry predicting. Only the
     # other region explains the second miss.
     for region in (0, 1 << 32):
         await _train_btb(dut, pc=site, target=target)
@@ -1479,7 +1482,7 @@ async def test_fast_btb_last_row_clear(dut: Any, bank: int) -> None:
 async def test_fast_btb_not_taken_miss_preserves_taken_entry(
     dut: Any, early: bool, bank: int
 ) -> None:
-    """A not-taken miss does not allocate or evict a resident taken entry."""
+    """A same-region not-taken miss does not allocate or evict a resident taken entry."""
     await _reset_dut(dut, enable_bp=True)
     rows = _fast_btb_rows(dut)
     distance = 8 * rows
@@ -1517,7 +1520,7 @@ async def test_fast_btb_not_taken_miss_preserves_taken_entry(
     table = dut.u_fetch_btb_2w
     assert not int(table.btb_valid[bank][empty_idx].value)
 
-    # Train site strongly taken, then send repeated not-taken misses for its alias.
+    # Train site strongly taken, then send repeated same-region not-taken misses for its alias.
     for _ in range(2):
         await drive_update(site, site_target, taken=True)
     for _ in range(3):

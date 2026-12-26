@@ -1570,7 +1570,7 @@ module vec_int_exec #(
   assign o_pmu_dot = gm_valid_q[0] && pmu_dot_q && (|act_q[2*MulLanes-1:0]);
   // These non-product operations share the integer event with the group
   // pipeline. One active reduction input, mask word, slide/gather/compress
-  // beat, retired divide element or serial element.
+  // beat, collected divide element or serial element.
   assign o_pmu_integer = pmu_red_q || pmu_mask_q || pmu_perm_q || pmu_div_q ||
       state == ML_WRITE || (state == LAUNCH && write_element_q);
   assign o_pmu_iter = (state >= ADDRESS && state <= ADVANCE) ||
