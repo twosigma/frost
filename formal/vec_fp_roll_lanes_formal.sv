@@ -35,7 +35,7 @@ module vec_fp_roll_lanes_formal #(
   wire half = !wide && (LOCAL_CHECK ? choose_half : t >= 13 && t <= 16);
   wire [1:0] aw = wide || half ? 1 : 2;
   wire [1:0] dw = half ? 1 : 2;
-  wire [4:0] latency = divide ? 0 : wide ? 18 : half ? 17 : 9;
+  wire [4:0] latency = divide ? 0 : wide ? 11 : 9;
   logic ready, prediction, response;
   logic [4:0] reported, flags;
   logic [63:0] result;
@@ -82,14 +82,14 @@ module vec_fp_roll_lanes_formal #(
       if (!$past(rst) && $stable({divide, aw, dw})) p_ready : assert (ready == $past(prediction));
       if (!divide) begin
         p_accept : assert (dut.entry_valid_q == $past(launch));
-        p_conflict : assert (!(dut.wide_valid_q[8] && dut.accept && !dut.widening));
-        p_service : assert (ready == (wide || !dut.wide_valid_q[7]));
+        p_conflict : assert (!(dut.wide_valid_q[1] && dut.accept && !dut.widening));
+        p_service : assert (ready == (wide || !dut.wide_valid_q[0]));
       end
       if ($past(rst)) assert (!response);
     end
   end
   if (!LOCAL_CHECK) begin : g_service
-    logic [17:0] due, short_format;
+    logic [10:0] due, short_format;
     logic [5:0] pushes, returns;
     logic iterative;
     always @(posedge clk) begin
@@ -100,8 +100,8 @@ module vec_fp_roll_lanes_formal #(
         returns <= 0;
         iterative <= 0;
       end else begin
-        due <= (due >> 1) | (18'(launch && !divide) << (latency - 1));
-        short_format <= (short_format >> 1) | (18'(launch && half) << (latency - 1));
+        due <= (due >> 1) | (11'(launch && !divide) << (latency - 1));
+        short_format <= (short_format >> 1) | (11'(launch && half) << (latency - 1));
         if (launch) pushes <= pushes + 1;
         if (response) returns <= returns + 1;
         if (launch && divide) iterative <= 1;
@@ -117,9 +117,9 @@ module vec_fp_roll_lanes_formal #(
         end
         assert (returns <= pushes);
         if (t >= 125) assert (!iterative && pushes == returns);
-        c_conflict : cover (t == 9 && !ready);
-        c_delay : cover (t == 10 && launch && latency == 9);
-        c_half : cover (t == 14 && launch && latency == 17);
+        c_conflict : cover (t == 2 && !ready);
+        c_delay : cover (t == 3 && launch && latency == 9);
+        c_half : cover (t == 15 && launch && latency == 9);
         c_wrap : cover (launch && pushes == 31 && response);
         c_gap : cover (t == 38 && !launch && response);
         c_iterative : cover (divide && response && iterative);

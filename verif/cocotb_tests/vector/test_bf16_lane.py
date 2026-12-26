@@ -125,7 +125,7 @@ async def continuous_pipeline(dut: Any) -> None:
             expected = arithmetic(VV, x, y, z, rm)
             assert expected == softfloat(VV, x, y, z, rm)
             if cycle % 127 == 0:
-                # An older half widening FMA uses the shared pipe at +9.
+                # An older half widening FMA uses the shared pipe at +2.
                 await launch(
                     0,
                     0,
@@ -133,13 +133,13 @@ async def continuous_pipeline(dut: Any) -> None:
                     (0x3C00, 0x4000, 0x3F800000),
                     0,
                     (0x40400000, 0),
-                    18,
+                    11,
                 )
                 dut.i_aw.value = dut.i_bw.value = 2
-                for gap in range(1, 10):
+                for gap in range(1, 3):
                     await Timer(1, unit="ns")
-                    assert int(dut.o_ready.value) == int(gap != 9)
-                    assert int(dut.o_ready_next.value) == int(gap != 8)
+                    assert int(dut.o_ready.value) == int(gap != 2)
+                    assert int(dut.o_ready_next.value) == int(gap != 1)
                     await tick()
             await launch(0, 0, (2, 2, 2), (x << 16, y << 16, z), rm, expected)
             if cycle % 17 == 0:

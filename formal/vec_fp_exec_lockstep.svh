@@ -16,15 +16,16 @@
 
 // verilog_syntax: parse-as-module-body
 
-// Lockstep induction relation for gold_vec_fp_exec vs vec_fp_exec.
-// vec_fp_lane_dead_ff_equiv_specialized_prove discharges payload equality
-// of gold_vec_fp_lane vs vec_fp_lane(.EXECUTOR_ONLY(1)) under the launch
-// domain checked here. vec_ordered_sum_equiv does so for the ordered sums,
-// whose design needs a widening request held until it returns. Keep all
-// FSMs, context/forward/tag queues, hazard checks, ready prediction and
-// every lane and ordered-sum valid/ready/latency state machine concrete.
-// Share only completed payloads when return strobes match, after asserting
-// identical launch pins and domain legality.
+// Lockstep induction relation for candidate vec_fp_exec caller-contract and
+// VRF read-timing verification across all FP instructions (excluding pipelined
+// estimates). specialized_prove discharges payload equivalence of
+// gold_vec_fp_lane vs vec_fp_lane(.EXECUTOR_ONLY(1)) under the launch domain
+// checked here, and vec_ordered_sum_equiv discharges the ordered sums under the
+// held-input and non-overlap widening contract checked here. Keep all FSMs,
+// context/forward/tag queues, hazard checks, ready prediction and every lane
+// and ordered-sum valid/ready/latency state machine concrete. Share only
+// completed payloads when return strobes match, after asserting identical
+// launch pins and domain legality.
 wire lane0_ret_eq = gold.lane_returns[0] && dut.lane_returns[0];
 wire lane1_ret_eq = gold.lane_returns[1] && dut.lane_returns[1];
 wire ord_ret_eq = gold.ordered_valid && dut.ordered_valid;
@@ -52,8 +53,7 @@ function automatic logic ctx_conflicts(input logic [31:0] a_rw, input logic [31:
   ctx_conflicts = |((a_rw & b_wr) | (a_wr & b_rw));
 endfunction
 
-// Active lane-control lockstep for both lanes (u_lane and g_lane[1].u_lane).
-// Reuses the exact control/timing invariants verified in specialized_prove.
+// Active lane-control lockstep for both candidate lanes (u_lane and g_lane[1].u_lane).
 `define LANE_CTRL_LOCKSTEP(G_L, D_L, K_IDX) \
   always_comb \
     if (seen) begin \
@@ -65,7 +65,7 @@ endfunction
       assert (G_L.entry_valid_q == D_L.entry_valid_q); \
       assert (G_L.wide_valid_q == D_L.wide_valid_q); \
       assert (G_L.select_valid_q == D_L.select_valid_q); \
-      for (int j = 0; j < 16; j++) \
+      for (int j = 0; j < 9; j++) \
         if (G_L.select_valid_q[j]) assert (G_L.select_q[j] == D_L.select_q[j]); \
       assert (remaining[K_IDX] <= 65 && (due[K_IDX] >> (remaining[K_IDX] + 1)) == 0); \
       assert (due[K_IDX] == 0 ? remaining[K_IDX] == 0 : due[K_IDX][remaining[K_IDX]]); \
@@ -110,354 +110,161 @@ endfunction
         assert (G_L.kind_q == D_L.kind_q && G_L.dw_q == D_L.dw_q && G_L.dw_q != 0); \
         assert (G_L.kind_q == 2); \
       end else begin \
-        assert (remaining[K_IDX] <= 17); \
+        assert (remaining[K_IDX] <= 10); \
+        assert (due[K_IDX][65:11] == 0); \
         if (G_L.accept) assert (G_L.entry_kind_q != 2 && G_L.entry_kind_q != 6); \
-        assert (due[K_IDX][17:1] == ({1'b0, G_L.select_valid_q} | \
-                (G_L.accept ? (17'd1 << G_L.accept_depth) : 17'd0))); \
+        assert (due[K_IDX][10:1] == ({1'b0, G_L.select_valid_q} | \
+                (G_L.accept ? (10'd1 << G_L.accept_depth) : 10'd0))); \
         assert (!({1'b0, G_L.select_valid_q} & \
-                (G_L.accept ? (17'd1 << G_L.accept_depth) : 17'd0))); \
-        if (G_L.accept) assert (G_L.accept_depth > 0 && remaining[K_IDX] == G_L.accept_depth + 1); \
+                (G_L.accept ? (10'd1 << G_L.accept_depth) : 10'd0))); \
+        if (G_L.accept) \
+          assert (G_L.accept_depth > 0 && G_L.accept_depth <= 9 && \
+                  remaining[K_IDX] == G_L.accept_depth + 1); \
       end \
-      assert (D_L.u_div.state <= 10); \
-      assert ((D_L.u_div.state != 0) == \
+      assert (G_L.u_div.state <= 10 && G_L.u_div.state == D_L.u_div.state); \
+      assert ((G_L.u_div.state != 0) == \
               (exclusive[K_IDX] && !G_L.accept && G_L.kind_q == 2)); \
-      assert (D_L.u_estimate.valid_q == 3'b0); \
-      assert (D_L.div_v == (iter_out[K_IDX] && G_L.kind_q == 2)); \
-      assert (!D_L.estimate_v); \
-      if (D_L.u_div.state != 0 || D_L.div_v) assert (D_L.u_div.fmt_q == G_L.dw_q); \
+      assert (G_L.u_estimate.valid_q == 3'b0 && D_L.u_estimate.valid_q == 3'b0); \
+      assert (G_L.div_v == (iter_out[K_IDX] && G_L.kind_q == 2) && G_L.div_v == D_L.div_v); \
+      assert (!G_L.estimate_v && !D_L.estimate_v); \
+      if (G_L.u_div.state != 0 || G_L.div_v) begin \
+        assert (G_L.u_div.fmt_q == G_L.dw_q && D_L.u_div.fmt_q == G_L.dw_q); \
+      end \
+      if (G_L.u_div.state != 0) begin \
+        if (G_L.u_div.state < 5) \
+          assert (remaining[K_IDX] == (G_L.dw_q == 1 ? 11 : G_L.dw_q == 2 ? 24 : 53) + \
+                  12 - G_L.u_div.state); \
+        else if (G_L.u_div.state == 5) begin \
+          assert (G_L.u_div.cnt <= (G_L.dw_q == 1 ? 11 : G_L.dw_q == 2 ? 24 : 53) && \
+                  G_L.u_div.cnt == D_L.u_div.cnt); \
+          assert (remaining[K_IDX] == (G_L.dw_q == 1 ? 11 : G_L.dw_q == 2 ? 24 : 53) + \
+                  7 - G_L.u_div.cnt); \
+        end else assert (remaining[K_IDX] == 12 - G_L.u_div.state); \
+      end \
       assert (G_L.div_ready == D_L.div_ready && G_L.estimate_ready == D_L.estimate_ready); \
       assert (G_L.div_ready_next == D_L.div_ready_next && \
               G_L.estimate_ready_next == D_L.estimate_ready_next); \
       if (!iter_out[K_IDX] && !G_L.select_valid_q[0]) \
         assert (!G_L.result_valid && !D_L.result_valid); \
-      if (G_L.wide_valid_q[8] && G_L.accept) \
+      if (G_L.wide_valid_q[1] && G_L.accept) \
         assert (G_L.entry_kind_q != 0 || G_L.widening); \
-      for (int w = 1; w <= 3; w++) begin \
-        assert (G_L.div_v[w] == (D_L.div_v && G_L.dw_q == w)); \
-        assert (!G_L.estimate_v[w]); \
-      end \
     end
 
-// Generate per-width and per-slot lane control lockstep for both lanes.
+// Per-slot candidate lane control lockstep for both lanes (MetaDepth = 9).
+`define LANE_SLOTS_LOCKSTEP(G_L, D_L) \
+  for (genvar j = 0; j < 9; j++) begin : g_slot \
+    wire [6:0] tag = G_L.select_q[j]; \
+    wire [2:0] kind = tag[6:4]; \
+    wire [1:0] aw = tag[3:2]; \
+    wire [1:0] dw = tag[1:0]; \
+    wire live = G_L.select_valid_q[j]; \
+    wire misc = live && kind == 1; \
+    wire to_int = live && kind == 3; \
+    wire to_fp = live && kind == 4; \
+    wire cv = live && kind == 5; \
+    wire half = live && kind == 0 && dw == 1; \
+    wire fd = live && kind == 0 && dw >= 2; \
+    always_comb \
+      if (seen && live) begin \
+        assert (misc || to_int || to_fp || cv || half || fd); \
+        if (misc) assert (j < 2 && dw > 0); \
+        if (to_int) assert (j < 6 && aw > 0 && aw + 1 >= dw && dw + 1 >= aw); \
+        if (to_fp) assert (j < 8 && dw > 0 && aw + 1 >= dw && dw + 1 >= aw); \
+        if (cv) assert (aw > 0 && dw > 0 && ((aw + 1 == dw && j < 2) || (aw == dw + 1 && j < 9))); \
+        if (half) assert (j < 7); \
+        if (fd) assert (j < 9); \
+      end \
+    if (j < 2) begin : g_misc \
+      wire g_mv = j == 0 ? G_L.misc_v : G_L.u_misc.s0_valid; \
+      wire d_mv = j == 0 ? D_L.misc_v : D_L.u_misc.s0_valid; \
+      wire [1:0] g_mf = j == 0 ? G_L.misc_fmt : G_L.u_misc.fmt; \
+      wire [1:0] d_mf = j == 0 ? D_L.misc_fmt : D_L.u_misc.fmt; \
+      always_comb \
+        if (seen) begin \
+          assert (g_mv == misc && d_mv == misc); \
+          if (misc) assert (g_mf == dw && d_mf == dw); \
+        end \
+    end \
+    if (j < 7) begin : g_fd \
+      localparam int A = 6 - j; \
+      always_comb \
+        if (seen) begin \
+          assert (G_L.u_fd_fma.u_pipe.valid_q[A] == (fd || half)); \
+          assert (D_L.u_fd_fma.u_pipe.valid_q[A] == (fd || half)); \
+          if (fd || half) begin \
+            assert (G_L.u_fd_fma.half_q[A] == half && D_L.u_fd_fma.half_q[A] == half); \
+            assert (G_L.u_fd_fma.double_q[A] == (fd && dw == 3)); \
+            assert (D_L.u_fd_fma.double_q[A] == (fd && dw == 3)); \
+          end \
+        end \
+    end else begin : g_wide \
+      localparam int WIdx = 8 - j; \
+      always_comb \
+        if (seen) begin \
+          assert (G_L.wide_valid_q[WIdx] == fd && D_L.wide_valid_q[WIdx] == fd); \
+          if (fd) assert (G_L.wide_dw_q[WIdx] == dw && D_L.wide_dw_q[WIdx] == dw); \
+        end \
+    end \
+    if (j < 6) begin : g_f2i \
+      if (j == 0) begin : g_out \
+        always_comb \
+          if (seen) begin \
+            assert (G_L.f2i_v == to_int && D_L.f2i_v == to_int); \
+            if (to_int) \
+              assert (G_L.f2i_fmt == aw && G_L.f2i_iw == dw && \
+                      D_L.f2i_fmt == aw && D_L.f2i_iw == dw); \
+          end \
+      end else begin : g_mid \
+        localparam int A = 5 - j; \
+        always_comb \
+          if (seen) begin \
+            assert (G_L.u_f2i.valid_q[A] == to_int && D_L.u_f2i.valid_q[A] == to_int); \
+            if (to_int) \
+              assert (G_L.u_f2i.fmt_q[A] == aw && G_L.u_f2i.iw_q[A] == dw && \
+                      D_L.u_f2i.fmt_q[A] == aw && D_L.u_f2i.iw_q[A] == dw); \
+          end \
+      end \
+    end \
+    if (j < 8) begin : g_i2f \
+      if (j == 0) begin : g_out \
+        always_comb \
+          if (seen) begin \
+            assert (G_L.i2f_v == to_fp && D_L.i2f_v == to_fp); \
+            if (to_fp) \
+              assert (G_L.i2f_fmt == dw && G_L.i2f_iw == aw && \
+                      D_L.i2f_fmt == dw && D_L.i2f_iw == aw); \
+          end \
+      end else begin : g_mid \
+        localparam int A = 7 - j; \
+        always_comb \
+          if (seen) begin \
+            assert (G_L.u_i2f.valid_q[A] == to_fp && D_L.u_i2f.valid_q[A] == to_fp); \
+            if (to_fp) \
+              assert (G_L.u_i2f.fmt_q[A] == dw && G_L.u_i2f.iw_q[A] == aw && \
+                      D_L.u_i2f.fmt_q[A] == dw && D_L.u_i2f.iw_q[A] == aw); \
+          end \
+      end \
+    end \
+    for (genvar s = 2; s <= 3; s++) begin : g_narrow \
+      always_comb \
+        if (seen && cv && aw == s && dw == s - 1) begin \
+          assert (G_L.g_source[s].g_dest[s-1].g_f2f.u_convert.v[8-j]); \
+          assert (D_L.g_source[s].g_dest[s-1].g_f2f.u_convert.v[8-j]); \
+        end \
+    end \
+  end
+
 for (genvar kl = 0; kl < 2; kl++) begin : g_lane_ctl
   if (kl == 0) begin : g_l0
     `LANE_CTRL_LOCKSTEP(gold.u_lane, dut.u_lane, 0)
-    for (genvar w = 1; w <= 3; w++) begin : g_iw
-      localparam int P = w == 1 ? 11 : w == 2 ? 24 : 53;
-      always_comb
-        if (seen) begin
-          assert (gold.u_lane.g_format[w].g_units.u_div.state ==
-                  (gold.u_lane.dw_q == w ? dut.u_lane.u_div.state : 0));
-          assert (gold.u_lane.g_format[w].g_units.u_estimate.state == 0);
-          if (gold.u_lane.dw_q == w && dut.u_lane.u_div.state != 0) begin
-            if (dut.u_lane.u_div.state < 5)
-              assert (remaining[0] == P + 12 - dut.u_lane.u_div.state);
-              else if (dut.u_lane.u_div.state == 5) begin
-                assert (dut.u_lane.u_div.cnt <= P &&
-                      dut.u_lane.u_div.cnt == gold.u_lane.g_format[w].g_units.u_div.cnt);
-                assert (remaining[0] == P + 7 - dut.u_lane.u_div.cnt);
-              end else assert (remaining[0] == 12 - dut.u_lane.u_div.state);
-          end
-        end
-    end
-    for (genvar j = 0; j < 16; j++) begin : g_slot
-      wire [6:0] tag = gold.u_lane.select_q[j];
-      wire [2:0] kind = tag[6:4];
-      wire [1:0] aw = tag[3:2];
-      wire [1:0] dw = tag[1:0];
-      wire live = gold.u_lane.select_valid_q[j];
-      wire misc = live && kind == 1;
-      wire to_int = live && kind == 3;
-      wire to_fp = live && kind == 4;
-      wire cv = live && kind == 5;
-      wire half = live && kind == 0 && dw == 1;
-      wire fd = live && kind == 0 && dw >= 2;
-      always_comb
-        if (seen && live) begin
-          assert (misc || to_int || to_fp || cv || half || fd);
-          if (misc) assert (j < 2 && dw > 0);
-          if (to_int) assert (j < 6 && aw > 0 && aw + 1 >= dw && dw + 1 >= aw);
-          if (to_fp) assert (j < 8 && dw > 0 && aw + 1 >= dw && dw + 1 >= aw);
-          if (cv) assert (j < 9 && aw > 0 && dw > 0 && (aw + 1 == dw || aw == dw + 1));
-          if (half) assert (j < 15);
-        end
-      if (j < 2) begin : g_misc
-        wire mv = j == 0 ? dut.u_lane.misc_v : dut.u_lane.u_misc.s0_valid;
-        wire [1:0] mf = j == 0 ? dut.u_lane.misc_fmt : dut.u_lane.u_misc.fmt;
-        always_comb
-          if (seen) begin
-            assert (mv == misc);
-            if (mv) assert (mf == dw);
-          end
-        for (genvar w = 1; w <= 3; w++) begin : g_mw
-          wire ref_mv = j == 0 ? gold.u_lane.misc_v[w] :
-              gold.u_lane.g_format[w].g_units.u_misc.s0_valid;
-          always_comb if (seen) assert (ref_mv == (misc && dw == w));
-        end
-      end
-      if (j < 15) begin : g_half
-        always_comb
-          if (seen) begin
-            assert (gold.u_lane.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
-            if (j >= 7) assert (dut.u_lane.half_valid_q[j>=7?14-j : 0] == half);
-            if (j >= 7 && half) assert (dut.u_lane.wide_dw_q[j>=7?14-j : 0] == 1);
-          end
-      end
-      if (j < 7) begin : g_fd
-        localparam int A = 6 - j;
-        always_comb
-          if (seen) begin
-            assert (gold.u_lane.u_fd_fma.u_pipe.valid_q[A] == fd);
-            assert (dut.u_lane.u_fd_fma.u_pipe.valid_q[A] == (fd || half));
-            if (half) assert (!dut.u_lane.u_fd_fma.double_q[A]);
-            if (fd) begin
-              assert (gold.u_lane.u_fd_fma.double_q[A] == (dw == 3));
-              assert (dut.u_lane.u_fd_fma.double_q[A] == (dw == 3));
-            end
-          end
-      end else begin : g_wide
-        localparam int A = 15 - j;
-        always_comb
-          if (seen) begin
-            assert (gold.u_lane.wide_valid_q[A] == fd);
-            if (fd) begin
-              assert (gold.u_lane.wide_dw_q[A] == dw && gold.u_lane.wide_aw_q[A] == aw);
-              assert (gold.u_lane.wide_b_narrow_q[A]);
-              assert (gold.u_lane.wide_a_narrow_q[A] == (aw != dw));
-              if (A < 8) assert (dut.u_lane.wide_a_narrow_q[A<8?A : 0] == (aw != dw));
-              assert (gold.u_lane.wide_dw_q[A] == dut.u_lane.wide_dw_q[A]);
-            end
-          end
-      end
-      if (j < 6) begin : g_f2i
-        if (j == 0) begin : g_out
-          always_comb
-            if (seen) begin
-              assert (dut.u_lane.f2i_v == to_int);
-              if (to_int) assert (dut.u_lane.f2i_fmt == aw && dut.u_lane.f2i_iw == dw);
-            end
-        end else begin : g_mid
-          localparam int A = 5 - j;
-          always_comb
-            if (seen) begin
-              assert (dut.u_lane.u_f2i.valid_q[A] == to_int);
-              if (to_int)
-                assert (dut.u_lane.u_f2i.fmt_q[A] == aw && dut.u_lane.u_f2i.iw_q[A] == dw);
-            end
-        end
-        for (genvar s = 0; s <= 3; s++)
-        for (genvar d = 0; d <= 3; d++)
-        if (s > 0 && s + 1 >= d && s <= d + 1) begin : g_pair
-          always_comb
-            if (seen)
-              assert (gold.u_lane.g_source[s].g_dest[d].g_f2i.u_convert.v[5-j] ==
-                          (to_int && aw == s && dw == d));
-        end
-      end
-      if (j < 8) begin : g_i2f
-        if (j == 0) begin : g_out
-          always_comb
-            if (seen) begin
-              assert (dut.u_lane.i2f_v == to_fp);
-              if (to_fp) assert (dut.u_lane.i2f_fmt == dw && dut.u_lane.i2f_iw == aw);
-            end
-        end else begin : g_mid
-          localparam int A = 7 - j;
-          always_comb
-            if (seen) begin
-              assert (dut.u_lane.u_i2f.valid_q[A] == to_fp);
-              if (to_fp) assert (dut.u_lane.u_i2f.fmt_q[A] == dw && dut.u_lane.u_i2f.iw_q[A] == aw);
-            end
-        end
-        for (genvar s = 0; s <= 3; s++)
-        for (genvar d = 0; d <= 3; d++)
-        if (d > 0 && s + 1 >= d && s <= d + 1) begin : g_pair
-          always_comb
-            if (seen)
-              assert (gold.u_lane.g_source[s].g_dest[d].g_i2f.u_convert.v[7-j] ==
-                          (to_fp && aw == s && dw == d));
-        end
-      end
-      if (j < 9) begin : g_f2f
-        for (genvar s = 1; s <= 3; s++)
-        for (genvar d = 1; d <= 3; d++)
-        if (s + 1 == d || d + 1 == s) begin : g_d
-          always_comb
-            if (seen && cv && aw == s && dw == d)
-              assert (gold.u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
-          // Only narrowing has a valid pipeline in the design.
-          if (d < s) begin : g_narrow
-            always_comb
-              if (seen && cv && aw == s && dw == d)
-                assert (dut.u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
-          end
-        end
-      end
-    end
+    `LANE_SLOTS_LOCKSTEP(gold.u_lane, dut.u_lane)
   end else begin : g_l1
     `LANE_CTRL_LOCKSTEP(gold.g_lane[1].u_lane, dut.g_lane[1].u_lane, 1)
-    for (genvar w = 1; w <= 3; w++) begin : g_iw
-      localparam int P = w == 1 ? 11 : w == 2 ? 24 : 53;
-      always_comb
-        if (seen) begin
-          assert (gold.g_lane[1].u_lane.g_format[w].g_units.u_div.state ==
-                  (gold.g_lane[1].u_lane.dw_q == w ? dut.g_lane[1].u_lane.u_div.state : 0));
-          assert (gold.g_lane[1].u_lane.g_format[w].g_units.u_estimate.state == 0);
-          if (gold.g_lane[1].u_lane.dw_q == w && dut.g_lane[1].u_lane.u_div.state != 0) begin
-            if (dut.g_lane[1].u_lane.u_div.state < 5)
-              assert (remaining[1] == P + 12 - dut.g_lane[1].u_lane.u_div.state);
-              else if (dut.g_lane[1].u_lane.u_div.state == 5) begin
-                assert (dut.g_lane[1].u_lane.u_div.cnt <= P &&
-                      dut.g_lane[1].u_lane.u_div.cnt ==
-                      gold.g_lane[1].u_lane.g_format[w].g_units.u_div.cnt);
-                assert (remaining[1] == P + 7 - dut.g_lane[1].u_lane.u_div.cnt);
-              end else assert (remaining[1] == 12 - dut.g_lane[1].u_lane.u_div.state);
-          end
-        end
-    end
-    for (genvar j = 0; j < 16; j++) begin : g_slot
-      wire [6:0] tag = gold.g_lane[1].u_lane.select_q[j];
-      wire [2:0] kind = tag[6:4];
-      wire [1:0] aw = tag[3:2];
-      wire [1:0] dw = tag[1:0];
-      wire live = gold.g_lane[1].u_lane.select_valid_q[j];
-      wire misc = live && kind == 1;
-      wire to_int = live && kind == 3;
-      wire to_fp = live && kind == 4;
-      wire cv = live && kind == 5;
-      wire half = live && kind == 0 && dw == 1;
-      wire fd = live && kind == 0 && dw >= 2;
-      always_comb
-        if (seen && live) begin
-          assert (misc || to_int || to_fp || cv || half || fd);
-          if (misc) assert (j < 2 && dw > 0);
-          if (to_int) assert (j < 6 && aw > 0 && aw + 1 >= dw && dw + 1 >= aw);
-          if (to_fp) assert (j < 8 && dw > 0 && aw + 1 >= dw && dw + 1 >= aw);
-          if (cv) assert (j < 9 && aw > 0 && dw > 0 && (aw + 1 == dw || aw == dw + 1));
-          if (half) assert (j < 15);
-        end
-      if (j < 2) begin : g_misc
-        wire mv = j == 0 ? dut.g_lane[1].u_lane.misc_v : dut.g_lane[1].u_lane.u_misc.s0_valid;
-        wire [1:0] mf = j == 0 ? dut.g_lane[1].u_lane.misc_fmt : dut.g_lane[1].u_lane.u_misc.fmt;
-        always_comb
-          if (seen) begin
-            assert (mv == misc);
-            if (mv) assert (mf == dw);
-          end
-        for (genvar w = 1; w <= 3; w++) begin : g_mw
-          wire ref_mv = j == 0 ? gold.g_lane[1].u_lane.misc_v[w] :
-              gold.g_lane[1].u_lane.g_format[w].g_units.u_misc.s0_valid;
-          always_comb if (seen) assert (ref_mv == (misc && dw == w));
-        end
-      end
-      if (j < 15) begin : g_half
-        always_comb
-          if (seen) begin
-            assert (gold.g_lane[1].u_lane.g_format[1].g_units.g_half_fma.u_fma.v[14-j] == half);
-            if (j >= 7) assert (dut.g_lane[1].u_lane.half_valid_q[j>=7?14-j : 0] == half);
-            if (j >= 7 && half) assert (dut.g_lane[1].u_lane.wide_dw_q[j>=7?14-j : 0] == 1);
-          end
-      end
-      if (j < 7) begin : g_fd
-        localparam int A = 6 - j;
-        always_comb
-          if (seen) begin
-            assert (gold.g_lane[1].u_lane.u_fd_fma.u_pipe.valid_q[A] == fd);
-            assert (dut.g_lane[1].u_lane.u_fd_fma.u_pipe.valid_q[A] == (fd || half));
-            if (half) assert (!dut.g_lane[1].u_lane.u_fd_fma.double_q[A]);
-            if (fd) begin
-              assert (gold.g_lane[1].u_lane.u_fd_fma.double_q[A] == (dw == 3));
-              assert (dut.g_lane[1].u_lane.u_fd_fma.double_q[A] == (dw == 3));
-            end
-          end
-      end else begin : g_wide
-        localparam int A = 15 - j;
-        always_comb
-          if (seen) begin
-            assert (gold.g_lane[1].u_lane.wide_valid_q[A] == fd);
-            if (fd) begin
-              assert (gold.g_lane[1].u_lane.wide_dw_q[A] == dw &&
-                      gold.g_lane[1].u_lane.wide_aw_q[A] == aw);
-              assert (gold.g_lane[1].u_lane.wide_b_narrow_q[A]);
-              assert (gold.g_lane[1].u_lane.wide_a_narrow_q[A] == (aw != dw));
-              if (A < 8) assert (dut.g_lane[1].u_lane.wide_a_narrow_q[A<8?A : 0] == (aw != dw));
-              assert (gold.g_lane[1].u_lane.wide_dw_q[A] == dut.g_lane[1].u_lane.wide_dw_q[A]);
-            end
-          end
-      end
-      if (j < 6) begin : g_f2i
-        if (j == 0) begin : g_out
-          always_comb
-            if (seen) begin
-              assert (dut.g_lane[1].u_lane.f2i_v == to_int);
-              if (to_int)
-                assert (dut.g_lane[1].u_lane.f2i_fmt == aw && dut.g_lane[1].u_lane.f2i_iw == dw);
-            end
-        end else begin : g_mid
-          localparam int A = 5 - j;
-          always_comb
-            if (seen) begin
-              assert (dut.g_lane[1].u_lane.u_f2i.valid_q[A] == to_int);
-              if (to_int)
-                assert (dut.g_lane[1].u_lane.u_f2i.fmt_q[A] == aw &&
-                        dut.g_lane[1].u_lane.u_f2i.iw_q[A] == dw);
-            end
-        end
-        for (genvar s = 0; s <= 3; s++)
-        for (genvar d = 0; d <= 3; d++)
-        if (s > 0 && s + 1 >= d && s <= d + 1) begin : g_pair
-          always_comb
-            if (seen)
-              assert (gold.g_lane[1].u_lane.g_source[s].g_dest[d].g_f2i.u_convert.v[5-j] ==
-                          (to_int && aw == s && dw == d));
-        end
-      end
-      if (j < 8) begin : g_i2f
-        if (j == 0) begin : g_out
-          always_comb
-            if (seen) begin
-              assert (dut.g_lane[1].u_lane.i2f_v == to_fp);
-              if (to_fp)
-                assert (dut.g_lane[1].u_lane.i2f_fmt == dw && dut.g_lane[1].u_lane.i2f_iw == aw);
-            end
-        end else begin : g_mid
-          localparam int A = 7 - j;
-          always_comb
-            if (seen) begin
-              assert (dut.g_lane[1].u_lane.u_i2f.valid_q[A] == to_fp);
-              if (to_fp)
-                assert (dut.g_lane[1].u_lane.u_i2f.fmt_q[A] == dw &&
-                        dut.g_lane[1].u_lane.u_i2f.iw_q[A] == aw);
-            end
-        end
-        for (genvar s = 0; s <= 3; s++)
-        for (genvar d = 0; d <= 3; d++)
-        if (d > 0 && s + 1 >= d && s <= d + 1) begin : g_pair
-          always_comb
-            if (seen)
-              assert (gold.g_lane[1].u_lane.g_source[s].g_dest[d].g_i2f.u_convert.v[7-j] ==
-                          (to_fp && aw == s && dw == d));
-        end
-      end
-      if (j < 9) begin : g_f2f
-        for (genvar s = 1; s <= 3; s++)
-        for (genvar d = 1; d <= 3; d++)
-        if (s + 1 == d || d + 1 == s) begin : g_d
-          always_comb
-            if (seen && cv && aw == s && dw == d)
-              assert (gold.g_lane[1].u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
-          // Only narrowing has a valid pipeline in the design.
-          if (d < s) begin : g_narrow
-            always_comb
-              if (seen && cv && aw == s && dw == d)
-                assert (dut.g_lane[1].u_lane.g_source[s].g_dest[d].g_f2f.u_convert.v[8-j]);
-          end
-        end
-      end
-    end
+    `LANE_SLOTS_LOCKSTEP(gold.g_lane[1].u_lane, dut.g_lane[1].u_lane)
   end
 end
 `undef LANE_CTRL_LOCKSTEP
+`undef LANE_SLOTS_LOCKSTEP
 
 // Executor-level lockstep, ordered-sum pin/valid lockstep, and tag-to-lane alignment.
 wire [4:0] gst = gold.state;
@@ -503,7 +310,8 @@ always_comb begin
              dut.return_valid_q, dut.return_remaining_q, dut.u_contexts.valid_q});
     // These callers leave read-ahead disabled. Its controls stay clear from
     // reset, so every register boundary takes the original address stages.
-    assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q);
+    assert (!gold.roll_q && !gold.force_addr_q && !gold.swapped_q &&
+            !dut.roll_q && !dut.force_addr_q && !dut.swapped_q);
     if (!gold.o_idle) assert (gold.o_raddr == dut.o_raddr);
     if (gold.o_idle)
       assert (gold.o_ready && !gold.o_we && !gold.o_flags_valid &&
@@ -519,9 +327,8 @@ always_comb begin
              dut.prepare_forward_q, dut.query_valid_q, dut.prefetch_insn_q,
              dut.prefetch_rw_q, dut.prepare_wr_q, dut.prepare_sew_q,
              dut.prepare_vl_q, dut.query_vstart_q, dut.query_overlap_q});
-    // The reference decodes a serial write from WRITE and write_q. The executor
-    // holds the same strobe in a register, which starts free in this induction.
-    assert (dut.serial_we_q == (gst == 13 && gold.write_q));
+    assert (gold.serial_we_q == (gst == 13 && gold.write_q) &&
+            dut.serial_we_q == (gst == 13 && gold.write_q));
     assert (gold.feedback_q == gold.ordered_feedback);
     assert (gold.feedback_active_q == (gold.ordered_feedback && gold.active_q));
     if (gst inside {0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 17})
@@ -613,11 +420,9 @@ always_comb begin
       end
     end
 
-    // Ordered-sum valid pipelines and launch pin equality.
-    assert ((gold.u_ordered_sum.g_format[2].u_widen.v | gold.u_ordered_sum.g_format[3].u_widen.v) ==
-            dut.u_ordered_sum.widen_valid_q);
-    if (gold.u_ordered_sum.g_format[2].u_widen.v != 0) assert (gold.dw == 2);
-    if (gold.u_ordered_sum.g_format[3].u_widen.v != 0) assert (gold.dw == 3);
+    // Ordered-sum valid pipelines, launch pin equality, and widening held-input
+    // contract (discharging vec_ordered_sum_equiv for 2-cycle widening).
+    assert (gold.u_ordered_sum.widen_valid_q == dut.u_ordered_sum.widen_valid_q);
     assert (gold.u_ordered_sum.g_format[2].u_add.valid_q ==
             dut.u_ordered_sum.g_format[2].u_add.valid_q);
     assert (gold.u_ordered_sum.g_format[3].u_add.valid_q ==
@@ -626,24 +431,23 @@ always_comb begin
     // returned in the same cycle. The rest of the state does not repeat.
     assert ($onehot0(
         {
+          gold.u_ordered_sum.widen_valid_q,
           gold.u_ordered_sum.g_format[2].u_add.valid_q,
-          gold.u_ordered_sum.g_format[3].u_add.valid_q,
-          dut.u_ordered_sum.widen_valid_q
+          gold.u_ordered_sum.g_format[3].u_add.valid_q
         }
     ));
-    if (dut.u_ordered_sum.widen_valid_q != 0 || gold.u_ordered_sum.g_format[2].u_add.valid_q != 0 ||
+    if (gold.u_ordered_sum.widen_valid_q != 0 ||
+        gold.u_ordered_sum.g_format[2].u_add.valid_q != 0 ||
         gold.u_ordered_sum.g_format[3].u_add.valid_q != 0)
       assert (gst == 11 && gold.ordered_sum_q);
     if (gold.ordered_launch)
-      assert (dut.u_ordered_sum.widen_valid_q == 0 &&
+      assert (gold.u_ordered_sum.widen_valid_q == 0 &&
               gold.u_ordered_sum.g_format[2].u_add.valid_q[2:0] == 0 &&
               gold.u_ordered_sum.g_format[3].u_add.valid_q[3:0] == 0);
     // A widening request holds its operands and rounding mode from the request
     // through the cycle that returns its result, and no request starts in that
-    // time. It is in the conversion until its addition starts and in an adder
-    // from then on; the adder's valid bits include the returning one. Widths are
-    // fixed while a request is in flight, so they tell a widening addition from
-    // a same-width one.
+    // time. It is in the two-cycle conversion until its addition starts and in
+    // an adder from then on; the adder's valid bits include the returning one.
     if (dut.u_ordered_sum.widen_valid_q != 0 || (gold.aw != gold.dw &&
         (dut.u_ordered_sum.g_format[2].u_add.valid_q != 0 ||
          dut.u_ordered_sum.g_format[3].u_add.valid_q != 0))) begin
@@ -685,7 +489,7 @@ always_comb begin
                dut.g_lane[1].u_lane.i_b, dut.g_lane[1].u_lane.i_c});
     end
 
-    // Active-instruction registers and legal decode invariants.
+    // Active instruction registers and decode legality.
     if (gst != 0) begin
       act_cvt = gold.insn_q[31:26] == 6'h12;
       act_wide = gold.insn_q[31:26] >= 6'h30 ||
@@ -966,10 +770,10 @@ always_comb begin
         end
         assert (gold.tag_count_q == rank);
       end else begin
-        assert (beat_union[65:18] == 0);
+        assert (beat_union[65:11] == 0);
         assert (gold.return_remaining_q == max_plus[4:0]);
         rank = 0;
-        for (int b = 0; b < 18; b++) begin
+        for (int b = 0; b < 11; b++) begin
           if (beat_union[b]) begin
             assert (gold.tag_active_q[5'(gold.tag_head_q+rank)] == {due[1][b], due[0][b]});
             rank = rank + 1'b1;

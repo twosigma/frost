@@ -75,7 +75,7 @@ module vec_fp_exec_cover #(
   always @(posedge i_clk) begin
     rst <= 0;
     if (issue) step <= step + 1'b1;
-    if (issue && step == 2) delay <= 17;
+    if (issue && step == 2) delay <= 9;
     else if (delay != 0) delay <= delay - 1'b1;
   end
 

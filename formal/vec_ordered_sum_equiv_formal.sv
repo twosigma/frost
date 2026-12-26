@@ -51,16 +51,22 @@ module vec_ordered_sum_equiv_formal #(
   always @(posedge i_clk) if (age != '1) age <= age + 1'b1;
 
   if (KIND == 0) begin : g_request
-    localparam int Widen = 9;
+    localparam int GoldWiden = 9;
+    localparam int DutWiden  = 2;
     logic live, gold_valid, dut_valid;
     logic [1:0] aw, dw;
     logic [2:0] rm;
     logic [63:0] a, acc, gold_result, dut_result;
     logic [4:0] gold_flags, dut_flags;
+    logic [63:0] dut_add_a_q, dut_result_q;
+    logic [4:0] dut_flags_q;
     wire wide = aw != dw;
-    // The cycle in which the adder takes the operands, and that of the result.
-    wire [4:0] launch = wide ? 5'(Widen) : 5'd0;
-    wire [4:0] due = launch + (dw == 3 ? 5'd5 : 5'd4);
+    // The cycles in which each adder takes the operands and returns the result.
+    // Pad-free widening starts u_add seven cycles ahead of gold_vec_ordered_sum.
+    wire [4:0] gold_launch = wide ? 5'(GoldWiden) : 5'd0;
+    wire [4:0] dut_launch = wide ? 5'(DutWiden) : 5'd0;
+    wire [4:0] gold_due = gold_launch + (dw == 3 ? 5'd5 : 5'd4);
+    wire [4:0] dut_due = dut_launch + (dw == 3 ? 5'd5 : 5'd4);
     gold_vec_ordered_sum gold (
         .i_clk,
         .i_rst,
@@ -103,45 +109,67 @@ module vec_ordered_sum_equiv_formal #(
         assume (dut.g_format[2].u_add.valid_q[2:0] == 0);
         assume (gold.g_format[3].u_add.valid_q[3:0] == 0);
         assume (dut.g_format[3].u_add.valid_q[3:0] == 0);
-      end else if (age <= due) begin
+      end else if (age <= gold_due) begin
         // A same-width result may start the next request.
-        assume (!i_valid || (age == due && !wide));
+        assume (!i_valid || (age == gold_due && !wide));
         assume ({i_aw, i_dw} == {aw, dw});
-        if (wide) assume ({i_rm, i_a, i_acc} == {rm, a, acc});
+        if (wide && age <= dut_due) assume ({i_rm, i_a, i_acc} == {rm, a, acc});
+        // Hold the shared symbolic adder output across the widening skew so
+        // both units receive the same arbitrary adder result and flags.
+        if (wide && age > dut_due) assume ($stable(add32_value) && $stable(add64_value));
       end
-      if (age == launch && (age == 0 ? i_valid : live)) begin
-        assert (gold.g_format[2].u_add.i_valid == (dw == 2));
+      if (age == dut_launch && (age == 0 ? i_valid : live)) begin
         assert (dut.g_format[2].u_add.i_valid == (dw == 2));
-        assert (gold.g_format[3].u_add.i_valid == (dw == 3));
         assert (dut.g_format[3].u_add.i_valid == (dw == 3));
         if (dw == 2) begin
-          assert (gold.g_format[2].u_add.i_rm == rm && dut.g_format[2].u_add.i_rm == rm);
-          assert (gold.g_format[2].u_add.i_a == dut.g_format[2].u_add.i_a);
-          assert (gold.g_format[2].u_add.i_b == acc[31:0]);
+          assert (dut.g_format[2].u_add.i_rm == rm);
           assert (dut.g_format[2].u_add.i_b == acc[31:0]);
+          dut_add_a_q <= {32'd0, dut.g_format[2].u_add.i_a};
         end else begin
-          assert (gold.g_format[3].u_add.i_rm == rm && dut.g_format[3].u_add.i_rm == rm);
-          assert (gold.g_format[3].u_add.i_a == dut.g_format[3].u_add.i_a);
-          assert (gold.g_format[3].u_add.i_b == acc);
+          assert (dut.g_format[3].u_add.i_rm == rm);
           assert (dut.g_format[3].u_add.i_b == acc);
+          dut_add_a_q <= dut.g_format[3].u_add.i_a;
         end
       end
-      if (age != 0 && age <= due) assert (gold_valid == dut_valid);
-      if (age == due) begin
+      if (age == gold_launch && (age == 0 ? i_valid : live)) begin
+        assert (gold.g_format[2].u_add.i_valid == (dw == 2));
+        assert (gold.g_format[3].u_add.i_valid == (dw == 3));
+        if (dw == 2) begin
+          assert (gold.g_format[2].u_add.i_rm == rm);
+          assert (gold.g_format[2].u_add.i_a == (wide ? dut_add_a_q[31:0] :
+                                                 dut.g_format[2].u_add.i_a));
+          assert (gold.g_format[2].u_add.i_b == acc[31:0]);
+        end else begin
+          assert (gold.g_format[3].u_add.i_rm == rm);
+          assert (gold.g_format[3].u_add.i_a == (wide ? dut_add_a_q : dut.g_format[3].u_add.i_a));
+          assert (gold.g_format[3].u_add.i_b == acc);
+        end
+      end
+      if (age != 0 && age < gold_due) assert (!gold_valid);
+      if (age == dut_due) begin
+        assert (dut_valid == live);
+        dut_result_q <= dut_result;
+        dut_flags_q  <= dut_flags;
+      end else if (age != 0 && age <= gold_due) begin
+        assert (!dut_valid);
+      end
+      if (age == gold_due) begin
         assert (gold_valid == live);
-        if (live) assert ({gold_result, gold_flags} == {dut_result, dut_flags});
+        if (live)
+          assert ({gold_result, gold_flags} == (wide ? {dut_result_q, dut_flags_q} :
+                                                {dut_result, dut_flags}));
         for (int d = 2; d < 4; d++) begin
           cover (live && dw == d[1:0] && !wide);
-          cover (live && dw == d[1:0] && wide && !dut_flags[4]);
+          cover (live && dw == d[1:0] && wide && !dut_flags_q[4]);
           // Invalid from the conversion alone.
-          cover (live && dw == d[1:0] && wide && dut_flags == 5'h10 &&
+          cover (live && dw == d[1:0] && wide && dut_flags_q == 5'h10 &&
                  (d == 2 ? add32_value[68:64] : add64_value[68:64]) == 0);
         end
         cover (live && !wide && i_valid);
       end
     end
     // Nothing returns early.
-    always @(posedge i_clk) if (age != 0 && age < due) assert (!dut_valid);
+    always @(posedge i_clk) if (age != 0 && age < dut_due) assert (!dut_valid);
   end else begin : g_adder
     localparam int EXP = KIND == 1 ? 8 : 11;
     localparam int FRAC = KIND == 1 ? 23 : 52;

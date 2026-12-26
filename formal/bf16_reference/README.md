@@ -20,7 +20,10 @@ the snapshot's module name, so its registers pair with the production lane's.
 It was derived from `hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv` of
 `0fad8a4a6c27ac727e6f0eea8426e6ca46775e67` and incorporates the four-stage
 pipelined estimate changes (fixed unit depth 4, lane latency 6, pipelined
-ready/selector contract). Apart from the header comment and the module name,
+ready/selector contract) and pad-free FP16/widening execution (`MetaDepth = 9`,
+depth-2 widening operand line, direct FP16 FMA launch at lane latency 9,
+widening FMA at lane latency 11, and widening `vfwcvt.f.f` at lane latency 4).
+Apart from the header comment and the module name,
 three edits separate the two: `unit_depth` has no arm for kind 7, the BF16
 converter and its signals are gone, and the result selection has no arm for
 kind 7.

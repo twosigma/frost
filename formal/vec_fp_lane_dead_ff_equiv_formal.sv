@@ -290,14 +290,42 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         .o_result(dy),
         .o_flags(df)
     );
-    wire fire = i_valid && gr;
+    logic [1:0] wide_pipe;
     wire wide = i_kind == 0 && (i_aw != i_dw || i_bw != i_dw);
+    wire half_fma = i_kind == 0 && !wide && i_dw == 1;
+    wire wide_f2f = i_kind == 5 && i_aw < i_dw;
     wire iterative = i_kind == 2;
+    // Candidate protocol readiness derived strictly from prior accepted inputs
+    // (never from dr): direct FMA is blocked 2 cycles after a widening FMA.
+    wire dut_can_accept = !(i_kind == 0 && !wide && wide_pipe[1]);
+    wire fire = i_valid && gr;
     wire [6:0] depth = i_kind == 2 ? (i_dw == 1 ? 24 : i_dw == 2 ? 37 : 66) : 7'(gl);
-    logic [65:0] due;
-    logic [6:0] latest;
+    wire [6:0] dut_depth = i_kind == 2 ? (i_dw == 1 ? 24 : i_dw == 2 ? 37 : 66) : 7'(dl);
+    localparam int FmaPinW = 64 + 64 + 64 + 2 + 4 + 1 + 1 + 3;
+    logic [65:0] due, dut_due;
+    logic [6:0] latest, dut_latest;
+    logic [10:0] skew7_due;
+    logic [ 8:0] skew8_due;
+    logic [6:0] s7_v, dut_wfma_v, gold_wfma_pipe;
+    logic [6:0][68:0] s7_out;
+    logic [7:0] s8_v;
+    logic [7:0][68:0] s8_out;
+    logic [6:0][FmaPinW-1:0] dut_wfma_pins;
     logic exclusive, iter_out, killed, blocked;
     logic [17:0] wide_b, add_b, wide_h, wide_s, snan_a, snan_b;
+    logic [16:0] half_fma_pipe;
+    logic [10:0] wide_f2f_pipe;
+    wire [FmaPinW-1:0] dut_fma_pins = {
+      dut.fma_a,
+      dut.fma_b,
+      dut.fma_c,
+      dut.fma_dw,
+      dut.fma_op,
+      dut.fma_neg_prod,
+      dut.fma_neg_add,
+      dut.fma_rm
+    };
+    wire [68:0] dut_matched = s8_v[7] ? s8_out[7] : s7_v[6] ? s7_out[6] : {df, dy};
     function automatic logic snan(input logic [1:0] w, input logic [63:0] x);
       return w == 1 ? (&x[14:10] && !x[9] && |x[8:0]) : (&x[30:23] && !x[22] && |x[21:0]);
     endfunction
@@ -306,9 +334,24 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       // design (verified by vec_fp_estimate_multi_equiv), whereas the frozen
       // gold_vec_fp_lane reference remains iterative.
       assume (i_kind != 3'd6);
+      // Issue the same accepted stream to both lanes using only reference
+      // readiness and the candidate's caller-protocol reentry rule (never dr),
+      // so assert(dr) on fire is non-tautological.
+      assume (!i_valid || (gr && dut_can_accept));
       if (i_rst) begin
         due <= 0;
+        dut_due <= 0;
         latest <= 0;
+        dut_latest <= 0;
+        skew7_due <= 0;
+        skew8_due <= 0;
+        s7_v <= 0;
+        s8_v <= 0;
+        dut_wfma_v <= 0;
+        gold_wfma_pipe <= 0;
+        wide_pipe <= 0;
+        half_fma_pipe <= 0;
+        wide_f2f_pipe <= 0;
         exclusive <= 0;
         iter_out <= 0;
         blocked <= 0;
@@ -320,16 +363,25 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         snan_a <= 0;
         snan_b <= 0;
       end else begin
-        // Documented lane domain: strictly ordered returns, no iterative overlap
-        // while the iterative unit is busy (it returns to IDLE with o_ready high
-        // one cycle before vec_fp_lane.o_valid fires).
+        // Documented lane domain: strictly ordered returns on both lanes, no
+        // iterative overlap while the iterative unit is busy (it returns to
+        // IDLE with o_ready high one cycle before vec_fp_lane.o_valid fires).
         due <= due >> 1;
+        dut_due <= dut_due >> 1;
+        skew7_due <= skew7_due >> 1;
+        skew8_due <= skew8_due >> 1;
         if (latest != 0) latest <= latest - 1'b1;
+        if (dut_latest != 0) dut_latest <= dut_latest - 1'b1;
+        s7_v <= {s7_v[5:0], dv && skew7_due[0]};
+        s8_v <= {s8_v[6:0], dv && skew8_due[0]};
+        dut_wfma_v <= {dut_wfma_v[5:0], dut.wide_valid_q[1]};
+        gold_wfma_pipe <= {gold_wfma_pipe[5:0], gold.wide_valid_q[8]};
         iter_out <= exclusive && due[2];
         if (due[2]) exclusive <= 0;
         if (fire) begin
-          assume (i_kind < 7 && !exclusive && (!iterative || due[65:2] == 0));
-          assume (depth > latest);
+          assume (i_kind < 7 && !exclusive &&
+                  (!iterative || (due[65:2] == 0 && dut_due[65:2] == 0)));
+          assume (depth > latest && dut_depth > dut_latest);
           case (i_kind)
             0: begin
               assume (i_dw > 0);
@@ -349,10 +401,17 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           endcase
           due[depth-1] <= 1;
           latest <= depth - 1'b1;
+          dut_due[dut_depth-1] <= 1;
+          dut_latest <= dut_depth - 1'b1;
+          if (wide || wide_f2f) skew7_due[dut_depth-1] <= 1;
+          if (half_fma) skew8_due[dut_depth-1] <= 1;
           exclusive <= iterative;
           assert (dr);
         end
-        if (!gr && i_kind == 0 && !wide) blocked <= 1;
+        if (!dr && i_kind == 0 && !wide) blocked <= 1;
+        wide_pipe <= {wide_pipe[0], fire && wide};
+        half_fma_pipe <= {half_fma_pipe[15:0], fire && half_fma};
+        wide_f2f_pipe <= {wide_f2f_pipe[9:0], fire && wide_f2f};
         wide_b <= {wide_b[16:0], fire && wide && i_bw == i_dw};
         add_b <= {
           add_b[16:0],
@@ -364,12 +423,26 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         snan_a <= {snan_a[16:0], fire && wide && i_aw != i_dw && snan(i_aw, i_a)};
         snan_b <= {snan_b[16:0], fire && wide && i_bw != i_dw && snan(i_bw, i_b)};
       end
+      s7_out <= {s7_out[5:0], {df, dy}};
+      s8_out <= {s8_out[6:0], {df, dy}};
+      dut_wfma_pins <= {dut_wfma_pins[5:0], dut_fma_pins};
       if (seen) begin
-        assert ({gr, gn, gl, gv} == {dr, dn, dl, dv});
+        if (wide)
+          assert (gl == 5'd18 && dl == 5'd11);
+          else if (half_fma)
+            assert (gl == 5'd17 && dl == 5'd9);
+            else if (wide_f2f)
+              assert (gl == 5'd11 && dl == 5'd4);
+              else assert (gl == dl);
         assert (gv == due[0]);
+        assert (dv == dut_due[0]);
+        assert (gv == (s8_v[7] || s7_v[6] || (dv && !skew7_due[0] && !skew8_due[0])));
+        assert ($onehot0({s8_v[7], s7_v[6], dv && !skew7_due[0] && !skew8_due[0]}));
         // An already reserved slot shifts down before the next insertion.
         if (gold.accept && gold.accept_depth > 0 && gold.accept_depth < 16)
           assert (!gold.select_valid_q[gold.accept_depth[3:0]]);
+        if (dut.accept && dut.accept_depth > 0 && dut.accept_depth < 9)
+          assert (!dut.select_valid_q[dut.accept_depth[3:0]]);
         if ($past(
                 seen && !i_rst
             ) && {i_kind, i_aw, i_bw, i_dw} == $past(
@@ -379,21 +452,29 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           assert (dr == $past(dn));
         end
         assert (gold.entry_valid_q == dut.entry_valid_q);
-        assert (gold.wide_valid_q == dut.wide_valid_q);
-        assert (gold.select_valid_q == dut.select_valid_q);
-        for (int k = 0; k < 16; k++)
-        if (gold.select_valid_q[k]) assert (gold.select_q[k] == dut.select_q[k]);
-        // FP16 enters the design's multiply-add eight cycles later.
-        assert ((gold.fma_start && gold.fma_dw != 1) == (dut.fma_start && !dut.half_valid_q[7]));
+        assert (gold.wide_valid_q[1:0] == dut.wide_valid_q[1:0]);
+        assert (gold.wide_valid_q[8:2] == dut_wfma_v);
+        // Direct FP32/FP64 FMA enters both pipelines in lockstep; widening FMA
+        // enters the design's pipeline seven cycles ahead of gold.
+        assert ((gold.fma_start && !gold.wide_valid_q[8] && gold.fma_dw != 1) ==
+                (dut.fma_start && !dut.wide_valid_q[1] && !dut.half));
         if (gold.fma_start) assert (gold.fma_input_flags[3:0] == 0);
-        if (gold.fma_start && gold.fma_dw != 1) begin
+        if (gold.fma_start && !gold.wide_valid_q[8] && gold.fma_dw != 1) begin
           assert ({gold.fma_a, gold.fma_b, gold.fma_c, gold.fma_dw, gold.fma_op,
                    gold.fma_neg_prod, gold.fma_neg_add, gold.fma_rm} ==
                   {dut.fma_a, dut.fma_b, dut.fma_c, dut.fma_dw, dut.fma_op,
                    dut.fma_neg_prod, dut.fma_neg_add, dut.fma_rm});
         end
-        if (gv) assert ({gy, gf} == {dy, df});
-        if (add_b[17]) assert (dv && dy == 32'h40000000 && df == 0);
+        if (gold.wide_valid_q[8]) begin
+          assert ({gold.fma_a, gold.fma_b, gold.fma_c, gold.fma_dw, gold.fma_op,
+                   gold.fma_neg_prod, gold.fma_neg_add, gold.fma_rm} == dut_wfma_pins[6]);
+        end
+        if (!i_rst && i_kind == 0 && !wide) assert (dr == !wide_pipe[1]);
+        if (gv) assert ({gy, gf} == {dut_matched[63:0], dut_matched[68:64]});
+        if (add_b[10]) assert (dv && dy == 32'h40000000 && df == 0);
+        if (add_b[17]) assert (gv && gy == 32'h40000000 && gf == 0);
+        cover (half_fma_pipe[16] && gv);
+        cover (wide_f2f_pipe[10] && gv);
         cover (wide_h[17] && gv && gf[4] && snan_a[17] && snan_b[17]);
         cover (wide_h[17] && gv && gf[4] && !snan_a[17] && snan_b[17]);
         cover (wide_s[17] && gv && gf[4] && snan_a[17] && !snan_b[17]);
@@ -427,10 +508,24 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         (word[31:26] inside {6'h01, 6'h03, 6'h05, 6'h07, 6'h31, 6'h33});
     wire fp_estimate = fp && word[14:12] == 3'd1 && word[31:26] == 6'h13 &&
         (word[19:15] == 5'd4 || word[19:15] == 5'd5);
+    // Pad-free FP16 FMA/sum, widening FP arithmetic, widening vfwcvt.f.f, and
+    // widening ordered sums return earlier than the frozen pre-pad gold engine
+    // snapshot, so KIND == 4 (gold_vec_engine vs vec_engine cycle-lockstep)
+    // excludes fp_pad_changed while KIND == 3 (caller contract proof on
+    // candidate vec_fp_exec) keeps all FP16 and widening operations in scope.
+    wire [5:0] fp_f6 = word[31:26];
+    wire fp_pad_changed = fp && (
+        fp_f6 >= 6'h30 ||
+        (word[14:12] == 3'd1 && fp_f6 == 6'h12 && word[19:15] == 5'd12) ||
+        (i_aw == 2'd1 && (fp_f6 == 6'h00 || fp_f6 == 6'h02 || fp_f6 == 6'h24 ||
+                          fp_f6 == 6'h27 || (fp_f6 >= 6'h28 && fp_f6 <= 6'h2f) ||
+                          (word[14:12] == 3'd1 && (fp_f6 == 6'h01 || fp_f6 == 6'h03))))
+    );
     always @(posedge i_clk)
       if (!i_rst && i_valid) begin
         assume (lmul != 4 && max_vl != 0 && vl <= max_vl && !illegal);
         assume (!fp_estimate);
+        if (KIND == 4) assume (!fp_pad_changed);
         assume ((KIND == 3 && fp) ||
                 (KIND == 4 && (fp || crypto || group_shift || integer_op)) ||
                 (KIND == 5 && integer_op) ||
@@ -456,7 +551,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             assume ({word, i_aw, vl, start, rw, wr} == $past({word, i_aw, vl, start, rw, wr}));
         end
       end
-      gold_vec_fp_exec #(
+      vec_fp_exec #(
           .VLEN(VLEN),
           .VRF_REG_DATA(REG_DATA),
           .PREDECODED_OVERLAP(REG_DATA),

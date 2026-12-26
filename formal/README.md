@@ -5283,9 +5283,10 @@ independent unconstrained inputs on gold and DUT. Production instantiates
 covers streamed crypto pairs through the production queue, and
 `vec_int_exec`'s `STREAM_ISSUE=1` streaming mode is outside this formal
 equivalence scope.
-Standalone cover runs fill the widening slots, reset, then exercise
-signaling NaNs, a blocked narrow operation and a retry. The general lane
-also sees wide B. The induction tasks retain unrestricted input data.
+Standalone cover runs fill the widening slots, reset, then exercise direct FP16
+FMA and widening `vfwcvt.f.f` returns, signaling NaNs, a blocked narrow
+operation and a retry. The general lane also sees wide B. The induction tasks
+retain unrestricted input data.
 
 Run `python3 tests/fp_area_mutations.py` to check the negative control
 inventory. After the positive proofs and covers, run
@@ -5318,19 +5319,25 @@ Review the trace for the intended trigger. Use a fresh directory for each run.
 - `vec_sha2_dual32_equiv` — Dual-128b packed SHA-256 carry-cut arithmetic and SHA-512 equivalence across both input-register modes.
 - `fp_div_unit_opt_equiv` — Scalar radix-16 divider digit zero, exponent capture, kills and completed results in single and double precision, excluding `FSQRT`, half precision, `pow2_div_hit` and `rem_zero_exit`.
 - `fp_engine_area_equiv` — Real FP engine and shims, both pipeline and launch-squash settings, kills, wake and FIFO, excluding half-precision arithmetic, fast-path FP-to-integer / normal FP-to-FP conversions, `PIPE=1` `FSQRT`, `SHIM=1, PIPE=1` fast scalar FP operations (verified bit-exact in `fp_shim_fast_pipe_equiv`), and `SHIM=1, PIPE=1` divider early-out exits (`pow2_div_hit` and `rem_zero_exit`).
-- `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, general and executor lanes (excluding pipelined estimates), both VRF latencies and complete vector engine writeback.
+- `vec_fp_lane_dead_ff_equiv` — Widener invalid lemma, skew-matched general and executor lanes (excluding pipelined estimates), both VRF latencies and complete vector engine writeback.
 - `fp16_fma_fold_equiv` — FP16 through the shared multiply-add pipeline versus `vec_fma`, FP16 in its scalar configuration versus the vector one, and unchanged FP32 and FP64 results in both.
 - `vec_f2f_widen_equiv` — One-stage FP16-to-FP32 and FP32-to-FP64 widening versus the `vec_f2f` converters.
-- `vec_ordered_sum_equiv` — Shared ordered-sum conversion, request timing and invalid flag versus one converter per format, and both adders.
+- `vec_ordered_sum_equiv` — Skew-matched shared ordered-sum conversion, request timing and invalid flag versus one converter per format, and both adders.
 
-The lane proof relies on the first two of these three. The reference lane keeps a
-separate FP16 `vec_fma` and nine-register widening converters. Its FP16 result is
-bound to the design's shared pipeline once the operands, the operation and the
-rounding mode entering that pipeline equal those the reference took eight cycles
-earlier. Each widened operand is bound in the same way, one edge after the
-design's. The caller proofs rely on the third: they check that a widening ordered
-sum holds its operands and rounding mode through the cycle that returns its
-result, and that no other request starts in that time.
+The lane proof relies on the first two of these three. The frozen reference lane
+keeps a separate 15-stage FP16 `vec_fma` and nine-register widening converters.
+Direct FP16 multiply-add launches into the shared seven-stage pipeline on the
+same accept edge as the reference unit and returns eight cycles earlier.
+Widening arithmetic and widening `vfwcvt.f.f` read the entry register directly
+into `vec_f2f_widen` beside stage 0 and return seven cycles earlier than the
+frozen reference, with skew-matched shift queues proving bit-exact result and
+flag equivalence across all operations and non-tautological protocol readiness
+checking. The caller proofs (`caller*_prove` / `caller*_cover`) run candidate
+`vec_fp_exec` directly across all FP instructions (excluding estimates),
+verifying `REG_DATA=1` VRF read-timing safety alongside the full lane and
+ordered-sum caller contracts (including all four widening FMA forms, direct
+FP16 FMA, widening `vfwcvt.f.f`, and the widening ordered-sum held-input and
+non-overlap contract discharging `vec_ordered_sum_equiv`).
 
 `fp16_fma_fold_equiv` has five parts. `half` follows one FP16 operation of any
 kind, rounding mode and operands through both units. It replaces the significand
@@ -5348,11 +5355,17 @@ copies from before BF16. Every read in them sets the four BF16 switches to
 arithmetic and use the iterative shifter for finite FP-to-integer and normal
 FP-to-FP conversions, so `fp_engine_area_equiv` excludes those launches
 while retaining special operands, `FCVTMOD.W.D`, and subnormal format
-conversions (including tininess after rounding). Because the frozen lane
-snapshot predates pipelined estimates, `vec_fp_lane_dead_ff_equiv` excludes
-estimates from frozen lockstep (`i_kind != 6` in lane tasks and `!fp_estimate`
-in caller and engine tasks) and asserts empty estimate stages;
-`vec_fp_estimate_multi_equiv` covers the four-stage estimate leaf directly.
+conversions (including tininess after rounding). Because the frozen lane and
+engine snapshots predate pipelined estimates and pad-free widening/FP16
+execution, `vec_fp_lane_dead_ff_equiv` excludes estimates (`i_kind != 6`) in
+lane tasks while proving skew-matched equivalence for pad-free FP16 and
+widening ops, runs candidate `vec_fp_exec` in caller tasks across all
+non-estimate FP instructions (keeping FP16 and widening ops in scope), and
+excludes estimates (`!fp_estimate`) and pad-shortened ops (`!fp_pad_changed`)
+only in `engine*_prove` / `engine*_cover` cycle-lockstep tasks against
+`gold_vec_engine`. `vec_fp_estimate_multi_equiv`,
+`vec_fp_lane_dead_ff_equiv:{general_prove, specialized_prove,caller*_prove}`,
+and `vec_ordered_sum_equiv` cover those paths directly.
 
 Scalar `cpu_ooo` proofs that disable the vector unit also pin the three vector
 BF16 switches to `0` and leave `FROST_ZFBFMIN` at the package default (`1`).

@@ -85,7 +85,7 @@ module vec_fp_lane #(
   logic accept, widening, half;
   logic [2:0] kind_q;
   logic [1:0] aw_q, dw_q;
-  localparam int MetaDepth = riscv_pkg::FpPipeDepth + 9 > 15 ? riscv_pkg::FpPipeDepth + 9 : 15;
+  localparam int MetaDepth = riscv_pkg::FpPipeDepth + 2 > 9 ? riscv_pkg::FpPipeDepth + 2 : 9;
   typedef struct packed {
     logic [2:0] kind;
     logic [1:0] aw,   dw;
@@ -103,12 +103,12 @@ module vec_fp_lane #(
                                             input logic [1:0] bw, input logic [1:0] dw);
     case (kind)
       0:
-      unit_depth = aw != dw || bw != dw ? 5'(riscv_pkg::FpPipeDepth + 9) :
-          dw == 1 ? 5'd15 : 5'(riscv_pkg::FpPipeDepth);
+      unit_depth = aw != dw || bw != dw ? 5'(riscv_pkg::FpPipeDepth + 2) :
+          5'(riscv_pkg::FpPipeDepth);
       1: unit_depth = 5'd2;
       3: unit_depth = 5'd6;
       4: unit_depth = 5'd8;
-      5: unit_depth = 5'd9;
+      5: unit_depth = aw < dw ? 5'd2 : 5'd9;
       6: unit_depth = 5'd4;
       7: unit_depth = riscv_pkg::VectorZvfbfmin ? 5'd7 : 5'd0;
       default: unit_depth = '0;
@@ -134,21 +134,20 @@ module vec_fp_lane #(
     if (accept && accept_depth != 0)
       select_q[$clog2(MetaDepth)'(accept_depth-1'b1)] <= {entry_kind_q, entry_aw_q, entry_dw_q};
   end
-  // Operands of widening and FP16 arithmetic wait in one line of registers.
-  // FP16 leaves it after eight and reaches the result mux fifteen edges after
-  // acceptance. Widening leaves after nine, the last of which takes the exact
-  // conversion of a narrow operand. A and B are raw elements before that.
-  logic [8:0] wide_valid_q;
-  logic [7:0] half_valid_q;
-  logic [63:0] wide_a_q[9], wide_b_q[9], wide_c_q[9];
-  logic [1:0] wide_dw_q[9];
-  // Whether each stage's A operand is narrow, compared when it enters the line
-  // so that the conversion's selection reads a register.
-  logic [7:0] wide_a_narrow_q;
+  // Operands of widening arithmetic wait in a two-register pipeline while
+  // narrow inputs pass through vec_f2f_widen beside stage 0 and register into
+  // stage 1. Direct FP16, FP32 and FP64 FMA operations launch immediately on
+  // accept into the shared multiply-add pipeline.
+  logic [1:0] wide_valid_q;
+  logic [63:0] wide_a_q[2], wide_b_q[2], wide_c_q[2];
+  logic [1:0] wide_dw_q[2];
+  // Whether stage 0's A operand is narrow, compared on entry so the stage-1
+  // mux reads a register.
+  logic wide_a_narrow_q;
   logic wide_b_narrow;
-  logic [3:0] wide_op_q[9];
-  logic [2:0] wide_rm_q[9];
-  logic [1:0] wide_neg_q[9];
+  logic [3:0] wide_op_q[2];
+  logic [2:0] wide_rm_q[2];
+  logic [1:0] wide_neg_q[2];
   logic fma_start;
   logic [1:0] fma_dw;
   logic [3:0] fma_op;
@@ -164,47 +163,42 @@ module vec_fp_lane #(
   assign half = entry_kind_q == 0 && !widening && entry_dw_q == 1;
   assign o_ready = i_kind == 2 ? div_ready[i_dw] && !entry_valid_q :
       i_kind == 6 ? estimate_ready[i_dw] :
-      !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && wide_valid_q[7]);
+      !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && wide_valid_q[0]);
   // The same choice from the input register and the units after this edge.
   logic entry_next;
   assign entry_next = i_valid && o_ready;
   assign o_ready_next = i_kind == 2 ? div_ready_next[i_dw] && !entry_next :
       i_kind == 6 ? estimate_ready_next[i_dw] :
-      !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && wide_valid_q[6]);
+      !(i_kind == 0 && i_aw == i_dw && i_bw == i_dw && accept && widening);
 
-  // Both conversions read the line's seventh register. Each has one register
-  // of its own, beside the eighth.
+  // Both conversions read the entry register directly; each has one internal
+  // register beside stage 0 and feeds stage 1.
   vec_f2f_widen u_widen_a (
       .i_clk(i_clk),
-      .i_double(wide_dw_q[6] == 2'd3),
-      .i_a(wide_a_q[6][31:0]),
+      .i_double(entry_dw_q == 2'd3),
+      .i_a(entry_a_q[31:0]),
       .o_result(widen_a),
       .o_invalid(widen_a_nv)
   );
   vec_f2f_widen u_widen_b (
       .i_clk(i_clk),
-      .i_double(wide_dw_q[6] == 2'd3),
-      .i_a(wide_b_q[6][31:0]),
+      .i_double(entry_dw_q == 2'd3),
+      .i_a(entry_b_q[31:0]),
       .o_result(widen_b),
       .o_invalid(widen_b_nv)
   );
-  // The executor's widening operations always convert B, so its lanes store
-  // only the 32 bits of B that a conversion or an FP16 operation reads.
+  // The executor's widening operations always convert B, so its lanes do not
+  // need to bypass a wide B operand around u_widen_b.
   if (EXECUTOR_ONLY) begin : g_narrow_b
     assign wide_b_narrow = 1'b1;
   end else begin : g_general_b
-    logic [7:0] narrow_q;
-    always_ff @(posedge i_clk) narrow_q <= {narrow_q[6:0], entry_bw_q != entry_dw_q};
-    assign wide_b_narrow = narrow_q[7];
+    logic narrow_q;
+    always_ff @(posedge i_clk) narrow_q <= entry_bw_q != entry_dw_q;
+    assign wide_b_narrow = narrow_q;
   end
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
-      wide_valid_q <= '0;
-      half_valid_q <= '0;
-    end else begin
-      wide_valid_q <= {wide_valid_q[7:0], accept && widening};
-      half_valid_q <= {half_valid_q[6:0], accept && half};
-    end
+    if (i_rst) wide_valid_q <= '0;
+    else wide_valid_q <= {wide_valid_q[0], accept && widening};
     if (accept) begin
       kind_q <= entry_kind_q;
       aw_q   <= entry_aw_q;
@@ -214,61 +208,49 @@ module vec_fp_lane #(
     wide_b_q[0] <= entry_b_q;
     wide_c_q[0] <= entry_c_q;
     wide_dw_q[0] <= entry_dw_q;
-    wide_a_narrow_q <= {wide_a_narrow_q[6:0], entry_aw_q != entry_dw_q};
+    wide_a_narrow_q <= entry_aw_q != entry_dw_q;
     wide_op_q[0] <= entry_op_q;
     wide_rm_q[0] <= entry_rm_q;
     wide_neg_q[0] <= {entry_neg_prod_q, entry_neg_add_q};
-    for (int k = 1; k < 9; k++) begin
-      wide_a_q[k]   <= wide_a_q[k-1];
-      wide_b_q[k]   <= wide_b_q[k-1];
-      wide_c_q[k]   <= wide_c_q[k-1];
-      wide_dw_q[k]  <= wide_dw_q[k-1];
-      wide_op_q[k]  <= wide_op_q[k-1];
-      wide_rm_q[k]  <= wide_rm_q[k-1];
-      wide_neg_q[k] <= wide_neg_q[k-1];
-    end
-    if (wide_a_narrow_q[7]) wide_a_q[8] <= widen_a;
-    if (wide_b_narrow) wide_b_q[8] <= widen_b;
-    wide_a_nv_q <= wide_a_narrow_q[7] && widen_a_nv;
+    wide_a_q[1] <= wide_a_narrow_q ? widen_a : wide_a_q[0];
+    wide_b_q[1] <= wide_b_narrow ? widen_b : wide_b_q[0];
+    wide_c_q[1] <= wide_c_q[0];
+    wide_dw_q[1] <= wide_dw_q[0];
+    wide_op_q[1] <= wide_op_q[0];
+    wide_rm_q[1] <= wide_rm_q[0];
+    wide_neg_q[1] <= wide_neg_q[0];
+    wide_a_nv_q <= wide_a_narrow_q && widen_a_nv;
     wide_b_nv_q <= wide_b_narrow && widen_b_nv;
     // Only signaling-NaN invalid can arise in an exact conversion. Delay it
     // from the FMA launch to the matching result, before the output register.
     if (i_rst) wide_nv_q <= '0;
     else
       wide_nv_q <= {
-        wide_nv_q[riscv_pkg::FpPipeDepth-2:0], wide_valid_q[8] && (wide_a_nv_q || wide_b_nv_q)
+        wide_nv_q[riscv_pkg::FpPipeDepth-2:0], wide_valid_q[1] && (wide_a_nv_q || wide_b_nv_q)
       };
   end
 
-  // Returns are strictly ordered, so a widening, an FP16 and a direct launch,
-  // each seven edges before its return, never meet.
+  // o_ready blocks direct FMA acceptance while wide_valid_q[0] is set, so a
+  // widening launch (wide_valid_q[1]) and a direct launch never meet.
   always_comb begin
     fma_start = 1'b1;
-    if (wide_valid_q[8]) begin
-      fma_dw = wide_dw_q[8];
-      fma_op = wide_op_q[8];
-      fma_rm = wide_rm_q[8];
-      {fma_neg_prod, fma_neg_add} = wide_neg_q[8];
-      fma_a = wide_a_q[8];
-      fma_b = wide_b_q[8];
-      fma_c = wide_c_q[8];
-    end else if (half_valid_q[7]) begin
-      fma_dw = wide_dw_q[7];
-      fma_op = wide_op_q[7];
-      fma_rm = wide_rm_q[7];
-      {fma_neg_prod, fma_neg_add} = wide_neg_q[7];
-      fma_a = 64'(vec_fp_format_pkg::half_fields(wide_a_q[7][15:0]));
-      fma_b = 64'(vec_fp_format_pkg::half_fields(wide_b_q[7][15:0]));
-      fma_c = 64'(vec_fp_format_pkg::half_fields(wide_c_q[7][15:0]));
+    if (wide_valid_q[1]) begin
+      fma_dw = wide_dw_q[1];
+      fma_op = wide_op_q[1];
+      fma_rm = wide_rm_q[1];
+      {fma_neg_prod, fma_neg_add} = wide_neg_q[1];
+      fma_a = wide_a_q[1];
+      fma_b = wide_b_q[1];
+      fma_c = wide_c_q[1];
     end else begin
-      fma_start = accept && entry_kind_q == 0 && !widening && !half;
+      fma_start = accept && entry_kind_q == 0 && !widening;
       fma_dw = entry_dw_q;
       fma_op = entry_op_q;
       fma_rm = entry_rm_q;
       {fma_neg_prod, fma_neg_add} = {entry_neg_prod_q, entry_neg_add_q};
-      fma_a = entry_a_q;
-      fma_b = entry_b_q;
-      fma_c = entry_c_q;
+      fma_a = half ? 64'(vec_fp_format_pkg::half_fields(entry_a_q[15:0])) : entry_a_q;
+      fma_b = half ? 64'(vec_fp_format_pkg::half_fields(entry_b_q[15:0])) : entry_b_q;
+      fma_c = half ? 64'(vec_fp_format_pkg::half_fields(entry_c_q[15:0])) : entry_c_q;
     end
   end
 
@@ -281,7 +263,7 @@ module vec_fp_lane #(
       .i_rst(i_rst),
       .i_valid(fma_start),
       .i_double(fma_dw == 3),
-      .i_half(half_valid_q[7]),
+      .i_half(!wide_valid_q[1] && accept && half),
       .i_op(fma_op[1:0]),
       .i_neg_prod(fma_neg_prod),
       .i_neg_add(fma_neg_add),
@@ -428,7 +410,7 @@ module vec_fp_lane #(
       localparam int DE = d == 1 ? 5 : d == 2 ? 8 : 11;
       if (s >= 1 && d == s + 1) begin : g_widen
         assign f2f_v[s][d] = 1'b1;
-        assign f2f_r[s][d] = wide_a_q[8];
+        assign f2f_r[s][d] = wide_a_q[1];
         assign f2f_f[s][d] = {wide_a_nv_q, 4'b0};
       end else if (d >= 1 && s == d + 1) begin : g_f2f
         logic [DW-1:0] result;
@@ -561,9 +543,7 @@ module vec_fp_lane #(
       if (accept && accept_depth != 0 && accept_depth < 5'(MetaDepth))
         assert (!select_valid_q[$clog2(MetaDepth)'(accept_depth)]);
       if (select_valid_q[0]) assert (result_valid);
-      assert ($onehot0(
-          {wide_valid_q[8], half_valid_q[7], accept && entry_kind_q == 0 && !widening && !half}
-      ));
+      assert ($onehot0({wide_valid_q[1], accept && entry_kind_q == 0 && !widening}));
     end
   end
 `endif

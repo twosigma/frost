@@ -102,7 +102,7 @@
 
 // vec_fp_lane
 `define LANE_CLEARED(p) \
-  {p.entry_valid_q, p.select_valid_q, p.wide_valid_q, p.half_valid_q, p.wide_nv_q, p.o_valid}
+  {p.entry_valid_q, p.select_valid_q, p.wide_valid_q, p.wide_nv_q, p.o_valid}
 `define LANE_HELD(p) \
   {p.aw_q, p.dw_q, p.entry_a_q, p.entry_aw_q, p.entry_b_q, p.entry_bw_q, p.entry_c_q, \
    p.entry_dw_q, p.entry_kind_q, p.entry_neg_add_q, p.entry_neg_prod_q, p.entry_op_q, \
@@ -187,12 +187,12 @@ always_ff @(posedge i_clk) first_state <= initial_state;
       if (D.entry_valid_q) assert (D.entry_kind_q != 7); \
     end \
   end \
-  for (genvar k = 0; k < 16; k++) begin : g_select \
+  for (genvar k = 0; k < 9; k++) begin : g_select \
     `HELD(G.select_q[k], D.select_q[k]) \
     always_comb \
       if (!initial_state && D.select_valid_q[k]) assert (D.select_q[k][6:4] != 7); \
   end \
-  for (genvar k = 0; k < 9; k++) begin : g_wide \
+  for (genvar k = 0; k < 2; k++) begin : g_wide \
     `HELD( \
         ({G.wide_a_q[k], G.wide_b_q[k], G.wide_c_q[k], G.wide_dw_q[k], G.wide_neg_q[k], \
           G.wide_op_q[k], G.wide_rm_q[k]}), \
@@ -280,16 +280,9 @@ if (1) begin : g_executor
   end
   `CLEARED(gold.u_ordered_sum.widen_valid_q, dut.u_ordered_sum.widen_valid_q)
   `HELD(({
-        gold.u_ordered_sum.widening,
-        gold.u_ordered_sum.source_q,
-        gold.u_ordered_sum.converted_q,
-        gold.u_ordered_sum.signaling_q
+        gold.u_ordered_sum.widening, gold.u_ordered_sum.converted_q, gold.u_ordered_sum.signaling_q
         }), ({
-        dut.u_ordered_sum.widening,
-        dut.u_ordered_sum.source_q,
-        dut.u_ordered_sum.converted_q,
-        dut.u_ordered_sum.signaling_q
-        }))
+        dut.u_ordered_sum.widening, dut.u_ordered_sum.converted_q, dut.u_ordered_sum.signaling_q}))
   `HELD(`WIDEN_HELD(gold.u_ordered_sum.u_widen), `WIDEN_HELD(dut.u_ordered_sum.u_widen))
   for (genvar w = 2; w <= 3; w++) begin : g_width
     `HELD(gold.u_ordered_sum.g_format[w].invalid_q, dut.u_ordered_sum.g_format[w].invalid_q)
