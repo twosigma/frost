@@ -40,14 +40,19 @@ def _options(*variables: str) -> list[str]:
 
 
 def test_compiler_settings() -> None:
-    """Keep PGO, static tuning and plain optimization distinct."""
+    """Only profile options distinguish the two tuned builds."""
     default = _options()
     assert {"-funroll-loops", "-fbranch-probabilities", "-mtune=generic-ooo"} <= set(
         default
     )
     tuned = _options("COREMARK_PGO=0")
-    assert {"-funroll-loops", "-flto", "-mtune=sifive-7-series"} <= set(tuned)
-    assert "-fbranch-probabilities" not in tuned
+    profiles = {
+        "-fbranch-probabilities",
+        "-fprofile-correction",
+        "-Wno-missing-profile",
+    }
+    assert profiles <= set(default)
+    assert tuned == [flag for flag in default if flag not in profiles]
     plain = _options("COREMARK_PLAIN=1")
     assert (
         plain.index("-O3")

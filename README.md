@@ -89,17 +89,18 @@ compiled with GCC 16.2.0, without compressed instructions unless the row says
 so. For an optimized Linux application, the closest comparison is 5.14 if it
 uses compressed instructions and 5.07 if it does not. Both builds run from DDR
 with virtual memory and use GCC's `-O3` without CoreMark-specific tuning or a
-profile. The compressed build also uses a different code model. CoreMark works
-on 2,000 bytes of data, so programs with more code or data can behave
-differently.
+profile. CoreMark works on 2,000 bytes of data, so programs with more code
+or data can behave differently.
 
 The tuned builds enable loop unrolling and change how GCC inlines functions and
 schedules instructions. The profiled builds also use branch counts from
 CoreMark's separate training data. The table leaves out the bare-metal DDR runs
-with the MMU off and the separate `COREMARK_PGO=0` tuning. The
-[CoreMark guide](sw/apps/coremark/README.md#benchmark-results) lists all
-17 measured builds, down to 5.03, with compiler settings, both data sets and
-memory placement. CoreMark is a registered trademark of the Standard Performance
+with the MMU off. The [CoreMark guide](sw/apps/coremark/README.md#benchmark-results)
+lists every configuration, both data sets and the memory placement. The
+[record](sw/apps/coremark/scores.json) includes build flags, executable hashes
+and elapsed times.
+
+CoreMark is a registered trademark of the Standard Performance
 Evaluation Corporation (SPEC).
 
 ## Quick Start

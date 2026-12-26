@@ -50,35 +50,23 @@ endif
 
 # Compiler tuning for the pinned Bootlin toolchain. Inlining reduces hot calls;
 # CB allocation and selective scheduling control spills and instruction order.
-# Keep LTO paired with both peel caps to preserve GCC's CRC idiom recognition.
-# The CPU tune is a compiler cost model, not a change to FROST's ISA.
-# Validate both official seed sets and compare matched simulation/board runs
-# when changing these flags; Spike instruction counts alone do not measure speed.
-COREMARK_CPU_TUNE := -mtune=sifive-7-series
-
-# Overridable for A/B runs.
+# The CPU tune controls the compiler cost model. The two tuned builds
+# differ only in the profile options.
+COREMARK_CPU_TUNE := -mtune=generic-ooo
 COREMARK_BASE_TUNE := --param max-inline-insns-auto=200 -fira-algorithm=CB \
                       -fstrict-aliasing -fselective-scheduling
-# Static-layout tuning is omitted when measured branch profiles are available.
-COREMARK_STATIC_LAYOUT_TUNE := -fno-crossjumping -freorder-blocks-and-partition
-# Keep LTO and peel caps together; PGO has a separate flag set below.
-COREMARK_LTO_TUNE := -flto --param max-completely-peeled-insns=0 \
-                     --param max-completely-peel-times=0
 
 # The default build uses branch profiles trained on the official profile data
 # set (1200 bytes, seeds 8/8/8). Keeping the profile flags in APP_TUNE_FLAGS
 # puts them in the reported compiler flags. -fbranch-probabilities reads edge
 # counts without the extra transformations that -fprofile-use enables. The
-# PGO build uses the out-of-order cost model. COREMARK_PGO=0 builds without
-# the profiles, with the static-layout and LTO flags instead. README.md lists
-# the scores of both.
+# COREMARK_PGO=0 build omits the three profile options.
 #
 # iss/generate_profile.py writes profiles for the benchmark sources; the
 # port layer and libraries build without one. The existence check stops a
 # missing profile from silently changing the build. See iss/README.md.
 COREMARK_PGO_TUNE := -fbranch-probabilities -fprofile-correction \
                      -Wno-missing-profile
-COREMARK_PGO_CPU_TUNE := -mtune=generic-ooo
 # GCC enables strict aliasing at -O3. Restore it after the common flags.
 COREMARK_PLAIN ?= 0
 ifeq ($(COREMARK_PLAIN),1)
@@ -101,10 +89,9 @@ COREMARK_PGO_PROFILES := $(addsuffix .gcda,$(addprefix sw.elf-,\
 $(foreach profile,$(COREMARK_PGO_PROFILES),\
     $(if $(wildcard $(profile)),,$(error COREMARK_PGO=1 needs $(profile); run \
     ./scripts/frost.py run sw/apps/coremark/iss/generate_profile.py)))
-APP_TUNE_FLAGS ?= $(COREMARK_BASE_TUNE) $(COREMARK_PGO_TUNE) $(COREMARK_PGO_CPU_TUNE)
+APP_TUNE_FLAGS ?= $(COREMARK_BASE_TUNE) $(COREMARK_PGO_TUNE) $(COREMARK_CPU_TUNE)
 else ifeq ($(COREMARK_PGO),0)
-APP_TUNE_FLAGS ?= $(COREMARK_BASE_TUNE) $(COREMARK_STATIC_LAYOUT_TUNE) \
-                  $(COREMARK_LTO_TUNE) $(COREMARK_CPU_TUNE)
+APP_TUNE_FLAGS ?= $(COREMARK_BASE_TUNE) $(COREMARK_CPU_TUNE)
 else
 $(error COREMARK_PGO must be 0 or 1)
 endif
@@ -181,6 +168,8 @@ COREMARK_LINUX_OUTPUT ?= coremark-linux.elf
 LINUX_FLAGS := $(strip -march=$(FROST_XLEN_PREFIX)$(FROST_MARCH_EXTENSIONS) \
                -mabi=$(MABI) $(FROST_CMODEL) -static $(OPT_LEVEL) $(UNROLL_LOOPS) \
                $(APP_TUNE_FLAGS) $(if $(COREMARK_PGO_PROFILES),-Wno-error=coverage-mismatch))
+LINUX_PORT_FLAGS := '-DMEM_LOCATION="DDR (stack)"' -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 \
+                    -I./coremark/posix -I./coremark
 LINUX_SOURCES := $(addprefix coremark/,$(addsuffix .c,$(COREMARK_SOURCE_ORDER))) coremark/posix/core_portme.c
 
 .PHONY: linux
@@ -192,10 +181,10 @@ linux: $(COREMARK_PGO_PROFILES) $(LINUX_SOURCES)
 	$(if $(COREMARK_PGO_PROFILES),cp $(COREMARK_PGO_PROFILES) "$$work";) \
 	cd "$$work"; \
 	$(if $(COREMARK_PGO_PROFILES),sh "$(CURDIR)/check_profile.sh" --posix) $(CC) $(LINUX_FLAGS) '-DCOMPILER_FLAGS="$(LINUX_FLAGS)"' \
-	    '-DMEM_LOCATION="DDR (stack)"' -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 \
-	    -I./coremark/posix -I./coremark $(LINUX_SOURCES) -o sw.elf; \
+	    $(LINUX_PORT_FLAGS) $(LINUX_SOURCES) -o sw.elf; \
 	mv sw.elf $(call shell_quote,$(abspath $(COREMARK_LINUX_OUTPUT))); \
-	printf '%s\n' $(call shell_quote,$(LINUX_FLAGS))
+	printf '%s\n' $(call shell_quote,$(LINUX_FLAGS)) $(call shell_quote,$(LINUX_PORT_FLAGS)); \
+	$(CC) -dumpmachine
 
 clean: clean-linux
 .PHONY: clean-linux
