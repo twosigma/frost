@@ -112,11 +112,11 @@ VLEN/64
 )-1:0] lane = (!gen_copy[0].gen_crypto.dut.active[0] && gen_copy[0].gen_crypto.dut.active[1]) ?
         (base_lane | $clog2(
         VLEN / 64
-    )'(1)) : base_lane;
+    )'(gen_copy[0].gen_crypto.dut.extract.dest.dual ? 2 : 1)) : base_lane;
     wire [2:0][4:0] bypass0 = gen_copy[0].gen_crypto.dut.bypass_q[R];
     wire [2:0][4:0] bypass1 = gen_copy[1].gen_crypto.dut.bypass_q[R];
-    wire [2:0][2:0] bypass_hi0 = gen_copy[0].gen_crypto.dut.bypass_hi_q[R];
-    wire [2:0][2:0] bypass_hi1 = gen_copy[1].gen_crypto.dut.bypass_hi_q[R];
+    wire [2:0][4:0] bypass_hi0 = gen_copy[0].gen_crypto.dut.bypass_hi_q[R];
+    wire [2:0][4:0] bypass_hi1 = gen_copy[1].gen_crypto.dut.bypass_hi_q[R];
     assign crypto_operand_different = gen_copy[0].gen_crypto.dut.read_valid_q[R] &&
         gen_copy[0].gen_crypto.dut.extract.first && (|gen_copy[0].gen_crypto.dut.active) &&
         !(|bypass0[0]) && !(|bypass1[0]) && !(|bypass_hi0[0]) && !(|bypass_hi1[0]) &&
@@ -470,12 +470,12 @@ VLEN/64
         assert ((gen_copy[0].gen_crypto.dut.u_ghash.u_ll.o_valid &&
                   !gen_copy[0].gen_crypto.dut.u_ghash.c_valid_q[2]) ==
                 gen_copy[0].gen_crypto.dut.u_ghash.g_valid_q[2]);
-        assert ($onehot0({gen_copy[0].gen_crypto.dut.sv, gen_copy[0].gen_crypto.dut.gv,
+        assert ($onehot0({gen_copy[0].gen_crypto.dut.sv, gen_copy[0].gen_crypto.dut.gv_q,
                            gen_copy[0].gen_crypto.dut.aes_valid_q,
-                  gen_copy[0].gen_crypto.dut.cv4}));
-        assert ((gen_copy[0].gen_crypto.dut.sv || gen_copy[0].gen_crypto.dut.gv ||
+                  gen_copy[0].gen_crypto.dut.cv4_q}));
+        assert ((gen_copy[0].gen_crypto.dut.sv || gen_copy[0].gen_crypto.dut.gv_q ||
                  gen_copy[0].gen_crypto.dut.aes_valid_q ||
-                  gen_copy[0].gen_crypto.dut.cv4) == gen_copy[0].gen_crypto.dut.valid_q[4]);
+                  gen_copy[0].gen_crypto.dut.cv4_q) == gen_copy[0].gen_crypto.dut.valid_q[4]);
         assert (!(gen_copy[1].gen_crypto.dut.valid_q[0] &&
                   gen_copy[1].gen_crypto.dut.op_q.ghash &&
                   gen_copy[1].gen_crypto.dut.op_q.dest.carry));
@@ -499,18 +499,23 @@ VLEN/64
         assert ((gen_copy[1].gen_crypto.dut.u_ghash.u_ll.o_valid &&
                   !gen_copy[1].gen_crypto.dut.u_ghash.c_valid_q[2]) ==
                 gen_copy[1].gen_crypto.dut.u_ghash.g_valid_q[2]);
-        assert ($onehot0({gen_copy[1].gen_crypto.dut.sv, gen_copy[1].gen_crypto.dut.gv,
+        assert ($onehot0({gen_copy[1].gen_crypto.dut.sv, gen_copy[1].gen_crypto.dut.gv_q,
                            gen_copy[1].gen_crypto.dut.aes_valid_q,
-                  gen_copy[1].gen_crypto.dut.cv4}));
-        assert ((gen_copy[1].gen_crypto.dut.sv || gen_copy[1].gen_crypto.dut.gv ||
+                  gen_copy[1].gen_crypto.dut.cv4_q}));
+        assert ((gen_copy[1].gen_crypto.dut.sv || gen_copy[1].gen_crypto.dut.gv_q ||
                  gen_copy[1].gen_crypto.dut.aes_valid_q ||
-                  gen_copy[1].gen_crypto.dut.cv4) == gen_copy[1].gen_crypto.dut.valid_q[4]);
+                  gen_copy[1].gen_crypto.dut.cv4_q) == gen_copy[1].gen_crypto.dut.valid_q[4]);
         assert (gen_copy[0].gen_crypto.dut.av == gen_copy[1].gen_crypto.dut.av);
         assert (gen_copy[0].gen_crypto.dut.aes_valid_q == gen_copy[1].gen_crypto.dut.aes_valid_q);
         assert (gen_copy[0].gen_crypto.dut.aes_pipe_q == gen_copy[1].gen_crypto.dut.aes_pipe_q);
+        assert (gen_copy[0].gen_crypto.dut.ghash_pipe_q == gen_copy[1].gen_crypto.dut.ghash_pipe_q);
+        assert (gen_copy[0].gen_crypto.dut.carry_pipe_q == gen_copy[1].gen_crypto.dut.carry_pipe_q);
+        assert (gen_copy[0].gen_crypto.dut.sha_pipe_q == gen_copy[1].gen_crypto.dut.sha_pipe_q);
         assert (gen_copy[0].gen_crypto.dut.sv == gen_copy[1].gen_crypto.dut.sv);
         assert (gen_copy[0].gen_crypto.dut.gv == gen_copy[1].gen_crypto.dut.gv);
-        assert (gen_copy[0].gen_crypto.dut.cv4 == gen_copy[1].gen_crypto.dut.cv4);
+        assert (gen_copy[0].gen_crypto.dut.gv_q == gen_copy[1].gen_crypto.dut.gv_q);
+        assert (gen_copy[0].gen_crypto.dut.cv == gen_copy[1].gen_crypto.dut.cv);
+        assert (gen_copy[0].gen_crypto.dut.cv4_q == gen_copy[1].gen_crypto.dut.cv4_q);
         assert (gen_copy[0].gen_crypto.dut.o_stream_ready ==
                 gen_copy[1].gen_crypto.dut.o_stream_ready);
         assert (gen_copy[0].gen_crypto.dut.o_final_read == gen_copy[1].gen_crypto.dut.o_final_read);
@@ -595,10 +600,10 @@ VLEN/64
         gen_copy[c].gen_crypto.dut.u_sha.i_valid
       };
       wire [3:0] ghash = {
-        gen_copy[c].gen_crypto.dut.u_ghash.g_valid_q, gen_copy[c].gen_crypto.dut.u_ghash.i_valid
+        gen_copy[c].gen_crypto.dut.gv, gen_copy[c].gen_crypto.dut.u_ghash.g_valid_q
       };
       wire [3:0] carry = {
-        gen_copy[c].gen_crypto.dut.u_ghash.c_valid_q, gen_copy[c].gen_crypto.dut.u_ghash.i_carry
+        gen_copy[c].gen_crypto.dut.cv, gen_copy[c].gen_crypto.dut.u_ghash.c_valid_q
       };
       always_ff @(posedge i_clk) begin
         if (started && !rst) begin
@@ -606,6 +611,9 @@ VLEN/64
             assert ($onehot0({aes[age], sha[age], ghash[age], carry[age]}));
           assert ((aes | sha | ghash | carry) == gen_copy[c].gen_crypto.dut.valid_q[3:0]);
           assert (gen_copy[c].gen_crypto.dut.aes_pipe_q == aes[2:0]);
+          assert (gen_copy[c].gen_crypto.dut.ghash_pipe_q == ghash[2:0]);
+          assert (gen_copy[c].gen_crypto.dut.carry_pipe_q == carry[2:0]);
+          assert (gen_copy[c].gen_crypto.dut.sha_pipe_q == sha[2:0]);
         end
       end
     end

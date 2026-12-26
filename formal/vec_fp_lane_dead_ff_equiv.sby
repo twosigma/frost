@@ -359,7 +359,7 @@ crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.u_sha.o_
 crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.dut.u_sha.o_result g_integration.g_crypto_exec.g_contracts.cr_sha_dut
 crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.u_ghash.o_result g_integration.g_crypto_exec.g_contracts.cr_gh_gold
 crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.dut.u_ghash.o_result g_integration.g_crypto_exec.g_contracts.cr_gh_dut
-crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.carry_q g_integration.g_crypto_exec.g_contracts.cr_cl_gold
+crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.gold.cr g_integration.g_crypto_exec.g_contracts.cr_cl_gold
 crypto_exec_prove: connect -nomap -set g_integration.g_crypto_exec.dut.u_ghash.o_carry g_integration.g_crypto_exec.g_contracts.cr_cl_dut
 eng_l2: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[0].u_lane.o_result g_integration.g_engine.g_contracts.gl_gold[63:0]
 eng_l2: connect -nomap -set \g_integration.g_engine.gold.gen_lanes[0].u_lane.o_narrow g_integration.g_engine.g_contracts.gl_gold[95:64]

@@ -259,6 +259,9 @@ async def crypto_families(dut: Any) -> None:
                                 ((1 << vlen) - 1) if sample else 0
                             )
                         expected_writes = []
+                        dual_sha = (
+                            name in ("MS", "CL", "CH") and sew == 32 and vlen >= 256
+                        )
                         if carry:
                             if start < vl:
                                 for pair_base in range(start & ~1, vl, 2):
@@ -273,6 +276,21 @@ async def crypto_families(dut: Any) -> None:
                                     byte = pair_base * 8
                                     be = (
                                         (0xFF if act0 else 0) | (0xFF00 if act1 else 0)
+                                    ) << (byte % (vlen // 8))
+                                    expected_writes.append(
+                                        (vd + byte // (vlen // 8), be)
+                                    )
+                        elif dual_sha:
+                            if start < vl:
+                                for pair_base in range(start & ~7, vl, 8):
+                                    act0 = pair_base >= start
+                                    act1 = (pair_base + 4) < vl
+                                    if not (act0 or act1):
+                                        continue
+                                    byte = pair_base * 4
+                                    be = (
+                                        (0xFFFF if act0 else 0)
+                                        | (0xFFFF0000 if act1 else 0)
                                     ) << (byte % (vlen // 8))
                                     expected_writes.append(
                                         (vd + byte // (vlen // 8), be)
@@ -361,6 +379,10 @@ async def crypto_families(dut: Any) -> None:
                         if carry:
                             groups = (
                                 ((vl - 1) // 2) - (start // 2) + 1 if start < vl else 0
+                            )
+                        elif dual_sha:
+                            groups = (
+                                ((vl - 1) // 8) - (start // 8) + 1 if start < vl else 0
                             )
                         else:
                             groups = max(0, vl - start) // unit
@@ -736,16 +758,14 @@ async def stream_bypass_hazards(dut: Any) -> None:
             assert memory == model.regs, name
         return
 
-    # 1. e32 back-to-back streaming across S=6,7,8,9 on all 3 ports, incl. multi-beat lanes.
+    # 1. e32 back-to-back streaming across S=4..9 on all 3 ports, incl. multi-beat lanes.
     e32_vl = 8 if vlen >= 256 else 4
-    for sep in (6, 7, 8, 9):
+    for sep in (4, 5, 6, 7, 8, 9):
         for p2_name, p2_vd, p2_vs2, p2_vs1 in (
             ("EM", 16, 8, 0),  # port 2 (vd)
             ("EM", 20, 16, 0),  # port 0 (vs2)
             ("GHSH", 20, 16, 16),  # ports 0 and 1 (vs2, vs1)
-            ("CL", 0, 16, 24),  # SHA-256 port 0
-            ("CH", 0, 8, 16),  # SHA-256 port 1
-            ("MS", 0, 16, 16),  # SHA-256 ports 0 and 1
+            ("GHSH", 16, 8, 24),  # port 2 (vd)
         ):
             await run_sequence(
                 [
@@ -753,23 +773,16 @@ async def stream_bypass_hazards(dut: Any) -> None:
                     (sep, p2_name, 32, e32_vl, 0, 1, p2_vd, p2_vs2, p2_vs1, None, None),
                 ]
             )
-
-    # 1b. AES stage-3/stage-4 early bypass across S=4,5,6,7,8 on vd/vs2/vs1,
-    # including AES->AES (.vv, .vs on vd, vaeskf1, vaeskf2) and AES->GHASH/SHA-256.
-    for sep in (4, 5):
-        for p1_name in ("EM", "EF", "DM", "KF1", "KF2", "EM_VS", "Z_VS"):
+        # 128b GHASH -> SHA-256: S>=5 for vl=8 at VLEN>=256 (S>=4 for vl=4 or VLEN=128).
+        if sep >= 5 or vlen == 128:
             for p2_name, p2_vd, p2_vs2, p2_vs1 in (
-                ("EM", 16, 8, 0),  # port 2 (vd)
-                ("EM", 20, 16, 0),  # port 0 (vs2)
-                ("EM_VS", 16, 8, 0),  # broadcast vs2=8 (disjoint), RAW on vd=16
-                ("KF1", 20, 16, 0),  # vaeskf1 reading vs2=16
-                ("KF2", 16, 16, 0),  # vaeskf2 reading both vd and vs2
-                ("GHSH", 20, 16, 16),  # AES -> GHASH on vs2 and vs1
-                ("CL", 0, 16, 24),  # AES -> SHA-256 on vs2
+                ("CL", 0, 16, 24),  # SHA-256 port 0
+                ("CH", 0, 8, 16),  # SHA-256 port 1
+                ("MS", 0, 16, 16),  # SHA-256 ports 0 and 1
             ):
                 await run_sequence(
                     [
-                        (0, p1_name, 32, e32_vl, 0, 1, 16, 8, 24, None, None),
+                        (0, "GHSH", 32, e32_vl, 0, 1, 16, 8, 24, None, None),
                         (
                             sep,
                             p2_name,
@@ -786,11 +799,119 @@ async def stream_bypass_hazards(dut: Any) -> None:
                     ]
                 )
 
-    # 2. Wide SHA-512: S=6..9 bypass at VLEN>=256 (incl. VLEN=512 lane 4);
+    # 1b. AES stage-3/stage-4 early bypass across S=4,5 on vd/vs2/vs1,
+    # including AES->AES (.vv, .vs on vd, vaeskf1, vaeskf2) and AES->GHASH/SHA-256.
+    for sep in (4, 5):
+        for p1_name in ("EM", "EF", "DM", "KF1", "KF2", "EM_VS", "Z_VS"):
+            for p2_name, p2_vd, p2_vs2, p2_vs1 in (
+                ("EM", 16, 8, 0),  # port 2 (vd)
+                ("EM", 20, 16, 0),  # port 0 (vs2)
+                ("EM_VS", 16, 8, 0),  # broadcast vs2=8 (disjoint), RAW on vd=16
+                ("KF1", 20, 16, 0),  # vaeskf1 reading vs2=16
+                ("KF2", 16, 16, 0),  # vaeskf2 reading both vd and vs2
+                ("GHSH", 20, 16, 16),  # AES -> GHASH on vs2 and vs1
+                ("CL", 0, 16, 24),  # AES -> SHA-256 on vs2
+            ):
+                if p2_name == "CL" and vlen >= 256 and sep == 4:
+                    # 128b producer -> 256b dual SHA-256 at S=4 requires vl=4 (1 beat).
+                    seq_vl = 4
+                else:
+                    seq_vl = e32_vl
+                await run_sequence(
+                    [
+                        (0, p1_name, 32, seq_vl, 0, 1, 16, 8, 24, None, None),
+                        (
+                            sep,
+                            p2_name,
+                            32,
+                            seq_vl,
+                            0,
+                            1,
+                            p2_vd,
+                            p2_vs2,
+                            p2_vs1,
+                            None,
+                            None,
+                        ),
+                    ]
+                )
+
+    # 1c. SHA-256 S=5..9 chains, dual-128b odd-vl/odd-vstart (incl. Beat 1 at vstart=4,
+    # vl=16), and cross-op 256b SHA-256 <-> 128b AES/GHASH half-forwarding.
+    sha256_vls = (4, 8, 12, 16) if vlen >= 256 else (4, 8)
+    for sha_vl in sha256_vls:
+        min_s = max(5, (sha_vl + 7) // 8 if vlen >= 256 else sha_vl // 4)
+        for sep in range(min_s, min_s + 5):
+            for sha_op in ("MS", "CL", "CH"):
+                await run_sequence(
+                    [
+                        (0, sha_op, 32, sha_vl, 0, 1, 16, 8, 24, None, None),
+                        (sep, sha_op, 32, sha_vl, 0, 1, 0, 16, 16, None, None),
+                    ]
+                )
+    if vlen >= 256:
+        # Directed odd-vstart / odd-vl checks on dual-128b SHA-256 (incl. Beat 1 elements 8..11).
+        for sha_op in ("MS", "CL", "CH"):
+            for start_v, vl_v in ((4, 8), (4, 12), (4, 16), (8, 12), (12, 16)):
+                await run_sequence(
+                    [(0, sha_op, 32, vl_v, start_v, 1, 16, 8, 24, None, None)]
+                )
+        # Cross-op 256b SHA-256 -> 128b AES/GHASH at S=5..9 for vl=4,8,16.
+        for xvl in (4, 8, 16):
+            for sep in (5, 6, 7, 8, 9):
+                for p2_name, p2_vd, p2_vs2, p2_vs1 in (
+                    ("EM", 20, 16, 0),
+                    ("EM", 16, 8, 0),
+                    ("GHSH", 20, 16, 16),
+                ):
+                    await run_sequence(
+                        [
+                            (0, "CL", 32, xvl, 0, 1, 16, 8, 24, None, None),
+                            (
+                                sep,
+                                p2_name,
+                                32,
+                                xvl,
+                                0,
+                                1,
+                                p2_vd,
+                                p2_vs2,
+                                p2_vs1,
+                                None,
+                                None,
+                            ),
+                        ]
+                    )
+        # Cross-op 128b AES/GHASH -> 256b SHA-256 (S=7,8 for vl=8,16; S=8 for vl=32).
+        for xvl, seps in ((8, (5, 7, 8)), (16, (7, 8, 9))):
+            for sep in seps:
+                for p1_name in ("EM", "GHSH"):
+                    await run_sequence(
+                        [
+                            (0, p1_name, 32, xvl, 0, 1, 16, 8, 24, None, None),
+                            (sep, "CL", 32, xvl, 0, 1, 0, 16, 16, None, None),
+                        ]
+                    )
+        # 3-op cross-op split-half forwarding:
+        # P1=vsha2cl(vl=8) -> P2=vaeskf1(vl=4, WAW lo half only) -> P3={vsha2cl, vaesem, vghsh}(vl=8).
+        for p3_name, p3_vd, p3_vs2, p3_vs1, d3 in (
+            ("CL", 0, 16, 24, 7),
+            ("EM", 20, 16, 0, 4),
+            ("GHSH", 20, 24, 16, 4),
+        ):
+            await run_sequence(
+                [
+                    (0, "CL", 32, 8, 0, 1, 16, 8, 24, None, None),
+                    (2, "KF1", 32, 4, 0, 1, 16, 12, 0, None, 1),
+                    (d3, p3_name, 32, 8, 0, 1, p3_vd, p3_vs2, p3_vs1, None, None),
+                ]
+            )
+
+    # 2. Wide SHA-512: S=5..9 bypass at VLEN>=256 (incl. VLEN=512 lane 4);
     # split_group streaming & bypass at VLEN=128 (S=4 independent, S=8..11 dependent).
     if vlen >= 256:
         sha_vl = 8 if vlen == 512 else 4
-        for sep in (6, 7, 8, 9):
+        for sep in (5, 6, 7, 8, 9):
             for sha_op in ("MS", "CL", "CH"):
                 await run_sequence(
                     [
@@ -857,9 +978,9 @@ async def stream_bypass_hazards(dut: Any) -> None:
                         ]
                     )
 
-    # 3. Carry-less multiply: S=6..9 on p0/p1, vx scalar ignores raddr[1] match,
+    # 3. Carry-less multiply: S=4..9 on p0/p1, vx scalar ignores raddr[1] match,
     # odd vl / odd vstart / masked half-lane / aliasing / LMUL=1..8 back-to-back.
-    for sep in (6, 7, 8, 9):
+    for sep in (4, 5, 6, 7, 8, 9):
         for cl_name in ("clmul", "clmulh"):
             for cl_vl in (1, 2, 3, min(4, vlen // 64)):
                 await run_sequence(
@@ -887,9 +1008,9 @@ async def stream_bypass_hazards(dut: Any) -> None:
     for lm in (1, 2, 4, 8):
         vlmax = lm * elems_per_reg
         for cl_name, f3 in (("clmul", 2), ("clmul", 6), ("clmulh", 2), ("clmulh", 6)):
-            # Streaming full-LMUL pair at S=max(6, ceil(vl/2)) and odd-vl pair.
+            # Streaming full-LMUL pair at S=max(4, ceil(vl/2)) and odd-vl pair.
             for cl_vl in (vlmax, max(1, vlmax - 1)):
-                sep = max(6, (cl_vl + 1) // 2)
+                sep = max(4, (cl_vl + 1) // 2)
                 vd2 = 0 if lm == 8 else 24
                 await run_sequence(
                     [
@@ -966,27 +1087,39 @@ async def stream_bypass_hazards(dut: Any) -> None:
                 f"masked carry corrupted bypass at mask={mask_val:#x} sep={sep}"
             )
 
-    # 4. 3-op WAW-then-RAW youngest-wins priority & 3-op S=4 AES chain.
-    # P1(vl=2) -> P2(vl=1) -> P3(vl=2) exercises intra-pair split bypass:
-    # lane 0 takes P2 (5'b00101), lane 1 takes P1 (bypass_hi == 3'b001).
-    saw_cl_101 = await run_sequence(
+    # 4. 3-op WAW-then-RAW youngest-wins priority & 3-op S=4 AES/GHASH/CLMUL chains.
+    # P1(vl=2) -> P2(vl=1) -> P3(vl=2) at [0,2,6] exercises intra-pair split S=4 bypass:
+    # lane 0 takes P2 (5'b10100), lane 1 takes P1 (bypass_hi == 5'b00100).
+    saw_cl_10100 = await run_sequence(
         [
             (0, "clmul", 64, 2, 0, 1, 24, 8, 16, 2, None),
             (2, "clmul", 64, 1, 0, 1, 24, 10, 12, 2, None),
-            (6, "clmul", 64, 2, 0, 1, 28, 24, 16, 2, None),
+            (4, "clmul", 64, 2, 0, 1, 28, 24, 16, 2, None),
         ],
-        expect_byp_pattern=(0, 0b00101),
+        expect_byp_pattern=(0, 0b10100),
     )
-    assert saw_cl_101, "expected 5'b00101 multi-hit bypass on 3-op vclmul WAW+RAW"
+    assert saw_cl_10100, "expected 5'b10100 multi-hit bypass on 3-op vclmul WAW+RAW"
     if elems_per_reg >= 4:
         # Cross-beat partial-vl WAW+RAW: P1(vl=4) -> P2(vl=2) -> P3(vl=4).
         await run_sequence(
             [
                 (0, "clmul", 64, 4, 0, 1, 24, 8, 16, 2, None),
                 (2, "clmulh", 64, 2, 0, 1, 24, 10, 12, 2, None),
-                (6, "clmul", 64, 4, 0, 1, 28, 24, 16, 2, None),
+                (4, "clmul", 64, 4, 0, 1, 28, 24, 16, 2, None),
             ]
         )
+
+    saw_gh_10100 = await run_sequence(
+        [
+            (0, "GHSH", 32, 4, 0, 1, 24, 8, 16, None, None),
+            (2, "KF1", 32, 4, 0, 1, 24, 12, 0, None, 1),
+            (4, "GHSH", 32, 4, 0, 1, 24, 16, 20, None, None),
+        ],
+        expect_byp_pattern=(2, 0b10100),
+    )
+    assert saw_gh_10100, (
+        "expected 5'b10100 multi-hit bypass on 3-op vghsh -> vaeskf1 -> vghsh at [0,2,6]"
+    )
 
     saw_aes_10100 = await run_sequence(
         [

@@ -254,14 +254,38 @@ async def test_vec_sha2_group_random(dut: Any) -> None:
         if index is not None:
             op = rng.choice(names)
             w = rng.choice([32, 64])
-            vd, vs2, vs1 = ([rng.getrandbits(w) for _ in range(4)] for _ in range(3))
             dut.i_valid.value = 1
             dut.i_op.value = OPS[op]
             dut.i_sew64.value = int(w == 64)
-            dut.i_vd.value = pack(vd, w)
-            dut.i_vs2.value = pack(vs2, w)
-            dut.i_vs1.value = pack(vs1, w)
-            pending[cycle] = (op, w, pack(model(op, w, vd, vs2, vs1), w))
+            if w == 32:
+                # Pack two independent 128-bit SHA-256 groups; stress carry-cut
+                # across bit 31 on the first 60 SEW=32 samples.
+                if index < 60:
+                    vd_lo = [0xFFFF_FFFF] * 4
+                    vs2_lo = [0xFFFF_FFFF] * 4
+                    vs1_lo = [0xFFFF_FFFF] * 4
+                else:
+                    vd_lo, vs2_lo, vs1_lo = (
+                        [rng.getrandbits(32) for _ in range(4)] for _ in range(3)
+                    )
+                vd_hi, vs2_hi, vs1_hi = (
+                    [rng.getrandbits(32) for _ in range(4)] for _ in range(3)
+                )
+                dut.i_vd.value = pack(vd_lo, 32) | (pack(vd_hi, 32) << 128)
+                dut.i_vs2.value = pack(vs2_lo, 32) | (pack(vs2_hi, 32) << 128)
+                dut.i_vs1.value = pack(vs1_lo, 32) | (pack(vs1_hi, 32) << 128)
+                want = pack(model(op, 32, vd_lo, vs2_lo, vs1_lo), 32) | (
+                    pack(model(op, 32, vd_hi, vs2_hi, vs1_hi), 32) << 128
+                )
+                pending[cycle] = (op, w, want)
+            else:
+                vd, vs2, vs1 = (
+                    [rng.getrandbits(64) for _ in range(4)] for _ in range(3)
+                )
+                dut.i_vd.value = pack(vd, 64)
+                dut.i_vs2.value = pack(vs2, 64)
+                dut.i_vs1.value = pack(vs1, 64)
+                pending[cycle] = (op, w, pack(model(op, 64, vd, vs2, vs1), 64))
         else:
             dut.i_valid.value = 0
         await RisingEdge(dut.i_clk)

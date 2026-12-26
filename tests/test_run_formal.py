@@ -5450,6 +5450,11 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover"),
     ),
     FormalTarget(
+        "vec_sha2_dual32_equiv.sby",
+        "Dual-128b packed SHA-256 carry-cut arithmetic and SHA-512 equivalence across both input-register modes.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "fp_div_unit_opt_equiv.sby",
         "Scalar radix-16 divider digit zero, exponent capture, kills and completed results for non-early-out single/double division (excluding FSQRT, half precision, pow2_div_hit and rem_zero_exit).",
         tasks=("prove", "cover"),

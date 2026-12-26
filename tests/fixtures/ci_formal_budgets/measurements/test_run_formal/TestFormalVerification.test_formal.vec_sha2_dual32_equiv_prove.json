@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_sha2_dual32_equiv_prove]": {
+    "seconds": 166.54,
+    "source": "local-vec-sha2-dual32",
+    "memory_peak_bytes": 166735872
+  }
+}

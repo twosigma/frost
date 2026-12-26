@@ -15,10 +15,12 @@
  */
 
 /*
-  The SHA-2 block of the vector unit (Zvknha with SEW 32, Zvknhb with SEW 64)
-  for one element group of four words: vsha2ms, vsha2cl and vsha2ch. Words
-  are SEW wide, element k at bits SEW*k, and only the low 128 bits are used
-  at SEW 32.
+  The SHA-2 block of the vector unit (Zvknha with SEW 32, Zvknhb with SEW 64):
+  vsha2ms, vsha2cl and vsha2ch. At SEW 64, one element group of four 64-bit
+  words occupies bits [255:0] (element k at 64*k). At SEW 32, two independent
+  128-bit element groups occupy [127:0] (group 0) and [255:128] (group 1) and
+  are packed into the low [31:0] and high [63:32] halves of each 64-bit word
+  using carry-cut adders and split rotations.
 
   vsha2ms takes W[0..3] in i_vd, {W[4], W[9], W[10], W[11]} in i_vs2 and
   W[12..15] in i_vs1 and returns W[16..19]. vsha2cl and vsha2ch take the state
@@ -50,48 +52,68 @@ module vec_sha2_group #(
 );
 
 
-  function automatic logic [63:0] ror(input logic [63:0] x, input int n, input logic w64);
-    if (w64) ror = (x >> n) | (x << (64 - n));
-    else ror = 64'(32'((x[31:0] >> n) | (x[31:0] << (32 - n))));
+  function automatic logic [63:0] ror64(input logic [63:0] x, input int n);
+    ror64 = (x >> n) | (x << (64 - n));
+  endfunction
+
+  function automatic logic [63:0] ror32x2(input logic [63:0] x, input int n);
+    ror32x2 = {
+      32'((x[63:32] >> n) | (x[63:32] << (32 - n))), 32'((x[31:0] >> n) | (x[31:0] << (32 - n)))
+    };
+  endfunction
+
+  function automatic logic [63:0] shr32x2(input logic [63:0] x, input int n);
+    shr32x2 = {32'(x[63:32] >> n), 32'(x[31:0] >> n)};
   endfunction
 
   function automatic logic [63:0] big_sigma0(input logic [63:0] x, input logic w64);
-    big_sigma0 = w64 ? (ror(x, 28, 1) ^ ror(x, 34, 1) ^ ror(x, 39, 1)) :
-        (ror(x, 2, 0) ^ ror(x, 13, 0) ^ ror(x, 22, 0));
+    big_sigma0 = w64 ? (ror64(x, 28) ^ ror64(x, 34) ^ ror64(x, 39)) :
+        (ror32x2(x, 2) ^ ror32x2(x, 13) ^ ror32x2(x, 22));
   endfunction
 
   function automatic logic [63:0] big_sigma1(input logic [63:0] x, input logic w64);
-    big_sigma1 = w64 ? (ror(x, 14, 1) ^ ror(x, 18, 1) ^ ror(x, 41, 1)) :
-        (ror(x, 6, 0) ^ ror(x, 11, 0) ^ ror(x, 25, 0));
+    big_sigma1 = w64 ? (ror64(x, 14) ^ ror64(x, 18) ^ ror64(x, 41)) :
+        (ror32x2(x, 6) ^ ror32x2(x, 11) ^ ror32x2(x, 25));
   endfunction
 
   function automatic logic [63:0] small_sigma0(input logic [63:0] x, input logic w64);
-    small_sigma0 = w64 ? (ror(x, 1, 1) ^ ror(x, 8, 1) ^ (x >> 7)) :
-        (ror(x, 7, 0) ^ ror(x, 18, 0) ^ 64'(x[31:0] >> 3));
+    small_sigma0 = w64 ?
+        (ror64(x, 1) ^ ror64(x, 8) ^ (x >> 7)) : (ror32x2(x, 7) ^ ror32x2(x, 18) ^ shr32x2(x, 3));
   endfunction
 
   function automatic logic [63:0] small_sigma1(input logic [63:0] x, input logic w64);
-    small_sigma1 = w64 ? (ror(x, 19, 1) ^ ror(x, 61, 1) ^ (x >> 6)) :
-        (ror(x, 17, 0) ^ ror(x, 19, 0) ^ 64'(x[31:0] >> 10));
+    small_sigma1 = w64 ? (ror64(x, 19) ^ ror64(x, 61) ^ (x >> 6)) :
+        (ror32x2(x, 17) ^ ror32x2(x, 19) ^ shr32x2(x, 10));
   endfunction
 
-  // Sum of five words: three carry-save levels and one carry adder.
-  function automatic logic [63:0] sum5(input logic [63:0] p, input logic [63:0] q,
-                                       input logic [63:0] r, input logic [63:0] s,
-                                       input logic [63:0] t);
-    logic [63:0] s1, c1, s2, c2, s3, c3;
-    s1   = p ^ q ^ r;
-    c1   = ((p & q) | (p & r) | (q & r)) << 1;
-    s2   = s1 ^ c1 ^ s;
-    c2   = ((s1 & c1) | (s1 & s) | (c1 & s)) << 1;
-    s3   = s2 ^ c2 ^ t;
-    c3   = ((s2 & c2) | (s2 & t) | (c2 & t)) << 1;
-    sum5 = s3 + c3;
+  // Carry-cut 64-bit adder: propagates bit 31->32 carry when w64=1 and absorbs
+  // it at the inserted guard bit when w64=0 (two independent 32-bit sums).
+  function automatic logic [63:0] add_split(input logic [63:0] p, input logic [63:0] q,
+                                            input logic w64);
+    logic [64:0] wide_sum;
+    wide_sum  = {p[63:32], w64, p[31:0]} + {q[63:32], 1'b0, q[31:0]};
+    add_split = {wide_sum[64:33], wide_sum[31:0]};
   endfunction
 
-  // Word k of a 256-bit group at the element width.
-  function automatic logic [63:0] word(input logic [255:0] v, input int k, input logic w64);
-    word = w64 ? v[64*k+:64] : 64'(v[32*k+:32]);
+  // Sum of five words: three carry-save levels (with bit-32 carry masked off
+  // when w64=0) and one carry-cut carry adder.
+  function automatic logic [63:0] sum5_split(input logic [63:0] p, input logic [63:0] q,
+                                             input logic [63:0] r, input logic [63:0] s,
+                                             input logic [63:0] t, input logic w64);
+    logic [63:0] cmask, s1, c1, s2, c2, s3, c3;
+    cmask      = w64 ? 64'hFFFF_FFFF_FFFF_FFFF : 64'hFFFF_FFFE_FFFF_FFFF;
+    s1         = p ^ q ^ r;
+    c1         = (((p & q) | (p & r) | (q & r)) << 1) & cmask;
+    s2         = s1 ^ c1 ^ s;
+    c2         = (((s1 & c1) | (s1 & s) | (c1 & s)) << 1) & cmask;
+    s3         = s2 ^ c2 ^ t;
+    c3         = (((s2 & c2) | (s2 & t) | (c2 & t)) << 1) & cmask;
+    sum5_split = add_split(s3, c3, w64);
+  endfunction
+
+  // Word k of one 256-bit group at SEW 64, or packed {group1[k], group0[k]} at SEW 32.
+  function automatic logic [63:0] word_pair(input logic [255:0] v, input int k, input logic w64);
+    word_pair = w64 ? v[64*k+:64] : {v[128+32*k+:32], v[32*k+:32]};
   endfunction
 
   logic s0_valid, s0_w64;
@@ -121,25 +143,25 @@ module vec_sha2_group #(
   logic [63:0] a, b, c, d, e, f, g, h, wk0, wk1;
   logic [63:0] w[16];
   always_comb begin
-    h   = word(s0_vd, 0, s0_w64);
-    g   = word(s0_vd, 1, s0_w64);
-    d   = word(s0_vd, 2, s0_w64);
-    c   = word(s0_vd, 3, s0_w64);
-    f   = word(s0_vs2, 0, s0_w64);
-    e   = word(s0_vs2, 1, s0_w64);
-    b   = word(s0_vs2, 2, s0_w64);
-    a   = word(s0_vs2, 3, s0_w64);
-    wk0 = word(s0_vs1, (s0_op == vec_pkg::VS_CH) ? 2 : 0, s0_w64);
-    wk1 = word(s0_vs1, (s0_op == vec_pkg::VS_CH) ? 3 : 1, s0_w64);
+    h   = word_pair(s0_vd, 0, s0_w64);
+    g   = word_pair(s0_vd, 1, s0_w64);
+    d   = word_pair(s0_vd, 2, s0_w64);
+    c   = word_pair(s0_vd, 3, s0_w64);
+    f   = word_pair(s0_vs2, 0, s0_w64);
+    e   = word_pair(s0_vs2, 1, s0_w64);
+    b   = word_pair(s0_vs2, 2, s0_w64);
+    a   = word_pair(s0_vs2, 3, s0_w64);
+    wk0 = word_pair(s0_vs1, (s0_op == vec_pkg::VS_CH) ? 2 : 0, s0_w64);
+    wk1 = word_pair(s0_vs1, (s0_op == vec_pkg::VS_CH) ? 3 : 1, s0_w64);
     for (int k = 0; k < 16; k++) w[k] = '0;
     for (int k = 0; k < 4; k++) begin
-      w[k] = word(s0_vd, k, s0_w64);
-      w[12+k] = word(s0_vs1, k, s0_w64);
+      w[k] = word_pair(s0_vd, k, s0_w64);
+      w[12+k] = word_pair(s0_vs1, k, s0_w64);
     end
-    w[4]  = word(s0_vs2, 0, s0_w64);
-    w[9]  = word(s0_vs2, 1, s0_w64);
-    w[10] = word(s0_vs2, 2, s0_w64);
-    w[11] = word(s0_vs2, 3, s0_w64);
+    w[4]  = word_pair(s0_vs2, 0, s0_w64);
+    w[9]  = word_pair(s0_vs2, 1, s0_w64);
+    w[10] = word_pair(s0_vs2, 2, s0_w64);
+    w[11] = word_pair(s0_vs2, 3, s0_w64);
   end
 
   // Stage 1: first-round terms; first schedule terms.
@@ -170,7 +192,7 @@ module vec_sha2_group #(
     s1_r.s1 <= big_sigma1(e, s0_w64);
     s1_r.maj <= (a & b) ^ (a & c) ^ (b & c);
     s1_r.ch <= (e & f) ^ (~e & g);
-    s1_r.hwk <= h + wk0;
+    s1_r.hwk <= add_split(h, wk0, s0_w64);
     // W16 = s1(W14) + W9 + s0(W1) + W0; W17 = s1(W15) + W10 + s0(W2) + W1.
     s1_m16 <= {small_sigma1(w[14], s0_w64), w[9], small_sigma0(w[1], s0_w64), w[0]};
     s1_m17 <= {small_sigma1(w[15], s0_w64), w[10], small_sigma0(w[2], s0_w64), w[1]};
@@ -193,8 +215,8 @@ module vec_sha2_group #(
     else s2_valid <= s1_valid;
     s2_op  <= s1_op;
     s2_w64 <= s1_w64;
-    s2_a1  <= sum5(s1_r.hwk, s1_r.s1, s1_r.ch, s1_r.s0, s1_r.maj);
-    s2_e1  <= sum5(s1_r.hwk, s1_r.s1, s1_r.ch, s1_r.d, 64'd0);
+    s2_a1  <= sum5_split(s1_r.hwk, s1_r.s1, s1_r.ch, s1_r.s0, s1_r.maj, s1_w64);
+    s2_e1  <= sum5_split(s1_r.hwk, s1_r.s1, s1_r.ch, s1_r.d, 64'd0, s1_w64);
     s2_a   <= s1_r.a;
     s2_b   <= s1_r.b;
     s2_c   <= s1_r.c;
@@ -202,10 +224,10 @@ module vec_sha2_group #(
     s2_f   <= s1_r.f;
     s2_g   <= s1_r.g;
     s2_wk1 <= s1_r.wk1;
-    s2_w16 <= sum5(s1_m16[0], s1_m16[1], s1_m16[2], s1_m16[3], 64'd0);
-    s2_w17 <= sum5(s1_m17[0], s1_m17[1], s1_m17[2], s1_m17[3], 64'd0);
-    s2_r18 <= s1_w11 + s1_sg3 + s1_w2;
-    s2_r19 <= s1_w12 + s1_sg4 + s1_w3;
+    s2_w16 <= sum5_split(s1_m16[0], s1_m16[1], s1_m16[2], s1_m16[3], 64'd0, s1_w64);
+    s2_w17 <= sum5_split(s1_m17[0], s1_m17[1], s1_m17[2], s1_m17[3], 64'd0, s1_w64);
+    s2_r18 <= sum5_split(s1_w11, s1_sg3, s1_w2, 64'd0, 64'd0, s1_w64);
+    s2_r19 <= sum5_split(s1_w12, s1_sg4, s1_w3, 64'd0, 64'd0, s1_w64);
   end
 
   // Stage 3: second-round terms on (a1, a, b, c, e1, e, f, g); sigma1 of
@@ -225,7 +247,7 @@ module vec_sha2_group #(
     s3_s1 <= big_sigma1(s2_e1, s2_w64);
     s3_maj <= (s2_a1 & s2_a) ^ (s2_a1 & s2_b) ^ (s2_a & s2_b);
     s3_ch <= (s2_e1 & s2_e) ^ (~s2_e1 & s2_f);
-    s3_gwk <= s2_g + s2_wk1;
+    s3_gwk <= add_split(s2_g, s2_wk1, s2_w64);
     s3_c <= s2_c;
     s3_w16 <= s2_w16;
     s3_w17 <= s2_w17;
@@ -239,17 +261,21 @@ module vec_sha2_group #(
   logic [63:0] a2, e2, w18, w19;
   logic [255:0] result;
   logic [3:0][63:0] r;
-  assign a2  = sum5(s3_gwk, s3_s1, s3_ch, s3_s0, s3_maj);
-  assign e2  = sum5(s3_gwk, s3_s1, s3_ch, s3_c, 64'd0);
-  assign w18 = s3_sg16 + s3_r18;
-  assign w19 = s3_sg17 + s3_r19;
+  assign a2  = sum5_split(s3_gwk, s3_s1, s3_ch, s3_s0, s3_maj, s3_w64);
+  assign e2  = sum5_split(s3_gwk, s3_s1, s3_ch, s3_c, 64'd0, s3_w64);
+  assign w18 = add_split(s3_sg16, s3_r18, s3_w64);
+  assign w19 = add_split(s3_sg17, s3_r19, s3_w64);
   always_comb begin
     if (s3_op == vec_pkg::VS_MS) r = {w19, w18, s3_w17, s3_w16};
     else r = {a2, s3_a1, e2, s3_e1};  // {a, b, e, f} after two rounds: f in word 0
     result = '0;
     for (int k = 0; k < 4; k++) begin
-      if (s3_w64) result[64*k+:64] = r[k];
-      else result[32*k+:32] = r[k][31:0];
+      if (s3_w64) begin
+        result[64*k+:64] = r[k];
+      end else begin
+        result[32*k+:32]     = r[k][31:0];
+        result[128+32*k+:32] = r[k][63:32];
+      end
     end
   end
 
