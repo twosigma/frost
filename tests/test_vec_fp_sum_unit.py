@@ -147,7 +147,7 @@ def test_unit_bench(
     assert not option.include_in_pytest
     # A bench that sets the package option rejects the other value.
     if argument.startswith("-D"):
-        assert defines(option_key) == [argument]
+        assert defines(option_key) == sorted([*defines(ordinary_key), argument])
         monkeypatch.setenv(SWITCH, "0")
         with pytest.raises(ValueError, match=SWITCH):
             defines(option_key)

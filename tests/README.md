@@ -4967,14 +4967,13 @@ Spike test in `test_vector_reference.py` checks both passes.
 
 Four more selectors run `test_vec_dot_fp_pair` on `vec_unit` at VLEN 256.
 `vec_dot_fp_pair` lets packed dots, FP and group forms share the register file
-ports. `vec_dot_fp_all` enables port sharing, FP read-ahead and the BF16
-operations together, but not BF16 read-ahead. CI runs both in Unit Tests J.
-`vec_dot_fp_serial` runs the same programs with port sharing off and is a local
-control. `vec_dot_fp_pair_sum` runs them locally with sharing and explicit
-`-DFROST_VEC_SUM_UNIT=1` (now the default), which keeps its own owner for a
-write. `FROST_VEC_FP_ROLLING=0` disables read-ahead on `vec_dot_fp_pair` and
-`vec_dot_fp_serial`. An in-order reference checks
-issue order, registers, memory and the flags of each FP instruction, with
+ports with FP read-ahead and BF16 disabled. `vec_dot_fp_all` enables port
+sharing, ordinary FP read-ahead and BF16 operations with BF16 read-ahead
+disabled. CI runs both in Unit Tests J. The local `vec_dot_fp_serial` control
+runs the same programs as `vec_dot_fp_pair` with exclusive ports.
+`vec_dot_fp_pair_sum` uses the `vec_dot_fp_pair` arguments and adds
+`-DFROST_VEC_SUM_UNIT=1` for a separate sum write owner. An in-order reference
+checks issue order, registers, memory and the flags of each FP instruction, with
 SoftFloat for the FP results and an exact integer model for BF16.
 
 - Fourteen directed programs place one register conflict or one restarted dot

@@ -579,12 +579,11 @@ m4 conversion spacing from 39 to 30 clocks for a dependent follower and from
 29 to 20 clocks for an independent follower. Joined conversion spacing is 42
 clocks with either setting. A dot-read conflict can add one clock.
 
-`vec_dot_fp_pair` tests shared register-file ports, and `vec_dot_fp_serial` is
-its exclusive control. Both use FP read-ahead by default. Set
-`FROST_VEC_FP_ROLLING=0` for the pair and serial tests to check the
-no-read-ahead timing rows.
-`vec_dot_fp_all` adds BF16 cases and explicitly enables read-ahead. CI runs
-the pair and all-options tests and the `vec_fp_exclusive` proof. The
+`vec_dot_fp_pair` tests shared register-file ports. `vec_dot_fp_serial`
+uses exclusive ports and `vec_dot_fp_pair_sum` adds a separate sum unit to
+the shared ports. All three disable FP read-ahead and BF16.
+`vec_dot_fp_all` enables sharing, ordinary FP read-ahead and BF16 together.
+CI runs the pair and all-options tests and the `vec_fp_exclusive` proof. The
 [formal notes](../../../../../formal/README.md#packed-dots-beside-fp) list the
 proofs and their limits.
 

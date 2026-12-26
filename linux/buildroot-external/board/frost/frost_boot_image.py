@@ -918,11 +918,11 @@ def validate_platform_dtb(
     and False requires neither name. None accepts both outcomes, except that
     FROST_VECTOR_DOT4=0 requires neither name. Each present ISA property must
     also match the qualified BF16 extensions and omit disabled Zvfh.
+    When Svpbmt identifies an unnamed platform, the ISA properties must agree.
     """
     isa_properties = verify_dtb_vector_properties(
         dtb, expected_vector=vector, expected_vlen=vlen, source=source
     )
-    isa = {token for tokens in isa_properties.values() for token in tokens}
     built = dot4_built(os.environ)
     if dot4 and not built:
         raise ValueError("--zvdot4a8i contradicts FROST_VECTOR_DOT4=0")
@@ -973,8 +973,15 @@ def validate_platform_dtb(
     # platform through either an enabled RJ45 NIC or an enabled boot SPI
     # (VCU118), or through Svpbmt without those devices (X3).
     target = f"frost,{board}".encode()
-    legacy_match = vcu118_devices if board == "vcu118" else "svpbmt" in isa
-    matches_board = targets == {target} if targets else legacy_match
+    if targets:
+        matches_board = targets == {target}
+    elif vcu118_devices:
+        matches_board = board == "vcu118"
+    else:
+        svpbmt_claims = {"svpbmt" in tokens for tokens in isa_properties.values()}
+        if len(svpbmt_claims) > 1:
+            raise ValueError(f"{source}: DTB ISA properties disagree on Svpbmt")
+        matches_board = board == "x3" and any(svpbmt_claims)
     if not matches_board or (board == "x3" and vcu118_devices):
         label = "VCU118" if board == "vcu118" else "X3"
         raise ValueError(f"{source}: DTB platform does not match {label}")

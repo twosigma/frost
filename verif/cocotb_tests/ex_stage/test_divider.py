@@ -122,10 +122,10 @@ def directed_operations(width: int, rng: random.Random) -> list[Operation]:
         Operation(half_min + 5, 1, False, False, False),
         Operation(2, 7, False, False, False),
         Operation(half_min, 3, True, True, True),
-        # Full-width -> word reuse on magnitude (2^(half-1), 3)
-        Operation(half_min, 3, False, False, False),
-        Operation(half_min, 3, True, True, False),
-        Operation(half_min, 3, True, True, True),
+        # Fill with a different full-width recurrence, then hit on word forms.
+        Operation(half_min - 1, 3, False, False, False),
+        Operation(half_min - 1, 3, True, True, False),
+        Operation(half_min - 1, 3, True, True, True),
     ]
     operations.extend(cross_width_memo)
     for op in operations:
@@ -212,17 +212,18 @@ async def test_divider_against_model(dut: Any) -> None:
     mask = (1 << width) - 1
     rng = random.Random(0xD1_71_DE + width)
     operations = directed_operations(width, rng)
-    # Kills and the reset hit only the random operations, so every directed
-    # result is checked.
     first_random = len(operations)
     operations += [random_operation(width, rng) for _ in range(1500)]
-    # One guaranteed long operation is reset five steps before its end, and
-    # followed immediately by a repeat of the previously cached entry to check
-    # that reset clears memo_valid_q.
+    # Prime the memo, reset a different long divide five cycles before DONE,
+    # then require the priming key to take the cold path again.
     reset_operation = len(operations) - 700
-    operations[reset_operation] = Operation(
-        (1 << (width - 1)) | 5, 3, False, False, False
-    )
+    memo_probe = Operation((1 << (width - 1)) | 7, 3, False, False, False)
+    interrupted = Operation((1 << (width - 1)) | 5, 3, False, False, False)
+    operations[reset_operation - 1 : reset_operation + 2] = [
+        memo_probe,
+        interrupted,
+        memo_probe,
+    ]
 
     # Model state: "idle", "running" (steps_left more cycles to DONE) or "done".
     state = "idle"
@@ -251,6 +252,8 @@ async def test_divider_against_model(dut: Any) -> None:
 
     while started < len(operations) or state != "idle":
         start = kill = accept = reset = False
+        current = started - 1
+        can_kill = current >= first_random and abs(current - reset_operation) > 1
         # Random operands while nothing starts: a running operation must
         # ignore its inputs.
         op = random_operation(width, rng)
@@ -261,11 +264,11 @@ async def test_divider_against_model(dut: Any) -> None:
             else:
                 kill = rng.random() < 0.1  # Nothing to kill: no effect
         elif state == "running":
-            reset = started - 1 == reset_operation and steps_left == 5
-            kill = started > first_random and rng.random() < 0.003
+            reset = current == reset_operation and steps_left == 5
+            kill = can_kill and rng.random() < 0.003
         else:
             accept = rng.random() < 0.6
-            kill = started > first_random and rng.random() < 0.05
+            kill = can_kill and rng.random() < 0.05
 
         dut.i_rst.value = int(reset)
         dut.i_start.value = int(start)
@@ -279,6 +282,7 @@ async def test_divider_against_model(dut: Any) -> None:
 
         # The model's next state, in the divider's priority order.
         if reset:
+            assert memo == (memo_probe.dividend, memo_probe.divisor)
             resets_seen += 1
             abandoned += int(state != "idle")
             state = "idle"

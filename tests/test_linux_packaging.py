@@ -1674,6 +1674,38 @@ def test_dtb_without_board_compatible_names_one_platform(
         check(other)
 
 
+@pytest.mark.parametrize("isa_property", ["riscv,isa", "riscv,isa-extensions"])
+def test_legacy_x3_dtb_requires_svpbmt_agreement(
+    tmp_path: Path, isa_property: str
+) -> None:
+    """Svpbmt identifies an unnamed X3 with one ISA property or two that agree."""
+    packer = _load_module(SBI_PACKER)
+    clock = 162_500_000
+    tree = packer.gen_dts(
+        clk_hz=clock, initrd_range=None, bootargs="", model="t", board="x3"
+    ).replace('"frost,x3", ', "")
+    match = re.search(rf"(?m)^[ \t]*{isa_property} = [^;]+;\n", tree)
+    assert match is not None
+    prop = match[0]
+    without_svpbmt = re.sub(r',\s+"svpbmt"', "", prop.replace("_svpbmt", ""))
+    assert prop != without_svpbmt
+
+    def validate(text: str) -> int:
+        return packer.validate_platform_dtb(
+            packer.compile_dtb(text, tmp_path, "dtc"),
+            board="x3",
+            vector=True,
+            vlen=256,
+            clk_hz=clock,
+            mem_limit=packer.MEM_SIZE,
+            source="t.dtb",
+        )
+
+    assert validate(tree.replace(prop, "")) == packer.MEM_SIZE
+    with pytest.raises(ValueError, match="ISA properties disagree on Svpbmt"):
+        validate(tree.replace(prop, without_svpbmt))
+
+
 @pytest.mark.parametrize("problem", ["board", "timebase", "nic-clock"])
 def test_supplied_dtb_must_match_the_selected_platform(
     tmp_path: Path,
