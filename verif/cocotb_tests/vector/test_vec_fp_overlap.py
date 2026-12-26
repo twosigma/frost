@@ -818,7 +818,7 @@ def random_sum_mix(rng: random.Random, vlen: int) -> Instruction:
     elif name == "cvt12":
         sew = 16
     else:
-        # An FP16 sum has no unit and stays exclusive.
+        # Include native FP16 sums, which use exclusive admission.
         sew = rng.choice((32, 64, 32, 64, 16))
     aw, dw, _, red = geometry(name, sew)
     n = vlen // max(aw, dw)
