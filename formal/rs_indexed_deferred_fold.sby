@@ -41,6 +41,7 @@ int: select -assert-count 197 t:$check r:FLAVOR=assert %i
 mul: select -assert-count 53 t:$check r:FLAVOR=assert %i
 mem: select -assert-count 101 t:$check r:FLAVOR=assert %i
 src3: select -assert-count 150 t:$check r:FLAVOR=assert %i
+cover_int: select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

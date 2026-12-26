@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -103,6 +105,23 @@ def test_prove_rejects_reuse_combined_with_mutation(
             btb_bits=9,
         )
     assert not (tmp_path / "cached" / "result.json").exists()
+
+
+@pytest.mark.parametrize("mutation", ["btb_geometry", "thermometer"])
+def test_cli_rejects_reuse_combined_with_mutation(
+    tmp_path: Path, mutation: str
+) -> None:
+    """The command rejects incompatible options before invoking the proof."""
+    result = subprocess.run(
+        [sys.executable, refinement.__file__, "--reuse", "--mutation", mutation],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert f"--reuse cannot be combined with --mutation {mutation}" in result.stderr
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize(
@@ -230,7 +249,53 @@ def test_intended_btb_geometry_mutation_is_credited(
     }
 
 
-def test_fetch_pc_controls_detects_pinned_reference_port_drift() -> None:
-    """check_fetch_pc_controls fails fast when fetch_pc_decoupled lacks i_span_btb_fire."""
-    with pytest.raises(RuntimeError, match="i_span_btb_fire"):
-        pc_controls.check_reference_interface(ROOT)
+@pytest.mark.parametrize(
+    ("reference_exists", "compatible", "error"),
+    [
+        (False, True, "not present in git history"),
+        (True, False, "i_span_btb_fire"),
+        (True, True, None),
+    ],
+    ids=["missing-reference", "split-port", "compatible"],
+)
+def test_fetch_pc_controls_checks_pinned_reference_port(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reference_exists: bool,
+    compatible: bool,
+    error: str | None,
+) -> None:
+    """Exercise reference availability and compatibility with a local fixture."""
+    fetch_pc = tmp_path / pc_controls.FETCH_PC
+    fetch_pc.parent.mkdir(parents=True)
+    ports = (
+        "input i_span_btb_fire"
+        if compatible
+        else "input i_f0_span_btb_fire, input i_collapsed_span_btb_fire"
+    )
+    fetch_pc.write_text(f"module fetch_pc_decoupled({ports}); endmodule\n")
+
+    def rev_parse(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert argv == [
+            "git",
+            "rev-parse",
+            "--verify",
+            f"{pc_controls.REFERENCE}^{{commit}}",
+        ]
+        assert kwargs["cwd"] == tmp_path
+        return subprocess.CompletedProcess(argv, 0 if reference_exists else 1)
+
+    def show(argv: list[str], *, cwd: Path) -> bytes:
+        assert reference_exists
+        assert argv == ["git", "show", f"{pc_controls.REFERENCE}:{pc_controls.IF}"]
+        assert cwd == tmp_path
+        return b"fetch_pc_decoupled u_pc(.i_span_btb_fire(span));\n"
+
+    monkeypatch.setattr(
+        pc_controls, "subprocess", SimpleNamespace(run=rev_parse, check_output=show)
+    )
+    if error is None:
+        pc_controls.check_reference_interface(tmp_path)
+    else:
+        with pytest.raises(RuntimeError, match=error):
+            pc_controls.check_reference_interface(tmp_path)

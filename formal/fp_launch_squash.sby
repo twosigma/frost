@@ -214,6 +214,7 @@ on: select -assert-count 3 t:$check r:FLAVOR=assume %i
 cover: select -assert-count 3 t:$check r:FLAVOR=assume %i
 off: select -assert-count 2 t:$check r:FLAVOR=assume %i
 select -assert-count 22 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
 select -assert-none t:$assume t:$assert t:$live t:$fair
 
 [files]
