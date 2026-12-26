@@ -120,13 +120,20 @@ VLEN 256 and registered VRF data. On cores without a vector unit or at another
 VLEN, the default cleanly gates read-ahead off while an explicit
 `FROST_VEC_FP_ROLLING=1` fails elaboration of `cpu_ooo`. The register file
 keeps its five reads and two writes. A nonempty stream must start at element
-zero. This applies to FP16 and FP32 `vfadd`, `vfmul`, `vfmacc`, `vfwmul`,
-`vfwmacc` and FP16 to FP32 `vfwcvt.f.f.v` when overlap is allowed, the widest
-operand spans multiple registers and neither side uses forwarding. The executor
-keeps the entire mask and uses absolute element offsets. The penultimate
-pair step saves the last pair and replaces the operand snapshot. A masked
-pair can step without launching either lane. A stall holds the pair and
-snapshot. For FP32 to FP64, each wide word spans two pairs. A stall on
+zero. This applies to same-width streaming arithmetic (`vfadd`, `vfsub`, `vfmin`,
+`vfmax`, `vfsgnj`/`jn`/`jx`, `vfmul`, `vfrsub.vf` and all eight FMA forms
+`vfmadd` through `vfnmsac`), same-width `vfcvt` and `vfclass` at FP16, FP32
+and FP64, widening arithmetic (`vfwadd`, `vfwsub`, `vfwadd.w`, `vfwsub.w`,
+`vfwmul` and `vfwmacc` through `vfwnmsac`) and widening `vfwcvt` at FP16 and
+FP32, and FP16 `vfwcvtbf16.f.f.v` when `Zvfbfmin` is enabled and
+`FROST_VECTOR_BF16_ROLLING` is `0`, whenever overlap is allowed, the widest
+operand spans multiple registers and neither side uses forwarding. Narrowing
+conversions (`vfncvt.*`) and non-streaming or iterative operations remain
+excluded. The executor keeps the entire mask and uses absolute element offsets.
+The penultimate pair step saves the last pair and replaces the operand
+snapshot. A masked pair can step without launching either lane. A stall holds
+the pair and snapshot. For native FP64 and widening FP32 to FP64, each 256-bit
+destination word spans two pairs. A stall on
 the first pair with more words pending cancels read-ahead. Each optional
 capture checks the arriving owner, word, route and used physical rows on
 the step itself. A mismatch also cancels read-ahead. Both paths retain
@@ -544,15 +551,21 @@ join in the last. Negative numbers are gains.
 | `vfcvt.f.x.v` | -22 to +2 | -11 to +13 |
 | `vfmacc.vv` | -22 to +2 | -12 to +12 |
 | `vfwmul.vf` | -23 to +1 | -4 to +20 |
+| `vfcvt.f.x.v`, read-ahead enabled | -10 to +14 | +1 to +25 |
 | `vfmacc.vv`, read-ahead enabled | -10 to +4 | 0 to +14 |
 | `vfwmul.vf`, read-ahead enabled | -8 to +6 | +11 to +25 |
 
 A joined instruction does not read ahead, so enabling both options makes it more
-expensive for a multiply to join. In the last ten clocks a join would always
-delay the next FP instruction by more than waiting for the dot does, so the
-multiply waits. A load or another dot issues sooner behind a join. The queue
-does not show a waiting load, so the multiply still joins unless it sees an FP
-instruction next. Conversions and other sequences keep their timing.
+expensive for an instruction that would otherwise read ahead to join. For a
+multiply, a join in the last ten clocks would always delay the next FP
+instruction by more than waiting for the dot does, so the multiply waits. A load
+or another dot issues sooner behind a join. The queue does not show a waiting
+load, so the multiply still joins unless it sees an FP instruction next.
+Late-join suppression still excludes conversions, so `vfcvt.f.x.v` keeps every
+join even though unpaired same-width and widening conversions now read ahead
+(reducing unpaired e32, m4 conversion spacing from 44/33 to 32/21 clocks for
+dependent/independent followers while joined timing stays at 47 clocks). Other
+sequences keep their timing.
 
 `vec_dot_fp_pair` and `vec_dot_fp_serial` compare both settings with an in-order
 reference and pin the clocks behind the table. `vec_dot_fp_all` runs the same

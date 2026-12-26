@@ -629,7 +629,7 @@ LATE = 10
 # until the first has drained.
 SPACING = {
     ("cvt", 0): {"dependent": 44, "independent": 33, "joined": 47},
-    ("cvt", 1): {"dependent": 44, "independent": 33, "joined": 47},
+    ("cvt", 1): {"dependent": 32, "independent": 21, "joined": 47},
     ("vfmacc", 0): {"dependent": 43, "independent": 33, "joined": 46},
     ("vfmacc", 1): {"dependent": 31, "independent": 21, "joined": 46},
     ("scale", 0): {"dependent": 55, "independent": 36, "joined": 57},
