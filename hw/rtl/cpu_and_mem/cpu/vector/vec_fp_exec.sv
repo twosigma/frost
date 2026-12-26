@@ -307,8 +307,8 @@ module vec_fp_exec #(
   logic [LANES-1:0][63:0] lane_results;
   logic [LANES-1:0][ 4:0] lane_exceptions;
   // Variable-latency iterative divide/sqrt (kind == 2) only executes on the
-  // full lanes (0..IterLanes-1). The oldest tag owns any early returns
-  // until all its active lanes have returned.
+  // full lanes (0..IterLanes-1). Each lane saves one early result until
+  // its own tag reaches the head, including when a younger beat wins.
   localparam int unsigned IterLanes = (LANES >= 2) ? 2 : 1;
   logic [2:0] lane_kind, lane_rm, lane_kind_q, lane_rm_q;
   logic iter_flight_q, iter_ready_q;
@@ -397,21 +397,39 @@ module vec_fp_exec #(
   wire stall_beat = 1'b0;
   wire drop_token = 1'b0;
 `endif
-  // Ready is width-specific. Within one divide or root instruction, wait
-  // for both units even if the next mask omits one. The last older result
-  // then reaches the join by the next edge, before even a special case
-  // from the younger beat can return. Only registered state gates issue.
-  wire iter_reuse = iter_flight_q && head_context_q == context_q && head_dw_q == dw &&
-      (&lane_readies_next[IterLanes-1:0]);
+  // The two full lanes can work on different masked beats. Reserve each
+  // lane once and release at most one reservation per clock, in FIFO order.
+  // The front mask is the oldest reservation. Any other owned lane is
+  // the next reservation, necessarily a singleton on the opposite lane.
+  logic [IterLanes-1:0] iter_owned_q, iter_front_q;
+  wire [IterLanes-1:0] iter_start = (stream_launch && lane_kind_q == 3'd2) ?
+      stream_active_q[IterLanes-1:0] : '0;
+  // When these units become idle, the last result is one lane register
+  // away. A new entry can start then. Its result cannot reach a saved
+  // slot before the old tag retires. The ordinary ready check still
+  // observes injected stalls, which do not delay a unit already running.
+  wire iter_release = &(real_ready_next[IterLanes-1:0] | ~iter_front_q);
+  wire [IterLanes-1:0] iter_keep = iter_owned_q & ~(iter_release ? iter_front_q : '0);
   always_ff @(posedge i_clk) begin
-    if (i_rst) iter_ready_q <= 1'b1;
-    else
-      iter_ready_q <= !stream_launch && (tag_count_q == 0 ||
-          (tag_count_q == 1 && (stream_result || iter_reuse)));
+    if (i_rst) begin
+      iter_owned_q <= '0;
+      iter_front_q <= '0;
+      iter_ready_q <= 1'b1;
+    end else begin
+      // Only the result tags remain live while the instruction drains.
+      // Preparation in IDLE can already change the width used for ready.
+      iter_owned_q <= idle_port_q ? '0 : iter_keep | iter_start;
+      iter_front_q <= idle_port_q ? '0 : !(|iter_keep) ? iter_start :
+          iter_release ? iter_keep : iter_front_q;
+      iter_ready_q <= stream_launch ? lane_kind_q == 3'd2 :
+          tag_count_q == 0 || (tag_count_q == 1 && stream_result) ||
+          (iter_flight_q && head_context_q == context_q && head_dw_q == dw);
+    end
   end
+  wire iter_slot = iter_ready_q && !(|(iter_owned_q & stream_active_q[IterLanes-1:0]));
   assign stream_launch = issue_q && !redminmax_q && !stall_beat && (|stream_active_q) &&
       lane_ready && tag_count_q < 6'(TagDepth) && order_ok_q &&
-      (lane_kind_q == 3'd2 ? iter_ready_q : !iter_flight_q);
+      (lane_kind_q == 3'd2 ? iter_slot : !iter_flight_q);
   assign stream_step = (issue_q && !redminmax_q && !stall_beat &&
       (!(|stream_active_q) || stream_launch)) || sum_step || mm_step;
   // A launch sets return_remaining_q to lane_latency; otherwise it counts down.
@@ -434,8 +452,9 @@ module vec_fp_exec #(
     end
   end
   assign tag_head_next = tag_head_q + 5'd1;
-  assign stream_result = tag_count_q != 0 && (|lane_returns) &&
-      (!iter_flight_q || joined_returns == head_active_q);
+  // A fully saved younger beat can retire without another return pulse.
+  assign stream_result = tag_count_q != 0 && (iter_flight_q ?
+      (joined_returns & head_active_q) == head_active_q : |lane_returns);
   assign o_waddr = dot_pair_q ? pair_waddr_q : stream_we_q ? stream_waddr_q : serial_waddr_q;
   assign o_wdata = dot_pair_q ? pair_q_data : stream_we_q ? stream_wdata_q : serial_wdata_q;
   assign o_wbe = dot_pair_q ? '1 : stream_we_q ? stream_wbe_q : serial_wbe_q;
@@ -1573,7 +1592,7 @@ module vec_fp_exec #(
     packed_result = '0;
     packed_enable = '0;
     for (int l = 0; l < LANES; l++) begin
-      if (joined_returns[l]) beat_flags |= joined_exceptions[l];
+      if (joined_returns[l] && head_active_q[l]) beat_flags |= joined_exceptions[l];
       case (head_dw_q)
         0: begin
           packed_result |= PackedBits'(joined_results[l][7:0]) << (8 * l);
@@ -2092,15 +2111,13 @@ module vec_fp_exec #(
         default: ;
       endcase
       if (stream_launch) tag_tail_q <= tag_tail_q + 1'b1;
-      // A younger tag can arrive with the last return or one clock earlier.
+      // A pop retires just the head, even on a simultaneous launch.
       if (stream_launch && lane_kind_q == 3'd2) iter_flight_q <= 1'b1;
       else if (stream_result && tag_count_q == 6'd1) iter_flight_q <= 1'b0;
-      if (stream_result) begin
-        tag_head_q  <= tag_head_next;
-        iter_done_q <= '0;
-      end else if (iter_flight_q) begin
+      if (stream_result) tag_head_q <= tag_head_next;
+      if (iter_flight_q) begin
         for (int l = 0; l < IterLanes; l++) begin
-          if (lane_returns[l]) iter_done_q[l] <= 1'b1;
+          iter_done_q[l] <= joined_returns[l] && !(stream_result && head_active_q[l]);
         end
       end
       if (accept_instruction) begin
@@ -2121,7 +2138,7 @@ module vec_fp_exec #(
         end
       end
     end
-    if (iter_flight_q && !stream_result) begin
+    if (iter_flight_q) begin
       for (int l = 0; l < IterLanes; l++) begin
         if (lane_returns[l]) begin
           iter_res_q[l]   <= lane_results[l];
@@ -2655,21 +2672,30 @@ module vec_fp_exec #(
         assert (head_dw_q == tag_dw_q[tag_head_q]);
       end
       if (stream_result) begin
-        assert (joined_returns == tag_active_q[tag_head_q]);
+        assert ((joined_returns & head_active_q) == tag_active_q[tag_head_q]);
+        assert (iter_flight_q || joined_returns == head_active_q);
         assert (tag_count_q != 0);
       end
       if (iter_flight_q) begin
-        assert (tag_count_q == 6'd1 || (tag_count_q == 6'd2 && stream_result && !stream_launch));
+        // At most one retiring tag in addition to two disjoint masks.
+        assert (tag_count_q != 0 && tag_count_q <= 3);
+        if (tag_count_q == 3) begin
+          assert (stream_result);
+          assert (!(|(tag_active_q[tag_head_next] & tag_active_q[tag_head_next+5'd1])));
+        end
+        if (tag_count_q == 2 && !stream_result)
+          assert (!(|(head_active_q & tag_active_q[tag_head_next])));
         if (stream_launch) begin
           assert (lane_kind_q == 3'd2 && head_dw_q == dw && head_context_q == context_q);
-          assert (&lane_ready_q[IterLanes-1:0]);
+          assert (!(|(iter_owned_q & iter_start)));
         end
         if (|lane_returns) begin
-          assert ((lane_returns & ~tag_active_q[tag_head_q]) == '0);
+          assert ((lane_returns & ~(head_active_q |
+              (tag_count_q >= 2 ? tag_active_q[tag_head_next] : '0))) == '0);
           assert ((lane_returns[IterLanes-1:0] & iter_done_q) == '0);
         end
       end else begin
-        assert (iter_done_q == '0);
+        assert (iter_done_q == '0 && iter_owned_q == '0 && iter_front_q == '0);
       end
       if (o_idle)
         assert (tag_count_q == 0 && !iter_flight_q && iter_done_q == '0 && !stream_we_q &&

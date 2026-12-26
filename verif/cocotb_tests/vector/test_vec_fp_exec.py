@@ -2640,7 +2640,7 @@ async def test_lanes4_2plus2_regressions(dut: Any) -> None:
 
 @cocotb.test()
 async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
-    """Verify variable-latency FDIV/FSQRT beat-join, early-out paths, PMU and reset."""
+    """Check independent divides and roots, ordered data and flags, PMU and reset."""
     start_clock_in_reset(dut, 10)
     vlen = len(dut.o_wdata)
     lanes = int(dut.LANES.value)
@@ -2775,9 +2775,34 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
             for i, val in enumerate(b_elems):
                 model.set_elem(vs1, i, sew, val)
         memory[:] = model.regs
-        expected_flags = execute(
-            model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, rm, start
-        )
+        # Predict each retiring tag separately. Checking only the final
+        # sticky flags cannot distinguish a duplicated or early update.
+        bw = min(lanes, 2)
+        beats: list[tuple[int, int]] = []
+        expected_flags = 0
+        for base in range(start & ~(bw - 1), vl, bw):
+            mask = sum(
+                1 << lane
+                for lane in range(bw)
+                if start <= base + lane < vl and (vm or (v0 >> (base + lane)) & 1)
+            )
+            if mask:
+                flags = execute(
+                    model,
+                    name,
+                    sew,
+                    min(base + bw, vl),
+                    vm,
+                    vd,
+                    vs2,
+                    vs1,
+                    scalar,
+                    f3 == 5,
+                    rm,
+                    max(start, base),
+                )
+                expected_flags |= flags
+                beats.append((mask, flags))
         insn = (
             (f6 << 26)
             | (vm << 25)
@@ -2816,6 +2841,9 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
         pmu_beats = 0
         launches: list[int] = []
         saw_partial_join = 0
+        saved = 0
+        overtook = False
+        peak = 0
         for cyc in range(1200):
             await RisingEdge(dut.i_clk)
             await Timer(1, unit="ns")
@@ -2825,20 +2853,41 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
             pending = len(launches) - pmu_beats
             assert int(dut.tag_count_q.value) == pending
             assert int(dut.iter_flight_q.value) == int(pending != 0)
-            if pending == 2:
-                assert int(dut.o_pmu_fp.value)
-                if reset_overlap:
-                    await FallingEdge(dut.i_clk)
-                    dut.i_rst.value = 1
-                    await FallingEdge(dut.i_clk)
-                    dut.i_rst.value = 0
-                    assert int(dut.o_idle.value)
-                    assert not int(dut.o_we.value) and not int(dut.o_flags_valid.value)
-                    assert not int(dut.iter_done_q.value)
-                    return cyc, pmu_beats, saw_partial_join
-            if int(dut.lane_launch.value):
+            peak = max(peak, pending)
+            launch = int(dut.lane_launch.value)
+            returns = int(dut.lane_returns.value)
+            assert partial == saved and not (saved & returns)
+            saved |= returns
+            head, flags = beats[pmu_beats] if pending else (0, 0)
+            retire = bool(head and (saved & head) == head)
+            assert int(dut.o_pmu_fp.value) == retire
+            assert int(dut.context_flags_valid.value) == retire
+            if retire:
+                assert int(dut.context_flags.value) == flags, (tag, sew, cyc, flags)
+                saved &= ~head
+            elif pending >= 2 and (partial & ~head):
+                # A younger answer has to wait for the busy divider.
+                assert not (launch & partial)
+                overtook = True
+            if reset_overlap and pending >= 2 and (tag != "reset_saved" or overtook):
+                await FallingEdge(dut.i_clk)
+                dut.i_rst.value = 1
+                await FallingEdge(dut.i_clk)
+                dut.i_rst.value = 0
+                assert int(dut.o_idle.value)
+                assert not int(dut.o_we.value) and not int(dut.o_flags_valid.value)
+                assert not int(dut.iter_done_q.value)
+                assert not int(dut.iter_owned_q.value) and not int(
+                    dut.iter_front_q.value
+                )
+                return cyc, pmu_beats, saw_partial_join
+            if launch:
+                assert launch == beats[len(launches)][0]
+                assert not (launch & int(dut.iter_owned_q.value))
                 if launches and interval is not None:
                     assert cyc - launches[-1] == interval, (tag, sew, launches, cyc)
+                if tag == "alternating" and len(launches) >= 2:
+                    assert cyc - launches[-2] == gap, (tag, sew, launches, cyc)
                 launches.append(cyc)
             if partial:
                 saw_partial_join += 1
@@ -2869,7 +2918,6 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
                 prepare_after
                 and draining
                 and not prepared
-                # With two tags the hold still belongs to the older pair.
                 # Wait for the final pair's own saved divide-by-zero.
                 and (not require_partial or (pending == 1 and partial))
             ):
@@ -2906,20 +2954,11 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
             assert memory[r] == model.regs[r], (
                 f"{tag or name} sew={sew} rm={rm}: v{r} {memory[r]:#x} != {model.regs[r]:#x}"
             )
-        # Expected active beats at beat_width = min(lanes, 2).
-        bw = min(lanes, 2)
-        exp_beats = 0
-        for base in range(start & ~(bw - 1), vl, bw):
-            active = any(
-                (base + lane) >= start
-                and (base + lane) < vl
-                and (vm == 1 or ((v0 >> (base + lane)) & 1))
-                for lane in range(bw)
-            )
-            exp_beats += int(active)
-        assert pmu_beats == exp_beats, (
-            f"{tag or name}: o_pmu_fp {pmu_beats} != expected {exp_beats}"
-        )
+        assert pmu_beats == len(beats) and not saved
+        if tag == "overtake":
+            assert overtook, (sew, v0)
+        if tag == "alternating":
+            assert peak == 3, (sew, launches)
         return cyc, pmu_beats, saw_partial_join
 
     checked = 0
@@ -2948,6 +2987,46 @@ async def fdivsqrt_earlyout_beat_join(dut: Any) -> None:
                     tag="full_iterations",
                 )
                 checked += 1
+            # Four successive singletons reuse each divider at its full
+            # rate, including when the tag FIFO pops and pushes together.
+            if vlen >= 4 * sew:
+                for mask in (0x99, 0x66):
+                    for op, f6 in (("div", 0x20), ("sqrt", 0x13)):
+                        await run_case(
+                            op,
+                            f6,
+                            1,
+                            sew,
+                            [c["gen_a"]] * 8,
+                            [c["gen_b"]] * 8,
+                            vm=0,
+                            v0=mask,
+                            tag="alternating",
+                        )
+                        checked += 1
+            # The second beat raises DZ before the older NX. Demand its
+            # lane again, then leave a hole and a partial final beat.
+            for first in (0, 1):
+                younger = 1 - first
+                mask = (1 << first) | (4 << younger) | (16 << younger) | 0x100
+                a = [c["gen_a"]] * 9
+                b = [c["gen_b"]] * 9
+                b[2 + younger] = c["p0"]
+                for reset in (False, True):
+                    await run_case(
+                        "div",
+                        0x20,
+                        1,
+                        sew,
+                        a,
+                        b,
+                        vm=0,
+                        v0=mask,
+                        start=first,
+                        reset_overlap=reset,
+                        tag="reset_saved" if reset else "overtake",
+                    )
+                    checked += 1
             # Only the early lane participates in the second beat. The
             # exact long quotient in the other lane contributes no flags.
             for early in (0, 1):

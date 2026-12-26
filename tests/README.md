@@ -5178,8 +5178,11 @@ Divide and square root checks count launches and completed beats independently.
 With operands ready, full iterations must start 14, 21 or 35 clocks apart
 for FP16, FP32 or FP64. A pair of special cases takes four clocks between
 launches. Other cases hold underflow, overflow and inexact flags in either
-lane while the other finishes, omit the busy lane from the next mask and
-reset with two live tags.
+lane while the other finishes. Alternating masks check each divider's
+launch interval across disjoint beats. A younger divide by zero finishes
+before an inexact divide, then waits while the next beat requests its
+lane. The test checks each flag update against SoftFloat and resets with
+two live tags, including a younger saved result.
 
 In the four-lane VLEN 256 configuration with registered reads,
 `bf16_narrow_read_ahead` checks launch, write and flag cycles for three
@@ -5247,16 +5250,17 @@ cancellation sign orders and the finite-to-infinite rounding boundary complement
 60,000 random pairs per format. The bench
 checks valid on every clock, including bubbles and reset with pending results.
 The `vec_fp_stream` formal target checks destination and flag ownership in the
-production vector FP executor with arbitrary ordered returns from both lanes and
-the ordered-sum adder. Its unbounded proof and sixteen reachability covers run
-with both VRF read latencies. They include iterative overlap, waiting for both
-dividers, reset with two tags, two-slot writes, narrowing conversions, merge,
+production vector FP executor with independent divide returns and ordered
+retirement. Its unbounded proof and twenty reachability covers run
+with both VRF read latencies. They include disjoint launches, an early
+younger result, retirement from saved slots, three tags, reset with two
+tags, two-slot writes, narrowing conversions, merge,
 both scalar slides and accumulator forwarding. Two further cover tasks reach
 a full 32-entry destination ring. The proof also shows that one sum
 addition is in flight at a time, fed by the previous active element's rounded
 result. They complement the arithmetic reference cases; the lane and adder
 abstraction does not replace their rounding, exception or initiation interval
-checks. The six streaming tasks have 1,680 seconds of total allowances.
+checks. The six streaming tasks have 2,280 seconds of total allowances.
 `vec_fd_fma` compares the shared F/D adapter with SoftFloat across mixed
 formats, rounding modes, exceptional values, bubbles and reset. Its 1,160
 directed cases cover negated zero products, signaling NaNs in ignored operands,
