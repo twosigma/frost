@@ -50,9 +50,11 @@ registered stop signal for the return path. Open claims earn no credit.
 The two h1 next-valid outputs each capture their own provider expression
 on every rising edge, including clear edges. PC enable, PC data and stall
 come from independent input banks. With 80-bit metadata the registered
-shell has 31/40 data ports and 735/1033 bits in/out. The trap shape has
-32/39 and 736/1029. Both 86-bit variants add 12 output bits. h1 exercises
-steering. Branch pairing itself requires an enclosing consumer.
+shell at DDR 30 has 31/40 data ports and 735/1033 bits in/out. The trap shape
+has 32/39 and 736/1029. Both 86-bit variants add 12 output bits. DDR 31 adds
+one bit to each fetch-request address on receivers with the 2 GiB Svpbmt
+alias. h1 exercises steering. Branch pairing itself requires an enclosing
+consumer.
 
 ## Focused views
 
@@ -164,6 +166,13 @@ experiments, selected recovery and subsequent landing deltas distinct.
   register does, so synthesis keeps the observer.
 * The lint stage alone uses the repository Slang frontend, Xilinx stubs,
   the additional clock declaration and elaboration checks on active owners.
+  It checks the sampled bit totals against the selected DDR aperture and
+  the staged package. The projection recognizes literal enables and the
+  default PMA address comparisons, including the capacity condition that
+  selects bit 32. Slang checks the effective widths independently.
+  An enabled 2 GiB Svpbmt alias adds one bit per physical
+  address, including those in coherence packets and predictor targets. The DDR AXI
+  addresses in h7 grow by one bit for DDR 31 on every receiver.
   The native stage uses the actual primitives. The only source edits are
   explicit staged overrides in `Case.edit`. Each requires a unique anchor
   and records the diff and both hashes.

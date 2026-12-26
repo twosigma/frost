@@ -256,6 +256,9 @@
         },
         "has_bf16": {
           "type": "boolean"
+        },
+        "has_ddr31_alias": {
+          "type": "boolean"
         }
       },
       "required": [

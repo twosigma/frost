@@ -241,13 +241,16 @@ def test_io_path_groups(tmp_path):
     subprocess.run(["tclsh", mf.HERE / "tests/io_paths.tcl"], cwd=tmp_path, check=True)
 
 
-def test_short_observations(receiver):
+@pytest.mark.parametrize(
+    "ddr,alias,address_bits", [(30, True, 0), (31, False, 0), (31, True, 2)]
+)
+def test_short_observations(receiver, ddr, alias, address_bits):
     """Swap, current-valid, enable and wrong-edge substitutions must fail."""
     _, modules = receiver
-    f = Features()
+    f = Features(has_ddr31_alias=alias)
     for trap in (True, False):
         for pairing in (None, 0, 1):
-            c = Case(1, trap=trap, pairing=pairing)
+            c = Case(1, trap=trap, pairing=pairing, ddr=ddr)
             caps = replace(f, has_pairing=pairing is not None)
             raw, ports, ledger, defines, _ = mf.render(c, caps, modules)
             text = mf.preprocess(raw, defines)
@@ -264,7 +267,7 @@ def test_short_observations(receiver):
                 31 + trap,
                 40 - trap,
                 735 + trap,
-                1033 - 4 * trap + 12 * caps.has_pairing,
+                1033 - 4 * trap + 12 * caps.has_pairing + address_bits,
             )
             for old, new in (
                 ("o_instr_valid_next(o_u_", "o_instr_valid_next(o_c_"),

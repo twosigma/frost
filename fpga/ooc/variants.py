@@ -73,6 +73,7 @@ class Features:
     has_rolling: bool = False
     has_dot_pair: bool = False
     has_bf16: bool = False
+    has_ddr31_alias: bool = False
 
 
 @dataclass(frozen=True)

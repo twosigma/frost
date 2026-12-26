@@ -61,6 +61,21 @@ DATA_COUNTS = (
     (64, 34, 1955, 1613),
     (65, 66, 1071, 4574),
 )
+# With the 2 GiB alias, each physical address grows by one bit, including
+# fields in coherence packets and VMT page numbers. The DDR AXI addresses in
+# h7 grow with the aperture on every receiver.
+DDR31_ADDRESS_BITS = (
+    (),
+    (0, 2),  # h1 fetch requests
+    (3, 5),  # h2 coherence, fetch, walk and MA addresses
+    (6, 10),  # h3 coherence packets, requests and faults
+    (1, 3),  # h4 coherent request, AXI addresses and fault
+    (10, 11),  # h5 dispatch and cluster banks
+    (0, 5),  # h6 VMT segments, requests and fault
+    (0, 2),  # h7 DDR AXI addresses
+    (1, 8),  # h8 predictor targets and fetch requests
+    (6, 30),  # h9 router and L1D banks, including eight-lane packets
+)
 BUILD = dict(
     part="xcux35-vsva1365-3-e",
     release="2025.2",
@@ -359,25 +374,88 @@ def return_stack_depth(package):
     return int(depth[0])
 
 
-def normalized_case(case, staged):
-    """Copy an older case with has_deep_ras added, for the schema and projections.
+def default_pma_map(package):
+    """Check the literal map flag or the package's default address comparisons."""
+    flag = re.search(r"\bPmaUsesFrostMap\s*=\s*([^;]+);", package)
+    if not flag:
+        return False
+    terms = [term.strip() for term in flag[1].split("&&")]
+    if len(terms) == 1:
+        return terms[0] == "1'b1"
 
-    A format-2 case written before has_deep_ras existed has exactly the other
-    capabilities, with or without those of the h6 options, and means eight
-    return-stack entries, so the staged package must declare that many. Every
-    other case is returned as it is. Only the copy gains the field: the case ID,
-    approval and receipt are checked against the record as written.
-    """
-    capabilities = case.get("capabilities") if isinstance(case, dict) else None
-    older = asdict(Features()).keys() - {"has_deep_ras"}
-    options = {"has_rolling", "has_dot_pair", "has_bf16"}
-    if not isinstance(capabilities, dict) or capabilities.keys() | options != older:
-        return case
-    require(
-        return_stack_depth(local(staged, NARROW[0]).read_text()) == 8,
-        "case lacks has_deep_ras but stages a 16-entry return stack",
+    def number(text):
+        value = text.replace("_", "")
+        if re.fullmatch(r"64'h[0-9a-fA-F]+", value):
+            return int(value[4:], 16)
+        if re.fullmatch(r"(?:64'd)?[0-9]+", value):
+            return int(value.removeprefix("64'd"))
+        return None
+
+    defaults = dict(re.findall(r"`define\s+(FROST_PMA_\w+)\s+(\S+)", package))
+    if not re.fullmatch(
+        r"\(\s*`FROST_PMA_LEGACY_DEVICE_STORES\s*!=\s*0\s*\)", terms[0]
+    ):
+        return False
+    if not number(defaults.get("FROST_PMA_LEGACY_DEVICE_STORES", "")):
+        return False
+    params = dict(re.findall(r"\b(\w+)\s*=\s*`(FROST_PMA_\w+)\s*;", package))
+    for term in terms[1:]:
+        match = re.fullmatch(r"(\w+)\s*==\s*(\S+)", term)
+        if not match or match[1] not in params:
+            return False
+        value = number(defaults.get(params[match[1]], ""))
+        if value is None or value != number(match[2]):
+            return False
+    return True
+
+
+def has_ddr31_alias(package):
+    """Identify an enabled 2 GiB alias at bit 32 in the default PMA map."""
+    package = bare(package)
+    enabled = re.search(
+        r"\bPbmtAliasEnabled\s*=\s*(?:1'b1|PmaUsesFrostMap\s*&&\s*"
+        r"DdrCapacityLog2Bytes\s*>=\s*(\d+))\s*;",
+        package,
     )
-    return {**case, "capabilities": {**capabilities, "has_deep_ras": False}}
+    if not enabled:
+        return False
+    if enabled[1] is not None and (
+        int(enabled[1]) > 31 or not default_pma_map(package)
+    ):
+        return False
+    # A preceding capacity branch must leave DDR 31 reachable.
+    return bool(
+        re.search(
+            r"\bPbmtAliasBit\s*=\s*"
+            r"(?:\(\s*DdrCapacityLog2Bytes\s*<=\s*30\s*\)\s*\?\s*30\s*:\s*)?"
+            r"\(\s*DdrCapacityLog2Bytes\s*==\s*31\s*\)\s*\?\s*32\s*:",
+            package,
+        )
+    )
+
+
+def normalized_case(case, staged):
+    """Check recorded capabilities against the staged package for projections."""
+    capabilities = case.get("capabilities") if isinstance(case, dict) else None
+    if not isinstance(capabilities, dict):
+        return case
+    older = asdict(Features()).keys() - {"has_deep_ras", "has_ddr31_alias"}
+    options = {"has_rolling", "has_dot_pair", "has_bf16"}
+    if capabilities.keys() | options == older:
+        require(
+            return_stack_depth(local(staged, NARROW[0]).read_text()) == 8,
+            "case lacks has_deep_ras but stages a 16-entry return stack",
+        )
+        capabilities = {**capabilities, "has_deep_ras": False}
+    shape = case.get("shape")
+    if isinstance(shape, dict) and shape.get("ddr") == 31:
+        alias = has_ddr31_alias(local(staged, NARROW[0]).read_text())
+        require(
+            capabilities.get("has_ddr31_alias", alias) is alias,
+            "DDR 31 alias capability",
+        )
+        capabilities = {**capabilities, "has_ddr31_alias": alias}
+    return {**case, "capabilities": capabilities}
 
 
 def filelist(root, h):
@@ -503,6 +581,7 @@ def capabilities(root):
         reads(VEC_PKG, "rolling"),
         reads(VEC_PKG, "dot_pair"),
         reads(NARROW[0], "bf16", "bf16_rolling"),
+        has_ddr31_alias=has_ddr31_alias(files[NARROW[0]]),
     )
     for owner in ("platform_top", "cpu_top", "frost_cluster_memory"):
         require(param(owner, "L2_VECTOR_PREFETCH_INFLIGHT") == f.has_vector, owner)
@@ -629,7 +708,11 @@ def expected_counts(c, f):
         ni += c.por + 9 * c.dual
         no += 8 * c.dual
         bi += c.por + 50 * c.dual
-        bo += 73 * c.dual + 2 * (c.ddr == 31)
+        bo += 73 * c.dual
+    if c.ddr == 31 and (f.has_ddr31_alias or c.h == 7):
+        input_bits, output_bits = DDR31_ADDRESS_BITS[c.h]
+        bi += input_bits
+        bo += output_bits
     return ni, no, bi - 192 * c.strict - 256 * (c.beat == 32), bo - 288 * (c.beat == 32)
 
 
@@ -1407,9 +1490,12 @@ def projections(case, action):
         and case["period"] == PERIOD[c.div],
         "case projection",
     )
-    # Stages sealed before the h6 options existed lack these fields.
+    # Earlier sealed stages can lack these fields. The alias is used for the
+    # count check and the native runner consumes the existing scalar fields.
     later = dict.fromkeys(OPTIONS)
-    later.update(has_rolling=False, has_dot_pair=False, has_bf16=False)
+    later.update(
+        has_rolling=False, has_dot_pair=False, has_bf16=False, has_ddr31_alias=False
+    )
     require(
         asdict(c) | asdict(f) == later | case["shape"] | case["capabilities"],
         "missing fields",
