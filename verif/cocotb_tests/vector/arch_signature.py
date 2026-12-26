@@ -21,7 +21,7 @@ from .test_vec_sha2_group import model as sha, pack
 
 MASK = (1 << 64) - 1
 SEWS = (8, 16, 32, 64)
-MINIMA = (32, 64, 128, 256)
+MINIMA = (32, 64, 128, 256, 512)
 SHA_FORMS = ("MS", "CH", "CL")
 # Functional witnesses only. Zvkt timing qualification is separate.
 ZVKN = {"AES", "ANDN", "ROR"} | {
@@ -33,7 +33,17 @@ WITNESSES = {
     "Zvkng": ZVKN | {"GHASH", "GMUL"},
 }
 RECORDS = 16
-SIGNATURE_WORDS = 2 * (8 + 4 * RECORDS)  # BRAM reader returns 32-bit words.
+
+
+def result_words(vlen: int) -> int:
+    """Return the number of 64-bit words in a result record."""
+    assert vlen in (128, 256, 512), f"unsupported VLEN {vlen}"
+    return max(4, vlen // 64)
+
+
+def signature_words(vlen: int) -> int:
+    """Size the complete BRAM read in 32-bit words."""
+    return 2 * (8 + result_words(vlen) * RECORDS)
 
 
 def check_minimum(bits: int, vlenb: int, capacities: list[int]) -> None:
@@ -56,38 +66,44 @@ def operands() -> tuple[list[int], list[int], list[int]]:
     return data[:8], data[16:24], data[32:40]
 
 
-def expected_results() -> dict[str, int]:
-    """Return the 256-bit images in arch.h order, including preserved tails."""
+def expected_results(vlen: int = 256) -> dict[str, int]:
+    """Return the register images in arch.h order, including preserved tails."""
     d, a, b = operands()
+    words = result_words(vlen)
     state, key, block = (pack(group[:2], 64) for group in (d, a, b))
-    tail = pack(d[2:4], 64) << 128
-    results = {"AES": tail | aes("EM", 0, state, key)}
+    tail32 = pack(d[2:words], 64) << 128
+    tail64 = pack(d[4:words], 64) << 256
+    results = {"AES": tail32 | aes("EM", 0, state, key)}
     lanes = [
         [(value >> shift) & 0xFFFFFFFF for shift in range(0, 128, 32)]
         for value in (state, key, block)
     ]
     for op in SHA_FORMS:
-        results[f"SHA256-{op}"] = tail | pack(sha(op, 32, *lanes), 32)
+        results[f"SHA256-{op}"] = tail32 | pack(sha(op, 32, *lanes), 32)
     pairs = list(zip(a[:4], b[:4], strict=True))
-    results["ANDN"] = pack([x & ~y for x, y in pairs], 64)
-    results["ROR"] = pack(
+    results["ANDN"] = tail64 | pack([x & ~y for x, y in pairs], 64)
+    results["ROR"] = tail64 | pack(
         [((x >> (n & 63)) | (x << (-n & 63))) & MASK for x, n in pairs], 64
     )
     products = [clmul(x, y) for x, y in pairs]
-    results["CLMUL"] = pack([p & MASK for p in products], 64)
-    results["CLMULH"] = pack([p >> 64 for p in products], 64)
-    results["GHASH"] = tail | zvkg(state, key, block, False)
-    results["GMUL"] = tail | zvkg(state, key, 0, True)
+    results["CLMUL"] = tail64 | pack([p & MASK for p in products], 64)
+    results["CLMULH"] = tail64 | pack([p >> 64 for p in products], 64)
+    results["GHASH"] = tail32 | zvkg(state, key, block, False)
+    results["GMUL"] = tail32 | zvkg(state, key, 0, True)
     for op in SHA_FORMS:
-        results[f"restart-{op}"] = pack(sha(op, 64, d[4:], a[4:], b[4:]), 64)
+        restarted = sha(op, 64, d[4:], a[4:], b[4:])
+        results[f"restart-{op}"] = pack(
+            d[:4] + restarted if words == 8 else restarted, 64
+        )
     for op in SHA_FORMS:
-        results[f"SHA512-{op}"] = pack(sha(op, 64, d[:4], a[:4], b[:4]), 64)
+        results[f"SHA512-{op}"] = tail64 | pack(sha(op, 64, d[:4], a[:4], b[:4]), 64)
     return results
 
 
 def verify(words: list[int], vlen: int) -> str:
     """Require every witness in this run, including the IRQ reference images."""
-    assert vlen in (128, 256) and len(words) == SIGNATURE_WORDS
+    record_size = result_words(vlen)
+    assert len(words) == signature_words(vlen), "wrong vector signature size"
     data = [lo | hi << 32 for lo, hi in zip(words[::2], words[1::2], strict=True)]
     misa, vlenb, *capacities = data[:6]
     traps, bodies = data[6:8]
@@ -98,13 +114,14 @@ def verify(words: list[int], vlen: int) -> str:
     assert vlenb * 8 == vlen, f"wrong VLEN: vlenb={vlenb}"
     assert capacities == [vlen // sew for sew in SEWS], f"wrong VLMAX: {capacities}"
     assert traps == (15 if vlen == 128 else 12), f"wrong SHA trap count: {traps}"
-    expected = expected_results()
+    expected = expected_results(vlen)
     assert bodies == len(expected) == RECORDS, f"wrong result count: {bodies}"
     checked = set()
     for index, (name, want) in enumerate(expected.items()):
-        start = 8 + 4 * index
-        got = pack(data[start : start + 4], 64)
-        assert got == want, f"{name}: got {got:064x}, expected {want:064x}"
+        start = 8 + record_size * index
+        got = pack(data[start : start + record_size], 64)
+        digits = record_size * 16
+        assert got == want, f"{name}: got {got:0{digits}x}, expected {want:0{digits}x}"
         checked.add(name)
     for extension, needed in WITNESSES.items():
         assert needed <= checked, f"{extension} missing {needed - checked}"

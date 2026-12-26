@@ -38,7 +38,7 @@
  * arrive between the two), and vclmul.vv on four elements, which runs one
  * element at a time. The three SHA-512 forms use e64/m2 and vl=4, crossing
  * two registers at VLEN 128. The separate ARCH_VLEN builds use the minimum
- * group (m1 at 256, m2 at 128) and export an independent-check signature.
+ * LMUL that fits the group (m1 at 256 and 512, m2 at 128) and export a signature.
  * Younger ECALLs and an immediate scalar read of v17 (v16 for m1) follow
  * each SHA-512 form. The three SHA-256 forms use e32/m2 and vl=4,
  * followed by a younger ECALL or an immediate scalar read of v16. An older
@@ -154,7 +154,7 @@ extern char irq_entry[];
 #define VAESZ_VS (OPV(0x29, 1, 8, 7, 2, 16) | 0x20u) /* vaesz.vs v16, v8 */
 #define VCLMUL_VV OPV(0x0c, 1, 8, 24, 2, 16)         /* vclmul.vv v16, v8, v24 */
 #define VSHA2(f) (OPV(f, 1, 8, 24, 2, 16) | 0x20u)
-#if ARCH_VLEN == 256
+#if defined(ARCH_VLEN) && ARCH_VLEN >= 256
 #define SHA_LMUL VT_M1
 #else
 #define SHA_LMUL VT_M2
@@ -669,6 +669,10 @@ int main(void)
     for (unsigned w = 0; w < 3 * 16; w++)
         IMG(IMAGES_BASE)[w] = vt_rand(&seed);
 #ifdef ARCH_VLEN
+    if (g_words != ARCH_VLEN / 32) {
+        VT_EQ(g_words, ARCH_VLEN / 32, "profile vector length");
+        return vt_finish("vec_crypto_irq_test");
+    }
     arch_cases();
 #endif
     __asm__ volatile("csrw mscratch, %0" ::"r"(irq_save));

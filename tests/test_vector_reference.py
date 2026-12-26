@@ -449,13 +449,31 @@ def test_fp_execution_program(vlen: int, tmp_path: Path) -> None:
     )
 
 
-def test_fp_transcript(tmp_path: Path) -> None:
+@pytest.mark.parametrize("vlen", (128, 256, 512))
+def test_fp_transcript(vlen: int, tmp_path: Path) -> None:
     """Independent register and CSR observations for the two FP schedules."""
-    output = build_and_run("vec_fp_transcript", 256, 256, tmp_path)
+    output = build_and_run("vec_fp_transcript", 128, vlen, tmp_path)
     rows = [line.split() for line in output.splitlines() if line.startswith("FP ")]
     assert [int(row[1]) for row in rows] == list(range(5))
     assert [int(row[2], 16) for row in rows] == [16, 0, 0, 24, 24]
-    assert all(len(row) == 12 and int(row[3], 16) == 0 for row in rows)
+    elements = 32 if vlen == 512 else 16
+    for ordinal, row in enumerate(rows):
+        assert len(row) == 4 + elements // 2 and int(row[3], 16) == 0
+        group = [
+            (int(word, 16) >> shift) & 0xFFFFFFFF
+            for word in row[4:]
+            for shift in (0, 32)
+        ]
+        assert [group[i] for i in (1, 3, 4, 6, *range(9, elements))] == [
+            0xA5000000 | i for i in (1, 3, 4, 6, *range(9, elements))
+        ]
+        active = [group[i] for i in (0, 2, 5, 7, 8)]
+        if ordinal in (1, 4):
+            assert active == [0x40800000] * 5
+        else:
+            assert active == [0x40400000 if ordinal == 0 else 0x41300000] * 4 + [
+                0x7FC00000
+            ]
     assert rows[2][4:] == rows[3][4:]
     assert rows[1][4:] == rows[4][4:]
 

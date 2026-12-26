@@ -35,9 +35,15 @@
 #include <unistd.h>
 
 typedef unsigned long u64;
+enum {
+    VREGS = 32,
+    MAX_VLENB = 64,
+    DENIED_IMAGE_BYTES = 1024,
+    FRAME_PREFIX_BYTES = 1152,
+};
 typedef struct {
     u64 csr[6], fp[32];
-    unsigned char v[1024];
+    unsigned char v[VREGS * MAX_VLENB];
 } bank;
 typedef struct {
     volatile u64 epoch;
@@ -47,7 +53,8 @@ _Static_assert(offsetof(ucontext_t, uc_mcontext) == 176 && sizeof(mcontext_t) ==
                    _Alignof(mcontext_t) == 16,
                "RV64 context");
 _Static_assert(offsetof(mcontext_t, __fpregs.__d) == 256, "D registers");
-extern u64 first_use(void *, u64 *), policy_load(void *);
+_Static_assert(offsetof(bank, v) == 304, "state_live and dump vector image offset");
+extern u64 first_use(void *, u64 *, u64), policy_load(void *);
 extern void policy_store(void *, u64);
 extern char site_first_v[], state_wait[], state_end[];
 extern void signal_entry(int, siginfo_t *, void *), fill_trash(bank *);
@@ -65,7 +72,9 @@ static volatile u64 delivered;
 static u64 sender, lo, hi, fault_site;
 static volatile int sig, code;
 static u64 address, saved, handler_sp, trampoline;
-static unsigned char native[2176], alt[65536] __attribute__((aligned(16)));
+static unsigned char native[FRAME_PREFIX_BYTES + VREGS * MAX_VLENB];
+static unsigned char alt[65536] __attribute__((aligned(16)));
+static size_t native_size;
 static bank trash;
 
 static void bytes(const void *object, size_t n)
@@ -98,11 +107,11 @@ void receive_frame(int signo, siginfo_t *info, void *context, u64 sp, u64 ra)
     }
     CHECK(signo == SIGUSR1 && code == SI_USER && (u64) info->si_pid == sender);
     CHECK(saved >= (u64) state_wait && saved < (u64) state_end);
-    CHECK(!(sp & 15) && sp >= lo && sp <= hi - sizeof(native) && (u64) info == sp &&
+    CHECK(!(sp & 15) && sp >= lo && sp <= hi - native_size && (u64) info == sp &&
           (u64) uc == sp + 128);
     handler_sp = sp;
     trampoline = ra;
-    for (unsigned i = 0; i < sizeof(native); i++)
+    for (size_t i = 0; i < native_size; i++)
         native[i] = ((volatile unsigned char *) sp)[i];
     fill_trash(&trash);
     delivered = 1;
@@ -117,18 +126,21 @@ static void install(int onstack)
           !sigaction(SIGSEGV, &sa, NULL));
 }
 
-static void seed(bank *b, unsigned j, unsigned epoch)
+static void seed(bank *b, unsigned j, unsigned epoch, size_t vlenb)
 {
     b->csr[0] = (u64[]){1, 72, 144}[j];
     b->csr[1] = (u64[]){1, 3, 2}[j];
     b->csr[2] = (u64[]){5, 9, 7}[j];
     b->csr[3] = 16 + (j == 1);
+    size_t vlmax = (vlenb / 4) * (j == 1 ? 2 : 1);
+    if (b->csr[2] > vlmax)
+        b->csr[2] = vlmax;
     b->csr[4] = (u64[]){0, 3, 6}[j];
-    b->csr[5] = 32;
-    for (unsigned r = 0; r < 32; r++) {
+    b->csr[5] = vlenb;
+    for (unsigned r = 0; r < VREGS; r++) {
         b->fp[r] = 0x3ff0000000000015ul | ((u64) j << 20) | (r << 8) | ((u64) epoch << 24);
-        for (unsigned i = 0; i < 32; i++)
-            b->v[32 * r + i] = 81 * j + 17 * r + 5 * i + 11 + epoch;
+        for (size_t i = 0; i < vlenb; i++)
+            b->v[vlenb * r + i] = 81 * j + 17 * r + 5 * i + 11 + epoch;
     }
 }
 
@@ -139,7 +151,7 @@ struct shared {
     u64 private[3];
 };
 
-static void owners(void)
+static void owners(size_t vlenb)
 {
     struct shared *s =
         mmap(NULL, sizeof(*s), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -158,7 +170,7 @@ static void owners(void)
                 if (j != k && j != (k + 1) % 3)
                     continue;
                 bank pattern;
-                seed(&pattern, j, n);
+                seed(&pattern, j, n, vlenb);
                 while (s->turn < n)
                     usleep(1000);
                 s->private[j] = policy_load(ptr);
@@ -192,7 +204,7 @@ static void owners(void)
                    t.start,
                    t.end,
                    s->private[j]);
-            bytes(&s->got[j], sizeof(bank));
+            bytes(&s->got[j], offsetof(bank, v) + VREGS * vlenb);
             puts("");
         }
     }
@@ -202,8 +214,10 @@ static void owners(void)
     }
 }
 
-static void signals(void)
+static void signals(size_t vlenb)
 {
+    const size_t bank_size = offsetof(bank, v) + VREGS * vlenb;
+    native_size = FRAME_PREFIX_BYTES + VREGS * vlenb;
     stamp *armed = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     CHECK(armed != MAP_FAILED);
     for (int trial = 0; trial < 6; trial++) {
@@ -217,7 +231,7 @@ static void signals(void)
         lo = trial & 1 ? (u64) alt : sp - 65536;
         hi = trial & 1 ? lo + sizeof(alt) : sp;
         bank pattern, got;
-        seed(&pattern, trial / 2, 0);
+        seed(&pattern, trial / 2, 0, vlenb);
         sender = fork();
         if (!sender) {
             while (!armed->epoch)
@@ -237,11 +251,11 @@ static void signals(void)
                (u64) state_wait,
                (u64) state_end,
                sp);
-        bytes(native, sizeof(native));
+        bytes(native, native_size);
         putchar(' ');
-        bytes(&trash, sizeof(trash));
+        bytes(&trash, bank_size);
         putchar(' ');
-        bytes(&got, sizeof(got));
+        bytes(&got, bank_size);
         puts("");
     }
 }
@@ -345,10 +359,10 @@ int main(int argc, char **argv)
     install(0);
     struct {
         u64 left, len, second;
-        unsigned char v[1024];
+        unsigned char v[VREGS * MAX_VLENB];
         u64 right;
     } dump = {.left = 17, .right = 91};
-    memset(dump.v, 0xa5, 1024);
+    memset(dump.v, 0xa5, sizeof(dump.v));
     int control = CTL(70, 0);
     u64 caps = getauxval(AT_HWCAP);
     int denied = !strcmp(argv[1], "deny");
@@ -359,8 +373,12 @@ int main(int argc, char **argv)
         gate->acquired = time_sample();
     }
     printf("pre %d %lu %d %lu\n", getpid(), caps, control, (u64) site_first_v);
-    u64 vl = first_use(&dump.len, &gate->before);
+    u64 vl = first_use(&dump.len, &gate->before, MAX_VLENB);
     CHECK(dump.left == 17 && dump.right == 91);
+    CHECK(!dump.len || dump.len == 16 || dump.len == 32 || dump.len == 64);
+    size_t vector_bytes = VREGS * dump.len;
+    for (size_t i = vector_bytes; i < sizeof(dump.v); i++)
+        CHECK(dump.v[i] == 0xa5);
     printf("first %lu %lu %lu %d %d %lu %lu %u ",
            vl,
            dump.len,
@@ -370,11 +388,11 @@ int main(int argc, char **argv)
            saved,
            address,
            *(const uint32_t *) site_first_v);
-    bytes(dump.v, 1024);
+    bytes(dump.v, vector_bytes ? vector_bytes : DENIED_IMAGE_BYTES);
     puts("");
-    if (!strcmp(argv[1], "deny"))
+    if (denied)
         return sig != SIGILL;
-    CHECK(!sig && vl == 16 && dump.second == 7 && dump.len == 32);
+    CHECK(!sig && dump.len && vl == dump.len / 2 && dump.second == (dump.len == 16 ? 4 : 7));
     if (!strcmp(argv[1], "fresh"))
         return 0;
     CHECK(CTL(69, 1) == -1 && errno == EPERM && CTL(70, 0) == control);
@@ -384,8 +402,8 @@ int main(int argc, char **argv)
     }
     CHECK(!CTL(69, 8) && (CTL(70, 0) & 12) == 8 && getauxval(AT_HWCAP) == caps);
     CHECK(!CTL(69, 0) && getauxval(AT_HWCAP) == caps);
-    owners();
-    signals();
+    owners(dump.len);
+    signals(dump.len);
     tags();
     puts("complete");
     return 0;

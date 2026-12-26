@@ -733,7 +733,11 @@ deadline flags before checking either leg. Replay with
 --records PAIR/on/run.jsonl`. The other leg must remain alongside it.
 
 Each V-enabled cell runs policy, first use, runnable process handoffs and
-native signal checks. The observer arms PID-filtered tracing before waking
+native signal checks. Each vector image contains all 32 registers at the
+length read after the first vector instruction. For a deployed root, the
+checker uses the largest `Zvl*b` guarantee in the device tree to set the
+expected image size. The paired QEMU profile uses VLEN 256.
+The observer arms PID-filtered tracing before waking
 the worker on a private shared futex. The disposable V-enabled QEMU boot
 also temporarily disables the tagged syscall ABI to check rejection, then
 restores it before the matrix. The V-disabled boot uses the same binaries and requires
